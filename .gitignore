@@ -8,3 +8,4 @@ build/
 !experiments/**/fixtures/**
 .mcp.json
 .claude/settings.local.json
+experiments/live-scratch/
