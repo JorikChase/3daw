@@ -1,0 +1,24 @@
+//! 3DAW core: shared types every module builds on. Frozen interface for M1 workstreams;
+//! changes go through the integrator (docs/M1_PLAN.md).
+pub const time = @import("time.zig");
+pub const rt = @import("rt.zig");
+pub const project = @import("project.zig");
+
+pub const Tick = time.Tick;
+pub const Id = project.Id;
+pub const MediaId = project.MediaId;
+pub const Name = project.Name;
+pub const Project = project.Project;
+pub const Track = project.Track;
+pub const Clip = project.Clip;
+pub const Device = project.Device;
+pub const EqBand = project.EqBand;
+pub const Command = project.Command;
+pub const History = project.History;
+pub const ViewMode = project.ViewMode;
+
+test {
+    _ = time;
+    _ = rt;
+    _ = project;
+}

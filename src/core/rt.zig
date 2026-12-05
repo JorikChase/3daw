@@ -1,0 +1,134 @@
+//! Realtime-safe primitives: a wait-free single-producer/single-consumer ring and an atomic
+//! graph slot with deferred reclamation. Nothing here allocates, locks or makes a syscall.
+const std = @import("std");
+
+const cache_line = 128; // Apple Silicon L1 line is 128 bytes; avoids false sharing.
+
+/// Bounded wait-free SPSC queue. `capacity` must be a power of two.
+/// Producer and consumer each own one index; the other side only reads it (acquire/release).
+pub fn Spsc(comptime T: type, comptime capacity: usize) type {
+    std.debug.assert(std.math.isPowerOfTwo(capacity));
+    return struct {
+        const Self = @This();
+        head: std.atomic.Value(usize) align(cache_line) = .init(0), // consumer reads here
+        tail: std.atomic.Value(usize) align(cache_line) = .init(0), // producer writes here
+        items: [capacity]T align(cache_line) = undefined,
+
+        pub fn push(self: *Self, v: T) bool {
+            const t = self.tail.load(.monotonic);
+            if (t -% self.head.load(.acquire) == capacity) return false;
+            self.items[t & (capacity - 1)] = v;
+            self.tail.store(t +% 1, .release);
+            return true;
+        }
+
+        pub fn peek(self: *Self) ?*const T {
+            const h = self.head.load(.monotonic);
+            if (h == self.tail.load(.acquire)) return null;
+            return &self.items[h & (capacity - 1)];
+        }
+
+        pub fn pop(self: *Self) ?T {
+            const h = self.head.load(.monotonic);
+            if (h == self.tail.load(.acquire)) return null;
+            const v = self.items[h & (capacity - 1)];
+            self.head.store(h +% 1, .release);
+            return v;
+        }
+
+        pub fn freeSlots(self: *Self) usize {
+            return capacity - (self.tail.load(.acquire) -% self.head.load(.acquire));
+        }
+    };
+}
+
+/// Publish-and-retire slot for an immutable object (the compiled graph).
+///  - Control thread: `publish(new)` — atomically replaces the pending pointer. If the audio
+///    thread never picked up the previous pending one, it comes back to the caller to free.
+///  - Audio thread: `acquire(current)` at the top of each cycle — if something is pending and
+///    the retire queue has room, swap it in and push the old one to the retire queue.
+///  - Control thread: `drainRetired()` frees what the audio thread no longer uses.
+/// The audio thread never frees memory; the control thread never touches the active pointer.
+pub fn Slot(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        pending: std.atomic.Value(?*T) = .init(null),
+        retired: Spsc(*T, 64) = .{},
+        swaps: std.atomic.Value(u64) = .init(0),
+
+        pub fn publish(self: *Self, new: *T) ?*T {
+            return self.pending.swap(new, .acq_rel);
+        }
+
+        /// RT-safe. Returns the graph to use for this cycle.
+        pub fn acquire(self: *Self, current: *T) *T {
+            if (self.pending.load(.monotonic) == null) return current;
+            if (self.retired.freeSlots() == 0) return current; // control thread is behind; try next cycle
+            const next = self.pending.swap(null, .acq_rel) orelse return current;
+            _ = self.retired.push(current);
+            _ = self.swaps.fetchAdd(1, .monotonic);
+            return next;
+        }
+
+        pub fn drainRetired(self: *Self) ?*T {
+            return self.retired.pop();
+        }
+    };
+}
+
+test "spsc order and capacity" {
+    var q: Spsc(u32, 4) = .{};
+    try std.testing.expect(q.push(1));
+    try std.testing.expect(q.push(2));
+    try std.testing.expect(q.push(3));
+    try std.testing.expect(q.push(4));
+    try std.testing.expect(!q.push(5));
+    try std.testing.expectEqual(@as(u32, 1), q.peek().?.*);
+    try std.testing.expectEqual(@as(?u32, 1), q.pop());
+    try std.testing.expect(q.push(5));
+    try std.testing.expectEqual(@as(?u32, 2), q.pop());
+    try std.testing.expectEqual(@as(?u32, 3), q.pop());
+    try std.testing.expectEqual(@as(?u32, 4), q.pop());
+    try std.testing.expectEqual(@as(?u32, 5), q.pop());
+    try std.testing.expectEqual(@as(?u32, null), q.pop());
+}
+
+test "spsc across threads" {
+    const Q = Spsc(u64, 256);
+    const q = try std.testing.allocator.create(Q);
+    defer std.testing.allocator.destroy(q);
+    q.* = .{};
+    const n: u64 = 200_000;
+    const Producer = struct {
+        fn run(qq: *Q) void {
+            var i: u64 = 0;
+            while (i < n) {
+                if (qq.push(i)) i += 1 else std.atomic.spinLoopHint();
+            }
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Producer.run, .{q});
+    var expect: u64 = 0;
+    while (expect < n) {
+        if (q.pop()) |v| {
+            try std.testing.expectEqual(expect, v);
+            expect += 1;
+        } else std.atomic.spinLoopHint();
+    }
+    th.join();
+}
+
+test "slot publish/acquire/retire" {
+    var a: u32 = 1;
+    var b: u32 = 2;
+    var c: u32 = 3;
+    var s: Slot(u32) = .{};
+    var cur: *u32 = &a;
+    try std.testing.expectEqual(@as(?*u32, null), s.publish(&b));
+    // a second publish before the audio thread looked: b comes back to be freed by control
+    try std.testing.expectEqual(@as(?*u32, &b), s.publish(&c));
+    cur = s.acquire(cur);
+    try std.testing.expectEqual(&c, cur);
+    try std.testing.expectEqual(@as(?*u32, &a), s.drainRetired());
+    try std.testing.expectEqual(@as(?*u32, null), s.drainRetired());
+}

@@ -1,0 +1,7 @@
+.{
+    .name = .tdaw,
+    .version = "0.1.0",
+    .fingerprint = 0x3840355226c30645,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "buildcfg", "src", "tests", "design/tokens.json" },
+}
