@@ -60,19 +60,41 @@ D34 Sample licences: every downloaded sound keeps its **licence and author**; ex
 D35 Type & scale: **11 px Inter** default, global UI zoom 75–200 %, plus per-area zoom (D27).   — Jorik, 2026-12-05
 D36 Motion: **almost none.** Everyday UI is instant (duration 0). Any animation needs its own numbered decision. Overrides R9 motion proposals that animate everyday UI.   — Jorik, 2026-12-05, "Almost none"
 
+## Research round (R1–R10 results, 2026-12-05)
+
+D37 Rust is allowed for **one collaboration library** (`libcollab`: CRDT + iroh + blob sync) behind a C ABI called from Zig. Everything else stays Zig. Extends D7.   — Jorik, 2026-12-05 (R6)
+D38 The project CRDT is **Loro** (MIT). Extends D14.   — Jorik, 2026-12-05 (R6: 4–6 µs remote apply vs 130–180 µs)
+D39 D3 is satisfied by **vendoring a whitelisted subset of Audacity 4.0.2's libraries** plus its codec dependencies, called from Zig. No fork of the Audacity app, UI or project model. Refines D3.   — Jorik, 2026-12-05 (R2)
+D40 WebGPU via **Dawn** (pinned prebuilt). Code stays on standard `webgpu.h`; CI also builds wgpu-native as fallback. Settles D9's open pick.   — Jorik, 2026-12-05 (R4)
+D41 Native 3DAW plugin format = **CLAP + `com.3daw.*` extensions** (MCP tools, widget-tree UI, CRDT state). The plugin **SDK is MIT** so closed-source developers can target it. Refines D11.   — Jorik, 2026-12-05 (R5)
+D42 Licence wording: source files are AGPL-3.0-or-later; binaries that link JUCE are AGPL-3.0 (JUCE 9 is AGPL-3.0-only). D8/D4 now refer to JUCE 9. Refines D4.   — consequence of R5, 2026-12-05
+D43 MCP on localhost stays **open, no token** (Host/Origin checks stay, so browser pages cannot drive it). Remote MCP runs **only over the iroh peer link** with a scoped token; 3DAW never listens on a LAN interface. Confirms and extends D13.   — Jorik, 2026-12-05 (R8)
+D44 D10 means: **Live's topology and workflows, with an Ableton-feel token set** (flat, dense, grey), but our own colours, icons, shapes and type. Confirms D6.   — Jorik, 2026-12-05 (R1; asked for a close match first, chose this after the D6 pushback)
+D45 Milestone 1's built-in device is the **EQ in zero-latency mode**. Settles D21.   — Jorik, 2026-12-05 (R7)
+D46 Plugins run **in-process by default**; a plugin that crashes is moved to its own process automatically; per-plugin opt-in sandbox.   — Jorik, 2026-12-05 (R5)
+D47 **Video export goes through Blender**, driven over its Python API as an add-on/separate process; 3DAW sends audio + timeline. No FFmpeg inside 3DAW. Refines D20.   — Jorik, 2026-12-05, "that is gonna use blender through api like an addon"
+D48 **MIDI (and possibly other show-control) output for lasers/lights** is in scope. Protocol (MIDI, DMX/Art-Net, ILDA …) is open for research.   — Jorik, 2026-12-05, "midi for lasers as well"
+
 ## Assumed (default, say if not)
 
 A1  Platforms: macOS (Apple Silicon) first, Windows second, Linux later.
 A2  Ghidra / RE MCP: not planned. Nothing in the plan needs it (`.als` is plain XML). Reopen only for interop with an undocumented format we have the right to inspect — that is a new decision. ("rea" in the brief is unresolved: REAPER? radare2? IDA?)
 A3  Zig 0.16 (installed) is the toolchain; pin the version in `build.zig.zon`.
 A4  Controls: small rotary knobs + vertical drag on numbers, double-click to type a value, as in Live.
-A5  Presence (D14): each collaborator gets a token colour (`presence.n`) for cursor, selection outline and name tag; names show on hover in dense views.
+A5  Presence (D14): each collaborator gets a token colour (`presence.n`) for cursor, selection outline and name tag; names show on hover in dense views. Colour is stable per user identity (hash, re-pick on collision) (R6/R9).
+A6  Live is measured (D25) through **LiveBridge** (Jorik's own Live MCP): renders, bounces and audio analysis. UI-timing measurement of Live is dropped, since D36 makes it moot. Puppeteer only drives browsers.
+A7  Compressor v1 includes ratios below 1 (upward expansion) (R7).
+A8  Golden-audio null-test thresholds: −120 dBFS bit-exact, −90 dBFS tolerant, 0.1 dB spectral; a device may set its own (R8).
+A9  Rack node-view positions live in the project (shared); chain-vs-node view mode is per user (presence) (R7/R9).
+A10 Every animation token R9 proposed beyond `instant` is a proposal under D36, not active.
 
 ## Out of scope
 
 - Decompiling Ableton Live or any proprietary binary.
 - Copying third-party UI artwork, trade dress or trademarks.
 - VST2 and LV2 hosting (for now).
+- FFmpeg inside 3DAW (video goes through Blender, D47).
+- Mac App Store distribution (GPL/AGPL code, R7).
 - Linux in v1.
 
 ## Stop and ask if
