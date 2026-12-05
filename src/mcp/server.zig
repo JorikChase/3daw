@@ -1,0 +1,708 @@
+//! MCP server: Streamable HTTP (JSON responses, no SSE) on 127.0.0.1 only, ported from R8.
+//!
+//! - Never binds a non-loopback interface (D43). Remote MCP will run over the iroh peer link.
+//! - No token on localhost (D43). Host and Origin must be loopback, else 403 (DNS-rebinding
+//!   defence, so browser pages cannot drive it).
+//! - Protocol versions: 2026-07-28 (stateless, `server/discover`) and the initialize-handshake
+//!   versions 2025-11-25 / 2025-06-18 / 2025-03-26.
+//! - Threads: one accept thread plus one thread per connection. They parse JSON, build typed
+//!   `Request`s, post `Job`s to the mailbox and wait; they never touch app state.
+const std = @import("std");
+const core = @import("core");
+const codec = @import("codec.zig");
+const hostmod = @import("host.zig");
+
+const Io = std.Io;
+const Stringify = std.json.Stringify;
+const Request = hostmod.Request;
+const Job = hostmod.Job;
+const Mailbox = hostmod.Mailbox;
+
+pub const protocol_versions = [_][]const u8{ "2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26" };
+pub const server_version = "0.1.0-m1";
+pub const default_port: u16 = 7480;
+
+pub const Config = struct {
+    /// 0 = ephemeral. If the port is taken and `fallback_ephemeral` is set, an ephemeral port is used.
+    port: u16 = default_port,
+    fallback_ephemeral: bool = true,
+    /// design/tokens.json as loaded by the app; served as `design://tokens`. Must outlive the server.
+    tokens_json: []const u8 = "{}",
+    /// How long a call waits for the UI thread to *pick up* its job before answering "busy".
+    /// Once picked up, the call waits for completion.
+    pickup_timeout_ms: i64 = 10_000,
+};
+
+// ------------------------------------------------------------------ hand-written tools
+
+const Hand = struct {
+    name: []const u8,
+    title: []const u8,
+    desc: []const u8,
+    Args: type,
+    read_only: bool = false,
+    destructive: bool = false,
+    make: fn (*const anyopaque) Request,
+};
+
+fn hand(comptime name: []const u8, comptime title: []const u8, comptime desc: []const u8, comptime Args: type, comptime flags: struct { ro: bool = false, destructive: bool = false }, comptime f: anytype) Hand {
+    return .{
+        .name = name,
+        .title = title,
+        .desc = desc,
+        .Args = Args,
+        .read_only = flags.ro,
+        .destructive = flags.destructive,
+        .make = struct {
+            fn m(p: *const anyopaque) Request {
+                const a: *const Args = @ptrCast(@alignCast(p));
+                return f(a.*);
+            }
+        }.m,
+    };
+}
+
+const NoArgs = struct {};
+const PathArgs = struct {
+    path: []const u8,
+    pub const docs = .{ .path = "Absolute path." };
+};
+
+const hand_tools = [_]Hand{
+    hand("project_get", "Get project", "Read-only JSON snapshot of the project: tempo, tracks (with clips and devices), media. Ticks are 705600 per quarter note.", NoArgs, .{ .ro = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .project_get;
+        }
+    }.f),
+    hand("project_undo", "Undo", "Undo one step. Returns {undone:false} when there is nothing to undo.", NoArgs, .{}, struct {
+        fn f(_: NoArgs) Request {
+            return .undo;
+        }
+    }.f),
+    hand("project_redo", "Redo", "Redo one step. Returns {redone:false} when there is nothing to redo.", NoArgs, .{}, struct {
+        fn f(_: NoArgs) Request {
+            return .redo;
+        }
+    }.f),
+    hand("project_save", "Save project", "Save the project to a `name.3daw` folder (project_json + media/).", PathArgs, .{}, struct {
+        fn f(a: PathArgs) Request {
+            return .{ .save = a.path };
+        }
+    }.f),
+    hand("project_open", "Open project", "Open a `name.3daw` project folder, replacing the current project.", PathArgs, .{ .destructive = true }, struct {
+        fn f(a: PathArgs) Request {
+            return .{ .open = a.path };
+        }
+    }.f),
+    hand("transport_play", "Play", "Start playback from the playhead.", NoArgs, .{}, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .transport = .play };
+        }
+    }.f),
+    hand("transport_stop", "Stop", "Stop playback (and recording).", NoArgs, .{}, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .transport = .stop };
+        }
+    }.f),
+    hand("transport_locate", "Locate", "Move the playhead.", struct {
+        tick: core.Tick,
+        pub const docs = .{ .tick = "Playhead position in ticks (705600 per quarter note)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .locate = a.tick } };
+        }
+    }.f),
+    hand("transport_record", "Record", "Turn global record on/off; record-armed tracks record while playing.", struct { on: bool }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .record = a.on } };
+        }
+    }.f),
+    hand("transport_loop", "Loop", "Turn the loop on/off and optionally set its range (ticks).", struct { on: bool, start: ?core.Tick = null, end: ?core.Tick = null }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .loop = .{ .on = a.on, .start = a.start, .end = a.end } } };
+        }
+    }.f),
+    hand("status_get", "Status", "Playhead (ticks), playing, recording, loop and per-track peak meters (dBFS).", NoArgs, .{ .ro = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .status;
+        }
+    }.f),
+    hand("media_import", "Import audio", "Import an audio file (WAV in M1) into the project's media; returns {media} for clip.add.", PathArgs, .{}, struct {
+        fn f(a: PathArgs) Request {
+            return .{ .import_audio = a.path };
+        }
+    }.f),
+    hand("render_offline", "Render offline", "Render ticks [start, end) of the project to a WAV file (blocking).", struct {
+        start: core.Tick,
+        end: core.Tick,
+        path: []const u8,
+        pub const docs = .{ .start = "Range start in ticks.", .end = "Range end in ticks (exclusive).", .path = "Absolute output .wav path." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .render_offline = .{ .range = .{ .start = a.start, .end = a.end }, .path = a.path } };
+        }
+    }.f),
+    hand("ui_get_tree", "Get UI tree", "Live widget tree (schema 3daw.ui-tree/1): stable dotted ids, roles, names, bounds in logical px, states, actions.", NoArgs, .{ .ro = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .ui_tree;
+        }
+    }.f),
+    hand("ui_click", "Click", "Pointer down+up through the OS input queue (source mcp). Target a node id (centre of its visible bounds) or x/y.", struct {
+        id: ?[]const u8 = null,
+        x: ?f32 = null,
+        y: ?f32 = null,
+        pub const docs = .{ .id = "UI-tree node id.", .x = "Window x in logical px.", .y = "Window y in logical px." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            if (a.id) |id| return .{ .click = .{ .id = id } };
+            return .{ .click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
+        }
+    }.f),
+    hand("ui_key", "Key", "Key press through the OS input queue, e.g. key \"space\" or \"z\" with cmd.", struct {
+        key: []const u8,
+        shift: bool = false,
+        ctrl: bool = false,
+        alt: bool = false,
+        cmd: bool = false,
+        pub const docs = .{ .key = "Key name: a-z, 0-9, space, return, escape, delete, left, right, up, down, tab." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .key = .{ .key = a.key, .mods = .{ .shift = a.shift, .ctrl = a.ctrl, .alt = a.alt, .cmd = a.cmd } } };
+        }
+    }.f),
+    hand("ui_screenshot", "Screenshot", "PNG of the last presented frame, or of one node's visible bounds.", struct {
+        id: ?[]const u8 = null,
+        pub const docs = .{ .id = "UI-tree node id; omitted = whole window." };
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .screenshot = a.id };
+        }
+    }.f),
+};
+
+pub const tool_count = codec.command_tools.len + hand_tools.len;
+
+const ParseError = codec.DecodeError || error{ UnknownTool, BadArgs };
+
+/// Tool name + arguments -> typed request. Runs on the MCP thread.
+pub fn parseToolCall(name: []const u8, args: std.json.Value, diag: *codec.Diag) ParseError!Request {
+    if (try codec.decodeCommand(name, args, diag)) |c| {
+        // decodeCommand validated everything; partial fields are merged on the UI thread.
+        if (c == .set_eq_band) return .{ .eq_band_patch = .{ .device = c.set_eq_band.device, .band = c.set_eq_band.band, .value = args.object.get("value").? } };
+        return .{ .command = c };
+    }
+    inline for (hand_tools) |h| {
+        if (std.mem.eql(u8, name, h.name)) {
+            const a = try codec.decodeValue(h.Args, args, diag);
+            if (comptime std.mem.eql(u8, h.name, "ui_click")) {
+                if (a.id == null and (a.x == null or a.y == null)) return error.BadArgs;
+            }
+            return h.make(&a);
+        }
+    }
+    return error.UnknownTool;
+}
+
+/// The `tools/list` result object, generated from `core.Command` + the hand-written tools.
+pub fn writeToolsList(s: *Stringify) Stringify.Error!void {
+    try s.beginObject();
+    try s.objectField("tools");
+    try s.beginArray();
+    inline for (@typeInfo(core.Command).@"union".fields) |f| {
+        const name = comptime codec.commandToolName(f.name);
+        try s.beginObject();
+        try s.objectField("name");
+        try s.write(name);
+        try s.objectField("title");
+        try s.write(name);
+        try s.objectField("description");
+        try s.write("Edit: core.Command." ++ f.name ++ " (one undo step). Returns {created} with the new id when it creates a track, clip or device.");
+        try s.objectField("inputSchema");
+        try codec.writeSchema(s, f.type, false, null);
+        try s.objectField("annotations");
+        try s.write(.{ .readOnlyHint = false, .destructiveHint = comptime std.mem.startsWith(u8, f.name, "remove"), .idempotentHint = comptime !std.mem.startsWith(u8, f.name, "add") });
+        try s.endObject();
+    }
+    inline for (hand_tools) |h| {
+        try s.beginObject();
+        try s.objectField("name");
+        try s.write(h.name);
+        try s.objectField("title");
+        try s.write(h.title);
+        try s.objectField("description");
+        try s.write(h.desc);
+        try s.objectField("inputSchema");
+        try codec.writeSchema(s, h.Args, false, null);
+        try s.objectField("annotations");
+        try s.write(.{ .readOnlyHint = h.read_only, .destructiveHint = h.destructive });
+        try s.endObject();
+    }
+    try s.endArray();
+    try s.endObject();
+}
+
+const instructions =
+    \\3DAW: every edit is a project command (track_*, clip_*, device_*, eq_*, project_set_*), applied on the UI thread with one undo step each.
+    \\Positions/lengths are ticks (705600 per quarter note); clip offsets are media sample frames.
+    \\Typical flow: track_add -> media_import -> clip_add (track, media, start, length) -> device_add {kind:"eq"} -> eq_set_band -> project_get to verify; project_undo/redo; transport_*; render_offline. eq_set_band is partial: only the band fields you send change.
+    \\UI: ui_get_tree (stable dotted ids), ui_click / ui_key, ui_screenshot to verify.
+;
+
+const resources_list_json =
+    \\{"resources":[
+    \\ {"uri":"project://current","name":"project","title":"Current project","mimeType":"application/json","description":"Read-only project snapshot (same as project_get)."},
+    \\ {"uri":"ui://tree","name":"ui-tree","title":"Live UI tree","mimeType":"application/json","description":"Current widget tree (schema 3daw.ui-tree/1)."},
+    \\ {"uri":"design://tokens","name":"design-tokens","title":"Design tokens","mimeType":"application/json","description":"design/tokens.json as loaded by this instance."}
+    \\]}
+;
+
+/// Pure Host/Origin check: `value` must be exactly a loopback authority with our port
+/// (`127.0.0.1:P`, `localhost:P`, `[::1]:P`), prefixed with `http://` for Origin.
+pub fn loopbackAuthority(value: ?[]const u8, port: u16, is_origin: bool) bool {
+    const v = value orelse return false;
+    var buf: [64]u8 = undefined;
+    const prefix = if (is_origin) "http://" else "";
+    for ([_][]const u8{ "127.0.0.1", "localhost", "[::1]" }) |h| {
+        const want = std.fmt.bufPrint(&buf, "{s}{s}:{d}", .{ prefix, h, port }) catch return false;
+        if (std.ascii.eqlIgnoreCase(v, want)) return true;
+    }
+    return false;
+}
+
+// ------------------------------------------------------------------ server
+
+pub const Server = struct {
+    io: Io,
+    gpa: std.mem.Allocator,
+    mailbox: *Mailbox,
+    cfg: Config,
+    listener: Io.net.Server,
+    port: u16,
+    tools_json: []u8,
+    stopping: std.atomic.Value(bool) = .init(false),
+    accept_thread: ?std.Thread = null,
+    conn_mutex: Io.Mutex = .init,
+    conns: [max_conns]?Io.net.Stream = @splat(null),
+    conn_count: std.atomic.Value(u32) = .init(0),
+
+    const max_conns = 32;
+
+    /// Binds 127.0.0.1, generates the tool list and starts the accept thread.
+    pub fn start(gpa: std.mem.Allocator, io: Io, mailbox: *Mailbox, cfg: Config) !*Server {
+        const srv = try gpa.create(Server);
+        errdefer gpa.destroy(srv);
+
+        var aw: Io.Writer.Allocating = .init(gpa);
+        errdefer aw.deinit();
+        var s: Stringify = .{ .writer = &aw.writer };
+        try writeToolsList(&s);
+        const tools_json = try aw.toOwnedSlice();
+        errdefer gpa.free(tools_json);
+
+        const listener = listen(io, cfg.port) catch |e| switch (e) {
+            error.AddressInUse => if (cfg.fallback_ephemeral and cfg.port != 0) try listen(io, 0) else return e,
+            else => return e,
+        };
+        srv.* = .{
+            .io = io,
+            .gpa = gpa,
+            .mailbox = mailbox,
+            .cfg = cfg,
+            .listener = listener,
+            .port = listener.socket.address.getPort(),
+            .tools_json = tools_json,
+        };
+        srv.accept_thread = try std.Thread.spawn(.{}, acceptLoop, .{srv});
+        return srv;
+    }
+
+    fn listen(io: Io, port: u16) !Io.net.Server {
+        const addr = try Io.net.IpAddress.parseIp4("127.0.0.1", port);
+        // reuse_address would also set SO_REUSEPORT and let two instances share 7480.
+        return addr.listen(io, .{ .reuse_address = false });
+    }
+
+    pub fn url(srv: *const Server, buf: []u8) []const u8 {
+        return std.fmt.bufPrint(buf, "http://127.0.0.1:{d}/mcp", .{srv.port}) catch unreachable;
+    }
+
+    /// Stops accepting, closes open connections and frees the server. Call while the UI thread
+    /// is still servicing the mailbox (a connection may be waiting on a job).
+    pub fn stop(srv: *Server) void {
+        const io = srv.io;
+        srv.stopping.store(true, .release);
+        // wake accept()
+        if (Io.net.IpAddress.parseIp4("127.0.0.1", srv.port)) |addr| {
+            if (addr.connect(io, .{ .mode = .stream })) |st| st.close(io) else |_| {}
+        } else |_| {}
+        if (srv.accept_thread) |t| t.join();
+        srv.listener.deinit(io);
+        {
+            srv.conn_mutex.lockUncancelable(io);
+            defer srv.conn_mutex.unlock(io);
+            for (srv.conns) |c| if (c) |st| st.shutdown(io, .both) catch {};
+        }
+        while (srv.conn_count.load(.acquire) != 0) io.sleep(.fromMilliseconds(1), .awake) catch {};
+        srv.gpa.free(srv.tools_json);
+        srv.gpa.destroy(srv);
+    }
+
+    fn acceptLoop(srv: *Server) void {
+        while (!srv.stopping.load(.acquire)) {
+            const stream = srv.listener.accept(srv.io) catch |e| {
+                if (srv.stopping.load(.acquire)) break;
+                std.log.warn("mcp accept: {t}", .{e});
+                continue;
+            };
+            if (srv.stopping.load(.acquire)) {
+                stream.close(srv.io);
+                break;
+            }
+            const slot = srv.register(stream) orelse {
+                stream.close(srv.io);
+                continue;
+            };
+            const t = std.Thread.spawn(.{}, connThread, .{ srv, stream, slot }) catch {
+                srv.unregister(slot);
+                stream.close(srv.io);
+                continue;
+            };
+            t.detach();
+        }
+    }
+
+    fn register(srv: *Server, stream: Io.net.Stream) ?usize {
+        srv.conn_mutex.lockUncancelable(srv.io);
+        defer srv.conn_mutex.unlock(srv.io);
+        for (&srv.conns, 0..) |*c, i| if (c.* == null) {
+            c.* = stream;
+            _ = srv.conn_count.fetchAdd(1, .acq_rel);
+            return i;
+        };
+        return null;
+    }
+
+    fn unregister(srv: *Server, slot: usize) void {
+        srv.conn_mutex.lockUncancelable(srv.io);
+        defer srv.conn_mutex.unlock(srv.io);
+        srv.conns[slot] = null;
+        _ = srv.conn_count.fetchSub(1, .acq_rel);
+    }
+
+    fn connThread(srv: *Server, stream: Io.net.Stream, slot: usize) void {
+        srv.handleConn(stream) catch |e| std.log.debug("mcp conn: {t}", .{e});
+        stream.close(srv.io);
+        srv.unregister(slot);
+    }
+
+    fn handleConn(srv: *Server, stream: Io.net.Stream) !void {
+        var rbuf: [64 * 1024]u8 = undefined;
+        var wbuf: [64 * 1024]u8 = undefined;
+        var sr = stream.reader(srv.io, &rbuf);
+        var sw = stream.writer(srv.io, &wbuf);
+        var hs = std.http.Server.init(&sr.interface, &sw.interface);
+        var keep_alive = true;
+        while (keep_alive and !srv.stopping.load(.acquire)) {
+            var req = hs.receiveHead() catch |e| switch (e) {
+                error.HttpConnectionClosing => return,
+                else => return e,
+            };
+            var arena_state = std.heap.ArenaAllocator.init(srv.gpa);
+            defer arena_state.deinit();
+            const arena = arena_state.allocator();
+
+            // Copy the headers we need before the body reader invalidates them.
+            var host: ?[]const u8 = null;
+            var origin: ?[]const u8 = null;
+            var mcp_method: ?[]const u8 = null;
+            var it = req.iterateHeaders();
+            while (it.next()) |h| {
+                const v = try arena.dupe(u8, h.value);
+                if (std.ascii.eqlIgnoreCase(h.name, "host")) host = v;
+                if (std.ascii.eqlIgnoreCase(h.name, "origin")) origin = v;
+                if (std.ascii.eqlIgnoreCase(h.name, "mcp-method")) mcp_method = v;
+            }
+            const method = req.head.method;
+            keep_alive = req.head.keep_alive;
+            const target = try arena.dupe(u8, req.head.target);
+
+            if (!std.mem.eql(u8, target, "/mcp")) {
+                try req.respond("not found\n", .{ .status = .not_found });
+                continue;
+            }
+            // DNS-rebinding defence (D43 keeps it; there is no token on localhost).
+            if (!loopbackAuthority(host, srv.port, false) or (origin != null and !loopbackAuthority(origin, srv.port, true))) {
+                try req.respond("forbidden: Host/Origin must be loopback\n", .{ .status = .forbidden });
+                continue;
+            }
+            switch (method) {
+                .POST => {},
+                .GET => { // no server-initiated SSE stream in M1
+                    try req.respond("", .{ .status = .method_not_allowed, .extra_headers = &.{.{ .name = "allow", .value = "POST, DELETE" }} });
+                    continue;
+                },
+                .DELETE => {
+                    try req.respond("", .{ .status = .ok });
+                    continue;
+                },
+                else => {
+                    try req.respond("", .{ .status = .method_not_allowed });
+                    continue;
+                },
+            }
+
+            var body_buf: [4096]u8 = undefined;
+            const body_reader = try req.readerExpectContinue(&body_buf);
+            const body = try body_reader.allocRemaining(arena, .limited(1 << 20));
+
+            const reply = srv.handleRpc(arena, body, mcp_method) catch |e| blk: {
+                std.log.warn("mcp rpc error: {t}", .{e});
+                break :blk Reply{ .status = .bad_request, .body = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}" };
+            };
+            try req.respond(reply.body, .{
+                .status = reply.status,
+                .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
+            });
+        }
+    }
+
+    const Reply = struct { status: std.http.Status = .ok, body: []const u8 };
+
+    fn handleRpc(srv: *Server, arena: std.mem.Allocator, body: []const u8, mcp_method: ?[]const u8) !Reply {
+        const msg = try std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{});
+        if (msg != .object) return error.NotObject;
+        const obj = msg.object;
+        const mv = obj.get("method") orelse return error.NoMethod;
+        if (mv != .string) return error.NoMethod;
+        const method = mv.string;
+        const id = obj.get("id"); // null => notification
+        const params: std.json.ObjectMap = if (obj.get("params")) |p| (if (p == .object) p.object else .empty) else .empty;
+
+        // 2026-07-28: Mcp-Method header must match the body (HeaderMismatch -32020).
+        if (mcp_method) |hm| if (!std.mem.eql(u8, hm, method))
+            return .{ .status = .bad_request, .body = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32020,\"message\":\"Mcp-Method header does not match body\"}}" };
+        if (id == null) return .{ .status = .accepted, .body = "" }; // notifications/initialized etc.
+
+        var aw: Io.Writer.Allocating = .init(arena);
+        var s: Stringify = .{ .writer = &aw.writer };
+        try s.beginObject();
+        try s.objectField("jsonrpc");
+        try s.write("2.0");
+        try s.objectField("id");
+        try s.write(id.?);
+
+        const server_info = .{ .name = "3daw", .title = "3DAW", .version = server_version };
+        if (std.mem.eql(u8, method, "server/discover")) {
+            try s.objectField("result");
+            try s.write(.{
+                .supportedVersions = protocol_versions,
+                .capabilities = .{ .tools = .{ .listChanged = false }, .resources = .{ .listChanged = false } },
+                .serverInfo = server_info,
+                .instructions = instructions,
+            });
+        } else if (std.mem.eql(u8, method, "initialize")) {
+            const asked = if (params.get("protocolVersion")) |v| (if (v == .string) v.string else "") else "";
+            var chosen: []const u8 = protocol_versions[1]; // newest handshake version
+            for (protocol_versions) |pv| if (std.mem.eql(u8, pv, asked)) {
+                chosen = pv;
+            };
+            try s.objectField("result");
+            try s.write(.{
+                .protocolVersion = chosen,
+                .capabilities = .{ .tools = .{ .listChanged = false }, .resources = .{ .subscribe = false, .listChanged = false } },
+                .serverInfo = server_info,
+                .instructions = instructions,
+            });
+        } else if (std.mem.eql(u8, method, "ping")) {
+            try s.objectField("result");
+            try s.write(.{});
+        } else if (std.mem.eql(u8, method, "tools/list")) {
+            try s.objectField("result");
+            try s.print("{s}", .{srv.tools_json});
+        } else if (std.mem.eql(u8, method, "resources/list")) {
+            try s.objectField("result");
+            try s.print("{s}", .{resources_list_json});
+        } else if (std.mem.eql(u8, method, "resources/templates/list")) {
+            try s.objectField("result");
+            try s.write(.{ .resourceTemplates = .{} });
+        } else if (std.mem.eql(u8, method, "resources/read")) {
+            const uv = params.get("uri") orelse return error.NoUri;
+            if (uv != .string) return error.NoUri;
+            const uri = uv.string;
+            const text: ?[]const u8 = if (std.mem.eql(u8, uri, "design://tokens"))
+                srv.cfg.tokens_json
+            else if (std.mem.eql(u8, uri, "ui://tree"))
+                try srv.jobText(arena, .ui_tree)
+            else if (std.mem.eql(u8, uri, "project://current"))
+                try srv.jobText(arena, .project_get)
+            else
+                null;
+            if (text) |t| {
+                try s.objectField("result");
+                try s.write(.{ .contents = .{.{ .uri = uri, .mimeType = "application/json", .text = t }} });
+            } else try writeError(&s, -32002, "resource not found");
+        } else if (std.mem.eql(u8, method, "tools/call")) {
+            const nv = params.get("name") orelse return error.NoName;
+            if (nv != .string) return error.NoName;
+            const name = nv.string;
+            const args: std.json.Value = params.get("arguments") orelse .{ .object = .empty };
+            var diag: codec.Diag = .{};
+            const parsed = parseToolCall(name, args, &diag);
+            if (parsed) |req| {
+                const job = try srv.runJob(arena, req);
+                try writeToolResult(&s, arena, job.result);
+            } else |e| switch (e) {
+                error.UnknownTool => try writeError(&s, -32602, "unknown tool"),
+                else => {
+                    const m = if (diag.field.len > 0)
+                        try std.fmt.allocPrint(arena, "invalid arguments: {t} (field `{s}`)", .{ e, diag.field })
+                    else
+                        try std.fmt.allocPrint(arena, "invalid arguments: {t}", .{e});
+                    try writeToolResult(&s, arena, .{ .err = m });
+                },
+            }
+        } else {
+            try writeError(&s, -32601, "method not found");
+        }
+        try s.endObject();
+        return .{ .body = aw.written() };
+    }
+
+    fn jobText(srv: *Server, arena: std.mem.Allocator, req: Request) ![]const u8 {
+        const job = try srv.runJob(arena, req);
+        return switch (job.result) {
+            .json => |j| j,
+            .err => |e| try std.fmt.allocPrint(arena, "{{\"error\":\"{s}\"}}", .{e}),
+            else => "{}",
+        };
+    }
+
+    /// Posts a job and waits for the UI thread. If the UI thread does not pick it up within
+    /// `pickup_timeout_ms`, the job is withdrawn and answered "Busy".
+    fn runJob(srv: *Server, arena: std.mem.Allocator, req: Request) !*Job {
+        const io = srv.io;
+        const job = try arena.create(Job);
+        job.* = .{ .req = req, .arena = arena };
+        srv.mailbox.post(io, job) catch {
+            job.result = .{ .err = "Busy: the UI mailbox is full" };
+            return job;
+        };
+        const deadline = Io.Timestamp.now(io, .awake).nanoseconds + @as(i96, srv.cfg.pickup_timeout_ms) * std.time.ns_per_ms;
+        while (!job.done.isSet()) {
+            if (Io.Timestamp.now(io, .awake).nanoseconds >= deadline) {
+                if (srv.mailbox.cancel(io, job)) {
+                    job.result = .{ .err = "Busy: the UI thread did not service the MCP mailbox in time" };
+                    return job;
+                }
+                job.done.waitUncancelable(io); // already being executed: wait for it
+                break;
+            }
+            job.done.waitTimeout(io, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }) catch {};
+        }
+        return job;
+    }
+
+    fn writeError(s: *Stringify, code: i32, message: []const u8) !void {
+        try s.objectField("error");
+        try s.write(.{ .code = code, .message = message });
+    }
+};
+
+fn writeToolResult(s: *Stringify, arena: std.mem.Allocator, result: hostmod.Result) !void {
+    try s.objectField("result");
+    try s.beginObject();
+    switch (result) {
+        .json => |j| {
+            try s.objectField("content");
+            try s.write(.{.{ .type = "text", .text = j }});
+            if (j.len > 0 and j[0] == '{') {
+                try s.objectField("structuredContent");
+                try s.print("{s}", .{j});
+            }
+            try s.objectField("isError");
+            try s.write(false);
+        },
+        .png => |p| {
+            const enc = std.base64.standard.Encoder;
+            const b64 = try arena.alloc(u8, enc.calcSize(p.len));
+            _ = enc.encode(b64, p);
+            try s.objectField("content");
+            try s.write(.{.{ .type = "image", .data = b64, .mimeType = "image/png" }});
+            try s.objectField("isError");
+            try s.write(false);
+        },
+        .err => |e| { // tool-level errors are results, not protocol errors, so the model sees them
+            try s.objectField("content");
+            try s.write(.{.{ .type = "text", .text = e }});
+            try s.objectField("isError");
+            try s.write(true);
+        },
+        .pending => unreachable,
+    }
+    try s.endObject();
+}
+
+// ------------------------------------------------------------------ tests
+
+const testing = std.testing;
+
+test "Host/Origin loopback checks" {
+    try testing.expect(loopbackAuthority("127.0.0.1:7480", 7480, false));
+    try testing.expect(loopbackAuthority("localhost:7480", 7480, false));
+    try testing.expect(loopbackAuthority("[::1]:7480", 7480, false));
+    try testing.expect(loopbackAuthority("http://localhost:7480", 7480, true));
+    try testing.expect(!loopbackAuthority(null, 7480, false));
+    try testing.expect(!loopbackAuthority("127.0.0.1:7481", 7480, false));
+    try testing.expect(!loopbackAuthority("evil.example:7480", 7480, false));
+    try testing.expect(!loopbackAuthority("127.0.0.1.evil.example:7480", 7480, false));
+    try testing.expect(!loopbackAuthority("localhost:7480", 7480, true)); // Origin needs a scheme
+    try testing.expect(!loopbackAuthority("https://evil.example", 7480, true));
+    try testing.expect(!loopbackAuthority("null", 7480, true));
+}
+
+test "tools/list covers every command and hand tool with valid schemas" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var aw: Io.Writer.Allocating = .init(arena);
+    var s: Stringify = .{ .writer = &aw.writer };
+    try writeToolsList(&s);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw.written(), .{});
+    const tools = v.object.get("tools").?.array.items;
+    try testing.expectEqual(tool_count, tools.len);
+    for (tools, 0..) |t, i| {
+        // Claude API: ^[a-zA-Z0-9_-]{1,128}$
+        const nm = t.object.get("name").?.string;
+        try testing.expect(nm.len >= 1 and nm.len <= 128);
+        for (nm) |ch| try testing.expect(std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '-');
+        try testing.expectEqualStrings("object", t.object.get("inputSchema").?.object.get("type").?.string);
+        for (tools[i + 1 ..]) |u| try testing.expect(!std.mem.eql(u8, t.object.get("name").?.string, u.object.get("name").?.string));
+    }
+    for (codec.command_tools) |ct| {
+        const found = for (tools) |t| {
+            if (std.mem.eql(u8, t.object.get("name").?.string, ct.tool)) break true;
+        } else false;
+        try testing.expect(found);
+    }
+}
+
+test "hand tool argument parsing" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var diag: codec.Diag = .{};
+    const P = struct {
+        fn val(al: std.mem.Allocator, src: []const u8) std.json.Value {
+            return std.json.parseFromSliceLeaky(std.json.Value, al, src, .{}) catch unreachable;
+        }
+    };
+    const r = try parseToolCall("render_offline", P.val(a, "{\"start\":0,\"end\":100,\"path\":\"/tmp/x.wav\"}"), &diag);
+    try testing.expectEqualStrings("/tmp/x.wav", r.render_offline.path);
+    try testing.expectEqual(@as(core.Tick, 100), r.render_offline.range.end);
+    try testing.expectEqualStrings("b", (try parseToolCall("ui_click", P.val(a, "{\"id\":\"b\"}"), &diag)).click.id);
+    try testing.expectError(error.BadArgs, parseToolCall("ui_click", P.val(a, "{\"x\":1}"), &diag));
+    try testing.expect((try parseToolCall("ui_key", P.val(a, "{\"key\":\"z\",\"cmd\":true}"), &diag)).key.mods.cmd);
+    try testing.expectEqual(Request.ui_tree, try parseToolCall("ui_get_tree", P.val(a, "{}"), &diag));
+    try testing.expectError(error.UnknownTool, parseToolCall("nope", P.val(a, "{}"), &diag));
+    try testing.expectEqual(@as(core.Tick, 7), (try parseToolCall("transport_locate", P.val(a, "{\"tick\":7}"), &diag)).transport.locate);
+}

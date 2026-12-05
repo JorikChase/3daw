@@ -1,7 +1,54 @@
-//! src/mcp — M1 workstream stub. See docs/M1_PLAN.md for the interface this module must provide.
+//! src/mcp — 3DAW's built-in MCP server (D13, D43; ported from experiments/R8-mcp-testing).
+//!
+//! App wiring (see docs/m1/WS-C.md):
+//!   var mailbox: mcp.Mailbox = .{};
+//!   const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .tokens_json = tokens });
+//!   var disc = try mcp.Discovery.create(io, null, srv.port);
+//!   // every frame on the UI thread, after OS input, before animation/layout:
+//!   _ = mcp.service(&mailbox, io, mcp.Host.of(App, &app), .{});
+//!   // on exit: srv.stop(); disc.remove(io);
 const std = @import("std");
 pub const core = @import("core");
 
-test "mcp stub" {
-    try std.testing.expect(true);
+pub const codec = @import("codec.zig");
+pub const host = @import("host.zig");
+pub const server = @import("server.zig");
+pub const discovery = @import("discovery.zig");
+pub const client = @import("client.zig");
+pub const bridge = @import("bridge.zig");
+
+pub const Host = host.Host;
+pub const Transport = host.Transport;
+pub const Range = host.Range;
+pub const Status = host.Status;
+pub const Meter = host.Meter;
+pub const ClickTarget = host.ClickTarget;
+pub const ClickResult = host.ClickResult;
+pub const KeyEvent = host.KeyEvent;
+pub const Mods = host.Mods;
+pub const Request = host.Request;
+pub const Job = host.Job;
+pub const Mailbox = host.Mailbox;
+pub const Budget = host.Budget;
+pub const service = host.service;
+
+pub const Server = server.Server;
+pub const Config = server.Config;
+pub const Discovery = discovery.Discovery;
+pub const writeProjectJson = codec.writeProjectJson;
+
+/// `3daw mcp` subcommand: stdio bridge to a running instance.
+pub const runStdioBridge = bridge.runStdio;
+
+test {
+    _ = codec;
+    _ = host;
+    _ = server;
+    _ = discovery;
+    _ = client;
+    _ = bridge;
+    std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(bridge);
+    std.testing.refAllDecls(server);
+    std.testing.refAllDecls(Server);
 }

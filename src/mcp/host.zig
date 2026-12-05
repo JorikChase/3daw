@@ -1,0 +1,397 @@
+//! The seam between the MCP thread and the app.
+//!
+//! The MCP thread never touches the project, UI or engine. It turns each tool call into a typed
+//! `Request`, wraps it in a `Job` and posts it to a `Mailbox`. The UI thread calls `service` once
+//! per frame (after OS input, before animation/layout), which executes jobs by calling the app's
+//! `Host` and completes them. The audio thread is never involved.
+const std = @import("std");
+const core = @import("core");
+const codec = @import("codec.zig");
+
+const Io = std.Io;
+const Tick = core.Tick;
+const Stringify = std.json.Stringify;
+
+// ------------------------------------------------------------------ Host interface types
+
+pub const Transport = union(enum) {
+    play,
+    stop,
+    /// Move the playhead (ticks).
+    locate: Tick,
+    /// Arm/disarm global record (record-armed tracks record while playing).
+    record: bool,
+    loop: struct { on: bool, start: ?Tick = null, end: ?Tick = null },
+};
+
+/// Timeline range in ticks, `end` exclusive.
+pub const Range = struct { start: Tick, end: Tick };
+
+pub const Meter = struct { track: core.Id, peak_db: [2]f32 };
+
+pub const Status = struct {
+    playhead: Tick = 0,
+    playing: bool = false,
+    recording: bool = false,
+    loop_on: bool = false,
+    loop_start: Tick = 0,
+    loop_end: Tick = 0,
+    /// Valid until the job completes (the UI thread serialises it immediately).
+    meters: []const Meter = &.{},
+};
+
+pub const ClickTarget = union(enum) {
+    /// Stable UI-tree node id; the host clicks the centre of its visible bounds.
+    id: []const u8,
+    /// Window-space logical px.
+    point: struct { x: f32, y: f32 },
+};
+
+pub const ClickResult = struct { hit: ?[]const u8 = null, x: f32 = 0, y: f32 = 0 };
+
+pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = false, cmd: bool = false };
+
+/// `key` is a name like "space", "a", "delete", "left", "z".
+pub const KeyEvent = struct { key: []const u8, mods: Mods = .{} };
+
+/// What the app implements. Every method runs on the UI thread, inside `service`.
+/// Slices passed in (paths, ids) live in the job's arena and are valid only during the call.
+pub const Host = struct {
+    ptr: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// Apply one edit through the app's single edit path (History.do with coalesce 0 → one
+        /// undo step). Returns what it created (track/clip/device id) or a core.ApplyError.
+        applyCommand: *const fn (*anyopaque, core.Command) anyerror!core.project.Applied,
+        /// Current state of one EQ band (for partial `eq_set_band` updates). Errors: NotFound
+        /// (no such device), BadValue (band out of range).
+        eqBand: *const fn (*anyopaque, device: core.Id, band: u8) anyerror!core.EqBand,
+        /// One undo/redo step. false = nothing to undo/redo.
+        undo: *const fn (*anyopaque) anyerror!bool,
+        redo: *const fn (*anyopaque) anyerror!bool,
+        /// Write a read-only snapshot of the project as one JSON value
+        /// (normally just `mcp.codec.writeProjectJson(s, &project)`).
+        projectJson: *const fn (*anyopaque, *Stringify) anyerror!void,
+        /// Transport control; goes to the engine over its usual UI→audio queue.
+        transport: *const fn (*anyopaque, Transport) anyerror!void,
+        /// Playhead, play/record state and meters from the engine snapshot.
+        status: *const fn (*anyopaque) Status,
+        /// Copy/register an audio file into the project's media; returns the new media id.
+        importAudio: *const fn (*anyopaque, path: []const u8) anyerror!core.MediaId,
+        /// Render `range` of the current project to a WAV at `out_path` (blocking in M1).
+        renderOffline: *const fn (*anyopaque, Range, out_path: []const u8) anyerror!void,
+        /// Save to / open from a `name.3daw` project folder.
+        saveProject: *const fn (*anyopaque, path: []const u8) anyerror!void,
+        openProject: *const fn (*anyopaque, path: []const u8) anyerror!void,
+        /// Write the live UI tree (schema 3daw.ui-tree/1) as one JSON value.
+        uiTree: *const fn (*anyopaque, *Stringify) anyerror!void,
+        /// Inject pointer down+up through the OS input queue (source = mcp).
+        click: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
+        /// Inject a key press through the OS input queue.
+        key: *const fn (*anyopaque, KeyEvent) anyerror!void,
+        /// PNG of the last presented frame, or of one node's visible bounds; allocate in `arena`.
+        screenshot: *const fn (*anyopaque, arena: std.mem.Allocator, node: ?[]const u8) anyerror![]u8,
+    };
+
+    /// Builds a Host from any type with methods of the same names (first parameter `*T`).
+    /// Missing methods answer `error.Unsupported` (status() answers a zero Status), so a test
+    /// host or a headless app implements only what it has.
+    pub fn of(comptime T: type, impl: *T) Host {
+        const S = struct {
+            fn self(p: *anyopaque) *T {
+                return @ptrCast(@alignCast(p));
+            }
+            fn applyCommand(p: *anyopaque, c: core.Command) anyerror!core.project.Applied {
+                if (!@hasDecl(T, "applyCommand")) return error.Unsupported;
+                return self(p).applyCommand(c);
+            }
+            fn eqBand(p: *anyopaque, d: core.Id, b: u8) anyerror!core.EqBand {
+                if (!@hasDecl(T, "eqBand")) return error.Unsupported;
+                return self(p).eqBand(d, b);
+            }
+            fn undo(p: *anyopaque) anyerror!bool {
+                if (!@hasDecl(T, "undo")) return error.Unsupported;
+                return self(p).undo();
+            }
+            fn redo(p: *anyopaque) anyerror!bool {
+                if (!@hasDecl(T, "redo")) return error.Unsupported;
+                return self(p).redo();
+            }
+            fn projectJson(p: *anyopaque, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "projectJson")) return error.Unsupported;
+                return self(p).projectJson(s);
+            }
+            fn transport(p: *anyopaque, t: Transport) anyerror!void {
+                if (!@hasDecl(T, "transport")) return error.Unsupported;
+                return self(p).transport(t);
+            }
+            fn status(p: *anyopaque) Status {
+                if (!@hasDecl(T, "status")) return .{};
+                return self(p).status();
+            }
+            fn importAudio(p: *anyopaque, path: []const u8) anyerror!core.MediaId {
+                if (!@hasDecl(T, "importAudio")) return error.Unsupported;
+                return self(p).importAudio(path);
+            }
+            fn renderOffline(p: *anyopaque, r: Range, out: []const u8) anyerror!void {
+                if (!@hasDecl(T, "renderOffline")) return error.Unsupported;
+                return self(p).renderOffline(r, out);
+            }
+            fn saveProject(p: *anyopaque, path: []const u8) anyerror!void {
+                if (!@hasDecl(T, "saveProject")) return error.Unsupported;
+                return self(p).saveProject(path);
+            }
+            fn openProject(p: *anyopaque, path: []const u8) anyerror!void {
+                if (!@hasDecl(T, "openProject")) return error.Unsupported;
+                return self(p).openProject(path);
+            }
+            fn uiTree(p: *anyopaque, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "uiTree")) return error.Unsupported;
+                return self(p).uiTree(s);
+            }
+            fn click(p: *anyopaque, t: ClickTarget) anyerror!ClickResult {
+                if (!@hasDecl(T, "click")) return error.Unsupported;
+                return self(p).click(t);
+            }
+            fn key(p: *anyopaque, k: KeyEvent) anyerror!void {
+                if (!@hasDecl(T, "key")) return error.Unsupported;
+                return self(p).key(k);
+            }
+            fn screenshot(p: *anyopaque, a: std.mem.Allocator, node: ?[]const u8) anyerror![]u8 {
+                if (!@hasDecl(T, "screenshot")) return error.Unsupported;
+                return self(p).screenshot(a, node);
+            }
+            const vt: VTable = .{
+                .applyCommand = applyCommand,
+                .eqBand = eqBand,
+                .undo = undo,
+                .redo = redo,
+                .projectJson = projectJson,
+                .transport = transport,
+                .status = status,
+                .importAudio = importAudio,
+                .renderOffline = renderOffline,
+                .saveProject = saveProject,
+                .openProject = openProject,
+                .uiTree = uiTree,
+                .click = click,
+                .key = key,
+                .screenshot = screenshot,
+            };
+        };
+        return .{ .ptr = impl, .vtable = &S.vt };
+    }
+};
+
+// ------------------------------------------------------------------ jobs and mailbox
+
+pub const Request = union(enum) {
+    command: core.Command,
+    /// `eq_set_band` with a partial `value`: the UI thread reads the band (Host.eqBand), merges
+    /// the sent fields over it, then applies `set_eq_band`. `value` was validated on the MCP
+    /// thread and lives in the job arena.
+    eq_band_patch: struct { device: core.Id, band: u8, value: std.json.Value },
+    undo,
+    redo,
+    project_get,
+    transport: Transport,
+    status,
+    import_audio: []const u8,
+    render_offline: struct { range: Range, path: []const u8 },
+    save: []const u8,
+    open: []const u8,
+    ui_tree,
+    click: ClickTarget,
+    key: KeyEvent,
+    screenshot: ?[]const u8,
+};
+
+pub const Result = union(enum) { pending, json: []u8, png: []u8, err: []const u8 };
+
+pub const Job = struct {
+    req: Request,
+    /// Owned by the MCP thread; the UI thread uses it only while the MCP thread is blocked on
+    /// `done`, so there is never concurrent use.
+    arena: std.mem.Allocator,
+    done: Io.Event = .unset,
+    result: Result = .pending,
+};
+
+/// Bounded MPSC FIFO; the UI thread is the single consumer. A mutex is fine: neither side is the
+/// audio thread, and the UI side only ever `tryLock`s, so it never blocks a frame.
+pub const Mailbox = struct {
+    pub const capacity = 256;
+    mutex: Io.Mutex = .init,
+    items: [capacity]*Job = undefined,
+    head: usize = 0,
+    len: usize = 0,
+
+    pub fn post(m: *Mailbox, io: Io, job: *Job) error{Busy}!void {
+        m.mutex.lockUncancelable(io);
+        defer m.mutex.unlock(io);
+        if (m.len == capacity) return error.Busy;
+        m.items[(m.head + m.len) % capacity] = job;
+        m.len += 1;
+    }
+
+    /// UI thread: next job, or null if empty or the lock is held (try again next frame).
+    pub fn pop(m: *Mailbox, io: Io) ?*Job {
+        if (!m.mutex.tryLock()) return null;
+        defer m.mutex.unlock(io);
+        if (m.len == 0) return null;
+        const j = m.items[m.head];
+        m.head = (m.head + 1) % capacity;
+        m.len -= 1;
+        return j;
+    }
+
+    /// MCP thread: withdraw a job the UI thread has not taken yet (timeout). true = withdrawn.
+    pub fn cancel(m: *Mailbox, io: Io, job: *Job) bool {
+        m.mutex.lockUncancelable(io);
+        defer m.mutex.unlock(io);
+        var i: usize = 0;
+        while (i < m.len) : (i += 1) {
+            if (m.items[(m.head + i) % capacity] != job) continue;
+            var k = i;
+            while (k + 1 < m.len) : (k += 1) m.items[(m.head + k) % capacity] = m.items[(m.head + k + 1) % capacity];
+            m.len -= 1;
+            return true;
+        }
+        return false;
+    }
+
+    pub fn pending(m: *Mailbox, io: Io) usize {
+        m.mutex.lockUncancelable(io);
+        defer m.mutex.unlock(io);
+        return m.len;
+    }
+};
+
+/// Per-frame budget (R8 §10.2): at most `max_jobs` jobs or `max_ns` of work; the rest waits.
+pub const Budget = struct { max_jobs: usize = 32, max_ns: i96 = 2 * std.time.ns_per_ms };
+
+/// Call once per frame on the UI thread, after OS input and before animation/layout.
+/// Returns the number of jobs completed. Never blocks.
+pub fn service(mailbox: *Mailbox, io: Io, host: Host, budget: Budget) usize {
+    const t0 = Io.Timestamp.now(io, .awake).nanoseconds;
+    var n: usize = 0;
+    while (n < budget.max_jobs) {
+        if (n > 0 and Io.Timestamp.now(io, .awake).nanoseconds - t0 >= budget.max_ns) break;
+        const job = mailbox.pop(io) orelse break;
+        execute(host, job);
+        job.done.set(io);
+        n += 1;
+    }
+    return n;
+}
+
+/// Runs one job against the host (UI thread). Sets `job.result`; does not signal `done`.
+pub fn execute(host: Host, job: *Job) void {
+    const h = host.vtable;
+    const p = host.ptr;
+    if (job.req == .screenshot) {
+        job.result = if (h.screenshot(p, job.arena, job.req.screenshot)) |png| .{ .png = png } else |e| .{ .err = @errorName(e) };
+        return;
+    }
+    var aw: Io.Writer.Allocating = .init(job.arena);
+    var s: Stringify = .{ .writer = &aw.writer };
+    writeResult(host, job, &s) catch |e| {
+        job.result = .{ .err = @errorName(e) };
+        return;
+    };
+    job.result = .{ .json = aw.written() };
+}
+
+fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
+    const h = host.vtable;
+    const p = host.ptr;
+    switch (job.req) {
+        .command => |c| {
+            const r = try h.applyCommand(p, c);
+            try s.write(.{ .ok = true, .command = codec.commandName(c), .created = if (r.created == core.project.none) null else @as(?core.Id, r.created) });
+        },
+        .eq_band_patch => |pp| {
+            var band = try h.eqBand(p, pp.device, pp.band);
+            var diag: codec.Diag = .{};
+            try codec.mergeValue(core.EqBand, &band, pp.value, &diag);
+            const c: core.Command = .{ .set_eq_band = .{ .device = pp.device, .band = pp.band, .value = band } };
+            const r = try h.applyCommand(p, c);
+            try s.write(.{ .ok = true, .command = codec.commandName(c), .created = if (r.created == core.project.none) null else @as(?core.Id, r.created) });
+        },
+        .undo => try s.write(.{ .undone = try h.undo(p) }),
+        .redo => try s.write(.{ .redone = try h.redo(p) }),
+        .project_get => try h.projectJson(p, s),
+        .transport => |t| {
+            try h.transport(p, t);
+            try s.write(.{ .ok = true, .action = @tagName(t) });
+        },
+        .status => {
+            const st = h.status(p);
+            try s.write(.{
+                .playhead = st.playhead,
+                .playing = st.playing,
+                .recording = st.recording,
+                .loop = .{ .on = st.loop_on, .start = st.loop_start, .end = st.loop_end },
+                .meters = st.meters,
+            });
+        },
+        .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),
+        .render_offline => |r| {
+            try h.renderOffline(p, r.range, r.path);
+            try s.write(.{ .ok = true, .path = r.path, .start = r.range.start, .end = r.range.end });
+        },
+        .save => |path| {
+            try h.saveProject(p, path);
+            try s.write(.{ .ok = true, .path = path });
+        },
+        .open => |path| {
+            try h.openProject(p, path);
+            try s.write(.{ .ok = true, .path = path });
+        },
+        .ui_tree => try h.uiTree(p, s),
+        .click => |t| try s.write(try h.click(p, t)),
+        .key => |k| {
+            try h.key(p, k);
+            try s.write(.{ .ok = true, .key = k.key });
+        },
+        .screenshot => unreachable,
+    }
+}
+
+// ------------------------------------------------------------------ tests
+
+const testing = std.testing;
+
+test "mailbox FIFO, bound, cancel" {
+    const io = testing.io;
+    var mb: Mailbox = .{};
+    var jobs: [Mailbox.capacity + 1]Job = undefined;
+    for (&jobs) |*j| j.* = .{ .req = .status, .arena = testing.allocator };
+    for (jobs[0..Mailbox.capacity]) |*j| try mb.post(io, j);
+    try testing.expectError(error.Busy, mb.post(io, &jobs[Mailbox.capacity]));
+    try testing.expect(mb.cancel(io, &jobs[1]));
+    try testing.expect(!mb.cancel(io, &jobs[1]));
+    try testing.expectEqual(&jobs[0], mb.pop(io).?);
+    try testing.expectEqual(&jobs[2], mb.pop(io).?);
+    try testing.expectEqual(@as(usize, Mailbox.capacity - 3), mb.pending(io));
+}
+
+test "service respects job budget and Host.of defaults" {
+    const io = testing.io;
+    const Empty = struct {};
+    var e: Empty = .{};
+    const host = Host.of(Empty, &e);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var mb: Mailbox = .{};
+    var jobs: [5]Job = undefined;
+    for (&jobs) |*j| {
+        j.* = .{ .req = .undo, .arena = arena_state.allocator() };
+        try mb.post(io, j);
+    }
+    try testing.expectEqual(@as(usize, 3), service(&mb, io, host, .{ .max_jobs = 3 }));
+    try testing.expectEqual(@as(usize, 2), service(&mb, io, host, .{}));
+    try testing.expect(jobs[4].done.isSet());
+    try testing.expectEqualStrings("Unsupported", jobs[0].result.err);
+}

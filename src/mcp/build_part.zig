@@ -12,4 +12,20 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     mod.addImport("core", c.core);
     c.mcp = mod;
     c.addTests(b, "mcp", mod);
+
+    // End-to-end: real server on an ephemeral loopback port + fake Host + MCP client over HTTP.
+    // Part of `zig build test-mcp` (registered by addTests above).
+    const e2e_mod = b.createModule(.{
+        .root_source_file = b.path("tests/mcp/e2e.zig"),
+        .target = c.target,
+        .optimize = c.optimize,
+        .link_libc = true,
+    });
+    e2e_mod.addImport("core", c.core);
+    e2e_mod.addImport("mcp", mod);
+    const e2e = b.addTest(.{ .root_module = e2e_mod, .name = "mcp-e2e" });
+    const run_e2e = b.addRunArtifact(e2e);
+    run_e2e.has_side_effects = true; // binds a socket; never cache
+    const step = b.top_level_steps.get("test-mcp").?;
+    step.step.dependOn(&run_e2e.step);
 }

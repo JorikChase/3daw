@@ -1,0 +1,549 @@
+//! Reflection over `core.Command`: tool names, JSON input schemas, JSON -> Command decoding and
+//! Command/Project -> JSON encoding. Everything is derived from the Zig types at comptime, so a new
+//! `Command` variant (or a new field) becomes an MCP tool with a correct schema automatically.
+//!
+//! Naming rule: the variant tag is split on `_`; the first word that is a known noun
+//! (`track`, `clip`, `device`, `eq`) becomes the namespace and the remaining words the verb.
+//! Variants without a noun live in `project_`. Names match `^[a-zA-Z0-9_-]{1,128}$` (Claude API).
+//!   add_track -> track_add, set_track_gain -> track_set_gain, move_clip -> clip_move,
+//!   set_eq_band -> eq_set_band, set_tempo -> project_set_tempo.
+const std = @import("std");
+const core = @import("core");
+
+const Command = core.Command;
+const Name = core.Name;
+const Stringify = std.json.Stringify;
+
+pub const nouns = [_][]const u8{ "track", "clip", "device", "eq" };
+
+pub fn commandToolName(comptime field: []const u8) []const u8 {
+    return comptime blk: {
+        @setEvalBranchQuota(20_000);
+        var words: [16][]const u8 = undefined;
+        var n: usize = 0;
+        var it = std.mem.splitScalar(u8, field, '_');
+        while (it.next()) |w| {
+            words[n] = w;
+            n += 1;
+        }
+        var noun_i: ?usize = null;
+        outer: for (words[0..n], 0..) |w, i| {
+            for (nouns) |nn| if (std.mem.eql(u8, w, nn)) {
+                noun_i = i;
+                break :outer;
+            };
+        }
+        var out: []const u8 = "project_" ++ field;
+        if (noun_i) |k| {
+            var verb: []const u8 = "";
+            for (words[0..n], 0..) |w, i| {
+                if (i == k) continue;
+                verb = if (verb.len == 0) w else verb ++ "_" ++ w;
+            }
+            if (verb.len == 0) verb = "set";
+            out = words[k] ++ "_" ++ verb;
+        }
+        const final: [out.len]u8 = out[0..out.len].*;
+        break :blk &final;
+    };
+}
+
+pub const CommandTool = struct { tool: []const u8, field: []const u8 };
+
+pub const command_tools: [@typeInfo(Command).@"union".fields.len]CommandTool = blk: {
+    const fields = @typeInfo(Command).@"union".fields;
+    var arr: [fields.len]CommandTool = undefined;
+    for (fields, 0..) |f, i| arr[i] = .{ .tool = commandToolName(f.name), .field = f.name };
+    break :blk arr;
+};
+
+pub fn isCommandTool(name: []const u8) bool {
+    for (command_tools) |t| if (std.mem.eql(u8, t.tool, name)) return true;
+    return false;
+}
+
+// ------------------------------------------------------------------ decoding
+
+pub const DecodeError = error{ MissingField, UnknownField, WrongType, OutOfRange, BadEnum, NameTooLong, OutOfMemory };
+
+/// Where a decode error happened (last field name visited), for the tool error message.
+pub const Diag = struct { field: []const u8 = "" };
+
+/// Decodes `args` for command tool `name`. Returns null if `name` is not a command tool.
+pub fn decodeCommand(name: []const u8, args: std.json.Value, diag: *Diag) DecodeError!?Command {
+    inline for (@typeInfo(Command).@"union".fields) |f| {
+        if (std.mem.eql(u8, name, comptime commandToolName(f.name))) {
+            return @unionInit(Command, f.name, try decodeValue(f.type, args, diag));
+        }
+    }
+    return null;
+}
+
+pub fn decodeValue(comptime T: type, v: std.json.Value, diag: *Diag) DecodeError!T {
+    if (T == []const u8) return if (v == .string) v.string else error.WrongType; // borrowed from the parsed JSON
+    if (T == Name) {
+        if (v != .string) return error.WrongType;
+        if (v.string.len > @as(Name, .{}).buf.len) return error.NameTooLong;
+        return Name.from(v.string);
+    }
+    switch (@typeInfo(T)) {
+        .bool => return if (v == .bool) v.bool else error.WrongType,
+        .int => return switch (v) {
+            .integer => |i| std.math.cast(T, i) orelse error.OutOfRange,
+            .float => |x| if (@floor(x) == x and x >= @as(f64, @floatFromInt(std.math.minInt(T))) and x <= @as(f64, @floatFromInt(std.math.maxInt(T))))
+                @intFromFloat(x)
+            else
+                error.OutOfRange,
+            .number_string => |s| std.fmt.parseInt(T, s, 10) catch error.OutOfRange,
+            else => error.WrongType,
+        },
+        .float => return switch (v) {
+            .integer => |i| @floatFromInt(i),
+            .float => |x| @floatCast(x),
+            .number_string => |s| std.fmt.parseFloat(T, s) catch error.WrongType,
+            else => error.WrongType,
+        },
+        .@"enum" => {
+            if (v != .string) return error.WrongType;
+            return std.meta.stringToEnum(T, v.string) orelse error.BadEnum;
+        },
+        .optional => |o| return if (v == .null) null else try decodeValue(o.child, v, diag),
+        .array => |a| {
+            if (v != .array or v.array.items.len != a.len) return error.WrongType;
+            var out: T = undefined;
+            for (&out, v.array.items) |*o, item| o.* = try decodeValue(a.child, item, diag);
+            return out;
+        },
+        .@"struct" => |s| {
+            // `null` and `[]` (what some clients send for "no arguments") count as `{}`
+            const empty: std.json.Value = .{ .object = .empty };
+            const obj = (if (v == .null or (v == .array and v.array.items.len == 0)) empty else v);
+            if (obj != .object) return error.WrongType;
+            var it = obj.object.iterator();
+            while (it.next()) |e| {
+                const known = inline for (s.fields) |f| {
+                    if (std.mem.eql(u8, f.name, e.key_ptr.*)) break true;
+                } else false;
+                if (!known) {
+                    diag.field = e.key_ptr.*;
+                    return error.UnknownField;
+                }
+            }
+            var out: T = undefined;
+            inline for (s.fields) |f| {
+                diag.field = f.name;
+                if (obj.object.get(f.name)) |fv| {
+                    @field(out, f.name) = try decodeValue(f.type, fv, diag);
+                } else if (comptime f.defaultValue()) |d| {
+                    @field(out, f.name) = d;
+                } else if (@typeInfo(f.type) == .optional) {
+                    @field(out, f.name) = null;
+                } else return error.MissingField;
+            }
+            return out;
+        },
+        else => @compileError("mcp codec: unsupported command field type " ++ @typeName(T)),
+    }
+}
+
+/// Partial update: overwrite only the struct fields present in `v` (an object), keep the rest.
+pub fn mergeValue(comptime T: type, dst: *T, v: std.json.Value, diag: *Diag) DecodeError!void {
+    if (v == .null or (v == .array and v.array.items.len == 0)) return;
+    if (v != .object) return error.WrongType;
+    var it = v.object.iterator();
+    while (it.next()) |e| {
+        diag.field = e.key_ptr.*;
+        inline for (@typeInfo(T).@"struct".fields) |f| {
+            if (std.mem.eql(u8, f.name, e.key_ptr.*)) {
+                @field(dst, f.name) = try decodeValue(f.type, e.value_ptr.*, diag);
+                break;
+            }
+        } else return error.UnknownField;
+    }
+}
+
+// Partial fields on the wire: only `set_eq_band.value` in M1 (merged over Host.eqBand on the UI
+// thread). Every other defaulted field belongs to a create command (add_track, add_clip,
+// add_device) or is ignored for its target (set_view_mode.id with target=global).
+
+// ------------------------------------------------------------------ encoding
+
+fn isArrayList(comptime T: type) bool {
+    return @typeInfo(T) == .@"struct" and @hasField(T, "items") and @hasField(T, "capacity");
+}
+
+/// Generic JSON writer for core types: Name -> string, enums -> tag name, optionals -> null,
+/// ArrayLists -> arrays of their items, structs -> objects.
+pub fn writeValue(s: *Stringify, value: anytype) Stringify.Error!void {
+    const T = @TypeOf(value);
+    if (T == Name) return s.write(value.slice());
+    if (comptime isArrayList(T)) {
+        try s.beginArray();
+        for (value.items) |item| try writeValue(s, item);
+        return s.endArray();
+    }
+    switch (@typeInfo(T)) {
+        .optional => return if (value) |x| writeValue(s, x) else s.write(null),
+        .@"enum" => return s.write(@tagName(value)),
+        .array => {
+            try s.beginArray();
+            for (value) |item| try writeValue(s, item);
+            return s.endArray();
+        },
+        .@"struct" => |st| {
+            try s.beginObject();
+            inline for (st.fields) |f| {
+                try s.objectField(f.name);
+                try writeValue(s, @field(value, f.name));
+            }
+            return s.endObject();
+        },
+        .@"union" => {
+            try s.beginObject();
+            switch (value) {
+                inline else => |payload, tag| {
+                    try s.objectField(@tagName(tag));
+                    try writeValue(s, payload);
+                },
+            }
+            return s.endObject();
+        },
+        else => return s.write(value),
+    }
+}
+
+/// Writes a command's arguments as the JSON object its tool accepts.
+pub fn writeCommandArgs(s: *Stringify, cmd: Command) Stringify.Error!void {
+    switch (cmd) {
+        inline else => |payload| try writeValue(s, payload),
+    }
+}
+
+pub fn commandName(cmd: Command) []const u8 {
+    return switch (cmd) {
+        inline else => |_, tag| comptime commandToolName(@tagName(tag)),
+    };
+}
+
+/// Read-only JSON snapshot of a project (schema `3daw.project/0`). Hosts can implement
+/// `Host.projectJson` with this one call.
+pub fn writeProjectJson(s: *Stringify, p: *const core.Project) Stringify.Error!void {
+    try s.beginObject();
+    try s.objectField("schema");
+    try s.write("3daw.project/0");
+    try s.objectField("ticks_per_quarter");
+    try s.write(core.time.ticks_per_quarter);
+    inline for (@typeInfo(core.Project).@"struct".fields) |f| {
+        if (comptime std.mem.eql(u8, f.name, "next_id")) continue;
+        try s.objectField(f.name);
+        try writeValue(s, @field(p, f.name));
+    }
+    try s.endObject();
+}
+
+// ------------------------------------------------------------------ JSON schema
+
+fn fieldDescription(comptime name: []const u8) ?[]const u8 {
+    const table = .{
+        .{ "start", "Timeline position in ticks (705600 per quarter note)." },
+        .{ "length", "Length in ticks (705600 per quarter note), > 0." },
+        .{ "offset", "Offset into the media in sample frames." },
+        .{ "track", "Track id (from project_get or track.add's `created`)." },
+        .{ "clip", "Clip id." },
+        .{ "device", "Device id (from device.add's `created`)." },
+        .{ "media", "Media id (from media_import)." },
+        .{ "db", "Gain in dB, -150..24." },
+        .{ "pan", "Pan, -1 (left) .. 1 (right)." },
+        .{ "color", "0xRRGGBB as an integer." },
+        .{ "index", "Position in the list; omitted = append." },
+        .{ "band", "EQ band index, 0..7." },
+        .{ "bpm", "Tempo, 20..999 BPM." },
+        .{ "on", "true / false." },
+        .{ "value", "Partial band update: only the fields you send change; the others keep their current values." },
+        .{ "freq_hz", "10..30000 Hz." },
+        .{ "gain_db", "-30..30 dB." },
+        .{ "q", "0.01..40." },
+        .{ "slope_db", "Cut slope dB/oct, 6..96, multiple of 6." },
+        .{ "mode", "View mode; null = inherit." },
+        .{ "id", "Track or clip id for target track/clip; ignored for global." },
+    };
+    inline for (table) |e| if (comptime std.mem.eql(u8, e[0], name)) return e[1];
+    return null;
+}
+
+fn writeType(s: *Stringify, comptime base: []const u8, nullable: bool) !void {
+    try s.objectField("type");
+    if (nullable) try s.write(.{ base, "null" }) else try s.write(base);
+}
+
+/// JSON Schema (draft 2020-12 subset) for a command field type.
+pub fn writeSchema(s: *Stringify, comptime T: type, nullable: bool, desc: ?[]const u8) Stringify.Error!void {
+    try s.beginObject();
+    if (desc) |d| {
+        try s.objectField("description");
+        try s.write(d);
+    }
+    if (T == []const u8) {
+        try writeType(s, "string", nullable);
+        return s.endObject();
+    }
+    if (T == Name) {
+        try writeType(s, "string", nullable);
+        try s.objectField("maxLength");
+        try s.write(@as(Name, .{}).buf.len);
+        return s.endObject();
+    }
+    switch (@typeInfo(T)) {
+        .bool => try writeType(s, "boolean", nullable),
+        .int => |i| {
+            try writeType(s, "integer", nullable);
+            if (i.bits <= 32) {
+                try s.objectField("minimum");
+                try s.write(std.math.minInt(T));
+                try s.objectField("maximum");
+                try s.write(std.math.maxInt(T));
+            } else if (i.signedness == .unsigned) {
+                try s.objectField("minimum");
+                try s.write(0);
+            }
+        },
+        .float => try writeType(s, "number", nullable),
+        .@"enum" => |e| {
+            try writeType(s, "string", nullable);
+            try s.objectField("enum");
+            try s.beginArray();
+            inline for (e.fields) |f| try s.write(f.name);
+            if (nullable) try s.write(null);
+            try s.endArray();
+        },
+        // struct fields unwrap optionals before recursing (see .@"struct" below)
+        .optional => @compileError("mcp codec: nested optional " ++ @typeName(T)),
+        .array => |a| {
+            try writeType(s, "array", nullable);
+            try s.objectField("items");
+            try writeSchema(s, a.child, false, null);
+            try s.objectField("minItems");
+            try s.write(a.len);
+            try s.objectField("maxItems");
+            try s.write(a.len);
+        },
+        .@"struct" => |st| {
+            try writeType(s, "object", nullable);
+            try s.objectField("properties");
+            try s.beginObject();
+            inline for (st.fields) |f| {
+                try s.objectField(f.name);
+                const opt = @typeInfo(f.type) == .optional;
+                const Inner = if (opt) @typeInfo(f.type).optional.child else f.type;
+                // a struct may document its fields with `pub const docs = .{ .field = "..." }`
+                var d: ?[]const u8 = comptime if (@hasDecl(T, "docs") and @hasField(@TypeOf(T.docs), f.name)) @field(T.docs, f.name) else fieldDescription(f.name);
+                if (comptime f.defaultValue() != null and @typeInfo(f.type) != .optional) {
+                    // keep schema compact: defaults are listed in the description instead of `default`
+                    d = d orelse "Optional.";
+                }
+                try writeSchema(s, Inner, opt, d);
+            }
+            try s.endObject();
+            try s.objectField("required");
+            try s.beginArray();
+            inline for (st.fields) |f| {
+                if (comptime f.defaultValue() == null and @typeInfo(f.type) != .optional) try s.write(f.name);
+            }
+            try s.endArray();
+            try s.objectField("additionalProperties");
+            try s.write(false);
+        },
+        else => @compileError("mcp codec: unsupported schema type " ++ @typeName(T)),
+    }
+    return s.endObject();
+}
+
+// ------------------------------------------------------------------ tests
+
+const testing = std.testing;
+
+/// A non-default sample value for every type a Command can contain.
+fn sample(comptime T: type, comptime salt: u32) T {
+    if (T == Name) return Name.from("n" ++ std.fmt.comptimePrint("{d}", .{salt}));
+    return switch (@typeInfo(T)) {
+        .bool => true,
+        .int => @intCast(@min(std.math.maxInt(T), 3 + salt)),
+        .float => @as(T, 1.5) + @as(T, @floatFromInt(salt)),
+        .@"enum" => |e| @enumFromInt(e.fields[e.fields.len - 1].value),
+        .optional => |o| sample(o.child, salt),
+        .array => |a| blk: {
+            var out: T = undefined;
+            for (&out, 0..) |*o, i| o.* = sample(a.child, salt + @as(u32, @intCast(i)));
+            break :blk out;
+        },
+        .@"struct" => |st| blk: {
+            var out: T = undefined;
+            inline for (st.fields, 0..) |f, i| @field(out, f.name) = sample(f.type, salt + i);
+            break :blk out;
+        },
+        else => @compileError("no sample for " ++ @typeName(T)),
+    };
+}
+
+fn deepEql(a: anytype, b: @TypeOf(a)) bool {
+    const T = @TypeOf(a);
+    if (T == Name) return std.mem.eql(u8, a.slice(), b.slice());
+    return switch (@typeInfo(T)) {
+        .optional => if (a) |x| (if (b) |y| deepEql(x, y) else false) else b == null,
+        .array => for (a, b) |x, y| {
+            if (!deepEql(x, y)) break false;
+        } else true,
+        .@"struct" => |st| inline for (st.fields) |f| {
+            if (!deepEql(@field(a, f.name), @field(b, f.name))) break false;
+        } else true,
+        .@"union" => switch (a) {
+            inline else => |pa, tag| if (std.meta.activeTag(b) != tag) false else deepEql(pa, @field(b, @tagName(tag))),
+        },
+        else => std.meta.eql(a, b),
+    };
+}
+
+fn roundTrip(cmd: Command) !void {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    var s: Stringify = .{ .writer = &aw.writer };
+    try writeCommandArgs(&s, cmd);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw.written(), .{});
+    var diag: Diag = .{};
+    const back = (try decodeCommand(commandName(cmd), v, &diag)) orelse return error.NotACommandTool;
+    if (!deepEql(cmd, back)) {
+        std.debug.print("round trip mismatch for {s}: {s}\n", .{ commandName(cmd), aw.written() });
+        return error.RoundTripMismatch;
+    }
+}
+
+test "every Command variant round-trips JSON <-> Command" {
+    inline for (@typeInfo(Command).@"union".fields, 0..) |f, i| {
+        // all fields set (optionals non-null)
+        try roundTrip(@unionInit(Command, f.name, sample(f.type, i)));
+        // optionals null
+        var p = sample(f.type, i + 7);
+        inline for (@typeInfo(f.type).@"struct".fields) |sf| {
+            if (@typeInfo(sf.type) == .optional) @field(p, sf.name) = null;
+        }
+        try roundTrip(@unionInit(Command, f.name, p));
+    }
+}
+
+test "omitted defaulted/optional fields decode to defaults" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), "{\"name\":\"Drums\"}", .{});
+    var diag: Diag = .{};
+    const c = (try decodeCommand("track_add", v, &diag)).?;
+    try testing.expectEqualStrings("Drums", c.add_track.name.slice());
+    try testing.expectEqual(@as(u32, 0x8f9aa3), c.add_track.color);
+    try testing.expectEqual(@as(?u32, null), c.add_track.index);
+}
+
+test "decode errors: missing, unknown, wrong type, range, enum, long name" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var diag: Diag = .{};
+    const P = struct {
+        fn val(al: std.mem.Allocator, src: []const u8) std.json.Value {
+            return std.json.parseFromSliceLeaky(std.json.Value, al, src, .{}) catch unreachable;
+        }
+    };
+    try testing.expectError(error.MissingField, decodeCommand("track_set_gain", P.val(a, "{\"track\":1}"), &diag));
+    try testing.expectEqualStrings("db", diag.field);
+    try testing.expectError(error.UnknownField, decodeCommand("track_set_gain", P.val(a, "{\"track\":1,\"db\":0,\"dB\":3}"), &diag));
+    try testing.expectEqualStrings("dB", diag.field);
+    try testing.expectError(error.WrongType, decodeCommand("track_set_gain", P.val(a, "{\"track\":\"1\",\"db\":0}"), &diag));
+    try testing.expectError(error.OutOfRange, decodeCommand("track_set_input", P.val(a, "{\"track\":1,\"input\":300}"), &diag));
+    try testing.expectError(error.BadEnum, decodeCommand("device_add", P.val(a, "{\"track\":1,\"kind\":\"reverb\"}"), &diag));
+    try testing.expectError(error.NameTooLong, decodeCommand("track_rename", P.val(a, "{\"track\":1,\"name\":\"" ++ "x" ** 49 ++ "\"}"), &diag));
+    try testing.expectEqual(@as(?Command, null), try decodeCommand("track_nope", P.val(a, "{}"), &diag));
+    // integral floats are accepted for integers, integers for floats
+    const c = (try decodeCommand("track_set_gain", P.val(a, "{\"track\":2.0,\"db\":-6}"), &diag)).?;
+    try testing.expectEqual(@as(u64, 2), c.set_track_gain.track);
+    try testing.expectEqual(@as(f32, -6), c.set_track_gain.db);
+}
+
+test "tool names follow the noun_verb rule and are unique" {
+    try testing.expectEqualStrings("track_add", commandToolName("add_track"));
+    try testing.expectEqualStrings("track_set_gain", commandToolName("set_track_gain"));
+    try testing.expectEqualStrings("clip_move", commandToolName("move_clip"));
+    try testing.expectEqualStrings("eq_set_band", commandToolName("set_eq_band"));
+    try testing.expectEqualStrings("device_set_bypass", commandToolName("set_device_bypass"));
+    try testing.expectEqualStrings("project_set_tempo", commandToolName("set_tempo"));
+    try testing.expectEqualStrings("project_set_view_mode", commandToolName("set_view_mode"));
+    for (command_tools, 0..) |a, i| for (command_tools[i + 1 ..]) |b| try testing.expect(!std.mem.eql(u8, a.tool, b.tool));
+}
+
+test "schema for every command is valid JSON with matching required fields" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    inline for (@typeInfo(Command).@"union".fields) |f| {
+        var aw: std.Io.Writer.Allocating = .init(arena);
+        var s: Stringify = .{ .writer = &aw.writer };
+        try writeSchema(&s, f.type, false, null);
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw.written(), .{});
+        try testing.expectEqualStrings("object", v.object.get("type").?.string);
+        const props = v.object.get("properties").?.object;
+        const st = @typeInfo(f.type).@"struct";
+        try testing.expectEqual(st.fields.len, props.count());
+        var n_required: usize = 0;
+        inline for (st.fields) |sf| {
+            if (sf.defaultValue() == null and @typeInfo(sf.type) != .optional) n_required += 1;
+        }
+        try testing.expectEqual(n_required, v.object.get("required").?.array.items.len);
+    }
+    // spot checks: enum, nested struct, Name, nullable
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    var s: Stringify = .{ .writer = &aw.writer };
+    try writeSchema(&s, @FieldType(Command, "set_eq_band"), false, null);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw.written(), .{});
+    const value = v.object.get("properties").?.object.get("value").?.object;
+    const kind = value.get("properties").?.object.get("kind").?.object;
+    try testing.expectEqual(@as(usize, 6), kind.get("enum").?.array.items.len);
+    try testing.expectEqualStrings("number", value.get("properties").?.object.get("q").?.object.get("type").?.string);
+
+    var aw2: std.Io.Writer.Allocating = .init(arena);
+    var s2: Stringify = .{ .writer = &aw2.writer };
+    try writeSchema(&s2, @FieldType(Command, "set_view_mode"), false, null);
+    const v2 = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw2.written(), .{});
+    const mode = v2.object.get("properties").?.object.get("mode").?.object;
+    try testing.expectEqual(std.json.Value.null, mode.get("enum").?.array.items[4]);
+}
+
+test "mergeValue keeps omitted fields" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), "{\"gain_db\":-3}", .{});
+    var b: core.EqBand = .{ .on = true, .freq_hz = 3000, .q = 2 };
+    var diag: Diag = .{};
+    try mergeValue(core.EqBand, &b, v, &diag);
+    try testing.expect(b.on);
+    try testing.expectEqual(@as(f32, 3000), b.freq_hz);
+    try testing.expectEqual(@as(f32, -3), b.gain_db);
+    const bad = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), "{\"gain\":1}", .{});
+    try testing.expectError(error.UnknownField, mergeValue(core.EqBand, &b, bad, &diag));
+}
+
+test "project json snapshot" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/a.wav", 48_000, 2, 1000);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Vox") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 5, .length = 10 } });
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var aw: std.Io.Writer.Allocating = .init(arena_state.allocator());
+    var s: Stringify = .{ .writer = &aw.writer };
+    try writeProjectJson(&s, &p);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), aw.written(), .{});
+    const tr = v.object.get("tracks").?.array.items[0].object;
+    try testing.expectEqualStrings("Vox", tr.get("name").?.string);
+    try testing.expectEqual(@as(i64, 5), tr.get("clips").?.array.items[0].object.get("start").?.integer);
+}
