@@ -25,6 +25,7 @@ art or trademarks (D6); every dependency gets its license checked against AGPL-3
 | R8  | MCP & automated testing: MCP server inside a realtime app (off the audio thread), tool/resource schema, UI-tree schema, input injection, screenshots, golden-audio diffing, UX workflow test runner, mod loading. | 10 | Minimal MCP server in Zig answering `get_ui_tree` / `click` / `screenshot` against R4's window |
 | R9  | UX & motion research: design and transitions across audio apps (Live, Bitwig, FL, Logic, Reaper) and best-in-class non-audio tools; principles, motion durations/easings, density rules → tokens. | 5.9, 12 | Updated `design/tokens.json` + palette page demos |
 | R10 | File formats & export: `.als` structure (XML) read/write, Live 12 export options (formats, bit depths, stems, MIDI), codec libs and licenses. | 11 | Parse a real `.als` and list tracks/clips/devices |
+| R11 | Royalty-free sound libraries & licences: Freesound, Openverse, Pixabay (no audio API), others; source-plugin interface; ⌘K/browser results; licence record + credits file. | 14 | CLI searching Openverse (Freesound needs `FREESOUND_API_KEY`) and writing a credits file |
 
 Launch order: all ten can start in parallel — they write to separate files.
 Cross-thread dependencies: R8 uses R4's window; R7's rack model feeds R6's CRDT schema.

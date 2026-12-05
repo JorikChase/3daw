@@ -1,0 +1,6 @@
+audacity/
+audacity-3.7/
+build*/
+*.log
+shim/.zig-cache/
+shim/zig-out/

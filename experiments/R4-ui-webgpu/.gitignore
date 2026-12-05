@@ -1,0 +1,6 @@
+# Downloaded SDKs/fonts (./fetch-deps.sh), build output, large regenerable results
+deps/
+zig-out/
+.zig-cache/
+results/*.png
+results/ui-tree.json

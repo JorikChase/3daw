@@ -1,3 +1,4 @@
+<meta charset="utf-8">
 <title>3DAW Palette</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,10 +15,10 @@
 }
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
   --bg: #c9cacd; --panel: #d6d7d9; --raised: #bfc0c3; --inset: #e9e9ea; --line: #9fa0a4;
-  --fg: #151618; --fg2: #45464a; --dim: #7b7c80; --accent: #c46f00; color-scheme: light; } }
+  --fg: #151618; --fg2: #45464a; --dim: #7b7c80; --accent: #9a5500; color-scheme: light; } }
 :root[data-theme="light"] {
   --bg: #c9cacd; --panel: #d6d7d9; --raised: #bfc0c3; --inset: #e9e9ea; --line: #9fa0a4;
-  --fg: #151618; --fg2: #45464a; --dim: #7b7c80; --accent: #c46f00; color-scheme: light; }
+  --fg: #151618; --fg2: #45464a; --dim: #7b7c80; --accent: #9a5500; color-scheme: light; }
 
 body { background: var(--bg); color: var(--fg); font: 13px/1.5 var(--f-ui); }
 .wrap { max-width: 1080px; margin: 0 auto; padding-block: 28px 64px;
@@ -95,6 +96,61 @@ ul.rules { margin: 0; padding-left: 18px; color: var(--fg2); max-width: 70ch; di
 .toast { position: fixed; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%); background: var(--raised); color: var(--fg); border: 1px solid var(--line); padding: 6px 12px; border-radius: 4px; font: 11px var(--f-val); }
 .err { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .ph { transition: none !important; } }
+
+/* R9 additions: density, interaction, presence, focus vs selection, rack/node morph */
+.ctl { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+.row.k4 { grid-template-columns: minmax(150px, max-content) 80px 1fr; } .row.k4 code:first-child { overflow-wrap: anywhere; }
+.th.focus { outline: var(--t-focus-w, 2px) solid var(--t-focus-ring); outline-offset: calc(-1 * var(--t-focus-w, 2px) - var(--t-focus-o, 1px)); }
+.psel { position: absolute; top: 2px; bottom: 2px; border-radius: 2px; pointer-events: none; }
+.edge { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: 10px; color: #111; padding: 0 5px; border-radius: 999px; }
+.fs { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.fs .cell { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 10px; display: grid; gap: 8px; }
+.fs .cell small { color: var(--dim); font-size: 11px; }
+.fs .demo { height: 32px; border-radius: 2px; position: relative; }
+.morph { position: relative; height: 210px; background: var(--t-surface-panel); border: 1px solid var(--t-line-divider); border-radius: 4px; overflow: hidden; }
+.morph .dev { position: absolute; width: 104px; height: 64px; background: var(--t-surface-raised); border: 1px solid var(--t-line-divider); border-radius: 2px; font: 11px var(--f-ui); color: var(--t-text-primary); }
+.morph .dev b { display: block; font-weight: 500; padding: 3px 6px; background: var(--t-surface-hover); }
+.morph .dev i { display: block; font-style: normal; padding: 3px 6px; color: var(--t-text-secondary); font-size: 10px; }
+.morph svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.morph .lbl { position: absolute; left: 8px; bottom: 6px; font: 10px var(--f-val); color: var(--t-text-dim); }
+.pres { position: relative; height: 90px; background: var(--t-surface-inset); border: 1px solid var(--t-line-divider); border-radius: 4px; overflow: hidden; }
+.pres .cursor { transition: none; }
+/* D26-D36 additions: waveforms, areas, glass overlays, zoom, accent picker */
+.ctl label { color: var(--fg2); font-size: 11px; display: inline-flex; gap: 6px; align-items: center; }
+.ctl select, .ctl input[type=color] { font: 11px var(--f-ui); background: var(--inset); color: var(--fg); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; height: 24px; }
+.ctl input[type=color] { width: 32px; padding: 1px; }
+.ctl .warn { color: var(--accent); font: 11px var(--f-val); }
+.pv { position: relative; }
+.clip .body { position: absolute; inset: 14px 0 0; background: var(--t-waveform-body); }
+.clip .body svg { inset: 0; height: 100%; }
+.ramp { display: grid; grid-template-columns: 210px 1fr; gap: 10px; align-items: center; padding: 6px 10px; background: var(--panel); }
+.ramp .bar { height: 18px; border-radius: 2px; }
+.ramp .hz { grid-column: 2; display: flex; justify-content: space-between; font: 10px var(--f-val); color: var(--dim); margin-top: -6px; }
+.areas { display: grid; grid-template-rows: auto 1fr; height: 300px; }
+.areas .tabs { display: flex; gap: 1px; background: var(--t-workspace-tab); border-bottom: 1px solid var(--t-line-divider); }
+.areas .tabs span { padding: 0 12px; font-size: 11px; color: var(--t-text-secondary); display: flex; align-items: center; }
+.areas .tabs span.on { background: var(--t-workspace-tab-active); color: var(--t-text-primary); }
+.areas .body { display: grid; grid-template-columns: 180px 1fr; grid-template-rows: 1fr 96px; gap: 1px; background: var(--t-line-divider); min-height: 0; }
+.area { position: relative; background: var(--t-surface-panel); min-width: 0; min-height: 0; overflow: hidden; }
+.area .hd { display: flex; align-items: center; gap: 8px; padding: 0 6px; background: var(--t-area-header); color: var(--t-text-secondary); font-size: 11px; }
+.area.on .hd { background: var(--t-area-header-active); color: var(--t-text-primary); }
+.area .hd b { font-weight: 500; color: var(--t-text-primary); }
+.area .corner { position: absolute; width: 0; height: 0; border-style: solid; opacity: .55; }
+.area .corner.tl { left: 0; top: 0; border-width: var(--hs) var(--hs) 0 0; border-color: var(--t-text-dim) transparent transparent transparent; }
+.area .corner.br { right: 0; bottom: 0; border-width: 0 0 var(--hs) var(--hs); border-color: transparent transparent var(--t-text-dim) transparent; }
+.area .guide { position: absolute; top: 22px; bottom: 0; width: 1px; background: var(--t-area-split-guide); }
+.area .shade { position: absolute; inset: 0; background: var(--t-area-join-shade); display: grid; place-items: center; color: #fff; font-size: 11px; }
+.area .content { padding: 6px 8px; color: var(--t-text-secondary); font-size: 11px; display: grid; gap: 3px; }
+.glass { position: absolute; left: 50%; top: 40px; transform: translateX(-50%); max-width: calc(100% - 24px); overflow: hidden; color: var(--t-text-primary); font-size: 11px; z-index: 5; }
+.glass input { width: 100%; box-sizing: border-box; border: 0; border-bottom: 1px solid var(--t-overlay-border); background: transparent; color: inherit; font: 13px var(--f-ui); padding: 10px 12px; outline: none; }
+.glass .r { display: flex; justify-content: space-between; align-items: center; padding: 0 12px; }
+.glass .r i { font-style: normal; color: var(--t-text-secondary); font: 10px var(--f-val); }
+.glass .r.on { background: var(--t-accent-soft); }
+table.prop { width: 100%; border-collapse: collapse; font-size: 11px; }
+table.prop th, table.prop td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; background: var(--panel); }
+table.prop th { color: var(--fg2); font-weight: 500; }
+table.prop td:first-child { font: 11px var(--f-val); white-space: nowrap; }
+.pres .arrow { position: absolute; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 8px solid; transform: rotate(135deg); }
 </style>
 
 <div class="wrap">
@@ -108,18 +164,48 @@ ul.rules { margin: 0; padding-left: 18px; color: var(--fg2); max-width: 70ch; di
 
   <section>
     <h2>Arrangement preview <span>live, built from tokens</span></h2>
-    <p class="note">Ableton-baseline layout (D10) with the parts 3DAW adds: an automation lane, a shaper lane on a clip (D17) and collaborator presence (D14). The playhead moves with no easing, as the motion rules require.</p>
-    <div class="preview-scroll"><div class="app" id="app"></div></div>
+    <p class="note">Ableton-baseline layout (D10) with what 3DAW adds: rainbow waveforms (D28), an automation lane, a shaper lane on a clip (D17) and collaborator presence (D14). Panels are flat (D26); press ⌘K / Ctrl+K or the button for the glass command palette (D32). The playhead is drawn at its true position each frame; nothing animates (D36).</p>
+    <div class="ctl">
+      <label>Density <span class="seg" role="group" aria-label="Density" id="dens"></span></label>
+      <label>Waveform <select id="wf" aria-label="Waveform preset"></select></label>
+      <label>UI zoom <select id="zoom" aria-label="UI zoom"></select></label>
+      <label>Accent <input type="color" id="acc" aria-label="Accent colour (D29)"></label><span class="warn" id="accwarn"></span>
+      <div class="seg"><button id="cmdk" aria-pressed="false">⌘K</button></div>
+    </div>
+    <div class="preview-scroll pv" id="pv"><div class="app" id="app"></div></div>
   </section>
 
   <section>
     <h2>Colour <span id="cnt"></span></h2>
+    <p class="note" id="prov"></p>
     <div class="grid" id="colors"></div>
   </section>
 
   <section>
     <h2>Clip colours <span>16</span></h2>
     <div class="clips" id="clips"></div>
+  </section>
+
+  <section>
+    <h2>Waveform ramps <span>D28 · colour by spectral centroid, log Hz</span></h2>
+    <p class="note" id="wfnote"></p>
+    <div class="rows" id="ramps"></div>
+  </section>
+
+  <section>
+    <h2>Areas &amp; workspaces <span>D27 · Blender-style split/join, editor per area</span></h2>
+    <p class="note">Default workspace reproduces Live's layout. Corner hotspots (top-left, bottom-right) start a split or join; shown here mid-gesture: a split guide in the arrangement and a join shade over the detail area.</p>
+    <div class="preview-scroll"><div class="app areas" id="areas" style="min-width:640px"></div></div>
+    <div class="rows" id="arearows" style="margin-top:10px"></div>
+    <h2 style="margin-top:18px">Area rules</h2>
+    <ul class="rules" id="arules"></ul>
+  </section>
+
+  <section>
+    <h2>Overlays <span>D26 · the only place glass is allowed</span></h2>
+    <div class="rows" id="ovrows"></div>
+    <h2 style="margin-top:18px">Overlay rules</h2>
+    <ul class="rules" id="orules"></ul>
   </section>
 
   <section>
@@ -140,8 +226,39 @@ ul.rules { margin: 0; padding-left: 18px; color: var(--fg2); max-width: 70ch; di
   </section>
 
   <section>
-    <h2>Motion <span>press Play to compare</span></h2>
+    <h2>Focus, selection, drop <span>three states that must never look alike</span></h2>
+    <div class="fs" id="fs"></div>
+  </section>
+
+  <section>
+    <h2>Interaction <span>thresholds and delays</span></h2>
+    <div class="rows" id="inter"></div>
+    <h2 style="margin-top:18px">Interaction rules</h2>
+    <ul class="rules" id="irules"></ul>
+  </section>
+
+  <section>
+    <h2>Presence <span>remote cursors at cursor.rate; smoothing is proposal P-M2 (D36)</span></h2>
+    <div class="app pres" id="pres"></div>
+    <div class="rows" id="presrows" style="margin-top:10px"></div>
+    <h2 style="margin-top:18px">Presence rules</h2>
+    <ul class="rules" id="prules"></ul>
+  </section>
+
+  <section>
+    <h2>Rack ↔ node view <span>one model, two views (D12)</span></h2>
+    <p class="note">D36: the switch is instant. Tick the box to preview proposal P-M1 (boxes travel to their graph positions). It is shown for the decision only and is not a token.</p>
+    <div class="ctl"><div class="seg" role="group" aria-label="Rack view"><button id="mv-rack" aria-pressed="true">Rack</button><button id="mv-node" aria-pressed="false">Nodes</button></div>
+      <label><input type="checkbox" id="pm1"> Preview P-M1 morph (proposal)</label></div>
+    <div class="app morph" id="morph"></div>
+  </section>
+
+  <section>
+    <h2>Motion <span>D36 · almost none</span></h2>
+    <p class="note" id="mpolicy"></p>
     <div class="rows" id="motion"></div>
+    <h2 style="margin-top:18px">Animation proposals <span>motion.proposed · inactive (A10) · each needs its own decision</span></h2>
+    <table class="prop" id="props"></table>
     <h2 style="margin-top:18px">Motion rules</h2>
     <ul class="rules" id="rules"></ul>
   </section>
@@ -149,7 +266,7 @@ ul.rules { margin: 0; padding-left: 18px; color: var(--fg2); max-width: 70ch; di
 <div class="toast" id="toast" hidden></div>
 
 <script>
-let T = null, theme = "dark";
+let T = null, theme = "dark", dens = null, morphNode = false, wfp = null, zoom = 100, cmdk = false;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -165,24 +282,61 @@ function swatch(name, hex, use) {
 
 function applyAppVars() {
   const app = $("app"), c = T.themes[theme].color;
-  for (const [k, v] of Object.entries(c)) app.style.setProperty("--t-" + k.replace(/\./g, "-"), v.value);
+  const sz = T.size, apply = el => {
+    for (const [k, v] of Object.entries(c)) el.style.setProperty("--t-" + k.replace(/\./g, "-"), v.value);
+    if (sz["focus.ring.width"]) el.style.setProperty("--t-focus-w", sz["focus.ring.width"].value + "px");
+    if (sz["focus.ring.offset"]) el.style.setProperty("--t-focus-o", sz["focus.ring.offset"].value + "px");
+  };
+  document.querySelectorAll(".app").forEach(apply);
+  apply(app);
 }
+// Size lookup that honours the active density mode (falls back to the size tokens).
+function sizeOf(k) { const m = T.density && T.density.modes[dens]; return (m && m[k] != null) ? m[k] : T.size[k].value; }
+// Name-chip text: near-black or white, whichever contrasts more with the chip colour (presence rule).
+function fixInk() {
+  const L = c => { const m = c.match(/\d+(\.\d+)?/g).slice(0, 3).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]; };
+  document.querySelectorAll(".cursor, .peer, .edge").forEach(el => { const l = L(getComputedStyle(el).backgroundColor); el.style.color = (l + 0.05) / 0.0556 >= 1.05 / (l + 0.05) ? "#111111" : "#ffffff"; });
+}
+const pc = i => { const c = T.themes[theme].color; return (c["presence." + i] || c["presence.1"]).value; };
 
-function wave(seed, n = 64) {
-  let d = "M0 50 ";
-  for (let i = 0; i <= n; i++) { const a = Math.abs(Math.sin(i * 0.7 + seed) * Math.sin(i * 0.13 + seed * 2)) * 44 + 4; d += `L${(i / n) * 100} ${50 - a} `; }
-  for (let i = n; i >= 0; i--) { const a = Math.abs(Math.sin(i * 0.7 + seed) * Math.sin(i * 0.13 + seed * 2)) * 44 + 4; d += `L${(i / n) * 100} ${50 + a} `; }
-  return d + "Z";
+// ---- Colour helpers
+const hex2rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const rgb2hex = a => "#" + a.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
+const mix = (a, b, t) => rgb2hex(hex2rgb(a).map((v, i) => v + (hex2rgb(b)[i] - v) * t));   // t=0 -> a
+const lighten = (h, k) => k >= 0 ? mix(h, "#ffffff", k) : mix(h, "#000000", -k);
+const lum = h => { const m = hex2rgb(h).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]; };
+const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+
+// ---- Waveforms (D28): each slice coloured by its spectral centroid through the active ramp (log Hz).
+function rampAt(preset, hz, clip) {
+  const st = preset.stops.map(s => ({ hz: s.hz, c: s.color === "clip" ? lighten(clip, s.lighten || 0) : s.color }));
+  if (preset.mode === "solid" || st.length === 1) return st[0].c;
+  const x = Math.log(hz);
+  if (x <= Math.log(st[0].hz)) return st[0].c;
+  for (let i = 1; i < st.length; i++) if (x <= Math.log(st[i].hz)) return mix(st[i - 1].c, st[i].c, (x - Math.log(st[i - 1].hz)) / (Math.log(st[i].hz) - Math.log(st[i - 1].hz)));
+  return st[st.length - 1].c;
+}
+function waveSvg(seed, clip, n = 72) {
+  const preset = T.waveform.presets[wfp], a = T.waveform.alpha.value;
+  let r = "";
+  for (let i = 0; i < n; i++) {
+    const amp = Math.abs(Math.sin(i * 0.7 + seed) * Math.sin(i * 0.13 + seed * 2)) * 44 + 4;
+    // fake spectral centroid: transients bright, sustain dark, per-clip character from seed
+    const f = 0.5 + 0.45 * Math.sin(i * 0.31 + seed * 1.7) * Math.cos(i * 0.05 + seed);
+    const hz = 40 * Math.pow(12000 / 40, Math.max(0, Math.min(1, f)));
+    r += `<rect x="${(i / n) * 100}" y="${50 - amp}" width="${100 / n + 0.05}" height="${amp * 2}" fill="${rampAt(preset, hz, clip)}"/>`;
+  }
+  return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="opacity:${a}">${r}</svg>`;
 }
 
 function renderApp() {
-  const c = T.themes[theme].color, cc = T.clipColors, h = T.size["track.height.default"].value;
+  const c = T.themes[theme].color, cc = T.clipColors, h = sizeOf("track.height.default"), po = T.size["presence.outline"] ? T.size["presence.outline"].value : 1.5;
   const tracks = [
     { name: "1 Drums", sub: "Audio · Drum Rack", clips: [[0, 24, 4], [25, 24, 4], [50, 49, 4]], ht: h },
     { name: "2 Bass", sub: "Audio · Shaper lane", clips: [[12.5, 37, 1]], ht: h, shaper: true },
     { name: "3 Vox", sub: "Audio · Pitch Fix", clips: [[25, 50, 7]], ht: h, sel: [37.5, 12.5] },
     { name: "  Vox | Volume", sub: "Automation", auto: true, ht: Math.round(h * 0.75) },
-    { name: "4 Keys", sub: "MIDI · Instrument", clips: [[0, 12, 9], [50, 25, 9]], ht: T.size["track.height.min"].value }
+    { name: "4 Keys", sub: "MIDI · Instrument", clips: [[0, 12, 9], [50, 25, 9]], ht: sizeOf("track.height.min"), midi: true }
   ];
   let rows = "";
   tracks.forEach((t, i) => {
@@ -191,21 +345,24 @@ function renderApp() {
     (t.clips || []).forEach(([l, w, ci], j) => {
       const col = cc[ci];
       inner += `<div class="clip" style="left:${l}%;width:${w}%;background:${col}">` +
-        (t.ht > 30 ? `<div class="nm">${esc(t.name.replace(/^\d+ /, ""))} ${j + 1}</div><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="${wave(i * 3 + j)}" fill="rgba(0,0,0,.45)"/></svg>` : "") +
+        (t.ht > 30 ? `<div class="nm">${esc(t.name.replace(/^\d+ /, ""))} ${j + 1}</div><div class="body">${t.midi ? "" : waveSvg(i * 3 + j, col)}</div>` : "") +
         (t.shaper ? `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="inset:0;height:100%"><path d="${shaperPath()}" fill="none" stroke="${c["modulation"].value}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>` : "") +
         `</div>`;
     });
     if (t.auto) inner += `<svg class="lanesvg" viewBox="0 0 100 100" preserveAspectRatio="none"><polyline points="0,70 25,70 37.5,25 62.5,25 75,80 100,55" fill="none" stroke="${c["automation"].value}" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>` +
       [[25,70],[37.5,25],[62.5,25],[75,80]].map(([x,y]) => `<span style="position:absolute;left:calc(${x}% - 3px);top:calc(${y}% - 3px);width:6px;height:6px;border-radius:50%;background:${c["automation"].value}"></span>`).join("");
-    if (i === 2) inner += `<span class="cursor" style="left:58%;top:4px;background:${c["presence.1"].value}">Ana</span>`;
-    if (i === 0) inner += `<span class="cursor" style="left:81%;top:18px;background:${c["presence.2"].value}">Tom</span>`;
-    rows += `<div class="th" style="height:${t.ht}px"><b>${esc(t.name)}</b>${t.ht > 30 ? `<i>${esc(t.sub)}</i>` : ""}</div><div class="lane" style="height:${t.ht}px">${inner}</div>`;
+    if (i === 2) inner += `<span class="cursor" style="left:58%;top:4px;background:${pc(1)}">Ana</span>`;
+    if (i === 0) inner += `<span class="psel" style="left:25%;width:24%;outline:${po}px solid ${pc(2)}"></span><span class="cursor" style="left:41%;top:${Math.min(18, t.ht - 16)}px;background:${pc(2)}">Tom</span>`;
+    if (i === 4) inner += `<span class="edge" style="background:${pc(3)}">Mia →</span>`;
+    rows += `<div class="th${i === 1 ? " focus" : ""}" style="height:${t.ht}px"><b>${esc(t.name)}</b>${t.ht > 30 ? `<i>${esc(t.sub)}</i>` : ""}</div><div class="lane" style="height:${t.ht}px">${inner}</div>`;
   });
   $("app").innerHTML =
     `<div class="bar"><span class="dot" style="background:${c["state.play"].value}"></span><span class="dot" style="background:${c["state.record"].value}"></span>
       <span class="lcd" id="pos">1.1.1</span><span class="lcd">124.00</span><span class="grow"></span>
-      <span class="peer" style="background:${c["presence.1"].value}">Ana</span><span class="peer" style="background:${c["presence.2"].value}">Tom</span></div>
+      <span class="peer" style="background:${pc(1)}">Ana</span><span class="peer" style="background:${pc(2)}">Tom</span><span class="peer" style="background:${pc(3)}">Mia</span></div>
      <div class="arr" style="position:relative">${rows}<div class="ph" id="ph" style="left:112px"></div></div>`;
+  $("app").style.zoom = zoom / 100;
+  renderGlass();
   applyAppVars();
 }
 function shaperPath() { let d = ""; for (let b = 0; b < 8; b++) { const x = b * 12.5; d += `${b ? "L" : "M"}${x} 90 L${x + 1} 15 C${x + 4} 15 ${x + 7} 60 ${x + 12.5} 90 `; } return d; }
@@ -220,6 +377,7 @@ function tick(now) {
     const beat = Math.floor(p * bars * 4);
     $("pos").textContent = `${Math.floor(beat / 4) + 1}.${(beat % 4) + 1}.1`;
   }
+  presTick(now);
   requestAnimationFrame(tick);
 }
 
@@ -240,31 +398,188 @@ function renderTokens() {
   $("space").innerHTML = Object.entries(T.space).map(([k, v]) => `<div><i style="width:${Math.max(v, 1)}px"></i>${k}·${v}</div>`).join("") +
     Object.entries(T.radius).filter(([k]) => k !== "pill").map(([k, v]) => `<div><i style="width:28px;height:28px;border-radius:${v}px;background:var(--raised);border:1px solid var(--accent)"></i>r.${k}·${v}</div>`).join("");
   $("sizes").innerHTML = Object.entries(T.size).map(([k, v]) => `<div class="row"><code>${esc(k)}</code><code>${v.value}px</code><span class="s">${esc(v.use)}</span></div>`).join("");
-  const ease = T.motion.easing;
-  $("motion").innerHTML = Object.entries(T.motion.duration).map(([k, v]) =>
-    `<div class="mot"><code>${k} · ${v.value}ms</code><div class="track"><span class="puck" id="pk-${k}"></span></div><button data-dur="${v.value}" data-k="${k}">Play</button><div class="use">${esc(v.use)}</div></div>`).join("") +
-    `<div class="mot"><code>easing</code><span style="color:var(--fg2);font:11px var(--f-val);grid-column:2 / -1">${Object.entries(ease).map(([k, v]) => `${k}: ${esc(v.value)}`).join(" · ")}</span></div>`;
+  $("mpolicy").textContent = T.motion.policy || "";
+  const PR = (T.motion.proposed || {}).duration || {};
+  $("motion").innerHTML = Object.entries(T.motion.duration).map(([k, v]) => `<div class="row k4"><code>motion.duration.${esc(k)}</code><code>${v.value}ms</code><span class="s" title="${esc(v.use)}">${PR[k] ? `<span style="color:var(--dim)">inactive · proposed ${PR[k].value} ms (${esc(PR[k].id)})</span>` : esc(v.use)}</span></div>`).join("") +
+    Object.entries(T.motion.easing || {}).map(([k, v]) => `<div class="row k4"><code>motion.easing.${esc(k)}</code><code>${esc(v.value)}</code><span class="s">${esc(v.use)}</span></div>`).join("");
+  $("props").innerHTML = `<tr><th>ID</th><th>What</th><th>Proposal</th><th>Why</th></tr>` + ((T.motion.proposed || {}).list || []).map(p => `<tr><td>${esc(p.id)}</td><td>${esc(p.what)}</td><td>${esc(p.proposal)}</td><td>${esc(p.why)}</td></tr>`).join("");
   $("rules").innerHTML = T.motion.rules.map(r => `<li>${esc(r)}</li>`).join("");
+  renderExtra();
+}
+
+const numRows = (obj, prefix) => Object.entries(obj || {}).filter(([k, v]) => v && typeof v === "object" && "value" in v)
+  .map(([k, v]) => `<div class="row k4"><code>${esc(prefix + k)}</code><code>${esc(v.value)}${esc(v.unit || "")}</code><span class="s" title="${esc(v.use)}">${esc(v.use)}</span></div>`).join("");
+
+function renderExtra() {
+  const c = T.themes[theme].color, col = k => (c[k] || {}).value;
+  // Density switch
+  if (T.density) {
+    $("dens").innerHTML = Object.entries(T.density.modes).map(([k, m]) => `<button data-dens="${esc(k)}" aria-pressed="${k === dens}">${esc(m.label)}</button>`).join("");
+  }
+  // Focus / selection / drop
+  const fw = T.size["focus.ring.width"].value, fo = T.size["focus.ring.offset"].value;
+  $("fs").innerHTML = [
+    ["Keyboard focus", `outline:${fw}px solid ${col("focus.ring")};outline-offset:${fo}px;background:${col("surface.raised")}`, "focus.ring, outside the control"],
+    ["Selection (focused panel)", `background:${col("accent.soft")};outline:1px solid ${col("accent")}`, "accent.soft fill + accent edge"],
+    ["Selection (other panel)", `background:${col("selection.inactive")}`, "selection.inactive, no edge"],
+    ["Peer selection", `background:${col("surface.inset")};outline:${T.size["presence.outline"].value}px solid ${pc(1)}`, "presence colour outline, never fill"],
+    ["Drop target", `background:${col("drop.target")};outline:1px dashed ${col("accent")}`, "drop.target while dragging"]
+  ].map(([n, st, u]) => `<div class="cell"><div class="demo" style="${st}"></div><div><b style="font-weight:500">${n}</b><br><small>${u}</small></div></div>`).join("");
+  // Interaction
+  $("inter").innerHTML = numRows(T.interaction, "");
+  $("irules").innerHTML = (T.interaction.rules || []).map(r => `<li>${esc(r)}</li>`).join("");
+  // Presence
+  $("presrows").innerHTML = numRows(T.presence, "presence.");
+  $("prules").innerHTML = (T.presence.rules || []).map(r => `<li>${esc(r)}</li>`).join("");
+  $("pres").style.background = col("surface.inset");
+  $("pres").innerHTML = [1, 2, 3, 4, 5, 6, 7, 8].map(i => `<span class="cursor" id="pc${i}" style="background:${pc(i)};left:0;top:0">${["Ana","Tom","Mia","Leo","Kai","Zoe","Max","Ida"][i - 1]}</span>`).join("");
+  renderMorph(false);
+  renderD26();
+  fixInk();
+}
+
+function renderD26() {
+  const c = T.themes[theme].color;
+  // Waveform preset + ramps
+  const P = T.waveform.presets;
+  $("wf").innerHTML = Object.entries(P).map(([k, v]) => `<option value="${esc(k)}"${k === wfp ? " selected" : ""}>${esc(v.label)}</option>`).join("");
+  $("wfnote").textContent = T.waveform.use + ` Custom ramps: ${T.waveform.custom.use}.`;
+  const demo = T.clipColors[7], lo = 20, hi = 20000, N = 48;
+  $("ramps").innerHTML = Object.entries(P).map(([k, v]) => {
+    const stops = Array.from({ length: N + 1 }, (_, i) => rampAt(v, lo * Math.pow(hi / lo, i / N), demo) + " " + (i / N * 100).toFixed(1) + "%").join(",");
+    return `<div class="ramp"><code>waveform.presets.${esc(k)}</code><div class="bar" style="background:linear-gradient(90deg,${stops})"></div><div class="hz"><span>20 Hz</span><span>200</span><span>2 k</span><span>20 kHz</span></div></div>`;
+  }).join("");
+  // UI zoom (D35)
+  const z = T.scale["ui.zoom"];
+  $("zoom").innerHTML = z.steps.map(v => `<option value="${v}"${v === zoom ? " selected" : ""}>${v}%</option>`).join("");
+  // Accent picker (D29) + contrast warning
+  $("acc").value = c.accent.value.slice(0, 7);
+  const cr = Math.min(contrast(c.accent.value.slice(0, 7), c["surface.raised"].value), contrast(c.accent.value.slice(0, 7), c["surface.inset"].value));
+  $("accwarn").textContent = cr < 3 ? `accent ${cr.toFixed(2)}:1 < 3:1` : "";
+  // Areas (D27)
+  const A = T.area, hs = A["corner.hotspot"].value, hh = A["header.height"].value;
+  const area = (cls, ed, extra, body, style = "") => `<div class="area ${cls}" style="--hs:${hs}px;${style}"><div class="hd" style="height:${hh}px">▾ <b>${ed}</b>${extra}</div><div class="content">${body}</div><span class="corner tl"></span><span class="corner br"></span></div>`;
+  $("areas").innerHTML = `<div class="tabs" style="height:${A["workspace.tab.height"].value}px"><span class="on">Arrange</span><span>Mix</span><span>Sound design</span><span>+</span></div>
+    <div class="body">
+      ${area("", "Browser", "", "Sounds<br>Drums<br>Instruments<br>Audio effects<br>Freesound (D33)", "grid-row:1 / span 2")}
+      ${area("on", "Arrangement", " · 4 tracks", "Bar 1 · 2 · 3 · 4", "")}
+      ${area("", "Device chain", " · Vox", "EQ → Comp → Shaper", "")}
+    </div>`;
+  const areas = $("areas").querySelectorAll(".area");
+  areas[1].insertAdjacentHTML("beforeend", `<span class="guide" style="left:55%"></span>`);
+  areas[2].insertAdjacentHTML("beforeend", `<span class="shade">join → removes this area</span>`);
+  $("arearows").innerHTML = numRows(A, "area.");
+  $("arules").innerHTML = (A.rules || []).map(r => `<li>${esc(r)}</li>`).join("");
+  // Overlays (D26)
+  $("ovrows").innerHTML = numRows(T.overlay, "overlay.");
+  $("orules").innerHTML = (T.overlay.rules || []).map(r => `<li>${esc(r)}</li>`).join("");
+  applyAppVars();
+}
+
+// cmd-K glass overlay (D26, D32): non-modal, no scrim, Esc / click-away closes.
+function renderGlass() {
+  const old = $("glass"); if (old) old.remove();
+  if (!cmdk) return;
+  const O = T.overlay, c = T.themes[theme].color;
+  const noTransp = matchMedia("(prefers-reduced-transparency: reduce)").matches;
+  const bg = noTransp ? c["surface.panel"].value : c["overlay.glass"].value;
+  const rows = [["Add track: Audio", "action"], ["EQ Eight-class EQ", "device"], ["Kick 909 tight.wav", "sound · Freesound · CC0"], ["Vox take 3", "clip"], ["Toggle Session / Arrangement", "action · Tab"]];
+  $("pv").insertAdjacentHTML("beforeend", `<div class="glass app" id="glass" style="width:${O["palette.width"].value}px;background:${bg};border:1px solid ${c["overlay.border"].value};border-radius:${O.radius.value}px;box-shadow:${O.shadow.value} ${c["overlay.shadow"].value};backdrop-filter:blur(${O.blur.value}px) saturate(${O.saturate.value});-webkit-backdrop-filter:blur(${O.blur.value}px) saturate(${O.saturate.value})">
+    <input placeholder="Search actions, devices, presets, tracks, sounds" aria-label="Command palette search">
+    ${rows.map(([a, b], i) => `<div class="r${i === 0 ? " on" : ""}" style="height:${O["palette.row"].value}px"><span>${esc(a)}</span><i>${esc(b)}</i></div>`).join("")}</div>`);
+  applyAppVars();
+  const inp = $("glass").querySelector("input"); inp && inp.focus();
+}
+function setCmdk(v) { cmdk = v; $("cmdk").setAttribute("aria-pressed", v); renderGlass(); }
+addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setCmdk(!cmdk); }
+  else if (e.key === "Escape" && cmdk) setCmdk(false);
+});
+
+// Accent edit (D29): write the token, then rebuild derived tokens from themeRules.derive.
+function setAccent(hex) {
+  const c = T.themes[theme].color, d = (T.themeRules || {}).derive || {};
+  c.accent.value = hex;
+  for (const [k, r] of Object.entries(d)) {
+    if (!c[k]) continue;
+    if (r.mix) c[k].value = mix(c[r.mix[1]].value.slice(0, 7), c[r.mix[0]].value.slice(0, 7), r.amount);
+    else if (r.alpha) c[k].value = c[r.alpha].value.slice(0, 7) + Math.round(r.amount * 255).toString(16).padStart(2, "0");
+    else if (r.copy) c[k].value = c[r.copy].value;
+  }
+  renderApp(); renderTokens();
+}
+
+// Remote cursors: positions arrive at cursor.rate and are interpolated linearly over cursor.smooth.
+const peers = [];
+function presTick(now) {
+  const box = $("pres"); if (!box || !T) return;
+  const W = box.clientWidth - 40, H = box.clientHeight - 16, rate = T.presence["cursor.rate"].value, sm = T.presence["cursor.smooth"].value;
+  for (let i = 0; i < 8; i++) {
+    const p = peers[i] || (peers[i] = { from: [0, 0], to: [0, 0], at: 0, sent: 0 });
+    if (now - p.sent > 1000 / rate) {           // a network update arrives
+      const t = now / 1000 * (0.25 + i * 0.07) + i;
+      p.from = cur(p, now); p.to = [(Math.sin(t) * 0.5 + 0.5) * W, (Math.sin(t * 1.7 + i) * 0.5 + 0.5) * H]; p.at = now; p.sent = now;
+    }
+    const el = $("pc" + (i + 1)); if (el) { const [x, y] = cur(p, now); el.style.transform = `translate(${x}px, ${y}px)`; }
+  }
+  function cur(p, now) { const k = (reduced || !(sm > 0)) ? 1 : Math.min(1, (now - p.at) / sm); return [p.from[0] + (p.to[0] - p.from[0]) * k, p.from[1] + (p.to[1] - p.from[1]) * k]; }
+}
+
+// Rack <-> node morph: same DOM boxes, two layouts.
+const DEVS = [["EQ", "Eight"], ["Comp", "Sidechain"], ["Shaper", "Volume"], ["Delay", "Ping-pong"], ["Limiter", "Ceiling"]];
+function renderMorph(animate) {
+  const box = $("morph"); if (!box) return;
+  if (!box.dataset.built) {
+    box.innerHTML = DEVS.map(([n, s], i) => `<div class="dev" id="dv${i}"><b>${n}</b><i>${s}</i></div>`).join("") + `<svg id="wires"></svg><span class="lbl" id="mlbl"></span>`;
+    box.dataset.built = "1";
+  }
+  // D36: instant. P-M1 values live here, not in tokens, until a decision adopts them.
+  const MP = T.motion.proposed || {}, PM1 = { dur: MP.duration ? MP.duration.morph.value : 240, ease: MP.easing ? MP.easing.emphasized.value : "ease", step: MP.stagger ? MP.stagger.step : 12, max: MP.stagger ? MP.stagger.max : 60, wireFade: MP.duration ? MP.duration.fast.value : 80 };
+  const W = box.clientWidth, st = PM1, ease = PM1.ease;
+  const dur = (reduced || !animate || !$("pm1").checked) ? 0 : PM1.dur;
+  const rack = DEVS.map((_, i) => [8 + i * Math.max(108, (W - 16) / DEVS.length), 70]);
+  const cx = W / 2, node = [[cx - 250, 20], [cx - 110, 20], [cx - 110, 120], [cx + 30, 70], [cx + 160, 70]];
+  const pos = morphNode ? node : rack;
+  DEVS.forEach((_, i) => {
+    const el = $("dv" + i), delay = dur ? Math.min(i * st.step, st.max) : 0;
+    el.style.transition = dur ? `transform ${dur}ms ${ease} ${delay}ms` : "none";
+    el.style.transform = `translate(${pos[i][0]}px, ${pos[i][1]}px)`;
+  });
+  const c = T.themes[theme].color, w = $("wires");
+  w.style.transition = "none"; w.style.opacity = 0;
+  const links = morphNode ? [[0, 1], [0, 2], [1, 3], [2, 3], [3, 4]] : [[0, 1], [1, 2], [2, 3], [3, 4]];
+  w.innerHTML = links.map(([a, b]) => { const A = pos[a], B = pos[b]; return `<path d="M${A[0] + 104} ${A[1] + 32} C${A[0] + 140} ${A[1] + 32} ${B[0] - 36} ${B[1] + 32} ${B[0]} ${B[1] + 32}" fill="none" stroke="${c.modulation.value}" stroke-width="1.5"/>`; }).join("");
+  clearTimeout(renderMorph.h);
+  const total = dur + (dur ? Math.min((DEVS.length - 1) * st.step, st.max) : 0);
+  renderMorph.h = setTimeout(() => { w.style.transition = dur ? `opacity ${PM1.wireFade}ms linear` : "none"; w.style.opacity = 1; }, total);
+  $("mlbl").textContent = `${morphNode ? "node view" : "rack view"} · ${dur ? `P-M1 preview: ${dur} ms + stagger ≤ ${st.max} ms` : "instant (D36)"}`;
 }
 
 document.addEventListener("click", e => {
   const sw = e.target.closest(".sw"); if (sw) return copy(sw.dataset.hex);
-  const b = e.target.closest("button[data-dur]");
-  if (b) {
-    const pk = $("pk-" + b.dataset.k), tr = pk.parentElement, d = reduced ? 0 : +b.dataset.dur;
-    const out = pk.dataset.out === "1", x = out ? 0 : tr.clientWidth - 18;
-    pk.style.transition = `transform ${d}ms ${T.motion.easing.standard.value}`;
-    pk.style.transform = `translateX(${x}px)`; pk.dataset.out = out ? "0" : "1";
-  }
+  const dn = e.target.closest("button[data-dens]");
+  if (dn) { dens = dn.dataset.dens; renderApp(); renderTokens(); return; }
+  const mv = e.target.closest("#mv-rack, #mv-node");
+  if (mv) { morphNode = mv.id === "mv-node"; $("mv-rack").setAttribute("aria-pressed", !morphNode); $("mv-node").setAttribute("aria-pressed", morphNode); renderMorph(true); return; }
+  if (e.target.closest("#cmdk")) return setCmdk(!cmdk);
+  if (cmdk && !e.target.closest("#glass")) setCmdk(false);
+});
+document.addEventListener("change", e => {
+  if (e.target.id === "wf") { wfp = e.target.value; renderApp(); }
+  if (e.target.id === "zoom") { zoom = +e.target.value; renderApp(); }
+  if (e.target.id === "acc") setAccent(e.target.value);
 });
 ["dark", "light"].forEach(k => $("th-" + k).addEventListener("click", () => {
   theme = k; $("th-dark").setAttribute("aria-pressed", k === "dark"); $("th-light").setAttribute("aria-pressed", k === "light");
   renderApp(); renderTokens();
 }));
+addEventListener("resize", () => T && renderMorph(false));
 
 fetch("tokens.json").then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(j => {
-  T = j;
+  T = j; dens = (j.density && j.density.default) || null; wfp = j.waveform.default; zoom = j.scale["ui.zoom"].default;
   $("meta").textContent = `tokens v${j.$meta.version} · updated ${j.$meta.updated} · ${j.$meta.status}`;
+  if (j.$meta.provenance) $("meta").title = j.$meta.provenance;
+  if (j.$meta.provenance && $("prov")) $("prov").textContent = j.$meta.provenance;
   renderApp(); renderTokens(); requestAnimationFrame(tick);
 }).catch(err => {
   $("meta").innerHTML = `<span class="err">Could not load tokens.json (${esc(err.message)}). Serve the design folder over HTTP: <code>python3 -m http.server</code> in design/.</span>`;

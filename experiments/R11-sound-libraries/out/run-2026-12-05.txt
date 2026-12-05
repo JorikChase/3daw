@@ -1,0 +1,22 @@
+$ python3 -I sounds.py search "kick drum" -n 10
+[freesound] skipped: env FREESOUND_API_KEY not set -> searching the remaining sources only
+[openverse] 10 results in 176 ms  rate: {'x-ratelimit-limit-anon_burst': '100/min', 'x-ratelimit-available-anon_burst': '97', 'x-ratelimit-limit-anon_sustained': '1000/day', 'x-ratelimit-available-anon_sustained': '995'}
+ #  licence         flag      dur  source               title — author
+ 1  CC0-1.0         ok       0.4s  openverse/freesound  Simple Kick Drum — IanStarGem
+ 2  CC0-1.0         ok       1.0s  openverse/freesound  Kick Drum — Poligonstudio
+ 3  CC0-1.0         ok      19.8s  openverse/freesound  Ganon Kick Drum — cryanrautha
+ 4  CC0-1.0         ok       0.3s  openverse/freesound  super low bass hit kick drum wAv — phluidbox
+ 5  CC0-1.0         ok       0.2s  openverse/freesound  Electronic Kick Drum #1 — IanStarGem
+ 6  CC-BY-NC-4.0    warn     0.4s  openverse/freesound  Psy Kick Drum Romantic Elf - 1 — qubenzis
+ 7  CC0-1.0         ok       0.7s  openverse/freesound  Kick Drum E-1 — Rob10
+ 8  CC0-1.0         ok       0.6s  openverse/freesound  Kick Drum C-1 — Rob10
+ 9  CC0-1.0         ok       1.5s  openverse/freesound  Deep House Kick Drum 2 — Mattc90
+10  CC-BY-NC-4.0    warn     0.8s  openverse/freesound  Kick Drum Deep Harmonics — qubenzis
+
+$ python3 -I sounds.py fetch 1 6
+cached cache/openverse/40507e31882f7603.mp3 (6412 B) + licence record
+cached cache/openverse/851d2bec06d3a200.mp3 (10541 B) + licence record
+
+$ python3 -I sounds.py credits 1 2 6 --title "R11 demo"
+WARNING [warn] 'Psy Kick Drum Romantic Elf - 1' by qubenzis: CC-BY-NC-4.0 — NonCommercial
+wrote out/CREDITS.md and out/CREDITS.json

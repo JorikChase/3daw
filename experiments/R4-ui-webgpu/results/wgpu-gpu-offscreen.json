@@ -1,0 +1,1 @@
+{"backend":"wgpu","mode":"offscreen","surface":[2880,1800],"beat_w":20,"instances":9112,"frames":1000,"gpu_ms_per_frame":0.5960,"cpu_encode_submit_ms":0.2265,"max_fps":1678}

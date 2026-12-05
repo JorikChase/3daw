@@ -1,0 +1,4 @@
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":60,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":632,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":60.00,"missed_frames":0,
+"instances_mean":8761,"instances_max":9974,"budget_ms":16.667,
+"interval_ms":{"mean":16.667,"p50":16.668,"p95":17.356,"p99":17.570,"max":18.346},"cpu_ms":{"mean":0.468,"p50":0.466,"p95":1.034,"p99":1.213,"max":1.401},"ui_build_ms":{"mean":0.242,"p50":0.221,"p95":0.731,"p99":0.771,"max":0.839},"acquire_ms":{"mean":0.065,"p50":0.066,"p95":0.120,"p99":0.144,"max":0.156},"encode_ms":{"mean":0.103,"p50":0.104,"p95":0.194,"p99":0.214,"max":0.239},"submit_ms":{"mean":0.107,"p50":0.112,"p95":0.206,"p99":0.233,"max":0.477},"present_ms":{"mean":0.015,"p50":0.015,"p95":0.029,"p99":0.041,"max":0.090}}

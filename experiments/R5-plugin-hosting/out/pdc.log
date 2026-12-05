@@ -1,0 +1,27 @@
+
+== single [vst3]
+   plugin      Ozone 12 Maximizer — iZotope 12.0.2
+   io          2 in / 2 out, 20 params, state 2324 bytes
+   PDC         reported latency 810 smp, tail 0.000 s, first output > -60 dBFS at smp 810
+   load        533.6 ms (instantiate + prepare)
+   process     avg 62.2 us / max 294.2 us per 512-frame block (budget 10667 us) -> 172x realtime
+   level       in RMS 0.1250  out RMS 0.1250  out peak 0.5000
+   latency-change notifications: 1
+
+== single [au]
+   plugin      Ozone 12 Maximizer — iZotope 12.0.2
+   io          2 in / 2 out, 20 params, state 1784 bytes
+   PDC         reported latency 810 smp, tail 0.000 s, first output > -60 dBFS at smp 810
+   load        577.1 ms (instantiate + prepare)
+   process     avg 74.0 us / max 502.4 us per 512-frame block (budget 10667 us) -> 144x realtime
+   level       in RMS 0.1250  out RMS 0.1250  out peak 0.5000
+   latency-change notifications: 1
+
+== single [vst3]
+   plugin      Ozone 12 Vintage Limiter — iZotope 12.0.2
+   io          2 in / 2 out, 13 params, state 1922 bytes
+   PDC         reported latency 784 smp, tail 0.000 s, first output > -60 dBFS at smp 784
+   load        141.4 ms (instantiate + prepare)
+   process     avg 201.9 us / max 797.0 us per 512-frame block (budget 10667 us) -> 53x realtime
+   level       in RMS 0.1250  out RMS 0.1639  out peak 0.6555
+   latency-change notifications: 1

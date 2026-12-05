@@ -1,0 +1,8 @@
+.{
+    .name = .r7_fx_suite,
+    .version = "0.0.0",
+    .fingerprint = 0xdc8d351fe7216a3,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{},
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

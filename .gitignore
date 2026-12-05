@@ -6,3 +6,5 @@ build/
 *.aif
 *.flac
 !experiments/**/fixtures/**
+.mcp.json
+.claude/settings.local.json

@@ -1,0 +1,7 @@
+.{
+    .name = .r4_ui_webgpu,
+    .version = "0.0.1",
+    .fingerprint = 0x57174327799d640e,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

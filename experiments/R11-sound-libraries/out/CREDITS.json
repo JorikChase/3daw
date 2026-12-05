@@ -1,0 +1,71 @@
+[
+  {
+    "source": "openverse",
+    "id": "8872a7ea-b117-44b5-b9aa-df6b3fababaa",
+    "title": "Simple Kick Drum",
+    "author": "IanStarGem",
+    "author_url": "https://freesound.org/people/IanStarGem",
+    "page_url": "https://freesound.org/people/IanStarGem/sounds/274775",
+    "preview_url": "https://cdn.freesound.org/previews/274/274775_4965320-hq.mp3",
+    "original_url": "https://freesound.org/apiv2/sounds/274775/download/",
+    "duration_s": 0.441,
+    "licence": {
+      "id": "CC0-1.0",
+      "url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "attribution": false,
+      "noncommercial": false,
+      "sharealike": false,
+      "noderivs": false,
+      "known": true
+    },
+    "upstream": "freesound",
+    "bpm": null,
+    "key": null
+  },
+  {
+    "source": "openverse",
+    "id": "0153900e-a639-4269-a38e-e9836aa634c6",
+    "title": "Kick Drum",
+    "author": "Poligonstudio",
+    "author_url": "https://freesound.org/people/Poligonstudio",
+    "page_url": "https://freesound.org/people/Poligonstudio/sounds/410149",
+    "preview_url": "https://cdn.freesound.org/previews/410/410149_7383104-hq.mp3",
+    "original_url": "https://freesound.org/apiv2/sounds/410149/download/",
+    "duration_s": 0.96,
+    "licence": {
+      "id": "CC0-1.0",
+      "url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "attribution": false,
+      "noncommercial": false,
+      "sharealike": false,
+      "noderivs": false,
+      "known": true
+    },
+    "upstream": "freesound",
+    "bpm": null,
+    "key": null
+  },
+  {
+    "source": "openverse",
+    "id": "2d099eac-c689-41ed-b6d7-e98b53eac09d",
+    "title": "Psy Kick Drum Romantic Elf - 1",
+    "author": "qubenzis",
+    "author_url": "https://freesound.org/people/qubenzis",
+    "page_url": "https://freesound.org/people/qubenzis/sounds/171825",
+    "preview_url": "https://cdn.freesound.org/previews/171/171825_537676-hq.mp3",
+    "original_url": "https://freesound.org/apiv2/sounds/171825/download/",
+    "duration_s": 0.417,
+    "licence": {
+      "id": "CC-BY-NC-4.0",
+      "url": "https://creativecommons.org/licenses/by-nc/4.0/",
+      "attribution": true,
+      "noncommercial": true,
+      "sharealike": false,
+      "noderivs": false,
+      "known": true
+    },
+    "upstream": "freesound",
+    "bpm": null,
+    "key": null
+  }
+]

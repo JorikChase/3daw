@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1512 1240" width="1512" height="1240" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif">
+  <!-- 3DAW R1: schematic panel topology of a Live-12-style window. Our own drawing (D6); sizes are estimates at 100% zoom, logical points (see README.md). Colours from design/tokens.json (dark). -->
+  <style>
+    .app{fill:#1c1d1f}
+    .panel{fill:#26272a;stroke:#0f1011;stroke-width:2}
+    .inset{fill:#161719;stroke:#0f1011;stroke-width:2}
+    .raised{fill:#303135;stroke:#0f1011;stroke-width:2}
+    .t{fill:#e6e6e3;font-size:15px;font-weight:600}
+    .s{fill:#a4a5a8;font-size:12px}
+    .d{fill:#6b6c71;font-size:11px}
+    .id{fill:#f2a33a;font-size:13px;font-weight:700}
+    .dim{stroke:#f2a33a;stroke-width:1;fill:none}
+    .auto{stroke:#e5484d;stroke-width:2;fill:none}
+    .mod{stroke:#4cc2d6;stroke-width:2;fill:none;stroke-dasharray:4 3}
+    .grid{stroke:#2b2c30;stroke-width:1}
+    .bar{stroke:#3a3c41;stroke-width:1}
+  </style>
+  <rect class="app" x="0" y="0" width="1512" height="1240"/>
+
+  <!-- R1 ControlBar -->
+  <rect class="raised" x="0" y="0" width="1512" height="30"/>
+  <text class="id" x="8" y="20">R1</text>
+  <text class="t" x="36" y="20">ControlBar · ≈30pt · tempo, sig, quantize, Follow, transport, Draw(B), CPU</text>
+  <text class="s" x="1180" y="20">always visible</text>
+
+  <!-- R2 Overview -->
+  <rect class="inset" x="0" y="30" width="1512" height="16"/>
+  <text class="id" x="8" y="43">R2</text>
+  <text class="d" x="36" y="43">Overview · ≈16pt · Arrangement only · ⌘⌥O · drag = scroll/zoom, dbl-click = zoom out</text>
+
+  <!-- R3 Browser -->
+  <rect class="panel" x="0" y="46" width="260" height="686"/>
+  <rect class="raised" x="0" y="46" width="110" height="686"/>
+  <text class="id" x="8" y="70">R3</text>
+  <text class="t" x="8" y="92">Browser</text>
+  <text class="s" x="8" y="112">≈260pt</text>
+  <text class="s" x="8" y="130">⌘⌥B</text>
+  <text class="d" x="8" y="160">Sidebar ≈110</text>
+  <text class="d" x="8" y="176">Collections</text>
+  <text class="d" x="8" y="192">Library</text>
+  <text class="d" x="8" y="208">Places</text>
+  <text class="d" x="118" y="92">Content list</text>
+  <text class="d" x="118" y="108">tags · filters (⌘⌥G)</text>
+  <text class="d" x="118" y="124">similar (⌘⇧F)</text>
+  <text class="d" x="118" y="140">preview ⇧↩</text>
+  <text class="s" x="8" y="700">states: hidden ·</text>
+  <text class="s" x="8" y="716">normal · full-height</text>
+  <line class="dim" x1="0" y1="740" x2="260" y2="740"/>
+  <text class="d" x="100" y="752" fill="#f2a33a">260</text>
+
+  <!-- R4 Main: Arrangement -->
+  <rect class="inset" x="262" y="46" width="1040" height="686"/>
+  <text class="id" x="272" y="70">R4</text>
+  <text class="t" x="300" y="70">Main · Arrangement (Tab ⇄ Session)</text>
+  <rect class="raised" x="262" y="78" width="1040" height="20"/>
+  <text class="d" x="272" y="92">scrub area · locators · loop brace · Back-to-Arr (F10) at right</text>
+  <!-- grid -->
+  <g>
+    <line class="bar" x1="402" y1="98" x2="402" y2="732"/><line class="grid" x1="472" y1="98" x2="472" y2="732"/>
+    <line class="bar" x1="542" y1="98" x2="542" y2="732"/><line class="grid" x1="612" y1="98" x2="612" y2="732"/>
+    <line class="bar" x1="682" y1="98" x2="682" y2="732"/><line class="grid" x1="752" y1="98" x2="752" y2="732"/>
+    <line class="bar" x1="822" y1="98" x2="822" y2="732"/><line class="grid" x1="892" y1="98" x2="892" y2="732"/>
+    <line class="bar" x1="962" y1="98" x2="962" y2="732"/><line class="grid" x1="1032" y1="98" x2="1032" y2="732"/>
+    <line class="bar" x1="1102" y1="98" x2="1102" y2="732"/><line class="grid" x1="1172" y1="98" x2="1172" y2="732"/>
+    <line class="bar" x1="1242" y1="98" x2="1242" y2="732"/>
+  </g>
+  <!-- tracks -->
+  <rect x="262" y="98" width="1040" height="60" fill="none" stroke="#0f1011"/>
+  <rect x="402" y="102" width="280" height="52" fill="#3a3b40" rx="2"/>
+  <text class="d" x="410" y="118">clip</text>
+  <text class="s" x="272" y="134">track ≈60pt</text>
+  <rect x="262" y="158" width="1040" height="60" fill="none" stroke="#0f1011"/>
+  <rect x="542" y="162" width="420" height="52" fill="#3a3b40" rx="2"/>
+  <!-- automation lane -->
+  <rect x="262" y="218" width="1040" height="50" fill="#1a1b1d" stroke="#0f1011"/>
+  <path class="auto" d="M402 258 L542 258 C600 258 620 228 682 228 L822 228 L822 250 L962 250 Q1040 230 1102 262"/>
+  <path class="mod" d="M402 243 Q437 228 472 243 T542 243 T612 243 T682 243"/>
+  <text class="s" x="272" y="236">automation lane ≈50pt</text>
+  <text class="d" x="272" y="252">A = show lanes</text>
+  <!-- folded tracks -->
+  <rect x="262" y="268" width="1040" height="20" fill="none" stroke="#0f1011"/>
+  <text class="d" x="272" y="282">folded track ≈20pt</text>
+  <rect x="262" y="288" width="1040" height="60" fill="none" stroke="#0f1011"/>
+  <text class="d" x="272" y="322">… H = optimise heights · ⌥-drag = all</text>
+  <text class="s" x="560" y="460">⌘-scroll zoom · Z / X zoom to sel / back · W fit width · Follow pauses on edit</text>
+  <text class="s" x="560" y="480">legend:</text>
+  <line class="auto" x1="620" y1="476" x2="660" y2="476"/><text class="d" x="666" y="480">automation (absolute)</text>
+  <line class="mod" x1="800" y1="476" x2="840" y2="476"/><text class="d" x="846" y="480">3DAW proposal: modulation overlay on the same lane</text>
+  <!-- main track / returns -->
+  <rect x="262" y="672" width="1040" height="60" fill="#202124" stroke="#0f1011"/>
+  <text class="d" x="272" y="700">return tracks · Main track (tempo/sig automation)</text>
+
+  <!-- R5 Track headers (right) -->
+  <rect class="raised" x="1302" y="78" width="210" height="654"/>
+  <text class="id" x="1310" y="118">R5</text>
+  <text class="t" x="1336" y="118">Track headers</text>
+  <text class="s" x="1310" y="138">≈210pt, RIGHT side</text>
+  <text class="d" x="1310" y="156">name · activator · S · arm</text>
+  <text class="d" x="1310" y="172">in/out · vol · pan · sends</text>
+  <text class="d" x="1310" y="188">grows with mixer sections</text>
+  <text class="d" x="1310" y="204">(3DAW Q3: left/right toggle)</text>
+
+  <!-- R6 Info -->
+  <rect class="panel" x="0" y="732" width="260" height="230"/>
+  <text class="id" x="8" y="776">R6</text>
+  <text class="t" x="36" y="776">Info View</text>
+  <text class="d" x="8" y="796">hover help for any control</text>
+  <text class="d" x="8" y="812">hidden / shown (View menu)</text>
+
+  <!-- R7 Detail -->
+  <rect class="panel" x="262" y="732" width="1250" height="230"/>
+  <rect class="raised" x="262" y="732" width="1250" height="18"/>
+  <text class="d" x="272" y="745">clip title bar · activator · name · colour</text>
+  <text class="id" x="272" y="772">R7</text>
+  <text class="t" x="300" y="772">Detail · Clip View (⌘⌥3) and/or Device View (⌘⌥4) · ≈230pt</text>
+  <rect class="raised" x="262" y="782" width="200" height="180"/>
+  <text class="d" x="270" y="800">left panels (fold):</text>
+  <text class="d" x="270" y="816">Clip · Extended</text>
+  <text class="d" x="270" y="832">Audio | Pitch&amp;Time</text>
+  <text class="d" x="270" y="848">Transform · Generate</text>
+  <rect class="inset" x="462" y="782" width="1050" height="130"/>
+  <text class="s" x="472" y="800">editor tabs: Notes | Sample · Envelopes · MPE (⌥⇧1/2/3) · fold F/G · scale K · draw B · focus N</text>
+  <rect x="560" y="830" width="60" height="10" fill="#f2a33a"/><rect x="640" y="850" width="40" height="10" fill="#f2a33a"/><rect x="700" y="820" width="90" height="10" fill="#f2a33a"/>
+  <rect class="inset" x="462" y="912" width="1050" height="50"/>
+  <text class="d" x="472" y="930">lanes: velocity · release vel · chance (· velocity range)</text>
+  <text class="d" x="472" y="946">3DAW proposal: + any expression / CC lane, same lane engine as automation</text>
+  <text class="s" x="1120" y="772">states: hidden · normal · full (⌘⌥E) · Clip+Device stacked</text>
+  <text class="s" x="1120" y="790">⇧Tab / F12 swap Clip ⇄ Device</text>
+
+  <!-- R8 Status -->
+  <rect class="raised" x="0" y="962" width="1512" height="20"/>
+  <text class="id" x="8" y="977">R8</text>
+  <text class="d" x="36" y="977">StatusBar ≈20pt · messages · panel toggles (Info, Detail, Clip/Device stack triangles bottom-right)</text>
+
+  <!-- dimension: window -->
+  <text class="s" x="8" y="1010">Window 1512 × 982 pt (14" MacBook default). Main area = window − ControlBar − Overview − Detail − StatusBar.</text>
+
+  <!-- Session inset -->
+  <text class="t" x="8" y="1046">Session state of R4 (Tab):</text>
+  <g transform="translate(8,1056)">
+    <rect class="inset" x="0" y="0" width="600" height="170"/>
+    <g fill="#3a3b40">
+      <rect x="4" y="22" width="91" height="18"/><rect x="99" y="22" width="91" height="18" fill="#62d26f"/><rect x="194" y="22" width="91" height="18"/>
+      <rect x="4" y="44" width="91" height="18"/><rect x="194" y="44" width="91" height="18" fill="#f2a33a"/>
+      <rect x="99" y="66" width="91" height="18"/>
+    </g>
+    <rect class="raised" x="500" y="0" width="100" height="170"/>
+    <text class="d" x="506" y="34">scene ▶ 1</text><text class="d" x="506" y="56">scene ▶ 2</text><text class="d" x="506" y="78">scene ▶ 3</text>
+    <text class="d" x="4" y="14">track cols ≈95pt (min ≈40) · slot ≈18pt</text>
+    <text class="d" x="4" y="104">green = playing · amber = armed, blinks in tempo until quantize point</text>
+    <text class="d" x="4" y="120">■ stop per track · Main column: scene launch, Stop All, Back to Arr</text>
+    <rect class="raised" x="0" y="128" width="500" height="42"/>
+    <text class="d" x="4" y="146">mixer strip under grid (⌘⌥M · I/O ⌘⌥I · Sends ⌘⌥S · Returns ⌘⌥R)</text>
+  </g>
+  <g transform="translate(640,1056)">
+    <text class="t" x="0" y="0">Bottom-area state machine</text>
+    <text class="s" x="0" y="22">Hidden ⇄ Clip ⇄ Device ⇄ Clip+Device(stacked) ; any ⇄ Full-height (⌘⌥E)</text>
+    <text class="s" x="0" y="42">Browser full-height ⇒ Info + Detail pushed right / closed</text>
+    <text class="s" x="0" y="72">Live: every transition 0 ms (snap).</text>
+    <text class="s" x="0" y="92">3DAW: direct manipulation 0 ms; show/hide &amp; view swap use motion.panel (R9), interruptible,</text>
+    <text class="s" x="0" y="110">reduced-motion = 0 ms; launch pulse beat-locked.</text>
+    <text class="d" x="0" y="150">All sizes are estimates (±20%) pending the screenshot measurement in R1 §4.</text>
+  </g>
+</svg>

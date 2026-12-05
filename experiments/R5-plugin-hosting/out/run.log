@@ -1,0 +1,57 @@
+R5 plugin hosting experiment — offline, 48000 Hz, 512-frame blocks, 96000 frames, no audio device
+shim ABI v1
+
+-- sandboxed scan (one child process per plugin) --
+OK Surge XT Effects | Surge Synth Team | 1.3.4 | in=4 out=2
+OK Surge XT Effects | Surge Synth Team | 1.3.4 | in=4 out=2
+OK Surge XT Effects | Surge Synth Team | latency=0 params=13
+  [vst3 ] Wider.vst3                             29 ms  OK Wider | Polyverse Music | 2.0.0 | in=2 out=2
+  [crash] deliberately-crashing-plugin       CRASHED (signal 11) in child after 7 ms -> blocklisted, host unaffected
+
+== Surge XT Effects [vst3]
+   plugin      Surge XT Effects — Surge Synth Team 1.3.4
+   io          4 in / 2 out, 14 params, state 1609 bytes
+   PDC         reported latency 0 smp, tail 2.000 s, first output > -60 dBFS at smp 0
+   load        28.6 ms (instantiate + prepare)
+   process     avg 17.4 us / max 605.0 us per 512-frame block (budget 10667 us) -> 614x realtime
+   level       in RMS 0.1250  out RMS 0.1192  out peak 0.3906
+
+== Surge XT Effects [au]
+   plugin      Surge XT Effects — Surge Synth Team 1.3.4
+   io          4 in / 2 out, 13 params, state 1434 bytes
+   PDC         reported latency 0 smp, tail 2.000 s, first output > -60 dBFS at smp 0
+   load        34.8 ms (instantiate + prepare)
+   process     avg 12.7 us / max 29.4 us per 512-frame block (budget 10667 us) -> 839x realtime
+   level       in RMS 0.1250  out RMS 0.1192  out peak 0.3906
+
+== Surge XT Effects [clap]
+   plugin      Surge XT Effects — Surge Synth Team 1.3.4
+   io          2 in / 2 out, 13 params, state 1062 bytes
+   PDC         reported latency 0 smp, tail 2.000 s, first output > -60 dBFS at smp 0
+   load        30.0 ms (instantiate + prepare)
+   process     avg 12.6 us / max 96.3 us per 512-frame block (budget 10667 us) -> 846x realtime
+   level       in RMS 0.1250  out RMS 0.1192  out peak 0.4375
+
+== Apple AUDelay (system AU) [au]
+   plugin      AUDelay — Apple 1.6.0
+   io          2 in / 2 out, 4 params, state 183 bytes
+   PDC         reported latency 0 smp, tail 20.932 s, first output > -60 dBFS at smp 0
+   load        31.8 ms (instantiate + prepare)
+   process     avg 6.0 us / max 43.1 us per 512-frame block (budget 10667 us) -> 1776x realtime
+   level       in RMS 0.1250  out RMS 0.1169  out peak 0.3536
+
+== Wider (3rd-party VST3) [vst3]
+   plugin      Wider — Polyverse Music 2.0.0
+   io          2 in / 2 out, 5 params, state 448 bytes
+   PDC         reported latency 0 smp, tail 0.000 s, first output > -60 dBFS at smp 0
+   load        12.5 ms (instantiate + prepare)
+   process     avg 8.6 us / max 22.8 us per 512-frame block (budget 10667 us) -> 1241x realtime
+   level       in RMS 0.1250  out RMS 0.1250  out peak 0.5000
+
+-- cross-format null test (Surge XT Effects, latency-aligned) --
+   vst3 vs au  : 0 of 96000 samples differ (first at -1), max |diff| = 0.0000 (-240.0 dBFS)
+   vst3 vs clap: 1 of 96000 samples differ (first at 0), max |diff| = 0.0469 (-26.6 dBFS)
+   au   vs clap: 1 of 96000 samples differ (first at 0), max |diff| = 0.0469 (-26.6 dBFS)
+
+latency-change notifications received: 1
+WAV outputs written to out/

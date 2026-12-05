@@ -1,0 +1,5 @@
+vendor/
+build/
+zig-out/
+.zig-cache/
+out/*.wav
