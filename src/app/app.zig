@@ -1,10 +1,10 @@
-//! The 3DAW app core (headless part). Owns the project model, undo history, media and engine,
-//! and is the single place where edits are applied (docs/M1_PLAN.md: "every edit, from mouse or
-//! MCP, is one core.Command applied on the UI thread").
+//! The 3DAW app core. Owns the project model, undo history, media, engine and (optionally) the
+//! window, and is the single place where edits are applied (docs/M1_PLAN.md: "every edit, from
+//! mouse or MCP, is one core.Command applied on the UI thread").
 //!
-//! Threading: every method runs on the UI thread. MCP reaches it through `mcp.service` (the
-//! methods named like `mcp.Host.VTable` entries); the window (WS-D) will reach it through
-//! `applyCommand` with the commands `ui.Window.frame()` returns.
+//! Threading: every method runs on the UI thread (the main thread: Cocoa). MCP reaches it through
+//! `mcp.service` (the methods named like `mcp.Host.VTable` entries); the window through
+//! `uiStep`, which applies the `ui.Request`s `ui.Window.frame()` returns.
 //!
 //! Ownership rules:
 //!  - The Engine is destroyed before any MediaStore (WS-A rule). Stores replaced by
@@ -18,6 +18,8 @@ const dsp = @import("dsp");
 const io_mod = @import("io");
 const engine = @import("engine");
 const mcp = @import("mcp");
+pub const ui = @import("ui");
+pub const Summaries = @import("summaries.zig").Summaries;
 
 const Io = std.Io;
 const Stringify = std.json.Stringify;
@@ -50,6 +52,12 @@ pub const App = struct {
     meters: [engine.engine.max_tracks]mcp.Meter = undefined,
     /// Takes that failed to commit (reported in the log; counted for tests).
     take_errors: u64 = 0,
+    /// The window (null = headless: ui_* MCP tools answer Unsupported).
+    win: ?*ui.Window = null,
+    summaries: Summaries,
+    ui_meters: std.ArrayList(ui.Meter) = .empty,
+    /// Every media of the project has its summary (set each uiStep; readable from any thread).
+    summaries_ready: std.atomic.Value(bool) = .init(false),
 
     pub fn create(gpa: std.mem.Allocator, io: Io, opt: Options) !*App {
         const app = try gpa.create(App);
@@ -62,7 +70,7 @@ pub const App = struct {
         errdefer e.destroy();
         const folder = try gpa.dupe(u8, opt.project_folder);
         errdefer gpa.free(folder);
-        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder };
+        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa) };
         if (hasProject(io, opt.project_folder)) {
             try app.openProject(opt.project_folder);
         } else {
@@ -75,6 +83,9 @@ pub const App = struct {
 
     pub fn destroy(app: *App) void {
         const gpa = app.gpa;
+        if (app.win) |w| w.deinit();
+        app.ui_meters.deinit(gpa);
+        app.summaries.deinit(); // joins builds reading MediaStore buffers
         app.engine.destroy(); // before any MediaStore
         app.history.deinit(gpa);
         app.project.deinit(gpa);
@@ -280,6 +291,9 @@ pub const App = struct {
         app.history.deinit(gpa);
         app.history = .{};
         app.loop = .{};
+        // MediaIds restart in the new project: drop summaries keyed by the old ids.
+        app.summaries.reset();
+        if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity();
         app.engine.transport(.{ .set_loop = app.loop }) catch {};
         try app.forcePublish();
     }
@@ -292,17 +306,179 @@ pub const App = struct {
         app.folder = f;
     }
 
-    // UI tools: no window in headless mode. The windowed build forwards these to ui.Window.
-    pub fn uiTree(_: *App, _: *Stringify) !void {
-        return error.Unsupported;
+    // ------------------------------------------------------------ window (src/ui, WS-D)
+
+    pub const WindowOptions = struct {
+        tokens_path: [:0]const u8 = "design/tokens.json",
+        assets_dir: [:0]const u8 = "src/ui/deps",
+        /// Non-activating floating panel (tests/bench: composited, never steals focus).
+        float_panel: bool = false,
+        width: f32 = 1440,
+        height: f32 = 900,
+    };
+
+    /// Opens the window. error.GpuUnavailable when built without src/ui/deps (fetch-deps.sh).
+    pub fn openWindow(app: *App, wo: WindowOptions) !void {
+        app.win = try ui.Window.create(app.gpa, wo.tokens_path, .{
+            .width = wo.width,
+            .height = wo.height,
+            .float_panel = wo.float_panel,
+            .assets_dir = wo.assets_dir,
+            .summaries = app.summaries.provider(),
+            .response = .{ .call = eqResponse },
+        });
     }
-    pub fn click(_: *App, _: mcp.ClickTarget) !mcp.ClickResult {
-        return error.Unsupported;
+
+    fn eqResponse(_: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand, sample_rate: f64, freqs: []const f64, out_db: []f64) void {
+        dsp.eq.curveDb(bands, sample_rate, freqs, out_db);
     }
-    pub fn key(_: *App, _: mcp.KeyEvent) !void {
-        return error.Unsupported;
+
+    /// One window frame: OS + injected input → requests → applied here (edits through History
+    /// with the UI's coalesce keys) → engine publish. No-op without a window.
+    pub fn uiStep(app: *App) void {
+        const w = app.win orelse return;
+        app.summaries.sync(&app.project, app.media);
+        app.summaries_ready.store(app.summaries.allReady(&app.project), .release);
+        const reqs = w.frame(&app.project, app.uiStatus());
+        for (reqs) |r| app.handleRequest(r) catch |e| {
+            // e.g. a drag clamped past a core limit: the model keeps its last valid value
+            std.log.debug("ui request {t} rejected: {t}", .{ r, e });
+        };
+        app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
     }
-    pub fn screenshot(_: *App, _: std.mem.Allocator, _: ?[]const u8) ![]u8 {
-        return error.Unsupported;
+
+    fn uiStatus(app: *App) ui.Status {
+        const s = app.engine.snapshot();
+        const tracks = app.project.tracks.items;
+        app.ui_meters.resize(app.gpa, tracks.len) catch app.ui_meters.clearRetainingCapacity();
+        for (app.ui_meters.items, 0..) |*m, i| {
+            m.* = .{};
+            for (s.trackMeters()) |tm| if (tm.id == tracks[i].id) {
+                m.peak = tm.peak;
+                break;
+            };
+        }
+        return .{
+            .playhead = s.playhead,
+            .playing = s.playing,
+            .recording = s.recording,
+            .loop_on = app.loop.on,
+            .loop_start = app.loop.start,
+            .loop_end = app.loop.end,
+            .meters = app.ui_meters.items,
+            .master = .{ .peak = s.master_peak },
+        };
+    }
+
+    fn handleRequest(app: *App, r: ui.Request) !void {
+        switch (r) {
+            .edit => |e| _ = try app.applyCoalesced(e.cmd, e.coalesce),
+            .undo => _ = try app.undo(),
+            .redo => _ = try app.redo(),
+            .import => |i| for (i.paths) |p| try app.importAt(p, i.track, i.at),
+            .transport => |t| switch (t) {
+                .play => try app.transport(.play),
+                .stop => try app.transport(.stop),
+                .record => try app.transport(.{ .record = true }),
+                .locate => |tick| try app.transport(.{ .locate = tick }),
+                .toggle_play => try app.transport(if (app.engine.snapshot().playing) .stop else .play),
+                .toggle_loop => {
+                    if (!app.loop.on and app.loop.end <= app.loop.start) {
+                        app.loop.start = 0;
+                        app.loop.end = core.time.bars(4, app.project.beats_per_bar);
+                    }
+                    try app.transport(.{ .loop = .{ .on = !app.loop.on } });
+                },
+                .set_loop => |l| try app.transport(.{ .loop = .{ .on = app.loop.on, .start = l.start, .end = l.end } }),
+            },
+        }
+    }
+
+    /// File drop: import, then a clip at `at` on `track` (null = a new track named after the file).
+    pub fn importAt(app: *App, path: []const u8, track: ?core.Id, at: core.Tick) !void {
+        const id = try app.importAudio(path);
+        const m = app.project.findMedia(id).?.*;
+        const name = core.Name.from(std.fs.path.stem(path));
+        const t = track orelse (try app.applyCommand(.{ .add_track = .{ .name = name } })).created;
+        const len = core.time.sampleToTick(@floatFromInt(m.frames), app.project.tempo_bpm, m.sample_rate);
+        _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id, .start = @max(at, 0), .length = @max(len, 1), .name = name } });
+    }
+
+    /// Bounds (window points) of a UI-tree node from the last frame.
+    fn nodeBounds(app: *App, id: []const u8) !?ui.draw.Rect {
+        const w = app.win orelse return error.Unsupported;
+        var aw: Io.Writer.Allocating = .init(app.gpa);
+        defer aw.deinit();
+        try w.treeFiltered(&aw.writer, .{ .root = id });
+        const v = try std.json.parseFromSlice(std.json.Value, app.gpa, aw.written(), .{});
+        defer v.deinit();
+        for (v.value.object.get("nodes").?.array.items) |n| {
+            if (!std.mem.eql(u8, n.object.get("id").?.string, id)) continue;
+            const b = n.object.get("bounds").?.array.items;
+            return .{ .x = jnum(b[0]), .y = jnum(b[1]), .w = jnum(b[2]), .h = jnum(b[3]) };
+        }
+        return null;
+    }
+
+    fn jnum(v: std.json.Value) f32 {
+        return switch (v) {
+            .integer => |i| @floatFromInt(i),
+            .float => |f| @floatCast(f),
+            else => 0,
+        };
+    }
+
+    fn parseKey(name: []const u8) ?ui.Key {
+        var b: [16]u8 = undefined;
+        if (name.len > b.len) return null;
+        const n = std.ascii.lowerString(&b, name);
+        const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete } };
+        inline for (aliases) |a| if (std.mem.eql(u8, n, a[0])) return a[1];
+        const k = std.meta.stringToEnum(ui.Key, n) orelse return null;
+        return if (k == .other) null else k;
+    }
+
+    // MCP UI tools. Each runs a UI frame first, so the tree/layout reflects the current model,
+    // and input tools run one after injecting, so the edit is applied when the call returns.
+    pub fn uiTree(app: *App, s: *Stringify) !void {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        var aw: Io.Writer.Allocating = .init(app.gpa);
+        defer aw.deinit();
+        try w.tree(&aw.writer);
+        try s.beginWriteRaw();
+        try s.writer.writeAll(std.mem.trim(u8, aw.written(), " \r\n"));
+        s.endWriteRaw();
+    }
+
+    pub fn click(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        var res: mcp.ClickResult = .{};
+        switch (t) {
+            .id => |id| {
+                const r = (try app.nodeBounds(id)) orelse return error.NotFound;
+                res = .{ .hit = id, .x = r.x + r.w / 2, .y = r.y + r.h / 2 };
+            },
+            .point => |p| res = .{ .x = p.x, .y = p.y },
+        }
+        try w.inject(.{ .pointer_down = .{ .x = res.x, .y = res.y } });
+        try w.inject(.{ .pointer_up = .{ .x = res.x, .y = res.y } });
+        app.uiStep();
+        return res;
+    }
+
+    pub fn key(app: *App, k: mcp.KeyEvent) !void {
+        const w = app.win orelse return error.Unsupported;
+        const kk = parseKey(k.key) orelse return error.UnknownKey;
+        try w.inject(.{ .key = .{ .key = kk, .mods = .{ .shift = k.mods.shift, .alt = k.mods.alt, .ctrl = k.mods.ctrl, .cmd = k.mods.cmd } } });
+        app.uiStep();
+    }
+
+    pub fn screenshot(app: *App, arena: std.mem.Allocator, node: ?[]const u8) ![]u8 {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        const crop: ?ui.draw.Rect = if (node) |id| (try app.nodeBounds(id)) orelse return error.NotFound else null;
+        return w.screenshot(arena, crop);
     }
 };

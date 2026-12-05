@@ -2,6 +2,7 @@
 //!   `app` module  = src/app/app.zig (App: project, history, media, engine, mcp.Host methods)
 //!   `3daw` exe    = src/app/main.zig (headless loop + MCP server; `3daw mcp` stdio bridge)
 //!   `test-app`    = tests/app/flow.zig (MCP end-to-end against the real App), also in `test`
+//!   `test-app-ui` = tests/app/ui_flow.zig (real window over MCP + screenshots), opt-in
 const std = @import("std");
 const Ctx = @import("../../buildcfg/ctx.zig").Ctx;
 
@@ -12,9 +13,8 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         .optimize = c.optimize,
         .link_libc = true,
     });
-    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp }) |n, m| app.addImport(n, m);
+    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "ui" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, c.ui }) |n, m| app.addImport(n, m);
 
-    // `ui` (WS-D) is not imported yet; the seam is `uiFrame` in main.zig.
     const mod = b.createModule(.{
         .root_source_file = b.path("src/app/main.zig"),
         .target = c.target,
@@ -41,4 +41,17 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     trun.has_side_effects = true; // binds a socket; never cache
     b.step("test-app", "App end-to-end: MCP flow against the real App + null test").dependOn(&trun.step);
     c.test_all.dependOn(&trun.step);
+
+    // Opt-in (not part of `test`): opens a real window; needs src/ui/deps and a GUI session.
+    const umod = b.createModule(.{
+        .root_source_file = b.path("tests/app/ui_flow.zig"),
+        .target = c.target,
+        .optimize = c.optimize,
+        .link_libc = true,
+    });
+    for ([_][]const u8{ "core", "io", "mcp", "app" }, [_]*std.Build.Module{ c.core, c.io, c.mcp, app }) |n, m| umod.addImport(n, m);
+    const ut = b.addTest(.{ .root_module = umod, .name = "app-ui" });
+    const urun = b.addRunArtifact(ut);
+    urun.has_side_effects = true;
+    b.step("test-app-ui", "Windowed app driven over MCP; writes docs/m1/shots/*.png (opt-in)").dependOn(&urun.step);
 }

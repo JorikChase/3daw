@@ -1,10 +1,11 @@
 //! 3DAW entry point (docs/M1_PLAN.md step 3; notes in docs/m1/APP.md).
 //!
-//!   3daw [--project PATH.3daw] [--port N] [--no-audio]   headless app + MCP server (M1 for now)
+//!   3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats]
 //!   3daw mcp [--url URL]                                stdio bridge to a running instance
 //!
-//! Threads: this (main) thread is the UI thread. It owns the App and runs `frame` at ~120 Hz:
-//! MCP jobs (`mcp.service`), recorded takes, engine publish. The MCP server has its own
+//! Threads: this (main) thread is the UI thread (Cocoa needs it). It owns the App and runs one
+//! frame per display refresh (window) or at 120 Hz (`--headless`): MCP jobs (`mcp.service`),
+//! recorded takes, engine publish, then the window (`uiFrame`). The MCP server has its own
 //! accept/connection threads; the engine has the CoreAudio IOProc and its disk thread.
 const std = @import("std");
 const app_mod = @import("app");
@@ -22,7 +23,8 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
 }
 
 const usage =
-    \\usage: 3daw [--project PATH.3daw] [--port N] [--no-audio]
+    \\usage: 3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats]
+    \\       --root DIR: where design/tokens.json and src/ui/deps live (default: cwd)
     \\       3daw mcp [--url http://127.0.0.1:7480/mcp]
     \\
 ;
@@ -42,6 +44,7 @@ pub fn main(init: std.process.Init) !void {
     var port: u16 = mcp.server.default_port;
     var project: ?[]const u8 = null;
     var audio = true;
+    var opt: RunOptions = .{};
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -53,13 +56,20 @@ pub fn main(init: std.process.Init) !void {
             project = args[i];
         } else if (std.mem.eql(u8, a, "--no-audio")) {
             audio = false;
+        } else if (std.mem.eql(u8, a, "--headless")) {
+            opt.headless = true;
+        } else if (std.mem.eql(u8, a, "--stats")) {
+            opt.stats = true;
+        } else if (std.mem.eql(u8, a, "--root") and i + 1 < args.len) {
+            i += 1;
+            opt.root = args[i];
         } else {
             std.debug.print(usage, .{});
             return error.BadArguments;
         }
     }
     const folder = project orelse try defaultSession(arena, init.environ_map);
-    return runHeadless(io, gpa, folder, port, audio);
+    return run(io, gpa, arena, folder, port, audio, opt);
 }
 
 /// New, unsaved sessions live in `$TMPDIR/3daw/session-<pid>/Untitled.3daw` until saved elsewhere.
@@ -68,9 +78,21 @@ fn defaultSession(arena: std.mem.Allocator, env: *std.process.Environ.Map) ![]co
     return std.fmt.allocPrint(arena, "{s}/3daw/session-{d}/Untitled.3daw", .{ std.mem.trimEnd(u8, tmp, "/"), std.c.getpid() });
 }
 
-fn runHeadless(io: Io, gpa: std.mem.Allocator, folder: []const u8, port: u16, audio: bool) !void {
+const RunOptions = struct { headless: bool = false, stats: bool = false, root: []const u8 = "." };
+
+fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const u8, port: u16, audio: bool, opt: RunOptions) !void {
     const app = try App.create(gpa, io, .{ .project_folder = folder, .device = if (audio) .coreaudio else .none });
     defer app.destroy();
+
+    if (!opt.headless) {
+        const tokens = try std.fmt.allocPrintSentinel(arena, "{s}/design/tokens.json", .{opt.root}, 0);
+        const assets = try std.fmt.allocPrintSentinel(arena, "{s}/src/ui/deps", .{opt.root}, 0);
+        if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets })) {
+            std.debug.print("3DAW: window open\n", .{});
+        } else |e| {
+            std.debug.print("3DAW: no window ({t}; run src/ui/fetch-deps.sh?); continuing headless\n", .{e});
+        }
+    }
 
     if (audio) {
         if (app.startAudio()) {
@@ -93,13 +115,22 @@ fn runHeadless(io: Io, gpa: std.mem.Allocator, folder: []const u8, port: u16, au
     std.posix.sigaction(.INT, &act, null);
     std.posix.sigaction(.TERM, &act, null);
 
+    var stats: FrameStats = .{};
     var next = Io.Timestamp.now(io, .awake).nanoseconds;
     while (!quit.load(.acquire)) {
+        if (app.win) |w| {
+            if (w.shouldClose()) break;
+            w.waitFrame(); // display-paced
+        } else {
+            next += frame_ns;
+            const now = Io.Timestamp.now(io, .awake).nanoseconds;
+            if (next > now) io.sleep(.fromNanoseconds(next - now), .awake) catch {} else next = now;
+        }
+        const t0 = Io.Timestamp.now(io, .awake).nanoseconds;
         frame(app, &mailbox);
-        next += frame_ns;
-        const now = Io.Timestamp.now(io, .awake).nanoseconds;
-        if (next > now) io.sleep(.fromNanoseconds(next - now), .awake) catch {} else next = now;
+        stats.add(t0, Io.Timestamp.now(io, .awake).nanoseconds);
     }
+    if (opt.stats) stats.print();
 
     // Shutdown: Server.stop waits for open connections, which may wait on a job, so keep
     // servicing the mailbox until it returns.
@@ -119,15 +150,42 @@ fn stopServer(srv: *mcp.Server, done: *std.atomic.Value(bool)) void {
     done.store(true, .release);
 }
 
-/// One UI-thread frame. The window seam: once WS-D lands, this becomes
-///   OS input → `app.frame` (MCP jobs, takes, publish) → `uiFrame`
-///   → apply the commands it returns with `app.applyCommand` / `applyCoalesced` → present.
+/// One UI-thread frame: `app.frame` (MCP jobs, takes, publish) → `uiFrame`.
 fn frame(app: *App, mailbox: *mcp.Mailbox) void {
     app.frame(mailbox);
     uiFrame(app);
 }
 
-/// THE seam for `ui.Window.frame(&app.project, app.status())` (src/ui, WS-D). Headless: no-op.
+/// The window: `ui.Window.frame(&project, status)` (OS input, layout, draw, present); its
+/// requests are applied through History with their coalesce keys. Headless: no-op.
 fn uiFrame(app: *App) void {
-    _ = app;
+    app.uiStep();
 }
+
+/// Frame-interval statistics for `--stats` (fps of the real app loop).
+const FrameStats = struct {
+    n: usize = 0,
+    first: i96 = 0,
+    prev: i96 = 0,
+    work_ns: i96 = 0,
+    intervals: [1 << 16]f32 = undefined,
+
+    fn add(s: *FrameStats, t0: i96, t1: i96) void {
+        if (s.n == 0) s.first = t0 else if (s.n - 1 < s.intervals.len) s.intervals[s.n - 1] = @floatFromInt(@divTrunc(t0 - s.prev, 1000));
+        s.prev = t0;
+        s.work_ns += t1 - t0;
+        s.n += 1;
+    }
+
+    fn print(s: *FrameStats) void {
+        if (s.n < 3) return;
+        const k = @min(s.n - 1, s.intervals.len);
+        const iv = s.intervals[0..k];
+        std.mem.sort(f32, iv, {}, std.sort.asc(f32));
+        const secs: f64 = @as(f64, @floatFromInt(s.prev - s.first)) / 1e9;
+        std.debug.print("3DAW stats: {d} frames in {d:.1} s = {d:.1} fps, interval p50 {d:.2} ms p99 {d:.2} ms, frame work mean {d:.2} ms\n", .{
+            s.n,                                                                     secs, @as(f64, @floatFromInt(s.n - 1)) / secs, iv[k / 2] / 1000, iv[(k * 99) / 100] / 1000,
+            @as(f64, @floatFromInt(s.work_ns)) / @as(f64, @floatFromInt(s.n)) / 1e6,
+        });
+    }
+};
