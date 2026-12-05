@@ -42,6 +42,10 @@ D22 Spec is formed from **research and experiment threads** (see `RESEARCH.md`);
 D23 Docs: spec + decisions as Markdown in this repo; design palette is a live HTML page generated from `design/tokens.json`, the same token file the app will load.   — Jorik, 2026-12-05
 D24 UX is inferred from research on design and transitions in audio apps; findings become motion/interaction tokens and spec rules.   — Jorik, 2026-12-05
 
+## Later rounds
+
+D25 Refines D2 and replaces A2. "rea" in the brief meant reverse engineering in general. Rule: **no decompiling, disassembling or debugger-tracing of proprietary binaries** (Ableton, plugins, anything), and no Ghidra/IDA/radare2 MCP in this project. **Black-box study is allowed and encouraged:** render audio through Live or a plugin and analyse the output (curves, latency, envelope shapes, filter responses), screen-record UI and measure timings, and read data files we create ourselves (`.als`, `.adg`, `.alc` are gzipped XML) for interoperability.   — Jorik, 2026-12-05, "i meant reverse engineer anything sadly"
+
 ## Assumed (default, say if not)
 
 A1  Platforms: macOS (Apple Silicon) first, Windows second, Linux later.
