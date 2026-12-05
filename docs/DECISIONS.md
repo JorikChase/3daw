@@ -91,6 +91,8 @@ A7  Compressor v1 includes ratios below 1 (upward expansion) (R7).
 A8  Golden-audio null-test thresholds: −120 dBFS bit-exact, −90 dBFS tolerant, 0.1 dB spectral; a device may set its own (R8).
 A9  Rack node-view positions live in the project (shared); chain-vs-node view mode is per user (presence) (R7/R9).
 A10 Every animation token R9 proposed beyond `instant` is a proposal under D36, not active.
+A11 Development builds use n0's public iroh relays (R6: allowed for development/hobby use). Running our own relays is outward-facing and needs Jorik's go.
+A12 Freesound uses OAuth2 + PKCE with a public client id and no secret (R11). Registering the app with Freesound is Jorik's step; until then ⌘K searches Openverse only.
 
 ## Out of scope
 

@@ -50,14 +50,81 @@ pub const EqBand = struct {
 
 pub const eq_bands = 8; // M1 UI shows 8; R7's DSP supports 24.
 
-pub const DeviceKind = enum { eq };
+pub const DeviceKind = enum { eq, shaper, plugin };
+
+// ---- Shaper (D17): one curve engine used by timeline lanes and by the rack device (R7 §7.5).
+
+pub const ShapeTarget = enum { volume, pan, filter_cutoff, time };
+
+/// Cycle length of a shape. `free` uses `Shape.free_hz` instead of the tempo.
+pub const ShapeRate = enum { bars_4, bars_2, bar_1, half, quarter, eighth, sixteenth, thirtysecond, eighth_triplet, sixteenth_triplet, eighth_dotted, sixteenth_dotted, free };
+
+/// One breakpoint. x = position in the cycle 0..1, y = value 0..1, bend = curve of the
+/// segment that ends at this point (-1..1, 0 = straight).
+pub const ShapePoint = struct { x: f32 = 0, y: f32 = 1, bend: f32 = 0 };
+
+pub const max_shape_points = 32;
+
+pub const Shape = struct {
+    target: ShapeTarget = .volume,
+    rate: ShapeRate = .quarter,
+    free_hz: f32 = 1,
+    /// 0..1 amount the shape moves the target from its resting value.
+    depth: f32 = 1,
+    /// Cycle offset 0..1.
+    phase: f32 = 0,
+    n: u8 = 2,
+    points: [max_shape_points]ShapePoint = [_]ShapePoint{ .{ .x = 0, .y = 1 }, .{ .x = 1, .y = 1 } } ++ [_]ShapePoint{.{}} ** (max_shape_points - 2),
+
+    pub fn valid(s: *const Shape) bool {
+        if (s.n < 2 or s.n > max_shape_points) return false;
+        if (!(s.depth >= 0 and s.depth <= 1 and s.phase >= 0 and s.phase < 1 and s.free_hz > 0 and s.free_hz <= 200)) return false;
+        var prev: f32 = -1;
+        for (s.points[0..s.n]) |p| {
+            if (!(p.x >= 0 and p.x <= 1 and p.y >= 0 and p.y <= 1 and p.bend >= -1 and p.bend <= 1)) return false;
+            if (p.x < prev) return false; // x must not go backwards
+            prev = p.x;
+        }
+        return true;
+    }
+};
+
+/// A shaper lane drawn on the timeline (D17). `clip == none` means it follows the track's
+/// arrangement position; otherwise it is pinned to that clip and moves with it.
+pub const Lane = struct {
+    id: Id,
+    clip: Id = none,
+    on: bool = true,
+    shape: Shape = .{},
+};
+
+// ---- Plugins (D11, D41, D46)
+
+pub const PluginFormat = enum { vst3, au, clap };
+
+pub const PluginRef = struct {
+    format: PluginFormat = .clap,
+    /// Format-specific id: VST3 class id (hex), AU "type:subtype:manufacturer", CLAP plugin id.
+    uid: Name = .{},
+    name: Name = .{},
+    /// Saved plugin state blob, relative to the project folder ("plugins/<hash>.bin"); empty = none.
+    state_path: Name = .{},
+    /// Run out of process (D46: opt-in, or set automatically after a crash).
+    sandbox: bool = false,
+};
 
 pub const Device = struct {
     id: Id,
     kind: DeviceKind,
     bypass: bool = false,
     eq: [eq_bands]EqBand = @splat(.{}),
+    /// Used when kind == .shaper.
+    shape: Shape = .{},
+    /// Used when kind == .plugin.
+    plugin: PluginRef = .{},
 };
+
+pub const FadeShape = enum { linear, equal_power, s_curve };
 
 pub const Clip = struct {
     id: Id,
@@ -72,6 +139,9 @@ pub const Clip = struct {
     offset: u64 = 0,
     gain_db: f32 = 0,
     view_mode: ?ViewMode = null,
+    fade_in: Tick = 0,
+    fade_out: Tick = 0,
+    fade_shape: FadeShape = .equal_power,
 };
 
 pub const Track = struct {
@@ -88,6 +158,7 @@ pub const Track = struct {
     view_mode: ?ViewMode = null,
     clips: std.ArrayList(Clip) = .empty,
     devices: std.ArrayList(Device) = .empty,
+    lanes: std.ArrayList(Lane) = .empty,
 };
 
 /// Media is registered by `io` (not a command; not undoable). Samples live in `io.MediaStore`.
@@ -119,8 +190,17 @@ pub const Command = union(enum) {
     set_clip_gain: struct { clip: Id, db: f32 },
     rename_clip: struct { clip: Id, name: Name },
     remove_clip: struct { clip: Id },
+    set_clip_fades: struct { clip: Id, fade_in: Tick, fade_out: Tick, shape: FadeShape = .equal_power },
 
     add_device: struct { track: Id, kind: DeviceKind, index: ?u32 = null },
+    add_plugin: struct { track: Id, format: PluginFormat, uid: Name, name: Name = .{}, index: ?u32 = null, sandbox: bool = false },
+    set_plugin_state: struct { device: Id, state_path: Name },
+    set_plugin_sandbox: struct { device: Id, on: bool },
+    /// Sets the shape of a shaper device or a shaper lane (`target` = device id or lane id).
+    set_shape: struct { target: Id, shape: Shape },
+    add_shaper_lane: struct { track: Id, clip: Id = none, target: ShapeTarget = .volume },
+    set_lane_on: struct { lane: Id, on: bool },
+    remove_lane: struct { lane: Id },
     remove_device: struct { device: Id },
     set_device_bypass: struct { device: Id, on: bool },
     set_eq_band: struct { device: Id, band: u8, value: EqBand },
@@ -150,6 +230,7 @@ pub const Project = struct {
         for (p.tracks.items) |*t| {
             t.clips.deinit(gpa);
             t.devices.deinit(gpa);
+            t.lanes.deinit(gpa);
         }
         p.tracks.deinit(gpa);
         p.media.deinit(gpa);
@@ -168,6 +249,11 @@ pub const Project = struct {
             nt.clips = try t.clips.clone(gpa);
             nt.devices = t.devices.clone(gpa) catch |e| {
                 nt.clips.deinit(gpa);
+                return e;
+            };
+            nt.lanes = t.lanes.clone(gpa) catch |e| {
+                nt.clips.deinit(gpa);
+                nt.devices.deinit(gpa);
                 return e;
             };
             c.tracks.appendAssumeCapacity(nt);
@@ -215,6 +301,13 @@ pub const Project = struct {
         return null;
     }
 
+    pub const LaneLoc = struct { track: usize, lane: usize };
+
+    pub fn findLane(p: *const Project, id: Id) ?LaneLoc {
+        for (p.tracks.items, 0..) |t, ti| for (t.lanes.items, 0..) |l, li| if (l.id == id) return .{ .track = ti, .lane = li };
+        return null;
+    }
+
     /// The effective D49 view mode for a clip: clip override, else track override, else global.
     pub fn effectiveViewMode(p: *const Project, track: *const Track, clip: *const Clip) ViewMode {
         return clip.view_mode orelse track.view_mode orelse p.view_mode;
@@ -234,6 +327,7 @@ pub const Project = struct {
                 var t = p.tracks.orderedRemove(i);
                 t.clips.deinit(gpa);
                 t.devices.deinit(gpa);
+                t.lanes.deinit(gpa);
             },
             .rename_track => |a| (p.findTrack(a.track) orelse return error.NotFound).name = a.name,
             .set_track_color => |a| (p.findTrack(a.track) orelse return error.NotFound).color = a.color,
@@ -280,9 +374,18 @@ pub const Project = struct {
                 if (dst == loc.track) {
                     p.tracks.items[dst].clips.items[loc.clip] = c;
                 } else {
-                    try p.tracks.items[dst].clips.ensureUnusedCapacity(gpa, 1);
-                    _ = p.tracks.items[loc.track].clips.orderedRemove(loc.clip);
-                    p.tracks.items[dst].clips.appendAssumeCapacity(c);
+                    const src = &p.tracks.items[loc.track];
+                    const d = &p.tracks.items[dst];
+                    var pinned: usize = 0;
+                    for (src.lanes.items) |l| pinned += @intFromBool(l.clip == a.clip);
+                    try d.clips.ensureUnusedCapacity(gpa, 1);
+                    try d.lanes.ensureUnusedCapacity(gpa, pinned);
+                    _ = src.clips.orderedRemove(loc.clip);
+                    d.clips.appendAssumeCapacity(c);
+                    var li: usize = 0;
+                    while (li < src.lanes.items.len) {
+                        if (src.lanes.items[li].clip == a.clip) d.lanes.appendAssumeCapacity(src.lanes.orderedRemove(li)) else li += 1;
+                    }
                 }
             },
             .trim_clip => |a| {
@@ -305,7 +408,20 @@ pub const Project = struct {
             },
             .remove_clip => |a| {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
-                _ = p.tracks.items[loc.track].clips.orderedRemove(loc.clip);
+                const t = &p.tracks.items[loc.track];
+                _ = t.clips.orderedRemove(loc.clip);
+                var li: usize = 0;
+                while (li < t.lanes.items.len) {
+                    if (t.lanes.items[li].clip == a.clip) _ = t.lanes.orderedRemove(li) else li += 1;
+                }
+            },
+            .set_clip_fades => |a| {
+                const loc = p.findClip(a.clip) orelse return error.NotFound;
+                const c = &p.tracks.items[loc.track].clips.items[loc.clip];
+                if (a.fade_in < 0 or a.fade_out < 0 or a.fade_in + a.fade_out > c.length) return error.BadValue;
+                c.fade_in = a.fade_in;
+                c.fade_out = a.fade_out;
+                c.fade_shape = a.shape;
             },
 
             .add_device => |a| {
@@ -315,6 +431,56 @@ pub const Project = struct {
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
                 out.created = d.id;
+            },
+            .add_plugin => |a| {
+                const t = p.findTrack(a.track) orelse return error.NotFound;
+                if (a.uid.len == 0) return error.BadValue;
+                const d: Device = .{ .id = p.next_id, .kind = .plugin, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox } };
+                const at = if (a.index) |i| @min(i, t.devices.items.len) else t.devices.items.len;
+                try t.devices.insert(gpa, at, d);
+                p.next_id += 1;
+                out.created = d.id;
+            },
+            .set_plugin_state => |a| {
+                const loc = p.findDevice(a.device) orelse return error.NotFound;
+                const d = &p.tracks.items[loc.track].devices.items[loc.device];
+                if (d.kind != .plugin) return error.BadValue;
+                d.plugin.state_path = a.state_path;
+            },
+            .set_plugin_sandbox => |a| {
+                const loc = p.findDevice(a.device) orelse return error.NotFound;
+                const d = &p.tracks.items[loc.track].devices.items[loc.device];
+                if (d.kind != .plugin) return error.BadValue;
+                d.plugin.sandbox = a.on;
+            },
+            .set_shape => |a| {
+                if (!a.shape.valid()) return error.BadValue;
+                if (p.findDevice(a.target)) |loc| {
+                    const d = &p.tracks.items[loc.track].devices.items[loc.device];
+                    if (d.kind != .shaper) return error.BadValue;
+                    d.shape = a.shape;
+                } else if (p.findLane(a.target)) |loc| {
+                    p.tracks.items[loc.track].lanes.items[loc.lane].shape = a.shape;
+                } else return error.NotFound;
+            },
+            .add_shaper_lane => |a| {
+                const ti = p.trackIndex(a.track) orelse return error.NotFound;
+                if (a.clip != none) {
+                    const cl = p.findClip(a.clip) orelse return error.NotFound;
+                    if (cl.track != ti) return error.BadValue;
+                }
+                const l: Lane = .{ .id = p.next_id, .clip = a.clip, .shape = .{ .target = a.target } };
+                try p.tracks.items[ti].lanes.append(gpa, l);
+                p.next_id += 1;
+                out.created = l.id;
+            },
+            .set_lane_on => |a| {
+                const loc = p.findLane(a.lane) orelse return error.NotFound;
+                p.tracks.items[loc.track].lanes.items[loc.lane].on = a.on;
+            },
+            .remove_lane => |a| {
+                const loc = p.findLane(a.lane) orelse return error.NotFound;
+                _ = p.tracks.items[loc.track].lanes.orderedRemove(loc.lane);
             },
             .remove_device => |a| {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
@@ -487,4 +653,48 @@ test "name never splits utf-8" {
     const n = Name.from("Ž" ** 30); // 60 bytes, 2 per char
     try testing.expect(std.unicode.utf8ValidateSlice(n.slice()));
     try testing.expectEqual(@as(u8, 48), n.len);
+}
+
+test "M2: fades, shaper device + lanes, plugins" {
+    const gpa = testing.allocator;
+    var p = try demo(gpa);
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t1 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("A") } }, 0)).created;
+    const t2 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("B") } }, 0)).created;
+    const c = (try h.do(gpa, &p, .{ .add_clip = .{ .track = t1, .media = 1, .start = 0, .length = time.bars(1, 4) } }, 0)).created;
+
+    _ = try h.do(gpa, &p, .{ .set_clip_fades = .{ .clip = c, .fade_in = time.quarters(0.5), .fade_out = time.quarters(1) } }, 0);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_clip_fades = .{ .clip = c, .fade_in = time.bars(1, 4), .fade_out = 1 } }));
+
+    const sh = (try h.do(gpa, &p, .{ .add_device = .{ .track = t1, .kind = .shaper } }, 0)).created;
+    var shape: Shape = .{ .target = .volume, .rate = .eighth, .n = 3 };
+    shape.points[0] = .{ .x = 0, .y = 0 };
+    shape.points[1] = .{ .x = 0.1, .y = 1, .bend = -0.5 };
+    shape.points[2] = .{ .x = 1, .y = 0.2 };
+    _ = try h.do(gpa, &p, .{ .set_shape = .{ .target = sh, .shape = shape } }, 0);
+    try testing.expectEqual(@as(u8, 3), p.tracks.items[0].devices.items[0].shape.n);
+    var bad = shape;
+    bad.points[1].x = 2;
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_shape = .{ .target = sh, .shape = bad } }));
+
+    const lane = (try h.do(gpa, &p, .{ .add_shaper_lane = .{ .track = t1, .clip = c, .target = .pan } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .set_shape = .{ .target = lane, .shape = shape } }, 0);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_shaper_lane = .{ .track = t2, .clip = c } }));
+    // a clip-pinned lane follows its clip to another track, and dies with it
+    _ = try h.do(gpa, &p, .{ .move_clip = .{ .clip = c, .track = t2, .start = 0 } }, 0);
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].lanes.items.len);
+    try testing.expectEqual(lane, p.tracks.items[1].lanes.items[0].id);
+    _ = try h.do(gpa, &p, .{ .remove_clip = .{ .clip = c } }, 0);
+    try testing.expectEqual(@as(?Project.LaneLoc, null), p.findLane(lane));
+
+    const pl = (try h.do(gpa, &p, .{ .add_plugin = .{ .track = t2, .format = .clap, .uid = Name.from("org.surge-synth-team.surge-xt-fx"), .name = Name.from("Surge XT Effects") } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .set_plugin_state = .{ .device = pl, .state_path = Name.from("plugins/ab12.bin") } }, 0);
+    try testing.expectEqualStrings("plugins/ab12.bin", p.tracks.items[1].devices.items[0].plugin.state_path.slice());
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_plugin_sandbox = .{ .device = sh, .on = true } }));
+
+    // undo all the way back keeps memory clean (leak check by testing allocator)
+    while (try h.undo(gpa, &p)) {}
+    try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
 }

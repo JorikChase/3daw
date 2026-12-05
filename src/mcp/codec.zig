@@ -373,7 +373,7 @@ fn sample(comptime T: type, comptime salt: u32) T {
         .optional => |o| sample(o.child, salt),
         .array => |a| blk: {
             var out: T = undefined;
-            for (&out, 0..) |*o, i| o.* = sample(a.child, salt + @as(u32, @intCast(i)));
+            inline for (0..a.len) |i| out[i] = sample(a.child, salt + @as(u32, @intCast(i)));
             break :blk out;
         },
         .@"struct" => |st| blk: {

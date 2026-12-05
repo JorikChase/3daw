@@ -168,6 +168,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 }
                 try eqs.append(a, .{ .id = d.id, .bypass = d.bypass, .bands = d.eq });
             },
+            // M2: processed once the shaper (dsp) and plugin host are integrated; pass-through until then.
+            .shaper, .plugin => {},
         };
 
         gt.* = .{
