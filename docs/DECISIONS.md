@@ -46,11 +46,27 @@ D24 UX is inferred from research on design and transitions in audio apps; findin
 
 D25 Refines D2 and replaces A2. "rea" in the brief meant reverse engineering in general. Rule: **no decompiling, disassembling or debugger-tracing of proprietary binaries** (Ableton, plugins, anything), and no Ghidra/IDA/radare2 MCP in this project. **Black-box study is allowed and encouraged:** render audio through Live or a plugin and analyse the output (curves, latency, envelope shapes, filter responses), screen-record UI and measure timings, and read data files we create ourselves (`.als`, `.adg`, `.alc` are gzipped XML) for interoperability.   — Jorik, 2026-12-05, "i meant reverse engineer anything sadly"
 
+## Design (grill round, 2026-12-05)
+
+D26 Visual direction: **flat, dense panels** wherever you work; OS transparency/vibrancy only on overlays (⌘K palette, menus, browser drawer).   — Jorik, 2026-12-05
+D27 Layout follows **Blender's area model**: split/join any area, each area picks its editor (arrange, session, mixer, piano roll, rack/node view, spectrogram, sounds …), workspace tabs on top, per-area zoom. The **default workspace reproduces Live's layout**. Replaces "fixed zones" thinking in D10 for layout mechanics; D10's Ableton look stays.   — Jorik, 2026-12-05, "both customizable maybe like blender"
+D28 Audio clips: **rainbow (frequency-coloured) waveforms by default**; users can pick custom gradient ramps, presets, or a solid colour (clip colour).   — Jorik, 2026-12-05, "default rainbow but custom ramp and presets and solid colors"
+D29 Themes: ship Studio Dark + Studio Light; **every colour is a token users and mods can edit live** (theme files, also over MCP); accent colour user-pickable.   — Jorik, 2026-12-05
+D30 Piano roll goes beyond Live with: **semi-transparent notes from other tracks/channels overlaid** (FL-style ghosts), **per-note expression lanes** (velocity, bend, slide, pan, timbre; MPE), **scale lock + chord tools**.   — Jorik, 2026-12-05
+D31 Automation & envelopes: **per-segment curve shapes** (bend, S, step, hold), shape stamps from the shaper engine (D17), LFO/envelope modulators drawable over automation; clip and track automation shown together, clearly layered.   — Jorik, 2026-12-05
+D32 Navigation: **⌘K command palette** finds every action, device, preset, track **and sound**; the browser panel stays for browsing. Every palette action is also an MCP tool (D13).   — Jorik, 2026-12-05, "we integrate into command k"
+D33 **Native royalty-free sound libraries** (Freesound, Pixabay if an audio API allows, others found in research) searchable inside ⌘K, the browser and over MCP, with preview and drag-to-timeline.   — Jorik, 2026-12-05
+D34 Sample licences: every downloaded sound keeps its **licence and author**; export writes a **credits file** and warns before exporting with non-commercial or attribution-required sounds.   — Jorik, 2026-12-05
+D35 Type & scale: **11 px Inter** default, global UI zoom 75–200 %, plus per-area zoom (D27).   — Jorik, 2026-12-05
+D36 Motion: **almost none.** Everyday UI is instant (duration 0). Any animation needs its own numbered decision. Overrides R9 motion proposals that animate everyday UI.   — Jorik, 2026-12-05, "Almost none"
+
 ## Assumed (default, say if not)
 
 A1  Platforms: macOS (Apple Silicon) first, Windows second, Linux later.
 A2  Ghidra / RE MCP: not planned. Nothing in the plan needs it (`.als` is plain XML). Reopen only for interop with an undocumented format we have the right to inspect — that is a new decision. ("rea" in the brief is unresolved: REAPER? radare2? IDA?)
 A3  Zig 0.16 (installed) is the toolchain; pin the version in `build.zig.zon`.
+A4  Controls: small rotary knobs + vertical drag on numbers, double-click to type a value, as in Live.
+A5  Presence (D14): each collaborator gets a token colour (`presence.n`) for cursor, selection outline and name tag; names show on hover in dense views.
 
 ## Out of scope
 
