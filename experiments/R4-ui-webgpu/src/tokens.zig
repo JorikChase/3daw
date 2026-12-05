@@ -59,7 +59,52 @@ pub const Tokens = struct {
     font_xs: f32,
     font_micro: f32,
     radius_sm: f32,
+    waveform_body: Rgba,
+    waveform_alpha: f32,
+    /// D28/D49 ramps as 256-entry LUTs on the log-Hz axis (audio.logPos): spectrum, heat, ice.
+    ramps: [RAMP_ROWS][256]Rgba,
 };
+
+pub const RAMP_ROWS = 4;
+pub const RampId = enum(u8) { spectrum = 0, heat = 1, ice = 2 };
+
+fn buildRamp(preset: std.json.ObjectMap) [256]Rgba {
+    var hz: [8]f32 = undefined;
+    var col: [8]Rgba = undefined;
+    var n: usize = 0;
+    for (preset.get("stops").?.array.items) |st| {
+        if (n >= 8) break;
+        const o = st.object;
+        const cs = o.get("color").?.string;
+        if (cs.len == 0 or cs[0] != '#') continue; // "clip"-relative stops need the clip colour
+        hz[n] = switch (o.get("hz").?) {
+            .integer => |i| @floatFromInt(i),
+            .float => |f| @floatCast(f),
+            else => 1000,
+        };
+        col[n] = parseHex(cs);
+        n += 1;
+    }
+    var out: [256]Rgba = undefined;
+    const lo = @log(@as(f32, 30));
+    const hi = @log(@as(f32, 16000));
+    for (0..256) |i| {
+        const f = @exp(lo + (hi - lo) * @as(f32, @floatFromInt(i)) / 255.0);
+        if (n == 0) {
+            out[i] = rgba(255, 255, 255, 255);
+        } else if (f <= hz[0]) {
+            out[i] = col[0];
+        } else if (f >= hz[n - 1]) {
+            out[i] = col[n - 1];
+        } else {
+            var k: usize = 0;
+            while (k + 1 < n and hz[k + 1] < f) k += 1;
+            const tt = (@log(f) - @log(hz[k])) / (@log(hz[k + 1]) - @log(hz[k]));
+            out[i] = mix(col[k], col[k + 1], tt);
+        }
+    }
+    return out;
+}
 
 pub fn load(alloc: std.mem.Allocator, path: [*:0]const u8, theme: []const u8) !Tokens {
     const raw = try cz.readFile(alloc, path);
@@ -115,5 +160,19 @@ pub fn load(alloc: std.mem.Allocator, path: [*:0]const u8, theme: []const u8) !T
     t.font_xs = C.num(tsize, "xs");
     t.font_micro = C.num(tsize, "micro");
     t.radius_sm = C.num(root.get("radius").?.object, "sm");
+    t.waveform_body = C.get(colors, "waveform.body");
+    t.waveform_alpha = 0.9;
+    if (root.get("waveform")) |wf| {
+        if (wf.object.get("alpha") != null) t.waveform_alpha = C.num(wf.object, "alpha");
+        const presets = wf.object.get("presets").?.object;
+        const names = [_][]const u8{ "spectrum", "heat", "ice", "spectrum" };
+        for (names, 0..) |nm, i| {
+            t.ramps[i] = if (presets.get(nm)) |p| buildRamp(p.object) else buildRamp(presets.get("spectrum").?.object);
+        }
+    } else {
+        for (0..RAMP_ROWS) |i| {
+            for (0..256) |k| t.ramps[i][k] = rgba(@intCast(k), @intCast(255 - k), 128, 255);
+        }
+    }
     return t;
 }

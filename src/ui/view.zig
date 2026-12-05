@@ -1,0 +1,1308 @@
+//! The 3DAW M1 UI, headless part: layout, hit-testing, input → requests, draw list, MCP tree.
+//!
+//! The view never edits `core.Project`. Each `update(project, status)`:
+//!   1. drains the input queue (OS events and `inject`ed ones, R8: same queue), hit-testing
+//!      against the node table of the frame the user saw, and turns gestures into `Request`s
+//!      (`core.Command` edits with coalesce keys for drags, transport, undo/redo, import);
+//!   2. lays out and draws the fixed M1 workspace from the project and the engine status:
+//!      transport bar · ruler + loop brace + playhead · track headers + clip lanes (D49 modes)
+//!      · device panel with the selected track's EQ;
+//!   3. records the node table (target, role, bounds) used for the next hit-test.
+//! `writeTree` serialises the same geometry for MCP (R8 schema, stable dotted ids).
+const std = @import("std");
+const core = @import("core");
+const T = @import("types.zig");
+const tk = @import("tokens.zig");
+const draw = @import("draw.zig");
+
+const Rect = draw.Rect;
+const Id = core.Id;
+const Tick = core.Tick;
+const tpq = core.time.ticks_per_quarter;
+const n_bands = core.project.eq_bands;
+
+/// Where a media's summary sits in the GPU storage buffers (filled by the window layer).
+pub const MediaGpu = struct {
+    sample_rate: f64,
+    hop: u32,
+    levels: u32,
+    base: [32]u32 = @splat(0),
+    len: [32]u32 = @splat(0),
+};
+
+pub const MediaLookup = struct {
+    ctx: *anyopaque,
+    get: *const fn (ctx: *anyopaque, media: core.MediaId) ?*const MediaGpu,
+};
+
+pub const BandRef = struct { dev: Id, band: u8 };
+
+pub const Target = union(enum) {
+    none,
+    transport_bar,
+    play,
+    stop,
+    record,
+    loop_toggle,
+    position,
+    tempo,
+    master_meter,
+    ruler,
+    loop_body,
+    loop_l,
+    loop_r,
+    arrangement,
+    add_track,
+    lane: Id,
+    track_header: Id,
+    mute: Id,
+    solo: Id,
+    arm: Id,
+    gain: Id,
+    pan: Id,
+    track_meter: Id,
+    clip: Id,
+    clip_l: Id,
+    clip_r: Id,
+    device_panel,
+    add_eq: Id, // track
+    eq_bypass: Id, // device
+    eq_curve: Id, // device
+    eq_band: BandRef,
+    eq_band_toggle: BandRef,
+};
+
+pub const Node = struct { target: Target, rect: Rect, clip: Rect };
+
+/// Fixed default workspace (M1: no area splitting).
+pub const Layout = struct {
+    w: f32,
+    h: f32,
+    top: Rect, // transport bar (under the transparent title bar)
+    ruler: Rect,
+    arr: Rect, // headers + lanes
+    headers: Rect,
+    lanes: Rect,
+    panel: Rect, // device panel
+    track_h: f32,
+
+    pub const top_h: f32 = 40;
+    pub const ruler_h: f32 = 22;
+    pub const header_w: f32 = 220;
+    pub const panel_title_h: f32 = 22;
+    pub const add_row_h: f32 = 26;
+
+    pub fn compute(w: f32, h: f32, t: *const tk.Tokens) Layout {
+        const panel_h = t.device_h + panel_title_h;
+        const arr_y = top_h + ruler_h;
+        const arr_h = @max(0, h - arr_y - panel_h - 1);
+        const arr = Rect{ .x = 0, .y = arr_y, .w = w, .h = arr_h };
+        return .{
+            .w = w,
+            .h = h,
+            .top = .{ .x = 0, .y = 0, .w = w, .h = top_h },
+            .ruler = .{ .x = header_w, .y = top_h, .w = @max(0, w - header_w), .h = ruler_h },
+            .arr = arr,
+            .headers = .{ .x = 0, .y = arr_y, .w = header_w, .h = arr_h },
+            .lanes = .{ .x = header_w, .y = arr_y, .w = @max(0, w - header_w), .h = arr_h },
+            .panel = .{ .x = 0, .y = h - panel_h, .w = w, .h = panel_h },
+            .track_h = t.track_h,
+        };
+    }
+};
+
+pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, loop: Rect, position: Rect, tempo: Rect, meter: Rect, cpu: Rect };
+
+pub fn transportRects(L: Layout) TransportRects {
+    const y = 8;
+    return .{
+        .play = .{ .x = 84, .y = y, .w = 30, .h = 24 },
+        .stop = .{ .x = 118, .y = y, .w = 30, .h = 24 },
+        .record = .{ .x = 152, .y = y, .w = 30, .h = 24 },
+        .loop = .{ .x = 192, .y = y, .w = 44, .h = 24 },
+        .position = .{ .x = 248, .y = y, .w = 104, .h = 24 },
+        .tempo = .{ .x = 360, .y = y, .w = 96, .h = 24 },
+        .meter = .{ .x = L.w - 196, .y = 13, .w = 180, .h = 14 },
+        .cpu = .{ .x = L.w - 260, .y = y, .w = 56, .h = 24 },
+    };
+}
+
+pub const HeaderParts = struct { row: Rect, name: Rect, mute: Rect, solo: Rect, arm: Rect, gain: Rect, pan: Rect, meter: Rect };
+
+pub fn headerParts(row: Rect) HeaderParts {
+    const bx = row.x + Layout.header_w - 84;
+    return .{
+        .row = row,
+        .name = .{ .x = row.x + 12, .y = row.y + 4, .w = Layout.header_w - 104, .h = 16 },
+        .mute = .{ .x = bx, .y = row.y + 5, .w = 20, .h = 15 },
+        .solo = .{ .x = bx + 22, .y = row.y + 5, .w = 20, .h = 15 },
+        .arm = .{ .x = bx + 44, .y = row.y + 5, .w = 20, .h = 15 },
+        .gain = .{ .x = row.x + 12, .y = row.y + 26, .w = 116, .h = 14 },
+        .pan = .{ .x = row.x + 136, .y = row.y + 26, .w = 56, .h = 14 },
+        .meter = .{ .x = row.x + Layout.header_w - 12, .y = row.y + 4, .w = 6, .h = @max(4, row.h - 8) },
+    };
+}
+
+pub const DeviceParts = struct { title: Rect, bypass: Rect, add_eq: Rect, graph: Rect, list: Rect };
+
+pub fn deviceParts(L: Layout) DeviceParts {
+    const p = L.panel;
+    const body_y = p.y + Layout.panel_title_h;
+    const body_h = p.h - Layout.panel_title_h;
+    const list_w: f32 = 300;
+    return .{
+        .title = .{ .x = p.x, .y = p.y, .w = p.w, .h = Layout.panel_title_h },
+        .bypass = .{ .x = p.x + 10, .y = p.y + 4, .w = 30, .h = 14 },
+        .add_eq = .{ .x = p.x + 12, .y = body_y + 12, .w = 96, .h = 24 },
+        .graph = .{ .x = p.x + 44, .y = body_y + 10, .w = @max(60, p.w - list_w - 64), .h = @max(20, body_h - 30) },
+        .list = .{ .x = p.x + p.w - list_w - 8, .y = body_y + 8, .w = list_w, .h = body_h - 12 },
+    };
+}
+
+pub fn bandRow(list: Rect, i: usize) Rect {
+    return .{ .x = list.x, .y = list.y + @as(f32, @floatFromInt(i)) * 19, .w = list.w, .h = 17 };
+}
+
+pub const eq_db_range: f32 = 18; // graph shows ±18 dB
+pub fn graphX(g: Rect, f: f64) f32 {
+    return g.x + g.w * @as(f32, @floatCast(@log(@max(f, 1) / 20.0) / @log(1000.0)));
+}
+pub fn graphFreq(g: Rect, x: f32) f64 {
+    return 20.0 * std.math.pow(f64, 1000.0, @as(f64, (x - g.x) / g.w));
+}
+pub fn graphY(g: Rect, db: f32) f32 {
+    return g.y + g.h * (0.5 - db / (2 * eq_db_range));
+}
+pub fn graphDb(g: Rect, y: f32) f32 {
+    return (0.5 - (y - g.y) / g.h) * 2 * eq_db_range;
+}
+
+fn bandHasGain(k: core.project.EqBandKind) bool {
+    return k == .bell or k == .low_shelf or k == .high_shelf;
+}
+
+pub fn bandHandle(g: Rect, b: core.EqBand) Rect {
+    const x = graphX(g, b.freq_hz);
+    const y = graphY(g, if (bandHasGain(b.kind)) std.math.clamp(b.gain_db, -eq_db_range, eq_db_range) else 0);
+    return .{ .x = x - 7, .y = y - 7, .w = 14, .h = 14 };
+}
+
+const default_band_hz = [n_bands]f32{ 40, 100, 250, 600, 1500, 3500, 8000, 15000 };
+
+/// Fader law: −60..+6 dB linear in dB across the fader.
+pub const gain_min: f32 = -60;
+pub const gain_max: f32 = 6;
+
+pub fn nextMode(m: core.ViewMode) core.ViewMode {
+    return @enumFromInt((@as(u8, @intFromEnum(m)) + 1) % 4);
+}
+/// none → clip colour → rainbow → 3-band → spectrogram → none
+pub fn cycleOverride(m: ?core.ViewMode) ?core.ViewMode {
+    const v = m orelse return .clip_colour;
+    return if (v == .spectrogram) null else nextMode(v);
+}
+pub fn modeId(m: core.ViewMode) []const u8 {
+    return switch (m) {
+        .clip_colour => "clip",
+        .rainbow => "rainbow",
+        .three_band => "3band",
+        .spectrogram => "spectrogram",
+    };
+}
+fn modeLabel(m: core.ViewMode) []const u8 {
+    return switch (m) {
+        .clip_colour => "Clip colour",
+        .rainbow => "Rainbow",
+        .three_band => "3-band",
+        .spectrogram => "Spectrogram",
+    };
+}
+fn modeBadge(m: core.ViewMode) []const u8 {
+    return switch (m) {
+        .clip_colour => "C",
+        .rainbow => "R",
+        .three_band => "3",
+        .spectrogram => "S",
+    };
+}
+
+const Drag = union(enum) {
+    none,
+    tempo: struct { y0: f32, bpm0: f64, last: f64 },
+    gain: struct { track: Id, x0: f32, db0: f32, w: f32 },
+    pan: struct { track: Id, x0: f32, p0: f32, w: f32 },
+    clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
+    trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: u64, sr: f64, last: Tick },
+    trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, max_len: Tick, last: Tick },
+    loop: struct { part: enum { body, l, r }, x0: f32, s0: Tick, e0: Tick },
+    band: struct { dev: Id, band: u8, value0: core.EqBand },
+};
+
+pub const View = struct {
+    gpa: std.mem.Allocator,
+    tok: tk.Tokens,
+    glyphs: ?draw.Glyphs = null,
+    media: ?MediaLookup = null,
+    response: ?T.ResponseFn = null,
+
+    // viewport (points) and scroll/zoom
+    w: f32 = 1440,
+    h: f32 = 900,
+    scale: f32 = 2,
+    scroll_x: f32 = 0,
+    scroll_y: f32 = 0,
+    ppq: f32 = 20, // points per quarter note
+
+    // UI-only state (not in the project)
+    sel_track: ?Id = null,
+    sel_clip: ?Id = null,
+    sel_band: ?u8 = null,
+    drag: Drag = .none,
+    drag_serial: u32 = 1,
+    pointer: [2]f32 = .{ -1, -1 },
+
+    events: std.ArrayList(T.Event) = .empty,
+    arenas: [2]std.heap.ArenaAllocator,
+    arena_in: u1 = 0,
+    requests: std.ArrayList(T.Request) = .empty,
+    nodes: std.ArrayList(Node) = .empty,
+    instances: []draw.Instance,
+    n_instances: usize = 0,
+    meters: std.ArrayList(T.Meter) = .empty,
+    status: T.Status = .{},
+    project: ?*const core.Project = null,
+
+    curve_freqs: []f64 = &.{},
+    curve_db: []f64 = &.{},
+    curve_key: u64 = 0,
+
+    pub const max_instances = 400_000;
+
+    pub fn init(gpa: std.mem.Allocator, tok: tk.Tokens) !View {
+        return .{
+            .gpa = gpa,
+            .tok = tok,
+            .arenas = .{ std.heap.ArenaAllocator.init(gpa), std.heap.ArenaAllocator.init(gpa) },
+            .instances = try gpa.alloc(draw.Instance, max_instances),
+        };
+    }
+
+    pub fn deinit(v: *View) void {
+        v.events.deinit(v.gpa);
+        v.arenas[0].deinit();
+        v.arenas[1].deinit();
+        v.requests.deinit(v.gpa);
+        v.nodes.deinit(v.gpa);
+        v.meters.deinit(v.gpa);
+        v.gpa.free(v.instances);
+        v.gpa.free(v.curve_freqs);
+        v.gpa.free(v.curve_db);
+        v.* = undefined;
+    }
+
+    pub fn resize(v: *View, w: f32, h: f32, scale: f32) void {
+        v.w = w;
+        v.h = h;
+        v.scale = scale;
+    }
+
+    /// Queue an input event (OS or MCP). File-drop paths are copied.
+    pub fn inject(v: *View, ev: T.Event) !void {
+        var e = ev;
+        if (e == .file_drop) {
+            const a = v.arenas[v.arena_in].allocator();
+            const paths = try a.alloc([]const u8, ev.file_drop.paths.len);
+            for (ev.file_drop.paths, 0..) |p, i| paths[i] = try a.dupe(u8, p);
+            e.file_drop.paths = paths;
+        }
+        try v.events.append(v.gpa, e);
+    }
+
+    pub fn drawList(v: *const View) []const draw.Instance {
+        return v.instances[0..v.n_instances];
+    }
+
+    pub fn layout(v: *const View) Layout {
+        return Layout.compute(v.w, v.h, &v.tok);
+    }
+
+    // ------------------------------------------------------------------ time/geometry
+
+    pub fn tickToX(v: *const View, L: Layout, t: Tick) f32 {
+        return L.lanes.x + @as(f32, @floatCast(@as(f64, @floatFromInt(t)) / @as(f64, @floatFromInt(tpq)))) * v.ppq - v.scroll_x;
+    }
+    pub fn xToTick(v: *const View, L: Layout, x: f32) Tick {
+        return core.time.quarters(@as(f64, (x - L.lanes.x + v.scroll_x) / v.ppq));
+    }
+    fn dxToTicks(v: *const View, dx: f32) Tick {
+        return core.time.quarters(@as(f64, dx / v.ppq));
+    }
+    fn snap(v: *const View, t: Tick, mods: T.Mods) Tick {
+        if (mods.cmd) return t;
+        const grid: Tick = if (v.ppq < 6) tpq * 4 else if (v.ppq > 80) @divTrunc(tpq, 4) else tpq;
+        return @divFloor(t + @divFloor(grid, 2), grid) * grid;
+    }
+
+    pub fn trackRow(v: *const View, L: Layout, i: usize) Rect {
+        return .{ .x = 0, .y = L.arr.y + @as(f32, @floatFromInt(i)) * L.track_h - v.scroll_y, .w = L.w, .h = L.track_h };
+    }
+
+    pub fn clipRect(v: *const View, L: Layout, i: usize, c: *const core.Clip) Rect {
+        const row = v.trackRow(L, i);
+        const x0 = v.tickToX(L, c.start);
+        const x1 = v.tickToX(L, c.start + c.length);
+        return .{ .x = x0, .y = row.y + 1, .w = @max(1, x1 - x0), .h = row.h - 2 };
+    }
+
+    fn addRow(v: *const View, L: Layout, n_tracks: usize) Rect {
+        const row = v.trackRow(L, n_tracks);
+        return .{ .x = 8, .y = row.y + 3, .w = 96, .h = Layout.add_row_h - 6 };
+    }
+
+    fn trackAtY(v: *const View, L: Layout, p: *const core.Project, y: f32) ?usize {
+        if (y < L.arr.y or y >= L.arr.y + L.arr.h) return null;
+        const f = (y - L.arr.y + v.scroll_y) / L.track_h;
+        if (f < 0) return null;
+        const i: usize = @intFromFloat(f);
+        return if (i < p.tracks.items.len) i else null;
+    }
+
+    fn clampScroll(v: *View, L: Layout, p: *const core.Project) void {
+        const content_h = @as(f32, @floatFromInt(p.tracks.items.len)) * L.track_h + Layout.add_row_h;
+        v.scroll_y = std.math.clamp(v.scroll_y, 0, @max(0, content_h - L.arr.h));
+        v.scroll_x = @max(0, v.scroll_x);
+    }
+
+    pub fn hitTest(v: *const View, x: f32, y: f32) Target {
+        var i = v.nodes.items.len;
+        while (i > 0) {
+            i -= 1;
+            const n = v.nodes.items[i];
+            if (n.rect.contains(x, y) and n.clip.contains(x, y)) return n.target;
+        }
+        return .none;
+    }
+
+    pub fn findNode(v: *const View, target: Target) ?Node {
+        for (v.nodes.items) |n| if (std.meta.eql(n.target, target)) return n;
+        return null;
+    }
+
+    fn selectedEq(v: *const View, p: *const core.Project) ?struct { track: *const core.Track, dev: *const core.Device } {
+        const ti = p.trackIndex(v.sel_track orelse return null) orelse return null;
+        const t = &p.tracks.items[ti];
+        for (t.devices.items) |*d| if (d.kind == .eq) return .{ .track = t, .dev = d };
+        return null;
+    }
+
+    // ------------------------------------------------------------------ requests
+
+    fn edit(v: *View, cmd: core.Command, coalesce: u64) void {
+        v.requests.append(v.gpa, .{ .edit = .{ .cmd = cmd, .coalesce = coalesce } }) catch {};
+    }
+    fn req(v: *View, r: T.Request) void {
+        v.requests.append(v.gpa, r) catch {};
+    }
+    /// Several events can arrive in one frame (MCP bursts, fast double presses) while the model
+    /// only changes after the app applies this frame's requests. Toggles and cycles therefore
+    /// start from the latest pending edit for the same target, not from the (stale) model.
+    fn pendingBool(v: *const View, comptime tag: std.meta.Tag(core.Command), id: Id, model: bool) bool {
+        var i = v.requests.items.len;
+        while (i > 0) {
+            i -= 1;
+            const r = v.requests.items[i];
+            if (r != .edit or r.edit.cmd != tag) continue;
+            const a = @field(r.edit.cmd, @tagName(tag));
+            const rid = if (@hasField(@TypeOf(a), "track")) a.track else a.device;
+            if (rid == id) return a.on;
+        }
+        return model;
+    }
+
+    fn pendingMode(v: *const View, target: anytype, id: Id, model: ?core.ViewMode) ?core.ViewMode {
+        var i = v.requests.items.len;
+        while (i > 0) {
+            i -= 1;
+            const r = v.requests.items[i];
+            if (r != .edit or r.edit.cmd != .set_view_mode) continue;
+            const a = r.edit.cmd.set_view_mode;
+            if (a.target == target and a.id == id) return a.mode;
+        }
+        return model;
+    }
+
+    fn pendingBand(v: *const View, dev: Id, band: u8, model: core.EqBand) core.EqBand {
+        var i = v.requests.items.len;
+        while (i > 0) {
+            i -= 1;
+            const r = v.requests.items[i];
+            if (r != .edit or r.edit.cmd != .set_eq_band) continue;
+            const a = r.edit.cmd.set_eq_band;
+            if (a.device == dev and a.band == band) return a.value;
+        }
+        return model;
+    }
+
+    fn dragKey(v: *const View, tag: u64, id: Id) u64 {
+        return ((@as(u64, v.drag_serial) << 40) ^ (id *% 0x9E3779B97F4A7C15) ^ (tag << 8)) | 1;
+    }
+
+    // ------------------------------------------------------------------ frame
+
+    /// Processes queued input, then lays out and draws. Returned requests (and import paths)
+    /// stay valid until the next `update`.
+    pub fn update(v: *View, p: *const core.Project, status: T.Status) []const T.Request {
+        v.requests.clearRetainingCapacity();
+        const L = v.layout();
+        v.project = p;
+        v.status = status;
+        v.meters.clearRetainingCapacity();
+        v.meters.appendSlice(v.gpa, status.meters) catch {};
+        v.status.meters = v.meters.items;
+
+        // selection may point at deleted things (undo, MCP)
+        if (v.sel_clip) |c| if (p.findClip(c) == null) {
+            v.sel_clip = null;
+        };
+        if (v.sel_track) |t| if (p.trackIndex(t) == null) {
+            v.sel_track = null;
+        };
+
+        for (v.events.items) |ev| v.handle(L, p, ev);
+        v.events.clearRetainingCapacity();
+        v.arena_in +%= 1;
+        _ = v.arenas[v.arena_in].reset(.retain_capacity);
+
+        v.clampScroll(L, p);
+        v.emit(L, p);
+        return v.requests.items;
+    }
+
+    fn handle(v: *View, L: Layout, p: *const core.Project, ev: T.Event) void {
+        switch (ev) {
+            .pointer_down => |e| {
+                v.pointer = .{ e.x, e.y };
+                v.pointerDown(L, p, e.x, e.y, e.mods, e.clicks);
+            },
+            .pointer_move => |e| {
+                v.pointer = .{ e.x, e.y };
+                v.pointerDrag(L, p, e.x, e.y, e.mods);
+            },
+            .pointer_up => |e| {
+                v.pointerDrag(L, p, e.x, e.y, e.mods);
+                if (v.drag != .none) v.drag_serial +%= 1;
+                v.drag = .none;
+            },
+            .scroll => |e| v.scrolled(L, p, e.x, e.y, e.dx, e.dy, e.mods),
+            .key => |e| v.keyDown(p, e.key, e.mods),
+            .file_drop => |e| {
+                const ti = v.trackAtY(L, p, e.y);
+                const at = if (e.x >= L.lanes.x) @max(0, v.snap(v.xToTick(L, e.x), .{})) else 0;
+                v.req(.{ .import = .{ .paths = e.paths, .track = if (ti) |i| p.tracks.items[i].id else null, .at = at } });
+            },
+        }
+    }
+
+    fn pointerDown(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods, clicks: u8) void {
+        const target = v.hitTest(x, y);
+        v.drag = .none;
+        switch (target) {
+            .play => v.req(.{ .transport = .play }),
+            .stop => v.req(.{ .transport = .stop }),
+            .record => v.req(.{ .transport = .record }),
+            .loop_toggle => v.req(.{ .transport = .toggle_loop }),
+            .tempo => v.drag = .{ .tempo = .{ .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
+            .ruler, .position => {
+                if (target == .ruler) v.req(.{ .transport = .{ .locate = @max(0, v.snap(v.xToTick(L, x), mods)) } });
+            },
+            .loop_body => v.drag = .{ .loop = .{ .part = .body, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
+            .loop_l => v.drag = .{ .loop = .{ .part = .l, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
+            .loop_r => v.drag = .{ .loop = .{ .part = .r, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
+            .add_track => v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len) } }, 0),
+            .track_header, .lane, .track_meter => |id| {
+                v.sel_track = id;
+                v.sel_clip = null;
+            },
+            .mute => |id| if (p.trackIndex(id)) |i| v.edit(.{ .set_track_mute = .{ .track = id, .on = !v.pendingBool(.set_track_mute, id, p.tracks.items[i].mute) } }, 0),
+            .solo => |id| if (p.trackIndex(id)) |i| v.edit(.{ .set_track_solo = .{ .track = id, .on = !v.pendingBool(.set_track_solo, id, p.tracks.items[i].solo) } }, 0),
+            .arm => |id| if (p.trackIndex(id)) |i| v.edit(.{ .set_track_arm = .{ .track = id, .on = !v.pendingBool(.set_track_arm, id, p.tracks.items[i].arm) } }, 0),
+            .gain => |id| if (p.trackIndex(id)) |i| {
+                v.sel_track = id;
+                if (clicks >= 2) {
+                    v.edit(.{ .set_track_gain = .{ .track = id, .db = 0 } }, 0);
+                } else {
+                    const r = headerParts(v.trackRow(L, i)).gain;
+                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = r.w } };
+                }
+            },
+            .pan => |id| if (p.trackIndex(id)) |i| {
+                v.sel_track = id;
+                if (clicks >= 2) {
+                    v.edit(.{ .set_track_pan = .{ .track = id, .pan = 0 } }, 0);
+                } else {
+                    const r = headerParts(v.trackRow(L, i)).pan;
+                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .p0 = p.tracks.items[i].pan, .w = r.w } };
+                }
+            },
+            .clip => |id| if (p.findClip(id)) |loc| {
+                const t = &p.tracks.items[loc.track];
+                const c = t.clips.items[loc.clip];
+                v.sel_clip = id;
+                v.sel_track = t.id;
+                v.drag = .{ .clip_move = .{ .clip = id, .x0 = x, .start0 = c.start, .track0 = t.id, .last_start = c.start, .last_track = t.id } };
+            },
+            .clip_l => |id| if (p.findClip(id)) |loc| {
+                const c = p.tracks.items[loc.track].clips.items[loc.clip];
+                v.sel_clip = id;
+                v.sel_track = p.tracks.items[loc.track].id;
+                const sr = if (p.findMedia(c.media)) |m| m.sample_rate else p.sample_rate;
+                v.drag = .{ .trim_l = .{ .clip = id, .x0 = x, .start0 = c.start, .len0 = c.length, .off0 = c.offset, .sr = sr, .last = c.start } };
+            },
+            .clip_r => |id| if (p.findClip(id)) |loc| {
+                const c = p.tracks.items[loc.track].clips.items[loc.clip];
+                v.sel_clip = id;
+                v.sel_track = p.tracks.items[loc.track].id;
+                var max_len: Tick = std.math.maxInt(Tick) / 4;
+                if (p.findMedia(c.media)) |m| {
+                    const remain: f64 = @floatFromInt(m.frames -| c.offset);
+                    max_len = core.time.sampleToTick(remain, p.tempo_bpm, m.sample_rate);
+                }
+                v.drag = .{ .trim_r = .{ .clip = id, .x0 = x, .start0 = c.start, .len0 = c.length, .max_len = max_len, .last = c.length } };
+            },
+            .add_eq => |track| v.edit(.{ .add_device = .{ .track = track, .kind = .eq } }, 0),
+            .eq_bypass => |dev| if (p.findDevice(dev)) |loc| {
+                const d = p.tracks.items[loc.track].devices.items[loc.device];
+                v.edit(.{ .set_device_bypass = .{ .device = dev, .on = !v.pendingBool(.set_device_bypass, dev, d.bypass) } }, 0);
+            },
+            .eq_band, .eq_band_toggle => |b| if (p.findDevice(b.dev)) |loc| {
+                const d = p.tracks.items[loc.track].devices.items[loc.device];
+                v.sel_band = b.band;
+                const cur = v.pendingBand(b.dev, b.band, d.eq[b.band]);
+                var val = cur;
+                if (target == .eq_band_toggle or !val.on) {
+                    val = enableBand(val, b.band);
+                    if (target == .eq_band_toggle and cur.on) val.on = false;
+                    v.edit(.{ .set_eq_band = .{ .device = b.dev, .band = b.band, .value = val } }, 0);
+                }
+                if (target == .eq_band) v.drag = .{ .band = .{ .dev = b.dev, .band = b.band, .value0 = val } };
+            },
+            .eq_curve => |dev| if (clicks >= 2) if (p.findDevice(dev)) |loc| {
+                // double-click on the curve: switch on the first free band there
+                const d = p.tracks.items[loc.track].devices.items[loc.device];
+                const g = deviceParts(L).graph;
+                for (d.eq, 0..) |b, i| if (!b.on) {
+                    var val = enableBand(b, @intCast(i));
+                    val.kind = .bell;
+                    val.freq_hz = @floatCast(std.math.clamp(graphFreq(g, x), 20, 20_000));
+                    val.gain_db = std.math.clamp(graphDb(g, y), -eq_db_range, eq_db_range);
+                    v.sel_band = @intCast(i);
+                    v.edit(.{ .set_eq_band = .{ .device = dev, .band = @intCast(i), .value = val } }, 0);
+                    break;
+                };
+            },
+            .arrangement => {
+                v.sel_clip = null;
+            },
+            else => {},
+        }
+    }
+
+    fn enableBand(b: core.EqBand, i: u8) core.EqBand {
+        var val = b;
+        val.on = true;
+        if (val.freq_hz == 1000 and val.gain_db == 0) val.freq_hz = default_band_hz[i]; // untouched band: spread
+        if (i == 0 and b.kind == .bell and !b.on and b.freq_hz == 1000) val.kind = .low_cut;
+        if (i == n_bands - 1 and b.kind == .bell and !b.on and b.freq_hz == 1000) val.kind = .high_shelf;
+        return val;
+    }
+
+    fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
+        switch (v.drag) {
+            .none => {},
+            .tempo => |*d| {
+                const step: f64 = if (mods.shift) 0.05 else 0.5;
+                const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, d.y0 - y) * step) * 100) / 100, 20, 999);
+                if (bpm != d.last) {
+                    d.last = bpm;
+                    v.edit(.{ .set_tempo = .{ .bpm = bpm } }, v.dragKey(1, 0));
+                }
+            },
+            .gain => |d| {
+                const k: f32 = if (mods.shift) 0.1 else 1;
+                const db = std.math.clamp(d.db0 + (x - d.x0) / d.w * (gain_max - gain_min) * k, gain_min, gain_max);
+                v.edit(.{ .set_track_gain = .{ .track = d.track, .db = @round(db * 10) / 10 } }, v.dragKey(2, d.track));
+            },
+            .pan => |d| {
+                const k: f32 = if (mods.shift) 0.1 else 1;
+                const pan = std.math.clamp(d.p0 + (x - d.x0) / d.w * 2 * k, -1, 1);
+                v.edit(.{ .set_track_pan = .{ .track = d.track, .pan = @round(pan * 100) / 100 } }, v.dragKey(3, d.track));
+            },
+            .clip_move => |*d| {
+                const start = @max(0, v.snap(d.start0 + v.dxToTicks(x - d.x0), mods));
+                const track = if (v.trackAtY(L, p, y)) |i| p.tracks.items[i].id else d.last_track;
+                if (start != d.last_start or track != d.last_track) {
+                    d.last_start = start;
+                    d.last_track = track;
+                    v.edit(.{ .move_clip = .{ .clip = d.clip, .track = track, .start = start } }, v.dragKey(4, d.clip));
+                }
+            },
+            .trim_l => |*d| {
+                const end = d.start0 + d.len0;
+                const off0_ticks = core.time.sampleToTick(@floatFromInt(d.off0), p.tempo_bpm, d.sr);
+                const min_len = @divTrunc(tpq, 16);
+                const start = std.math.clamp(v.snap(d.start0 + v.dxToTicks(x - d.x0), mods), @max(0, d.start0 - off0_ticks), end - min_len);
+                if (start != d.last) {
+                    d.last = start;
+                    const delta_frames = core.time.tickToSample(start - d.start0, p.tempo_bpm, d.sr);
+                    const off: u64 = @intFromFloat(@max(0, @round(@as(f64, @floatFromInt(d.off0)) + delta_frames)));
+                    v.edit(.{ .trim_clip = .{ .clip = d.clip, .start = start, .length = end - start, .offset = off } }, v.dragKey(5, d.clip));
+                }
+            },
+            .trim_r => |*d| {
+                const min_len = @divTrunc(tpq, 16);
+                const end = v.snap(d.start0 + d.len0 + v.dxToTicks(x - d.x0), mods);
+                const len = std.math.clamp(end - d.start0, min_len, @max(min_len, d.max_len));
+                if (len != d.last) {
+                    d.last = len;
+                    const loc = p.findClip(d.clip) orelse return;
+                    const off = p.tracks.items[loc.track].clips.items[loc.clip].offset;
+                    v.edit(.{ .trim_clip = .{ .clip = d.clip, .start = d.start0, .length = len, .offset = off } }, v.dragKey(6, d.clip));
+                }
+            },
+            .loop => |d| {
+                const dt = v.snap(v.dxToTicks(x - d.x0), mods);
+                var s = d.s0;
+                var e = d.e0;
+                switch (d.part) {
+                    .body => {
+                        s = @max(0, d.s0 + dt);
+                        e = s + (d.e0 - d.s0);
+                    },
+                    .l => s = std.math.clamp(d.s0 + dt, 0, d.e0 - @divTrunc(tpq, 4)),
+                    .r => e = @max(d.s0 + @divTrunc(tpq, 4), d.e0 + dt),
+                }
+                v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = e } } });
+            },
+            .band => |d| {
+                const g = deviceParts(L).graph;
+                var val = d.value0;
+                val.freq_hz = @floatCast(std.math.clamp(graphFreq(g, x), 20, 20_000));
+                if (bandHasGain(val.kind)) val.gain_db = @round(std.math.clamp(graphDb(g, y), -eq_db_range, eq_db_range) * 10) / 10;
+                v.edit(.{ .set_eq_band = .{ .device = d.dev, .band = d.band, .value = val } }, v.dragKey(7, d.dev *% 31 + d.band));
+            },
+        }
+    }
+
+    fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) void {
+        // Q on an EQ band handle
+        switch (v.hitTest(x, y)) {
+            .eq_band => |b| if (p.findDevice(b.dev)) |loc| {
+                var val = p.tracks.items[loc.track].devices.items[loc.device].eq[b.band];
+                val.q = std.math.clamp(val.q * @exp(-dy * 0.01), 0.1, 18);
+                v.edit(.{ .set_eq_band = .{ .device = b.dev, .band = b.band, .value = val } }, (b.dev *% 0x51ED27) ^ (@as(u64, b.band) << 56) ^ 0xC0FFEE);
+                return;
+            },
+            else => {},
+        }
+        if (!L.arr.contains(x, y) and !L.ruler.contains(x, y)) return;
+        if (mods.alt or mods.cmd) { // zoom around the pointer
+            const t = v.xToTick(L, x);
+            v.ppq = std.math.clamp(v.ppq * @exp(-dy * 0.01), 1, 400);
+            v.scroll_x = @max(0, @as(f32, @floatCast(@as(f64, @floatFromInt(t)) / @as(f64, @floatFromInt(tpq)))) * v.ppq - (x - L.lanes.x));
+            return;
+        }
+        v.scroll_x += dx;
+        v.scroll_y += dy;
+    }
+
+    fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
+        switch (key) {
+            .v => if (mods.cmd) {} else if (mods.shift) {
+                if (v.sel_clip) |id| if (p.findClip(id)) |loc| {
+                    const c = p.tracks.items[loc.track].clips.items[loc.clip];
+                    v.edit(.{ .set_view_mode = .{ .target = .clip, .id = id, .mode = cycleOverride(v.pendingMode(.clip, id, c.view_mode)) } }, 0);
+                };
+            } else if (mods.alt) {
+                if (v.sel_track) |id| if (p.trackIndex(id)) |i| {
+                    v.edit(.{ .set_view_mode = .{ .target = .track, .id = id, .mode = cycleOverride(v.pendingMode(.track, id, p.tracks.items[i].view_mode)) } }, 0);
+                };
+            } else v.edit(.{ .set_view_mode = .{ .target = .global, .mode = nextMode(v.pendingMode(.global, core.project.none, p.view_mode) orelse p.view_mode) } }, 0),
+            .space => v.req(.{ .transport = .toggle_play }),
+            .enter, .home => v.req(.{ .transport = .{ .locate = 0 } }),
+            .l => if (mods.cmd) v.req(.{ .transport = .toggle_loop }),
+            .z => if (mods.cmd) v.req(if (mods.shift) .redo else .undo),
+            .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len) } }, 0),
+            .delete, .backspace => {
+                if (v.sel_clip) |id| {
+                    v.edit(.{ .remove_clip = .{ .clip = id } }, 0);
+                    v.sel_clip = null;
+                } else if (mods.cmd) if (v.sel_track) |id| {
+                    v.edit(.{ .remove_track = .{ .track = id } }, 0);
+                    v.sel_track = null;
+                };
+            },
+            .escape => {
+                v.sel_clip = null;
+                v.sel_band = null;
+            },
+            else => {},
+        }
+    }
+
+    fn trackName(n: usize) core.Name {
+        var b: [24]u8 = undefined;
+        return core.Name.from(std.fmt.bufPrint(&b, "Track {d}", .{n}) catch "Track");
+    }
+
+    fn defaultTrackColor(i: usize) u32 {
+        const d = tk.defaults();
+        const c = d.clip_colors[(i * 5) % 16];
+        return (c & 0xff) << 16 | (c & 0xff00) | ((c >> 16) & 0xff);
+    }
+
+    // ------------------------------------------------------------------ drawing
+
+    fn node(v: *View, target: Target, r: Rect, clip: Rect) void {
+        v.nodes.append(v.gpa, .{ .target = target, .rect = r, .clip = clip }) catch {};
+    }
+
+    fn emit(v: *View, L: Layout, p: *const core.Project) void {
+        v.nodes.clearRetainingCapacity();
+        var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
+        const t = &v.tok;
+        const full = Rect{ .w = L.w, .h = L.h };
+        e.rect(full, t.bg_app, 0, full);
+        v.node(.arrangement, L.arr, L.arr);
+        v.emitArrangement(&e, L, p);
+        v.emitRuler(&e, L, p);
+        v.emitTransport(&e, L, p);
+        v.emitDevicePanel(&e, L, p);
+        v.n_instances = e.n;
+    }
+
+    fn meterColor(t: *const tk.Tokens, db: f32) tk.Rgba {
+        var c = t.meter_stops[0].color;
+        for (t.meter_stops) |s| if (db >= s.db) {
+            c = s.color;
+        };
+        return c;
+    }
+
+    /// Meter bar(s); horizontal when wider than tall. −60..+6 dB.
+    fn meter(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, m: T.Meter, clip: Rect) void {
+        e.rect(r, t.surface_inset, 1, clip);
+        const horiz = r.w > r.h;
+        for (0..2) |ch| {
+            const lin = m.peak[ch];
+            const db: f32 = if (lin <= 1e-6) -120 else 20 * std.math.log10(lin);
+            const u = std.math.clamp((db + 60) / 66, 0, 1);
+            if (u <= 0) continue;
+            const c = meterColor(t, db);
+            if (horiz) {
+                const hh = (r.h - 3) / 2;
+                e.rect(.{ .x = r.x + 1, .y = r.y + 1 + @as(f32, @floatFromInt(ch)) * (hh + 1), .w = (r.w - 2) * u, .h = hh }, c, 0, clip);
+            } else {
+                const ww = (r.w - 3) / 2;
+                const hgt = (r.h - 2) * u;
+                e.rect(.{ .x = r.x + 1 + @as(f32, @floatFromInt(ch)) * (ww + 1), .y = r.y + r.h - 1 - hgt, .w = ww, .h = hgt }, c, 0, clip);
+            }
+        }
+    }
+
+    fn button(v: *View, e: *draw.Emitter, r: Rect, label: []const u8, on: bool, on_color: tk.Rgba, clip: Rect) void {
+        const t = &v.tok;
+        e.rect(r, if (on) on_color else t.surface_hover, t.radius_sm, clip);
+        const lw = e.measure(.micro, label);
+        e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) tk.rgba(0, 0, 0, 255) else t.text_secondary, clip);
+    }
+
+    fn emitTransport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+        const t = &v.tok;
+        const s = v.status;
+        const R = transportRects(L);
+        const full = Rect{ .w = L.w, .h = L.h };
+        e.rect(L.top, t.surface_panel, 0, full);
+        e.rect(.{ .y = L.top.h - 1, .w = L.w, .h = 1 }, t.line_divider, 0, full);
+        v.node(.transport_bar, L.top, full);
+        // play / stop / record / loop
+        e.rect(R.play, if (s.playing) t.state_play else t.surface_hover, t.radius_sm, full);
+        e.triangle(.{ .x = R.play.x + 11, .y = R.play.y + 6, .w = 10, .h = 12 }, if (s.playing) tk.rgba(0, 0, 0, 255) else t.text_primary, full);
+        v.node(.play, R.play, full);
+        e.rect(R.stop, t.surface_hover, t.radius_sm, full);
+        e.rect(.{ .x = R.stop.x + 10, .y = R.stop.y + 7, .w = 10, .h = 10 }, t.text_primary, 1, full);
+        v.node(.stop, R.stop, full);
+        e.rect(R.record, if (s.recording) t.state_record else t.surface_hover, t.radius_sm, full);
+        e.rect(.{ .x = R.record.x + 9, .y = R.record.y + 6, .w = 12, .h = 12 }, if (s.recording) tk.rgba(0, 0, 0, 255) else t.state_record, 6, full);
+        v.node(.record, R.record, full);
+        v.button(e, R.loop, "LOOP", s.loop_on, t.accent, full);
+        v.node(.loop_toggle, R.loop, full);
+        // position + tempo
+        var buf: [48]u8 = undefined;
+        const b = core.time.toBbs(s.playhead, p.beats_per_bar);
+        e.rect(R.position, t.surface_inset, t.radius_sm, full);
+        const pos = std.fmt.bufPrint(&buf, "{d:>4}. {d}. {d}", .{ @as(u64, @intCast(b.bar)), @as(u64, @intCast(b.beat)), @as(u64, @intCast(b.six)) }) catch "";
+        e.text(.sm, pos, R.position.x + 10, R.position.y + 16, t.text_primary, R.position);
+        v.node(.position, R.position, full);
+        e.rect(R.tempo, if (v.drag == .tempo) t.surface_hover else t.surface_inset, t.radius_sm, full);
+        const tempo = std.fmt.bufPrint(&buf, "{d:.2} BPM", .{p.tempo_bpm}) catch "";
+        e.text(.sm, tempo, R.tempo.x + 10, R.tempo.y + 16, t.text_primary, R.tempo);
+        v.node(.tempo, R.tempo, full);
+        // view mode + cpu + master meter
+        const vm = std.fmt.bufPrint(&buf, "View: {s} (V)", .{modeLabel(p.view_mode)}) catch "";
+        e.text(.xs_medium, vm, 472, 25, t.text_secondary, full);
+        if (s.cpu > 0) {
+            const cpu = std.fmt.bufPrint(&buf, "CPU {d:.0}%", .{s.cpu * 100}) catch "";
+            e.text(.micro, cpu, R.cpu.x, R.cpu.y + 15, if (s.cpu > 0.8) t.state_warn else t.text_dim, full);
+        }
+        meter(e, t, R.meter, s.master, full);
+        v.node(.master_meter, R.meter, full);
+    }
+
+    fn emitRuler(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+        const t = &v.tok;
+        const full = Rect{ .w = L.w, .h = L.h };
+        e.rect(.{ .y = L.ruler.y, .w = L.w, .h = L.ruler.h }, t.surface_panel, 0, full);
+        e.rect(.{ .y = L.ruler.y + L.ruler.h - 1, .w = L.w, .h = 1 }, t.line_divider, 0, full);
+        v.node(.ruler, L.ruler, L.ruler);
+        const bpb: Tick = p.beats_per_bar;
+        const bar_ticks = tpq * bpb;
+        const bar_w = v.ppq * @as(f32, @floatFromInt(bpb));
+        const every: i64 = if (bar_w >= 40) 1 else if (bar_w >= 10) 4 else 16;
+        var bar: i64 = @divFloor(v.xToTick(L, L.lanes.x), bar_ticks);
+        bar -= @mod(bar, every);
+        var buf: [16]u8 = undefined;
+        while (true) : (bar += every) {
+            const x = v.tickToX(L, bar * bar_ticks);
+            if (x > L.ruler.x + L.ruler.w) break;
+            e.rect(.{ .x = x, .y = L.ruler.y + 11, .w = 1, .h = 10 }, t.text_dim, 0, L.ruler);
+            const s = std.fmt.bufPrint(&buf, "{d}", .{bar + 1}) catch "";
+            e.text(.micro, s, x + 3, L.ruler.y + 19, t.text_secondary, L.ruler);
+        }
+        // loop brace (top of the ruler)
+        const st = v.status;
+        if (st.loop_end > st.loop_start) {
+            const x0 = v.tickToX(L, st.loop_start);
+            const x1 = v.tickToX(L, st.loop_end);
+            const br = Rect{ .x = x0, .y = L.ruler.y + 2, .w = x1 - x0, .h = 7 };
+            e.rect(br, if (st.loop_on) t.accent else t.text_dim, 1, L.ruler);
+            const edge = t.hit_edge;
+            v.node(.loop_body, br, L.ruler);
+            v.node(.loop_l, .{ .x = x0 - edge / 2, .y = br.y, .w = edge, .h = br.h }, L.ruler);
+            v.node(.loop_r, .{ .x = x1 - edge / 2, .y = br.y, .w = edge, .h = br.h }, L.ruler);
+        }
+        const px = v.tickToX(L, st.playhead);
+        e.rect(.{ .x = px - 4, .y = L.ruler.y + L.ruler.h - 7, .w = 9, .h = 6 }, t.accent, 1, L.ruler);
+    }
+
+    fn emitArrangement(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+        const t = &v.tok;
+        e.rect(L.lanes, t.surface_inset, 0, L.lanes);
+        // grid
+        const grid_ticks: Tick = if (v.ppq < 6) tpq * 4 else tpq;
+        var g: i64 = @divFloor(v.xToTick(L, L.lanes.x), grid_ticks);
+        const bpb: i64 = p.beats_per_bar;
+        while (true) : (g += 1) {
+            const x = v.tickToX(L, g * grid_ticks);
+            if (x > L.lanes.x + L.lanes.w) break;
+            const is_bar = grid_ticks == tpq * 4 or @mod(g, bpb) == 0;
+            e.rect(.{ .x = x, .y = L.lanes.y, .w = 1 / v.scale, .h = L.lanes.h }, if (is_bar) t.line_grid_bar else t.line_grid, 0, L.lanes);
+        }
+        // loop region tint
+        if (v.status.loop_on and v.status.loop_end > v.status.loop_start) {
+            const x0 = v.tickToX(L, v.status.loop_start);
+            e.rect(.{ .x = x0, .y = L.lanes.y, .w = v.tickToX(L, v.status.loop_end) - x0, .h = L.lanes.h }, tk.withAlpha(t.accent, 14), 0, L.lanes);
+        }
+        const n = p.tracks.items.len;
+        const first: usize = @intFromFloat(@max(0, @floor(v.scroll_y / L.track_h)));
+        var i = first;
+        while (i < n) : (i += 1) {
+            const row = v.trackRow(L, i);
+            if (row.y > L.arr.y + L.arr.h) break;
+            const tr = &p.tracks.items[i];
+            const lane = Rect{ .x = L.lanes.x, .y = row.y, .w = L.lanes.w, .h = row.h };
+            const sel_t = v.sel_track != null and v.sel_track.? == tr.id;
+            if (sel_t) e.rect(lane.intersect(L.lanes), tk.withAlpha(t.text_primary, 8), 0, L.lanes);
+            v.node(.{ .lane = tr.id }, lane, L.lanes);
+            e.rect(.{ .x = lane.x, .y = row.y + row.h - 1 / v.scale, .w = lane.w, .h = 1 / v.scale }, t.line_divider, 0, L.lanes);
+            for (tr.clips.items) |*c| {
+                const r = v.clipRect(L, i, c);
+                if (r.x > L.lanes.x + L.lanes.w or r.x + r.w < L.lanes.x) continue;
+                v.emitClip(e, L, p, tr, c, r);
+            }
+            v.emitHeader(e, L, tr, i, row, sel_t);
+        }
+        // add-track row
+        const add = v.addRow(L, n);
+        if (add.y < L.arr.y + L.arr.h) {
+            v.button(e, add, "+ Track", false, t.accent, L.headers);
+            v.node(.add_track, add, L.headers);
+        }
+        e.rect(.{ .x = Layout.header_w - 1, .y = L.arr.y, .w = 1, .h = L.arr.h }, t.line_divider, 0, L.arr);
+        // playhead (audio-bound: never eased)
+        const px = v.tickToX(L, v.status.playhead);
+        e.rect(.{ .x = px, .y = L.lanes.y, .w = 1, .h = L.lanes.h }, if (v.status.recording) t.state_record else t.accent, 0, L.lanes);
+        // scrollbar
+        const content_h = @as(f32, @floatFromInt(n)) * L.track_h + Layout.add_row_h;
+        if (content_h > L.arr.h) {
+            const th = @max(24, L.arr.h * L.arr.h / content_h);
+            const ty = L.arr.y + (L.arr.h - th) * (v.scroll_y / (content_h - L.arr.h));
+            e.rect(.{ .x = L.w - 6, .y = ty, .w = 4, .h = th }, tk.withAlpha(t.text_dim, 180), 2, L.arr);
+        }
+    }
+
+    fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: usize, row: Rect, sel: bool) void {
+        const t = &v.tok;
+        const H = headerParts(row);
+        const clip = L.headers;
+        const hr = Rect{ .x = 0, .y = row.y, .w = Layout.header_w - 1, .h = row.h - 1 / v.scale };
+        e.rect(hr, if (sel) t.surface_hover else t.surface_raised, 0, clip);
+        v.node(.{ .track_header = tr.id }, hr, clip);
+        e.rect(.{ .y = row.y, .w = 4, .h = hr.h }, tk.fromRgb24(tr.color), 0, clip);
+        e.text(.sm, tr.name.slice(), H.name.x, H.name.y + 12, t.text_primary, H.name.intersect(clip));
+        v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
+        v.node(.{ .mute = tr.id }, H.mute, clip);
+        v.button(e, H.solo, "S", tr.solo, t.modulation, clip);
+        v.node(.{ .solo = tr.id }, H.solo, clip);
+        v.button(e, H.arm, "R", tr.arm, t.state_record, clip);
+        v.node(.{ .arm = tr.id }, H.arm, clip);
+        if (row.h >= 40) {
+            // gain fader
+            const gu = std.math.clamp((tr.gain_db - gain_min) / (gain_max - gain_min), 0, 1);
+            e.rect(H.gain, t.surface_inset, t.radius_sm, clip);
+            e.rect(.{ .x = H.gain.x, .y = H.gain.y, .w = H.gain.w * gu, .h = H.gain.h }, tk.withAlpha(t.text_dim, 200), t.radius_sm, clip);
+            var buf: [24]u8 = undefined;
+            const gs = std.fmt.bufPrint(&buf, "{d:.1} dB", .{tr.gain_db}) catch "";
+            e.text(.micro, gs, H.gain.x + 4, H.gain.y + 10.5, t.text_primary, H.gain.intersect(clip));
+            v.node(.{ .gain = tr.id }, H.gain, clip);
+            // pan
+            e.rect(H.pan, t.surface_inset, t.radius_sm, clip);
+            const cx = H.pan.x + H.pan.w / 2;
+            const px = cx + tr.pan * H.pan.w / 2;
+            e.rect(.{ .x = @min(cx, px), .y = H.pan.y + 2, .w = @max(1, @abs(px - cx)), .h = H.pan.h - 4 }, t.accent, 0, clip);
+            e.rect(.{ .x = cx, .y = H.pan.y, .w = 1, .h = H.pan.h }, t.text_dim, 0, clip);
+            const ps = if (tr.pan == 0) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
+            e.text(.micro, ps, H.pan.x + 3, H.pan.y + 10.5, t.text_secondary, H.pan.intersect(clip));
+            v.node(.{ .pan = tr.id }, H.pan, clip);
+        }
+        if (tr.view_mode) |m| { // track override chip, left of the M/S/R buttons
+            const chip = Rect{ .x = H.mute.x - 16, .y = H.mute.y + 1, .w = 13, .h = 13 };
+            e.rect(chip, t.accent_soft, 2, clip);
+            e.text(.micro, modeBadge(m), chip.x + 3.5, chip.y + 10, t.accent, clip);
+        }
+        const m: T.Meter = if (i < v.status.meters.len) v.status.meters[i] else .{};
+        meter(e, t, H.meter, m, clip);
+        v.node(.{ .track_meter = tr.id }, H.meter, clip);
+    }
+
+    fn emitClip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, c: *const core.Clip, r: Rect) void {
+        const t = &v.tok;
+        const lc = L.lanes;
+        const col = tk.fromRgb24(c.color);
+        const mode = p.effectiveViewMode(tr, c);
+        const sel = v.sel_clip != null and v.sel_clip.? == c.id;
+        if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, t.radius_sm + 1, lc);
+        e.rect(r, if (mode == .spectrogram) t.waveform_body else tk.mix(col, t.waveform_body, 0.74), t.radius_sm, lc);
+        const strip_h: f32 = 13;
+        e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = strip_h }, col, t.radius_sm, lc);
+        var name_right = r.x + r.w - 3;
+        const ov: ?core.ViewMode = c.view_mode orelse tr.view_mode;
+        if (ov) |m| if (r.w > 30) {
+            const own = c.view_mode != null;
+            const bx = Rect{ .x = r.x + r.w - 14, .y = r.y + 2, .w = 11, .h = 9 };
+            e.rect(bx, if (own) t.accent else tk.mix(col, 0xff000000, 0.45), 2, lc);
+            const lw = e.measure(.micro, modeBadge(m));
+            e.text(.micro, modeBadge(m), bx.x + (bx.w - lw) / 2, bx.y + 7.5, if (own) tk.rgba(0, 0, 0, 255) else col, lc);
+            name_right = bx.x - 2;
+        };
+        const nc = Rect{ .x = r.x + 3, .y = r.y, .w = name_right - r.x - 3, .h = strip_h };
+        e.text(.xs_medium, c.name.slice(), @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
+        // audio body
+        const body = Rect{ .x = r.x, .y = r.y + strip_h + 1, .w = r.w, .h = r.h - strip_h - 2 };
+        if (body.h >= 4) if (v.media) |ml| if (ml.get(ml.ctx, c.media)) |mg| {
+            const sec = @as(f64, @floatFromInt(c.length)) / @as(f64, @floatFromInt(tpq)) * 60.0 / p.tempo_bpm;
+            const frames = sec * mg.sample_rate;
+            const hop: f64 = @floatFromInt(mg.hop);
+            const fpp = frames / @max(1, @as(f64, r.w * e.s));
+            var k: u32 = 0;
+            var span = hop;
+            while (k + 1 < mg.levels and span * 2 <= fpp) : (k += 1) span *= 2;
+            const s0 = @as(f64, @floatFromInt(c.offset)) / span;
+            const prm = [4]f32{ @floatCast(s0), @floatCast(s0 + frames / span), @floatFromInt(mg.base[k]), @floatFromInt(mg.len[k]) };
+            const kind: draw.Kind = switch (mode) {
+                .clip_colour => .audio_clip,
+                .rainbow => .audio_rainbow,
+                .three_band => .audio_band3,
+                .spectrogram => .audio_spectrogram,
+            };
+            e.audio(body, prm, body.intersect(lc), col, kind, t.waveform_alpha);
+        };
+        v.node(.{ .clip = c.id }, r, lc);
+        const edge = t.hit_edge;
+        if (r.w > edge * 3) {
+            v.node(.{ .clip_l = c.id }, .{ .x = r.x - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
+            v.node(.{ .clip_r = c.id }, .{ .x = r.x + r.w - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
+        }
+    }
+
+    fn curve(v: *View, dev: *const core.Device, sample_rate: f64, g: Rect) void {
+        const n: usize = @intFromFloat(std.math.clamp(@round(g.w), 32, 2048));
+        var h = std.hash.Wyhash.init(n);
+        h.update(std.mem.asBytes(&dev.eq));
+        h.update(std.mem.asBytes(&sample_rate));
+        h.update(std.mem.asBytes(&dev.bypass));
+        const key = h.final() | 1;
+        if (key == v.curve_key and v.curve_freqs.len == n) return;
+        if (v.curve_freqs.len != n) {
+            v.gpa.free(v.curve_freqs);
+            v.gpa.free(v.curve_db);
+            v.curve_freqs = v.gpa.alloc(f64, n) catch &.{};
+            v.curve_db = v.gpa.alloc(f64, n) catch &.{};
+            if (v.curve_freqs.len != n or v.curve_db.len != n) return;
+        }
+        for (v.curve_freqs, 0..) |*f, i| f.* = 20.0 * std.math.pow(f64, 1000.0, @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n - 1)));
+        if (v.response) |r| {
+            r.call(r.ctx, &dev.eq, sample_rate, v.curve_freqs, v.curve_db);
+        } else @memset(v.curve_db, 0);
+        v.curve_key = key;
+    }
+
+    fn emitDevicePanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+        const t = &v.tok;
+        const P = deviceParts(L);
+        const full = Rect{ .w = L.w, .h = L.h };
+        e.rect(L.panel, t.surface_panel, 0, full);
+        e.rect(P.title, t.area_header, 0, full);
+        e.rect(.{ .y = L.panel.y - 1, .w = L.w, .h = 1 }, t.line_divider, 0, full);
+        v.node(.device_panel, L.panel, full);
+        const ti = if (v.sel_track) |id| p.trackIndex(id) else null;
+        if (ti == null) {
+            e.text(.sm, "Select a track to see its devices", P.title.x + 12, P.title.y + 15, t.text_dim, P.title);
+            return;
+        }
+        const tr = &p.tracks.items[ti.?];
+        var buf: [96]u8 = undefined;
+        const eq = v.selectedEq(p);
+        if (eq == null) {
+            e.text(.sm, tr.name.slice(), P.title.x + 12, P.title.y + 15, t.text_secondary, P.title);
+            v.button(e, P.add_eq, "+ EQ", false, t.accent, L.panel);
+            v.node(.{ .add_eq = tr.id }, P.add_eq, L.panel);
+            return;
+        }
+        const dev = eq.?.dev;
+        v.button(e, P.bypass, if (dev.bypass) "OFF" else "ON", !dev.bypass, t.accent, P.title);
+        v.node(.{ .eq_bypass = dev.id }, P.bypass, P.title);
+        const title = std.fmt.bufPrint(&buf, "EQ   |   {s}", .{tr.name.slice()}) catch "EQ";
+        e.text(.sm, title, P.bypass.x + P.bypass.w + 10, P.title.y + 15, t.text_primary, P.title);
+        // graph
+        const g = P.graph;
+        e.rect(g, t.surface_inset, t.radius_sm, L.panel);
+        v.node(.{ .eq_curve = dev.id }, g, L.panel);
+        const freqs = [_]f64{ 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
+        const labels = [_][]const u8{ "50", "100", "200", "500", "1k", "2k", "5k", "10k" };
+        for (freqs, labels) |f, lab| {
+            const x = graphX(g, f);
+            e.rect(.{ .x = x, .y = g.y, .w = 1 / v.scale, .h = g.h }, t.line_grid, 0, g);
+            e.text(.micro, lab, x + 2, g.y + g.h + 12, t.text_dim, L.panel);
+        }
+        var db: f32 = -12;
+        while (db <= 12) : (db += 6) {
+            const y = graphY(g, db);
+            e.rect(.{ .x = g.x, .y = y, .w = g.w, .h = 1 / v.scale }, if (db == 0) t.line_grid_bar else t.line_grid, 0, g);
+            const s = std.fmt.bufPrint(&buf, "{d:.0}", .{db}) catch "";
+            e.text(.micro, s, g.x - 20, y + 3, t.text_dim, L.panel);
+        }
+        v.curve(dev, p.sample_rate, g);
+        const n = v.curve_db.len;
+        if (n > 1) {
+            const cw = g.w / @as(f32, @floatFromInt(n - 1));
+            const y0 = graphY(g, 0);
+            const line = if (dev.bypass) t.text_dim else t.accent;
+            var prev = graphY(g, @floatCast(v.curve_db[0]));
+            for (0..n) |i| {
+                const x = g.x + @as(f32, @floatFromInt(i)) * cw;
+                const y = graphY(g, @floatCast(std.math.clamp(v.curve_db[i], -eq_db_range * 1.5, eq_db_range * 1.5)));
+                e.rect(.{ .x = x, .y = @min(y, y0), .w = cw + 0.5, .h = @abs(y - y0) }, tk.withAlpha(line, 40), 0, g);
+                e.rect(.{ .x = x - 0.75, .y = @min(prev, y) - 0.75, .w = @max(1.5, cw), .h = @abs(prev - y) + 1.5 }, line, 0, g);
+                prev = y;
+            }
+        }
+        // band handles + list
+        for (dev.eq, 0..) |b, i| {
+            const col = t.clip_colors[(i * 2 + 1) % 16];
+            const row = bandRow(P.list, i);
+            const chip = Rect{ .x = row.x, .y = row.y, .w = 18, .h = row.h };
+            const sel = v.sel_band != null and v.sel_band.? == i;
+            const num = std.fmt.bufPrint(&buf, "{d}", .{i + 1}) catch "";
+            v.button(e, chip, num, b.on, col, L.panel);
+            v.node(.{ .eq_band_toggle = .{ .dev = dev.id, .band = @intCast(i) } }, chip, L.panel);
+            const desc = if (!b.on) std.fmt.bufPrint(&buf, "off", .{}) catch "" else if (bandHasGain(b.kind))
+                std.fmt.bufPrint(&buf, "{s:<10} {d:>7.0} Hz  {d:>5.1} dB  Q {d:.2}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q }) catch ""
+            else
+                std.fmt.bufPrint(&buf, "{s:<10} {d:>7.0} Hz  {d} dB/oct", .{ @tagName(b.kind), b.freq_hz, b.slope_db }) catch "";
+            e.text(.micro, desc, row.x + 26, row.y + 12, if (sel) t.text_primary else if (b.on) t.text_secondary else t.text_dim, P.list);
+            if (b.on) {
+                const hr = bandHandle(g, b);
+                if (sel) e.rect(hr.inset(-2), t.focus_ring, 9, L.panel);
+                e.rect(hr, col, 7, L.panel);
+                const lw = e.measure(.micro, num);
+                e.text(.micro, num, hr.x + (hr.w - lw) / 2, hr.y + 10.5, tk.rgba(0, 0, 0, 255), L.panel);
+                v.node(.{ .eq_band = .{ .dev = dev.id, .band = @intCast(i) } }, hr, L.panel);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ MCP tree (R8)
+
+    fn jsonStr(w: *std.Io.Writer, s: []const u8) !void {
+        try w.writeByte('"');
+        for (s) |ch| switch (ch) {
+            '"' => try w.writeAll("\\\""),
+            '\\' => try w.writeAll("\\\\"),
+            '\n' => try w.writeAll("\\n"),
+            0...9, 11...31 => try w.print("\\u{x:0>4}", .{ch}),
+            else => try w.writeByte(ch),
+        };
+        try w.writeByte('"');
+    }
+
+    const NodeOut = struct {
+        id: []const u8,
+        parent: []const u8,
+        role: []const u8,
+        name: []const u8,
+        rect: Rect,
+        visible: bool,
+        extra: []const u8 = "", // extra ,"k":v pairs inside states
+        value: []const u8 = "", // JSON object or ""
+        actions: []const u8 = "[]",
+    };
+
+    /// R8: agents usually want what is on screen, or one subtree.
+    pub const TreeFilter = struct {
+        visible_only: bool = false,
+        /// Only nodes whose id equals or starts with "<root>." (e.g. "arrangement.track.12").
+        root: []const u8 = "",
+    };
+
+    fn keep(f: TreeFilter, n: NodeOut) bool {
+        if (f.visible_only and !n.visible) return false;
+        if (f.root.len == 0) return true;
+        return std.mem.eql(u8, n.id, f.root) or (std.mem.startsWith(u8, n.id, f.root) and n.id.len > f.root.len and n.id[f.root.len] == '.');
+    }
+
+    fn put(w: *std.Io.Writer, first: *bool, f: TreeFilter, n: NodeOut) !void {
+        if (!keep(f, n)) return;
+        if (!first.*) try w.writeByte(',');
+        first.* = false;
+        try w.writeAll("{\"id\":");
+        try jsonStr(w, n.id);
+        try w.writeAll(",\"parent\":");
+        try jsonStr(w, n.parent);
+        try w.print(",\"role\":\"{s}\",\"name\":", .{n.role});
+        try jsonStr(w, n.name);
+        try w.print(",\"bounds\":[{d:.1},{d:.1},{d:.1},{d:.1}],\"states\":{{\"visible\":{}{s}}}", .{ n.rect.x, n.rect.y, n.rect.w, n.rect.h, n.visible, n.extra });
+        if (n.value.len > 0) try w.print(",\"value\":{s}", .{n.value});
+        try w.print(",\"actions\":{s}}}", .{n.actions});
+    }
+
+    fn vis(r: Rect, area: Rect) bool {
+        return r.intersect(area).w > 0 and r.intersect(area).h > 0;
+    }
+
+    /// The whole UI as a flat node table (`3daw.ui-tree/1`, R8 §10.5): stable dotted ids from
+    /// model ids, ARIA-style roles, bounds in window points, states, values, actions.
+    /// Off-screen tracks and clips are included (visible=false) so MCP can reach them.
+    pub fn writeTree(v: *const View, w: *std.Io.Writer, p: *const core.Project, filter: TreeFilter) !void {
+        const L = v.layout();
+        const s = v.status;
+        const R = transportRects(L);
+        var first = true;
+        var b1: [160]u8 = undefined;
+        var b2: [160]u8 = undefined;
+        var b3: [256]u8 = undefined;
+        var b4: [96]u8 = undefined;
+        const F = std.fmt.bufPrint;
+        try w.print("{{\"schema\":\"3daw.ui-tree/1\",\"revision\":{d},\"window\":{{\"w\":{d:.0},\"h\":{d:.0},\"scale\":{d:.1}}},\"scroll\":{{\"x\":{d:.1},\"y\":{d:.1},\"ppq\":{d:.2}}},\"nodes\":[", .{ p.revision, L.w, L.h, v.scale, v.scroll_x, v.scroll_y, v.ppq });
+        const full = Rect{ .w = L.w, .h = L.h };
+        try put(w, &first, filter, .{ .id = "app", .parent = "", .role = "window", .name = p.name.slice(), .rect = full, .visible = true, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}) });
+        try put(w, &first, filter, .{ .id = "transport", .parent = "app", .role = "toolbar", .name = "Transport", .rect = L.top, .visible = true });
+        try put(w, &first, filter, .{ .id = "transport.play", .parent = "transport", .role = "toggle", .name = "Play", .rect = R.play, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.playing}), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.stop", .parent = "transport", .role = "button", .name = "Stop", .rect = R.stop, .visible = true, .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.record", .parent = "transport", .role = "toggle", .name = "Record", .rect = R.record, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.recording}), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.loop", .parent = "transport", .role = "toggle", .name = "Loop", .rect = R.loop, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.loop_on}), .actions = "[\"click\"]" });
+        const bbs = core.time.toBbs(s.playhead, p.beats_per_bar);
+        try put(w, &first, filter, .{ .id = "transport.position", .parent = "transport", .role = "textfield", .name = "Position", .rect = R.position, .visible = true, .value = try F(&b2, "{{\"current\":{d},\"unit\":\"tick\",\"display\":\"{d}.{d}.{d}\"}}", .{ s.playhead, bbs.bar, bbs.beat, bbs.six }) });
+        try put(w, &first, filter, .{ .id = "transport.tempo", .parent = "transport", .role = "slider", .name = "Tempo", .rect = R.tempo, .visible = true, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":20,\"max\":999,\"unit\":\"bpm\"}}", .{p.tempo_bpm}), .actions = "[\"drag\"]" });
+        try put(w, &first, filter, .{ .id = "transport.meter", .parent = "transport", .role = "meter", .name = "Master", .rect = R.meter, .visible = true, .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ s.master.peak[0], s.master.peak[1] }) });
+
+        try put(w, &first, filter, .{ .id = "arrangement", .parent = "app", .role = "panel", .name = "Arrangement", .rect = L.arr, .visible = true, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}), .value = try F(&b2, "{{\"tracks\":{d}}}", .{p.tracks.items.len}) });
+        try put(w, &first, filter, .{ .id = "arrangement.ruler", .parent = "arrangement", .role = "ruler", .name = "Ruler", .rect = L.ruler, .visible = true, .actions = "[\"click\"]" });
+        if (s.loop_end > s.loop_start) {
+            const x0 = v.tickToX(L, s.loop_start);
+            const lr = Rect{ .x = x0, .y = L.ruler.y + 2, .w = v.tickToX(L, s.loop_end) - x0, .h = 7 };
+            try put(w, &first, filter, .{ .id = "arrangement.loop", .parent = "arrangement.ruler", .role = "region", .name = "Loop", .rect = lr, .visible = vis(lr, L.ruler), .extra = try F(&b1, ",\"checked\":{}", .{s.loop_on}), .value = try F(&b2, "{{\"start\":{d},\"end\":{d},\"unit\":\"tick\"}}", .{ s.loop_start, s.loop_end }), .actions = "[\"drag\"]" });
+        }
+        const phx = v.tickToX(L, s.playhead);
+        try put(w, &first, filter, .{ .id = "arrangement.playhead", .parent = "arrangement", .role = "playhead", .name = "Playhead", .rect = .{ .x = phx, .y = L.lanes.y, .w = 1, .h = L.lanes.h }, .visible = phx >= L.lanes.x and phx < L.lanes.x + L.lanes.w, .value = try F(&b2, "{{\"current\":{d},\"unit\":\"tick\"}}", .{s.playhead}) });
+
+        for (p.tracks.items, 0..) |*tr, i| {
+            const row = v.trackRow(L, i);
+            const H = headerParts(row);
+            const rv = vis(row, L.arr);
+            const tid = try F(&b4, "arrangement.track.{d}", .{tr.id});
+            var idb: [128]u8 = undefined;
+            var pidb: [128]u8 = undefined;
+            const ov = if (tr.view_mode) |m| try F(&b3, "\"{s}\"", .{modeId(m)}) else "null";
+            try put(w, &first, filter, .{ .id = tid, .parent = "arrangement", .role = "track", .name = tr.name.slice(), .rect = row, .visible = rv, .extra = try F(&b1, ",\"selected\":{},\"muted\":{},\"soloed\":{},\"armed\":{},\"view_override\":{s}", .{ v.sel_track != null and v.sel_track.? == tr.id, tr.mute, tr.solo, tr.arm, ov }), .value = try F(&b2, "{{\"index\":{d},\"color\":\"#{x:0>6}\"}}", .{ i, tr.color }) });
+            const hid = try F(&pidb, "{s}.header", .{tid});
+            try put(w, &first, filter, .{ .id = hid, .parent = tid, .role = "track_header", .name = tr.name.slice(), .rect = .{ .x = 0, .y = row.y, .w = Layout.header_w, .h = row.h }, .visible = rv, .actions = "[\"click\"]" });
+            const toggles = [_]struct { []const u8, []const u8, bool, Rect }{ .{ "mute", "Mute", tr.mute, H.mute }, .{ "solo", "Solo", tr.solo, H.solo }, .{ "arm", "Arm", tr.arm, H.arm } };
+            for (toggles) |tg| try put(w, &first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ hid, tg[0] }), .parent = hid, .role = "toggle", .name = tg[1], .rect = tg[3], .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{tg[2]}), .actions = "[\"click\"]" });
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "knob", .name = "Pan", .rect = H.pan, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
+            const m: T.Meter = if (i < s.meters.len) s.meters[i] else .{};
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.meter", .{hid}), .parent = hid, .role = "meter", .name = "Meter", .rect = H.meter, .visible = rv, .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ m.peak[0], m.peak[1] }) });
+            for (tr.clips.items) |*c| {
+                const r = v.clipRect(L, i, c);
+                const cov = if (c.view_mode) |vm| try F(&b3, "\"{s}\"", .{modeId(vm)}) else "null";
+                try put(w, &first, filter, .{
+                    .id = try F(&idb, "{s}.clip.{d}", .{ tid, c.id }),
+                    .parent = tid,
+                    .role = "clip",
+                    .name = c.name.slice(),
+                    .rect = r,
+                    .visible = vis(r, L.lanes),
+                    .extra = try F(&b1, ",\"selected\":{},\"view_mode\":\"{s}\",\"view_override\":{s}", .{ v.sel_clip != null and v.sel_clip.? == c.id, modeId(p.effectiveViewMode(tr, c)), cov }),
+                    .value = try F(&b2, "{{\"start\":{d},\"length\":{d},\"offset\":{d},\"media\":{d},\"gain_db\":{d:.2},\"unit\":\"tick\"}}", .{ c.start, c.length, c.offset, c.media, c.gain_db }),
+                    .actions = "[\"click\",\"drag\",\"trim_start\",\"trim_end\"]",
+                });
+            }
+        }
+        const add = v.addRow(L, p.tracks.items.len);
+        try put(w, &first, filter, .{ .id = "arrangement.add_track", .parent = "arrangement", .role = "button", .name = "Add track", .rect = add, .visible = vis(add, L.arr), .actions = "[\"click\"]" });
+
+        const P = deviceParts(L);
+        try put(w, &first, filter, .{ .id = "device_panel", .parent = "app", .role = "panel", .name = "Devices", .rect = L.panel, .visible = true });
+        if (v.sel_track) |stid| if (p.trackIndex(stid)) |ti| {
+            const tr = &p.tracks.items[ti];
+            if (v.selectedEq(p)) |eq| {
+                const d = eq.dev;
+                const did = try F(&b4, "device_panel.device.{d}", .{d.id});
+                var idb: [128]u8 = undefined;
+                try put(w, &first, filter, .{ .id = did, .parent = "device_panel", .role = "device", .name = "EQ", .rect = L.panel, .visible = true, .extra = try F(&b1, ",\"enabled\":{}", .{!d.bypass}), .value = try F(&b2, "{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id}) });
+                try put(w, &first, filter, .{ .id = try F(&idb, "{s}.bypass", .{did}), .parent = did, .role = "toggle", .name = "On", .rect = P.bypass, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{!d.bypass}), .actions = "[\"click\"]" });
+                try put(w, &first, filter, .{ .id = try F(&idb, "{s}.curve", .{did}), .parent = did, .role = "curve", .name = "Response", .rect = P.graph, .visible = true, .actions = "[\"double_click\"]" });
+                for (d.eq, 0..) |b, bi| {
+                    var bidb: [128]u8 = undefined;
+                    const bid = try F(&bidb, "{s}.band.{d}", .{ did, bi });
+                    const hr = bandHandle(P.graph, b);
+                    try put(w, &first, filter, .{ .id = bid, .parent = did, .role = "handle", .name = try F(&b3, "Band {d}", .{bi + 1}), .rect = hr, .visible = b.on, .extra = try F(&b1, ",\"checked\":{},\"selected\":{}", .{ b.on, v.sel_band != null and v.sel_band.? == bi }), .value = try F(&b2, "{{\"kind\":\"{s}\",\"freq_hz\":{d:.2},\"gain_db\":{d:.2},\"q\":{d:.3},\"slope_db\":{d}}}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q, b.slope_db }), .actions = "[\"drag\",\"scroll\"]" });
+                    try put(w, &first, filter, .{ .id = try F(&idb, "{s}.toggle", .{bid}), .parent = bid, .role = "toggle", .name = try F(&b3, "Band {d} on", .{bi + 1}), .rect = .{ .x = P.list.x, .y = bandRow(P.list, bi).y, .w = 18, .h = 17 }, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{b.on}), .actions = "[\"click\"]" });
+                }
+            } else {
+                try put(w, &first, filter, .{ .id = "device_panel.add_eq", .parent = "device_panel", .role = "button", .name = "Add EQ", .rect = P.add_eq, .visible = true, .value = try F(&b2, "{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id}), .actions = "[\"click\"]" });
+            }
+        };
+        try w.writeAll("]}\n");
+    }
+};

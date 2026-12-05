@@ -11,7 +11,7 @@ pub const Instance = extern struct {
     color: u32,
     kind: u32,
     radius: f32,
-    _pad: f32 = 0,
+    extra: f32 = 0, // audio clips: waveform alpha
 };
 comptime {
     std.debug.assert(@sizeOf(Instance) == 64);
@@ -46,6 +46,9 @@ pub const Gpu = struct {
     ubo: c.WGPUBuffer,
     ibuf: c.WGPUBuffer,
     ibuf_cap: usize,
+    /// uniform .zw: ramp LUT rows for rainbow / spectrogram
+    ramp_rows: [2]f32 = .{ 0, 1 },
+    spectral_bytes: usize = 0,
     adapter_name: [128]u8 = undefined,
     adapter_name_len: usize = 0,
     backend_desc: []const u8 = "",
@@ -71,8 +74,9 @@ pub const Gpu = struct {
         return self.adapter_name[0..self.adapter_name_len];
     }
 
-    pub fn init(metal_layer: ?*anyopaque, width: u32, height: u32, want_present: PresentMode, transparent: bool, atlas_px: []const u8, atlas_w: u32, atlas_h: u32, max_instances: usize) !Gpu {
+    pub fn init(metal_layer: ?*anyopaque, width: u32, height: u32, want_present: PresentMode, transparent: bool, atlas_px: []const u8, atlas_w: u32, atlas_h: u32, max_instances: usize, summary: []const u32, spectrum: []const u32, ramps: []const u32, ramp_rows: u32) !Gpu {
         var g: Gpu = undefined;
+        g.ramp_rows = .{ 0, 1 };
         g.instance = c.wgpuCreateInstance(null) orelse return error.NoInstance;
 
         // --- surface from the CAMetalLayer that Zig's NSView hosts
@@ -225,7 +229,38 @@ pub const Gpu = struct {
         smp.maxAnisotropy = 1;
         const sampler = c.wgpuDeviceCreateSampler(g.device, &smp);
 
-        var ents = std.mem.zeroes([3]c.WGPUBindGroupLayoutEntry);
+        // D49 spectral data: read-only storage buffers + ramp LUT texture (256 × rows, RGBA8)
+        const mkStorage = struct {
+            fn f(dev: c.WGPUDevice, q: c.WGPUQueue, data: []const u32) c.WGPUBuffer {
+                var bd = std.mem.zeroes(c.WGPUBufferDescriptor);
+                bd.size = @max(16, data.len * 4);
+                bd.usage = c.WGPUBufferUsage_Storage | c.WGPUBufferUsage_CopyDst;
+                const b = c.wgpuDeviceCreateBuffer(dev, &bd);
+                if (data.len > 0) c.wgpuQueueWriteBuffer(q, b, 0, data.ptr, data.len * 4);
+                return b;
+            }
+        };
+        const summ_buf = mkStorage.f(g.device, g.queue, summary);
+        const spec_buf = mkStorage.f(g.device, g.queue, spectrum);
+        var rtd = std.mem.zeroes(c.WGPUTextureDescriptor);
+        rtd.usage = c.WGPUTextureUsage_TextureBinding | c.WGPUTextureUsage_CopyDst;
+        rtd.dimension = c.WGPUTextureDimension_2D;
+        rtd.size = .{ .width = 256, .height = ramp_rows, .depthOrArrayLayers = 1 };
+        rtd.format = c.WGPUTextureFormat_RGBA8Unorm;
+        rtd.mipLevelCount = 1;
+        rtd.sampleCount = 1;
+        const ramp_tex = c.wgpuDeviceCreateTexture(g.device, &rtd);
+        var rdst = std.mem.zeroes(c.WGPUTexelCopyTextureInfo);
+        rdst.texture = ramp_tex;
+        rdst.aspect = c.WGPUTextureAspect_All;
+        var rlay = std.mem.zeroes(c.WGPUTexelCopyBufferLayout);
+        rlay.bytesPerRow = 256 * 4;
+        rlay.rowsPerImage = ramp_rows;
+        c.wgpuQueueWriteTexture(g.queue, &rdst, ramps.ptr, ramps.len * 4, &rlay, &rtd.size);
+        const ramp_view = c.wgpuTextureCreateView(ramp_tex, null);
+        g.spectral_bytes = @max(16, summary.len * 4) + @max(16, spectrum.len * 4) + 256 * 4 * ramp_rows;
+
+        var ents = std.mem.zeroes([6]c.WGPUBindGroupLayoutEntry);
         ents[0].binding = 0;
         ents[0].visibility = c.WGPUShaderStage_Vertex | c.WGPUShaderStage_Fragment;
         ents[0].buffer.type = c.WGPUBufferBindingType_Uniform;
@@ -237,12 +272,21 @@ pub const Gpu = struct {
         ents[2].binding = 2;
         ents[2].visibility = c.WGPUShaderStage_Fragment;
         ents[2].sampler.type = c.WGPUSamplerBindingType_Filtering;
+        for (3..5) |k| {
+            ents[k].binding = @intCast(k);
+            ents[k].visibility = c.WGPUShaderStage_Fragment;
+            ents[k].buffer.type = c.WGPUBufferBindingType_ReadOnlyStorage;
+        }
+        ents[5].binding = 5;
+        ents[5].visibility = c.WGPUShaderStage_Fragment;
+        ents[5].texture.sampleType = c.WGPUTextureSampleType_UnfilterableFloat;
+        ents[5].texture.viewDimension = c.WGPUTextureViewDimension_2D;
         var bgld = std.mem.zeroes(c.WGPUBindGroupLayoutDescriptor);
-        bgld.entryCount = 3;
+        bgld.entryCount = 6;
         bgld.entries = &ents;
         const bgl = c.wgpuDeviceCreateBindGroupLayout(g.device, &bgld);
 
-        var bge = std.mem.zeroes([3]c.WGPUBindGroupEntry);
+        var bge = std.mem.zeroes([6]c.WGPUBindGroupEntry);
         bge[0].binding = 0;
         bge[0].buffer = g.ubo;
         bge[0].size = 16;
@@ -250,9 +294,17 @@ pub const Gpu = struct {
         bge[1].textureView = atlas_view;
         bge[2].binding = 2;
         bge[2].sampler = sampler;
+        bge[3].binding = 3;
+        bge[3].buffer = summ_buf;
+        bge[3].size = @max(16, summary.len * 4);
+        bge[4].binding = 4;
+        bge[4].buffer = spec_buf;
+        bge[4].size = @max(16, spectrum.len * 4);
+        bge[5].binding = 5;
+        bge[5].textureView = ramp_view;
         var bgd = std.mem.zeroes(c.WGPUBindGroupDescriptor);
         bgd.layout = bgl;
-        bgd.entryCount = 3;
+        bgd.entryCount = 6;
         bgd.entries = &bge;
         g.bind_group = c.wgpuDeviceCreateBindGroup(g.device, &bgd);
 
@@ -269,10 +321,10 @@ pub const Gpu = struct {
         smd.nextInChain = @ptrCast(&wgsl.chain);
         const shader = c.wgpuDeviceCreateShaderModule(g.device, &smd);
 
-        var attrs = std.mem.zeroes([6]c.WGPUVertexAttribute);
-        const fmts = [6]c.WGPUVertexFormat{ c.WGPUVertexFormat_Float32x4, c.WGPUVertexFormat_Float32x4, c.WGPUVertexFormat_Float32x4, c.WGPUVertexFormat_Unorm8x4, c.WGPUVertexFormat_Uint32, c.WGPUVertexFormat_Float32 };
-        const offs = [6]u64{ 0, 16, 32, 48, 52, 56 };
-        for (0..6) |i| {
+        var attrs = std.mem.zeroes([7]c.WGPUVertexAttribute);
+        const fmts = [7]c.WGPUVertexFormat{ c.WGPUVertexFormat_Float32x4, c.WGPUVertexFormat_Float32x4, c.WGPUVertexFormat_Float32x4, c.WGPUVertexFormat_Unorm8x4, c.WGPUVertexFormat_Uint32, c.WGPUVertexFormat_Float32, c.WGPUVertexFormat_Float32 };
+        const offs = [7]u64{ 0, 16, 32, 48, 52, 56, 60 };
+        for (0..7) |i| {
             attrs[i].format = fmts[i];
             attrs[i].offset = offs[i];
             attrs[i].shaderLocation = @intCast(i);
@@ -280,7 +332,7 @@ pub const Gpu = struct {
         var vbl = std.mem.zeroes(c.WGPUVertexBufferLayout);
         vbl.stepMode = c.WGPUVertexStepMode_Instance;
         vbl.arrayStride = @sizeOf(Instance);
-        vbl.attributeCount = 6;
+        vbl.attributeCount = 7;
         vbl.attributes = &attrs;
 
         var blend = std.mem.zeroes(c.WGPUBlendState);
@@ -345,7 +397,7 @@ pub const Gpu = struct {
             return t;
         }
         const view = c.wgpuTextureCreateView(st.texture, null);
-        const uni = [4]f32{ @floatFromInt(self.width), @floatFromInt(self.height), 0, 0 };
+        const uni = [4]f32{ @floatFromInt(self.width), @floatFromInt(self.height), self.ramp_rows[0], self.ramp_rows[1] };
         c.wgpuQueueWriteBuffer(self.queue, self.ubo, 0, &uni, 16);
         const n = @min(instances.len, self.ibuf_cap);
         if (n > 0) c.wgpuQueueWriteBuffer(self.queue, self.ibuf, 0, instances.ptr, n * @sizeOf(Instance));
@@ -473,7 +525,7 @@ pub const Gpu = struct {
         td.sampleCount = 1;
         const tex = c.wgpuDeviceCreateTexture(self.device, &td);
         const view = c.wgpuTextureCreateView(tex, null);
-        const uni = [4]f32{ @floatFromInt(self.width), @floatFromInt(self.height), 0, 0 };
+        const uni = [4]f32{ @floatFromInt(self.width), @floatFromInt(self.height), self.ramp_rows[0], self.ramp_rows[1] };
         c.wgpuQueueWriteBuffer(self.queue, self.ubo, 0, &uni, 16);
         const cnt = @min(instances.len, self.ibuf_cap);
         c.wgpuQueueWriteBuffer(self.queue, self.ibuf, 0, instances.ptr, cnt * @sizeOf(Instance));

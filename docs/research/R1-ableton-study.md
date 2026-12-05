@@ -4,7 +4,7 @@ Thread R1 · fills SPEC §5 (with R9 for §5.9) · status: **report v1, 2026-12-
 Method: public sources only (Live 12 manual, Ableton release notes, reviews, forums, other DAWs' manuals)
 plus observation of the running app's UI. No binaries were opened, decompiled or inspected (D2). D25 (2026-12-05)
 also allows black-box study: rendering audio through Live and screen-recording its UI. Those tests are specified and
-the analysis tool is built (§4), but they have **not run yet**. See §4 for why.
+the analysis tool is built (§4). Part of them **ran through LiveBridge on 2026-12-05** (§4.1); the rest needs Live ≥ 12.3.
 Nothing here copies Ableton art or trademarks; the layout map is our own schematic (D6).
 Source quality: Live 12 manual chapters, Bitwig guide pages and the FL piano-roll page were read directly. Logic, REAPER,
 release-notes and review links come from search results (titles/snippets), not full reads; facts drawn from them
@@ -221,7 +221,7 @@ User voice: forum wishlists name latch/trim modes, grid-based breakpoints and be
 **Run:** open `experiments/R1-ableton-study/layout-map.svg` in a browser (no build).
 
 **Measured result:** *not measured yet.* Screenshot access to the running Live 12 was requested in this session; macOS Screen Recording/Accessibility permission was not granted to the Claude app, so all sizes are estimates (±20 %).
-**Black-box tests (D25), built but not run:** `experiments/R1-ableton-study/analyse_render.py` (stdlib Python)
+**Black-box tests (D25), built; A4, A5, A7, A8 and device latency ran on 2026-12-05 (§4.1):** `experiments/R1-ableton-study/analyse_render.py` (stdlib Python)
 analyses WAVs exported from Live. Commands: `envelope`, `fit` (linear-amplitude vs linear-dB vs S-curve), `smoothing`
 (10–90 % step time) and `onset` (latency/PDC). Self-test on synthetic files: it picked a linear-dB ramp out of the three
 models (0.40 dB rms error vs 12.7 / 10.5 dB), measured a 5.00 ms step as 5.00 ms, and found a 128-sample onset at
@@ -234,6 +234,101 @@ in Live or export them. A person can make the renders by hand, or grant the perm
 results then replace §2.11, §2.12 and the open §5.8 defaults (segment law, smoothing time, fade shapes).
 
 **Next step (to close the experiment):** with permission granted, take screenshots of Live 12 at 100 % zoom on a 1512×982 pt window in 6 states (Session default, Arrangement default, browser hidden, detail full-height, Clip+Device stacked, mixer in Arrangement), measure each region to ±1 pt, update the table in `README.md` and `design/tokens.json` (`layout.*`). Timing of the clip-launch blink to be measured from a 60 fps screen recording at 120 BPM. This is observation of the UI only (D2).
+
+### 4.1 Measured via LiveBridge, 2026-12-05
+
+**Set-up.** Live **12.2.7 Suite** on this Mac (not 12.4.5), 48 kHz engine, reached through LiveBridge (A6). A new,
+untitled scratch set; Jorik's sets were never opened. Master at −30 dB for the speakers; measurements tap the track
+(post-mixer) or the master, so the master level only shifts absolute levels. Renders are real-time
+`live_record_resample` passes (Live's API has no export). Copies of the renders and the small analysis scripts are in
+`experiments/live-scratch/` (git-ignored). Test signals were our own: a 1 kHz sine at −6 dBFS (audio clip, or Operator
+in fixed-frequency mode at 1000 Hz), and single-sample clicks at −6 dBFS. UI-timing tests U1–U5 were skipped (D36, A6).
+
+**What the Live API allows on 12.2.7** (this decides which tests could run):
+- Envelopes can only be written as **steps** (`Envelope.insert_step`). A gap between two steps holds the envelope's
+  previous value, so a drawn ramp is impossible. Breakpoints (`create_event`) need **Live ≥ 12.3**, which this Mac lacks.
+- Envelope events can be read. Each event has `time`, `value` and `control_coefficients {x1, y1, x2, y2}`, which is a
+  **cubic Bézier per segment**. A straight segment is (0.5, 0.5, 0.5, 0.5). The coefficients are read-only.
+- **Gain envelopes store linear amplitude**, not the knob value. Utility Gain: 0 dB → 1.0, −20 dB → 0.0994,
+  −40 dB → 0.00994. Track fader: 0 dB → 1.0, −20 dB → 0.099994, −40 dB → 0.01. The knob range (−1…1 for Utility,
+  0…1 for the fader) is only the UI mapping.
+- `duplicate_clip_to_arrangement` dropped the clip's envelopes (`has_envelopes` false on the copy).
+- Envelopes written on an **unwarped** audio clip were **not applied** during playback (the parameter stayed put). The
+  same envelope worked once the clip was warped, and it worked on MIDI clips. A4 therefore used Operator on a MIDI track.
+
+**Parameter laws** (read from `str_for_value`, exact):
+
+| Knob | Law |
+|---|---|
+| Track fader (0…1) | 0.85 = 0 dB, 1.0 = +6 dB; **linear in dB, 40 dB per unit, from 0.4 (−18 dB) up**; below that it bends: 0.35 −20.6, 0.25 −28.8, 0.15 −41.0, 0.05 −57.2, 0.025 −62.1, 0 −inf |
+| Utility Gain (−1…1) | 0 = 0 dB, 1 = +35 dB; **linear in dB, 35 dB per unit, from −0.5 (−17.5 dB) up**; below that it bends: −0.6 −21.4, −0.8 −33.5, −0.9 −45.7, −0.95 −57.8, −1 −inf |
+| Pan | hard-panned click = −33.0 dBFS where the centred track gives −36.0 dBFS per channel: **centre is unity per channel, hard pan +3 dB** (constant power) |
+
+**A4 automation smoothing** (`renders/A4-steps.wav`). Operator 1 kHz → Utility, with clip-envelope steps on Utility
+Gain (0 ↔ −20 dB, 0 → −40 dB) and then on the track fader (same steps). 18 steps measured:
+
+| Measure | Utility Gain | Track fader |
+|---|---|---|
+| 10–90 % time | 2.00–2.02 ms (20 dB), 1.92 ms (40 dB) | 2.00–2.02 ms (20 dB), 1.96–1.98 ms (40 dB) |
+| 1–99 % time | 3.46–3.50 ms | 3.48–3.50 ms (40 dB: 3.29–3.35) |
+| Start relative to the breakpoint | −1.88 ms (down), −1.40…−1.71 ms (up) | same |
+
+- The gain moves in **24-sample blocks (0.5 ms at 48 kHz)**, about 8 blocks per step. The jumps sit at block borders,
+  and one border falls on the breakpoint itself.
+- The ramp is **centred on the breakpoint**: it starts about 4 blocks early and ends about 4 blocks late. So Live
+  evaluates automation with look-ahead.
+- In dB the ramp is S-shaped. For example, the per-block levels of a 0 → −40 dB step are
+  0, −2.2, −6.0, −11, −18, −25.5, −33, −39, −40 dB.
+- Ramp time does not depend on step size (20 or 40 dB) and is the same for Utility and the fader.
+- Whether the gain also interpolates *inside* a block can't be resolved at this signal-to-noise ratio.
+
+**A5 clip-edge fades** (`renders/A5-edgefade.wav`). An unwarped Arrangement clip of a 2 s cosine that starts and ends at
+full amplitude:
+- Live adds a fade of **exactly 192 samples (4.00 ms)** at both edges.
+- Normalised gain every 24 samples: 0.056, 0.168, 0.322, 0.504, 0.685, 0.837, 0.948, 1.0.
+- The best simple fit is **smoothstep 3t²−2t³** (rms error 0.008). Raised cosine gives 0.013, linear 0.061.
+- The ends are not flat: the first samples rise by 0.00234 per sample, about 0.45× the slope of a linear ramp.
+- The fade does not depend on tempo (60 BPM here). The fade-length/curve controls of Live's Fades are not in the
+  12.2 API, so long fades and their curve settings were not measured.
+
+**A7 plug-in delay compensation** (`renders/A7-pdc.wav`, `A7-pdc-dryonly.wav`).
+- The same click file played on two tracks, hard left (dry) and hard right (Limiter at 6 ms look-ahead, 256 samples,
+  plus Compressor at 10 ms look-ahead, 480 samples, so **736 samples** in total). The master was resampled.
+- Both channels show the clicks at **exactly sample 24 000, 72 000, 120 000, 168 000**, the same positions as in the
+  source file. PDC is **sample-exact**, and the recording itself has 0 samples of offset.
+- Control render with the delayed track muted: the right channel is silent, so the left and right channels really
+  are the two different paths.
+
+**A8 launch timing.** A Session clip launched mid-bar with 1-bar quantization started at **sample 192 000 exactly**
+(bar 2 at 60 BPM, `renders/A4-steps.wav`).
+
+**Device latency** (`Device.latency_in_samples`, 48 kHz, default settings unless noted; the value updates one tick
+after a change):
+
+| Latency | Devices |
+|---|---|
+| 0 | Align Delay, Amp, Auto Filter, Auto Pan, Beat Repeat, Cabinet, Channel EQ, Chorus-Ensemble, Delay, Drum Buss, Dynamic Tube, Echo, EQ Eight (also with Oversampling on), EQ Three, Filter Delay, Glue Compressor, Grain Delay, Hybrid Reverb, Multiband Dynamics, Pedal, Phaser-Flanger, Resonators, Reverb, Roar, Shifter, Utility, Vocoder |
+| 3 | Saturator |
+| 5 | Overdrive |
+| 64 | Corpus, Redux |
+| 144 (3 ms) | Vinyl Distortion |
+| 240 (5 ms) | Erosion |
+| 1280 (26.7 ms) | Spectral Time |
+| 1536 (32 ms) | Spectral Resonator, Auto Shift |
+| Limiter | Look-ahead "1.5 ms" → **64**, "3 ms" → **128**, "6 ms" → **256** (powers of two, not the labelled ms); True Peak mode +6 (64 → 70) |
+| Compressor | Look-ahead 0 / 1 / 10 ms → **0 / 48 / 480** |
+| Gate | Look-ahead 0 / 1.5 / 10 ms → **0 / 72 / 480** (default 1.5 ms) |
+
+**Could not be measured through LiveBridge on 12.2.7**
+- A1 / A2: straight-segment law. Needs two-breakpoint ramps, i.e. Live ≥ 12.3 (`create_event`).
+- A3: curved segments. Needs ramps, and writable `control_coefficients`.
+- A6: crossfades. The API has no clip fades or crossfades.
+- A9: tempo ramps. The API has no tempo automation.
+- Long clip fades with curve settings.
+- All panel sizes in §2.11. They stay estimates, since D36/A6 dropped UI measurement.
+
+The storage model makes one segment law likely: linear in stored *amplitude*, bent by the Bézier. This is
+**unverified until A1 runs on 12.3+**.
 
 ---
 
@@ -295,7 +390,10 @@ Direct manipulation (drag, draw, scrub, divider) is always 0 ms. Panel show/hide
 3. **Track header side** — Live puts Arrangement headers on the right; Bitwig/Logic/REAPER on the left. Keep right for D10, offer a toggle?
 4. **Clip envelopes vs automation items** — proposal replaces Live's two systems with one lane model; `.als` import (R10) must map clip envelopes → relative/absolute lanes. Confirm.
 5. **Per-note expressions for non-MPE plugins** — render by channel rotation (MPE) or per-note CLAP events only? Needs R5 input.
-6. **Measurement** — grant Screen Recording to the Claude app (or provide screenshots) so §2.11 can be measured; until then `layout.*` tokens are estimates.
+6. **Measurement** — A6 dropped UI measurement, so §2.11 stays estimates unless Jorik wants screenshots for the default-workspace tokens. Audio measurements: A4, A5 (edge fades), A7, A8 and device latency are done (§4.1).
+7. **A1–A3, A6, A9 need Live ≥ 12.3.** On 12.2.7 the API writes only step envelopes, and it has no fades, crossfades or tempo automation. Run A1–A3 on a machine with Live 12.3+ (LiveBridge `mode="events"`), or make those renders by hand. Until then the §5.8 segment default stays a proposal.
+8. **Smoothing target for R3**: Live ramps a gain step over ≈ 3.5 ms in 0.5 ms blocks, centred on the breakpoint (look-ahead). Should 3DAW copy this behaviour (same feel when Live users switch), or do per-sample ramps from the breakpoint (no look-ahead, sample-exact)? Proposal: per-sample, an S-curve of 4 ms, centred via the graph's look-ahead when the lane is known in advance. *Decision needed.*
+9. **Default clip-edge fade**: Live applies 4.00 ms with a smoothstep-like curve. Proposal: same length and curve as 3DAW's default anti-click fade.
 
 ---
 

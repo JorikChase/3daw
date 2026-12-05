@@ -7,6 +7,10 @@
 //! Flags: --hz N  --loop vsync|spin|cadisplaylink  --present fifo|immediate|mailbox  --bench SECONDS
 //!        --tracks N  --beat-w PT  --transparent  --theme dark|light  --screenshot out.png  --dump-tree out.json
 //!        --out results.json  --size WxH (points)  --gpu-bench N (offscreen GPU throughput, no present)
+//! D49:   --mode clip|rainbow|3band|spectrogram  --mixed  --ramp spectrum|heat|ice  --spectro-ramp heat|…
+//!        --audio DIR (WAVs instead of synthesised material)  --scroll X,Y (points; with --screenshot)
+//! Keys:  V cycles the timeline view mode · click a clip, Shift+V cycles its override ·
+//!        click a track header, Alt+V cycles the track override
 const std = @import("std");
 const cz = @import("c.zig");
 const c = cz.c;
@@ -17,6 +21,7 @@ const text = @import("text.zig");
 const ui_mod = @import("ui.zig");
 const png = @import("png.zig");
 const vsync_mod = @import("vsync.zig");
+const audio = @import("audio.zig");
 
 const Opts = struct {
     hz: f32 = 120,
@@ -34,7 +39,20 @@ const Opts = struct {
     gpu_bench: u32 = 0,
     w: f64 = 1440,
     h: f64 = 900,
+    mode: ui_mod.ViewMode = .rainbow,
+    mixed: bool = false,
+    ramp: u32 = 0,
+    spectro_ramp: u32 = 1,
+    audio_dir: ?[*:0]const u8 = null,
+    scroll: ?[2]f32 = null,
+    selftest_keys: bool = false,
 };
+
+fn rampRow(sv: []const u8) u32 {
+    if (std.mem.eql(u8, sv, "heat")) return @intFromEnum(tk.RampId.heat);
+    if (std.mem.eql(u8, sv, "ice")) return @intFromEnum(tk.RampId.ice);
+    return @intFromEnum(tk.RampId.spectrum);
+}
 
 const Sample = struct { interval: f32, ui: f32, acquire: f32, encode: f32, submit: f32, present: f32, cpu: f32, instances: u32 };
 const MAX_SAMPLES = 20000;
@@ -61,6 +79,11 @@ const App = struct {
     occluded_frames: u32 = 0,
     visible_frames: u64 = 0,
     last_bad_status: u32 = 0,
+    lib: *audio.Library = undefined,
+    st_clip: ?u32 = null,
+    st_track: ?usize = null,
+    st_log: [6][96]u8 = undefined,
+    st_n: usize = 0,
 };
 var app: App = undefined;
 
@@ -115,6 +138,28 @@ fn parseArgs() Opts {
         } else if (argEq(a, "--out")) {
             o.out = nxt;
             i += 1;
+        } else if (argEq(a, "--mode")) {
+            o.mode = ui_mod.ViewMode.parse(std.mem.span(nxt)) orelse .rainbow;
+            i += 1;
+        } else if (argEq(a, "--selftest-keys")) {
+            o.selftest_keys = true;
+        } else if (argEq(a, "--mixed")) {
+            o.mixed = true;
+        } else if (argEq(a, "--ramp")) {
+            o.ramp = rampRow(std.mem.span(nxt));
+            i += 1;
+        } else if (argEq(a, "--spectro-ramp")) {
+            o.spectro_ramp = rampRow(std.mem.span(nxt));
+            i += 1;
+        } else if (argEq(a, "--audio")) {
+            o.audio_dir = nxt;
+            i += 1;
+        } else if (argEq(a, "--scroll")) {
+            const sv = std.mem.span(nxt);
+            if (std.mem.indexOfScalar(u8, sv, ',')) |x| {
+                o.scroll = .{ std.fmt.parseFloat(f32, sv[0..x]) catch 0, std.fmt.parseFloat(f32, sv[x + 1 ..]) catch 0 };
+            }
+            i += 1;
         } else if (argEq(a, "--size")) {
             const s = std.mem.span(nxt);
             if (std.mem.indexOfScalar(u8, s, 'x')) |x| {
@@ -129,6 +174,56 @@ fn parseArgs() Opts {
 
 fn ms(ns: u64) f32 {
     return @as(f32, @floatFromInt(ns)) / 1e6;
+}
+
+/// Drives clicks and V / Shift+V / Alt+V through the same input queue Cocoa fills, then records
+/// the resulting modes; finish() checks them. Frames are spaced so each step is processed.
+fn selftestInject(a: *App) void {
+    const f = a.frame_no;
+    const ui = &a.ui;
+    if (f == 20) { // click the centre of the first fully visible clip
+        for (ui.nodes[0..ui.node_count]) |*n| {
+            if (n.role != .clip) continue;
+            const r = ui.screenRect(n);
+            if (r.x > ui.lay.header_w + 4 and r.x + r.w < ui.view_w - 4 and r.y > ui.lay.top_h + ui.lay.ruler_h + 4 and r.y + r.h < ui.view_h - 4) {
+                objc.input.click = .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2 };
+                a.st_clip = n.id;
+                break;
+            }
+        }
+    } else if (f == 22 or f == 23) { // Shift+V twice: none → clip → rainbow
+        objc.input.keys[objc.input.n_keys] = .{ .code = objc.KEY_V, .flags = objc.MOD_SHIFT };
+        objc.input.n_keys += 1;
+    } else if (f == 25) { // click the header of the clip's track
+        const ti = ui.nodes[ui.nodes[a.st_clip.?].parent].key;
+        const hr = ui.screenRect(&ui.nodes[ui.tracks[ti].header]);
+        objc.input.click = .{ .x = 20, .y = hr.y + hr.h / 2 };
+        a.st_track = ti;
+    } else if (f == 27) { // Alt+V ×3 → track override 3-band
+        for (0..3) |_| {
+            objc.input.keys[objc.input.n_keys] = .{ .code = objc.KEY_V, .flags = objc.MOD_ALT };
+            objc.input.n_keys += 1;
+        }
+    } else if (f == 29) { // V → global rainbow → 3-band
+        objc.input.keys[objc.input.n_keys] = .{ .code = objc.KEY_V, .flags = 0 };
+        objc.input.n_keys += 1;
+    } else if (f == 31) {
+        const c_ = &ui.nodes[a.st_clip.?];
+        const checks = [_]struct { name: []const u8, ok: bool }{
+            .{ .name = "clip selected by click", .ok = c_.selected },
+            .{ .name = "Shift+V x2 -> clip override rainbow", .ok = c_.view_override == 1 + @intFromEnum(ui_mod.ViewMode.rainbow) },
+            .{ .name = "track selected by header click", .ok = ui.selected_track != null and ui.selected_track.? == a.st_track.? },
+            .{ .name = "Alt+V x3 -> track override 3band", .ok = ui.tracks[a.st_track.?].view_override == 1 + @intFromEnum(ui_mod.ViewMode.band3) },
+            .{ .name = "V -> global 3band (from rainbow)", .ok = ui.global_mode == .band3 },
+            .{ .name = "clip override beats track override", .ok = ui.clipMode(c_) == .rainbow },
+        };
+        var all = true;
+        for (checks) |ck| {
+            std.debug.print("selftest-keys: {s}: {s}\n", .{ if (ck.ok) "PASS" else "FAIL", ck.name });
+            all = all and ck.ok;
+        }
+        std.debug.print("selftest-keys: {s}\n", .{if (all) "ALL PASS" else "FAILED"});
+    }
 }
 
 fn tick(_: f64, _: f64) void {
@@ -162,19 +257,40 @@ fn frame() void {
         const tri: f32 = @floatCast(if (ph < 0.5) ph * 2 else 2 - ph * 2);
         const sx: f32 = @floatCast(@mod(elapsed * 600.0, @as(f64, m[0]) + 1));
         a.ui.setScroll(sx, tri * m[1]);
+    } else if (a.opts.scroll != null and a.frame_no == 0) {
+        a.ui.setScroll(a.opts.scroll.?[0], a.opts.scroll.?[1]);
     } else {
         a.ui.setScroll(a.ui.scroll_x + @as(f32, @floatCast(objc.input.scroll_dx)), a.ui.scroll_y + @as(f32, @floatCast(objc.input.scroll_dy)));
     }
     objc.input.scroll_dx = 0;
     objc.input.scroll_dy = 0;
+    if (a.opts.selftest_keys) selftestInject(a);
     if (objc.input.click) |p| {
         objc.input.click = null;
         if (a.ui.hitTest(@floatCast(p.x), @floatCast(p.y))) |nid| {
             const n = &a.ui.nodes[nid];
-            if (n.role == .clip) n.selected = !n.selected;
+            if (n.role == .clip) {
+                const was = n.selected;
+                for (a.ui.nodes[0..a.ui.node_count]) |*o| o.selected = false;
+                n.selected = !was;
+            }
+            if (n.role == .track_header or n.role == .button) a.ui.selected_track = a.ui.trackOfNode(n);
             std.debug.print("click ({d:.0},{d:.0}) -> node {d} {s} \"{s}\" (parent {d})\n", .{ p.x, p.y, nid, @tagName(n.role), a.ui.nodeName(n), n.parent });
         }
     }
+    // D49 keys: V global, Shift+V selected clips, Alt+V selected track
+    for (objc.input.keys[0..objc.input.n_keys]) |k| {
+        if (k.code == 53 or (k.code == 12 and (k.flags & objc.MOD_CMD) != 0)) objc.input.quit = true; // Esc, Cmd+Q
+        if (k.code != objc.KEY_V or (k.flags & objc.MOD_CMD) != 0) continue;
+        if ((k.flags & objc.MOD_SHIFT) != 0) {
+            for (a.ui.nodes[0..a.ui.node_count]) |*nd| {
+                if (nd.role == .clip and nd.selected) nd.view_override = ui_mod.cycleOverride(nd.view_override);
+            }
+        } else if ((k.flags & objc.MOD_ALT) != 0) {
+            if (a.ui.selected_track) |ti| a.ui.tracks[ti].view_override = ui_mod.cycleOverride(a.ui.tracks[ti].view_override);
+        } else a.ui.global_mode = a.ui.global_mode.next();
+    }
+    objc.input.n_keys = 0;
     a.ui.playhead_beat = @floatCast(elapsed * 2.0); // 120 BPM
 
     // stats line in the control bar
@@ -182,8 +298,8 @@ fn frame() void {
     var sum: f32 = 0;
     for (a.recent) |r| sum += r;
     const avg = sum / 30;
-    const s = std.fmt.bufPrint(&a.ui.stats_line, "R4 timeline  |  {s} / {s}  |  {d} tracks, {d} clips  |  {d:.1} fps  {d:.2} ms", .{
-        @tagName(cz.backend), gpu_mod.Gpu.presentModeName(a.gpu.present_mode), a.ui.tracks.len, a.ui.clipCount(), if (avg > 0) 1000 / avg else 0, avg,
+    const s = std.fmt.bufPrint(&a.ui.stats_line, "View: {s} (V)  |  {s} / {s}  |  {d} tracks, {d} clips  |  {d:.1} fps  {d:.2} ms", .{
+        a.ui.global_mode.label(), @tagName(cz.backend), gpu_mod.Gpu.presentModeName(a.gpu.present_mode), a.ui.tracks.len, a.ui.clipCount(), if (avg > 0) 1000 / avg else 0, avg,
     }) catch "";
     a.ui.stats_len = s.len;
 
@@ -213,6 +329,7 @@ fn frame() void {
             cz.writeFile(a.opts.screenshot.?, bytes) catch {};
             std.debug.print("screenshot {d}x{d} -> {s} ({d:.1} ms encode)\n", .{ a.gpu.width, a.gpu.height, a.opts.screenshot.?, ms(cz.nowNs() - t_enc) });
         } else std.debug.print("screenshot unsupported (surface has no CopySrc)\n", .{});
+        if (a.opts.bench == 0 and a.opts.scroll != null) finish(); // one-shot screenshot run
     }
 
     // ignore warm-up and the screenshot frame
@@ -320,17 +437,22 @@ fn finish() void {
     var b5: [160]u8 = undefined;
     var b6: [160]u8 = undefined;
     var b7: [160]u8 = undefined;
+    var b8: [400]u8 = undefined;
+    const d49 = std.fmt.bufPrint(&b8, "\"view_mode\":\"{s}\",\"mixed\":{},\"assets\":{d},\"audio_seconds\":{d:.1},\"analysis_ms\":{d:.1},\"synth_ms\":{d:.1},\"spectral_gpu_bytes\":{d},", .{
+        a.ui.global_mode.id(), a.opts.mixed, a.lib.assets.len, a.lib.audio_seconds, a.lib.analysis_ms, a.lib.synth_ms, a.gpu.spectral_bytes,
+    }) catch "";
     const js = std.fmt.bufPrint(&buf,
         \\{{"backend":"{s}","adapter":"{s}","loop":"{s}","present_mode":"{s}","target_hz":{d:.0},"display_max_fps":{d},
         \\"transparent":{},"surface":[{d},{d}],"tracks":{d},"clips":{d},"beat_w":{d:.0},"frames":{d},"skipped_acquires":{d},"occluded_frames":{d},"last_bad_status":{d},"fps":{d:.2},"missed_frames":{d},
         \\"instances_mean":{d},"instances_max":{d},"budget_ms":{d:.3},
+        \\{s}
         \\"interval_ms":{s},"cpu_ms":{s},"ui_build_ms":{s},"acquire_ms":{s},"encode_ms":{s},"submit_ms":{s},"present_ms":{s}}}
         \\
     , .{
         @tagName(cz.backend),                      a.gpu.adapterName(),             if (a.opts.spin) "spin" else if (a.opts.cadisplaylink) "cadisplaylink" else "cvdisplaylink", gpu_mod.Gpu.presentModeName(a.gpu.present_mode), target_hz, a.win.maxFps(),
         a.opts.transparent,                        a.gpu.width,                     a.gpu.height,                                 a.ui.tracks.len,                                   a.ui.clipCount(), a.opts.beat_w,
         samples.len, a.skipped, a.occluded_frames, a.last_bad_status, fps,                             missed,                                       inst_sum / samples.len,                            inst_max,
-        budget,                                    S.f(iv, &b1),                    S.f(cpu, &b2),                                S.f(uis, &b3),                                     S.f(acq, &b4),
+        budget, d49, S.f(iv, &b1),                    S.f(cpu, &b2),                                S.f(uis, &b3),                                     S.f(acq, &b4),
         S.f(enc, &b5),                             S.f(sub, &b6),                   S.f(pre, &b7),
     }) catch "{}";
     std.debug.print("{s}", .{js});
@@ -348,11 +470,19 @@ pub fn main() !void {
     const scale: f32 = @floatCast(ps.scale);
     const atlas = try text.Atlas.init(alloc, "deps/fonts/Inter-Regular.ttf", "deps/fonts/Inter-Medium.ttf", .{ tokens.font_sm, tokens.font_xs, tokens.font_micro }, scale);
 
+    const lib = try alloc.create(audio.Library);
+    lib.* = try audio.buildLibrary(alloc, opts.audio_dir);
+    std.debug.print("audio: {d} assets ({s}), {d:.1} s of audio, synth/load {d:.1} ms, analysis {d:.1} ms on {d} threads ({d:.2} ms per audio second), {d} slices, spectral data {d:.2} MiB\n", .{
+        lib.assets.len, if (lib.from_wav) "WAV" else "synthesised", lib.audio_seconds, lib.synth_ms, lib.analysis_ms, lib.threads, lib.analysis_ms / lib.audio_seconds, lib.total_slices, @as(f64, @floatFromInt(lib.gpuBytes())) / 1048576.0,
+    });
     const t_init = cz.nowNs();
-    const g = try gpu_mod.Gpu.init(win.layer, ps.w, ps.h, opts.present, opts.transparent, atlas.pixels, text.ATLAS_W, text.ATLAS_H, MAX_INSTANCES);
+    var g = try gpu_mod.Gpu.init(win.layer, ps.w, ps.h, opts.present, opts.transparent, atlas.pixels, text.ATLAS_W, text.ATLAS_H, MAX_INSTANCES, lib.summary, lib.spectrum, @as([*]const u32, @ptrCast(&tokens.ramps))[0 .. tk.RAMP_ROWS * 256], tk.RAMP_ROWS);
+    g.ramp_rows = .{ @floatFromInt(opts.ramp), @floatFromInt(opts.spectro_ramp) };
     const init_ms = ms(cz.nowNs() - t_init);
     const t_tree = cz.nowNs();
-    const ui = try ui_mod.Ui.build(alloc, opts.tracks, opts.beat_w, &tokens);
+    var ui = try ui_mod.Ui.build(alloc, opts.tracks, opts.beat_w, &tokens, lib);
+    ui.global_mode = opts.mode;
+    if (opts.mixed) ui.applyMixed();
     const tree_ms = ms(cz.nowNs() - t_tree);
 
     app = .{
@@ -365,6 +495,7 @@ pub fn main() !void {
         .ui = ui,
         .instances = try alloc.alloc(gpu_mod.Instance, MAX_INSTANCES),
         .samples = try alloc.alloc(Sample, MAX_SAMPLES),
+        .lib = lib,
     };
     var modes: [64]u8 = undefined;
     var ml: usize = 0;
@@ -392,9 +523,9 @@ pub fn main() !void {
         app.ui.setScroll(m[0] * 0.4, m[1] * 0.5);
         const n = app.ui.emit(app.instances, &app.tokens, &app.atlas, false);
         const r = app.gpu.offscreenBench(app.instances[0..n], opts.gpu_bench);
-        var jb: [512]u8 = undefined;
-        const js = std.fmt.bufPrint(&jb, "{{\"backend\":\"{s}\",\"mode\":\"offscreen\",\"surface\":[{d},{d}],\"beat_w\":{d:.0},\"instances\":{d},\"frames\":{d},\"gpu_ms_per_frame\":{d:.4},\"cpu_encode_submit_ms\":{d:.4},\"max_fps\":{d:.0}}}\n", .{
-            @tagName(cz.backend), app.gpu.width, app.gpu.height, opts.beat_w, n, opts.gpu_bench, r.gpu_ms, r.cpu_encode_ms, 1000.0 / r.gpu_ms,
+        var jb: [768]u8 = undefined;
+        const js = std.fmt.bufPrint(&jb, "{{\"backend\":\"{s}\",\"mode\":\"offscreen\",\"view_mode\":\"{s}\",\"mixed\":{},\"surface\":[{d},{d}],\"beat_w\":{d:.0},\"instances\":{d},\"frames\":{d},\"gpu_ms_per_frame\":{d:.4},\"cpu_encode_submit_ms\":{d:.4},\"max_fps\":{d:.0}}}\n", .{
+            @tagName(cz.backend), app.ui.global_mode.id(), opts.mixed, app.gpu.width, app.gpu.height, opts.beat_w, n, opts.gpu_bench, r.gpu_ms, r.cpu_encode_ms, 1000.0 / r.gpu_ms,
         }) catch "{}";
         std.debug.print("{s}", .{js});
         if (opts.out) |p| cz.writeFile(p, js) catch {};

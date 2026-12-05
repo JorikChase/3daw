@@ -1,0 +1,291 @@
+//! Objective-C runtime bridge + Cocoa window, all from Zig (D9, R4): NSWindow (or a
+//! non-activating NSPanel for benchmarks/CI), a layer-hosting NSView with a CAMetalLayer that
+//! WebGPU renders into, and OS input (mouse, scroll, keys, file drops) converted into
+//! `types.Event`s in a queue the window drains every frame.
+const std = @import("std");
+const T = @import("types.zig");
+
+pub const id = ?*anyopaque;
+pub const SEL = ?*anyopaque;
+pub const Class = ?*anyopaque;
+
+pub extern fn objc_getClass(name: [*:0]const u8) Class;
+pub extern fn sel_registerName(name: [*:0]const u8) SEL;
+extern fn objc_msgSend() void;
+extern fn objc_allocateClassPair(super: Class, name: [*:0]const u8, extra: usize) Class;
+extern fn objc_registerClassPair(cls: Class) void;
+extern fn class_addMethod(cls: Class, name: SEL, imp: *const anyopaque, types: [*:0]const u8) bool;
+extern fn objc_autoreleasePoolPush() ?*anyopaque;
+extern fn objc_autoreleasePoolPop(p: ?*anyopaque) void;
+
+pub const CGPoint = extern struct { x: f64, y: f64 };
+pub const CGSize = extern struct { width: f64, height: f64 };
+pub const CGRect = extern struct { origin: CGPoint, size: CGSize };
+
+pub fn cls(name: [*:0]const u8) id {
+    return objc_getClass(name);
+}
+
+/// Typed objc_msgSend. `args` must be a tuple of concrete (non-comptime) types.
+pub fn msg(comptime R: type, obj: id, sel_name: [*:0]const u8, args: anytype) R {
+    const s = sel_registerName(sel_name);
+    const fields = @typeInfo(@TypeOf(args)).@"struct".fields;
+    const f = &objc_msgSend;
+    return switch (fields.len) {
+        0 => @as(*const fn (id, SEL) callconv(.c) R, @ptrCast(f))(obj, s),
+        1 => @as(*const fn (id, SEL, fields[0].type) callconv(.c) R, @ptrCast(f))(obj, s, args[0]),
+        2 => @as(*const fn (id, SEL, fields[0].type, fields[1].type) callconv(.c) R, @ptrCast(f))(obj, s, args[0], args[1]),
+        3 => @as(*const fn (id, SEL, fields[0].type, fields[1].type, fields[2].type) callconv(.c) R, @ptrCast(f))(obj, s, args[0], args[1], args[2]),
+        4 => @as(*const fn (id, SEL, fields[0].type, fields[1].type, fields[2].type, fields[3].type) callconv(.c) R, @ptrCast(f))(obj, s, args[0], args[1], args[2], args[3]),
+        else => @compileError("too many args"),
+    };
+}
+
+pub fn nsString(s: [*:0]const u8) id {
+    return msg(id, cls("NSString"), "stringWithUTF8String:", .{s});
+}
+
+// ---------------------------------------------------------------- event queue (main thread only)
+
+pub var queue: std.ArrayList(T.Event) = .empty;
+pub var queue_gpa: std.mem.Allocator = undefined;
+var drop_arena: std.heap.ArenaAllocator = undefined;
+pub var should_close: bool = false;
+
+/// Call after the window has drained `queue` (drop paths live until then).
+pub fn clearQueue() void {
+    queue.clearRetainingCapacity();
+    _ = drop_arena.reset(.retain_capacity);
+}
+
+fn push(e: T.Event) void {
+    queue.append(queue_gpa, e) catch {};
+}
+
+fn mods(flags: u64) T.Mods {
+    return .{ .shift = flags & (1 << 17) != 0, .ctrl = flags & (1 << 18) != 0, .alt = flags & (1 << 19) != 0, .cmd = flags & (1 << 20) != 0 };
+}
+
+fn evPoint(view: id, ev: id) [2]f32 {
+    const p = msg(CGPoint, ev, "locationInWindow", .{});
+    const local = msg(CGPoint, view, "convertPoint:fromView:", .{ p, @as(id, null) });
+    const b = msg(CGRect, view, "bounds", .{});
+    return .{ @floatCast(local.x), @floatCast(b.size.height - local.y) };
+}
+
+fn onMouseDown(self: id, _: SEL, ev: id) callconv(.c) void {
+    const p = evPoint(self, ev);
+    const clicks = msg(i64, ev, "clickCount", .{});
+    push(.{ .pointer_down = .{ .x = p[0], .y = p[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})), .clicks = @intCast(std.math.clamp(clicks, 1, 255)) } });
+}
+fn onRightMouseDown(self: id, _: SEL, ev: id) callconv(.c) void {
+    const p = evPoint(self, ev);
+    push(.{ .pointer_down = .{ .x = p[0], .y = p[1], .button = .right, .mods = mods(msg(u64, ev, "modifierFlags", .{})) } });
+}
+fn onMouseDragged(self: id, _: SEL, ev: id) callconv(.c) void {
+    const p = evPoint(self, ev);
+    push(.{ .pointer_move = .{ .x = p[0], .y = p[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})) } });
+}
+fn onMouseUp(self: id, _: SEL, ev: id) callconv(.c) void {
+    const p = evPoint(self, ev);
+    push(.{ .pointer_up = .{ .x = p[0], .y = p[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})) } });
+}
+fn onScroll(self: id, _: SEL, ev: id) callconv(.c) void {
+    const p = evPoint(self, ev);
+    const precise = msg(bool, ev, "hasPreciseScrollingDeltas", .{});
+    const k: f64 = if (precise) 1.0 else 12.0;
+    push(.{ .scroll = .{
+        .x = p[0],
+        .y = p[1],
+        .dx = @floatCast(-msg(f64, ev, "scrollingDeltaX", .{}) * k),
+        .dy = @floatCast(-msg(f64, ev, "scrollingDeltaY", .{}) * k),
+        .mods = mods(msg(u64, ev, "modifierFlags", .{})),
+    } });
+}
+
+/// macOS virtual key codes (physical keys, layout-independent).
+fn mapKey(code: u16) T.Key {
+    return switch (code) {
+        9 => .v,
+        49 => .space,
+        117 => .delete,
+        51 => .backspace,
+        6 => .z,
+        17 => .t,
+        37 => .l,
+        53 => .escape,
+        36, 76 => .enter,
+        115 => .home,
+        123 => .left,
+        124 => .right,
+        126 => .up,
+        125 => .down,
+        else => .other,
+    };
+}
+fn onKeyDown(_: id, _: SEL, ev: id) callconv(.c) void {
+    const flags = msg(u64, ev, "modifierFlags", .{});
+    const code = msg(u16, ev, "keyCode", .{});
+    if (code == 12 and flags & (1 << 20) != 0) should_close = true; // Cmd+Q (no menu bar in M1)
+    push(.{ .key = .{ .key = mapKey(code), .mods = mods(flags) } });
+}
+
+fn yes(_: id, _: SEL) callconv(.c) bool {
+    return true;
+}
+fn yesWithArg(_: id, _: SEL, _: id) callconv(.c) bool {
+    return true;
+}
+
+// file drops: NSDraggingDestination on the view
+fn onDragEnter(_: id, _: SEL, _: id) callconv(.c) u64 {
+    return 1; // NSDragOperationCopy
+}
+fn onPerformDrag(self: id, _: SEL, info: id) callconv(.c) bool {
+    const pb = msg(id, info, "draggingPasteboard", .{});
+    const classes = msg(id, cls("NSArray"), "arrayWithObject:", .{cls("NSURL")});
+    const urls = msg(id, pb, "readObjectsForClasses:options:", .{ classes, @as(id, null) });
+    if (urls == null) return false;
+    const n = msg(u64, urls, "count", .{});
+    const a = drop_arena.allocator();
+    const paths = a.alloc([]const u8, n) catch return false;
+    var k: usize = 0;
+    for (0..n) |i| {
+        const url = msg(id, urls, "objectAtIndex:", .{@as(u64, i)});
+        if (!msg(bool, url, "isFileURL", .{})) continue;
+        const cstr = msg(?[*:0]const u8, msg(id, url, "path", .{}), "UTF8String", .{}) orelse continue;
+        paths[k] = a.dupe(u8, std.mem.span(cstr)) catch continue;
+        k += 1;
+    }
+    const wp = msg(CGPoint, info, "draggingLocation", .{});
+    const local = msg(CGPoint, self, "convertPoint:fromView:", .{ wp, @as(id, null) });
+    const b = msg(CGRect, self, "bounds", .{});
+    if (k > 0) push(.{ .file_drop = .{ .x = @floatCast(local.x), .y = @floatCast(b.size.height - local.y), .paths = paths[0..k] } });
+    return k > 0;
+}
+
+fn onWindowClose(_: id, _: SEL, _: id) callconv(.c) void {
+    should_close = true;
+}
+
+var classes_registered = false;
+fn registerClasses() void {
+    if (classes_registered) return;
+    classes_registered = true;
+    const v = objc_allocateClassPair(objc_getClass("NSView"), "TDAWView", 0);
+    const add = struct {
+        fn m(c: Class, name: [*:0]const u8, imp: *const anyopaque, types: [*:0]const u8) void {
+            _ = class_addMethod(c, sel_registerName(name), imp, types);
+        }
+    }.m;
+    add(v, "mouseDown:", @ptrCast(&onMouseDown), "v@:@");
+    add(v, "rightMouseDown:", @ptrCast(&onRightMouseDown), "v@:@");
+    add(v, "mouseDragged:", @ptrCast(&onMouseDragged), "v@:@");
+    add(v, "mouseUp:", @ptrCast(&onMouseUp), "v@:@");
+    add(v, "scrollWheel:", @ptrCast(&onScroll), "v@:@");
+    add(v, "keyDown:", @ptrCast(&onKeyDown), "v@:@");
+    add(v, "acceptsFirstResponder", @ptrCast(&yes), "c@:");
+    add(v, "acceptsFirstMouse:", @ptrCast(&yesWithArg), "c@:@");
+    add(v, "draggingEntered:", @ptrCast(&onDragEnter), "Q@:@");
+    add(v, "draggingUpdated:", @ptrCast(&onDragEnter), "Q@:@");
+    add(v, "performDragOperation:", @ptrCast(&onPerformDrag), "c@:@");
+    objc_registerClassPair(v);
+    const d = objc_allocateClassPair(objc_getClass("NSObject"), "TDAWDelegate", 0);
+    add(d, "windowWillClose:", @ptrCast(&onWindowClose), "v@:@");
+    objc_registerClassPair(d);
+}
+
+pub const Window = struct {
+    app: id,
+    window: id,
+    view: id,
+    layer: id,
+    delegate: id,
+
+    pub fn create(gpa: std.mem.Allocator, width: f64, height: f64, title: [*:0]const u8, transparent: bool, float_panel: bool) Window {
+        queue_gpa = gpa;
+        drop_arena = std.heap.ArenaAllocator.init(gpa);
+        registerClasses();
+        const pool = objc_autoreleasePoolPush();
+        defer objc_autoreleasePoolPop(pool);
+        const app = msg(id, cls("NSApplication"), "sharedApplication", .{});
+        _ = msg(bool, app, "setActivationPolicy:", .{@as(i64, 0)});
+        // titled|closable|miniaturizable|resizable|fullSizeContentView (+ nonactivatingPanel)
+        const style: u64 = 1 | 2 | 4 | 8 | (1 << 15) | (if (float_panel) @as(u64, 1 << 7) else 0);
+        const rect = CGRect{ .origin = .{ .x = 120, .y = 120 }, .size = .{ .width = width, .height = height } };
+        var win = msg(id, cls(if (float_panel) "NSPanel" else "NSWindow"), "alloc", .{});
+        win = msg(id, win, "initWithContentRect:styleMask:backing:defer:", .{ rect, style, @as(u64, 2), false });
+        msg(void, win, "setTitle:", .{nsString(title)});
+        msg(void, win, "setTitlebarAppearsTransparent:", .{true});
+        msg(void, win, "setTitleVisibility:", .{@as(i64, 1)}); // hidden: the transport bar is the chrome
+        msg(void, win, "setReleasedWhenClosed:", .{false});
+        msg(void, win, "setAcceptsMouseMovedEvents:", .{true});
+
+        var view = msg(id, cls("TDAWView"), "alloc", .{});
+        view = msg(id, view, "initWithFrame:", .{rect});
+        const layer = msg(id, cls("CAMetalLayer"), "layer", .{});
+        msg(void, layer, "setContentsScale:", .{msg(f64, win, "backingScaleFactor", .{})});
+        msg(void, view, "setLayer:", .{layer});
+        msg(void, view, "setWantsLayer:", .{true});
+        const types = msg(id, cls("NSArray"), "arrayWithObject:", .{nsString("public.file-url")});
+        msg(void, view, "registerForDraggedTypes:", .{types});
+        if (transparent) {
+            msg(void, win, "setOpaque:", .{false});
+            msg(void, win, "setBackgroundColor:", .{msg(id, cls("NSColor"), "clearColor", .{})});
+            msg(void, layer, "setOpaque:", .{false});
+        } else msg(void, layer, "setOpaque:", .{true});
+        // R5: plugin editors (NSViews) go beside the Metal view, so contentView is a plain container
+        var container = msg(id, cls("NSView"), "alloc", .{});
+        container = msg(id, container, "initWithFrame:", .{rect});
+        msg(void, view, "setAutoresizingMask:", .{@as(u64, 2 | 16)}); // width|height sizable
+        msg(void, container, "addSubview:", .{view});
+        msg(void, win, "setContentView:", .{container});
+        msg(void, win, "makeFirstResponder:", .{view});
+        const delegate = msg(id, msg(id, cls("TDAWDelegate"), "alloc", .{}), "init", .{});
+        msg(void, win, "setDelegate:", .{delegate});
+        msg(void, win, "center", .{});
+        msg(void, win, "makeKeyAndOrderFront:", .{@as(id, null)});
+        if (float_panel) {
+            // benchmarks/CI must be composited even when a full-screen app owns the Space (R4 §2)
+            msg(void, win, "setCollectionBehavior:", .{@as(u64, (1 << 0) | (1 << 8))});
+            msg(void, win, "setLevel:", .{@as(i64, 25)});
+            msg(void, win, "orderFrontRegardless", .{});
+        }
+        msg(void, app, "finishLaunching", .{});
+        msg(void, app, "activateIgnoringOtherApps:", .{true});
+        return .{ .app = app, .window = win, .view = view, .layer = layer, .delegate = delegate };
+    }
+
+    pub fn sizePoints(self: *const Window) struct { w: f32, h: f32, scale: f32 } {
+        const b = msg(CGRect, self.view, "bounds", .{});
+        const scale = msg(f64, self.window, "backingScaleFactor", .{});
+        msg(void, self.layer, "setContentsScale:", .{scale});
+        return .{ .w = @floatCast(b.size.width), .h = @floatCast(b.size.height), .scale = @floatCast(scale) };
+    }
+
+    pub fn visible(self: *const Window) bool {
+        return (msg(u64, self.window, "occlusionState", .{}) & (1 << 1)) != 0;
+    }
+
+    pub fn maxFps(self: *const Window) i64 {
+        const screen = msg(id, self.window, "screen", .{});
+        if (screen == null) return 60;
+        return msg(i64, screen, "maximumFramesPerSecond", .{});
+    }
+
+    pub fn pumpEvents(self: *Window) void {
+        const pool = objc_autoreleasePoolPush();
+        defer objc_autoreleasePoolPop(pool);
+        const distant_past = msg(id, cls("NSDate"), "distantPast", .{});
+        const mode = nsString("kCFRunLoopDefaultMode");
+        while (true) {
+            const ev = msg(id, self.app, "nextEventMatchingMask:untilDate:inMode:dequeue:", .{ @as(u64, std.math.maxInt(u64)), distant_past, mode, true });
+            if (ev == null) break;
+            msg(void, self.app, "sendEvent:", .{ev});
+        }
+    }
+
+    pub fn close(self: *Window) void {
+        msg(void, self.window, "close", .{});
+    }
+};

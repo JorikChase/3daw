@@ -1,0 +1,203 @@
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 358.0 ms, analysis 181.6 ms on 11 threads (0.63 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 13.6 ms, ui tree 9691 nodes (8486 clips) built in 0.15 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":1292,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":120.00,"missed_frames":0,
+"instances_mean":920,"instances_max":1090,"budget_ms":8.333,
+"view_mode":"clip","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":181.6,"synth_ms":358.0,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.333,"p50":8.327,"p95":9.195,"p99":9.316,"max":9.408},"cpu_ms":{"mean":0.248,"p50":0.267,"p95":0.359,"p99":0.473,"max":0.816},"ui_build_ms":{"mean":0.043,"p50":0.043,"p95":0.087,"p99":0.097,"max":0.681},"acquire_ms":{"mean":4.201,"p50":4.117,"p95":4.873,"p99":5.064,"max":5.369},"encode_ms":{"mean":0.081,"p50":0.086,"p95":0.138,"p99":0.157,"max":0.169},"submit_ms":{"mean":0.110,"p50":0.120,"p95":0.162,"p99":0.231,"max":0.263},"present_ms":{"mean":0.014,"p50":0.013,"p95":0.027,"p99":0.041,"max":0.082}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 357.1 ms, analysis 169.1 ms on 11 threads (0.59 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 7.3 ms, ui tree 9691 nodes (8486 clips) built in 0.15 ms
+{"backend":"dawn","mode":"offscreen","view_mode":"clip","mixed":false,"surface":[2880,1800],"beat_w":20,"instances":951,"frames":1000,"gpu_ms_per_frame":0.8050,"cpu_encode_submit_ms":0.7542,"max_fps":1242}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 353.9 ms, analysis 164.2 ms on 11 threads (0.57 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 6.7 ms, ui tree 9691 nodes (8486 clips) built in 0.14 ms
+{"backend":"dawn","mode":"offscreen","view_mode":"clip","mixed":false,"surface":[2880,1800],"beat_w":1,"instances":6976,"frames":1000,"gpu_ms_per_frame":0.9513,"cpu_encode_submit_ms":0.8916,"max_fps":1051}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 356.5 ms, analysis 163.5 ms on 11 threads (0.57 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 6.4 ms, ui tree 9691 nodes (8486 clips) built in 0.14 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":1279,"skipped_acquires":0,"occluded_frames":7,"last_bad_status":0,"fps":118.86,"missed_frames":6,
+"instances_mean":917,"instances_max":1087,"budget_ms":8.333,
+"view_mode":"rainbow","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":163.5,"synth_ms":356.5,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.413,"p50":8.325,"p95":9.214,"p99":9.508,"max":52.066},"cpu_ms":{"mean":0.238,"p50":0.260,"p95":0.429,"p99":0.507,"max":0.568},"ui_build_ms":{"mean":0.037,"p50":0.040,"p95":0.081,"p99":0.091,"max":0.182},"acquire_ms":{"mean":2.454,"p50":0.087,"p95":8.216,"p99":8.575,"max":51.863},"encode_ms":{"mean":0.081,"p50":0.086,"p95":0.150,"p99":0.163,"max":0.265},"submit_ms":{"mean":0.106,"p50":0.116,"p95":0.216,"p99":0.240,"max":0.328},"present_ms":{"mean":0.014,"p50":0.013,"p95":0.030,"p99":0.049,"max":0.121}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 360.7 ms, analysis 177.0 ms on 11 threads (0.61 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 7.0 ms, ui tree 9691 nodes (8486 clips) built in 0.15 ms
+{"backend":"dawn","mode":"offscreen","view_mode":"rainbow","mixed":false,"surface":[2880,1800],"beat_w":20,"instances":951,"frames":1000,"gpu_ms_per_frame":0.9099,"cpu_encode_submit_ms":0.8526,"max_fps":1099}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 352.6 ms, analysis 170.4 ms on 11 threads (0.59 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 6.6 ms, ui tree 9691 nodes (8486 clips) built in 0.15 ms
+{"backend":"dawn","mode":"offscreen","view_mode":"rainbow","mixed":false,"surface":[2880,1800],"beat_w":1,"instances":6976,"frames":1000,"gpu_ms_per_frame":1.0197,"cpu_encode_submit_ms":0.9532,"max_fps":981}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 353.6 ms, analysis 161.2 ms on 11 threads (0.56 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 6.7 ms, ui tree 9691 nodes (8486 clips) built in 0.14 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":1289,"skipped_acquires":0,"occluded_frames":85,"last_bad_status":0,"fps":119.82,"missed_frames":4,
+"instances_mean":916,"instances_max":1082,"budget_ms":8.333,
+"view_mode":"3band","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":161.2,"synth_ms":353.6,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.346,"p50":8.330,"p95":8.838,"p99":9.311,"max":23.397},"cpu_ms":{"mean":0.198,"p50":0.198,"p95":0.310,"p99":0.431,"max":0.932},"ui_build_ms":{"mean":0.031,"p50":0.033,"p95":0.053,"p99":0.075,"max":0.214},"acquire_ms":{"mean":6.905,"p50":8.021,"p95":8.366,"p99":8.521,"max":19.253},"encode_ms":{"mean":0.069,"p50":0.075,"p95":0.105,"p99":0.151,"max":0.347},"submit_ms":{"mean":0.086,"p50":0.086,"p95":0.144,"p99":0.212,"max":0.807},"present_ms":{"mean":0.012,"p50":0.011,"p95":0.021,"p99":0.036,"max":0.071}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 356.1 ms, analysis 166.4 ms on 11 threads (0.58 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 13.9 ms, ui tree 9691 nodes (8486 clips) built in 0.14 ms
+{"backend":"dawn","mode":"offscreen","view_mode":"3band","mixed":false,"surface":[2880,1800],"beat_w":20,"instances":951,"frames":1000,"gpu_ms_per_frame":0.8649,"cpu_encode_submit_ms":0.8091,"max_fps":1156}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 355.0 ms, analysis 199.1 ms on 11 threads (0.69 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 9.6 ms, ui tree 9691 nodes (8486 clips) built in 0.16 ms
+{"backend":"dawn","mode":"offscreen","view_mode":"3band","mixed":false,"surface":[2880,1800],"beat_w":1,"instances":6976,"frames":1000,"gpu_ms_per_frame":1.0220,"cpu_encode_submit_ms":0.9566,"max_fps":978}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 355.9 ms, analysis 172.9 ms on 11 threads (0.60 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 7.5 ms, ui tree 9691 nodes (8486 clips) built in 0.18 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":1291,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":119.99,"missed_frames":0,
+"instances_mean":920,"instances_max":1087,"budget_ms":8.333,
+"view_mode":"spectrogram","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":172.9,"synth_ms":355.9,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.334,"p50":8.327,"p95":9.225,"p99":9.316,"max":10.279},"cpu_ms":{"mean":0.223,"p50":0.245,"p95":0.423,"p99":0.519,"max":0.656},"ui_build_ms":{"mean":0.036,"p50":0.038,"p95":0.082,"p99":0.092,"max":0.174},"acquire_ms":{"mean":0.059,"p50":0.064,"p95":0.126,"p99":0.148,"max":0.210},"encode_ms":{"mean":0.076,"p50":0.084,"p95":0.147,"p99":0.166,"max":0.235},"submit_ms":{"mean":0.098,"p50":0.105,"p95":0.188,"p99":0.243,"max":0.328},"present_ms":{"mean":0.013,"p50":0.012,"p95":0.028,"p99":0.040,"max":0.133}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 360.4 ms, analysis 181.1 ms on 11 threads (0.63 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 7.3 ms, ui tree 9691 nodes (8486 clips) built in 0.16 ms
+{"backend":"dawn","mode":"offscreen","view_mode":"spectrogram","mixed":false,"surface":[2880,1800],"beat_w":20,"instances":951,"frames":1000,"gpu_ms_per_frame":0.8027,"cpu_encode_submit_ms":0.7520,"max_fps":1246}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 352.2 ms, analysis 172.5 ms on 11 threads (0.60 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 6.5 ms, ui tree 9691 nodes (8486 clips) built in 0.16 ms
+{"backend":"dawn","mode":"offscreen","view_mode":"spectrogram","mixed":false,"surface":[2880,1800],"beat_w":1,"instances":6976,"frames":1000,"gpu_ms_per_frame":0.9505,"cpu_encode_submit_ms":0.8911,"max_fps":1052}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 352.8 ms, analysis 165.2 ms on 11 threads (0.57 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 6.4 ms, ui tree 9691 nodes (8486 clips) built in 0.14 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":1292,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":120.00,"missed_frames":1,
+"instances_mean":1056,"instances_max":1245,"budget_ms":8.333,
+"view_mode":"rainbow","mixed":true,"assets":36,"audio_seconds":288.0,"analysis_ms":165.2,"synth_ms":352.8,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.334,"p50":8.328,"p95":9.096,"p99":9.287,"max":14.915},"cpu_ms":{"mean":0.262,"p50":0.268,"p95":0.477,"p99":0.539,"max":0.669},"ui_build_ms":{"mean":0.045,"p50":0.045,"p95":0.096,"p99":0.104,"max":0.165},"acquire_ms":{"mean":0.071,"p50":0.073,"p95":0.128,"p99":0.151,"max":0.179},"encode_ms":{"mean":0.087,"p50":0.088,"p95":0.151,"p99":0.176,"max":0.259},"submit_ms":{"mean":0.115,"p50":0.117,"p95":0.216,"p99":0.253,"max":0.330},"present_ms":{"mean":0.015,"p50":0.014,"p95":0.029,"p99":0.039,"max":0.097}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 356.9 ms, analysis 172.2 ms on 11 threads (0.60 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 6.9 ms, ui tree 9691 nodes (8486 clips) built in 0.14 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":4,"frames":1289,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":119.99,"missed_frames":0,
+"instances_mean":2821,"instances_max":3129,"budget_ms":8.333,
+"view_mode":"spectrogram","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":172.2,"synth_ms":356.9,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.334,"p50":8.331,"p95":8.688,"p99":8.812,"max":9.053},"cpu_ms":{"mean":0.306,"p50":0.305,"p95":0.483,"p99":0.565,"max":0.677},"ui_build_ms":{"mean":0.065,"p50":0.061,"p95":0.156,"p99":0.180,"max":0.260},"acquire_ms":{"mean":7.971,"p50":7.967,"p95":8.367,"p99":8.505,"max":8.686},"encode_ms":{"mean":0.099,"p50":0.099,"p95":0.167,"p99":0.178,"max":0.257},"submit_ms":{"mean":0.125,"p50":0.126,"p95":0.222,"p99":0.241,"max":0.305},"present_ms":{"mean":0.016,"p50":0.015,"p95":0.032,"p99":0.048,"max":0.122}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 357.0 ms, analysis 183.5 ms on 11 threads (0.64 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 9.5 ms, ui tree 9691 nodes (8486 clips) built in 0.14 ms
+vsync: CVDisplayLink period 0.000 ms, divider 2
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":60,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":632,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":60.00,"missed_frames":0,
+"instances_mean":918,"instances_max":1051,"budget_ms":16.667,
+"view_mode":"rainbow","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":183.5,"synth_ms":357.0,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":16.668,"p50":16.670,"p95":17.454,"p99":17.607,"max":19.204},"cpu_ms":{"mean":0.231,"p50":0.253,"p95":0.422,"p99":0.505,"max":0.578},"ui_build_ms":{"mean":0.036,"p50":0.039,"p95":0.080,"p99":0.095,"max":0.126},"acquire_ms":{"mean":0.061,"p50":0.066,"p95":0.116,"p99":0.137,"max":0.208},"encode_ms":{"mean":0.079,"p50":0.084,"p95":0.140,"p99":0.153,"max":0.205},"submit_ms":{"mean":0.103,"p50":0.113,"p95":0.198,"p99":0.234,"max":0.360},"present_ms":{"mean":0.014,"p50":0.013,"p95":0.029,"p99":0.039,"max":0.076}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 356.8 ms, analysis 165.1 ms on 11 threads (0.57 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 3 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=wgpu adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate ] alpha=1 copySrc=true display_max_fps=120
+gpu init 369.4 ms, ui tree 9691 nodes (8486 clips) built in 0.15 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+{"backend":"wgpu","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":1286,"skipped_acquires":1,"occluded_frames":0,"last_bad_status":196609,"fps":120.00,"missed_frames":0,
+"instances_mean":921,"instances_max":1091,"budget_ms":8.333,
+"view_mode":"spectrogram","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":165.1,"synth_ms":356.8,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.333,"p50":8.332,"p95":8.689,"p99":8.829,"max":9.060},"cpu_ms":{"mean":0.441,"p50":0.464,"p95":0.745,"p99":0.894,"max":1.083},"ui_build_ms":{"mean":0.040,"p50":0.040,"p95":0.077,"p99":0.099,"max":0.306},"acquire_ms":{"mean":7.843,"p50":7.836,"p95":8.300,"p99":8.438,"max":8.725},"encode_ms":{"mean":0.285,"p50":0.300,"p95":0.513,"p99":0.555,"max":0.653},"submit_ms":{"mean":0.102,"p50":0.103,"p95":0.196,"p99":0.258,"max":0.318},"present_ms":{"mean":0.015,"p50":0.014,"p95":0.031,"p99":0.040,"max":0.093}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 367.6 ms, analysis 213.9 ms on 11 threads (0.74 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 3 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=wgpu adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate ] alpha=1 copySrc=true display_max_fps=120
+gpu init 5.8 ms, ui tree 9691 nodes (8486 clips) built in 0.17 ms
+{"backend":"wgpu","mode":"offscreen","view_mode":"rainbow","mixed":false,"surface":[2880,1800],"beat_w":20,"instances":951,"frames":1000,"gpu_ms_per_frame":0.7816,"cpu_encode_submit_ms":0.2813,"max_fps":1279}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 369.7 ms, analysis 210.0 ms on 11 threads (0.73 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 17.6 ms, ui tree 9691 nodes (8486 clips) built in 0.15 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+screenshot 2880x1800 -> results/modes-clip.png (69.3 ms encode)
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":60,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":121.36,"missed_frames":0,
+"instances_mean":843,"instances_max":843,"budget_ms":8.333,
+"view_mode":"clip","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":210.0,"synth_ms":369.7,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.240,"p50":8.292,"p95":9.098,"p99":9.257,"max":9.312},"cpu_ms":{"mean":0.135,"p50":0.132,"p95":0.160,"p99":0.180,"max":0.184},"ui_build_ms":{"mean":0.020,"p50":0.019,"p95":0.024,"p99":0.024,"max":0.035},"acquire_ms":{"mean":0.035,"p50":0.034,"p95":0.043,"p99":0.047,"max":0.059},"encode_ms":{"mean":0.051,"p50":0.050,"p95":0.061,"p99":0.063,"max":0.077},"submit_ms":{"mean":0.056,"p50":0.055,"p95":0.070,"p99":0.073,"max":0.100},"present_ms":{"mean":0.007,"p50":0.006,"p95":0.009,"p99":0.010,"max":0.029}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 367.3 ms, analysis 197.4 ms on 11 threads (0.69 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 7.0 ms, ui tree 9691 nodes (8486 clips) built in 0.16 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+screenshot 2880x1800 -> results/modes-rainbow.png (66.7 ms encode)
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":60,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":119.80,"missed_frames":1,
+"instances_mean":840,"instances_max":840,"budget_ms":8.333,
+"view_mode":"rainbow","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":197.4,"synth_ms":367.3,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.347,"p50":8.323,"p95":9.178,"p99":9.277,"max":13.764},"cpu_ms":{"mean":0.276,"p50":0.255,"p95":0.460,"p99":0.468,"max":0.478},"ui_build_ms":{"mean":0.044,"p50":0.040,"p95":0.079,"p99":0.079,"max":0.080},"acquire_ms":{"mean":0.071,"p50":0.065,"p95":0.120,"p99":0.123,"max":0.127},"encode_ms":{"mean":0.095,"p50":0.089,"p95":0.144,"p99":0.151,"max":0.155},"submit_ms":{"mean":0.121,"p50":0.112,"p95":0.211,"p99":0.215,"max":0.218},"present_ms":{"mean":0.015,"p50":0.014,"p95":0.026,"p99":0.027,"max":0.038}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 366.7 ms, analysis 194.7 ms on 11 threads (0.68 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 6.6 ms, ui tree 9691 nodes (8486 clips) built in 0.19 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+screenshot 2880x1800 -> results/modes-3band.png (67.3 ms encode)
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":60,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":120.11,"missed_frames":1,
+"instances_mean":839,"instances_max":839,"budget_ms":8.333,
+"view_mode":"3band","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":194.7,"synth_ms":366.7,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.326,"p50":8.317,"p95":9.079,"p99":9.296,"max":12.816},"cpu_ms":{"mean":0.287,"p50":0.281,"p95":0.338,"p99":0.474,"max":0.478},"ui_build_ms":{"mean":0.040,"p50":0.039,"p95":0.053,"p99":0.078,"max":0.080},"acquire_ms":{"mean":4.109,"p50":4.107,"p95":4.783,"p99":5.055,"max":5.297},"encode_ms":{"mean":0.101,"p50":0.098,"p95":0.134,"p99":0.179,"max":0.181},"submit_ms":{"mean":0.130,"p50":0.127,"p95":0.152,"p99":0.228,"max":0.233},"present_ms":{"mean":0.016,"p50":0.015,"p95":0.033,"p99":0.035,"max":0.041}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 367.0 ms, analysis 201.0 ms on 11 threads (0.70 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 6.5 ms, ui tree 9691 nodes (8486 clips) built in 0.19 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+screenshot 2880x1800 -> results/modes-spectrogram.png (66.3 ms encode)
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":60,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":119.97,"missed_frames":1,
+"instances_mean":844,"instances_max":844,"budget_ms":8.333,
+"view_mode":"spectrogram","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":201.0,"synth_ms":367.0,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.335,"p50":8.321,"p95":9.238,"p99":9.297,"max":12.564},"cpu_ms":{"mean":0.282,"p50":0.265,"p95":0.466,"p99":0.503,"max":0.531},"ui_build_ms":{"mean":0.045,"p50":0.039,"p95":0.079,"p99":0.082,"max":0.120},"acquire_ms":{"mean":0.073,"p50":0.066,"p95":0.125,"p99":0.135,"max":0.135},"encode_ms":{"mean":0.099,"p50":0.092,"p95":0.160,"p99":0.177,"max":0.208},"submit_ms":{"mean":0.122,"p50":0.114,"p95":0.208,"p99":0.223,"max":0.235},"present_ms":{"mean":0.016,"p50":0.015,"p95":0.027,"p99":0.028,"max":0.029}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 366.2 ms, analysis 207.0 ms on 11 threads (0.72 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 7.8 ms, ui tree 9691 nodes (8486 clips) built in 0.16 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+screenshot 2880x1800 -> results/modes-mixed.png (67.0 ms encode)
+ui tree: 9691 nodes, 2275 KiB JSON in 2.95 ms -> results/ui-tree-mixed.json
+ui tree (visible only): 30 KiB JSON in 0.078 ms -> results/ui-tree.visible.json
+hit-test self-check: 39/39 visible clip centres resolve to their own node
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":60,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":121.26,"missed_frames":0,
+"instances_mean":975,"instances_max":975,"budget_ms":8.333,
+"view_mode":"rainbow","mixed":true,"assets":36,"audio_seconds":288.0,"analysis_ms":207.0,"synth_ms":366.2,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.247,"p50":8.295,"p95":9.198,"p99":9.208,"max":9.256},"cpu_ms":{"mean":0.165,"p50":0.164,"p95":0.195,"p99":0.201,"max":0.221},"ui_build_ms":{"mean":0.023,"p50":0.022,"p95":0.027,"p99":0.036,"max":0.045},"acquire_ms":{"mean":4.271,"p50":4.146,"p95":4.954,"p99":5.103,"max":5.127},"encode_ms":{"mean":0.062,"p50":0.060,"p95":0.071,"p99":0.071,"max":0.075},"submit_ms":{"mean":0.072,"p50":0.072,"p95":0.082,"p99":0.083,"max":0.116},"present_ms":{"mean":0.008,"p50":0.007,"p95":0.018,"p99":0.024,"max":0.026}}
+audio: 36 assets (synthesised), 288.0 s of audio, synth/load 365.3 ms, analysis 248.7 ms on 11 threads (0.86 ms per audio second), 108072 slices, spectral data 7.42 MiB
+alpha modes supported: 1 2 (1=opaque 2=premultiplied 3=unpremultiplied 4=inherit)
+backend=dawn adapter="Apple M3 Pro" (Metal) surface=2880x1800 format=27 present=fifo [supported: fifo immediate mailbox ] alpha=1 copySrc=true display_max_fps=120
+gpu init 8.0 ms, ui tree 9691 nodes (8486 clips) built in 0.17 ms
+vsync: CVDisplayLink period 0.000 ms, divider 1
+click (800,168) -> node 2247 clip "Strings 5" (parent 2242)
+click (20,168) -> node 2238 track_header "047 Strings" (parent 2237)
+selftest-keys: PASS: clip selected by click
+selftest-keys: PASS: Shift+V x2 -> clip override rainbow
+selftest-keys: PASS: track selected by header click
+selftest-keys: PASS: Alt+V x3 -> track override 3band
+selftest-keys: PASS: V -> global 3band (from rainbow)
+selftest-keys: PASS: clip override beats track override
+selftest-keys: ALL PASS
+screenshot 2880x1800 -> /dev/null (65.2 ms encode)
+{"backend":"dawn","adapter":"Apple M3 Pro","loop":"cvdisplaylink","present_mode":"fifo","target_hz":120,"display_max_fps":120,
+"transparent":false,"surface":[2880,1800],"tracks":200,"clips":8486,"beat_w":20,"frames":60,"skipped_acquires":0,"occluded_frames":0,"last_bad_status":0,"fps":120.09,"missed_frames":0,
+"instances_mean":852,"instances_max":852,"budget_ms":8.333,
+"view_mode":"3band","mixed":false,"assets":36,"audio_seconds":288.0,"analysis_ms":248.7,"synth_ms":365.3,"spectral_gpu_bytes":7785280,
+"interval_ms":{"mean":8.327,"p50":8.330,"p95":9.179,"p99":9.330,"max":12.341},"cpu_ms":{"mean":0.162,"p50":0.137,"p95":0.273,"p99":0.312,"max":0.313},"ui_build_ms":{"mean":0.024,"p50":0.019,"p95":0.041,"p99":0.043,"max":0.061},"acquire_ms":{"mean":0.041,"p50":0.034,"p95":0.070,"p99":0.076,"max":0.085},"encode_ms":{"mean":0.062,"p50":0.054,"p95":0.097,"p99":0.105,"max":0.108},"submit_ms":{"mean":0.068,"p50":0.056,"p95":0.125,"p99":0.147,"max":0.152},"present_ms":{"mean":0.008,"p50":0.007,"p95":0.016,"p99":0.017,"max":0.019}}

@@ -134,3 +134,83 @@ Thread R4 · fills SPEC §4 · decisions D9, D13, D10, D23, A1, A3 · 2026-12-05
 5. **Upstream reports to file** (outward-facing, needs Jorik's OK): naga MSL `half` identifier escaping. Possibly wgpu-native's missing `Premultiplied` alpha on Metal.
 6. **Licence bookkeeping:** neither prebuilt SDK ships its third-party NOTICE files (Dawn: Abseil, SPIR-V tools, …; wgpu-native: about 35 crates). Generate the attribution file at build time before any binary is distributed.
 7. **Not yet measured:** R9's motion budget (micro 70 … morph 240 ms + stagger) in this window under the 200-track load; IME/text input; multi-window (detached mixer); high-DPI changes when moving between displays (the code reconfigures on size change only).
+
+## 7. D49 view modes (follow-up experiment, 2026-12-05)
+
+Implements D49 on top of D28 and `design/tokens.json` v0.3.1 `waveform` presets, in the same 200-track / 8,486-clip timeline (Dawn per D40). Run it with `experiments/R4-ui-webgpu/run.sh`; the full matrix is `bench-modes.sh`.
+
+**Answer.** All four modes and mixed overrides hold **120.0 fps at 120 Hz** at 2880×1800. CPU per frame is 0.20–0.30 ms p50 and ≤ 0.56 ms p99. GPU per frame is 0.80–0.91 ms, or ≤ 1.02 ms zoomed out (≤ 12 % of 8.33 ms). Analysis runs at load: 288 s of audio in **161–199 ms** on 11 threads (≈ 0.6 ms per audio second, about 1,700× realtime). Spectral data on the GPU is **7.42 MiB** for that audio.
+
+### How it works
+- **Audio.** Clips reference audio *assets* with a start offset, as clips do in a DAW. Without `--audio`, 36 assets are synthesised in Zig: 12 track types × 3 variants, 8 s loops at 48 kHz.
+  - kick: pitched sine sweep 150+→45 Hz
+  - snare: band-passed noise + 185 Hz body
+  - hats: high-passed noise, closed and open
+  - bass: low saw through a swept low-pass
+  - pad: Am–F–C–G detuned saws
+  - lead: 16th arpeggio
+  - vox: glottal saw through three formant band-passes, with vowels changing per syllable
+  - FX: noise riser/downlifter with a swept band-pass
+  - perc, keys (EP partials), strings, bus (sub-mix)
+
+  `--audio DIR` loads WAVs instead (16/24/32-bit int or float, any rate or channel count, mixed to mono). This was tested with a log sweep, noise and a gated tone; the sweep draws as the expected curve on the log axis.
+- **Analysis** (`src/audio.zig`): a 256-sample hop with a 2048-point Hann FFT centred on each slice; assets loop, so the window wraps. Per slice it stores:
+  - peak and RMS;
+  - spectral centroid, magnitude-weighted over 30 Hz–16 kHz and stored as a position on the log-Hz axis;
+  - low/mid/high band amplitudes (< 250 Hz, 250 Hz–4 kHz, > 4 kHz), defined as peak × √(band energy share) so the three partition the peak;
+  - a **64-bin log-frequency column**, 30 Hz–16 kHz, −80..0 dBFS → u8.
+
+  The work is spread over all cores, one job per asset (`std.Thread`).
+- **Multi-resolution:** level *k* merges 2ᵏ level-0 slices. It keeps the max peak and band maxima, takes the power mean of RMS, weights the centroid by energy, and averages the spectrum. Each frame the CPU picks, per clip, the level with about one slice per physical pixel, so cost does not depend on zoom.
+- **GPU layout:** two read-only storage buffers. The summary buffer holds 2 × u32 per slice (peak|rms|centroid, low|mid|high): 0.82 MiB. The spectrum buffer holds 16 × u32 per slice: 6.60 MiB. A 256×4 RGBA8 ramp texture holds the `spectrum`, `heat` and `ice` presets resampled on the log-Hz axis. Together that is 7,785,280 bytes for 288 s of audio and 108,072 slices including the pyramid, about **93 MiB per hour of audio**. The spectrogram is 89 % of it (§ Open).
+- **Drawing:** every audio clip body is now **one instance**. Its shader works out the slice for each pixel column and draws the mode per pixel:
+  - **Clip colour:** peak envelope plus a brighter RMS core, in the clip colour.
+  - **Rainbow (default):** the same shape, coloured per slice by its centroid through the active ramp (`--ramp`, default `spectrum`).
+  - **3-band:** low, mid and high layers stacked back to front, coloured by the active ramp at 100 Hz, 1 kHz and 8 kHz.
+  - **Spectrogram:** a log-frequency heat map with low frequencies at the bottom, using the `heat` ramp (`--spectro-ramp`), alpha from magnitude, on `waveform.body`.
+
+  Instances per frame fell from ~8,800 to **~920**, because waveform columns are no longer separate quads.
+- **Global + overrides:**
+  - **V** cycles the global mode, which is shown in the top bar ("View: Rainbow (V)").
+  - Click a clip, then **Shift+V**, to cycle that clip's override (none → each mode → none).
+  - Click a track header, then **Alt+V**, to cycle the track override.
+  - Precedence is clip, then track, then global.
+  - Clip headers show a one-letter badge (C/R/3/S): accent for the clip's own override, dim for one inherited from its track. Track headers show a mode chip.
+  - Keys match on the physical key code, so they work with any keyboard layout. Everyday UI is instant, per D36.
+- **MCP / UI tree:** `window` and `arrangement` nodes carry `states.view_mode` (global). Each clip carries `view_mode` (effective), `view_override` (`null` or a mode id) and `asset`. Tracks and headers carry `view_override`, and headers `selected_track`. Example from `results/ui-tree.visible.json`:
+  `{"id":"arrangement.track.46.clip.5","role":"clip",…,"states":{"visible":true,"selected":true,"view_mode":"rainbow","view_override":"rainbow","asset":"Strings 1"}}`.
+- **Self-test:** `--selftest-keys` drives a clip click, Shift+V ×2, a header click, Alt+V ×3 and V through the same input queue that Cocoa fills, then checks the selection, both overrides, the global mode and the precedence. Result: **6/6 PASS**.
+
+### Results (Dawn, M3 Pro, 2880×1800, 10 s auto-scroll per run)
+
+| Mode | fps | missed / frames | interval p50 / p99 / max (ms) | CPU p50 / p99 (ms) | instances mean / max |
+|---|---|---|---|---|---|
+| Clip colour | 120.0 | 0 / 1292 | 8.33 / 9.32 / 9.4 | 0.27 / 0.47 | 920 / 1090 |
+| Rainbow | 118.9 | 6 / 1279 ¹ | 8.32 / 9.51 / 52.1 | 0.26 / 0.51 | 917 / 1087 |
+| 3-band | 119.8 | 4 / 1289 | 8.33 / 9.31 / 23.4 | 0.20 / 0.43 | 916 / 1082 |
+| Spectrogram | 120.0 | 0 / 1291 | 8.33 / 9.32 / 10.3 | 0.24 / 0.52 | 920 / 1087 |
+| Mixed overrides (`--mixed`) | 120.0 | 1 / 1292 | 8.33 / 9.29 / 14.9 | 0.27 / 0.54 | 1056 / 1245 |
+| Spectrogram, zoomed out (4 pt/beat) | 120.0 | 0 / 1289 | 8.33 / 8.81 / 9.1 | 0.30 / 0.56 | 2821 / 3129 |
+| Rainbow @ 60 Hz | 60.0 | 0 / 632 | 16.67 / 17.61 / 19.2 | 0.25 / 0.51 | 918 / 1051 |
+| Spectrogram, wgpu-native fallback | 120.0 | 0 / 1286 | 8.33 / 8.83 / 9.1 | 0.46 / 0.89 | 921 / 1091 |
+
+¹ That run had 7 frames where the live desktop reported the window occluded (see §2), and the missed frames coincide with them. Every other mode run had 0 occluded frames after start-up.
+
+| Offscreen GPU, ms/frame | Clip colour | Rainbow | 3-band | Spectrogram |
+|---|---|---|---|---|
+| default zoom (951 instances) | 0.805 | 0.910 | 0.865 | 0.803 |
+| zoomed out, 1 pt/beat (6,976 instances) | 0.951 | 1.020 | 1.022 | 0.951 |
+
+Compared with the plain waveform renderer (0.54 ms), per-pixel clip shading costs about +0.3 ms of GPU time and saves about 0.2 ms of CPU. wgpu-native measured 0.78 ms for Rainbow.
+
+**Screenshots** (fixed scroll, bars 21–36, tracks 46–61): `results/modes-clip.png`, `modes-rainbow.png`, `modes-3band.png`, `modes-spectrogram.png`, `modes-mixed.png` (2880×1800, gitignored), with committed JPEG previews `results/preview-modes-*.jpg`. Mixed shows global Rainbow, every 4th track as Spectrogram, every 4th+2 track as 3-band, and every 5th clip elsewhere as Clip colour.
+
+### Observations
+- Rainbow reads well on this material. Kicks go red→orange (pitch sweep), snares and hats cyan→violet, bass yellow, vox green with formant shifts, and FX risers sweep through the whole ramp.
+- **3-band is dominated by mids** on most synth material. Energy-share bands are honest, but harmonically rich saws put most energy in 250 Hz–4 kHz. Live-like DJ readability may want per-band gain or loudness weighting; that is a design call for R9.
+- The spectrogram is clearly the most informative mode at tall track heights. At 48 pt tracks it has about 34 px for 64 bins, which still reads.
+
+### Open (D49)
+1. **Storage size:** about 93 MiB of spectral data per hour of audio, kept resident. Options: store the 64-bin columns only from level 1 up (−50 %), use 32 bins (−50 %), or page in by visible range. Pick before large projects; R10 decides how it is persisted beside the waveform cache.
+2. `clipTint` and custom ramps: `clip`-relative stops are skipped in the LUT builder. They need a per-clip lighten ramp in the shader, which is small but not done.
+3. Real keystrokes were not exercised on this machine (no keyboard access from the agent). The key path was verified through the input queue (`--selftest-keys`); Jorik should try V / Shift+V / Alt+V by hand via `run.sh`.

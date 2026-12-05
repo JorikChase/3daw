@@ -1,0 +1,1 @@
+{"backend":"dawn","mode":"offscreen","view_mode":"spectrogram","mixed":false,"surface":[2880,1800],"beat_w":20,"instances":951,"frames":1000,"gpu_ms_per_frame":0.8027,"cpu_encode_submit_ms":0.7520,"max_fps":1246}

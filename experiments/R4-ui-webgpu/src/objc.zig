@@ -52,7 +52,15 @@ pub const Input = struct {
     scroll_dy: f64 = 0,
     click: ?CGPoint = null, // in view points, top-left origin
     quit: bool = false,
+    keys: [16]Key = undefined, // queued since last frame
+    n_keys: usize = 0,
 };
+
+pub const Key = struct { code: u16, flags: u64 };
+pub const MOD_SHIFT: u64 = 1 << 17;
+pub const MOD_ALT: u64 = 1 << 19;
+pub const MOD_CMD: u64 = 1 << 20;
+pub const KEY_V: u16 = 9; // kVK_ANSI_V: physical key, layout-independent
 
 pub var input: Input = .{};
 pub var tick_fn: ?*const fn (link_ts: f64, target_ts: f64) void = null;
@@ -71,6 +79,12 @@ fn onMouseDown(self: id, _: SEL, ev: id) callconv(.c) void {
     const local = msg(CGPoint, self, "convertPoint:fromView:", .{ p, @as(id, null) });
     const b = msg(CGRect, self, "bounds", .{});
     input.click = .{ .x = local.x, .y = b.size.height - local.y };
+}
+
+fn onKeyDown(_: id, _: SEL, ev: id) callconv(.c) void {
+    if (input.n_keys >= input.keys.len) return;
+    input.keys[input.n_keys] = .{ .code = msg(u16, ev, "keyCode", .{}), .flags = msg(u64, ev, "modifierFlags", .{}) };
+    input.n_keys += 1;
 }
 
 fn yes(_: id, _: SEL) callconv(.c) bool {
@@ -100,6 +114,7 @@ fn registerClasses() void {
     _ = class_addMethod(view_cls, sel_registerName("scrollWheel:"), @ptrCast(&onScroll), "v@:@");
     _ = class_addMethod(view_cls, sel_registerName("mouseDown:"), @ptrCast(&onMouseDown), "v@:@");
     _ = class_addMethod(view_cls, sel_registerName("acceptsFirstResponder"), @ptrCast(&yes), "c@:");
+    _ = class_addMethod(view_cls, sel_registerName("keyDown:"), @ptrCast(&onKeyDown), "v@:@");
     _ = class_addMethod(view_cls, sel_registerName("acceptsFirstMouse:"), @ptrCast(&yes), "c@:@");
     objc_registerClassPair(view_cls);
 

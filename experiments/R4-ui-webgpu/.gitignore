@@ -3,4 +3,5 @@ deps/
 zig-out/
 .zig-cache/
 results/*.png
-results/ui-tree.json
+results/ui-tree*.json
+!results/ui-tree.visible.json

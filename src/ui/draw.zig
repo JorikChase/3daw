@@ -1,0 +1,115 @@
+//! Draw list: 64-byte GPU instances, one pipeline, one instanced draw per frame (R4).
+//! Pure: the emitter only fills an array; the GPU layer uploads it.
+const std = @import("std");
+const tk = @import("tokens.zig");
+
+pub const Kind = enum(u32) {
+    rect = 0,
+    glyph = 1,
+    audio_clip = 2,
+    audio_rainbow = 3,
+    audio_band3 = 4,
+    audio_spectrogram = 5,
+    triangle = 6, // right-pointing, fills the rect (play icon)
+};
+
+pub const Instance = extern struct {
+    rect: [4]f32, // x, y, w, h physical px
+    uv: [4]f32, // glyph uv · audio: slice0, slice1, level base, level length
+    clip: [4]f32, // x0, y0, x1, y1 physical px
+    color: u32,
+    kind: u32,
+    radius: f32,
+    extra: f32 = 0, // audio: waveform alpha
+};
+comptime {
+    std.debug.assert(@sizeOf(Instance) == 64);
+}
+
+pub const Rect = struct {
+    x: f32 = 0,
+    y: f32 = 0,
+    w: f32 = 0,
+    h: f32 = 0,
+    pub fn contains(r: Rect, px: f32, py: f32) bool {
+        return px >= r.x and py >= r.y and px < r.x + r.w and py < r.y + r.h;
+    }
+    pub fn intersect(a: Rect, b: Rect) Rect {
+        const x0 = @max(a.x, b.x);
+        const y0 = @max(a.y, b.y);
+        const x1 = @min(a.x + a.w, b.x + b.w);
+        const y1 = @min(a.y + a.h, b.y + b.h);
+        return .{ .x = x0, .y = y0, .w = @max(0, x1 - x0), .h = @max(0, y1 - y0) };
+    }
+    pub fn inset(r: Rect, d: f32) Rect {
+        return .{ .x = r.x + d, .y = r.y + d, .w = @max(0, r.w - 2 * d), .h = @max(0, r.h - 2 * d) };
+    }
+};
+
+pub const Glyph = struct { x0: f32, y0: f32, x1: f32, y1: f32, u0: f32, v0: f32, u1: f32, v1: f32 };
+
+pub const Face = enum(u8) { sm = 0, xs_medium = 1, micro = 2, xl = 3 };
+
+/// Text backend. The real one is the stb atlas (text.zig); headless tests use none
+/// (measure ≈ 0.55 em per char, no glyph quads).
+pub const Glyphs = struct {
+    ctx: *const anyopaque,
+    /// Advances `x` (physical px); returns the quad unless the glyph is blank.
+    glyph: *const fn (ctx: *const anyopaque, face: Face, ch: u8, x: *f32, y: f32) ?Glyph,
+    /// Face size in points (for approximate metrics).
+    size_pt: *const fn (ctx: *const anyopaque, face: Face) f32,
+};
+
+pub const Emitter = struct {
+    out: []Instance,
+    n: usize = 0,
+    s: f32, // points → px
+    glyphs: ?Glyphs = null,
+    face_pt: [4]f32 = .{ 11, 10, 9, 18 },
+
+    pub fn px(e: *const Emitter, r: Rect) [4]f32 {
+        return .{ r.x * e.s, r.y * e.s, (r.x + r.w) * e.s, (r.y + r.h) * e.s };
+    }
+
+    fn push(e: *Emitter, inst: Instance) void {
+        if (e.n >= e.out.len) return;
+        e.out[e.n] = inst;
+        e.n += 1;
+    }
+
+    pub fn rect(e: *Emitter, r: Rect, color: tk.Rgba, radius: f32, clip: Rect) void {
+        if (r.w <= 0 or r.h <= 0) return;
+        e.push(.{ .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s }, .uv = @splat(0), .clip = e.px(clip), .color = color, .kind = @intFromEnum(Kind.rect), .radius = radius * e.s });
+    }
+
+    pub fn triangle(e: *Emitter, r: Rect, color: tk.Rgba, clip: Rect) void {
+        e.push(.{ .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s }, .uv = @splat(0), .clip = e.px(clip), .color = color, .kind = @intFromEnum(Kind.triangle), .radius = 0 });
+    }
+
+    pub fn audio(e: *Emitter, r: Rect, prm: [4]f32, clip: Rect, color: tk.Rgba, kind: Kind, alpha: f32) void {
+        e.push(.{ .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s }, .uv = prm, .clip = e.px(clip), .color = color, .kind = @intFromEnum(kind), .radius = 0, .extra = alpha });
+    }
+
+    /// Text width in points.
+    pub fn measure(e: *const Emitter, face: Face, s: []const u8) f32 {
+        if (e.glyphs) |g| {
+            var x: f32 = 0;
+            for (s) |ch| _ = g.glyph(g.ctx, face, ch, &x, 0);
+            return x / e.s;
+        }
+        return @as(f32, @floatFromInt(s.len)) * e.face_pt[@intFromEnum(face)] * 0.55;
+    }
+
+    /// Draws `s` with its baseline at `baseline` (points).
+    pub fn text(e: *Emitter, face: Face, s: []const u8, x_pt: f32, baseline: f32, color: tk.Rgba, clip: Rect) void {
+        const g = e.glyphs orelse return;
+        const c = e.px(clip);
+        var x = @round(x_pt * e.s);
+        const y = @round(baseline * e.s);
+        for (s) |ch| {
+            if (x > c[2]) break;
+            const q = g.glyph(g.ctx, face, ch, &x, y) orelse continue;
+            e.push(.{ .rect = .{ q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0 }, .uv = .{ q.u0, q.v0, q.u1, q.v1 }, .clip = c, .color = color, .kind = @intFromEnum(Kind.glyph), .radius = 0 });
+        }
+    }
+};

@@ -124,6 +124,63 @@ Only 2 `.adg` files and no `.alc` exist on this Mac: `LB Serum 2.adg` (LiveBridg
 - Existing exports **cannot tell which dither Live used**. Music starts within a few samples, and nothing on disk records the dither setting. A sweep of about 5 600 audio files on the IORI drive shows only that the files come from many tools (LAME 3.99/3.100 and several FFmpeg `Lavf` builds). Encoder tags alone cannot show which MP3s Live wrote. **A controlled render from Live is needed** (§4, protocol ready).
 - Side finding, data hygiene, not R10 work: **510 entries in `/Volumes/IORI/Desktop/sound/` are symlinks to themselves**, and the matching `~/Desktop/sound/*.wav` links point at them. Those files can't be opened at these paths. At least one (`aquarius.wav`) exists as a real file on Google Drive (`My Drive/sound/`). Nothing was changed.
 
+### 2.3d Measured via LiveBridge, 2026-12-05
+
+Live **12.2.7 Suite** on this Mac (the protocol in §4 assumed 12.4.5), driven by LiveBridge (A6) in a new, untitled
+scratch set. Jorik's sets were never opened in Live. Renders are copied to `experiments/live-scratch/renders/`
+(git-ignored).
+
+**What LiveBridge cannot do.** These are limits of the Live API, not of LiveBridge:
+- **Export Audio/Video**: no API at all. So the file types, bit depths, sample-rate list, the six dither choices, MP3
+  leading silence and normalise behaviour **could not be measured**. The §4 dither protocol still needs File ▸ Export by
+  hand (or computer use), about 10 exports.
+- **Save / Save As**: no API. So no meter-change `.als` and no test `.alc` of our own could be written. The scratch set
+  lives only in Live's temp project and must be discarded ("Don't Save") when Live quits.
+- **Export MIDI Clip**: no API.
+
+**What it could measure instead.**
+
+*Live's recorder* (the bounce path: `live_record_resample` = Resampling / track input, the same path as Bounce):
+- Format: **RIFF/WAVE, PCM 24-bit, 48 kHz, stereo**, with a **28-byte `JUNK` chunk before `fmt `** (`JUNK/fmt /data`).
+  That is the same RF64-ready layout found in Live's exports (§2.3c). The bit depth follows Live's Record preferences.
+- Placement: sample-exact. A click at sample 24 000 of the source lands at sample 24 000 of the file, and a quantized
+  launch at bar 2 lands at sample 192 000 (60 BPM).
+- **Quantisation to 24-bit is plain rounding, no dither.** A 1 kHz cosine at −125.9 dBFS (4.2 LSB amplitude) gives an
+  error variance of **0.072 LSB²**, a span of ±0.45 LSB and a mean of +0.000 LSB. That is rounding: TPDF would be
+  ≈ 0.25 LSB², and truncation would show a −0.5 LSB mean. **Digital silence stays exactly 0** (0 % non-zero samples).
+  File: `renders/rec24-lowlevel.wav`.
+- This describes the recorder, **not** Export's dither. The two may differ.
+
+*Meter (time-signature) encoding, Q6.* Live can't save, so this was checked on the existing corpus instead (read-only,
+same rule as §2.3):
+- 351 sets under `~/Desktop`, `~/Music` and `/Volumes/IORI/Desktop`.
+- `MainTrack/…/TimeSignature/Manual` is **201 in all 351**.
+- Time-signature envelopes hold 326 events of 201 and **one event of 200** (`3l1.als`).
+- Every scene's `TimeSignatureId` is 201 (2 808 scenes).
+- 200 fits the hypothesis `(num−1) + 99·log2(den)` as **3/4**. But only one non-4/4 value exists, and its meaning
+  wasn't checked in Live (that would need opening Jorik's set). **Still a hypothesis**, now with 2 consistent values
+  instead of 1.
+
+*`.alc` (clip files)*, read in place, structure only, nothing copied:
+- No user `.alc` exists on this Mac. The only ones are the **350 Core Library MIDI clips** inside the Live app
+  bundle. Note for Jorik: D25 covers files *we* create. These are Ableton's files, so this read goes slightly beyond
+  D25's wording. Strike it if unwanted.
+- Findings:
+  - Container: gzip, `<Ableton MajorVersion="5" MinorVersion="12.0_12203" Creator="Ableton Live 12.2d1">`.
+  - Body: a full **`LiveSet`** (NextPointeeId, Tracks, MainTrack, PreHearTrack, Scenes, Transport …) with exactly
+    **one `MidiTrack`**. The clip sits in **Session slot 0**, and the track carries the **whole device chain** (e.g. an
+    Instrument Rack with Wavetable and 10 effects).
+- `als_dump.py` parsed **350 / 350** with no change. So an `.alc` is "a one-track Live Set", our `LiveSet` reader
+  covers it, and an `.alc` *writer* is the generate-mode `.als` writer limited to one track.
+
+*Related numbers for the exporter/engine* (from the same session, full table in R1 §4.1):
+- PDC is sample-exact. Example: 736 samples of look-ahead, compensated to 0.
+- Device latencies range from 0 (most) to 1536 samples (Spectral Resonator, Auto Shift).
+- Gain-envelope events are stored as **linear amplitude** (0 dB = 1.0). Each segment carries a **cubic Bézier**
+  `control_coefficients {x1,y1,x2,y2}` (straight = 0.5 ×4). This is how Live 12 represents curved automation. It
+  matters for `.als` import: check whether the `.als` XML holds the same coefficients (look for curve attributes on
+  `FloatEvent` in a set with curved automation).
+
 ### 2.4 `.als` read/write feasibility
 
 - **Read (import):** feasible and low risk. Tracks, clips, notes, warp markers, mixer, automation, sends, groups, take lanes, scenes, locators, and third-party plug-ins with state all map. Ableton built-in devices cannot run in 3DAW. Import maps each one to our nearest device where one exists (Reverb, Delay, EQ Eight→our EQ, Glue/Compressor→our compressor, Utility→gain). Otherwise it inserts a **placeholder device** that keeps the original XML, so the device survives a round trip back to `.als`.
@@ -181,7 +238,8 @@ python3 -I als_dump.py --scan ~/Desktop/sound /Volumes/IORI/Desktop/sound
     4. Run `dither_probe.py` on every file.
 
     The POW-r results will only be recorded as measured noise-shaping curves for comparison. We do not copy that algorithm (D6).
-- Not done: `.als` **writing**, the Zig port, and running the Live render protocol. MIDI and audio export are spec only (§5).
+- **LiveBridge run, 2026-12-05** (§2.3d): recorder format and quantisation measured; `.alc` structure checked (350/350 parsed); meter encoding checked against the corpus. Export and save are impossible through the Live API.
+- Not done: `.als` **writing**, the Zig port, and the Export-dialog half of the render protocol (dither, formats). MIDI and audio export are spec only (§5).
 
 ## 5. Proposed SPEC text — §11 File formats & export
 
@@ -257,5 +315,7 @@ Clip → SMF type 0 or 1. Selection of clips → one SMF. **Arrangement → SMF 
 3. **Stem separation** (Live 12.3+): it is an ML feature, not an export option. Out of D20 scope unless Jorik says otherwise. Candidate: Demucs (MIT code; check the model weights' licence). New decision if wanted.
 4. libsoxr licence version (LGPL-2.0 vs 2.1+) must be confirmed before choosing it over r8brain.
 5. History policy for `project.loro`: keep full history (true per-user undo across sessions) vs shallow snapshots (smaller files). Coordinate with R6.
-6. Time-signature EnumEvent encoding is a hypothesis checked only on 4/4. Verify it on a set with meter changes before the importer relies on it.
-7. Running the D25 render protocol means driving Jorik's Live 12.4.5 (computer use, or the LiveBridge MCP when it is loaded) for about 10 exports into a scratch folder. This needs Jorik's OK at the time, because it takes over Live. The same session can save a test `.alc` and a meter-change set (closes item 6).
+6. Time-signature EnumEvent encoding: now consistent on two values. The whole corpus has 201 (4/4) plus one 200 (3/4 by the hypothesis), §2.3d. It is still unproven, because LiveBridge can't save a set. To close it: in a scratch set, add scene signatures 3/4, 5/8, 7/8, 6/8, 12/16 and **save it by hand** (⌘S into `experiments/live-scratch/`). Then `als_dump.py` shows the values. That takes 2 minutes of Jorik's time.
+7. D25 render protocol: **LiveBridge can't export or save** (no Live API for either), so on 2026-12-05 it measured only the recorder (24-bit rounding, no dither, `JUNK` layout) and the `.alc` structure (§2.3d). The six dither choices, WAV 32/AIFF/FLAC/MP3 headers and MP3 leading silence still need about 10 File ▸ Export runs, by hand or by computer use with Jorik's OK. Probe: `dither_probe.py --make-probe`. Note that this Mac runs Live 12.2.7, not 12.4.5.
+8. Should `.alc` export (one-track generate mode) ship with `.als` export? It is nearly free once generate mode exists (§2.3d).
+9. Curved automation: Live 12 stores a cubic Bézier per segment (`control_coefficients`). Where that sits in the `.als` XML, and how it maps to our `curve` field in `Envelope.points`, is still to check, together with R1's A3 on Live ≥ 12.3.

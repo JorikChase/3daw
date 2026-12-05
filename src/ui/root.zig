@@ -1,7 +1,29 @@
-//! src/ui — M1 workstream stub. See docs/M1_PLAN.md for the interface this module must provide.
-const std = @import("std");
+//! src/ui — 3DAW M1 user interface (WS-D). See docs/m1/WS-D.md.
+//!
+//!   var win = try ui.Window.create(gpa, "design/tokens.json", .{ .summaries = …, .response = … });
+//!   while (!win.shouldClose()) {
+//!       win.waitFrame();                                   // display-paced (CVDisplayLink)
+//!       for (win.frame(&project, status)) |req| { … }      // apply edits via core.History
+//!   }
+//!   win.tree(writer) · win.inject(event) · win.screenshot(gpa, null) → PNG
 pub const core = @import("core");
+pub const types = @import("types.zig");
+pub const tokens = @import("tokens.zig");
+pub const draw = @import("draw.zig");
+pub const view = @import("view.zig");
+pub const window = @import("window.zig");
 
-test "ui stub" {
-    try std.testing.expect(true);
-}
+pub const Window = window.Window;
+pub const View = view.View;
+pub const Status = types.Status;
+pub const Meter = types.Meter;
+pub const Request = types.Request;
+pub const Transport = types.Transport;
+pub const Event = types.Event;
+pub const Key = types.Key;
+pub const Mods = types.Mods;
+pub const SummaryProvider = types.SummaryProvider;
+pub const SummaryInfo = types.SummaryInfo;
+pub const SummaryLevel = types.SummaryLevel;
+pub const ResponseFn = types.ResponseFn;
+pub const Options = types.Options;

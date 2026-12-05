@@ -10,6 +10,7 @@ pub const c = @cImport({
     @cInclude("time.h");
     @cInclude("crt_externs.h");
     @cInclude("unistd.h");
+    @cInclude("dirent.h");
 });
 
 /// Monotonic nanoseconds (mach uptime, unaffected by sleep adjustments).

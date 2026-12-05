@@ -1,16 +1,77 @@
-//! Build wiring for src/ui. Owned by this module's workstream (docs/M1_PLAN.md).
+//! Build wiring for src/ui (WS-D). Two modules from one directory:
+//!   * `test-ui`: root `headless.zig` — layout, hit-testing, input → requests, tree. No GPU, no
+//!     SDK needed, so `zig build test-ui` always runs.
+//!   * `c.ui` (root `root.zig`): the full library the app links — Cocoa window from Zig, WebGPU
+//!     via Dawn (D40), stb_truetype text. Dawn + fonts come from `src/ui/fetch-deps.sh`
+//!     (git-ignored `src/ui/deps/`). Without them the library still compiles, and
+//!     `Window.create` returns error.GpuUnavailable (so `zig build` stays green for everyone).
+//!   * `bench-ui`: 200-track, 120 Hz benchmark executable (`zig build bench-ui -- --seconds 10`).
 const std = @import("std");
 const Ctx = @import("../../buildcfg/ctx.zig").Ctx;
 
+const dawn_lib = "src/ui/deps/dawn/sdk/lib/libwebgpu_dawn.a";
+
+fn exists(b: *std.Build, rel: []const u8) bool {
+    const io = b.graph.io;
+    std.Io.Dir.cwd().access(io, b.pathFromRoot(rel), .{}) catch return false;
+    return true;
+}
+
 pub fn add(b: *std.Build, c: *Ctx) void {
-    const mod = b.createModule(.{
-        .root_source_file = b.path("src/ui/root.zig"),
+    // headless tests
+    const hmod = b.createModule(.{
+        .root_source_file = b.path("src/ui/headless.zig"),
         .target = c.target,
         .optimize = c.optimize,
         .link_libc = true,
     });
-    mod.addImport("core", c.core);
-    mod.addImport("io", c.io);
-    c.ui = mod;
-    c.addTests(b, "ui", mod);
+    hmod.addImport("core", c.core);
+    c.addTests(b, "ui", hmod);
+
+    const have_gpu = exists(b, dawn_lib);
+    c.ui = fullModule(b, c.core, c.target, c.optimize, have_gpu);
+
+    // 200-track benchmark (D49 modes, synthesised media, summaries from src/io/summary.zig).
+    // Its own ReleaseFast copies of core/ui/summary: a separate compilation, so no file is in two
+    // modules of one build.
+    const rcore = b.createModule(.{ .root_source_file = b.path("src/core/root.zig"), .target = c.target, .optimize = .ReleaseFast });
+    const rui = fullModule(b, rcore, c.target, .ReleaseFast, have_gpu);
+    const smod = b.createModule(.{ .root_source_file = b.path("src/io/summary.zig"), .target = c.target, .optimize = .ReleaseFast });
+    const bmod = b.createModule(.{
+        .root_source_file = b.path("src/ui/bench.zig"),
+        .target = c.target,
+        .optimize = .ReleaseFast,
+        .link_libc = true,
+    });
+    bmod.addImport("core", rcore);
+    bmod.addImport("ui", rui);
+    bmod.addImport("summary", smod);
+    const exe = b.addExecutable(.{ .name = "bench-ui", .root_module = bmod });
+    const run = b.addRunArtifact(exe);
+    if (b.args) |args| run.addArgs(args);
+    b.step("bench-ui", "UI benchmark: 200 tracks at 120 Hz, D49 modes (needs src/ui/fetch-deps.sh)").dependOn(&run.step);
+}
+
+fn fullModule(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, have_gpu: bool) *std.Build.Module {
+    const opts = b.addOptions();
+    opts.addOption(bool, "have_gpu", have_gpu);
+    const mod = b.createModule(.{
+        .root_source_file = b.path("src/ui/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    mod.addImport("core", core);
+    mod.addOptions("ui_build", opts);
+    mod.addIncludePath(b.path("src/ui/vendor"));
+    mod.addCSourceFile(.{ .file = b.path("src/ui/vendor/stb_impl.c"), .flags = &.{"-O2"} });
+    if (have_gpu) {
+        mod.addIncludePath(b.path("src/ui/deps/dawn/sdk/include"));
+        mod.addObjectFile(b.path(dawn_lib));
+        mod.linkSystemLibrary("c++", .{});
+        for ([_][]const u8{ "Metal", "QuartzCore", "AppKit", "Foundation", "CoreFoundation", "CoreGraphics", "IOKit", "IOSurface", "CoreVideo" }) |fw|
+            mod.linkFramework(fw, .{});
+        mod.linkSystemLibrary("objc", .{});
+    }
+    return mod;
 }

@@ -8,6 +8,56 @@ const std = @import("std");
 const tk = @import("tokens.zig");
 const text = @import("text.zig");
 const Instance = @import("gpu.zig").Instance;
+const audio = @import("audio.zig");
+
+/// D49 clip view modes. Global mode for the timeline; a track or clip may override it.
+pub const ViewMode = enum(u8) {
+    clip = 0,
+    rainbow = 1,
+    band3 = 2,
+    spectrogram = 3,
+    pub fn id(m: ViewMode) []const u8 {
+        return switch (m) {
+            .clip => "clip",
+            .rainbow => "rainbow",
+            .band3 => "3band",
+            .spectrogram => "spectrogram",
+        };
+    }
+    pub fn label(m: ViewMode) []const u8 {
+        return switch (m) {
+            .clip => "Clip colour",
+            .rainbow => "Rainbow",
+            .band3 => "3-band",
+            .spectrogram => "Spectrogram",
+        };
+    }
+    pub fn badge(m: ViewMode) []const u8 {
+        return switch (m) {
+            .clip => "C",
+            .rainbow => "R",
+            .band3 => "3",
+            .spectrogram => "S",
+        };
+    }
+    pub fn next(m: ViewMode) ViewMode {
+        return @enumFromInt((@intFromEnum(m) + 1) % 4);
+    }
+    pub fn parse(sv: []const u8) ?ViewMode {
+        inline for (.{ ViewMode.clip, ViewMode.rainbow, ViewMode.band3, ViewMode.spectrogram }) |m| {
+            if (std.mem.eql(u8, sv, m.id())) return m;
+        }
+        return null;
+    }
+};
+
+/// Override cycle: none → clip → rainbow → 3-band → spectrogram → none. 0 = none, 1+mode.
+pub fn cycleOverride(o: u8) u8 {
+    return (o + 1) % 5;
+}
+fn overrideMode(o: u8) ?ViewMode {
+    return if (o == 0) null else @enumFromInt(o - 1);
+}
 
 pub const Role = enum(u8) { window, control_bar, ruler, track_list, track, track_header, button, lane, clip, playhead };
 
@@ -36,9 +86,12 @@ pub const Node = struct {
     selected: bool = false,
     seed: u32 = 0,
     key: u32 = 0, // model ordinal: track index for track/header/lane/buttons, clip number for clips
+    asset: u16 = 0, // audio asset the clip plays
+    off_beat: u16 = 0, // start offset into the asset, beats
+    view_override: u8 = 0, // D49: 0 none, 1+ViewMode
 };
 
-pub const Track = struct { node: u32, header: u32, y: f32, h: f32, clip_first: u32, clip_count: u32, color: u8 };
+pub const Track = struct { node: u32, header: u32, y: f32, h: f32, clip_first: u32, clip_count: u32, color: u8, view_override: u8 = 0 };
 
 pub const Layout = struct {
     top_h: f32 = 28, // control bar (title bar area, fullSizeContentView)
@@ -69,8 +122,11 @@ pub const Ui = struct {
     stats_line: [160]u8 = undefined,
     stats_len: usize = 0,
     visible_clips: u32 = 0,
+    lib: *const audio.Library = undefined,
+    global_mode: ViewMode = .rainbow, // D28 default
+    selected_track: ?usize = null,
 
-    pub fn build(alloc: std.mem.Allocator, n_tracks: u32, beat_w: f32, t: *const tk.Tokens) !Ui {
+    pub fn build(alloc: std.mem.Allocator, n_tracks: u32, beat_w: f32, t: *const tk.Tokens, lib: *const audio.Library) !Ui {
         var ui = Ui{
             .alloc = alloc,
             .nodes = try alloc.alloc(Node, 64 + n_tracks * 80),
@@ -78,6 +134,8 @@ pub const Ui = struct {
             .tracks = try alloc.alloc(Track, n_tracks),
         };
         ui.lay.beat_w = beat_w;
+        ui.lib = lib;
+        const n_assets: u32 = @intCast(lib.assets.len);
         const kinds = [_][]const u8{ "Kick", "Snare", "Hats", "Bass", "Pad", "Lead", "Vox", "FX", "Perc", "Keys", "Strings", "Bus" };
         var rng: u64 = 0x9e3779b97f4a7c15;
         const root = ui.add(0, .window, .fixed, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, "3DAW");
@@ -119,6 +177,12 @@ pub const Ui = struct {
                 ui.nodes[cn].color = if (xs(&rng) % 5 == 0) @intCast(xs(&rng) % t.clip_color_count) else color;
                 ui.nodes[cn].seed = @truncate(xs(&rng));
                 ui.nodes[cn].key = k;
+                const sd = ui.nodes[cn].seed;
+                ui.nodes[cn].asset = @intCast(if (lib.from_wav)
+                    (@as(u32, @intCast(i)) * 7 + (sd >> 4)) % n_assets
+                else
+                    @as(u32, @intCast(i % audio.KINDS.len)) * audio.VARIANTS + (sd >> 4) % audio.VARIANTS);
+                ui.nodes[cn].off_beat = @intCast((sd >> 12) % 16);
                 bar += len;
             }
             ui.tracks[i] = .{ .node = tn, .header = hn, .y = y, .h = h, .clip_first = first, .clip_count = @as(u32, @intCast(ui.node_count)) - first, .color = color };
@@ -152,6 +216,34 @@ pub const Ui = struct {
         var n: usize = 0;
         for (ui.tracks) |tr| n += tr.clip_count;
         return n;
+    }
+
+    /// Effective view mode of a clip: clip override, else track override, else global (D49).
+    pub fn clipMode(ui: *const Ui, n: *const Node) ViewMode {
+        if (overrideMode(n.view_override)) |m| return m;
+        const ti = ui.nodes[n.parent].key;
+        if (overrideMode(ui.tracks[ti].view_override)) |m| return m;
+        return ui.global_mode;
+    }
+
+    pub fn trackOfNode(ui: *const Ui, n: *const Node) ?usize {
+        return switch (n.role) {
+            .track, .track_header, .lane, .button => n.key,
+            .clip => ui.nodes[n.parent].key,
+            else => null,
+        };
+    }
+
+    /// Deterministic mixed-override demo (`--mixed`): every 4th track → spectrogram, every 4th+2 →
+    /// 3-band, and every 5th clip elsewhere → clip colour. Global mode is left as is.
+    pub fn applyMixed(ui: *Ui) void {
+        for (ui.tracks, 0..) |*tr, i| {
+            tr.view_override = if (i % 4 == 0) 1 + @intFromEnum(ViewMode.spectrogram) else if (i % 4 == 2) 1 + @intFromEnum(ViewMode.band3) else 0;
+            if (tr.view_override != 0) continue;
+            for (tr.clip_first..tr.clip_first + tr.clip_count) |ci| {
+                if (ui.nodes[ci].key % 5 == 0) ui.nodes[ci].view_override = 1 + @intFromEnum(ViewMode.clip);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ geometry
@@ -262,6 +354,19 @@ pub const Ui = struct {
                 e.n += 1;
             }
         }
+        fn audioBody(e: *Emitter, r: Rect, prm: [4]f32, clip: [4]f32, color: tk.Rgba, mode: ViewMode, alpha: f32) void {
+            if (e.n >= e.out.len) return;
+            e.out[e.n] = .{
+                .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s },
+                .uv = prm,
+                .clip = clip,
+                .color = color,
+                .kind = 2 + @as(u32, @intFromEnum(mode)),
+                .radius = 0,
+                .extra = alpha,
+            };
+            e.n += 1;
+        }
         fn clipOf(e: *const Emitter, r: Rect) [4]f32 {
             return .{ r.x * e.s, r.y * e.s, (r.x + r.w) * e.s, (r.y + r.h) * e.s };
         }
@@ -302,12 +407,18 @@ pub const Ui = struct {
             var ci = ui.firstClipAt(tr, ui.scroll_x);
             const end = tr.clip_first + tr.clip_count;
             while (ci < end and ui.nodes[ci].rect.x < ui.scroll_x + lanes.w) : (ci += 1) {
-                ui.emitClip(&e, &ui.nodes[ci], t, atlas, lanes, lc);
+                ui.emitClip(&e, &ui.nodes[ci], t, atlas, lanes, lc, tr.view_override);
                 ui.visible_clips += 1;
             }
             // header
             const hr = Rect{ .x = 0, .y = ty, .w = ui.lay.header_w - 1, .h = tr.h - 1.0 / ui.scale };
-            e.rect(hr, t.surface_raised, 0, header_clip);
+            const tsel = ui.selected_track != null and ui.selected_track.? == ti;
+            e.rect(hr, if (tsel) t.surface_hover else t.surface_raised, 0, header_clip);
+            if (overrideMode(tr.view_override)) |m| {
+                const bx = Rect{ .x = ui.lay.header_w - 66, .y = ty + 24, .w = 60, .h = 13 };
+                e.rect(bx, t.accent_soft, 2, header_clip);
+                e.str(atlas, 2, m.label(), bx.x + 4, bx.y + 9.5, t.accent, header_clip);
+            }
             e.rect(.{ .x = 0, .y = ty, .w = 4, .h = tr.h - 1.0 / ui.scale }, t.clip_colors[tr.color], 0, header_clip);
             const hn = &ui.nodes[tr.header];
             e.str(atlas, 0, ui.nodeName(hn), 12, ty + 17, t.text_primary, e.clipOf(.{ .x = 0, .y = ty, .w = ui.lay.header_w - 70, .h = tr.h }));
@@ -357,37 +468,47 @@ pub const Ui = struct {
         return e.n;
     }
 
-    fn emitClip(ui: *Ui, e: *Emitter, n: *const Node, t: *const tk.Tokens, atlas: *const text.Atlas, lanes: Rect, lc: [4]f32) void {
+    fn emitClip(ui: *Ui, e: *Emitter, n: *const Node, t: *const tk.Tokens, atlas: *const text.Atlas, lanes: Rect, lc: [4]f32, track_override: u8) void {
         const r = ui.screenRect(n);
         const col = t.clip_colors[n.color];
+        const mode = ui.clipMode(n);
         if (n.selected) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.accent, t.radius_sm + 1, lc);
-        const body = tk.mix(col, t.surface_inset, 0.62);
+        const body = if (mode == .spectrogram) t.waveform_body else tk.mix(col, t.waveform_body, 0.74);
         e.rect(r, body, t.radius_sm, lc);
         const strip_h: f32 = 13;
         e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = strip_h }, col, t.radius_sm, lc);
-        // clip name, clipped to the clip
-        const cc = [4]f32{ @max(lc[0], (r.x + 3) * e.s), @max(lc[1], r.y * e.s), @min(lc[2], (r.x + r.w - 3) * e.s), @min(lc[3], (r.y + strip_h) * e.s) };
-        if (cc[2] > cc[0]) e.str(atlas, 1, ui.nodeName(n), @max(r.x, lanes.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), cc);
-        // waveform: 2pt columns in content space so scrolling doesn't shimmer
-        const wy0 = r.y + strip_h + 2;
-        const wh = r.h - strip_h - 4;
-        if (wh < 4) return;
-        const mid = wy0 + wh / 2;
-        const col_w: f32 = 2;
-        const vis_x0 = @max(r.x, lanes.x);
-        const vis_x1 = @min(r.x + r.w, lanes.x + lanes.w);
-        var i: u32 = @intFromFloat(@floor((vis_x0 - r.x) / col_w));
-        const iend: u32 = @intFromFloat(@ceil((vis_x1 - r.x) / col_w));
-        const wave = tk.mix(col, t.text_primary, 0.15);
-        const fs: f32 = @floatFromInt(n.seed & 0xffff);
-        while (i < iend) : (i += 1) {
-            const fi: f32 = @floatFromInt(i);
-            const env = @abs(@sin(fi * 0.045 + fs) * @sin(fi * 0.011 + fs * 0.3));
-            const h32 = (i *% 2654435761) ^ n.seed;
-            const noise: f32 = @as(f32, @floatFromInt(h32 % 1000)) / 1000.0;
-            const amp = (0.12 + 0.88 * env) * (0.55 + 0.45 * noise) * wh / 2;
-            e.rect(.{ .x = r.x + fi * col_w, .y = mid - amp, .w = col_w * 0.75, .h = amp * 2 }, wave, 0, lc);
+        // override badge (clip override: accent; inherited track override: dim)
+        var name_right = r.x + r.w - 3;
+        const ov: ?ViewMode = overrideMode(n.view_override) orelse overrideMode(track_override);
+        if (ov) |m| {
+            if (r.w > 30) {
+                const bx = Rect{ .x = r.x + r.w - 14, .y = r.y + 2, .w = 11, .h = 9 };
+                const own = n.view_override != 0;
+                e.rect(bx, if (own) t.accent else tk.mix(col, 0xff000000, 0.45), 2, lc);
+                const lw = atlas.measure(2, m.badge()) / ui.scale;
+                e.str(atlas, 2, m.badge(), bx.x + (bx.w - lw) / 2, bx.y + 7.5, if (own) 0xff000000 else col, lc);
+                name_right = bx.x - 2;
+            }
         }
+        // clip name, clipped to the clip
+        const cc = [4]f32{ @max(lc[0], (r.x + 3) * e.s), @max(lc[1], r.y * e.s), @min(lc[2], name_right * e.s), @min(lc[3], (r.y + strip_h) * e.s) };
+        if (cc[2] > cc[0]) e.str(atlas, 1, ui.nodeName(n), @max(r.x, lanes.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), cc);
+        // audio body: one instance; the fragment shader reads the precomputed slice analysis
+        const by = r.y + strip_h + 1;
+        const bh = r.h - strip_h - 2;
+        if (bh < 4) return;
+        const a = &ui.lib.assets[n.asset];
+        const spb0 = a.slicesPerBeat();
+        const slices0 = r.w / ui.lay.beat_w * spb0;
+        var ratio = slices0 / @max(1, r.w * e.s);
+        var level: u32 = 0;
+        while (level + 1 < a.levels and ratio >= 2) : (level += 1) ratio /= 2;
+        const div: f32 = @floatFromInt(@as(u32, 1) << @intCast(level));
+        const s_0 = @as(f32, @floatFromInt(n.off_beat)) * spb0 / div;
+        const prm = [4]f32{ s_0, s_0 + slices0 / div, @floatFromInt(a.level_base[level]), @floatFromInt(a.level_len[level]) };
+        const br = Rect{ .x = r.x, .y = by, .w = r.w, .h = bh };
+        const bc = [4]f32{ @max(lc[0], br.x * e.s), @max(lc[1], br.y * e.s), @min(lc[2], (br.x + br.w) * e.s), @min(lc[3], (br.y + br.h) * e.s) };
+        if (bc[2] > bc[0] and bc[3] > bc[1]) e.audioBody(br, prm, bc, col, mode, t.waveform_alpha);
     }
 
     // ------------------------------------------------------------------ MCP view of the tree
@@ -416,7 +537,7 @@ pub const Ui = struct {
     }
 
     pub fn dumpJsonFiltered(ui: *const Ui, alloc: std.mem.Allocator, visible_only: bool) ![]u8 {
-        var buf = try alloc.alloc(u8, 256 + ui.node_count * 200);
+        var buf = try alloc.alloc(u8, 256 + ui.node_count * 320);
         var len: usize = 0;
         const lanes = ui.lanesRect();
         var idb: [96]u8 = undefined;
@@ -436,9 +557,23 @@ pub const Ui = struct {
             };
             if (visible_only and !vis) continue;
             _ = i;
-            len += (try std.fmt.bufPrint(buf[len..], "{s}{{\"id\":\"{s}\",\"parent\":\"{s}\",\"role\":\"{s}\",\"name\":\"{s}\",\"bounds\":[{d:.1},{d:.1},{d:.1},{d:.1}],\"states\":{{\"visible\":{},\"selected\":{}}}}}", .{
+            len += (try std.fmt.bufPrint(buf[len..], "{s}{{\"id\":\"{s}\",\"parent\":\"{s}\",\"role\":\"{s}\",\"name\":\"{s}\",\"bounds\":[{d:.1},{d:.1},{d:.1},{d:.1}],\"states\":{{\"visible\":{},\"selected\":{}", .{
                 if (first) "" else ",", ui.dottedId(n, &idb), if (n.id == 0) "" else ui.dottedId(&ui.nodes[n.parent], &pidb), @tagName(n.role), ui.nodeName(n), r.x, r.y, r.w, r.h, vis, n.selected,
             })).len;
+            // D49 view-mode state: effective mode + override (null = inherited)
+            switch (n.role) {
+                .window, .track_list => len += (try std.fmt.bufPrint(buf[len..], ",\"view_mode\":\"{s}\"", .{ui.global_mode.id()})).len,
+                .clip => len += (try std.fmt.bufPrint(buf[len..], ",\"view_mode\":\"{s}\",\"view_override\":{s}{s}{s},\"asset\":\"{s}\"", .{
+                    ui.clipMode(n).id(), if (n.view_override != 0) "\"" else "", if (overrideMode(n.view_override)) |m| m.id() else "null", if (n.view_override != 0) "\"" else "", ui.lib.assets[n.asset].name[0..ui.lib.assets[n.asset].name_len],
+                })).len,
+                .track, .track_header => {
+                    const tr = ui.tracks[n.key];
+                    len += (try std.fmt.bufPrint(buf[len..], ",\"view_override\":{s}{s}{s}", .{ if (tr.view_override != 0) "\"" else "", if (overrideMode(tr.view_override)) |m| m.id() else "null", if (tr.view_override != 0) "\"" else "" })).len;
+                    if (n.role == .track_header) len += (try std.fmt.bufPrint(buf[len..], ",\"selected_track\":{}", .{ui.selected_track != null and ui.selected_track.? == n.key})).len;
+                },
+                else => {},
+            }
+            len += (try std.fmt.bufPrint(buf[len..], "}}}}", .{})).len;
             first = false;
         }
         len += (try std.fmt.bufPrint(buf[len..], "]}}\n", .{})).len;
