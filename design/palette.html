@@ -483,7 +483,7 @@ function renderGlass() {
   const O = T.overlay, c = T.themes[theme].color;
   const noTransp = matchMedia("(prefers-reduced-transparency: reduce)").matches;
   const bg = noTransp ? c["surface.panel"].value : c["overlay.glass"].value;
-  const rows = [["Add track: Audio", "action"], ["EQ Eight-class EQ", "device"], ["Kick 909 tight.wav", "sound · Freesound · CC0"], ["Vox take 3", "clip"], ["Toggle Session / Arrangement", "action · Tab"]];
+  const rows = [["Add track: Audio", "action"], ["EQ (zero-latency)", "device"], ["Kick 909 tight.wav", "sound · Freesound · CC0"], ["Vox take 3", "clip"], ["Toggle Session / Arrangement", "action · Tab"]];
   $("pv").insertAdjacentHTML("beforeend", `<div class="glass app" id="glass" style="width:${O["palette.width"].value}px;background:${bg};border:1px solid ${c["overlay.border"].value};border-radius:${O.radius.value}px;box-shadow:${O.shadow.value} ${c["overlay.shadow"].value};backdrop-filter:blur(${O.blur.value}px) saturate(${O.saturate.value});-webkit-backdrop-filter:blur(${O.blur.value}px) saturate(${O.saturate.value})">
     <input placeholder="Search actions, devices, presets, tracks, sounds" aria-label="Command palette search">
     ${rows.map(([a, b], i) => `<div class="r${i === 0 ? " on" : ""}" style="height:${O["palette.row"].value}px"><span>${esc(a)}</span><i>${esc(b)}</i></div>`).join("")}</div>`);
