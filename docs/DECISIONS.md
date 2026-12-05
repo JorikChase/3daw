@@ -75,6 +75,10 @@ D46 Plugins run **in-process by default**; a plugin that crashes is moved to its
 D47 **Video export goes through Blender**, driven over its Python API as an add-on/separate process; 3DAW sends audio + timeline. No FFmpeg inside 3DAW. Refines D20.   — Jorik, 2026-12-05, "that is gonna use blender through api like an addon"
 D48 **MIDI (and possibly other show-control) output for lasers/lights** is in scope. Protocol (MIDI, DMX/Art-Net, ILDA …) is open for research.   — Jorik, 2026-12-05, "midi for lasers as well"
 
+## Later rounds (2)
+
+D49 **Clip view modes**, on the same timeline: *Clip colour* (mono waveform), *Rainbow* (each slice coloured by spectral centroid through the active ramp, D28 default), *3-band* (low/mid/high energies drawn as stacked coloured layers), *Spectrogram* (log-frequency heat map inside the clip). One mode is set for the whole timeline (key cycles it); any clip or track can override it. Spectral data is computed once at import (FFT in Zig) and stored with the waveform summaries, so drawing stays as cheap as plain waveforms.   — Jorik, 2026-12-05, "different view modes on the same timeline or individual clips"
+
 ## Assumed (default, say if not)
 
 A1  Platforms: macOS (Apple Silicon) first, Windows second, Linux later.
