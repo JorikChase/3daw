@@ -1,0 +1,8 @@
+.DS_Store
+zig-out/
+.zig-cache/
+build/
+*.wav
+*.aif
+*.flac
+!experiments/**/fixtures/**

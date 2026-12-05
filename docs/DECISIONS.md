@@ -1,0 +1,64 @@
+# 3DAW — Decision log (binding)
+
+Settled in the grill session of 2026-12-05. Never edit a past decision; supersede it with a new
+numbered one ("D30 replaces D7, because …"). Small calls made while working go under **Assumed**.
+
+## Product & legal
+
+D1  The product is **3DAW**, an open-source, full-featured DAW.   — Jorik, 2026-12-05, "3daw, its opensource"
+D2  No decompiling or reverse engineering of Ableton Live (EULA + copyright). We learn from it clean-room: observed behaviour, manuals, videos, and `.als` (gzipped XML) for interop. Spec first, our own code after.   — Jorik, 2026-12-05 (accepted the clean-room boundary)
+D3  We fork **Audacity** to jumpstart the prototype in areas not yet written in Zig, then replace its modules with Zig one by one.   — Jorik, 2026-12-05, "fork audacity base and then use that to jumpstart our prototype in areas not yet compiled and written in zig"
+D4  License: **AGPL-3.0-or-later**. Follows from D3 (Audacity GPL) + D6 (JUCE 8 free tier is AGPL-3). Covers any relay/tunnel server we run.   — consequence of D3/D6, flagged to Jorik 2026-12-05
+D5  Repo: private GitHub `JorikChase/3daw`, local `~/Desktop/code/3DAW`. Goes public when Jorik says.   — Jorik, 2026-12-05
+D6  Look-alikes match *feature sets*, never copied art, layouts-as-trade-dress or trademarks: "FabFilter-class EQ", "hard-tune pitch correction", not "FabFilter"/"Auto-Tune"/"ShaperBox"/"Gross Beat" clones.   — flagged 2026-12-05, not contested
+
+## Architecture
+
+D7  Audio engine in **Zig** (I/O, graph, DSP, export).   — Jorik, 2026-12-05
+D8  **JUCE is used for plugin hosting only**, behind the Zig engine via a C ABI shim. No JUCE UI.   — Jorik, 2026-12-05
+D9  UI is written **once**: Zig owns the native window (transparency, framebuffer access), renders with **WebGPU** (Dawn or wgpu-native — research picks), own widget tree that MCP can read and drive.   — Jorik, 2026-12-05
+D10 Base layout and styling match Ableton Live at the start (panel/module views); piano roll, animations, automation and envelopes are where we go beyond it. Over time the UI streamlines into a general tool for any sound-like media.   — Jorik, 2026-12-05
+D11 Plugin formats hosted: **VST3, AU, CLAP**, plus our own **native 3DAW plugin format** (Zig, MCP access built in). No VST2, no LV2 for now.   — Jorik, 2026-12-05
+D12 FX chains are **racks with a node view**: Ableton-style racks/parallel chains by default, one click flips the same rack into a node graph (routing, modulation). One data model, two views.   — Jorik, 2026-12-05
+D13 **MCP server built into every 3DAW instance**, localhost by default, token required for remote. Exposes project model, engine, the full UI tree, input injection and screenshots — this is the modding SDK surface and the automated UI/UX/workflow test harness.   — Jorik, 2026-12-05
+
+## Collaboration
+
+D14 Multiplayer is **live co-editing** (Figma-style): everyone edits at once, changes merge via a CRDT, presence cursors; audio/media files sync P2P in the background.   — Jorik, 2026-12-05
+D15 Transport is **iroh / QUIC** bundled in the install: direct peer connections, NAT hole-punching, relay fallback, join by sharing a ticket/link. No setup, no port forwarding.   — Jorik, 2026-12-05
+
+## Built-in tools
+
+D16 Built-in FX suite v1: delay; EQ with a FabFilter-class feature set + built-in spectrogram; compressor with sidechain; pitch correction; shaper (volume/pan/filter/time); sound-goodizer.   — Jorik, 2026-12-05 (initial brief)
+D17 Shapers (ShaperBox-/Gross Beat-class) exist **both** as timeline lanes on clips/tracks (tempo-synced, drawn like automation) **and** as a rack device — same engine.   — Jorik, 2026-12-05
+D18 Pitch correction: start on **pYIN detection + Rubber Band** (GPL-compatible), ship it, then replace with our own Zig DSP tuned for the classic hard-tune sound.   — Jorik, 2026-12-05
+D19 Sound-goodizer = a **one-knob macro rack preset** built from our own devices (multiband comp + saturation + limiter); users can open it up.   — Jorik, 2026-12-05
+D20 Export: every format Ableton Live 12 exports (audio formats, stems, MIDI) plus `.als` project read/write where feasible.   — Jorik, 2026-12-05, "export in any ableton possible formats"
+
+## Process
+
+D21 **Milestone 1** proves the core loop: Zig engine, arrangement timeline, record + play audio clips, one built-in FX device, MCP control of all of it.   — Jorik, 2026-12-05
+D22 Spec is formed from **research and experiment threads** (see `RESEARCH.md`); every feature gets an experiment and a test before it is called done.   — Jorik, 2026-12-05, "research and experiments threads outputs form the spec as well"
+D23 Docs: spec + decisions as Markdown in this repo; design palette is a live HTML page generated from `design/tokens.json`, the same token file the app will load.   — Jorik, 2026-12-05
+D24 UX is inferred from research on design and transitions in audio apps; findings become motion/interaction tokens and spec rules.   — Jorik, 2026-12-05
+
+## Assumed (default, say if not)
+
+A1  Platforms: macOS (Apple Silicon) first, Windows second, Linux later.
+A2  Ghidra / RE MCP: not planned. Nothing in the plan needs it (`.als` is plain XML). Reopen only for interop with an undocumented format we have the right to inspect — that is a new decision. ("rea" in the brief is unresolved: REAPER? radare2? IDA?)
+A3  Zig 0.16 (installed) is the toolchain; pin the version in `build.zig.zon`.
+
+## Out of scope
+
+- Decompiling Ableton Live or any proprietary binary.
+- Copying third-party UI artwork, trade dress or trademarks.
+- VST2 and LV2 hosting (for now).
+- Linux in v1.
+
+## Stop and ask if
+
+- Work would contradict a decision above, or reality shows one cannot hold (cite which, why).
+- Anything outward-facing is next: making the repo public, running public relays, publishing builds.
+- A license conflict appears (a dependency incompatible with AGPL-3).
+- A new decision changes cost, people, data exposure or other systems.
+- Tests or experiments fail in a way this log doesn't cover.

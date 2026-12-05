@@ -1,0 +1,272 @@
+<title>3DAW Palette</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;650&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+/* Layout: one column of token sections under a live mini-arrangement preview; page chrome reuses the app's own theme values. */
+:root {
+  --bg: #1c1d1f; --panel: #26272a; --raised: #303135; --inset: #161719; --line: #0f1011;
+  --fg: #e6e6e3; --fg2: #a4a5a8; --dim: #6b6c71; --accent: #f2a33a;
+  --f-ui: Inter, "SF Pro Text", system-ui, sans-serif;
+  --f-val: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+  --f-disp: "Space Grotesk", Inter, system-ui, sans-serif;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
+  --bg: #c9cacd; --panel: #d6d7d9; --raised: #bfc0c3; --inset: #e9e9ea; --line: #9fa0a4;
+  --fg: #151618; --fg2: #45464a; --dim: #7b7c80; --accent: #c46f00; color-scheme: light; } }
+:root[data-theme="light"] {
+  --bg: #c9cacd; --panel: #d6d7d9; --raised: #bfc0c3; --inset: #e9e9ea; --line: #9fa0a4;
+  --fg: #151618; --fg2: #45464a; --dim: #7b7c80; --accent: #c46f00; color-scheme: light; }
+
+body { background: var(--bg); color: var(--fg); font: 13px/1.5 var(--f-ui); }
+.wrap { max-width: 1080px; margin: 0 auto; padding-block: 28px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 36px; }
+header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 16px; }
+h1 { font: 600 28px/1.1 var(--f-disp); margin: 0; letter-spacing: -0.01em; }
+h1 small { display: block; font: 400 12px/1.4 var(--f-val); color: var(--fg2); margin-top: 6px; letter-spacing: 0; }
+h2 { font: 600 15px/1.2 var(--f-disp); margin: 0 0 12px; text-wrap: balance; }
+h2 span { font: 400 11px var(--f-val); color: var(--dim); margin-left: 8px; }
+p.note { margin: 0 0 12px; color: var(--fg2); max-width: 65ch; }
+.seg { display: inline-flex; background: var(--inset); border: 1px solid var(--line); border-radius: 4px; padding: 2px; }
+.seg button { font: 500 11px var(--f-ui); color: var(--fg2); background: none; border: 0; padding: 5px 10px; border-radius: 3px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--raised); color: var(--fg); }
+button:focus-visible, .sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* App preview uses app tokens injected as --t-* */
+.app { background: var(--t-bg-app); border: 1px solid var(--t-line-divider); border-radius: 4px; overflow: hidden; font: 11px var(--f-ui); color: var(--t-text-primary); }
+.bar { height: 26px; display: flex; align-items: center; gap: 10px; padding: 0 8px; background: var(--t-surface-raised); border-bottom: 1px solid var(--t-line-divider); }
+.bar .lcd { font: 500 12px var(--f-val); background: var(--t-surface-inset); padding: 2px 8px; border-radius: 2px; color: var(--t-text-primary); }
+.bar .dot { width: 10px; height: 10px; border-radius: 50%; }
+.bar .grow { flex: 1; }
+.bar .peer { font-size: 10px; padding: 1px 6px; border-radius: 999px; color: #111; }
+.arr { display: grid; grid-template-columns: 112px 1fr; }
+.th { background: var(--t-surface-raised); border-bottom: 1px solid var(--t-line-divider); border-right: 1px solid var(--t-line-divider); padding: 4px 6px; display: flex; flex-direction: column; gap: 2px; }
+.th b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.th i { font-style: normal; color: var(--t-text-secondary); font-size: 10px; }
+.lane { position: relative; border-bottom: 1px solid var(--t-line-divider); background-color: var(--t-surface-inset);
+  background-image: repeating-linear-gradient(90deg, var(--t-line-grid-bar) 0 1px, transparent 1px 25%),
+                    repeating-linear-gradient(90deg, var(--t-line-grid) 0 1px, transparent 1px 6.25%); overflow: hidden; }
+.clip { position: absolute; top: 3px; bottom: 3px; border-radius: 2px; overflow: hidden; }
+.clip .nm { font-size: 10px; color: #111; padding: 0 4px; background: rgba(255,255,255,.18); white-space: nowrap; }
+.clip svg { position: absolute; inset: 14px 0 0; width: 100%; height: calc(100% - 14px); }
+.ph { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--t-text-primary); left: 0; pointer-events: none; }
+.cursor { position: absolute; font-size: 10px; color: #111; padding: 0 5px; border-radius: 2px 2px 2px 0; white-space: nowrap; }
+.sel { position: absolute; top: 0; bottom: 0; background: var(--t-accent-soft); outline: 1px solid var(--t-accent); }
+.lanesvg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.preview-scroll { overflow-x: auto; }
+.preview-scroll .app { min-width: 640px; }
+
+/* Swatches */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.sw { display: grid; grid-template-columns: 40px 1fr; gap: 10px; align-items: center; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; text-align: left; color: inherit; font: inherit; min-width: 0; }
+.sw .chip { width: 40px; height: 40px; border-radius: 3px; border: 1px solid rgba(127,127,127,.35); }
+.sw .meta { min-width: 0; display: grid; }
+.sw code { font: 500 11px var(--f-val); }
+.sw .hex { font: 400 11px var(--f-val); color: var(--fg2); }
+.sw .use { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clips { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+.clips .sw { grid-template-columns: 1fr; padding: 0; overflow: hidden; gap: 0; }
+.clips .chip { width: 100%; height: 30px; border: 0; border-radius: 0; }
+.clips .hex { padding: 3px 5px; font-size: 10px; }
+@media (max-width: 560px) { .clips { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.meter { height: 14px; border-radius: 2px; border: 1px solid var(--line); }
+.scale { position: relative; height: 16px; font: 10px var(--f-val); color: var(--fg2); }
+.scale span { position: absolute; transform: translateX(-50%); }
+.scale span:first-child { transform: none; } .scale span:last-child { transform: translateX(-100%); }
+
+/* Type + space */
+.rows { display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.row { display: grid; grid-template-columns: 110px 70px 1fr; gap: 12px; align-items: baseline; padding: 8px 10px; background: var(--panel); min-width: 0; }
+.row code { font: 400 11px var(--f-val); color: var(--fg2); }
+.row .s { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bars { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; }
+.bars div { display: grid; gap: 4px; justify-items: center; font: 10px var(--f-val); color: var(--fg2); }
+.bars i { display: block; background: var(--accent); height: 22px; }
+
+/* Motion */
+.mot { display: grid; grid-template-columns: 90px 1fr 64px; gap: 10px; align-items: center; padding: 8px 10px; background: var(--panel); }
+.mot .track { position: relative; height: 18px; background: var(--inset); border-radius: 2px; }
+.mot .puck { position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 2px; background: var(--accent); }
+.mot .use { grid-column: 1 / -1; color: var(--dim); font-size: 11px; margin-top: -4px; }
+.mot button { font: 500 11px var(--f-ui); background: var(--raised); color: var(--fg); border: 1px solid var(--line); border-radius: 3px; padding: 4px 0; cursor: pointer; }
+ul.rules { margin: 0; padding-left: 18px; color: var(--fg2); max-width: 70ch; display: grid; gap: 4px; }
+.toast { position: fixed; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%); background: var(--raised); color: var(--fg); border: 1px solid var(--line); padding: 6px 12px; border-radius: 4px; font: 11px var(--f-val); }
+.err { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .ph { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>3DAW Palette<small id="meta">Loading design/tokens.json…</small></h1>
+    <div class="seg" role="group" aria-label="App theme shown on this page">
+      <button id="th-dark" aria-pressed="true">Studio Dark</button>
+      <button id="th-light" aria-pressed="false">Studio Light</button>
+    </div>
+  </header>
+
+  <section>
+    <h2>Arrangement preview <span>live, built from tokens</span></h2>
+    <p class="note">Ableton-baseline layout (D10) with the parts 3DAW adds: an automation lane, a shaper lane on a clip (D17) and collaborator presence (D14). The playhead moves with no easing, as the motion rules require.</p>
+    <div class="preview-scroll"><div class="app" id="app"></div></div>
+  </section>
+
+  <section>
+    <h2>Colour <span id="cnt"></span></h2>
+    <div class="grid" id="colors"></div>
+  </section>
+
+  <section>
+    <h2>Clip colours <span>16</span></h2>
+    <div class="clips" id="clips"></div>
+  </section>
+
+  <section>
+    <h2>Meter <span id="meterinfo"></span></h2>
+    <div class="meter" id="meter"></div>
+    <div class="scale" id="scale"></div>
+  </section>
+
+  <section>
+    <h2>Type <span>UI at real size</span></h2>
+    <div class="rows" id="type"></div>
+  </section>
+
+  <section>
+    <h2>Space, radius, sizes</h2>
+    <div class="bars" id="space"></div>
+    <div class="rows" id="sizes" style="margin-top:14px"></div>
+  </section>
+
+  <section>
+    <h2>Motion <span>press Play to compare</span></h2>
+    <div class="rows" id="motion"></div>
+    <h2 style="margin-top:18px">Motion rules</h2>
+    <ul class="rules" id="rules"></ul>
+  </section>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+let T = null, theme = "dark";
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, 1200); }
+function copy(hex) {
+  try { navigator.clipboard.writeText(hex).then(() => toast("Copied " + hex), () => toast(hex)); } catch (e) { toast(hex); }
+}
+function swatch(name, hex, use) {
+  return `<button class="sw" data-hex="${esc(hex)}" title="Copy ${esc(hex)}"><span class="chip" style="background:${esc(hex)}"></span>
+    <span class="meta"><code>${esc(name)}</code><span class="hex">${esc(hex)}</span><span class="use">${esc(use || "")}</span></span></button>`;
+}
+
+function applyAppVars() {
+  const app = $("app"), c = T.themes[theme].color;
+  for (const [k, v] of Object.entries(c)) app.style.setProperty("--t-" + k.replace(/\./g, "-"), v.value);
+}
+
+function wave(seed, n = 64) {
+  let d = "M0 50 ";
+  for (let i = 0; i <= n; i++) { const a = Math.abs(Math.sin(i * 0.7 + seed) * Math.sin(i * 0.13 + seed * 2)) * 44 + 4; d += `L${(i / n) * 100} ${50 - a} `; }
+  for (let i = n; i >= 0; i--) { const a = Math.abs(Math.sin(i * 0.7 + seed) * Math.sin(i * 0.13 + seed * 2)) * 44 + 4; d += `L${(i / n) * 100} ${50 + a} `; }
+  return d + "Z";
+}
+
+function renderApp() {
+  const c = T.themes[theme].color, cc = T.clipColors, h = T.size["track.height.default"].value;
+  const tracks = [
+    { name: "1 Drums", sub: "Audio · Drum Rack", clips: [[0, 24, 4], [25, 24, 4], [50, 49, 4]], ht: h },
+    { name: "2 Bass", sub: "Audio · Shaper lane", clips: [[12.5, 37, 1]], ht: h, shaper: true },
+    { name: "3 Vox", sub: "Audio · Pitch Fix", clips: [[25, 50, 7]], ht: h, sel: [37.5, 12.5] },
+    { name: "  Vox | Volume", sub: "Automation", auto: true, ht: Math.round(h * 0.75) },
+    { name: "4 Keys", sub: "MIDI · Instrument", clips: [[0, 12, 9], [50, 25, 9]], ht: T.size["track.height.min"].value }
+  ];
+  let rows = "";
+  tracks.forEach((t, i) => {
+    let inner = "";
+    if (t.sel) inner += `<div class="sel" style="left:${t.sel[0]}%;width:${t.sel[1]}%"></div>`;
+    (t.clips || []).forEach(([l, w, ci], j) => {
+      const col = cc[ci];
+      inner += `<div class="clip" style="left:${l}%;width:${w}%;background:${col}">` +
+        (t.ht > 30 ? `<div class="nm">${esc(t.name.replace(/^\d+ /, ""))} ${j + 1}</div><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="${wave(i * 3 + j)}" fill="rgba(0,0,0,.45)"/></svg>` : "") +
+        (t.shaper ? `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="inset:0;height:100%"><path d="${shaperPath()}" fill="none" stroke="${c["modulation"].value}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>` : "") +
+        `</div>`;
+    });
+    if (t.auto) inner += `<svg class="lanesvg" viewBox="0 0 100 100" preserveAspectRatio="none"><polyline points="0,70 25,70 37.5,25 62.5,25 75,80 100,55" fill="none" stroke="${c["automation"].value}" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>` +
+      [[25,70],[37.5,25],[62.5,25],[75,80]].map(([x,y]) => `<span style="position:absolute;left:calc(${x}% - 3px);top:calc(${y}% - 3px);width:6px;height:6px;border-radius:50%;background:${c["automation"].value}"></span>`).join("");
+    if (i === 2) inner += `<span class="cursor" style="left:58%;top:4px;background:${c["presence.1"].value}">Ana</span>`;
+    if (i === 0) inner += `<span class="cursor" style="left:81%;top:18px;background:${c["presence.2"].value}">Tom</span>`;
+    rows += `<div class="th" style="height:${t.ht}px"><b>${esc(t.name)}</b>${t.ht > 30 ? `<i>${esc(t.sub)}</i>` : ""}</div><div class="lane" style="height:${t.ht}px">${inner}</div>`;
+  });
+  $("app").innerHTML =
+    `<div class="bar"><span class="dot" style="background:${c["state.play"].value}"></span><span class="dot" style="background:${c["state.record"].value}"></span>
+      <span class="lcd" id="pos">1.1.1</span><span class="lcd">124.00</span><span class="grow"></span>
+      <span class="peer" style="background:${c["presence.1"].value}">Ana</span><span class="peer" style="background:${c["presence.2"].value}">Tom</span></div>
+     <div class="arr" style="position:relative">${rows}<div class="ph" id="ph" style="left:112px"></div></div>`;
+  applyAppVars();
+}
+function shaperPath() { let d = ""; for (let b = 0; b < 8; b++) { const x = b * 12.5; d += `${b ? "L" : "M"}${x} 90 L${x + 1} 15 C${x + 4} 15 ${x + 7} 60 ${x + 12.5} 90 `; } return d; }
+
+let t0 = performance.now();
+function tick(now) {
+  const ph = $("ph"), arr = ph && ph.parentElement;
+  if (ph && !reduced) {
+    const w = arr.clientWidth - 112, bpm = 124, bars = 4, len = bars * 4 * 60000 / bpm;
+    const p = ((now - t0) % len) / len;
+    ph.style.left = (112 + p * w) + "px";
+    const beat = Math.floor(p * bars * 4);
+    $("pos").textContent = `${Math.floor(beat / 4) + 1}.${(beat % 4) + 1}.1`;
+  }
+  requestAnimationFrame(tick);
+}
+
+function renderTokens() {
+  const c = T.themes[theme].color;
+  $("cnt").textContent = `${Object.keys(c).length} · ${T.themes[theme].label}`;
+  $("colors").innerHTML = Object.entries(c).map(([k, v]) => swatch(k, v.value, v.use)).join("");
+  $("clips").innerHTML = T.clipColors.map((h, i) => `<button class="sw" data-hex="${h}" title="Copy ${h}"><span class="chip" style="background:${h}"></span><span class="hex">${String(i + 1).padStart(2, "0")} ${h}</span></button>`).join("");
+  const st = T.meter.stops, lo = st[0].db, span = -lo;
+  $("meter").style.background = `linear-gradient(90deg, ${st.map(s => `${s.color} ${((s.db - lo) / span) * 100}%`).join(", ")})`;
+  $("scale").innerHTML = st.map(s => `<span style="left:${((s.db - lo) / span) * 100}%">${s.db} dB</span>`).join("");
+  $("meterinfo").textContent = `peak hold ${T.meter.peakHoldMs} ms · falloff ${T.meter.falloffDbPerSec} dB/s`;
+  const fam = T.type.family;
+  $("type").innerHTML = Object.entries(T.type.size).map(([k, v]) => {
+    const mono = k === "xl" || k === "micro";
+    return `<div class="row"><code>type.size.${k}</code><code>${v.value}px</code><span class="s" style="font-size:${v.value}px;font-family:${mono ? fam.value.value : fam.ui.value}">${mono ? "0:42.118 · −6.0 dB · 1.2 kHz" : esc(v.use)}</span></div>`;
+  }).join("");
+  $("space").innerHTML = Object.entries(T.space).map(([k, v]) => `<div><i style="width:${Math.max(v, 1)}px"></i>${k}·${v}</div>`).join("") +
+    Object.entries(T.radius).filter(([k]) => k !== "pill").map(([k, v]) => `<div><i style="width:28px;height:28px;border-radius:${v}px;background:var(--raised);border:1px solid var(--accent)"></i>r.${k}·${v}</div>`).join("");
+  $("sizes").innerHTML = Object.entries(T.size).map(([k, v]) => `<div class="row"><code>${esc(k)}</code><code>${v.value}px</code><span class="s">${esc(v.use)}</span></div>`).join("");
+  const ease = T.motion.easing;
+  $("motion").innerHTML = Object.entries(T.motion.duration).map(([k, v]) =>
+    `<div class="mot"><code>${k} · ${v.value}ms</code><div class="track"><span class="puck" id="pk-${k}"></span></div><button data-dur="${v.value}" data-k="${k}">Play</button><div class="use">${esc(v.use)}</div></div>`).join("") +
+    `<div class="mot"><code>easing</code><span style="color:var(--fg2);font:11px var(--f-val);grid-column:2 / -1">${Object.entries(ease).map(([k, v]) => `${k}: ${esc(v.value)}`).join(" · ")}</span></div>`;
+  $("rules").innerHTML = T.motion.rules.map(r => `<li>${esc(r)}</li>`).join("");
+}
+
+document.addEventListener("click", e => {
+  const sw = e.target.closest(".sw"); if (sw) return copy(sw.dataset.hex);
+  const b = e.target.closest("button[data-dur]");
+  if (b) {
+    const pk = $("pk-" + b.dataset.k), tr = pk.parentElement, d = reduced ? 0 : +b.dataset.dur;
+    const out = pk.dataset.out === "1", x = out ? 0 : tr.clientWidth - 18;
+    pk.style.transition = `transform ${d}ms ${T.motion.easing.standard.value}`;
+    pk.style.transform = `translateX(${x}px)`; pk.dataset.out = out ? "0" : "1";
+  }
+});
+["dark", "light"].forEach(k => $("th-" + k).addEventListener("click", () => {
+  theme = k; $("th-dark").setAttribute("aria-pressed", k === "dark"); $("th-light").setAttribute("aria-pressed", k === "light");
+  renderApp(); renderTokens();
+}));
+
+fetch("tokens.json").then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(j => {
+  T = j;
+  $("meta").textContent = `tokens v${j.$meta.version} · updated ${j.$meta.updated} · ${j.$meta.status}`;
+  renderApp(); renderTokens(); requestAnimationFrame(tick);
+}).catch(err => {
+  $("meta").innerHTML = `<span class="err">Could not load tokens.json (${esc(err.message)}). Serve the design folder over HTTP: <code>python3 -m http.server</code> in design/.</span>`;
+});
+</script>
