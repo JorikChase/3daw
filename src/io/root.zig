@@ -1,7 +1,19 @@
-//! src/io — M1 workstream stub. See docs/M1_PLAN.md for the interface this module must provide.
+//! src/io — WAV read/write, MediaStore, project folder save/load (WS-A for M1).
+//! `summary.zig` (waveform/spectral summaries, D49) is owned by the UI workstream.
 const std = @import("std");
 pub const core = @import("core");
 
-test "io stub" {
-    try std.testing.expect(true);
+pub const wav = @import("wav.zig");
+pub const media = @import("media.zig");
+pub const project_file = @import("project_file.zig");
+pub const summary = @import("summary.zig");
+
+pub const MediaStore = media.MediaStore;
+pub const Buffer = media.Buffer;
+
+test {
+    _ = wav;
+    _ = media;
+    _ = project_file;
+    _ = summary;
 }

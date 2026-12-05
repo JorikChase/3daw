@@ -1,7 +1,31 @@
-//! src/engine — M1 workstream stub. See docs/M1_PLAN.md for the interface this module must provide.
+//! src/engine — 3DAW realtime engine (WS-A, M1). See engine.zig for the thread model and
+//! docs/m1/WS-A.md for how to run and what is measured.
 const std = @import("std");
 pub const core = @import("core");
 
-test "engine stub" {
-    try std.testing.expect(true);
+pub const engine = @import("engine.zig");
+pub const graph = @import("graph.zig");
+pub const render = @import("render.zig");
+pub const record = @import("record.zig");
+pub const src = @import("src.zig");
+
+pub const Engine = engine.Engine;
+pub const Config = engine.Config;
+pub const TransportCmd = engine.TransportCmd;
+pub const Status = engine.Status;
+pub const TrackMeter = engine.TrackMeter;
+pub const Range = engine.Range;
+pub const RenderStats = engine.RenderStats;
+pub const Take = engine.Take;
+pub const Graph = graph.Graph;
+pub const renderToBuffers = engine.renderToBuffers;
+pub const renderOfflineTo = engine.renderOfflineTo;
+
+test {
+    _ = graph;
+    _ = render;
+    _ = record;
+    _ = src;
+    _ = engine;
+    _ = @import("tests.zig");
 }

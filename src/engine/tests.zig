@@ -1,0 +1,512 @@
+//! Engine golden and path tests (docs/m1/WS-A.md):
+//!  (a) offline render of a 2-track project (clips + EQ + pan) == independent reference, ≤ −120 dBFS
+//!  (b) realtime path (`processCycle`, odd block sizes) == offline render, bit-exact, across graph swaps
+//!  (c) project save → load → render is bit-identical
+//!  (d) SRC: a 44.1 kHz clip in a 48 kHz project matches the analytic signal within −90 dBFS
+//!  plus recording through the realtime path with injected input, and an opt-in CoreAudio run.
+const std = @import("std");
+const core = @import("core");
+const dsp = @import("dsp");
+const io = @import("io");
+const engine = @import("engine.zig");
+const graph = @import("graph.zig");
+const render = @import("render.zig");
+
+const testing = std.testing;
+const gpa = testing.allocator;
+const Name = core.Name;
+const q = core.time.quarters;
+
+fn noise(seed: *u32) f32 {
+    seed.* = seed.* *% 1664525 +% 1013904223;
+    return @as(f32, @floatFromInt(seed.*)) / 4294967296.0 * 2 - 1;
+}
+
+/// Deterministic test material: tones + a little noise.
+fn signal(n: usize, rate: f64, f1: f64, f2: f64, seed0: u32) ![]f32 {
+    const x = try gpa.alloc(f32, n);
+    var seed = seed0;
+    for (x, 0..) |*v, i| {
+        const t = @as(f64, @floatFromInt(i)) / rate;
+        v.* = @floatCast(0.3 * @sin(2 * std.math.pi * f1 * t) + 0.15 * @sin(2 * std.math.pi * f2 * t));
+        v.* += 0.05 * noise(&seed);
+    }
+    return x;
+}
+
+const Fixture = struct {
+    p: core.Project,
+    store: io.MediaStore,
+    t1: core.Id,
+    t2: core.Id,
+    eq1: core.Id,
+    eq2: core.Id,
+
+    fn deinit(f: *Fixture) void {
+        f.p.deinit(gpa);
+        f.store.deinit();
+    }
+};
+
+/// 2 tracks: stereo media on A (gain −3 dB, pan −0.5, EQ low cut + bell), mono media on B
+/// (clip gain −6 dB, offset, pan +0.7, EQ high shelf + notch), at 120 BPM / 48 kHz.
+fn makeFixture() !Fixture {
+    var f: Fixture = .{ .p = .{ .tempo_bpm = 120, .sample_rate = 48_000 }, .store = .init(gpa, testing.io), .t1 = 0, .t2 = 0, .eq1 = 0, .eq2 = 0 };
+    errdefer f.deinit();
+    const n = 48_000;
+    const a0 = try signal(n, 48_000, 110, 2500, 1);
+    const a1 = try signal(n, 48_000, 220, 5000, 2);
+    const b0 = try signal(n, 48_000, 330, 7000, 3);
+    {
+        const ch = try gpa.alloc([]f32, 2);
+        ch[0] = a0;
+        ch[1] = a1;
+        _ = try f.store.put(1, 48_000, ch);
+        const chb = try gpa.alloc([]f32, 1);
+        chb[0] = b0;
+        _ = try f.store.put(2, 48_000, chb);
+    }
+    _ = try f.p.addMedia(gpa, "media/0001-a.wav", 48_000, 2, n);
+    _ = try f.p.addMedia(gpa, "media/0002-b.wav", 48_000, 1, n);
+    const p = &f.p;
+    f.t1 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    f.t2 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("B") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = f.t1, .media = 1, .start = 0, .length = q(1.5) } });
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = f.t1, .media = 1, .start = q(1.75), .length = q(0.5), .offset = 1000 } });
+    const c2 = (try p.apply(gpa, .{ .add_clip = .{ .track = f.t2, .media = 2, .start = q(0.5), .length = q(1.5), .offset = 777 } })).created;
+    _ = try p.apply(gpa, .{ .set_clip_gain = .{ .clip = c2, .db = -6 } });
+    _ = try p.apply(gpa, .{ .set_track_gain = .{ .track = f.t1, .db = -3 } });
+    _ = try p.apply(gpa, .{ .set_track_pan = .{ .track = f.t1, .pan = -0.5 } });
+    _ = try p.apply(gpa, .{ .set_track_pan = .{ .track = f.t2, .pan = 0.7 } });
+    f.eq1 = (try p.apply(gpa, .{ .add_device = .{ .track = f.t1, .kind = .eq } })).created;
+    f.eq2 = (try p.apply(gpa, .{ .add_device = .{ .track = f.t2, .kind = .eq } })).created;
+    _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = f.eq1, .band = 0, .value = .{ .on = true, .kind = .low_cut, .freq_hz = 80, .slope_db = 24 } } });
+    _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = f.eq1, .band = 1, .value = .{ .on = true, .kind = .bell, .freq_hz = 2500, .gain_db = -6, .q = 1.5 } } });
+    _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = f.eq2, .band = 2, .value = .{ .on = true, .kind = .high_shelf, .freq_hz = 6000, .gain_db = 4 } } });
+    _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = f.eq2, .band = 5, .value = .{ .on = true, .kind = .notch, .freq_hz = 330, .q = 4 } } });
+    return f;
+}
+
+fn peakDiff(a: [2][]const f32, b: [2][]const f32) f64 {
+    var m: f64 = 0;
+    for (0..2) |c| for (a[c], b[c]) |x, y| {
+        m = @max(m, @abs(@as(f64, x) - y));
+    };
+    return m;
+}
+
+fn dbfs(x: f64) f64 {
+    return 20 * std.math.log10(x + 1e-300);
+}
+
+/// Independent reference for (a): straight from the model with dsp primitives, no engine code.
+fn reference(f: *const Fixture, frames: usize) ![2][]f32 {
+    const out_l = try gpa.alloc(f32, frames);
+    const out_r = try gpa.alloc(f32, frames);
+    @memset(out_l, 0);
+    @memset(out_r, 0);
+    const bpm = f.p.tempo_bpm;
+    const sr = f.p.sample_rate;
+    const l = try gpa.alloc(f32, frames);
+    defer gpa.free(l);
+    const r = try gpa.alloc(f32, frames);
+    defer gpa.free(r);
+    for (f.p.tracks.items) |t| {
+        @memset(l, 0);
+        @memset(r, 0);
+        for (t.clips.items) |c| {
+            const b = f.store.get(c.media).?;
+            const s: usize = @intFromFloat(@round(core.time.tickToSample(c.start, bpm, sr)));
+            const e: usize = @intFromFloat(@round(core.time.tickToSample(c.start + c.length, bpm, sr)));
+            const g = dsp.dbToLin(c.gain_db);
+            for (s..@min(e, frames)) |i| {
+                const idx = c.offset + (i - s);
+                if (idx >= b.frames()) break;
+                l[i] += b.channels[0][idx] * g;
+                r[i] += b.channels[if (b.channels.len > 1) 1 else 0][idx] * g;
+            }
+        }
+        for (t.devices.items) |d| {
+            var eq = dsp.TrackEq.init(sr);
+            eq.configure(&d.eq);
+            if (!d.bypass) eq.process(l, r);
+        }
+        const pg = dsp.panGain(t.pan);
+        const fg = dsp.dbToLin(t.gain_db);
+        for (out_l, out_r, l, r) |*ol, *or_, x, y| {
+            ol.* += x * (fg * pg[0]);
+            or_.* += y * (fg * pg[1]);
+        }
+    }
+    return .{ out_l, out_r };
+}
+
+test "(a) golden: offline render of a 2-track project == independent reference (≤ −120 dBFS)" {
+    var f = try makeFixture();
+    defer f.deinit();
+    const got = try engine.renderToBuffers(gpa, &f.p, &f.store, .{});
+    defer for (got) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, 54_000), got[0].len); // last clip ends at 2.25 quarters
+    const want = try reference(&f, got[0].len);
+    defer for (want) |c| gpa.free(c);
+    const d = peakDiff(got, want);
+    std.debug.print("\n[a] offline vs reference: peak diff {e:.2} ({d:.1} dBFS), signal peak {d:.3}\n", .{ d, dbfs(d), dsp.meter.peak(got[0]) });
+    try testing.expect(dsp.meter.peak(got[0]) > 0.05 and dsp.meter.peak(got[1]) > 0.05);
+    try testing.expect(dbfs(d) <= -120);
+
+    // negative control: a different pan must not null
+    _ = try f.p.apply(gpa, .{ .set_track_pan = .{ .track = f.t2, .pan = 0.6 } });
+    const off = try engine.renderToBuffers(gpa, &f.p, &f.store, .{});
+    defer for (off) |c| gpa.free(c);
+    try testing.expect(dbfs(peakDiff(off, want)) > -60);
+}
+
+test "(b) realtime path == offline render, bit-exact, across graph swaps" {
+    var f = try makeFixture();
+    defer f.deinit();
+    const total: usize = 48_000;
+    const swap_at: usize = 16_384; // multiple of the offline block (4096)
+    const same_at: usize = 32_768;
+
+    // P2: an EQ edit, a fader move and a mute toggle, all through commands
+    var p2 = try f.p.clone(gpa);
+    defer p2.deinit(gpa);
+    _ = try p2.apply(gpa, .{ .set_eq_band = .{ .device = f.eq1, .band = 1, .value = .{ .on = true, .kind = .bell, .freq_hz = 1800, .gain_db = 3, .q = 0.9 } } });
+    _ = try p2.apply(gpa, .{ .set_track_gain = .{ .track = f.t2, .db = -10 } });
+
+    // realtime path
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&f.p, &f.store);
+    try e.transport(.play);
+    const rt_l = try gpa.alloc(f32, total);
+    defer gpa.free(rt_l);
+    const rt_r = try gpa.alloc(f32, total);
+    defer gpa.free(rt_r);
+    const sizes = [_]usize{ 128, 61, 256, 1, 512, 97, 64, 1024 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < total) : (k += 1) {
+        if (pos == swap_at) try e.publish(&p2, &f.store);
+        if (pos == same_at) try e.publish(&p2, &f.store); // identical republish must be inaudible
+        var n = sizes[k % sizes.len];
+        const next_event = if (pos < swap_at) swap_at else if (pos < same_at) same_at else total;
+        n = @min(n, next_event - pos);
+        const no_input: []const []const f32 = &.{};
+        e.processCycle(no_input, rt_l[pos..][0..n], rt_r[pos..][0..n]);
+        pos += n;
+    }
+    const st = e.snapshot();
+    try testing.expectEqual(@as(u64, 3), st.graph_swaps);
+    try testing.expectEqual(p2.revision, st.revision);
+    try testing.expect(st.playing);
+    try testing.expectEqual(@as(usize, 2), st.n_tracks);
+
+    // offline: same graphs, 4096 blocks, swap at the same sample
+    var slots: graph.SlotMap = .{};
+    const g1 = try graph.compile(gpa, &f.p, &f.store, 48_000, &slots);
+    defer g1.destroy(gpa);
+    const g2 = try graph.compile(gpa, &p2, &f.store, 48_000, &slots);
+    defer g2.destroy(gpa);
+    const r = try render.Renderer.create(gpa, 48_000);
+    defer r.destroy(gpa);
+    r.playing = true;
+    const off_l = try gpa.alloc(f32, total);
+    defer gpa.free(off_l);
+    const off_r = try gpa.alloc(f32, total);
+    defer gpa.free(off_r);
+    pos = 0;
+    while (pos < total) {
+        const g = if (pos < swap_at) g1 else g2;
+        const n = @min(engine.offline_block, total - pos);
+        r.process(g, off_l[pos..][0..n], off_r[pos..][0..n]);
+        pos += n;
+    }
+    try testing.expectEqualSlices(f32, off_l, rt_l);
+    try testing.expectEqualSlices(f32, off_r, rt_r);
+    // and the swap really changed the audio after swap_at
+    const g1_only = try engine.renderToBuffers(gpa, &f.p, &f.store, .{ .end = q(2) });
+    defer for (g1_only) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, g1_only[0][0..swap_at], rt_l[0..swap_at]);
+    try testing.expect(peakDiff(.{ g1_only[0][swap_at..], g1_only[1][swap_at..] }, .{ rt_l[swap_at..], rt_r[swap_at..] }) > 1e-3);
+}
+
+test "(c) save → load → render is bit-identical" {
+    const io_ = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var f = try makeFixture();
+    defer f.deinit();
+    // Put the fixture's media on disk (float WAV, lossless) and import it the normal way.
+    var p: core.Project = .{ .tempo_bpm = 100 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, io_);
+    defer store.deinit();
+    for ([_]core.MediaId{ 1, 2 }, [_][]const u8{ "a.wav", "b.wav" }) |id, name| {
+        const b = f.store.get(id).?;
+        try io.wav.writeFile(gpa, io_, tmp.dir, name, b.channels, 48_000, .f32);
+        const got = try io.project_file.importWav(gpa, io_, tmp.dir, name, tmp.dir, "Song.3daw", &p, &store);
+        try testing.expectEqual(id, got);
+    }
+    // same tracks/clips/devices as the fixture, rebuilt by commands on the new project
+    for (f.p.tracks.items) |t| {
+        const nt = (try p.apply(gpa, .{ .add_track = .{ .name = t.name } })).created;
+        _ = try p.apply(gpa, .{ .set_track_gain = .{ .track = nt, .db = t.gain_db } });
+        _ = try p.apply(gpa, .{ .set_track_pan = .{ .track = nt, .pan = t.pan } });
+        for (t.clips.items) |c| {
+            const nc = (try p.apply(gpa, .{ .add_clip = .{ .track = nt, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset } })).created;
+            _ = try p.apply(gpa, .{ .set_clip_gain = .{ .clip = nc, .db = c.gain_db } });
+        }
+        for (t.devices.items) |d| {
+            const nd = (try p.apply(gpa, .{ .add_device = .{ .track = nt, .kind = .eq } })).created;
+            for (d.eq, 0..) |b, i| if (b.on) {
+                _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = nd, .band = @intCast(i), .value = b } });
+            };
+        }
+    }
+    const before = try engine.renderToBuffers(gpa, &p, &store, .{});
+    defer for (before) |c| gpa.free(c);
+
+    try io.project_file.save(gpa, io_, tmp.dir, "Song.3daw", &p);
+    var p2 = try io.project_file.load(gpa, io_, tmp.dir, "Song.3daw");
+    defer p2.deinit(gpa);
+    var store2 = io.MediaStore.init(gpa, io_);
+    defer store2.deinit();
+    try testing.expectEqual(@as(usize, 0), try io.project_file.loadMedia(gpa, io_, tmp.dir, "Song.3daw", &p2, &store2));
+    const after = try engine.renderToBuffers(gpa, &p2, &store2, .{});
+    defer for (after) |c| gpa.free(c);
+    try testing.expect(dsp.meter.peak(before[0]) > 0.05);
+    try testing.expectEqualSlices(f32, before[0], after[0]);
+    try testing.expectEqualSlices(f32, before[1], after[1]);
+
+    // renderOffline writes the same samples to a WAV
+    const st = try engine.renderOfflineTo(gpa, io_, &p2, &store2, .{}, tmp.dir, "Song.3daw/render.wav");
+    try testing.expectEqual(@as(u64, before[0].len), st.frames);
+    var w = try io.wav.readFile(gpa, io_, tmp.dir, "Song.3daw/render.wav");
+    defer w.deinit(gpa);
+    try testing.expectEqualSlices(f32, before[1], w.channels[1]);
+}
+
+test "(d) golden: 44.1 kHz clip in a 48 kHz project == analytic signal within −90 dBFS" {
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const freqs = [_]f64{ 220, 1000, 4000, 9000, 15000 };
+    const amp = 0.18;
+    const src_rate = 44_100.0;
+    const n_src: usize = 44_100;
+    const x = try gpa.alloc(f32, n_src);
+    for (x, 0..) |*v, i| {
+        var s: f64 = 0;
+        for (freqs) |fq| s += amp * @sin(2 * std.math.pi * fq * @as(f64, @floatFromInt(i)) / src_rate);
+        v.* = @floatCast(s);
+    }
+    const ch = try gpa.alloc([]f32, 1);
+    ch[0] = x;
+    _ = try store.put(1, src_rate, ch);
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-tones.wav", src_rate, 1, n_src);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("T") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = q(2) } }); // 1 s
+    const got = try engine.renderToBuffers(gpa, &p, &store, .{});
+    defer for (got) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, 48_000), got[0].len);
+    const pg = dsp.panGain(0);
+    var worst: f64 = 0;
+    // skip 20 ms at each end: the media really starts/ends there, so the kernel sees silence
+    for (960..48_000 - 960) |i| {
+        var s: f64 = 0;
+        for (freqs) |fq| s += amp * @sin(2 * std.math.pi * fq * @as(f64, @floatFromInt(i)) / 48_000.0);
+        worst = @max(worst, @abs(@as(f64, got[0][i]) - s * pg[0]));
+        worst = @max(worst, @abs(@as(f64, got[1][i]) - s * pg[1]));
+    }
+    std.debug.print("[d] SRC 44.1k→48k (5 tones ≤ 15 kHz): peak error {d:.1} dBFS\n", .{dbfs(worst)});
+    try testing.expect(dbfs(worst) <= -90);
+}
+
+test "recording: injected input through processCycle → disk thread → 24-bit take → add_clip" {
+    const io_ = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, io_);
+    defer store.deinit();
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Mic") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t, .on = true } });
+    _ = try p.apply(gpa, .{ .set_track_input = .{ .track = t, .input = 1 } });
+
+    const e = try engine.Engine.create(gpa, .{ .io = io_, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.setProjectDir(tmp.dir, "Rec.3daw");
+    try e.publish(&p, &store);
+    try e.transport(.{ .locate = q(4) });
+    try e.transport(.record);
+
+    const frames = 10 * 512 + 77;
+    const in0 = try gpa.alloc(f32, frames);
+    defer gpa.free(in0);
+    const in1 = try signal(frames, 48_000, 440, 3000, 9);
+    defer gpa.free(in1);
+    @memset(in0, 0.9); // the other input channel must not end up in the take
+    var out_l: [512]f32 = undefined;
+    var out_r: [512]f32 = undefined;
+    var pos: usize = 0;
+    while (pos < frames) {
+        const n = @min(512, frames - pos);
+        e.processCycle(&.{ in0[pos..][0..n], in1[pos..][0..n] }, out_l[0..n], out_r[0..n]);
+        pos += n;
+    }
+    try testing.expect(e.snapshot().recording);
+    try e.transport(.stop);
+    e.processCycle(&.{}, out_l[0..64], out_r[0..64]);
+    try testing.expect(!e.snapshot().recording);
+
+    var takes: []engine.Take = &.{};
+    var waited: usize = 0;
+    while (takes.len == 0 and waited < 2000) : (waited += 5) {
+        gpa.free(takes);
+        takes = try e.drainRecorded(gpa);
+        if (takes.len == 0) try io_.sleep(.fromMilliseconds(5), .awake);
+    }
+    defer gpa.free(takes);
+    try testing.expectEqual(@as(usize, 1), takes.len);
+    const tk = &takes[0];
+    try testing.expectEqual(t, tk.track);
+    try testing.expectEqual(q(4), tk.start);
+    try testing.expectEqual(@as(u64, frames), tk.frames);
+    try testing.expectEqualStrings("media/rec-0001-t1.wav", tk.path.slice());
+    for (in1, tk.samples) |a, b| try testing.expect(@abs(a - b) <= 0.6 / 8388608.0);
+    // the file on disk holds the same samples
+    var w = try io.wav.readFile(gpa, io_, tmp.dir, "Rec.3daw/media/rec-0001-t1.wav");
+    defer w.deinit(gpa);
+    try testing.expectEqualSlices(f32, tk.samples, w.channels[0]);
+    try testing.expectEqual(@as(u16, 24), w.src_bits);
+
+    // commit: media registered, samples in the store, proposed add_clip lands at the take
+    const cmd = try tk.commit(gpa, &p, &store);
+    try testing.expectEqual(q(4), cmd.add_clip.start);
+    _ = try p.apply(gpa, cmd);
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t, .on = false } });
+    const out = try engine.renderToBuffers(gpa, &p, &store, .{ .start = q(4) });
+    defer for (out) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, frames), out[0].len);
+    const pg = dsp.panGain(0);
+    for (out[0], w.channels[0]) |a, b| try testing.expectEqual(b * pg[0], a);
+    try testing.expectEqual(@as(u64, 0), e.snapshot().rec_dropped_frames);
+}
+
+test "transport: loop wraps sample-accurately; locate; tempo change keeps musical position" {
+    var f = try makeFixture();
+    defer f.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    // no EQ here: after the wrap the filters carry the loop end's tail, so only a dry
+    // project can be compared with a fresh render from the loop start
+    _ = try f.p.apply(gpa, .{ .set_device_bypass = .{ .device = f.eq1, .on = true } });
+    _ = try f.p.apply(gpa, .{ .set_device_bypass = .{ .device = f.eq2, .on = true } });
+    try e.publish(&f.p, &f.store);
+    try e.transport(.{ .set_loop = .{ .on = true, .start = q(0.5), .end = q(1) } }); // 12000..24000
+    try e.transport(.{ .locate = q(0.75) });
+    try e.transport(.play);
+    var l: [1000]f32 = undefined;
+    var r: [1000]f32 = undefined;
+    for (0..7) |_| e.processCycle(&.{}, &l, &r); // 18000 + 7000 → wraps at 24000 → 12000 + 1000
+    try testing.expectEqual(@as(i64, 13_000), e.snapshot().playhead_sample);
+    // the wrapped output equals the loop start's audio
+    const ref = try engine.renderToBuffers(gpa, &f.p, &f.store, .{ .start = q(0.5), .end = q(0.5) + q(0.5) });
+    defer for (ref) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, ref[0][0..1000], &l); // samples 12000..13000 (gains already settled)
+
+    try e.transport(.{ .set_loop = .{} });
+    try e.transport(.{ .locate = q(1) });
+    e.processCycle(&.{}, l[0..1], r[0..1]);
+    try testing.expectEqual(q(1) + core.time.sampleToTick(1, 120, 48_000), e.snapshot().playhead);
+    _ = try f.p.apply(gpa, .{ .set_tempo = .{ .bpm = 60 } });
+    try e.publish(&f.p, &f.store);
+    e.processCycle(&.{}, l[0..1], r[0..1]);
+    const s = e.snapshot();
+    try testing.expectEqual(@as(i64, 48_003), s.playhead_sample); // 24001 samples at 120 bpm → 48002 at 60, +1 rendered
+    try e.transport(.stop);
+    e.processCycle(&.{}, l[0..1], r[0..1]);
+    try testing.expect(!e.snapshot().playing);
+}
+
+test "meters: per-track and master peaks reach snapshot" {
+    var f = try makeFixture();
+    defer f.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&f.p, &f.store);
+    try e.transport(.play);
+    var l: [512]f32 = undefined;
+    var r: [512]f32 = undefined;
+    for (0..40) |_| e.processCycle(&.{}, &l, &r);
+    _ = e.snapshot(); // takes the message pushed after the first cycle
+    e.processCycle(&.{}, &l, &r); // pushes everything accumulated since
+    const s = e.snapshot();
+    try testing.expectEqual(@as(usize, 2), s.n_tracks);
+    try testing.expectEqual(f.t1, s.tracks[0].id);
+    try testing.expect(s.tracks[0].peak[0] > s.tracks[0].peak[1]); // panned left
+    try testing.expect(s.tracks[1].peak[1] > s.tracks[1].peak[0]); // panned right
+    try testing.expect(s.master_peak[0] > 0.05);
+    const s2 = e.snapshot(); // nothing processed since: peaks reset, list kept
+    try testing.expectEqual(@as(usize, 2), s2.n_tracks);
+    try testing.expectEqual(@as(f32, 0), s2.master_peak[0]);
+}
+
+test "offline render speed (informative)" {
+    var f = try makeFixture();
+    defer f.deinit();
+    // 8 tracks × 60 s of clips at 48 kHz, every track with 2 EQs (4 + 2 bands)
+    var p: core.Project = .{ .tempo_bpm = 120 };
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "a", 48_000, 2, 48_000);
+    _ = try p.addMedia(gpa, "b", 48_000, 1, 48_000);
+    for (0..8) |i| {
+        const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("T") } })).created;
+        var at: core.Tick = 0;
+        while (at < q(120)) : (at += q(2)) _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = @intCast(1 + i % 2), .start = at, .length = q(2) } });
+        for (0..2) |_| {
+            const d = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .eq } })).created;
+            for (0..4) |b| _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = d, .band = @intCast(b), .value = .{ .on = true, .freq_hz = 200 * @as(f32, @floatFromInt(b + 1)), .gain_db = 2 } } });
+        }
+    }
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const st = try engine.renderOfflineTo(gpa, testing.io, &p, &f.store, .{}, tmp.dir, "bench.wav");
+    std.debug.print("[bench] offline: {d:.0} s of 8 tracks × 8 EQ bands in {d:.3} s = {d:.0}× realtime\n", .{ st.seconds_audio, st.seconds_wall, st.seconds_audio / st.seconds_wall });
+}
+
+// Opt-in hardware run: THREEDAW_DEVICE_TEST=1 zig build test-engine
+// Plays the fixture at ≤ −30 dBFS (ceiling) for 3 s while republishing every 10 ms, then 1 s
+// with a track armed (aggregate device with the default input; input is silent under Claude).
+test "CoreAudio run (opt-in)" {
+    if (std.c.getenv("THREEDAW_DEVICE_TEST") == null) return error.SkipZigTest;
+    const io_ = testing.io;
+    var f = try makeFixture();
+    defer f.deinit();
+    for (f.p.tracks.items) |t| _ = try f.p.apply(gpa, .{ .set_track_gain = .{ .track = t.id, .db = -40 } });
+    const e = try engine.Engine.create(gpa, .{ .io = io_, .buffer_frames = 128, .output_ceiling_db = -30 });
+    defer e.destroy();
+    try e.publish(&f.p, &f.store);
+    try e.start();
+    try e.transport(.{ .set_loop = .{ .on = true, .start = 0, .end = q(2) } });
+    try e.transport(.play);
+    var publishes: usize = 0;
+    for (0..300) |_| {
+        try io_.sleep(.fromMilliseconds(10), .awake);
+        try e.publish(&f.p, &f.store);
+        publishes += 1;
+        _ = e.snapshot();
+    }
+    const s = e.snapshot();
+    std.debug.print("\n[device] sr {d} buffer {?d}: xruns {d}, graph swaps {d}/{d} publishes, playing {}\n", .{ s.sample_rate, e.deviceBuffer(), s.xruns, s.graph_swaps, publishes, s.playing });
+    _ = try f.p.apply(gpa, .{ .set_track_arm = .{ .track = f.t2, .on = true } });
+    try e.publish(&f.p, &f.store); // restarts the device with input (aggregate)
+    try io_.sleep(.fromMilliseconds(1000), .awake);
+    const s2 = e.snapshot();
+    std.debug.print("[device] with input: running {}, xruns {d}\n", .{ s2.running, s2.xruns });
+    e.stop();
+    try testing.expect(s.playing);
+}

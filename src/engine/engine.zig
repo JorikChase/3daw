@@ -1,0 +1,577 @@
+//! 3DAW engine (M1): CoreAudio I/O (R3), graph publishing, transport, meters, recording,
+//! offline render. Threads (docs/M1_PLAN.md):
+//!  - control/UI thread: `create`, `publish`, `transport`, `snapshot`, `drainRecorded`,
+//!    `renderOffline`, `start`/`stop`. Compiles graphs and frees retired ones.
+//!  - audio thread: CoreAudio IOProc → `processCycle`. Never allocates, locks or makes syscalls.
+//!  - disk thread: `record.Recorder.threadMain`, writes takes as 24-bit WAV.
+//! Tests without hardware call `processCycle` directly with injected input: it is exactly the
+//! function the IOProc calls.
+const std = @import("std");
+const core = @import("core");
+const dsp = @import("dsp");
+const io_mod = @import("io");
+const ca = @import("ca.zig");
+const graph = @import("graph.zig");
+const render = @import("render.zig");
+const record = @import("record.zig");
+const Io = std.Io;
+
+pub const Graph = graph.Graph;
+pub const Renderer = render.Renderer;
+pub const Take = record.Take;
+pub const max_tracks = graph.max_tracks;
+pub const max_block = graph.max_block;
+pub const max_inputs = 16;
+
+pub const TransportCmd = union(enum) {
+    play,
+    /// Stops playback and recording (finishing the takes).
+    stop,
+    locate: core.Tick,
+    /// Start recording armed tracks at the playhead (starts playback too).
+    record,
+    set_loop: render.Loop,
+};
+
+pub const Config = struct {
+    io: Io,
+    /// null: the default output device's nominal rate (48 kHz when `device == .none`).
+    sample_rate: ?f64 = null,
+    buffer_frames: u32 = 128,
+    device: enum { coreaudio, none } = .coreaudio,
+    /// Hard clamp on what reaches the device (tests use −30). Offline render is never clamped.
+    output_ceiling_db: f32 = 0,
+};
+
+pub const TrackMeter = struct { id: core.Id, peak: [2]f32 };
+
+pub const Status = struct {
+    playhead: core.Tick = 0,
+    playhead_sample: i64 = 0,
+    playing: bool = false,
+    recording: bool = false,
+    running: bool = false,
+    sample_rate: f64 = 0,
+    /// Revision of the core.Project the audio thread is playing.
+    revision: u64 = 0,
+    n_tracks: usize = 0,
+    tracks: [max_tracks]TrackMeter = undefined,
+    /// Peak since the previous snapshot (linear).
+    master_peak: [2]f32 = .{ 0, 0 },
+    xruns: u64 = 0,
+    rec_dropped_frames: u64 = 0,
+    rec_errors: u64 = 0,
+    graph_swaps: u64 = 0,
+
+    pub fn trackMeters(s: *const Status) []const TrackMeter {
+        return s.tracks[0..s.n_tracks];
+    }
+};
+
+const MeterMsg = struct {
+    n: u16 = 0,
+    ids: [max_tracks]core.Id = undefined,
+    peaks: [max_tracks][2]f32 = undefined,
+    master: [2]f32 = .{ 0, 0 },
+};
+
+const meter_ring = 4;
+
+const RecTrack = struct { track: core.Id, input: u8, ending: bool = false };
+
+/// Everything the audio thread touches. Allocated and pre-touched before the device starts.
+const Rt = struct {
+    renderer: *Renderer,
+    slot: core.rt.Slot(Graph) = .{},
+    graph: *Graph,
+    cmds: core.rt.Spsc(TransportCmd, 256) = .{},
+    meters: core.rt.Spsc(MeterMsg, meter_ring) = .{},
+    rec_ring: *record.Ring,
+    // recording (audio thread only)
+    recording: bool = false,
+    take: u32 = 0,
+    rec: [record.max_rec_tracks]RecTrack = undefined,
+    n_rec: usize = 0,
+    // published to other threads
+    playhead_sample: std.atomic.Value(i64) = .init(0),
+    playhead_tick: std.atomic.Value(i64) = .init(0),
+    playing: std.atomic.Value(bool) = .init(false),
+    recording_a: std.atomic.Value(bool) = .init(false),
+    revision: std.atomic.Value(u64) = .init(0),
+    rec_dropped: std.atomic.Value(u64) = .init(0),
+    overloads: std.atomic.Value(u64) = .init(0),
+    discontinuities: std.atomic.Value(u64) = .init(0),
+    callbacks: std.atomic.Value(u64) = .init(0),
+    // device side
+    ceiling: f32 = 1,
+    expected_out_time: f64 = -1,
+    in_bufs: [max_inputs][max_block]f32 = undefined,
+    out: [2][max_block]f32 = undefined,
+    zeros: [max_block]f32 = undefined,
+    msg: MeterMsg = .{},
+};
+
+const Device = struct {
+    dev: ca.AudioObjectID = 0,
+    aggregate: ?ca.AudioObjectID = null,
+    proc_id: ca.AudioDeviceIOProcID = null,
+    has_input: bool = false,
+};
+
+pub const Engine = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    cfg: Config,
+    sample_rate: f64,
+    rt: *Rt,
+    rec_ring: *record.Ring,
+    recorder: *record.Recorder,
+    rec_thread: ?std.Thread = null,
+    slots: graph.SlotMap = .{},
+    device: ?Device = null,
+    published_armed: bool = false,
+    last_meter: MeterMsg = .{},
+
+    pub fn create(gpa: std.mem.Allocator, cfg: Config) !*Engine {
+        const sr: f64 = cfg.sample_rate orelse switch (cfg.device) {
+            .none => 48_000,
+            .coreaudio => blk: {
+                const out = ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_output, ca.scope_global) catch break :blk 48_000;
+                break :blk ca.get(f64, out, ca.prop.nominal_sample_rate, ca.scope_global) catch 48_000;
+            },
+        };
+        const e = try gpa.create(Engine);
+        errdefer gpa.destroy(e);
+        e.* = .{ .gpa = gpa, .io = cfg.io, .cfg = cfg, .sample_rate = sr, .rt = undefined, .rec_ring = undefined, .recorder = undefined };
+
+        const renderer = try Renderer.create(gpa, sr);
+        errdefer renderer.destroy(gpa);
+        var empty: core.Project = .{};
+        const g0 = try graph.compile(gpa, &empty, null, sr, &e.slots);
+        errdefer g0.destroy(gpa);
+        e.rec_ring = try gpa.create(record.Ring);
+        errdefer gpa.destroy(e.rec_ring);
+        e.rec_ring.* = .{};
+        e.rt = try gpa.create(Rt);
+        errdefer gpa.destroy(e.rt);
+        e.rt.* = .{ .renderer = renderer, .graph = g0, .rec_ring = e.rec_ring };
+        @memset(std.mem.sliceAsBytes(&e.rt.in_bufs), 0);
+        @memset(std.mem.sliceAsBytes(&e.rt.out), 0);
+        @memset(&e.rt.zeros, 0);
+        e.rt.ceiling = @min(1, dsp.dbToLin(cfg.output_ceiling_db));
+        renderer.graphChanged(g0);
+
+        e.recorder = try gpa.create(record.Recorder);
+        errdefer gpa.destroy(e.recorder);
+        e.recorder.* = .{ .gpa = gpa, .io = cfg.io, .ring = e.rec_ring };
+        e.rec_thread = try std.Thread.spawn(.{}, record.Recorder.threadMain, .{e.recorder});
+        return e;
+    }
+
+    pub fn destroy(e: *Engine) void {
+        e.stop();
+        e.recorder.running.store(false, .release);
+        if (e.rec_thread) |t| t.join();
+        e.recorder.deinit();
+        e.gpa.destroy(e.recorder);
+        while (e.rt.slot.drainRetired()) |g| g.destroy(e.gpa);
+        if (e.rt.slot.pending.swap(null, .acq_rel)) |g| g.destroy(e.gpa);
+        e.rt.graph.destroy(e.gpa);
+        e.rt.renderer.destroy(e.gpa);
+        e.gpa.destroy(e.rt);
+        e.gpa.destroy(e.rec_ring);
+        e.gpa.destroy(e);
+    }
+
+    // ------------------------------------------------------------ control thread API
+
+    /// Compile `project` against `media` and hand it to the audio thread (lock-free swap).
+    /// Restarts the device when record-arming changes whether input is needed.
+    pub fn publish(e: *Engine, project: *const core.Project, media: *const io_mod.MediaStore) !void {
+        const g = try graph.compile(e.gpa, project, media, e.sample_rate, &e.slots);
+        const armed = g.anyArmed();
+        if (e.rt.slot.publish(g)) |stale| stale.destroy(e.gpa);
+        e.collect();
+        if (armed != e.published_armed) {
+            e.published_armed = armed;
+            if (e.device) |d| if (d.has_input != armed) {
+                e.stop();
+                try e.start();
+            };
+        }
+    }
+
+    /// Free graphs the audio thread retired. Called by publish/snapshot; cheap.
+    pub fn collect(e: *Engine) void {
+        while (e.rt.slot.drainRetired()) |old| old.destroy(e.gpa);
+    }
+
+    pub fn transport(e: *Engine, cmd: TransportCmd) error{QueueFull}!void {
+        if (!e.rt.cmds.push(cmd)) return error.QueueFull;
+    }
+
+    pub fn snapshot(e: *Engine) Status {
+        e.collect();
+        var s: Status = .{
+            .playhead = e.rt.playhead_tick.load(.acquire),
+            .playhead_sample = e.rt.playhead_sample.load(.acquire),
+            .playing = e.rt.playing.load(.acquire),
+            .recording = e.rt.recording_a.load(.acquire),
+            .running = e.device != null,
+            .sample_rate = e.sample_rate,
+            .revision = e.rt.revision.load(.acquire),
+            .xruns = e.rt.overloads.load(.monotonic) + e.rt.discontinuities.load(.monotonic),
+            .rec_dropped_frames = e.rt.rec_dropped.load(.monotonic),
+            .rec_errors = e.recorder.errors.load(.monotonic),
+            .graph_swaps = e.rt.slot.swaps.load(.monotonic),
+        };
+        // Merge every meter message since the last snapshot (max per track id).
+        var got = false;
+        var acc: MeterMsg = .{};
+        while (e.rt.meters.pop()) |m| {
+            if (!got) {
+                acc = m;
+                got = true;
+                continue;
+            }
+            // newest track list wins; carry peaks over by position when ids match
+            var merged = m;
+            for (0..m.n) |i| if (i < acc.n and acc.ids[i] == m.ids[i]) m_max(&merged.peaks[i], acc.peaks[i]);
+            m_max(&merged.master, acc.master);
+            acc = merged;
+        }
+        if (!got) {
+            // nothing new: report the last track list with zero peaks
+            acc = e.last_meter;
+            for (acc.peaks[0..acc.n]) |*p| p.* = .{ 0, 0 };
+            acc.master = .{ 0, 0 };
+        }
+        e.last_meter = acc;
+        s.n_tracks = acc.n;
+        for (0..acc.n) |i| s.tracks[i] = .{ .id = acc.ids[i], .peak = acc.peaks[i] };
+        s.master_peak = acc.master;
+        return s;
+    }
+
+    /// Finished takes (caller owns the slice and each Take; see `Take.commit`).
+    pub fn drainRecorded(e: *Engine, gpa: std.mem.Allocator) ![]Take {
+        return e.recorder.takeDone(gpa);
+    }
+
+    /// Recordings go to `<dir>/<project_folder>/media/` (created if missing).
+    pub fn setProjectDir(e: *Engine, dir: Io.Dir, project_folder: []const u8) !void {
+        var pd = try dir.createDirPathOpen(e.io, project_folder, .{});
+        defer pd.close(e.io);
+        const md = try pd.createDirPathOpen(e.io, io_mod.project_file.media_dir, .{});
+        e.recorder.setDir(md);
+    }
+
+    /// Render `range` of `project` to a 32-bit float stereo WAV at the project's sample rate,
+    /// with the same process function the audio thread uses. `out_path` is relative to cwd
+    /// or absolute.
+    pub fn renderOffline(e: *Engine, project: *const core.Project, media: *const io_mod.MediaStore, range: Range, out_path: []const u8) !RenderStats {
+        return renderOfflineTo(e.gpa, e.io, project, media, range, Io.Dir.cwd(), out_path);
+    }
+
+    // ------------------------------------------------------------ device
+
+    pub fn start(e: *Engine) !void {
+        if (e.device != null) return;
+        if (e.cfg.device == .none) return error.NoDevice;
+        var d: Device = .{};
+        const out = try ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_output, ca.scope_global);
+        d.dev = out;
+        if (e.published_armed) {
+            const in = try ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_input, ca.scope_global);
+            if (in != out) {
+                var in_uid: [256:0]u8 = @splat(0);
+                var out_uid: [256:0]u8 = @splat(0);
+                _ = try ca.getString(in, ca.prop.device_uid, &in_uid);
+                _ = try ca.getString(out, ca.prop.device_uid, &out_uid);
+                const agg = try ca.createAggregate(&in_uid, &out_uid);
+                d.aggregate = agg;
+                d.dev = agg;
+                try e.io.sleep(.fromMilliseconds(200), .awake); // aggregate publishes its streams
+            }
+            d.has_input = true;
+        }
+        errdefer if (d.aggregate) |a| {
+            _ = ca.AudioHardwareDestroyAggregateDevice(a);
+        };
+        const sr = try ca.get(f64, d.dev, ca.prop.nominal_sample_rate, ca.scope_global);
+        if (sr != e.sample_rate) {
+            ca.set(f64, d.dev, ca.prop.nominal_sample_rate, ca.scope_global, e.sample_rate) catch {};
+            try e.io.sleep(.fromMilliseconds(100), .awake);
+            if (try ca.get(f64, d.dev, ca.prop.nominal_sample_rate, ca.scope_global) != e.sample_rate) return error.SampleRateMismatch;
+        }
+        ca.set(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global, e.cfg.buffer_frames) catch {};
+        e.rt.expected_out_time = -1;
+        try ca.check(ca.AudioDeviceCreateIOProcID(d.dev, ioProc, e.rt, &d.proc_id), "CreateIOProcID");
+        errdefer _ = ca.AudioDeviceDestroyIOProcID(d.dev, d.proc_id);
+        const over = ca.AudioObjectPropertyAddress{ .mSelector = ca.prop.processor_overload, .mScope = ca.scope_global };
+        _ = ca.AudioObjectAddPropertyListener(d.dev, &over, overloadListener, e.rt);
+        try ca.check(ca.AudioDeviceStart(d.dev, d.proc_id), "AudioDeviceStart");
+        e.device = d;
+    }
+
+    pub fn stop(e: *Engine) void {
+        const d = e.device orelse return;
+        _ = ca.AudioDeviceStop(d.dev, d.proc_id);
+        const over = ca.AudioObjectPropertyAddress{ .mSelector = ca.prop.processor_overload, .mScope = ca.scope_global };
+        _ = ca.AudioObjectRemovePropertyListener(d.dev, &over, overloadListener, e.rt);
+        _ = ca.AudioDeviceDestroyIOProcID(d.dev, d.proc_id);
+        if (d.aggregate) |a| _ = ca.AudioHardwareDestroyAggregateDevice(a);
+        e.device = null;
+    }
+
+    /// Actual device buffer size (frames), when running.
+    pub fn deviceBuffer(e: *Engine) ?u32 {
+        const d = e.device orelse return null;
+        return ca.get(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global) catch null;
+    }
+
+    // ------------------------------------------------------------ audio thread
+
+    /// One audio cycle: pick up a new graph, apply transport commands, queue recorded input,
+    /// render, publish meters/playhead. RT-safe. `inputs` are the device input channels
+    /// (deinterleaved, each ≥ out_l.len frames). The IOProc calls this; so do the tests.
+    pub fn processCycle(e: *Engine, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
+        cycle(e.rt, inputs, out_l, out_r);
+    }
+};
+
+fn m_max(a: *[2]f32, b: [2]f32) void {
+    a.* = .{ @max(a[0], b[0]), @max(a[1], b[1]) };
+}
+
+fn cycle(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
+    var off: usize = 0;
+    while (off < out_l.len) {
+        const n = @min(max_block, out_l.len - off);
+        var ins: [max_inputs][]const f32 = undefined;
+        const ni = @min(inputs.len, max_inputs);
+        for (0..ni) |k| ins[k] = inputs[k][off..][0..n];
+        cycleChunk(rt, ins[0..ni], out_l[off..][0..n], out_r[off..][0..n]);
+        off += n;
+    }
+}
+
+fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
+    const r = rt.renderer;
+    const prev = rt.graph;
+    rt.graph = rt.slot.acquire(rt.graph);
+    const g = rt.graph;
+    if (g != prev) r.graphChanged(g);
+
+    while (rt.cmds.pop()) |cmd| switch (cmd) {
+        .play => r.playing = true,
+        .stop => {
+            if (rt.recording) stopRec(rt);
+            r.playing = false;
+        },
+        .locate => |t| if (!rt.recording) {
+            r.pos = g.tickToSample(t);
+        },
+        .record => if (!rt.recording) {
+            r.playing = true;
+            startRec(rt, g);
+        },
+        .set_loop => |l| r.loop = l,
+    };
+
+    if (rt.recording) pushRec(rt, inputs, out_l.len);
+    flushRecEnds(rt);
+
+    r.process(g, out_l, out_r);
+
+    // Meters accumulate in the renderer's state and are pushed only when the UI has taken the
+    // previous message, so one message always covers everything since the last snapshot
+    // (a snapshot shows peaks up to one snapshot interval old).
+    if (rt.meters.freeSlots() == meter_ring) {
+        const m = &rt.msg;
+        m.n = @intCast(g.tracks.len);
+        for (g.tracks, 0..) |t, i| {
+            const st = &r.states[t.slot];
+            m.ids[i] = t.id;
+            m.peaks[i] = st.peak;
+            st.peak = .{ 0, 0 };
+        }
+        m.master = r.master_peak;
+        r.master_peak = .{ 0, 0 };
+        _ = rt.meters.push(m.*);
+    }
+    rt.playhead_sample.store(r.pos, .release);
+    rt.playhead_tick.store(g.sampleToTick(r.pos), .release);
+    rt.playing.store(r.playing, .release);
+    rt.recording_a.store(rt.recording, .release);
+    rt.revision.store(g.revision, .release);
+}
+
+fn startRec(rt: *Rt, g: *const Graph) void {
+    const r = rt.renderer;
+    rt.take +%= 1;
+    rt.n_rec = 0;
+    for (g.tracks) |t| {
+        if (!t.armed or rt.n_rec == record.max_rec_tracks) continue;
+        const ok = rt.rec_ring.push(.{ .kind = .begin, .take = rt.take, .track = t.id, .pos = r.pos, .start_tick = g.sampleToTick(r.pos), .sample_rate = r.sample_rate });
+        if (!ok) continue;
+        rt.rec[rt.n_rec] = .{ .track = t.id, .input = t.input };
+        rt.n_rec += 1;
+    }
+    rt.recording = true;
+    r.record_lock = true;
+}
+
+fn pushRec(rt: *Rt, inputs: []const []const f32, n: usize) void {
+    const pos = rt.renderer.pos;
+    for (rt.rec[0..rt.n_rec]) |rec| {
+        if (rec.ending) continue;
+        const src = if (rec.input < inputs.len) inputs[rec.input] else rt.zeros[0..n];
+        var off: usize = 0;
+        while (off < n) {
+            const k = @min(record.chunk_frames, n - off);
+            var c: record.Chunk = .{ .kind = .data, .take = rt.take, .track = rec.track, .pos = pos + @as(i64, @intCast(off)), .n = @intCast(k) };
+            @memcpy(c.data[0..k], src[off..][0..k]);
+            if (!rt.rec_ring.push(c)) _ = rt.rec_dropped.fetchAdd(k, .monotonic);
+            off += k;
+        }
+    }
+}
+
+fn stopRec(rt: *Rt) void {
+    for (rt.rec[0..rt.n_rec]) |*rec| rec.ending = true;
+    rt.recording = false;
+    rt.renderer.record_lock = false;
+    flushRecEnds(rt);
+}
+
+/// Push `end` markers; ones that do not fit are retried next cycle.
+fn flushRecEnds(rt: *Rt) void {
+    var i: usize = 0;
+    while (i < rt.n_rec) {
+        const rec = rt.rec[i];
+        if (rec.ending and rt.rec_ring.push(.{ .kind = .end, .take = rt.take, .track = rec.track, .pos = rt.renderer.pos })) {
+            rt.rec[i] = rt.rec[rt.n_rec - 1];
+            rt.n_rec -= 1;
+        } else i += 1;
+    }
+}
+
+fn ioProc(
+    _: ca.AudioObjectID,
+    _: *const ca.AudioTimeStamp,
+    in_data: *const ca.AudioBufferList,
+    _: *const ca.AudioTimeStamp,
+    out_data: *ca.AudioBufferList,
+    out_time: *const ca.AudioTimeStamp,
+    client: ?*anyopaque,
+) callconv(.c) ca.OSStatus {
+    const rt: *Rt = @ptrCast(@alignCast(client.?));
+    const obufs = out_data.buffers();
+    if (obufs.len == 0 or obufs[0].mData == null) return 0;
+    const och = @max(obufs[0].mNumberChannels, 1);
+    const n: usize = obufs[0].mDataByteSize / (4 * och);
+    if (n == 0 or n > max_block) {
+        for (obufs) |b| if (b.mData) |p| @memset(@as([*]u8, @ptrCast(p))[0..b.mDataByteSize], 0);
+        return 0;
+    }
+    if (rt.expected_out_time >= 0 and @abs(out_time.mSampleTime - rt.expected_out_time) > 0.5) _ = rt.discontinuities.fetchAdd(1, .monotonic);
+    rt.expected_out_time = out_time.mSampleTime + @as(f64, @floatFromInt(n));
+
+    // Deinterleave every input stream's channels, in order, into in_bufs.
+    var ins: [max_inputs][]const f32 = undefined;
+    var ni: usize = 0;
+    for (in_data.buffers()) |b| {
+        const p: [*]const f32 = @ptrCast(@alignCast(b.mData orelse continue));
+        const ich = @max(b.mNumberChannels, 1);
+        const avail = @min(n, b.mDataByteSize / (4 * ich));
+        for (0..ich) |c| {
+            if (ni == max_inputs) break;
+            const dst = &rt.in_bufs[ni];
+            for (0..avail) |i| dst[i] = p[i * ich + c];
+            @memset(dst[avail..n], 0);
+            ins[ni] = dst[0..n];
+            ni += 1;
+        }
+    }
+
+    const l = rt.out[0][0..n];
+    const r = rt.out[1][0..n];
+    cycle(rt, ins[0..ni], l, r);
+
+    const ceil = rt.ceiling;
+    for (obufs) |b| {
+        const p: [*]f32 = @ptrCast(@alignCast(b.mData orelse continue));
+        const ch = @max(b.mNumberChannels, 1);
+        for (0..n) |i| {
+            for (0..ch) |c| {
+                const v = if (c % 2 == 0) l[i] else r[i];
+                p[i * ch + c] = if (std.math.isNan(v)) 0 else std.math.clamp(v, -ceil, ceil);
+            }
+        }
+    }
+    _ = rt.callbacks.fetchAdd(1, .monotonic);
+    return 0;
+}
+
+fn overloadListener(_: ca.AudioObjectID, _: u32, _: [*]const ca.AudioObjectPropertyAddress, client: ?*anyopaque) callconv(.c) ca.OSStatus {
+    const rt: *Rt = @ptrCast(@alignCast(client.?));
+    _ = rt.overloads.fetchAdd(1, .monotonic);
+    return 0;
+}
+
+// ---------------------------------------------------------------- offline render
+
+pub const Range = struct {
+    start: core.Tick = 0,
+    /// null: end of the last clip.
+    end: ?core.Tick = null,
+};
+
+pub const RenderStats = struct { frames: u64, sample_rate: f64, seconds_audio: f64, seconds_wall: f64 };
+
+pub const offline_block = 4096;
+
+pub fn projectEnd(p: *const core.Project) core.Tick {
+    var e: core.Tick = 0;
+    for (p.tracks.items) |t| for (t.clips.items) |c| {
+        e = @max(e, c.start + c.length);
+    };
+    return e;
+}
+
+/// Render to two owned channel buffers (caller frees both) at the project's sample rate.
+pub fn renderToBuffers(gpa: std.mem.Allocator, project: *const core.Project, media: *const io_mod.MediaStore, range: Range) ![2][]f32 {
+    var slots: graph.SlotMap = .{};
+    const g = try graph.compile(gpa, project, media, project.sample_rate, &slots);
+    defer g.destroy(gpa);
+    const r = try Renderer.create(gpa, project.sample_rate);
+    defer r.destroy(gpa);
+    r.graphChanged(g);
+    const end_tick = range.end orelse projectEnd(project);
+    const s0 = g.tickToSample(range.start);
+    const s1 = g.tickToSample(end_tick);
+    const frames: usize = @intCast(@max(s1 - s0, 0));
+    const l = try gpa.alloc(f32, frames);
+    errdefer gpa.free(l);
+    const rr = try gpa.alloc(f32, frames);
+    errdefer gpa.free(rr);
+    r.pos = s0;
+    r.playing = true;
+    var i: usize = 0;
+    while (i < frames) {
+        const n = @min(offline_block, frames - i);
+        r.process(g, l[i..][0..n], rr[i..][0..n]);
+        i += n;
+    }
+    return .{ l, rr };
+}
+
+pub fn renderOfflineTo(gpa: std.mem.Allocator, io: Io, project: *const core.Project, media: *const io_mod.MediaStore, range: Range, dir: Io.Dir, out_path: []const u8) !RenderStats {
+    const t0 = Io.Clock.awake.now(io);
+    const ch = try renderToBuffers(gpa, project, media, range);
+    defer for (ch) |c| gpa.free(c);
+    const wall: f64 = @floatFromInt(t0.durationTo(Io.Clock.awake.now(io)).nanoseconds);
+    try io_mod.wav.writeFile(gpa, io, dir, out_path, &.{ ch[0], ch[1] }, @intFromFloat(project.sample_rate), .f32);
+    return .{ .frames = ch[0].len, .sample_rate = project.sample_rate, .seconds_audio = @as(f64, @floatFromInt(ch[0].len)) / project.sample_rate, .seconds_wall = wall / 1e9 };
+}
