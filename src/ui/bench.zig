@@ -274,7 +274,7 @@ pub fn main() !void {
             const v: f32 = @floatCast(0.5 + 0.45 * @sin(el * 3 + @as(f64, @floatFromInt(i))));
             m.* = .{ .peak = .{ v, v * 0.9 } };
         }
-        const status: ui.Status = .{ .playhead = core.time.quarters(el * 2), .playing = true, .loop_on = true, .loop_start = 0, .loop_end = 16 * tpq, .meters = meters, .master = .{ .peak = .{ 0.7, 0.6 } } };
+        const status: ui.Status = .{ .playhead = core.time.quarters(el * 2), .playing = true, .loop_on = true, .loop_start = 0, .loop_end = 16 * tpq, .meters = meters, .master = .{ .peak = .{ 0.7, 0.6 } }, .message = "Bench: 200 tracks, 8525 clips, 3 peers", .severity = .info };
 
         if (o.selftest and visible_frames == 40) {
             // inject through the same queue as OS input: click Play, press V, Cmd+T

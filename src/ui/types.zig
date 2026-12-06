@@ -20,7 +20,13 @@ pub const Status = struct {
     master: Meter = .{},
     /// Optional engine load 0..1 shown in the transport bar.
     cpu: f32 = 0,
+    /// One-line status shown in the transport bar (.als import summary, preview errors,
+    /// render done …). The UI copies it each frame; empty = nothing shown.
+    message: []const u8 = "",
+    severity: Severity = .info,
 };
+
+pub const Severity = enum { info, warn, err };
 
 pub const Transport = union(enum) {
     play,

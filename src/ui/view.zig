@@ -149,6 +149,11 @@ pub const Layout = struct {
 
 pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, loop: Rect, position: Rect, tempo: Rect, meter: Rect, cpu: Rect };
 
+/// Status line: between the view-mode label and the Share/Join buttons.
+pub fn statusRect(L: Layout) Rect {
+    return .{ .x = 600, .y = 10, .w = @max(0, L.w - 392 - 12 - 600 - 70), .h = 22 };
+}
+
 pub fn transportRects(L: Layout) TransportRects {
     const y = 8;
     return .{
@@ -316,6 +321,7 @@ pub const View = struct {
     peers: std.ArrayList(T.Peer) = .empty,
     presence_arena: std.heap.ArenaAllocator = undefined,
     local_sel: [1]Id = .{0},
+    message_buf: [512]u8 = undefined,
     drag: Drag = .none,
     drag_serial: u32 = 1,
     pointer: [2]f32 = .{ -1, -1 },
@@ -381,6 +387,31 @@ pub const View = struct {
             e.file_drop.paths = paths;
         }
         try v.events.append(v.gpa, e);
+    }
+
+    /// Select a track, show its devices, and scroll it into view (⌘K track rows, MCP). The
+    /// row is centred when it is off-screen; nothing scrolls when it is already fully visible.
+    pub fn revealTrack(v: *View, p: *const core.Project, id: Id) bool {
+        const ti = p.trackIndex(id) orelse return false;
+        v.sel_track = id;
+        v.sel_clip = null;
+        v.sel_device = null;
+        v.sel_shape = null;
+        v.sel_point = null;
+        const L = v.layout();
+        const top = @as(f32, @floatFromInt(ti)) * L.track_h;
+        if (top < v.scroll_y or top + L.track_h > v.scroll_y + L.arr.h)
+            v.scroll_y = @max(0, top - (L.arr.h - L.track_h) / 2);
+        v.clampScroll(L, p);
+        // bring its first clip into view horizontally if it is off-screen
+        const tr = &p.tracks.items[ti];
+        if (tr.clips.items.len > 0) {
+            var first_start = tr.clips.items[0].start;
+            for (tr.clips.items) |c| first_start = @min(first_start, c.start);
+            const x = v.tickToX(L, first_start);
+            if (x < L.lanes.x or x > L.lanes.x + L.lanes.w - 40) v.scroll_x = @max(0, x - L.lanes.x + v.scroll_x - 40);
+        }
+        return true;
     }
 
     /// What to send to peers (D14): pointer over the arrangement in model terms + selection.
@@ -540,6 +571,9 @@ pub const View = struct {
         v.meters.clearRetainingCapacity();
         v.meters.appendSlice(v.gpa, status.meters) catch {};
         v.status.meters = v.meters.items;
+        const ml = @min(status.message.len, v.message_buf.len);
+        @memcpy(v.message_buf[0..ml], status.message[0..ml]);
+        v.status.message = v.message_buf[0..ml];
 
         // selection may point at deleted things (undo, MCP)
         if (v.sel_clip) |c| if (p.findClip(c) == null) {
@@ -1004,6 +1038,16 @@ pub const View = struct {
         // view mode + cpu + master meter
         const vm = std.fmt.bufPrint(&buf, "View: {s} (V)", .{modeLabel(p.view_mode)}) catch "";
         e.text(.xs_medium, vm, 472, 25, t.text_secondary, full);
+        if (s.message.len > 0) {
+            const mr = statusRect(L);
+            const col = switch (s.severity) {
+                .info => t.text_secondary,
+                .warn => t.state_warn,
+                .err => t.state_record,
+            };
+            e.rect(.{ .x = mr.x, .y = mr.y + 8, .w = 6, .h = 6 }, col, 3, full);
+            e.text(.xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr);
+        }
         if (s.cpu > 0) {
             const cpu = std.fmt.bufPrint(&buf, "CPU {d:.0}%", .{s.cpu * 100}) catch "";
             e.text(.micro, cpu, R.cpu.x, R.cpu.y + 15, if (s.cpu > 0.8) t.state_warn else t.text_dim, full);
@@ -1414,6 +1458,14 @@ pub const View = struct {
         const bbs = core.time.toBbs(s.playhead, p.beats_per_bar);
         try put(w, &first, filter, .{ .id = "transport.position", .parent = "transport", .role = "textfield", .name = "Position", .rect = R.position, .visible = true, .value = try F(&b2, "{{\"current\":{d},\"unit\":\"tick\",\"display\":\"{d}.{d}.{d}\"}}", .{ s.playhead, bbs.bar, bbs.beat, bbs.six }) });
         try put(w, &first, filter, .{ .id = "transport.tempo", .parent = "transport", .role = "slider", .name = "Tempo", .rect = R.tempo, .visible = true, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":20,\"max\":999,\"unit\":\"bpm\"}}", .{p.tempo_bpm}), .actions = "[\"drag\"]" });
+        {
+            var mb: [640]u8 = undefined;
+            var mw: std.Io.Writer = .fixed(&mb);
+            try mw.writeAll("{\"current\":");
+            try jsonStr(&mw, s.message);
+            try mw.print(",\"severity\":\"{s}\"}}", .{@tagName(s.severity)});
+            try put(w, &first, filter, .{ .id = "transport.status", .parent = "transport", .role = "status", .name = "Status", .rect = statusRect(L), .visible = s.message.len > 0, .value = mw.buffered() });
+        }
         try put(w, &first, filter, .{ .id = "transport.meter", .parent = "transport", .role = "meter", .name = "Master", .rect = R.meter, .visible = true, .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ s.master.peak[0], s.master.peak[1] }) });
 
         try put(w, &first, filter, .{ .id = "arrangement", .parent = "app", .role = "panel", .name = "Arrangement", .rect = L.arr, .visible = true, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}), .value = try F(&b2, "{{\"tracks\":{d}}}", .{p.tracks.items.len}) });

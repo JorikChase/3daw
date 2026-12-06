@@ -117,3 +117,15 @@ Tests:
 - Headless test 21: tree bounds at 5 sizes and scales (transport at y = 0, header at x = 0, device
   panel flush with the bottom, background instance = window in px).
 Not tested: a second display with a different backing scale (one display here).
+
+## Phase B1 asks (2026-12-06)
+- `ui.Status.message` (+ `severity: .info|.warn|.err`): one line in the transport bar between the
+  view-mode label and Share/Join, with a coloured dot (info: text, warn: `state.warn`, err:
+  `state.record`). It is copied each frame; tree node `transport.status` has
+  value `{current, severity}`.
+- `win.revealTrack(id) bool` (also `View.revealTrack(p, id)`): selects the track (the device panel
+  follows), clears clip/shape selection, centres the row vertically if it is off-screen and brings
+  its first clip into view. Uses the project from the last frame. Use it for ⌘K `.track` rows.
+- Text over MCP: `win.inject(.{ .text = .{ .text = "…" } })` already works (copied on inject,
+  same queue as OS input). A `ui_type` tool sends Cmd+K as `.key{.k, cmd}`, then `.text` events.
+  Backspace/Enter/arrows are `.key` events. Covered by headless test 22.

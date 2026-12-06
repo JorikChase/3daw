@@ -47,6 +47,9 @@ pub const NoGpuWindow = struct {
     pub fn frameWith(_: *NoGpuWindow, _: *const core.Project, _: T.Status, _: T.Presence) []const T.Request {
         return &.{};
     }
+    pub fn revealTrack(_: *NoGpuWindow, _: core.Id) bool {
+        return false;
+    }
     pub fn localPresence(_: *NoGpuWindow) T.LocalPresence {
         return .{};
     }
@@ -222,6 +225,13 @@ const GpuWindow = struct {
         w.last = w.gpu.render(w.view.drawList(), w.clear);
         w.last_cpu_ms = @as(f64, @floatFromInt(t1 - t0 + w.last.encode_ns + w.last.submit_ns + w.last.present_ns)) / 1e6;
         return reqs;
+    }
+
+    /// Select a track, scroll it into view and show its devices (⌘K track rows).
+    /// Uses the project passed to the last frame; false if the track is not there.
+    pub fn revealTrack(w: *GpuWindow, id: core.Id) bool {
+        const p = w.view.project orelse return false;
+        return w.view.revealTrack(p, id);
     }
 
     /// Pointer position + selection in model terms, to send to peers (D14).

@@ -771,3 +771,44 @@ test "layout at several window sizes: transport at y=0, header column at x=0, pa
         try testing.expectEqual(sz[1] * sz[2], bg.rect[3]);
     }
 }
+
+test "B1: status message in the transport bar + tree; revealTrack; typed text via inject drives cmd-K" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 60);
+    defer f.deinit();
+    var msg_buf = "Imported Set.als: 12 tracks, 3 devices skipped".*;
+    gpa.free(try f.frame(.{ .message = &msg_buf, .severity = .warn }));
+    msg_buf[0] = 'X'; // the UI keeps its own copy
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = "transport.status" });
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    const n = parsed.value.object.get("nodes").?.array.items[0].object;
+    try testing.expectEqualStrings("Imported Set.als: 12 tracks, 3 devices skipped", n.get("value").?.object.get("current").?.string);
+    try testing.expectEqualStrings("warn", n.get("value").?.object.get("severity").?.string);
+    try testing.expect(n.get("states").?.object.get("visible").?.bool);
+    const sr = view.statusRect(f.v.layout());
+    try testing.expect(sr.x + sr.w <= 1440 - 392 - 12); // never under Share/Join
+
+    // reveal track 50 (off-screen): selected, scrolled into view, devices panel follows it
+    const t50 = f.p.tracks.items[50].id;
+    try testing.expect(f.v.revealTrack(&f.p, t50));
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(t50, f.v.sel_track.?);
+    const hdr = f.v.findNode(.{ .track_header = t50 }).?;
+    const L = f.v.layout();
+    try testing.expect(hdr.rect.y >= L.arr.y and hdr.rect.y + hdr.rect.h <= L.arr.y + L.arr.h);
+    try testing.expect(f.v.findNode(.{ .add_eq = t50 }) != null); // device panel shows that track
+    try testing.expect(!f.v.revealTrack(&f.p, 999_999));
+
+    // MCP-style typing: Cmd+K then injected text events (several, as a ui_type tool would send)
+    try f.v.inject(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    try f.v.inject(.{ .text = .{ .text = "dr" } });
+    try f.v.inject(.{ .text = .{ .text = "um" } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqualStrings("drum", f.v.pal.query());
+    try f.v.inject(.{ .key = .{ .key = .backspace } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqualStrings("dru", f.v.pal.query());
+}
