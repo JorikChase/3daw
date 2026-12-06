@@ -79,6 +79,8 @@ D48 **MIDI (and possibly other show-control) output for lasers/lights** is in sc
 
 D49 **Clip view modes**, on the same timeline: *Clip colour* (mono waveform), *Rainbow* (each slice coloured by spectral centroid through the active ramp, D28 default), *3-band* (low/mid/high energies drawn as stacked coloured layers), *Spectrogram* (log-frequency heat map inside the clip). One mode is set for the whole timeline (key cycles it); any clip or track can override it. Spectral data is computed once at import (FFT in Zig) and stored with the waveform summaries, so drawing stays as cheap as plain waveforms.   — Jorik, 2026-12-05, "different view modes on the same timeline or individual clips"
 
+D50 **⌘K works like macOS Spotlight.** It opens as one full search over everything local: actions, devices, plugins, tracks, clips and your local samples. **Online sound libraries are never mixed into that default list.** Scope chips (All · Actions · Devices & Plugins · Tracks · Samples · Online sounds) are hidden at first and appear when the mouse moves over the palette or it is clicked. They can also be reached by shortcut: ⌘1–⌘6, or a typed prefix (`>` actions, `@` tracks, `#` devices/plugins, `s:` local samples, `o:` online sounds). Choosing a scope filters to that part only; Esc or ⌘0 returns to All. Refines D32/D33.   — Jorik, 2026-12-06, "full search until user moves the mouse or clicks or writes some shortcut to filter … so we dont mix the sound db search and full search results"
+
 ## Assumed (default, say if not)
 
 A1  Platforms: macOS (Apple Silicon) first, Windows second, Linux later.
