@@ -151,3 +151,12 @@ Not tested: a second display with a different backing scale (one display here).
 - Tests (25 total): default excludes online + grouping + top hit; all six prefixes (incl. full-width
   @), consumed text, no prefix mid-text; Backspace-on-empty → All; ⌘1–⌘6/⌘0; hover outside vs over
   the palette; chip click filters; click-in-field reveals; tree states; Esc twice.
+
+## Fix: OS event queue leak on window close (2026-12-06)
+`objc.zig`'s Cocoa event queue and its text/drop arena are module globals. They were never freed,
+and a second `Window.create` re-initialised the arena over the old one. Now `objc.shutdown()`
+frees both. `Window.deinit` calls it after a last event pump; `create` calls it first, which makes
+repeated open/close safe. An `active` flag drops events AppKit delivers outside a window's lifetime
+instead of allocating them. Check: `zig build bench-ui -- --open-close` runs 3 create → events (both
+queues, some left pending) → close rounds under a leak-tracking DebugAllocator. It reports 2 leaks
+without the fix and none with it. `zig build test-app-ui` exits 0.

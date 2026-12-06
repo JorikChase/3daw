@@ -50,6 +50,19 @@ pub fn nsString(s: [*:0]const u8) id {
 pub var queue: std.ArrayList(T.Event) = .empty;
 pub var queue_gpa: std.mem.Allocator = undefined;
 var drop_arena: std.heap.ArenaAllocator = undefined;
+/// True between `Window.create` and `shutdown`: events arriving outside that (e.g. AppKit
+/// delivering a late mouseMoved while the window closes) are dropped, not allocated.
+var active: bool = false;
+
+/// Frees the event queue and the text/drop arena (called by ui.Window.deinit). Safe to call
+/// twice; a later `Window.create` starts fresh.
+pub fn shutdown() void {
+    if (!active) return;
+    active = false;
+    queue.deinit(queue_gpa);
+    queue = .empty;
+    drop_arena.deinit();
+}
 pub var should_close: bool = false;
 
 /// Call after the window has drained `queue` (drop paths live until then).
@@ -59,6 +72,7 @@ pub fn clearQueue() void {
 }
 
 fn push(e: T.Event) void {
+    if (!active) return;
     queue.append(queue_gpa, e) catch {};
 }
 
@@ -137,7 +151,24 @@ fn mapKey(code: u16) T.Key {
         else => .other,
     };
 }
+/// Test hook: feed an event through the same OS-side queue the Cocoa handlers use (text and
+/// drop paths copied into the queue's arena), for leak checks of the platform layer.
+pub fn simulateOsEvent(e: T.Event) void {
+    if (!active) return;
+    switch (e) {
+        .text => |t| pushText(t.text),
+        .file_drop => |d| {
+            const a = drop_arena.allocator();
+            const paths = a.alloc([]const u8, d.paths.len) catch return;
+            for (d.paths, 0..) |pth, i| paths[i] = a.dupe(u8, pth) catch return;
+            push(.{ .file_drop = .{ .x = d.x, .y = d.y, .paths = paths } });
+        },
+        else => push(e),
+    }
+}
+
 fn pushText(s: []const u8) void {
+    if (!active) return;
     if (s.len == 0) return;
     for (s) |b| if (b < 0x20 or b == 0x7f) return; // control characters are keys, not text
     if (s.len >= 3 and s[0] == 0xEF and s[1] >= 0x9C and s[1] <= 0xA3) return; // U+F700.. function keys
@@ -146,6 +177,7 @@ fn pushText(s: []const u8) void {
 }
 
 fn onKeyDown(_: id, _: SEL, ev: id) callconv(.c) void {
+    if (!active) return;
     const flags = msg(u64, ev, "modifierFlags", .{});
     const code = msg(u16, ev, "keyCode", .{});
     const cmd = flags & (1 << 20) != 0;
@@ -187,6 +219,7 @@ fn onDragEnter(_: id, _: SEL, _: id) callconv(.c) u64 {
     return 1; // NSDragOperationCopy
 }
 fn onPerformDrag(self: id, _: SEL, info: id) callconv(.c) bool {
+    if (!active) return false;
     const pb = msg(id, info, "draggingPasteboard", .{});
     const classes = msg(id, cls("NSArray"), "arrayWithObject:", .{cls("NSURL")});
     const urls = msg(id, pb, "readObjectsForClasses:options:", .{ classes, @as(id, null) });
@@ -249,8 +282,11 @@ pub const Window = struct {
     delegate: id,
 
     pub fn create(gpa: std.mem.Allocator, width: f64, height: f64, title: [*:0]const u8, transparent: bool, float_panel: bool) Window {
+        shutdown(); // a previous window's queue (repeated open/close)
         queue_gpa = gpa;
         drop_arena = std.heap.ArenaAllocator.init(gpa);
+        should_close = false;
+        active = true;
         registerClasses();
         const pool = objc_autoreleasePoolPush();
         defer objc_autoreleasePoolPop(pool);

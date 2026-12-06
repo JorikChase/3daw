@@ -133,6 +133,7 @@ fn rgb24(c: u32) u32 {
 
 pub fn main() !void {
     const gpa = std.heap.c_allocator;
+    if (hasArg("--open-close")) return openClose();
     const o = try parseArgs(gpa);
 
     // --- media: 12 track types × 3 variants, 16 s each, summaries via io/summary.zig
@@ -432,4 +433,40 @@ fn num(v: std.json.Value) f64 {
         .float => |f| f,
         else => -1,
     };
+}
+
+fn hasArg(name: []const u8) bool {
+    const C = @cImport(@cInclude("crt_externs.h"));
+    const argc: usize = @intCast(C._NSGetArgc().*);
+    const argv: [*][*:0]const u8 = @ptrCast(C._NSGetArgv().*);
+    for (1..argc) |i| if (std.mem.eql(u8, std.mem.span(argv[i]), name)) return true;
+    return false;
+}
+
+/// Repeated open/close under a leak-checking allocator: events (keys, typed text, pointer,
+/// file drop) are queued, some processed, some left pending at close.
+fn openClose() !void {
+    var dbg: std.heap.DebugAllocator(.{ .safety = true, .stack_trace_frames = 12 }) = .init; // leak tracking even in ReleaseFast
+    const gpa = dbg.allocator();
+    var p: core.Project = .{};
+    _ = try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("T") } });
+    for (0..3) |round| {
+        var win = try ui.Window.create(gpa, "design/tokens.json", .{ .float_panel = true, .width = 900, .height = 600, .title = "open-close" });
+        for (0..10) |k| {
+            // both queues: MCP-style inject (view) and the OS-side Cocoa queue (where M2 leaked)
+            try win.inject(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+            try win.inject(.{ .text = .{ .text = "kick drum" } });
+            ui.platform.simulateOsEvent(.{ .pointer_move = .{ .x = 300, .y = 100 } });
+            ui.platform.simulateOsEvent(.{ .text = .{ .text = "snare" } });
+            ui.platform.simulateOsEvent(.{ .file_drop = .{ .x = 400, .y = 120, .paths = &.{"/tmp/a.wav"} } });
+            try win.inject(.{ .file_drop = .{ .x = 400, .y = 120, .paths = &.{"/tmp/b.wav"} } });
+            if (k < 8) _ = win.frame(&p, .{}); // the last batches stay queued at close
+        }
+        win.deinit();
+        std.debug.print("open-close round {d}: ok\n", .{round + 1});
+    }
+    p.deinit(gpa);
+    const leaked = dbg.deinit() == .leak;
+    std.debug.print("open-close: {s}\n", .{if (leaked) "LEAK" else "no leaks"});
+    if (leaked) std.process.exit(1);
 }

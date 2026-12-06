@@ -12,6 +12,8 @@ pub const tokens = @import("tokens.zig");
 pub const draw = @import("draw.zig");
 pub const view = @import("view.zig");
 pub const window = @import("window.zig");
+/// Cocoa bridge (no Dawn needed); `simulateOsEvent` is a test hook for the OS-side queue.
+pub const platform = @import("objc.zig");
 
 pub const Window = window.Window;
 pub const View = view.View;

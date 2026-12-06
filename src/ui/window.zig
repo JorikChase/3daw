@@ -124,6 +124,8 @@ const GpuWindow = struct {
     pub fn deinit(w: *GpuWindow) void {
         if (w.vsync) |*v| v.stop();
         w.os.close();
+        w.os.pumpEvents(); // let AppKit deliver what the close produced, then drop it with the queue
+        objc.shutdown();
         w.view.deinit();
         w.atlas.deinit(w.gpa);
         w.media.deinit(w.gpa);
