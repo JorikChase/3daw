@@ -12,3 +12,4 @@ experiments/live-scratch/
 zig-out/
 .zig-cache/
 !src/dsp/testdata/*.wav
+dist/
