@@ -7,6 +7,7 @@ pub const wav = @import("wav.zig");
 pub const media = @import("media.zig");
 pub const project_file = @import("project_file.zig");
 pub const summary = @import("summary.zig");
+pub const als = @import("als.zig");
 
 pub const MediaStore = media.MediaStore;
 pub const Buffer = media.Buffer;
@@ -16,4 +17,5 @@ test {
     _ = media;
     _ = project_file;
     _ = summary;
+    _ = als;
 }

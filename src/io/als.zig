@@ -1,0 +1,1266 @@
+//! Ableton Live `.als` import (WS-X, M2; R10, D2, D20, D25).
+//!
+//! Clean-room: reads only the gzipped XML that Live saves; nothing of Live itself is inspected.
+//! A Zig port of the parts of `experiments/R10-formats/als_dump.py` that map onto `core.Project`:
+//! tempo, meter, audio tracks (name, colour, volume, pan, mute, solo) and their arrangement audio
+//! clips. Everything else is counted in `Report` (MIDI, devices, automation, session and take-lane
+//! clips, warping beyond a straight 1:1 warp, pitch, fades, sends, groups, returns).
+//!
+//! Referenced samples are looked up relative to the set, then by absolute path, then relative to
+//! the set's parent folders. WAVs are copied byte for byte into `project_dir/media/`; AIFF/AIFC
+//! is converted to WAV; anything else (FLAC, MP3, ...) and files not found are registered as
+//! placeholder media (path in `media/`, rate and length from the set, no file) so the arrangement
+//! survives and the file can be relinked; they are listed in `Report.missing`.
+//!
+//! Every project edit goes through `core.Command`; media registration uses `Project.addMedia`
+//! (not a command, as in `project_file.importWav`). Not for the audio thread.
+const std = @import("std");
+const core = @import("core");
+const wav = @import("wav.zig");
+const Io = std.Io;
+const time = core.time;
+const Name = core.Name;
+
+/// `design/tokens.json` → `clipColors`, in file order. Live colour index i maps to entry i mod 16.
+pub const clip_palette = [16]u32{
+    0xff6b6b, 0xff9f43, 0xffd23f, 0xc9e265, 0x6bd66b, 0x3dd9a5, 0x3cc8e6, 0x4c9bff,
+    0x7b7bff, 0xb072ff, 0xe66bd8, 0xff7aa8, 0xb8a07a, 0x8f9aa3, 0xd9d9d9, 0x5c6570,
+};
+
+pub fn liveColor(index: i64) u32 {
+    return clip_palette[@intCast(@mod(index, clip_palette.len))];
+}
+
+/// Live stores the pre-song "default" value of every envelope at this time (R10).
+const default_event_time: f64 = -63072000;
+
+// ---------------------------------------------------------------- report
+
+pub const Counts = struct {
+    audio_tracks: usize = 0,
+    midi_tracks: usize = 0,
+    group_tracks: usize = 0,
+    return_tracks: usize = 0,
+    /// Track sends above Live's minimum (sends are not in core yet).
+    active_sends: usize = 0,
+    /// Arrangement audio clips found in the set.
+    arrangement_audio_clips: usize = 0,
+    /// Core clips created (a looped Live clip becomes one core clip per loop pass).
+    clips_created: usize = 0,
+    looped_clips: usize = 0,
+    midi_clips: usize = 0,
+    session_clips: usize = 0,
+    take_lane_clips: usize = 0,
+    disabled_clips: usize = 0,
+    /// Warped clips whose markers are not a straight line at the set tempo (imported unwarped).
+    warp_beyond_straight: usize = 0,
+    pitched_clips: usize = 0,
+    clips_with_fades: usize = 0,
+    clip_envelopes: usize = 0,
+    /// Clips (or loop passes) that start past the end of their sample, dropped.
+    clips_outside_sample: usize = 0,
+    devices: usize = 0,
+    automated_params: usize = 0,
+    tempo_automated: bool = false,
+    media_copied: usize = 0,
+    media_converted: usize = 0,
+    /// Distinct samples not found (placeholder media registered).
+    media_missing: usize = 0,
+    /// Distinct samples found but in a format we do not convert (placeholder media registered).
+    media_unsupported: usize = 0,
+};
+
+pub const Missing = struct {
+    /// The path as the set stores it (relative path if any, else absolute).
+    path: []const u8,
+    reason: enum { not_found, unsupported_format },
+    media: core.MediaId,
+};
+
+pub const Report = struct {
+    arena: std.heap.ArenaAllocator,
+    creator: []const u8 = "",
+    tempo_bpm: f64 = 120,
+    time_sig: [2]u8 = .{ 4, 4 },
+    counts: Counts = .{},
+    /// Human-readable summary, one line per skipped or changed thing.
+    lines: []const []const u8 = &.{},
+    missing: []const Missing = &.{},
+
+    pub fn deinit(r: *Report) void {
+        r.arena.deinit();
+        r.* = undefined;
+    }
+};
+
+pub const Result = struct {
+    project: core.Project,
+    report: Report,
+
+    pub fn deinit(r: *Result, gpa: std.mem.Allocator) void {
+        r.project.deinit(gpa);
+        r.report.deinit();
+    }
+};
+
+pub const MediaMode = enum {
+    /// Copy/convert found audio into `project_dir/media/`.
+    copy,
+    /// Only check that referenced files exist; register everything as placeholder media.
+    /// Writes nothing (used for read-only corpus sweeps).
+    locate_only,
+};
+
+pub const Options = struct { media: MediaMode = .copy };
+
+/// Import `als_path` into a new project whose folder is `project_dir` (created if needed;
+/// relative paths are against the cwd). Caller owns the result (`Result.deinit`).
+pub fn importAls(gpa: std.mem.Allocator, io: Io, als_path: []const u8, project_dir: []const u8) !Result {
+    return importAlsOpts(gpa, io, als_path, project_dir, .{});
+}
+
+pub fn importAlsOpts(gpa: std.mem.Allocator, io: Io, als_path: []const u8, project_dir: []const u8, opts: Options) !Result {
+    const raw = try Io.Dir.cwd().readFileAlloc(io, als_path, gpa, .limited(1 << 30));
+    defer gpa.free(raw);
+    return importAlsBytes(gpa, io, raw, als_path, project_dir, opts);
+}
+
+/// `bytes` is the `.als` file content (gzipped or plain XML); `als_path` is only used to resolve
+/// sample paths and to name the project.
+pub fn importAlsBytes(gpa: std.mem.Allocator, io: Io, bytes: []const u8, als_path: []const u8, project_dir: []const u8, opts: Options) !Result {
+    const xml = try gunzip(gpa, bytes);
+    defer gpa.free(xml);
+
+    var report: Report = .{ .arena = .init(gpa) };
+    errdefer report.deinit();
+    const ar = report.arena.allocator();
+
+    var set = try parseSet(ar, xml, &report.counts);
+    report.creator = set.creator;
+
+    var p: core.Project = .{ .name = Name.from(std.fs.path.stem(als_path)) };
+    errdefer p.deinit(gpa);
+    var b: Builder = .{ .gpa = gpa, .ar = ar, .io = io, .p = &p, .report = &report, .opts = opts, .als_dir = std.fs.path.dirname(als_path) orelse ".", .project_dir = project_dir };
+    try b.build(&set);
+    return .{ .project = p, .report = report };
+}
+
+pub const GunzipError = error{BadGzip} || std.mem.Allocator.Error;
+
+pub fn gunzip(gpa: std.mem.Allocator, bytes: []const u8) GunzipError![]u8 {
+    if (bytes.len < 2 or bytes[0] != 0x1f or bytes[1] != 0x8b) return gpa.dupe(u8, bytes);
+    var in: Io.Reader = .fixed(bytes);
+    var aw: Io.Writer.Allocating = .init(gpa);
+    errdefer aw.deinit();
+    var d: std.compress.flate.Decompress = .init(&in, .gzip, &.{});
+    _ = d.reader.streamRemaining(&aw.writer) catch return error.BadGzip;
+    return aw.toOwnedSlice();
+}
+
+// ---------------------------------------------------------------- streaming XML reader
+
+/// Pull parser over an in-memory document. Yields open/close events (a self-closing tag yields
+/// both); text, comments, processing instructions, DOCTYPE and CDATA are skipped (Live keeps all
+/// data in attributes). Slices point into `src`; attribute values are raw (see `decode`).
+pub const Xml = struct {
+    src: []const u8,
+    pos: usize = 0,
+    pending_close: ?[]const u8 = null,
+
+    pub const Error = error{BadXml};
+
+    pub const Tag = struct {
+        name: []const u8,
+        attrs: []const u8,
+
+        pub fn attr(t: Tag, key: []const u8) ?[]const u8 {
+            const a = t.attrs;
+            var i: usize = 0;
+            while (true) {
+                while (i < a.len and isSpace(a[i])) i += 1;
+                if (i >= a.len) return null;
+                const ns = i;
+                while (i < a.len and a[i] != '=' and !isSpace(a[i])) i += 1;
+                const name = a[ns..i];
+                while (i < a.len and isSpace(a[i])) i += 1;
+                if (i >= a.len or a[i] != '=') return null;
+                i += 1;
+                while (i < a.len and isSpace(a[i])) i += 1;
+                if (i >= a.len or (a[i] != '"' and a[i] != '\'')) return null;
+                const q = a[i];
+                i += 1;
+                const vs = i;
+                while (i < a.len and a[i] != q) i += 1;
+                if (i >= a.len) return null;
+                const val = a[vs..i];
+                i += 1;
+                if (std.mem.eql(u8, name, key)) return val;
+            }
+        }
+    };
+
+    pub const Event = union(enum) { open: Tag, close: []const u8, eof };
+
+    fn isSpace(c: u8) bool {
+        return c == ' ' or c == '\t' or c == '\n' or c == '\r';
+    }
+
+    fn skipPast(x: *Xml, end: []const u8) Error!void {
+        const i = std.mem.indexOfPos(u8, x.src, x.pos, end) orelse return error.BadXml;
+        x.pos = i + end.len;
+    }
+
+    pub fn next(x: *Xml) Error!Event {
+        if (x.pending_close) |n| {
+            x.pending_close = null;
+            return .{ .close = n };
+        }
+        while (true) {
+            const lt = std.mem.indexOfScalarPos(u8, x.src, x.pos, '<') orelse {
+                x.pos = x.src.len;
+                return .eof;
+            };
+            x.pos = lt + 1;
+            const rest = x.src[x.pos..];
+            if (std.mem.startsWith(u8, rest, "?")) {
+                try x.skipPast("?>");
+            } else if (std.mem.startsWith(u8, rest, "!--")) {
+                try x.skipPast("-->");
+            } else if (std.mem.startsWith(u8, rest, "![CDATA[")) {
+                try x.skipPast("]]>");
+            } else if (std.mem.startsWith(u8, rest, "!")) {
+                try x.skipPast(">");
+            } else if (std.mem.startsWith(u8, rest, "/")) {
+                const gt = std.mem.indexOfScalarPos(u8, x.src, x.pos, '>') orelse return error.BadXml;
+                const name = std.mem.trim(u8, x.src[x.pos + 1 .. gt], " \t\r\n");
+                x.pos = gt + 1;
+                if (name.len == 0) return error.BadXml;
+                return .{ .close = name };
+            } else {
+                // find the closing '>' outside quotes
+                var i = x.pos;
+                var q: u8 = 0;
+                while (i < x.src.len) : (i += 1) {
+                    const c = x.src[i];
+                    if (q != 0) {
+                        if (c == q) q = 0;
+                    } else if (c == '"' or c == '\'') {
+                        q = c;
+                    } else if (c == '>') break;
+                }
+                if (i >= x.src.len) return error.BadXml;
+                var body = x.src[x.pos..i];
+                x.pos = i + 1;
+                const self_close = body.len > 0 and body[body.len - 1] == '/';
+                if (self_close) body = body[0 .. body.len - 1];
+                var n: usize = 0;
+                while (n < body.len and !isSpace(body[n])) n += 1;
+                if (n == 0) return error.BadXml;
+                const tag: Tag = .{ .name = body[0..n], .attrs = body[n..] };
+                if (self_close) x.pending_close = tag.name;
+                return .{ .open = tag };
+            }
+        }
+    }
+};
+
+/// Decode XML entities (`&amp;` `&lt;` `&gt;` `&quot;` `&apos;` `&#N;` `&#xN;`).
+pub fn decode(gpa: std.mem.Allocator, raw: []const u8) ![]u8 {
+    if (std.mem.indexOfScalar(u8, raw, '&') == null) return gpa.dupe(u8, raw);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var i: usize = 0;
+    while (i < raw.len) {
+        if (raw[i] == '&') if (std.mem.indexOfScalarPos(u8, raw, i, ';')) |semi| {
+            const ent = raw[i + 1 .. semi];
+            const named: ?u8 = if (std.mem.eql(u8, ent, "amp")) '&' else if (std.mem.eql(u8, ent, "lt")) '<' else if (std.mem.eql(u8, ent, "gt")) '>' else if (std.mem.eql(u8, ent, "quot")) '"' else if (std.mem.eql(u8, ent, "apos")) '\'' else null;
+            if (named) |c| {
+                try out.append(gpa, c);
+                i = semi + 1;
+                continue;
+            }
+            if (ent.len > 1 and ent[0] == '#') {
+                const cp = (if (ent[1] == 'x' or ent[1] == 'X') std.fmt.parseInt(u21, ent[2..], 16) else std.fmt.parseInt(u21, ent[1..], 10)) catch null;
+                if (cp) |c| {
+                    var buf: [4]u8 = undefined;
+                    if (std.unicode.utf8Encode(c, &buf)) |n| {
+                        try out.appendSlice(gpa, buf[0..n]);
+                        i = semi + 1;
+                        continue;
+                    } else |_| {}
+                }
+            }
+        };
+        try out.append(gpa, raw[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+// ---------------------------------------------------------------- set model (parse stage)
+
+const ClipX = struct {
+    time: f64 = 0,
+    cur_start: f64 = 0,
+    cur_end: f64 = 0,
+    loop_start: f64 = 0,
+    loop_end: f64 = 0,
+    start_rel: f64 = 0,
+    loop_on: bool = false,
+    name: []const u8 = "",
+    color: ?i64 = null,
+    disabled: bool = false,
+    warped: bool = true,
+    rel_path: []const u8 = "",
+    abs_path: []const u8 = "",
+    sample_rate: f64 = 0,
+    frames: u64 = 0,
+    volume: f64 = 1,
+    pitched: bool = false,
+    fades: bool = false,
+    /// (seconds in the sample, beats in the clip)
+    markers: std.ArrayList([2]f64) = .empty,
+};
+
+const TrackKind = enum { audio, midi, group, ret, other };
+
+const TrackX = struct {
+    kind: TrackKind,
+    name: []const u8 = "",
+    user_name: []const u8 = "",
+    color: i64 = 13,
+    volume: f64 = 1,
+    pan: f64 = 0,
+    speaker: bool = true,
+    solo: bool = false,
+    clips: std.ArrayList(ClipX) = .empty,
+};
+
+const SetX = struct {
+    creator: []const u8 = "",
+    tempo: f64 = 120,
+    time_sig: ?i64 = null,
+    tempo_target: []const u8 = "",
+    tracks: std.ArrayList(TrackX) = .empty,
+    /// Main-track envelopes: (pointee id, points after the default event)
+    main_envs: std.ArrayList(struct { []const u8, usize }) = .empty,
+};
+
+fn eqPath(s: []const []const u8, base: usize, comptime path: []const []const u8) bool {
+    if (s.len != base + path.len) return false;
+    inline for (path, 0..) |p, i| if (!std.mem.eql(u8, s[base + i], p)) return false;
+    return true;
+}
+
+fn fnum(v: ?[]const u8) f64 {
+    return std.fmt.parseFloat(f64, v orelse return 0) catch 0;
+}
+
+fn inum(v: ?[]const u8) i64 {
+    const s = v orelse return 0;
+    return std.fmt.parseInt(i64, s, 10) catch @intFromFloat(std.math.clamp(fnum(s), -1e15, 1e15));
+}
+
+fn isTrue(v: ?[]const u8) bool {
+    return std.mem.eql(u8, v orelse return false, "true");
+}
+
+fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
+    var set: SetX = .{};
+    var x: Xml = .{ .src = xml };
+    var stack: std.ArrayList([]const u8) = .empty;
+    var track: ?TrackX = null;
+    var clip: ?ClipX = null;
+    var clip_depth: usize = 0;
+    // automation envelope being read (track or main)
+    var env_depth: usize = 0;
+    var env_points: usize = 0;
+    var env_target: []const u8 = "";
+    var main_base: usize = 0;
+
+    while (true) {
+        switch (try x.next()) {
+            .eof => break,
+            .open => |t| {
+                try stack.append(ar, t.name);
+                const s = stack.items;
+                const L = s.len;
+                const val = t.attr("Value");
+                if (L == 1) {
+                    if (!std.mem.eql(u8, t.name, "Ableton")) return error.NotAbletonSet;
+                    set.creator = try decode(ar, t.attr("Creator") orelse "");
+                    continue;
+                }
+                if (L < 3 or !std.mem.eql(u8, s[1], "LiveSet")) continue;
+
+                // envelope contents (track or main)
+                if (env_depth != 0 and L > env_depth) {
+                    if (eqPath(s, env_depth, &.{ "EnvelopeTarget", "PointeeId" })) env_target = val orelse "";
+                    if (L == env_depth + 3 and std.mem.eql(u8, s[env_depth], "Automation") and std.mem.eql(u8, s[env_depth + 1], "Events")) {
+                        if (fnum(t.attr("Time")) > default_event_time + 1) env_points += 1;
+                    }
+                    continue;
+                }
+
+                if (std.mem.eql(u8, s[2], "Tracks")) {
+                    if (L == 4) {
+                        const kind: TrackKind = if (std.mem.eql(u8, t.name, "AudioTrack")) .audio else if (std.mem.eql(u8, t.name, "MidiTrack")) .midi else if (std.mem.eql(u8, t.name, "GroupTrack")) .group else if (std.mem.eql(u8, t.name, "ReturnTrack")) .ret else .other;
+                        track = .{ .kind = kind };
+                        continue;
+                    }
+                    const tr = if (track) |*tp| tp else continue;
+                    if (clip) |*c| {
+                        if (L > clip_depth) try clipField(ar, c, s, clip_depth, t, counts);
+                        continue;
+                    }
+                    if (eqPath(s, 4, &.{ "Name", "EffectiveName" })) {
+                        tr.name = try decode(ar, val orelse "");
+                    } else if (eqPath(s, 4, &.{ "Name", "UserName" })) {
+                        tr.user_name = try decode(ar, val orelse "");
+                    } else if (eqPath(s, 4, &.{"Color"}) or eqPath(s, 4, &.{"ColorIndex"})) {
+                        tr.color = inum(val);
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Volume", "Manual" })) {
+                        tr.volume = fnum(val);
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Pan", "Manual" })) {
+                        tr.pan = fnum(val);
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Speaker", "Manual" })) {
+                        tr.speaker = isTrue(val);
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "SoloSink" })) {
+                        tr.solo = isTrue(val);
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Sends", "TrackSendHolder", "Send", "Manual" })) {
+                        if (fnum(val) > 0.00032) counts.active_sends += 1; // Live's minimum is about -70 dB
+                    } else if (L == 8 and eqPath(s[0..7], 4, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
+                        counts.devices += 1;
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "MainSequencer", "Sample", "ArrangerAutomation", "Events", "AudioClip" })) {
+                        clip = .{ .time = fnum(t.attr("Time")) };
+                        clip_depth = L;
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "MainSequencer", "ClipTimeable", "ArrangerAutomation", "Events", "MidiClip" })) {
+                        counts.midi_clips += 1;
+                    } else if (L == 11 and eqPath(s[0..10], 4, &.{ "DeviceChain", "MainSequencer", "ClipSlotList", "ClipSlot", "ClipSlot", "Value" })) {
+                        counts.session_clips += 1;
+                        if (std.mem.eql(u8, t.name, "MidiClip")) counts.midi_clips += 1;
+                    } else if (L == 10 and eqPath(s[0..9], 4, &.{ "TakeLanes", "TakeLanes", "TakeLane", "ClipAutomation", "Events" })) {
+                        counts.take_lane_clips += 1;
+                    } else if (eqPath(s, 4, &.{ "AutomationEnvelopes", "Envelopes", "AutomationEnvelope" })) {
+                        env_depth = L;
+                        env_points = 0;
+                        env_target = "";
+                    }
+                    continue;
+                }
+
+                if (std.mem.eql(u8, s[2], "MainTrack") or std.mem.eql(u8, s[2], "MasterTrack")) {
+                    main_base = 3;
+                    if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Tempo", "Manual" })) {
+                        set.tempo = fnum(val);
+                    } else if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Tempo", "AutomationTarget" })) {
+                        set.tempo_target = t.attr("Id") orelse "";
+                    } else if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "TimeSignature", "Manual" })) {
+                        set.time_sig = inum(val);
+                    } else if (L == 7 and eqPath(s[0..6], 3, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
+                        counts.devices += 1;
+                    } else if (eqPath(s, 3, &.{ "AutomationEnvelopes", "Envelopes", "AutomationEnvelope" })) {
+                        env_depth = L;
+                        env_points = 0;
+                        env_target = "";
+                    }
+                }
+            },
+            .close => |name| {
+                const L = stack.items.len;
+                if (L == 0 or !std.mem.eql(u8, stack.items[L - 1], name)) return error.BadXml;
+                if (env_depth != 0 and L == env_depth) {
+                    env_depth = 0;
+                    if (std.mem.eql(u8, stack.items[2], "Tracks")) {
+                        if (env_points > 0) counts.automated_params += 1;
+                    } else try set.main_envs.append(ar, .{ env_target, env_points });
+                }
+                if (clip != null and L == clip_depth) {
+                    if (track) |*tr| try tr.clips.append(ar, clip.?);
+                    clip = null;
+                    clip_depth = 0;
+                }
+                if (L == 4 and track != null and std.mem.eql(u8, stack.items[2], "Tracks")) {
+                    try set.tracks.append(ar, track.?);
+                    track = null;
+                }
+                stack.items.len -= 1;
+            },
+        }
+    }
+    if (stack.items.len != 0) return error.BadXml;
+    if (set.creator.len == 0 and set.tracks.items.len == 0 and main_base == 0) return error.NotAbletonSet;
+
+    for (set.main_envs.items) |e| {
+        if (e[1] == 0) continue;
+        if (set.tempo_target.len > 0 and std.mem.eql(u8, e[0], set.tempo_target)) counts.tempo_automated = true else counts.automated_params += 1;
+    }
+    return set;
+}
+
+fn clipField(ar: std.mem.Allocator, c: *ClipX, s: []const []const u8, d: usize, t: Xml.Tag, counts: *Counts) !void {
+    const val = t.attr("Value");
+    if (eqPath(s, d, &.{"Name"})) {
+        c.name = try decode(ar, val orelse "");
+    } else if (eqPath(s, d, &.{"Color"}) or eqPath(s, d, &.{"ColorIndex"})) {
+        c.color = inum(val);
+    } else if (eqPath(s, d, &.{"CurrentStart"})) {
+        c.cur_start = fnum(val);
+    } else if (eqPath(s, d, &.{"CurrentEnd"})) {
+        c.cur_end = fnum(val);
+    } else if (eqPath(s, d, &.{ "Loop", "LoopStart" })) {
+        c.loop_start = fnum(val);
+    } else if (eqPath(s, d, &.{ "Loop", "LoopEnd" })) {
+        c.loop_end = fnum(val);
+    } else if (eqPath(s, d, &.{ "Loop", "StartRelative" })) {
+        c.start_rel = fnum(val);
+    } else if (eqPath(s, d, &.{ "Loop", "LoopOn" })) {
+        c.loop_on = isTrue(val);
+    } else if (eqPath(s, d, &.{"Disabled"})) {
+        c.disabled = isTrue(val);
+    } else if (eqPath(s, d, &.{"IsWarped"})) {
+        c.warped = isTrue(val);
+    } else if (eqPath(s, d, &.{ "SampleRef", "FileRef", "RelativePath" })) {
+        c.rel_path = try decode(ar, val orelse "");
+    } else if (eqPath(s, d, &.{ "SampleRef", "FileRef", "Path" })) {
+        c.abs_path = try decode(ar, val orelse "");
+    } else if (eqPath(s, d, &.{ "SampleRef", "DefaultDuration" })) {
+        c.frames = @intCast(@max(inum(val), 0));
+    } else if (eqPath(s, d, &.{ "SampleRef", "DefaultSampleRate" })) {
+        c.sample_rate = fnum(val);
+    } else if (eqPath(s, d, &.{"SampleVolume"})) {
+        c.volume = fnum(val);
+    } else if (eqPath(s, d, &.{"PitchCoarse"}) or eqPath(s, d, &.{"PitchFine"})) {
+        if (fnum(val) != 0) c.pitched = true;
+    } else if (eqPath(s, d, &.{ "Fades", "FadeInLength" }) or eqPath(s, d, &.{ "Fades", "FadeOutLength" })) {
+        if (fnum(val) != 0) c.fades = true;
+    } else if (eqPath(s, d, &.{ "WarpMarkers", "WarpMarker" })) {
+        try c.markers.append(ar, .{ fnum(t.attr("SecTime")), fnum(t.attr("BeatTime")) });
+    } else if (eqPath(s, d, &.{ "Envelopes", "Envelopes", "ClipEnvelope" })) {
+        counts.clip_envelopes += 1;
+    }
+}
+
+// ---------------------------------------------------------------- mapping (build stage)
+
+pub fn linToDb(lin: f64) f32 {
+    if (!(lin > 0)) return -150;
+    return @floatCast(std.math.clamp(20 * std.math.log10(lin), -150, 24));
+}
+
+/// Live's time-signature enum: (numerator - 1) + 99 * log2(denominator) (R10 hypothesis,
+/// consistent on 4/4 = 201 and 3/4 = 200).
+pub fn timeSig(v: i64) [2]u8 {
+    if (v < 0 or v > 99 * 7) return .{ 4, 4 };
+    const num: u8 = @intCast(@mod(v, 99) + 1);
+    const den: u8 = @as(u8, 1) << @intCast(@divTrunc(v, 99));
+    return .{ num, den };
+}
+
+/// Map a clip-beat position to seconds in the sample through the warp markers (piecewise
+/// linear, extrapolated from the end segments; `k` = beats per second for <2 markers).
+fn warpSec(m: []const [2]f64, beat: f64, k: f64) f64 {
+    if (m.len == 0) return beat / k;
+    if (m.len == 1) return m[0][0] + (beat - m[0][1]) / k;
+    var i: usize = 0;
+    while (i + 2 < m.len and beat > m[i + 1][1]) i += 1;
+    const a = m[i];
+    const b = m[i + 1];
+    if (b[1] == a[1]) return a[0];
+    return a[0] + (beat - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+}
+
+fn straightWarp(m: []const [2]f64, k: f64) bool {
+    if (m.len < 2) return true;
+    for (m[0 .. m.len - 1], m[1..]) |a, b| {
+        const ds = b[0] - a[0];
+        if (ds <= 0) return false;
+        if (@abs((b[1] - a[1]) / ds - k) > 1e-4 * k) return false;
+    }
+    return true;
+}
+
+const MediaKey = struct { id: core.MediaId, rate: f64, frames: u64 };
+
+const Builder = struct {
+    gpa: std.mem.Allocator,
+    ar: std.mem.Allocator,
+    io: Io,
+    p: *core.Project,
+    report: *Report,
+    opts: Options,
+    als_dir: []const u8,
+    project_dir: []const u8,
+    media: std.StringHashMapUnmanaged(MediaKey) = .empty,
+    missing: std.ArrayList(Missing) = .empty,
+    lines: std.ArrayList([]const u8) = .empty,
+    made_media_dir: bool = false,
+
+    fn cmd(b: *Builder, c: core.Command) !core.Id {
+        return (b.p.apply(b.gpa, c) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.ImportCommandRejected,
+        }).created;
+    }
+
+    fn build(b: *Builder, set: *SetX) !void {
+        const counts = &b.report.counts;
+        const tempo = if (set.tempo >= 20 and set.tempo <= 999) set.tempo else 120;
+        _ = try b.cmd(.{ .set_tempo = .{ .bpm = tempo } });
+        b.report.tempo_bpm = tempo;
+        const ts = timeSig(set.time_sig orelse 201);
+        b.report.time_sig = ts;
+        // core counts bars in quarter notes
+        if (ts[1] == 4) {
+            b.p.beats_per_bar = ts[0];
+        } else if (@mod(@as(u32, ts[0]) * 4, ts[1]) == 0 and ts[0] * 4 / ts[1] > 0) {
+            b.p.beats_per_bar = ts[0] * 4 / ts[1];
+            try b.line("time signature {d}/{d} stored as {d} quarter notes per bar", .{ ts[0], ts[1], b.p.beats_per_bar });
+        } else {
+            try b.line("time signature {d}/{d} has no quarter-note bar; kept 4/4", .{ ts[0], ts[1] });
+        }
+
+        for (set.tracks.items) |*tr| switch (tr.kind) {
+            .audio => {
+                counts.audio_tracks += 1;
+                try b.audioTrack(tr, tempo);
+            },
+            .midi => counts.midi_tracks += 1,
+            .group => counts.group_tracks += 1,
+            .ret => counts.return_tracks += 1,
+            .other => {},
+        };
+        b.report.missing = b.missing.items;
+        try b.summarize();
+        b.report.lines = b.lines.items;
+    }
+
+    fn line(b: *Builder, comptime fmt: []const u8, args: anytype) !void {
+        try b.lines.append(b.ar, try std.fmt.allocPrint(b.ar, fmt, args));
+    }
+
+    fn summarize(b: *Builder) !void {
+        const c = b.report.counts;
+        if (c.tempo_automated) try b.line("tempo automation ignored; constant {d} BPM", .{b.report.tempo_bpm});
+        if (c.group_tracks > 0) try b.line("{d} group tracks flattened (children kept; group mixer and devices dropped)", .{c.group_tracks});
+        if (c.return_tracks > 0) try b.line("{d} return tracks dropped", .{c.return_tracks});
+        if (c.active_sends > 0) try b.line("{d} active sends dropped", .{c.active_sends});
+        if (c.midi_tracks > 0 or c.midi_clips > 0) try b.line("{d} MIDI tracks and {d} MIDI clips skipped", .{ c.midi_tracks, c.midi_clips });
+        if (c.devices > 0) try b.line("{d} devices skipped", .{c.devices});
+        if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
+        if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
+        if (c.session_clips > 0) try b.line("{d} session clips skipped", .{c.session_clips});
+        if (c.take_lane_clips > 0) try b.line("{d} take-lane clips skipped (the arrangement comp is imported)", .{c.take_lane_clips});
+        if (c.disabled_clips > 0) try b.line("{d} deactivated clips skipped", .{c.disabled_clips});
+        if (c.looped_clips > 0) try b.line("{d} looped clips unrolled into one clip per pass", .{c.looped_clips});
+        if (c.warp_beyond_straight > 0) try b.line("{d} clips warped beyond a straight 1:1 warp imported unwarped", .{c.warp_beyond_straight});
+        if (c.pitched_clips > 0) try b.line("{d} clips imported without their transpose/detune", .{c.pitched_clips});
+        if (c.clips_with_fades > 0) try b.line("{d} clip fades not imported", .{c.clips_with_fades});
+        if (c.clips_outside_sample > 0) try b.line("{d} clip parts beyond the end of their sample dropped", .{c.clips_outside_sample});
+        if (c.media_converted > 0) try b.line("{d} AIFF files converted to WAV", .{c.media_converted});
+        if (c.media_missing > 0) try b.line("{d} samples not found (placeholders, relink needed)", .{c.media_missing});
+        if (c.media_unsupported > 0) try b.line("{d} samples in unsupported formats (placeholders, convert and relink)", .{c.media_unsupported});
+    }
+
+    fn audioTrack(b: *Builder, tr: *TrackX, tempo: f64) !void {
+        const counts = &b.report.counts;
+        const name = if (tr.name.len > 0) tr.name else tr.user_name;
+        const tid = try b.cmd(.{ .add_track = .{ .name = Name.from(name), .color = liveColor(tr.color) } });
+        const db = linToDb(tr.volume);
+        if (db != 0) _ = try b.cmd(.{ .set_track_gain = .{ .track = tid, .db = db } });
+        const pan: f32 = @floatCast(std.math.clamp(tr.pan, -1, 1));
+        if (pan != 0) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
+        if (!tr.speaker) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
+        if (tr.solo) _ = try b.cmd(.{ .set_track_solo = .{ .track = tid, .on = true } });
+
+        const k = tempo / 60.0; // beats per second
+        for (tr.clips.items) |*c| {
+            counts.arrangement_audio_clips += 1;
+            if (c.disabled) {
+                counts.disabled_clips += 1;
+                continue;
+            }
+            if (c.pitched) counts.pitched_clips += 1;
+            if (c.fades) counts.clips_with_fades += 1;
+            const straight = !c.warped or straightWarp(c.markers.items, k);
+            if (!straight) counts.warp_beyond_straight += 1;
+            const mk = try b.mediaFor(c);
+
+            // Clip content positions are in clip beats when warped, seconds when not.
+            const toSec = struct {
+                fn f(cc: *const ClipX, u: f64, kk: f64) f64 {
+                    return if (cc.warped) warpSec(cc.markers.items, u, kk) else u;
+                }
+            }.f;
+            const unitToBeats: f64 = if (c.warped and straight) 1 else if (c.warped) k * (warpSec(c.markers.items, 1, k) - warpSec(c.markers.items, 0, k)) else k;
+
+            var pos = c.time;
+            var remain = c.cur_end - c.cur_start;
+            var from = c.loop_start + (if (c.loop_on) c.start_rel else 0);
+            const loops = c.loop_on and c.loop_end > c.loop_start;
+            if (loops and remain > (c.loop_end - from) * unitToBeats + 1e-9) counts.looped_clips += 1;
+            var passes: usize = 0;
+            while (remain > 1e-9 and passes < 4096) : (passes += 1) {
+                const avail = if (loops) (c.loop_end - from) * unitToBeats else remain;
+                const len = @min(remain, avail);
+                if (!(len > 1e-9)) break;
+                try b.emit(tid, c, mk, pos, len, toSec(c, from, k), k);
+                pos += len;
+                remain -= len;
+                if (!loops) break;
+                from = c.loop_start;
+            }
+        }
+    }
+
+    fn emit(b: *Builder, tid: core.Id, c: *const ClipX, mk: MediaKey, pos0: f64, len0: f64, sec0: f64, k: f64) !void {
+        var pos = pos0;
+        var len = len0;
+        var sec = sec0;
+        if (sec < 0) { // the clip starts before its sample: start the core clip where sound starts
+            pos += -sec * k;
+            len -= -sec * k;
+            sec = 0;
+        }
+        const offset: u64 = @intFromFloat(@round(sec * mk.rate));
+        const start = time.quarters(pos);
+        const length = time.quarters(pos + len) - start;
+        if (length <= 0 or offset >= mk.frames) {
+            b.report.counts.clips_outside_sample += 1;
+            return;
+        }
+        const color: ?u32 = if (c.color) |ci| liveColor(ci) else null;
+        const id = try b.cmd(.{ .add_clip = .{ .track = tid, .media = mk.id, .start = start, .length = length, .offset = offset, .name = Name.from(c.name), .color = color } });
+        const gdb = linToDb(c.volume);
+        if (gdb != 0) _ = try b.cmd(.{ .set_clip_gain = .{ .clip = id, .db = gdb } });
+        b.report.counts.clips_created += 1;
+    }
+
+    fn exists(b: *Builder, path: []const u8) bool {
+        Io.Dir.cwd().access(b.io, path, .{}) catch return false;
+        return true;
+    }
+
+    fn locate(b: *Builder, c: *const ClipX) !?[]const u8 {
+        if (c.rel_path.len > 0 and !std.fs.path.isAbsolute(c.rel_path)) {
+            const p = try std.fs.path.join(b.ar, &.{ b.als_dir, c.rel_path });
+            if (b.exists(p)) return p;
+        }
+        if (c.abs_path.len > 0 and b.exists(c.abs_path)) return c.abs_path;
+        if (c.rel_path.len > 0) {
+            var dir: []const u8 = b.als_dir;
+            for (0..3) |_| {
+                dir = std.fs.path.dirname(dir) orelse break;
+                const p = try std.fs.path.join(b.ar, &.{ dir, c.rel_path });
+                if (b.exists(p)) return p;
+            }
+        }
+        return null;
+    }
+
+    /// "media/NNNN-<stem><ext>", at most 48 bytes (core.Name) and never cutting UTF-8.
+    fn mediaName(b: *Builder, id: core.MediaId, src: []const u8, ext: []const u8) ![]const u8 {
+        var st = std.fs.path.stem(std.fs.path.basename(src));
+        const room = 48 - "media/0000-".len - ext.len;
+        if (st.len > room) {
+            var cut = room;
+            while (cut > 0 and (st[cut] & 0xC0) == 0x80) cut -= 1;
+            st = st[0..cut];
+        }
+        return std.fmt.allocPrint(b.ar, "media/{d:0>4}-{s}{s}", .{ id, st, ext });
+    }
+
+    fn mediaFor(b: *Builder, c: *const ClipX) !MediaKey {
+        const shown = if (c.rel_path.len > 0) c.rel_path else c.abs_path;
+        const found = try b.locate(c);
+        const key = found orelse shown;
+        if (b.media.get(key)) |m| return m;
+
+        const id: core.MediaId = @intCast(b.p.media.items.len + 1);
+        const ext_src = std.fs.path.extension(key);
+        var mk: ?MediaKey = null;
+        var unsupported = false;
+        if (found) |path| if (b.opts.media == .copy) {
+            if (try b.copyAudio(id, path)) |m| mk = m else unsupported = true;
+        };
+        if (mk == null) {
+            // placeholder: rate/length as the set reports them; the file can be relinked later
+            const rate = if (c.sample_rate > 0) c.sample_rate else 48_000;
+            const rel = try b.mediaName(id, if (key.len > 0) key else "missing", if (isWav(ext_src)) ext_src else ".wav");
+            const got = try b.p.addMedia(b.gpa, rel, rate, 2, @max(c.frames, 1));
+            std.debug.assert(got == id);
+            mk = .{ .id = id, .rate = rate, .frames = @max(c.frames, 1) };
+            if (found == null) {
+                b.report.counts.media_missing += 1;
+                try b.missing.append(b.ar, .{ .path = shown, .reason = .not_found, .media = id });
+            } else if (unsupported) {
+                b.report.counts.media_unsupported += 1;
+                try b.missing.append(b.ar, .{ .path = shown, .reason = .unsupported_format, .media = id });
+            }
+        }
+        try b.media.put(b.ar, key, mk.?);
+        return mk.?;
+    }
+
+    fn isWav(ext: []const u8) bool {
+        return std.ascii.eqlIgnoreCase(ext, ".wav") or std.ascii.eqlIgnoreCase(ext, ".wave");
+    }
+
+    /// Copy a WAV or convert an AIFF into the project's media folder and register it.
+    /// Returns null for formats we do not read.
+    fn copyAudio(b: *Builder, id: core.MediaId, path: []const u8) !?MediaKey {
+        const gpa = b.gpa;
+        const bytes = Io.Dir.cwd().readFileAlloc(b.io, path, gpa, .limited(4 << 30)) catch return null;
+        defer gpa.free(bytes);
+        var out: []const u8 = bytes;
+        var owned: ?[]u8 = null;
+        defer if (owned) |o| gpa.free(o);
+        var converted = false;
+        if (std.mem.startsWith(u8, bytes, "FORM")) {
+            owned = aiffToWav(gpa, bytes) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return null,
+            };
+            out = owned.?;
+            converted = true;
+        }
+        const h = wav.info(out) catch return null;
+        const ok = switch (h.tag) {
+            1 => h.bits == 8 or h.bits == 16 or h.bits == 24 or h.bits == 32,
+            3 => h.bits == 32 or h.bits == 64,
+            else => false,
+        };
+        if (!ok) return null;
+        const frames: u64 = h.data.len / ((@as(usize, h.bits) + 7) / 8 * h.channels);
+        if (frames == 0) return null;
+
+        const rel = try b.mediaName(id, path, ".wav");
+        var pd = try Io.Dir.cwd().createDirPathOpen(b.io, b.project_dir, .{});
+        defer pd.close(b.io);
+        if (!b.made_media_dir) {
+            try pd.createDirPath(b.io, "media");
+            b.made_media_dir = true;
+        }
+        try pd.writeFile(b.io, .{ .sub_path = rel, .data = out });
+        const got = try b.p.addMedia(gpa, rel, @floatFromInt(h.rate), @intCast(@min(h.channels, 255)), frames);
+        std.debug.assert(got == id);
+        if (converted) b.report.counts.media_converted += 1 else b.report.counts.media_copied += 1;
+        return .{ .id = id, .rate = @floatFromInt(h.rate), .frames = frames };
+    }
+};
+
+// ---------------------------------------------------------------- AIFF / AIFC → WAV
+
+pub const AiffError = error{ NotAiff, BadAiff, UnsupportedAiff } || std.mem.Allocator.Error;
+
+fn ext80(b: *const [10]u8) f64 {
+    const se = std.mem.readInt(u16, b[0..2], .big);
+    const mant = std.mem.readInt(u64, b[2..10], .big);
+    const e: i32 = @as(i32, se & 0x7FFF) - 16383 - 63;
+    const v = std.math.ldexp(@as(f64, @floatFromInt(mant)), e);
+    return if (se & 0x8000 != 0) -v else v;
+}
+
+/// Decode an AIFF/AIFC (PCM big- or little-endian, float 32/64) into a WAV file in memory
+/// (24-bit for integer sources up to 24 bits, else 32-bit float).
+pub fn aiffToWav(gpa: std.mem.Allocator, bytes: []const u8) AiffError![]u8 {
+    if (bytes.len < 12 or !std.mem.eql(u8, bytes[0..4], "FORM")) return error.NotAiff;
+    const aifc = std.mem.eql(u8, bytes[8..12], "AIFC");
+    if (!aifc and !std.mem.eql(u8, bytes[8..12], "AIFF")) return error.NotAiff;
+    var ch: usize = 0;
+    var frames: usize = 0;
+    var bits: usize = 0;
+    var rate: f64 = 0;
+    var comp: [4]u8 = "NONE".*;
+    var data: ?[]const u8 = null;
+    var pos: usize = 12;
+    while (pos + 8 <= bytes.len) {
+        const id = bytes[pos..][0..4];
+        const len = std.mem.readInt(u32, bytes[pos + 4 ..][0..4], .big);
+        const body = bytes[pos + 8 .. @min(bytes.len, pos + 8 + @as(usize, len))];
+        if (std.mem.eql(u8, id, "COMM")) {
+            if (body.len < 18) return error.BadAiff;
+            ch = std.mem.readInt(u16, body[0..2], .big);
+            frames = std.mem.readInt(u32, body[2..6], .big);
+            bits = std.mem.readInt(u16, body[6..8], .big);
+            rate = ext80(body[8..18]);
+            if (aifc and body.len >= 22) comp = body[18..22].*;
+        } else if (std.mem.eql(u8, id, "SSND")) {
+            if (body.len < 8) return error.BadAiff;
+            const off = std.mem.readInt(u32, body[0..4], .big);
+            data = body[@min(body.len, 8 + @as(usize, off))..];
+        }
+        pos += 8 + @as(usize, len) + (len & 1);
+    }
+    const d = data orelse return error.BadAiff;
+    if (ch == 0 or !(rate >= 1 and rate < 1e7)) return error.BadAiff;
+    const Kind = enum { be, le, f32be, f64be };
+    const kind: Kind = if (std.mem.eql(u8, &comp, "NONE") or std.mem.eql(u8, &comp, "twos")) .be else if (std.mem.eql(u8, &comp, "sowt")) .le else if (std.ascii.eqlIgnoreCase(&comp, "fl32")) .f32be else if (std.ascii.eqlIgnoreCase(&comp, "fl64")) .f64be else return error.UnsupportedAiff;
+    const bps: usize = switch (kind) {
+        .f32be => 4,
+        .f64be => 8,
+        else => if (bits >= 1 and bits <= 32) (bits + 7) / 8 else return error.UnsupportedAiff,
+    };
+    const n = @min(frames, d.len / (bps * ch));
+    const chans = try gpa.alloc([]f32, ch);
+    var done: usize = 0;
+    defer {
+        for (chans[0..done]) |c| gpa.free(c);
+        gpa.free(chans);
+    }
+    while (done < ch) : (done += 1) chans[done] = try gpa.alloc(f32, n);
+    for (0..n) |i| for (0..ch) |c| {
+        const s = d[(i * ch + c) * bps ..][0..bps];
+        chans[c][i] = switch (kind) {
+            .f32be => @bitCast(std.mem.readInt(u32, s[0..4], .big)),
+            .f64be => @floatCast(@as(f64, @bitCast(std.mem.readInt(u64, s[0..8], .big)))),
+            .be, .le => blk: {
+                var u: u32 = 0;
+                for (0..bps) |j| {
+                    const byte = if (kind == .be) s[j] else s[bps - 1 - j];
+                    u = (u << 8) | byte;
+                }
+                u <<= @intCast(32 - bps * 8);
+                const v: i32 = @bitCast(u);
+                break :blk @floatCast(@as(f64, @floatFromInt(v)) / 2147483648.0);
+            },
+        };
+    };
+    const fmt: wav.Format = if (kind == .be or kind == .le) (if (bits <= 24) .pcm24 else .f32) else .f32;
+    return wav.write(gpa, @ptrCast(chans), @intFromFloat(@round(rate)), fmt);
+}
+
+// ---------------------------------------------------------------- tests
+
+const testing = std.testing;
+
+test "xml reader: events, attributes, entities, comments" {
+    const src =
+        \\<?xml version="1.0"?>
+        \\<!-- c --><A x="1" y='a&amp;b &#x48;&#105;'><B Value="2"/><C></C></A>
+    ;
+    var x: Xml = .{ .src = src };
+    var e = try x.next();
+    try testing.expectEqualStrings("A", e.open.name);
+    try testing.expectEqualStrings("1", e.open.attr("x").?);
+    const y = try decode(testing.allocator, e.open.attr("y").?);
+    defer testing.allocator.free(y);
+    try testing.expectEqualStrings("a&b Hi", y);
+    try testing.expect(e.open.attr("z") == null);
+    e = try x.next();
+    try testing.expectEqualStrings("2", e.open.attr("Value").?);
+    try testing.expectEqualStrings("B", (try x.next()).close);
+    try testing.expectEqualStrings("C", (try x.next()).open.name);
+    try testing.expectEqualStrings("C", (try x.next()).close);
+    try testing.expectEqualStrings("A", (try x.next()).close);
+    try testing.expect((try x.next()) == .eof);
+}
+
+test "time signature enum, colours, gain" {
+    try testing.expectEqual([2]u8{ 4, 4 }, timeSig(201));
+    try testing.expectEqual([2]u8{ 3, 4 }, timeSig(200));
+    try testing.expectEqual([2]u8{ 6, 8 }, timeSig(5 + 99 * 3));
+    try testing.expectEqual(@as(u32, 0xff6b6b), liveColor(0));
+    try testing.expectEqual(@as(u32, 0xff9f43), liveColor(17));
+    try testing.expectEqual(@as(f32, 0), linToDb(1));
+    try testing.expectEqual(@as(f32, -150), linToDb(0));
+}
+
+// The R10 fixture (one of Jorik's sets, already in the repo; no audio inside).
+test "R10 fixture parses" {
+    const gpa = testing.allocator;
+    const path = "experiments/R10-formats/fixtures/taigidechted.als";
+    Io.Dir.cwd().access(testing.io, path, .{}) catch return error.SkipZigTest;
+    var r = try importAlsOpts(gpa, testing.io, path, "unused-not-written.3daw", .{ .media = .locate_only });
+    defer r.deinit(gpa);
+    const c = r.report.counts;
+    try testing.expectEqualStrings("Ableton Live 12.2.7", r.report.creator);
+    try testing.expectEqual(@as(f64, 120), r.project.tempo_bpm);
+    try testing.expectEqual(@as(u8, 4), r.project.beats_per_bar);
+    try testing.expectEqual(@as(usize, 2), c.audio_tracks);
+    try testing.expectEqual(@as(usize, 2), c.return_tracks);
+    try testing.expectEqual(@as(usize, 2), c.devices); // Reverb, Delay
+    try testing.expectEqual(@as(usize, 1), c.arrangement_audio_clips);
+    try testing.expectEqual(@as(usize, 1), c.take_lane_clips);
+    try testing.expectEqual(@as(usize, 0), c.warp_beyond_straight);
+    try testing.expectEqual(@as(usize, 2), r.project.tracks.items.len);
+    try testing.expectEqualStrings("1-Audio", r.project.tracks.items[0].name.slice());
+    const clip = r.project.tracks.items[0].clips.items[0];
+    try testing.expectEqual(@as(core.Tick, 0), clip.start);
+    try testing.expectEqual(time.quarters(1184.7679999687812), clip.length);
+    try testing.expectEqual(@as(u64, 0), clip.offset);
+    try testing.expectEqual(@as(usize, 1), r.project.media.items.len);
+    try testing.expectEqual(@as(u64, 28434432), r.project.media.items[0].frames);
+    try testing.expectEqual(@as(f64, 48000), r.project.media.items[0].sample_rate);
+}
+
+fn gzip(gpa: std.mem.Allocator, data: []const u8) ![]u8 {
+    var aw = try Io.Writer.Allocating.initCapacity(gpa, 256);
+    errdefer aw.deinit();
+    var buf: [std.compress.flate.max_window_len]u8 = undefined;
+    var c = try std.compress.flate.Compress.init(&aw.writer, &buf, .gzip, .default);
+    try c.writer.writeAll(data);
+    try c.finish();
+    return aw.toOwnedSlice();
+}
+
+fn makeAiff16(gpa: std.mem.Allocator, rate: u16, samples: []const i16) ![]u8 {
+    var l: std.ArrayList(u8) = .empty;
+    errdefer l.deinit(gpa);
+    const data_len: u32 = @intCast(samples.len * 2);
+    const w32 = struct {
+        fn f(list: *std.ArrayList(u8), a: std.mem.Allocator, v: u32) !void {
+            var b: [4]u8 = undefined;
+            std.mem.writeInt(u32, &b, v, .big);
+            try list.appendSlice(a, &b);
+        }
+    }.f;
+    try l.appendSlice(gpa, "FORM");
+    try w32(&l, gpa, 4 + 26 + 16 + data_len);
+    try l.appendSlice(gpa, "AIFFCOMM");
+    try w32(&l, gpa, 18);
+    try l.appendSlice(gpa, &.{ 0, 1 }); // mono
+    try w32(&l, gpa, @intCast(samples.len));
+    try l.appendSlice(gpa, &.{ 0, 16 });
+    // 80-bit extended rate
+    const e: u16 = 16383 + @as(u16, std.math.log2_int(u16, rate));
+    var ext: [10]u8 = undefined;
+    std.mem.writeInt(u16, ext[0..2], e, .big);
+    std.mem.writeInt(u64, ext[2..10], @as(u64, rate) << @intCast(63 - @as(u32, std.math.log2_int(u16, rate))), .big);
+    try l.appendSlice(gpa, &ext);
+    try l.appendSlice(gpa, "SSND");
+    try w32(&l, gpa, 8 + data_len);
+    try w32(&l, gpa, 0);
+    try w32(&l, gpa, 0);
+    for (samples) |s| {
+        var b: [2]u8 = undefined;
+        std.mem.writeInt(i16, &b, s, .big);
+        try l.appendSlice(gpa, &b);
+    }
+    return l.toOwnedSlice(gpa);
+}
+
+const synth_xml =
+    \\<?xml version="1.0" encoding="UTF-8"?>
+    \\<Ableton MajorVersion="5" MinorVersion="12.0_12203" Creator="Synthetic Test">
+    \\<LiveSet>
+    \\<Tracks>
+    \\<GroupTrack Id="1"><Name><EffectiveName Value="Grp"/></Name><Color Value="3"/>
+    \\  <DeviceChain><Mixer><Volume><Manual Value="0.5"/></Volume></Mixer></DeviceChain></GroupTrack>
+    \\<AudioTrack Id="2"><Name><EffectiveName Value="Drums &amp; Perc"/></Name><Color Value="17"/><TrackGroupId Value="1"/>
+    \\  <AutomationEnvelopes><Envelopes><AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="900"/></EnvelopeTarget>
+    \\    <Automation><Events><FloatEvent Time="-63072000" Value="1"/><FloatEvent Time="4" Value="0.5"/></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>
+    \\  <DeviceChain>
+    \\    <Mixer><Volume><Manual Value="0.5"/></Volume><Pan><Manual Value="-0.25"/></Pan><Speaker><Manual Value="true"/></Speaker><SoloSink Value="true"/>
+    \\      <Sends><TrackSendHolder Id="0"><Send><Manual Value="0.5"/></Send></TrackSendHolder></Sends></Mixer>
+    \\    <MainSequencer>
+    \\      <Sample><ArrangerAutomation><Events>
+    \\        <AudioClip Id="0" Time="4"><CurrentStart Value="4"/><CurrentEnd Value="8"/>
+    \\          <Loop><LoopStart Value="1"/><LoopEnd Value="5"/><StartRelative Value="0"/><LoopOn Value="false"/></Loop>
+    \\          <Name Value="kick"/><Color Value="5"/><IsWarped Value="true"/><Disabled Value="false"/>
+    \\          <SampleRef><FileRef><RelativePathType Value="3"/><RelativePath Value="Samples/kick.wav"/><Path Value="/nonexistent/kick.wav"/></FileRef>
+    \\            <DefaultDuration Value="48000"/><DefaultSampleRate Value="48000"/></SampleRef>
+    \\          <PitchCoarse Value="0"/><PitchFine Value="0"/><SampleVolume Value="1"/>
+    \\          <WarpMarkers><WarpMarker Id="0" SecTime="0" BeatTime="0"/><WarpMarker Id="1" SecTime="0.5" BeatTime="1"/></WarpMarkers>
+    \\        </AudioClip>
+    \\        <AudioClip Id="1" Time="16"><CurrentStart Value="16"/><CurrentEnd Value="22"/>
+    \\          <Loop><LoopStart Value="0"/><LoopEnd Value="4"/><StartRelative Value="1"/><LoopOn Value="true"/></Loop>
+    \\          <Name Value="loop"/><Color Value="5"/><IsWarped Value="true"/>
+    \\          <SampleRef><FileRef><RelativePath Value="Samples/kick.wav"/><Path Value=""/></FileRef>
+    \\            <DefaultDuration Value="48000"/><DefaultSampleRate Value="48000"/></SampleRef>
+    \\          <SampleVolume Value="0.5"/>
+    \\          <WarpMarkers><WarpMarker Id="0" SecTime="0" BeatTime="0"/><WarpMarker Id="1" SecTime="0.5" BeatTime="1"/></WarpMarkers>
+    \\        </AudioClip>
+    \\      </Events></ArrangerAutomation></Sample>
+    \\      <ClipSlotList><ClipSlot Id="0"><ClipSlot><Value><AudioClip Id="2" Time="0"/></Value></ClipSlot></ClipSlot></ClipSlotList>
+    \\    </MainSequencer>
+    \\    <DeviceChain><Devices><Reverb Id="0"><On><Manual Value="true"/></On></Reverb></Devices></DeviceChain>
+    \\  </DeviceChain>
+    \\</AudioTrack>
+    \\<AudioTrack Id="3"><Name><EffectiveName Value="Vox"/></Name><Color Value="7"/>
+    \\  <DeviceChain><Mixer><Volume><Manual Value="1"/></Volume><Pan><Manual Value="0"/></Pan><Speaker><Manual Value="false"/></Speaker><SoloSink Value="false"/></Mixer>
+    \\    <MainSequencer><Sample><ArrangerAutomation><Events>
+    \\      <AudioClip Id="0" Time="2"><CurrentStart Value="2"/><CurrentEnd Value="3"/>
+    \\        <Loop><LoopStart Value="0.5"/><LoopEnd Value="1.5"/><StartRelative Value="0"/><LoopOn Value="false"/></Loop>
+    \\        <Name Value="vox"/><Color Value="7"/><IsWarped Value="false"/>
+    \\        <SampleRef><FileRef><RelativePath Value="Samples/vox.aif"/></FileRef><DefaultDuration Value="22050"/><DefaultSampleRate Value="22050"/></SampleRef>
+    \\        <SampleVolume Value="1"/><PitchCoarse Value="2"/>
+    \\        <Fades><FadeInLength Value="0.1"/><FadeOutLength Value="0"/></Fades>
+    \\        <WarpMarkers><WarpMarker Id="0" SecTime="0" BeatTime="0"/><WarpMarker Id="1" SecTime="1" BeatTime="3"/></WarpMarkers>
+    \\      </AudioClip>
+    \\      <AudioClip Id="1" Time="8"><CurrentStart Value="8"/><CurrentEnd Value="9"/>
+    \\        <Loop><LoopStart Value="0"/><LoopEnd Value="1"/><LoopOn Value="false"/></Loop>
+    \\        <Name Value="gone"/><IsWarped Value="true"/>
+    \\        <SampleRef><FileRef><RelativePath Value="Samples/gone.flac"/></FileRef><DefaultDuration Value="96000"/><DefaultSampleRate Value="48000"/></SampleRef>
+    \\      </AudioClip>
+    \\    </Events></ArrangerAutomation></Sample></MainSequencer>
+    \\  </DeviceChain>
+    \\</AudioTrack>
+    \\<MidiTrack Id="4"><Name><EffectiveName Value="Keys"/></Name>
+    \\  <DeviceChain><MainSequencer><ClipTimeable><ArrangerAutomation><Events><MidiClip Id="0" Time="0"/></Events></ArrangerAutomation></ClipTimeable></MainSequencer></DeviceChain>
+    \\</MidiTrack>
+    \\<ReturnTrack Id="5"><Name><EffectiveName Value="A-Reverb"/></Name>
+    \\  <DeviceChain><DeviceChain><Devices><Reverb Id="0"/><Delay Id="1"/></Devices></DeviceChain></DeviceChain></ReturnTrack>
+    \\</Tracks>
+    \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/><AutomationTarget Id="77"/></Tempo>
+    \\  <TimeSignature><Manual Value="200"/></TimeSignature></Mixer></DeviceChain>
+    \\  <AutomationEnvelopes><Envelopes><AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="77"/></EnvelopeTarget>
+    \\    <Automation><Events><FloatEvent Time="-63072000" Value="120"/></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>
+    \\</MainTrack>
+    \\</LiveSet>
+    \\</Ableton>
+;
+
+fn expectSameProject(want: *const core.Project, got: *const core.Project) !void {
+    try testing.expectEqualStrings(want.name.slice(), got.name.slice());
+    try testing.expectEqual(want.tempo_bpm, got.tempo_bpm);
+    try testing.expectEqual(want.beats_per_bar, got.beats_per_bar);
+    try testing.expectEqual(want.sample_rate, got.sample_rate);
+    try testing.expectEqual(want.next_id, got.next_id);
+    try testing.expectEqual(want.media.items.len, got.media.items.len);
+    for (want.media.items, got.media.items) |a, b| {
+        try testing.expectEqualStrings(a.path.slice(), b.path.slice());
+        try testing.expectEqual(a.id, b.id);
+        try testing.expectEqual(a.sample_rate, b.sample_rate);
+        try testing.expectEqual(a.channels, b.channels);
+        try testing.expectEqual(a.frames, b.frames);
+    }
+    try testing.expectEqual(want.tracks.items.len, got.tracks.items.len);
+    for (want.tracks.items, got.tracks.items) |a, b| {
+        try testing.expectEqualStrings(a.name.slice(), b.name.slice());
+        try testing.expectEqual(a.id, b.id);
+        try testing.expectEqual(a.color, b.color);
+        try testing.expectApproxEqAbs(a.gain_db, b.gain_db, 1e-4);
+        try testing.expectEqual(a.pan, b.pan);
+        try testing.expectEqual(a.mute, b.mute);
+        try testing.expectEqual(a.solo, b.solo);
+        try testing.expectEqual(a.devices.items.len, b.devices.items.len);
+        try testing.expectEqual(a.clips.items.len, b.clips.items.len);
+        for (a.clips.items, b.clips.items) |x, y| {
+            try testing.expectEqualStrings(x.name.slice(), y.name.slice());
+            try testing.expectEqual(x.id, y.id);
+            try testing.expectEqual(x.color, y.color);
+            try testing.expectEqual(x.media, y.media);
+            try testing.expectEqual(x.start, y.start);
+            try testing.expectEqual(x.length, y.length);
+            try testing.expectEqual(x.offset, y.offset);
+            try testing.expectApproxEqAbs(x.gain_db, y.gain_db, 1e-4);
+        }
+    }
+}
+
+test "synthetic set imports to the exact expected project" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // the set's folder: Set/Song.als, Set/Samples/{kick.wav, vox.aif}
+    try tmp.dir.createDirPath(io, "Set/Samples");
+    var kick: [48000]f32 = undefined;
+    for (&kick, 0..) |*s, i| s.* = @floatCast(0.5 * @sin(@as(f64, @floatFromInt(i)) * 0.01));
+    try wav.writeFile(gpa, io, tmp.dir, "Set/Samples/kick.wav", &.{&kick}, 48000, .pcm24);
+    var vox: [22050]i16 = undefined;
+    for (&vox, 0..) |*s, i| s.* = @intCast(@as(i32, @intCast(i % 2000)) - 1000);
+    const aif = try makeAiff16(gpa, 22050, &vox);
+    defer gpa.free(aif);
+    try tmp.dir.writeFile(io, .{ .sub_path = "Set/Samples/vox.aif", .data = aif });
+    const gz = try gzip(gpa, synth_xml);
+    defer gpa.free(gz);
+    try tmp.dir.writeFile(io, .{ .sub_path = "Set/Song.als", .data = gz });
+
+    // absolute paths for the importer (cwd-relative API)
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const als = try std.fs.path.join(gpa, &.{ root, "Set/Song.als" });
+    defer gpa.free(als);
+    const proj = try std.fs.path.join(gpa, &.{ root, "Song.3daw" });
+    defer gpa.free(proj);
+
+    var r = try importAls(gpa, io, als, proj);
+    defer r.deinit(gpa);
+
+    // expected, built with the same commands by hand
+    var want: core.Project = .{ .name = Name.from("Song"), .beats_per_bar = 3 };
+    defer want.deinit(gpa);
+    _ = try want.apply(gpa, .{ .set_tempo = .{ .bpm = 120 } });
+    _ = try want.addMedia(gpa, "media/0001-kick.wav", 48000, 1, 48000);
+    _ = try want.addMedia(gpa, "media/0002-vox.wav", 22050, 1, 22050);
+    _ = try want.addMedia(gpa, "media/0003-gone.wav", 48000, 2, 96000);
+    const t1 = (try want.apply(gpa, .{ .add_track = .{ .name = Name.from("Drums & Perc"), .color = clip_palette[1] } })).created;
+    _ = try want.apply(gpa, .{ .set_track_gain = .{ .track = t1, .db = linToDb(0.5) } });
+    _ = try want.apply(gpa, .{ .set_track_pan = .{ .track = t1, .pan = -0.25 } });
+    _ = try want.apply(gpa, .{ .set_track_solo = .{ .track = t1, .on = true } });
+    // kick: timeline beat 4..8, content from clip beat 1 = 0.5 s = 24000 frames
+    _ = try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(4), .length = time.quarters(4), .offset = 24000, .name = Name.from("kick"), .color = clip_palette[5] } });
+    // loop: 6 beats from loop start+1 (beat 1..4 = 3 beats), then 0..3 (3 beats of the 4-beat loop)
+    const l1 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(16), .length = time.quarters(3), .offset = 24000, .name = Name.from("loop"), .color = clip_palette[5] } })).created;
+    _ = try want.apply(gpa, .{ .set_clip_gain = .{ .clip = l1, .db = linToDb(0.5) } });
+    const l2 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(19), .length = time.quarters(3), .offset = 0, .name = Name.from("loop"), .color = clip_palette[5] } })).created;
+    _ = try want.apply(gpa, .{ .set_clip_gain = .{ .clip = l2, .db = linToDb(0.5) } });
+    const t2 = (try want.apply(gpa, .{ .add_track = .{ .name = Name.from("Vox"), .color = clip_palette[7] } })).created;
+    _ = try want.apply(gpa, .{ .set_track_mute = .{ .track = t2, .on = true } });
+    // unwarped: content in seconds, starts at 0.5 s = 11025 frames
+    _ = try want.apply(gpa, .{ .add_clip = .{ .track = t2, .media = 2, .start = time.quarters(2), .length = time.quarters(1), .offset = 11025, .name = Name.from("vox"), .color = clip_palette[7] } });
+    _ = try want.apply(gpa, .{ .add_clip = .{ .track = t2, .media = 3, .start = time.quarters(8), .length = time.quarters(1), .offset = 0, .name = Name.from("gone") } });
+
+    try expectSameProject(&want, &r.project);
+
+    const c = r.report.counts;
+    try testing.expectEqual(@as(usize, 2), c.audio_tracks);
+    try testing.expectEqual(@as(usize, 1), c.group_tracks);
+    try testing.expectEqual(@as(usize, 1), c.return_tracks);
+    try testing.expectEqual(@as(usize, 1), c.midi_tracks);
+    try testing.expectEqual(@as(usize, 1), c.midi_clips);
+    try testing.expectEqual(@as(usize, 1), c.session_clips);
+    try testing.expectEqual(@as(usize, 3), c.devices);
+    try testing.expectEqual(@as(usize, 1), c.automated_params);
+    try testing.expectEqual(@as(usize, 1), c.active_sends);
+    try testing.expectEqual(@as(usize, 4), c.arrangement_audio_clips);
+    try testing.expectEqual(@as(usize, 5), c.clips_created);
+    try testing.expectEqual(@as(usize, 1), c.looped_clips);
+    try testing.expectEqual(@as(usize, 1), c.pitched_clips);
+    try testing.expectEqual(@as(usize, 1), c.clips_with_fades);
+    try testing.expect(!c.tempo_automated);
+    try testing.expectEqual(@as(usize, 1), c.media_copied);
+    try testing.expectEqual(@as(usize, 1), c.media_converted);
+    try testing.expectEqual(@as(usize, 1), c.media_missing);
+    try testing.expectEqual([2]u8{ 3, 4 }, r.report.time_sig);
+    try testing.expectEqual(@as(usize, 1), r.report.missing.len);
+    try testing.expectEqualStrings("Samples/gone.flac", r.report.missing[0].path);
+    try testing.expect(r.report.lines.len >= 8);
+
+    // copied media is byte-identical; converted AIFF decodes to the same samples
+    const pd = try tmp.dir.openDir(io, "Song.3daw", .{});
+    defer pd.close(io);
+    var k = try wav.readFile(gpa, io, pd, "media/0001-kick.wav");
+    defer k.deinit(gpa);
+    try testing.expectEqual(@as(usize, 48000), k.frames());
+    var v = try wav.readFile(gpa, io, pd, "media/0002-vox.wav");
+    defer v.deinit(gpa);
+    try testing.expectEqual(@as(u32, 22050), v.sample_rate);
+    for (vox, v.channels[0]) |a, b| try testing.expectEqual(@as(f32, @floatFromInt(a)) / 32768.0, b);
+    try testing.expectError(error.FileNotFound, pd.access(io, "media/0003-gone.wav", .{}));
+}
+
+test "bent warp markers import unwarped and are reported" {
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks><AudioTrack Id="1"><DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>
+        \\<AudioClip Id="0" Time="0"><CurrentStart Value="0"/><CurrentEnd Value="2"/><Loop><LoopStart Value="0"/><LoopEnd Value="2"/></Loop>
+        \\<IsWarped Value="true"/><SampleRef><FileRef><Path Value="/nope/x.wav"/></FileRef><DefaultDuration Value="1000"/><DefaultSampleRate Value="1000"/></SampleRef>
+        \\<WarpMarkers><WarpMarker SecTime="0" BeatTime="0"/><WarpMarker SecTime="0.25" BeatTime="1"/><WarpMarker SecTime="1" BeatTime="2"/></WarpMarkers>
+        \\</AudioClip></Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack></Tracks>
+        \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
+    ;
+    var r = try importAlsBytes(testing.allocator, testing.io, xml, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only });
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.warp_beyond_straight);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.media_missing);
+    try testing.expectEqual(time.quarters(2), r.project.tracks.items[0].clips.items[0].length);
+}
+
+test "garbage is rejected" {
+    try testing.expectError(error.BadXml, importAlsBytes(testing.allocator, testing.io, "<Ableton><LiveSet>", "x.als", "x.3daw", .{}));
+    try testing.expectError(error.NotAbletonSet, importAlsBytes(testing.allocator, testing.io, "<html></html>", "x.als", "x.3daw", .{}));
+    try testing.expectError(error.BadGzip, importAlsBytes(testing.allocator, testing.io, "\x1f\x8b\x08garbage", "x.als", "x.3daw", .{}));
+}
