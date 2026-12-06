@@ -86,6 +86,8 @@ D52 **Modulation = modulators on top of automation** (Bitwig-style): LFOs, envel
 D53 **3DAW panels are ZON files** (Zig Object Notation): widgets bound to parameter addresses, sections, sizes; read once into typed Zig structs, hot-reloaded, resizable and themed by tokens; written by users, mods or Claude over MCP; also the UI format for native 3DAW plugins (D41). New widget types are Zig code.   — Jorik, 2026-12-06 (chose ZON over KDL and a custom DSL)
 D54 **Native plugin editors dock or float**: docked inside a 3DAW area when the plugin runs in-process, a floating window when sandboxed (macOS cannot embed views across processes).   — Jorik, 2026-12-06
 
+D55 **No Clay dependency: we write our own layout kit in Zig** (`src/ui/layout`), taking what R12 showed Clay does well — two-pass sizing (fit bottom-up, grow/percent top-down), padding/gap/alignment, row/column direction, floating elements anchored to a parent, clipped scroll areas with our own offset (no momentum, D36), text measured through our glyph atlas, a per-frame arena. Required explicit ids that are also the MCP tree ids. Used for ZON plugin panels (D53), device panels, ⌘K and dialogs; the arrangement, ruler and lanes keep their hand layout. Clay (zlib) may be studied and credited.   — Jorik, 2026-12-06, "lets not adopt it … take whatever it does nicely and rewrite it ourselves"
+
 ## Assumed (default, say if not)
 
 A1  Platforms: macOS (Apple Silicon) first, Windows second, Linux later.
