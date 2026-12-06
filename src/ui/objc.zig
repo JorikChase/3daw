@@ -341,6 +341,25 @@ pub const Window = struct {
         return .{ .app = app, .window = win, .view = view, .layer = layer, .delegate = delegate };
     }
 
+    /// The window's content view: a plain container whose first subview is the Metal view.
+    /// Plugin editor NSViews (D54) are added to it as later subviews, so they draw above Metal.
+    pub fn contentView(self: *const Window) id {
+        return msg(id, self.window, "contentView", .{});
+    }
+
+    /// Adds `sub` to the content view (once) and sets its frame from a top-left rect in window
+    /// points (the container is not flipped: y = height - top - h). `rect == null` removes it.
+    pub fn placeSubview(self: *const Window, sub: id, rect: ?[4]f64) void {
+        const pool = objc_autoreleasePoolPush();
+        defer objc_autoreleasePoolPop(pool);
+        const content = self.contentView();
+        const r = rect orelse return msg(void, sub, "removeFromSuperview", .{});
+        if (msg(id, sub, "superview", .{}) != content) msg(void, content, "addSubview:", .{sub});
+        const b = msg(CGRect, content, "bounds", .{});
+        const frame = CGRect{ .origin = .{ .x = r[0], .y = b.size.height - r[1] - r[3] }, .size = .{ .width = r[2], .height = r[3] } };
+        msg(void, sub, "setFrame:", .{frame});
+    }
+
     pub fn sizePoints(self: *const Window) struct { w: f32, h: f32, scale: f32 } {
         const b = msg(CGRect, self.view, "bounds", .{});
         const scale = msg(f64, self.window, "backingScaleFactor", .{});

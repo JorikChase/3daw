@@ -32,6 +32,12 @@ pub const NoGpuWindow = struct {
         return 0;
     }
     pub fn setRampRows(_: *NoGpuWindow, _: tk.RampId, _: tk.RampId) void {}
+    var no_view: u8 = 0;
+    /// No window without the GPU build: a dummy pointer (never an NSView).
+    pub fn contentView(_: *NoGpuWindow) *anyopaque {
+        return &no_view;
+    }
+    pub fn dockView(_: *NoGpuWindow, _: *anyopaque, _: ?T.Rect4) void {}
     pub fn create(gpa: std.mem.Allocator, tokens_path: [:0]const u8, opts: T.Options) !*NoGpuWindow {
         _ = .{ gpa, tokens_path, opts };
         return error.GpuUnavailable;
@@ -277,6 +283,16 @@ const GpuWindow = struct {
     /// Offscreen GPU cost of the last draw list (bench).
     pub fn gpuBench(w: *GpuWindow, n: u32) f64 {
         return w.gpu.offscreenBench(w.view.drawList(), n);
+    }
+
+    /// D54: the NSView docked plugin editors are added to (subviews above the Metal view).
+    pub fn contentView(w: *GpuWindow) *anyopaque {
+        return w.os.contentView().?;
+    }
+    /// D54: put a plugin editor NSView where `dock_editor` says (window points, top-left origin;
+    /// the y-flip is done here), or remove it with `rect == null`. Call on every `dock_editor`.
+    pub fn dockView(w: *GpuWindow, nsview: *anyopaque, rect: ?T.Rect4) void {
+        w.os.placeSubview(@ptrCast(nsview), if (rect) |r| .{ r.x, r.y, r.w, r.h } else null);
     }
 
     pub fn setRampRows(w: *GpuWindow, rainbow: tk.RampId, spectrogram: tk.RampId) void {

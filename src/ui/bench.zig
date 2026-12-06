@@ -408,7 +408,26 @@ fn checkLayout(gpa: std.mem.Allocator, win: *ui.Window, p: *core.Project) !void 
             if (std.mem.eql(u8, id, "transport")) tb = bb;
             if (std.mem.eql(u8, id, hdr)) hb = bb;
         }
+        // D54: a docked editor NSView placed by a top-left rect lands at the flipped frame
+        const dock_ok = blk: {
+            const objc = ui.platform;
+            var sub = objc.msg(objc.id, objc.cls("NSView"), "alloc", .{});
+            sub = objc.msg(objc.id, sub, "initWithFrame:", .{objc.CGRect{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 1, .height = 1 } }});
+            defer objc.msg(void, sub, "release", .{});
+            win.dockView(sub.?, .{ .x = 100, .y = 200, .w = 300, .h = 150 });
+            const fr = objc.msg(objc.CGRect, sub, "frame", .{});
+            const sup = objc.msg(objc.id, sub, "superview", .{});
+            const top_is_editor = blk2: {
+                const subs = objc.msg(objc.id, win.contentView(), "subviews", .{});
+                const last = objc.msg(objc.id, subs, "lastObject", .{});
+                break :blk2 last == sub;
+            };
+            win.dockView(sub.?, null);
+            const gone = objc.msg(objc.id, sub, "superview", .{}) == null;
+            break :blk sup == @as(objc.id, win.contentView()) and top_is_editor and gone and fr.origin.x == 100 and @abs(fr.origin.y - (g.content.h - 200 - 150)) < 0.5 and fr.size.width == 300 and fr.size.height == 150;
+        };
         const checks = [_]struct { []const u8, bool }{
+            .{ "docked editor view: frame y-flipped, above Metal, removable", dock_ok },
             .{ "view origin (0,0)", g.view.x == 0 and g.view.y == 0 },
             .{ "view size == content", g.view.w == g.content.w and g.view.h == g.content.h },
             .{ "layer == view bounds", g.layer.x == 0 and g.layer.y == 0 and g.layer.w == g.view.w and g.layer.h == g.view.h },
