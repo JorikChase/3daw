@@ -81,6 +81,11 @@ D49 **Clip view modes**, on the same timeline: *Clip colour* (mono waveform), *R
 
 D50 **⌘K works like macOS Spotlight.** It opens as one full search over everything local: actions, devices, plugins, tracks, clips and your local samples. **Online sound libraries are never mixed into that default list.** Scope chips (All · Actions · Devices & Plugins · Tracks · Samples · Online sounds) are hidden at first and appear when the mouse moves over the palette or it is clicked. They can also be reached by shortcut: ⌘1–⌘6, or a typed prefix (`>` actions, `@` tracks, `#` devices/plugins, `s:` local samples, `o:` online sounds). Choosing a scope filters to that part only; Esc or ⌘0 returns to All. Refines D32/D33.   — Jorik, 2026-12-06, "full search until user moves the mouse or clicks or writes some shortcut to filter … so we dont mix the sound db search and full search results"
 
+D51 **Every plugin parameter is a first-class target**, addressed as `device/param`. Automation, modulators, shaper curves, macros, MCP and collaborators all address it the same way, and changes made in a plugin's own editor are captured (touch/latch recording).   — Jorik, 2026-12-06, "plugin panels completely exposed to our backend … lfo and keyframing … as native as possible"
+D52 **Modulation = modulators on top of automation** (Bitwig-style): LFOs, envelopes and shapers add a non-destructive offset to a parameter's automated value; drag a modulator onto any knob. Sample-accurate where the format allows (CLAP natively; VST3/AU via timed parameter events in the shim).   — Jorik, 2026-12-06
+D53 **3DAW panels are ZON files** (Zig Object Notation): widgets bound to parameter addresses, sections, sizes; read once into typed Zig structs, hot-reloaded, resizable and themed by tokens; written by users, mods or Claude over MCP; also the UI format for native 3DAW plugins (D41). New widget types are Zig code.   — Jorik, 2026-12-06 (chose ZON over KDL and a custom DSL)
+D54 **Native plugin editors dock or float**: docked inside a 3DAW area when the plugin runs in-process, a floating window when sandboxed (macOS cannot embed views across processes).   — Jorik, 2026-12-06
+
 ## Assumed (default, say if not)
 
 A1  Platforms: macOS (Apple Silicon) first, Windows second, Linux later.
