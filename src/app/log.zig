@@ -41,6 +41,26 @@ var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
 var dir_len: usize = 0;
 var mutex: std.atomic.Mutex = .unlocked;
 
+var marker_path: [std.fs.max_path_bytes:0]u8 = @splat(0);
+
+/// Where the crash handler writes the crashing plugin's uid (D46, `plugin_ctl`).
+pub fn setCrashMarkerPath(p: []const u8) void {
+    const n = @min(p.len, marker_path.len);
+    @memcpy(marker_path[0..n], p[0..n]);
+    marker_path[n] = 0;
+}
+
+/// Signal-safe: write `["<uid>"]` (only the plugin whose code was running) to the marker file.
+pub fn writeCrashMarker(uid: []const u8) void {
+    if (marker_path[0] == 0 or uid.len == 0) return;
+    const f = std.c.open(&marker_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(std.c.mode_t, 0o644));
+    if (f < 0) return;
+    defer _ = std.c.close(f);
+    var b: [300]u8 = undefined;
+    const s = std.fmt.bufPrint(&b, "[\"{s}\"]", .{uid}) catch return;
+    _ = std.c.write(f, s.ptr, s.len);
+}
+
 var crumb_buf: [256]u8 = undefined;
 var crumb_len: std.atomic.Value(usize) = .init(0);
 
@@ -170,8 +190,10 @@ pub fn lastCrumb() []const u8 {
 
 fn onCrash(sig: std.posix.SIG) callconv(.c) void {
     var b: [400]u8 = undefined;
-    const s = std.fmt.bufPrint(&b, "CRASH signal {d}; last activity: {s}\n", .{ @intFromEnum(sig), lastCrumb() }) catch "CRASH\n";
+    const culprit = @import("plugins").lastPluginOnThread();
+    const s = std.fmt.bufPrint(&b, "CRASH signal {d}; last activity: {s}; plugin: {s}\n", .{ @intFromEnum(sig), lastCrumb(), if (culprit) |m| m.nameSlice() else "none" }) catch "CRASH\n";
     writeAll(s);
+    if (culprit) |m| writeCrashMarker(m.uidSlice());
     const msg = "3DAW crashed; see the log in ~/Library/Logs/3DAW\n";
     _ = std.c.write(2, msg, msg.len);
     // default action → core dump / crash report as usual

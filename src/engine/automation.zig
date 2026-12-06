@@ -271,3 +271,56 @@ test "random modulator: seeded per id, same values whatever the call pattern" {
     }
     try testing.expect(a[0] != a[399]);
 }
+
+// ---------------------------------------------------------------- UI-thread evaluation (display)
+
+/// Modulator value at song sample `x` for display (no smoothing; envelope followers read 0 here,
+/// the audio thread has the real signal). Same LFO / S&H / macro maths as the engine.
+pub fn modulatorAt(m: *const P.Modulator, x: i64, bpm: f64, sr: f64, bpb: u8) f32 {
+    if (!m.on) return 0;
+    const xf: f64 = @floatFromInt(x);
+    return switch (m.kind) {
+        .macro => std.math.clamp(m.value, 0, 1),
+        .lfo => blk: {
+            const cyc = dsp.shaper.cycleLengthSig(&m.shape, bpm, sr, bpb);
+            break :blk dsp.shaper.evalShape(&m.shape, if (cyc > 0) xf / cyc else 0);
+        },
+        .random => blk: {
+            const cyc = dsp.shaper.cycleLengthSig(&m.shape, bpm, sr, bpb);
+            break :blk hash01(m.id, if (cyc > 0) @intFromFloat(@floor(xf / cyc)) else 0);
+        },
+        .envelope_follower => 0,
+    };
+}
+
+pub const Live = struct { base: f32, value: f32 };
+
+/// Base (automation or project value) and modulated value of `addr` at song sample `x`, from the
+/// project (UI thread). `base_now` = the param's current normalised project value.
+pub fn liveValue(p: *const P.Project, addr: P.ParamAddr, base_now: f32, x: i64, sr: f64) Live {
+    var base = base_now;
+    for (p.tracks.items) |t| for (t.auto_lanes.items) |l| {
+        if (!l.on or !l.addr.eql(addr)) continue;
+        // sorted copy-free evaluation: find the segment around x
+        var prev: ?P.AutoPoint = null;
+        var next: ?P.AutoPoint = null;
+        const xt = core.time.sampleToTick(@floatFromInt(x), p.tempo_bpm, sr);
+        for (t.auto_points.items) |pt| {
+            if (pt.lane != l.id) continue;
+            if (pt.tick <= xt and (prev == null or pt.tick >= prev.?.tick)) prev = pt;
+            if (pt.tick > xt and (next == null or pt.tick < next.?.tick)) next = pt;
+        }
+        if (prev) |a| {
+            base = if (next) |b| segValue(.{ .x = a.tick, .v = a.value, .bend = a.bend }, .{ .x = b.tick, .v = b.value, .bend = b.bend }, xt) else a.value;
+        } else if (next) |b| base = b.value;
+    };
+    var sum: f32 = 0;
+    for (p.tracks.items) |t| for (t.routes.items) |r| {
+        if (!r.addr.eql(addr)) continue;
+        const loc = p.findModulator(r.modulator) orelse continue;
+        const m = &p.tracks.items[loc.track].modulators.items[loc.index];
+        const v = modulatorAt(m, x, p.tempo_bpm, sr, p.beats_per_bar);
+        sum += if (r.bipolar) (2 * v - 1) * r.depth else v * r.depth;
+    };
+    return .{ .base = base, .value = std.math.clamp(base + sum, 0, 1) };
+}

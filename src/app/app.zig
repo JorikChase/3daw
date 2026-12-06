@@ -114,6 +114,12 @@ pub const App = struct {
     panels_dir: ?[]const u8 = null,
     /// M3 automation recording (touch/latch).
     rec: autorec.Recorder = .{},
+    live_params: std.ArrayList(ui.types.ParamValue) = .empty,
+    live_mods: std.ArrayList(ui.types.ModValue) = .empty,
+    /// Plugin editor gestures in progress (begin seen, no end yet).
+    gestures: std.ArrayList(core.project.ParamAddr) = .empty,
+    /// Device whose editor is docked in the UI's editor area (D54).
+    docked: ?core.Id = null,
     pal: palette.Palette = undefined,
     // ---- co-editing (WS-M)
     session: ?*collab.Session = null,
@@ -127,6 +133,10 @@ pub const App = struct {
     shared_drag: ?SharedDrag = null,
     had_overlay: bool = false,
     last_peers: usize = 0,
+    last_rejected: u64 = 0,
+    last_path: @FieldType(collab.ConnInfo, "path") = .unknown,
+    /// Plugin state blobs applied to live instances after they arrived (device, state path).
+    applied_states: std.ArrayList(struct { device: core.Id, path: core.Name }) = .empty,
     diag: netdiag.Diag = .{},
     /// Media whose transfer start/end was logged.
     media_logged: std.ArrayList(struct { id: core.MediaId, done: bool }) = .empty,
@@ -223,6 +233,10 @@ pub const App = struct {
         app.closeSession();
         app.ui_peers.deinit(gpa);
         app.media_logged.deinit(gpa);
+        app.gestures.deinit(gpa);
+        app.live_params.deinit(gpa);
+        app.live_mods.deinit(gpa);
+        app.applied_states.deinit(gpa);
         app.sounds.deinit();
         app.closeSampleSources();
         app.samples.deinit();
@@ -712,6 +726,7 @@ pub const App = struct {
     fn pollPlugins(app: *App) void {
         const f = app.plugs.frame(app.engine);
         if (f.crashed) |name| app.sayErr("Plugin {s} crashed (sandboxed): it is silent until reloaded", .{name});
+        for (f.touches) |t| app.pluginTouch(t);
         if (f.rescanned) app.engine.slots.plugins.retryFailed();
         if (f.republish or f.rescanned) app.forcePublish() catch |e| std.log.err("engine publish failed: {t}", .{e});
         if (app.plugs.pending_sandbox.items.len > 0) {
@@ -870,8 +885,176 @@ pub const App = struct {
         app.writePoint(live, false);
     }
 
+    /// An edit from a plugin's own editor (WS-P `drainTouches`): a begin…end gesture records
+    /// (touch/latch) like a knob drag; a change outside a gesture is the plugin changing itself
+    /// (preset, linked params): the panel shows it on the next query, nothing is recorded.
+    fn pluginTouch(app: *App, t: plugin_ctl.PluginCtl.Touch) void {
+        const addr: core.project.ParamAddr = .{ .owner = t.device, .param = t.param };
+        log.crumb("plugin touch {d}/{d}", .{ t.device, t.param });
+        switch (t.phase) {
+            .begin => {
+                app.gestures.append(app.gpa, addr) catch {};
+                app.paramTouch(addr, t.value, .begin);
+            },
+            .change => {
+                for (app.gestures.items) |g| if (g.eql(addr)) return app.paramTouch(addr, t.value, .change);
+            },
+            .end => for (app.gestures.items, 0..) |g, i| if (g.eql(addr)) {
+                _ = app.gestures.swapRemove(i);
+                app.paramTouch(addr, t.value, .end);
+                return;
+            },
+        }
+    }
+
+    // ---- M3 display: live values, parameter names/text
+
+    /// Normalised current project value of a built-in param (plugins: their own value).
+    fn baseOf(app: *App, addr: core.project.ParamAddr) ?f32 {
+        const A = engine.automation;
+        const P = core.project;
+        if (app.project.findTrack(addr.owner)) |t| return switch (addr.param) {
+            P.params.track_gain => A.fromReal(.gain_db, t.gain_db),
+            P.params.track_pan => A.fromReal(.pan, t.pan),
+            else => null,
+        };
+        const loc = app.project.findDevice(addr.owner) orelse return null;
+        const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+        return switch (d.kind) {
+            .eq => blk: {
+                const b = d.eq[@min(addr.param / 8, P.eq_bands - 1)];
+                const f = A.eqField(addr.param);
+                break :blk A.fromReal(f, switch (f) {
+                    .eq_on => @as(f32, if (b.on) 1 else 0),
+                    .eq_freq => b.freq_hz,
+                    .eq_gain => b.gain_db,
+                    else => b.q,
+                });
+            },
+            .shaper => if (addr.param == P.params.shaper_phase) d.shape.phase else d.shape.depth,
+            .plugin => blk: {
+                const inst = app.engine.pluginInstance(d.id) orelse break :blk null;
+                var arena = std.heap.ArenaAllocator.init(app.gpa);
+                defer arena.deinit();
+                const ps = inst.params(arena.allocator()) catch break :blk null;
+                for (ps) |pp| if (pp.id == addr.param) break :blk @floatCast(pp.value);
+                break :blk null;
+            },
+        };
+    }
+
+    /// `ui.Status.param_values`: every automated or modulated param at the playhead.
+    fn liveParams(app: *App) []const ui.types.ParamValue {
+        app.live_params.clearRetainingCapacity();
+        const x = app.engine.snapshot().playhead_sample;
+        for (app.project.tracks.items) |t| {
+            for (t.auto_lanes.items) |l| app.addLive(l.addr, x);
+            for (t.routes.items) |r| app.addLive(r.addr, x);
+        }
+        return app.live_params.items;
+    }
+
+    fn addLive(app: *App, addr: core.project.ParamAddr, x: i64) void {
+        for (app.live_params.items) |v| if (v.addr.eql(addr)) return;
+        const base = app.baseOf(addr) orelse return;
+        const lv = engine.automation.liveValue(&app.project, addr, base, x, app.engine.sample_rate);
+        app.live_params.append(app.gpa, .{ .addr = addr, .base = lv.base, .value = lv.value }) catch {};
+    }
+
+    fn liveMods(app: *App) []const ui.types.ModValue {
+        app.live_mods.clearRetainingCapacity();
+        const x = app.engine.snapshot().playhead_sample;
+        for (app.project.tracks.items) |t| for (t.modulators.items) |*m| {
+            app.live_mods.append(app.gpa, .{ .modulator = m.id, .value = engine.automation.modulatorAt(m, x, app.project.tempo_bpm, app.engine.sample_rate, app.project.beats_per_bar) }) catch {};
+        };
+        return app.live_mods.items;
+    }
+
+    fn describeParam(ctx: ?*anyopaque, addr: core.project.ParamAddr) ?ui.types.ParamDesc {
+        const app: *App = @ptrCast(@alignCast(ctx.?));
+        const P = core.project;
+        if (app.project.findTrack(addr.owner) != null) return switch (addr.param) {
+            P.params.track_gain => .{ .name = "Gain", .unit = "dB", .default = engine.automation.fromReal(.gain_db, 0) },
+            P.params.track_pan => .{ .name = "Pan", .default = 0.5 },
+            else => null,
+        };
+        const loc = app.project.findDevice(addr.owner) orelse return null;
+        const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+        return switch (d.kind) {
+            .eq => switch (addr.param % 8) {
+                P.params.eq_on => .{ .name = "Band on", .steps = 1 },
+                P.params.eq_freq => .{ .name = "Frequency", .unit = "Hz" },
+                P.params.eq_gain => .{ .name = "Gain", .unit = "dB", .default = 0.5 },
+                else => .{ .name = "Q" },
+            },
+            .shaper => .{ .name = if (addr.param == P.params.shaper_phase) "Phase" else "Depth", .default = if (addr.param == P.params.shaper_phase) 0 else 1 },
+            .plugin => blk: {
+                const inst = app.engine.pluginInstance(d.id) orelse break :blk null;
+                const ps = inst.params(app.plugs.params_arena.allocator()) catch break :blk null;
+                for (ps) |pp| if (pp.id == addr.param) break :blk .{ .name = pp.name, .steps = pp.steps, .default = @floatCast(pp.default) };
+                break :blk null;
+            },
+        };
+    }
+
+    fn formatParam(ctx: ?*anyopaque, addr: core.project.ParamAddr, value: f32, buf: []u8) []const u8 {
+        const app: *App = @ptrCast(@alignCast(ctx.?));
+        const A = engine.automation;
+        const P = core.project;
+        if (app.project.findTrack(addr.owner) != null) {
+            return switch (addr.param) {
+                P.params.track_gain => if (value <= 0) "-inf dB" else std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.gain_db, value)}) catch "",
+                else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.pan, value)}) catch "",
+            };
+        }
+        const loc = app.project.findDevice(addr.owner) orelse return "";
+        const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+        return switch (d.kind) {
+            .eq => switch (A.eqField(addr.param)) {
+                .eq_on => if (value >= 0.5) "on" else "off",
+                .eq_freq => std.fmt.bufPrint(buf, "{d:.0} Hz", .{A.toReal(.eq_freq, value)}) catch "",
+                .eq_gain => std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.eq_gain, value)}) catch "",
+                else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.eq_q, value)}) catch "",
+            },
+            .shaper => std.fmt.bufPrint(buf, "{d:.0} %", .{value * 100}) catch "",
+            .plugin => blk: {
+                const inst = app.engine.pluginInstance(d.id) orelse break :blk "";
+                break :blk inst.valueToText(addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "");
+            },
+        };
+    }
+
+    // ---- docked plugin editors (D54): the UI's editor area calls these once it exists
+
+    /// Put an in-process plugin's editor into `parent` (an NSView) at `rect` (top-left points).
+    /// Sandboxed plugins answer `error.Sandboxed` (they float: `open_plugin_editor`).
+    pub fn dockEditor(app: *App, device: core.Id, parent: *anyopaque, rect: plugins.types.Rect) !void {
+        const inst = app.engine.pluginInstance(device) orelse return error.NotLoaded;
+        try inst.openEditorInView(parent, rect);
+        app.docked = device;
+    }
+
+    /// The area moved/resized: returns the size the editor took.
+    pub fn setDockedRect(app: *App, rect: plugins.types.Rect) ?[2]u32 {
+        const d = app.docked orelse return null;
+        const inst = app.engine.pluginInstance(d) orelse return null;
+        return inst.setEditorRect(rect);
+    }
+
+    /// Plugin-initiated resize since the last call (the UI grows/shrinks its area).
+    pub fn dockedResize(app: *App) ?[2]u32 {
+        const d = app.docked orelse return null;
+        const inst = app.engine.pluginInstance(d) orelse return null;
+        return inst.takeEditorResize();
+    }
+
+    pub fn undockEditor(app: *App) void {
+        const d = app.docked orelse return;
+        if (app.engine.pluginInstance(d)) |inst| inst.closeEditor();
+        app.docked = null;
+    }
+
     /// WS-P ParamTouch (plugin editors): begin/change/end with the plugin's normalised value.
-    /// Until the plugin host forwards edits, plugins call nothing; the UI path covers built-ins.
     pub fn paramTouch(app: *App, addr: core.project.ParamAddr, value: f32, gesture: enum { begin, change, end }) void {
         const gkey = std.hash.Wyhash.hash(0xA070, std.mem.asBytes(&addr)) | 1;
         switch (gesture) {
@@ -1118,6 +1301,16 @@ pub const App = struct {
         }
         var mm: ?*const netdiag.PeerDiag = null;
         app.diag.poll(s, &mm);
+        const rej = s.rejectedCount();
+        if (rej != app.last_rejected) {
+            app.sayWarn("Rejected {d} invalid update(s) from a peer", .{rej - app.last_rejected});
+            app.last_rejected = rej;
+        }
+        if (app.bestConn()) |c| if (c.path != app.last_path) {
+            std.log.info("session: connection {s} (RTT {d:.0} ms)", .{ @tagName(c.path), c.rtt_ms });
+            app.last_path = c.path;
+        };
+        app.applyArrivedStates(s);
         if (mm) |p| app.sayWarn("{s} runs build {s}, you run {s}: some things may differ", .{ p.userId(), p.buildId(), build_id });
         var overlay = false;
         if (s.drags(app.gpa)) |ds| {
@@ -1154,6 +1347,25 @@ pub const App = struct {
         }
     }
 
+    /// A peer's plugin state arrives by hash after the instance loaded: apply it once.
+    fn applyArrivedStates(app: *App, s: *collab.Session) void {
+        for (app.project.tracks.items) |t| for (t.devices.items) |d| {
+            if (d.kind != .plugin or d.plugin.state_path.len == 0) continue;
+            var done = false;
+            for (app.applied_states.items) |a| done = done or (a.device == d.id and std.mem.eql(u8, a.path.slice(), d.plugin.state_path.slice()));
+            if (done) continue;
+            if (s.blobStatus(d.plugin.state_path.slice()).state != .local) continue;
+            const inst = app.engine.pluginInstance(d.id) orelse continue;
+            var pb: [std.fs.max_path_bytes]u8 = undefined;
+            const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ app.folder, d.plugin.state_path.slice() }) catch continue;
+            const blob = Io.Dir.cwd().readFileAlloc(app.io, p, app.gpa, .limited(256 << 20)) catch continue;
+            defer app.gpa.free(blob);
+            inst.setState(blob) catch |e| std.log.warn("plugin state {s}: {t}", .{ p, e });
+            app.applied_states.append(app.gpa, .{ .device = d.id, .path = d.plugin.state_path }) catch {};
+            std.log.info("plugin state received: {s}", .{d.plugin.state_path.slice()});
+        };
+    }
+
     fn logMedia(app: *App, m: *const core.project.Media, ms: collab.MediaStatus) void {
         for (app.media_logged.items) |*e| if (e.id == m.id) {
             if (!e.done and (ms.state == .local or ms.state == .failed)) {
@@ -1168,14 +1380,31 @@ pub const App = struct {
         }
     }
 
+    /// The best connection to any peer (iroh's selected path): direct beats relay, then lower RTT.
+    fn bestConn(app: *App) ?collab.ConnInfo {
+        const s = app.session orelse return null;
+        const ps = s.peers(app.gpa) catch return null;
+        defer app.gpa.free(ps);
+        var best: ?collab.ConnInfo = null;
+        for (ps) |*p| {
+            if (std.mem.eql(u8, p.user_id.slice(), app.userId())) continue;
+            const ci = s.connInfo(p.endpoint);
+            if (ci.path == .unknown) continue;
+            if (best) |b| {
+                if (b.path == .relay and ci.path == .direct) best = ci else if (b.path == ci.path and ci.rtt_ms < b.rtt_ms) best = ci;
+            } else best = ci;
+        }
+        return best;
+    }
+
     /// Live connection summary for the status line while shared.
     fn connSummary(app: *App) []const u8 {
         const s = app.session orelse return "";
         var have: usize = 0;
         for (app.project.media.items) |m| have += @intFromBool(app.media.get(m.id) != null);
-        var rb: [32]u8 = undefined;
-        const rtt = if (app.diag.rttMs()) |r| std.fmt.bufPrint(&rb, "RTT {d:.0} ms", .{r}) catch "" else "RTT …";
-        return std.fmt.bufPrint(&app.conn_buf, "Shared ({s}) · {d} connected · path: unknown · {s} · media {d}/{d}", .{ @tagName(app.role), s.peerCount(), rtt, have, app.project.media.items.len }) catch "";
+        var rb: [48]u8 = undefined;
+        const path = if (app.bestConn()) |c| (std.fmt.bufPrint(&rb, "{s} · RTT {d:.0} ms", .{ @tagName(c.path), c.rtt_ms }) catch "") else "connecting…";
+        return std.fmt.bufPrint(&app.conn_buf, "Shared ({s}) · {d} connected · {s} · media {d}/{d}", .{ @tagName(app.role), s.peerCount(), path, have, app.project.media.items.len }) catch "";
     }
 
     fn uiPresence(app: *App, w: *ui.Window) ui.types.Presence {
@@ -1220,7 +1449,10 @@ pub const App = struct {
         try s.objectField("ticket");
         try s.write(app.ticket);
         try s.objectField("connection");
-        try s.write(.{ .path = "unknown", .rtt_ms = app.diag.rttMs(), .summary = app.connSummary() });
+        const bc = app.bestConn();
+        try s.write(.{ .path = if (bc) |c| @tagName(c.path) else "unknown", .rtt_ms = if (bc) |c| @as(?f64, c.rtt_ms) else null, .summary = app.connSummary() });
+        try s.objectField("rejected");
+        try s.write(sess.rejectedCount());
         try s.objectField("revision");
         try s.write(sess.revision());
         try s.objectField("connected");
@@ -1233,7 +1465,9 @@ pub const App = struct {
         defer if (ps.len > 0) app.gpa.free(ps);
         for (ps) |*p| {
             const dg = app.diag.find(p.user_id.slice());
-            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = std.mem.eql(u8, p.user_id.slice(), app.userId()), .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .rtt_ms = if (dg) |x| (if (x.rtt_ns) |r| @as(?f64, @as(f64, @floatFromInt(r)) / 1e6) else null) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
+            const me = std.mem.eql(u8, p.user_id.slice(), app.userId());
+            const ci = if (me) collab.ConnInfo{ .path = .unknown } else sess.connInfo(p.endpoint);
+            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = me, .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .path = @tagName(ci.path), .rtt_ms = if (ci.path != .unknown) @as(?f64, ci.rtt_ms) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
         }
         try s.endArray();
         try s.objectField("media");
@@ -1330,6 +1564,7 @@ pub const App = struct {
             .response = .{ .call = eqResponse },
             .palette = app.pal.provider(),
             .plugin_params = app.plugs.provider(),
+            .param_info = .{ .ctx = app, .describe = describeParam, .format = formatParam },
             .shape_eval = .{ .call = shapeEval },
         });
         app.syncPanels();
@@ -1417,6 +1652,9 @@ pub const App = struct {
             .loop_end = app.loop.end,
             .meters = app.ui_meters.items,
             .master = .{ .peak = s.master_peak },
+            .param_values = app.liveParams(),
+            .mod_values = app.liveMods(),
+            .auto_record = app.rec.armed,
             .message = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) app.connSummary() else app.message(),
             .severity = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) .info else app.msg_severity,
         };
@@ -1459,6 +1697,35 @@ pub const App = struct {
             },
             .copy_text => |x| if (app.win) |w| w.copyToClipboard(x.text),
             // Plugins and collaboration arrive in phase B part 2.
+            .param_gesture => |x| app.paramTouch(x.addr, x.value, switch (x.gesture) {
+                .begin => .begin,
+                .change => .change,
+                .end => .end,
+            }),
+            .automation_record => |x| try app.autoRecord(x.on, if (app.rec.mode == .latch) .latch else .touch),
+            .save_panel => |x| {
+                var arena = std.heap.ArenaAllocator.init(app.gpa);
+                defer arena.deinit();
+                switch (try panels.set(arena.allocator(), app.io, app.folder, app.panels_dir, x.uid, x.zon, .user)) {
+                    .path => |pth| {
+                        if (app.win) |w| w.view.panels.set(x.uid, try arena.allocator().dupeZ(u8, x.zon)) catch {};
+                        app.say("Panel saved: {s}", .{pth});
+                    },
+                    .err => |e| app.sayErr("Panel not saved: {s}", .{e}),
+                }
+            },
+            .dock_editor => |x| if (x.rect) |rc| {
+                const rect: plugins.types.Rect = .{ .x = rc.x, .y = rc.y, .w = rc.w, .h = rc.h };
+                if (app.docked == x.device) {
+                    _ = app.setDockedRect(rect);
+                } else {
+                    app.undockEditor();
+                    const w = app.win orelse return;
+                    if (comptime @hasDecl(ui.Window, "contentView")) {
+                        app.dockEditor(x.device, w.contentView(), rect) catch |e| app.sayWarn("Editor not docked: {t}", .{e});
+                    } else app.sayWarn("Docked editors need the UI's content view (WS-D)", .{});
+                }
+            } else app.undockEditor(),
             .plugin_param => |x| app.plugs.setParam(app.engine, x.device, x.param, x.value) catch |e| app.sayWarn("plugin parameter: {t}", .{e}),
             .open_plugin_editor => |x| {
                 const inst = app.engine.pluginInstance(x.device) orelse return app.sayWarn("That plugin is not loaded", .{});
@@ -1703,7 +1970,10 @@ const Long = struct {
                 // plugin states → plugins/<hash>.bin in the target folder, recorded in the project
                 var changes: std.ArrayList(plugin_ctl.PluginCtl.StateChange) = .empty;
                 defer changes.deinit(gpa);
-                app.plugs.saveStates(app.engine, &app.project, path, &changes) catch |e| std.log.warn("plugin states not saved: {t}", .{e});
+                if (app.session) |sess|
+                    app.plugs.saveStatesShared(app.engine, &app.project, sess, &changes) catch |e| std.log.warn("plugin states not shared: {t}", .{e})
+                else
+                    app.plugs.saveStates(app.engine, &app.project, path, &changes) catch |e| std.log.warn("plugin states not saved: {t}", .{e});
                 for (changes.items) |c| _ = app.applyCommand(.{ .set_plugin_state = .{ .device = c.device, .state_path = c.path } }) catch {};
                 l.path = try gpa.dupe(u8, path);
                 l.old_folder = try gpa.dupe(u8, app.folder);

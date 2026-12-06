@@ -46,3 +46,21 @@ checks. Files `<uid>.zon` (uid kept as is) in `~/Library/Application Support/3DA
 (watched by the window's store) and `<project>/panels/` (loaded on open; overrides win).
 `panel_set` also pushes into the live store. `panel_suggest` groups the loaded plugin's params by
 name prefix and returns a starter ZON (valid). Test: bad ZON → "3:38: unexpected field 'dial'".
+
+## Plugin side + WS-M/WS-D follow-ups (later 2026-12-06)
+- Engine → plugins: `processEvents` with normalised param events (automation) and mod events
+  (non-destructive), only on 32-sample grid points and only when the value moved > 1/4096.
+  Golden: CLAP test plugin Level automation + LFO mod, realtime (odd blocks) == offline, sandboxed
+  == in-process, bit-exact.
+- App: param text via `valueToText`; `drainTouches` after `idle()` → begin/change/end gestures
+  record (touch/latch); a change outside a gesture only refreshes the display. Crash handler writes
+  only `lastPluginOnThread()`'s uid to `crashed-plugins.json` (no more marking every loaded plugin).
+- Docking: `App.dockEditor/setDockedRect/dockedResize/undockEditor`; `dock_editor{device, rect?}`
+  request wired; needs `ui.Window.contentView()` (comptime-detected; until then a warning).
+- New UI requests: `param_gesture` → recording, `automation_record` → toggle, `save_panel` →
+  validated user panel + live store. Status: `param_values` (base + modulated at the playhead),
+  `mod_values`, `auto_record`; Options `param_info` (names/units/text for any ParamAddr).
+- WS-M: status line / `session_status` use `connInfo(endpoint)` (direct|relay · RTT; app ping
+  off), `rejected` count logged + warned; plugin states while shared → `Session.addBlob`, applied
+  to live instances when the blob arrives. Fades are clamped at graph compile (test with 3 q of
+  fades on a 2 q clip) and in the sanitizer.

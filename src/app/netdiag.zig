@@ -35,6 +35,8 @@ pub const Diag = struct {
     seq: u64 = 0,
     last_ping_ns: i64 = 0,
     sent_build: bool = false,
+    /// App-level ping (M2 stand-in); off now that `Session.connInfo` gives the real path + RTT.
+    ping: bool = false,
     peers: [max_peers]PeerDiag = undefined,
     n: usize = 0,
 
@@ -63,7 +65,7 @@ pub const Diag = struct {
             set(s, std.fmt.bufPrint(&kb, "build/{s}", .{d.me}) catch return, d.build_id);
             d.sent_build = true;
         }
-        if (now - d.last_ping_ns > 2 * std.time.ns_per_s) {
+        if (d.ping and now - d.last_ping_ns > 2 * std.time.ns_per_s) {
             d.seq += 1;
             d.last_ping_ns = now;
             var vb: [48]u8 = undefined;

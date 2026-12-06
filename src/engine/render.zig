@@ -82,7 +82,20 @@ pub const TrackState = struct {
     ovr_graph: ?*const Graph = null,
     /// Post-fader RMS of the last processed segment (envelope-follower source).
     env: f32 = 0,
+    /// M3 plugin targets: the last value / mod amount sent per (plugin, param), for thinning.
+    psent: [max_psent]PSent = @splat(.{}),
 };
+
+const max_psent = 32;
+const PSent = struct {
+    box: ?*const graph.PluginBox = null,
+    param: u32 = 0,
+    value: f32 = -1,
+    amount: f32 = 0,
+};
+
+/// Smallest change worth an event (VST3/AU pay a process split per distinct offset).
+const plugin_resolution: f32 = 1.0 / 4096.0;
 
 pub const Loop = struct { on: bool = false, start: core.Tick = 0, end: core.Tick = 0 };
 
@@ -111,6 +124,8 @@ pub const Renderer = struct {
     mods_graph: ?*const Graph = null,
     env: [graph.max_tracks]f32 = @splat(0),
     gbuf: [2][max_block]f32 = undefined,
+    pev: [64]graph.plugins.types.ParamEvent = undefined,
+    mev: [64]graph.plugins.types.ModEvent = undefined,
 
     /// Heap-allocate (the state pool is ~6 MiB) and touch every page now, not on the audio thread.
     pub fn create(gpa: std.mem.Allocator, sample_rate: f64) !*Renderer {
@@ -196,6 +211,7 @@ pub const Renderer = struct {
                 st.gain_tgt = t.gain;
                 st.ramp_left = 0;
                 for (&st.eqs) |*e| e.id = 0;
+                st.psent = @splat(.{});
             }
             @memset(bl, 0);
             @memset(br, 0);
@@ -209,8 +225,7 @@ pub const Renderer = struct {
             var gain_targets = false;
             for (t.targets) |*tg| switch (tg.kind) {
                 .track_gain, .track_pan => gain_targets = true,
-                .eq, .shaper => chain_targets = true,
-                .plugin => {}, // delivered through WS-P's timed-event API once it lands (stub)
+                .eq, .shaper, .plugin => chain_targets = true,
             };
             if (!chain_targets) {
                 r.runChain(g, t, st, bl, br, r.pos, null);
@@ -303,12 +318,60 @@ pub const Renderer = struct {
                     const or_ = r.alt[1][0..n];
                     const ins = [2][]const f32{ bl, br };
                     const outs = [2][]f32{ ol, or_ };
-                    pr.box.inst.process(&ins, &outs, @intCast(n));
+                    const ev = if (ovr != null) r.pluginEvents(t, st, i, pr.box, x0) else graph.plugins.types.Events{};
+                    if (ev.params.len + ev.mods.len > 0)
+                        pr.box.inst.processEvents(&ins, &outs, @intCast(n), ev)
+                    else
+                        pr.box.inst.process(&ins, &outs, @intCast(n));
                     @memcpy(bl, ol);
                     @memcpy(br, or_);
                 }
             },
         };
+    }
+
+    /// Automation (param events) and modulation (mod events) for plugin `idx` at the start of a
+    /// grid chunk (offset 0): at most one event per param per grid point, and only when the value
+    /// moved by more than `plugin_resolution`. Values are normalised (D51); mods are
+    /// non-destructive offsets (CLAP PARAM_MOD, shim base + amount).
+    fn pluginEvents(r: *Renderer, t: *const graph.Track, st: *TrackState, idx: u16, box: *const graph.PluginBox, x0: i64) graph.plugins.types.Events {
+        var np: usize = 0;
+        var nm: usize = 0;
+        if (@mod(x0, auto.grid) != 0) return .{}; // only on grid points: same events for any block size
+        for (t.targets) |*tg| {
+            const pk = switch (tg.kind) {
+                .plugin => |pk| pk,
+                else => continue,
+            };
+            if (pk.idx != idx) continue;
+            const ps = psentFor(st, box, pk.id) orelse continue;
+            if (tg.points.len > 0 and np < r.pev.len) {
+                const v = tg.auto(x0);
+                if (@abs(v - ps.value) > plugin_resolution) {
+                    r.pev[np] = .{ .offset = 0, .param = pk.id, .value = v };
+                    np += 1;
+                    ps.value = v;
+                }
+            }
+            if (tg.routes.len > 0 and nm < r.mev.len) {
+                const m = std.math.clamp(r.modAt(tg, x0), -1, 1);
+                if (@abs(m - ps.amount) > plugin_resolution) {
+                    r.mev[nm] = .{ .offset = 0, .param = pk.id, .amount = m };
+                    nm += 1;
+                    ps.amount = m;
+                }
+            }
+        }
+        return .{ .params = r.pev[0..np], .mods = r.mev[0..nm] };
+    }
+
+    fn psentFor(st: *TrackState, box: *const graph.PluginBox, param: u32) ?*PSent {
+        for (&st.psent) |*e| if (e.box == box and e.param == param) return e;
+        for (&st.psent) |*e| if (e.box == null) {
+            e.* = .{ .box = box, .param = param };
+            return e;
+        };
+        return null;
     }
 
     /// Modulator values on the 32-sample grid covering this segment (each grid point once, in

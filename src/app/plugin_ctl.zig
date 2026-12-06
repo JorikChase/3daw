@@ -2,10 +2,10 @@
 //! (state restore, D46 crash markers → sandbox), per-frame `idle`, generic parameters for the
 //! device panel, plugin state files on save.
 //!
-//! D46 crash markers: while an in-process plugin is loaded its uid is listed in
-//! `crashed-plugins.json`; a clean exit deletes the file. If the app dies (a plugin crash takes
-//! the process down), the next launch finds the file, loads those plugins sandboxed and records
-//! `sandbox = true` in the project (a `set_plugin_sandbox` command).
+//! D46 crash markers: the crash signal handler (log.zig) asks WS-P's per-thread marker
+//! (`plugins.lastPluginOnThread()`) which plugin's code was running and writes only that uid to
+//! `crashed-plugins.json`. The next launch loads that plugin sandboxed and records
+//! `sandbox = true` in the project (a `set_plugin_sandbox` command); a clean exit deletes the file.
 const std = @import("std");
 const core = @import("core");
 const plugins = @import("plugins");
@@ -60,6 +60,7 @@ pub const PluginCtl = struct {
         };
         var c: PluginCtl = .{ .gpa = gpa, .io = io, .host = plugins.Host.init(gpa, o.cache_path), .extra = o.extra, .cache_path = o.cache_path, .marker_path = mp, .params_arena = .init(gpa) };
         c.readMarkers();
+        @import("log.zig").setCrashMarkerPath(mp);
         return c;
     }
 
@@ -154,15 +155,7 @@ pub const PluginCtl = struct {
             if (ref.format != .au) return error.NotInCatalog;
             break :blk .{ .format = .au, .uid = uid, .name = ref.name.slice() };
         };
-        if (!sandbox and !offline) {
-            // marker written before the plugin's code first runs in our process
-            var have = false;
-            for (c.loaded.items) |l| have = have or std.mem.eql(u8, l, uid);
-            if (!have) {
-                try c.loaded.append(c.gpa, try c.gpa.dupe(u8, uid));
-                c.writeMarkers();
-            }
-        }
+        _ = &c.loaded; // markers come from the crash handler now (WS-P per-thread marker)
         const inst = try plugins.loadInfo(c.gpa, info, sr, max_block, .{ .sandbox = sandbox, .offline = offline });
         errdefer inst.deinit();
         if (ref.state_path.len > 0 and c.folder.len > 0) {
@@ -176,7 +169,7 @@ pub const PluginCtl = struct {
         return inst;
     }
 
-    pub const Frame = struct { republish: bool = false, crashed: ?[]const u8 = null, rescanned: bool = false };
+    pub const Frame = struct { republish: bool = false, crashed: ?[]const u8 = null, rescanned: bool = false, touches: []const Touch = &.{} };
 
     /// Main thread, once per frame: plugin idle (latency changes → republish), sandbox crashes,
     /// a finished background scan (catalog reloaded).
@@ -184,8 +177,15 @@ pub const PluginCtl = struct {
         var out: Frame = .{};
         _ = c.params_arena.reset(.retain_capacity);
         c.params_dev = 0;
+        var touches: std.ArrayList(Touch) = .empty;
         for (e.pluginBoxes()) |b| {
             if (b.inst.idle()) out.republish = true;
+            var tb: [64]plugins.types.ParamTouch = undefined;
+            while (true) {
+                const k = b.inst.drainTouches(&tb);
+                for (tb[0..k]) |t| touches.append(c.params_arena.allocator(), .{ .device = b.id, .param = t.param, .value = t.value, .phase = t.phase }) catch {};
+                if (k < tb.len) break;
+            }
             if (b.inst.crashed()) {
                 var seen = false;
                 for (c.crash_reported.items) |d| seen = seen or d == b.id;
@@ -195,6 +195,7 @@ pub const PluginCtl = struct {
                 }
             }
         }
+        out.touches = touches.items;
         if (c.scan_thread != null and c.scan_done.load(.acquire)) {
             c.scan_thread.?.join();
             c.scan_thread = null;
@@ -239,23 +240,29 @@ pub const PluginCtl = struct {
             .id = p.id,
             .name = p.name,
             .value = @floatCast(if (span > 0) std.math.clamp((p.value - p.min) / span, 0, 1) else 0),
-            .display = std.fmt.allocPrint(c.params_arena.allocator(), "{d:.3}", .{p.value}) catch "",
+            .display = c.valueText(device, p.id, p.value),
             .steps = p.steps,
         };
     }
 
-    /// `plugin_param` request: normalized 0..1 from the UI → the plugin's own range.
+    /// The plugin's own text for a normalised value ("30.00 %", "0.500x"), in the frame arena.
+    pub fn valueText(c: *PluginCtl, device: core.Id, id: u32, norm: f64) []const u8 {
+        const e = c.engine orelse return "";
+        const inst = e.pluginInstance(device) orelse return "";
+        var buf: [64]u8 = undefined;
+        const t = inst.valueToText(id, norm, &buf) orelse return std.fmt.allocPrint(c.params_arena.allocator(), "{d:.3}", .{norm}) catch "";
+        return c.params_arena.allocator().dupe(u8, t) catch "";
+    }
+
+    /// `plugin_param` request: values are normalised 0..1 for every format (WS-P M3).
     pub fn setParam(c: *PluginCtl, e: *engine.Engine, device: core.Id, id: u32, value: f32) !void {
         const inst = e.pluginInstance(device) orelse return error.NotLoaded;
-        var lo: f64 = 0;
-        var hi: f64 = 1;
-        for (c.paramsOf(device)) |p| if (p.id == id) {
-            lo = p.min;
-            hi = p.max;
-        };
-        if (!inst.setParam(id, lo + (hi - lo) * std.math.clamp(value, 0, 1))) return error.QueueFull;
+        if (!inst.setParam(id, std.math.clamp(value, 0, 1))) return error.QueueFull;
         c.params_dev = 0; // re-read values next query
     }
+
+    /// An edit made in a plugin's own editor (or by the plugin itself).
+    pub const Touch = struct { device: core.Id, param: u32, value: f32, phase: plugins.types.TouchPhase };
 
     /// Save every live instance's state into `folder/plugins/<hash>.bin`. Returns the
     /// (device, relative path) pairs whose path changed, for `set_plugin_state` commands.
@@ -273,6 +280,19 @@ pub const PluginCtl = struct {
             try Io.Dir.cwd().createDirPath(c.io, std.fs.path.dirname(abs).?);
             try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = abs, .data = blob });
             if (!std.mem.eql(u8, d.plugin.state_path.slice(), rel)) try out.append(c.gpa, .{ .device = d.id, .path = core.Name.from(rel) });
+        };
+    }
+
+    /// Shared session: states go through `Session.addBlob` (BLAKE3, `plugins/<hash>.bin`,
+    /// registered in the document) so peers fetch them by hash.
+    pub fn saveStatesShared(c: *PluginCtl, e: *engine.Engine, p: *const core.Project, sess: *@import("collab").Session, out: *std.ArrayList(StateChange)) !void {
+        for (p.tracks.items) |t| for (t.devices.items) |d| {
+            if (d.kind != .plugin) continue;
+            const inst = e.pluginInstance(d.id) orelse continue;
+            const blob = inst.getState(c.gpa) catch continue;
+            defer c.gpa.free(blob);
+            const b = try sess.addBlob(blob);
+            if (!std.mem.eql(u8, d.plugin.state_path.slice(), b.path.slice())) try out.append(c.gpa, .{ .device = d.id, .path = b.path });
         };
     }
 

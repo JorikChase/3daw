@@ -914,9 +914,20 @@ test "app co-edit: a peer's out-of-range write is sanitized before the engine se
     {
         const up = try evil.exportUpdates();
         defer gpa.free(up);
-        try app.session.?.importUpdates(up);
+        // first line (WS-M M3): libcollab validates incoming ops and drops the whole update
+        app.session.?.importUpdates(up) catch {};
     }
     app.frame(&mailbox);
+    if (app.session.?.rejectedCount() > 0) {
+        std.debug.print("\n[collab] hostile write rejected by libcollab ({d} update(s)); app state untouched\n", .{app.session.?.rejectedCount()});
+        try testing.expectEqual(@as(f32, -6), app.project.tracks.items[0].gain_db);
+        // second line: the app's sanitizer on a state that slipped through (simulated here)
+        app.project.tracks.items[0].gain_db = std.math.nan(f32);
+        app.project.tracks.items[0].pan = 40;
+        app.project.tracks.items[0].clips.items[0].fade_in = 1 << 50;
+        app.project.tracks.items[0].lanes.items[0].shape.depth = 9;
+        app.sanitized += app_mod.sanitize.sanitize(&app.project);
+    }
 
     const tr = &app.project.tracks.items[0];
     std.debug.print("\n[collab] hostile write: {d} value(s) clamped; gain {d}, pan {d}, fade_in {d}\n", .{ app.sanitized, tr.gain_db, tr.pan, tr.clips.items[0].fade_in });
@@ -1160,8 +1171,8 @@ test "app plugins: plugin_add over MCP, PDC render, params, state saved and rest
         try testing.expectEqual(@as(u32, 64), app.engine.latency());
         const inst = app.engine.pluginInstance(@intCast(dev)).?;
         try testing.expect(!inst.isSandboxed());
-        const mk = try tmp.dir.readFileAlloc(io, "crashed-plugins.json", arena, .limited(4096));
-        try testing.expect(std.mem.indexOf(u8, mk, "com.3daw.test.delay-gain") != null);
+        // markers are written only by the crash handler now (WS-P per-thread marker)
+        try testing.expectError(error.FileNotFound, tmp.dir.access(io, "crashed-plugins.json", .{}));
         var w = try io_mod.wav.readFile(gpa, io, tmp.dir, "pdc.wav");
         defer w.deinit(gpa);
         const ref = try engine.renderToBuffers(gpa, &app.project, app.media, .{ .start = 0, .end = 4 * q }); // no plugins loaded: both dry
@@ -1172,7 +1183,7 @@ test "app plugins: plugin_add over MCP, PDC render, params, state saved and rest
 
         // generic parameters (UI provider), normalized → plugin range
         const prov = app.plugs.provider();
-        try testing.expectEqual(@as(u32, 3), prov.count(prov.ctx, @intCast(dev)));
+        try testing.expect(prov.count(prov.ctx, @intCast(dev)) >= 3);
         try testing.expectEqualStrings("Gain", prov.get(prov.ctx, @intCast(dev), 0).?.name);
         try app.applyUiRequest(.{ .plugin_param = .{ .device = @intCast(dev), .param = 1, .value = 0.25, .gesture = .change } });
         var l: [256]f32 = undefined;
@@ -1242,4 +1253,99 @@ test "app plugins: plugin_add over MCP, PDC render, params, state saved and rest
         app.engine.processCycle(&.{}, &l, &r);
         for (l) |v| try testing.expect(std.math.isFinite(v));
     }
+}
+
+// ------------------------------------------------------------------ M3: automation recording, panels
+
+test "app M3: touch recording from a UI drag (thinned, one undo step); panels get/set/suggest" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    const extra = [_]plugins.Info{testplugInfo()};
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/R.3daw", .{base}), .device = .none, .sample_rate = 48_000, .plugins = .{ .scan = false, .marker_path = "", .extra = &extra }, .panels_dir = try std.fmt.allocPrint(arena, "{s}/panels-user", .{base}) });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    const m = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base}));
+    const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Saw") } })).created;
+    _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = m, .start = 0, .length = 4 * q } });
+
+    try app.autoRecord(true, .touch);
+    try app.transport(.play);
+    var l: [240]f32 = undefined; // 5 ms
+    var r: [240]f32 = undefined;
+    app.engine.processCycle(&.{}, &l, &r);
+    const undo_depth = app.history.undo_stack.items.len;
+    for (0..50) |i| {
+        const db: f32 = -20 + @as(f32, @floatFromInt(i)) * 0.4;
+        try app.applyUiRequest(.{ .edit = .{ .cmd = .{ .set_track_gain = .{ .track = t, .db = db } }, .coalesce = 0x77 } });
+        app.engine.processCycle(&.{}, &l, &r);
+    }
+    try io.sleep(.fromMilliseconds(200), .awake);
+    app.frame(&mailbox); // gesture ended → final value written
+    const tr = &app.project.tracks.items[0];
+    try testing.expectEqual(@as(usize, 1), tr.auto_lanes.items.len);
+    const pts = tr.auto_points.items;
+    std.debug.print("\n[rec] 50 drag values over 250 ms → {d} points (≤ 1 / 10 ms + final)\n", .{pts.len});
+    try testing.expect(pts.len >= 20 and pts.len <= 28);
+    for (pts[1..], pts[0 .. pts.len - 1]) |b, a| try testing.expect(b.tick > a.tick and b.value >= a.value);
+    try testing.expectApproxEqAbs(engine.automation.fromReal(.gain_db, -20 + 49 * 0.4), pts[pts.len - 1].value, 1e-5);
+    try testing.expectEqual(undo_depth + 1, app.history.undo_stack.items.len); // one undo step
+    try testing.expect(try app.undo());
+    try testing.expectEqual(@as(usize, 0), app.project.tracks.items[0].auto_lanes.items.len);
+    try testing.expectEqual(@as(f32, 0), app.project.tracks.items[0].gain_db);
+
+    // panels: invalid → line numbers, valid → user file, get finds it; suggest from the live plugin
+    const uid = "com.3daw.test.delay-gain";
+    _ = try app.applyCommand(.{ .add_plugin = .{ .track = t, .format = .clap, .uid = core.Name.from(uid) } });
+    const call = struct {
+        fn f(ap: *App, a: std.mem.Allocator, req: mcp.PanelRequest) !std.json.ObjectMap {
+            var aw: Io.Writer.Allocating = .init(a);
+            var s: Stringify = .{ .writer = &aw.writer };
+            try ap.panel(req, a, &s);
+            return (try std.json.parseFromSliceLeaky(std.json.Value, a, aw.written(), .{})).object;
+        }
+    }.f;
+    try testing.expect(!(try call(app, arena, .{ .op = .get, .uid = uid })).get("found").?.bool);
+    const bad = try call(app, arena, .{ .op = .set, .uid = uid, .zon = ".{\n .plugin = \"com.3daw.test.delay-gain\",\n .sections = .{ .{ .widgets = .{ .{ .dial = .{ .param = 1 } } } } },\n}" });
+    try testing.expect(!bad.get("ok").?.bool);
+    std.debug.print("[panels] invalid ZON → {s}\n", .{bad.get("errors").?.string});
+    try testing.expect(std.mem.startsWith(u8, bad.get("errors").?.string, "3:"));
+    const sug = try call(app, arena, .{ .op = .suggest, .uid = uid });
+    try testing.expect(sug.get("groups").?.array.items.len >= 1);
+    const ok = try call(app, arena, .{ .op = .set, .uid = uid, .zon = sug.get("zon").?.string });
+    try testing.expect(ok.get("ok").?.bool);
+    const got = try call(app, arena, .{ .op = .get, .uid = uid });
+    try testing.expectEqualStrings("user", got.get("scope").?.string);
+    try testing.expectEqualStrings(sug.get("zon").?.string, got.get("zon").?.string);
+    _ = try call(app, arena, .{ .op = .set, .uid = uid, .zon = sug.get("zon").?.string, .scope = .project });
+    try testing.expectEqualStrings("project", (try call(app, arena, .{ .op = .get, .uid = uid })).get("scope").?.string);
+
+    // a knob turned in the plugin's own editor (test plugin: P_TOUCH makes it report
+    // begin/change/end on Gain) → drained after idle → recorded like a UI drag
+    const dev = app.project.tracks.items[0].devices.items[0].id;
+    try app.applyUiRequest(.{ .plugin_param = .{ .device = dev, .param = TOUCH_PARAM, .value = 1, .gesture = .change } });
+    var tries: usize = 0;
+    while (tries < 50 and autorecLane(app, dev) == null) : (tries += 1) {
+        app.engine.processCycle(&.{}, &l, &r);
+        app.frame(&mailbox);
+    }
+    const lane_id = autorecLane(app, dev) orelse return error.NoLaneFromPluginTouch;
+    var npts: usize = 0;
+    for (app.project.tracks.items[0].auto_points.items) |pt| npts += @intFromBool(pt.lane == lane_id);
+    std.debug.print("[rec] plugin editor gesture on Gain → lane with {d} point(s)\n", .{npts});
+    try testing.expect(npts >= 1);
+}
+
+const TOUCH_PARAM: u32 = 5;
+
+fn autorecLane(app: *App, dev: core.Id) ?core.Id {
+    for (app.project.tracks.items[0].auto_lanes.items) |l| if (l.addr.owner == dev and l.addr.param == 1) return l.id;
+    return null;
 }

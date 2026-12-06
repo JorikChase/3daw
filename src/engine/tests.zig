@@ -960,6 +960,99 @@ test "M3 modulation: LFO on an EQ band gain + random S&H on pan + macro on shape
     try testing.expect(diff > 0.05 and lr > 0.01);
 }
 
+fn pluginModSong(sandbox: bool) !struct { p: core.Project, store: io.MediaStore } {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2 * std.math.pi * 220 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    errdefer s.p.deinit(gpa);
+    const P = core.project;
+    const dev = (try s.p.apply(gpa, .{ .add_plugin = .{ .track = s.track, .format = .clap, .uid = Name.from("com.3daw.test.delay-gain"), .sandbox = sandbox } })).created;
+    const level: P.ParamAddr = .{ .owner = dev, .param = 4 }; // the test plugin's linear Level
+    const lane = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = s.track, .addr = level } })).created;
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = 0.2 } });
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(1.5), .value = 0.9 } });
+    const lfo = (try s.p.apply(gpa, .{ .add_modulator = .{ .track = s.track, .kind = .lfo } })).created;
+    var tri: P.Shape = .{ .rate = .eighth, .n = 3 };
+    tri.points[0] = .{ .x = 0, .y = 0 };
+    tri.points[1] = .{ .x = 0.5, .y = 1 };
+    tri.points[2] = .{ .x = 1, .y = 0 };
+    _ = try s.p.apply(gpa, .{ .set_modulator_shape = .{ .modulator = lfo, .shape = tri } });
+    _ = try s.p.apply(gpa, .{ .add_route = .{ .modulator = lfo, .addr = level, .depth = 0.3 } });
+    return .{ .p = s.p, .store = s.store };
+}
+
+test "M3 plugins: automation + LFO mod on the CLAP test plugin's Level; offline == realtime, in-process == sandboxed" {
+    const n = 48_000;
+    var outs: [2][2][]f32 = undefined;
+    for ([_]bool{ false, true }, 0..) |sandbox, mi| {
+        var s = try pluginModSong(sandbox);
+        defer s.p.deinit(gpa);
+        defer s.store.deinit();
+        var tl: TestLoader = .{};
+        const off = try engine.Offline.prepare(gpa, &s.p, &s.store, tl.loader());
+        const got = try off.render(.{}, null);
+        off.destroy();
+        outs[mi] = got;
+
+        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+        defer e.destroy();
+        var tl2: TestLoader = .{};
+        e.setPluginLoader(tl2.loader());
+        try e.publish(&s.p, &s.store);
+        try e.transport(.play);
+        const rl = try gpa.alloc(f32, n + 64);
+        defer gpa.free(rl);
+        const rr = try gpa.alloc(f32, n + 64);
+        defer gpa.free(rr);
+        const sizes = [_]usize{ 61, 1, 97, 128, 1024, 333, 7 };
+        var pos: usize = 0;
+        var k: usize = 0;
+        while (pos < n + 64) : (k += 1) {
+            const m = @min(sizes[k % sizes.len], n + 64 - pos);
+            e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+            pos += m;
+        }
+        // device output = song delayed by the plugin latency (64)
+        try testing.expectEqualSlices(f32, got[0], rl[64..][0..n]);
+        try testing.expectEqualSlices(f32, got[1], rr[64..][0..n]);
+    }
+    defer for (outs) |o| for (o) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, outs[0][0], outs[1][0]); // sandbox == in process
+    // level really follows automation + mod: quiet at the start (0.2 ± 0.3 → clamps at 0), loud later
+    const early = dsp.meter.peak(outs[0][0][100..2000]);
+    const late = dsp.meter.peak(outs[0][0][40_000..47_000]);
+    std.debug.print("\n[plugin mod] Level automation 0.2→0.9 + LFO ±0.3: peak early {d:.3}, late {d:.3}; realtime == offline, sandbox == in-process\n", .{ early, late });
+    try testing.expect(late > early + 0.1);
+}
+
+test "fades past the clip length (merged peer state) are clamped at compile: fade_in + fade_out ≤ length" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    @memset(x, 0.5);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    // what a concurrent edit can leave in the doc (WS-M no longer clamps): bypasses core.apply
+    const c = &s.p.tracks.items[0].clips.items[0];
+    c.fade_in = q(1.5);
+    c.fade_out = q(1.5); // 3 quarters of fades on a 2-quarter clip
+    c.fade_shape = .linear;
+    var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
+    const g = try graph.compile(gpa, &s.p, &s.store, 48_000, &slots);
+    defer g.destroy(gpa);
+    const gc = g.tracks[0].clips[0];
+    try testing.expect(gc.fade_in + gc.fade_out <= gc.end - gc.start);
+    try testing.expectEqual(@as(i64, 36_000), gc.fade_in); // fade-in kept, fade-out gets the rest
+    try testing.expectEqual(@as(i64, 12_000), gc.fade_out);
+    const out = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (out) |ch| gpa.free(ch);
+    for (out[0]) |v| try testing.expect(std.math.isFinite(v) and v <= 0.5 * dsp.panGain(0)[0] + 1e-6);
+    try testing.expectEqual(@as(f32, 0), out[0][0]);
+    try testing.expectEqual(@as(f32, 0), out[0][n - 1]);
+}
+
 test "offline render speed (informative)" {
     var f = try makeFixture();
     defer f.deinit();
