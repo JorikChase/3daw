@@ -24,6 +24,29 @@ pub const Status = struct {
     /// render done …). The UI copies it each frame; empty = nothing shown.
     message: []const u8 = "",
     severity: Severity = .info,
+
+    // ---- M3 (D51, D52)
+    /// Live values of parameters that are automated or modulated (normalised 0..1): `base` =
+    /// automation/project value, `value` = with modulation. Drives the rings (D36: no easing).
+    param_values: []const ParamValue = &.{},
+    /// Current output of each modulator 0..1 (strip meters).
+    mod_values: []const ModValue = &.{},
+    /// Automation record armed (transport AUTO toggle; the app writes touch/latch from gestures).
+    auto_record: bool = false,
+};
+
+pub const ParamValue = struct { addr: core.project.ParamAddr, base: f32, value: f32 };
+pub const ModValue = struct { modulator: core.Id, value: f32 };
+
+/// M3 (D51): what any parameter is called and how its value reads. The app answers from the
+/// built-in tables and the plugin host; without a provider the UI names built-ins itself and
+/// plugin params through `PluginParams`.
+pub const ParamDesc = struct { name: []const u8, unit: []const u8 = "", steps: u32 = 0, default: f32 = 0 };
+pub const ParamInfo = struct {
+    ctx: ?*anyopaque = null,
+    describe: *const fn (ctx: ?*anyopaque, addr: core.project.ParamAddr) ?ParamDesc,
+    /// Normalised value → display text (written into `buf`, returned slice).
+    format: *const fn (ctx: ?*anyopaque, addr: core.project.ParamAddr, value: f32, buf: []u8) []const u8,
 };
 
 pub const Severity = enum { info, warn, err };
@@ -69,7 +92,22 @@ pub const Request = union(enum) {
     join: struct { ticket: []const u8 },
     leave_session,
     copy_text: struct { text: []const u8 },
+
+    // ---- M3
+    /// A control bound to `addr` is being dragged (built-ins: alongside their edits; plugin params
+    /// use `plugin_param.gesture`). The app writes touch/latch automation from these.
+    param_gesture: struct { addr: core.project.ParamAddr, value: f32, gesture: Gesture },
+    /// Transport AUTO button: arm/disarm automation recording.
+    automation_record: struct { on: bool },
+    /// "Save as panel" (D53): a starter ZON for the plugin, built from its parameters. The app
+    /// writes `<uid>.zon` into the user panels folder (then hot reload picks it up).
+    save_panel: struct { device: core.Id, uid: []const u8, zon: []const u8 },
+    /// D54: host the in-process plugin's editor in this rect (window points, top-left origin),
+    /// or remove it (`rect == null`). Sent when the docked area appears, moves/resizes or closes.
+    dock_editor: struct { device: core.Id, rect: ?Rect4 },
 };
+
+pub const Rect4 = struct { x: f32, y: f32, w: f32, h: f32 };
 
 pub const Gesture = enum { begin, change, end };
 
@@ -260,4 +298,5 @@ pub const Options = struct {
     palette: ?PaletteProvider = null,
     plugin_params: ?PluginParams = null,
     shape_eval: ?ShapeEval = null,
+    param_info: ?ParamInfo = null,
 };

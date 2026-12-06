@@ -8,6 +8,7 @@ const T = @import("types.zig");
 const tk = @import("tokens.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
+const automation = @import("automation_ui.zig");
 const devices = @import("devices_ui.zig");
 
 const View = vw.View;
@@ -28,6 +29,10 @@ pub fn shapeOf(p: *const core.Project, id: Id) ?Shape {
         return if (d.kind == .shaper) d.shape else null;
     }
     if (p.findLane(id)) |loc| return p.tracks.items[loc.track].lanes.items[loc.lane].shape;
+    if (p.findModulator(id)) |loc| { // M3: LFO / random cycle, edited with the same editor
+        const m = p.tracks.items[loc.track].modulators.items[loc.index];
+        return if (m.kind == .lfo or m.kind == .random) m.shape else null;
+    }
     return null;
 }
 
@@ -87,12 +92,14 @@ pub fn pendingShape(v: *const View, target: Id, model: Shape) Shape {
         i -= 1;
         const r = v.requests.items[i];
         if (r == .edit and r.edit.cmd == .set_shape and r.edit.cmd.set_shape.target == target) return r.edit.cmd.set_shape.shape;
+        if (r == .edit and r.edit.cmd == .set_modulator_shape and r.edit.cmd.set_modulator_shape.modulator == target) return r.edit.cmd.set_modulator_shape.shape;
     }
     return model;
 }
 
 fn setShape(v: *View, target: Id, s: Shape, coalesce: u64) void {
     if (!s.valid()) return;
+    if (v.project) |p| if (p.findModulator(target) != null) return v.edit(.{ .set_modulator_shape = .{ .modulator = target, .shape = s } }, coalesce);
     v.edit(.{ .set_shape = .{ .target = target, .shape = s } }, coalesce);
 }
 
@@ -112,6 +119,7 @@ fn clipBody(v: *const View, L: Layout, ti: usize, c: *const core.Clip) Rect {
 /// Where a shape is drawn/edited: the panel graph (device) or a lane area + its time origin.
 fn origin(v: *const View, L: Layout, p: *const core.Project, id: Id) ?Origin {
     if (p.findDevice(id)) |_| return .{ .area = devices.shaperParts(L).graph, .origin = 0, .device = true };
+    if (p.findModulator(id) != null) return .{ .area = automation.modGraph(v, L, p, id) orelse return null, .origin = 0, .device = true };
     const loc = p.findLane(id) orelse return null;
     const lane = p.tracks.items[loc.track].lanes.items[loc.lane];
     if (lane.clip == core.project.none) return .{ .area = laneArea(L, v.trackRow(L, loc.track)), .origin = 0, .device = false };
@@ -262,6 +270,16 @@ pub fn emitDeviceCurve(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
 pub fn drawDeviceCurveOnly(v: *const View, e: *draw.Emitter, p: *const core.Project, dev: *const core.Device, g: Rect) void {
     const s = pendingShape(v, dev.id, dev.shape);
     drawCurve(v, e, v.layout(), p, .{ .area = g, .origin = 0, .device = true }, g, &s, if (dev.bypass) v.tok.text_dim else v.tok.modulation);
+}
+
+/// A modulator's one-cycle editor (strip card graph): curve, handles and the area node.
+pub fn emitModCurve(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, id: Id, g: Rect, clip: Rect, color: tk.Rgba) void {
+    const m = shapeOf(p, id) orelse return;
+    const s = pendingShape(v, id, m);
+    const o = Origin{ .area = g, .origin = 0, .device = true };
+    v.node(.{ .shape_area = id }, g, g.intersect(clip));
+    drawCurve(v, e, L, p, o, g.intersect(clip), &s, color);
+    if (v.sel_shape != null and v.sel_shape.? == id) drawHandles(v, e, L, p, id, o, g.intersect(clip), &s, color);
 }
 
 pub fn emitDeviceChips(v: *View, e: *draw.Emitter, dev: *const core.Device, x: f32, y: f32, clip: Rect) void {

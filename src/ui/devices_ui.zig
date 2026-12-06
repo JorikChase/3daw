@@ -380,10 +380,18 @@ fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Devic
         k.text(deviceName(dev), .{ .face = .sm, .color = t.text_primary });
         k.text(k.fmt("{s}  {s}{s}", .{ @tagName(pl.format), pl.uid.slice(), if (pl.state_path.len > 0) "  (state saved)" else "" }), .{ .face = .micro, .color = t.text_dim });
         k.leaf(.{ .w = .grow });
+        if (v.panels.get(pl.uid.slice()) == null and v.plugin_params != null)
+            wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.save_panel", .{did}), .tag = .{ .save_panel = dev.id }, .role = "button", .name = "Save as panel", .actions = "[\"click\"]", .w = .fixed, .wv = 92, .h = .fixed, .hv = 18 }, "Save as panel", false, t.accent);
         wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.sandbox", .{did}), .tag = .{ .plugin_sandbox = dev.id }, .role = "toggle", .name = "Sandbox", .states = k.fmt(",\"checked\":{}", .{pl.sandbox}), .actions = "[\"click\"]", .w = .fixed, .wv = 70, .h = .fixed, .hv = 18 }, "Sandbox", pl.sandbox, t.state_warn);
         wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.open_editor", .{did}), .tag = .{ .plugin_editor = dev.id }, .role = "button", .name = "Open editor", .value = k.fmt("{{\"format\":\"{s}\",\"uid\":\"{s}\"}}", .{ @tagName(pl.format), pl.uid.slice() }), .actions = "[\"click\"]", .w = .fixed, .wv = 130, .h = .fixed, .hv = 18 }, "Open editor", false, t.accent);
     }
     const grid_h = L.panel.h - Layout.panel_title_h - 44;
+    if (v.dock_dev != null and v.dock_dev.? == dev.id and !pl.sandbox) { // D54: the app hosts the editor's NSView here
+        k.box(.{ .id = k.fmt("{s}.editor", .{did}), .tag = .{ .editor_area = dev.id }, .role = "editor", .name = "Plugin editor", .value = "{\"docked\":true}", .w = .grow, .h = .fixed, .hv = grid_h, .bg = tk.rgba(0, 0, 0, 255), .radius = t.radius_sm, .main = .center, .cross = .center });
+        defer k.end();
+        k.text("Plugin editor (docked)", .{ .face = .sm, .color = t.text_dim });
+        return;
+    }
     if (v.panels.get(pl.uid.slice())) |panel| {
         k.box(.{ .w = .grow, .h = .fixed, .hv = grid_h, .clip = true });
         defer k.end();
@@ -455,7 +463,19 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             const d = p.tracks.items[loc.track].devices.items[loc.device];
             v.edit(.{ .set_plugin_sandbox = .{ .device = id, .on = !d.plugin.sandbox } }, 0);
         },
-        .plugin_editor => |id| v.req(.{ .open_plugin_editor = .{ .device = id } }),
+        .plugin_editor => |id| if (p.findDevice(id)) |loc| { // D54: dock in-process, float sandboxed
+            const d = p.tracks.items[loc.track].devices.items[loc.device];
+            if (v.pendingBool(.set_plugin_sandbox, id, d.plugin.sandbox)) return v.req(.{ .open_plugin_editor = .{ .device = id } });
+            v.dock_dev = if (v.dock_dev != null and v.dock_dev.? == id) null else id;
+        },
+        .save_panel => |id| if (p.findDevice(id)) |loc| {
+            const d = &p.tracks.items[loc.track].devices.items[loc.device];
+            const prov = v.plugin_params orelse return;
+            const a = v.arenas[v.arena_in].allocator();
+            var w: std.Io.Writer.Allocating = .init(a);
+            panels.suggest(&w.writer, d.plugin.uid.slice(), prov, id) catch return;
+            v.req(.{ .save_panel = .{ .device = id, .uid = a.dupe(u8, d.plugin.uid.slice()) catch return, .zon = w.written() } });
+        },
         .plugin_param => |pr| {
             const prov = v.plugin_params orelse return;
             const prm = prov.get(prov.ctx, pr.dev, pr.index) orelse return;
@@ -495,4 +515,24 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         },
         else => {},
     }
+}
+
+/// D54: tell the app where the docked editor is (on appear, move/resize, and when it goes away).
+pub fn syncDock(v: *View, L: Layout, p: *const core.Project) void {
+    _ = L;
+    var now: ?struct { dev: Id, rect: Rect } = null;
+    if (v.dock_dev) |dev| {
+        if (p.findDevice(dev) == null) v.dock_dev = null else if (v.findNode(.{ .editor_area = dev })) |n| {
+            now = .{ .dev = dev, .rect = n.rect };
+        }
+    }
+    const prev = v.dock_sent;
+    const same = if (prev == null and now == null) true else if (prev != null and now != null)
+        prev.?.dev == now.?.dev and std.meta.eql(prev.?.rect, now.?.rect)
+    else
+        false;
+    if (same) return;
+    if (prev) |pv| if (now == null or now.?.dev != pv.dev) v.req(.{ .dock_editor = .{ .device = pv.dev, .rect = null } });
+    if (now) |nw| v.req(.{ .dock_editor = .{ .device = nw.dev, .rect = .{ .x = nw.rect.x, .y = nw.rect.y, .w = nw.rect.w, .h = nw.rect.h } } });
+    v.dock_sent = if (now) |nw| .{ .dev = nw.dev, .rect = nw.rect } else null;
 }

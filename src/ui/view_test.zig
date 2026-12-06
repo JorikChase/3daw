@@ -230,7 +230,7 @@ test "gain/pan drags coalesce and stay in range; double-click resets; delete rem
     try f.ev(.{ .pointer_up = .{ .x = g[0] + 600, .y = g[1] } });
     const r = try f.frame(.{});
     defer gpa.free(r);
-    for (r) |q| try testing.expectEqual(r[0].edit.coalesce, q.edit.coalesce);
+    for (r) |q| if (q == .edit) try testing.expectEqual(r[1].edit.coalesce, q.edit.coalesce); // r[0] = param_gesture begin (M3)
     try testing.expectEqual(view.gain_max, f.p.tracks.items[0].gain_db);
     const pn = f.centre(.{ .pan = t0 });
     try f.ev(.{ .pointer_down = .{ .x = pn[0], .y = pn[1] } });
@@ -357,7 +357,7 @@ test "tree: valid JSON, stable ids, off-screen clips present, states reflect mod
     const rp = try std.json.parseFromSlice(std.json.Value, gpa, rw.written(), .{});
     defer rp.deinit();
     const rn = rp.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles
+    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3)
 }
 
 test "200-track frame: headless layout + draw-list cost" {
@@ -1144,4 +1144,229 @@ test "D55/D53: ZON panel replaces the generic grid, reflows by width, widgets em
     try f.v.panels.set("com.example.filter", ".{ .plugin = 1 }");
     try testing.expect(f.v.panels.get("com.example.filter") != null);
     try testing.expect(f.v.panels.errorOf("com.example.filter").len > 0);
+}
+
+// ------------------------------------------------------------------ M3
+
+fn countEdits(r: []const T.Request, comptime tag: std.meta.Tag(core.Command)) usize {
+    var n: usize = 0;
+    for (r) |q| if (q == .edit and q.edit.cmd == tag) {
+        n += 1;
+    };
+    return n;
+}
+test "M3: Cmd-click a control adds its lane; points add/move/bend/delete; rows below shift; tree" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const t0 = f.p.tracks.items[0].id;
+    const t1 = f.p.tracks.items[1].id;
+    const y1_before = f.v.trackRow(f.v.layout(), 1).y;
+    try f.click(.{ .gain = t0 }, .{ .cmd = true });
+    gpa.free(try f.frame(.{}));
+    const tr0 = &f.p.tracks.items[0];
+    try testing.expectEqual(@as(usize, 1), tr0.auto_lanes.items.len);
+    try testing.expectEqual(core.project.params.track_gain, tr0.auto_lanes.items[0].addr.param);
+    try testing.expectEqual(@as(f32, 0), tr0.gain_db); // Cmd-click did not move the fader
+    const lane = tr0.auto_lanes.items[0].id;
+    gpa.free(try f.frame(.{}));
+    // track 0 is open: strip + one lane push track 1 down; hit-testing follows
+    const L = f.v.layout();
+    try testing.expectApproxEqAbs(y1_before + 66 + 40, f.v.trackRow(L, 1).y, 0.01);
+    try testing.expect(f.v.findNode(.{ .mute = t1 }) != null);
+    try testing.expectEqual(@as(?usize, 0), f.v.trackAtY(L, &f.p, f.v.trackRow(L, 0).y + 80));
+    // click in the lane body adds a point at that value
+    const body = f.v.findNode(.{ .auto_lane = lane }).?.rect;
+    const px = f.v.tickToX(L, 4 * tpq);
+    try f.ev(.{ .pointer_down = .{ .x = px, .y = body.y + body.h * 0.25 } });
+    try f.ev(.{ .pointer_up = .{ .x = px, .y = body.y + body.h * 0.25 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 1), tr0.auto_points.items.len);
+    const pt = tr0.auto_points.items[0];
+    try testing.expectEqual(@as(core.Tick, 4 * tpq), pt.tick);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), pt.value, 0.02);
+    gpa.free(try f.frame(.{})); // a new point is drawn from the next frame (its id comes from the model)
+    // drag: one coalesce key per drag
+    const pc = f.centre(.{ .auto_point = pt.id });
+    try f.ev(.{ .pointer_down = .{ .x = pc[0], .y = pc[1] } });
+    for (1..6) |k| try f.ev(.{ .pointer_move = .{ .x = pc[0] + @as(f32, @floatFromInt(k)) * f.v.ppq, .y = pc[1] + @as(f32, @floatFromInt(k)) } });
+    try f.ev(.{ .pointer_up = .{ .x = pc[0] + 5 * f.v.ppq, .y = pc[1] + 5 } });
+    const r = try f.frame(.{});
+    defer gpa.free(r);
+    try testing.expect(countEdits(r, .move_auto_point) >= 5);
+    var key: u64 = 0;
+    for (r) |q| if (q == .edit and q.edit.cmd == .move_auto_point) {
+        if (key == 0) key = q.edit.coalesce;
+        try testing.expectEqual(key, q.edit.coalesce);
+    };
+    try testing.expect(key != 0);
+    try testing.expectEqual(@as(core.Tick, 9 * tpq), tr0.auto_points.items[0].tick);
+    try testing.expect(tr0.auto_points.items[0].value < 0.75);
+    // Alt-drag bends, double-click deletes
+    const pc2 = f.centre(.{ .auto_point = pt.id });
+    try f.ev(.{ .pointer_down = .{ .x = pc2[0], .y = pc2[1], .mods = .{ .alt = true } } });
+    try f.ev(.{ .pointer_move = .{ .x = pc2[0], .y = pc2[1] - 30, .mods = .{ .alt = true } } });
+    try f.ev(.{ .pointer_up = .{ .x = pc2[0], .y = pc2[1] - 30 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@as(f32, 0.5), tr0.auto_points.items[0].bend, 0.01);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    var b: [64]u8 = undefined;
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = try std.fmt.bufPrint(&b, "arrangement.track.{d}.auto", .{t0}) });
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    const nodes = parsed.value.object.get("nodes").?.array.items;
+    try testing.expectEqual(@as(usize, 2), nodes.len); // lane + its point
+    try testing.expectEqualStrings("Gain", nodes[0].object.get("name").?.string);
+    try testing.expect(nodes[1].object.get("states").?.object.get("visible").?.bool);
+    const pc3 = f.centre(.{ .auto_point = pt.id });
+    try f.ev(.{ .pointer_down = .{ .x = pc3[0], .y = pc3[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = pc3[0], .y = pc3[1] } });
+    try f.click(.{ .auto_lane_on = lane }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), tr0.auto_points.items.len);
+    try testing.expect(!tr0.auto_lanes.items[0].on);
+    // close: rows uniform again
+    try f.click(.{ .auto_toggle = t0 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(y1_before, f.v.trackRow(f.v.layout(), 1).y, 0.01);
+}
+
+test "M3: modulator strip: add kinds, LFO editor, macro, source; drag handle onto a control routes; Alt-drag depth; rings" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const t0 = f.p.tracks.items[0].id;
+    const t1 = f.p.tracks.items[1].id;
+    try f.click(.{ .auto_toggle = t0 }, .{});
+    gpa.free(try f.frame(.{}));
+    for ([_]core.project.ModulatorKind{ .lfo, .macro, .envelope_follower }) |kd| try f.click(.{ .add_mod = .{ .track = t0, .kind = kd } }, .{});
+    gpa.free(try f.frame(.{}));
+    const mods = f.p.tracks.items[0].modulators.items;
+    try testing.expectEqual(@as(usize, 3), mods.len);
+    const lfo = mods[0].id;
+    const mac = mods[1].id;
+    const env = mods[2].id;
+    gpa.free(try f.frame(.{}));
+    // LFO: the shaper editor edits the modulator's shape; the rate chip steps the rate
+    try f.click(.{ .shape_area = lfo }, .{});
+    try f.click(.{ .shape_chip_rate = lfo }, .{});
+    const r1 = try f.frame(.{});
+    gpa.free(r1);
+    try testing.expectEqual(@as(u8, 3), f.p.tracks.items[0].modulators.items[0].shape.n);
+    try testing.expect(f.p.tracks.items[0].modulators.items[0].shape.rate != (core.project.Shape{}).rate);
+    // macro click sets, env source cycles to the other track
+    const mr = f.v.findNode(.{ .mod_macro = mac }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = mr.x + mr.w * 0.8, .y = mr.y + 4 } });
+    try f.ev(.{ .pointer_up = .{ .x = mr.x + mr.w * 0.8, .y = mr.y + 4 } });
+    try f.click(.{ .mod_source = env }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@as(f32, 0.8), f.p.tracks.items[0].modulators.items[1].value, 0.02);
+    try testing.expectEqual(t1, f.p.tracks.items[0].modulators.items[2].source);
+    // drag the LFO's handle onto track 1's pan → route (once)
+    const h = f.centre(.{ .mod_handle = lfo });
+    const pan = f.centre(.{ .pan = t1 });
+    for (0..2) |_| {
+        try f.ev(.{ .pointer_down = .{ .x = h[0], .y = h[1] } });
+        try f.ev(.{ .pointer_move = .{ .x = pan[0], .y = pan[1] } });
+        try f.ev(.{ .pointer_up = .{ .x = pan[0], .y = pan[1] } });
+        gpa.free(try f.frame(.{}));
+    }
+    const routes = f.p.tracks.items[0].routes.items;
+    try testing.expectEqual(@as(usize, 1), routes.len);
+    try testing.expectEqual(t1, routes[0].addr.owner);
+    try testing.expectEqual(core.project.params.track_pan, routes[0].addr.param);
+    try testing.expectEqual(@as(f32, 0), f.p.tracks.items[1].pan); // the drop did not move the knob
+    // Alt-drag on the routed pan sets depth (up = more)
+    try f.ev(.{ .pointer_down = .{ .x = pan[0], .y = pan[1], .mods = .{ .alt = true } } });
+    try f.ev(.{ .pointer_move = .{ .x = pan[0], .y = pan[1] - 30, .mods = .{ .alt = true } } });
+    try f.ev(.{ .pointer_up = .{ .x = pan[0], .y = pan[1] - 30 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@as(f32, 0.5), f.p.tracks.items[0].routes.items[0].depth, 0.01);
+    // rings: a live value draws more instances than without
+    const pv = [_]T.ParamValue{.{ .addr = .{ .owner = t1, .param = core.project.params.track_pan }, .base = 0.5, .value = 0.8 }};
+    gpa.free(try f.frame(.{}));
+    const n0 = f.v.n_instances;
+    gpa.free(try f.frame(.{ .param_values = &pv, .mod_values = &.{.{ .modulator = lfo, .value = 0.3 }} }));
+    try testing.expect(f.v.n_instances > n0);
+    // tree: modulators with route children; removing the modulator removes its routes
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    var b: [64]u8 = undefined;
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = try std.fmt.bufPrint(&b, "arrangement.track.{d}.mod.{d}", .{ t0, lfo }) });
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "\"role\":\"route\"") != null);
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "\"live\":0.3000") != null);
+    try f.click(.{ .mod_remove = lfo }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), f.p.tracks.items[0].routes.items.len);
+}
+
+test "M3: AUTO record toggle, param gestures, Save as panel, docked editor rect follows the panel" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    f.v.plugin_params = .{ .count = FakeParams.count, .get = FakeParams.get };
+    gpa.free(try f.frame(.{}));
+    const t0 = f.p.tracks.items[0].id;
+    try f.click(.{ .auto_record = {} }, .{});
+    const g = f.centre(.{ .gain = t0 });
+    try f.ev(.{ .pointer_down = .{ .x = g[0], .y = g[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = g[0] + 20, .y = g[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = g[0] + 20, .y = g[1] } });
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        try testing.expect(findReq(r, .automation_record).?.automation_record.on);
+        var gs: [3]T.Gesture = undefined;
+        var n: usize = 0;
+        for (r) |q| if (q == .param_gesture) {
+            try testing.expectEqual(t0, q.param_gesture.addr.owner);
+            if (n < 3) gs[n] = q.param_gesture.gesture;
+            n += 1;
+        };
+        try testing.expectEqualSlices(T.Gesture, &.{ .begin, .change, .end }, gs[0..3]);
+    }
+    const dev = (try f.p.apply(gpa, .{ .add_plugin = .{ .track = t0, .format = .clap, .uid = Name.from("com.example.filter"), .name = Name.from("Filter") } })).created;
+    try f.click(.{ .track_header = t0 }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .save_panel = dev }, .{});
+    try f.click(.{ .plugin_editor = dev }, .{}); // in-process → dock
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        const sp = findReq(r, .save_panel).?.save_panel;
+        try testing.expectEqualStrings("com.example.filter", sp.uid);
+        const zon = try gpa.dupeZ(u8, sp.zon);
+        defer gpa.free(zon);
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const panel = try view.panels.parse(arena.allocator(), zon, null);
+        var n: usize = 0;
+        for (panel.sections) |s| n += s.widgets.len;
+        try testing.expectEqual(@as(usize, 80), n);
+    }
+    gpa.free(try f.frame(.{})); // the docked area is laid out; its rect goes to the app
+    const area = f.v.findNode(.{ .editor_area = dev }).?.rect;
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        try testing.expect(findReq(r, .dock_editor) == null); // unchanged: not resent
+    }
+    f.v.resize(1200, 800, 2);
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        const d = findReq(r, .dock_editor).?.dock_editor;
+        try testing.expect(d.rect != null and d.rect.?.w != area.w);
+        try testing.expectEqual(f.v.findNode(.{ .editor_area = dev }).?.rect.w, d.rect.?.w);
+    }
+    try f.click(.{ .plugin_editor = dev }, .{}); // toggle off → removed
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        try testing.expect(findReq(r, .dock_editor).?.dock_editor.rect == null);
+    }
+    try testing.expect(f.v.dock_sent == null);
 }

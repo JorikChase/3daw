@@ -557,6 +557,42 @@ fn layoutBench() !void {
         for (samples) |x| mean += x / runs;
         std.debug.print("  {s:<40} layout mean {d:.4} / p99 {d:.4} ms   elements {d:>4}   frame p50 {d:.3} ms\n", .{ sc.name, mean, samples[runs * 99 / 100], v.lk.elems.items.len, frame_s[runs / 2] });
     }
+    // M3: 3 tracks open, each with 8 lanes x 200 points, 4 modulators and 8 routes (+ rings)
+    {
+        var q: core.Project = .{};
+        defer q.deinit(gpa);
+        var ids: [3]core.Id = undefined;
+        for (0..12) |ti| {
+            const id = (try q.apply(gpa, .{ .add_track = .{ .name = core.Name.from("T") } })).created;
+            if (ti < 3) ids[ti] = id;
+        }
+        for (ids) |id| {
+            const eq = (try q.apply(gpa, .{ .add_device = .{ .track = id, .kind = .eq } })).created;
+            var mods: [4]core.Id = undefined;
+            for (&mods, [_]core.project.ModulatorKind{ .lfo, .random, .envelope_follower, .macro }) |*m, kd| m.* = (try q.apply(gpa, .{ .add_modulator = .{ .track = id, .kind = kd } })).created;
+            for (0..8) |l| {
+                const addr: core.project.ParamAddr = if (l < 2) .{ .owner = id, .param = @intCast(l) } else .{ .owner = eq, .param = core.project.params.eq(@intCast(l - 2), core.project.params.eq_gain) };
+                const lane = (try q.apply(gpa, .{ .add_auto_lane = .{ .track = id, .addr = addr } })).created;
+                for (0..200) |k| _ = try q.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = @as(core.Tick, @intCast(k)) * tpq, .value = @as(f32, @floatFromInt(k % 7)) / 7, .bend = if (k % 3 == 0) 0.5 else 0 } });
+                _ = try q.apply(gpa, .{ .add_route = .{ .modulator = mods[l % 4], .addr = addr } });
+            }
+        }
+        var w = try ui.View.init(gpa, ui.tokens.defaults());
+        defer w.deinit();
+        w.resize(1440, 900, 2);
+        for (ids) |id| try w.auto_open.put(gpa, id, {});
+        w.sel_track = ids[0];
+        var pv: [24]ui.types.ParamValue = undefined;
+        for (&pv, 0..) |*x, k| x.* = .{ .addr = .{ .owner = ids[k / 8], .param = @intCast(k % 2) }, .base = 0.5, .value = 0.6 };
+        _ = w.update(&q, .{ .param_values = &pv }, .{});
+        for (0..runs) |i| {
+            const t0 = now();
+            _ = w.update(&q, .{ .param_values = &pv }, .{});
+            frame_s[i] = @as(f64, @floatFromInt(now() - t0)) / 1e6;
+        }
+        std.mem.sort(f64, &frame_s, {}, std.sort.asc(f64));
+        std.debug.print("  M3 arrangement: 3 tracks open, 24 lanes x 200 pts, 12 mods, 24 routes   frame p50 {d:.3} / p99 {d:.3} ms   instances {d}\n", .{ frame_s[runs / 2], frame_s[runs * 99 / 100], w.n_instances });
+    }
     // synthetic: 250 rows x 20 cells (6,501 elements incl. rows + root), a quarter with text
     const K = ui.layout.Kit(u32);
     const Measure = struct {

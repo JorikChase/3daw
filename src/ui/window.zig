@@ -115,6 +115,7 @@ const GpuWindow = struct {
         w.view.palette_provider = opts.palette;
         w.view.plugin_params = opts.plugin_params;
         w.view.shape_eval = opts.shape_eval;
+        w.view.param_info = opts.param_info;
         const bg = tok.bg_app;
         const a: f64 = if (opts.transparent) 0 else 1;
         w.clear = .{ @as(f64, @floatFromInt(bg & 0xff)) / 255 * a, @as(f64, @floatFromInt((bg >> 8) & 0xff)) / 255 * a, @as(f64, @floatFromInt((bg >> 16) & 0xff)) / 255 * a, a };
