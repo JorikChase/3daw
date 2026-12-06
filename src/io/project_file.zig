@@ -7,6 +7,8 @@
 //! Version 2 (M2) adds clip fades, shaper lanes (`Track.lanes`), the shaper device's `Shape` and
 //! plugin references (`Device.plugin`, incl. `state_path`). Every new field has a default, so a
 //! version-1 (M1) file loads unchanged: no fades, no lanes, default shapes, no plugins.
+//! Version 3 (M3) adds per-track automation lanes + points, modulators and routes (D51, D52);
+//! v1/v2 files load with none.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -14,7 +16,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 2;
+pub const format_version: u32 = 3;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -77,6 +79,16 @@ const DeviceJ = struct {
     shape: ?ShapeJ = null,
     plugin: ?PluginJ = null,
 };
+const ModJ = struct {
+    id: core.Id,
+    kind: P.ModulatorKind,
+    name: []const u8 = "",
+    on: bool = true,
+    shape: ShapeJ = .{},
+    value: f32 = 0,
+    smooth_ms: f32 = 10,
+    source: core.Id = P.none,
+};
 const LaneJ = struct { id: core.Id, clip: core.Id = P.none, on: bool = true, shape: ShapeJ = .{} };
 const TrackJ = struct {
     id: core.Id,
@@ -92,6 +104,10 @@ const TrackJ = struct {
     clips: []const ClipJ = &.{},
     devices: []const DeviceJ = &.{},
     lanes: []const LaneJ = &.{},
+    auto_lanes: []const P.AutoLane = &.{},
+    auto_points: []const P.AutoPoint = &.{},
+    modulators: []const ModJ = &.{},
+    routes: []const P.Route = &.{},
 };
 const FileJ = struct {
     format: []const u8 = format_name,
@@ -129,7 +145,11 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
         };
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
         for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape) };
-        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls };
+        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
+            const mj = try a.alloc(ModJ, t.modulators.items.len);
+            for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = ShapeJ.of(&m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
+            break :ms_ mj;
+        }, .routes = t.routes.items };
     }
     const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
@@ -173,6 +193,11 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         }
         try tp.lanes.ensureTotalCapacity(gpa, t.lanes.len);
         for (t.lanes) |l| tp.lanes.appendAssumeCapacity(.{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore() });
+        try tp.auto_lanes.appendSlice(gpa, t.auto_lanes);
+        try tp.auto_points.appendSlice(gpa, t.auto_points);
+        try tp.modulators.ensureTotalCapacity(gpa, t.modulators.len);
+        for (t.modulators) |m| tp.modulators.appendAssumeCapacity(.{ .id = m.id, .kind = m.kind, .name = core.Name.from(m.name), .on = m.on, .shape = m.shape.toCore(), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source });
+        try tp.routes.appendSlice(gpa, t.routes);
         nt = undefined;
     }
     // Keep ids unique even if the file's counter is stale.
@@ -182,6 +207,10 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.clips.items) |c| max_id = @max(max_id, c.id);
         for (t.devices.items) |d| max_id = @max(max_id, d.id);
         for (t.lanes.items) |l| max_id = @max(max_id, l.id);
+        for (t.auto_lanes.items) |l| max_id = @max(max_id, l.id);
+        for (t.auto_points.items) |x| max_id = @max(max_id, x.id);
+        for (t.modulators.items) |x| max_id = @max(max_id, x.id);
+        for (t.routes.items) |x| max_id = @max(max_id, x.id);
     }
     p.next_id = @max(p.next_id, max_id + 1);
     return p;
@@ -336,7 +365,54 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.on, d.on);
             try expectSameShape(&c.shape, &d.shape);
         }
+        try testing.expectEqualSlices(P.AutoLane, x.auto_lanes.items, y.auto_lanes.items);
+        try testing.expectEqualSlices(P.AutoPoint, x.auto_points.items, y.auto_points.items);
+        try testing.expectEqualSlices(P.Route, x.routes.items, y.routes.items);
+        try testing.expectEqual(x.modulators.items.len, y.modulators.items.len);
+        for (x.modulators.items, y.modulators.items) |c, d| {
+            try testing.expectEqual(c.id, d.id);
+            try testing.expectEqual(c.kind, d.kind);
+            try testing.expectEqualStrings(c.name.slice(), d.name.slice());
+            try testing.expectEqual(c.on, d.on);
+            try testing.expectEqual(c.value, d.value);
+            try testing.expectEqual(c.smooth_ms, d.smooth_ms);
+            try testing.expectEqual(c.source, d.source);
+            try expectSameShape(&c.shape, &d.shape);
+        }
     }
+}
+
+test "json round trip: M3 automation lanes, points, modulators, routes" {
+    const gpa = testing.allocator;
+    var p = try demoProjectM2(gpa);
+    defer p.deinit(gpa);
+    const t1 = p.tracks.items[0].id;
+    const t2 = p.tracks.items[1].id;
+    const eq = p.tracks.items[1].devices.items[1].id; // demoProject's EQ (after the plugin at index 0)
+    try testing.expectEqual(P.DeviceKind.eq, p.tracks.items[1].devices.items[1].kind);
+    const lane = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = t1, .addr = .{ .owner = t1, .param = P.params.track_gain } } })).created;
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = 0.2 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 9600, .value = 0.9, .bend = -0.4 } });
+    _ = try p.apply(gpa, .{ .set_auto_lane_on = .{ .lane = lane, .on = false } });
+    const lfo = (try p.apply(gpa, .{ .add_modulator = .{ .track = t2, .kind = .lfo, .name = core.Name.from("Wobble") } })).created;
+    var sh: P.Shape = .{ .rate = .eighth, .phase = 0.5 };
+    sh.points[1].y = 0;
+    _ = try p.apply(gpa, .{ .set_modulator_shape = .{ .modulator = lfo, .shape = sh } });
+    const mac = (try p.apply(gpa, .{ .add_modulator = .{ .track = t2, .kind = .macro } })).created;
+    _ = try p.apply(gpa, .{ .set_macro_value = .{ .modulator = mac, .value = 0.7 } });
+    const env = (try p.apply(gpa, .{ .add_modulator = .{ .track = t2, .kind = .envelope_follower } })).created;
+    _ = try p.apply(gpa, .{ .set_modulator_source = .{ .modulator = env, .source = t1, .smooth_ms = 25 } });
+    _ = try p.apply(gpa, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = eq, .param = P.params.eq(3, P.params.eq_gain) }, .depth = -0.5, .bipolar = false } });
+    _ = try p.apply(gpa, .{ .add_route = .{ .modulator = mac, .addr = .{ .owner = t2, .param = P.params.track_pan } } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try expectSameProject(&p, &q);
+    try testing.expectEqual(p.next_id, q.next_id);
+    const text2 = try toJson(gpa, &q);
+    defer gpa.free(text2);
+    try testing.expectEqualStrings(text, text2);
 }
 
 fn expectSameShape(a: *const P.Shape, b: *const P.Shape) !void {
@@ -423,7 +499,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":3}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":4}"));
 }
 
 test "json round trip" {

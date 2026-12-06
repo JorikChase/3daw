@@ -8,6 +8,7 @@ const dsp = @import("dsp");
 const io = @import("io");
 pub const plugins = @import("plugins");
 const src = @import("src.zig");
+pub const automation = @import("automation.zig");
 
 pub const max_tracks = 256;
 /// EQ devices per track that get processed (more are compiled out and counted in `dropped_devices`).
@@ -285,6 +286,12 @@ pub const Track = struct {
     /// Plugin delay compensation: extra delay so every track lines up with the slowest one.
     pdc: u32 = 0,
     delay: ?*DelayBox = null,
+    /// M3: automated / modulated parameters of this track and its devices.
+    targets: []const automation.Target = &.{},
+    /// Mute/solo resolved (1 or 0), for per-sample gain when gain/pan are automated.
+    audible: f32 = 1,
+    gain_db: f32 = 0,
+    pan: f32 = 0,
 };
 
 /// Persistent state of one shaper device or lane (keyed by its core id). Allocated and freed on
@@ -387,6 +394,8 @@ pub const Graph = struct {
     delay_boxes: []const *DelayBox = &.{},
     /// Graph-wide plugin latency (samples): every track's output is delayed by this much.
     latency: u32 = 0,
+    /// M3: every modulator that is on (routes index into this).
+    mods: []const automation.ModC = &.{},
 
     pub fn destroy(g: *Graph, gpa: std.mem.Allocator) void {
         for (g.boxes) |b| b.unref(gpa);
@@ -578,9 +587,13 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .shapers = shapers.items,
             .plugins = plugs.items,
             .chain = chain.items,
+            .audible = if (audible) 1 else 0,
+            .gain_db = t.gain_db,
+            .pan = t.pan,
         };
     }
     g.tracks = tracks;
+    try compileTargets(a, g, p, tracks, sample_rate);
 
     // PDC: graph-wide longest path. Tracks sum into the master, so each track is delayed to the
     // slowest track's plugin latency. Bypassed plugins are skipped (no latency).
@@ -649,4 +662,113 @@ test "compile: positions, solo/mute, slots stay stable and are reused" {
     try testing.expectEqual(c, g2.tracks[0].id);
     try testing.expectEqual(sb, g2.tracks[1].slot); // B kept its slot
     try testing.expect(g2.tracks[0].slot != sb);
+}
+
+
+// ---------------------------------------------------------------- M3 targets
+
+/// Resolve every automation lane (on, with points) and route (modulator on) into per-track
+/// `automation.Target`s and the graph-wide modulator list.
+fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks: []Track, sample_rate: f64) !void {
+    const A = automation;
+    // modulators (on), graph-wide
+    var mods: std.ArrayList(A.ModC) = .empty;
+    var mod_ids: std.ArrayList(core.Id) = .empty;
+    for (p.tracks.items, tracks) |*t, *gt| for (t.modulators.items) |m| {
+        if (!m.on) continue;
+        const src_ti = if (m.source != core.project.none) p.trackIndex(m.source) else null;
+        try mods.append(a, .{ .id = m.id, .kind = m.kind, .shape = m.shape, .value = m.value, .smooth_ms = m.smooth_ms, .src_slot = if (src_ti) |si| tracks[si].slot else gt.slot });
+        try mod_ids.append(a, m.id);
+    };
+    g.mods = mods.items;
+
+    const Builder = struct { ti: usize, t: A.Target, routes: std.ArrayList(A.RouteC) };
+    var bs: std.ArrayList(Builder) = .empty;
+    const find = struct {
+        fn f(list: *std.ArrayList(Builder), addr: core.project.ParamAddr) ?*Builder {
+            for (list.items) |*b| if (b.t.addr.eql(addr)) return b;
+            return null;
+        }
+    }.f;
+    // resolve an address to (track index, kind, base value)
+    const resolve = struct {
+        fn res(pp: *const core.Project, gts: []const Track, addr: core.project.ParamAddr) ?struct { usize, A.Kind, f32 } {
+            if (pp.trackIndex(addr.owner)) |ti| {
+                const t = &pp.tracks.items[ti];
+                return switch (addr.param) {
+                    core.project.params.track_gain => .{ ti, .track_gain, A.fromReal(.gain_db, t.gain_db) },
+                    core.project.params.track_pan => .{ ti, .track_pan, A.fromReal(.pan, t.pan) },
+                    else => null,
+                };
+            }
+            const loc = pp.findDevice(addr.owner) orelse return null;
+            const t = &pp.tracks.items[loc.track];
+            const d = &t.devices.items[loc.device];
+            var eqi: usize = 0;
+            var shi: usize = 0;
+            for (t.devices.items[0..loc.device]) |o| switch (o.kind) {
+                .eq => eqi += 1,
+                .shaper => shi += 1,
+                .plugin => {},
+            };
+            switch (d.kind) {
+                .eq => {
+                    if (eqi >= max_devices) return null;
+                    const band = addr.param / 8;
+                    if (band >= core.project.eq_bands) return null;
+                    const f = A.eqField(addr.param);
+                    const b = d.eq[band];
+                    const real: f32 = switch (f) {
+                        .eq_on => if (b.on) 1 else 0,
+                        .eq_freq => b.freq_hz,
+                        .eq_gain => b.gain_db,
+                        else => b.q,
+                    };
+                    return .{ loc.track, .{ .eq = .{ .eq = @intCast(eqi), .band = @intCast(band), .field = f } }, A.fromReal(f, real) };
+                },
+                .shaper => {
+                    const sf: A.Field = if (addr.param == core.project.params.shaper_phase) .shaper_phase else .shaper_depth;
+                    return .{ loc.track, .{ .shaper = .{ .idx = @intCast(shi), .field = sf } }, if (sf == .shaper_phase) d.shape.phase else d.shape.depth };
+                },
+                .plugin => {
+                    // only loaded instances are in the graph chain
+                    for (gts[loc.track].plugins, 0..) |pr, i| if (pr.box.id == d.id) return .{ loc.track, .{ .plugin = .{ .idx = @intCast(i), .id = addr.param } }, 0 };
+                    return null;
+                },
+            }
+        }
+    }.res;
+
+    for (p.tracks.items) |*t| {
+        for (t.auto_lanes.items) |l| {
+            if (!l.on) continue;
+            const pts = try A.compilePoints(a, t.auto_points.items, l.id, p.tempo_bpm, sample_rate);
+            if (pts.len == 0) continue;
+            const r = resolve(p, tracks, l.addr) orelse continue;
+            const b = find(&bs, l.addr) orelse blk: {
+                try bs.append(a, .{ .ti = r[0], .t = .{ .addr = l.addr, .kind = r[1], .base = r[2] }, .routes = .empty });
+                break :blk &bs.items[bs.items.len - 1];
+            };
+            b.t.points = pts;
+        }
+        for (t.routes.items) |rt| {
+            const mi = for (mod_ids.items, 0..) |id, i| {
+                if (id == rt.modulator) break i;
+            } else continue; // modulator off
+            const r = resolve(p, tracks, rt.addr) orelse continue;
+            const b = find(&bs, rt.addr) orelse blk: {
+                try bs.append(a, .{ .ti = r[0], .t = .{ .addr = rt.addr, .kind = r[1], .base = r[2] }, .routes = .empty });
+                break :blk &bs.items[bs.items.len - 1];
+            };
+            try b.routes.append(a, .{ .mod = @intCast(mi), .depth = rt.depth, .bipolar = rt.bipolar });
+        }
+    }
+    for (tracks, 0..) |*gt, ti| {
+        var list: std.ArrayList(A.Target) = .empty;
+        for (bs.items) |*b| if (b.ti == ti) {
+            b.t.routes = b.routes.items;
+            try list.append(a, b.t);
+        };
+        gt.targets = list.items;
+    }
 }

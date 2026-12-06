@@ -865,6 +865,101 @@ fn dev_of(p: *const core.Project) core.Id {
     return 0;
 }
 
+const automation = @import("automation.zig");
+
+test "M3 automation: track gain ramp == analytic, step exact at the point sample" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    @memset(x, 0.5);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const lane = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = s.track, .addr = .{ .owner = s.track, .param = core.project.params.track_gain } } })).created;
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = 0.5 } });
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(1), .value = 1.0 } }); // 0..24000: linear in v
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(1.25), .value = 1.0 } });
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(1.25), .value = 0.3 } }); // step at 30000
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(1.75), .value = 0.8, .bend = 0.6 } }); // bent 30000..42000
+    const out = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (out) |c| gpa.free(c);
+    const pg = dsp.panGain(0)[0];
+    var worst: f64 = 0;
+    for (out[0], 0..) |v, i| {
+        const fi: f64 = @floatFromInt(i);
+        const nv: f64 = if (i < 24_000) 0.5 + 0.5 * fi / 24_000.0 else if (i < 30_000) 1.0 else if (i < 42_000) 0.3 + 0.5 * dsp.shaper.bendCurve((fi - 30_000) / 12_000, 0.6) else 0.8;
+        const db: f64 = -60 + 66 * nv;
+        const want = 0.5 * std.math.pow(f64, 10, db / 20) * pg;
+        worst = @max(worst, @abs(@as(f64, v) - want));
+    }
+    std.debug.print("\n[auto] gain ramp + step + bend vs analytic: {d:.1} dBFS\n", .{dbfs(worst)});
+    try testing.expect(dbfs(worst) <= -110);
+    // the step lands on its sample
+    try testing.expect(out[0][29_999] > 0.4 and out[0][30_000] < 0.01);
+}
+
+test "M3 modulation: LFO on an EQ band gain + random S&H on pan + macro on shaper depth; realtime == offline" {
+    const n = 96_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2 * std.math.pi * 1000 * @as(f64, @floatFromInt(i)) / 48_000) + 0.2 * @sin(2 * std.math.pi * 150 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const P = core.project;
+    const eq = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .eq } })).created;
+    _ = try s.p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 2, .value = .{ .on = true, .kind = .bell, .freq_hz = 1000, .gain_db = 0, .q = 1 } } });
+    const sh = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .shaper } })).created;
+    var shape: P.Shape = .{ .rate = .sixteenth, .n = 2 };
+    shape.points[0] = .{ .x = 0, .y = 0 };
+    shape.points[1] = .{ .x = 1, .y = 1 };
+    _ = try s.p.apply(gpa, .{ .set_shape = .{ .target = sh, .shape = shape } });
+    const lfo = (try s.p.apply(gpa, .{ .add_modulator = .{ .track = s.track, .kind = .lfo } })).created;
+    var tri: P.Shape = .{ .rate = .quarter, .n = 3 };
+    tri.points[0] = .{ .x = 0, .y = 0 };
+    tri.points[1] = .{ .x = 0.5, .y = 1 };
+    tri.points[2] = .{ .x = 1, .y = 0 };
+    _ = try s.p.apply(gpa, .{ .set_modulator_shape = .{ .modulator = lfo, .shape = tri } });
+    _ = try s.p.apply(gpa, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = eq, .param = P.params.eq(2, P.params.eq_gain) }, .depth = 0.4 } }); // ±24 dB
+    const rnd = (try s.p.apply(gpa, .{ .add_modulator = .{ .track = s.track, .kind = .random } })).created;
+    _ = try s.p.apply(gpa, .{ .set_modulator_shape = .{ .modulator = rnd, .shape = .{ .rate = .eighth } } });
+    _ = try s.p.apply(gpa, .{ .add_route = .{ .modulator = rnd, .addr = .{ .owner = s.track, .param = P.params.track_pan }, .depth = 0.5 } });
+    const mac = (try s.p.apply(gpa, .{ .add_modulator = .{ .track = s.track, .kind = .macro } })).created;
+    _ = try s.p.apply(gpa, .{ .set_macro_value = .{ .modulator = mac, .value = 0.6 } });
+    _ = try s.p.apply(gpa, .{ .add_route = .{ .modulator = mac, .addr = .{ .owner = sh, .param = P.params.shaper_depth }, .depth = -0.5, .bipolar = false } });
+
+    const off = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (off) |c| gpa.free(c);
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 61, 1, 97, 128, 1024, 333, 7 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < n) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], n - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+    try testing.expectEqualSlices(f32, off[1], rr);
+    // the modulation really acts: vs the same song with the modulators off
+    var dry = try s.p.clone(gpa);
+    defer dry.deinit(gpa);
+    for ([_]core.Id{ lfo, rnd, mac }) |id| _ = try dry.apply(gpa, .{ .set_modulator_on = .{ .modulator = id, .on = false } });
+    const d = try engine.renderToBuffers(gpa, &dry, &s.store, .{});
+    defer for (d) |c| gpa.free(c);
+    const diff = peakDiff(off, d);
+    // random pan moves L/R apart differently
+    var lr: f64 = 0;
+    for (off[0][20_000..90_000], off[1][20_000..90_000]) |a, b| lr = @max(lr, @abs(@as(f64, a) - b));
+    std.debug.print("\n[mod] LFO→EQ gain, S&H→pan, macro→shaper depth: realtime == offline (bit-exact); vs unmodulated {d:.3}, L≠R {d:.3}\n", .{ diff, lr });
+    try testing.expect(diff > 0.05 and lr > 0.01);
+}
+
 test "offline render speed (informative)" {
     var f = try makeFixture();
     defer f.deinit();

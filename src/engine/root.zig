@@ -27,12 +27,14 @@ pub const Preview = engine.Preview;
 pub const Offline = engine.Offline;
 pub const PluginLoader = graph.PluginLoader;
 pub const plugins = graph.plugins;
+pub const automation = @import("automation.zig");
 
 test {
     _ = graph;
     _ = render;
     _ = record;
     _ = src;
+    _ = automation;
     _ = engine;
     _ = @import("tests.zig");
 }

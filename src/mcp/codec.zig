@@ -19,11 +19,20 @@ const Command = core.Command;
 const Name = core.Name;
 const Stringify = std.json.Stringify;
 
-pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane" };
+pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane", "modulator", "route" };
 
 /// Variant tag -> tool name where the noun rule reads badly (every lane is a shaper lane).
 const name_overrides = .{
     .{ "add_shaper_lane", "lane_add" },
+    // M3: automation lanes/points are their own nouns (not shaper lanes)
+    .{ "add_auto_lane", "auto_lane_add" },
+    .{ "set_auto_lane_on", "auto_lane_set_on" },
+    .{ "remove_auto_lane", "auto_lane_remove" },
+    .{ "add_auto_point", "auto_point_add" },
+    .{ "move_auto_point", "auto_point_move" },
+    .{ "remove_auto_point", "auto_point_remove" },
+    .{ "set_auto_bend", "auto_set_bend" },
+    .{ "set_macro_value", "macro_set" },
 };
 
 pub fn commandToolName(comptime field: []const u8) []const u8 {
@@ -599,6 +608,23 @@ test "M2 command tool names" {
         .{ "remove_lane", "lane_remove" },
         .{ "add_device", "device_add" },
         .{ "remove_device", "device_remove" },
+        // M3
+        .{ "add_auto_lane", "auto_lane_add" },
+        .{ "set_auto_lane_on", "auto_lane_set_on" },
+        .{ "remove_auto_lane", "auto_lane_remove" },
+        .{ "add_auto_point", "auto_point_add" },
+        .{ "move_auto_point", "auto_point_move" },
+        .{ "remove_auto_point", "auto_point_remove" },
+        .{ "set_auto_bend", "auto_set_bend" },
+        .{ "add_modulator", "modulator_add" },
+        .{ "remove_modulator", "modulator_remove" },
+        .{ "set_modulator_shape", "modulator_set_shape" },
+        .{ "set_modulator_on", "modulator_set_on" },
+        .{ "set_modulator_source", "modulator_set_source" },
+        .{ "set_macro_value", "macro_set" },
+        .{ "add_route", "route_add" },
+        .{ "set_route", "route_set" },
+        .{ "remove_route", "route_remove" },
     };
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones

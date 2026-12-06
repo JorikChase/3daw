@@ -49,6 +49,8 @@ pub const Status = struct {
     message: ?[]const u8 = null,
     /// Build id of this app (git hash + date).
     build_id: ?[]const u8 = null,
+    /// Automation recording armed (null = unknown host).
+    auto_record: ?bool = null,
 };
 
 pub const JobStatus = struct {
@@ -76,6 +78,17 @@ pub const ClickResult = struct {
 };
 
 pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = false, cmd: bool = false };
+
+pub const PanelScope = enum { user, project };
+
+pub const PanelRequest = struct {
+    op: enum { get, set, suggest },
+    uid: []const u8,
+    zon: []const u8 = "",
+    scope: PanelScope = .user,
+};
+
+pub const RecordMode = enum { touch, latch };
 
 pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8 };
 
@@ -125,6 +138,10 @@ pub const Host = struct {
         uiTree: *const fn (*anyopaque, *Stringify) anyerror!void,
         /// Inject pointer down+up through the OS input queue (source = mcp).
         click: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
+        /// D53 panels: get / set (validated) / suggest; writes one JSON value.
+        panel: *const fn (*anyopaque, PanelRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        /// Arm/disarm automation recording (touch or latch).
+        autoRecord: *const fn (*anyopaque, on: bool, mode: RecordMode) anyerror!void,
         /// Co-editing (D14/D15): start sharing and return the ticket (allocated in `arena`).
         sessionShare: *const fn (*anyopaque, arena: std.mem.Allocator) anyerror![]const u8,
         /// Leave the shared session; the current project continues locally.
@@ -201,6 +218,14 @@ pub const Host = struct {
                 if (!@hasDecl(T, "beginLong")) return false;
                 return self(p).beginLong(j);
             }
+            fn panel(p: *anyopaque, r: PanelRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "panel")) return error.Unsupported;
+                return self(p).panel(r, a, s);
+            }
+            fn autoRecord(p: *anyopaque, on: bool, m: RecordMode) anyerror!void {
+                if (!@hasDecl(T, "autoRecord")) return error.Unsupported;
+                return self(p).autoRecord(on, m);
+            }
             fn sessionShare(p: *anyopaque, a: std.mem.Allocator) anyerror![]const u8 {
                 if (!@hasDecl(T, "sessionShare")) return error.Unsupported;
                 return self(p).sessionShare(a);
@@ -252,6 +277,8 @@ pub const Host = struct {
                 .newProject = newProject,
                 .beginLong = beginLong,
                 .drag = drag,
+                .panel = panel,
+                .autoRecord = autoRecord,
                 .sessionShare = sessionShare,
                 .sessionLeave = sessionLeave,
                 .sessionStatus = sessionStatus,
@@ -288,6 +315,8 @@ pub const Request = union(enum) {
     /// Import an Ableton Live set into a new project folder (`folder` null = next to the
     /// current project, named after the set) and open it. Long job.
     open_als: struct { path: []const u8, folder: ?[]const u8 = null },
+    panel: PanelRequest,
+    auto_record: struct { on: bool, mode: RecordMode = .touch },
     session_share,
     /// Join a shared project into a new folder (`folder` null = next to the current project). Long job.
     session_join: struct { ticket: []const u8, folder: ?[]const u8 = null },
@@ -497,6 +526,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .job = st.job,
                 .message = st.message,
                 .build_id = st.build_id,
+                .auto_record = st.auto_record,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),
@@ -513,6 +543,11 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try s.write(.{ .ok = true, .path = path });
         },
         .open_als, .session_join => return error.Unsupported, // needs a host with beginLong
+        .panel => |r| try h.panel(p, r, job.arena, s),
+        .auto_record => |r| {
+            try h.autoRecord(p, r.on, r.mode);
+            try s.write(.{ .ok = true, .recording_automation = r.on, .mode = @tagName(r.mode) });
+        },
         .session_share => try s.write(.{ .ok = true, .ticket = try h.sessionShare(p, job.arena) }),
         .session_leave => {
             try h.sessionLeave(p);

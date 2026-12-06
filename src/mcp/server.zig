@@ -147,6 +147,40 @@ const hand_tools = [_]Hand{
             return .{ .open_als = .{ .path = a.path, .folder = a.folder } };
         }
     }.f),
+    hand("panel_get", "Get panel", "The D53 panel (ZON text) for a plugin uid: the project's override if any, else the user's file. {found:false} when there is none (the generic grid is shown).", struct {
+        uid: []const u8,
+        pub const docs = .{ .uid = "Plugin uid: CLAP id, VST3 class id (32 hex), AU type:subtype:manufacturer." };
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .panel = .{ .op = .get, .uid = a.uid } };
+        }
+    }.f),
+    hand("panel_set", "Set panel", "Write a D53 panel (ZON). Validated against the v1 schema first; errors come back as \"line:col: message\". scope user = ~/Library/Application Support/3DAW/panels, project = <project>/panels (synced).", struct {
+        uid: []const u8,
+        zon: []const u8,
+        scope: hostmod.PanelScope = .user,
+        pub const docs = .{ .uid = "Plugin uid.", .zon = "Panel ZON text: .{ .plugin = uid, .version = 1, .size = .{ w, h }, .sections = .{ .{ .title, .widgets = .{ .{ .knob = .{ .param, .label } }, … } } } }. Widgets: knob slider toggle menu xy curve meter label group spacer.", .scope = "user (default) or project." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .panel = .{ .op = .set, .uid = a.uid, .zon = a.zon, .scope = a.scope } };
+        }
+    }.f),
+    hand("panel_suggest", "Suggest panel", "Parameters of a loaded plugin grouped by name prefix, plus a starter ZON panel with one section per group (edit it, then panel_set).", struct {
+        uid: []const u8,
+        pub const docs = .{ .uid = "Plugin uid of a plugin loaded in the project." };
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .panel = .{ .op = .suggest, .uid = a.uid } };
+        }
+    }.f),
+    hand("automation_record", "Automation record", "Arm/disarm automation recording: while playing, knob/fader drags (and plugin editor touches) write points into the parameter's automation lane, ≤ 1 point per 10 ms, one undo step per gesture. touch = only while touching; latch = keeps writing the last value until stop.", struct {
+        on: bool,
+        mode: hostmod.RecordMode = .touch,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .auto_record = .{ .on = a.on, .mode = a.mode } };
+        }
+    }.f),
     hand("session_share", "Share project", "Start co-editing (D14): returns a ticket (`3daw1.…`) another 3DAW joins with session_join. While shared, every edit goes through the shared document; undo/redo are per user.", NoArgs, .{}, struct {
         fn f(_: NoArgs) Request {
             return .session_share;

@@ -9,6 +9,9 @@ const core = @import("core");
 const dsp = @import("dsp");
 const graph = @import("graph.zig");
 const src = @import("src.zig");
+const auto = @import("automation.zig");
+const max_shaper_ovr = 8;
+const no_grid = std.math.minInt(i64);
 
 const Graph = graph.Graph;
 const max_block = graph.max_block;
@@ -72,6 +75,13 @@ pub const TrackState = struct {
     ramp_left: u32 = 0,
     eqs: [graph.max_devices]EqSlot = @splat(.{}),
     peak: [2]f32 = .{ 0, 0 },
+    /// M3: modulated/automated EQ bands and shaper depth/phase, refreshed at each 32-sample grid start.
+    eq_ovr: [graph.max_devices][core.project.eq_bands]core.EqBand = undefined,
+    sh_ovr: [max_shaper_ovr][2]f32 = undefined,
+    ovr_g: i64 = no_grid,
+    ovr_graph: ?*const Graph = null,
+    /// Post-fader RMS of the last processed segment (envelope-follower source).
+    env: f32 = 0,
 };
 
 pub const Loop = struct { on: bool = false, start: core.Tick = 0, end: core.Tick = 0 };
@@ -94,6 +104,13 @@ pub const Renderer = struct {
     /// Scratch for the EQ crossfade (old branch) and bypass (dry copy).
     alt: [2][max_block]f32,
     dry: [2][max_block]f32,
+    /// M3 modulators: persistent state and the current segment's grid values.
+    mods: auto.Mods = .{},
+    mod_vals: [auto.max_mods][max_block / auto.grid + 3]f32 = undefined,
+    mod_g0: i64 = 0,
+    mods_graph: ?*const Graph = null,
+    env: [graph.max_tracks]f32 = @splat(0),
+    gbuf: [2][max_block]f32 = undefined,
 
     /// Heap-allocate (the state pool is ~6 MiB) and touch every page now, not on the audio thread.
     pub fn create(gpa: std.mem.Allocator, sample_rate: f64) !*Renderer {
@@ -115,6 +132,10 @@ pub const Renderer = struct {
         r.last_bpm = 0;
         r.master_peak = .{ 0, 0 };
         r.eq_ramp = @max(eq_sub, @as(u32, @intFromFloat(@round(0.02 * sample_rate / eq_sub))) * eq_sub);
+        r.mods = .{};
+        r.mods_graph = null;
+        r.mod_g0 = 0;
+        r.env = @splat(0);
         @memset(std.mem.sliceAsBytes(&r.alt), 0);
         @memset(std.mem.sliceAsBytes(&r.dry), 0);
         return r;
@@ -165,6 +186,7 @@ pub const Renderer = struct {
         if (n == 0) return;
         const bl = r.buf[0][0..n];
         const br = r.buf[1][0..n];
+        r.evalMods(g, n);
         for (g.tracks) |*t| {
             const st = &r.states[t.slot];
             if (st.owner != t.id) {
@@ -183,36 +205,33 @@ pub const Renderer = struct {
             // Shapers run only while playing (their clocks follow the transport).
             if (r.playing) for (t.lanes) |*l| runShaper(g, l, @floatFromInt(r.pos), bl, br);
 
-            for (t.chain) |link| switch (link) {
-                .eq => |i| {
-                    const e = &t.eqs[i];
-                    if (st.eqs[i].id != e.id) {
-                        // The device moved in the chain: bring its state along instead of resetting.
-                        for (st.eqs[i + 1 ..]) |*o| if (o.id == e.id) {
-                            std.mem.swap(EqSlot, &st.eqs[i], o);
-                            break;
-                        };
-                    }
-                    r.runEq(&st.eqs[i], e, bl, br);
-                },
-                .shaper => |i| {
-                    const sh = &t.shapers[i];
-                    if (r.playing and !sh.bypass) runShaper(g, sh, @floatFromInt(r.pos), bl, br);
-                },
-                .plugin => |i| {
-                    const pr = &t.plugins[i];
-                    if (!pr.bypass) {
-                        const ol = r.alt[0][0..n];
-                        const or_ = r.alt[1][0..n];
-                        const ins = [2][]const f32{ bl, br };
-                        const outs = [2][]f32{ ol, or_ };
-                        pr.box.inst.process(&ins, &outs, @intCast(n));
-                        @memcpy(bl, ol);
-                        @memcpy(br, or_);
-                    }
-                },
+            var chain_targets = false;
+            var gain_targets = false;
+            for (t.targets) |*tg| switch (tg.kind) {
+                .track_gain, .track_pan => gain_targets = true,
+                .eq, .shaper => chain_targets = true,
+                .plugin => {}, // delivered through WS-P's timed-event API once it lands (stub)
             };
+            if (!chain_targets) {
+                r.runChain(g, t, st, bl, br, r.pos, null);
+            } else {
+                // grid-aligned chunks: overrides change only at absolute 32-sample grid starts
+                var o: usize = 0;
+                while (o < n) {
+                    const x = r.pos + @as(i64, @intCast(o));
+                    const to_grid: usize = @intCast(auto.grid - @mod(x, auto.grid));
+                    const m = @min(n - o, to_grid);
+                    if (@mod(x, auto.grid) == 0 or st.ovr_g == no_grid or st.ovr_graph != g) r.refreshOverrides(g, t, st, x);
+                    r.runChain(g, t, st, bl[o..][0..m], br[o..][0..m], x, st);
+                    o += m;
+                }
+            }
             if (t.delay) |d| d.process(t.pdc, bl, br);
+
+            if (gain_targets) {
+                r.automatedGain(t, st, bl, br, out_l, out_r);
+                continue;
+            }
 
             if (t.gain[0] != st.gain_tgt[0] or t.gain[1] != st.gain_tgt[1]) {
                 st.gain_tgt = t.gain;
@@ -240,8 +259,157 @@ pub const Renderer = struct {
                 or_.* += vr;
             }
             st.peak = .{ pl, pr };
+            r.env[t.slot] = rmsOf(bl, br, st.gain_cur);
         }
         r.master_peak = .{ @max(r.master_peak[0], dsp.meter.peak(out_l)), @max(r.master_peak[1], dsp.meter.peak(out_r)) };
+    }
+
+    /// The device chain over bl/br (one chunk); `x0` = song sample of bl[0]. `ovr` = use the
+    /// track state's modulated EQ bands / shaper fields.
+    fn runChain(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32, x0: i64, ovr: ?*TrackState) void {
+        const n = bl.len;
+        var sh_i: usize = 0;
+        for (t.chain) |link| switch (link) {
+            .eq => |i| {
+                const e = &t.eqs[i];
+                if (st.eqs[i].id != e.id) {
+                    // The device moved in the chain: bring its state along instead of resetting.
+                    for (st.eqs[i + 1 ..]) |*o| if (o.id == e.id) {
+                        std.mem.swap(EqSlot, &st.eqs[i], o);
+                        break;
+                    };
+                }
+                if (ovr) |os| {
+                    const em: graph.Eq = .{ .id = e.id, .bypass = e.bypass, .bands = os.eq_ovr[i] };
+                    r.runEq(&st.eqs[i], &em, bl, br);
+                } else r.runEq(&st.eqs[i], e, bl, br);
+            },
+            .shaper => |i| {
+                const sh = &t.shapers[i];
+                if (r.playing and !sh.bypass) {
+                    if (ovr != null and i < max_shaper_ovr) {
+                        var m = sh.*;
+                        m.shape.depth = st.sh_ovr[i][0];
+                        m.shape.phase = st.sh_ovr[i][1];
+                        runShaper(g, &m, @floatFromInt(x0), bl, br);
+                    } else runShaper(g, sh, @floatFromInt(x0), bl, br);
+                }
+                sh_i += 1;
+            },
+            .plugin => |i| {
+                const pr = &t.plugins[i];
+                if (!pr.bypass) {
+                    const ol = r.alt[0][0..n];
+                    const or_ = r.alt[1][0..n];
+                    const ins = [2][]const f32{ bl, br };
+                    const outs = [2][]f32{ ol, or_ };
+                    pr.box.inst.process(&ins, &outs, @intCast(n));
+                    @memcpy(bl, ol);
+                    @memcpy(br, or_);
+                }
+            },
+        };
+    }
+
+    /// Modulator values on the 32-sample grid covering this segment (each grid point once, in
+    /// order, so stateful modulators are the same for any block size).
+    fn evalMods(r: *Renderer, g: *const Graph, n: usize) void {
+        if (r.mods_graph != g) {
+            r.mods.retain(g.mods);
+            r.mods_graph = g;
+        }
+        if (g.mods.len == 0) return;
+        const g0 = @divFloor(r.pos, auto.grid);
+        const g1 = @divFloor(r.pos + @as(i64, @intCast(n)) - 1, auto.grid) + 1;
+        r.mod_g0 = g0;
+        for (g.mods[0..@min(g.mods.len, auto.max_mods)], 0..) |*c, k| {
+            var gi = g0;
+            while (gi <= g1) : (gi += 1) r.mod_vals[k][@intCast(gi - g0)] = r.mods.at(c, gi, g.bpm, r.sample_rate, g.beats_per_bar, &r.env);
+        }
+    }
+
+    /// Σ route·modulator at song sample x (linear between grid points).
+    fn modAt(r: *const Renderer, tg: *const auto.Target, x: i64) f32 {
+        if (tg.routes.len == 0) return 0;
+        const gi = @divFloor(x, auto.grid);
+        const k: usize = @intCast(gi - r.mod_g0);
+        const frac: f32 = @as(f32, @floatFromInt(x - gi * auto.grid)) / auto.grid;
+        var sum: f32 = 0;
+        for (tg.routes) |rt| {
+            if (rt.mod >= auto.max_mods) continue;
+            const a = r.mod_vals[rt.mod][k];
+            const b = r.mod_vals[rt.mod][k + 1];
+            const v = a + (b - a) * frac;
+            sum += if (rt.bipolar) (2 * v - 1) * rt.depth else v * rt.depth;
+        }
+        return sum;
+    }
+
+    pub fn valueAt(r: *const Renderer, tg: *const auto.Target, x: i64) f32 {
+        return std.math.clamp(tg.auto(x) + r.modAt(tg, x), 0, 1);
+    }
+
+    fn refreshOverrides(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, x: i64) void {
+        for (t.eqs, 0..) |e, i| st.eq_ovr[i] = e.bands;
+        for (t.shapers[0..@min(t.shapers.len, max_shaper_ovr)], 0..) |sh, i| st.sh_ovr[i] = .{ sh.shape.depth, sh.shape.phase };
+        for (t.targets) |*tg| {
+            const v = r.valueAt(tg, x);
+            switch (tg.kind) {
+                .eq => |e| {
+                    const b = &st.eq_ovr[e.eq][e.band];
+                    const real = auto.toReal(e.field, v);
+                    switch (e.field) {
+                        .eq_on => b.on = real >= 0.5,
+                        .eq_freq => b.freq_hz = real,
+                        .eq_gain => b.gain_db = real,
+                        else => b.q = real,
+                    }
+                },
+                .shaper => |sh| if (sh.idx < max_shaper_ovr) {
+                    st.sh_ovr[sh.idx][if (sh.field == .shaper_phase) 1 else 0] = auto.toReal(sh.field, v);
+                },
+                else => {},
+            }
+        }
+        st.ovr_g = @divFloor(x, auto.grid);
+        st.ovr_graph = g;
+    }
+
+    /// Track gain/pan automated or modulated: per-sample gain from the normalised values (exact at
+    /// automation points), then summed into the master.
+    fn automatedGain(r: *Renderer, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32, out_l: []f32, out_r: []f32) void {
+        var gt: ?*const auto.Target = null;
+        var pt: ?*const auto.Target = null;
+        for (t.targets) |*tg| switch (tg.kind) {
+            .track_gain => gt = tg,
+            .track_pan => pt = tg,
+            else => {},
+        };
+        var pl = st.peak[0];
+        var pr = st.peak[1];
+        var gl: f32 = 0;
+        var gr: f32 = 0;
+        for (bl, br, out_l, out_r, 0..) |x, y, *ol, *or_, i| {
+            const s = r.pos + @as(i64, @intCast(i));
+            const db = if (gt) |tg| auto.toReal(.gain_db, r.valueAt(tg, s)) else t.gain_db;
+            const pan = if (pt) |tg| auto.toReal(.pan, r.valueAt(tg, s)) else t.pan;
+            const pg = dsp.panGain(pan);
+            const f = dsp.dbToLin(db) * t.audible;
+            gl = f * pg[0];
+            gr = f * pg[1];
+            const vl = x * gl;
+            const vr = y * gr;
+            pl = @max(pl, @abs(vl));
+            pr = @max(pr, @abs(vr));
+            ol.* += vl;
+            or_.* += vr;
+        }
+        st.peak = .{ pl, pr };
+        // when the automation goes away, the M1 ramp starts from where it ended
+        st.gain_cur = .{ gl, gr };
+        st.gain_tgt = .{ gl, gr };
+        st.ramp_left = 0;
+        r.env[t.slot] = rmsOf(bl, br, .{ gl, gr });
     }
 
     /// A clip with clip-pinned lanes: render it alone (into `alt`), run its lanes on a clock
@@ -367,6 +535,17 @@ pub const Renderer = struct {
         }
     }
 };
+
+/// Post-fader RMS (mono sum) of a segment for envelope followers.
+fn rmsOf(bl: []const f32, br: []const f32, g: [2]f32) f32 {
+    if (bl.len == 0) return 0;
+    var acc: f64 = 0;
+    for (bl, br) |x, y| {
+        const m = 0.5 * (x * g[0] + y * g[1]);
+        acc += m * m;
+    }
+    return @floatCast(@sqrt(acc / @as(f64, @floatFromInt(bl.len))));
+}
 
 /// One shaper (lane or device) on bl/br; `x0` = samples since its clock origin.
 fn runShaper(g: *const Graph, ref: *const graph.ShaperRef, x0: f64, bl: []f32, br: []f32) void {

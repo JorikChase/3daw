@@ -27,6 +27,8 @@ pub const sanitize = @import("sanitize.zig");
 pub const plugin_ctl = @import("plugin_ctl.zig");
 pub const log = @import("log.zig");
 pub const netdiag = @import("netdiag.zig");
+pub const panels = @import("panels.zig");
+pub const autorec = @import("autorec.zig");
 pub const build_id: []const u8 = @import("app_build").build_id;
 pub const plugins = @import("plugins");
 pub const ui = @import("ui");
@@ -40,6 +42,8 @@ test {
     _ = palette;
     _ = sanitize;
     _ = log;
+    _ = panels;
+    _ = autorec;
 }
 
 const Io = std.Io;
@@ -66,6 +70,8 @@ pub const Options = struct {
     plugins: plugin_ctl.Options = .{},
     /// ⌘K local samples folder (D50); null = ~/Music/3DAW Samples (created if missing).
     samples_folder: ?[]const u8 = null,
+    /// User panel folder (D53); null = ~/Library/Application Support/3DAW/panels.
+    panels_dir: ?[]const u8 = null,
 };
 
 pub const Role = enum { none, host, guest };
@@ -105,6 +111,9 @@ pub const App = struct {
     sample_paths: [2][]u8 = .{ &.{}, &.{} },
     sample_n: usize = 0,
     samples_folder: ?[]const u8 = null,
+    panels_dir: ?[]const u8 = null,
+    /// M3 automation recording (touch/latch).
+    rec: autorec.Recorder = .{},
     pal: palette.Palette = undefined,
     // ---- co-editing (WS-M)
     session: ?*collab.Session = null,
@@ -165,6 +174,7 @@ pub const App = struct {
         errdefer gpa.free(folder);
         app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
         app.samples_folder = opt.samples_folder;
+        app.panels_dir = opt.panels_dir;
         app.pal = palette.Palette.init(app);
         app.plugs = try plugin_ctl.PluginCtl.init(gpa, io, opt.plugins);
         app.plugs.folder = app.folder;
@@ -258,6 +268,7 @@ pub const App = struct {
         app.pollSounds();
         app.pollShared();
         app.pollPlugins();
+        app.pollRecord();
         app.pollRecorded();
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
@@ -340,6 +351,7 @@ pub const App = struct {
 
     /// Apply a command from the UI with a coalesce key (one undo step per drag).
     pub fn applyCoalesced(app: *App, c: core.Command, coalesce: u64) !core.project.Applied {
+        if (app.rec.armed and coalesce != 0) app.recordEdit(c, coalesce);
         if (app.session) |s| {
             if (coalesce == 0) return app.applyCommand(c);
             if (app.shared_drag) |d| if (d.key != coalesce) app.releaseDrag();
@@ -425,6 +437,7 @@ pub const App = struct {
             .loop_start = app.loop.start,
             .loop_end = app.loop.end,
             .meters = app.meters[0..tm.len],
+            .auto_record = app.rec.armed,
             .job = if (app.long) |l| .{ .kind = l.job.kindName(), .progress = l.fraction(), .queued = @intCast(app.long_queue.items.len) } else null,
             .message = if (app.msg_len > 0) app.msg_buf[0..app.msg_len] else null,
             .build_id = build_id,
@@ -501,6 +514,7 @@ pub const App = struct {
         app.summaries.reset();
         if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity();
         app.engine.transport(.{ .set_loop = app.loop }) catch {};
+        app.syncPanels();
         // From here the swap is done and must not fail. If the publish fails, the old graph keeps
         // playing, so the old store is kept until exit.
         if (app.forcePublish()) {
@@ -820,6 +834,132 @@ pub const App = struct {
         _ = try app.applyCommand(.{ .add_clip = .{ .track = tr, .media = id, .start = @max(t.at, 0), .length = @max(len, 1), .name = name } });
         try app.forcePublish();
         app.say("Added \"{s}\" by {s} ({s})", .{ t.result.title, t.result.author, t.result.terms.id });
+    }
+
+    // ------------------------------------------------------------ automation recording (M3)
+
+    /// mcp.Host `automation_record`.
+    pub fn autoRecord(app: *App, on: bool, mode: mcp.RecordMode) !void {
+        app.finishGesture();
+        app.rec.reset();
+        app.rec.armed = on;
+        app.rec.mode = if (mode == .latch) .latch else .touch;
+        if (on) app.say("Automation record on ({s})", .{@tagName(mode)}) else app.say("Automation record off", .{});
+    }
+
+    /// A UI drag edit while recording: points for the parameters it changes.
+    fn recordEdit(app: *App, c: core.Command, gkey: u64) void {
+        var buf: [8]autorec.Touch = undefined;
+        const ts = autorec.touches(&app.project, c, &buf);
+        if (ts.len == 0) return;
+        for (ts) |t| app.touchParam(t.addr, t.value, gkey);
+    }
+
+    /// One touched value (UI drag or a plugin editor's ParamTouch): writes a thinned point while
+    /// playing; a new `gkey` starts a new gesture (and ends the previous one).
+    pub fn touchParam(app: *App, addr: core.project.ParamAddr, value: f32, gkey: u64) void {
+        if (!app.rec.armed) return;
+        if (app.rec.key != gkey) {
+            app.finishGesture();
+            app.rec.n_live = 0;
+            app.rec.latched = false;
+            app.rec.key = gkey;
+        }
+        app.rec.last_ns = Io.Timestamp.now(app.io, .awake).nanoseconds;
+        const live = app.rec.track(addr, value) orelse return;
+        app.writePoint(live, false);
+    }
+
+    /// WS-P ParamTouch (plugin editors): begin/change/end with the plugin's normalised value.
+    /// Until the plugin host forwards edits, plugins call nothing; the UI path covers built-ins.
+    pub fn paramTouch(app: *App, addr: core.project.ParamAddr, value: f32, gesture: enum { begin, change, end }) void {
+        const gkey = std.hash.Wyhash.hash(0xA070, std.mem.asBytes(&addr)) | 1;
+        switch (gesture) {
+            .begin, .change => app.touchParam(addr, value, gkey),
+            .end => {
+                app.touchParam(addr, value, gkey);
+                app.finishGesture();
+                if (app.rec.mode == .touch) app.rec.reset();
+            },
+        }
+    }
+
+    fn writePoint(app: *App, live: *autorec.Recorder.Live, force: bool) void {
+        const st = app.engine.snapshot();
+        if (!st.playing) return;
+        const min_gap: i64 = @intFromFloat(app.engine.sample_rate * 0.01); // ≤ 1 point / 10 ms
+        if (!force and live.last_x != std.math.minInt(i64) and st.playhead_sample - live.last_x < min_gap) return;
+        if (force and live.written == live.value) return;
+        const gkey = app.rec.key;
+        const lane = autorec.laneOf(&app.project, live.addr) orelse blk: {
+            const tr = autorec.ownerTrack(&app.project, live.addr) orelse return;
+            const r = app.applyKeyed(.{ .add_auto_lane = .{ .track = tr, .addr = live.addr } }, gkey) catch return;
+            break :blk r.created;
+        };
+        _ = app.applyKeyed(.{ .add_auto_point = .{ .lane = lane, .tick = @max(st.playhead, 0), .value = std.math.clamp(live.value, 0, 1) } }, gkey) catch return;
+        live.last_x = st.playhead_sample;
+        live.written = live.value;
+    }
+
+    /// Recording writes: one undo step per gesture gkey (local History); shared: committed per point.
+    fn applyKeyed(app: *App, c: core.Command, gkey: u64) !core.project.Applied {
+        if (app.session) |sess| {
+            const r = try sess.apply(c, app.userId());
+            try app.refreshShared(true);
+            return r;
+        }
+        const r = try app.history.do(app.gpa, &app.project, c, gkey);
+        try app.syncEngine();
+        return r;
+    }
+
+    /// Gesture over: the final value always lands (unless it was just written).
+    fn finishGesture(app: *App) void {
+        for (app.rec.live[0..app.rec.n_live]) |*l| app.writePoint(l, true);
+    }
+
+    /// Per frame: end gestures after 150 ms of silence; latch keeps writing while playing.
+    fn pollRecord(app: *App) void {
+        if (!app.rec.armed or app.rec.n_live == 0) return;
+        const playing = app.engine.snapshot().playing;
+        if (!playing) {
+            app.rec.reset();
+            return;
+        }
+        const now = Io.Timestamp.now(app.io, .awake).nanoseconds;
+        if (!app.rec.latched and now - app.rec.last_ns > 150 * std.time.ns_per_ms) {
+            app.finishGesture();
+            if (app.rec.mode == .latch) app.rec.latched = true else app.rec.reset();
+        }
+        if (app.rec.latched) for (app.rec.live[0..app.rec.n_live]) |*l| app.writePoint(l, false);
+    }
+
+    // ------------------------------------------------------------ panels (D53)
+
+    /// mcp.Host `panel_get` / `panel_set` / `panel_suggest`.
+    pub fn panel(app: *App, r: mcp.PanelRequest, a: std.mem.Allocator, s: *Stringify) !void {
+        switch (r.op) {
+            .get => {
+                const f = try panels.get(a, app.io, app.folder, app.panels_dir, r.uid);
+                if (f) |x| try s.write(.{ .found = true, .uid = r.uid, .scope = @tagName(x.scope), .path = x.path, .zon = x.text }) else try s.write(.{ .found = false, .uid = r.uid });
+            },
+            .set => switch (try panels.set(a, app.io, app.folder, app.panels_dir, r.uid, r.zon, if (r.scope == .project) .project else .user)) {
+                .path => |pth| {
+                    std.log.info("panel {s} written: {s}", .{ r.uid, pth });
+                    // live in the window right away (the watcher would pick up the user file too)
+                    if (app.win) |w| w.view.panels.set(r.uid, try a.dupeZ(u8, r.zon)) catch {};
+                    try s.write(.{ .ok = true, .uid = r.uid, .path = pth });
+                },
+                .err => |e| try s.write(.{ .ok = false, .uid = r.uid, .errors = e }),
+            },
+            .suggest => {
+                for (app.engine.pluginBoxes()) |b| if (std.mem.eql(u8, b.uid.slice(), r.uid)) {
+                    const ps = try b.inst.params(a);
+                    return panels.suggest(a, r.uid, ps, s);
+                };
+                return error.PluginNotLoaded;
+            },
+        }
     }
 
     // ------------------------------------------------------------ co-editing (WS-M)
@@ -1192,6 +1332,7 @@ pub const App = struct {
             .plugin_params = app.plugs.provider(),
             .shape_eval = .{ .call = shapeEval },
         });
+        app.syncPanels();
     }
 
     /// Import a non-WAV audio file (MP3, AIFF, FLAC, M4A…): decode with AudioToolbox, write a WAV
@@ -1210,6 +1351,28 @@ pub const App = struct {
         for (cs, d.channels) |*o, c| o.* = c;
         try io_mod.wav.writeFile(app.gpa, app.io, cwd, wav, cs, @intFromFloat(d.sample_rate), .f32);
         return app.importAudio(wav);
+    }
+
+    /// D53: the window's panel store watches the user's panel folder; the project's panels are
+    /// loaded on top (project overrides win). Called when the window opens and on project change.
+    fn syncPanels(app: *App) void {
+        const w = app.win orelse return;
+        var ub: [std.fs.max_path_bytes]u8 = undefined;
+        if (panels.userDir(&ub, app.panels_dir)) |ud| {
+            Io.Dir.cwd().createDirPath(app.io, ud) catch {};
+            if (Io.Dir.cwd().openDir(app.io, ud, .{ .iterate = true })) |d| w.view.panels.watch(app.io, d) else |_| {}
+        } else |_| {}
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const pd = std.fmt.bufPrint(&pb, "{s}/panels", .{app.folder}) catch return;
+        var dir = Io.Dir.cwd().openDir(app.io, pd, .{ .iterate = true }) catch return;
+        defer dir.close(app.io);
+        var it = dir.iterate();
+        while (it.next(app.io) catch null) |e| {
+            if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".zon")) continue;
+            const src = dir.readFileAllocOptions(app.io, e.name, app.gpa, .limited(1 << 20), .of(u8), 0) catch continue;
+            defer app.gpa.free(src);
+            w.view.panels.set(e.name[0 .. e.name.len - 4], src) catch {};
+        }
     }
 
     fn shapeEval(_: ?*anyopaque, shape: *const core.project.Shape, u: f32) f32 {
