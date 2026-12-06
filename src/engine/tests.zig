@@ -777,6 +777,94 @@ test "preview voice: mixed at its gain while stopped, replaced, stopped" {
     try e.preview(&a, &a, 0);
 }
 
+const plugins = @import("plugins");
+const test_opts = @import("engine_test");
+
+/// Loads WS-P's CLAP test plugin (64-sample delay × gain) for any plugin device.
+const TestLoader = struct {
+    loads: usize = 0,
+    fn load(ctx: ?*anyopaque, _: core.Id, ref: *const core.project.PluginRef, sr: f64, max_block: u32) ?*plugins.Instance {
+        const tl: *TestLoader = @ptrCast(@alignCast(ctx.?));
+        tl.loads += 1;
+        const info: plugins.Info = .{ .format = .clap, .uid = ref.uid.slice(), .name = "test", .path = test_opts.testplug };
+        return plugins.loadInfo(gpa, info, sr, max_block, .{ .sandbox = ref.sandbox, .offline = true }) catch null;
+    }
+    fn loader(tl: *TestLoader) graph.PluginLoader {
+        return .{ .ctx = tl, .load = load };
+    }
+};
+
+test "plugins: PDC aligns a 64-sample plugin track with a dry track; realtime == offline; offline aligned to song time" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2 * std.math.pi * 440 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    // track 2: same clip, with the plugin
+    const t2 = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Plug") } })).created;
+    _ = try s.p.apply(gpa, .{ .add_clip = .{ .track = t2, .media = 1, .start = 0, .length = s.p.tracks.items[0].clips.items[0].length } });
+    const dev = (try s.p.apply(gpa, .{ .add_plugin = .{ .track = t2, .format = .clap, .uid = Name.from("com.3daw.test.delay-gain") } })).created;
+    _ = dev;
+
+    var tl: TestLoader = .{};
+    // offline (prepare on "main", render) — aligned to song time
+    const off = try engine.Offline.prepare(gpa, &s.p, &s.store, tl.loader());
+    try testing.expectEqual(@as(u32, 64), off.latency());
+    const got = try off.render(.{}, null);
+    off.destroy();
+    defer for (got) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, n), got[0].len);
+    // reference: both tracks dry, summed, at centre pan
+    const pg = dsp.panGain(0);
+    var worst: f64 = 0;
+    for (got[0], x) |v, xi| worst = @max(worst, @abs(@as(f64, v) - 2 * xi * pg[0]));
+    std.debug.print("\n[pdc] plugin track (64 smp latency) + dry track vs aligned reference: {d:.1} dBFS\n", .{dbfs(worst)});
+    try testing.expect(dbfs(worst) <= -120);
+
+    // without compensation the sum would comb-filter: check the plugin really delays
+    var s2 = try s.p.clone(gpa);
+    defer s2.deinit(gpa);
+    _ = try s2.apply(gpa, .{ .remove_track = .{ .track = s.track } });
+    const o2 = try engine.Offline.prepare(gpa, &s2, &s.store, tl.loader());
+    try testing.expectEqual(@as(u32, 64), o2.latency());
+    o2.destroy();
+
+    // realtime (engine, odd blocks) == renderer offline (4096 blocks), both unaligned (raw device output)
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var tl2: TestLoader = .{};
+    e.setPluginLoader(tl2.loader());
+    try e.publish(&s.p, &s.store);
+    try testing.expectEqual(@as(u32, 64), e.latency());
+    try testing.expect(e.pluginInstance(dev_of(&s.p)) != null);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 61, 1, 97, 128, 1024, 333 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < n) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], n - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    // device output = song delayed by the graph latency
+    for (rl[64..], got[0][0 .. n - 64]) |a, b| try testing.expectEqual(b, a);
+    for (rl[0..64]) |a| try testing.expectEqual(@as(f32, 0), a);
+    try testing.expectEqual(@as(usize, 1), tl2.loads);
+    // republish: the same instance is kept (no reload)
+    try e.publish(&s.p, &s.store);
+    try testing.expectEqual(@as(usize, 1), tl2.loads);
+}
+
+fn dev_of(p: *const core.Project) core.Id {
+    for (p.tracks.items) |t| for (t.devices.items) |d| if (d.kind == .plugin) return d.id;
+    return 0;
+}
+
 test "offline render speed (informative)" {
     var f = try makeFixture();
     defer f.deinit();

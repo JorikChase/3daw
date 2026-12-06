@@ -1,0 +1,280 @@
+//! Plugins in the app (WS-P → engine): catalog + background scan, the engine's instance loader
+//! (state restore, D46 crash markers → sandbox), per-frame `idle`, generic parameters for the
+//! device panel, plugin state files on save.
+//!
+//! D46 crash markers: while an in-process plugin is loaded its uid is listed in
+//! `crashed-plugins.json`; a clean exit deletes the file. If the app dies (a plugin crash takes
+//! the process down), the next launch finds the file, loads those plugins sandboxed and records
+//! `sandbox = true` in the project (a `set_plugin_sandbox` command).
+const std = @import("std");
+const core = @import("core");
+const plugins = @import("plugins");
+const engine = @import("engine");
+const ui = @import("ui");
+
+const Io = std.Io;
+
+pub const Options = struct {
+    /// Scan in the background at startup (`Scanner.scan`, child processes, cached).
+    scan: bool = true,
+    /// Catalog cache; null = ~/Library/Application Support/3DAW/plugins.json.
+    cache_path: ?[]const u8 = null,
+    /// Crash-marker file; null = ~/Library/Application Support/3DAW/crashed-plugins.json.
+    marker_path: ?[]const u8 = null,
+    /// Extra catalog entries (tests: WS-P's CLAP test plugin).
+    extra: []const plugins.Info = &.{},
+};
+
+pub const PluginCtl = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    host: plugins.Host,
+    extra: []const plugins.Info,
+    cache_path: ?[]const u8,
+    marker_path: []u8,
+    /// uids found in the marker file at startup (loaded in-process when the app last died).
+    suspects: std.ArrayList([]u8) = .empty,
+    /// uids loaded in process this run (written to the marker file).
+    loaded: std.ArrayList([]u8) = .empty,
+    /// (device) commands the App applies next frame: sandbox after a crash marker.
+    pending_sandbox: std.ArrayList(core.Id) = .empty,
+    /// Project folder for state files (set by the App).
+    folder: []const u8 = "",
+    // background scan
+    scan_thread: ?std.Thread = null,
+    scan_done: std.atomic.Value(bool) = .init(false),
+    scan_result: ?plugins.Catalog = null,
+    scan_err: ?anyerror = null,
+    // params cache (per UI frame)
+    params_arena: std.heap.ArenaAllocator,
+    params_dev: core.Id = 0,
+    params: []plugins.Param = &.{},
+    crash_reported: std.ArrayList(core.Id) = .empty,
+    engine: ?*engine.Engine = null,
+
+    pub fn init(gpa: std.mem.Allocator, io: Io, o: Options) !PluginCtl {
+        var mb: [2048]u8 = undefined;
+        const mp = if (o.marker_path) |m| try gpa.dupe(u8, m) else blk: {
+            const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else "/tmp";
+            break :blk try gpa.dupe(u8, try std.fmt.bufPrint(&mb, "{s}/Library/Application Support/3DAW/crashed-plugins.json", .{home}));
+        };
+        var c: PluginCtl = .{ .gpa = gpa, .io = io, .host = plugins.Host.init(gpa, o.cache_path), .extra = o.extra, .cache_path = o.cache_path, .marker_path = mp, .params_arena = .init(gpa) };
+        c.readMarkers();
+        return c;
+    }
+
+    /// Background scan (call once the struct is at its final address).
+    pub fn startScan(c: *PluginCtl) void {
+        if (c.scan_thread != null) return;
+        c.scan_done.store(false, .release);
+        c.scan_thread = std.Thread.spawn(.{}, scanMain, .{c}) catch null;
+    }
+
+    fn scanMain(c: *PluginCtl) void {
+        c.scan_result = plugins.Scanner.scan(c.gpa, .{ .cache_path = c.cache_path }) catch |e| blk: {
+            c.scan_err = e;
+            break :blk null;
+        };
+        c.scan_done.store(true, .release);
+    }
+
+    /// Clean exit: instances must be gone (engine destroyed) first. Deletes the marker file.
+    pub fn deinit(c: *PluginCtl) void {
+        if (c.scan_thread) |t| t.join();
+        if (c.scan_result) |*r| r.deinit();
+        c.host.deinit();
+        Io.Dir.cwd().deleteFile(c.io, c.marker_path) catch {};
+        for (c.suspects.items) |s| c.gpa.free(s);
+        c.suspects.deinit(c.gpa);
+        for (c.loaded.items) |s| c.gpa.free(s);
+        c.loaded.deinit(c.gpa);
+        c.pending_sandbox.deinit(c.gpa);
+        c.crash_reported.deinit(c.gpa);
+        c.params_arena.deinit();
+        c.gpa.free(c.marker_path);
+    }
+
+    fn readMarkers(c: *PluginCtl) void {
+        const text = Io.Dir.cwd().readFileAlloc(c.io, c.marker_path, c.gpa, .limited(1 << 20)) catch return;
+        defer c.gpa.free(text);
+        const v = std.json.parseFromSlice([]const []const u8, c.gpa, text, .{}) catch return;
+        defer v.deinit();
+        for (v.value) |u| c.suspects.append(c.gpa, c.gpa.dupe(u8, u) catch continue) catch {};
+        if (c.suspects.items.len > 0) std.log.warn("{d} plugin(s) were loaded when 3DAW last quit unexpectedly: they load sandboxed now", .{c.suspects.items.len});
+    }
+
+    fn writeMarkers(c: *PluginCtl) void {
+        const text = std.json.Stringify.valueAlloc(c.gpa, c.loaded.items, .{}) catch return;
+        defer c.gpa.free(text);
+        if (std.fs.path.dirname(c.marker_path)) |d| Io.Dir.cwd().createDirPath(c.io, d) catch {};
+        Io.Dir.cwd().writeFile(c.io, .{ .sub_path = c.marker_path, .data = text }) catch {};
+    }
+
+    pub fn isSuspect(c: *const PluginCtl, uid: []const u8) bool {
+        for (c.suspects.items) |s| if (std.mem.eql(u8, s, uid)) return true;
+        return false;
+    }
+
+    pub fn find(c: *const PluginCtl, format: core.project.PluginFormat, uid: []const u8) ?plugins.Info {
+        for (c.extra) |i| if (i.format == format and std.mem.eql(u8, i.uid, uid)) return i;
+        return c.host.find(format, uid);
+    }
+
+    /// Every known plugin (extra first, then the catalog).
+    pub fn catalog(c: *const PluginCtl, out: *std.ArrayList(plugins.Info), a: std.mem.Allocator) !void {
+        try out.appendSlice(a, c.extra);
+        try out.appendSlice(a, c.host.catalog.plugins.items);
+    }
+
+    pub const Loader = struct {
+        ctl: *PluginCtl,
+        offline: bool,
+
+        pub fn loader(lc: *Loader) engine.PluginLoader {
+            return .{ .ctx = lc, .load = loadFn };
+        }
+    };
+
+    fn loadFn(ctx: ?*anyopaque, device: core.Id, ref: *const core.project.PluginRef, sr: f64, max_block: u32) ?*plugins.Instance {
+        const lc: *Loader = @ptrCast(@alignCast(ctx.?));
+        return lc.ctl.load(device, ref, sr, max_block, lc.offline) catch |e| {
+            std.log.warn("plugin {s} ({s}) not loaded: {t}", .{ ref.name.slice(), ref.uid.slice(), e });
+            return null;
+        };
+    }
+
+    fn load(c: *PluginCtl, device: core.Id, ref: *const core.project.PluginRef, sr: f64, max_block: u32, offline: bool) !*plugins.Instance {
+        const uid = ref.uid.slice();
+        var sandbox = ref.sandbox;
+        if (!sandbox and c.isSuspect(uid)) {
+            sandbox = true;
+            if (!offline) try c.pending_sandbox.append(c.gpa, device);
+        }
+        const info: plugins.Info = c.find(ref.format, uid) orelse blk: {
+            if (ref.format != .au) return error.NotInCatalog;
+            break :blk .{ .format = .au, .uid = uid, .name = ref.name.slice() };
+        };
+        if (!sandbox and !offline) {
+            // marker written before the plugin's code first runs in our process
+            var have = false;
+            for (c.loaded.items) |l| have = have or std.mem.eql(u8, l, uid);
+            if (!have) {
+                try c.loaded.append(c.gpa, try c.gpa.dupe(u8, uid));
+                c.writeMarkers();
+            }
+        }
+        const inst = try plugins.loadInfo(c.gpa, info, sr, max_block, .{ .sandbox = sandbox, .offline = offline });
+        errdefer inst.deinit();
+        if (ref.state_path.len > 0 and c.folder.len > 0) {
+            var b: [std.fs.max_path_bytes]u8 = undefined;
+            const p = try std.fmt.bufPrint(&b, "{s}/{s}", .{ c.folder, ref.state_path.slice() });
+            if (Io.Dir.cwd().readFileAlloc(c.io, p, c.gpa, .limited(256 << 20))) |blob| {
+                defer c.gpa.free(blob);
+                inst.setState(blob) catch |e| std.log.warn("plugin state {s} not restored: {t}", .{ p, e });
+            } else |e| std.log.warn("plugin state {s} missing: {t}", .{ p, e });
+        }
+        return inst;
+    }
+
+    pub const Frame = struct { republish: bool = false, crashed: ?[]const u8 = null, rescanned: bool = false };
+
+    /// Main thread, once per frame: plugin idle (latency changes → republish), sandbox crashes,
+    /// a finished background scan (catalog reloaded).
+    pub fn frame(c: *PluginCtl, e: *engine.Engine) Frame {
+        var out: Frame = .{};
+        _ = c.params_arena.reset(.retain_capacity);
+        c.params_dev = 0;
+        for (e.pluginBoxes()) |b| {
+            if (b.inst.idle()) out.republish = true;
+            if (b.inst.crashed()) {
+                var seen = false;
+                for (c.crash_reported.items) |d| seen = seen or d == b.id;
+                if (!seen) {
+                    c.crash_reported.append(c.gpa, b.id) catch {};
+                    out.crashed = b.inst.name;
+                }
+            }
+        }
+        if (c.scan_thread != null and c.scan_done.load(.acquire)) {
+            c.scan_thread.?.join();
+            c.scan_thread = null;
+            if (c.scan_result) |*r| {
+                r.deinit();
+                c.scan_result = null;
+                c.host.deinit();
+                c.host = plugins.Host.init(c.gpa, c.cache_path);
+                out.rescanned = true;
+            }
+        }
+        return out;
+    }
+
+    // ---- ui.PluginParams
+
+    pub fn provider(c: *PluginCtl) ui.types.PluginParams {
+        return .{ .ctx = c, .count = countFn, .get = getFn };
+    }
+
+    fn paramsOf(c: *PluginCtl, device: core.Id) []plugins.Param {
+        if (c.params_dev == device) return c.params;
+        const e = c.engine orelse return &.{};
+        const inst = e.pluginInstance(device) orelse return &.{};
+        c.params = inst.params(c.params_arena.allocator()) catch &.{};
+        c.params_dev = device;
+        return c.params;
+    }
+
+    fn countFn(ctx: ?*anyopaque, device: core.Id) u32 {
+        const c: *PluginCtl = @ptrCast(@alignCast(ctx.?));
+        return @intCast(c.paramsOf(device).len);
+    }
+
+    fn getFn(ctx: ?*anyopaque, device: core.Id, index: u32) ?ui.types.PluginParam {
+        const c: *PluginCtl = @ptrCast(@alignCast(ctx.?));
+        const ps = c.paramsOf(device);
+        if (index >= ps.len) return null;
+        const p = ps[index];
+        const span = p.max - p.min;
+        return .{
+            .id = p.id,
+            .name = p.name,
+            .value = @floatCast(if (span > 0) std.math.clamp((p.value - p.min) / span, 0, 1) else 0),
+            .display = std.fmt.allocPrint(c.params_arena.allocator(), "{d:.3}", .{p.value}) catch "",
+            .steps = p.steps,
+        };
+    }
+
+    /// `plugin_param` request: normalized 0..1 from the UI → the plugin's own range.
+    pub fn setParam(c: *PluginCtl, e: *engine.Engine, device: core.Id, id: u32, value: f32) !void {
+        const inst = e.pluginInstance(device) orelse return error.NotLoaded;
+        var lo: f64 = 0;
+        var hi: f64 = 1;
+        for (c.paramsOf(device)) |p| if (p.id == id) {
+            lo = p.min;
+            hi = p.max;
+        };
+        if (!inst.setParam(id, lo + (hi - lo) * std.math.clamp(value, 0, 1))) return error.QueueFull;
+        c.params_dev = 0; // re-read values next query
+    }
+
+    /// Save every live instance's state into `folder/plugins/<hash>.bin`. Returns the
+    /// (device, relative path) pairs whose path changed, for `set_plugin_state` commands.
+    pub fn saveStates(c: *PluginCtl, e: *engine.Engine, p: *const core.Project, folder: []const u8, out: *std.ArrayList(StateChange)) !void {
+        for (p.tracks.items) |t| for (t.devices.items) |d| {
+            if (d.kind != .plugin) continue;
+            const inst = e.pluginInstance(d.id) orelse continue;
+            const blob = inst.getState(c.gpa) catch continue;
+            defer c.gpa.free(blob);
+            const h = std.hash.Wyhash.hash(0x3da3, blob);
+            var nb: [48]u8 = undefined;
+            const rel = try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.bin", .{h});
+            var pb: [std.fs.max_path_bytes]u8 = undefined;
+            const abs = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ folder, rel });
+            try Io.Dir.cwd().createDirPath(c.io, std.fs.path.dirname(abs).?);
+            try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = abs, .data = blob });
+            if (!std.mem.eql(u8, d.plugin.state_path.slice(), rel)) try out.append(c.gpa, .{ .device = d.id, .path = core.Name.from(rel) });
+        };
+    }
+
+    pub const StateChange = struct { device: core.Id, path: core.Name };
+};

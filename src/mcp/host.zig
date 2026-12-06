@@ -123,10 +123,18 @@ pub const Host = struct {
         uiTree: *const fn (*anyopaque, *Stringify) anyerror!void,
         /// Inject pointer down+up through the OS input queue (source = mcp).
         click: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
+        /// Co-editing (D14/D15): start sharing and return the ticket (allocated in `arena`).
+        sessionShare: *const fn (*anyopaque, arena: std.mem.Allocator) anyerror![]const u8,
+        /// Leave the shared session; the current project continues locally.
+        sessionLeave: *const fn (*anyopaque) anyerror!void,
+        /// Role, ticket, peers and media progress as one JSON value.
+        sessionStatus: *const fn (*anyopaque, *Stringify) anyerror!void,
         /// Pointer down at `from`, moves, up at `to` (with modifiers) through the OS input queue.
         drag: *const fn (*anyopaque, DragRequest) anyerror!DragResult,
         /// Inject a key press through the OS input queue.
         key: *const fn (*anyopaque, KeyEvent) anyerror!void,
+        /// Inject typed text (UTF-8) through the OS input queue (focused field: ⌘K, Join).
+        typeText: *const fn (*anyopaque, text: []const u8) anyerror!void,
         /// PNG of the last presented frame, or of one node's visible bounds; allocate in `arena`.
         screenshot: *const fn (*anyopaque, arena: std.mem.Allocator, node: ?[]const u8) anyerror![]u8,
     };
@@ -191,6 +199,18 @@ pub const Host = struct {
                 if (!@hasDecl(T, "beginLong")) return false;
                 return self(p).beginLong(j);
             }
+            fn sessionShare(p: *anyopaque, a: std.mem.Allocator) anyerror![]const u8 {
+                if (!@hasDecl(T, "sessionShare")) return error.Unsupported;
+                return self(p).sessionShare(a);
+            }
+            fn sessionLeave(p: *anyopaque) anyerror!void {
+                if (!@hasDecl(T, "sessionLeave")) return error.Unsupported;
+                return self(p).sessionLeave();
+            }
+            fn sessionStatus(p: *anyopaque, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "sessionStatus")) return error.Unsupported;
+                return self(p).sessionStatus(s);
+            }
             fn drag(p: *anyopaque, d: DragRequest) anyerror!DragResult {
                 if (!@hasDecl(T, "drag")) return error.Unsupported;
                 return self(p).drag(d);
@@ -202,6 +222,10 @@ pub const Host = struct {
             fn click(p: *anyopaque, t: ClickTarget) anyerror!ClickResult {
                 if (!@hasDecl(T, "click")) return error.Unsupported;
                 return self(p).click(t);
+            }
+            fn typeText(p: *anyopaque, t: []const u8) anyerror!void {
+                if (!@hasDecl(T, "typeText")) return error.Unsupported;
+                return self(p).typeText(t);
             }
             fn key(p: *anyopaque, k: KeyEvent) anyerror!void {
                 if (!@hasDecl(T, "key")) return error.Unsupported;
@@ -226,9 +250,13 @@ pub const Host = struct {
                 .newProject = newProject,
                 .beginLong = beginLong,
                 .drag = drag,
+                .sessionShare = sessionShare,
+                .sessionLeave = sessionLeave,
+                .sessionStatus = sessionStatus,
                 .uiTree = uiTree,
                 .click = click,
                 .key = key,
+                .typeText = typeText,
                 .screenshot = screenshot,
             };
         };
@@ -258,10 +286,16 @@ pub const Request = union(enum) {
     /// Import an Ableton Live set into a new project folder (`folder` null = next to the
     /// current project, named after the set) and open it. Long job.
     open_als: struct { path: []const u8, folder: ?[]const u8 = null },
+    session_share,
+    /// Join a shared project into a new folder (`folder` null = next to the current project). Long job.
+    session_join: struct { ticket: []const u8, folder: ?[]const u8 = null },
+    session_leave,
+    session_status,
     ui_tree,
     click: ClickTarget,
     drag: DragRequest,
     key: KeyEvent,
+    type_text: []const u8,
     screenshot: ?[]const u8,
 };
 
@@ -280,7 +314,7 @@ pub const Job = struct {
 
     pub fn isLong(j: *const Job) bool {
         return switch (j.req) {
-            .render_offline, .save, .open, .open_als => true,
+            .render_offline, .save, .open, .open_als, .session_join => true,
             else => false,
         };
     }
@@ -292,6 +326,7 @@ pub const Job = struct {
             .save => "project_save",
             .open => "project_open",
             .open_als => "project_open_als",
+            .session_join => "session_join",
             else => @tagName(j.req),
         };
     }
@@ -325,6 +360,7 @@ fn writeLongOk(job: *const Job, s: *Stringify) !void {
         .render_offline => |r| try s.write(.{ .ok = true, .path = r.path, .start = r.range.start, .end = r.range.end }),
         .save, .open => |path| try s.write(.{ .ok = true, .path = path }),
         .open_als => |a| try s.write(.{ .ok = true, .path = a.path }),
+        .session_join => try s.write(.{ .ok = true }),
         else => unreachable,
     }
 }
@@ -473,7 +509,13 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try h.openProject(p, path);
             try s.write(.{ .ok = true, .path = path });
         },
-        .open_als => return error.Unsupported, // needs a host with beginLong
+        .open_als, .session_join => return error.Unsupported, // needs a host with beginLong
+        .session_share => try s.write(.{ .ok = true, .ticket = try h.sessionShare(p, job.arena) }),
+        .session_leave => {
+            try h.sessionLeave(p);
+            try s.write(.{ .ok = true });
+        },
+        .session_status => try h.sessionStatus(p, s),
         .new_project => |path| try s.write(.{ .ok = true, .path = try h.newProject(p, path, job.arena) }),
         .ui_tree => try h.uiTree(p, s),
         .click => |t| try s.write(try h.click(p, t)),
@@ -481,6 +523,10 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .key => |k| {
             try h.key(p, k);
             try s.write(.{ .ok = true, .key = k.key });
+        },
+        .type_text => |t| {
+            try h.typeText(p, t);
+            try s.write(.{ .ok = true, .typed = t.len });
         },
         .screenshot => unreachable,
     }

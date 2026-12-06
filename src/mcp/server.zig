@@ -147,6 +147,30 @@ const hand_tools = [_]Hand{
             return .{ .open_als = .{ .path = a.path, .folder = a.folder } };
         }
     }.f),
+    hand("session_share", "Share project", "Start co-editing (D14): returns a ticket (`3daw1.…`) another 3DAW joins with session_join. While shared, every edit goes through the shared document; undo/redo are per user.", NoArgs, .{}, struct {
+        fn f(_: NoArgs) Request {
+            return .session_share;
+        }
+    }.f),
+    hand("session_join", "Join shared project", "Join a shared project from its ticket into a new project folder; media arrive in the background (see session_status). Replaces the current project.", struct {
+        ticket: []const u8,
+        folder: ?[]const u8 = null,
+        pub const docs = .{ .ticket = "Ticket from session_share (3daw1.…).", .folder = "New `name.3daw` folder; omitted = next to the current project." };
+    }, .{ .destructive = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .session_join = .{ .ticket = a.ticket, .folder = a.folder } };
+        }
+    }.f),
+    hand("session_leave", "Leave session", "Stop co-editing; the current project continues locally (fresh local undo history).", NoArgs, .{}, struct {
+        fn f(_: NoArgs) Request {
+            return .session_leave;
+        }
+    }.f),
+    hand("session_status", "Session status", "Co-editing state: role (none/host/guest), ticket (host), connected peers with cursors/selection, media transfer progress.", NoArgs, .{ .ro = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .session_status;
+        }
+    }.f),
     hand("project_save", "Save project", "Save the project to a `name.3daw` folder (project_json + media/). Runs on a worker: the window stays live, status_get shows progress, the call returns when saved.", PathArgs, .{}, struct {
         fn f(a: PathArgs) Request {
             return .{ .save = a.path };
@@ -232,10 +256,18 @@ const hand_tools = [_]Hand{
         ctrl: bool = false,
         alt: bool = false,
         cmd: bool = false,
-        pub const docs = .{ .key = "Key name: a-z, 0-9, space, return, escape, delete, left, right, up, down, tab." };
+        pub const docs = .{ .key = "Key name: space, return/enter, escape, delete, backspace, home, arrows, digits 0-6, and v z t l k f (with cmd/shift/alt/ctrl)." };
     }, .{}, struct {
         fn f(a: anytype) Request {
             return .{ .key = .{ .key = a.key, .mods = .{ .shift = a.shift, .ctrl = a.ctrl, .alt = a.alt, .cmd = a.cmd } } };
+        }
+    }.f),
+    hand("ui_type", "Type text", "Type UTF-8 text into the focused field (⌘K, Join dialog) through the OS input queue (source mcp). Use ui_key for Enter/Escape/arrows and shortcuts such as cmd+k.", struct {
+        text: []const u8,
+        pub const docs = .{ .text = "Text to type." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .type_text = a.text };
         }
     }.f),
     hand("ui_screenshot", "Screenshot", "PNG of the last presented frame, or of one node's visible bounds.", struct {

@@ -199,7 +199,20 @@ pub const Renderer = struct {
                     const sh = &t.shapers[i];
                     if (r.playing and !sh.bypass) runShaper(g, sh, @floatFromInt(r.pos), bl, br);
                 },
+                .plugin => |i| {
+                    const pr = &t.plugins[i];
+                    if (!pr.bypass) {
+                        const ol = r.alt[0][0..n];
+                        const or_ = r.alt[1][0..n];
+                        const ins = [2][]const f32{ bl, br };
+                        const outs = [2][]f32{ ol, or_ };
+                        pr.box.inst.process(&ins, &outs, @intCast(n));
+                        @memcpy(bl, ol);
+                        @memcpy(br, or_);
+                    }
+                },
             };
+            if (t.delay) |d| d.process(t.pdc, bl, br);
 
             if (t.gain[0] != st.gain_tgt[0] or t.gain[1] != st.gain_tgt[1]) {
                 st.gain_tgt = t.gain;

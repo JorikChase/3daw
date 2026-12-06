@@ -10,9 +10,11 @@ const dsp = @import("dsp");
 const io_mod = @import("io");
 const engine = @import("engine");
 const mcp = @import("mcp");
-const App = @import("app").App;
+const app_mod = @import("app");
+const App = app_mod.App;
 
 const Io = std.Io;
+const no_scan: app_mod.plugin_ctl.Options = .{ .scan = false, .marker_path = "" };
 const testing = std.testing;
 const Stringify = std.json.Stringify;
 const q = core.time.ticks_per_quarter;
@@ -149,7 +151,7 @@ test "app flow: MCP builds a song, undo/redo, save/open round trip, render_offli
     try writeSaw(gpa, io, tmp.dir, "saw 110.wav");
     try writeNoise(gpa, io, tmp.dir, "noise.wav");
 
-    const app = try App.create(gpa, io, .{ .project_folder = try path(arena, base, "Song.3daw"), .device = .none, .sample_rate = 48_000 });
+    const app = try App.create(gpa, io, .{ .project_folder = try path(arena, base, "Song.3daw"), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
     defer app.destroy();
     var mailbox: mcp.Mailbox = .{};
     var ui: UiThread = .{ .app = app, .mailbox = &mailbox };
@@ -293,7 +295,7 @@ test "app: a recorded take lands as an undoable clip through the App frame path"
     var fb: [std.fs.max_path_bytes]u8 = undefined;
     const folder = try std.fmt.bufPrint(&fb, "{s}/Rec.3daw", .{base});
 
-    const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000 });
+    const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
     defer app.destroy();
     var mailbox: mcp.Mailbox = .{};
 
@@ -406,7 +408,7 @@ test "app M2: render/save/open run off the UI thread with progress; project_new;
     }.f;
     try writeSaw(gpa, io, tmp.dir, "saw.wav");
 
-    const app = try App.create(gpa, io, .{ .project_folder = try path(arena, base, "Long.3daw"), .device = .none, .sample_rate = 48_000 });
+    const app = try App.create(gpa, io, .{ .project_folder = try path(arena, base, "Long.3daw"), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
     defer app.destroy();
     var mailbox: mcp.Mailbox = .{};
     var ui: CountingUi = .{ .app = app, .mailbox = &mailbox };
@@ -574,7 +576,7 @@ test "app M2: long jobs queue one at a time; status reports queued" {
     var pb: [std.fs.max_path_bytes]u8 = undefined;
     const base = pb[0..try tmp.dir.realPath(io, &pb)];
     try writeSaw(gpa, io, tmp.dir, "saw.wav");
-    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Q.3daw", .{base}), .device = .none, .sample_rate = 48_000 });
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Q.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
     defer app.destroy();
     const m = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base}));
     const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("A") } })).created;
@@ -725,7 +727,7 @@ test "app M2-B: ⌘K sounds from a local source: search, preview, drop with lice
     var local: sounds.Local = .{ .io = io, .gpa = gpa, .dir = libdir, .path = try std.fmt.allocPrint(arena, "{s}/lib", .{base}) };
     const srcs = [_]sounds.Source{local.asSource()};
 
-    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/K.3daw", .{base}), .device = .none, .sample_rate = 48_000, .sound_sources = &srcs });
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/K.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .sound_sources = &srcs });
     defer app.destroy();
     var mailbox: mcp.Mailbox = .{};
     var sink = Sink.init(gpa);
@@ -810,8 +812,8 @@ test "app M2-B: ⌘K sounds from a local source: search, preview, drop with lice
     sink.query(app, "");
     try testing.expect(sink.find(.action, "Play") != null and sink.find(.device, "EQ") != null);
     try app.applyUiRequest(.{ .copy_text = .{ .text = "headless: ignored" } });
-    try app.applyUiRequest(.share);
-    try testing.expect(std.mem.indexOf(u8, app.message(), "not yet") != null);
+    try app.applyUiRequest(.{ .open_plugin_editor = .{ .device = 1 } });
+    try testing.expect(std.mem.indexOf(u8, app.message(), "not loaded") != null);
 }
 
 test "app M2-B: .als → new project through project_open_als (R10 fixture) and the ⌘K/drop path" {
@@ -826,7 +828,7 @@ test "app M2-B: .als → new project through project_open_als (R10 fixture) and 
     defer tmp.cleanup();
     var pb: [std.fs.max_path_bytes]u8 = undefined;
     const base = pb[0..try tmp.dir.realPath(io, &pb)];
-    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Start.3daw", .{base}), .device = .none, .sample_rate = 48_000 });
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Start.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
     defer app.destroy();
     var mailbox: mcp.Mailbox = .{};
 
@@ -858,4 +860,367 @@ test "app M2-B: .als → new project through project_open_als (R10 fixture) and 
     try pump(app, &mailbox, longIdle);
     try testing.expect(std.mem.endsWith(u8, app.folder, "/taigidechted 2.3daw"));
     try testing.expectEqual(@as(usize, 0), app.ui_jobs.items.len); // UI-owned job freed
+}
+
+// ------------------------------------------------------------------ M2 phase B2: co-editing
+
+const collab = @import("collab");
+
+test "app co-edit: a peer's out-of-range write is sanitized before the engine sees it" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Host.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .collab_network = .offline, .user_id = "host", .user_name = "Host" });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    const m = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base}));
+    const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Saw") } })).created;
+    _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = m, .start = 0, .length = 4 * q } });
+    const lane = (try app.applyCommand(.{ .add_shaper_lane = .{ .track = t } })).created;
+    _ = try app.sessionShare(arena); // offline: no ticket, but every edit now goes through the doc
+    try testing.expectEqual(app_mod.Role.host, app.role);
+    _ = try app.applyCommand(.{ .set_track_gain = .{ .track = t, .db = -6 } });
+
+    // an authenticated but hostile peer edits the document directly (no core validation)
+    const evil = try collab.Session.createWith(gpa, try std.fmt.allocPrint(arena, "{s}/Evil.3daw", .{base}), .{ .user_id = "evil", .name = "Evil" }, .{ .network = .offline });
+    defer evil.close();
+    {
+        const up = try app.session.?.exportUpdates();
+        defer gpa.free(up);
+        try evil.importUpdates(up);
+    }
+    var before: core.Project = .{};
+    defer before.deinit(gpa);
+    _ = try evil.materialize(&before);
+    var after = try before.clone(gpa);
+    defer after.deinit(gpa);
+    const et = &after.tracks.items[0];
+    et.gain_db = std.math.nan(f32);
+    et.pan = 40;
+    et.clips.items[0].fade_in = 1 << 50;
+    et.lanes.items[0].shape.depth = 9;
+    var ops: collab.schema.Ops = .{ .gpa = gpa };
+    defer ops.deinit();
+    try collab.schema.diff(gpa, &before, &after, &ops);
+    try testing.expect(collab.ffi.c3d_apply(evil.h, ops.buf.items.ptr, ops.buf.items.len, "u:evil\x1f") == 0);
+    {
+        const up = try evil.exportUpdates();
+        defer gpa.free(up);
+        try app.session.?.importUpdates(up);
+    }
+    app.frame(&mailbox);
+
+    const tr = &app.project.tracks.items[0];
+    std.debug.print("\n[collab] hostile write: {d} value(s) clamped; gain {d}, pan {d}, fade_in {d}\n", .{ app.sanitized, tr.gain_db, tr.pan, tr.clips.items[0].fade_in });
+    try testing.expect(app.sanitized >= 3);
+    try testing.expect(std.math.isFinite(tr.gain_db) and tr.gain_db >= -150 and tr.gain_db <= 24);
+    try testing.expectEqual(@as(f32, 1), tr.pan);
+    try testing.expect(tr.clips.items[0].fade_in <= tr.clips.items[0].length);
+    try testing.expect(app.project.findLane(lane) != null and tr.lanes.items[0].shape.valid());
+    // the engine's view renders finite audio
+    const out = try engine.renderToBuffers(gpa, &app.project, app.media, .{ .start = 0, .end = 4 * q });
+    defer for (out) |ch| gpa.free(ch);
+    for (out[0], out[1]) |v, w| try testing.expect(std.math.isFinite(v) and std.math.isFinite(w));
+    try testing.expect(peak(out[1]) > 0.01); // pan clamped to hard right
+
+    // undo goes to the session (per-user; covered in the two-App test), then back to local History
+    _ = try app.undo();
+    try app.sessionLeave();
+    try testing.expectEqual(app_mod.Role.none, app.role);
+    _ = try app.applyCommand(.{ .rename_track = .{ .track = t, .name = core.Name.from("local again") } });
+    try testing.expect(try app.undo()); // local History again
+}
+
+fn stripRevision(a: std.mem.Allocator, o: std.json.ObjectMap) ![]const u8 {
+    var c = try o.clone(a);
+    _ = c.orderedRemove("revision");
+    return std.json.Stringify.valueAlloc(a, std.json.Value{ .object = c }, .{});
+}
+
+test "app co-edit: two Apps share over iroh (local), edit concurrently via MCP, media by hash, converge, per-user undo" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    try writeNoise(gpa, io, tmp.dir, "noise.wav");
+
+    const host = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/a/Song.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .collab_network = .local, .user_id = "ana", .user_name = "Ana" });
+    defer host.destroy();
+    const guest = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/b/Empty.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .collab_network = .local, .user_id = "ben", .user_name = "Ben" });
+    defer guest.destroy();
+    var mb_a: mcp.Mailbox = .{};
+    var mb_b: mcp.Mailbox = .{};
+    var ua: UiThread = .{ .app = host, .mailbox = &mb_a };
+    var ub_: UiThread = .{ .app = guest, .mailbox = &mb_b };
+    const ta = try std.Thread.spawn(.{}, UiThread.run, .{&ua});
+    const tb = try std.Thread.spawn(.{}, UiThread.run, .{&ub_});
+    var running = true;
+    defer if (running) {
+        ua.stop.store(true, .release);
+        ub_.stop.store(true, .release);
+        ta.join();
+        tb.join();
+    };
+    const sa = try mcp.Server.start(gpa, io, &mb_a, .{ .port = 0 });
+    var sa_on = true;
+    defer if (sa_on) sa.stop();
+    const sb = try mcp.Server.start(gpa, io, &mb_b, .{ .port = 0 });
+    var sb_on = true;
+    defer if (sb_on) sb.stop();
+    var ub1: [64]u8 = undefined;
+    var ub2: [64]u8 = undefined;
+    var a: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = sa.url(&ub1) };
+    var b: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = sb.url(&ub2) };
+    _ = try a.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "a", .version = "0" } });
+    _ = try b.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "b", .version = "0" } });
+
+    // host has a song before sharing
+    const m1 = int(try a.call("media_import", .{ .path = try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base}) }), "media");
+    const t1 = int(try a.call("track_add", .{ .name = "Saw" }), "created");
+    _ = try a.call("clip_add", .{ .track = t1, .media = m1, .start = 0, .length = 4 * q });
+
+    const ticket = (try a.call("session_share", .{})).get("ticket").?.string;
+    try testing.expect(std.mem.startsWith(u8, ticket, "3daw1."));
+    try testing.expectEqualStrings("host", (try a.call("session_status", .{})).get("role").?.string);
+    const t0 = Io.Timestamp.now(io, .awake).nanoseconds;
+    _ = try b.call("session_join", .{ .ticket = ticket, .folder = try std.fmt.allocPrint(arena, "{s}/b/Joined.3daw", .{base}) });
+    std.debug.print("\n[co-edit] join took {d} ms\n", .{@divTrunc(Io.Timestamp.now(io, .awake).nanoseconds - t0, std.time.ns_per_ms)});
+    try testing.expectEqualStrings("guest", (try b.call("session_status", .{})).get("role").?.string);
+
+    // concurrent edits on both sides; the host imports more media
+    const tb1 = int(try b.call("track_add", .{ .name = "Ben's" }), "created");
+    const ta2 = int(try a.call("track_add", .{ .name = "Ana's" }), "created");
+    const m2 = int(try a.call("media_import", .{ .path = try std.fmt.allocPrint(arena, "{s}/noise.wav", .{base}) }), "media");
+    _ = try a.call("clip_add", .{ .track = ta2, .media = m2, .start = q, .length = q });
+    _ = try b.call("track_set_pan", .{ .track = t1, .pan = -0.5 });
+    _ = try a.call("track_set_gain", .{ .track = t1, .db = -3 });
+
+    // media arrives at the guest (by hash) and is loaded
+    var tries: usize = 0;
+    while (tries < 2000) : (tries += 1) {
+        const st = try b.call("session_status", .{});
+        var all = st.get("media").?.array.items.len == 2;
+        for (st.get("media").?.array.items) |md| all = all and md.object.get("loaded").?.bool;
+        if (all) break;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expect(tries < 2000);
+    _ = try b.call("clip_add", .{ .track = tb1, .media = m2, .start = 2 * q, .length = q }); // guest uses host media
+
+    // converge: identical project JSON (doc revision aside)
+    var same = false;
+    tries = 0;
+    var ja: []const u8 = "";
+    var jb: []const u8 = "";
+    while (tries < 2000 and !same) : (tries += 1) {
+        ja = try stripRevision(arena, try a.call("project_get", .{}));
+        jb = try stripRevision(arena, try b.call("project_get", .{}));
+        same = std.mem.eql(u8, ja, jb);
+        if (!same) try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    if (!same) std.debug.print("A: {s}\nB: {s}\n", .{ ja, jb });
+    try testing.expect(same);
+    const p = try a.call("project_get", .{});
+    try testing.expectEqual(@as(usize, 3), p.get("tracks").?.array.items.len);
+    try testing.expectEqual(@as(f64, -0.5), num(trackPan(p, t1)));
+
+    // per-user undo: Ana's undo reverts Ana's last edit (gain), never Ben's pan
+    try testing.expect((try a.call("project_undo", .{})).get("undone").?.bool);
+    tries = 0;
+    while (tries < 2000) : (tries += 1) {
+        const pb2 = try b.call("project_get", .{});
+        if (num(trackField(pb2, t1, "gain_db")) == 0) break;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    const pb2 = try b.call("project_get", .{});
+    try testing.expectEqual(@as(f64, 0), num(trackField(pb2, t1, "gain_db")));
+    try testing.expectEqual(@as(f64, -0.5), num(trackField(pb2, t1, "pan")));
+    const peers = (try a.call("session_status", .{})).get("peers").?.array.items;
+    try testing.expectEqual(@as(usize, 2), peers.len);
+
+    // guest renders the shared song (with host media) = host render
+    const ra = try std.fmt.allocPrint(arena, "{s}/a.wav", .{base});
+    const rb = try std.fmt.allocPrint(arena, "{s}/b.wav", .{base});
+    _ = try a.call("render_offline", .{ .start = 0, .end = 4 * q, .path = ra });
+    _ = try b.call("render_offline", .{ .start = 0, .end = 4 * q, .path = rb });
+    var wa = try io_mod.wav.readFile(gpa, io, tmp.dir, "a.wav");
+    defer wa.deinit(gpa);
+    var wb = try io_mod.wav.readFile(gpa, io, tmp.dir, "b.wav");
+    defer wb.deinit(gpa);
+    try testing.expectEqualSlices(f32, wa.channels[0], wb.channels[0]);
+    try testing.expect(peak(wa.channels[0]) > 0.01);
+
+    _ = try b.call("session_leave", .{});
+    try testing.expectEqualStrings("none", (try b.call("session_status", .{})).get("role").?.string);
+    _ = try b.call("track_add", .{ .name = "solo again" }); // local now; host unaffected
+    sa.stop();
+    sa_on = false;
+    sb.stop();
+    sb_on = false;
+    ua.stop.store(true, .release);
+    ub_.stop.store(true, .release);
+    ta.join();
+    tb.join();
+    running = false;
+    try testing.expectEqual(@as(usize, 3), host.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 4), guest.project.tracks.items.len);
+}
+
+fn trackField(p: std.json.ObjectMap, id: i64, field: []const u8) std.json.Value {
+    for (p.get("tracks").?.array.items) |t| if (t.object.get("id").?.integer == id) return t.object.get(field).?;
+    return .null;
+}
+
+fn trackPan(p: std.json.ObjectMap, id: i64) std.json.Value {
+    return trackField(p, id, "pan");
+}
+
+// ------------------------------------------------------------------ M2 phase B3: plugins
+
+const plugins = @import("plugins");
+const app_test = @import("app_test");
+
+fn testplugInfo() plugins.Info {
+    return .{ .format = .clap, .uid = "com.3daw.test.delay-gain", .name = "3DAW Test Delay-Gain", .vendor = "3DAW", .path = app_test.testplug };
+}
+
+test "app plugins: plugin_add over MCP, PDC render, params, state saved and restored, ⌘K plugin row" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    const extra = [_]plugins.Info{testplugInfo()};
+    const marker = try std.fmt.allocPrint(arena, "{s}/crashed-plugins.json", .{base});
+    const popts: app_mod.plugin_ctl.Options = .{ .scan = false, .marker_path = marker, .extra = &extra };
+    const folder = try std.fmt.allocPrint(arena, "{s}/P.3daw", .{base});
+    var saved_state: []u8 = &.{};
+    defer gpa.free(saved_state);
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .plugins = popts });
+        defer app.destroy();
+        var mailbox: mcp.Mailbox = .{};
+        var ui: UiThread = .{ .app = app, .mailbox = &mailbox };
+        const th = try std.Thread.spawn(.{}, UiThread.run, .{&ui});
+        const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+        var ub: [64]u8 = undefined;
+        var c: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = srv.url(&ub) };
+        _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "p", .version = "0" } });
+        const m = int(try c.call("media_import", .{ .path = try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base}) }), "media");
+        const dry = int(try c.call("track_add", .{ .name = "Dry" }), "created");
+        const wet = int(try c.call("track_add", .{ .name = "Wet" }), "created");
+        _ = try c.call("clip_add", .{ .track = dry, .media = m, .start = 0, .length = 4 * q });
+        _ = try c.call("clip_add", .{ .track = wet, .media = m, .start = 0, .length = 4 * q });
+        const dev = int(try c.call("plugin_add", .{ .track = wet, .format = "clap", .uid = "com.3daw.test.delay-gain", .name = "Delay-Gain" }), "created");
+        const out = try std.fmt.allocPrint(arena, "{s}/pdc.wav", .{base});
+        _ = try c.call("render_offline", .{ .start = 0, .end = 4 * q, .path = out });
+        srv.stop();
+        ui.stop.store(true, .release);
+        th.join();
+
+        // loaded in process, marker written, latency compensated (the two tracks add in phase)
+        try testing.expectEqual(@as(u32, 64), app.engine.latency());
+        const inst = app.engine.pluginInstance(@intCast(dev)).?;
+        try testing.expect(!inst.isSandboxed());
+        const mk = try tmp.dir.readFileAlloc(io, "crashed-plugins.json", arena, .limited(4096));
+        try testing.expect(std.mem.indexOf(u8, mk, "com.3daw.test.delay-gain") != null);
+        var w = try io_mod.wav.readFile(gpa, io, tmp.dir, "pdc.wav");
+        defer w.deinit(gpa);
+        const ref = try engine.renderToBuffers(gpa, &app.project, app.media, .{ .start = 0, .end = 4 * q }); // no plugins loaded: both dry
+        defer for (ref) |ch| gpa.free(ch);
+        const d = peakDiff(w.channels[0], ref[0]);
+        std.debug.print("\n[plugins] PDC render (plugin track vs dry, in phase) null vs dry×2: {d:.1} dBFS\n", .{dbfs(d)});
+        try testing.expect(dbfs(d) <= -120);
+
+        // generic parameters (UI provider), normalized → plugin range
+        const prov = app.plugs.provider();
+        try testing.expectEqual(@as(u32, 3), prov.count(prov.ctx, @intCast(dev)));
+        try testing.expectEqualStrings("Gain", prov.get(prov.ctx, @intCast(dev), 0).?.name);
+        try app.applyUiRequest(.{ .plugin_param = .{ .device = @intCast(dev), .param = 1, .value = 0.25, .gesture = .change } });
+        var l: [256]f32 = undefined;
+        var r: [256]f32 = undefined;
+        app.engine.processCycle(&.{}, &l, &r); // the queued value applies at the next block
+        app.frame(&mailbox);
+        try testing.expectApproxEqAbs(@as(f32, 0.25), prov.get(prov.ctx, @intCast(dev), 0).?.value, 1e-6); // 0.5 of 0..2
+
+        // save writes plugins/<hash>.bin and records it
+        var job: mcp.Job = .{ .req = .{ .save = folder }, .arena = arena };
+        try mailbox.post(io, &job);
+        try pumpJob(app, &mailbox, &job);
+        const sp = app.project.tracks.items[1].devices.items[0].plugin.state_path.slice();
+        try testing.expect(std.mem.startsWith(u8, sp, "plugins/"));
+        saved_state = try inst.getState(gpa);
+
+        // ⌘K: the plugin shows in Devices & Plugins
+        var sink = Sink.init(gpa);
+        defer sink.deinit();
+        const ssink: ui_types.PaletteSink = .{ .ctx = &sink, .addFn = Sink.add };
+        app.pal.queryScoped("delay", .devices, &ssink);
+        try testing.expect(sink.find(.plugin, "Delay-Gain") != null);
+        sink.items.clearRetainingCapacity();
+        app.pal.queryScoped("delay", .all, &ssink);
+        try testing.expect(sink.find(.plugin, "Delay-Gain") != null);
+        try testing.expect(sink.find(.sound, "") == null); // online never in All
+    }
+    // clean exit cleared the crash markers
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "crashed-plugins.json", .{}));
+
+    // reopen: state restored from plugins/<hash>.bin into a fresh instance
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .plugins = popts });
+        defer app.destroy();
+        const dev = app.project.tracks.items[1].devices.items[0].id;
+        const st = try app.engine.pluginInstance(dev).?.getState(gpa);
+        defer gpa.free(st);
+        try testing.expectEqualSlices(u8, saved_state, st);
+    }
+
+    // D46: the app died while the plugin was loaded in process → next launch loads it sandboxed
+    // and records sandbox=true; a sandboxed crash → silence + an error on the status line
+    try tmp.dir.writeFile(io, .{ .sub_path = "crashed-plugins.json", .data = "[\"com.3daw.test.delay-gain\"]" });
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .plugins = popts });
+        defer app.destroy();
+        var mailbox: mcp.Mailbox = .{};
+        const dev = app.project.tracks.items[1].devices.items[0].id;
+        try testing.expect(app.engine.pluginInstance(dev).?.isSandboxed());
+        app.frame(&mailbox); // applies set_plugin_sandbox
+        try testing.expect(app.project.tracks.items[1].devices.items[0].plugin.sandbox);
+        try testing.expect(app.engine.pluginInstance(dev).?.isSandboxed());
+        try testing.expectEqual(app_mod.ui.types.Severity.warn, app.severity());
+        // make it crash (test plugin param 2) and run a block
+        try app.applyUiRequest(.{ .plugin_param = .{ .device = dev, .param = 2, .value = 1, .gesture = .change } });
+        var l: [256]f32 = undefined;
+        var r: [256]f32 = undefined;
+        var n: usize = 0;
+        while (!app.engine.pluginInstance(dev).?.crashed() and n < 200) : (n += 1) {
+            app.engine.processCycle(&.{}, &l, &r);
+            try io.sleep(.fromMilliseconds(2), .awake);
+        }
+        app.frame(&mailbox);
+        try testing.expectEqual(app_mod.ui.types.Severity.err, app.severity());
+        try testing.expect(std.mem.indexOf(u8, app.message(), "crashed") != null);
+        std.debug.print("[plugins] sandboxed crash → {s}\n", .{app.message()});
+        app.engine.processCycle(&.{}, &l, &r);
+        for (l) |v| try testing.expect(std.math.isFinite(v));
+    }
 }

@@ -123,7 +123,7 @@ pub const Palette = struct {
     }
 
     pub fn provider(p: *Palette) ui.types.PaletteProvider {
-        return .{ .ctx = p, .query = queryFn, .revision = revisionFn };
+        return .{ .ctx = p, .query_scoped = queryScopedFn, .query = queryFn, .revision = revisionFn };
     }
 
     fn queryFn(ctx: ?*anyopaque, text: []const u8, sink: *const ui.types.PaletteSink) void {
@@ -133,7 +133,99 @@ pub const Palette = struct {
 
     fn revisionFn(ctx: ?*anyopaque) u64 {
         const p: *Palette = @ptrCast(@alignCast(ctx.?));
-        return (p.app.sounds.rev.load(.acquire) << 40) ^ p.app.project.revision;
+        return (p.app.sounds.rev.load(.acquire) << 40) ^ (p.app.samples.rev.load(.acquire) << 20) ^ p.app.project.revision;
+    }
+
+    fn queryScopedFn(ctx: ?*anyopaque, text: []const u8, scope: ui.types.PaletteScope, sink: *const ui.types.PaletteSink) void {
+        const p: *Palette = @ptrCast(@alignCast(ctx.?));
+        p.queryScoped(text, scope, sink);
+    }
+
+    /// Relevance of `title` for `text` (0 = no match): exact > prefix > word start > substring.
+    pub fn score(text: []const u8, title: []const u8) f32 {
+        const t = std.mem.trim(u8, text, " \t");
+        if (t.len == 0) return 0.1;
+        if (!matches(t, title)) return 0;
+        if (std.ascii.eqlIgnoreCase(t, title)) return 1;
+        if (std.ascii.startsWithIgnoreCase(title, t)) return 0.8;
+        var it = std.mem.tokenizeAny(u8, title, " -_./");
+        while (it.next()) |w| if (std.ascii.startsWithIgnoreCase(w, t)) return 0.6;
+        return 0.4;
+    }
+
+    /// D50: one scope's results. Online sounds only for `.online`; `.all` is everything local.
+    pub fn queryScoped(p: *Palette, text: []const u8, scope: ui.types.PaletteScope, sink: *const ui.types.PaletteSink) void {
+        const app = p.app;
+        p.text.clearRetainingCapacity();
+        p.text.appendSlice(app.gpa, text) catch {};
+        _ = p.scratch.reset(.retain_capacity);
+        const a = p.scratch.allocator();
+        const want = struct {
+            fn f(sc: ui.types.PaletteScope, sec: ui.types.PaletteSection) bool {
+                return sc.admits(sec);
+            }
+        }.f;
+
+        if (want(scope, .action)) {
+            var abuf: [4]Action = undefined;
+            const args = argActions(text, &abuf);
+            for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text, .score = 0.9 });
+            if (args.len == 0) for (Action.fixed) |act| {
+                const arg_only = act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo;
+                if (arg_only and text.len == 0) continue;
+                const sc = score(text, act.title());
+                if (sc == 0) continue;
+                sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = act.hint(), .score = sc });
+            };
+        }
+        if (want(scope, .device)) {
+            for ([_]struct { Device, []const u8, []const u8, []const u8 }{
+                .{ .eq, "EQ", "8-band equalizer", "EQ equalizer device" },
+                .{ .shaper, "Shaper", "volume / pan / filter / time shapes", "Shaper device lfo volume pan filter time" },
+            }) |d| {
+                if (!matches(text, d[3])) continue;
+                sink.add(.{ .section = .device, .key = @intFromEnum(d[0]), .title = d[1], .detail = d[2], .score = @max(score(text, d[1]), 0.3) });
+            }
+        }
+        if (want(scope, .plugin)) {
+            var list: std.ArrayList(@import("plugins").Info) = .empty;
+            app.plugs.catalog(&list, a) catch {};
+            for (list.items, 0..) |info, i| {
+                const hay = std.fmt.allocPrint(a, "{s} {s} {s}", .{ info.name, info.vendor, @tagName(info.format) }) catch continue;
+                if (!matches(text, hay)) continue;
+                const fmt_name: []const u8 = switch (info.format) {
+                    .vst3 => "VST3",
+                    .au => "AU",
+                    .clap => "CLAP",
+                };
+                sink.add(.{ .section = .plugin, .key = i, .title = info.name, .detail = std.fmt.allocPrint(a, "{s} · {s}", .{ info.vendor, fmt_name }) catch "", .score = score(text, info.name) });
+            }
+        }
+        if (want(scope, .track)) for (app.project.tracks.items) |*t| {
+            const sc = score(text, t.name.slice());
+            if (sc == 0) continue;
+            sink.add(.{ .section = .track, .key = t.id, .title = t.name.slice(), .detail = std.fmt.allocPrint(a, "{d} clips", .{t.clips.items.len}) catch "", .score = sc });
+        };
+        if (want(scope, .clip) and text.len > 0) for (app.project.tracks.items) |*t| for (t.clips.items) |*c| {
+            const title = if (c.name.len > 0) c.name.slice() else if (app.project.findMedia(c.media)) |m| std.fs.path.stem(m.path.slice()) else "clip";
+            const sc = score(text, title);
+            if (sc == 0) continue;
+            const bars = @as(f64, @floatFromInt(c.start)) / @as(f64, @floatFromInt(core.time.ticks_per_quarter)) / @as(f64, @floatFromInt(app.project.beats_per_bar));
+            sink.add(.{ .section = .clip, .key = c.id, .title = a.dupe(u8, title) catch title, .detail = std.fmt.allocPrint(a, "{s} · bar {d:.0}", .{ t.name.slice(), bars + 1 }) catch "", .score = sc * 0.95 });
+        };
+        if (want(scope, .sample)) {
+            app.sampleSources();
+            app.samples.request(text);
+            var rows: std.ArrayList(SoundCtl.Row) = .empty;
+            app.samples.rows(&rows, a) catch {};
+            for (rows.items) |r| sink.add(.{ .section = .sample, .key = r.key, .title = r.title, .detail = r.author, .licence = r.licence, .duration_s = r.duration_s, .score = score(text, r.title) * 0.9 });
+        }
+        if (want(scope, .sound)) {
+            app.sounds.request(text);
+            var rows: std.ArrayList(SoundCtl.Row) = .empty;
+            app.sounds.rows(&rows, a) catch {};
+            for (rows.items) |r| sink.add(.{ .section = .sound, .key = r.key, .title = r.title, .detail = r.author, .licence = r.licence, .duration_s = r.duration_s });
+        }
     }
 
     /// Which actions the current text offers with an argument (path or number).
@@ -213,28 +305,48 @@ pub const Palette = struct {
     /// palette_run (track = selected track) / palette_drop (track under the pointer, `at` given).
     pub fn run(p: *Palette, section: ui.types.PaletteSection, key: u64, track: ?core.Id, at: ?core.Tick) !void {
         const app = p.app;
-        switch (section) {
-            .action => try p.runAction(@enumFromInt(@as(u32, @intCast(key))), track),
-            .device => {
-                const t = track orelse return app.say("Select a track first", .{});
-                const kind: core.project.DeviceKind = switch (@as(Device, @enumFromInt(@as(u32, @intCast(key))))) {
-                    .eq => .eq,
-                    .shaper => .shaper,
-                };
-                _ = try app.applyCommand(.{ .add_device = .{ .track = t, .kind = kind } });
-            },
-            .track => {
-                // No selection API into the UI yet: reveal by moving the playhead to its first clip.
-                const ti = app.project.trackIndex(key) orelse return error.NotFound;
-                const tr = &app.project.tracks.items[ti];
-                if (tr.clips.items.len > 0) try app.transport(.{ .locate = tr.clips.items[0].start });
-                app.say("Track {s}", .{tr.name.slice()});
-            },
-            .sound => {
-                const where = at orelse app.engine.snapshot().playhead;
-                try app.dropSound(key, track, where);
-            },
-            .plugin => app.say("Plugins arrive with the plugin host (not yet)", .{}),
+        // by tag name, so sections the UI adds later (WS-D D50: clip, sample) fall through
+        const tag = @tagName(section);
+        const is = struct {
+            fn f(a: []const u8, b: []const u8) bool {
+                return std.mem.eql(u8, a, b);
+            }
+        }.f;
+        if (is(tag, "action")) {
+            try p.runAction(@enumFromInt(@as(u32, @intCast(key))), track);
+        } else if (is(tag, "device")) {
+            const t = track orelse return app.say("Select a track first", .{});
+            const kind: core.project.DeviceKind = switch (@as(Device, @enumFromInt(@as(u32, @intCast(key))))) {
+                .eq => .eq,
+                .shaper => .shaper,
+            };
+            _ = try app.applyCommand(.{ .add_device = .{ .track = t, .kind = kind } });
+        } else if (is(tag, "track")) {
+            const ti = app.project.trackIndex(key) orelse return error.NotFound;
+            const tr = &app.project.tracks.items[ti];
+            if (app.win) |w| {
+                _ = w.revealTrack(key);
+            } else if (tr.clips.items.len > 0) try app.transport(.{ .locate = tr.clips.items[0].start });
+            app.say("Track {s}", .{tr.name.slice()});
+        } else if (is(tag, "clip")) {
+            const loc = app.project.findClip(key) orelse return error.NotFound;
+            const tr = &app.project.tracks.items[loc.track];
+            if (app.win) |w| _ = w.revealTrack(tr.id);
+            try app.transport(.{ .locate = tr.clips.items[loc.clip].start });
+        } else if (is(tag, "plugin")) {
+            const t = track orelse return app.say("Select a track first", .{});
+            var list: std.ArrayList(@import("plugins").Info) = .empty;
+            app.plugs.catalog(&list, p.scratch.allocator()) catch {};
+            if (key >= list.items.len) return error.NotFound;
+            const info = list.items[key];
+            _ = try app.applyCommand(.{ .add_plugin = .{ .track = t, .format = info.format, .uid = core.Name.from(info.uid), .name = core.Name.from(info.name) } });
+        } else if (is(tag, "sample")) {
+            try app.dropSample(key, track, at orelse app.engine.snapshot().playhead);
+        } else if (is(tag, "sound")) {
+            const where = at orelse app.engine.snapshot().playhead;
+            try app.dropSound(key, track, where);
+        } else {
+            app.say("{s}: not yet", .{tag});
         }
     }
 

@@ -6,6 +6,7 @@ const std = @import("std");
 const core = @import("core");
 const dsp = @import("dsp");
 const io = @import("io");
+pub const plugins = @import("plugins");
 const src = @import("src.zig");
 
 pub const max_tracks = 256;
@@ -69,8 +70,201 @@ pub const ShaperRef = struct {
     bypass: bool = false,
 };
 
-/// Device chain order: EQs (index into `Track.eqs`) and shaper devices (into `Track.shapers`).
-pub const Link = union(enum) { eq: u8, shaper: u16 };
+/// Device chain order: EQs (index into `Track.eqs`), shaper devices (`Track.shapers`) and
+/// plugin instances (`Track.plugins`).
+pub const Link = union(enum) { eq: u8, shaper: u16, plugin: u16 };
+
+/// A plugin device in a graph: the live instance (owned by the `PluginPool`).
+pub const PluginRef = struct { box: *PluginBox, bypass: bool };
+
+/// Loads plugin instances for the graph compiler (the app owns the plugin host). Main thread.
+/// Returning null leaves that device as a pass-through (missing plugin, load error).
+pub const PluginLoader = struct {
+    ctx: ?*anyopaque = null,
+    load: *const fn (ctx: ?*anyopaque, device: core.Id, ref: *const core.project.PluginRef, sample_rate: f64, max_block: u32) ?*plugins.Instance,
+};
+
+pub const PluginBox = struct {
+    id: core.Id,
+    inst: *plugins.Instance,
+    format: core.project.PluginFormat,
+    uid: core.Name,
+    sandbox: bool,
+    refs: u32 = 0,
+    in_pool: bool = true,
+    used: u64 = 0,
+
+    fn free(b: *PluginBox, gpa: std.mem.Allocator) void {
+        b.inst.deinit();
+        gpa.destroy(b);
+    }
+
+    fn unref(b: *PluginBox, gpa: std.mem.Allocator) void {
+        b.refs -= 1;
+        if (b.refs == 0 and !b.in_pool) b.free(gpa);
+    }
+
+    fn matches(b: *const PluginBox, r: *const core.project.PluginRef) bool {
+        return b.format == r.format and b.sandbox == r.sandbox and std.mem.eql(u8, b.uid.slice(), r.uid.slice());
+    }
+};
+
+/// Control-thread pool of plugin instances by device id (like `ShaperPool`): an instance lives as
+/// long as its device does, across graph swaps; replaced when format/uid/sandbox change.
+pub const PluginPool = struct {
+    boxes: std.ArrayList(*PluginBox) = .empty,
+    loader: ?PluginLoader = null,
+    /// Failed loads by device id (not retried every compile).
+    failed: std.ArrayList(core.Id) = .empty,
+
+    fn get(pool: *PluginPool, gpa: std.mem.Allocator, compiles: u64, id: core.Id, r: *const core.project.PluginRef, sample_rate: f64) !?*PluginBox {
+        for (pool.boxes.items, 0..) |b, i| if (b.id == id) {
+            if (b.matches(r)) {
+                b.used = compiles;
+                return b;
+            }
+            _ = pool.boxes.swapRemove(i);
+            b.in_pool = false;
+            if (b.refs == 0) b.free(gpa);
+            break;
+        };
+        const ld = pool.loader orelse return null;
+        for (pool.failed.items) |f| if (f == id) return null;
+        try pool.boxes.ensureUnusedCapacity(gpa, 1);
+        try pool.failed.ensureUnusedCapacity(gpa, 1);
+        const inst = ld.load(ld.ctx, id, r, sample_rate, max_block) orelse {
+            pool.failed.appendAssumeCapacity(id);
+            return null;
+        };
+        const b = gpa.create(PluginBox) catch |e| {
+            inst.deinit();
+            return e;
+        };
+        b.* = .{ .id = id, .inst = inst, .format = r.format, .uid = r.uid, .sandbox = r.sandbox, .used = compiles };
+        pool.boxes.appendAssumeCapacity(b);
+        return b;
+    }
+
+    fn sweep(pool: *PluginPool, gpa: std.mem.Allocator, compiles: u64) void {
+        var i: usize = 0;
+        while (i < pool.boxes.items.len) {
+            const b = pool.boxes.items[i];
+            if (b.used == compiles) {
+                i += 1;
+                continue;
+            }
+            _ = pool.boxes.swapRemove(i);
+            b.in_pool = false;
+            if (b.refs == 0) b.free(gpa);
+        }
+    }
+
+    /// Forget failed loads (e.g. after a rescan) so the next compile tries again.
+    pub fn retryFailed(pool: *PluginPool) void {
+        pool.failed.clearRetainingCapacity();
+    }
+
+    /// Live instance of a device (main thread: params, state, editor, idle).
+    pub fn instance(pool: *const PluginPool, device: core.Id) ?*plugins.Instance {
+        for (pool.boxes.items) |b| if (b.id == device) return b.inst;
+        return null;
+    }
+
+    pub fn deinit(pool: *PluginPool, gpa: std.mem.Allocator) void {
+        for (pool.boxes.items) |b| {
+            std.debug.assert(b.refs == 0);
+            b.free(gpa);
+        }
+        pool.boxes.deinit(gpa);
+        pool.failed.deinit(gpa);
+    }
+};
+
+/// Per-track delay line for plugin delay compensation (persistent across swaps, keyed by track).
+pub const DelayBox = struct {
+    id: core.Id,
+    ring: [2][]f32,
+    pos: usize = 0,
+    refs: u32 = 0,
+    in_pool: bool = true,
+    used: u64 = 0,
+
+    fn free(b: *DelayBox, gpa: std.mem.Allocator) void {
+        gpa.free(b.ring[0]);
+        gpa.free(b.ring[1]);
+        gpa.destroy(b);
+    }
+
+    fn unref(b: *DelayBox, gpa: std.mem.Allocator) void {
+        b.refs -= 1;
+        if (b.refs == 0 and !b.in_pool) b.free(gpa);
+    }
+
+    /// Delay `l`/`r` in place by `d` samples (d < ring length). Audio thread.
+    pub fn process(b: *DelayBox, d: usize, l: []f32, r: []f32) void {
+        const n = b.ring[0].len;
+        const mask = n - 1;
+        for (l, r) |*x, *y| {
+            b.ring[0][b.pos] = x.*;
+            b.ring[1][b.pos] = y.*;
+            const rd = (b.pos + n - d) & mask;
+            x.* = b.ring[0][rd];
+            y.* = b.ring[1][rd];
+            b.pos = (b.pos + 1) & mask;
+        }
+    }
+};
+
+pub const DelayPool = struct {
+    boxes: std.ArrayList(*DelayBox) = .empty,
+
+    fn get(pool: *DelayPool, gpa: std.mem.Allocator, compiles: u64, id: core.Id, delay: usize) !*DelayBox {
+        for (pool.boxes.items, 0..) |b, i| if (b.id == id) {
+            if (b.ring[0].len > delay) {
+                b.used = compiles;
+                return b;
+            }
+            _ = pool.boxes.swapRemove(i);
+            b.in_pool = false;
+            if (b.refs == 0) b.free(gpa);
+            break;
+        };
+        try pool.boxes.ensureUnusedCapacity(gpa, 1);
+        const len = std.math.ceilPowerOfTwoAssert(usize, @max(delay + 1, 1024));
+        const l = try gpa.alloc(f32, len);
+        errdefer gpa.free(l);
+        const r = try gpa.alloc(f32, len);
+        errdefer gpa.free(r);
+        @memset(l, 0);
+        @memset(r, 0);
+        const b = try gpa.create(DelayBox);
+        b.* = .{ .id = id, .ring = .{ l, r }, .used = compiles };
+        pool.boxes.appendAssumeCapacity(b);
+        return b;
+    }
+
+    fn sweep(pool: *DelayPool, gpa: std.mem.Allocator, compiles: u64) void {
+        var i: usize = 0;
+        while (i < pool.boxes.items.len) {
+            const b = pool.boxes.items[i];
+            if (b.used == compiles) {
+                i += 1;
+                continue;
+            }
+            _ = pool.boxes.swapRemove(i);
+            b.in_pool = false;
+            if (b.refs == 0) b.free(gpa);
+        }
+    }
+
+    pub fn deinit(pool: *DelayPool, gpa: std.mem.Allocator) void {
+        for (pool.boxes.items) |b| {
+            std.debug.assert(b.refs == 0);
+            b.free(gpa);
+        }
+        pool.boxes.deinit(gpa);
+    }
+};
 
 pub const Track = struct {
     id: core.Id,
@@ -86,7 +280,11 @@ pub const Track = struct {
     lanes: []const ShaperRef = &.{},
     /// Shaper devices (on the song clock), processed where `chain` puts them.
     shapers: []const ShaperRef = &.{},
+    plugins: []const PluginRef = &.{},
     chain: []const Link = &.{},
+    /// Plugin delay compensation: extra delay so every track lines up with the slowest one.
+    pdc: u32 = 0,
+    delay: ?*DelayBox = null,
 };
 
 /// Persistent state of one shaper device or lane (keyed by its core id). Allocated and freed on
@@ -185,9 +383,15 @@ pub const Graph = struct {
     beats_per_bar: u8 = 4,
     /// Shaper boxes this graph references (released in `destroy`).
     boxes: []const *ShaperBox = &.{},
+    plugin_boxes: []const *PluginBox = &.{},
+    delay_boxes: []const *DelayBox = &.{},
+    /// Graph-wide plugin latency (samples): every track's output is delayed by this much.
+    latency: u32 = 0,
 
     pub fn destroy(g: *Graph, gpa: std.mem.Allocator) void {
         for (g.boxes) |b| b.unref(gpa);
+        for (g.plugin_boxes) |b| b.unref(gpa);
+        for (g.delay_boxes) |b| b.unref(gpa);
         g.arena.deinit();
         gpa.destroy(g);
     }
@@ -211,10 +415,14 @@ pub const Graph = struct {
 pub const SlotMap = struct {
     ids: [max_tracks]core.Id = @splat(0),
     shapers: ShaperPool = .{},
+    plugins: PluginPool = .{},
+    delays: DelayPool = .{},
 
-    /// Frees the shaper states; every graph compiled with this map must be destroyed first.
+    /// Frees the shaper/plugin/delay states; every graph compiled with this map must be destroyed first.
     pub fn deinit(m: *SlotMap, gpa: std.mem.Allocator) void {
         m.shapers.deinit(gpa);
+        m.plugins.deinit(gpa);
+        m.delays.deinit(gpa);
     }
 
     fn assign(m: *SlotMap, id: core.Id, used: *std.StaticBitSet(max_tracks)) ?u16 {
@@ -238,6 +446,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     const a = g.arena.allocator();
     slots.shapers.compiles += 1;
     var boxes: std.ArrayList(*ShaperBox) = .empty;
+    var pboxes: std.ArrayList(*PluginBox) = .empty;
     // `g.boxes` always lists exactly the boxes referenced so far, so errdefer destroy unrefs them.
     const Ctx = struct {
         gpa: std.mem.Allocator,
@@ -329,6 +538,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
 
         var eqs: std.ArrayList(Eq) = .empty;
         var shapers: std.ArrayList(ShaperRef) = .empty;
+        var plugs: std.ArrayList(PluginRef) = .empty;
         var chain: std.ArrayList(Link) = .empty;
         for (t.devices.items) |d| switch (d.kind) {
             .eq => {
@@ -343,8 +553,15 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 try chain.append(a, .{ .shaper = @intCast(shapers.items.len) });
                 try shapers.append(a, try sc.ref(d.id, d.shape, d.bypass));
             },
-            // Plugin instances arrive with the plugin host (phase B part 2); pass-through until then.
-            .plugin => {},
+            .plugin => {
+                try pboxes.ensureUnusedCapacity(a, 1);
+                const b = (try slots.plugins.get(gpa, slots.shapers.compiles, d.id, &d.plugin, sample_rate)) orelse continue; // not loaded: pass-through
+                b.refs += 1;
+                pboxes.appendAssumeCapacity(b);
+                g.plugin_boxes = pboxes.items;
+                try chain.append(a, .{ .plugin = @intCast(plugs.items.len) });
+                try plugs.append(a, .{ .box = b, .bypass = d.bypass });
+            },
         };
         var tlanes: std.ArrayList(ShaperRef) = .empty;
         for (t.lanes.items) |l| if (l.on and l.clip == core.project.none) try tlanes.append(a, try sc.ref(l.id, l.shape, false));
@@ -359,11 +576,42 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .input = t.input,
             .lanes = tlanes.items,
             .shapers = shapers.items,
+            .plugins = plugs.items,
             .chain = chain.items,
         };
     }
     g.tracks = tracks;
+
+    // PDC: graph-wide longest path. Tracks sum into the master, so each track is delayed to the
+    // slowest track's plugin latency. Bypassed plugins are skipped (no latency).
+    var trk_lat = try a.alloc(u32, tracks.len);
+    var max_lat: u32 = 0;
+    for (tracks, 0..) |*gt, i| {
+        var l: u32 = 0;
+        for (gt.plugins) |pr| if (!pr.bypass) {
+            l += pr.box.inst.latency();
+        };
+        trk_lat[i] = l;
+        max_lat = @max(max_lat, l);
+    }
+    g.latency = max_lat;
+    if (max_lat > 0) {
+        var dboxes: std.ArrayList(*DelayBox) = .empty;
+        for (tracks, 0..) |*gt, i| {
+            const d = max_lat - trk_lat[i];
+            if (d == 0) continue;
+            try dboxes.ensureUnusedCapacity(a, 1);
+            const b = try slots.delays.get(gpa, slots.shapers.compiles, gt.id, d);
+            b.refs += 1;
+            dboxes.appendAssumeCapacity(b);
+            g.delay_boxes = dboxes.items;
+            gt.pdc = d;
+            gt.delay = b;
+        }
+    }
     slots.shapers.sweep(gpa); // only after success: a failed compile keeps the live states
+    slots.plugins.sweep(gpa, slots.shapers.compiles);
+    slots.delays.sweep(gpa, slots.shapers.compiles);
     return g;
 }
 

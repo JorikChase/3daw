@@ -150,6 +150,7 @@ pub const Engine = struct {
     slots: graph.SlotMap = .{},
     device: ?Device = null,
     publish_seq: u64 = 0,
+    published_latency: u32 = 0,
     published_armed: bool = false,
     last_meter: MeterMsg = .{},
 
@@ -219,6 +220,7 @@ pub const Engine = struct {
         const g = try graph.compile(e.gpa, project, media, e.sample_rate, &e.slots);
         e.publish_seq += 1;
         g.seq = e.publish_seq;
+        e.published_latency = g.latency;
         const armed = g.anyArmed();
         if (e.rt.slot.publish(g)) |stale| stale.destroy(e.gpa);
         e.collect();
@@ -229,6 +231,27 @@ pub const Engine = struct {
                 try e.start();
             };
         }
+    }
+
+    /// Plugin instances for published graphs come from `loader` (the app's plugin host).
+    pub fn setPluginLoader(e: *Engine, loader: ?graph.PluginLoader) void {
+        e.slots.plugins.loader = loader;
+        e.slots.plugins.retryFailed();
+    }
+
+    /// The live instance of a plugin device (main thread: params, state, editor, idle).
+    pub fn pluginInstance(e: *Engine, device: core.Id) ?*graph.plugins.Instance {
+        return e.slots.plugins.instance(device);
+    }
+
+    /// All live plugin instances (main thread; for `idle`).
+    pub fn pluginBoxes(e: *Engine) []const *graph.PluginBox {
+        return e.slots.plugins.boxes.items;
+    }
+
+    /// Graph-wide plugin latency of the last published graph (samples).
+    pub fn latency(e: *const Engine) u32 {
+        return e.published_latency;
     }
 
     /// Sequence number of the last `publish` (see `released`).
@@ -643,36 +666,87 @@ pub fn renderToBuffers(gpa: std.mem.Allocator, project: *const core.Project, med
 /// `renderToBuffers` reporting into `progress` (frames done / total). Safe to run on a worker
 /// thread: it reads only `project` and the (append-only, immutable-buffer) MediaStore.
 pub fn renderToBuffersProgress(gpa: std.mem.Allocator, project: *const core.Project, media: *const io_mod.MediaStore, range: Range, progress: ?*Progress) ![2][]f32 {
-    var slots: graph.SlotMap = .{};
-    defer slots.deinit(gpa);
-    const g = try graph.compile(gpa, project, media, project.sample_rate, &slots);
-    defer g.destroy(gpa);
-    const r = try Renderer.create(gpa, project.sample_rate);
-    defer r.destroy(gpa);
-    r.graphChanged(g);
-    const end_tick = range.end orelse projectEnd(project);
-    const s0 = g.tickToSample(range.start);
-    const s1 = g.tickToSample(end_tick);
-    const frames: usize = @intCast(@max(s1 - s0, 0));
-    const l = try gpa.alloc(f32, frames);
-    errdefer gpa.free(l);
-    const rr = try gpa.alloc(f32, frames);
-    errdefer gpa.free(rr);
-    r.pos = s0;
-    r.playing = true;
-    if (progress) |pr| pr.total.store(frames, .release);
-    var i: usize = 0;
-    while (i < frames) {
-        const n = @min(offline_block, frames - i);
-        r.process(g, l[i..][0..n], rr[i..][0..n]);
-        i += n;
-        if (progress) |pr| {
-            pr.done.store(i, .release);
-            if (pr.cancel.load(.acquire)) return error.Canceled;
-        }
-    }
-    return .{ l, rr };
+    const o = try Offline.prepare(gpa, project, media, null);
+    defer o.destroy();
+    return o.render(range, progress);
 }
+
+/// An offline render split in two: `prepare` compiles the graph and loads plugin instances (main
+/// thread: plugin loading has main-thread rules), `render` runs anywhere (a worker), `destroy`
+/// on the main thread again. With plugins, the output is aligned to song time (the graph-wide
+/// plugin latency is rendered ahead and dropped).
+pub const Offline = struct {
+    gpa: std.mem.Allocator,
+    slots: graph.SlotMap = .{},
+    g: *Graph = undefined,
+    sample_rate: f64,
+    end: core.Tick,
+
+    pub fn prepare(gpa: std.mem.Allocator, project: *const core.Project, media: *const io_mod.MediaStore, loader: ?graph.PluginLoader) !*Offline {
+        const o = try gpa.create(Offline);
+        errdefer gpa.destroy(o);
+        o.* = .{ .gpa = gpa, .sample_rate = project.sample_rate, .end = projectEnd(project) };
+        o.slots.plugins.loader = loader;
+        errdefer o.slots.deinit(gpa);
+        o.g = try graph.compile(gpa, project, media, project.sample_rate, &o.slots);
+        return o;
+    }
+
+    pub fn latency(o: *const Offline) u32 {
+        return o.g.latency;
+    }
+
+    pub fn render(o: *Offline, range: Range, progress: ?*Progress) ![2][]f32 {
+        const gpa = o.gpa;
+        const g = o.g;
+        const r = try Renderer.create(gpa, o.sample_rate);
+        defer r.destroy(gpa);
+        r.graphChanged(g);
+        const end_tick = range.end orelse o.end;
+        const s0 = g.tickToSample(range.start);
+        const s1 = g.tickToSample(end_tick);
+        const frames: usize = @intCast(@max(s1 - s0, 0));
+        const lat: usize = g.latency;
+        const l = try gpa.alloc(f32, frames + lat);
+        errdefer gpa.free(l);
+        const rr = try gpa.alloc(f32, frames + lat);
+        errdefer gpa.free(rr);
+        r.pos = s0;
+        r.playing = true;
+        if (progress) |pr| pr.total.store(frames + lat, .release);
+        var i: usize = 0;
+        while (i < frames + lat) {
+            const n = @min(offline_block, frames + lat - i);
+            r.process(g, l[i..][0..n], rr[i..][0..n]);
+            i += n;
+            if (progress) |pr| {
+                pr.done.store(i, .release);
+                if (pr.cancel.load(.acquire)) return error.Canceled;
+            }
+        }
+        if (lat > 0) {
+            std.mem.copyForwards(f32, l[0..frames], l[lat..]);
+            std.mem.copyForwards(f32, rr[0..frames], rr[lat..]);
+            return .{ gpa.realloc(l, frames) catch l[0..frames], gpa.realloc(rr, frames) catch rr[0..frames] };
+        }
+        return .{ l, rr };
+    }
+
+    pub fn renderTo(o: *Offline, io: Io, range: Range, dir: Io.Dir, out_path: []const u8, progress: ?*Progress) !RenderStats {
+        const t0 = Io.Clock.awake.now(io);
+        const ch = try o.render(range, progress);
+        defer for (ch) |c| o.gpa.free(c);
+        const wall: f64 = @floatFromInt(t0.durationTo(Io.Clock.awake.now(io)).nanoseconds);
+        try io_mod.wav.writeFile(o.gpa, io, dir, out_path, &.{ ch[0], ch[1] }, @intFromFloat(o.sample_rate), .f32);
+        return .{ .frames = ch[0].len, .sample_rate = o.sample_rate, .seconds_audio = @as(f64, @floatFromInt(ch[0].len)) / o.sample_rate, .seconds_wall = wall / 1e9 };
+    }
+
+    pub fn destroy(o: *Offline) void {
+        o.g.destroy(o.gpa);
+        o.slots.deinit(o.gpa);
+        o.gpa.destroy(o);
+    }
+};
 
 pub fn renderOfflineTo(gpa: std.mem.Allocator, io: Io, project: *const core.Project, media: *const io_mod.MediaStore, range: Range, dir: Io.Dir, out_path: []const u8) !RenderStats {
     return renderOfflineToProgress(gpa, io, project, media, range, dir, out_path, null);

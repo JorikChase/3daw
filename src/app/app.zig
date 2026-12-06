@@ -22,6 +22,10 @@ const io_mod = @import("io");
 const engine = @import("engine");
 const mcp = @import("mcp");
 const sounds = @import("sounds");
+pub const collab = @import("collab");
+pub const sanitize = @import("sanitize.zig");
+pub const plugin_ctl = @import("plugin_ctl.zig");
+pub const plugins = @import("plugins");
 pub const ui = @import("ui");
 pub const Summaries = @import("summaries.zig").Summaries;
 pub const audiofile = @import("audiofile.zig");
@@ -31,6 +35,7 @@ pub const palette = @import("palette.zig");
 test {
     _ = audiofile;
     _ = palette;
+    _ = sanitize;
 }
 
 const Io = std.Io;
@@ -48,7 +53,23 @@ pub const Options = struct {
     /// Sound sources for ⌘K; null = `sounds.Library` from the environment (Openverse, plus
     /// Freesound with FREESOUND_TOKEN), created on the first search. Must outlive the App.
     sound_sources: ?[]const sounds.Source = null,
+    /// Co-editing transport (A11: n0 relays by default; tests use `.local` or `.offline`).
+    collab_network: collab.Network = .n0,
+    /// Co-editing identity; null = generated per run ("u-<hex>") / $USER.
+    user_id: ?[]const u8 = null,
+    user_name: ?[]const u8 = null,
+    /// Plugin catalog scan, cache and crash-marker paths, extra entries (tests).
+    plugins: plugin_ctl.Options = .{},
+    /// ⌘K local samples folder (D50); null = ~/Music/3DAW Samples (created if missing).
+    samples_folder: ?[]const u8 = null,
 };
+
+pub const Role = enum { none, host, guest };
+
+/// A UI drag (knob, fader, point) while shared: streamed with `Session.drag`, committed once
+/// with `release` when no new value came for `drag_release_ns`.
+const SharedDrag = struct { key: u64, cmd: core.Command, last_ns: i96 };
+const drag_release_ns: i96 = 150 * std.time.ns_per_ms;
 
 /// A long job started from the UI (⌘K, file drop) rather than MCP: the App owns its arena.
 const UiJob = struct {
@@ -71,10 +92,40 @@ pub const App = struct {
     new_count: u32 = 0,
     ui_jobs: std.ArrayList(*UiJob) = .empty,
     sounds: sounds_ctl.SoundCtl,
+    /// ⌘K local samples (D50): the user's samples folder + this project's media, searched like
+    /// sounds (no network), dropped like sounds.
+    samples: sounds_ctl.SoundCtl,
+    sample_locals: [2]sounds.Local = undefined,
+    sample_srcs: [2]sounds.Source = undefined,
+    sample_dirs: [2]?Io.Dir = .{ null, null },
+    sample_paths: [2][]u8 = .{ &.{}, &.{} },
+    sample_n: usize = 0,
+    samples_folder: ?[]const u8 = null,
     pal: palette.Palette = undefined,
-    /// Status-line message (also in MCP status_get).
+    // ---- co-editing (WS-M)
+    session: ?*collab.Session = null,
+    role: Role = .none,
+    ticket: ?[]u8 = null,
+    user_id: [40]u8 = undefined,
+    user_id_len: usize = 0,
+    user_name: [48]u8 = undefined,
+    user_name_len: usize = 0,
+    collab_network: collab.Network = .n0,
+    shared_drag: ?SharedDrag = null,
+    had_overlay: bool = false,
+    last_peers: usize = 0,
+    /// Values the sanitizer had to fix in remote state (tests, status).
+    sanitized: u64 = 0,
+    peers_raw: []collab.Presence = &.{},
+    ui_peers: std.ArrayList(ui.types.Peer) = .empty,
+    // ---- plugins (WS-P)
+    plugs: plugin_ctl.PluginCtl = undefined,
+    live_loader: plugin_ctl.PluginCtl.Loader = undefined,
+    off_loader: plugin_ctl.PluginCtl.Loader = undefined,
+    /// Status-line message (also in MCP status_get) and its severity for the UI.
     msg_buf: [240]u8 = undefined,
     msg_len: usize = 0,
+    msg_severity: ui.types.Severity = .info,
     engine: *engine.Engine,
     /// Owned path of the current project folder (relative to cwd or absolute).
     folder: []u8,
@@ -103,8 +154,31 @@ pub const App = struct {
         errdefer e.destroy();
         const folder = try gpa.dupe(u8, opt.project_folder);
         errdefer gpa.free(folder);
-        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources) };
+        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
+        app.samples_folder = opt.samples_folder;
         app.pal = palette.Palette.init(app);
+        app.plugs = try plugin_ctl.PluginCtl.init(gpa, io, opt.plugins);
+        app.plugs.folder = app.folder;
+        app.plugs.engine = e;
+        app.live_loader = .{ .ctl = &app.plugs, .offline = false };
+        app.off_loader = .{ .ctl = &app.plugs, .offline = true };
+        e.setPluginLoader(app.live_loader.loader());
+        if (opt.plugins.scan) app.plugs.startScan();
+        app.collab_network = opt.collab_network;
+        {
+            const uid = opt.user_id orelse blk: {
+                var h = std.hash.Wyhash.init(@truncate(@as(u96, @bitCast(Io.Clock.real.now(io).nanoseconds))));
+                h.update(std.mem.asBytes(&std.c.getpid()));
+                break :blk std.fmt.bufPrint(&app.user_id, "u-{x:0>16}", .{h.final()}) catch unreachable;
+            };
+            const n = @min(uid.len, app.user_id.len);
+            std.mem.copyForwards(u8, app.user_id[0..n], uid[0..n]);
+            app.user_id_len = n;
+            const nm = opt.user_name orelse if (std.c.getenv("USER")) |u| std.mem.span(u) else "3DAW";
+            const k = @min(nm.len, app.user_name.len);
+            @memcpy(app.user_name[0..k], nm[0..k]);
+            app.user_name_len = k;
+        }
         if (hasProject(io, opt.project_folder)) {
             try app.openProject(opt.project_folder);
         } else {
@@ -127,12 +201,17 @@ pub const App = struct {
         app.long_queue.deinit(gpa);
         app.freeUiJobs(true);
         app.ui_jobs.deinit(gpa);
+        app.closeSession();
+        app.ui_peers.deinit(gpa);
         app.sounds.deinit();
+        app.closeSampleSources();
+        app.samples.deinit();
         app.pal.deinit();
         if (app.win) |w| w.deinit();
         app.ui_meters.deinit(gpa);
         app.summaries.deinit(); // joins builds reading MediaStore buffers
-        app.engine.destroy(); // before any MediaStore
+        app.engine.destroy(); // before any MediaStore (and frees plugin instances)
+        app.plugs.deinit(); // clean exit: crash markers cleared
         app.history.deinit(gpa);
         app.project.deinit(gpa);
         app.media.deinit();
@@ -167,6 +246,8 @@ pub const App = struct {
         _ = mcp.service(mailbox, app.io, mcp.Host.of(App, app), .{});
         app.pollLong();
         app.pollSounds();
+        app.pollShared();
+        app.pollPlugins();
         app.pollRecorded();
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
@@ -204,12 +285,25 @@ pub const App = struct {
         const takes = app.engine.drainRecorded(app.gpa) catch return;
         defer app.gpa.free(takes);
         for (takes) |*t| {
-            const cmd = t.commit(app.gpa, &app.project, app.media) catch |e| {
+            var cmd = t.commit(app.gpa, &app.project, app.media) catch |e| {
                 std.log.err("recorded take for track {d} could not be registered: {t}", .{ t.track, e });
                 t.deinit(app.gpa);
                 app.take_errors += 1;
                 continue;
             };
+            if (app.session != null) {
+                // peers get the take by hash
+                cmd.add_clip.media = app.shareMedia(cmd.add_clip.media) catch |e| {
+                    std.log.err("recorded take not shared: {t}", .{e});
+                    app.take_errors += 1;
+                    continue;
+                };
+                _ = app.applyCommand(cmd) catch |e| {
+                    std.log.err("recorded take clip not added: {t}", .{e});
+                    app.take_errors += 1;
+                };
+                continue;
+            }
             _ = app.history.do(app.gpa, &app.project, cmd, 0) catch |e| {
                 // e.g. the track was removed while recording: media stays registered.
                 std.log.err("recorded take clip not added: {t}", .{e});
@@ -222,6 +316,12 @@ pub const App = struct {
     // ------------------------------------------------------------ mcp.Host methods
 
     pub fn applyCommand(app: *App, c: core.Command) !core.project.Applied {
+        if (app.session) |s| {
+            app.releaseDrag();
+            const r = try s.apply(c, app.userId());
+            try app.refreshShared(true);
+            return r;
+        }
         const r = try app.history.do(app.gpa, &app.project, c, 0);
         try app.syncEngine();
         return r;
@@ -229,6 +329,16 @@ pub const App = struct {
 
     /// Apply a command from the UI with a coalesce key (one undo step per drag).
     pub fn applyCoalesced(app: *App, c: core.Command, coalesce: u64) !core.project.Applied {
+        if (app.session) |s| {
+            if (coalesce == 0) return app.applyCommand(c);
+            if (app.shared_drag) |d| if (d.key != coalesce) app.releaseDrag();
+            try s.drag(c, app.userId()); // validates; streams ≤ 60 Hz to peers
+            app.shared_drag = .{ .key = coalesce, .cmd = c, .last_ns = Io.Timestamp.now(app.io, .awake).nanoseconds };
+            // heard and seen locally right away, on top of the shared view
+            _ = try app.project.apply(app.gpa, c);
+            try app.forcePublish();
+            return .{};
+        }
         const r = try app.history.do(app.gpa, &app.project, c, coalesce);
         try app.syncEngine();
         return r;
@@ -249,6 +359,15 @@ pub const App = struct {
     }
 
     fn historyStep(app: *App, dir: enum { undo, redo }) !bool {
+        if (app.session) |s| {
+            app.releaseDrag();
+            const ok = switch (dir) {
+                .undo => try s.undo(app.userId()),
+                .redo => try s.redo(app.userId()),
+            };
+            try app.refreshShared(true);
+            return ok;
+        }
         // Media is append-only and outside undo: carry entries the snapshot lacks forward.
         var media = try app.project.media.clone(app.gpa);
         defer media.deinit(app.gpa);
@@ -303,6 +422,11 @@ pub const App = struct {
     pub fn importAudio(app: *App, path: []const u8) !core.MediaId {
         const cwd = Io.Dir.cwd();
         const id = try io_mod.project_file.importWav(app.gpa, app.io, cwd, path, cwd, app.folder, &app.project, app.media);
+        if (app.session != null) {
+            const sid = try app.shareMedia(id);
+            try app.refreshShared(true);
+            return sid;
+        }
         try app.forcePublish();
         return id;
     }
@@ -349,6 +473,7 @@ pub const App = struct {
     /// Fails only before anything is swapped (then the caller still owns `p` and `store`).
     fn install(app: *App, p: core.Project, store: *io_mod.MediaStore, path: []const u8) !void {
         const gpa = app.gpa;
+        if (app.session != null) app.closeSession(); // a different project: stop sharing this one
         try app.retiring.ensureUnusedCapacity(gpa, 1);
         try app.setFolder(path);
         app.engine.transport(.stop) catch {};
@@ -442,14 +567,27 @@ pub const App = struct {
             } else |e| {
                 err = e;
             },
-            .save => if (!l.same_folder) app.setFolder(l.path) catch |e| {
-                err = e;
+            .save => {
+                if (!l.same_folder) app.setFolder(l.path) catch |e| {
+                    err = e;
+                };
+                if (app.session) |sess| if (l.same_folder) sess.save() catch {}; // project.loro with history
             },
             .open => if (app.install(l.project, l.store, l.path)) {
                 l.project = .{}; // owned by the app now
                 l.store_owned = false;
             } else |e| {
                 err = e; // nothing was swapped: l.destroy frees the loaded project + store
+            },
+            .join => if (app.install(l.project, l.store, l.path)) {
+                l.project = .{};
+                l.store_owned = false;
+                app.session = l.session;
+                l.session = null;
+                app.role = .guest;
+                app.refreshShared(true) catch {};
+            } else |e| {
+                err = e;
             },
         };
         if (err) |e| {
@@ -477,6 +615,7 @@ pub const App = struct {
             .open => |x| .{ .open = try a.dupe(u8, x) },
             .render_offline => |r| .{ .render_offline = .{ .range = r.range, .path = try a.dupe(u8, r.path) } },
             .open_als => |o| .{ .open_als = .{ .path = try a.dupe(u8, o.path), .folder = if (o.folder) |f| try a.dupe(u8, f) else null } },
+            .session_join => |o| .{ .session_join = .{ .ticket = try a.dupe(u8, std.mem.trim(u8, o.ticket, " \t\r\n")), .folder = if (o.folder) |f| try a.dupe(u8, f) else null } },
             else => return error.BadValue,
         }, .arena = a };
         try app.ui_jobs.ensureUnusedCapacity(app.gpa, 1);
@@ -502,11 +641,49 @@ pub const App = struct {
 
     /// Set the status-line message (shown by status_get; logged).
     pub fn say(app: *App, comptime fmt: []const u8, args: anytype) void {
+        app.sayLevel(.info, fmt, args);
+    }
+
+    pub fn sayWarn(app: *App, comptime fmt: []const u8, args: anytype) void {
+        app.sayLevel(.warn, fmt, args);
+    }
+
+    pub fn sayErr(app: *App, comptime fmt: []const u8, args: anytype) void {
+        app.sayLevel(.err, fmt, args);
+    }
+
+    fn sayLevel(app: *App, sev: ui.types.Severity, comptime fmt: []const u8, args: anytype) void {
         const m = std.fmt.bufPrint(&app.msg_buf, fmt, args) catch blk: {
             break :blk app.msg_buf[0..];
         };
         app.msg_len = m.len;
-        std.log.info("{s}", .{m});
+        app.msg_severity = sev;
+        switch (sev) {
+            .info => std.log.info("{s}", .{m}),
+            .warn => std.log.warn("{s}", .{m}),
+            .err => std.log.warn("{s}", .{m}), // shown to the user as an error; not a program error
+        }
+    }
+
+    pub fn severity(app: *const App) ui.types.Severity {
+        return app.msg_severity;
+    }
+
+    /// Per frame: plugin idle / latency → republish, sandbox crashes, finished scan, D46 sandbox
+    /// commands for plugins that were loaded when the app last died.
+    fn pollPlugins(app: *App) void {
+        const f = app.plugs.frame(app.engine);
+        if (f.crashed) |name| app.sayErr("Plugin {s} crashed (sandboxed): it is silent until reloaded", .{name});
+        if (f.rescanned) app.engine.slots.plugins.retryFailed();
+        if (f.republish or f.rescanned) app.forcePublish() catch |e| std.log.err("engine publish failed: {t}", .{e});
+        if (app.plugs.pending_sandbox.items.len > 0) {
+            const ids = app.plugs.pending_sandbox.toOwnedSlice(app.gpa) catch return;
+            defer app.gpa.free(ids);
+            for (ids) |d| {
+                _ = app.applyCommand(.{ .set_plugin_sandbox = .{ .device = d, .on = true } }) catch continue;
+                app.sayWarn("A plugin was loaded when 3DAW last quit unexpectedly: it now runs sandboxed", .{});
+            }
+        }
     }
 
     pub fn message(app: *const App) []const u8 {
@@ -518,27 +695,84 @@ pub const App = struct {
     /// palette_drop / palette_run of a sound: download (with licence sidecar) on a worker, then
     /// import into media and add a clip at `at` on `track` (null = a new track) in `pollSounds`.
     pub fn dropSound(app: *App, sound_key: u64, track: ?core.Id, at: core.Tick) !void {
+        return app.dropFrom(&app.sounds, sound_key, track, at);
+    }
+
+    /// A local sample (D50 `.sample` rows): copied with its sidecar (or as the user's own), then
+    /// imported like a sound.
+    pub fn dropSample(app: *App, sample_key: u64, track: ?core.Id, at: core.Tick) !void {
+        return app.dropFrom(&app.samples, sample_key, track, at);
+    }
+
+    fn dropFrom(app: *App, ctl: *sounds_ctl.SoundCtl, sound_key: u64, track: ?core.Id, at: core.Tick) !void {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const dest = try std.fmt.bufPrint(&buf, "{s}/.downloads", .{app.folder});
-        app.sounds.startDownload(sound_key, dest, track, at) catch |e| {
+        ctl.startDownload(sound_key, dest, track, at) catch |e| {
             if (e == error.SoundGone) app.say("That sound is no longer in the list", .{});
             return e;
         };
         app.say("Downloading…", .{});
     }
 
+    /// (Re)open the local sample sources: the samples folder and this project's media folder.
+    pub fn sampleSources(app: *App) void {
+        var mb: [std.fs.max_path_bytes]u8 = undefined;
+        const media_dir = std.fmt.bufPrint(&mb, "{s}/media", .{app.folder}) catch return;
+        if (app.sample_n > 0 and std.mem.eql(u8, app.sample_paths[app.sample_n - 1], media_dir)) return;
+        app.closeSampleSources();
+        var ub: [std.fs.max_path_bytes]u8 = undefined;
+        const user = app.samples_folder orelse blk: {
+            const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else break :blk null;
+            break :blk std.fmt.bufPrint(&ub, "{s}/Music/3DAW Samples", .{home}) catch null;
+        };
+        const cwd = Io.Dir.cwd();
+        for ([_]?[]const u8{ user, media_dir }) |maybe| {
+            const path = maybe orelse continue;
+            cwd.createDirPath(app.io, path) catch {};
+            const d = cwd.openDir(app.io, path, .{ .iterate = true }) catch continue;
+            const owned = app.gpa.dupe(u8, path) catch {
+                d.close(app.io);
+                continue;
+            };
+            const i = app.sample_n;
+            app.sample_dirs[i] = d;
+            app.sample_paths[i] = owned;
+            app.sample_locals[i] = .{ .io = app.io, .gpa = app.gpa, .dir = d, .path = owned };
+            app.sample_srcs[i] = app.sample_locals[i].asSource();
+            app.sample_n += 1;
+        }
+        app.samples.fixed = app.sample_srcs[0..app.sample_n];
+    }
+
+    fn closeSampleSources(app: *App) void {
+        // searches hold the sources: let them finish first
+        app.samples.deinit();
+        app.samples = sounds_ctl.SoundCtl.init(app.gpa, app.io, &.{});
+        for (app.sample_dirs[0..app.sample_n], app.sample_paths[0..app.sample_n]) |*d, pth| {
+            if (d.*) |dd| dd.close(app.io);
+            d.* = null;
+            app.gpa.free(pth);
+        }
+        app.sample_n = 0;
+    }
+
     pub fn pollSounds(app: *App) void {
+        app.pollCtl(&app.sounds);
+        app.pollCtl(&app.samples);
+    }
+
+    fn pollCtl(app: *App, ctl: *sounds_ctl.SoundCtl) void {
         var done: std.ArrayList(*sounds_ctl.Task) = .empty;
         defer done.deinit(app.gpa);
-        app.sounds.poll(&done);
+        ctl.poll(&done);
         for (done.items) |t| {
             defer t.destroy();
             if (t.err) |e| {
-                app.say("{s} \"{s}\" failed: {t}", .{ @tagName(t.kind), t.result.title, e });
+                app.sayErr("{s} \"{s}\" failed: {t}", .{ @tagName(t.kind), t.result.title, e });
                 continue;
             }
             switch (t.kind) {
-                .preview => if (app.sounds.previewCurrent(t)) if (t.audio) |d| {
+                .preview => if (ctl.previewCurrent(t)) if (t.audio) |d| {
                     const l = d.channels[0];
                     const r = d.channels[if (d.channels.len > 1) 1 else 0];
                     app.engine.preview(l, r, -12) catch |e| std.log.warn("preview: {t}", .{e});
@@ -562,6 +796,245 @@ pub const App = struct {
         _ = try app.applyCommand(.{ .add_clip = .{ .track = tr, .media = id, .start = @max(t.at, 0), .length = @max(len, 1), .name = name } });
         try app.forcePublish();
         app.say("Added \"{s}\" by {s} ({s})", .{ t.result.title, t.result.author, t.result.terms.id });
+    }
+
+    // ------------------------------------------------------------ co-editing (WS-M)
+
+    pub fn userId(app: *const App) []const u8 {
+        return app.user_id[0..app.user_id_len];
+    }
+
+    fn identity(app: *const App) collab.Identity {
+        return .{ .user_id = app.userId(), .name = app.user_name[0..app.user_name_len] };
+    }
+
+    /// mcp.Host / UI `share`: start sharing the open project (seeded from it) and return the
+    /// ticket. Sharing again returns the same ticket.
+    pub fn sessionShare(app: *App, arena: std.mem.Allocator) ![]const u8 {
+        if (app.role == .guest) return error.AlreadyJoined;
+        if (app.session == null) {
+            // a fresh document for this share (an old project.loro / blob store would mix in
+            // the state of an earlier session)
+            const cwd = Io.Dir.cwd();
+            try cwd.createDirPath(app.io, app.folder);
+            var b: [std.fs.max_path_bytes]u8 = undefined;
+            cwd.deleteFile(app.io, try std.fmt.bufPrint(&b, "{s}/project.loro", .{app.folder})) catch {};
+            cwd.deleteTree(app.io, try std.fmt.bufPrint(&b, "{s}/.collab", .{app.folder})) catch {};
+            const sess = try collab.Session.createWith(app.gpa, app.folder, app.identity(), .{ .network = app.collab_network });
+            errdefer sess.close();
+            try sess.seed(&app.project);
+            app.ticket = sess.shareTicket(app.gpa) catch |e| switch (e) {
+                error.NotShared => null, // offline network: no ticket
+                else => return e,
+            };
+            app.session = sess;
+            app.role = .host;
+            app.history.deinit(app.gpa);
+            app.history = .{};
+            try app.refreshShared(true);
+            app.say("Sharing: {d} peer(s) can join with the link", .{sess.peerCount()});
+        }
+        return arena.dupe(u8, app.ticket orelse "");
+    }
+
+    /// mcp.Host / UI `leave_session`: keep the current project locally, fresh local history.
+    pub fn sessionLeave(app: *App) !void {
+        if (app.session == null) return error.NotShared;
+        app.releaseDrag();
+        app.refreshShared(true) catch {};
+        app.closeSession();
+        app.history.deinit(app.gpa);
+        app.history = .{};
+        try app.forcePublish();
+        app.say("Left the shared session; working locally", .{});
+    }
+
+    fn closeSession(app: *App) void {
+        const s = app.session orelse return;
+        s.save() catch {};
+        s.close();
+        app.session = null;
+        app.role = .none;
+        app.shared_drag = null;
+        app.had_overlay = false;
+        app.last_peers = 0;
+        if (app.ticket) |t| app.gpa.free(t);
+        app.ticket = null;
+        if (app.peers_raw.len > 0) app.gpa.free(app.peers_raw);
+        app.peers_raw = &.{};
+        app.ui_peers.clearRetainingCapacity();
+    }
+
+    /// Register a local media entry (already in `app.project` + store under `local_id`) with the
+    /// session: the file is renamed to a peer-unique name, hashed (BLAKE3) and announced; the
+    /// samples are stored again under the shared id. Returns the shared id.
+    fn shareMedia(app: *App, local_id: core.MediaId) !core.MediaId {
+        const s = app.session orelse return local_id;
+        const m = (app.project.findMedia(local_id) orelse return error.NotFound).*;
+        const cwd = Io.Dir.cwd();
+        // "media/NNNN-x.wav" is only unique on this machine: two peers would write the same name
+        var tag = std.hash.Wyhash.init(@truncate(@as(u96, @bitCast(Io.Clock.real.now(app.io).nanoseconds))));
+        tag.update(app.userId());
+        tag.update(m.path.slice());
+        const base = std.fs.path.basename(m.path.slice());
+        var nb: [64]u8 = undefined;
+        const rel = try std.fmt.bufPrint(&nb, "media/{x:0>8}-{s}", .{ @as(u32, @truncate(tag.final())), base[@min(base.len, 5)..] });
+        var ob: [std.fs.max_path_bytes]u8 = undefined;
+        var nb2: [std.fs.max_path_bytes]u8 = undefined;
+        const old_abs = try std.fmt.bufPrint(&ob, "{s}/{s}", .{ app.folder, m.path.slice() });
+        const new_abs = try std.fmt.bufPrint(&nb2, "{s}/{s}", .{ app.folder, rel });
+        try cwd.rename(old_abs, cwd, new_abs, app.io);
+        const id = try s.addMedia(rel, m.sample_rate, m.channels, m.frames);
+        if (app.media.get(id) == null) if (app.media.get(local_id)) |b| {
+            _ = try app.media.putCopy(id, b.sample_rate, @ptrCast(b.channels));
+        };
+        return id;
+    }
+
+    fn releaseDrag(app: *App) void {
+        const d = app.shared_drag orelse return;
+        app.shared_drag = null;
+        const s = app.session orelse return;
+        _ = s.release(d.cmd, app.userId()) catch |e| std.log.debug("drag release rejected: {t}", .{e});
+    }
+
+    /// Rebuild the project view from the shared document (+ the local drag in progress + other
+    /// users' drags), sanitized, and republish. `force` rebuilds even if nothing changed.
+    fn refreshShared(app: *App, force: bool) !void {
+        const s = app.session orelse return;
+        if (force) app.project.revision = std.math.maxInt(u64); // makes materialize rebuild
+        const changed = try s.materialize(&app.project);
+        if (!changed and !force and app.shared_drag == null and !app.had_overlay) return;
+        if (!changed) {
+            // the drag overlay sits on top of an unchanged doc: rebuild from it once more
+            app.project.revision = std.math.maxInt(u64);
+            _ = try s.materialize(&app.project);
+        }
+        const doc_rev = app.project.revision;
+        const fixed = sanitize.sanitize(&app.project);
+        if (fixed > 0) {
+            app.sanitized += fixed;
+            std.log.warn("shared project: {d} out-of-range value(s) from a peer clamped", .{fixed});
+        }
+        if (app.shared_drag) |d| _ = app.project.apply(app.gpa, d.cmd) catch {};
+        const before = app.project.revision;
+        s.overlayDrags(&app.project) catch {};
+        app.had_overlay = app.project.revision != before;
+        if (app.had_overlay) _ = sanitize.sanitize(&app.project);
+        app.project.revision = doc_rev;
+        try app.forcePublish();
+        app.loadArrivedMedia();
+    }
+
+    /// Per frame while shared: network + presence housekeeping, remote changes, drag release.
+    fn pollShared(app: *App) void {
+        const s = app.session orelse return;
+        if (app.shared_drag) |d| if (Io.Timestamp.now(app.io, .awake).nanoseconds - d.last_ns > drag_release_ns) {
+            app.releaseDrag();
+            app.refreshShared(true) catch |e| std.log.err("shared refresh: {t}", .{e});
+            return;
+        };
+        const changed = s.poll() catch |e| {
+            std.log.err("session poll: {t}", .{e});
+            return;
+        };
+        const pc = s.peerCount();
+        if (pc != app.last_peers) {
+            if (pc > app.last_peers) app.say("A collaborator joined ({d} connected)", .{pc}) else app.sayWarn("A collaborator left ({d} connected)", .{pc});
+            app.last_peers = pc;
+        }
+        var overlay = false;
+        if (s.drags(app.gpa)) |ds| {
+            overlay = ds.len > 0;
+            collab.Session.freeDrags(app.gpa, ds);
+        } else |_| {}
+        if (changed or overlay or app.had_overlay) app.refreshShared(overlay) catch |e| std.log.err("shared refresh: {t}", .{e});
+        app.loadArrivedMedia();
+    }
+
+    /// Media that peers announced arrive as files (by hash); load each into the store once.
+    fn loadArrivedMedia(app: *App) void {
+        const s = app.session orelse return;
+        var loaded = false;
+        for (app.project.media.items) |*m| {
+            if (app.media.get(m.id) != null) continue;
+            if (s.mediaStatus(m.id).state != .local) continue;
+            var pd = Io.Dir.cwd().openDir(app.io, app.folder, .{}) catch continue;
+            defer pd.close(app.io);
+            var a = io_mod.wav.readFile(app.gpa, app.io, pd, m.path.slice()) catch continue;
+            _ = app.media.put(m.id, @floatFromInt(a.sample_rate), a.channels) catch {
+                a.deinit(app.gpa);
+                continue;
+            };
+            loaded = true;
+        }
+        if (loaded) {
+            app.forcePublish() catch {};
+            var have: usize = 0;
+            for (app.project.media.items) |m| have += @intFromBool(app.media.get(m.id) != null);
+            app.say("Media {d}/{d} received", .{ have, app.project.media.items.len });
+        }
+    }
+
+    fn uiPresence(app: *App, w: *ui.Window) ui.types.Presence {
+        const s = app.session orelse return .{};
+        const lp = w.localPresence();
+        const st = app.engine.snapshot();
+        s.setPresence(.{
+            .cursor_tick = if (lp.cursor) |c| c.tick else 0,
+            .cursor_track = if (lp.cursor) |c| c.track else core.project.none,
+            .playhead = st.playhead,
+            .playing = st.playing,
+            .selection = lp.selected_clips,
+        }); // collab throttles to 30 Hz
+        if (app.peers_raw.len > 0) app.gpa.free(app.peers_raw);
+        app.peers_raw = s.peers(app.gpa) catch &.{};
+        app.ui_peers.clearRetainingCapacity();
+        for (app.peers_raw) |*p| {
+            if (std.mem.eql(u8, p.user_id.slice(), app.userId())) continue;
+            app.ui_peers.append(app.gpa, .{
+                .id = std.hash.Wyhash.hash(0, p.user_id.slice()),
+                .name = p.name.slice(),
+                .color = p.colour + 1,
+                .cursor = if (p.cursor_track != core.project.none) .{ .track = p.cursor_track, .tick = p.cursor_tick } else null,
+                .selected_clips = p.selected(),
+            }) catch break;
+        }
+        return .{ .peers = app.ui_peers.items, .sharing = true, .ticket = app.ticket };
+    }
+
+    pub fn sessionStatus(app: *App, s: *Stringify) !void {
+        try s.beginObject();
+        try s.objectField("role");
+        try s.write(@tagName(app.role));
+        try s.objectField("user_id");
+        try s.write(app.userId());
+        const sess = app.session orelse {
+            try s.endObject();
+            return;
+        };
+        try s.objectField("ticket");
+        try s.write(app.ticket);
+        try s.objectField("revision");
+        try s.write(sess.revision());
+        try s.objectField("connected");
+        try s.write(sess.peerCount());
+        try s.objectField("sanitized");
+        try s.write(app.sanitized);
+        try s.objectField("peers");
+        try s.beginArray();
+        const ps = sess.peers(app.gpa) catch &.{};
+        defer if (ps.len > 0) app.gpa.free(ps);
+        for (ps) |*p| try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = std.mem.eql(u8, p.user_id.slice(), app.userId()), .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
+        try s.endArray();
+        try s.objectField("media");
+        try s.beginArray();
+        for (app.project.media.items) |*m| {
+            const ms = sess.mediaStatus(m.id);
+            try s.write(.{ .id = m.id, .path = m.path.slice(), .state = @tagName(ms.state), .done = ms.done, .total = ms.total, .loaded = app.media.get(m.id) != null });
+        }
+        try s.endArray();
+        try s.endObject();
     }
 
     // ------------------------------------------------------------ session folders
@@ -621,6 +1094,7 @@ pub const App = struct {
         try app.engine.setProjectDir(Io.Dir.cwd(), f);
         app.gpa.free(app.folder);
         app.folder = f;
+        app.plugs.folder = f;
     }
 
     // ------------------------------------------------------------ window (src/ui, WS-D)
@@ -644,6 +1118,7 @@ pub const App = struct {
             .summaries = app.summaries.provider(),
             .response = .{ .call = eqResponse },
             .palette = app.pal.provider(),
+            .plugin_params = app.plugs.provider(),
             .shape_eval = .{ .call = shapeEval },
         });
     }
@@ -680,7 +1155,7 @@ pub const App = struct {
         const w = app.win orelse return;
         app.summaries.sync(&app.project, app.media);
         app.summaries_ready.store(app.summaries.allReady(&app.project), .release);
-        const reqs = w.frame(&app.project, app.uiStatus());
+        const reqs = w.frameWith(&app.project, app.uiStatus(), app.uiPresence(w));
         for (reqs) |r| app.handleRequest(r) catch |e| {
             // e.g. a drag clamped past a core limit: the model keeps its last valid value
             std.log.debug("ui request {t} rejected: {t}", .{ r, e });
@@ -708,6 +1183,8 @@ pub const App = struct {
             .loop_end = app.loop.end,
             .meters = app.ui_meters.items,
             .master = .{ .peak = s.master_peak },
+            .message = app.message(),
+            .severity = app.msg_severity,
         };
     }
 
@@ -740,14 +1217,25 @@ pub const App = struct {
             .palette_run => |x| try app.pal.run(x.section, x.key, x.track, null),
             .palette_drop => |x| try app.pal.run(x.section, x.key, x.track, x.at),
             .preview => |x| try app.sounds.startPreview(x.key, app.engine.sample_rate),
+
             .preview_stop => {
                 app.sounds.stopPreview();
                 try app.engine.previewStop();
             },
             .copy_text => |x| if (app.win) |w| w.copyToClipboard(x.text),
             // Plugins and collaboration arrive in phase B part 2.
-            .plugin_param, .open_plugin_editor => app.say("Plugins: not yet", .{}),
-            .share, .join, .leave_session => app.say("Sharing: not yet", .{}),
+            .plugin_param => |x| app.plugs.setParam(app.engine, x.device, x.param, x.value) catch |e| app.sayWarn("plugin parameter: {t}", .{e}),
+            .open_plugin_editor => |x| {
+                const inst = app.engine.pluginInstance(x.device) orelse return app.sayWarn("That plugin is not loaded", .{});
+                inst.openEditor() catch |e| app.sayWarn("{s}: no editor ({t})", .{ inst.name, e });
+            },
+            .share => {
+                var arena = std.heap.ArenaAllocator.init(app.gpa);
+                defer arena.deinit();
+                _ = try app.sessionShare(arena.allocator());
+            },
+            .join => |j| try app.startUiLong(.{ .session_join = .{ .ticket = j.ticket } }),
+            .leave_session => try app.sessionLeave(),
         }
     }
 
@@ -840,6 +1328,11 @@ pub const App = struct {
         if (name.len > b.len) return null;
         const n = std.ascii.lowerString(&b, name);
         const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete } };
+        if (n.len == 1 and n[0] >= '0' and n[0] <= '9') {
+            var db: [8]u8 = undefined;
+            const dn = std.fmt.bufPrint(&db, "digit{c}", .{n[0]}) catch return null;
+            return std.meta.stringToEnum(ui.Key, dn);
+        }
         inline for (aliases) |a| if (std.mem.eql(u8, n, a[0])) return a[1];
         const k = std.meta.stringToEnum(ui.Key, n) orelse return null;
         return if (k == .other) null else k;
@@ -896,6 +1389,12 @@ pub const App = struct {
         app.uiStep();
     }
 
+    pub fn typeText(app: *App, text: []const u8) !void {
+        const w = app.win orelse return error.Unsupported;
+        try w.inject(.{ .text = .{ .text = text } });
+        app.uiStep();
+    }
+
     pub fn screenshot(app: *App, arena: std.mem.Allocator, node: ?[]const u8) ![]u8 {
         const w = app.win orelse return error.Unsupported;
         app.uiStep();
@@ -910,7 +1409,7 @@ const Retiring = struct { store: *io_mod.MediaStore, seq: u64 };
 /// the app's MediaStore, which is append-only with immutable buffers and is not replaced while
 /// a long job runs: opens are long jobs too, and run one at a time).
 const Long = struct {
-    const Kind = enum { render, save, open, als };
+    const Kind = enum { render, save, open, als, join };
 
     kind: Kind,
     job: *mcp.Job,
@@ -935,6 +1434,12 @@ const Long = struct {
     /// Result JSON built by the worker (owned), and a status-line summary.
     result_json: ?[]u8 = null,
     message: []u8 = &.{},
+    /// render: graph + plugin instances prepared on the main thread (destroyed there too).
+    offline: ?*engine.Offline = null,
+    /// join: the new session (owned until handed to the App), identity and network.
+    session: ?*collab.Session = null,
+    ident: collab.Identity = .{ .user_id = "", .name = "" },
+    network: collab.Network = .n0,
 
     fn start(app: *App, job: *mcp.Job) !*Long {
         const gpa = app.gpa;
@@ -944,6 +1449,7 @@ const Long = struct {
             .save => .save,
             .open => .open,
             .open_als => .als,
+            .session_join => .join,
             else => unreachable,
         }, .job = job, .io = app.io, .gpa = gpa };
         errdefer l.destroy(gpa);
@@ -955,8 +1461,15 @@ const Long = struct {
                 l.project = try app.project.clone(gpa);
                 l.store = app.media;
                 l.old_folder = try gpa.dupe(u8, app.folder);
+                // plugin instances for the render load here (main-thread rules); the worker renders
+                l.offline = try engine.Offline.prepare(gpa, &l.project, l.store, app.off_loader.loader());
             },
             .save => |path| {
+                // plugin states → plugins/<hash>.bin in the target folder, recorded in the project
+                var changes: std.ArrayList(plugin_ctl.PluginCtl.StateChange) = .empty;
+                defer changes.deinit(gpa);
+                app.plugs.saveStates(app.engine, &app.project, path, &changes) catch |e| std.log.warn("plugin states not saved: {t}", .{e});
+                for (changes.items) |c| _ = app.applyCommand(.{ .set_plugin_state = .{ .device = c.device, .state_path = c.path } }) catch {};
                 l.path = try gpa.dupe(u8, path);
                 l.old_folder = try gpa.dupe(u8, app.folder);
                 l.same_folder = std.mem.eql(u8, std.mem.trimEnd(u8, path, "/"), std.mem.trimEnd(u8, app.folder, "/"));
@@ -964,6 +1477,13 @@ const Long = struct {
                 l.steps = @intCast(1 + (if (l.same_folder) 0 else app.project.media.items.len));
             },
             .open => |path| l.path = try gpa.dupe(u8, path),
+            .session_join => |o| {
+                l.old_folder = try gpa.dupe(u8, o.ticket); // the ticket
+                l.path = if (o.folder) |f| try gpa.dupe(u8, f) else try freeFolder(gpa, app.io, app.folder, "Shared");
+                if (hasProjectAt(app.io, l.path)) return error.AlreadyExists;
+                l.ident = app.identity(); // borrowed from the App (outlives the job)
+                l.network = app.collab_network;
+            },
             .open_als => |o| {
                 l.old_folder = try gpa.dupe(u8, o.path); // the .als
                 l.path = if (o.folder) |f| try gpa.dupe(u8, f) else try alsFolder(gpa, app.io, app.folder, o.path);
@@ -985,6 +1505,8 @@ const Long = struct {
         gpa.free(l.old_folder);
         if (l.result_json) |j| gpa.free(j);
         gpa.free(l.message);
+        if (l.session) |s| s.close();
+        if (l.offline) |o| o.destroy();
         gpa.destroy(l);
     }
 
@@ -1008,10 +1530,24 @@ const Long = struct {
         const cwd = Io.Dir.cwd();
         switch (l.kind) {
             .render => {
-                _ = try engine.renderOfflineToProgress(l.gpa, l.io, &l.project, l.store, l.range, cwd, l.path, &l.render_progress);
+                _ = try l.offline.?.renderTo(l.io, l.range, cwd, l.path, &l.render_progress);
                 try l.credits();
             },
             .als => try l.importAls(),
+            .join => {
+                try cwd.createDirPath(l.io, l.path);
+                const s = try collab.Session.joinWith(l.gpa, l.path, l.ident, l.old_folder, .{ .network = l.network });
+                l.session = s;
+                _ = try s.materialize(&l.project);
+                _ = sanitize.sanitize(&l.project);
+                const store = try l.gpa.create(io_mod.MediaStore);
+                store.* = io_mod.MediaStore.init(l.gpa, l.io);
+                l.store = store;
+                l.store_owned = true;
+                s.syncMedia();
+                l.result_json = try std.json.Stringify.valueAlloc(l.gpa, .{ .ok = true, .path = l.path, .tracks = l.project.tracks.items.len, .media = l.project.media.items.len }, .{});
+                l.message = try std.fmt.allocPrint(l.gpa, "Joined: {d} tracks; {d} media file(s) on the way", .{ l.project.tracks.items.len, l.project.media.items.len });
+            },
             .save => {
                 if (!l.same_folder) for (l.project.media.items) |m| {
                     defer _ = l.done_steps.fetchAdd(1, .release);
@@ -1160,6 +1696,18 @@ fn hasProjectAt(io: Io, folder: []const u8) bool {
     const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ folder, io_mod.project_file.json_name }) catch return false;
     Io.Dir.cwd().access(io, p, .{}) catch return false;
     return true;
+}
+
+/// `<dir of current project>/<stem>.3daw`, or "<stem> 2.3daw"… when taken.
+fn freeFolder(gpa: std.mem.Allocator, io: Io, current: []const u8, stem: []const u8) ![]u8 {
+    const base = std.fs.path.dirname(current) orelse ".";
+    var k: usize = 1;
+    while (k < 1000) : (k += 1) {
+        const f = if (k == 1) try std.fmt.allocPrint(gpa, "{s}/{s}.3daw", .{ base, stem }) else try std.fmt.allocPrint(gpa, "{s}/{s} {d}.3daw", .{ base, stem, k });
+        Io.Dir.cwd().access(io, f, .{}) catch return f;
+        gpa.free(f);
+    }
+    return error.AlreadyExists;
 }
 
 /// New project folder for an imported set: `<dir of current project>/<set name>.3daw`, with

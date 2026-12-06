@@ -114,6 +114,10 @@ const Scenario = struct {
 
     fn run(s: *Scenario) void {
         s.result = s.steps();
+        if (s.result) |_| {} else |e| {
+            std.debug.print("[app-ui] scenario failed: {t}\n", .{e});
+            if (@errorReturnTrace()) |t| std.debug.dumpErrorReturnTrace(t);
+        }
         s.done.store(true, .release);
     }
 
@@ -225,6 +229,28 @@ const Scenario = struct {
         try testing.expect(state(node(t, last_mute).?, "visible").bool);
         std.debug.print("[ui m2] ui_click off-screen mute: scrolled by {d:.0} px, muted\n", .{num(rc.get("scrolled").?.array.items[1])});
         try c.shot("05-m2-scrolled.png");
+
+        // 8. (M2 D50) ⌘K: Cmd+K opens it, `o:` scopes to online sounds, Esc goes back to All
+        _ = try c.call("ui_key", .{ .key = "k", .cmd = true });
+        t = try c.tree();
+        try testing.expect(node(t, "palette") != null);
+        _ = try c.call("ui_type", .{ .text = "o:kick" });
+        t = try c.tree();
+        try testing.expectEqualStrings("online", state(node(t, "palette").?, "scope").string);
+        try testing.expectEqualStrings("kick", node(t, "palette.field").?.get("value").?.object.get("current").?.string);
+        try c.shot("06-palette-online.png");
+        _ = try c.call("ui_key", .{ .key = "escape" });
+        t = try c.tree();
+        try testing.expectEqualStrings("all", state(node(t, "palette").?, "scope").string);
+        // Esc keeps the text ("kick"): clear it, then search All for the tracks named "Many"
+        for (0..4) |_| _ = try c.call("ui_key", .{ .key = "backspace" });
+        _ = try c.call("ui_type", .{ .text = "many" });
+        t = try c.tree();
+        std.debug.print("[ui m2] All 'many': {d} results\n", .{node(t, "palette").?.get("value").?.object.get("results").?.integer});
+        try testing.expect(node(t, "palette.item.0") != null);
+        _ = try c.call("ui_key", .{ .key = "escape" });
+        t = try c.tree();
+        try testing.expect(node(t, "palette") == null);
     }
 };
 
@@ -262,7 +288,7 @@ test "app-ui: windowed app driven over MCP (click, keys, tree, screenshots)" {
     try Io.Dir.cwd().createDirPath(io, shots_dir);
 
     var fb: [std.fs.max_path_bytes]u8 = undefined;
-    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.bufPrint(&fb, "{s}/UiTest.3daw", .{base}), .device = .none, .sample_rate = 48_000 });
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.bufPrint(&fb, "{s}/UiTest.3daw", .{base}), .device = .none, .sample_rate = 48_000, .sound_sources = &.{}, .samples_folder = try std.fmt.allocPrint(arena_state.allocator(), "{s}/samples", .{base}), .plugins = .{ .scan = false, .marker_path = "" } });
     defer app.destroy();
     app.openWindow(.{ .float_panel = true, .width = 1280, .height = 800 }) catch |e| {
         std.debug.print("[app-ui] skipped: no window ({t})\n", .{e});

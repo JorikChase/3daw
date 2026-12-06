@@ -24,6 +24,9 @@ pub const renderToBuffersProgress = engine.renderToBuffersProgress;
 pub const renderOfflineToProgress = engine.renderOfflineToProgress;
 pub const Progress = engine.Progress;
 pub const Preview = engine.Preview;
+pub const Offline = engine.Offline;
+pub const PluginLoader = graph.PluginLoader;
+pub const plugins = graph.plugins;
 
 test {
     _ = graph;
