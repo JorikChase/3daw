@@ -1,0 +1,39 @@
+//! 3DAW plugin hosting (WS-P, R5, D8/D11/D41/D42/D46): VST3 + AU through the JUCE 9 headless C
+//! shim (dlopened), CLAP natively in Zig, crash-safe scanning in child processes, and an
+//! out-of-process sandbox with the same `Instance` API.
+//!
+//!   var host = plugins.Host.init(gpa, null);                 // reads the scan cache
+//!   const inst = try host.load(gpa, device.plugin, 48000, 512);
+//!   inst.process(ins, outs, frames);                         // audio thread
+//!   _ = inst.idle();                                         // main thread, every UI frame
+pub const types = @import("types.zig");
+pub const host = @import("host.zig");
+pub const scanner = @import("scanner.zig");
+pub const sandbox = @import("sandbox.zig");
+pub const clap = @import("clap.zig");
+pub const juce = @import("juce.zig");
+pub const editor = @import("editor.zig");
+pub const paths = @import("paths.zig");
+pub const sys = @import("sys.zig");
+
+pub const Format = types.Format;
+pub const Info = types.Info;
+pub const Param = types.Param;
+pub const Host = host.Host;
+pub const Instance = host.Instance;
+pub const LoadOptions = host.LoadOptions;
+pub const loadInfo = host.loadInfo;
+pub const Scanner = scanner.Scanner;
+pub const ScanOptions = scanner.Options;
+pub const Catalog = scanner.Catalog;
+
+/// Pumps JUCE's message loop (main thread). Instance.idle already does this per instance;
+/// call it once per frame if no plugin instance exists yet but the shim was used (scan UI).
+pub fn pump() void {
+    juce.pump(0);
+}
+
+test {
+    _ = types;
+    _ = @import("tests.zig");
+}

@@ -10,6 +10,7 @@ pub const Ctx = struct {
     io: *std.Build.Module = undefined,
     sounds: *std.Build.Module = undefined,
     collab: *std.Build.Module = undefined,
+    plugins: *std.Build.Module = undefined,
     engine: *std.Build.Module = undefined,
     mcp: *std.Build.Module = undefined,
     ui: *std.Build.Module = undefined,
