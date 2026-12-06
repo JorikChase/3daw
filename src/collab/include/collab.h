@@ -42,6 +42,15 @@ int64_t c3d_blob_has(c3d_session *s, const uint8_t hash[32]);
 int64_t c3d_blob_fetch(c3d_session *s, const uint8_t hash[32], uint64_t size, const char *dest);
 int64_t c3d_blob_status(c3d_session *s, const uint8_t hash[32], uint64_t out[2]); /* 0,1 running,2 done,-1 */
 
+/* M3: validation of incoming ops (rules built by schema.zig, format in src/validate.rs) */
+int64_t c3d_set_rules(c3d_session *s, const uint8_t *p, size_t len);
+int64_t c3d_rejected(c3d_session *s, char *buf, size_t cap); /* count; last reason into buf */
+/* M3: connection info. 0 unknown/not connected, 1 direct, 2 relay; RTT of the selected path */
+int64_t c3d_conn_info(c3d_session *s, const uint8_t peer[32], double *out_rtt_ms);
+int64_t c3d_conn_peers(c3d_session *s, uint8_t *out, size_t cap);
+int64_t c3d_endpoint_bytes(c3d_session *s, uint8_t out[32]);
+int64_t c3d_write_file(const char *path, const uint8_t *p, size_t len);
+
 int64_t c3d_now_ns(void);
 void    c3d_sleep_ms(uint32_t ms);
 void    c3d_blake3(const uint8_t *p, size_t len, uint8_t out[32]);

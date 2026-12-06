@@ -41,10 +41,11 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, blob };
+const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
 pub const project_skip: []const []const u8 = &.{ "tracks", "media", "next_id", "revision" };
-pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes" };
+pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
 fn inList(comptime list: []const []const u8, comptime name: []const u8) bool {
@@ -67,6 +68,13 @@ pub fn encode(a: Allocator, comptime T: type, v: *const T, comptime prefix: []co
 
 fn encodeOne(a: Allocator, comptime F: type, p: *const F, comptime key: []const u8, out: *Fields) Allocator.Error!void {
     if (F == P.Name) return out.append(a, .{ .key = key, .val = .{ .str = try a.dupe(u8, p.slice()) } });
+    if (F == P.ParamAddr) {
+        // one atomic value: owner and param never merge from two different writes
+        const buf = try a.alloc(u8, 12);
+        std.mem.writeInt(u64, buf[0..8], p.owner, .little);
+        std.mem.writeInt(u32, buf[8..12], p.param, .little);
+        return out.append(a, .{ .key = key, .val = .{ .bytes = buf } });
+    }
     if (F == P.Shape) {
         try encode(a, P.Shape, p, key ++ ".", &.{ "n", "points" }, out);
         const n = @min(p.n, P.max_shape_points);
@@ -111,6 +119,12 @@ pub fn decode(comptime T: type, out: *T, comptime prefix: []const u8, comptime s
 }
 
 fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Lookup) void {
+    if (F == P.ParamAddr) {
+        if (get.get(key)) |v| if (v == .bytes and v.bytes.len == 12) {
+            p.* = .{ .owner = std.mem.readInt(u64, v.bytes[0..8], .little), .param = std.mem.readInt(u32, v.bytes[8..12], .little) };
+        };
+        return;
+    }
     if (F == P.Name) {
         if (get.get(key)) |v| if (v == .str) {
             p.* = P.Name.from(v.str);
@@ -149,7 +163,7 @@ fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Look
         .int => |i| if (v == .int) {
             p.* = if (i.bits == 64) @bitCast(v.int) else (std.math.cast(F, v.int) orelse p.*);
         },
-        .float => if (v == .float) {
+        .float => if (v == .float and std.math.isFinite(v.float)) {
             p.* = @floatCast(v.float);
         },
         .@"enum" => if (v == .str) {
@@ -274,7 +288,7 @@ pub const Entity = struct { key: []const u8, f: Lookup };
 pub const Dump = struct {
     arena: std.heap.ArenaAllocator,
     project: Lookup = .empty,
-    ents: [5]std.ArrayList(Entity) = @splat(.empty),
+    ents: [n_kinds]std.ArrayList(Entity) = @splat(.empty),
     lists: std.StringHashMapUnmanaged([]const []const u8) = .empty,
 
     pub fn deinit(d: *Dump) void {
@@ -318,6 +332,24 @@ pub const Dump = struct {
 };
 
 pub const MediaInfo = struct { id: core.MediaId, hash: ?[32]u8, size: u64 };
+/// A hashed blob (plugin state): file `plugins/<key hex>.bin`, key = first 16 bytes of the hash.
+pub const BlobInfo = struct { key: [16]u8, hash: [32]u8, size: u64 };
+/// An automation lane hidden because another lane on the same parameter has a smaller id
+/// (concurrent adds). Its points are shown on `winner`.
+pub const HiddenLane = struct { id: Id, winner: Id };
+
+/// Side tables a materialize produces besides the Project.
+pub const Side = struct {
+    media: std.ArrayList(MediaInfo) = .empty,
+    blobs: std.ArrayList(BlobInfo) = .empty,
+    hidden_lanes: std.ArrayList(HiddenLane) = .empty,
+
+    pub fn deinit(x: *Side, gpa: Allocator) void {
+        x.media.deinit(gpa);
+        x.blobs.deinit(gpa);
+        x.hidden_lanes.deinit(gpa);
+    }
+};
 
 fn alive(f: *const Lookup) bool {
     const v = f.get("del") orelse return true;
@@ -356,7 +388,7 @@ fn listName(a: Allocator, comptime sub: []const u8, t: Id) ![]const u8 {
 }
 
 /// Rebuild a Project from a dump. Deterministic: depends only on the document state.
-pub fn materialize(gpa: Allocator, d: *const Dump, media_out: ?*std.ArrayList(MediaInfo)) !P.Project {
+pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
     const a = scratch.allocator();
@@ -372,11 +404,11 @@ pub fn materialize(gpa: Allocator, d: *const Dump, media_out: ?*std.ArrayList(Me
         decode(P.Media, &m, "", &.{}, &e.f);
         if (m.id == 0) continue;
         try p.media.append(gpa, m);
-        if (media_out) |mo| {
+        if (side) |sd| {
             var h: [32]u8 = undefined;
             const has = e.key.len == 64 and (std.fmt.hexToBytes(&h, e.key) catch null) != null;
             const size: u64 = if (e.f.get("size")) |v| (if (v == .int) @bitCast(v.int) else 0) else 0;
-            try mo.append(gpa, .{ .id = m.id, .hash = if (has) h else null, .size = size });
+            try sd.media.append(gpa, .{ .id = m.id, .hash = if (has) h else null, .size = size });
         }
     }
     std.mem.sort(P.Media, p.media.items, {}, struct {
@@ -447,9 +479,8 @@ pub fn materialize(gpa: Allocator, d: *const Dump, media_out: ?*std.ArrayList(Me
         for (corder) |cid| {
             var c: P.Clip = .{ .id = cid, .media = 0, .start = 0, .length = 0 };
             decode(P.Clip, &c, "", entity_skip, clips.get(cid).?.f);
-            // fades can only be invalid after a concurrent trim; clamp the same way everywhere
-            c.fade_in = std.math.clamp(c.fade_in, 0, @max(c.length, 0));
-            c.fade_out = std.math.clamp(c.fade_out, 0, @max(c.length - c.fade_in, 0));
+            // fades longer than the clip (after a trim, locally or concurrently) are kept as is,
+            // exactly like core.Project.apply's trim_clip; the engine clamps at render time
             tr.clips.appendAssumeCapacity(c);
         }
         const dorder = try ordered(a, d.lists.get(try listName(a, "devices", tid)), if (dev_g.get(tid)) |g| g.items else &.{});
@@ -467,7 +498,137 @@ pub fn materialize(gpa: Allocator, d: *const Dump, media_out: ?*std.ArrayList(Me
             tr.lanes.appendAssumeCapacity(l);
         }
     }
+    try materializeM3(gpa, a, d, &p, &tracks, side);
+    if (side) |sd| for (d.ents[@intFromEnum(Kind.blob)].items) |*e| {
+        if (!alive(&e.f) or e.key.len != 32) continue;
+        var key: [16]u8 = undefined;
+        _ = std.fmt.hexToBytes(&key, e.key) catch continue;
+        const hv = e.f.get("hash") orelse continue;
+        if (hv != .bytes or hv.bytes.len != 32) continue;
+        const size: u64 = if (e.f.get("size")) |v| (if (v == .int) @bitCast(v.int) else 0) else 0;
+        try sd.blobs.append(gpa, .{ .key = key, .hash = hv.bytes[0..32].*, .size = size });
+    };
     return p;
+}
+
+fn addrKey(a: P.ParamAddr) u128 {
+    return (@as(u128, a.owner) << 32) | a.param;
+}
+
+/// Automation lanes, points, modulators and routes (M3). Runs after every track has its devices so
+/// targets can be checked: a lane or route aimed at a parameter that no longer exists (its device
+/// or track was removed concurrently) is purged here, exactly like core's purge cascade.
+fn materializeM3(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project, tracks: anytype, side: ?*Side) !void {
+    const Child = struct { f: *const Lookup, track: Id };
+    const Group = std.AutoHashMapUnmanaged(Id, std.ArrayList(Id));
+
+    // automation lanes: one visible lane per parameter (smallest id wins)
+    var cands: std.ArrayList(Id) = .empty;
+    var cand_f: std.AutoHashMapUnmanaged(Id, *const Lookup) = .empty;
+    for (d.ents[@intFromEnum(Kind.auto_lane)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        if (!tracks.contains(getId(&e.f, "track"))) continue;
+        try cands.append(a, id);
+        try cand_f.put(a, id, &e.f);
+    }
+    std.mem.sort(Id, cands.items, {}, lessId);
+    var alanes: std.AutoHashMapUnmanaged(Id, Child) = .empty;
+    var alane_g: Group = .empty;
+    var winner_of: std.AutoHashMapUnmanaged(u128, Id) = .empty;
+    var hidden: std.AutoHashMapUnmanaged(Id, Id) = .empty;
+    for (cands.items) |id| {
+        const f = cand_f.get(id).?;
+        var l: P.AutoLane = .{ .id = id, .addr = .{ .owner = P.none, .param = 0 } };
+        decode(P.AutoLane, &l, "", entity_skip, f);
+        if (!p.paramExists(l.addr)) continue;
+        const w = try winner_of.getOrPut(a, addrKey(l.addr));
+        if (w.found_existing) {
+            try hidden.put(a, id, w.value_ptr.*);
+            if (side) |sd| try sd.hidden_lanes.append(gpa, .{ .id = id, .winner = w.value_ptr.* });
+            continue;
+        }
+        w.value_ptr.* = id;
+        const t = getId(f, "track");
+        try alanes.put(a, id, .{ .f = f, .track = t });
+        const g = try alane_g.getOrPutValue(a, t, .empty);
+        try g.value_ptr.append(a, id);
+    }
+
+    // points follow their lane (or the lane that won over it)
+    const PointChild = struct { f: *const Lookup, track: Id, lane: Id };
+    var points: std.AutoHashMapUnmanaged(Id, PointChild) = .empty;
+    var point_g: Group = .empty;
+    for (d.ents[@intFromEnum(Kind.auto_point)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        var lane = getId(&e.f, "lane");
+        if (!alanes.contains(lane)) lane = hidden.get(lane) orelse continue;
+        const t = alanes.get(lane).?.track;
+        try points.put(a, id, .{ .f = &e.f, .track = t, .lane = lane });
+        const g = try point_g.getOrPutValue(a, t, .empty);
+        try g.value_ptr.append(a, id);
+    }
+
+    var mods: std.AutoHashMapUnmanaged(Id, Child) = .empty;
+    var mod_g: Group = .empty;
+    for (d.ents[@intFromEnum(Kind.modulator)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        const t = getId(&e.f, "track");
+        if (!tracks.contains(t)) continue;
+        try mods.put(a, id, .{ .f = &e.f, .track = t });
+        const g = try mod_g.getOrPutValue(a, t, .empty);
+        try g.value_ptr.append(a, id);
+    }
+
+    var routes: std.AutoHashMapUnmanaged(Id, Child) = .empty;
+    var route_g: Group = .empty;
+    for (d.ents[@intFromEnum(Kind.route)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        const m = mods.get(getId(&e.f, "modulator")) orelse continue;
+        var r: P.Route = .{ .id = id, .modulator = P.none, .addr = .{ .owner = P.none, .param = 0 } };
+        decode(P.Route, &r, "", entity_skip, &e.f);
+        if (!p.paramExists(r.addr)) continue;
+        try routes.put(a, id, .{ .f = &e.f, .track = m.track });
+        const g = try route_g.getOrPutValue(a, m.track, .empty);
+        try g.value_ptr.append(a, id);
+    }
+
+    for (p.tracks.items) |*tr| {
+        const tid = tr.id;
+        const lo = try ordered(a, d.lists.get(try listName(a, "auto_lanes", tid)), if (alane_g.get(tid)) |g| g.items else &.{});
+        try tr.auto_lanes.ensureTotalCapacity(gpa, lo.len);
+        for (lo) |id| {
+            var l: P.AutoLane = .{ .id = id, .addr = .{ .owner = P.none, .param = 0 } };
+            decode(P.AutoLane, &l, "", entity_skip, alanes.get(id).?.f);
+            tr.auto_lanes.appendAssumeCapacity(l);
+        }
+        const po = try ordered(a, d.lists.get(try listName(a, "auto_points", tid)), if (point_g.get(tid)) |g| g.items else &.{});
+        try tr.auto_points.ensureTotalCapacity(gpa, po.len);
+        for (po) |id| {
+            const pc = points.get(id).?;
+            var pt: P.AutoPoint = .{ .id = id, .lane = P.none, .tick = 0, .value = 0 };
+            decode(P.AutoPoint, &pt, "", entity_skip, pc.f);
+            pt.lane = pc.lane;
+            tr.auto_points.appendAssumeCapacity(pt);
+        }
+        const mo = try ordered(a, d.lists.get(try listName(a, "modulators", tid)), if (mod_g.get(tid)) |g| g.items else &.{});
+        try tr.modulators.ensureTotalCapacity(gpa, mo.len);
+        for (mo) |id| {
+            var m: P.Modulator = .{ .id = id, .kind = .lfo };
+            decode(P.Modulator, &m, "", entity_skip, mods.get(id).?.f);
+            tr.modulators.appendAssumeCapacity(m);
+        }
+        const ro = try ordered(a, d.lists.get(try listName(a, "routes", tid)), if (route_g.get(tid)) |g| g.items else &.{});
+        try tr.routes.ensureTotalCapacity(gpa, ro.len);
+        for (ro) |id| {
+            var r: P.Route = .{ .id = id, .modulator = P.none, .addr = .{ .owner = P.none, .param = 0 } };
+            decode(P.Route, &r, "", entity_skip, routes.get(id).?.f);
+            tr.routes.appendAssumeCapacity(r);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Project pair -> ops
@@ -500,11 +661,14 @@ fn fieldsOf(a: Allocator, comptime T: type, v: *const T, comptime skip: []const 
     return f.items;
 }
 
-fn sameOrder(after: []const Id, before: []const Id) bool {
+fn sameOrder(a: Allocator, after: []const Id, before: []const Id) !bool {
     // compare `before` filtered to the members of `after`
+    var members: std.AutoHashMapUnmanaged(Id, void) = .empty;
+    try members.ensureTotalCapacity(a, @intCast(after.len));
+    for (after) |x| members.putAssumeCapacity(x, {});
     var i: usize = 0;
     for (before) |b| {
-        if (std.mem.indexOfScalar(Id, after, b) == null) continue;
+        if (!members.contains(b)) continue;
         if (i >= after.len or after[i] != b) return false;
         i += 1;
     }
@@ -531,7 +695,7 @@ fn childDiff(a: Allocator, o: *Ops, comptime T: type, comptime field: []const u8
         }
         const aid = try idsOf(a, T, @field(t, field).items);
         const bid: []const Id = if (before.trackIndex(t.id)) |bi| try idsOf(a, T, @field(before.tracks.items[bi], field).items) else &.{};
-        if (!sameOrder(aid, bid)) try o.order(try listName(a, field, t.id), aid);
+        if (!try sameOrder(a, aid, bid)) try o.order(try listName(a, field, t.id), aid);
     }
     var it = bm.iterator();
     while (it.next()) |e| if (!am.contains(e.key_ptr.*)) try diffEntity(a, o, kind, e.key_ptr.*, null, null);
@@ -556,11 +720,15 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
     }
     for (before.tracks.items) |*t| if (after.trackIndex(t.id) == null) try diffEntity(a, o, .track, t.id, null, null);
     const ta = try idsOf(a, P.Track, after.tracks.items);
-    if (!sameOrder(ta, try idsOf(a, P.Track, before.tracks.items))) try o.order("order:tracks", ta);
+    if (!try sameOrder(a, ta, try idsOf(a, P.Track, before.tracks.items))) try o.order("order:tracks", ta);
 
     try childDiff(a, o, P.Clip, "clips", .clip, before, after);
     try childDiff(a, o, P.Device, "devices", .device, before, after);
     try childDiff(a, o, P.Lane, "lanes", .lane, before, after);
+    try childDiff(a, o, P.AutoLane, "auto_lanes", .auto_lane, before, after);
+    try childDiff(a, o, P.AutoPoint, "auto_points", .auto_point, before, after);
+    try childDiff(a, o, P.Modulator, "modulators", .modulator, before, after);
+    try childDiff(a, o, P.Route, "routes", .route, before, after);
 }
 
 /// Every project-level field, for seeding a fresh document.
@@ -608,7 +776,11 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
                 .clip => if (p.findClip(id)) |l| decode(P.Clip, &p.tracks.items[l.track].clips.items[l.clip], "", entity_skip, &one),
                 .device => if (p.findDevice(id)) |l| decode(P.Device, &p.tracks.items[l.track].devices.items[l.device], "", entity_skip, &one),
                 .lane => if (p.findLane(id)) |l| decode(P.Lane, &p.tracks.items[l.track].lanes.items[l.lane], "", entity_skip, &one),
-                .media => {},
+                .auto_lane => if (p.findAutoLane(id)) |l| decode(P.AutoLane, &p.tracks.items[l.track].auto_lanes.items[l.index], "", entity_skip, &one),
+                .auto_point => if (p.findAutoPoint(id)) |l| decode(P.AutoPoint, &p.tracks.items[l.track].auto_points.items[l.index], "", entity_skip, &one),
+                .modulator => if (p.findModulator(id)) |l| decode(P.Modulator, &p.tracks.items[l.track].modulators.items[l.index], "", entity_skip, &one),
+                .route => if (p.findRoute(id)) |l| decode(P.Route, &p.tracks.items[l.track].routes.items[l.index], "", entity_skip, &one),
+                .media, .blob => {},
             }
         },
         'O' => {
@@ -651,6 +823,198 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (t.clips.items) |*c| try canonFields(a, &out, " clip", c.id, try fieldsOf(a, P.Clip, c, entity_skip, null));
         for (t.devices.items) |*d| try canonFields(a, &out, " device", d.id, try fieldsOf(a, P.Device, d, entity_skip, null));
         for (t.lanes.items) |*l| try canonFields(a, &out, " lane", l.id, try fieldsOf(a, P.Lane, l, entity_skip, null));
+        for (t.auto_lanes.items) |*l| try canonFields(a, &out, " auto_lane", l.id, try fieldsOf(a, P.AutoLane, l, entity_skip, null));
+        for (t.auto_points.items) |*x| try canonFields(a, &out, " auto_point", x.id, try fieldsOf(a, P.AutoPoint, x, entity_skip, null));
+        for (t.modulators.items) |*m| try canonFields(a, &out, " modulator", m.id, try fieldsOf(a, P.Modulator, m, entity_skip, null));
+        for (t.routes.items) |*r| try canonFields(a, &out, " route", r.id, try fieldsOf(a, P.Route, r, entity_skip, null));
     }
     return gpa.dupe(u8, out.items);
+}
+
+// ---------------------------------------------------------------- validation rules for libcollab
+
+/// One rule per (kind, key pattern), derived from the core types by reflection (types, enum
+/// names, integer widths) plus the value limits `core.Project.apply` enforces (`limit` below).
+/// Sent to libcollab with `c3d_set_rules`; remote ops that break a rule are rejected (validate.rs).
+const RuleWriter = struct {
+    buf: std.ArrayList(u8) = .empty,
+    a: Allocator,
+    count_at: usize = 0,
+    count: u32 = 0,
+
+    fn raw(w: *RuleWriter, bytes: []const u8) !void {
+        try w.buf.appendSlice(w.a, bytes);
+    }
+    fn int(w: *RuleWriter, comptime T: type, v: T) !void {
+        var b: [@sizeOf(T)]u8 = undefined;
+        std.mem.writeInt(T, &b, v, .little);
+        try w.raw(&b);
+    }
+    fn str(w: *RuleWriter, s: []const u8) !void {
+        try w.int(u32, @intCast(s.len));
+        try w.raw(s);
+    }
+    fn begin(w: *RuleWriter, kind: []const u8) !void {
+        try w.str(kind);
+        w.count_at = w.buf.items.len;
+        w.count = 0;
+        try w.int(u32, 0);
+    }
+    fn end(w: *RuleWriter) void {
+        std.mem.writeInt(u32, w.buf.items[w.count_at..][0..4], w.count, .little);
+    }
+    fn key(w: *RuleWriter, k: []const u8, tag: u8) !void {
+        try w.str(k);
+        try w.raw(&.{tag});
+        w.count += 1;
+    }
+    fn intRule(w: *RuleWriter, k: []const u8, lo: i64, hi: i64) !void {
+        try w.key(k, 2);
+        try w.int(i64, lo);
+        try w.int(i64, hi);
+    }
+    fn floatRule(w: *RuleWriter, k: []const u8, lo: f64, hi: f64, flags: u8) !void {
+        try w.key(k, 3);
+        try w.int(u64, @bitCast(lo));
+        try w.int(u64, @bitCast(hi));
+        try w.raw(&.{flags});
+    }
+    fn refRule(w: *RuleWriter, k: []const u8, zero: bool, kinds: []const []const u8) !void {
+        try w.key(k, 6);
+        try w.raw(&.{@intFromBool(zero)});
+        try w.int(u32, @intCast(kinds.len));
+        for (kinds) |x| try w.str(x);
+    }
+};
+
+const Limit = union(enum) { float: struct { f64, f64, u8 }, int: struct { i64, i64 }, ref: struct { bool, []const []const u8 } };
+const max_i64 = std.math.maxInt(i64);
+const shape_limits = .{
+    .{ "shape.free_hz", Limit{ .float = .{ 0, 200, 1 } } },
+    .{ "shape.depth", Limit{ .float = .{ 0, 1, 0 } } },
+    .{ "shape.phase", Limit{ .float = .{ 0, 1, 2 } } },
+};
+
+/// Value limits from core.Project.apply (and reference fields), per kind and key pattern.
+fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
+    const table = .{
+        .{ "project", "tempo_bpm", Limit{ .float = .{ 20, 999, 0 } } },
+        .{ "project", "sample_rate", Limit{ .float = .{ 0, 1e6, 1 } } },
+        .{ "project", "beats_per_bar", Limit{ .int = .{ 1, 255 } } },
+        .{ "track", "gain_db", Limit{ .float = .{ -150, 24, 0 } } },
+        .{ "track", "pan", Limit{ .float = .{ -1, 1, 0 } } },
+        .{ "clip", "gain_db", Limit{ .float = .{ -150, 24, 0 } } },
+        .{ "clip", "length", Limit{ .int = .{ 1, max_i64 } } },
+        .{ "clip", "fade_in", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "clip", "fade_out", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "clip", "media", Limit{ .ref = .{ false, &.{"media_id"} } } },
+        .{ "device", "eq#.freq_hz", Limit{ .float = .{ 10, 30_000, 0 } } },
+        .{ "device", "eq#.gain_db", Limit{ .float = .{ -30, 30, 0 } } },
+        .{ "device", "eq#.q", Limit{ .float = .{ 0.01, 40, 1 } } },
+        .{ "device", "eq#.slope_db", Limit{ .int = .{ 6, 96 } } },
+        .{ "lane", "clip", Limit{ .ref = .{ true, &.{"clip"} } } },
+        .{ "auto_point", "lane", Limit{ .ref = .{ false, &.{"auto_lane"} } } },
+        .{ "auto_point", "tick", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "auto_point", "value", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "auto_point", "bend", Limit{ .float = .{ -1, 1, 0 } } },
+        .{ "modulator", "value", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "modulator", "smooth_ms", Limit{ .float = .{ 0, 5000, 0 } } },
+        .{ "modulator", "source", Limit{ .ref = .{ true, &.{"track"} } } },
+        .{ "route", "modulator", Limit{ .ref = .{ false, &.{"modulator"} } } },
+        .{ "route", "depth", Limit{ .float = .{ -1, 1, 0 } } },
+        .{ "media", "sample_rate", Limit{ .float = .{ 0, 1e6, 1 } } },
+    };
+    inline for (table) |e| if (comptime std.mem.eql(u8, e[0], kind) and std.mem.eql(u8, e[1], k)) return e[2];
+    inline for (shape_limits) |e| if (comptime std.mem.eql(u8, e[0], k)) return e[1];
+    return null;
+}
+
+fn ruleFields(w: *RuleWriter, comptime kind: []const u8, comptime T: type, comptime prefix: []const u8, comptime skip: []const []const u8) !void {
+    inline for (std.meta.fields(T)) |f| {
+        if (comptime inList(skip, f.name)) continue;
+        try ruleOne(w, kind, f.type, prefix ++ f.name);
+    }
+}
+
+fn ruleOne(w: *RuleWriter, comptime kind: []const u8, comptime F: type, comptime k: []const u8) !void {
+    if (comptime limit(kind, k)) |l| switch (l) {
+        .float => |x| return w.floatRule(k, x[0], x[1], x[2]),
+        .int => |x| return w.intRule(k, x[0], x[1]),
+        .ref => |x| return w.refRule(k, x[0], x[1]),
+    };
+    if (F == P.Name) {
+        try w.key(k, 5);
+        return w.int(u32, @sizeOf(@FieldType(P.Name, "buf")));
+    }
+    if (F == P.ParamAddr) return w.key(k, 8);
+    if (F == P.Shape) {
+        try ruleFields(w, kind, P.Shape, k ++ ".", &.{ "n", "points" });
+        return w.key(k ++ ".pts", 7);
+    }
+    switch (@typeInfo(F)) {
+        .bool => try w.key(k, 1),
+        .int => |i| {
+            if (i.bits == 64) return w.intRule(k, if (i.signedness == .signed) std.math.minInt(i64) else 0, max_i64);
+            try w.intRule(k, std.math.minInt(F), std.math.maxInt(F));
+        },
+        .float => try w.floatRule(k, -std.math.floatMax(f64), std.math.floatMax(f64), 0),
+        .@"enum", .optional => {
+            const E = if (@typeInfo(F) == .optional) @typeInfo(F).optional.child else F;
+            try w.key(k, 4);
+            try w.raw(&.{@intFromBool(@typeInfo(F) == .optional)});
+            const names = comptime std.meta.fieldNames(E);
+            try w.int(u32, names.len);
+            inline for (names) |n| try w.str(n);
+        },
+        .@"struct" => try ruleFields(w, kind, F, k ++ ".", &.{}),
+        .array => |arr| try ruleOne(w, kind, arr.child, k ++ "#"),
+        else => @compileError("collab rules: unsupported field type " ++ @typeName(F)),
+    }
+}
+
+/// The rules blob for `c3d_set_rules`. Caller frees.
+pub fn rules(gpa: Allocator) ![]u8 {
+    var w: RuleWriter = .{ .a = gpa };
+    errdefer w.buf.deinit(gpa);
+    try w.int(u32, n_kinds + 1);
+    try w.begin("project");
+    try ruleFields(&w, "project", P.Project, "", project_skip);
+    w.end();
+    const Spec = struct { []const u8, type, []const []const u8, bool };
+    const specs = .{
+        Spec{ "track", P.Track, track_skip, false },
+        Spec{ "clip", P.Clip, entity_skip, true },
+        Spec{ "device", P.Device, entity_skip, true },
+        Spec{ "lane", P.Lane, entity_skip, true },
+        Spec{ "media", P.Media, &.{}, false },
+        Spec{ "auto_lane", P.AutoLane, entity_skip, true },
+        Spec{ "auto_point", P.AutoPoint, entity_skip, true },
+        Spec{ "modulator", P.Modulator, entity_skip, true },
+        Spec{ "route", P.Route, entity_skip, true },
+    };
+    inline for (specs) |sp| {
+        try w.begin(sp[0]);
+        if (sp[3]) try w.refRule("track", false, &.{"track"});
+        try ruleFields(&w, sp[0], sp[1], "", sp[2]);
+        if (comptime std.mem.eql(u8, sp[0], "media")) try w.intRule("size", 0, max_i64);
+        w.end();
+    }
+    try w.begin("blob");
+    try w.key("hash", 9);
+    try w.int(u32, 32);
+    try w.intRule("size", 0, max_i64);
+    w.end();
+    return w.buf.toOwnedSlice(gpa);
+}
+
+/// Blob entity ops (plugin state etc.): key = first 16 bytes of the BLAKE3 hash, hex.
+pub fn blobOps(gpa: Allocator, hash: *const [32]u8, size: u64, o: *Ops) !void {
+    var kb: [32]u8 = undefined;
+    const key = std.fmt.bufPrint(&kb, "{x}", .{hash[0..16]}) catch unreachable;
+    var nb: [40]u8 = undefined;
+    const name = std.fmt.bufPrint(&nb, "blob:{s}", .{key}) catch unreachable;
+    _ = gpa;
+    try o.set("idx:blob", key, .{ .boolean = true });
+    try o.set(name, "hash", .{ .bytes = hash });
+    try o.set(name, "size", .{ .int = @bitCast(size) });
 }

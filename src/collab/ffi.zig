@@ -46,3 +46,10 @@ pub extern fn c3d_now_ns() i64;
 pub extern fn c3d_sleep_ms(ms: u32) void;
 pub extern fn c3d_blake3(p: [*]const u8, len: usize, out: *[32]u8) void;
 pub extern fn c3d_random(out: [*]u8, len: usize) void;
+
+pub extern fn c3d_set_rules(s: *Handle, p: [*]const u8, len: usize) i64;
+pub extern fn c3d_rejected(s: *Handle, buf: ?[*]u8, cap: usize) i64;
+pub extern fn c3d_conn_info(s: *Handle, peer: *const [32]u8, out_rtt_ms: *f64) i64;
+pub extern fn c3d_conn_peers(s: *Handle, out: [*]u8, cap: usize) i64;
+pub extern fn c3d_endpoint_bytes(s: *Handle, out: *[32]u8) i64;
+pub extern fn c3d_write_file(path: [*:0]const u8, p: [*]const u8, len: usize) i64;

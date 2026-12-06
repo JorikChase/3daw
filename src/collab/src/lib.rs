@@ -31,6 +31,8 @@
 //! vector), UPDATE (Loro bytes), EPH (presence bytes), RESYNC. Every peer re-broadcasts what it
 //! imports. The blobs ALPN only serves endpoints that passed AUTH (either direction).
 
+mod validate;
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
@@ -60,7 +62,8 @@ const K_AUTH: u8 = 0x10;
 const K_AUTH_OK: u8 = 0x11;
 const K_AUTH_FAIL: u8 = 0x12;
 const MAX_FRAME: usize = 256 << 20;
-const KINDS: [&str; 5] = ["track", "clip", "device", "lane", "media"];
+const KINDS: [&str; 10] = ["track", "clip", "device", "lane", "media", "auto_lane", "auto_point", "modulator", "route", "blob"];
+const SUBS: [&str; 7] = ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes"];
 
 pub const E_ARG: i64 = -2;
 pub const E_TICKET: i64 = -3;
@@ -101,6 +104,13 @@ struct Shared {
     me: OnceLock<EndpointId>,
     updates_in: AtomicU64,
     fetches: Mutex<HashMap<[u8; 32], Fetch>>,
+    /// Mirror of `doc` used to try remote updates before they reach `doc` (validate.rs).
+    shadow: Mutex<LoroDoc>,
+    seen: Mutex<validate::Seen>,
+    rules: Mutex<Option<validate::Rules>>,
+    rejected: AtomicU64,
+    last_reject: Mutex<String>,
+    conns: Mutex<HashMap<EndpointId, Connection>>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -169,7 +179,9 @@ impl ProtocolHandler for Handler {
             return Ok(());
         }
         sh.authed.lock().unwrap().insert(remote);
-        run_conn(sh, send, recv).await;
+        sh.conns.lock().unwrap().insert(remote, conn.clone());
+        run_conn(sh.clone(), send, recv).await;
+        forget_conn(&sh, &remote);
         conn.closed().await;
         Ok(())
     }
@@ -211,8 +223,36 @@ async fn read_frame(recv: &mut RecvStream) -> anyhow::Result<(u8, Vec<u8>)> {
     Ok((hdr[0], buf))
 }
 
-fn import_remote(sh: &Shared, payload: &[u8]) -> bool {
+fn json_span(d: &LoroDoc, from: &VersionVector, to: &VersionVector) -> Vec<loro::JsonChange> {
+    d.export_json_updates_without_peer_compression(from, to).map(|j| j.changes).unwrap_or_default()
+}
+
+/// Import remote bytes. Untrusted bytes go through the shadow doc first and every new op is
+/// validated (validate.rs); a failing update is dropped whole and counted.
+fn import_remote(sh: &Shared, payload: &[u8], trusted: bool) -> bool {
     let _g = sh.edit.lock().unwrap();
+    {
+        let mut shadow = sh.shadow.lock().unwrap();
+        let before = shadow.oplog_vv();
+        let verdict = match shadow.import_with(payload, "remote") {
+            Err(e) => Err(format!("import: {e}")),
+            Ok(_) => {
+                let changes = json_span(&shadow, &before, &shadow.oplog_vv());
+                let mut seen = sh.seen.lock().unwrap();
+                seen.merge(validate::collect(&changes));
+                match (&*sh.rules.lock().unwrap(), trusted) {
+                    (Some(r), false) => validate::validate(r, &seen, &changes),
+                    _ => Ok(()),
+                }
+            }
+        };
+        if let Err(why) = verdict {
+            sh.rejected.fetch_add(1, Ordering::Release);
+            *sh.last_reject.lock().unwrap() = why;
+            *shadow = sh.doc.fork();
+            return false;
+        }
+    }
     let before = sh.doc.oplog_vv();
     if sh.doc.import_with(payload, "remote").is_err() {
         return false;
@@ -273,7 +313,7 @@ async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {
                 let _ = out_tx.send((K_HELLO, Arc::new(sh.doc.oplog_vv().encode())));
             }
             K_UPDATE => {
-                if import_remote(&sh, &payload) {
+                if import_remote(&sh, &payload, false) {
                     sh.updates_in.fetch_add(1, Ordering::Release);
                     let _ = sh.tx.send((id, K_UPDATE, Arc::new(payload)));
                 }
@@ -290,6 +330,10 @@ async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {
     fwd.abort();
     writer.abort();
     sh.peers.fetch_sub(1, Ordering::Relaxed);
+}
+
+fn forget_conn(sh: &Shared, remote: &EndpointId) {
+    sh.conns.lock().unwrap().remove(remote);
 }
 
 // ---------------------------------------------------------------- byte codec
@@ -417,13 +461,13 @@ fn dump_list(o: &mut Vec<u8>, name: &str, l: &LoroMovableList) {
 /// is kept, so a single drag becomes a single `mov` (concurrent moves of other items survive).
 fn order_list(list: &LoroMovableList, target: &[&str]) -> loro::LoroResult<()> {
     let cur = list_ids(list);
-    let first = |ids: &[String], t: &str| ids.iter().position(|x| x == t);
     // positions of present targets, in target order
-    let present: Vec<(usize, usize)> = target
-        .iter()
-        .enumerate()
-        .filter_map(|(ti, t)| first(&cur, t).map(|p| (ti, p)))
-        .collect();
+    let mut first_pos: HashMap<&str, usize> = HashMap::with_capacity(cur.len());
+    for (i, x) in cur.iter().enumerate() {
+        first_pos.entry(x.as_str()).or_insert(i);
+    }
+    let present: Vec<(usize, usize)> = target.iter().enumerate().filter_map(|(ti, t)| first_pos.get(*t).map(|&p| (ti, p))).collect();
+    drop(first_pos);
     // LIS over list positions -> set of target indices to keep in place
     let n = present.len();
     let mut tails: Vec<usize> = Vec::new(); // indices into present
@@ -451,11 +495,25 @@ fn order_list(list: &LoroMovableList, target: &[&str]) -> loro::LoroResult<()> {
             i = prev[i];
         }
     }
-    // Walk the target; anchor = list index of the previous target id.
+    // Walk the target; anchor = list index of the previous target id. `ids` mirrors the list.
+    let mut ids = cur;
+    // first-occurrence index, rebuilt only after a mutation (appending one id stays O(n))
+    let index = |ids: &[String]| {
+        let mut m: HashMap<String, usize> = HashMap::with_capacity(ids.len());
+        for (i, x) in ids.iter().enumerate() {
+            m.entry(x.clone()).or_insert(i);
+        }
+        m
+    };
+    let mut pos = index(&ids);
+    let mut dirty = false;
     let mut anchor: Option<usize> = None;
     for (ti, t) in target.iter().enumerate() {
-        let ids = list_ids(list);
-        let at = first(&ids, t);
+        if dirty {
+            pos = index(&ids);
+            dirty = false;
+        }
+        let at = pos.get(*t).copied();
         if keep.contains(&ti) {
             anchor = at;
             continue;
@@ -464,17 +522,26 @@ fn order_list(list: &LoroMovableList, target: &[&str]) -> loro::LoroResult<()> {
         match at {
             Some(p) if p == want => anchor = Some(p),
             Some(p) => {
-                // `mov(from, to)`: `to` is the index after removal
-                let to = if p < want { want - 1 } else { want };
-                // never move before an earlier kept anchor: when no anchor, put it before the
-                // first kept target that follows instead of at 0 (keeps foreign items in place)
-                let to = if anchor.is_none() { next_kept_pos(&ids, target, ti, &keep).map_or(to, |k| if p < k { k - 1 } else { k }) } else { to };
+                // `mov(from, to)`: `to` is the index after removal. With no anchor yet, put it
+                // before the next kept target instead of at 0 (keeps foreign items in place).
+                let to = if anchor.is_none() {
+                    next_kept_pos(&ids, target, ti, &keep).map_or(if p < want { want - 1 } else { want }, |k| if p < k { k - 1 } else { k })
+                } else if p < want {
+                    want - 1
+                } else {
+                    want
+                };
                 list.mov(p, to)?;
+                let v = ids.remove(p);
+                ids.insert(to, v);
+                dirty = true;
                 anchor = Some(to);
             }
             None => {
                 let to = if anchor.is_none() { next_kept_pos(&ids, target, ti, &keep).unwrap_or(ids.len()) } else { want };
                 list.insert(to, *t)?;
+                ids.insert(to, t.to_string());
+                dirty = true;
                 anchor = Some(to);
             }
         }
@@ -490,7 +557,7 @@ fn next_kept_pos(ids: &[String], target: &[&str], ti: usize, keep: &HashSet<usiz
         .and_then(|(_, t)| ids.iter().position(|x| x == t))
 }
 
-fn apply_ops(doc: &LoroDoc, ops: &[u8]) -> Option<()> {
+fn apply_ops(doc: &LoroDoc, ops: &[u8], seen: &mut validate::Seen) -> Option<()> {
     let mut r = Rd { b: ops, p: 0 };
     while r.p < ops.len() {
         match r.u8()? {
@@ -498,6 +565,15 @@ fn apply_ops(doc: &LoroDoc, ops: &[u8]) -> Option<()> {
                 let map = r.str()?;
                 let key = r.str()?;
                 let v = r.value()?;
+                if let Some(kind) = map.strip_prefix("idx:") {
+                    if let Ok(id) = key.parse::<u64>() {
+                        seen.ids.entry(kind.to_string()).or_default().insert(id);
+                    }
+                } else if map.starts_with("media:") && key == "id" {
+                    if let LoroValue::I64(i) = v {
+                        seen.media.insert(i);
+                    }
+                }
                 doc.get_map(map).insert(key, v).ok()?;
             }
             b'O' => {
@@ -604,9 +680,19 @@ pub extern "C" fn c3d_open(mode: u32, secret_key: *const u8, blob_dir: *const c_
         me: OnceLock::new(),
         updates_in: AtomicU64::new(0),
         fetches: Mutex::new(HashMap::new()),
+        shadow: Mutex::new(LoroDoc::new()),
+        seen: Mutex::new(validate::Seen::default()),
+        rules: Mutex::new(None),
+        rejected: AtomicU64::new(0),
+        last_reject: Mutex::new(String::new()),
+        conns: Mutex::new(HashMap::new()),
     });
     let tx1 = sh.tx.clone();
+    let shw = Arc::downgrade(&sh);
     let s1 = sh.doc.subscribe_local_update(Box::new(move |b| {
+        if let Some(s) = shw.upgrade() {
+            let _ = s.shadow.lock().unwrap().import(b); // keep the shadow in step
+        }
         let _ = tx1.send((0, K_UPDATE, Arc::new(b.clone())));
         true
     }));
@@ -766,10 +852,12 @@ pub extern "C" fn c3d_join(s: *mut Session, ticket: *const c_char, timeout_ms: u
             Err(_) => return Err(E_TIMEOUT),
         }
         sh.authed.lock().unwrap().insert(remote);
+        sh.conns.lock().unwrap().insert(remote, conn.clone());
         let before = sh.updates_in.load(Ordering::Acquire);
         let sh2 = sh.clone();
         tokio::spawn(async move {
-            run_conn(sh2, send, recv).await;
+            run_conn(sh2.clone(), send, recv).await;
+            forget_conn(&sh2, &remote);
             drop(conn);
         });
         // initial sync: the host answers our HELLO with one UPDATE
@@ -813,7 +901,7 @@ pub extern "C" fn c3d_apply(s: *mut Session, ops: *const u8, len: usize, origin:
     let s = sess!(s);
     let origin = unsafe { cstr(origin) }.unwrap_or("sys:");
     let _g = s.sh.edit.lock().unwrap();
-    let ok = apply_ops(&s.sh.doc, unsafe { bytes(ops, len) }).is_some();
+    let ok = apply_ops(&s.sh.doc, unsafe { bytes(ops, len) }, &mut s.sh.seen.lock().unwrap()).is_some();
     s.sh.doc.set_next_commit_origin(origin);
     s.sh.doc.commit();
     s.sh.version.fetch_add(1, Ordering::Release);
@@ -839,7 +927,7 @@ pub extern "C" fn c3d_dump(s: *mut Session, out: *mut *mut u8, out_len: *mut usi
         if kind == "track" {
             dump_list(&mut o, "order:tracks", &doc.get_movable_list("order:tracks"));
             for k in &keys {
-                for sub in ["clips", "devices", "lanes"] {
+                for sub in SUBS {
                     let name = format!("order:{sub}:{k}");
                     dump_list(&mut o, &name, &doc.get_movable_list(name.as_str()));
                 }
@@ -873,7 +961,7 @@ pub extern "C" fn c3d_export(s: *mut Session, mode: u32, out: *mut *mut u8, out_
 pub extern "C" fn c3d_import(s: *mut Session, p: *const u8, len: usize) -> i64 {
     let s = sess!(s);
     let b = unsafe { bytes(p, len) };
-    if !import_remote(&s.sh, b) {
+    if !import_remote(&s.sh, b, false) {
         return E_LORO;
     }
     let _ = s.sh.tx.send((0, K_UPDATE, Arc::new(b.to_vec())));
@@ -1150,7 +1238,7 @@ pub extern "C" fn c3d_load(s: *mut Session, path: *const c_char) -> i64 {
     let s = sess!(s);
     let Some(p) = (unsafe { cstr(path) }) else { return E_ARG };
     let Ok(b) = std::fs::read(p) else { return 0 };
-    if import_remote(&s.sh, &b) { 1 } else { E_LORO }
+    if import_remote(&s.sh, &b, true) { 1 } else { E_LORO }
 }
 
 /// Cryptographic random bytes (project keys, join secrets).
@@ -1163,6 +1251,84 @@ pub extern "C" fn c3d_random(out: *mut u8, len: usize) {
         unsafe { std::ptr::copy_nonoverlapping(k.as_ptr(), out.add(filled), n) };
         filled += n;
     }
+}
+
+/// Validation rules for incoming ops (format in validate.rs). Without rules nothing is checked.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_set_rules(s: *mut Session, p: *const u8, len: usize) -> i64 {
+    let s = sess!(s);
+    match validate::Rules::parse(unsafe { bytes(p, len) }) {
+        Some(r) => {
+            *s.sh.rules.lock().unwrap() = Some(r);
+            0
+        }
+        None => E_ARG,
+    }
+}
+
+/// Number of remote updates rejected by validation; the last reason goes to `buf`.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_rejected(s: *mut Session, buf: *mut c_char, cap: usize) -> i64 {
+    let s = sess!(s);
+    let why = s.sh.last_reject.lock().unwrap().clone();
+    unsafe { out_str(&why, buf, cap) };
+    s.sh.rejected.load(Ordering::Acquire) as i64
+}
+
+/// Connection to `peer` (32-byte endpoint id): 0 not connected / unknown, 1 direct (IP path
+/// selected), 2 relay. `out_rtt_ms` = RTT of the selected path from iroh's path stats.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_conn_info(s: *mut Session, peer: *const u8, out_rtt_ms: *mut f64) -> i64 {
+    let s = sess!(s);
+    let mut k = [0u8; 32];
+    k.copy_from_slice(unsafe { bytes(peer, 32) });
+    let Ok(id) = EndpointId::from_bytes(&k) else { return E_ARG };
+    let Some(conn) = s.sh.conns.lock().unwrap().get(&id).cloned() else { return 0 };
+    let paths = conn.paths();
+    let Some(p) = paths.iter().find(|p| p.is_selected()) else { return 0 };
+    if !out_rtt_ms.is_null() {
+        unsafe { *out_rtt_ms = p.rtt().as_secs_f64() * 1000.0 };
+    }
+    if p.is_relay() { 2 } else { 1 }
+}
+
+/// Endpoint ids (32 bytes each) of connected peers into `out` (cap entries). Returns the count.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_conn_peers(s: *mut Session, out: *mut u8, cap: usize) -> i64 {
+    let s = sess!(s);
+    let conns = s.sh.conns.lock().unwrap();
+    for (i, id) in conns.keys().take(cap).enumerate() {
+        unsafe { std::ptr::copy_nonoverlapping(id.as_bytes().as_ptr(), out.add(i * 32), 32) };
+    }
+    conns.len() as i64
+}
+
+/// This peer's endpoint id as 32 bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_endpoint_bytes(s: *mut Session, out: *mut u8) -> i64 {
+    let s = sess!(s);
+    match s.sh.me.get() {
+        Some(m) => {
+            unsafe { std::ptr::copy_nonoverlapping(m.as_bytes().as_ptr(), out, 32) };
+            0
+        }
+        None => E_ARG,
+    }
+}
+
+/// Write bytes to a file (parent folders created), atomically.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_write_file(path: *const c_char, p: *const u8, len: usize) -> i64 {
+    let Some(path) = (unsafe { cstr(path) }) else { return E_ARG };
+    let path = std::path::Path::new(path);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, unsafe { bytes(p, len) }).is_err() || std::fs::rename(&tmp, path).is_err() {
+        return E_IO;
+    }
+    0
 }
 
 // ---------------------------------------------------------------- C ABI: misc

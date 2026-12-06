@@ -126,7 +126,22 @@ pub fn main() !void {
     const c = try collab.schema.canonical(gpa, &s.cur);
     defer gpa.free(c);
     kit.writeFile(out_path, c);
-    std.debug.print("[{c}] applied {d}, tracks {d}, canonical {d} bytes, rev {d}\n", .{ role, ok, s.cur.tracks.items.len, c.len, s.revision() });
+    var lanes: usize = 0;
+    var pts: usize = 0;
+    var routes: usize = 0;
+    for (s.cur.tracks.items) |t| {
+        lanes += t.auto_lanes.items.len;
+        pts += t.auto_points.items.len;
+        routes += t.routes.items.len;
+    }
+    const ps = try s.peers(gpa);
+    defer gpa.free(ps);
+    for (ps) |p| if (!std.mem.eql(u8, p.user_id.slice(), me)) {
+        const ci = s.connInfo(p.endpoint);
+        std.debug.print("[{c}] link to {s}: {s}, rtt {d:.2} ms\n", .{ role, p.user_id.slice(), @tagName(ci.path), ci.rtt_ms });
+    };
+    std.debug.print("[{c}] applied {d}, tracks {d}, auto lanes {d}, points {d}, routes {d}, canonical {d} bytes, rev {d}, rejected {d}\n", .{ role, ok, s.cur.tracks.items.len, lanes, pts, routes, c.len, s.revision(), s.rejectedCount() });
+    if (s.rejectedCount() != 0) return error.Rejected;
     try barrier(s, gpa, 4, other);
     ffi.c3d_sleep_ms(300); // let our last presence frame reach the other side before closing
 }

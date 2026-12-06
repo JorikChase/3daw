@@ -53,6 +53,8 @@ pub const Options = struct {
 /// Ephemeral presence of one peer (R6 M5, A5, A9). Not in the document, never undoable.
 pub const Presence = struct {
     user_id: P.Name = .{},
+    /// iroh endpoint id of the peer's device (for `Session.connInfo`).
+    endpoint: [32]u8 = @splat(0),
     name: P.Name = .{},
     colour: u8 = 0,
     /// Arrangement cursor (tick) and the track it is over.
@@ -79,8 +81,9 @@ pub const Presence = struct {
                 at.* += bytes.len;
             }
         }.f;
-        buf[0] = 1; // version
+        buf[0] = 2; // version
         w = 1;
+        put(buf, &w, &p.endpoint);
         put(buf, &w, &[_]u8{p.user_id.len});
         put(buf, &w, p.user_id.slice());
         put(buf, &w, &[_]u8{p.name.len});
@@ -105,8 +108,9 @@ pub const Presence = struct {
     }
 
     fn decodeR(r: *schema.Reader) !Presence {
-        if (try r.byte() != 1) return error.Corrupt;
+        if (try r.byte() != 2) return error.Corrupt;
         var p: Presence = .{};
+        p.endpoint = (try r.take(32))[0..32].*;
         p.user_id = P.Name.from(try r.take(try r.byte()));
         p.name = P.Name.from(try r.take(try r.byte()));
         p.colour = try r.byte();
@@ -134,6 +138,9 @@ pub const PresenceUpdate = struct {
 /// A knob/fader drag in progress by another user (R6 P1). `ops` is overlay-able onto a Project.
 pub const Drag = struct { user_id: []const u8, ops: []const u8 };
 
+pub const Blob = struct { hash: [32]u8, path: P.Name, size: u64 };
+pub const ConnInfo = struct { path: enum { direct, relay, unknown }, rtt_ms: f64 = 0 };
+
 pub const MediaState = enum { local, fetching, failed, missing };
 pub const MediaStatus = struct { state: MediaState, done: u64 = 0, total: u64 = 0 };
 
@@ -146,7 +153,8 @@ pub const Session = struct {
     /// Materialized view of the document and the doc version it reflects.
     cur: P.Project = .{},
     cur_version: i64 = -1,
-    media: std.ArrayList(schema.MediaInfo) = .empty,
+    /// Media hashes, plugin-state blobs and hidden duplicate automation lanes from the last rebuild.
+    side: schema.Side = .{},
     /// New entity ids: (peer tag << 32) | counter, so peers never collide (core ids are u64).
     id_base: u64,
     counter: u64 = 1,
@@ -218,6 +226,10 @@ pub const Session = struct {
         s.presence.user_id = P.Name.from(user);
         s.presence.name = P.Name.from(name);
         s.presence.colour = s.colour;
+        _ = ffi.c3d_endpoint_bytes(h, &s.presence.endpoint);
+        const rules = try schema.rules(gpa);
+        defer gpa.free(rules);
+        if (ffi.c3d_set_rules(h, rules.ptr, rules.len) != 0) return error.Doc;
         return s;
     }
 
@@ -225,7 +237,7 @@ pub const Session = struct {
         const gpa = s.gpa;
         ffi.c3d_close(s.h);
         s.cur.deinit(gpa);
-        s.media.deinit(gpa);
+        s.side.deinit(gpa);
         var it = s.users.keyIterator();
         while (it.next()) |k| gpa.free(k.*);
         s.users.deinit(gpa);
@@ -309,14 +321,14 @@ pub const Session = struct {
         defer ffi.c3d_free(ptr, len);
         var d = try schema.Dump.parse(s.gpa, ptr[0..len]);
         defer d.deinit();
-        var media: std.ArrayList(schema.MediaInfo) = .empty;
-        errdefer media.deinit(s.gpa);
-        const p = try schema.materialize(s.gpa, &d, &media);
+        var side: schema.Side = .{};
+        errdefer side.deinit(s.gpa);
+        const p = try schema.materialize(s.gpa, &d, &side);
         s.cur.deinit(s.gpa);
         s.cur = p;
         s.cur.revision = @intCast(v);
-        s.media.deinit(s.gpa);
-        s.media = media;
+        s.side.deinit(s.gpa);
+        s.side = side;
         s.cur_version = v;
         return true;
     }
@@ -335,6 +347,13 @@ pub const Session = struct {
         var o: schema.Ops = .{ .gpa = s.gpa };
         defer o.deinit();
         try schema.diff(s.gpa, &s.cur, &next, &o);
+        // A lane hidden behind a concurrent duplicate (same parameter) would reappear once its
+        // winner is removed; remove it with the winner, in the same undo step.
+        for (s.side.hidden_lanes.items) |h| {
+            if (s.cur.findAutoLane(h.winner) == null or next.findAutoLane(h.winner) != null) continue;
+            var nb: [40]u8 = undefined;
+            try o.set(std.fmt.bufPrint(&nb, "auto_lane:{d}", .{h.id}) catch unreachable, "del", .{ .boolean = true });
+        }
         const v0 = ffi.c3d_version(s.h);
         try s.commit(&o, origin);
         // adopt the scratch copy when nothing else landed in between (saves a rebuild)
@@ -596,7 +615,7 @@ pub const Session = struct {
     // ------------------------------------------------------------ media (R6 M6, S1–S2)
 
     fn mediaInfo(s: *Session, id: core.MediaId) ?schema.MediaInfo {
-        for (s.media.items) |m| if (m.id == id) return m;
+        for (s.side.media.items) |m| if (m.id == id) return m;
         return null;
     }
 
@@ -611,6 +630,75 @@ pub const Session = struct {
             defer s.gpa.free(dest);
             _ = ffi.c3d_blob_fetch(s.h, &h, info.size, dest);
         }
+        // plugin state blobs referenced by `plugin.state_path` = "plugins/<key hex>.bin"
+        for (s.cur.tracks.items) |t| for (t.devices.items) |d| {
+            if (d.kind != .plugin) continue;
+            const info = s.blobInfo(d.plugin.state_path.slice()) orelse continue;
+            if (ffi.c3d_blob_has(s.h, &info.hash) == 1) continue;
+            const dest = s.pathZ(d.plugin.state_path.slice()) catch continue;
+            defer s.gpa.free(dest);
+            _ = ffi.c3d_blob_fetch(s.h, &info.hash, info.size, dest);
+        };
+    }
+
+    /// Store `bytes` (a plugin's saved state, R5) as a content-addressed blob: written to
+    /// `project_dir/plugins/<hash prefix>.bin`, added to the blob store, registered in the document
+    /// (not undoable). Use the returned path in `set_plugin_state`; peers fetch it by hash.
+    pub fn addBlob(s: *Session, bytes: []const u8) Error!Blob {
+        var hash: [32]u8 = undefined;
+        ffi.c3d_blake3(bytes.ptr, bytes.len, &hash);
+        var pb: [48]u8 = undefined;
+        const rel = std.fmt.bufPrint(&pb, "plugins/{x}.bin", .{hash[0..16]}) catch unreachable;
+        const abs = try s.pathZ(rel);
+        defer s.gpa.free(abs);
+        if (ffi.c3d_write_file(abs, bytes.ptr, bytes.len) != 0) return error.Io;
+        var h2: [32]u8 = undefined;
+        var size: u64 = 0;
+        if (ffi.c3d_blob_add(s.h, abs, &h2, &size) != 0 or !std.mem.eql(u8, &hash, &h2)) return error.Io;
+        var o: schema.Ops = .{ .gpa = s.gpa };
+        defer o.deinit();
+        try schema.blobOps(s.gpa, &hash, size, &o);
+        try s.commit(&o, "sys:blob");
+        return .{ .hash = hash, .path = P.Name.from(rel), .size = size };
+    }
+
+    fn blobInfo(s: *Session, path: []const u8) ?schema.BlobInfo {
+        if (!std.mem.startsWith(u8, path, "plugins/") or !std.mem.endsWith(u8, path, ".bin")) return null;
+        const hex = path["plugins/".len .. path.len - ".bin".len];
+        var key: [16]u8 = undefined;
+        if (hex.len != 32) return null;
+        _ = std.fmt.hexToBytes(&key, hex) catch return null;
+        for (s.side.blobs.items) |b| if (std.mem.eql(u8, &b.key, &key)) return b;
+        return null;
+    }
+
+    /// Sync state of a blob path from `addBlob` (e.g. a device's `plugin.state_path`).
+    pub fn blobStatus(s: *Session, path: []const u8) MediaStatus {
+        const info = s.blobInfo(path) orelse return .{ .state = .missing };
+        var st: [2]u64 = .{ 0, 0 };
+        return switch (ffi.c3d_blob_status(s.h, &info.hash, &st)) {
+            1 => .{ .state = .fetching, .done = st[0], .total = st[1] },
+            2 => .{ .state = .local, .done = st[1], .total = st[1] },
+            -1 => .{ .state = .failed, .done = st[0], .total = st[1] },
+            else => if (ffi.c3d_blob_has(s.h, &info.hash) == 1) .{ .state = .local, .done = info.size, .total = info.size } else .{ .state = .missing, .total = info.size },
+        };
+    }
+
+    /// How we reach a peer (its `Presence.endpoint`): direct or via relay, and the selected path's
+    /// round-trip time from iroh's path stats. `.unknown` when not connected to it directly (star
+    /// topology: guests reach each other through the host).
+    pub fn connInfo(s: *Session, peer: [32]u8) ConnInfo {
+        var rtt: f64 = 0;
+        return switch (ffi.c3d_conn_info(s.h, &peer, &rtt)) {
+            1 => .{ .path = .direct, .rtt_ms = rtt },
+            2 => .{ .path = .relay, .rtt_ms = rtt },
+            else => .{ .path = .unknown },
+        };
+    }
+
+    /// Remote updates rejected by validation so far (bad values, unknown keys, dangling ids).
+    pub fn rejectedCount(s: *Session) u64 {
+        return @intCast(@max(ffi.c3d_rejected(s.h, null, 0), 0));
     }
 
     pub fn mediaStatus(s: *Session, id: core.MediaId) MediaStatus {

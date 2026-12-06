@@ -102,13 +102,29 @@ fn randShape(r: std.Random) P.Shape {
     return s;
 }
 
+fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
+    if (r.uintLessThan(u8, 15) == 0) return .{ .owner = 0xdead, .param = 0 };
+    if (r.boolean()) return .{ .owner = anyTrack(r, p), .param = r.uintLessThan(u32, 3) }; // 2 = invalid
+    const d = anyOf(r, p, "devices");
+    const loc = p.findDevice(d) orelse return .{ .owner = d, .param = 0 };
+    return .{ .owner = d, .param = switch (p.tracks.items[loc.track].devices.items[loc.device].kind) {
+        .eq => P.params.eq(r.uintLessThan(u32, 8), r.uintLessThan(u32, 5)),
+        .shaper => r.uintLessThan(u32, 3),
+        .plugin => r.uintLessThan(u32, 4),
+    } };
+}
+
 pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     const Tag = std.meta.Tag(Command);
     const tags = comptime std.enums.values(Tag);
     // keep removals rarer so the project grows
     var tag = tags[r.uintLessThan(usize, tags.len)];
-    if ((tag == .remove_track or tag == .remove_clip or tag == .remove_device or tag == .remove_lane) and r.boolean())
+    if ((tag == .remove_track or tag == .remove_clip or tag == .remove_device or tag == .remove_lane or tag == .remove_auto_lane or tag == .remove_modulator) and r.boolean())
         tag = if (r.boolean()) .add_clip else .add_track;
+    // automation points are the bulk of real projects
+    if (tag == .add_track and r.boolean()) tag = .add_auto_point;
+    if (tag == .add_clip and r.boolean()) tag = .add_auto_lane;
+    if (tag == .set_tempo and r.boolean()) tag = .remove_auto_point;
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {
@@ -163,6 +179,28 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             .q = 0.1 + r.float(f32) * 10,
             .slope_db = 6 * (1 + r.uintLessThan(u8, 16)),
         } } },
+        .add_auto_lane => .{ .add_auto_lane = .{ .track = anyTrack(r, p), .addr = randAddr(r, p) } },
+        .set_auto_lane_on => .{ .set_auto_lane_on = .{ .lane = anyOf(r, p, "auto_lanes"), .on = r.boolean() } },
+        .remove_auto_lane => .{ .remove_auto_lane = .{ .lane = anyOf(r, p, "auto_lanes") } },
+        .add_auto_point => .{ .add_auto_point = .{ .lane = anyOf(r, p, "auto_lanes"), .tick = r.intRangeAtMost(i64, -1, 64) * 176_400, .value = r.float(f32) * 1.1, .bend = r.float(f32) * 2 - 1 } },
+        .move_auto_point => .{ .move_auto_point = .{ .point = anyOf(r, p, "auto_points"), .tick = r.intRangeAtMost(i64, 0, 64) * 176_400, .value = r.float(f32) } },
+        .set_auto_bend => .{ .set_auto_bend = .{ .point = anyOf(r, p, "auto_points"), .bend = r.float(f32) * 2.2 - 1.1 } },
+        .remove_auto_point => .{ .remove_auto_point = .{ .point = anyOf(r, p, "auto_points") } },
+        .add_modulator => .{ .add_modulator = .{ .track = anyTrack(r, p), .kind = r.enumValue(P.ModulatorKind), .name = nm } },
+        .set_modulator_shape => .{ .set_modulator_shape = .{ .modulator = anyOf(r, p, "modulators"), .shape = randShape(r) } },
+        .set_macro_value => .{ .set_macro_value = .{ .modulator = blk: {
+            var found: ?core.Id = null;
+            for (p.tracks.items) |t| for (t.modulators.items) |m| if (m.kind == .macro and (found == null or r.boolean())) {
+                found = m.id;
+            };
+            break :blk found orelse return .{ .add_modulator = .{ .track = anyTrack(r, p), .kind = .macro, .name = nm } };
+        }, .value = r.float(f32) * 1.05 } },
+        .set_modulator_on => .{ .set_modulator_on = .{ .modulator = anyOf(r, p, "modulators"), .on = r.boolean() } },
+        .set_modulator_source => .{ .set_modulator_source = .{ .modulator = anyOf(r, p, "modulators"), .source = if (r.boolean()) P.none else anyTrack(r, p), .smooth_ms = r.float(f32) * 100 } },
+        .remove_modulator => .{ .remove_modulator = .{ .modulator = anyOf(r, p, "modulators") } },
+        .add_route => .{ .add_route = .{ .modulator = anyOf(r, p, "modulators"), .addr = randAddr(r, p), .depth = r.float(f32) * 2 - 1, .bipolar = r.boolean() } },
+        .set_route => .{ .set_route = .{ .route = anyOf(r, p, "routes"), .depth = r.float(f32) * 2.2 - 1.1, .bipolar = r.boolean() } },
+        .remove_route => .{ .remove_route = .{ .route = anyOf(r, p, "routes") } },
         .set_tempo => .{ .set_tempo = .{ .bpm = 60 + r.float(f64) * 140 } },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
@@ -231,7 +269,7 @@ fn fuzzOnce(seed: u64) !void {
     var rejected: usize = 0;
     var undos: usize = 0;
     var rounds: usize = 0;
-    while (rounds < 60) : (rounds += 1) {
+    while (rounds < 80) : (rounds += 1) {
         for ([_]*Session{ a, b }, [_][]const u8{ "ana", "ben" }) |s, user| {
             for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
                 if (r.uintLessThan(u8, 12) == 0) {
@@ -265,6 +303,8 @@ fn fuzzOnce(seed: u64) !void {
         const cb = try canon(gpa, b);
         defer gpa.free(cb);
         try testing.expectEqualStrings(ca, cb);
+        // honest peers never trip libcollab's validation of incoming ops
+        try testing.expectEqual(@as(u64, 0), a.rejectedCount() + b.rejectedCount());
     }
     for (std.enums.values(Tag)) |t| {
         if (applied.get(t) == 0) std.debug.print("variant never applied: {s}\n", .{@tagName(t)});
@@ -350,7 +390,7 @@ test "conflicts: concurrent moves, renames, fades vs trim, pinned lanes" {
     _ = try b.apply(.{ .move_clip = .{ .clip = c, .track = t3, .start = 705_600 } }, "ben");
     _ = try a.apply(.{ .move_track = .{ .track = t3, .index = 0 } }, "ana");
     _ = try b.apply(.{ .move_track = .{ .track = t3, .index = 1 } }, "ben");
-    // fades vs trim: each valid alone, invalid together -> clamped the same way
+    // fades vs trim: both kept, same values on both peers (core keeps over-long fades after a trim too)
     _ = try a.apply(.{ .set_clip_fades = .{ .clip = c, .fade_in = 2 * 705_600, .fade_out = 2 * 705_600 } }, "ana");
     _ = try b.apply(.{ .trim_clip = .{ .clip = c, .start = 0, .length = 705_600, .offset = 0 } }, "ben");
     try sync(gpa, a, b);
@@ -363,7 +403,6 @@ test "conflicts: concurrent moves, renames, fades vs trim, pinned lanes" {
     for (a.cur.tracks.items) |t| {
         for (t.clips.items) |cl| if (cl.id == c) {
             n += 1;
-            try testing.expect(cl.fade_in + cl.fade_out <= cl.length);
         };
         // the pinned lane sits on the clip's track
         for (t.lanes.items) |l| if (l.id == lane) try testing.expect(t.clips.items.len == 1 and t.clips.items[0].id == c);
@@ -475,6 +514,34 @@ test "iroh: join with ticket, converge, presence, drag, media by hash, wrong sec
     const got = try readFile(gpa, bpath, audio.len + 1);
     defer gpa.free(got);
     try testing.expectEqualSlices(u8, audio, got);
+
+    // connection info: direct path on loopback, with a real RTT from iroh's path stats
+    {
+        const ci = b.connInfo(a.presence.endpoint);
+        try testing.expect(ci.path == .direct);
+        try testing.expect(ci.rtt_ms > 0 and ci.rtt_ms < 1000);
+        try testing.expect(a.connInfo(b.presence.endpoint).path == .direct);
+        try testing.expect(a.connInfo(@splat(7)).path == .unknown);
+    }
+
+    // plugin state as a hashed blob: a stores it, b fetches it by the hash behind the path
+    {
+        const state = "VST3 state chunk: " ** 1000;
+        const blob = try a.addBlob(state);
+        const dev = (try a.apply(.{ .add_plugin = .{ .track = t, .format = .clap, .uid = Name.from("org.example.fx") } }, "ana")).created;
+        _ = try a.apply(.{ .set_plugin_state = .{ .device = dev, .state_path = blob.path } }, "ana");
+        try waitConverged(gpa, a, b);
+        b.syncMedia();
+        tries = 0;
+        while (b.blobStatus(blob.path.slice()).state != .local and tries < 2000) : (tries += 1) ffi.c3d_sleep_ms(5);
+        try testing.expectEqual(collab.MediaState.local, b.blobStatus(blob.path.slice()).state);
+        const spath = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ dir_b, blob.path.slice() }, 0);
+        defer gpa.free(spath);
+        const sgot = try readFile(gpa, spath, state.len + 1);
+        defer gpa.free(sgot);
+        try testing.expectEqualStrings(state, sgot);
+    }
+    try testing.expectEqual(@as(u64, 0), a.rejectedCount() + b.rejectedCount());
 }
 
 pub fn waitConverged(gpa: std.mem.Allocator, a: *Session, b: *Session) !void {
@@ -515,4 +582,143 @@ test "save project.loro and reopen" {
     defer gpa.free(got);
     try testing.expectEqualStrings(want, got);
     try testing.expect(!try s.materialize(&view)); // unchanged -> no rebuild
+}
+
+test "M3 conflicts: duplicate automation lanes merge, purge cascades, undo" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    const t = (try a.apply(.{ .add_track = .{ .name = Name.from("Syn") } }, "ana")).created;
+    const eq = (try a.apply(.{ .add_device = .{ .track = t, .kind = .eq } }, "ana")).created;
+    const m = (try a.apply(.{ .add_modulator = .{ .track = t, .kind = .lfo } }, "ana")).created;
+    try sync(gpa, a, b);
+    const gain: P.ParamAddr = .{ .owner = t, .param = P.params.track_gain };
+    const eqf: P.ParamAddr = .{ .owner = eq, .param = P.params.eq(2, P.params.eq_freq) };
+
+    // both add a lane for track gain at once, each with a point: one lane, both points on it
+    const la = (try a.apply(.{ .add_auto_lane = .{ .track = t, .addr = gain } }, "ana")).created;
+    _ = try a.apply(.{ .add_auto_point = .{ .lane = la, .tick = 0, .value = 0.2 } }, "ana");
+    const lb = (try b.apply(.{ .add_auto_lane = .{ .track = t, .addr = gain } }, "ben")).created;
+    _ = try b.apply(.{ .add_auto_point = .{ .lane = lb, .tick = 705_600, .value = 0.9 } }, "ben");
+    // a removes the EQ while b automates and modulates one of its bands
+    _ = try a.apply(.{ .remove_device = .{ .device = eq } }, "ana");
+    _ = try b.apply(.{ .add_auto_lane = .{ .track = t, .addr = eqf } }, "ben");
+    _ = try b.apply(.{ .add_route = .{ .modulator = m, .addr = eqf } }, "ben");
+    try sync(gpa, a, b);
+    for ([_]*Session{ a, b }) |s| {
+        _ = try s.refresh();
+        const tr = s.cur.tracks.items[0];
+        try testing.expectEqual(@as(usize, 1), tr.auto_lanes.items.len); // eq lane purged, gain lanes merged
+        try testing.expectEqual(@as(usize, 2), tr.auto_points.items.len);
+        for (tr.auto_points.items) |pt| try testing.expectEqual(tr.auto_lanes.items[0].id, pt.lane);
+        try testing.expectEqual(@as(usize, 0), tr.routes.items.len);
+    }
+    // removing the visible lane removes the hidden duplicate too (no resurrection)
+    const visible = a.cur.tracks.items[0].auto_lanes.items[0].id;
+    _ = try a.apply(.{ .remove_auto_lane = .{ .lane = visible } }, "ana");
+    try sync(gpa, a, b);
+    for ([_]*Session{ a, b }) |s| {
+        _ = try s.refresh();
+        try testing.expectEqual(@as(usize, 0), s.cur.tracks.items[0].auto_lanes.items.len);
+        try testing.expectEqual(@as(usize, 0), s.cur.tracks.items[0].auto_points.items.len);
+    }
+    // undo brings both back as one merged lane; undoing the EQ removal brings ben's lane + route
+    try testing.expect(try a.undo("ana"));
+    try testing.expect(try a.undo("ana"));
+    try sync(gpa, a, b);
+    const ca = try canon(gpa, a);
+    defer gpa.free(ca);
+    const cb = try canon(gpa, b);
+    defer gpa.free(cb);
+    try testing.expectEqualStrings(ca, cb);
+    const tr = a.cur.tracks.items[0];
+    try testing.expectEqual(@as(usize, 2), tr.auto_lanes.items.len);
+    try testing.expectEqual(@as(usize, 2), tr.auto_points.items.len);
+    try testing.expectEqual(@as(usize, 1), tr.routes.items.len);
+}
+
+/// Raw op batch through a rule-less handle, to forge what a buggy or hostile peer could send.
+fn forged(gpa: std.mem.Allocator, base: []const u8, build: *const fn (*schema.Ops) anyerror!void) ![]u8 {
+    var buf: [64]u8 = undefined;
+    const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/b", .{tmpDir(&buf)}, 0);
+    defer gpa.free(dir);
+    const h = ffi.c3d_open(2, null, dir) orelse return error.OpenFailed;
+    defer ffi.c3d_close(h);
+    _ = ffi.c3d_import(h, base.ptr, base.len); // no rules on this handle: accepted as is
+    var o: schema.Ops = .{ .gpa = gpa };
+    defer o.deinit();
+    try build(&o);
+    _ = ffi.c3d_apply(h, o.buf.items.ptr, o.buf.items.len, "u:eve\x1f");
+    var ptr: [*]u8 = undefined;
+    var len: usize = 0;
+    _ = ffi.c3d_export(h, 1, &ptr, &len);
+    defer ffi.c3d_free(ptr, len);
+    return gpa.dupe(u8, ptr[0..len]);
+}
+
+test "libcollab rejects invalid remote ops and keeps valid ones" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    const t = (try a.apply(.{ .add_track = .{ .name = Name.from("T") } }, "ana")).created;
+    const base = try a.exportUpdates();
+    defer gpa.free(base);
+    const before = try canon(gpa, a);
+    defer gpa.free(before);
+
+    const Case = struct {
+        fn nan(o: *schema.Ops) anyerror!void {
+            try o.set("track:" ++ "1", "gain_db", .{ .float = std.math.nan(f64) });
+        }
+        fn range(o: *schema.Ops) anyerror!void {
+            try o.set("project", "tempo_bpm", .{ .float = 5000 });
+        }
+        fn dangling(o: *schema.Ops) anyerror!void {
+            try o.set("idx:clip", "77", .{ .boolean = true });
+            try o.set("clip:77", "track", .{ .int = 123456 }); // never existed
+            try o.set("clip:77", "length", .{ .int = 100 });
+        }
+        fn badShape(o: *schema.Ops) anyerror!void {
+            var pts: [24]u8 = undefined;
+            for (0..6) |i| std.mem.writeInt(u32, pts[i * 4 ..][0..4], @bitCast(@as(f32, if (i == 0) 0.9 else 0.1)), .little);
+            try o.set("idx:modulator", "88", .{ .boolean = true });
+            try o.set("modulator:88", "shape.pts", .{ .bytes = &pts }); // x goes backwards
+        }
+        fn unknownMap(o: *schema.Ops) anyerror!void {
+            try o.set("evil", "x", .{ .int = 1 });
+        }
+        fn badEnum(o: *schema.Ops) anyerror!void {
+            try o.set("track:" ++ "1", "view_mode", .{ .str = "hologram" });
+        }
+    };
+    _ = t;
+    const cases = [_]*const fn (*schema.Ops) anyerror!void{ Case.nan, Case.range, Case.dangling, Case.badShape, Case.unknownMap, Case.badEnum };
+    for (cases, 1..) |c, i| {
+        const bad = try forged(gpa, base, c);
+        defer gpa.free(bad);
+        try testing.expectError(error.Doc, a.importUpdates(bad));
+        try testing.expectEqual(@as(u64, i), a.rejectedCount());
+        const now = try canon(gpa, a);
+        defer gpa.free(now);
+        try testing.expectEqualStrings(before, now);
+    }
+    // a valid forged edit still goes through after the rejections
+    const Good = struct {
+        fn f(o: *schema.Ops) anyerror!void {
+            try o.set("project", "tempo_bpm", .{ .float = 140 });
+        }
+    };
+    const good = try forged(gpa, base, Good.f);
+    defer gpa.free(good);
+    try a.importUpdates(good);
+    _ = try a.refresh();
+    try testing.expectEqual(@as(f64, 140), a.cur.tempo_bpm);
 }
