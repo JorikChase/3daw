@@ -642,6 +642,141 @@ test "EQ smoothing: band edits glide/crossfade without clicks; block-size indepe
     try testing.expect(any_raw_click); // negative control: M1's instant switch does click
 }
 
+fn rampShape(target: core.project.ShapeTarget, rate: core.project.ShapeRate) core.project.Shape {
+    var sh: core.project.Shape = .{ .target = target, .rate = rate, .depth = 1, .n = 3 };
+    sh.points[0] = .{ .x = 0, .y = 0 };
+    sh.points[1] = .{ .x = 0.5, .y = 1, .bend = 0.4 };
+    sh.points[2] = .{ .x = 1, .y = 0.2 };
+    return sh;
+}
+
+test "shaper: track volume lane == dsp.Shaper reference" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2 * std.math.pi * 220 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const lane = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track } })).created;
+    const shape = rampShape(.volume, .quarter);
+    _ = try s.p.apply(gpa, .{ .set_shape = .{ .target = lane, .shape = shape } });
+    const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (got) |c| gpa.free(c);
+
+    // reference: the DSP module alone over the whole clip, then the track's centre pan gain
+    const l = try gpa.dupe(f32, x);
+    defer gpa.free(l);
+    const r = try gpa.dupe(f32, x);
+    defer gpa.free(r);
+    var sh = try dsp.shaper.Shaper.prepare(gpa, 48_000, 0);
+    defer sh.deinit(gpa);
+    sh.setShape(&shape);
+    sh.processAtSample(0, 120, l, r);
+    const pg = dsp.panGain(0);
+    for (l, r) |*a, *b| {
+        a.* *= pg[0];
+        b.* *= pg[1];
+    }
+    const d = peakDiff(got, .{ l, r });
+    std.debug.print("\n[shaper] volume lane vs dsp.Shaper reference: {d:.1} dBFS\n", .{dbfs(d)});
+    try testing.expect(dbfs(d) <= -120);
+    try testing.expect(@abs(got[0][1]) < 0.01); // the ramp starts at 0
+    try testing.expect(dsp.meter.peak(got[0][10_000..14_000]) > 0.3); // and peaks at the cycle middle
+}
+
+test "shaper: volume + time lanes and a shaper device; realtime == offline across odd blocks and a swap" {
+    const n = 96_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.4 * @sin(2 * std.math.pi * 330 * @as(f64, @floatFromInt(i)) / 48_000) + 0.1 * @sin(2 * std.math.pi * 57 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const vol = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track } })).created;
+    _ = try s.p.apply(gpa, .{ .set_shape = .{ .target = vol, .shape = rampShape(.volume, .half) } });
+    const tl = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track, .clip = s.clip, .target = .time } })).created;
+    _ = try s.p.apply(gpa, .{ .set_shape = .{ .target = tl, .shape = rampShape(.time, .eighth) } });
+    const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .shaper } })).created;
+    _ = try s.p.apply(gpa, .{ .set_shape = .{ .target = dev, .shape = rampShape(.pan, .bar_1) } });
+    var p2 = try s.p.clone(gpa);
+    defer p2.deinit(gpa);
+    _ = try p2.apply(gpa, .{ .set_shape = .{ .target = vol, .shape = rampShape(.filter_cutoff, .quarter) } });
+    const swap_at: usize = 40_960;
+
+    // offline: two graphs from one SlotMap (so shaper states carry over the swap), 4096 blocks
+    var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
+    const g1 = try graph.compile(gpa, &s.p, &s.store, 48_000, &slots);
+    defer g1.destroy(gpa);
+    const g2 = try graph.compile(gpa, &p2, &s.store, 48_000, &slots);
+    defer g2.destroy(gpa);
+    const off = try renderSwaps(&.{ g1, g2 }, &.{ 0, swap_at }, n, 4096);
+    defer for (off) |c| gpa.free(c);
+
+    // realtime: the engine, odd blocks, republish at the same sample
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 1, 61, 97, 128, 1024, 7, 333 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < n) : (k += 1) {
+        if (pos == swap_at) try e.publish(&p2, &s.store);
+        var m = @min(sizes[k % sizes.len], n - pos);
+        if (pos < swap_at) m = @min(m, swap_at - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+    try testing.expectEqualSlices(f32, off[1], rr);
+
+    // the lanes really act: vs the same song without lanes and device
+    var dry = try s.p.clone(gpa);
+    defer dry.deinit(gpa);
+    _ = try dry.apply(gpa, .{ .remove_lane = .{ .lane = vol } });
+    _ = try dry.apply(gpa, .{ .remove_lane = .{ .lane = tl } });
+    _ = try dry.apply(gpa, .{ .remove_device = .{ .device = dev } });
+    const d = try engine.renderToBuffers(gpa, &dry, &s.store, .{});
+    defer for (d) |c| gpa.free(c);
+    try testing.expect(peakDiff(.{ off[0][0..swap_at], off[1][0..swap_at] }, .{ d[0][0..swap_at], d[1][0..swap_at] }) > 0.05);
+    // time lane alone changes the waveform (not just its level): compare against volume-only
+    var vol_only = try dry.clone(gpa);
+    defer vol_only.deinit(gpa);
+    const t2 = (try vol_only.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track, .clip = s.clip, .target = .time } })).created;
+    _ = try vol_only.apply(gpa, .{ .set_shape = .{ .target = t2, .shape = rampShape(.time, .eighth) } });
+    const tm = try engine.renderToBuffers(gpa, &vol_only, &s.store, .{});
+    defer for (tm) |c| gpa.free(c);
+    const td = peakDiff(tm, d);
+    std.debug.print("\n[shaper] time lane vs dry: peak diff {d:.3}; lanes+device realtime == offline (bit-exact)\n", .{td});
+    try testing.expect(td > 0.05);
+}
+
+test "preview voice: mixed at its gain while stopped, replaced, stopped" {
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var a: [300]f32 = undefined;
+    @memset(&a, 0.5);
+    try e.preview(&a, &a, -12);
+    var l: [256]f32 = undefined;
+    var r: [256]f32 = undefined;
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectApproxEqAbs(0.5 * dsp.dbToLin(-12), l[0], 1e-7);
+    try testing.expectEqual(@as(u64, 44), e.previewLeft());
+    e.processCycle(&.{}, &l, &r);
+    try testing.expect(l[43] != 0 and l[44] == 0); // ran out mid-block
+    try e.preview(&a, &a, 0);
+    try e.previewStop(); // the stop replaces the pending preview before it ever plays
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+    try testing.expectEqual(@as(u64, 0), e.previewLeft());
+    // offline render never includes it
+    try e.preview(&a, &a, 0);
+}
+
 test "offline render speed (informative)" {
     var f = try makeFixture();
     defer f.deinit();

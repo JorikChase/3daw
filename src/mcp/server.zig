@@ -138,6 +138,15 @@ const hand_tools = [_]Hand{
             return .{ .new_project = a.path };
         }
     }.f),
+    hand("project_open_als", "Open Ableton set", "Import an Ableton Live set (.als) into a new project folder and open it (tracks, audio clips, tempo, mixer; media copied/converted). Returns the import report: counts, skipped items, missing samples. Runs on a worker (progress in status_get).", struct {
+        path: []const u8,
+        folder: ?[]const u8 = null,
+        pub const docs = .{ .path = "Absolute path of the .als file.", .folder = "New `name.3daw` project folder; omitted = next to the current project, named after the set." };
+    }, .{ .destructive = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .open_als = .{ .path = a.path, .folder = a.folder } };
+        }
+    }.f),
     hand("project_save", "Save project", "Save the project to a `name.3daw` folder (project_json + media/). Runs on a worker: the window stays live, status_get shows progress, the call returns when saved.", PathArgs, .{}, struct {
         fn f(a: PathArgs) Request {
             return .{ .save = a.path };
@@ -186,7 +195,7 @@ const hand_tools = [_]Hand{
             return .{ .import_audio = a.path };
         }
     }.f),
-    hand("render_offline", "Render offline", "Render ticks [start, end) of the project (as it is when the call arrives) to a 32-bit float WAV. Runs on a worker: the window stays live, status_get shows progress; returns when the file is written.", struct {
+    hand("render_offline", "Render offline", "Render ticks [start, end) of the project (as it is when the call arrives) to a 32-bit float WAV. Runs on a worker: the window stays live, status_get shows progress; returns when the file is written. When the song uses library sounds, writes CREDITS.txt next to the WAV and returns `credits` with licence warnings (NC/SA/ND/unknown/preview quality).", struct {
         start: core.Tick,
         end: core.Tick,
         path: []const u8,

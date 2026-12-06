@@ -45,6 +45,8 @@ pub const Status = struct {
     meters: []const Meter = &.{},
     /// Running long job (render/save/open), if any.
     job: ?JobStatus = null,
+    /// Last app message (status line), e.g. the outcome of an .als import or a sound drop.
+    message: ?[]const u8 = null,
 };
 
 pub const JobStatus = struct {
@@ -253,6 +255,9 @@ pub const Request = union(enum) {
     open: []const u8,
     /// null = a fresh session folder.
     new_project: ?[]const u8,
+    /// Import an Ableton Live set into a new project folder (`folder` null = next to the
+    /// current project, named after the set) and open it. Long job.
+    open_als: struct { path: []const u8, folder: ?[]const u8 = null },
     ui_tree,
     click: ClickTarget,
     drag: DragRequest,
@@ -275,7 +280,7 @@ pub const Job = struct {
 
     pub fn isLong(j: *const Job) bool {
         return switch (j.req) {
-            .render_offline, .save, .open => true,
+            .render_offline, .save, .open, .open_als => true,
             else => false,
         };
     }
@@ -286,6 +291,7 @@ pub const Job = struct {
             .render_offline => "render_offline",
             .save => "project_save",
             .open => "project_open",
+            .open_als => "project_open_als",
             else => @tagName(j.req),
         };
     }
@@ -308,10 +314,17 @@ pub fn completeLong(io: Io, job: *Job, err: ?anyerror) void {
     job.result = .{ .json = aw.written() };
 }
 
+/// Like `completeLong` with a result JSON the host built (copied into the job arena).
+pub fn completeLongJson(io: Io, job: *Job, json: []const u8) void {
+    defer job.done.set(io);
+    job.result = if (job.arena.dupe(u8, json)) |j| .{ .json = j } else |e| .{ .err = @errorName(e) };
+}
+
 fn writeLongOk(job: *const Job, s: *Stringify) !void {
     switch (job.req) {
         .render_offline => |r| try s.write(.{ .ok = true, .path = r.path, .start = r.range.start, .end = r.range.end }),
         .save, .open => |path| try s.write(.{ .ok = true, .path = path }),
+        .open_als => |a| try s.write(.{ .ok = true, .path = a.path }),
         else => unreachable,
     }
 }
@@ -444,6 +457,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .loop = .{ .on = st.loop_on, .start = st.loop_start, .end = st.loop_end },
                 .meters = st.meters,
                 .job = st.job,
+                .message = st.message,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),
@@ -459,6 +473,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try h.openProject(p, path);
             try s.write(.{ .ok = true, .path = path });
         },
+        .open_als => return error.Unsupported, // needs a host with beginLong
         .new_project => |path| try s.write(.{ .ok = true, .path = try h.newProject(p, path, job.arena) }),
         .ui_tree => try h.uiTree(p, s),
         .click => |t| try s.write(try h.click(p, t)),

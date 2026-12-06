@@ -80,8 +80,26 @@ const meter_ring = 4;
 const RecTrack = struct { track: core.Id, input: u8, ending: bool = false };
 
 /// Everything the audio thread touches. Allocated and pre-touched before the device starts.
+/// A one-shot audition buffer (⌘K sound preview, D33): mixed into the device output after the
+/// project, independent of the transport, never recorded or rendered offline.
+pub const Preview = struct {
+    ch: [2][]f32,
+    gain: f32,
+    /// Playback position (audio thread only).
+    pos: usize = 0,
+
+    fn destroy(p: *Preview, gpa: std.mem.Allocator) void {
+        gpa.free(p.ch[0]);
+        if (p.ch[1].ptr != p.ch[0].ptr) gpa.free(p.ch[1]);
+        gpa.destroy(p);
+    }
+};
+
 const Rt = struct {
     renderer: *Renderer,
+    preview_slot: core.rt.Slot(Preview) = .{},
+    preview: *Preview,
+    preview_left: std.atomic.Value(u64) = .init(0),
     slot: core.rt.Slot(Graph) = .{},
     graph: *Graph,
     cmds: core.rt.Spsc(TransportCmd, 256) = .{},
@@ -157,7 +175,10 @@ pub const Engine = struct {
         e.rec_ring.* = .{};
         e.rt = try gpa.create(Rt);
         errdefer gpa.destroy(e.rt);
-        e.rt.* = .{ .renderer = renderer, .graph = g0, .rec_ring = e.rec_ring };
+        const pv0 = try gpa.create(Preview);
+        errdefer gpa.destroy(pv0);
+        pv0.* = .{ .ch = .{ &.{}, &.{} }, .gain = 0 };
+        e.rt.* = .{ .renderer = renderer, .graph = g0, .rec_ring = e.rec_ring, .preview = pv0 };
         @memset(std.mem.sliceAsBytes(&e.rt.in_bufs), 0);
         @memset(std.mem.sliceAsBytes(&e.rt.out), 0);
         @memset(&e.rt.zeros, 0);
@@ -180,6 +201,10 @@ pub const Engine = struct {
         while (e.rt.slot.drainRetired()) |g| g.destroy(e.gpa);
         if (e.rt.slot.pending.swap(null, .acq_rel)) |g| g.destroy(e.gpa);
         e.rt.graph.destroy(e.gpa);
+        e.slots.deinit(e.gpa); // after every graph
+        while (e.rt.preview_slot.drainRetired()) |p| p.destroy(e.gpa);
+        if (e.rt.preview_slot.pending.swap(null, .acq_rel)) |p| p.destroy(e.gpa);
+        e.rt.preview.destroy(e.gpa);
         e.rt.renderer.destroy(e.gpa);
         e.gpa.destroy(e.rt);
         e.gpa.destroy(e.rec_ring);
@@ -224,6 +249,29 @@ pub const Engine = struct {
     /// Free graphs the audio thread retired. Called by publish/snapshot; cheap.
     pub fn collect(e: *Engine) void {
         while (e.rt.slot.drainRetired()) |old| old.destroy(e.gpa);
+        while (e.rt.preview_slot.drainRetired()) |old| old.destroy(e.gpa);
+    }
+
+    /// Start auditioning `l`/`r` (engine sample rate; copied) at `gain_db`, replacing any
+    /// running preview. Plays on the device whether or not the transport runs.
+    pub fn preview(e: *Engine, l: []const f32, r: []const f32, gain_db: f32) !void {
+        const p = try e.gpa.create(Preview);
+        errdefer e.gpa.destroy(p);
+        const cl = try e.gpa.dupe(f32, l);
+        errdefer e.gpa.free(cl);
+        const cr = if (r.ptr == l.ptr) cl else try e.gpa.dupe(f32, r);
+        p.* = .{ .ch = .{ cl, cr }, .gain = dsp.dbToLin(gain_db) };
+        if (e.rt.preview_slot.publish(p)) |stale| stale.destroy(e.gpa);
+        e.collect();
+    }
+
+    pub fn previewStop(e: *Engine) !void {
+        try e.preview(&.{}, &.{}, -150);
+    }
+
+    /// Frames of the current preview still to play (as of the last audio cycle).
+    pub fn previewLeft(e: *const Engine) u64 {
+        return e.rt.preview_left.load(.acquire);
     }
 
     pub fn transport(e: *Engine, cmd: TransportCmd) error{QueueFull}!void {
@@ -405,6 +453,19 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
 
     r.process(g, out_l, out_r);
 
+    // Preview voice (after the project, outside meters and recording).
+    const pv = rt.preview_slot.acquire(rt.preview);
+    rt.preview = pv;
+    if (pv.pos < pv.ch[0].len) {
+        const m = @min(out_l.len, pv.ch[0].len - pv.pos);
+        for (out_l[0..m], out_r[0..m], pv.ch[0][pv.pos..][0..m], pv.ch[1][pv.pos..][0..m]) |*a, *b, x, y| {
+            a.* += x * pv.gain;
+            b.* += y * pv.gain;
+        }
+        pv.pos += m;
+    }
+    rt.preview_left.store(pv.ch[0].len - pv.pos, .release);
+
     // Meters accumulate in the renderer's state and are pushed only when the UI has taken the
     // previous message, so one message always covers everything since the last snapshot
     // (a snapshot shows peaks up to one snapshot interval old).
@@ -583,6 +644,7 @@ pub fn renderToBuffers(gpa: std.mem.Allocator, project: *const core.Project, med
 /// thread: it reads only `project` and the (append-only, immutable-buffer) MediaStore.
 pub fn renderToBuffersProgress(gpa: std.mem.Allocator, project: *const core.Project, media: *const io_mod.MediaStore, range: Range, progress: ?*Progress) ![2][]f32 {
     var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
     const g = try graph.compile(gpa, project, media, project.sample_rate, &slots);
     defer g.destroy(gpa);
     const r = try Renderer.create(gpa, project.sample_rate);

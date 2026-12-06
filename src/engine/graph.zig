@@ -32,6 +32,9 @@ pub const Clip = struct {
     fade_in: i64 = 0,
     fade_out: i64 = 0,
     fade_shape: core.project.FadeShape = .equal_power,
+    /// Clip-pinned shaper lanes (on), applied to this clip's audio only while it plays, on a
+    /// clock that starts at the clip's first sample.
+    lanes: []const ShaperRef = &.{},
 
     /// Fade gain at timeline sample `t` (start ≤ t < end). Fade-in: 0 at the first sample;
     /// fade-out mirrors it, 0 at the last sample. Pure function of `t`, so realtime and offline
@@ -58,6 +61,17 @@ pub const Eq = struct {
     bands: [core.project.eq_bands]core.EqBand,
 };
 
+/// A shaper (device or lane) in a graph: the persistent DSP state (`box`, owned by the
+/// `ShaperPool`, touched only by the audio thread while published) + this graph's settings.
+pub const ShaperRef = struct {
+    box: *ShaperBox,
+    shape: core.project.Shape,
+    bypass: bool = false,
+};
+
+/// Device chain order: EQs (index into `Track.eqs`) and shaper devices (into `Track.shapers`).
+pub const Link = union(enum) { eq: u8, shaper: u16 };
+
 pub const Track = struct {
     id: core.Id,
     /// Index into the renderer's persistent state pool (stable per track id).
@@ -68,7 +82,94 @@ pub const Track = struct {
     eqs: []const Eq,
     armed: bool,
     input: u8,
+    /// Track shaper lanes (on), on the song clock, applied to the clip sum before the chain.
+    lanes: []const ShaperRef = &.{},
+    /// Shaper devices (on the song clock), processed where `chain` puts them.
+    shapers: []const ShaperRef = &.{},
+    chain: []const Link = &.{},
 };
+
+/// Persistent state of one shaper device or lane (keyed by its core id). Allocated and freed on
+/// the control thread; graphs count references so a box lives while any graph points at it.
+pub const ShaperBox = struct {
+    id: core.Id,
+    shaper: dsp.shaper.Shaper,
+    /// Time-remap window the ring was sized for (0 = no ring).
+    ring_s: f64,
+    refs: u32 = 0,
+    in_pool: bool = true,
+    /// Last compile that used it (pool sweep).
+    used: u64 = 0,
+
+    fn free(b: *ShaperBox, gpa: std.mem.Allocator) void {
+        b.shaper.deinit(gpa);
+        gpa.destroy(b);
+    }
+
+    fn unref(b: *ShaperBox, gpa: std.mem.Allocator) void {
+        b.refs -= 1;
+        if (b.refs == 0 and !b.in_pool) b.free(gpa);
+    }
+};
+
+/// Control-thread pool of shaper states, carried across compiles in `SlotMap`.
+pub const ShaperPool = struct {
+    boxes: std.ArrayList(*ShaperBox) = .empty,
+    compiles: u64 = 0,
+
+    /// Box for `id`, created (with `prepare`) or replaced when it needs a bigger time ring.
+    fn get(pool: *ShaperPool, gpa: std.mem.Allocator, id: core.Id, ring_s: f64, sample_rate: f64) !*ShaperBox {
+        for (pool.boxes.items, 0..) |b, i| if (b.id == id) {
+            if (b.ring_s >= ring_s and b.shaper.fs == sample_rate) {
+                b.used = pool.compiles;
+                return b;
+            }
+            // too small a ring: a fresh state (the old one lives on while graphs hold it)
+            _ = pool.boxes.swapRemove(i);
+            b.in_pool = false;
+            if (b.refs == 0) b.free(gpa);
+            break;
+        };
+        try pool.boxes.ensureUnusedCapacity(gpa, 1);
+        const b = try gpa.create(ShaperBox);
+        errdefer gpa.destroy(b);
+        b.* = .{ .id = id, .shaper = try dsp.shaper.Shaper.prepare(gpa, sample_rate, ring_s), .ring_s = ring_s, .used = pool.compiles };
+        pool.boxes.appendAssumeCapacity(b);
+        return b;
+    }
+
+    /// Drop boxes the latest compile did not use (freed once no graph holds them).
+    fn sweep(pool: *ShaperPool, gpa: std.mem.Allocator) void {
+        var i: usize = 0;
+        while (i < pool.boxes.items.len) {
+            const b = pool.boxes.items[i];
+            if (b.used == pool.compiles) {
+                i += 1;
+                continue;
+            }
+            _ = pool.boxes.swapRemove(i);
+            b.in_pool = false;
+            if (b.refs == 0) b.free(gpa);
+        }
+    }
+
+    /// Call after every graph compiled with this pool has been destroyed.
+    pub fn deinit(pool: *ShaperPool, gpa: std.mem.Allocator) void {
+        for (pool.boxes.items) |b| {
+            std.debug.assert(b.refs == 0);
+            b.free(gpa);
+        }
+        pool.boxes.deinit(gpa);
+    }
+};
+
+/// Time-remap needs a history ring of one cycle (+ margin); other targets need none.
+fn ringSeconds(shape: *const core.project.Shape, bpm: f64, bpb: u8) f64 {
+    if (shape.target != .time) return 0;
+    const q = dsp.shaper.rateQuarters(shape.rate, bpb) orelse return @min(64, 1.0 / shape.free_hz + 0.1);
+    // round up to powers of two so small tempo/rate edits keep the same box (and its history)
+    return @min(64, std.math.ceilPowerOfTwoAssert(u64, @intFromFloat(@ceil(q * 60.0 / bpm + 0.1))));
+}
 
 pub const Graph = struct {
     arena: std.heap.ArenaAllocator,
@@ -81,8 +182,12 @@ pub const Graph = struct {
     tracks: []const Track,
     dropped_devices: u32 = 0,
     missing_media: u32 = 0,
+    beats_per_bar: u8 = 4,
+    /// Shaper boxes this graph references (released in `destroy`).
+    boxes: []const *ShaperBox = &.{},
 
     pub fn destroy(g: *Graph, gpa: std.mem.Allocator) void {
+        for (g.boxes) |b| b.unref(gpa);
         g.arena.deinit();
         gpa.destroy(g);
     }
@@ -105,6 +210,12 @@ pub const Graph = struct {
 /// reused later; the renderer sees the owner change and resets that slot's state.
 pub const SlotMap = struct {
     ids: [max_tracks]core.Id = @splat(0),
+    shapers: ShaperPool = .{},
+
+    /// Frees the shaper states; every graph compiled with this map must be destroyed first.
+    pub fn deinit(m: *SlotMap, gpa: std.mem.Allocator) void {
+        m.shapers.deinit(gpa);
+    }
 
     fn assign(m: *SlotMap, id: core.Id, used: *std.StaticBitSet(max_tracks)) ?u16 {
         for (m.ids, 0..) |x, i| if (x == id and !used.isSet(i)) {
@@ -122,9 +233,31 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     if (p.tracks.items.len > max_tracks) return error.TooManyTracks;
     src.ensureTable();
     const g = try gpa.create(Graph);
-    g.* = .{ .arena = .init(gpa), .sample_rate = sample_rate, .bpm = p.tempo_bpm, .revision = p.revision, .tracks = &.{} };
+    g.* = .{ .arena = .init(gpa), .sample_rate = sample_rate, .bpm = p.tempo_bpm, .revision = p.revision, .tracks = &.{}, .beats_per_bar = p.beats_per_bar };
     errdefer g.destroy(gpa);
     const a = g.arena.allocator();
+    slots.shapers.compiles += 1;
+    var boxes: std.ArrayList(*ShaperBox) = .empty;
+    // `g.boxes` always lists exactly the boxes referenced so far, so errdefer destroy unrefs them.
+    const Ctx = struct {
+        gpa: std.mem.Allocator,
+        a: std.mem.Allocator,
+        g: *Graph,
+        boxes: *std.ArrayList(*ShaperBox),
+        pool: *ShaperPool,
+        sr: f64,
+        bpm: f64,
+        bpb: u8,
+        fn ref(c: @This(), id: core.Id, shape: core.project.Shape, bypass: bool) !ShaperRef {
+            try c.boxes.ensureUnusedCapacity(c.a, 1);
+            const b = try c.pool.get(c.gpa, id, ringSeconds(&shape, c.bpm, c.bpb), c.sr);
+            b.refs += 1;
+            c.boxes.appendAssumeCapacity(b);
+            c.g.boxes = c.boxes.items;
+            return .{ .box = b, .shape = shape, .bypass = bypass };
+        }
+    };
+    const sc: Ctx = .{ .gpa = gpa, .a = a, .g = g, .boxes = &boxes, .pool = &slots.shapers, .sr = sample_rate, .bpm = p.tempo_bpm, .bpb = p.beats_per_bar };
 
     var any_solo = false;
     for (p.tracks.items) |t| any_solo = any_solo or t.solo;
@@ -176,7 +309,10 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             var fo: i64 = 0;
             if (c.fade_in > 0) fi = std.math.clamp(@as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.fade_in, p.tempo_bpm, sample_rate)))) - start, 0, len);
             if (c.fade_out > 0) fo = std.math.clamp(end - @as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.length - c.fade_out, p.tempo_bpm, sample_rate)))), 0, len - fi);
+            var clanes: std.ArrayList(ShaperRef) = .empty;
+            for (t.lanes.items) |l| if (l.on and l.clip == c.id) try clanes.append(a, try sc.ref(l.id, l.shape, false));
             try clips.append(a, .{
+                .lanes = clanes.items,
                 .fade_in = fi,
                 .fade_out = fo,
                 .fade_shape = c.fade_shape,
@@ -192,17 +328,26 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         }
 
         var eqs: std.ArrayList(Eq) = .empty;
+        var shapers: std.ArrayList(ShaperRef) = .empty;
+        var chain: std.ArrayList(Link) = .empty;
         for (t.devices.items) |d| switch (d.kind) {
             .eq => {
                 if (eqs.items.len == max_devices) {
                     g.dropped_devices += 1;
                     continue;
                 }
+                try chain.append(a, .{ .eq = @intCast(eqs.items.len) });
                 try eqs.append(a, .{ .id = d.id, .bypass = d.bypass, .bands = d.eq });
             },
-            // M2: processed once the shaper (dsp) and plugin host are integrated; pass-through until then.
-            .shaper, .plugin => {},
+            .shaper => {
+                try chain.append(a, .{ .shaper = @intCast(shapers.items.len) });
+                try shapers.append(a, try sc.ref(d.id, d.shape, d.bypass));
+            },
+            // Plugin instances arrive with the plugin host (phase B part 2); pass-through until then.
+            .plugin => {},
         };
+        var tlanes: std.ArrayList(ShaperRef) = .empty;
+        for (t.lanes.items) |l| if (l.on and l.clip == core.project.none) try tlanes.append(a, try sc.ref(l.id, l.shape, false));
 
         gt.* = .{
             .id = t.id,
@@ -212,9 +357,13 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .eqs = eqs.items,
             .armed = t.arm,
             .input = t.input,
+            .lanes = tlanes.items,
+            .shapers = shapers.items,
+            .chain = chain.items,
         };
     }
     g.tracks = tracks;
+    slots.shapers.sweep(gpa); // only after success: a failed compile keeps the live states
     return g;
 }
 

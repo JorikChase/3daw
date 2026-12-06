@@ -633,3 +633,229 @@ test "app M2: old $TMPDIR session folders are cleaned on start" {
     try tmp.dir.access(io, "not-a-session", .{});
     try testing.expectEqual(@as(usize, 0), App.cleanOldSessions(io, "/nonexistent/3daw", 1, 1));
 }
+
+// ------------------------------------------------------------------ M2 phase B: ⌘K, sounds, .als, credits
+
+const sounds = @import("sounds");
+const ui_types = @import("app").ui.types;
+
+const Sink = struct {
+    gpa: std.mem.Allocator,
+    arena: std.heap.ArenaAllocator,
+    items: std.ArrayList(ui_types.PaletteItem) = .empty,
+
+    fn init(gpa: std.mem.Allocator) Sink {
+        return .{ .gpa = gpa, .arena = .init(gpa) };
+    }
+    fn deinit(s: *Sink) void {
+        s.items.deinit(s.gpa);
+        s.arena.deinit();
+    }
+    fn add(ctx: *anyopaque, it: ui_types.PaletteItem) void {
+        const s: *Sink = @ptrCast(@alignCast(ctx));
+        var c = it;
+        c.title = s.arena.allocator().dupe(u8, it.title) catch return;
+        c.detail = s.arena.allocator().dupe(u8, it.detail) catch return;
+        s.items.append(s.gpa, c) catch {};
+    }
+    fn query(s: *Sink, app: *App, text: []const u8) void {
+        s.items.clearRetainingCapacity();
+        const sink: ui_types.PaletteSink = .{ .ctx = s, .addFn = add };
+        app.pal.query(text, &sink);
+    }
+    fn find(s: *Sink, section: ui_types.PaletteSection, title: []const u8) ?ui_types.PaletteItem {
+        for (s.items.items) |it| if (it.section == section and std.mem.indexOf(u8, it.title, title) != null) return it;
+        return null;
+    }
+};
+
+fn pump(app: *App, mailbox: *mcp.Mailbox, cond: *const fn (*App) bool) !void {
+    var n: usize = 0;
+    while (!cond(app)) : (n += 1) {
+        if (n > 20_000) return error.Timeout;
+        app.frame(mailbox);
+        try app.io.sleep(.fromMilliseconds(1), .awake);
+    }
+}
+
+fn pumpJob(app: *App, mailbox: *mcp.Mailbox, job: *mcp.Job) !void {
+    var n: usize = 0;
+    while (!job.done.isSet()) : (n += 1) {
+        if (n > 20_000) return error.Timeout;
+        app.frame(mailbox);
+        try app.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    if (job.result == .err) {
+        std.debug.print("job failed: {s}\n", .{job.result.err});
+        return error.JobFailed;
+    }
+}
+
+fn soundsIdle(app: *App) bool {
+    return !app.sounds.busy() and app.sounds.tasksRunning() == 0;
+}
+fn longIdle(app: *App) bool {
+    return !app.longBusy();
+}
+
+test "app M2-B: ⌘K sounds from a local source: search, preview, drop with licence, credits on render; actions, devices, tempo" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+
+    // the fake library: one CC BY-NC kick (sidecar) and one own recording (no sidecar)
+    try tmp.dir.createDirPath(io, "lib/drums");
+    try writeSaw(gpa, io, tmp.dir, "lib/drums/Big Kick.wav");
+    try writeSaw(gpa, io, tmp.dir, "lib/drums/my snare.wav");
+    {
+        var lic: sounds.Licence = .{ .licence_id = "", .licence_url = "", .author = "kickmaker", .title = "Big Kick", .source = "freesound", .source_id = "42", .landing_url = "https://freesound.org/people/kickmaker/sounds/42/", .attribution = "", .quality = .original };
+        lic.setTerms(sounds.licence.normalise("by-nc", "4.0", ""));
+        var ld = try tmp.dir.openDir(io, "lib/drums", .{});
+        defer ld.close(io);
+        try lic.writeSidecar(gpa, io, ld, "Big Kick.wav");
+    }
+    var libdir = try tmp.dir.openDir(io, "lib", .{ .iterate = true });
+    defer libdir.close(io);
+    var local: sounds.Local = .{ .io = io, .gpa = gpa, .dir = libdir, .path = try std.fmt.allocPrint(arena, "{s}/lib", .{base}) };
+    const srcs = [_]sounds.Source{local.asSource()};
+
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/K.3daw", .{base}), .device = .none, .sample_rate = 48_000, .sound_sources = &srcs });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    var sink = Sink.init(gpa);
+    defer sink.deinit();
+    const drums = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Drums") } })).created;
+
+    // --- search streams in after the debounce; the UI re-queries on the revision change
+    sink.query(app, "kick");
+    const rev0 = app.pal.provider().revision(app.pal.provider().ctx);
+    try pump(app, &mailbox, soundsIdle);
+    try testing.expect(app.pal.provider().revision(app.pal.provider().ctx) != rev0);
+    sink.query(app, "kick");
+    const kick = sink.find(.sound, "Big Kick") orelse return error.NoSound;
+    try testing.expectEqual(ui_types.Licence.cc_by_nc, kick.licence.?);
+    try testing.expectEqualStrings("kickmaker", kick.detail);
+    try testing.expect(sink.find(.sound, "snare") == null);
+    sink.query(app, "snare");
+    try pump(app, &mailbox, soundsIdle);
+    sink.query(app, "snare");
+    try testing.expectEqual(ui_types.Licence.cc0, sink.find(.sound, "my snare").?.licence.?); // own material
+    sink.query(app, "kick");
+    try pump(app, &mailbox, soundsIdle);
+    sink.query(app, "kick");
+    const k2 = sink.find(.sound, "Big Kick").?;
+
+    // --- preview: decoded (AudioToolbox) and played through the engine's preview voice at −12 dB
+    try app.applyUiRequest(.{ .preview = .{ .key = k2.key } });
+    try pump(app, &mailbox, soundsIdle);
+    var l: [512]f32 = undefined;
+    var r: [512]f32 = undefined;
+    app.engine.processCycle(&.{}, &l, &r);
+    try testing.expect(app.engine.previewLeft() > 90_000);
+    try testing.expect(peak(&l) > 0.01 and peak(&l) <= 0.25 * dsp.dbToLin(-12) + 1e-4);
+    try app.applyUiRequest(.preview_stop);
+    app.engine.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(u64, 0), app.engine.previewLeft());
+
+    // --- drop onto Drums at beat 2, and onto empty space (new track named after the sound)
+    try app.applyUiRequest(.{ .palette_drop = .{ .section = .sound, .key = k2.key, .track = drums, .at = 2 * q } });
+    try pump(app, &mailbox, soundsIdle);
+    try app.applyUiRequest(.{ .palette_drop = .{ .section = .sound, .key = k2.key, .track = null, .at = 0 } });
+    try pump(app, &mailbox, soundsIdle);
+    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len);
+    const dc = app.project.tracks.items[0].clips.items;
+    try testing.expectEqual(@as(usize, 1), dc.len);
+    try testing.expectEqual(@as(core.Tick, 2 * q), dc[0].start);
+    try testing.expectEqualStrings("Big Kick", dc[0].name.slice());
+    try testing.expectEqualStrings("Big Kick", app.project.tracks.items[1].name.slice());
+    try tmp.dir.access(io, "K.3daw/media/0001-Big Kick.wav.licence.json", .{});
+    try testing.expect(std.mem.indexOf(u8, app.message(), "Big Kick") != null);
+
+    // --- render: CREDITS.txt next to the WAV, NC warning in the result
+    var job: mcp.Job = .{ .req = .{ .render_offline = .{ .range = .{ .start = 0, .end = 8 * q }, .path = try std.fmt.allocPrint(arena, "{s}/out/mix.wav", .{base}) } }, .arena = arena };
+    try tmp.dir.createDirPath(io, "out");
+    try mailbox.post(io, &job);
+    try pumpJob(app, &mailbox, &job);
+    const res = try std.json.parseFromSliceLeaky(std.json.Value, arena, job.result.json, .{});
+    const cr = res.object.get("credits").?.object;
+    try testing.expectEqual(@as(i64, 2), cr.get("sounds").?.integer); // both clips, same sound
+    try testing.expectEqualStrings("warn", cr.get("worst").?.string);
+    try testing.expectEqual(@as(usize, 1), cr.get("warnings").?.array.items.len);
+    try testing.expect(cr.get("warnings").?.array.items[0].object.get("reasons").?.object.get("noncommercial").?.bool);
+    const credits_txt = try tmp.dir.readFileAlloc(io, "out/CREDITS.txt", arena, .limited(1 << 20));
+    try testing.expect(std.mem.indexOf(u8, credits_txt, "Big Kick") != null);
+    try testing.expect(std.mem.indexOf(u8, credits_txt, "kickmaker") != null);
+    std.debug.print("\n[app ⌘K] sound drop + render: {s}\n", .{app.message()});
+
+    // --- devices, actions, tracks
+    sink.query(app, "shaper");
+    try app.applyUiRequest(.{ .palette_run = .{ .section = .device, .key = sink.find(.device, "Shaper").?.key, .track = drums } });
+    try testing.expectEqual(core.project.DeviceKind.shaper, app.project.tracks.items[0].devices.items[0].kind);
+    sink.query(app, "tempo 140");
+    const ta = sink.find(.action, "Set tempo").?;
+    try testing.expect(sink.find(.sound, "") == null); // argument actions don't search sounds
+    try app.applyUiRequest(.{ .palette_run = .{ .section = .action, .key = ta.key, .track = null } });
+    try testing.expectEqual(@as(f64, 140), app.project.tempo_bpm);
+    sink.query(app, "drums");
+    try testing.expect(sink.find(.track, "Drums") != null);
+    sink.query(app, "new track");
+    try app.applyUiRequest(.{ .palette_run = .{ .section = .action, .key = sink.find(.action, "New track").?.key, .track = null } });
+    try testing.expectEqual(@as(usize, 3), app.project.tracks.items.len);
+    sink.query(app, "");
+    try testing.expect(sink.find(.action, "Play") != null and sink.find(.device, "EQ") != null);
+    try app.applyUiRequest(.{ .copy_text = .{ .text = "headless: ignored" } });
+    try app.applyUiRequest(.share);
+    try testing.expect(std.mem.indexOf(u8, app.message(), "not yet") != null);
+}
+
+test "app M2-B: .als → new project through project_open_als (R10 fixture) and the ⌘K/drop path" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const fixture = "experiments/R10-formats/fixtures/taigidechted.als";
+    Io.Dir.cwd().access(io, fixture, .{}) catch return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Start.3daw", .{base}), .device = .none, .sample_rate = 48_000 });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+
+    // MCP job (what project_open_als posts)
+    var job: mcp.Job = .{ .req = .{ .open_als = .{ .path = fixture } }, .arena = arena };
+    try mailbox.post(io, &job);
+    try pumpJob(app, &mailbox, &job);
+    const res = try std.json.parseFromSliceLeaky(std.json.Value, arena, job.result.json, .{});
+    try testing.expectEqual(@as(i64, 2), res.object.get("tracks").?.integer);
+    try testing.expectEqualStrings("Ableton Live 12.2.7", res.object.get("creator").?.string);
+    {
+        // the set's one sample: missing in a clean checkout, found (and copied) where the set lives
+        const counts = res.object.get("counts").?.object;
+        const found = counts.get("media_copied").?.integer + counts.get("media_converted").?.integer;
+        try testing.expectEqual(@as(i64, 1), found + @as(i64, @intCast(res.object.get("missing").?.array.items.len)));
+    }
+    try testing.expect(res.object.get("skipped").?.array.items.len > 0); // returns, devices, take lanes…
+    try testing.expect(std.mem.endsWith(u8, app.folder, "/taigidechted.3daw"));
+    try tmp.dir.access(io, "taigidechted.3daw/project.json", .{});
+    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len);
+    try testing.expectEqualStrings("1-Audio", app.project.tracks.items[0].name.slice());
+    try testing.expect(std.mem.startsWith(u8, app.message(), "Imported taigidechted.als"));
+    std.debug.print("\n[app als] {s}\n", .{app.message()});
+
+    // the window's file-drop path (.import with an .als) → a second folder, " 2"
+    var ap: [std.fs.max_path_bytes]u8 = undefined;
+    const abs = try Io.Dir.cwd().realPathFile(io, fixture, &ap);
+    try app.applyUiRequest(.{ .import = .{ .paths = &.{ap[0..abs]}, .track = null, .at = 0 } });
+    try pump(app, &mailbox, longIdle);
+    try testing.expect(std.mem.endsWith(u8, app.folder, "/taigidechted 2.3daw"));
+    try testing.expectEqual(@as(usize, 0), app.ui_jobs.items.len); // UI-owned job freed
+}

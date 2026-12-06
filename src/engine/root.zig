@@ -23,6 +23,7 @@ pub const renderOfflineTo = engine.renderOfflineTo;
 pub const renderToBuffersProgress = engine.renderToBuffersProgress;
 pub const renderOfflineToProgress = engine.renderOfflineToProgress;
 pub const Progress = engine.Progress;
+pub const Preview = engine.Preview;
 
 test {
     _ = graph;

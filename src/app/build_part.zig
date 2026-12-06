@@ -13,7 +13,10 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         .optimize = c.optimize,
         .link_libc = true,
     });
-    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "ui" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, c.ui }) |n, m| app.addImport(n, m);
+    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "ui", "sounds" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, c.ui, c.sounds }) |n, m| app.addImport(n, m);
+    // AudioToolbox: ExtAudioFile decodes previews / downloads (src/app/audiofile.zig).
+    app.linkFramework("AudioToolbox", .{});
+    app.linkFramework("CoreFoundation", .{});
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/app/main.zig"),
@@ -35,12 +38,18 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         .optimize = c.optimize,
         .link_libc = true,
     });
-    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "app" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, app }) |n, m| tmod.addImport(n, m);
+    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "app", "sounds" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, app, c.sounds }) |n, m| tmod.addImport(n, m);
     const t = b.addTest(.{ .root_module = tmod, .name = "app-flow" });
     const trun = b.addRunArtifact(t);
     trun.has_side_effects = true; // binds a socket; never cache
-    b.step("test-app", "App end-to-end: MCP flow against the real App + null test").dependOn(&trun.step);
+    const ts = b.step("test-app", "App end-to-end: MCP flow against the real App + null test");
+    ts.dependOn(&trun.step);
     c.test_all.dependOn(&trun.step);
+    // unit tests inside src/app (AudioToolbox decode, palette helpers)
+    const ut0 = b.addTest(.{ .root_module = app, .name = "app-unit" });
+    const ut0run = b.addRunArtifact(ut0);
+    ts.dependOn(&ut0run.step);
+    c.test_all.dependOn(&ut0run.step);
 
     // Opt-in (not part of `test`): opens a real window; needs src/ui/deps and a GUI session.
     const umod = b.createModule(.{

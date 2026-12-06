@@ -177,18 +177,29 @@ pub const Renderer = struct {
             }
             @memset(bl, 0);
             @memset(br, 0);
-            if (r.playing) for (t.clips) |*c| renderClip(c, r.pos, bl, br);
+            if (r.playing) for (t.clips) |*c| {
+                if (c.lanes.len == 0) renderClip(c, r.pos, bl, br) else r.renderClipLanes(g, c, bl, br);
+            };
+            // Shapers run only while playing (their clocks follow the transport).
+            if (r.playing) for (t.lanes) |*l| runShaper(g, l, @floatFromInt(r.pos), bl, br);
 
-            for (t.eqs, 0..) |*e, i| {
-                if (st.eqs[i].id != e.id) {
-                    // The device moved in the chain: bring its state along instead of resetting.
-                    for (st.eqs[i + 1 ..]) |*o| if (o.id == e.id) {
-                        std.mem.swap(EqSlot, &st.eqs[i], o);
-                        break;
-                    };
-                }
-                r.runEq(&st.eqs[i], e, bl, br);
-            }
+            for (t.chain) |link| switch (link) {
+                .eq => |i| {
+                    const e = &t.eqs[i];
+                    if (st.eqs[i].id != e.id) {
+                        // The device moved in the chain: bring its state along instead of resetting.
+                        for (st.eqs[i + 1 ..]) |*o| if (o.id == e.id) {
+                            std.mem.swap(EqSlot, &st.eqs[i], o);
+                            break;
+                        };
+                    }
+                    r.runEq(&st.eqs[i], e, bl, br);
+                },
+                .shaper => |i| {
+                    const sh = &t.shapers[i];
+                    if (r.playing and !sh.bypass) runShaper(g, sh, @floatFromInt(r.pos), bl, br);
+                },
+            };
 
             if (t.gain[0] != st.gain_tgt[0] or t.gain[1] != st.gain_tgt[1]) {
                 st.gain_tgt = t.gain;
@@ -218,6 +229,27 @@ pub const Renderer = struct {
             st.peak = .{ pl, pr };
         }
         r.master_peak = .{ @max(r.master_peak[0], dsp.meter.peak(out_l)), @max(r.master_peak[1], dsp.meter.peak(out_r)) };
+    }
+
+    /// A clip with clip-pinned lanes: render it alone (into `alt`), run its lanes on a clock
+    /// starting at the clip's first sample, then add it to the track.
+    fn renderClipLanes(r: *Renderer, g: *const Graph, c: *const graph.Clip, bl: []f32, br: []f32) void {
+        const n: i64 = @intCast(bl.len);
+        const a = @max(c.start, r.pos);
+        const b = @min(c.end, r.pos + n);
+        if (a >= b) return;
+        const o0: usize = @intCast(a - r.pos);
+        const o1: usize = @intCast(b - r.pos);
+        const cl = r.alt[0][0..bl.len];
+        const cr = r.alt[1][0..bl.len];
+        @memset(cl[o0..o1], 0);
+        @memset(cr[o0..o1], 0);
+        renderClip(c, r.pos, cl, cr);
+        for (c.lanes) |*l| runShaper(g, l, @floatFromInt(a - c.start), cl[o0..o1], cr[o0..o1]);
+        for (bl[o0..o1], br[o0..o1], cl[o0..o1], cr[o0..o1]) |*x, *y, u, v| {
+            x.* += u;
+            y.* += v;
+        }
     }
 
     /// One EQ device on bl/br, with glide, crossfade and bypass ramps (see `EqSlot`). RT-safe.
@@ -322,6 +354,14 @@ pub const Renderer = struct {
         }
     }
 };
+
+/// One shaper (lane or device) on bl/br; `x0` = samples since its clock origin.
+fn runShaper(g: *const Graph, ref: *const graph.ShaperRef, x0: f64, bl: []f32, br: []f32) void {
+    const sh = &ref.box.shaper;
+    sh.beats_per_bar = g.beats_per_bar;
+    sh.setShape(&ref.shape);
+    sh.processAtSample(x0, g.bpm, bl, br);
+}
 
 /// Add clip `c` for timeline samples [pos, pos + n) into bl/br.
 fn renderClip(c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
