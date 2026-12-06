@@ -47,6 +47,8 @@ pub const Status = struct {
     job: ?JobStatus = null,
     /// Last app message (status line), e.g. the outcome of an .als import or a sound drop.
     message: ?[]const u8 = null,
+    /// Build id of this app (git hash + date).
+    build_id: ?[]const u8 = null,
 };
 
 pub const JobStatus = struct {
@@ -494,6 +496,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .meters = st.meters,
                 .job = st.job,
                 .message = st.message,
+                .build_id = st.build_id,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),

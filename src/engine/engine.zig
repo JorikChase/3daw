@@ -416,6 +416,12 @@ pub const Engine = struct {
     }
 
     /// Actual device buffer size (frames), when running.
+    /// Name of the output device in use ("none" offline). For logs.
+    pub fn deviceName(e: *Engine, buf: []u8) []const u8 {
+        const d = e.device orelse return "none";
+        return ca.getString(d.dev, ca.prop.name, buf) catch "?";
+    }
+
     pub fn deviceBuffer(e: *Engine) ?u32 {
         const d = e.device orelse return null;
         return ca.get(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global) catch null;

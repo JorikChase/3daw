@@ -13,6 +13,10 @@ const mcp = @import("mcp");
 
 const Io = std.Io;
 const App = app_mod.App;
+const log = app_mod.log;
+
+/// Every std.log line also goes to ~/Library/Logs/3DAW/3daw-<date>-<pid>.log.
+pub const std_options: std.Options = .{ .logFn = log.logFn };
 
 const frame_ns: i96 = 8_333_333; // 120 Hz
 
@@ -24,7 +28,7 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
 
 const usage =
     \\usage: 3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats]
-    \\       --root DIR: where design/tokens.json and src/ui/deps live (default: cwd)
+    \\       --root DIR: where design/tokens.json and fonts live (default: the .app's Resources, else cwd)
     \\       3daw mcp [--url http://127.0.0.1:7480/mcp]
     \\
 ;
@@ -84,16 +88,49 @@ fn defaultSession(io: Io, arena: std.mem.Allocator, env: *std.process.Environ.Ma
 
 const session_max_age_s: i64 = 7 * 24 * 3600;
 
-const RunOptions = struct { headless: bool = false, stats: bool = false, root: []const u8 = "." };
+const RunOptions = struct { headless: bool = false, stats: bool = false, root: ?[]const u8 = null };
+
+fn exists(io: Io, path: []const u8) bool {
+    Io.Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
+}
+
+/// Resources root: `--root`, else `<exe dir>/../Resources` when it has design/tokens.json (the
+/// packaged .app), else the cwd (a dev checkout).
+fn resourcesRoot(io: Io, arena: std.mem.Allocator, given: ?[]const u8) []const u8 {
+    if (given) |g| return g;
+    const exe_dir = std.process.executableDirPathAlloc(io, arena) catch return ".";
+    const res = std.fmt.allocPrint(arena, "{s}/../Resources", .{exe_dir}) catch return ".";
+    const tok = std.fmt.allocPrint(arena, "{s}/design/tokens.json", .{res}) catch return ".";
+    return if (exists(io, tok)) res else ".";
+}
+
+/// Font/asset folder: `<root>/src/ui/deps` (dev) or `<root>` itself (bundle: Resources/fonts/).
+fn assetsDir(io: Io, arena: std.mem.Allocator, root: []const u8) ![:0]const u8 {
+    const dev = try std.fmt.allocPrintSentinel(arena, "{s}/src/ui/deps", .{root}, 0);
+    const dev_font = try std.fmt.allocPrint(arena, "{s}/fonts/Inter-Regular.ttf", .{dev});
+    if (exists(io, dev_font)) return dev;
+    return std.fmt.allocPrintSentinel(arena, "{s}", .{root}, 0);
+}
 
 fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const u8, port: u16, audio: bool, opt: RunOptions) !void {
+    log.open(io, null) catch |e| std.debug.print("3DAW: no log file ({t})\n", .{e});
+    defer log.close();
+    log.installCrashHandler();
+    var vb: [32]u8 = undefined;
+    std.log.info("3DAW {s} starting; macOS {s}; pid {d}", .{ app_mod.build_id, log.macosVersion(&vb), std.c.getpid() });
+    const root = resourcesRoot(io, arena, opt.root);
+    std.log.info("resources: {s}", .{root});
+    log.crumb("startup", .{});
+
     const app = try App.create(gpa, io, .{ .project_folder = folder, .device = if (audio) .coreaudio else .none });
     defer app.destroy();
 
     if (!opt.headless) {
-        const tokens = try std.fmt.allocPrintSentinel(arena, "{s}/design/tokens.json", .{opt.root}, 0);
-        const assets = try std.fmt.allocPrintSentinel(arena, "{s}/src/ui/deps", .{opt.root}, 0);
-        if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets })) {
+        const tokens = try std.fmt.allocPrintSentinel(arena, "{s}/design/tokens.json", .{root}, 0);
+        const assets = try assetsDir(io, arena, root);
+        const title = try std.fmt.allocPrintSentinel(arena, "3DAW ({s})", .{app_mod.build_id}, 0);
+        if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets, .title = title })) {
             std.debug.print("3DAW: window open\n", .{});
         } else |e| {
             std.debug.print("3DAW: no window ({t}; run src/ui/fetch-deps.sh?); continuing headless\n", .{e});
@@ -102,9 +139,12 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
 
     if (audio) {
         if (app.startAudio()) {
+            var nb: [128]u8 = undefined;
             std.debug.print("3DAW: audio device running at {d} Hz\n", .{app.engine.sample_rate});
+            std.log.info("audio: {s} at {d} Hz, buffer {?d}", .{ app.engine.deviceName(&nb), app.engine.sample_rate, app.engine.deviceBuffer() });
         } else |e| {
             std.debug.print("3DAW: audio device unavailable ({t}); continuing offline-only (render_offline still works)\n", .{e});
+            std.log.warn("audio device unavailable: {t}", .{e});
         }
     } else std.debug.print("3DAW: --no-audio, offline-only\n", .{});
 

@@ -26,6 +26,7 @@ pub const Action = enum(u32) {
     save,
     new_project,
     render,
+    reveal_logs,
     // with an argument from the text
     open_path,
     open_als,
@@ -51,6 +52,7 @@ pub const Action = enum(u32) {
             .save => "Save project",
             .new_project => "New project",
             .render => "Render song to render.wav",
+            .reveal_logs => "Reveal logs in Finder",
             .open_path => "Open project",
             .open_als => "Import Ableton set (.als)",
             .import_audio => "Import audio",
@@ -78,7 +80,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2 };
@@ -389,6 +391,7 @@ pub const Palette = struct {
                 const out = try std.fmt.allocPrint(p.scratch.allocator(), "{s}/render.wav", .{app.folder});
                 try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = @import("engine").engine.projectEnd(&app.project) }, .path = out } });
             },
+            .reveal_logs => try app.revealLogs(),
             .open_path => try app.startUiLong(.{ .open = try p.needPath(text) }),
             .open_als => try app.startUiLong(.{ .open_als = .{ .path = try p.needPath(text) } }),
             .save_as => try app.startUiLong(.{ .save = try p.needPath(text) }),

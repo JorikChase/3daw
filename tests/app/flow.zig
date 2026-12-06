@@ -1051,6 +1051,25 @@ test "app co-edit: two Apps share over iroh (local), edit concurrently via MCP, 
     try testing.expectEqual(@as(f64, -0.5), num(trackField(pb2, t1, "pan")));
     const peers = (try a.call("session_status", .{})).get("peers").?.array.items;
     try testing.expectEqual(@as(usize, 2), peers.len);
+    // review diagnostics: build ids exchanged, RTT measured through the session
+    {
+        var rtt: ?f64 = null;
+        var bid: []const u8 = "";
+        var n: usize = 0;
+        while (n < 600 and rtt == null) : (n += 1) {
+            const st = try a.call("session_status", .{});
+            for (st.get("peers").?.array.items) |pp| if (std.mem.eql(u8, pp.object.get("user_id").?.string, "ben")) {
+                if (pp.object.get("rtt_ms").? != .null) rtt = num(pp.object.get("rtt_ms").?);
+                if (pp.object.get("build_id").? == .string) bid = pp.object.get("build_id").?.string;
+            };
+            if (rtt == null) try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        std.debug.print("[co-edit] RTT host↔guest {?d:.2} ms, guest build {s}\n", .{ rtt, bid });
+        try testing.expect(rtt != null and rtt.? >= 0 and rtt.? < 1000);
+        try testing.expectEqualStrings(app_mod.build_id, bid);
+        try testing.expectEqualStrings(app_mod.build_id, (try a.call("status_get", .{})).get("build_id").?.string);
+        try testing.expect(std.mem.indexOf(u8, (try a.call("session_status", .{})).get("connection").?.object.get("summary").?.string, "connected") != null);
+    }
 
     // guest renders the shared song (with host media) = host render
     const ra = try std.fmt.allocPrint(arena, "{s}/a.wav", .{base});

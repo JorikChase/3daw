@@ -18,6 +18,18 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     app.linkFramework("AudioToolbox", .{});
     app.linkFramework("CoreFoundation", .{});
 
+    // build id for the window title, status_get and the collab hello: -Dbuild_id=…, else
+    // "<git short hash>-<yyyymmdd>" (or "dev" without git)
+    const build_id = b.option([]const u8, "build_id", "Build id shown in the title, status_get and to peers") orelse blk: {
+        var code: u8 = 0;
+        const hash = b.runAllowFail(&.{ "git", "-C", b.build_root.path orelse ".", "rev-parse", "--short", "HEAD" }, &code, .ignore) catch break :blk "dev";
+        const date = b.runAllowFail(&.{ "date", "+%Y%m%d" }, &code, .ignore) catch "";
+        break :blk b.fmt("{s}-{s}", .{ std.mem.trim(u8, hash, " \n"), std.mem.trim(u8, date, " \n") });
+    };
+    const bopts = b.addOptions();
+    bopts.addOption([]const u8, "build_id", build_id);
+    app.addOptions("app_build", bopts);
+
     const mod = b.createModule(.{
         .root_source_file = b.path("src/app/main.zig"),
         .target = c.target,

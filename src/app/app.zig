@@ -25,6 +25,9 @@ const sounds = @import("sounds");
 pub const collab = @import("collab");
 pub const sanitize = @import("sanitize.zig");
 pub const plugin_ctl = @import("plugin_ctl.zig");
+pub const log = @import("log.zig");
+pub const netdiag = @import("netdiag.zig");
+pub const build_id: []const u8 = @import("app_build").build_id;
 pub const plugins = @import("plugins");
 pub const ui = @import("ui");
 pub const Summaries = @import("summaries.zig").Summaries;
@@ -36,6 +39,7 @@ test {
     _ = audiofile;
     _ = palette;
     _ = sanitize;
+    _ = log;
 }
 
 const Io = std.Io;
@@ -114,6 +118,9 @@ pub const App = struct {
     shared_drag: ?SharedDrag = null,
     had_overlay: bool = false,
     last_peers: usize = 0,
+    diag: netdiag.Diag = .{},
+    /// Media whose transfer start/end was logged.
+    media_logged: std.ArrayList(struct { id: core.MediaId, done: bool }) = .empty,
     /// Values the sanitizer had to fix in remote state (tests, status).
     sanitized: u64 = 0,
     peers_raw: []collab.Presence = &.{},
@@ -126,6 +133,8 @@ pub const App = struct {
     msg_buf: [240]u8 = undefined,
     msg_len: usize = 0,
     msg_severity: ui.types.Severity = .info,
+    msg_ns: i96 = 0,
+    conn_buf: [200]u8 = undefined,
     engine: *engine.Engine,
     /// Owned path of the current project folder (relative to cwd or absolute).
     folder: []u8,
@@ -203,6 +212,7 @@ pub const App = struct {
         app.ui_jobs.deinit(gpa);
         app.closeSession();
         app.ui_peers.deinit(gpa);
+        app.media_logged.deinit(gpa);
         app.sounds.deinit();
         app.closeSampleSources();
         app.samples.deinit();
@@ -316,6 +326,7 @@ pub const App = struct {
     // ------------------------------------------------------------ mcp.Host methods
 
     pub fn applyCommand(app: *App, c: core.Command) !core.project.Applied {
+        log.crumb("command {t}", .{c});
         if (app.session) |s| {
             app.releaseDrag();
             const r = try s.apply(c, app.userId());
@@ -416,6 +427,7 @@ pub const App = struct {
             .meters = app.meters[0..tm.len],
             .job = if (app.long) |l| .{ .kind = l.job.kindName(), .progress = l.fraction(), .queued = @intCast(app.long_queue.items.len) } else null,
             .message = if (app.msg_len > 0) app.msg_buf[0..app.msg_len] else null,
+            .build_id = build_id,
         };
     }
 
@@ -525,6 +537,8 @@ pub const App = struct {
 
     /// mcp.Host: take over render/save/open. Runs now if nothing else is, else queues.
     pub fn beginLong(app: *App, job: *mcp.Job) !bool {
+        log.crumb("long job {s}", .{job.kindName()});
+        std.log.info("job {s} started", .{job.kindName()});
         if (app.long != null or app.long_queue.items.len > 0) {
             try app.long_queue.append(app.gpa, job);
             return true;
@@ -585,6 +599,8 @@ pub const App = struct {
                 app.session = l.session;
                 l.session = null;
                 app.role = .guest;
+                app.startDiag();
+                std.log.info("session: joined as {s} into {s}", .{ app.userId(), app.folder });
                 app.refreshShared(true) catch {};
             } else |e| {
                 err = e;
@@ -658,11 +674,19 @@ pub const App = struct {
         };
         app.msg_len = m.len;
         app.msg_severity = sev;
+        app.msg_ns = Io.Timestamp.now(app.io, .awake).nanoseconds;
         switch (sev) {
             .info => std.log.info("{s}", .{m}),
             .warn => std.log.warn("{s}", .{m}),
             .err => std.log.warn("{s}", .{m}), // shown to the user as an error; not a program error
         }
+    }
+
+    /// ⌘K "Reveal logs in Finder": the current log file selected in Finder.
+    pub fn revealLogs(app: *App) !void {
+        const target = if (log.isOpen()) log.path() else if (log.dir().len > 0) log.dir() else return app.sayWarn("No log file this run", .{});
+        var child = try std.process.spawn(app.io, .{ .argv = &.{ "/usr/bin/open", "-R", target } });
+        _ = child.wait(app.io) catch {};
     }
 
     pub fn severity(app: *const App) ui.types.Severity {
@@ -829,6 +853,9 @@ pub const App = struct {
             };
             app.session = sess;
             app.role = .host;
+            app.startDiag();
+            var rb: [512]u8 = undefined;
+            std.log.info("session: sharing as {s}; ticket {s}", .{ app.userId(), if (app.ticket) |t| log.redactTicket(t, &rb) else "(offline)" });
             app.history.deinit(app.gpa);
             app.history = .{};
             try app.refreshShared(true);
@@ -849,8 +876,14 @@ pub const App = struct {
         app.say("Left the shared session; working locally", .{});
     }
 
+    fn startDiag(app: *App) void {
+        app.diag = .{ .me = app.userId(), .build_id = build_id };
+        app.media_logged.clearRetainingCapacity();
+    }
+
     fn closeSession(app: *App) void {
         const s = app.session orelse return;
+        std.log.info("session: closed ({s})", .{@tagName(app.role)});
         s.save() catch {};
         s.close();
         app.session = null;
@@ -943,6 +976,9 @@ pub const App = struct {
             if (pc > app.last_peers) app.say("A collaborator joined ({d} connected)", .{pc}) else app.sayWarn("A collaborator left ({d} connected)", .{pc});
             app.last_peers = pc;
         }
+        var mm: ?*const netdiag.PeerDiag = null;
+        app.diag.poll(s, &mm);
+        if (mm) |p| app.sayWarn("{s} runs build {s}, you run {s}: some things may differ", .{ p.userId(), p.buildId(), build_id });
         var overlay = false;
         if (s.drags(app.gpa)) |ds| {
             overlay = ds.len > 0;
@@ -958,7 +994,9 @@ pub const App = struct {
         var loaded = false;
         for (app.project.media.items) |*m| {
             if (app.media.get(m.id) != null) continue;
-            if (s.mediaStatus(m.id).state != .local) continue;
+            const ms = s.mediaStatus(m.id);
+            app.logMedia(m, ms);
+            if (ms.state != .local) continue;
             var pd = Io.Dir.cwd().openDir(app.io, app.folder, .{}) catch continue;
             defer pd.close(app.io);
             var a = io_mod.wav.readFile(app.gpa, app.io, pd, m.path.slice()) catch continue;
@@ -974,6 +1012,30 @@ pub const App = struct {
             for (app.project.media.items) |m| have += @intFromBool(app.media.get(m.id) != null);
             app.say("Media {d}/{d} received", .{ have, app.project.media.items.len });
         }
+    }
+
+    fn logMedia(app: *App, m: *const core.project.Media, ms: collab.MediaStatus) void {
+        for (app.media_logged.items) |*e| if (e.id == m.id) {
+            if (!e.done and (ms.state == .local or ms.state == .failed)) {
+                e.done = true;
+                if (ms.state == .local) std.log.info("media: received {s} ({d} bytes)", .{ m.path.slice(), ms.total }) else std.log.warn("media: transfer failed for {s} ({d}/{d} bytes)", .{ m.path.slice(), ms.done, ms.total });
+            }
+            return;
+        };
+        if (ms.state == .fetching or ms.state == .failed) {
+            std.log.info("media: fetching {s} ({d} bytes)", .{ m.path.slice(), ms.total });
+            app.media_logged.append(app.gpa, .{ .id = m.id, .done = false }) catch {};
+        }
+    }
+
+    /// Live connection summary for the status line while shared.
+    fn connSummary(app: *App) []const u8 {
+        const s = app.session orelse return "";
+        var have: usize = 0;
+        for (app.project.media.items) |m| have += @intFromBool(app.media.get(m.id) != null);
+        var rb: [32]u8 = undefined;
+        const rtt = if (app.diag.rttMs()) |r| std.fmt.bufPrint(&rb, "RTT {d:.0} ms", .{r}) catch "" else "RTT …";
+        return std.fmt.bufPrint(&app.conn_buf, "Shared ({s}) · {d} connected · path: unknown · {s} · media {d}/{d}", .{ @tagName(app.role), s.peerCount(), rtt, have, app.project.media.items.len }) catch "";
     }
 
     fn uiPresence(app: *App, w: *ui.Window) ui.types.Presence {
@@ -1013,8 +1075,12 @@ pub const App = struct {
             try s.endObject();
             return;
         };
+        try s.objectField("build_id");
+        try s.write(build_id);
         try s.objectField("ticket");
         try s.write(app.ticket);
+        try s.objectField("connection");
+        try s.write(.{ .path = "unknown", .rtt_ms = app.diag.rttMs(), .summary = app.connSummary() });
         try s.objectField("revision");
         try s.write(sess.revision());
         try s.objectField("connected");
@@ -1025,7 +1091,10 @@ pub const App = struct {
         try s.beginArray();
         const ps = sess.peers(app.gpa) catch &.{};
         defer if (ps.len > 0) app.gpa.free(ps);
-        for (ps) |*p| try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = std.mem.eql(u8, p.user_id.slice(), app.userId()), .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
+        for (ps) |*p| {
+            const dg = app.diag.find(p.user_id.slice());
+            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = std.mem.eql(u8, p.user_id.slice(), app.userId()), .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .rtt_ms = if (dg) |x| (if (x.rtt_ns) |r| @as(?f64, @as(f64, @floatFromInt(r)) / 1e6) else null) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
+        }
         try s.endArray();
         try s.objectField("media");
         try s.beginArray();
@@ -1106,6 +1175,7 @@ pub const App = struct {
         float_panel: bool = false,
         width: f32 = 1440,
         height: f32 = 900,
+        title: [:0]const u8 = "3DAW",
     };
 
     /// Opens the window. error.GpuUnavailable when built without src/ui/deps (fetch-deps.sh).
@@ -1114,6 +1184,7 @@ pub const App = struct {
             .width = wo.width,
             .height = wo.height,
             .float_panel = wo.float_panel,
+            .title = wo.title,
             .assets_dir = wo.assets_dir,
             .summaries = app.summaries.provider(),
             .response = .{ .call = eqResponse },
@@ -1183,8 +1254,8 @@ pub const App = struct {
             .loop_end = app.loop.end,
             .meters = app.ui_meters.items,
             .master = .{ .peak = s.master_peak },
-            .message = app.message(),
-            .severity = app.msg_severity,
+            .message = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) app.connSummary() else app.message(),
+            .severity = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) .info else app.msg_severity,
         };
     }
 
@@ -1194,6 +1265,7 @@ pub const App = struct {
     }
 
     fn handleRequest(app: *App, r: ui.Request) !void {
+        log.crumb("ui request {t}", .{r});
         switch (r) {
             .edit => |e| _ = try app.applyCoalesced(e.cmd, e.coalesce),
             .undo => _ = try app.undo(),
