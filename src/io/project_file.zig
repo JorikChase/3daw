@@ -3,6 +3,10 @@
 //! The JSON is a versioned mirror of `core.Project` (tracks, clips, devices with EQ bands,
 //! media table, tempo, D49 view modes, id counter). `revision` is runtime-only and not saved.
 //! Media paths in the table are relative to the project folder ("media/0001-vox.wav").
+//!
+//! Version 2 (M2) adds clip fades, shaper lanes (`Track.lanes`), the shaper device's `Shape` and
+//! plugin references (`Device.plugin`, incl. `state_path`). Every new field has a default, so a
+//! version-1 (M1) file loads unchanged: no fades, no lanes, default shapes, no plugins.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -10,7 +14,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 1;
+pub const format_version: u32 = 2;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -29,8 +33,51 @@ const ClipJ = struct {
     offset: u64 = 0,
     gain_db: f32 = 0,
     view_mode: ?core.ViewMode = null,
+    fade_in: core.Tick = 0,
+    fade_out: core.Tick = 0,
+    fade_shape: P.FadeShape = .equal_power,
 };
-const DeviceJ = struct { id: core.Id, kind: P.DeviceKind, bypass: bool = false, eq: []const core.EqBand = &.{} };
+/// `Shape` with only its `n` used points (the in-memory array is fixed at 32).
+const ShapeJ = struct {
+    target: P.ShapeTarget = .volume,
+    rate: P.ShapeRate = .quarter,
+    free_hz: f32 = 1,
+    depth: f32 = 1,
+    phase: f32 = 0,
+    points: []const P.ShapePoint = &.{},
+
+    fn of(s: *const P.Shape) ShapeJ {
+        return .{ .target = s.target, .rate = s.rate, .free_hz = s.free_hz, .depth = s.depth, .phase = s.phase, .points = s.points[0..s.n] };
+    }
+
+    /// Back to a core Shape; a malformed shape (bad point count or values) falls back to the
+    /// default shape for its target rather than failing the whole load.
+    fn toCore(j: ShapeJ) P.Shape {
+        var s: P.Shape = .{ .target = j.target, .rate = j.rate, .free_hz = j.free_hz, .depth = j.depth, .phase = j.phase };
+        if (j.points.len >= 2 and j.points.len <= P.max_shape_points) {
+            s.n = @intCast(j.points.len);
+            @memcpy(s.points[0..j.points.len], j.points);
+        }
+        if (!s.valid()) return .{ .target = j.target };
+        return s;
+    }
+};
+const PluginJ = struct {
+    format: P.PluginFormat = .clap,
+    uid: []const u8 = "",
+    name: []const u8 = "",
+    state_path: []const u8 = "",
+    sandbox: bool = false,
+};
+const DeviceJ = struct {
+    id: core.Id,
+    kind: P.DeviceKind,
+    bypass: bool = false,
+    eq: []const core.EqBand = &.{},
+    shape: ?ShapeJ = null,
+    plugin: ?PluginJ = null,
+};
+const LaneJ = struct { id: core.Id, clip: core.Id = P.none, on: bool = true, shape: ShapeJ = .{} };
 const TrackJ = struct {
     id: core.Id,
     name: []const u8 = "",
@@ -44,6 +91,7 @@ const TrackJ = struct {
     view_mode: ?core.ViewMode = null,
     clips: []const ClipJ = &.{},
     devices: []const DeviceJ = &.{},
+    lanes: []const LaneJ = &.{},
 };
 const FileJ = struct {
     format: []const u8 = format_name,
@@ -68,13 +116,23 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     const ts = try a.alloc(TrackJ, p.tracks.items.len);
     for (p.tracks.items, ts) |*t, *o| {
         const cs = try a.alloc(ClipJ, t.clips.items.len);
-        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode };
+        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape };
         const ds = try a.alloc(DeviceJ, t.devices.items.len);
-        for (t.devices.items, ds) |*d, *od| od.* = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .eq = &d.eq };
-        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds };
+        for (t.devices.items, ds) |*d, *od| od.* = .{
+            .id = d.id,
+            .kind = d.kind,
+            .bypass = d.bypass,
+            // Each kind saves only its own payload.
+            .eq = if (d.kind == .eq) &d.eq else &.{},
+            .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
+            .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
+        };
+        const ls = try a.alloc(LaneJ, t.lanes.items.len);
+        for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape) };
+        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls };
     }
     const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts };
-    return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2 });
+    return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
 }
 
 pub const LoadError = error{ NotA3dawProject, UnsupportedVersion, BadProject };
@@ -104,13 +162,17 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         p.tracks.appendAssumeCapacity(nt); // owned by p from here (errdefer frees lists)
         const tp = &p.tracks.items[p.tracks.items.len - 1];
         try tp.clips.ensureTotalCapacity(gpa, t.clips.len);
-        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode });
+        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape });
         try tp.devices.ensureTotalCapacity(gpa, t.devices.len);
         for (t.devices) |d| {
             var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass };
             for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
+            if (d.shape) |sj| nd.shape = sj.toCore();
+            if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };
             tp.devices.appendAssumeCapacity(nd);
         }
+        try tp.lanes.ensureTotalCapacity(gpa, t.lanes.len);
+        for (t.lanes) |l| tp.lanes.appendAssumeCapacity(.{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore() });
         nt = undefined;
     }
     // Keep ids unique even if the file's counter is stale.
@@ -119,6 +181,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         max_id = @max(max_id, t.id);
         for (t.clips.items) |c| max_id = @max(max_id, c.id);
         for (t.devices.items) |d| max_id = @max(max_id, d.id);
+        for (t.lanes.items) |l| max_id = @max(max_id, l.id);
     }
     p.next_id = @max(p.next_id, max_id + 1);
     return p;
@@ -148,10 +211,19 @@ pub fn load(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, folder: []const u8) !co
 /// Read every media file of `p` into `store`. Missing or unreadable files are skipped and
 /// counted (the engine plays silence for media it does not have).
 pub fn loadMedia(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, folder: []const u8, p: *const core.Project, store: *media.MediaStore) !usize {
+    return loadMediaProgress(gpa, io, dir, folder, p, store, null);
+}
+
+/// `loadMedia` that counts files handled (loaded or missing) into `done` (e.g. for a status bar
+/// while a worker thread opens a project).
+pub fn loadMediaProgress(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, folder: []const u8, p: *const core.Project, store: *media.MediaStore, done: ?*std.atomic.Value(u32)) !usize {
     var pd = try dir.openDir(io, folder, .{});
     defer pd.close(io);
     var missing: usize = 0;
     for (p.media.items) |m| {
+        defer if (done) |d| {
+            _ = d.fetchAdd(1, .release);
+        };
         var a = wav.readFile(gpa, io, pd, m.path.slice()) catch {
             missing += 1;
             continue;
@@ -234,14 +306,124 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.length, d.length);
             try testing.expectEqual(c.offset, d.offset);
             try testing.expectEqual(c.media, d.media);
+            try testing.expectEqual(c.gain_db, d.gain_db);
+            try testing.expectEqual(c.view_mode, d.view_mode);
+            try testing.expectEqual(c.fade_in, d.fade_in);
+            try testing.expectEqual(c.fade_out, d.fade_out);
+            try testing.expectEqual(c.fade_shape, d.fade_shape);
         }
         try testing.expectEqual(x.devices.items.len, y.devices.items.len);
         for (x.devices.items, y.devices.items) |c, d| {
             try testing.expectEqual(c.id, d.id);
+            try testing.expectEqual(c.kind, d.kind);
             try testing.expectEqual(c.bypass, d.bypass);
-            try testing.expectEqualDeep(c.eq, d.eq);
+            switch (c.kind) {
+                .eq => try testing.expectEqualDeep(c.eq, d.eq),
+                .shaper => try expectSameShape(&c.shape, &d.shape),
+                .plugin => {
+                    try testing.expectEqual(c.plugin.format, d.plugin.format);
+                    try testing.expectEqualStrings(c.plugin.uid.slice(), d.plugin.uid.slice());
+                    try testing.expectEqualStrings(c.plugin.name.slice(), d.plugin.name.slice());
+                    try testing.expectEqualStrings(c.plugin.state_path.slice(), d.plugin.state_path.slice());
+                    try testing.expectEqual(c.plugin.sandbox, d.plugin.sandbox);
+                },
+            }
+        }
+        try testing.expectEqual(x.lanes.items.len, y.lanes.items.len);
+        for (x.lanes.items, y.lanes.items) |c, d| {
+            try testing.expectEqual(c.id, d.id);
+            try testing.expectEqual(c.clip, d.clip);
+            try testing.expectEqual(c.on, d.on);
+            try expectSameShape(&c.shape, &d.shape);
         }
     }
+}
+
+fn expectSameShape(a: *const P.Shape, b: *const P.Shape) !void {
+    try testing.expectEqual(a.target, b.target);
+    try testing.expectEqual(a.rate, b.rate);
+    try testing.expectEqual(a.free_hz, b.free_hz);
+    try testing.expectEqual(a.depth, b.depth);
+    try testing.expectEqual(a.phase, b.phase);
+    try testing.expectEqual(a.n, b.n);
+    try testing.expectEqualSlices(P.ShapePoint, a.points[0..a.n], b.points[0..b.n]);
+}
+
+/// demoProject plus every M2 field: fades, a shaper device, shaper lanes (track + clip pinned),
+/// plugins with state and sandbox.
+fn demoProjectM2(gpa: std.mem.Allocator) !core.Project {
+    var p = try demoProject(gpa);
+    errdefer p.deinit(gpa);
+    const t1 = p.tracks.items[0].id;
+    const t2 = p.tracks.items[1].id;
+    const clip = p.tracks.items[0].clips.items[0].id;
+    _ = try p.apply(gpa, .{ .set_clip_fades = .{ .clip = clip, .fade_in = 120, .fade_out = 480, .shape = .s_curve } });
+    const sh = (try p.apply(gpa, .{ .add_device = .{ .track = t1, .kind = .shaper } })).created;
+    var shape: P.Shape = .{ .target = .filter_cutoff, .rate = .sixteenth_triplet, .depth = 0.5, .phase = 0.25, .n = 4 };
+    shape.points[0] = .{ .x = 0, .y = 0 };
+    shape.points[1] = .{ .x = 0.25, .y = 1, .bend = 0.5 };
+    shape.points[2] = .{ .x = 0.75, .y = 0.2, .bend = -1 };
+    shape.points[3] = .{ .x = 1, .y = 0 };
+    _ = try p.apply(gpa, .{ .set_shape = .{ .target = sh, .shape = shape } });
+    _ = try p.apply(gpa, .{ .set_device_bypass = .{ .device = sh, .on = true } });
+    const pl = (try p.apply(gpa, .{ .add_plugin = .{ .track = t2, .format = .vst3, .uid = core.Name.from("ABCDEF0123456789ABCDEF0123456789"), .name = core.Name.from("Pro-Q 4"), .index = 0 } })).created;
+    _ = try p.apply(gpa, .{ .set_plugin_state = .{ .device = pl, .state_path = core.Name.from("plugins/1f2e3d.bin") } });
+    _ = try p.apply(gpa, .{ .set_plugin_sandbox = .{ .device = pl, .on = true } });
+    _ = try p.apply(gpa, .{ .add_plugin = .{ .track = t2, .format = .au, .uid = core.Name.from("aufx:dely:appl") } });
+    const l1 = (try p.apply(gpa, .{ .add_shaper_lane = .{ .track = t1, .target = .pan } })).created;
+    _ = try p.apply(gpa, .{ .add_shaper_lane = .{ .track = t1, .clip = clip, .target = .time } });
+    shape.target = .pan;
+    shape.rate = .free;
+    shape.free_hz = 3.5;
+    _ = try p.apply(gpa, .{ .set_shape = .{ .target = l1, .shape = shape } });
+    _ = try p.apply(gpa, .{ .set_lane_on = .{ .lane = l1, .on = false } });
+    return p;
+}
+
+test "json round trip: every M2 field (fades, shaper device, lanes, plugins)" {
+    const gpa = testing.allocator;
+    var p = try demoProjectM2(gpa);
+    defer p.deinit(gpa);
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try expectSameProject(&p, &q);
+    // and once more: what we load we save identically
+    const text2 = try toJson(gpa, &q);
+    defer gpa.free(text2);
+    try testing.expectEqualStrings(text, text2);
+}
+
+test "M1 (version 1) project files load with M2 defaults" {
+    const gpa = testing.allocator;
+    const v1 =
+        \\{"format":"3daw-project","version":1,"name":"Old","tempo_bpm":100,"next_id":4,
+        \\ "media":[{"id":1,"path":"media/0001-a.wav","sample_rate":48000,"channels":1,"frames":48000}],
+        \\ "tracks":[{"id":1,"name":"A","view_mode":null,
+        \\   "clips":[{"id":2,"media":1,"start":0,"length":960,"view_mode":null}],
+        \\   "devices":[{"id":3,"kind":"eq","bypass":false,"eq":[{"on":true,"kind":"bell","freq_hz":200,"gain_db":3,"q":1,"slope_db":12}]}]}]}
+    ;
+    var p = try fromJson(gpa, v1);
+    defer p.deinit(gpa);
+    const t = &p.tracks.items[0];
+    try testing.expectEqual(@as(core.Tick, 0), t.clips.items[0].fade_in);
+    try testing.expectEqual(@as(core.Tick, 0), t.clips.items[0].fade_out);
+    try testing.expectEqual(P.FadeShape.equal_power, t.clips.items[0].fade_shape);
+    try testing.expectEqual(@as(usize, 0), t.lanes.items.len);
+    try testing.expectEqual(@as(f32, 200), t.devices.items[0].eq[0].freq_hz);
+    try testing.expectEqual(@as(u8, 2), t.devices.items[0].shape.n);
+    try testing.expectEqual(@as(u8, 0), t.devices.items[0].plugin.uid.len);
+    try testing.expectEqual(@as(core.Id, 4), p.next_id);
+    // a malformed shape degrades to the default instead of failing the load
+    var bad = try fromJson(gpa,
+        \\{"format":"3daw-project","version":2,"tracks":[{"id":1,"lanes":[{"id":2,"shape":{"target":"pan","points":[{"x":0.5,"y":2}]}}]}]}
+    );
+    defer bad.deinit(gpa);
+    try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
+    try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
+    try testing.expectEqual(@as(core.Id, 3), bad.next_id);
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":3}"));
 }
 
 test "json round trip" {
@@ -287,5 +469,14 @@ test "save → load folder round trip, import copies media" {
     var store2 = media.MediaStore.init(gpa, io);
     defer store2.deinit();
     try testing.expectEqual(@as(usize, 0), try loadMedia(gpa, io, tmp.dir, "Song.3daw", &q, &store2));
+
+    // M2 fields survive the folder round trip too
+    _ = try p.apply(gpa, .{ .set_clip_fades = .{ .clip = p.tracks.items[0].clips.items[0].id, .fade_in = 10, .fade_out = 20, .shape = .linear } });
+    _ = try p.apply(gpa, .{ .add_shaper_lane = .{ .track = t } });
+    _ = try p.apply(gpa, .{ .add_plugin = .{ .track = t, .format = .clap, .uid = core.Name.from("org.surge.xt"), .name = core.Name.from("Surge XT") } });
+    try save(gpa, io, tmp.dir, "Song.3daw", &p);
+    var r = try load(gpa, io, tmp.dir, "Song.3daw");
+    defer r.deinit(gpa);
+    try expectSameProject(&p, &r);
     try testing.expectEqualSlices(f32, store.get(1).?.channels[0], store2.get(1).?.channels[0]);
 }

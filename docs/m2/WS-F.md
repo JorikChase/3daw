@@ -1,0 +1,27 @@
+# WS-F — M1 gaps (M2)
+
+Status 2026-12-06: **done**, `zig build test` green (136 pass, 3 opt-in skips), `zig build test-app-ui`
+green (opt-in, real window). Nothing committed. Files: `src/engine/{graph,render,engine,tests,root}.zig`,
+`src/io/project_file.zig`, `src/mcp/{host,server,codec,root}.zig`, `src/app/{app,main}.zig`,
+`tests/app/{flow,ui_flow}.zig`.
+
+## What changed
+
+| Gap | How | Measured / tested |
+|---|---|---|
+| Clip fades | `graph.Clip` carries fade-in/out in engine samples + shape; `renderClip` multiplies `Clip.fadeGain(t)`, a pure function of the timeline sample (curve maths = WS-S `dsp.fade.curve`). Fade-in is 0 at the clip's first sample, fade-out 0 at its last. | `tests.zig` "clip fades": all 3 shapes vs analytic curve < −100 dBFS; realtime (`processCycle`, blocks 1/7/61/97/128/1024) == offline **bit-exact**. App: a 4-track song with s-curve fades renders and nulls (−400 dBFS) against a fresh load of the saved folder. |
+| EQ smoothing | `render.EqSlot`: continuous edits (freq/gain/q, same on/kind/slope) glide over 20 ms (log f and q, linear dB), coefficients recomputed every 32 samples; structural edits (band on/off, kind, cut slope) run the old EQ beside the new one and crossfade over 20 ms (changed bands start from rest); bypass crossfades wet/dry over 256 samples; a device moved in the chain keeps its state. All counters are in samples since the edit, so any block size gives identical output. WS-S's `dsp.smooth.OnePoleN` (one-pole on biquad coefficients) is not used: it cannot cover section-count changes and is not guaranteed stable mid-glide for steep cascades. | "EQ smoothing" test, 100 Hz sine, max sample-to-sample delta vs a clean sine at the loudest setting (0.0184): +18 dB bell 0.0153 (M1 0.0167); 48 dB low cut on **0.0162 (M1 0.30)**; off **0.0184 (M1 1.22)**; 100-step drag sweep 0.0187 (M1 0.0191). Block 4096 == block 61, bit-exact. WS-A golden (a)/(b)/(c) still bit-exact. |
+| Render/save/open off the UI thread | `mcp.Job.deferred` + `Host.beginLong`: the App takes the job, runs it on a worker (`app.Long`: project clone for render/save, fresh project + store for open), one at a time with a FIFO queue; `pollLong` (every frame) applies the result and calls `mcp.completeLong`, which wakes the MCP call. `status_get` has `job {kind, progress 0..1, queued}`. Engine: `renderToBuffersProgress` / `renderOfflineToProgress` with `engine.Progress` (done/total/cancel). io: `loadMediaProgress`. | App test: 60 s 4-track render took 645 ms; **~1000 UI frames ran meanwhile**, status showed progress 0.004…, an edit made during the render applied (and did not leak into the file). Queue test: render + save + bad render → FIFO, `queued: 2`, third answers `BadValue`. |
+| Project file v2 | `format_version` 2; saves clip fades, lanes, shaper `Shape` (only the used points), plugin refs incl. `state_path`/`sandbox`; each device saves only its kind's payload. v1 files load with defaults; a malformed shape degrades to the default. | io tests: full M2 round trip (and save→load→save text identical), folder round trip, literal v1 file, malformed shape, version 3 rejected. |
+| `ui_click` scroll-into-view | If the node is `visible:false` or off-window, the App injects a `.scroll` event (same path as a trackpad) at the arrangement centre by the node's offset, re-reads the tree, up to 4 tries; result has `scrolled: [dx, dy]`; `NotVisible` if it can't. No `src/ui` change needed. | test-app-ui: mutes the 40th (off-screen) track by id (scrolled 1709 px). |
+| `ui_drag` | `{from, to, modifiers{shift,ctrl,alt,cmd}, steps=8}`; ends are an id string, `{id}` or `{x,y}`; down → `steps` moves (one UI frame each) → up, through `Window.inject`. | test-app-ui: drags a clip ~4 quarters right (start 10 q → 14 q). Parser tests in server.zig. |
+| Tool names | Nouns `plugin`, `shape`, `lane` added + override `add_shaper_lane → lane_add`: `clip_set_fades`, `plugin_add`, `plugin_set_state`, `plugin_set_sandbox`, `shape_set`, `lane_add`, `lane_set_on`, `lane_remove`. `Shape` on the wire: `points` = 2..32 used points, `n` implied. | codec tests "M2 command tool names", "shape_set …"; app test checks tools/list. |
+| App gaps | Replaced MediaStores retire until `Engine.released(seq)` (graphs carry a publish `seq`; the audio thread stores the active one) and are then freed; `project_new {path?}` (fresh `Untitled-N.3daw` next to the current folder when omitted; refuses a folder that holds a project); on start, `$TMPDIR/3daw/session-*` not modified for 7 days whose pid is gone are deleted (`App.cleanOldSessions`). | App test: after open + 2 × new, `retiring` is empty; session test with 3 fake sessions. |
+
+## Notes for the integrator
+- `handleRequest` has `else => {}` for WS-D's new `ui.Request` variants (phase B wires them).
+- Rendering takes the project **as it is when the call arrives** (clone); later edits are not in the file.
+- `project_new` answers `Busy` while a long job runs or waits; `drag` resolves `to` after `from`, so if `to` needs scrolling, `from` was already pressed at its pre-scroll point.
+- `test-app-ui` rewrites `docs/m1/shots/01–04` (I restored the committed M1 ones after my run) and adds `05-m2-scrolled.png`.
+- `Engine.released` returns true with no running device; a test calling `processCycle` on another thread after an open must not rely on it.
+- Plugin/shaper processing is still the `.shaper, .plugin => {}` pass-through in `graph.zig` (phase B).

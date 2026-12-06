@@ -68,6 +68,52 @@ const PathArgs = struct {
     pub const docs = .{ .path = "Absolute path." };
 };
 
+const Endpoint = struct {
+    id: ?[]const u8 = null,
+    x: ?f32 = null,
+    y: ?f32 = null,
+    pub const docs = .{ .id = "UI-tree node id (centre of its bounds).", .x = "Window x in logical px.", .y = "Window y in logical px." };
+};
+
+const DragArgs = struct {
+    from: Endpoint,
+    to: Endpoint,
+    modifiers: hostmod.Mods = .{},
+    steps: u8 = 8,
+    pub const docs = .{ .from = "Start: a node id string, {id}, or {x,y}.", .to = "End: a node id string, {id}, or {x,y}.", .modifiers = "Keys held during the drag: {shift, ctrl, alt, cmd}.", .steps = "Pointer moves between down and up (1..64)." };
+};
+
+fn endpoint(v: ?std.json.Value, diag: *codec.Diag) ParseError!hostmod.ClickTarget {
+    const x = v orelse return error.MissingField;
+    if (x == .string) return .{ .id = x.string };
+    const e = try codec.decodeValue(Endpoint, x, diag);
+    if (e.id) |id| return .{ .id = id };
+    if (e.x == null or e.y == null) return error.BadArgs;
+    return .{ .point = .{ .x = e.x.?, .y = e.y.? } };
+}
+
+fn parseDrag(args: std.json.Value, diag: *codec.Diag) ParseError!Request {
+    if (args != .object) return error.WrongType;
+    var it = args.object.iterator();
+    while (it.next()) |e| {
+        const k = e.key_ptr.*;
+        if (!(std.mem.eql(u8, k, "from") or std.mem.eql(u8, k, "to") or std.mem.eql(u8, k, "modifiers") or std.mem.eql(u8, k, "steps"))) {
+            diag.field = k;
+            return error.UnknownField;
+        }
+    }
+    diag.field = "from";
+    const from = try endpoint(args.object.get("from"), diag);
+    diag.field = "to";
+    const to = try endpoint(args.object.get("to"), diag);
+    diag.field = "modifiers";
+    const mods = if (args.object.get("modifiers")) |m| try codec.decodeValue(hostmod.Mods, m, diag) else hostmod.Mods{};
+    diag.field = "steps";
+    const steps = if (args.object.get("steps")) |m| try codec.decodeValue(u8, m, diag) else 8;
+    if (steps < 1 or steps > 64) return error.OutOfRange;
+    return .{ .drag = .{ .from = from, .to = to, .mods = mods, .steps = steps } };
+}
+
 const hand_tools = [_]Hand{
     hand("project_get", "Get project", "Read-only JSON snapshot of the project: tempo, tracks (with clips and devices), media. Ticks are 705600 per quarter note.", NoArgs, .{ .ro = true }, struct {
         fn f(_: NoArgs) Request {
@@ -84,12 +130,20 @@ const hand_tools = [_]Hand{
             return .redo;
         }
     }.f),
-    hand("project_save", "Save project", "Save the project to a `name.3daw` folder (project_json + media/).", PathArgs, .{}, struct {
+    hand("project_new", "New project", "Replace the current project with a new empty one. `path` = the `name.3daw` folder it will live in (must not hold a project yet); omitted = a fresh session folder. Unsaved changes are discarded; undo history resets.", struct {
+        path: ?[]const u8 = null,
+        pub const docs = .{ .path = "Absolute `name.3daw` folder path; omitted = new session folder." };
+    }, .{ .destructive = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .new_project = a.path };
+        }
+    }.f),
+    hand("project_save", "Save project", "Save the project to a `name.3daw` folder (project_json + media/). Runs on a worker: the window stays live, status_get shows progress, the call returns when saved.", PathArgs, .{}, struct {
         fn f(a: PathArgs) Request {
             return .{ .save = a.path };
         }
     }.f),
-    hand("project_open", "Open project", "Open a `name.3daw` project folder, replacing the current project.", PathArgs, .{ .destructive = true }, struct {
+    hand("project_open", "Open project", "Open a `name.3daw` project folder, replacing the current project. Loads on a worker (window stays live, progress in status_get); returns when the project is in.", PathArgs, .{ .destructive = true }, struct {
         fn f(a: PathArgs) Request {
             return .{ .open = a.path };
         }
@@ -122,7 +176,7 @@ const hand_tools = [_]Hand{
             return .{ .transport = .{ .loop = .{ .on = a.on, .start = a.start, .end = a.end } } };
         }
     }.f),
-    hand("status_get", "Status", "Playhead (ticks), playing, recording, loop and per-track peak meters (dBFS).", NoArgs, .{ .ro = true }, struct {
+    hand("status_get", "Status", "Playhead (ticks), playing, recording, loop, per-track peak meters (dBFS) and `job` {kind, progress 0..1, queued} while a render/save/open runs.", NoArgs, .{ .ro = true }, struct {
         fn f(_: NoArgs) Request {
             return .status;
         }
@@ -132,7 +186,7 @@ const hand_tools = [_]Hand{
             return .{ .import_audio = a.path };
         }
     }.f),
-    hand("render_offline", "Render offline", "Render ticks [start, end) of the project to a WAV file (blocking).", struct {
+    hand("render_offline", "Render offline", "Render ticks [start, end) of the project (as it is when the call arrives) to a 32-bit float WAV. Runs on a worker: the window stays live, status_get shows progress; returns when the file is written.", struct {
         start: core.Tick,
         end: core.Tick,
         path: []const u8,
@@ -156,6 +210,11 @@ const hand_tools = [_]Hand{
         fn f(a: anytype) Request {
             if (a.id) |id| return .{ .click = .{ .id = id } };
             return .{ .click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
+        }
+    }.f),
+    hand("ui_drag", "Drag", "Pointer down at `from`, moves in `steps`, up at `to`, through the OS input queue (source mcp), with optional modifiers held. Each end is a UI-tree node id (string, or {id}) or a point {x,y}; node targets are scrolled into view first.", DragArgs, .{}, struct {
+        fn f(_: DragArgs) Request {
+            unreachable; // parsed by hand in parseToolCall (string-or-object endpoints)
         }
     }.f),
     hand("ui_key", "Key", "Key press through the OS input queue, e.g. key \"space\" or \"z\" with cmd.", struct {
@@ -191,6 +250,7 @@ pub fn parseToolCall(name: []const u8, args: std.json.Value, diag: *codec.Diag) 
         if (c == .set_eq_band) return .{ .eq_band_patch = .{ .device = c.set_eq_band.device, .band = c.set_eq_band.band, .value = args.object.get("value").? } };
         return .{ .command = c };
     }
+    if (std.mem.eql(u8, name, "ui_drag")) return parseDrag(args, diag);
     inline for (hand_tools) |h| {
         if (std.mem.eql(u8, name, h.name)) {
             const a = try codec.decodeValue(h.Args, args, diag);
@@ -705,4 +765,16 @@ test "hand tool argument parsing" {
     try testing.expectEqual(Request.ui_tree, try parseToolCall("ui_get_tree", P.val(a, "{}"), &diag));
     try testing.expectError(error.UnknownTool, parseToolCall("nope", P.val(a, "{}"), &diag));
     try testing.expectEqual(@as(core.Tick, 7), (try parseToolCall("transport_locate", P.val(a, "{\"tick\":7}"), &diag)).transport.locate);
+    // ui_drag: string or object endpoints, modifiers, steps
+    const d = (try parseToolCall("ui_drag", P.val(a, "{\"from\":\"track.1.header.gain\",\"to\":{\"x\":10,\"y\":20},\"modifiers\":{\"shift\":true},\"steps\":4}"), &diag)).drag;
+    try testing.expectEqualStrings("track.1.header.gain", d.from.id);
+    try testing.expectEqual(@as(f32, 20), d.to.point.y);
+    try testing.expect(d.mods.shift and !d.mods.cmd);
+    try testing.expectEqual(@as(u8, 4), d.steps);
+    try testing.expectEqualStrings("a", (try parseToolCall("ui_drag", P.val(a, "{\"from\":{\"id\":\"a\"},\"to\":\"b\"}"), &diag)).drag.from.id);
+    try testing.expectError(error.BadArgs, parseToolCall("ui_drag", P.val(a, "{\"from\":{\"x\":1},\"to\":\"b\"}"), &diag));
+    try testing.expectError(error.MissingField, parseToolCall("ui_drag", P.val(a, "{\"from\":\"a\"}"), &diag));
+    try testing.expectError(error.UnknownField, parseToolCall("ui_drag", P.val(a, "{\"from\":\"a\",\"to\":\"b\",\"button\":1}"), &diag));
+    try testing.expectError(error.OutOfRange, parseToolCall("ui_drag", P.val(a, "{\"from\":\"a\",\"to\":\"b\",\"steps\":0}"), &diag));
+    try testing.expectEqual(@as(?[]const u8, null), (try parseToolCall("project_new", P.val(a, "{}"), &diag)).new_project);
 }

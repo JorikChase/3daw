@@ -68,15 +68,21 @@ pub fn main(init: std.process.Init) !void {
             return error.BadArguments;
         }
     }
-    const folder = project orelse try defaultSession(arena, init.environ_map);
+    const folder = project orelse try defaultSession(io, arena, init.environ_map);
     return run(io, gpa, arena, folder, port, audio, opt);
 }
 
 /// New, unsaved sessions live in `$TMPDIR/3daw/session-<pid>/Untitled.3daw` until saved elsewhere.
-fn defaultSession(arena: std.mem.Allocator, env: *std.process.Environ.Map) ![]const u8 {
+/// Session folders untouched for 7 days whose process has exited are deleted here.
+fn defaultSession(io: Io, arena: std.mem.Allocator, env: *std.process.Environ.Map) ![]const u8 {
     const tmp = env.get("TMPDIR") orelse "/tmp";
-    return std.fmt.allocPrint(arena, "{s}/3daw/session-{d}/Untitled.3daw", .{ std.mem.trimEnd(u8, tmp, "/"), std.c.getpid() });
+    const base = try std.fmt.allocPrint(arena, "{s}/3daw", .{std.mem.trimEnd(u8, tmp, "/")});
+    const removed = App.cleanOldSessions(io, base, session_max_age_s, std.c.getpid());
+    if (removed > 0) std.debug.print("3DAW: removed {d} session folder(s) older than 7 days from {s}\n", .{ removed, base });
+    return std.fmt.allocPrint(arena, "{s}/session-{d}/Untitled.3daw", .{ base, std.c.getpid() });
 }
+
+const session_max_age_s: i64 = 7 * 24 * 3600;
 
 const RunOptions = struct { headless: bool = false, stats: bool = false, root: []const u8 = "." };
 

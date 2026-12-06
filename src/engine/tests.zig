@@ -455,6 +455,193 @@ test "meters: per-track and master peaks reach snapshot" {
     try testing.expectEqual(@as(f32, 0), s2.master_peak[0]);
 }
 
+/// One mono media (`x`, 48 kHz) on one track (no devices), 120 BPM.
+fn oneTrack(x: []f32) !struct { p: core.Project, store: io.MediaStore, track: core.Id, clip: core.Id } {
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    errdefer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    errdefer store.deinit();
+    const ch = try gpa.alloc([]f32, 1);
+    ch[0] = x;
+    _ = try store.put(1, 48_000, ch);
+    _ = try p.addMedia(gpa, "media/0001-x.wav", 48_000, 1, x.len);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("T") } })).created;
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = core.time.sampleToTick(@floatFromInt(x.len), 120, 48_000) } })).created;
+    return .{ .p = p, .store = store, .track = t, .clip = c };
+}
+
+test "clip fades: sample-accurate curves, realtime == offline" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    @memset(x, 0.5); // DC, so the output is the fade gain itself
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const center = dsp.panGain(0)[0];
+    // 0.25 quarter = 6000 samples in, 0.5 quarter = 12000 samples out (120 BPM, 48 kHz)
+    for ([_]core.project.FadeShape{ .linear, .equal_power, .s_curve }) |shape| {
+        _ = try s.p.apply(gpa, .{ .set_clip_fades = .{ .clip = s.clip, .fade_in = q(0.25), .fade_out = q(0.5), .shape = shape } });
+        const out = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+        defer for (out) |c| gpa.free(c);
+        try testing.expectEqual(@as(usize, n), out[0].len);
+        const fi: f64 = 6000;
+        const fo: f64 = 12000;
+        var worst: f64 = 0;
+        for (out[0], 0..) |v, i| {
+            const fx: f64 = @floatFromInt(i);
+            const u: f64 = if (fx < fi) fx / fi else if (fx >= n - fo) (n - 1 - fx) / fo else 1;
+            const want: f64 = switch (shape) {
+                .linear => u,
+                .equal_power => @sin(u * std.math.pi / 2),
+                .s_curve => 0.5 - 0.5 * @cos(u * std.math.pi),
+            };
+            worst = @max(worst, @abs(@as(f64, v) - 0.5 * center * want));
+        }
+        try testing.expectEqual(@as(f32, 0), out[0][0]); // fade-in starts at silence
+        try testing.expectEqual(@as(f32, 0), out[0][n - 1]); // fade-out ends at silence
+        try testing.expectEqual(out[0][20_000], out[0][30_000]); // flat between the fades
+        try testing.expect(dbfs(worst) < -100);
+
+        // realtime path with odd blocks gives the same samples
+        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+        defer e.destroy();
+        try e.publish(&s.p, &s.store);
+        try e.transport(.play);
+        const rl = try gpa.alloc(f32, n);
+        defer gpa.free(rl);
+        const rr = try gpa.alloc(f32, n);
+        defer gpa.free(rr);
+        const sizes = [_]usize{ 1, 61, 97, 128, 1024, 7 };
+        var pos: usize = 0;
+        var k: usize = 0;
+        while (pos < n) : (k += 1) {
+            const m = @min(sizes[k % sizes.len], n - pos);
+            e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+            pos += m;
+        }
+        try testing.expectEqualSlices(f32, out[0], rl);
+        try testing.expectEqualSlices(f32, out[1], rr);
+    }
+    try testing.expectError(error.BadValue, s.p.apply(gpa, .{ .set_clip_fades = .{ .clip = s.clip, .fade_in = q(1.5), .fade_out = q(1) } }));
+}
+
+/// Max |y[n] − y[n−1]| over both channels in [a, b).
+fn maxDelta(ch: [2][]const f32, a: usize, b: usize) f64 {
+    var m: f64 = 0;
+    for (0..2) |c| for (a + 1..b) |i| {
+        m = @max(m, @abs(@as(f64, ch[c][i]) - ch[c][i - 1]));
+    };
+    return m;
+}
+
+/// Render `graphs[k]` from sample `at[k]` on (offline Renderer, `block` frames per call).
+fn renderSwaps(graphs: []const *graph.Graph, at: []const usize, total: usize, block: usize) ![2][]f32 {
+    const r = try render.Renderer.create(gpa, 48_000);
+    defer r.destroy(gpa);
+    r.playing = true;
+    const l = try gpa.alloc(f32, total);
+    const rr = try gpa.alloc(f32, total);
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < total) {
+        while (k + 1 < at.len and pos >= at[k + 1]) k += 1;
+        var m = @min(block, total - pos);
+        if (k + 1 < at.len) m = @min(m, at[k + 1] - pos);
+        r.process(graphs[k], l[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    return .{ l, rr };
+}
+
+/// The M1 behaviour (coefficients switch instantly, filter memory kept) for the negative control.
+fn renderUnsmoothed(x: []const f32, bands: []const [core.project.eq_bands]core.EqBand, at: []const usize) ![]f32 {
+    const out = try gpa.dupe(f32, x);
+    const dummy = try gpa.alloc(f32, x.len);
+    defer gpa.free(dummy);
+    @memcpy(dummy, x);
+    var eq = dsp.TrackEq.init(48_000);
+    for (bands, 0..) |b, k| {
+        eq.configure(&b);
+        const end = if (k + 1 < at.len) at[k + 1] else x.len;
+        eq.process(out[at[k]..end], dummy[at[k]..end]);
+    }
+    return out;
+}
+
+test "EQ smoothing: band edits glide/crossfade without clicks; block-size independent" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.25 * @sin(2 * std.math.pi * 100 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .eq } })).created;
+
+    // States: a 100 Hz bell at 0 dB → +18 dB (glide), then a 48 dB/oct low cut at 400 Hz switches
+    // on (structural: crossfade), then a fast drag of the bell 100 → 3000 Hz in 64-sample steps.
+    var states: std.ArrayList([core.project.eq_bands]core.EqBand) = .empty;
+    defer states.deinit(gpa);
+    var at: std.ArrayList(usize) = .empty;
+    defer at.deinit(gpa);
+    var bands: [core.project.eq_bands]core.EqBand = @splat(.{});
+    bands[0] = .{ .on = true, .kind = .bell, .freq_hz = 100, .gain_db = 0, .q = 2 };
+    try states.append(gpa, bands);
+    try at.append(gpa, 0);
+    bands[0].gain_db = 18;
+    try states.append(gpa, bands);
+    try at.append(gpa, 10_003);
+    bands[1] = .{ .on = true, .kind = .low_cut, .freq_hz = 400, .slope_db = 48 };
+    try states.append(gpa, bands);
+    try at.append(gpa, 20_011);
+    bands[1].on = false;
+    try states.append(gpa, bands);
+    try at.append(gpa, 28_000);
+    for (0..100) |k| {
+        bands[0].freq_hz = 100 * std.math.pow(f32, 30, @as(f32, @floatFromInt(k + 1)) / 100);
+        try states.append(gpa, bands);
+        try at.append(gpa, 32_000 + 64 * k);
+    }
+
+    var graphs: std.ArrayList(*graph.Graph) = .empty;
+    defer {
+        for (graphs.items) |g| g.destroy(gpa);
+        graphs.deinit(gpa);
+    }
+    var slots: graph.SlotMap = .{};
+    for (states.items) |b| {
+        for (b, 0..) |band, i| _ = try s.p.apply(gpa, .{ .set_eq_band = .{ .device = dev, .band = @intCast(i), .value = band } });
+        try graphs.append(gpa, try graph.compile(gpa, &s.p, &s.store, 48_000, &slots));
+    }
+    const smooth = try renderSwaps(graphs.items, at.items, n, 4096);
+    defer for (smooth) |c| gpa.free(c);
+    const odd = try renderSwaps(graphs.items, at.items, n, 61);
+    defer for (odd) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, smooth[0], odd[0]); // offline == any block size
+    try testing.expectEqualSlices(f32, smooth[1], odd[1]);
+
+    const raw = try renderUnsmoothed(x, states.items, at.items);
+    defer gpa.free(raw);
+    const pg = dsp.panGain(0)[0];
+    for (raw) |*v| v.* *= pg;
+
+    // Reference: the steepest a clean 100 Hz sine at the louder setting can move per sample
+    // (+18 dB bell: amplitude ≈ 0.25·7.94·0.707), i.e. a click shows as a bigger delta.
+    const amp = 0.25 * dsp.dbToLin(18) * pg;
+    const clean = 2 * std.math.pi * 100 / 48_000.0 * amp;
+    const windows = [_][2]usize{ .{ 10_003, 12_000 }, .{ 20_011, 22_000 }, .{ 28_000, 30_000 }, .{ 32_000, 40_000 } };
+    const names = [_][]const u8{ "gain +18 dB", "low cut on", "low cut off", "freq sweep" };
+    std.debug.print("\n[eq smoothing] clean 100 Hz max delta {d:.4}\n", .{clean});
+    var any_raw_click = false;
+    for (windows, names) |w, name| {
+        const ds = maxDelta(.{ smooth[0], smooth[1] }, w[0] - 1, w[1]);
+        const dr = maxDelta(.{ raw, raw }, w[0] - 1, w[1]);
+        std.debug.print("  {s}: smoothed {d:.4}, unsmoothed {d:.4}\n", .{ name, ds, dr });
+        try testing.expect(ds <= clean * 1.1);
+        any_raw_click = any_raw_click or dr > clean * 1.5;
+    }
+    try testing.expect(any_raw_click); // negative control: M1's instant switch does click
+}
+
 test "offline render speed (informative)" {
     var f = try makeFixture();
     defer f.deinit();

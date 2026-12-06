@@ -20,6 +20,9 @@ pub const Take = engine.Take;
 pub const Graph = graph.Graph;
 pub const renderToBuffers = engine.renderToBuffers;
 pub const renderOfflineTo = engine.renderOfflineTo;
+pub const renderToBuffersProgress = engine.renderToBuffersProgress;
+pub const renderOfflineToProgress = engine.renderOfflineToProgress;
+pub const Progress = engine.Progress;
 
 test {
     _ = graph;

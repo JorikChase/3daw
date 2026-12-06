@@ -4,6 +4,11 @@
 //! `Request`, wraps it in a `Job` and posts it to a `Mailbox`. The UI thread calls `service` once
 //! per frame (after OS input, before animation/layout), which executes jobs by calling the app's
 //! `Host` and completes them. The audio thread is never involved.
+//!
+//! Long jobs (render_offline, project_save, project_open): a host with `beginLong` takes the job
+//! over (`Job.deferred`), runs the work on its own worker thread and later calls `completeLong`
+//! from the UI thread. The MCP call still returns only when the work is done, but frames keep
+//! running meanwhile, and `status_get` reports the job and its progress.
 const std = @import("std");
 const core = @import("core");
 const codec = @import("codec.zig");
@@ -38,6 +43,17 @@ pub const Status = struct {
     loop_end: Tick = 0,
     /// Valid until the job completes (the UI thread serialises it immediately).
     meters: []const Meter = &.{},
+    /// Running long job (render/save/open), if any.
+    job: ?JobStatus = null,
+};
+
+pub const JobStatus = struct {
+    /// "render_offline", "project_save" or "project_open".
+    kind: []const u8,
+    /// 0..1
+    progress: f32,
+    /// Long jobs waiting behind this one.
+    queued: u32 = 0,
 };
 
 pub const ClickTarget = union(enum) {
@@ -47,9 +63,19 @@ pub const ClickTarget = union(enum) {
     point: struct { x: f32, y: f32 },
 };
 
-pub const ClickResult = struct { hit: ?[]const u8 = null, x: f32 = 0, y: f32 = 0 };
+pub const ClickResult = struct {
+    hit: ?[]const u8 = null,
+    x: f32 = 0,
+    y: f32 = 0,
+    /// The view was scrolled (by this many logical px) to bring the target into view first.
+    scrolled: ?[2]f32 = null,
+};
 
 pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = false, cmd: bool = false };
+
+pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8 };
+
+pub const DragResult = struct { from: ClickResult, to: ClickResult };
 
 /// `key` is a name like "space", "a", "delete", "left", "z".
 pub const KeyEvent = struct { key: []const u8, mods: Mods = .{} };
@@ -79,15 +105,24 @@ pub const Host = struct {
         status: *const fn (*anyopaque) Status,
         /// Copy/register an audio file into the project's media; returns the new media id.
         importAudio: *const fn (*anyopaque, path: []const u8) anyerror!core.MediaId,
-        /// Render `range` of the current project to a WAV at `out_path` (blocking in M1).
+        /// Render `range` of the current project to a WAV at `out_path` (blocking; used when the
+        /// host has no `beginLong`).
         renderOffline: *const fn (*anyopaque, Range, out_path: []const u8) anyerror!void,
         /// Save to / open from a `name.3daw` project folder.
         saveProject: *const fn (*anyopaque, path: []const u8) anyerror!void,
         openProject: *const fn (*anyopaque, path: []const u8) anyerror!void,
+        /// Replace the project with a new empty one in folder `path` (null = a fresh session folder).
+        /// Writes the folder it chose into `out` and returns it.
+        newProject: *const fn (*anyopaque, path: ?[]const u8, arena: std.mem.Allocator) anyerror![]const u8,
+        /// Take over a long job (render/save/open): return true and later call `completeLong`
+        /// (UI thread), or false to have it run inline (blocking).
+        beginLong: *const fn (*anyopaque, *Job) anyerror!bool,
         /// Write the live UI tree (schema 3daw.ui-tree/1) as one JSON value.
         uiTree: *const fn (*anyopaque, *Stringify) anyerror!void,
         /// Inject pointer down+up through the OS input queue (source = mcp).
         click: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
+        /// Pointer down at `from`, moves, up at `to` (with modifiers) through the OS input queue.
+        drag: *const fn (*anyopaque, DragRequest) anyerror!DragResult,
         /// Inject a key press through the OS input queue.
         key: *const fn (*anyopaque, KeyEvent) anyerror!void,
         /// PNG of the last presented frame, or of one node's visible bounds; allocate in `arena`.
@@ -146,6 +181,18 @@ pub const Host = struct {
                 if (!@hasDecl(T, "openProject")) return error.Unsupported;
                 return self(p).openProject(path);
             }
+            fn newProject(p: *anyopaque, path: ?[]const u8, a: std.mem.Allocator) anyerror![]const u8 {
+                if (!@hasDecl(T, "newProject")) return error.Unsupported;
+                return self(p).newProject(path, a);
+            }
+            fn beginLong(p: *anyopaque, j: *Job) anyerror!bool {
+                if (!@hasDecl(T, "beginLong")) return false;
+                return self(p).beginLong(j);
+            }
+            fn drag(p: *anyopaque, d: DragRequest) anyerror!DragResult {
+                if (!@hasDecl(T, "drag")) return error.Unsupported;
+                return self(p).drag(d);
+            }
             fn uiTree(p: *anyopaque, s: *Stringify) anyerror!void {
                 if (!@hasDecl(T, "uiTree")) return error.Unsupported;
                 return self(p).uiTree(s);
@@ -174,6 +221,9 @@ pub const Host = struct {
                 .renderOffline = renderOffline,
                 .saveProject = saveProject,
                 .openProject = openProject,
+                .newProject = newProject,
+                .beginLong = beginLong,
+                .drag = drag,
                 .uiTree = uiTree,
                 .click = click,
                 .key = key,
@@ -201,8 +251,11 @@ pub const Request = union(enum) {
     render_offline: struct { range: Range, path: []const u8 },
     save: []const u8,
     open: []const u8,
+    /// null = a fresh session folder.
+    new_project: ?[]const u8,
     ui_tree,
     click: ClickTarget,
+    drag: DragRequest,
     key: KeyEvent,
     screenshot: ?[]const u8,
 };
@@ -216,7 +269,52 @@ pub const Job = struct {
     arena: std.mem.Allocator,
     done: Io.Event = .unset,
     result: Result = .pending,
+    /// Set by `execute` when the host took the job over (`beginLong`): `service` then leaves
+    /// `done` unset and the host calls `completeLong` later.
+    deferred: bool = false,
+
+    pub fn isLong(j: *const Job) bool {
+        return switch (j.req) {
+            .render_offline, .save, .open => true,
+            else => false,
+        };
+    }
+
+    /// Tool name of a long job (for status).
+    pub fn kindName(j: *const Job) []const u8 {
+        return switch (j.req) {
+            .render_offline => "render_offline",
+            .save => "project_save",
+            .open => "project_open",
+            else => @tagName(j.req),
+        };
+    }
 };
+
+/// UI thread: finish a job taken over with `beginLong` (`err` null = success) and wake the
+/// waiting MCP call. The result JSON matches the blocking path.
+pub fn completeLong(io: Io, job: *Job, err: ?anyerror) void {
+    defer job.done.set(io);
+    if (err) |e| {
+        job.result = .{ .err = @errorName(e) };
+        return;
+    }
+    var aw: Io.Writer.Allocating = .init(job.arena);
+    var s: Stringify = .{ .writer = &aw.writer };
+    writeLongOk(job, &s) catch |e| {
+        job.result = .{ .err = @errorName(e) };
+        return;
+    };
+    job.result = .{ .json = aw.written() };
+}
+
+fn writeLongOk(job: *const Job, s: *Stringify) !void {
+    switch (job.req) {
+        .render_offline => |r| try s.write(.{ .ok = true, .path = r.path, .start = r.range.start, .end = r.range.end }),
+        .save, .open => |path| try s.write(.{ .ok = true, .path = path }),
+        else => unreachable,
+    }
+}
 
 /// Bounded MPSC FIFO; the UI thread is the single consumer. A mutex is fine: neither side is the
 /// audio thread, and the UI side only ever `tryLock`s, so it never blocks a frame.
@@ -280,7 +378,7 @@ pub fn service(mailbox: *Mailbox, io: Io, host: Host, budget: Budget) usize {
         if (n > 0 and Io.Timestamp.now(io, .awake).nanoseconds - t0 >= budget.max_ns) break;
         const job = mailbox.pop(io) orelse break;
         execute(host, job);
-        job.done.set(io);
+        if (!job.deferred) job.done.set(io);
         n += 1;
     }
     return n;
@@ -293,6 +391,17 @@ pub fn execute(host: Host, job: *Job) void {
     if (job.req == .screenshot) {
         job.result = if (h.screenshot(p, job.arena, job.req.screenshot)) |png| .{ .png = png } else |e| .{ .err = @errorName(e) };
         return;
+    }
+    if (job.isLong()) {
+        if (h.beginLong(p, job)) |taken| {
+            if (taken) {
+                job.deferred = true;
+                return;
+            }
+        } else |e| {
+            job.result = .{ .err = @errorName(e) };
+            return;
+        }
     }
     var aw: Io.Writer.Allocating = .init(job.arena);
     var s: Stringify = .{ .writer = &aw.writer };
@@ -334,6 +443,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .recording = st.recording,
                 .loop = .{ .on = st.loop_on, .start = st.loop_start, .end = st.loop_end },
                 .meters = st.meters,
+                .job = st.job,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),
@@ -349,8 +459,10 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try h.openProject(p, path);
             try s.write(.{ .ok = true, .path = path });
         },
+        .new_project => |path| try s.write(.{ .ok = true, .path = try h.newProject(p, path, job.arena) }),
         .ui_tree => try h.uiTree(p, s),
         .click => |t| try s.write(try h.click(p, t)),
+        .drag => |d| try s.write(try h.drag(p, d)),
         .key => |k| {
             try h.key(p, k);
             try s.write(.{ .ok = true, .key = k.key });
@@ -375,6 +487,37 @@ test "mailbox FIFO, bound, cancel" {
     try testing.expectEqual(&jobs[0], mb.pop(io).?);
     try testing.expectEqual(&jobs[2], mb.pop(io).?);
     try testing.expectEqual(@as(usize, Mailbox.capacity - 3), mb.pending(io));
+}
+
+test "long jobs: a host with beginLong defers completion; without it they run inline" {
+    const io = testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const Long = struct {
+        taken: ?*Job = null,
+        pub fn beginLong(l: *@This(), j: *Job) !bool {
+            l.taken = j;
+            return true;
+        }
+    };
+    var l: Long = .{};
+    var mb: Mailbox = .{};
+    var job: Job = .{ .req = .{ .save = "/x/S.3daw" }, .arena = arena_state.allocator() };
+    try mb.post(io, &job);
+    try testing.expectEqual(@as(usize, 1), service(&mb, io, Host.of(Long, &l), .{}));
+    try testing.expect(job.deferred and !job.done.isSet());
+    try testing.expectEqual(&job, l.taken.?);
+    completeLong(io, &job, null);
+    try testing.expect(job.done.isSet());
+    try testing.expectEqualStrings("{\"ok\":true,\"path\":\"/x/S.3daw\"}", job.result.json);
+
+    const Empty = struct {};
+    var e: Empty = .{};
+    var j2: Job = .{ .req = .{ .open = "/x" }, .arena = arena_state.allocator() };
+    try mb.post(io, &j2);
+    _ = service(&mb, io, Host.of(Empty, &e), .{});
+    try testing.expect(j2.done.isSet() and !j2.deferred);
+    try testing.expectEqualStrings("Unsupported", j2.result.err);
 }
 
 test "service respects job budget and Host.of defaults" {

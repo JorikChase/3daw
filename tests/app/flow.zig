@@ -355,3 +355,281 @@ test "app: a recorded take lands as an undoable clip through the App frame path"
     for (out[0], in1) |a, b| worst = @max(worst, @abs(@as(f64, a) - b * pg[0]));
     try testing.expect(worst <= 1.0 / 8388608.0);
 }
+
+// ------------------------------------------------------------------ M2 gaps (WS-F)
+
+const CountingUi = struct {
+    app: *App,
+    mailbox: *mcp.Mailbox,
+    stop: std.atomic.Value(bool) = .init(false),
+    frames: std.atomic.Value(u64) = .init(0),
+
+    fn run(u: *CountingUi) void {
+        while (!u.stop.load(.acquire)) {
+            u.app.frame(u.mailbox);
+            _ = u.frames.fetchAdd(1, .release);
+            u.app.io.sleep(.fromMicroseconds(500), .awake) catch {};
+        }
+    }
+};
+
+const Bg = struct {
+    c: *Client,
+    name: []const u8,
+    args: std.json.Value,
+    err: ?anyerror = null,
+    ms: f64 = 0,
+
+    fn run(b: *Bg) void {
+        const t0 = Io.Timestamp.now(b.c.io, .awake).nanoseconds;
+        _ = b.c.call(b.name, b.args) catch |e| {
+            b.err = e;
+        };
+        b.ms = @as(f64, @floatFromInt(Io.Timestamp.now(b.c.io, .awake).nanoseconds - t0)) / 1e6;
+    }
+};
+
+test "app M2: render/save/open run off the UI thread with progress; project_new; fades + M2 tools round-trip and null-test" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const path = struct {
+        fn f(a: std.mem.Allocator, b: []const u8, name: []const u8) ![]const u8 {
+            return std.fmt.allocPrint(a, "{s}/{s}", .{ b, name });
+        }
+    }.f;
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+
+    const app = try App.create(gpa, io, .{ .project_folder = try path(arena, base, "Long.3daw"), .device = .none, .sample_rate = 48_000 });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    var ui: CountingUi = .{ .app = app, .mailbox = &mailbox };
+    const ui_thread = try std.Thread.spawn(.{}, CountingUi.run, .{&ui});
+    var ui_running = true;
+    defer if (ui_running) {
+        ui.stop.store(true, .release);
+        ui_thread.join();
+    };
+    const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+    var srv_running = true;
+    defer if (srv_running) srv.stop();
+    var ub: [64]u8 = undefined;
+    var c: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = srv.url(&ub) };
+    _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "app-m2", .version = "0" } });
+
+    // --- M2 command tools exist under their names
+    {
+        const tools = (try c.rpc("tools/list", .{})).get("tools").?.array.items;
+        for ([_][]const u8{ "clip_set_fades", "plugin_add", "plugin_set_state", "plugin_set_sandbox", "shape_set", "lane_add", "lane_set_on", "lane_remove", "ui_drag", "project_new" }) |want| {
+            const found = for (tools) |t| {
+                if (std.mem.eql(u8, t.object.get("name").?.string, want)) break true;
+            } else false;
+            if (!found) std.debug.print("missing tool {s}\n", .{want});
+            try testing.expect(found);
+        }
+    }
+
+    // --- a song: 4 tracks × 30 two-second clips with fades + an EQ each (60 s, long enough to watch)
+    const m = int(try c.call("media_import", .{ .path = try path(arena, base, "saw.wav") }), "media");
+    var first_clip: i64 = 0;
+    var first_track: i64 = 0;
+    for (0..4) |ti| {
+        const t = int(try c.call("track_add", .{ .name = "T" }), "created");
+        if (ti == 0) first_track = t;
+        const eq = int(try c.call("device_add", .{ .track = t, .kind = "eq" }), "created");
+        _ = try c.call("eq_set_band", .{ .device = eq, .band = 0, .value = .{ .on = true, .kind = "bell", .freq_hz = 300 + 100 * @as(f64, @floatFromInt(ti)), .gain_db = 3 } });
+        for (0..30) |k| {
+            const cl = int(try c.call("clip_add", .{ .track = t, .media = m, .start = @as(i64, @intCast(k)) * 4 * q, .length = 4 * q }), "created");
+            if (ti == 0 and k == 0) first_clip = cl;
+            _ = try c.call("clip_set_fades", .{ .clip = cl, .fade_in = q / 4, .fade_out = q / 2, .shape = "s_curve" });
+        }
+    }
+    try testing.expectEqualStrings("BadValue", try c.callErr("clip_set_fades", .{ .clip = first_clip, .fade_in = 3 * q, .fade_out = 2 * q }));
+    // the other M2 fields, so the save/open round trip carries them
+    const shaper = int(try c.call("device_add", .{ .track = first_track, .kind = "shaper" }), "created");
+    _ = try c.call("shape_set", .{ .target = shaper, .shape = .{ .target = "pan", .rate = "eighth", .points = .{ .{ .x = 0, .y = 0 }, .{ .x = 0.5, .y = 1, .bend = 0.4 }, .{ .x = 1, .y = 0 } } } });
+    const plug = int(try c.call("plugin_add", .{ .track = first_track, .format = "clap", .uid = "org.example.gain", .name = "Gain" }), "created");
+    _ = try c.call("plugin_set_state", .{ .device = plug, .state_path = "plugins/abc.bin" });
+    const lane = int(try c.call("lane_add", .{ .track = first_track, .clip = first_clip, .target = "filter_cutoff" }), "created");
+    _ = try c.call("lane_set_on", .{ .lane = lane, .on = false });
+    {
+        const p = try c.call("project_get", .{});
+        const t0 = p.get("tracks").?.array.items[0].object;
+        const c0 = t0.get("clips").?.array.items[0].object;
+        try testing.expectEqual(@as(i64, q / 4), int(c0, "fade_in"));
+        try testing.expectEqualStrings("s_curve", c0.get("fade_shape").?.string);
+        const sh = t0.get("devices").?.array.items[1].object.get("shape").?.object;
+        try testing.expectEqual(@as(usize, 3), sh.get("points").?.array.items.len); // only the used points
+        try testing.expectEqualStrings("plugins/abc.bin", t0.get("devices").?.array.items[2].object.get("plugin").?.object.get("state_path").?.string);
+        try testing.expect(!t0.get("lanes").?.array.items[0].object.get("on").?.bool);
+    }
+
+    // --- render_offline on a worker: the call blocks its client, frames keep running, status shows progress
+    const out_path = try path(arena, base, "long.wav");
+    var render_args: std.json.ObjectMap = .empty;
+    try render_args.put(arena, "start", .{ .integer = 0 });
+    try render_args.put(arena, "end", .{ .integer = 120 * q });
+    try render_args.put(arena, "path", .{ .string = out_path });
+    var bc_arena = std.heap.ArenaAllocator.init(gpa);
+    defer bc_arena.deinit();
+    var bc: Client = .{ .io = io, .gpa = gpa, .arena = bc_arena.allocator(), .url = c.url };
+    var bg: Bg = .{ .c = &bc, .name = "render_offline", .args = .{ .object = render_args } };
+    const frames0 = ui.frames.load(.acquire);
+    const bg_thread = try std.Thread.spawn(.{}, Bg.run, .{&bg});
+    var saw_job = false;
+    var mid_progress: ?f64 = null;
+    var edited_during = false;
+    var polls: usize = 0;
+    while (polls < 20_000) : (polls += 1) {
+        const st = try c.call("status_get", .{});
+        if (st.get("job")) |j| if (j == .object) {
+            saw_job = true;
+            try testing.expectEqualStrings("render_offline", j.object.get("kind").?.string);
+            const pr = num(j.object.get("progress").?);
+            if (pr > 0 and pr < 1 and mid_progress == null) mid_progress = pr;
+            if (!edited_during) {
+                // edits still apply while the render runs (and do not leak into it)
+                _ = try c.call("track_set_gain", .{ .track = first_track, .db = -60 });
+                edited_during = true;
+            }
+            try io.sleep(.fromMilliseconds(2), .awake);
+            continue;
+        };
+        if (saw_job) break;
+        try io.sleep(.fromMilliseconds(1), .awake);
+    }
+    bg_thread.join();
+    if (bg.err) |e| return e;
+    const frames_during = ui.frames.load(.acquire) - frames0;
+    std.debug.print("\n[app m2] render_offline 60 s: {d:.0} ms, {d} UI frames meanwhile, first mid-job progress {?d:.3}\n", .{ bg.ms, frames_during, mid_progress });
+    try testing.expect(saw_job);
+    try testing.expect(mid_progress != null);
+    try testing.expect(edited_during);
+    try testing.expect(frames_during > 10);
+    _ = try c.call("project_undo", .{}); // gain back to 0 dB
+    const after = (try c.call("status_get", .{})).get("job");
+    try testing.expect(after == null or after.? == .null);
+
+    // --- save as + open (both on the worker), then null-test the render (made before the gain edit)
+    const saved = try path(arena, base, "M2.3daw");
+    _ = try c.call("project_save", .{ .path = saved });
+    _ = try c.call("project_open", .{ .path = saved });
+    {
+        var rendered = try io_mod.wav.readFile(gpa, io, tmp.dir, "long.wav");
+        defer rendered.deinit(gpa);
+        try testing.expectEqual(@as(usize, 60 * 48_000), rendered.frames());
+        var fp = try io_mod.project_file.load(gpa, io, tmp.dir, "M2.3daw");
+        defer fp.deinit(gpa);
+        try testing.expectEqual(@as(core.Tick, q / 2), fp.tracks.items[0].clips.items[0].fade_out);
+        try testing.expectEqual(@as(usize, 1), fp.tracks.items[0].lanes.items.len);
+        try testing.expectEqual(@as(u8, 3), fp.tracks.items[0].devices.items[1].shape.n);
+        var store = io_mod.MediaStore.init(gpa, io);
+        defer store.deinit();
+        _ = try io_mod.project_file.loadMedia(gpa, io, tmp.dir, "M2.3daw", &fp, &store);
+        const ref = try engine.renderToBuffers(gpa, &fp, &store, .{ .start = 0, .end = 120 * q });
+        defer for (ref) |ch| gpa.free(ch);
+        const d = @max(peakDiff(rendered.channels[0], ref[0]), peakDiff(rendered.channels[1], ref[1]));
+        std.debug.print("[app m2] fades song: render vs saved-folder render null {d:.1} dBFS (peak {d:.1} dBFS)\n", .{ dbfs(d), dbfs(peak(ref[0])) });
+        try testing.expect(dbfs(d) <= -120);
+        try testing.expect(dbfs(peak(ref[0])) > -30);
+        try testing.expectEqual(@as(f32, 0), ref[0][0]); // s-curve fade-in starts at silence
+    }
+
+    // --- project_new: replaces project + media; the old store is freed (no device → right away)
+    try testing.expectEqualStrings("AlreadyExists", try c.callErr("project_new", .{ .path = saved }));
+    const fresh = try path(arena, base, "Fresh.3daw");
+    try testing.expectEqualStrings(fresh, (try c.call("project_new", .{ .path = fresh })).get("path").?.string);
+    {
+        const p = try c.call("project_get", .{});
+        try testing.expectEqual(@as(usize, 0), p.get("tracks").?.array.items.len);
+        try testing.expectEqual(@as(usize, 0), p.get("media").?.array.items.len);
+        try testing.expect(!(try c.call("project_undo", .{})).get("undone").?.bool);
+    }
+    const auto = (try c.call("project_new", .{})).get("path").?.string;
+    try testing.expect(std.mem.endsWith(u8, auto, "/Untitled-1.3daw"));
+
+    srv.stop();
+    srv_running = false;
+    ui.stop.store(true, .release);
+    ui_thread.join();
+    ui_running = false;
+    try testing.expectEqual(@as(usize, 0), app.retiring.items.len); // open + 2 × new: every replaced store freed
+    try testing.expect(std.mem.endsWith(u8, app.folder, "/Untitled-1.3daw"));
+}
+
+test "app M2: long jobs queue one at a time; status reports queued" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Q.3daw", .{base}), .device = .none, .sample_rate = 48_000 });
+    defer app.destroy();
+    const m = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base}));
+    const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("A") } })).created;
+    _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = m, .start = 0, .length = 4 * q } });
+
+    // three jobs posted directly (no server): render, save, render
+    var jobs: [3]mcp.Job = .{
+        .{ .req = .{ .render_offline = .{ .range = .{ .start = 0, .end = 400 * q }, .path = try std.fmt.allocPrint(arena, "{s}/a.wav", .{base}) } }, .arena = arena },
+        .{ .req = .{ .save = try std.fmt.allocPrint(arena, "{s}/Q2.3daw", .{base}) }, .arena = arena },
+        .{ .req = .{ .render_offline = .{ .range = .{ .start = 0, .end = 0 }, .path = "unused.wav" } }, .arena = arena }, // BadValue when it starts
+    };
+    var mailbox: mcp.Mailbox = .{};
+    for (&jobs) |*j| try mailbox.post(io, j);
+    app.frame(&mailbox);
+    try testing.expect(jobs[0].deferred and jobs[1].deferred and jobs[2].deferred);
+    const st = app.status();
+    try testing.expectEqualStrings("render_offline", st.job.?.kind);
+    try testing.expectEqual(@as(u32, 2), st.job.?.queued);
+    var n: usize = 0;
+    while (app.longBusy() and n < 60_000) : (n += 1) {
+        app.frame(&mailbox);
+        try io.sleep(.fromMilliseconds(1), .awake);
+    }
+    for (&jobs) |*j| try testing.expect(j.done.isSet());
+    try testing.expect(jobs[0].result == .json);
+    try testing.expect(jobs[1].result == .json);
+    try testing.expectEqualStrings("BadValue", jobs[2].result.err);
+    try tmp.dir.access(io, "Q2.3daw/project.json", .{});
+    try tmp.dir.access(io, "Q2.3daw/media/0001-saw.wav", .{});
+    try testing.expect(std.mem.endsWith(u8, app.folder, "Q2.3daw"));
+}
+
+test "app M2: old $TMPDIR session folders are cleaned on start" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const old_ns: i96 = Io.Clock.real.now(io).nanoseconds - 8 * 24 * 3600 * std.time.ns_per_s;
+    const old: Io.Timestamp = .{ .nanoseconds = old_ns };
+    // pids far above macOS's pid_max (99998), so never alive
+    for ([_][]const u8{ "session-999901", "session-999902", "session-999903" }) |s| {
+        var b: [64]u8 = undefined;
+        const pj = try std.fmt.bufPrint(&b, "{s}/Untitled.3daw/project.json", .{s});
+        try tmp.dir.createDirPath(io, std.fs.path.dirname(pj).?);
+        try tmp.dir.writeFile(io, .{ .sub_path = pj, .data = "{}" });
+    }
+    try tmp.dir.createDirPath(io, "not-a-session");
+    // 999901: everything old → removed. 999902: project saved recently → kept. 999903: own pid → kept.
+    for ([_][]const u8{ "session-999901/Untitled.3daw/project.json", "session-999901/Untitled.3daw", "session-999901", "session-999902/Untitled.3daw", "session-999902", "session-999903/Untitled.3daw/project.json", "session-999903/Untitled.3daw", "session-999903", "not-a-session" }) |sp|
+        try tmp.dir.setTimestamps(io, sp, .{ .access_timestamp = .{ .new = old }, .modify_timestamp = .{ .new = old } });
+    try testing.expectEqual(@as(usize, 1), App.cleanOldSessions(io, base, 7 * 24 * 3600, 999903));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "session-999901", .{}));
+    try tmp.dir.access(io, "session-999902/Untitled.3daw/project.json", .{});
+    try tmp.dir.access(io, "session-999903", .{});
+    try tmp.dir.access(io, "not-a-session", .{});
+    try testing.expectEqual(@as(usize, 0), App.cleanOldSessions(io, "/nonexistent/3daw", 1, 1));
+}

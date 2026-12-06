@@ -3,10 +3,15 @@
 //! `Command` variant (or a new field) becomes an MCP tool with a correct schema automatically.
 //!
 //! Naming rule: the variant tag is split on `_`; the first word that is a known noun
-//! (`track`, `clip`, `device`, `eq`) becomes the namespace and the remaining words the verb.
-//! Variants without a noun live in `project_`. Names match `^[a-zA-Z0-9_-]{1,128}$` (Claude API).
+//! (`track`, `clip`, `device`, `eq`, `plugin`, `shape`, `lane`) becomes the namespace and the
+//! remaining words the verb. Variants without a noun live in `project_`. A few names are fixed by
+//! hand in `name_overrides`. Names match `^[a-zA-Z0-9_-]{1,128}$` (Claude API).
 //!   add_track -> track_add, set_track_gain -> track_set_gain, move_clip -> clip_move,
-//!   set_eq_band -> eq_set_band, set_tempo -> project_set_tempo.
+//!   set_eq_band -> eq_set_band, set_tempo -> project_set_tempo, add_plugin -> plugin_add,
+//!   set_shape -> shape_set, add_shaper_lane -> lane_add (override), set_clip_fades -> clip_set_fades.
+//!
+//! `core.project.Shape` is special-cased on the wire: `points` carries only the used points
+//! (2..32) and `n` is implied by its length.
 const std = @import("std");
 const core = @import("core");
 
@@ -14,11 +19,17 @@ const Command = core.Command;
 const Name = core.Name;
 const Stringify = std.json.Stringify;
 
-pub const nouns = [_][]const u8{ "track", "clip", "device", "eq" };
+pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane" };
+
+/// Variant tag -> tool name where the noun rule reads badly (every lane is a shaper lane).
+const name_overrides = .{
+    .{ "add_shaper_lane", "lane_add" },
+};
 
 pub fn commandToolName(comptime field: []const u8) []const u8 {
     return comptime blk: {
         @setEvalBranchQuota(20_000);
+        for (name_overrides) |o| if (std.mem.eql(u8, o[0], field)) break :blk o[1];
         var words: [16][]const u8 = undefined;
         var n: usize = 0;
         var it = std.mem.splitScalar(u8, field, '_');
@@ -79,7 +90,60 @@ pub fn decodeCommand(name: []const u8, args: std.json.Value, diag: *Diag) Decode
     return null;
 }
 
+const Shape = core.project.Shape;
+const ShapePoint = core.project.ShapePoint;
+
+fn decodeShape(v: std.json.Value, diag: *Diag) DecodeError!Shape {
+    if (v != .object) return error.WrongType;
+    var out: Shape = .{};
+    var it = v.object.iterator();
+    while (it.next()) |e| {
+        const k = e.key_ptr.*;
+        diag.field = k;
+        const x = e.value_ptr.*;
+        if (std.mem.eql(u8, k, "target")) {
+            out.target = try decodeValue(core.project.ShapeTarget, x, diag);
+        } else if (std.mem.eql(u8, k, "rate")) {
+            out.rate = try decodeValue(core.project.ShapeRate, x, diag);
+        } else if (std.mem.eql(u8, k, "free_hz")) {
+            out.free_hz = try decodeValue(f32, x, diag);
+        } else if (std.mem.eql(u8, k, "depth")) {
+            out.depth = try decodeValue(f32, x, diag);
+        } else if (std.mem.eql(u8, k, "phase")) {
+            out.phase = try decodeValue(f32, x, diag);
+        } else if (std.mem.eql(u8, k, "points")) {
+            if (x != .array) return error.WrongType;
+            const items = x.array.items;
+            if (items.len < 2 or items.len > core.project.max_shape_points) return error.OutOfRange;
+            for (items, 0..) |item, i| out.points[i] = try decodeValue(ShapePoint, item, diag);
+            out.n = @intCast(items.len);
+        } else if (std.mem.eql(u8, k, "n")) {
+            // accepted for symmetry with project_get; must match the points sent
+            _ = try decodeValue(u8, x, diag);
+        } else return error.UnknownField;
+    }
+    if (v.object.get("n")) |nv| {
+        diag.field = "n";
+        if ((try decodeValue(u8, nv, diag)) != out.n) return error.OutOfRange;
+    }
+    return out;
+}
+
+fn writeShape(s: *Stringify, sh: Shape) Stringify.Error!void {
+    try s.beginObject();
+    inline for (.{ "target", "rate", "free_hz", "depth", "phase", "n" }) |f| {
+        try s.objectField(f);
+        try writeValue(s, @field(sh, f));
+    }
+    try s.objectField("points");
+    try s.beginArray();
+    for (sh.points[0..@min(sh.n, core.project.max_shape_points)]) |pt| try writeValue(s, pt);
+    try s.endArray();
+    try s.endObject();
+}
+
 pub fn decodeValue(comptime T: type, v: std.json.Value, diag: *Diag) DecodeError!T {
+    if (T == Shape) return decodeShape(v, diag);
     if (T == []const u8) return if (v == .string) v.string else error.WrongType; // borrowed from the parsed JSON
     if (T == Name) {
         if (v != .string) return error.WrongType;
@@ -177,6 +241,7 @@ fn isArrayList(comptime T: type) bool {
 pub fn writeValue(s: *Stringify, value: anytype) Stringify.Error!void {
     const T = @TypeOf(value);
     if (T == Name) return s.write(value.slice());
+    if (T == Shape) return writeShape(s, value);
     if (comptime isArrayList(T)) {
         try s.beginArray();
         for (value.items) |item| try writeValue(s, item);
@@ -293,6 +358,42 @@ pub fn writeSchema(s: *Stringify, comptime T: type, nullable: bool, desc: ?[]con
         try s.write(@as(Name, .{}).buf.len);
         return s.endObject();
     }
+    if (T == Shape) {
+        try writeType(s, "object", nullable);
+        try s.objectField("properties");
+        try s.beginObject();
+        try s.objectField("target");
+        try writeSchema(s, core.project.ShapeTarget, false, "What the shape moves. Optional (volume).");
+        try s.objectField("rate");
+        try writeSchema(s, core.project.ShapeRate, false, "Cycle length (tempo-synced), or `free` to use free_hz. Optional (quarter).");
+        try s.objectField("free_hz");
+        try writeSchema(s, f32, false, "Cycle rate in Hz when rate = free, 0..200. Optional (1).");
+        try s.objectField("depth");
+        try writeSchema(s, f32, false, "0..1 amount. Optional (1).");
+        try s.objectField("phase");
+        try writeSchema(s, f32, false, "Cycle offset 0..1 (exclusive). Optional (0).");
+        try s.objectField("n");
+        try writeSchema(s, u8, false, "Optional; must equal the number of points.");
+        try s.objectField("points");
+        try s.beginObject();
+        try writeType(s, "array", false);
+        try s.objectField("description");
+        try s.write("Breakpoints in cycle order: x 0..1 (non-decreasing), y 0..1, bend -1..1 (curve of the segment ending here). Optional (flat at 1).");
+        try s.objectField("items");
+        try writeSchema(s, ShapePoint, false, null);
+        try s.objectField("minItems");
+        try s.write(2);
+        try s.objectField("maxItems");
+        try s.write(core.project.max_shape_points);
+        try s.endObject();
+        try s.endObject();
+        try s.objectField("required");
+        try s.beginArray();
+        try s.endArray();
+        try s.objectField("additionalProperties");
+        try s.write(false);
+        return s.endObject();
+    }
     switch (@typeInfo(T)) {
         .bool => try writeType(s, "boolean", nullable),
         .int => |i| {
@@ -365,6 +466,11 @@ const testing = std.testing;
 /// A non-default sample value for every type a Command can contain.
 fn sample(comptime T: type, comptime salt: u32) T {
     if (T == Name) return Name.from("n" ++ std.fmt.comptimePrint("{d}", .{salt}));
+    if (T == Shape) {
+        var sh: Shape = .{ .target = .time, .rate = .free, .free_hz = 2.5, .depth = 0.5, .phase = 0.25, .n = 3 + salt % 5 };
+        for (sh.points[0..sh.n], 0..) |*pt, i| pt.* = .{ .x = @as(f32, @floatFromInt(i)) / 8, .y = 0.5, .bend = -0.5 };
+        return sh;
+    }
     return switch (@typeInfo(T)) {
         .bool => true,
         .int => @intCast(@min(std.math.maxInt(T), 3 + salt)),
@@ -388,6 +494,8 @@ fn sample(comptime T: type, comptime salt: u32) T {
 fn deepEql(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
     if (T == Name) return std.mem.eql(u8, a.slice(), b.slice());
+    if (T == Shape) return a.target == b.target and a.rate == b.rate and a.free_hz == b.free_hz and a.depth == b.depth and
+        a.phase == b.phase and a.n == b.n and std.mem.eql(u8, std.mem.sliceAsBytes(a.points[0..a.n]), std.mem.sliceAsBytes(b.points[0..b.n]));
     return switch (@typeInfo(T)) {
         .optional => if (a) |x| (if (b) |y| deepEql(x, y) else false) else b == null,
         .array => for (a, b) |x, y| {
@@ -477,6 +585,50 @@ test "tool names follow the noun_verb rule and are unique" {
     try testing.expectEqualStrings("project_set_tempo", commandToolName("set_tempo"));
     try testing.expectEqualStrings("project_set_view_mode", commandToolName("set_view_mode"));
     for (command_tools, 0..) |a, i| for (command_tools[i + 1 ..]) |b| try testing.expect(!std.mem.eql(u8, a.tool, b.tool));
+}
+
+test "M2 command tool names" {
+    const want = .{
+        .{ "set_clip_fades", "clip_set_fades" },
+        .{ "add_plugin", "plugin_add" },
+        .{ "set_plugin_state", "plugin_set_state" },
+        .{ "set_plugin_sandbox", "plugin_set_sandbox" },
+        .{ "set_shape", "shape_set" },
+        .{ "add_shaper_lane", "lane_add" },
+        .{ "set_lane_on", "lane_set_on" },
+        .{ "remove_lane", "lane_remove" },
+        .{ "add_device", "device_add" },
+        .{ "remove_device", "device_remove" },
+    };
+    inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
+    // no M2 command falls back to the catch-all project_ namespace except project-wide ones
+    for (command_tools) |t| if (std.mem.startsWith(u8, t.tool, "project_")) {
+        try testing.expect(std.mem.eql(u8, t.field, "set_tempo") or std.mem.eql(u8, t.field, "set_view_mode"));
+    };
+}
+
+test "shape_set: short point lists, n implied, bad input rejected" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var diag: Diag = .{};
+    const P = struct {
+        fn val(al: std.mem.Allocator, src: []const u8) std.json.Value {
+            return std.json.parseFromSliceLeaky(std.json.Value, al, src, .{}) catch unreachable;
+        }
+    };
+    const c = (try decodeCommand("shape_set", P.val(a, "{\"target\":5,\"shape\":{\"target\":\"pan\",\"rate\":\"eighth\",\"points\":[{\"x\":0,\"y\":0},{\"x\":0.5,\"y\":1,\"bend\":0.3},{\"x\":1,\"y\":0}]}}"), &diag)).?;
+    try testing.expectEqual(@as(u8, 3), c.set_shape.shape.n);
+    try testing.expectEqual(core.project.ShapeTarget.pan, c.set_shape.shape.target);
+    try testing.expectEqual(@as(f32, 0.3), c.set_shape.shape.points[1].bend);
+    try testing.expect(c.set_shape.shape.valid());
+    const d = (try decodeCommand("shape_set", P.val(a, "{\"target\":5,\"shape\":{\"depth\":0.5}}"), &diag)).?;
+    try testing.expectEqual(@as(u8, 2), d.set_shape.shape.n); // default flat shape
+    try testing.expectError(error.OutOfRange, decodeCommand("shape_set", P.val(a, "{\"target\":5,\"shape\":{\"points\":[{\"x\":0}]}}"), &diag));
+    try testing.expectError(error.OutOfRange, decodeCommand("shape_set", P.val(a, "{\"target\":5,\"shape\":{\"n\":4,\"points\":[{\"x\":0},{\"x\":1}]}}"), &diag));
+    try testing.expectError(error.UnknownField, decodeCommand("shape_set", P.val(a, "{\"target\":5,\"shape\":{\"speed\":1}}"), &diag));
+    const f = (try decodeCommand("clip_set_fades", P.val(a, "{\"clip\":2,\"fade_in\":100,\"fade_out\":0,\"shape\":\"s_curve\"}"), &diag)).?;
+    try testing.expectEqual(core.project.FadeShape.s_curve, f.set_clip_fades.shape);
 }
 
 test "schema for every command is valid JSON with matching required fields" {

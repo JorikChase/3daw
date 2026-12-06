@@ -31,6 +31,10 @@ pub const Job = host.Job;
 pub const Mailbox = host.Mailbox;
 pub const Budget = host.Budget;
 pub const service = host.service;
+pub const completeLong = host.completeLong;
+pub const JobStatus = host.JobStatus;
+pub const DragRequest = host.DragRequest;
+pub const DragResult = host.DragResult;
 
 pub const Server = server.Server;
 pub const Config = server.Config;

@@ -28,7 +28,29 @@ pub const Clip = struct {
     ratio: f64,
     cutoff: f64,
     gain: f32,
+    /// Fade lengths in engine samples, measured from `start` / back from `end` (sum ≤ end-start).
+    fade_in: i64 = 0,
+    fade_out: i64 = 0,
+    fade_shape: core.project.FadeShape = .equal_power,
+
+    /// Fade gain at timeline sample `t` (start ≤ t < end). Fade-in: 0 at the first sample;
+    /// fade-out mirrors it, 0 at the last sample. Pure function of `t`, so realtime and offline
+    /// (any block size) agree bit for bit.
+    pub inline fn fadeGain(c: *const Clip, t: i64) f32 {
+        const p = t - c.start;
+        if (p < c.fade_in) return fadeCurve(c.fade_shape, @as(f32, @floatFromInt(p)) / @as(f32, @floatFromInt(c.fade_in)));
+        const q = c.end - 1 - t;
+        if (q < c.fade_out) return fadeCurve(c.fade_shape, @as(f32, @floatFromInt(q)) / @as(f32, @floatFromInt(c.fade_out)));
+        return 1;
+    }
 };
+
+/// Fade curves (0 → 1 for x in 0..1). Equal power keeps loudness constant across a crossfade of
+/// uncorrelated material; the S-curve (raised cosine) sums to 1 with its mirror, like linear.
+/// The curve maths is WS-S's `dsp.fade.curve`; positions are engine samples on the timeline.
+pub fn fadeCurve(shape: core.project.FadeShape, x: f32) f32 {
+    return @floatCast(dsp.fade.curve(shape, x));
+}
 
 pub const Eq = struct {
     id: core.Id,
@@ -54,6 +76,8 @@ pub const Graph = struct {
     bpm: f64,
     /// core.Project.revision this graph was compiled from.
     revision: u64,
+    /// Publish sequence number (set by `Engine.publish`; 0 for graphs built elsewhere).
+    seq: u64 = 0,
     tracks: []const Track,
     dropped_devices: u32 = 0,
     missing_media: u32 = 0,
@@ -147,7 +171,15 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             const end: i64 = @intFromFloat(@round(core.time.tickToSample(c.start + c.length, p.tempo_bpm, sample_rate)));
             if (end <= start) continue;
             const ratio = b.sample_rate / sample_rate;
+            const len = end - start;
+            var fi: i64 = 0;
+            var fo: i64 = 0;
+            if (c.fade_in > 0) fi = std.math.clamp(@as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.fade_in, p.tempo_bpm, sample_rate)))) - start, 0, len);
+            if (c.fade_out > 0) fo = std.math.clamp(end - @as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.length - c.fade_out, p.tempo_bpm, sample_rate)))), 0, len - fi);
             try clips.append(a, .{
+                .fade_in = fi,
+                .fade_out = fo,
+                .fade_shape = c.fade_shape,
                 .start = start,
                 .end = end,
                 .offset = c.offset,

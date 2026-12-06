@@ -7,9 +7,12 @@
 //! `uiStep`, which applies the `ui.Request`s `ui.Window.frame()` returns.
 //!
 //! Ownership rules:
-//!  - The Engine is destroyed before any MediaStore (WS-A rule). Stores replaced by
-//!    `openProject` are kept on `old_media` until `deinit`, because a graph the audio thread
-//!    may still hold points into them.
+//!  - The Engine is destroyed before any MediaStore (WS-A rule). A store replaced by opening or
+//!    creating a project waits on `retiring` until the engine reports that no graph published
+//!    before the swap can still be read (`Engine.released`), then it is freed.
+//!  - Long MCP jobs (render_offline, project_save, project_open) run one at a time on a worker
+//!    thread (`Long`); the rest queue. The worker gets its own data (a project clone, or a fresh
+//!    project + store for open); results are applied and the MCP call completed on the UI thread.
 //!  - Media registration is not undoable (core): undo/redo never shrink the media table, so
 //!    MediaIds and `media/NNNN-*.wav` names are never reused.
 const std = @import("std");
@@ -41,7 +44,13 @@ pub const App = struct {
     project: core.Project = .{},
     history: core.History = .{},
     media: *io_mod.MediaStore,
-    old_media: std.ArrayList(*io_mod.MediaStore) = .empty,
+    /// Replaced stores, freed once the engine no longer reads graphs older than `seq`.
+    retiring: std.ArrayList(Retiring) = .empty,
+    /// The running long job (render/save/open) and the ones waiting behind it.
+    long: ?*Long = null,
+    long_queue: std.ArrayList(*mcp.Job) = .empty,
+    /// Counter for `project_new` session folders.
+    new_count: u32 = 0,
     engine: *engine.Engine,
     /// Owned path of the current project folder (relative to cwd or absolute).
     folder: []u8,
@@ -83,6 +92,14 @@ pub const App = struct {
 
     pub fn destroy(app: *App) void {
         const gpa = app.gpa;
+        // Finish (cancel) long jobs first: their workers may read the media store.
+        if (app.long) |l| {
+            l.cancel();
+            l.thread.join();
+            app.finishLong(l, error.Shutdown);
+        }
+        for (app.long_queue.items) |j| mcp.completeLong(app.io, j, error.Shutdown);
+        app.long_queue.deinit(gpa);
         if (app.win) |w| w.deinit();
         app.ui_meters.deinit(gpa);
         app.summaries.deinit(); // joins builds reading MediaStore buffers
@@ -91,11 +108,11 @@ pub const App = struct {
         app.project.deinit(gpa);
         app.media.deinit();
         gpa.destroy(app.media);
-        for (app.old_media.items) |m| {
-            m.deinit();
-            gpa.destroy(m);
+        for (app.retiring.items) |r| {
+            r.store.deinit();
+            gpa.destroy(r.store);
         }
-        app.old_media.deinit(gpa);
+        app.retiring.deinit(gpa);
         gpa.free(app.folder);
         gpa.destroy(app);
     }
@@ -119,8 +136,25 @@ pub const App = struct {
     /// `main` calls this at ~120 Hz; the windowed build calls the UI between steps 1 and 2.
     pub fn frame(app: *App, mailbox: *mcp.Mailbox) void {
         _ = mcp.service(mailbox, app.io, mcp.Host.of(App, app), .{});
+        app.pollLong();
         app.pollRecorded();
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
+        app.freeRetired();
+    }
+
+    /// Free replaced MediaStores the audio thread can no longer reach.
+    fn freeRetired(app: *App) void {
+        var i: usize = 0;
+        while (i < app.retiring.items.len) {
+            const r = app.retiring.items[i];
+            if (!app.engine.released(r.seq)) {
+                i += 1;
+                continue;
+            }
+            r.store.deinit();
+            app.gpa.destroy(r.store);
+            _ = app.retiring.swapRemove(i);
+        }
     }
 
     /// Publish the project to the engine if it changed since the last publish.
@@ -231,6 +265,7 @@ pub const App = struct {
             .loop_start = app.loop.start,
             .loop_end = app.loop.end,
             .meters = app.meters[0..tm.len],
+            .job = if (app.long) |l| .{ .kind = l.job.kindName(), .progress = l.fraction(), .queued = @intCast(app.long_queue.items.len) } else null,
         };
     }
 
@@ -266,36 +301,173 @@ pub const App = struct {
         if (!same) try app.setFolder(path);
     }
 
-    /// Replace the project, media and history with the folder at `path`.
+    /// Replace the project, media and history with the folder at `path` (blocking; MCP opens
+    /// go through `beginLong` and load on a worker).
     pub fn openProject(app: *App, path: []const u8) !void {
-        const gpa = app.gpa;
-        const cwd = Io.Dir.cwd();
-        var p = try io_mod.project_file.load(gpa, app.io, cwd, path);
-        errdefer p.deinit(gpa);
-        const store = try gpa.create(io_mod.MediaStore);
-        errdefer gpa.destroy(store);
-        store.* = io_mod.MediaStore.init(gpa, app.io);
-        errdefer store.deinit();
-        const missing = try io_mod.project_file.loadMedia(gpa, app.io, cwd, path, &p, store);
-        if (missing > 0) std.log.warn("{d} media file(s) missing in {s}", .{ missing, path });
-        try app.old_media.ensureUnusedCapacity(gpa, 1);
-        try app.setFolder(path);
+        var l = try Long.loadProject(app.gpa, app.io, path, null);
+        errdefer {
+            l.project.deinit(app.gpa);
+            l.store.deinit();
+            app.gpa.destroy(l.store);
+        }
+        try app.install(l.project, l.store, path);
+    }
 
-        // Swap in. The old store stays alive until destroy (the audio thread may still read
-        // the previous graph for one cycle).
+    /// Swap in a loaded project + store (UI thread). The old store retires until the engine
+    /// has moved past every graph that points into it.
+    /// Fails only before anything is swapped (then the caller still owns `p` and `store`).
+    fn install(app: *App, p: core.Project, store: *io_mod.MediaStore, path: []const u8) !void {
+        const gpa = app.gpa;
+        try app.retiring.ensureUnusedCapacity(gpa, 1);
+        try app.setFolder(path);
         app.engine.transport(.stop) catch {};
-        app.old_media.appendAssumeCapacity(app.media);
+        const old = app.media;
         app.media = store;
         app.project.deinit(gpa);
         app.project = p;
         app.history.deinit(gpa);
         app.history = .{};
         app.loop = .{};
-        // MediaIds restart in the new project: drop summaries keyed by the old ids.
+        // MediaIds restart in the new project: drop summaries keyed by the old ids (joins
+        // builds still reading the old store).
         app.summaries.reset();
         if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity();
         app.engine.transport(.{ .set_loop = app.loop }) catch {};
-        try app.forcePublish();
+        // From here the swap is done and must not fail. If the publish fails, the old graph keeps
+        // playing, so the old store is kept until exit.
+        if (app.forcePublish()) {
+            app.retiring.appendAssumeCapacity(.{ .store = old, .seq = app.engine.publishedSeq() });
+        } else |e| {
+            std.log.err("engine publish after open failed: {t}", .{e});
+            app.retiring.appendAssumeCapacity(.{ .store = old, .seq = std.math.maxInt(u64) });
+        }
+        app.freeRetired();
+    }
+
+    /// `project_new`: an empty project in `path` (a `name.3daw` folder that holds no project
+    /// yet), or in a fresh session folder next to the current one when `path` is null.
+    pub fn newProject(app: *App, path: ?[]const u8, arena: std.mem.Allocator) ![]const u8 {
+        if (app.long != null or app.long_queue.items.len > 0) return error.Busy;
+        const folder = if (path) |pth| try arena.dupe(u8, pth) else blk: {
+            app.new_count += 1;
+            const base = std.fs.path.dirname(app.folder) orelse ".";
+            break :blk try std.fmt.allocPrint(arena, "{s}/Untitled-{d}.3daw", .{ base, app.new_count });
+        };
+        if (hasProject(app.io, folder)) return error.AlreadyExists;
+        Io.Dir.cwd().createDirPath(app.io, folder) catch |e| return e;
+        const store = try app.gpa.create(io_mod.MediaStore);
+        errdefer app.gpa.destroy(store);
+        store.* = io_mod.MediaStore.init(app.gpa, app.io);
+        errdefer store.deinit();
+        var p: core.Project = .{ .name = core.Name.from(std.fs.path.stem(folder)), .sample_rate = app.project.sample_rate };
+        errdefer p.deinit(app.gpa);
+        try app.install(p, store, folder);
+        return folder;
+    }
+
+    // ------------------------------------------------------------ long jobs (worker threads)
+
+    /// mcp.Host: take over render/save/open. Runs now if nothing else is, else queues.
+    pub fn beginLong(app: *App, job: *mcp.Job) !bool {
+        if (app.long != null or app.long_queue.items.len > 0) {
+            try app.long_queue.append(app.gpa, job);
+            return true;
+        }
+        app.long = try Long.start(app, job);
+        return true;
+    }
+
+    /// UI thread, every frame: apply a finished long job and start the next queued one.
+    pub fn pollLong(app: *App) void {
+        while (true) {
+            if (app.long) |l| {
+                if (!l.finished.load(.acquire)) return;
+                l.thread.join();
+                app.long = null;
+                app.finishLong(l, l.err);
+            }
+            if (app.long_queue.items.len == 0) return;
+            const j = app.long_queue.orderedRemove(0);
+            app.long = Long.start(app, j) catch |e| {
+                mcp.completeLong(app.io, j, e);
+                continue;
+            };
+            return;
+        }
+    }
+
+    /// True while a long job runs or waits (tests, shutdown).
+    pub fn longBusy(app: *const App) bool {
+        return app.long != null or app.long_queue.items.len > 0;
+    }
+
+    fn finishLong(app: *App, l: *Long, err_in: ?anyerror) void {
+        var err = err_in;
+        if (err == null) switch (l.kind) {
+            .render => {},
+            .save => if (!l.same_folder) app.setFolder(l.path) catch |e| {
+                err = e;
+            },
+            .open => if (app.install(l.project, l.store, l.path)) {
+                l.project = .{}; // owned by the app now
+                l.store_owned = false;
+            } else |e| {
+                err = e; // nothing was swapped: l.destroy frees the loaded project + store
+            },
+        };
+        mcp.completeLong(app.io, l.job, err);
+        l.destroy(app.gpa);
+    }
+
+    // ------------------------------------------------------------ session folders
+
+    /// Delete `base/session-*` folders (default sessions in `$TMPDIR/3daw`) not modified for
+    /// `max_age_s` seconds whose 3daw process is gone. Returns how many were removed.
+    pub fn cleanOldSessions(io: Io, base: []const u8, max_age_s: i64, own_pid: i32) usize {
+        var dir = Io.Dir.cwd().openDir(io, base, .{ .iterate = true }) catch return 0;
+        defer dir.close(io);
+        const now = Io.Clock.real.now(io).nanoseconds;
+        var removed: usize = 0;
+        var names: [64][std.fs.max_name_bytes]u8 = undefined;
+        var lens: [64]usize = undefined;
+        var n: usize = 0;
+        var it = dir.iterate();
+        while (it.next(io) catch null) |e| {
+            if (e.kind != .directory or !std.mem.startsWith(u8, e.name, "session-")) continue;
+            const pid = std.fmt.parseInt(i32, e.name["session-".len..], 10) catch continue;
+            if (pid == own_pid) continue;
+            if (pid > 0 and std.c.kill(pid, @enumFromInt(0)) == 0) continue; // still running
+            const newest = newestMtime(io, dir, e.name) orelse continue;
+            if (now - newest < @as(i96, max_age_s) * std.time.ns_per_s) continue;
+            if (n == names.len) break;
+            @memcpy(names[n][0..e.name.len], e.name);
+            lens[n] = e.name.len;
+            n += 1;
+        }
+        for (names[0..n], lens[0..n]) |*nm, len| {
+            dir.deleteTree(io, nm[0..len]) catch continue;
+            removed += 1;
+        }
+        return removed;
+    }
+
+    /// Newest mtime of a session folder and its direct children (a project folder's
+    /// project.json is rewritten on save, so look one level deeper too).
+    fn newestMtime(io: Io, dir: Io.Dir, name: []const u8) ?i96 {
+        var newest = (dir.statFile(io, name, .{ .follow_symlinks = false }) catch return null).mtime.nanoseconds;
+        var sd = dir.openDir(io, name, .{ .iterate = true }) catch return newest;
+        defer sd.close(io);
+        var it = sd.iterate();
+        while (it.next(io) catch null) |e| {
+            const st = sd.statFile(io, e.name, .{ .follow_symlinks = false }) catch continue;
+            newest = @max(newest, st.mtime.nanoseconds);
+            if (e.kind == .directory) {
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                const pj = std.fmt.bufPrint(&buf, "{s}/{s}", .{ e.name, io_mod.project_file.json_name }) catch continue;
+                if (sd.statFile(io, pj, .{})) |s2| newest = @max(newest, s2.mtime.nanoseconds) else |_| {}
+            }
+        }
+        return newest;
     }
 
     fn setFolder(app: *App, path: []const u8) !void {
@@ -391,6 +563,9 @@ pub const App = struct {
                 },
                 .set_loop => |l| try app.transport(.{ .loop = .{ .on = app.loop.on, .start = l.start, .end = l.end } }),
             },
+            // M2 UI requests (palette, previews, plugin params/editor, share/join, copy_text):
+            // wired by the integrator in phase B.
+            else => {},
         }
     }
 
@@ -406,18 +581,64 @@ pub const App = struct {
 
     /// Bounds (window points) of a UI-tree node from the last frame.
     fn nodeBounds(app: *App, id: []const u8) !?ui.draw.Rect {
+        const n = (try app.nodeInfo(id)) orelse return null;
+        return n.rect;
+    }
+
+    const NodeInfo = struct { rect: ui.draw.Rect, visible: bool, win_w: f32, win_h: f32 };
+
+    fn nodeInfo(app: *App, id: []const u8) !?NodeInfo {
         const w = app.win orelse return error.Unsupported;
         var aw: Io.Writer.Allocating = .init(app.gpa);
         defer aw.deinit();
         try w.treeFiltered(&aw.writer, .{ .root = id });
         const v = try std.json.parseFromSlice(std.json.Value, app.gpa, aw.written(), .{});
         defer v.deinit();
+        const win = v.value.object.get("window");
         for (v.value.object.get("nodes").?.array.items) |n| {
             if (!std.mem.eql(u8, n.object.get("id").?.string, id)) continue;
             const b = n.object.get("bounds").?.array.items;
-            return .{ .x = jnum(b[0]), .y = jnum(b[1]), .w = jnum(b[2]), .h = jnum(b[3]) };
+            const st = n.object.get("states");
+            return .{
+                .rect = .{ .x = jnum(b[0]), .y = jnum(b[1]), .w = jnum(b[2]), .h = jnum(b[3]) },
+                .visible = if (st) |x| (if (x.object.get("visible")) |vv| vv == .bool and vv.bool else true) else true,
+                .win_w = if (win) |x| jnum(x.object.get("w") orelse .null) else 0,
+                .win_h = if (win) |x| jnum(x.object.get("h") orelse .null) else 0,
+            };
         }
         return null;
+    }
+
+    /// Resolve a click/drag target to a point, scrolling the arrangement first when the node is
+    /// off screen: a scroll event (the same one a trackpad sends) at the arrangement's centre by
+    /// the node's distance from that centre, repeated until the node shows (max 4 tries; the
+    /// view clamps scrolling at the content edges).
+    fn targetPoint(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
+        const w = app.win orelse return error.Unsupported;
+        const id = switch (t) {
+            .point => |p| return .{ .x = p.x, .y = p.y },
+            .id => |id| id,
+        };
+        var scrolled: ?[2]f32 = null;
+        var tries: usize = 0;
+        while (true) : (tries += 1) {
+            const n = (try app.nodeInfo(id)) orelse return error.NotFound;
+            const cx = n.rect.x + n.rect.w / 2;
+            const cy = n.rect.y + n.rect.h / 2;
+            const on_screen = n.visible and cx >= 0 and cy >= 0 and (n.win_w == 0 or cx < n.win_w) and (n.win_h == 0 or cy < n.win_h);
+            if (on_screen) return .{ .hit = id, .x = cx, .y = cy, .scrolled = scrolled };
+            if (tries == 4) return error.NotVisible;
+            const arr = (try app.nodeBounds("arrangement")) orelse return error.NotVisible;
+            const ax = arr.x + arr.w / 2;
+            const ay = arr.y + arr.h / 2;
+            const dx = if (cx < arr.x or cx >= arr.x + arr.w) cx - ax else 0;
+            const dy = if (cy < arr.y or cy >= arr.y + arr.h) cy - ay else 0;
+            if (dx == 0 and dy == 0) return error.NotVisible; // hidden for another reason (e.g. a closed panel)
+            try w.inject(.{ .scroll = .{ .x = ax, .y = ay, .dx = dx, .dy = dy } });
+            app.uiStep();
+            const prev = scrolled orelse [2]f32{ 0, 0 };
+            scrolled = .{ prev[0] + dx, prev[1] + dy };
+        }
     }
 
     fn jnum(v: std.json.Value) f32 {
@@ -454,18 +675,32 @@ pub const App = struct {
     pub fn click(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
         const w = app.win orelse return error.Unsupported;
         app.uiStep();
-        var res: mcp.ClickResult = .{};
-        switch (t) {
-            .id => |id| {
-                const r = (try app.nodeBounds(id)) orelse return error.NotFound;
-                res = .{ .hit = id, .x = r.x + r.w / 2, .y = r.y + r.h / 2 };
-            },
-            .point => |p| res = .{ .x = p.x, .y = p.y },
-        }
+        const res = try app.targetPoint(t);
         try w.inject(.{ .pointer_down = .{ .x = res.x, .y = res.y } });
         try w.inject(.{ .pointer_up = .{ .x = res.x, .y = res.y } });
         app.uiStep();
         return res;
+    }
+
+    /// ui_drag: down at `from`, `steps` moves (one UI frame each, so drags that read the
+    /// pointer per frame see them), up at `to`; modifiers held throughout.
+    pub fn drag(app: *App, d: mcp.DragRequest) !mcp.DragResult {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        const a = try app.targetPoint(d.from);
+        const b = try app.targetPoint(d.to);
+        const mods: ui.Mods = .{ .shift = d.mods.shift, .alt = d.mods.alt, .ctrl = d.mods.ctrl, .cmd = d.mods.cmd };
+        try w.inject(.{ .pointer_down = .{ .x = a.x, .y = a.y, .mods = mods } });
+        app.uiStep();
+        const steps: f32 = @floatFromInt(@max(d.steps, 1));
+        for (1..@as(usize, @max(d.steps, 1)) + 1) |i| {
+            const f = @as(f32, @floatFromInt(i)) / steps;
+            try w.inject(.{ .pointer_move = .{ .x = a.x + (b.x - a.x) * f, .y = a.y + (b.y - a.y) * f, .mods = mods } });
+            app.uiStep();
+        }
+        try w.inject(.{ .pointer_up = .{ .x = b.x, .y = b.y, .mods = mods } });
+        app.uiStep();
+        return .{ .from = a, .to = b };
     }
 
     pub fn key(app: *App, k: mcp.KeyEvent) !void {
@@ -480,5 +715,139 @@ pub const App = struct {
         app.uiStep();
         const crop: ?ui.draw.Rect = if (node) |id| (try app.nodeBounds(id)) orelse return error.NotFound else null;
         return w.screenshot(arena, crop);
+    }
+};
+
+const Retiring = struct { store: *io_mod.MediaStore, seq: u64 };
+
+/// One long MCP job on a worker thread. The worker touches only this struct (and, for render,
+/// the app's MediaStore, which is append-only with immutable buffers and is not replaced while
+/// a long job runs: opens are long jobs too, and run one at a time).
+const Long = struct {
+    const Kind = enum { render, save, open };
+
+    kind: Kind,
+    job: *mcp.Job,
+    io: Io,
+    gpa: std.mem.Allocator,
+    thread: std.Thread = undefined,
+    finished: std.atomic.Value(bool) = .init(false),
+    err: ?anyerror = null,
+    /// render/save: a clone of the project at the time of the call; open: the loaded project.
+    project: core.Project = .{},
+    /// render: the app's store (borrowed); open: the new store.
+    store: *io_mod.MediaStore = undefined,
+    store_owned: bool = false,
+    path: []u8 = &.{},
+    old_folder: []u8 = &.{},
+    same_folder: bool = true,
+    range: engine.Range = .{},
+    render_progress: engine.Progress = .{},
+    /// save/open: files handled out of `steps`.
+    done_steps: std.atomic.Value(u32) = .init(0),
+    steps: u32 = 1,
+
+    fn start(app: *App, job: *mcp.Job) !*Long {
+        const gpa = app.gpa;
+        const l = try gpa.create(Long);
+        l.* = .{ .kind = switch (job.req) {
+            .render_offline => .render,
+            .save => .save,
+            .open => .open,
+            else => unreachable,
+        }, .job = job, .io = app.io, .gpa = gpa };
+        errdefer l.destroy(gpa);
+        switch (job.req) {
+            .render_offline => |r| {
+                if (r.range.end <= r.range.start) return error.BadValue;
+                l.path = try gpa.dupe(u8, r.path);
+                l.range = .{ .start = r.range.start, .end = r.range.end };
+                l.project = try app.project.clone(gpa);
+                l.store = app.media;
+            },
+            .save => |path| {
+                l.path = try gpa.dupe(u8, path);
+                l.old_folder = try gpa.dupe(u8, app.folder);
+                l.same_folder = std.mem.eql(u8, std.mem.trimEnd(u8, path, "/"), std.mem.trimEnd(u8, app.folder, "/"));
+                l.project = try app.project.clone(gpa);
+                l.steps = @intCast(1 + (if (l.same_folder) 0 else app.project.media.items.len));
+            },
+            .open => |path| l.path = try gpa.dupe(u8, path),
+            else => unreachable,
+        }
+        l.thread = try std.Thread.spawn(.{}, run, .{l});
+        return l;
+    }
+
+    fn destroy(l: *Long, gpa: std.mem.Allocator) void {
+        l.project.deinit(gpa);
+        if (l.store_owned) {
+            l.store.deinit();
+            gpa.destroy(l.store);
+        }
+        gpa.free(l.path);
+        gpa.free(l.old_folder);
+        gpa.destroy(l);
+    }
+
+    fn cancel(l: *Long) void {
+        l.render_progress.cancel.store(true, .release);
+    }
+
+    fn fraction(l: *Long) f32 {
+        if (l.kind == .render) return l.render_progress.fraction();
+        return @min(1, @as(f32, @floatFromInt(l.done_steps.load(.acquire))) / @as(f32, @floatFromInt(@max(1, l.steps))));
+    }
+
+    fn run(l: *Long) void {
+        l.work() catch |e| {
+            l.err = e;
+        };
+        l.finished.store(true, .release);
+    }
+
+    fn work(l: *Long) !void {
+        const cwd = Io.Dir.cwd();
+        switch (l.kind) {
+            .render => _ = try engine.renderOfflineToProgress(l.gpa, l.io, &l.project, l.store, l.range, cwd, l.path, &l.render_progress),
+            .save => {
+                if (!l.same_folder) for (l.project.media.items) |m| {
+                    defer _ = l.done_steps.fetchAdd(1, .release);
+                    const src = try std.fmt.allocPrint(l.gpa, "{s}/{s}", .{ l.old_folder, m.path.slice() });
+                    defer l.gpa.free(src);
+                    const dst = try std.fmt.allocPrint(l.gpa, "{s}/{s}", .{ l.path, m.path.slice() });
+                    defer l.gpa.free(dst);
+                    cwd.copyFile(src, cwd, dst, l.io, .{ .make_path = true, .replace = true }) catch |e| switch (e) {
+                        error.FileNotFound => std.log.warn("media file missing, not copied: {s}", .{src}),
+                        else => return e,
+                    };
+                };
+                try io_mod.project_file.save(l.gpa, l.io, cwd, l.path, &l.project);
+                _ = l.done_steps.fetchAdd(1, .release);
+            },
+            .open => {
+                const r = try loadProject(l.gpa, l.io, l.path, l);
+                l.project = r.project;
+                l.store = r.store;
+                l.store_owned = true;
+            },
+        }
+    }
+
+    const Loaded = struct { project: core.Project, store: *io_mod.MediaStore };
+
+    /// Load project.json + every media file into a new store (any thread).
+    fn loadProject(gpa: std.mem.Allocator, io: Io, path: []const u8, progress: ?*Long) !Loaded {
+        const cwd = Io.Dir.cwd();
+        var p = try io_mod.project_file.load(gpa, io, cwd, path);
+        errdefer p.deinit(gpa);
+        if (progress) |l| l.steps = @intCast(@max(1, p.media.items.len));
+        const store = try gpa.create(io_mod.MediaStore);
+        errdefer gpa.destroy(store);
+        store.* = io_mod.MediaStore.init(gpa, io);
+        errdefer store.deinit();
+        const missing = try io_mod.project_file.loadMediaProgress(gpa, io, cwd, path, &p, store, if (progress) |l| &l.done_steps else null);
+        if (missing > 0) std.log.warn("{d} media file(s) missing in {s}", .{ missing, path });
+        return .{ .project = p, .store = store };
     }
 };

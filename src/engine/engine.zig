@@ -98,6 +98,8 @@ const Rt = struct {
     playing: std.atomic.Value(bool) = .init(false),
     recording_a: std.atomic.Value(bool) = .init(false),
     revision: std.atomic.Value(u64) = .init(0),
+    /// `Graph.seq` of the graph the audio thread is using (stored right after acquiring it).
+    active_seq: std.atomic.Value(u64) = .init(0),
     rec_dropped: std.atomic.Value(u64) = .init(0),
     overloads: std.atomic.Value(u64) = .init(0),
     discontinuities: std.atomic.Value(u64) = .init(0),
@@ -129,6 +131,7 @@ pub const Engine = struct {
     rec_thread: ?std.Thread = null,
     slots: graph.SlotMap = .{},
     device: ?Device = null,
+    publish_seq: u64 = 0,
     published_armed: bool = false,
     last_meter: MeterMsg = .{},
 
@@ -189,6 +192,8 @@ pub const Engine = struct {
     /// Restarts the device when record-arming changes whether input is needed.
     pub fn publish(e: *Engine, project: *const core.Project, media: *const io_mod.MediaStore) !void {
         const g = try graph.compile(e.gpa, project, media, e.sample_rate, &e.slots);
+        e.publish_seq += 1;
+        g.seq = e.publish_seq;
         const armed = g.anyArmed();
         if (e.rt.slot.publish(g)) |stale| stale.destroy(e.gpa);
         e.collect();
@@ -199,6 +204,21 @@ pub const Engine = struct {
                 try e.start();
             };
         }
+    }
+
+    /// Sequence number of the last `publish` (see `released`).
+    pub fn publishedSeq(e: *const Engine) u64 {
+        return e.publish_seq;
+    }
+
+    /// True once no graph older than publish `seq` can still be read by the audio thread, so
+    /// media those graphs pointed into (e.g. a MediaStore replaced by opening a project) may be
+    /// freed. Without a running device nothing reads graphs (tests calling `processCycle` from
+    /// another thread must not rely on this).
+    pub fn released(e: *Engine, seq: u64) bool {
+        e.collect();
+        if (e.device == null) return true;
+        return e.rt.active_seq.load(.acquire) >= seq;
     }
 
     /// Free graphs the audio thread retired. Called by publish/snapshot; cheap.
@@ -361,6 +381,7 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
     const prev = rt.graph;
     rt.graph = rt.slot.acquire(rt.graph);
     const g = rt.graph;
+    rt.active_seq.store(g.seq, .release);
     if (g != prev) r.graphChanged(g);
 
     while (rt.cmds.pop()) |cmd| switch (cmd) {
@@ -540,8 +561,27 @@ pub fn projectEnd(p: *const core.Project) core.Tick {
     return e;
 }
 
+/// Progress of an offline render, readable from any thread. `cancel` stops it (error.Canceled).
+pub const Progress = struct {
+    done: std.atomic.Value(u64) = .init(0),
+    total: std.atomic.Value(u64) = .init(0),
+    cancel: std.atomic.Value(bool) = .init(false),
+
+    pub fn fraction(p: *const Progress) f32 {
+        const t = p.total.load(.acquire);
+        if (t == 0) return 0;
+        return @floatCast(@as(f64, @floatFromInt(p.done.load(.acquire))) / @as(f64, @floatFromInt(t)));
+    }
+};
+
 /// Render to two owned channel buffers (caller frees both) at the project's sample rate.
 pub fn renderToBuffers(gpa: std.mem.Allocator, project: *const core.Project, media: *const io_mod.MediaStore, range: Range) ![2][]f32 {
+    return renderToBuffersProgress(gpa, project, media, range, null);
+}
+
+/// `renderToBuffers` reporting into `progress` (frames done / total). Safe to run on a worker
+/// thread: it reads only `project` and the (append-only, immutable-buffer) MediaStore.
+pub fn renderToBuffersProgress(gpa: std.mem.Allocator, project: *const core.Project, media: *const io_mod.MediaStore, range: Range, progress: ?*Progress) ![2][]f32 {
     var slots: graph.SlotMap = .{};
     const g = try graph.compile(gpa, project, media, project.sample_rate, &slots);
     defer g.destroy(gpa);
@@ -558,18 +598,27 @@ pub fn renderToBuffers(gpa: std.mem.Allocator, project: *const core.Project, med
     errdefer gpa.free(rr);
     r.pos = s0;
     r.playing = true;
+    if (progress) |pr| pr.total.store(frames, .release);
     var i: usize = 0;
     while (i < frames) {
         const n = @min(offline_block, frames - i);
         r.process(g, l[i..][0..n], rr[i..][0..n]);
         i += n;
+        if (progress) |pr| {
+            pr.done.store(i, .release);
+            if (pr.cancel.load(.acquire)) return error.Canceled;
+        }
     }
     return .{ l, rr };
 }
 
 pub fn renderOfflineTo(gpa: std.mem.Allocator, io: Io, project: *const core.Project, media: *const io_mod.MediaStore, range: Range, dir: Io.Dir, out_path: []const u8) !RenderStats {
+    return renderOfflineToProgress(gpa, io, project, media, range, dir, out_path, null);
+}
+
+pub fn renderOfflineToProgress(gpa: std.mem.Allocator, io: Io, project: *const core.Project, media: *const io_mod.MediaStore, range: Range, dir: Io.Dir, out_path: []const u8, progress: ?*Progress) !RenderStats {
     const t0 = Io.Clock.awake.now(io);
-    const ch = try renderToBuffers(gpa, project, media, range);
+    const ch = try renderToBuffersProgress(gpa, project, media, range, progress);
     defer for (ch) |c| gpa.free(c);
     const wall: f64 = @floatFromInt(t0.durationTo(Io.Clock.awake.now(io)).nanoseconds);
     try io_mod.wav.writeFile(gpa, io, dir, out_path, &.{ ch[0], ch[1] }, @intFromFloat(project.sample_rate), .f32);

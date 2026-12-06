@@ -88,6 +88,14 @@ fn state(n: std.json.ObjectMap, k: []const u8) std.json.Value {
     return n.get("states").?.object.get(k) orelse .null;
 }
 
+fn num(v: std.json.Value) f64 {
+    return switch (v) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| f,
+        else => std.math.nan(f64),
+    };
+}
+
 fn int(o: std.json.ObjectMap, k: []const u8) i64 {
     return o.get(k).?.integer;
 }
@@ -133,7 +141,7 @@ const Scenario = struct {
         const t2 = int(try c.call("track_add", .{ .name = "Noise", .color = 0x44aa88 }), "created");
         const c1 = int(try c.call("clip_add", .{ .track = t1, .media = m1, .start = 0, .length = 8 * q, .name = "saw" }), "created");
         _ = int(try c.call("clip_add", .{ .track = t2, .media = m2, .start = 2 * q, .length = 4 * q, .name = "noise" }), "created");
-        _ = int(try c.call("clip_add", .{ .track = t2, .media = m1, .start = 10 * q, .length = 6 * q, .name = "saw 2" }), "created");
+        const c3 = int(try c.call("clip_add", .{ .track = t2, .media = m1, .start = 10 * q, .length = 6 * q, .name = "saw 2" }), "created");
         s.waitSummaries();
         t = try c.tree();
         const c1_id = try std.fmt.allocPrint(a, "arrangement.track.{d}.clip.{d}", .{ t1, c1 });
@@ -190,6 +198,33 @@ const Scenario = struct {
         const bn = node(t, try std.fmt.allocPrint(a, "device_panel.device.{d}.band.3", .{dev})).?;
         try testing.expect(state(bn, "checked").bool);
         try c.shot("04-eq-panel.png");
+
+        // 6. (M2) ui_drag: move clip "saw 2" right by ~4 quarters with the pointer
+        t = try c.tree();
+        const c3_id = try std.fmt.allocPrint(a, "arrangement.track.{d}.clip.{d}", .{ t2, c3 });
+        const ppq = num(t.get("scroll").?.object.get("ppq").?);
+        const b3 = node(t, c3_id).?.get("bounds").?.array.items;
+        const from_x = num(b3[0]) + 20;
+        const from_y = num(b3[1]) + num(b3[3]) / 2;
+        const dr = try c.call("ui_drag", .{ .from = .{ .x = from_x, .y = from_y }, .to = .{ .x = from_x + 4 * ppq, .y = from_y }, .steps = 6 });
+        try testing.expectEqual(from_x + 4 * ppq, num(dr.get("to").?.object.get("x").?));
+        const moved = trackObj(try c.call("project_get", .{}), t2).get("clips").?.array.items[1].object;
+        std.debug.print("\n[ui m2] ui_drag clip: start {d} → {d} ticks\n", .{ 10 * q, int(moved, "start") });
+        try testing.expect(int(moved, "start") > 10 * q + 2 * q);
+
+        // 7. (M2) ui_click scrolls an off-screen node into view first: mute the 40th track
+        var last: i64 = 0;
+        for (0..40) |_| last = int(try c.call("track_add", .{ .name = "Many" }), "created");
+        t = try c.tree();
+        const last_mute = try std.fmt.allocPrint(a, "arrangement.track.{d}.header.mute", .{last});
+        try testing.expect(!state(node(t, last_mute).?, "visible").bool);
+        const rc = try c.call("ui_click", .{ .id = last_mute });
+        try testing.expect(rc.get("scrolled").? != .null);
+        try testing.expect(trackObj(try c.call("project_get", .{}), last).get("mute").?.bool);
+        t = try c.tree();
+        try testing.expect(state(node(t, last_mute).?, "visible").bool);
+        std.debug.print("[ui m2] ui_click off-screen mute: scrolled by {d:.0} px, muted\n", .{num(rc.get("scrolled").?.array.items[1])});
+        try c.shot("05-m2-scrolled.png");
     }
 };
 

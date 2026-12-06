@@ -14,11 +14,55 @@ const Graph = graph.Graph;
 const max_block = graph.max_block;
 const n_bands = core.project.eq_bands;
 
+/// Band edits never jump (M2 gap "EQ parameter smoothing"). Two mechanisms, both counted in
+/// samples since the edit, so any block size gives the same output (realtime == offline):
+///  - continuous edits (freq / gain / q of a band whose on, kind and cut slope stay the same):
+///    the parameters glide from where they are to the new value over `eq_ramp` samples
+///    (log frequency and q, linear dB), coefficients recomputed every `eq_sub` samples;
+///  - structural edits (band on/off, kind, slope): the previous EQ keeps running beside the new
+///    one and the output crossfades linearly from old to new over `eq_ramp` samples.
+/// Bypass toggles crossfade wet/dry over `graph.gain_ramp` samples.
+pub const eq_sub = 32;
+
 const EqSlot = struct {
     id: core.Id = 0,
-    bands: [n_bands]core.EqBand = @splat(.{}),
+    /// Latest bands from the graph, and the bands the coefficients currently hold.
+    target: [n_bands]core.EqBand = @splat(.{}),
+    cur: [n_bands]core.EqBand = @splat(.{}),
+    /// Start of the running glide.
+    from: [n_bands]core.EqBand = @splat(.{}),
+    glide_pos: u32 = 0,
+    glide_on: bool = false,
     eq: dsp.TrackEq = .init(48000),
+    /// Previous EQ during a structural crossfade (`xf_left` > 0).
+    old: dsp.TrackEq = .init(48000),
+    xf_pos: u32 = 0,
+    xf_left: u32 = 0,
+    /// Wet amount for bypass (1 = on, 0 = bypassed), ramping toward `wet_tgt`.
+    wet: f32 = 1,
+    wet_tgt: f32 = 1,
+    wet_step: f32 = 0,
+    wet_left: u32 = 0,
 };
+
+fn isCut(k: core.project.EqBandKind) bool {
+    return k == .low_cut or k == .high_cut;
+}
+
+/// True when going from `a` to `b` can glide (same filter structure).
+fn continuous(a: core.EqBand, b: core.EqBand) bool {
+    if (!a.on and !b.on) return true;
+    if (a.on != b.on or a.kind != b.kind) return false;
+    return !isCut(a.kind) or a.slope_db == b.slope_db;
+}
+
+fn lerpBand(a: core.EqBand, b: core.EqBand, t: f32) core.EqBand {
+    var o = b;
+    o.freq_hz = a.freq_hz * std.math.pow(f32, b.freq_hz / a.freq_hz, t);
+    o.q = a.q * std.math.pow(f32, b.q / a.q, t);
+    o.gain_db = a.gain_db + (b.gain_db - a.gain_db) * t;
+    return o;
+}
 
 pub const TrackState = struct {
     owner: core.Id = 0,
@@ -45,6 +89,11 @@ pub const Renderer = struct {
     /// Bpm of the last graph seen, to keep the musical position across tempo changes.
     last_bpm: f64 = 0,
     master_peak: [2]f32 = .{ 0, 0 },
+    /// EQ glide / crossfade length in samples (~20 ms, a multiple of `eq_sub`).
+    eq_ramp: u32 = 960,
+    /// Scratch for the EQ crossfade (old branch) and bypass (dry copy).
+    alt: [2][max_block]f32,
+    dry: [2][max_block]f32,
 
     /// Heap-allocate (the state pool is ~6 MiB) and touch every page now, not on the audio thread.
     pub fn create(gpa: std.mem.Allocator, sample_rate: f64) !*Renderer {
@@ -53,7 +102,10 @@ pub const Renderer = struct {
         r.sample_rate = sample_rate;
         for (&r.states) |*s| {
             s.* = .{};
-            for (&s.eqs) |*e| e.eq = .init(sample_rate);
+            for (&s.eqs) |*e| {
+                e.eq = .init(sample_rate);
+                e.old = .init(sample_rate);
+            }
         }
         @memset(std.mem.sliceAsBytes(&r.buf), 0);
         r.pos = 0;
@@ -62,6 +114,9 @@ pub const Renderer = struct {
         r.record_lock = false;
         r.last_bpm = 0;
         r.master_peak = .{ 0, 0 };
+        r.eq_ramp = @max(eq_sub, @as(u32, @intFromFloat(@round(0.02 * sample_rate / eq_sub))) * eq_sub);
+        @memset(std.mem.sliceAsBytes(&r.alt), 0);
+        @memset(std.mem.sliceAsBytes(&r.dry), 0);
         return r;
     }
 
@@ -125,17 +180,14 @@ pub const Renderer = struct {
             if (r.playing) for (t.clips) |*c| renderClip(c, r.pos, bl, br);
 
             for (t.eqs, 0..) |*e, i| {
-                const es = &st.eqs[i];
-                if (es.id != e.id) {
-                    es.eq = .init(r.sample_rate);
-                    es.id = e.id;
-                    es.bands = e.bands;
-                    es.eq.configure(&es.bands);
-                } else if (!std.meta.eql(es.bands, e.bands)) {
-                    es.bands = e.bands;
-                    es.eq.configure(&es.bands); // keeps filter memory
+                if (st.eqs[i].id != e.id) {
+                    // The device moved in the chain: bring its state along instead of resetting.
+                    for (st.eqs[i + 1 ..]) |*o| if (o.id == e.id) {
+                        std.mem.swap(EqSlot, &st.eqs[i], o);
+                        break;
+                    };
                 }
-                if (!e.bypass) es.eq.process(bl, br);
+                r.runEq(&st.eqs[i], e, bl, br);
             }
 
             if (t.gain[0] != st.gain_tgt[0] or t.gain[1] != st.gain_tgt[1]) {
@@ -167,6 +219,108 @@ pub const Renderer = struct {
         }
         r.master_peak = .{ @max(r.master_peak[0], dsp.meter.peak(out_l)), @max(r.master_peak[1], dsp.meter.peak(out_r)) };
     }
+
+    /// One EQ device on bl/br, with glide, crossfade and bypass ramps (see `EqSlot`). RT-safe.
+    fn runEq(r: *Renderer, es: *EqSlot, e: *const graph.Eq, bl: []f32, br: []f32) void {
+        const n = bl.len;
+        const wet_tgt: f32 = if (e.bypass) 0 else 1;
+        if (es.id != e.id) {
+            // New device in this slot: start exactly at its settings (no ramps).
+            es.* = .{ .id = e.id, .target = e.bands, .cur = e.bands, .eq = .init(r.sample_rate), .old = es.old, .wet = wet_tgt, .wet_tgt = wet_tgt };
+            es.eq.configure(&es.cur);
+        } else if (!std.meta.eql(es.target, e.bands)) {
+            var structural = false;
+            for (es.cur, e.bands) |a, b| structural = structural or !continuous(a, b);
+            es.target = e.bands;
+            if (structural) {
+                es.old = es.eq;
+                for (es.cur, e.bands, 0..) |a, b, bi| if (!continuous(a, b)) {
+                    // A band changing structure starts from rest, not from another filter's memory.
+                    for (&es.eq.bands[bi].secs) |*sec| {
+                        sec.z1 = .{ 0, 0 };
+                        sec.z2 = .{ 0, 0 };
+                    }
+                };
+                es.cur = e.bands;
+                es.eq.configure(&es.cur);
+                es.glide_on = false;
+                es.xf_pos = 0;
+                es.xf_left = r.eq_ramp;
+            } else {
+                es.from = es.cur;
+                es.glide_pos = 0;
+                es.glide_on = true;
+            }
+        }
+        if (wet_tgt != es.wet_tgt) {
+            es.wet_tgt = wet_tgt;
+            es.wet_left = graph.gain_ramp;
+            es.wet_step = (wet_tgt - es.wet) / @as(f32, @floatFromInt(graph.gain_ramp));
+        }
+        // Bypassed and settled: the filter is not run (its memory waits, as in M1).
+        if (es.wet == 0 and es.wet_left == 0) return;
+
+        const blend = es.wet != 1 or es.wet_left > 0;
+        if (blend) {
+            @memcpy(r.dry[0][0..n], bl);
+            @memcpy(r.dry[1][0..n], br);
+        }
+        const xf = es.xf_left > 0;
+        if (xf) {
+            @memcpy(r.alt[0][0..n], bl);
+            @memcpy(r.alt[1][0..n], br);
+            es.old.process(r.alt[0][0..n], r.alt[1][0..n]);
+        }
+
+        // New/current EQ, in glide sub-blocks aligned to the glide's own sample count.
+        var off: usize = 0;
+        while (off < n) {
+            if (!es.glide_on) {
+                es.eq.process(bl[off..], br[off..]);
+                break;
+            }
+            if (es.glide_pos % eq_sub == 0) {
+                const next = es.glide_pos + eq_sub;
+                const t: f32 = @as(f32, @floatFromInt(next)) / @as(f32, @floatFromInt(r.eq_ramp));
+                for (es.from, es.target, 0..) |a, b, bi| {
+                    if (std.meta.eql(a, b)) continue;
+                    const v = if (next >= r.eq_ramp) b else lerpBand(a, b, t);
+                    es.cur[bi] = v;
+                    es.eq.setBand(bi, dsp.eq.fromCore(v));
+                }
+            }
+            const m = @min(n - off, eq_sub - es.glide_pos % eq_sub);
+            es.eq.process(bl[off..][0..m], br[off..][0..m]);
+            es.glide_pos += @intCast(m);
+            off += m;
+            if (es.glide_pos >= r.eq_ramp) {
+                es.glide_on = false;
+                es.cur = es.target;
+            }
+        }
+
+        if (xf) {
+            const len: f32 = @floatFromInt(r.eq_ramp);
+            for (bl, br, r.alt[0][0..n], r.alt[1][0..n]) |*x, *y, ox, oy| {
+                if (es.xf_left == 0) break;
+                es.xf_pos += 1;
+                es.xf_left -= 1;
+                const w: f32 = @as(f32, @floatFromInt(es.xf_pos)) / len;
+                x.* = ox + (x.* - ox) * w;
+                y.* = oy + (y.* - oy) * w;
+            }
+        }
+        if (blend) {
+            for (bl, br, r.dry[0][0..n], r.dry[1][0..n]) |*x, *y, dx, dy| {
+                if (es.wet_left > 0) {
+                    es.wet_left -= 1;
+                    es.wet = if (es.wet_left == 0) es.wet_tgt else es.wet + es.wet_step;
+                }
+                x.* = dx + (x.* - dx) * es.wet;
+                y.* = dy + (y.* - dy) * es.wet;
+            }
+        }
+    }
 };
 
 /// Add clip `c` for timeline samples [pos, pos + n) into bl/br.
@@ -177,25 +331,28 @@ fn renderClip(c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
     if (a >= b) return;
     const o0: usize = @intCast(a - pos);
     const o1: usize = @intCast(b - pos);
+    const faded = c.fade_in > 0 or c.fade_out > 0;
     if (c.ratio == 1) {
         const len = c.ch[0].len;
         var t = a;
         for (o0..o1) |i| {
             const idx: u64 = c.offset + @as(u64, @intCast(t - c.start));
+            const g = if (faded) c.gain * c.fadeGain(t) else c.gain;
             t += 1;
             if (idx >= len) break;
-            bl[i] += c.ch[0][idx] * c.gain;
-            br[i] += c.ch[1][idx] * c.gain;
+            bl[i] += c.ch[0][idx] * g;
+            br[i] += c.ch[1][idx] * g;
         }
     } else {
         const off: f64 = @floatFromInt(c.offset);
         var t = a;
         for (o0..o1) |i| {
             const x = off + @as(f64, @floatFromInt(t - c.start)) * c.ratio;
+            const g = if (faded) c.gain * c.fadeGain(t) else c.gain;
             t += 1;
             const l = src.interp(c.ch[0], x, c.cutoff);
-            bl[i] += l * c.gain;
-            br[i] += (if (c.mono) l else src.interp(c.ch[1], x, c.cutoff)) * c.gain;
+            bl[i] += l * g;
+            br[i] += (if (c.mono) l else src.interp(c.ch[1], x, c.cutoff)) * g;
         }
     }
 }
