@@ -1,0 +1,635 @@
+//! 3DAW collaboration (M2 WS-M; D14, D15, D37, D38, A5, A9, A11; R6).
+//!
+//! A `Session` holds the shared Loro project document (in libcollab, Rust) and a materialized
+//! `core.Project` view of it. Edits go in as `core.Command`s: each is first applied with
+//! `core.Project.apply` to a scratch copy (same validation rules as solo editing), the before/after
+//! difference becomes one Loro commit (one undo step for that user), and remote changes come back
+//! through `materialize`. Presence and knob drags are ephemeral (never in history); media syncs by
+//! BLAKE3 hash over iroh-blobs. See docs/m2/WS-M.md.
+//!
+//! Threading: call from one thread (the UI/control thread). Networking runs on libcollab's own
+//! runtime; nothing here touches the audio thread.
+const std = @import("std");
+const core = @import("core");
+pub const ffi = @import("ffi.zig");
+pub const schema = @import("schema.zig");
+
+const P = core.project;
+const Allocator = std.mem.Allocator;
+
+pub const Error = error{ OpenFailed, BadTicket, ConnectFailed, Rejected, Timeout, Io, Doc, NotShared, OutOfMemory, Corrupt } || P.ApplyError;
+
+pub const presence_colours = 8;
+
+/// Stable presence colour for a user id (A5): hash mod 8. `peers()` bumps collisions.
+pub fn colourOf(user_id: []const u8) u8 {
+    return @intCast(std.hash.Fnv1a_32.hash(user_id) % presence_colours);
+}
+
+pub const Identity = struct {
+    /// Stable per user (e.g. account id or a UUID kept in prefs). Names the undo stack and presence.
+    user_id: []const u8,
+    /// Display name for presence.
+    name: []const u8,
+    /// Device key (persist `Session.secretKey()` to keep the same iroh endpoint id). null = new.
+    secret_key: ?[32]u8 = null,
+};
+
+pub const Network = enum(u32) {
+    /// Direct addresses only, no relays or lookup: same machine / LAN (tests).
+    local = 0,
+    /// iroh N0 preset: n0 DNS/pkarr + n0 public relays (A11, development).
+    n0 = 1,
+    /// No endpoint: in-process tests that sync with `exportUpdates`/`importUpdates`.
+    offline = 2,
+};
+
+pub const Options = struct {
+    network: Network = .n0,
+    /// How long `join` waits for the host's state.
+    join_timeout_ms: u32 = 15_000,
+};
+
+/// Ephemeral presence of one peer (R6 M5, A5, A9). Not in the document, never undoable.
+pub const Presence = struct {
+    user_id: P.Name = .{},
+    name: P.Name = .{},
+    colour: u8 = 0,
+    /// Arrangement cursor (tick) and the track it is over.
+    cursor_tick: core.Tick = 0,
+    cursor_track: core.Id = P.none,
+    playhead: core.Tick = 0,
+    playing: bool = false,
+    /// Per-user view state (A9: chain vs node view etc.); opaque to collab.
+    view: u8 = 0,
+    sel_len: u8 = 0,
+    selection: [max_selection]core.Id = @splat(P.none),
+
+    pub const max_selection = 32;
+
+    pub fn selected(p: *const Presence) []const core.Id {
+        return p.selection[0..p.sel_len];
+    }
+
+    fn encode(p: *const Presence, buf: *[512]u8) []const u8 {
+        var w: usize = 0;
+        const put = struct {
+            fn f(b: *[512]u8, at: *usize, bytes: []const u8) void {
+                @memcpy(b[at.*..][0..bytes.len], bytes);
+                at.* += bytes.len;
+            }
+        }.f;
+        buf[0] = 1; // version
+        w = 1;
+        put(buf, &w, &[_]u8{p.user_id.len});
+        put(buf, &w, p.user_id.slice());
+        put(buf, &w, &[_]u8{p.name.len});
+        put(buf, &w, p.name.slice());
+        put(buf, &w, &[_]u8{ p.colour, @intFromBool(p.playing), p.view, p.sel_len });
+        inline for (.{ p.cursor_tick, @as(i64, @bitCast(p.cursor_track)), p.playhead }) |v| {
+            var b: [8]u8 = undefined;
+            std.mem.writeInt(i64, &b, v, .little);
+            put(buf, &w, &b);
+        }
+        for (p.selected()) |id| {
+            var b: [8]u8 = undefined;
+            std.mem.writeInt(u64, &b, id, .little);
+            put(buf, &w, &b);
+        }
+        return buf[0..w];
+    }
+
+    fn decode(bytes: []const u8) ?Presence {
+        var r: schema.Reader = .{ .b = bytes };
+        return decodeR(&r) catch null;
+    }
+
+    fn decodeR(r: *schema.Reader) !Presence {
+        if (try r.byte() != 1) return error.Corrupt;
+        var p: Presence = .{};
+        p.user_id = P.Name.from(try r.take(try r.byte()));
+        p.name = P.Name.from(try r.take(try r.byte()));
+        p.colour = try r.byte();
+        p.playing = try r.byte() != 0;
+        p.view = try r.byte();
+        p.sel_len = @min(try r.byte(), max_selection);
+        p.cursor_tick = try r.int(i64);
+        p.cursor_track = @bitCast(try r.int(i64));
+        p.playhead = try r.int(i64);
+        for (0..p.sel_len) |i| p.selection[i] = try r.int(u64);
+        return p;
+    }
+};
+
+/// What the local user is doing, for `setPresence`.
+pub const PresenceUpdate = struct {
+    cursor_tick: core.Tick = 0,
+    cursor_track: core.Id = P.none,
+    playhead: core.Tick = 0,
+    playing: bool = false,
+    view: u8 = 0,
+    selection: []const core.Id = &.{},
+};
+
+/// A knob/fader drag in progress by another user (R6 P1). `ops` is overlay-able onto a Project.
+pub const Drag = struct { user_id: []const u8, ops: []const u8 };
+
+pub const MediaState = enum { local, fetching, failed, missing };
+pub const MediaStatus = struct { state: MediaState, done: u64 = 0, total: u64 = 0 };
+
+pub const Session = struct {
+    gpa: Allocator,
+    h: *ffi.Handle,
+    dir: []u8,
+    me: Identity,
+    colour: u8,
+    /// Materialized view of the document and the doc version it reflects.
+    cur: P.Project = .{},
+    cur_version: i64 = -1,
+    media: std.ArrayList(schema.MediaInfo) = .empty,
+    /// New entity ids: (peer tag << 32) | counter, so peers never collide (core ids are u64).
+    id_base: u64,
+    counter: u64 = 1,
+    users: std.StringHashMapUnmanaged(void) = .empty,
+    auth: ?struct { project: [16]u8, secret: [32]u8 } = null,
+    last_drag_ns: i64 = 0,
+    presence: Presence = .{},
+    presence_ns: i64 = 0,
+    last_eph: i64 = 0,
+
+    /// Open a session for the project in `project_dir`, loading `project_dir/project.loro` if
+    /// present. Use `seed` to put an existing solo Project into a fresh document, then `share`.
+    pub fn create(gpa: Allocator, project_dir: []const u8, identity: Identity) Error!*Session {
+        return createWith(gpa, project_dir, identity, .{});
+    }
+
+    pub fn createWith(gpa: Allocator, project_dir: []const u8, identity: Identity, opts: Options) Error!*Session {
+        const s = try open(gpa, project_dir, identity, opts);
+        errdefer s.close();
+        const path = try s.pathZ("project.loro");
+        defer gpa.free(path);
+        if (ffi.c3d_load(s.h, path) < 0) return error.Doc;
+        return s;
+    }
+
+    /// Join a shared project from a `shareTicket()` string. Blocks until the host's state has
+    /// arrived (or `opts.join_timeout_ms`). A wrong join secret returns `error.Rejected`.
+    pub fn join(gpa: Allocator, project_dir: []const u8, identity: Identity, ticket: []const u8) Error!*Session {
+        return joinWith(gpa, project_dir, identity, ticket, .{});
+    }
+
+    pub fn joinWith(gpa: Allocator, project_dir: []const u8, identity: Identity, ticket: []const u8, opts: Options) Error!*Session {
+        const s = try open(gpa, project_dir, identity, opts);
+        errdefer s.close();
+        const t = try gpa.dupeZ(u8, ticket);
+        defer gpa.free(t);
+        const r = ffi.c3d_join(s.h, t, opts.join_timeout_ms);
+        return switch (r) {
+            0 => s,
+            ffi.E_TICKET => error.BadTicket,
+            ffi.E_REJECTED => error.Rejected,
+            ffi.E_TIMEOUT => error.Timeout,
+            else => error.ConnectFailed,
+        };
+    }
+
+    fn open(gpa: Allocator, project_dir: []const u8, identity: Identity, opts: Options) Error!*Session {
+        const s = try gpa.create(Session);
+        errdefer gpa.destroy(s);
+        const dir = try gpa.dupe(u8, project_dir);
+        errdefer gpa.free(dir);
+        const user = try gpa.dupe(u8, identity.user_id);
+        errdefer gpa.free(user);
+        const name = try gpa.dupe(u8, identity.name);
+        errdefer gpa.free(name);
+        const blob_dir = try std.fmt.allocPrintSentinel(gpa, "{s}/.collab/blobs", .{project_dir}, 0);
+        defer gpa.free(blob_dir);
+        const key: ?[*]const u8 = if (identity.secret_key) |*k| k else null;
+        const h = ffi.c3d_open(@intFromEnum(opts.network), key, blob_dir) orelse return error.OpenFailed;
+        const tag: u64 = (ffi.c3d_peer_id(h) & 0x7fff_ffff) | 1;
+        s.* = .{
+            .gpa = gpa,
+            .h = h,
+            .dir = dir,
+            .me = .{ .user_id = user, .name = name, .secret_key = identity.secret_key },
+            .colour = colourOf(user),
+            .id_base = tag << 32,
+        };
+        s.presence.user_id = P.Name.from(user);
+        s.presence.name = P.Name.from(name);
+        s.presence.colour = s.colour;
+        return s;
+    }
+
+    pub fn close(s: *Session) void {
+        const gpa = s.gpa;
+        ffi.c3d_close(s.h);
+        s.cur.deinit(gpa);
+        s.media.deinit(gpa);
+        var it = s.users.keyIterator();
+        while (it.next()) |k| gpa.free(k.*);
+        s.users.deinit(gpa);
+        gpa.free(s.dir);
+        gpa.free(s.me.user_id);
+        gpa.free(s.me.name);
+        gpa.destroy(s);
+    }
+
+    fn pathZ(s: *Session, rel: []const u8) ![:0]u8 {
+        return std.fmt.allocPrintSentinel(s.gpa, "{s}/{s}", .{ s.dir, rel }, 0);
+    }
+
+    // ------------------------------------------------------------ document
+
+    /// Put a solo project into the (empty) document: media are hashed into the blob store,
+    /// existing ids are kept. Not undoable (origin `sys:seed`).
+    pub fn seed(s: *Session, p: *const P.Project) Error!void {
+        var o: schema.Ops = .{ .gpa = s.gpa };
+        defer o.deinit();
+        try schema.projectFields(s.gpa, p, &o);
+        for (p.media.items) |*m| {
+            var hash: [32]u8 = undefined;
+            var size: u64 = 0;
+            const path = try s.pathZ(m.path.slice());
+            defer s.gpa.free(path);
+            var keybuf: [64]u8 = undefined;
+            const key = if (ffi.c3d_blob_add(s.h, path, &hash, &size) == 0)
+                std.fmt.bufPrint(&keybuf, "{x}", .{&hash}) catch unreachable
+            else
+                std.fmt.bufPrint(&keybuf, "id{d}", .{m.id}) catch unreachable;
+            try schema.mediaOps(s.gpa, m, key, size, &o);
+        }
+        const empty: P.Project = .{};
+        try schema.diff(s.gpa, &empty, p, &o);
+        try s.commit(&o, "sys:seed");
+        s.counter = @max(s.counter, 1);
+    }
+
+    /// Register media (not a Command, like `core.Project.addMedia`): hashes `project_dir/path`
+    /// with BLAKE3, adds it to the blob store and the document. The id is derived from the hash so
+    /// peers never collide.
+    pub fn addMedia(s: *Session, path: []const u8, sample_rate: f64, channels: u8, frames: u64) Error!core.MediaId {
+        const abs = try s.pathZ(path);
+        defer s.gpa.free(abs);
+        var hash: [32]u8 = undefined;
+        var size: u64 = 0;
+        if (ffi.c3d_blob_add(s.h, abs, &hash, &size) != 0) return error.Io;
+        const id: core.MediaId = std.mem.readInt(u32, hash[0..4], .little) | 0x8000_0000;
+        const m: P.Media = .{ .id = id, .path = P.Name.from(path), .sample_rate = sample_rate, .channels = channels, .frames = frames };
+        var keybuf: [64]u8 = undefined;
+        var o: schema.Ops = .{ .gpa = s.gpa };
+        defer o.deinit();
+        try schema.mediaOps(s.gpa, &m, std.fmt.bufPrint(&keybuf, "{x}", .{&hash}) catch unreachable, size, &o);
+        try s.commit(&o, "sys:media");
+        return id;
+    }
+
+    fn commit(s: *Session, o: *const schema.Ops, origin: [:0]const u8) Error!void {
+        if (o.n == 0) return;
+        if (ffi.c3d_apply(s.h, o.buf.items.ptr, o.buf.items.len, origin) != 0) return error.Doc;
+    }
+
+    fn originFor(s: *Session, user: []const u8, buf: []u8) Error![:0]const u8 {
+        if (!s.users.contains(user)) {
+            const z = try s.gpa.dupeZ(u8, user);
+            defer s.gpa.free(z);
+            _ = ffi.c3d_undo_user(s.h, z);
+            try s.users.put(s.gpa, try s.gpa.dupe(u8, user), {});
+        }
+        return std.fmt.bufPrintSentinel(buf, "u:{s}\x1f", .{user}, 0) catch error.OutOfMemory;
+    }
+
+    /// Bring `cur` up to date with the document. Returns true if it was rebuilt.
+    pub fn refresh(s: *Session) Error!bool {
+        const v = ffi.c3d_version(s.h);
+        if (v == s.cur_version) return false;
+        var ptr: [*]u8 = undefined;
+        var len: usize = 0;
+        if (ffi.c3d_dump(s.h, &ptr, &len) < 0) return error.Doc;
+        defer ffi.c3d_free(ptr, len);
+        var d = try schema.Dump.parse(s.gpa, ptr[0..len]);
+        defer d.deinit();
+        var media: std.ArrayList(schema.MediaInfo) = .empty;
+        errdefer media.deinit(s.gpa);
+        const p = try schema.materialize(s.gpa, &d, &media);
+        s.cur.deinit(s.gpa);
+        s.cur = p;
+        s.cur.revision = @intCast(v);
+        s.media.deinit(s.gpa);
+        s.media = media;
+        s.cur_version = v;
+        return true;
+    }
+
+    /// Apply a command as `user` (an undoable step on that user's stack). Validation is exactly
+    /// `core.Project.apply` on a scratch copy; on error nothing is written.
+    pub fn apply(s: *Session, cmd: core.Command, user: []const u8) Error!P.Applied {
+        var obuf: [80]u8 = undefined;
+        const origin = try s.originFor(user, &obuf);
+        _ = try s.refresh();
+        var next = try s.cur.clone(s.gpa);
+        defer next.deinit(s.gpa);
+        next.next_id = s.id_base | s.counter;
+        const r = try next.apply(s.gpa, cmd);
+        s.counter = next.next_id - s.id_base;
+        var o: schema.Ops = .{ .gpa = s.gpa };
+        defer o.deinit();
+        try schema.diff(s.gpa, &s.cur, &next, &o);
+        const v0 = ffi.c3d_version(s.h);
+        try s.commit(&o, origin);
+        // adopt the scratch copy when nothing else landed in between (saves a rebuild)
+        const v1 = ffi.c3d_version(s.h);
+        if (o.n > 0 and v1 == v0 + 1 and s.cur_version == v0) {
+            std.mem.swap(P.Project, &s.cur, &next);
+            s.cur.revision = @intCast(v1);
+            s.cur_version = v1;
+        }
+        return r;
+    }
+
+    /// Rebuild `p` (allocated with the session's allocator) from the document if it changed since
+    /// `p.revision`. `p.revision` becomes the document revision; `p.next_id` this peer's next id.
+    /// Returns true if `p` was replaced.
+    pub fn materialize(s: *Session, p: *P.Project) Error!bool {
+        _ = try s.refresh();
+        if (p.revision == s.cur.revision and p.revision != 0) return false;
+        const c = try s.cur.clone(s.gpa);
+        p.deinit(s.gpa);
+        p.* = c;
+        p.next_id = s.id_base | s.counter;
+        return true;
+    }
+
+    /// Document revision (bumps on every local or remote change).
+    pub fn revision(s: *Session) u64 {
+        return @intCast(ffi.c3d_version(s.h));
+    }
+
+    /// Undo `user`'s last step, never another user's (R6 U1). Returns false if nothing to undo.
+    pub fn undo(s: *Session, user: []const u8) Error!bool {
+        return s.undoRedo(user, false);
+    }
+
+    pub fn redo(s: *Session, user: []const u8) Error!bool {
+        return s.undoRedo(user, true);
+    }
+
+    fn undoRedo(s: *Session, user: []const u8, is_redo: bool) Error!bool {
+        var obuf: [80]u8 = undefined;
+        _ = try s.originFor(user, &obuf);
+        const z = try s.gpa.dupeZ(u8, user);
+        defer s.gpa.free(z);
+        const r = if (is_redo) ffi.c3d_redo(s.h, z) else ffi.c3d_undo(s.h, z);
+        if (r < 0) return error.Doc;
+        return r == 1;
+    }
+
+    pub fn canUndo(s: *Session, user: []const u8) bool {
+        const z = s.gpa.dupeZ(u8, user) catch return false;
+        defer s.gpa.free(z);
+        return ffi.c3d_undo_state(s.h, z) & 1 != 0;
+    }
+
+    pub fn canRedo(s: *Session, user: []const u8) bool {
+        const z = s.gpa.dupeZ(u8, user) catch return false;
+        defer s.gpa.free(z);
+        return ffi.c3d_undo_state(s.h, z) & 2 != 0;
+    }
+
+    /// Save the document with full history to `project_dir/project.loro` (R6 M8).
+    pub fn save(s: *Session) Error!void {
+        const path = try s.pathZ("project.loro");
+        defer s.gpa.free(path);
+        if (ffi.c3d_save(s.h, path) < 0) return error.Io;
+    }
+
+    /// All updates as bytes (offline sync, tests). Free with `gpa`.
+    pub fn exportUpdates(s: *Session) Error![]u8 {
+        var ptr: [*]u8 = undefined;
+        var len: usize = 0;
+        if (ffi.c3d_export(s.h, 1, &ptr, &len) < 0) return error.Doc;
+        defer ffi.c3d_free(ptr, len);
+        return s.gpa.dupe(u8, ptr[0..len]);
+    }
+
+    pub fn importUpdates(s: *Session, bytes: []const u8) Error!void {
+        if (ffi.c3d_import(s.h, bytes.ptr, bytes.len) != 0) return error.Doc;
+    }
+
+    // ------------------------------------------------------------ knob drags (R6 P1–P3)
+
+    /// A knob/fader is being dragged: validated like `apply`, streamed to peers as ephemeral state
+    /// (≤ 60 Hz), never in history. The caller's engine applies the value locally itself.
+    pub fn drag(s: *Session, cmd: core.Command, user: []const u8) Error!void {
+        const now = ffi.c3d_now_ns();
+        if (now - s.last_drag_ns < 16_000_000) return;
+        s.last_drag_ns = now;
+        _ = try s.refresh();
+        var next = try s.cur.clone(s.gpa);
+        defer next.deinit(s.gpa);
+        _ = try next.apply(s.gpa, cmd);
+        var o: schema.Ops = .{ .gpa = s.gpa };
+        defer o.deinit();
+        try schema.diff(s.gpa, &s.cur, &next, &o);
+        const key = try std.fmt.allocPrintSentinel(s.gpa, "drag/{s}", .{user}, 0);
+        defer s.gpa.free(key);
+        _ = ffi.c3d_eph_set(s.h, key, o.buf.items.ptr, o.buf.items.len);
+    }
+
+    /// Release: exactly one committed LWW write with the final value (P2), drag key removed.
+    pub fn release(s: *Session, cmd: core.Command, user: []const u8) Error!P.Applied {
+        const key = try std.fmt.allocPrintSentinel(s.gpa, "drag/{s}", .{user}, 0);
+        defer s.gpa.free(key);
+        _ = ffi.c3d_eph_set(s.h, key, null, 0);
+        s.last_drag_ns = 0;
+        return s.apply(cmd, user);
+    }
+
+    /// Other users' drags in progress. Free with `freeDrags`.
+    pub fn drags(s: *Session, gpa: Allocator) Error![]Drag {
+        var ptr: [*]u8 = undefined;
+        var len: usize = 0;
+        if (ffi.c3d_eph_dump(s.h, &ptr, &len) < 0) return error.Doc;
+        defer ffi.c3d_free(ptr, len);
+        var out: std.ArrayList(Drag) = .empty;
+        errdefer freeDrags(gpa, out.items);
+        var r: schema.Reader = .{ .b = ptr[0..len] };
+        const n = try r.int(u32);
+        for (0..n) |_| {
+            const k = try r.str();
+            const v = try r.str();
+            if (!std.mem.startsWith(u8, k, "drag/")) continue;
+            const u = k["drag/".len..];
+            if (std.mem.eql(u8, u, s.me.user_id) or s.users.contains(u)) continue;
+            const ud = try gpa.dupe(u8, u);
+            errdefer gpa.free(ud);
+            try out.append(gpa, .{ .user_id = ud, .ops = try gpa.dupe(u8, v) });
+        }
+        return out.toOwnedSlice(gpa);
+    }
+
+    pub fn freeDrags(gpa: Allocator, ds: []Drag) void {
+        for (ds) |d| {
+            gpa.free(d.user_id);
+            gpa.free(d.ops);
+        }
+        gpa.free(ds);
+    }
+
+    /// Overlay other users' live drags onto `p` so everyone hears them (P1). Call after
+    /// `materialize`; the next `materialize` drops the overlay.
+    pub fn overlayDrags(s: *Session, p: *P.Project) Error!void {
+        const ds = try s.drags(s.gpa);
+        defer freeDrags(s.gpa, ds);
+        for (ds) |d| try schema.overlay(s.gpa, p, d.ops);
+    }
+
+    // ------------------------------------------------------------ presence (A5, R6 M5)
+
+    /// Publish the local user's cursor, selection and playhead. Throttled to 30 Hz; also call it
+    /// (or `poll`) at least every 10 s so peers do not time out (30 s).
+    pub fn setPresence(s: *Session, u: PresenceUpdate) void {
+        s.presence.cursor_tick = u.cursor_tick;
+        s.presence.cursor_track = u.cursor_track;
+        s.presence.playhead = u.playhead;
+        s.presence.playing = u.playing;
+        s.presence.view = u.view;
+        const n = @min(u.selection.len, Presence.max_selection);
+        @memcpy(s.presence.selection[0..n], u.selection[0..n]);
+        s.presence.sel_len = @intCast(n);
+        const now = ffi.c3d_now_ns();
+        if (now - s.presence_ns < 33_000_000) return;
+        s.publishPresence(now);
+    }
+
+    /// Publish the current presence now, bypassing the 30 Hz throttle.
+    pub fn flushPresence(s: *Session) void {
+        s.publishPresence(ffi.c3d_now_ns());
+    }
+
+    fn publishPresence(s: *Session, now: i64) void {
+        s.presence_ns = now;
+        var buf: [512]u8 = undefined;
+        var kb: [80]u8 = undefined;
+        const key = std.fmt.bufPrintSentinel(&kb, "presence/{s}", .{s.me.user_id}, 0) catch return;
+        const b = s.presence.encode(&buf);
+        _ = ffi.c3d_eph_set(s.h, key, b.ptr, b.len);
+    }
+
+    /// All peers' presence (self included), sorted by user id, with colour collisions bumped to
+    /// the next free colour in that order (same result on every peer). Caller frees.
+    pub fn peers(s: *Session, gpa: Allocator) Error![]Presence {
+        var ptr: [*]u8 = undefined;
+        var len: usize = 0;
+        if (ffi.c3d_eph_dump(s.h, &ptr, &len) < 0) return error.Doc;
+        defer ffi.c3d_free(ptr, len);
+        var out: std.ArrayList(Presence) = .empty;
+        errdefer out.deinit(gpa);
+        var r: schema.Reader = .{ .b = ptr[0..len] };
+        const n = try r.int(u32);
+        for (0..n) |_| {
+            const k = try r.str();
+            const v = try r.str();
+            if (!std.mem.startsWith(u8, k, "presence/")) continue;
+            if (Presence.decode(v)) |p| try out.append(gpa, p);
+        }
+        var used: [presence_colours]bool = @splat(false);
+        for (out.items) |*p| {
+            var c = colourOf(p.user_id.slice());
+            var tries: u8 = 0;
+            while (used[c] and tries < presence_colours) : (tries += 1) c = (c + 1) % presence_colours;
+            used[c] = true;
+            p.colour = c;
+        }
+        return out.toOwnedSlice(gpa);
+    }
+
+    /// Per-frame housekeeping: keeps presence alive, starts fetches for missing media.
+    /// Returns true when the document or presence changed since the last call.
+    pub fn poll(s: *Session) Error!bool {
+        const now = ffi.c3d_now_ns();
+        if (now - s.presence_ns > 10 * std.time.ns_per_s) s.publishPresence(now);
+        const changed = try s.refresh();
+        if (changed) s.syncMedia();
+        const ev = ffi.c3d_eph_version(s.h);
+        defer s.last_eph = ev;
+        return changed or ev != s.last_eph;
+    }
+
+    // ------------------------------------------------------------ sharing (R6 T2)
+
+    /// Host: create (once) the project key + join secret and return the share ticket
+    /// `3daw1.<iroh ticket>.<project key>.<join secret>`. Caller frees.
+    pub fn shareTicket(s: *Session, gpa: Allocator) Error![]u8 {
+        if (s.auth == null) {
+            var a: @TypeOf(s.auth.?) = undefined;
+            ffi.c3d_random(&a.project, 16);
+            ffi.c3d_random(&a.secret, 32);
+            s.auth = a;
+            _ = ffi.c3d_set_auth(s.h, &a.project, &a.secret);
+        }
+        const n = ffi.c3d_share_ticket(s.h, null, 0);
+        if (n < 0) return error.NotShared;
+        const buf = try gpa.alloc(u8, @intCast(n + 1));
+        defer gpa.free(buf);
+        _ = ffi.c3d_share_ticket(s.h, buf.ptr, buf.len);
+        return gpa.dupe(u8, buf[0..@intCast(n)]);
+    }
+
+    /// Revoke old links: new secret for future joins (connected peers stay).
+    pub fn rotateSecret(s: *Session) void {
+        if (s.auth) |*a| {
+            ffi.c3d_random(&a.secret, 32);
+            _ = ffi.c3d_set_auth(s.h, &a.project, &a.secret);
+        }
+    }
+
+    pub fn peerCount(s: *Session) usize {
+        return @intCast(@max(ffi.c3d_peer_count(s.h), 0));
+    }
+
+    pub fn secretKey(s: *Session) ?[32]u8 {
+        var k: [32]u8 = undefined;
+        return if (ffi.c3d_secret_key(s.h, &k) == 0) k else null;
+    }
+
+    // ------------------------------------------------------------ media (R6 M6, S1–S2)
+
+    fn mediaInfo(s: *Session, id: core.MediaId) ?schema.MediaInfo {
+        for (s.media.items) |m| if (m.id == id) return m;
+        return null;
+    }
+
+    /// Start background fetches for every referenced media blob this peer lacks; the file is
+    /// written to `project_dir/<media path>` when verified.
+    pub fn syncMedia(s: *Session) void {
+        for (s.cur.media.items) |m| {
+            const info = s.mediaInfo(m.id) orelse continue;
+            const h = info.hash orelse continue;
+            if (ffi.c3d_blob_has(s.h, &h) == 1) continue; // ours, or already fetched
+            const dest = s.pathZ(m.path.slice()) catch continue;
+            defer s.gpa.free(dest);
+            _ = ffi.c3d_blob_fetch(s.h, &h, info.size, dest);
+        }
+    }
+
+    pub fn mediaStatus(s: *Session, id: core.MediaId) MediaStatus {
+        const info = s.mediaInfo(id) orelse return .{ .state = .missing };
+        const h = info.hash orelse return .{ .state = .missing };
+        var st: [2]u64 = .{ 0, 0 };
+        return switch (ffi.c3d_blob_status(s.h, &h, &st)) {
+            1 => .{ .state = .fetching, .done = st[0], .total = st[1] },
+            2 => .{ .state = .local, .done = st[1], .total = st[1] },
+            -1 => .{ .state = .failed, .done = st[0], .total = st[1] },
+            else => if (ffi.c3d_blob_has(s.h, &h) == 1) .{ .state = .local, .done = info.size, .total = info.size } else .{ .state = .missing, .total = info.size },
+        };
+    }
+};
+
+/// Test helpers (random commands, temp dirs, canonical compare) shared with tools/peer.zig.
+pub const testkit = @import("tests.zig");
+
+test {
+    _ = schema;
+    _ = testkit;
+}

@@ -11,6 +11,7 @@ pub fn build(b: *std.Build) void {
     };
     // Order matters: later modules import earlier ones.
     @import("src/core/build_part.zig").add(b, &c);
+    @import("src/collab/build_part.zig").add(b, &c);
     @import("src/dsp/build_part.zig").add(b, &c);
     @import("src/io/build_part.zig").add(b, &c);
     @import("src/sounds/build_part.zig").add(b, &c);

@@ -1,0 +1,518 @@
+//! WS-M tests: schema round trip, fuzzed two-peer convergence over every Command variant,
+//! per-user undo, iroh join with media transfer + wrong-secret rejection, drags and presence.
+const std = @import("std");
+const core = @import("core");
+const collab = @import("root.zig");
+const schema = collab.schema;
+const ffi = collab.ffi;
+const P = core.project;
+const Command = core.Command;
+const Name = core.Name;
+const testing = std.testing;
+const Session = collab.Session;
+
+extern "c" fn mkdtemp(template: [*:0]u8) ?[*:0]u8;
+extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
+extern "c" fn fclose(f: *anyopaque) c_int;
+extern "c" fn fwrite(p: [*]const u8, size: usize, n: usize, f: *anyopaque) usize;
+extern "c" fn fread(p: [*]u8, size: usize, n: usize, f: *anyopaque) usize;
+extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
+
+pub fn tmpDir(buf: *[64]u8) []const u8 {
+    const t = "/tmp/3daw-collab-XXXXXX";
+    @memcpy(buf[0..t.len], t);
+    buf[t.len] = 0;
+    const r = mkdtemp(@ptrCast(buf)) orelse @panic("mkdtemp");
+    return std.mem.span(r);
+}
+
+pub fn writeFile(path: [:0]const u8, bytes: []const u8) void {
+    const f = fopen(path, "wb") orelse @panic("fopen");
+    _ = fwrite(bytes.ptr, 1, bytes.len, f);
+    _ = fclose(f);
+}
+
+pub fn readFile(gpa: std.mem.Allocator, path: [:0]const u8, max: usize) ![]u8 {
+    const f = fopen(path, "rb") orelse return error.FileNotFound;
+    defer _ = fclose(f);
+    const buf = try gpa.alloc(u8, max);
+    const n = fread(buf.ptr, 1, max, f);
+    return gpa.realloc(buf, n);
+}
+
+pub fn canon(gpa: std.mem.Allocator, s: *Session) ![]u8 {
+    _ = try s.refresh();
+    return schema.canonical(gpa, &s.cur);
+}
+
+/// A fresh rebuild from the document (bypassing the adopted scratch copy).
+fn canonFresh(gpa: std.mem.Allocator, s: *Session) ![]u8 {
+    s.cur_version = -1;
+    return canon(gpa, s);
+}
+
+pub fn demoProject(gpa: std.mem.Allocator) !P.Project {
+    var p: P.Project = .{};
+    _ = try p.addMedia(gpa, "media/0001-a.wav", 48_000, 2, 480_000);
+    _ = try p.addMedia(gpa, "media/0002-b.wav", 44_100, 1, 96_000);
+    return p;
+}
+
+// ---------------------------------------------------------------- random commands
+
+const names = [_][]const u8{ "Drums", "Bass", "Vox", "Keys", "Ž-pad", "FX", "Gtr" };
+
+fn pick(r: std.Random, comptime T: type, items: []const T) ?*const T {
+    if (items.len == 0) return null;
+    return &items[r.uintLessThan(usize, items.len)];
+}
+
+fn anyTrack(r: std.Random, p: *const P.Project) core.Id {
+    if (r.uintLessThan(u8, 20) == 0) return 0xdead; // sometimes a missing id
+    return if (pick(r, P.Track, p.tracks.items)) |t| t.id else 0xdead;
+}
+
+fn anyOf(r: std.Random, p: *const P.Project, comptime field: []const u8) core.Id {
+    if (r.uintLessThan(u8, 20) == 0) return 0xbeef;
+    var n: usize = 0;
+    for (p.tracks.items) |t| n += @field(t, field).items.len;
+    if (n == 0) return 0xbeef;
+    var k = r.uintLessThan(usize, n);
+    for (p.tracks.items) |t| {
+        if (k < @field(t, field).items.len) return @field(t, field).items[k].id;
+        k -= @field(t, field).items.len;
+    }
+    unreachable;
+}
+
+fn randShape(r: std.Random) P.Shape {
+    var s: P.Shape = .{
+        .target = r.enumValue(P.ShapeTarget),
+        .rate = r.enumValue(P.ShapeRate),
+        .free_hz = 0.1 + r.float(f32) * 20,
+        .depth = r.float(f32),
+        .phase = r.float(f32) * 0.99,
+        .n = 2 + r.uintLessThan(u8, 6),
+    };
+    var x: f32 = 0;
+    for (0..s.n) |i| {
+        s.points[i] = .{ .x = x, .y = r.float(f32), .bend = r.float(f32) * 2 - 1 };
+        x = @min(1, x + r.float(f32) * 0.3);
+    }
+    return s;
+}
+
+pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
+    const Tag = std.meta.Tag(Command);
+    const tags = comptime std.enums.values(Tag);
+    // keep removals rarer so the project grows
+    var tag = tags[r.uintLessThan(usize, tags.len)];
+    if ((tag == .remove_track or tag == .remove_clip or tag == .remove_device or tag == .remove_lane) and r.boolean())
+        tag = if (r.boolean()) .add_clip else .add_track;
+    const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
+    const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
+    return switch (tag) {
+        .add_track => .{ .add_track = .{ .name = nm, .color = r.int(u32) & 0xffffff, .index = if (r.boolean()) r.uintLessThan(u32, 6) else null } },
+        .remove_track => .{ .remove_track = .{ .track = anyTrack(r, p) } },
+        .rename_track => .{ .rename_track = .{ .track = anyTrack(r, p), .name = nm } },
+        .set_track_color => .{ .set_track_color = .{ .track = anyTrack(r, p), .color = r.int(u32) & 0xffffff } },
+        .set_track_gain => .{ .set_track_gain = .{ .track = anyTrack(r, p), .db = r.float(f32) * 60 - 50 } },
+        .set_track_pan => .{ .set_track_pan = .{ .track = anyTrack(r, p), .pan = r.float(f32) * 2.2 - 1.1 } },
+        .set_track_mute => .{ .set_track_mute = .{ .track = anyTrack(r, p), .on = r.boolean() } },
+        .set_track_solo => .{ .set_track_solo = .{ .track = anyTrack(r, p), .on = r.boolean() } },
+        .set_track_arm => .{ .set_track_arm = .{ .track = anyTrack(r, p), .on = r.boolean() } },
+        .set_track_input => .{ .set_track_input = .{ .track = anyTrack(r, p), .input = r.uintLessThan(u8, 8) } },
+        .move_track => .{ .move_track = .{ .track = anyTrack(r, p), .index = r.uintLessThan(u32, 8) } },
+        .add_clip => .{ .add_clip = .{
+            .track = anyTrack(r, p),
+            .media = media,
+            .start = r.intRangeAtMost(i64, 0, 64) * 705_600,
+            .length = r.intRangeAtMost(i64, 1, 16) * 705_600,
+            .offset = r.uintLessThan(u64, 90_000),
+            .name = nm,
+            .color = if (r.boolean()) r.int(u32) & 0xffffff else null,
+        } },
+        .move_clip => .{ .move_clip = .{ .clip = anyOf(r, p, "clips"), .track = anyTrack(r, p), .start = r.intRangeAtMost(i64, 0, 64) * 705_600 } },
+        .trim_clip => .{ .trim_clip = .{ .clip = anyOf(r, p, "clips"), .start = r.intRangeAtMost(i64, 0, 64) * 705_600, .length = r.intRangeAtMost(i64, 0, 16) * 705_600, .offset = r.uintLessThan(u64, 90_000) } },
+        .set_clip_gain => .{ .set_clip_gain = .{ .clip = anyOf(r, p, "clips"), .db = r.float(f32) * 40 - 30 } },
+        .rename_clip => .{ .rename_clip = .{ .clip = anyOf(r, p, "clips"), .name = nm } },
+        .remove_clip => .{ .remove_clip = .{ .clip = anyOf(r, p, "clips") } },
+        .set_clip_fades => .{ .set_clip_fades = .{ .clip = anyOf(r, p, "clips"), .fade_in = r.intRangeAtMost(i64, 0, 4) * 176_400, .fade_out = r.intRangeAtMost(i64, 0, 4) * 176_400, .shape = r.enumValue(P.FadeShape) } },
+        .add_device => .{ .add_device = .{ .track = anyTrack(r, p), .kind = r.enumValue(P.DeviceKind), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
+        .add_plugin => .{ .add_plugin = .{ .track = anyTrack(r, p), .format = r.enumValue(P.PluginFormat), .uid = Name.from("org.example.fx"), .name = nm, .index = if (r.boolean()) 0 else null, .sandbox = r.boolean() } },
+        .set_plugin_state => .{ .set_plugin_state = .{ .device = anyOf(r, p, "devices"), .state_path = Name.from(if (r.boolean()) "plugins/ab12.bin" else "plugins/cd34.bin") } },
+        .set_plugin_sandbox => .{ .set_plugin_sandbox = .{ .device = anyOf(r, p, "devices"), .on = r.boolean() } },
+        .set_shape => .{ .set_shape = .{ .target = if (r.boolean()) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .shape = randShape(r) } },
+        .add_shaper_lane => blk: {
+            const t = anyTrack(r, p);
+            var clip: core.Id = P.none;
+            if (r.boolean()) if (p.trackIndex(t)) |ti| if (pick(r, P.Clip, p.tracks.items[ti].clips.items)) |c| {
+                clip = c.id;
+            };
+            break :blk .{ .add_shaper_lane = .{ .track = t, .clip = clip, .target = r.enumValue(P.ShapeTarget) } };
+        },
+        .set_lane_on => .{ .set_lane_on = .{ .lane = anyOf(r, p, "lanes"), .on = r.boolean() } },
+        .remove_lane => .{ .remove_lane = .{ .lane = anyOf(r, p, "lanes") } },
+        .remove_device => .{ .remove_device = .{ .device = anyOf(r, p, "devices") } },
+        .set_device_bypass => .{ .set_device_bypass = .{ .device = anyOf(r, p, "devices"), .on = r.boolean() } },
+        .set_eq_band => .{ .set_eq_band = .{ .device = anyOf(r, p, "devices"), .band = r.uintLessThan(u8, 9), .value = .{
+            .on = r.boolean(),
+            .kind = r.enumValue(P.EqBandKind),
+            .freq_hz = 20 + r.float(f32) * 18_000,
+            .gain_db = r.float(f32) * 40 - 20,
+            .q = 0.1 + r.float(f32) * 10,
+            .slope_db = 6 * (1 + r.uintLessThan(u8, 16)),
+        } } },
+        .set_tempo => .{ .set_tempo = .{ .bpm = 60 + r.float(f64) * 140 } },
+        .set_view_mode => switch (r.uintLessThan(u8, 3)) {
+            0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
+            1 => .{ .set_view_mode = .{ .target = .track, .id = anyTrack(r, p), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },
+            else => .{ .set_view_mode = .{ .target = .clip, .id = anyOf(r, p, "clips"), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },
+        },
+    };
+}
+
+fn openOffline(gpa: std.mem.Allocator, user: []const u8) !*Session {
+    var buf: [64]u8 = undefined;
+    const dir = tmpDir(&buf);
+    return Session.createWith(gpa, dir, .{ .user_id = user, .name = user }, .{ .network = .offline });
+}
+
+fn sync(gpa: std.mem.Allocator, a: *Session, b: *Session) !void {
+    const ua = try a.exportUpdates();
+    defer gpa.free(ua);
+    const ub = try b.exportUpdates();
+    defer gpa.free(ub);
+    try b.importUpdates(ua);
+    try a.importUpdates(ub);
+}
+
+// ---------------------------------------------------------------- tests
+
+test "schema: seed + materialize round-trips a full project" {
+    const gpa = testing.allocator;
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    var prng = std.Random.DefaultPrng.init(7);
+    var ok: usize = 0;
+    while (ok < 300) {
+        const cmd = randomCommand(prng.random(), &p);
+        if (p.apply(gpa, cmd)) |_| ok += 1 else |_| {}
+    }
+    const s = try openOffline(gpa, "ana");
+    defer s.close();
+    try s.seed(&p);
+    const want = try schema.canonical(gpa, &p);
+    defer gpa.free(want);
+    const got = try canonFresh(gpa, s);
+    defer gpa.free(got);
+    try testing.expectEqualStrings(want, got);
+}
+
+test "fuzz: two peers, every Command variant, concurrent rounds converge byte-identically" {
+    for ([_]u64{ 0x3DA3, 1, 2, 3, 4 }) |seed| try fuzzOnce(seed);
+}
+
+fn fuzzOnce(seed: u64) !void {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    try sync(gpa, a, b);
+
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const Tag = std.meta.Tag(Command);
+    var applied = std.EnumArray(Tag, usize).initFill(0);
+    var rejected: usize = 0;
+    var undos: usize = 0;
+    var rounds: usize = 0;
+    while (rounds < 60) : (rounds += 1) {
+        for ([_]*Session{ a, b }, [_][]const u8{ "ana", "ben" }) |s, user| {
+            for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
+                if (r.uintLessThan(u8, 12) == 0) {
+                    if (if (r.boolean()) try s.undo(user) else try s.redo(user)) undos += 1;
+                    continue;
+                }
+                _ = try s.refresh();
+                const cmd = randomCommand(r, &s.cur);
+                // local fidelity: the doc after the edit materializes to exactly core's result
+                var expect = try s.cur.clone(gpa);
+                defer expect.deinit(gpa);
+                expect.next_id = s.id_base | s.counter;
+                const want_ok = if (expect.apply(gpa, cmd)) |_| true else |_| false;
+                if (s.apply(cmd, user)) |_| {
+                    try testing.expect(want_ok);
+                    applied.getPtr(std.meta.activeTag(cmd)).* += 1;
+                    const w = try schema.canonical(gpa, &expect);
+                    defer gpa.free(w);
+                    const g = try canonFresh(gpa, s);
+                    defer gpa.free(g);
+                    try testing.expectEqualStrings(w, g);
+                } else |_| {
+                    try testing.expect(!want_ok);
+                    rejected += 1;
+                }
+            }
+        }
+        try sync(gpa, a, b);
+        const ca = try canon(gpa, a);
+        defer gpa.free(ca);
+        const cb = try canon(gpa, b);
+        defer gpa.free(cb);
+        try testing.expectEqualStrings(ca, cb);
+    }
+    for (std.enums.values(Tag)) |t| {
+        if (applied.get(t) == 0) std.debug.print("variant never applied: {s}\n", .{@tagName(t)});
+        try testing.expect(applied.get(t) > 0);
+    }
+    // enough real work happened: most commands valid, some rejected, undo exercised
+    var total: usize = 0;
+    for (std.enums.values(Tag)) |t| total += applied.get(t);
+    try testing.expect(total > 300 and rejected > 20 and undos > 5);
+}
+
+test "undo is per user: never reverts the other user's change" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    const t = (try a.apply(.{ .add_track = .{ .name = Name.from("Bass") } }, "ana")).created;
+    try sync(gpa, a, b);
+
+    _ = try b.apply(.{ .set_track_gain = .{ .track = t, .db = -6 } }, "ben");
+    _ = try a.apply(.{ .set_track_pan = .{ .track = t, .pan = 0.5 } }, "ana");
+    _ = try a.apply(.{ .rename_track = .{ .track = t, .name = Name.from("Sub") } }, "ana");
+    try sync(gpa, a, b);
+
+    // ana undoes twice: rename, then pan. ben's gain stays.
+    try testing.expect(try a.undo("ana"));
+    try testing.expect(try a.undo("ana"));
+    try sync(gpa, a, b);
+    for ([_]*Session{ a, b }) |s| {
+        _ = try s.refresh();
+        const tr = s.cur.tracks.items[0];
+        try testing.expectEqual(@as(f32, -6), tr.gain_db);
+        try testing.expectEqual(@as(f32, 0), tr.pan);
+        try testing.expectEqualStrings("Bass", tr.name.slice());
+    }
+    // ben undoes his gain; ana's redo brings the pan back; both converge
+    try testing.expect(try b.undo("ben"));
+    try testing.expect(try a.redo("ana"));
+    try sync(gpa, a, b);
+    for ([_]*Session{ a, b }) |s| {
+        _ = try s.refresh();
+        try testing.expectEqual(@as(f32, 0), s.cur.tracks.items[0].gain_db);
+        try testing.expectEqual(@as(f32, 0.5), s.cur.tracks.items[0].pan);
+    }
+    // two local users in one session (e.g. an MCP agent under its own identity)
+    _ = try a.apply(.{ .set_track_mute = .{ .track = t, .on = true } }, "bot");
+    _ = try a.apply(.{ .set_track_solo = .{ .track = t, .on = true } }, "ana");
+    try testing.expect(try a.undo("bot"));
+    _ = try a.refresh();
+    try testing.expect(!a.cur.tracks.items[0].mute);
+    try testing.expect(a.cur.tracks.items[0].solo);
+    // undo of a removal brings the whole track back, children included
+    const c = (try a.apply(.{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 705_600 } }, "ana")).created;
+    _ = try a.apply(.{ .remove_track = .{ .track = t } }, "ana");
+    _ = try a.refresh();
+    try testing.expectEqual(@as(usize, 0), a.cur.tracks.items.len);
+    try testing.expect(try a.undo("ana"));
+    _ = try a.refresh();
+    try testing.expect(a.cur.findClip(c) != null);
+}
+
+test "conflicts: concurrent moves, renames, fades vs trim, pinned lanes" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    const t1 = (try a.apply(.{ .add_track = .{ .name = Name.from("1") } }, "ana")).created;
+    const t2 = (try a.apply(.{ .add_track = .{ .name = Name.from("2") } }, "ana")).created;
+    const t3 = (try a.apply(.{ .add_track = .{ .name = Name.from("3") } }, "ana")).created;
+    const c = (try a.apply(.{ .add_clip = .{ .track = t1, .media = 1, .start = 0, .length = 4 * 705_600 } }, "ana")).created;
+    const lane = (try a.apply(.{ .add_shaper_lane = .{ .track = t1, .clip = c } }, "ana")).created;
+    try sync(gpa, a, b);
+    // both move the same clip to different tracks; both move track 3
+    _ = try a.apply(.{ .move_clip = .{ .clip = c, .track = t2, .start = 0 } }, "ana");
+    _ = try b.apply(.{ .move_clip = .{ .clip = c, .track = t3, .start = 705_600 } }, "ben");
+    _ = try a.apply(.{ .move_track = .{ .track = t3, .index = 0 } }, "ana");
+    _ = try b.apply(.{ .move_track = .{ .track = t3, .index = 1 } }, "ben");
+    // fades vs trim: each valid alone, invalid together -> clamped the same way
+    _ = try a.apply(.{ .set_clip_fades = .{ .clip = c, .fade_in = 2 * 705_600, .fade_out = 2 * 705_600 } }, "ana");
+    _ = try b.apply(.{ .trim_clip = .{ .clip = c, .start = 0, .length = 705_600, .offset = 0 } }, "ben");
+    try sync(gpa, a, b);
+    const ca = try canon(gpa, a);
+    defer gpa.free(ca);
+    const cb = try canon(gpa, b);
+    defer gpa.free(cb);
+    try testing.expectEqualStrings(ca, cb);
+    var n: usize = 0;
+    for (a.cur.tracks.items) |t| {
+        for (t.clips.items) |cl| if (cl.id == c) {
+            n += 1;
+            try testing.expect(cl.fade_in + cl.fade_out <= cl.length);
+        };
+        // the pinned lane sits on the clip's track
+        for (t.lanes.items) |l| if (l.id == lane) try testing.expect(t.clips.items.len == 1 and t.clips.items[0].id == c);
+    }
+    try testing.expectEqual(@as(usize, 1), n);
+    try testing.expectEqual(@as(usize, 3), a.cur.tracks.items.len);
+}
+
+test "iroh: join with ticket, converge, presence, drag, media by hash, wrong secret rejected" {
+    const gpa = testing.allocator;
+    var db: [64]u8 = undefined;
+    const dir_a = tmpDir(&db);
+    const media_dir = try std.fmt.allocPrintSentinel(gpa, "{s}/media", .{dir_a}, 0);
+    defer gpa.free(media_dir);
+    _ = mkdir(media_dir, 0o755);
+    // 3 MB pseudo-audio file
+    const audio = try gpa.alloc(u8, 3 << 20);
+    defer gpa.free(audio);
+    var x: u32 = 1;
+    for (audio) |*c| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        c.* = @truncate(x >> 24);
+    }
+    const fpath = try std.fmt.allocPrintSentinel(gpa, "{s}/media/take1.wav", .{dir_a}, 0);
+    defer gpa.free(fpath);
+    writeFile(fpath, audio);
+
+    const a = try Session.createWith(gpa, dir_a, .{ .user_id = "ana", .name = "Ana" }, .{ .network = .local });
+    defer a.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    const mid = try a.addMedia("media/take1.wav", 48_000, 2, audio.len / 6);
+    const t = (try a.apply(.{ .add_track = .{ .name = Name.from("Vox") } }, "ana")).created;
+    _ = try a.apply(.{ .add_clip = .{ .track = t, .media = mid, .start = 0, .length = 705_600 } }, "ana");
+    const ticket = try a.shareTicket(gpa);
+    defer gpa.free(ticket);
+    try testing.expect(std.mem.startsWith(u8, ticket, "3daw1."));
+
+    // wrong join secret: flip the last hex digit
+    {
+        var bad = try gpa.dupe(u8, ticket);
+        defer gpa.free(bad);
+        bad[bad.len - 1] = if (bad[bad.len - 1] == '0') '1' else '0';
+        var dc: [64]u8 = undefined;
+        try testing.expectError(error.Rejected, Session.joinWith(gpa, tmpDir(&dc), .{ .user_id = "eve", .name = "Eve" }, bad, .{ .network = .local, .join_timeout_ms = 3000 }));
+        try testing.expectEqual(@as(usize, 0), a.peerCount());
+    }
+
+    var dbb: [64]u8 = undefined;
+    const dir_b = tmpDir(&dbb);
+    const b = try Session.joinWith(gpa, dir_b, .{ .user_id = "ben", .name = "Ben" }, ticket, .{ .network = .local });
+    defer b.close();
+    const ca0 = try canon(gpa, a);
+    defer gpa.free(ca0);
+    const cb0 = try canon(gpa, b);
+    defer gpa.free(cb0);
+    try testing.expectEqualStrings(ca0, cb0);
+
+    // concurrent edits over the wire
+    _ = try b.apply(.{ .set_track_gain = .{ .track = t, .db = -3 } }, "ben");
+    _ = try a.apply(.{ .set_track_pan = .{ .track = t, .pan = -0.25 } }, "ana");
+    try waitConverged(gpa, a, b);
+
+    // presence + drag preview
+    a.setPresence(.{ .cursor_tick = 1234, .cursor_track = t, .selection = &.{t} });
+    try b.drag(.{ .set_track_gain = .{ .track = t, .db = -12 } }, "ben");
+    var tries: usize = 0;
+    while (tries < 500) : (tries += 1) {
+        const ps = try b.peers(gpa);
+        defer gpa.free(ps);
+        const ds = try a.drags(gpa);
+        defer Session.freeDrags(gpa, ds);
+        if (ps.len == 1 and ds.len == 1) {
+            try testing.expectEqual(@as(core.Tick, 1234), ps[0].cursor_tick);
+            try testing.expectEqualStrings("Ana", ps[0].name.slice());
+            try testing.expectEqual(collab.colourOf("ana"), ps[0].colour);
+            var view = try a.cur.clone(gpa);
+            defer view.deinit(gpa);
+            try a.overlayDrags(&view);
+            try testing.expectEqual(@as(f32, -12), view.tracks.items[0].gain_db);
+            break;
+        }
+        ffi.c3d_sleep_ms(5);
+    }
+    try testing.expect(tries < 500);
+    _ = try b.release(.{ .set_track_gain = .{ .track = t, .db = -9 } }, "ben");
+    try waitConverged(gpa, a, b);
+    try testing.expectEqual(@as(f32, -9), a.cur.tracks.items[0].gain_db);
+    tries = 0; // the release also clears the preview on the other side
+    while (tries < 500) : (tries += 1) {
+        const ds = try a.drags(gpa);
+        defer Session.freeDrags(gpa, ds);
+        if (ds.len == 0) break;
+        ffi.c3d_sleep_ms(5);
+    }
+    try testing.expect(tries < 500);
+
+    // media: b fetches the take by hash from a
+    _ = try b.poll();
+    b.syncMedia();
+    tries = 0;
+    while (b.mediaStatus(mid).state != .local and tries < 2000) : (tries += 1) ffi.c3d_sleep_ms(5);
+    try testing.expectEqual(collab.MediaState.local, b.mediaStatus(mid).state);
+    const bpath = try std.fmt.allocPrintSentinel(gpa, "{s}/media/take1.wav", .{dir_b}, 0);
+    defer gpa.free(bpath);
+    const got = try readFile(gpa, bpath, audio.len + 1);
+    defer gpa.free(got);
+    try testing.expectEqualSlices(u8, audio, got);
+}
+
+pub fn waitConverged(gpa: std.mem.Allocator, a: *Session, b: *Session) !void {
+    var i: usize = 0;
+    while (i < 1000) : (i += 1) {
+        const ca = try canon(gpa, a);
+        defer gpa.free(ca);
+        const cb = try canon(gpa, b);
+        defer gpa.free(cb);
+        if (std.mem.eql(u8, ca, cb)) return;
+        ffi.c3d_sleep_ms(5);
+    }
+    return error.NotConverged;
+}
+
+test "save project.loro and reopen" {
+    const gpa = testing.allocator;
+    var buf: [64]u8 = undefined;
+    const dir = tmpDir(&buf);
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    const want = blk: {
+        const s = try Session.createWith(gpa, dir, .{ .user_id = "ana", .name = "Ana" }, .{ .network = .offline });
+        defer s.close();
+        try s.seed(&p);
+        const t = (try s.apply(.{ .add_track = .{ .name = Name.from("Keep") } }, "ana")).created;
+        _ = try s.apply(.{ .add_device = .{ .track = t, .kind = .shaper } }, "ana");
+        try s.save();
+        break :blk try canon(gpa, s);
+    };
+    defer gpa.free(want);
+    const s = try Session.createWith(gpa, dir, .{ .user_id = "ana", .name = "Ana" }, .{ .network = .offline });
+    defer s.close();
+    var view: P.Project = .{};
+    defer view.deinit(gpa);
+    try testing.expect(try s.materialize(&view));
+    const got = try schema.canonical(gpa, &view);
+    defer gpa.free(got);
+    try testing.expectEqualStrings(want, got);
+    try testing.expect(!try s.materialize(&view)); // unchanged -> no rebuild
+}
