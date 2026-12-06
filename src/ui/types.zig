@@ -81,7 +81,7 @@ pub const Mods = packed struct(u8) {
     _pad: u4 = 0,
 };
 
-pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, escape, enter, home, left, right, up, down, other };
+pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, other };
 
 pub const Button = enum { left, right };
 
@@ -101,7 +101,30 @@ pub const Event = union(enum) {
 
 // ---- ⌘K palette (D32–D34)
 
-pub const PaletteSection = enum { action, device, plugin, track, sound };
+pub const PaletteSection = enum { action, device, plugin, track, sound, clip, sample };
+
+/// D50: ⌘K scopes. `all` = everything local (actions, devices, plugins, tracks, clips, local
+/// samples), never online sounds; `online` = sound libraries only.
+pub const PaletteScope = enum {
+    all,
+    actions,
+    devices, // devices + plugins
+    tracks, // tracks + clips
+    samples, // local samples
+    online, // sound libraries (D33)
+
+    /// Whether a section belongs in this scope (the UI enforces it on every provider result).
+    pub fn admits(s: PaletteScope, sec: PaletteSection) bool {
+        return switch (s) {
+            .all => sec != .sound,
+            .actions => sec == .action,
+            .devices => sec == .device or sec == .plugin,
+            .tracks => sec == .track or sec == .clip,
+            .samples => sec == .sample,
+            .online => sec == .sound,
+        };
+    }
+};
 
 /// Licence classes shown as badges on sound rows (D34). Colours: cc0 → state.play,
 /// cc_by/cc_by_sa → accent, cc_by_nc/other → state.warn (non-commercial/unknown warns on export).
@@ -116,6 +139,8 @@ pub const PaletteItem = struct {
     detail: []const u8 = "",
     licence: ?Licence = null,
     duration_s: f32 = 0,
+    /// Relevance; in scope `all` the highest one is shown first as the top hit (ties: first).
+    score: f32 = 0,
 };
 
 /// Strings are copied by the UI; the sink lives only during `query`.
@@ -129,9 +154,12 @@ pub const PaletteSink = struct {
 
 pub const PaletteProvider = struct {
     ctx: ?*anyopaque = null,
-    /// Fill `sink` with results for `text` (sections in display order). Called when the text
-    /// changes and whenever `revision` changes (e.g. async sound results arrived).
-    query: *const fn (ctx: ?*anyopaque, text: []const u8, sink: *const PaletteSink) void,
+    /// D50: fill `sink` with `scope`'s results for `text` (prefix already stripped). Called when
+    /// the text or scope changes and whenever `revision` changes (async results arrived).
+    /// Return online sounds only for scope `online`; the UI drops anything outside the scope.
+    query_scoped: ?*const fn (ctx: ?*anyopaque, text: []const u8, scope: PaletteScope, sink: *const PaletteSink) void = null,
+    /// Deprecated (M2 B1): unscoped query; the UI filters its results by section.
+    query: ?*const fn (ctx: ?*anyopaque, text: []const u8, sink: *const PaletteSink) void = null,
     revision: *const fn (ctx: ?*anyopaque) u64,
 };
 

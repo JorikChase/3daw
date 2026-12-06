@@ -3,6 +3,13 @@
 //! sounds). Sound rows show a licence badge (D34) and duration. Keys: ↑/↓, ⏎ runs/inserts, Esc.
 //! Selecting a sound asks for a preview; dragging any row onto the timeline drops it there.
 //! Instant (D36): no open/close animation.
+//!
+//! D50 (Spotlight-like): opens on scope `all` (everything local, never online sounds), results
+//! grouped by section with the best match first as TOP HIT. Scope chips are hidden while the
+//! user only types; moving the mouse over the palette or clicking in it reveals them (they stay).
+//! Scopes by chip, ⌘1–⌘6 (⌘0 = All), or a typed prefix (`>` actions, `@`/`＠` tracks,
+//! `#` devices & plugins, `s:` samples, `o:` online), which is consumed and shown as a token in
+//! the field. Esc (first, when scoped) and Backspace on an empty field return to All.
 const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
@@ -17,6 +24,33 @@ const Rect = draw.Rect;
 pub const max_rows = 12;
 const header_h: f32 = 18;
 const field_h: f32 = 40;
+const chips_h: f32 = 28;
+
+pub const scopes = [_]T.PaletteScope{ .all, .actions, .devices, .tracks, .samples, .online };
+
+pub fn scopeLabel(sc: T.PaletteScope) []const u8 {
+    return switch (sc) {
+        .all => "All",
+        .actions => "Actions",
+        .devices => "Devices & Plugins",
+        .tracks => "Tracks",
+        .samples => "Samples",
+        .online => "Online sounds",
+    };
+}
+
+/// Display order of sections inside a result list.
+fn sectionRank(sec: T.PaletteSection) u8 {
+    return switch (sec) {
+        .action => 0,
+        .track => 1,
+        .clip => 2,
+        .device => 3,
+        .plugin => 4,
+        .sample => 5,
+        .sound => 6,
+    };
+}
 
 pub const State = struct {
     open: bool = false,
@@ -30,6 +64,10 @@ pub const State = struct {
     last_rev: u64 = 0,
     dirty: bool = true,
     previewing: ?u64 = null,
+    scope: T.PaletteScope = .all,
+    chips_visible: bool = false,
+    /// Item 0 is a TOP HIT (scope all, more than one result).
+    top_hit: bool = false,
 
     pub fn init(gpa: std.mem.Allocator) State {
         return .{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa) };
@@ -49,7 +87,9 @@ pub fn sectionLabel(sec: T.PaletteSection) []const u8 {
         .device => "DEVICES",
         .plugin => "PLUGINS",
         .track => "TRACKS",
-        .sound => "SOUNDS",
+        .sound => "ONLINE SOUNDS",
+        .clip => "CLIPS",
+        .sample => "SAMPLES",
     };
 }
 
@@ -88,6 +128,8 @@ pub fn toggle(v: *View) void {
     v.pal.sel = 0;
     v.pal.scroll = 0;
     v.pal.dirty = true;
+    v.pal.scope = .all;
+    v.pal.chips_visible = false;
     v.dialog = .none;
 }
 
@@ -104,7 +146,29 @@ pub fn text(v: *View, s: []const u8) void {
         v.pal.text[v.pal.len] = ch;
         v.pal.len += 1;
     }
+    applyPrefix(v);
     v.pal.dirty = true;
+}
+
+pub fn setScope(v: *View, sc: T.PaletteScope) void {
+    if (v.pal.scope == sc) return;
+    v.pal.scope = sc;
+    v.pal.dirty = true;
+}
+
+/// A scope prefix at the start of the query (only while on All) is consumed.
+fn applyPrefix(v: *View) void {
+    if (v.pal.scope != .all) return;
+    const q = v.pal.text[0..v.pal.len];
+    const P = struct { []const u8, T.PaletteScope };
+    const prefixes = [_]P{ .{ ">", .actions }, .{ "@", .tracks }, .{ "\xEF\xBC\xA0", .tracks }, .{ "#", .devices }, .{ "s:", .samples }, .{ "S:", .samples }, .{ "o:", .online }, .{ "O:", .online } };
+    for (prefixes) |pf| if (std.mem.startsWith(u8, q, pf[0])) {
+        const n = pf[0].len;
+        std.mem.copyForwards(u8, v.pal.text[0 .. v.pal.len - n], v.pal.text[n..v.pal.len]);
+        v.pal.len -= n;
+        setScope(v, pf[1]);
+        return;
+    };
 }
 
 fn run(v: *View, idx: u32) void {
@@ -117,14 +181,23 @@ fn run(v: *View, idx: u32) void {
 pub fn key(v: *View, p: *const core.Project, k: T.Key, mods: T.Mods) void {
     _ = p;
     const n: u32 = @intCast(v.pal.items.items.len);
+    if (mods.cmd) switch (k) {
+        .digit0 => return setScope(v, .all),
+        .digit1, .digit2, .digit3, .digit4, .digit5, .digit6 => {
+            v.pal.chips_visible = true;
+            return setScope(v, scopes[@intFromEnum(k) - @intFromEnum(T.Key.digit1)]);
+        },
+        else => {},
+    };
     switch (k) {
-        .escape => close(v),
+        .escape => if (v.pal.scope != .all) setScope(v, .all) else close(v),
         .enter => run(v, v.pal.sel),
         .down => if (n > 0) {
             v.pal.sel = @min(n - 1, v.pal.sel + 1);
         },
         .up => v.pal.sel -|= 1,
         .backspace, .delete => {
+            if (v.pal.len == 0 and v.pal.scope != .all) return setScope(v, .all); // empty field: back to All
             if (mods.cmd or mods.alt) v.pal.len = 0 else {
                 // drop one UTF-8 character
                 while (v.pal.len > 0) {
@@ -151,6 +224,33 @@ fn keepVisible(v: *View) void {
     if (v.pal.sel >= v.pal.scroll + vis_items) v.pal.scroll = v.pal.sel + 1 - vis_items;
 }
 
+/// D50: keep only the scope's sections (online never in All), group by section in a fixed
+/// order, and in All lift the best match to the top as the TOP HIT.
+fn arrange(v: *View) void {
+    var items = &v.pal.items;
+    var w: usize = 0;
+    for (items.items) |it| if (v.pal.scope.admits(it.section)) {
+        items.items[w] = it;
+        w += 1;
+    };
+    items.shrinkRetainingCapacity(w);
+    var top: ?T.PaletteItem = null;
+    if (v.pal.scope == .all and w > 1) {
+        var bi: usize = 0;
+        for (items.items, 0..) |it, i| if (it.score > items.items[bi].score) {
+            bi = i;
+        };
+        top = items.orderedRemove(bi);
+    }
+    std.sort.insertion(T.PaletteItem, items.items, {}, struct {
+        fn lt(_: void, a: T.PaletteItem, b: T.PaletteItem) bool {
+            return sectionRank(a.section) < sectionRank(b.section);
+        }
+    }.lt);
+    if (top) |t| items.insert(v.pal.gpa, 0, t) catch {};
+    v.pal.top_hit = top != null;
+}
+
 /// Re-query when the text or the provider's revision changed; manage sound preview.
 pub fn refresh(v: *View, p: *const core.Project) void {
     _ = p;
@@ -161,7 +261,8 @@ pub fn refresh(v: *View, p: *const core.Project) void {
             v.pal.items.clearRetainingCapacity();
             _ = v.pal.arena.reset(.retain_capacity);
             const sink = T.PaletteSink{ .ctx = &v.pal, .addFn = sinkAdd };
-            prov.query(prov.ctx, v.pal.query(), &sink);
+            if (prov.query_scoped) |qs| qs(prov.ctx, v.pal.query(), v.pal.scope, &sink) else if (prov.query) |q| q(prov.ctx, v.pal.query(), &sink);
+            arrange(v);
             v.pal.last_rev = rev;
             if (v.pal.dirty) {
                 v.pal.sel = 0;
@@ -189,11 +290,11 @@ pub fn refresh(v: *View, p: *const core.Project) void {
 pub fn panelRect(v: *const View, L: Layout) Rect {
     const w = @min(v.tok.palette_w, L.w - 40);
     const rows = visibleRows(v);
-    const h = field_h + rowsHeight(v, rows) + 8;
+    const h = field_h + (if (v.pal.chips_visible) chips_h else 0) + rowsHeight(v, rows) + 8;
     return .{ .x = (L.w - w) / 2, .y = 64, .w = w, .h = h };
 }
 
-const Row = struct { header: ?T.PaletteSection = null, item: u32 = 0 };
+const Row = struct { header: ?T.PaletteSection = null, item: u32 = 0, top_hit: bool = false };
 
 fn visibleRows(v: *const View) usize {
     var buf: [max_rows]Row = undefined;
@@ -206,11 +307,12 @@ fn rowsInto(v: *const View, out: *[max_rows]Row) []Row {
     var i: u32 = v.pal.scroll;
     var prev: ?T.PaletteSection = null;
     while (i < items.len and n < max_rows) : (i += 1) {
-        if (prev == null or prev.? != items[i].section) {
+        const top = v.pal.top_hit and i == 0;
+        if (top or prev == null or prev.? != items[i].section) {
             if (n + 1 >= max_rows) break;
-            out[n] = .{ .header = items[i].section };
+            out[n] = .{ .header = items[i].section, .top_hit = top };
             n += 1;
-            prev = items[i].section;
+            prev = if (top) null else items[i].section;
         }
         out[n] = .{ .item = i };
         n += 1;
@@ -230,7 +332,7 @@ pub const ItemRect = struct { item: u32, rect: Rect };
 pub fn itemRects(v: *const View, L: Layout, out: *[max_rows]ItemRect) usize {
     const P = panelRect(v, L);
     var buf: [max_rows]Row = undefined;
-    var y = P.y + field_h;
+    var y = P.y + field_h + (if (v.pal.chips_visible) chips_h else 0);
     var n: usize = 0;
     for (rowsInto(v, &buf)) |r| {
         if (r.header != null) {
@@ -242,6 +344,26 @@ pub fn itemRects(v: *const View, L: Layout, out: *[max_rows]ItemRect) usize {
         y += v.tok.palette_row;
     }
     return n;
+}
+
+pub fn chipRects(v: *const View, L: Layout, out: *[scopes.len]Rect) void {
+    const P = panelRect(v, L);
+    const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
+    var x = P.x + 10;
+    for (scopes, 0..) |sc, i| {
+        const w = e.measure(.xs_medium, scopeLabel(sc)) + 18;
+        out[i] = .{ .x = x, .y = P.y + field_h - 2, .w = w, .h = 20 };
+        x += w + 6;
+    }
+}
+
+pub fn fieldRect(P: Rect) Rect {
+    return .{ .x = P.x + 10, .y = P.y + 8, .w = P.w - 20, .h = field_h - 14 };
+}
+
+/// Hover: moving the mouse over the palette reveals the scope chips (they then stay).
+pub fn hover(v: *View, L: Layout, x: f32, y: f32) void {
+    if (panelRect(v, L).contains(x, y)) v.pal.chips_visible = true;
 }
 
 /// Glass overlay frame: shadow, hairline border, translucent fill (D26).
@@ -264,22 +386,47 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
     glass(v, e, P, full);
     v.node(.palette, P, full);
     // field
-    const f = Rect{ .x = P.x + 10, .y = P.y + 8, .w = P.w - 20, .h = field_h - 14 };
+    const f = fieldRect(P);
     e.rect(f, tk.withAlpha(t.surface_inset, 200), t.radius_md, P);
     const q = v.pal.query();
+    var tx = f.x + 10;
+    if (v.pal.scope != .all) { // active scope token (Spotlight-style), shown even with chips hidden
+        const lab = scopeLabel(v.pal.scope);
+        const tw = e.measure(.xs_medium, lab) + 14;
+        const tr = Rect{ .x = f.x + 6, .y = f.y + 4, .w = tw, .h = f.h - 8 };
+        e.rect(tr, t.accent, t.radius_sm, f);
+        e.text(.xs_medium, lab, tr.x + 7, tr.y + 12.5, tk.rgba(0, 0, 0, 255), tr);
+        tx = tr.x + tr.w + 8;
+    }
     if (q.len == 0) {
-        e.text(.sm, "Search actions, devices, plugins, tracks, sounds...", f.x + 10, f.y + 17, t.text_dim, f);
-    } else e.text(.sm, q, f.x + 10, f.y + 17, t.text_primary, f);
-    const cx = f.x + 10 + e.measure(.sm, q);
+        const ph = switch (v.pal.scope) {
+            .all => "Search actions, devices, tracks, clips, samples...  (o: online sounds)",
+            .online => "Search online sound libraries...",
+            else => "Search...",
+        };
+        e.text(.sm, ph, tx, f.y + 17, t.text_dim, f);
+    } else e.text(.sm, q, tx, f.y + 17, t.text_primary, f);
+    const cx = tx + e.measure(.sm, q) - 10;
     e.rect(.{ .x = cx + 1, .y = f.y + 6, .w = 1.5, .h = f.h - 12 }, t.accent, 0, f); // caret (static, D36)
     v.node(.palette_field, f, P);
+    // scope chips (revealed by hover/click/⌘-digit, D50)
+    if (v.pal.chips_visible) {
+        var cr: [scopes.len]Rect = undefined;
+        chipRects(v, L, &cr);
+        for (scopes, cr) |sc, r| {
+            const on = v.pal.scope == sc;
+            e.rect(r, if (on) t.accent else tk.withAlpha(t.surface_hover, 220), 10, P);
+            e.text(.xs_medium, scopeLabel(sc), r.x + 9, r.y + 13.5, if (on) tk.rgba(0, 0, 0, 255) else t.text_secondary, r);
+            v.node(.{ .palette_chip = sc }, r, P);
+        }
+    }
     // rows
     var buf: [max_rows]Row = undefined;
-    var y = P.y + field_h;
+    var y = P.y + field_h + (if (v.pal.chips_visible) chips_h else 0);
     var ibuf: [32]u8 = undefined;
     for (rowsInto(v, &buf)) |r| {
         if (r.header) |sec| {
-            e.text(.micro, sectionLabel(sec), P.x + 16, y + 13, t.text_dim, P);
+            e.text(.micro, if (r.top_hit) "TOP HIT" else sectionLabel(sec), P.x + 16, y + 13, t.text_dim, P);
             y += header_h;
             continue;
         }
@@ -333,7 +480,13 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32) void {
         .overlay_backdrop => if (v.pal.open) close(v) else {
             v.dialog = .none;
         },
+        .palette, .palette_field => v.pal.chips_visible = true,
+        .palette_chip => |sc| {
+            v.pal.chips_visible = true;
+            setScope(v, sc);
+        },
         .palette_item => |idx| {
+            v.pal.chips_visible = true;
             v.pal.sel = idx;
             v.drag = .{ .palette_item = .{ .idx = idx, .x0 = x, .y0 = y, .dragging = false } };
         },
@@ -362,12 +515,17 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var idb: [64]u8 = undefined;
     const F = std.fmt.bufPrint;
     const P = panelRect(v, L);
-    try View.put(w, first, filter, .{ .id = "palette", .parent = "app", .role = "dialog", .name = "Command palette", .rect = P, .visible = true, .value = try F(&b2, "{{\"results\":{d}}}", .{v.pal.items.items.len}) });
+    try View.put(w, first, filter, .{ .id = "palette", .parent = "app", .role = "dialog", .name = "Command palette", .rect = P, .visible = true, .extra = try F(&b1, ",\"scope\":\"{s}\",\"chips_visible\":{},\"top_hit\":{}", .{ @tagName(v.pal.scope), v.pal.chips_visible, v.pal.top_hit }), .value = try F(&b2, "{{\"results\":{d}}}", .{v.pal.items.items.len}) });
+    {
+        var cr: [scopes.len]Rect = undefined;
+        chipRects(v, L, &cr);
+        for (scopes, cr) |sc, r| try View.put(w, first, filter, .{ .id = try F(&idb, "palette.chip.{s}", .{@tagName(sc)}), .parent = "palette", .role = "tab", .name = scopeLabel(sc), .rect = r, .visible = v.pal.chips_visible, .extra = if (v.pal.scope == sc) ",\"selected\":true" else ",\"selected\":false", .actions = "[\"click\"]" });
+    }
     var qb: std.Io.Writer = .fixed(&b2);
     try qb.writeAll("{\"current\":");
     try View.jsonStrPub(&qb, v.pal.query());
     try qb.writeAll("}");
-    try View.put(w, first, filter, .{ .id = "palette.field", .parent = "palette", .role = "textfield", .name = "Search", .rect = .{ .x = P.x + 10, .y = P.y + 8, .w = P.w - 20, .h = field_h - 14 }, .visible = true, .extra = ",\"focused\":true", .value = qb.buffered(), .actions = "[\"type\"]" });
+    try View.put(w, first, filter, .{ .id = "palette.field", .parent = "palette", .role = "textfield", .name = "Search", .rect = fieldRect(P), .visible = true, .extra = ",\"focused\":true", .value = qb.buffered(), .actions = "[\"type\"]" });
     var rects: [max_rows]ItemRect = undefined;
     const n = itemRects(v, L, &rects);
     for (v.pal.items.items, 0..) |it, i| {

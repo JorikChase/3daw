@@ -96,6 +96,7 @@ pub const Target = union(enum) {
     palette,
     palette_field,
     palette_item: u32,
+    palette_chip: T.PaletteScope,
     share_button,
     join_button,
     dialog,
@@ -621,6 +622,7 @@ pub const View = struct {
             },
             .pointer_move => |e| {
                 v.pointer = .{ e.x, e.y };
+                if (v.pal.open) palette.hover(v, L, e.x, e.y);
                 v.pointerDrag(L, p, e.x, e.y, e.mods);
             },
             .pointer_up => |e| {
@@ -750,7 +752,7 @@ pub const View = struct {
             },
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param => devices.pointerDown(v, L, p, target, x, y, clicks),
-            .overlay_backdrop, .palette, .palette_field, .palette_item => palette.pointerDown(v, target, x, y),
+            .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
             else => {},
         }

@@ -597,11 +597,12 @@ const FakePalette = struct {
     }
 };
 
-test "cmd-K palette: type, navigate, preview sounds, run, async refresh, drag onto a track" {
+test "cmd-K palette: type, navigate, preview sounds (online scope), run, async refresh, drag onto a track" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 3);
     defer f.deinit();
     FakePalette.rev = 1;
+    // legacy unscoped provider: the UI filters by scope itself
     f.v.palette_provider = .{ .query = FakePalette.query, .revision = FakePalette.revision };
     gpa.free(try f.frame(.{}));
     const tr1 = f.p.tracks.items[1].id;
@@ -611,18 +612,19 @@ test "cmd-K palette: type, navigate, preview sounds, run, async refresh, drag on
     gpa.free(try f.frame(.{}));
     try testing.expect(f.v.pal.open);
     try testing.expectEqualStrings("kick", FakePalette.last_query[0..FakePalette.last_len]);
-    try testing.expectEqual(@as(usize, 3), f.v.pal.items.items.len);
-    // typing does not reach the timeline: "v" here is text, not a view-mode key
-    try f.ev(.{ .key = .{ .key = .down } });
-    try f.ev(.{ .key = .{ .key = .down } });
+    try testing.expectEqual(@as(usize, 2), f.v.pal.items.items.len); // D50: no online sounds in All
+    // ⌘6 → online sounds; selecting a sound previews it
+    try f.ev(.{ .key = .{ .key = .digit6, .mods = .{ .cmd = true } } });
     var r = try f.frame(.{});
+    try testing.expectEqual(T.PaletteScope.online, f.v.pal.scope);
+    try testing.expectEqual(@as(usize, 1), f.v.pal.items.items.len);
     try testing.expectEqual(@as(u64, 30), findReq(r, .preview).?.preview.key);
     gpa.free(r);
     // async results arrive (revision bump) → re-query keeps the selection
     FakePalette.rev = 2;
     gpa.free(try f.frame(.{}));
-    try testing.expectEqual(@as(usize, 4), f.v.pal.items.items.len);
-    try testing.expectEqual(@as(u32, 2), f.v.pal.sel);
+    try testing.expectEqual(@as(usize, 2), f.v.pal.items.items.len);
+    try testing.expectEqual(@as(u32, 0), f.v.pal.sel);
     try f.ev(.{ .key = .{ .key = .enter } });
     r = try f.frame(.{});
     const run = findReq(r, .palette_run).?.palette_run;
@@ -632,11 +634,12 @@ test "cmd-K palette: type, navigate, preview sounds, run, async refresh, drag on
     try testing.expect(findReq(r, .preview_stop) != null);
     try testing.expect(!f.v.pal.open);
     gpa.free(r);
-    // drag a result onto track 3 at bar 3
+    // drag an online result onto track 3 at bar 3
     try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    try f.ev(.{ .text = .{ .text = "o:" } });
     gpa.free(try f.frame(.{}));
     gpa.free(try f.frame(.{}));
-    const it = f.centre(.{ .palette_item = 3 });
+    const it = f.centre(.{ .palette_item = 1 });
     const L = f.v.layout();
     const tx = L.lanes.x + 20 * 8 + 2;
     const ty = L.arr.y + 48 * 2 + 10;
@@ -649,8 +652,9 @@ test "cmd-K palette: type, navigate, preview sounds, run, async refresh, drag on
     try testing.expectEqual(@as(u64, 31), drop.key);
     try testing.expectEqual(f.p.tracks.items[2].id, drop.track.?);
     try testing.expectEqual(@as(core.Tick, 8 * tpq), drop.at);
-    // tree while open
+    // tree while open (online scope): palette, field, 6 chips, 2 items; licence on the item
     try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    try f.ev(.{ .text = .{ .text = "o:" } });
     gpa.free(try f.frame(.{}));
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
@@ -658,8 +662,13 @@ test "cmd-K palette: type, navigate, preview sounds, run, async refresh, drag on
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
     defer parsed.deinit();
     const nodes = parsed.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 2 + 4), nodes.len);
-    try testing.expectEqualStrings("cc_by_nc", nodes[5].object.get("value").?.object.get("licence").?.string);
+    try testing.expectEqual(@as(usize, 2 + 6 + 2), nodes.len);
+    try testing.expectEqualStrings("online", nodes[0].object.get("states").?.object.get("scope").?.string);
+    try testing.expectEqualStrings("cc_by_nc", nodes[nodes.len - 1].object.get("value").?.object.get("licence").?.string);
+    try f.ev(.{ .key = .{ .key = .escape } }); // scoped: first Esc → All
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pal.open);
+    try testing.expectEqual(T.PaletteScope.all, f.v.pal.scope);
     try f.ev(.{ .key = .{ .key = .escape } });
     gpa.free(try f.frame(.{}));
     try testing.expect(!f.v.pal.open);
@@ -811,4 +820,156 @@ test "B1: status message in the transport bar + tree; revealTrack; typed text vi
     try f.v.inject(.{ .key = .{ .key = .backspace } });
     gpa.free(try f.frame(.{}));
     try testing.expectEqualStrings("dru", f.v.pal.query());
+}
+
+// ---------------------------------------------------------------- D50 Spotlight-style ⌘K
+
+const ScopedPalette = struct {
+    var last_scope: T.PaletteScope = .all;
+    var last_text: [64]u8 = undefined;
+    var last_len: usize = 0;
+    var calls: usize = 0;
+    /// Deliberately misbehaves: returns online sounds for every scope (the UI must drop them).
+    fn query(_: ?*anyopaque, text: []const u8, scope: T.PaletteScope, sink: *const T.PaletteSink) void {
+        last_scope = scope;
+        @memcpy(last_text[0..text.len], text);
+        last_len = text.len;
+        calls += 1;
+        sink.add(.{ .section = .sound, .key = 900, .title = "Online kick", .licence = .cc0, .duration_s = 2 });
+        sink.add(.{ .section = .sample, .key = 500, .title = "kick_01.wav", .score = 0.4 });
+        sink.add(.{ .section = .track, .key = 100, .title = "Kick", .score = 0.9 });
+        sink.add(.{ .section = .action, .key = 1, .title = "Add track", .score = 0.2 });
+        sink.add(.{ .section = .clip, .key = 300, .title = "Kick 3", .score = 0.5 });
+        sink.add(.{ .section = .device, .key = 2, .title = "EQ", .score = 0.1 });
+        sink.add(.{ .section = .plugin, .key = 3, .title = "Kickstart", .score = 0.3 });
+    }
+    fn revision(_: ?*anyopaque) u64 {
+        return 1;
+    }
+};
+
+test "D50: default scope All = local only, grouped by section, best match first as TOP HIT" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    f.v.palette_provider = .{ .query_scoped = ScopedPalette.query, .revision = ScopedPalette.revision };
+    gpa.free(try f.frame(.{}));
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    try f.ev(.{ .text = .{ .text = "kick" } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.PaletteScope.all, ScopedPalette.last_scope);
+    const items = f.v.pal.items.items;
+    try testing.expectEqual(@as(usize, 6), items.len); // the online sound is dropped
+    for (items) |it| try testing.expect(it.section != .sound);
+    try testing.expect(f.v.pal.top_hit);
+    try testing.expectEqual(@as(u64, 100), items[0].key); // highest score
+    const order = [_]T.PaletteSection{ .track, .action, .clip, .device, .plugin, .sample };
+    for (order, 0..) |sec, i| try testing.expectEqual(sec, items[i].section);
+    try testing.expect(!f.v.pal.chips_visible); // typing only: chips stay hidden
+}
+
+test "D50: typed prefixes scope and are consumed; Backspace on empty returns to All" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    f.v.palette_provider = .{ .query_scoped = ScopedPalette.query, .revision = ScopedPalette.revision };
+    gpa.free(try f.frame(.{}));
+    const cases = [_]struct { []const u8, T.PaletteScope, T.PaletteSection }{
+        .{ ">add", .actions, .action },
+        .{ "@kick", .tracks, .track },
+        .{ "\xEF\xBC\xA0kick", .tracks, .track }, // full-width at sign
+        .{ "#eq", .devices, .device },
+        .{ "s:kick", .samples, .sample },
+        .{ "o:kick", .online, .sound },
+    };
+    for (cases) |cs| {
+        try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+        try f.ev(.{ .text = .{ .text = cs[0] } });
+        gpa.free(try f.frame(.{}));
+        try testing.expectEqual(cs[1], f.v.pal.scope);
+        try testing.expectEqual(cs[1], ScopedPalette.last_scope);
+        const want_text = std.mem.trimStart(u8, cs[0][if (cs[0][0] == 0xEF) 3 else if (cs[0][1] == ':') 2 else 1..], "");
+        try testing.expectEqualStrings(want_text, f.v.pal.query());
+        try testing.expectEqualStrings(want_text, ScopedPalette.last_text[0..ScopedPalette.last_len]);
+        for (f.v.pal.items.items) |it| try testing.expect(cs[1].admits(it.section));
+        try testing.expect(f.v.pal.items.items.len >= 1);
+        try testing.expect(!f.v.pal.top_hit); // top hit only in All
+        try f.ev(.{ .key = .{ .key = .escape } }); // → All
+        try f.ev(.{ .key = .{ .key = .escape } }); // → closed
+        gpa.free(try f.frame(.{}));
+        try testing.expect(!f.v.pal.open);
+    }
+    // prefix only at the start, and only while on All: "a>b" is plain text
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    try f.ev(.{ .text = .{ .text = "a>b" } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.PaletteScope.all, f.v.pal.scope);
+    try testing.expectEqualStrings("a>b", f.v.pal.query());
+    // scoped + empty field: Backspace returns to All (text kept otherwise)
+    for (0..3) |_| try f.ev(.{ .key = .{ .key = .backspace } });
+    try f.ev(.{ .text = .{ .text = "#" } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.PaletteScope.devices, f.v.pal.scope);
+    try f.ev(.{ .key = .{ .key = .backspace } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.PaletteScope.all, f.v.pal.scope);
+    try testing.expect(f.v.pal.open);
+}
+
+test "D50: cmd-digit scoping, cmd-0 back to All; hover or click reveals chips; chips filter; tree states" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    f.v.palette_provider = .{ .query_scoped = ScopedPalette.query, .revision = ScopedPalette.revision };
+    gpa.free(try f.frame(.{}));
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    const want = [_]T.PaletteScope{ .all, .actions, .devices, .tracks, .samples, .online };
+    const keys = [_]T.Key{ .digit1, .digit2, .digit3, .digit4, .digit5, .digit6 };
+    for (keys, want) |k, sc| {
+        try f.ev(.{ .key = .{ .key = k, .mods = .{ .cmd = true } } });
+        gpa.free(try f.frame(.{}));
+        try testing.expectEqual(sc, f.v.pal.scope);
+        try testing.expectEqual(sc, ScopedPalette.last_scope);
+    }
+    try f.ev(.{ .key = .{ .key = .digit0, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.PaletteScope.all, f.v.pal.scope);
+
+    // reopen: chips hidden; a mouse move outside the palette does nothing, over it reveals them
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pal.open and !f.v.pal.chips_visible);
+    try testing.expect(f.v.findNode(.{ .palette_chip = .tracks }) == null);
+    try f.ev(.{ .pointer_move = .{ .x = 5, .y = 890 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.pal.chips_visible);
+    const P = f.v.findNode(.palette).?.rect;
+    try f.ev(.{ .pointer_move = .{ .x = P.x + 20, .y = P.y + 20 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pal.chips_visible);
+    // click a chip: filters; chips stay visible
+    try f.click(.{ .palette_chip = .tracks }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.PaletteScope.tracks, f.v.pal.scope);
+    for (f.v.pal.items.items) |it| try testing.expect(it.section == .track or it.section == .clip);
+    try testing.expect(f.v.pal.chips_visible);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = "palette" });
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    const st = parsed.value.object.get("nodes").?.array.items[0].object.get("states").?.object;
+    try testing.expectEqualStrings("tracks", st.get("scope").?.string);
+    try testing.expect(st.get("chips_visible").?.bool);
+    // a click inside the field also reveals chips on a fresh palette
+    try f.ev(.{ .key = .{ .key = .escape } });
+    try f.ev(.{ .key = .{ .key = .escape } });
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    const fld = f.v.findNode(.palette_field).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = fld.x + 30, .y = fld.y + 5 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pal.chips_visible);
 }

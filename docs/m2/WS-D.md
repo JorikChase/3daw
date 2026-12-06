@@ -129,3 +129,25 @@ Not tested: a second display with a different backing scale (one display here).
 - Text over MCP: `win.inject(.{ .text = .{ .text = "…" } })` already works (copied on inject,
   same queue as OS input). A `ui_type` tool sends Cmd+K as `.key{.k, cmd}`, then `.text` events.
   Backspace/Enter/arrows are `.key` events. Covered by headless test 22.
+
+## D50: Spotlight-style ⌘K (2026-12-06)
+- Scopes `ui.types.PaletteScope`: `all` (local only: actions, devices, plugins, tracks, clips,
+  samples), `actions`, `devices` (+plugins), `tracks` (+clips), `samples` (local), `online`.
+  `PaletteScope.admits(section)` is enforced by the UI on every result, so online sounds never
+  appear in All, even from a provider that returns them.
+- New sections `.clip` and `.sample` (local samples); `.sound` = online libraries only.
+- Provider: `query_scoped(ctx, text, scope, sink)`. The text arrives with the prefix stripped. The
+  old `query(ctx, text, sink)` is optional and deprecated: the UI calls it only when `query_scoped`
+  is null and then filters by section. `PaletteItem.score` picks the TOP HIT in All (ties: first item).
+- Display: All = TOP HIT, then sections in a fixed order (actions, tracks, clips, devices,
+  plugins, samples). Online keeps licence badges, duration and preview-on-select.
+- Chips (All · Actions · Devices & Plugins · Tracks · Samples · Online sounds) are hidden while the
+  user only types. They appear on a mouse move over the palette, or a click in it or on a ⌘-digit,
+  and stay until close. The active scope is also a token inside the field. ⌘1–⌘6 pick the scopes in
+  chip order, ⌘0 = All. Prefixes `>` `@`/`＠` `#` `s:` `o:` apply only at the start while on All and
+  are consumed. Esc: first back to All when scoped, then close. Backspace on an empty field → All.
+  New `ui.Key.digit0…digit6`; Cocoa now sends `mouseMoved` as `pointer_move`.
+- Tree: `palette` states `scope`, `chips_visible`, `top_hit`; `palette.chip.{scope}` (role tab, selected).
+- Tests (25 total): default excludes online + grouping + top hit; all six prefixes (incl. full-width
+  @), consumed text, no prefix mid-text; Backspace-on-empty → All; ⌘1–⌘6/⌘0; hover outside vs over
+  the palette; chip click filters; click-in-field reveals; tree states; Esc twice.

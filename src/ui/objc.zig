@@ -86,6 +86,11 @@ fn onMouseDragged(self: id, _: SEL, ev: id) callconv(.c) void {
     const p = evPoint(self, ev);
     push(.{ .pointer_move = .{ .x = p[0], .y = p[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})) } });
 }
+fn onMouseMoved(self: id, _: SEL, ev: id) callconv(.c) void {
+    const p = evPoint(self, ev);
+    push(.{ .pointer_move = .{ .x = p[0], .y = p[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})) } });
+}
+
 fn onMouseUp(self: id, _: SEL, ev: id) callconv(.c) void {
     const p = evPoint(self, ev);
     push(.{ .pointer_up = .{ .x = p[0], .y = p[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})) } });
@@ -114,6 +119,13 @@ fn mapKey(code: u16) T.Key {
         17 => .t,
         37 => .l,
         40 => .k,
+        29 => .digit0,
+        18 => .digit1,
+        19 => .digit2,
+        20 => .digit3,
+        21 => .digit4,
+        23 => .digit5,
+        22 => .digit6,
         3 => .f,
         53 => .escape,
         36, 76 => .enter,
@@ -215,6 +227,7 @@ fn registerClasses() void {
     add(v, "rightMouseDown:", @ptrCast(&onRightMouseDown), "v@:@");
     add(v, "mouseDragged:", @ptrCast(&onMouseDragged), "v@:@");
     add(v, "mouseUp:", @ptrCast(&onMouseUp), "v@:@");
+    add(v, "mouseMoved:", @ptrCast(&onMouseMoved), "v@:@"); // hover (⌘K chips reveal, presence)
     add(v, "scrollWheel:", @ptrCast(&onScroll), "v@:@");
     add(v, "keyDown:", @ptrCast(&onKeyDown), "v@:@");
     add(v, "acceptsFirstResponder", @ptrCast(&yes), "c@:");

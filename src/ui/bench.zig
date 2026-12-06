@@ -71,8 +71,11 @@ fn fakeResponse(_: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand
 }
 
 const FakePalette = struct {
-    fn query(_: ?*anyopaque, text: []const u8, sink: *const ui.types.PaletteSink) void {
-        _ = text;
+    fn query(_: ?*anyopaque, text: []const u8, scope: ui.types.PaletteScope, sink: *const ui.types.PaletteSink) void {
+        _ = .{ text, scope };
+        sink.add(.{ .section = .track, .key = 100, .title = "001 Kick", .detail = "42 clips", .score = 1 });
+        sink.add(.{ .section = .clip, .key = 101, .title = "Kick 12", .detail = "001 Kick, bar 37" });
+        sink.add(.{ .section = .sample, .key = 102, .title = "kick_909.wav", .detail = "~/Samples/Drums", .duration_s = 0.8 });
         const acts = [_][]const u8{ "Add track", "Add shaper lane", "Toggle loop", "Share session" };
         for (acts, 0..) |a, i| sink.add(.{ .section = .action, .key = i, .title = a, .detail = "action" });
         sink.add(.{ .section = .device, .key = 10, .title = "EQ" });
@@ -236,7 +239,7 @@ pub fn main() !void {
         }
     } else if (std.mem.eql(u8, o.mode, "clip")) p.view_mode = .clip_colour else if (std.mem.eql(u8, o.mode, "3band")) p.view_mode = .three_band else if (std.mem.eql(u8, o.mode, "spectrogram")) p.view_mode = .spectrogram else p.view_mode = .rainbow;
 
-    var win = try ui.Window.create(gpa, "design/tokens.json", .{ .float_panel = true, .palette = .{ .query = FakePalette.query, .revision = FakePalette.revision }, .summaries = .{ .ctx = &prov, .info = Provider.info, .level = Provider.level }, .response = .{ .call = fakeResponse }, .title = "3DAW bench-ui" });
+    var win = try ui.Window.create(gpa, "design/tokens.json", .{ .float_panel = true, .palette = .{ .query_scoped = FakePalette.query, .revision = FakePalette.revision }, .summaries = .{ .ctx = &prov, .info = Provider.info, .level = Provider.level }, .response = .{ .call = fakeResponse }, .title = "3DAW bench-ui" });
     defer win.deinit();
     win.view.sel_track = p.tracks.items[0].id;
     if (o.check_layout) return checkLayout(gpa, win, &p);
@@ -288,6 +291,7 @@ pub fn main() !void {
         if (o.palette and visible_frames == 5) {
             try win.inject(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
             try win.inject(.{ .text = .{ .text = "ki" } });
+            try win.inject(.{ .pointer_move = .{ .x = L.w / 2, .y = 80 } }); // hover reveals the scope chips (D50)
         }
         // three collaborators: cursors sweep across visible tracks, each with a selection
         const first_t: usize = @intFromFloat(@max(0, win.view.scroll_y / L.track_h));
