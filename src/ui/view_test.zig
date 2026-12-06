@@ -16,6 +16,7 @@ const Fixture = struct {
     gpa: std.mem.Allocator,
     p: core.Project,
     v: View,
+    pres: T.Presence = .{},
 
     fn init(gpa: std.mem.Allocator, n_tracks: usize) !Fixture {
         var p: core.Project = .{};
@@ -40,7 +41,7 @@ const Fixture = struct {
 
     /// One frame; applies all edits to the project (must succeed). Returns a copy of the requests.
     fn frame(f: *Fixture, status: T.Status) ![]T.Request {
-        const reqs = f.v.update(&f.p, status);
+        const reqs = f.v.update(&f.p, status, f.pres);
         const out = try f.gpa.dupe(T.Request, reqs);
         for (out) |r| switch (r) {
             .edit => |e| _ = try f.p.apply(f.gpa, e.cmd),
@@ -355,7 +356,7 @@ test "tree: valid JSON, stable ids, off-screen clips present, states reflect mod
     const rp = try std.json.parseFromSlice(std.json.Value, gpa, rw.written(), .{});
     defer rp.deinit();
     const rn = rp.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips
+    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles
 }
 
 test "200-track frame: headless layout + draw-list cost" {
@@ -371,4 +372,402 @@ test "200-track frame: headless layout + draw-list cost" {
     const per_frame_ms = @as(f64, @floatFromInt(clock_gettime_nsec_np(8) - t0)) / 1e6 / 50;
     try testing.expect(per_frame_ms < 5); // Debug build; ReleaseFast numbers come from bench-ui
     try testing.expect(f.v.n_instances > 100);
+}
+
+// ---------------------------------------------------------------- M2
+
+fn findReq(rs: []const T.Request, comptime tag: std.meta.Tag(T.Request)) ?T.Request {
+    for (rs) |r| if (r == tag) return r;
+    return null;
+}
+
+test "fades: corner handles drag fade in/out (bounded by length), double-click cycles the shape" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const clip = f.p.tracks.items[0].clips.items[1].id; // 8 quarters long
+    var h = f.centre(.{ .fade_in = clip });
+    try f.ev(.{ .pointer_down = .{ .x = h[0], .y = h[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = h[0] + 20, .y = h[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = h[0] + 40, .y = h[1] } }); // +2 quarters
+    gpa.free(try f.frame(.{}));
+    var c = f.p.tracks.items[0].clips.items[1];
+    try testing.expectEqual(2 * tpq, c.fade_in);
+    h = f.centre(.{ .fade_out = clip });
+    try f.ev(.{ .pointer_down = .{ .x = h[0], .y = h[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = h[0] - 400, .y = h[1] } }); // far past the fade-in: clamps
+    gpa.free(try f.frame(.{}));
+    c = f.p.tracks.items[0].clips.items[1];
+    try testing.expectEqual(6 * tpq, c.fade_out);
+    try testing.expect(c.fade_in + c.fade_out <= c.length);
+    h = f.centre(.{ .fade_in = clip });
+    try f.ev(.{ .pointer_down = .{ .x = h[0], .y = h[1], .clicks = 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.FadeShape.s_curve, f.p.tracks.items[0].clips.items[1].fade_shape);
+}
+
+test "shaper lane: add (Cmd+Shift+L), activate, add/move/bend/delete points, chips" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    try f.click(.{ .track_header = tr }, .{});
+    try f.ev(.{ .key = .{ .key = .l, .mods = .{ .cmd = true, .shift = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 1), f.p.tracks.items[0].lanes.items.len);
+    const lane = f.p.tracks.items[0].lanes.items[0].id;
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .shape_select = lane }, .{});
+    try f.click(.{ .shape_chip_rate = lane }, .{}); // quarter → eighth
+    try f.click(.{ .shape_chip_rate = lane }, .{ .shift = true }); // back to quarter
+    try f.click(.{ .shape_chip_rate = lane }, .{ .shift = true }); // → half
+    try f.click(.{ .shape_chip_target = lane }, .{}); // volume → pan
+    gpa.free(try f.frame(.{}));
+    var s = f.p.tracks.items[0].lanes.items[0].shape;
+    try testing.expectEqual(core.project.ShapeRate.half, s.rate);
+    try testing.expectEqual(core.project.ShapeTarget.pan, s.target);
+    // add a point in the middle of a cycle, low; then drag it up
+    const area = f.v.findNode(.{ .shape_area = lane }).?.rect;
+    const cyc_w: f32 = 2 * 20; // half note at 20 pt per quarter
+    const x = area.x + cyc_w * 3 + cyc_w / 2; // 4th cycle, u = 0.5
+    try f.ev(.{ .pointer_down = .{ .x = x, .y = area.y + area.h * 0.75 } });
+    try f.ev(.{ .pointer_move = .{ .x = x + 4, .y = area.y + area.h * 0.25 } });
+    try f.ev(.{ .pointer_up = .{ .x = x + 4, .y = area.y + area.h * 0.25 } });
+    const r = try f.frame(.{});
+    defer gpa.free(r);
+    for (r) |q| try testing.expectEqual(r[0].edit.coalesce, q.edit.coalesce); // add + drag = one undo step
+    s = f.p.tracks.items[0].lanes.items[0].shape;
+    try testing.expectEqual(@as(u8, 3), s.n);
+    try testing.expectApproxEqAbs(@as(f32, 0.6), s.points[1].x, 0.02);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), s.points[1].y, 0.03);
+    // alt-drag bends the segment ending at that point
+    gpa.free(try f.frame(.{}));
+    const ph = f.centre(.{ .shape_point = .{ .target = lane, .idx = 1 } });
+    try f.ev(.{ .pointer_down = .{ .x = ph[0], .y = ph[1], .mods = .{ .alt = true } } });
+    try f.ev(.{ .pointer_up = .{ .x = ph[0], .y = ph[1] - 30, .mods = .{ .alt = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@as(f32, 0.5), f.p.tracks.items[0].lanes.items[0].shape.points[1].bend, 0.01);
+    // double-click deletes it; endpoints cannot be deleted
+    try f.ev(.{ .pointer_down = .{ .x = ph[0], .y = ph[1], .clicks = 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 2), f.p.tracks.items[0].lanes.items[0].shape.n);
+    gpa.free(try f.frame(.{}));
+    const p0 = f.centre(.{ .shape_point = .{ .target = lane, .idx = 0 } });
+    try f.ev(.{ .pointer_down = .{ .x = p0[0], .y = p0[1], .clicks = 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 2), f.p.tracks.items[0].lanes.items[0].shape.n);
+    // on/off
+    try f.click(.{ .shape_toggle = lane }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.p.tracks.items[0].lanes.items[0].on);
+    // evaluator: bend shapes the segment, endpoints exact
+    var sh: core.project.Shape = .{};
+    sh.points[0] = .{ .x = 0, .y = 0 };
+    sh.points[1] = .{ .x = 1, .y = 1, .bend = 0.5 };
+    try testing.expectEqual(@as(f32, 0), @import("shaper_ui.zig").evalDefault(&sh, 0));
+    try testing.expect(@import("shaper_ui.zig").evalDefault(&sh, 0.5) < 0.5);
+}
+
+test "clip-pinned lane draws over its clip and edits through the same editor" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const clip = f.p.tracks.items[0].clips.items[1].id;
+    try f.click(.{ .clip = clip }, .{});
+    try f.ev(.{ .key = .{ .key = .l, .mods = .{ .cmd = true, .shift = true } } });
+    gpa.free(try f.frame(.{}));
+    const lane = f.p.tracks.items[0].lanes.items[0];
+    try testing.expectEqual(clip, lane.clip);
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .shape_select = lane.id }, .{});
+    gpa.free(try f.frame(.{}));
+    const area = f.v.findNode(.{ .shape_area = lane.id }).?.rect;
+    try testing.expect(area.x >= f.v.findNode(.{ .clip = clip }).?.rect.x);
+    try f.ev(.{ .pointer_down = .{ .x = area.x + 5, .y = area.y + area.h / 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = area.x + 5, .y = area.y + area.h / 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 3), f.p.tracks.items[0].lanes.items[0].shape.n);
+}
+
+test "device panel: tabs, + Shaper, shaper editor depth/phase/points" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    try f.click(.{ .track_header = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .add_eq = tr }, .{});
+    try f.click(.{ .add_shaper = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].devices.items.len);
+    const sh = f.p.tracks.items[0].devices.items[1].id;
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .device_tab = sh }, .{});
+    gpa.free(try f.frame(.{}));
+    const d = f.v.findNode(.{ .shape_depth = sh }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = d.x + d.w - 1, .y = d.y + 5 } });
+    try f.ev(.{ .pointer_up = .{ .x = d.x + d.w / 2 - 1, .y = d.y + 5 } }); // −50 %
+    const g = f.v.findNode(.{ .shape_area = sh }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = g.x + g.w * 0.25, .y = g.y + g.h - 0.5 } }); // point at (0.25, ~0)
+    try f.ev(.{ .pointer_up = .{ .x = g.x + g.w * 0.25, .y = g.y + g.h - 0.5 } });
+    try f.click(.{ .eq_bypass = sh }, .{});
+    gpa.free(try f.frame(.{}));
+    const dv = f.p.tracks.items[0].devices.items[1];
+    try testing.expectApproxEqAbs(@as(f32, 0.5), dv.shape.depth, 0.01);
+    try testing.expectEqual(@as(u8, 3), dv.shape.n);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), dv.shape.points[1].x, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 0), dv.shape.points[1].y, 0.01);
+    try testing.expect(dv.bypass);
+}
+
+const FakeParams = struct {
+    const names = [_][]const u8{ "Cutoff", "Resonance", "Drive", "Mix" };
+    fn count(_: ?*anyopaque, _: core.Id) u32 {
+        return 80;
+    }
+    fn get(_: ?*anyopaque, _: core.Id, i: u32) ?T.PluginParam {
+        return .{ .id = 100 + i, .name = names[i % 4], .value = 0.5, .display = "50 %" };
+    }
+};
+
+test "plugin panel: sandbox toggle, open editor, param drag gestures, paging, tree" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    f.v.plugin_params = .{ .count = FakeParams.count, .get = FakeParams.get };
+    const tr = f.p.tracks.items[0].id;
+    const dev = (try f.p.apply(gpa, .{ .add_plugin = .{ .track = tr, .format = .clap, .uid = Name.from("com.example.filter"), .name = Name.from("Filter") } })).created;
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .track_header = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .plugin_sandbox = dev }, .{});
+    try f.click(.{ .plugin_editor = dev }, .{});
+    const b = f.v.findNode(.{ .plugin_param = .{ .dev = dev, .index = 2 } }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = b.x + b.w * 0.25, .y = b.y + 3 } });
+    try f.ev(.{ .pointer_move = .{ .x = b.x + b.w * 0.5, .y = b.y + 3 } });
+    try f.ev(.{ .pointer_up = .{ .x = b.x + b.w * 0.5, .y = b.y + 3 } });
+    const r = try f.frame(.{});
+    defer gpa.free(r);
+    try testing.expect(f.p.tracks.items[0].devices.items[0].plugin.sandbox);
+    try testing.expectEqual(dev, findReq(r, .open_plugin_editor).?.open_plugin_editor.device);
+    var gestures: [3]T.Gesture = undefined;
+    var n: usize = 0;
+    for (r) |q| if (q == .plugin_param) {
+        try testing.expectEqual(@as(u32, 102), q.plugin_param.param);
+        if (n < 3) gestures[n] = q.plugin_param.gesture;
+        n += 1;
+    };
+    try testing.expectEqual(@as(usize, 3), n);
+    try testing.expectEqualSlices(T.Gesture, &.{ .begin, .change, .end }, &gestures);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), r[r.len - 1].plugin_param.value, 0.01);
+    // 80 params do not fit: scroll pages them; the tree has all of them
+    try f.ev(.{ .scroll = .{ .x = b.x, .y = b.y, .dx = 0, .dy = 3 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u32, 1), f.v.param_scroll);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = "device_panel" });
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    var params: usize = 0;
+    for (parsed.value.object.get("nodes").?.array.items) |nd| {
+        if (std.mem.indexOf(u8, nd.object.get("id").?.string, ".param.") != null) params += 1;
+    }
+    try testing.expectEqual(@as(usize, 80), params);
+}
+
+const FakePalette = struct {
+    var rev: u64 = 1;
+    var last_query: [64]u8 = undefined;
+    var last_len: usize = 0;
+    fn query(_: ?*anyopaque, text: []const u8, sink: *const T.PaletteSink) void {
+        @memcpy(last_query[0..text.len], text);
+        last_len = text.len;
+        sink.add(.{ .section = .action, .key = 1, .title = "Add track", .detail = "Cmd+T" });
+        sink.add(.{ .section = .device, .key = 2, .title = "EQ" });
+        sink.add(.{ .section = .sound, .key = 30, .title = "Kick 909", .detail = "by someone", .licence = .cc0, .duration_s = 1.2 });
+        if (rev > 1) sink.add(.{ .section = .sound, .key = 31, .title = "Late result", .licence = .cc_by_nc, .duration_s = 65 });
+    }
+    fn revision(_: ?*anyopaque) u64 {
+        return rev;
+    }
+};
+
+test "cmd-K palette: type, navigate, preview sounds, run, async refresh, drag onto a track" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 3);
+    defer f.deinit();
+    FakePalette.rev = 1;
+    f.v.palette_provider = .{ .query = FakePalette.query, .revision = FakePalette.revision };
+    gpa.free(try f.frame(.{}));
+    const tr1 = f.p.tracks.items[1].id;
+    try f.click(.{ .track_header = tr1 }, .{}); // the open palette's backdrop would close it
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    try f.ev(.{ .text = .{ .text = "kick" } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pal.open);
+    try testing.expectEqualStrings("kick", FakePalette.last_query[0..FakePalette.last_len]);
+    try testing.expectEqual(@as(usize, 3), f.v.pal.items.items.len);
+    // typing does not reach the timeline: "v" here is text, not a view-mode key
+    try f.ev(.{ .key = .{ .key = .down } });
+    try f.ev(.{ .key = .{ .key = .down } });
+    var r = try f.frame(.{});
+    try testing.expectEqual(@as(u64, 30), findReq(r, .preview).?.preview.key);
+    gpa.free(r);
+    // async results arrive (revision bump) → re-query keeps the selection
+    FakePalette.rev = 2;
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 4), f.v.pal.items.items.len);
+    try testing.expectEqual(@as(u32, 2), f.v.pal.sel);
+    try f.ev(.{ .key = .{ .key = .enter } });
+    r = try f.frame(.{});
+    const run = findReq(r, .palette_run).?.palette_run;
+    try testing.expectEqual(@as(u64, 30), run.key);
+    try testing.expectEqual(T.PaletteSection.sound, run.section);
+    try testing.expectEqual(tr1, run.track.?);
+    try testing.expect(findReq(r, .preview_stop) != null);
+    try testing.expect(!f.v.pal.open);
+    gpa.free(r);
+    // drag a result onto track 3 at bar 3
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const it = f.centre(.{ .palette_item = 3 });
+    const L = f.v.layout();
+    const tx = L.lanes.x + 20 * 8 + 2;
+    const ty = L.arr.y + 48 * 2 + 10;
+    try f.ev(.{ .pointer_down = .{ .x = it[0], .y = it[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = tx, .y = ty } });
+    try f.ev(.{ .pointer_up = .{ .x = tx, .y = ty } });
+    r = try f.frame(.{});
+    defer gpa.free(r);
+    const drop = findReq(r, .palette_drop).?.palette_drop;
+    try testing.expectEqual(@as(u64, 31), drop.key);
+    try testing.expectEqual(f.p.tracks.items[2].id, drop.track.?);
+    try testing.expectEqual(@as(core.Tick, 8 * tpq), drop.at);
+    // tree while open
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = "palette" });
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    const nodes = parsed.value.object.get("nodes").?.array.items;
+    try testing.expectEqual(@as(usize, 2 + 4), nodes.len);
+    try testing.expectEqualStrings("cc_by_nc", nodes[5].object.get("value").?.object.get("licence").?.string);
+    try f.ev(.{ .key = .{ .key = .escape } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.pal.open);
+}
+
+test "presence: peer cursors, selection outlines, chips in the tree; share and join dialogs" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 4);
+    defer f.deinit();
+    const sel = [_]core.Id{f.p.tracks.items[1].clips.items[0].id};
+    const peers = [_]T.Peer{
+        .{ .id = 7, .name = "Ana", .color = 2, .cursor = .{ .track = f.p.tracks.items[1].id, .tick = 6 * tpq }, .selected_clips = &sel },
+        .{ .id = 9, .name = "Bo", .color = 5, .selected_track = f.p.tracks.items[3].id, .idle = true },
+    };
+    gpa.free(try f.frame(.{}));
+    const before = f.v.n_instances;
+    f.pres = .{ .peers = &peers };
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.n_instances >= before + 4 + 4 + 2 + 2); // outlines, cursor, chip
+    try testing.expect(f.v.findNode(.{ .peer = 7 }) != null);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = "presence" });
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    const nodes = parsed.value.object.get("nodes").?.array.items;
+    try testing.expectEqual(@as(usize, 2), nodes.len);
+    try testing.expectEqualStrings("Ana", nodes[0].object.get("name").?.string);
+    try testing.expect(nodes[1].object.get("states").?.object.get("idle").?.bool);
+    // local presence: pointer over track 3 lanes
+    const L = f.v.layout();
+    try f.ev(.{ .pointer_move = .{ .x = L.lanes.x + 40, .y = L.arr.y + 48 * 2 + 24 } });
+    gpa.free(try f.frame(.{}));
+    const lp = f.v.localPresence();
+    try testing.expectEqual(f.p.tracks.items[2].id, lp.cursor.?.track);
+    try testing.expectEqual(@as(core.Tick, 2 * tpq), lp.cursor.?.tick);
+    // share dialog: start → request; with a ticket → copy
+    try f.click(.share_button, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(view.Dialog.share, f.v.dialog);
+    try f.click(.dialog_start, .{});
+    var r = try f.frame(.{});
+    try testing.expect(findReq(r, .share) != null);
+    gpa.free(r);
+    f.pres = .{ .peers = &peers, .sharing = true, .ticket = "3daw:abc123" };
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try f.click(.dialog_copy, .{});
+    r = try f.frame(.{});
+    try testing.expectEqualStrings("3daw:abc123", findReq(r, .copy_text).?.copy_text.text);
+    gpa.free(r);
+    try f.ev(.{ .key = .{ .key = .escape } });
+    // join dialog: paste (with a newline), Enter → join request
+    gpa.free(try f.frame(.{}));
+    try f.click(.join_button, .{});
+    gpa.free(try f.frame(.{}));
+    try f.ev(.{ .text = .{ .text = "3daw:xyz\n" } });
+    try f.ev(.{ .key = .{ .key = .enter } });
+    r = try f.frame(.{});
+    defer gpa.free(r);
+    try testing.expectEqualStrings("3daw:xyz", findReq(r, .join).?.join.ticket);
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+}
+
+test "layout at several window sizes: transport at y=0, header column at x=0, panel at the bottom (tree bounds)" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 3);
+    defer f.deinit();
+    const sizes = [_][3]f32{ .{ 1440, 900, 2 }, .{ 2000, 1260, 2 }, .{ 900, 600, 1 }, .{ 2560, 1440, 1 }, .{ 3008, 1692, 2 } };
+    for (sizes) |sz| {
+        f.v.resize(sz[0], sz[1], sz[2]);
+        gpa.free(try f.frame(.{}));
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try f.v.writeTree(&aw.writer, &f.p, .{});
+        const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+        defer parsed.deinit();
+        var b: [64]u8 = undefined;
+        const hdr = try std.fmt.bufPrint(&b, "arrangement.track.{d}.header", .{f.p.tracks.items[0].id});
+        var seen: usize = 0;
+        for (parsed.value.object.get("nodes").?.array.items) |n| {
+            const id = n.object.get("id").?.string;
+            const bb = n.object.get("bounds").?.array.items;
+            const x = bb[0].float;
+            const y = bb[1].float;
+            const w = bb[2].float;
+            const h = bb[3].float;
+            if (std.mem.eql(u8, id, "transport")) {
+                try testing.expectEqual(@as(f64, 0), x);
+                try testing.expectEqual(@as(f64, 0), y);
+                try testing.expectEqual(@as(f64, sz[0]), w);
+                seen += 1;
+            } else if (std.mem.eql(u8, id, hdr)) {
+                try testing.expectEqual(@as(f64, 0), x);
+                try testing.expectEqual(@as(f64, view.Layout.top_h + view.Layout.ruler_h), y);
+                seen += 1;
+            } else if (std.mem.eql(u8, id, "device_panel")) {
+                try testing.expectEqual(@as(f64, sz[1]), y + h); // flush with the bottom edge
+                try testing.expectEqual(@as(f64, sz[0]), w);
+                seen += 1;
+            }
+        }
+        try testing.expectEqual(@as(usize, 3), seen);
+        // and the draw list's background covers exactly the window, in pixels
+        const bg = f.v.drawList()[0];
+        try testing.expectEqual(@as(f32, 0), bg.rect[0]);
+        try testing.expectEqual(@as(f32, 0), bg.rect[1]);
+        try testing.expectEqual(sz[0] * sz[2], bg.rect[2]);
+        try testing.expectEqual(sz[1] * sz[2], bg.rect[3]);
+    }
 }

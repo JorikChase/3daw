@@ -113,6 +113,8 @@ fn mapKey(code: u16) T.Key {
         6 => .z,
         17 => .t,
         37 => .l,
+        40 => .k,
+        3 => .f,
         53 => .escape,
         36, 76 => .enter,
         115 => .home,
@@ -123,11 +125,42 @@ fn mapKey(code: u16) T.Key {
         else => .other,
     };
 }
+fn pushText(s: []const u8) void {
+    if (s.len == 0) return;
+    for (s) |b| if (b < 0x20 or b == 0x7f) return; // control characters are keys, not text
+    if (s.len >= 3 and s[0] == 0xEF and s[1] >= 0x9C and s[1] <= 0xA3) return; // U+F700.. function keys
+    const t = drop_arena.allocator().dupe(u8, s) catch return;
+    push(.{ .text = .{ .text = t } });
+}
+
 fn onKeyDown(_: id, _: SEL, ev: id) callconv(.c) void {
     const flags = msg(u64, ev, "modifierFlags", .{});
     const code = msg(u16, ev, "keyCode", .{});
-    if (code == 12 and flags & (1 << 20) != 0) should_close = true; // Cmd+Q (no menu bar in M1)
+    const cmd = flags & (1 << 20) != 0;
+    if (code == 12 and cmd) should_close = true; // Cmd+Q (no menu bar)
     push(.{ .key = .{ .key = mapKey(code), .mods = mods(flags) } });
+    if (cmd and code == 9) { // Cmd+V: paste text into the focused field (⌘K, Join)
+        const pb = msg(id, cls("NSPasteboard"), "generalPasteboard", .{});
+        const str = msg(id, pb, "stringForType:", .{nsString("public.utf8-plain-text")});
+        if (str != null) if (msg(?[*:0]const u8, str, "UTF8String", .{})) |cs| {
+            const t = drop_arena.allocator().dupe(u8, std.mem.span(cs)) catch return;
+            push(.{ .text = .{ .text = t } });
+        };
+        return;
+    }
+    if (cmd or flags & (1 << 18) != 0) return;
+    const chars = msg(id, ev, "characters", .{});
+    if (chars == null) return;
+    if (msg(?[*:0]const u8, chars, "UTF8String", .{})) |cs| pushText(std.mem.span(cs));
+}
+
+/// For `Request.copy_text` (Share dialog): put text on the general pasteboard.
+pub fn copyToClipboard(text: []const u8) void {
+    var buf: [4096]u8 = undefined;
+    const z = std.fmt.bufPrintZ(&buf, "{s}", .{text[0..@min(text.len, buf.len - 1)]}) catch return;
+    const pb = msg(id, cls("NSPasteboard"), "generalPasteboard", .{});
+    _ = msg(i64, pb, "clearContents", .{});
+    _ = msg(bool, pb, "setString:forType:", .{ nsString(z.ptr), nsString("public.utf8-plain-text") });
 }
 
 fn yes(_: id, _: SEL) callconv(.c) bool {
@@ -213,6 +246,9 @@ pub const Window = struct {
         // titled|closable|miniaturizable|resizable|fullSizeContentView (+ nonactivatingPanel)
         const style: u64 = 1 | 2 | 4 | 8 | (1 << 15) | (if (float_panel) @as(u64, 1 << 7) else 0);
         const rect = CGRect{ .origin = .{ .x = 120, .y = 120 }, .size = .{ .width = width, .height = height } };
+        // Subviews are positioned in their superview's coordinates: origin (0,0), never the
+        // window's screen origin (that bug offset the whole UI by 120 pt right/up in M1).
+        const local = CGRect{ .origin = .{ .x = 0, .y = 0 }, .size = rect.size };
         var win = msg(id, cls(if (float_panel) "NSPanel" else "NSWindow"), "alloc", .{});
         win = msg(id, win, "initWithContentRect:styleMask:backing:defer:", .{ rect, style, @as(u64, 2), false });
         msg(void, win, "setTitle:", .{nsString(title)});
@@ -222,7 +258,7 @@ pub const Window = struct {
         msg(void, win, "setAcceptsMouseMovedEvents:", .{true});
 
         var view = msg(id, cls("TDAWView"), "alloc", .{});
-        view = msg(id, view, "initWithFrame:", .{rect});
+        view = msg(id, view, "initWithFrame:", .{local});
         const layer = msg(id, cls("CAMetalLayer"), "layer", .{});
         msg(void, layer, "setContentsScale:", .{msg(f64, win, "backingScaleFactor", .{})});
         msg(void, view, "setLayer:", .{layer});
@@ -236,7 +272,7 @@ pub const Window = struct {
         } else msg(void, layer, "setOpaque:", .{true});
         // R5: plugin editors (NSViews) go beside the Metal view, so contentView is a plain container
         var container = msg(id, cls("NSView"), "alloc", .{});
-        container = msg(id, container, "initWithFrame:", .{rect});
+        container = msg(id, container, "initWithFrame:", .{local});
         msg(void, view, "setAutoresizingMask:", .{@as(u64, 2 | 16)}); // width|height sizable
         msg(void, container, "addSubview:", .{view});
         msg(void, win, "setContentView:", .{container});
@@ -261,6 +297,20 @@ pub const Window = struct {
         const scale = msg(f64, self.window, "backingScaleFactor", .{});
         msg(void, self.layer, "setContentsScale:", .{scale});
         return .{ .w = @floatCast(b.size.width), .h = @floatCast(b.size.height), .scale = @floatCast(scale) };
+    }
+
+    /// The Metal view's frame vs the window's content area, in points (layout check).
+    pub fn viewGeometry(self: *const Window) struct { view: CGRect, content: CGRect, layer: CGRect } {
+        const content = msg(id, self.window, "contentView", .{});
+        return .{
+            .view = msg(CGRect, self.view, "frame", .{}),
+            .content = msg(CGRect, content, "bounds", .{}),
+            .layer = msg(CGRect, self.layer, "frame", .{}),
+        };
+    }
+
+    pub fn setContentSize(self: *Window, w: f64, h: f64) void {
+        msg(void, self.window, "setContentSize:", .{CGSize{ .width = w, .height = h }});
     }
 
     pub fn visible(self: *const Window) bool {

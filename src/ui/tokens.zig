@@ -75,6 +75,17 @@ pub const Tokens = struct {
     state_play: Rgba = parseHex("#62d26f"),
     state_record: Rgba = parseHex("#ff4b4b"),
     state_warn: Rgba = parseHex("#f5c542"),
+    overlay_glass: Rgba = parseHex("#26272ab8"),
+    overlay_border: Rgba = parseHex("#ffffff1a"),
+    overlay_shadow: Rgba = parseHex("#00000080"),
+    presence: [8]Rgba = .{
+        parseHex("#7c8cff"), parseHex("#ff7ccf"), parseHex("#b58cff"), parseHex("#ff9e7a"),
+        parseHex("#62a8ff"), parseHex("#d8e36b"), parseHex("#e8a6ff"), parseHex("#9ee6d0"),
+    },
+    overlay_radius: f32 = 8,
+    palette_w: f32 = 640,
+    palette_row: f32 = 28,
+    presence_outline: f32 = 1.5,
     clip_colors: [16]Rgba = .{
         parseHex("#ff6b6b"), parseHex("#ff9f43"), parseHex("#ffd23f"), parseHex("#c9e265"),
         parseHex("#6bd66b"), parseHex("#3dd9a5"), parseHex("#3cc8e6"), parseHex("#4c9bff"),
@@ -186,6 +197,13 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, theme: []const u8) !Toke
         J.color(c, "state.play", &t.state_play);
         J.color(c, "state.record", &t.state_record);
         J.color(c, "state.warn", &t.state_warn);
+        J.color(c, "overlay.glass", &t.overlay_glass);
+        J.color(c, "overlay.border", &t.overlay_border);
+        J.color(c, "overlay.shadow", &t.overlay_shadow);
+        for (0..8) |i| {
+            var kb: [16]u8 = undefined;
+            J.color(c, std.fmt.bufPrint(&kb, "presence.{d}", .{i + 1}) catch continue, &t.presence[i]);
+        }
     };
     if (root.get("clipColors")) |cc| if (cc == .array) for (cc.array.items, 0..) |v, i| {
         if (i < 16 and v == .string) t.clip_colors[i] = parseHex(v.string);
@@ -196,6 +214,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, theme: []const u8) !Toke
         if (J.num(s.get("header.height"))) |v| t.header_h = v;
         if (J.num(s.get("device.height"))) |v| t.device_h = v;
         if (J.num(s.get("hit.edge"))) |v| t.hit_edge = v;
+        if (J.num(s.get("presence.outline"))) |v| t.presence_outline = v;
     }
     if (J.obj(root.get("type"))) |ty| if (J.obj(ty.get("size"))) |s| {
         if (J.num(s.get("sm"))) |v| t.font_sm = v;
@@ -203,6 +222,11 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, theme: []const u8) !Toke
         if (J.num(s.get("micro"))) |v| t.font_micro = v;
         if (J.num(s.get("xl"))) |v| t.font_xl = v;
     };
+    if (J.obj(root.get("overlay"))) |o| {
+        if (J.num(o.get("radius"))) |v| t.overlay_radius = v;
+        if (J.num(o.get("palette.width"))) |v| t.palette_w = v;
+        if (J.num(o.get("palette.row"))) |v| t.palette_row = v;
+    }
     if (J.obj(root.get("radius"))) |r| {
         if (J.num(r.get("sm"))) |v| t.radius_sm = v;
         if (J.num(r.get("md"))) |v| t.radius_md = v;

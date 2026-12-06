@@ -18,6 +18,10 @@ pub const NoGpuWindow = struct {
     last: struct { ok: bool = false } = .{},
     last_cpu_ms: f64 = 0,
     pub fn waitFrameHz(_: *NoGpuWindow, _: f64) void {}
+    pub fn geometry(_: *const NoGpuWindow) GpuWindow.Geometry {
+        return std.mem.zeroes(GpuWindow.Geometry);
+    }
+    pub fn setContentSize(_: *NoGpuWindow, _: f64, _: f64) void {}
     pub fn isVisible(_: *const NoGpuWindow) bool {
         return false;
     }
@@ -40,6 +44,13 @@ pub const NoGpuWindow = struct {
     pub fn frame(_: *NoGpuWindow, _: *const core.Project, _: T.Status) []const T.Request {
         return &.{};
     }
+    pub fn frameWith(_: *NoGpuWindow, _: *const core.Project, _: T.Status, _: T.Presence) []const T.Request {
+        return &.{};
+    }
+    pub fn localPresence(_: *NoGpuWindow) T.LocalPresence {
+        return .{};
+    }
+    pub fn copyToClipboard(_: *NoGpuWindow, _: []const u8) void {}
     pub fn inject(_: *NoGpuWindow, _: T.Event) !void {}
     pub fn tree(_: *NoGpuWindow, _: *std.Io.Writer) !void {}
     pub fn treeFiltered(_: *NoGpuWindow, _: *std.Io.Writer, _: view_mod.View.TreeFilter) !void {}
@@ -98,6 +109,9 @@ const GpuWindow = struct {
         w.view.glyphs = w.atlas.glyphs();
         w.view.media = .{ .ctx = w, .get = lookup };
         w.view.response = opts.response;
+        w.view.palette_provider = opts.palette;
+        w.view.plugin_params = opts.plugin_params;
+        w.view.shape_eval = opts.shape_eval;
         const bg = tok.bg_app;
         const a: f64 = if (opts.transparent) 0 else 1;
         w.clear = .{ @as(f64, @floatFromInt(bg & 0xff)) / 255 * a, @as(f64, @floatFromInt((bg >> 8) & 0xff)) / 255 * a, @as(f64, @floatFromInt((bg >> 16) & 0xff)) / 255 * a, a };
@@ -121,6 +135,24 @@ const GpuWindow = struct {
 
     pub fn shouldClose(_: *const GpuWindow) bool {
         return objc.should_close;
+    }
+
+    pub const Geometry = struct { view: draw.Rect, content: draw.Rect, layer: draw.Rect, drawable: [2]u32, scale: f32 };
+
+    /// Where the Metal view and its layer sit relative to the window content (all points; layer
+    /// in its view's coordinates) and the drawable size: they must line up exactly.
+    pub fn geometry(w: *const GpuWindow) Geometry {
+        const g = w.os.viewGeometry();
+        const R = struct {
+            fn f(r: objc.CGRect) draw.Rect {
+                return .{ .x = @floatCast(r.origin.x), .y = @floatCast(r.origin.y), .w = @floatCast(r.size.width), .h = @floatCast(r.size.height) };
+            }
+        };
+        return .{ .view = R.f(g.view), .content = R.f(g.content), .layer = R.f(g.layer), .drawable = .{ w.gpu.width, w.gpu.height }, .scale = w.view.scale };
+    }
+
+    pub fn setContentSize(w: *GpuWindow, width: f64, height: f64) void {
+        w.os.setContentSize(width, height);
     }
 
     pub fn isVisible(w: *const GpuWindow) bool {
@@ -168,7 +200,13 @@ const GpuWindow = struct {
 
     /// One UI frame: OS events → view (requests), media upload, draw, present.
     /// The returned requests stay valid until the next `frame`.
+    /// M1 signature, kept so the app builds while M2 is wired: no peers.
     pub fn frame(w: *GpuWindow, p: *const core.Project, status: T.Status) []const T.Request {
+        return w.frameWith(p, status, .{});
+    }
+
+    /// One frame with collaborators' presence (D14).
+    pub fn frameWith(w: *GpuWindow, p: *const core.Project, status: T.Status, presence: T.Presence) []const T.Request {
         const t0 = gpu_mod.nowNs();
         w.os.pumpEvents();
         for (objc.queue.items) |e| w.view.inject(e) catch {};
@@ -179,11 +217,21 @@ const GpuWindow = struct {
         if ((pw != w.gpu.width or ph != w.gpu.height) and pw > 0 and ph > 0) w.gpu.configure(pw, ph);
         w.view.resize(sz.w, sz.h, sz.scale);
         w.syncMedia(p);
-        const reqs = w.view.update(p, status);
+        const reqs = w.view.update(p, status, presence);
         const t1 = gpu_mod.nowNs();
         w.last = w.gpu.render(w.view.drawList(), w.clear);
         w.last_cpu_ms = @as(f64, @floatFromInt(t1 - t0 + w.last.encode_ns + w.last.submit_ns + w.last.present_ns)) / 1e6;
         return reqs;
+    }
+
+    /// Pointer position + selection in model terms, to send to peers (D14).
+    pub fn localPresence(w: *GpuWindow) T.LocalPresence {
+        return w.view.localPresence();
+    }
+
+    /// Handles `Request.copy_text`.
+    pub fn copyToClipboard(_: *GpuWindow, s: []const u8) void {
+        objc.copyToClipboard(s);
     }
 
     pub fn inject(w: *GpuWindow, e: T.Event) !void {

@@ -25,6 +25,8 @@ const Opts = struct {
     screenshot: ?[]const u8 = null,
     tree: ?[]const u8 = null,
     selftest: bool = false,
+    palette: bool = false,
+    check_layout: bool = false,
     gpu_bench: u32 = 500,
 };
 
@@ -68,6 +70,22 @@ fn fakeResponse(_: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand
     }
 }
 
+const FakePalette = struct {
+    fn query(_: ?*anyopaque, text: []const u8, sink: *const ui.types.PaletteSink) void {
+        _ = text;
+        const acts = [_][]const u8{ "Add track", "Add shaper lane", "Toggle loop", "Share session" };
+        for (acts, 0..) |a, i| sink.add(.{ .section = .action, .key = i, .title = a, .detail = "action" });
+        sink.add(.{ .section = .device, .key = 10, .title = "EQ" });
+        sink.add(.{ .section = .device, .key = 11, .title = "Shaper" });
+        const snd = [_][]const u8{ "Kick 909 punchy", "Rain on window", "Vinyl crackle loop", "Snare roll" };
+        const lic = [_]ui.types.Licence{ .cc0, .cc_by, .cc_by_nc, .cc_by_sa };
+        for (snd, 0..) |n, i| sink.add(.{ .section = .sound, .key = 20 + i, .title = n, .detail = "freesound user", .licence = lic[i], .duration_s = 1.5 + @as(f32, @floatFromInt(i)) * 20 });
+    }
+    fn revision(_: ?*anyopaque) u64 {
+        return 1;
+    }
+};
+
 fn parseArgs(gpa: std.mem.Allocator) !Opts {
     var o = Opts{};
     const C = @cImport(@cInclude("crt_externs.h"));
@@ -101,7 +119,7 @@ fn parseArgs(gpa: std.mem.Allocator) !Opts {
         } else if (std.mem.eql(u8, a, "--gpu-bench")) {
             o.gpu_bench = try std.fmt.parseInt(u32, nxt, 10);
             i += 1;
-        } else if (std.mem.eql(u8, a, "--selftest")) o.selftest = true;
+        } else if (std.mem.eql(u8, a, "--selftest")) o.selftest = true else if (std.mem.eql(u8, a, "--palette")) o.palette = true else if (std.mem.eql(u8, a, "--check-layout")) o.check_layout = true;
     }
     return o;
 }
@@ -174,6 +192,33 @@ pub fn main() !void {
             bar += len;
         }
     }
+    // M2 content: shaper lanes on every 3rd track (4-point curves), a clip lane on every 7th clip,
+    // fades on every clip
+    var n_lanes: usize = 0;
+    for (p.tracks.items, 0..) |*tr, i| {
+        if (i % 3 == 0) {
+            const lid = (try p.apply(gpa, .{ .add_shaper_lane = .{ .track = tr.id, .target = if (i % 2 == 0) .volume else .filter_cutoff } })).created;
+            var sh: core.project.Shape = .{ .rate = if (i % 2 == 0) .quarter else .bar_1, .n = 4 };
+            sh.points[0] = .{ .x = 0, .y = 1 };
+            sh.points[1] = .{ .x = 0.3, .y = 0.2, .bend = -0.5 };
+            sh.points[2] = .{ .x = 0.7, .y = 0.8, .bend = 0.4 };
+            sh.points[3] = .{ .x = 1, .y = 1 };
+            _ = try p.apply(gpa, .{ .set_shape = .{ .target = lid, .shape = sh } });
+            n_lanes += 1;
+        }
+        const tid = tr.id;
+        var k: usize = 0;
+        while (k < p.tracks.items[i].clips.items.len) : (k += 1) {
+            const c = p.tracks.items[i].clips.items[k];
+            const fl = @min(@divTrunc(c.length, 8), tpq);
+            _ = try p.apply(gpa, .{ .set_clip_fades = .{ .clip = c.id, .fade_in = fl, .fade_out = fl, .shape = .equal_power } });
+            if (k % 7 == 3) {
+                _ = try p.apply(gpa, .{ .add_shaper_lane = .{ .track = tid, .clip = c.id, .target = .pan } });
+                n_lanes += 1;
+            }
+        }
+    }
+
     // EQ on track 1 with a few bands, so the device panel draws a live curve
     const dev = (try p.apply(gpa, .{ .add_device = .{ .track = p.tracks.items[0].id, .kind = .eq } })).created;
     _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = dev, .band = 0, .value = .{ .on = true, .kind = .low_cut, .freq_hz = 60 } } });
@@ -191,9 +236,10 @@ pub fn main() !void {
         }
     } else if (std.mem.eql(u8, o.mode, "clip")) p.view_mode = .clip_colour else if (std.mem.eql(u8, o.mode, "3band")) p.view_mode = .three_band else if (std.mem.eql(u8, o.mode, "spectrogram")) p.view_mode = .spectrogram else p.view_mode = .rainbow;
 
-    var win = try ui.Window.create(gpa, "design/tokens.json", .{ .float_panel = true, .summaries = .{ .ctx = &prov, .info = Provider.info, .level = Provider.level }, .response = .{ .call = fakeResponse }, .title = "3DAW bench-ui" });
+    var win = try ui.Window.create(gpa, "design/tokens.json", .{ .float_panel = true, .palette = .{ .query = FakePalette.query, .revision = FakePalette.revision }, .summaries = .{ .ctx = &prov, .info = Provider.info, .level = Provider.level }, .response = .{ .call = fakeResponse }, .title = "3DAW bench-ui" });
     defer win.deinit();
     win.view.sel_track = p.tracks.items[0].id;
+    if (o.check_layout) return checkLayout(gpa, win, &p);
 
     // --- run
     const max_samples = 100_000;
@@ -239,7 +285,23 @@ pub fn main() !void {
             try win.inject(.{ .key = .{ .key = .t, .mods = .{ .cmd = true } } });
             try win.inject(.{ .file_drop = .{ .x = L.lanes.x + 100, .y = L.arr.y + 10, .paths = &.{"/tmp/x.wav"} } });
         }
-        const reqs = win.frame(&p, status);
+        if (o.palette and visible_frames == 5) {
+            try win.inject(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+            try win.inject(.{ .text = .{ .text = "ki" } });
+        }
+        // three collaborators: cursors sweep across visible tracks, each with a selection
+        const first_t: usize = @intFromFloat(@max(0, win.view.scroll_y / L.track_h));
+        var peers: [3]ui.types.Peer = undefined;
+        var peer_sel: [3][1]core.Id = undefined;
+        const names = [_][]const u8{ "Ana", "Bo", "Chen" };
+        for (0..3) |k| {
+            const ti = @min(p.tracks.items.len - 1, first_t + 2 + k * 5);
+            const tr = &p.tracks.items[ti];
+            peer_sel[k][0] = if (tr.clips.items.len > 0) tr.clips.items[tr.clips.items.len / 2].id else 0;
+            const x_q = win.view.scroll_x / win.view.ppq + 10 + @as(f32, @floatCast(@sin(el * 2 + @as(f64, @floatFromInt(k))) * 20 + 20));
+            peers[k] = .{ .id = k + 1, .name = names[k], .color = @intCast(k * 2 + 1), .cursor = .{ .track = tr.id, .tick = core.time.quarters(x_q) }, .selected_clips = &peer_sel[k], .idle = k == 2 };
+        }
+        const reqs = win.frameWith(&p, status, .{ .peers = &peers, .sharing = true, .ticket = "3daw:bench" });
         if (o.selftest and visible_frames == 40) {
             const want = [_][]const u8{ "transport.play", "set_view_mode", "add_track", "import" };
             const got = [_]bool{
@@ -301,11 +363,69 @@ pub fn main() !void {
         if (x > budget * 1.5) missed += 1;
     }
     var jb: [1024]u8 = undefined;
-    const js = try std.fmt.bufPrint(&jb, "{{\"mode\":\"{s}\",\"hz\":{d:.0},\"display_hz\":{d},\"tracks\":{d},\"clips\":{d},\"frames\":{d},\"fps\":{d:.2},\"missed\":{d},\"interval_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"cpu_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"gpu_ms_offscreen\":{d:.3},\"instances\":{{\"mean\":{d},\"max\":{d}}},\"media\":{d},\"summary_ms\":{d:.1},\"synth_ms\":{d:.1},\"summary_bytes\":{d},\"selftest\":\"{d}/{d}\"}}\n", .{
+    const js = try std.fmt.bufPrint(&jb, "{{\"mode\":\"{s}\",\"hz\":{d:.0},\"display_hz\":{d},\"tracks\":{d},\"clips\":{d},\"frames\":{d},\"fps\":{d:.2},\"missed\":{d},\"interval_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"cpu_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"gpu_ms_offscreen\":{d:.3},\"instances\":{{\"mean\":{d},\"max\":{d}}},\"media\":{d},\"summary_ms\":{d:.1},\"synth_ms\":{d:.1},\"summary_bytes\":{d},\"selftest\":\"{d}/{d}\",\"lanes\":{d},\"palette\":{}}}\n", .{
         o.mode,                    o.hz,                   win.displayHz(),          p.tracks.items.len,   n_clips,            ns,             1000.0 / (sum / @as(f64, @floatFromInt(ns))), missed,
         pct(interval[0..ns], 0.5), pct(interval[0..ns], 0.99), interval[ns - 1],      pct(cpu[0..ns], 0.5), pct(cpu[0..ns], 0.99), cpu[ns - 1], gpu_ms, inst_sum / ns, max_inst, n_media,
-        @as(f64, @floatFromInt(sum_ns)) / 1e6, @as(f64, @floatFromInt(synth_ns)) / 1e6, bytes, st_pass, st_total,
+        @as(f64, @floatFromInt(sum_ns)) / 1e6, @as(f64, @floatFromInt(synth_ns)) / 1e6, bytes, st_pass, st_total, n_lanes, o.palette,
     });
     std.debug.print("{s}", .{js});
     if (o.out) |path| writeFile(path, js);
+}
+
+/// Windowed layout check (M1 bug: the UI was offset by the window's screen origin). Resizes one
+/// live window through several sizes and checks the view, layer, drawable and tree bounds.
+fn checkLayout(gpa: std.mem.Allocator, win: *ui.Window, p: *core.Project) !void {
+    const sizes = [_][2]f64{ .{ 1440, 900 }, .{ 2000, 1260 }, .{ 900, 600 }, .{ 2560, 1440 }, .{ 1280, 800 } };
+    var fails: usize = 0;
+    for (sizes) |sz| {
+        win.setContentSize(sz[0], sz[1]);
+        for (0..6) |_| {
+            win.waitFrame();
+            _ = win.frame(p, .{});
+        }
+        const g = win.geometry();
+        const exp_w: u32 = @intFromFloat(@round(@as(f64, g.content.w) * g.scale));
+        const exp_h: u32 = @intFromFloat(@round(@as(f64, g.content.h) * g.scale));
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try win.tree(&aw.writer);
+        const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+        defer parsed.deinit();
+        var tb = [4]f64{ -1, -1, -1, -1 };
+        var hb = [4]f64{ -1, -1, -1, -1 };
+        var hdr_buf: [64]u8 = undefined;
+        const hdr = try std.fmt.bufPrint(&hdr_buf, "arrangement.track.{d}.header", .{p.tracks.items[0].id});
+        for (parsed.value.object.get("nodes").?.array.items) |n| {
+            const id = n.object.get("id").?.string;
+            const b = n.object.get("bounds").?.array.items;
+            const bb = [4]f64{ num(b[0]), num(b[1]), num(b[2]), num(b[3]) };
+            if (std.mem.eql(u8, id, "transport")) tb = bb;
+            if (std.mem.eql(u8, id, hdr)) hb = bb;
+        }
+        const checks = [_]struct { []const u8, bool }{
+            .{ "view origin (0,0)", g.view.x == 0 and g.view.y == 0 },
+            .{ "view size == content", g.view.w == g.content.w and g.view.h == g.content.h },
+            .{ "layer == view bounds", g.layer.x == 0 and g.layer.y == 0 and g.layer.w == g.view.w and g.layer.h == g.view.h },
+            .{ "drawable == content x scale", g.drawable[0] == exp_w and g.drawable[1] == exp_h },
+            // macOS clamps a window to the screen: larger requests come back smaller, not wrong
+            .{ "content == requested (or clamped to the screen)", g.content.w > 0 and g.content.h > 0 and g.content.w <= sz[0] + 1 and g.content.h <= sz[1] + 1 },
+            .{ "tree: transport at (0,0), full width", tb[0] == 0 and tb[1] == 0 and @abs(tb[2] - g.content.w) < 0.5 },
+            .{ "tree: first track header at x=0", hb[0] == 0 and hb[1] >= 40 },
+        };
+        for (checks) |ck| {
+            if (!ck[1]) fails += 1;
+            std.debug.print("layout {d:.0}x{d:.0} @{d:.0}x: {s}: {s}\n", .{ sz[0], sz[1], g.scale, ck[0], if (ck[1]) "PASS" else "FAIL" });
+        }
+        if (fails > 0) std.debug.print("  view {any} content {any} layer {any} drawable {any} transport {any}\n", .{ g.view, g.content, g.layer, g.drawable, tb });
+    }
+    std.debug.print("check-layout: {s} ({d} failures)\n", .{ if (fails == 0) "ALL PASS" else "FAILED", fails });
+    if (fails > 0) std.process.exit(1);
+}
+
+fn num(v: std.json.Value) f64 {
+    return switch (v) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| f,
+        else => -1,
+    };
 }

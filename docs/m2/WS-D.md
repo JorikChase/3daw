@@ -1,0 +1,119 @@
+# WS-D — UI (src/ui), M2
+
+Status 2026-12-06: all six items built in `src/ui/`; `zig build test-ui` 20/20; `bench-ui` 120 Hz
+holds with M2 content. Nothing committed. `src/app` must handle the new `ui.Request` variants
+(it has an exhaustive switch, see "Integrator wiring").
+
+## New files
+| File | What |
+|---|---|
+| `shaper_ui.zig` | shaper lanes (track lanes over the row, clip-pinned lanes over the clip body), shared point editor, target/rate/on chips, fades (handles + curves), tree nodes |
+| `devices_ui.zig` | device tabs with bypass dots, `+ EQ` / `+ Shaper`, shaper device editor, plugin panel, device-panel tree |
+| `palette.zig` | ⌘K overlay, provider sink, keyboard nav, sound preview, drag-to-import, tree |
+| `presence_ui.zig` | peer cursors + name chips + selection outlines, avatars, Share/Join dialogs, local presence, tree |
+
+## API changes (integrator wiring)
+- `win.frameWith(&project, status, presence: ui.types.Presence)`: the new per-frame call. `frame(&p, status)`
+  still works (no peers).
+- `ui.Options` adds `.palette: PaletteProvider`, `.plugin_params: PluginParams`, and `.shape_eval: ShapeEval`.
+  Pass a wrapper of `dsp.shaper.evalCurve` (no phase) so drawn curves match WS-S's bend law. The built-in
+  fallback is a power curve, not R7's exponential.
+- `win.localPresence() → LocalPresence{cursor{track, tick, y_frac}, selected_clips, selected_track}`: send it to peers.
+- `win.copyToClipboard(text)` for `.copy_text`.
+- New `ui.Request` variants (they are not core.Commands because they aren't model edits):
+  `palette_run{section,key,track}` · `palette_drop{section,key,track?,at}` · `preview{key}` · `preview_stop` ·
+  `plugin_param{device,param,value,gesture begin/change/end}` · `open_plugin_editor{device}` · `share` ·
+  `join{ticket}` · `leave_session` · `copy_text{text}`. Slices stay valid until the next frame.
+- New `ui.Event.text{text}`: typing and Cmd+V paste. Only used while ⌘K or Join has focus.
+- Every model edit is still `.edit{cmd, coalesce}`: `set_clip_fades`, `set_shape` (lanes + shaper devices),
+  `add_shaper_lane` (clip-pinned when a clip is selected), `set_lane_on`, `add_device{.shaper}`,
+  `set_plugin_sandbox`, `set_device_bypass`. Point drags, including a point added then dragged, are one
+  coalesce key per gesture.
+
+## Behaviour
+- **⌘K**: Cmd+K toggles. Typing is text input; ↑/↓, ⏎ runs, Esc closes. Sections are kept in provider
+  order with headers. The UI re-queries when the text changes or `revision()` changes, so async sound
+  results appear as they arrive. Selecting a sound row emits `preview`; leaving it emits `preview_stop`.
+  Clicking a row runs it; dragging a row onto the timeline drops it (track under the pointer, or null =
+  new track; tick snapped). The ⏎ `track` is the selected track. Licence badges: CC0 → `state.play`,
+  CC BY/BY-SA → `accent`, BY-NC/unknown → `state.warn`. tokens.json has no `licence.*` group; R9 could add one.
+- **Shaper lanes**: Cmd+Shift+L adds a lane to the selected clip (pinned) or the selected track. Chip
+  `~` activates the lane (only then are its points editable and hit-testable over clips). Click the
+  empty curve area to add a point and drag it straight away. Drag moves a point (endpoints keep x;
+  Shift = fine). Alt+drag bends the segment ending at it. Double-click or Delete removes it (endpoints
+  stay). Chips: target (VOL/PAN/FILT/TIME), rate (click next, Shift+click previous), on/off. Handles
+  show in every cycle that is at least 24 pt wide.
+- **Shaper device**: same editor in the panel (one cycle across the graph), plus depth and phase sliders.
+- **Fades**: handles sit at the top corners of the clip body, at least 6 pt inside the clip. Drag sets
+  length, bounded so fade_in + fade_out ≤ length. Double-click cycles linear → equal power → S-curve.
+  The curve and the shading under it are drawn on the clip. The UI's equal-power curve is sin(πt/2);
+  check it against `dsp.fade.curve`.
+- **Plugin panel**: name, format, uid, "state saved", Sandbox toggle, "Open editor". Generic parameters
+  from `PluginParams` show as a grid of bars: click sets the value, drag adjusts it (Shift = fine), each
+  gesture emits begin/change/end, and scrolling pages through them.
+- **Presence**: peers come in model coordinates (track id + tick), so cursors land on the same spot at
+  any scroll or zoom. Each peer draws a cursor, a name chip and outlines on their selected clips and
+  track, using `presence.n` colours (`presence.outline` thickness). Idle peers draw at 40 %. Avatars
+  sit in the transport bar; clicking one reveals that peer's cursor. Share dialog: Start sharing →
+  `share`; once the app passes `Presence.ticket`, the ticket (wrapped), "Copy link" and "Stop sharing"
+  appear. Join dialog: paste or type, ⏎ or Join → `join{ticket}` (whitespace stripped).
+- D36: nothing animates. D26: only ⌘K, dialogs and the drag ghost are glass, and panels stay flat.
+  There is no backdrop blur in WebGPU yet, so glass is drawn at ≥ 96 % opacity for legibility
+  (the token's 72 % assumes blur).
+
+## Tree additions (R8 schema)
+`palette`, `palette.field` (value = query), `palette.item.{i}` (section, key, licence, duration, selected) ·
+`…track.{t}.lane.{laneId}` (target, rate, depth, phase, points[[x,y,bend]], checked, selected) + `.point.{i}` ·
+`…clip.{c}.fade_in|fade_out` (ticks, shape) · `device_panel.tab.{dev}`, `device_panel.add_shaper`,
+`device_panel.device.{dev}` (kind) with `.bypass`; shaper adds `.target .rate .depth .phase .curve .point.{i}`;
+plugin adds `.sandbox .open_editor .param.{paramId}` (all params, visible = on page) ·
+`transport.share`, `transport.join`, `presence.peer.{id}` (colour, cursor, selection, idle) ·
+`dialog.share` (`.ticket .start|.copy .stop .close`), `dialog.join` (`.field .join .close`).
+The full tree of the bench project (200 tracks + 1,286 lanes) is 31k nodes and 9.5 MB: use `visible_only`/`root`.
+
+## Tests (headless, 20; 7 new)
+Fades (drag in/out, bounds, shape cycle) · track lane (add via key, chips, add+drag point = one
+undo step, alt-bend, delete, endpoint protection, on/off, evaluator) · clip-pinned lane editing ·
+device tabs + shaper device (depth, add point, bypass) · plugin panel (sandbox, editor request,
+begin/change/end gestures, paging, 80 params in tree) · ⌘K (query text, nav, preview, async
+revision re-query keeping selection, run with track, preview_stop, drag-drop onto track 3 at bar 3,
+tree with licences, Esc) · presence (cursor/outline instances, tree nodes, local presence, Share
+start/copy, Join paste+⏎). All edits are applied to a real `core.Project` (core validates them).
+
+## Bench (`zig build bench-ui`, 200 tracks / 8,525 clips + 1,286 lanes + fades on every clip + 3 peers)
+
+| run | fps | missed | interval p99 | CPU p50 / p99 | GPU | instances |
+|---|---|---|---|---|---|---|
+| rainbow 120 Hz | 119.7 | 4/1286 | 9.49 ms | 0.94 / 1.65 ms | 0.95 ms | ~22k |
+| spectrogram 120 Hz | 118.8 | 7/1278 | 9.33 | 0.79 / 1.57 | 0.92 | ~22k |
+| mixed 120 Hz | 119.9 | 1/1290 | 9.34 | 0.65 / 1.70 | 0.94 | ~22k |
+| rainbow + ⌘K open | 119.6 | 3/1285 | 8.94 | 0.36 / 1.65 | 1.01 | ~22k |
+| rainbow 60 Hz | 60.0 | 0/631 | 17.54 | 0.39 / 1.47 | 0.91 | ~22k |
+
+Lane curves are drawn per point column, which is why instances rose from about 3.3k. A GPU-side curve
+(the lane shape in a storage buffer, like the D49 summaries) is the follow-up if many lanes show at once.
+
+## Gaps
+- `src/app` needs the new Request cases and `frameWith`. Until then `zig build` fails at app.zig:374.
+- No text caret movement or selection in fields (append/backspace only). No IME.
+- Lane editing: no multi-point select or box select; one clip lane drawn per clip.
+- Plugin parameters only through the generic grid; native editors open via request (R5).
+- Real mouse and keyboard on the new features not tried by hand (agent); headless tests and injected events only.
+
+## Fix: whole UI offset inside the window (M1 bug from Jorik's run)
+Cause: `objc.zig` created the Metal view and its container with the window's content rect, *including
+its screen origin (120, 120)*, as their frames. Subview frames are in superview coordinates, so the
+view sat 120 pt right and 120 pt up. The result: blank header column, transport bar cut off at the
+top, an empty band under the device panel. Offscreen test screenshots could not show it because
+they read back the drawable, not the window. Fix: both frames start at (0, 0). Backing-scale changes
+(moving between displays) were already handled: `contentsScale` and the drawable size are
+re-read every frame.
+Tests:
+- `zig build bench-ui -- --check-layout` (windowed) resizes one live window through 1440×900,
+  2000×1260, 900×600, 2560×1440 and 1280×800. It checks view origin (0,0), view == content,
+  layer == view bounds, drawable == content × scale, and tree bounds for the transport (0,0, full
+  width) and the first track header (x = 0). With the old code it fails "view origin" at every
+  size; now it passes. Sizes above the screen are clamped by macOS (accepted).
+- Headless test 21: tree bounds at 5 sizes and scales (transport at y = 0, header at x = 0, device
+  panel flush with the bottom, background instance = window in px).
+Not tested: a second display with a different backing scale (one display here).

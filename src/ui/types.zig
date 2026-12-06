@@ -43,7 +43,29 @@ pub const Request = union(enum) {
     /// Files dropped on the window (or injected). `paths` stay valid until the next frame.
     /// `track` = track under the drop point (null → new track), `at` = timeline position.
     import: struct { paths: []const []const u8, track: ?core.Id, at: core.Tick },
+
+    // ---- M2
+    /// ⌘K: run the item (⏎ / click). The app maps it: action → its command, device → add_device,
+    /// plugin → add_plugin, track → select/reveal, sound → import at the playhead on `track`.
+    palette_run: struct { section: PaletteSection, key: u64, track: ?core.Id },
+    /// ⌘K result dragged onto the timeline (null track = new track).
+    palette_drop: struct { section: PaletteSection, key: u64, track: ?core.Id, at: core.Tick },
+    /// Preview the selected sound row (D33); `preview_stop` when selection leaves it or ⌘K closes.
+    preview: struct { key: u64 },
+    preview_stop,
+    /// Generic plugin parameter (plugin params are not in core.Project; the app forwards to the
+    /// plugin instance). `gesture` brackets a drag for automation/undo grouping.
+    plugin_param: struct { device: core.Id, param: u32, value: f32, gesture: Gesture },
+    open_plugin_editor: struct { device: core.Id },
+    /// Collaboration (D14/D15): start sharing (app creates the ticket and passes it back in
+    /// `Presence.ticket`), join with a pasted ticket, leave, copy text to the clipboard.
+    share,
+    join: struct { ticket: []const u8 },
+    leave_session,
+    copy_text: struct { text: []const u8 },
 };
+
+pub const Gesture = enum { begin, change, end };
 
 pub const Mods = packed struct(u8) {
     shift: bool = false,
@@ -53,7 +75,7 @@ pub const Mods = packed struct(u8) {
     _pad: u4 = 0,
 };
 
-pub const Key = enum { v, space, delete, backspace, z, t, l, escape, enter, home, left, right, up, down, other };
+pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, escape, enter, home, left, right, up, down, other };
 
 pub const Button = enum { left, right };
 
@@ -67,6 +89,102 @@ pub const Event = union(enum) {
     key: struct { key: Key, mods: Mods = .{} },
     /// Paths are copied into the queue on `inject`.
     file_drop: struct { x: f32, y: f32, paths: []const []const u8 },
+    /// Typed or pasted UTF-8 (only used while a text field has focus). Copied on `inject`.
+    text: struct { text: []const u8 },
+};
+
+// ---- ⌘K palette (D32–D34)
+
+pub const PaletteSection = enum { action, device, plugin, track, sound };
+
+/// Licence classes shown as badges on sound rows (D34). Colours: cc0 → state.play,
+/// cc_by/cc_by_sa → accent, cc_by_nc/other → state.warn (non-commercial/unknown warns on export).
+pub const Licence = enum { cc0, cc_by, cc_by_sa, cc_by_nc, other };
+
+pub const PaletteItem = struct {
+    section: PaletteSection,
+    /// The provider's own key; comes back in palette_run / palette_drop / preview.
+    key: u64,
+    title: []const u8,
+    /// Author for sounds, format for plugins, shortcut or hint for actions.
+    detail: []const u8 = "",
+    licence: ?Licence = null,
+    duration_s: f32 = 0,
+};
+
+/// Strings are copied by the UI; the sink lives only during `query`.
+pub const PaletteSink = struct {
+    ctx: *anyopaque,
+    addFn: *const fn (ctx: *anyopaque, item: PaletteItem) void,
+    pub fn add(s: *const PaletteSink, item: PaletteItem) void {
+        s.addFn(s.ctx, item);
+    }
+};
+
+pub const PaletteProvider = struct {
+    ctx: ?*anyopaque = null,
+    /// Fill `sink` with results for `text` (sections in display order). Called when the text
+    /// changes and whenever `revision` changes (e.g. async sound results arrived).
+    query: *const fn (ctx: ?*anyopaque, text: []const u8, sink: *const PaletteSink) void,
+    revision: *const fn (ctx: ?*anyopaque) u64,
+};
+
+// ---- Plugins
+
+pub const PluginParam = struct {
+    id: u32,
+    name: []const u8,
+    /// Normalised 0..1.
+    value: f32,
+    display: []const u8 = "",
+    /// 0 = continuous; n = n discrete steps.
+    steps: u32 = 0,
+};
+
+/// Generic parameter list of a plugin device (R5: from the host instance).
+pub const PluginParams = struct {
+    ctx: ?*anyopaque = null,
+    count: *const fn (ctx: ?*anyopaque, device: core.Id) u32,
+    get: *const fn (ctx: ?*anyopaque, device: core.Id, index: u32) ?PluginParam,
+};
+
+// ---- Presence (D14, A5)
+
+/// A position in model terms (peers scroll and zoom differently).
+pub const PeerCursor = struct { track: core.Id, tick: core.Tick, y_frac: f32 = 0.5 };
+
+pub const Peer = struct {
+    /// Stable per user identity.
+    id: u64,
+    name: []const u8,
+    /// 1..8 → tokens presence.1..8 (A5: hash of identity, re-picked on collision by collab).
+    color: u8,
+    cursor: ?PeerCursor = null,
+    selected_clips: []const core.Id = &.{},
+    selected_track: ?core.Id = null,
+    /// No input for presence.idle.fade → drawn at 40 % (instant, D36).
+    idle: bool = false,
+};
+
+pub const Presence = struct {
+    peers: []const Peer = &.{},
+    sharing: bool = false,
+    /// Ticket for the Share dialog once the app created it.
+    ticket: ?[]const u8 = null,
+};
+
+/// What this user shows to peers (the app sends it through collab each frame it changes).
+pub const LocalPresence = struct {
+    cursor: ?PeerCursor = null,
+    selected_clips: []const core.Id = &.{},
+    selected_track: ?core.Id = null,
+};
+
+/// Shape evaluation for drawing (`dsp.shaper` should pass its own so UI and audio match;
+/// default: built-in power-curve bend, see shaper_ui.zig).
+pub const ShapeEval = struct {
+    ctx: ?*anyopaque = null,
+    call: *const fn (ctx: ?*anyopaque, shape: *const core.project.Shape, u: f32) f32,
 };
 
 /// One mip level of a media summary (layout of `io.summary.Level`).
@@ -105,4 +223,7 @@ pub const Options = struct {
     theme: []const u8 = "dark",
     summaries: ?SummaryProvider = null,
     response: ?ResponseFn = null,
+    palette: ?PaletteProvider = null,
+    plugin_params: ?PluginParams = null,
+    shape_eval: ?ShapeEval = null,
 };
