@@ -1,0 +1,66 @@
+{
+  "result_count": 4,
+  "page_count": 1,
+  "page_size": 20,
+  "page": 1,
+  "results": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "title": "Test Kick &amp; Snare",
+      "foreign_landing_url": "https://freesound.org/people/test_user_a/sounds/100001",
+      "url": "https://cdn.freesound.org/previews/100/100001_1-hq.mp3",
+      "creator": "test_user_a",
+      "creator_url": "https://freesound.org/people/test_user_a",
+      "license": "cc0",
+      "license_version": "1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "provider": "freesound",
+      "source": "freesound",
+      "category": null,
+      "duration": 441,
+      "filetype": "mp3",
+      "attribution": "\"Test Kick & Snare\" by test_user_a is marked with CC0 1.0.",
+      "alt_files": [{"url": "https://freesound.org/apiv2/sounds/100001/download/", "filetype": "wav"}]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "title": "Test Loop NC",
+      "foreign_landing_url": "https://freesound.org/people/test_user_b/sounds/100002",
+      "url": "https://cdn.freesound.org/previews/100/100002_2-hq.mp3",
+      "creator": "test_user_b",
+      "creator_url": "https://freesound.org/people/test_user_b",
+      "license": "by-nc",
+      "license_version": "4.0",
+      "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+      "source": "freesound",
+      "duration": 4000,
+      "attribution": "\"Test Loop NC\" by test_user_b is licensed under CC BY-NC 4.0.",
+      "alt_files": null
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "title": "Test Field Recording",
+      "foreign_landing_url": "https://commons.wikimedia.org/w/index.php?curid=1000003",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/0/00/Test_field.ogg",
+      "creator": "Test Person C",
+      "creator_url": null,
+      "license": "by-sa",
+      "license_version": "3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source": "wikimedia_audio",
+      "duration": 65000
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "title": "Test Mystery",
+      "foreign_landing_url": "https://example.org/sound/4",
+      "url": "https://example.org/sound/4.wav",
+      "creator": null,
+      "license": "weird",
+      "license_version": null,
+      "license_url": null,
+      "source": "example",
+      "duration": null
+    }
+  ]
+}

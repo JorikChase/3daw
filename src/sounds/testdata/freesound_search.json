@@ -1,0 +1,44 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 100001,
+      "name": "Test Kick & Snare.wav",
+      "username": "test_user_a",
+      "url": "https://freesound.org/people/test_user_a/sounds/100001/",
+      "license": "http://creativecommons.org/publicdomain/zero/1.0/",
+      "duration": 0.441,
+      "bpm": null,
+      "type": "wav",
+      "download": "https://freesound.org/apiv2/sounds/100001/download/",
+      "previews": {
+        "preview-hq-mp3": "https://cdn.freesound.org/previews/100/100001_1-hq.mp3",
+        "preview-lq-mp3": "https://cdn.freesound.org/previews/100/100001_1-lq.mp3",
+        "preview-hq-ogg": "https://cdn.freesound.org/previews/100/100001_1-hq.ogg"
+      }
+    },
+    {
+      "id": 100005,
+      "name": "Test Beat 120",
+      "username": "test_user_d",
+      "url": "https://freesound.org/people/test_user_d/sounds/100005/",
+      "license": "https://creativecommons.org/licenses/by/4.0/",
+      "duration": 8.0,
+      "bpm": 120,
+      "type": "flac",
+      "download": "https://freesound.org/apiv2/sounds/100005/download/",
+      "previews": {"preview-hq-mp3": "https://cdn.freesound.org/previews/100/100005_4-hq.mp3"}
+    },
+    {
+      "id": 100006,
+      "name": "Test Old Sample",
+      "username": "test_user_e",
+      "url": "https://freesound.org/people/test_user_e/sounds/100006/",
+      "license": "Sampling+",
+      "duration": 2.5,
+      "previews": {}
+    }
+  ]
+}

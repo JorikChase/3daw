@@ -13,6 +13,7 @@ pub fn build(b: *std.Build) void {
     @import("src/core/build_part.zig").add(b, &c);
     @import("src/dsp/build_part.zig").add(b, &c);
     @import("src/io/build_part.zig").add(b, &c);
+    @import("src/sounds/build_part.zig").add(b, &c);
     @import("src/engine/build_part.zig").add(b, &c);
     @import("src/mcp/build_part.zig").add(b, &c);
     @import("src/ui/build_part.zig").add(b, &c);

@@ -8,6 +8,7 @@ pub const Ctx = struct {
     core: *std.Build.Module = undefined,
     dsp: *std.Build.Module = undefined,
     io: *std.Build.Module = undefined,
+    sounds: *std.Build.Module = undefined,
     engine: *std.Build.Module = undefined,
     mcp: *std.Build.Module = undefined,
     ui: *std.Build.Module = undefined,
