@@ -52,11 +52,13 @@ const Server = struct {
             last = @atomicLoad(u32, &h.req_seq, .acquire);
             const frames = @min(@atomicLoad(u32, &h.frames, .acquire), h.max_block);
             while (sandbox.ringPop(h)) |p| _ = inst.setParam(p.id, p.value);
+            const np = @min(@atomicLoad(u32, &h.n_pev, .acquire), sandbox.ev_cap);
+            const nm = @min(@atomicLoad(u32, &h.n_mev, .acquire), sandbox.ev_cap);
             for (0..inst.n_in) |c| ins[c] = s.shm.chan(false, c)[0..frames];
             for (0..inst.n_out) |c| outs[c] = s.shm.chan(true, c)[0..frames];
             s.busy.store(1, .seq_cst);
             if (s.paused.load(.seq_cst) == 0) {
-                inst.process(ins[0..@min(inst.n_in, sandbox.max_ch)], outs[0..@min(inst.n_out, sandbox.max_ch)], frames);
+                inst.processEvents(ins[0..@min(inst.n_in, sandbox.max_ch)], outs[0..@min(inst.n_out, sandbox.max_ch)], frames, .{ .params = h.pev[0..np], .mods = h.mev[0..nm] });
             } else for (outs[0..@min(inst.n_out, sandbox.max_ch)]) |o| @memset(o, 0);
             s.busy.store(0, .seq_cst);
             @atomicStore(u32, &h.done_seq, last, .release);
@@ -74,11 +76,17 @@ const Server = struct {
         } else _ = inst.idle();
         @atomicStore(u32, &s.shm.hdr().latency, inst.latency(), .release);
         plugins.editor.pumpEvents();
+        var tb: [64]T.ParamTouch = undefined;
+        while (true) {
+            const n = inst.drainTouches(&tb);
+            for (tb[0..n]) |t| _ = sandbox.touchPush(s.shm.hdr(), t);
+            if (n < tb.len) break;
+        }
     }
 
     fn handle(s: *Server, tag: u8, data: []const u8) !void {
         const fd = 3;
-        if (tag < 1 or tag > @intFromEnum(sandbox.Op.has_editor)) return sandbox.sendMsg(fd, 1, "bad op");
+        if (tag < 1 or tag > @intFromEnum(sandbox.Op.set_editor_size)) return sandbox.sendMsg(fd, 1, "bad op");
         const op: sandbox.Op = @enumFromInt(tag);
         switch (op) {
             .load => {
@@ -128,6 +136,32 @@ const Server = struct {
             .close_editor => {
                 if (s.inst) |inst| inst.closeEditor();
                 try sandbox.sendMsg(fd, 0, "");
+            },
+            .value_to_text => {
+                const inst = s.inst orelse return sandbox.sendMsg(fd, 1, "not loaded");
+                if (data.len < 12) return sandbox.sendMsg(fd, 1, "bad args");
+                var buf: [256]u8 = undefined;
+                const id = std.mem.readInt(u32, data[0..4], .little);
+                const v: f64 = @bitCast(std.mem.readInt(u64, data[4..12], .little));
+                const t = inst.valueToText(id, v, &buf) orelse return sandbox.sendMsg(fd, 1, "no text");
+                try sandbox.sendMsg(fd, 0, t);
+            },
+            .text_to_value => {
+                const inst = s.inst orelse return sandbox.sendMsg(fd, 1, "not loaded");
+                if (data.len < 4) return sandbox.sendMsg(fd, 1, "bad args");
+                const v = inst.textToValue(std.mem.readInt(u32, data[0..4], .little), data[4..]) orelse return sandbox.sendMsg(fd, 1, "not a value");
+                var b: [8]u8 = undefined;
+                std.mem.writeInt(u64, &b, @bitCast(v), .little);
+                try sandbox.sendMsg(fd, 0, &b);
+            },
+            .set_editor_size => {
+                const inst = s.inst orelse return sandbox.sendMsg(fd, 1, "not loaded");
+                if (data.len < 8) return sandbox.sendMsg(fd, 1, "bad args");
+                const sz = inst.setEditorSize(std.mem.readInt(u32, data[0..4], .little), std.mem.readInt(u32, data[4..8], .little));
+                var b: [8]u8 = undefined;
+                std.mem.writeInt(u32, b[0..4], sz[0], .little);
+                std.mem.writeInt(u32, b[4..8], sz[1], .little);
+                try sandbox.sendMsg(fd, 0, &b);
             },
             .quit => return error.Quit,
         }

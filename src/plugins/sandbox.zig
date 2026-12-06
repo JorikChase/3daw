@@ -18,6 +18,8 @@ pub const magic: u32 = 0x3DA0_5B0F;
 
 pub const Item = extern struct { id: u32, _pad: u32 = 0, value: f64 };
 pub const ring_cap = 512;
+pub const ev_cap = 512;
+pub const touch_cap = 512;
 
 /// Lives at the start of the shared mapping. Fields are accessed with @atomicLoad/@atomicStore.
 pub const Header = extern struct {
@@ -33,9 +35,32 @@ pub const Header = extern struct {
     latency: u32 = 0,
     q_head: u32 = 0,
     q_tail: u32 = 0,
-    _pad: [4]u32 = @splat(0),
+    n_pev: u32 = 0,
+    n_mev: u32 = 0,
+    /// Child → parent ring of editor edits (touches).
+    t_head: u32 = 0,
+    t_tail: u32 = 0,
     q: [ring_cap]Item = undefined,
+    pev: [ev_cap]T.ParamEvent = undefined,
+    mev: [ev_cap]T.ModEvent = undefined,
+    touches: [touch_cap]T.ParamTouch = undefined,
 };
+
+/// Child main thread → parent main thread.
+pub fn touchPush(h: *Header, t: T.ParamTouch) bool {
+    const tl = @atomicLoad(u32, &h.t_tail, .monotonic);
+    if (tl -% ld(&h.t_head) >= touch_cap) return false;
+    h.touches[tl % touch_cap] = t;
+    st(&h.t_tail, tl +% 1);
+    return true;
+}
+pub fn touchPop(h: *Header) ?T.ParamTouch {
+    const hd = @atomicLoad(u32, &h.t_head, .monotonic);
+    if (hd == ld(&h.t_tail)) return null;
+    const t = h.touches[hd % touch_cap];
+    st(&h.t_head, hd +% 1);
+    return t;
+}
 
 pub fn shmSize(max_block: u32) usize {
     const hdr = std.mem.alignForward(usize, @sizeOf(Header), 64);
@@ -90,7 +115,7 @@ pub fn ringPop(h: *Header) ?Item {
 }
 
 // ------------------------------------------------------------------ control protocol
-pub const Op = enum(u8) { load = 1, get_state, set_state, params, open_editor, close_editor, quit, has_editor };
+pub const Op = enum(u8) { load = 1, get_state, set_state, params, open_editor, close_editor, quit, has_editor, value_to_text, text_to_value, set_editor_size };
 
 pub fn sendMsg(fd: c_int, tag: u8, payload: []const u8) !void {
     var h: [5]u8 = undefined;
@@ -254,7 +279,7 @@ pub const Client = struct {
     }
 
     /// Audio thread. Returns false (caller outputs silence) on a crash or a missed deadline.
-    pub fn run(self: *Client, frames: u32, q: *T.ParamQueue) bool {
+    pub fn run(self: *Client, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, base: u32) bool {
         if (self.crashed.load(.acquire)) {
             while (q.pop()) |_| {}
             return false;
@@ -266,6 +291,12 @@ pub const Client = struct {
             return false;
         }
         while (q.pop()) |it| _ = ringPush(h, .{ .id = it.id, .value = it.value });
+        const np = @min(pev.len, ev_cap);
+        const nm = @min(mev.len, ev_cap);
+        for (pev[0..np], h.pev[0..np]) |e, *d| d.* = .{ .offset = e.offset -| base, .param = e.param, .value = e.value };
+        for (mev[0..nm], h.mev[0..nm]) |e, *d| d.* = .{ .offset = e.offset -| base, .param = e.param, .amount = e.amount };
+        st(&h.n_pev, @intCast(np));
+        st(&h.n_mev, @intCast(nm));
         st(&h.frames, frames);
         st(&h.req_seq, seq +% 1);
         if (@atomicRmw(u32, &h.child_waiting, .Xchg, 0, .acq_rel) == 1) _ = sys.sem_post(self.sem);
@@ -290,6 +321,13 @@ pub const Client = struct {
             std.atomic.spinLoopHint();
         }
         return true;
+    }
+
+    /// Main thread: editor edits forwarded by the child.
+    pub fn drainTouches(self: *Client, out: []T.ParamTouch) usize {
+        var n: usize = 0;
+        while (n < out.len) : (n += 1) out[n] = touchPop(self.shm.hdr()) orelse break;
+        return n;
     }
 
     pub fn latency(self: *Client) u32 {

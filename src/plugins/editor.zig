@@ -104,3 +104,72 @@ pub const Window = struct {
         msg(void, w.win, "autorelease", .{});
     }
 };
+
+const Rect = @import("types.zig").Rect;
+
+/// A plain container NSView we own inside a host-provided parent (docked editors, D54).
+/// The plugin's view is attached to it at (0, 0); moving/resizing the dock moves this view.
+pub const View = struct {
+    view: id,
+    parent: id,
+
+    fn frameFor(parent: id, r: Rect) CGRect {
+        const flipped = msg(bool, parent, "isFlipped", .{});
+        const pb = msg(CGRect, parent, "bounds", .{});
+        const y = if (flipped) r.y else pb.size.height - r.y - r.h;
+        return .{ .origin = .{ .x = r.x, .y = y }, .size = .{ .width = r.w, .height = r.h } };
+    }
+
+    pub fn create(parent: *anyopaque, r: Rect) View {
+        const pool = objc_autoreleasePoolPush();
+        defer objc_autoreleasePoolPop(pool);
+        const v = msg(id, msg(id, objc_getClass("NSView"), "alloc", .{}), "initWithFrame:", .{frameFor(parent, r)});
+        msg(void, parent, "addSubview:", .{v});
+        return .{ .view = v, .parent = parent };
+    }
+
+    pub fn nsView(v: View) ?*anyopaque {
+        return v.view;
+    }
+
+    pub fn setRect(v: View, r: Rect) void {
+        msg(void, v.view, "setFrame:", .{frameFor(v.parent, r)});
+    }
+
+    /// Current size (points).
+    pub fn size(v: View) [2]f64 {
+        const f = msg(CGRect, v.view, "frame", .{});
+        return .{ f.size.width, f.size.height };
+    }
+
+    /// Keeps the top-left corner, changes the size (plugin-initiated resize).
+    pub fn setSize(v: View, w: f64, h: f64) void {
+        const f = msg(CGRect, v.view, "frame", .{});
+        const flipped = msg(bool, v.parent, "isFlipped", .{});
+        const top = if (flipped) f.origin.y else f.origin.y + f.size.height;
+        const y = if (flipped) top else top - h;
+        msg(void, v.view, "setFrame:", .{CGRect{ .origin = .{ .x = f.origin.x, .y = y }, .size = .{ .width = w, .height = h } }});
+    }
+
+    pub fn destroy(v: View) void {
+        msg(void, v.view, "removeFromSuperview", .{});
+        msg(void, v.view, "autorelease", .{});
+    }
+};
+
+/// The plugin's own view inside `container` (first subview), resized to w×h; used for CLAP,
+/// where the plugin creates a child view that we size explicitly.
+pub fn firstSubviewSize(container: *anyopaque) ?[2]f64 {
+    const subs = msg(id, container, "subviews", .{});
+    if (msg(u64, subs, "count", .{}) == 0) return null;
+    const v = msg(id, subs, "objectAtIndex:", .{@as(u64, 0)});
+    const f = msg(CGRect, v, "frame", .{});
+    return .{ f.size.width, f.size.height };
+}
+
+/// Window helpers for floating editors.
+pub fn windowContentSize(w: Window) [2]f64 {
+    const cv = msg(id, w.win, "contentView", .{});
+    const f = msg(CGRect, cv, "frame", .{});
+    return .{ f.size.width, f.size.height };
+}

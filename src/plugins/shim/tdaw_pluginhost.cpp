@@ -13,6 +13,7 @@
 
 #if JUCE_MAC
  #include <CoreFoundation/CoreFoundation.h>
+ #include <AudioToolbox/AudioToolbox.h>
 #endif
 #include <atomic>
 #include <cstring>
@@ -151,8 +152,21 @@ struct tdaw_host
     }
 };
 
+namespace { thread_local bool tlHostSet = false; }   // our own setValue calls: not a touch
+
+struct tdaw_plugin;
+static bool auRange (tdaw_plugin* p, int idx, float& mn, float& mx);
+
 struct tdaw_plugin : private AudioProcessorListener
+#if TDAW_WITH_EDITOR
+                   , public ComponentListener
+#endif
 {
+    tdaw_touch_cb touchCb = nullptr;
+    void* touchCtx = nullptr;
+    std::atomic<int32_t> resized { 0 };
+    std::atomic<int32_t> resizedW { 0 }, resizedH { 0 };
+    bool hostSizing = false;
     tdaw_host* host = nullptr;
     std::unique_ptr<AudioPluginInstance> inst;
     MidiBuffer midi;
@@ -178,7 +192,26 @@ struct tdaw_plugin : private AudioProcessorListener
     }
 
     // AudioProcessorListener — may arrive on the audio thread: only set atomic bits.
-    void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
+    void audioProcessorParameterChanged (AudioProcessor*, int idx, float v) override
+    {
+        if (! tlHostSet && touchCb != nullptr) touchCb (touchCtx, idx, v, 1);
+    }
+    void audioProcessorParameterChangeGestureBegin (AudioProcessor*, int idx) override { gesture (idx, 0); }
+    void audioProcessorParameterChangeGestureEnd (AudioProcessor*, int idx) override { gesture (idx, 2); }
+    void gesture (int idx, int32_t phase)
+    {
+        if (tlHostSet || touchCb == nullptr) return;
+        auto* prm = inst->getHostedParameter (idx);
+        touchCb (touchCtx, idx, prm != nullptr ? prm->getValue() : 0.0f, phase);
+    }
+   #if TDAW_WITH_EDITOR
+    void componentMovedOrResized (Component& c, bool, bool wasResized) override
+    {
+        if (! wasResized || hostSizing) return;
+        resizedW = c.getWidth(); resizedH = c.getHeight();
+        resized = 1;
+    }
+   #endif
     void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override
     {
         uint32_t bits = 0;
@@ -333,11 +366,103 @@ void tdaw_plugin_process (tdaw_plugin* p, float* const* ch, int32_t numCh, int32
                           const tdaw_midi_event* ev, int32_t numEv)
 {
     if (p == nullptr || ch == nullptr) return;
-    AudioBuffer<float> buf (ch, numCh, numFrames);   // refers to caller memory, no copy/alloc (<=32 ch)
+    juce::AudioBuffer<float> buf (ch, numCh, numFrames);   // refers to caller memory, no copy/alloc (<=32 ch)
     p->midi.clear();
     for (int32_t e = 0; e < numEv; ++e)
         p->midi.addEvent (ev[e].bytes, ev[e].size, ev[e].frame);
     p->inst->processBlock (buf, p->midi);
+}
+
+void tdaw_plugin_process_events (tdaw_plugin* p, float* const* ch, int32_t numCh, int32_t numFrames,
+                                 const tdaw_midi_event* ev, int32_t numEv,
+                                 const tdaw_param_event* pe, int32_t numPe)
+{
+    if (p == nullptr || ch == nullptr) return;
+    const auto& params = p->inst->getParameters();
+    int32_t e = 0, m = 0, start = 0;
+    while (start < numFrames)
+    {
+        // apply every event due at `start`, then run up to the next event frame
+        tlHostSet = true;
+        while (e < numPe && pe[e].frame <= start)
+        {
+            if (pe[e].index >= 0 && pe[e].index < params.size())
+                params.getUnchecked (pe[e].index)->setValue (pe[e].normalized);
+            ++e;
+        }
+        tlHostSet = false;
+        int32_t end = numFrames;
+        if (e < numPe && pe[e].frame < end) end = pe[e].frame;
+        juce::AudioBuffer<float> buf (ch, numCh, start, end - start);   // view into caller memory
+        p->midi.clear();
+        while (m < numEv && ev[m].frame < end)
+        {
+            p->midi.addEvent (ev[m].bytes, ev[m].size, jmax (0, ev[m].frame - start));
+            ++m;
+        }
+        p->inst->processBlock (buf, p->midi);
+        start = end;
+    }
+}
+
+void tdaw_plugin_set_touch_callback (tdaw_plugin* p, tdaw_touch_cb cb, void* ctx)
+{
+    if (p == nullptr) return;
+    p->touchCb = cb; p->touchCtx = ctx;
+}
+
+void tdaw_plugin_param_gesture (tdaw_plugin* p, int32_t idx, float v)
+{
+    if (p == nullptr) return;
+    if (auto* prm = p->inst->getHostedParameter (idx))
+    {
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost (v);
+        prm->endChangeGesture();
+    }
+}
+
+int32_t tdaw_plugin_param_from_text (tdaw_plugin* p, int32_t idx, const char* text, float* out)
+{
+    if (p == nullptr || text == nullptr || out == nullptr) return TDAW_E_ARG;
+    auto* prm = p->inst->getHostedParameter (idx);
+    if (prm == nullptr) return TDAW_E_NOTFOUND;
+    auto t = String::fromUTF8 (text);
+    float v = prm->getValueForText (t);
+    float mn, mx;
+    if (auRange (p, idx, mn, mx))
+    {
+        // JUCE's AU parameter falls back to parsing a *plain* number when the AU has no
+        // ValueFromString: accept its result only if it renders back to the same number.
+        const bool consistent = v >= 0.0f && v <= 1.0f
+                             && std::abs (prm->getText (v, 64).getFloatValue() - t.getFloatValue()) <= 1e-3f * jmax (1.0f, std::abs (t.getFloatValue()));
+        if (! consistent) v = jlimit (0.0f, 1.0f, (t.getFloatValue() - mn) / (mx - mn));
+    }
+    *out = v;
+    return TDAW_OK;
+}
+
+static bool auRange (tdaw_plugin* p, int idx, float& mn, float& mx)
+{
+   #if JUCE_MAC
+    if (p == nullptr || p->inst->getPluginDescription().pluginFormatName != "AudioUnit") return false;
+    auto* client = p->inst->getAudioUnitClient();
+    if (client == nullptr) return false;
+    auto au = (AudioUnit) client->getAudioUnitHandle();
+    auto* prm = p->inst->getHostedParameter (idx);
+    if (au == nullptr || prm == nullptr) return false;
+    auto pid = prm->getParameterID();
+    if (! pid.containsOnly ("0123456789")) return false;
+    AudioUnitParameterInfo info {};
+    UInt32 sz = sizeof (info);
+    if (AudioUnitGetProperty (au, kAudioUnitProperty_ParameterInfo, kAudioUnitScope_Global,
+                              (AudioUnitElement) pid.getLargeIntValue(), &info, &sz) != noErr) return false;
+    mn = info.minValue; mx = info.maxValue;
+    return mx > mn;
+   #else
+    (void) p; (void) idx; (void) mn; (void) mx;
+    return false;
+   #endif
 }
 
 float tdaw_plugin_param_get_rt (tdaw_plugin* p, int32_t idx)
@@ -351,7 +476,11 @@ void tdaw_plugin_param_set_rt (tdaw_plugin* p, int32_t idx, float v)
 {
     if (p == nullptr) return;
     if (auto* prm = p->inst->getHostedParameter (idx))
+    {
+        tlHostSet = true;
         prm->setValue (v);
+        tlHostSet = false;
+    }
 }
 
 int32_t tdaw_plugin_num_params (tdaw_plugin* p) { return p ? p->inst->getParameters().size() : 0; }
@@ -369,6 +498,9 @@ int32_t tdaw_plugin_param_info (tdaw_plugin* p, int32_t idx, tdaw_param_info* o)
     o->automatable = prm->isAutomatable() ? 1 : 0;
     auto pid = prm->getParameterID();
     o->id = pid.isNotEmpty() && pid.containsOnly ("0123456789") ? (uint32_t) pid.getLargeIntValue() : (uint32_t) idx;
+    o->plain_min = 0.0f; o->plain_max = 1.0f;
+    float mn, mx;
+    if (auRange (p, idx, mn, mx)) { o->plain_min = mn; o->plain_max = mx; }
     return TDAW_OK;
 }
 
@@ -409,7 +541,9 @@ int32_t tdaw_editor_open (tdaw_plugin* p, void* parent, int32_t* w, int32_t* h)
         p->editor.reset (p->inst->createEditorAndMakeActive());
     if (p->editor == nullptr) return TDAW_E_LOAD;
     p->editor->setOpaque (true);
+    p->editor->setTopLeftPosition (0, 0);
     p->editor->addToDesktop (0, parent);          // native child of our Zig-owned NSView/HWND
+    p->editor->addComponentListener (p);
     p->editor->setVisible (true);
     if (w) *w = p->editor->getWidth();
     if (h) *h = p->editor->getHeight();
@@ -423,10 +557,34 @@ int32_t tdaw_editor_open (tdaw_plugin* p, void* parent, int32_t* w, int32_t* h)
 void tdaw_editor_close (tdaw_plugin* p)
 {
    #if TDAW_WITH_EDITOR
-    if (p) p->editor.reset();
+    if (p && p->editor) { p->editor->removeComponentListener (p); p->editor.reset(); }
    #else
     (void) p;
    #endif
+}
+
+int32_t tdaw_editor_set_size (tdaw_plugin* p, int32_t w, int32_t h, int32_t* ow, int32_t* oh)
+{
+   #if TDAW_WITH_EDITOR
+    if (p == nullptr || p->editor == nullptr) return TDAW_E_ARG;
+    p->hostSizing = true;
+    if (p->editor->isResizable()) p->editor->setSize (w, h);
+    p->hostSizing = false;
+    if (ow) *ow = p->editor->getWidth();
+    if (oh) *oh = p->editor->getHeight();
+    return TDAW_OK;
+   #else
+    (void) p; (void) w; (void) h; (void) ow; (void) oh;
+    return TDAW_E_FORMAT;
+   #endif
+}
+
+int32_t tdaw_editor_take_resize (tdaw_plugin* p, int32_t* w, int32_t* h)
+{
+    if (p == nullptr || p->resized.exchange (0) == 0) return 0;
+    if (w) *w = p->resizedW;
+    if (h) *h = p->resizedH;
+    return 1;
 }
 
 } // extern "C"

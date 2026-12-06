@@ -8,7 +8,7 @@ const paths = @import("paths.zig");
 
 pub const FORMAT_VST3: c_int = 1;
 pub const FORMAT_AU: c_int = 2;
-pub const ABI_VERSION = 2;
+pub const ABI_VERSION = 3;
 
 pub const Desc = extern struct {
     name: [128]u8 = @splat(0),
@@ -31,9 +31,13 @@ pub const ParamInfo = extern struct {
     num_steps: i32,
     automatable: i32,
     id: u32,
+    plain_min: f32,
+    plain_max: f32,
 };
 
 pub const MidiEvent = extern struct { frame: i32, bytes: [3]u8, size: u8 };
+pub const ParamEv = extern struct { frame: i32, index: i32, normalized: f32 };
+pub const TouchCb = *const fn (ctx: ?*anyopaque, index: i32, normalized: f32, phase: i32) callconv(.c) void;
 
 pub const HostH = opaque {};
 pub const PluginH = opaque {};
@@ -58,6 +62,13 @@ pub const Api = struct {
     tdaw_plugin_latency_samples: *const fn (*PluginH) callconv(.c) i32,
     tdaw_plugin_tail_seconds: *const fn (*PluginH) callconv(.c) f64,
     tdaw_plugin_process: *const fn (*PluginH, [*]const [*]f32, i32, i32, ?[*]const MidiEvent, i32) callconv(.c) void,
+    tdaw_plugin_process_events: *const fn (*PluginH, [*]const [*]f32, i32, i32, ?[*]const MidiEvent, i32, ?[*]const ParamEv, i32) callconv(.c) void,
+    tdaw_plugin_set_touch_callback: *const fn (*PluginH, ?TouchCb, ?*anyopaque) callconv(.c) void,
+    tdaw_plugin_param_gesture: *const fn (*PluginH, i32, f32) callconv(.c) void,
+    tdaw_plugin_param_text: *const fn (*PluginH, i32, f32, [*]u8, i32) callconv(.c) i32,
+    tdaw_plugin_param_from_text: *const fn (*PluginH, i32, [*:0]const u8, *f32) callconv(.c) i32,
+    tdaw_editor_set_size: *const fn (*PluginH, i32, i32, *i32, *i32) callconv(.c) i32,
+    tdaw_editor_take_resize: *const fn (*PluginH, *i32, *i32) callconv(.c) i32,
     tdaw_plugin_param_get_rt: *const fn (*PluginH, i32) callconv(.c) f32,
     tdaw_plugin_param_set_rt: *const fn (*PluginH, i32, f32) callconv(.c) void,
     tdaw_plugin_num_params: *const fn (*PluginH) callconv(.c) i32,
@@ -123,6 +134,8 @@ pub fn auUid(identifier: []const u8, out: []u8) []const u8 {
 const T = @import("types.zig");
 const editor = @import("editor.zig");
 
+pub const max_events = 1024;
+
 pub const Inst = struct {
     gpa: std.mem.Allocator,
     a: *const Api,
@@ -133,19 +146,42 @@ pub const Inst = struct {
     max_block: u32,
     bufs: []f32,
     ptrs: [][*]f32,
-    /// (param id, shim index) sorted by id, for the audio thread's lookups.
-    ids: []IdIdx,
+    /// Sorted by id (→ shim index); audio thread reads only.
+    slots: []T.ParamSlot,
+    /// By shim index.
+    idx_to_id: []u32,
+    /// Base (automation / host / editor) value per index, normalised f32 bits; any thread.
+    base: []std.atomic.Value(u32),
+    /// Modulation offset per index (audio thread only).
+    mod: []f32,
+    /// Last value the host sent per index (f32 bits): edits that echo it back are not touches.
+    host_val: []std.atomic.Value(u32),
+    touches: *T.TouchQueue,
+    ev: [max_events]ParamEv = undefined,
     latency_changed: std.atomic.Value(bool) = .init(false),
     window: ?editor.Window = null,
-
-    const IdIdx = struct { id: u32, idx: i32 };
+    dock: ?editor.View = null,
+    resize_req: std.atomic.Value(u64) = .init(0),
 
     fn onChange(ctx: ?*anyopaque, _: ?*PluginH, kind: i32) callconv(.c) void {
         const self: *Inst = @ptrCast(@alignCast(ctx.?));
         if (kind == 1) self.latency_changed.store(true, .release);
     }
 
-    pub fn create(gpa: std.mem.Allocator, info: T.Info, sr: f64, max_block: u32, offline: bool) !*Inst {
+    /// Plugin-side edits (editor knob, automation from the plugin's own UI). Any thread.
+    fn onTouch(ctx: ?*anyopaque, index: i32, v: f32, phase: i32) callconv(.c) void {
+        const self: *Inst = @ptrCast(@alignCast(ctx.?));
+        if (index < 0 or index >= self.idx_to_id.len) return;
+        const i: usize = @intCast(index);
+        if (phase == 1) {
+            const hv: f32 = @bitCast(self.host_val[i].load(.acquire));
+            if (@abs(hv - v) < 1e-6) return; // our own set, echoed back (AU notifies async)
+            self.base[i].store(@bitCast(v), .release);
+        }
+        _ = self.touches.push(.{ .param = self.idx_to_id[i], .value = v, .phase = @enumFromInt(@as(u8, @intCast(std.math.clamp(phase, 0, 2)))) });
+    }
+
+    pub fn create(gpa: std.mem.Allocator, info: T.Info, sr: f64, max_block: u32, offline: bool, touches: *T.TouchQueue) !*Inst {
         const a = api() orelse return error.FormatUnavailable;
         const h = host() orelse return error.FormatUnavailable;
         var desc: Desc = .{};
@@ -180,33 +216,54 @@ pub const Inst = struct {
         const n_in: u32 = @intCast(@max(0, a.tdaw_plugin_num_inputs(p)));
         const n_out: u32 = @intCast(@max(0, a.tdaw_plugin_num_outputs(p)));
         const nch = @max(1, @max(n_in, n_out));
-        self.* = .{ .gpa = gpa, .a = a, .p = p, .n_in = n_in, .n_out = n_out, .nch = nch, .max_block = max_block, .bufs = &.{}, .ptrs = &.{}, .ids = &.{} };
+        const np: usize = @intCast(@max(0, a.tdaw_plugin_num_params(p)));
+        self.* = .{ .gpa = gpa, .a = a, .p = p, .n_in = n_in, .n_out = n_out, .nch = nch, .max_block = max_block, .bufs = &.{}, .ptrs = &.{}, .slots = &.{}, .idx_to_id = &.{}, .base = &.{}, .mod = &.{}, .host_val = &.{}, .touches = touches };
+        errdefer self.freeArrays();
         self.bufs = try gpa.alloc(f32, @as(usize, nch) * max_block);
         @memset(self.bufs, 0);
         self.ptrs = try gpa.alloc([*]f32, nch);
         for (self.ptrs, 0..) |*q, c| q.* = self.bufs[c * max_block ..].ptr;
-        const np: usize = @intCast(@max(0, a.tdaw_plugin_num_params(p)));
-        self.ids = try gpa.alloc(IdIdx, np);
-        for (self.ids, 0..) |*x, i| {
+        self.slots = try gpa.alloc(T.ParamSlot, np);
+        self.idx_to_id = try gpa.alloc(u32, np);
+        self.base = try gpa.alloc(std.atomic.Value(u32), np);
+        self.mod = try gpa.alloc(f32, np);
+        self.host_val = try gpa.alloc(std.atomic.Value(u32), np);
+        for (0..np) |i| {
             var pi: ParamInfo = undefined;
-            x.* = .{ .id = @intCast(i), .idx = @intCast(i) };
-            if (a.tdaw_plugin_param_info(p, @intCast(i), &pi) == 0) x.id = pi.id;
-        }
-        std.mem.sort(IdIdx, self.ids, {}, struct {
-            fn lt(_: void, l: IdIdx, r: IdIdx) bool {
-                return l.id < r.id;
+            var id: u32 = @intCast(i);
+            var steps: i32 = 0;
+            if (a.tdaw_plugin_param_info(p, @intCast(i), &pi) == 0) {
+                id = pi.id;
+                steps = pi.num_steps;
             }
-        }.lt);
+            self.slots[i] = .{ .id = id, .index = @intCast(i), .stepped = steps > 1 and steps < 0x7fffffff };
+            self.idx_to_id[i] = id;
+            const v = a.tdaw_plugin_param_get_rt(p, @intCast(i));
+            self.base[i] = .init(@bitCast(v));
+            self.host_val[i] = .init(@bitCast(@as(f32, -1)));
+            self.mod[i] = 0;
+        }
+        T.sortSlots(self.slots);
         a.tdaw_plugin_set_change_callback(p, onChange, self);
+        a.tdaw_plugin_set_touch_callback(p, onTouch, self);
         return self;
+    }
+
+    fn freeArrays(self: *Inst) void {
+        self.gpa.free(self.bufs);
+        self.gpa.free(self.ptrs);
+        self.gpa.free(self.slots);
+        self.gpa.free(self.idx_to_id);
+        self.gpa.free(self.base);
+        self.gpa.free(self.mod);
+        self.gpa.free(self.host_val);
     }
 
     pub fn destroy(self: *Inst) void {
         self.closeEditor();
+        self.a.tdaw_plugin_set_touch_callback(self.p, null, null);
         self.a.tdaw_plugin_destroy(self.p);
-        self.gpa.free(self.bufs);
-        self.gpa.free(self.ptrs);
-        self.gpa.free(self.ids);
+        self.freeArrays();
         self.gpa.destroy(self);
     }
 
@@ -217,23 +274,49 @@ pub const Inst = struct {
         return self.ptrs[0..self.n_out];
     }
 
-    fn indexOf(self: *const Inst, id: u32) ?i32 {
-        var lo: usize = 0;
-        var hi: usize = self.ids.len;
-        while (lo < hi) {
-            const mid = (lo + hi) / 2;
-            if (self.ids[mid].id == id) return self.ids[mid].idx;
-            if (self.ids[mid].id < id) lo = mid + 1 else hi = mid;
-        }
-        return null;
+    fn indexOf(self: *const Inst, id: u32) ?usize {
+        const si = T.findSlot(self.slots, id) orelse return null;
+        return @intCast(self.slots[si].index);
     }
 
-    /// Audio thread, in place over `ptrs` (inputs then outputs share channels).
-    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue) void {
-        while (q.pop()) |it| if (self.indexOf(it.id)) |idx| self.a.tdaw_plugin_param_set_rt(self.p, idx, @floatCast(it.value));
-        // channels beyond the inputs (extra output channels) start silent
+    fn emit(self: *Inst, n: *usize, frame: u32, idx: usize) void {
+        if (n.* >= max_events) return;
+        const b: f32 = @bitCast(self.base[idx].load(.monotonic));
+        const v = std.math.clamp(b + self.mod[idx], 0, 1);
+        self.host_val[idx].store(@bitCast(v), .release);
+        self.ev[n.*] = .{ .frame = @intCast(frame), .index = @intCast(idx), .normalized = v };
+        n.* += 1;
+    }
+
+    /// Audio thread, in place over `ptrs` (inputs then outputs share channels). Automation and
+    /// modulation (base + offset, D52) become timed parameter events; the shim splits the block.
+    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, base_off: u32) void {
+        var n: usize = 0;
+        while (q.pop()) |it| if (self.indexOf(it.id)) |idx| {
+            self.base[idx].store(@bitCast(@as(f32, @floatCast(it.value))), .monotonic);
+            self.emit(&n, 0, idx);
+        };
+        var a: usize = 0;
+        var b: usize = 0;
+        while (a < pev.len or b < mev.len) {
+            const take_param = b >= mev.len or (a < pev.len and pev[a].offset <= mev[b].offset);
+            if (take_param) {
+                const e = pev[a];
+                a += 1;
+                const idx = self.indexOf(e.param) orelse continue;
+                self.base[idx].store(@bitCast(e.value), .monotonic);
+                self.emit(&n, @min(e.offset -| base_off, frames - 1), idx);
+            } else {
+                const e = mev[b];
+                b += 1;
+                const idx = self.indexOf(e.param) orelse continue;
+                if (self.mod[idx] == e.amount) continue;
+                self.mod[idx] = e.amount;
+                self.emit(&n, @min(e.offset -| base_off, frames - 1), idx);
+            }
+        }
         for (self.ptrs[self.n_in..]) |c| @memset(c[0..frames], 0);
-        self.a.tdaw_plugin_process(self.p, self.ptrs.ptr, @intCast(self.nch), @intCast(frames), null, 0);
+        self.a.tdaw_plugin_process_events(self.p, self.ptrs.ptr, @intCast(self.nch), @intCast(frames), null, 0, &self.ev, @intCast(n));
     }
 
     pub fn latency(self: *Inst) u32 {
@@ -243,6 +326,13 @@ pub const Inst = struct {
     pub fn idle(self: *Inst) bool {
         pump(0);
         if (self.window) |w| if (!w.isVisible()) self.closeEditor();
+        var w: i32 = 0;
+        var h: i32 = 0;
+        if ((self.window != null or self.dock != null) and self.a.tdaw_editor_take_resize(self.p, &w, &h) != 0 and w > 0 and h > 0) {
+            if (self.window) |win| win.setContentSize(@intCast(w), @intCast(h));
+            if (self.dock) |v| v.setSize(@floatFromInt(w), @floatFromInt(h));
+            self.resize_req.store((@as(u64, @intCast(w)) << 32) | @as(u64, @intCast(h)), .release);
+        }
         return self.latency_changed.swap(false, .acq_rel);
     }
 
@@ -252,16 +342,41 @@ pub const Inst = struct {
         for (0..n) |i| {
             var pi: ParamInfo = undefined;
             if (self.a.tdaw_plugin_param_info(self.p, @intCast(i), &pi) != 0) continue;
-            const steps: u32 = if (pi.num_steps > 0 and pi.num_steps < 0x7fffffff) @intCast(pi.num_steps - 1) else 0;
+            const steps: u32 = if (pi.num_steps > 1 and pi.num_steps < 0x7fffffff) @intCast(pi.num_steps - 1) else 0;
             try out.append(arena, .{
                 .id = pi.id,
                 .name = try arena.dupe(u8, zstr(&pi.name)),
                 .default = pi.default_normalized,
                 .value = self.a.tdaw_plugin_param_get_rt(self.p, @intCast(i)),
                 .steps = steps,
+                .automatable = pi.automatable != 0,
+                .plain_min = pi.plain_min,
+                .plain_max = pi.plain_max,
             });
         }
         return out.toOwnedSlice(arena);
+    }
+
+    pub fn valueToText(self: *Inst, id: u32, norm: f64, buf: []u8) ?[]const u8 {
+        const idx = self.indexOf(id) orelse return null;
+        if (buf.len < 2) return null;
+        if (self.a.tdaw_plugin_param_text(self.p, @intCast(idx), @floatCast(norm), buf.ptr, @intCast(buf.len)) != 0) return null;
+        return zstr(buf);
+    }
+
+    pub fn textToValue(self: *Inst, id: u32, text: []const u8) ?f64 {
+        const idx = self.indexOf(id) orelse return null;
+        var z: [256]u8 = undefined;
+        sys.copyZ(&z, text);
+        var v: f32 = 0;
+        if (self.a.tdaw_plugin_param_from_text(self.p, @intCast(idx), @ptrCast(&z), &v) != 0) return null;
+        return v;
+    }
+
+    /// Test hook: an edit through the same listener path a plugin editor uses.
+    pub fn simulateEditorEdit(self: *Inst, id: u32, norm: f32) void {
+        const idx = self.indexOf(id) orelse return;
+        self.a.tdaw_plugin_param_gesture(self.p, @intCast(idx), norm);
     }
 
     pub fn getState(self: *Inst, gpa: std.mem.Allocator) ![]u8 {
@@ -277,14 +392,17 @@ pub const Inst = struct {
         const empty = [_]u8{0};
         const ptr: [*]const u8 = if (data.len > 0) data.ptr else &empty;
         if (self.a.tdaw_plugin_set_state(self.p, ptr, @intCast(data.len)) != 0) return error.StateFailed;
+        for (self.base, 0..) |*b, i| b.store(@bitCast(self.a.tdaw_plugin_param_get_rt(self.p, @intCast(i))), .release);
     }
+
+    // ---- editor (main thread)
 
     pub fn hasEditor(self: *Inst) bool {
         return self.a.tdaw_plugin_has_editor(self.p) != 0;
     }
 
     pub fn openEditor(self: *Inst, title: []const u8) !void {
-        if (self.window != null) return;
+        if (self.window != null or self.dock != null) return;
         if (!self.hasEditor()) return error.NoEditor;
         const win = editor.Window.create(title, 400, 300);
         var w: i32 = 0;
@@ -298,11 +416,46 @@ pub const Inst = struct {
         self.window = win;
     }
 
-    pub fn closeEditor(self: *Inst) void {
-        if (self.window) |w| {
-            self.a.tdaw_editor_close(self.p);
-            w.destroy();
+    pub fn openEditorInView(self: *Inst, parent: *anyopaque, r: T.Rect) !void {
+        if (self.window != null or self.dock != null) return error.AlreadyOpen;
+        if (!self.hasEditor()) return error.NoEditor;
+        const v = editor.View.create(parent, r);
+        var w: i32 = 0;
+        var h: i32 = 0;
+        if (self.a.tdaw_editor_open(self.p, v.nsView(), &w, &h) != 0) {
+            v.destroy();
+            return error.NoEditor;
         }
+        self.dock = v;
+        _ = self.setEditorSize(@intFromFloat(@max(1, r.w)), @intFromFloat(@max(1, r.h)));
+    }
+
+    pub fn setEditorSize(self: *Inst, w: u32, h: u32) [2]u32 {
+        var ow: i32 = @intCast(w);
+        var oh: i32 = @intCast(h);
+        _ = self.a.tdaw_editor_set_size(self.p, @intCast(w), @intCast(h), &ow, &oh);
+        const sz = [2]u32{ @intCast(@max(1, ow)), @intCast(@max(1, oh)) };
+        if (self.dock) |v| v.setSize(@floatFromInt(sz[0]), @floatFromInt(sz[1]));
+        if (self.window) |win| win.setContentSize(sz[0], sz[1]);
+        return sz;
+    }
+
+    pub fn setEditorRect(self: *Inst, r: T.Rect) [2]u32 {
+        if (self.dock) |v| v.setRect(r);
+        return self.setEditorSize(@intFromFloat(@max(1, r.w)), @intFromFloat(@max(1, r.h)));
+    }
+
+    pub fn takeResize(self: *Inst) ?[2]u32 {
+        const v = self.resize_req.swap(0, .acq_rel);
+        if (v == 0) return null;
+        return .{ @intCast(v >> 32), @intCast(v & 0xffff_ffff) };
+    }
+
+    pub fn closeEditor(self: *Inst) void {
+        if (self.window != null or self.dock != null) self.a.tdaw_editor_close(self.p);
+        if (self.window) |w| w.destroy();
+        if (self.dock) |v| v.destroy();
         self.window = null;
+        self.dock = null;
     }
 };

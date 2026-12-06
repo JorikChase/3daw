@@ -94,6 +94,9 @@ pub const EventHeader = extern struct {
     flags: u32 = 0,
 };
 pub const EVENT_PARAM_VALUE: u16 = 5;
+pub const EVENT_PARAM_MOD: u16 = 6;
+pub const EVENT_PARAM_GESTURE_BEGIN: u16 = 7;
+pub const EVENT_PARAM_GESTURE_END: u16 = 8;
 
 pub const EventParamValue = extern struct {
     header: EventHeader,
@@ -105,6 +108,9 @@ pub const EventParamValue = extern struct {
     key: i16 = -1,
     value: f64,
 };
+
+/// clap_event_param_mod has the same layout as EventParamValue with `amount` for `value`.
+pub const EventParamGesture = extern struct { header: EventHeader, param_id: clap_id };
 
 pub const InputEvents = extern struct {
     ctx: ?*anyopaque,

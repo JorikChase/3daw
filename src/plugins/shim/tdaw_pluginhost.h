@@ -26,7 +26,7 @@ extern "C" {
   #define TDAW_API __attribute__((visibility("default")))
 #endif
 
-#define TDAW_ABI_VERSION 2   /* 2: format_uid, param id, tdaw_list (3DAW src/plugins) */
+#define TDAW_ABI_VERSION 3   /* 2: format_uid, param id, tdaw_list; 3: timed param events, touches, text->value, editor size */
 
 enum {
     TDAW_OK          = 0,
@@ -65,6 +65,8 @@ typedef struct tdaw_param_info {
     int32_t  num_steps;           /* 0x7fffffff = continuous */
     int32_t  automatable;
     uint32_t id;                  /* stable format id: VST3 ParamID / AU parameter id (index if not numeric) */
+    float    plain_min;           /* v3: AU min/max from kAudioUnitProperty_ParameterInfo; VST3: 0..1 */
+    float    plain_max;
 } tdaw_param_info;
 
 typedef struct tdaw_midi_event {
@@ -72,6 +74,17 @@ typedef struct tdaw_midi_event {
     uint8_t  bytes[3];
     uint8_t  size;
 } tdaw_midi_event;
+
+/* A parameter change at a sample offset inside the block (ABI v3). Sorted by frame. */
+typedef struct tdaw_param_event {
+    int32_t  frame;
+    int32_t  index;               /* parameter index (not id) */
+    float    normalized;
+} tdaw_param_event;
+
+/* Edits made by the plugin itself (its editor): phase 0 = begin gesture, 1 = value change,
+   2 = end gesture. Any thread (usually main, sometimes audio). Host-initiated sets are not reported. */
+typedef void (*tdaw_touch_cb)(void* ctx, int32_t index, float normalized, int32_t phase);
 
 typedef struct tdaw_host   tdaw_host;
 typedef struct tdaw_plugin tdaw_plugin;
@@ -121,6 +134,14 @@ TDAW_API double      tdaw_plugin_tail_seconds(tdaw_plugin*);
 TDAW_API void        tdaw_plugin_process(tdaw_plugin*, float* const* channels, int32_t num_channels,
                                          int32_t num_frames, const tdaw_midi_event* events,
                                          int32_t num_events);
+/* ABI v3: like tdaw_plugin_process, plus parameter changes applied at their sample offsets.
+   The block is split at distinct event frames (JUCE hosts VST3/AU block-wise). Never allocates. */
+TDAW_API void        tdaw_plugin_process_events(tdaw_plugin*, float* const* channels, int32_t num_channels,
+                                         int32_t num_frames, const tdaw_midi_event* events, int32_t num_events,
+                                         const tdaw_param_event* params, int32_t num_params);
+TDAW_API void        tdaw_plugin_set_touch_callback(tdaw_plugin*, tdaw_touch_cb, void* ctx);
+/* Test hook: begin gesture, set notifying listeners (the path an editor knob takes), end gesture. */
+TDAW_API void        tdaw_plugin_param_gesture(tdaw_plugin*, int32_t index, float normalized);
 TDAW_API float       tdaw_plugin_param_get_rt(tdaw_plugin*, int32_t index);
 TDAW_API void        tdaw_plugin_param_set_rt(tdaw_plugin*, int32_t index, float normalized);
 
@@ -129,6 +150,9 @@ TDAW_API int32_t     tdaw_plugin_num_params(tdaw_plugin*);
 TDAW_API int32_t     tdaw_plugin_param_info(tdaw_plugin*, int32_t index, tdaw_param_info* out);
 TDAW_API int32_t     tdaw_plugin_param_text(tdaw_plugin*, int32_t index, float normalized,
                                             char* out, int32_t out_len);
+
+/* text -> normalized value; returns TDAW_OK or an error */
+TDAW_API int32_t     tdaw_plugin_param_from_text(tdaw_plugin*, int32_t index, const char* text, float* out);
 
 /* ---- state (main thread). Call with buf=NULL to get the size. ---- */
 TDAW_API int32_t     tdaw_plugin_get_state(tdaw_plugin*, void* buf, int32_t cap);
@@ -140,6 +164,10 @@ TDAW_API int32_t     tdaw_plugin_set_state(tdaw_plugin*, const void* buf, int32_
 TDAW_API int32_t     tdaw_plugin_has_editor(tdaw_plugin*);
 TDAW_API int32_t     tdaw_editor_open(tdaw_plugin*, void* parent_native_view, int32_t* w, int32_t* h);
 TDAW_API void        tdaw_editor_close(tdaw_plugin*);
+/* Host-initiated resize; returns the size the editor accepted (fixed-size editors keep theirs). */
+TDAW_API int32_t     tdaw_editor_set_size(tdaw_plugin*, int32_t w, int32_t h, int32_t* out_w, int32_t* out_h);
+/* 1 if the editor resized itself since the last call (plugin-initiated), with its new size. */
+TDAW_API int32_t     tdaw_editor_take_resize(tdaw_plugin*, int32_t* w, int32_t* h);
 
 #ifdef __cplusplus
 }

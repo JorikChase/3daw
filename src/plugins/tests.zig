@@ -110,22 +110,28 @@ test "clap: test plugin in process — latency, params, state" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const ps = try inst.params(arena.allocator());
-    try testing.expectEqual(@as(usize, 3), ps.len);
+    try testing.expectEqual(@as(usize, 6), ps.len);
     try testing.expectEqualStrings("Gain", ps[0].name);
-    try testing.expectEqual(@as(f64, 2), ps[0].max);
+    // normalised for every format, plain range alongside
+    try testing.expectEqual(@as(f64, 1), ps[0].max);
+    try testing.expectEqual(@as(f64, 0.5), ps[0].value);
+    try testing.expectEqual(@as(f64, 2), ps[0].plain_max);
 
     const a = try render(gpa, inst, LEN);
     defer a.deinit(gpa);
     try testing.expectEqual(@as(?usize, 64), a.firstAbove(0.001)); // latency == measured delay
     try testing.expectEqual(@as(f32, 0.5), a.l[64]);
 
-    try testing.expect(inst.setParam(1, 0.5));
+    try testing.expect(inst.setParam(1, 0.25)); // normalised: gain 0.5
     const b = try render(gpa, inst, 1024);
     defer b.deinit(gpa);
     // the 64-sample ring still holds the previous render's tail (silence), then gain 0.5
     try testing.expectEqual(@as(f32, 0.25), b.l[64]);
     const ps2 = try inst.params(arena.allocator());
-    try testing.expectEqual(@as(f64, 0.5), ps2[0].value);
+    try testing.expectEqual(@as(f64, 0.25), ps2[0].value);
+    var tb: [64]u8 = undefined;
+    try testing.expectEqualStrings("0.500x", inst.valueToText(1, 0.25, &tb).?);
+    try testing.expectEqual(@as(?f64, 0.75), inst.textToValue(1, "1.5x"));
 
     // state round trip, into a fresh instance
     const st = try inst.getState(gpa);
@@ -151,8 +157,8 @@ test "sandbox: test plugin matches in-process, state and params cross the bounda
     try testing.expect(sb.isSandboxed());
     try testing.expectEqual(@as(u32, 64), sb.latency());
 
-    _ = local.setParam(1, 1.5);
-    _ = sb.setParam(1, 1.5);
+    _ = local.setParam(1, 0.75);
+    _ = sb.setParam(1, 0.75);
     const a = try render(gpa, local, LEN);
     defer a.deinit(gpa);
     const b = try render(gpa, sb, LEN);
@@ -164,7 +170,10 @@ test "sandbox: test plugin matches in-process, state and params cross the bounda
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const ps = try sb.params(arena.allocator());
-    try testing.expectEqual(@as(f64, 1.5), ps[0].value);
+    try testing.expectEqual(@as(f64, 0.75), ps[0].value);
+    var tb: [64]u8 = undefined;
+    try testing.expectEqualStrings("1.500x", sb.valueToText(1, 0.75, &tb).?);
+    try testing.expectEqual(@as(?f64, 0.25), sb.textToValue(1, "0.5"));
     const st = try sb.getState(gpa);
     defer gpa.free(st);
     const st_local = try local.getState(gpa);
@@ -233,6 +242,152 @@ test "sandbox: a hanging plugin misses deadlines without blocking the caller" {
     try testing.expect(worst < 10 * std.time.ns_per_ms);
     try testing.expect(sb.missedBlocks() >= 19);
     try testing.expect(!sb.crashed());
+}
+
+// ------------------------------------------------------------------ M3: timed events, mods, touches, marker
+
+const DC: f32 = 0.5;
+
+/// DC 0.5 through `inst` with `ev`, one call of `frames` (chunked internally by max_block).
+fn renderDc(gpa: std.mem.Allocator, inst: *host_m.Instance, frames: u32, ev: T.Events) ![]f32 {
+    const in = try gpa.alloc(f32, frames);
+    defer gpa.free(in);
+    @memset(in, DC);
+    const l = try gpa.alloc(f32, frames);
+    const r = try gpa.alloc(f32, frames);
+    defer gpa.free(r);
+    const ins = [_][]const f32{ in, in };
+    const outs = [_][]f32{ l, r };
+    inst.processEvents(&ins, &outs, frames, ev);
+    return l;
+}
+
+/// Level automation: a ramp of 64 events, one every 32 samples, across 4 max_block chunks.
+fn rampEvents(buf: []T.ParamEvent) []T.ParamEvent {
+    for (buf, 0..) |*e, k| e.* = .{ .offset = @intCast(k * 32), .param = 4, .value = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(buf.len - 1)) };
+    return buf;
+}
+
+/// Analytic reference: out[t] = DC (once the 64-sample delay is full) × gain 1 × level(t).
+fn expectRamp(out: []const f32, ev: []const T.ParamEvent) !void {
+    var k: usize = 0;
+    for (out, 0..) |s, t| {
+        while (k + 1 < ev.len and ev[k + 1].offset <= t) k += 1;
+        const want: f32 = if (t < 64) 0 else DC * @as(f32, @floatCast(@as(f64, ev[k].value)));
+        if (s != want) {
+            std.debug.print("  t={d}: got {d}, want {d}\n", .{ t, s, want });
+            return error.TestExpectedEqual;
+        }
+    }
+}
+
+test "timed param events: CLAP automation ramp is sample-accurate (in process and sandboxed)" {
+    const gpa = testing.allocator;
+    var evb: [64]T.ParamEvent = undefined;
+    const ev = rampEvents(&evb);
+    for ([_]bool{ false, true }) |sandboxed| {
+        var inst = try host_m.loadInfo(gpa, testplugInfo(), SR, BLOCK, .{ .offline = true, .sandbox = sandboxed });
+        defer inst.deinit();
+        const out = try renderDc(gpa, inst, 2048, .{ .params = ev });
+        defer gpa.free(out);
+        try expectRamp(out, ev);
+        // automation is a real value change: the plugin reports it as its value
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        for (try inst.params(arena.allocator())) |p| if (p.id == 4) try testing.expectEqual(@as(f64, 1), p.value);
+    }
+}
+
+test "mod events: CLAP PARAM_MOD offsets are sample-accurate and non-destructive" {
+    const gpa = testing.allocator;
+    for ([_]bool{ false, true }) |sandboxed| {
+        var inst = try host_m.loadInfo(gpa, testplugInfo(), SR, BLOCK, .{ .offline = true, .sandbox = sandboxed });
+        defer inst.deinit();
+        const pev = [_]T.ParamEvent{.{ .offset = 0, .param = 4, .value = 0.5 }};
+        const mev = [_]T.ModEvent{
+            .{ .offset = 100, .param = 4, .amount = 0.25 },
+            .{ .offset = 300, .param = 4, .amount = -0.75 }, // clamps at 0
+            .{ .offset = 700, .param = 4, .amount = 0 },
+        };
+        const out = try renderDc(gpa, inst, 1024, .{ .params = &pev, .mods = &mev });
+        defer gpa.free(out);
+        for (out, 0..) |s, t| {
+            const lvl: f32 = if (t < 100) 0.5 else if (t < 300) 0.75 else if (t < 700) 0 else 0.5;
+            try testing.expectEqual(if (t < 64) @as(f32, 0) else DC * lvl, s);
+        }
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        for (try inst.params(arena.allocator())) |p| if (p.id == 4) try testing.expectEqual(@as(f64, 0.5), p.value); // base kept
+    }
+}
+
+fn expectGainTouch(got: []const T.ParamTouch) !void {
+    try testing.expectEqual(@as(usize, 3), got.len);
+    try testing.expectEqual(T.TouchPhase.begin, got[0].phase);
+    try testing.expectEqual(T.TouchPhase.change, got[1].phase);
+    try testing.expectEqual(T.TouchPhase.end, got[2].phase);
+    for (got) |t| try testing.expectEqual(@as(u32, 1), t.param);
+    try testing.expectEqual(@as(f32, 0.75), got[1].value); // 1.5 of 0..2, normalised
+    try testing.expectEqual(@as(f32, 0.75), got[2].value);
+}
+
+test "touches: CLAP editor edits are captured (process, params.flush, sandbox)" {
+    const gpa = testing.allocator;
+    var buf: [16]T.ParamTouch = undefined;
+    // 1. while processing: out events of process()
+    {
+        var inst = try host_m.loadInfo(gpa, testplugInfo(), SR, BLOCK, .{ .offline = true });
+        defer inst.deinit();
+        const out = try renderDc(gpa, inst, 256, .{});
+        gpa.free(out);
+        try testing.expectEqual(@as(usize, 0), inst.drainTouches(&buf)); // host sets are not touches
+        _ = inst.setParam(5, 1);
+        const o2 = try renderDc(gpa, inst, 256, .{});
+        gpa.free(o2);
+        try expectGainTouch(buf[0..inst.drainTouches(&buf)]);
+    }
+    // 2. no audio running: idle() flushes (CLAP params.flush) and collects the edit
+    {
+        var inst = try host_m.loadInfo(gpa, testplugInfo(), SR, BLOCK, .{ .offline = true });
+        defer inst.deinit();
+        _ = inst.setParam(5, 1);
+        _ = inst.idle();
+        try expectGainTouch(buf[0..inst.drainTouches(&buf)]);
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        try testing.expectEqual(@as(f64, 0.75), (try inst.params(arena.allocator()))[0].value);
+    }
+    // 3. sandboxed: forwarded by the child through shared memory
+    {
+        var inst = try host_m.loadInfo(gpa, testplugInfo(), SR, BLOCK, .{ .offline = true, .sandbox = true });
+        defer inst.deinit();
+        _ = inst.setParam(5, 1);
+        const o = try renderDc(gpa, inst, 256, .{});
+        gpa.free(o);
+        var n: usize = 0;
+        var waited: u32 = 0;
+        while (n < 3 and waited < 1000) : (waited += 5) {
+            n += inst.drainTouches(buf[n..]);
+            _ = sys.usleep(5000);
+        }
+        try expectGainTouch(buf[0..n]);
+    }
+}
+
+test "crash marker: names the plugin only while its code runs on this thread" {
+    const gpa = testing.allocator;
+    const clap_m = @import("clap.zig");
+    var inst = try host_m.loadInfo(gpa, testplugInfo(), SR, BLOCK, .{ .offline = true });
+    defer inst.deinit();
+    try testing.expect(host_m.lastPluginOnThread() == null);
+    clap_m.test_marker_seen = null;
+    _ = inst.setParam(6, 1); // probe: the plugin calls back into the host from process()
+    const o = try renderDc(gpa, inst, 128, .{});
+    gpa.free(o);
+    const m = clap_m.test_marker_seen orelse return error.NoMarker;
+    try testing.expectEqualStrings("3DAW Test Delay-Gain", m.nameSlice());
+    try testing.expectEqualStrings("com.3daw.test.delay-gain", m.uidSlice());
+    try testing.expect(host_m.lastPluginOnThread() == null);
 }
 
 // ------------------------------------------------------------------ scanner
@@ -381,8 +536,82 @@ test "installed: Apple AUDelay (AU) by PluginRef without catalog path" {
     defer arena.deinit();
     const ps = try inst.params(arena.allocator());
     try testing.expect(ps.len >= 4);
-    // set "dry/wet mix" (normalized for AU) to fully dry and check the delay disappears later
     try testing.expect(inst.setParam(ps[0].id, ps[0].value));
+
+    // M3: text ↔ value, timed events = split blocks, touches via the editor's listener path
+    var tb: [64]u8 = undefined;
+    const txt = inst.valueToText(ps[0].id, 0.5, &tb) orelse return error.NoText;
+    try testing.expect(txt.len > 0);
+    const back = inst.textToValue(ps[0].id, txt) orelse return error.NoValue;
+    std.debug.print("  AUDelay {s}: 0.5 -> \"{s}\" -> {d}\n", .{ ps[0].name, txt, back });
+    try testing.expect(@abs(back - 0.5) < 0.01);
+
+    var a = try h.load(gpa, ref, SR, BLOCK);
+    defer a.deinit();
+    var b = try h.load(gpa, ref, SR, BLOCK);
+    defer b.deinit();
+    try timedAndTouch(gpa, a, b, ps[0].id, 0, 0.25);
+}
+
+/// VST3/AU (JUCE shim v3): an event at offset 300 in one call renders exactly like splitting the
+/// call by hand at 300; host sets are not reported as touches; an editor-path edit is.
+fn timedAndTouch(gpa: std.mem.Allocator, a: *host_m.Instance, b: *host_m.Instance, pid: u32, v_event: f32, v_touch: f32) !void {
+    const n = 1024;
+    const sig = try gpa.alloc(f32, n);
+    defer gpa.free(sig);
+    for (sig, 0..) |*x, i| x.* = signal(i + 12000); // sine
+    const la = try gpa.alloc(f32, n);
+    defer gpa.free(la);
+    const lb = try gpa.alloc(f32, n);
+    defer gpa.free(lb);
+    const scratch = try gpa.alloc(f32, n);
+    defer gpa.free(scratch);
+    const ev = [_]T.ParamEvent{.{ .offset = 300, .param = pid, .value = v_event }};
+    a.processEvents(&.{ sig, sig }, &.{ la, scratch }, n, .{ .params = &ev });
+    b.process(&.{ sig[0..300], sig[0..300] }, &.{ lb[0..300], scratch[0..300] }, 300);
+    _ = b.setParam(pid, v_event);
+    b.process(&.{ sig[300..], sig[300..] }, &.{ lb[300..], scratch[300..] }, n - 300);
+    try expectSame(la, lb, 0);
+
+    var touches: [64]T.ParamTouch = undefined;
+    for (0..5) |_| _ = a.idle();
+    const echoes = a.drainTouches(&touches);
+    for (touches[0..echoes]) |t| std.debug.print("  unexpected touch {d} {t} {d}\n", .{ t.param, t.phase, t.value });
+    try testing.expectEqual(@as(usize, 0), echoes); // our own sets are not touches
+    a.simulateEditorEdit(pid, v_touch);
+    for (0..5) |_| _ = a.idle();
+    const got = touches[0..a.drainTouches(&touches)];
+    try testing.expect(got.len >= 3);
+    try testing.expectEqual(T.TouchPhase.begin, got[0].phase);
+    try testing.expectEqual(T.TouchPhase.end, got[got.len - 1].phase);
+    var saw = false;
+    for (got) |t| saw = saw or (t.phase == .change and @abs(t.value - v_touch) < 1e-6 and t.param == pid);
+    try testing.expect(saw);
+}
+
+test "installed: Surge XT Effects VST3 — timed events, touches, text" {
+    const quiet = Quiet.begin();
+    defer quiet.end();
+    const gpa = testing.allocator;
+    const info = Installed.find(.vst3, "Surge XT Effects") orelse return error.SkipZigTest;
+    var a = try host_m.loadInfo(gpa, info, SR, BLOCK, .{ .offline = true });
+    defer a.deinit();
+    var b = try host_m.loadInfo(gpa, info, SR, BLOCK, .{ .offline = true });
+    defer b.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const ps = try a.params(arena.allocator());
+    // "Output Mix" (not "FX Type": switching the effect makes Surge rewrite its other params,
+    // which are then — correctly — reported as plugin-side changes)
+    var pid: ?u32 = null;
+    for (ps) |p| if (std.mem.eql(u8, p.name, "Output Mix")) {
+        pid = p.id;
+    };
+    if (pid == null) return error.SkipZigTest;
+    var tb: [64]u8 = undefined;
+    const txt = a.valueToText(pid.?, 0.3, &tb) orelse return error.NoText;
+    std.debug.print("  Surge VST3 param {d}: 0.3 -> \"{s}\"\n", .{ pid.?, txt });
+    try timedAndTouch(gpa, a, b, pid.?, 0.9, 0.2);
 }
 
 test "installed: Ozone 12 Maximizer VST3 — reported PDC equals measured impulse delay" {
@@ -414,6 +643,32 @@ test "editor windows (opt-in: TDAW_TEST_EDITOR=1)" {
             }
             inst.closeEditor();
             std.debug.print("  editor opened/closed: {s} [{s}{s}]\n", .{ info.name, @tagName(f), if (sandboxed) ", sandbox" else "" });
+
+            // docked (D54): in-process into a host view; sandboxed refuses (stays floating)
+            const host_win = editor.Window.create("3DAW dock test", 1000, 760);
+            defer host_win.destroy();
+            host_win.show();
+            const parent = host_win.contentView().?;
+            if (sandboxed) {
+                try testing.expectError(error.Sandboxed, inst.openEditorInView(parent, .{ .x = 20, .y = 20, .w = 500, .h = 400 }));
+                continue;
+            }
+            try inst.openEditorInView(parent, .{ .x = 20, .y = 20, .w = 500, .h = 400 });
+            for (0..30) |_| {
+                editor.pumpEvents();
+                _ = inst.idle();
+                _ = sys.usleep(16_000);
+            }
+            const s1 = inst.setEditorRect(.{ .x = 40, .y = 60, .w = 900, .h = 680 });
+            for (0..30) |_| {
+                editor.pumpEvents();
+                _ = inst.idle();
+                _ = sys.usleep(16_000);
+            }
+            const req = inst.takeEditorResize();
+            std.debug.print("  docked: {s} [{s}] host-resize → {d}x{d}, plugin request {?any}\n", .{ info.name, @tagName(f), s1[0], s1[1], req });
+            try testing.expect(s1[0] > 0 and s1[1] > 0);
+            inst.closeEditor();
         }
     }
 }

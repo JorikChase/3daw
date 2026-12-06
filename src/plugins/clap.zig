@@ -71,6 +71,8 @@ fn findBundleExe(bundle: []const u8, buf: []u8) ?[:0]const u8 {
 
 // ------------------------------------------------------------------ host callbacks
 threadlocal var is_audio_thread: bool = false;
+/// Tests: the crash marker as seen from inside a plugin call (see testplug "probe").
+pub var test_marker_seen: ?*const @import("host.zig").Marker = null;
 
 fn instOf(h: *const k.Host) *Inst {
     return @ptrCast(@alignCast(h.host_data.?));
@@ -84,6 +86,10 @@ fn hostGetExtension(_: *const k.Host, id: [*:0]const u8) callconv(.c) ?*const an
     if (std.mem.eql(u8, s, "clap.params")) return &host_params;
     if (std.mem.eql(u8, s, "clap.state")) return &host_state;
     if (std.mem.eql(u8, s, "clap.gui")) return &host_gui;
+    if (std.mem.eql(u8, s, "3daw.test-marker")) { // test hook: what the crash marker says right now
+        test_marker_seen = @import("host.zig").lastPluginOnThread();
+        return null;
+    }
     return null;
 }
 fn hostRequestRestart(h: *const k.Host) callconv(.c) void {
@@ -108,9 +114,11 @@ fn isAudio(_: *const k.Host) callconv(.c) bool {
 fn paramsRescan(_: *const k.Host, _: u32) callconv(.c) void {}
 fn paramsClear(_: *const k.Host, _: k.clap_id, _: u32) callconv(.c) void {}
 fn guiRequestResize(h: *const k.Host, w: u32, hh: u32) callconv(.c) bool {
-    const inst = instOf(h);
-    if (inst.window) |win| win.setContentSize(w, hh);
+    instOf(h).pluginResize(w, hh);
     return true;
+}
+fn paramsRequestFlush(h: *const k.Host) callconv(.c) void {
+    instOf(h).flush_requested.store(true, .release);
 }
 fn guiTrue(_: *const k.Host) callconv(.c) bool {
     return true;
@@ -123,7 +131,7 @@ const host_latency = k.HostLatency{ .changed = latencyChanged };
 const host_tail = k.HostTail{ .changed = hostNoop };
 const host_log = k.HostLog{ .log = logFn };
 const host_thread_check = k.HostThreadCheck{ .is_main_thread = isMain, .is_audio_thread = isAudio };
-const host_params = k.HostParams{ .rescan = paramsRescan, .clear = paramsClear, .request_flush = hostNoop };
+const host_params = k.HostParams{ .rescan = paramsRescan, .clear = paramsClear, .request_flush = paramsRequestFlush };
 const host_state = k.HostState{ .mark_dirty = hostNoop };
 const host_gui = k.HostGui{ .resize_hints_changed = hostNoop, .request_resize = guiRequestResize, .request_show = guiTrue, .request_hide = guiTrue, .closed = guiClosed };
 
@@ -137,8 +145,27 @@ fn inGet(l: *const k.InputEvents, i: u32) callconv(.c) ?*const k.EventHeader {
     if (i >= inst.n_events) return null;
     return &inst.events[i].header;
 }
-fn outPush(_: *const k.OutputEvents, _: *const k.EventHeader) callconv(.c) bool {
-    return true; // editor-originated param changes: the plugin keeps its own value; params() reads it
+/// Plugin → host events (from process or params.flush): edits made in the plugin's editor.
+fn outPush(l: *const k.OutputEvents, h: *const k.EventHeader) callconv(.c) bool {
+    const inst: *Inst = @ptrCast(@alignCast(l.ctx.?));
+    if (h.space_id != 0) return true;
+    switch (h.type) {
+        k.EVENT_PARAM_VALUE => {
+            const ev: *const k.EventParamValue = @ptrCast(@alignCast(h));
+            const si = T.findSlot(inst.slots, ev.param_id) orelse return true;
+            const v: f32 = @floatCast(inst.slots[si].toNorm(ev.value));
+            inst.last_norm[si].store(@bitCast(v), .release);
+            _ = inst.touches.push(.{ .param = ev.param_id, .value = v, .phase = .change });
+        },
+        k.EVENT_PARAM_GESTURE_BEGIN, k.EVENT_PARAM_GESTURE_END => {
+            const ev: *const k.EventParamGesture = @ptrCast(@alignCast(h));
+            const si = T.findSlot(inst.slots, ev.param_id) orelse return true;
+            const v: f32 = @bitCast(inst.last_norm[si].load(.acquire));
+            _ = inst.touches.push(.{ .param = ev.param_id, .value = v, .phase = if (h.type == k.EVENT_PARAM_GESTURE_BEGIN) .begin else .end });
+        },
+        else => {},
+    }
+    return true;
 }
 
 // ------------------------------------------------------------------ descriptor listing (scanner)
@@ -198,6 +225,8 @@ fn portCounts(p: *const k.Plugin) [2]u32 {
 }
 
 // ------------------------------------------------------------------ instance
+pub const max_events = 1024;
+
 pub const Inst = struct {
     gpa: std.mem.Allocator,
     bundle: usize,
@@ -214,8 +243,12 @@ pub const Inst = struct {
     bufs: []f32,
     in_ptrs: [][*]f32,
     out_ptrs: [][*]f32,
-    cookies: std.AutoHashMapUnmanaged(u32, ?*anyopaque) = .empty,
-    events: [T.ParamQueue.cap]k.EventParamValue = undefined,
+    /// Sorted by id; read by the audio thread, rebuilt only on the main thread.
+    slots: []T.ParamSlot = &.{},
+    /// Last value seen per slot (normalised f32 bits): gesture begin/end report it.
+    last_norm: []std.atomic.Value(u32) = &.{},
+    touches: *T.TouchQueue,
+    events: [max_events]k.EventParamValue = undefined,
     n_events: u32 = 0,
     in_events: k.InputEvents = undefined,
     out_events: k.OutputEvents = undefined,
@@ -225,9 +258,17 @@ pub const Inst = struct {
     latency_changed: std.atomic.Value(bool) = .init(false),
     restart_requested: std.atomic.Value(bool) = .init(false),
     callback_requested: std.atomic.Value(bool) = .init(false),
+    flush_requested: std.atomic.Value(bool) = .init(false),
     gui_closed: std.atomic.Value(bool) = .init(false),
+    /// Flush (main thread) vs process (audio thread) handshake: never both inside the plugin.
+    in_run: std.atomic.Value(u32) = .init(0),
+    flushing: std.atomic.Value(u32) = .init(0),
+    last_run_ns: std.atomic.Value(u64) = .init(0),
     window: ?editor.Window = null,
+    dock: ?editor.View = null,
     gui_created: bool = false,
+    /// Plugin-initiated resize not yet seen by the UI (w << 32 | h; 0 = none).
+    resize_req: std.atomic.Value(u64) = .init(0),
 
     fn initHost(self: *Inst) void {
         self.host = .{
@@ -235,7 +276,7 @@ pub const Inst = struct {
             .name = "3DAW",
             .vendor = "3DAW",
             .url = "https://github.com/JorikChase/3daw",
-            .version = "0.2.0",
+            .version = "0.3.0",
             .get_extension = hostGetExtension,
             .request_restart = hostRequestRestart,
             .request_process = hostNoop,
@@ -243,19 +284,16 @@ pub const Inst = struct {
         };
     }
 
-    pub fn create(gpa: std.mem.Allocator, path: []const u8, uid: []const u8, sr: f64, max_block: u32) Error!*Inst {
+    pub fn create(gpa: std.mem.Allocator, path: []const u8, uid: []const u8, sr: f64, max_block: u32, touches: *T.TouchQueue) Error!*Inst {
         const bi = try openBundle(path);
         errdefer closeBundle(bi);
         const fac = try factory(bi);
-        var uz: [512]u8 = undefined;
-        sys.copyZ(&uz, uid);
         const self = try gpa.create(Inst);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa, .bundle = bi, .plugin = undefined, .host = undefined, .n_in = 0, .n_out = 0, .sr = sr, .max_block = max_block, .bufs = &.{}, .in_ptrs = &.{}, .out_ptrs = &.{} };
+        self.* = .{ .gpa = gpa, .bundle = bi, .plugin = undefined, .host = undefined, .n_in = 0, .n_out = 0, .sr = sr, .max_block = max_block, .bufs = &.{}, .in_ptrs = &.{}, .out_ptrs = &.{}, .touches = touches };
         self.initHost();
         self.in_events = .{ .ctx = self, .size = inSize, .get = inGet };
         self.out_events = .{ .ctx = self, .try_push = outPush };
-        // Find the descriptor so we pass the plugin's own id pointer.
         var found = false;
         const n = fac.get_plugin_count(fac);
         var i: u32 = 0;
@@ -288,22 +326,37 @@ pub const Inst = struct {
         self.out_ptrs = try gpa.alloc([*]f32, self.n_out);
         for (self.in_ptrs, 0..) |*q, c| q.* = self.bufs[c * max_block ..].ptr;
         for (self.out_ptrs, 0..) |*q, c| q.* = self.bufs[(self.n_in + c) * max_block ..].ptr;
-        try self.refreshCookies();
+        try self.buildSlots();
         if (!p.activate(p, sr, 1, max_block)) return Error.ActivateFailed;
         self.active = true;
         return self;
     }
 
-    fn refreshCookies(self: *Inst) !void {
-        self.cookies.clearRetainingCapacity();
+    /// Main thread, while not processing (load / restart).
+    fn buildSlots(self: *Inst) !void {
         const pe = self.params_ext orelse return;
         const n = pe.count(self.plugin);
-        try self.cookies.ensureTotalCapacity(self.gpa, n);
+        var slots = try self.gpa.alloc(T.ParamSlot, n);
+        var m: usize = 0;
         var i: u32 = 0;
         while (i < n) : (i += 1) {
             var info: k.ParamInfo = undefined;
-            if (pe.get_info(self.plugin, i, &info)) self.cookies.putAssumeCapacity(info.id, info.cookie);
+            if (!pe.get_info(self.plugin, i, &info)) continue;
+            slots[m] = .{ .id = info.id, .index = @intCast(i), .plain_min = info.min_value, .plain_max = info.max_value, .stepped = info.flags & k.PARAM_IS_STEPPED != 0, .cookie = info.cookie };
+            m += 1;
         }
+        slots = try self.gpa.realloc(slots, m);
+        T.sortSlots(slots);
+        const last = try self.gpa.alloc(std.atomic.Value(u32), m);
+        for (slots, last) |*sl, *l| {
+            var v: f64 = sl.plain_min;
+            _ = pe.get_value(self.plugin, sl.id, &v);
+            l.* = .init(@bitCast(@as(f32, @floatCast(sl.toNorm(v)))));
+        }
+        self.gpa.free(self.slots);
+        self.gpa.free(self.last_norm);
+        self.slots = slots;
+        self.last_norm = last;
     }
 
     pub fn destroy(self: *Inst) void {
@@ -313,7 +366,8 @@ pub const Inst = struct {
         if (self.active) p.deactivate(p);
         p.destroy(p);
         closeBundle(self.bundle);
-        self.cookies.deinit(self.gpa);
+        self.gpa.free(self.slots);
+        self.gpa.free(self.last_norm);
         self.gpa.free(self.bufs);
         self.gpa.free(self.in_ptrs);
         self.gpa.free(self.out_ptrs);
@@ -327,24 +381,52 @@ pub const Inst = struct {
         return self.out_ptrs;
     }
 
+    fn addEvent(self: *Inst, time: u32, ty: u16, id: u32, norm_or_amount: f64) void {
+        if (self.n_events >= max_events) return;
+        const si = T.findSlot(self.slots, id) orelse return;
+        const sl = &self.slots[si];
+        const v = if (ty == k.EVENT_PARAM_VALUE) sl.toPlain(norm_or_amount) else norm_or_amount * (sl.plain_max - sl.plain_min);
+        if (ty == k.EVENT_PARAM_VALUE) self.last_norm[si].store(@bitCast(@as(f32, @floatCast(norm_or_amount))), .release);
+        self.events[self.n_events] = .{
+            .header = .{ .size = @sizeOf(k.EventParamValue), .time = time, .type = ty },
+            .param_id = id,
+            .cookie = sl.cookie,
+            .value = v,
+        };
+        self.n_events += 1;
+    }
+
     /// Audio thread. Inputs are already in `inputs()`; results land in `outputs()`.
-    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue) void {
+    /// `pev`/`mev` are this chunk's events (sorted), offsets relative to `base`.
+    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, base: u32) void {
         is_audio_thread = true;
+        self.in_run.store(1, .seq_cst);
+        defer {
+            self.in_run.store(0, .seq_cst);
+            self.last_run_ns.store(sys.nowNs(), .release);
+        }
+        while (self.flushing.load(.seq_cst) != 0) std.atomic.spinLoopHint(); // a flush is short
         const p = self.plugin;
         if (!self.processing) {
-            if (!self.active) return;
+            if (!self.active) {
+                for (self.out_ptrs) |o| @memset(o[0..frames], 0);
+                return;
+            }
             self.processing = p.start_processing(p);
         }
         self.n_events = 0;
-        while (self.n_events < self.events.len) {
-            const it = q.pop() orelse break;
-            self.events[self.n_events] = .{
-                .header = .{ .size = @sizeOf(k.EventParamValue), .time = 0, .type = k.EVENT_PARAM_VALUE },
-                .param_id = it.id,
-                .cookie = self.cookies.get(it.id) orelse null, // read-only lookup, no alloc
-                .value = it.value,
-            };
-            self.n_events += 1;
+        while (q.pop()) |it| self.addEvent(0, k.EVENT_PARAM_VALUE, it.id, it.value);
+        var a: usize = 0;
+        var b: usize = 0;
+        while (a < pev.len or b < mev.len) {
+            const take_param = b >= mev.len or (a < pev.len and pev[a].offset <= mev[b].offset);
+            if (take_param) {
+                self.addEvent(@min(pev[a].offset -| base, frames - 1), k.EVENT_PARAM_VALUE, pev[a].param, pev[a].value);
+                a += 1;
+            } else {
+                self.addEvent(@min(mev[b].offset -| base, frames - 1), k.EVENT_PARAM_MOD, mev[b].param, mev[b].amount);
+                b += 1;
+            }
         }
         const ib = k.AudioBuffer{ .data32 = self.in_ptrs.ptr, .channel_count = self.n_in };
         var ob = k.AudioBuffer{ .data32 = self.out_ptrs.ptr, .channel_count = self.n_out };
@@ -371,11 +453,23 @@ pub const Inst = struct {
     }
 
     /// Main thread: services request_callback / request_restart (latency changes need a
-    /// deactivate → activate, CLAP rule). Returns true if the latency may have changed.
-    /// Only call while the audio thread is not inside `run` for this instance when a restart is pending.
-    pub fn idle(self: *Inst) bool {
+    /// deactivate → activate, CLAP rule) and params.flush while audio is idle (editor edits and
+    /// host sets made while nothing processes). Returns true if the latency may have changed.
+    pub fn idle(self: *Inst, q: *T.ParamQueue) bool {
         const p = self.plugin;
         if (self.callback_requested.swap(false, .acq_rel)) p.on_main_thread(p);
+        const quiet = sys.nowNs() -| self.last_run_ns.load(.acquire) > 100 * std.time.ns_per_ms;
+        if (quiet and self.params_ext != null and (self.flush_requested.load(.acquire) or q.head.load(.monotonic) != q.tail.load(.acquire))) {
+            self.flushing.store(1, .seq_cst);
+            if (self.in_run.load(.seq_cst) == 0) {
+                self.flush_requested.store(false, .release);
+                self.n_events = 0;
+                while (q.pop()) |it| self.addEvent(0, k.EVENT_PARAM_VALUE, it.id, it.value);
+                self.params_ext.?.flush(p, &self.in_events, &self.out_events);
+                self.n_events = 0;
+            }
+            self.flushing.store(0, .seq_cst);
+        }
         var changed = self.latency_changed.swap(false, .acq_rel);
         if (self.restart_requested.swap(false, .acq_rel) or changed) {
             if (self.processing) {
@@ -401,10 +495,41 @@ pub const Inst = struct {
             if (info.flags & k.PARAM_IS_HIDDEN != 0) continue;
             var v: f64 = info.default_value;
             _ = pe.get_value(self.plugin, info.id, &v);
+            const sl: T.ParamSlot = .{ .id = info.id, .index = 0, .plain_min = info.min_value, .plain_max = info.max_value };
             const steps: u32 = if (info.flags & k.PARAM_IS_STEPPED != 0) @intFromFloat(@max(0, info.max_value - info.min_value)) else 0;
-            try out.append(arena, .{ .id = info.id, .name = try arena.dupe(u8, std.mem.sliceTo(&info.name, 0)), .min = info.min_value, .max = info.max_value, .default = info.default_value, .value = v, .steps = steps });
+            try out.append(arena, .{
+                .id = info.id,
+                .name = try arena.dupe(u8, std.mem.sliceTo(&info.name, 0)),
+                .default = sl.toNorm(info.default_value),
+                .value = sl.toNorm(v),
+                .steps = steps,
+                .plain_min = info.min_value,
+                .plain_max = info.max_value,
+                .automatable = info.flags & (1 << 5) != 0,
+            });
         }
         return out.toOwnedSlice(arena);
+    }
+
+    /// Main thread: normalised value → the plugin's display text.
+    pub fn valueToText(self: *Inst, id: u32, norm: f64, buf: []u8) ?[]const u8 {
+        const pe = self.params_ext orelse return null;
+        const si = T.findSlot(self.slots, id) orelse return null;
+        if (buf.len < 2) return null;
+        @memset(buf, 0);
+        if (!pe.value_to_text(self.plugin, id, self.slots[si].toPlain(norm), buf.ptr, @intCast(buf.len))) return null;
+        return std.mem.sliceTo(buf, 0);
+    }
+
+    /// Main thread: display text → normalised value.
+    pub fn textToValue(self: *Inst, id: u32, text: []const u8) ?f64 {
+        const pe = self.params_ext orelse return null;
+        const si = T.findSlot(self.slots, id) orelse return null;
+        var z: [256]u8 = undefined;
+        sys.copyZ(&z, text);
+        var v: f64 = 0;
+        if (!pe.text_to_value(self.plugin, id, @ptrCast(&z), &v)) return null;
+        return self.slots[si].toNorm(v);
     }
 
     const Sink = struct { gpa: std.mem.Allocator, list: std.ArrayList(u8) = .empty, failed: bool = false };
@@ -443,30 +568,97 @@ pub const Inst = struct {
         var src: Source = .{ .data = data };
         const is = k.IStream{ .ctx = &src, .read = sourceRead };
         if (!st.load(self.plugin, &is)) return error.StateFailed;
+        const pe = self.params_ext orelse return;
+        for (self.slots, self.last_norm) |*sl, *l| {
+            var v: f64 = sl.plain_min;
+            if (pe.get_value(self.plugin, sl.id, &v)) l.store(@bitCast(@as(f32, @floatCast(sl.toNorm(v)))), .release);
+        }
     }
+
+    // ---- editor (main thread)
 
     pub fn hasEditor(self: *Inst) bool {
         const g = self.gui_ext orelse return false;
         return g.is_api_supported(self.plugin, k.WINDOW_API_COCOA, false);
     }
 
+    fn attach(self: *Inst, parent: ?*anyopaque) !void {
+        const g = self.gui_ext orelse return error.NoEditor;
+        const cw = k.Window{ .api = k.WINDOW_API_COCOA, .handle = parent };
+        if (!g.set_parent(self.plugin, &cw)) return error.NoEditor;
+        _ = g.show(self.plugin);
+    }
+
+    fn pluginSize(self: *Inst) [2]u32 {
+        var w: u32 = 400;
+        var h: u32 = 300;
+        if (self.gui_ext) |g| _ = g.get_size(self.plugin, &w, &h);
+        return .{ w, h };
+    }
+
     pub fn openEditor(self: *Inst, title: []const u8) !void {
-        if (self.window != null) return;
+        if (self.window != null or self.dock != null) return;
         const g = self.gui_ext orelse return error.NoEditor;
         if (!g.create(self.plugin, k.WINDOW_API_COCOA, false)) return error.NoEditor;
         self.gui_created = true;
-        var w: u32 = 400;
-        var h: u32 = 300;
-        _ = g.get_size(self.plugin, &w, &h);
-        const win = editor.Window.create(title, w, h);
+        const sz = self.pluginSize();
+        const win = editor.Window.create(title, sz[0], sz[1]);
         self.window = win;
-        const cw = k.Window{ .api = k.WINDOW_API_COCOA, .handle = win.contentView() };
-        if (!g.set_parent(self.plugin, &cw)) {
+        self.attach(win.contentView()) catch |e| {
             self.closeEditor();
-            return error.NoEditor;
-        }
-        _ = g.show(self.plugin);
+            return e;
+        };
         win.show();
+    }
+
+    /// Docked (D54): the plugin's view inside `parent` (an NSView) at `r` (top-left origin).
+    /// Resizable plugins are sized to `r`; fixed-size ones keep their size (see `takeResize`).
+    pub fn openEditorInView(self: *Inst, parent: *anyopaque, r: T.Rect) !void {
+        if (self.window != null or self.dock != null) return error.AlreadyOpen;
+        const g = self.gui_ext orelse return error.NoEditor;
+        if (!g.create(self.plugin, k.WINDOW_API_COCOA, false)) return error.NoEditor;
+        self.gui_created = true;
+        const v = editor.View.create(parent, r);
+        self.dock = v;
+        self.attach(v.nsView()) catch |e| {
+            self.closeEditor();
+            return e;
+        };
+        _ = self.setEditorSize(@intFromFloat(@max(1, r.w)), @intFromFloat(@max(1, r.h)));
+    }
+
+    /// Host-initiated resize (docked area or floating window). Returns the size the plugin took.
+    pub fn setEditorSize(self: *Inst, w_in: u32, h_in: u32) [2]u32 {
+        const g = self.gui_ext orelse return .{ w_in, h_in };
+        var w = w_in;
+        var h = h_in;
+        if (g.can_resize(self.plugin)) {
+            _ = g.adjust_size(self.plugin, &w, &h);
+            _ = g.set_size(self.plugin, w, h);
+        }
+        const sz = self.pluginSize();
+        if (self.dock) |v| v.setSize(@floatFromInt(sz[0]), @floatFromInt(sz[1]));
+        if (self.window) |win| win.setContentSize(sz[0], sz[1]);
+        return sz;
+    }
+
+    /// Docked: move/resize the area.
+    pub fn setEditorRect(self: *Inst, r: T.Rect) [2]u32 {
+        if (self.dock) |v| v.setRect(r);
+        return self.setEditorSize(@intFromFloat(@max(1, r.w)), @intFromFloat(@max(1, r.h)));
+    }
+
+    fn pluginResize(self: *Inst, w: u32, h: u32) void {
+        if (self.window) |win| win.setContentSize(w, h);
+        if (self.dock) |v| v.setSize(@floatFromInt(w), @floatFromInt(h));
+        self.resize_req.store((@as(u64, w) << 32) | h, .release);
+    }
+
+    /// A size the plugin asked for since the last call (already applied to our view/window).
+    pub fn takeResize(self: *Inst) ?[2]u32 {
+        const v = self.resize_req.swap(0, .acq_rel);
+        if (v == 0) return null;
+        return .{ @intCast(v >> 32), @intCast(v & 0xffff_ffff) };
     }
 
     pub fn closeEditor(self: *Inst) void {
@@ -478,6 +670,8 @@ pub const Inst = struct {
             self.gui_created = false;
         }
         if (self.window) |w| w.destroy();
+        if (self.dock) |v| v.destroy();
         self.window = null;
+        self.dock = null;
     }
 };
