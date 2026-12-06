@@ -144,6 +144,79 @@ pub const Clip = struct {
     fade_shape: FadeShape = .equal_power,
 };
 
+// ---- M3 (D51, D52): parameters as first-class targets, automation, modulators.
+
+/// A parameter anywhere in the project. `owner` is a track id (track params) or a device id.
+/// Plugin params use the plugin's own param id; built-in params use the constants below.
+pub const ParamAddr = struct {
+    owner: Id,
+    param: u32,
+
+    pub fn eql(a: ParamAddr, b: ParamAddr) bool {
+        return a.owner == b.owner and a.param == b.param;
+    }
+};
+
+/// Built-in parameter numbers. Values everywhere are normalised 0..1 (like VST3); the engine maps
+/// them to each parameter's real range.
+pub const params = struct {
+    pub const track_gain: u32 = 0;
+    pub const track_pan: u32 = 1;
+    /// EQ band `b` field `f`: b * 8 + f, f = eq_on / eq_freq / eq_gain / eq_q.
+    pub const eq_on: u32 = 0;
+    pub const eq_freq: u32 = 1;
+    pub const eq_gain: u32 = 2;
+    pub const eq_q: u32 = 3;
+    pub fn eq(band: u32, field: u32) u32 {
+        return band * 8 + field;
+    }
+    pub const shaper_depth: u32 = 0;
+    pub const shaper_phase: u32 = 1;
+};
+
+pub const AutoLane = struct {
+    id: Id,
+    addr: ParamAddr,
+    on: bool = true,
+};
+
+pub const AutoPoint = struct {
+    id: Id,
+    lane: Id,
+    tick: Tick,
+    /// 0..1 normalised.
+    value: f32,
+    /// Curve of the segment that ends at this point (-1..1), same maths as shapes.
+    bend: f32 = 0,
+};
+
+pub const ModulatorKind = enum { lfo, envelope_follower, random, macro };
+
+pub const Modulator = struct {
+    id: Id,
+    kind: ModulatorKind,
+    name: Name = .{},
+    on: bool = true,
+    /// LFO / random cycle (shape.rate, free_hz, phase); `shape.depth` is unused (routes carry depth).
+    shape: Shape = .{},
+    /// Macro knob position 0..1 (kind == .macro).
+    value: f32 = 0,
+    /// Smoothing for random / envelope follower, ms.
+    smooth_ms: f32 = 10,
+    /// Envelope follower source track (none = own track).
+    source: Id = none,
+};
+
+pub const Route = struct {
+    id: Id,
+    modulator: Id,
+    addr: ParamAddr,
+    /// -1..1 of the parameter's full range.
+    depth: f32 = 0.25,
+    /// Bipolar: modulator 0..1 maps to -depth..+depth; unipolar: 0..+depth.
+    bipolar: bool = true,
+};
+
 pub const Track = struct {
     id: Id,
     name: Name = .{},
@@ -159,6 +232,41 @@ pub const Track = struct {
     clips: std.ArrayList(Clip) = .empty,
     devices: std.ArrayList(Device) = .empty,
     lanes: std.ArrayList(Lane) = .empty,
+    auto_lanes: std.ArrayList(AutoLane) = .empty,
+    auto_points: std.ArrayList(AutoPoint) = .empty,
+    modulators: std.ArrayList(Modulator) = .empty,
+    routes: std.ArrayList(Route) = .empty,
+
+    pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
+        t.clips.deinit(gpa);
+        t.devices.deinit(gpa);
+        t.lanes.deinit(gpa);
+        t.auto_lanes.deinit(gpa);
+        t.auto_points.deinit(gpa);
+        t.modulators.deinit(gpa);
+        t.routes.deinit(gpa);
+    }
+
+    /// Deep copy of every list.
+    pub fn cloneLists(t: *const Track, gpa: std.mem.Allocator) !Track {
+        var n = t.*;
+        n.clips = .empty;
+        n.devices = .empty;
+        n.lanes = .empty;
+        n.auto_lanes = .empty;
+        n.auto_points = .empty;
+        n.modulators = .empty;
+        n.routes = .empty;
+        errdefer n.deinitLists(gpa);
+        n.clips = try t.clips.clone(gpa);
+        n.devices = try t.devices.clone(gpa);
+        n.lanes = try t.lanes.clone(gpa);
+        n.auto_lanes = try t.auto_lanes.clone(gpa);
+        n.auto_points = try t.auto_points.clone(gpa);
+        n.modulators = try t.modulators.clone(gpa);
+        n.routes = try t.routes.clone(gpa);
+        return n;
+    }
 };
 
 /// Media is registered by `io` (not a command; not undoable). Samples live in `io.MediaStore`.
@@ -207,6 +315,24 @@ pub const Command = union(enum) {
 
     set_tempo: struct { bpm: f64 },
     set_view_mode: struct { target: enum { global, track, clip }, id: Id = none, mode: ?ViewMode },
+
+    // M3: automation (D51) and modulation (D52)
+    add_auto_lane: struct { track: Id, addr: ParamAddr },
+    set_auto_lane_on: struct { lane: Id, on: bool },
+    remove_auto_lane: struct { lane: Id },
+    add_auto_point: struct { lane: Id, tick: Tick, value: f32, bend: f32 = 0 },
+    move_auto_point: struct { point: Id, tick: Tick, value: f32 },
+    set_auto_bend: struct { point: Id, bend: f32 },
+    remove_auto_point: struct { point: Id },
+    add_modulator: struct { track: Id, kind: ModulatorKind, name: Name = .{} },
+    set_modulator_shape: struct { modulator: Id, shape: Shape },
+    set_macro_value: struct { modulator: Id, value: f32 },
+    set_modulator_on: struct { modulator: Id, on: bool },
+    set_modulator_source: struct { modulator: Id, source: Id, smooth_ms: f32 = 10 },
+    remove_modulator: struct { modulator: Id },
+    add_route: struct { modulator: Id, addr: ParamAddr, depth: f32 = 0.25, bipolar: bool = true },
+    set_route: struct { route: Id, depth: f32, bipolar: bool = true },
+    remove_route: struct { route: Id },
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -227,11 +353,7 @@ pub const Project = struct {
     revision: u64 = 0,
 
     pub fn deinit(p: *Project, gpa: std.mem.Allocator) void {
-        for (p.tracks.items) |*t| {
-            t.clips.deinit(gpa);
-            t.devices.deinit(gpa);
-            t.lanes.deinit(gpa);
-        }
+        for (p.tracks.items) |*t| t.deinitLists(gpa);
         p.tracks.deinit(gpa);
         p.media.deinit(gpa);
         p.* = undefined;
@@ -244,20 +366,7 @@ pub const Project = struct {
         errdefer c.media.deinit(gpa);
         try c.tracks.ensureTotalCapacity(gpa, p.tracks.items.len);
         errdefer c.deinit(gpa);
-        for (p.tracks.items) |t| {
-            var nt = t;
-            nt.clips = try t.clips.clone(gpa);
-            nt.devices = t.devices.clone(gpa) catch |e| {
-                nt.clips.deinit(gpa);
-                return e;
-            };
-            nt.lanes = t.lanes.clone(gpa) catch |e| {
-                nt.clips.deinit(gpa);
-                nt.devices.deinit(gpa);
-                return e;
-            };
-            c.tracks.appendAssumeCapacity(nt);
-        }
+        for (p.tracks.items) |*t| c.tracks.appendAssumeCapacity(try t.cloneLists(gpa));
         return c;
     }
 
@@ -308,6 +417,65 @@ pub const Project = struct {
         return null;
     }
 
+    pub const ItemLoc = struct { track: usize, index: usize };
+
+    fn findIn(p: *const Project, comptime field: []const u8, id: Id) ?ItemLoc {
+        for (p.tracks.items, 0..) |t, ti| for (@field(t, field).items, 0..) |x, i| if (x.id == id) return .{ .track = ti, .index = i };
+        return null;
+    }
+    pub fn findAutoLane(p: *const Project, id: Id) ?ItemLoc {
+        return p.findIn("auto_lanes", id);
+    }
+    pub fn findAutoPoint(p: *const Project, id: Id) ?ItemLoc {
+        return p.findIn("auto_points", id);
+    }
+    pub fn findModulator(p: *const Project, id: Id) ?ItemLoc {
+        return p.findIn("modulators", id);
+    }
+    pub fn findRoute(p: *const Project, id: Id) ?ItemLoc {
+        return p.findIn("routes", id);
+    }
+
+    /// True if `addr` names something that exists: a track param or a param on an existing device.
+    pub fn paramExists(p: *const Project, addr: ParamAddr) bool {
+        if (p.trackIndex(addr.owner) != null) return addr.param == params.track_gain or addr.param == params.track_pan;
+        const loc = p.findDevice(addr.owner) orelse return false;
+        const d = p.tracks.items[loc.track].devices.items[loc.device];
+        return switch (d.kind) {
+            .eq => addr.param / 8 < eq_bands and addr.param % 8 <= params.eq_q,
+            .shaper => addr.param <= params.shaper_phase,
+            .plugin => true, // the plugin's own ids; checked by the host at runtime
+        };
+    }
+
+    /// Removes every automation lane (with its points) and route aimed at `owner`.
+    fn purgeTargets(p: *Project, owner: Id) void {
+        for (p.tracks.items) |*t| {
+            var i: usize = 0;
+            while (i < t.auto_lanes.items.len) {
+                if (t.auto_lanes.items[i].addr.owner == owner) {
+                    removePointsOf(t, t.auto_lanes.items[i].id);
+                    _ = t.auto_lanes.orderedRemove(i);
+                } else i += 1;
+            }
+            i = 0;
+            while (i < t.routes.items.len) {
+                if (t.routes.items[i].addr.owner == owner) _ = t.routes.orderedRemove(i) else i += 1;
+            }
+        }
+    }
+
+    fn removePointsOf(t: *Track, lane: Id) void {
+        var i: usize = 0;
+        while (i < t.auto_points.items.len) {
+            if (t.auto_points.items[i].lane == lane) _ = t.auto_points.orderedRemove(i) else i += 1;
+        }
+    }
+
+    fn unit(v: f32) bool {
+        return v >= 0 and v <= 1;
+    }
+
     /// The effective D49 view mode for a clip: clip override, else track override, else global.
     pub fn effectiveViewMode(p: *const Project, track: *const Track, clip: *const Clip) ViewMode {
         return clip.view_mode orelse track.view_mode orelse p.view_mode;
@@ -325,9 +493,9 @@ pub const Project = struct {
             .remove_track => |a| {
                 const i = p.trackIndex(a.track) orelse return error.NotFound;
                 var t = p.tracks.orderedRemove(i);
-                t.clips.deinit(gpa);
-                t.devices.deinit(gpa);
-                t.lanes.deinit(gpa);
+                p.purgeTargets(t.id);
+                for (t.devices.items) |d| p.purgeTargets(d.id);
+                t.deinitLists(gpa);
             },
             .rename_track => |a| (p.findTrack(a.track) orelse return error.NotFound).name = a.name,
             .set_track_color => |a| (p.findTrack(a.track) orelse return error.NotFound).color = a.color,
@@ -490,6 +658,7 @@ pub const Project = struct {
             .remove_device => |a| {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
                 _ = p.tracks.items[loc.track].devices.orderedRemove(loc.device);
+                p.purgeTargets(a.device);
             },
             .set_device_bypass => |a| {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
@@ -507,6 +676,109 @@ pub const Project = struct {
             .set_tempo => |a| {
                 if (!(a.bpm >= 20 and a.bpm <= 999)) return error.BadValue;
                 p.tempo_bpm = a.bpm;
+            },
+            .add_auto_lane => |a| {
+                const ti = p.trackIndex(a.track) orelse return error.NotFound;
+                if (!p.paramExists(a.addr)) return error.NotFound;
+                for (p.tracks.items) |t| for (t.auto_lanes.items) |l| if (l.addr.eql(a.addr)) return error.BadValue; // one lane per param
+                const l: AutoLane = .{ .id = p.next_id, .addr = a.addr };
+                try p.tracks.items[ti].auto_lanes.append(gpa, l);
+                p.next_id += 1;
+                out.created = l.id;
+            },
+            .set_auto_lane_on => |a| {
+                const loc = p.findAutoLane(a.lane) orelse return error.NotFound;
+                p.tracks.items[loc.track].auto_lanes.items[loc.index].on = a.on;
+            },
+            .remove_auto_lane => |a| {
+                const loc = p.findAutoLane(a.lane) orelse return error.NotFound;
+                const t = &p.tracks.items[loc.track];
+                removePointsOf(t, a.lane);
+                _ = t.auto_lanes.orderedRemove(loc.index);
+            },
+            .add_auto_point => |a| {
+                const loc = p.findAutoLane(a.lane) orelse return error.NotFound;
+                if (!unit(a.value) or !(a.bend >= -1 and a.bend <= 1) or a.tick < 0) return error.BadValue;
+                const pt: AutoPoint = .{ .id = p.next_id, .lane = a.lane, .tick = a.tick, .value = a.value, .bend = a.bend };
+                try p.tracks.items[loc.track].auto_points.append(gpa, pt);
+                p.next_id += 1;
+                out.created = pt.id;
+            },
+            .move_auto_point => |a| {
+                const loc = p.findAutoPoint(a.point) orelse return error.NotFound;
+                if (!unit(a.value) or a.tick < 0) return error.BadValue;
+                const pt = &p.tracks.items[loc.track].auto_points.items[loc.index];
+                pt.tick = a.tick;
+                pt.value = a.value;
+            },
+            .set_auto_bend => |a| {
+                const loc = p.findAutoPoint(a.point) orelse return error.NotFound;
+                if (!(a.bend >= -1 and a.bend <= 1)) return error.BadValue;
+                p.tracks.items[loc.track].auto_points.items[loc.index].bend = a.bend;
+            },
+            .remove_auto_point => |a| {
+                const loc = p.findAutoPoint(a.point) orelse return error.NotFound;
+                _ = p.tracks.items[loc.track].auto_points.orderedRemove(loc.index);
+            },
+            .add_modulator => |a| {
+                const t = p.findTrack(a.track) orelse return error.NotFound;
+                const m: Modulator = .{ .id = p.next_id, .kind = a.kind, .name = a.name };
+                try t.modulators.append(gpa, m);
+                p.next_id += 1;
+                out.created = m.id;
+            },
+            .set_modulator_shape => |a| {
+                const loc = p.findModulator(a.modulator) orelse return error.NotFound;
+                if (!a.shape.valid()) return error.BadValue;
+                p.tracks.items[loc.track].modulators.items[loc.index].shape = a.shape;
+            },
+            .set_macro_value => |a| {
+                const loc = p.findModulator(a.modulator) orelse return error.NotFound;
+                const m = &p.tracks.items[loc.track].modulators.items[loc.index];
+                if (m.kind != .macro or !unit(a.value)) return error.BadValue;
+                m.value = a.value;
+            },
+            .set_modulator_on => |a| {
+                const loc = p.findModulator(a.modulator) orelse return error.NotFound;
+                p.tracks.items[loc.track].modulators.items[loc.index].on = a.on;
+            },
+            .set_modulator_source => |a| {
+                const loc = p.findModulator(a.modulator) orelse return error.NotFound;
+                if (a.source != none and p.trackIndex(a.source) == null) return error.NotFound;
+                if (!(a.smooth_ms >= 0 and a.smooth_ms <= 5000)) return error.BadValue;
+                const m = &p.tracks.items[loc.track].modulators.items[loc.index];
+                m.source = a.source;
+                m.smooth_ms = a.smooth_ms;
+            },
+            .remove_modulator => |a| {
+                const loc = p.findModulator(a.modulator) orelse return error.NotFound;
+                _ = p.tracks.items[loc.track].modulators.orderedRemove(loc.index);
+                for (p.tracks.items) |*t| {
+                    var i: usize = 0;
+                    while (i < t.routes.items.len) {
+                        if (t.routes.items[i].modulator == a.modulator) _ = t.routes.orderedRemove(i) else i += 1;
+                    }
+                }
+            },
+            .add_route => |a| {
+                const loc = p.findModulator(a.modulator) orelse return error.NotFound;
+                if (!p.paramExists(a.addr)) return error.NotFound;
+                if (!(a.depth >= -1 and a.depth <= 1)) return error.BadValue;
+                const r: Route = .{ .id = p.next_id, .modulator = a.modulator, .addr = a.addr, .depth = a.depth, .bipolar = a.bipolar };
+                try p.tracks.items[loc.track].routes.append(gpa, r);
+                p.next_id += 1;
+                out.created = r.id;
+            },
+            .set_route => |a| {
+                const loc = p.findRoute(a.route) orelse return error.NotFound;
+                if (!(a.depth >= -1 and a.depth <= 1)) return error.BadValue;
+                const r = &p.tracks.items[loc.track].routes.items[loc.index];
+                r.depth = a.depth;
+                r.bipolar = a.bipolar;
+            },
+            .remove_route => |a| {
+                const loc = p.findRoute(a.route) orelse return error.NotFound;
+                _ = p.tracks.items[loc.track].routes.orderedRemove(loc.index);
             },
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
@@ -700,6 +972,56 @@ test "M2: fades, shaper device + lanes, plugins" {
     try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_plugin_sandbox = .{ .device = sh, .on = true } }));
 
     // undo all the way back keeps memory clean (leak check by testing allocator)
+    while (try h.undo(gpa, &p)) {}
+    try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
+}
+
+test "M3: automation lanes, points, modulators, routes, cascades" {
+    const gpa = testing.allocator;
+    var p = try demo(gpa);
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t1 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Synth") } }, 0)).created;
+    const t2 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Bus") } }, 0)).created;
+    const pl = (try h.do(gpa, &p, .{ .add_plugin = .{ .track = t1, .format = .clap, .uid = Name.from("org.example.synth") } }, 0)).created;
+    const eq = (try h.do(gpa, &p, .{ .add_device = .{ .track = t2, .kind = .eq } }, 0)).created;
+
+    // automation on a plugin param and on track gain
+    const cutoff: ParamAddr = .{ .owner = pl, .param = 412 };
+    const lane = (try h.do(gpa, &p, .{ .add_auto_lane = .{ .track = t1, .addr = cutoff } }, 0)).created;
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_auto_lane = .{ .track = t1, .addr = cutoff } }));
+    try testing.expectError(error.NotFound, p.apply(gpa, .{ .add_auto_lane = .{ .track = t1, .addr = .{ .owner = t1, .param = 9 } } }));
+    const gain_lane = (try h.do(gpa, &p, .{ .add_auto_lane = .{ .track = t2, .addr = .{ .owner = t2, .param = params.track_gain } } }, 0)).created;
+    const pt = (try h.do(gpa, &p, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = 0.2 } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .add_auto_point = .{ .lane = lane, .tick = time.bars(1, 4), .value = 0.9, .bend = 0.4 } }, 0);
+    _ = try h.do(gpa, &p, .{ .move_auto_point = .{ .point = pt, .tick = time.quarters(1), .value = 0.3 } }, 0);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .move_auto_point = .{ .point = pt, .tick = 0, .value = 1.5 } }));
+
+    // an LFO on track 2 modulating the plugin on track 1 and an EQ band gain
+    const lfo = (try h.do(gpa, &p, .{ .add_modulator = .{ .track = t2, .kind = .lfo, .name = Name.from("LFO 1") } }, 0)).created;
+    const r1 = (try h.do(gpa, &p, .{ .add_route = .{ .modulator = lfo, .addr = cutoff, .depth = 0.5 } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = eq, .param = params.eq(2, params.eq_gain) } } }, 0);
+    try testing.expectError(error.NotFound, p.apply(gpa, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = eq, .param = params.eq(9, 0) } } }));
+    _ = try h.do(gpa, &p, .{ .set_route = .{ .route = r1, .depth = -0.25, .bipolar = false } }, 0);
+    const mac = (try h.do(gpa, &p, .{ .add_modulator = .{ .track = t1, .kind = .macro } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .set_macro_value = .{ .modulator = mac, .value = 0.7 } }, 0);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_macro_value = .{ .modulator = lfo, .value = 0.7 } }));
+
+    // deleting the plugin removes its lane, the lane's points and the route aimed at it (on another track)
+    _ = try h.do(gpa, &p, .{ .remove_device = .{ .device = pl } }, 0);
+    try testing.expectEqual(@as(?Project.ItemLoc, null), p.findAutoLane(lane));
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].auto_points.items.len);
+    try testing.expectEqual(@as(?Project.ItemLoc, null), p.findRoute(r1));
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[1].routes.items.len);
+    // deleting the modulator removes its remaining routes
+    _ = try h.do(gpa, &p, .{ .remove_modulator = .{ .modulator = lfo } }, 0);
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[1].routes.items.len);
+    try testing.expect(p.findAutoLane(gain_lane) != null);
+    // removing a track purges lanes aimed at it
+    _ = try h.do(gpa, &p, .{ .remove_track = .{ .track = t2 } }, 0);
+    try testing.expectEqual(@as(?Project.ItemLoc, null), p.findAutoLane(gain_lane));
+
     while (try h.undo(gpa, &p)) {}
     try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
 }
