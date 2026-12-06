@@ -3,7 +3,8 @@
 //! Clean-room: reads only the gzipped XML that Live saves; nothing of Live itself is inspected.
 //! A Zig port of the parts of `experiments/R10-formats/als_dump.py` that map onto `core.Project`:
 //! tempo, meter, audio tracks (name, colour, volume, pan, mute, solo) and their arrangement audio
-//! clips. Everything else is counted in `Report` (MIDI, devices, automation, session and take-lane
+//! clips, and VST3/AU plug-ins on audio tracks with their saved state (`als_plugins.zig`).
+//! Everything else is counted in `Report` (MIDI, built-in devices, automation, session and take-lane
 //! clips, warping beyond a straight 1:1 warp, pitch, fades, sends, groups, returns).
 //!
 //! Referenced samples are looked up relative to the set, then by absolute path, then relative to
@@ -17,6 +18,7 @@
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
+pub const plug = @import("als_plugins.zig");
 const Io = std.Io;
 const time = core.time;
 const Name = core.Name;
@@ -59,7 +61,16 @@ pub const Counts = struct {
     clip_envelopes: usize = 0,
     /// Clips (or loop passes) that start past the end of their sample, dropped.
     clips_outside_sample: usize = 0,
+    /// Every device in a track's or the main track's top-level chain.
     devices: usize = 0,
+    /// VST3/AU plug-ins on audio tracks turned into 3DAW plug-in devices.
+    plugins_imported: usize = 0,
+    /// ... of which with their saved state.
+    plugin_states: usize = 0,
+    /// Plug-in states that could not be decoded (plug-in added with its defaults).
+    plugin_state_errors: usize = 0,
+    /// VST2 plug-ins on audio tracks (3DAW hosts VST3, AU and CLAP).
+    vst2_plugins: usize = 0,
     automated_params: usize = 0,
     tempo_automated: bool = false,
     media_copied: usize = 0,
@@ -77,6 +88,15 @@ pub const Missing = struct {
     media: core.MediaId,
 };
 
+pub const PluginNote = struct {
+    track: []const u8,
+    name: []const u8,
+    format: core.project.PluginFormat,
+    uid: []const u8,
+    device: core.Id,
+    state: bool,
+};
+
 pub const Report = struct {
     arena: std.heap.ArenaAllocator,
     creator: []const u8 = "",
@@ -86,6 +106,8 @@ pub const Report = struct {
     /// Human-readable summary, one line per skipped or changed thing.
     lines: []const []const u8 = &.{},
     missing: []const Missing = &.{},
+    /// Plug-ins added as devices (the app checks them against the installed catalog).
+    plugins: []const PluginNote = &.{},
 
     pub fn deinit(r: *Report) void {
         r.arena.deinit();
@@ -262,6 +284,13 @@ pub const Xml = struct {
             }
         }
     }
+
+    /// Character data right after the element just opened (up to the next tag), raw.
+    pub fn text(x: *const Xml) []const u8 {
+        if (x.pending_close != null) return "";
+        const end = std.mem.indexOfScalarPos(u8, x.src, x.pos, '<') orelse x.src.len;
+        return x.src[x.pos..end];
+    }
 };
 
 /// Decode XML entities (`&amp;` `&lt;` `&gt;` `&quot;` `&apos;` `&#N;` `&#xN;`).
@@ -334,6 +363,8 @@ const TrackX = struct {
     speaker: bool = true,
     solo: bool = false,
     clips: std.ArrayList(ClipX) = .empty,
+    /// Top-level device chain, in order.
+    devices: std.ArrayList(plug.DevX) = .empty,
 };
 
 const SetX = struct {
@@ -372,6 +403,8 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
     var track: ?TrackX = null;
     var clip: ?ClipX = null;
     var clip_depth: usize = 0;
+    var dev: ?plug.DevX = null;
+    var dev_depth: usize = 0;
     // automation envelope being read (track or main)
     var env_depth: usize = 0;
     var env_points: usize = 0;
@@ -409,6 +442,10 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         continue;
                     }
                     const tr = if (track) |*tp| tp else continue;
+                    if (dev) |*d| {
+                        if (L > dev_depth) plug.field(d, s[dev_depth..], val, x.text());
+                        continue;
+                    }
                     if (clip) |*c| {
                         if (L > clip_depth) try clipField(ar, c, s, clip_depth, t, counts);
                         continue;
@@ -431,6 +468,8 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         if (fnum(val) > 0.00032) counts.active_sends += 1; // Live's minimum is about -70 dB
                     } else if (L == 8 and eqPath(s[0..7], 4, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
                         counts.devices += 1;
+                        dev = .{ .tag = t.name };
+                        dev_depth = L;
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "MainSequencer", "Sample", "ArrangerAutomation", "Events", "AudioClip" })) {
                         clip = .{ .time = fnum(t.attr("Time")) };
                         clip_depth = L;
@@ -474,6 +513,14 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     if (std.mem.eql(u8, stack.items[2], "Tracks")) {
                         if (env_points > 0) counts.automated_params += 1;
                     } else try set.main_envs.append(ar, .{ env_target, env_points });
+                }
+                if (dev != null and L == dev_depth) {
+                    var d = dev.?;
+                    d.name = try decode(ar, d.name);
+                    d.user_name = try decode(ar, d.user_name);
+                    if (track) |*tr| try tr.devices.append(ar, d);
+                    dev = null;
+                    dev_depth = 0;
                 }
                 if (clip != null and L == clip_depth) {
                     if (track) |*tr| try tr.clips.append(ar, clip.?);
@@ -594,6 +641,7 @@ const Builder = struct {
     media: std.StringHashMapUnmanaged(MediaKey) = .empty,
     missing: std.ArrayList(Missing) = .empty,
     lines: std.ArrayList([]const u8) = .empty,
+    plugins: std.ArrayList(PluginNote) = .empty,
     made_media_dir: bool = false,
 
     fn cmd(b: *Builder, c: core.Command) !core.Id {
@@ -631,6 +679,7 @@ const Builder = struct {
             .other => {},
         };
         b.report.missing = b.missing.items;
+        b.report.plugins = b.plugins.items;
         try b.summarize();
         b.report.lines = b.lines.items;
     }
@@ -646,7 +695,10 @@ const Builder = struct {
         if (c.return_tracks > 0) try b.line("{d} return tracks dropped", .{c.return_tracks});
         if (c.active_sends > 0) try b.line("{d} active sends dropped", .{c.active_sends});
         if (c.midi_tracks > 0 or c.midi_clips > 0) try b.line("{d} MIDI tracks and {d} MIDI clips skipped", .{ c.midi_tracks, c.midi_clips });
-        if (c.devices > 0) try b.line("{d} devices skipped", .{c.devices});
+        if (c.plugins_imported > 0) try b.line("{d} VST3/AU plug-ins added ({d} with their saved settings)", .{ c.plugins_imported, c.plugin_states });
+        if (c.plugin_state_errors > 0) try b.line("{d} plug-in states unreadable (plug-in added with its defaults)", .{c.plugin_state_errors});
+        if (c.vst2_plugins > 0) try b.line("{d} VST2 plug-ins skipped (3DAW hosts VST3, AU and CLAP)", .{c.vst2_plugins});
+        if (c.devices > c.plugins_imported + c.vst2_plugins) try b.line("{d} other devices skipped (Live built-ins, devices on MIDI/group/return/main tracks)", .{c.devices - c.plugins_imported - c.vst2_plugins});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
         if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
         if (c.session_clips > 0) try b.line("{d} session clips skipped", .{c.session_clips});
@@ -672,6 +724,7 @@ const Builder = struct {
         if (pan != 0) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
         if (!tr.speaker) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
         if (tr.solo) _ = try b.cmd(.{ .set_track_solo = .{ .track = tid, .on = true } });
+        for (tr.devices.items) |*d| try b.plugin(tid, name, d);
 
         const k = tempo / 60.0; // beats per second
         for (tr.clips.items) |*c| {
@@ -711,6 +764,45 @@ const Builder = struct {
                 from = c.loop_start;
             }
         }
+    }
+
+    /// A VST3/AU device in Live's chain → a 3DAW plug-in device (same order, bypass, saved state).
+    /// Live's built-in devices and VST2 plug-ins stay counted in `Counts.devices`.
+    fn plugin(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX) !void {
+        const counts = &b.report.counts;
+        if (d.format == .vst2) counts.vst2_plugins += 1;
+        if ((d.format != .vst3 and d.format != .au) or !d.hasId()) return;
+        var ub: [64]u8 = undefined;
+        const uid = plug.uid(d, &ub);
+        const format: core.project.PluginFormat = if (d.format == .vst3) .vst3 else .au;
+        const dev = try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } });
+        if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+        counts.plugins_imported += 1;
+
+        var has_state = false;
+        const blob = plug.stateBlob(b.gpa, d) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => blk: {
+                counts.plugin_state_errors += 1;
+                break :blk null;
+            },
+        };
+        if (blob) |bl| {
+            defer b.gpa.free(bl);
+            // same naming as the app's own saves (plugin_ctl.saveStates)
+            var nb: [48]u8 = undefined;
+            const rel = try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.bin", .{std.hash.Wyhash.hash(0x3da3, bl)});
+            if (b.opts.media == .copy) {
+                var pd = try Io.Dir.cwd().createDirPathOpen(b.io, b.project_dir, .{});
+                defer pd.close(b.io);
+                try pd.createDirPath(b.io, "plugins");
+                try pd.writeFile(b.io, .{ .sub_path = rel, .data = bl });
+            }
+            _ = try b.cmd(.{ .set_plugin_state = .{ .device = dev, .state_path = Name.from(rel) } });
+            counts.plugin_states += 1;
+            has_state = true;
+        }
+        try b.plugins.append(b.ar, .{ .track = track_name, .name = d.displayName(), .format = format, .uid = try b.ar.dupe(u8, uid), .device = dev, .state = has_state });
     }
 
     fn emit(b: *Builder, tid: core.Id, c: *const ClipX, mk: MediaKey, pos0: f64, len0: f64, sec0: f64, k: f64) !void {
@@ -1263,4 +1355,34 @@ test "garbage is rejected" {
     try testing.expectError(error.BadXml, importAlsBytes(testing.allocator, testing.io, "<Ableton><LiveSet>", "x.als", "x.3daw", .{}));
     try testing.expectError(error.NotAbletonSet, importAlsBytes(testing.allocator, testing.io, "<html></html>", "x.als", "x.3daw", .{}));
     try testing.expectError(error.BadGzip, importAlsBytes(testing.allocator, testing.io, "\x1f\x8b\x08garbage", "x.als", "x.3daw", .{}));
+}
+
+test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), plug-in states decode" {
+    // TDAW_ALS_SWEEP = a text file with one absolute .als path per line (e.g. from `find -L`).
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    const list_path = std.mem.span(std.c.getenv("TDAW_ALS_SWEEP") orelse return error.SkipZigTest);
+    const list = try Io.Dir.cwd().readFileAlloc(io, list_path, gpa, .limited(16 << 20));
+    defer gpa.free(list);
+    var sets: usize = 0;
+    var failed: usize = 0;
+    var total: Counts = .{};
+    var it = std.mem.tokenizeScalar(u8, list, '\n');
+    while (it.next()) |p| {
+        var r = importAlsOpts(gpa, io, p, "/nonexistent", .{ .media = .locate_only }) catch |err| {
+            std.debug.print("  FAIL {s}: {t}\n", .{ p, err });
+            failed += 1;
+            continue;
+        };
+        defer r.deinit(gpa);
+        sets += 1;
+        const c = r.report.counts;
+        total.plugins_imported += c.plugins_imported;
+        total.plugin_states += c.plugin_states;
+        total.plugin_state_errors += c.plugin_state_errors;
+        total.vst2_plugins += c.vst2_plugins;
+        if (c.plugin_state_errors > 0) std.debug.print("  state errors in {s}: {d}\n", .{ p, c.plugin_state_errors });
+    }
+    std.debug.print("  sweep: {d} sets ({d} failed), {d} plug-ins, {d} with state, {d} state errors, {d} VST2 skipped\n", .{ sets, failed, total.plugins_imported, total.plugin_states, total.plugin_state_errors, total.vst2_plugins });
+    try std.testing.expectEqual(@as(usize, 0), total.plugin_state_errors);
 }

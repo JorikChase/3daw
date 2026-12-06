@@ -1353,3 +1353,60 @@ fn autorecLane(app: *App, dev: core.Id) ?core.Id {
     for (app.project.tracks.items[0].auto_lanes.items) |l| if (l.addr.owner == dev and l.addr.param == 1) return l.id;
     return null;
 }
+
+// ------------------------------------------------------------------ .als plug-ins (installed)
+
+test "installed: .als plug-ins load with the settings saved in Live (VST3 + AU)" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const home = std.mem.span(std.c.getenv("HOME") orelse return error.SkipZigTest);
+    // Jorik's own sets (not in the repo): ShaperBox 3 as VST3 and as AU, Ozone 12 as AU.
+    const sets = [_][]const u8{ "Desktop/sound/aishteru Project/aishteru.als", "Desktop/sound/jamai Project/jamai.als", "Desktop/sound/fallen angels Project/fallen angels.als" };
+    var h = plugins.Host.init(gpa, null);
+    defer h.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    var checked: usize = 0;
+    var changed_total: usize = 0;
+    for (sets, 0..) |rel, si| {
+        var ab: [std.fs.max_path_bytes]u8 = undefined;
+        const als = try std.fmt.bufPrint(&ab, "{s}/{s}", .{ home, rel });
+        Io.Dir.cwd().access(io, als, .{}) catch continue;
+        var fb: [std.fs.max_path_bytes]u8 = undefined;
+        const folder = try std.fmt.bufPrint(&fb, "{s}/S{d}.3daw", .{ base, si });
+        var r2 = try io_mod.als.importAls(gpa, io, als, folder);
+        defer r2.deinit(gpa);
+        for (r2.report.plugins) |pn| {
+            if (h.find(pn.format, pn.uid) == null) continue;
+            var ref: core.project.PluginRef = .{ .format = pn.format, .uid = core.Name.from(pn.uid), .name = core.Name.from(pn.name) };
+            const loc = r2.project.findDevice(pn.device) orelse return error.DeviceMissing;
+            ref.state_path = r2.project.tracks.items[loc.track].devices.items[loc.device].plugin.state_path;
+            try testing.expect(pn.state);
+            var sb: [std.fs.max_path_bytes]u8 = undefined;
+            const sp = try std.fmt.bufPrint(&sb, "{s}/{s}", .{ folder, ref.state_path.slice() });
+            const blob = try Io.Dir.cwd().readFileAlloc(io, sp, gpa, .limited(256 << 20));
+            defer gpa.free(blob);
+
+            var fresh = try h.load(gpa, ref, 48_000, 512);
+            defer fresh.deinit();
+            var live = try h.load(gpa, ref, 48_000, 512);
+            defer live.deinit();
+            try live.setState(blob);
+            var arena = std.heap.ArenaAllocator.init(gpa);
+            defer arena.deinit();
+            const a = try fresh.params(arena.allocator());
+            const b = try live.params(arena.allocator());
+            var changed: usize = 0;
+            for (a, b) |pa, pbv| {
+                if (@abs(pa.value - pbv.value) > 1e-4) changed += 1;
+            }
+            std.debug.print("  {s}: {s} [{t}] state {d} B, {d}/{d} params differ from a fresh instance\n", .{ std.fs.path.basename(als), pn.name, pn.format, blob.len, changed, b.len });
+            checked += 1;
+            changed_total += changed;
+        }
+    }
+    if (checked == 0) return error.SkipZigTest;
+    try testing.expect(changed_total > 0);
+}

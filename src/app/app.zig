@@ -602,11 +602,39 @@ pub const App = struct {
         return app.long != null or app.long_queue.items.len > 0;
     }
 
+    /// After an `.als` import (main thread, the catalog is ours): append to the job message how
+    /// many plug-ins came across and which of them are not installed here.
+    fn notePlugins(app: *App, l: *Long) void {
+        var total: usize = 0;
+        var missing: std.ArrayList(u8) = .empty;
+        defer missing.deinit(app.gpa);
+        var n_missing: usize = 0;
+        for (l.project.tracks.items) |t| for (t.devices.items) |d| {
+            if (d.kind != .plugin) continue;
+            total += 1;
+            if (app.plugs.find(d.plugin.format, d.plugin.uid.slice()) != null) continue;
+            n_missing += 1;
+            if (n_missing <= 4) missing.print(app.gpa, "{s}{s}", .{ if (n_missing > 1) ", " else "", d.plugin.name.slice() }) catch {};
+        };
+        if (total == 0) return;
+        const more = if (n_missing > 4) "…" else "";
+        const msg = if (n_missing == 0)
+            std.fmt.allocPrint(app.gpa, "{s}; {d} plug-in(s) with their Live settings", .{ l.message, total })
+        else
+            std.fmt.allocPrint(app.gpa, "{s}; {d} plug-in(s), {d} not installed: {s}{s}", .{ l.message, total, n_missing, missing.items, more });
+        const m = msg catch return;
+        app.gpa.free(l.message);
+        l.message = m;
+    }
+
     fn finishLong(app: *App, l: *Long, err_in: ?anyerror) void {
         var err = err_in;
         if (err == null) switch (l.kind) {
             .render => {},
-            .als => if (app.install(l.project, l.store, l.path)) {
+            .als => if (blk: {
+                app.notePlugins(l);
+                break :blk app.install(l.project, l.store, l.path);
+            }) {
                 l.project = .{};
                 l.store_owned = false;
             } else |e| {
@@ -2197,6 +2225,7 @@ const Long = struct {
             .counts = rep.counts,
             .skipped = rep.lines,
             .missing = rep.missing,
+            .plugins = rep.plugins,
         }, .{});
         l.message = try std.fmt.allocPrint(gpa, "Imported {s}: {d} tracks, {d} clips; {d} note(s), {d} sample(s) missing", .{ std.fs.path.basename(l.old_folder), r.project.tracks.items.len, clips, rep.lines.len, rep.missing.len });
         l.project = r.project;

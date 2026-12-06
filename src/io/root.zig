@@ -18,4 +18,5 @@ test {
     _ = project_file;
     _ = summary;
     _ = als;
+    _ = als.plug;
 }

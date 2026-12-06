@@ -138,7 +138,7 @@ const hand_tools = [_]Hand{
             return .{ .new_project = a.path };
         }
     }.f),
-    hand("project_open_als", "Open Ableton set", "Import an Ableton Live set (.als) into a new project folder and open it (tracks, audio clips, tempo, mixer; media copied/converted). Returns the import report: counts, skipped items, missing samples. Runs on a worker (progress in status_get).", struct {
+    hand("project_open_als", "Open Ableton set", "Import an Ableton Live set (.als) into a new project folder and open it (tracks, audio clips, tempo, mixer, VST3/AU plug-ins with their saved settings; media copied/converted). Returns the import report: counts, skipped items, missing samples. Runs on a worker (progress in status_get).", struct {
         path: []const u8,
         folder: ?[]const u8 = null,
         pub const docs = .{ .path = "Absolute path of the .als file.", .folder = "New `name.3daw` project folder; omitted = next to the current project, named after the set." };
