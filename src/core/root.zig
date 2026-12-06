@@ -16,6 +16,12 @@ pub const EqBand = project.EqBand;
 pub const Command = project.Command;
 pub const History = project.History;
 pub const ViewMode = project.ViewMode;
+pub const ParamAddr = project.ParamAddr;
+pub const AutoLane = project.AutoLane;
+pub const AutoPoint = project.AutoPoint;
+pub const Modulator = project.Modulator;
+pub const Route = project.Route;
+
 
 test {
     _ = time;
