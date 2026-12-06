@@ -134,6 +134,7 @@ fn rgb24(c: u32) u32 {
 pub fn main() !void {
     const gpa = std.heap.c_allocator;
     if (hasArg("--open-close")) return openClose();
+    if (hasArg("--layout")) return layoutBench();
     const o = try parseArgs(gpa);
 
     // --- media: 12 track types × 3 variants, 16 s each, summaries via io/summary.zig
@@ -469,4 +470,132 @@ fn openClose() !void {
     const leaked = dbg.deinit() == .leak;
     std.debug.print("open-close: {s}\n", .{if (leaked) "LEAK" else "no leaks"});
     if (leaked) std.process.exit(1);
+}
+
+// ------------------------------------------------------------------ D55 layout bench
+
+const FakeParams = struct {
+    const names = [_][]const u8{ "Cutoff", "Resonance", "Drive", "Mix", "Attack", "Decay", "Sustain", "Release" };
+    fn count(_: ?*anyopaque, _: core.Id) u32 {
+        return 120;
+    }
+    fn get(_: ?*anyopaque, _: core.Id, i: u32) ?ui.types.PluginParam {
+        return .{ .id = 100 + i, .name = names[i % names.len], .value = @as(f32, @floatFromInt(i % 10)) / 10, .display = "50 %" };
+    }
+};
+
+const bench_panel: [:0]const u8 =
+    \\.{
+    \\    .plugin = "com.example.synth",
+    \\    .sections = .{
+    \\        .{ .title = "Filter", .widgets = .{ .{ .knob = .{ .param = 100 } }, .{ .knob = .{ .param = 101 } }, .{ .knob = .{ .param = 102 } }, .{ .xy = .{ .x = 100, .y = 101 } } } },
+    \\        .{ .title = "Env", .widgets = .{ .{ .curve = .{ .attack = 104, .decay = 105, .sustain = 106, .release = 107 } } } },
+    \\        .{ .title = "Out", .widgets = .{ .{ .slider = .{ .param = 108 } }, .{ .toggle = .{ .param = 109 } }, .{ .menu = .{ .param = 110 } }, .{ .group = .{ .title = "Level", .widgets = .{ .{ .meter = .{ .param = 111 } }, .{ .label = .{ .text = "dB" } } } } } } },
+    \\    },
+    \\}
+;
+
+/// Layout cost of the kit screens (headless View, same code as the window) and a 6.5k-element
+/// synthetic tree, for comparison with R12 (Clay). `zig build bench-ui -- --layout`
+fn layoutBench() !void {
+    const gpa = std.heap.c_allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    const tr = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Synth") } })).created;
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .eq } });
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .shaper } });
+    const plug = (try p.apply(gpa, .{ .add_plugin = .{ .track = tr, .format = .clap, .uid = core.Name.from("com.example.filter"), .name = core.Name.from("Filter") } })).created;
+    const synth_dev = (try p.apply(gpa, .{ .add_plugin = .{ .track = tr, .format = .clap, .uid = core.Name.from("com.example.synth"), .name = core.Name.from("Synth") } })).created;
+    const devs = p.tracks.items[0].devices.items;
+    for (0..4) |i| {
+        var b = devs[0].eq[i * 2];
+        b.on = true;
+        _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = devs[0].id, .band = @intCast(i * 2), .value = b } });
+    }
+    var v = try ui.View.init(gpa, ui.tokens.defaults());
+    defer v.deinit();
+    v.resize(1440, 900, 2);
+    v.response = .{ .call = fakeResponse };
+    v.plugin_params = .{ .count = FakeParams.count, .get = FakeParams.get };
+    v.palette_provider = .{ .query_scoped = FakePalette.query, .revision = FakePalette.revision };
+    try v.panels.set("com.example.synth", bench_panel);
+    v.sel_track = tr;
+    _ = v.update(&p, .{}, .{});
+    const Screen = struct { name: []const u8, dev: core.Id, palette: bool = false, dialog: bool = false };
+    const screens = [_]Screen{
+        .{ .name = "device panel: EQ", .dev = devs[0].id },
+        .{ .name = "device panel: shaper", .dev = devs[1].id },
+        .{ .name = "device panel: plugin grid (120 params)", .dev = plug },
+        .{ .name = "device panel: ZON panel (D53)", .dev = synth_dev },
+        .{ .name = "EQ + cmd-K open (chips)", .dev = devs[0].id, .palette = true },
+        .{ .name = "EQ + Share dialog", .dev = devs[0].id, .dialog = true },
+    };
+    const runs = 300;
+    var samples: [runs]f64 = undefined;
+    var frame_s: [runs]f64 = undefined;
+    std.debug.print("D55 layout kit, 1440x900 pt, {d} runs each (layout = kit finish(), frame = whole headless update)\n", .{runs});
+    for (screens) |sc| {
+        v.sel_device = sc.dev;
+        v.pal.open = false;
+        v.dialog = .none;
+        if (sc.palette) {
+            try v.inject(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+            try v.inject(.{ .text = .{ .text = "k" } });
+            v.pal.chips_visible = true;
+        }
+        if (sc.dialog) v.dialog = .share;
+        _ = v.update(&p, .{}, .{});
+        for (0..runs) |i| {
+            const t0 = now();
+            _ = v.update(&p, .{}, .{});
+            frame_s[i] = @as(f64, @floatFromInt(now() - t0)) / 1e6;
+            samples[i] = @as(f64, @floatFromInt(v.lk.layout_ns)) / 1e6;
+        }
+        std.mem.sort(f64, &samples, {}, std.sort.asc(f64));
+        std.mem.sort(f64, &frame_s, {}, std.sort.asc(f64));
+        var mean: f64 = 0;
+        for (samples) |x| mean += x / runs;
+        std.debug.print("  {s:<40} layout mean {d:.4} / p99 {d:.4} ms   elements {d:>4}   frame p50 {d:.3} ms\n", .{ sc.name, mean, samples[runs * 99 / 100], v.lk.elems.items.len, frame_s[runs / 2] });
+    }
+    // synthetic: 250 rows x 20 cells (6,501 elements incl. rows + root), a quarter with text
+    const K = ui.layout.Kit(u32);
+    const Measure = struct {
+        fn w(_: ?*const anyopaque, _: ui.draw.Face, s: []const u8) f32 {
+            return 6.5 * @as(f32, @floatFromInt(s.len));
+        }
+        fn lh(_: ?*const anyopaque, _: ui.draw.Face) f32 {
+            return 15;
+        }
+    };
+    var k = K.init(gpa, .{ .width = Measure.w, .line_h = Measure.lh });
+    defer k.deinit();
+    var build_s: [runs]f64 = undefined;
+    for (0..runs) |i| {
+        const t0 = now();
+        k.reset();
+        _ = k.begin(.{ .w = 1440, .h = 900 }, .{ .w = 1440, .h = 900 });
+        k.box(.{ .id = "grid", .dir = .column, .w = .grow, .h = .grow, .clip = true, .gap = 1 });
+        for (0..250) |r| {
+            k.box(.{ .id = "row", .idx = @intCast(r), .w = .grow, .h = .fit, .gap = 2 });
+            for (0..20) |c| {
+                const n: u32 = @intCast(r * 20 + c);
+                if (c % 4 == 0) { // a cell box with a text child, as in R12's Clay tree
+                    k.box(.{ .id = "cell", .idx = n, .w = .grow, .h = .fit, .bg = 0xff333333 });
+                    k.text("cell text", .{ .face = .micro, .color = 0xffffffff });
+                    k.end();
+                } else k.leaf(.{ .id = "cell", .idx = n, .w = .grow, .h = .fixed, .hv = 14, .bg = 0xff333333 });
+            }
+            k.end();
+        }
+        k.end();
+        const t1 = now();
+        k.finish();
+        build_s[i] = @as(f64, @floatFromInt(t1 - t0)) / 1e6;
+        samples[i] = @as(f64, @floatFromInt(k.layout_ns)) / 1e6;
+    }
+    std.mem.sort(f64, &samples, {}, std.sort.asc(f64));
+    std.mem.sort(f64, &build_s, {}, std.sort.asc(f64));
+    var mean: f64 = 0;
+    for (samples) |x| mean += x / runs;
+    std.debug.print("  synthetic 250x20 ({d} elements, 1/4 text)   layout mean {d:.3} / p99 {d:.3} ms   declare p50 {d:.3} ms   duplicates {d}\n", .{ k.elems.items.len, mean, samples[runs * 99 / 100], build_s[runs / 2], k.duplicates });
 }

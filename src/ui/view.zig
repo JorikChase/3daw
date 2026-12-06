@@ -16,8 +16,10 @@ const tk = @import("tokens.zig");
 const draw = @import("draw.zig");
 const shaper = @import("shaper_ui.zig");
 const palette = @import("palette.zig");
+pub const panels = @import("layout/panels.zig");
 const presence = @import("presence_ui.zig");
 const devices = @import("devices_ui.zig");
+pub const lay = @import("layout/kit.zig");
 
 const Rect = draw.Rect;
 const Id = core.Id;
@@ -92,6 +94,8 @@ pub const Target = union(enum) {
     plugin_sandbox: Id,
     plugin_editor: Id,
     plugin_param: ParamRef,
+    panel_param: struct { dev: Id, param: u32, kind: panels.Kind }, // D53 ZON panel widget
+    panel_xy: struct { dev: Id, x: u32, y: u32 },
     overlay_backdrop,
     palette,
     palette_field,
@@ -110,6 +114,9 @@ pub const Target = union(enum) {
 };
 
 pub const Node = struct { target: Target, rect: Rect, clip: Rect };
+
+/// The layout kit (D55) as used by the view: hit targets are view `Target`s.
+pub const LK = lay.Kit(Target);
 
 /// Fixed default workspace (M1: no area splitting).
 pub const Layout = struct {
@@ -282,6 +289,7 @@ const Drag = union(enum) {
     shape_point: struct { target: Id, idx: u8, rect: Rect, shape0: core.project.Shape, bend: bool, y0: f32 },
     shape_param: struct { target: Id, phase: bool, x0: f32, v0: f32, w: f32, shape0: core.project.Shape },
     plugin_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, last: f32 },
+    panel_xy: struct { dev: Id, px: u32, py: u32, rect: Rect, last: [2]f32 },
     palette_item: struct { idx: u32, x0: f32, y0: f32, dragging: bool },
 };
 
@@ -314,6 +322,8 @@ pub const View = struct {
     plugin_params: ?T.PluginParams = null,
     shape_eval: ?T.ShapeEval = null,
     pal: palette.State = .{},
+    /// D53 plugin panels by uid (hot-reloaded when `watch`ed).
+    panels: panels.Store,
     dialog: Dialog = .none,
     join_text: [512]u8 = undefined,
     join_len: usize = 0,
@@ -323,6 +333,8 @@ pub const View = struct {
     presence_arena: std.heap.ArenaAllocator = undefined,
     local_sel: [1]Id = .{0},
     message_buf: [512]u8 = undefined,
+    /// D55 layout kit: device panel, ⌘K and dialogs are laid out with it each frame.
+    lk: LK,
     drag: Drag = .none,
     drag_serial: u32 = 1,
     pointer: [2]f32 = .{ -1, -1 },
@@ -352,6 +364,8 @@ pub const View = struct {
             .instances = try gpa.alloc(draw.Instance, max_instances),
             .presence_arena = std.heap.ArenaAllocator.init(gpa),
             .pal = palette.State.init(gpa),
+            .lk = LK.init(gpa, .{ .width = kitWidth, .line_h = kitLineH }),
+            .panels = panels.Store.init(gpa),
         };
     }
 
@@ -368,6 +382,8 @@ pub const View = struct {
         v.peers.deinit(v.gpa);
         v.presence_arena.deinit();
         v.pal.deinit();
+        v.lk.deinit();
+        v.panels.deinit();
         v.* = undefined;
     }
 
@@ -751,7 +767,7 @@ pub const View = struct {
                 } else v.drag = .{ .fade = .{ .clip = id, .out = out, .x0 = x, .f0 = if (out) c.fade_out else c.fade_in, .other = if (out) c.fade_in else c.fade_out, .len = c.length, .shape = c.fade_shape } };
             },
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
-            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param => devices.pointerDown(v, L, p, target, x, y, clicks),
+            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy => devices.pointerDown(v, L, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
             else => {},
@@ -761,6 +777,10 @@ pub const View = struct {
     fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) void {
         switch (v.drag) {
             .plugin_param => |d| v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.param, .value = d.last, .gesture = .end } }),
+            .panel_xy => |d| {
+                v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.px, .value = d.last[0], .gesture = .end } });
+                v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.py, .value = d.last[1], .gesture = .end } });
+            },
             .palette_item => |d| palette.release(v, L, p, d.idx, d.dragging, x, y),
             else => {},
         }
@@ -857,6 +877,13 @@ pub const View = struct {
                     v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.param, .value = val, .gesture = .change } });
                 }
             },
+            .panel_xy => |*d| {
+                const nx = std.math.clamp((x - d.rect.x) / d.rect.w, 0, 1);
+                const ny = std.math.clamp(1 - (y - d.rect.y) / d.rect.h, 0, 1);
+                if (nx != d.last[0]) v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.px, .value = nx, .gesture = .change } });
+                if (ny != d.last[1]) v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.py, .value = ny, .gesture = .change } });
+                d.last = .{ nx, ny };
+            },
             .palette_item => |*d| {
                 if (@abs(x - d.x0) + @abs(y - d.y0) > 4) d.dragging = true;
             },
@@ -877,6 +904,13 @@ pub const View = struct {
         switch (v.hitTest(x, y)) {
             .plugin_param => {
                 if (dy > 0) v.param_scroll += 1 else if (dy < 0) v.param_scroll -|= 1;
+                return;
+            },
+            .panel_param => |pp| if (pp.kind == .knob or pp.kind == .slider) {
+                const cur = panels.paramValue(v.plugin_params, pp.dev, pp.param) orelse return;
+                const nv = std.math.clamp(cur - dy * (if (mods.shift) @as(f32, 0.001) else 0.005), 0, 1);
+                v.req(.{ .plugin_param = .{ .device = pp.dev, .param = pp.param, .value = nv, .gesture = .begin } });
+                v.req(.{ .plugin_param = .{ .device = pp.dev, .param = pp.param, .value = nv, .gesture = .end } });
                 return;
             },
             .eq_band => |b| if (p.findDevice(b.dev)) |loc| {
@@ -953,8 +987,52 @@ pub const View = struct {
         v.nodes.append(v.gpa, .{ .target = target, .rect = r, .clip = clip }) catch {};
     }
 
+    fn kitWidth(ctx: ?*const anyopaque, face: draw.Face, str: []const u8) f32 {
+        const v: *const View = @ptrCast(@alignCast(ctx));
+        return v.emitter(&.{}).measure(face, str);
+    }
+    fn kitLineH(ctx: ?*const anyopaque, face: draw.Face) f32 {
+        const v: *const View = @ptrCast(@alignCast(ctx));
+        return @round(v.emitter(&.{}).face_pt[@intFromEnum(face)] * 1.35);
+    }
+
+    pub fn emitter(v: *const View, out: []draw.Instance) draw.Emitter {
+        return .{ .out = out, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
+    }
+
+    fn sinkNode(ctx: *anyopaque, tag: Target, r: Rect, clip: Rect) void {
+        const v: *View = @ptrCast(@alignCast(ctx));
+        v.node(tag, r, clip);
+    }
+    /// Hit nodes from kit elements go into the same table as hand-laid ones (paint order).
+    pub fn kitSink(v: *View) LK.Sink {
+        return .{ .ctx = v, .node = sinkNode };
+    }
+
+    /// Every kit element with an id, as MCP tree nodes (bounds/visibility from the same layout).
+    fn writeKitTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: TreeFilter) !void {
+        const k: *LK = @constCast(&v.lk);
+        for (k.elems.items, 0..) |*el, i| {
+            if (el.o.id == null) continue;
+            try put(w, first, filter, .{
+                .id = k.idString(el),
+                .parent = if (k.parentId(@intCast(i)).len == 0) "app" else k.parentId(@intCast(i)),
+                .role = el.o.role,
+                .name = el.o.name,
+                .rect = LK.rectOf(el),
+                .visible = k.visible(el),
+                .extra = el.o.states,
+                .value = el.o.value,
+                .actions = el.o.actions,
+            });
+        }
+    }
+
     fn emit(v: *View, L: Layout, p: *const core.Project) void {
         v.nodes.clearRetainingCapacity();
+        v.lk.reset();
+        v.lk.measure.ctx = v;
+        v.panels.poll(false);
         var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
@@ -963,7 +1041,7 @@ pub const View = struct {
         v.emitArrangement(&e, L, p);
         v.emitRuler(&e, L, p);
         v.emitTransport(&e, L, p);
-        v.emitDevicePanel(&e, L, p);
+        devices.emitPanel(v, &e, L, p);
         presence.emitCursors(v, &e, L, p);
         palette.emit(v, &e, L);
         presence.emitDialog(v, &e, L);
@@ -1249,7 +1327,7 @@ pub const View = struct {
         shaper.emitClipLanes(v, e, L, p, tr, c, body);
     }
 
-    fn curve(v: *View, dev: *const core.Device, sample_rate: f64, g: Rect) void {
+    pub fn curveFor(v: *View, dev: *const core.Device, sample_rate: f64, g: Rect) void {
         const n: usize = @intFromFloat(std.math.clamp(@round(g.w), 32, 2048));
         var h = std.hash.Wyhash.init(n);
         h.update(std.mem.asBytes(&dev.eq));
@@ -1269,90 +1347,6 @@ pub const View = struct {
             r.call(r.ctx, &dev.eq, sample_rate, v.curve_freqs, v.curve_db);
         } else @memset(v.curve_db, 0);
         v.curve_key = key;
-    }
-
-    fn emitDevicePanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
-        const t = &v.tok;
-        const P = deviceParts(L);
-        const full = Rect{ .w = L.w, .h = L.h };
-        e.rect(L.panel, t.surface_panel, 0, full);
-        e.rect(P.title, t.area_header, 0, full);
-        e.rect(.{ .y = L.panel.y - 1, .w = L.w, .h = 1 }, t.line_divider, 0, full);
-        v.node(.device_panel, L.panel, full);
-        const ti = if (v.sel_track) |id| p.trackIndex(id) else null;
-        if (ti == null) {
-            e.text(.sm, "Select a track to see its devices", P.title.x + 12, P.title.y + 15, t.text_dim, P.title);
-            return;
-        }
-        const tr = &p.tracks.items[ti.?];
-        var buf: [96]u8 = undefined;
-        devices.emitTitle(v, e, L, tr);
-        const sel = v.selectedDevice(p) orelse {
-            e.text(.sm, "No devices on this track: add one above, or with Cmd+K", P.graph.x, P.graph.y + 20, t.text_dim, L.panel);
-            return;
-        };
-        switch (sel.dev.kind) {
-            .eq => {},
-            .shaper => return devices.emitShaper(v, e, L, p, sel.dev),
-            .plugin => return devices.emitPlugin(v, e, L, sel.dev),
-        }
-        const dev = sel.dev;
-        // graph
-        const g = P.graph;
-        e.rect(g, t.surface_inset, t.radius_sm, L.panel);
-        v.node(.{ .eq_curve = dev.id }, g, L.panel);
-        const freqs = [_]f64{ 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
-        const labels = [_][]const u8{ "50", "100", "200", "500", "1k", "2k", "5k", "10k" };
-        for (freqs, labels) |f, lab| {
-            const x = graphX(g, f);
-            e.rect(.{ .x = x, .y = g.y, .w = 1 / v.scale, .h = g.h }, t.line_grid, 0, g);
-            e.text(.micro, lab, x + 2, g.y + g.h + 12, t.text_dim, L.panel);
-        }
-        var db: f32 = -12;
-        while (db <= 12) : (db += 6) {
-            const y = graphY(g, db);
-            e.rect(.{ .x = g.x, .y = y, .w = g.w, .h = 1 / v.scale }, if (db == 0) t.line_grid_bar else t.line_grid, 0, g);
-            const s = std.fmt.bufPrint(&buf, "{d:.0}", .{db}) catch "";
-            e.text(.micro, s, g.x - 20, y + 3, t.text_dim, L.panel);
-        }
-        v.curve(dev, p.sample_rate, g);
-        const n = v.curve_db.len;
-        if (n > 1) {
-            const cw = g.w / @as(f32, @floatFromInt(n - 1));
-            const y0 = graphY(g, 0);
-            const line = if (dev.bypass) t.text_dim else t.accent;
-            var prev = graphY(g, @floatCast(v.curve_db[0]));
-            for (0..n) |i| {
-                const x = g.x + @as(f32, @floatFromInt(i)) * cw;
-                const y = graphY(g, @floatCast(std.math.clamp(v.curve_db[i], -eq_db_range * 1.5, eq_db_range * 1.5)));
-                e.rect(.{ .x = x, .y = @min(y, y0), .w = cw + 0.5, .h = @abs(y - y0) }, tk.withAlpha(line, 40), 0, g);
-                e.rect(.{ .x = x - 0.75, .y = @min(prev, y) - 0.75, .w = @max(1.5, cw), .h = @abs(prev - y) + 1.5 }, line, 0, g);
-                prev = y;
-            }
-        }
-        // band handles + list
-        for (dev.eq, 0..) |b, i| {
-            const col = t.clip_colors[(i * 2 + 1) % 16];
-            const row = bandRow(P.list, i);
-            const chip = Rect{ .x = row.x, .y = row.y, .w = 18, .h = row.h };
-            const band_sel = v.sel_band != null and v.sel_band.? == i;
-            const num = std.fmt.bufPrint(&buf, "{d}", .{i + 1}) catch "";
-            v.button(e, chip, num, b.on, col, L.panel);
-            v.node(.{ .eq_band_toggle = .{ .dev = dev.id, .band = @intCast(i) } }, chip, L.panel);
-            const desc = if (!b.on) std.fmt.bufPrint(&buf, "off", .{}) catch "" else if (bandHasGain(b.kind))
-                std.fmt.bufPrint(&buf, "{s:<10} {d:>7.0} Hz  {d:>5.1} dB  Q {d:.2}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q }) catch ""
-            else
-                std.fmt.bufPrint(&buf, "{s:<10} {d:>7.0} Hz  {d} dB/oct", .{ @tagName(b.kind), b.freq_hz, b.slope_db }) catch "";
-            e.text(.micro, desc, row.x + 26, row.y + 12, if (band_sel) t.text_primary else if (b.on) t.text_secondary else t.text_dim, P.list);
-            if (b.on) {
-                const hr = bandHandle(g, b);
-                if (band_sel) e.rect(hr.inset(-2), t.focus_ring, 9, L.panel);
-                e.rect(hr, col, 7, L.panel);
-                const lw = e.measure(.micro, num);
-                e.text(.micro, num, hr.x + (hr.w - lw) / 2, hr.y + 10.5, tk.rgba(0, 0, 0, 255), L.panel);
-                v.node(.{ .eq_band = .{ .dev = dev.id, .band = @intCast(i) } }, hr, L.panel);
-            }
-        }
     }
 
     // ------------------------------------------------------------------ MCP tree (R8)
@@ -1417,24 +1411,6 @@ pub const View = struct {
         return r.intersect(area).w > 0 and r.intersect(area).h > 0;
     }
 
-
-    /// EQ device subtree (called by devices_ui.writeTree).
-    pub fn writeEqTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: TreeFilter, L: Layout, d: *const core.Device, did: []const u8) !void {
-        const P = deviceParts(L);
-        var b1: [160]u8 = undefined;
-        var b2: [160]u8 = undefined;
-        var b3: [256]u8 = undefined;
-        var idb: [128]u8 = undefined;
-        const F = std.fmt.bufPrint;
-        try put(w, first, filter, .{ .id = try F(&idb, "{s}.curve", .{did}), .parent = did, .role = "curve", .name = "Response", .rect = P.graph, .visible = true, .actions = "[\"double_click\"]" });
-    for (d.eq, 0..) |b, bi| {
-        var bidb: [128]u8 = undefined;
-        const bid = try F(&bidb, "{s}.band.{d}", .{ did, bi });
-        const hr = bandHandle(P.graph, b);
-        try put(w, first, filter, .{ .id = bid, .parent = did, .role = "handle", .name = try F(&b3, "Band {d}", .{bi + 1}), .rect = hr, .visible = b.on, .extra = try F(&b1, ",\"checked\":{},\"selected\":{}", .{ b.on, v.sel_band != null and v.sel_band.? == bi }), .value = try F(&b2, "{{\"kind\":\"{s}\",\"freq_hz\":{d:.2},\"gain_db\":{d:.2},\"q\":{d:.3},\"slope_db\":{d}}}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q, b.slope_db }), .actions = "[\"drag\",\"scroll\"]" });
-        try put(w, first, filter, .{ .id = try F(&idb, "{s}.toggle", .{bid}), .parent = bid, .role = "toggle", .name = try F(&b3, "Band {d} on", .{bi + 1}), .rect = .{ .x = P.list.x, .y = bandRow(P.list, bi).y, .w = 18, .h = 17 }, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{b.on}), .actions = "[\"click\"]" });
-    }
-    }
 
     /// The whole UI as a flat node table (`3daw.ui-tree/1`, R8 §10.5): stable dotted ids from
     /// model ids, ARIA-style roles, bounds in window points, states, values, actions.
@@ -1522,8 +1498,7 @@ pub const View = struct {
         const add = v.addRow(L, p.tracks.items.len);
         try put(w, &first, filter, .{ .id = "arrangement.add_track", .parent = "arrangement", .role = "button", .name = "Add track", .rect = add, .visible = vis(add, L.arr), .actions = "[\"click\"]" });
 
-        try devices.writeTree(v, w, &first, filter, L, p);
-        try palette.writeTree(v, w, &first, filter, L);
+        try v.writeKitTree(w, &first, filter);
         try presence.writeTree(v, w, &first, filter, L, p);
         try w.writeAll("]}\n");
     }

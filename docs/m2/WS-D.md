@@ -160,3 +160,79 @@ repeated open/close safe. An `active` flag drops events AppKit delivers outside 
 instead of allocating them. Check: `zig build bench-ui -- --open-close` runs 3 create → events (both
 queues, some left pending) → close rounds under a leak-tracking DebugAllocator. It reports 2 leaks
 without the fix and none with it. `zig build test-app-ui` exits 0.
+
+## D55 layout kit (2026-12-06)
+
+Our own box-flow layout in pure Zig (`src/ui/layout/`). It takes Clay's ideas (credited in
+`kit.zig`'s header) without the dependency.
+
+- **`kit.zig`** (generic `Kit(Tag)`, ~800 lines with tests):
+  - The element tree is built per frame; strings and callback contexts live in a frame arena (`k.fmt`, `k.keep`).
+  - Sizing: fixed, fit, grow and percent, with min/max. Padding, gap, row/column direction, main/cross alignment.
+  - Two passes: fit sizes bottom-up (text measured with our glyph atlas, wrapped at final widths), then grow/shrink and positions top-down.
+  - Floating elements attach to a parent or the root, with anchors, offset, z and pointer capture.
+  - Clip/scroll containers use an offset we own (no momentum, D36). Clip containers never inflate or floor their parent.
+  - Ids are required for anything in the tree: a compile-time string or id + index. Duplicates are counted and panic in safe builds.
+  - `hidden` elements stay in the tree with visible=false but are not drawn or hit.
+  - Output, all from the same elements: the existing draw list, hit nodes in paint order (into `View.nodes`) and MCP tree nodes (`View.writeKitTree`). Custom-draw leaves get a callback with their rect.
+- **Authoring** is plain Zig:
+
+  ```zig
+  k.box(.{ .id = ..., .dir = .column, .gap = 4, .w = .grow });
+  defer k.end();
+  ```
+
+  It also has `k.leaf`, `k.text` and `k.textOpts`. `widgets.zig` adds button and custom draws for slider, bar, knob, handle and dot, all on tokens.
+- **Ported:**
+  - The device panel (`devices_ui.emitPanel`): tabs, bypass, the + buttons, the EQ graph with floating band handles and band chips, the shaper with chips, sliders, curve and floating points, and the plugin with sandbox, editor and a clipped param grid scrolled by columns.
+  - ⌘K (`palette.emit`): the backdrop root, a floating glass palette with capture, a field with scope token and caret, and floating chips. Rows outside the window stay in the tree hidden. The drag ghost stays hand-drawn.
+  - Share/Join (`presence_ui.emitDialog`).
+  - The arrangement, ruler, lanes, transport and peer chips stay hand-laid.
+  - `deviceParts`, `shaperParts`, `pluginParts` and `bandHandle` stay the canonical geometry for drags. The kit layouts reproduce them exactly, asserted at three widths.
+  - The old per-screen tree writers are gone (`writeEqTree`, `devices.writeTree`, `palette.writeTree`, the dialog half of `presence.writeTree`).
+- **MCP:** ids, roles, states and values are unchanged.
+  - Differences:
+    - The bypass toggle's parent is now its tab.
+    - Band toggles' parent is the device.
+    - Off-page plugin params and scrolled-out ⌘K items now carry their laid-out or zero rects (still visible=false).
+  - New ids:
+    - `device_panel.device.N.select` (shaper "~" chip);
+    - `dialog.join.cancel`;
+    - `…panel.*` (ZON widgets).
+- **ZON panels (D53), `panels.zig`:**
+  - Schema v1: knob, slider, toggle, menu, xy, curve (ADSR with A/D/S/R knobs), meter, label, group, spacer.
+  - `Store`: `set(uid, zon)` from memory (for MCP `panel_set`), and `watch(io, dir)` + `poll` for hot reload by mtime, at most every 250 ms, called from `View.emit`.
+  - A bad edit keeps the previous panel and records "line:col: message" (`errorOf`).
+  - Reflow is ours: sections pack into rows by natural width, and a section wider than the panel wraps its widgets.
+  - New targets `panel_param{dev,param,kind}` and `panel_xy`:
+    - knob and slider drag, plus scroll;
+    - toggle and menu click;
+    - xy click+drag sets both params;
+    - all emit `plugin_param` begin/change/end.
+  - `suggest()` writes a starter ZON from a parameter list.
+  - **App hookup (integrator):** call `view.panels.watch(io, dir)` with `~/Library/Application Support/3DAW/panels` (the project dir later). Nothing watches a folder until then.
+- **Rule learned:** a floating element nested inside another floating one needs a higher `z` (z is global). The ⌘K chips use 21 over the palette's 20.
+- **Tests:** test-ui 34/34, with 2 new view tests and 7 kit/panel unit tests. The new tests cover:
+  - parity with `deviceParts`/`shaperParts`/`pluginParts` at 1440, 1100 and 760;
+  - a ZON panel replacing the grid;
+  - reflow 1 → 2 → 3 rows at 1440, 760 and 400;
+  - knob, toggle and xy gestures;
+  - tree values;
+  - a bad edit;
+  - hot reload of new and edited files in a temp dir.
+
+  `test-app-ui` exits 0, unchanged. `bench-ui --open-close`: no leaks. `--check-layout`: all pass.
+- **Bench** (`zig build bench-ui -Doptimize=ReleaseFast -- --layout`, M3 Pro, kit `finish()` only, 300 runs):
+
+  | Screen | Kit layout mean / p99 | Elements | Clay R12 |
+  |---|---|---|---|
+  | EQ device panel | 0.0023 / 0.0035 ms | 66 | 0.009 ms (with transport) |
+  | Shaper | 0.0013 / 0.0020 ms | 39 | — |
+  | Plugin grid, 120 params | 0.025 / 0.032 ms | 651 | — |
+  | ZON panel | 0.0048 / 0.0054 ms | 96 | 0.002 ms |
+  | EQ + ⌘K | 0.0049 / 0.0054 ms | 128 | 0.018 ms |
+  | EQ + Share | 0.0031 / 0.0034 ms | 81 | — |
+  | Synthetic 250×20, 6,502 elements, ¼ text | **0.30 / 0.38 ms** (+0.18 ms declare) | 6,502 | 0.68 / 0.82 ms |
+
+  - Within the 120 Hz budget, and under the Clay numbers except the ZON panel. Ours has about 2.5× more widgets than R12's example (curve knobs, group, meter).
+  - Window run (`--seconds 6 --hz 120 --palette`, 200 tracks): 119.5 fps, 2/807 missed, CPU p50 0.87 / p99 1.71 ms.

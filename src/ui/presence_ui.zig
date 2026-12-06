@@ -131,85 +131,124 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     }
 }
 
-pub const DialogParts = struct { box: Rect, close: Rect, field: Rect, primary: Rect, secondary: Rect };
+const wg = @import("layout/widgets.zig");
 
-pub fn dialogParts(v: *const View, L: Layout) DialogParts {
-    const h: f32 = if (v.dialog == .share) 230 else 160;
-    const box = Rect{ .x = (L.w - 480) / 2, .y = 90, .w = 480, .h = h };
-    return .{
-        .box = box,
-        .close = .{ .x = box.x + box.w - 30, .y = box.y + 10, .w = 20, .h = 20 },
-        .field = .{ .x = box.x + 20, .y = box.y + 50, .w = box.w - 40, .h = if (v.dialog == .share) 64 else 28 },
-        .primary = .{ .x = box.x + box.w - 140, .y = box.y + box.h - 40, .w = 120, .h = 26 },
-        .secondary = .{ .x = box.x + box.w - 272, .y = box.y + box.h - 40, .w = 120, .h = 26 },
-    };
+const TicketCtx = struct { v: *const View, share: bool };
+/// Field contents: the share ticket wrapped into up to 4 lines (no spaces to wrap at), or the
+/// join text's tail with a static caret (D36).
+fn drawTicket(ctx: ?*const anyopaque, e: *draw.Emitter, f: Rect, _: Rect) void {
+    const c: *const TicketCtx = @ptrCast(@alignCast(ctx));
+    const v = c.v;
+    const t = &v.tok;
+    e.rect(f, tk.withAlpha(t.surface_inset, 200), t.radius_md, f);
+    if (c.share) {
+        if (!v.presence.sharing) {
+            e.text(.micro, "Start sharing to get a link others paste into Join.", f.x + 8, f.y + 18, t.text_secondary, f);
+            return;
+        }
+        const tkt = v.presence.ticket orelse "Creating link...";
+        const per: usize = @max(1, @as(usize, @intFromFloat((f.w - 16) / (t.font_micro * 0.62))));
+        var i: usize = 0;
+        var line: usize = 0;
+        while (i < tkt.len and line < 4) : (line += 1) {
+            const end = @min(tkt.len, i + per);
+            e.text(.micro, tkt[i..end], f.x + 8, f.y + 14 + @as(f32, @floatFromInt(line)) * 13, t.text_primary, f);
+            i = end;
+        }
+        return;
+    }
+    const s = v.join_text[0..v.join_len];
+    if (s.len == 0) return e.text(.sm, "Paste a ticket (Cmd+V)", f.x + 8, f.y + 18, t.text_dim, f);
+    const per: usize = @max(1, @as(usize, @intFromFloat((f.w - 24) / (t.font_sm * 0.58))));
+    const tail = if (s.len > per) s[s.len - per ..] else s;
+    e.text(.sm, tail, f.x + 8, f.y + 18, t.text_primary, f);
+    e.rect(.{ .x = f.x + 9 + e.measure(.sm, tail), .y = f.y + 6, .w = 1.5, .h = f.h - 12 }, t.accent, 0, f);
 }
 
+const GlassCtx = struct { v: *const View, full: Rect };
+fn drawGlass(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, _: Rect) void {
+    const c: *const GlassCtx = @ptrCast(@alignCast(ctx));
+    palette.glass(c.v, e, r, c.full);
+}
+
+/// Share / Join on the D55 kit: backdrop root, a floating glass box (480 wide, 90 from the top),
+/// title, field, and a bottom row (peers | secondary, primary). Ids as before (MCP).
 pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
     if (v.dialog == .none) return;
     const t = &v.tok;
+    const k = &v.lk;
     const full = Rect{ .w = L.w, .h = L.h };
-    const D = dialogParts(v, L);
-    v.node(.overlay_backdrop, full, full);
-    palette.glass(v, e, D.box, full);
-    v.node(.dialog, D.box, full);
-    v.button(e, D.close, "x", false, t.accent, D.box);
-    v.node(.dialog_close, D.close, D.box);
-    var buf: [96]u8 = undefined;
-    switch (v.dialog) {
-        .share => {
-            e.text(.sm, "Share this session", D.box.x + 20, D.box.y + 28, t.text_primary, D.box);
-            e.rect(D.field, tk.withAlpha(t.surface_inset, 200), t.radius_md, D.box);
-            if (v.presence.sharing) {
-                const tkt = v.presence.ticket orelse "Creating link...";
-                // wrap the ticket into up to 4 lines
-                const per: usize = @max(1, @as(usize, @intFromFloat((D.field.w - 16) / (t.font_micro * 0.62))));
-                var i: usize = 0;
-                var line: usize = 0;
-                while (i < tkt.len and line < 4) : (line += 1) {
-                    const end = @min(tkt.len, i + per);
-                    e.text(.micro, tkt[i..end], D.field.x + 8, D.field.y + 14 + @as(f32, @floatFromInt(line)) * 13, t.text_primary, D.field);
-                    i = end;
-                }
-                v.button(e, D.primary, "Copy link", false, t.accent, D.box);
-                v.node(.dialog_copy, D.primary, D.box);
-                v.button(e, D.secondary, "Stop sharing", false, t.accent, D.box);
-                v.node(.dialog_stop, D.secondary, D.box);
-            } else {
-                e.text(.micro, "Start sharing to get a link others paste into Join.", D.field.x + 8, D.field.y + 18, t.text_secondary, D.field);
-                v.button(e, D.primary, "Start sharing", true, t.accent, D.box);
-                v.node(.dialog_start, D.primary, D.box);
+    const share = v.dialog == .share;
+    const did = if (share) "dialog.share" else "dialog.join";
+    const btn = struct {
+        fn f(kk: *vw.LK, tt: *const tk.Tokens, id: []const u8, tag: vw.Target, name: []const u8, states: []const u8, on: bool) void {
+            wg.button(kk, tt, vw.LK.Opts{ .id = id, .tag = tag, .role = "button", .name = name, .states = states, .actions = "[\"click\"]", .w = .fixed, .wv = 120, .h = .fixed, .hv = 26 }, name, on, tt.accent);
+        }
+    }.f;
+    _ = k.begin(full, full);
+    {
+        k.box(.{ .tag = .overlay_backdrop, .w = .grow, .h = .grow });
+        defer k.end();
+        k.box(.{
+            .id = did,
+            .tag = .dialog,
+            .role = "dialog",
+            .name = if (share) "Share this session" else "Join a session",
+            .states = k.fmt(",\"sharing\":{}", .{v.presence.sharing}),
+            .dir = .column,
+            .pad = .{ .l = 20, .r = 20, .t = 14, .b = 14 },
+            .gap = 6,
+            .w = .fixed,
+            .wv = 480,
+            .h = .fixed,
+            .hv = if (share) 230 else 160,
+            .clip = true,
+            .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 90 }, .z = 20, .capture = true },
+            .custom = drawGlass,
+            .custom_ctx = k.keep(GlassCtx, .{ .v = v, .full = full }),
+        });
+        defer k.end();
+        wg.button(k, t, vw.LK.Opts{ .id = k.fmt("{s}.close", .{did}), .tag = .dialog_close, .role = "button", .name = "Close", .actions = "[\"click\"]", .w = .fixed, .wv = 20, .h = .fixed, .hv = 20, .floating = .{ .parent_anchor = .{ 1, 0 }, .self_anchor = .{ 1, 0 }, .offset = .{ -10, 10 }, .z = 21 } }, "x", false, t.accent);
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 30, .cross = .center });
+        k.text(if (share) "Share this session" else "Join a session", .{ .face = .sm, .color = t.text_primary });
+        k.end();
+        const val = blk: {
+            var w: std.Io.Writer.Allocating = .init(k.arena.allocator());
+            w.writer.writeAll("{\"current\":") catch {};
+            View.jsonStrPub(&w.writer, if (share) v.presence.ticket orelse "" else v.join_text[0..v.join_len]) catch {};
+            w.writer.writeAll("}") catch {};
+            break :blk w.written();
+        };
+        const fctx = k.keep(TicketCtx, .{ .v = v, .share = share });
+        if (share)
+            k.leaf(.{ .id = "dialog.share.ticket", .tag = .dialog_field, .role = "text", .name = "Ticket", .value = val, .w = .grow, .h = .fixed, .hv = 64, .custom = drawTicket, .custom_ctx = fctx })
+        else
+            k.leaf(.{ .id = "dialog.join.field", .tag = .dialog_field, .role = "textfield", .name = "Ticket", .states = ",\"focused\":true", .value = val, .actions = "[\"type\",\"paste\"]", .w = .grow, .h = .fixed, .hv = 28, .custom = drawTicket, .custom_ctx = fctx });
+        k.leaf(.{ .h = .grow });
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 26, .gap = 12, .cross = .center });
+        defer k.end();
+        if (share) {
+            k.text(k.fmt("{d} connected", .{v.presence.peers.len}), .{ .face = .micro, .color = t.text_secondary });
+            k.box(.{ .gap = 4, .cross = .center });
+            for (v.presence.peers, 0..) |*pr, i| {
+                if (i >= 6) break;
+                k.leaf(.{ .w = .fixed, .wv = 14, .h = .fixed, .hv = 14, .custom = wg.drawDot, .custom_ctx = k.keep(wg.DotCtx, .{ .color = peerColor(v, pr), .size = 14 }) });
             }
-            v.node(.dialog_field, D.field, D.box);
-            const who = std.fmt.bufPrint(&buf, "{d} connected", .{v.presence.peers.len}) catch "";
-            e.text(.micro, who, D.box.x + 20, D.primary.y + 17, t.text_secondary, D.box);
-            for (v.presence.peers, 0..) |*pr, k| {
-                if (k >= 6) break;
-                const r = Rect{ .x = D.box.x + 96 + @as(f32, @floatFromInt(k)) * 18, .y = D.primary.y + 5, .w = 14, .h = 14 };
-                e.rect(r, peerColor(v, pr), 7, D.box);
-            }
-        },
-        .join => {
-            e.text(.sm, "Join a session", D.box.x + 20, D.box.y + 28, t.text_primary, D.box);
-            e.rect(D.field, tk.withAlpha(t.surface_inset, 200), t.radius_md, D.box);
-            const s = v.join_text[0..v.join_len];
-            if (s.len == 0) {
-                e.text(.sm, "Paste a ticket (Cmd+V)", D.field.x + 8, D.field.y + 18, t.text_dim, D.field);
-            } else {
-                // show the tail so the caret stays visible
-                const per: usize = @max(1, @as(usize, @intFromFloat((D.field.w - 24) / (t.font_sm * 0.58))));
-                const tail = if (s.len > per) s[s.len - per ..] else s;
-                e.text(.sm, tail, D.field.x + 8, D.field.y + 18, t.text_primary, D.field);
-                e.rect(.{ .x = D.field.x + 9 + e.measure(.sm, tail), .y = D.field.y + 6, .w = 1.5, .h = D.field.h - 12 }, t.accent, 0, D.field);
-            }
-            v.node(.dialog_field, D.field, D.box);
-            v.button(e, D.primary, "Join", s.len > 0, t.accent, D.box);
-            v.node(.dialog_join, D.primary, D.box);
-            v.button(e, D.secondary, "Cancel", false, t.accent, D.box);
-            v.node(.dialog_close, D.secondary, D.box);
-        },
-        .none => {},
+            k.end();
+        }
+        k.leaf(.{ .w = .grow });
+        if (share and v.presence.sharing) {
+            btn(k, t, "dialog.share.stop", .dialog_stop, "Stop sharing", "", false);
+            btn(k, t, "dialog.share.copy", .dialog_copy, "Copy link", "", false);
+        } else if (share) {
+            btn(k, t, "dialog.share.start", .dialog_start, "Start sharing", "", true);
+        } else {
+            btn(k, t, "dialog.join.cancel", .dialog_close, "Cancel", "", false);
+            btn(k, t, "dialog.join.join", .dialog_join, "Join", k.fmt(",\"enabled\":{}", .{v.join_len > 0}), v.join_len > 0);
+        }
     }
+    k.finish();
+    k.emit(e, v.kitSink());
 }
 
 fn doJoin(v: *View) void {
@@ -299,28 +338,5 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         for (pr.selected_clips, 0..) |cid, i| try vb.print("{s}{d}", .{ if (i == 0) "" else ",", cid });
         try vb.writeAll("]}");
         try put(w, first, filter, .{ .id = try F(&idb, "presence.peer.{d}", .{pr.id}), .parent = "app", .role = "presence", .name = pr.name, .rect = r, .visible = shown, .extra = try F(&b1, ",\"idle\":{}", .{pr.idle}), .value = vb.buffered(), .actions = "[\"click\"]" });
-    }
-    if (v.dialog == .none) return;
-    const D = dialogParts(v, L);
-    const did = if (v.dialog == .share) "dialog.share" else "dialog.join";
-    try put(w, first, filter, .{ .id = did, .parent = "app", .role = "dialog", .name = if (v.dialog == .share) "Share this session" else "Join a session", .rect = D.box, .visible = true, .extra = try F(&b1, ",\"sharing\":{}", .{v.presence.sharing}) });
-    try put(w, first, filter, .{ .id = try F(&idb, "{s}.close", .{did}), .parent = did, .role = "button", .name = "Close", .rect = D.close, .visible = true, .actions = "[\"click\"]" });
-    if (v.dialog == .share) {
-        var vb: std.Io.Writer = .fixed(&b2);
-        try vb.writeAll("{\"current\":");
-        try View.jsonStrPub(&vb, v.presence.ticket orelse "");
-        try vb.writeAll("}");
-        try put(w, first, filter, .{ .id = "dialog.share.ticket", .parent = did, .role = "text", .name = "Ticket", .rect = D.field, .visible = true, .value = vb.buffered() });
-        if (v.presence.sharing) {
-            try put(w, first, filter, .{ .id = "dialog.share.copy", .parent = did, .role = "button", .name = "Copy link", .rect = D.primary, .visible = true, .actions = "[\"click\"]" });
-            try put(w, first, filter, .{ .id = "dialog.share.stop", .parent = did, .role = "button", .name = "Stop sharing", .rect = D.secondary, .visible = true, .actions = "[\"click\"]" });
-        } else try put(w, first, filter, .{ .id = "dialog.share.start", .parent = did, .role = "button", .name = "Start sharing", .rect = D.primary, .visible = true, .actions = "[\"click\"]" });
-    } else {
-        var vb: std.Io.Writer = .fixed(&b2);
-        try vb.writeAll("{\"current\":");
-        try View.jsonStrPub(&vb, v.join_text[0..v.join_len]);
-        try vb.writeAll("}");
-        try put(w, first, filter, .{ .id = "dialog.join.field", .parent = did, .role = "textfield", .name = "Ticket", .rect = D.field, .visible = true, .extra = ",\"focused\":true", .value = vb.buffered(), .actions = "[\"type\",\"paste\"]" });
-        try put(w, first, filter, .{ .id = "dialog.join.join", .parent = did, .role = "button", .name = "Join", .rect = D.primary, .visible = true, .extra = try F(&b1, ",\"enabled\":{}", .{v.join_len > 0}), .actions = "[\"click\"]" });
     }
 }

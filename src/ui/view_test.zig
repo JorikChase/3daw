@@ -10,6 +10,7 @@ const View = view.View;
 const testing = std.testing;
 const tpq = core.time.ticks_per_quarter;
 const Name = core.Name;
+const Rect = @import("draw.zig").Rect;
 extern fn clock_gettime_nsec_np(clock: c_int) u64;
 
 const Fixture = struct {
@@ -972,4 +973,175 @@ test "D50: cmd-digit scoping, cmd-0 back to All; hover or click reveals chips; c
     try f.ev(.{ .pointer_down = .{ .x = fld.x + 30, .y = fld.y + 5 } });
     gpa.free(try f.frame(.{}));
     try testing.expect(f.v.pal.chips_visible);
+}
+
+fn expectRect(want: Rect, got: Rect) !void {
+    try testing.expectApproxEqAbs(want.x, got.x, 0.01);
+    try testing.expectApproxEqAbs(want.y, got.y, 0.01);
+    try testing.expectApproxEqAbs(want.w, got.w, 0.01);
+    try testing.expectApproxEqAbs(want.h, got.h, 0.01);
+}
+
+test "D55: kit device panel reproduces deviceParts / shaperParts / pluginParts at several widths" {
+    const devices = @import("devices_ui.zig");
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    f.v.plugin_params = .{ .count = FakeParams.count, .get = FakeParams.get };
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    try f.click(.{ .track_header = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .add_eq = tr }, .{});
+    try f.click(.{ .add_shaper = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    const eq = f.p.tracks.items[0].devices.items[0].id;
+    const sh = f.p.tracks.items[0].devices.items[1].id;
+    const pl = (try f.p.apply(gpa, .{ .add_plugin = .{ .track = tr, .format = .clap, .uid = Name.from("com.example.filter"), .name = Name.from("Filter") } })).created;
+    var b = f.p.tracks.items[0].devices.items[0].eq[2];
+    b.on = true;
+    _ = try f.p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 2, .value = b } });
+    for ([_]f32{ 1440, 1100, 760 }) |w| {
+        f.v.resize(w, 900, 2);
+        const L = f.v.layout();
+        f.v.sel_device = eq;
+        gpa.free(try f.frame(.{}));
+        const P = view.deviceParts(L);
+        try expectRect(P.graph, f.v.findNode(.{ .eq_curve = eq }).?.rect);
+        const band = f.p.tracks.items[0].devices.items[0].eq[2];
+        try expectRect(view.bandHandle(P.graph, band), f.v.findNode(.{ .eq_band = .{ .dev = eq, .band = 2 } }).?.rect);
+        try testing.expect(f.v.findNode(.{ .eq_band = .{ .dev = eq, .band = 0 } }) == null); // off: not hit
+        for (0..core.project.eq_bands) |i| {
+            const row = view.bandRow(P.list, i);
+            try expectRect(.{ .x = row.x, .y = row.y, .w = 18, .h = 17 }, f.v.findNode(.{ .eq_band_toggle = .{ .dev = eq, .band = @intCast(i) } }).?.rect);
+        }
+        f.v.sel_device = sh;
+        gpa.free(try f.frame(.{}));
+        const S = devices.shaperParts(L);
+        try expectRect(S.depth, f.v.findNode(.{ .shape_depth = sh }).?.rect);
+        try expectRect(S.phase, f.v.findNode(.{ .shape_phase = sh }).?.rect);
+        try expectRect(S.graph, f.v.findNode(.{ .shape_area = sh }).?.rect);
+        try testing.expectApproxEqAbs(S.target_x + 16, f.v.findNode(.{ .shape_chip_target = sh }).?.rect.x, 0.01);
+        try testing.expectApproxEqAbs(S.chips_y, f.v.findNode(.{ .shape_chip_rate = sh }).?.rect.y, 0.01);
+        f.v.sel_device = pl;
+        gpa.free(try f.frame(.{}));
+        const PP = devices.pluginParts(L);
+        try expectRect(PP.sandbox, f.v.findNode(.{ .plugin_sandbox = pl }).?.rect);
+        try expectRect(PP.editor, f.v.findNode(.{ .plugin_editor = pl }).?.rect);
+        const p0 = f.v.findNode(.{ .plugin_param = .{ .dev = pl, .index = 0 } }).?.rect;
+        try testing.expectApproxEqAbs(PP.grid.x + 96, p0.x, 0.01);
+        try testing.expect(p0.y >= PP.grid.y and p0.y + p0.h <= PP.grid.y + devices.row_h);
+    }
+}
+
+const test_panel: [:0]const u8 =
+    \\.{
+    \\    .plugin = "com.example.filter",
+    \\    .sections = .{
+    \\        .{ .title = "Filter", .widgets = .{
+    \\            .{ .knob = .{ .param = 100, .label = "Cutoff" } },
+    \\            .{ .knob = .{ .param = 101 } },
+    \\            .{ .xy = .{ .x = 100, .y = 101 } },
+    \\        } },
+    \\        .{ .title = "Env", .widgets = .{
+    \\            .{ .curve = .{ .attack = 104, .decay = 105, .sustain = 106, .release = 107 } },
+    \\        } },
+    \\        .{ .title = "Out", .widgets = .{
+    \\            .{ .slider = .{ .param = 108, .label = "Gain" } },
+    \\            .{ .toggle = .{ .param = 109, .label = "Mono" } },
+    \\            .{ .menu = .{ .param = 110, .label = "Mode" } },
+    \\            .{ .knob = .{ .param = 111 } }, .{ .knob = .{ .param = 112 } }, .{ .knob = .{ .param = 113 } },
+    \\        } },
+    \\    },
+    \\}
+;
+
+test "D55/D53: ZON panel replaces the generic grid, reflows by width, widgets emit param gestures" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    f.v.plugin_params = .{ .count = FakeParams.count, .get = FakeParams.get };
+    const tr = f.p.tracks.items[0].id;
+    const dev = (try f.p.apply(gpa, .{ .add_plugin = .{ .track = tr, .format = .clap, .uid = Name.from("com.example.filter"), .name = Name.from("Filter") } })).created;
+    try f.v.panels.set("com.example.filter", test_panel);
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .track_header = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.findNode(.{ .plugin_param = .{ .dev = dev, .index = 0 } }) == null); // no generic grid
+    var idb: [96]u8 = undefined;
+    var rows_at: [3]usize = undefined;
+    for ([_]f32{ 1440, 760, 400 }, 0..) |w, wi| {
+        f.v.resize(w, 900, 2);
+        gpa.free(try f.frame(.{}));
+        const L = f.v.layout();
+        var rects: [3]Rect = undefined;
+        for (0..3) |si| {
+            const el = f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.panel.{d}", .{ dev, si }), null).?;
+            rects[si] = view.LK.rectOf(el);
+            try testing.expect(rects[si].x >= L.panel.x + 12 - 0.01 and rects[si].x + rects[si].w <= L.panel.x + L.panel.w - 12 + 0.01);
+        }
+        for (0..3) |a| for (a + 1..3) |c| try testing.expect(rects[a].intersect(rects[c]).w <= 0 or rects[a].intersect(rects[c]).h <= 0);
+        var ys: usize = 1;
+        if (rects[1].y != rects[0].y) ys += 1;
+        if (rects[2].y != rects[1].y) ys += 1;
+        rows_at[wi] = ys;
+        // every widget inside its section (wrapping, not overflowing)
+        const out = f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.panel.2.5", .{dev}), null).?;
+        try testing.expect(view.LK.rectOf(out).x + 40 <= rects[2].x + rects[2].w + 0.01);
+    }
+    // 1440: side by side; 760: Out wraps to its own row; 400: stacked, Out wraps its widgets
+    try testing.expectEqualSlices(usize, &.{ 1, 2, 3 }, &rows_at);
+
+    // knob drag → begin/change/end on param 100; toggle click flips it; xy → both params
+    f.v.resize(1440, 900, 2);
+    gpa.free(try f.frame(.{}));
+    const kc = f.centre(.{ .panel_param = .{ .dev = dev, .param = 100, .kind = .knob } });
+    try f.ev(.{ .pointer_down = .{ .x = kc[0], .y = kc[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = kc[0] + 30, .y = kc[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = kc[0] + 30, .y = kc[1] } });
+    try f.click(.{ .panel_param = .{ .dev = dev, .param = 109, .kind = .toggle } }, .{});
+    const xr = f.v.findNode(.{ .panel_xy = .{ .dev = dev, .x = 100, .y = 101 } }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = xr.x + xr.w * 0.75, .y = xr.y + xr.h * 0.25 } });
+    try f.ev(.{ .pointer_up = .{ .x = xr.x + xr.w * 0.75, .y = xr.y + xr.h * 0.25 } });
+    const r = try f.frame(.{});
+    defer gpa.free(r);
+    var g100: [4]T.Gesture = undefined;
+    var n100: usize = 0;
+    var toggled = false;
+    var xy_x: ?f32 = null;
+    var xy_y: ?f32 = null;
+    var in_xy = false;
+    for (r) |q| if (q == .plugin_param) {
+        const pp = q.plugin_param;
+        if (pp.param == 109) toggled = pp.value == 0; // fake value 0.5 reads as on
+        if (pp.param == 100 and !in_xy) {
+            if (n100 < 4) g100[n100] = pp.gesture;
+            n100 += 1;
+            if (pp.gesture == .end) in_xy = true;
+        } else if (in_xy and pp.param == 100) xy_x = pp.value else if (in_xy and pp.param == 101) xy_y = pp.value;
+    };
+    try testing.expectEqualSlices(T.Gesture, &.{ .begin, .change, .end }, g100[0..3]);
+    try testing.expect(toggled);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), xy_x.?, 0.02);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), xy_y.?, 0.02);
+
+    // tree: panel ids with values; a bad edit keeps the panel and reports the line
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = "device_panel" });
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    var knob_found = false;
+    for (parsed.value.object.get("nodes").?.array.items) |nd| {
+        const id = nd.object.get("id").?.string;
+        if (std.mem.endsWith(u8, id, ".panel.0.0")) {
+            knob_found = true;
+            try testing.expectEqualStrings("knob", nd.object.get("role").?.string);
+            try testing.expectEqual(@as(i64, 100), nd.object.get("value").?.object.get("param").?.integer);
+        }
+    }
+    try testing.expect(knob_found);
+    try f.v.panels.set("com.example.filter", ".{ .plugin = 1 }");
+    try testing.expect(f.v.panels.get("com.example.filter") != null);
+    try testing.expect(f.v.panels.errorOf("com.example.filter").len > 0);
 }

@@ -258,6 +258,12 @@ pub fn emitDeviceCurve(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
     drawHandles(v, e, L, p, dev.id, o, g, &s, if (dev.bypass) t.text_dim else t.modulation);
 }
 
+/// Curve only (the kit lays out the graph and point handles of the shaper device, D55).
+pub fn drawDeviceCurveOnly(v: *const View, e: *draw.Emitter, p: *const core.Project, dev: *const core.Device, g: Rect) void {
+    const s = pendingShape(v, dev.id, dev.shape);
+    drawCurve(v, e, v.layout(), p, .{ .area = g, .origin = 0, .device = true }, g, &s, if (dev.bypass) v.tok.text_dim else v.tok.modulation);
+}
+
 pub fn emitDeviceChips(v: *View, e: *draw.Emitter, dev: *const core.Device, x: f32, y: f32, clip: Rect) void {
     const s = pendingShape(v, dev.id, dev.shape);
     chips(v, e, dev.id, x, y, &s, null, true, clip, v.tok.modulation);

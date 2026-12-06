@@ -1,7 +1,11 @@
-//! Bottom device panel, M2: device tabs for the selected track (EQ / Shaper / plugins) with a
-//! bypass dot each, "+ EQ" / "+ Shaper", the shaper device editor (same curve editor as lanes)
-//! and the plugin panel (name, format, sandbox flag, "Open editor", generic parameters from the
-//! `PluginParams` provider). The EQ editor itself stays in view.zig.
+//! Bottom device panel on the D55 layout kit: device tabs for the selected track (EQ / Shaper /
+//! plugins) with a bypass dot each, "+ EQ" / "+ Shaper", and the selected device's editor:
+//! EQ (response curve + band handles + band chips), shaper (chips, depth/phase, curve + points)
+//! or plugin (sandbox, "Open editor", a ZON panel (D53) if one exists, else the generic grid).
+//! Every element carries the MCP id/role/states it had before the port, and hit nodes come from
+//! the same elements, so `ui_click` by id and the tree stay identical.
+//! `shaperParts` / `pluginParts` / `view.deviceParts` remain the geometry the interaction code
+//! uses; the kit layout reproduces them exactly (asserted in view_test).
 const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
@@ -9,16 +13,14 @@ const tk = @import("tokens.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const shaper = @import("shaper_ui.zig");
+const wg = @import("layout/widgets.zig");
+const panels = @import("layout/panels.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
 const Rect = draw.Rect;
 const Id = core.Id;
-
-fn measure(v: *const View, face: draw.Face, s: []const u8) f32 {
-    const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
-    return e.measure(face, s);
-}
+const LK = vw.LK;
 
 pub fn deviceName(d: *const core.Device) []const u8 {
     return switch (d.kind) {
@@ -27,49 +29,6 @@ pub fn deviceName(d: *const core.Device) []const u8 {
         .plugin => if (d.plugin.name.len > 0) d.plugin.name.slice() else d.plugin.uid.slice(),
     };
 }
-
-pub const Tab = struct { dev: Id, rect: Rect, dot: Rect };
-pub const TitleLayout = struct { tabs: [24]Tab = undefined, n: usize = 0, add_eq: Rect, add_shaper: Rect };
-
-pub fn titleLayout(v: *const View, L: Layout, tr: *const core.Track) TitleLayout {
-    const P = vw.deviceParts(L);
-    var out = TitleLayout{ .add_eq = undefined, .add_shaper = undefined };
-    var x = P.title.x + 8;
-    const y = P.title.y + 3;
-    for (tr.devices.items) |*d| {
-        if (out.n >= out.tabs.len) break;
-        const w = 30 + measure(v, .xs_medium, deviceName(d));
-        out.tabs[out.n] = .{ .dev = d.id, .rect = .{ .x = x, .y = y, .w = w, .h = 16 }, .dot = .{ .x = x + 6, .y = y + 4, .w = 8, .h = 8 } };
-        out.n += 1;
-        x += w + 4;
-    }
-    out.add_eq = .{ .x = x + 6, .y = y, .w = 38, .h = 16 };
-    out.add_shaper = .{ .x = x + 48, .y = y, .w = 58, .h = 16 };
-    return out;
-}
-
-pub fn emitTitle(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track) void {
-    const t = &v.tok;
-    const P = vw.deviceParts(L);
-    const sel = if (v.project) |p| v.selectedDevice(p) else null;
-    const TL = titleLayout(v, L, tr);
-    for (TL.tabs[0..TL.n], tr.devices.items[0..TL.n]) |tab, *d| {
-        const is_sel = sel != null and sel.?.dev.id == d.id;
-        e.rect(tab.rect, if (is_sel) t.surface_hover else t.surface_raised, t.radius_sm, P.title);
-        e.rect(tab.dot, if (d.bypass) t.text_dim else t.accent, 4, P.title);
-        e.text(.xs_medium, deviceName(d), tab.rect.x + 20, tab.rect.y + 12, if (is_sel) t.text_primary else t.text_secondary, P.title);
-        v.node(.{ .device_tab = d.id }, tab.rect, P.title);
-        v.node(.{ .eq_bypass = d.id }, tab.dot.inset(-3), P.title);
-    }
-    v.button(e, TL.add_eq, "+ EQ", false, t.accent, P.title);
-    v.node(.{ .add_eq = tr.id }, TL.add_eq, P.title);
-    v.button(e, TL.add_shaper, "+ Shaper", false, t.accent, P.title);
-    v.node(.{ .add_shaper = tr.id }, TL.add_shaper, P.title);
-    const nw = measure(v, .sm, tr.name.slice());
-    e.text(.sm, tr.name.slice(), P.title.x + P.title.w - nw - 12, P.title.y + 15, t.text_dim, P.title);
-}
-
-// ------------------------------------------------------------------ shaper device
 
 pub const ShaperParts = struct { target_x: f32, chips_y: f32, depth: Rect, phase: Rect, graph: Rect };
 
@@ -84,35 +43,6 @@ pub fn shaperParts(L: Layout) ShaperParts {
         .graph = .{ .x = p.x + 12, .y = y + 28, .w = p.w - 24, .h = p.h - Layout.panel_title_h - 44 },
     };
 }
-
-fn slider(v: *View, e: *draw.Emitter, r: Rect, label: []const u8, u: f32, clip: Rect) void {
-    const t = &v.tok;
-    e.rect(r, t.surface_inset, t.radius_sm, clip);
-    e.rect(.{ .x = r.x, .y = r.y, .w = r.w * std.math.clamp(u, 0, 1), .h = r.h }, tk.withAlpha(t.modulation, 120), t.radius_sm, clip);
-    e.text(.micro, label, r.x + 5, r.y + r.h / 2 + 3.5, t.text_primary, r.intersect(clip));
-}
-
-pub fn emitShaper(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, dev: *const core.Device) void {
-    const t = &v.tok;
-    const S = shaperParts(L);
-    const s = shaper.pendingShape(v, dev.id, dev.shape);
-    shaper.emitDeviceChips(v, e, dev, S.target_x, S.chips_y, L.panel);
-    var buf: [48]u8 = undefined;
-    slider(v, e, S.depth, std.fmt.bufPrint(&buf, "Depth {d:.0}%", .{s.depth * 100}) catch "", s.depth, L.panel);
-    v.node(.{ .shape_depth = dev.id }, S.depth, L.panel);
-    slider(v, e, S.phase, std.fmt.bufPrint(&buf, "Phase {d:.0} deg", .{s.phase * 360}) catch "", s.phase, L.panel);
-    v.node(.{ .shape_phase = dev.id }, S.phase, L.panel);
-    const g = S.graph;
-    e.rect(g, t.surface_inset, t.radius_sm, L.panel);
-    for (1..4) |k| {
-        const x = g.x + g.w * @as(f32, @floatFromInt(k)) / 4;
-        e.rect(.{ .x = x, .y = g.y, .w = 1 / v.scale, .h = g.h }, t.line_grid, 0, g);
-    }
-    e.rect(.{ .x = g.x, .y = g.y + g.h / 2, .w = g.w, .h = 1 / v.scale }, t.line_grid, 0, g);
-    shaper.emitDeviceCurve(v, e, L, p, dev, g);
-}
-
-// ------------------------------------------------------------------ plugin device
 
 pub const PluginParts = struct { sandbox: Rect, editor: Rect, grid: Rect };
 
@@ -129,67 +59,395 @@ pub fn pluginParts(L: Layout) PluginParts {
 pub const col_w: f32 = 236;
 pub const row_h: f32 = 18;
 
-pub fn paramRect(grid: Rect, slot: u32) struct { name: Rect, bar: Rect } {
-    const rows: u32 = @max(1, @as(u32, @intFromFloat(grid.h / row_h)));
-    const col: f32 = @floatFromInt(slot / rows);
-    const row: f32 = @floatFromInt(slot % rows);
-    const x = grid.x + col * col_w;
-    const y = grid.y + row * row_h;
-    return .{ .name = .{ .x = x, .y = y, .w = 92, .h = row_h - 3 }, .bar = .{ .x = x + 96, .y = y + 2, .w = 96, .h = row_h - 6 } };
+pub fn rowsPerColumn(grid: Rect) u32 {
+    return @max(1, @as(u32, @intFromFloat(grid.h / row_h)));
 }
-
 pub fn pageSize(grid: Rect) u32 {
-    const rows: u32 = @max(1, @as(u32, @intFromFloat(grid.h / row_h)));
-    const cols: u32 = @max(1, @as(u32, @intFromFloat(grid.w / col_w)));
-    return rows * cols;
+    return rowsPerColumn(grid) * @max(1, @as(u32, @intFromFloat(grid.w / col_w)));
 }
 
-pub fn emitPlugin(v: *View, e: *draw.Emitter, L: Layout, dev: *const core.Device) void {
+// ------------------------------------------------------------------ panel
+
+pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
     const t = &v.tok;
-    const P = pluginParts(L);
+    const k = &v.lk;
+    e.rect(.{ .y = L.panel.y - 1, .w = L.w, .h = 1 }, t.line_divider, 0, .{ .w = L.w, .h = L.h });
+    _ = k.begin(L.panel, L.panel);
+    {
+        k.box(.{ .id = "device_panel", .tag = .device_panel, .role = "panel", .name = "Devices", .dir = .column, .w = .grow, .h = .grow, .bg = t.surface_panel });
+        defer k.end();
+        const ti = if (v.sel_track) |id| p.trackIndex(id) else null;
+        if (ti == null) {
+            k.box(.{ .w = .grow, .h = .fixed, .hv = Layout.panel_title_h, .bg = t.area_header, .pad = .{ .l = 12 }, .cross = .center });
+            k.text("Select a track to see its devices", .{ .face = .sm, .color = t.text_dim });
+            k.end();
+        } else {
+            const tr = &p.tracks.items[ti.?];
+            title(v, tr);
+            if (v.selectedDevice(p)) |sel| switch (sel.dev.kind) {
+                .eq => eqBody(v, L, p, tr, sel.dev),
+                .shaper => shaperBody(v, L, p, tr, sel.dev),
+                .plugin => pluginBody(v, L, tr, sel.dev),
+            } else {
+                k.box(.{ .w = .grow, .h = .grow, .pad = .{ .l = 44, .t = 18 } });
+                k.text("No devices on this track: add one above, or with Cmd+K", .{ .face = .sm, .color = t.text_dim });
+                k.end();
+            }
+        }
+    }
+    k.finish();
+    k.emit(e, v.kitSink());
+}
+
+fn title(v: *View, tr: *const core.Track) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const p = v.project.?;
+    const sel = v.selectedDevice(p);
+    k.box(.{ .w = .grow, .h = .fixed, .hv = Layout.panel_title_h, .bg = t.area_header, .pad = .{ .l = 8, .r = 12 }, .gap = 4, .cross = .center });
+    defer k.end();
+    for (tr.devices.items) |*d| {
+        const is_sel = sel != null and sel.?.dev.id == d.id;
+        k.box(.{
+            .id = k.fmt("device_panel.tab.{d}", .{d.id}),
+            .tag = .{ .device_tab = d.id },
+            .role = "tab",
+            .name = deviceName(d),
+            .states = k.fmt(",\"selected\":{},\"kind\":\"{s}\",\"enabled\":{}", .{ is_sel, @tagName(d.kind), !d.bypass }),
+            .actions = "[\"click\"]",
+            .h = .fixed,
+            .hv = 16,
+            .pad = .{ .l = 3, .r = 10 },
+            .gap = 3,
+            .cross = .center,
+            .bg = if (is_sel) t.surface_hover else t.surface_raised,
+            .radius = t.radius_sm,
+        });
+        defer k.end();
+        k.leaf(.{
+            .id = k.fmt("device_panel.device.{d}.bypass", .{d.id}),
+            .tag = .{ .eq_bypass = d.id },
+            .role = "toggle",
+            .name = "On",
+            .states = k.fmt(",\"checked\":{}", .{!d.bypass}),
+            .actions = "[\"click\"]",
+            .w = .fixed,
+            .wv = 14,
+            .h = .fixed,
+            .hv = 14,
+            .custom = wg.drawDot,
+            .custom_ctx = k.keep(wg.DotCtx, .{ .color = if (d.bypass) t.text_dim else t.accent, .size = 8 }),
+        });
+        k.text(deviceName(d), .{ .face = .xs_medium, .color = if (is_sel) t.text_primary else t.text_secondary });
+    }
+    k.leaf(.{ .w = .fixed, .wv = 2 });
+    const track_v = k.fmt("{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id});
+    wg.button(k, t, LK.Opts{ .id = "device_panel.add_eq", .tag = .{ .add_eq = tr.id }, .role = "button", .name = "Add EQ", .value = track_v, .actions = "[\"click\"]", .w = .fixed, .wv = 38, .h = .fixed, .hv = 16 }, "+ EQ", false, t.accent);
+    wg.button(k, t, LK.Opts{ .id = "device_panel.add_shaper", .tag = .{ .add_shaper = tr.id }, .role = "button", .name = "Add shaper", .value = track_v, .actions = "[\"click\"]", .w = .fixed, .wv = 58, .h = .fixed, .hv = 16 }, "+ Shaper", false, t.accent);
+    k.leaf(.{ .w = .grow });
+    k.text(tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
+}
+
+fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, o: LK.Opts) []const u8 {
+    const k = &v.lk;
+    const did = k.fmt("device_panel.device.{d}", .{d.id});
+    var opts = o;
+    opts.id = did;
+    opts.role = "device";
+    opts.name = deviceName(d);
+    opts.states = k.fmt(",\"enabled\":{},\"kind\":\"{s}\"", .{ !d.bypass, @tagName(d.kind) });
+    opts.value = k.fmt("{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id});
+    k.box(opts);
+    return did;
+}
+
+// ------------------------------------------------------------------ EQ
+
+const EqCtx = struct { v: *View, dev: *const core.Device, sample_rate: f64 };
+
+fn drawEq(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, clip: Rect) void {
+    const c: *const EqCtx = @ptrCast(@alignCast(ctx));
+    const v = c.v;
+    const t = &v.tok;
+    e.rect(g, t.surface_inset, t.radius_sm, clip);
+    var buf: [16]u8 = undefined;
+    const freqs = [_]f64{ 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
+    const labels = [_][]const u8{ "50", "100", "200", "500", "1k", "2k", "5k", "10k" };
+    for (freqs, labels) |f, lab| {
+        const x = vw.graphX(g, f);
+        e.rect(.{ .x = x, .y = g.y, .w = 1 / v.scale, .h = g.h }, t.line_grid, 0, g);
+        e.text(.micro, lab, x + 2, g.y + g.h + 12, t.text_dim, clip);
+    }
+    var db: f32 = -12;
+    while (db <= 12) : (db += 6) {
+        const y = vw.graphY(g, db);
+        e.rect(.{ .x = g.x, .y = y, .w = g.w, .h = 1 / v.scale }, if (db == 0) t.line_grid_bar else t.line_grid, 0, g);
+        e.text(.micro, std.fmt.bufPrint(&buf, "{d:.0}", .{db}) catch "", g.x - 20, y + 3, t.text_dim, clip);
+    }
+    v.curveFor(c.dev, c.sample_rate, g);
+    const n = v.curve_db.len;
+    if (n > 1) {
+        const cw = g.w / @as(f32, @floatFromInt(n - 1));
+        const y0 = vw.graphY(g, 0);
+        const line = if (c.dev.bypass) t.text_dim else t.accent;
+        var prev = vw.graphY(g, @floatCast(v.curve_db[0]));
+        for (0..n) |i| {
+            const x = g.x + @as(f32, @floatFromInt(i)) * cw;
+            const y = vw.graphY(g, @floatCast(std.math.clamp(v.curve_db[i], -vw.eq_db_range * 1.5, vw.eq_db_range * 1.5)));
+            e.rect(.{ .x = x, .y = @min(y, y0), .w = cw + 0.5, .h = @abs(y - y0) }, tk.withAlpha(line, 40), 0, g);
+            e.rect(.{ .x = x - 0.75, .y = @min(prev, y) - 0.75, .w = @max(1.5, cw), .h = @abs(prev - y) + 1.5 }, line, 0, g);
+            prev = y;
+        }
+    }
+}
+
+fn bandHasGain(kd: core.project.EqBandKind) bool {
+    return kd == .bell or kd == .low_shelf or kd == .high_shelf;
+}
+
+fn eqBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const body_h = L.panel.h - Layout.panel_title_h;
+    // geometry == view.deviceParts: graph at (+44, +10), list 300 wide at the right, 12 apart
+    const did = deviceBox(v, tr, dev, .{ .w = .grow, .h = .grow, .pad = .{ .l = 44, .r = 8, .t = 8 }, .gap = 12 });
+    defer k.end();
+    {
+        k.box(.{ .w = .grow, .min_w = 60, .h = .grow, .dir = .column, .pad = .{ .t = 2 } });
+        defer k.end();
+        k.box(.{
+            .id = k.fmt("{s}.curve", .{did}),
+            .tag = .{ .eq_curve = dev.id },
+            .role = "curve",
+            .name = "Response",
+            .actions = "[\"double_click\"]",
+            .w = .grow,
+            .h = .fixed,
+            .hv = @max(20, body_h - 30),
+            .custom = drawEq,
+            .custom_ctx = k.keep(EqCtx, .{ .v = v, .dev = dev, .sample_rate = p.sample_rate }),
+        });
+        defer k.end();
+        for (dev.eq, 0..) |b, i| {
+            const gain = if (bandHasGain(b.kind)) std.math.clamp(b.gain_db, -vw.eq_db_range, vw.eq_db_range) else 0;
+            const fx: f32 = @floatCast(@log(@max(@as(f64, b.freq_hz), 1) / 20.0) / @log(1000.0));
+            const fy = 0.5 - gain / (2 * vw.eq_db_range);
+            const sel = v.sel_band != null and v.sel_band.? == i;
+            k.leaf(.{
+                .id = k.fmt("{s}.band.{d}", .{ did, i }),
+                .tag = .{ .eq_band = .{ .dev = dev.id, .band = @intCast(i) } },
+                .role = "handle",
+                .name = k.fmt("Band {d}", .{i + 1}),
+                .states = k.fmt(",\"checked\":{},\"selected\":{}", .{ b.on, sel }),
+                .value = k.fmt("{{\"kind\":\"{s}\",\"freq_hz\":{d:.2},\"gain_db\":{d:.2},\"q\":{d:.3},\"slope_db\":{d}}}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q, b.slope_db }),
+                .actions = "[\"drag\",\"scroll\"]",
+                .w = .fixed,
+                .wv = 14,
+                .h = .fixed,
+                .hv = 14,
+                .hidden = !b.on,
+                .floating = .{ .parent_anchor = .{ fx, fy }, .self_anchor = .{ 0.5, 0.5 }, .z = 2 },
+                .custom = wg.drawHandle,
+                .custom_ctx = k.keep(wg.HandleCtx, .{ .t = t, .color = t.clip_colors[(i * 2 + 1) % 16], .size = 14, .label = k.fmt("{d}", .{i + 1}), .selected = sel }),
+            });
+        }
+    }
+    {
+        k.box(.{ .w = .fixed, .wv = 300, .h = .fixed, .hv = body_h - 12, .dir = .column, .gap = 2 });
+        defer k.end();
+        for (dev.eq, 0..) |b, i| {
+            const col = t.clip_colors[(i * 2 + 1) % 16];
+            const sel = v.sel_band != null and v.sel_band.? == i;
+            k.box(.{ .w = .grow, .h = .fixed, .hv = 17, .gap = 8, .cross = .center });
+            defer k.end();
+            wg.button(k, t, LK.Opts{
+                .id = k.fmt("{s}.band.{d}.toggle", .{ did, i }),
+                .tag = .{ .eq_band_toggle = .{ .dev = dev.id, .band = @intCast(i) } },
+                .role = "toggle",
+                .name = k.fmt("Band {d} on", .{i + 1}),
+                .states = k.fmt(",\"checked\":{}", .{b.on}),
+                .actions = "[\"click\"]",
+                .w = .fixed,
+                .wv = 18,
+                .h = .fixed,
+                .hv = 17,
+            }, k.fmt("{d}", .{i + 1}), b.on, col);
+            const desc = if (!b.on) "off" else if (bandHasGain(b.kind))
+                k.fmt("{s:<10} {d:>7.0} Hz  {d:>5.1} dB  Q {d:.2}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q })
+            else
+                k.fmt("{s:<10} {d:>7.0} Hz  {d} dB/oct", .{ @tagName(b.kind), b.freq_hz, b.slope_db });
+            k.text(desc, .{ .face = .micro, .color = if (sel) t.text_primary else if (b.on) t.text_secondary else t.text_dim });
+        }
+    }
+}
+
+// ------------------------------------------------------------------ shaper
+
+const ShapeCtx = struct { v: *View, dev: *const core.Device, p: *const core.Project };
+
+fn drawShape(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, _: Rect) void {
+    const c: *const ShapeCtx = @ptrCast(@alignCast(ctx));
+    const t = &c.v.tok;
+    e.rect(g, t.surface_inset, t.radius_sm, g);
+    for (1..4) |q| {
+        const x = g.x + g.w * @as(f32, @floatFromInt(q)) / 4;
+        e.rect(.{ .x = x, .y = g.y, .w = 1 / c.v.scale, .h = g.h }, t.line_grid, 0, g);
+    }
+    e.rect(.{ .x = g.x, .y = g.y + g.h / 2, .w = g.w, .h = 1 / c.v.scale }, t.line_grid, 0, g);
+    shaper.drawDeviceCurveOnly(c.v, e, c.p, c.dev, g);
+}
+
+fn chip(k: *LK, t: *const tk.Tokens, o: LK.Opts, label: []const u8, on: bool, color: tk.Rgba) void {
+    var opts = o;
+    opts.h = .fixed;
+    opts.hv = 12;
+    opts.bg = if (on) color else t.surface_raised;
+    opts.radius = 2;
+    opts.pad = .{ .l = 3 };
+    opts.cross = .center;
+    k.box(opts);
+    defer k.end();
+    k.text(label, .{ .face = .micro, .color = if (on) tk.rgba(0, 0, 0, 255) else t.text_primary });
+}
+
+fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const s = shaper.pendingShape(v, dev.id, dev.shape);
+    // geometry == shaperParts: chips at +12, depth at +130, phase at +262, graph 28 below
+    const did = deviceBox(v, tr, dev, .{ .w = .grow, .h = .grow, .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 10 });
+    defer k.end();
+    {
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .cross = .center });
+        defer k.end();
+        chip(k, t, .{ .id = k.fmt("{s}.select", .{did}), .tag = .{ .shape_select = dev.id }, .role = "button", .name = "Edit points", .actions = "[\"click\"]", .w = .fixed, .wv = 14 }, "~", true, t.modulation);
+        k.leaf(.{ .w = .fixed, .wv = 2 });
+        chip(k, t, .{ .id = k.fmt("{s}.target", .{did}), .tag = .{ .shape_chip_target = dev.id }, .role = "button", .name = "Target", .value = k.fmt("{{\"current\":\"{s}\"}}", .{@tagName(s.target)}), .actions = "[\"click\"]", .w = .fixed, .wv = 30 }, shaper.target_label[@intFromEnum(s.target)], false, t.modulation);
+        k.leaf(.{ .w = .fixed, .wv = 2 });
+        chip(k, t, .{ .id = k.fmt("{s}.rate", .{did}), .tag = .{ .shape_chip_rate = dev.id }, .role = "button", .name = "Rate", .value = k.fmt("{{\"current\":\"{s}\"}}", .{@tagName(s.rate)}), .actions = "[\"click\",\"shift_click\"]", .w = .fixed, .wv = 34 }, shaper.rate_label[@intFromEnum(s.rate)], false, t.modulation);
+        k.leaf(.{ .w = .fixed, .wv = 36 });
+        const fill = tk.withAlpha(t.modulation, 120);
+        k.leaf(.{ .id = k.fmt("{s}.depth", .{did}), .tag = .{ .shape_depth = dev.id }, .role = "slider", .name = "Depth", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.depth}), .actions = "[\"drag\"]", .w = .fixed, .wv = 120, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.depth, .label = k.fmt("Depth {d:.0}%", .{s.depth * 100}), .fill = fill }) });
+        k.leaf(.{ .w = .fixed, .wv = 12 });
+        k.leaf(.{ .id = k.fmt("{s}.phase", .{did}), .tag = .{ .shape_phase = dev.id }, .role = "slider", .name = "Phase", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.phase}), .actions = "[\"drag\"]", .w = .fixed, .wv = 120, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.phase, .label = k.fmt("Phase {d:.0} deg", .{s.phase * 360}), .fill = fill }) });
+    }
+    k.box(.{
+        .id = k.fmt("{s}.curve", .{did}),
+        .tag = .{ .shape_area = dev.id },
+        .role = "curve",
+        .name = "Shape",
+        .value = k.fmt("{{\"points\":{d}}}", .{s.n}),
+        .actions = "[\"click\"]",
+        .w = .grow,
+        .h = .fixed,
+        .hv = L.panel.h - Layout.panel_title_h - 44,
+        .custom = drawShape,
+        .custom_ctx = k.keep(ShapeCtx, .{ .v = v, .dev = dev, .p = p }),
+    });
+    defer k.end();
+    const color = if (dev.bypass) t.text_dim else t.modulation;
+    for (s.points[0..s.n], 0..) |pt, i| {
+        k.leaf(.{
+            .id = k.fmt("{s}.point.{d}", .{ did, i }),
+            .tag = .{ .shape_point = .{ .target = dev.id, .idx = @intCast(i) } },
+            .role = "handle",
+            .name = "Point",
+            .value = k.fmt("{{\"x\":{d:.3},\"y\":{d:.3},\"bend\":{d:.2}}}", .{ pt.x, pt.y, pt.bend }),
+            .actions = "[\"drag\",\"double_click\"]",
+            .w = .fixed,
+            .wv = 12,
+            .h = .fixed,
+            .hv = 12,
+            .floating = .{ .parent_anchor = .{ pt.x, 1 - pt.y }, .self_anchor = .{ 0.5, 0.5 }, .z = 2 },
+            .custom = wg.drawHandle,
+            .custom_ctx = k.keep(wg.HandleCtx, .{ .t = t, .color = color, .size = 8, .selected = v.sel_point != null and v.sel_point.? == i }),
+        });
+    }
+}
+
+// ------------------------------------------------------------------ plugin
+
+fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Device) void {
+    const t = &v.tok;
+    const k = &v.lk;
     const pl = &dev.plugin;
-    var buf: [160]u8 = undefined;
-    e.text(.sm, deviceName(dev), L.panel.x + 12, P.sandbox.y + 13, t.text_primary, L.panel);
-    const info = std.fmt.bufPrint(&buf, "{s}  {s}{s}", .{ @tagName(pl.format), pl.uid.slice(), if (pl.state_path.len > 0) "  (state saved)" else "" }) catch "";
-    e.text(.micro, info, L.panel.x + 20 + measure(v, .sm, deviceName(dev)), P.sandbox.y + 13, t.text_dim, L.panel);
-    v.button(e, P.sandbox, "Sandbox", pl.sandbox, t.state_warn, L.panel);
-    v.node(.{ .plugin_sandbox = dev.id }, P.sandbox, L.panel);
-    v.button(e, P.editor, "Open editor", false, t.accent, L.panel);
-    v.node(.{ .plugin_editor = dev.id }, P.editor, L.panel);
+    // geometry == pluginParts: sandbox/editor at the right of the first row, grid 30 below
+    const did = deviceBox(v, tr, dev, .{ .w = .grow, .h = .grow, .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 12 });
+    defer k.end();
+    {
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .gap = 8, .cross = .center });
+        defer k.end();
+        k.text(deviceName(dev), .{ .face = .sm, .color = t.text_primary });
+        k.text(k.fmt("{s}  {s}{s}", .{ @tagName(pl.format), pl.uid.slice(), if (pl.state_path.len > 0) "  (state saved)" else "" }), .{ .face = .micro, .color = t.text_dim });
+        k.leaf(.{ .w = .grow });
+        wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.sandbox", .{did}), .tag = .{ .plugin_sandbox = dev.id }, .role = "toggle", .name = "Sandbox", .states = k.fmt(",\"checked\":{}", .{pl.sandbox}), .actions = "[\"click\"]", .w = .fixed, .wv = 70, .h = .fixed, .hv = 18 }, "Sandbox", pl.sandbox, t.state_warn);
+        wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.open_editor", .{did}), .tag = .{ .plugin_editor = dev.id }, .role = "button", .name = "Open editor", .value = k.fmt("{{\"format\":\"{s}\",\"uid\":\"{s}\"}}", .{ @tagName(pl.format), pl.uid.slice() }), .actions = "[\"click\"]", .w = .fixed, .wv = 130, .h = .fixed, .hv = 18 }, "Open editor", false, t.accent);
+    }
+    const grid_h = L.panel.h - Layout.panel_title_h - 44;
+    if (v.panels.get(pl.uid.slice())) |panel| {
+        k.box(.{ .w = .grow, .h = .fixed, .hv = grid_h, .clip = true });
+        defer k.end();
+        panels.build(k, t, panel, .{ .dev = dev.id, .did = did, .params = v.plugin_params, .width = L.panel.w - 24 });
+        return;
+    }
     const prov = v.plugin_params orelse {
-        e.text(.sm, "Parameters appear when the plugin is loaded", P.grid.x, P.grid.y + 14, t.text_dim, L.panel);
+        k.text("Parameters appear when the plugin is loaded", .{ .face = .sm, .color = t.text_dim });
         return;
     };
+    const grid = pluginParts(L).grid;
     const n = prov.count(prov.ctx, dev.id);
-    const page = pageSize(P.grid);
-    const rows = pageSize(.{ .h = P.grid.h, .w = col_w });
-    const max_scroll: u32 = if (n > page) (n - page + rows - 1) / rows else 0; // scroll by columns
-    v.param_scroll = @min(v.param_scroll, max_scroll);
-    const start = v.param_scroll * rows;
-    var slot: u32 = 0;
-    var i = start;
-    while (i < n and slot < page) : ({
-        i += 1;
-        slot += 1;
-    }) {
-        const prm = prov.get(prov.ctx, dev.id, i) orelse continue;
-        const R = paramRect(P.grid, slot);
-        e.text(.micro, prm.name, R.name.x, R.name.y + 11, t.text_secondary, R.name.intersect(P.grid));
-        e.rect(R.bar, t.surface_inset, t.radius_sm, P.grid);
-        e.rect(.{ .x = R.bar.x, .y = R.bar.y, .w = R.bar.w * std.math.clamp(prm.value, 0, 1), .h = R.bar.h }, tk.withAlpha(t.accent, 170), t.radius_sm, P.grid);
-        e.text(.micro, prm.display, R.bar.x + R.bar.w + 6, R.name.y + 11, t.text_dim, P.grid);
-        v.node(.{ .plugin_param = .{ .dev = dev.id, .index = i } }, R.bar, P.grid);
+    const rows = rowsPerColumn(grid);
+    const page = pageSize(grid);
+    const cols = (n + rows - 1) / rows;
+    const vis_cols = page / rows;
+    v.param_scroll = @min(v.param_scroll, if (cols > vis_cols) cols - vis_cols else 0); // scroll by columns
+    {
+        k.box(.{ .w = .grow, .h = .fixed, .hv = grid_h, .clip = true, .scroll = .{ @as(f32, @floatFromInt(v.param_scroll)) * col_w, 0 } });
+        defer k.end();
+        var i: u32 = 0;
+        var c: u32 = 0;
+        while (c < cols) : (c += 1) {
+            k.box(.{ .w = .fixed, .wv = col_w, .h = .grow, .dir = .column });
+            defer k.end();
+            var r: u32 = 0;
+            while (r < rows and i < n) : ({
+                r += 1;
+                i += 1;
+            }) {
+                const prm = prov.get(prov.ctx, dev.id, i) orelse continue;
+                k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .gap = 4, .cross = .center });
+                defer k.end();
+                k.box(.{ .w = .fixed, .wv = 92, .h = .fixed, .hv = row_h - 3, .clip = true, .cross = .center });
+                k.text(k.fmt("{s}", .{prm.name}), .{ .face = .micro, .color = t.text_secondary });
+                k.end();
+                k.leaf(.{
+                    .id = k.fmt("{s}.param.{d}", .{ did, prm.id }),
+                    .tag = .{ .plugin_param = .{ .dev = dev.id, .index = i } },
+                    .role = "slider",
+                    .name = k.fmt("{s}", .{prm.name}),
+                    .value = k.fmt("{{\"current\":{d:.4},\"min\":0,\"max\":1,\"display\":\"{s}\",\"steps\":{d}}}", .{ prm.value, prm.display, prm.steps }),
+                    .actions = "[\"click\",\"drag\",\"scroll\"]",
+                    .w = .fixed,
+                    .wv = 96,
+                    .h = .fixed,
+                    .hv = row_h - 6,
+                    .custom = wg.drawBar,
+                    .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = prm.value }),
+                });
+                k.text(k.fmt("{s}", .{prm.display}), .{ .face = .micro, .color = t.text_dim });
+            }
+        }
     }
     if (n > page) {
-        const more = std.fmt.bufPrint(&buf, "{d}-{d} of {d} (scroll)", .{ start + 1, @min(n, start + page), n }) catch "";
-        e.text(.micro, more, P.grid.x, P.grid.y + P.grid.h + 10, t.text_dim, L.panel);
+        const start = v.param_scroll * rows;
+        k.textOpts(k.fmt("{d}-{d} of {d} (scroll)", .{ start + 1, @min(n, start + page), n }), .{ .face = .micro, .color = t.text_dim }, .{ .floating = .{ .parent_anchor = .{ 0, 1 }, .self_anchor = .{ 0, 1 }, .offset = .{ 12, -1 } } });
     }
 }
 
 // ------------------------------------------------------------------ input
 
 pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Target, x: f32, y: f32, clicks: u8) void {
-    _ = .{ L, y, clicks };
+    _ = .{ L, clicks };
     switch (target) {
         .device_tab => |id| v.sel_device = id,
         .add_shaper => |track| v.edit(.{ .add_device = .{ .track = track, .kind = .shaper } }, 0),
@@ -206,69 +464,35 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             v.req(.{ .plugin_param = .{ .device = pr.dev, .param = prm.id, .value = val, .gesture = .begin } });
             v.drag = .{ .plugin_param = .{ .dev = pr.dev, .param = prm.id, .x0 = x, .v0 = val, .w = r.w, .last = val } };
         },
+        .panel_param => |pp| {
+            const cur = panels.paramValue(v.plugin_params, pp.dev, pp.param) orelse 0;
+            switch (pp.kind) {
+                .toggle => {
+                    const nv: f32 = if (cur >= 0.5) 0 else 1;
+                    v.req(.{ .plugin_param = .{ .device = pp.dev, .param = pp.param, .value = nv, .gesture = .begin } });
+                    v.req(.{ .plugin_param = .{ .device = pp.dev, .param = pp.param, .value = nv, .gesture = .end } });
+                },
+                .menu => {
+                    const steps: f32 = @floatFromInt(@max(2, panels.paramSteps(v.plugin_params, pp.dev, pp.param)));
+                    var nv = cur + 1 / (steps - 1);
+                    if (nv > 1.0001) nv = 0;
+                    v.req(.{ .plugin_param = .{ .device = pp.dev, .param = pp.param, .value = nv, .gesture = .begin } });
+                    v.req(.{ .plugin_param = .{ .device = pp.dev, .param = pp.param, .value = nv, .gesture = .end } });
+                },
+                .knob, .slider => {
+                    v.req(.{ .plugin_param = .{ .device = pp.dev, .param = pp.param, .value = cur, .gesture = .begin } });
+                    v.drag = .{ .plugin_param = .{ .dev = pp.dev, .param = pp.param, .x0 = x, .v0 = cur, .w = 120, .last = cur } };
+                },
+            }
+        },
+        .panel_xy => |xy| {
+            const r = (v.findNode(target) orelse return).rect;
+            const nx = std.math.clamp((x - r.x) / r.w, 0, 1);
+            const ny = std.math.clamp(1 - (y - r.y) / r.h, 0, 1);
+            v.req(.{ .plugin_param = .{ .device = xy.dev, .param = xy.x, .value = nx, .gesture = .begin } });
+            v.req(.{ .plugin_param = .{ .device = xy.dev, .param = xy.y, .value = ny, .gesture = .begin } });
+            v.drag = .{ .panel_xy = .{ .dev = xy.dev, .px = xy.x, .py = xy.y, .rect = r, .last = .{ nx, ny } } };
+        },
         else => {},
-    }
-}
-
-// ------------------------------------------------------------------ tree
-
-pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, L: Layout, p: *const core.Project) !void {
-    var b1: [256]u8 = undefined;
-    var b2: [256]u8 = undefined;
-    var idb: [160]u8 = undefined;
-    var did_b: [96]u8 = undefined;
-    const F = std.fmt.bufPrint;
-    const put = View.put;
-    try put(w, first, filter, .{ .id = "device_panel", .parent = "app", .role = "panel", .name = "Devices", .rect = L.panel, .visible = true });
-    const stid = v.sel_track orelse return;
-    const ti = p.trackIndex(stid) orelse return;
-    const tr = &p.tracks.items[ti];
-    const TL = titleLayout(v, L, tr);
-    const sel = v.selectedDevice(p);
-    for (TL.tabs[0..TL.n], tr.devices.items[0..TL.n]) |tab, *d| {
-        try put(w, first, filter, .{ .id = try F(&idb, "device_panel.tab.{d}", .{d.id}), .parent = "device_panel", .role = "tab", .name = deviceName(d), .rect = tab.rect, .visible = true, .extra = try F(&b1, ",\"selected\":{},\"kind\":\"{s}\",\"enabled\":{}", .{ sel != null and sel.?.dev.id == d.id, @tagName(d.kind), !d.bypass }), .actions = "[\"click\"]" });
-    }
-    try put(w, first, filter, .{ .id = "device_panel.add_eq", .parent = "device_panel", .role = "button", .name = "Add EQ", .rect = TL.add_eq, .visible = true, .value = try F(&b2, "{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id}), .actions = "[\"click\"]" });
-    try put(w, first, filter, .{ .id = "device_panel.add_shaper", .parent = "device_panel", .role = "button", .name = "Add shaper", .rect = TL.add_shaper, .visible = true, .value = try F(&b2, "{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id}), .actions = "[\"click\"]" });
-    const s = sel orelse return;
-    const d = s.dev;
-    const did = try F(&did_b, "device_panel.device.{d}", .{d.id});
-    try put(w, first, filter, .{ .id = did, .parent = "device_panel", .role = "device", .name = deviceName(d), .rect = L.panel, .visible = true, .extra = try F(&b1, ",\"enabled\":{},\"kind\":\"{s}\"", .{ !d.bypass, @tagName(d.kind) }), .value = try F(&b2, "{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id}) });
-    const dot = for (TL.tabs[0..TL.n]) |tab| (if (tab.dev == d.id) break tab.dot) else Rect{};
-    try put(w, first, filter, .{ .id = try F(&idb, "{s}.bypass", .{did}), .parent = did, .role = "toggle", .name = "On", .rect = dot.inset(-3), .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{!d.bypass}), .actions = "[\"click\"]" });
-    switch (d.kind) {
-        .eq => try v.writeEqTree(w, first, filter, L, d, did),
-        .shaper => {
-            const S = shaperParts(L);
-            const sh = &d.shape;
-            try put(w, first, filter, .{ .id = try F(&idb, "{s}.target", .{did}), .parent = did, .role = "button", .name = "Target", .rect = .{ .x = S.target_x + 16, .y = S.chips_y, .w = 30, .h = 12 }, .visible = true, .value = try F(&b2, "{{\"current\":\"{s}\"}}", .{@tagName(sh.target)}), .actions = "[\"click\"]" });
-            try put(w, first, filter, .{ .id = try F(&idb, "{s}.rate", .{did}), .parent = did, .role = "button", .name = "Rate", .rect = .{ .x = S.target_x + 48, .y = S.chips_y, .w = 34, .h = 12 }, .visible = true, .value = try F(&b2, "{{\"current\":\"{s}\"}}", .{@tagName(sh.rate)}), .actions = "[\"click\",\"shift_click\"]" });
-            try put(w, first, filter, .{ .id = try F(&idb, "{s}.depth", .{did}), .parent = did, .role = "slider", .name = "Depth", .rect = S.depth, .visible = true, .value = try F(&b2, "{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{sh.depth}), .actions = "[\"drag\"]" });
-            try put(w, first, filter, .{ .id = try F(&idb, "{s}.phase", .{did}), .parent = did, .role = "slider", .name = "Phase", .rect = S.phase, .visible = true, .value = try F(&b2, "{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{sh.phase}), .actions = "[\"drag\"]" });
-            try put(w, first, filter, .{ .id = try F(&idb, "{s}.curve", .{did}), .parent = did, .role = "curve", .name = "Shape", .rect = S.graph, .visible = true, .value = try F(&b2, "{{\"points\":{d}}}", .{sh.n}), .actions = "[\"click\"]" });
-            for (sh.points[0..sh.n], 0..) |pt, i| {
-                const g = S.graph;
-                const hr = Rect{ .x = g.x + pt.x * g.w - 4, .y = g.y + (1 - pt.y) * g.h - 4, .w = 8, .h = 8 };
-                try put(w, first, filter, .{ .id = try F(&idb, "{s}.point.{d}", .{ did, i }), .parent = did, .role = "handle", .name = "Point", .rect = hr, .visible = true, .value = try F(&b2, "{{\"x\":{d:.3},\"y\":{d:.3},\"bend\":{d:.2}}}", .{ pt.x, pt.y, pt.bend }), .actions = "[\"drag\",\"double_click\"]" });
-            }
-        },
-        .plugin => {
-            const P = pluginParts(L);
-            try put(w, first, filter, .{ .id = try F(&idb, "{s}.sandbox", .{did}), .parent = did, .role = "toggle", .name = "Sandbox", .rect = P.sandbox, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{d.plugin.sandbox}), .actions = "[\"click\"]" });
-            try put(w, first, filter, .{ .id = try F(&idb, "{s}.open_editor", .{did}), .parent = did, .role = "button", .name = "Open editor", .rect = P.editor, .visible = true, .value = try F(&b2, "{{\"format\":\"{s}\",\"uid\":\"{s}\"}}", .{ @tagName(d.plugin.format), d.plugin.uid.slice() }), .actions = "[\"click\"]" });
-            if (v.plugin_params) |prov| {
-                const n = prov.count(prov.ctx, d.id);
-                const page = pageSize(P.grid);
-                const rows = pageSize(.{ .h = P.grid.h, .w = col_w });
-                const start = v.param_scroll * rows;
-                var i: u32 = 0;
-                while (i < n) : (i += 1) {
-                    const prm = prov.get(prov.ctx, d.id, i) orelse continue;
-                    const on_page = i >= start and i < start + page;
-                    const R = paramRect(P.grid, if (on_page) i - start else 0);
-                    try put(w, first, filter, .{ .id = try F(&idb, "{s}.param.{d}", .{ did, prm.id }), .parent = did, .role = "slider", .name = prm.name, .rect = R.bar, .visible = on_page, .value = try F(&b2, "{{\"current\":{d:.4},\"min\":0,\"max\":1,\"display\":\"{s}\",\"steps\":{d}}}", .{ prm.value, prm.display, prm.steps }), .actions = "[\"click\",\"drag\",\"scroll\"]" });
-                }
-            }
-        },
     }
 }

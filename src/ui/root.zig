@@ -11,6 +11,9 @@ pub const types = @import("types.zig");
 pub const tokens = @import("tokens.zig");
 pub const draw = @import("draw.zig");
 pub const view = @import("view.zig");
+/// D55 layout kit (panels, overlays) and D53 ZON panels.
+pub const layout = @import("layout/kit.zig");
+pub const panels = @import("layout/panels.zig");
 pub const window = @import("window.zig");
 /// Cocoa bridge (no Dawn needed); `simulateOsEvent` is a test hook for the OS-side queue.
 pub const platform = @import("objc.zig");

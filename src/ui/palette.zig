@@ -287,13 +287,6 @@ pub fn refresh(v: *View, p: *const core.Project) void {
 
 // ------------------------------------------------------------------ layout + drawing
 
-pub fn panelRect(v: *const View, L: Layout) Rect {
-    const w = @min(v.tok.palette_w, L.w - 40);
-    const rows = visibleRows(v);
-    const h = field_h + (if (v.pal.chips_visible) chips_h else 0) + rowsHeight(v, rows) + 8;
-    return .{ .x = (L.w - w) / 2, .y = 64, .w = w, .h = h };
-}
-
 const Row = struct { header: ?T.PaletteSection = null, item: u32 = 0, top_hit: bool = false };
 
 fn visibleRows(v: *const View) usize {
@@ -327,43 +320,17 @@ fn rowsHeight(v: *const View, n: usize) f32 {
     return h;
 }
 
-pub const ItemRect = struct { item: u32, rect: Rect };
-
-pub fn itemRects(v: *const View, L: Layout, out: *[max_rows]ItemRect) usize {
-    const P = panelRect(v, L);
-    var buf: [max_rows]Row = undefined;
-    var y = P.y + field_h + (if (v.pal.chips_visible) chips_h else 0);
-    var n: usize = 0;
-    for (rowsInto(v, &buf)) |r| {
-        if (r.header != null) {
-            y += header_h;
-            continue;
-        }
-        out[n] = .{ .item = r.item, .rect = .{ .x = P.x + 6, .y = y, .w = P.w - 12, .h = v.tok.palette_row } };
-        n += 1;
-        y += v.tok.palette_row;
-    }
-    return n;
-}
-
-pub fn chipRects(v: *const View, L: Layout, out: *[scopes.len]Rect) void {
-    const P = panelRect(v, L);
-    const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
-    var x = P.x + 10;
-    for (scopes, 0..) |sc, i| {
-        const w = e.measure(.xs_medium, scopeLabel(sc)) + 18;
-        out[i] = .{ .x = x, .y = P.y + field_h - 2, .w = w, .h = 20 };
-        x += w + 6;
-    }
-}
-
-pub fn fieldRect(P: Rect) Rect {
-    return .{ .x = P.x + 10, .y = P.y + 8, .w = P.w - 20, .h = field_h - 14 };
-}
-
 /// Hover: moving the mouse over the palette reveals the scope chips (they then stay).
 pub fn hover(v: *View, L: Layout, x: f32, y: f32) void {
-    if (panelRect(v, L).contains(x, y)) v.pal.chips_visible = true;
+    _ = L;
+    if (panelRect(v)) |r| if (r.contains(x, y)) {
+        v.pal.chips_visible = true;
+    };
+}
+
+/// The palette's rect from the last laid-out frame (kit node).
+pub fn panelRect(v: *const View) ?Rect {
+    return if (v.findNode(.palette)) |n| n.rect else null;
 }
 
 /// Glass overlay frame: shadow, hairline border, translucent fill (D26).
@@ -377,90 +344,122 @@ pub fn glass(v: *const View, e: *draw.Emitter, r: Rect, full: Rect) void {
     e.rect(r.inset(1), tk.withAlpha(t.overlay_glass, @intCast(glass_a)), t.overlay_radius - 1, full);
 }
 
+const GlassCtx = struct { v: *const View, full: Rect };
+fn drawGlass(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, _: Rect) void {
+    const c: *const GlassCtx = @ptrCast(@alignCast(ctx));
+    glass(c.v, e, r, c.full);
+}
+const CaretCtx = struct { color: tk.Rgba };
+fn drawCaret(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const c: *const CaretCtx = @ptrCast(@alignCast(ctx));
+    e.rect(r, c.color, 0, clip);
+}
+
+/// ⌘K on the D55 kit: the backdrop is the region root (tag `overlay_backdrop`), the palette a
+/// floating element anchored top-centre with pointer capture; chips float at their row (hidden
+/// until revealed, still in the tree), result rows follow the visible window of the list, and
+/// items scrolled out stay in the tree as hidden elements.
 pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
     if (!v.pal.open) return;
     const t = &v.tok;
+    const k = &v.lk;
     const full = Rect{ .w = L.w, .h = L.h };
-    v.node(.overlay_backdrop, full, full);
-    const P = panelRect(v, L);
-    glass(v, e, P, full);
-    v.node(.palette, P, full);
-    // field
-    const f = fieldRect(P);
-    e.rect(f, tk.withAlpha(t.surface_inset, 200), t.radius_md, P);
     const q = v.pal.query();
-    var tx = f.x + 10;
-    if (v.pal.scope != .all) { // active scope token (Spotlight-style), shown even with chips hidden
-        const lab = scopeLabel(v.pal.scope);
-        const tw = e.measure(.xs_medium, lab) + 14;
-        const tr = Rect{ .x = f.x + 6, .y = f.y + 4, .w = tw, .h = f.h - 8 };
-        e.rect(tr, t.accent, t.radius_sm, f);
-        e.text(.xs_medium, lab, tr.x + 7, tr.y + 12.5, tk.rgba(0, 0, 0, 255), tr);
-        tx = tr.x + tr.w + 8;
-    }
-    if (q.len == 0) {
-        const ph = switch (v.pal.scope) {
-            .all => "Search actions, devices, tracks, clips, samples...  (o: online sounds)",
-            .online => "Search online sound libraries...",
-            else => "Search...",
-        };
-        e.text(.sm, ph, tx, f.y + 17, t.text_dim, f);
-    } else e.text(.sm, q, tx, f.y + 17, t.text_primary, f);
-    const cx = tx + e.measure(.sm, q) - 10;
-    e.rect(.{ .x = cx + 1, .y = f.y + 6, .w = 1.5, .h = f.h - 12 }, t.accent, 0, f); // caret (static, D36)
-    v.node(.palette_field, f, P);
-    // scope chips (revealed by hover/click/⌘-digit, D50)
-    if (v.pal.chips_visible) {
-        var cr: [scopes.len]Rect = undefined;
-        chipRects(v, L, &cr);
-        for (scopes, cr) |sc, r| {
-            const on = v.pal.scope == sc;
-            e.rect(r, if (on) t.accent else tk.withAlpha(t.surface_hover, 220), 10, P);
-            e.text(.xs_medium, scopeLabel(sc), r.x + 9, r.y + 13.5, if (on) tk.rgba(0, 0, 0, 255) else t.text_secondary, r);
-            v.node(.{ .palette_chip = sc }, r, P);
-        }
-    }
-    // rows
-    var buf: [max_rows]Row = undefined;
-    var y = P.y + field_h + (if (v.pal.chips_visible) chips_h else 0);
-    var ibuf: [32]u8 = undefined;
-    for (rowsInto(v, &buf)) |r| {
-        if (r.header) |sec| {
-            e.text(.micro, if (r.top_hit) "TOP HIT" else sectionLabel(sec), P.x + 16, y + 13, t.text_dim, P);
-            y += header_h;
-            continue;
-        }
-        const it = v.pal.items.items[r.item];
-        const row = Rect{ .x = P.x + 6, .y = y, .w = P.w - 12, .h = t.palette_row };
-        const sel = r.item == v.pal.sel;
-        if (sel) e.rect(row, tk.withAlpha(t.accent, 60), t.radius_md, P);
-        e.text(.sm, it.title, row.x + 10, row.y + 18, t.text_primary, row);
-        const tw = e.measure(.sm, it.title);
-        var right = row.x + row.w - 8;
-        if (it.section == .sound) {
-            const secs: u32 = @intFromFloat(@max(0, @round(it.duration_s)));
-            const dur = std.fmt.bufPrint(&ibuf, "{d}:{d:0>2}", .{ secs / 60, secs % 60 }) catch "";
-            const dw = e.measure(.micro, dur);
-            e.text(.micro, dur, right - dw, row.y + 17, t.text_secondary, row);
-            right -= dw + 10;
-            if (it.licence) |l| {
-                const lab = licenceLabel(l);
-                const bw = e.measure(.micro, lab) + 10;
-                const br = Rect{ .x = right - bw, .y = row.y + 7, .w = bw, .h = 14 };
-                e.rect(br, licenceColor(t, l), 3, row);
-                e.text(.micro, lab, br.x + 5, br.y + 10.5, tk.rgba(0, 0, 0, 255), row);
-                right = br.x - 8;
+    _ = k.begin(full, full);
+    {
+        k.box(.{ .tag = .overlay_backdrop, .w = .grow, .h = .grow });
+        defer k.end();
+        k.box(.{
+            .id = "palette",
+            .tag = .palette,
+            .role = "dialog",
+            .name = "Command palette",
+            .states = k.fmt(",\"scope\":\"{s}\",\"chips_visible\":{},\"top_hit\":{}", .{ @tagName(v.pal.scope), v.pal.chips_visible, v.pal.top_hit }),
+            .value = k.fmt("{{\"results\":{d}}}", .{v.pal.items.items.len}),
+            .dir = .column,
+            .pad = .{ .t = 8, .b = 8 },
+            .w = .fixed,
+            .wv = @min(t.palette_w, L.w - 40),
+            .h = .fit,
+            .clip = true,
+            .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 64 }, .z = 20, .capture = true },
+            .custom = drawGlass,
+            .custom_ctx = k.keep(GlassCtx, .{ .v = v, .full = full }),
+        });
+        defer k.end();
+        // field
+        {
+            k.box(.{ .w = .grow, .h = .fit, .pad = .xy(10, 0) });
+            defer k.end();
+            const qv = blk: {
+                var w: std.Io.Writer.Allocating = .init(k.arena.allocator());
+                w.writer.writeAll("{\"current\":") catch {};
+                View.jsonStrPub(&w.writer, q) catch {};
+                w.writer.writeAll("}") catch {};
+                break :blk w.written();
+            };
+            k.box(.{ .id = "palette.field", .tag = .palette_field, .role = "textfield", .name = "Search", .states = ",\"focused\":true", .value = qv, .actions = "[\"type\"]", .w = .grow, .h = .fixed, .hv = field_h - 14, .bg = tk.withAlpha(t.surface_inset, 200), .radius = t.radius_md, .clip = true, .pad = .{ .l = if (v.pal.scope != .all) 6 else 10 }, .gap = 8, .cross = .center });
+            defer k.end();
+            if (v.pal.scope != .all) { // active scope token (Spotlight-style), shown even with chips hidden
+                k.box(.{ .h = .fixed, .hv = field_h - 22, .pad = .xy(7, 0), .bg = t.accent, .radius = t.radius_sm, .cross = .center });
+                k.text(scopeLabel(v.pal.scope), .{ .face = .xs_medium, .color = tk.rgba(0, 0, 0, 255) });
+                k.end();
+            }
+            k.box(.{ .h = .fit, .gap = 1, .cross = .center });
+            defer k.end();
+            if (q.len == 0) {
+                k.leaf(.{ .w = .fixed, .wv = 1.5, .h = .fixed, .hv = field_h - 26, .custom = drawCaret, .custom_ctx = k.keep(CaretCtx, .{ .color = t.accent }) }); // caret (static, D36)
+                k.text(switch (v.pal.scope) {
+                    .all => "Search actions, devices, tracks, clips, samples...  (o: online sounds)",
+                    .online => "Search online sound libraries...",
+                    else => "Search...",
+                }, .{ .face = .sm, .color = t.text_dim });
+            } else {
+                k.text(q, .{ .face = .sm, .color = t.text_primary });
+                k.leaf(.{ .w = .fixed, .wv = 1.5, .h = .fixed, .hv = field_h - 26, .custom = drawCaret, .custom_ctx = k.keep(CaretCtx, .{ .color = t.accent }) });
             }
         }
-        if (it.detail.len > 0) {
-            const dx = row.x + 10 + tw + 12;
-            if (dx < right) e.text(.micro, it.detail, dx, row.y + 17, t.text_secondary, .{ .x = dx, .y = row.y, .w = right - dx, .h = row.h });
+        // scope chips (revealed by hover/click/⌘-digit, D50): float at their row, take space only when shown
+        {
+            k.box(.{ .gap = 6, .h = .fit, .floating = .{ .offset = .{ 10, field_h - 2 }, .z = 21 } });
+            defer k.end();
+            for (scopes) |sc| {
+                const on = v.pal.scope == sc;
+                k.box(.{ .id = k.fmt("palette.chip.{s}", .{@tagName(sc)}), .tag = .{ .palette_chip = sc }, .role = "tab", .name = scopeLabel(sc), .states = if (on) ",\"selected\":true" else ",\"selected\":false", .actions = "[\"click\"]", .hidden = !v.pal.chips_visible, .h = .fixed, .hv = 20, .pad = .xy(9, 0), .cross = .center, .bg = if (on) t.accent else tk.withAlpha(t.surface_hover, 220), .radius = 10 });
+                k.text(scopeLabel(sc), .{ .face = .xs_medium, .color = if (on) tk.rgba(0, 0, 0, 255) else t.text_secondary });
+                k.end();
+            }
         }
-        v.node(.{ .palette_item = r.item }, row, P);
-        y += t.palette_row;
+        k.leaf(.{ .h = .fixed, .hv = if (v.pal.chips_visible) chips_h + 6 else 6 });
+        // rows
+        k.box(.{ .w = .grow, .h = .fit, .dir = .column, .pad = .xy(6, 0) });
+        defer k.end();
+        var buf: [max_rows]Row = undefined;
+        const rows = rowsInto(v, &buf);
+        var shown_lo: u32 = std.math.maxInt(u32);
+        var shown_hi: u32 = 0;
+        for (rows) |r| {
+            if (r.header) |sec| {
+                k.box(.{ .w = .grow, .h = .fixed, .hv = header_h, .pad = .{ .l = 10 }, .cross = .center });
+                k.text(if (r.top_hit) "TOP HIT" else sectionLabel(sec), .{ .face = .micro, .color = t.text_dim });
+                k.end();
+                continue;
+            }
+            shown_lo = @min(shown_lo, r.item);
+            shown_hi = @max(shown_hi, r.item + 1);
+            itemRow(v, r.item, false);
+        }
+        // items outside the visible window: in the tree (visible=false), not laid out
+        for (0..v.pal.items.items.len) |i| if (i < shown_lo or i >= shown_hi) itemRow(v, @intCast(i), true);
+        if (v.pal.items.items.len == 0 and q.len > 0) {
+            k.box(.{ .w = .grow, .h = .fixed, .hv = 28, .pad = .{ .l = 10 }, .cross = .center });
+            k.text("No results", .{ .face = .sm, .color = t.text_dim });
+            k.end();
+        }
     }
-    if (v.pal.items.items.len == 0 and q.len > 0) e.text(.sm, "No results", P.x + 16, P.y + field_h + 18, t.text_dim, P);
-    // drag ghost
+    k.finish();
+    k.emit(e, v.kitSink());
+    // drag ghost (follows the pointer: hand-drawn)
     switch (v.drag) {
         .palette_item => |d| if (d.dragging and d.idx < v.pal.items.items.len) {
             const it = v.pal.items.items[d.idx];
@@ -470,6 +469,59 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             e.text(.sm, it.title, gr.x + 10, gr.y + 15, t.text_primary, gr);
         },
         else => {},
+    }
+}
+
+fn itemRow(v: *View, idx: u32, off: bool) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const it = v.pal.items.items[idx];
+    const sel = idx == v.pal.sel;
+    const val = blk: {
+        var w: std.Io.Writer.Allocating = .init(k.arena.allocator());
+        const vb = &w.writer;
+        vb.print("{{\"section\":\"{s}\",\"key\":{d}", .{ @tagName(it.section), it.key }) catch {};
+        if (it.licence) |l| vb.print(",\"licence\":\"{s}\"", .{@tagName(l)}) catch {};
+        if (it.section == .sound) vb.print(",\"duration_s\":{d:.2}", .{it.duration_s}) catch {};
+        vb.writeAll(",\"detail\":") catch {};
+        View.jsonStrPub(vb, it.detail) catch {};
+        vb.writeAll("}") catch {};
+        break :blk w.written();
+    };
+    k.box(.{
+        .id = k.fmt("palette.item.{d}", .{idx}),
+        .tag = .{ .palette_item = idx },
+        .role = "listitem",
+        .name = it.title,
+        .states = if (sel) ",\"selected\":true" else ",\"selected\":false",
+        .value = val,
+        .actions = "[\"click\",\"drag\"]",
+        .hidden = off,
+        .floating = if (off) .{} else null,
+        .w = .grow,
+        .h = .fixed,
+        .hv = t.palette_row,
+        .pad = .{ .l = 10, .r = 8 },
+        .gap = 12,
+        .cross = .center,
+        .bg = if (sel) tk.withAlpha(t.accent, 60) else null,
+        .radius = t.radius_md,
+        .clip = true,
+    });
+    defer k.end();
+    if (off) return;
+    k.text(it.title, .{ .face = .sm, .color = t.text_primary });
+    k.box(.{ .w = .grow, .h = .fit, .clip = true });
+    if (it.detail.len > 0) k.text(it.detail, .{ .face = .micro, .color = t.text_secondary });
+    k.end();
+    if (it.section == .sound) {
+        if (it.licence) |l| {
+            k.box(.{ .h = .fixed, .hv = 14, .pad = .xy(5, 0), .cross = .center, .bg = licenceColor(t, l), .radius = 3 });
+            k.text(licenceLabel(l), .{ .face = .micro, .color = tk.rgba(0, 0, 0, 255) });
+            k.end();
+        }
+        const secs: u32 = @intFromFloat(@max(0, @round(it.duration_s)));
+        k.text(k.fmt("{d}:{d:0>2}", .{ secs / 60, secs % 60 }), .{ .face = .micro, .color = t.text_secondary });
     }
 }
 
@@ -498,50 +550,10 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32) void {
 pub fn release(v: *View, L: Layout, p: *const core.Project, idx: u32, dragging: bool, x: f32, y: f32) void {
     if (!dragging) return run(v, idx);
     if (idx >= v.pal.items.items.len) return;
-    if (panelRect(v, L).contains(x, y)) return;
+    if (panelRect(v)) |r| if (r.contains(x, y)) return;
     if (!L.arr.contains(x, y) or x < L.lanes.x) return;
     const it = v.pal.items.items[idx];
     const ti = v.trackAtY(L, p, y);
     v.req(.{ .palette_drop = .{ .section = it.section, .key = it.key, .track = if (ti) |i| p.tracks.items[i].id else null, .at = @max(0, v.snap(v.xToTick(L, x), .{})) } });
     close(v);
-}
-
-// ------------------------------------------------------------------ tree
-
-pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, L: Layout) !void {
-    if (!v.pal.open) return;
-    var b1: [256]u8 = undefined;
-    var b2: [512]u8 = undefined;
-    var idb: [64]u8 = undefined;
-    const F = std.fmt.bufPrint;
-    const P = panelRect(v, L);
-    try View.put(w, first, filter, .{ .id = "palette", .parent = "app", .role = "dialog", .name = "Command palette", .rect = P, .visible = true, .extra = try F(&b1, ",\"scope\":\"{s}\",\"chips_visible\":{},\"top_hit\":{}", .{ @tagName(v.pal.scope), v.pal.chips_visible, v.pal.top_hit }), .value = try F(&b2, "{{\"results\":{d}}}", .{v.pal.items.items.len}) });
-    {
-        var cr: [scopes.len]Rect = undefined;
-        chipRects(v, L, &cr);
-        for (scopes, cr) |sc, r| try View.put(w, first, filter, .{ .id = try F(&idb, "palette.chip.{s}", .{@tagName(sc)}), .parent = "palette", .role = "tab", .name = scopeLabel(sc), .rect = r, .visible = v.pal.chips_visible, .extra = if (v.pal.scope == sc) ",\"selected\":true" else ",\"selected\":false", .actions = "[\"click\"]" });
-    }
-    var qb: std.Io.Writer = .fixed(&b2);
-    try qb.writeAll("{\"current\":");
-    try View.jsonStrPub(&qb, v.pal.query());
-    try qb.writeAll("}");
-    try View.put(w, first, filter, .{ .id = "palette.field", .parent = "palette", .role = "textfield", .name = "Search", .rect = fieldRect(P), .visible = true, .extra = ",\"focused\":true", .value = qb.buffered(), .actions = "[\"type\"]" });
-    var rects: [max_rows]ItemRect = undefined;
-    const n = itemRects(v, L, &rects);
-    for (v.pal.items.items, 0..) |it, i| {
-        var rect = Rect{};
-        var shown = false;
-        for (rects[0..n]) |r| if (r.item == i) {
-            rect = r.rect;
-            shown = true;
-        };
-        var vb: std.Io.Writer = .fixed(&b1);
-        try vb.print("{{\"section\":\"{s}\",\"key\":{d}", .{ @tagName(it.section), it.key });
-        if (it.licence) |l| try vb.print(",\"licence\":\"{s}\"", .{@tagName(l)});
-        if (it.section == .sound) try vb.print(",\"duration_s\":{d:.2}", .{it.duration_s});
-        try vb.writeAll(",\"detail\":");
-        try View.jsonStrPub(&vb, it.detail);
-        try vb.writeAll("}");
-        try View.put(w, first, filter, .{ .id = try F(&idb, "palette.item.{d}", .{i}), .parent = "palette", .role = "listitem", .name = it.title, .rect = rect, .visible = shown, .extra = if (i == v.pal.sel) ",\"selected\":true" else ",\"selected\":false", .value = vb.buffered(), .actions = "[\"click\",\"drag\"]" });
-    }
 }
