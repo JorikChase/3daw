@@ -469,7 +469,12 @@ pub const Project = struct {
                     const cl = p.findClip(a.clip) orelse return error.NotFound;
                     if (cl.track != ti) return error.BadValue;
                 }
-                const l: Lane = .{ .id = p.next_id, .clip = a.clip, .shape = .{ .target = a.target } };
+                var l: Lane = .{ .id = p.next_id, .clip = a.clip, .shape = .{ .target = a.target } };
+                // pan rests at centre; the other targets rest at full (WS-S)
+                if (a.target == .pan) {
+                    l.shape.points[0].y = 0.5;
+                    l.shape.points[1].y = 0.5;
+                }
                 try p.tracks.items[ti].lanes.append(gpa, l);
                 p.next_id += 1;
                 out.created = l.id;

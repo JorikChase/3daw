@@ -6,15 +6,25 @@ pub const core = @import("core");
 pub const eq = @import("eq.zig");
 pub const gain = @import("gain.zig");
 pub const meter = @import("meter.zig");
+pub const shaper = @import("shaper.zig");
+pub const fade = @import("fade.zig");
+pub const smooth = @import("smooth.zig");
 
 pub const Eq = eq.Eq;
 pub const TrackEq = eq.TrackEq;
 pub const panGain = gain.panGain;
 pub const dbToLin = gain.dbToLin;
 pub const linToDb = gain.linToDb;
+pub const Shaper = shaper.Shaper;
+pub const evalShape = shaper.evalShape;
+pub const cycleLength = shaper.cycleLength;
+pub const Fades = fade.Fades;
 
 test {
     _ = eq;
     _ = gain;
     _ = meter;
+    _ = shaper;
+    _ = fade;
+    _ = smooth;
 }
