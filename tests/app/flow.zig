@@ -1337,6 +1337,10 @@ test "app M3: touch recording from a UI drag (thinned, one undo step); panels ge
         app.frame(&mailbox);
     }
     const lane_id = autorecLane(app, dev) orelse return error.NoLaneFromPluginTouch;
+    // headless: docking needs a window (the request answers with a warning, nothing breaks)
+    try app.applyUiRequest(.{ .dock_editor = .{ .device = dev, .rect = .{ .x = 0, .y = 0, .w = 300, .h = 200 } } });
+    try testing.expect(std.mem.indexOf(u8, app.message(), "not docked") != null and app.dockedRect() == null);
+    try app.applyUiRequest(.{ .dock_editor = .{ .device = dev, .rect = null } });
     var npts: usize = 0;
     for (app.project.tracks.items[0].auto_points.items) |pt| npts += @intFromBool(pt.lane == lane_id);
     std.debug.print("[rec] plugin editor gesture on Gain → lane with {d} point(s)\n", .{npts});

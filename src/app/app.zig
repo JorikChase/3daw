@@ -118,8 +118,10 @@ pub const App = struct {
     live_mods: std.ArrayList(ui.types.ModValue) = .empty,
     /// Plugin editor gestures in progress (begin seen, no end yet).
     gestures: std.ArrayList(core.project.ParamAddr) = .empty,
-    /// Device whose editor is docked in the UI's editor area (D54).
+    /// Device whose editor is docked in the UI's editor area (D54), its host view and rect.
     docked: ?core.Id = null,
+    dock_host: ?plugins.editor.View = null,
+    dock_rect: ?ui.types.Rect4 = null,
     pal: palette.Palette = undefined,
     // ---- co-editing (WS-M)
     session: ?*collab.Session = null,
@@ -241,6 +243,7 @@ pub const App = struct {
         app.closeSampleSources();
         app.samples.deinit();
         app.pal.deinit();
+        app.undockEditor();
         if (app.win) |w| w.deinit();
         app.ui_meters.deinit(gpa);
         app.summaries.deinit(); // joins builds reading MediaStore buffers
@@ -727,6 +730,7 @@ pub const App = struct {
         const f = app.plugs.frame(app.engine);
         if (f.crashed) |name| app.sayErr("Plugin {s} crashed (sandboxed): it is silent until reloaded", .{name});
         for (f.touches) |t| app.pluginTouch(t);
+        app.followDockResize();
         if (f.rescanned) app.engine.slots.plugins.retryFailed();
         if (f.republish or f.rescanned) app.forcePublish() catch |e| std.log.err("engine publish failed: {t}", .{e});
         if (app.plugs.pending_sandbox.items.len > 0) {
@@ -1024,33 +1028,64 @@ pub const App = struct {
         };
     }
 
-    // ---- docked plugin editors (D54): the UI's editor area calls these once it exists
+    // ---- docked plugin editors (D54)
+    //
+    // The app owns a plain host NSView (`plugins.editor.View`) inside the window's content view;
+    // the plugin's editor goes into it at (0, 0) (`openEditorInView`), and WS-D's
+    // `Window.dockView(host, rect)` places the host where the UI's editor area is (y-flip there).
+    // Plugin-initiated resizes (`takeEditorResize`, polled per frame) grow/shrink the host rect.
+    // Sandboxed plugins cannot be embedded across processes: they keep a floating window.
 
-    /// Put an in-process plugin's editor into `parent` (an NSView) at `rect` (top-left points).
-    /// Sandboxed plugins answer `error.Sandboxed` (they float: `open_plugin_editor`).
-    pub fn dockEditor(app: *App, device: core.Id, parent: *anyopaque, rect: plugins.types.Rect) !void {
+    /// `dock_editor{device, rect}`: dock (or move/resize) an in-process plugin's editor.
+    pub fn dockEditor(app: *App, device: core.Id, rect: ui.types.Rect4) !void {
+        const w = app.win orelse return error.Unsupported;
         const inst = app.engine.pluginInstance(device) orelse return error.NotLoaded;
-        try inst.openEditorInView(parent, rect);
-        app.docked = device;
+        if (app.docked != null and app.docked.? != device) app.undockEditor();
+        if (app.docked == null) {
+            if (inst.isSandboxed()) {
+                try inst.openEditor(); // D54: floating window
+                app.say("{s} runs sandboxed: its editor opens in its own window", .{inst.name});
+                return;
+            }
+            const host = plugins.editor.View.create(w.contentView(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h });
+            errdefer host.destroy();
+            try inst.openEditorInView(host.nsView().?, .{ .w = rect.w, .h = rect.h });
+            app.dock_host = host;
+            app.docked = device;
+        } else {
+            _ = inst.setEditorRect(.{ .w = rect.w, .h = rect.h });
+        }
+        app.dock_rect = rect;
+        w.dockView(app.dock_host.?.nsView().?, rect);
     }
 
-    /// The area moved/resized: returns the size the editor took.
-    pub fn setDockedRect(app: *App, rect: plugins.types.Rect) ?[2]u32 {
-        const d = app.docked orelse return null;
-        const inst = app.engine.pluginInstance(d) orelse return null;
-        return inst.setEditorRect(rect);
+    /// Plugin-initiated resize (per frame): the host view follows, keeping its top-left corner.
+    fn followDockResize(app: *App) void {
+        const d = app.docked orelse return;
+        const w = app.win orelse return;
+        const inst = app.engine.pluginInstance(d) orelse return app.undockEditor();
+        const sz = inst.takeEditorResize() orelse return;
+        var r = app.dock_rect orelse return;
+        r.w = @floatFromInt(sz[0]);
+        r.h = @floatFromInt(sz[1]);
+        app.dock_rect = r;
+        w.dockView(app.dock_host.?.nsView().?, r);
     }
 
-    /// Plugin-initiated resize since the last call (the UI grows/shrinks its area).
-    pub fn dockedResize(app: *App) ?[2]u32 {
-        const d = app.docked orelse return null;
-        const inst = app.engine.pluginInstance(d) orelse return null;
-        return inst.takeEditorResize();
+    /// Last docked rect (tests, UI): the editor's area in window points.
+    pub fn dockedRect(app: *const App) ?ui.types.Rect4 {
+        return if (app.docked != null) app.dock_rect else null;
     }
 
     pub fn undockEditor(app: *App) void {
         const d = app.docked orelse return;
         if (app.engine.pluginInstance(d)) |inst| inst.closeEditor();
+        if (app.dock_host) |h| {
+            if (app.win) |w| w.dockView(h.nsView().?, null);
+            h.destroy();
+        }
+        app.dock_host = null;
+        app.dock_rect = null;
         app.docked = null;
     }
 
@@ -1715,16 +1750,7 @@ pub const App = struct {
                 }
             },
             .dock_editor => |x| if (x.rect) |rc| {
-                const rect: plugins.types.Rect = .{ .x = rc.x, .y = rc.y, .w = rc.w, .h = rc.h };
-                if (app.docked == x.device) {
-                    _ = app.setDockedRect(rect);
-                } else {
-                    app.undockEditor();
-                    const w = app.win orelse return;
-                    if (comptime @hasDecl(ui.Window, "contentView")) {
-                        app.dockEditor(x.device, w.contentView(), rect) catch |e| app.sayWarn("Editor not docked: {t}", .{e});
-                    } else app.sayWarn("Docked editors need the UI's content view (WS-D)", .{});
-                }
+                app.dockEditor(x.device, rc) catch |e| app.sayWarn("Editor not docked: {t}", .{e});
             } else app.undockEditor(),
             .plugin_param => |x| app.plugs.setParam(app.engine, x.device, x.param, x.value) catch |e| app.sayWarn("plugin parameter: {t}", .{e}),
             .open_plugin_editor => |x| {

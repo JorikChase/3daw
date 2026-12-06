@@ -327,3 +327,65 @@ test "app-ui: windowed app driven over MCP (click, keys, tree, screenshots)" {
     std.debug.print("[app-ui] {d} UI frames\n", .{frames});
     try sc.result;
 }
+
+// D54 docked editor, opt-in (TDAW_TEST_EDITOR=1): needs a window and an installed plugin with an
+// editor (Surge XT Effects CLAP; the CLAP test plugin has no GUI). Surge prints to stdout, which
+// is the build runner's pipe: fd 1 goes to /dev/null while it is loaded.
+extern "c" fn dup(fd: c_int) c_int;
+extern "c" fn dup2(a: c_int, b: c_int) c_int;
+extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
+extern "c" fn close(fd: c_int) c_int;
+
+test "app-ui: plugin editor docks into the window, follows the area, undocks (opt-in)" {
+    if (std.c.getenv("TDAW_TEST_EDITOR") == null) return error.SkipZigTest;
+    const surge = "/Library/Audio/Plug-Ins/CLAP/Surge XT Effects.clap";
+    const io = testing.io;
+    Io.Dir.cwd().access(io, surge, .{}) catch return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const plugins = @import("app").plugins;
+    const saved = dup(1);
+    const devnull = open("/dev/null", 1);
+    _ = dup2(devnull, 1);
+    _ = close(devnull);
+    defer {
+        _ = dup2(saved, 1);
+        _ = close(saved);
+    }
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    var cb: [std.fs.max_path_bytes]u8 = undefined;
+    const none: []const []const u8 = &.{};
+    var cat = try plugins.Scanner.scan(gpa, .{ .cache_path = try std.fmt.bufPrint(&cb, "{s}/cat.json", .{base}), .vst3_dirs = none, .clap_dirs = none, .au = false, .extra = &.{.{ .format = .clap, .path = surge }} });
+    defer cat.deinit();
+    if (cat.plugins.items.len == 0) return error.SkipZigTest;
+    const info = cat.plugins.items[0];
+
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.bufPrint(&fb, "{s}/Dock.3daw", .{base}), .device = .none, .sample_rate = 48_000, .sound_sources = &.{}, .plugins = .{ .scan = false, .marker_path = "", .extra = &.{info} } });
+    defer app.destroy();
+    app.openWindow(.{ .float_panel = true, .width = 1280, .height = 800 }) catch return error.SkipZigTest;
+    const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("FX") } })).created;
+    const dev = (try app.applyCommand(.{ .add_plugin = .{ .track = t, .format = .clap, .uid = core.Name.from(info.uid), .name = core.Name.from(info.name) } })).created;
+    for (0..3) |_| app.uiStep();
+    try testing.expect(app.engine.pluginInstance(dev) != null);
+
+    try app.applyUiRequest(.{ .dock_editor = .{ .device = dev, .rect = .{ .x = 200, .y = 120, .w = 700, .h = 480 } } });
+    for (0..10) |_| app.uiStep();
+    const r1 = app.dockedRect() orelse return error.NotDocked;
+    std.debug.print("\n[dock] {s} docked at {d}x{d} (+{d},{d})\n", .{ info.name, r1.w, r1.h, r1.x, r1.y });
+    try testing.expectEqual(@as(f32, 200), r1.x);
+    try app.applyUiRequest(.{ .dock_editor = .{ .device = dev, .rect = .{ .x = 60, .y = 300, .w = 833, .h = 680 } } }); // the area moved/grew
+    for (0..10) |_| app.uiStep();
+    try testing.expectEqual(@as(f32, 60), app.dockedRect().?.x);
+    try app.applyUiRequest(.{ .dock_editor = .{ .device = dev, .rect = null } });
+    app.uiStep();
+    try testing.expect(app.dockedRect() == null);
+    // sandboxed plugins never dock: they float
+    _ = try app.applyCommand(.{ .set_plugin_sandbox = .{ .device = dev, .on = true } });
+    for (0..3) |_| app.uiStep();
+    try app.applyUiRequest(.{ .dock_editor = .{ .device = dev, .rect = .{ .x = 0, .y = 0, .w = 400, .h = 300 } } });
+    try testing.expect(app.dockedRect() == null);
+    app.engine.pluginInstance(dev).?.closeEditor();
+}
