@@ -2419,3 +2419,39 @@ test "D62 arrangement: track lanes take every module kind; hosted modules stay o
     try testing.expectEqual(core.project.ShapeTarget.pitch, f.p.tracks.items[0].lanes.items[1].shape.target);
     try testing.expectEqual(core.project.moduleDefaults(.pitch), f.p.tracks.items[0].lanes.items[1].shape.p);
 }
+
+test "D63 Lane Stack: preset curves by category, curve input cycles lanes / LFOs / automation" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const sh = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .shaper } })).created;
+    const lane = (try f.p.apply(gpa, .{ .add_shaper_lane = .{ .track = tr, .target = .pan } })).created;
+    const lfo = (try f.p.apply(gpa, .{ .add_modulator = .{ .track = tr, .kind = .lfo } })).created;
+    f.v.sel_track = tr;
+    f.v.sel_device = sh;
+    gpa.free(try f.frame(.{}));
+    // presets: open, next category (pumps), pick "Pump"
+    try f.click(.{ .shaper_preset_menu = sh }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .shaper_preset_cat = sh }, .{});
+    gpa.free(try f.frame(.{}));
+    const pump = core.project.curvePresetIndex("Pump").?;
+    try testing.expect(f.v.findNode(.{ .shaper_preset = .{ .target = sh, .preset = 0 } }) == null); // gates hidden now
+    try f.click(.{ .shaper_preset = .{ .target = sh, .preset = pump } }, .{});
+    gpa.free(try f.frame(.{}));
+    const s = f.p.tracks.items[0].devices.items[0].shape;
+    try testing.expectEqual(@as(u8, 3), s.n);
+    try testing.expectEqual(@as(f32, 0.35), s.points[1].x);
+    try testing.expectEqual(core.project.ShapeTarget.volume, s.target);
+    // input: own → the pan lane → the LFO → own
+    try f.click(.{ .shaper_input = sh }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(lane, f.p.tracks.items[0].devices.items[0].shape.input);
+    try f.click(.{ .shaper_input = sh }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(lfo, f.p.tracks.items[0].devices.items[0].shape.input);
+    try f.click(.{ .shaper_input = sh }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.none, f.p.tracks.items[0].devices.items[0].shape.input);
+}

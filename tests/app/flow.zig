@@ -807,6 +807,10 @@ test "app M2-B: ⌘K sounds from a local source: search, preview, drop with lice
     try testing.expectEqual(@as(usize, 1), hosted.len);
     try testing.expectEqual(app.project.tracks.items[0].devices.items[0].id, hosted[0].host);
     try testing.expectEqual(core.project.ShapeTarget.crush, hosted[0].shape.target);
+    // D63: "Curve: Trance gate" lands on the track's shaper device (no selection in headless)
+    sink.query(app, "curve trance");
+    try app.applyUiRequest(.{ .palette_run = .{ .section = .device, .key = sink.find(.device, "Curve: Trance gate").?.key, .track = drums } });
+    try testing.expectEqual(@as(u8, 16), app.project.tracks.items[0].devices.items[0].shape.n);
     sink.query(app, "tempo 140");
     const ta = sink.find(.action, "Set tempo").?;
     try testing.expect(sink.find(.sound, "") == null); // argument actions don't search sounds

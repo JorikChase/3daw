@@ -60,6 +60,45 @@ pub fn selectedModule(v: *const View, p: *const core.Project, dev: Id) Id {
     return dev;
 }
 
+/// D63: the curve inputs a shape on `id`'s track can take, in cycling order: none (own curve),
+/// timeline lanes and other modules, LFO modulators, automation lanes.
+pub fn inputCandidates(p: *const core.Project, id: Id, buf: []Id) []Id {
+    const ti = if (p.findDevice(id)) |l| l.track else if (p.findLane(id)) |l| l.track else return buf[0..0];
+    const tr = &p.tracks.items[ti];
+    var n: usize = 0;
+    buf[0] = core.project.none;
+    n = 1;
+    for (tr.lanes.items) |l| if (l.id != id and n < buf.len) {
+        buf[n] = l.id;
+        n += 1;
+    };
+    for (tr.modulators.items) |m| if (m.kind == .lfo and n < buf.len) {
+        buf[n] = m.id;
+        n += 1;
+    };
+    for (tr.auto_lanes.items) |l| if (n < buf.len) {
+        buf[n] = l.id;
+        n += 1;
+    };
+    return buf[0..n];
+}
+
+fn nextInput(p: *const core.Project, id: Id, cur: Id, back: bool) Id {
+    var buf: [64]Id = undefined;
+    const c = inputCandidates(p, id, &buf);
+    const i = std.mem.indexOfScalar(Id, c, cur) orelse 0;
+    return c[if (back) (i + c.len - 1) % c.len else (i + 1) % c.len];
+}
+
+/// Short label of a curve input ("own", "lane VOL", "LFO", "auto").
+pub fn inputLabel(p: *const core.Project, input: Id, buf: []u8) []const u8 {
+    if (input == core.project.none) return "IN own";
+    if (p.findLane(input)) |l| return std.fmt.bufPrint(buf, "IN {s}", .{target_label[@intFromEnum(p.tracks.items[l.track].lanes.items[l.lane].shape.target)]}) catch "IN lane";
+    if (p.findModulator(input) != null) return "IN LFO";
+    if (p.findAutoLane(input) != null) return "IN auto";
+    return "IN ?";
+}
+
 pub fn moduleOn(p: *const core.Project, id: Id) bool {
     if (p.findLane(id)) |loc| return p.tracks.items[loc.track].lanes.items[loc.lane].on;
     if (p.findDevice(id)) |loc| return p.tracks.items[loc.track].devices.items[loc.device].shape_on;
@@ -454,6 +493,20 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         .shaper_add_kind => |a| {
             v.shaper_menu = null;
             v.edit(.{ .add_shaper_module = .{ .device = a.device, .target = a.kind } }, 0);
+        },
+        // ---- D63
+        .shaper_preset_menu => |id| {
+            v.shaper_menu = null;
+            v.shaper_preset_for = if (v.shaper_preset_for != null and v.shaper_preset_for.? == id) null else id;
+        },
+        .shaper_preset_cat => {
+            const n: u8 = @typeInfo(core.project.CurveCategory).@"enum".fields.len;
+            v.shaper_preset_cat = if (mods.shift) (v.shaper_preset_cat + n - 1) % n else (v.shaper_preset_cat + 1) % n;
+        },
+        .shaper_preset => |sp| v.edit(.{ .set_shape_preset = .{ .target = sp.target, .preset = sp.preset } }, 0),
+        .shaper_input => |id| if (shapeOf(p, id)) |m| {
+            const cur = pendingShape(v, id, m).input;
+            v.edit(.{ .set_shape_input = .{ .target = id, .input = nextInput(p, id, cur, mods.shift) } }, 0);
         },
         .shaper_module_remove => |id| {
             if (v.sel_shape != null and v.sel_shape.? == id) v.sel_shape = null;

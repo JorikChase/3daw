@@ -56,15 +56,17 @@ const ShapeJ = struct {
     points: []const P.ShapePoint = &.{},
     /// D62 module params (real units of `P.moduleSpecs(target)`).
     p: [P.module_params]f32 = @splat(0),
+    /// D63 curve input (lane, LFO or automation lane id; 0 = own curve).
+    input: core.Id = P.none,
 
     fn of(s: *const P.Shape) ShapeJ {
-        return .{ .target = s.target, .rate = s.rate, .free_hz = s.free_hz, .depth = s.depth, .phase = s.phase, .points = s.points[0..s.n], .p = s.p };
+        return .{ .target = s.target, .rate = s.rate, .free_hz = s.free_hz, .depth = s.depth, .phase = s.phase, .points = s.points[0..s.n], .p = s.p, .input = s.input };
     }
 
     /// Back to a core Shape; a malformed shape (bad point count or values) falls back to the
     /// default shape for its target rather than failing the whole load.
     fn toCore(j: ShapeJ) P.Shape {
-        var s: P.Shape = .{ .target = j.target, .rate = j.rate, .free_hz = j.free_hz, .depth = j.depth, .phase = j.phase, .p = j.p };
+        var s: P.Shape = .{ .target = j.target, .rate = j.rate, .free_hz = j.free_hz, .depth = j.depth, .phase = j.phase, .p = j.p, .input = j.input };
         P.fillModuleDefaults(&s);
         if (j.points.len >= 2 and j.points.len <= P.max_shape_points) {
             s.n = @intCast(j.points.len);
@@ -549,6 +551,7 @@ fn expectSameShape(a: *const P.Shape, b: *const P.Shape) !void {
     try testing.expectEqual(a.n, b.n);
     try testing.expectEqualSlices(P.ShapePoint, a.points[0..a.n], b.points[0..b.n]);
     try testing.expectEqual(a.p, b.p);
+    try testing.expectEqual(a.input, b.input);
 }
 
 /// demoProject plus every M2 field: fades, a shaper device, shaper lanes (track + clip pinned),
@@ -573,6 +576,7 @@ fn demoProjectM2(gpa: std.mem.Allocator) !core.Project {
     _ = try p.apply(gpa, .{ .set_shaper_param = .{ .target = cr, .param = 1, .value = 16 } });
     _ = try p.apply(gpa, .{ .add_shaper_module = .{ .device = sh, .target = .liquid, .index = 0 } });
     _ = try p.apply(gpa, .{ .set_lane_on = .{ .lane = sh, .on = false } });
+    _ = try p.apply(gpa, .{ .set_shape_preset = .{ .target = cr, .preset = 3 } });
     const pl = (try p.apply(gpa, .{ .add_plugin = .{ .track = t2, .format = .vst3, .uid = core.Name.from("ABCDEF0123456789ABCDEF0123456789"), .name = core.Name.from("Pro-Q 4"), .index = 0 } })).created;
     _ = try p.apply(gpa, .{ .set_plugin_state = .{ .device = pl, .state_path = core.Name.from("plugins/1f2e3d.bin") } });
     _ = try p.apply(gpa, .{ .set_plugin_sandbox = .{ .device = pl, .on = true } });
@@ -584,6 +588,7 @@ fn demoProjectM2(gpa: std.mem.Allocator) !core.Project {
     shape.free_hz = 3.5;
     _ = try p.apply(gpa, .{ .set_shape = .{ .target = l1, .shape = shape } });
     _ = try p.apply(gpa, .{ .set_lane_on = .{ .lane = l1, .on = false } });
+    _ = try p.apply(gpa, .{ .set_shape_input = .{ .target = sh, .input = l1 } }); // D63
     return p;
 }
 

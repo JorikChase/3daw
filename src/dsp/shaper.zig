@@ -325,6 +325,10 @@ pub const Shaper = struct {
     xf_active: bool = false,
     old_head: f64 = 0,
 
+    /// D63 curve input: per-sample curve values (0..1) for the block being processed, replacing
+    /// the shape's own points (set by the caller around `processAtSample`; null = own curve).
+    ext: ?[]const f32 = null,
+
     /// Module kinds whose state is warm (a kind that sat out a block restarts from rest).
     live: std.EnumSet(ShapeTarget) = .initEmpty(),
 
@@ -493,13 +497,14 @@ pub const Shaper = struct {
                 self.writeRing(n, left[k], right[k]);
                 const x = x0 + @as(f64, @floatFromInt(k));
                 const in = [2]f64{ left[k], right[k] };
-                const c_new = control(&self.shape, x, w_new, self.fs);
+                const yo: ?f64 = if (self.ext) |e| e[k] else null;
+                const c_new = control(&self.shape, x, w_new, self.fs, yo);
                 var out: [2]f64 = undefined;
                 if (!ramping) {
                     out = self.apply(self.shape.target, c_new, n, x, in);
                 } else {
                     const r = self.ramp.next();
-                    const c_old = control(&self.old, x, w_old, self.fs);
+                    const c_old = control(&self.old, x, w_old, self.fs, yo);
                     if (self.shape.target == .time and self.old.target == .time) {
                         out = self.apply(.time, c_new, n, x, in);
                     } else if (blend) {
@@ -562,10 +567,10 @@ pub const Shaper = struct {
     }
 
     /// Per-target control at song-sample position x (see the file header).
-    pub fn control(s: *const Shape, x: f64, w: f64, fs: f64) Ctl {
+    pub fn control(s: *const Shape, x: f64, w: f64, fs: f64, yo: ?f64) Ctl {
         const cyc = x / w + s.phase;
         const p = cyc - @floor(cyc);
-        const y = evalCurve(s, p);
+        const y = yo orelse evalCurve(s, p);
         const depth: f64 = s.depth;
         var o: Ctl = .{ .c = 0 };
         for (&o.p, s.p) |*d, v| d.* = v;
@@ -581,7 +586,7 @@ pub const Shaper = struct {
             .drive, .crush, .noise => amount(y, depth),
             .liquid => blk: {
                 const cr = p + 0.5 * @as(f64, s.p[3]);
-                o.c_r = liquidPos(evalCurve(s, cr - @floor(cr)), depth);
+                o.c_r = liquidPos(if (yo != null) y else evalCurve(s, cr - @floor(cr)), depth);
                 break :blk liquidPos(y, depth);
             },
             .pitch => pitchSemis(y, depth, s.p[0], s.p[1] >= 0.5),
@@ -1631,5 +1636,50 @@ test "module changes mid-block stay click-free (blend, mode dip, kind crossfade)
         const d = try runChange(.{ .from = pr[0], .to = pr[1], .sine = true, .bound = bound }, 5);
         if (d > bound) std.debug.print("change {s}->{s}: max delta {d:.5} > {d:.5}\n", .{ @tagName(pr[0].target), @tagName(pr[1].target), d, bound });
         try testing.expect(d <= bound);
+    }
+}
+
+test "D63 curve input: an external curve replaces the points, sample for sample" {
+    const N = 4096;
+    const gpa = testing.allocator;
+    var sh = try Shaper.prepare(gpa, fs_t, 0);
+    defer sh.deinit(gpa);
+    const s = mkShape(.volume, .quarter, 1, 0, &bendy);
+    sh.setShape(&s);
+    var ext: [N]f32 = undefined;
+    for (&ext, 0..) |*e, n| e.* = @floatCast(0.5 + 0.5 * @sin(@as(f64, @floatFromInt(n)) * 0.01));
+    var l: [N]f32 = @splat(0.5);
+    var r: [N]f32 = @splat(0.5);
+    sh.ext = &ext;
+    sh.processAtSample(0, bpm_t, &l, &r);
+    sh.ext = null;
+    for (l, ext) |o, e| try testing.expectEqual(@as(f32, @floatCast(0.5 * @as(f64, e))), o);
+}
+
+test "D63 CPU per shaper node (informative; -Doptimize=ReleaseFast for real numbers)" {
+    const n = 512;
+    const secs = 1;
+    var l: [n]f32 = undefined;
+    var r: [n]f32 = undefined;
+    inline for (@typeInfo(ShapeTarget).@"enum".fields) |f| {
+        const gpa = testing.allocator;
+        var sh = try Shaper.prepare(gpa, fs_t, 1);
+        defer sh.deinit(gpa);
+        var s = Shape.forTarget(@enumFromInt(f.value));
+        s.n = bendy.len;
+        for (bendy, 0..) |pt, i| s.points[i] = pt;
+        s.rate = .eighth;
+        sh.setShape(&s);
+        const t0 = std.Io.Clock.awake.now(testing.io);
+        var blk: usize = 0;
+        while (blk < secs * 48_000 / n) : (blk += 1) {
+            for (&l, &r, 0..) |*a, *b, i| {
+                a.* = @floatCast(0.5 * @sin(@as(f64, @floatFromInt(blk * n + i)) * 0.05));
+                b.* = a.*;
+            }
+            sh.processAtSample(@floatFromInt(blk * n), bpm_t, &l, &r);
+        }
+        const ns: u64 = @intCast(t0.durationTo(std.Io.Clock.awake.now(testing.io)).nanoseconds);
+        std.debug.print("[shaper cpu] {s}: {d:.2} % of one core (stereo, 48 kHz)\n", .{ f.name, @as(f64, @floatFromInt(ns)) / 1e9 / secs * 100 });
     }
 }

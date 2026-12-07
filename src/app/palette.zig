@@ -149,6 +149,9 @@ const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
 // adds the module to the selected shaper device (else the track's last shaper device, else a new
 // shaper device whose first module is that kind). Keys: `shaper_module_key + ShapeTarget`.
 pub const shaper_module_key: u64 = 100;
+/// D63: "Curve: <preset>" keys (`curve_preset_key + preset index`); applied to the selected shape
+/// (module / lane), else the first module of the track's shaper device.
+pub const curve_preset_key: u64 = 200;
 const shaper_module_detail = [_][]const u8{
     "shaper module: volume (gate, tremolo, sidechain-style pumping)",
     "shaper module: pan (auto-pan)",
@@ -277,6 +280,12 @@ pub const Palette = struct {
                 const hay = std.fmt.allocPrint(a, "{s} {s} shaper module {s}", .{ title, shaper_module_detail[fd.value], fd.name }) catch title;
                 if (matches(text, hay)) sink.add(.{ .section = .device, .key = shaper_module_key + fd.value, .title = title, .detail = shaper_module_detail[fd.value], .score = @max(score(text, title), 0.25) });
             }
+            if (text.len > 0) for (core.project.curve_presets, 0..) |cp, i| {
+                const title = std.fmt.allocPrint(a, "Curve: {s}", .{cp.name}) catch continue;
+                const cat = core.project.curveCategoryName(cp.category);
+                const hay = std.fmt.allocPrint(a, "{s} {s} curve preset shape", .{ title, cat }) catch continue;
+                if (matches(text, hay)) sink.add(.{ .section = .device, .key = curve_preset_key + i, .title = title, .detail = cat, .score = @max(score(text, title), 0.2) });
+            };
         }
         if (want(scope, .plugin)) {
             var list: std.ArrayList(@import("plugins").Info) = .empty;
@@ -431,6 +440,11 @@ pub const Palette = struct {
             const title = shaperModuleTitle(a, @enumFromInt(fd.value));
             if (text.len > 0 and matches(text, title)) sink.add(.{ .section = .device, .key = shaper_module_key + fd.value, .title = title, .detail = shaper_module_detail[fd.value] });
         }
+        if (text.len > 0) for (core.project.curve_presets, 0..) |cp, i| {
+            const title = std.fmt.allocPrint(a, "Curve: {s}", .{cp.name}) catch continue;
+            const hay = std.fmt.allocPrint(a, "{s} {s}", .{ title, core.project.curveCategoryName(cp.category) }) catch continue;
+            if (matches(text, hay)) sink.add(.{ .section = .device, .key = curve_preset_key + i, .title = title, .detail = core.project.curveCategoryName(cp.category) });
+        };
         // tracks
         for (app.project.tracks.items) |*t| {
             if (text.len > 0 and !matches(text, t.name.slice())) continue;
@@ -443,6 +457,21 @@ pub const Palette = struct {
             app.sounds.rows(&rows, a) catch {};
             for (rows.items) |r| sink.add(.{ .section = .sound, .key = r.key, .title = r.title, .detail = r.author, .licence = r.licence, .duration_s = r.duration_s });
         }
+    }
+
+    /// D63: "Curve: <preset>" on the selected shape, else the track's (last) shaper device.
+    pub fn applyCurvePreset(p: *Palette, track: core.Id, preset: u16) !void {
+        const app = p.app;
+        var target: ?core.Id = null;
+        if (app.win) |w| if (w.view.sel_shape) |id| {
+            if (app.project.findLane(id) != null or app.project.findDevice(id) != null) target = id;
+        };
+        if (target == null) if (app.project.trackIndex(track)) |ti| for (app.project.tracks.items[ti].devices.items) |d| if (d.kind == .shaper) {
+            target = d.id;
+        };
+        const id = target orelse return app.say("Select a shaper module or lane first", .{});
+        _ = try app.applyCommand(.{ .set_shape_preset = .{ .target = id, .preset = preset } });
+        app.say("Curve: {s}", .{core.project.curve_presets[preset].name});
     }
 
     /// D62: "Shaper: <kind>" on `track` (see `shaper_module_key`).
@@ -487,6 +516,7 @@ pub const Palette = struct {
             try p.runAction(@enumFromInt(@as(u32, @intCast(key))), track);
         } else if (is(tag, "device")) {
             const t = track orelse return app.say("Select a track first", .{});
+            if (key >= curve_preset_key) return p.applyCurvePreset(t, @intCast(key - curve_preset_key));
             if (key >= shaper_module_key) return p.addShaperModule(t, @enumFromInt(@as(u8, @intCast(key - shaper_module_key))));
             const kind: core.project.DeviceKind = switch (@as(Device, @enumFromInt(@as(u32, @intCast(key))))) {
                 .eq => .eq,

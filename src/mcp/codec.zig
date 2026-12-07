@@ -61,6 +61,8 @@ const name_overrides = .{
     .{ "add_shaper_module", "shaper_module_add" },
     .{ "move_shaper_module", "shaper_module_move" },
     .{ "set_shaper_param", "shaper_param_set" },
+    .{ "set_shape_preset", "shape_preset_set" },
+    .{ "set_shape_input", "shape_input_set" },
 };
 
 /// M5 MIDI: a slice payload other than a string (batch note commands).
@@ -160,6 +162,8 @@ fn decodeShape(v: std.json.Value, diag: *Diag) DecodeError!Shape {
             if (items.len < 2 or items.len > core.project.max_shape_points) return error.OutOfRange;
             for (items, 0..) |item, i| out.points[i] = try decodeValue(ShapePoint, item, diag);
             out.n = @intCast(items.len);
+        } else if (std.mem.eql(u8, k, "input")) {
+            out.input = try decodeValue(core.Id, x, diag);
         } else if (std.mem.eql(u8, k, "p")) {
             // D62 module params (real values); omitted or all 0 = the target's defaults
             if (x != .array) return error.WrongType;
@@ -191,6 +195,8 @@ fn writeShape(s: *Stringify, sh: Shape) Stringify.Error!void {
     try s.beginArray();
     for (sh.p) |v| try writeValue(s, v);
     try s.endArray();
+    try s.objectField("input");
+    try writeValue(s, sh.input);
     try s.endObject();
 }
 
@@ -465,6 +471,8 @@ pub fn writeSchema(s: *Stringify, comptime T: type, nullable: bool, desc: ?[]con
         try writeSchema(s, f32, false, "Cycle offset 0..1 (exclusive). Optional (0).");
         try s.objectField("n");
         try writeSchema(s, u8, false, "Optional; must equal the number of points.");
+        try s.objectField("input");
+        try writeSchema(s, core.Id, false, "D63: id of a shaper lane / module, LFO modulator or automation lane that drives this curve instead of its points (0 = own curve). Optional (0).");
         try s.objectField("p");
         try s.beginObject();
         try writeType(s, "array", false);

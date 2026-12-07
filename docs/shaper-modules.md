@@ -156,10 +156,47 @@ overlay and cursors apply (`shaper_param` = value cursor, the rest = buttons).
 | pitch | rose `#ff7aa8` |
 | noise | slate `#8a9bb0` |
 
+## 4b. D63: the node-based shaper, what is in this round
+
+D63 (Jorik, 2026-12-07) refines D62: every tool is a node, curves are nodes too, curves can be
+driven from the timeline, editing stays easy and immediate, minimal and performant. This round
+maps D63 onto the D62 work instead of restarting:
+
+| D63 piece | Status | Where |
+|---|---|---|
+| Every ShaperBox-class tool as a node, all of them (not only the missing ones) | **done** for volume, pan, filter, time, width, drive, crush, liquid, pitch, noise: one node kind each on one kernel (existing DSP reused inside: R7 time ring, SVF filter, saturator curves) | `ShapeTarget`, `dsp/shaper.zig` |
+| Curve nodes plugged into tool parameters | **done** via the existing D52 modulators: LFO / random / envelope follower / macro routes plug into any tool node's params (`params.shaperParam(i)`), automation too | M3 routes, engine `Kind.shaper.shaper_param` |
+| A tool's curve driven from the timeline | **done**: `Shape.input` = a track lane, a clip-pinned lane, another module, an LFO or an automation lane drives the curve instead of its points (`set_shape_input`, MCP `shape_input_set`, the `IN` chip in the Lane Stack: click cycles own → lanes → LFOs → automation, shift = back) | core, `engine/graph.zig CurveInput`, `render.runShaper` |
+| Preset curves with categories | **done**: 25 presets in 6 categories (gates, sidechain pumps, ramps, waves, stutters, steps); `set_shape_preset` keeps kind / params / depth / phase; `CURVE` chip menu in the Lane Stack; ⌘K "Curve: <name>" | `core.project.curve_presets` |
+| Easy, immediate editing | the Lane Stack is the minimal default: click a lane to select it, edit points / bends in place, presets one click away; no separate node editor needed for simple use | `devices_ui.shaperBody` |
+| Performant | graph compiled once per change (inputs resolved at compile: automation points pre-converted to samples), no allocation on the audio thread, sample-accurate curves and inputs, offline == realtime (tests) | engine |
+| Node view for routing beyond the chain | **not yet** (see gaps) | — |
+
+**CPU per node** (ReleaseFast, stereo 48 kHz, 512-sample blocks, bent eighth-note curve;
+`zig build test-dsp -Doptimize=ReleaseFast`, test "D63 CPU per shaper node"):
+
+| Node | % of one core |
+|---|---|
+| volume | 0.09 |
+| pan | 0.14 |
+| filter | 0.25 |
+| time | 0.12 |
+| width | 0.10 |
+| drive | 0.34 |
+| crush | 0.50 |
+| liquid | 0.34 |
+| pitch | 0.37 |
+| noise | 0.17 |
+
 ## 5. Gaps and follow-ups
 
+- D63 node view: the graph view (D12 node view of the shaper: free routing, parallel branches,
+  one curve node feeding several tools, curve math nodes) is not built; the chain + `Shape.input`
+  + modulator routes cover the minimal cases. Step-sequencer and envelope-follower *curve
+  inputs* (as opposed to modulator routes) and a "stretch" node are follow-ups.
 - Pattern bank (12 slots, MIDI-switched), rhythm layer, triggers (MIDI / audio transient), per
   module bands, point corner kinds and segment types (R16 B3) are not in this round.
+- A curve input whose source is removed falls back to the shape's own curve (the id stays).
 - Reverb module waits for the native reverb (D61).
 - Pitch has one algorithm ("vintage" dual head); a Tune-based vocal algorithm is a follow-up.
 - Drive has no oversampling (zero latency); aliasing at high drive is audible on bright material.

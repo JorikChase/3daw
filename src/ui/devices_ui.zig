@@ -47,8 +47,8 @@ pub fn shaperParts(L: Layout) ShaperParts {
     return .{
         .target_x = p.x + 12,
         .chips_y = y + 3,
-        .depth = .{ .x = p.x + 118, .y = y, .w = 110, .h = 18 },
-        .phase = .{ .x = p.x + 236, .y = y, .w = 110, .h = 18 },
+        .depth = .{ .x = p.x + 210, .y = y, .w = 90, .h = 18 },
+        .phase = .{ .x = p.x + 308, .y = y, .w = 90, .h = 18 },
         .graph = .{ .x = p.x + 86, .y = y + 42, .w = p.w - 98, .h = stackH(L) },
     };
 }
@@ -95,7 +95,7 @@ fn hasPanel(v: *const View, d: *const core.Device) bool {
 pub fn defaultWidth(v: *const View, d: *const core.Device) f32 {
     return switch (d.kind) {
         .eq => 680,
-        .shaper => 460,
+        .shaper => 540, // D62/D63 Lane Stack: chips, curve / input, depth, phase
         .plugin => if (hasPanel(v, d)) 560 else 520,
         .compressor, .delay, .saturator, .limiter, .multiband, .tune => 24 + 2 * fxui.col_w,
     };
@@ -105,7 +105,7 @@ pub fn defaultWidth(v: *const View, d: *const core.Device) f32 {
 pub fn minWidth(d: *const core.Device) f32 {
     return switch (d.kind) {
         .eq => 430,
-        .shaper => 400,
+        .shaper => 440,
         .plugin => 360,
         .compressor, .delay, .saturator, .limiter, .multiband, .tune => 260,
     };
@@ -578,11 +578,19 @@ fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track
         chip(k, t, .{ .id = k.fmt("{s}.target", .{did}), .tag = .{ .shape_chip_target = sel }, .role = "button", .name = "Module kind", .value = k.fmt("{{\"current\":\"{s}\",\"module\":\"{s}\"}}", .{ @tagName(s.target), moduleUiId(k, did, dev.id, sel) }), .actions = "[\"click\",\"shift_click\"]", .w = .fixed, .wv = 42 }, shaper.target_label[@intFromEnum(s.target)], false, kc);
         k.leaf(.{ .w = .fixed, .wv = 2 });
         chip(k, t, .{ .id = k.fmt("{s}.rate", .{did}), .tag = .{ .shape_chip_rate = sel }, .role = "button", .name = "Rate", .value = k.fmt("{{\"current\":\"{s}\"}}", .{@tagName(s.rate)}), .actions = "[\"click\",\"shift_click\"]", .w = .fixed, .wv = 34 }, shaper.rate_label[@intFromEnum(s.rate)], false, kc);
-        k.leaf(.{ .w = .fixed, .wv = 12 });
-        const fill = tk.withAlpha(kc, 120);
-        k.leaf(.{ .id = k.fmt("{s}.depth", .{did}), .tag = .{ .shape_depth = sel }, .role = "slider", .name = "Depth", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.depth}), .actions = "[\"drag\"]", .w = .fixed, .wv = 110, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.depth, .label = k.fmt("Depth {d:.0}%", .{s.depth * 100}), .fill = fill }) });
+        k.leaf(.{ .w = .fixed, .wv = 2 });
+        // D63: preset curves and the curve input
+        const pm = v.shaper_preset_for != null and v.shaper_preset_for.? == sel;
+        chip(k, t, .{ .id = k.fmt("{s}.presets", .{did}), .tag = .{ .shaper_preset_menu = sel }, .role = "button", .name = "Preset curves", .states = k.fmt(",\"expanded\":{}", .{pm}), .actions = "[\"click\"]", .w = .fixed, .wv = 40 }, "CURVE", pm, kc);
+        k.leaf(.{ .w = .fixed, .wv = 2 });
+        var ib: [24]u8 = undefined;
+        const il = shaper.inputLabel(p, s.input, &ib);
+        chip(k, t, .{ .id = k.fmt("{s}.input", .{did}), .tag = .{ .shaper_input = sel }, .role = "button", .name = "Curve input", .value = k.fmt("{{\"current\":{d},\"label\":\"{s}\"}}", .{ s.input, il }), .actions = "[\"click\",\"shift_click\"]", .w = .fixed, .wv = 52 }, k.fmt("{s}", .{il}), s.input != core.project.none, kc);
         k.leaf(.{ .w = .fixed, .wv = 8 });
-        k.leaf(.{ .id = k.fmt("{s}.phase", .{did}), .tag = .{ .shape_phase = sel }, .role = "slider", .name = "Phase", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.phase}), .actions = "[\"drag\"]", .w = .fixed, .wv = 110, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.phase, .label = k.fmt("Phase {d:.0} deg", .{s.phase * 360}), .fill = fill }) });
+        const fill = tk.withAlpha(kc, 120);
+        k.leaf(.{ .id = k.fmt("{s}.depth", .{did}), .tag = .{ .shape_depth = sel }, .role = "slider", .name = "Depth", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.depth}), .actions = "[\"drag\"]", .w = .fixed, .wv = 90, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.depth, .label = k.fmt("Depth {d:.0}%", .{s.depth * 100}), .fill = fill }) });
+        k.leaf(.{ .w = .fixed, .wv = 8 });
+        k.leaf(.{ .id = k.fmt("{s}.phase", .{did}), .tag = .{ .shape_phase = sel }, .role = "slider", .name = "Phase", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.phase}), .actions = "[\"drag\"]", .w = .fixed, .wv = 90, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.phase, .label = k.fmt("Phase {d:.0} deg", .{s.phase * 360}), .fill = fill }) });
     }
     { // the selected module's params (D62), real values via its spec table
         k.box(.{ .w = .grow, .h = .fixed, .hv = 14, .gap = 4, .cross = .center, .clip = true });
@@ -626,6 +634,15 @@ fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track
     { // "+ Module" and, when open, one chip per kind
         k.box(.{ .w = .grow, .h = .fixed, .hv = 14, .gap = 3, .cross = .center, .clip = true });
         defer k.end();
+        if (v.shaper_preset_for != null and v.shaper_preset_for.? == sel) { // D63 preset menu
+            const ncat = @typeInfo(core.project.CurveCategory).@"enum".fields.len;
+            const cat: core.project.CurveCategory = @enumFromInt(v.shaper_preset_cat % ncat);
+            wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.preset_cat", .{did}), .tag = .{ .shaper_preset_cat = sel }, .role = "button", .name = "Preset category", .value = k.fmt("{{\"current\":\"{s}\"}}", .{@tagName(cat)}), .actions = "[\"click\",\"shift_click\"]", .w = .fixed, .wv = 96, .h = .fixed, .hv = 14 }, core.project.curveCategoryName(cat), true, kc);
+            for (core.project.curve_presets, 0..) |cp, pi| if (cp.category == cat) {
+                chip(k, t, .{ .id = k.fmt("{s}.preset.{d}", .{ did, pi }), .tag = .{ .shaper_preset = .{ .target = sel, .preset = @intCast(pi) } }, .role = "menu_item", .name = cp.name, .actions = "[\"click\"]", .w = .fixed, .wv = @as(f32, @floatFromInt(cp.name.len)) * 5 + 8 }, cp.name, false, kc);
+            };
+            return;
+        }
         const open = v.shaper_menu != null and v.shaper_menu.? == dev.id;
         wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.add_module", .{did}), .tag = .{ .shaper_add = dev.id }, .role = "button", .name = "Add module", .states = k.fmt(",\"expanded\":{}", .{open}), .actions = "[\"click\"]", .w = .fixed, .wv = 62, .h = .fixed, .hv = 14 }, "+ Module", open, t.accent);
         if (open) inline for (@typeInfo(core.project.ShapeTarget).@"enum".fields) |fd| {

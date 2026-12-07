@@ -79,7 +79,56 @@ pub const ShaperRef = struct {
     box: *ShaperBox,
     shape: core.project.Shape,
     bypass: bool = false,
+    /// Song sample of this shaper's clock origin (clip-pinned lanes: the clip start).
+    origin: f64 = 0,
+    /// D63: where the curve comes from when `shape.input` is set (resolved once per compile).
+    input: CurveInput = .none,
 };
+
+/// D63 curve input of a shaper: another shape on its own clock (a lane / module / LFO), or an
+/// automation lane's points (engine samples).
+pub const CurveInput = union(enum) {
+    none,
+    shape: struct { shape: core.project.Shape, origin: f64 },
+    points: []const automation.Point,
+
+    /// The input's value 0..1 at song sample `x`.
+    pub fn at(ci: *const CurveInput, x: f64, bpm: f64, sr: f64, bpb: u8) f32 {
+        return switch (ci.*) {
+            .none => 0,
+            .shape => |sh| blk: {
+                const cyc = dsp.shaper.cycleLengthSig(&sh.shape, bpm, sr, bpb);
+                break :blk @floatCast(dsp.shaper.evalShape64(&sh.shape, if (cyc > 0) (x - sh.origin) / cyc else 0));
+            },
+            .points => |pts| blk: {
+                const t: automation.Target = .{ .addr = .{ .owner = 0, .param = 0 }, .kind = .track_gain, .base = 0, .points = pts };
+                break :blk t.auto(@intFromFloat(@floor(x)));
+            },
+        };
+    }
+};
+
+fn resolveInput(a: std.mem.Allocator, p: *const core.Project, id: core.Id, bpm: f64, sr: f64) !CurveInput {
+    if (id == core.project.none) return .none;
+    if (p.findLane(id)) |loc| {
+        const l = &p.tracks.items[loc.track].lanes.items[loc.lane];
+        var origin: f64 = 0;
+        if (l.clip != core.project.none) if (p.findClip(l.clip)) |cl| {
+            origin = @round(core.time.tickToSample(p.tracks.items[cl.track].clips.items[cl.clip].start, bpm, sr));
+        };
+        return .{ .shape = .{ .shape = l.shape, .origin = origin } };
+    }
+    if (p.findModulator(id)) |loc| {
+        const m = &p.tracks.items[loc.track].modulators.items[loc.index];
+        if (m.kind == .lfo) return .{ .shape = .{ .shape = m.shape, .origin = 0 } };
+        return .none;
+    }
+    if (p.findAutoLane(id)) |loc| {
+        const pts = try automation.compilePoints(a, p.tracks.items[loc.track].auto_points.items, id, bpm, sr);
+        return if (pts.len == 0) .none else .{ .points = pts };
+    }
+    return .none; // a removed source: the shape's own curve
+}
 
 /// Device chain order: EQs (index into `Track.eqs`), shaper devices (`Track.shapers`) and
 /// plugin instances (`Track.plugins`).
@@ -637,16 +686,17 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         sr: f64,
         bpm: f64,
         bpb: u8,
+        p: *const core.Project,
         fn ref(c: @This(), id: core.Id, shape: core.project.Shape, bypass: bool) !ShaperRef {
             try c.boxes.ensureUnusedCapacity(c.a, 1);
             const b = try c.pool.get(c.gpa, id, ringSeconds(&shape, c.bpm, c.bpb), c.sr);
             b.refs += 1;
             c.boxes.appendAssumeCapacity(b);
             c.g.boxes = c.boxes.items;
-            return .{ .box = b, .shape = shape, .bypass = bypass };
+            return .{ .box = b, .shape = shape, .bypass = bypass, .input = try resolveInput(c.a, c.p, shape.input, c.bpm, c.sr) };
         }
     };
-    const sc: Ctx = .{ .gpa = gpa, .a = a, .g = g, .boxes = &boxes, .pool = &slots.shapers, .sr = sample_rate, .bpm = p.tempo_bpm, .bpb = p.beats_per_bar };
+    const sc: Ctx = .{ .gpa = gpa, .a = a, .g = g, .boxes = &boxes, .pool = &slots.shapers, .sr = sample_rate, .bpm = p.tempo_bpm, .bpb = p.beats_per_bar, .p = p };
 
     var any_solo = false;
     for (p.tracks.items) |t| any_solo = any_solo or t.solo;
@@ -725,7 +775,11 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             if (c.fade_in > 0) fi = std.math.clamp(@as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.fade_in, p.tempo_bpm, sample_rate)))) - start, 0, len);
             if (c.fade_out > 0) fo = std.math.clamp(end - @as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.length - c.fade_out, p.tempo_bpm, sample_rate)))), 0, len - fi);
             var clanes: std.ArrayList(ShaperRef) = .empty;
-            for (t.lanes.items) |l| if (l.on and l.clip == c.id) try clanes.append(a, try sc.ref(l.id, l.shape, false));
+            for (t.lanes.items) |l| if (l.on and l.clip == c.id) {
+                var cr = try sc.ref(l.id, l.shape, false);
+                cr.origin = @floatFromInt(start);
+                try clanes.append(a, cr);
+            };
             var warp: ?*const dsp.stretch.Source = null;
             var warp_key: u64 = 0;
             if (c.warp.on) {

@@ -105,6 +105,10 @@ pub const Shape = struct {
     points: [max_shape_points]ShapePoint = [_]ShapePoint{ .{ .x = 0, .y = 1 }, .{ .x = 1, .y = 1 } } ++ [_]ShapePoint{.{}} ** (max_shape_points - 2),
     /// D62 module parameters, real values in the units of `moduleSpecs(target)` (unused slots 0).
     p: [module_params]f32 = @splat(0),
+    /// D63: the curve comes from another source instead of `points` (`none` = own curve): a
+    /// shaper lane / module, an LFO modulator (its own drawn curve, on its own clock) or an
+    /// automation lane (its value 0..1 over the timeline). See `set_shape_input`.
+    input: Id = none,
 
     /// The resting shape of a module kind: flat at the value that leaves the audio unchanged,
     /// module params at their defaults (D62).
@@ -438,6 +442,12 @@ pub const Command = union(enum) {
     /// One module parameter (real value in `moduleSpecs` units, clamped; choices/toggles round)
     /// of a shaper device's first module or of a lane (`target` = device id or lane id).
     set_shaper_param: struct { target: Id, param: u8, value: f32 },
+    /// D63: replace a shape's curve and rate with preset curve `preset` (`curve_presets`); kind,
+    /// params, depth and phase stay. `target` = shaper device, lane or LFO / random modulator.
+    set_shape_preset: struct { target: Id, preset: u16 },
+    /// D63: drive a shape's curve from `input` (lane, LFO modulator or automation lane on the same
+    /// track; `none` = its own curve again). `target` = shaper device or lane.
+    set_shape_input: struct { target: Id, input: Id = none },
     set_lane_on: struct { lane: Id, on: bool },
     remove_lane: struct { lane: Id },
     remove_device: struct { device: Id },
@@ -619,6 +629,14 @@ pub const Project = struct {
     }
     pub fn findRoute(p: *const Project, id: Id) ?ItemLoc {
         return p.findIn("routes", id);
+    }
+
+    /// D63: whether `id` can feed a shape's curve: a shaper lane, an LFO modulator or an
+    /// automation lane.
+    pub fn isCurveInput(p: *const Project, id: Id) bool {
+        if (p.findLane(id) != null or p.findAutoLane(id) != null) return true;
+        if (p.findModulator(id)) |loc| return p.tracks.items[loc.track].modulators.items[loc.index].kind == .lfo;
+        return false;
     }
 
     /// D62: the shape (module) of a shaper device (its first module) or of a lane.
@@ -917,6 +935,7 @@ pub const Project = struct {
                 var sh = a.shape;
                 fillModuleDefaults(&sh);
                 if (!sh.valid()) return error.BadValue;
+                if (sh.input != none and (sh.input == a.target or !p.isCurveInput(sh.input))) return error.BadValue;
                 const dst = try p.shapeOf(a.target);
                 dst.* = sh;
             },
@@ -931,7 +950,7 @@ pub const Project = struct {
                 p.next_id += 1;
                 out.created = l.id;
             },
-            .add_shaper_module, .move_shaper_module, .set_shaper_param => out = try applyShaperModule(p, gpa, cmd),
+            .add_shaper_module, .move_shaper_module, .set_shaper_param, .set_shape_preset, .set_shape_input => out = try applyShaperModule(p, gpa, cmd),
             .set_lane_on => |a| {
                 if (p.findLane(a.lane)) |loc| {
                     p.tracks.items[loc.track].lanes.items[loc.lane].on = a.on;
@@ -2019,6 +2038,19 @@ fn applyShaperModule(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyErr
             _ = t.lanes.orderedRemove(loc.lane);
             t.lanes.insertAssumeCapacity(moduleSlot(t, l.host, a.index), l);
         },
+        .set_shape_input => |a| {
+            const s = try p.shapeOf(a.target);
+            if (a.input != none) {
+                if (a.input == a.target) return error.BadValue;
+                if (!p.isCurveInput(a.input)) return error.BadValue;
+            }
+            s.input = a.input;
+        },
+        .set_shape_preset => |a| {
+            if (a.preset >= curve_presets.len) return error.BadValue;
+            const s = if (p.findModulator(a.target)) |loc| &p.tracks.items[loc.track].modulators.items[loc.index].shape else try p.shapeOf(a.target);
+            curve_presets[a.preset].applyTo(s);
+        },
         .set_shaper_param => |a| {
             const s = try p.shapeOf(a.target);
             const ss = moduleSpecs(s.target);
@@ -2028,6 +2060,139 @@ fn applyShaperModule(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyErr
         else => unreachable,
     }
     return out;
+}
+// ---- D63 preset curves: a small built-in library by category (gates, pumps, ramps, waves,
+// stutters, steps). Applying one keeps the module's kind, params, depth and phase.
+
+pub const CurveCategory = enum { gate, pump, ramp, wave, stutter, step };
+
+pub fn curveCategoryName(c: CurveCategory) []const u8 {
+    return switch (c) {
+        .gate => "Gates",
+        .pump => "Sidechain pumps",
+        .ramp => "Ramps",
+        .wave => "Waves",
+        .stutter => "Stutters (time)",
+        .step => "Steps",
+    };
+}
+
+pub const CurvePreset = struct {
+    name: []const u8,
+    category: CurveCategory,
+    rate: ShapeRate,
+    pts: []const ShapePoint,
+
+    pub fn applyTo(c: *const CurvePreset, s: *Shape) void {
+        s.rate = c.rate;
+        s.n = @intCast(c.pts.len);
+        for (c.pts, 0..) |pt, i| s.points[i] = pt;
+    }
+};
+
+fn cpt(x: f32, y: f32, bend: f32) ShapePoint {
+    return .{ .x = x, .y = y, .bend = bend };
+}
+
+/// A step pattern over one cycle: `levels[i]` held for 1/len of the cycle (vertical steps).
+fn steps(comptime levels: []const f32) [2 * levels.len]ShapePoint {
+    var o: [2 * levels.len]ShapePoint = undefined;
+    const n: f32 = @floatFromInt(levels.len);
+    for (levels, 0..) |l, i| {
+        o[2 * i] = cpt(@as(f32, @floatFromInt(i)) / n, l, 0);
+        o[2 * i + 1] = cpt(@as(f32, @floatFromInt(i + 1)) / n, l, 0);
+    }
+    return o;
+}
+
+/// Time-module repeat of the first 1/k of each cycle (y climbs 0 → 1/k in every slot).
+fn repeats(comptime k: usize) [2 * k]ShapePoint {
+    var o: [2 * k]ShapePoint = undefined;
+    const kf: f32 = @floatFromInt(k);
+    for (0..k) |i| {
+        o[2 * i] = cpt(@as(f32, @floatFromInt(i)) / kf, 0, 0);
+        o[2 * i + 1] = cpt(@as(f32, @floatFromInt(i + 1)) / kf, 1 / kf, 0);
+    }
+    return o;
+}
+
+pub const curve_presets = [_]CurvePreset{
+    .{ .name = "Gate 1/2", .category = .gate, .rate = .quarter, .pts = &steps(&.{ 1, 0 }) },
+    .{ .name = "Gate offbeat", .category = .gate, .rate = .quarter, .pts = &steps(&.{ 0, 1 }) },
+    .{ .name = "Gate short", .category = .gate, .rate = .eighth, .pts = &steps(&.{ 1, 0, 0, 0 }) },
+    .{ .name = "Trance gate 3-3-2", .category = .gate, .rate = .half, .pts = &steps(&.{ 1, 1, 0, 1, 1, 0, 1, 0 }) },
+    .{ .name = "Gate 16ths", .category = .gate, .rate = .bar_1, .pts = &steps(&.{ 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0 }) },
+    .{ .name = "Pump", .category = .pump, .rate = .quarter, .pts = &.{ cpt(0, 0, 0), cpt(0.35, 1, -0.6), cpt(1, 1, 0) } },
+    .{ .name = "Pump hard", .category = .pump, .rate = .quarter, .pts = &.{ cpt(0, 0, 0), cpt(0.15, 1, -0.8), cpt(1, 1, 0) } },
+    .{ .name = "Pump soft", .category = .pump, .rate = .quarter, .pts = &.{ cpt(0, 0.3, 0), cpt(0.6, 1, -0.4), cpt(1, 1, 0) } },
+    .{ .name = "Pump half-time", .category = .pump, .rate = .half, .pts = &.{ cpt(0, 0, 0), cpt(0.3, 1, -0.6), cpt(1, 1, 0) } },
+    .{ .name = "Ramp up", .category = .ramp, .rate = .bar_1, .pts = &.{ cpt(0, 0, 0), cpt(1, 1, 0) } },
+    .{ .name = "Ramp down", .category = .ramp, .rate = .bar_1, .pts = &.{ cpt(0, 1, 0), cpt(1, 0, 0) } },
+    .{ .name = "Swell", .category = .ramp, .rate = .bars_2, .pts = &.{ cpt(0, 0, 0), cpt(1, 1, 0.7) } },
+    .{ .name = "Decay", .category = .ramp, .rate = .quarter, .pts = &.{ cpt(0, 1, 0), cpt(1, 0, -0.7) } },
+    .{ .name = "Triangle", .category = .wave, .rate = .quarter, .pts = &.{ cpt(0, 0, 0), cpt(0.5, 1, 0), cpt(1, 0, 0) } },
+    .{ .name = "Sine", .category = .wave, .rate = .quarter, .pts = &.{ cpt(0, 0.5, 0), cpt(0.25, 1, -0.5), cpt(0.5, 0.5, 0.5), cpt(0.75, 0, -0.5), cpt(1, 0.5, 0.5) } },
+    .{ .name = "Square", .category = .wave, .rate = .eighth, .pts = &steps(&.{ 1, 0 }) },
+    .{ .name = "Saw", .category = .wave, .rate = .eighth, .pts = &.{ cpt(0, 1, 0), cpt(1, 0, 0) } },
+    .{ .name = "Stutter 1/2", .category = .stutter, .rate = .quarter, .pts = &.{ cpt(0, 0, 0), cpt(0.5, 0.5, 0), cpt(0.5, 0, 0), cpt(1, 0.5, 0) } },
+    .{ .name = "Stutter x4", .category = .stutter, .rate = .half, .pts = &repeats(4) },
+    .{ .name = "Stutter x8", .category = .stutter, .rate = .bar_1, .pts = &repeats(8) },
+    .{ .name = "Reverse half", .category = .stutter, .rate = .half, .pts = &.{ cpt(0, 1, 0), cpt(1, 0, 0) } },
+    .{ .name = "Tape stop", .category = .stutter, .rate = .bar_1, .pts = &.{ cpt(0, 0, 0), cpt(0.5, 0.5, 0), cpt(1, 0.72, -0.6) } },
+    .{ .name = "Steps 4 up", .category = .step, .rate = .bar_1, .pts = &steps(&.{ 0.25, 0.5, 0.75, 1 }) },
+    .{ .name = "Steps 4 down", .category = .step, .rate = .bar_1, .pts = &steps(&.{ 1, 0.75, 0.5, 0.25 }) },
+    .{ .name = "Steps 8 random", .category = .step, .rate = .bar_1, .pts = &steps(&.{ 0.6, 0.1, 0.9, 0.35, 0.75, 0.2, 1, 0.45 }) },
+};
+
+/// Index of the preset called `name` (MCP and ⌘K convenience).
+pub fn curvePresetIndex(name: []const u8) ?u16 {
+    for (curve_presets, 0..) |c, i| if (std.ascii.eqlIgnoreCase(c.name, name)) return @intCast(i);
+    return null;
+}
+
+test "D63 curve presets: every preset makes a valid shape for every kind; command keeps kind and params" {
+    for (curve_presets) |c| {
+        inline for (@typeInfo(ShapeTarget).@"enum".fields) |f| {
+            var s = Shape.forTarget(@enumFromInt(f.value));
+            c.applyTo(&s);
+            try std.testing.expect(s.valid());
+        }
+    }
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .shaper } })).created;
+    const m = (try p.apply(gpa, .{ .add_shaper_module = .{ .device = d, .target = .crush } })).created;
+    _ = try p.apply(gpa, .{ .set_shaper_param = .{ .target = m, .param = 0, .value = 8 } });
+    const i = curvePresetIndex("trance gate 3-3-2").?;
+    _ = try p.apply(gpa, .{ .set_shape_preset = .{ .target = m, .preset = i } });
+    const s = (try p.shapeOf(m)).*;
+    try std.testing.expectEqual(ShapeTarget.crush, s.target);
+    try std.testing.expectEqual(@as(f32, 8), s.p[0]);
+    try std.testing.expectEqual(@as(u8, 16), s.n);
+    try std.testing.expectEqual(ShapeRate.half, s.rate);
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_shape_preset = .{ .target = m, .preset = curve_presets.len } }));
+}
+test "D63 curve inputs: lanes, LFOs and automation lanes feed a shape; others are rejected" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .shaper } })).created;
+    const lane = (try p.apply(gpa, .{ .add_shaper_lane = .{ .track = t } })).created;
+    const lfo = (try p.apply(gpa, .{ .add_modulator = .{ .track = t, .kind = .lfo } })).created;
+    const mac = (try p.apply(gpa, .{ .add_modulator = .{ .track = t, .kind = .macro } })).created;
+    const al = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = t, .addr = .{ .owner = t, .param = params.track_gain } } })).created;
+    for ([_]Id{ lane, lfo, al }) |src| {
+        _ = try p.apply(gpa, .{ .set_shape_input = .{ .target = d, .input = src } });
+        try std.testing.expectEqual(src, (try p.shapeOf(d)).input);
+    }
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_shape_input = .{ .target = d, .input = mac } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_shape_input = .{ .target = lane, .input = lane } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_shape_input = .{ .target = d, .input = t } }));
+    _ = try p.apply(gpa, .{ .set_shape_input = .{ .target = d } });
+    try std.testing.expectEqual(none, (try p.shapeOf(d)).input);
 }
 // ---- end Shaper modules
 

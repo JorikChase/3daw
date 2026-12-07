@@ -837,6 +837,78 @@ test "shaper modules: device + hosted modules == dsp chain; module param automat
     try testing.expectEqualSlices(f32, auto_off[1][0..n], rr);
 }
 
+test "D63 curve input: a module driven by a track lane / an automation lane == reference; realtime == offline" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2 * std.math.pi * 220 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const P = core.project;
+    const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .shaper } })).created;
+    // the source: a track lane (off, so it does not act itself) with a ramp at 1/2
+    const src = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track } })).created;
+    const ramp = rampShape(.volume, .half);
+    _ = try s.p.apply(gpa, .{ .set_shape = .{ .target = src, .shape = ramp } });
+    _ = try s.p.apply(gpa, .{ .set_lane_on = .{ .lane = src, .on = false } });
+    _ = try s.p.apply(gpa, .{ .set_shape_input = .{ .target = dev, .input = src } });
+    const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (got) |c| gpa.free(c);
+    // reference: the volume module with the lane's curve as its y (its own points ignored)
+    const l = try gpa.dupe(f32, x);
+    defer gpa.free(l);
+    const r = try gpa.dupe(f32, x);
+    defer gpa.free(r);
+    {
+        var k = try dsp.shaper.Shaper.prepare(gpa, 48_000, 0);
+        defer k.deinit(gpa);
+        const own: P.Shape = .{ .p = P.moduleDefaults(.volume) };
+        k.setShape(&own);
+        const ext = try gpa.alloc(f32, n);
+        defer gpa.free(ext);
+        for (ext, 0..) |*e, i| e.* = dsp.shaper.evalShape(&ramp, @as(f64, @floatFromInt(i)) / 48_000.0);
+        k.ext = ext;
+        k.processAtSample(0, 120, l, r);
+    }
+    const pg = dsp.panGain(0);
+    for (l, r) |*a, *b| {
+        a.* *= pg[0];
+        b.* *= pg[1];
+    }
+    const d = peakDiff(.{ got[0][0..n], got[1][0..n] }, .{ l, r });
+    std.debug.print("\n[shaper D63] device volume driven by a track lane vs reference: {d:.1} dBFS\n", .{dbfs(d)});
+    try testing.expect(dbfs(d) <= -120);
+
+    // an automation lane as the input (a fade 1 → 0 over 2 quarters); realtime == offline
+    const al = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = s.track, .addr = .{ .owner = s.track, .param = P.params.track_pan } } })).created;
+    _ = try s.p.apply(gpa, .{ .set_auto_lane_on = .{ .lane = al, .on = false } }); // input only
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = al, .tick = 0, .value = 1 } });
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = al, .tick = core.time.quarters(1), .value = 0 } });
+    _ = try s.p.apply(gpa, .{ .set_shape_input = .{ .target = dev, .input = al } });
+    const off = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (off) |c| gpa.free(c);
+    try testing.expect(@abs(off[0][100]) > 0.01 or @abs(off[0][101]) > 0.01); // starts open
+    try testing.expect(dsp.meter.peak(off[0][24_100..30_000]) < 1e-6); // closed after 1 quarter
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 1, 61, 97, 128, 1024, 7, 333 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < n) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], n - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0][0..n], rl);
+    try testing.expectEqualSlices(f32, off[1][0..n], rr);
+}
+
 test "preview voice: mixed at its gain while stopped, replaced, stopped" {
     const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
     defer e.destroy();

@@ -842,7 +842,20 @@ fn runShaper(g: *const Graph, ref: *const graph.ShaperRef, x0: f64, bl: []f32, b
     const sh = &ref.box.shaper;
     sh.beats_per_bar = g.beats_per_bar;
     sh.setShape(&ref.shape);
-    sh.processAtSample(x0, g.bpm, bl, br);
+    if (ref.input == .none) return sh.processAtSample(x0, g.bpm, bl, br);
+    // D63: the curve comes from its input, evaluated per sample in stack-sized chunks (the kernel
+    // is block-split invariant, so chunking changes nothing)
+    var buf: [256]f32 = undefined;
+    var off: usize = 0;
+    while (off < bl.len) {
+        const n = @min(buf.len, bl.len - off);
+        const xs = x0 + @as(f64, @floatFromInt(off));
+        for (buf[0..n], 0..) |*y, i| y.* = ref.input.at(xs + ref.origin + @as(f64, @floatFromInt(i)), g.bpm, g.sample_rate, g.beats_per_bar);
+        sh.ext = buf[0..n];
+        sh.processAtSample(xs, g.bpm, bl[off..][0..n], br[off..][0..n]);
+        sh.ext = null;
+        off += n;
+    }
 }
 
 /// Add clip `c` for timeline samples [pos, pos + n) into bl/br.
