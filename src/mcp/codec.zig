@@ -57,6 +57,10 @@ const name_overrides = .{
     .{ "remove_notes", "notes_remove" },
     .{ "quantize_notes", "notes_quantize" },
     .{ "legato_notes", "notes_legato" },
+    // ---- Shaper modules (D62)
+    .{ "add_shaper_module", "shaper_module_add" },
+    .{ "move_shaper_module", "shaper_module_move" },
+    .{ "set_shaper_param", "shaper_param_set" },
 };
 
 /// M5 MIDI: a slice payload other than a string (batch note commands).
@@ -156,6 +160,11 @@ fn decodeShape(v: std.json.Value, diag: *Diag) DecodeError!Shape {
             if (items.len < 2 or items.len > core.project.max_shape_points) return error.OutOfRange;
             for (items, 0..) |item, i| out.points[i] = try decodeValue(ShapePoint, item, diag);
             out.n = @intCast(items.len);
+        } else if (std.mem.eql(u8, k, "p")) {
+            // D62 module params (real values); omitted or all 0 = the target's defaults
+            if (x != .array) return error.WrongType;
+            if (x.array.items.len > core.project.module_params) return error.OutOfRange;
+            for (x.array.items, 0..) |item, i| out.p[i] = try decodeValue(f32, item, diag);
         } else if (std.mem.eql(u8, k, "n")) {
             // accepted for symmetry with project_get; must match the points sent
             _ = try decodeValue(u8, x, diag);
@@ -177,6 +186,10 @@ fn writeShape(s: *Stringify, sh: Shape) Stringify.Error!void {
     try s.objectField("points");
     try s.beginArray();
     for (sh.points[0..@min(sh.n, core.project.max_shape_points)]) |pt| try writeValue(s, pt);
+    try s.endArray();
+    try s.objectField("p");
+    try s.beginArray();
+    for (sh.p) |v| try writeValue(s, v);
     try s.endArray();
     try s.endObject();
 }
@@ -452,6 +465,16 @@ pub fn writeSchema(s: *Stringify, comptime T: type, nullable: bool, desc: ?[]con
         try writeSchema(s, f32, false, "Cycle offset 0..1 (exclusive). Optional (0).");
         try s.objectField("n");
         try writeSchema(s, u8, false, "Optional; must equal the number of points.");
+        try s.objectField("p");
+        try s.beginObject();
+        try writeType(s, "array", false);
+        try s.objectField("description");
+        try s.write("D62 module params, real values: time [Range 0..3 choice], width [Max width 1..4, Output dB], drive [Drive dB, Curve 0..3, Output dB, Mix 0..1], crush [Bits 1..16, Downsample 1..64, Anti-alias 0/1, Mix], liquid [Mode 0 chorus/1 flanger/2 phaser, Feedback -0.95..0.95, Mix, Spread], pitch [Range st 1..24, Snap 0/1, Grain ms 20..100, Mix], noise [Level dB -60..12, Colour 0..1, Stereo 0..1, Follow 0..1]. Optional (the target's defaults).");
+        try s.objectField("items");
+        try writeSchema(s, f32, false, null);
+        try s.objectField("maxItems");
+        try s.write(core.project.module_params);
+        try s.endObject();
         try s.objectField("points");
         try s.beginObject();
         try writeType(s, "array", false);
@@ -685,6 +708,9 @@ test "M2 command tool names" {
         .{ "set_plugin_sandbox", "plugin_set_sandbox" },
         .{ "set_shape", "shape_set" },
         .{ "add_shaper_lane", "lane_add" },
+        .{ "add_shaper_module", "shaper_module_add" },
+        .{ "move_shaper_module", "shaper_module_move" },
+        .{ "set_shaper_param", "shaper_param_set" },
         .{ "set_lane_on", "lane_set_on" },
         .{ "remove_lane", "lane_remove" },
         .{ "add_device", "device_add" },

@@ -13,6 +13,8 @@
 //! the instrument flag on devices; older files load as audio tracks without MIDI.
 //! Version 4 (M4 stretch) adds `Clip.warp` (on, mode, transpose, detune) and per-track
 //! `warp_markers`; older files load with warp off and no markers.
+//! Version 5 (D62 shaper modules) adds the module params `Shape.p`, `Lane.host` (a module of a
+//! shaper device) and `Device.shape_on`; older files load with default params, no hosted modules.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -20,7 +22,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 4;
+pub const format_version: u32 = 5;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -52,20 +54,23 @@ const ShapeJ = struct {
     depth: f32 = 1,
     phase: f32 = 0,
     points: []const P.ShapePoint = &.{},
+    /// D62 module params (real units of `P.moduleSpecs(target)`).
+    p: [P.module_params]f32 = @splat(0),
 
     fn of(s: *const P.Shape) ShapeJ {
-        return .{ .target = s.target, .rate = s.rate, .free_hz = s.free_hz, .depth = s.depth, .phase = s.phase, .points = s.points[0..s.n] };
+        return .{ .target = s.target, .rate = s.rate, .free_hz = s.free_hz, .depth = s.depth, .phase = s.phase, .points = s.points[0..s.n], .p = s.p };
     }
 
     /// Back to a core Shape; a malformed shape (bad point count or values) falls back to the
     /// default shape for its target rather than failing the whole load.
     fn toCore(j: ShapeJ) P.Shape {
-        var s: P.Shape = .{ .target = j.target, .rate = j.rate, .free_hz = j.free_hz, .depth = j.depth, .phase = j.phase };
+        var s: P.Shape = .{ .target = j.target, .rate = j.rate, .free_hz = j.free_hz, .depth = j.depth, .phase = j.phase, .p = j.p };
+        P.fillModuleDefaults(&s);
         if (j.points.len >= 2 and j.points.len <= P.max_shape_points) {
             s.n = @intCast(j.points.len);
             @memcpy(s.points[0..j.points.len], j.points);
         }
-        if (!s.valid()) return .{ .target = j.target };
+        if (!s.valid()) return P.Shape.forTarget(j.target);
         return s;
     }
 };
@@ -83,6 +88,7 @@ const DeviceJ = struct {
     instrument: bool = false,
     eq: []const core.EqBand = &.{},
     shape: ?ShapeJ = null,
+    shape_on: bool = true,
     plugin: ?PluginJ = null,
     // ---- M5 FX: the kind's own params (real units, `core.fx` order) and the compressor key
     fx: []const f32 = &.{},
@@ -98,7 +104,7 @@ const ModJ = struct {
     smooth_ms: f32 = 10,
     source: core.Id = P.none,
 };
-const LaneJ = struct { id: core.Id, clip: core.Id = P.none, on: bool = true, shape: ShapeJ = .{} };
+const LaneJ = struct { id: core.Id, clip: core.Id = P.none, on: bool = true, shape: ShapeJ = .{}, host: core.Id = P.none };
 const TrackJ = struct {
     id: core.Id,
     name: []const u8 = "",
@@ -164,12 +170,13 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             // Each kind saves only its own payload.
             .eq = if (d.kind == .eq) &d.eq else &.{},
             .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
+            .shape_on = d.shape_on,
             .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
             .fx = if (P.fxKind(d.kind)) |k| d.fx[0..core.fx.specs(k).len] else &.{},
             .sidechain = d.sidechain,
         };
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
-        for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape) };
+        for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape), .host = l.host };
         o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
             const mj = try a.alloc(ModJ, t.modulators.items.len);
             for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = ShapeJ.of(&m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
@@ -228,6 +235,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
             var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and d.kind == .plugin };
             for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
             if (d.shape) |sj| nd.shape = sj.toCore();
+            nd.shape_on = d.shape_on;
             if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };
             if (P.fxKind(d.kind)) |k| { // M5 FX: defaults, then the saved values (clamped)
                 const ss = core.fx.specs(k);
@@ -238,7 +246,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
             tp.devices.appendAssumeCapacity(nd);
         }
         try tp.lanes.ensureTotalCapacity(gpa, t.lanes.len);
-        for (t.lanes) |l| tp.lanes.appendAssumeCapacity(.{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore() });
+        for (t.lanes) |l| tp.lanes.appendAssumeCapacity(.{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore(), .host = l.host });
         try tp.auto_lanes.appendSlice(gpa, t.auto_lanes);
         try tp.auto_points.appendSlice(gpa, t.auto_points);
         try tp.modulators.ensureTotalCapacity(gpa, t.modulators.len);
@@ -410,7 +418,10 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
                     try testing.expectEqualDeep(c.fx, d.fx);
                     try testing.expectEqual(c.sidechain, d.sidechain);
                 },
-                .shaper => try expectSameShape(&c.shape, &d.shape),
+                .shaper => {
+                    try expectSameShape(&c.shape, &d.shape);
+                    try testing.expectEqual(c.shape_on, d.shape_on);
+                },
                 .plugin => {
                     try testing.expectEqual(c.plugin.format, d.plugin.format);
                     try testing.expectEqualStrings(c.plugin.uid.slice(), d.plugin.uid.slice());
@@ -425,6 +436,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.id, d.id);
             try testing.expectEqual(c.clip, d.clip);
             try testing.expectEqual(c.on, d.on);
+            try testing.expectEqual(c.host, d.host);
             try expectSameShape(&c.shape, &d.shape);
         }
         try testing.expectEqualSlices(P.AutoLane, x.auto_lanes.items, y.auto_lanes.items);
@@ -536,6 +548,7 @@ fn expectSameShape(a: *const P.Shape, b: *const P.Shape) !void {
     try testing.expectEqual(a.phase, b.phase);
     try testing.expectEqual(a.n, b.n);
     try testing.expectEqualSlices(P.ShapePoint, a.points[0..a.n], b.points[0..b.n]);
+    try testing.expectEqual(a.p, b.p);
 }
 
 /// demoProject plus every M2 field: fades, a shaper device, shaper lanes (track + clip pinned),
@@ -555,6 +568,11 @@ fn demoProjectM2(gpa: std.mem.Allocator) !core.Project {
     shape.points[3] = .{ .x = 1, .y = 0 };
     _ = try p.apply(gpa, .{ .set_shape = .{ .target = sh, .shape = shape } });
     _ = try p.apply(gpa, .{ .set_device_bypass = .{ .device = sh, .on = true } });
+    // D62: hosted modules with params, first module off
+    const cr = (try p.apply(gpa, .{ .add_shaper_module = .{ .device = sh, .target = .crush } })).created;
+    _ = try p.apply(gpa, .{ .set_shaper_param = .{ .target = cr, .param = 1, .value = 16 } });
+    _ = try p.apply(gpa, .{ .add_shaper_module = .{ .device = sh, .target = .liquid, .index = 0 } });
+    _ = try p.apply(gpa, .{ .set_lane_on = .{ .lane = sh, .on = false } });
     const pl = (try p.apply(gpa, .{ .add_plugin = .{ .track = t2, .format = .vst3, .uid = core.Name.from("ABCDEF0123456789ABCDEF0123456789"), .name = core.Name.from("Pro-Q 4"), .index = 0 } })).created;
     _ = try p.apply(gpa, .{ .set_plugin_state = .{ .device = pl, .state_path = core.Name.from("plugins/1f2e3d.bin") } });
     _ = try p.apply(gpa, .{ .set_plugin_sandbox = .{ .device = pl, .on = true } });
@@ -612,7 +630,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":5}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":6}"));
 }
 
 test "json round trip" {

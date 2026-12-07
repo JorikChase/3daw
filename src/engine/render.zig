@@ -10,7 +10,9 @@ const dsp = @import("dsp");
 const graph = @import("graph.zig");
 const src = @import("src.zig");
 const auto = @import("automation.zig");
-const max_shaper_ovr = 8;
+const max_shaper_ovr = 32;
+/// Per shaper override slot: depth, phase, then the D62 module params.
+const sh_fields = 2 + core.project.module_params;
 const NoteEvent = graph.plugins.types.NoteEvent;
 const max_note_events = 512;
 const no_grid = std.math.minInt(i64);
@@ -79,7 +81,7 @@ pub const TrackState = struct {
     peak: [2]f32 = .{ 0, 0 },
     /// M3: modulated/automated EQ bands and shaper depth/phase, refreshed at each 32-sample grid start.
     eq_ovr: [graph.max_devices][core.project.eq_bands]core.EqBand = undefined,
-    sh_ovr: [max_shaper_ovr][2]f32 = undefined,
+    sh_ovr: [max_shaper_ovr][sh_fields]f32 = undefined,
     ovr_g: i64 = no_grid,
     ovr_graph: ?*const Graph = null,
     /// Post-fader RMS of the last processed segment (envelope-follower source).
@@ -443,6 +445,7 @@ pub const Renderer = struct {
                         var m = sh.*;
                         m.shape.depth = st.sh_ovr[i][0];
                         m.shape.phase = st.sh_ovr[i][1];
+                        for (&m.shape.p, st.sh_ovr[i][2..]) |*d, v| d.* = v;
                         runShaper(g, &m, @floatFromInt(x0), bl, br);
                     } else runShaper(g, sh, @floatFromInt(x0), bl, br);
                 }
@@ -586,7 +589,7 @@ pub const Renderer = struct {
 
     fn refreshOverrides(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, x: i64) void {
         for (t.eqs, 0..) |e, i| st.eq_ovr[i] = e.bands;
-        for (t.shapers[0..@min(t.shapers.len, max_shaper_ovr)], 0..) |sh, i| st.sh_ovr[i] = .{ sh.shape.depth, sh.shape.phase };
+        for (t.shapers[0..@min(t.shapers.len, max_shaper_ovr)], 0..) |sh, i| st.sh_ovr[i] = .{ sh.shape.depth, sh.shape.phase } ++ sh.shape.p;
         for (t.fxs) |*f| f.box.ovr = f.params;
         for (t.targets) |*tg| {
             const v = r.valueAt(tg, x);
@@ -602,7 +605,10 @@ pub const Renderer = struct {
                     }
                 },
                 .shaper => |sh| if (sh.idx < max_shaper_ovr) {
-                    st.sh_ovr[sh.idx][if (sh.field == .shaper_phase) 1 else 0] = auto.toReal(sh.field, v);
+                    switch (sh.field) {
+                        .shaper_param => st.sh_ovr[sh.idx][2 + @as(usize, sh.p)] = core.fx.fromNorm(sh.spec, v),
+                        else => st.sh_ovr[sh.idx][if (sh.field == .shaper_phase) 1 else 0] = auto.toReal(sh.field, v),
+                    }
                 },
                 .fx => |fk| t.fxs[fk.idx].box.ovr[fk.param] = core.fx.fromNorm(fk.spec, v),
                 else => {},

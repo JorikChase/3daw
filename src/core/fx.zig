@@ -216,7 +216,11 @@ pub fn fromNorm(s: Spec, v_in: f32) f32 {
 pub fn format(k: Kind, i: usize, x: f32, buf: []u8) []const u8 {
     const ss = specs(k);
     if (i >= ss.len) return "";
-    const s = ss[i];
+    return formatSpec(ss[i], x, buf);
+}
+
+/// Display text for a real value of spec `s` (shared with the D62 shaper module params).
+pub fn formatSpec(s: Spec, x: f32, buf: []u8) []const u8 {
     return switch (s.scale) {
         .choice => s.choices[@intFromFloat(@min(@round(clampReal(s, x)), @as(f32, @floatFromInt(s.choices.len - 1))))],
         .toggle => if (x >= 0.5) "On" else "Off",

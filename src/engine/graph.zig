@@ -771,7 +771,12 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             },
             .shaper => {
                 try chain.append(a, .{ .shaper = @intCast(shapers.items.len) });
-                try shapers.append(a, try sc.ref(d.id, d.shape, d.bypass));
+                try shapers.append(a, try sc.ref(d.id, d.shape, d.bypass or !d.shape_on));
+                // ---- Shaper modules (D62): the device's hosted modules, in series, in lane order
+                for (t.lanes.items) |l| if (l.host == d.id) {
+                    try chain.append(a, .{ .shaper = @intCast(shapers.items.len) });
+                    try shapers.append(a, try sc.ref(l.id, l.shape, d.bypass or !l.on));
+                };
             },
             .plugin => {
                 try pboxes.ensureUnusedCapacity(a, 1);
@@ -806,7 +811,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             },
         };
         var tlanes: std.ArrayList(ShaperRef) = .empty;
-        for (t.lanes.items) |l| if (l.on and l.clip == core.project.none) try tlanes.append(a, try sc.ref(l.id, l.shape, false));
+        for (t.lanes.items) |l| if (l.on and l.clip == core.project.none and l.host == core.project.none) try tlanes.append(a, try sc.ref(l.id, l.shape, false));
 
         gt.* = .{
             .id = t.id,
@@ -1034,6 +1039,27 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
     // resolve an address to (track index, kind, base value)
     const resolve = struct {
         fn res(pp: *const core.Project, gts: []const Track, addr: core.project.ParamAddr) ?struct { usize, A.Kind, f32 } {
+            // ---- Shaper modules (D62): a device's first module (owner = device) or a hosted module
+            // (owner = lane): depth, phase, module params; found by its box in the chain.
+            const shaperTarget = struct {
+                fn f(gt: *const Track, ti: usize, owner: core.Id, sh: *const core.project.Shape, param: u32) ?struct { usize, A.Kind, f32 } {
+                    const idx = for (gt.shapers, 0..) |r, i| {
+                        if (r.box.id == owner) break i;
+                    } else return null;
+                    const P = core.project;
+                    if (param == P.params.shaper_depth) return .{ ti, .{ .shaper = .{ .idx = @intCast(idx), .field = .shaper_depth } }, sh.depth };
+                    if (param == P.params.shaper_phase) return .{ ti, .{ .shaper = .{ .idx = @intCast(idx), .field = .shaper_phase } }, sh.phase };
+                    const pi = param - P.params.shaperParam(0);
+                    const ss = P.moduleSpecs(sh.target);
+                    if (pi >= ss.len or !ss[pi].automatable) return null;
+                    return .{ ti, .{ .shaper = .{ .idx = @intCast(idx), .field = .shaper_param, .p = @intCast(pi), .spec = ss[pi] } }, core.fx.toNorm(ss[pi], sh.p[pi]) };
+                }
+            }.f;
+            if (pp.findLane(addr.owner)) |ll| {
+                const l = &pp.tracks.items[ll.track].lanes.items[ll.lane];
+                if (l.host == core.project.none) return null;
+                return shaperTarget(&gts[ll.track], ll.track, l.id, &l.shape, addr.param);
+            }
             if (pp.trackIndex(addr.owner)) |ti| {
                 const t = &pp.tracks.items[ti];
                 return switch (addr.param) {
@@ -1046,11 +1072,10 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
             const t = &pp.tracks.items[loc.track];
             const d = &t.devices.items[loc.device];
             var eqi: usize = 0;
-            var shi: usize = 0;
             var fxi: usize = 0;
             for (t.devices.items[0..loc.device]) |o| switch (o.kind) {
                 .eq => eqi += 1,
-                .shaper => shi += 1,
+                .shaper => {},
                 .plugin => {},
                 .compressor, .delay, .saturator, .limiter, .multiband, .tune => fxi += 1,
             };
@@ -1069,10 +1094,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                     };
                     return .{ loc.track, .{ .eq = .{ .eq = @intCast(eqi), .band = @intCast(band), .field = f } }, A.fromReal(f, real) };
                 },
-                .shaper => {
-                    const sf: A.Field = if (addr.param == core.project.params.shaper_phase) .shaper_phase else .shaper_depth;
-                    return .{ loc.track, .{ .shaper = .{ .idx = @intCast(shi), .field = sf } }, if (sf == .shaper_phase) d.shape.phase else d.shape.depth };
-                },
+                .shaper => return shaperTarget(&gts[loc.track], loc.track, d.id, &d.shape, addr.param),
                 .plugin => {
                     // only loaded instances are in the graph chain
                     for (gts[loc.track].plugins, 0..) |pr, i| if (pr.box.id == d.id) return .{ loc.track, .{ .plugin = .{ .idx = @intCast(i), .id = addr.param } }, 0 };

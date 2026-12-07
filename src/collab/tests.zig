@@ -201,7 +201,11 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             };
             break :blk .{ .add_shaper_lane = .{ .track = t, .clip = clip, .target = r.enumValue(P.ShapeTarget) } };
         },
-        .set_lane_on => .{ .set_lane_on = .{ .lane = anyOf(r, p, "lanes"), .on = r.boolean() } },
+        // ---- Shaper modules (D62)
+        .add_shaper_module => .{ .add_shaper_module = .{ .device = anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget), .index = if (r.boolean()) r.uintLessThan(u32, 3) else null } },
+        .move_shaper_module => .{ .move_shaper_module = .{ .lane = anyOf(r, p, "lanes"), .index = r.uintLessThan(u32, 4) } },
+        .set_shaper_param => .{ .set_shaper_param = .{ .target = if (r.boolean()) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .param = r.uintLessThan(u8, 5), .value = r.float(f32) * 40 - 10 } },
+        .set_lane_on => .{ .set_lane_on = .{ .lane = if (r.uintLessThan(u8, 4) == 0) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .on = r.boolean() } },
         .remove_lane => .{ .remove_lane = .{ .lane = anyOf(r, p, "lanes") } },
         .remove_device => .{ .remove_device = .{ .device = anyOf(r, p, "devices") } },
         .set_device_bypass => .{ .set_device_bypass = .{ .device = anyOf(r, p, "devices"), .on = r.boolean() } },

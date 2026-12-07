@@ -80,7 +80,9 @@ pub const DeviceKind = enum {
 
 // ---- Shaper (D17): one curve engine used by timeline lanes and by the rack device (R7 §7.5).
 
-pub const ShapeTarget = enum { volume, pan, filter_cutoff, time };
+/// What a shape (one shaper *module*) moves. The first four are the M2 targets; the rest are the
+/// D62 shaper modules (see the `---- Shaper modules` block and docs/shaper-modules.md).
+pub const ShapeTarget = enum { volume, pan, filter_cutoff, time, width, drive, crush, liquid, pitch, noise };
 
 /// Cycle length of a shape. `free` uses `Shape.free_hz` instead of the tempo.
 pub const ShapeRate = enum { bars_4, bars_2, bar_1, half, quarter, eighth, sixteenth, thirtysecond, eighth_triplet, sixteenth_triplet, eighth_dotted, sixteenth_dotted, free };
@@ -101,10 +103,17 @@ pub const Shape = struct {
     phase: f32 = 0,
     n: u8 = 2,
     points: [max_shape_points]ShapePoint = [_]ShapePoint{ .{ .x = 0, .y = 1 }, .{ .x = 1, .y = 1 } } ++ [_]ShapePoint{.{}} ** (max_shape_points - 2),
+    /// D62 module parameters, real values in the units of `moduleSpecs(target)` (unused slots 0).
+    p: [module_params]f32 = @splat(0),
+
+    /// The resting shape of a module kind: flat at the value that leaves the audio unchanged,
+    /// module params at their defaults (D62).
+    pub const forTarget = shapeForTarget;
 
     pub fn valid(s: *const Shape) bool {
         if (s.n < 2 or s.n > max_shape_points) return false;
         if (!(s.depth >= 0 and s.depth <= 1 and s.phase >= 0 and s.phase < 1 and s.free_hz > 0 and s.free_hz <= 200)) return false;
+        for (moduleSpecs(s.target), 0..) |sp, i| if (!(s.p[i] >= sp.min and s.p[i] <= sp.max)) return false;
         var prev: f32 = -1;
         for (s.points[0..s.n]) |p| {
             if (!(p.x >= 0 and p.x <= 1 and p.y >= 0 and p.y <= 1 and p.bend >= -1 and p.bend <= 1)) return false;
@@ -122,6 +131,9 @@ pub const Lane = struct {
     clip: Id = none,
     on: bool = true,
     shape: Shape = .{},
+    /// D62: a module of shaper device `host` (processed in that device's slot, after the device's
+    /// own first module, in lane order). `none` = a timeline lane (track, or `clip`-pinned).
+    host: Id = none,
 };
 
 // ---- Plugins (D11, D41, D46)
@@ -144,8 +156,11 @@ pub const Device = struct {
     kind: DeviceKind,
     bypass: bool = false,
     eq: [eq_bands]EqBand = @splat(.{}),
-    /// Used when kind == .shaper.
+    /// Used when kind == .shaper: the device's first module (more modules are `Lane`s with
+    /// `host` = this device, D62).
     shape: Shape = .{},
+    /// kind == .shaper: the first module is on (off = skipped, the other modules still run).
+    shape_on: bool = true,
     /// Used when kind == .plugin.
     plugin: PluginRef = .{},
     /// M4: the track's instrument (receives the MIDI clips' notes); always chain index 0.
@@ -207,6 +222,10 @@ pub const params = struct {
     }
     pub const shaper_depth: u32 = 0;
     pub const shaper_phase: u32 = 1;
+    /// D62 module parameter i (`Shape.p[i]`) of a shaper device or a device-hosted module lane.
+    pub fn shaperParam(i: u32) u32 {
+        return 2 + i;
+    }
 };
 
 pub const AutoLane = struct {
@@ -407,8 +426,18 @@ pub const Command = union(enum) {
     set_plugin_state: struct { device: Id, state_path: Name },
     set_plugin_sandbox: struct { device: Id, on: bool },
     /// Sets the shape of a shaper device or a shaper lane (`target` = device id or lane id).
+    /// D62: a shape whose module params `p` are all 0 gets its target's defaults.
     set_shape: struct { target: Id, shape: Shape },
     add_shaper_lane: struct { track: Id, clip: Id = none, target: ShapeTarget = .volume },
+    // ---- Shaper modules (D62)
+    /// Add a module to shaper device `device` (a lane hosted by it), at module position `index`
+    /// among its hosted modules (null = last). `created` = the module (lane) id.
+    add_shaper_module: struct { device: Id, target: ShapeTarget = .volume, index: ?u32 = null },
+    /// Reorder a hosted module among its device's hosted modules.
+    move_shaper_module: struct { lane: Id, index: u32 },
+    /// One module parameter (real value in `moduleSpecs` units, clamped; choices/toggles round)
+    /// of a shaper device's first module or of a lane (`target` = device id or lane id).
+    set_shaper_param: struct { target: Id, param: u8, value: f32 },
     set_lane_on: struct { lane: Id, on: bool },
     remove_lane: struct { lane: Id },
     remove_device: struct { device: Id },
@@ -592,14 +621,29 @@ pub const Project = struct {
         return p.findIn("routes", id);
     }
 
+    /// D62: the shape (module) of a shaper device (its first module) or of a lane.
+    pub fn shapeOf(p: *Project, id: Id) ApplyError!*Shape {
+        if (p.findDevice(id)) |loc| {
+            const d = &p.tracks.items[loc.track].devices.items[loc.device];
+            if (d.kind != .shaper) return error.BadValue;
+            return &d.shape;
+        }
+        const loc = p.findLane(id) orelse return error.NotFound;
+        return &p.tracks.items[loc.track].lanes.items[loc.lane].shape;
+    }
+
     /// True if `addr` names something that exists: a track param or a param on an existing device.
     pub fn paramExists(p: *const Project, addr: ParamAddr) bool {
         if (p.trackIndex(addr.owner) != null) return addr.param == params.track_gain or addr.param == params.track_pan;
+        if (p.findLane(addr.owner)) |ll| { // D62: only device-hosted modules are param owners
+            const l = &p.tracks.items[ll.track].lanes.items[ll.lane];
+            return l.host != none and shaperParamExists(&l.shape, addr.param);
+        }
         const loc = p.findDevice(addr.owner) orelse return false;
         const d = p.tracks.items[loc.track].devices.items[loc.device];
         return switch (d.kind) {
             .eq => addr.param / 8 < eq_bands and addr.param % 8 <= params.eq_q,
-            .shaper => addr.param <= params.shaper_phase,
+            .shaper => shaperParamExists(&d.shape, addr.param),
             .plugin => true, // the plugin's own ids; checked by the host at runtime
             else => addr.param < fx.specs(fxKind(d.kind).?).len,
         };
@@ -870,14 +914,11 @@ pub const Project = struct {
                 d.plugin.sandbox = a.on;
             },
             .set_shape => |a| {
-                if (!a.shape.valid()) return error.BadValue;
-                if (p.findDevice(a.target)) |loc| {
-                    const d = &p.tracks.items[loc.track].devices.items[loc.device];
-                    if (d.kind != .shaper) return error.BadValue;
-                    d.shape = a.shape;
-                } else if (p.findLane(a.target)) |loc| {
-                    p.tracks.items[loc.track].lanes.items[loc.lane].shape = a.shape;
-                } else return error.NotFound;
+                var sh = a.shape;
+                fillModuleDefaults(&sh);
+                if (!sh.valid()) return error.BadValue;
+                const dst = try p.shapeOf(a.target);
+                dst.* = sh;
             },
             .add_shaper_lane => |a| {
                 const ti = p.trackIndex(a.track) orelse return error.NotFound;
@@ -885,28 +926,40 @@ pub const Project = struct {
                     const cl = p.findClip(a.clip) orelse return error.NotFound;
                     if (cl.track != ti) return error.BadValue;
                 }
-                var l: Lane = .{ .id = p.next_id, .clip = a.clip, .shape = .{ .target = a.target } };
-                // pan rests at centre; the other targets rest at full (WS-S)
-                if (a.target == .pan) {
-                    l.shape.points[0].y = 0.5;
-                    l.shape.points[1].y = 0.5;
-                }
+                const l: Lane = .{ .id = p.next_id, .clip = a.clip, .shape = Shape.forTarget(a.target) };
                 try p.tracks.items[ti].lanes.append(gpa, l);
                 p.next_id += 1;
                 out.created = l.id;
             },
+            .add_shaper_module, .move_shaper_module, .set_shaper_param => out = try applyShaperModule(p, gpa, cmd),
             .set_lane_on => |a| {
-                const loc = p.findLane(a.lane) orelse return error.NotFound;
-                p.tracks.items[loc.track].lanes.items[loc.lane].on = a.on;
+                if (p.findLane(a.lane)) |loc| {
+                    p.tracks.items[loc.track].lanes.items[loc.lane].on = a.on;
+                } else if (p.findDevice(a.lane)) |loc| { // D62: a shaper device's first module
+                    const d = &p.tracks.items[loc.track].devices.items[loc.device];
+                    if (d.kind != .shaper) return error.BadValue;
+                    d.shape_on = a.on;
+                } else return error.NotFound;
             },
             .remove_lane => |a| {
                 const loc = p.findLane(a.lane) orelse return error.NotFound;
                 _ = p.tracks.items[loc.track].lanes.orderedRemove(loc.lane);
+                p.purgeTargets(a.lane);
             },
             .remove_device => |a| {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
-                _ = p.tracks.items[loc.track].devices.orderedRemove(loc.device);
+                const t = &p.tracks.items[loc.track];
+                _ = t.devices.orderedRemove(loc.device);
                 p.purgeTargets(a.device);
+                // D62: its hosted modules go with it
+                var li: usize = 0;
+                while (li < t.lanes.items.len) {
+                    if (t.lanes.items[li].host == a.device) {
+                        const lid = t.lanes.items[li].id;
+                        _ = t.lanes.orderedRemove(li);
+                        p.purgeTargets(lid);
+                    } else li += 1;
+                }
             },
             .set_device_bypass => |a| {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
@@ -1821,6 +1874,164 @@ test "M4 stretch: warp on keeps the sound, markers stay monotonic, follow their 
     try testing.expectEqual(@as(usize, 0), p.tracks.items[0].warp_markers.items.len);
 }
 
+
+// ---- Shaper modules (D62) -----------------------------------------------------------------
+// ShaperBox-class modules on the one shape engine (`dsp.shaper`). A module is a `Shape` (curve +
+// target + params `p`). A shaper device's first module is `Device.shape`; further modules are
+// lanes hosted by the device (`Lane.host`), run in series in lane order. The same module kinds
+// plug into track lanes and clip-pinned lanes. Param addresses: depth 0, phase 1, `p[i]` at
+// `params.shaperParam(i)`, owner = the device (first module) or the hosted lane.
+
+/// Module parameters per shape (`Shape.p`).
+pub const module_params = 4;
+
+const time_specs = [_]fx.Spec{
+    .{ .name = "Range", .min = 0, .max = 3, .def = 0, .scale = .choice, .choices = &.{ "Linked", "2.5 ms", "10 ms", "20 ms" } },
+};
+const width_specs = [_]fx.Spec{
+    .{ .name = "Max width", .unit = "%", .min = 1, .max = 4, .def = 2 },
+    .{ .name = "Output", .unit = "dB", .min = -12, .max = 12, .def = 0 },
+};
+const drive_specs = [_]fx.Spec{
+    .{ .name = "Drive", .unit = "dB", .min = 0, .max = 36, .def = 18 },
+    .{ .name = "Curve", .min = 0, .max = 3, .def = 0, .scale = .choice, .choices = &.{ "Soft", "Hard", "Tube", "Fold" } },
+    .{ .name = "Output", .unit = "dB", .min = -24, .max = 12, .def = 0 },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+};
+const crush_specs = [_]fx.Spec{
+    .{ .name = "Bits", .unit = "bit", .min = 1, .max = 16, .def = 4 },
+    .{ .name = "Downsample", .unit = "x", .min = 1, .max = 64, .def = 8, .scale = .log },
+    .{ .name = "Anti-alias", .min = 0, .max = 1, .def = 1, .scale = .toggle },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+};
+const liquid_specs = [_]fx.Spec{
+    .{ .name = "Mode", .min = 0, .max = 2, .def = 1, .scale = .choice, .choices = &.{ "Chorus", "Flanger", "Phaser" } },
+    .{ .name = "Feedback", .unit = "%", .min = -0.95, .max = 0.95, .def = 0.5 },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+    .{ .name = "Spread", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+};
+const pitch_specs = [_]fx.Spec{
+    .{ .name = "Range", .unit = "st", .min = 1, .max = 24, .def = 12 },
+    .{ .name = "Snap", .min = 0, .max = 1, .def = 1, .scale = .toggle },
+    .{ .name = "Grain", .unit = "ms", .min = 20, .max = 100, .def = 50, .automatable = false },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+};
+const noise_specs = [_]fx.Spec{
+    .{ .name = "Level", .unit = "dB", .min = -60, .max = 12, .def = -12 },
+    .{ .name = "Colour", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+    .{ .name = "Stereo", .unit = "%", .min = 0, .max = 1, .def = 1 },
+    .{ .name = "Follow", .unit = "%", .min = 0, .max = 1, .def = 0 },
+};
+
+/// The module parameter table of a target (empty for volume / pan / filter).
+pub fn moduleSpecs(t: ShapeTarget) []const fx.Spec {
+    return switch (t) {
+        .volume, .pan, .filter_cutoff => &.{},
+        .time => &time_specs,
+        .width => &width_specs,
+        .drive => &drive_specs,
+        .crush => &crush_specs,
+        .liquid => &liquid_specs,
+        .pitch => &pitch_specs,
+        .noise => &noise_specs,
+    };
+}
+
+pub fn moduleDefaults(t: ShapeTarget) [module_params]f32 {
+    var v: [module_params]f32 = @splat(0);
+    for (moduleSpecs(t), 0..) |sp, i| v[i] = sp.def;
+    return v;
+}
+
+/// Curve value at which a module leaves the audio unchanged (its flat default).
+pub fn restY(t: ShapeTarget) f32 {
+    return switch (t) {
+        .volume, .filter_cutoff, .time => 1,
+        .pan, .width, .liquid, .pitch => 0.5,
+        .drive, .crush, .noise => 0,
+    };
+}
+
+/// Display name of a module kind ("Shaper: Crush" in ⌘K, lane headers).
+pub fn moduleName(t: ShapeTarget) []const u8 {
+    return switch (t) {
+        .volume => "Volume",
+        .pan => "Pan",
+        .filter_cutoff => "Filter",
+        .time => "Time",
+        .width => "Width",
+        .drive => "Drive",
+        .crush => "Crush",
+        .liquid => "Liquid",
+        .pitch => "Pitch",
+        .noise => "Noise",
+    };
+}
+
+fn shapeForTarget(t: ShapeTarget) Shape {
+    var s: Shape = .{ .target = t, .p = moduleDefaults(t) };
+    s.points[0].y = restY(t);
+    s.points[1].y = restY(t);
+    return s;
+}
+
+/// D62: params left all-zero (an MCP caller that did not send `p`) take the target's defaults.
+pub fn fillModuleDefaults(s: *Shape) void {
+    for (s.p) |v| if (v != 0) return;
+    s.p = moduleDefaults(s.target);
+}
+
+fn shaperParamExists(s: *const Shape, param: u32) bool {
+    if (param <= params.shaper_phase) return true;
+    const i = param - params.shaperParam(0);
+    const ss = moduleSpecs(s.target);
+    return i < ss.len and ss[i].automatable;
+}
+
+/// Lane-array position for hosted module `index` of `device` on track `t` (null index = last).
+fn moduleSlot(t: *const Track, device: Id, index: ?u32) usize {
+    var k: u32 = 0;
+    var after_last: ?usize = null;
+    for (t.lanes.items, 0..) |l, i| if (l.host == device) {
+        if (index) |want| if (k == want) return i;
+        k += 1;
+        after_last = i + 1;
+    };
+    return after_last orelse t.lanes.items.len;
+}
+
+fn applyShaperModule(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+    var out: Applied = .{};
+    switch (cmd) {
+        .add_shaper_module => |a| {
+            const loc = p.findDevice(a.device) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            if (t.devices.items[loc.device].kind != .shaper) return error.BadValue;
+            const l: Lane = .{ .id = p.next_id, .host = a.device, .shape = Shape.forTarget(a.target) };
+            try t.lanes.insert(gpa, moduleSlot(t, a.device, a.index), l);
+            p.next_id += 1;
+            out.created = l.id;
+        },
+        .move_shaper_module => |a| {
+            const loc = p.findLane(a.lane) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            const l = t.lanes.items[loc.lane];
+            if (l.host == none) return error.BadValue;
+            _ = t.lanes.orderedRemove(loc.lane);
+            t.lanes.insertAssumeCapacity(moduleSlot(t, l.host, a.index), l);
+        },
+        .set_shaper_param => |a| {
+            const s = try p.shapeOf(a.target);
+            const ss = moduleSpecs(s.target);
+            if (a.param >= ss.len or std.math.isNan(a.value)) return error.BadValue;
+            s.p[a.param] = fx.clampReal(ss[a.param], a.value);
+        },
+        else => unreachable,
+    }
+    return out;
+}
+// ---- end Shaper modules
+
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
@@ -1941,6 +2152,72 @@ test "M2: fades, shaper device + lanes, plugins" {
     try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_plugin_sandbox = .{ .device = sh, .on = true } }));
 
     // undo all the way back keeps memory clean (leak check by testing allocator)
+    while (try h.undo(gpa, &p)) {}
+    try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
+}
+
+test "D62 shaper modules: hosted lanes, order, params, cascades, undo" {
+    const gpa = testing.allocator;
+    var p = try demo(gpa);
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t1 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("A") } }, 0)).created;
+    const sh = (try h.do(gpa, &p, .{ .add_device = .{ .track = t1, .kind = .shaper } }, 0)).created;
+    const eq = (try h.do(gpa, &p, .{ .add_device = .{ .track = t1, .kind = .eq } }, 0)).created;
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_shaper_module = .{ .device = eq } }));
+    const tl = (try h.do(gpa, &p, .{ .add_shaper_lane = .{ .track = t1, .target = .pitch } }, 0)).created;
+    const cr = (try h.do(gpa, &p, .{ .add_shaper_module = .{ .device = sh, .target = .crush } }, 0)).created;
+    const lq = (try h.do(gpa, &p, .{ .add_shaper_module = .{ .device = sh, .target = .liquid } }, 0)).created;
+    const tm = (try h.do(gpa, &p, .{ .add_shaper_module = .{ .device = sh, .target = .time, .index = 0 } }, 0)).created;
+    const order = struct {
+        fn f(pp: *const Project, dev: Id, buf: []Id) []Id {
+            var n: usize = 0;
+            for (pp.tracks.items[0].lanes.items) |l| if (l.host == dev) {
+                buf[n] = l.id;
+                n += 1;
+            };
+            return buf[0..n];
+        }
+    }.f;
+    var buf: [8]Id = undefined;
+    try testing.expectEqualSlices(Id, &.{ tm, cr, lq }, order(&p, sh, &buf));
+    _ = try h.do(gpa, &p, .{ .move_shaper_module = .{ .lane = tm, .index = 2 } }, 0);
+    try testing.expectEqualSlices(Id, &.{ cr, lq, tm }, order(&p, sh, &buf));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .move_shaper_module = .{ .lane = tl, .index = 0 } }));
+    // new modules rest flat with default params
+    const crl = p.tracks.items[0].lanes.items[p.findLane(cr).?.lane];
+    try testing.expectEqual(moduleDefaults(.crush), crl.shape.p);
+    try testing.expectEqual(@as(f32, 0), crl.shape.points[0].y);
+    // params: clamped real values; choices round; out-of-table rejected
+    _ = try h.do(gpa, &p, .{ .set_shaper_param = .{ .target = cr, .param = 0, .value = 99 } }, 0);
+    try testing.expectEqual(@as(f32, 16), (try p.shapeOf(cr)).p[0]);
+    _ = try h.do(gpa, &p, .{ .set_shaper_param = .{ .target = lq, .param = 0, .value = 1.6 } }, 0);
+    try testing.expectEqual(@as(f32, 2), (try p.shapeOf(lq)).p[0]);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_shaper_param = .{ .target = sh, .param = 0, .value = 1 } })); // volume has none
+    // set_shape without params fills the target's defaults; bad params are rejected
+    var s: Shape = .{ .target = .noise };
+    _ = try h.do(gpa, &p, .{ .set_shape = .{ .target = sh, .shape = s } }, 0);
+    try testing.expectEqual(moduleDefaults(.noise), p.tracks.items[0].devices.items[0].shape.p);
+    s.p = .{ 99, 0, 0, 0 };
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_shape = .{ .target = sh, .shape = s } }));
+    // first module on/off rides on set_lane_on
+    _ = try h.do(gpa, &p, .{ .set_lane_on = .{ .lane = sh, .on = false } }, 0);
+    try testing.expect(!p.tracks.items[0].devices.items[0].shape_on);
+    // param addresses: device + hosted modules, not timeline lanes; non-automatable grain
+    try testing.expect(p.paramExists(.{ .owner = sh, .param = params.shaperParam(0) }));
+    try testing.expect(p.paramExists(.{ .owner = lq, .param = params.shaperParam(3) }));
+    try testing.expect(!p.paramExists(.{ .owner = lq, .param = params.shaperParam(4) }));
+    try testing.expect(!p.paramExists(.{ .owner = tl, .param = params.shaper_depth }));
+    const pt = (try h.do(gpa, &p, .{ .add_shaper_module = .{ .device = sh, .target = .pitch } }, 0)).created;
+    try testing.expect(!p.paramExists(.{ .owner = pt, .param = params.shaperParam(2) }));
+    // automation on a module dies with it; removing the device removes its modules
+    const al = (try h.do(gpa, &p, .{ .add_auto_lane = .{ .track = t1, .addr = .{ .owner = cr, .param = params.shaperParam(0) } } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .remove_lane = .{ .lane = cr } }, 0);
+    try testing.expect(p.findAutoLane(al) == null);
+    _ = try h.do(gpa, &p, .{ .remove_device = .{ .device = sh } }, 0);
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].lanes.items.len); // the timeline lane
+    try testing.expect(p.findLane(lq) == null);
     while (try h.undo(gpa, &p)) {}
     try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
 }
