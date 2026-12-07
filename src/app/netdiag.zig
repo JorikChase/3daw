@@ -4,7 +4,7 @@
 //!  - `ping/<user>` = "<seq>:<ns>" every 2 s; every peer answers `pong/<them>/<pinger>` with the same
 //!    payload; the pinger's RTT = now − ns when its own seq comes back (a round trip through the
 //!    session's real path, host relay included).
-//! Direct vs relay is not exposed by libcollab yet (WS-M ask): reported as "unknown".
+//! Direct vs relay now comes from `Session.connInfo` (guests see other guests as "via_host").
 const std = @import("std");
 const collab = @import("collab");
 

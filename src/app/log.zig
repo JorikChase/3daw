@@ -208,6 +208,33 @@ pub fn installCrashHandler() void {
     for ([_]std.posix.SIG{ .SEGV, .BUS, .ILL, .ABRT }) |s| std.posix.sigaction(s, &act, null);
 }
 
+var shutdown_started: std.atomic.Value(bool) = .init(false);
+
+/// Marks the start of shutdown and logs it (stderr + log file) with its reason. Returns true only
+/// for the first call, so the shutdown path runs, and is logged, exactly once whatever triggers it
+/// (window close, Cmd+Q, SIGINT/SIGTERM, a second signal while stopping).
+pub fn beginShutdown(reason: []const u8) bool {
+    if (shutdown_started.swap(true, .acq_rel)) return false;
+    crumb("shutdown ({s})", .{reason});
+    note("3DAW: shutting down ({s})", .{reason});
+    return true;
+}
+
+/// stderr + log file, independent of `std_options.logFn` (so tests see the file line too).
+fn note(comptime fmt: []const u8, args: anytype) void {
+    if (!@import("builtin").is_test) std.debug.print(fmt ++ "\n", args);
+    line("info", fmt, args);
+}
+
+pub fn shuttingDown() bool {
+    return shutdown_started.load(.acquire);
+}
+
+/// Last line of a clean run, right before the log file is closed.
+pub fn endShutdown() void {
+    note("3DAW: shutdown complete", .{});
+}
+
 /// "3daw1.<iroh ticket>.<project key>.<join secret>" → the secret replaced by "<redacted>".
 pub fn redactTicket(t: []const u8, buf: []u8) []const u8 {
     const dot = std.mem.lastIndexOfScalar(u8, t, '.') orelse return "<ticket>";
@@ -248,4 +275,24 @@ test "log file, rotation, redaction, crumbs" {
     try testing.expectEqualStrings("3daw1.abc.def.<redacted>", redactTicket("3daw1.abc.def.SECRET", &rb));
     var vb: [32]u8 = undefined;
     try testing.expect(macosVersion(&vb).len > 0);
+}
+
+test "shutdown is logged once, to the log file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(testing.io, &pb)];
+    try open(testing.io, base);
+    defer close();
+    shutdown_started.store(false, .release);
+    defer shutdown_started.store(false, .release);
+    try testing.expect(beginShutdown("signal"));
+    try testing.expect(!beginShutdown("window closed"));
+    try testing.expect(shuttingDown());
+    endShutdown();
+    const text = try tmp.dir.readFileAlloc(testing.io, std.fs.path.basename(path()), testing.allocator, .limited(4096));
+    defer testing.allocator.free(text);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "shutting down"));
+    try testing.expect(std.mem.indexOf(u8, text, "shutting down (signal)") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "shutdown complete") != null);
 }

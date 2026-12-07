@@ -121,6 +121,18 @@ pub const Task = struct {
             .preview => {
                 var pa = try src.preview(c.gpa, &t.result);
                 defer pa.deinit(c.gpa);
+                if (pa.format == .ogg) {
+                    // AudioToolbox cannot read Ogg: sounds decoded it (stb_vorbis); AudioToolbox
+                    // only converts the rate, from a temp float WAV
+                    const au = pa.audio orelse return error.UnsupportedFormat; // e.g. Opus in Ogg
+                    const tmp = try std.fmt.allocPrint(a, "{s}/3daw-preview-{d}.wav", .{ c.tmpBase(), t.gen });
+                    const cs = try a.alloc([]const f32, au.channels.len);
+                    for (cs, au.channels) |*o, ch| o.* = ch;
+                    try io_mod.wav.writeFile(c.gpa, c.io, Io.Dir.cwd(), tmp, cs, au.sample_rate, .f32);
+                    defer Io.Dir.cwd().deleteFile(c.io, tmp) catch {};
+                    t.audio = try audiofile.decode(c.gpa, tmp, t.rate);
+                    return;
+                }
                 const path = if (pa.cache_path) |p| p else blk: {
                     // not cached on disk: decode from a temp copy
                     const tmp = try std.fmt.allocPrint(a, "{s}/3daw-preview-{d}.{s}", .{ c.tmpBase(), t.gen, pa.format.ext() });
@@ -141,6 +153,17 @@ pub const Task = struct {
                 t.sidecar_path = try std.fs.path.join(a, &.{ t.dest_dir, lf.licence_name });
                 if (lf.format == .wav) {
                     t.wav_path = file;
+                } else if (lf.format == .ogg) {
+                    // Ogg Vorbis: decoded here (AudioToolbox cannot), stored as WAV at its rate
+                    const bytes = try dir.readFileAlloc(c.io, lf.name, c.gpa, .limited(512 << 20));
+                    defer c.gpa.free(bytes);
+                    var au = try sounds.vorbis.decode(c.gpa, bytes);
+                    defer au.deinit(c.gpa);
+                    const wname = try std.fmt.allocPrint(a, "{s}.wav", .{std.fs.path.stem(lf.name)});
+                    const cs = try a.alloc([]const f32, au.channels.len);
+                    for (cs, au.channels) |*o, ch| o.* = ch;
+                    try io_mod.wav.writeFile(c.gpa, c.io, dir, wname, cs, au.sample_rate, .f32);
+                    t.wav_path = try std.fs.path.join(a, &.{ t.dest_dir, wname });
                 } else {
                     // MP3/FLAC/AIFF/OGG…: decode with AudioToolbox at the file's rate, store as WAV
                     var d = try audiofile.decode(c.gpa, file, null);

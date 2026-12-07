@@ -995,9 +995,15 @@ pub const App = struct {
 
     fn liveMods(app: *App) []const ui.types.ModValue {
         app.live_mods.clearRetainingCapacity();
-        const x = app.engine.snapshot().playhead_sample;
+        const s = app.engine.snapshot();
+        const x = s.playhead_sample;
         for (app.project.tracks.items) |t| for (t.modulators.items) |*m| {
-            app.live_mods.append(app.gpa, .{ .modulator = m.id, .value = engine.automation.modulatorAt(m, x, app.project.tempo_bpm, app.engine.sample_rate, app.project.beats_per_bar) }) catch {};
+            // Envelope followers depend on the rendered signal: only the audio thread knows them.
+            const v = if (m.kind == .envelope_follower)
+                (if (m.on) s.modValue(m.id) orelse 0 else 0)
+            else
+                engine.automation.modulatorAt(m, x, app.project.tempo_bpm, app.engine.sample_rate, app.project.beats_per_bar);
+            app.live_mods.append(app.gpa, .{ .modulator = m.id, .value = v }) catch {};
         };
         return app.live_mods.items;
     }
@@ -1452,7 +1458,7 @@ pub const App = struct {
         for (ps) |*p| {
             if (std.mem.eql(u8, p.user_id.slice(), app.userId())) continue;
             const ci = s.connInfo(p.endpoint);
-            if (ci.path == .unknown) continue;
+            if (ci.path == .unknown or ci.path == .via_host) continue;
             if (best) |b| {
                 if (b.path == .relay and ci.path == .direct) best = ci else if (b.path == ci.path and ci.rtt_ms < b.rtt_ms) best = ci;
             } else best = ci;
@@ -1530,7 +1536,7 @@ pub const App = struct {
             const dg = app.diag.find(p.user_id.slice());
             const me = std.mem.eql(u8, p.user_id.slice(), app.userId());
             const ci = if (me) collab.ConnInfo{ .path = .unknown } else sess.connInfo(p.endpoint);
-            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = me, .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .path = @tagName(ci.path), .rtt_ms = if (ci.path != .unknown) @as(?f64, ci.rtt_ms) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
+            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = me, .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .path = @tagName(ci.path), .rtt_ms = if (ci.path == .direct or ci.path == .relay) @as(?f64, ci.rtt_ms) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
         }
         try s.endArray();
         try s.objectField("media");

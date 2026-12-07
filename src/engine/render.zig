@@ -121,6 +121,8 @@ pub const Renderer = struct {
     mods: auto.Mods = .{},
     mod_vals: [auto.max_mods][max_block / auto.grid + 3]f32 = undefined,
     mod_g0: i64 = 0,
+    /// Each modulator's value at the start of the last segment (published with the meters).
+    mod_now: [auto.max_mods]f32 = @splat(0),
     mods_graph: ?*const Graph = null,
     env: [graph.max_tracks]f32 = @splat(0),
     gbuf: [2][max_block]f32 = undefined,
@@ -151,6 +153,7 @@ pub const Renderer = struct {
         r.mods_graph = null;
         r.mod_g0 = 0;
         r.env = @splat(0);
+        r.mod_now = @splat(0);
         @memset(std.mem.sliceAsBytes(&r.alt), 0);
         @memset(std.mem.sliceAsBytes(&r.dry), 0);
         return r;
@@ -388,6 +391,7 @@ pub const Renderer = struct {
         for (g.mods[0..@min(g.mods.len, auto.max_mods)], 0..) |*c, k| {
             var gi = g0;
             while (gi <= g1) : (gi += 1) r.mod_vals[k][@intCast(gi - g0)] = r.mods.at(c, gi, g.bpm, r.sample_rate, g.beats_per_bar, &r.env);
+            r.mod_now[k] = r.mod_vals[k][0];
         }
     }
 

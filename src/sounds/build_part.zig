@@ -12,6 +12,8 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     });
     mod.addImport("core", c.core);
     mod.addImport("io", c.io);
+    // Ogg Vorbis previews (vorbis.zig): vendored stb_vorbis, memory input only
+    mod.addCSourceFile(.{ .file = b.path("src/sounds/vendor/stb_vorbis.c"), .flags = &.{ "-O2", "-DSTB_VORBIS_NO_STDIO", "-w" } });
     c.sounds = mod;
     c.addTests(b, "sounds", mod);
 }

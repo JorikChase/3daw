@@ -232,54 +232,100 @@ pub fn collect(changes: &[JsonChange]) -> Seen {
     s
 }
 
-/// Check every op of a remote batch. `seen` must already include `collect(changes)`.
-pub fn validate(rules: &Rules, seen: &Seen, changes: &[JsonChange]) -> Result<(), String> {
+/// What a failing op touched, so the session can repair the merged state (lib.rs `repair`).
+pub enum Offence {
+    /// A bad value at `key` of the root map `name` (or any key of an unknown map).
+    Map { name: String, key: String },
+    /// An order list holding a non-id, or a list that is not an order list.
+    List { name: String },
+    /// An op on an unexpected root container (not a map or movable list).
+    Other { name: String, ty: ContainerType },
+    /// An op inside a nested container; repairing the op that attached it is enough.
+    Nested,
+}
+
+/// Is `value` allowed at `key` of root map `name`? (Same rules as `validate`.)
+pub fn map_value_ok(rules: &Rules, seen: &Seen, name: &str, key: &str, value: &LoroValue) -> bool {
+    let Some((kind, _)) = classify_map(rules, name) else { return false };
+    if kind == "idx" {
+        return matches!(value, LoroValue::Bool(true));
+    }
+    if kind != "project" && key == "del" {
+        return matches!(value, LoroValue::Bool(_));
+    }
+    match rules.kinds[kind].get(pattern(key).as_str()) {
+        Some(r) => check(r, value, seen),
+        None => false,
+    }
+}
+
+/// Entity kind of a root map (`track:12` → "track"), None for project, idx and unknown maps.
+pub fn entity_kind<'a>(rules: &Rules, name: &'a str) -> Option<(&'a str, &'a str)> {
+    classify_map(rules, name).filter(|(k, _)| *k != "project" && *k != "idx")
+}
+
+pub fn is_known_map(rules: &Rules, name: &str) -> bool {
+    classify_map(rules, name).is_some()
+}
+
+pub fn is_order_list(name: &str) -> bool {
+    order_list_ok(name)
+}
+
+pub fn is_id_value(v: &LoroValue) -> bool {
+    id_value(v)
+}
+
+fn check_op(rules: &Rules, seen: &Seen, op: &loro::JsonOp) -> Result<(), (String, Offence)> {
+    let ContainerID::Root { name, container_type } = &op.container else {
+        return Err((format!("nested container {}", op.container), Offence::Nested));
+    };
+    let name = name.to_string();
+    match (container_type, &op.content) {
+        (ContainerType::MovableList, JsonOpContent::MovableList(lop)) => {
+            if !order_list_ok(&name) {
+                return Err((format!("unknown list {name}"), Offence::List { name }));
+            }
+            let ok = match lop {
+                JsonMovableListOp::Insert { value, .. } => value.iter().all(id_value),
+                JsonMovableListOp::Set { value, .. } => id_value(value),
+                _ => true,
+            };
+            if !ok {
+                return Err((format!("bad id in {name}"), Offence::List { name }));
+            }
+        }
+        (ContainerType::Map, JsonOpContent::Map(mop)) => {
+            let key = match mop {
+                JsonMapOp::Insert { key, .. } | JsonMapOp::Delete { key } => key.to_string(),
+            };
+            if classify_map(rules, &name).is_none() {
+                return Err((format!("unknown map {name}"), Offence::Map { name, key }));
+            }
+            let JsonMapOp::Insert { value, .. } = mop else { return Ok(()) };
+            if !map_value_ok(rules, seen, &name, &key, value) {
+                return Err((format!("{name}.{key} = {value:?}"), Offence::Map { name, key }));
+            }
+        }
+        (ty, _) => return Err((format!("unexpected op on {name}"), Offence::Other { name, ty: *ty })),
+    }
+    Ok(())
+}
+
+/// Every failing op of a remote batch (empty = valid) and the first reason. `seen` must already
+/// include `collect(changes)`.
+pub fn offences(rules: &Rules, seen: &Seen, changes: &[JsonChange]) -> (Vec<Offence>, String) {
+    let mut out = Vec::new();
+    let mut first = String::new();
     for ch in changes {
         for op in &ch.ops {
-            let ContainerID::Root { name, container_type } = &op.container else {
-                return Err(format!("nested container {}", op.container));
-            };
-            match (container_type, &op.content) {
-                (ContainerType::MovableList, JsonOpContent::MovableList(lop)) => {
-                    if !order_list_ok(name) {
-                        return Err(format!("unknown list {name}"));
-                    }
-                    let ok = match lop {
-                        JsonMovableListOp::Insert { value, .. } => value.iter().all(id_value),
-                        JsonMovableListOp::Set { value, .. } => id_value(value),
-                        _ => true,
-                    };
-                    if !ok {
-                        return Err(format!("bad id in {name}"));
-                    }
+            if let Err((why, o)) = check_op(rules, seen, op) {
+                if first.is_empty() {
+                    first = why;
                 }
-                (ContainerType::Map, JsonOpContent::Map(mop)) => {
-                    let Some((kind, _)) = classify_map(rules, name) else {
-                        return Err(format!("unknown map {name}"));
-                    };
-                    let JsonMapOp::Insert { key, value } = mop else { continue };
-                    if kind == "idx" {
-                        if !matches!(value, LoroValue::Bool(true)) {
-                            return Err(format!("{name}.{key}"));
-                        }
-                        continue;
-                    }
-                    let ok = if kind != "project" && key == "del" {
-                        matches!(value, LoroValue::Bool(_))
-                    } else {
-                        let rules = &rules.kinds[kind];
-                        match rules.get(pattern(key).as_str()) {
-                            Some(r) => check(r, value, seen),
-                            None => false,
-                        }
-                    };
-                    if !ok {
-                        return Err(format!("{name}.{key} = {value:?}"));
-                    }
-                }
-                _ => return Err(format!("unexpected op on {name}")),
+                out.push(o);
             }
         }
     }
-    Ok(())
+    (out, first)
 }

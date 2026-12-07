@@ -49,7 +49,7 @@ use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::{BlobFormat, BlobsProtocol, Hash};
 use iroh_tickets::{Ticket, endpoint::EndpointTicket};
 use loro::awareness::EphemeralStore;
-use loro::{ExportMode, LoroDoc, LoroMap, LoroMovableList, LoroValue, Subscription, UndoManager, ValueOrContainer, VersionVector};
+use loro::{ContainerID, ExportMode, LoroDoc, LoroMap, LoroMovableList, LoroValue, Subscription, UndoManager, ValueOrContainer, VersionVector};
 use n0_future::StreamExt;
 use tokio::sync::{broadcast, mpsc};
 
@@ -228,39 +228,148 @@ fn json_span(d: &LoroDoc, from: &VersionVector, to: &VersionVector) -> Vec<loro:
 }
 
 /// Import remote bytes. Untrusted bytes go through the shadow doc first and every new op is
-/// validated (validate.rs); a failing update is dropped whole and counted.
+/// validated (validate.rs). A failing update is counted, but still merged: Loro changes are
+/// causally chained, so dropping one would strand every later change from that peer (they would
+/// wait for it forever). Instead the bad ops are neutralised right after the merge by local
+/// `sys:repair` ops (`repair`): each bad key gets its previous value back (or is deleted), an
+/// entity created by the bad update is tombstoned, order lists lose their non-id items and unknown
+/// root containers are hidden. The repair is an ordinary change, so it reaches every peer and is
+/// outside every user's undo. Bytes Loro cannot import at all are still dropped (false).
 fn import_remote(sh: &Shared, payload: &[u8], trusted: bool) -> bool {
     let _g = sh.edit.lock().unwrap();
-    {
+    let offences = {
         let mut shadow = sh.shadow.lock().unwrap();
         let before = shadow.oplog_vv();
-        let verdict = match shadow.import_with(payload, "remote") {
-            Err(e) => Err(format!("import: {e}")),
+        match shadow.import_with(payload, "remote") {
+            Err(e) => {
+                sh.rejected.fetch_add(1, Ordering::Release);
+                *sh.last_reject.lock().unwrap() = format!("import: {e}");
+                *shadow = sh.doc.fork();
+                return false;
+            }
             Ok(_) => {
                 let changes = json_span(&shadow, &before, &shadow.oplog_vv());
                 let mut seen = sh.seen.lock().unwrap();
                 seen.merge(validate::collect(&changes));
                 match (&*sh.rules.lock().unwrap(), trusted) {
-                    (Some(r), false) => validate::validate(r, &seen, &changes),
-                    _ => Ok(()),
+                    (Some(r), false) => {
+                        let (offs, why) = validate::offences(r, &seen, &changes);
+                        if !offs.is_empty() {
+                            sh.rejected.fetch_add(1, Ordering::Release);
+                            *sh.last_reject.lock().unwrap() = why;
+                        }
+                        offs
+                    }
+                    _ => Vec::new(),
                 }
             }
-        };
-        if let Err(why) = verdict {
-            sh.rejected.fetch_add(1, Ordering::Release);
-            *sh.last_reject.lock().unwrap() = why;
-            *shadow = sh.doc.fork();
-            return false;
         }
-    }
+    };
+    let pre = (!offences.is_empty()).then(|| sh.doc.fork());
     let before = sh.doc.oplog_vv();
     if sh.doc.import_with(payload, "remote").is_err() {
+        *sh.shadow.lock().unwrap() = sh.doc.fork();
         return false;
+    }
+    if let Some(pre) = pre {
+        repair(sh, &pre, &offences);
     }
     if sh.doc.oplog_vv() != before {
         sh.version.fetch_add(1, Ordering::Release);
     }
     true
+}
+
+fn plain(v: Option<ValueOrContainer>) -> Option<LoroValue> {
+    match v {
+        Some(ValueOrContainer::Value(v)) => Some(v),
+        Some(_) => Some(LoroValue::Container(ContainerID::new_root("nested", loro::ContainerType::Map))),
+        None => None,
+    }
+}
+
+/// Undo the effect of rejected ops on the merged doc (see `import_remote`). `pre` = the doc
+/// before the merge. Only touches what is still invalid now (a concurrent valid write may already
+/// have won). Commits with origin `sys:repair`; the local-update subscription broadcasts it and
+/// keeps the shadow in step.
+fn repair(sh: &Shared, pre: &LoroDoc, offences: &[validate::Offence]) {
+    use validate::Offence;
+    let rules_g = sh.rules.lock().unwrap();
+    let Some(rules) = rules_g.as_ref() else { return };
+    let seen = sh.seen.lock().unwrap();
+    let doc = &sh.doc;
+    let mut done: HashSet<String> = HashSet::new();
+    for o in offences {
+        match o {
+            Offence::Map { name, key } => {
+                if !done.insert(format!("{name}\u{1f}{key}")) {
+                    continue;
+                }
+                if !validate::is_known_map(rules, name) {
+                    // unknown root map: hide it
+                    doc.delete_root_container(ContainerID::new_root(name, loro::ContainerType::Map));
+                    continue;
+                }
+                let m = doc.get_map(name.as_str());
+                let Some((kind, id)) = validate::entity_kind(rules, name) else {
+                    // project or idx map: restore the key or drop it
+                    restore_key(rules, &seen, pre, &m, name, key);
+                    continue;
+                };
+                restore_key(rules, &seen, pre, &m, name, key);
+                // an entity the bad update created is removed as a whole
+                let idx = format!("idx:{kind}");
+                let existed = pre.get_map(idx.as_str()).get(&id).is_some();
+                if !existed && doc.get_map(idx.as_str()).get(&id).is_some() {
+                    let _ = m.insert("del", true);
+                }
+            }
+            Offence::List { name } => {
+                if !done.insert(name.clone()) {
+                    continue;
+                }
+                if !validate::is_order_list(name) {
+                    doc.delete_root_container(ContainerID::new_root(name, loro::ContainerType::MovableList));
+                    continue;
+                }
+                let l = doc.get_movable_list(name.as_str());
+                for i in (0..l.len()).rev() {
+                    let ok = matches!(l.get(i), Some(ValueOrContainer::Value(ref v)) if validate::is_id_value(v));
+                    if !ok {
+                        let _ = l.delete(i, 1);
+                    }
+                }
+            }
+            Offence::Other { name, ty } => {
+                if done.insert(name.clone()) {
+                    doc.delete_root_container(ContainerID::new_root(name, *ty));
+                }
+            }
+            Offence::Nested => {}
+        }
+    }
+    drop(seen);
+    drop(rules_g);
+    doc.set_next_commit_origin("sys:repair");
+    doc.commit();
+}
+
+fn restore_key(rules: &validate::Rules, seen: &validate::Seen, pre: &LoroDoc, m: &LoroMap, name: &str, key: &str) {
+    if let Some(now) = plain(m.get(key)) {
+        if validate::map_value_ok(rules, seen, name, key, &now) {
+            return;
+        }
+    } else {
+        return; // already gone
+    }
+    match plain(pre.get_map(name).get(key)) {
+        Some(prev) if validate::map_value_ok(rules, seen, name, key, &prev) => {
+            let _ = m.insert(key, prev);
+        }
+        _ => {
+            let _ = m.delete(key);
+        }
+    }
 }
 
 async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {

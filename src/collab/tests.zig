@@ -521,7 +521,8 @@ test "iroh: join with ticket, converge, presence, drag, media by hash, wrong sec
         try testing.expect(ci.path == .direct);
         try testing.expect(ci.rtt_ms > 0 and ci.rtt_ms < 1000);
         try testing.expect(a.connInfo(b.presence.endpoint).path == .direct);
-        try testing.expect(a.connInfo(@splat(7)).path == .unknown);
+        try testing.expect(a.connInfo(@splat(7)).path == .unknown); // host: not a peer
+        try testing.expect(b.connInfo(@splat(7)).path == .via_host); // guest: another guest
     }
 
     // plugin state as a hashed blob: a stores it, b fetches it by the hash behind the path
@@ -704,7 +705,8 @@ test "libcollab rejects invalid remote ops and keeps valid ones" {
     for (cases, 1..) |c, i| {
         const bad = try forged(gpa, base, c);
         defer gpa.free(bad);
-        try testing.expectError(error.Doc, a.importUpdates(bad));
+        // merged (the causal chain stays intact) but neutralised by a repair op
+        try a.importUpdates(bad);
         try testing.expectEqual(@as(u64, i), a.rejectedCount());
         const now = try canon(gpa, a);
         defer gpa.free(now);
@@ -716,9 +718,92 @@ test "libcollab rejects invalid remote ops and keeps valid ones" {
             try o.set("project", "tempo_bpm", .{ .float = 140 });
         }
     };
-    const good = try forged(gpa, base, Good.f);
+    // (forged from ana's current state: an edit concurrent with a repair can lose to it, LWW)
+    const now_base = try a.exportUpdates();
+    defer gpa.free(now_base);
+    const good = try forged(gpa, now_base, Good.f);
     defer gpa.free(good);
     try a.importUpdates(good);
     _ = try a.refresh();
     try testing.expectEqual(@as(f64, 140), a.cur.tempo_bpm);
+}
+
+test "a rejected op is repaired, not a wall: the sender's later updates still apply on both peers" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    const t = (try a.apply(.{ .add_track = .{ .name = Name.from("T") } }, "ana")).created;
+    try sync(gpa, a, b);
+    const before = try canon(gpa, a);
+    defer gpa.free(before);
+
+    // eve: one persistent rule-less handle, so her second update depends on her first (bad) one
+    var buf: [64]u8 = undefined;
+    const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/e", .{tmpDir(&buf)}, 0);
+    defer gpa.free(dir);
+    const eve = ffi.c3d_open(2, null, dir) orelse return error.OpenFailed;
+    defer ffi.c3d_close(eve);
+    const base = try a.exportUpdates();
+    defer gpa.free(base);
+    _ = ffi.c3d_import(eve, base.ptr, base.len);
+    var tk: [48]u8 = undefined;
+    const tkey = try std.fmt.bufPrint(&tk, "track:{d}", .{t});
+    {
+        var o: schema.Ops = .{ .gpa = gpa };
+        defer o.deinit();
+        try o.set(tkey, "gain_db", .{ .float = std.math.nan(f64) }); // bad value on an existing track
+        try o.set("idx:clip", "77", .{ .boolean = true }); // a new entity with a dangling ref
+        try o.set("clip:77", "track", .{ .int = 123456 });
+        try o.set("evil", "x", .{ .int = 1 }); // unknown map
+        _ = ffi.c3d_apply(eve, o.buf.items.ptr, o.buf.items.len, "u:eve\x1f");
+    }
+    const up1 = try exportOf(gpa, eve);
+    defer gpa.free(up1);
+    {
+        var o: schema.Ops = .{ .gpa = gpa };
+        defer o.deinit();
+        try o.set("project", "tempo_bpm", .{ .float = 133 }); // valid, causally after the bad change
+        try o.set(tkey, "pan", .{ .float = 0.25 });
+        _ = ffi.c3d_apply(eve, o.buf.items.ptr, o.buf.items.len, "u:eve\x1f");
+    }
+    const up2 = try exportOf(gpa, eve);
+    defer gpa.free(up2);
+
+    try a.importUpdates(up1);
+    try testing.expectEqual(@as(u64, 1), a.rejectedCount());
+    _ = try a.refresh();
+    const after_bad = try canon(gpa, a);
+    defer gpa.free(after_bad);
+    try testing.expectEqualStrings(before, after_bad); // repaired: nothing of it shows
+
+    try a.importUpdates(up2); // previously dropped forever (missing dependency)
+    try testing.expectEqual(@as(u64, 1), a.rejectedCount());
+    _ = try a.refresh();
+    try testing.expectEqual(@as(f64, 133), a.cur.tempo_bpm);
+    try testing.expectEqual(@as(f32, 0.25), a.cur.tracks.items[a.cur.trackIndex(t).?].pan);
+
+    // the honest peer gets eve's changes and ana's repair; both end byte-identical
+    try sync(gpa, a, b);
+    _ = try a.refresh();
+    _ = try b.refresh();
+    const ca = try canon(gpa, a);
+    defer gpa.free(ca);
+    const cb = try canon(gpa, b);
+    defer gpa.free(cb);
+    try testing.expectEqualStrings(ca, cb);
+    try testing.expectEqual(@as(f64, 133), b.cur.tempo_bpm);
+    try testing.expect(std.math.isFinite(b.cur.tracks.items[b.cur.trackIndex(t).?].gain_db));
+}
+
+fn exportOf(gpa: std.mem.Allocator, h: *ffi.Handle) ![]u8 {
+    var ptr: [*]u8 = undefined;
+    var len: usize = 0;
+    if (ffi.c3d_export(h, 1, &ptr, &len) < 0) return error.Doc;
+    defer ffi.c3d_free(ptr, len);
+    return gpa.dupe(u8, ptr[0..len]);
 }

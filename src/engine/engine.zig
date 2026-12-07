@@ -14,6 +14,7 @@ const ca = @import("ca.zig");
 const graph = @import("graph.zig");
 const render = @import("render.zig");
 const record = @import("record.zig");
+const automation = @import("automation.zig");
 const Io = std.Io;
 
 pub const Graph = graph.Graph;
@@ -44,6 +45,10 @@ pub const Config = struct {
 };
 
 pub const TrackMeter = struct { id: core.Id, peak: [2]f32 };
+/// A modulator's value (0..1) as the audio thread last evaluated it (envelope followers have no
+/// other source: their value depends on the rendered signal).
+pub const ModMeter = struct { id: core.Id, value: f32 };
+pub const max_mod_meters = automation.max_mods;
 
 pub const Status = struct {
     playhead: core.Tick = 0,
@@ -62,9 +67,17 @@ pub const Status = struct {
     rec_dropped_frames: u64 = 0,
     rec_errors: u64 = 0,
     graph_swaps: u64 = 0,
+    n_mods: usize = 0,
+    mods: [max_mod_meters]ModMeter = undefined,
 
     pub fn trackMeters(s: *const Status) []const TrackMeter {
         return s.tracks[0..s.n_tracks];
+    }
+
+    /// The audio thread's latest value of modulator `id` (null: not in the playing graph).
+    pub fn modValue(s: *const Status, id: core.Id) ?f32 {
+        for (s.mods[0..s.n_mods]) |m| if (m.id == id) return m.value;
+        return null;
     }
 };
 
@@ -73,6 +86,8 @@ const MeterMsg = struct {
     ids: [max_tracks]core.Id = undefined,
     peaks: [max_tracks][2]f32 = undefined,
     master: [2]f32 = .{ 0, 0 },
+    n_mods: u16 = 0,
+    mods: [max_mod_meters]ModMeter = undefined,
 };
 
 const meter_ring = 4;
@@ -329,6 +344,7 @@ pub const Engine = struct {
             var merged = m;
             for (0..m.n) |i| if (i < acc.n and acc.ids[i] == m.ids[i]) m_max(&merged.peaks[i], acc.peaks[i]);
             m_max(&merged.master, acc.master);
+            // modulator values: the newest message already holds the latest ones
             acc = merged;
         }
         if (!got) {
@@ -341,6 +357,8 @@ pub const Engine = struct {
         s.n_tracks = acc.n;
         for (0..acc.n) |i| s.tracks[i] = .{ .id = acc.ids[i], .peak = acc.peaks[i] };
         s.master_peak = acc.master;
+        s.n_mods = acc.n_mods; // values persist across snapshots (latest message wins)
+        @memcpy(s.mods[0..acc.n_mods], acc.mods[0..acc.n_mods]);
         return s;
     }
 
@@ -509,6 +527,9 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         }
         m.master = r.master_peak;
         r.master_peak = .{ 0, 0 };
+        const nm = @min(g.mods.len, max_mod_meters);
+        m.n_mods = @intCast(nm);
+        for (g.mods[0..nm], 0..) |c, k| m.mods[k] = .{ .id = c.id, .value = r.mod_now[k] };
         _ = rt.meters.push(m.*);
     }
     rt.playhead_sample.store(r.pos, .release);
