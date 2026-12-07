@@ -525,6 +525,36 @@ test "device panel: tabs, + Shaper, shaper editor depth/phase/points" {
     try testing.expect(dv.bypass);
 }
 
+test "M5 pitch: + Tune, sliders write set_tune (speed square law, key steps), live readout renders" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    try f.click(.{ .track_header = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .add_tune = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.DeviceKind.tune, f.p.tracks.items[0].devices.items[0].kind);
+    const dv = f.p.tracks.items[0].devices.items[0].id;
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .device_tab = dv }, .{});
+    const P = core.project.tune_params;
+    const readout = [_]T.TuneReadout{.{ .device = dv, .detected_hz = 223.85, .corrected_hz = 220, .note = 57 }};
+    gpa.free(try f.frame(.{ .tunes = &readout }));
+    const sp = f.v.findNode(.{ .tune_param = .{ .dev = dv, .param = P.speed } }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = sp.x + 2, .y = sp.y + 5 } });
+    try f.ev(.{ .pointer_up = .{ .x = sp.x + 2 + sp.w / 2, .y = sp.y + 5 } });
+    gpa.free(try f.frame(.{ .tunes = &readout }));
+    try testing.expectApproxEqAbs(@as(f32, 100), f.p.tracks.items[0].devices.items[0].tune.speed_ms, 0.5);
+    const ky = f.v.findNode(.{ .tune_param = .{ .dev = dv, .param = P.key } }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = ky.x + 2, .y = ky.y + 5 } });
+    try f.ev(.{ .pointer_up = .{ .x = ky.x + 2 + ky.w * 0.8, .y = ky.y + 5 } }); // 0.04 + 0.8 → key 10 (A#)
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 10), f.p.tracks.items[0].devices.items[0].tune.key);
+    try testing.expect(f.v.findNode(.{ .tune_param = .{ .dev = dv, .param = P.formant } }) != null);
+}
+
 const FakeParams = struct {
     const names = [_][]const u8{ "Cutoff", "Resonance", "Drive", "Mix" };
     fn count(_: ?*anyopaque, _: core.Id) u32 {

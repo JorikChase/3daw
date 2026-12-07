@@ -22,6 +22,7 @@ const mixer = @import("mixer_ui.zig");
 const pui = @import("params_ui.zig");
 const presence = @import("presence_ui.zig");
 const devices = @import("devices_ui.zig");
+const tune = @import("tune_ui.zig");
 pub const piano = @import("piano_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
@@ -111,6 +112,9 @@ pub const Target = union(enum) {
     plugin_param: ParamRef,
     panel_param: struct { dev: Id, param: u32, kind: panels.Kind }, // D53 ZON panel widget
     panel_xy: struct { dev: Id, x: u32, y: u32 },
+    // M5 pitch (tune_ui.zig)
+    tune_param: struct { dev: Id, param: u32 },
+    add_tune: Id, // track
     // M3 (automation_ui.zig)
     auto_toggle: Id, // track: show automation lanes + modulator strip
     auto_record,
@@ -349,6 +353,7 @@ const Drag = union(enum) {
     shape_point: struct { target: Id, idx: u8, rect: Rect, shape0: core.project.Shape, bend: bool, y0: f32 },
     shape_param: struct { target: Id, phase: bool, x0: f32, v0: f32, w: f32, shape0: core.project.Shape },
     plugin_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, last: f32 },
+    tune_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, t0: core.project.Tune },
     panel_xy: struct { dev: Id, px: u32, py: u32, rect: Rect, last: [2]f32 },
     auto_point: struct { point: Id, body: Rect, tick0: Tick, v0: f32, b0: f32, x0: f32, y0: f32, bend: bool },
     route_depth: struct { route: Id, y0: f32, d0: f32, bipolar: bool },
@@ -923,6 +928,7 @@ pub const View = struct {
                 } else v.drag = .{ .fade = .{ .clip = id, .out = out, .x0 = x, .f0 = if (out) c.fade_out else c.fade_in, .other = if (out) c.fade_in else c.fade_out, .len = c.length, .shape = c.fade_shape } };
             },
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
+            .tune_param, .add_tune => tune.pointerDown(v, p, target, x),
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
@@ -1046,6 +1052,7 @@ pub const View = struct {
                 v.edit(.{ .set_clip_fades = .{ .clip = d.clip, .fade_in = fi, .fade_out = fo, .shape = d.shape } }, v.dragKey(8, d.clip));
             },
             .shape_point, .shape_param => shaper.pointerDrag(v, p, x, y, mods),
+            .tune_param => tune.pointerDrag(v, x, mods),
             .auto_point, .route_depth, .macro => automation.pointerDrag(v, L, x, y, mods),
             .mod_route => {},
             .plugin_param => |*d| {

@@ -27,6 +27,8 @@ const name_overrides = .{
     // M4 mixer
     .{ "set_send", "send_set" },
     .{ "remove_send", "send_remove" },
+    // M5 pitch: the pitch-correction device's settings
+    .{ "set_tune", "tune_set" },
     // M3: automation lanes/points are their own nouns (not shaper lanes)
     .{ "add_auto_lane", "auto_lane_add" },
     .{ "set_auto_lane_on", "auto_lane_set_on" },
@@ -671,6 +673,8 @@ test "M2 command tool names" {
         .{ "set_track_parent", "track_set_parent" },
         .{ "set_send", "send_set" },
         .{ "remove_send", "send_remove" },
+        // M5 pitch
+        .{ "set_tune", "tune_set" },
     };
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones
@@ -701,6 +705,20 @@ test "shape_set: short point lists, n implied, bad input rejected" {
     try testing.expectError(error.UnknownField, decodeCommand("shape_set", P.val(a, "{\"target\":5,\"shape\":{\"speed\":1}}"), &diag));
     const f = (try decodeCommand("clip_set_fades", P.val(a, "{\"clip\":2,\"fade_in\":100,\"fade_out\":0,\"shape\":\"s_curve\"}"), &diag)).?;
     try testing.expectEqual(core.project.FadeShape.s_curve, f.set_clip_fades.shape);
+}
+
+test "M5 pitch: tune_set decodes, partial settings take defaults, bad scale rejected" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var diag: Diag = .{};
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"device\":7,\"value\":{\"key\":9,\"scale\":\"minor\",\"speed_ms\":15,\"formant\":0.5}}", .{});
+    const c = (try decodeCommand("tune_set", v, &diag)).?;
+    try testing.expectEqual(@as(core.Id, 7), c.set_tune.device);
+    try testing.expectEqual(core.project.TuneScale.minor, c.set_tune.value.scale);
+    try testing.expectEqual(@as(f32, 1), c.set_tune.value.mix);
+    const bad = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"device\":7,\"value\":{\"scale\":\"lydian\"}}", .{});
+    try testing.expect(std.meta.isError(decodeCommand("tune_set", bad, &diag)));
 }
 
 test "schema for every command is valid JSON with matching required fields" {

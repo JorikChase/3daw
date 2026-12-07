@@ -13,6 +13,8 @@
 //! the instrument flag on devices; older files load as audio tracks without MIDI.
 //! Version 4 (M4 stretch) adds `Clip.warp` (on, mode, transpose, detune) and per-track
 //! `warp_markers`; older files load with warp off and no markers.
+//! Version 5 (M5 pitch) adds `Device.tune` (key, scale, speed_ms, humanize, mix, formant) for
+//! pitch-correction devices; older files have none.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -20,7 +22,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 4;
+pub const format_version: u32 = 5;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -84,6 +86,7 @@ const DeviceJ = struct {
     eq: []const core.EqBand = &.{},
     shape: ?ShapeJ = null,
     plugin: ?PluginJ = null,
+    tune: ?P.Tune = null, // M5 pitch
 };
 const ModJ = struct {
     id: core.Id,
@@ -159,6 +162,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             .eq = if (d.kind == .eq) &d.eq else &.{},
             .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
             .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
+            .tune = if (d.kind == .tune) d.tune else null,
         };
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
         for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape) };
@@ -221,6 +225,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
             var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and d.kind == .plugin };
             for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
             if (d.shape) |sj| nd.shape = sj.toCore();
+            if (d.tune) |tj| nd.tune = if (tj.valid()) tj else .{};
             if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };
             tp.devices.appendAssumeCapacity(nd);
         }
@@ -392,6 +397,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             switch (c.kind) {
                 .eq => try testing.expectEqualDeep(c.eq, d.eq),
                 .shaper => try expectSameShape(&c.shape, &d.shape),
+                .tune => try testing.expectEqual(c.tune, d.tune),
                 .plugin => {
                     try testing.expectEqual(c.plugin.format, d.plugin.format);
                     try testing.expectEqualStrings(c.plugin.uid.slice(), d.plugin.uid.slice());
@@ -441,6 +447,20 @@ test "json round trip: M4 clip warp + markers" {
     try expectSameProject(&p, &q);
     try testing.expectEqual(@as(usize, 3), q.tracks.items[0].warp_markers.items.len);
     try testing.expect(q.next_id > q.tracks.items[0].warp_markers.items[2].id);
+}
+
+test "json round trip: M5 pitch-correction device" {
+    const gpa = testing.allocator;
+    var p = try demoProjectM2(gpa);
+    defer p.deinit(gpa);
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = p.tracks.items[0].id, .kind = .tune } })).created;
+    _ = try p.apply(gpa, .{ .set_tune = .{ .device = d, .value = .{ .key = 7, .scale = .blues, .speed_ms = 35, .humanize = 0.4, .mix = 0.8, .formant = 0.25 } } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "\"blues\"") != null);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try expectSameProject(&p, &q);
 }
 
 test "json round trip: M3 automation lanes, points, modulators, routes" {
@@ -590,7 +610,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":5}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":6}"));
 }
 
 test "json round trip" {

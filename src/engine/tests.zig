@@ -1607,3 +1607,100 @@ test "M4: PDC aligns a plugin inside a group with a dry track and a send to a re
     std.debug.print("\n[m4] plugin in a group + dry + send→return vs aligned reference: {d:.1} dBFS\n", .{dbfs(w)});
     try testing.expect(dbfs(w) <= -120);
 }
+
+// ---------------------------------------------------------------- M5 pitch
+
+fn tuneHz(y: []const f32, fs: f64) f64 {
+    var first: ?f64 = null;
+    var last: f64 = 0;
+    var count: usize = 0;
+    for (1..y.len) |i| if (y[i - 1] < 0 and y[i] >= 0) {
+        const fr = @as(f64, @floatFromInt(i - 1)) + y[i - 1] / (y[i - 1] - y[i]);
+        if (first == null) first = fr else count += 1;
+        last = fr;
+    };
+    return fs * @as(f64, @floatFromInt(count)) / (last - first.?);
+}
+
+test "M5 pitch: tune device — PDC latency, automated mix, on pitch offline and realtime, live readout" {
+    const n = 96_000;
+    const x = try gpa.alloc(f32, n);
+    const f_in = 220 * std.math.pow(f64, 2, 30.0 / 1200.0);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.4 * @sin(2 * std.math.pi * f_in * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .tune } })).created;
+    // mix automated: 0 for the first second, a step to 1 at 1 s (= 2 quarters at 120 BPM)
+    const lane = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = s.track, .addr = .{ .owner = dev, .param = core.project.tune_params.mix } } })).created;
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = 0 } });
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(2), .value = 0 } });
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(2), .value = 1 } });
+
+    const lat = dsp.tune.Tune.latencyFor(48_000);
+    const off = try engine.Offline.prepare(gpa, &s.p, &s.store, null);
+    try testing.expectEqual(@as(u32, @intCast(lat)), off.latency());
+    const got = try off.render(.{}, null);
+    off.destroy();
+    defer for (got) |c| gpa.free(c);
+    const pg = dsp.panGain(0)[0];
+    // mix 0: the input, exactly, aligned to song time by PDC
+    for (got[0][0 .. 48_000 - lat], x[0 .. 48_000 - lat]) |a, b| try testing.expectEqual(b * pg, a);
+    // mix 1: on pitch
+    const hz = tuneHz(got[0][60_000..90_000], 48_000);
+    std.debug.print("\n[tune] engine offline: +30 c sine → {d:.3} c from A3 (latency {d} smp)\n", .{ 1200 * @log2(hz / 220), lat });
+    try testing.expect(@abs(1200 * @log2(hz / 220)) < 1);
+
+    // realtime engine, odd block sizes: raw device output = offline delayed by the latency
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try testing.expectEqual(@as(u32, @intCast(lat)), e.latency());
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 61, 1, 97, 128, 1024, 333 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < n) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], n - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    for (rl[lat..], got[0][0 .. n - lat]) |a, b| try testing.expectEqual(b, a);
+    const ro = e.tuneReadout(dev).?;
+    std.debug.print("[tune] readout: detected {d:.2} Hz, corrected {d:.2} Hz, note {d}\n", .{ ro.detected_hz, ro.corrected_hz, ro.note });
+    try testing.expectApproxEqAbs(@as(f32, @floatCast(f_in)), ro.detected_hz, 0.3);
+    try testing.expectApproxEqAbs(@as(f32, 220), ro.corrected_hz, 0.3);
+    try testing.expectEqual(@as(i32, 57), ro.note);
+
+    // bypass removes the latency (PDC recomputed)
+    _ = try s.p.apply(gpa, .{ .set_device_bypass = .{ .device = dev, .on = true } });
+    const o2 = try engine.Offline.prepare(gpa, &s.p, &s.store, null);
+    try testing.expectEqual(@as(u32, 0), o2.latency());
+    o2.destroy();
+}
+
+test "M5 pitch: a dry track and a tune track line up (PDC)" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    var prng = std.Random.DefaultPrng.init(4);
+    for (x) |*v| v.* = 0.3 * (prng.random().float(f32) * 2 - 1);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const t2 = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Tuned") } })).created;
+    _ = try s.p.apply(gpa, .{ .add_clip = .{ .track = t2, .media = 1, .start = 0, .length = s.p.tracks.items[0].clips.items[0].length } });
+    _ = try s.p.apply(gpa, .{ .add_device = .{ .track = t2, .kind = .tune } });
+    const off = try engine.Offline.prepare(gpa, &s.p, &s.store, null);
+    const got = try off.render(.{}, null);
+    off.destroy();
+    defer for (got) |c| gpa.free(c);
+    const pg = dsp.panGain(0)[0];
+    var worst: f64 = 0;
+    for (got[0], x) |v, xi| worst = @max(worst, @abs(@as(f64, v) - 2 * xi * pg));
+    std.debug.print("[tune] noise through tune + dry track vs aligned reference: {d:.1} dBFS\n", .{dbfs(worst)});
+    try testing.expect(dbfs(worst) <= -120);
+}

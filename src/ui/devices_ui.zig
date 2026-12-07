@@ -26,6 +26,7 @@ pub fn deviceName(d: *const core.Device) []const u8 {
     return switch (d.kind) {
         .eq => "EQ",
         .shaper => "Shaper",
+        .tune => "Tune",
         .plugin => if (d.plugin.name.len > 0) d.plugin.name.slice() else d.plugin.uid.slice(),
     };
 }
@@ -89,6 +90,7 @@ pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
                 .eq => eqBody(v, L, p, tr, sel.dev),
                 .shaper => shaperBody(v, L, p, tr, sel.dev),
                 .plugin => pluginBody(v, L, tr, sel.dev),
+                .tune => @import("tune_ui.zig").body(v, L, tr, sel.dev),
             } else {
                 k.box(.{ .w = .grow, .h = .grow, .pad = .{ .l = 44, .t = 18 } });
                 k.text("No devices on this track: add one above, or with Cmd+K", .{ .face = .sm, .color = t.text_dim });
@@ -149,11 +151,12 @@ fn title(v: *View, tr: *const core.Track) void {
     const track_v = k.fmt("{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id});
     wg.button(k, t, LK.Opts{ .id = "device_panel.add_eq", .tag = .{ .add_eq = tr.id }, .role = "button", .name = "Add EQ", .value = track_v, .actions = "[\"click\"]", .w = .fixed, .wv = 38, .h = .fixed, .hv = 16 }, "+ EQ", false, t.accent);
     wg.button(k, t, LK.Opts{ .id = "device_panel.add_shaper", .tag = .{ .add_shaper = tr.id }, .role = "button", .name = "Add shaper", .value = track_v, .actions = "[\"click\"]", .w = .fixed, .wv = 58, .h = .fixed, .hv = 16 }, "+ Shaper", false, t.accent);
+    wg.button(k, t, LK.Opts{ .id = "device_panel.add_tune", .tag = .{ .add_tune = tr.id }, .role = "button", .name = "Add pitch correction", .value = track_v, .actions = "[\"click\"]", .w = .fixed, .wv = 48, .h = .fixed, .hv = 16 }, "+ Tune", false, t.accent);
     k.leaf(.{ .w = .grow });
     k.text(tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
 }
 
-fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, o: LK.Opts) []const u8 {
+pub fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, o: LK.Opts) []const u8 {
     const k = &v.lk;
     const did = k.fmt("device_panel.device.{d}", .{d.id});
     var opts = o;

@@ -992,6 +992,12 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "device", "eq#.gain_db", Limit{ .float = .{ -30, 30, 0 } } },
         .{ "device", "eq#.q", Limit{ .float = .{ 0.01, 40, 1 } } },
         .{ "device", "eq#.slope_db", Limit{ .int = .{ 6, 96 } } },
+        // M5 pitch (core.project.Tune.valid)
+        .{ "device", "tune.key", Limit{ .int = .{ 0, 11 } } },
+        .{ "device", "tune.speed_ms", Limit{ .float = .{ 0, 400, 0 } } },
+        .{ "device", "tune.humanize", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "device", "tune.mix", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "device", "tune.formant", Limit{ .float = .{ 0, 1, 0 } } },
         .{ "lane", "clip", Limit{ .ref = .{ true, &.{"clip"} } } },
         .{ "auto_point", "lane", Limit{ .ref = .{ false, &.{"auto_lane"} } } },
         .{ "auto_point", "tick", Limit{ .int = .{ 0, max_i64 } } },

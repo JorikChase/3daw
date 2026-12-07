@@ -111,6 +111,7 @@ fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
         .eq => P.params.eq(r.uintLessThan(u32, 8), r.uintLessThan(u32, 5)),
         .shaper => r.uintLessThan(u32, 3),
         .plugin => r.uintLessThan(u32, 4),
+        .tune => r.uintLessThan(u32, P.tune_params.count + 1), // count = invalid
     } };
 }
 
@@ -238,6 +239,8 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .add_warp_marker => .{ .add_warp_marker = .{ .clip = anyOf(r, p, "clips"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
         .move_warp_marker => .{ .move_warp_marker = .{ .marker = anyOf(r, p, "warp_markers"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
         .remove_warp_marker => .{ .remove_warp_marker = .{ .marker = anyOf(r, p, "warp_markers") } },
+        // M5 pitch (out-of-range values are rejected by apply and by the collab rules)
+        .set_tune => .{ .set_tune = .{ .device = anyOf(r, p, "devices"), .value = .{ .key = r.uintLessThan(u8, 13), .scale = r.enumValue(P.TuneScale), .speed_ms = r.float(f32) * 420, .humanize = r.float(f32) * 1.05, .mix = r.float(f32), .formant = r.float(f32) } } },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
             1 => .{ .set_view_mode = .{ .target = .track, .id = anyTrack(r, p), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },
@@ -305,7 +308,7 @@ fn fuzzOnce(seed: u64) !void {
     var rejected: usize = 0;
     var undos: usize = 0;
     var rounds: usize = 0;
-    while (rounds < 140) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) variants
+    while (rounds < 160) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) + M5 pitch (1) variants
         for ([_]*Session{ a, b }, [_][]const u8{ "ana", "ben" }) |s, user| {
             for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
                 if (r.uintLessThan(u8, 12) == 0) {

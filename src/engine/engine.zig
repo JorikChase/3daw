@@ -278,6 +278,12 @@ pub const Engine = struct {
     }
 
     /// Graph-wide plugin latency of the last published graph (samples).
+    /// M5 pitch: live detected / corrected pitch of a tune device (null when not in the graph).
+    pub fn tuneReadout(e: *const Engine, device: core.Id) ?graph.TuneBox.Readout {
+        const b = e.slots.tunes.find(device) orelse return null;
+        return b.readout();
+    }
+
     pub fn latency(e: *const Engine) u32 {
         return e.published_latency;
     }

@@ -50,7 +50,7 @@ pub const EqBand = struct {
 
 pub const eq_bands = 8; // M1 UI shows 8; R7's DSP supports 24.
 
-pub const DeviceKind = enum { eq, shaper, plugin };
+pub const DeviceKind = enum { eq, shaper, plugin, tune };
 
 // ---- Shaper (D17): one curve engine used by timeline lanes and by the rack device (R7 §7.5).
 
@@ -124,6 +124,8 @@ pub const Device = struct {
     plugin: PluginRef = .{},
     /// M4: the track's instrument (receives the MIDI clips' notes); always chain index 0.
     instrument: bool = false,
+    /// M5 pitch: used when kind == .tune.
+    tune: Tune = .{},
 };
 
 pub const FadeShape = enum { linear, equal_power, s_curve };
@@ -419,6 +421,9 @@ pub const Command = union(enum) {
     /// Create or change the send from `track` to return `target`.
     set_send: struct { track: Id, target: Id, db: f32, pre: bool = false },
     remove_send: struct { track: Id, target: Id },
+    // ---- M5 pitch
+    /// All settings of a pitch-correction (`tune`) device at once.
+    set_tune: struct { device: Id, value: Tune },
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -531,6 +536,7 @@ pub const Project = struct {
             .eq => addr.param / 8 < eq_bands and addr.param % 8 <= params.eq_q,
             .shaper => addr.param <= params.shaper_phase,
             .plugin => true, // the plugin's own ids; checked by the host at runtime
+            .tune => addr.param < tune_params.count, // M5 pitch
         };
     }
 
@@ -902,6 +908,7 @@ pub const Project = struct {
             },
             .set_track_kind, .set_track_mpe, .set_instrument, .add_midi_clip, .move_midi_clip, .trim_midi_clip, .rename_midi_clip, .set_midi_clip_mute, .remove_midi_clip, .add_note, .move_note, .resize_note, .set_note_velocity, .set_note_expression, .set_note_mute, .remove_note => out = try applyMidi(p, gpa, cmd),
             .set_clip_warp, .set_clip_pitch, .add_warp_marker, .move_warp_marker, .remove_warp_marker => out = try applyStretch(p, gpa, cmd),
+            .set_tune => |a| try applyTune(p, a.device, a.value), // M5 pitch
             .set_track_role => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 if (t.role == a.role) {} else {
@@ -1493,6 +1500,144 @@ test "M4 stretch: warp on keeps the sound, markers stay monotonic, follow their 
     while (try h.undo(gpa, &p)) {}
     try testing.expect(!p.tracks.items[0].clips.items[0].warp.on);
     try testing.expectEqual(@as(usize, 0), p.tracks.items[0].warp_markers.items.len);
+}
+
+// ---------------------------------------------------------------- M5 pitch
+//
+// Hard-tune pitch correction device (docs/m5/pitch.md, D16/D18). DSP: `dsp.tune` (pYIN detection,
+// key/scale correction, PSOLA shifter with formant control). Parameter numbers below are its
+// automation/modulation addresses (`ParamAddr{ device, params.tune_* }`), values normalised 0..1
+// like every built-in parameter; `engine/automation.zig` maps them to these real ranges.
+
+/// Same members and order as `dsp.tune.Scale` (checked there at compile time).
+pub const TuneScale = enum { chromatic, major, minor, harmonic_minor, dorian, mixolydian, major_pentatonic, minor_pentatonic, blues };
+
+pub const Tune = struct {
+    /// Key root pitch class, 0 = C .. 11 = B.
+    key: u8 = 0,
+    scale: TuneScale = .chromatic,
+    /// Retune speed (correction time constant), ms, 0..400. 0 = instant (the classic hard-tune).
+    speed_ms: f32 = 0,
+    /// 0..1: slows the correction on sustained notes only.
+    humanize: f32 = 0,
+    /// Wet/dry 0..1.
+    mix: f32 = 1,
+    /// Formant preservation 0..1 (1 = formants stay put, 0 = they move with the pitch).
+    formant: f32 = 1,
+
+    /// Real value of parameter `param` (tune_params numbering).
+    pub fn real(t: Tune, param: u32) f32 {
+        return switch (param) {
+            tune_params.key => @floatFromInt(t.key),
+            tune_params.scale => @floatFromInt(@intFromEnum(t.scale)),
+            tune_params.speed => t.speed_ms,
+            tune_params.humanize => t.humanize,
+            tune_params.mix => t.mix,
+            else => t.formant,
+        };
+    }
+
+    /// Set parameter `param` from a real value (clamped into range).
+    pub fn setReal(t: *Tune, param: u32, x: f32) void {
+        switch (param) {
+            tune_params.key => t.key = @intFromFloat(std.math.clamp(@round(x), 0, 11)),
+            tune_params.scale => t.scale = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(x), 0, tune_params.n_scales - 1)))),
+            tune_params.speed => t.speed_ms = std.math.clamp(x, 0, 400),
+            tune_params.humanize => t.humanize = std.math.clamp(x, 0, 1),
+            tune_params.mix => t.mix = std.math.clamp(x, 0, 1),
+            else => t.formant = std.math.clamp(x, 0, 1),
+        }
+    }
+
+    pub fn valid(t: Tune) bool {
+        return t.key < 12 and t.speed_ms >= 0 and t.speed_ms <= 400 and t.humanize >= 0 and t.humanize <= 1 and
+            t.mix >= 0 and t.mix <= 1 and t.formant >= 0 and t.formant <= 1;
+    }
+};
+
+pub const tune_params = struct {
+    pub const key: u32 = 0;
+    pub const scale: u32 = 1;
+    pub const speed: u32 = 2;
+    pub const humanize: u32 = 3;
+    pub const mix: u32 = 4;
+    pub const formant: u32 = 5;
+    pub const count: u32 = 6;
+
+    const n_scales: f32 = @floatFromInt(@typeInfo(TuneScale).@"enum".fields.len);
+    pub const key_names = [12][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    pub const scale_names = [_][]const u8{ "Chromatic", "Major", "Minor", "Harmonic minor", "Dorian", "Mixolydian", "Major pentatonic", "Minor pentatonic", "Blues" };
+    pub const names = [count][]const u8{ "Key", "Scale", "Retune speed", "Humanize", "Mix", "Formant" };
+
+    /// Normalised 0..1 → real. Key and scale are steps; speed is 0..400 ms on a square law.
+    pub fn toReal(param: u32, v_in: f32) f32 {
+        const v = std.math.clamp(v_in, 0, 1);
+        return switch (param) {
+            key => @min(11, @floor(v * 12)),
+            scale => @min(n_scales - 1, @floor(v * n_scales)),
+            speed => 400 * v * v,
+            else => v,
+        };
+    }
+
+    pub fn fromReal(param: u32, x: f32) f32 {
+        const v: f32 = switch (param) {
+            key => (x + 0.5) / 12,
+            scale => (x + 0.5) / n_scales,
+            speed => @sqrt(@max(x, 0) / 400),
+            else => x,
+        };
+        return std.math.clamp(v, 0, 1);
+    }
+
+    /// Steps of a stepped parameter (0 = continuous), as in `ParamDesc.steps`.
+    pub fn steps(param: u32) u32 {
+        return switch (param) {
+            key => 11,
+            scale => @intFromFloat(n_scales - 1),
+            else => 0,
+        };
+    }
+
+    /// Display text of a normalised value.
+    pub fn format(param: u32, v: f32, buf: []u8) []const u8 {
+        const x = toReal(param, v);
+        return switch (param) {
+            key => key_names[@intFromFloat(x)],
+            scale => scale_names[@intFromFloat(x)],
+            speed => std.fmt.bufPrint(buf, "{d:.0} ms", .{x}) catch "",
+            else => std.fmt.bufPrint(buf, "{d:.0} %", .{x * 100}) catch "",
+        };
+    }
+};
+
+fn applyTune(p: *Project, device: Id, v: Tune) ApplyError!void {
+    const loc = p.findDevice(device) orelse return error.NotFound;
+    const d = &p.tracks.items[loc.track].devices.items[loc.device];
+    if (d.kind != .tune) return error.BadValue;
+    if (!v.valid()) return error.BadValue;
+    d.tune = v;
+}
+
+test "M5 pitch: tune device settings, validation, undo" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Vox") } }, 0)).created;
+    const dv = (try h.do(gpa, &p, .{ .add_device = .{ .track = t, .kind = .tune } }, 0)).created;
+    const eq = (try h.do(gpa, &p, .{ .add_device = .{ .track = t, .kind = .eq } }, 0)).created;
+    try testing.expect(p.paramExists(.{ .owner = dv, .param = tune_params.formant }));
+    try testing.expect(!p.paramExists(.{ .owner = dv, .param = tune_params.count }));
+    _ = try h.do(gpa, &p, .{ .set_tune = .{ .device = dv, .value = .{ .key = 9, .scale = .minor, .speed_ms = 20 } } }, 0);
+    const loc = p.findDevice(dv).?;
+    try testing.expectEqual(TuneScale.minor, p.tracks.items[loc.track].devices.items[loc.device].tune.scale);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_tune = .{ .device = dv, .value = .{ .key = 12 } } }));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_tune = .{ .device = dv, .value = .{ .speed_ms = 500 } } }));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_tune = .{ .device = eq, .value = .{} } }));
+    _ = try h.undo(gpa, &p);
+    try testing.expectEqual(@as(u8, 0), p.tracks.items[loc.track].devices.items[loc.device].tune.key);
 }
 
 // ---------------------------------------------------------------- tests

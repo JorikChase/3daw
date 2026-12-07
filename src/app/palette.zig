@@ -102,7 +102,9 @@ pub const Action = enum(u32) {
     const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe };
 };
 
-pub const Device = enum(u32) { eq = 1, shaper = 2 };
+pub const Device = enum(u32) { eq = 1, shaper = 2, tune = 3 };
+/// M5 pitch: words the palette matches for the pitch-correction device.
+const tune_hay = "Tune pitch correction autotune hard-tune tuner vocal device key scale";
 
 /// Every typed word appears in `hay` (case-insensitive). Empty text matches everything.
 pub fn matches(text: []const u8, hay: []const u8) bool {
@@ -203,6 +205,7 @@ pub const Palette = struct {
             for ([_]struct { Device, []const u8, []const u8, []const u8 }{
                 .{ .eq, "EQ", "8-band equalizer", "EQ equalizer device" },
                 .{ .shaper, "Shaper", "volume / pan / filter / time shapes", "Shaper device lfo volume pan filter time" },
+                .{ .tune, "Tune", "hard-tune pitch correction", tune_hay },
             }) |d| {
                 if (!matches(text, d[3])) continue;
                 sink.add(.{ .section = .device, .key = @intFromEnum(d[0]), .title = d[1], .detail = d[2], .score = @max(score(text, d[1]), 0.3) });
@@ -333,6 +336,7 @@ pub const Palette = struct {
         // devices
         if (matches(text, "EQ equalizer device")) sink.add(.{ .section = .device, .key = @intFromEnum(Device.eq), .title = "EQ", .detail = "8-band equalizer" });
         if (matches(text, "Shaper device lfo volume pan filter time")) sink.add(.{ .section = .device, .key = @intFromEnum(Device.shaper), .title = "Shaper", .detail = "volume / pan / filter / time shapes" });
+        if (matches(text, tune_hay)) sink.add(.{ .section = .device, .key = @intFromEnum(Device.tune), .title = "Tune", .detail = "hard-tune pitch correction" });
         // tracks
         for (app.project.tracks.items) |*t| {
             if (text.len > 0 and !matches(text, t.name.slice())) continue;
@@ -364,6 +368,7 @@ pub const Palette = struct {
             const kind: core.project.DeviceKind = switch (@as(Device, @enumFromInt(@as(u32, @intCast(key))))) {
                 .eq => .eq,
                 .shaper => .shaper,
+                .tune => .tune,
             };
             _ = try app.applyCommand(.{ .add_device = .{ .track = t, .kind = kind } });
         } else if (is(tag, "track")) {

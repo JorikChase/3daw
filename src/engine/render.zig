@@ -11,6 +11,7 @@ const graph = @import("graph.zig");
 const src = @import("src.zig");
 const auto = @import("automation.zig");
 const max_shaper_ovr = 8;
+const max_tune_ovr = 4;
 const NoteEvent = graph.plugins.types.NoteEvent;
 const max_note_events = 512;
 const no_grid = std.math.minInt(i64);
@@ -80,6 +81,7 @@ pub const TrackState = struct {
     /// M3: modulated/automated EQ bands and shaper depth/phase, refreshed at each 32-sample grid start.
     eq_ovr: [graph.max_devices][core.project.eq_bands]core.EqBand = undefined,
     sh_ovr: [max_shaper_ovr][2]f32 = undefined,
+    tune_ovr: [max_tune_ovr]core.project.Tune = undefined,
     ovr_g: i64 = no_grid,
     ovr_graph: ?*const Graph = null,
     /// Post-fader RMS of the last processed segment (envelope-follower source).
@@ -310,7 +312,7 @@ pub const Renderer = struct {
             var gain_targets = false;
             for (t.targets) |*tg| switch (tg.kind) {
                 .track_gain, .track_pan => gain_targets = true,
-                .eq, .shaper, .plugin => chain_targets = true,
+                .eq, .shaper, .plugin, .tune => chain_targets = true,
             };
             if (!chain_targets) {
                 r.runChain(g, t, st, bl, br, r.pos, null);
@@ -429,6 +431,13 @@ pub const Renderer = struct {
                     @memcpy(br, or_);
                 }
             },
+            .tune => |i| { // M5 pitch: runs while stopped too (live input monitoring)
+                const tr = &t.tunes[i];
+                if (!tr.bypass) {
+                    const s = if (ovr != null and i < max_tune_ovr) st.tune_ovr[i] else tr.settings;
+                    tr.box.process(s, bl, br);
+                }
+            },
         };
     }
 
@@ -531,6 +540,7 @@ pub const Renderer = struct {
     fn refreshOverrides(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, x: i64) void {
         for (t.eqs, 0..) |e, i| st.eq_ovr[i] = e.bands;
         for (t.shapers[0..@min(t.shapers.len, max_shaper_ovr)], 0..) |sh, i| st.sh_ovr[i] = .{ sh.shape.depth, sh.shape.phase };
+        for (t.tunes[0..@min(t.tunes.len, max_tune_ovr)], 0..) |tr, i| st.tune_ovr[i] = tr.settings;
         for (t.targets) |*tg| {
             const v = r.valueAt(tg, x);
             switch (tg.kind) {
@@ -547,6 +557,7 @@ pub const Renderer = struct {
                 .shaper => |sh| if (sh.idx < max_shaper_ovr) {
                     st.sh_ovr[sh.idx][if (sh.field == .shaper_phase) 1 else 0] = auto.toReal(sh.field, v);
                 },
+                .tune => |tu| if (tu.idx < max_tune_ovr) graph.setTuneReal(&st.tune_ovr[tu.idx], tu.field, auto.toReal(tu.field, v)),
                 else => {},
             }
         }

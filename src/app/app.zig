@@ -116,6 +116,7 @@ pub const App = struct {
     rec: autorec.Recorder = .{},
     live_params: std.ArrayList(ui.types.ParamValue) = .empty,
     live_mods: std.ArrayList(ui.types.ModValue) = .empty,
+    live_tunes: std.ArrayList(ui.types.TuneReadout) = .empty, // M5 pitch
     /// Plugin editor gestures in progress (begin seen, no end yet).
     gestures: std.ArrayList(core.project.ParamAddr) = .empty,
     /// Device whose editor is docked in the UI's editor area (D54), its host view and rect.
@@ -242,6 +243,7 @@ pub const App = struct {
         app.gestures.deinit(gpa);
         app.live_params.deinit(gpa);
         app.live_mods.deinit(gpa);
+        app.live_tunes.deinit(gpa); // M5 pitch
         app.applied_states.deinit(gpa);
         app.sounds.deinit();
         app.closeSampleSources();
@@ -1055,6 +1057,7 @@ pub const App = struct {
                 for (ps) |pp| if (pp.id == addr.param) break :blk @floatCast(pp.value);
                 break :blk null;
             },
+            .tune => P.tune_params.fromReal(addr.param, d.tune.real(addr.param)), // M5 pitch
         };
     }
 
@@ -1074,6 +1077,16 @@ pub const App = struct {
         const base = app.baseOf(addr) orelse return;
         const lv = engine.automation.liveValue(&app.project, addr, base, x, app.engine.sample_rate);
         app.live_params.append(app.gpa, .{ .addr = addr, .base = lv.base, .value = lv.value }) catch {};
+    }
+
+    /// M5 pitch: readouts of every tune device in the project (for the device panel).
+    fn liveTunes(app: *App) []const ui.types.TuneReadout {
+        app.live_tunes.clearRetainingCapacity();
+        for (app.project.tracks.items) |t| for (t.devices.items) |d| if (d.kind == .tune) {
+            const r = app.engine.tuneReadout(d.id) orelse continue;
+            app.live_tunes.append(app.gpa, .{ .device = d.id, .detected_hz = r.detected_hz, .corrected_hz = r.corrected_hz, .note = r.note }) catch {};
+        };
+        return app.live_tunes.items;
     }
 
     fn liveMods(app: *App) []const ui.types.ModValue {
@@ -1115,6 +1128,12 @@ pub const App = struct {
                 for (ps) |pp| if (pp.id == addr.param) break :blk .{ .name = pp.name, .steps = pp.steps, .default = @floatCast(pp.default) };
                 break :blk null;
             },
+            .tune => if (addr.param < P.tune_params.count) .{ // M5 pitch
+                .name = P.tune_params.names[addr.param],
+                .unit = if (addr.param == P.tune_params.speed) "ms" else "",
+                .steps = P.tune_params.steps(addr.param),
+                .default = P.tune_params.fromReal(addr.param, (P.Tune{}).real(addr.param)),
+            } else null,
         };
     }
 
@@ -1142,6 +1161,7 @@ pub const App = struct {
                 const inst = app.engine.pluginInstance(d.id) orelse break :blk "";
                 break :blk inst.valueToText(addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "");
             },
+            .tune => P.tune_params.format(addr.param, value, buf), // M5 pitch
         };
     }
 
@@ -1807,6 +1827,7 @@ pub const App = struct {
             .param_values = app.liveParams(),
             .mod_values = app.liveMods(),
             .auto_record = app.rec.armed,
+            .tunes = app.liveTunes(),
             .message = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) app.connSummary() else app.message(),
             .severity = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) .info else app.msg_severity,
         };

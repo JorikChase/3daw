@@ -33,7 +33,12 @@ pub const Status = struct {
     mod_values: []const ModValue = &.{},
     /// Automation record armed (transport AUTO toggle; the app writes touch/latch from gestures).
     auto_record: bool = false,
+    /// M5 pitch: live readout of every pitch-correction device in the graph.
+    tunes: []const TuneReadout = &.{},
 };
+
+/// M5 pitch: last analysed frame of a tune device (0 Hz = unvoiced, note −1 = none).
+pub const TuneReadout = struct { device: core.Id, detected_hz: f32 = 0, corrected_hz: f32 = 0, note: i32 = -1 };
 
 pub const ParamValue = struct { addr: core.project.ParamAddr, base: f32, value: f32 };
 pub const ModValue = struct { modulator: core.Id, value: f32 };

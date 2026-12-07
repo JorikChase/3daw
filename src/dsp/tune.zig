@@ -21,6 +21,7 @@
 //! RT-safe after `init`: no allocation, no locks, no syscalls.
 const std = @import("std");
 const pyin = @import("pyin.zig");
+const core = @import("core");
 
 pub const Scale = enum(u8) {
     chromatic,
@@ -54,6 +55,25 @@ pub const Scale = enum(u8) {
         return m;
     }
 };
+
+/// Device settings from the project model (`core.project.Tune`, M5 block).
+pub fn paramsOf(t: core.project.Tune) Params {
+    return .{
+        .key = @intCast(@min(t.key, 11)),
+        .scale = @enumFromInt(@intFromEnum(t.scale)),
+        .speed_ms = t.speed_ms,
+        .humanize = t.humanize,
+        .mix = t.mix,
+        .formant = t.formant,
+    };
+}
+
+comptime {
+    const a = @typeInfo(Scale).@"enum".fields;
+    const b = @typeInfo(core.project.TuneScale).@"enum".fields;
+    std.debug.assert(a.len == b.len);
+    for (a, b) |x, y| std.debug.assert(std.mem.eql(u8, x.name, y.name) and x.value == y.value);
+}
 
 pub const Params = struct {
     /// Key root pitch class, 0 = C .. 11 = B.
