@@ -132,9 +132,44 @@ pub fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
     }
 }
 
+/// MCP tree nodes for the mixer controls in the track headers (fold, sends) and "+ Return"
+/// (UX audit F3: they were drawn and clickable but missing from `ui_get_tree`).
+pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, L: Layout, p: *const core.Project) !void {
+    const F = std.fmt.bufPrint;
+    var idb: [128]u8 = undefined;
+    var pidb: [128]u8 = undefined;
+    var b1: [128]u8 = undefined;
+    for (p.tracks.items, 0..) |*tr, i| {
+        const row = v.trackRow(L, i);
+        const rv = View.vis(row, L.arr) and !hidden(v, p, i);
+        const hid = try F(&pidb, "arrangement.track.{d}.header", .{tr.id});
+        if (tr.role == .group) {
+            const r = foldRect(row, L.headers.w);
+            try View.put(w, first, filter, .{ .id = try F(&idb, "{s}.fold", .{hid}), .parent = hid, .role = "toggle", .name = "Fold group", .rect = r, .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{v.folded.contains(tr.id)}), .actions = "[\"click\"]" });
+        }
+        if (tr.role == .ret or tr.role == .main or row.h < 54) continue;
+        var k: usize = 0;
+        for (p.tracks.items) |*rt| {
+            if (rt.role != .ret) continue;
+            defer k += 1;
+            const r = sendRect(p, row, k, L.headers.w);
+            if (r.w < 8) break;
+            const db: f32 = if (sendOf(tr, rt.id)) |sd| sd.gain_db else send_min;
+            try View.put(w, first, filter, .{ .id = try F(&idb, "{s}.send.{d}", .{ hid, rt.id }), .parent = hid, .role = "slider", .name = rt.name.slice(), .rect = r, .visible = rv, .value = try F(&b1, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\",\"on\":{}}}", .{ db, send_min, send_max, sendOf(tr, rt.id) != null }), .actions = "[\"drag\",\"double_click\"]" });
+        }
+    }
+    const r = addReturnRect(@import("piano_ui.zig").addMidiRect(v.addRow(L, p.tracks.items.len)));
+    try View.put(w, first, filter, .{ .id = "arrangement.add_return", .parent = "arrangement", .role = "button", .name = "Add return track", .rect = r, .visible = View.vis(r, L.arr), .actions = "[\"click\"]" });
+}
+
+/// "+ Return", right of "+ MIDI" (`am`).
+pub fn addReturnRect(am: Rect) Rect {
+    return .{ .x = am.x + am.w + 6, .y = am.y, .w = am.w, .h = am.h };
+}
+
 /// "+ Return" next to "+ Track".
 pub fn emitAddRow(v: *View, e: *draw.Emitter, L: Layout, add: Rect) void {
-    const r = Rect{ .x = add.x + add.w + 6, .y = add.y, .w = add.w, .h = add.h };
+    const r = addReturnRect(add);
     v.button(e, r, "+ Return", false, v.tok.accent, L.headers);
     v.node(.add_return, r, L.headers);
 }

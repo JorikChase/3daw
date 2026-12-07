@@ -1982,6 +1982,7 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "arrangement.add_track", .parent = "arrangement", .role = "button", .name = "Add track", .rect = add, .visible = vis(add, L.arr), .actions = "[\"click\"]" });
 
         try piano.writeTree(v, w, &first, filter, L, p);
+        try mixer.writeTree(v, w, &first, filter, L, p);
         try areas.writeTree(v, w, &first, filter, L, p);
         try v.writeKitTree(w, &first, filter);
         try presence.writeTree(v, w, &first, filter, L, p);

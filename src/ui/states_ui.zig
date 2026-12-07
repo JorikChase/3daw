@@ -189,6 +189,13 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .piano_note => |id| F(buf, "piano_roll.note.{d}", .{id}) catch "",
         .piano_note_r => |id| F(buf, "piano_roll.note.{d}.end", .{id}) catch "",
         .piano_grid => "piano_roll.grid",
+        // UX audit F3: these had tree nodes (or now do) but no id here, so MCP saw no hover/focus
+        .share_button => "transport.share",
+        .join_button => "transport.join",
+        .add_return => "arrangement.add_return",
+        .fold => |id| F(buf, "arrangement.track.{d}.header.fold", .{id}) catch "",
+        .send => |sr| F(buf, "arrangement.track.{d}.header.send.{d}", .{ sr.track, sr.ret }) catch "",
+        .fade_in, .fade_out => |id| if (p.findClip(id)) |loc| F(buf, "arrangement.track.{d}.clip.{d}.{s}", .{ p.tracks.items[loc.track].id, id, if (t == .fade_in) "fade_in" else "fade_out" }) catch "" else "",
         else => "",
     };
 }

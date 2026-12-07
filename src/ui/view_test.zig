@@ -13,6 +13,7 @@ const Name = core.Name;
 const Rect = @import("draw.zig").Rect;
 const draw = @import("draw.zig");
 const mixer_ui = @import("mixer_ui.zig");
+const states_ui = @import("states_ui.zig");
 extern fn clock_gettime_nsec_np(clock: c_int) u64;
 
 const Fixture = struct {
@@ -2678,4 +2679,49 @@ test "UX audit F1: track names end with an ellipsis before the header chips" {
     const H = view.headerParts(row, 220);
     try testing.expect(mixer_ui.nameRight(.normal, row, 220) < H.mute.x - 36);
     try testing.expect(mixer_ui.nameRight(.group, row, 220) < mixer_ui.nameRight(.normal, row, 220));
+}
+
+/// UX audit F3 helper: interactive nodes on screen whose MCP tree id is missing or absent from
+/// `ui_get_tree` (so MCP cannot see, hover-report or drive them). Returns the count; prints them.
+fn treeGaps(f: *Fixture, print: bool) !usize {
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    const tree = aw.written();
+    var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    defer seen.deinit(testing.allocator);
+    var gaps: usize = 0;
+    for (f.v.nodes.items) |n| {
+        if (states_ui.kind(n.target) == .none) continue;
+        const r = n.rect.intersect(n.clip);
+        if (r.w <= 1 or r.h <= 1) continue;
+        const tag = @intFromEnum(std.meta.activeTag(n.target));
+        if ((try seen.getOrPut(testing.allocator, tag)).found_existing) continue;
+        var b: [160]u8 = undefined;
+        const id = states_ui.treeId(&f.v, n.target, &b);
+        var q: [180]u8 = undefined;
+        const needle = std.fmt.bufPrint(&q, "\"id\":\"{s}\"", .{id}) catch continue;
+        if (id.len == 0 or std.mem.indexOf(u8, tree, needle) == null) {
+            gaps += 1;
+            if (print) std.debug.print("[tree gap] {t} id='{s}'\n", .{ std.meta.activeTag(n.target), id });
+        }
+    }
+    return gaps;
+}
+
+test "UX audit F3: every interactive node on screen has its MCP tree id" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 4);
+    defer f.deinit();
+    const ids = [_]core.Id{ f.p.tracks.items[0].id, f.p.tracks.items[1].id, f.p.tracks.items[2].id, f.p.tracks.items[3].id };
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = ids[0], .role = .group } });
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = ids[3], .role = .ret } });
+    for (ids[1..3]) |c| _ = try f.p.apply(gpa, .{ .set_track_parent = .{ .track = c, .parent = ids[0] } });
+    f.v.tok.track_h = 68;
+    for ([_]core.project.DeviceKind{ .eq, .compressor, .reverb, .tune, .shaper }) |k| _ = try f.p.apply(gpa, .{ .add_device = .{ .track = ids[1], .kind = k } });
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .clip = f.p.tracks.items[1].clips.items[0].id }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), try treeGaps(&f, true));
 }
