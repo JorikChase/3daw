@@ -213,7 +213,13 @@ pub const PluginCtl = struct {
     // ---- ui.PluginParams
 
     pub fn provider(c: *PluginCtl) ui.types.PluginParams {
-        return .{ .ctx = c, .count = countFn, .get = getFn };
+        return .{ .ctx = c, .count = countFn, .get = getFn, .loaded = loadedFn };
+    }
+
+    fn loadedFn(ctx: ?*anyopaque, device: core.Id) bool {
+        const c: *PluginCtl = @ptrCast(@alignCast(ctx.?));
+        const e = c.engine orelse return true;
+        return e.pluginInstance(device) != null;
     }
 
     fn paramsOf(c: *PluginCtl, device: core.Id) []plugins.Param {

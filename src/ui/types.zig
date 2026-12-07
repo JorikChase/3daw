@@ -236,6 +236,8 @@ pub const PluginParams = struct {
     ctx: ?*anyopaque = null,
     count: *const fn (ctx: ?*anyopaque, device: core.Id) u32,
     get: *const fn (ctx: ?*anyopaque, device: core.Id, index: u32) ?PluginParam,
+    /// Whether the device's plug-in is running (null: unknown, treated as running).
+    loaded: ?*const fn (ctx: ?*anyopaque, device: core.Id) bool = null,
 };
 
 // ---- Presence (D14, A5)

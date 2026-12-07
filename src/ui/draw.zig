@@ -50,12 +50,31 @@ pub const Glyph = struct { x0: f32, y0: f32, x1: f32, y1: f32, u0: f32, v0: f32,
 
 pub const Face = enum(u8) { sm = 0, xs_medium = 1, micro = 2, xl = 3 };
 
+/// Next code point of UTF-8 `s` at `i.*` (advances `i`); an invalid byte is returned as itself.
+pub fn nextCp(s: []const u8, i: *usize) u21 {
+    const b = s[i.*];
+    const n = std.unicode.utf8ByteSequenceLength(b) catch {
+        i.* += 1;
+        return b;
+    };
+    if (i.* + n > s.len) {
+        i.* += 1;
+        return b;
+    }
+    const cp = std.unicode.utf8Decode(s[i.* .. i.* + n]) catch {
+        i.* += 1;
+        return b;
+    };
+    i.* += n;
+    return cp;
+}
+
 /// Text backend. The real one is the stb atlas (text.zig); headless tests use none
 /// (measure ≈ 0.55 em per char, no glyph quads).
 pub const Glyphs = struct {
     ctx: *const anyopaque,
     /// Advances `x` (physical px); returns the quad unless the glyph is blank.
-    glyph: *const fn (ctx: *const anyopaque, face: Face, ch: u8, x: *f32, y: f32) ?Glyph,
+    glyph: *const fn (ctx: *const anyopaque, face: Face, cp: u21, x: *f32, y: f32) ?Glyph,
     /// Face size in points (for approximate metrics).
     size_pt: *const fn (ctx: *const anyopaque, face: Face) f32,
 };
@@ -94,10 +113,12 @@ pub const Emitter = struct {
     pub fn measure(e: *const Emitter, face: Face, s: []const u8) f32 {
         if (e.glyphs) |g| {
             var x: f32 = 0;
-            for (s) |ch| _ = g.glyph(g.ctx, face, ch, &x, 0);
+            var i: usize = 0;
+            while (i < s.len) _ = g.glyph(g.ctx, face, nextCp(s, &i), &x, 0);
             return x / e.s;
         }
-        return @as(f32, @floatFromInt(s.len)) * e.face_pt[@intFromEnum(face)] * 0.55;
+        const n = std.unicode.utf8CountCodepoints(s) catch s.len;
+        return @as(f32, @floatFromInt(n)) * e.face_pt[@intFromEnum(face)] * 0.55;
     }
 
     /// Draws `s` with its baseline at `baseline` (points).
@@ -106,10 +127,21 @@ pub const Emitter = struct {
         const c = e.px(clip);
         var x = @round(x_pt * e.s);
         const y = @round(baseline * e.s);
-        for (s) |ch| {
+        var i: usize = 0;
+        while (i < s.len) {
             if (x > c[2]) break;
-            const q = g.glyph(g.ctx, face, ch, &x, y) orelse continue;
+            const q = g.glyph(g.ctx, face, nextCp(s, &i), &x, y) orelse continue;
             e.push(.{ .rect = .{ q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0 }, .uv = .{ q.u0, q.v0, q.u1, q.v1 }, .clip = c, .color = color, .kind = @intFromEnum(Kind.glyph), .radius = 0 });
         }
     }
 };
+
+test "nextCp: UTF-8 code points, invalid bytes pass through one at a time" {
+    const s = "a∞č\xff";
+    var i: usize = 0;
+    try std.testing.expectEqual(@as(u21, 'a'), nextCp(s, &i));
+    try std.testing.expectEqual(@as(u21, 0x221E), nextCp(s, &i));
+    try std.testing.expectEqual(@as(u21, 0x010D), nextCp(s, &i));
+    try std.testing.expectEqual(@as(u21, 0xff), nextCp(s, &i));
+    try std.testing.expectEqual(s.len, i);
+}

@@ -1,6 +1,7 @@
 //! Glyph atlas (stb_truetype, MIT/public domain, vendored): Inter Regular/Medium (OFL) baked at
-//! the token type sizes × backing scale into one R8 atlas. ASCII only, no shaping/kerning
-//! (R4: HarfBuzz + FreeType is the production plan, after M1).
+//! the token type sizes × backing scale into one R8 atlas: ASCII, Latin-1, Latin Extended-A
+//! (Czech and most European names) and a small symbol set the UI uses (∞ − … ⌘ ♯ ♭ …); no
+//! shaping/kerning (R4: HarfBuzz + FreeType is the production plan).
 const std = @import("std");
 const draw = @import("draw.zig");
 pub const c = @cImport({
@@ -8,15 +9,22 @@ pub const c = @cImport({
     @cInclude("stb_truetype.h");
 });
 
-pub const atlas_w = 1024;
-pub const atlas_h = 512;
+pub const atlas_w = 2048;
+pub const atlas_h = 1024;
 const first_ch = 32;
 const n_ch = 95;
+/// U+00A0..U+017F: Latin-1 Supplement + Latin Extended-A, one contiguous range.
+const latin_first = 0xA0;
+const n_latin = 0x180 - 0xA0;
+/// Symbols used in UI text (value displays, shortcuts, music).
+pub const symbols = [_]u21{ 0x221E, 0x2212, 0x2013, 0x2014, 0x2026, 0x2022, 0x2192, 0x2190, 0x2191, 0x2193, 0x2318, 0x21E7, 0x2325, 0x2303, 0x266F, 0x266D, 0x2713, 0x2715, 0x2248, 0x2264, 0x2265, 0x00D7 };
 const n_faces = 4;
 
 pub const Atlas = struct {
     pixels: []u8,
     chars: [n_faces][n_ch]c.stbtt_packedchar = undefined,
+    latin: [n_faces][n_latin]c.stbtt_packedchar = undefined,
+    sym: [n_faces][symbols.len]c.stbtt_packedchar = undefined,
     size_pt: [n_faces]f32,
 
     pub fn readFile(gpa: std.mem.Allocator, path: [:0]const u8) ![]u8 {
@@ -47,6 +55,15 @@ pub const Atlas = struct {
         for (0..n_faces) |i| {
             const data = if (i == 1) med else reg;
             if (c.stbtt_PackFontRange(&pc, data.ptr, 0, sizes[i] * scale, first_ch, n_ch, &a.chars[i]) == 0) return error.PackFailed;
+            if (c.stbtt_PackFontRange(&pc, data.ptr, 0, sizes[i] * scale, latin_first, n_latin, &a.latin[i]) == 0) return error.PackFailed;
+            var cps: [symbols.len]c_int = undefined;
+            for (symbols, &cps) |s, *o| o.* = s;
+            var range: c.stbtt_pack_range = std.mem.zeroes(c.stbtt_pack_range);
+            range.font_size = sizes[i] * scale;
+            range.array_of_unicode_codepoints = &cps;
+            range.num_chars = symbols.len;
+            range.chardata_for_range = &a.sym[i];
+            if (c.stbtt_PackFontRanges(&pc, data.ptr, 0, &range, 1) == 0) return error.PackFailed;
         }
         c.stbtt_PackEnd(&pc);
         return a;
@@ -56,19 +73,25 @@ pub const Atlas = struct {
         gpa.free(a.pixels);
     }
 
-    fn glyphFn(ctx: *const anyopaque, face: draw.Face, ch: u8, x: *f32, y: f32) ?draw.Glyph {
+    fn glyphFn(ctx: *const anyopaque, face: draw.Face, ch: u21, x: *f32, y: f32) ?draw.Glyph {
         const a: *const Atlas = @ptrCast(@alignCast(ctx));
         const fi = @intFromEnum(face);
-        if (ch < first_ch or ch >= first_ch + n_ch) {
+        const table: [*c]const c.stbtt_packedchar, const idx: c_int = if (ch >= first_ch and ch < first_ch + n_ch)
+            .{ &a.chars[fi], @intCast(ch - first_ch) }
+        else if (ch >= latin_first and ch < latin_first + n_latin)
+            .{ &a.latin[fi], @intCast(ch - latin_first) }
+        else if (std.mem.indexOfScalar(u21, &symbols, ch)) |k|
+            .{ &a.sym[fi], @intCast(k) }
+        else {
             x.* += a.size_pt[fi] * 0.3;
             return null;
-        }
+        };
         var q: c.stbtt_aligned_quad = undefined;
         var px = x.*;
         var py = y;
-        c.stbtt_GetPackedQuad(&a.chars[fi], atlas_w, atlas_h, ch - first_ch, &px, &py, &q, 1);
+        c.stbtt_GetPackedQuad(table, atlas_w, atlas_h, idx, &px, &py, &q, 1);
         x.* = px;
-        if (ch == ' ') return null;
+        if (ch == ' ' or ch == 0xA0) return null;
         return .{ .x0 = q.x0, .y0 = q.y0, .x1 = q.x1, .y1 = q.y1, .u0 = q.s0, .v0 = q.t0, .u1 = q.s1, .v1 = q.t1 };
     }
 

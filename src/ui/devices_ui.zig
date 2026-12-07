@@ -352,7 +352,9 @@ fn title(v: *View, tr: *const core.Track) void {
             .custom = wg.drawDot,
             .custom_ctx = k.keep(wg.DotCtx, .{ .color = if (d.bypass) t.text_dim else t.accent, .size = 8 }),
         });
-        k.text(deviceName(d), .{ .face = .xs_medium, .color = if (is_sel) t.text_primary else t.text_secondary });
+        const missing = d.kind == .plugin and !pluginLoaded(v, d.id);
+        k.text(deviceName(d), .{ .face = .xs_medium, .color = if (missing) t.state_warn else if (is_sel) t.text_primary else t.text_secondary });
+        if (missing) k.text("!", .{ .face = .xs_medium, .color = t.state_warn });
     }
     k.leaf(.{ .w = .fixed, .wv = 2 });
     const track_v = k.fmt("{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id});
@@ -588,10 +590,19 @@ fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track
 
 // ------------------------------------------------------------------ plugin
 
+/// False when the app knows this plug-in device has no running instance (not installed here,
+/// failed to load); true when running or unknown (tests without a host).
+pub fn pluginLoaded(v: *const View, dev: core.Id) bool {
+    const pp = v.plugin_params orelse return true;
+    const f = pp.loaded orelse return true;
+    return f(pp.ctx, dev);
+}
+
 fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Device, col: LK.Opts) void {
     const t = &v.tok;
     const k = &v.lk;
     const pl = &dev.plugin;
+    if (!pluginLoaded(v, dev.id)) return missingBody(v, tr, dev, col);
     // geometry == pluginParts: sandbox/editor at the right of the first row, grid 30 below
     const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 12 });
     defer k.end();
@@ -674,6 +685,21 @@ fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Devic
         const start = v.param_scroll * rows;
         k.textOpts(k.fmt("{d}-{d} of {d} (scroll)", .{ start + 1, @min(n, start + page), n }), .{ .face = .micro, .color = t.text_dim }, .{ .floating = .{ .parent_anchor = .{ 0, 1 }, .self_anchor = .{ 0, 1 }, .offset = .{ 12, -1 } } });
     }
+}
+
+/// A plug-in device whose plug-in is not running: say so instead of showing editor controls.
+fn missingBody(v: *View, tr: *const core.Track, dev: *const core.Device, col: LK.Opts) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const pl = &dev.plugin;
+    const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 8 });
+    defer k.end();
+    k.text(deviceName(dev), .{ .face = .sm, .color = t.text_primary });
+    k.box(.{ .id = k.fmt("{s}.missing", .{did}), .role = "status", .name = "Plug-in not available", .value = k.fmt("{{\"format\":\"{s}\",\"uid\":\"{s}\",\"state_saved\":{}}}", .{ @tagName(pl.format), pl.uid.slice(), pl.state_path.len > 0 }), .w = .grow, .h = .fit, .dir = .column, .gap = 6, .pad = .{ .l = 10, .r = 10, .t = 10, .b = 10 }, .bg = t.surface_raised, .radius = t.radius_sm });
+    defer k.end();
+    k.text(k.fmt("{s} is not installed on this Mac", .{deviceName(dev)}), .{ .face = .sm, .color = t.state_warn });
+    k.text(k.fmt("{s} {s}", .{ @tagName(pl.format), pl.uid.slice() }), .{ .face = .micro, .color = t.text_dim });
+    k.text(if (pl.state_path.len > 0) "Its settings are kept in the project and load once it is installed." else "Install it, then reopen the project.", .{ .face = .micro, .color = t.text_secondary });
 }
 
 // ------------------------------------------------------------------ M5 FX
