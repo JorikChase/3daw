@@ -277,6 +277,11 @@ pub const Clip = struct {
     fade_shape: FadeShape = .equal_power,
     /// M4 stretch: warp on/off, mode, transpose/detune (markers live in `Track.warp_markers`).
     warp: Warp = .{},
+    /// Linked clips (D69): content key. `none` = the clip's own id. A key with a `ClipSource`
+    /// is shared by every clip carrying it (see the Linked clips + playlists block).
+    link: Id = none,
+    /// Playlists (D69): the alternate playlist (take lane) holding the clip; `none` = main.
+    lane: Id = none,
 };
 
 // ---- M3 (D51, D52): parameters as first-class targets, automation, modulators.
@@ -433,6 +438,13 @@ pub const Track = struct {
     /// The group track this one sums into (`none` = the master).
     parent: Id = none,
     sends: [max_sends]Send = @splat(.{}),
+    // ---- Linked clips + playlists (D69, A54)
+    /// Alternate playlists (Pro Tools) = take lanes (Live); the main playlist is implicit.
+    playlists: std.ArrayList(Playlist) = .empty,
+    /// Show the alternate playlists as lanes under the track.
+    show_lanes: bool = false,
+    /// Clip gain envelope breakpoints (A54), keyed by clip content key.
+    gain_points: std.ArrayList(GainPoint) = .empty,
 
     pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
         t.clips.deinit(gpa);
@@ -445,6 +457,8 @@ pub const Track = struct {
         t.midi_clips.deinit(gpa);
         t.notes.deinit(gpa);
         t.warp_markers.deinit(gpa);
+        t.playlists.deinit(gpa);
+        t.gain_points.deinit(gpa);
     }
 
     /// Deep copy of every list.
@@ -460,6 +474,8 @@ pub const Track = struct {
         n.midi_clips = .empty;
         n.notes = .empty;
         n.warp_markers = .empty;
+        n.playlists = .empty;
+        n.gain_points = .empty;
         errdefer n.deinitLists(gpa);
         n.clips = try t.clips.clone(gpa);
         n.devices = try t.devices.clone(gpa);
@@ -471,6 +487,8 @@ pub const Track = struct {
         n.midi_clips = try t.midi_clips.clone(gpa);
         n.notes = try t.notes.clone(gpa);
         n.warp_markers = try t.warp_markers.clone(gpa);
+        n.playlists = try t.playlists.clone(gpa);
+        n.gain_points = try t.gain_points.clone(gpa);
         return n;
     }
 };
@@ -611,6 +629,21 @@ pub const Command = union(enum) {
     /// D19 sound-goodizer: Multiband → Saturator → EQ (air) → Limiter + an "Amount" macro routed
     /// to them, one undo step. `created` = the macro modulator.
     add_goodizer: fx_cmd.AddGoodizer,
+    // ---- Linked clips + playlists (D69, A54); payloads in `link_cmd`
+    duplicate_clip: link_cmd.DuplicateClip,
+    make_clip_unique: link_cmd.MakeClipUnique,
+    add_playlist: link_cmd.AddPlaylist,
+    remove_playlist: link_cmd.RemovePlaylist,
+    rename_playlist: link_cmd.RenamePlaylist,
+    rate_playlist: link_cmd.RatePlaylist,
+    swap_playlist: link_cmd.SwapPlaylist,
+    comp_playlist: link_cmd.CompPlaylist,
+    set_clip_lane: link_cmd.SetClipLane,
+    set_track_lanes_shown: link_cmd.SetTrackLanesShown,
+    add_gain_point: link_cmd.AddGainPoint,
+    move_gain_point: link_cmd.MoveGainPoint,
+    remove_gain_point: link_cmd.RemoveGainPoint,
+    clear_gain_points: link_cmd.ClearGainPoints,
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -626,6 +659,8 @@ pub const Project = struct {
     view_mode: ViewMode = .rainbow, // D28 default
     tracks: std.ArrayList(Track) = .empty,
     media: std.ArrayList(Media) = .empty,
+    /// Linked clips (D69): the pool of shared clip content (one entry per link group).
+    sources: std.ArrayList(ClipSource) = .empty,
     next_id: Id = 1,
     /// Bumped on every successful apply; the engine and UI use it to see staleness.
     revision: u64 = 0,
@@ -634,16 +669,19 @@ pub const Project = struct {
         for (p.tracks.items) |*t| t.deinitLists(gpa);
         p.tracks.deinit(gpa);
         p.media.deinit(gpa);
+        p.sources.deinit(gpa);
         p.* = undefined;
     }
 
     pub fn clone(p: *const Project, gpa: std.mem.Allocator) !Project {
         var c = p.*;
         c.tracks = .empty;
-        c.media = try p.media.clone(gpa);
-        errdefer c.media.deinit(gpa);
-        try c.tracks.ensureTotalCapacity(gpa, p.tracks.items.len);
+        c.media = .empty;
+        c.sources = .empty;
         errdefer c.deinit(gpa);
+        c.media = try p.media.clone(gpa);
+        c.sources = try p.sources.clone(gpa);
+        try c.tracks.ensureTotalCapacity(gpa, p.tracks.items.len);
         for (p.tracks.items) |*t| c.tracks.appendAssumeCapacity(try t.cloneLists(gpa));
         return c;
     }
@@ -870,6 +908,10 @@ pub const Project = struct {
             .remove_track => |a| {
                 const i = p.trackIndex(a.track) orelse return error.NotFound;
                 if (p.tracks.items[i].role == .main) return error.BadValue;
+                // Linked clips: content homed here whose key has instances elsewhere moves first
+                p.tracks.items[i].clips.clearRetainingCapacity();
+                p.tracks.items[i].midi_clips.clearRetainingCapacity();
+                try normalizeLinks(p, gpa);
                 var t = p.tracks.orderedRemove(i);
                 p.detachMixer(t.id, t.parent);
                 p.purgeTargets(t.id);
@@ -924,6 +966,7 @@ pub const Project = struct {
                 const dst = p.trackIndex(a.track) orelse return error.NotFound;
                 var c = p.tracks.items[loc.track].clips.items[loc.clip];
                 c.start = a.start;
+                if (dst != loc.track) c.lane = none; // playlists are per track
                 if (dst == loc.track) {
                     p.tracks.items[dst].clips.items[loc.clip] = c;
                 } else {
@@ -946,6 +989,10 @@ pub const Project = struct {
                     while (mi < src.warp_markers.items.len) {
                         if (src.warp_markers.items[mi].clip == a.clip) d.warp_markers.appendAssumeCapacity(src.warp_markers.orderedRemove(mi)) else mi += 1;
                     }
+                    var gi: usize = 0; // A54: gain points too
+                    while (gi < src.gain_points.items.len) {
+                        if (src.gain_points.items[gi].clip == a.clip) try d.gain_points.append(gpa, src.gain_points.orderedRemove(gi)) else gi += 1;
+                    }
                 }
             },
             .trim_clip => |a| {
@@ -961,6 +1008,7 @@ pub const Project = struct {
                 if (!(a.db >= -150 and a.db <= 24)) return error.BadValue;
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
                 p.tracks.items[loc.track].clips.items[loc.clip].gain_db = a.db;
+                pushShared(p, &p.tracks.items[loc.track].clips.items[loc.clip]);
             },
             .rename_clip => |a| {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
@@ -969,12 +1017,12 @@ pub const Project = struct {
             .remove_clip => |a| {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
                 const t = &p.tracks.items[loc.track];
-                _ = t.clips.orderedRemove(loc.clip);
+                const rc = t.clips.orderedRemove(loc.clip);
                 var li: usize = 0;
                 while (li < t.lanes.items.len) {
                     if (t.lanes.items[li].clip == a.clip) _ = t.lanes.orderedRemove(li) else li += 1;
                 }
-                removeMarkersOf(t, a.clip); // M4 stretch
+                dropIfOrphan(p, contentKey(rc.link, rc.id)); // M4 stretch markers, A54 gain points
             },
             .set_clip_fades => |a| {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
@@ -983,6 +1031,7 @@ pub const Project = struct {
                 c.fade_in = a.fade_in;
                 c.fade_out = a.fade_out;
                 c.fade_shape = a.shape;
+                pushShared(p, c);
             },
 
             .add_device => |a| {
@@ -1278,6 +1327,7 @@ pub const Project = struct {
                 d.sidechain = a.track;
             },
             .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
+            .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points => out = try applyLinks(p, gpa, cmd),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -1287,6 +1337,7 @@ pub const Project = struct {
                 },
             },
         }
+        try normalizeLinks(p, gpa); // Linked clips + playlists: GC, fan-out, content homes
         p.revision += 1;
         return out;
     }
@@ -1366,6 +1417,10 @@ pub const MidiClip = struct {
     /// Ticks into the note content that play at `start` (left trim keeps notes in place).
     offset: Tick = 0,
     mute: bool = false,
+    /// Linked clips (D69): content key for `Note.clip` (`none` = the clip's own id).
+    link: Id = none,
+    /// Playlists (D69): alternate playlist (take lane) holding the clip; `none` = main.
+    lane: Id = none,
 };
 
 pub const max_bend_st: f32 = 48;
@@ -1498,6 +1553,7 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
                 const d = &p.tracks.items[dst];
                 var c = src.midi_clips.items[loc.index];
                 c.start = a.start;
+                c.lane = none; // playlists are per track
                 var n: usize = 0;
                 for (src.notes.items) |x| n += @intFromBool(x.clip == a.clip);
                 try d.midi_clips.ensureUnusedCapacity(gpa, 1);
@@ -1530,14 +1586,16 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
         .remove_midi_clip => |a| {
             const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
             const t = &p.tracks.items[loc.track];
-            _ = t.midi_clips.orderedRemove(loc.index);
-            removeNotesOf(t, a.clip);
+            const rc = t.midi_clips.orderedRemove(loc.index);
+            dropIfOrphan(p, contentKey(rc.link, rc.id)); // linked: notes stay while instances remain
         },
         .add_note => |a| {
             const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
             if (a.tick < 0 or a.length <= 0 or !validKey(a.key) or !(a.velocity > 0 and a.velocity <= 1)) return error.BadValue;
-            const n: Note = .{ .id = p.next_id, .clip = a.clip, .tick = a.tick, .length = a.length, .key = a.key, .velocity = a.velocity };
-            try p.tracks.items[loc.track].notes.append(gpa, n);
+            const mc = p.tracks.items[loc.track].midi_clips.items[loc.index];
+            const key = contentKey(mc.link, mc.id); // linked clips share their notes
+            const n: Note = .{ .id = p.next_id, .clip = key, .tick = a.tick, .length = a.length, .key = a.key, .velocity = a.velocity };
+            try p.tracks.items[homeTrack(p, key) orelse loc.track].notes.append(gpa, n);
             p.next_id += 1;
             out.created = n.id;
         },
@@ -1658,11 +1716,13 @@ fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!App
             const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
             if (a.notes.len == 0 or a.notes.len > max_batch_notes) return error.BadValue;
             for (a.notes) |n| if (n.tick < 0 or n.length <= 0 or !validKey(n.key) or !(n.velocity > 0 and n.velocity <= 1)) return error.BadValue;
-            const t = &p.tracks.items[loc.track];
+            const mc = p.tracks.items[loc.track].midi_clips.items[loc.index];
+            const key = contentKey(mc.link, mc.id); // linked clips share their notes
+            const t = &p.tracks.items[homeTrack(p, key) orelse loc.track];
             try t.notes.ensureUnusedCapacity(gpa, a.notes.len);
             out.created = p.next_id;
             for (a.notes) |n| {
-                t.notes.appendAssumeCapacity(.{ .id = p.next_id, .clip = a.clip, .tick = n.tick, .length = n.length, .key = n.key, .velocity = n.velocity });
+                t.notes.appendAssumeCapacity(.{ .id = p.next_id, .clip = key, .tick = n.tick, .length = n.length, .key = n.key, .velocity = n.velocity });
                 p.next_id += 1;
             }
         },
@@ -1695,7 +1755,7 @@ fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!App
                 const loc = findNote(p, id).?;
                 const t = &p.tracks.items[loc.track];
                 const n = &t.notes.items[loc.index];
-                const cl = findMidiClip(p, n.clip) orelse continue;
+                const cl = contentMidiClip(p, n.clip) orelse continue;
                 const c = p.tracks.items[cl.track].midi_clips.items[cl.index];
                 const origin = c.start - c.offset; // song tick of content tick 0
                 const end = n.tick + n.length;
@@ -1834,26 +1894,28 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
     switch (cmd) {
         .set_clip_warp => |a| {
             const loc = p.findClip(a.clip) orelse return error.NotFound;
-            const t = &p.tracks.items[loc.track];
-            const c = &t.clips.items[loc.clip];
+            const c = &p.tracks.items[loc.track].clips.items[loc.clip];
+            const key = contentKey(c.link, c.id); // linked clips share their markers
+            const t = &p.tracks.items[homeTrack(p, key) orelse loc.track];
             if (a.on) {
                 var n: usize = 0;
-                for (t.warp_markers.items) |m| n += @intFromBool(m.clip == a.clip);
+                for (t.warp_markers.items) |m| n += @intFromBool(m.clip == key);
                 if (n < 2) {
                     // keep the clip sounding as now: the source at its own speed at this tempo
                     const m = p.findMedia(c.media) orelse return error.NotFound;
                     if (m.frames == 0 or !(m.sample_rate > 0)) return error.BadValue;
-                    removeMarkersOf(t, a.clip);
+                    removeMarkersOf(t, key);
                     const secs = @as(f64, @floatFromInt(m.frames)) / m.sample_rate;
                     const end_tick: Tick = @intFromFloat(@round(secs * p.tempo_bpm / 60 * @as(f64, @floatFromInt(time.ticks_per_quarter))));
                     if (end_tick <= 0) return error.BadValue;
                     try t.warp_markers.ensureUnusedCapacity(gpa, 2);
-                    t.warp_markers.appendAssumeCapacity(.{ .id = p.newId(), .clip = a.clip, .frame = 0, .tick = 0 });
-                    t.warp_markers.appendAssumeCapacity(.{ .id = p.newId(), .clip = a.clip, .frame = @intCast(m.frames), .tick = end_tick });
+                    t.warp_markers.appendAssumeCapacity(.{ .id = p.newId(), .clip = key, .frame = 0, .tick = 0 });
+                    t.warp_markers.appendAssumeCapacity(.{ .id = p.newId(), .clip = key, .frame = @intCast(m.frames), .tick = end_tick });
                 }
             }
             c.warp.on = a.on;
             c.warp.mode = a.mode;
+            pushShared(p, c);
         },
         .set_clip_pitch => |a| {
             if (a.transpose < -48 or a.transpose > 48 or !(a.detune >= -50 and a.detune <= 50)) return error.BadValue;
@@ -1861,13 +1923,16 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
             const c = &p.tracks.items[loc.track].clips.items[loc.clip];
             c.warp.transpose = a.transpose;
             c.warp.detune = a.detune;
+            pushShared(p, c);
         },
         .add_warp_marker => |a| {
             const loc = p.findClip(a.clip) orelse return error.NotFound;
-            const t = &p.tracks.items[loc.track];
-            if (!markerFits(t, a.clip, none, a.frame, a.tick)) return error.BadValue;
+            const c = &p.tracks.items[loc.track].clips.items[loc.clip];
+            const key = contentKey(c.link, c.id);
+            const t = &p.tracks.items[homeTrack(p, key) orelse loc.track];
+            if (!markerFits(t, key, none, a.frame, a.tick)) return error.BadValue;
             const id = p.newId();
-            try t.warp_markers.append(gpa, .{ .id = id, .clip = a.clip, .frame = a.frame, .tick = a.tick });
+            try t.warp_markers.append(gpa, .{ .id = id, .clip = key, .frame = a.frame, .tick = a.tick });
             out.created = id;
         },
         .move_warp_marker => |a| {
@@ -2725,4 +2790,925 @@ test "EQ v2: 24 bands, dynamic fields, config, external key and collision cleanu
     try testing.expectEqual(none, p.tracks.items[0].devices.items[0].sidechain);
     try testing.expectEqual(none, p.tracks.items[0].devices.items[0].eq_cfg.collide);
     try testing.expectEqual(EqPhase.linear, p.tracks.items[0].devices.items[0].eq_cfg.phase);
+}
+
+// ---- Linked clips + playlists -------------------------------------------------------------
+// D69 linked clips, playlists / take lanes and comping; A54 clip gain envelope.
+//
+// Linked clips. Every clip has a *content key*: `link` if set, else its own id. Notes
+// (`Note.clip`), warp markers (`WarpMarker.clip`) and gain breakpoints (`GainPoint.clip`) are
+// keyed by it, so clips with the same key play the same content and an edit through any of them
+// is an edit of all. A key with a `ClipSource` (the pool, `Project.sources`) is a link group; for
+// audio the source also holds the shared scalar fields (media, gain, fades, warp settings), which
+// are mirrored onto every instance (`normalizeLinks`) so the engine and UI read clips as before.
+// The key of the first linked clip is its own id, so linking never rewrites notes or markers, and
+// the key survives the removal of that clip. Instance fields: start, length, offset, name, colour,
+// mute, view mode, lane, pinned shaper lanes.
+//
+// Content lives on one *home* track per key: the track of the instance with the smallest id
+// (`normalizeLinks` moves it there after every command; collab's materialize uses the same rule).
+//
+// Playlists. A track's clips with `lane == none` are the main playlist (the one that plays).
+// `Track.playlists` are the alternates; their clips carry the playlist id in `lane`. Live take
+// lanes and Pro Tools playlists are the same thing here: alternates shown as lanes under the
+// track (`show_lanes`). Comping copies a range of a lane into the main playlist (one command).
+
+pub const ClipSource = struct {
+    id: Id,
+    kind: TrackKind = .audio,
+    /// Pool name (FL pattern name); informational.
+    name: Name = .{},
+    // shared audio content (mirrored onto every audio instance)
+    media: MediaId = 0,
+    gain_db: f32 = 0,
+    fade_in: Tick = 0,
+    fade_out: Tick = 0,
+    fade_shape: FadeShape = .equal_power,
+    warp: Warp = .{},
+};
+
+pub const Playlist = struct {
+    id: Id,
+    name: Name = .{},
+    /// Take rating, 0 = unrated, 1..5 (Pro Tools clip rating scale).
+    rating: u8 = 0,
+};
+
+/// A54: one breakpoint of a clip's gain envelope. `frame` is a source frame of the clip's media
+/// (so the envelope sticks to the audio through trims, tempo changes, warping and linking);
+/// `db` is added to the clip's static `gain_db` (the offset). Linear in dB between points; flat
+/// outside the first/last point; no points = static gain only.
+pub const GainPoint = struct {
+    id: Id,
+    clip: Id,
+    frame: i64,
+    db: f32,
+};
+
+pub const gain_point_min_db: f32 = -144;
+pub const gain_point_max_db: f32 = 36;
+
+pub const link_cmd = struct {
+    pub const DuplicateClip = struct {
+        clip: Id,
+        start: Tick,
+        track: Id = none,
+        linked: bool = true,
+        pub const docs = .{ .clip = "Audio or MIDI clip id.", .start = "Timeline position of the new clip (ticks).", .track = "Destination track (0 = same track).", .linked = "true: a linked instance sharing notes/warp/fades/gain with the original (edit one, edit all); false: an independent copy." };
+    };
+    pub const MakeClipUnique = struct {
+        clip: Id,
+        pub const docs = .{ .clip = "Linked audio or MIDI clip: gets its own copy of the shared content and leaves its link group." };
+    };
+    pub const AddPlaylist = struct {
+        track: Id,
+        name: Name = .{},
+        duplicate: bool = false,
+        pub const docs = .{ .track = "Track id.", .name = "Playlist / take lane name (default: '<track>.NN').", .duplicate = "Fill the new playlist with copies of the main playlist's clips (Pro Tools 'duplicate playlist'); else empty (Live 'add take lane')." };
+    };
+    pub const RemovePlaylist = struct { playlist: Id };
+    pub const RenamePlaylist = struct { playlist: Id, name: Name };
+    pub const RatePlaylist = struct {
+        playlist: Id,
+        rating: u8,
+        pub const docs = .{ .rating = "0 = unrated, 1..5." };
+    };
+    pub const SwapPlaylist = struct {
+        playlist: Id,
+        pub const docs = .{ .playlist = "Alternate playlist that becomes the main (playing) one; the current main material moves into it." };
+    };
+    pub const CompPlaylist = struct {
+        playlist: Id,
+        start: Tick,
+        end: Tick,
+        pub const docs = .{ .playlist = "Take lane / alternate playlist to comp from.", .start = "Range start (ticks).", .end = "Range end (ticks, > start). The main playlist's material in [start, end) is replaced by the lane's (copies; linked clips stay linked)." };
+    };
+    pub const SetClipLane = struct {
+        clip: Id,
+        lane: Id = none,
+        pub const docs = .{ .clip = "Audio or MIDI clip id.", .lane = "Playlist id on the clip's track (0 = main)." };
+    };
+    pub const SetTrackLanesShown = struct { track: Id, on: bool };
+    pub const AddGainPoint = struct {
+        clip: Id,
+        frame: i64,
+        db: f32,
+        pub const docs = .{ .clip = "Audio clip id.", .frame = "Source frame in the clip's media.", .db = "Envelope gain in dB (-144..36), added to the clip's static gain." };
+    };
+    pub const MoveGainPoint = struct { point: Id, frame: i64, db: f32 };
+    pub const RemoveGainPoint = struct { point: Id };
+    pub const ClearGainPoints = struct { clip: Id };
+};
+
+pub fn contentKey(link: Id, id: Id) Id {
+    return if (link != none) link else id;
+}
+
+pub fn findSource(p: *const Project, id: Id) ?usize {
+    if (id == none) return null;
+    for (p.sources.items, 0..) |s, i| if (s.id == id) return i;
+    return null;
+}
+
+pub fn findPlaylist(p: *const Project, id: Id) ?Project.ItemLoc {
+    return p.findIn("playlists", id);
+}
+
+pub fn findGainPoint(p: *const Project, id: Id) ?Project.ItemLoc {
+    return p.findIn("gain_points", id);
+}
+
+/// An audio or MIDI clip by id.
+pub const AnyClip = union(enum) { audio: Project.ClipLoc, midi: Project.ItemLoc };
+
+pub fn findAnyClip(p: *const Project, id: Id) ?AnyClip {
+    if (p.findClip(id)) |l| return .{ .audio = l };
+    if (findMidiClip(p, id)) |l| return .{ .midi = l };
+    return null;
+}
+
+/// Number of clips (audio + MIDI) whose content key is `key`.
+pub fn instanceCount(p: *const Project, key: Id) usize {
+    var n: usize = 0;
+    for (p.tracks.items) |t| {
+        for (t.clips.items) |c| n += @intFromBool(contentKey(c.link, c.id) == key);
+        for (t.midi_clips.items) |c| n += @intFromBool(contentKey(c.link, c.id) == key);
+    }
+    return n;
+}
+
+/// The link group size of clip `id` (audio or MIDI): 0 if the clip is not in a link group.
+/// The UI shows a link badge for 2 and more.
+pub fn linkCount(p: *const Project, id: Id) usize {
+    const link = switch (findAnyClip(p, id) orelse return 0) {
+        .audio => |l| p.tracks.items[l.track].clips.items[l.clip].link,
+        .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].link,
+    };
+    if (findSource(p, link) == null) return 0;
+    return instanceCount(p, link);
+}
+
+/// Track index holding the content (notes, markers, gain points) of key `key`: the track of the
+/// instance with the smallest id. Null if no clip has that key.
+pub fn homeTrack(p: *const Project, key: Id) ?usize {
+    var best: ?struct { id: Id, t: usize } = null;
+    for (p.tracks.items, 0..) |t, ti| {
+        for (t.clips.items) |c| if (contentKey(c.link, c.id) == key and (best == null or c.id < best.?.id)) {
+            best = .{ .id = c.id, .t = ti };
+        };
+        for (t.midi_clips.items) |c| if (contentKey(c.link, c.id) == key and (best == null or c.id < best.?.id)) {
+            best = .{ .id = c.id, .t = ti };
+        };
+    }
+    return if (best) |b| b.t else null;
+}
+
+/// The MIDI clip whose position defines content key `key` for song-time operations (quantise):
+/// the instance with the smallest id.
+pub fn contentMidiClip(p: *const Project, key: Id) ?Project.ItemLoc {
+    var best: ?Project.ItemLoc = null;
+    var best_id: Id = 0;
+    for (p.tracks.items, 0..) |t, ti| for (t.midi_clips.items, 0..) |c, ci| {
+        if (contentKey(c.link, c.id) == key and (best == null or c.id < best_id)) {
+            best = .{ .track = ti, .index = ci };
+            best_id = c.id;
+        }
+    };
+    return best;
+}
+
+/// Warp markers of audio clip `c` (wherever its content lives), sorted by tick. Caller frees.
+pub fn contentMarkers(gpa: std.mem.Allocator, p: *const Project, c: *const Clip) ![]WarpMarker {
+    const key = contentKey(c.link, c.id);
+    const ti = homeTrack(p, key) orelse return gpa.alloc(WarpMarker, 0);
+    return clipMarkers(gpa, &p.tracks.items[ti], key);
+}
+
+/// Gain breakpoints of audio clip `c`, sorted by frame. Caller frees.
+pub fn contentGainPoints(gpa: std.mem.Allocator, p: *const Project, c: *const Clip) ![]GainPoint {
+    var out: std.ArrayList(GainPoint) = .empty;
+    errdefer out.deinit(gpa);
+    const key = contentKey(c.link, c.id);
+    if (homeTrack(p, key)) |ti| for (p.tracks.items[ti].gain_points.items) |g| if (g.clip == key) try out.append(gpa, g);
+    std.mem.sort(GainPoint, out.items, {}, struct {
+        fn lt(_: void, a: GainPoint, b: GainPoint) bool {
+            return a.frame < b.frame or (a.frame == b.frame and a.id < b.id);
+        }
+    }.lt);
+    return out.toOwnedSlice(gpa);
+}
+
+/// Envelope gain in dB at source frame `frame` (sorted points; 0 with no points).
+pub fn gainEnvAt(pts: []const GainPoint, frame: f64) f32 {
+    if (pts.len == 0) return 0;
+    if (frame <= @as(f64, @floatFromInt(pts[0].frame))) return pts[0].db;
+    var i: usize = 0;
+    while (i + 1 < pts.len) : (i += 1) {
+        const f1: f64 = @floatFromInt(pts[i + 1].frame);
+        if (frame < f1) {
+            const f0: f64 = @floatFromInt(pts[i].frame);
+            if (f1 <= f0) return pts[i + 1].db;
+            const x = (frame - f0) / (f1 - f0);
+            return @floatCast(@as(f64, pts[i].db) + (@as(f64, pts[i + 1].db) - pts[i].db) * x);
+        }
+    }
+    return pts[pts.len - 1].db;
+}
+
+/// Content of key `key` (notes, markers, gain points) on every track.
+fn dropContent(p: *Project, key: Id) void {
+    for (p.tracks.items) |*t| {
+        removeNotesOf(t, key);
+        removeMarkersOf(t, key);
+        var i: usize = 0;
+        while (i < t.gain_points.items.len) {
+            if (t.gain_points.items[i].clip == key) _ = t.gain_points.orderedRemove(i) else i += 1;
+        }
+    }
+}
+
+/// After a clip with key `key` went away: drop the content if no clip uses the key any more.
+fn dropIfOrphan(p: *Project, key: Id) void {
+    if (instanceCount(p, key) == 0) dropContent(p, key);
+}
+
+/// Copy the content of key `from` to key `to` (new ids), onto track `ti`.
+fn copyContent(p: *Project, gpa: std.mem.Allocator, from: Id, to: Id, ti: usize) !void {
+    const home = homeTrack(p, from) orelse ti;
+    var notes: std.ArrayList(Note) = .empty;
+    defer notes.deinit(gpa);
+    var marks: std.ArrayList(WarpMarker) = .empty;
+    defer marks.deinit(gpa);
+    var gains: std.ArrayList(GainPoint) = .empty;
+    defer gains.deinit(gpa);
+    const h = &p.tracks.items[home];
+    for (h.notes.items) |n| if (n.clip == from) try notes.append(gpa, n);
+    for (h.warp_markers.items) |m| if (m.clip == from) try marks.append(gpa, m);
+    for (h.gain_points.items) |g| if (g.clip == from) try gains.append(gpa, g);
+    const t = &p.tracks.items[ti];
+    try t.notes.ensureUnusedCapacity(gpa, notes.items.len);
+    try t.warp_markers.ensureUnusedCapacity(gpa, marks.items.len);
+    try t.gain_points.ensureUnusedCapacity(gpa, gains.items.len);
+    for (notes.items) |n| {
+        var x = n;
+        x.id = p.newId();
+        x.clip = to;
+        t.notes.appendAssumeCapacity(x);
+    }
+    for (marks.items) |m| {
+        var x = m;
+        x.id = p.newId();
+        x.clip = to;
+        t.warp_markers.appendAssumeCapacity(x);
+    }
+    for (gains.items) |g| {
+        var x = g;
+        x.id = p.newId();
+        x.clip = to;
+        t.gain_points.appendAssumeCapacity(x);
+    }
+}
+
+fn sourceFromClip(c: *const Clip) ClipSource {
+    return .{ .id = contentKey(c.link, c.id), .kind = .audio, .name = c.name, .media = c.media, .gain_db = c.gain_db, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp };
+}
+
+/// An edit of shared fields through instance `c`: write them to its source (the fan-out in
+/// `normalizeLinks` then updates the other instances).
+fn pushShared(p: *Project, c: *const Clip) void {
+    const si = findSource(p, c.link) orelse return;
+    const s = &p.sources.items[si];
+    if (s.kind != .audio) return;
+    const name = s.name;
+    s.* = sourceFromClip(c);
+    s.name = name;
+}
+
+fn mirror(c: *Clip, s: *const ClipSource) void {
+    c.media = s.media;
+    c.gain_db = s.gain_db;
+    c.fade_in = s.fade_in;
+    c.fade_out = s.fade_out;
+    c.fade_shape = s.fade_shape;
+    c.warp = s.warp;
+}
+
+/// The invariants of linked content, restored after every command (and by collab's
+/// materialize / the project loader): sources without instances go, audio sources' shared fields
+/// are mirrored onto their instances, and the content of every linked key lives on its home
+/// track. Deterministic: depends only on the project state.
+pub fn normalizeLinks(p: *Project, gpa: std.mem.Allocator) !void {
+    var any = p.sources.items.len > 0;
+    if (!any) outer: for (p.tracks.items) |t| {
+        for (t.clips.items) |c| if (c.link != none) {
+            any = true;
+            break :outer;
+        };
+        for (t.midi_clips.items) |c| if (c.link != none) {
+            any = true;
+            break :outer;
+        };
+    };
+    if (!any) return;
+    const Home = struct { id: Id, track: usize };
+    var homes: std.AutoHashMapUnmanaged(Id, Home) = .empty;
+    defer homes.deinit(gpa);
+    for (p.tracks.items, 0..) |t, ti| {
+        for (t.clips.items) |c| if (c.link != none) {
+            const g = try homes.getOrPut(gpa, c.link);
+            if (!g.found_existing or c.id < g.value_ptr.id) g.value_ptr.* = .{ .id = c.id, .track = ti };
+        };
+        for (t.midi_clips.items) |c| if (c.link != none) {
+            const g = try homes.getOrPut(gpa, c.link);
+            if (!g.found_existing or c.id < g.value_ptr.id) g.value_ptr.* = .{ .id = c.id, .track = ti };
+        };
+    }
+    // an unlinked clip whose id is a key of others (cannot happen through commands; possible
+    // after a concurrent edit) competes for the home like any instance
+    if (homes.count() > 0) for (p.tracks.items, 0..) |t, ti| {
+        for (t.clips.items) |c| if (c.link == none) if (homes.getPtr(c.id)) |h| if (c.id < h.id) {
+            h.* = .{ .id = c.id, .track = ti };
+        };
+        for (t.midi_clips.items) |c| if (c.link == none) if (homes.getPtr(c.id)) |h| if (c.id < h.id) {
+            h.* = .{ .id = c.id, .track = ti };
+        };
+    };
+    var si: usize = 0;
+    while (si < p.sources.items.len) {
+        if (!homes.contains(p.sources.items[si].id)) _ = p.sources.orderedRemove(si) else si += 1;
+    }
+    for (p.sources.items) |*s| if (s.kind == .audio) for (p.tracks.items) |*t| for (t.clips.items) |*c| if (c.link == s.id) mirror(c, s);
+    for (p.tracks.items, 0..) |*t, ti| {
+        inline for (.{ "notes", "warp_markers", "gain_points" }) |field| {
+            var i: usize = 0;
+            while (i < @field(t, field).items.len) {
+                const x = @field(t, field).items[i];
+                if (homes.get(x.clip)) |h| if (h.track != ti) {
+                    try @field(p.tracks.items[h.track], field).append(gpa, x);
+                    _ = @field(t, field).orderedRemove(i);
+                    continue;
+                };
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Source frame at clip-relative tick `dt` of audio clip `c` (its left edge read through its
+/// warp markers when warped, else at the media's own speed at the project tempo).
+pub fn clipFrameAt(p: *const Project, gpa: std.mem.Allocator, c: *const Clip, dt: Tick) !u64 {
+    const m = p.findMedia(c.media) orelse return c.offset;
+    var f = @as(f64, @floatFromInt(c.offset)) + time.tickToSample(dt, p.tempo_bpm, m.sample_rate);
+    if (c.warp.on) {
+        const ms = try contentMarkers(gpa, p, c);
+        defer gpa.free(ms);
+        if (ms.len >= 2) f = warpFrameAt(ms, warpTickAt(ms, @floatFromInt(c.offset)) + @as(f64, @floatFromInt(dt)));
+    }
+    return @intFromFloat(std.math.clamp(@round(f), 0, @as(f64, @floatFromInt(m.frames))));
+}
+
+fn newClipLike(p: *Project, gpa: std.mem.Allocator, c: Clip, ti: usize, linked: bool) !Id {
+    var n = c;
+    n.id = p.newId();
+    if (linked) {
+        const key = contentKey(c.link, c.id);
+        if (findSource(p, key) == null) try p.sources.append(gpa, sourceFromClip(&c));
+        n.link = key;
+        // the original joins its own group
+        if (p.findClip(c.id)) |l| p.tracks.items[l.track].clips.items[l.clip].link = key;
+    } else {
+        n.link = none;
+        try copyContent(p, gpa, contentKey(c.link, c.id), n.id, ti);
+    }
+    try p.tracks.items[ti].clips.append(gpa, n);
+    return n.id;
+}
+
+fn newMidiClipLike(p: *Project, gpa: std.mem.Allocator, c: MidiClip, ti: usize, linked: bool) !Id {
+    var n = c;
+    n.id = p.newId();
+    if (linked) {
+        const key = contentKey(c.link, c.id);
+        if (findSource(p, key) == null) try p.sources.append(gpa, .{ .id = key, .kind = .midi, .name = c.name });
+        n.link = key;
+        if (findMidiClip(p, c.id)) |l| p.tracks.items[l.track].midi_clips.items[l.index].link = key;
+    } else {
+        n.link = none;
+        try copyContent(p, gpa, contentKey(c.link, c.id), n.id, ti);
+    }
+    try p.tracks.items[ti].midi_clips.append(gpa, n);
+    p.tracks.items[ti].kind = .midi;
+    return n.id;
+}
+
+/// Remove the main-playlist material of track `ti` in [s, e): clips inside go, clips across an
+/// edge are trimmed, a clip across the whole range is split (the right part is a new clip with
+/// the same content: a linked instance if the clip is linked, else a copy).
+fn clearRange(p: *Project, gpa: std.mem.Allocator, ti: usize, lane: Id, s: Tick, e: Tick) !void {
+    var i: usize = 0;
+    while (i < p.tracks.items[ti].clips.items.len) {
+        const c = p.tracks.items[ti].clips.items[i];
+        const ce = c.start + c.length;
+        if (c.lane != lane or ce <= s or c.start >= e) {
+            i += 1;
+            continue;
+        }
+        const key = contentKey(c.link, c.id);
+        if (c.start >= s and ce <= e) {
+            _ = p.tracks.items[ti].clips.orderedRemove(i);
+            var li: usize = 0;
+            const t = &p.tracks.items[ti];
+            while (li < t.lanes.items.len) {
+                if (t.lanes.items[li].clip == c.id) _ = t.lanes.orderedRemove(li) else li += 1;
+            }
+            dropIfOrphan(p, key);
+            continue;
+        }
+        if (c.start < s and ce > e) {
+            var right = c;
+            right.start = e;
+            right.length = ce - e;
+            right.offset = try clipFrameAt(p, gpa, &c, e - c.start);
+            right.fade_in = 0;
+            _ = try newClipLike(p, gpa, right, ti, findSource(p, c.link) != null);
+            const cc = &p.tracks.items[ti].clips.items[i];
+            cc.length = s - c.start;
+            cc.fade_out = 0;
+            cc.fade_in = @min(cc.fade_in, cc.length);
+        } else if (c.start < s) {
+            const cc = &p.tracks.items[ti].clips.items[i];
+            cc.length = s - c.start;
+            cc.fade_in = @min(cc.fade_in, cc.length);
+            cc.fade_out = @min(cc.fade_out, cc.length - cc.fade_in);
+        } else {
+            const off = try clipFrameAt(p, gpa, &c, e - c.start);
+            const cc = &p.tracks.items[ti].clips.items[i];
+            cc.offset = off;
+            cc.start = e;
+            cc.length = ce - e;
+            cc.fade_in = @min(cc.fade_in, cc.length);
+            cc.fade_out = @min(cc.fade_out, cc.length - cc.fade_in);
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < p.tracks.items[ti].midi_clips.items.len) {
+        const c = p.tracks.items[ti].midi_clips.items[i];
+        const ce = c.start + c.length;
+        if (c.lane != lane or ce <= s or c.start >= e) {
+            i += 1;
+            continue;
+        }
+        const key = contentKey(c.link, c.id);
+        if (c.start >= s and ce <= e) {
+            _ = p.tracks.items[ti].midi_clips.orderedRemove(i);
+            dropIfOrphan(p, key);
+            continue;
+        }
+        if (c.start < s and ce > e) {
+            var right = c;
+            right.start = e;
+            right.length = ce - e;
+            right.offset = c.offset + (e - c.start);
+            _ = try newMidiClipLike(p, gpa, right, ti, findSource(p, c.link) != null);
+            p.tracks.items[ti].midi_clips.items[i].length = s - c.start;
+        } else if (c.start < s) {
+            p.tracks.items[ti].midi_clips.items[i].length = s - c.start;
+        } else {
+            const cc = &p.tracks.items[ti].midi_clips.items[i];
+            cc.offset = c.offset + (e - c.start);
+            cc.start = e;
+            cc.length = ce - e;
+        }
+        i += 1;
+    }
+}
+
+/// Copy the part in [s, e) of every clip of playlist `lane` on track `ti` into the main playlist.
+fn copyRangeToMain(p: *Project, gpa: std.mem.Allocator, ti: usize, lane: Id, s: Tick, e: Tick) !void {
+    // snapshot first: new clips are appended to the lists being read
+    var audio: std.ArrayList(Clip) = .empty;
+    defer audio.deinit(gpa);
+    var midi: std.ArrayList(MidiClip) = .empty;
+    defer midi.deinit(gpa);
+    for (p.tracks.items[ti].clips.items) |c| if (c.lane == lane and c.start < e and c.start + c.length > s) try audio.append(gpa, c);
+    for (p.tracks.items[ti].midi_clips.items) |c| if (c.lane == lane and c.start < e and c.start + c.length > s) try midi.append(gpa, c);
+    for (audio.items) |c| {
+        var n = c;
+        const a = @max(s, c.start);
+        const b = @min(e, c.start + c.length);
+        n.offset = try clipFrameAt(p, gpa, &c, a - c.start);
+        n.start = a;
+        n.length = b - a;
+        n.lane = none;
+        if (a > c.start) n.fade_in = 0;
+        if (b < c.start + c.length) n.fade_out = 0;
+        n.fade_in = @min(n.fade_in, n.length);
+        n.fade_out = @min(n.fade_out, n.length - n.fade_in);
+        const linked = findSource(p, c.link) != null;
+        if (linked and (n.fade_in != c.fade_in or n.fade_out != c.fade_out)) {
+            // fades are shared in a link group: a comp piece with cut fades is a copy
+            _ = try newClipLike(p, gpa, n, ti, false);
+        } else _ = try newClipLike(p, gpa, n, ti, linked);
+    }
+    for (midi.items) |c| {
+        var n = c;
+        const a = @max(s, c.start);
+        const b = @min(e, c.start + c.length);
+        n.offset = c.offset + (a - c.start);
+        n.start = a;
+        n.length = b - a;
+        n.lane = none;
+        _ = try newMidiClipLike(p, gpa, n, ti, findSource(p, c.link) != null);
+    }
+}
+
+fn playlistName(p: *const Project, t: *const Track) Name {
+    var buf: [48]u8 = undefined;
+    var n: usize = t.playlists.items.len + 2;
+    while (true) : (n += 1) {
+        const s = std.fmt.bufPrint(&buf, "{s}.{d:0>2}", .{ t.name.slice(), n - 1 }) catch return Name.from("Playlist");
+        var taken = false;
+        for (t.playlists.items) |pl| taken = taken or std.mem.eql(u8, pl.name.slice(), s);
+        if (!taken) return Name.from(s);
+    }
+    _ = p;
+}
+
+fn applyLinks(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+    var out: Applied = .{};
+    switch (cmd) {
+        .duplicate_clip => |a| {
+            const any = findAnyClip(p, a.clip) orelse return error.NotFound;
+            switch (any) {
+                .audio => |l| {
+                    const ti = if (a.track == none) l.track else p.trackIndex(a.track) orelse return error.NotFound;
+                    var c = p.tracks.items[l.track].clips.items[l.clip];
+                    c.start = a.start;
+                    if (ti != l.track) c.lane = none;
+                    out.created = try newClipLike(p, gpa, c, ti, a.linked);
+                },
+                .midi => |l| {
+                    if (a.start < 0) return error.BadValue;
+                    const ti = if (a.track == none) l.track else p.trackIndex(a.track) orelse return error.NotFound;
+                    var c = p.tracks.items[l.track].midi_clips.items[l.index];
+                    c.start = a.start;
+                    if (ti != l.track) c.lane = none;
+                    out.created = try newMidiClipLike(p, gpa, c, ti, a.linked);
+                },
+            }
+        },
+        .make_clip_unique => |a| {
+            const any = findAnyClip(p, a.clip) orelse return error.NotFound;
+            const link, const ti = switch (any) {
+                .audio => |l| .{ p.tracks.items[l.track].clips.items[l.clip].link, l.track },
+                .midi => |l| .{ p.tracks.items[l.track].midi_clips.items[l.index].link, l.track },
+            };
+            const si = findSource(p, link) orelse return error.BadValue; // not linked
+            if (instanceCount(p, link) <= 1) {
+                _ = p.sources.orderedRemove(si); // a group of one: just leave it
+            } else if (a.clip != link) {
+                try copyContent(p, gpa, link, a.clip, ti); // own id = own content key
+                switch (any) {
+                    .audio => |l| p.tracks.items[l.track].clips.items[l.clip].link = none,
+                    .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].link = none,
+                }
+            } else {
+                // the clip whose id is the group's key: its new content gets a new key with a
+                // source of its own (a group of one), so the key is a known entity for collab
+                const nk = p.newId();
+                var src = p.sources.items[si];
+                src.id = nk;
+                try p.sources.append(gpa, src);
+                try copyContent(p, gpa, link, nk, ti);
+                switch (any) {
+                    .audio => |l| p.tracks.items[l.track].clips.items[l.clip].link = nk,
+                    .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].link = nk,
+                }
+            }
+        },
+        .add_playlist => |a| {
+            const ti = p.trackIndex(a.track) orelse return error.NotFound;
+            const t = &p.tracks.items[ti];
+            const pl: Playlist = .{ .id = p.newId(), .name = if (a.name.len == 0) playlistName(p, t) else a.name };
+            try t.playlists.append(gpa, pl);
+            out.created = pl.id;
+            if (a.duplicate) {
+                var audio: std.ArrayList(Clip) = .empty;
+                defer audio.deinit(gpa);
+                var midi: std.ArrayList(MidiClip) = .empty;
+                defer midi.deinit(gpa);
+                for (p.tracks.items[ti].clips.items) |c| if (c.lane == none) try audio.append(gpa, c);
+                for (p.tracks.items[ti].midi_clips.items) |c| if (c.lane == none) try midi.append(gpa, c);
+                for (audio.items) |c| {
+                    var n = c;
+                    n.lane = pl.id;
+                    _ = try newClipLike(p, gpa, n, ti, findSource(p, c.link) != null);
+                }
+                for (midi.items) |c| {
+                    var n = c;
+                    n.lane = pl.id;
+                    _ = try newMidiClipLike(p, gpa, n, ti, findSource(p, c.link) != null);
+                }
+            }
+        },
+        .remove_playlist => |a| {
+            const loc = findPlaylist(p, a.playlist) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            _ = t.playlists.orderedRemove(loc.index);
+            var keys: std.ArrayList(Id) = .empty;
+            defer keys.deinit(gpa);
+            var i: usize = 0;
+            while (i < t.clips.items.len) {
+                const c = t.clips.items[i];
+                if (c.lane == a.playlist) {
+                    try keys.append(gpa, contentKey(c.link, c.id));
+                    var li: usize = 0;
+                    while (li < t.lanes.items.len) {
+                        if (t.lanes.items[li].clip == c.id) _ = t.lanes.orderedRemove(li) else li += 1;
+                    }
+                    _ = t.clips.orderedRemove(i);
+                } else i += 1;
+            }
+            i = 0;
+            while (i < t.midi_clips.items.len) {
+                const c = t.midi_clips.items[i];
+                if (c.lane == a.playlist) {
+                    try keys.append(gpa, contentKey(c.link, c.id));
+                    _ = t.midi_clips.orderedRemove(i);
+                } else i += 1;
+            }
+            for (keys.items) |k| dropIfOrphan(p, k);
+        },
+        .rename_playlist => |a| {
+            const loc = findPlaylist(p, a.playlist) orelse return error.NotFound;
+            p.tracks.items[loc.track].playlists.items[loc.index].name = a.name;
+        },
+        .rate_playlist => |a| {
+            if (a.rating > 5) return error.BadValue;
+            const loc = findPlaylist(p, a.playlist) orelse return error.NotFound;
+            p.tracks.items[loc.track].playlists.items[loc.index].rating = a.rating;
+        },
+        .swap_playlist => |a| {
+            const loc = findPlaylist(p, a.playlist) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            for (t.clips.items) |*c| {
+                if (c.lane == none) c.lane = a.playlist else if (c.lane == a.playlist) c.lane = none;
+            }
+            for (t.midi_clips.items) |*c| {
+                if (c.lane == none) c.lane = a.playlist else if (c.lane == a.playlist) c.lane = none;
+            }
+        },
+        .comp_playlist => |a| {
+            if (a.end <= a.start) return error.BadValue;
+            const loc = findPlaylist(p, a.playlist) orelse return error.NotFound;
+            try clearRange(p, gpa, loc.track, none, a.start, a.end);
+            try copyRangeToMain(p, gpa, loc.track, a.playlist, a.start, a.end);
+        },
+        .set_clip_lane => |a| {
+            const any = findAnyClip(p, a.clip) orelse return error.NotFound;
+            const ti = switch (any) {
+                .audio => |l| l.track,
+                .midi => |l| l.track,
+            };
+            if (a.lane != none) {
+                const pl = findPlaylist(p, a.lane) orelse return error.NotFound;
+                if (pl.track != ti) return error.BadValue;
+            }
+            switch (any) {
+                .audio => |l| p.tracks.items[l.track].clips.items[l.clip].lane = a.lane,
+                .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].lane = a.lane,
+            }
+        },
+        .set_track_lanes_shown => |a| (p.findTrack(a.track) orelse return error.NotFound).show_lanes = a.on,
+        .add_gain_point => |a| {
+            const l = p.findClip(a.clip) orelse return error.NotFound;
+            if (!(a.db >= gain_point_min_db and a.db <= gain_point_max_db)) return error.BadValue;
+            const c = p.tracks.items[l.track].clips.items[l.clip];
+            const key = contentKey(c.link, c.id);
+            const ti = homeTrack(p, key) orelse l.track;
+            const id = p.newId();
+            try p.tracks.items[ti].gain_points.append(gpa, .{ .id = id, .clip = key, .frame = a.frame, .db = a.db });
+            out.created = id;
+        },
+        .move_gain_point => |a| {
+            const l = findGainPoint(p, a.point) orelse return error.NotFound;
+            if (!(a.db >= gain_point_min_db and a.db <= gain_point_max_db)) return error.BadValue;
+            const g = &p.tracks.items[l.track].gain_points.items[l.index];
+            g.frame = a.frame;
+            g.db = a.db;
+        },
+        .remove_gain_point => |a| {
+            const l = findGainPoint(p, a.point) orelse return error.NotFound;
+            _ = p.tracks.items[l.track].gain_points.orderedRemove(l.index);
+        },
+        .clear_gain_points => |a| {
+            const l = p.findClip(a.clip) orelse return error.NotFound;
+            const c = p.tracks.items[l.track].clips.items[l.clip];
+            const key = contentKey(c.link, c.id);
+            for (p.tracks.items) |*t| {
+                var i: usize = 0;
+                while (i < t.gain_points.items.len) {
+                    if (t.gain_points.items[i].clip == key) _ = t.gain_points.orderedRemove(i) else i += 1;
+                }
+            }
+        },
+        else => unreachable,
+    }
+    return out;
+}
+
+fn notesOfKey(p: *const Project, key: Id) usize {
+    var n: usize = 0;
+    for (p.tracks.items) |t| for (t.notes.items) |x| {
+        n += @intFromBool(x.clip == key);
+    };
+    return n;
+}
+
+test "linked clips: MIDI notes shared across tracks, make unique, removal keeps content, undo" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    const t1 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("a"), .kind = .midi } }, 0)).created;
+    const t2 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("b"), .kind = .midi } }, 0)).created;
+    const a = (try h.do(gpa, &p, .{ .add_midi_clip = .{ .track = t1, .start = 0, .length = 4 * q } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .add_note = .{ .clip = a, .tick = 0, .length = q, .key = 60 } }, 0);
+    const b = (try h.do(gpa, &p, .{ .duplicate_clip = .{ .clip = a, .start = 8 * q, .track = t2 } }, 0)).created;
+    try testing.expectEqual(@as(usize, 2), linkCount(&p, a));
+    try testing.expectEqual(@as(usize, 2), linkCount(&p, b));
+    try testing.expectEqual(@as(usize, 1), p.sources.items.len);
+    // a note added through b is a note of a (content key = a's id, home = a's track)
+    _ = try h.do(gpa, &p, .{ .add_notes = .{ .clip = b, .notes = &.{.{ .tick = q, .length = q, .key = 64 }} } }, 0);
+    try testing.expectEqual(@as(usize, 2), notesOfKey(&p, a));
+    try testing.expectEqual(@as(usize, 2), p.findTrack(t1).?.notes.items.len);
+    // a plain copy is independent
+    const c = (try h.do(gpa, &p, .{ .duplicate_clip = .{ .clip = b, .start = 16 * q, .linked = false } }, 0)).created;
+    try testing.expectEqual(@as(usize, 0), linkCount(&p, c));
+    try testing.expectEqual(@as(usize, 2), notesOfKey(&p, c));
+    // removing a (the key's original) keeps the notes for b; they move to b's track
+    _ = try h.do(gpa, &p, .{ .remove_midi_clip = .{ .clip = a } }, 0);
+    try testing.expectEqual(@as(usize, 2), notesOfKey(&p, a));
+    try testing.expectEqual(@as(usize, 0), p.findTrack(t1).?.notes.items.len);
+    try testing.expectEqual(@as(usize, 1), linkCount(&p, b)); // group of one
+    // a third instance, then make b unique: b gets its own notes, the group keeps the old ones
+    const d = (try h.do(gpa, &p, .{ .duplicate_clip = .{ .clip = b, .start = 24 * q } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .make_clip_unique = .{ .clip = b } }, 0);
+    try testing.expectEqual(@as(usize, 0), linkCount(&p, b));
+    try testing.expectEqual(@as(usize, 2), notesOfKey(&p, b));
+    try testing.expectEqual(@as(usize, 2), notesOfKey(&p, a)); // d still plays them
+    try testing.expectEqual(a, p.findTrack(t2).?.midi_clips.items[findMidiClip(&p, d).?.index].link);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .make_clip_unique = .{ .clip = b } }));
+    // quantise through the group's content (its clip a is gone) still works
+    const nid = p.findTrack(t2).?.notes.items[0].id;
+    _ = try h.do(gpa, &p, .{ .quantize_notes = .{ .notes = &.{nid}, .grid = q } }, 0);
+    // last instance gone: content and source go too
+    _ = try h.do(gpa, &p, .{ .remove_midi_clip = .{ .clip = d } }, 0);
+    try testing.expectEqual(@as(usize, 0), notesOfKey(&p, a));
+    try testing.expectEqual(@as(usize, 0), p.sources.items.len);
+    while (try h.undo(gpa, &p)) {}
+    try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
+}
+
+test "linked clips: audio fades, gain, warp and markers are shared; track removal rehomes" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("a") } })).created;
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("b") } })).created;
+    _ = try p.addMedia(gpa, "media/x.wav", 48_000, 2, 96_000);
+    const a = (try p.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = 0, .length = time.quarters(4) } })).created;
+    const b = (try p.apply(gpa, .{ .duplicate_clip = .{ .clip = a, .start = time.quarters(8), .track = t2 } })).created;
+    _ = try p.apply(gpa, .{ .set_clip_fades = .{ .clip = b, .fade_in = 100, .fade_out = 200, .shape = .s_curve } });
+    _ = try p.apply(gpa, .{ .set_clip_gain = .{ .clip = b, .db = -6 } });
+    _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = b, .on = true, .mode = .beats } });
+    const ca = p.tracks.items[0].clips.items[0];
+    try testing.expectEqual(@as(Tick, 100), ca.fade_in);
+    try testing.expectEqual(FadeShape.s_curve, ca.fade_shape);
+    try testing.expectEqual(@as(f32, -6), ca.gain_db);
+    try testing.expect(ca.warp.on and ca.warp.mode == .beats);
+    // markers live on a's track (smallest id) keyed by a
+    try testing.expectEqual(@as(usize, 2), p.tracks.items[0].warp_markers.items.len);
+    const mb = try contentMarkers(gpa, &p, &p.tracks.items[1].clips.items[0]);
+    defer gpa.free(mb);
+    try testing.expectEqual(@as(usize, 2), mb.len);
+    _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = b, .frame = 48_000, .tick = time.quarters(2) } });
+    try testing.expectEqual(@as(usize, 3), p.tracks.items[0].warp_markers.items.len);
+    // instance fields stay per clip
+    _ = try p.apply(gpa, .{ .trim_clip = .{ .clip = b, .start = time.quarters(8), .length = time.quarters(2), .offset = 0 } });
+    try testing.expectEqual(time.quarters(4), p.tracks.items[0].clips.items[0].length);
+    // removing a's track moves the shared markers to b's track
+    _ = try p.apply(gpa, .{ .remove_track = .{ .track = t1 } });
+    try testing.expectEqual(@as(usize, 3), p.tracks.items[0].warp_markers.items.len);
+    try testing.expectEqual(@as(usize, 1), p.sources.items.len);
+    _ = try p.apply(gpa, .{ .make_clip_unique = .{ .clip = b } }); // group of one: just unlinked
+    try testing.expectEqual(@as(usize, 0), p.sources.items.len);
+    try testing.expectEqual(@as(usize, 3), p.tracks.items[0].warp_markers.items.len);
+    _ = try p.apply(gpa, .{ .remove_clip = .{ .clip = b } });
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].warp_markers.items.len);
+}
+
+test "playlists: duplicate, comp a range from a take lane, swap, rate, remove" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    const t = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Vox") } }, 0)).created;
+    _ = try p.addMedia(gpa, "media/x.wav", 48_000, 1, 48_000 * 60);
+    const m = (try h.do(gpa, &p, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 8 * q } }, 0)).created;
+    const pl = (try h.do(gpa, &p, .{ .add_playlist = .{ .track = t } }, 0)).created;
+    try testing.expectEqualStrings("Vox.01", p.tracks.items[0].playlists.items[0].name.slice());
+    // a take on the lane over beats 2..6
+    const take = (try h.do(gpa, &p, .{ .add_clip = .{ .track = t, .media = 1, .start = 2 * q, .length = 4 * q, .offset = 1000 } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .set_clip_lane = .{ .clip = take, .lane = pl } }, 0);
+    // comp beats 3..4 from the lane: main splits around it
+    _ = try h.do(gpa, &p, .{ .comp_playlist = .{ .playlist = pl, .start = 3 * q, .end = 4 * q } }, 0);
+    var main_n: usize = 0;
+    for (p.tracks.items[0].clips.items) |c| main_n += @intFromBool(c.lane == none);
+    try testing.expectEqual(@as(usize, 3), main_n);
+    const left = p.tracks.items[0].clips.items[p.findClip(m).?.clip];
+    try testing.expectEqual(3 * q, left.length);
+    // the comp piece reads the take one beat in: 1000 + 0.5 s at 120 bpm
+    var piece: ?Clip = null;
+    var right: ?Clip = null;
+    for (p.tracks.items[0].clips.items) |c| if (c.lane == none and c.id != m) {
+        if (c.start == 3 * q) piece = c else right = c;
+    };
+    try testing.expectEqual(@as(u64, 1000 + 24_000), piece.?.offset);
+    try testing.expectEqual(q, piece.?.length);
+    try testing.expectEqual(4 * q, right.?.start);
+    try testing.expectEqual(@as(u64, 4 * 24_000), right.?.offset);
+    // the lane is untouched
+    try testing.expectEqual(pl, p.tracks.items[0].clips.items[p.findClip(take).?.clip].lane);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .comp_playlist = .{ .playlist = pl, .start = q, .end = q } }));
+    _ = try h.do(gpa, &p, .{ .rate_playlist = .{ .playlist = pl, .rating = 4 } }, 0);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .rate_playlist = .{ .playlist = pl, .rating = 6 } }));
+    // swap: the take becomes main, the comp moves into the lane
+    _ = try h.do(gpa, &p, .{ .swap_playlist = .{ .playlist = pl } }, 0);
+    try testing.expectEqual(none, p.tracks.items[0].clips.items[p.findClip(take).?.clip].lane);
+    try testing.expectEqual(pl, p.tracks.items[0].clips.items[p.findClip(m).?.clip].lane);
+    // duplicate playlist copies the main material
+    const dup = (try h.do(gpa, &p, .{ .add_playlist = .{ .track = t, .duplicate = true, .name = Name.from("dup") } }, 0)).created;
+    var dn: usize = 0;
+    for (p.tracks.items[0].clips.items) |c| dn += @intFromBool(c.lane == dup);
+    try testing.expectEqual(@as(usize, 1), dn);
+    _ = try h.do(gpa, &p, .{ .remove_playlist = .{ .playlist = pl } }, 0);
+    try testing.expectEqual(@as(usize, 2), p.tracks.items[0].clips.items.len);
+    while (try h.undo(gpa, &p)) {}
+    try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
+}
+
+test "playlists: comping a MIDI take keeps linked content linked" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .kind = .midi } })).created;
+    const pl = (try p.apply(gpa, .{ .add_playlist = .{ .track = t } })).created;
+    const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 0, .length = 4 * q } })).created;
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 2 * q, .length = q, .key = 60 } });
+    const d = (try p.apply(gpa, .{ .duplicate_clip = .{ .clip = c, .start = 0 } })).created;
+    _ = try p.apply(gpa, .{ .set_clip_lane = .{ .clip = d, .lane = pl } });
+    _ = try p.apply(gpa, .{ .comp_playlist = .{ .playlist = pl, .start = q, .end = 3 * q } });
+    // main: [0,1) of c, [1,3) linked piece, [3,4) linked right part of c
+    var n: usize = 0;
+    for (p.tracks.items[0].midi_clips.items) |x| if (x.lane == none) {
+        n += 1;
+        try testing.expectEqual(c, x.link);
+        if (x.start == q) try testing.expectEqual(q, x.offset);
+    };
+    try testing.expectEqual(@as(usize, 3), n);
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].notes.items.len);
+    try testing.expectEqual(@as(usize, 4), linkCount(&p, c));
+}
+
+test "A54 gain envelope: points by source frame, shared by links, interpolation" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("a") } })).created;
+    _ = try p.addMedia(gpa, "media/x.wav", 48_000, 1, 96_000);
+    const a = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = time.quarters(4) } })).created;
+    const b = (try p.apply(gpa, .{ .duplicate_clip = .{ .clip = a, .start = time.quarters(4) } })).created;
+    _ = try p.apply(gpa, .{ .add_gain_point = .{ .clip = b, .frame = 48_000, .db = -12 } });
+    const g0 = (try p.apply(gpa, .{ .add_gain_point = .{ .clip = a, .frame = 0, .db = 0 } })).created;
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_gain_point = .{ .clip = a, .frame = 0, .db = 40 } }));
+    const pts = try contentGainPoints(gpa, &p, &p.tracks.items[0].clips.items[1]);
+    defer gpa.free(pts);
+    try testing.expectEqual(@as(usize, 2), pts.len);
+    try testing.expectEqual(@as(f32, -6), gainEnvAt(pts, 24_000));
+    try testing.expectEqual(@as(f32, -12), gainEnvAt(pts, 90_000));
+    try testing.expectEqual(@as(f32, 0), gainEnvAt(pts, -5));
+    _ = try p.apply(gpa, .{ .move_gain_point = .{ .point = g0, .frame = 0, .db = 6 } });
+    _ = try p.apply(gpa, .{ .make_clip_unique = .{ .clip = b } });
+    try testing.expectEqual(@as(usize, 4), p.tracks.items[0].gain_points.items.len);
+    _ = try p.apply(gpa, .{ .clear_gain_points = .{ .clip = b } });
+    try testing.expectEqual(@as(usize, 2), p.tracks.items[0].gain_points.items.len);
+    _ = try p.apply(gpa, .{ .remove_clip = .{ .clip = a } });
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].gain_points.items.len);
 }

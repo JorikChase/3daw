@@ -745,8 +745,12 @@ pub const offline_block = 4096;
 pub fn projectEnd(p: *const core.Project) core.Tick {
     var e: core.Tick = 0;
     for (p.tracks.items) |t| {
-        for (t.clips.items) |c| e = @max(e, c.start + c.length);
-        for (t.midi_clips.items) |c| e = @max(e, c.start + c.length);
+        for (t.clips.items) |c| if (c.lane == core.project.none) {
+            e = @max(e, c.start + c.length);
+        };
+        for (t.midi_clips.items) |c| if (c.lane == core.project.none) {
+            e = @max(e, c.start + c.length);
+        };
     }
     return e;
 }

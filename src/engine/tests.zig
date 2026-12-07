@@ -2014,3 +2014,74 @@ test "Reverb: on a return (wet only by default), automated Space + LFO on Charac
     // meters: wet level is live
     try testing.expect(e.slots.fxs.find(dev).?.grDb()[0] > -120);
 }
+
+// ---- Linked clips + playlists (D69, A54)
+
+test "A54 clip gain envelope: dB-linear breakpoints on source frames, × static gain, realtime == offline" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    @memset(x, 0.5);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const center = dsp.panGain(0)[0];
+    _ = try s.p.apply(gpa, .{ .set_clip_gain = .{ .clip = s.clip, .db = -6 } });
+    _ = try s.p.apply(gpa, .{ .add_gain_point = .{ .clip = s.clip, .frame = 12_000, .db = 0 } });
+    _ = try s.p.apply(gpa, .{ .add_gain_point = .{ .clip = s.clip, .frame = 24_000, .db = -20 } });
+    const out = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (out) |c| gpa.free(c);
+    var worst: f64 = 0;
+    for (out[0], 0..) |v, i| {
+        const f: f64 = @floatFromInt(i);
+        const db: f64 = if (f <= 12_000) 0 else if (f >= 24_000) -20 else -20 * (f - 12_000) / 12_000;
+        const want = 0.5 * center * std.math.pow(f64, 10, (db - 6) / 20);
+        worst = @max(worst, @abs(@as(f64, v) - want));
+    }
+    try testing.expect(dbfs(worst) < -100);
+    // realtime, odd blocks
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 1, 61, 97, 128, 1024, 7 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < n) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], n - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, out[0], rl);
+}
+
+test "D69: a linked instance plays the shared content; take-lane clips are silent; comp brings a lane in" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(@sin(@as(f64, @floatFromInt(i)) * 0.01) * 0.5);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const len = s.p.tracks.items[0].clips.items[0].length;
+    // a linked instance right after the original, then a gain edit through the instance
+    const b = (try s.p.apply(gpa, .{ .duplicate_clip = .{ .clip = s.clip, .start = len } })).created;
+    _ = try s.p.apply(gpa, .{ .set_clip_gain = .{ .clip = b, .db = -6 } });
+    const out = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (out) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, 2 * n), out[0].len);
+    try testing.expectEqualSlices(f32, out[0][0..n], out[0][n .. 2 * n]); // both at -6 dB
+    // move the instance to a take lane: silent, and the song ends after the original
+    const pl = (try s.p.apply(gpa, .{ .add_playlist = .{ .track = s.track } })).created;
+    _ = try s.p.apply(gpa, .{ .set_clip_lane = .{ .clip = b, .lane = pl } });
+    const out2 = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (out2) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, n), out2[0].len);
+    // comp it back over its whole range
+    _ = try s.p.apply(gpa, .{ .comp_playlist = .{ .playlist = pl, .start = len, .end = 2 * len } });
+    const out3 = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (out3) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, out[0], out3[0]);
+}

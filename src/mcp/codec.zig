@@ -19,7 +19,7 @@ const Command = core.Command;
 const Name = core.Name;
 const Stringify = std.json.Stringify;
 
-pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane", "modulator", "route", "note", "instrument" };
+pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane", "modulator", "route", "note", "instrument", "playlist" };
 
 /// Variant tag -> tool name where the noun rule reads badly (every lane is a shaper lane).
 const name_overrides = .{
@@ -63,6 +63,11 @@ const name_overrides = .{
     .{ "set_shaper_param", "shaper_param_set" },
     .{ "set_shape_preset", "shape_preset_set" },
     .{ "set_shape_input", "shape_input_set" },
+    // ---- Linked clips + playlists (D69, A54): playlist_* come from the noun rule
+    .{ "add_gain_point", "gain_point_add" },
+    .{ "move_gain_point", "gain_point_move" },
+    .{ "remove_gain_point", "gain_point_remove" },
+    .{ "clear_gain_points", "gain_points_clear" },
 };
 
 /// M5 MIDI: a slice payload other than a string (batch note commands).
@@ -867,4 +872,17 @@ test "project json snapshot" {
     const tr = v.object.get("tracks").?.array.items[0].object;
     try testing.expectEqualStrings("Vox", tr.get("name").?.string);
     try testing.expectEqual(@as(i64, 5), tr.get("clips").?.array.items[0].object.get("start").?.integer);
+}
+
+test "D69/A54 tool names: linked clips, playlists, gain envelope" {
+    try std.testing.expectEqualStrings("clip_duplicate", commandToolName("duplicate_clip"));
+    try std.testing.expectEqualStrings("clip_make_unique", commandToolName("make_clip_unique"));
+    try std.testing.expectEqualStrings("playlist_add", commandToolName("add_playlist"));
+    try std.testing.expectEqualStrings("playlist_comp", commandToolName("comp_playlist"));
+    try std.testing.expectEqualStrings("playlist_swap", commandToolName("swap_playlist"));
+    try std.testing.expectEqualStrings("playlist_rate", commandToolName("rate_playlist"));
+    try std.testing.expectEqualStrings("clip_set_lane", commandToolName("set_clip_lane"));
+    try std.testing.expectEqualStrings("track_set_lanes_shown", commandToolName("set_track_lanes_shown"));
+    try std.testing.expectEqualStrings("gain_point_add", commandToolName("add_gain_point"));
+    try std.testing.expectEqualStrings("gain_points_clear", commandToolName("clear_gain_points"));
 }

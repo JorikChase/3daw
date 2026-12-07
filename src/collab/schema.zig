@@ -41,11 +41,11 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
-pub const project_skip: []const []const u8 = &.{ "tracks", "media", "next_id", "revision" };
-pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers" };
+pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "next_id", "revision" };
+pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
 fn inList(comptime list: []const []const u8, comptime name: []const u8) bool {
@@ -468,17 +468,6 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
         const g = try lane_g.getOrPutValue(a, t, .empty);
         try g.value_ptr.append(a, id);
     }
-    // M4 stretch: warp markers live on their clip's track and die with the clip
-    var marks: std.AutoHashMapUnmanaged(Id, Child) = .empty;
-    var mark_g: Group = .empty;
-    for (d.ents[@intFromEnum(Kind.warp_marker)].items) |*e| {
-        if (!alive(&e.f)) continue;
-        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
-        const cl = clips.get(getId(&e.f, "clip")) orelse continue;
-        try marks.put(a, id, .{ .f = &e.f, .track = cl.track });
-        const g = try mark_g.getOrPutValue(a, cl.track, .empty);
-        try g.value_ptr.append(a, id);
-    }
 
     try p.tracks.ensureTotalCapacity(gpa, torder.len);
     for (torder) |tid| {
@@ -510,16 +499,10 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
             decode(P.Lane, &l, "", entity_skip, lanes.get(lid).?.f);
             tr.lanes.appendAssumeCapacity(l);
         }
-        const wo = try ordered(a, d.lists.get(try listName(a, "warp_markers", tid)), if (mark_g.get(tid)) |g| g.items else &.{});
-        try tr.warp_markers.ensureTotalCapacity(gpa, wo.len);
-        for (wo) |id| {
-            var m: P.WarpMarker = .{ .id = id, .clip = P.none, .frame = 0, .tick = 0 };
-            decode(P.WarpMarker, &m, "", entity_skip, marks.get(id).?.f);
-            tr.warp_markers.appendAssumeCapacity(m);
-        }
     }
     try materializeM3(gpa, a, d, &p, &tracks, side);
     try materializeM4(gpa, a, d, &p, &tracks);
+    try materializeLinks(gpa, a, d, &p, &tracks);
     if (side) |sd| for (d.ents[@intFromEnum(Kind.blob)].items) |*e| {
         if (!alive(&e.f) or e.key.len != 32) continue;
         var key: [16]u8 = undefined;
@@ -548,16 +531,6 @@ fn materializeM4(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project, tr
         const g = try clip_g.getOrPutValue(a, t, .empty);
         try g.value_ptr.append(a, id);
     }
-    var notes: std.AutoHashMapUnmanaged(Id, Child) = .empty;
-    var note_g: Group = .empty;
-    for (d.ents[@intFromEnum(Kind.note)].items) |*e| {
-        if (!alive(&e.f)) continue;
-        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
-        const c = clips.get(getId(&e.f, "clip")) orelse continue;
-        try notes.put(a, id, .{ .f = &e.f, .track = c.track });
-        const g = try note_g.getOrPutValue(a, c.track, .empty);
-        try g.value_ptr.append(a, id);
-    }
     for (p.tracks.items) |*tr| {
         const tid = tr.id;
         const co = try ordered(a, d.lists.get(try listName(a, "midi_clips", tid)), if (clip_g.get(tid)) |g| g.items else &.{});
@@ -567,14 +540,113 @@ fn materializeM4(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project, tr
             decode(P.MidiClip, &c, "", entity_skip, clips.get(id).?.f);
             tr.midi_clips.appendAssumeCapacity(c);
         }
-        const no = try ordered(a, d.lists.get(try listName(a, "notes", tid)), if (note_g.get(tid)) |g| g.items else &.{});
+    }
+}
+
+/// Linked clips + playlists (D69, A54): the source pool, playlists per track, and the content
+/// entities keyed by a clip content key (notes, warp markers, gain points). Content lives on its
+/// key's home track (`core.project.homeTrack`: the instance with the smallest id) and dies when
+/// no clip carries its key any more, exactly like core's commands; `normalizeLinks` then
+/// mirrors each audio source onto its instances, so concurrent edits of shared fields through
+/// different instances converge on the source's value.
+fn materializeLinks(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project, tracks: anytype) !void {
+    for (d.ents[@intFromEnum(Kind.source)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        var s: P.ClipSource = .{ .id = id };
+        decode(P.ClipSource, &s, "", entity_skip, &e.f);
+        try p.sources.append(gpa, s);
+    }
+    std.mem.sort(P.ClipSource, p.sources.items, {}, struct {
+        fn f(_: void, x: P.ClipSource, y: P.ClipSource) bool {
+            return x.id < y.id;
+        }
+    }.f);
+
+    const Group = std.AutoHashMapUnmanaged(Id, std.ArrayList(Id));
+    var pls: std.AutoHashMapUnmanaged(Id, *const Lookup) = .empty;
+    var pl_g: Group = .empty;
+    for (d.ents[@intFromEnum(Kind.playlist)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        const t = getId(&e.f, "track");
+        if (!tracks.contains(t)) continue;
+        try pls.put(a, id, &e.f);
+        const g = try pl_g.getOrPutValue(a, t, .empty);
+        try g.value_ptr.append(a, id);
+    }
+
+    // content key -> home track id
+    const Home = struct { id: Id, track: Id };
+    var homes: std.AutoHashMapUnmanaged(Id, Home) = .empty;
+    for (p.tracks.items) |*t| {
+        for (t.clips.items) |c| {
+            const g = try homes.getOrPut(a, P.contentKey(c.link, c.id));
+            if (!g.found_existing or c.id < g.value_ptr.id) g.value_ptr.* = .{ .id = c.id, .track = t.id };
+        }
+        for (t.midi_clips.items) |c| {
+            const g = try homes.getOrPut(a, P.contentKey(c.link, c.id));
+            if (!g.found_existing or c.id < g.value_ptr.id) g.value_ptr.* = .{ .id = c.id, .track = t.id };
+        }
+    }
+    const Content = struct { f: *const Lookup };
+    var items: [3]std.AutoHashMapUnmanaged(Id, Content) = @splat(.empty);
+    var groups: [3]Group = @splat(.empty);
+    inline for (.{ Kind.note, Kind.warp_marker, Kind.gain_point }, 0..) |kind, k| {
+        for (d.ents[@intFromEnum(kind)].items) |*e| {
+            if (!alive(&e.f)) continue;
+            const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+            const h = homes.get(getId(&e.f, "clip")) orelse continue;
+            try items[k].put(a, id, .{ .f = &e.f });
+            const g = try groups[k].getOrPutValue(a, h.track, .empty);
+            try g.value_ptr.append(a, id);
+        }
+    }
+
+    for (p.tracks.items) |*tr| {
+        const tid = tr.id;
+        const po = try ordered(a, d.lists.get(try listName(a, "playlists", tid)), if (pl_g.get(tid)) |g| g.items else &.{});
+        try tr.playlists.ensureTotalCapacity(gpa, po.len);
+        for (po) |id| {
+            var x: P.Playlist = .{ .id = id };
+            decode(P.Playlist, &x, "", entity_skip, pls.get(id).?);
+            tr.playlists.appendAssumeCapacity(x);
+        }
+        const no = try ordered(a, d.lists.get(try listName(a, "notes", tid)), if (groups[0].get(tid)) |g| g.items else &.{});
         try tr.notes.ensureTotalCapacity(gpa, no.len);
         for (no) |id| {
             var n: P.Note = .{ .id = id, .clip = P.none, .tick = 0, .length = 1 };
-            decode(P.Note, &n, "", entity_skip, notes.get(id).?.f);
+            decode(P.Note, &n, "", entity_skip, items[0].get(id).?.f);
             tr.notes.appendAssumeCapacity(n);
         }
+        const wo = try ordered(a, d.lists.get(try listName(a, "warp_markers", tid)), if (groups[1].get(tid)) |g| g.items else &.{});
+        try tr.warp_markers.ensureTotalCapacity(gpa, wo.len);
+        for (wo) |id| {
+            var m: P.WarpMarker = .{ .id = id, .clip = P.none, .frame = 0, .tick = 0 };
+            decode(P.WarpMarker, &m, "", entity_skip, items[1].get(id).?.f);
+            tr.warp_markers.appendAssumeCapacity(m);
+        }
+        const go = try ordered(a, d.lists.get(try listName(a, "gain_points", tid)), if (groups[2].get(tid)) |g| g.items else &.{});
+        try tr.gain_points.ensureTotalCapacity(gpa, go.len);
+        for (go) |id| {
+            var x: P.GainPoint = .{ .id = id, .clip = P.none, .frame = 0, .db = 0 };
+            decode(P.GainPoint, &x, "", entity_skip, items[2].get(id).?.f);
+            tr.gain_points.appendAssumeCapacity(x);
+        }
+        // a clip whose lane (playlist) was removed concurrently plays in the main playlist
+        for (tr.clips.items) |*c| if (c.lane != P.none and !hasPlaylist(tr, c.lane)) {
+            c.lane = P.none;
+        };
+        for (tr.midi_clips.items) |*c| if (c.lane != P.none and !hasPlaylist(tr, c.lane)) {
+            c.lane = P.none;
+        };
     }
+    try P.normalizeLinks(p, gpa);
+}
+
+fn hasPlaylist(t: *const P.Track, id: Id) bool {
+    for (t.playlists.items) |x| if (x.id == id) return true;
+    return false;
 }
 
 fn addrKey(a: P.ParamAddr) u128 {
@@ -716,6 +788,8 @@ fn diffEntity(a: Allocator, o: *Ops, kind: Kind, id: Id, before: ?[]const Field,
         for (bef, aft) |x, y| if (!x.val.eql(y.val)) try o.set(name, y.key, y.val);
     } else {
         try o.set(try std.fmt.allocPrint(a, "idx:{s}", .{@tagName(kind)}), try idKey(a, id), .{ .boolean = true });
+        // a source id is a content key: a group dissolved earlier (tombstoned) can form again
+        if (kind == .source) try o.set(name, "del", .{ .boolean = false });
         for (aft) |f| try o.set(name, f.key, f.val);
     }
 }
@@ -798,6 +872,16 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
     try childDiff(a, o, P.MidiClip, "midi_clips", .midi_clip, before, after);
     try childDiff(a, o, P.Note, "notes", .note, before, after);
     try childDiff(a, o, P.WarpMarker, "warp_markers", .warp_marker, before, after);
+    // ---- Linked clips + playlists
+    try childDiff(a, o, P.Playlist, "playlists", .playlist, before, after);
+    try childDiff(a, o, P.GainPoint, "gain_points", .gain_point, before, after);
+    var bs: std.AutoHashMapUnmanaged(Id, *const P.ClipSource) = .empty;
+    for (before.sources.items) |*x| try bs.put(a, x.id, x);
+    for (after.sources.items) |*x| {
+        const fb = if (bs.get(x.id)) |b| try fieldsOf(a, P.ClipSource, b, entity_skip, null) else null;
+        try diffEntity(a, o, .source, x.id, fb, try fieldsOf(a, P.ClipSource, x, entity_skip, null));
+    }
+    for (before.sources.items) |x| if (P.findSource(after, x.id) == null) try diffEntity(a, o, .source, x.id, null, null);
 }
 
 /// Every project-level field, for seeding a fresh document.
@@ -852,6 +936,9 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
                 .midi_clip => if (P.findMidiClip(p, id)) |l| decode(P.MidiClip, &p.tracks.items[l.track].midi_clips.items[l.index], "", entity_skip, &one),
                 .note => if (P.findNote(p, id)) |l| decode(P.Note, &p.tracks.items[l.track].notes.items[l.index], "", entity_skip, &one),
                 .warp_marker => if (P.findWarpMarker(p, id)) |l| decode(P.WarpMarker, &p.tracks.items[l.track].warp_markers.items[l.index], "", entity_skip, &one),
+                .playlist => if (P.findPlaylist(p, id)) |l| decode(P.Playlist, &p.tracks.items[l.track].playlists.items[l.index], "", entity_skip, &one),
+                .gain_point => if (P.findGainPoint(p, id)) |l| decode(P.GainPoint, &p.tracks.items[l.track].gain_points.items[l.index], "", entity_skip, &one),
+                .source => if (P.findSource(p, id)) |i| decode(P.ClipSource, &p.sources.items[i], "", entity_skip, &one),
                 .media, .blob => {},
             }
         },
@@ -890,6 +977,15 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try canonFields(a, &out, "project", 0, try fieldsOf(a, P.Project, p, project_skip, null));
     for (p.media.items) |*m| try canonFields(a, &out, "media", m.id, try fieldsOf(a, P.Media, m, &.{}, null));
+    {
+        const ss = try a.dupe(P.ClipSource, p.sources.items);
+        std.mem.sort(P.ClipSource, ss, {}, struct {
+            fn f(_: void, x: P.ClipSource, y: P.ClipSource) bool {
+                return x.id < y.id;
+            }
+        }.f);
+        for (ss) |*x| try canonFields(a, &out, "source", x.id, try fieldsOf(a, P.ClipSource, x, entity_skip, null));
+    }
     for (p.tracks.items) |*t| {
         try canonFields(a, &out, "track", t.id, try fieldsOf(a, P.Track, t, track_skip, null));
         for (t.clips.items) |*c| try canonFields(a, &out, " clip", c.id, try fieldsOf(a, P.Clip, c, entity_skip, null));
@@ -902,6 +998,8 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (t.midi_clips.items) |*c| try canonFields(a, &out, " midi_clip", c.id, try fieldsOf(a, P.MidiClip, c, entity_skip, null));
         for (t.notes.items) |*x| try canonFields(a, &out, " note", x.id, try fieldsOf(a, P.Note, x, entity_skip, null));
         for (t.warp_markers.items) |*x| try canonFields(a, &out, " warp_marker", x.id, try fieldsOf(a, P.WarpMarker, x, entity_skip, null));
+        for (t.playlists.items) |*x| try canonFields(a, &out, " playlist", x.id, try fieldsOf(a, P.Playlist, x, entity_skip, null));
+        for (t.gain_points.items) |*x| try canonFields(a, &out, " gain_point", x.id, try fieldsOf(a, P.GainPoint, x, entity_skip, null));
     }
     return gpa.dupe(u8, out.items);
 }
@@ -990,7 +1088,21 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "clip", "media", Limit{ .ref = .{ false, &.{"media_id"} } } },
         .{ "clip", "warp.transpose", Limit{ .int = .{ -48, 48 } } },
         .{ "clip", "warp.detune", Limit{ .float = .{ -50, 50, 0 } } },
-        .{ "warp_marker", "clip", Limit{ .ref = .{ false, &.{"clip"} } } },
+        .{ "warp_marker", "clip", Limit{ .ref = .{ false, &.{ "clip", "source" } } } },
+        // ---- Linked clips + playlists
+        .{ "clip", "link", Limit{ .ref = .{ true, &.{ "clip", "source" } } } },
+        .{ "clip", "lane", Limit{ .ref = .{ true, &.{"playlist"} } } },
+        .{ "midi_clip", "link", Limit{ .ref = .{ true, &.{ "midi_clip", "source" } } } },
+        .{ "midi_clip", "lane", Limit{ .ref = .{ true, &.{"playlist"} } } },
+        .{ "source", "media", Limit{ .ref = .{ true, &.{"media_id"} } } },
+        .{ "source", "gain_db", Limit{ .float = .{ -150, 24, 0 } } },
+        .{ "source", "fade_in", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "source", "fade_out", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "source", "warp.transpose", Limit{ .int = .{ -48, 48 } } },
+        .{ "source", "warp.detune", Limit{ .float = .{ -50, 50, 0 } } },
+        .{ "playlist", "rating", Limit{ .int = .{ 0, 5 } } },
+        .{ "gain_point", "clip", Limit{ .ref = .{ false, &.{ "clip", "source" } } } },
+        .{ "gain_point", "db", Limit{ .float = .{ -144, 36, 0 } } },
         .{ "device", "eq#.freq_hz", Limit{ .float = .{ 10, 30_000, 0 } } },
         .{ "device", "eq#.gain_db", Limit{ .float = .{ -30, 30, 0 } } },
         .{ "device", "eq#.q", Limit{ .float = .{ 0.01, 40, 1 } } },
@@ -1011,7 +1123,7 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "midi_clip", "start", Limit{ .int = .{ 0, max_i64 } } },
         .{ "midi_clip", "length", Limit{ .int = .{ 1, max_i64 } } },
         .{ "midi_clip", "offset", Limit{ .int = .{ 0, max_i64 } } },
-        .{ "note", "clip", Limit{ .ref = .{ false, &.{"midi_clip"} } } },
+        .{ "note", "clip", Limit{ .ref = .{ false, &.{ "midi_clip", "source" } } } },
         .{ "note", "tick", Limit{ .int = .{ 0, max_i64 } } },
         .{ "note", "length", Limit{ .int = .{ 1, max_i64 } } },
         .{ "note", "key", Limit{ .int = .{ 0, 127 } } },
@@ -1091,6 +1203,9 @@ pub fn rules(gpa: Allocator) ![]u8 {
         Spec{ "midi_clip", P.MidiClip, entity_skip, true },
         Spec{ "note", P.Note, entity_skip, true },
         Spec{ "warp_marker", P.WarpMarker, entity_skip, true },
+        Spec{ "source", P.ClipSource, entity_skip, false },
+        Spec{ "playlist", P.Playlist, entity_skip, true },
+        Spec{ "gain_point", P.GainPoint, entity_skip, true },
     };
     inline for (specs) |sp| {
         try w.begin(sp[0]);

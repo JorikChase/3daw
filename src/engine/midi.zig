@@ -32,7 +32,9 @@ fn lessNote(_: void, a: NoteC, b: NoteC) bool {
 }
 
 /// Every unmuted note of every unmuted MIDI clip of `t`, cut to its clip's window, sorted by start.
-pub fn compileNotes(a: std.mem.Allocator, t: *const core.Track, bpm: f64, sr: f64) ![]const NoteC {
+/// D69: a linked clip plays its group's notes (keyed by the content key, on the key's home track);
+/// clips in alternate playlists (take lanes) do not play.
+pub fn compileNotes(a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, bpm: f64, sr: f64) ![]const NoteC {
     var out: std.ArrayList(NoteC) = .empty;
     const smp = struct {
         fn f(tk: core.Tick, b: f64, s: f64) i64 {
@@ -40,10 +42,12 @@ pub fn compileNotes(a: std.mem.Allocator, t: *const core.Track, bpm: f64, sr: f6
         }
     }.f;
     for (t.midi_clips.items) |c| {
-        if (c.mute) continue;
+        if (c.mute or c.lane != core.project.none) continue;
         const ce = c.start + c.length;
-        for (t.notes.items) |n| {
-            if (n.clip != c.id or n.mute) continue;
+        const key = core.project.contentKey(c.link, c.id);
+        const nt = if (c.link == core.project.none) t else if (core.project.homeTrack(p, key)) |hi| &p.tracks.items[hi] else t;
+        for (nt.notes.items) |n| {
+            if (n.clip != key or n.mute) continue;
             const ts = c.start + (n.tick - c.offset);
             if (ts < c.start or ts >= ce) continue;
             const te = @min(ts + n.length, ce);
@@ -464,7 +468,7 @@ test "compileNotes: clip window, offset, mute" {
     const m = (try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 2 * q, .length = q, .key = 64 } })).created;
     _ = try p.apply(gpa, .{ .set_note_mute = .{ .note = m, .on = true } });
     _ = try p.apply(gpa, .{ .trim_midi_clip = .{ .clip = c, .start = 4 * q, .length = 2 * q, .offset = q } });
-    const notes = try compileNotes(gpa, &p.tracks.items[0], 120, 48000);
+    const notes = try compileNotes(gpa, &p, &p.tracks.items[0], 120, 48000);
     defer gpa.free(notes);
     try testing.expectEqual(@as(usize, 1), notes.len);
     try testing.expectEqual(@as(i64, 96000), notes[0].start); // beat 4 at 120 bpm
