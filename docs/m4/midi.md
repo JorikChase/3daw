@@ -144,3 +144,28 @@ set_expression|set_mute|remove`. `tests/app/flow.zig` "app M4": builds a MIDI so
 the test synth, renders it (first sound exactly at the note's sample, expression pan honoured),
 `project_undo`, save/open round trip, ⌘K puts an instrument in the slot; a second test records
 live MIDI on an armed track into a clip through the App frame path (one undo step).
+
+## Assumptions added while building
+- A17 The piano roll is an editor of the bottom area (Devices | Piano roll switch) until areas
+  split/join (D27); it takes ~45 % of the window height while shown.
+- A18 Ghost notes = the other clips of the same track (outlines); notes of other MIDI tracks are
+  drawn semi-transparent in their track colour (D30). Both toggle in the toolbar.
+- A19 Scale lock is on whenever a scale is set (drawn and moved notes snap to it); key names
+  follow Live (middle C = C3). New notes get velocity 100/127 and the last used length (1/16
+  snap, Cmd = free).
+- A20 Surge XT golden is tolerant (A8): its init patch drifts randomly, so bit-exact holds only
+  for our test synth.
+
+## Open gaps (next)
+- MPE zone setup message (MCM) is not sent: synths must be in MPE mode themselves (Surge: setting).
+- Live MIDI timing is quantised to the audio block start (CoreMIDI timestamps not used yet); no
+  input device/channel choice per track (A15); no MIDI thru/clock; no note audition on click.
+- Expression is one value per note; expression lanes over time and an expression editor in the
+  piano roll are not built (MCP `note_set_expression` sets them).
+- Collab: multi-note drags use one coalesce key; in a shared session drags stream one command at a
+  time (only the last note of a multi-note drag previews until release). Needs a batch drag op.
+- Piano-roll colours are mixed from existing tokens; dedicated `piano.*` tokens (D29) not added.
+- No MIDI file import/export (D20), no quantise/legato/humanise, no copy/paste of notes, no
+  ⌘A select-all (the UI key enum has no `a`).
+- `zig build test` in this overnight session reports engine/plugins/app-flow failed without a
+  message while their binaries pass; same on untouched `main` (session environment).
