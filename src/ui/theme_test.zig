@@ -75,8 +75,21 @@ fn render(gpa: std.mem.Allocator, p: *core.Project, tok: tk.Tokens, select: ?str
     return .{ .tree = try aw.toOwnedSlice(), .nodes = try gpa.dupe(view.Node, v.nodes.items), .n_instances = v.n_instances, .kinds_seen = seen };
 }
 
+/// The look toggle reports which look is on (D77): the one node allowed to differ, in state
+/// only. Returns the tree with that node's states cut out (allocated).
+fn normalise(gpa: std.mem.Allocator, tree: []const u8) ![]u8 {
+    const at = std.mem.indexOf(u8, tree, "\"id\":\"transport.theme\"") orelse return gpa.dupe(u8, tree);
+    const st = std.mem.indexOfPos(u8, tree, at, "\"states\"") orelse return gpa.dupe(u8, tree);
+    const end = std.mem.indexOfPos(u8, tree, st, "}") orelse return gpa.dupe(u8, tree);
+    return std.mem.concat(gpa, u8, &.{ tree[0..st], tree[end + 1 ..] });
+}
+
 fn expectSameLayout(a: Frame, b: Frame) !void {
-    try testing.expectEqualStrings(a.tree, b.tree);
+    const na = try normalise(testing.allocator, a.tree);
+    defer testing.allocator.free(na);
+    const nb = try normalise(testing.allocator, b.tree);
+    defer testing.allocator.free(nb);
+    try testing.expectEqualStrings(na, nb);
     try testing.expectEqual(a.nodes.len, b.nodes.len);
     for (a.nodes, b.nodes) |x, y| {
         try testing.expect(std.meta.eql(x.target, y.target));
@@ -138,5 +151,32 @@ test "switching theme on a live view keeps the tree and bumps the theme generati
     var b: std.Io.Writer.Allocating = .init(gpa);
     defer b.deinit();
     try v.writeTree(&b.writer, &p, .{});
-    try testing.expectEqualStrings(a.written(), b.written());
+    const na = try normalise(gpa, a.written());
+    defer gpa.free(na);
+    const nb = try normalise(gpa, b.written());
+    defer gpa.free(nb);
+    try testing.expectEqualStrings(na, nb);
+    try testing.expect(std.mem.indexOf(u8, b.written(), "\"checked\":true,\"theme\":\"console\"") != null);
+}
+
+test "D77 look toggle: a top-bar key in every look, clicking it asks the app to switch" {
+    const gpa = testing.allocator;
+    var p = try project(gpa);
+    defer p.deinit(gpa);
+    for ([_]tk.Tokens{ tk.defaults(), try consoleTokens(gpa) }) |tok| {
+        var v = try View.init(gpa, tok);
+        defer v.deinit();
+        v.resize(1440, 900, 2);
+        _ = v.update(&p, .{}, .{});
+        const n = v.findNode(.theme_toggle) orelse return error.NoToggle;
+        const R = view.transportRects(v.layout());
+        try testing.expectEqual(R.theme, n.rect);
+        try testing.expect(R.theme.x + R.theme.w <= R.meter.x); // clear of the master meter
+        try v.inject(.{ .pointer_down = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
+        try v.inject(.{ .pointer_up = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
+        const reqs = v.update(&p, .{}, .{});
+        var saw = false;
+        for (reqs) |r| saw = saw or r == .toggle_theme;
+        try testing.expect(saw);
+    }
 }

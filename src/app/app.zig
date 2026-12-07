@@ -1894,8 +1894,8 @@ pub const App = struct {
         width: f32 = 1440,
         height: f32 = 900,
         title: [:0]const u8 = "3DAW",
-        /// D59 theme id (design/themes); Console by default (D76).
-        look: []const u8 = "console",
+        /// D59 theme id (design/themes); Classic by default (D77), Console a toggle away.
+        look: []const u8 = "classic",
     };
 
     /// Opens the window. error.GpuUnavailable when built without src/ui/deps (fetch-deps.sh).
@@ -2054,6 +2054,7 @@ pub const App = struct {
                 try app.engine.previewStop();
             },
             .copy_text => |x| if (app.win) |w| w.copyToClipboard(x.text),
+            .toggle_theme => app.toggleLook(),
             // Plugins and collaboration arrive in phase B part 2.
             .param_gesture => |x| app.paramTouch(x.addr, x.value, switch (x.gesture) {
                 .begin => .begin,
@@ -2327,6 +2328,14 @@ pub const App = struct {
         const w = app.win orelse return error.Unsupported;
         try w.inject(.{ .text = .{ .text = text } });
         app.uiStep();
+    }
+
+    /// D77: Classic (default, Live-style) ⇄ Console; any other theme goes to Console.
+    pub fn toggleLook(app: *App) void {
+        const w = app.win orelse return;
+        const to: []const u8 = if (w.view.tok.look.framed()) "classic" else "console";
+        w.setTheme(to) catch |e| return app.say("Theme {s}: {s}", .{ to, @errorName(e) });
+        app.say("Look: {s}", .{w.view.tok.look.name.slice()});
     }
 
     /// D59 themes over MCP (ui_theme_list / get / set / patch).

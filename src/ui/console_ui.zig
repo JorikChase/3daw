@@ -47,6 +47,8 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     v.node(.loop_toggle, R.loop, full);
     skin.key(e, t, R.auto, "Auto", s.auto_record, t.state_record, full);
     v.node(.auto_record, R.auto, full);
+    skin.key(e, t, R.theme, "Console", true, cyan, full); // D77: lit = Console; click → Classic
+    v.node(.theme_toggle, R.theme, full);
     // 7-segment position and tempo (labels above in micro caps)
     var buf: [48]u8 = undefined;
     const b = core.time.toBbs(s.playhead, p.beats_per_bar);

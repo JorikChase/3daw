@@ -1,4 +1,4 @@
-# Themes (D29, D59, D76)
+# Themes (D29, D59, D76, D77)
 
 3DAW's look is data. A **theme** is a JSON file in `design/themes/` that extends
 `design/tokens.json`: colours, per-tool neons, shapes, frames, materials, control styles, type,
@@ -10,7 +10,8 @@ Shipped themes:
 
 | id | name | what it is |
 |---|---|---|
-| `console` | **Console** (default, D76) | R14 rev 3 look C: framed instrument modules on dark navy plates, chamfered frames with neon rims, inner rims and screws, a neon per tool, LED-cell data, 7-segment readouts, glowing dial rings, dotted glowing curves |
+| `classic` | **Classic** (default at start-up, D77) | Live-style: Studio Dark re-tuned to the Live 12 Default Dark Neutral Medium lightness ladder measured in R18 §3.2 (D74), re-tinted with 3DAW's cool grey; mid-dark surfaces separated by darker gaps, soft grey text, colour for state only. Accents are 3DAW tokens; no Live hex value is stored |
+| `console` | **Console** (D76, one click away) | R14 rev 3 look C: framed instrument modules on dark navy plates, chamfered frames with neon rims, inner rims and screws, a neon per tool, LED-cell data, 7-segment readouts, glowing dial rings, dotted glowing curves |
 | `studio-dark` | Studio Dark | the original look: `tokens.json` dark, flat grey panels, no frames, line data |
 | `studio-light` | Studio Light | `tokens.json` light |
 
@@ -19,9 +20,12 @@ they are theme files on this same format.
 
 ## Using themes
 
-- **Start-up:** `3daw --theme <id>` (default `console`). Bench: `zig build bench-ui -- --theme <id>`.
-- **⌘K:** type `theme` (or a theme's name): rows `Theme: Console`, `Theme: Studio Dark`, …
-  switch the whole UI instantly (D36).
+- **Top-bar toggle (D77):** the `Console` key left of Share switches Classic ⇄ Console in one
+  click (lit while Console is on; from any other theme it goes to Console). MCP id
+  `transport.theme` (`checked` = Console, `theme` = current id); `ui_click` it to toggle.
+- **Start-up:** `3daw --theme <id>` (default `classic`). Bench: `zig build bench-ui -- --theme <id>`.
+- **⌘K:** `Toggle look: Classic / Console`; or type `theme` (or a theme's name): rows
+  `Theme: Classic`, `Theme: Console`, `Theme: Studio Dark`, … switch the whole UI instantly (D36).
 - **MCP:** `ui_theme_list`, `ui_theme_get` (id, chain, warnings, resolved look, tool neons),
   `ui_theme_set {id}`, `ui_theme_patch {json}` (a live layer of theme keys over the current
   theme, D29; `"{}"` clears it; not saved).
@@ -102,4 +106,6 @@ reload, transforms, guard rails (`theme.zig`) and the layout invariance (`theme_
 `python3 -I scripts/theme_shots.py --port 7491 --theme console --audio` drives a running
 `3daw --theme console --port 7491` over MCP: builds a demo song, opens each tool as a full editor
 area and saves `ui_screenshot` PNGs to `docs/theme/<theme>/`. Console renders:
-`docs/theme/console/` (see `docs/theme/console/NOTES.md` for the comparison with the R14 board).
+`docs/theme/console/` (see `docs/theme/console/NOTES.md` for the comparison with the R14 board);
+Classic (default) renders: `docs/theme/classic/`; the toggle: `docs/theme/toggle-classic.png` and
+`docs/theme/toggle-console.png`; Studio Dark/Light: `docs/theme/studio/`.

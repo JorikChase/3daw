@@ -72,6 +72,8 @@ pub const Target = union(enum) {
     stop,
     record,
     loop_toggle,
+    /// D77: Classic ⇄ Console look toggle in the top bar.
+    theme_toggle,
     position,
     tempo,
     master_meter,
@@ -263,7 +265,7 @@ pub const Layout = struct {
     }
 };
 
-pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, loop: Rect, position: Rect, tempo: Rect, auto: Rect, meter: Rect, cpu: Rect };
+pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, loop: Rect, position: Rect, tempo: Rect, auto: Rect, meter: Rect, cpu: Rect, theme: Rect };
 
 /// Status line: between the view-mode label and the Share/Join buttons.
 pub fn statusRect(L: Layout) Rect {
@@ -282,6 +284,8 @@ pub fn transportRects(L: Layout) TransportRects {
         .auto = .{ .x = 464, .y = y, .w = 46, .h = 24 },
         .meter = .{ .x = L.w - 196, .y = 13, .w = 180, .h = 14 },
         .cpu = .{ .x = L.w - 260, .y = y, .w = 56, .h = 24 },
+        // D77: in the gap between the status line and Share
+        .theme = .{ .x = L.w - 468, .y = y, .w = 64, .h = 24 },
     };
 }
 
@@ -1018,6 +1022,7 @@ pub const View = struct {
             .stop => v.req(.{ .transport = .stop }),
             .record => v.req(.{ .transport = .record }),
             .loop_toggle => v.req(.{ .transport = .toggle_loop }),
+            .theme_toggle => v.req(.toggle_theme),
             .tempo => v.drag = .{ .tempo = .{ .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
             .ruler => zoom.rulerDown(v, L, p, x, y, clicks), // click locates on release, drag zooms
             .pr_ruler => zoom.prRulerDown(v, L, p, x, y, clicks),
@@ -1515,6 +1520,8 @@ pub const View = struct {
         v.node(.loop_toggle, R.loop, full);
         v.button(e, R.auto, "AUTO", s.auto_record, t.state_record, full); // M3: automation record
         v.node(.auto_record, R.auto, full);
+        v.button(e, R.theme, "Console", false, t.accent, full); // D77: switch to the Console look
+        v.node(.theme_toggle, R.theme, full);
         // position + tempo
         var buf: [48]u8 = undefined;
         const b = core.time.toBbs(s.playhead, p.beats_per_bar);
@@ -1932,6 +1939,7 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "transport.record", .parent = "transport", .role = "toggle", .name = "Record", .rect = R.record, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.recording}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.auto_record", .parent = "transport", .role = "toggle", .name = "Automation record", .rect = R.auto, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.auto_record}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.loop", .parent = "transport", .role = "toggle", .name = "Loop", .rect = R.loop, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.loop_on}), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = true, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.framed(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
         const bbs = core.time.toBbs(s.playhead, p.beats_per_bar);
         try put(w, &first, filter, .{ .id = "transport.position", .parent = "transport", .role = "textfield", .name = "Position", .rect = R.position, .visible = true, .value = try F(&b2, "{{\"current\":{d},\"unit\":\"tick\",\"display\":\"{d}.{d}.{d}\"}}", .{ s.playhead, bbs.bar, bbs.beat, bbs.six }) });
         try put(w, &first, filter, .{ .id = "transport.tempo", .parent = "transport", .role = "slider", .name = "Tempo", .rect = R.tempo, .visible = true, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":20,\"max\":999,\"unit\":\"bpm\"}}", .{p.tempo_bpm}), .actions = "[\"drag\"]" });

@@ -28,8 +28,8 @@ const Opts = struct {
     palette: bool = false,
     check_layout: bool = false,
     gpu_bench: u32 = 500,
-    /// D59 theme id (design/themes); console is the default look (D76).
-    theme: []const u8 = "console",
+    /// D59 theme id (design/themes); classic is the default look (D77).
+    theme: []const u8 = "classic",
 };
 
 extern fn clock_gettime_nsec_np(clock: c_int) u64;

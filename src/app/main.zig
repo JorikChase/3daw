@@ -29,7 +29,7 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
 const usage =
     \\usage: 3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats] [--theme ID]
     \\       --root DIR: where design/tokens.json and fonts live (default: the .app's Resources, else cwd)
-    \\       --theme ID: design/themes/<ID>.json (default console, D76; studio-dark, studio-light, …)
+    \\       --theme ID: design/themes/<ID>.json (default classic, D77; console, studio-dark, studio-light, …)
     \\       3daw mcp [--url http://127.0.0.1:7480/mcp]
     \\
 ;
@@ -92,7 +92,7 @@ fn defaultSession(io: Io, arena: std.mem.Allocator, env: *std.process.Environ.Ma
 
 const session_max_age_s: i64 = 7 * 24 * 3600;
 
-const RunOptions = struct { headless: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "console" };
+const RunOptions = struct { headless: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "classic" };
 
 fn exists(io: Io, path: []const u8) bool {
     Io.Dir.cwd().access(io, path, .{}) catch return false;

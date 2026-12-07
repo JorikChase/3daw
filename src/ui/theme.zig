@@ -557,7 +557,7 @@ pub const Store = struct {
     dir_len: usize = 0,
     tokens_path: [512]u8 = undefined,
     tokens_len: usize = 0,
-    id: lk.Name = lk.Name.from("console"),
+    id: lk.Name = lk.Name.from("classic"),
     hash: u64 = 0,
     last_poll: u64 = 0,
     poll_ns: u64 = 300 * std.time.ns_per_ms,
@@ -968,6 +968,13 @@ test "shipped themes resolve and Console is framed" {
     for (0..s.warnings.n) |i| std.debug.print("  console theme check: {s}\n", .{s.warnings.get(i)});
     const d = try s.load("studio-dark");
     try std.testing.expect(!d.look.framed());
+    const base_warnings = s.warnings.n; // tokens.json's own pairs (accent/warn, automation/record)
+    // D77 default: Classic = Studio Dark on R18's Live 12 ladder, unframed, passes the guard rails
+    const cl = try s.load("classic");
+    try std.testing.expect(!cl.look.framed());
+    try std.testing.expectEqualStrings("Classic", cl.look.name.slice());
+    try std.testing.expectEqual(tk.parseHex("#35373a"), cl.surface_panel);
+    try std.testing.expect(s.warnings.n <= base_warnings); // Classic adds no guard-rail failures
     const l = try s.load("studio-light");
     try std.testing.expect(l.look.light);
     try std.testing.expect(theme_contrastOk(&l));

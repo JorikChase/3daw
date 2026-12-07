@@ -120,6 +120,8 @@ pub const Request = union(enum) {
     join: struct { ticket: []const u8 },
     leave_session,
     copy_text: struct { text: []const u8 },
+    /// D77: the top-bar look toggle — Classic (Live-style default) ⇄ Console.
+    toggle_theme,
 
     // ---- M3
     /// A control bound to `addr` is being dragged (built-ins: alongside their edits; plugin params
@@ -378,8 +380,8 @@ pub const Options = struct {
     /// tokens.json variant used when no theme file loads ("dark" / "light").
     theme: []const u8 = "dark",
     /// D59/D76 theme id from `<tokens dir>/themes/<id>.json` ("" = tokens.json only).
-    /// Console is the default look (D76).
-    look: []const u8 = "console",
+    /// Classic (Live-style, R18 palette) is the default look (D77); Console a toggle away (D76).
+    look: []const u8 = "classic",
     /// Theme folder; null = `themes/` next to the tokens file.
     themes_dir: ?[]const u8 = null,
     summaries: ?SummaryProvider = null,

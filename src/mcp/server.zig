@@ -355,7 +355,7 @@ const hand_tools = [_]Hand{
             return .{ .type_text = a.text };
         }
     }.f),
-    hand("ui_theme_list", "List themes", "D59 themes in design/themes (plus the built-in Studio Dark/Light): [{id, name, current}]. Console is the default look (D76).", NoArgs, .{ .ro = true }, struct {
+    hand("ui_theme_list", "List themes", "D59 themes in design/themes (plus the built-in Studio Dark/Light): [{id, name, current}]. Classic (Live-style) is the default look (D77); Console is one click away (ui_theme_set id console, or ui_click transport.theme).", NoArgs, .{ .ro = true }, struct {
         fn f(_: NoArgs) Request {
             return .{ .theme = .list };
         }

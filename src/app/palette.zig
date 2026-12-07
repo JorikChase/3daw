@@ -54,6 +54,8 @@ pub const Action = enum(u32) {
     select_all_notes,
     set_midi_input,
     set_midi_channel,
+    // D77
+    toggle_look,
 
     pub fn title(a: Action) []const u8 {
         return switch (a) {
@@ -97,6 +99,7 @@ pub const Action = enum(u32) {
             .select_all_notes => "Piano roll: select all notes",
             .set_midi_input => "MIDI input device for selected track",
             .set_midi_channel => "MIDI input channel for selected track",
+            .toggle_look => "Toggle look: Classic / Console",
         };
     }
 
@@ -129,7 +132,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel, .toggle_look };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10 };
@@ -608,6 +611,7 @@ pub const Palette = struct {
         const app = p.app;
         const text = p.text.items;
         switch (act) {
+            .toggle_look => app.toggleLook(),
             .play => try app.transport(.play),
             .stop => try app.transport(.stop),
             .record => try app.transport(.{ .record = true }),
