@@ -1,6 +1,6 @@
 # Reverb — the native flagship reverb (D61)
 
-Status: DSP, device, panel. Branch `claude/reverb-96049d`.
+Status: DSP, device and panel green and committed on `claude/reverb-96049d`.
 
 D61 makes the native reverb a flagship tool modelled closely on FabFilter Pro-R 2, including a
 close visual match (it replaces D6 for this tool; revisit before any public release). This page
@@ -105,11 +105,45 @@ auto-gain. We follow that. Decay-rate units are percent of the main decay, as in
 
 ## 4. Device
 
-`DeviceKind.reverb`, params in `core.fx.reverb` (29 params, `set_fx_param` addressable,
-automation and modulation target the same indices, D51/D52). ⌘K: **Reverb**. On a return track
-the device is added with **Wet Only** on and Mix 100 %.
+`DeviceKind.reverb`, params in `core.fx.reverb` (29 params, `set_fx_param` addressable;
+automation and modulation target the same indices, D51/D52; MCP `fx_set_param` lists them).
+⌘K: **Reverb**. On a return track the device is added with **Wet Only** on and Mix 100 %.
+Latency 0. The engine box (`engine/fx.zig`) meters wet level / ducking / gate (dB) and exposes
+a lock-free scope of input + wet for the panel.
 
-## 5. Gaps (next)
+## 5. Panel (`src/ui/reverb_ui.zig`, D61 close visual match)
+
+![Reverb panel](m5/shots/04-reverb.png)
+
+- Knob strip: Style (Modern / Vintage / Plate) · Decay Rate · Character · Thickness · Distance ·
+  **Space** (big, centre, decay time in yellow; "2.40 s × 150 %" when Decay Rate ≠ 100 %) ·
+  Brightness · Stereo Width · Ducking · Predelay (+ Sync chip; synced → Offset knob) · Mix ·
+  Freeze / Auto Gate / Wet Only. Knobs drag vertically (Shift = fine), wheel nudges,
+  double-click resets; they light up on hover and press (D57).
+- Display: blue decay-rate EQ curve and % scale (left), thin blue effective decay (room +
+  Brightness + EQ), yellow post-EQ curve and dB scale (right), white live wet spectrum, soft
+  yellow decay trails falling at each frequency's T60 (aged by the audio clock: data, D36).
+  Blue handles = decay low shelf / mid bell (wheel = Q) / high shelf; yellow = post low cut,
+  high cut, low shelf, high shelf. Double-click a handle resets its band.
+- Bottom bar: T60 at 1 kHz, wet / duck / gate readouts, Gate Hold, Decay Mid Q, Output.
+- On the default (short) rack height the strip is compact (values show on hover); drag the
+  panel divider up for full Pro-R proportions (`docs/m5/shots/03-reverb-compact.png`).
+- MCP tree ids: `device_panel.device.<id>.knob.<space|decay_rate|character|thickness|distance|
+  brightness|width|ducking|predelay|predelay_offset|mix>`, `.display`, `.handle.<decay_low|
+  decay_mid|decay_high|post_low_cut|post_high_cut|post_low_shelf|post_high_shelf>`,
+  `.style.<0|1|2>`, `.freeze`, `.gate`, `.wet_only`, `.predelay_sync`, `.wet_meter`.
+
+## 6. Try it
+
+1. `+ Return` (or ⌘K → add a return track), select it, ⌘K → **Reverb**: it comes up Wet Only,
+   Mix 100 %.
+2. On a vocal / drum track, turn its send to that return up.
+3. Play: turn **Space** for the room and length, **Distance** for how far back, **Character**
+   for movement; pull the blue high handle down for a darker tail, the yellow low-cut handle
+   right to keep the lows clean. **Freeze** holds the tail, **Ducking** keeps it under the voice.
+Over MCP: `device_add {track, kind:"reverb"}`, `fx_set_param {device, param, value}`.
+
+## 7. Gaps (next)
 
 - Decay EQ has 3 fixed bands (Pro-R: up to 6 free bands incl. notch); post-EQ is 4 fixed
   stages (Pro-R: 6 free bands, 96 dB/oct, per-band M/S).
@@ -120,3 +154,27 @@ the device is added with **Wet Only** on and Mix 100 %.
   or the two-stage filter would bring that to ~1 %.
 - Space blends five anchors, not twelve rooms; room icons around the Space knob not drawn.
 - Freeze stops the chorus (Pro-R keeps Character moving in Freeze) so the tank is exactly lossless.
+- The live spectrum and trails are verified headless (sine and decay tests) and in the panel
+  test with injected data; the app screenshots were taken without an audio device, so they show
+  the curves without a spectrum.
+- 2-D handle drags are two coalesced edits (x and y params): undo takes two steps.
+- Panel colours are constants in `reverb_ui.zig`, not yet theme tokens (D29/D59).
+- `zig build test-*` reports "failed command" for several modules on this machine even when
+  every test passes (the test binaries run directly report all passed, exit 0) — pre-existing,
+  not reverb-specific.
+
+## 8. Assumptions (Jorik unavailable; decided in the spirit of D61)
+
+- A1r: Pro-R 2 defaults are unpublished; ours: Space 1.8 s, Decay Rate 100 %, Character 25 %,
+  Thickness 50 %, Distance 30 %, Brightness 0, Width 100 %, Mix 25 % (100 % + Wet Only on returns).
+- A2r: Space blends 5 room anchors (Pro-R: >12 unnamed models).
+- A3r: Decay-rate EQ = 3 fixed bands (low shelf, bell + Q, high shelf), range 12 … 400 %;
+  post-EQ = low/high cut (12 dB/oct) + 250 Hz / 4 kHz shelves ±18 dB. Fits the 32-param device
+  slot without changing `core.fx.max_params` (shared with the parallel EQ v2 work).
+- A4r: Ducking/Auto Gate threshold is automatic (−20 dB under the recent input peak).
+- A5r: Brightness is bipolar (−100 … +100 %).
+- A6r: Freeze stops the modulation so the tank is exactly lossless.
+- A7r: Wet Only is our explicit toggle for sends (Pro-R has Lock Mix instead).
+- A8r: Pro-R colour/layout matched from FabFilter's documented colours (blue decay, yellow post,
+  white spectrum, yellow trails) and review descriptions; no FabFilter artwork or logo is used.
+
