@@ -3,7 +3,7 @@
 // Built into each design/concepts/R14-*.html by design/concepts/src/build.py.
 (function () {
   "use strict";
-  const D = window.DIRECTION;
+  let D = window.DIRECTION;
   let theme = "dark";
   const P = () => D.themes[theme];
   const TOOL = (id) => D.tools[id][theme] || D.tools[id].dark;
@@ -50,18 +50,47 @@
   function font(g, size, weight, mono) { g.font = `${weight || 400} ${size}px ${mono ? F_NUM : F_UI}`; }
   function txt(g, s, x, y, col, size, opt) {
     opt = opt || {};
-    font(g, size, opt.w, opt.mono);
+    font(g, size, opt.w, opt.mono || D.style.monoAll);
     g.fillStyle = col; g.textAlign = opt.align || "left"; g.textBaseline = opt.base || "alphabetic";
     if (opt.track) { g.letterSpacing = opt.track + "px"; }
     g.fillText(opt.upper ? s.toUpperCase() : s, x, y);
     g.letterSpacing = "0px";
   }
-  function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+  // Corner geometry comes from the theme (D59): round | square | chamfer | notch.
+  function rr(g, x, y, w, h, r) {
+    const c = D.style.corner || "round"; g.beginPath();
+    if (c === "square" || r <= 0) { g.rect(x, y, w, h); return; }
+    const k = Math.min(r, w / 2, h / 2);
+    if (c === "chamfer") { g.moveTo(x + k, y); g.lineTo(x + w - k, y); g.lineTo(x + w, y + k); g.lineTo(x + w, y + h - k); g.lineTo(x + w - k, y + h); g.lineTo(x + k, y + h); g.lineTo(x, y + h - k); g.lineTo(x, y + k); g.closePath(); }
+    else if (c === "notch") { g.moveTo(x + k, y); g.lineTo(x + w, y); g.lineTo(x + w, y + h - k); g.lineTo(x + w - k, y + h); g.lineTo(x, y + h); g.lineTo(x, y + k); g.closePath(); }
+    else g.roundRect(x, y, w, h, r);
+  }
+  // A display well: fill (flat or gradient material), optional hairline.
+  function well(g, x, y, w, h) {
+    const p = P(), s = D.style; rr(g, x, y, w, h, s.ctlRadius);
+    if (s.wellGrad) { const gr = g.createLinearGradient(0, y, 0, y + h); gr.addColorStop(0, s.wellGrad[0]); gr.addColorStop(1, s.wellGrad[1]); g.fillStyle = gr; } else g.fillStyle = p.display;
+    g.fill();
+    if (s.displayStroke) { rr(g, x + 0.5, y + 0.5, w - 1, h - 1, s.ctlRadius); g.strokeStyle = p.line; g.lineWidth = 1; g.stroke(); }
+  }
+  function material(g, x, y, w, h, r) {
+    const s = D.style, p = P(); if (!s.material) return;
+    g.save(); rr(g, x, y, w, h, r); g.clip();
+    if (s.material === "scan") { g.fillStyle = A(p.text, 0.028); for (let yy = y; yy < y + h; yy += 3) g.fillRect(x, yy, w, 1); }
+    if (s.material === "dots") { g.fillStyle = A(p.text, 0.06); for (let yy = y + 4; yy < y + h; yy += 8) for (let xx = x + 4; xx < x + w; xx += 8) g.fillRect(xx, yy, 1, 1); }
+    g.restore();
+  }
+  function frame(g, x, y, w, h, col) {
+    const s = D.style, p = P(); if (!s.frame) return;
+    if (s.frame === "brackets") { const L = 9, o = 2; g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath();
+      [[x + o, y + o, 1, 1], [x + w - o, y + o, -1, 1], [x + o, y + h - o, 1, -1], [x + w - o, y + h - o, -1, -1]].forEach(([cx, cy, dx, dy]) => { g.moveTo(cx + dx * L, cy); g.lineTo(cx, cy); g.lineTo(cx, cy + dy * L); });
+      g.stroke();
+      g.fillStyle = A(p.text, 0.25); for (let xx = x + 24; xx < x + w - 24; xx += 6) g.fillRect(Math.round(xx), y + h - 4, 1, (Math.round((xx - x) / 6) % 5) ? 2 : 3); }
+  }
   function line(g, pts) { g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]))); }
   function glowStroke(g, pts, col, width, glow) {
     if (glow && D.style.glow) {
       g.save(); g.globalCompositeOperation = theme === "dark" ? "lighter" : "source-over";
-      g.shadowColor = A(col, theme === "dark" ? 0.9 : 0.35); g.shadowBlur = glow;
+      g.shadowColor = A(col, theme === "dark" ? 0.9 : 0.35); g.shadowBlur = glow * (D.style.glowScale || 1);
       line(g, pts); g.strokeStyle = A(col, 0.55); g.lineWidth = width + 1; g.stroke(); g.restore();
     }
     line(g, pts); g.strokeStyle = col; g.lineWidth = width; g.lineJoin = "round"; g.lineCap = "round"; g.stroke();
@@ -111,6 +140,32 @@
   function panel(g, x, y, w, h, toolId, title, sub) {
     const p = P(), t = TOOL(toolId), s = D.style;
     rr(g, x, y, w, h, s.panelRadius); g.fillStyle = p.devBody; g.fill();
+    material(g, x, y, w, h, s.panelRadius);
+    if (s.panelStroke) { rr(g, x + 0.5, y + 0.5, w - 1, h - 1, s.panelRadius); g.strokeStyle = p.line; g.lineWidth = 1; g.stroke(); }
+    frame(g, x, y, w, h, A(t.a, 0.85));
+    if (s.header === "raw") {
+      g.fillStyle = p.line; g.fillRect(x + 1, y + 22, w - 2, 1);
+      glyph(g, toolId, x + 8, y + 5, 11, t.a);
+      txt(g, title, x + 25, y + 15, p.text, w < 160 ? 9 : 10, { w: 600, upper: true, track: w < 160 ? 0.3 : 1 });
+      if (sub) txt(g, sub, x + w - 22, y + 15, p.text3, 9, { align: "right", upper: true, track: 0.5 });
+      g.fillStyle = t.a; g.fillRect(x + w - 14, y + 8, 6, 6); return;
+    }
+    if (s.header === "code") {
+      g.save(); rr(g, x, y, w, h, s.panelRadius); g.clip();
+      g.fillStyle = p.devHeader; g.fillRect(x, y, w, 22);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + 30, y); g.lineTo(x + 22, y + 22); g.lineTo(x, y + 22); g.closePath(); g.fillStyle = t.a; g.fill();
+      g.restore();
+      glyph(g, toolId, x + 6, y + 5, 11, t.onA);
+      const code = (D.codes && D.codes[toolId]) || "00";
+      const narrow = w < 160;
+      if (!narrow) txt(g, code, x + 34, y + 15, A(t.a, 0.9), 9, { w: 600, mono: true });
+      txt(g, title, x + (narrow ? 32 : 52), y + 15, p.text, narrow ? 9 : 10, { w: 600, upper: true, track: narrow ? 0.3 : 1.2 });
+      if (sub) txt(g, sub, x + w - 24, y + 15, p.text3, 9, { align: "right", upper: true, track: 0.6 });
+      g.fillStyle = A(t.a, 0.5); for (let xx = x + 34; xx < x + w - 10; xx += 4) g.fillRect(xx, y + 21, 2, 1);
+      g.beginPath(); g.arc(x + w - 12, y + 11, 3.5, 0, 7); g.fillStyle = t.a; g.fill();
+      if (s.glow && theme === "dark") { g.save(); g.globalCompositeOperation = "lighter"; g.shadowColor = t.a; g.shadowBlur = 8; g.fill(); g.restore(); }
+      return;
+    }
     if (s.header === "block") {
       g.save(); rr(g, x, y, w, h, s.panelRadius); g.clip();
       g.fillStyle = t.a; g.fillRect(x, y, w, 22); g.restore();
@@ -156,6 +211,8 @@
     const col = st.disabled ? p.text3 : t.a;
     g.save(); if (st.disabled) g.globalAlpha = 0.45;
     if (s.knob === "ring") {
+      if (s.knobTicks) { for (let k = 0; k <= 20; k++) { const a = a0 + (a1 - a0) * (k / 20), on = a <= av + 1e-6, r1 = r + 3, r2 = r + (k % 5 ? 5 : 7);
+        g.beginPath(); g.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); g.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2); g.strokeStyle = on && !st.bipolar ? A(col, 0.9) : A(p.text, 0.22); g.lineWidth = 1; g.stroke(); } }
       g.beginPath(); g.arc(cx, cy, r, a0, a1); g.strokeStyle = p.track; g.lineWidth = 2.5; g.lineCap = "round"; g.stroke();
       const from = st.bipolar ? amid : a0;
       g.save(); if (s.glow && !st.disabled && theme === "dark") { g.shadowColor = A(col, 0.8); g.shadowBlur = 6; }
@@ -187,7 +244,12 @@
     g.save(); if (st.disabled) g.globalAlpha = 0.45;
     rr(g, x, y, w, h, s.ctlRadius); g.fillStyle = p.inset; g.fill();
     g.save(); rr(g, x, y, w, h, s.ctlRadius); g.clip();
-    if (st.bipolar) { const m = x + w / 2, e = x + w * v; g.fillStyle = A(col, 0.85); g.fillRect(Math.min(m, e), y, Math.abs(e - m), h); }
+    if (s.barStyle === "outline") {
+      const m = st.bipolar ? x + w / 2 : x, e = x + w * v;
+      g.fillStyle = A(col, 0.2); g.fillRect(Math.min(m, e), y, Math.abs(e - m), h);
+      g.fillStyle = col; g.fillRect(Math.round(e) - 1, y, 2, h);
+      for (let k = 1; k < 10; k++) { g.fillStyle = A(p.text, 0.18); g.fillRect(Math.round(x + (w * k) / 10), y + h - (k % 5 ? 3 : 5), 1, k % 5 ? 3 : 5); }
+    } else if (st.bipolar) { const m = x + w / 2, e = x + w * v; g.fillStyle = A(col, 0.85); g.fillRect(Math.min(m, e), y, Math.abs(e - m), h); }
     else if (st.gradient) { const gr = g.createLinearGradient(x, 0, x + w, 0); st.gradient.forEach(([o, c]) => gr.addColorStop(o, c)); g.fillStyle = gr; g.globalAlpha = 0.9; g.fillRect(x, y, w * v, h); g.globalAlpha = 1; }
     else { g.fillStyle = A(col, 0.85); g.fillRect(x, y, w * v, h); }
     if (st.mod) { g.fillStyle = A(p.mod, 0.9); g.fillRect(x + w * v, y + h - 3, w * st.mod, 3); }
@@ -195,6 +257,7 @@
     if (st.pressed) { g.fillStyle = p.pressedOverlay; g.fillRect(x, y, w, h); }
     g.restore();
     const onL = st.onFill && w * v > 44 ? st.onFill : p.text, onV = st.onFill && v > 0.85 ? st.onFill : p.text;
+    if (s.barStyle === "outline") { rr(g, x + 0.5, y + 0.5, w - 1, h - 1, s.ctlRadius); g.strokeStyle = p.line; g.lineWidth = 1; g.stroke(); }
     if (label) txt(g, label, x + 6, y + h / 2 + 4, onL, s.labelSize + 1, { w: 500 });
     if (value) txt(g, value, x + w - 6, y + h / 2 + 4, onV, s.valueSize, { align: "right", mono: s.valueMono, w: s.valueWeight });
     g.restore();
@@ -224,6 +287,13 @@
   function meterV(g, x, y, w, h, v, peak, toolId, gr) {
     const p = P();
     g.fillStyle = p.inset; g.fillRect(x, y, w, h);
+    if (D.style.meterLed) {
+      const n = Math.floor(h / 4);
+      for (let i = 0; i < n; i++) { const yy = gr ? y + i * 4 : y + h - (i + 1) * 4, f = (i + 0.5) / n, on = f <= v;
+        let c = gr ? TOOL(toolId).a : f > 0.9 ? "#ff4b4b" : f > 0.75 ? "#f5c542" : TOOL(toolId).a;
+        g.fillStyle = on ? c : A(p.text, 0.06); g.fillRect(x, yy, w, 3); }
+      return;
+    }
     if (gr) { g.fillStyle = TOOL(toolId).a; g.fillRect(x, y, w, h * v); return; }
     const gr2 = g.createLinearGradient(0, y + h, 0, y); D.meter.forEach(([o, c]) => gr2.addColorStop(o, c));
     g.fillStyle = gr2; g.fillRect(x, y + h * (1 - v), w, h * v);
@@ -245,7 +315,7 @@
     const { g, w, h } = setup(cv), p = P(), t = TOOL("eq"), s = D.style;
     panel(g, 0, 0, w, h, "eq", "EQ", "8 bands · zero latency");
     const gx = 12, gy = 30, gw = w - 24, gh = h - 30 - 74, R = 18;
-    rr(g, gx, gy, gw, gh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, gx, gy, gw, gh);
     g.save(); rr(g, gx, gy, gw, gh, s.ctlRadius); g.clip();
     freqGrid(g, gx, gy, gw, gh, R);
     const dbY = (d) => gy + gh / 2 - (d / R) * (gh / 2);
@@ -294,6 +364,7 @@
       const r = b.sel ? 9 : 7;
       if (s.handle === "ring") { g.beginPath(); g.arc(hx, hy, r, 0, 7); g.fillStyle = b.sel ? col : p.display; g.fill(); g.strokeStyle = col; g.lineWidth = 1.5; g.stroke(); txt(g, String(b.n), hx, hy + 3.5, b.sel ? t.onA : col, 9, { align: "center", w: 650 }); }
       else if (s.handle === "disc") { g.beginPath(); g.arc(hx, hy, r, 0, 7); g.fillStyle = col; g.fill(); if (b.sel) { g.strokeStyle = p.text; g.lineWidth = 2; g.stroke(); } txt(g, String(b.n), hx, hy + 3.5, "#101012", 9, { align: "center", w: 650 }); }
+      else if (s.handle === "diamond") { g.beginPath(); g.moveTo(hx, hy - r - 1); g.lineTo(hx + r + 1, hy); g.lineTo(hx, hy + r + 1); g.lineTo(hx - r - 1, hy); g.closePath(); g.fillStyle = b.sel ? col : p.display; g.fill(); g.strokeStyle = col; g.lineWidth = 1.5; g.stroke(); txt(g, String(b.n), hx, hy + 3.5, b.sel ? t.onA : col, 9, { align: "center", w: 650 }); }
       else { rr(g, hx - r, hy - r, r * 2, r * 2, 2); g.fillStyle = col; g.fill(); if (b.sel) { g.strokeStyle = theme === "dark" ? "#fff" : "#000"; g.lineWidth = 2; g.stroke(); } txt(g, String(b.n), hx, hy + 3.5, s.bandColor === "sign" ? ((b.g || 0) >= 0 ? t.onA : t.onB) : t.onA, 9, { align: "center", w: 700 }); }
       if (b.sel) { // Q whiskers
         const wq = (gw / 10) / b.q; g.strokeStyle = A(col, 0.8); g.lineWidth = 1.5; g.beginPath(); g.moveTo(hx - wq, hy); g.lineTo(hx - r - 3, hy); g.moveTo(hx + r + 3, hy); g.lineTo(hx + wq, hy); g.stroke();
@@ -340,7 +411,7 @@
     const top = 30, dh = h - top - 12;
     // transfer curve
     const tx = 12, tw = dh - 70, ty = top;
-    rr(g, tx, ty, tw, tw, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, tx, ty, tw, tw);
     g.save(); rr(g, tx, ty, tw, tw, s.ctlRadius); g.clip();
     g.strokeStyle = p.grid; g.lineWidth = 1; for (let i = 1; i < 6; i++) { g.beginPath(); g.moveTo(tx + (i * tw) / 6 + 0.5, ty); g.lineTo(tx + (i * tw) / 6 + 0.5, ty + tw); g.moveTo(tx, ty + (i * tw) / 6 + 0.5); g.lineTo(tx + tw, ty + (i * tw) / 6 + 0.5); g.stroke(); }
     line(g, [[tx, ty + tw], [tx + tw, ty]]); g.strokeStyle = p.gridStrong; g.stroke();
@@ -354,7 +425,7 @@
     g.restore();
     // history
     const hx = tx + tw + 10, hw = w - hx - 12 - 34, hy = top, hh = tw;
-    rr(g, hx, hy, hw, hh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, hx, hy, hw, hh);
     g.save(); rr(g, hx, hy, hw, hh, s.ctlRadius); g.clip();
     const { inp, gr } = compData(), N = inp.length, colw = hw / N;
     const thrY = hy + hh * (18 / 40); g.strokeStyle = A(t.a, 0.6); g.setLineDash([4, 4]); g.beginPath(); g.moveTo(hx, thrY + 0.5); g.lineTo(hx + hw, thrY + 0.5); g.stroke(); g.setLineDash([]);
@@ -406,7 +477,7 @@
     panel(g, 0, 0, w, h, "tune", "Tune", "C major · hard");
     const gx = 40, gy = 30, gw = w - gx - 12, gh = h - gy - 70, lo = 61.5, hi = 71.5, ny = (n) => gy + gh - ((n - lo) / (hi - lo)) * gh, T = 210;
     const tx = (i) => gx + (i / T) * gw, rowH = gh / (hi - lo);
-    rr(g, gx, gy, gw, gh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, gx, gy, gw, gh);
     const scale = [0, 2, 4, 5, 7, 9, 11], names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
     g.save(); rr(g, gx, gy, gw, gh, s.ctlRadius); g.clip();
     for (let n = Math.ceil(lo); n <= hi; n++) {
@@ -462,7 +533,7 @@
     const tabs = ["Volume", "Pan", "Filter", "Time"];
     segmented(g, 12, 30, 260, 18, tabs, D.shaperLane === "filter" ? 2 : 0, "shaper");
     const gx = 12, gy = 56, gw = w - 24, gh = h - gy - 50;
-    rr(g, gx, gy, gw, gh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, gx, gy, gw, gh);
     g.save(); rr(g, gx, gy, gw, gh, s.ctlRadius); g.clip();
     for (let i = 0; i <= 16; i++) { g.fillStyle = i % 4 ? p.grid : p.gridStrong; g.fillRect(Math.round(gx + (i / 16) * gw), gy, 1, gh); }
     // curve: a sidechain-pump + gate figure, defined as points (x 0..1, y 0..1) with power bends
@@ -524,7 +595,7 @@
       const x = i * (dw + 6), t = TOOL(id);
       panel(g, x, 0, dw, h, id, name, null);
       const bx = x + 8, by = 30, bw = dw - 16, bh = 64;
-      rr(g, bx, by, bw, bh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+      well(g, bx, by, bw, bh);
       g.save(); rr(g, bx, by, bw, bh, s.ctlRadius); g.clip();
       const pts = []; for (let k = 0; k <= 40; k++) { const u = k / 40; let v;
         switch (id) { case "eq": v = 0.5 + 0.25 * Math.exp(-Math.pow((u - 0.3) * 6, 2)) - 0.2 * Math.exp(-Math.pow((u - 0.72) * 9, 2)); break;
@@ -565,8 +636,8 @@
   const DRAW = { eq: drawEQ, comp: drawComp, tune: drawTune, shaper: drawShaper, controls: drawControls, family: drawFamily };
   function render() {
     document.documentElement.dataset.theme = theme;
-    document.querySelectorAll("canvas[data-draw]").forEach((cv) => DRAW[cv.dataset.draw](cv));
-    swatches();
+    document.querySelectorAll("canvas[data-draw]").forEach((cv) => { D = (window.DIRECTIONS && window.DIRECTIONS[cv.dataset.dir]) || window.DIRECTION; DRAW[cv.dataset.draw](cv); });
+    D = window.DIRECTION; swatches();
   }
   window.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll("[data-set-theme]").forEach((b) => b.addEventListener("click", () => { theme = b.dataset.setTheme; document.querySelectorAll("[data-set-theme]").forEach((x) => x.setAttribute("aria-pressed", x === b)); render(); }));

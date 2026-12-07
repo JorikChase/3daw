@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>R14 Prism</title>
+<title>R14 Signal</title>
 <style>
 :root { color-scheme: dark; --bg:#1c1d1f; --panel:#26272a; --text:#e6e6e3; --text2:#a4a5a8; --line:#0f1011; --code:#161719; }
 :root[data-theme="light"] { color-scheme: light; --bg:#f3f3f1; --panel:#ffffff; --text:#1c1d1f; --text2:#55565b; --line:#d6d6d2; --code:#ececea; }
@@ -35,16 +35,16 @@ details summary { cursor:pointer; color:var(--text2); }
 .note { font-size:12px; color:var(--text2); border-left:3px solid var(--line); padding-left:10px; margin-top:24px; max-width:900px; }
 </style></head>
 <body><main>
-<header><h1>Prism<small>R14 identity direction B of 3</small></h1>
+<header><h1>Signal<small>R14 · D58 base, take B of 3</small></h1>
 <div class="themes"><button data-set-theme="dark" aria-pressed="true">Studio Dark</button><button data-set-theme="light" aria-pressed="false">Studio Light</button></div>
-<p class="tag">Colour comes from the signal. Controls are neutral grey bars; spectra, bands and notes wear the frequency rainbow already used for clips (D28/D49).</p></header>
+<p class="tag">Neon-forward. Near-black panels, small chamfers, data lines glow like a scope trace; ring knobs with a lit value arc. Minimal chrome, maximum light from the data.</p></header>
 
 <h2>The family: a rack of nine devices</h2>
 <div class="scroll"><canvas data-draw="family" data-w="1188" data-h="172"></canvas></div>
-<p class="cap">Every built-in device at rack height (172 px, <code>size.device.height</code>). Same chrome, same glyph grid; only the tool hue and the display content change.</p>
+<p class="cap">Every built-in device at rack height (172 px, <code>size.device.height</code>). Same chrome, same glyph grid; only the tool neon and the display content change.</p>
 
 <h2>Idea</h2>
-<ul class="idea"><li><b>Colour is data, never decoration.</b> Controls, chrome and tool headers are neutral. Everything coloured is coloured by what it <i>is</i>: a frequency gets its place on the spectrum ramp, a pitch gets its pitch-class colour, gain reduction gets heat.</li><li><b>One ramp across the whole app.</b> The EQ analyzer, band handles, the frequency slider's fill, the shaper's filter lane and the timeline's rainbow waveforms all use <code>waveform.presets.spectrum</code>. A user who picks the Ice or Heat ramp re-colours the tools too.</li><li><b>Tune uses a 12-colour pitch-class wheel</b> (walked by fifths so neighbouring semitones contrast). Note capsules, scale rows and the corrected pitch line share it, so a G is the same colour everywhere, including the piano roll if adopted there.</li><li><b>Controls: flat horizontal bars</b> (label left, value right, fill from the left; bipolar from the centre), knobs only for macros. Dense, Live-like, keyboard-friendly. A parameter in a domain with colour (Hz, note) fills with that colour.</li><li><b>Light theme keeps dark displays.</b> Spectra and pitch curves read best on black; the light theme lightens chrome and panels only (like a studio rack under daylight).</li></ul>
+<ul class="idea"><li><b>The display is a scope.</b> Displays are near-black wells; every live trace is a 2 px neon line with an additive glow and a gradient fill that fades to the floor. The brightest thing on screen is always the signal.</li><li><b>Chamfered 5 px panel corners</b> are the only sci-fi gesture in the chrome; everything else is flat near-black and grey type.</li><li><b>Ring knobs:</b> a dim 270° track, the value arc lit in the tool's neon (with glow), modulation as a thin cyan outer arc with a live dot.</li><li><b>Inter for words, mono for numbers.</b> Labels are 9 px caps; values 10 px mono; readouts 20 px mono in the tool's neon.</li><li><b>Glow is a token</b> (<code>viz.glow</code>, 0 turns it off); the light theme drops it and leans on line weight instead.</li></ul>
 
 <h2>Devices, expanded</h2>
 <div class="grid2">
@@ -65,62 +65,68 @@ details summary { cursor:pointer; color:var(--text2); }
     &quot;dark&quot;: {
       &quot;color&quot;: {
         &quot;device.body&quot;: {
-          &quot;value&quot;: &quot;#202124&quot;
+          &quot;value&quot;: &quot;#121316&quot;
         },
         &quot;device.header&quot;: {
-          &quot;value&quot;: &quot;#26272a&quot;
+          &quot;value&quot;: &quot;#17181c&quot;
         },
         &quot;display.well&quot;: {
-          &quot;value&quot;: &quot;#111214&quot;
+          &quot;value&quot;: &quot;#05060a&quot;
         },
         &quot;control.fill&quot;: {
-          &quot;value&quot;: &quot;#2e2f33&quot;
+          &quot;value&quot;: &quot;#1f2126&quot;
         },
         &quot;control.hover&quot;: {
-          &quot;value&quot;: &quot;#38393e&quot;
+          &quot;value&quot;: &quot;#292b31&quot;
         },
         &quot;control.pressed&quot;: {
-          &quot;value&quot;: &quot;#44454b&quot;
+          &quot;value&quot;: &quot;#34363d&quot;
         },
         &quot;control.track&quot;: {
-          &quot;value&quot;: &quot;#3a3b41&quot;
+          &quot;value&quot;: &quot;#2a2c32&quot;
         },
         &quot;display.grid&quot;: {
-          &quot;value&quot;: &quot;#1c1d21&quot;
+          &quot;value&quot;: &quot;#101218&quot;
         },
         &quot;display.grid.major&quot;: {
-          &quot;value&quot;: &quot;#2b2d32&quot;
+          &quot;value&quot;: &quot;#1c1f27&quot;
+        },
+        &quot;device.line&quot;: {
+          &quot;value&quot;: &quot;#23252b&quot;
         }
       }
     },
     &quot;light&quot;: {
       &quot;color&quot;: {
         &quot;device.body&quot;: {
-          &quot;value&quot;: &quot;#efeeeb&quot;
+          &quot;value&quot;: &quot;#ecebe8&quot;
         },
         &quot;device.header&quot;: {
-          &quot;value&quot;: &quot;#e4e3e0&quot;
+          &quot;value&quot;: &quot;#e2e1de&quot;
         },
         &quot;display.well&quot;: {
-          &quot;value&quot;: &quot;#1a1b1e&quot;
+          &quot;value&quot;: &quot;#f9f9f7&quot;
         },
         &quot;control.fill&quot;: {
-          &quot;value&quot;: &quot;#d8d8d4&quot;
+          &quot;value&quot;: &quot;#d6d6d2&quot;
         },
         &quot;control.hover&quot;: {
-          &quot;value&quot;: &quot;#cdcdc8&quot;
+          &quot;value&quot;: &quot;#cbcbc6&quot;
         },
         &quot;control.pressed&quot;: {
-          &quot;value&quot;: &quot;#c0c0bb&quot;
+          &quot;value&quot;: &quot;#bdbdb8&quot;
         },
         &quot;control.track&quot;: {
-          &quot;value&quot;: &quot;#c9c9c4&quot;
+          &quot;value&quot;: &quot;#cfcfcb&quot;
         },
         &quot;display.grid&quot;: {
-          &quot;value&quot;: &quot;#26272b&quot;
+          &quot;value&quot;: &quot;#ececea&quot;
         },
         &quot;display.grid.major&quot;: {
-          &quot;value&quot;: &quot;#34363b&quot;
+          &quot;value&quot;: &quot;#d9d9d5&quot;
+        },
+        &quot;device.line&quot;: {
+          &quot;value&quot;: &quot;#cfcfcb&quot;
         }
       }
     }
@@ -128,143 +134,143 @@ details summary { cursor:pointer; color:var(--text2); }
   &quot;tool&quot;: {
     &quot;eq&quot;: {
       &quot;dark&quot;: {
-        &quot;a&quot;: &quot;#5d606a&quot;,
-        &quot;b&quot;: &quot;#3e4048&quot;,
-        &quot;on.a&quot;: &quot;#ffffff&quot;
+        &quot;a&quot;: &quot;#2ee6ff&quot;,
+        &quot;b&quot;: &quot;#0f5f6e&quot;,
+        &quot;on.a&quot;: &quot;#101012&quot;
       },
       &quot;light&quot;: {
-        &quot;a&quot;: &quot;#a9acb4&quot;,
-        &quot;b&quot;: &quot;#7e818a&quot;,
-        &quot;on.a&quot;: &quot;#101012&quot;
+        &quot;a&quot;: &quot;#0091b3&quot;,
+        &quot;b&quot;: &quot;#7fd3e6&quot;,
+        &quot;on.a&quot;: &quot;#ffffff&quot;
       }
     },
     &quot;comp&quot;: {
       &quot;dark&quot;: {
-        &quot;a&quot;: &quot;#5d606a&quot;,
-        &quot;b&quot;: &quot;#3e4048&quot;,
-        &quot;on.a&quot;: &quot;#ffffff&quot;
+        &quot;a&quot;: &quot;#b6ff3b&quot;,
+        &quot;b&quot;: &quot;#4a6a14&quot;,
+        &quot;on.a&quot;: &quot;#101012&quot;
       },
       &quot;light&quot;: {
-        &quot;a&quot;: &quot;#a9acb4&quot;,
-        &quot;b&quot;: &quot;#7e818a&quot;,
-        &quot;on.a&quot;: &quot;#101012&quot;
+        &quot;a&quot;: &quot;#4f8a00&quot;,
+        &quot;b&quot;: &quot;#b2d77a&quot;,
+        &quot;on.a&quot;: &quot;#ffffff&quot;
       }
     },
     &quot;multi&quot;: {
       &quot;dark&quot;: {
-        &quot;a&quot;: &quot;#5d606a&quot;,
-        &quot;b&quot;: &quot;#3e4048&quot;,
+        &quot;a&quot;: &quot;#9b7bff&quot;,
+        &quot;b&quot;: &quot;#3f327a&quot;,
         &quot;on.a&quot;: &quot;#ffffff&quot;
       },
       &quot;light&quot;: {
-        &quot;a&quot;: &quot;#a9acb4&quot;,
-        &quot;b&quot;: &quot;#7e818a&quot;,
-        &quot;on.a&quot;: &quot;#101012&quot;
+        &quot;a&quot;: &quot;#5b3df0&quot;,
+        &quot;b&quot;: &quot;#b3a6f5&quot;,
+        &quot;on.a&quot;: &quot;#ffffff&quot;
       }
     },
     &quot;sat&quot;: {
       &quot;dark&quot;: {
-        &quot;a&quot;: &quot;#5d606a&quot;,
-        &quot;b&quot;: &quot;#3e4048&quot;,
-        &quot;on.a&quot;: &quot;#ffffff&quot;
+        &quot;a&quot;: &quot;#ff7a2e&quot;,
+        &quot;b&quot;: &quot;#7a3512&quot;,
+        &quot;on.a&quot;: &quot;#101012&quot;
       },
       &quot;light&quot;: {
-        &quot;a&quot;: &quot;#a9acb4&quot;,
-        &quot;b&quot;: &quot;#7e818a&quot;,
-        &quot;on.a&quot;: &quot;#101012&quot;
+        &quot;a&quot;: &quot;#d4500a&quot;,
+        &quot;b&quot;: &quot;#f0a77e&quot;,
+        &quot;on.a&quot;: &quot;#ffffff&quot;
       }
     },
     &quot;limit&quot;: {
       &quot;dark&quot;: {
-        &quot;a&quot;: &quot;#5d606a&quot;,
-        &quot;b&quot;: &quot;#3e4048&quot;,
+        &quot;a&quot;: &quot;#ff3b6b&quot;,
+        &quot;b&quot;: &quot;#7a1830&quot;,
         &quot;on.a&quot;: &quot;#ffffff&quot;
       },
       &quot;light&quot;: {
-        &quot;a&quot;: &quot;#a9acb4&quot;,
-        &quot;b&quot;: &quot;#7e818a&quot;,
-        &quot;on.a&quot;: &quot;#101012&quot;
+        &quot;a&quot;: &quot;#d6123f&quot;,
+        &quot;b&quot;: &quot;#f08aa2&quot;,
+        &quot;on.a&quot;: &quot;#ffffff&quot;
       }
     },
     &quot;delay&quot;: {
       &quot;dark&quot;: {
-        &quot;a&quot;: &quot;#5d606a&quot;,
-        &quot;b&quot;: &quot;#3e4048&quot;,
-        &quot;on.a&quot;: &quot;#ffffff&quot;
+        &quot;a&quot;: &quot;#2bffb0&quot;,
+        &quot;b&quot;: &quot;#0e6a4a&quot;,
+        &quot;on.a&quot;: &quot;#101012&quot;
       },
       &quot;light&quot;: {
-        &quot;a&quot;: &quot;#a9acb4&quot;,
-        &quot;b&quot;: &quot;#7e818a&quot;,
-        &quot;on.a&quot;: &quot;#101012&quot;
+        &quot;a&quot;: &quot;#00936a&quot;,
+        &quot;b&quot;: &quot;#7fd9bb&quot;,
+        &quot;on.a&quot;: &quot;#ffffff&quot;
       }
     },
     &quot;tune&quot;: {
       &quot;dark&quot;: {
-        &quot;a&quot;: &quot;#5d606a&quot;,
-        &quot;b&quot;: &quot;#3e4048&quot;,
-        &quot;on.a&quot;: &quot;#ffffff&quot;
+        &quot;a&quot;: &quot;#ff4dff&quot;,
+        &quot;b&quot;: &quot;#6e1f6e&quot;,
+        &quot;on.a&quot;: &quot;#101012&quot;
       },
       &quot;light&quot;: {
-        &quot;a&quot;: &quot;#a9acb4&quot;,
-        &quot;b&quot;: &quot;#7e818a&quot;,
-        &quot;on.a&quot;: &quot;#101012&quot;
+        &quot;a&quot;: &quot;#c014c0&quot;,
+        &quot;b&quot;: &quot;#e79ae7&quot;,
+        &quot;on.a&quot;: &quot;#ffffff&quot;
       }
     },
     &quot;shaper&quot;: {
       &quot;dark&quot;: {
-        &quot;a&quot;: &quot;#5d606a&quot;,
-        &quot;b&quot;: &quot;#3e4048&quot;,
-        &quot;on.a&quot;: &quot;#ffffff&quot;
+        &quot;a&quot;: &quot;#ffe14d&quot;,
+        &quot;b&quot;: &quot;#6e5f18&quot;,
+        &quot;on.a&quot;: &quot;#101012&quot;
       },
       &quot;light&quot;: {
-        &quot;a&quot;: &quot;#a9acb4&quot;,
-        &quot;b&quot;: &quot;#7e818a&quot;,
-        &quot;on.a&quot;: &quot;#101012&quot;
+        &quot;a&quot;: &quot;#9c7a00&quot;,
+        &quot;b&quot;: &quot;#e3cc70&quot;,
+        &quot;on.a&quot;: &quot;#ffffff&quot;
       }
     },
     &quot;good&quot;: {
       &quot;dark&quot;: {
-        &quot;a&quot;: &quot;#5d606a&quot;,
-        &quot;b&quot;: &quot;#3e4048&quot;,
-        &quot;on.a&quot;: &quot;#ffffff&quot;
+        &quot;a&quot;: &quot;#ffffff&quot;,
+        &quot;b&quot;: &quot;#6b6c71&quot;,
+        &quot;on.a&quot;: &quot;#101012&quot;
       },
       &quot;light&quot;: {
-        &quot;a&quot;: &quot;#a9acb4&quot;,
-        &quot;b&quot;: &quot;#7e818a&quot;,
-        &quot;on.a&quot;: &quot;#101012&quot;
+        &quot;a&quot;: &quot;#111111&quot;,
+        &quot;b&quot;: &quot;#8a8b90&quot;,
+        &quot;on.a&quot;: &quot;#ffffff&quot;
       }
     }
   },
   &quot;viz&quot;: {
-    &quot;direction&quot;: &quot;prism&quot;,
+    &quot;direction&quot;: &quot;signal&quot;,
     &quot;curve.width&quot;: 2,
-    &quot;glow&quot;: 0,
-    &quot;analyzer&quot;: &quot;columns&quot;,
-    &quot;band.colour&quot;: &quot;freq&quot;,
+    &quot;glow&quot;: 6,
+    &quot;analyzer&quot;: &quot;line&quot;,
+    &quot;band.colour&quot;: &quot;tool&quot;,
     &quot;band.fill&quot;: &quot;tint&quot;,
     &quot;blend&quot;: &quot;over&quot;,
-    &quot;control&quot;: &quot;bar&quot;,
-    &quot;header&quot;: &quot;prism&quot;,
-    &quot;radius.panel&quot;: 3,
+    &quot;control&quot;: &quot;ring&quot;,
+    &quot;header&quot;: &quot;dot&quot;,
+    &quot;radius.panel&quot;: 5,
     &quot;radius.control&quot;: 2
   }
 }</pre></details>
 
 <h2>Type ramp</h2>
-<div class="type"><div><code>label · 10 px Inter 400</code><span style="font:400 10px Inter,system-ui">Threshold</span></div><div><code>ui · 11 px Inter 400 (D35)</code><span style="font:400 11px Inter,system-ui">Compressor · sidechain: Kick</span></div><div><code>value · 10 px Inter 500 tabular</code><span style="font:500 10px Inter,system-ui;font-variant-numeric:tabular-nums">−18.0 dB  3.0 ms  4.0 : 1</span></div><div><code>readout · 16 px Inter 500 tabular</code><span style="font:500 16px Inter,system-ui;font-variant-numeric:tabular-nums">−6.2 dB</span></div></div>
+<div class="type"><div><code>label · 9 px Inter 600 caps +0.5</code><span style="font:600 9px Inter,system-ui;letter-spacing:.5px;text-transform:uppercase">Threshold</span></div><div><code>ui · 11 px Inter 400 (D35)</code><span style="font:400 11px Inter,system-ui">Compressor · sidechain: Kick</span></div><div><code>value · 10 px Mono 400</code><span style="font:400 10px 'JetBrains Mono',ui-monospace,monospace">−18.0 dB  3.0 ms  4.0:1</span></div><div><code>readout · 20 px Mono, tool neon + glow</code><span style="font:400 20px 'JetBrains Mono',ui-monospace,monospace;color:#b6ff3b;text-shadow:0 0 8px rgba(182,255,59,.7)">−6.2 dB</span></div></div>
 
 <h2>What the renderer needs for this direction</h2>
-<ul class="idea"><li>A 1D ramp lookup in the shader (already exists: the 256×N ramp texture for D49 waveforms). Analyzer columns and curves sample it by log-Hz; no per-vertex colour from the CPU.</li><li>Column/bar instances for the analyzer (one quad per column, gradient to transparent) — cheapest of the three directions.</li><li>Per-vertex colour along a polyline (curve coloured by x), or a ramp lookup by x in the line shader.</li><li>Pitch-class palette as a 12-entry uniform array.</li></ul>
+<ul class="idea"><li>AA polylines with glow: Gaussian falloff written with alpha 0 (pure additive in our premultiplied blend).</li><li>Gradient fills under curves; arc SDF for ring knobs; chamfer corner mode on the rect SDF.</li></ul>
 
-<p class="note">Concept board for docs/research/R14-identity.md. Original work under D6: no vendor artwork, layouts, colours or names were copied; every value here was chosen in this repo. Canvas stills of live data (D36: no UI animation). Fonts fall back to system UI if Inter / JetBrains Mono are not installed.</p>
+<p class="note">Concept board for docs/research/R14-identity.md (D58 base, D59 theme system). Superseded boards (Lumen, Prism, Overprint) are in git history at 776c80c. Original work under D6: no vendor artwork, layouts, colours or names were copied; every value here was chosen in this repo. Canvas stills of live data (D36: no UI animation). Fonts fall back to system UI if Inter / JetBrains Mono are not installed.</p>
 </main>
-<script>window.DIRECTION = {"name": "Prism", "themes": {"dark": {"inset": "#161719", "text": "#e6e6e3", "text2": "#a4a5a8", "text3": "#6b6c71", "focus": "#ffffff", "mod": "#4cc2d6", "hoverOverlay": "rgba(255,255,255,0.08)", "pressedOverlay": "rgba(255,255,255,0.19)", "devBody": "#202124", "devHeader": "#26272a", "display": "#111214", "ctl": "#2e2f33", "ctlHover": "#38393e", "ctlPressed": "#44454b", "track": "#3a3b41", "grid": "#1c1d21", "gridStrong": "#2b2d32"}, "light": {"inset": "#e2e2df", "text": "#1c1d1f", "text2": "#55565b", "text3": "#8a8b90", "focus": "#000000", "mod": "#1f8fa3", "hoverOverlay": "rgba(0,0,0,0.06)", "pressedOverlay": "rgba(0,0,0,0.14)", "devBody": "#efeeeb", "devHeader": "#e4e3e0", "display": "#1a1b1e", "ctl": "#d8d8d4", "ctlHover": "#cdcdc8", "ctlPressed": "#c0c0bb", "track": "#c9c9c4", "grid": "#26272b", "gridStrong": "#34363b"}}, "tools": {"eq": {"dark": {"a": "#5d606a", "b": "#3e4048", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#a9acb4", "b": "#7e818a", "onA": "#101012", "onB": "#ffffff"}}, "comp": {"dark": {"a": "#5d606a", "b": "#3e4048", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#a9acb4", "b": "#7e818a", "onA": "#101012", "onB": "#ffffff"}}, "multi": {"dark": {"a": "#5d606a", "b": "#3e4048", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#a9acb4", "b": "#7e818a", "onA": "#101012", "onB": "#ffffff"}}, "sat": {"dark": {"a": "#5d606a", "b": "#3e4048", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#a9acb4", "b": "#7e818a", "onA": "#101012", "onB": "#ffffff"}}, "limit": {"dark": {"a": "#5d606a", "b": "#3e4048", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#a9acb4", "b": "#7e818a", "onA": "#101012", "onB": "#ffffff"}}, "delay": {"dark": {"a": "#5d606a", "b": "#3e4048", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#a9acb4", "b": "#7e818a", "onA": "#101012", "onB": "#ffffff"}}, "tune": {"dark": {"a": "#5d606a", "b": "#3e4048", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#a9acb4", "b": "#7e818a", "onA": "#101012", "onB": "#ffffff"}}, "shaper": {"dark": {"a": "#5d606a", "b": "#3e4048", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#a9acb4", "b": "#7e818a", "onA": "#101012", "onB": "#ffffff"}}, "good": {"dark": {"a": "#5d606a", "b": "#3e4048", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#a9acb4", "b": "#7e818a", "onA": "#101012", "onB": "#ffffff"}}}, "style": {"glow": false, "panelRadius": 3, "header": "prism", "knob": "bar", "ctlRadius": 2, "labelSize": 10, "labelUpper": false, "valueSize": 10, "valueMono": false, "valueWeight": 500, "readoutSize": 16, "readoutWeight": 500, "readoutTool": false, "chipOn": "outline", "analyzer": "columns", "bandColor": "freq", "bandFill": "tint", "handle": "disc", "curveCol": "freq", "curveWidth": 2}, "shaperLane": "filter", "meter": [[0, "#2f9e5b"], [0.7, "#62d26f"], [0.9, "#f5c542"], [1, "#ff4b4b"]], "swatchKeys": ["devBody", "devHeader", "display", "ctl", "track", "grid", "text", "text2", "mod"]};</script>
+<script>window.DIRECTION = {"name": "Signal", "themes": {"dark": {"inset": "#161719", "text": "#e6e6e3", "text2": "#a4a5a8", "text3": "#6b6c71", "focus": "#ffffff", "mod": "#4cc2d6", "hoverOverlay": "rgba(255,255,255,0.08)", "pressedOverlay": "rgba(255,255,255,0.19)", "devBody": "#121316", "devHeader": "#17181c", "display": "#05060a", "ctl": "#1f2126", "ctlHover": "#292b31", "ctlPressed": "#34363d", "track": "#2a2c32", "grid": "#101218", "gridStrong": "#1c1f27", "line": "#23252b"}, "light": {"inset": "#e2e2df", "text": "#1c1d1f", "text2": "#55565b", "text3": "#8a8b90", "focus": "#000000", "mod": "#1f8fa3", "hoverOverlay": "rgba(0,0,0,0.06)", "pressedOverlay": "rgba(0,0,0,0.14)", "devBody": "#ecebe8", "devHeader": "#e2e1de", "display": "#f9f9f7", "ctl": "#d6d6d2", "ctlHover": "#cbcbc6", "ctlPressed": "#bdbdb8", "track": "#cfcfcb", "grid": "#ececea", "gridStrong": "#d9d9d5", "line": "#cfcfcb"}}, "tools": {"eq": {"dark": {"a": "#2ee6ff", "b": "#0f5f6e", "onA": "#101012", "onB": "#ffffff"}, "light": {"a": "#0091b3", "b": "#7fd3e6", "onA": "#ffffff", "onB": "#101012"}}, "comp": {"dark": {"a": "#b6ff3b", "b": "#4a6a14", "onA": "#101012", "onB": "#ffffff"}, "light": {"a": "#4f8a00", "b": "#b2d77a", "onA": "#ffffff", "onB": "#101012"}}, "multi": {"dark": {"a": "#9b7bff", "b": "#3f327a", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#5b3df0", "b": "#b3a6f5", "onA": "#ffffff", "onB": "#101012"}}, "sat": {"dark": {"a": "#ff7a2e", "b": "#7a3512", "onA": "#101012", "onB": "#ffffff"}, "light": {"a": "#d4500a", "b": "#f0a77e", "onA": "#ffffff", "onB": "#101012"}}, "limit": {"dark": {"a": "#ff3b6b", "b": "#7a1830", "onA": "#ffffff", "onB": "#ffffff"}, "light": {"a": "#d6123f", "b": "#f08aa2", "onA": "#ffffff", "onB": "#101012"}}, "delay": {"dark": {"a": "#2bffb0", "b": "#0e6a4a", "onA": "#101012", "onB": "#ffffff"}, "light": {"a": "#00936a", "b": "#7fd9bb", "onA": "#ffffff", "onB": "#101012"}}, "tune": {"dark": {"a": "#ff4dff", "b": "#6e1f6e", "onA": "#101012", "onB": "#ffffff"}, "light": {"a": "#c014c0", "b": "#e79ae7", "onA": "#ffffff", "onB": "#101012"}}, "shaper": {"dark": {"a": "#ffe14d", "b": "#6e5f18", "onA": "#101012", "onB": "#ffffff"}, "light": {"a": "#9c7a00", "b": "#e3cc70", "onA": "#ffffff", "onB": "#101012"}}, "good": {"dark": {"a": "#ffffff", "b": "#6b6c71", "onA": "#101012", "onB": "#ffffff"}, "light": {"a": "#111111", "b": "#8a8b90", "onA": "#ffffff", "onB": "#ffffff"}}}, "style": {"labelSize": 9, "labelUpper": true, "valueSize": 10, "valueMono": true, "valueWeight": 400, "readoutSize": 20, "readoutWeight": 400, "readoutTool": true, "chipOn": "outline", "analyzer": "line", "bandColor": "tool", "bandFill": "tint", "curveCol": "tool", "curveWidth": 2, "glow": true, "glowScale": 1.4, "corner": "chamfer", "panelRadius": 5, "ctlRadius": 2, "header": "dot", "knob": "ring", "monoAll": false, "handle": "ring"}, "shaperLane": "volume", "codes": {"eq": "01", "comp": "02", "multi": "03", "sat": "04", "limit": "05", "delay": "06", "tune": "07", "shaper": "08", "good": "09"}, "meter": [[0, "#2f9e5b"], [0.7, "#62d26f"], [0.9, "#f5c542"], [1, "#ff4b4b"]], "swatchKeys": ["devBody", "display", "line", "ctl", "track", "grid", "text", "text2", "mod"]};</script>
 <script>// R14 concept-board renderer. Canvas 2D only, no external assets, no animation (D36):
 // every canvas is a still frame of live data. window.DIRECTION holds the direction's tokens.
 // Built into each design/concepts/R14-*.html by design/concepts/src/build.py.
 (function () {
   "use strict";
-  const D = window.DIRECTION;
+  let D = window.DIRECTION;
   let theme = "dark";
   const P = () => D.themes[theme];
   const TOOL = (id) => D.tools[id][theme] || D.tools[id].dark;
@@ -311,18 +317,47 @@ details summary { cursor:pointer; color:var(--text2); }
   function font(g, size, weight, mono) { g.font = `${weight || 400} ${size}px ${mono ? F_NUM : F_UI}`; }
   function txt(g, s, x, y, col, size, opt) {
     opt = opt || {};
-    font(g, size, opt.w, opt.mono);
+    font(g, size, opt.w, opt.mono || D.style.monoAll);
     g.fillStyle = col; g.textAlign = opt.align || "left"; g.textBaseline = opt.base || "alphabetic";
     if (opt.track) { g.letterSpacing = opt.track + "px"; }
     g.fillText(opt.upper ? s.toUpperCase() : s, x, y);
     g.letterSpacing = "0px";
   }
-  function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+  // Corner geometry comes from the theme (D59): round | square | chamfer | notch.
+  function rr(g, x, y, w, h, r) {
+    const c = D.style.corner || "round"; g.beginPath();
+    if (c === "square" || r <= 0) { g.rect(x, y, w, h); return; }
+    const k = Math.min(r, w / 2, h / 2);
+    if (c === "chamfer") { g.moveTo(x + k, y); g.lineTo(x + w - k, y); g.lineTo(x + w, y + k); g.lineTo(x + w, y + h - k); g.lineTo(x + w - k, y + h); g.lineTo(x + k, y + h); g.lineTo(x, y + h - k); g.lineTo(x, y + k); g.closePath(); }
+    else if (c === "notch") { g.moveTo(x + k, y); g.lineTo(x + w, y); g.lineTo(x + w, y + h - k); g.lineTo(x + w - k, y + h); g.lineTo(x, y + h); g.lineTo(x, y + k); g.closePath(); }
+    else g.roundRect(x, y, w, h, r);
+  }
+  // A display well: fill (flat or gradient material), optional hairline.
+  function well(g, x, y, w, h) {
+    const p = P(), s = D.style; rr(g, x, y, w, h, s.ctlRadius);
+    if (s.wellGrad) { const gr = g.createLinearGradient(0, y, 0, y + h); gr.addColorStop(0, s.wellGrad[0]); gr.addColorStop(1, s.wellGrad[1]); g.fillStyle = gr; } else g.fillStyle = p.display;
+    g.fill();
+    if (s.displayStroke) { rr(g, x + 0.5, y + 0.5, w - 1, h - 1, s.ctlRadius); g.strokeStyle = p.line; g.lineWidth = 1; g.stroke(); }
+  }
+  function material(g, x, y, w, h, r) {
+    const s = D.style, p = P(); if (!s.material) return;
+    g.save(); rr(g, x, y, w, h, r); g.clip();
+    if (s.material === "scan") { g.fillStyle = A(p.text, 0.028); for (let yy = y; yy < y + h; yy += 3) g.fillRect(x, yy, w, 1); }
+    if (s.material === "dots") { g.fillStyle = A(p.text, 0.06); for (let yy = y + 4; yy < y + h; yy += 8) for (let xx = x + 4; xx < x + w; xx += 8) g.fillRect(xx, yy, 1, 1); }
+    g.restore();
+  }
+  function frame(g, x, y, w, h, col) {
+    const s = D.style, p = P(); if (!s.frame) return;
+    if (s.frame === "brackets") { const L = 9, o = 2; g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath();
+      [[x + o, y + o, 1, 1], [x + w - o, y + o, -1, 1], [x + o, y + h - o, 1, -1], [x + w - o, y + h - o, -1, -1]].forEach(([cx, cy, dx, dy]) => { g.moveTo(cx + dx * L, cy); g.lineTo(cx, cy); g.lineTo(cx, cy + dy * L); });
+      g.stroke();
+      g.fillStyle = A(p.text, 0.25); for (let xx = x + 24; xx < x + w - 24; xx += 6) g.fillRect(Math.round(xx), y + h - 4, 1, (Math.round((xx - x) / 6) % 5) ? 2 : 3); }
+  }
   function line(g, pts) { g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]))); }
   function glowStroke(g, pts, col, width, glow) {
     if (glow && D.style.glow) {
       g.save(); g.globalCompositeOperation = theme === "dark" ? "lighter" : "source-over";
-      g.shadowColor = A(col, theme === "dark" ? 0.9 : 0.35); g.shadowBlur = glow;
+      g.shadowColor = A(col, theme === "dark" ? 0.9 : 0.35); g.shadowBlur = glow * (D.style.glowScale || 1);
       line(g, pts); g.strokeStyle = A(col, 0.55); g.lineWidth = width + 1; g.stroke(); g.restore();
     }
     line(g, pts); g.strokeStyle = col; g.lineWidth = width; g.lineJoin = "round"; g.lineCap = "round"; g.stroke();
@@ -372,6 +407,32 @@ details summary { cursor:pointer; color:var(--text2); }
   function panel(g, x, y, w, h, toolId, title, sub) {
     const p = P(), t = TOOL(toolId), s = D.style;
     rr(g, x, y, w, h, s.panelRadius); g.fillStyle = p.devBody; g.fill();
+    material(g, x, y, w, h, s.panelRadius);
+    if (s.panelStroke) { rr(g, x + 0.5, y + 0.5, w - 1, h - 1, s.panelRadius); g.strokeStyle = p.line; g.lineWidth = 1; g.stroke(); }
+    frame(g, x, y, w, h, A(t.a, 0.85));
+    if (s.header === "raw") {
+      g.fillStyle = p.line; g.fillRect(x + 1, y + 22, w - 2, 1);
+      glyph(g, toolId, x + 8, y + 5, 11, t.a);
+      txt(g, title, x + 25, y + 15, p.text, w < 160 ? 9 : 10, { w: 600, upper: true, track: w < 160 ? 0.3 : 1 });
+      if (sub) txt(g, sub, x + w - 22, y + 15, p.text3, 9, { align: "right", upper: true, track: 0.5 });
+      g.fillStyle = t.a; g.fillRect(x + w - 14, y + 8, 6, 6); return;
+    }
+    if (s.header === "code") {
+      g.save(); rr(g, x, y, w, h, s.panelRadius); g.clip();
+      g.fillStyle = p.devHeader; g.fillRect(x, y, w, 22);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + 30, y); g.lineTo(x + 22, y + 22); g.lineTo(x, y + 22); g.closePath(); g.fillStyle = t.a; g.fill();
+      g.restore();
+      glyph(g, toolId, x + 6, y + 5, 11, t.onA);
+      const code = (D.codes && D.codes[toolId]) || "00";
+      const narrow = w < 160;
+      if (!narrow) txt(g, code, x + 34, y + 15, A(t.a, 0.9), 9, { w: 600, mono: true });
+      txt(g, title, x + (narrow ? 32 : 52), y + 15, p.text, narrow ? 9 : 10, { w: 600, upper: true, track: narrow ? 0.3 : 1.2 });
+      if (sub) txt(g, sub, x + w - 24, y + 15, p.text3, 9, { align: "right", upper: true, track: 0.6 });
+      g.fillStyle = A(t.a, 0.5); for (let xx = x + 34; xx < x + w - 10; xx += 4) g.fillRect(xx, y + 21, 2, 1);
+      g.beginPath(); g.arc(x + w - 12, y + 11, 3.5, 0, 7); g.fillStyle = t.a; g.fill();
+      if (s.glow && theme === "dark") { g.save(); g.globalCompositeOperation = "lighter"; g.shadowColor = t.a; g.shadowBlur = 8; g.fill(); g.restore(); }
+      return;
+    }
     if (s.header === "block") {
       g.save(); rr(g, x, y, w, h, s.panelRadius); g.clip();
       g.fillStyle = t.a; g.fillRect(x, y, w, 22); g.restore();
@@ -417,6 +478,8 @@ details summary { cursor:pointer; color:var(--text2); }
     const col = st.disabled ? p.text3 : t.a;
     g.save(); if (st.disabled) g.globalAlpha = 0.45;
     if (s.knob === "ring") {
+      if (s.knobTicks) { for (let k = 0; k <= 20; k++) { const a = a0 + (a1 - a0) * (k / 20), on = a <= av + 1e-6, r1 = r + 3, r2 = r + (k % 5 ? 5 : 7);
+        g.beginPath(); g.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); g.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2); g.strokeStyle = on && !st.bipolar ? A(col, 0.9) : A(p.text, 0.22); g.lineWidth = 1; g.stroke(); } }
       g.beginPath(); g.arc(cx, cy, r, a0, a1); g.strokeStyle = p.track; g.lineWidth = 2.5; g.lineCap = "round"; g.stroke();
       const from = st.bipolar ? amid : a0;
       g.save(); if (s.glow && !st.disabled && theme === "dark") { g.shadowColor = A(col, 0.8); g.shadowBlur = 6; }
@@ -448,7 +511,12 @@ details summary { cursor:pointer; color:var(--text2); }
     g.save(); if (st.disabled) g.globalAlpha = 0.45;
     rr(g, x, y, w, h, s.ctlRadius); g.fillStyle = p.inset; g.fill();
     g.save(); rr(g, x, y, w, h, s.ctlRadius); g.clip();
-    if (st.bipolar) { const m = x + w / 2, e = x + w * v; g.fillStyle = A(col, 0.85); g.fillRect(Math.min(m, e), y, Math.abs(e - m), h); }
+    if (s.barStyle === "outline") {
+      const m = st.bipolar ? x + w / 2 : x, e = x + w * v;
+      g.fillStyle = A(col, 0.2); g.fillRect(Math.min(m, e), y, Math.abs(e - m), h);
+      g.fillStyle = col; g.fillRect(Math.round(e) - 1, y, 2, h);
+      for (let k = 1; k < 10; k++) { g.fillStyle = A(p.text, 0.18); g.fillRect(Math.round(x + (w * k) / 10), y + h - (k % 5 ? 3 : 5), 1, k % 5 ? 3 : 5); }
+    } else if (st.bipolar) { const m = x + w / 2, e = x + w * v; g.fillStyle = A(col, 0.85); g.fillRect(Math.min(m, e), y, Math.abs(e - m), h); }
     else if (st.gradient) { const gr = g.createLinearGradient(x, 0, x + w, 0); st.gradient.forEach(([o, c]) => gr.addColorStop(o, c)); g.fillStyle = gr; g.globalAlpha = 0.9; g.fillRect(x, y, w * v, h); g.globalAlpha = 1; }
     else { g.fillStyle = A(col, 0.85); g.fillRect(x, y, w * v, h); }
     if (st.mod) { g.fillStyle = A(p.mod, 0.9); g.fillRect(x + w * v, y + h - 3, w * st.mod, 3); }
@@ -456,6 +524,7 @@ details summary { cursor:pointer; color:var(--text2); }
     if (st.pressed) { g.fillStyle = p.pressedOverlay; g.fillRect(x, y, w, h); }
     g.restore();
     const onL = st.onFill && w * v > 44 ? st.onFill : p.text, onV = st.onFill && v > 0.85 ? st.onFill : p.text;
+    if (s.barStyle === "outline") { rr(g, x + 0.5, y + 0.5, w - 1, h - 1, s.ctlRadius); g.strokeStyle = p.line; g.lineWidth = 1; g.stroke(); }
     if (label) txt(g, label, x + 6, y + h / 2 + 4, onL, s.labelSize + 1, { w: 500 });
     if (value) txt(g, value, x + w - 6, y + h / 2 + 4, onV, s.valueSize, { align: "right", mono: s.valueMono, w: s.valueWeight });
     g.restore();
@@ -485,6 +554,13 @@ details summary { cursor:pointer; color:var(--text2); }
   function meterV(g, x, y, w, h, v, peak, toolId, gr) {
     const p = P();
     g.fillStyle = p.inset; g.fillRect(x, y, w, h);
+    if (D.style.meterLed) {
+      const n = Math.floor(h / 4);
+      for (let i = 0; i < n; i++) { const yy = gr ? y + i * 4 : y + h - (i + 1) * 4, f = (i + 0.5) / n, on = f <= v;
+        let c = gr ? TOOL(toolId).a : f > 0.9 ? "#ff4b4b" : f > 0.75 ? "#f5c542" : TOOL(toolId).a;
+        g.fillStyle = on ? c : A(p.text, 0.06); g.fillRect(x, yy, w, 3); }
+      return;
+    }
     if (gr) { g.fillStyle = TOOL(toolId).a; g.fillRect(x, y, w, h * v); return; }
     const gr2 = g.createLinearGradient(0, y + h, 0, y); D.meter.forEach(([o, c]) => gr2.addColorStop(o, c));
     g.fillStyle = gr2; g.fillRect(x, y + h * (1 - v), w, h * v);
@@ -506,7 +582,7 @@ details summary { cursor:pointer; color:var(--text2); }
     const { g, w, h } = setup(cv), p = P(), t = TOOL("eq"), s = D.style;
     panel(g, 0, 0, w, h, "eq", "EQ", "8 bands · zero latency");
     const gx = 12, gy = 30, gw = w - 24, gh = h - 30 - 74, R = 18;
-    rr(g, gx, gy, gw, gh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, gx, gy, gw, gh);
     g.save(); rr(g, gx, gy, gw, gh, s.ctlRadius); g.clip();
     freqGrid(g, gx, gy, gw, gh, R);
     const dbY = (d) => gy + gh / 2 - (d / R) * (gh / 2);
@@ -555,6 +631,7 @@ details summary { cursor:pointer; color:var(--text2); }
       const r = b.sel ? 9 : 7;
       if (s.handle === "ring") { g.beginPath(); g.arc(hx, hy, r, 0, 7); g.fillStyle = b.sel ? col : p.display; g.fill(); g.strokeStyle = col; g.lineWidth = 1.5; g.stroke(); txt(g, String(b.n), hx, hy + 3.5, b.sel ? t.onA : col, 9, { align: "center", w: 650 }); }
       else if (s.handle === "disc") { g.beginPath(); g.arc(hx, hy, r, 0, 7); g.fillStyle = col; g.fill(); if (b.sel) { g.strokeStyle = p.text; g.lineWidth = 2; g.stroke(); } txt(g, String(b.n), hx, hy + 3.5, "#101012", 9, { align: "center", w: 650 }); }
+      else if (s.handle === "diamond") { g.beginPath(); g.moveTo(hx, hy - r - 1); g.lineTo(hx + r + 1, hy); g.lineTo(hx, hy + r + 1); g.lineTo(hx - r - 1, hy); g.closePath(); g.fillStyle = b.sel ? col : p.display; g.fill(); g.strokeStyle = col; g.lineWidth = 1.5; g.stroke(); txt(g, String(b.n), hx, hy + 3.5, b.sel ? t.onA : col, 9, { align: "center", w: 650 }); }
       else { rr(g, hx - r, hy - r, r * 2, r * 2, 2); g.fillStyle = col; g.fill(); if (b.sel) { g.strokeStyle = theme === "dark" ? "#fff" : "#000"; g.lineWidth = 2; g.stroke(); } txt(g, String(b.n), hx, hy + 3.5, s.bandColor === "sign" ? ((b.g || 0) >= 0 ? t.onA : t.onB) : t.onA, 9, { align: "center", w: 700 }); }
       if (b.sel) { // Q whiskers
         const wq = (gw / 10) / b.q; g.strokeStyle = A(col, 0.8); g.lineWidth = 1.5; g.beginPath(); g.moveTo(hx - wq, hy); g.lineTo(hx - r - 3, hy); g.moveTo(hx + r + 3, hy); g.lineTo(hx + wq, hy); g.stroke();
@@ -601,7 +678,7 @@ details summary { cursor:pointer; color:var(--text2); }
     const top = 30, dh = h - top - 12;
     // transfer curve
     const tx = 12, tw = dh - 70, ty = top;
-    rr(g, tx, ty, tw, tw, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, tx, ty, tw, tw);
     g.save(); rr(g, tx, ty, tw, tw, s.ctlRadius); g.clip();
     g.strokeStyle = p.grid; g.lineWidth = 1; for (let i = 1; i < 6; i++) { g.beginPath(); g.moveTo(tx + (i * tw) / 6 + 0.5, ty); g.lineTo(tx + (i * tw) / 6 + 0.5, ty + tw); g.moveTo(tx, ty + (i * tw) / 6 + 0.5); g.lineTo(tx + tw, ty + (i * tw) / 6 + 0.5); g.stroke(); }
     line(g, [[tx, ty + tw], [tx + tw, ty]]); g.strokeStyle = p.gridStrong; g.stroke();
@@ -615,7 +692,7 @@ details summary { cursor:pointer; color:var(--text2); }
     g.restore();
     // history
     const hx = tx + tw + 10, hw = w - hx - 12 - 34, hy = top, hh = tw;
-    rr(g, hx, hy, hw, hh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, hx, hy, hw, hh);
     g.save(); rr(g, hx, hy, hw, hh, s.ctlRadius); g.clip();
     const { inp, gr } = compData(), N = inp.length, colw = hw / N;
     const thrY = hy + hh * (18 / 40); g.strokeStyle = A(t.a, 0.6); g.setLineDash([4, 4]); g.beginPath(); g.moveTo(hx, thrY + 0.5); g.lineTo(hx + hw, thrY + 0.5); g.stroke(); g.setLineDash([]);
@@ -667,7 +744,7 @@ details summary { cursor:pointer; color:var(--text2); }
     panel(g, 0, 0, w, h, "tune", "Tune", "C major · hard");
     const gx = 40, gy = 30, gw = w - gx - 12, gh = h - gy - 70, lo = 61.5, hi = 71.5, ny = (n) => gy + gh - ((n - lo) / (hi - lo)) * gh, T = 210;
     const tx = (i) => gx + (i / T) * gw, rowH = gh / (hi - lo);
-    rr(g, gx, gy, gw, gh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, gx, gy, gw, gh);
     const scale = [0, 2, 4, 5, 7, 9, 11], names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
     g.save(); rr(g, gx, gy, gw, gh, s.ctlRadius); g.clip();
     for (let n = Math.ceil(lo); n <= hi; n++) {
@@ -723,7 +800,7 @@ details summary { cursor:pointer; color:var(--text2); }
     const tabs = ["Volume", "Pan", "Filter", "Time"];
     segmented(g, 12, 30, 260, 18, tabs, D.shaperLane === "filter" ? 2 : 0, "shaper");
     const gx = 12, gy = 56, gw = w - 24, gh = h - gy - 50;
-    rr(g, gx, gy, gw, gh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+    well(g, gx, gy, gw, gh);
     g.save(); rr(g, gx, gy, gw, gh, s.ctlRadius); g.clip();
     for (let i = 0; i <= 16; i++) { g.fillStyle = i % 4 ? p.grid : p.gridStrong; g.fillRect(Math.round(gx + (i / 16) * gw), gy, 1, gh); }
     // curve: a sidechain-pump + gate figure, defined as points (x 0..1, y 0..1) with power bends
@@ -785,7 +862,7 @@ details summary { cursor:pointer; color:var(--text2); }
       const x = i * (dw + 6), t = TOOL(id);
       panel(g, x, 0, dw, h, id, name, null);
       const bx = x + 8, by = 30, bw = dw - 16, bh = 64;
-      rr(g, bx, by, bw, bh, s.ctlRadius); g.fillStyle = p.display; g.fill();
+      well(g, bx, by, bw, bh);
       g.save(); rr(g, bx, by, bw, bh, s.ctlRadius); g.clip();
       const pts = []; for (let k = 0; k <= 40; k++) { const u = k / 40; let v;
         switch (id) { case "eq": v = 0.5 + 0.25 * Math.exp(-Math.pow((u - 0.3) * 6, 2)) - 0.2 * Math.exp(-Math.pow((u - 0.72) * 9, 2)); break;
@@ -826,8 +903,8 @@ details summary { cursor:pointer; color:var(--text2); }
   const DRAW = { eq: drawEQ, comp: drawComp, tune: drawTune, shaper: drawShaper, controls: drawControls, family: drawFamily };
   function render() {
     document.documentElement.dataset.theme = theme;
-    document.querySelectorAll("canvas[data-draw]").forEach((cv) => DRAW[cv.dataset.draw](cv));
-    swatches();
+    document.querySelectorAll("canvas[data-draw]").forEach((cv) => { D = (window.DIRECTIONS && window.DIRECTIONS[cv.dataset.dir]) || window.DIRECTION; DRAW[cv.dataset.draw](cv); });
+    D = window.DIRECTION; swatches();
   }
   window.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll("[data-set-theme]").forEach((b) => b.addEventListener("click", () => { theme = b.dataset.setTheme; document.querySelectorAll("[data-set-theme]").forEach((x) => x.setAttribute("aria-pressed", x === b)); render(); }));
