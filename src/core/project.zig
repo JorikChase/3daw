@@ -266,6 +266,10 @@ pub const Track = struct {
     kind: TrackKind = .audio,
     /// Send MPE (member channel per note + expression) to VST3/AU instruments (A16).
     mpe: bool = false,
+    /// M5 MIDI: live input source (CoreMIDI display name; empty = all sources) and channel
+    /// (1..16, 0 = all) an armed MIDI track listens to.
+    midi_in_device: Name = .{},
+    midi_in_channel: u8 = 0,
     midi_clips: std.ArrayList(MidiClip) = .empty,
     notes: std.ArrayList(Note) = .empty,
     /// M4 stretch: warp markers of this track's clips (any order; `WarpMarker.clip` = parent).
@@ -399,6 +403,14 @@ pub const Command = union(enum) {
     set_note_expression: midi_cmd.SetNoteExpression,
     set_note_mute: midi_cmd.SetNoteMute,
     remove_note: midi_cmd.RemoveNote,
+    // M5 MIDI (payloads in the M5 MIDI block below): batch note edits, one command = one undo
+    // step and one shared-session op.
+    add_notes: m5_cmd.AddNotes,
+    edit_notes: m5_cmd.EditNotes,
+    remove_notes: m5_cmd.RemoveNotes,
+    quantize_notes: m5_cmd.QuantizeNotes,
+    legato_notes: m5_cmd.LegatoNotes,
+    set_track_midi_input: m5_cmd.SetTrackMidiInput,
     // ---- M4 stretch
     /// Warp on/off + mode. Turning warp on for a clip with fewer than 2 markers first adds two
     /// markers that keep it sounding as it does now (source at its own speed at the set tempo).
@@ -901,6 +913,7 @@ pub const Project = struct {
                 _ = p.tracks.items[loc.track].routes.orderedRemove(loc.index);
             },
             .set_track_kind, .set_track_mpe, .set_instrument, .add_midi_clip, .move_midi_clip, .trim_midi_clip, .rename_midi_clip, .set_midi_clip_mute, .remove_midi_clip, .add_note, .move_note, .resize_note, .set_note_velocity, .set_note_expression, .set_note_mute, .remove_note => out = try applyMidi(p, gpa, cmd),
+            .add_notes, .edit_notes, .remove_notes, .quantize_notes, .legato_notes, .set_track_midi_input => out = try applyM5Midi(p, gpa, cmd),
             .set_clip_warp, .set_clip_pitch, .add_warp_marker, .move_warp_marker, .remove_warp_marker => out = try applyStretch(p, gpa, cmd),
             .set_track_role => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
@@ -1233,6 +1246,155 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
         .remove_note => |a| {
             const loc = findNote(p, a.note) orelse return error.NotFound;
             _ = p.tracks.items[loc.track].notes.orderedRemove(loc.index);
+        },
+        else => unreachable,
+    }
+    return out;
+}
+
+// ---- M5 MIDI ------------------------------------------------------------------------------
+// Batch note commands (docs/m5/midi2.md): paste/duplicate, multi-note drags, delete, quantise
+// and legato each apply as ONE command, so they are one undo step and one shared-session op.
+// Payloads are slices: they borrow from the caller (UI frame arena, MCP request JSON) until the
+// command is applied; anything that keeps a command longer copies it (`CommandStore`).
+
+pub const max_batch_notes = 1 << 16;
+
+pub const NewNote = struct { tick: Tick, length: Tick, key: u8, velocity: f32 = 0.8 };
+pub const NoteEdit = struct { note: Id, tick: Tick, length: Tick, key: u8, velocity: f32 };
+
+pub const m5_cmd = struct {
+    /// New notes in `clip`; ids are consecutive, `created` = the first.
+    pub const AddNotes = struct { clip: Id, notes: []const NewNote };
+    /// Absolute position/length/key/velocity per note (all checked before any changes).
+    pub const EditNotes = struct { edits: []const NoteEdit };
+    pub const RemoveNotes = struct { notes: []const Id };
+    /// Move note starts (and with `ends` also note ends) toward the song-time grid by
+    /// `strength` (0..1).
+    pub const QuantizeNotes = struct { notes: []const Id, grid: Tick, strength: f32 = 1, ends: bool = false };
+    /// Each note lasts until the next later start among the given notes of its clip (the last
+    /// keeps its length).
+    pub const LegatoNotes = struct { notes: []const Id };
+    /// Live input for the track: a CoreMIDI source by display name (empty = all) and a
+    /// channel 1..16 (0 = all).
+    pub const SetTrackMidiInput = struct { track: Id, device: Name = .{}, channel: u8 = 0 };
+};
+
+/// Owns copies of batch payloads so a command can outlive its caller's buffers (App drags).
+pub const CommandStore = struct {
+    new: std.ArrayList(NewNote) = .empty,
+    edits: std.ArrayList(NoteEdit) = .empty,
+    ids: std.ArrayList(Id) = .empty,
+
+    pub fn deinit(s: *CommandStore, gpa: std.mem.Allocator) void {
+        s.new.deinit(gpa);
+        s.edits.deinit(gpa);
+        s.ids.deinit(gpa);
+    }
+
+    /// `c` with its slices copied into the store (replacing what it held before).
+    pub fn keep(s: *CommandStore, gpa: std.mem.Allocator, c: Command) !Command {
+        var out = c;
+        switch (out) {
+            .add_notes => |*a| a.notes = try copyInto(NewNote, &s.new, gpa, a.notes),
+            .edit_notes => |*a| a.edits = try copyInto(NoteEdit, &s.edits, gpa, a.edits),
+            .remove_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .quantize_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .legato_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            else => {},
+        }
+        return out;
+    }
+
+    fn copyInto(comptime T: type, l: *std.ArrayList(T), gpa: std.mem.Allocator, src: []const T) ![]const T {
+        if (src.ptr == l.items.ptr) return src;
+        l.clearRetainingCapacity();
+        try l.appendSlice(gpa, src);
+        return l.items;
+    }
+};
+
+fn quantizeTick(t: Tick, origin: Tick, grid: Tick, strength: f32) Tick {
+    const abs = t + origin;
+    const q = @divFloor(abs + @divFloor(grid, 2), grid) * grid;
+    const moved: Tick = @intFromFloat(@round(@as(f64, @floatFromInt(q - abs)) * @as(f64, strength)));
+    return abs + moved - origin;
+}
+
+fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+    var out: Applied = .{};
+    switch (cmd) {
+        .add_notes => |a| {
+            const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
+            if (a.notes.len == 0 or a.notes.len > max_batch_notes) return error.BadValue;
+            for (a.notes) |n| if (n.tick < 0 or n.length <= 0 or !validKey(n.key) or !(n.velocity > 0 and n.velocity <= 1)) return error.BadValue;
+            const t = &p.tracks.items[loc.track];
+            try t.notes.ensureUnusedCapacity(gpa, a.notes.len);
+            out.created = p.next_id;
+            for (a.notes) |n| {
+                t.notes.appendAssumeCapacity(.{ .id = p.next_id, .clip = a.clip, .tick = n.tick, .length = n.length, .key = n.key, .velocity = n.velocity });
+                p.next_id += 1;
+            }
+        },
+        .edit_notes => |a| {
+            if (a.edits.len == 0 or a.edits.len > max_batch_notes) return error.BadValue;
+            for (a.edits) |e| {
+                _ = findNote(p, e.note) orelse return error.NotFound;
+                if (e.tick < 0 or e.length <= 0 or !validKey(e.key) or !(e.velocity > 0 and e.velocity <= 1)) return error.BadValue;
+            }
+            for (a.edits) |e| {
+                const loc = findNote(p, e.note).?;
+                const n = &p.tracks.items[loc.track].notes.items[loc.index];
+                n.tick = e.tick;
+                n.length = e.length;
+                n.key = e.key;
+                n.velocity = e.velocity;
+            }
+        },
+        .remove_notes => |a| {
+            if (a.notes.len == 0 or a.notes.len > max_batch_notes) return error.BadValue;
+            for (a.notes) |id| _ = findNote(p, id) orelse return error.NotFound;
+            for (a.notes) |id| if (findNote(p, id)) |loc| { // a repeated id is removed once
+                _ = p.tracks.items[loc.track].notes.orderedRemove(loc.index);
+            };
+        },
+        .quantize_notes => |a| {
+            if (a.notes.len == 0 or a.notes.len > max_batch_notes or a.grid <= 0 or !(a.strength >= 0 and a.strength <= 1)) return error.BadValue;
+            for (a.notes) |id| _ = findNote(p, id) orelse return error.NotFound;
+            for (a.notes) |id| {
+                const loc = findNote(p, id).?;
+                const t = &p.tracks.items[loc.track];
+                const n = &t.notes.items[loc.index];
+                const cl = findMidiClip(p, n.clip) orelse continue;
+                const c = p.tracks.items[cl.track].midi_clips.items[cl.index];
+                const origin = c.start - c.offset; // song tick of content tick 0
+                const end = n.tick + n.length;
+                const start = @max(0, quantizeTick(n.tick, origin, a.grid, a.strength));
+                const new_end = if (a.ends) quantizeTick(end, origin, a.grid, a.strength) else end + (start - n.tick);
+                n.tick = start;
+                n.length = @max(1, new_end - start);
+            }
+        },
+        .legato_notes => |a| {
+            if (a.notes.len == 0 or a.notes.len > max_batch_notes) return error.BadValue;
+            for (a.notes) |id| _ = findNote(p, id) orelse return error.NotFound;
+            for (a.notes) |id| {
+                const loc = findNote(p, id).?;
+                const t = &p.tracks.items[loc.track];
+                const n = t.notes.items[loc.index];
+                var next: ?Tick = null;
+                for (a.notes) |o| if (findNote(p, o)) |ol| {
+                    const m = p.tracks.items[ol.track].notes.items[ol.index];
+                    if (m.clip == n.clip and m.tick > n.tick and (next == null or m.tick < next.?)) next = m.tick;
+                };
+                if (next) |nx| t.notes.items[loc.index].length = nx - n.tick;
+            }
+        },
+        .set_track_midi_input => |a| {
+            const t = p.findTrack(a.track) orelse return error.NotFound;
+            if (a.channel > 16) return error.BadValue;
+            t.midi_in_device = a.device;
+            t.midi_in_channel = a.channel;
         },
         else => unreachable,
     }
@@ -1701,4 +1863,67 @@ test "M4 mixer: groups nest without cycles, returns take sends, removal cleans u
     var c = try p.clone(gpa);
     defer c.deinit(gpa);
     try std.testing.expectEqual(TrackRole.group, c.tracks.items[0].role);
+}
+
+test "M5 MIDI: batch note commands are one undo step; quantise, legato, validation" {
+    const gpa = testing.allocator;
+    const q = time.ticks_per_quarter;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("K"), .kind = .midi } }, 0)).created;
+    const c = (try h.do(gpa, &p, .{ .add_midi_clip = .{ .track = t, .start = 4 * q, .length = 8 * q } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .trim_midi_clip = .{ .clip = c, .start = 4 * q, .length = 8 * q, .offset = q / 8 } }, 0); // content origin off the grid
+    const news = [_]NewNote{
+        .{ .tick = q / 8 + q / 10, .length = q / 2, .key = 60 },
+        .{ .tick = q / 8 + q + q / 3, .length = q / 4, .key = 64, .velocity = 1 },
+        .{ .tick = q / 8 + 3 * q, .length = q / 4, .key = 67 },
+    };
+    const first = (try h.do(gpa, &p, .{ .add_notes = .{ .clip = c, .notes = &news } }, 0)).created;
+    const tr = &p.tracks.items[0];
+    try testing.expectEqual(@as(usize, 3), tr.notes.items.len);
+    const ids = [_]Id{ first, first + 1, first + 2 };
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_notes = .{ .clip = c, .notes = &.{.{ .tick = 0, .length = q, .key = 200 }} } }));
+    try testing.expectError(error.NotFound, p.apply(gpa, .{ .remove_notes = .{ .notes = &.{ first, 999_999 } } }));
+    try testing.expectEqual(@as(usize, 3), p.tracks.items[0].notes.items.len); // nothing removed
+
+    // quantise to 1/4 at 100 %: song ticks 4q + q/10 → 4q; 5q + q/3 → 5q; 7q stays
+    _ = try h.do(gpa, &p, .{ .quantize_notes = .{ .notes = &ids, .grid = q } }, 0);
+    try testing.expectEqual(q / 8, p.tracks.items[0].notes.items[0].tick);
+    try testing.expectEqual(q / 8 + q, p.tracks.items[0].notes.items[1].tick);
+    try testing.expectEqual(@as(Tick, q / 2), p.tracks.items[0].notes.items[0].length); // length kept
+    _ = try h.undo(gpa, &p);
+    // 50 %: half way
+    _ = try h.do(gpa, &p, .{ .quantize_notes = .{ .notes = &ids, .grid = q, .strength = 0.5 } }, 0);
+    try testing.expectEqual(q / 8 + q / 20, p.tracks.items[0].notes.items[0].tick);
+    _ = try h.undo(gpa, &p);
+
+    // legato: each lasts until the next start; the last keeps its length
+    _ = try h.do(gpa, &p, .{ .legato_notes = .{ .notes = &ids } }, 0);
+    try testing.expectEqual(news[1].tick - news[0].tick, p.tracks.items[0].notes.items[0].length);
+    try testing.expectEqual(news[2].tick - news[1].tick, p.tracks.items[0].notes.items[1].length);
+    try testing.expectEqual(q / 4, p.tracks.items[0].notes.items[2].length);
+
+    // a drag of the whole selection: one edit_notes
+    const edits = [_]NoteEdit{
+        .{ .note = first, .tick = 0, .length = q, .key = 61, .velocity = 0.5 },
+        .{ .note = first + 2, .tick = 2 * q, .length = q, .key = 68, .velocity = 0.25 },
+    };
+    _ = try h.do(gpa, &p, .{ .edit_notes = .{ .edits = &edits } }, 0);
+    try testing.expectEqual(@as(u8, 61), p.tracks.items[0].notes.items[0].key);
+    try testing.expectEqual(@as(f32, 0.25), p.tracks.items[0].notes.items[2].velocity);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .edit_notes = .{ .edits = &.{.{ .note = first, .tick = -1, .length = q, .key = 1, .velocity = 1 }} } }));
+    _ = try h.do(gpa, &p, .{ .remove_notes = .{ .notes = &ids } }, 0);
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].notes.items.len);
+    for (0..4) |_| try testing.expect(try h.undo(gpa, &p)); // remove, edit, legato, add
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].notes.items.len);
+
+    // the store keeps a copy that outlives the caller's buffer
+    var st: CommandStore = .{};
+    defer st.deinit(gpa);
+    var buf = [_]Id{ 1, 2 };
+    const kept = try st.keep(gpa, .{ .remove_notes = .{ .notes = &buf } });
+    buf[0] = 9;
+    try testing.expectEqual(@as(Id, 1), kept.remove_notes.notes[0]);
 }

@@ -62,3 +62,46 @@ the XML Live writes), D20 (Ableton + MIDI formats), D27, D30, D41.
   `tests/app/flow.zig` "app M5" (MCP export/import, one undo step each, drop path).
 - The file's tempo is not applied (the song keeps its own; logged). Tempo maps and CC/pitch
   bend import are gaps.
+
+### Step 3 — piano-roll editing basics (done)
+- Core (`// ---- M5 MIDI` in project.zig): `add_notes {clip, notes[]}` (consecutive ids, `created`
+  = first), `edit_notes {edits[]}` (absolute tick/length/key/velocity), `remove_notes {notes[]}`,
+  `quantize_notes {notes[], grid, strength, ends}` (song-time grid, so clips whose content origin
+  is off the grid still land on it), `legato_notes {notes[]}` (until the next later start in the
+  same clip; the last keeps its length). All-or-nothing validation. Payloads are slices that
+  borrow from the caller until applied; `CommandStore` copies them for anything that keeps a
+  command (the App's shared-session drag).
+- MCP: `notes_add`, `notes_edit`, `notes_remove`, `notes_quantize`, `notes_legato` (codec decodes
+  list fields into the request's JSON arena: `Diag.arena`; schema `array` with
+  `maxItems` = 65536; round-trip test covers them).
+- Collab: one batch command = one `Session.apply` / `drag` diff = one op, so a multi-note drag
+  previews whole for peers and releases as one LWW write (fuzz covers the new variants; rounds
+  140 → 175 and two bias lines so `set_send` / `set_track_role` still get hit).
+- UI: drawing (incl. chord stamp), multi-note move/resize/velocity drags, arrows, Delete and
+  double-click delete each emit ONE batch command (payload in the View's per-frame `batch`
+  arena). New keys (`a c d u j` in `types.Key`, macOS key codes 0/8/2/32/38): ⌘A select all,
+  ⌘C copy, ⌘V paste (at the playhead if it is inside the clip, else one copied span after the
+  selection, else at the clip's left edge), ⌘D duplicate right after the selection, ⌘U quantise
+  to the piano-roll grid (selection, else the whole clip), ⌘J legato. Pasted/duplicated notes
+  become the selection once they exist. ⌘K: quantise / quantise 50 % / legato / duplicate /
+  select all.
+- Audition: clicking a note, a key of the keys column, or drawing plays it through the track's
+  instrument (`Request.audition` → `Engine.audition` → a UI→audio ring, delivered to that track
+  only, armed or not, never recorded); released on pointer up; moving the anchor note re-pitches.
+
+### Step 4 — live MIDI timing + per-track input (done)
+- `midi.Msg` carries `src` (source id = `sourceId(display name)`), `host_time` (CoreMIDI packet
+  time, or `mach_absolute_time()` when the sender left 0) and `track` (audition target).
+- `ioProc` passes CoreAudio's output host time (`kAudioTimeStampHostTimeValid`) to the renderer;
+  each ≤ max_block chunk gets its own start time. `midi.liveOffset` places a message that arrived
+  while the previous block played at the same distance into this one: a constant one-buffer
+  latency with no jitter (before: quantised to the block start). Late messages clamp to 0.
+  Live events are kept for the whole block and delivered to the segment they fall in (a loop
+  wrap no longer drops them onto the first segment); recording stamps each at its own sample.
+- Per track: `Track.midi_in_device` (source display name, empty = all) and `midi_in_channel`
+  (1..16, 0 = all); command `set_track_midi_input` (MCP `track_set_midi_input`); saved in the
+  project file (absent = all), collab limit 0..16. ⌘K "midi in Keystep" / "midi in all",
+  "midi channel 2" / "midi channel all" on the selected track (partial, case-insensitive match
+  against the connected sources; an absent device's name is kept and filters once it appears).
+- Tests: `midi.zig` (offsets, filters), engine "M5 MIDI" (audition unarmed, timestamped note-on
+  lands on sample 100 exactly, device/channel filter), project-file round trip.

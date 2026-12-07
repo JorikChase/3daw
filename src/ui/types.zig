@@ -66,6 +66,8 @@ pub const Transport = union(enum) {
 pub const Request = union(enum) {
     /// `coalesce` != 0 for continuous drags: one drag = one undo step (core.History).
     edit: struct { cmd: core.Command, coalesce: u64 = 0 },
+    /// M5 MIDI: play (`on`) / release a note on a track's instrument now (piano-roll audition).
+    audition: struct { track: core.Id, key: u8, velocity: f32 = 0.8, on: bool },
     transport: Transport,
     undo,
     redo,
@@ -124,7 +126,7 @@ pub const Mods = packed struct(u8) {
     _pad: u4 = 0,
 };
 
-pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, other };
+pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, other };
 
 pub const Button = enum { left, right };
 

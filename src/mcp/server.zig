@@ -711,7 +711,7 @@ pub const Server = struct {
             if (nv != .string) return error.NoName;
             const name = nv.string;
             const args: std.json.Value = params.get("arguments") orelse .{ .object = .empty };
-            var diag: codec.Diag = .{};
+            var diag: codec.Diag = .{ .arena = arena };
             const parsed = parseToolCall(name, args, &diag);
             if (parsed) |req| {
                 const job = try srv.runJob(arena, req);

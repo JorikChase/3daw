@@ -151,6 +151,15 @@ pub const Renderer = struct {
     midi_rec: ?*graph.midi.RecRing = null,
     /// Live MIDI input (CoreMIDI thread → here); monitored on armed MIDI tracks.
     midi_in: ?*graph.midi.Ring = null,
+    /// M5 MIDI: audition notes (UI thread → here), each for one track.
+    audition_in: ?*graph.midi.Ring = null,
+    /// M5 MIDI: host time at which this block's first sample plays (0 = unknown) and host
+    /// units per sample, for sample-accurate live input (`midi.liveOffset`).
+    block_host: u64 = 0,
+    host_per_sample: f64 = 0,
+    /// Block-relative sample offset of each live message; start of the current segment.
+    live_off: [256]u32 = undefined,
+    seg_off: usize = 0,
     /// M4 stretch: phase-vocoder voices (preallocated; claimed by warped clips while they play),
     /// the segment counter that dates their use, scratch for one warped clip, and how many
     /// warped clips found no free voice (they stay silent; diagnostics).
@@ -188,6 +197,10 @@ pub const Renderer = struct {
         r.live_n = 0;
         r.midi_in = null;
         r.midi_rec = null;
+        r.audition_in = null; // M5 MIDI
+        r.block_host = 0;
+        r.host_per_sample = 0;
+        r.seg_off = 0;
         @memset(std.mem.sliceAsBytes(&r.alt), 0);
         @memset(std.mem.sliceAsBytes(&r.bus), 0); // touch the pages now, not on the audio thread
         @memset(std.mem.sliceAsBytes(&r.sbuf), 0);
@@ -223,11 +236,12 @@ pub const Renderer = struct {
         if (r.last_bpm != g.bpm) r.graphChanged(g);
         const n = out_l.len;
         r.live_n = 0;
-        if (r.midi_in) |q| while (r.live_n < r.live.len) {
+        for ([_]?*graph.midi.Ring{ r.audition_in, r.midi_in }) |ring| if (ring) |q| while (r.live_n < r.live.len) {
             const m = q.pop() orelse break;
             if (graph.midi.liveEvent(m)) |e| {
                 r.live[r.live_n] = e;
                 r.live_raw[r.live_n] = m;
+                r.live_off[r.live_n] = @intCast(graph.midi.liveOffset(m.host_time, r.block_host, n, r.host_per_sample));
                 r.live_n += 1;
             }
         };
@@ -243,8 +257,8 @@ pub const Renderer = struct {
                     wrap_to = ls;
                 }
             }
+            r.seg_off = off;
             r.segment(g, out_l[off..][0..seg], out_r[off..][0..seg]);
-            r.live_n = 0; // live input goes to the first segment only
             if (r.playing) r.pos += @intCast(seg);
             if (wrap_to) |w| r.pos = w;
             off += seg;
@@ -278,19 +292,29 @@ pub const Renderer = struct {
                 st.psent = @splat(.{});
                 st.midi = .{};
             }
+            // M5 MIDI: live input at its sample (this segment's share), filtered per track;
+            // auditions go to their track only and are never recorded
             if (t.midi_armed and r.live_n > 0 and r.record_lock) if (r.midi_rec) |q| {
-                const tick = g.sampleToTick(r.pos);
-                for (r.live_raw[0..r.live_n]) |m| _ = q.push(.{ .kind = .msg, .track = t.id, .tick = tick, .msg = m });
+                for (r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |m, o| {
+                    if (m.track != 0 or o < r.seg_off or o >= r.seg_off + n or !graph.midi.accepts(m, t.midi_src, t.midi_ch)) continue;
+                    _ = q.push(.{ .kind = .msg, .track = t.id, .tick = g.sampleToTick(r.pos + @as(i64, @intCast(o - r.seg_off))), .msg = m });
+                }
             };
             r.nseg_n = 0;
             if (t.instrument != null) {
                 r.nseg_n = graph.midi.schedule(&st.midi, .{ .notes = t.notes, .mpe = t.mpe, .expr = t.expr }, r.playing, r.pos, n, &r.nseg);
-                if (t.midi_armed and r.live_n > 0) {
-                    for (r.live[0..r.live_n]) |e| if (r.nseg_n < r.nseg.len) {
-                        r.nseg[r.nseg_n] = e;
+                if (r.live_n > 0) {
+                    const before = r.nseg_n;
+                    for (r.live[0..r.live_n], r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |e, m, o| {
+                        if (o < r.seg_off or o >= r.seg_off + n or r.nseg_n >= r.nseg.len) continue;
+                        const mine = if (m.track != 0) m.track == t.id else t.midi_armed and graph.midi.accepts(m, t.midi_src, t.midi_ch);
+                        if (!mine) continue;
+                        var ev = e;
+                        ev.offset = @intCast(o - r.seg_off);
+                        r.nseg[r.nseg_n] = ev;
                         r.nseg_n += 1;
-                    };
-                    graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
+                    }
+                    if (r.nseg_n != before) graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
                 }
             }
             @memset(bl, 0);

@@ -1441,7 +1441,7 @@ test "M4: MIDI clips in the arrangement; double-click opens the piano roll; tree
     try testing.expectEqual(view.Bottom.devices, f.v.bottom);
 }
 
-test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, velocity, box select, delete" {
+test "M4 piano roll: draw a note, a scale chord in one command; move, resize, velocity, box select, delete" {
     const gpa = testing.allocator;
     var m = try midiFixture(gpa);
     defer m.f.deinit();
@@ -1457,11 +1457,21 @@ test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, 
     try f.ev(.{ .pointer_down = .{ .x = x, .y = y } });
     try f.ev(.{ .pointer_up = .{ .x = x, .y = y } });
     var r = try f.frame(.{});
-    try testing.expectEqual(@as(usize, 1), edits(r, .add_note));
-    for (r) |q| if (q == .edit and q.edit.cmd == .add_note) {
-        try testing.expectEqual(@as(u8, 67), q.edit.cmd.add_note.key);
-        try testing.expectEqual(2 * tpq, q.edit.cmd.add_note.tick);
+    try testing.expectEqual(@as(usize, 1), edits(r, .add_notes)); // M5: batch command
+    for (r) |q| if (q == .edit and q.edit.cmd == .add_notes) {
+        try testing.expectEqual(@as(usize, 1), q.edit.cmd.add_notes.notes.len);
+        try testing.expectEqual(@as(u8, 67), q.edit.cmd.add_notes.notes[0].key);
+        try testing.expectEqual(2 * tpq, q.edit.cmd.add_notes.notes[0].tick);
     };
+    // M5: drawing auditions the note through the track's instrument, released on pointer up
+    var aud: usize = 0;
+    for (r) |q| if (q == .audition) {
+        try testing.expectEqual(m.track, q.audition.track);
+        try testing.expectEqual(@as(u8, 67), q.audition.key);
+        try testing.expectEqual(aud == 0, q.audition.on);
+        aud += 1;
+    };
+    try testing.expectEqual(@as(usize, 2), aud);
     gpa.free(r);
     // C major + scale triad stamp: G → G B D, locked to the scale (G# → G), one coalesce key
     f.v.pr.mode = .major;
@@ -1470,17 +1480,14 @@ test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, 
     try f.ev(.{ .pointer_down = .{ .x = x + 40, .y = y2 } });
     try f.ev(.{ .pointer_up = .{ .x = x + 40, .y = y2 } });
     r = try f.frame(.{});
-    try testing.expectEqual(@as(usize, 3), edits(r, .add_note));
+    try testing.expectEqual(@as(usize, 1), edits(r, .add_notes));
     var keys: [3]u8 = undefined;
-    var k: usize = 0;
-    var key0: u64 = 0;
-    for (r) |q| if (q == .edit and q.edit.cmd == .add_note) {
-        keys[k] = q.edit.cmd.add_note.key;
-        if (k == 0) key0 = q.edit.coalesce else try testing.expectEqual(key0, q.edit.coalesce);
-        k += 1;
+    for (r) |q| if (q == .edit and q.edit.cmd == .add_notes) {
+        try testing.expectEqual(@as(usize, 3), q.edit.cmd.add_notes.notes.len);
+        for (q.edit.cmd.add_notes.notes, &keys) |n, *kk| kk.* = n.key;
+        try testing.expect(q.edit.coalesce != 0);
     };
     try testing.expectEqualSlices(u8, &.{ 67, 71, 74 }, &keys);
-    try testing.expect(key0 != 0);
     gpa.free(r);
     f.v.pr.chord = .off;
     f.v.pr.mode = .off;
@@ -1496,7 +1503,7 @@ test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, 
     try f.ev(.{ .pointer_move = .{ .x = c[0] + f.v.pr.ppq, .y = c[1] - 2 * f.v.pr.key_h } });
     try f.ev(.{ .pointer_up = .{ .x = c[0] + f.v.pr.ppq, .y = c[1] - 2 * f.v.pr.key_h } });
     r = try f.frame(.{});
-    try testing.expectEqual(@as(usize, 2), edits(r, .move_note));
+    try testing.expectEqual(@as(usize, 1), edits(r, .edit_notes)); // M5: one op for the whole selection
     gpa.free(r);
     const nt = &f.p.tracks.items[2].notes.items;
     try testing.expectEqual(@as(u8, 62), nt.*[0].key);
@@ -1537,9 +1544,77 @@ test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, 
     try testing.expect(visible >= 2);
     try f.ev(.{ .key = .{ .key = .delete } });
     r = try f.frame(.{});
-    try testing.expectEqual(visible, edits(r, .remove_note));
+    try testing.expectEqual(@as(usize, 1), edits(r, .remove_notes));
     gpa.free(r);
     try testing.expectEqual(@as(usize, 6) - visible, f.p.tracks.items[2].notes.items.len);
+}
+
+test "M5 piano roll: Cmd+A/C/V/D/U/J — select all, copy, paste at the playhead, duplicate, quantise, legato; audition on a key" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const notes = &f.p.tracks.items[2].notes;
+    const cmd: T.Mods = .{ .cmd = true };
+    // Cmd+A selects both notes of the clip
+    try f.ev(.{ .key = .{ .key = .a, .mods = cmd } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.v.pr.sel.count());
+    // Cmd+D: copy + one add_notes right after the selection (2 beats later); the copies get selected
+    try f.ev(.{ .key = .{ .key = .d, .mods = cmd } });
+    var r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 1), edits(r, .add_notes));
+    gpa.free(r);
+    try testing.expectEqual(@as(usize, 4), notes.items.len);
+    try testing.expectEqual(2 * tpq, notes.items[2].tick);
+    try testing.expectEqual(3 * tpq, notes.items[3].tick);
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.v.pr.sel.count());
+    try testing.expect(f.v.pr.sel.contains(notes.items[2].id) and f.v.pr.sel.contains(notes.items[3].id));
+    // Cmd+V with the playhead inside the clip (song beat 7.5 = content beat 3.5): pasted there
+    try f.ev(.{ .key = .{ .key = .v, .mods = cmd } });
+    r = try f.frame(.{ .playhead = 7 * tpq + @divTrunc(tpq, 2) });
+    gpa.free(r);
+    try testing.expectEqual(@as(usize, 6), notes.items.len);
+    try testing.expectEqual(3 * tpq + @divTrunc(tpq, 2), notes.items[4].tick);
+    // Cmd+U: quantise the selection (the pasted notes) to the 1/16 grid — already on it: no move
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.v.pr.sel.count());
+    try f.ev(.{ .key = .{ .key = .u, .mods = cmd } });
+    r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 1), edits(r, .quantize_notes));
+    gpa.free(r);
+    try testing.expectEqual(3 * tpq + @divTrunc(tpq, 2), notes.items[4].tick);
+    // Cmd+J with nothing selected: legato over the whole clip, one command
+    try f.ev(.{ .key = .{ .key = .escape } });
+    try f.ev(.{ .key = .{ .key = .j, .mods = cmd } });
+    r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 1), edits(r, .legato_notes));
+    gpa.free(r);
+    try testing.expectEqual(tpq, notes.items[0].length); // n1 (beat 0) lasts until n2 (beat 1)
+    // clicking a key auditions it on the clip's track until release
+    const L = f.v.layout();
+    const P = piano.parts(L);
+    const ky = piano.keyY(&f.v, P, 72) + 3;
+    try f.ev(.{ .pointer_down = .{ .x = P.keys.x + 5, .y = ky } });
+    r = try f.frame(.{});
+    var on = false;
+    for (r) |q| if (q == .audition) {
+        on = q.audition.on and q.audition.key == 72 and q.audition.track == m.track;
+    };
+    gpa.free(r);
+    try testing.expect(on);
+    try f.ev(.{ .pointer_up = .{ .x = P.keys.x + 5, .y = ky } });
+    r = try f.frame(.{});
+    var off = false;
+    for (r) |q| if (q == .audition) {
+        off = !q.audition.on and q.audition.key == 72;
+    };
+    gpa.free(r);
+    try testing.expect(off);
 }
 
 test "M4 arrangement: drag a MIDI clip to another track; left trim keeps notes; Delete removes it; + MIDI adds a MIDI track" {

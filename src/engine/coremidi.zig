@@ -2,6 +2,8 @@
 //! bytes are parsed (running status, realtime bytes and SysEx skipped) into channel messages and
 //! pushed to a `midi.Ring` the audio thread drains (monitoring + recording, see render.zig).
 //! `refresh` connects sources that appeared since (call it from the UI idle loop now and then).
+//! M5 MIDI: every message carries its packet's host timestamp (now, if the sender left it 0)
+//! and its source's id (`midi.sourceId` of the display name) for per-track input filters.
 const std = @import("std");
 const midi = @import("midi.zig");
 
@@ -31,6 +33,7 @@ extern "c" fn CFStringCreateWithCString(alloc: ?*anyopaque, s: [*:0]const u8, en
 extern "c" fn CFStringGetCString(s: CFStringRef, buf: [*]u8, len: isize, enc: u32) bool;
 extern "c" fn CFRelease(x: ?*const anyopaque) void;
 extern const kMIDIPropertyDisplayName: CFStringRef;
+extern "c" fn mach_absolute_time() u64;
 const utf8: u32 = 0x0800_0100;
 
 /// Streaming parser for one source (running status, SysEx and realtime bytes skipped).
@@ -77,6 +80,8 @@ const Source = struct {
     input: *Input,
     ref: MIDIObjectRef,
     parser: Parser = .{},
+    /// `midi.sourceId` of the display name.
+    id: u16 = 0,
 };
 
 pub const Input = struct {
@@ -122,6 +127,8 @@ pub const Input = struct {
             for (in.sources[0..in.n]) |x| known = known or x.ref == s;
             if (known) continue;
             in.sources[in.n] = .{ .input = in, .ref = s };
+            var nb: [128]u8 = undefined;
+            in.sources[in.n].id = midi.sourceId(nameOf(s, &nb));
             if (MIDIPortConnectSource(in.port, s, &in.sources[in.n]) == 0) in.n += 1;
         }
     }
@@ -129,8 +136,12 @@ pub const Input = struct {
     /// Display name of connected source `i` into `buf`.
     pub fn sourceName(in: *const Input, i: usize, buf: []u8) []const u8 {
         if (i >= in.n) return "";
+        return nameOf(in.sources[i].ref, buf);
+    }
+
+    fn nameOf(ref: MIDIObjectRef, buf: []u8) []const u8 {
         var s: CFStringRef = null;
-        if (MIDIObjectGetStringProperty(in.sources[i].ref, kMIDIPropertyDisplayName, &s) != 0 or s == null) return "MIDI source";
+        if (MIDIObjectGetStringProperty(ref, kMIDIPropertyDisplayName, &s) != 0 or s == null) return "MIDI source";
         defer CFRelease(s);
         if (!CFStringGetCString(s, buf.ptr, @intCast(buf.len), utf8)) return "MIDI source";
         return std.mem.sliceTo(buf, 0);
@@ -143,8 +154,13 @@ pub const Input = struct {
 
     const Emitter = struct {
         in: *Input,
+        src: u16,
+        host_time: u64,
         fn emit(e: Emitter, m: midi.Msg) void {
-            e.in.emit(m);
+            var x = m;
+            x.src = e.src;
+            x.host_time = e.host_time;
+            e.in.emit(x);
         }
     };
 
@@ -154,7 +170,9 @@ pub const Input = struct {
         var pkt: *const MIDIPacket = &list.first;
         var k: u32 = 0;
         while (k < list.num) : (k += 1) {
-            for (pkt.data[0..@min(pkt.length, 256)]) |b| src.parser.feed(b, Emitter{ .in = src.input });
+            const ts = @as(u64, pkt.ts_hi) << 32 | pkt.ts_lo;
+            const em: Emitter = .{ .in = src.input, .src = src.id, .host_time = if (ts != 0) ts else mach_absolute_time() };
+            for (pkt.data[0..@min(pkt.length, 256)]) |b| src.parser.feed(b, em);
             // MIDIPacketNext on arm64: next packet starts 4-aligned after the data
             const next = @intFromPtr(&pkt.data) + pkt.length;
             pkt = @ptrFromInt(std.mem.alignForward(usize, next, 4));

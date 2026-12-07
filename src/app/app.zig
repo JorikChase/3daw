@@ -133,6 +133,8 @@ pub const App = struct {
     user_name_len: usize = 0,
     collab_network: collab.Network = .n0,
     shared_drag: ?SharedDrag = null,
+    /// M5 MIDI: owns the batch payload of `shared_drag.cmd` (the UI's copy lives one frame).
+    drag_store: core.project.CommandStore = .{},
     had_overlay: bool = false,
     last_peers: usize = 0,
     last_rejected: u64 = 0,
@@ -255,6 +257,7 @@ pub const App = struct {
         if (app.midi_in) |m| m.destroy(); // after the engine: the audio thread reads its ring
         app.plugs.deinit(); // clean exit: crash markers cleared
         app.history.deinit(gpa);
+        app.drag_store.deinit(gpa);
         app.project.deinit(gpa);
         app.media.deinit();
         gpa.destroy(app.media);
@@ -456,7 +459,7 @@ pub const App = struct {
             if (coalesce == 0) return app.applyCommand(c);
             if (app.shared_drag) |d| if (d.key != coalesce) app.releaseDrag();
             try s.drag(c, app.userId()); // validates; streams ≤ 60 Hz to peers
-            app.shared_drag = .{ .key = coalesce, .cmd = c, .last_ns = Io.Timestamp.now(app.io, .awake).nanoseconds };
+            app.shared_drag = .{ .key = coalesce, .cmd = try app.drag_store.keep(app.gpa, c), .last_ns = Io.Timestamp.now(app.io, .awake).nanoseconds };
             // heard and seen locally right away, on top of the shared view
             _ = try app.project.apply(app.gpa, c);
             try app.forcePublish();
@@ -1821,6 +1824,7 @@ pub const App = struct {
         log.crumb("ui request {t}", .{r});
         switch (r) {
             .edit => |e| _ = try app.applyCoalesced(e.cmd, e.coalesce),
+            .audition => |a| _ = app.engine.audition(a.track, a.key, a.velocity, a.on), // M5 MIDI
             .undo => _ = try app.undo(),
             .redo => _ = try app.redo(),
             .import => |i| for (i.paths) |p| try app.importAt(p, i.track, i.at),
@@ -1910,6 +1914,15 @@ pub const App = struct {
     }
 
     pub const MidiImported = io_mod.smf.Imported;
+
+    /// Connected CoreMIDI source names (for ⌘K / MCP), into `a`.
+    pub fn midiSources(app: *App, a: std.mem.Allocator) ![]const []const u8 {
+        const m = app.midi_in orelse return &.{};
+        const out = try a.alloc([]const u8, m.n);
+        var buf: [128]u8 = undefined;
+        for (out, 0..) |*o, i| o.* = try a.dupe(u8, m.sourceName(i, &buf));
+        return out;
+    }
 
     /// A Standard MIDI File → MIDI clips at `at`, one undo step. Dropped on a MIDI track with a
     /// one-track file: a clip on that track; otherwise a new MIDI track per file track (after

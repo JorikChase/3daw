@@ -433,6 +433,8 @@ pub const View = struct {
     arenas: [2]std.heap.ArenaAllocator,
     arena_in: u1 = 0,
     requests: std.ArrayList(T.Request) = .empty,
+    /// M5 MIDI: payloads of batch commands in `requests` (reset with them each frame).
+    batch: std.heap.ArenaAllocator,
     nodes: std.ArrayList(Node) = .empty,
     instances: []draw.Instance,
     n_instances: usize = 0,
@@ -454,6 +456,7 @@ pub const View = struct {
             .gpa = gpa,
             .tok = tok,
             .arenas = .{ std.heap.ArenaAllocator.init(gpa), std.heap.ArenaAllocator.init(gpa) },
+            .batch = std.heap.ArenaAllocator.init(gpa),
             .instances = try gpa.alloc(draw.Instance, max_instances),
             .presence_arena = std.heap.ArenaAllocator.init(gpa),
             .pal = palette.State.init(gpa),
@@ -466,6 +469,7 @@ pub const View = struct {
         v.events.deinit(v.gpa);
         v.arenas[0].deinit();
         v.arenas[1].deinit();
+        v.batch.deinit();
         v.requests.deinit(v.gpa);
         v.nodes.deinit(v.gpa);
         v.meters.deinit(v.gpa);
@@ -702,6 +706,7 @@ pub const View = struct {
     /// stay valid until the next `update`.
     pub fn update(v: *View, p: *const core.Project, status: T.Status, pres: T.Presence) []const T.Request {
         v.requests.clearRetainingCapacity();
+        _ = v.batch.reset(.retain_capacity);
         presence.copyIn(v, pres);
         const L = v.layout();
         v.project = p;
@@ -927,7 +932,7 @@ pub const View = struct {
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
-            .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_note, .piano_note_r, .piano_vel => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
+            .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
         }
     }
@@ -948,6 +953,7 @@ pub const View = struct {
             .pr_box => piano.pointerUp(v, L, p),
             else => {},
         }
+        piano.releaseAudition(v);
     }
 
     fn enableBand(b: core.EqBand, i: u8) core.EqBand {

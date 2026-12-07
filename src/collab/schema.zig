@@ -976,6 +976,7 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "project", "beats_per_bar", Limit{ .int = .{ 1, 255 } } },
         .{ "track", "gain_db", Limit{ .float = .{ -150, 24, 0 } } },
         .{ "track", "pan", Limit{ .float = .{ -1, 1, 0 } } },
+        .{ "track", "midi_in_channel", Limit{ .int = .{ 0, 16 } } }, // M5 MIDI
         // M4 mixer
         .{ "track", "parent", Limit{ .ref = .{ true, &.{"track"} } } },
         .{ "track", "sends#.target", Limit{ .ref = .{ true, &.{"track"} } } },

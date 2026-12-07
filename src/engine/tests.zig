@@ -1312,6 +1312,73 @@ test "M4 MIDI record: live input on an armed MIDI track becomes a take (clip + n
     try testing.expect(@abs(nt.velocity - 64.0 / 127.0) < 1e-6);
 }
 
+test "M5 MIDI: audition plays one track unarmed; timestamped live input lands on its sample; per-track source/channel filter" {
+    var p = try midiSong(false);
+    defer p.deinit(gpa);
+    const tid = p.tracks.items[0].id;
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var tl: TestLoader = .{};
+    e.setPluginLoader(tl.loader());
+    var ring: graph.midi.Ring = .{};
+    e.setMidiInput(&ring);
+    try e.publish(&p, &store);
+    var l: [512]f32 = undefined;
+    var r: [512]f32 = undefined;
+    // audition: the track is not armed and the transport is stopped
+    try testing.expect(e.audition(tid, 72, 0.8, true));
+    e.processCycle(&.{}, &l, &r);
+    try testing.expect(l[0] != 0);
+    try testing.expect(e.audition(tid, 72, 0, false));
+    e.processCycle(&.{}, &l, &r);
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+    // unarmed: live input is still not monitored
+    _ = ring.push(.{ .bytes = .{ 0x90, 72, 100 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+    _ = ring.push(.{ .bytes = .{ 0x80, 72, 0 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+
+    // armed: a message stamped 100 samples after the previous block began plays at sample 100
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = tid, .on = true } });
+    try e.publish(&p, &store);
+    const hps = e.hostUnitsPerSample();
+    try testing.expect(hps > 0);
+    const H: u64 = 50_000_000_000;
+    const at = struct {
+        fn f(h: u64, k: f64, samples: f64) u64 {
+            return h - @as(u64, @intFromFloat(@round(k * samples)));
+        }
+    }.f;
+    _ = ring.push(.{ .bytes = .{ 0x90, 72, 100 }, .len = 3, .host_time = at(H, hps, 512 - 100) });
+    e.processCycleAt(H, &.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(l[0..100]));
+    try testing.expect(l[100] != 0);
+    _ = ring.push(.{ .bytes = .{ 0x80, 72, 0 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+
+    // filter: source "Keystep", channel 2
+    _ = try p.apply(gpa, .{ .set_track_midi_input = .{ .track = tid, .device = core.Name.from("Keystep"), .channel = 2 } });
+    try e.publish(&p, &store);
+    const ks = graph.midi.sourceId("Keystep");
+    for ([_]graph.midi.Msg{
+        .{ .bytes = .{ 0x91, 72, 100 }, .len = 3, .src = graph.midi.sourceId("Other") }, // other device
+        .{ .bytes = .{ 0x90, 72, 100 }, .len = 3, .src = ks }, // channel 1
+    }) |m| {
+        _ = ring.push(m);
+        e.processCycle(&.{}, &l, &r);
+        try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+    }
+    _ = ring.push(.{ .bytes = .{ 0x91, 72, 100 }, .len = 3, .src = ks });
+    e.processCycle(&.{}, &l, &r);
+    try testing.expect(l[0] != 0);
+}
+
 // ---------------------------------------------------------------- M4 stretch
 
 fn zcHz(x: []const f32, sr: f64) f64 {
