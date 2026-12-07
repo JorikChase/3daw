@@ -105,6 +105,11 @@ pub const Request = union(enum) {
     /// D54: host the in-process plugin's editor in this rect (window points, top-left origin),
     /// or remove it (`rect == null`). Sent when the docked area appears, moves/resizes or closes.
     dock_editor: struct { device: core.Id, rect: ?Rect4 },
+    // M4 mixer: multi-command edits (the new track's id is only known to the app), one undo step
+    /// Put `track` into a new group track created where it is (⌘G).
+    group_track: struct { track: core.Id },
+    /// A new return track at the bottom.
+    add_return,
 };
 
 pub const Rect4 = struct { x: f32, y: f32, w: f32, h: f32 };
@@ -119,7 +124,7 @@ pub const Mods = packed struct(u8) {
     _pad: u4 = 0,
 };
 
-pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, other };
+pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, other };
 
 pub const Button = enum { left, right };
 

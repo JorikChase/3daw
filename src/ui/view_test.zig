@@ -1370,3 +1370,74 @@ test "M3: AUTO record toggle, param gestures, Save as panel, docked editor rect 
     }
     try testing.expect(f.v.dock_sent == null);
 }
+
+test "M4 mixer: fold a group, send bars per return, + Track above returns, + Return, Cmd+G" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 4); // T0 = group, T1/T2 inside, T3 = return
+    defer f.deinit();
+    const ids = [_]core.Id{ f.p.tracks.items[0].id, f.p.tracks.items[1].id, f.p.tracks.items[2].id, f.p.tracks.items[3].id };
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = ids[0], .role = .group } });
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = ids[3], .role = .ret } });
+    for (ids[1..3]) |c| _ = try f.p.apply(gpa, .{ .set_track_parent = .{ .track = c, .parent = ids[0] } });
+    f.v.tok.track_h = 56; // design/tokens.json (the send row needs ≥ 54 px)
+    gpa.free(try f.frame(.{}));
+    // every non-return track has one send bar for the return; the return has none
+    try testing.expect(f.v.findNode(.{ .send = .{ .track = ids[1], .ret = ids[3] } }) != null);
+    try testing.expect(f.v.findNode(.{ .send = .{ .track = ids[0], .ret = ids[3] } }) != null);
+    try testing.expect(f.v.findNode(.{ .send = .{ .track = ids[3], .ret = ids[3] } }) == null);
+    // drag the send: set_send edits with one coalesce key, double-click removes it
+    const s = f.centre(.{ .send = .{ .track = ids[1], .ret = ids[3] } });
+    try f.ev(.{ .pointer_down = .{ .x = s[0], .y = s[1] } });
+    for (1..5) |k| try f.ev(.{ .pointer_move = .{ .x = s[0] + @as(f32, @floatFromInt(k)) * 6, .y = s[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = s[0] + 24, .y = s[1] } });
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        var key: ?u64 = null;
+        for (r) |q| if (q == .edit and q.edit.cmd == .set_send) {
+            if (key) |k| try testing.expectEqual(k, q.edit.coalesce) else key = q.edit.coalesce;
+        };
+        try testing.expect(key != null);
+    }
+    try testing.expectEqual(ids[3], f.p.tracks.items[1].sends[0].target);
+    try testing.expect(f.p.tracks.items[1].sends[0].gain_db > -60);
+    const s2 = f.centre(.{ .send = .{ .track = ids[1], .ret = ids[3] } });
+    try f.ev(.{ .pointer_down = .{ .x = s2[0], .y = s2[1], .clicks = 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.none, f.p.tracks.items[1].sends[0].target);
+    // fold: the children take no height and are not drawn; the return moves up
+    const ret_y0 = f.centre(.{ .track_header = ids[3] })[1];
+    try f.click(.{ .fold = ids[0] }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.findNode(.{ .track_header = ids[1] }) == null);
+    try testing.expect(f.centre(.{ .track_header = ids[3] })[1] < ret_y0 - 2 * f.v.tok.track_h + 1);
+    try f.click(.{ .fold = ids[0] }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.findNode(.{ .track_header = ids[1] }) != null);
+    // + Track goes above the return; + Return asks the app; Cmd+G on a selected track asks too
+    try f.click(.add_track, .{});
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+    }
+    try testing.expectEqual(core.project.TrackRole.ret, f.p.tracks.items[f.p.tracks.items.len - 1].role);
+    try f.click(.add_return, .{});
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        try testing.expect(findReq(r, .add_return) != null);
+    }
+    try f.click(.{ .track_header = ids[2] }, .{});
+    try f.ev(.{ .key = .{ .key = .g, .mods = .{ .cmd = true } } });
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        try testing.expectEqual(ids[2], findReq(r, .group_track).?.group_track.track);
+    }
+    // Shift+Cmd+G: out of the group
+    try f.ev(.{ .key = .{ .key = .g, .mods = .{ .cmd = true, .shift = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.none, f.p.tracks.items[2].parent);
+}
