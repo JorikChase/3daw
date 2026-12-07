@@ -14,6 +14,8 @@ pub const max_tracks = 256;
 /// EQ devices per track that get processed (more are compiled out and counted in `dropped_devices`).
 pub const max_devices = 4;
 pub const max_block = 4096;
+/// M4 mixer: group + return buses with their own input buffer (more act as plain tracks).
+pub const max_buses = 64;
 /// Gain changes (fader, pan, mute, solo) ramp over this many samples after a graph swap.
 pub const gain_ramp = 256;
 
@@ -292,6 +294,24 @@ pub const Track = struct {
     audible: f32 = 1,
     gain_db: f32 = 0,
     pan: f32 = 0,
+    // M4 mixer
+    /// Input bus (group: its children; return: the sends aimed at it), added before the chain.
+    bus: ?u16 = null,
+    /// Group/return: balance pan (unity at centre) instead of the equal-power law.
+    balance: bool = false,
+    /// Output bus (the parent group's); null = the master.
+    dest: ?u16 = null,
+    sends: []const SendC = &.{},
+};
+
+/// M4: one send, resolved. `gain` includes the send level, mute/solo and (post-fader) the fader.
+pub const SendC = struct {
+    bus: u16,
+    gain: f32,
+    pre: bool,
+    /// Delay aligning this send with the return's other inputs (PDC).
+    pdc: u32 = 0,
+    delay: ?*DelayBox = null,
 };
 
 /// Persistent state of one shaper device or lane (keyed by its core id). Allocated and freed on
@@ -396,6 +416,10 @@ pub const Graph = struct {
     latency: u32 = 0,
     /// M3: every modulator that is on (routes index into this).
     mods: []const automation.ModC = &.{},
+    /// M4: processing order (indices into `tracks`): children before their groups, every
+    /// non-return before the returns. Empty = `tracks` in order.
+    order: []const u16 = &.{},
+    n_buses: u16 = 0,
 
     pub fn destroy(g: *Graph, gpa: std.mem.Allocator) void {
         for (g.boxes) |b| b.unref(gpa);
@@ -479,6 +503,32 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
 
     var any_solo = false;
     for (p.tracks.items) |t| any_solo = any_solo or t.solo;
+    // M4: solo passes through the group tree (a soloed child keeps its groups, a soloed group its
+    // children); returns stay audible while anything is soloed (Live's solo-in-place).
+    const soloed = try a.alloc(bool, p.tracks.items.len);
+    @memset(soloed, false);
+    for (p.tracks.items, 0..) |t, i| if (t.solo) {
+        soloed[i] = true;
+        var up = t.parent;
+        var hops: usize = 0;
+        while (up != core.project.none and hops <= p.tracks.items.len) : (hops += 1) {
+            const k = p.trackIndex(up) orelse break;
+            soloed[k] = true;
+            up = p.tracks.items[k].parent;
+        }
+    };
+    for (p.tracks.items, 0..) |_, i| if (!soloed[i]) {
+        var up = p.tracks.items[i].parent;
+        var hops: usize = 0;
+        while (up != core.project.none and hops <= p.tracks.items.len) : (hops += 1) {
+            const k = p.trackIndex(up) orelse break;
+            if (p.tracks.items[k].solo) {
+                soloed[i] = true;
+                break;
+            }
+            up = p.tracks.items[k].parent;
+        }
+    };
 
     // Slots: keep existing assignments, then hand free slots to new tracks.
     var used: std.StaticBitSet(max_tracks) = .initEmpty();
@@ -504,8 +554,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
 
     const tracks = try a.alloc(Track, p.tracks.items.len);
     for (p.tracks.items, tracks, 0..) |*t, *gt, ti| {
-        const audible = !t.mute and (!any_solo or t.solo);
-        const pg = dsp.panGain(t.pan);
+        const audible = !t.mute and (!any_solo or soloed[ti] or t.role == .ret);
+        const pg = panLaw(t.role != .normal, t.pan);
         const fader = dsp.dbToLin(t.gain_db);
         const gl: f32 = if (audible) fader * pg[0] else 0;
         const gr: f32 = if (audible) fader * pg[1] else 0;
@@ -594,38 +644,119 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     }
     g.tracks = tracks;
     try compileTargets(a, g, p, tracks, sample_rate);
+    try compileMixer(a, g, p, tracks, soloed, any_solo);
 
-    // PDC: graph-wide longest path. Tracks sum into the master, so each track is delayed to the
-    // slowest track's plugin latency. Bypassed plugins are skipped (no latency).
-    var trk_lat = try a.alloc(u32, tracks.len);
-    var max_lat: u32 = 0;
-    for (tracks, 0..) |*gt, i| {
-        var l: u32 = 0;
+    // PDC per edge. A track's output latency O = (its bus's input latency) + its own plugin
+    // latency; every input of a bus (children, sends) and of the master is delayed to the slowest
+    // input of that bus. Bypassed plugins are skipped (no latency).
+    const n = tracks.len;
+    var out_lat = try a.alloc(u32, n);
+    var in_lat: [max_buses]u32 = @splat(0);
+    var master_lat: u32 = 0;
+    for (g.order) |oi| {
+        const gt = &tracks[oi];
+        var l: u32 = if (gt.bus) |b| in_lat[b] else 0;
         for (gt.plugins) |pr| if (!pr.bypass) {
             l += pr.box.inst.latency();
         };
-        trk_lat[i] = l;
-        max_lat = @max(max_lat, l);
+        out_lat[oi] = l;
+        if (gt.dest) |d| in_lat[d] = @max(in_lat[d], l) else master_lat = @max(master_lat, l);
+        for (gt.sends) |sd| in_lat[sd.bus] = @max(in_lat[sd.bus], l);
     }
-    g.latency = max_lat;
-    if (max_lat > 0) {
-        var dboxes: std.ArrayList(*DelayBox) = .empty;
-        for (tracks, 0..) |*gt, i| {
-            const d = max_lat - trk_lat[i];
-            if (d == 0) continue;
-            try dboxes.ensureUnusedCapacity(a, 1);
-            const b = try slots.delays.get(gpa, slots.shapers.compiles, gt.id, d);
+    g.latency = master_lat;
+    var dboxes: std.ArrayList(*DelayBox) = .empty;
+    const Del = struct {
+        fn box(gpa_: std.mem.Allocator, a_: std.mem.Allocator, sl: *SlotMap, list: *std.ArrayList(*DelayBox), gg: *Graph, id: core.Id, d: u32) !?*DelayBox {
+            if (d == 0) return null;
+            try list.ensureUnusedCapacity(a_, 1);
+            const b = try sl.delays.get(gpa_, sl.shapers.compiles, id, d);
             b.refs += 1;
-            dboxes.appendAssumeCapacity(b);
-            g.delay_boxes = dboxes.items;
-            gt.pdc = d;
-            gt.delay = b;
+            list.appendAssumeCapacity(b);
+            gg.delay_boxes = list.items;
+            return b;
+        }
+    };
+    for (tracks, 0..) |*gt, i| {
+        const want = if (gt.dest) |d| in_lat[d] else master_lat;
+        gt.pdc = want - out_lat[i];
+        gt.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id, gt.pdc);
+        for (@constCast(gt.sends), 0..) |*sd, k| {
+            sd.pdc = in_lat[sd.bus] - out_lat[i];
+            sd.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, k + 1) << 56), sd.pdc);
         }
     }
     slots.shapers.sweep(gpa); // only after success: a failed compile keeps the live states
     slots.plugins.sweep(gpa, slots.shapers.compiles);
     slots.delays.sweep(gpa, slots.shapers.compiles);
     return g;
+}
+
+/// M4: tracks use the equal-power law; group and return buses carry a stereo sum, so they use
+/// a balance control (unity at centre, the far side fades out) and a centred bus adds no loss.
+pub fn panLaw(balance: bool, pan: f32) [2]f32 {
+    if (!balance) return dsp.panGain(pan);
+    const p = std.math.clamp(pan, -1, 1);
+    return .{ @min(1, 1 - p), @min(1, 1 + p) };
+}
+
+/// M4: buses, destinations, sends and the processing order.
+fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks: []Track, soloed: []const bool, any_solo: bool) !void {
+    const pt = p.tracks.items;
+    const n = pt.len;
+    var bus_of = try a.alloc(?u16, n);
+    var nb: u16 = 0;
+    for (pt, 0..) |t, i| {
+        bus_of[i] = null;
+        if (t.role != .normal and nb < max_buses) {
+            bus_of[i] = nb;
+            nb += 1;
+        }
+    }
+    g.n_buses = nb;
+    const depth = try a.alloc(usize, n);
+    for (pt, 0..) |t, i| {
+        depth[i] = p.trackDepth(t.id);
+        tracks[i].bus = bus_of[i];
+        tracks[i].balance = t.role != .normal;
+        // only a real (acyclic) parent that is a group with a bus; returns always feed the master
+        if (t.role != .ret and t.parent != core.project.none and depth[i] > 0) {
+            if (p.trackIndex(t.parent)) |k| if (pt[k].role == .group) {
+                tracks[i].dest = bus_of[k];
+            };
+        }
+        if (t.role == .ret) continue;
+        var sends: std.ArrayList(SendC) = .empty;
+        const audible = !t.mute and (!any_solo or soloed[i]);
+        const fader = dsp.dbToLin(t.gain_db);
+        for (t.sends) |sd| {
+            if (sd.target == core.project.none) continue;
+            const k = p.trackIndex(sd.target) orelse continue;
+            if (pt[k].role != .ret) continue;
+            const b = bus_of[k] orelse continue;
+            var gain = dsp.dbToLin(sd.gain_db) * @as(f32, if (audible) 1 else 0);
+            if (!sd.pre) gain *= fader;
+            try sends.append(a, .{ .bus = b, .gain = gain, .pre = sd.pre });
+        }
+        tracks[i].sends = sends.items;
+    }
+    // order: deepest first (children before their groups), returns last
+    var order = try a.alloc(u16, n);
+    var k: usize = 0;
+    var maxd: usize = 0;
+    for (depth) |d| maxd = @max(maxd, d);
+    var d = maxd + 1;
+    while (d > 0) {
+        d -= 1;
+        for (pt, 0..) |t, i| if (t.role != .ret and depth[i] == d) {
+            order[k] = @intCast(i);
+            k += 1;
+        };
+    }
+    for (pt, 0..) |t, i| if (t.role == .ret) {
+        order[k] = @intCast(i);
+        k += 1;
+    };
+    g.order = order[0..k];
 }
 
 const testing = std.testing;

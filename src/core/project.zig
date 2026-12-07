@@ -217,6 +217,28 @@ pub const Route = struct {
     bipolar: bool = true,
 };
 
+// ---- M4 mixer: group tracks (buses), return tracks, sends
+pub const TrackRole = enum {
+    /// Clips, devices, output to its parent group (or the master).
+    normal,
+    /// A bus: the sum of its child tracks (`Track.parent`), plus its own clips, through its devices.
+    group,
+    /// A return: the sum of every send aimed at it, through its devices, to the master.
+    ret,
+};
+
+/// Sends per track (Live allows 12 returns).
+pub const max_sends = 12;
+
+/// One send from a track to a return track. Slot unused while `target == none`.
+pub const Send = struct {
+    target: Id = none,
+    gain_db: f32 = 0,
+    /// Tapped before the track's fader (else after the fader, before pan).
+    pre: bool = false,
+};
+// ---- end M4 mixer
+
 pub const Track = struct {
     id: Id,
     name: Name = .{},
@@ -236,6 +258,11 @@ pub const Track = struct {
     auto_points: std.ArrayList(AutoPoint) = .empty,
     modulators: std.ArrayList(Modulator) = .empty,
     routes: std.ArrayList(Route) = .empty,
+    // ---- M4 mixer
+    role: TrackRole = .normal,
+    /// The group track this one sums into (`none` = the master).
+    parent: Id = none,
+    sends: [max_sends]Send = @splat(.{}),
 
     pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
         t.clips.deinit(gpa);
@@ -333,6 +360,16 @@ pub const Command = union(enum) {
     add_route: struct { modulator: Id, addr: ParamAddr, depth: f32 = 0.25, bipolar: bool = true },
     set_route: struct { route: Id, depth: f32, bipolar: bool = true },
     remove_route: struct { route: Id },
+
+    // ---- M4 mixer
+    /// normal → group/ret and back. A group losing its role hands its children to its own parent;
+    /// a return losing its role drops the sends aimed at it; a return has no parent and no sends.
+    set_track_role: struct { track: Id, role: TrackRole },
+    /// Put `track` into group `parent` (`none` = top level). No cycles, returns stay top level.
+    set_track_parent: struct { track: Id, parent: Id },
+    /// Create or change the send from `track` to return `target`.
+    set_send: struct { track: Id, target: Id, db: f32, pre: bool = false },
+    remove_send: struct { track: Id, target: Id },
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -448,6 +485,31 @@ pub const Project = struct {
         };
     }
 
+    // ---- M4 mixer
+    /// `id` stops being a bus: its children move to `up` (its own parent), sends to it go.
+    fn detachMixer(p: *Project, id: Id, up: Id) void {
+        for (p.tracks.items) |*t| {
+            if (t.parent == id) t.parent = up;
+            for (&t.sends) |*sd| if (sd.target == id) {
+                sd.* = .{};
+            };
+        }
+    }
+
+    /// Nesting depth of `id` (0 = top level). Cycles (possible only in merged collab state)
+    /// count as top level.
+    pub fn trackDepth(p: *const Project, id: Id) usize {
+        var d: usize = 0;
+        var up = if (p.trackIndex(id)) |i| p.tracks.items[i].parent else return 0;
+        while (up != none) : (d += 1) {
+            if (d > p.tracks.items.len) return 0;
+            const i = p.trackIndex(up) orelse break;
+            up = p.tracks.items[i].parent;
+        }
+        return d;
+    }
+    // ---- end M4 mixer
+
     /// Removes every automation lane (with its points) and route aimed at `owner`.
     fn purgeTargets(p: *Project, owner: Id) void {
         for (p.tracks.items) |*t| {
@@ -493,6 +555,7 @@ pub const Project = struct {
             .remove_track => |a| {
                 const i = p.trackIndex(a.track) orelse return error.NotFound;
                 var t = p.tracks.orderedRemove(i);
+                p.detachMixer(t.id, t.parent);
                 p.purgeTargets(t.id);
                 for (t.devices.items) |d| p.purgeTargets(d.id);
                 t.deinitLists(gpa);
@@ -780,6 +843,59 @@ pub const Project = struct {
                 const loc = p.findRoute(a.route) orelse return error.NotFound;
                 _ = p.tracks.items[loc.track].routes.orderedRemove(loc.index);
             },
+            .set_track_role => |a| {
+                const t = p.findTrack(a.track) orelse return error.NotFound;
+                if (t.role == a.role) {} else {
+                    const old = t.role;
+                    t.role = a.role;
+                    if (old != .normal) p.detachMixer(t.id, t.parent); // children up, sends to it gone
+                    if (a.role == .ret) {
+                        const tt = p.findTrack(a.track).?;
+                        tt.parent = none;
+                        tt.sends = @splat(.{});
+                    }
+                }
+            },
+            .set_track_parent => |a| {
+                const t = p.findTrack(a.track) orelse return error.NotFound;
+                if (a.parent != none) {
+                    if (t.role == .ret or a.parent == a.track) return error.BadValue;
+                    const g = p.findTrack(a.parent) orelse return error.NotFound;
+                    if (g.role != .group) return error.BadValue;
+                    // no cycles: the new parent must not sit inside `track`
+                    var up = a.parent;
+                    var hops: usize = 0;
+                    while (up != none) : (hops += 1) {
+                        if (up == a.track or hops > p.tracks.items.len) return error.BadValue;
+                        up = (p.findTrack(up) orelse break).parent;
+                    }
+                }
+                p.findTrack(a.track).?.parent = a.parent;
+            },
+            .set_send => |a| {
+                if (!(a.db >= -150 and a.db <= 24)) return error.BadValue;
+                const tgt = p.findTrack(a.target) orelse return error.NotFound;
+                if (tgt.role != .ret) return error.BadValue;
+                const t = p.findTrack(a.track) orelse return error.NotFound;
+                if (t.role == .ret) return error.BadValue;
+                var slot: ?*Send = null;
+                for (&t.sends) |*sd| if (sd.target == a.target) {
+                    slot = sd;
+                    break;
+                };
+                if (slot == null) for (&t.sends) |*sd| if (sd.target == none) {
+                    slot = sd;
+                    break;
+                };
+                const sd = slot orelse return error.BadValue; // all send slots in use
+                sd.* = .{ .target = a.target, .gain_db = a.db, .pre = a.pre };
+            },
+            .remove_send => |a| {
+                const t = p.findTrack(a.track) orelse return error.NotFound;
+                for (&t.sends) |*sd| if (sd.target == a.target) {
+                    sd.* = .{};
+                };
+            },
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -1024,4 +1140,38 @@ test "M3: automation lanes, points, modulators, routes, cascades" {
 
     while (try h.undo(gpa, &p)) {}
     try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
+}
+
+test "M4 mixer: groups nest without cycles, returns take sends, removal cleans up" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const g1 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("G1") } })).created;
+    const g2 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("G2") } })).created;
+    const a = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const r = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("R") } })).created;
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_track_parent = .{ .track = a, .parent = g1 } })); // not a group yet
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = g1, .role = .group } });
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = g2, .role = .group } });
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    _ = try p.apply(gpa, .{ .set_track_parent = .{ .track = g2, .parent = g1 } });
+    _ = try p.apply(gpa, .{ .set_track_parent = .{ .track = a, .parent = g2 } });
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_track_parent = .{ .track = g1, .parent = g2 } })); // cycle
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_track_parent = .{ .track = r, .parent = g1 } }));
+    try std.testing.expectEqual(@as(usize, 2), p.trackDepth(a));
+    _ = try p.apply(gpa, .{ .set_send = .{ .track = a, .target = r, .db = -6 } });
+    _ = try p.apply(gpa, .{ .set_send = .{ .track = a, .target = r, .db = -3, .pre = true } }); // same slot
+    try std.testing.expectEqual(r, p.findTrack(a).?.sends[0].target);
+    try std.testing.expectEqual(@as(f32, -3), p.findTrack(a).?.sends[0].gain_db);
+    try std.testing.expectEqual(none, p.findTrack(a).?.sends[1].target);
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_send = .{ .track = a, .target = g1, .db = 0 } }));
+    // removing the middle group hands its child to the outer group; removing the return clears sends
+    _ = try p.apply(gpa, .{ .remove_track = .{ .track = g2 } });
+    try std.testing.expectEqual(g1, p.findTrack(a).?.parent);
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .normal } });
+    try std.testing.expectEqual(none, p.findTrack(a).?.sends[0].target);
+    // clone keeps the mixer fields
+    var c = try p.clone(gpa);
+    defer c.deinit(gpa);
+    try std.testing.expectEqual(TrackRole.group, c.tracks.items[0].role);
 }

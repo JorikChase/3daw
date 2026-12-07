@@ -1108,3 +1108,116 @@ test "CoreAudio run (opt-in)" {
     e.stop();
     try testing.expect(s.playing);
 }
+
+// ---------------------------------------------------------------- M4 mixer
+
+fn sine(n: usize) ![]f32 {
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2 * std.math.pi * 440 * @as(f64, @floatFromInt(i)) / 48_000));
+    return x;
+}
+
+fn worstDiff(got: []const f32, x: []const f32, k: f64) f64 {
+    var worst: f64 = 0;
+    for (got, x) |v, xi| worst = @max(worst, @abs(@as(f64, v) - k * xi));
+    return worst;
+}
+
+test "M4: a send at -6 dB adds exactly dbToLin(-6) of the track to the master through a centred return" {
+    const x = try sine(24_000);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const r = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Return A") } })).created;
+    _ = try s.p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    const pc: f64 = dsp.panGain(0)[0];
+    const sg: f64 = dsp.dbToLin(-6);
+    inline for (.{ false, true }) |pre| {
+        _ = try s.p.apply(gpa, .{ .set_send = .{ .track = s.track, .target = r, .db = -6, .pre = pre } });
+        const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+        defer for (got) |c| gpa.free(c);
+        const w = @max(worstDiff(got[0], x, pc + sg), worstDiff(got[1], x, pc + sg));
+        std.debug.print("\n[m4] send -6 dB ({s}) vs dry + 0.501×dry: {d:.1} dBFS\n", .{ if (pre) "pre" else "post", dbfs(w) });
+        try testing.expect(dbfs(w) <= -120);
+    }
+    // post-fader follows the fader, pre-fader does not
+    _ = try s.p.apply(gpa, .{ .set_track_gain = .{ .track = s.track, .db = -150 } });
+    {
+        const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+        defer for (got) |c| gpa.free(c);
+        try testing.expect(dbfs(worstDiff(got[0], x, sg)) <= -120); // pre send still at -6 dB
+    }
+    _ = try s.p.apply(gpa, .{ .set_send = .{ .track = s.track, .target = r, .db = -6, .pre = false } });
+    {
+        const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+        defer for (got) |c| gpa.free(c);
+        try testing.expect(dbfs(worstDiff(got[0], x, 0)) <= -120);
+    }
+}
+
+test "M4: group gain, mute and solo apply to its children (nested groups too)" {
+    const x = try sine(24_000);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const g1 = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Outer"), .index = 0 } })).created;
+    const g2 = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Inner"), .index = 1 } })).created;
+    const other = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Other") } })).created;
+    _ = other;
+    for ([_]core.Id{ g1, g2 }) |g| _ = try s.p.apply(gpa, .{ .set_track_role = .{ .track = g, .role = .group } });
+    _ = try s.p.apply(gpa, .{ .set_track_parent = .{ .track = g2, .parent = g1 } });
+    _ = try s.p.apply(gpa, .{ .set_track_parent = .{ .track = s.track, .parent = g2 } });
+    _ = try s.p.apply(gpa, .{ .set_track_gain = .{ .track = g1, .db = -12 } });
+    _ = try s.p.apply(gpa, .{ .set_track_gain = .{ .track = g2, .db = -6 } });
+    const pc: f64 = dsp.panGain(0)[0];
+    const k = pc * @as(f64, dsp.dbToLin(-12)) * @as(f64, dsp.dbToLin(-6));
+    {
+        const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+        defer for (got) |c| gpa.free(c);
+        const w = worstDiff(got[0], x, k);
+        std.debug.print("\n[m4] child through groups at -6 and -12 dB vs analytic: {d:.1} dBFS\n", .{dbfs(w)});
+        try testing.expect(dbfs(w) <= -120);
+    }
+    // soloing the child keeps both groups audible
+    _ = try s.p.apply(gpa, .{ .set_track_solo = .{ .track = s.track, .on = true } });
+    {
+        const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+        defer for (got) |c| gpa.free(c);
+        try testing.expect(dbfs(worstDiff(got[0], x, k)) <= -120);
+    }
+    // muting the outer group silences the child
+    _ = try s.p.apply(gpa, .{ .set_track_mute = .{ .track = g1, .on = true } });
+    {
+        const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+        defer for (got) |c| gpa.free(c);
+        try testing.expect(dbfs(worstDiff(got[0], x, 0)) <= -120);
+    }
+}
+
+test "M4: PDC aligns a plugin inside a group with a dry track and a send to a return" {
+    const n = 24_000;
+    const x = try sine(n);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const len = s.p.tracks.items[0].clips.items[0].length;
+    const g = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Group") } })).created;
+    _ = try s.p.apply(gpa, .{ .set_track_role = .{ .track = g, .role = .group } });
+    const t2 = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Plug") } })).created;
+    _ = try s.p.apply(gpa, .{ .add_clip = .{ .track = t2, .media = 1, .start = 0, .length = len } });
+    _ = try s.p.apply(gpa, .{ .add_plugin = .{ .track = t2, .format = .clap, .uid = Name.from("com.3daw.test.delay-gain") } });
+    _ = try s.p.apply(gpa, .{ .set_track_parent = .{ .track = t2, .parent = g } });
+    const r = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Return") } })).created;
+    _ = try s.p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    _ = try s.p.apply(gpa, .{ .set_send = .{ .track = s.track, .target = r, .db = -6, .pre = true } });
+    var tl: TestLoader = .{};
+    const off = try engine.Offline.prepare(gpa, &s.p, &s.store, tl.loader());
+    try testing.expectEqual(@as(u32, 64), off.latency());
+    const got = try off.render(.{}, null);
+    off.destroy();
+    defer for (got) |c| gpa.free(c);
+    const pc: f64 = dsp.panGain(0)[0];
+    const w = worstDiff(got[0], x, 2 * pc + @as(f64, dsp.dbToLin(-6)));
+    std.debug.print("\n[m4] plugin in a group + dry + send→return vs aligned reference: {d:.1} dBFS\n", .{dbfs(w)});
+    try testing.expect(dbfs(w) <= -120);
+}

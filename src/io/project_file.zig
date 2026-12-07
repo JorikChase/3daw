@@ -108,6 +108,10 @@ const TrackJ = struct {
     auto_points: []const P.AutoPoint = &.{},
     modulators: []const ModJ = &.{},
     routes: []const P.Route = &.{},
+    // M4 mixer (absent in older files: a normal top-level track without sends)
+    role: P.TrackRole = .normal,
+    parent: core.Id = P.none,
+    sends: []const P.Send = &.{},
 };
 const FileJ = struct {
     format: []const u8 = format_name,
@@ -149,7 +153,17 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const mj = try a.alloc(ModJ, t.modulators.items.len);
             for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = ShapeJ.of(&m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
             break :ms_ mj;
-        }, .routes = t.routes.items };
+        }, .routes = t.routes.items, .role = t.role, .parent = t.parent, .sends = sends_: {
+            var n: usize = 0;
+            for (t.sends) |sd| n += @intFromBool(sd.target != P.none);
+            const sj = try a.alloc(P.Send, n);
+            n = 0;
+            for (t.sends) |sd| if (sd.target != P.none) {
+                sj[n] = sd;
+                n += 1;
+            };
+            break :sends_ sj;
+        } };
     }
     const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
@@ -178,7 +192,8 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
     for (f.media) |m| p.media.appendAssumeCapacity(.{ .id = m.id, .path = core.Name.from(m.path), .sample_rate = m.sample_rate, .channels = m.channels, .frames = m.frames });
     try p.tracks.ensureTotalCapacity(gpa, f.tracks.len);
     for (f.tracks) |t| {
-        var nt: core.Track = .{ .id = t.id, .name = core.Name.from(t.name), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode };
+        var nt: core.Track = .{ .id = t.id, .name = core.Name.from(t.name), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .role = t.role, .parent = t.parent };
+        for (t.sends[0..@min(t.sends.len, P.max_sends)], 0..) |sd, k| nt.sends[k] = sd;
         p.tracks.appendAssumeCapacity(nt); // owned by p from here (errdefer frees lists)
         const tp = &p.tracks.items[p.tracks.items.len - 1];
         try tp.clips.ensureTotalCapacity(gpa, t.clips.len);
@@ -555,4 +570,28 @@ test "save → load folder round trip, import copies media" {
     defer r.deinit(gpa);
     try expectSameProject(&p, &r);
     try testing.expectEqualSlices(f32, store.get(1).?.channels[0], store2.get(1).?.channels[0]);
+}
+
+test "json round trip: M4 groups, returns, sends" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    const g = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("G") } })).created;
+    const a = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("A") } })).created;
+    const r = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("R") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = g, .role = .group } });
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    _ = try p.apply(gpa, .{ .set_track_parent = .{ .track = a, .parent = g } });
+    _ = try p.apply(gpa, .{ .set_send = .{ .track = a, .target = r, .db = -6, .pre = true } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try testing.expectEqual(P.TrackRole.group, q.tracks.items[0].role);
+    try testing.expectEqual(P.TrackRole.ret, q.tracks.items[2].role);
+    try testing.expectEqual(g, q.tracks.items[1].parent);
+    try testing.expectEqual(r, q.tracks.items[1].sends[0].target);
+    try testing.expectEqual(@as(f32, -6), q.tracks.items[1].sends[0].gain_db);
+    try testing.expect(q.tracks.items[1].sends[0].pre);
+    try testing.expectEqual(P.none, q.tracks.items[1].sends[1].target);
 }
