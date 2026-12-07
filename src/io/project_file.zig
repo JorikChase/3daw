@@ -9,6 +9,8 @@
 //! version-1 (M1) file loads unchanged: no fades, no lanes, default shapes, no plugins.
 //! Version 3 (M3) adds per-track automation lanes + points, modulators and routes (D51, D52);
 //! v1/v2 files load with none.
+//! Version 4 (M4 stretch) adds `Clip.warp` (on, mode, transpose, detune) and per-track
+//! `warp_markers`; older files load with warp off and no markers.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -16,7 +18,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 3;
+pub const format_version: u32 = 4;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -38,6 +40,7 @@ const ClipJ = struct {
     fade_in: core.Tick = 0,
     fade_out: core.Tick = 0,
     fade_shape: P.FadeShape = .equal_power,
+    warp: P.Warp = .{},
 };
 /// `Shape` with only its `n` used points (the in-memory array is fixed at 32).
 const ShapeJ = struct {
@@ -108,6 +111,7 @@ const TrackJ = struct {
     auto_points: []const P.AutoPoint = &.{},
     modulators: []const ModJ = &.{},
     routes: []const P.Route = &.{},
+    warp_markers: []const P.WarpMarker = &.{},
 };
 const FileJ = struct {
     format: []const u8 = format_name,
@@ -132,7 +136,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     const ts = try a.alloc(TrackJ, p.tracks.items.len);
     for (p.tracks.items, ts) |*t, *o| {
         const cs = try a.alloc(ClipJ, t.clips.items.len);
-        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape };
+        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp };
         const ds = try a.alloc(DeviceJ, t.devices.items.len);
         for (t.devices.items, ds) |*d, *od| od.* = .{
             .id = d.id,
@@ -149,7 +153,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const mj = try a.alloc(ModJ, t.modulators.items.len);
             for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = ShapeJ.of(&m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
             break :ms_ mj;
-        }, .routes = t.routes.items };
+        }, .routes = t.routes.items, .warp_markers = t.warp_markers.items };
     }
     const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
@@ -182,7 +186,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         p.tracks.appendAssumeCapacity(nt); // owned by p from here (errdefer frees lists)
         const tp = &p.tracks.items[p.tracks.items.len - 1];
         try tp.clips.ensureTotalCapacity(gpa, t.clips.len);
-        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape });
+        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp });
         try tp.devices.ensureTotalCapacity(gpa, t.devices.len);
         for (t.devices) |d| {
             var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass };
@@ -198,6 +202,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         try tp.modulators.ensureTotalCapacity(gpa, t.modulators.len);
         for (t.modulators) |m| tp.modulators.appendAssumeCapacity(.{ .id = m.id, .kind = m.kind, .name = core.Name.from(m.name), .on = m.on, .shape = m.shape.toCore(), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source });
         try tp.routes.appendSlice(gpa, t.routes);
+        try tp.warp_markers.appendSlice(gpa, t.warp_markers);
         nt = undefined;
     }
     // Keep ids unique even if the file's counter is stale.
@@ -211,6 +216,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.auto_points.items) |x| max_id = @max(max_id, x.id);
         for (t.modulators.items) |x| max_id = @max(max_id, x.id);
         for (t.routes.items) |x| max_id = @max(max_id, x.id);
+        for (t.warp_markers.items) |x| max_id = @max(max_id, x.id);
     }
     p.next_id = @max(p.next_id, max_id + 1);
     return p;
@@ -337,6 +343,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.media, d.media);
             try testing.expectEqual(c.gain_db, d.gain_db);
             try testing.expectEqual(c.view_mode, d.view_mode);
+            try testing.expectEqual(c.warp, d.warp);
             try testing.expectEqual(c.fade_in, d.fade_in);
             try testing.expectEqual(c.fade_out, d.fade_out);
             try testing.expectEqual(c.fade_shape, d.fade_shape);
@@ -368,6 +375,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
         try testing.expectEqualSlices(P.AutoLane, x.auto_lanes.items, y.auto_lanes.items);
         try testing.expectEqualSlices(P.AutoPoint, x.auto_points.items, y.auto_points.items);
         try testing.expectEqualSlices(P.Route, x.routes.items, y.routes.items);
+        try testing.expectEqualSlices(P.WarpMarker, x.warp_markers.items, y.warp_markers.items);
         try testing.expectEqual(x.modulators.items.len, y.modulators.items.len);
         for (x.modulators.items, y.modulators.items) |c, d| {
             try testing.expectEqual(c.id, d.id);
@@ -380,6 +388,23 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try expectSameShape(&c.shape, &d.shape);
         }
     }
+}
+
+test "json round trip: M4 clip warp + markers" {
+    const gpa = testing.allocator;
+    var p = try demoProjectM2(gpa);
+    defer p.deinit(gpa);
+    const c = p.tracks.items[0].clips.items[0].id;
+    _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .complex_pro } });
+    _ = try p.apply(gpa, .{ .set_clip_pitch = .{ .clip = c, .transpose = -7, .detune = 12.5 } });
+    _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c, .frame = 1, .tick = 1234 } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try expectSameProject(&p, &q);
+    try testing.expectEqual(@as(usize, 3), q.tracks.items[0].warp_markers.items.len);
+    try testing.expect(q.next_id > q.tracks.items[0].warp_markers.items[2].id);
 }
 
 test "json round trip: M3 automation lanes, points, modulators, routes" {
@@ -499,7 +524,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":4}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":5}"));
 }
 
 test "json round trip" {

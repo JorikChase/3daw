@@ -22,7 +22,6 @@ pub const AutoPoint = project.AutoPoint;
 pub const Modulator = project.Modulator;
 pub const Route = project.Route;
 
-
 test {
     _ = time;
     _ = rt;

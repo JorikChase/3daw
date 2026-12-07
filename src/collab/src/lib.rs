@@ -62,8 +62,8 @@ const K_AUTH: u8 = 0x10;
 const K_AUTH_OK: u8 = 0x11;
 const K_AUTH_FAIL: u8 = 0x12;
 const MAX_FRAME: usize = 256 << 20;
-const KINDS: [&str; 10] = ["track", "clip", "device", "lane", "media", "auto_lane", "auto_point", "modulator", "route", "blob"];
-const SUBS: [&str; 7] = ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes"];
+const KINDS: [&str; 11] = ["track", "clip", "device", "lane", "media", "auto_lane", "auto_point", "modulator", "route", "warp_marker", "blob"];
+const SUBS: [&str; 8] = ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "warp_markers"];
 
 pub const E_ARG: i64 = -2;
 pub const E_TICKET: i64 = -3;
