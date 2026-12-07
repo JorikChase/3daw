@@ -136,3 +136,11 @@ Model, 16 commands, undo (multi-note drags coalesce), project file v4, collab sc
   `.chord`, `.ghosts`, `.others`) and `area.editor.devices|piano`.
 - ⌘K: New MIDI track, Insert MIDI clip at the playhead, Open piano roll, next scale / chord
   stamp, "scale D dorian", MPE on/off.
+
+### Step 5 — MCP + flow tests (done)
+Tools come from the codec: `track_add {kind}`, `track_set_kind`, `track_set_mpe`, `instrument_set`,
+`midi_clip_add|move|trim|rename|set_mute|remove`, `note_add|move|resize|set_velocity|
+set_expression|set_mute|remove`. `tests/app/flow.zig` "app M4": builds a MIDI song over MCP with
+the test synth, renders it (first sound exactly at the note's sample, expression pan honoured),
+`project_undo`, save/open round trip, ⌘K puts an instrument in the slot; a second test records
+live MIDI on an armed track into a clip through the App frame path (one undo step).
