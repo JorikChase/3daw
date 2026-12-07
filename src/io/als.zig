@@ -422,6 +422,8 @@ const SetX = struct {
     sends_pre: std.ArrayList(bool) = .empty,
     /// Main-track envelopes: (pointee id, points after the default event)
     main_envs: std.ArrayList(struct { []const u8, usize }) = .empty,
+    /// Live's Main (master) track: volume, pan and its device chain.
+    main: TrackX = .{ .kind = .other },
 };
 
 fn eqPath(s: []const []const u8, base: usize, comptime path: []const []const u8) bool {
@@ -547,7 +549,15 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
 
                 if (std.mem.eql(u8, s[2], "MainTrack") or std.mem.eql(u8, s[2], "MasterTrack")) {
                     main_base = 3;
-                    if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Tempo", "Manual" })) {
+                    if (dev) |*d| {
+                        if (L > dev_depth) plug.field(d, s[dev_depth..], val, x.text());
+                        continue;
+                    }
+                    if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Volume", "Manual" })) {
+                        set.main.volume = fnum(val);
+                    } else if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Pan", "Manual" })) {
+                        set.main.pan = fnum(val);
+                    } else if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Tempo", "Manual" })) {
                         set.tempo = fnum(val);
                     } else if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Tempo", "AutomationTarget" })) {
                         set.tempo_target = t.attr("Id") orelse "";
@@ -555,6 +565,8 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         set.time_sig = inum(val);
                     } else if (L == 7 and eqPath(s[0..6], 3, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
                         counts.devices += 1;
+                        dev = .{ .tag = t.name };
+                        dev_depth = L;
                     } else if (eqPath(s, 3, &.{ "AutomationEnvelopes", "Envelopes", "AutomationEnvelope" })) {
                         env_depth = L;
                         env_points = 0;
@@ -575,7 +587,11 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     var d = dev.?;
                     d.name = try decode(ar, d.name);
                     d.user_name = try decode(ar, d.user_name);
-                    if (track) |*tr| try tr.devices.append(ar, d);
+                    if (track) |*tr| {
+                        try tr.devices.append(ar, d);
+                    } else if (std.mem.eql(u8, stack.items[2], "MainTrack") or std.mem.eql(u8, stack.items[2], "MasterTrack")) {
+                        try set.main.devices.append(ar, d);
+                    }
                     dev = null;
                     dev_depth = 0;
                 }
@@ -776,6 +792,7 @@ const Builder = struct {
             }
         }
         try b.mixer(set, ids);
+        try b.mainTrack(&set.main);
         b.report.missing = b.missing.items;
         b.report.plugins = b.plugins.items;
         const sk = try b.ar.alloc(struct { []const u8, usize }, b.skipped.count());
@@ -903,6 +920,17 @@ const Builder = struct {
         try b.devices(tid, name, tr);
         if (role == .group) b.report.counts.groups_imported += 1 else b.report.counts.returns_imported += 1;
         return tid;
+    }
+
+    /// Live's Main track → our main track (last): volume, pan, plug-ins and mapped built-ins.
+    fn mainTrack(b: *Builder, m: *TrackX) !void {
+        const mid = try core.project.ensureMain(b.p, b.gpa);
+        const db = linToDb(m.volume);
+        if (db != 0) _ = try b.cmd(.{ .set_track_gain = .{ .track = mid, .db = std.math.clamp(db, -150, 24) } });
+        const pan: f32 = @floatCast(std.math.clamp(m.pan, -1, 1));
+        if (pan != 0) _ = try b.cmd(.{ .set_track_pan = .{ .track = mid, .pan = pan } });
+        try b.devices(mid, "Main", m);
+        if (m.devices.items.len > 0 or db != 0) try b.line("Main track: {d:.1} dB, {d} device(s) from Live's Main", .{ db, m.devices.items.len });
     }
 
     /// Group membership and sends, once every track exists. `ids[i]` = the core track made
@@ -1358,7 +1386,7 @@ test "R10 fixture parses" {
     try testing.expectEqual(@as(usize, 1), c.arrangement_audio_clips);
     try testing.expectEqual(@as(usize, 1), c.take_lane_clips);
     try testing.expectEqual(@as(usize, 0), c.warp_beyond_straight);
-    try testing.expectEqual(@as(usize, 4), r.project.tracks.items.len); // M4: + 2 returns
+    try testing.expectEqual(@as(usize, 5), r.project.tracks.items.len); // M4: + 2 returns, + main
     try testing.expectEqual(core.project.TrackRole.ret, r.project.tracks.items[2].role);
     try testing.expectEqual(core.project.TrackRole.ret, r.project.tracks.items[3].role);
     try testing.expectEqual(@as(usize, 2), c.builtins_skipped); // Reverb, Delay on the returns
@@ -1608,6 +1636,7 @@ test "synthetic set imports to the exact expected project" {
     _ = try want.apply(gpa, .{ .set_track_role = .{ .track = ret, .role = .ret } });
     _ = try want.apply(gpa, .{ .set_track_parent = .{ .track = t1, .parent = grp } });
     _ = try want.apply(gpa, .{ .set_send = .{ .track = t1, .target = ret, .db = linToDb(0.5) } });
+    _ = try core.project.ensureMain(&want, gpa); // Live's Main track (no devices, 0 dB)
 
     try expectSameProject(&want, &r.project);
     for (want.tracks.items, r.project.tracks.items) |a, b| {
@@ -1699,7 +1728,7 @@ test "M4: EQ Eight, Utility and plug-ins on group and return tracks (hand-built 
     var r = try importAlsBytes(gpa, testing.io, xml, "/nonexistent/Set.als", "unused-not-written.3daw", .{ .media = .locate_only });
     defer r.deinit(gpa);
     const p = &r.project;
-    try testing.expectEqual(@as(usize, 4), p.tracks.items.len);
+    try testing.expectEqual(@as(usize, 5), p.tracks.items.len); // + the main track
     const bus = &p.tracks.items[0];
     const kick = &p.tracks.items[1];
     const ra = &p.tracks.items[2];

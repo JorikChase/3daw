@@ -680,7 +680,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
 
     const tracks = try a.alloc(Track, p.tracks.items.len);
     for (p.tracks.items, tracks, 0..) |*t, *gt, ti| {
-        const audible = !t.mute and (!any_solo or soloed[ti] or t.role == .ret);
+        const audible = !t.mute and (!any_solo or soloed[ti] or t.role == .ret or t.role == .main);
         const pg = panLaw(t.role != .normal, t.pan);
         const fader = dsp.dbToLin(t.gain_db);
         const gl: f32 = if (audible) fader * pg[0] else 0;
@@ -853,8 +853,15 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
     const n = pt.len;
     var bus_of = try a.alloc(?u16, n);
     var nb: u16 = 0;
+    // the main track's bus first, so it always has one
+    const main_i = core.project.mainIndex(p);
+    for (bus_of) |*b| b.* = null;
+    if (main_i) |mi| {
+        bus_of[mi] = 0;
+        nb = 1;
+    }
     for (pt, 0..) |t, i| {
-        bus_of[i] = null;
+        if (t.role == .main) continue;
         if (t.role != .normal and nb < max_buses) {
             bus_of[i] = nb;
             nb += 1;
@@ -872,7 +879,11 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
                 tracks[i].dest = bus_of[k];
             };
         }
-        if (t.role == .ret) continue;
+        // everything else that would reach the output goes through the main track
+        if (t.role != .main and tracks[i].dest == null) if (main_i) |mi| {
+            tracks[i].dest = bus_of[mi];
+        };
+        if (t.role == .ret or t.role == .main) continue;
         var sends: std.ArrayList(SendC) = .empty;
         const audible = !t.mute and (!any_solo or soloed[i]);
         const fader = dsp.dbToLin(t.gain_db);
@@ -895,7 +906,7 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
     var d = maxd + 1;
     while (d > 0) {
         d -= 1;
-        for (pt, 0..) |t, i| if (t.role != .ret and depth[i] == d) {
+        for (pt, 0..) |t, i| if (t.role != .ret and t.role != .main and depth[i] == d) {
             order[k] = @intCast(i);
             k += 1;
         };
@@ -904,6 +915,10 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
         order[k] = @intCast(i);
         k += 1;
     };
+    if (main_i) |mi| { // last: it sums everything above
+        order[k] = @intCast(mi);
+        k += 1;
+    }
     g.order = order[0..k];
 }
 

@@ -229,7 +229,26 @@ pub const TrackRole = enum {
     group,
     /// A return: the sum of every send aimed at it, through its devices, to the master.
     ret,
+    /// The main track (one per project, kept last): every top-level track and return sums into
+    /// it, through its devices and fader, to the output. It cannot be removed, re-roled, grouped
+    /// or send.
+    main,
 };
+
+/// Index of the main track, if the project has one.
+pub fn mainIndex(p: *const Project) ?usize {
+    for (p.tracks.items, 0..) |t, i| if (t.role == .main) return i;
+    return null;
+}
+
+/// The project's main track, added at the end when missing (opening an older project, a new
+/// project). Not a command: callers do it before the project is shown or shared.
+pub fn ensureMain(p: *Project, gpa: std.mem.Allocator) !Id {
+    if (mainIndex(p)) |i| return p.tracks.items[i].id;
+    const t: Track = .{ .id = p.newId(), .name = Name.from("Main"), .color = 0x8f9aa3, .role = .main };
+    try p.tracks.append(gpa, t);
+    return t.id;
+}
 
 /// Sends per track (Live allows 12 returns).
 pub const max_sends = 12;
@@ -597,12 +616,14 @@ pub const Project = struct {
         switch (cmd) {
             .add_track => |a| {
                 const t: Track = .{ .id = p.newId(), .name = a.name, .color = a.color, .kind = a.kind };
-                const at = if (a.index) |i| @min(i, p.tracks.items.len) else p.tracks.items.len;
+                const end = mainIndex(p) orelse p.tracks.items.len; // the main track stays last
+                const at = if (a.index) |i| @min(i, end) else end;
                 try p.tracks.insert(gpa, at, t);
                 out.created = t.id;
             },
             .remove_track => |a| {
                 const i = p.trackIndex(a.track) orelse return error.NotFound;
+                if (p.tracks.items[i].role == .main) return error.BadValue;
                 var t = p.tracks.orderedRemove(i);
                 p.detachMixer(t.id, t.parent);
                 p.purgeTargets(t.id);
@@ -625,8 +646,9 @@ pub const Project = struct {
             .set_track_input => |a| (p.findTrack(a.track) orelse return error.NotFound).input = a.input,
             .move_track => |a| {
                 const i = p.trackIndex(a.track) orelse return error.NotFound;
+                if (p.tracks.items[i].role == .main) return error.BadValue;
                 const t = p.tracks.orderedRemove(i);
-                p.tracks.insertAssumeCapacity(@min(a.index, p.tracks.items.len), t);
+                p.tracks.insertAssumeCapacity(@min(a.index, mainIndex(p) orelse p.tracks.items.len), t);
             },
 
             .add_clip => |a| {
@@ -905,20 +927,27 @@ pub const Project = struct {
             .set_track_role => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 if (t.role == a.role) {} else {
+                    if (t.role == .main) return error.BadValue;
+                    if (a.role == .main and mainIndex(p) != null) return error.BadValue;
                     const old = t.role;
                     t.role = a.role;
                     if (old != .normal) p.detachMixer(t.id, t.parent); // children up, sends to it gone
-                    if (a.role == .ret) {
+                    if (a.role == .ret or a.role == .main) {
                         const tt = p.findTrack(a.track).?;
                         tt.parent = none;
                         tt.sends = @splat(.{});
+                    }
+                    if (a.role == .main) { // kept last
+                        const i = p.trackIndex(a.track).?;
+                        const mt = p.tracks.orderedRemove(i);
+                        p.tracks.appendAssumeCapacity(mt);
                     }
                 }
             },
             .set_track_parent => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 if (a.parent != none) {
-                    if (t.role == .ret or a.parent == a.track) return error.BadValue;
+                    if (t.role == .ret or t.role == .main or a.parent == a.track) return error.BadValue;
                     const g = p.findTrack(a.parent) orelse return error.NotFound;
                     if (g.role != .group) return error.BadValue;
                     // no cycles: the new parent must not sit inside `track`
@@ -936,7 +965,7 @@ pub const Project = struct {
                 const tgt = p.findTrack(a.target) orelse return error.NotFound;
                 if (tgt.role != .ret) return error.BadValue;
                 const t = p.findTrack(a.track) orelse return error.NotFound;
-                if (t.role == .ret) return error.BadValue;
+                if (t.role == .ret or t.role == .main) return error.BadValue;
                 var slot: ?*Send = null;
                 for (&t.sends) |*sd| if (sd.target == a.target) {
                     slot = sd;
@@ -1701,4 +1730,28 @@ test "M4 mixer: groups nest without cycles, returns take sends, removal cleans u
     var c = try p.clone(gpa);
     defer c.deinit(gpa);
     try std.testing.expectEqual(TrackRole.group, c.tracks.items[0].role);
+}
+
+test "main track: one per project, kept last, cannot be removed, grouped or send" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const m = try ensureMain(&p, gpa);
+    try std.testing.expectEqual(m, try ensureMain(&p, gpa));
+    const a = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const r = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("R"), .index = 99 } })).created;
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    try std.testing.expectEqual(a, p.tracks.items[0].id);
+    try std.testing.expectEqual(m, p.tracks.items[2].id);
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .remove_track = .{ .track = m } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .move_track = .{ .track = m, .index = 0 } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_track_role = .{ .track = m, .role = .normal } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_track_role = .{ .track = a, .role = .main } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_send = .{ .track = m, .target = r, .db = 0 } }));
+    _ = try p.apply(gpa, .{ .move_track = .{ .track = a, .index = 9 } });
+    try std.testing.expectEqual(m, p.tracks.items[2].id);
+    // devices and gain like any track
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = m, .kind = .eq } });
+    _ = try p.apply(gpa, .{ .set_track_gain = .{ .track = m, .db = -3 } });
+    try std.testing.expectEqual(@as(usize, 1), p.tracks.items[2].devices.items.len);
 }

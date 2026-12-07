@@ -207,7 +207,11 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_route => .{ .set_route = .{ .route = anyOf(r, p, "routes"), .depth = r.float(f32) * 2.2 - 1.1, .bipolar = r.boolean() } },
         .remove_route => .{ .remove_route = .{ .route = anyOf(r, p, "routes") } },
         // M4 mixer
-        .set_track_role => .{ .set_track_role = .{ .track = anyTrack(r, p), .role = r.enumValue(P.TrackRole) } },
+        .set_track_role => .{ .set_track_role = .{ .track = anyTrack(r, p), .role = blk: {
+            // .main succeeds once per project: keep it rare so returns (for sends) still appear
+            const role = r.enumValue(P.TrackRole);
+            break :blk if (role == .main and r.uintLessThan(u8, 4) != 0) .ret else role;
+        } } },
         .set_track_parent => .{ .set_track_parent = .{ .track = anyTrack(r, p), .parent = if (r.uintLessThan(u8, 4) == 0) P.none else anyTrack(r, p) } },
         .set_send => .{ .set_send = .{ .track = anyTrack(r, p), .target = blk: {
             for (p.tracks.items) |t| if (t.role == .ret and r.boolean()) break :blk t.id;

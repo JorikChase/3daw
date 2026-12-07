@@ -1607,3 +1607,31 @@ test "M4: PDC aligns a plugin inside a group with a dry track and a send to a re
     std.debug.print("\n[m4] plugin in a group + dry + send→return vs aligned reference: {d:.1} dBFS\n", .{dbfs(w)});
     try testing.expect(dbfs(w) <= -120);
 }
+
+test "main track: a centred main at 0 dB changes nothing; its fader scales tracks and returns; solo keeps it" {
+    const x = try sine(24_000);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const r = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Return A") } })).created;
+    _ = try s.p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    _ = try s.p.apply(gpa, .{ .set_send = .{ .track = s.track, .target = r, .db = -6, .pre = true } });
+    const pc: f64 = dsp.panGain(0)[0];
+    const sg: f64 = dsp.dbToLin(-6);
+    const without = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (without) |c| gpa.free(c);
+    const m = try core.project.ensureMain(&s.p, gpa);
+    {
+        const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+        defer for (got) |c| gpa.free(c);
+        try testing.expectEqualSlices(f32, without[0], got[0]); // balance pan: unity at centre
+        try testing.expectEqualSlices(f32, without[1], got[1]);
+    }
+    _ = try s.p.apply(gpa, .{ .set_track_gain = .{ .track = m, .db = -6 } });
+    _ = try s.p.apply(gpa, .{ .set_track_solo = .{ .track = s.track, .on = true } });
+    const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (got) |c| gpa.free(c);
+    const w = @max(worstDiff(got[0], x, (pc + sg) * sg), worstDiff(got[1], x, (pc + sg) * sg));
+    std.debug.print("\n[main] main -6 dB over track + return vs reference: {d:.1} dBFS\n", .{dbfs(w)});
+    try testing.expect(dbfs(w) <= -120);
+}

@@ -202,7 +202,7 @@ test "app flow: MCP builds a song, undo/redo, save/open round trip, render_offli
     p = try c.call("project_get", .{});
     {
         const tr = p.get("tracks").?.array.items;
-        try testing.expectEqual(@as(usize, 2), tr.len);
+        try testing.expectEqual(@as(usize, 3), tr.len); // + the main track
         try testing.expectApproxEqAbs(@as(f64, -0.4), num(tr[1].object.get("pan").?), 1e-6);
         try testing.expectEqual(@as(usize, 2), tr[0].object.get("clips").?.array.items.len); // c3 moved onto Saw
         try testing.expectEqual(@as(usize, 1), tr[1].object.get("clips").?.array.items.len);
@@ -217,7 +217,7 @@ test "app flow: MCP builds a song, undo/redo, save/open round trip, render_offli
     while ((try c.call("project_undo", .{})).get("undone").?.bool) undos += 1;
     try testing.expectEqual(@as(usize, 11), undos);
     p = try c.call("project_get", .{});
-    try testing.expectEqual(@as(usize, 0), p.get("tracks").?.array.items.len);
+    try testing.expectEqual(@as(usize, 1), p.get("tracks").?.array.items.len); // the main track
     try testing.expectEqual(@as(usize, 2), p.get("media").?.array.items.len);
     for (0..undos) |_| try testing.expect((try c.call("project_redo", .{})).get("redone").?.bool);
 
@@ -237,7 +237,7 @@ test "app flow: MCP builds a song, undo/redo, save/open round trip, render_offli
     _ = try c.call("track_add", .{ .name = "discarded by open" });
     _ = try c.call("project_open", .{ .path = saved });
     const p2 = try c.call("project_get", .{});
-    try testing.expectEqual(@as(usize, 2), p2.get("tracks").?.array.items.len);
+    try testing.expectEqual(@as(usize, 3), p2.get("tracks").?.array.items.len); // + the main track
     try testing.expect(!(try c.call("project_undo", .{})).get("undone").?.bool); // history reset
     try testing.expectEqualStrings("FileNotFound", try c.callErr("project_open", .{ .path = try path(arena, base, "Missing.3daw") }));
 
@@ -338,7 +338,8 @@ test "app: a recorded take lands as an undoable clip through the App frame path"
     try testing.expectEqual(@as(usize, 1), app.project.media.items.len);
     try testing.expectEqual(@as(u64, frames), app.project.media.items[0].frames);
     try testing.expectEqual(app.project.revision, app.published_rev.?);
-    try tmp.dir.access(io, "Rec.3daw/media/rec-0001-t1.wav", .{});
+    var rb: [64]u8 = undefined;
+    try tmp.dir.access(io, try std.fmt.bufPrint(&rb, "Rec.3daw/media/rec-0001-t{d}.wav", .{t}), .{});
 
     // undoable as a clip; the media stays registered
     try testing.expect(try app.undo());
@@ -549,7 +550,7 @@ test "app M2: render/save/open run off the UI thread with progress; project_new;
     try testing.expectEqualStrings(fresh, (try c.call("project_new", .{ .path = fresh })).get("path").?.string);
     {
         const p = try c.call("project_get", .{});
-        try testing.expectEqual(@as(usize, 0), p.get("tracks").?.array.items.len);
+        try testing.expectEqual(@as(usize, 1), p.get("tracks").?.array.items.len); // the main track
         try testing.expectEqual(@as(usize, 0), p.get("media").?.array.items.len);
         try testing.expect(!(try c.call("project_undo", .{})).get("undone").?.bool);
     }
@@ -770,7 +771,7 @@ test "app M2-B: ⌘K sounds from a local source: search, preview, drop with lice
     try pump(app, &mailbox, soundsIdle);
     try app.applyUiRequest(.{ .palette_drop = .{ .section = .sound, .key = k2.key, .track = null, .at = 0 } });
     try pump(app, &mailbox, soundsIdle);
-    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 3), app.project.tracks.items.len); // + the main track
     const dc = app.project.tracks.items[0].clips.items;
     try testing.expectEqual(@as(usize, 1), dc.len);
     try testing.expectEqual(@as(core.Tick, 2 * q), dc[0].start);
@@ -808,7 +809,7 @@ test "app M2-B: ⌘K sounds from a local source: search, preview, drop with lice
     try testing.expect(sink.find(.track, "Drums") != null);
     sink.query(app, "new track");
     try app.applyUiRequest(.{ .palette_run = .{ .section = .action, .key = sink.find(.action, "New track").?.key, .track = null } });
-    try testing.expectEqual(@as(usize, 3), app.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 4), app.project.tracks.items.len); // + the main track
     sink.query(app, "");
     try testing.expect(sink.find(.action, "Play") != null and sink.find(.device, "EQ") != null);
     try app.applyUiRequest(.{ .copy_text = .{ .text = "headless: ignored" } });
@@ -837,7 +838,7 @@ test "app M2-B: .als → new project through project_open_als (R10 fixture) and 
     try mailbox.post(io, &job);
     try pumpJob(app, &mailbox, &job);
     const res = try std.json.parseFromSliceLeaky(std.json.Value, arena, job.result.json, .{});
-    try testing.expectEqual(@as(i64, 4), res.object.get("tracks").?.integer); // M4: 2 audio + 2 returns
+    try testing.expectEqual(@as(i64, 5), res.object.get("tracks").?.integer); // M4: 2 audio + 2 returns + main
     try testing.expectEqualStrings("Ableton Live 12.2.7", res.object.get("creator").?.string);
     {
         // the set's one sample: missing in a clean checkout, found (and copied) where the set lives
@@ -848,7 +849,7 @@ test "app M2-B: .als → new project through project_open_als (R10 fixture) and 
     try testing.expect(res.object.get("skipped").?.array.items.len > 0); // returns, devices, take lanes…
     try testing.expect(std.mem.endsWith(u8, app.folder, "/taigidechted.3daw"));
     try tmp.dir.access(io, "taigidechted.3daw/project.json", .{});
-    try testing.expectEqual(@as(usize, 4), app.project.tracks.items.len); // M4: + 2 return tracks
+    try testing.expectEqual(@as(usize, 5), app.project.tracks.items.len); // M4: + 2 return tracks + main
     try testing.expectEqualStrings("1-Audio", app.project.tracks.items[0].name.slice());
     try testing.expect(std.mem.startsWith(u8, app.message(), "Imported taigidechted.als"));
     std.debug.print("\n[app als] {s}\n", .{app.message()});
@@ -1046,7 +1047,7 @@ test "app co-edit: two Apps share over iroh (local), edit concurrently via MCP, 
     if (!same) std.debug.print("A: {s}\nB: {s}\n", .{ ja, jb });
     try testing.expect(same);
     const p = try a.call("project_get", .{});
-    try testing.expectEqual(@as(usize, 3), p.get("tracks").?.array.items.len);
+    try testing.expectEqual(@as(usize, 4), p.get("tracks").?.array.items.len); // + the main track
     try testing.expectEqual(@as(f64, -0.5), num(trackPan(p, t1)));
 
     // per-user undo: Ana's undo reverts Ana's last edit (gain), never Ben's pan
@@ -1106,8 +1107,8 @@ test "app co-edit: two Apps share over iroh (local), edit concurrently via MCP, 
     ta.join();
     tb.join();
     running = false;
-    try testing.expectEqual(@as(usize, 3), host.project.tracks.items.len);
-    try testing.expectEqual(@as(usize, 4), guest.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 4), host.project.tracks.items.len); // + the main track
+    try testing.expectEqual(@as(usize, 5), guest.project.tracks.items.len);
 }
 
 fn trackField(p: std.json.ObjectMap, id: i64, field: []const u8) std.json.Value {
@@ -1578,17 +1579,19 @@ test "app M4: Cmd+G groups a track in one undo step; + Return adds a return at t
     _ = try app.applyCommand(.{ .set_track_parent = .{ .track = a, .parent = outer } });
     try app.groupTrack(a);
     const p = &app.project;
-    try testing.expectEqual(@as(usize, 3), p.tracks.items.len);
+    try testing.expectEqual(@as(usize, 4), p.tracks.items.len); // + the main track
     const g = p.tracks.items[1];
     try testing.expectEqual(core.project.TrackRole.group, g.role);
     try testing.expectEqual(outer, g.parent); // the new group sits where the track was
     try testing.expectEqual(g.id, p.tracks.items[2].parent);
     try testing.expect(try app.undo()); // one step
-    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 3), app.project.tracks.items.len); // + the main track
     try testing.expectEqual(outer, app.project.tracks.items[1].parent);
     try app.addReturn();
     try app.addReturn();
-    const last = app.project.tracks.items[app.project.tracks.items.len - 1];
+    // returns go just above the main track, which stays last
+    try testing.expectEqual(core.project.TrackRole.main, app.project.tracks.items[app.project.tracks.items.len - 1].role);
+    const last = app.project.tracks.items[app.project.tracks.items.len - 2];
     try testing.expectEqual(core.project.TrackRole.ret, last.role);
     try testing.expectEqualStrings("B Return", last.name.slice());
 }

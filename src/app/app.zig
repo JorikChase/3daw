@@ -218,6 +218,7 @@ pub const App = struct {
             try app.openProject(opt.project_folder);
         } else {
             app.project.name = core.Name.from(std.fs.path.stem(opt.project_folder));
+            _ = try core.project.ensureMain(&app.project, gpa);
             try e.setProjectDir(Io.Dir.cwd(), folder);
             try app.syncEngine();
         }
@@ -590,6 +591,7 @@ pub const App = struct {
             l.store.deinit();
             app.gpa.destroy(l.store);
         }
+        _ = try core.project.ensureMain(&l.project, app.gpa);
         try app.install(l.project, l.store, path);
     }
 
@@ -643,6 +645,7 @@ pub const App = struct {
         errdefer store.deinit();
         var p: core.Project = .{ .name = core.Name.from(std.fs.path.stem(folder)), .sample_rate = app.project.sample_rate };
         errdefer p.deinit(app.gpa);
+        _ = try core.project.ensureMain(&p, app.gpa);
         try app.install(p, store, folder);
         return folder;
     }
@@ -718,6 +721,9 @@ pub const App = struct {
             .render => {},
             .als => if (blk: {
                 app.notePlugins(l);
+                // our own project (imported, opened): it gets a main track if it has none; a
+                // joined project is the host's and stays as it is
+                _ = core.project.ensureMain(&l.project, app.gpa) catch |e| break :blk e;
                 break :blk app.install(l.project, l.store, l.path);
             }) {
                 l.project = .{};
@@ -731,7 +737,10 @@ pub const App = struct {
                 };
                 if (app.session) |sess| if (l.same_folder) sess.save() catch {}; // project.loro with history
             },
-            .open => if (app.install(l.project, l.store, l.path)) {
+            .open => if (blk: {
+                _ = core.project.ensureMain(&l.project, app.gpa) catch |e| break :blk e;
+                break :blk app.install(l.project, l.store, l.path);
+            }) {
                 l.project = .{}; // owned by the app now
                 l.store_owned = false;
             } else |e| {

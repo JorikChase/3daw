@@ -39,7 +39,7 @@ pub fn hidden(v: *const View, p: *const core.Project, i: usize) bool {
 
 /// Where a new plain track goes: above the first return track.
 pub fn newTrackIndex(p: *const core.Project) u32 {
-    for (p.tracks.items, 0..) |t, i| if (t.role == .ret) return @intCast(i);
+    for (p.tracks.items, 0..) |t, i| if (t.role == .ret or t.role == .main) return @intCast(i);
     return @intCast(p.tracks.items.len);
 }
 
@@ -92,9 +92,14 @@ pub fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
             e.rect(r, t.accent_soft, 2, clip);
             e.text(.micro, "RET", r.x + 0.5, r.y + 11, t.accent, clip);
         },
+        .main => {
+            const r = Rect{ .x = foldRect(row).x - 8, .y = foldRect(row).y, .w = 26, .h = foldRect(row).h };
+            e.rect(r, t.accent_soft, 2, clip);
+            e.text(.micro, "MAIN", r.x + 1, r.y + 11, t.accent, clip);
+        },
         .normal => {},
     }
-    if (tr.role == .ret or row.h < 54) return;
+    if (tr.role == .ret or tr.role == .main or row.h < 54) return;
     var k: usize = 0;
     var buf: [8]u8 = undefined;
     for (p.tracks.items) |*rt| {
