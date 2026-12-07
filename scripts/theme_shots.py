@@ -97,6 +97,7 @@ def main():
     ap.add_argument("--theme", default="console")
     ap.add_argument("--out", default=None)
     ap.add_argument("--only", default="", help="comma list: workspace,eq,compressor,…")
+    ap.add_argument("--workspace", default="", help="workspace preset to show first, e.g. arrange_session")
     ap.add_argument("--audio", action="store_true", help="play (master muted) so analyzers, meters and GR show data")
     a = ap.parse_args()
     out = a.out or f"docs/theme/{a.theme}"
@@ -104,6 +105,12 @@ def main():
     m = Mcp(a.port)
     m.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "theme-shots", "version": "0"}})
     print("theme:", m.call("ui_theme_set", id=a.theme)["name"])
+    if a.workspace:
+        try:
+            m.call("workspace_switch", name=a.workspace)
+            print("workspace:", a.workspace)
+        except RuntimeError as e:
+            print("  workspace:", e)
 
     tmp = tempfile.mkdtemp(prefix="3daw-shots-")
     names = [("Kick", "kick", 0xFF8A00), ("Bass", "bass", 0x00E5FF), ("Vox", "vox", 0xFF2BD6), ("Pad", "pad", 0x8F6BFF), ("Hats", "hats", 0xB6FF00)]

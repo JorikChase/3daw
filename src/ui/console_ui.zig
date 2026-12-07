@@ -23,15 +23,17 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     const R = vw.transportRects(L);
     const full = Rect{ .w = L.w, .h = L.h };
     const cyan = l.neon(.eq);
-    e.rect(L.top, t.bg_app, 0, full);
-    skin.frame(e, t, .{ .x = 2, .y = 2, .w = L.w - 4, .h = L.top.h - 4 }, .transport, .{ .color = cyan }, full);
-    v.node(.transport_bar, L.top, full);
-    // ident tab at the left (3DAW · theme)
-    const tab_r = Rect{ .x = 8, .y = 8, .w = 66, .h = 24 };
-    prim.tab(e, .{ .x = tab_r.x, .y = tab_r.y, .w = tab_r.w, .h = 12 }, cyan, full);
-    e.text(.micro, "3DAW", tab_r.x + 5, tab_r.y + 9.2, skin.onColor(cyan), full);
+    const top = L.top;
+    e.rect(top, t.bg_app, 0, full);
+    skin.frame(e, t, .{ .x = top.x + 2, .y = top.y + 2, .w = top.w - 4, .h = top.h - 4 }, .transport, .{ .color = cyan }, full);
+    v.node(.transport_bar, top, full);
+    // ident tab at the left (3DAW · theme); one line when the bar is short (30 pt presets)
     var nb: [48]u8 = undefined;
-    e.text(.micro, skin.caps(t, &nb, l.name.slice()), tab_r.x + 5, tab_r.y + 22, tk.withAlpha(cyan, 200), full);
+    const tall = top.h >= 36;
+    const tab_r = Rect{ .x = top.x + 8, .y = top.y + (if (tall) @as(f32, 8) else @round((top.h - 12) / 2)), .w = 66, .h = 12 };
+    prim.tab(e, tab_r, cyan, full);
+    e.text(.micro, "3DAW", tab_r.x + 5, tab_r.y + 9.2, skin.onColor(cyan), full);
+    if (tall) e.text(.micro, skin.caps(t, &nb, l.name.slice()), tab_r.x + 5, tab_r.y + 22, tk.withAlpha(cyan, 200), full);
     // keys
     const play_c = t.state_play;
     skin.key(e, t, R.play, "", s.playing, play_c, full);
@@ -64,8 +66,8 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     // view mode, status line
     var vb: [48]u8 = undefined;
     const vm = std.fmt.bufPrint(&buf, "VIEW {s} (V)", .{skin.caps(t, &vb, vw.modeLabelPub(p.view_mode))}) catch "";
-    e.text(.micro, vm, R.auto.x + R.auto.w + 12, 24, t.text_secondary, full);
-    if (s.message.len > 0) {
+    e.text(.micro, vm, R.auto.x + R.auto.w + 12, R.auto.y + 16, t.text_secondary, full);
+    if (s.message.len > 0 and !v.statusInBar()) {
         const mr = vw.statusRect(L);
         const col = switch (s.severity) {
             .info => cyan,

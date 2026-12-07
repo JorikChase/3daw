@@ -1604,7 +1604,9 @@ pub const View = struct {
         if (skin.framed(t)) return skin.key(e, t, r, label, on, on_color, clip);
         e.rect(r, if (on) on_color else t.surface_hover, t.radius_sm, clip);
         const lw = e.measure(.micro, label);
-        e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) tk.rgba(0, 0, 0, 255) else t.text_secondary, clip);
+        const on_c = if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255);
+        const off_c = if (t.control_text != 0) t.control_text else t.text_secondary;
+        e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) on_c else off_c, clip);
     }
 
     fn emitTransport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
@@ -1698,7 +1700,7 @@ pub const View = struct {
             const x0 = v.tickToX(L, st.loop_start);
             const x1 = v.tickToX(L, st.loop_end);
             const br = Rect{ .x = x0, .y = L.ruler.y + 2, .w = x1 - x0, .h = 7 };
-            e.rect(br, if (st.loop_on) t.accent else t.text_dim, 1, L.ruler);
+            e.rect(br, if (st.loop_on) (if (t.loop_bar != 0) t.loop_bar else t.accent) else t.text_dim, 1, L.ruler);
             const edge = t.hit_edge;
             v.node(.loop_body, br, L.ruler);
             v.node(.loop_l, .{ .x = x0 - edge / 2, .y = br.y, .w = edge, .h = br.h }, L.ruler);
@@ -1710,7 +1712,7 @@ pub const View = struct {
 
     fn emitArrangement(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
         const t = &v.tok;
-        e.rect(L.lanes, t.surface_inset, 0, L.lanes);
+        e.rect(L.lanes, if (t.arrangement_lane != 0) t.arrangement_lane else t.surface_inset, 0, L.lanes);
         // grid
         const grid_ticks: Tick = zoom.gridTicks(v.ppq, p.beats_per_bar);
         var g: i64 = @divFloor(v.xToTick(L, L.lanes.x), grid_ticks);
@@ -1736,7 +1738,7 @@ pub const View = struct {
             const tr = &p.tracks.items[i];
             const lane = Rect{ .x = L.lanes.x, .y = row.y, .w = L.lanes.w, .h = row.h };
             const sel_t = v.sel_track != null and v.sel_track.? == tr.id;
-            if (sel_t) e.rect(lane.intersect(L.lanes), tk.withAlpha(t.text_primary, 8), 0, L.lanes);
+            if (sel_t) e.rect(lane.intersect(L.lanes), tk.withAlpha(t.text_primary, t.sel_lane_alpha), 0, L.lanes);
             v.node(.{ .lane = tr.id }, lane, L.lanes);
             e.rect(.{ .x = lane.x, .y = row.y + row.h - 1 / v.scale, .w = lane.w, .h = 1 / v.scale }, t.line_divider, 0, L.lanes);
             for (tr.clips.items) |*c| {

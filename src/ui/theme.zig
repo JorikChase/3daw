@@ -125,6 +125,7 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
             @field(l, kv[1]) = x;
         };
         setNum(&l.clip_tint, c.get("clip.tint"));
+        if (num(c.get("selection.lane.alpha"))) |a| t.sel_lane_alpha = @intFromFloat(std.math.clamp(a, 0, 255));
     }
     if (root.get("clipColors")) |cc| if (cc == .array) for (cc.array.items, 0..) |v, i| {
         if (i < 16) if (colorOf(v)) |x| {
@@ -355,7 +356,7 @@ pub fn applyTransform(t: *Tokens) void {
     if (x.isIdentity()) return;
     inline for (@typeInfo(Tokens).@"struct".fields) |f| {
         if (f.type == Rgba) {
-            @field(t, f.name) = transformColor(@field(t, f.name), x);
+            if (@field(t, f.name) != 0) @field(t, f.name) = transformColor(@field(t, f.name), x); // 0 = unset role
         } else if (@typeInfo(f.type) == .array and @typeInfo(f.type).array.child == Rgba) {
             for (&@field(t, f.name)) |*c| c.* = transformColor(c.*, x);
         }

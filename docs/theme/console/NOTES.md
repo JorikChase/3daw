@@ -1,7 +1,7 @@
 # Console renders vs the R14 board
 
 Renders: `ui_screenshot` of the running app (`3daw --theme console`, 1440×900 pt at 2x), driven by
-`scripts/theme_shots.py --audio` (master muted, so analyzers, meters and gain reduction show
+`scripts/theme_shots.py --audio --workspace arrange_session` (the Arrange + Session preset) (master muted, so analyzers, meters and gain reduction show
 live data). Reference: `design/concepts/renders/R14-look-console.png` on `claude/r14-identity-a985cd`.
 
 | file | view |

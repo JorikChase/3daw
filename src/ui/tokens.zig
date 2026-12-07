@@ -118,6 +118,18 @@ pub const Tokens = struct {
     radius_md: f32 = 4,
     waveform_alpha: f32 = 0.9,
     ramps: [ramp_rows][256]Rgba = rampsDefault(),
+    /// Optional roles (UX audit, Classic tuning): 0 = unset, the drawing keeps its Studio colour.
+    /// (control.fill) value fill of parameter bars; (control.well) their well;
+    /// (arrangement.lane) lane background; (text.on.accent) labels on lit controls;
+    /// (control.text) labels on unlit buttons; (loop.bar) loop brace while looping.
+    control_fill: Rgba = 0,
+    control_well: Rgba = 0,
+    arrangement_lane: Rgba = 0,
+    text_on_accent: Rgba = 0,
+    control_text: Rgba = 0,
+    loop_bar: Rgba = 0,
+    /// (selection.lane.alpha) tint of the selected track's lane, 0–255.
+    sel_lane_alpha: u8 = 8,
     /// D59 / R14 §5: shapes, frames, control and data styles, tool neons (theme.zig loads it).
     look: @import("look.zig").Look = .{},
 };
@@ -280,6 +292,12 @@ pub fn applyColors(t: *Tokens, c: std.json.ObjectMap) void {
         J.color(c, "overlay.glass", &t.overlay_glass);
         J.color(c, "overlay.border", &t.overlay_border);
         J.color(c, "overlay.shadow", &t.overlay_shadow);
+        J.color(c, "control.fill", &t.control_fill);
+        J.color(c, "control.well", &t.control_well);
+        J.color(c, "arrangement.lane", &t.arrangement_lane);
+        J.color(c, "text.on.accent", &t.text_on_accent);
+        J.color(c, "control.text", &t.control_text);
+        J.color(c, "loop.bar", &t.loop_bar);
         for (0..8) |i| {
             var kb: [16]u8 = undefined;
             J.color(c, std.fmt.bufPrint(&kb, "presence.{d}", .{i + 1}) catch continue, &t.presence[i]);

@@ -20,6 +20,8 @@ pub fn button(k: anytype, t: *const tk.Tokens, o: anytype, label: []const u8, on
         k.text(label, .{ .face = .micro, .color = if (on) skin.onColor(on_color) else t.text_secondary });
         return;
     }
+    const off_c = if (t.control_text != 0) t.control_text else t.text_secondary;
+    const on_c = if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255);
     var opts = o;
     opts.bg = if (on) on_color else t.surface_hover;
     opts.radius = t.radius_sm;
@@ -27,7 +29,7 @@ pub fn button(k: anytype, t: *const tk.Tokens, o: anytype, label: []const u8, on
     opts.cross = .center;
     k.box(opts);
     defer k.end();
-    k.text(label, .{ .face = .micro, .color = if (on) tk.rgba(0, 0, 0, 255) else t.text_secondary });
+    k.text(label, .{ .face = .micro, .color = if (on) on_c else off_c });
 }
 
 pub const KeyCtx = struct { t: *const tk.Tokens, label: []const u8, on: bool, color: tk.Rgba };
@@ -58,8 +60,8 @@ pub const BarCtx = struct { t: *const tk.Tokens, u: f32, color: ?tk.Rgba = null 
 pub fn drawBar(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const BarCtx = @ptrCast(@alignCast(ctx));
     if (skin.framed(c.t)) return skin.bar(e, c.t, r, c.u, c.color orelse c.t.accent, clip);
-    e.rect(r, c.t.surface_inset, c.t.radius_sm, clip);
-    e.rect(.{ .x = r.x, .y = r.y, .w = r.w * std.math.clamp(c.u, 0, 1), .h = r.h }, tk.withAlpha(c.t.accent, 170), c.t.radius_sm, clip);
+    e.rect(r, if (c.t.control_well != 0) c.t.control_well else c.t.surface_inset, c.t.radius_sm, clip);
+    e.rect(.{ .x = r.x, .y = r.y, .w = r.w * std.math.clamp(c.u, 0, 1), .h = r.h }, if (c.t.control_fill != 0) c.t.control_fill else tk.withAlpha(c.t.accent, 170), c.t.radius_sm, clip);
 }
 
 pub const KnobCtx = struct { t: *const tk.Tokens, u: f32, color: ?tk.Rgba = null };

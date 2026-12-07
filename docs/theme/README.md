@@ -103,9 +103,32 @@ reload, transforms, guard rails (`theme.zig`) and the layout invariance (`theme_
 
 ## Screenshots
 
-`python3 -I scripts/theme_shots.py --port 7491 --theme console --audio` drives a running
+`python3 -I scripts/theme_shots.py --port 7491 --theme console --workspace arrange_session --audio` drives a running
 `3daw --theme console --port 7491` over MCP: builds a demo song, opens each tool as a full editor
 area and saves `ui_screenshot` PNGs to `docs/theme/<theme>/`. Console renders:
 `docs/theme/console/` (see `docs/theme/console/NOTES.md` for the comparison with the R14 board);
 Classic (default) renders: `docs/theme/classic/`; the toggle: `docs/theme/toggle-classic.png` and
 `docs/theme/toggle-console.png`; Studio Dark/Light: `docs/theme/studio/`.
+
+## Classic tuning (UX audit, `claude/ux-audit-classic-55fb53`)
+
+`design/themes/classic.json` takes the audit's `classic-tuning.json` deltas that fit the theme format.
+
+**Adopted:**
+- **Ladder colours:** `surface.inset`, `bg.app`, `line.divider` (= gap colour), `surface.panel`, `area.header`, `surface.raised`, `surface.hover` (#505355, so a selected header stands out), `line.grid`, `line.grid.bar`, `waveform.body`.
+- **Text:** `text.primary` #c4c7ca (L* 80, ≥ 4.5:1 on every Classic surface), `text.secondary` #a3a6a9, `text.dim` #7f8184.
+- **Interaction:** calmer `state.hover` #ffffff10 and `state.pressed` #ffffff24.
+- **Overlays:** opaque `overlay.glass`, since there is no backdrop blur yet.
+- **New roles, as optional tokens** (unset = Studio drawing unchanged), with small code hooks:
+  - `control.fill` (#5c5f61): neutral value fills, one accent, one meaning; `control.well` (#1c1e20): bar wells;
+  - `arrangement.lane` (#2a2c2f): lighter lanes; `selection.lane.alpha` (20): visible selected lane;
+  - `text.on.accent` (#0e0e0e) and `control.text` (= text.primary): labels on lit and unlit buttons;
+  - `loop.bar` (#8e9194): the grey loop brace.
+
+**Rejected or deferred, and why:**
+- `focus.ring = accent`: R14 §5.4 / D57 require focus and selection to stay distinguishable (guard rail: ΔE76 ≥ 20 between `accent` and `focus.ring`). Keeping the white ring; a softer non-accent ring could be proposed instead.
+- `type.size.micro` 10, `size.scale`, `weight.button`, `family.value` (mono values): fonts and sizes are layout (D35). Themes are layout-locked, and the atlas has Inter only. These belong in `tokens.json` (a D35 call) or the renderer thread.
+- `track.height.default` 68, `track.height.min` 17, `track.height.quantum`, `panel.bottom.default` 230: layout. They belong to the Arrange + Session workspace preset (`design/presets/arrange-session.zon`), not to a theme.
+- `bg.desktop`, `surface.detail` as separate roles: the area tree has no desktop backdrop or distinct detail surface to hook them to yet (`area.header` already uses the detail value).
+- `overlay.scrim`, `control.choice.style` (choosers for enum params), `control.tab.selected` (underline instead of fill): these are widget and dialog changes rather than token values. Left to the UX/widget work.
+- `hit.target`: no change proposed (code issue F9).
