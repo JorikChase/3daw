@@ -14,9 +14,9 @@ const Emitter = draw.Emitter;
 const Tokens = tk.Tokens;
 const Rgba = tk.Rgba;
 
-/// Framed (Console-class) look in effect.
+/// An R14 instrument skin (Console, Terminal, Field, Minimal) is in effect.
 pub fn framed(t: *const Tokens) bool {
-    return t.look.framed();
+    return t.look.skinned();
 }
 
 /// The tool a device kind maps to (A44 neon per tool). Takes the tag name so this file does
@@ -101,23 +101,56 @@ pub fn frame(e: *Emitter, t: *const Tokens, r: Rect, class: lk.Class, o: FrameOp
     }
 }
 
-/// The notch tab carrying a module title ("01 EQ") and an optional neon code after it.
-/// Returns the right edge of the code text.
+/// A module / header title in the theme's tab style (Console notch plate, Terminal inset title,
+/// Field pill, Minimal plain text) and an optional neon code after it ("01 EQ"). Returns the
+/// right edge of the code text.
 pub fn tab(e: *Emitter, t: *const Tokens, x: f32, y: f32, h: f32, title: []const u8, code: []const u8, color: Rgba, clip: Rect) f32 {
     var b: [64]u8 = undefined;
     const ttl = caps(t, &b, title);
     const tw = e.measure(.micro, ttl);
-    const w = tw + 10 + h * 0.8;
-    prim.tab(e, .{ .x = x, .y = y, .w = w, .h = h }, color, clip);
-    e.text(.micro, ttl, x + 5, y + h / 2 + 3.2, onColor(color), clip);
+    const style = t.look.control.tab;
+    const w = switch (style) {
+        .notch => tw + 10 + h * 0.8,
+        .pill => tw + 4 + h,
+        .inset => tw + 8,
+        .text => tw + 2,
+    };
+    const ty = y + h / 2 + 3.2;
+    switch (style) {
+        .notch => {
+            prim.tab(e, .{ .x = x, .y = y, .w = w, .h = h }, color, clip);
+            e.text(.micro, ttl, x + 5, ty, onColor(color), clip);
+        },
+        .pill => {
+            e.rect(.{ .x = x, .y = y, .w = w, .h = h }, color, h / 2, clip);
+            e.text(.micro, ttl, x + 2 + h / 2, ty, onColor(color), clip);
+        },
+        .inset => {
+            // break the frame's top hairline behind the title
+            e.rect(.{ .x = x, .y = y, .w = w, .h = h }, t.look.device_body, 0, clip);
+            e.text(.micro, ttl, x + 4, ty, color, clip);
+        },
+        .text => e.text(.micro, ttl, x + 1, ty, color, clip),
+    }
     var right = x + w;
     if (code.len > 0) {
         var b2: [64]u8 = undefined;
         const c = caps(t, &b2, code);
-        e.text(.micro, c, x + w + 5, y + h / 2 + 3.2, tk.withAlpha(color, 220), clip);
+        e.text(.micro, c, x + w + 5, ty, tk.withAlpha(color, 220), clip);
         right += 5 + e.measure(.micro, c);
     }
     return right;
+}
+
+/// A track / clip colour as the theme draws it (grey of the same lightness when monochrome).
+pub fn trackColor(t: *const Tokens, rgb24: u32) Rgba {
+    const c = tk.fromRgb24(rgb24);
+    if (!t.look.viz.monochrome) return c;
+    const r: f32 = @floatFromInt(c & 0xff);
+    const g: f32 = @floatFromInt((c >> 8) & 0xff);
+    const b: f32 = @floatFromInt((c >> 16) & 0xff);
+    const y: u8 = @intFromFloat(std.math.clamp(0.299 * r + 0.587 * g + 0.114 * b, 0, 255));
+    return tk.rgba(y, y, y, 255);
 }
 
 /// Black or white ink for text on `c` (R14 `tool.*.on`).
@@ -138,6 +171,9 @@ pub fn key(e: *Emitter, t: *const Tokens, r: Rect, label: []const u8, on: bool, 
     if (on) {
         st.glow = glow(t, 3);
         prim.shape(e, r, tk.withAlpha(color, 230), st, clip);
+    } else if (s.frame == .none) {
+        // borderless looks (Field): a quiet filled key
+        prim.shape(e, r, t.surface_raised, st, clip);
     } else {
         prim.shape(e, r, l.device_body, st, clip);
         st.stroke = @max(1, s.stroke * 0.75);
@@ -151,14 +187,46 @@ pub fn key(e: *Emitter, t: *const Tokens, r: Rect, label: []const u8, on: bool, 
     }
 }
 
-/// Parameter bar, Console: LED cells along the bar in the tool neon over ghost cells.
-pub fn bar(e: *Emitter, t: *const Tokens, r: Rect, u: f32, color: Rgba, clip: Rect) void {
+/// Parameter bar in the theme's bar style: LED cells over ghost cells (`outline`, Console), a
+/// hairline box with a 1 px value rule (`rule`, Terminal) or a solid fill (`fill`; rounded when
+/// the control shape is round: Field's fat slider track).
+pub fn bar(e: *Emitter, t: *const Tokens, r: Rect, u_in: f32, color: Rgba, clip: Rect) void {
     const l = &t.look;
-    prim.shape(e, r, l.display_well, .{}, clip);
-    const inner = r.inset(1);
-    if (inner.w <= 2) return;
-    const seg = @max(1.5, l.control.segment);
-    prim.ledBar(e, inner, u, color, .{ .cell = seg, .gap = l.control.gap, .off = tk.withAlpha(color, 26), .vertical = r.h > r.w }, clip, null);
+    const u = std.math.clamp(u_in, 0, 1);
+    const vert = r.h > r.w;
+    switch (l.control.bar) {
+        .outline => {
+            prim.shape(e, r, l.display_well, .{}, clip);
+            const inner = r.inset(1);
+            if (inner.w <= 2) return;
+            const seg = @max(1.5, l.control.segment);
+            prim.ledBar(e, inner, u, color, .{ .cell = seg, .gap = l.control.gap, .off = tk.withAlpha(color, 26), .vertical = vert }, clip, null);
+        },
+        .rule => {
+            prim.shape(e, r, l.device_line, .{ .stroke = 1 }, clip);
+            if (vert) {
+                const hh = (r.h - 2) * u;
+                e.rect(.{ .x = r.x + 1, .y = r.y + r.h - 1 - hh, .w = r.w - 2, .h = hh }, tk.withAlpha(color, 40), 0, clip);
+                e.rect(.{ .x = r.x + 1, .y = r.y + r.h - 1 - hh, .w = r.w - 2, .h = 1 }, color, 0, clip);
+            } else {
+                const ww = (r.w - 2) * u;
+                e.rect(.{ .x = r.x + 1, .y = r.y + 1, .w = ww, .h = r.h - 2 }, tk.withAlpha(color, 40), 0, clip);
+                e.rect(.{ .x = r.x + 1, .y = r.y + r.h - 2, .w = ww, .h = 1 }, color, 0, clip);
+            }
+        },
+        .fill => {
+            const round = l.shapeOf(.control).corner[0] == .round;
+            const rad: f32 = if (round) @min(r.w, r.h) / 2 else 0;
+            e.rect(r, l.display_well, rad, clip);
+            if (vert) {
+                const hh = r.h * u;
+                if (hh > 0.5) e.rect(.{ .x = r.x, .y = r.y + r.h - hh, .w = r.w, .h = hh }, color, @min(rad, hh / 2), clip);
+            } else {
+                const ww = r.w * u;
+                if (ww > 0.5) e.rect(.{ .x = r.x, .y = r.y, .w = ww, .h = r.h }, color, @min(rad, ww / 2), clip);
+            }
+        },
+    }
 }
 
 // ------------------------------------------------------------------ dials
@@ -177,6 +245,12 @@ pub const DialOpts = struct {
 pub fn dial(e: *Emitter, t: *const Tokens, r: Rect, u_in: f32, color: Rgba, o: DialOpts, clip: Rect) void {
     const l = &t.look;
     const u = std.math.clamp(u_in, 0, 1);
+    switch (l.control.knob) {
+        .dial => {},
+        .field => return fieldKnob(e, t, r, u, color, o, clip),
+        .slider => return sliderKnob(e, t, r, u, color, o, clip),
+        .ring, .wedge, .disc => return arcKnob(e, t, r, u, color, o, clip),
+    }
     const d = @min(r.w, r.h);
     const cx = r.x + r.w / 2;
     const cy = r.y + r.h / 2;
@@ -214,6 +288,134 @@ pub fn dial(e: *Emitter, t: *const Tokens, r: Rect, u_in: f32, color: Rgba, o: D
     }
 }
 
+/// Terminal: a numeric drag field in the knob's rect — hairline box, the value as a 1 px rule
+/// along the bottom (from the centre when bipolar); focused or pressed = inverted (neon fill).
+fn fieldKnob(e: *Emitter, t: *const Tokens, r_in: Rect, u: f32, color: Rgba, o: DialOpts, clip: Rect) void {
+    const l = &t.look;
+    const h = @min(r_in.h, @max(12, r_in.w * 0.42));
+    const r = Rect{ .x = r_in.x, .y = r_in.y + (r_in.h - h) / 2, .w = r_in.w, .h = h };
+    const col = if (o.disabled) tk.withAlpha(color, 90) else color;
+    if (o.pressed or o.focused) e.rect(r, tk.withAlpha(col, 60), 0, clip);
+    prim.shape(e, r, if (o.hot or o.pressed) col else l.device_rim, .{ .stroke = 1 }, clip);
+    const iw = r.w - 4;
+    const from: f32 = if (o.bipolar) 0.5 else 0;
+    const a = @min(from, u);
+    const b = @max(from, u);
+    e.rect(.{ .x = r.x + 2 + iw * a, .y = r.y + r.h - 3, .w = @max(1, iw * (b - a)), .h = 1 }, col, 0, clip);
+    // the value tick
+    e.rect(.{ .x = r.x + 2 + iw * u - 0.5, .y = r.y + 2, .w = 1, .h = r.h - 4 }, col, 0, clip);
+}
+
+/// Field: a fat slider across the knob's rect — pill track, value fill, round thumb.
+fn sliderKnob(e: *Emitter, t: *const Tokens, r: Rect, u: f32, color: Rgba, o: DialOpts, clip: Rect) void {
+    const l = &t.look;
+    const th = @max(4, @min(14, r.h * 0.3));
+    const thumb = @max(th + 2, @min(22, r.h * 0.55));
+    const x0 = r.x + thumb / 2;
+    const x1 = r.x + r.w - thumb / 2;
+    const cy = r.y + r.h / 2;
+    const col = if (o.disabled) tk.withAlpha(color, 90) else color;
+    e.rect(.{ .x = r.x, .y = cy - th / 2, .w = r.w, .h = th }, l.display_well, th / 2, clip);
+    const from = if (o.bipolar) x0 + (x1 - x0) * 0.5 else r.x;
+    const xv = x0 + (x1 - x0) * u;
+    const a = @min(from, xv);
+    const b = @max(from, xv);
+    if (b - a > 0.5) e.rect(.{ .x = a, .y = cy - th / 2, .w = b - a, .h = th }, col, th / 2, clip);
+    const tr = Rect{ .x = xv - thumb / 2, .y = cy - thumb / 2, .w = thumb, .h = thumb };
+    if (o.focused) e.rect(tr.inset(-2), t.focus_ring, thumb / 2 + 2, clip);
+    e.rect(tr, if (o.hot or o.pressed) t.focus_ring else t.text_primary, thumb / 2, clip);
+}
+
+/// Minimal: a thin value arc over a hairline track, a short pointer; no face, no ticks.
+fn arcKnob(e: *Emitter, t: *const Tokens, r: Rect, u: f32, color: Rgba, o: DialOpts, clip: Rect) void {
+    const l = &t.look;
+    const d = @min(r.w, r.h);
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    const ro = d / 2 - 1;
+    const a0 = prim.dial_a0;
+    const a1 = prim.dial_a1;
+    const col = if (o.disabled) tk.withAlpha(color, 90) else color;
+    const w = @max(1.5, d * 0.06);
+    prim.arc(e, cx, cy, ro - w / 2, a0, a1, if (o.hot) t.text_dim else l.device_rim, .{ .thickness = 1 }, clip);
+    const av = a0 + (a1 - a0) * u;
+    const from = if (o.bipolar) a0 + (a1 - a0) * 0.5 else a0;
+    if (@abs(av - from) > 1e-3) prim.arc(e, cx, cy, ro - w / 2, @min(from, av), @max(from, av), col, .{ .thickness = w, .glow = glow(t, 2) }, clip);
+    const px = @sin(av);
+    const py = -@cos(av);
+    e.segment(cx + px * ro * 0.35, cy + py * ro * 0.35, cx + px * (ro - w - 1), cy + py * (ro - w - 1), 1.2, if (o.pressed) col else t.text_primary, clip);
+    if (o.focused) prim.arc(e, cx, cy, ro + 2, -std.math.pi, std.math.pi, t.focus_ring, .{ .thickness = 1 }, clip);
+}
+
+// ------------------------------------------------------------------ display wells
+
+/// The colours of a display well for a tool, by the theme's `viz` options: Console / Terminal /
+/// Minimal draw data in the neon (or grey) on a near-black well; Field makes the well the tool's
+/// neon field and draws the data in ink (R14 §4.2).
+pub const Well = struct {
+    bg: Rgba,
+    /// data masses: spectra, GR, histories, cells
+    data: Rgba,
+    /// the main curve (EQ sum, transfer curve, shaper curve)
+    curve: Rgba,
+    /// handles / points
+    handle: Rgba,
+    /// grid lines
+    grid: Rgba,
+    /// labels on the well
+    label: Rgba,
+    /// faint secondary data (pre spectrum, raw pitch)
+    ghost: Rgba,
+    /// the well is a neon field (ink data)
+    field: bool,
+};
+
+pub fn well(t: *const Tokens, neon_c: Rgba) Well {
+    const l = &t.look;
+    if (l.viz.well == .tool) {
+        const ink = onColor(neon_c);
+        return .{ .bg = neon_c, .data = ink, .curve = tk.parseHex("#ffffff"), .handle = ink, .grid = tk.withAlpha(ink, 38), .label = tk.withAlpha(ink, 170), .ghost = tk.withAlpha(ink, 70), .field = true };
+    }
+    return .{
+        .bg = l.display_well,
+        .data = if (l.viz.data == .text) t.text_secondary else neon_c,
+        .curve = if (l.viz.curve_ink == .tool) neon_c else t.text_primary,
+        .handle = neon_c,
+        .grid = l.device_line,
+        .label = t.text_dim,
+        .ghost = tk.withAlpha(t.text_secondary, 60),
+        .field = false,
+    };
+}
+
+/// Fill a display well (shape and material of the `display` class) in the well colour.
+pub fn wellRect(e: *Emitter, t: *const Tokens, r: Rect, w: Well, clip: Rect) void {
+    prim.shape(e, r, w.bg, t.look.shapeOf(.display).style(), clip);
+}
+
+/// Data in the theme style `style` with `cell` pitch: Console cells, Terminal / Minimal lines,
+/// Field terrain. `ys` 0 = top … 1 = bottom of `r`.
+pub fn data(e: *Emitter, t: *const Tokens, r: Rect, ys: []const f32, color: Rgba, style: lk.VizStyle, cell: [2]f32, clip: Rect) void {
+    switch (style) {
+        .cells => prim.plot(e, r, ys, color, .{ .mode = .cells, .cell = cell, .fill = 0.06 }, clip),
+        .dots => prim.plot(e, r, ys, color, .{ .mode = .dots, .cell = .{ cell[0], 0 }, .width = 1.6 }, clip),
+        .terrain => prim.plot(e, r, ys, color, .{ .mode = .fill, .fill = 1, .no_line = true }, clip),
+        .line => prim.plot(e, r, ys, color, .{ .width = 1, .glow = glow(t, 2) }, clip),
+    }
+}
+
+/// Data hanging from the top (GR): cells from the top, or a filled mass from the top.
+pub fn dataTop(e: *Emitter, t: *const Tokens, r: Rect, ys: []const f32, color: Rgba, style: lk.VizStyle, cell: [2]f32, clip: Rect) void {
+    switch (style) {
+        .cells, .dots => prim.plot(e, r, ys, color, .{ .mode = .cells_top, .cell = cell, .fill = 0.05 }, clip),
+        .terrain => prim.plot(e, r, ys, color, .{ .mode = .fill_top, .fill = 1, .no_line = true }, clip),
+        .line => {
+            // ys are depths from the top: draw the boundary line
+            prim.plot(e, r, ys, color, .{ .mode = .fill_top, .fill = 0.18, .width = 1, .glow = glow(t, 2) }, clip);
+        },
+    }
+}
+
 // ------------------------------------------------------------------ meters, readouts
 
 fn meterAt(u: f32) Rgba {
@@ -243,8 +445,18 @@ pub fn meterLed(e: *Emitter, t: *const Tokens, r: Rect, peak_db: [2]f32, channel
 /// Gain reduction as LED cells growing from the start of the bar (|dB| over `range_db`).
 pub fn grLed(e: *Emitter, t: *const Tokens, r: Rect, db: f32, range_db: f32, color: Rgba, clip: Rect) void {
     const l = &t.look;
-    prim.shape(e, r, l.display_well, .{}, clip);
     const u = std.math.clamp(@abs(db) / range_db, 0, 1);
+    if (l.control.meter == .bar) {
+        // a solid bar growing from the start (top when vertical)
+        const vert = r.h > r.w;
+        const round = l.shapeOf(.control).corner[0] == .round and l.viz.well == .tool;
+        const rad: f32 = if (round) @min(r.w, r.h) / 2 else 0;
+        e.rect(r, l.display_well, rad, clip);
+        const f: Rect = if (vert) .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h * u } else .{ .x = r.x, .y = r.y, .w = r.w * u, .h = r.h };
+        if (f.w > 0.5 and f.h > 0.5) e.rect(f, color, @min(rad, @min(f.w, f.h) / 2), clip);
+        return;
+    }
+    prim.shape(e, r, l.display_well, .{}, clip);
     prim.ledBar(e, r.inset(1), u, color, .{ .cell = @max(1.5, l.control.segment), .gap = l.control.gap, .off = tk.withAlpha(color, 24), .vertical = r.h > r.w }, clip, null);
 }
 

@@ -214,6 +214,7 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
         setEnum(lk.HandleStyle, &l.control.handle, c.get("handle"));
         setNum(&l.control.segment, c.get("segment"));
         setNum(&l.control.gap, c.get("gap"));
+        setEnum(lk.TabStyle, &l.control.tab, c.get("tab"));
     }
     if (obj(root.get("type"))) |ty| {
         setEnum(lk.Case, &l.type.label_case, ty.get("case"));
@@ -238,9 +239,16 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
             } else if (num(cv)) |x| l.viz.cell = .{ x, x };
         }
         setEnum(lk.DataColour, &l.viz.data_colour, v.get("dataColour"));
+        setEnum(lk.WellStyle, &l.viz.well, v.get("well"));
+        setEnum(lk.DataInk, &l.viz.data, v.get("data"));
+        setEnum(lk.CurveInk, &l.viz.curve_ink, v.get("curveInk"));
+        if (boolOf(v.get("monochrome"))) |b| l.viz.monochrome = b;
         setNum(&l.glow, v.get("glow"));
     }
     setNum(&l.glow, root.get("glow"));
+    if (root.get("skin")) |sk| {
+        if (enumOf(lk.Skin, sk)) |x| l.skin = x else if (warn) |w| w.add("skin: unknown '{s}'", .{str(sk) orelse "?"});
+    }
     if (obj(root.get("density"))) |d| {
         setNum(&l.density.unit, d.get("unit"));
         setNum(&l.density.row, d.get("row"));
@@ -254,7 +262,7 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
         setNum(&l.transform.contrast, x.get("contrast"));
     }
     if (warn) |w| {
-        const known = [_][]const u8{ "$theme", "$meta", "color", "clipColors", "radius", "tool", "family", "shape", "frame", "material", "control", "type", "viz", "glow", "density", "transform", "glyphs", "backdrop" };
+        const known = [_][]const u8{ "$theme", "$meta", "color", "clipColors", "radius", "tool", "family", "shape", "frame", "material", "control", "type", "viz", "glow", "skin", "density", "transform", "glyphs", "backdrop" };
         var it = root.iterator();
         outer: while (it.next()) |kv| {
             for (known) |k| if (std.mem.eql(u8, k, kv.key_ptr.*)) continue :outer;
@@ -494,6 +502,8 @@ pub fn resolveWith(gpa: std.mem.Allocator, tokens_json: []const u8, reader: Read
         if (parsed != .object) return error.BadThemeJson;
         applyFile(&t, parsed.object, &out.warnings);
     };
+    // a rim-framed theme that predates the `skin` key is a Console-family theme
+    if (t.look.skin == .studio and t.look.framed()) t.look.skin = .console;
     lockLayout(&t, &base);
     applyTransform(&t);
     t.look.id = lk.Name.from(if (id.len == 0) "base" else id);
@@ -782,7 +792,10 @@ pub fn writeInfo(s: *const Store, t: *const Tokens, w: *std.json.Stringify) !voi
     try w.endArray();
     try w.objectField("look");
     try w.write(.{
+        .skin = @tagName(l.skin),
         .framed = l.framed(),
+        .tab = @tagName(l.control.tab),
+        .well = @tagName(l.viz.well),
         .knob = @tagName(l.control.knob),
         .meter = @tagName(l.control.meter),
         .handle = @tagName(l.control.handle),
@@ -976,6 +989,20 @@ test "shipped themes resolve and Console is framed" {
     try std.testing.expectEqualStrings("Classic", cl.look.name.slice());
     try std.testing.expectEqual(tk.parseHex("#35373a"), cl.surface_panel);
     try std.testing.expect(s.warnings.n <= base_warnings); // Classic adds no guard-rail failures
+    try std.testing.expectEqual(lk.Skin.console, c.look.skin);
+    try std.testing.expectEqual(lk.Skin.studio, cl.look.skin);
+    // the R14 / D64 built-in looks: each its own skin, none adds guard-rail failures, and none
+    // changes layout (lockLayout; the full render check is in theme_test.zig)
+    for ([_][]const u8{ "terminal", "field", "minimal" }) |id| {
+        const x = s.load(id) catch |e| {
+            if (e == error.ThemeNotFound) continue; // a look not built yet
+            return e;
+        };
+        try std.testing.expectEqualStrings(id, @tagName(x.look.skin));
+        for (0..s.warnings.n) |i| std.debug.print("  {s} theme check: {s}\n", .{ id, s.warnings.get(i) });
+        try std.testing.expect(s.warnings.n <= base_warnings);
+        try std.testing.expectEqual(d.track_h, x.track_h);
+    }
     const l = try s.load("studio-light");
     try std.testing.expect(l.look.light);
     try std.testing.expect(theme_contrastOk(&l));

@@ -1899,7 +1899,7 @@ pub const View = struct {
         const hr = Rect{ .x = L.headers.x, .y = row.y, .w = L.headers.w - 1, .h = row.h - 1 / v.scale };
         e.rect(hr, if (sel) t.surface_hover else t.surface_raised, 0, clip);
         v.node(.{ .track_header = tr.id }, hr, clip);
-        e.rect(.{ .x = L.headers.x, .y = row.y, .w = 4, .h = hr.h }, tk.fromRgb24(tr.color), 0, clip);
+        e.rect(.{ .x = L.headers.x, .y = row.y, .w = 4, .h = hr.h }, skin.trackColor(t, tr.color), 0, clip);
         const name_w = @max(0, mixer.nameRight(tr.role, row, L.headers.w) - H.name.x);
         textFit(e, .sm, tr.name.slice(), H.name.x, H.name.y + 12, t.text_primary, name_w, H.name.intersect(clip));
         v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
@@ -1940,7 +1940,7 @@ pub const View = struct {
     pub fn emitClip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, c: *const core.Clip, r: Rect) void {
         const t = &v.tok;
         const lc = L.lanes;
-        const col = tk.fromRgb24(c.color);
+        const col = skin.trackColor(t, c.color);
         const mode = p.effectiveViewMode(tr, c);
         const sel = v.sel_clip != null and v.sel_clip.? == c.id;
         const strip_h: f32 = 13;
@@ -2194,7 +2194,7 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "transport.record", .parent = "transport", .role = "toggle", .name = "Record", .rect = R.record, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.recording}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.auto_record", .parent = "transport", .role = "toggle", .name = "Automation record", .rect = R.auto, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.auto_record}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.loop", .parent = "transport", .role = "toggle", .name = "Loop", .rect = R.loop, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.loop_on}), .actions = "[\"click\"]" });
-        try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = true, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.framed(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = true, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.isConsole(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
         const bbs = core.time.toBbs(s.playhead, p.beats_per_bar);
         try put(w, &first, filter, .{ .id = "transport.position", .parent = "transport", .role = "textfield", .name = "Position", .rect = R.position, .visible = true, .value = try F(&b2, "{{\"current\":{d},\"unit\":\"tick\",\"display\":\"{d}.{d}.{d}\"}}", .{ s.playhead, bbs.bar, bbs.beat, bbs.six }) });
         try put(w, &first, filter, .{ .id = "transport.tempo", .parent = "transport", .role = "slider", .name = "Tempo", .rect = R.tempo, .visible = true, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":20,\"max\":999,\"unit\":\"bpm\"}}", .{p.tempo_bpm}), .actions = "[\"drag\"]" });

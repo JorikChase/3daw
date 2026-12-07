@@ -82,8 +82,38 @@ pub const ToolColor = struct {
     b: Rgba,
 };
 
+/// Which drawing family the panels use (R14 rev 3 looks, D64 Minimal). `studio` keeps the
+/// pre-theme drawing in every panel; the others share the instrument drawing (skin.zig and the
+/// console_* files), which reads every other look option (frames, knob, bar, viz, tabs, wells).
+pub const Skin = enum { studio, console, terminal, field, minimal };
+
+/// How a title sits on a module / header / clip.
+pub const TabStyle = enum {
+    /// Console: a neon plate with a 45° cut
+    notch,
+    /// Terminal: the title inset into the top hairline, neon text, no plate
+    inset,
+    /// Field: a rounded pill in the neon, ink text
+    pill,
+    /// Minimal: plain text, no plate
+    text,
+};
+
+/// What a display well is (R14 §4.5 `surface.tool`).
+pub const WellStyle = enum {
+    /// near-black well, data in the neon
+    dark,
+    /// Field: the well is the tool's neon, data in ink
+    tool,
+};
+/// Colour of data masses (spectra, GR, histories) on a dark well.
+pub const DataInk = enum { tool, text };
+/// Colour of the main curve (EQ sum, transfer, shaper curve) on a dark well.
+pub const CurveInk = enum { text, tool };
+
 pub const KnobStyle = enum {
-    /// Studio: grey face, value bar, pointer dot.
+    /// Studio: grey face, value bar, pointer dot. In an instrument skin: a thin value arc on a
+    /// hairline track (Minimal).
     ring,
     /// Console: lit tick ring + glowing value arc + pointer line.
     dial,
@@ -91,8 +121,13 @@ pub const KnobStyle = enum {
     wedge,
     /// plain disc with a pointer
     disc,
+    /// Terminal: a numeric drag field — hairline box, 1 px value rule along the bottom
+    field,
+    /// Field: a fat slider — pill track and a round thumb across the rect
+    slider,
 };
-pub const BarStyle = enum { fill, outline };
+/// fill: solid value fill; outline: LED cells (Console); rule: hairline box + 1 px value rule.
+pub const BarStyle = enum { fill, outline, rule };
 pub const MeterStyle = enum { bar, led };
 pub const HandleStyle = enum { disc, ring, square, diamond };
 pub const VizStyle = enum { line, terrain, cells, dots };
@@ -110,6 +145,7 @@ pub const Control = struct {
     /// LED meter cell length and gap (points).
     segment: f32 = 3,
     gap: f32 = 1,
+    tab: TabStyle = .notch,
 };
 
 pub const Type = struct {
@@ -130,6 +166,12 @@ pub const Viz = struct {
     /// LED cell pitch (points) for cell displays and dot columns.
     cell: [2]f32 = .{ 6, 5 },
     data_colour: DataColour = .tool,
+    well: WellStyle = .dark,
+    data: DataInk = .tool,
+    curve_ink: CurveInk = .text,
+    /// Terminal: track and clip colours drawn as greys of the same lightness (R14 "monochrome
+    /// plus one neon"); the colours stay in the project.
+    monochrome: bool = false,
 };
 
 /// R14 §4.5 density scale. Themes cannot move hit targets or areas, so density drives what sits
@@ -161,6 +203,8 @@ pub const Look = struct {
     name: Name = Name.from("Studio Dark"),
     /// Light-on-dark or dark-on-light base (picked by the theme's `variant`).
     light: bool = false,
+    /// Drawing family (theme key `skin`; inferred `console` for a rim-framed theme without it).
+    skin: Skin = .studio,
 
     shape: [n_class]Shape = defaultShapes(),
     /// `device[<tool>]` overrides (null = use `shape[.device]`).
@@ -208,9 +252,18 @@ pub const Look = struct {
     pub fn glowOf(l: *const Look, radius: f32) f32 {
         return radius * l.glow;
     }
-    /// Is this a framed (Console-class) look? Panels use it to pick the instrument layouts.
+    /// Device modules have rim frames (Console-class chrome).
     pub fn framed(l: *const Look) bool {
         return l.shape[@intFromEnum(Class.device)].frame == .rim;
+    }
+    /// An R14 instrument skin is in effect (Console, Terminal, Field, Minimal): panels use the
+    /// instrument drawing, which follows the rest of the look. Studio/Classic keep theirs.
+    pub fn skinned(l: *const Look) bool {
+        return l.skin != .studio;
+    }
+    /// The D77 toggle's lit state: the Console theme itself is current.
+    pub fn isConsole(l: *const Look) bool {
+        return std.mem.eql(u8, l.id.slice(), "console");
     }
 };
 
@@ -251,6 +304,7 @@ fn defaultTools() [n_tool]ToolColor {
 test "look defaults keep the studio (unframed) look" {
     const l: Look = .{};
     try std.testing.expect(!l.framed());
+    try std.testing.expect(!l.skinned());
     try std.testing.expectEqualStrings("studio-dark", l.id.slice());
     try std.testing.expectEqual(@as(f32, 0), l.glow);
     try std.testing.expectEqual(KnobStyle.ring, l.control.knob);

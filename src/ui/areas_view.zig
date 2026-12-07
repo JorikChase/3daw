@@ -1183,7 +1183,7 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
         }
         if (!f.detached) {
             // D76 Console: a floating area is a framed overlay module with a neon rim
-            if (tok.look.framed()) @import("skin.zig").frame(e, tok, r, .overlay, .{ .color = tok.look.neon(.eq), .fill = false }, .{ .w = v.w, .h = v.h }) else outline(e, r, tok.line_divider, .{ .w = v.w, .h = v.h });
+            if (tok.look.skinned()) @import("skin.zig").frame(e, tok, r, .overlay, .{ .color = tok.look.neon(.eq), .fill = false }, .{ .w = v.w, .h = v.h }) else outline(e, r, tok.line_divider, .{ .w = v.w, .h = v.h });
         }
     }
 }
@@ -1214,11 +1214,11 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
         const tw = tabW(v, w.label.slice());
         const tr = Rect{ .x = x, .y = r.y, .w = tw, .h = r.h };
         const on = k == v.ws.active;
-        if (tok.look.framed()) { // D76 Console: workspace tabs as notch tabs, active one lit
+        if (tok.look.skinned()) { // D76 Console: workspace tabs as notch tabs, active one lit
             const prim = @import("prim.zig");
             const c = tok.look.neon(.eq);
             var st = tok.look.shapeOf(.header).style();
-            st.size = .{ 0, 8, 0, 0 };
+            if (st.corner[1] == .chamfer) st.size = .{ 0, 8, 0, 0 };
             if (on) prim.shape(e, tr, c, st, tr) else {
                 prim.shape(e, tr, tok.look.device_body, st, tr);
                 st.stroke = 1;

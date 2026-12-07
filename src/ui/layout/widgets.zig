@@ -70,7 +70,7 @@ pub const KnobCtx = struct { t: *const tk.Tokens, u: f32, color: ?tk.Rgba = null
 pub fn drawKnob(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const KnobCtx = @ptrCast(@alignCast(ctx));
     const t = c.t;
-    if (t.look.control.knob == .dial) return skin.dial(e, t, r, c.u, c.color orelse t.accent, .{}, clip);
+    if (skin.framed(t) or t.look.control.knob == .dial) return skin.dial(e, t, r, c.u, c.color orelse t.accent, .{}, clip);
     const d = @min(r.w, r.h);
     const kr = Rect{ .x = r.x + (r.w - d) / 2, .y = r.y + (r.h - d) / 2, .w = d, .h = d };
     e.rect(kr, t.surface_inset, d / 2, clip);

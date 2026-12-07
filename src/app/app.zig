@@ -2342,7 +2342,7 @@ pub const App = struct {
     /// D77: Classic (default, Live-style) ⇄ Console; any other theme goes to Console.
     pub fn toggleLook(app: *App) void {
         const w = app.win orelse return;
-        const to: []const u8 = if (w.view.tok.look.framed()) "classic" else "console";
+        const to: []const u8 = if (w.view.tok.look.isConsole()) "classic" else "console";
         w.setTheme(to) catch |e| return app.say("Theme {s}: {s}", .{ to, @errorName(e) });
         app.say("Look: {s}", .{w.view.tok.look.name.slice()});
     }

@@ -250,7 +250,7 @@ fn drawCurve(v: *const View, e: *draw.Emitter, L: Layout, p: *const core.Project
     const vis = o.area.intersect(clip);
     if (vis.w <= 0 or vis.h <= 0) return;
     const C = cycleTicks(s, p);
-    if (v.tok.look.framed()) return drawCurveConsole(v, e, L, o, vis, clip, s, C, color);
+    if (v.tok.look.skinned()) return drawCurveConsole(v, e, L, o, vis, clip, s, C, color);
     const bottom = o.area.y + o.area.h;
     var x = vis.x;
     var prev: f32 = -1;
@@ -284,8 +284,18 @@ fn drawCurveConsole(v: *const View, e: *draw.Emitter, L: Layout, o: Origin, vis:
     }
     const area = Rect{ .x = vis.x, .y = o.area.y, .w = vis.w, .h = o.area.h };
     const cell = t.look.viz.cell;
-    if (area.h >= cell[1] * 3) prim.plotDraw(e, area, h, tk.withAlpha(color, 95), .{ .mode = .cells, .cell = .{ cell[0], @max(3, @min(cell[1], area.h / 8)) }, .fill = 0.06 }, clip);
-    prim.plotDraw(e, area, h, t.text_primary, .{ .mode = if (area.h >= 40) .dots else .line, .cell = .{ cell[0] * 0.75, 0 }, .width = if (area.h >= 40) t.look.viz.curve_width else 1.2, .glow = t.look.glowOf(4) }, clip);
+    const l = &t.look;
+    const W = @import("skin.zig").well(t, color);
+    // the shape's mass in the theme's data style: Console cells, Field a neon terrain, the
+    // line looks a faint fill
+    switch (l.viz.spectrum) {
+        .cells => if (area.h >= cell[1] * 3) prim.plotDraw(e, area, h, tk.withAlpha(color, 95), .{ .mode = .cells, .cell = .{ cell[0], @max(3, @min(cell[1], area.h / 8)) }, .fill = 0.06 }, clip),
+        .terrain => prim.plotDraw(e, area, h, tk.withAlpha(color, 150), .{ .mode = .fill, .fill = 1, .no_line = true }, clip),
+        .line, .dots => prim.plotDraw(e, area, h, color, .{ .mode = .fill, .fill = 0.12, .no_line = true }, clip),
+    }
+    const big = area.h >= 40;
+    const curve_c = if (l.viz.curve_ink == .tool and !W.field) color else W.curve;
+    prim.plotDraw(e, area, h, curve_c, .{ .mode = if (big and l.viz.curve == .dots) .dots else .line, .cell = .{ cell[0] * 0.75, 0 }, .width = if (big) l.viz.curve_width else 1.2, .glow = l.glowOf(4) }, clip);
 }
 
 /// Point handles in every visible cycle (if cycles are wide enough to edit), as hit nodes.
@@ -301,10 +311,8 @@ fn drawHandles(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, id
             const hr = Rect{ .x = hx - 4, .y = hy - 4, .w = 8, .h = 8 };
             if (hr.intersect(clip).w <= 0) continue;
             const sel = v.sel_point != null and v.sel_point.? == i;
-            if (t.look.framed()) {
-                const prim = @import("prim.zig");
-                prim.shape(e, hr, if (sel) t.focus_ring else color, .{ .corner = @splat(.round), .size = @splat(4), .glow = t.look.glowOf(5) }, clip);
-                if (sel) prim.shape(e, hr.inset(-2.5), t.focus_ring, .{ .corner = @splat(.round), .size = @splat(6.5), .stroke = 1 }, clip);
+            if (t.look.skinned()) {
+                @import("skin.zig").handle(e, t, hx, hy, 8, color, sel, false, clip);
             } else {
                 if (sel) e.rect(hr.inset(-2), t.focus_ring, 6, clip);
                 e.rect(hr, color, 4, clip);

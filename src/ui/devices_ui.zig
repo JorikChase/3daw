@@ -491,7 +491,11 @@ fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, col: LK.Opt
     opts.id = did;
     opts.role = "device";
     opts.name = deviceName(d);
-    if (skin.framed(&v.tok)) opts.bg = v.tok.look.device_body; // D76: module plate (layout unchanged)
+    if (skin.framed(&v.tok)) { // D76: module plate (layout unchanged); Field: a rounded card
+        opts.bg = v.tok.look.device_body;
+        const ds = v.tok.look.shapeOf(.device);
+        if (ds.corner[0] == .round) opts.radius = ds.size[0];
+    }
     opts.states = k.fmt(",\"enabled\":{},\"kind\":\"{s}\"", .{ !d.bypass, @tagName(d.kind) });
     opts.value = k.fmt("{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id});
     k.box(opts);

@@ -261,7 +261,7 @@ fn chipBtn(v: *View, did: []const u8, id: []const u8, name: []const u8, target: 
         .wv = w,
         .h = .fixed,
         .hv = 16,
-    }, label, on, if (t.look.framed()) t.look.neon(.reverb) else color);
+    }, label, on, if (t.look.skinned()) t.look.neon(.reverb) else color);
 }
 
 // ------------------------------------------------------------------ display
@@ -306,7 +306,7 @@ fn fill(e: *draw.Emitter, g: Rect, xs: []const f32, ys: []const f32, level: f32,
 fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, clip: Rect) void {
     const c: *const DispCtx = @ptrCast(@alignCast(ctx));
     const v = c.v;
-    if (v.tok.look.framed()) return drawDisplayConsole(c, e, g, clip);
+    if (v.tok.look.skinned()) return drawDisplayConsole(c, e, g, clip);
     const sc = 1 / v.scale;
     e.rect(g, col.display, 3, clip);
     var buf: [16]u8 = undefined;
@@ -369,22 +369,24 @@ fn drawDisplayConsole(c: *const DispCtx, e: *draw.Emitter, g: Rect, clip: Rect) 
     const v = c.v;
     const t = &v.tok;
     const l = &t.look;
-    const neon = l.neon(.reverb);
+    const W = skin.well(t, l.neon(.reverb));
+    // on a neon field (Field) the data is ink and the "neon" lines are the white curve colour
+    const neon = if (W.field) W.data else l.neon(.reverb);
     const sc = 1 / v.scale;
-    prim.shape(e, g, l.display_well, l.shapeOf(.display).style(), clip);
+    skin.wellRect(e, t, g, W, clip);
     var buf: [16]u8 = undefined;
     const freqs = [_]f64{ 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
     const labels = [_][]const u8{ "50", "100", "200", "500", "1K", "2K", "5K", "10K" };
     for (freqs, labels) |f, lab| {
         const x = vw.graphX(g, f);
-        e.rect(.{ .x = x, .y = g.y, .w = sc, .h = g.h }, tk.withAlpha(l.device_line, 140), 0, g);
-        e.text(.micro, lab, x + 3, g.y + g.h - 4, t.text_dim, g);
+        e.rect(.{ .x = x, .y = g.y, .w = sc, .h = g.h }, tk.withAlpha(W.grid, 140), 0, g);
+        e.text(.micro, lab, x + 3, g.y + g.h - 4, W.label, g);
     }
     const rates = [_]f32{ 0.125, 0.25, 0.5, 1, 2, 4 };
     const roomy = g.h > 120;
     for (rates, 0..) |r, ri| {
         const y = rateY(g, r);
-        e.rect(.{ .x = g.x, .y = y, .w = g.w, .h = sc }, if (r == 1) tk.withAlpha(neon, 70) else tk.withAlpha(l.device_line, 140), 0, g);
+        e.rect(.{ .x = g.x, .y = y, .w = g.w, .h = sc }, if (r == 1) tk.withAlpha(neon, 70) else tk.withAlpha(W.grid, 140), 0, g);
         if (!roomy and ri % 2 == 0) continue;
         const lab = if (r < 0.2) "12.5%" else std.fmt.bufPrint(&buf, "{d:.0}%", .{r * 100}) catch "";
         e.text(.micro, lab, g.x + 3, y + (if (ri == rates.len - 1) @as(f32, 10) else -2), tk.withAlpha(neon, 200), clip);
@@ -392,7 +394,7 @@ fn drawDisplayConsole(c: *const DispCtx, e: *draw.Emitter, g: Rect, clip: Rect) 
     var db: f32 = -post_range;
     while (db <= post_range) : (db += if (roomy) 6 else 12) {
         const s = std.fmt.bufPrint(&buf, "{d:.0}", .{db}) catch "";
-        e.text(.micro, s, g.x + g.w - e.measure(.micro, s) - 3, postY(g, db) + 3, t.text_dim, clip);
+        e.text(.micro, s, g.x + g.w - e.measure(.micro, s) - 3, postY(g, db) + 3, W.label, clip);
     }
     const rv = c.rv orelse return;
     const n = T.reverb_bins;
@@ -406,15 +408,15 @@ fn drawDisplayConsole(c: *const DispCtx, e: *draw.Emitter, g: Rect, clip: Rect) 
         for (&ys, 0..) |*y, i| y.* = N(g, specY(g, rv.trail_db[i]));
         prim.plot(e, g, &ys, tk.withAlpha(neon, 60), .{ .mode = .fill, .fill = 0.5, .no_line = true }, clip);
         for (&ys, 0..) |*y, i| y.* = N(g, specY(g, rv.spec_db[i]));
-        prim.plot(e, g, &ys, tk.withAlpha(t.text_primary, 200), .{ .mode = .cells, .cell = l.viz.cell, .fill = 0.04 }, clip);
+        skin.data(e, t, g, &ys, if (W.field) tk.withAlpha(W.data, 200) else tk.withAlpha(W.curve, 200), l.viz.spectrum, l.viz.cell, clip);
     }
     const dim = c.dev.bypass;
     for (&ys, 0..) |*y, i| y.* = N(g, rateY(g, rv.decay_eff[i]));
     prim.plot(e, g, &ys, tk.withAlpha(neon, 110), .{ .width = 1 }, clip);
     for (&ys, 0..) |*y, i| y.* = N(g, postY(g, rv.post_db[i]));
-    prim.plot(e, g, &ys, if (dim) t.text_dim else t.text_primary, .{ .width = 1.5 }, clip);
+    prim.plot(e, g, &ys, if (dim) W.label else W.curve, .{ .width = 1.5 }, clip);
     for (&ys, 0..) |*y, i| y.* = N(g, rateY(g, rv.decay_eq[i]));
-    skin.curve(e, t, g, &ys, if (dim) tk.withAlpha(neon, 110) else neon, .dots, clip);
+    skin.curve(e, t, g, &ys, if (dim) tk.withAlpha(neon, 110) else neon, l.viz.curve, clip);
 }
 
 fn handlePos(dev: *const core.Device, h: Handle) [2]f32 {
@@ -465,7 +467,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     const row_h = if (v.rv_compact) knob_row_compact_h else knob_row_h;
     // ---- top strip: style · knobs (Space big, centre) · mix · buttons
     {
-        k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .gap = 2, .cross = .center, .bg = if (t.look.framed()) t.look.display_well else col.panel, .radius = 3, .pad = .{ .l = 6, .r = 6 } });
+        k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .gap = 2, .cross = .center, .bg = if (t.look.skinned()) t.look.display_well else col.panel, .radius = 3, .pad = .{ .l = 6, .r = 6 } });
         defer k.end();
         {
             k.box(.{ .w = .fixed, .wv = 62, .h = .grow, .dir = .column, .gap = 2, .main = .center });

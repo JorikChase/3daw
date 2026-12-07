@@ -31,8 +31,7 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     var nb: [48]u8 = undefined;
     const tall = top.h >= 36;
     const tab_r = Rect{ .x = top.x + 8, .y = top.y + (if (tall) @as(f32, 8) else @round((top.h - 12) / 2)), .w = 66, .h = 12 };
-    prim.tab(e, tab_r, cyan, full);
-    e.text(.micro, "3DAW", tab_r.x + 5, tab_r.y + 9.2, skin.onColor(cyan), full);
+    _ = skin.tab(e, t, tab_r.x, tab_r.y, tab_r.h, "3daw", "", cyan, full);
     if (tall) e.text(.micro, skin.caps(t, &nb, l.name.slice()), tab_r.x + 5, tab_r.y + 22, tk.withAlpha(cyan, 200), full);
     // keys
     const play_c = t.state_play;
@@ -49,7 +48,7 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     v.node(.loop_toggle, R.loop, full);
     skin.key(e, t, R.auto, "Auto", s.auto_record, t.state_record, full);
     v.node(.auto_record, R.auto, full);
-    skin.key(e, t, R.theme, "Console", true, cyan, full); // D77: lit = Console; click → Classic
+    skin.key(e, t, R.theme, "Console", l.isConsole(), cyan, full); // D77: lit = Console; click → Classic
     v.node(.theme_toggle, R.theme, full);
     // 7-segment position and tempo (labels above in micro caps)
     var buf: [48]u8 = undefined;
@@ -93,7 +92,7 @@ pub fn header(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: u
     const H = vw.headerParts(row, L.headers.w);
     const clip = L.headers;
     const hr = Rect{ .x = 0, .y = row.y, .w = L.headers.w - 1, .h = row.h - 1 / v.scale };
-    const col = tk.fromRgb24(tr.color);
+    const col = skin.trackColor(t, tr.color);
     e.rect(hr, t.bg_app, 0, clip);
     const plate = Rect{ .x = hr.x + 2, .y = hr.y + 1.5, .w = hr.w - 6, .h = hr.h - 3 };
     prim.shape(e, plate, if (sel) t.surface_hover else l.track_plate, l.shapeOf(.track_header).style(), clip);
@@ -145,19 +144,32 @@ pub fn header(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: u
 pub fn clipChrome(v: *const View, e: *draw.Emitter, r: Rect, col: tk.Rgba, sel: bool, name: []const u8, lc: Rect, strip_h: f32) void {
     const t = &v.tok;
     const l = &t.look;
-    e.rect(r, tk.mix(col, l.display_well, 1 - l.clip_tint), 0, lc);
-    var st = l.shapeOf(.clip).style();
-    st.stroke = if (sel) 2 else 1;
-    st.glow = if (sel) l.glowOf(4) else 0;
-    prim.shape(e, r, if (sel) t.focus_ring else tk.withAlpha(col, 200), st, lc);
-    // name tab: neon plate with a 45° cut, as wide as the name needs
+    const cs = l.shapeOf(.clip);
+    prim.shape(e, r, tk.mix(col, l.display_well, 1 - l.clip_tint), cs.style(), lc);
+    if (sel or cs.frame != .none) {
+        var st = cs.style();
+        st.stroke = if (sel) 2 else @max(1, cs.stroke);
+        st.glow = if (sel) l.glowOf(4) else 0;
+        prim.shape(e, r, if (sel) t.focus_ring else tk.withAlpha(col, 200), st, lc);
+    }
+    // name in the theme's tab style: Console a neon plate with a 45° cut, Field a pill,
+    // Terminal / Minimal neon text on the clip
     var nb: [64]u8 = undefined;
     const nm = skin.caps(t, &nb, name);
+    const style = l.control.tab;
     const tw = @min(r.w, e.measure(.micro, nm) + 10 + strip_h * 0.8);
     if (r.w > 14) {
-        prim.tab(e, .{ .x = r.x, .y = r.y, .w = tw, .h = strip_h - 2 }, col, lc);
         const nc = Rect{ .x = r.x, .y = r.y, .w = tw - 4, .h = strip_h };
-        e.text(.micro, nm, @max(r.x, lc.x) + 4, r.y + 8.5, skin.onColor(col), nc.intersect(lc));
+        switch (style) {
+            .notch => prim.tab(e, .{ .x = r.x, .y = r.y, .w = tw, .h = strip_h - 2 }, col, lc),
+            .pill => e.rect(.{ .x = r.x + 2, .y = r.y + 2, .w = tw - 6, .h = strip_h - 4 }, col, (strip_h - 4) / 2, lc),
+            .inset, .text => {},
+        }
+        const ink = switch (style) {
+            .notch, .pill => skin.onColor(col),
+            .inset, .text => tk.mix(col, t.text_primary, 0.35),
+        };
+        e.text(.micro, nm, @max(r.x, lc.x) + (if (style == .pill) @as(f32, 6) else 4), r.y + 8.5, ink, nc.intersect(lc));
     }
 }
 
