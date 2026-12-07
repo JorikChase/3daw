@@ -1,0 +1,142 @@
+//! D59 rule "a theme cannot change layout, ids or hit sizes", tested: the same project and
+//! UI state drawn with Studio Dark and with Console (the D76 default) must give the same MCP
+//! tree (ids, roles, bounds, states, values) and the same hit nodes, for the workspace and for
+//! every tool editor. Also: every Console frame draws (no instance overflow) and the new
+//! primitives appear where the look says.
+const std = @import("std");
+const core = @import("core");
+const T = @import("types.zig");
+const tk = @import("tokens.zig");
+const draw = @import("draw.zig");
+const theme = @import("theme.zig");
+const view = @import("view.zig");
+const View = view.View;
+const testing = std.testing;
+const tpq = core.time.ticks_per_quarter;
+const Name = core.Name;
+
+const kinds = [_]core.project.DeviceKind{ .eq, .compressor, .limiter, .multiband, .saturator, .delay, .reverb, .tune, .shaper };
+
+fn project(gpa: std.mem.Allocator) !core.Project {
+    var p: core.Project = .{};
+    errdefer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001.wav", 48_000, 2, 48_000 * 60);
+    for (0..3) |i| {
+        var b: [16]u8 = undefined;
+        const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from(try std.fmt.bufPrint(&b, "T{d}", .{i})), .color = 0x4c9bff } })).created;
+        _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 4 * tpq, .name = Name.from("a") } });
+        _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 8 * tpq, .length = 8 * tpq, .name = Name.from("b") } });
+        if (i == 0) for (kinds) |k| {
+            _ = try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = k } });
+        };
+    }
+    return p;
+}
+
+/// Console tokens without touching the disk layout of the repo: resolve the shipped file if the
+/// test runs from the repo root, else a minimal framed stand-in with the same keys.
+fn consoleTokens(gpa: std.mem.Allocator) !tk.Tokens {
+    var s = theme.Store.init(gpa, "design/tokens.json", "design/themes");
+    defer s.deinit();
+    if (s.load("console")) |t| return t else |_| {}
+    const Files = struct {
+        fn read(_: ?*const anyopaque, a: std.mem.Allocator, id: []const u8) ?[]u8 {
+            if (!std.mem.eql(u8, id, "console")) return null;
+            return a.dupe(u8,
+                \\{"$theme":{"name":"Console","extends":"studio-dark"},
+                \\ "shape":{"device":{"corner":"chamfer","size":10,"frame":"rim","stroke":2,"screws":true}},
+                \\ "control":{"knob":"dial","meter":"led","handle":"diamond"},"type":{"case":"upper","numerals":"seg7"},
+                \\ "viz":{"spectrum":"cells","waveform":"dots","curve":"dots"},"glow":1}
+            ) catch null;
+        }
+    };
+    return (try theme.resolve(gpa, "", .{ .read = Files.read }, "console")).tokens;
+}
+
+const Frame = struct { tree: []u8, nodes: []view.Node, n_instances: usize, kinds_seen: [16]usize };
+
+fn render(gpa: std.mem.Allocator, p: *core.Project, tok: tk.Tokens, select: ?struct { track: core.Id, device: core.Id }, bottom_h: ?f32) !Frame {
+    var v = try View.init(gpa, tok);
+    defer v.deinit();
+    v.resize(1440, 900, 2);
+    if (bottom_h) |h| v.bottom_h[0] = h;
+    if (select) |s| {
+        v.sel_track = s.track;
+        v.sel_device = s.device;
+    }
+    const st: T.Status = .{ .playhead = 2 * tpq, .meters = &.{ .{ .peak = .{ 0.5, 0.4 } }, .{}, .{} }, .master = .{ .peak = .{ 0.6, 0.6 } }, .fx_gr = &.{} };
+    _ = v.update(p, st, .{});
+    _ = v.update(p, st, .{}); // second frame: hover/reveal settle the same way in both looks
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try v.writeTree(&aw.writer, p, .{});
+    var seen: [16]usize = @splat(0);
+    for (v.drawList()) |i| seen[@min(15, i.kind & 0xff)] += 1;
+    return .{ .tree = try aw.toOwnedSlice(), .nodes = try gpa.dupe(view.Node, v.nodes.items), .n_instances = v.n_instances, .kinds_seen = seen };
+}
+
+fn expectSameLayout(a: Frame, b: Frame) !void {
+    try testing.expectEqualStrings(a.tree, b.tree);
+    try testing.expectEqual(a.nodes.len, b.nodes.len);
+    for (a.nodes, b.nodes) |x, y| {
+        try testing.expect(std.meta.eql(x.target, y.target));
+        try testing.expectEqual(x.rect, y.rect);
+        try testing.expectEqual(x.clip, y.clip);
+    }
+}
+
+test "themes cannot change layout, ids or hit sizes: Studio vs Console, workspace and every editor" {
+    const gpa = testing.allocator;
+    var p = try project(gpa);
+    defer p.deinit(gpa);
+    const studio = tk.defaults();
+    const console = try consoleTokens(gpa);
+    try testing.expect(console.look.framed());
+    const t0 = p.tracks.items[0].id;
+    // workspace (default bottom height) and each tool editor in a tall area (D67)
+    var cases: [kinds.len + 1]?struct { track: core.Id, device: core.Id } = undefined;
+    cases[0] = null;
+    for (p.tracks.items[0].devices.items, 0..) |d, i| cases[i + 1] = .{ .track = t0, .device = d.id };
+    for (cases, 0..) |sel, ci| {
+        const bh: ?f32 = if (ci == 0) null else 520;
+        const a = try render(gpa, &p, studio, if (sel) |s| .{ .track = s.track, .device = s.device } else null, bh);
+        defer {
+            gpa.free(a.tree);
+            gpa.free(a.nodes);
+        }
+        const b = try render(gpa, &p, console, if (sel) |s| .{ .track = s.track, .device = s.device } else null, bh);
+        defer {
+            gpa.free(b.tree);
+            gpa.free(b.nodes);
+        }
+        expectSameLayout(a, b) catch |e| {
+            std.debug.print("layout differs in case {d}\n", .{ci});
+            return e;
+        };
+        try testing.expect(b.n_instances < View.max_instances);
+        // Console draws with the R14 primitives; Studio never does
+        try testing.expectEqual(@as(usize, 0), a.kinds_seen[@intFromEnum(draw.Kind.shape)] + a.kinds_seen[@intFromEnum(draw.Kind.arc)]);
+        try testing.expect(b.kinds_seen[@intFromEnum(draw.Kind.shape)] > 0);
+    }
+}
+
+test "switching theme on a live view keeps the tree and bumps the theme generation" {
+    const gpa = testing.allocator;
+    var p = try project(gpa);
+    defer p.deinit(gpa);
+    var v = try View.init(gpa, tk.defaults());
+    defer v.deinit();
+    v.resize(1280, 800, 2);
+    _ = v.update(&p, .{}, .{});
+    var a: std.Io.Writer.Allocating = .init(gpa);
+    defer a.deinit();
+    try v.writeTree(&a.writer, &p, .{});
+    const g0 = v.theme_gen;
+    v.setTokens(try consoleTokens(gpa));
+    try testing.expect(v.theme_gen != g0);
+    _ = v.update(&p, .{}, .{});
+    var b: std.Io.Writer.Allocating = .init(gpa);
+    defer b.deinit();
+    try v.writeTree(&b.writer, &p, .{});
+    try testing.expectEqualStrings(a.written(), b.written());
+}

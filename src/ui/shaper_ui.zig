@@ -250,6 +250,7 @@ fn drawCurve(v: *const View, e: *draw.Emitter, L: Layout, p: *const core.Project
     const vis = o.area.intersect(clip);
     if (vis.w <= 0 or vis.h <= 0) return;
     const C = cycleTicks(s, p);
+    if (v.tok.look.framed()) return drawCurveConsole(v, e, L, o, vis, clip, s, C, color);
     const bottom = o.area.y + o.area.h;
     var x = vis.x;
     var prev: f32 = -1;
@@ -266,6 +267,27 @@ fn drawCurve(v: *const View, e: *draw.Emitter, L: Layout, p: *const core.Project
     }
 }
 
+/// D76 Console: the shape as LED cells under a glowing dotted curve (R14 shaper), sampled
+/// every 2 pt over the visible part of the lane.
+fn drawCurveConsole(v: *const View, e: *draw.Emitter, L: Layout, o: Origin, vis: Rect, clip: Rect, s: *const Shape, C: f64, color: tk.Rgba) void {
+    const prim = @import("prim.zig");
+    const t = &v.tok;
+    const n: usize = @intFromFloat(std.math.clamp(@ceil(vis.w / 2) + 1, 2, 2048));
+    const h = prim.plotBegin(e, n) orelse return;
+    for (h.s, 0..) |*y, i| {
+        const x = vis.x + vis.w * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n - 1));
+        const u: f32 = if (o.device) (x - o.area.x) / o.area.w else blk: {
+            const ph = (xToTickF(v, L, x) - o.origin) / C + s.phase;
+            break :blk @floatCast(ph - @floor(ph));
+        };
+        y.* = 1 - std.math.clamp(eval(v, s, u), 0, 1);
+    }
+    const area = Rect{ .x = vis.x, .y = o.area.y, .w = vis.w, .h = o.area.h };
+    const cell = t.look.viz.cell;
+    if (area.h >= cell[1] * 3) prim.plotDraw(e, area, h, tk.withAlpha(color, 150), .{ .mode = .cells, .cell = .{ cell[0], @max(3, @min(cell[1], area.h / 8)) }, .fill = 0.06 }, clip);
+    prim.plotDraw(e, area, h, t.text_primary, .{ .mode = if (area.h >= 40) .dots else .line, .cell = .{ cell[0] * 0.75, 0 }, .width = if (area.h >= 40) t.look.viz.curve_width else 1.2, .glow = t.look.glowOf(4) }, clip);
+}
+
 /// Point handles in every visible cycle (if cycles are wide enough to edit), as hit nodes.
 fn drawHandles(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, id: Id, o: Origin, clip: Rect, s: *const Shape, color: tk.Rgba) void {
     const t = &v.tok;
@@ -279,8 +301,14 @@ fn drawHandles(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, id
             const hr = Rect{ .x = hx - 4, .y = hy - 4, .w = 8, .h = 8 };
             if (hr.intersect(clip).w <= 0) continue;
             const sel = v.sel_point != null and v.sel_point.? == i;
-            if (sel) e.rect(hr.inset(-2), t.focus_ring, 6, clip);
-            e.rect(hr, color, 4, clip);
+            if (t.look.framed()) {
+                const prim = @import("prim.zig");
+                prim.shape(e, hr, if (sel) t.focus_ring else color, .{ .corner = @splat(.round), .size = @splat(4), .glow = t.look.glowOf(5) }, clip);
+                if (sel) prim.shape(e, hr.inset(-2.5), t.focus_ring, .{ .corner = @splat(.round), .size = @splat(6.5), .stroke = 1 }, clip);
+            } else {
+                if (sel) e.rect(hr.inset(-2), t.focus_ring, 6, clip);
+                e.rect(hr, color, 4, clip);
+            }
             v.node(.{ .shape_point = .{ .target = id, .idx = @intCast(i) } }, hr.inset(-2), clip);
         }
         if (o.device) break;

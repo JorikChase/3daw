@@ -1,0 +1,167 @@
+//! Console look (D76, R14 rev 3 look C) for the hand-laid parts of the main view: the top
+//! console (transport), track plates and clips. Same rects, same hit nodes and ids as the Studio
+//! drawing in view.zig: only the drawing differs. Called from view.zig when the theme is framed.
+const std = @import("std");
+const core = @import("core");
+const tk = @import("tokens.zig");
+const draw = @import("draw.zig");
+const prim = @import("prim.zig");
+const skin = @import("skin.zig");
+const vw = @import("view.zig");
+const T = @import("types.zig");
+
+const View = vw.View;
+const Layout = vw.Layout;
+const Rect = draw.Rect;
+
+/// Top console: framed module, chamfered transport keys, 7-segment position and tempo, LED CPU
+/// and master meter. Registers the same nodes as `View.emitTransport`.
+pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+    const t = &v.tok;
+    const l = &t.look;
+    const s = v.status;
+    const R = vw.transportRects(L);
+    const full = Rect{ .w = L.w, .h = L.h };
+    const cyan = l.neon(.eq);
+    e.rect(L.top, t.bg_app, 0, full);
+    skin.frame(e, t, .{ .x = 2, .y = 2, .w = L.w - 4, .h = L.top.h - 4 }, .transport, .{ .color = cyan }, full);
+    v.node(.transport_bar, L.top, full);
+    // ident tab at the left (3DAW · theme)
+    const tab_r = Rect{ .x = 8, .y = 8, .w = 66, .h = 24 };
+    prim.tab(e, .{ .x = tab_r.x, .y = tab_r.y, .w = tab_r.w, .h = 12 }, cyan, full);
+    e.text(.micro, "3DAW", tab_r.x + 5, tab_r.y + 9.2, skin.onColor(cyan), full);
+    var nb: [48]u8 = undefined;
+    e.text(.micro, skin.caps(t, &nb, l.name.slice()), tab_r.x + 5, tab_r.y + 22, tk.withAlpha(cyan, 200), full);
+    // keys
+    const play_c = t.state_play;
+    skin.key(e, t, R.play, "", s.playing, play_c, full);
+    e.triangle(.{ .x = R.play.x + 11, .y = R.play.y + 6, .w = 10, .h = 12 }, if (s.playing) skin.onColor(play_c) else play_c, full);
+    v.node(.play, R.play, full);
+    skin.key(e, t, R.stop, "", false, t.text_primary, full);
+    e.rect(.{ .x = R.stop.x + 10, .y = R.stop.y + 7, .w = 10, .h = 10 }, t.text_primary, 0, full);
+    v.node(.stop, R.stop, full);
+    skin.key(e, t, R.record, "", s.recording, t.state_record, full);
+    e.rect(.{ .x = R.record.x + 9, .y = R.record.y + 6, .w = 12, .h = 12 }, if (s.recording) skin.onColor(t.state_record) else t.state_record, 6, full);
+    v.node(.record, R.record, full);
+    skin.key(e, t, R.loop, "Loop", s.loop_on, t.accent, full);
+    v.node(.loop_toggle, R.loop, full);
+    skin.key(e, t, R.auto, "Auto", s.auto_record, t.state_record, full);
+    v.node(.auto_record, R.auto, full);
+    // 7-segment position and tempo (labels above in micro caps)
+    var buf: [48]u8 = undefined;
+    const b = core.time.toBbs(s.playhead, p.beats_per_bar);
+    prim.shape(e, R.position, l.display_well, l.shapeOf(.readout).style(), full);
+    const pos = std.fmt.bufPrint(&buf, "{d:0>3}.{d}.{d}", .{ @as(u64, @intCast(@min(999, b.bar))), @as(u64, @intCast(b.beat)), @as(u64, @intCast(b.six)) }) catch "";
+    _ = skin.readout(e, t, R.position.x + 7, R.position.y + 5, 14, pos, cyan, R.position);
+    v.node(.position, R.position, full);
+    prim.shape(e, R.tempo, if (v.drag == .tempo) t.surface_hover else l.display_well, l.shapeOf(.readout).style(), full);
+    const tempo = std.fmt.bufPrint(&buf, "{d:.2}", .{p.tempo_bpm}) catch "";
+    const tw = skin.readout(e, t, R.tempo.x + 7, R.tempo.y + 5, 14, tempo, l.neon(.compressor), R.tempo);
+    e.text(.micro, "BPM", R.tempo.x + 10 + tw, R.tempo.y + 17, t.text_dim, R.tempo);
+    v.node(.tempo, R.tempo, full);
+    // view mode, status line
+    var vb: [48]u8 = undefined;
+    const vm = std.fmt.bufPrint(&buf, "VIEW {s} (V)", .{skin.caps(t, &vb, vw.modeLabelPub(p.view_mode))}) catch "";
+    e.text(.micro, vm, R.auto.x + R.auto.w + 12, 24, t.text_secondary, full);
+    if (s.message.len > 0) {
+        const mr = vw.statusRect(L);
+        const col = switch (s.severity) {
+            .info => cyan,
+            .warn => t.state_warn,
+            .err => t.state_record,
+        };
+        prim.shape(e, .{ .x = mr.x, .y = mr.y + 8, .w = 6, .h = 6 }, col, .{ .glow = l.glowOf(3) }, full);
+        e.text(.xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr);
+    }
+    // CPU as an LED row, master as a stereo LED meter
+    e.text(.micro, "CPU", R.cpu.x, R.cpu.y + 9, t.text_dim, full);
+    prim.ledBar(e, .{ .x = R.cpu.x, .y = R.cpu.y + 12, .w = R.cpu.w - 4, .h = 8 }, std.math.clamp(s.cpu, 0, 1), if (s.cpu > 0.8) t.state_warn else t.state_play, .{ .cell = 2, .gap = 1, .off = tk.withAlpha(t.text_dim, 40), .vertical = false }, full, null);
+    vw.View.meterPub(e, t, R.meter, s.master, full);
+    v.node(.master_meter, R.meter, full);
+    @import("presence_ui.zig").emitTransport(v, e, L);
+}
+
+/// Track plate: chamfered plate with the track colour as a spine, name in the colour, small
+/// caps detail. Registers the same nodes as `View.emitHeader`.
+pub fn header(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: usize, row: Rect, sel: bool) void {
+    const t = &v.tok;
+    const l = &t.look;
+    const H = vw.headerParts(row, L.headers.w);
+    const clip = L.headers;
+    const hr = Rect{ .x = 0, .y = row.y, .w = L.headers.w - 1, .h = row.h - 1 / v.scale };
+    const col = tk.fromRgb24(tr.color);
+    e.rect(hr, t.bg_app, 0, clip);
+    const plate = Rect{ .x = hr.x + 2, .y = hr.y + 1.5, .w = hr.w - 6, .h = hr.h - 3 };
+    prim.shape(e, plate, if (sel) t.surface_hover else l.track_plate, l.shapeOf(.track_header).style(), clip);
+    if (sel) {
+        var st = l.shapeOf(.track_header).style();
+        st.stroke = 1;
+        prim.shape(e, plate, tk.withAlpha(col, 160), st, clip);
+    }
+    v.node(.{ .track_header = tr.id }, hr, clip);
+    prim.shape(e, .{ .x = plate.x, .y = plate.y, .w = 4, .h = plate.h }, col, .{ .glow = if (sel) l.glowOf(3) else 0 }, clip);
+    var nb: [64]u8 = undefined;
+    e.text(.sm, skin.caps(t, &nb, tr.name.slice()), H.name.x, H.name.y + 12, col, H.name.intersect(clip));
+    v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
+    v.node(.{ .mute = tr.id }, H.mute, clip);
+    v.button(e, H.solo, "S", tr.solo, t.modulation, clip);
+    v.node(.{ .solo = tr.id }, H.solo, clip);
+    v.button(e, H.arm, "R", tr.arm, t.state_record, clip);
+    v.node(.{ .arm = tr.id }, H.arm, clip);
+    if (row.h >= 40) {
+        const gu = std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1);
+        // LED strip along the bottom of the fader rect, the value above it
+        prim.shape(e, H.gain, l.display_well, .{}, clip);
+        prim.ledBar(e, .{ .x = H.gain.x + 1, .y = H.gain.y + H.gain.h - 4, .w = H.gain.w - 2, .h = 3 }, gu, col, .{ .cell = 2, .gap = 1, .off = tk.withAlpha(col, 30), .vertical = false }, clip, null);
+        var buf: [24]u8 = undefined;
+        const gs = std.fmt.bufPrint(&buf, "{d:.1} DB", .{tr.gain_db}) catch "";
+        e.text(.micro, gs, H.gain.x + 4, H.gain.y + 8.5, t.text_primary, H.gain.intersect(clip));
+        v.node(.{ .gain = tr.id }, H.gain, clip);
+        prim.shape(e, H.pan, l.display_well, .{}, clip);
+        const cx = H.pan.x + H.pan.w / 2;
+        const px = cx + tr.pan * H.pan.w / 2;
+        e.rect(.{ .x = @min(cx, px), .y = H.pan.y + 3, .w = @max(1, @abs(px - cx)), .h = H.pan.h - 6 }, col, 0, clip);
+        e.rect(.{ .x = cx, .y = H.pan.y, .w = 1, .h = H.pan.h }, t.text_dim, 0, clip);
+        const ps = if (tr.pan == 0) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
+        e.text(.micro, ps, H.pan.x + 3, H.pan.y + 10.5, t.text_secondary, H.pan.intersect(clip));
+        v.node(.{ .pan = tr.id }, H.pan, clip);
+    }
+    if (tr.view_mode) |m| {
+        const chip = Rect{ .x = H.mute.x - 16, .y = H.mute.y + 1, .w = 13, .h = 13 };
+        prim.shape(e, chip, t.accent_soft, .{ .corner = @splat(.chamfer), .size = @splat(3) }, clip);
+        e.text(.micro, vw.modeBadgePub(m), chip.x + 3.5, chip.y + 10, t.accent, clip);
+    }
+    const m: T.Meter = if (i < v.status.meters.len) v.status.meters[i] else .{};
+    vw.View.meterPub(e, t, H.meter, m, clip);
+    v.node(.{ .track_meter = tr.id }, H.meter, clip);
+}
+
+/// Clip body behind the waveform: dark tinted plate, neon outline in the clip colour, a slim
+/// name tab. Returns the strip height used (the waveform body starts below it, as Studio).
+pub fn clipChrome(v: *const View, e: *draw.Emitter, r: Rect, col: tk.Rgba, sel: bool, name: []const u8, lc: Rect, strip_h: f32) void {
+    const t = &v.tok;
+    const l = &t.look;
+    e.rect(r, tk.mix(col, l.display_well, 1 - l.clip_tint), 0, lc);
+    var st = l.shapeOf(.clip).style();
+    st.stroke = if (sel) 2 else 1;
+    st.glow = if (sel) l.glowOf(4) else 0;
+    prim.shape(e, r, if (sel) t.focus_ring else tk.withAlpha(col, 200), st, lc);
+    // name tab: neon plate with a 45° cut, as wide as the name needs
+    var nb: [64]u8 = undefined;
+    const nm = skin.caps(t, &nb, name);
+    const tw = @min(r.w, e.measure(.micro, nm) + 10 + strip_h * 0.8);
+    if (r.w > 14) {
+        prim.tab(e, .{ .x = r.x, .y = r.y, .w = tw, .h = strip_h - 2 }, col, lc);
+        const nc = Rect{ .x = r.x, .y = r.y, .w = tw - 4, .h = strip_h };
+        e.text(.micro, nm, @max(r.x, lc.x) + 4, r.y + 8.5, skin.onColor(col), nc.intersect(lc));
+    }
+}
+
+/// Waveform body: dot columns when the theme draws waveforms as dots (D49 modes keep their
+/// colouring; spectrogram stays a heat map).
+pub fn audio(v: *const View, e: *draw.Emitter, body: Rect, prm: [4]f32, clip: Rect, col: tk.Rgba, kind: draw.Kind, alpha: f32) void {
+    const l = &v.tok.look;
+    if (l.viz.waveform == .dots and kind != .audio_spectrogram and kind != .audio_band3) {
+        prim.audioDots(e, body, prm, clip, col, kind, alpha, @max(2, l.viz.cell[1] * 0.6));
+    } else e.audio(body, prm, clip, col, kind, alpha);
+}

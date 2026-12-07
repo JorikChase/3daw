@@ -29,6 +29,9 @@ pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
 pub const states = @import("states_ui.zig");
+/// D59 / D76: theme-driven drawing (Console look) of shared pieces and of the main view.
+pub const skin = @import("skin.zig");
+const console = @import("console_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
 /// switches between the device panel and the piano roll.
@@ -364,6 +367,12 @@ pub fn modeId(m: core.ViewMode) []const u8 {
         .spectrogram => "spectrogram",
     };
 }
+pub fn modeLabelPub(m: core.ViewMode) []const u8 {
+    return modeLabel(m);
+}
+pub fn modeBadgePub(m: core.ViewMode) []const u8 {
+    return modeBadge(m);
+}
 fn modeLabel(m: core.ViewMode) []const u8 {
     return switch (m) {
         .clip_colour => "Clip colour",
@@ -559,6 +568,8 @@ pub const View = struct {
     focus_visible: bool = false,
     /// Bumped by `setTokens` (the window re-derives its clear colour).
     theme_gen: u32 = 0,
+    /// D76 Console FX displays: per-device gain-reduction history (UI state).
+    console_hist: @import("console_fx.zig").History = .{},
 
     pub const max_instances = 400_000;
     pub const max_plot = 1 << 18;
@@ -1443,8 +1454,17 @@ pub const View = struct {
         return c;
     }
 
+    pub fn meterPub(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, m: T.Meter, clip: Rect) void {
+        meter(e, t, r, m, clip);
+    }
+
     /// Meter bar(s); horizontal when wider than tall. −60..+6 dB.
     fn meter(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, m: T.Meter, clip: Rect) void {
+        if (t.look.control.meter == .led) {
+            var db: [2]f32 = undefined;
+            for (0..2) |ch| db[ch] = if (m.peak[ch] <= 1e-6) -120 else 20 * std.math.log10(m.peak[ch]);
+            return skin.meterLed(e, t, r, db, 2, clip);
+        }
         e.rect(r, t.surface_inset, 1, clip);
         const horiz = r.w > r.h;
         for (0..2) |ch| {
@@ -1466,6 +1486,7 @@ pub const View = struct {
 
     pub fn button(v: *View, e: *draw.Emitter, r: Rect, label: []const u8, on: bool, on_color: tk.Rgba, clip: Rect) void {
         const t = &v.tok;
+        if (skin.framed(t)) return skin.key(e, t, r, label, on, on_color, clip);
         e.rect(r, if (on) on_color else t.surface_hover, t.radius_sm, clip);
         const lw = e.measure(.micro, label);
         e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) tk.rgba(0, 0, 0, 255) else t.text_secondary, clip);
@@ -1473,6 +1494,7 @@ pub const View = struct {
 
     fn emitTransport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
         const t = &v.tok;
+        if (skin.framed(t)) return console.transport(v, e, L, p);
         const s = v.status;
         const R = transportRects(L);
         const full = Rect{ .w = L.w, .h = L.h };
@@ -1637,6 +1659,7 @@ pub const View = struct {
 
     fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: usize, row: Rect, sel: bool) void {
         const t = &v.tok;
+        if (skin.framed(t)) return console.header(v, e, L, tr, i, row, sel);
         const H = headerParts(row, L.headers.w);
         const clip = L.headers;
         const hr = Rect{ .x = 0, .y = row.y, .w = L.headers.w - 1, .h = row.h - 1 / v.scale };
@@ -1685,10 +1708,15 @@ pub const View = struct {
         const col = tk.fromRgb24(c.color);
         const mode = p.effectiveViewMode(tr, c);
         const sel = v.sel_clip != null and v.sel_clip.? == c.id;
-        if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, t.radius_sm + 1, lc);
-        e.rect(r, if (mode == .spectrogram) t.waveform_body else tk.mix(col, t.waveform_body, 0.74), t.radius_sm, lc);
         const strip_h: f32 = 13;
-        e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = strip_h }, col, t.radius_sm, lc);
+        const framed = skin.framed(t);
+        if (framed) {
+            console.clipChrome(v, e, r, col, sel, c.name.slice(), lc, strip_h);
+        } else {
+            if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, t.radius_sm + 1, lc);
+            e.rect(r, if (mode == .spectrogram) t.waveform_body else tk.mix(col, t.waveform_body, 0.74), t.radius_sm, lc);
+            e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = strip_h }, col, t.radius_sm, lc);
+        }
         var name_right = r.x + r.w - 3;
         const ov: ?core.ViewMode = c.view_mode orelse tr.view_mode;
         if (ov) |m| if (r.w > 30) {
@@ -1700,7 +1728,7 @@ pub const View = struct {
             name_right = bx.x - 2;
         };
         const nc = Rect{ .x = r.x + 3, .y = r.y, .w = name_right - r.x - 3, .h = strip_h };
-        e.text(.xs_medium, c.name.slice(), @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
+        if (!framed) e.text(.xs_medium, c.name.slice(), @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
         // audio body
         const body = Rect{ .x = r.x, .y = r.y + strip_h + 1, .w = r.w, .h = r.h - strip_h - 2 };
         const wm = warpView(tr, c);
@@ -1722,7 +1750,7 @@ pub const View = struct {
                 .three_band => .audio_band3,
                 .spectrogram => .audio_spectrogram,
             };
-            e.audio(body, prm, body.intersect(lc), col, kind, t.waveform_alpha);
+            if (framed) console.audio(v, e, body, prm, body.intersect(lc), col, kind, t.waveform_alpha) else e.audio(body, prm, body.intersect(lc), col, kind, t.waveform_alpha);
         };
         v.node(.{ .clip = c.id }, r, lc);
         const edge = t.hit_edge;

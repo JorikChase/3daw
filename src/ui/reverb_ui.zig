@@ -106,6 +106,7 @@ fn grOf(v: *const View, dev: Id) [3]f32 {
 // ------------------------------------------------------------------ knobs
 
 const KnobCtx = struct {
+    t: ?*const tk.Tokens = null,
     u: f32,
     bipolar: bool,
     big: bool,
@@ -122,6 +123,7 @@ const KnobCtx = struct {
 /// Pro-R-style rotary: round face, a 270° track of dots with the value arc lit, a pointer.
 fn drawKnob(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const KnobCtx = @ptrCast(@alignCast(ctx));
+    if (c.t) |t| if (t.look.control.knob == .dial) return drawDial(t, c, e, r, clip);
     const d = @min(r.w, r.h);
     const cx = r.x + r.w / 2;
     const cy = r.y + r.h / 2;
@@ -166,6 +168,30 @@ fn drawKnob(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
     }
 }
 
+/// D76 Console: the theme's dial in Reverb's neon; Space keeps its decay time inside.
+fn drawDial(t: *const tk.Tokens, c: *const KnobCtx, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const skin = @import("skin.zig");
+    const d = @min(r.w, r.h);
+    const neon = t.look.neon(.reverb);
+    skin.dial(e, t, r, c.u, neon, .{ .bipolar = c.bipolar, .hot = c.hot, .pressed = c.pressed, .disabled = c.bypass }, clip);
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    if (c.value.len > 0 and (c.hot or c.pressed)) {
+        const w = e.measure(.micro, c.value);
+        e.rect(.{ .x = cx - w / 2 - 3, .y = cy - 6, .w = w + 6, .h = 12 }, t.look.display_well, 0, clip);
+        e.text(.micro, c.value, cx - w / 2, cy + 3.5, t.text_primary, clip);
+    }
+    if (c.time.len > 0) {
+        const h = @max(8, d * 0.13);
+        const w = skin.readoutWidth(t, e, h, c.time);
+        _ = skin.readout(e, t, cx - w / 2, cy + d * 0.08, h, c.time, neon, clip);
+        if (c.sub.len > 0) {
+            const w2 = e.measure(.micro, c.sub);
+            e.text(.micro, c.sub, cx - w2 / 2, cy + d * 0.08 + h + 10, t.text_dim, clip);
+        }
+    }
+}
+
 fn knob(v: *View, dev: *const core.Device, did: []const u8, param: u32, label: []const u8, size_full: f32, extra: struct { time: []const u8 = "", sub: []const u8 = "" }) void {
     const size = if (v.rv_compact) @round(size_full * 0.66) else size_full;
     const t = &v.tok;
@@ -196,7 +222,7 @@ fn knob(v: *View, dev: *const core.Device, did: []const u8, param: u32, label: [
         .h = .fixed,
         .hv = size,
         .custom = drawKnob,
-        .custom_ctx = k.keep(KnobCtx, .{ .u = u, .bipolar = s.min < 0, .big = big, .hot = hot, .pressed = pressed, .bypass = dev.bypass, .time = extra.time, .sub = if (v.rv_compact) "" else extra.sub, .value = if (v.rv_compact and !big) k.fmt("{s}", .{disp}) else "" }),
+        .custom_ctx = k.keep(KnobCtx, .{ .t = &v.tok, .u = u, .bipolar = s.min < 0, .big = big, .hot = hot, .pressed = pressed, .bypass = dev.bypass, .time = extra.time, .sub = if (v.rv_compact) "" else extra.sub, .value = if (v.rv_compact and !big) k.fmt("{s}", .{disp}) else "" }),
     });
     if (!big and !v.rv_compact) k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = if (hot or pressed) col.value else col.label });
 }
@@ -235,7 +261,7 @@ fn chipBtn(v: *View, did: []const u8, id: []const u8, name: []const u8, target: 
         .wv = w,
         .h = .fixed,
         .hv = 16,
-    }, label, on, color);
+    }, label, on, if (t.look.framed()) t.look.neon(.reverb) else color);
 }
 
 // ------------------------------------------------------------------ display
@@ -280,6 +306,7 @@ fn fill(e: *draw.Emitter, g: Rect, xs: []const f32, ys: []const f32, level: f32,
 fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, clip: Rect) void {
     const c: *const DispCtx = @ptrCast(@alignCast(ctx));
     const v = c.v;
+    if (v.tok.look.framed()) return drawDisplayConsole(c, e, g, clip);
     const sc = 1 / v.scale;
     e.rect(g, col.display, 3, clip);
     var buf: [16]u8 = undefined;
@@ -333,6 +360,63 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, clip: Rect) vo
     line(e, g, &xs, &ys, if (dim) tk.withAlpha(col.decay, 90) else col.decay, 2.2);
 }
 
+/// D76 Console: the same display as an instrument well — the live spectrum as LED cells, the
+/// decay trails as faint terrain, the decay-rate EQ as Reverb's glowing dotted curve over a cell
+/// fill to 100 %, the post-EQ as a thin white line.
+fn drawDisplayConsole(c: *const DispCtx, e: *draw.Emitter, g: Rect, clip: Rect) void {
+    const prim = @import("prim.zig");
+    const skin = @import("skin.zig");
+    const v = c.v;
+    const t = &v.tok;
+    const l = &t.look;
+    const neon = l.neon(.reverb);
+    const sc = 1 / v.scale;
+    prim.shape(e, g, l.display_well, l.shapeOf(.display).style(), clip);
+    var buf: [16]u8 = undefined;
+    const freqs = [_]f64{ 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
+    const labels = [_][]const u8{ "50", "100", "200", "500", "1K", "2K", "5K", "10K" };
+    for (freqs, labels) |f, lab| {
+        const x = vw.graphX(g, f);
+        e.rect(.{ .x = x, .y = g.y, .w = sc, .h = g.h }, tk.withAlpha(l.device_line, 140), 0, g);
+        e.text(.micro, lab, x + 3, g.y + g.h - 4, t.text_dim, g);
+    }
+    const rates = [_]f32{ 0.125, 0.25, 0.5, 1, 2, 4 };
+    const roomy = g.h > 120;
+    for (rates, 0..) |r, ri| {
+        const y = rateY(g, r);
+        e.rect(.{ .x = g.x, .y = y, .w = g.w, .h = sc }, if (r == 1) tk.withAlpha(neon, 70) else tk.withAlpha(l.device_line, 140), 0, g);
+        if (!roomy and ri % 2 == 0) continue;
+        const lab = if (r < 0.2) "12.5%" else std.fmt.bufPrint(&buf, "{d:.0}%", .{r * 100}) catch "";
+        e.text(.micro, lab, g.x + 3, y + (if (ri == rates.len - 1) @as(f32, 10) else -2), tk.withAlpha(neon, 200), clip);
+    }
+    var db: f32 = -post_range;
+    while (db <= post_range) : (db += if (roomy) 6 else 12) {
+        const s = std.fmt.bufPrint(&buf, "{d:.0}", .{db}) catch "";
+        e.text(.micro, s, g.x + g.w - e.measure(.micro, s) - 3, postY(g, db) + 3, t.text_dim, clip);
+    }
+    const rv = c.rv orelse return;
+    const n = T.reverb_bins;
+    var ys: [n]f32 = undefined;
+    const N = struct {
+        fn f(gg: Rect, y: f32) f32 {
+            return (y - gg.y) / gg.h;
+        }
+    }.f;
+    if (rv.live) {
+        for (&ys, 0..) |*y, i| y.* = N(g, specY(g, rv.trail_db[i]));
+        prim.plot(e, g, &ys, tk.withAlpha(neon, 60), .{ .mode = .fill, .fill = 0.5, .no_line = true }, clip);
+        for (&ys, 0..) |*y, i| y.* = N(g, specY(g, rv.spec_db[i]));
+        prim.plot(e, g, &ys, tk.withAlpha(t.text_primary, 200), .{ .mode = .cells, .cell = l.viz.cell, .fill = 0.04 }, clip);
+    }
+    const dim = c.dev.bypass;
+    for (&ys, 0..) |*y, i| y.* = N(g, rateY(g, rv.decay_eff[i]));
+    prim.plot(e, g, &ys, tk.withAlpha(neon, 110), .{ .width = 1 }, clip);
+    for (&ys, 0..) |*y, i| y.* = N(g, postY(g, rv.post_db[i]));
+    prim.plot(e, g, &ys, if (dim) t.text_dim else t.text_primary, .{ .width = 1.5 }, clip);
+    for (&ys, 0..) |*y, i| y.* = N(g, rateY(g, rv.decay_eq[i]));
+    skin.curve(e, t, g, &ys, if (dim) tk.withAlpha(neon, 110) else neon, .dots, clip);
+}
+
 fn handlePos(dev: *const core.Device, h: Handle) [2]f32 {
     const x = &dev.fx;
     const ry = struct {
@@ -381,7 +465,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     const row_h = if (v.rv_compact) knob_row_compact_h else knob_row_h;
     // ---- top strip: style · knobs (Space big, centre) · mix · buttons
     {
-        k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .gap = 2, .cross = .center, .bg = col.panel, .radius = 3, .pad = .{ .l = 6, .r = 6 } });
+        k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .gap = 2, .cross = .center, .bg = if (t.look.framed()) t.look.display_well else col.panel, .radius = 3, .pad = .{ .l = 6, .r = 6 } });
         defer k.end();
         {
             k.box(.{ .w = .fixed, .wv = 62, .h = .grow, .dir = .column, .gap = 2, .main = .center });

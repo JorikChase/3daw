@@ -336,6 +336,12 @@ pub fn panelRect(v: *const View) ?Rect {
 /// Glass overlay frame: shadow, hairline border, translucent fill (D26).
 pub fn glass(v: *const View, e: *draw.Emitter, r: Rect, full: Rect) void {
     const t = &v.tok;
+    if (t.look.framed()) { // D76 Console: a framed overlay module with a neon rim (opaque body)
+        const skin = @import("skin.zig");
+        e.rect(.{ .x = r.x - 6, .y = r.y + 6, .w = r.w + 12, .h = r.h + 16 }, tk.withAlpha(t.overlay_shadow, 90), 12, full);
+        skin.frame(e, t, r, .overlay, .{ .color = t.look.neon(.eq) }, full);
+        return;
+    }
     e.rect(.{ .x = r.x - 6, .y = r.y + 6, .w = r.w + 12, .h = r.h + 16 }, tk.withAlpha(t.overlay_shadow, 60), t.overlay_radius + 6, full);
     e.rect(r, t.overlay_border, t.overlay_radius, full);
     // tokens' glass alpha assumes a backdrop blur (macOS vibrancy); we have none yet, so keep

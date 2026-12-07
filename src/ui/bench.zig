@@ -28,6 +28,8 @@ const Opts = struct {
     palette: bool = false,
     check_layout: bool = false,
     gpu_bench: u32 = 500,
+    /// D59 theme id (design/themes); console is the default look (D76).
+    theme: []const u8 = "console",
 };
 
 extern fn clock_gettime_nsec_np(clock: c_int) u64;
@@ -106,6 +108,9 @@ fn parseArgs(gpa: std.mem.Allocator) !Opts {
             i += 1;
         } else if (std.mem.eql(u8, a, "--mode")) {
             o.mode = try gpa.dupe(u8, nxt);
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--theme")) {
+            o.theme = try gpa.dupe(u8, nxt);
             i += 1;
         } else if (std.mem.eql(u8, a, "--tracks")) {
             o.tracks = try std.fmt.parseInt(usize, nxt, 10);
@@ -241,7 +246,7 @@ pub fn main() !void {
         }
     } else if (std.mem.eql(u8, o.mode, "clip")) p.view_mode = .clip_colour else if (std.mem.eql(u8, o.mode, "3band")) p.view_mode = .three_band else if (std.mem.eql(u8, o.mode, "spectrogram")) p.view_mode = .spectrogram else p.view_mode = .rainbow;
 
-    var win = try ui.Window.create(gpa, "design/tokens.json", .{ .float_panel = true, .palette = .{ .query_scoped = FakePalette.query, .revision = FakePalette.revision }, .summaries = .{ .ctx = &prov, .info = Provider.info, .level = Provider.level }, .response = .{ .call = fakeResponse }, .title = "3DAW bench-ui" });
+    var win = try ui.Window.create(gpa, "design/tokens.json", .{ .float_panel = true, .palette = .{ .query_scoped = FakePalette.query, .revision = FakePalette.revision }, .summaries = .{ .ctx = &prov, .info = Provider.info, .level = Provider.level }, .response = .{ .call = fakeResponse }, .title = "3DAW bench-ui", .look = o.theme });
     defer win.deinit();
     win.view.sel_track = p.tracks.items[0].id;
     if (o.check_layout) return checkLayout(gpa, win, &p);
@@ -369,8 +374,8 @@ pub fn main() !void {
         if (x > budget * 1.5) missed += 1;
     }
     var jb: [1024]u8 = undefined;
-    const js = try std.fmt.bufPrint(&jb, "{{\"mode\":\"{s}\",\"hz\":{d:.0},\"display_hz\":{d},\"tracks\":{d},\"clips\":{d},\"frames\":{d},\"fps\":{d:.2},\"missed\":{d},\"interval_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"cpu_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"gpu_ms_offscreen\":{d:.3},\"instances\":{{\"mean\":{d},\"max\":{d}}},\"media\":{d},\"summary_ms\":{d:.1},\"synth_ms\":{d:.1},\"summary_bytes\":{d},\"selftest\":\"{d}/{d}\",\"lanes\":{d},\"palette\":{}}}\n", .{
-        o.mode,                    o.hz,                       win.displayHz(),                       p.tracks.items.len,                      n_clips,               ns,          1000.0 / (sum / @as(f64, @floatFromInt(ns))), missed,
+    const js = try std.fmt.bufPrint(&jb, "{{\"theme\":\"{s}\",\"mode\":\"{s}\",\"hz\":{d:.0},\"display_hz\":{d},\"tracks\":{d},\"clips\":{d},\"frames\":{d},\"fps\":{d:.2},\"missed\":{d},\"interval_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"cpu_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"gpu_ms_offscreen\":{d:.3},\"instances\":{{\"mean\":{d},\"max\":{d}}},\"media\":{d},\"summary_ms\":{d:.1},\"synth_ms\":{d:.1},\"summary_bytes\":{d},\"selftest\":\"{d}/{d}\",\"lanes\":{d},\"palette\":{}}}\n", .{
+        o.theme, o.mode,                    o.hz,                       win.displayHz(),                       p.tracks.items.len,                      n_clips,               ns,          1000.0 / (sum / @as(f64, @floatFromInt(ns))), missed,
         pct(interval[0..ns], 0.5), pct(interval[0..ns], 0.99), interval[ns - 1],                      pct(cpu[0..ns], 0.5),                    pct(cpu[0..ns], 0.99), cpu[ns - 1], gpu_ms,                                       inst_sum / ns,
         max_inst,                  n_media,                    @as(f64, @floatFromInt(sum_ns)) / 1e6, @as(f64, @floatFromInt(synth_ns)) / 1e6, bytes,                 st_pass,     st_total,                                     n_lanes,
         o.palette,

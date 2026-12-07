@@ -10,6 +10,7 @@ pub const prim = @import("prim.zig");
 /// D59 / R14 §5 theme files (look + loader, hot reload, guard rails).
 pub const look = @import("look.zig");
 pub const theme = @import("theme.zig");
+pub const skin = @import("skin.zig");
 
 test {
     _ = tokens;
@@ -18,5 +19,8 @@ test {
     _ = prim;
     _ = look;
     _ = theme;
+    _ = skin;
     _ = @import("view_test.zig");
+    _ = @import("theme_test.zig");
+    _ = @import("console_fx.zig");
 }

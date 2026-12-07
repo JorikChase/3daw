@@ -21,6 +21,8 @@ const shaper = @import("shaper_ui.zig");
 const wg = @import("layout/widgets.zig");
 const panels = @import("layout/panels.zig");
 const fxui = @import("fx_ui.zig");
+const skin = @import("skin.zig");
+const prim = @import("prim.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
@@ -272,7 +274,9 @@ pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     const sel = v.selectedDevice(p);
     for (ws, 0..) |w, i| {
         const d = &tr.devices.items[i];
-        if (sel != null and sel.?.dev.id == d.id) e.rect(.{ .x = x, .y = rack.y, .w = w, .h = 1 }, t.accent, 0, rack);
+        if (skin.framed(t)) {
+            moduleFrame(v, e, d, i, .{ .x = x, .y = rack.y, .w = w, .h = rack.h }, rack, sel != null and sel.?.dev.id == d.id);
+        } else if (sel != null and sel.?.dev.id == d.id) e.rect(.{ .x = x, .y = rack.y, .w = w, .h = 1 }, t.accent, 0, rack);
         e.rect(.{ .x = x + w, .y = rack.y, .w = sep_w, .h = rack.h }, t.line_divider, 0, rack);
         if (resizeRect(v, L, p, d.id)) |rr| {
             v.node(.{ .dev_resize = d.id }, rr, rack);
@@ -283,6 +287,25 @@ pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     const edge = tk.withAlpha(t.accent, 150);
     if (v.rack_scroll > 0.5) e.rect(.{ .x = rack.x, .y = rack.y, .w = 1, .h = rack.h }, edge, 0, rack);
     if (v.rack_scroll < maxScroll(v, L, p, tr) - 0.5) e.rect(.{ .x = rack.x + rack.w - 1, .y = rack.y, .w = 1, .h = rack.h }, edge, 0, rack);
+}
+
+/// Neon of a device's tool (A44).
+pub fn deviceNeon(t: *const tk.Tokens, d: *const core.Device) tk.Rgba {
+    return t.look.neon(skin.toolNamed(@tagName(d.kind)));
+}
+
+/// D76 Console: the module frame drawn over a device's column (rims only: the body fill is the
+/// device box's background, under the content) and its "01 EQ" tab on the top edge.
+fn moduleFrame(v: *View, e: *draw.Emitter, d: *const core.Device, i: usize, r: Rect, rack: Rect, selected: bool) void {
+    const t = &v.tok;
+    const tool = skin.toolNamed(@tagName(d.kind));
+    const c = if (d.bypass) tk.mix(t.look.neon(tool), t.text_dim, 0.6) else t.look.neon(tool);
+    var shape = t.look.deviceShape(tool);
+    if (!selected) shape.glow = 0;
+    skin.frame(e, t, r.inset(1), .device, .{ .color = c, .fill = false, .shape = shape }, rack);
+    var nb: [48]u8 = undefined;
+    const label = std.fmt.bufPrint(&nb, "{d:0>2} {s}", .{ i + 1, deviceName(d) }) catch deviceName(d);
+    _ = skin.tab(e, t, r.x + shape.size[0] * 0.6 + 2, r.y + 1, 11, label, "", c, rack);
 }
 
 /// Every device side by side in one clipped, horizontally scrolled row (`device_panel.rack`).
@@ -343,8 +366,10 @@ fn title(v: *View, tr: *const core.Track) void {
             .pad = .{ .l = 3, .r = 10 },
             .gap = 3,
             .cross = .center,
-            .bg = if (is_sel) t.surface_hover else t.surface_raised,
+            .bg = if (skin.framed(t)) null else if (is_sel) t.surface_hover else t.surface_raised,
             .radius = t.radius_sm,
+            .custom = if (skin.framed(t)) drawDeviceTab else null,
+            .custom_ctx = if (skin.framed(t)) k.keep(TabCtx, .{ .t = t, .color = deviceNeon(t, d), .selected = is_sel }) else null,
         });
         defer k.end();
         k.leaf(.{
@@ -362,7 +387,8 @@ fn title(v: *View, tr: *const core.Track) void {
             .custom_ctx = k.keep(wg.DotCtx, .{ .color = if (d.bypass) t.text_dim else t.accent, .size = 8 }),
         });
         const missing = d.kind == .plugin and !pluginLoaded(v, d.id);
-        k.text(deviceName(d), .{ .face = .xs_medium, .color = if (missing) t.state_warn else if (is_sel) t.text_primary else t.text_secondary });
+        const name_c = if (missing) t.state_warn else if (skin.framed(t)) (if (is_sel) skin.onColor(deviceNeon(t, d)) else deviceNeon(t, d)) else if (is_sel) t.text_primary else t.text_secondary;
+        k.text(deviceName(d), .{ .face = .xs_medium, .color = name_c });
         if (missing) k.text("!", .{ .face = .xs_medium, .color = t.state_warn });
     }
     k.leaf(.{ .w = .fixed, .wv = 2 });
@@ -371,6 +397,23 @@ fn title(v: *View, tr: *const core.Track) void {
     wg.button(k, t, LK.Opts{ .id = "device_panel.add_shaper", .tag = .{ .add_shaper = tr.id }, .role = "button", .name = "Add shaper", .value = track_v, .actions = "[\"click\"]", .w = .fixed, .wv = 58, .h = .fixed, .hv = 16 }, "+ Shaper", false, t.accent);
     k.leaf(.{ .w = .grow });
     k.text(tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
+}
+
+const TabCtx = struct { t: *const tk.Tokens, color: tk.Rgba, selected: bool };
+
+/// Console device tab in the panel title: neon plate cut at 45° when selected, an outline else.
+fn drawDeviceTab(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const c: *const TabCtx = @ptrCast(@alignCast(ctx));
+    const sh = c.t.look.shapeOf(.header);
+    var st = sh.style();
+    if (c.selected) {
+        st.glow = c.t.look.glowOf(3);
+        prim.shape(e, r, c.color, st, clip);
+    } else {
+        prim.shape(e, r, c.t.look.device_body, st, clip);
+        st.stroke = 1;
+        prim.shape(e, r, tk.withAlpha(c.color, 120), st, clip);
+    }
 }
 
 fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, col: LK.Opts, o: LK.Opts) []const u8 {
@@ -387,6 +430,7 @@ fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, col: LK.Opt
     opts.id = did;
     opts.role = "device";
     opts.name = deviceName(d);
+    if (skin.framed(&v.tok)) opts.bg = v.tok.look.device_body; // D76: module plate (layout unchanged)
     opts.states = k.fmt(",\"enabled\":{},\"kind\":\"{s}\"", .{ !d.bypass, @tagName(d.kind) });
     opts.value = k.fmt("{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id});
     k.box(opts);

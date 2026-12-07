@@ -1,0 +1,105 @@
+# Themes (D29, D59, D76)
+
+3DAW's look is data. A **theme** is a JSON file in `design/themes/` that extends
+`design/tokens.json`: colours, per-tool neons, shapes, frames, materials, control styles, type,
+data-drawing styles, density, glow and global colour transforms. Layout, ids, hit targets and
+behaviour are **not** themeable: a theme changes how the UI looks, never where things are or
+what they do.
+
+Shipped themes:
+
+| id | name | what it is |
+|---|---|---|
+| `console` | **Console** (default, D76) | R14 rev 3 look C: framed instrument modules on dark navy plates, chamfered frames with neon rims, inner rims and screws, a neon per tool, LED-cell data, 7-segment readouts, glowing dial rings, dotted glowing curves |
+| `studio-dark` | Studio Dark | the original look: `tokens.json` dark, flat grey panels, no frames, line data |
+| `studio-light` | Studio Light | `tokens.json` light |
+
+Terminal, Field, Minimal, 3die and the workspace presets are built in their own threads (D76);
+they are theme files on this same format.
+
+## Using themes
+
+- **Start-up:** `3daw --theme <id>` (default `console`). Bench: `zig build bench-ui -- --theme <id>`.
+- **⌘K:** type `theme` (or a theme's name): rows `Theme: Console`, `Theme: Studio Dark`, …
+  switch the whole UI instantly (D36).
+- **MCP:** `ui_theme_list`, `ui_theme_get` (id, chain, warnings, resolved look, tool neons),
+  `ui_theme_set {id}`, `ui_theme_patch {json}` (a live layer of theme keys over the current
+  theme, D29; `"{}"` clears it; not saved).
+- **Hot reload:** the current theme's files (its whole `extends` chain and `tokens.json`) are
+  polled every 300 ms; saving a file restyles the running app on the next frame. A broken edit
+  keeps the last good version and reports the error in `ui_theme_get`.
+
+## Making a theme
+
+1. Copy `design/themes/console.json` (or start from `{}`), give it an id (= file name) and a name:
+   ```json
+   { "$theme": { "id": "neon-night", "name": "Neon Night", "extends": "console", "variant": "dark" } }
+   ```
+2. Override only what you want; everything else comes from the parent. `extends` stacks
+   (`neon-night` → `console` → `studio-dark` → `base`); `base` is `tokens.json` with the
+   `variant` (`dark` / `light`).
+3. Run `3daw --theme neon-night`, or `ui_theme_set {"id":"neon-night"}`, and edit the file live.
+4. `ui_theme_get` lists guard-rail warnings (R14 §5.4). A failing theme still loads.
+
+### Keys
+
+| key | contents |
+|---|---|
+| `color` | any `tokens.json` colour key (`bg.app`, `surface.panel`, `text.primary`, `accent`, `focus.ring`, `state.record`, …) plus the look's own: `device.body`, `display.well`, `device.line`, `device.rim`, `screw`, `ghost`, `track.plate`, and `clip.tint` (0..1) |
+| `clipColors` | the 16 clip colours |
+| `radius` | `sm`, `md` |
+| `tool` | per tool neon `a` and dim `b` (b defaults to `a` mixed 80 % into `display.well`): `eq`, `compressor`, `limiter`, `multiband`, `delay`, `saturator`, `reverb`, `tune`, `shaper`, `goodizer`, `plugin` (A44) |
+| `family` | `of: {tool: family}` with families `spectral`, `dynamics`, `time`, `pitch`, `other`; `colors: {family: ["#…", …]}` assigns a family's tool neons in tool order ("bundles") |
+| `shape` | per element class (below): `corner` (`square` / `round` / `chamfer`, or `[TL, TR, BR, BL]`), `size` (pt, or per corner), `frame` (`none` / `line` / `rim`), `stroke`, `inset`, `inner`, `brackets`, `screws`, `tab`, `material` (`flat` / `gradient` / `scan` / `dots` / `grid`), `mat` (strength), `glow`. Qualified: `device[limiter]` narrows to one tool |
+| `control` | `knob` (`ring` / `dial` / `wedge` / `disc`), `ticks`, `bar` (`fill` / `outline`), `meter` (`bar` / `led`), `handle` (`disc` / `ring` / `square` / `diamond`), `segment`, `gap` (LED cell length and gap, pt) |
+| `type` | `case` (`asis` / `upper`, for hand-placed labels), `numerals` (`font` / `seg7`), `readout` (7-segment digit height, pt) |
+| `viz` | `spectrum`, `waveform`, `gr`, `pitch`, `curve` — each `line` / `terrain` / `cells` / `dots`; `curve.width`, `fill.top`, `cell` `[w, h]` pt, `dataColour` (`tool` / `frequency`) |
+| `density` | `unit`, `row`, `gutter`, `margin` (see "What a theme cannot change") |
+| `glow` | global glow amount (A40: 0 in Studio; Console 1). Multiplies every glow radius |
+| `transform` | A52, FL-style, applied to every colour after the stack: `hue` (degrees), `saturation` (×), `lightness` (−1..1), `contrast` (×, around mid grey). Data ramps (waveform colour presets) are not transformed in v1 |
+
+Element classes: `panel`, `device`, `display`, `control`, `chip`, `button`, `header`,
+`area.header`, `track.header`, `clip`, `transport`, `readout`, `overlay`.
+
+Reserved for later (accepted, ignored): `frame`, `material` (top level), `glyphs`, `backdrop`.
+
+### What a theme cannot change
+
+- **Layout:** sizes in `tokens.json` (`size.*`, `type.size.*`, overlay geometry) are reset to the
+  base after the stack resolves (`theme.lockLayout`), so areas, rows, hit targets and fonts stay
+  put. `src/ui/theme_test.zig` renders the workspace and every tool editor with Studio and with
+  Console and requires byte-identical MCP trees and hit nodes.
+- **Density** therefore drives only what sits inside fixed rects (frame insets, cell pitch); a
+  denser or airier *layout* is a workspace preset (D60), not a theme.
+- **Ids, the MCP tree, the keyboard map, behaviour, value mapping**, and timing (D36).
+- **Fonts:** v1 has Inter only (atlas faces are fixed at start-up). Upper-case labels apply to
+  hand-placed text, not to text that sizes a layout box. Theme fonts need atlas reloads (later).
+- **Semantic colours** stay recognisable: guard rails warn when `accent`, `focus.ring`,
+  `modulation`, `automation`, `state.record`, `state.warn` come within ΔE76 20 of each other,
+  when text is under 4.5:1, when a tool neon is under 3:1 on `display.well`, or when the focus
+  ring is transparent (D57).
+
+## Renderer primitives (R14 §6)
+
+All on the one-pipeline instanced renderer (`src/ui/draw.zig`, `src/ui/ui.wgsl`); CPU helpers in
+`src/ui/prim.zig`; theme-driven widgets in `src/ui/skin.zig`.
+
+| primitive | what | how |
+|---|---|---|
+| `Kind.shape` | rect SDF v2: per-corner square / round / chamfer with its own size, stroke-only mode, materials (gradient, scanlines, dots, grid), outer glow | corner kinds and glow radius in the high bits of `Instance.kind`, sizes in `uv`; chamfer = a 45° plane in the corner quadrant |
+| `Kind.plot` | AA polyline, fill to the floor (terrain), fill from the top (GR), LED cells (from the floor or hanging), dotted curve, glow | samples in a per-frame storage buffer (binding 6) with a 4-float header (plot rect); line and dot curves are split into tight chunk quads, so the fragment work follows the curve |
+| `Kind.arc` | ring segment (butt / round caps) or tick ring (dial scales), glow | angle range + thickness + tick step in `uv` |
+| glow | additive halo around shapes, plots and arcs | written with alpha 0: under premultiplied `One, OneMinusSrcAlpha` that is a pure add — no blur pass, no extra pipeline |
+| dot columns | Console waveforms | flag on the D49 audio body kinds, pitch in `radius` |
+| `seg7`, `ledBar`, `tab`, `brackets`, `screw` | 7-segment readouts (with ghost 8s), LED bars, header tabs, frame brackets, screws | built from `shape` instances |
+
+Checks: `zig build golden-ui` (34 GPU pixel checks, writes `docs/theme/primitives.png`, times a
+busy Console EQ scene). Unit tests cover the CPU packing (`prim.zig`), theme resolution, hot
+reload, transforms, guard rails (`theme.zig`) and the layout invariance (`theme_test.zig`).
+
+## Screenshots
+
+`python3 -I scripts/theme_shots.py --port 7491 --theme console --audio` drives a running
+`3daw --theme console --port 7491` over MCP: builds a demo song, opens each tool as a full editor
+area and saves `ui_screenshot` PNGs to `docs/theme/<theme>/`. Console renders:
+`docs/theme/console/` (see `docs/theme/console/NOTES.md` for the comparison with the R14 board).

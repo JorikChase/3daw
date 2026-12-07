@@ -11,6 +11,8 @@ const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const wg = @import("layout/widgets.zig");
 const pui = @import("params_ui.zig");
+const skin = @import("skin.zig");
+const cfx = @import("console_fx.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
@@ -34,11 +36,12 @@ pub fn kindName(k: core.project.DeviceKind) []const u8 {
     };
 }
 
-const MeterCtx = struct { t: *const tk.Tokens, db: f32 };
+const MeterCtx = struct { t: *const tk.Tokens, db: f32, color: ?tk.Rgba = null };
 
 /// Gain reduction bar: grows from the left by |dB| over a 24 dB scale (expansion in another tone).
 fn drawGr(ctx: ?*const anyopaque, e: *draw.Emitter, r: draw.Rect, clip: draw.Rect) void {
     const c: *const MeterCtx = @ptrCast(@alignCast(ctx));
+    if (skin.framed(c.t)) return skin.grLed(e, c.t, r, c.db, 24, if (c.db > 0) c.t.state_warn else (c.color orelse c.t.accent), clip);
     e.rect(r, c.t.surface_inset, c.t.radius_sm, clip);
     const u = std.math.clamp(@abs(c.db) / 24, 0, 1);
     e.rect(.{ .x = r.x, .y = r.y, .w = r.w * u, .h = r.h }, if (c.db > 0) c.t.state_warn else c.t.accent, c.t.radius_sm, clip);
@@ -56,11 +59,14 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     if (dev.kind == .reverb) return @import("reverb_ui.zig").body(v, L, p, tr, dev, did);
     const kind = core.project.fxKind(dev.kind) orelse return;
     const ss = F.specs(kind);
+    const framed = skin.framed(t);
+    const neon = t.look.neon(skin.toolNamed(@tagName(dev.kind)));
     // header row: name, sidechain key (compressor), gain reduction
     {
         k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .gap = 8, .cross = .center });
         defer k.end();
-        k.text(kindName(dev.kind), .{ .face = .sm, .color = t.text_primary });
+        // Console: the module tab carries the name; the text keeps its width (layout unchanged)
+        k.text(kindName(dev.kind), .{ .face = .sm, .color = if (framed) 0 else t.text_primary });
         if (dev.kind == .compressor) {
             const key_name = if (dev.sidechain != core.project.none)
                 (if (p.trackIndex(dev.sidechain)) |ki| p.tracks.items[ki].name.slice() else "?")
@@ -95,7 +101,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
                     .h = .fixed,
                     .hv = 10,
                     .custom = drawGr,
-                    .custom_ctx = k.keep(MeterCtx, .{ .t = t, .db = gr[b] }),
+                    .custom_ctx = k.keep(MeterCtx, .{ .t = t, .db = gr[b], .color = neon }),
                 });
             }
             k.text(k.fmt("{d:.1} dB", .{gr[0]}), .{ .face = .micro, .color = t.text_dim });
@@ -143,10 +149,26 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
                 .h = .fixed,
                 .hv = row_h - 6,
                 .custom = wg.drawBar,
-                .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u }),
+                .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u, .color = neon }),
             });
             k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
         }
+    }
+    // D76 Console: an instrument display in the width the columns leave (display only)
+    if (framed) {
+        var c: cfx.Ctx = .{ .t = t, .kind = dev.kind, .fx = undefined, .n_fx = @min(dev.fx.len, 32), .gr = grOf(v, dev.id), .hist = undefined, .n_hist = 0, .color = neon, .bypass = dev.bypass };
+        for (0..c.n_fx) |j| c.fx[j] = dev.fx[j];
+        const h = v.console_hist.push(dev.id, c.gr);
+        @memcpy(c.hist[0..h.len], h);
+        c.n_hist = h.len;
+        if (dev.kind == .tune) {
+            var nb: [8]u8 = undefined;
+            const nc = @import("tune_ui.zig").noteAndCents(c.gr, &nb);
+            c.note_len = @min(nc.name.len, c.note_buf.len);
+            @memcpy(c.note_buf[0..c.note_len], nc.name[0..c.note_len]);
+            c.cents = nc.cents;
+        }
+        k.leaf(.{ .w = .grow, .h = .grow, .custom = cfx.draw_, .custom_ctx = k.keep(cfx.Ctx, c) });
     }
 }
 
