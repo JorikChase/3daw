@@ -132,9 +132,10 @@ test "track header buttons emit toggles; transport buttons and keys emit transpo
     try testing.expectEqual(T.Transport.toggle_loop, r[4].transport);
     try testing.expectEqual(T.Transport.toggle_play, r[5].transport);
     try testing.expect(r[6] == .undo and r[7] == .redo);
-    // ruler click locates (snapped to the beat)
+    // ruler click locates (snapped to the beat); M5: on release, since a drag zooms
     const L = f.v.layout();
     try f.ev(.{ .pointer_down = .{ .x = L.lanes.x + 20 * 5 + 3, .y = L.ruler.y + 15 } });
+    try f.ev(.{ .pointer_up = .{ .x = L.lanes.x + 20 * 5 + 3, .y = L.ruler.y + 15 } });
     const r2 = try f.frame(.{});
     defer gpa.free(r2);
     try testing.expectEqual(@as(core.Tick, 5 * tpq), r2[0].transport.locate);
@@ -357,7 +358,7 @@ test "tree: valid JSON, stable ids, off-screen clips present, states reflect mod
     const rp = try std.json.parseFromSlice(std.json.Value, gpa, rw.written(), .{});
     defer rp.deinit();
     const rn = rp.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1 + 1), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3), kind (M4)
+    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1 + 1 + 1), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3), kind (M4), height separator (M5)
 }
 
 test "200-track frame: headless layout + draw-list cost" {
@@ -1001,11 +1002,14 @@ test "D55: kit device panel reproduces deviceParts / shaperParts / pluginParts a
     var b = f.p.tracks.items[0].devices.items[0].eq[2];
     b.on = true;
     _ = try f.p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 2, .value = b } });
+    // M5: the three devices sit side by side in the rack; each part is computed from that
+    // device's column (`devLayout`), selecting a device scrolls it into view
     for ([_]f32{ 1440, 1100, 760 }) |w| {
         f.v.resize(w, 900, 2);
-        const L = f.v.layout();
         f.v.sel_device = eq;
         gpa.free(try f.frame(.{}));
+        const L = devices.devLayout(&f.v, f.v.layout(), &f.p, eq);
+        try testing.expect(L.panel.x >= 0 and L.panel.x + L.panel.w <= w + 0.01); // revealed
         const P = view.deviceParts(L);
         try expectRect(P.graph, f.v.findNode(.{ .eq_curve = eq }).?.rect);
         const band = f.p.tracks.items[0].devices.items[0].eq[2];
@@ -1017,7 +1021,7 @@ test "D55: kit device panel reproduces deviceParts / shaperParts / pluginParts a
         }
         f.v.sel_device = sh;
         gpa.free(try f.frame(.{}));
-        const S = devices.shaperParts(L);
+        const S = devices.shaperParts(devices.devLayout(&f.v, f.v.layout(), &f.p, sh));
         try expectRect(S.depth, f.v.findNode(.{ .shape_depth = sh }).?.rect);
         try expectRect(S.phase, f.v.findNode(.{ .shape_phase = sh }).?.rect);
         try expectRect(S.graph, f.v.findNode(.{ .shape_area = sh }).?.rect);
@@ -1025,7 +1029,9 @@ test "D55: kit device panel reproduces deviceParts / shaperParts / pluginParts a
         try testing.expectApproxEqAbs(S.chips_y, f.v.findNode(.{ .shape_chip_rate = sh }).?.rect.y, 0.01);
         f.v.sel_device = pl;
         gpa.free(try f.frame(.{}));
-        const PP = devices.pluginParts(L);
+        const PL = devices.devLayout(&f.v, f.v.layout(), &f.p, pl);
+        try testing.expect(PL.panel.x >= 0 and PL.panel.x + PL.panel.w <= w + 0.01);
+        const PP = devices.pluginParts(PL);
         try expectRect(PP.sandbox, f.v.findNode(.{ .plugin_sandbox = pl }).?.rect);
         try expectRect(PP.editor, f.v.findNode(.{ .plugin_editor = pl }).?.rect);
         const p0 = f.v.findNode(.{ .plugin_param = .{ .dev = pl, .index = 0 } }).?.rect;
@@ -1838,4 +1844,389 @@ test "M5 FX panel: param rows from the spec table; drag is one coalesced edit; c
     try f.ev(.{ .pointer_up = .{ .x = ctr[0], .y = ctr[1] } });
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(f32, -18), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold]);
+}
+
+// ------------------------------------------------------------------ M5 layout: zoom, dividers, rack
+
+const zoom = view.zoom;
+const devices_ui = @import("devices_ui.zig");
+
+fn drag(f: *Fixture, from: [2]f32, to: [2]f32, mods: T.Mods) !void {
+    try f.ev(.{ .pointer_down = .{ .x = from[0], .y = from[1], .mods = mods } });
+    try f.ev(.{ .pointer_move = .{ .x = (from[0] + to[0]) / 2, .y = (from[1] + to[1]) / 2, .mods = mods } });
+    try f.ev(.{ .pointer_move = .{ .x = to[0], .y = to[1], .mods = mods } });
+    try f.ev(.{ .pointer_up = .{ .x = to[0], .y = to[1], .mods = mods } });
+}
+
+fn hasTransport(r: []const T.Request) bool {
+    for (r) |q| if (q == .transport) return true;
+    return false;
+}
+
+test "M5 zoom: ruler drag zooms around the pressed time, sideways drag scrolls, a click still locates" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const L = f.v.layout();
+    const x0 = L.lanes.x + 300;
+    const y0 = L.ruler.y + 12;
+    const q0 = zoom.quarterAt(&f.v, L, x0);
+    // down = zoom in; the pressed quarter stays under the pointer
+    try f.ev(.{ .pointer_down = .{ .x = x0, .y = y0 } });
+    try f.ev(.{ .pointer_move = .{ .x = x0, .y = y0 + 80 } });
+    var r = try f.frame(.{});
+    try testing.expect(!hasTransport(r)); // no locate while zooming
+    gpa.free(r);
+    try testing.expectApproxEqAbs(@as(f32, 20 * @exp(@as(f32, 0.8))), f.v.ppq, 0.01);
+    try testing.expectApproxEqAbs(q0, zoom.quarterAt(&f.v, L, x0), 1e-3);
+    // sideways: the same quarter follows the pointer (scroll)
+    try f.ev(.{ .pointer_move = .{ .x = x0 - 120, .y = y0 + 80 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(q0, zoom.quarterAt(&f.v, L, x0 - 120), 1e-3);
+    // up = zoom out past the start; released: no locate
+    try f.ev(.{ .pointer_move = .{ .x = x0, .y = y0 - 60 } });
+    try f.ev(.{ .pointer_up = .{ .x = x0, .y = y0 - 60 } });
+    r = try f.frame(.{});
+    try testing.expect(!hasTransport(r));
+    gpa.free(r);
+    try testing.expect(f.v.ppq < 20);
+    try testing.expect(f.v.scroll_x >= 0);
+    // clamped both ways
+    try f.ev(.{ .pointer_down = .{ .x = x0, .y = y0 } });
+    try f.ev(.{ .pointer_move = .{ .x = x0, .y = y0 + 5000 } });
+    try f.ev(.{ .pointer_up = .{ .x = x0, .y = y0 + 5000 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(zoom.ppq_max, f.v.ppq);
+    // grid adapts: 1/64 note snapping when zoomed far in
+    try testing.expectEqual(@divTrunc(tpq, 16), zoom.gridTicks(f.v.ppq, 4));
+    try testing.expectEqual(@as(core.Tick, tpq), zoom.gridTicks(20, 4));
+    try testing.expectEqual(4 * 4 * tpq, zoom.gridTicks(1, 4));
+}
+
+test "M5 zoom: + / - around the playhead, Z to the selected clip, double-click fits the song, pinch, Cmd+Z stays undo" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    const st: T.Status = .{ .playhead = 8 * tpq };
+    gpa.free(try f.frame(st));
+    const L = f.v.layout();
+    const ph_x = f.v.tickToX(L, 8 * tpq);
+    try f.ev(.{ .key = .{ .key = .equal } });
+    gpa.free(try f.frame(st));
+    try testing.expectApproxEqAbs(@as(f32, 30), f.v.ppq, 0.01);
+    try testing.expectApproxEqAbs(ph_x, f.v.tickToX(L, 8 * tpq), 0.01); // the playhead stays put
+    try f.ev(.{ .key = .{ .key = .minus } });
+    try f.ev(.{ .key = .{ .key = .minus } });
+    gpa.free(try f.frame(st));
+    try testing.expectApproxEqAbs(@as(f32, 20) / 1.5, f.v.ppq, 0.01);
+    // Z: the selected clip fills the lanes (small margin)
+    const clip_b = f.p.tracks.items[0].clips.items[1];
+    try f.click(.{ .clip = clip_b.id }, .{});
+    try f.ev(.{ .key = .{ .key = .z } });
+    gpa.free(try f.frame(st));
+    const x0 = f.v.tickToX(L, clip_b.start);
+    const x1 = f.v.tickToX(L, clip_b.start + clip_b.length);
+    try testing.expect(x0 >= L.lanes.x and x0 < L.lanes.x + 30);
+    try testing.expect(x1 <= L.lanes.x + L.lanes.w and x1 > L.lanes.x + L.lanes.w - 30);
+    // Cmd+Z is still undo, not a zoom
+    const ppq_z = f.v.ppq;
+    try f.ev(.{ .key = .{ .key = .z, .mods = .{ .cmd = true } } });
+    const r = try f.frame(st);
+    defer gpa.free(r);
+    try testing.expect(r.len == 1 and r[0] == .undo);
+    try testing.expectEqual(ppq_z, f.v.ppq);
+    // double-click the ruler: the whole song (8 bars minimum) fits
+    const rc = f.centre(.ruler);
+    try f.ev(.{ .pointer_down = .{ .x = rc[0], .y = rc[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = rc[0], .y = rc[1] } });
+    try f.ev(.{ .pointer_down = .{ .x = rc[0], .y = rc[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = rc[0], .y = rc[1] } });
+    gpa.free(try f.frame(st));
+    try testing.expectEqual(@as(f32, 0), f.v.scroll_x);
+    const end_x = f.v.tickToX(L, zoom.songEnd(&f.p));
+    try testing.expect(end_x <= L.lanes.x + L.lanes.w and end_x > L.lanes.x + L.lanes.w - 30);
+    // pinch around the pointer
+    const px = L.lanes.x + 400;
+    const pq = zoom.quarterAt(&f.v, L, px);
+    const before = f.v.ppq;
+    try f.ev(.{ .magnify = .{ .x = px, .y = L.lanes.y + 10, .amount = 0.25 } });
+    gpa.free(try f.frame(st));
+    try testing.expectApproxEqAbs(before * 1.25, f.v.ppq, 0.001);
+    try testing.expectApproxEqAbs(pq, zoom.quarterAt(&f.v, L, px), 1e-3);
+}
+
+test "M5 layout: bottom divider resizes, collapses below the threshold, click/Shift+Tab restore, double-click resets" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 3);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    _ = try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .eq } });
+    f.v.sel_track = tr;
+    gpa.free(try f.frame(.{}));
+    const L0 = f.v.layout();
+    const def = L0.panel.h;
+    // hover: resize cursor; the divider sits on the hairline above the panel
+    const c = f.centre(.{ .divider = .bottom });
+    try testing.expectApproxEqAbs(L0.panel.y - 0.5, c[1], 0.01);
+    try f.ev(.{ .pointer_move = .{ .x = 600, .y = c[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.Cursor.resize_ns, f.v.cursor());
+    // drag up 100: the bottom area grows, the arrangement shrinks by as much
+    try drag(&f, .{ 600, c[1] }, .{ 600, c[1] - 100 }, .{});
+    gpa.free(try f.frame(.{}));
+    var L = f.v.layout();
+    try testing.expectApproxEqAbs(def + 100, L.panel.h, 0.01);
+    try testing.expectApproxEqAbs(L0.arr.h - 100, L.arr.h, 0.01);
+    try testing.expect(f.v.findNode(.{ .eq_curve = f.p.tracks.items[0].devices.items[0].id }).?.rect.h > 100); // reflowed
+    // drag down below the threshold: collapsed to the header strip, body gone
+    const c2 = f.centre(.{ .divider = .bottom });
+    try drag(&f, .{ 600, c2[1] }, .{ 600, 900 - 30 }, .{});
+    gpa.free(try f.frame(.{}));
+    L = f.v.layout();
+    try testing.expect(f.v.bottom_collapsed);
+    try testing.expectEqual(view.Layout.panel_title_h, L.panel.h);
+    try testing.expect(f.v.findNode(.{ .eq_curve = f.p.tracks.items[0].devices.items[0].id }) == null);
+    try testing.expect(f.v.findNode(.{ .device_tab = f.p.tracks.items[0].devices.items[0].id }) != null); // strip keeps the header
+    // a click on the strip's divider restores the last size
+    try f.click(.{ .divider = .bottom }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.bottom_collapsed);
+    try testing.expectApproxEqAbs(def + 100, f.v.layout().panel.h, 0.01);
+    // Shift+Tab toggles
+    try f.ev(.{ .key = .{ .key = .tab, .mods = .{ .shift = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(view.Layout.panel_title_h, f.v.layout().panel.h);
+    try f.ev(.{ .key = .{ .key = .tab, .mods = .{ .shift = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(def + 100, f.v.layout().panel.h, 0.01);
+    // dragging up from the collapsed strip opens it at the dragged height
+    try f.ev(.{ .key = .{ .key = .tab, .mods = .{ .shift = true } } });
+    gpa.free(try f.frame(.{}));
+    const c3 = f.centre(.{ .divider = .bottom });
+    try drag(&f, .{ 600, c3[1] }, .{ 600, c3[1] - 300 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(view.Layout.panel_title_h + 300, f.v.layout().panel.h, 0.01);
+    // any height up to the ruler
+    const c4 = f.centre(.{ .divider = .bottom });
+    try drag(&f, .{ 600, c4[1] }, .{ 600, 0 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 0), f.v.layout().arr.h);
+    // double-click: default
+    const c5 = f.centre(.{ .divider = .bottom });
+    try f.ev(.{ .pointer_down = .{ .x = 600, .y = c5[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = 600, .y = c5[1] } });
+    try f.ev(.{ .pointer_down = .{ .x = 600, .y = c5[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = 600, .y = c5[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(def, f.v.layout().panel.h, 0.01);
+    // sizes are per editor: the piano roll keeps its own default
+    f.v.bottom = .piano;
+    try testing.expectApproxEqAbs(@round(@as(f32, 900) * 0.45), f.v.layout().panel.h, 0.01);
+}
+
+test "M5 layout: header column width and track heights (edge drag, double-click, Option+wheel)" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 3);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const t0 = f.p.tracks.items[0].id;
+    const t1 = f.p.tracks.items[1].id;
+    // header column
+    const hc = f.centre(.{ .divider = .headers });
+    try f.ev(.{ .pointer_move = .{ .x = hc[0], .y = hc[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.Cursor.resize_ew, f.v.cursor());
+    try drag(&f, hc, .{ hc[0] + 60, hc[1] }, .{});
+    gpa.free(try f.frame(.{}));
+    var L = f.v.layout();
+    try testing.expectEqual(@as(f32, 280), L.headers.w);
+    try testing.expectEqual(@as(f32, 280), L.lanes.x);
+    try testing.expectEqual(@as(f32, 280), L.ruler.x);
+    try testing.expectApproxEqAbs(@as(f32, 280 - 84), f.v.findNode(.{ .mute = t0 }).?.rect.x, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 279), f.v.findNode(.{ .track_header = t0 }).?.rect.w, 0.01);
+    try testing.expectApproxEqAbs(L.lanes.x, f.v.tickToX(L, 0), 0.01);
+    try f.ev(.{ .pointer_down = .{ .x = hc[0] + 60, .y = hc[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = hc[0] + 60, .y = hc[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(view.Layout.header_w_default, f.v.layout().headers.w);
+    // a track's bottom edge: that track only, the next one moves down
+    L = f.v.layout();
+    const y1 = f.v.trackRow(L, 1).y;
+    const ec = f.centre(.{ .track_resize = t0 });
+    try testing.expectApproxEqAbs(f.v.trackRow(L, 0).y + 48, ec[1], 0.01);
+    try drag(&f, ec, .{ ec[0], ec[1] + 40 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 88), f.v.trackRow(L, 0).h);
+    try testing.expectEqual(@as(f32, 48), f.v.trackRow(L, 1).h);
+    try testing.expectApproxEqAbs(y1 + 40, f.v.trackRow(L, 1).y, 0.01);
+    try testing.expect(f.v.findNode(.{ .track_header = t1 }).?.rect.y >= y1 + 40 - 0.01);
+    // not below the token minimum
+    const ec2 = f.centre(.{ .track_resize = t0 });
+    try drag(&f, ec2, .{ ec2[0], ec2[1] - 500 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(f.v.tok.track_h_min, f.v.trackRow(L, 0).h);
+    // Option+wheel over the headers scales every height (own heights too)
+    try f.ev(.{ .scroll = .{ .x = 40, .y = f.v.trackRow(L, 1).y + 10, .dx = 0, .dy = -100 * @log(@as(f32, 2)), .mods = .{ .alt = true } } });
+    gpa.free(try f.frame(.{}));
+    L = f.v.layout();
+    try testing.expectApproxEqAbs(@as(f32, 96), L.track_h, 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 96), f.v.trackRow(L, 1).h, 0.5);
+    try testing.expectApproxEqAbs(2 * f.v.tok.track_h_min, f.v.trackRow(L, 0).h, 0.5);
+    try testing.expectEqual(@as(f32, 20), f.v.ppq); // not a zoom
+    // double-click the edge: back to the (scaled) default
+    const ec3 = f.centre(.{ .track_resize = t0 });
+    try f.ev(.{ .pointer_down = .{ .x = ec3[0], .y = ec3[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = ec3[0], .y = ec3[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(L.track_h, f.v.trackRow(L, 0).h, 0.01);
+}
+
+test "M5 rack: every device side by side, scrolls when it overflows, selection scrolls into view, widths drag, FX reflow, tree" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const kinds = [_]core.project.DeviceKind{ .eq, .shaper, .compressor, .delay, .saturator, .limiter };
+    var ids: [kinds.len]core.Id = undefined;
+    for (kinds, 0..) |k, i| ids[i] = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = k } })).created;
+    f.v.sel_track = tr;
+    gpa.free(try f.frame(.{}));
+    var L = f.v.layout();
+    const rack = devices_ui.rackRect(&f.v, L, &f.p);
+    // all six get a column at least their minimum wide; together wider than the window
+    var x_prev: f32 = -1e9;
+    for (ids) |id| {
+        const c = devices_ui.column(&f.v, L, &f.p, id).?;
+        try testing.expect(c.x > x_prev);
+        const loc = f.p.findDevice(id).?;
+        try testing.expect(c.w >= devices_ui.minWidth(&f.p.tracks.items[loc.track].devices.items[loc.device]));
+        x_prev = c.x;
+    }
+    const tr_p = &f.p.tracks.items[0];
+    const max_s = devices_ui.maxScroll(&f.v, L, &f.p, tr_p);
+    try testing.expect(max_s > 100);
+    try testing.expect(f.v.findNode(.{ .eq_curve = ids[0] }) != null);
+    // selecting the last device (its tab) scrolls it fully into view
+    try f.click(.{ .device_tab = ids[5] }, .{});
+    gpa.free(try f.frame(.{}));
+    const c5 = devices_ui.column(&f.v, L, &f.p, ids[5]).?;
+    try testing.expect(c5.x >= rack.x and c5.x + c5.w <= rack.x + rack.w + 0.01);
+    try testing.expectApproxEqAbs(max_s, f.v.rack_scroll, 0.01);
+    try testing.expect(f.v.findNode(.{ .fx_param = .{ .dev = ids[5], .param = 0 } }) != null);
+    // wheel over the rack (not on a control) scrolls it back
+    const rz = f.centre(.{ .dev_resize = ids[4] });
+    try f.ev(.{ .scroll = .{ .x = rz[0], .y = rz[1], .dx = 0, .dy = -5000 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 0), f.v.rack_scroll);
+    // dragging empty space inside a device pans the rack (and selects that device)
+    const c1 = devices_ui.column(&f.v, L, &f.p, ids[1]).?;
+    try testing.expectEqualDeep(view.Target{ .device_body = ids[1] }, f.v.hitTest(c1.x + 4, rack.y + 3));
+    try drag(&f, .{ c1.x + 4, rack.y + 3 }, .{ c1.x + 4 - 150, rack.y + 3 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@as(f32, 150), f.v.rack_scroll, 0.01);
+    try testing.expectEqual(ids[1], f.v.sel_device.?);
+    // width: drag a device's right edge; the next device moves with it
+    f.v.rack_scroll = 0;
+    gpa.free(try f.frame(.{}));
+    const comp = devices_ui.column(&f.v, L, &f.p, ids[2]).?;
+    const next_x = devices_ui.column(&f.v, L, &f.p, ids[3]).?.x;
+    const bar_narrow = f.v.findNode(.{ .fx_param = .{ .dev = ids[2], .param = 0 } }).?.rect.w;
+    try testing.expect(bar_narrow < 70); // FX columns share the narrow width instead of clipping
+    const ez = f.centre(.{ .dev_resize = ids[2] });
+    try testing.expectApproxEqAbs(comp.x + comp.w + devices_ui.sep_w / 2, ez[0], 0.01);
+    try f.ev(.{ .pointer_move = .{ .x = ez[0], .y = ez[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.Cursor.resize_ew, f.v.cursor());
+    try drag(&f, ez, .{ ez[0] + 300, ez[1] }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(comp.w + 300, devices_ui.column(&f.v, L, &f.p, ids[2]).?.w, 0.01);
+    try testing.expectApproxEqAbs(next_x + 300, devices_ui.column(&f.v, L, &f.p, ids[3]).?.x, 0.01);
+    try testing.expectEqual(@as(f32, 70), f.v.findNode(.{ .fx_param = .{ .dev = ids[2], .param = 0 } }).?.rect.w); // reflowed wider
+    // not below the device's minimum
+    const ez2 = f.centre(.{ .dev_resize = ids[2] });
+    try drag(&f, ez2, .{ ez2[0] - 2000, ez2[1] }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(devices_ui.minWidth(&tr_p.devices.items[2]), devices_ui.column(&f.v, L, &f.p, ids[2]).?.w);
+    // double-click: auto again
+    const ez3 = f.centre(.{ .dev_resize = ids[2] });
+    try f.ev(.{ .pointer_down = .{ .x = ez3[0], .y = ez3[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = ez3[0], .y = ez3[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.dev_w.contains(ids[2]));
+    try testing.expectApproxEqAbs(comp.w, devices_ui.column(&f.v, L, &f.p, ids[2]).?.w, 0.01);
+
+    // a wide window: auto devices share it, the chain ends at the rack edge, no scrolling
+    f.v.resize(4000, 900, 2);
+    gpa.free(try f.frame(.{}));
+    L = f.v.layout();
+    try testing.expectApproxEqAbs(@as(f32, 0), devices_ui.maxScroll(&f.v, L, &f.p, tr_p), 0.01);
+    const last = devices_ui.column(&f.v, L, &f.p, ids[5]).?;
+    try testing.expectApproxEqAbs(@as(f32, 4000), last.x + last.w, 0.01);
+    try testing.expectEqual(@as(f32, 0), f.v.rack_scroll);
+
+    // tree: separators, rack, layout header
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    var have = std.StringHashMap(std.json.Value).init(gpa);
+    defer have.deinit();
+    for (parsed.value.object.get("nodes").?.array.items) |n| try have.put(n.object.get("id").?.string, n);
+    var b: [96]u8 = undefined;
+    const bottom = have.get("area.divider.bottom").?;
+    try testing.expectEqualStrings("separator", bottom.object.get("role").?.string);
+    try testing.expectEqual(@as(i64, @intFromFloat(f.v.layout().panel.h)), bottom.object.get("value").?.object.get("size").?.integer);
+    try testing.expect(have.get("area.divider.headers") != null);
+    try testing.expect(have.get(try std.fmt.bufPrint(&b, "arrangement.track.{d}.header.resize", .{tr})) != null);
+    const dr = have.get(try std.fmt.bufPrint(&b, "device_panel.device.{d}.resize", .{ids[3]})).?;
+    try testing.expectEqualStrings("separator", dr.object.get("role").?.string);
+    try testing.expect(dr.object.get("value").?.object.get("auto").?.bool);
+    try testing.expectEqualStrings("scroll_area", have.get("device_panel.rack").?.object.get("role").?.string);
+    const lay = parsed.value.object.get("layout").?.object;
+    try testing.expectEqual(@as(i64, 220), lay.get("header_w").?.integer);
+    try testing.expect(lay.get("bottom_h") != null and lay.get("bottom_collapsed") != null);
+    try testing.expect(parsed.value.object.get("scroll").?.object.get("rack_x") != null);
+}
+
+test "M5 piano roll: its own ruler zooms around the pressed time; double-click fits the clip; + / - over it" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const L = f.v.layout();
+    const P = piano.parts(L);
+    try testing.expect(P.ruler.h > 0 and P.ruler.y + P.ruler.h <= P.grid.y);
+    const rc = f.centre(.pr_ruler);
+    const x0 = P.grid.x + 300;
+    const q0 = zoom.prQuarterAt(&f.v, P, x0);
+    const arr_ppq = f.v.ppq;
+    const pr_ppq0 = f.v.pr.ppq;
+    try drag(f, .{ x0, rc[1] }, .{ x0, rc[1] + 60 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(pr_ppq0 * @exp(@as(f32, 0.6)), f.v.pr.ppq, 0.01);
+    try testing.expectApproxEqAbs(q0, zoom.prQuarterAt(&f.v, P, x0), 1e-3);
+    try testing.expectEqual(arr_ppq, f.v.ppq); // per-area zoom (D27)
+    // double-click: the clip's 4 beats fill the grid
+    try f.ev(.{ .pointer_down = .{ .x = rc[0], .y = rc[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = rc[0], .y = rc[1] } });
+    gpa.free(try f.frame(.{}));
+    const e = piano.tickX(&f.v, P, 4 * tpq);
+    try testing.expect(piano.tickX(&f.v, P, 0) >= P.grid.x and e <= P.grid.x + P.grid.w and e > P.grid.x + P.grid.w - 40);
+    // keys zoom the area under the pointer
+    const pp = f.v.pr.ppq;
+    try f.ev(.{ .pointer_move = .{ .x = P.grid.x + 50, .y = P.grid.y + 50 } });
+    try f.ev(.{ .key = .{ .key = .minus } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(pp / 1.5, f.v.pr.ppq, 0.01);
+    try testing.expectEqual(arr_ppq, f.v.ppq);
+    // tree
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = "piano_roll" });
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "\"piano_roll.ruler\"") != null);
 }

@@ -118,7 +118,7 @@ fn clipBody(v: *const View, L: Layout, ti: usize, c: *const core.Clip) Rect {
 
 /// Where a shape is drawn/edited: the panel graph (device) or a lane area + its time origin.
 fn origin(v: *const View, L: Layout, p: *const core.Project, id: Id) ?Origin {
-    if (p.findDevice(id)) |_| return .{ .area = devices.shaperParts(L).graph, .origin = 0, .device = true };
+    if (p.findDevice(id)) |_| return .{ .area = devices.shaperParts(devices.devLayout(v, L, p, id)).graph, .origin = 0, .device = true };
     if (p.findModulator(id) != null) return .{ .area = automation.modGraph(v, L, p, id) orelse return null, .origin = 0, .device = true };
     const loc = p.findLane(id) orelse return null;
     const lane = p.tracks.items[loc.track].lanes.items[loc.lane];

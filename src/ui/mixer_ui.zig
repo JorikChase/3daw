@@ -47,16 +47,16 @@ pub fn toggleFold(v: *View, group: Id) void {
     if (!v.folded.remove(group)) v.folded.put(v.gpa, group, {}) catch {};
 }
 
-fn foldRect(row: Rect) Rect {
+fn foldRect(row: Rect, hw: f32) Rect {
     // left of the automation "A" toggle (mute.x − 36) and the view-mode chip
-    const H = vw.headerParts(row);
+    const H = vw.headerParts(row, hw);
     return .{ .x = H.mute.x - 56, .y = H.mute.y, .w = 18, .h = 15 };
 }
 
-pub fn sendRect(p: *const core.Project, row: Rect, k: usize) Rect {
+pub fn sendRect(p: *const core.Project, row: Rect, k: usize, hw: f32) Rect {
     var n: usize = 0;
     for (p.tracks.items) |t| n += @intFromBool(t.role == .ret);
-    const avail = Layout.header_w - 30;
+    const avail = hw - 30;
     const w = @min(44, avail / @as(f32, @floatFromInt(@max(n, 1))) - 3);
     return .{ .x = row.x + 12 + @as(f32, @floatFromInt(k)) * (w + 3), .y = row.y + 43, .w = w, .h = 10 };
 }
@@ -83,17 +83,17 @@ pub fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
     }
     switch (tr.role) {
         .group => {
-            const r = foldRect(row);
+            const r = foldRect(row, L.headers.w);
             v.button(e, r, if (v.folded.contains(tr.id)) ">" else "v", false, t.accent, clip);
             v.node(.{ .fold = tr.id }, r, clip);
         },
         .ret => {
-            const r = foldRect(row);
+            const r = foldRect(row, L.headers.w);
             e.rect(r, t.accent_soft, 2, clip);
             e.text(.micro, "RET", r.x + 0.5, r.y + 11, t.accent, clip);
         },
         .main => {
-            const r = Rect{ .x = foldRect(row).x - 8, .y = foldRect(row).y, .w = 26, .h = foldRect(row).h };
+            const r = Rect{ .x = foldRect(row, L.headers.w).x - 8, .y = foldRect(row, L.headers.w).y, .w = 26, .h = foldRect(row, L.headers.w).h };
             e.rect(r, t.accent_soft, 2, clip);
             e.text(.micro, "MAIN", r.x + 1, r.y + 11, t.accent, clip);
         },
@@ -105,7 +105,7 @@ pub fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
     for (p.tracks.items) |*rt| {
         if (rt.role != .ret) continue;
         defer k += 1;
-        const r = sendRect(p, row, k);
+        const r = sendRect(p, row, k, L.headers.w);
         if (r.w < 8) break;
         const sd = sendOf(tr, rt.id);
         e.rect(r, t.surface_inset, t.radius_sm, clip);
@@ -144,7 +144,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
                 if (rt.id == s.ret) break;
                 k += 1;
             };
-            const r = sendRect(p, v.trackRow(L, i), k);
+            const r = sendRect(p, v.trackRow(L, i), k, L.headers.w);
             v.drag = .{ .send = .{ .track = s.track, .ret = s.ret, .x0 = x, .db0 = if (cur) |c| @max(send_min, c.gain_db) else send_min, .w = r.w, .pre = if (cur) |c| c.pre else false } };
         },
         else => return false,

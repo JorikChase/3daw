@@ -98,14 +98,19 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             k.text(k.fmt("{d:.1} dB", .{gr[0]}), .{ .face = .micro, .color = t.text_dim });
         }
     }
-    const grid_h = L.panel.h - Layout.panel_title_h - 44;
+    const grid_h = @max(0, L.panel.h - Layout.panel_title_h - 44);
     const rows: usize = @max(1, @as(usize, @intFromFloat(grid_h / row_h)));
     const cols = (ss.len + rows - 1) / rows;
+    // M5 layout: columns share the device's width (between 160 and col_w each), so a narrower
+    // device keeps every row instead of clipping a column
+    const cw = std.math.clamp((L.panel.w - 24) / @as(f32, @floatFromInt(@max(cols, 1))), 160, col_w);
+    const name_w = @round(cw * 96 / col_w);
+    const bar_w = @round(cw * 70 / col_w);
     k.box(.{ .w = .grow, .h = .fixed, .hv = grid_h, .clip = true });
     defer k.end();
     var i: usize = 0;
     for (0..cols) |_| {
-        k.box(.{ .w = .fixed, .wv = col_w, .h = .grow, .dir = .column });
+        k.box(.{ .w = .fixed, .wv = cw, .h = .grow, .dir = .column });
         defer k.end();
         var r: usize = 0;
         while (r < rows and i < ss.len) : ({
@@ -120,7 +125,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             const disp = F.format(kind, i, x, &buf);
             k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .gap = 4, .cross = .center });
             defer k.end();
-            k.box(.{ .w = .fixed, .wv = 96, .h = .fixed, .hv = row_h - 3, .clip = true, .cross = .center });
+            k.box(.{ .w = .fixed, .wv = name_w, .h = .fixed, .hv = row_h - 3, .clip = true, .cross = .center });
             k.text(s.name, .{ .face = .micro, .color = t.text_secondary });
             k.end();
             k.leaf(.{
@@ -131,7 +136,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
                 .value = k.fmt("{{\"current\":{d:.4},\"real\":{d:.4},\"min\":{d},\"max\":{d},\"unit\":\"{s}\",\"display\":\"{s}\"}}", .{ u, x, s.min, s.max, s.unit, disp }),
                 .actions = "[\"click\",\"drag\",\"scroll\",\"double_click\"]",
                 .w = .fixed,
-                .wv = 70,
+                .wv = bar_w,
                 .h = .fixed,
                 .hv = row_h - 6,
                 .custom = wg.drawBar,

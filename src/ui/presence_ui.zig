@@ -70,7 +70,7 @@ pub fn emitOutlines(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Projec
         }
         if (pr.selected_track) |tid| if (p.trackIndex(tid)) |ti| {
             const row = v.trackRow(L, ti);
-            outline(e, .{ .x = th, .y = row.y + th, .w = Layout.header_w - 1 - 2 * th, .h = row.h - 2 * th }, th, col, L.headers);
+            outline(e, .{ .x = th, .y = row.y + th, .w = L.headers.w - 1 - 2 * th, .h = row.h - 2 * th }, th, col, L.headers);
         };
     }
 }
@@ -285,7 +285,7 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
             const p = v.project orelse return;
             for (v.presence.peers) |pr| if (pr.id == id) if (pr.cursor) |c| if (p.trackIndex(c.track)) |ti| {
                 const L = v.layout();
-                v.scroll_y = @max(0, @as(f32, @floatFromInt(ti)) * L.track_h - L.arr.h / 2);
+                v.scroll_y = @max(0, v.rowTop(L, ti) - L.arr.h / 2);
                 v.scroll_x = @max(0, @as(f32, @floatCast(@as(f64, @floatFromInt(c.tick)) / @as(f64, @floatFromInt(core.time.ticks_per_quarter)))) * v.ppq - L.lanes.w / 3);
             };
         },

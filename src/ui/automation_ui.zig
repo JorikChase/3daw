@@ -49,13 +49,20 @@ pub fn extraHeight(v: *const View, tr: *const core.Track) f32 {
 /// Row tops (content coordinates) for variable-height tracks; `row_top[n]` = content end.
 pub fn computeRows(v: *View, p: *const core.Project) void {
     v.row_top.clearRetainingCapacity();
-    if (v.auto_open.count() == 0 and v.folded.count() == 0) return; // uniform rows: trackRow's fast path
+    v.row_h.clearRetainingCapacity();
+    if (v.auto_open.count() == 0 and v.folded.count() == 0 and v.track_hs.count() == 0) return; // uniform rows: trackRow's fast path
     var y: f32 = 0;
     v.row_top.ensureTotalCapacity(v.gpa, p.tracks.items.len + 1) catch return;
+    v.row_h.ensureTotalCapacity(v.gpa, p.tracks.items.len) catch {
+        v.row_top.clearRetainingCapacity();
+        return;
+    };
     for (p.tracks.items, 0..) |*tr, i| {
         v.row_top.appendAssumeCapacity(y);
+        const h = v.trackH(tr.id); // M5: per-track height (drag the bottom edge)
+        v.row_h.appendAssumeCapacity(h);
         if (@import("mixer_ui.zig").hidden(v, p, i)) continue; // M4: inside a folded group
-        y += v.tok.track_h + extraHeight(v, tr);
+        y += h + extraHeight(v, tr);
     }
     v.row_top.appendAssumeCapacity(y);
 }
@@ -214,7 +221,7 @@ fn pointRect(v: *const View, L: Layout, body: Rect, pt: M.AutoPoint) Rect {
 /// Header "A" toggle (every track) and, when open, the strip and the lanes.
 pub fn emitTrack(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, i: usize, row: Rect) void {
     const t = &v.tok;
-    const H = vw.headerParts(row);
+    const H = vw.headerParts(row, L.headers.w);
     const is_open = isOpen(v, tr.id);
     const a = autoToggleRect(H);
     const has = tr.auto_lanes.items.len > 0 or tr.modulators.items.len > 0;
@@ -238,7 +245,7 @@ fn emitStrip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: 
     const t = &v.tok;
     const s = stripRect(v, L, i);
     if (s.y > L.arr.y + L.arr.h or s.y + s.h < L.arr.y) return;
-    const hdr = Rect{ .x = 0, .y = s.y, .w = Layout.header_w - 1, .h = s.h };
+    const hdr = Rect{ .x = 0, .y = s.y, .w = L.headers.w - 1, .h = s.h };
     e.rect(hdr, tk.mix(t.surface_raised, t.surface_panel, 0.5), 0, L.headers);
     e.rect(.{ .y = s.y, .w = 4, .h = s.h }, tk.withAlpha(tk.fromRgb24(tr.color), 120), 0, L.headers);
     e.text(.micro, "MODULATORS", 12, s.y + 14, t.text_dim, L.headers);
@@ -315,22 +322,22 @@ fn pendingMacro(v: *const View, id: Id, model: f32) f32 {
     return out;
 }
 
-fn laneHeaderParts(lr: Rect) struct { name: Rect, on: Rect, remove: Rect, value: Rect } {
+fn laneHeaderParts(lr: Rect, hw: f32) struct { name: Rect, on: Rect, remove: Rect, value: Rect } {
     return .{
         .on = .{ .x = 12, .y = lr.y + 6, .w = 12, .h = 12 },
-        .name = .{ .x = 30, .y = lr.y + 4, .w = Layout.header_w - 70, .h = 16 },
-        .remove = .{ .x = Layout.header_w - 34, .y = lr.y + 4, .w = 16, .h = 16 },
-        .value = .{ .x = 30, .y = lr.y + 21, .w = Layout.header_w - 70, .h = 14 },
+        .name = .{ .x = 30, .y = lr.y + 4, .w = hw - 70, .h = 16 },
+        .remove = .{ .x = hw - 34, .y = lr.y + 4, .w = 16, .h = 16 },
+        .value = .{ .x = 30, .y = lr.y + 21, .w = hw - 70, .h = 14 },
     };
 }
 
 fn emitLane(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, lane: *const M.AutoLane, lr: Rect) void {
     const t = &v.tok;
-    const hp = laneHeaderParts(lr);
+    const hp = laneHeaderParts(lr, L.headers.w);
     var nb: [64]u8 = undefined;
     var vb: [32]u8 = undefined;
     const sel = v.sel_lane != null and v.sel_lane.? == lane.id;
-    e.rect(.{ .x = 0, .y = lr.y, .w = Layout.header_w - 1, .h = lr.h - 1 / v.scale }, if (sel) t.surface_hover else t.surface_raised, 0, L.headers);
+    e.rect(.{ .x = 0, .y = lr.y, .w = L.headers.w - 1, .h = lr.h - 1 / v.scale }, if (sel) t.surface_hover else t.surface_raised, 0, L.headers);
     e.rect(.{ .y = lr.y, .w = 4, .h = lr.h }, tk.withAlpha(tk.fromRgb24(tr.color), 80), 0, L.headers);
     e.rect(hp.on, t.surface_inset, 6, L.headers);
     e.rect(hp.on.inset(3), if (lane.on) t.accent else t.text_dim, 3, L.headers);
@@ -594,7 +601,7 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
     const is_open = isOpen(v, tr.id);
     const row = v.trackRow(L, ti);
     const rv = View.vis(row, L.arr);
-    try put(w, first, filter, .{ .id = try F(&idb, "{s}.header.automation", .{tid}), .parent = try F(&pidb, "{s}.header", .{tid}), .role = "toggle", .name = "Show automation", .rect = autoToggleRect(vw.headerParts(row)), .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{is_open}), .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = try F(&idb, "{s}.header.automation", .{tid}), .parent = try F(&pidb, "{s}.header", .{tid}), .role = "toggle", .name = "Show automation", .rect = autoToggleRect(vw.headerParts(row, L.headers.w)), .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{is_open}), .actions = "[\"click\"]" });
     // modulators (always listed; bounds only when the strip is open)
     for (tr.modulators.items, 0..) |*m, k| {
         const c = if (is_open) cardRect(v, L, ti, k) else Rect{};

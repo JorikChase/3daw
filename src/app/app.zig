@@ -2070,13 +2070,17 @@ pub const App = struct {
             const on_screen = n.visible and cx >= 0 and cy >= 0 and (n.win_w == 0 or cx < n.win_w) and (n.win_h == 0 or cy < n.win_h);
             if (on_screen) return .{ .hit = id, .x = cx, .y = cy, .scrolled = scrolled };
             if (tries == 4) return error.NotVisible;
-            const arr = (try app.nodeBounds("arrangement")) orelse return error.NotVisible;
+            // M5: devices scroll inside the rack (horizontally), everything else in the arrangement
+            const in_rack = std.mem.startsWith(u8, id, "device_panel.device.");
+            const arr = (try app.nodeBounds(if (in_rack) "device_panel.rack" else "arrangement")) orelse return error.NotVisible;
             const ax = arr.x + arr.w / 2;
             const ay = arr.y + arr.h / 2;
             const dx = if (cx < arr.x or cx >= arr.x + arr.w) cx - ax else 0;
-            const dy = if (cy < arr.y or cy >= arr.y + arr.h) cy - ay else 0;
+            const dy = if (in_rack) 0 else if (cy < arr.y or cy >= arr.y + arr.h) cy - ay else 0;
             if (dx == 0 and dy == 0) return error.NotVisible; // hidden for another reason (e.g. a closed panel)
-            try w.inject(.{ .scroll = .{ .x = ax, .y = ay, .dx = dx, .dy = dy } });
+            // a wheel at the rack centre could land on a parameter (wheel = value), so the rack
+            // offset moves directly; the next frame clamps it
+            if (in_rack) w.view.rack_scroll = @max(0, w.view.rack_scroll + dx) else try w.inject(.{ .scroll = .{ .x = ax, .y = ay, .dx = dx, .dy = dy } });
             app.uiStep();
             const prev = scrolled orelse [2]f32{ 0, 0 };
             scrolled = .{ prev[0] + dx, prev[1] + dy };
@@ -2095,7 +2099,7 @@ pub const App = struct {
         var b: [16]u8 = undefined;
         if (name.len > b.len) return null;
         const n = std.ascii.lowerString(&b, name);
-        const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete } };
+        const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete }, .{ "=", ui.Key.equal }, .{ "+", ui.Key.equal }, .{ "plus", ui.Key.equal }, .{ "-", ui.Key.minus } };
         if (n.len == 1 and n[0] >= '0' and n[0] <= '9') {
             var db: [8]u8 = undefined;
             const dn = std.fmt.bufPrint(&db, "digit{c}", .{n[0]}) catch return null;

@@ -122,6 +122,24 @@ fn onScroll(self: id, _: SEL, ev: id) callconv(.c) void {
     } });
 }
 
+fn onMagnify(self: id, _: SEL, ev: id) callconv(.c) void {
+    const p = evPoint(self, ev);
+    push(.{ .magnify = .{ .x = p[0], .y = p[1], .amount = @floatCast(msg(f64, ev, "magnification", .{})) } });
+}
+
+var cursor_shown: T.Cursor = .arrow;
+/// Show a resize cursor over dividers (set every frame while not the arrow: AppKit resets it).
+pub fn setCursor(c: T.Cursor) void {
+    if (c == .arrow and cursor_shown == .arrow) return;
+    cursor_shown = c;
+    const name: [*:0]const u8 = switch (c) {
+        .arrow => "arrowCursor",
+        .resize_ew => "resizeLeftRightCursor",
+        .resize_ns => "resizeUpDownCursor",
+    };
+    msg(void, msg(id, cls("NSCursor"), name, .{}), "set", .{});
+}
+
 /// macOS virtual key codes (physical keys, layout-independent).
 fn mapKey(code: u16) T.Key {
     return switch (code) {
@@ -146,6 +164,9 @@ fn mapKey(code: u16) T.Key {
         21 => .digit4,
         23 => .digit5,
         22 => .digit6,
+        24, 69 => .equal, // =/+ and keypad +
+        27, 78 => .minus, // - and keypad -
+        48 => .tab,
         3 => .f,
         53 => .escape,
         36, 76 => .enter,
@@ -268,6 +289,7 @@ fn registerClasses() void {
     add(v, "mouseUp:", @ptrCast(&onMouseUp), "v@:@");
     add(v, "mouseMoved:", @ptrCast(&onMouseMoved), "v@:@"); // hover (⌘K chips reveal, presence)
     add(v, "scrollWheel:", @ptrCast(&onScroll), "v@:@");
+    add(v, "magnifyWithEvent:", @ptrCast(&onMagnify), "v@:@");
     add(v, "keyDown:", @ptrCast(&onKeyDown), "v@:@");
     add(v, "acceptsFirstResponder", @ptrCast(&yes), "c@:");
     add(v, "acceptsFirstMouse:", @ptrCast(&yesWithArg), "c@:@");

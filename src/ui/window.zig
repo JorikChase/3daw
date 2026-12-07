@@ -230,6 +230,7 @@ const GpuWindow = struct {
         w.view.resize(sz.w, sz.h, sz.scale);
         w.syncMedia(p);
         const reqs = w.view.update(p, status, presence);
+        objc.setCursor(w.view.cursor());
         const t1 = gpu_mod.nowNs();
         w.last = w.gpu.render(w.view.drawList(), w.clear);
         w.last_cpu_ms = @as(f64, @floatFromInt(t1 - t0 + w.last.encode_ns + w.last.submit_ns + w.last.present_ns)) / 1e6;

@@ -6,6 +6,11 @@
 //! the same elements, so `ui_click` by id and the tree stay identical.
 //! `shaperParts` / `pluginParts` / `view.deviceParts` remain the geometry the interaction code
 //! uses; the kit layout reproduces them exactly (asserted in view_test).
+//! M5 layout (docs/m5/layout.md): every device of the selected track is shown side by side in
+//! a horizontally scrolling rack. A device is "auto" (shares the rack width by its default
+//! width, never below its minimum) until its right edge is dragged; then it keeps that width
+//! (double-click the edge: auto again). The parts functions take `devLayout(…)`, a Layout whose
+//! `panel` is that device's column, so each body reflows to its own width.
 const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
@@ -68,6 +73,153 @@ pub fn pageSize(grid: Rect) u32 {
     return rowsPerColumn(grid) * @max(1, @as(u32, @intFromFloat(grid.w / col_w)));
 }
 
+// ------------------------------------------------------------------ rack geometry (M5)
+
+/// Hairline between devices.
+pub const sep_w: f32 = 1;
+pub const dev_w_max: f32 = 4000;
+pub const clip_bar_h: f32 = 22;
+
+fn hasPanel(v: *const View, d: *const core.Device) bool {
+    return d.kind == .plugin and v.panels.get(d.plugin.uid.slice()) != null;
+}
+
+/// Width a device starts from (its share of a wide rack is proportional to this).
+pub fn defaultWidth(v: *const View, d: *const core.Device) f32 {
+    return switch (d.kind) {
+        .eq => 680,
+        .shaper => 460,
+        .plugin => if (hasPanel(v, d)) 560 else 520,
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => 24 + 2 * fxui.col_w,
+    };
+}
+
+/// Smallest usable width: every control of the body still fits.
+pub fn minWidth(d: *const core.Device) f32 {
+    return switch (d.kind) {
+        .eq => 430,
+        .shaper => 400,
+        .plugin => 360,
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => 260,
+    };
+}
+
+fn clipBarH(v: *const View, p: *const core.Project) f32 {
+    const cid = v.sel_clip orelse return 0;
+    return if (p.findClip(cid) != null) clip_bar_h else 0;
+}
+
+/// The track whose devices the rack shows.
+pub fn rackTrack(v: *const View, p: *const core.Project) ?*const core.Track {
+    const ti = p.trackIndex(v.sel_track orelse return null) orelse return null;
+    return &p.tracks.items[ti];
+}
+
+/// The rack row: below the panel title (and the clip bar), full width.
+pub fn rackRect(v: *const View, L: Layout, p: *const core.Project) Rect {
+    const y = L.panel.y + Layout.panel_title_h + clipBarH(v, p);
+    return .{ .x = L.panel.x, .y = y, .w = L.panel.w, .h = @max(0, L.panel.y + L.panel.h - y) };
+}
+
+/// Widths of a track's devices (unscrolled), written to `out` (first `out.len` devices).
+pub fn widths(v: *const View, L: Layout, p: *const core.Project, tr: *const core.Track, out: []f32) []f32 {
+    const n = @min(out.len, tr.devices.items.len);
+    if (n == 0) return out[0..0];
+    const avail = rackRect(v, L, p).w - sep_w * @as(f32, @floatFromInt(n - 1));
+    var fixed: f32 = 0;
+    var basis: f32 = 0;
+    for (tr.devices.items[0..n]) |*d| {
+        if (v.dev_w.get(d.id)) |w| fixed += std.math.clamp(w, minWidth(d), dev_w_max) else basis += defaultWidth(v, d);
+    }
+    const k = if (basis > 0) @max(0, avail - fixed) / basis else 0;
+    for (tr.devices.items[0..n], 0..) |*d, i| {
+        out[i] = if (v.dev_w.get(d.id)) |w|
+            std.math.clamp(w, minWidth(d), dev_w_max)
+        else
+            std.math.clamp(@floor(defaultWidth(v, d) * k), minWidth(d), dev_w_max);
+    }
+    // auto devices take the rounding rest so a fitting chain ends exactly at the rack edge
+    if (basis > 0) {
+        var sum: f32 = 0;
+        for (out[0..n]) |w| sum += w;
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            if (v.dev_w.get(tr.devices.items[i].id) != null) continue;
+            const rest = avail - sum;
+            if (rest > 0) out[i] += rest;
+            break;
+        }
+    }
+    return out[0..n];
+}
+
+pub const max_chain = 64;
+
+/// Total width of the chain (devices + hairlines).
+pub fn contentW(v: *const View, L: Layout, p: *const core.Project, tr: *const core.Track) f32 {
+    var buf: [max_chain]f32 = undefined;
+    const ws = widths(v, L, p, tr, &buf);
+    var sum: f32 = 0;
+    for (ws) |w| sum += w;
+    if (ws.len > 1) sum += sep_w * @as(f32, @floatFromInt(ws.len - 1));
+    return sum;
+}
+
+pub fn maxScroll(v: *const View, L: Layout, p: *const core.Project, tr: *const core.Track) f32 {
+    return @max(0, contentW(v, L, p, tr) - rackRect(v, L, p).w);
+}
+
+/// Window x and width of device `dev`'s column (after the rack scroll), or null.
+pub fn column(v: *const View, L: Layout, p: *const core.Project, dev: Id) ?struct { x: f32, w: f32, idx: usize } {
+    const tr = rackTrack(v, p) orelse return null;
+    var buf: [max_chain]f32 = undefined;
+    const ws = widths(v, L, p, tr, &buf);
+    var x = rackRect(v, L, p).x - v.rack_scroll;
+    for (ws, 0..) |w, i| {
+        if (tr.devices.items[i].id == dev) return .{ .x = x, .w = w, .idx = i };
+        x += w + sep_w;
+    }
+    return null;
+}
+
+/// `L` with `panel` = the device's column (title row height included above the rack row), so
+/// `deviceParts` / `shaperParts` / `pluginParts` and the bodies work per device. `L` itself
+/// when the device is not in the rack.
+pub fn devLayout(v: *const View, L: Layout, p: *const core.Project, dev: Id) Layout {
+    const c = column(v, L, p, dev) orelse return L;
+    const r = rackRect(v, L, p);
+    var out = L;
+    out.panel = .{ .x = c.x, .y = r.y - Layout.panel_title_h, .w = c.w, .h = r.h + Layout.panel_title_h };
+    return out;
+}
+
+/// Right-edge grab zone of a device (drag = width, double-click = auto).
+pub fn resizeRect(v: *const View, L: Layout, p: *const core.Project, dev: Id) ?Rect {
+    const c = column(v, L, p, dev) orelse return null;
+    const r = rackRect(v, L, p);
+    const e = v.tok.hit_edge;
+    return .{ .x = c.x + c.w + sep_w / 2 - e / 2, .y = r.y, .w = e, .h = r.h };
+}
+
+/// Scroll the rack so the selected device is in view (once per selection), and clamp.
+fn reveal(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) void {
+    if (v.rack_track == null or v.rack_track.? != tr.id) {
+        v.rack_track = tr.id;
+        v.rack_scroll = 0;
+        v.rack_revealed = null;
+    }
+    if (v.sel_device) |sd| if (v.rack_revealed == null or v.rack_revealed.? != sd) {
+        v.rack_revealed = sd;
+        if (column(v, L, p, sd)) |c| {
+            const r = rackRect(v, L, p);
+            if (c.x + c.w > r.x + r.w) v.rack_scroll += @min(c.x + c.w - (r.x + r.w), c.x - r.x);
+            if (c.x < r.x) v.rack_scroll -= r.x - c.x;
+        }
+    };
+    v.rack_scroll = std.math.clamp(v.rack_scroll, 0, maxScroll(v, L, p, tr));
+}
+
 // ------------------------------------------------------------------ panel
 
 pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
@@ -75,32 +227,86 @@ pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     const k = &v.lk;
     e.rect(.{ .y = L.panel.y - 1, .w = L.w, .h = 1 }, t.line_divider, 0, .{ .w = L.w, .h = L.h });
     _ = k.begin(L.panel, L.panel);
+    const rack = rackRect(v, L, p);
+    var chain: ?*const core.Track = null;
     {
         k.box(.{ .id = "device_panel", .tag = .device_panel, .role = "panel", .name = "Devices", .dir = .column, .w = .grow, .h = .grow, .bg = t.surface_panel });
         defer k.end();
-        const ti = if (v.sel_track) |id| p.trackIndex(id) else null;
-        if (ti == null) {
+        if (rackTrack(v, p)) |tr| {
+            title(v, tr);
+            if (!v.bottom_collapsed) {
+                clipWarpBar(v, p);
+                if (tr.devices.items.len == 0) {
+                    k.box(.{ .w = .grow, .h = .grow, .pad = .{ .l = 44, .t = 18 } });
+                    k.text("No devices on this track: add one above, or with Cmd+K", .{ .face = .sm, .color = t.text_dim });
+                    k.end();
+                } else {
+                    reveal(v, L, p, tr);
+                    chain = tr;
+                    rackBody(v, L, p, tr);
+                }
+            }
+        } else {
             k.box(.{ .w = .grow, .h = .fixed, .hv = Layout.panel_title_h, .bg = t.area_header, .pad = .{ .l = 12 }, .cross = .center });
             k.text("Select a track to see its devices", .{ .face = .sm, .color = t.text_dim });
             k.end();
-        } else {
-            const tr = &p.tracks.items[ti.?];
-            title(v, tr);
-            clipWarpBar(v, p);
-            if (v.selectedDevice(p)) |sel| switch (sel.dev.kind) {
-                .eq => eqBody(v, L, p, tr, sel.dev),
-                .shaper => shaperBody(v, L, p, tr, sel.dev),
-                .plugin => pluginBody(v, L, tr, sel.dev),
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune => fxBody(v, L, p, tr, sel.dev),
-            } else {
-                k.box(.{ .w = .grow, .h = .grow, .pad = .{ .l = 44, .t = 18 } });
-                k.text("No devices on this track: add one above, or with Cmd+K", .{ .face = .sm, .color = t.text_dim });
-                k.end();
-            }
         }
     }
     k.finish();
     k.emit(e, v.kitSink());
+    const tr = chain orelse return;
+    // hairlines between devices, the selected device's top edge, the clipped edges (no
+    // scrollbar chrome: a line in the accent tint says "more this way")
+    var buf: [max_chain]f32 = undefined;
+    const ws = widths(v, L, p, tr, &buf);
+    var x = rack.x - v.rack_scroll;
+    const sel = v.selectedDevice(p);
+    for (ws, 0..) |w, i| {
+        const d = &tr.devices.items[i];
+        if (sel != null and sel.?.dev.id == d.id) e.rect(.{ .x = x, .y = rack.y, .w = w, .h = 1 }, t.accent, 0, rack);
+        e.rect(.{ .x = x + w, .y = rack.y, .w = sep_w, .h = rack.h }, t.line_divider, 0, rack);
+        if (resizeRect(v, L, p, d.id)) |rr| {
+            v.node(.{ .dev_resize = d.id }, rr, rack);
+            if (v.dividerActive(.{ .dev_resize = d.id })) e.rect(.{ .x = x + w, .y = rack.y, .w = 1, .h = rack.h }, t.accent, 0, rack);
+        }
+        x += w + sep_w;
+    }
+    const edge = tk.withAlpha(t.accent, 150);
+    if (v.rack_scroll > 0.5) e.rect(.{ .x = rack.x, .y = rack.y, .w = 1, .h = rack.h }, edge, 0, rack);
+    if (v.rack_scroll < maxScroll(v, L, p, tr) - 0.5) e.rect(.{ .x = rack.x + rack.w - 1, .y = rack.y, .w = 1, .h = rack.h }, edge, 0, rack);
+}
+
+/// Every device side by side in one clipped, horizontally scrolled row (`device_panel.rack`).
+fn rackBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) void {
+    const k = &v.lk;
+    var buf: [max_chain]f32 = undefined;
+    const ws = widths(v, L, p, tr, &buf);
+    const rack = rackRect(v, L, p);
+    k.box(.{
+        .id = "device_panel.rack",
+        .tag = .rack,
+        .role = "scroll_area",
+        .name = "Device rack",
+        .value = k.fmt("{{\"scroll_x\":{d:.1},\"content_w\":{d:.1},\"view_w\":{d:.1}}}", .{ v.rack_scroll, contentW(v, L, p, tr), rack.w }),
+        .actions = "[\"scroll\",\"drag\"]",
+        .w = .grow,
+        .h = .grow,
+        .gap = sep_w,
+        .clip = true,
+        .scroll = .{ v.rack_scroll, 0 },
+    });
+    defer k.end();
+    for (ws, 0..) |w, i| {
+        const d = &tr.devices.items[i];
+        const DL = devLayout(v, L, p, d.id);
+        const box: LK.Opts = .{ .w = .fixed, .wv = w, .h = .fixed, .hv = rack.h, .clip = true, .tag = .{ .device_body = d.id } };
+        switch (d.kind) {
+            .eq => eqBody(v, DL, p, tr, d, box),
+            .shaper => shaperBody(v, DL, p, tr, d, box),
+            .plugin => pluginBody(v, DL, tr, d, box),
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune => fxBody(v, DL, p, tr, d, box),
+        }
+    }
 }
 
 fn title(v: *View, tr: *const core.Track) void {
@@ -156,10 +362,17 @@ fn title(v: *View, tr: *const core.Track) void {
     k.text(tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
 }
 
-fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, o: LK.Opts) []const u8 {
+fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, col: LK.Opts, o: LK.Opts) []const u8 {
     const k = &v.lk;
     const did = k.fmt("device_panel.device.{d}", .{d.id});
     var opts = o;
+    opts.w = col.w;
+    opts.wv = col.wv;
+    opts.h = col.h;
+    opts.hv = col.hv;
+    opts.clip = col.clip;
+    opts.tag = col.tag;
+    opts.actions = "[\"click\",\"drag\"]";
     opts.id = did;
     opts.role = "device";
     opts.name = deviceName(d);
@@ -213,12 +426,12 @@ fn bandHasGain(kd: core.project.EqBandKind) bool {
     return kd == .bell or kd == .low_shelf or kd == .high_shelf;
 }
 
-fn eqBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device) void {
+fn eqBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, column_opts: LK.Opts) void {
     const t = &v.tok;
     const k = &v.lk;
     const body_h = L.panel.h - Layout.panel_title_h;
     // geometry == view.deviceParts: graph at (+44, +10), list 300 wide at the right, 12 apart
-    const did = deviceBox(v, tr, dev, .{ .w = .grow, .h = .grow, .pad = .{ .l = 44, .r = 8, .t = 8 }, .gap = 12 });
+    const did = deviceBox(v, tr, dev, column_opts, .{ .pad = .{ .l = 44, .r = 8, .t = 8 }, .gap = 12 });
     defer k.end();
     {
         k.box(.{ .w = .grow, .min_w = 60, .h = .grow, .dir = .column, .pad = .{ .t = 2 } });
@@ -318,12 +531,12 @@ fn chip(k: *LK, t: *const tk.Tokens, o: LK.Opts, label: []const u8, on: bool, co
     k.text(label, .{ .face = .micro, .color = if (on) tk.rgba(0, 0, 0, 255) else t.text_primary });
 }
 
-fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device) void {
+fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, col: LK.Opts) void {
     const t = &v.tok;
     const k = &v.lk;
     const s = shaper.pendingShape(v, dev.id, dev.shape);
     // geometry == shaperParts: chips at +12, depth at +130, phase at +262, graph 28 below
-    const did = deviceBox(v, tr, dev, .{ .w = .grow, .h = .grow, .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 10 });
+    const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 10 });
     defer k.end();
     {
         k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .cross = .center });
@@ -348,7 +561,7 @@ fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track
         .actions = "[\"click\"]",
         .w = .grow,
         .h = .fixed,
-        .hv = L.panel.h - Layout.panel_title_h - 44,
+        .hv = @max(0, L.panel.h - Layout.panel_title_h - 44),
         .custom = drawShape,
         .custom_ctx = k.keep(ShapeCtx, .{ .v = v, .dev = dev, .p = p }),
     });
@@ -375,25 +588,28 @@ fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track
 
 // ------------------------------------------------------------------ plugin
 
-fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Device) void {
+fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Device, col: LK.Opts) void {
     const t = &v.tok;
     const k = &v.lk;
     const pl = &dev.plugin;
     // geometry == pluginParts: sandbox/editor at the right of the first row, grid 30 below
-    const did = deviceBox(v, tr, dev, .{ .w = .grow, .h = .grow, .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 12 });
+    const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 12 });
     defer k.end();
     {
         k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .gap = 8, .cross = .center });
         defer k.end();
-        k.text(deviceName(dev), .{ .face = .sm, .color = t.text_primary });
-        k.text(k.fmt("{s}  {s}{s}", .{ @tagName(pl.format), pl.uid.slice(), if (pl.state_path.len > 0) "  (state saved)" else "" }), .{ .face = .micro, .color = t.text_dim });
-        k.leaf(.{ .w = .grow });
+        { // M5: name + format clip in a narrow device; the buttons keep their place at the right
+            k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .gap = 8, .cross = .center, .clip = true });
+            defer k.end();
+            k.text(deviceName(dev), .{ .face = .sm, .color = t.text_primary });
+            k.text(k.fmt("{s}  {s}{s}", .{ @tagName(pl.format), pl.uid.slice(), if (pl.state_path.len > 0) "  (state saved)" else "" }), .{ .face = .micro, .color = t.text_dim });
+        }
         if (v.panels.get(pl.uid.slice()) == null and v.plugin_params != null)
             wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.save_panel", .{did}), .tag = .{ .save_panel = dev.id }, .role = "button", .name = "Save as panel", .actions = "[\"click\"]", .w = .fixed, .wv = 92, .h = .fixed, .hv = 18 }, "Save as panel", false, t.accent);
         wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.sandbox", .{did}), .tag = .{ .plugin_sandbox = dev.id }, .role = "toggle", .name = "Sandbox", .states = k.fmt(",\"checked\":{}", .{pl.sandbox}), .actions = "[\"click\"]", .w = .fixed, .wv = 70, .h = .fixed, .hv = 18 }, "Sandbox", pl.sandbox, t.state_warn);
         wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.open_editor", .{did}), .tag = .{ .plugin_editor = dev.id }, .role = "button", .name = "Open editor", .value = k.fmt("{{\"format\":\"{s}\",\"uid\":\"{s}\"}}", .{ @tagName(pl.format), pl.uid.slice() }), .actions = "[\"click\"]", .w = .fixed, .wv = 130, .h = .fixed, .hv = 18 }, "Open editor", false, t.accent);
     }
-    const grid_h = L.panel.h - Layout.panel_title_h - 44;
+    const grid_h = @max(0, L.panel.h - Layout.panel_title_h - 44);
     if (v.dock_dev != null and v.dock_dev.? == dev.id and !pl.sandbox) { // D54: the app hosts the editor's NSView here
         k.box(.{ .id = k.fmt("{s}.editor", .{did}), .tag = .{ .editor_area = dev.id }, .role = "editor", .name = "Plugin editor", .value = "{\"docked\":true}", .w = .grow, .h = .fixed, .hv = grid_h, .bg = tk.rgba(0, 0, 0, 255), .radius = t.radius_sm, .main = .center, .cross = .center });
         defer k.end();
@@ -462,8 +678,8 @@ fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Devic
 
 // ------------------------------------------------------------------ M5 FX
 
-fn fxBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device) void {
-    const did = deviceBox(v, tr, dev, .{ .w = .grow, .h = .grow, .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 12 });
+fn fxBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, col: LK.Opts) void {
+    const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 12 });
     defer v.lk.end();
     fxui.body(v, L, p, tr, dev, did);
 }

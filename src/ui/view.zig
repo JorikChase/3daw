@@ -24,6 +24,8 @@ const presence = @import("presence_ui.zig");
 const devices = @import("devices_ui.zig");
 const fxui = @import("fx_ui.zig");
 pub const piano = @import("piano_ui.zig");
+pub const areas = @import("areas_ui.zig");
+pub const zoom = @import("zoom_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
 /// switches between the device panel and the piano roll.
@@ -169,6 +171,13 @@ pub const Target = union(enum) {
     piano_note_r: Id,
     piano_vel: Id,
     piano_vel_lane,
+    // M5 layout (areas_ui.zig, zoom_ui.zig)
+    divider: areas.Divider,
+    track_resize: Id,
+    dev_resize: Id,
+    device_body: Id,
+    rack,
+    pr_ruler,
 };
 
 pub const Node = struct { target: Target, rect: Rect, clip: Rect };
@@ -190,7 +199,10 @@ pub const Layout = struct {
 
     pub const top_h: f32 = 40;
     pub const ruler_h: f32 = 22;
-    pub const header_w: f32 = 220;
+    /// Default track-header column width (the user drags it, `View.header_w`).
+    pub const header_w_default: f32 = 220;
+    pub const header_w_min: f32 = 150;
+    pub const header_w_max: f32 = 600;
     pub const panel_title_h: f32 = 22;
     pub const add_row_h: f32 = 26;
 
@@ -200,19 +212,28 @@ pub const Layout = struct {
 
     /// Same workspace with a bottom area `panel_h` tall (M4: the piano roll wants more room).
     pub fn computeWith(w: f32, h: f32, panel_h: f32, t: *const tk.Tokens) Layout {
+        return computeFull(w, h, panel_h, header_w_default, t.track_h, t);
+    }
+
+    /// The workspace with the user's sizes (docs/m5/layout.md): bottom area height, header
+    /// column width and the default track height. Every size is view state, not project state.
+    pub fn computeFull(w: f32, h: f32, panel_h: f32, header_w: f32, track_h: f32, t: *const tk.Tokens) Layout {
+        _ = t;
         const arr_y = top_h + ruler_h;
-        const arr_h = @max(0, h - arr_y - panel_h - 1);
+        const ph = std.math.clamp(panel_h, 0, @max(0, h - arr_y - 1));
+        const arr_h = @max(0, h - arr_y - ph - 1);
+        const hw = std.math.clamp(header_w, 0, w);
         const arr = Rect{ .x = 0, .y = arr_y, .w = w, .h = arr_h };
         return .{
             .w = w,
             .h = h,
             .top = .{ .x = 0, .y = 0, .w = w, .h = top_h },
-            .ruler = .{ .x = header_w, .y = top_h, .w = @max(0, w - header_w), .h = ruler_h },
+            .ruler = .{ .x = hw, .y = top_h, .w = @max(0, w - hw), .h = ruler_h },
             .arr = arr,
-            .headers = .{ .x = 0, .y = arr_y, .w = header_w, .h = arr_h },
-            .lanes = .{ .x = header_w, .y = arr_y, .w = @max(0, w - header_w), .h = arr_h },
-            .panel = .{ .x = 0, .y = h - panel_h, .w = w, .h = panel_h },
-            .track_h = t.track_h,
+            .headers = .{ .x = 0, .y = arr_y, .w = hw, .h = arr_h },
+            .lanes = .{ .x = hw, .y = arr_y, .w = @max(0, w - hw), .h = arr_h },
+            .panel = .{ .x = 0, .y = h - ph, .w = w, .h = ph },
+            .track_h = track_h,
         };
     }
 };
@@ -241,17 +262,20 @@ pub fn transportRects(L: Layout) TransportRects {
 
 pub const HeaderParts = struct { row: Rect, name: Rect, mute: Rect, solo: Rect, arm: Rect, gain: Rect, pan: Rect, meter: Rect };
 
-pub fn headerParts(row: Rect) HeaderParts {
-    const bx = row.x + Layout.header_w - 84;
+/// Parts of a track header `hw` wide (the user can drag the column, D27).
+pub fn headerParts(row: Rect, hw: f32) HeaderParts {
+    const bx = row.x + hw - 84;
+    const avail = @max(0, hw - 40); // gain + pan share what the name row leaves (180 at 220)
+    const gw = @round(avail * 116 / 180);
     return .{
         .row = row,
-        .name = .{ .x = row.x + 12, .y = row.y + 4, .w = Layout.header_w - 104, .h = 16 },
+        .name = .{ .x = row.x + 12, .y = row.y + 4, .w = @max(0, hw - 104), .h = 16 },
         .mute = .{ .x = bx, .y = row.y + 5, .w = 20, .h = 15 },
         .solo = .{ .x = bx + 22, .y = row.y + 5, .w = 20, .h = 15 },
         .arm = .{ .x = bx + 44, .y = row.y + 5, .w = 20, .h = 15 },
-        .gain = .{ .x = row.x + 12, .y = row.y + 26, .w = 116, .h = 14 },
-        .pan = .{ .x = row.x + 136, .y = row.y + 26, .w = 56, .h = 14 },
-        .meter = .{ .x = row.x + Layout.header_w - 12, .y = row.y + 4, .w = 6, .h = @max(4, row.h - 8) },
+        .gain = .{ .x = row.x + 12, .y = row.y + 26, .w = gw, .h = 14 },
+        .pan = .{ .x = row.x + 12 + gw + 8, .y = row.y + 26, .w = @max(0, avail - gw - 8), .h = 14 },
+        .meter = .{ .x = row.x + hw - 12, .y = row.y + 4, .w = 6, .h = @max(4, row.h - 8) },
     };
 }
 
@@ -368,6 +392,13 @@ const Drag = union(enum) {
     pr_resize: struct { x0: f32, last: Tick, anchor: Id },
     pr_vel: struct { lane: Rect, anchor: Id, last: f32 },
     pr_box: struct { x0: f32, y0: f32, x1: f32, y1: f32 },
+    // M5 layout
+    divider: struct { which: areas.Divider, p0: f32, size0: f32, moved: bool, was_collapsed: bool, h_before: ?f32 },
+    track_resize: struct { track: Id, y0: f32, h0: f32 },
+    dev_resize: struct { dev: Id, x0: f32, w0: f32 },
+    rack_pan: struct { x0: f32, s0: f32 },
+    ruler_zoom: struct { x0: f32, y0: f32, at: f64, ppq0: f32, moved: bool },
+    pr_ruler_zoom: struct { x0: f32, y0: f32, at: f64, ppq0: f32, moved: bool },
 };
 
 pub const Dialog = enum { none, share, join };
@@ -454,6 +485,31 @@ pub const View = struct {
     bottom: Bottom = .devices,
     pr: piano.State = .{},
 
+    // ---- M5 layout (docs/m5/layout.md): sizes are per-user view state, never in the project.
+    // No prefs file exists yet, so they last for the session.
+    /// Bottom-area height per editor (null = the editor's default).
+    bottom_h: [2]?f32 = .{ null, null },
+    /// Bottom area collapsed to its header strip (drag below `collapse_at`, Shift+Tab).
+    bottom_collapsed: bool = false,
+    /// Track-header column width.
+    header_w: f32 = Layout.header_w_default,
+    /// Scale of the default track height (Option+wheel over the headers).
+    track_scale: f32 = 1,
+    /// Per-track main-row height (dragging a track's bottom edge).
+    track_hs: std.AutoHashMapUnmanaged(Id, f32) = .empty,
+    /// Main-row height per track index, filled by `automation.computeRows` with `row_top`.
+    row_h: std.ArrayList(f32) = .empty,
+    /// Device width in the rack (dragging its right edge).
+    dev_w: std.AutoHashMapUnmanaged(Id, f32) = .empty,
+    /// Horizontal scroll of the device rack.
+    rack_scroll: f32 = 0,
+    /// The selected device the rack last scrolled into view.
+    rack_revealed: ?Id = null,
+    /// Track the rack scroll belongs to (another track starts at 0).
+    rack_track: ?Id = null,
+    /// Hit target under the pointer when nothing is dragged (divider highlight + cursor).
+    hover: Target = .none,
+
     pub const max_instances = 400_000;
 
     pub fn init(gpa: std.mem.Allocator, tok: tk.Tokens) !View {
@@ -489,6 +545,9 @@ pub const View = struct {
         v.auto_open.deinit(v.gpa);
         v.folded.deinit(v.gpa);
         v.row_top.deinit(v.gpa);
+        v.row_h.deinit(v.gpa);
+        v.track_hs.deinit(v.gpa);
+        v.dev_w.deinit(v.gpa);
         v.param_vals.deinit(v.gpa);
         v.mod_vals.deinit(v.gpa);
         v.pr.deinit(v.gpa);
@@ -549,8 +608,58 @@ pub const View = struct {
     }
 
     pub fn layout(v: *const View) Layout {
-        if (v.bottom == .piano) return Layout.computeWith(v.w, v.h, @max(v.tok.device_h + Layout.panel_title_h, @round(v.h * 0.45)), &v.tok);
-        return Layout.compute(v.w, v.h, &v.tok);
+        return Layout.computeFull(v.w, v.h, v.bottomH(), v.header_w, v.trackHDefault(), &v.tok);
+    }
+
+    // ------------------------------------------------------------------ M5 sizes
+
+    /// Below this height a dragged bottom area collapses to its header strip.
+    pub const collapse_at: f32 = 72;
+    pub const track_h_max: f32 = 400;
+
+    /// Default bottom-area height of the current editor (M4: the piano roll wants ~45 %).
+    pub fn bottomDefault(v: *const View) f32 {
+        const dev = v.tok.device_h + Layout.panel_title_h;
+        return if (v.bottom == .piano) @max(dev, @round(v.h * 0.45)) else dev;
+    }
+    pub fn bottomMax(v: *const View) f32 {
+        return @max(Layout.panel_title_h, v.h - Layout.top_h - Layout.ruler_h - 1);
+    }
+    /// Effective bottom-area height (header strip when collapsed).
+    pub fn bottomH(v: *const View) f32 {
+        if (v.bottom_collapsed) return Layout.panel_title_h;
+        const want = v.bottom_h[@intFromEnum(v.bottom)] orelse v.bottomDefault();
+        return std.math.clamp(want, Layout.panel_title_h, v.bottomMax());
+    }
+    pub fn trackHDefault(v: *const View) f32 {
+        return std.math.clamp(@round(v.tok.track_h * v.track_scale), v.tok.track_h_min, track_h_max);
+    }
+    /// Main-row height of a track (its own size, else the scaled default).
+    pub fn trackH(v: *const View, id: Id) f32 {
+        return v.track_hs.get(id) orelse v.trackHDefault();
+    }
+    /// A divider target is under the pointer or being dragged (accent highlight).
+    pub fn dividerActive(v: *const View, target: Target) bool {
+        const dragged: Target = switch (v.drag) {
+            .divider => |d| .{ .divider = d.which },
+            .track_resize => |d| .{ .track_resize = d.track },
+            .dev_resize => |d| .{ .dev_resize = d.dev },
+            .none => v.hover,
+            else => .none,
+        };
+        return std.meta.eql(dragged, target);
+    }
+
+    /// Mouse cursor the window should show (resize cursors over dividers).
+    pub fn cursor(v: *const View) T.Cursor {
+        return areas.cursor(v);
+    }
+
+    pub fn toggleBottom(v: *View) void {
+        v.bottom_collapsed = !v.bottom_collapsed;
+        if (!v.bottom_collapsed) if (v.bottom_h[@intFromEnum(v.bottom)]) |h| if (h < collapse_at) {
+            v.bottom_h[@intFromEnum(v.bottom)] = null;
+        };
     }
 
     // ------------------------------------------------------------------ time/geometry
@@ -566,12 +675,17 @@ pub const View = struct {
     }
     pub fn snap(v: *const View, t: Tick, mods: T.Mods) Tick {
         if (mods.cmd) return t;
-        const grid: Tick = if (v.ppq < 6) tpq * 4 else if (v.ppq > 80) @divTrunc(tpq, 4) else tpq;
+        const grid = zoom.gridTicks(v.ppq, v.beatsPerBar());
         return @divFloor(t + @divFloor(grid, 2), grid) * grid;
+    }
+    fn beatsPerBar(v: *const View) u32 {
+        const p = v.project orelse return 4;
+        return @max(1, p.beats_per_bar);
     }
 
     pub fn trackRow(v: *const View, L: Layout, i: usize) Rect {
-        return .{ .x = 0, .y = L.arr.y + v.rowTop(L, i) - v.scroll_y, .w = L.w, .h = L.track_h };
+        const h = if (i < v.row_h.items.len) v.row_h.items[i] else L.track_h;
+        return .{ .x = 0, .y = L.arr.y + v.rowTop(L, i) - v.scroll_y, .w = L.w, .h = h };
     }
     /// Content-space top of track `i` (variable when automation is shown, M3).
     pub fn rowTop(v: *const View, L: Layout, i: usize) f32 {
@@ -796,16 +910,18 @@ pub const View = struct {
             },
             .pointer_move => |e| {
                 v.pointer = .{ e.x, e.y };
+                if (v.drag == .none) v.hover = v.hitTest(e.x, e.y);
                 if (v.pal.open) palette.hover(v, L, e.x, e.y);
                 v.pointerDrag(L, p, e.x, e.y, e.mods);
             },
             .pointer_up => |e| {
                 v.pointerDrag(L, p, e.x, e.y, e.mods);
-                v.pointerUp(L, p, e.x, e.y);
+                v.pointerUp(L, p, e.x, e.y, e.mods);
                 if (v.drag != .none) v.drag_serial +%= 1;
                 v.drag = .none;
             },
             .scroll => |e| v.scrolled(L, p, e.x, e.y, e.dx, e.dy, e.mods),
+            .magnify => |e| if (!v.pal.open and v.dialog == .none) zoom.magnify(v, v.layout(), e.x, e.y, e.amount),
             .key => |e| v.keyDown(p, e.key, e.mods),
             .file_drop => |e| {
                 const ti = v.trackAtY(L, p, e.y);
@@ -821,15 +937,16 @@ pub const View = struct {
         if (automation.intercept(v, L, p, target, x, y, mods)) return;
         if (piano.intercept(v, L, p, target, x, y, mods, clicks)) return;
         if (mixer.pointerDown(v, L, p, target, x, clicks)) return;
+        if (areas.pointerDown(v, L, p, target, x, y, clicks)) return;
         switch (target) {
             .play => v.req(.{ .transport = .play }),
             .stop => v.req(.{ .transport = .stop }),
             .record => v.req(.{ .transport = .record }),
             .loop_toggle => v.req(.{ .transport = .toggle_loop }),
             .tempo => v.drag = .{ .tempo = .{ .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
-            .ruler, .position => {
-                if (target == .ruler) v.req(.{ .transport = .{ .locate = @max(0, v.snap(v.xToTick(L, x), mods)) } });
-            },
+            .ruler => zoom.rulerDown(v, L, p, x, y, clicks), // click locates on release, drag zooms
+            .pr_ruler => zoom.prRulerDown(v, L, p, x, y, clicks),
+            .position => {},
             .loop_body => v.drag = .{ .loop = .{ .part = .body, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .loop_l => v.drag = .{ .loop = .{ .part = .l, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .loop_r => v.drag = .{ .loop = .{ .part = .r, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
@@ -846,7 +963,7 @@ pub const View = struct {
                 if (clicks >= 2) {
                     v.edit(.{ .set_track_gain = .{ .track = id, .db = 0 } }, 0);
                 } else {
-                    const r = headerParts(v.trackRow(L, i)).gain;
+                    const r = headerParts(v.trackRow(L, i), L.headers.w).gain;
                     v.drag = .{ .gain = .{ .track = id, .x0 = x, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = r.w } };
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_gain }, pui.fromReal(.gain_db, p.tracks.items[i].gain_db));
                 }
@@ -856,7 +973,7 @@ pub const View = struct {
                 if (clicks >= 2) {
                     v.edit(.{ .set_track_pan = .{ .track = id, .pan = 0 } }, 0);
                 } else {
-                    const r = headerParts(v.trackRow(L, i)).pan;
+                    const r = headerParts(v.trackRow(L, i), L.headers.w).pan;
                     v.drag = .{ .pan = .{ .track = id, .x0 = x, .p0 = p.tracks.items[i].pan, .w = r.w } };
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_pan }, pui.fromReal(.pan, p.tracks.items[i].pan));
                 }
@@ -909,7 +1026,7 @@ pub const View = struct {
             .eq_curve => |dev| if (clicks >= 2) if (p.findDevice(dev)) |loc| {
                 // double-click on the curve: switch on the first free band there
                 const d = p.tracks.items[loc.track].devices.items[loc.device];
-                const g = deviceParts(L).graph;
+                const g = deviceParts(devices.devLayout(v, L, p, dev)).graph;
                 for (d.eq, 0..) |b, i| if (!b.on) {
                     var val = enableBand(b, @intCast(i));
                     val.kind = .bell;
@@ -943,7 +1060,7 @@ pub const View = struct {
         }
     }
 
-    fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) void {
+    fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
         if (v.gest) |g| {
             v.req(.{ .param_gesture = .{ .addr = g.addr, .value = g.last, .gesture = .end } });
             v.gest = null;
@@ -957,6 +1074,8 @@ pub const View = struct {
             },
             .palette_item => |d| palette.release(v, L, p, d.idx, d.dragging, x, y),
             .pr_box => piano.pointerUp(v, L, p),
+            .ruler_zoom => zoom.rulerUp(v, L, mods),
+            .divider => areas.pointerUp(v),
             else => {},
         }
         piano.releaseAudition(v);
@@ -1080,8 +1199,11 @@ pub const View = struct {
                 if (@abs(x - d.x0) + @abs(y - d.y0) > 4) d.dragging = true;
             },
             .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box => piano.pointerDrag(v, L, p, x, y, mods),
+            .divider, .track_resize, .dev_resize, .rack_pan => areas.pointerDrag(v, L, p, x, y),
+            .ruler_zoom => zoom.rulerDrag(v, L, x, y),
+            .pr_ruler_zoom => zoom.prRulerDrag(v, L, x, y),
             .band => |d| {
-                const g = deviceParts(L).graph;
+                const g = deviceParts(devices.devLayout(v, L, p, d.dev)).graph;
                 var val = d.value0;
                 val.freq_hz = @floatCast(std.math.clamp(graphFreq(g, x), 20, 20_000));
                 if (bandHasGain(val.kind)) val.gain_db = @round(std.math.clamp(graphDb(g, y), -eq_db_range, eq_db_range) * 10) / 10;
@@ -1117,11 +1239,10 @@ pub const View = struct {
             },
             else => {},
         }
+        if (areas.scrolled(v, L, p, x, y, dx, dy, mods)) return; // M5: rack scroll, track heights
         if (!L.arr.contains(x, y) and !L.ruler.contains(x, y)) return;
         if (mods.alt or mods.cmd) { // zoom around the pointer
-            const t = v.xToTick(L, x);
-            v.ppq = std.math.clamp(v.ppq * @exp(-dy * 0.01), 1, 400);
-            v.scroll_x = @max(0, @as(f32, @floatCast(@as(f64, @floatFromInt(t)) / @as(f64, @floatFromInt(tpq)))) * v.ppq - (x - L.lanes.x));
+            zoom.zoomAt(v, L, @max(x, L.lanes.x), @exp(-dy * 0.01));
             return;
         }
         v.scroll_x += dx;
@@ -1130,6 +1251,7 @@ pub const View = struct {
 
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
         if (piano.keyDown(v, p, key, mods)) return;
+        if (zoom.keyDown(v, p, key, mods)) return;
         switch (key) {
             .v => if (mods.cmd) {} else if (mods.shift) {
                 if (v.sel_clip) |id| if (p.findClip(id)) |loc| {
@@ -1147,6 +1269,7 @@ pub const View = struct {
             .z => if (mods.cmd) v.req(if (mods.shift) .redo else .undo),
             .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
             .g => mixer.groupKey(v, p, mods),
+            .tab => if (mods.shift and !mods.cmd) v.toggleBottom(), // collapse / restore the bottom area
             .delete, .backspace => {
                 if (automation.deleteSelected(v, p)) {} else if (v.sel_shape != null and v.sel_point != null) {
                     shaper.deleteSelectedPoint(v, p);
@@ -1254,6 +1377,7 @@ pub const View = struct {
         automation.emitRings(v, &e, L, p);
         devices.syncDock(v, L, p);
         presence.emitCursors(v, &e, L, p);
+        areas.emit(v, &e, L, p); // dividers on top of what they border, under overlays
         palette.emit(v, &e, L);
         presence.emitDialog(v, &e, L);
         v.n_instances = e.n;
@@ -1358,8 +1482,15 @@ pub const View = struct {
         v.node(.ruler, L.ruler, L.ruler);
         const bpb: Tick = p.beats_per_bar;
         const bar_ticks = tpq * bpb;
-        const bar_w = v.ppq * @as(f32, @floatFromInt(bpb));
-        const every: i64 = if (bar_w >= 40) 1 else if (bar_w >= 10) 4 else 16;
+        const every: i64 = zoom.labelEvery(v.ppq, p.beats_per_bar);
+        if (v.ppq >= 12) { // beat ticks while zoomed in
+            var b: i64 = @divFloor(v.xToTick(L, L.lanes.x), tpq);
+            while (true) : (b += 1) {
+                const x = v.tickToX(L, b * tpq);
+                if (x > L.ruler.x + L.ruler.w) break;
+                if (@mod(b, bpb) != 0) e.rect(.{ .x = x, .y = L.ruler.y + 16, .w = 1, .h = 5 }, t.line_grid_bar, 0, L.ruler);
+            }
+        }
         var bar: i64 = @divFloor(v.xToTick(L, L.lanes.x), bar_ticks);
         bar -= @mod(bar, every);
         var buf: [16]u8 = undefined;
@@ -1390,13 +1521,13 @@ pub const View = struct {
         const t = &v.tok;
         e.rect(L.lanes, t.surface_inset, 0, L.lanes);
         // grid
-        const grid_ticks: Tick = if (v.ppq < 6) tpq * 4 else tpq;
+        const grid_ticks: Tick = zoom.gridTicks(v.ppq, p.beats_per_bar);
         var g: i64 = @divFloor(v.xToTick(L, L.lanes.x), grid_ticks);
-        const bpb: i64 = p.beats_per_bar;
+        const bar_ticks: Tick = tpq * @as(Tick, p.beats_per_bar);
         while (true) : (g += 1) {
             const x = v.tickToX(L, g * grid_ticks);
             if (x > L.lanes.x + L.lanes.w) break;
-            const is_bar = grid_ticks == tpq * 4 or @mod(g, bpb) == 0;
+            const is_bar = @mod(g * grid_ticks, bar_ticks) == 0;
             e.rect(.{ .x = x, .y = L.lanes.y, .w = 1 / v.scale, .h = L.lanes.h }, if (is_bar) t.line_grid_bar else t.line_grid, 0, L.lanes);
         }
         // loop region tint
@@ -1439,7 +1570,7 @@ pub const View = struct {
             v.node(.add_midi_track, am, L.headers);
             mixer.emitAddRow(v, e, L, am); // after "+ MIDI"
         }
-        e.rect(.{ .x = Layout.header_w - 1, .y = L.arr.y, .w = 1, .h = L.arr.h }, t.line_divider, 0, L.arr);
+        e.rect(.{ .x = L.headers.w - 1, .y = L.arr.y, .w = 1, .h = L.arr.h }, t.line_divider, 0, L.arr);
         // playhead (audio-bound: never eased)
         const px = v.tickToX(L, v.status.playhead);
         e.rect(.{ .x = px, .y = L.lanes.y, .w = 1, .h = L.lanes.h }, if (v.status.recording) t.state_record else t.accent, 0, L.lanes);
@@ -1454,9 +1585,9 @@ pub const View = struct {
 
     fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: usize, row: Rect, sel: bool) void {
         const t = &v.tok;
-        const H = headerParts(row);
+        const H = headerParts(row, L.headers.w);
         const clip = L.headers;
-        const hr = Rect{ .x = 0, .y = row.y, .w = Layout.header_w - 1, .h = row.h - 1 / v.scale };
+        const hr = Rect{ .x = 0, .y = row.y, .w = L.headers.w - 1, .h = row.h - 1 / v.scale };
         e.rect(hr, if (sel) t.surface_hover else t.surface_raised, 0, clip);
         v.node(.{ .track_header = tr.id }, hr, clip);
         e.rect(.{ .y = row.y, .w = 4, .h = hr.h }, tk.fromRgb24(tr.color), 0, clip);
@@ -1690,7 +1821,7 @@ pub const View = struct {
         var b3: [256]u8 = undefined;
         var b4: [96]u8 = undefined;
         const F = std.fmt.bufPrint;
-        try w.print("{{\"schema\":\"3daw.ui-tree/1\",\"revision\":{d},\"window\":{{\"w\":{d:.0},\"h\":{d:.0},\"scale\":{d:.1}}},\"scroll\":{{\"x\":{d:.1},\"y\":{d:.1},\"ppq\":{d:.2}}},\"nodes\":[", .{ p.revision, L.w, L.h, v.scale, v.scroll_x, v.scroll_y, v.ppq });
+        try w.print("{{\"schema\":\"3daw.ui-tree/1\",\"revision\":{d},\"window\":{{\"w\":{d:.0},\"h\":{d:.0},\"scale\":{d:.1}}},\"scroll\":{{\"x\":{d:.1},\"y\":{d:.1},\"ppq\":{d:.4},\"piano_ppq\":{d:.4},\"rack_x\":{d:.1}}},\"layout\":{{\"bottom_h\":{d:.0},\"bottom_editor\":\"{s}\",\"bottom_collapsed\":{},\"header_w\":{d:.0},\"track_h\":{d:.0}}},\"nodes\":[", .{ p.revision, L.w, L.h, v.scale, v.scroll_x, v.scroll_y, v.ppq, v.pr.ppq, v.rack_scroll, L.panel.h, @tagName(v.bottom), v.bottom_collapsed, L.headers.w, L.track_h });
         const full = Rect{ .w = L.w, .h = L.h };
         try put(w, &first, filter, .{ .id = "app", .parent = "", .role = "window", .name = p.name.slice(), .rect = full, .visible = true, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}) });
         try put(w, &first, filter, .{ .id = "transport", .parent = "app", .role = "toolbar", .name = "Transport", .rect = L.top, .visible = true });
@@ -1724,7 +1855,7 @@ pub const View = struct {
 
         for (p.tracks.items, 0..) |*tr, i| {
             const row = v.trackRow(L, i);
-            const H = headerParts(row);
+            const H = headerParts(row, L.headers.w);
             const rv = vis(row, L.arr);
             const tid = try F(&b4, "arrangement.track.{d}", .{tr.id});
             var idb: [128]u8 = undefined;
@@ -1732,7 +1863,7 @@ pub const View = struct {
             const ov = if (tr.view_mode) |m| try F(&b3, "\"{s}\"", .{modeId(m)}) else "null";
             try put(w, &first, filter, .{ .id = tid, .parent = "arrangement", .role = "track", .name = tr.name.slice(), .rect = row, .visible = rv, .extra = try F(&b1, ",\"selected\":{},\"muted\":{},\"soloed\":{},\"armed\":{},\"view_override\":{s}", .{ v.sel_track != null and v.sel_track.? == tr.id, tr.mute, tr.solo, tr.arm, ov }), .value = try F(&b2, "{{\"index\":{d},\"color\":\"#{x:0>6}\"}}", .{ i, tr.color }) });
             const hid = try F(&pidb, "{s}.header", .{tid});
-            try put(w, &first, filter, .{ .id = hid, .parent = tid, .role = "track_header", .name = tr.name.slice(), .rect = .{ .x = 0, .y = row.y, .w = Layout.header_w, .h = row.h }, .visible = rv, .actions = "[\"click\"]" });
+            try put(w, &first, filter, .{ .id = hid, .parent = tid, .role = "track_header", .name = tr.name.slice(), .rect = .{ .x = 0, .y = row.y, .w = L.headers.w, .h = row.h }, .visible = rv, .actions = "[\"click\"]" });
             const toggles = [_]struct { []const u8, []const u8, bool, Rect }{ .{ "mute", "Mute", tr.mute, H.mute }, .{ "solo", "Solo", tr.solo, H.solo }, .{ "arm", "Arm", tr.arm, H.arm } };
             for (toggles) |tg| try put(w, &first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ hid, tg[0] }), .parent = hid, .role = "toggle", .name = tg[1], .rect = tg[3], .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{tg[2]}), .actions = "[\"click\"]" });
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
@@ -1766,6 +1897,7 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "arrangement.add_track", .parent = "arrangement", .role = "button", .name = "Add track", .rect = add, .visible = vis(add, L.arr), .actions = "[\"click\"]" });
 
         try piano.writeTree(v, w, &first, filter, L, p);
+        try areas.writeTree(v, w, &first, filter, L, p);
         try v.writeKitTree(w, &first, filter);
         try presence.writeTree(v, w, &first, filter, L, p);
         try w.writeAll("]}\n");

@@ -130,7 +130,12 @@ pub const Mods = packed struct(u8) {
     _pad: u4 = 0,
 };
 
-pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, other };
+/// M5 layout: `equal` is the =/+ key (zoom in), `minus` zooms out, `tab` (Shift+Tab collapses
+/// the bottom area).
+pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other };
+
+/// Mouse cursor the window shows (M5: resize cursors over dividers).
+pub const Cursor = enum { arrow, resize_ew, resize_ns };
 
 pub const Button = enum { left, right };
 
@@ -141,6 +146,8 @@ pub const Event = union(enum) {
     pointer_move: struct { x: f32, y: f32, mods: Mods = .{} },
     pointer_up: struct { x: f32, y: f32, mods: Mods = .{} },
     scroll: struct { x: f32, y: f32, dx: f32, dy: f32, mods: Mods = .{} },
+    /// Trackpad pinch (NSEvent magnification: + = spread = zoom in), at the pointer.
+    magnify: struct { x: f32, y: f32, amount: f32 },
     key: struct { key: Key, mods: Mods = .{} },
     /// Paths are copied into the queue on `inject`.
     file_drop: struct { x: f32, y: f32, paths: []const []const u8 },

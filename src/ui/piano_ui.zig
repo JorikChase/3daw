@@ -42,6 +42,8 @@ const tpq = core.time.ticks_per_quarter;
 
 pub const key_w: f32 = 44;
 pub const vel_h: f32 = 56;
+/// M5: the piano roll's own ruler (drag = zoom/scroll, double-click = fit the clip).
+pub const ruler_h: f32 = 16;
 pub const title_h: f32 = Layout.panel_title_h;
 const min_len: Tick = @divTrunc(tpq, 16);
 
@@ -246,18 +248,22 @@ pub fn open(v: *View, p: *const core.Project, clip: Id) void {
 
 // ------------------------------------------------------------------ geometry
 
-pub const Parts = struct { title: Rect, keys: Rect, grid: Rect, vel_keys: Rect, vel: Rect };
+pub const Parts = struct { title: Rect, ruler: Rect, keys: Rect, grid: Rect, vel_keys: Rect, vel: Rect };
 
 pub fn parts(L: Layout) Parts {
     const a = L.panel;
-    const top = a.y + title_h;
-    const vel_y = a.y + a.h - vel_h;
+    const r_y = a.y + title_h;
+    const rh = std.math.clamp(a.h - title_h, 0, ruler_h);
+    const top = r_y + rh;
+    const vh = std.math.clamp((a.h - title_h - rh) / 3, 0, vel_h); // small areas: smaller lane
+    const vel_y = a.y + a.h - vh;
     return .{
         .title = .{ .x = a.x, .y = a.y, .w = a.w, .h = title_h },
+        .ruler = .{ .x = a.x + key_w, .y = r_y, .w = @max(0, a.w - key_w), .h = rh },
         .keys = .{ .x = a.x, .y = top, .w = key_w, .h = @max(0, vel_y - top) },
         .grid = .{ .x = a.x + key_w, .y = top, .w = @max(0, a.w - key_w), .h = @max(0, vel_y - top) },
-        .vel_keys = .{ .x = a.x, .y = vel_y, .w = key_w, .h = vel_h },
-        .vel = .{ .x = a.x + key_w, .y = vel_y, .w = @max(0, a.w - key_w), .h = vel_h },
+        .vel_keys = .{ .x = a.x, .y = vel_y, .w = key_w, .h = vh },
+        .vel = .{ .x = a.x + key_w, .y = vel_y, .w = @max(0, a.w - key_w), .h = vh },
     };
 }
 
@@ -430,7 +436,9 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     v.node(.piano_area, L.panel, L.panel);
     toolbar(v, L, c);
     v.lk.emit(e, v.kitSink());
+    if (v.bottom_collapsed) return; // header strip only
     const cl = c orelse return;
+    emitRuler(v, e, P, p, cl);
     centre(v, P, p);
     adoptPending(v, cl);
     const s = &v.pr;
@@ -551,6 +559,40 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         const r = Rect{ .x = @min(b.x0, b.x1), .y = @min(b.y0, b.y1), .w = @abs(b.x1 - b.x0), .h = @abs(b.y1 - b.y0) };
         e.rect(r, tk.withAlpha(t.accent, 40), 0, G);
     }
+}
+
+/// Bar numbers of the clip's content (bar 1 = content tick 0), beat ticks when zoomed in.
+fn emitRuler(v: *View, e: *draw.Emitter, P: Parts, p: *const core.Project, cl: ClipLoc) void {
+    const t = &v.tok;
+    const R = P.ruler;
+    if (R.h <= 0) return;
+    e.rect(.{ .x = P.keys.x, .y = R.y, .w = key_w + R.w, .h = R.h }, t.area_header, 0, .{ .x = P.keys.x, .y = R.y, .w = key_w + R.w, .h = R.h });
+    e.rect(.{ .x = R.x, .y = R.y + R.h - 1, .w = R.w, .h = 1 }, t.line_divider, 0, R);
+    v.node(.pr_ruler, R, R);
+    const bpb: Tick = @max(1, p.beats_per_bar);
+    const bar_ticks = tpq * bpb;
+    const every = @import("zoom_ui.zig").labelEvery(v.pr.ppq, p.beats_per_bar);
+    if (v.pr.ppq >= 12) {
+        var b: i64 = @divFloor(xTick(v, P, R.x), tpq);
+        while (true) : (b += 1) {
+            const x = tickX(v, P, b * tpq);
+            if (x > R.x + R.w) break;
+            if (@mod(b, bpb) != 0) e.rect(.{ .x = x, .y = R.y + R.h - 5, .w = 1, .h = 4 }, t.line_grid_bar, 0, R);
+        }
+    }
+    var bar: i64 = @divFloor(xTick(v, P, R.x), bar_ticks);
+    bar -= @mod(bar, every);
+    var buf: [16]u8 = undefined;
+    while (true) : (bar += every) {
+        const x = tickX(v, P, bar * bar_ticks);
+        if (x > R.x + R.w) break;
+        e.rect(.{ .x = x, .y = R.y + 5, .w = 1, .h = R.h - 6 }, t.text_dim, 0, R);
+        e.text(.micro, std.fmt.bufPrint(&buf, "{d}", .{bar + 1}) catch "", x + 3, R.y + 11, t.text_secondary, R);
+    }
+    // the clip's window on the ruler
+    const w0 = tickX(v, P, cl.clip.offset);
+    const w1 = tickX(v, P, cl.clip.offset + cl.clip.length);
+    e.rect(.{ .x = w0, .y = R.y + 1, .w = @max(1, w1 - w0), .h = 2 }, tk.withAlpha(tk.fromRgb24(cl.clip.color), 200), 0, R);
 }
 
 fn isBlack(key: u8) bool {
@@ -1004,9 +1046,7 @@ pub fn scrolled(v: *View, L: Layout, x: f32, y: f32, dx: f32, dy: f32, mods: T.M
     const s = &v.pr;
     const P = parts(L);
     if (mods.alt or mods.cmd) {
-        const t = xTick(v, P, x);
-        s.ppq = std.math.clamp(s.ppq * @exp(-dy * 0.01), 6, 800);
-        s.scroll_x = @max(0, @as(f32, @floatCast(@as(f64, @floatFromInt(t)) / @as(f64, @floatFromInt(tpq)))) * s.ppq - (x - P.grid.x));
+        @import("zoom_ui.zig").prZoomAt(v, P, @max(x, P.grid.x), @exp(-dy * 0.01));
         return true;
     }
     if (mods.shift) {
@@ -1065,6 +1105,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         }),
     });
     const cl = c orelse return;
+    try View.put(w, first, filter, .{ .id = "piano_roll.ruler", .parent = "piano_roll", .role = "ruler", .name = "Ruler", .rect = P.ruler, .visible = !v.bottom_collapsed and P.ruler.h > 0, .value = try F(&b2, "{{\"ppq\":{d:.4},\"scroll_x\":{d:.1}}}", .{ s.ppq, s.scroll_x }), .actions = "[\"drag\",\"double_click\"]" });
     try View.put(w, first, filter, .{ .id = "piano_roll.grid", .parent = "piano_roll", .role = "grid", .name = "Notes", .rect = P.grid, .visible = true, .actions = "[\"click\",\"drag\"]" });
     try View.put(w, first, filter, .{ .id = "piano_roll.keys", .parent = "piano_roll", .role = "keyboard", .name = "Keys", .rect = P.keys, .visible = true });
     try View.put(w, first, filter, .{ .id = "piano_roll.velocity", .parent = "piano_roll", .role = "lane", .name = "Velocity", .rect = P.vel, .visible = true, .actions = "[\"drag\"]" });

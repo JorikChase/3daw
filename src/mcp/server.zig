@@ -320,7 +320,7 @@ const hand_tools = [_]Hand{
         ctrl: bool = false,
         alt: bool = false,
         cmd: bool = false,
-        pub const docs = .{ .key = "Key name: space, return/enter, escape, delete, backspace, home, arrows, digits 0-6, and v z t l k f (with cmd/shift/alt/ctrl)." };
+        pub const docs = .{ .key = "Key name: space, return/enter, escape, delete, backspace, home, arrows, digits 0-6, tab, + / = (zoom in), - (zoom out), and v z t l k f (with cmd/shift/alt/ctrl)." };
     }, .{}, struct {
         fn f(a: anytype) Request {
             return .{ .key = .{ .key = a.key, .mods = .{ .shift = a.shift, .ctrl = a.ctrl, .alt = a.alt, .cmd = a.cmd } } };
