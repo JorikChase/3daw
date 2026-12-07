@@ -1925,9 +1925,10 @@ test "M5 FX panel: param rows from the spec table; drag is one coalesced edit; c
             if (key) |k| try testing.expectEqual(k, q.edit.coalesce) else key = q.edit.coalesce;
             n += 1;
         };
-        try testing.expect(n >= 2 and key.? != 0);
+        try testing.expect(n >= 1 and key.? != 0);
     }
-    try testing.expectApproxEqAbs(@as(f32, -45), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold], 0.5);
+    // relative (UX audit F13): -18 dB is u 0.7; a quarter of the bar to the left gives u 0.45
+    try testing.expectApproxEqAbs(@as(f32, -33), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold], 0.5);
     // detector is a choice: a click cycles Peak → RMS
     try f.click(.{ .fx_param = .{ .dev = c, .param = core.fx.comp.detector } }, .{});
     gpa.free(try f.frame(.{}));
@@ -2861,4 +2862,24 @@ test "UX audit F11: a newly installed project starts without the old project's i
     try testing.expect(!f.v.auto_open.contains(tr));
     try testing.expect(f.v.sel_track == null);
     try testing.expectEqual(@as(f32, 0), f.v.scroll_y);
+}
+
+test "UX audit F13: a press on an FX bar never changes the value; a vertical drag does" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const c = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .compressor } })).created;
+    f.v.sel_track = tr;
+    gpa.free(try f.frame(.{}));
+    const tgt = view.Target{ .fx_param = .{ .dev = c, .param = core.fx.comp.threshold } };
+    const r = f.v.findNode(tgt).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = r.x + 2, .y = r.y + r.h / 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = r.x + 2, .y = r.y + r.h / 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, -18), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold]);
+    const m = f.centre(tgt);
+    try drag(&f, m, .{ m[0], m[1] - 20 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold] > -18);
 }

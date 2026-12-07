@@ -183,7 +183,7 @@ fn devOf(p: *const core.Project, id: Id) ?*const core.Device {
     return &p.tracks.items[loc.track].devices.items[loc.device];
 }
 
-pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, clicks: u32) void {
+pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, y: f32, clicks: u32) void {
     switch (target) {
         .fx_param => |fp| {
             const d = devOf(p, fp.dev) orelse return;
@@ -202,10 +202,12 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
                 else => {},
             }
             const r = (v.findNode(target) orelse return).rect;
-            const u = std.math.clamp((x - r.x) / r.w, 0, 1); // click sets, drag adjusts
+            // UX audit F13: a press never changes the value (it used to jump to the pointer, so
+            // a stray click moved a threshold); the drag is relative from the current value and
+            // reads both axes like every other value control (A4: Live drags numbers vertically)
+            const u = if (pui.live(v, .{ .owner = d.id, .param = fp.param })) |lv| lv.value else F.toNorm(s, d.fx[fp.param]);
             const key = v.dragKey(11, fp.dev ^ (@as(u64, fp.param) << 48));
-            setNorm(v, d, fp.param, u, key);
-            v.drag = .{ .fx_param = .{ .dev = fp.dev, .param = fp.param, .x0 = x, .v0 = u, .w = r.w, .key = key } };
+            v.drag = .{ .fx_param = .{ .dev = fp.dev, .param = fp.param, .x0 = x, .y0 = y, .v0 = u, .w = @max(r.w, 60), .key = key } };
         },
         .fx_key => |id| {
             // cycle: own input → each other track → own input
@@ -227,14 +229,14 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
     }
 }
 
-pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, shift: bool) void {
+pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, y: f32, shift: bool) void {
     const d = switch (v.drag) {
         .fx_param => |d| d,
         else => return,
     };
     const dev = devOf(p, d.dev) orelse return;
     const k: f32 = if (shift) 0.1 else 1;
-    setNorm(v, dev, d.param, std.math.clamp(d.v0 + (x - d.x0) / d.w * k, 0, 1), d.key);
+    setNorm(v, dev, d.param, std.math.clamp(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / d.w * k, 0, 1), d.key);
 }
 
 pub fn wheel(v: *View, p: *const core.Project, fp: anytype, dy: f32, shift: bool) void {

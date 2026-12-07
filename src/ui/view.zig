@@ -431,7 +431,7 @@ const Drag = union(enum) {
     shaper_param: struct { target: Id, param: u8, x0: f32, v0: f32, w: f32, key: u64 },
     plugin_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, last: f32 },
     panel_xy: struct { dev: Id, px: u32, py: u32, rect: Rect, last: [2]f32 },
-    fx_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, key: u64 },
+    fx_param: struct { dev: Id, param: u32, x0: f32, y0: f32 = 0, v0: f32, w: f32, key: u64 },
     // ---- Reverb
     rv_knob: struct { dev: Id, param: u32, y0: f32, v0: f32, key: u64 },
     rv_handle: struct { dev: Id, which: u8, rect: Rect, key: u64 },
@@ -1189,7 +1189,7 @@ pub const View = struct {
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase, .shaper_param, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
-            .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, clicks),
+            .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y, clicks),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
@@ -1318,7 +1318,7 @@ pub const View = struct {
             .shape_point, .shape_param, .shaper_param => shaper.pointerDrag(v, p, x, y, mods),
             .auto_point, .route_depth, .macro => automation.pointerDrag(v, L, x, y, mods),
             .mod_route => {},
-            .fx_param => fxui.pointerDrag(v, p, x, mods.shift),
+            .fx_param => fxui.pointerDrag(v, p, x, y, mods.shift),
             .rv_knob, .rv_handle => reverb.pointerDrag(v, p, x, y, mods.shift),
             .plugin_param => |*d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
