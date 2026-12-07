@@ -1,4 +1,5 @@
 <!-- title: R15 EQ · A Spectrum -->
+<!-- theme: <b>Band handles</b>: the square, its selection frame and corner marks; band colour source (frequency ramp, tool hue, or sign of gain); <b>Analyzer</b>: fill vs line vs stepped columns, rim glow, fill fade; <b>Waterfall drawer</b>: ramp, height, divider style; <b>Band card</b>: frame, header bar, field style; <b>Piano rail</b>: key colours, can become a plain tick ruler -->
 <header class="board"><h1>EQ v2 <span class="alt">A · Spectrum</span></h1><span class="meta">curve over a rainbow analyzer, with its own history in a waterfall drawer</span>
 <div class="tags"><span class="tag ok">D6 original</span><span class="tag ok">D36 static UI</span><span class="tag">D16 spectrogram</span><span class="tag">D28 rainbow identity</span><span class="tag">D45 zero-latency default</span></div></header>
 <p class="lede">The analyzer is the main surface. The post-EQ spectrum is filled with the same frequency colour ramp the timeline uses for rainbow waveforms (D28). Each band's handle takes the colour of its frequency, so "the 3 kHz band" is the same colour as 3 kHz everywhere in 3DAW. The drawer underneath is the analyzer's own past: the live spectrum line is the "now" row, and older rows scroll down out of it into a log-frequency spectrogram on the same x axis. Drawn at the default device-rack height (360 px). The drawer folds away at 172 px.</p>
@@ -44,10 +45,10 @@
 </div>
 <div class="card"><h3>Proposed tokens used here</h3><div class="swatches">
 <span class="sw"><i style="background:linear-gradient(90deg,#ff3b3b,#ff8a2a,#ffd23a,#5fe06a,#3cc8ff,#8a7bff,#e07bff)"></i>waveform.ramp.spectrum (exists) → analyzer.post, band colours</span>
-<span class="sw"><i style="background:#5b5e66"></i>p.analyzer.pre</span>
-<span class="sw"><i style="background:#7c8cff"></i>p.analyzer.other (collision)</span>
-<span class="sw"><i style="background:#e6e6e3"></i>text.primary → curve</span>
-<span class="sw"><i style="background:#f2a33a"></i>accent → selection ring, active chips</span></div></div>
+<span class="sw"><i style="background:#4a505c"></i>p.analyzer.pre</span>
+<span class="sw"><i style="background:#5b7cff"></i>p.analyzer.other (collision)</span>
+<span class="sw"><i style="background:#f4f6f0"></i>text.primary → curve</span>
+<span class="sw"><i style="background:#ffb21a"></i>accent → selection ring, active chips</span></div></div>
 <script>
 (function () {
   const W = 1200, H = 372, g = canvas('c', W, H);
@@ -74,7 +75,7 @@
   const sb = bands[4], col = rampAt(sb.f);
   g.beginPath(); g.moveTo(gx, Yc(0)); for (let i = 0; i <= 600; i++) { const f = uToF(i / 600); g.lineTo(gx + i / 600 * gw, Yc(bandDb(sb, f))); } g.lineTo(gx + gw, Yc(0)); g.closePath(); g.fillStyle = rgba(col, 0.28); g.fill();
   // composite curve
-  g.strokeStyle = T.text; g.lineWidth = 2; g.beginPath(); for (let i = 0; i <= 900; i++) { const f = uToF(i / 900), y = Yc(clamp(curveDb(bands, f), -DBR * 1.3, DBR * 1.3)); i ? g.lineTo(gx + i / 900 * gw, y) : g.moveTo(gx, y); } g.stroke();
+  glow(g, T.text, 8); g.strokeStyle = T.text; g.lineWidth = 2; g.beginPath(); for (let i = 0; i <= 900; i++) { const f = uToF(i / 900), y = Yc(clamp(curveDb(bands, f), -DBR * 1.3, DBR * 1.3)); i ? g.lineTo(gx + i / 900 * gw, y) : g.moveTo(gx, y); } g.stroke(); noGlow(g);
   // Q handles of selected band
   const bw = sb.f / (2 * sb.q); for (const f of [sb.f * Math.pow(2, -0.55), sb.f * Math.pow(2, 0.55)]) { const y = Yc(curveDb(bands, f)); fillRR(g, X(f) - 3, y - 7, 6, 14, 2, rgba(col, 1)); }
   // collision strip
@@ -83,14 +84,14 @@
   for (const [a, b, s] of [[45, 72, 1], [95, 140, 0.6], [180, 230, 0.35]]) { g.fillStyle = rgba(T.other, 0.35 + 0.5 * s); g.fillRect(X(a), sy, X(b) - X(a), 8); }
   text(g, 'vs Bass', gx + 6, sy - 7, T.other, 9, 'left', 600);
   // piano rail
-  const py = gy + gh - 12; g.fillStyle = '#d9d9d6'; g.fillRect(gx, py, gw, 12);
-  for (let m = 16; m < 136; m++) { const f = 440 * Math.pow(2, (m - 69) / 12); if (f < FMIN || f > FMAX) continue; const blk = [1, 3, 6, 8, 10].includes(m % 12); const x = X(f); if (blk) { g.fillStyle = '#2a2b2e'; g.fillRect(x - 1, py, 2.2, 7); } if (m % 12 === 0) { line(g, x, py, x, py + 12, '#8a8b8e'); if (f > 30) text(g, 'C' + (m / 12 - 1), x + 2, py + 8, '#555', 7.5); } }
+  const py = gy + gh - 12; g.fillStyle = '#121418'; g.fillRect(gx, py, gw, 12);
+  for (let m = 16; m < 136; m++) { const f = 440 * Math.pow(2, (m - 69) / 12); if (f < FMIN || f > FMAX) continue; const blk = [1, 3, 6, 8, 10].includes(m % 12); const x = X(f); if (blk) { g.fillStyle = '#2c313b'; g.fillRect(x - 1, py, 2.2, 7); } if (m % 12 === 0) { line(g, x, py, x, py + 12, T.frameHi); if (f > 30) text(g, 'C' + (m / 12 - 1), x + 2, py + 8, T.text2, 7.5); } }
   // handles
   for (const b of bands) {
     const gain = ['hp', 'lp'].includes(b.t) ? 0 : b.g; const x = X(b.f), y = Yc(gain), c = rampAt(b.f);
     if (b.dyn) { const y2 = Yc(gain + b.dyn.range); fillRR(g, x - 5, Math.min(y, y2), 10, Math.abs(y2 - y), 3, rgba(c, 0.22)); g.strokeStyle = rgba(c, 0.7); g.lineWidth = 1; rr(g, x - 5, Math.min(y, y2), 10, Math.abs(y2 - y), 3); g.stroke(); line(g, x + 6, y + (y2 - y) * 0.45, x + 11, y + (y2 - y) * 0.45, rgba(c, 1), 2); g.fillStyle = rgba(c, 1); g.beginPath(); g.arc(x, Yc(gain + b.dyn.now), 3.5, 0, 7); g.fill(); }
-    g.fillStyle = rgba(c, 1); g.beginPath(); g.arc(x, y, 8, 0, 7); g.fill();
-    if (b.sel) { g.strokeStyle = T.accent; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 11, 0, 7); g.stroke(); }
+    glow(g, rgba(c, 1), 8); g.fillStyle = rgba(c, 1); g.fillRect(x - 7, y - 7, 14, 14); noGlow(g);
+    if (b.sel) { g.strokeStyle = T.accent; g.lineWidth = 1.5; g.strokeRect(x - 10.5, y - 10.5, 21, 21); corners(g, x - 14, y - 14, 28, 28, T.accent, 4); }
     text(g, String(b.n), x, y + 0.5, '#111', 9.5, 'center', 700);
   }
   g.restore();

@@ -1,6 +1,6 @@
 # R15 — EQ, compressor, limiter, multiband: the best tools vs. ours, and what ours should become
 
-Thread R15 · 2026-12-07 · decisions D6, D16, D19, D26, D28, D36, D45, D49, D51–D57, A4, A7 · builds on R7 (`docs/research/R7-fx-suite.md`) and M5 (`docs/m5/fx.md`) · aligns with R14 (`docs/research/R14-identity.md`, draft on `claude/r14-identity-a985cd`)
+Thread R15 · 2026-12-07 · decisions D6, D16, D19, D26, D28, D36, D45, D49, D51–D60 (D58 base aesthetic, D59 deep theming), A4, A7 · builds on R7 (`docs/research/R7-fx-suite.md`) and M5 (`docs/m5/fx.md`) · aligns with R14 (`docs/research/R14-identity.md`, draft on `claude/r14-identity-a985cd`)
 
 Research only. No product code was changed. Concept boards: `design/concepts/R15-<tool>-<alt>.html` (8 self-contained files, built from `design/concepts/R15-src/` with `python3 design/concepts/R15-src/build.py`).
 
@@ -28,6 +28,8 @@ Research only. No product code was changed. Concept boards: `design/concepts/R15
    - reduction is always the same pink-red, and upward gain the same teal;
    - the key signal is violet;
    - thresholds use `accent`.
+
+   Since D58, every board is drawn in the base aesthetic: near-black instrument panels, hairline frames with corner marks, hard edges, mono uppercase labels, and neon only on data. Each board lists what a D59 theme can restyle (§6).
 
    The pairs are "familiar but better" vs. "only a DAW can do this". Spectrum / Roll, Trace / Spread, Ceiling / Song map, Terrain / Strata.
 
@@ -188,49 +190,96 @@ Priority: **P1** = core to D16 or to the tool being usable as a "very powerful" 
 | Per-band key (own band, full band, external filtered) | C6, Pro-MB | P2 |
 | Oversampling, lookahead | Pro-MB | P3 |
 
-## 6. Shared visual identity: assumptions and the R15 grammar
+## 6. Shared visual identity: D58 base, D59 theming, and the R15 grammar
 
-R14's draft (on its branch, not merged) offers three directions:
+### 6.1 Base: data, neon, brutal (D58)
 
-- **Lumen:** one luminous hue per tool.
-- **Prism:** colour comes from the signal.
-- **Overprint:** flat printed inks.
+D58 (2026-12-07) sets the default look: minimal and brutal, raw data, hard edges, neon accents on a dark base, panels that read like sci-fi instrument panels. **All eight boards were redrawn in this base.** Both alternatives of every tool live inside it. A and B differ in layout and what they reveal, not in style. The base as the boards draw it:
 
-It also suggests a **"Lumen chrome + Prism data" hybrid**, and these boards assume that hybrid. Because every colour is a token, the boards re-skin to whichever direction Jorik picks. R14's rules that R15 follows:
+| element | base treatment | why |
+|---|---|---|
+| Panels | near-black (`#101114`), 1 px hairline frame, corner registration marks, a header strip with a mono uppercase title, a square status LED and a serrated tick group | instrument-panel read, no ornament |
+| Display wells | darker than the panel (`#060708`), hairline frame + corner marks | data sits in a "screen" |
+| Corners | 0 radius everywhere: chips, handles, wells, meters | "hard edges" |
+| Labels | JetBrains Mono, uppercase, tracked; values in mono; Inter only for longer UI text (D35) | data-first |
+| Controls | knob = bare 270° track with scale ticks, neon value arc, hard pointer, no face disc (A4 kept); chips outlined when off, solid neon when on; EQ band handles are squares | brutal minimal |
+| Neon | glow only on data and live state: result curves, value arcs, active chips, handles, the analyzer rim, LEDs. Chrome never glows | "neon accents", saturated colour = measured or set (R14) |
+| Motion | none (D36). Meters, histories and analyzers update as data | unchanged |
 
-- Red is reserved for gain reduction and danger.
-- Saturated colour goes only on measured or set things.
-- The result curve sits above band contributions, which sit above the analyzer, which sits above the grid.
-- D36 holds: data moves, chrome never tweens.
+The neon values used (all are tokens, so a theme replaces them):
 
-**R15 data grammar.** Each rule below is used identically in all four tools:
+- `accent` `#ffb21a`;
+- `dyn.gr` `#ff2e6e`, `dyn.up` `#00f0c0`, `dyn.key` `#c07bff`;
+- `analyzer.other` `#5b7cff`;
+- `state.play` `#3dff8a`.
 
-| meaning | drawn as | token (proposed) | dark value used on boards |
+These sit next to the existing Studio Dark tokens. Whether they *replace* Studio Dark's default values is for R14 / the integrator, since D58 changes the default theme.
+
+### 6.2 Deep theming (D59): what a theme can restyle
+
+Every board ends with a card listing what a theme may restyle on that tool, and what stays fixed. The general rule:
+
+- **Shapes (`shape.*`, new):**
+  - corner radius, chamfer or notch per element class (panel, well, chip, handle, meter);
+  - frame width and style (hairline, double, bevel, none);
+  - corner marks and header serration on or off;
+  - handle form (square, diamond, ring, crosshair);
+  - knob form (arc, wedge, bar, segmented).
+- **Colours:**
+  - every `color.*`, `dyn.*` and `analyzer.*` value;
+  - the frequency ramp and the heat ramp;
+  - glow amount (`viz.glow`; 0 gives a flat printed look, like R14 Overprint).
+- **Frames and materials:**
+  - panel background (flat, scanline, grid, noise, image);
+  - header strip, well inset, fonts per role (label, value, readout).
+- **Per tool:** each board lists its own restylable parts, for example histogram bar vs stepped vs dot-matrix (Spread), or waveform columns vs outline (Ceiling).
+- **Fixed, not themeable:**
+  - axis maths (log-Hz, dB);
+  - what each element measures;
+  - the *roles* of the data colours (reduction, upward, key, other track are always four distinct roles);
+  - minimum hit sizes (D57);
+  - MCP ids.
+
+  A theme changes how a role looks, never what it means.
+
+Engineering consequence:
+
+- The F4/F5 widgets (§10.1) must take shape and material from tokens, not hard-code them. R14's `plot` and `arc` kinds already take width, dash and colour per instance.
+- They need a few more fields: corner style per rect (radius, chamfer, notch: an SDF variant), frame style, and a per-panel background material (pattern texture).
+- This adds ≈ 2 dev-days to F4 and is listed there.
+
+### 6.3 R14 alignment
+
+R14's draft has three directions: Lumen (one luminous hue per tool), Prism (colour from the signal) and Overprint (flat printed inks).
+
+- **Before D58** the boards assumed the hybrid "Lumen chrome + Prism data". That still holds: frequency uses the D28 ramp inside spectral displays, and red is reserved for gain reduction.
+- **D58** pushes all three directions toward dark + neon + hard edges. Lumen's per-tool glow fits most naturally. Overprint becomes a D59 theme (glow 0, ink fills).
+- **Rules kept from R14:**
+  - red only for reduction and danger;
+  - the hierarchy result curve > band contributions > analyzer > grid;
+  - data updates every frame and chrome never tweens.
+
+### 6.4 R15 data grammar
+
+Each rule is used identically in all four tools:
+
+| meaning | drawn as | token (proposed) | base value |
 |---|---|---|---|
-| frequency | the D28 rainbow ramp (`waveform.presets.spectrum`), by log-Hz | existing | ramp |
-| post / main spectrum | ramp-filled area fading to the floor + thin line | `analyzer.post` = ramp | — |
-| pre / reference spectrum | thin grey line | `analyzer.pre` | `#5b5e66` |
-| another track (collision, ghosts) | outline / contour | `analyzer.other` | `#7c8cff` |
-| input level | grey body | `dyn.in` | `#3d4048` |
-| output level | light line | `dyn.out` | `#e6e6e3` |
-| gain reduction | area hanging **from the top** | `dyn.gr` | `#ff5c7a` |
-| upward gain | area rising **from the bottom** | `dyn.up` | `#62d2b0` |
-| key / sidechain | violet line | `dyn.key` | `#9d8cff` |
-| thresholds, selection | dashed line / ring | `accent` | `#f2a33a` |
+| frequency | the D28 rainbow ramp, by log-Hz | existing | ramp |
+| post / main spectrum | ramp-filled area fading to black, with a neon rim line | `analyzer.post` = ramp | — |
+| pre / reference spectrum | thin grey line | `analyzer.pre` | `#4a505c` |
+| another track (collision, ghosts) | outline / contour | `analyzer.other` | `#5b7cff` |
+| input level | dark body | `dyn.in` | `#2a2e36` |
+| output level | bright line | `dyn.out` | `#f4f6f0` |
+| gain reduction | area hanging **from the top** | `dyn.gr` | `#ff2e6e` |
+| upward gain | area rising **from the bottom** | `dyn.up` | `#00f0c0` |
+| key / sidechain | violet line | `dyn.key` | `#c07bff` |
+| thresholds, selection | dashed line / frame with corner marks | `accent` | `#ffb21a` |
 
 Notes on the tokens:
 
-- `dyn.key` violet sits close to R14 Lumen's multiband hue `#a08cff`. If Lumen wins, key should move to a hue at least 25 ΔE76 away, or the multiband hue changes. This is flagged in §11.
-- `dyn.gr` vs `automation` (`#e5484d`): ΔE is moderate. Both are reds, but they never share a display.
-
-**Band colour = its frequency** (EQ handles, multiband regions). R14 Prism proposes the same, and it ties to D28/D49. If Jorik picks pure Lumen, band handles take the tool hue instead, and the frequency ramp is kept only inside the analyzer.
-
-**Common chrome** (from today's kit + R14):
-
-- the panel title bar with a bypass dot;
-- 11 px Inter labels and JetBrains Mono values;
-- ring knobs (A4) for continuous values, chips for modes, typed fields everywhere (double-click);
-- every target shows hover, pressed and focus states with its cursor (D57).
+- `dyn.key` violet is close to R14 Lumen's multiband hue (`#a08cff`). If Lumen wins, one of the two moves (§11).
+- **Band colour = its frequency** (EQ handles, multiband regions). Under a pure per-tool-hue theme the handles take the tool hue instead, and the ramp is kept only inside the analyzer.
 
 ## 7. Proposals per tool
 
@@ -488,7 +537,7 @@ Rough effort is in focused dev-days (one engineer or agent, including tests). Th
 | F1 Meter ring + slice stream | `engine/meter.zig`, SPSC ring, `MeterSlice`, writers in comp/limiter/multiband/EQ, reader in app, lost-slice counter | no-drop under a 5 s UI stall; RT-safety (no alloc, no lock: existing pattern); a peak between two UI frames is visible | 2 |
 | F2 Analysis thread + audio taps + watched flag | `app/analysis.zig`, TapRing, FFT frame scheduling, 512 log columns, ballistics | a sine at f lands in the correct column at ±0.1 dB after window correction; pink noise is flat with 4.5 dB/oct tilt; taps are off when nothing is watched (alloc and CPU counters) | 2 |
 | F3 Loudness | `dsp/loudness.zig` (K-filter, 400 ms/3 s windows, gating, LRA) | EBU Tech 3341 / 3342 test signals synthesized in-test (sine bursts, gated) within ±0.1 LU; a BS.2217 table subset | 1.5 |
-| F4 Plot renderer | R14 `Kind.plot` (lines, fills, dashes), ring-texture kind for spectrograms | view_test geometry; screenshot golden per kind; perf bench under 0.1 ms per panel | 3 (shared with R14) |
+| F4 Plot renderer + D59 shape tokens | R14 `Kind.plot` (lines, fills, dashes, glow), ring-texture kind for spectrograms; rect SDF corner styles (radius / chamfer / notch), frame styles, corner marks, panel material texture — all from `shape.*` tokens | view_test geometry; screenshot golden per kind and per shape style; perf bench under 0.1 ms per panel | 5 (shared with R14) |
 | F5 Meter/analyzer widgets as ZON widget types | `eq_graph`, `spectro`, `history`, `transfer`, `histogram`, `loudness`, `band_table` (D53) | MCP tree values (JSON) per widget; D57 states | 2 |
 
 ### 10.2 Phase 1: EQ v2 (P1 + P2)
@@ -547,13 +596,13 @@ All params stay `device/param` (D51). New tools are generated from `core.Command
 
 | block | days |
 |---|---|
-| Phase 0 foundations | ≈ 10.5 (3 of it shared with R14's renderer) |
+| Phase 0 foundations | ≈ 12.5 (5 of it shared with R14's renderer) |
 | EQ v2 to P2 (E1–E9) | ≈ 22.5 |
 | EQ P3 (E10) | ≈ 7 |
 | Compressor v2 | ≈ 7.5 |
 | Limiter v2 (A + B) | ≈ 12.5 |
 | Multiband v2 (with experiment) | ≈ 14 |
-| **Total** | **≈ 74 dev-days**, or about 50 with P3 and the song map deferred |
+| **Total** | **≈ 76 dev-days**, or about 52 with P3 and the song map deferred |
 
 Suggested order:
 
@@ -569,7 +618,7 @@ Suggested order:
    - (a) pick A or B per tool;
    - (b) ship one as the default and the other as a view toggle (two ZON layouts, ≈ +30 % UI work per tool);
    - (c) choose by axis family: all "frequency horizontal" (Spectrum/Terrain/Trace) or all "piano-roll vertical" (Roll/Strata/Spread), §7.5.
-2. **Which R14 direction?** The boards assume "Lumen chrome + Prism data". Under pure Lumen, band handles take the tool hue and `dyn.key` needs a new hue (it clashes with the multiband violet). Under Overprint, analyzers become stepped and flat.
+2. **Base theme values under D58.** The boards use neon values (`accent` `#ffb21a`, `dyn.gr` `#ff2e6e`, `dyn.up` `#00f0c0`, `dyn.key` `#c07bff`) and near-black panels. Should these become the new default Studio Dark values, or a separate default theme next to Studio Dark? Within R14: per-tool hue (Lumen) or frequency colour (Prism) for band handles? `dyn.key` vs Lumen's multiband violet must be resolved.
 3. **Dynamic EQ model:** a full ratio per band (Nova/F6-style), or a fixed soft knee with range only (Pro-Q-style, simpler)? Recommendation: range + threshold + attack/release, with ratio hidden in an "advanced" disclosure.
 4. **Phase modes beyond zero latency.** D45 made zero latency the M1 mode. Are natural and linear phase P2 (recommended), or P3?
 5. **Spectral dynamics / resonance suppression** (soothe-class): part of the EQ (per-band spectral mode), a separate device, or later? Recommendation: a later, separate "Resonance" device sharing the STFT engine.

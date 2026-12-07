@@ -16,6 +16,18 @@ for src in sorted((here / "boards").glob("*.html")):
     body = src.read_text()
     m = re.match(r"<!--\s*title:\s*(.*?)\s*-->", body)
     title = m.group(1) if m else src.stem
+    tm = re.search(r"<!--\s*theme:\s*(.*?)\s*-->", body, re.S)
+    own = [x.strip() for x in tm.group(1).split(";") if x.strip()] if tm else []
+    body = body.replace('<div class="tags">', '<div class="tags"><span class="tag base">D58 data · neon · brutal</span><span class="tag">D59 themeable</span>', 1)
+    items = "".join(f"<li>{x}</li>" for x in own)
+    theme_card = f"""<div class="card theme" style="margin-top:14px"><h3>What a D59 theme can restyle on this board</h3>
+<p style="color:var(--text2);margin:0 0 8px;font-size:12.5px">The board shows the <b>base</b> (D58): hard corners, 1 px hairline frames with corner marks, near-black wells, mono uppercase labels, and neon only on data and live state. A theme may change everything listed here. It never changes what the data <i>means</i>: reduction stays one colour role, upward another, key another (roles are tokens, values are theme).</p>
+<ul><li><b>Shapes</b> (<span class="k">shape.*</span>): corner radius / chamfer / notch per element class (panel, well, chip, handle), frame width and style (hairline, double, bevel, none), corner marks and header serration on/off, handle form (square, diamond, ring, crosshair), knob form (arc, wedge, bar, segmented).</li>
+<li><b>Colours</b> (<span class="k">color.*</span>, <span class="k">dyn.*</span>, <span class="k">analyzer.*</span>, ramps): every value. Glow amount (<span class="k">viz.glow</span>, 0 = flat print look). The frequency ramp and spectrogram heat ramp.</li>
+<li><b>Frames &amp; materials</b>: panel background (flat, scanline, grid, noise texture, image), header strip treatment, display-well inset, fonts per role (label, value, readout).</li>
+<li><b>Fixed by the engine, not the theme</b>: axis maths (log-Hz, dB scales), what each element measures, hit targets' minimum size (D57), MCP ids.</li>
+{items}</ul></div>"""
+    body = body.replace("<script>", theme_card + "\n<script>", 1)
     html = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
@@ -25,7 +37,8 @@ for src in sorted((here / "boards").glob("*.html")):
 </head><body><main>
 {body}
 <footer>3DAW concept board · R15 (docs/research/R15-eq-dynamics.md) · static, synthetic data, no animation (D36) ·
-original layout and art; feature sets only are matched (D6) · colours: design/tokens.json Studio Dark + proposed <code>dyn.*</code>/<code>analyzer.*</code> tokens. Assumes R14's "Lumen chrome + Prism data" hybrid (frequency ramp inside spectral displays, red kept for gain reduction); re-skins to any R14 direction because every colour is a token.</footer>
+original layout and art; feature sets only are matched (D6) · drawn in the D58 base (data · neon · brutal, sci-fi panels); every colour, shape and frame is a D59 theme token ·
+proposed <code>dyn.*</code>/<code>analyzer.*</code>/<code>shape.*</code> tokens; data roles follow R14 (red = reduction only).</footer>
 </main></body></html>
 """
     (out_dir / f"{src.stem}.html").write_text(html)

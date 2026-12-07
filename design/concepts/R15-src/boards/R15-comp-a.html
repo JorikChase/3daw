@@ -1,4 +1,5 @@
 <!-- title: R15 Compressor · A Trace -->
+<!-- theme: <b>Transfer curve</b>: grid density, knee band fill, live dot shape and trail length (data, not motion); <b>History</b>: input body fill (solid, hatched, outline), GR area treatment, key line style; <b>Knob row</b>: arc / wedge / segmented bar form; <b>Meters</b>: segmented vs continuous, colour stops; <b>Sidechain strip</b>: mini-curve frame -->
 <header class="board"><h1>Compressor v2 <span class="alt">A · Trace</span></h1><span class="meta">transfer curve and level history side by side, sharing one dB axis</span>
 <div class="tags"><span class="tag ok">D6 original</span><span class="tag ok">D36 static UI</span><span class="tag">D16 sidechain</span><span class="tag">A7 upward</span></div></header>
 <p class="lede">The transfer curve's input axis and the history's level axis are the <b>same vertical scale</b>, drawn next to each other. The threshold line runs straight from the curve across the history, so you see which hits cross it and how far the gain dips after each one. Gain reduction hangs from the top of the history in the dynamics colour. Upward gain (expansion, ratios below 1) rises from the same baseline in its own colour. The key signal is a violet line whenever the compressor listens to something other than its own input.</p>
@@ -30,7 +31,7 @@
 <li>Cost: under 0.05 ms GPU per instance at 1440p. CPU on the audio side is +1 % over the current comp (the extra ring writes).</li>
 </ul></div>
 <div class="card"><h3>Tokens (proposed)</h3><div class="swatches">
-<span class="sw"><i style="background:#3d4048"></i>p.dyn.in</span><span class="sw"><i style="background:#e6e6e3"></i>p.dyn.out</span><span class="sw"><i style="background:#ff5c7a"></i>p.dyn.gr</span><span class="sw"><i style="background:#62d2b0"></i>p.dyn.up</span><span class="sw"><i style="background:#9d8cff"></i>p.dyn.key</span><span class="sw"><i style="background:#f2a33a"></i>accent (threshold, active)</span></div>
+<span class="sw"><i style="background:#2a2e36"></i>p.dyn.in</span><span class="sw"><i style="background:#f4f6f0"></i>p.dyn.out</span><span class="sw"><i style="background:#ff2e6e"></i>p.dyn.gr</span><span class="sw"><i style="background:#00f0c0"></i>p.dyn.up</span><span class="sw"><i style="background:#c07bff"></i>p.dyn.key</span><span class="sw"><i style="background:#ffb21a"></i>accent (threshold, active)</span></div>
 <p style="color:var(--text2);margin:10px 0 0;font-size:12px">The same four dynamics colours are used by the limiter, the multiband and the EQ's dynamic bands. Whenever a colour means "reduction", it is <span style="color:var(--gr)">this pink-red</span>, everywhere.</p></div>
 </div>
 <script>
@@ -45,7 +46,7 @@
   for (let d = -60; d <= 0; d += 12) { line(g, Xd(d), top, Xd(d), top + hgt, T.grid); line(g, tx, Yd(d), tx + tw, Yd(d), T.grid); }
   line(g, tx, top + hgt, tx + tw, top, T.gridBar, 1, [3, 3]);
   g.fillStyle = rgba(T.accent, 0.1); g.fillRect(Xd(P.t - P.k / 2), top, Xd(P.t + P.k / 2) - Xd(P.t - P.k / 2), hgt);
-  g.strokeStyle = T.text; g.lineWidth = 2; g.beginPath(); for (let i = 0; i <= 128; i++) { const x = lo + (hi - lo) * i / 128; const y = x + gainComputer(x, P.t, P.r, P.k); i ? g.lineTo(Xd(x), Yd(y)) : g.moveTo(Xd(x), Yd(y)); } g.stroke();
+  glow(g, T.text, 8); g.strokeStyle = T.text; g.lineWidth = 2; g.beginPath(); for (let i = 0; i <= 128; i++) { const x = lo + (hi - lo) * i / 128; const y = x + gainComputer(x, P.t, P.r, P.k); i ? g.lineTo(Xd(x), Yd(y)) : g.moveTo(Xd(x), Yd(y)); } g.stroke(); noGlow(g);
   line(g, Xd(P.t), top, Xd(P.t), top + hgt, T.accent, 1);
   const env = programEnv(800, 5, 'drums'); const sim = compSim(env, P);
   for (let k = 24; k >= 0; k--) { const i = 520 - k * 2; const x = env[i], y = x + sim.gr[i]; g.fillStyle = rgba(T.accent, k === 0 ? 1 : 0.6 * (1 - k / 25)); g.beginPath(); g.arc(Xd(x), Yd(y), k === 0 ? 5 : 2.5, 0, 7); g.fill(); }
