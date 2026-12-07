@@ -196,14 +196,14 @@ const Scenario = struct {
         const devs = trackObj(try c.call("project_get", .{}), t1).get("devices").?.array.items;
         try testing.expectEqual(@as(usize, 1), devs.len);
         const dev = devs[0].object.get("id").?.integer;
-        const tog = try std.fmt.allocPrint(a, "device_panel.device.{d}.band.3.toggle", .{dev});
-        _ = try c.call("ui_click", .{ .id = tog });
-        const band = trackObj(try c.call("project_get", .{}), t1).get("devices").?.array.items[0].object.get("eq").?.array.items[3].object;
+        // EQ v2: double-click the display adds a band where you click (band slot 0)
+        _ = try c.call("ui_double_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.device.{d}.curve", .{dev}) });
+        const band = trackObj(try c.call("project_get", .{}), t1).get("devices").?.array.items[0].object.get("eq").?.array.items[0].object;
         try testing.expect(band.get("on").?.bool);
         // shape it over MCP (partial update) so the curve shows a clear bell
-        _ = try c.call("eq_set_band", .{ .device = dev, .band = 3, .value = .{ .gain_db = 9, .q = 1.2 } });
+        _ = try c.call("eq_set_band", .{ .device = dev, .band = 0, .value = .{ .gain_db = 9, .q = 1.2 } });
         t = try c.tree();
-        const bn = node(t, try std.fmt.allocPrint(a, "device_panel.device.{d}.band.3", .{dev})).?;
+        const bn = node(t, try std.fmt.allocPrint(a, "device_panel.device.{d}.band.0", .{dev})).?;
         try testing.expect(state(bn, "checked").bool);
         try c.shot("04-eq-panel.png");
 
@@ -626,7 +626,7 @@ const EqScenario = struct {
         s.done.store(true, .release);
     }
 
-    fn wait(s: *EqScenario, ms: u64) void {
+    fn wait(s: *EqScenario, ms: i64) void {
         s.c.io.sleep(.fromMilliseconds(ms), .awake) catch {};
     }
 
@@ -638,8 +638,8 @@ const EqScenario = struct {
         const m_noise = int(try c.call("media_import", .{ .path = try std.fmt.allocPrint(a, "{s}/noise.wav", .{s.base}) }), "media");
         const t = int(try c.call("track_add", .{ .name = "Saw", .color = 0xffb21a }), "created");
         const t2 = int(try c.call("track_add", .{ .name = "Pad", .color = 0x5b7cff }), "created");
-        for (0..4) |k| _ = try c.call("clip_add", .{ .track = t, .media = m_saw, .start = @as(i64, @intCast(k)) * 8 * q, .length = 8 * q });
-        for (0..8) |k| _ = try c.call("clip_add", .{ .track = t2, .media = m_noise, .start = @as(i64, @intCast(k)) * 4 * q, .length = 4 * q });
+        for (0..4) |k| _ = try c.call("clip_add", .{ .track = t, .media = m_saw, .start = @as(i64, @intCast(k * 8 * q)), .length = 8 * q });
+        for (0..8) |k| _ = try c.call("clip_add", .{ .track = t2, .media = m_noise, .start = @as(i64, @intCast(k * 4 * q)), .length = 4 * q });
         const eq = int(try c.call("device_add", .{ .track = t, .kind = "eq" }), "created");
         _ = try c.call("eq_add_band", .{ .device = eq, .kind = "low_cut", .freq_hz = 70, .slope_db = 24 });
         _ = try c.call("eq_add_band", .{ .device = eq, .kind = "bell", .freq_hz = 320, .gain_db = -4.5, .q = 1.4 });
@@ -657,6 +657,9 @@ const EqScenario = struct {
         s.wait(300);
         var t_ = try c.tree();
         try testing.expect(node(t_, try std.fmt.allocPrint(a, "device_panel.device.{d}.band_panel.freq", .{eq})) != null);
+        for ([_][]const u8{ "curve", "meter", "bar", "band_panel" }) |part| {
+            if (node(t_, try std.fmt.allocPrint(a, "device_panel.device.{d}.{s}", .{ eq, part }))) |nd| std.debug.print("[app-ui eq2] {s} bounds {f}\n", .{ part, std.json.fmt(nd.get("bounds").?, .{}) });
+        }
         try c.shotIn(dir, "01-eq-band-panel-spectrum.png");
         // ctrl-click a node: the band menu
         const nid = try std.fmt.allocPrint(a, "device_panel.device.{d}.band.1", .{eq});

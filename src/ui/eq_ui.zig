@@ -505,50 +505,52 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     {
         k.box(.{ .w = .grow, .h = .fixed, .hv = g.h, .gap = 4 });
         defer k.end();
-        k.box(.{
-            .id = k.fmt("{s}.curve", .{did}),
-            .tag = .{ .eq_curve = dev.id },
-            .role = "curve",
-            .name = "EQ display",
-            .value = k.fmt("{{\"phase\":\"{s}\",\"display_db\":{d},\"analyzer\":{}}}", .{ @tagName(cfg.phase), cfg.display_db, s.have_frame }),
-            .actions = "[\"double_click\",\"click\"]",
-            .w = .fixed,
-            .wv = g.w,
-            .h = .fixed,
-            .hv = g.h,
-            .clip = true,
-            .custom = drawDisplay,
-            .custom_ctx = k.keep(DispCtx, .{ .v = v, .dev = dev, .s = s, .fs = p.sample_rate, .track_name = tr.name.slice() }),
-        });
-        defer k.end();
-        for (dev.eq, 0..) |b, i| {
-            const fx: f32 = @floatCast(@log(@max(@as(f64, b.freq_hz), 1) / f_lo) / @log(f_hi / f_lo));
-            const fy = 0.5 - nodeDb(b, range) / (2 * range);
-            const sel = s.sel != null and s.sel.? == i;
-            const hot = switch (v.hover) {
-                .eq_band => |hb| hb.dev == dev.id and hb.band == i,
-                else => false,
-            };
-            k.leaf(.{
-                .id = k.fmt("{s}.band.{d}", .{ did, i }),
-                .tag = .{ .eq_band = .{ .dev = dev.id, .band = @intCast(i) } },
-                .role = "handle",
-                .name = k.fmt("Band {d}", .{i + 1}),
-                .states = k.fmt(",\"checked\":{},\"selected\":{},\"bypassed\":{}", .{ b.on, sel, b.bypass }),
-                .value = k.fmt("{{\"kind\":\"{s}\",\"freq_hz\":{d:.2},\"gain_db\":{d:.2},\"q\":{d:.3},\"slope_db\":{d},\"place\":\"{s}\",\"dyn\":{},\"dyn_db\":{d:.2}}}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q, b.slope_db, @tagName(b.place), b.dyn, s.frame.dyn_db[i] }),
-                .actions = "[\"drag\",\"scroll\",\"double_click\",\"right_click\",\"alt_drag\"]",
+        {
+            k.box(.{
+                .id = k.fmt("{s}.curve", .{did}),
+                .tag = .{ .eq_curve = dev.id },
+                .role = "curve",
+                .name = "EQ display",
+                .value = k.fmt("{{\"phase\":\"{s}\",\"display_db\":{d},\"analyzer\":{}}}", .{ @tagName(cfg.phase), cfg.display_db, s.have_frame }),
+                .actions = "[\"double_click\",\"click\"]",
                 .w = .fixed,
-                .wv = node_d,
+                .wv = g.w,
                 .h = .fixed,
-                .hv = node_d,
-                .hidden = !b.on,
-                .floating = .{ .parent_anchor = .{ fx, fy }, .self_anchor = .{ 0.5, 0.5 }, .z = 3 },
-                .custom = drawNode,
-                .custom_ctx = k.keep(NodeCtx, .{ .color = bandColor(i, 255), .sel = sel, .hot = hot, .off = b.bypass or dev.bypass, .dyn = b.dyn and P.eqHasGain(b.kind), .place = b.place }),
+                .hv = g.h,
+                .clip = true,
+                .custom = drawDisplay,
+                .custom_ctx = k.keep(DispCtx, .{ .v = v, .dev = dev, .s = s, .fs = p.sample_rate, .track_name = tr.name.slice() }),
             });
+            defer k.end();
+            for (dev.eq, 0..) |b, i| {
+                const fx: f32 = @floatCast(@log(@max(@as(f64, b.freq_hz), 1) / f_lo) / @log(f_hi / f_lo));
+                const fy = 0.5 - nodeDb(b, range) / (2 * range);
+                const sel = s.sel != null and s.sel.? == i;
+                const hot = switch (v.hover) {
+                    .eq_band => |hb| hb.dev == dev.id and hb.band == i,
+                    else => false,
+                };
+                k.leaf(.{
+                    .id = k.fmt("{s}.band.{d}", .{ did, i }),
+                    .tag = .{ .eq_band = .{ .dev = dev.id, .band = @intCast(i) } },
+                    .role = "handle",
+                    .name = k.fmt("Band {d}", .{i + 1}),
+                    .states = k.fmt(",\"checked\":{},\"selected\":{},\"bypassed\":{}", .{ b.on, sel, b.bypass }),
+                    .value = k.fmt("{{\"kind\":\"{s}\",\"freq_hz\":{d:.2},\"gain_db\":{d:.2},\"q\":{d:.3},\"slope_db\":{d},\"place\":\"{s}\",\"dyn\":{},\"dyn_db\":{d:.2}}}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q, b.slope_db, @tagName(b.place), b.dyn, s.frame.dyn_db[i] }),
+                    .actions = "[\"drag\",\"scroll\",\"double_click\",\"right_click\",\"alt_drag\"]",
+                    .w = .fixed,
+                    .wv = node_d,
+                    .h = .fixed,
+                    .hv = node_d,
+                    .hidden = !b.on,
+                    .floating = .{ .parent_anchor = .{ fx, fy }, .self_anchor = .{ 0.5, 0.5 }, .z = 3 },
+                    .custom = drawNode,
+                    .custom_ctx = k.keep(NodeCtx, .{ .color = bandColor(i, 255), .sel = sel, .hot = hot, .off = b.bypass or dev.bypass, .dyn = b.dyn and P.eqHasGain(b.kind), .place = b.place }),
+                });
+            }
+            if (s.menu == null) if (s.sel) |si| bandPanel(v, did, dev, si, g, range); // the menu replaces the panel
+            if (s.menu) |mi| bandMenu(v, did, dev, mi, g, range);
         }
-        if (s.sel) |si| bandPanel(v, did, dev, si, g, range);
-        if (s.menu) |mi| bandMenu(v, did, dev, mi, g, range);
         k.leaf(.{
             .id = k.fmt("{s}.meter", .{did}),
             .role = "meter",
@@ -600,7 +602,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
         C.chip(v, did, dev.id, .auto_gain, "Auto Gain", cfg.auto_gain, 58);
         C.chip(v, did, dev.id, .out_gain, k.fmt("Out {s}{d:.1} dB", .{ if (cfg.out_gain_db > 0) "+" else "", cfg.out_gain_db }), cfg.out_gain_db != 0, 70);
         C.chip(v, did, dev.id, .out_pan, if (cfg.out_pan == 0) "Pan C" else k.fmt("Pan {s}{d:.0}", .{ if (cfg.out_pan < 0) "L" else "R", @abs(cfg.out_pan) * 100 }), cfg.out_pan != 0, 46);
-        C.chip(v, did, dev.id, .expand, if (v.dev_w.get(dev.id) != null) "⤡" else "⤢", v.dev_w.get(dev.id) != null, 20);
+        C.chip(v, did, dev.id, .expand, if (v.dev_w.get(dev.id) != null) "Fit" else "Full", v.dev_w.get(dev.id) != null, 28);
     }
     _ = t;
 }
@@ -758,7 +760,7 @@ fn bandPanel(v: *View, did: []const u8, dev: *const core.Device, bi: u8, g: Rect
         if (P.eqHasGain(b.kind)) C.chip(v, did, dev.id, bi, .dyn, "Dyn", b.dyn, 24, bc);
         if (b.dyn and P.eqHasGain(b.kind)) C.chip(v, did, dev.id, bi, .ext, "Ext", b.dyn_ext, 22, bc);
         k.leaf(.{ .w = .grow });
-        C.chip(v, did, dev.id, bi, .bypass, "⏻", !b.bypass, 16, bc);
+        C.chip(v, did, dev.id, bi, .bypass, "On", !b.bypass, 20, bc);
         C.chip(v, did, dev.id, bi, .solo, "S", false, 14, bc);
         C.chip(v, did, dev.id, bi, .remove, "×", false, 14, bc);
     }
@@ -1049,11 +1051,14 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
                 .expand => {
                     const tr = vw.devices.rackTrack(v, p) orelse return true;
                     _ = tr;
+                    // "full-screen-ish" (D61): the rack's width and ~60 % of the window height
                     if (v.dev_w.get(c.dev) != null) {
                         _ = v.dev_w.remove(c.dev);
+                        v.bottom_h[@intFromEnum(v.bottom)] = null;
                     } else {
                         const rack = vw.devices.rackRect(v, L, p);
                         v.dev_w.put(v.gpa, c.dev, rack.w) catch {};
+                        v.bottom_h[@intFromEnum(v.bottom)] = @min(@round(v.h * 0.6), v.bottomMax());
                     }
                     return true;
                 },
