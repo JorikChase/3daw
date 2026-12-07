@@ -213,7 +213,62 @@ pub fn Spsc(comptime T: type, comptime capacity: u32) type {
     };
 }
 
-pub const Msg = extern struct { bytes: [3]u8, len: u8 };
+pub const Msg = extern struct {
+    bytes: [3]u8,
+    len: u8,
+    /// M5 MIDI: the CoreMIDI source (`sourceId` of its name; 0 = unknown) for per-track filters.
+    src: u16 = 0,
+    _pad: u16 = 0,
+    /// M5 MIDI: CoreMIDI host time of the message (mach_absolute_time units); 0 = block start.
+    host_time: u64 = 0,
+    /// M5 MIDI: audition target (piano-roll click), delivered to this track only and never
+    /// recorded; 0 = live input for armed MIDI tracks.
+    track: u64 = 0,
+};
+
+/// M5 MIDI: a stable non-zero id for a MIDI source name (matches `Track.midi_in_device`).
+pub fn sourceId(name: []const u8) u16 {
+    if (name.len == 0) return 0;
+    return @as(u16, @truncate(std.hash.Wyhash.hash(0x3da5, name))) | 1;
+}
+
+/// M5 MIDI: does live message `m` reach a track listening to source `src` (0 = all) on channel
+/// `ch` (0 = all, 1..16)?
+pub fn accepts(m: Msg, src: u16, ch: u8) bool {
+    if (src != 0 and m.src != src) return false;
+    return ch == 0 or (m.bytes[0] & 0x0f) + 1 == ch;
+}
+
+/// M5 MIDI: sample offset inside a block of `n` samples for a message stamped `host_time`.
+/// The block's first sample is due at host time `block_host`; a message that arrived while the
+/// previous block played lands at the same distance into this one (constant one-block latency,
+/// no jitter). Unstamped messages, or no clock, play at the block start; late ones are clamped.
+pub fn liveOffset(host_time: u64, block_host: u64, n: usize, host_per_sample: f64) usize {
+    if (host_time == 0 or block_host == 0 or n == 0 or !(host_per_sample > 0)) return 0;
+    const nf: f64 = @floatFromInt(n);
+    const prev_start = @as(f64, @floatFromInt(block_host)) - nf * host_per_sample;
+    const d = (@as(f64, @floatFromInt(host_time)) - prev_start) / host_per_sample;
+    if (!(d > 0)) return 0;
+    if (d >= nf - 1) return n - 1;
+    return @intFromFloat(d);
+}
+
+test "M5: live offsets keep a constant one-block latency; filters" {
+    const hps = 1000.0; // host units per sample
+    // block of 100 samples due at host 1_000_000: previous block started at 900_000
+    try testing.expectEqual(@as(usize, 0), liveOffset(900_000, 1_000_000, 100, hps));
+    try testing.expectEqual(@as(usize, 37), liveOffset(937_000, 1_000_000, 100, hps));
+    try testing.expectEqual(@as(usize, 0), liveOffset(800_000, 1_000_000, 100, hps)); // late
+    try testing.expectEqual(@as(usize, 99), liveOffset(1_200_000, 1_000_000, 100, hps)); // early: clamped
+    try testing.expectEqual(@as(usize, 0), liveOffset(0, 1_000_000, 100, hps)); // unstamped
+    const a = sourceId("Keystep");
+    try testing.expect(a != 0 and a != sourceId("Launchkey"));
+    const m: Msg = .{ .bytes = .{ 0x93, 60, 100 }, .len = 3, .src = a };
+    try testing.expect(accepts(m, 0, 0));
+    try testing.expect(accepts(m, a, 4));
+    try testing.expect(!accepts(m, a, 1));
+    try testing.expect(!accepts(m, sourceId("Launchkey"), 0));
+}
 
 /// Raw MIDI messages from the CoreMIDI thread to the audio thread.
 pub const Ring = struct {

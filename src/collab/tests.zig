@@ -130,6 +130,14 @@ fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
     } };
 }
 
+const M5Slot = struct { new: [4]P.NewNote = undefined, edits: [4]P.NoteEdit = undefined, ids: [4]core.Id = undefined };
+var m5_slots: [8]M5Slot = @splat(.{});
+var m5_next: usize = 0;
+fn m5Slot() *M5Slot {
+    m5_next = (m5_next + 1) % m5_slots.len;
+    return &m5_slots[m5_next];
+}
+
 pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     const Tag = std.meta.Tag(Command);
     const tags = comptime std.enums.values(Tag);
@@ -148,6 +156,9 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     if (tag == .set_view_mode and r.boolean()) tag = .set_send; // a send needs a return track: give it more tries
     if (tag == .add_goodizer and r.uintLessThan(u8, 4) != 0) tag = .set_fx_param; // M5: 5 devices per goodizer
     if (tag == .set_fx_param and r.uintLessThan(u8, 3) == 0) tag = .set_sidechain;
+    // M5 MIDI: six more variants dilute the rest; lend their turns to the rare ones
+    if (tag == .set_track_midi_input and r.boolean()) tag = .set_send;
+    if (tag == .legato_notes and r.boolean()) tag = .set_track_role;
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {
@@ -254,6 +265,31 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_note_expression => .{ .set_note_expression = .{ .note = anyOf(r, p, "notes"), .bend = r.float(f32) * 100 - 50, .pressure = r.float(f32), .timbre = r.float(f32), .pan = r.float(f32) * 2 - 1 } },
         .set_note_mute => .{ .set_note_mute = .{ .note = anyOf(r, p, "notes"), .on = r.boolean() } },
         .remove_note => .{ .remove_note = .{ .note = anyOf(r, p, "notes") } },
+        // M5 MIDI: batch payloads live in a small ring (a command is applied before 8 more are made)
+        .add_notes => blk: {
+            const b = m5Slot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.new[0..n]) |*x| x.* = .{ .tick = r.intRangeAtMost(i64, -1, 32) * 88_200, .length = r.intRangeAtMost(i64, 0, 8) * 88_200, .key = r.uintLessThan(u8, 132), .velocity = r.float(f32) * 1.05 };
+            break :blk .{ .add_notes = .{ .clip = anyOf(r, p, "midi_clips"), .notes = b.new[0..n] } };
+        },
+        .edit_notes => blk: {
+            const b = m5Slot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.edits[0..n]) |*x| x.* = .{ .note = anyOf(r, p, "notes"), .tick = r.intRangeAtMost(i64, -1, 32) * 88_200, .length = r.intRangeAtMost(i64, 0, 8) * 88_200, .key = r.uintLessThan(u8, 130), .velocity = r.float(f32) * 1.05 };
+            break :blk .{ .edit_notes = .{ .edits = b.edits[0..n] } };
+        },
+        .set_track_midi_input => .{ .set_track_midi_input = .{ .track = anyTrack(r, p), .device = if (r.boolean()) nm else .{}, .channel = r.uintLessThan(u8, 18) } },
+        .remove_notes, .quantize_notes, .legato_notes => blk: {
+            const b = m5Slot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.ids[0..n]) |*x| x.* = anyOf(r, p, "notes");
+            const ids = b.ids[0..n];
+            break :blk switch (tag) {
+                .remove_notes => .{ .remove_notes = .{ .notes = ids } },
+                .quantize_notes => .{ .quantize_notes = .{ .notes = ids, .grid = r.intRangeAtMost(i64, -1, 4) * 176_400, .strength = r.float(f32) * 1.1, .ends = r.boolean() } },
+                else => .{ .legato_notes = .{ .notes = ids } },
+            };
+        },
         // M4 stretch
         .set_clip_warp => .{ .set_clip_warp = .{ .clip = anyOf(r, p, "clips"), .on = r.boolean(), .mode = r.enumValue(P.WarpMode) } },
         .set_clip_pitch => .{ .set_clip_pitch = .{ .clip = anyOf(r, p, "clips"), .transpose = r.intRangeAtMost(i8, -50, 50), .detune = r.float(f32) * 110 - 55 } },
@@ -338,7 +374,7 @@ fn fuzzOnce(seed: u64, seen: *std.EnumArray(std.meta.Tag(Command), usize)) !void
     var rejected: usize = 0;
     var undos: usize = 0;
     var rounds: usize = 0;
-    while (rounds < 140) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) variants
+    while (rounds < 175) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) + M5 MIDI (6) variants
         for ([_]*Session{ a, b }, [_][]const u8{ "ana", "ben" }) |s, user| {
             for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
                 if (r.uintLessThan(u8, 12) == 0) {

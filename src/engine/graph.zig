@@ -310,6 +310,9 @@ pub const Track = struct {
     expr: bool = false,
     /// Armed MIDI track: live input is monitored through its instrument.
     midi_armed: bool = false,
+    /// M5 MIDI: input filter (source id from `midi.sourceId`, 0 = all; channel 1..16, 0 = all).
+    midi_src: u16 = 0,
+    midi_ch: u8 = 0,
     // M4 mixer
     /// Input bus (group: its children; return: the sends aimed at it), added before the chain.
     bus: ?u16 = null,
@@ -826,6 +829,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .mpe = t.mpe,
             .expr = t.mpe or inst_clap,
             .midi_armed = t.kind == .midi and t.arm,
+            .midi_src = midi.sourceId(t.midi_in_device.slice()),
+            .midi_ch = t.midi_in_channel,
         };
     }
     g.tracks = tracks;

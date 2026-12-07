@@ -43,6 +43,17 @@ pub const Action = enum(u32) {
     next_chord,
     toggle_mpe,
     set_scale,
+    // M5 MIDI (with a path argument)
+    import_midi,
+    export_midi,
+    export_midi_clip,
+    quantize_notes,
+    quantize_notes_half,
+    legato_notes,
+    duplicate_notes,
+    select_all_notes,
+    set_midi_input,
+    set_midi_channel,
 
     pub fn title(a: Action) []const u8 {
         return switch (a) {
@@ -76,6 +87,16 @@ pub const Action = enum(u32) {
             .next_chord => "Piano roll: next chord stamp",
             .toggle_mpe => "MPE output on/off for selected track",
             .set_scale => "Piano roll: set scale",
+            .import_midi => "Import MIDI file",
+            .export_midi => "Export song as MIDI file",
+            .export_midi_clip => "Export MIDI clip",
+            .quantize_notes => "Piano roll: quantise notes to the grid",
+            .quantize_notes_half => "Piano roll: quantise notes 50 %",
+            .legato_notes => "Piano roll: legato notes",
+            .duplicate_notes => "Piano roll: duplicate selected notes",
+            .select_all_notes => "Piano roll: select all notes",
+            .set_midi_input => "MIDI input device for selected track",
+            .set_midi_channel => "MIDI input channel for selected track",
         };
     }
 
@@ -95,11 +116,20 @@ pub const Action = enum(u32) {
             .set_tempo => "type: tempo 128",
             .set_scale => "type: scale D dorian",
             .open_piano_roll => "double-click a MIDI clip",
+            .import_midi => "type: import /path/song.mid",
+            .export_midi => "type: export /path/song.mid",
+            .export_midi_clip => "type: export clip /path/clip.mid",
+            .quantize_notes => "⌘U (selection, else the whole clip)",
+            .legato_notes => "⌘J",
+            .duplicate_notes => "⌘D",
+            .select_all_notes => "⌘A",
+            .set_midi_input => "type: midi in Keystep (or: midi in all)",
+            .set_midi_channel => "type: midi channel 2 (or: midi channel all)",
             else => "",
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8 };
@@ -135,6 +165,8 @@ fn hasExt(p: []const u8, exts: []const []const u8) bool {
     for (exts) |e| if (std.ascii.endsWithIgnoreCase(std.mem.trimEnd(u8, p, "/"), e)) return true;
     return false;
 }
+
+pub const midi_exts = [_][]const u8{ ".mid", ".midi", ".smf" };
 
 pub const audio_exts = [_][]const u8{ ".wav", ".wave", ".mp3", ".aif", ".aiff", ".flac", ".m4a", ".caf", ".ogg" };
 
@@ -202,7 +234,7 @@ pub const Palette = struct {
             const args = argActions(text, &abuf);
             for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text, .score = 0.9 });
             if (args.len == 0) for (Action.fixed) |act| {
-                const arg_only = act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo;
+                const arg_only = act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel;
                 if (arg_only and text.len == 0) continue;
                 const sc = score(text, act.title());
                 if (sc == 0) continue;
@@ -266,6 +298,15 @@ pub const Palette = struct {
             if (hasExt(path, &.{".als"})) {
                 buf[n] = .open_als;
                 n += 1;
+            } else if (hasExt(path, &midi_exts)) { // M5 MIDI: the verb picks the order
+                const t = std.mem.trimStart(u8, text, " \t");
+                const exp = std.ascii.startsWithIgnoreCase(t, "export");
+                const clip = std.ascii.indexOfIgnoreCase(t[0 .. t.len - path.len], "clip") != null;
+                const order: [3]Action = if (exp and clip) .{ .export_midi_clip, .export_midi, .import_midi } else if (exp) .{ .export_midi, .export_midi_clip, .import_midi } else .{ .import_midi, .export_midi, .export_midi_clip };
+                for (order) |a| {
+                    buf[n] = a;
+                    n += 1;
+                }
             } else if (hasExt(path, &.{".3daw"})) {
                 buf[n] = .open_path;
                 buf[n + 1] = .save_as;
@@ -283,6 +324,12 @@ pub const Palette = struct {
             n += 1;
         } else if (scaleArg(text) != null) {
             buf[n] = .set_scale;
+            n += 1;
+        } else if (midiArg(text, "in") != null) {
+            buf[n] = .set_midi_input;
+            n += 1;
+        } else if (midiArg(text, "channel") != null) {
+            buf[n] = .set_midi_channel;
             n += 1;
         }
         return buf[0..n];
@@ -307,6 +354,14 @@ pub const Palette = struct {
             if (std.ascii.startsWithIgnoreCase(fd.name, mw)) mode = mode orelse @enumFromInt(fd.value);
         }
         return .{ .root = root orelse return null, .mode = mode orelse return null };
+    }
+
+    /// M5 MIDI: "midi in Keystep" → "Keystep"; "midi channel 2" → "2" (`word` = in / channel).
+    pub fn midiArg(text: []const u8, comptime word: []const u8) ?[]const u8 {
+        const t = std.mem.trim(u8, text, " \t");
+        const pre = "midi " ++ word ++ " ";
+        if (t.len <= pre.len or !std.ascii.startsWithIgnoreCase(t, pre)) return null;
+        return std.mem.trim(u8, t[pre.len..], " \t");
     }
 
     pub fn tempoArg(text: []const u8) ?f64 {
@@ -335,7 +390,7 @@ pub const Palette = struct {
         const args = argActions(text, &abuf);
         for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text });
         if (args.len == 0) for (Action.fixed) |act| {
-            if (act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo) {
+            if (act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel) {
                 if (text.len == 0 or !matches(text, act.title())) continue;
             } else if (!matches(text, act.title())) continue;
             sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = act.hint() });
@@ -465,6 +520,16 @@ pub const Palette = struct {
             .save_as => try app.startUiLong(.{ .save = try p.needPath(text) }),
             .render_to => try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = @import("engine").engine.projectEnd(&app.project) }, .path = try p.needPath(text) } }),
             .import_audio => try app.importAt(try p.needPath(text), track, app.engine.snapshot().playhead),
+            .import_midi => try app.importAt(try p.needPath(text), track, app.engine.snapshot().playhead),
+            .export_midi, .export_midi_clip => {
+                const path = try p.needPath(text);
+                const clip: ?core.Id = if (act == .export_midi) null else blk: {
+                    const w = app.win orelse return app.say("No window", .{});
+                    break :blk w.view.pr.clip orelse return app.say("Open a MIDI clip in the piano roll first", .{});
+                };
+                const n = try app.exportMidi(path, clip);
+                app.say("Wrote {d} note(s) to {s}", .{ n, path });
+            },
             .set_tempo => _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = tempoArg(text) orelse return error.BadValue } }),
             .add_midi_track => _ = try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi } }),
             .add_midi_clip => {
@@ -500,6 +565,48 @@ pub const Palette = struct {
                 const id = track orelse return app.say("Select a track first", .{});
                 const t = app.project.findTrack(id) orelse return error.NotFound;
                 _ = try app.applyCommand(.{ .set_track_mpe = .{ .track = id, .on = !t.mpe } });
+            },
+            // M5 MIDI
+            .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes => {
+                const w = app.win orelse return app.say("No window", .{});
+                const v = &w.view;
+                const pr = ui.view.piano;
+                const a = p.scratch.allocator();
+                switch (act) {
+                    .select_all_notes => {
+                        const cl = pr.clipOf(&app.project, v.pr.clip orelse return app.say("Open a MIDI clip first", .{})) orelse return;
+                        v.pr.sel.clearRetainingCapacity();
+                        for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id) try v.pr.sel.put(v.gpa, n.id, {});
+                    },
+                    .duplicate_notes => {
+                        pr.copySel(v, &app.project);
+                        _ = try app.applyCommand(pr.pasteCmd(v, &app.project, a, .duplicate) orelse return app.say("Select notes first", .{}));
+                    },
+                    .legato_notes => _ = try app.applyCommand(pr.legatoCmd(v, &app.project, a) orelse return app.say("Open a MIDI clip first", .{})),
+                    else => _ = try app.applyCommand(pr.quantizeCmd(v, &app.project, a, if (act == .quantize_notes_half) 0.5 else 1) orelse return app.say("Open a MIDI clip first", .{})),
+                }
+            },
+            .set_midi_input => {
+                const id = track orelse return app.say("Select a track first", .{});
+                const t = app.project.findTrack(id) orelse return error.NotFound;
+                const arg = midiArg(text, "in") orelse return error.BadValue;
+                var dev: []const u8 = "";
+                if (!std.ascii.eqlIgnoreCase(arg, "all")) {
+                    const names = try app.midiSources(p.scratch.allocator());
+                    dev = for (names) |nm| {
+                        if (std.ascii.indexOfIgnoreCase(nm, arg) != null) break nm;
+                    } else arg; // not connected now: keep the name (it filters once the device appears)
+                }
+                _ = try app.applyCommand(.{ .set_track_midi_input = .{ .track = id, .device = core.Name.from(dev), .channel = t.midi_in_channel } });
+                app.say("MIDI input: {s}", .{if (dev.len > 0) dev else "all devices"});
+            },
+            .set_midi_channel => {
+                const id = track orelse return app.say("Select a track first", .{});
+                const t = app.project.findTrack(id) orelse return error.NotFound;
+                const arg = midiArg(text, "channel") orelse return error.BadValue;
+                const ch: u8 = if (std.ascii.eqlIgnoreCase(arg, "all")) 0 else std.fmt.parseInt(u8, arg, 10) catch return error.BadValue;
+                if (ch > 16) return error.BadValue;
+                _ = try app.applyCommand(.{ .set_track_midi_input = .{ .track = id, .device = t.midi_in_device, .channel = ch } });
             },
         }
     }

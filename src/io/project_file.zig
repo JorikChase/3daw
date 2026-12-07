@@ -119,6 +119,9 @@ const TrackJ = struct {
     routes: []const P.Route = &.{},
     kind: P.TrackKind = .audio,
     mpe: bool = false,
+    // M5 MIDI (absent in older files: all sources, all channels)
+    midi_in_device: []const u8 = "",
+    midi_in_channel: u8 = 0,
     midi_clips: []const MidiClipJ = &.{},
     notes: []const P.Note = &.{},
     warp_markers: []const P.WarpMarker = &.{},
@@ -171,7 +174,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const mj = try a.alloc(ModJ, t.modulators.items.len);
             for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = ShapeJ.of(&m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
             break :ms_ mj;
-        }, .routes = t.routes.items, .kind = t.kind, .mpe = t.mpe, .notes = t.notes.items, .midi_clips = mc_: {
+        }, .routes = t.routes.items, .kind = t.kind, .mpe = t.mpe, .midi_in_device = t.midi_in_device.slice(), .midi_in_channel = t.midi_in_channel, .notes = t.notes.items, .midi_clips = mc_: {
             const mj = try a.alloc(MidiClipJ, t.midi_clips.items.len);
             for (t.midi_clips.items, mj) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute };
             break :mc_ mj;
@@ -186,7 +189,6 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             };
             break :sends_ sj;
         } };
-
     }
     const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
@@ -244,6 +246,8 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         try tp.routes.appendSlice(gpa, t.routes);
         tp.kind = t.kind;
         tp.mpe = t.mpe;
+        tp.midi_in_device = core.Name.from(t.midi_in_device);
+        tp.midi_in_channel = @min(t.midi_in_channel, 16);
         try tp.midi_clips.ensureTotalCapacity(gpa, t.midi_clips.len);
         for (t.midi_clips) |c| tp.midi_clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute });
         try tp.notes.appendSlice(gpa, t.notes);
@@ -498,6 +502,7 @@ test "json round trip: M4 MIDI clips, notes, instrument, mpe" {
     const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Keys"), .kind = .midi } })).created;
     _ = try p.apply(gpa, .{ .set_instrument = .{ .track = t, .format = .vst3, .uid = core.Name.from("ABCDEF"), .name = core.Name.from("Surge XT") } });
     _ = try p.apply(gpa, .{ .set_track_mpe = .{ .track = t, .on = true } });
+    _ = try p.apply(gpa, .{ .set_track_midi_input = .{ .track = t, .device = core.Name.from("Keystep"), .channel = 3 } }); // M5
     const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 960, .length = 705_600 * 4, .name = core.Name.from("riff") } })).created;
     _ = try p.apply(gpa, .{ .trim_midi_clip = .{ .clip = c, .start = 960, .length = 705_600 * 3, .offset = 705_600 } });
     const n = (try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 705_600, .length = 352_800, .key = 67, .velocity = 0.5 } })).created;
@@ -510,6 +515,8 @@ test "json round trip: M4 MIDI clips, notes, instrument, mpe" {
     try expectSameProject(&p, &q);
     const x = &p.tracks.items[2];
     const y = &q.tracks.items[2];
+    try testing.expectEqualStrings("Keystep", y.midi_in_device.slice());
+    try testing.expectEqual(@as(u8, 3), y.midi_in_channel);
     try testing.expectEqual(P.TrackKind.midi, y.kind);
     try testing.expect(y.mpe and y.devices.items[0].instrument);
     try testing.expectEqualSlices(P.Note, x.notes.items, y.notes.items);
