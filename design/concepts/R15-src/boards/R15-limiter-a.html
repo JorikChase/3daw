@@ -1,0 +1,71 @@
+<!-- title: R15 Limiter · A Ceiling -->
+<header class="board"><h1>Limiter v2 <span class="alt">A · Ceiling</span></h1><span class="meta">waveform under the ceiling, gain reduction from above, loudness to the right</span>
+<div class="tags"><span class="tag ok">D6 original</span><span class="tag ok">D36 static UI</span><span class="tag">D19 goodizer stage</span><span class="tag">BS.1770 / R128</span></div></header>
+<p class="lede">A limiter answers three questions: <i>how much am I squashing</i>, <i>did anything pass the ceiling</i>, and <i>how loud is it</i>. The left side shows the signal as a mirrored peak waveform with the ceiling as a hard line. The input that was cut away is drawn as a ghost above the output, so the squashing is visible as material. Gain reduction hangs from the top on a scale stretched for small values, because limiters work in tenths of a dB. On the right, a loudness column reads momentary, short-term and integrated loudness against a target the user chooses.</p>
+<div class="stage"><canvas id="c"></canvas></div>
+<div class="caption">Synthetic master at −1.0 dBTP ceiling, 4× true-peak detection, +6 dB input. Two inter-sample overs were caught and marked. Integrated −9.6 LUFS against a −10 target.</div>
+<ol class="legend">
+<li><b>Peak waveform</b> (mirrored, per-pixel max): the output in white, and the removed input as a ghost above it. The ghost's thickness is the material the limiter took away.</li>
+<li><b>Ceiling line</b>: draggable. Its label shows dBTP or dBFS, depending on the true-peak toggle.</li>
+<li><b>Gain reduction from the top</b>. The scale is √-stretched (0…−1 dB takes half the height) so 0.3 dB moves are visible. The largest event per second gets a numeric label.</li>
+<li><b>Over markers</b>: a small triangle on the time axis wherever the 4×/8× reconstruction of the output exceeded the ceiling (should be none in "Safe" mode). Click one to jump the transport there.</li>
+<li><b>Stage chips</b>: Clip → Limit → TP safety. Each stage has an on/off switch and an activity LED (lit while it acts). Drag to reorder Clip and Limit. Gain staging is kept.</li>
+<li><b>Character</b> = release law plus how transients are treated, named by behaviour: <i>Even</i>, <i>Keep transients</i>, <i>Dense</i>, <i>Safe</i> (adds lookahead and slower release for zero overs).</li>
+<li><b>Loudness column</b>: M / S / I in LUFS, LRA, PLR (peak to loudness), and max true peak. Bars use an LU scale relative to the target, so 0 = on target. Target presets are numbers (−9, −14, −16, −23), not service names.</li>
+<li><b>Audition</b>: <i>Delta</i> (hear only what is removed), <i>Unity</i> (output turned down by the input gain, so A/B is not louder-wins), and <i>Bypass</i> (crossfaded).</li>
+</ol>
+<div class="cols">
+<div class="card"><h3>Feature set v2</h3><ul>
+<li>Input gain, ceiling (dBFS or dBTP), release 1–1000 ms plus auto (program-dependent), lookahead 0.5–10 ms, character.</li>
+<li>True peak: 4× (BS.1770 interpolator) or 8× ("strict"), with optional oversampled processing (2/4/8×) to stop aliasing from fast gain changes.</li>
+<li>Stereo link split: transient link and release link (0–100 % each). Channel mode L/R or M/S.</li>
+<li>Soft-clip stage (curve, threshold, 4× oversampled; uses <span class="k">dsp/sat.zig</span>) before the limiter.</li>
+<li>Dither on export (TPDF, optional noise shaping) only at the master's last slot. It is a project export option, not per instance.</li>
+<li>Loudness meter (BS.1770-5 gating, EBU R128 LRA). "Learn input" sets the input gain to hit the target.</li>
+</ul></div>
+<div class="card"><h3>Graphics &amp; simulation</h3><ul>
+<li>Meter stream (shared format with the compressor): per 64-sample slice {in peak, out peak, min gain, true-peak max}. The waveform's 2 px columns are max-pooled from it, and the ring holds 10 s.</li>
+<li>Loudness: K-weighting (two biquads) and 100 ms block energies on the <b>audio thread</b> (cheap: about 12 flops/sample). Gating, short-term (3 s), integrated and LRA on the UI thread from the block stream. Integrated loudness runs while the transport plays. Reset with a click.</li>
+<li>Over detection: the limiter's own 4× detector marks slice flags. The 8× "strict" check runs on the UI side on the output tap (it only flags, never processes).</li>
+<li>Draws: waveform strip ×2 (ghost + out), GR strip, about 6 quads for the loudness bars, text. Under 0.05 ms GPU.</li>
+</ul></div>
+<div class="card"><h3>Known gaps it closes</h3><ul>
+<li>Today the detector is 4×/48 taps and broadband material can overshoot an ideal reconstruction by up to +1.5 dB (docs/m5/fx.md). v2 offers 8× strict, plus 2× oversampled processing.</li>
+<li>Today there is no loudness metering anywhere in 3DAW. This adds the shared <span class="k">dsp/loudness.zig</span> that the goodizer's auto-gain and the EQ's auto-gain need too.</li>
+</ul></div>
+</div>
+<script>
+(function () {
+  const W = 1200, H = 340, g = canvas('c', W, H);
+  g.fillStyle = T.bg; g.fillRect(0, 0, W, H);
+  panelFrame(g, 0, 0, W, H, 'Limiter', 'Master · +6.0 dB in · ceiling −1.0 dBTP · Even');
+  const wx = 30, wy = 32, ww = 820, wh = 240, mid = wy + wh / 2 + 18; fillRR(g, wx, wy, ww, wh, 2, T.inset);
+  const ceil = -1, A = d => Math.pow(10, d / 20) * (wh / 2 - 22); const r = rng(4);
+  line(g, wx, mid - A(ceil), wx + ww, mid - A(ceil), T.accent, 1); line(g, wx, mid + A(ceil), wx + ww, mid + A(ceil), T.accent, 1);
+  text(g, '−1.0 dBTP', wx + ww - 4, mid - A(ceil) - 7, T.accent, 9, 'right', 600, true);
+  const n = ww / 2; const grs = [];
+  for (let i = 0; i < n; i++) { const t = i / n * 8; const beat = (t * 2) % 1; let pk = 0.28 + 0.75 * Math.exp(-beat * 9) * (0.7 + 0.3 * r()) + 0.18 * r() + 0.06 * Math.sin(t * 0.8); pk *= 1.25; const ind = 20 * Math.log10(pk); const outd = Math.min(ind, ceil - 0.05 * r()); grs.push(outd - ind);
+    const x = wx + i * 2; g.fillStyle = 'rgba(164,165,168,0.28)'; const ai = Math.min(A(ind), wh / 2 + 10), ao = A(outd); g.fillRect(x, mid - ai, 1.6, ai - ao); g.fillRect(x, mid + ao, 1.6, ai - ao); g.fillStyle = T.out; g.fillRect(x, mid - ao, 1.6, ao * 2); }
+  // GR from top
+  const Gy = d => wy + Math.sqrt(Math.min(-d, 9) / 9) * 70; let sm = 0; g.beginPath(); g.moveTo(wx, wy); grs.forEach((d, i) => { sm = d < sm ? d : sm * 0.85 + d * 0.15; g.lineTo(wx + i * 2, Gy(sm)); }); g.lineTo(wx + ww, wy); g.closePath(); g.fillStyle = rgba(T.gr, 0.8); g.fill();
+  for (const d of [-0.5, -1, -3, -6]) text(g, String(d), wx + ww + 4, Gy(d), T.gr, 8.5);
+  for (const k of [60, 180, 300]) { let mn = 0, at = 0; for (let i = k - 40; i < k + 40; i++) if (grs[i] < mn) { mn = grs[i]; at = i; } text(g, mn.toFixed(1), wx + at * 2, Gy(mn) + 9, '#fff', 9, 'center', 600, true); }
+  // overs
+  for (const i of [141, 322]) { const x = wx + i * 2; g.fillStyle = T.over; g.beginPath(); g.moveTo(x - 5, wy + wh - 2); g.lineTo(x + 5, wy + wh - 2); g.lineTo(x, wy + wh - 10); g.closePath(); g.fill(); }
+  ['−8 s', '−6', '−4', '−2', 'now'].forEach((s, i) => text(g, s, wx + i / 4 * ww + (i === 4 ? -2 : 3), wy + wh + 9, T.dim, 8.5, i === 4 ? 'right' : 'left'));
+  // stages + controls row
+  const ry = 300; [['Clip', true, 0.3], ['Limit', true, 1], ['TP safety', true, 0.05]].forEach(([s, on, a], i) => { const x = wx + i * 104; fillRR(g, x, ry - 10, 94, 22, 3, T.raised); g.fillStyle = rgba(T.gr, 0.15 + 0.85 * a); g.beginPath(); g.arc(x + 11, ry + 1, 4, 0, 7); g.fill(); text(g, s, x + 22, ry + 1.5, T.text, 10); if (i < 2) text(g, '→', x + 99, ry + 1, T.dim, 10, 'center'); });
+  const ks = [['Input', 0.25, '+6.0 dB'], ['Ceiling', 0.95, '−1.0'], ['Release', 0.4, 'Auto'], ['Lookahead', 0.3, '1.5 ms'], ['Link T/R', 0.8, '100/40']];
+  ks.forEach(([l, u, v], i) => knob(g, 380 + i * 70, ry - 8, 14, u, l, v));
+  ['Even', 'Keep transients', 'Dense', 'Safe'].forEach((s, i) => chip(g, wx + 0 + [0, 46, 140, 186][i], wy + 6, [42, 90, 42, 38][i], s, i === 0));
+  // loudness column
+  const lx = 900, lw = W - lx - 14; fillRR(g, lx, 32, lw, 296, 3, T.raised);
+  text(g, 'LOUDNESS', lx + 10, 46, T.dim, 8.5, 'left', 600); chip(g, lx + lw - 96, 38, 86, 'target −10 ▾', true, T.hover);
+  const bars = [['M', -8.1], ['S', -9.2], ['I', -9.6]]; const by0 = 64, bh = 176, LUy = lu => by0 + bh * (1 - (lu + 12) / 18);
+  bars.forEach(([l, v], i) => { const x = lx + 16 + i * 36; fillRR(g, x, by0, 22, bh, 2, T.inset); const lu = v + 10; const y = LUy(lu); g.fillStyle = lu > 0.5 ? T.warn : lu < -3 ? '#4d7fbf' : T.play; g.fillRect(x, y, 22, by0 + bh - y); text(g, l, x + 11, by0 + bh + 10, T.text2, 9.5, 'center', 600); text(g, v.toFixed(1), x + 11, by0 + bh + 24, T.text, 10, 'center', 500, true); });
+  line(g, lx + 12, LUy(0), lx + 126, LUy(0), T.accent, 1.5); for (const lu of [6, 3, 0, -3, -6, -9]) text(g, (lu > 0 ? '+' : '') + lu, lx + 130, LUy(lu), T.dim, 8.5);
+  const rd = [['LRA', '5.2 LU'], ['PLR', '8.7 dB'], ['TP max', '−1.04'], ['Overs', '0 (2 caught)']]; rd.forEach(([k, v], i) => { text(g, k, lx + 160, 76 + i * 34, T.dim, 9); text(g, v, lx + 160, 90 + i * 34, i === 3 ? T.text : T.text, 11, 'left', 600, true); });
+  ['Delta', 'Unity', 'Bypass'].forEach((s, i) => chip(g, lx + 160 + (i % 2) * 62, 228 + Math.floor(i / 2) * 22, 58, s, i === 1));
+  marker(g, wx + 300, mid + 30, 1); marker(g, wx + ww - 80, mid - A(ceil) - 10, 2); marker(g, wx + 560, wy + 40, 3); marker(g, wx + 141 * 2 + 12, wy + wh - 14, 4); marker(g, wx + 316, ry - 14, 5); marker(g, wx + 236, wy + 6, 6); marker(g, lx + lw - 8, 72, 7); marker(g, lx + lw - 8, 238, 8);
+})();
+</script>

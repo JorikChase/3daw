@@ -1,0 +1,95 @@
+<!-- title: R15 EQ · B Roll -->
+<header class="board"><h1>EQ v2 <span class="alt">B · Roll</span></h1><span class="meta">the spectrogram is the canvas, frequency runs up like a piano roll, and the curve stands at the "now" edge</span>
+<div class="tags"><span class="tag ok">D6 original</span><span class="tag ok">D36 static UI</span><span class="tag">D16 spectrogram</span><span class="tag">D30 ghosts</span><span class="tag">D27 area editor</span></div></header>
+<p class="lede">This turns the usual EQ layout 90°. Frequency is vertical with piano keys on the left, the same orientation as 3DAW's piano roll. Time scrolls to the left. The EQ curve stands on the right edge, where "now" is, with gain running horizontally. Every band extends to the left as a thin lane across the spectrogram, so you see which resonances a band has been catching over the last seconds. A dynamic band draws its own gain history inside that lane. Collision works like the piano roll's ghost notes (D30): another track's spectrum is drawn as ghost contours over this one. Best as its own area editor (D27). In the rack it drops to a 172 px strip of curve and lanes.</p>
+<div class="stage"><canvas id="c"></canvas></div>
+<div class="caption">Synthetic vocal track. Ghosts = "Guitars" bus. Band 4 (2.9 kHz, dynamic) ducks on sibilant-adjacent peaks and its lane shows when. Band 6 is selected.</div>
+<ol class="legend">
+<li><b>Piano keys / frequency axis</b> (log). Click a key to audition a narrow band at that pitch. Hover shows the note and Hz. Zoom the axis with the wheel over the keys, the same as in the piano roll.</li>
+<li><b>Spectrogram canvas</b>: heat ramp (or the rainbow ramp, user choice). Window 4–30 s. Pre/post toggle, or <i>difference</i> (post − pre, in diverging colours) to see what the EQ removed.</li>
+<li><b>Ghost contours</b> of another track or bus: iso-level lines at −24/−12 dB relative to its peak. Where they overlap hot areas of this track, the overlap is hatched. That is the masking view.</li>
+<li><b>Band lanes</b>: each band's −3 dB bandwidth as a translucent strip across time, in the band's frequency colour. Drag a lane up or down to move the band in frequency. Drag its edges to change Q.</li>
+<li><b>Dynamic activity</b> drawn inside the lane: the gain the band applied over time (thicker = more cut). You see at a glance whether the threshold catches the right events.</li>
+<li><b>"Now" curve column</b>: the EQ curve drawn vertically (gain → right). The live spectrum stands behind it as horizontal bars. Handles drag in 2D (vertical = freq, horizontal = gain), and the wheel sets Q.</li>
+<li><b>Paint a band</b>: drag a box on the spectrogram (B tool) → a band is created with its centre and Q from the box and its gain from how dark the box's content is. Alt-drag stamps a dynamic band whose threshold is learned from the boxed region.</li>
+<li><b>Band table</b>: every band as a row of typed fields (type, Hz, dB, Q, placement, dynamic). It is dense and can be driven from the keyboard. It is the same list MCP reads.</li>
+</ol>
+<div class="cols">
+<div class="card"><h3>Why a second alternative</h3><ul>
+<li>A frames the EQ as a <b>curve tool</b>, the familiar mental model.</li>
+<li>B frames it as <b>surgery on what the sound did over time</b>: resonances, sibilance and masking are events in time, and a single spectrum line hides them.</li>
+<li>B reuses the piano-roll grammar (keys, zoom, ghosts) instead of inventing one. The same widget code serves the clip spectrogram view (D49).</li>
+<li>Cost of B: frequency labels read vertically, and it needs more height. Its compact rack form is a strip, not the full canvas.</li>
+</ul></div>
+<div class="card"><h3>Graphics &amp; simulation</h3><ul>
+<li><b>STFT for the canvas</b>: 4096-point Hann at 48 kHz, hop 512 (94 columns/s), resampled to 384 log rows (≈ 38 rows/oct). That keeps 23 Hz resolution at the bottom while transients stay sharp. "HQ" option: a constant-Q-like multi-resolution (8192 below 300 Hz, 4096 below 2.4 kHz, 1024 above), merged per row.</li>
+<li>Texture: 2048 columns × 384 rows, r16f ring (1.5 MB), one column upload per hop (768 bytes). The fragment shader does ring offset, dB → ramp lookup and optional difference mode (two textures).</li>
+<li>Ghost contours: the other track's columns land in a second texture. Contours are computed in the shader with marching squares on a ¼-res copy (cheap), or as a two-level threshold band with smoothstep (cheapest, chosen).</li>
+<li>Band lanes: one quad per band. Dynamic history: a per-band ring of gain values (1 per hop) uploaded alongside the column, drawn as a varying-width strip.</li>
+<li>Curve column: the same 512-point <span class="k">responseDb</span> as A, transposed. Live bars = the latest column, max-pooled to 96 bars.</li>
+<li>GPU: one full-area textured quad plus about 30 small draws. CPU: the STFT costs ≈ 12 µs per hop per channel on an M-series core (vDSP-class radix-2), well under 1 % of a core.</li>
+</ul></div>
+<div class="card"><h3>Shared with A (one engine, two views)</h3><ul>
+<li>Same DSP, params, MCP tools and presets. Only the panel differs: A and B are two ZON layouts (D53) over the same widget types (<span class="k">eq_graph</span>, <span class="k">spectro</span>, <span class="k">band_table</span>).</li>
+<li>Either one could be the default with the other one click away (view toggle in the title bar), like the rack's chain/node flip (D12).</li>
+</ul></div>
+</div>
+<script>
+(function () {
+  const W = 1200, H = 384, g = canvas('c', W, H);
+  g.fillStyle = T.bg; g.fillRect(0, 0, W, H);
+  panelFrame(g, 0, 0, W, H, 'EQ', 'Lead vox · Roll view · 6 bands · Zero latency');
+  const top = 28, bot = H - 10, hh = bot - top;
+  const fLo = 40, fHi = 18000; const Y = f => bot - Math.log(f / fLo) / Math.log(fHi / fLo) * hh; const Fy = y => fLo * Math.pow(fHi / fLo, (bot - y) / hh);
+  // piano keys
+  const kx = 6, kw = 30; g.fillStyle = '#d9d9d6'; g.fillRect(kx, top, kw, hh);
+  for (let m = 28; m < 127; m++) { const f = 440 * Math.pow(2, (m - 69) / 12), f2 = 440 * Math.pow(2, (m - 68.5) / 12), f1 = 440 * Math.pow(2, (m - 69.5) / 12); if (f < fLo || f > fHi) continue; const y1 = Y(f2), y2 = Y(f1); if ([1, 3, 6, 8, 10].includes(m % 12)) { g.fillStyle = '#2a2b2e'; g.fillRect(kx, y1, kw * 0.6, y2 - y1); } if (m % 12 === 0) { line(g, kx, y2, kx + kw, y2, '#888'); text(g, 'C' + (m / 12 - 1), kx + kw - 2, (y1 + y2) / 2 - 1, '#444', 7.5, 'right', 600); } }
+  // spectrogram
+  const sx = 40, sw = 770; const img = g.createImageData(sw, hh); const r = rng(11);
+  const ghost = new Float32Array(sw * hh);
+  for (let x = 0; x < sw; x++) {
+    const t = x / sw * 8; // seconds
+    const phrase = (t % 4) < 3.3; const note = [196, 220, 247, 220, 196, 175, 196, 262][Math.floor(t * 2) % 8] * (1 + 0.006 * Math.sin(t * 34));
+    const sib = phrase && ((t * 2) % 1) < 0.08; const ess = ((t * 2 + 0.5) % 2) < 0.07;
+    for (let y = 0; y < hh; y++) {
+      const f = Fy(top + y); let v = -95 + (r() - 0.5) * 6;
+      if (phrase) { const h = f / note; const d = Math.abs(h - Math.round(h)); if (h > 0.6 && h < 60) v = Math.max(v, progSpec(f, 'vocal') + 14 - 6 * Math.log2(Math.round(h) + 1) - d * d * 900); v = Math.max(v, -100 + 40 * Math.exp(-Math.pow(Math.log2(f / 2900) / 0.35, 2)) + (r() - 0.5) * 6); }
+      if (sib || ess) v = Math.max(v, -110 + 66 * Math.exp(-Math.pow(Math.log2(f / 7000) / 0.6, 2)) + (r() - 0.5) * 8);
+      const u = clamp((v + 90) / 80, 0, 1); const c = heatAt(u ** 1.2); const i = (y * sw + x) * 4; img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = 255;
+      const gf = progSpec(f, 'guitar') - 3 * Math.abs(Math.log2(f / 1900)) + 3 * Math.sin(t * 3 + Math.log2(f)) + (((t * 4) % 1) < 0.15 ? 4 : 0); ghost[y * sw + x] = gf;
+    }
+  }
+  blit(g, img, sx, top);
+  // ghost contours (two levels) + hatch
+  for (let y = 1; y < hh - 1; y += 1) for (let x = 0; x < sw; x += 2) { const a = ghost[y * sw + x] > -28, b = ghost[(y + 1) * sw + x] > -28; if (a !== b) { g.fillStyle = rgba(T.other, 0.9); g.fillRect(sx + x, top + y, 1.4, 1.4); } const a2 = ghost[y * sw + x] > -22, b2 = ghost[(y + 1) * sw + x] > -22; if (a2 !== b2) { g.fillStyle = rgba(T.other, 0.55); g.fillRect(sx + x, top + y, 1.2, 1.2); } }
+  g.save(); g.beginPath(); g.rect(sx, Y(2400), sw, Y(1500) - Y(2400)); g.clip(); g.strokeStyle = rgba(T.other, 0.35); g.lineWidth = 1; for (let k = -400; k < sw; k += 7) { g.beginPath(); g.moveTo(sx + k, Y(1500)); g.lineTo(sx + k + 40, Y(2400)); g.stroke(); } g.restore();
+  // bands
+  const bands = [{ t: 'hp', f: 90, slope: 18, n: 1 }, { t: 'bell', f: 320, g: -3, q: 1.2, n: 2 }, { t: 'bell', f: 1900, g: -2, q: 2, n: 3 }, { t: 'bell', f: 2900, g: -1, q: 3, n: 4, dyn: true }, { t: 'bell', f: 7000, g: -2, q: 2.5, n: 5, dyn: true }, { t: 'hs', f: 12000, g: 3, q: 0.7, n: 6, sel: true }];
+  for (const b of bands) { if (b.t === 'hp') continue; const c = rampAt(b.f); const k = Math.pow(2, 1 / (2 * (b.q || 1))); const y1 = Y(b.f * k), y2 = Y(b.f / k);
+    g.fillStyle = rgba(c, b.sel ? 0.16 : 0.1); g.fillRect(sx, y1, sw, y2 - y1); line(g, sx, Y(b.f), sx + sw, Y(b.f), rgba(c, b.sel ? 0.9 : 0.5), 1, [4, 4]);
+    if (b.dyn) { g.fillStyle = rgba(c, 0.85); for (let x = 0; x < sw; x += 2) { const t = x / sw * 8; const act = b.f > 5000 ? ((((t * 2) % 1) < 0.1) || (((t * 2 + 0.5) % 2) < 0.09) ? 1 : 0.05) : (((t % 4) < 3.3) ? 0.35 + 0.3 * Math.sin(t * 9) ** 2 : 0.02); const th = 1 + act * (y2 - y1) * 0.8; g.fillRect(sx + x, Y(b.f) - th / 2, 2, th); } } }
+  // hp region shade
+  g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(sx, Y(90), sw, bot - Y(90));
+  // paint box
+  g.strokeStyle = T.accent; g.lineWidth = 1.5; g.setLineDash([5, 3]); g.strokeRect(sx + 520, Y(560), 120, Y(380) - Y(560)); g.setLineDash([]); text(g, 'paint → bell 460 Hz, Q 2.6, −3.1 dB', sx + 520, Y(560) - 9, T.accent, 9.5, 'left', 600);
+  // time ruler
+  for (let s = 0; s <= 8; s++) { const x = sx + s / 8 * sw; text(g, (s - 8) + ' s', x + 2, top + 8, T.dim, 8.5); }
+  // now column (curve)
+  const cx = sx + sw + 6, cw = 186; fillRR(g, cx, top, cw, hh, 2, T.inset); const mid = cx + cw / 2, GX = d => mid + d / 18 * (cw / 2 - 6);
+  for (const d of [-12, -6, 0, 6, 12]) line(g, GX(d), top, GX(d), bot, d === 0 ? T.gridBar : T.grid);
+  for (let y = top; y < bot; y += 3) { const f = Fy(y); const v = progSpec(f, 'vocal') + 18 + (r() - 0.5) * 6; const L = clamp((v + 90) / 90, 0, 1) * (cw - 10); g.fillStyle = rgba(rampAt(f), 0.35); g.fillRect(cx + 4, y, L, 2); }
+  g.strokeStyle = T.text; g.lineWidth = 2; g.beginPath(); for (let y = top; y <= bot; y += 1) { const x = GX(clamp(curveDb(bands, Fy(y)), -18, 18)); y === top ? g.moveTo(x, y) : g.lineTo(x, y); } g.stroke();
+  for (const b of bands) { const gain = b.t === 'hp' ? 0 : b.g; const x = GX(gain), y = Y(b.f); g.fillStyle = rgba(rampAt(b.f), 1); g.beginPath(); g.arc(x, y, 7.5, 0, 7); g.fill(); if (b.sel) { g.strokeStyle = T.accent; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 10.5, 0, 7); g.stroke(); } text(g, String(b.n), x, y + 0.5, '#111', 9, 'center', 700); }
+  text(g, '−18', cx + 4, bot - 6, T.dim, 8.5); text(g, '0', mid, bot - 6, T.dim, 8.5, 'center'); text(g, '+18', cx + cw - 4, bot - 6, T.dim, 8.5, 'right');
+  // table
+  const tx = cx + cw + 8, tw = W - tx - 8; fillRR(g, tx, top, tw, hh, 2, T.raised);
+  const cols = [['#', 0], ['type', 14], ['Hz', 52], ['dB', 96], ['Q', 128], ['pl', 152], ['dyn', 170]];
+  cols.forEach(([h, o]) => text(g, h, tx + 6 + o, top + 11, T.dim, 8.5, 'left', 600));
+  bands.forEach((b, i) => { const y = top + 26 + i * 22; if (b.sel) fillRR(g, tx + 2, y - 9, tw - 4, 19, 2, T.accentSoft); g.fillStyle = rgba(rampAt(b.f), 1); g.beginPath(); g.arc(tx + 9, y, 3.5, 0, 7); g.fill();
+    const cells = [String(b.n), ({ hp: 'cut', bell: 'bell', hs: 'shelf' })[b.t], b.f >= 1000 ? (b.f / 1000).toFixed(1) + 'k' : String(b.f), b.t === 'hp' ? b.slope + '/o' : (b.g > 0 ? '+' : '') + b.g.toFixed(1), b.q ? b.q.toFixed(1) : '–', i === 4 ? 'S' : 'St', b.dyn ? '●' : '·'];
+    cells.forEach((s, k) => text(g, s, tx + 6 + cols[k][1] + (k === 0 ? 8 : 0), y, k === 6 && b.dyn ? T.accent : T.text, 9.5, 'left', 400, k > 1)); });
+  text(g, 'B paint · ⌘D dynamic · L listen', tx + 6, bot - 8, T.dim, 8.5);
+  // markers
+  marker(g, kx + kw + 2, top + 40, 1); marker(g, sx + 90, Y(500), 2); marker(g, sx + 320, Y(2050), 3); marker(g, sx + 60, Y(320) - 2, 4); marker(g, sx + 250, Y(7000) - 16, 5); marker(g, cx + cw - 14, top + 50, 6); marker(g, sx + 650, Y(560) - 22, 7); marker(g, tx + tw - 14, top + 11, 8);
+})();
+</script>

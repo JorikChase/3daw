@@ -1,0 +1,70 @@
+<!-- title: R15 Limiter · B Song map -->
+<header class="board"><h1>Limiter v2 <span class="alt">B · Song map</span></h1><span class="meta">the limiter remembers the whole song: per-bar loudness and gain reduction, aligned to the arrangement</span>
+<div class="tags"><span class="tag ok">D6 original</span><span class="tag ok">D36 static UI</span><span class="tag">DAW-native</span><span class="tag">BS.1770 / R128</span></div></header>
+<p class="lede">A plugin only sees "the last few seconds". A built-in limiter knows the transport, so it can keep a <b>map of the song</b>: for every beat it has seen, the short-term loudness, the deepest gain reduction and any overs, stored under the arrangement's bar positions. Mastering questions become easy to answer at a glance: is the chorus squashed harder than the verse, where is the loudest bar, did the bridge drop below target. The map fills while you play. "Scan" runs the master offline faster than realtime (the engine already renders offline bit-exactly) to fill it at once.</p>
+<div class="stage"><canvas id="c"></canvas></div>
+<div class="caption">Synthetic 64-bar song (intro, verse, chorus, verse, chorus, bridge, final chorus). The section labels come from the arrangement's locators. Bars not yet heard stay hatched.</div>
+<ol class="legend">
+<li><b>Section ruler</b>: bars and locator names, the same as the arrangement (the map can also be shown as a lane in the arrangement under the master track).</li>
+<li><b>Short-term loudness curve</b> (3 s, LUFS) across the song. The target band (±1 LU) is shaded. Sections above it are tinted warm, below it cool.</li>
+<li><b>GR per beat</b>: bars hanging from the top, depth = the deepest reduction in that beat. Chorus vs verse squash differences pop out.</li>
+<li><b>Overs</b>: red ticks where the output's reconstructed peak passed the ceiling (if any). Click one to jump the playhead there.</li>
+<li><b>Unheard bars</b> are hatched (no data yet). "Scan" fills them offline. Any edit upstream marks the affected bars stale (dimmed) until they are heard or scanned again.</li>
+<li><b>Short-term histogram</b>: the distribution of S-loudness over the whole song, with the target line and the integrated value. Its spread is a visual LRA.</li>
+<li><b>Now</b>: the playhead's position on the map. The current values are on the right (same readouts as A).</li>
+<li><b>Compact controls</b>: B keeps the limiter's controls to one row because the map takes the space. A and B are the same device and the same ZON panel with a view switch.</li>
+</ol>
+<div class="cols">
+<div class="card"><h3>Why only a DAW can do this</h3><ul>
+<li>The limiter's analysis is keyed to <b>musical time</b> (bars/beats from the project's tempo map), not wall-clock time, so loops, jumps and re-plays update the right bars.</li>
+<li>Locators and sections are known, so a report like "Chorus 2: −8.3 LUFS-S avg, −2.1 dB GR max" is a free MCP tool result (agents can master against it).</li>
+<li>Offline scan reuses the engine's offline renderer (bit-exact to realtime per M5's tests).</li>
+</ul></div>
+<div class="card"><h3>Data &amp; graphics</h3><ul>
+<li>Per beat: {S-loudness at beat end (f16), max GR (f16), max TP (f16), over count (u8), heard flag}. That is about 8 bytes/beat, so a 10-minute song at 128 BPM ≈ 10 kB. It is stored in the project as analysis cache (not CRDT-synced; each peer computes its own).</li>
+<li>Written from the meter stream by the UI-side analysis thread, which maps slice sample positions → beats through the tempo map.</li>
+<li>Rendering: 1 instanced quad batch (GR bars), 1 polyline (loudness), 1 quad per section tint, 1 hatch pattern via shader. Trivial cost.</li>
+</ul></div>
+<div class="card"><h3>Risks / open</h3><ul>
+<li>Is the map per limiter instance, or a master-bus feature that any device can draw into (EQ, comp, goodizer)? Proposal: a shared <span class="k">analysis lane</span> service that devices publish into, so the limiter is its first user.</li>
+<li>Variable tempo: the beats are tempo-mapped, so the map stays aligned if the tempo changes, and the data is marked stale.</li>
+</ul></div>
+</div>
+<script>
+(function () {
+  const W = 1200, H = 330, g = canvas('c', W, H);
+  g.fillStyle = T.bg; g.fillRect(0, 0, W, H);
+  panelFrame(g, 0, 0, W, H, 'Limiter', 'Master · Song map · ceiling −1.0 dBTP · target −10 LUFS');
+  const mx = 30, mw = 880, bars = 64, bx = b => mx + b / bars * mw; const r = rng(21);
+  const secs = [['Intro', 0, 4, -15], ['Verse 1', 4, 16, -11.5], ['Chorus 1', 16, 24, -9.2], ['Verse 2', 24, 36, -11], ['Chorus 2', 36, 44, -8.7], ['Bridge', 44, 52, -13], ['Final chorus', 52, 64, -8.4]];
+  const ry = 30; fillRR(g, mx, ry, mw, 18, 2, T.raised);
+  secs.forEach(([nm, a, b], i) => { line(g, bx(a), ry, bx(a), ry + 18, T.gridBar); text(g, nm, bx(a) + 4, ry + 9.5, i % 2 ? T.text : T.text2, 9.5, 'left', 600); });
+  for (let b = 0; b <= bars; b += 4) text(g, String(b + 1), bx(b) + 2, ry + 26, T.dim, 8);
+  const top = 60, hh = 170; fillRR(g, mx, top, mw, hh, 2, T.inset);
+  const LUy = l => top + hh * (1 - (l + 22) / 18); const target = -10;
+  g.fillStyle = 'rgba(242,163,58,0.10)'; g.fillRect(mx, LUy(target + 1), mw, LUy(target - 1) - LUy(target + 1)); line(g, mx, LUy(target), mx + mw, LUy(target), T.accent, 1, [6, 3]);
+  const heard = 50; const beats = bars * 4; const S = [], GR = [];
+  for (let k = 0; k < beats; k++) { const b = k / 4; const sec = secs.find(s => b >= s[1] && b < s[2]); const l = sec[3] + Math.sin(k / 3) * 0.6 + (r() - 0.5) * 0.8; S.push(l); GR.push(-Math.max(0, (l + 12.5) * 0.7 + (k % 4 === 0 ? 0.6 : 0) + (r() - 0.3) * 0.5)); }
+  secs.forEach(([nm, a, b, l]) => { const c = l > target + 1 ? 'rgba(255,92,122,0.07)' : l < target - 1 ? 'rgba(76,194,214,0.06)' : 'rgba(255,255,255,0.0)'; g.fillStyle = c; g.fillRect(bx(a), top, bx(b) - bx(a), hh); line(g, bx(a), top, bx(a), top + hh, T.grid); });
+  const bw = mw / beats; for (let k = 0; k < heard * 4; k++) { const d = GR[k]; const h = Math.sqrt(Math.min(-d, 6) / 6) * 60; g.fillStyle = rgba(T.gr, 0.85); g.fillRect(mx + k * bw + 0.5, top, bw - 1, h); }
+  g.strokeStyle = T.out; g.lineWidth = 1.6; g.beginPath(); for (let k = 0; k < heard * 4; k++) { const x = mx + (k + 0.5) * bw, y = LUy(S[k]); k ? g.lineTo(x, y) : g.moveTo(x, y); } g.stroke();
+  for (const k of [97, 178]) { line(g, mx + k * bw, top + hh - 14, mx + k * bw, top + hh, T.over, 2.5); }
+  // stale region (bars 36–40 edited) + unheard hatch
+  g.fillStyle = 'rgba(22,23,25,0.55)'; g.fillRect(bx(36), top, bx(40) - bx(36), hh); text(g, 'stale (EQ edited)', bx(36) + 4, top + hh - 22, T.text2, 8.5);
+  g.save(); g.beginPath(); g.rect(bx(heard), top, mx + mw - bx(heard), hh); g.clip(); g.strokeStyle = 'rgba(255,255,255,0.06)'; for (let x = bx(heard) - hh; x < mx + mw; x += 8) { g.beginPath(); g.moveTo(x, top + hh); g.lineTo(x + hh, top); g.stroke(); } g.restore();
+  chip(g, bx(heard) + 60, top + hh / 2 - 8, 90, 'Scan rest ▸', true, T.hover);
+  const px = bx(heard); line(g, px, ry, px, top + hh, T.accent, 1.5);
+  for (const l of [-8, -10, -14, -18]) text(g, String(l), mx + mw + 4, LUy(l), T.dim, 8.5); for (const d of [-1, -3]) text(g, String(d), mx - 4, top + Math.sqrt(-d / 6) * 60, T.gr, 8.5, 'right');
+  // controls row
+  const cy = 262; [['Input', '+6.0 dB'], ['Ceiling', '−1.0 dBTP'], ['Release', 'Auto'], ['Lookahead', '1.5 ms'], ['Character', 'Even'], ['Link T/R', '100 / 40 %'], ['Stages', 'Clip → Limit → TP']].forEach(([k, v], i) => { const x = mx + i * 126; fillRR(g, x, cy, 118, 32, 3, T.raised); text(g, k, x + 8, cy + 10, T.dim, 8.5); text(g, v, x + 8, cy + 23, T.text, 10.5, 'left', 500, true); });
+  text(g, 'Chorus 2 · −8.7 LUFS-S avg · GR max −2.3 dB · 1 over', mx, cy + 50, T.text2, 9.5, 'left', 400, true);
+  // histogram
+  const hx = 940, hw = W - hx - 14; fillRR(g, hx, 30, hw, 266, 3, T.raised); text(g, 'S-LOUDNESS, WHOLE SONG', hx + 10, 44, T.dim, 8.5, 'left', 600);
+  const hb = new Float32Array(36); for (let k = 0; k < heard * 4; k++) hb[clamp(Math.floor((S[k] + 22) * 2), 0, 35)]++; const hm = Math.max(...hb);
+  const HY = l => 60 + 200 * (1 - (l + 22) / 18); for (let i = 0; i < 36; i++) { const l = -22 + i / 2; const w = hb[i] / hm * (hw - 70); g.fillStyle = rgba(Math.abs(l - target) <= 1 ? T.accent : T.text2, 0.7); g.fillRect(hx + 40, HY(l) - 5.5, w, 5); }
+  line(g, hx + 36, HY(target), hx + hw - 8, HY(target), T.accent, 1, [4, 3]); text(g, 'target', hx + hw - 10, HY(target) - 7, T.accent, 8.5, 'right');
+  for (const l of [-8, -12, -16, -20]) text(g, String(l), hx + 32, HY(l), T.dim, 8.5, 'right');
+  text(g, 'I −9.9 LUFS · LRA 5.6 LU', hx + 10, 280, T.text, 10, 'left', 600, true);
+  marker(g, mx + 10, ry - 2, 1); marker(g, bx(18), LUy(S[72]) - 14, 2); marker(g, bx(38) + 20, top + 50, 3); marker(g, mx + 97 * bw + 10, top + hh - 18, 4); marker(g, bx(58), top + 24, 5); marker(g, hx + hw - 10, 52, 6); marker(g, px + 10, ry + 30, 7); marker(g, mx + 6, cy + 2, 8);
+})();
+</script>

@@ -1,0 +1,98 @@
+<!-- title: R15 Compressor · A Trace -->
+<header class="board"><h1>Compressor v2 <span class="alt">A · Trace</span></h1><span class="meta">transfer curve and level history side by side, sharing one dB axis</span>
+<div class="tags"><span class="tag ok">D6 original</span><span class="tag ok">D36 static UI</span><span class="tag">D16 sidechain</span><span class="tag">A7 upward</span></div></header>
+<p class="lede">The transfer curve's input axis and the history's level axis are the <b>same vertical scale</b>, drawn next to each other. The threshold line runs straight from the curve across the history, so you see which hits cross it and how far the gain dips after each one. Gain reduction hangs from the top of the history in the dynamics colour. Upward gain (expansion, ratios below 1) rises from the same baseline in its own colour. The key signal is a violet line whenever the compressor listens to something other than its own input.</p>
+<div class="stage"><canvas id="c"></canvas></div>
+<div class="caption">Bass keyed from "Kick" through the sidechain filter (HP 60 Hz + bell at 80 Hz). Synthetic 4 s, 4:1, 6 dB knee, attack 8 ms, release 140 ms.</div>
+<ol class="legend">
+<li><b>Transfer curve</b> (input → output, −60…0 dB). Drag the curve near the threshold to move it. Drag above the knee to change the ratio (the slope follows the mouse). Drag the knee's shaded edges to widen the knee. The dashed line is unity.</li>
+<li><b>Live dot + trail</b>: the detector level right now and the last 300 ms as fading dots on the curve. These are samples of state, not motion design, so they fit D36: a meter, not an animation.</li>
+<li><b>Threshold line</b> continues across the history at the same height. Drag it on either side.</li>
+<li><b>History</b> (scrolling, 2/4/8/16 s or synced to bars): input as a grey body, output as a white line, key as a violet line. Freeze (click) holds it for inspection, and hovering gives the levels at that time.</li>
+<li><b>Gain reduction</b> hangs from the top (scale on the right, 0…−24 dB). Hovering one hit shows its attack and release as measured times (time to 63 %), so the attack/release knobs can be checked against what actually happened.</li>
+<li><b>Sidechain strip</b>: source (own / any track, pre or post its FX / MIDI notes), sidechain filter curve with draggable HP/LP/bell, Listen (hear the key), stereo link and M/S detector.</li>
+<li><b>Style</b> = detector and release laws, named by behaviour, not after hardware (D6): <i>Peak</i> (peak detector, linear-dB release), <i>Program</i> (RMS, program-dependent dual release), <i>Snap</i> (peak with hold, fast release after transients), <i>Synced</i> (release locked to tempo). These are plain behaviour words. Several vendors use names like Clean, Punch or Smooth, so we avoid them.</li>
+<li><b>Meters</b>: input, gain reduction and output with peak hold, plus a short-term LUFS readout. Auto makeup aims at equal loudness, not equal peak.</li>
+</ol>
+<div class="cols">
+<div class="card"><h3>Controls (v2 surface)</h3><ul>
+<li>Threshold, Ratio (0.25:1 … ∞:1, plus a negative "over" range down to −1), Knee 0–24 dB, Range (max GR / max upward gain).</li>
+<li>Attack 0.01–500 ms, Hold 0–500 ms, Release 1–5000 ms or Auto (dual time constant), Lookahead 0–20 ms (PDC).</li>
+<li>Detector: Peak / RMS / blend, window. Stereo link 0–100 %, Channel: Stereo / Mid / Side.</li>
+<li>Makeup manual or Auto (loudness), Mix 0–100 %, Output. Oversampling 1×/2×/4× (for fast attack on bright material).</li>
+<li>Sidechain: source, tap point (pre-FX, post-FX, post-fader), filter (HP, LP, bell), gain, listen.</li>
+</ul></div>
+<div class="card"><h3>Graphics &amp; simulation</h3><ul>
+<li><b>Meter stream</b> from the audio thread: per 64-sample slice (750 /s at 48 kHz) the DSP writes {input peak, key peak, output peak, min gain} as 4 × f16 into an SPSC ring. That is 6 kB/s per instance. The UI reads whatever has arrived since the last frame and never misses a peak (today's single atomic GR loses everything between frames).</li>
+<li>History: a 2048-column ring per instance (≈ 2.7 s at 750 /s, decimated ×2/×4 for longer spans by max-pooling). It is drawn as two triangle strips (input body, GR) and two polylines (output, key), all from one storage buffer, so 4 draws.</li>
+<li>Transfer curve: 128-point polyline from the same <span class="k">gainComputer</span> as the DSP. It is recomputed only when parameters change. Live dot = the latest detector value. Trail = the last 24 values (one every 12.5 ms), alpha decaying with age.</li>
+<li>Measured attack/release on hover: fitted from the GR ring (time to 63 % of each step). It is cheap and computed on demand.</li>
+<li>Cost: under 0.05 ms GPU per instance at 1440p. CPU on the audio side is +1 % over the current comp (the extra ring writes).</li>
+</ul></div>
+<div class="card"><h3>Tokens (proposed)</h3><div class="swatches">
+<span class="sw"><i style="background:#3d4048"></i>p.dyn.in</span><span class="sw"><i style="background:#e6e6e3"></i>p.dyn.out</span><span class="sw"><i style="background:#ff5c7a"></i>p.dyn.gr</span><span class="sw"><i style="background:#62d2b0"></i>p.dyn.up</span><span class="sw"><i style="background:#9d8cff"></i>p.dyn.key</span><span class="sw"><i style="background:#f2a33a"></i>accent (threshold, active)</span></div>
+<p style="color:var(--text2);margin:10px 0 0;font-size:12px">The same four dynamics colours are used by the limiter, the multiband and the EQ's dynamic bands. Whenever a colour means "reduction", it is <span style="color:var(--gr)">this pink-red</span>, everywhere.</p></div>
+</div>
+<script>
+(function () {
+  const W = 1200, H = 360, g = canvas('c', W, H);
+  g.fillStyle = T.bg; g.fillRect(0, 0, W, H);
+  panelFrame(g, 0, 0, W, H, 'Compressor', 'Bass · Key: Kick (post-FX) · Program');
+  const P = { t: -24, r: 4, k: 6, att: 8, rel: 140, mk: 0 };
+  const top = 32, hgt = 214, lo = -60, hi = 0, Yd = d => top + hgt * (1 - (d - lo) / (hi - lo));
+  // transfer
+  const tx = 30, tw = hgt; fillRR(g, tx, top, tw, hgt, 2, T.inset); const Xd = d => tx + tw * (d - lo) / (hi - lo);
+  for (let d = -60; d <= 0; d += 12) { line(g, Xd(d), top, Xd(d), top + hgt, T.grid); line(g, tx, Yd(d), tx + tw, Yd(d), T.grid); }
+  line(g, tx, top + hgt, tx + tw, top, T.gridBar, 1, [3, 3]);
+  g.fillStyle = rgba(T.accent, 0.1); g.fillRect(Xd(P.t - P.k / 2), top, Xd(P.t + P.k / 2) - Xd(P.t - P.k / 2), hgt);
+  g.strokeStyle = T.text; g.lineWidth = 2; g.beginPath(); for (let i = 0; i <= 128; i++) { const x = lo + (hi - lo) * i / 128; const y = x + gainComputer(x, P.t, P.r, P.k); i ? g.lineTo(Xd(x), Yd(y)) : g.moveTo(Xd(x), Yd(y)); } g.stroke();
+  line(g, Xd(P.t), top, Xd(P.t), top + hgt, T.accent, 1);
+  const env = programEnv(800, 5, 'drums'); const sim = compSim(env, P);
+  for (let k = 24; k >= 0; k--) { const i = 520 - k * 2; const x = env[i], y = x + sim.gr[i]; g.fillStyle = rgba(T.accent, k === 0 ? 1 : 0.6 * (1 - k / 25)); g.beginPath(); g.arc(Xd(x), Yd(y), k === 0 ? 5 : 2.5, 0, 7); g.fill(); }
+  for (const d of [0, -12, -24, -36, -48]) text(g, String(d), tx - 4, Yd(d), T.dim, 8.5, 'right');
+  text(g, 'in →', tx + tw - 2, top + hgt + 9, T.dim, 8.5, 'right'); text(g, '4.0:1 · knee 6', tx + 2, top + hgt + 9, T.text2, 9, 'left', 500, true);
+  // history
+  const hx = tx + tw + 8, hw = 640; fillRR(g, hx, top, hw, hgt, 2, T.inset);
+  for (let d = -48; d <= 0; d += 12) line(g, hx, Yd(d), hx + hw, Yd(d), T.grid);
+  for (let b = 0; b <= 4; b++) line(g, hx + b / 4 * hw, top, hx + b / 4 * hw, top + hgt, T.grid);
+  const n = 800, xs = i => hx + i / (n - 1) * hw;
+  // key (kick)
+  const key = env.map((v, i) => (i % 100) < 60 ? -3 - (i % 100) * 0.6 : -60);
+  g.beginPath(); g.moveTo(xs(0), top + hgt); env.forEach((v, i) => g.lineTo(xs(i), Yd(clamp(v, lo, hi)))); g.lineTo(xs(n - 1), top + hgt); g.closePath(); g.fillStyle = T.inFill; g.fill();
+  // recompute sim using key as detector
+  const ca = Math.exp(-5 / P.att), cr = Math.exp(-5 / P.rel); let gs = 0; const gr = key.map(x => { const gc = gainComputer(x, P.t, P.r, P.k); const a = Math.abs(gc) > Math.abs(gs) ? ca : cr; gs = a * gs + (1 - a) * gc; return gs; });
+  spectrumLine(g, hx, top, hw, hgt, key, lo, hi, T.key, 1.2, 0.85);
+  spectrumLine(g, hx, top, hw, hgt, env.map((v, i) => v + gr[i]), lo, hi, T.out, 1.3, 1);
+  const GRS = 24, gy = d => top + hgt * (-d / GRS) * 0.5; // GR uses top half
+  g.beginPath(); g.moveTo(xs(0), top); gr.forEach((v, i) => g.lineTo(xs(i), gy(v))); g.lineTo(xs(n - 1), top); g.closePath(); g.fillStyle = rgba(T.gr, 0.75); g.fill();
+  line(g, hx, Yd(P.t), hx + hw, Yd(P.t), T.accent, 1, [6, 3]); line(g, tx + tw, Yd(P.t), hx, Yd(P.t), T.accent, 1, [6, 3]);
+  for (const d of [0, -6, -12]) text(g, String(d), hx + hw + 4, gy(d), T.gr, 8.5);
+  ['−4 s', '−3', '−2', '−1', 'now'].forEach((s, i) => text(g, s, hx + i / 4 * hw + (i === 4 ? -2 : 3), top + hgt + 9, T.dim, 8.5, i === 4 ? 'right' : 'left'));
+  // measured attack/release bracket on a hit
+  const hi0 = 300, hxp = xs(hi0); line(g, hxp, gy(-0.5) + 4, xs(hi0 + 2), gy(-0.5) + 4, '#fff', 1); text(g, 'atk 8.1 ms · rel 142 ms (63 %)', hxp + 6, gy(-9) + 4, '#fff', 9, 'left', 500, true);
+  g.strokeStyle = '#fff'; g.lineWidth = 1; g.strokeRect(xs(hi0) - 2, top + 2, xs(hi0 + 60) - xs(hi0) + 4, gy(-10) - top);
+  // knob row
+  const ky = 296; const ks = [['Threshold', 0.6, '−24.0 dB'], ['Ratio', 0.42, '4.0:1'], ['Knee', 0.25, '6.0 dB'], ['Attack', 0.45, '8.0 ms'], ['Hold', 0, '0 ms'], ['Release', 0.5, '140 ms'], ['Lookahead', 0, '0 ms'], ['Range', 1, '−∞'], ['Makeup', 0.5, 'Auto'], ['Mix', 1, '100 %']];
+  ks.forEach(([l, u, v], i) => knob(g, 52 + i * 86, ky, 16, u, l, v, T.accent, l === 'Makeup'));
+  chip(g, 52 + 5 * 86 + 22, ky - 16, 30, 'Auto', false);
+  // right column
+  const sx = hx + hw + 34; text(g, 'STYLE', sx, 40, T.dim, 8.5, 'left', 600);
+  ['Peak', 'Program', 'Snap', 'Synced'].forEach((s, i) => chip(g, sx + i * 54, 48, 50, s, i === 1));
+  text(g, 'SIDECHAIN', sx, 78, T.dim, 8.5, 'left', 600);
+  chip(g, sx, 86, 120, 'Kick · post-FX ▾', true, T.key); chip(g, sx + 124, 86, 44, 'Listen', false); chip(g, sx + 172, 86, 40, 'M/S', false);
+  const fx0 = sx, fy0 = 108, fw = 212, fh = 56; fillRR(g, fx0, fy0, fw, fh, 2, T.inset); freqGrid(g, fx0, fy0, fw, fh, { labels: false });
+  const scb = [{ t: 'hp', f: 60, slope: 24 }, { t: 'bell', f: 80, g: 6, q: 1.5 }, { t: 'lp', f: 2500, slope: 12 }];
+  g.strokeStyle = T.key; g.lineWidth = 1.5; g.beginPath(); for (let i = 0; i <= 200; i++) { const f = uToF(i / 200); const y = fy0 + fh / 2 - clamp(curveDb(scb, f), -24, 12) / 24 * (fh / 2); i ? g.lineTo(fx0 + i / 200 * fw, y) : g.moveTo(fx0, y); } g.stroke();
+  for (const b of scb) { const x = fx0 + fToU(b.f) * fw, y = fy0 + fh / 2 - (b.g || 0) / 24 * (fh / 2); g.fillStyle = T.key; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill(); }
+  text(g, 'Link', sx, 180, T.text2, 9); fillRR(g, sx + 30, 175, 70, 10, 2, T.inset); fillRR(g, sx + 30, 175, 70, 10, 2, rgba(T.key, 0.7)); text(g, '100 %', sx + 106, 180, T.text, 9, 'left', 500, true);
+  text(g, 'SC gain', sx + 144, 180, T.text2, 9); text(g, '+0 dB', sx + 212, 180, T.text, 9, 'right', 500, true);
+  // meters
+  const mt = 196, mh = 140; const meters = [['In', 0.78, null], ['GR', 0.33, T.gr], ['Out', 0.72, null]];
+  meters.forEach(([l, u, c], i) => { const x = sx + 10 + i * 34; fillRR(g, x, mt, 14, mh, 2, T.inset); if (c) { g.fillStyle = c; g.fillRect(x, mt, 14, mh * u); } else { const grd = g.createLinearGradient(0, mt + mh, 0, mt); grd.addColorStop(0, '#2f9e5b'); grd.addColorStop(0.7, '#62d26f'); grd.addColorStop(0.9, '#f5c542'); grd.addColorStop(1, '#ff4b4b'); g.fillStyle = grd; g.fillRect(x, mt + mh * (1 - u), 14, mh * u); } text(g, l, x + 7, mt + mh + 9, T.dim, 8.5, 'center'); });
+  text(g, '−7.8 dB', sx + 114, mt + 10, T.gr, 12, 'left', 600, true); text(g, 'GR peak', sx + 114, mt + 24, T.dim, 8.5);
+  text(g, '−11.2', sx + 114, mt + 50, T.text, 12, 'left', 600, true); text(g, 'LUFS-S out', sx + 114, mt + 64, T.dim, 8.5);
+  text(g, '+0.2 dB', sx + 114, mt + 90, T.text, 12, 'left', 600, true); text(g, 'out − in loudness', sx + 114, mt + 104, T.dim, 8.5);
+  // markers
+  marker(g, tx + tw - 24, top + 30, 1); marker(g, Xd(env[520]) + 14, Yd(env[520] + sim.gr[520]) + 12, 2); marker(g, hx + 26, Yd(P.t) - 12, 3); marker(g, hx + hw - 80, top + hgt - 30, 4); marker(g, xs(hi0 + 60) + 16, top + 14, 5); marker(g, sx + 222, 96, 6); marker(g, sx + 222, 56, 7); marker(g, sx + 112, mt + 128, 8);
+})();
+</script>
