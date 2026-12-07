@@ -1181,7 +1181,7 @@ pub const View = struct {
                         const tr = &p.tracks.items[loc.track];
                         var c0 = tr.clips.items[loc.clip];
                         c0.offset = d.off0;
-                        if (warpView(tr, &c0)) |w| {
+                        if (warpView(p, tr, &c0)) |w| {
                             const f = core.project.warpFrameAt(w.m[0..w.n], w.tau0 + @as(f64, @floatFromInt(start - d.start0)));
                             off = @intFromFloat(@max(0, @round(f)));
                         }
@@ -1700,7 +1700,7 @@ pub const View = struct {
         e.text(.xs_medium, c.name.slice(), @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
         // audio body
         const body = Rect{ .x = r.x, .y = r.y + strip_h + 1, .w = r.w, .h = r.h - strip_h - 2 };
-        const wm = warpView(tr, c);
+        const wm = warpView(p, tr, c);
         if (body.h >= 4) if (v.media) |ml| if (ml.get(ml.ctx, c.media)) |mg| {
             const sec = @as(f64, @floatFromInt(c.length)) / @as(f64, @floatFromInt(tpq)) * 60.0 / p.tempo_bpm;
             // M4 stretch: a warped clip shows the source span its markers put under it (drawn
@@ -1746,11 +1746,14 @@ pub const View = struct {
     const max_drawn_markers = 256;
 
     /// The clip's markers (sorted, first 256) and its edges through them; null if not warped.
-    fn warpView(tr: *const core.Track, c: *const core.Clip) ?WarpView {
+    fn warpView(p: *const core.Project, tr: *const core.Track, c: *const core.Clip) ?WarpView {
         if (!c.warp.on) return null;
         var w: WarpView = .{ .m = undefined, .n = 0, .tau0 = 0, .frames_end = 0 };
-        for (tr.warp_markers.items) |m| {
-            if (m.clip != c.id or w.n == max_drawn_markers) continue;
+        // D69: a linked clip's markers are its group's, on the group's home track
+        const key = core.project.contentKey(c.link, c.id);
+        const mt = if (c.link == core.project.none) tr else &p.tracks.items[core.project.homeTrack(p, key) orelse return null];
+        for (mt.warp_markers.items) |m| {
+            if (m.clip != key or w.n == max_drawn_markers) continue;
             var i = w.n;
             while (i > 0 and w.m[i - 1].tick > m.tick) : (i -= 1) w.m[i] = w.m[i - 1];
             w.m[i] = m;
