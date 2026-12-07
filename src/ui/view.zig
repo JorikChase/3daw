@@ -813,7 +813,45 @@ pub const View = struct {
         v.scroll_x = @max(0, v.scroll_x);
     }
 
+    /// Smallest comfortable pointer target (design/tokens.json size.hit.target).
+    pub const hit_target: f32 = 24;
+    /// Most a compact button's hit area grows on each side (keeps neighbours apart).
+    pub const hit_slop_max: f32 = 3;
+
     pub fn hitTest(v: *const View, x: f32, y: f32) Target {
+        const exact = v.hitExact(x, y);
+        // UX audit F9: a press that just misses a compact button (M/S/R are 20×15, the A and
+        // fold chips 16×15) lands on the header or panel behind it and does nothing visible.
+        // Over such a container, the nearest small button within its slop takes the press.
+        switch (exact) {
+            .none, .track_header, .device_body => {},
+            else => return exact,
+        }
+        var best: Target = exact;
+        var best_d: f32 = std.math.inf(f32);
+        for (v.nodes.items) |n| {
+            if (states.kind(n.target) != .button) continue;
+            switch (n.target) {
+                .track_header, .auto_lane => continue, // containers themselves
+                else => {},
+            }
+            const r = n.rect.intersect(n.clip);
+            if (r.w <= 0 or r.h <= 0 or !n.clip.contains(x, y)) continue;
+            const px = std.math.clamp((hit_target - r.w) / 2, 0, hit_slop_max);
+            const py = std.math.clamp((hit_target - r.h) / 2, 0, hit_slop_max);
+            if (x < r.x - px or x >= r.x + r.w + px or y < r.y - py or y >= r.y + r.h + py) continue;
+            const dx = @max(r.x - x, 0, x - (r.x + r.w));
+            const dy = @max(r.y - y, 0, y - (r.y + r.h));
+            const d = dx * dx + dy * dy;
+            if (d < best_d) {
+                best_d = d;
+                best = n.target;
+            }
+        }
+        return best;
+    }
+
+    fn hitExact(v: *const View, x: f32, y: f32) Target {
         var i = v.nodes.items.len;
         while (i > 0) {
             i -= 1;

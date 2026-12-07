@@ -2826,3 +2826,21 @@ test "UX audit F8 probe: every Tab stop has a tree id" {
     }
     try testing.expectEqual(@as(usize, 0), missing);
 }
+
+test "UX audit F9: a press just outside a compact header button still hits it" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    const m = f.v.findNode(.{ .mute = tr }).?.rect;
+    // 2 pt below the 15 pt high M button: the header, before; M now
+    try testing.expectEqualDeep(view.Target{ .mute = tr }, f.v.hitTest(m.x + m.w / 2, m.y + m.h + 2));
+    // far from any button: still the header
+    try testing.expectEqualDeep(view.Target{ .track_header = tr }, f.v.hitTest(40, m.y + m.h + 2));
+    // between M and S the nearer one wins; exact hits are unchanged
+    const s = f.v.findNode(.{ .solo = tr }).?.rect;
+    try testing.expectEqualDeep(view.Target{ .solo = tr }, f.v.hitTest(s.x + 1, s.y + 1));
+    try f.click(.{ .mute = tr }, .{});
+    gpa.free(try f.frame(.{}));
+}
