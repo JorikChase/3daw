@@ -83,12 +83,12 @@ fn open(v: *View, p: *const core.Project, track: Id) void {
 
 fn stripRect(v: *const View, L: Layout, i: usize) Rect {
     const row = v.trackRow(L, i);
-    return .{ .x = 0, .y = row.y + row.h, .w = L.w, .h = strip_h };
+    return .{ .x = L.arr.x, .y = row.y + row.h, .w = L.arr.w, .h = strip_h };
 }
 
 fn laneRow(v: *const View, L: Layout, i: usize, k: usize) Rect {
     const s = stripRect(v, L, i);
-    return .{ .x = 0, .y = s.y + s.h + lane_h * @as(f32, @floatFromInt(k)), .w = L.w, .h = lane_h };
+    return .{ .x = L.arr.x, .y = s.y + s.h + lane_h * @as(f32, @floatFromInt(k)), .w = L.arr.w, .h = lane_h };
 }
 
 fn laneBody(L: Layout, row: Rect) Rect {
@@ -246,10 +246,10 @@ fn emitStrip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: 
     const t = &v.tok;
     const s = stripRect(v, L, i);
     if (s.y > L.arr.y + L.arr.h or s.y + s.h < L.arr.y) return;
-    const hdr = Rect{ .x = 0, .y = s.y, .w = L.headers.w - 1, .h = s.h };
+    const hdr = Rect{ .x = L.headers.x, .y = s.y, .w = L.headers.w - 1, .h = s.h };
     e.rect(hdr, tk.mix(t.surface_raised, t.surface_panel, 0.5), 0, L.headers);
-    e.rect(.{ .y = s.y, .w = 4, .h = s.h }, tk.withAlpha(tk.fromRgb24(tr.color), 120), 0, L.headers);
-    e.text(.micro, "MODULATORS", 12, s.y + 14, t.text_dim, L.headers);
+    e.rect(.{ .x = L.headers.x, .y = s.y, .w = 4, .h = s.h }, tk.withAlpha(tk.fromRgb24(tr.color), 120), 0, L.headers);
+    e.text(.micro, "MODULATORS", L.headers.x + 12, s.y + 14, t.text_dim, L.headers);
     const kinds = [_]M.ModulatorKind{ .lfo, .random, .envelope_follower, .macro };
     const labels = [_][]const u8{ "+LFO", "+Rnd", "+Env", "+Mac" };
     for (kinds, labels, 0..) |kd, lab, k| {
@@ -259,7 +259,7 @@ fn emitStrip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: 
     }
     const body = Rect{ .x = L.lanes.x, .y = s.y, .w = L.lanes.w, .h = s.h };
     e.rect(body, tk.mix(t.surface_inset, t.surface_panel, 0.5), 0, L.lanes);
-    e.rect(.{ .x = 0, .y = s.y + s.h - 1 / v.scale, .w = L.w, .h = 1 / v.scale }, t.line_divider, 0, L.arr);
+    e.rect(.{ .x = L.arr.x, .y = s.y + s.h - 1 / v.scale, .w = L.arr.w, .h = 1 / v.scale }, t.line_divider, 0, L.arr);
     var nb: [48]u8 = undefined;
     var vb: [32]u8 = undefined;
     for (tr.modulators.items, 0..) |*m, k| {
@@ -312,7 +312,7 @@ fn emitStrip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: 
 }
 
 fn addModRect(s: Rect, k: usize) Rect {
-    return .{ .x = 12 + @as(f32, @floatFromInt(k)) * 48, .y = s.y + 24, .w = 44, .h = 18 };
+    return .{ .x = s.x + 12 + @as(f32, @floatFromInt(k)) * 48, .y = s.y + 24, .w = 44, .h = 18 };
 }
 
 fn pendingMacro(v: *const View, id: Id, model: f32) f32 {
@@ -325,10 +325,10 @@ fn pendingMacro(v: *const View, id: Id, model: f32) f32 {
 
 fn laneHeaderParts(lr: Rect, hw: f32) struct { name: Rect, on: Rect, remove: Rect, value: Rect } {
     return .{
-        .on = .{ .x = 12, .y = lr.y + 6, .w = 12, .h = 12 },
-        .name = .{ .x = 30, .y = lr.y + 4, .w = hw - 70, .h = 16 },
-        .remove = .{ .x = hw - 34, .y = lr.y + 4, .w = 16, .h = 16 },
-        .value = .{ .x = 30, .y = lr.y + 21, .w = hw - 70, .h = 14 },
+        .on = .{ .x = lr.x + 12, .y = lr.y + 6, .w = 12, .h = 12 },
+        .name = .{ .x = lr.x + 30, .y = lr.y + 4, .w = hw - 70, .h = 16 },
+        .remove = .{ .x = lr.x + hw - 34, .y = lr.y + 4, .w = 16, .h = 16 },
+        .value = .{ .x = lr.x + 30, .y = lr.y + 21, .w = hw - 70, .h = 14 },
     };
 }
 
@@ -338,8 +338,8 @@ fn emitLane(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *
     var nb: [64]u8 = undefined;
     var vb: [32]u8 = undefined;
     const sel = v.sel_lane != null and v.sel_lane.? == lane.id;
-    e.rect(.{ .x = 0, .y = lr.y, .w = L.headers.w - 1, .h = lr.h - 1 / v.scale }, if (sel) t.surface_hover else t.surface_raised, 0, L.headers);
-    e.rect(.{ .y = lr.y, .w = 4, .h = lr.h }, tk.withAlpha(tk.fromRgb24(tr.color), 80), 0, L.headers);
+    e.rect(.{ .x = L.headers.x, .y = lr.y, .w = L.headers.w - 1, .h = lr.h - 1 / v.scale }, if (sel) t.surface_hover else t.surface_raised, 0, L.headers);
+    e.rect(.{ .x = L.headers.x, .y = lr.y, .w = 4, .h = lr.h }, tk.withAlpha(tk.fromRgb24(tr.color), 80), 0, L.headers);
     e.rect(hp.on, t.surface_inset, 6, L.headers);
     e.rect(hp.on.inset(3), if (lane.on) t.accent else t.text_dim, 3, L.headers);
     v.node(.{ .auto_lane_on = lane.id }, hp.on, L.headers);
@@ -351,7 +351,7 @@ fn emitLane(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *
     // body
     const lane_bg = Rect{ .x = L.lanes.x, .y = lr.y, .w = L.lanes.w, .h = lr.h };
     e.rect(lane_bg, tk.mix(t.surface_inset, t.bg_app, 0.5), 0, L.lanes);
-    e.rect(.{ .x = 0, .y = lr.y + lr.h - 1 / v.scale, .w = L.w, .h = 1 / v.scale }, t.line_divider, 0, L.arr);
+    e.rect(.{ .x = L.arr.x, .y = lr.y + lr.h - 1 / v.scale, .w = L.arr.w, .h = 1 / v.scale }, t.line_divider, 0, L.arr);
     const body = laneBody(L, lr);
     const clip = body.intersect(L.lanes);
     v.node(.{ .auto_lane = lane.id }, clip, L.lanes);

@@ -174,6 +174,10 @@ fn applyPrefix(v: *View) void {
 fn run(v: *View, idx: u32) void {
     if (idx >= v.pal.items.items.len) return;
     const it = v.pal.items.items[idx];
+    if (it.section == .action and it.key >= vw.av.pal_base) { // a view-local area/workspace action
+        close(v);
+        return vw.av.paletteRun(v, it.key);
+    }
     v.req(.{ .palette_run = .{ .section = it.section, .key = it.key, .track = v.sel_track } });
     close(v);
 }
@@ -255,6 +259,15 @@ fn arrange(v: *View) void {
 pub fn refresh(v: *View, p: *const core.Project) void {
     _ = p;
     if (!v.pal.open) return;
+    if (v.palette_provider == null and v.pal.dirty) { // no app provider (tests): our own actions only
+        v.pal.items.clearRetainingCapacity();
+        _ = v.pal.arena.reset(.retain_capacity);
+        const sink = T.PaletteSink{ .ctx = &v.pal, .addFn = sinkAdd };
+        vw.av.paletteItems(v, v.pal.query(), v.pal.scope, &sink);
+        arrange(v);
+        v.pal.sel = 0;
+        v.pal.scroll = 0;
+    }
     if (v.palette_provider) |prov| {
         const rev = prov.revision(prov.ctx);
         if (v.pal.dirty or rev != v.pal.last_rev) {
@@ -262,6 +275,7 @@ pub fn refresh(v: *View, p: *const core.Project) void {
             _ = v.pal.arena.reset(.retain_capacity);
             const sink = T.PaletteSink{ .ctx = &v.pal, .addFn = sinkAdd };
             if (prov.query_scoped) |qs| qs(prov.ctx, v.pal.query(), v.pal.scope, &sink) else if (prov.query) |q| q(prov.ctx, v.pal.query(), &sink);
+            vw.av.paletteItems(v, v.pal.query(), v.pal.scope, &sink); // area + workspace actions (D27)
             arrange(v);
             v.pal.last_rev = rev;
             if (v.pal.dirty) {

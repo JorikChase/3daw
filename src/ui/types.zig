@@ -157,7 +157,7 @@ pub const Mods = packed struct(u8) {
 
 /// M5 layout: `equal` is the =/+ key (zoom in), `minus` zooms out, `tab` (Shift+Tab collapses
 /// the bottom area).
-pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other };
+pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other, b, e, h, i, m, n, o, p, r, s, w, x, digit7, digit8, digit9, slash, f12 };
 
 /// Mouse cursor the window shows (M5: resize over dividers/edges, hand over controls).
 pub const Cursor = enum { arrow, resize_ew, resize_ns, pointing_hand, open_hand, closed_hand };

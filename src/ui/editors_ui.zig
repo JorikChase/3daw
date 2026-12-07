@@ -1,0 +1,668 @@
+//! The 3DAW editors an area can show besides the arrangement, devices and piano roll
+//! (D27; docs/workspaces/README.md). First versions:
+//!   browser     ⌘K's local sources as a tree (Actions, Devices & Plugins, Tracks, Samples);
+//!               click selects, double-click runs (loads onto the selected track), drag onto
+//!               the arrangement drops it there (same requests as ⌘K, D32/D50)
+//!   info        hover help: the MCP label, role and actions of the control under the pointer
+//!   overview    the whole song in one strip; click/drag scrolls the arrangement
+//!   status_bar  status message, area and workspace
+//!   session     placeholder (D75: Session view comes later) — track columns and empty slots
+//!   mixer       one strip per track: meter, gain, pan, mute/solo (the header controls)
+//!   tool        D67: one device's full editor (the selected one, or the one it was pinned to)
+//!   groove_pool placeholder (no groove model yet)
+//! Each area has a 22 pt header: the editor chip (click = area menu) and a title.
+const std = @import("std");
+const core = @import("core");
+const T = @import("types.zig");
+const tk = @import("tokens.zig");
+const draw = @import("draw.zig");
+const vw = @import("view.zig");
+const at = @import("area_tree.zig");
+const av = @import("areas_view.zig");
+const devices = @import("devices_ui.zig");
+const states = @import("states_ui.zig");
+
+const View = vw.View;
+const Layout = vw.Layout;
+const Rect = draw.Rect;
+const Id = core.Id;
+
+// ------------------------------------------------------------------ state
+
+pub const Browser = struct {
+    arena: std.heap.ArenaAllocator = undefined,
+    items: std.ArrayList(Item) = .empty,
+    key: u64 = 0,
+    open: [n_folders]bool = .{ false, true, true, true },
+    scroll: f32 = 0,
+    sel: ?u32 = null,
+
+    pub const Item = struct { folder: u8, section: T.PaletteSection, key: u64, title: []const u8, detail: []const u8, track: Id = 0 };
+    pub fn init(b: *Browser, gpa: std.mem.Allocator) void {
+        b.arena = std.heap.ArenaAllocator.init(gpa);
+    }
+    pub fn deinit(b: *Browser, gpa: std.mem.Allocator) void {
+        b.items.deinit(gpa);
+        b.arena.deinit();
+    }
+};
+
+pub const n_folders = 4;
+const folder_labels = [n_folders][]const u8{ "Actions", "Devices & Plugins", "Tracks", "Samples" };
+const folder_scopes = [n_folders]T.PaletteScope{ .actions, .devices, .tracks, .samples };
+
+pub const Info = struct {
+    serial: u32 = std.math.maxInt(u32),
+    title: [96]u8 = undefined,
+    title_len: u8 = 0,
+    body: [256]u8 = undefined,
+    body_len: u16 = 0,
+    pub fn deinit(_: *Info, _: std.mem.Allocator) void {}
+};
+
+// ------------------------------------------------------------------ frame
+
+fn header(v: *View, e: *draw.Emitter, i: u16, r: Rect, title: []const u8) Rect {
+    const t = &v.tok;
+    const n = &av.tree(v).nodes[i];
+    const hr = Rect{ .x = r.x, .y = r.y, .w = r.w, .h = av.header_h };
+    e.rect(hr, t.area_header, 0, hr);
+    e.rect(.{ .x = r.x, .y = r.y + hr.h - 1, .w = r.w, .h = 1 }, t.line_divider, 0, hr);
+    v.node(.{ .area_header = i }, hr, hr);
+    // editor chip: click = area menu (editor choice, split, float …)
+    const label = n.editor.label();
+    const cw = @round(e.measure(.xs_medium, label)) + 22;
+    const chip = Rect{ .x = r.x + 12, .y = r.y + 3, .w = cw, .h = 16 };
+    e.rect(chip, t.surface_raised, t.radius_sm, hr);
+    e.text(.xs_medium, label, chip.x + 7, chip.y + 12, t.text_primary, chip);
+    e.triangle(.{ .x = chip.x + chip.w - 11, .y = chip.y + 6, .w = 6, .h = 5 }, t.text_dim, hr);
+    v.node(.{ .area_chip = i }, chip, hr);
+    if (title.len > 0) e.text(.micro, title, chip.x + chip.w + 8, r.y + 14.5, t.text_dim, hr);
+    return .{ .x = r.x, .y = r.y + hr.h, .w = r.w, .h = @max(0, r.h - hr.h) };
+}
+
+fn bodyBg(v: *View, e: *draw.Emitter, i: u16, r: Rect) void {
+    e.rect(r, v.tok.surface_panel, 0, r);
+    v.node(.{ .area_body = i }, r, r);
+}
+
+/// One area's editor (not the legacy ones).
+pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16, r: Rect, ed: at.Editor, s: *const at.Solution) void {
+    const n = &av.tree(v).nodes[i];
+    if (n.kind == .bar or ed == .overview or ed == .status_bar) {
+        switch (ed) {
+            .overview => overview(v, e, L, p, i, r),
+            .status_bar => statusBar(v, e, p, i, r, s),
+            else => bodyBg(v, e, i, r),
+        }
+        return;
+    }
+    e.rect(r, v.tok.surface_panel, 0, r);
+    switch (ed) {
+        .browser => browser(v, e, L, p, i, r),
+        .info => info(v, e, p, i, r),
+        .session => session(v, e, p, i, r),
+        .mixer => mixer(v, e, p, i, r),
+        .tool => tool(v, e, L, p, i, r),
+        .groove_pool => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            note(v, e, b, "No groove model yet: the groove pool comes with the groove entity (R18 §4).");
+        },
+        else => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            note(v, e, b, "Empty area: pick an editor from the chip, or drag a corner to split/join.");
+        },
+    }
+}
+
+fn note(v: *View, e: *draw.Emitter, r: Rect, s: []const u8) void {
+    e.text(.xs_medium, s, r.x + 14, r.y + 22, v.tok.text_dim, r);
+}
+
+/// A second arrangement/devices/piano area (each legacy editor draws in one area at a time).
+pub fn placeholder(v: *View, e: *draw.Emitter, i: u16, r: Rect, ed: at.Editor) void {
+    const t = &v.tok;
+    const b = header(v, e, i, r, "shown in another area");
+    bodyBg(v, e, i, b);
+    var buf: [96]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{s} is shown in another area.", .{ed.label()}) catch "";
+    e.text(.sm, s, b.x + 14, b.y + 24, t.text_secondary, b);
+    const br = Rect{ .x = b.x + 14, .y = b.y + 36, .w = 104, .h = 20 };
+    v.button(e, br, "Show it here", false, t.accent, b);
+    v.node(.{ .area_here = i }, br, b);
+}
+
+fn zoomed(v: *const View, i: u16, x: f32) f32 {
+    return @round(x * av.tree(v).nodes[i].zoom);
+}
+
+// ------------------------------------------------------------------ browser
+
+fn sinkAdd(ctx: *anyopaque, item: T.PaletteItem) void {
+    const C = struct { v: *View, folder: u8 };
+    const c: *C = @ptrCast(@alignCast(ctx));
+    const b = &c.v.ws.browser;
+    const a = b.arena.allocator();
+    if (item.key >= av.pal_base) return; // our own area actions are not browser items
+    b.items.append(c.v.gpa, .{ .folder = c.folder, .section = item.section, .key = item.key, .title = a.dupe(u8, item.title) catch return, .detail = a.dupe(u8, item.detail) catch "" }) catch {};
+}
+
+fn refreshBrowser(v: *View, p: *const core.Project) void {
+    const b = &v.ws.browser;
+    const prov_rev: u64 = if (v.palette_provider) |pp| pp.revision(pp.ctx) else 0;
+    const key = prov_rev *% 31 +% p.revision +% 1;
+    if (key == b.key) return;
+    b.key = key;
+    b.items.clearRetainingCapacity();
+    _ = b.arena.reset(.retain_capacity);
+    const a = b.arena.allocator();
+    for (folder_scopes, 0..) |sc, f| {
+        if (sc == .tracks) {
+            // straight from the project (the palette provider may not list every track)
+            for (p.tracks.items) |*tr| b.items.append(v.gpa, .{ .folder = @intCast(f), .section = .track, .key = tr.id, .title = a.dupe(u8, tr.name.slice()) catch "", .detail = "", .track = tr.id }) catch {};
+            continue;
+        }
+        const pp = v.palette_provider orelse continue;
+        var ctx = struct { v: *View, folder: u8 }{ .v = v, .folder = @intCast(f) };
+        const sink = T.PaletteSink{ .ctx = &ctx, .addFn = sinkAdd };
+        if (pp.query_scoped) |qs| qs(pp.ctx, "", sc, &sink);
+    }
+}
+
+const Row = struct { folder: u8, item: ?u32, y: f32 };
+
+fn browserRows(v: *const View, i: u16, body: Rect, out: []Row) []Row {
+    const b = &v.ws.browser;
+    const rh = zoomed(v, i, 18);
+    var n: usize = 0;
+    var y = body.y + 4 - b.scroll;
+    for (0..n_folders) |f| {
+        if (n == out.len) break;
+        out[n] = .{ .folder = @intCast(f), .item = null, .y = y };
+        n += 1;
+        y += rh;
+        if (!b.open[f]) continue;
+        for (b.items.items, 0..) |it, k| {
+            if (it.folder != f) continue;
+            if (n == out.len) break;
+            out[n] = .{ .folder = @intCast(f), .item = @intCast(k), .y = y };
+            n += 1;
+            y += rh;
+        }
+    }
+    return out[0..n];
+}
+
+fn browser(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16, r: Rect) void {
+    _ = L;
+    refreshBrowser(v, p);
+    const t = &v.tok;
+    const body = header(v, e, i, r, "Cmd+K searches the same sources");
+    bodyBg(v, e, i, body);
+    const b = &v.ws.browser;
+    const rh = zoomed(v, i, 18);
+    const face: draw.Face = if (av.tree(v).nodes[i].zoom >= 1.3) .sm else .xs_medium;
+    var rows: [512]Row = undefined;
+    for (browserRows(v, i, body, &rows)) |row| {
+        if (row.y + rh < body.y or row.y > body.y + body.h) continue;
+        const rr = Rect{ .x = body.x, .y = row.y, .w = body.w, .h = rh };
+        if (row.item) |k| {
+            const it = b.items.items[k];
+            const sel = b.sel != null and b.sel.? == k;
+            if (sel) e.rect(rr, t.surface_hover, 0, body);
+            e.text(face, it.title, rr.x + 28, rr.y + rh / 2 + 4, t.text_primary, rr.intersect(body));
+            if (it.detail.len > 0 and body.w > 220) {
+                // right-aligned, never over the title: clipped on its left at the title's end
+                const tend = rr.x + 28 + e.measure(face, it.title) + 12;
+                const dw = e.measure(.micro, it.detail);
+                const dx = @max(tend, rr.x + rr.w - dw - 10);
+                const dclip = Rect{ .x = tend, .y = rr.y, .w = @max(0, rr.x + rr.w - 10 - tend), .h = rr.h };
+                if (dclip.w > 24) e.text(.micro, it.detail, dx, rr.y + rh / 2 + 3, t.text_dim, dclip.intersect(body));
+            }
+            v.node(.{ .browser_row = k }, rr, body);
+        } else {
+            const open = b.open[row.folder];
+            const tri = Rect{ .x = rr.x + 10, .y = rr.y + rh / 2 - 3, .w = 7, .h = 6 };
+            if (open) e.triangle(tri, t.text_dim, body) else e.triangle(.{ .x = tri.x + 1, .y = tri.y - 1, .w = 6, .h = 7 }, t.text_dim, body);
+            var cb: [64]u8 = undefined;
+            var cnt: usize = 0;
+            for (b.items.items) |it| cnt += @intFromBool(it.folder == row.folder);
+            const label = std.fmt.bufPrint(&cb, "{s}  {d}", .{ folder_labels[row.folder], cnt }) catch folder_labels[row.folder];
+            e.text(.xs_medium, label, rr.x + 22, rr.y + rh / 2 + 4, t.text_secondary, rr.intersect(body));
+            v.node(.{ .browser_folder = row.folder }, rr, body);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ info (hover help)
+
+fn refreshInfo(v: *View, p: *const core.Project) void {
+    const inf = &v.ws.info;
+    if (inf.serial == v.hover_serial) return;
+    inf.serial = v.hover_serial;
+    inf.title_len = 0;
+    inf.body_len = 0;
+    var ib: [160]u8 = undefined;
+    const id = states.treeId(v, v.hover, &ib);
+    if (id.len == 0) return;
+    // the node's own MCP entry: its label, role and actions (D13: the tree is the help text)
+    var aw: std.Io.Writer.Allocating = .init(v.gpa);
+    defer aw.deinit();
+    v.writeTree(&aw.writer, p, .{ .root = id }) catch return;
+    const parsed = std.json.parseFromSlice(std.json.Value, v.gpa, aw.written(), .{}) catch return;
+    defer parsed.deinit();
+    const nodes = (parsed.value.object.get("nodes") orelse return).array.items;
+    for (nodes) |nd| {
+        const o = nd.object;
+        const nid = (o.get("id") orelse continue).string;
+        if (!std.mem.eql(u8, nid, id)) continue;
+        const name = if (o.get("name")) |x| x.string else "";
+        const role = if (o.get("role")) |x| x.string else "";
+        const t = std.fmt.bufPrint(&inf.title, "{s}", .{if (name.len > 0) name else role}) catch "";
+        inf.title_len = @intCast(t.len);
+        var w: std.Io.Writer = .fixed(&inf.body);
+        w.print("{s} · {s}", .{ role, id }) catch {};
+        if (o.get("actions")) |acts| if (acts == .array and acts.array.items.len > 0) {
+            w.writeAll(" · ") catch {};
+            for (acts.array.items, 0..) |a, k| {
+                if (k > 0) w.writeAll(", ") catch {};
+                w.writeAll(a.string) catch {};
+            }
+        };
+        if (o.get("value")) |val| if (val == .object) if (val.object.get("current")) |c| switch (c) {
+            .float => |f| w.print(" · {d:.2}", .{f}) catch {},
+            .integer => |n| w.print(" · {d}", .{n}) catch {},
+            .string => |s| w.print(" · {s}", .{s}) catch {},
+            else => {},
+        };
+        inf.body_len = @intCast(w.end);
+        return;
+    }
+}
+
+fn info(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) void {
+    refreshInfo(v, p);
+    const t = &v.tok;
+    const body = header(v, e, i, r, "");
+    bodyBg(v, e, i, body);
+    const inf = &v.ws.info;
+    if (inf.title_len == 0) {
+        e.text(.xs_medium, "Move the pointer over a control: its name and", body.x + 12, body.y + 20, t.text_dim, body);
+        e.text(.xs_medium, "actions show here (the same labels MCP sees).", body.x + 12, body.y + 36, t.text_dim, body);
+        return;
+    }
+    e.text(.sm, inf.title[0..inf.title_len], body.x + 12, body.y + 22, t.text_primary, body);
+    // wrap the body line by words
+    const text = inf.body[0..inf.body_len];
+    var y = body.y + 42;
+    var start: usize = 0;
+    while (start < text.len and y < body.y + body.h) {
+        var end = text.len;
+        while (end > start and e.measure(.micro, text[start..end]) > body.w - 24) {
+            const sp = std.mem.lastIndexOfScalar(u8, text[start .. end - 1], ' ') orelse break;
+            end = start + sp;
+        }
+        if (end <= start) end = @min(text.len, start + 40);
+        e.text(.micro, text[start..end], body.x + 12, y, t.text_secondary, body);
+        y += 14;
+        start = end;
+        while (start < text.len and text[start] == ' ') start += 1;
+    }
+}
+
+// ------------------------------------------------------------------ overview
+
+fn songTicks(p: *const core.Project) core.Tick {
+    const tpq = core.time.ticks_per_quarter;
+    var end: core.Tick = tpq * @as(core.Tick, p.beats_per_bar) * 8;
+    for (p.tracks.items) |*tr| {
+        for (tr.clips.items) |c| end = @max(end, c.start + c.length);
+        for (tr.midi_clips.items) |c| end = @max(end, c.start + c.length);
+    }
+    return end + @divTrunc(end, 8);
+}
+
+fn overview(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16, r: Rect) void {
+    _ = i;
+    const t = &v.tok;
+    e.rect(r, t.surface_inset, 0, r);
+    v.node(.overview, r, r);
+    const total: f64 = @floatFromInt(songTicks(p));
+    const n = p.tracks.items.len;
+    if (n > 0 and r.h > 2) {
+        const lh = @max(1, (r.h - 2) / @as(f32, @floatFromInt(n)));
+        for (p.tracks.items, 0..) |*tr, k| {
+            const y = r.y + 1 + lh * @as(f32, @floatFromInt(k));
+            const col = tk.withAlpha(tk.fromRgb24(tr.color), 200);
+            for (tr.clips.items) |c| e.rect(.{ .x = r.x + @as(f32, @floatCast(@as(f64, @floatFromInt(c.start)) / total)) * r.w, .y = y, .w = @max(1, @as(f32, @floatCast(@as(f64, @floatFromInt(c.length)) / total)) * r.w), .h = @max(1, lh - 0.5) }, col, 0, r);
+            for (tr.midi_clips.items) |c| e.rect(.{ .x = r.x + @as(f32, @floatCast(@as(f64, @floatFromInt(c.start)) / total)) * r.w, .y = y, .w = @max(1, @as(f32, @floatCast(@as(f64, @floatFromInt(c.length)) / total)) * r.w), .h = @max(1, lh - 0.5) }, col, 0, r);
+        }
+    }
+    // visible range of the arrangement
+    if (L.lanes.w > 0) {
+        const t0: f64 = @floatFromInt(v.xToTick(L, L.lanes.x));
+        const t1: f64 = @floatFromInt(v.xToTick(L, L.lanes.x + L.lanes.w));
+        const x0 = r.x + @as(f32, @floatCast(@max(0, t0) / total)) * r.w;
+        const x1 = r.x + @as(f32, @floatCast(@min(total, t1) / total)) * r.w;
+        const vr = Rect{ .x = x0, .y = r.y, .w = @max(2, x1 - x0), .h = r.h };
+        e.rect(vr, tk.withAlpha(t.text_primary, 28), 0, r);
+        e.rect(.{ .x = vr.x, .y = r.y, .w = 1, .h = r.h }, tk.withAlpha(t.text_primary, 120), 0, r);
+        e.rect(.{ .x = vr.x + vr.w - 1, .y = r.y, .w = 1, .h = r.h }, tk.withAlpha(t.text_primary, 120), 0, r);
+    }
+    const ph = r.x + @as(f32, @floatCast(@as(f64, @floatFromInt(v.status.playhead)) / total)) * r.w;
+    e.rect(.{ .x = ph, .y = r.y, .w = 1, .h = r.h }, t.accent, 0, r);
+}
+
+/// Click/drag in the overview: centre the arrangement on that point of the song.
+pub fn overviewSeek(v: *View, x: f32) void {
+    const p = v.project orelse return;
+    var s: at.Solution = .{};
+    av.solve(v, &s);
+    const t = av.tree(v);
+    const i = t.findEditor(&s, .overview) orelse return;
+    const r = av.content(v, &s, i);
+    const L = av.layoutFrom(v, &s);
+    const frac = std.math.clamp((x - r.x) / @max(1, r.w), 0, 1);
+    const tick: f64 = frac * @as(f64, @floatFromInt(songTicks(p)));
+    const q = tick / @as(f64, @floatFromInt(core.time.ticks_per_quarter));
+    v.scroll_x = @max(0, @as(f32, @floatCast(q * v.ppq)) - L.lanes.w / 2);
+}
+
+// ------------------------------------------------------------------ status bar
+
+fn statusBar(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect, s: *const at.Solution) void {
+    _ = p;
+    const t = &v.tok;
+    bodyBg(v, e, i, r);
+    e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, t.line_divider, 0, r);
+    const st = v.status;
+    const msg = if (v.ws.message_len > 0) v.ws.message[0..v.ws.message_len] else st.message;
+    if (msg.len > 0) {
+        const col = switch (st.severity) {
+            .info => t.text_secondary,
+            .warn => t.state_warn,
+            .err => t.state_record,
+        };
+        e.rect(.{ .x = r.x + 10, .y = r.y + r.h / 2 - 3, .w = 6, .h = 6 }, col, 3, r);
+        e.text(.xs_medium, msg, r.x + 22, r.y + r.h / 2 + 4, if (st.severity == .info) t.text_primary else col, r);
+    }
+    // right: area under the pointer · workspace
+    var b: [128]u8 = undefined;
+    const tree = av.tree(v);
+    const under = tree.areaAt(s, v.pointer[0], v.pointer[1]);
+    const right = std.fmt.bufPrint(&b, "{s}  ·  {s}", .{ if (under) |u| tree.nodes[u].editor.label() else "", av.cur(v).label.slice() }) catch "";
+    const rw = e.measure(.micro, right);
+    e.text(.micro, right, r.x + r.w - rw - 12, r.y + r.h / 2 + 3.5, t.text_dim, r);
+}
+
+// ------------------------------------------------------------------ session (D75 placeholder)
+
+pub const session_strip: f32 = 93; // R18: measured strip width
+pub const session_scene: f32 = 103;
+pub const session_slot: f32 = 20;
+
+fn session(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) void {
+    const t = &v.tok;
+    const body = header(v, e, i, r, "placeholder · Session view comes later (D75)");
+    bodyBg(v, e, i, body);
+    const sw = zoomed(v, i, session_strip);
+    const sh = zoomed(v, i, session_slot);
+    const top = body.y + 4;
+    // track titles + empty clip slots
+    for (p.tracks.items, 0..) |*tr, k| {
+        const x = body.x + 4 + @as(f32, @floatFromInt(k)) * (sw + 1);
+        if (x > body.x + body.w - session_scene) break;
+        const col = Rect{ .x = x, .y = top, .w = sw, .h = body.h - 8 };
+        e.rect(.{ .x = x, .y = top, .w = sw, .h = 18 }, tk.mix(tk.fromRgb24(tr.color), t.surface_raised, 0.6), 0, col);
+        e.text(.micro, tr.name.slice(), x + 6, top + 12.5, t.text_primary, .{ .x = x, .y = top, .w = sw - 4, .h = 18 });
+        var y = top + 22;
+        var sl: u32 = 0;
+        while (y + sh < body.y + body.h - 4 and sl < 64) : (sl += 1) {
+            const sr = Rect{ .x = x, .y = y, .w = sw, .h = sh - 1 };
+            e.rect(sr, t.surface_inset, 0, col);
+            e.rect(.{ .x = x + 6, .y = y + sh / 2 - 3, .w = 6, .h = 6 }, t.surface_raised, 0, col);
+            y += sh;
+        }
+    }
+    // scene column (right)
+    const sx = body.x + body.w - session_scene - 4;
+    if (sx > body.x) {
+        e.rect(.{ .x = sx, .y = top, .w = session_scene, .h = 18 }, t.surface_raised, 0, body);
+        e.text(.micro, "Main", sx + 6, top + 12.5, t.text_secondary, body);
+        var y = top + 22;
+        var k: u32 = 1;
+        while (y + sh < body.y + body.h - 4 and k <= 64) : (k += 1) {
+            var nb: [16]u8 = undefined;
+            e.rect(.{ .x = sx, .y = y, .w = session_scene, .h = sh - 1 }, t.surface_inset, 0, body);
+            e.triangle(.{ .x = sx + 6, .y = y + sh / 2 - 4, .w = 7, .h = 8 }, t.text_dim, body);
+            e.text(.micro, std.fmt.bufPrint(&nb, "{d}", .{k}) catch "", sx + 20, y + sh / 2 + 3.5, t.text_dim, body);
+            y += sh;
+        }
+    }
+    v.node(.{ .session_slot = i }, body, body);
+}
+
+// ------------------------------------------------------------------ mixer (simple strips)
+
+fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) void {
+    const t = &v.tok;
+    const body = header(v, e, i, r, "");
+    bodyBg(v, e, i, body);
+    const sw = zoomed(v, i, 78);
+    var x = body.x + 4;
+    for (p.tracks.items, 0..) |*tr, ti| {
+        if (x + sw > body.x + body.w) break;
+        const col = Rect{ .x = x, .y = body.y + 4, .w = sw, .h = body.h - 8 };
+        e.rect(col, t.surface_raised, 0, body);
+        e.rect(.{ .x = x, .y = col.y, .w = sw, .h = 3 }, tk.fromRgb24(tr.color), 0, col);
+        e.text(.micro, tr.name.slice(), x + 6, col.y + 16, t.text_primary, .{ .x = x, .y = col.y, .w = sw - 4, .h = 20 });
+        // mute / solo
+        const mr = Rect{ .x = x + 6, .y = col.y + 24, .w = 20, .h = 15 };
+        const sr = Rect{ .x = x + 30, .y = col.y + 24, .w = 20, .h = 15 };
+        v.button(e, mr, "M", tr.mute, t.state_warn, col);
+        v.node(.{ .mute = tr.id }, mr, col);
+        v.button(e, sr, "S", tr.solo, t.modulation, col);
+        v.node(.{ .solo = tr.id }, sr, col);
+        // pan (horizontal)
+        const pr = Rect{ .x = x + 6, .y = col.y + 46, .w = sw - 12, .h = 8 };
+        e.rect(pr, t.surface_inset, 2, col);
+        const pc = pr.x + pr.w / 2;
+        const px = pc + tr.pan * pr.w / 2;
+        e.rect(.{ .x = @min(pc, px), .y = pr.y + 1, .w = @max(1, @abs(px - pc)), .h = pr.h - 2 }, t.accent, 1, col);
+        v.node(.{ .pan = tr.id }, pr, col);
+        // gain: value + bar; meter
+        var gb: [16]u8 = undefined;
+        e.text(.micro, std.fmt.bufPrint(&gb, "{d:.1} dB", .{tr.gain_db}) catch "", x + 6, col.y + 70, t.text_secondary, col);
+        const gr = Rect{ .x = x + 6, .y = col.y + 76, .w = sw - 12, .h = 8 };
+        e.rect(gr, t.surface_inset, 2, col);
+        const u = std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1);
+        e.rect(.{ .x = gr.x + 1, .y = gr.y + 1, .w = (gr.w - 2) * u, .h = gr.h - 2 }, t.text_secondary, 1, col);
+        v.node(.{ .gain = tr.id }, gr, col);
+        const meter_r = Rect{ .x = x + sw / 2 - 4, .y = col.y + 92, .w = 8, .h = @max(8, col.h - 98) };
+        const m: T.Meter = if (ti < v.status.meters.len) v.status.meters[ti] else .{};
+        View.meterPub(e, t, meter_r, m, col);
+        x += sw + 2;
+    }
+}
+
+// ------------------------------------------------------------------ tool editor (D67)
+
+/// The device a tool area shows: pinned, else the selected device.
+pub fn toolDevice(v: *const View, i: u16) ?Id {
+    const n = &av.tree(v).nodes[i];
+    if (n.tool_dev != 0) return n.tool_dev;
+    return v.sel_device;
+}
+
+/// A visible tool area shows device `dev` (the rack then shows a compact summary, D67).
+pub fn toolShows(v: *const View, dev: Id) bool {
+    const t = av.tree(v);
+    const p = v.project orelse return false;
+    for (t.nodes[0..t.n_nodes], 0..) |*n, ii| {
+        if (!n.live or n.editor != .tool) continue;
+        const i: u16 = @intCast(ii);
+        if (!visibleChain(t, i)) continue;
+        const d = toolDevice(v, i) orelse continue;
+        if (d == dev and p.findDevice(d) != null) return true;
+    }
+    return false;
+}
+
+fn visibleChain(t: *const at.Tree, i: u16) bool {
+    if (t.floatOf(i) != null) return t.nodes[i].visible;
+    var k = i;
+    while (k != at.nil) : (k = t.nodes[k].parent) if (!t.nodes[k].visible) return false;
+    var root = i;
+    while (t.nodes[root].parent != at.nil) root = t.nodes[root].parent;
+    return root == t.root and (t.maximized == at.nil or t.maximized == i);
+}
+
+fn tool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16, r: Rect) void {
+    const t = &v.tok;
+    const dev = toolDevice(v, i);
+    var tb: [96]u8 = undefined;
+    const loc = if (dev) |d| p.findDevice(d) else null;
+    const title = if (loc) |l| std.fmt.bufPrint(&tb, "{s} · {s}{s}", .{ devices.deviceName(&p.tracks.items[l.track].devices.items[l.device]), p.tracks.items[l.track].name.slice(), if (av.tree(v).nodes[i].tool_dev == 0) " · follows selection" else " · pinned" }) catch "" else "";
+    const body = header(v, e, i, r, title);
+    // pin / follow toggle
+    if (loc != null) {
+        const pr = Rect{ .x = r.x + r.w - 62, .y = r.y + 3, .w = 52, .h = 16 };
+        v.button(e, pr, if (av.tree(v).nodes[i].tool_dev == 0) "Pin" else "Unpin", av.tree(v).nodes[i].tool_dev != 0, t.accent, r);
+        v.node(.{ .tool_pick = i }, pr, r);
+    }
+    if (loc == null) {
+        bodyBg(v, e, i, body);
+        note(v, e, body, "Select a device (its tab in the device rack): its full editor opens here (D67).");
+        return;
+    }
+    if (!devices.emitTool(v, e, L, p, body, dev.?)) {
+        bodyBg(v, e, i, body);
+        note(v, e, body, "Device not found.");
+    }
+}
+
+// ------------------------------------------------------------------ input
+
+pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8) void {
+    switch (target) {
+        .browser_folder => |f| v.ws.browser.open[f] = !v.ws.browser.open[f],
+        .browser_row => |k| {
+            const b = &v.ws.browser;
+            if (k >= b.items.items.len) return;
+            b.sel = k;
+            const it = b.items.items[k];
+            if (it.section == .track) {
+                if (v.project) |p| _ = v.revealTrack(p, it.track);
+                return;
+            }
+            if (clicks >= 2) {
+                v.req(.{ .palette_run = .{ .section = it.section, .key = it.key, .track = v.sel_track } });
+                return;
+            }
+            v.drag = .{ .browser_item = .{ .idx = k, .x0 = x, .y0 = y, .dragging = false } };
+        },
+        .overview => {
+            overviewSeek(v, x);
+            v.drag = .overview_seek;
+        },
+        .tool_pick => |i| {
+            const n = &av.tree(v).nodes[i];
+            n.tool_dev = if (n.tool_dev == 0) (v.sel_device orelse 0) else 0;
+            av.tree(v).touch();
+        },
+        else => {},
+    }
+}
+
+pub fn pointerDrag(v: *View, x: f32, y: f32) void {
+    switch (v.drag) {
+        .browser_item => |*d| if (@abs(x - d.x0) + @abs(y - d.y0) > 4) {
+            d.dragging = true;
+        },
+        .overview_seek => overviewSeek(v, x),
+        else => {},
+    }
+}
+
+pub fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) void {
+    switch (v.drag) {
+        .browser_item => |d| {
+            if (!d.dragging) return;
+            const b = &v.ws.browser;
+            if (d.idx >= b.items.items.len) return;
+            if (!L.arr.contains(x, y) or x < L.lanes.x) return;
+            const it = b.items.items[d.idx];
+            const ti = v.trackAtY(L, p, y);
+            v.req(.{ .palette_drop = .{ .section = it.section, .key = it.key, .track = if (ti) |k| p.tracks.items[k].id else null, .at = @max(0, v.snap(v.xToTick(L, x), .{})) } });
+        },
+        else => {},
+    }
+}
+
+/// Wheel over a list editor scrolls it.
+pub fn scrolled(v: *View, i: u16, ed: at.Editor, dy: f32) bool {
+    _ = i;
+    switch (ed) {
+        .browser => {
+            v.ws.browser.scroll = @max(0, v.ws.browser.scroll + dy);
+            return true;
+        },
+        else => return false,
+    }
+}
+
+// ------------------------------------------------------------------ MCP tree
+
+pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, i: u16, r: Rect, ed: at.Editor) !void {
+    const put = View.put;
+    const F = std.fmt.bufPrint;
+    const t = av.tree(v);
+    var idb: [128]u8 = undefined;
+    var pb: [96]u8 = undefined;
+    const area_id = try F(&pb, "area.{s}", .{t.nodes[i].name.slice()});
+    if (t.nodes[i].kind == .area and !(av.isLegacy(ed) and av.hosts(v, i))) {
+        try put(w, first, filter, .{ .id = try F(&idb, "{s}.editor", .{area_id}), .parent = area_id, .role = "button", .name = ed.label(), .rect = .{ .x = r.x + 12, .y = r.y + 3, .w = 80, .h = 16 }, .visible = true, .value = "", .actions = "[\"click\"]" });
+    }
+    switch (ed) {
+        .browser => {
+            const b = &v.ws.browser;
+            const body = Rect{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) };
+            var rows: [512]Row = undefined;
+            const rh = zoomed(v, i, 18);
+            for (browserRows(v, i, body, &rows)) |row| {
+                const rr = Rect{ .x = body.x, .y = row.y, .w = body.w, .h = rh };
+                if (row.item) |k| {
+                    const it = b.items.items[k];
+                    var vb: [64]u8 = undefined;
+                    try put(w, first, filter, .{ .id = try F(&idb, "browser.item.{d}", .{k}), .parent = "browser", .role = "treeitem", .name = it.title, .rect = rr, .visible = View.vis(rr, body), .value = try F(&vb, "{{\"section\":\"{s}\",\"key\":{d}}}", .{ @tagName(it.section), it.key }), .actions = "[\"click\",\"double_click\",\"drag\"]" });
+                } else {
+                    try put(w, first, filter, .{ .id = try F(&idb, "browser.folder.{d}", .{row.folder}), .parent = "browser", .role = "treeitem", .name = folder_labels[row.folder], .rect = rr, .visible = View.vis(rr, body), .extra = if (b.open[row.folder]) ",\"expanded\":true" else ",\"expanded\":false", .actions = "[\"click\"]" });
+                }
+            }
+        },
+        .info => {
+            const inf = &v.ws.info;
+            try put(w, first, filter, .{ .id = "info", .parent = area_id, .role = "status", .name = inf.title[0..inf.title_len], .rect = r, .visible = true });
+        },
+        .overview => try put(w, first, filter, .{ .id = "overview", .parent = area_id, .role = "scrollbar", .name = "Song overview", .rect = r, .visible = true, .actions = "[\"click\",\"drag\"]" }),
+        .session => try put(w, first, filter, .{ .id = "session", .parent = area_id, .role = "grid", .name = "Session view (placeholder, D75)", .rect = r, .visible = true }),
+        .mixer => {
+            const p = v.project orelse return;
+            const sw = zoomed(v, i, 78);
+            var x = r.x + 4;
+            for (p.tracks.items) |*tr| {
+                if (x + sw > r.x + r.w) break;
+                var vb: [64]u8 = undefined;
+                try put(w, first, filter, .{ .id = try F(&idb, "mixer.track.{d}", .{tr.id}), .parent = area_id, .role = "group", .name = tr.name.slice(), .rect = .{ .x = x, .y = r.y + av.header_h + 4, .w = sw, .h = r.h - av.header_h - 8 }, .visible = true, .value = try F(&vb, "{{\"gain_db\":{d:.1},\"pan\":{d:.2}}}", .{ tr.gain_db, tr.pan }) });
+                x += sw + 2;
+            }
+        },
+        .tool => {
+            var vb: [64]u8 = undefined;
+            try put(w, first, filter, .{ .id = try F(&idb, "{s}.tool", .{area_id}), .parent = area_id, .role = "group", .name = "Tool editor", .rect = r, .visible = true, .value = try F(&vb, "{{\"device\":{d},\"pinned\":{}}}", .{ toolDevice(v, i) orelse 0, t.nodes[i].tool_dev != 0 }) });
+        },
+        else => {},
+    }
+}

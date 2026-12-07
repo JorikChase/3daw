@@ -35,6 +35,9 @@ pub fn kind(t: Target) Kind {
         .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
         .track_resize => .resize_ns,
         .divider => |d| if (d == .headers) .resize_ew else .resize_ns,
+        .area_chip, .area_here, .area_menu_item, .float_button, .ws_tab, .ws_add, .browser_folder, .browser_row, .tool_pick => .button,
+        .area_corner, .float_header => .grab,
+        .area_split => |id| if (id >> 31 == 1) .resize_ew else .resize_ns,
         else => .none,
     };
 }
@@ -54,6 +57,9 @@ pub fn cursor(v: *const View) T.Cursor {
         .clip_move, .midi_move, .pr_move, .band, .shape_point, .auto_point, .mod_route, .rack_pan, .palette_item, .rv_handle => .closed_hand,
         .loop => |d| if (d.part == .body) .closed_hand else .resize_ew,
         .ruler_zoom, .pr_ruler_zoom => .arrow,
+        .area_corner, .area_tear, .float_move, .browser_item => .closed_hand,
+        .area_split => |d| if (d.horiz) .resize_ew else .resize_ns,
+        .overview_seek => .arrow,
         else => .pointing_hand, // value drags (gain, pan, params, tempo …)
     };
 }
@@ -189,7 +195,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .piano_note => |id| F(buf, "piano_roll.note.{d}", .{id}) catch "",
         .piano_note_r => |id| F(buf, "piano_roll.note.{d}.end", .{id}) catch "",
         .piano_grid => "piano_roll.grid",
-        else => "",
+        else => vw.av.treeId(v, t, buf),
     };
 }
 

@@ -1894,6 +1894,11 @@ pub const App = struct {
         width: f32 = 1440,
         height: f32 = 900,
         title: [:0]const u8 = "3DAW",
+        /// D27 workspace presets (`design/presets`); null = only the built-in 3DAW Default.
+        presets_dir: ?[]const u8 = null,
+        /// Where workspace tabs/areas are saved (`workspaces.zon`) and user presets go
+        /// (`workspaces/`); null = not saved (tests).
+        prefs_dir: ?[]const u8 = null,
     };
 
     /// Opens the window. error.GpuUnavailable when built without src/ui/deps (fetch-deps.sh).
@@ -1913,6 +1918,7 @@ pub const App = struct {
             .shape_eval = .{ .call = shapeEval },
             .shaper_scope = .{ .ctx = app, .read = shaperScope },
         });
+        app.win.?.workspaces(wo.presets_dir, wo.prefs_dir);
         app.syncPanels();
     }
 
@@ -1982,6 +1988,7 @@ pub const App = struct {
             std.log.debug("ui request {t} rejected: {t}", .{ r, e });
         };
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
+        w.saveWorkspaces(false);
     }
 
     fn uiStatus(app: *App) ui.Status {
@@ -2245,7 +2252,7 @@ pub const App = struct {
         var b: [16]u8 = undefined;
         if (name.len > b.len) return null;
         const n = std.ascii.lowerString(&b, name);
-        const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete }, .{ "=", ui.Key.equal }, .{ "+", ui.Key.equal }, .{ "plus", ui.Key.equal }, .{ "-", ui.Key.minus } };
+        const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete }, .{ "=", ui.Key.equal }, .{ "+", ui.Key.equal }, .{ "plus", ui.Key.equal }, .{ "-", ui.Key.minus }, .{ "/", ui.Key.slash }, .{ "?", ui.Key.slash } };
         if (n.len == 1 and n[0] >= '0' and n[0] <= '9') {
             var db: [8]u8 = undefined;
             const dn = std.fmt.bufPrint(&db, "digit{c}", .{n[0]}) catch return null;
@@ -2324,6 +2331,18 @@ pub const App = struct {
         const w = app.win orelse return error.Unsupported;
         try w.inject(.{ .text = .{ .text = text } });
         app.uiStep();
+    }
+
+    /// D27/D68 `area_*` / `workspace_*` tools: run on the view, then a frame so the result shows.
+    pub fn area(app: *App, r: mcp.AreaRequest, arena: std.mem.Allocator, s: *Stringify) !void {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        var aw: Io.Writer.Allocating = .init(arena);
+        try ui.view.av.mcp(&w.view, .{ .op = r.op, .area = r.area, .other = r.other, .editor = r.editor, .dir = r.dir, .side = r.side, .frac = r.frac, .size = r.size, .zoom = r.zoom, .visible = r.visible, .rect = r.rect, .name = r.name, .device = r.device }, &aw.writer);
+        app.uiStep();
+        try s.beginWriteRaw();
+        try s.writer.writeAll(aw.written());
+        s.endWriteRaw();
     }
 
     pub fn screenshot(app: *App, arena: std.mem.Allocator, node: ?[]const u8) ![]u8 {

@@ -92,6 +92,24 @@ pub const PanelRequest = struct {
 
 pub const RecordMode = enum { touch, latch };
 
+/// D27/D68 `area_*` and `workspace_*` tools: one shape, `op` = the tool name. Strings live in
+/// the job arena. Mirrors `ui.view.av.Call`.
+pub const AreaRequest = struct {
+    op: []const u8,
+    area: []const u8 = "",
+    other: []const u8 = "",
+    editor: []const u8 = "",
+    dir: []const u8 = "",
+    side: []const u8 = "",
+    frac: f32 = 0.5,
+    size: f32 = 0,
+    zoom: f32 = 0,
+    visible: ?bool = null,
+    rect: ?[4]f32 = null,
+    name: []const u8 = "",
+    device: u64 = 0,
+};
+
 /// EQ v2 (D61) tools: `eq_add_band`, `eq_remove_band`, `eq_solo`, `eq_analyzer`.
 pub const EqRequest = union(enum) {
     /// Put a band into the first free slot (unset fields: Pro-Q-like defaults for the shape).
@@ -169,6 +187,8 @@ pub const Host = struct {
         doubleClick: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
         /// D53 panels: get / set (validated) / suggest; writes one JSON value.
         panel: *const fn (*anyopaque, PanelRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        /// D27/D68 areas and workspaces; writes one JSON value.
+        area: *const fn (*anyopaque, AreaRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// EQ v2: add/remove a band, solo, analyzer snapshot; writes one JSON value.
         eq: *const fn (*anyopaque, EqRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Arm/disarm automation recording (touch or latch).
@@ -262,6 +282,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "panel")) return error.Unsupported;
                 return self(p).panel(r, a, s);
             }
+            fn area(p: *anyopaque, r: AreaRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "area")) return error.Unsupported;
+                return self(p).area(r, a, s);
+            }
             fn eq(p: *anyopaque, r: EqRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
                 if (!@hasDecl(T, "eq")) return error.Unsupported;
                 return self(p).eq(r, a, s);
@@ -328,6 +352,7 @@ pub const Host = struct {
                 .beginLong = beginLong,
                 .drag = drag,
                 .panel = panel,
+                .area = area,
                 .eq = eq,
                 .autoRecord = autoRecord,
                 .sessionShare = sessionShare,
@@ -370,6 +395,7 @@ pub const Request = union(enum) {
     /// current project, named after the set) and open it. Long job.
     open_als: struct { path: []const u8, folder: ?[]const u8 = null },
     panel: PanelRequest,
+    area: AreaRequest,
     eq: EqRequest,
     auto_record: struct { on: bool, mode: RecordMode = .touch },
     session_share,
@@ -605,6 +631,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         },
         .open_als, .session_join => return error.Unsupported, // needs a host with beginLong
         .panel => |r| try h.panel(p, r, job.arena, s),
+        .area => |r| try h.area(p, r, job.arena, s),
         .eq => |r| try h.eq(p, r, job.arena, s),
         .auto_record => |r| {
             try h.autoRecord(p, r.on, r.mode);
