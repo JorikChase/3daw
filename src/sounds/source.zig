@@ -150,7 +150,7 @@ pub const Result = struct {
 };
 
 /// Audio for auditioning. `bytes` is the encoded file (owned); `audio` is decoded PCM when we can
-/// decode the format in pure Zig (WAV via `io.wav`). MP3/OGG/FLAC/AIFF set `needs_decoder`: the
+/// decode the format ourselves (WAV via `io.wav`, Ogg Vorbis via `vorbis.zig`). MP3/FLAC/AIFF set `needs_decoder`: the
 /// caller decodes `bytes` (or streams `url`) with a platform decoder — see docs/m2/WS-K.md.
 pub const PreviewAudio = struct {
     url: []const u8,
@@ -242,6 +242,9 @@ pub fn makePreview(gpa: std.mem.Allocator, url: []u8, bytes: []u8, cache_path: ?
     var p: PreviewAudio = .{ .url = url, .format = fmt, .bytes = bytes, .cache_path = cache_path, .needs_decoder = fmt != .wav };
     if (fmt == .wav) {
         p.audio = io_mod.wav.read(gpa, bytes) catch null;
+        p.needs_decoder = p.audio == null;
+    } else if (fmt == .ogg) {
+        p.audio = @import("vorbis.zig").decode(gpa, bytes) catch null; // Opus-in-Ogg stays undecoded
         p.needs_decoder = p.audio == null;
     }
     return p;
@@ -352,4 +355,13 @@ test "wav preview decodes, mp3 flags decoder" {
     defer q.deinit(gpa);
     try testing.expect(q.needs_decoder);
     try testing.expectEqual(AudioFormat.mp3, q.format);
+}
+
+test "ogg preview decodes (Openverse/Freesound .ogg)" {
+    const gpa = testing.allocator;
+    var p = makePreview(gpa, try gpa.dupe(u8, "https://example.org/a.ogg"), try gpa.dupe(u8, @embedFile("testdata/sine440_22k.ogg")), null);
+    defer p.deinit(gpa);
+    try testing.expectEqual(AudioFormat.ogg, p.format);
+    try testing.expect(!p.needs_decoder);
+    try testing.expectEqual(@as(u32, 22_050), p.audio.?.sample_rate);
 }

@@ -312,7 +312,8 @@ fn check_op(rules: &Rules, seen: &Seen, op: &loro::JsonOp) -> Result<(), (String
     Ok(())
 }
 
-/// Every failing op of a remote batch (empty = valid) and the first reason.
+/// Every failing op of a remote batch (empty = valid) and the first reason. `seen` must already
+/// include `collect(changes)`.
 pub fn offences(rules: &Rules, seen: &Seen, changes: &[JsonChange]) -> (Vec<Offence>, String) {
     let mut out = Vec::new();
     let mut first = String::new();
@@ -327,14 +328,4 @@ pub fn offences(rules: &Rules, seen: &Seen, changes: &[JsonChange]) -> (Vec<Offe
         }
     }
     (out, first)
-}
-
-/// Check every op of a remote batch. `seen` must already include `collect(changes)`.
-pub fn validate(rules: &Rules, seen: &Seen, changes: &[JsonChange]) -> Result<(), String> {
-    for ch in changes {
-        for op in &ch.ops {
-            check_op(rules, seen, op).map_err(|(why, _)| why)?;
-        }
-    }
-    Ok(())
 }

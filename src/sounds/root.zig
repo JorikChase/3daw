@@ -24,6 +24,7 @@ pub const freesound = @import("freesound.zig");
 pub const local = @import("local.zig");
 pub const search = @import("search.zig");
 pub const credits = @import("credits.zig");
+pub const vorbis = @import("vorbis.zig");
 
 pub const Source = source.Source;
 pub const Result = source.Result;
@@ -176,6 +177,7 @@ test {
     _ = freesound;
     _ = local;
     _ = search;
+    _ = vorbis;
     _ = credits;
 }
 
