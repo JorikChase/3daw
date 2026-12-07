@@ -511,6 +511,8 @@ pub const View = struct {
     nodes: std.ArrayList(Node) = .empty,
     instances: []draw.Instance,
     n_instances: usize = 0,
+    /// R14 §6: samples of this frame's Kind.plot curves (uploaded with the draw list).
+    plot: draw.PlotData,
     meters: std.ArrayList(T.Meter) = .empty,
     status: T.Status = .{},
     project: ?*const core.Project = null,
@@ -557,6 +559,7 @@ pub const View = struct {
     focus_visible: bool = false,
 
     pub const max_instances = 400_000;
+    pub const max_plot = 1 << 18;
 
     pub fn init(gpa: std.mem.Allocator, tok: tk.Tokens) !View {
         return .{
@@ -565,6 +568,7 @@ pub const View = struct {
             .arenas = .{ std.heap.ArenaAllocator.init(gpa), std.heap.ArenaAllocator.init(gpa) },
             .batch = std.heap.ArenaAllocator.init(gpa),
             .instances = try gpa.alloc(draw.Instance, max_instances),
+            .plot = .{ .buf = try gpa.alloc(f32, max_plot) },
             .presence_arena = std.heap.ArenaAllocator.init(gpa),
             .pal = palette.State.init(gpa),
             .lk = LK.init(gpa, .{ .width = kitWidth, .line_h = kitLineH }),
@@ -581,6 +585,7 @@ pub const View = struct {
         v.nodes.deinit(v.gpa);
         v.meters.deinit(v.gpa);
         v.gpa.free(v.instances);
+        v.gpa.free(v.plot.buf);
         v.gpa.free(v.curve_freqs);
         v.gpa.free(v.curve_db);
         eq.deinitStates(v);
@@ -1401,7 +1406,8 @@ pub const View = struct {
         v.lk.reset();
         v.lk.measure.ctx = v;
         v.panels.poll(false);
-        var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
+        v.plot.reset();
+        var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl }, .plot_data = &v.plot };
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
         e.rect(full, t.bg_app, 0, full);

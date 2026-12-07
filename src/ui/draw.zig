@@ -13,7 +13,16 @@ pub const Kind = enum(u32) {
     triangle = 6, // right-pointing, fills the rect (play icon)
     segment = 7, // EQ v2: anti-aliased thick line
     vfade = 8, // EQ v2: alpha fades top → bottom
+    // R14 §6 (theme system): see `prim.zig` for the packing of the high `kind` bits.
+    shape = 9, // rect SDF v2: per-corner square/round/chamfer, stroke-only, materials, glow
+    plot = 10, // AA polyline / fill / cells / dots from per-frame plot data (one quad per curve)
+    arc = 11, // ring/arc segment or tick ring (dials), round caps, glow
 };
+
+/// Low 8 bits of `Instance.kind` are the `Kind`; the rest are per-kind flags (prim.zig).
+pub fn kindOf(k: u32) Kind {
+    return @enumFromInt(k & 0xff);
+}
 
 pub const Instance = extern struct {
     rect: [4]f32, // x, y, w, h physical px
@@ -81,18 +90,39 @@ pub const Glyphs = struct {
     size_pt: *const fn (ctx: *const anyopaque, face: Face) f32,
 };
 
+/// Samples of every `Kind.plot` in this frame, uploaded once per frame (GPU binding 6).
+pub const PlotData = struct {
+    buf: []f32,
+    n: usize = 0,
+    pub fn reset(p: *PlotData) void {
+        p.n = 0;
+    }
+    pub fn slice(p: *const PlotData) []const f32 {
+        return p.buf[0..p.n];
+    }
+    /// Reserves `len` floats; null when the frame's budget is spent.
+    pub fn alloc(p: *PlotData, len: usize) ?struct { off: usize, s: []f32 } {
+        if (p.n + len > p.buf.len) return null;
+        const off = p.n;
+        p.n += len;
+        return .{ .off = off, .s = p.buf[off..p.n] };
+    }
+};
+
 pub const Emitter = struct {
     out: []Instance,
     n: usize = 0,
     s: f32, // points → px
     glyphs: ?Glyphs = null,
     face_pt: [4]f32 = .{ 11, 10, 9, 18 },
+    /// Per-frame plot samples (Kind.plot reads them from GPU storage); null = plots are skipped.
+    plot_data: ?*PlotData = null,
 
     pub fn px(e: *const Emitter, r: Rect) [4]f32 {
         return .{ r.x * e.s, r.y * e.s, (r.x + r.w) * e.s, (r.y + r.h) * e.s };
     }
 
-    fn push(e: *Emitter, inst: Instance) void {
+    pub fn push(e: *Emitter, inst: Instance) void {
         if (e.n >= e.out.len) return;
         e.out[e.n] = inst;
         e.n += 1;

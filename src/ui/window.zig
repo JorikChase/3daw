@@ -66,6 +66,12 @@ pub const NoGpuWindow = struct {
     pub fn screenshot(_: *NoGpuWindow, _: std.mem.Allocator, _: ?draw.Rect) ![]u8 {
         return error.GpuUnavailable;
     }
+    pub fn renderList(_: *NoGpuWindow, _: std.mem.Allocator, _: []const draw.Instance, _: []const f32, _: [4]f64) !GpuWindow.Image {
+        return error.GpuUnavailable;
+    }
+    pub fn benchList(_: *NoGpuWindow, _: []const draw.Instance, _: []const f32, _: u32) f64 {
+        return 0;
+    }
 };
 
 const GpuWindow = struct {
@@ -234,6 +240,7 @@ const GpuWindow = struct {
         const reqs = w.view.update(p, status, presence);
         objc.setCursor(w.view.cursor());
         const t1 = gpu_mod.nowNs();
+        w.gpu.writePlot(w.view.plot.slice());
         w.last = w.gpu.render(w.view.drawList(), w.clear);
         w.last_cpu_ms = @as(f64, @floatFromInt(t1 - t0 + w.last.encode_ns + w.last.submit_ns + w.last.present_ns)) / 1e6;
         return reqs;
@@ -287,6 +294,20 @@ const GpuWindow = struct {
     pub fn gpuBench(w: *GpuWindow, n: u32) f64 {
         return w.gpu.offscreenBench(w.view.drawList(), n);
     }
+
+    /// Golden tests / theme boards: render any draw list (+ its plot samples) offscreen and read
+    /// it back as straight RGBA at the drawable size. Caller frees `rgba`.
+    pub fn renderList(w: *GpuWindow, gpa: std.mem.Allocator, instances: []const draw.Instance, plot: []const f32, clear: [4]f64) !Image {
+        w.gpu.writePlot(plot);
+        const img = try w.gpu.readback(gpa, instances, clear, null);
+        return .{ .rgba = img.rgba, .w = img.w, .h = img.h };
+    }
+    /// GPU ms per frame of an arbitrary draw list (`n` offscreen repeats).
+    pub fn benchList(w: *GpuWindow, instances: []const draw.Instance, plot: []const f32, n: u32) f64 {
+        w.gpu.writePlot(plot);
+        return w.gpu.offscreenBench(instances, n);
+    }
+    pub const Image = struct { rgba: []u8, w: u32, h: u32 };
 
     /// D54: the NSView docked plugin editors are added to (subviews above the Metal view).
     pub fn contentView(w: *GpuWindow) *anyopaque {

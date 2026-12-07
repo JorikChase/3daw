@@ -5,10 +5,13 @@ pub const tokens = @import("tokens.zig");
 pub const draw = @import("draw.zig");
 pub const view = @import("view.zig");
 pub const layout = @import("layout/kit.zig");
+/// R14 §6 renderer primitives (shapes, plots, arcs, 7-segment, LED bars).
+pub const prim = @import("prim.zig");
 
 test {
     _ = tokens;
     _ = view;
     _ = layout;
+    _ = prim;
     _ = @import("view_test.zig");
 }
