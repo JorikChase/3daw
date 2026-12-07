@@ -837,7 +837,7 @@ test "app M2-B: .als → new project through project_open_als (R10 fixture) and 
     try mailbox.post(io, &job);
     try pumpJob(app, &mailbox, &job);
     const res = try std.json.parseFromSliceLeaky(std.json.Value, arena, job.result.json, .{});
-    try testing.expectEqual(@as(i64, 2), res.object.get("tracks").?.integer);
+    try testing.expectEqual(@as(i64, 4), res.object.get("tracks").?.integer); // M4: 2 audio + 2 returns
     try testing.expectEqualStrings("Ableton Live 12.2.7", res.object.get("creator").?.string);
     {
         // the set's one sample: missing in a clean checkout, found (and copied) where the set lives
@@ -848,7 +848,7 @@ test "app M2-B: .als → new project through project_open_als (R10 fixture) and 
     try testing.expect(res.object.get("skipped").?.array.items.len > 0); // returns, devices, take lanes…
     try testing.expect(std.mem.endsWith(u8, app.folder, "/taigidechted.3daw"));
     try tmp.dir.access(io, "taigidechted.3daw/project.json", .{});
-    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 4), app.project.tracks.items.len); // M4: + 2 return tracks
     try testing.expectEqualStrings("1-Audio", app.project.tracks.items[0].name.slice());
     try testing.expect(std.mem.startsWith(u8, app.message(), "Imported taigidechted.als"));
     std.debug.print("\n[app als] {s}\n", .{app.message()});
