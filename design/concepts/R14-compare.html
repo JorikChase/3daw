@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R14 Compare</title>
+<style>
+:root { color-scheme: dark; }
+body { margin:0; background:#1c1d1f; color:#e6e6e3; font:13px/1.5 Inter, system-ui, sans-serif; }
+header { padding:12px 16px; border-bottom:1px solid #0f1011; display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+h1 { margin:0; font-size:16px; font-weight:650; }
+header span { color:#a4a5a8; }
+.cols { display:grid; grid-template-columns:repeat(3, 1fr); gap:1px; background:#0f1011; height:calc(100vh - 50px); }
+.col { background:#1c1d1f; overflow:hidden; position:relative; }
+.col a { position:absolute; top:6px; right:10px; z-index:2; color:#a4a5a8; font-size:12px; }
+iframe { border:0; width:200%; height:200%; transform:scale(.5); transform-origin:0 0; }
+@media (max-width: 900px) { .cols { grid-template-columns:1fr; height:auto; } .col { height:80vh; } }
+</style></head><body>
+<header><h1>R14 identity: three directions side by side</h1><span>Each column is a full board at 50 %. Open one for full size and the light theme.</span></header>
+<div class="cols">
+<div class="col"><a href="R14-lumen.html">open Lumen ↗</a><iframe src="R14-lumen.html" title="Lumen"></iframe></div>
+<div class="col"><a href="R14-prism.html">open Prism ↗</a><iframe src="R14-prism.html" title="Prism"></iframe></div>
+<div class="col"><a href="R14-overprint.html">open Overprint ↗</a><iframe src="R14-overprint.html" title="Overprint"></iframe></div>
+</div></body></html>
