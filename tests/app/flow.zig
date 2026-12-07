@@ -1638,7 +1638,7 @@ test "app M5: MIDI file export over MCP, import by drop and MCP (one undo step e
     th.join();
 
     const p = &app.project;
-    try testing.expectEqual(@as(usize, 2), p.tracks.items.len);
+    try testing.expectEqual(@as(usize, 3), p.tracks.items.len); // + the main track
     const k = &p.tracks.items[0];
     const n = &p.tracks.items[1];
     try testing.expectEqualStrings("Keys", n.name.slice());
@@ -1652,10 +1652,10 @@ test "app M5: MIDI file export over MCP, import by drop and MCP (one undo step e
     try testing.expect(try app.undo());
     try testing.expectEqual(@as(usize, 1), app.project.tracks.items[0].midi_clips.items.len);
     try testing.expect(try app.undo());
-    try testing.expectEqual(@as(usize, 1), app.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len); // + the main track
     // drop (UI path): a new track after the dropped-on audio... here: no track → new track
     try app.importAt(song, null, 0);
-    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 3), app.project.tracks.items.len);
     // export again from the imported track: same notes
     var a = try io_mod.smf.parse(gpa, try Io.Dir.cwd().readFileAlloc(io, song, arena, .limited(1 << 20)));
     defer a.deinit();

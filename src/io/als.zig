@@ -1999,7 +1999,7 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     var r = try importAlsBytes(gpa, testing.io, xml, "/nonexistent/Set.als", "unused-not-written.3daw", .{ .media = .locate_only });
     defer r.deinit(gpa);
     const p = &r.project;
-    try testing.expectEqual(@as(usize, 4), p.tracks.items.len);
+    try testing.expectEqual(@as(usize, 5), p.tracks.items.len); // + the main track
     const lead = &p.tracks.items[0];
     try testing.expectEqual(core.project.TrackKind.midi, lead.kind);
     try testing.expectApproxEqAbs(linToDb(0.5), lead.gain_db, 1e-4);
