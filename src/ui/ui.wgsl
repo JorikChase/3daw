@@ -18,7 +18,7 @@ struct VIn {
   @location(1) uv: vec4f,     // glyphs: u0 v0 u1 v1 · audio: slice0, slice1, level base, level length
   @location(2) clip: vec4f,   // x0, y0, x1, y1 in px
   @location(3) color: vec4f,  // unorm8x4, straight alpha
-  @location(4) kind: u32,     // 0 rect, 1 glyph, 2..5 audio body (clip colour, rainbow, 3-band, spectrogram), 6 triangle
+  @location(4) kind: u32,     // 0 rect, 1 glyph, 2..5 audio body (clip colour, rainbow, 3-band, spectrogram), 6 triangle, 7 segment, 8 vertical fade
   @location(5) radius: f32,
   @location(6) extra: f32,    // audio: waveform alpha
 };
@@ -116,6 +116,19 @@ fn audioBody(in: VOut) -> vec4f {
     let edge = 0.5 - abs(q.y - 0.5);                   // half-height at this x
     let d = (edge - q.x * 0.5) * in.halfsz.y * 2.0;    // px inside the slanted edge
     let a = clamp(d + 0.5, 0.0, 1.0) * in.color.a;
+    return vec4f(in.color.rgb * a, a);
+  }
+  if (in.kind == 7u) { // EQ v2: anti-aliased line segment, prm = (x0, y0, x1, y1) px, radius = half width
+    let a0 = in.prm.xy;
+    let ab = in.prm.zw - a0;
+    let t = clamp(dot(px - a0, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+    let d = length(px - (a0 + ab * t)) - in.radius;
+    let a = clamp(0.5 - d, 0.0, 1.0) * in.color.a;
+    return vec4f(in.color.rgb * a, a);
+  }
+  if (in.kind == 8u) { // EQ v2: rect whose alpha fades from the top (1) to the bottom (`extra`)
+    let q = in.local.y / (in.halfsz.y * 2.0) + 0.5;
+    let a = in.color.a * mix(1.0, in.extra, clamp(q, 0.0, 1.0));
     return vec4f(in.color.rgb * a, a);
   }
   if (in.kind >= 2u) { return audioBody(in); }

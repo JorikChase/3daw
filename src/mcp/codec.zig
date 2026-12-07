@@ -792,7 +792,7 @@ test "schema for every command is valid JSON with matching required fields" {
     const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw.written(), .{});
     const value = v.object.get("properties").?.object.get("value").?.object;
     const kind = value.get("properties").?.object.get("kind").?.object;
-    try testing.expectEqual(@as(usize, 6), kind.get("enum").?.array.items.len);
+    try testing.expectEqual(@as(usize, 9), kind.get("enum").?.array.items.len);
     try testing.expectEqualStrings("number", value.get("properties").?.object.get("q").?.object.get("type").?.string);
 
     var aw2: std.Io.Writer.Allocating = .init(arena);

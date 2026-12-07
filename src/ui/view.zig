@@ -324,7 +324,13 @@ pub fn bandHandle(g: Rect, b: core.EqBand) Rect {
     return .{ .x = x - 7, .y = y - 7, .w = 14, .h = 14 };
 }
 
-const default_band_hz = [n_bands]f32{ 40, 100, 250, 600, 1500, 3500, 8000, 15000 };
+/// Where a new band lands when it is added without a position: 24 slots, log-spaced 30 Hz–16 kHz.
+const default_band_hz: [n_bands]f32 = blk: {
+    @setEvalBranchQuota(100_000);
+    var o: [n_bands]f32 = undefined;
+    for (0..n_bands) |i| o[i] = 30 * std.math.pow(f32, 16000.0 / 30.0, @as(f32, @floatFromInt(i)) / (n_bands - 1));
+    break :blk o;
+};
 
 /// Fader law: −60..+6 dB linear in dB across the fader.
 pub const gain_min: f32 = -60;

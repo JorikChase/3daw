@@ -18,6 +18,8 @@ pub const dyn = @import("dyn.zig");
 pub const delay = @import("delay.zig");
 pub const sat = @import("sat.zig");
 pub const xover = @import("xover.zig");
+// ---- EQ v2
+pub const analyzer = @import("analyzer.zig");
 
 pub const Eq = eq.Eq;
 pub const TrackEq = eq.TrackEq;
@@ -44,5 +46,6 @@ test {
     _ = delay;
     _ = sat;
     _ = xover;
+    _ = analyzer;
     _ = @import("fx_bench.zig");
 }

@@ -37,7 +37,13 @@ pub const Name = struct {
 /// D49 clip view modes. `null` on a track or clip means "inherit".
 pub const ViewMode = enum { clip_colour, rainbow, three_band, spectrogram };
 
-pub const EqBandKind = enum { bell, low_shelf, high_shelf, low_cut, high_cut, notch };
+// ---- EQ v2 (D61): up to 24 bands, Pro-Q-class shapes, per-band placement and dynamics.
+// Band slots are fixed (a band keeps its index, so ParamAddr automation stays put); `on` = the
+// slot holds a band, `bypass` = the band exists but is switched off (Pro-Q's Alt-click).
+
+pub const EqBandKind = enum { bell, low_shelf, high_shelf, low_cut, high_cut, notch, band_pass, tilt_shelf, flat_tilt };
+/// Which channel(s) a band acts on.
+pub const EqPlace = enum { stereo, left, right, mid, side };
 
 pub const EqBand = struct {
     on: bool = false,
@@ -47,9 +53,79 @@ pub const EqBand = struct {
     q: f32 = 0.707,
     /// Cut slope in dB/oct for low/high cut (6..96, multiple of 6).
     slope_db: u8 = 12,
+    // ---- EQ v2
+    bypass: bool = false,
+    place: EqPlace = .stereo,
+    /// Dynamic band: the gain moves from `gain_db` toward `gain_db + dyn_range_db` as the band's
+    /// detector level rises over `dyn_thresh_db` (1:1 above a 6 dB soft knee, capped by the range).
+    /// Range < 0 compresses, > 0 expands. Bell, shelves, tilt shelf and flat tilt only.
+    dyn: bool = false,
+    dyn_thresh_db: f32 = -30,
+    dyn_range_db: f32 = -6,
+    dyn_attack_ms: f32 = 10,
+    dyn_release_ms: f32 = 120,
+    /// Detector input: the device's external key track (`Device.sidechain`) instead of its own input.
+    dyn_ext: bool = false,
 };
 
-pub const eq_bands = 8; // M1 UI shows 8; R7's DSP supports 24.
+pub const eq_bands = 24; // EQ v2; M1–M5 projects had 8 (they load into bands 0..7)
+
+pub fn eqHasGain(k: EqBandKind) bool {
+    return switch (k) {
+        .bell, .low_shelf, .high_shelf, .tilt_shelf, .flat_tilt => true,
+        else => false,
+    };
+}
+
+pub fn eqIsCut(k: EqBandKind) bool {
+    return k == .low_cut or k == .high_cut;
+}
+
+pub const EqPhase = enum { zero_latency, natural, linear };
+pub const EqLinQuality = enum { low, medium, high };
+pub const EqAnaSpeed = enum { very_slow, slow, medium, fast, very_fast };
+
+/// Device-level EQ settings (Pro-Q's bottom bar).
+pub const EqConfig = struct {
+    phase: EqPhase = .zero_latency,
+    lin_quality: EqLinQuality = .medium,
+    auto_gain: bool = false,
+    out_gain_db: f32 = 0,
+    /// -1..1 balance.
+    out_pan: f32 = 0,
+    /// Scales every band's gain, 0..2 (Pro-Q's Gain Scale).
+    gain_scale: f32 = 1,
+    // analyzer (stored with the device, like a plug-in's state)
+    ana_pre: bool = true,
+    ana_post: bool = true,
+    ana_range_db: u8 = 90,
+    ana_speed: EqAnaSpeed = .medium,
+    /// dB/oct around 1 kHz.
+    ana_tilt: f32 = 4.5,
+    /// Collision view against this track's output (`none` = off).
+    collide: Id = none,
+    /// Display range of the curve: ±3, 6, 12 or 30 dB.
+    display_db: u8 = 12,
+    /// Panel width in the rack (it may be wider than other devices), px at 100 %.
+    width: u16 = 900,
+};
+
+pub fn validEqBand(v: EqBand) bool {
+    if (!(v.freq_hz >= 10 and v.freq_hz <= 30_000 and v.gain_db >= -30 and v.gain_db <= 30 and v.q > 0.01 and v.q <= 40)) return false;
+    if (v.slope_db < 6 or v.slope_db > 96 or v.slope_db % 6 != 0) return false;
+    if (!(v.dyn_thresh_db >= -80 and v.dyn_thresh_db <= 0 and v.dyn_range_db >= -30 and v.dyn_range_db <= 30)) return false;
+    if (!(v.dyn_attack_ms >= 0.1 and v.dyn_attack_ms <= 500 and v.dyn_release_ms >= 1 and v.dyn_release_ms <= 5000)) return false;
+    return true;
+}
+
+pub fn validEqConfig(c: EqConfig) bool {
+    if (!(c.out_gain_db >= -36 and c.out_gain_db <= 36 and c.out_pan >= -1 and c.out_pan <= 1 and c.gain_scale >= 0 and c.gain_scale <= 2)) return false;
+    if (!(c.ana_range_db == 60 or c.ana_range_db == 90 or c.ana_range_db == 120)) return false;
+    if (!(c.ana_tilt >= -9 and c.ana_tilt <= 9)) return false;
+    if (!(c.display_db == 3 or c.display_db == 6 or c.display_db == 12 or c.display_db == 30)) return false;
+    if (c.width < 400 or c.width > 2400) return false;
+    return true;
+}
 
 /// M5 FX: the param table kind of a native FX device, or null for eq / shaper / plugin.
 pub fn fxKind(k: DeviceKind) ?fx.Kind {
@@ -144,6 +220,8 @@ pub const Device = struct {
     kind: DeviceKind,
     bypass: bool = false,
     eq: [eq_bands]EqBand = @splat(.{}),
+    /// EQ v2 device settings (kind == .eq).
+    eq_cfg: EqConfig = .{},
     /// Used when kind == .shaper.
     shape: Shape = .{},
     /// Used when kind == .plugin.
@@ -153,7 +231,7 @@ pub const Device = struct {
     // ---- M5 FX
     /// Real parameter values of an M5 FX kind (index = `ParamAddr.param`, see `fx.specs`).
     fx: [fx.max_params]f32 = @splat(0),
-    /// Compressor: the track whose signal keys the detector (`none` = its own input).
+    /// Compressor / EQ dynamic bands: the track whose signal keys the detector (`none` = its own input).
     sidechain: Id = none,
 };
 
@@ -414,6 +492,8 @@ pub const Command = union(enum) {
     remove_device: struct { device: Id },
     set_device_bypass: struct { device: Id, on: bool },
     set_eq_band: struct { device: Id, band: u8, value: EqBand },
+    // ---- EQ v2
+    set_eq_config: struct { device: Id, value: EqConfig },
 
     set_tempo: struct { bpm: f64 },
     set_view_mode: struct { target: enum { global, track, clip }, id: Id = none, mode: ?ViewMode },
@@ -731,6 +811,7 @@ pub const Project = struct {
                 // M5 FX: compressors keyed by this track go back to their own input
                 for (p.tracks.items) |*o| for (o.devices.items) |*d| {
                     if (d.sidechain == t.id) d.sidechain = none;
+                    if (d.eq_cfg.collide == t.id) d.eq_cfg.collide = none; // EQ v2
                 };
                 for (t.devices.items) |d| p.purgeTargets(d.id);
                 t.deinitLists(gpa);
@@ -915,10 +996,15 @@ pub const Project = struct {
             .set_eq_band => |a| {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
                 if (a.band >= eq_bands) return error.BadValue;
-                const v = a.value;
-                if (!(v.freq_hz >= 10 and v.freq_hz <= 30_000 and v.gain_db >= -30 and v.gain_db <= 30 and v.q > 0.01 and v.q <= 40)) return error.BadValue;
-                if (v.slope_db < 6 or v.slope_db > 96 or v.slope_db % 6 != 0) return error.BadValue;
-                p.tracks.items[loc.track].devices.items[loc.device].eq[a.band] = v;
+                if (!validEqBand(a.value)) return error.BadValue;
+                p.tracks.items[loc.track].devices.items[loc.device].eq[a.band] = a.value;
+            },
+            .set_eq_config => |a| {
+                const loc = p.findDevice(a.device) orelse return error.NotFound;
+                const d = &p.tracks.items[loc.track].devices.items[loc.device];
+                if (d.kind != .eq or !validEqConfig(a.value)) return error.BadValue;
+                if (a.value.collide != none and (p.trackIndex(a.value.collide) == null)) return error.NotFound;
+                d.eq_cfg = a.value;
             },
 
             .set_tempo => |a| {
@@ -1104,7 +1190,7 @@ pub const Project = struct {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
                 const t = &p.tracks.items[loc.track];
                 const d = &t.devices.items[loc.device];
-                if (d.kind != .compressor) return error.BadValue;
+                if (d.kind != .compressor and d.kind != .eq) return error.BadValue;
                 if (a.track != none) {
                     if (p.trackIndex(a.track) == null) return error.NotFound;
                     if (a.track == t.id) return error.BadValue;
@@ -1240,7 +1326,7 @@ pub const fx_cmd = struct {
     pub const SetSidechain = struct {
         device: Id,
         track: Id = none,
-        pub const docs = .{ .device = "Compressor device id.", .track = "Track whose post-chain (pre-fader) signal keys the detector; 0 = the compressor's own input." };
+        pub const docs = .{ .device = "Compressor or EQ device id (EQ: keys the dynamic bands set to external).", .track = "Track whose post-chain (pre-fader) signal keys the detector; 0 = the compressor's own input." };
     };
     pub const AddGoodizer = struct {
         track: Id,
@@ -1851,7 +1937,7 @@ test "add track, clip, device; move and trim; remove" {
 
     _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = d, .band = 2, .value = .{ .on = true, .freq_hz = 3000, .gain_db = -4, .q = 2 } } });
     try testing.expectEqual(@as(f32, -4), p.tracks.items[1].devices.items[0].eq[2].gain_db);
-    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_eq_band = .{ .device = d, .band = 9, .value = .{} } }));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_eq_band = .{ .device = d, .band = eq_bands, .value = .{} } }));
 
     _ = try p.apply(gpa, .{ .remove_track = .{ .track = t2 } });
     try testing.expectEqual(@as(usize, 1), p.tracks.items.len);
@@ -1971,7 +2057,7 @@ test "M3: automation lanes, points, modulators, routes, cascades" {
     const lfo = (try h.do(gpa, &p, .{ .add_modulator = .{ .track = t2, .kind = .lfo, .name = Name.from("LFO 1") } }, 0)).created;
     const r1 = (try h.do(gpa, &p, .{ .add_route = .{ .modulator = lfo, .addr = cutoff, .depth = 0.5 } }, 0)).created;
     _ = try h.do(gpa, &p, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = eq, .param = params.eq(2, params.eq_gain) } } }, 0);
-    try testing.expectError(error.NotFound, p.apply(gpa, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = eq, .param = params.eq(9, 0) } } }));
+    try testing.expectError(error.NotFound, p.apply(gpa, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = eq, .param = params.eq(eq_bands, 0) } } }));
     _ = try h.do(gpa, &p, .{ .set_route = .{ .route = r1, .depth = -0.25, .bipolar = false } }, 0);
     const mac = (try h.do(gpa, &p, .{ .add_modulator = .{ .track = t1, .kind = .macro } }, 0)).created;
     _ = try h.do(gpa, &p, .{ .set_macro_value = .{ .modulator = mac, .value = 0.7 } }, 0);
@@ -2149,4 +2235,24 @@ test "M5 MIDI: batch note commands are one undo step; quantise, legato, validati
     const kept = try st.keep(gpa, .{ .remove_notes = .{ .notes = &buf } });
     buf[0] = 9;
     try testing.expectEqual(@as(Id, 1), kept.remove_notes.notes[0]);
+}
+
+test "EQ v2: 24 bands, dynamic fields, config, external key and collision cleanup" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("a") } })).created;
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("a") } })).created;
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t1, .kind = .eq } })).created;
+    _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = d, .band = 23, .value = .{ .on = true, .kind = .tilt_shelf, .freq_hz = 900, .gain_db = 3, .place = .side, .dyn = true, .dyn_range_db = 6 } } });
+    try testing.expectEqual(EqPlace.side, p.tracks.items[0].devices.items[0].eq[23].place);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_eq_band = .{ .device = d, .band = 1, .value = .{ .on = true, .dyn_range_db = 40 } } }));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_eq_config = .{ .device = d, .value = .{ .ana_range_db = 70 } } }));
+    _ = try p.apply(gpa, .{ .set_eq_config = .{ .device = d, .value = .{ .phase = .linear, .collide = t2, .out_gain_db = -3 } } });
+    _ = try p.apply(gpa, .{ .set_sidechain = .{ .device = d, .track = t2 } });
+    try testing.expectEqual(t2, p.tracks.items[0].devices.items[0].sidechain);
+    _ = try p.apply(gpa, .{ .remove_track = .{ .track = t2 } });
+    try testing.expectEqual(none, p.tracks.items[0].devices.items[0].sidechain);
+    try testing.expectEqual(none, p.tracks.items[0].devices.items[0].eq_cfg.collide);
+    try testing.expectEqual(EqPhase.linear, p.tracks.items[0].devices.items[0].eq_cfg.phase);
 }

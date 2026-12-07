@@ -12,10 +12,12 @@ pub const automation = @import("automation.zig");
 pub const midi = @import("midi.zig");
 /// M5 FX devices (compressor, delay, saturator, limiter, multiband).
 pub const fx = @import("fx.zig");
+/// EQ v2 (D61): pooled EQ state, phase modes, analyzer rings.
+pub const eq2 = @import("eq2.zig");
 
 pub const max_tracks = 256;
 /// EQ devices per track that get processed (more are compiled out and counted in `dropped_devices`).
-pub const max_devices = 4;
+pub const max_devices = 32;
 pub const max_block = 4096;
 /// M4 mixer: group + return buses with their own input buffer (more act as plain tracks).
 pub const max_buses = 64;
@@ -71,6 +73,15 @@ pub const Eq = struct {
     id: core.Id,
     bypass: bool,
     bands: [core.project.eq_bands]core.EqBand,
+    // ---- EQ v2
+    box: *eq2.EqBox,
+    set: eq2.Settings,
+    /// Track id of the external key (dynamic bands set to external), resolved like `FxRef`.
+    key_track: core.Id = core.project.none,
+    key: ?u16 = null,
+    key_pdc: u32 = 0,
+    key_delay: ?*DelayBox = null,
+    latency: u32 = 0,
 };
 
 /// A shaper (device or lane) in a graph: the persistent DSP state (`box`, owned by the
@@ -323,6 +334,8 @@ pub const Track = struct {
     sends: []const SendC = &.{},
     // ---- M5 FX
     fxs: []const fx.FxRef = &.{},
+    /// EQ v2 collision view: this track's post-chain signal also goes to these analyzer rings.
+    ana_taps: []const *dsp.analyzer.Ring = &.{},
     /// This track keys a compressor: its post-chain signal goes to renderer tap `sc_tap`.
     sc_tap: ?u16 = null,
     /// Delay at the chain input so a late-arriving key lines up (sidechain PDC).
@@ -453,6 +466,9 @@ pub const Graph = struct {
     n_buses: u16 = 0,
     // ---- M5 FX
     fx_boxes: []const *fx.FxBox = &.{},
+    // ---- EQ v2
+    eq_boxes: []const *eq2.EqBox = &.{},
+    eq_kernels: []const *eq2.Kernel = &.{},
     /// Sidechain key taps in use, and keys ignored (cycle, missing track, too many taps).
     n_taps: u16 = 0,
     sc_dropped: u32 = 0,
@@ -462,6 +478,8 @@ pub const Graph = struct {
         for (g.plugin_boxes) |b| b.unref(gpa);
         for (g.delay_boxes) |b| b.unref(gpa);
         for (g.fx_boxes) |b| b.unref(gpa);
+        for (g.eq_boxes) |b| b.unref(gpa);
+        for (g.eq_kernels) |k| eq2.unrefKernel(k, gpa);
         g.arena.deinit();
         gpa.destroy(g);
     }
@@ -489,6 +507,7 @@ pub const SlotMap = struct {
     delays: DelayPool = .{},
     onsets: OnsetCache = .{},
     fxs: fx.FxPool = .{},
+    eqs: eq2.EqPool = .{},
 
     /// Frees the shaper/plugin/delay states; every graph compiled with this map must be destroyed first.
     pub fn deinit(m: *SlotMap, gpa: std.mem.Allocator) void {
@@ -497,6 +516,7 @@ pub const SlotMap = struct {
         m.delays.deinit(gpa);
         m.onsets.deinit(gpa);
         m.fxs.deinit(gpa);
+        m.eqs.deinit(gpa);
     }
 
     fn assign(m: *SlotMap, id: core.Id, used: *std.StaticBitSet(max_tracks)) ?u16 {
@@ -627,6 +647,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     var boxes: std.ArrayList(*ShaperBox) = .empty;
     var pboxes: std.ArrayList(*PluginBox) = .empty;
     var fboxes: std.ArrayList(*fx.FxBox) = .empty;
+    var qboxes: std.ArrayList(*eq2.EqBox) = .empty;
+    var qkerns: std.ArrayList(*eq2.Kernel) = .empty;
     // `g.boxes` always lists exactly the boxes referenced so far, so errdefer destroy unrefs them.
     const Ctx = struct {
         gpa: std.mem.Allocator,
@@ -766,8 +788,40 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                     g.dropped_devices += 1;
                     continue;
                 }
+                // ---- EQ v2: pooled box, linear-phase kernel, auto gain, latency, key
+                const lin_n: usize = if (d.eq_cfg.phase == .linear) dsp.eq.lin.taps(@enumFromInt(@intFromEnum(d.eq_cfg.lin_quality)), sample_rate) else 0;
+                try qboxes.ensureUnusedCapacity(a, 1);
+                const b = try slots.eqs.get(gpa, slots.shapers.compiles, d.id, sample_rate, lin_n);
+                b.refs += 1;
+                qboxes.appendAssumeCapacity(b);
+                g.eq_boxes = qboxes.items;
+                var kern: ?*eq2.Kernel = null;
+                if (lin_n > 0) {
+                    try qkerns.ensureUnusedCapacity(a, 1);
+                    const k = try b.kernelFor(gpa, &d.eq, &d.eq_cfg);
+                    k.refs += 1;
+                    qkerns.appendAssumeCapacity(k);
+                    g.eq_kernels = qkerns.items;
+                    kern = k;
+                }
+                var ag: f32 = 0;
+                if (d.eq_cfg.auto_gain) {
+                    var ds: [core.project.eq_bands]dsp.eq.Band = undefined;
+                    for (d.eq, &ds) |x, *y| y.* = dsp.eq.fromCoreScaled(x, d.eq_cfg.gain_scale);
+                    ag = @floatCast(dsp.eq.autoGainDb(&ds));
+                }
+                var keyed = false;
+                for (d.eq) |x| keyed = keyed or (x.on and !x.bypass and x.dyn and x.dyn_ext);
                 try chain.append(a, .{ .eq = @intCast(eqs.items.len) });
-                try eqs.append(a, .{ .id = d.id, .bypass = d.bypass, .bands = d.eq });
+                try eqs.append(a, .{
+                    .id = d.id,
+                    .bypass = d.bypass,
+                    .bands = d.eq,
+                    .box = b,
+                    .set = .{ .bypass = d.bypass, .cfg = d.eq_cfg, .kernel = kern, .auto_gain_db = ag },
+                    .key_track = if (keyed and !d.bypass) d.sidechain else core.project.none,
+                    .latency = eq2.EqBox.latencyOf(&d.eq_cfg, d.bypass, kern),
+                });
             },
             .shaper => {
                 try chain.append(a, .{ .shaper = @intCast(shapers.items.len) });
@@ -834,6 +888,16 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         };
     }
     g.tracks = tracks;
+    // EQ v2 collision view: the chosen track writes its output into the EQ's `other` ring
+    for (tracks) |*gt| for (gt.eqs) |*e| {
+        if (e.set.cfg.collide == core.project.none) continue;
+        const ci = p.trackIndex(e.set.cfg.collide) orelse continue;
+        const ct = &tracks[ci];
+        const list = try a.alloc(*dsp.analyzer.Ring, ct.ana_taps.len + 1);
+        @memcpy(list[0..ct.ana_taps.len], ct.ana_taps);
+        list[ct.ana_taps.len] = e.box.other;
+        ct.ana_taps = list;
+    };
     try compileTargets(a, g, p, tracks, sample_rate);
     try compileMixer(a, g, p, tracks, soloed, any_solo);
     try fx.orderSidechains(a, g, p, tracks);
@@ -875,6 +939,9 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         for (@constCast(gt.fxs)) |*f| if (f.key != null) {
             f.key_delay = try Del.box(gpa, a, slots, &dboxes, g, f.box.id ^ (@as(core.Id, 0xFD) << 56), f.key_pdc);
         };
+        for (@constCast(gt.eqs)) |*e| if (e.key != null) {
+            e.key_delay = try Del.box(gpa, a, slots, &dboxes, g, e.box.id ^ (@as(core.Id, 0xFC) << 56), e.key_pdc);
+        };
         for (@constCast(gt.sends), 0..) |*sd, k| {
             sd.pdc = in_lat[sd.bus] - out_lat[i];
             sd.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, k + 1) << 56), sd.pdc);
@@ -884,6 +951,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     slots.plugins.sweep(gpa, slots.shapers.compiles);
     slots.delays.sweep(gpa, slots.shapers.compiles);
     slots.fxs.sweep(gpa, slots.shapers.compiles);
+    slots.eqs.sweep(gpa, slots.shapers.compiles);
     return g;
 }
 

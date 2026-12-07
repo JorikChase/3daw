@@ -269,9 +269,10 @@ pub fn orderSidechains(a: std.mem.Allocator, g: *graph.Graph, p: *const core.Pro
     const n = tracks.len;
     if (n == 0) return;
     var any = false;
-    for (tracks) |*t| for (t.fxs) |f| {
-        any = any or f.key_track != P.none;
-    };
+    for (tracks) |*t| {
+        for (t.fxs) |f| any = any or f.key_track != P.none;
+        for (t.eqs) |e| any = any or e.key_track != P.none;
+    }
     if (!any) return;
     // adjacency: bit matrix of "i must come before j"
     const W = std.DynamicBitSetUnmanaged;
@@ -307,6 +308,30 @@ pub fn orderSidechains(a: std.mem.Allocator, g: *graph.Graph, p: *const core.Pro
     @memset(tap_of, null);
     var n_taps: u16 = 0;
     for (tracks, 0..) |*t, ci| for (@constCast(t.fxs)) |*f| {
+        if (f.key_track == P.none) continue;
+        const ki = p.trackIndex(f.key_track) orelse {
+            f.key_track = P.none;
+            continue;
+        };
+        if (ki == ci or try reach(a, before, ci, ki)) {
+            g.sc_dropped += 1;
+            f.key_track = P.none;
+            continue;
+        }
+        if (tap_of[ki] == null) {
+            if (n_taps == max_taps) {
+                g.sc_dropped += 1;
+                f.key_track = P.none;
+                continue;
+            }
+            tap_of[ki] = n_taps;
+            n_taps += 1;
+        }
+        before[ki].set(ci);
+        f.key = tap_of[ki];
+    };
+    // EQ v2: dynamic bands keyed by another track, same rules
+    for (tracks, 0..) |*t, ci| for (@constCast(t.eqs)) |*f| {
         if (f.key_track == P.none) continue;
         const ki = p.trackIndex(f.key_track) orelse {
             f.key_track = P.none;
@@ -374,6 +399,15 @@ pub fn chainLatency(t: *graph.Track, in_lat: u32, out_lat: []const u32, p: *cons
             };
             l += f.latency;
         },
+        .eq => |i| {
+            // EQ v2: in linear phase the dynamic bands sit after the FIR, so the key is needed
+            // `latency` later than the device's input
+            const e = &t.eqs[i];
+            if (e.key != null) if (p.trackIndex(e.key_track)) |ki| {
+                pre = @max(pre, out_lat[ki] -| (l + eqKeyLag(e)));
+            };
+            l += e.latency;
+        },
         else => {},
     };
     // pass 2: key delays
@@ -390,7 +424,18 @@ pub fn chainLatency(t: *graph.Track, in_lat: u32, out_lat: []const u32, p: *cons
             };
             l += f.latency;
         },
+        .eq => |i| {
+            const e = &@constCast(t.eqs)[i];
+            if (e.key != null) if (p.trackIndex(e.key_track)) |ki| {
+                e.key_pdc = l + eqKeyLag(e) - out_lat[ki];
+            };
+            l += e.latency;
+        },
         else => {},
     };
     return l;
+}
+
+fn eqKeyLag(e: *const graph.Eq) u32 {
+    return if (e.set.cfg.phase == .linear) e.latency else 0;
 }

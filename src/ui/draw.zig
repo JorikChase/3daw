@@ -11,6 +11,8 @@ pub const Kind = enum(u32) {
     audio_band3 = 4,
     audio_spectrogram = 5,
     triangle = 6, // right-pointing, fills the rect (play icon)
+    segment = 7, // EQ v2: anti-aliased thick line
+    vfade = 8, // EQ v2: alpha fades top → bottom
 };
 
 pub const Instance = extern struct {
@@ -103,6 +105,19 @@ pub const Emitter = struct {
 
     pub fn triangle(e: *Emitter, r: Rect, color: tk.Rgba, clip: Rect) void {
         e.push(.{ .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s }, .uv = @splat(0), .clip = e.px(clip), .color = color, .kind = @intFromEnum(Kind.triangle), .radius = 0 });
+    }
+
+    /// Anti-aliased line from (x0, y0) to (x1, y1), `width` points thick (EQ v2 curves).
+    pub fn segment(e: *Emitter, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: tk.Rgba, clip: Rect) void {
+        const h = width * 0.5 + 1;
+        const r: Rect = .{ .x = @min(x0, x1) - h, .y = @min(y0, y1) - h, .w = @abs(x1 - x0) + 2 * h, .h = @abs(y1 - y0) + 2 * h };
+        e.push(.{ .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s }, .uv = .{ x0 * e.s, y0 * e.s, x1 * e.s, y1 * e.s }, .clip = e.px(clip), .color = color, .kind = @intFromEnum(Kind.segment), .radius = width * 0.5 * e.s });
+    }
+
+    /// A rect whose alpha fades from `color` at the top to `bottom_alpha` × that at the bottom.
+    pub fn vfade(e: *Emitter, r: Rect, color: tk.Rgba, bottom_alpha: f32, clip: Rect) void {
+        if (r.w <= 0 or r.h <= 0) return;
+        e.push(.{ .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s }, .uv = @splat(0), .clip = e.px(clip), .color = color, .kind = @intFromEnum(Kind.vfade), .radius = 0, .extra = bottom_alpha });
     }
 
     pub fn audio(e: *Emitter, r: Rect, prm: [4]f32, clip: Rect, color: tk.Rgba, kind: Kind, alpha: f32) void {
