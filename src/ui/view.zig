@@ -18,6 +18,7 @@ const shaper = @import("shaper_ui.zig");
 const palette = @import("palette.zig");
 pub const panels = @import("layout/panels.zig");
 const automation = @import("automation_ui.zig");
+const mixer = @import("mixer_ui.zig");
 const pui = @import("params_ui.zig");
 const presence = @import("presence_ui.zig");
 const devices = @import("devices_ui.zig");
@@ -53,6 +54,8 @@ pub const BandRef = struct { dev: Id, band: u8 };
 pub const PointRef = struct { target: Id, idx: u8 };
 pub const ParamRef = struct { dev: Id, index: u32 };
 
+pub const SendRef = struct { track: Id, ret: Id };
+
 pub const Target = union(enum) {
     none,
     transport_bar,
@@ -77,6 +80,10 @@ pub const Target = union(enum) {
     gain: Id,
     pan: Id,
     track_meter: Id,
+    // M4 mixer (mixer_ui.zig)
+    fold: Id, // group track
+    send: SendRef,
+    add_return,
     clip: Id,
     clip_l: Id,
     clip_r: Id,
@@ -331,6 +338,7 @@ const Drag = union(enum) {
     none,
     tempo: struct { y0: f32, bpm0: f64, last: f64 },
     gain: struct { track: Id, x0: f32, db0: f32, w: f32 },
+    send: struct { track: Id, ret: Id, x0: f32, db0: f32, w: f32, pre: bool },
     pan: struct { track: Id, x0: f32, p0: f32, w: f32 },
     clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
     trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: u64, sr: f64, last: Tick },
@@ -392,6 +400,8 @@ pub const View = struct {
     param_info: ?T.ParamInfo = null,
     /// Tracks showing their automation lanes + modulator strip (UI state, not in the project).
     auto_open: std.AutoHashMapUnmanaged(Id, void) = .empty,
+    /// M4: folded group tracks (view state, per person).
+    folded: std.AutoHashMapUnmanaged(Id, void) = .empty,
     /// Content-space row tops when some track is open (else rows are uniform).
     row_top: std.ArrayList(f32) = .empty,
     sel_mod: ?Id = null,
@@ -468,6 +478,7 @@ pub const View = struct {
         v.lk.deinit();
         v.panels.deinit();
         v.auto_open.deinit(v.gpa);
+        v.folded.deinit(v.gpa);
         v.row_top.deinit(v.gpa);
         v.param_vals.deinit(v.gpa);
         v.mod_vals.deinit(v.gpa);
@@ -799,6 +810,7 @@ pub const View = struct {
         v.drag = .none;
         if (automation.intercept(v, L, p, target, x, y, mods)) return;
         if (piano.intercept(v, L, p, target, x, y, mods, clicks)) return;
+        if (mixer.pointerDown(v, L, p, target, x, clicks)) return;
         switch (target) {
             .play => v.req(.{ .transport = .play }),
             .stop => v.req(.{ .transport = .stop }),
@@ -811,7 +823,7 @@ pub const View = struct {
             .loop_body => v.drag = .{ .loop = .{ .part = .body, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .loop_l => v.drag = .{ .loop = .{ .part = .l, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .loop_r => v.drag = .{ .loop = .{ .part = .r, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
-            .add_track => v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len) } }, 0),
+            .add_track => v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
             .track_header, .lane, .track_meter => |id| {
                 v.sel_track = id;
                 v.sel_clip = null;
@@ -964,6 +976,7 @@ pub const View = struct {
                 v.edit(.{ .set_track_gain = .{ .track = d.track, .db = @round(db * 10) / 10 } }, v.dragKey(2, d.track));
                 v.gestureChange(pui.fromReal(.gain_db, @round(db * 10) / 10));
             },
+            .send => |d| mixer.dragSend(v, d, x, mods),
             .pan => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
                 const pan = std.math.clamp(d.p0 + (x - d.x0) / d.w * 2 * k, -1, 1);
@@ -1118,7 +1131,8 @@ pub const View = struct {
             .enter, .home => v.req(.{ .transport = .{ .locate = 0 } }),
             .l => if (mods.cmd and mods.shift) shaper.addLaneForSelection(v, p) else if (mods.cmd) v.req(.{ .transport = .toggle_loop }),
             .z => if (mods.cmd) v.req(if (mods.shift) .redo else .undo),
-            .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len) } }, 0),
+            .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
+            .g => mixer.groupKey(v, p, mods),
             .delete, .backspace => {
                 if (automation.deleteSelected(v, p)) {} else if (v.sel_shape != null and v.sel_point != null) {
                     shaper.deleteSelectedPoint(v, p);
@@ -1382,6 +1396,7 @@ pub const View = struct {
         while (i < n) : (i += 1) {
             const row = v.trackRow(L, i);
             if (row.y > L.arr.y + L.arr.h) break;
+            if (mixer.hidden(v, p, i)) continue; // inside a folded group
             const tr = &p.tracks.items[i];
             const lane = Rect{ .x = L.lanes.x, .y = row.y, .w = L.lanes.w, .h = row.h };
             const sel_t = v.sel_track != null and v.sel_track.? == tr.id;
@@ -1396,6 +1411,7 @@ pub const View = struct {
             piano.emitArrangeClips(v, e, L, tr, i);
             shaper.emitTrackLanes(v, e, L, p, tr, i, row);
             v.emitHeader(e, L, tr, i, row, sel_t);
+            mixer.emitHeader(v, e, L, p, tr, row);
             automation.emitTrack(v, e, L, p, tr, i, row);
         }
         presence.emitOutlines(v, e, L, p);
@@ -1407,6 +1423,7 @@ pub const View = struct {
             const am = piano.addMidiRect(add);
             v.button(e, am, "+ MIDI", false, t.accent, L.headers);
             v.node(.add_midi_track, am, L.headers);
+            mixer.emitAddRow(v, e, L, add);
         }
         e.rect(.{ .x = Layout.header_w - 1, .y = L.arr.y, .w = 1, .h = L.arr.h }, t.line_divider, 0, L.arr);
         // playhead (audio-bound: never eased)

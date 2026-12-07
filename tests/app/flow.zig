@@ -837,7 +837,7 @@ test "app M2-B: .als → new project through project_open_als (R10 fixture) and 
     try mailbox.post(io, &job);
     try pumpJob(app, &mailbox, &job);
     const res = try std.json.parseFromSliceLeaky(std.json.Value, arena, job.result.json, .{});
-    try testing.expectEqual(@as(i64, 2), res.object.get("tracks").?.integer);
+    try testing.expectEqual(@as(i64, 4), res.object.get("tracks").?.integer); // M4: 2 audio + 2 returns
     try testing.expectEqualStrings("Ableton Live 12.2.7", res.object.get("creator").?.string);
     {
         // the set's one sample: missing in a clean checkout, found (and copied) where the set lives
@@ -848,7 +848,7 @@ test "app M2-B: .als → new project through project_open_als (R10 fixture) and 
     try testing.expect(res.object.get("skipped").?.array.items.len > 0); // returns, devices, take lanes…
     try testing.expect(std.mem.endsWith(u8, app.folder, "/taigidechted.3daw"));
     try tmp.dir.access(io, "taigidechted.3daw/project.json", .{});
-    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 4), app.project.tracks.items.len); // M4: + 2 return tracks
     try testing.expectEqualStrings("1-Audio", app.project.tracks.items[0].name.slice());
     try testing.expect(std.mem.startsWith(u8, app.message(), "Imported taigidechted.als"));
     std.debug.print("\n[app als] {s}\n", .{app.message()});
@@ -1551,4 +1551,37 @@ test "app M4: live MIDI on an armed MIDI track records a take into a clip (one u
     try testing.expect(try app.undo());
     try testing.expectEqual(@as(usize, 0), app.project.tracks.items[0].midi_clips.items.len);
     try testing.expectEqual(@as(usize, 0), app.project.tracks.items[0].notes.items.len);
+}
+
+test "app M4: Cmd+G groups a track in one undo step; + Return adds a return at the bottom" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Mix.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
+    defer app.destroy();
+    const outer = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Outer") } })).created;
+    _ = try app.applyCommand(.{ .set_track_role = .{ .track = outer, .role = .group } });
+    const a = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("A") } })).created;
+    _ = try app.applyCommand(.{ .set_track_parent = .{ .track = a, .parent = outer } });
+    try app.groupTrack(a);
+    const p = &app.project;
+    try testing.expectEqual(@as(usize, 3), p.tracks.items.len);
+    const g = p.tracks.items[1];
+    try testing.expectEqual(core.project.TrackRole.group, g.role);
+    try testing.expectEqual(outer, g.parent); // the new group sits where the track was
+    try testing.expectEqual(g.id, p.tracks.items[2].parent);
+    try testing.expect(try app.undo()); // one step
+    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len);
+    try testing.expectEqual(outer, app.project.tracks.items[1].parent);
+    try app.addReturn();
+    try app.addReturn();
+    const last = app.project.tracks.items[app.project.tracks.items.len - 1];
+    try testing.expectEqual(core.project.TrackRole.ret, last.role);
+    try testing.expectEqualStrings("B Return", last.name.slice());
 }

@@ -24,6 +24,9 @@ pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "sha
 /// Variant tag -> tool name where the noun rule reads badly (every lane is a shaper lane).
 const name_overrides = .{
     .{ "add_shaper_lane", "lane_add" },
+    // M4 mixer
+    .{ "set_send", "send_set" },
+    .{ "remove_send", "send_remove" },
     // M3: automation lanes/points are their own nouns (not shaper lanes)
     .{ "add_auto_lane", "auto_lane_add" },
     .{ "set_auto_lane_on", "auto_lane_set_on" },
@@ -663,6 +666,11 @@ test "M2 command tool names" {
         .{ "add_warp_marker", "warp_marker_add" },
         .{ "move_warp_marker", "warp_marker_move" },
         .{ "remove_warp_marker", "warp_marker_remove" },
+        // M4 mixer
+        .{ "set_track_role", "track_set_role" },
+        .{ "set_track_parent", "track_set_parent" },
+        .{ "set_send", "send_set" },
+        .{ "remove_send", "send_remove" },
     };
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones

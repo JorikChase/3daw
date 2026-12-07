@@ -15,6 +15,7 @@
 //! 8-byte binary header of `AudioProcessor::copyXmlToBinary`.
 const std = @import("std");
 const Io = std.Io;
+pub const builtin = @import("als_devices.zig");
 
 pub const Format = enum { none, vst3, au, vst2 };
 
@@ -32,6 +33,8 @@ pub const DevX = struct {
     proc_hex: []const u8 = "",
     ctrl_hex: []const u8 = "",
     buffer_hex: []const u8 = "",
+    /// M4: Live built-ins we map (EQ Eight, Utility); `bi.kind` is set from the tag.
+    bi: builtin.Builtin = .{},
 
     pub fn hasId(d: *const DevX) bool {
         return switch (d.format) {
@@ -49,6 +52,8 @@ pub const DevX = struct {
 /// Field inside a device element; `rel` is the element path below the device tag.
 pub fn field(d: *DevX, rel: []const []const u8, value: ?[]const u8, text: []const u8) void {
     const R = rel.len;
+    if (d.bi.kind == .none) d.bi.kind = builtin.kindOf(d.tag);
+    builtin.field(&d.bi, rel, value);
     if (R == 2 and eq(rel[0], "On") and eq(rel[1], "Manual")) {
         d.on = !eq(value orelse "true", "false");
     } else if (R == 1 and eq(rel[0], "UserName")) {

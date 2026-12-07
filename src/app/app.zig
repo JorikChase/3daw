@@ -415,6 +415,40 @@ pub const App = struct {
         return r;
     }
 
+    // ---- M4 mixer
+    /// One command of a multi-command edit: solo, `key` merges them into one undo step; shared,
+    /// each is its own per-user step.
+    fn applyStep(app: *App, c: core.Command, step_key: u64) !core.project.Applied {
+        if (app.session != null) return app.applyCommand(c);
+        const r = try app.history.do(app.gpa, &app.project, c, step_key);
+        try app.syncEngine();
+        return r;
+    }
+
+    /// ⌘G: a new group track where `track` is (same parent), with `track` inside it.
+    pub fn groupTrack(app: *App, track: core.Id) !void {
+        const i = app.project.trackIndex(track) orelse return error.NotFound;
+        const t = app.project.tracks.items[i];
+        if (t.role == .ret) return error.BadValue;
+        const mk: u64 = 0x4d34_0000_0000_0000 | (app.project.revision & 0xffff_ffff);
+        const g = (try app.applyStep(.{ .add_track = .{ .name = core.Name.from("Group"), .color = t.color, .index = @intCast(i) } }, mk)).created;
+        _ = try app.applyStep(.{ .set_track_role = .{ .track = g, .role = .group } }, mk);
+        if (t.parent != core.project.none) _ = try app.applyStep(.{ .set_track_parent = .{ .track = g, .parent = t.parent } }, mk);
+        _ = try app.applyStep(.{ .set_track_parent = .{ .track = track, .parent = g } }, mk);
+    }
+
+    /// A new return track ("A Return", "B Return", …) at the bottom.
+    pub fn addReturn(app: *App) !void {
+        var n: u8 = 0;
+        for (app.project.tracks.items) |t| n += @intFromBool(t.role == .ret);
+        var nb: [16]u8 = undefined;
+        const name = std.fmt.bufPrint(&nb, "{c} Return", .{@as(u8, 'A') + @min(n, 25)}) catch "Return";
+        const mk: u64 = 0x4d35_0000_0000_0000 | (app.project.revision & 0xffff_ffff);
+        const r = (try app.applyStep(.{ .add_track = .{ .name = core.Name.from(name), .color = 0x6f7f8f } }, mk)).created;
+        _ = try app.applyStep(.{ .set_track_role = .{ .track = r, .role = .ret } }, mk);
+    }
+    // ---- end M4 mixer
+
     /// Apply a command from the UI with a coalesce key (one undo step per drag).
     pub fn applyCoalesced(app: *App, c: core.Command, coalesce: u64) !core.project.Applied {
         if (app.rec.armed and coalesce != 0) app.recordEdit(c, coalesce);
@@ -1820,6 +1854,8 @@ pub const App = struct {
                 .change => .change,
                 .end => .end,
             }),
+            .group_track => |x| try app.groupTrack(x.track),
+            .add_return => try app.addReturn(),
             .automation_record => |x| try app.autoRecord(x.on, if (app.rec.mode == .latch) .latch else .touch),
             .save_panel => |x| {
                 var arena = std.heap.ArenaAllocator.init(app.gpa);

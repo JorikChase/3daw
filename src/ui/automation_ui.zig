@@ -49,11 +49,12 @@ pub fn extraHeight(v: *const View, tr: *const core.Track) f32 {
 /// Row tops (content coordinates) for variable-height tracks; `row_top[n]` = content end.
 pub fn computeRows(v: *View, p: *const core.Project) void {
     v.row_top.clearRetainingCapacity();
-    if (v.auto_open.count() == 0) return; // uniform rows: trackRow's fast path
+    if (v.auto_open.count() == 0 and v.folded.count() == 0) return; // uniform rows: trackRow's fast path
     var y: f32 = 0;
     v.row_top.ensureTotalCapacity(v.gpa, p.tracks.items.len + 1) catch return;
-    for (p.tracks.items) |*tr| {
+    for (p.tracks.items, 0..) |*tr, i| {
         v.row_top.appendAssumeCapacity(y);
+        if (@import("mixer_ui.zig").hidden(v, p, i)) continue; // M4: inside a folded group
         y += v.tok.track_h + extraHeight(v, tr);
     }
     v.row_top.appendAssumeCapacity(y);

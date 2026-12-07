@@ -116,6 +116,25 @@ pub fn sanitize(p: *P.Project) usize {
         }
         for (t.lanes.items) |*l| fx.shape(&l.shape);
     }
+    // M4 mixer (merged peer state can break what commands guarantee): parents must be groups and
+    // acyclic, returns stay top level, sends go only to returns and never from a return
+    for (p.tracks.items) |*t| {
+        if (t.parent != P.none) {
+            const ok = t.role != .ret and t.parent != t.id and if (p.trackIndex(t.parent)) |k| p.tracks.items[k].role == .group else false;
+            if (!ok or p.trackDepth(t.id) == 0) {
+                t.parent = P.none;
+                fx.n += 1;
+            }
+        }
+        for (&t.sends) |*sd| {
+            if (sd.target == P.none) continue;
+            const ok = t.role != .ret and if (p.trackIndex(sd.target)) |k| p.tracks.items[k].role == .ret else false;
+            if (!ok) {
+                sd.* = .{};
+                fx.n += 1;
+            } else fx.f32in(&sd.gain_db, -150, 24, 0);
+        }
+    }
     return fx.n;
 }
 

@@ -19,4 +19,5 @@ test {
     _ = summary;
     _ = als;
     _ = als.plug;
+    _ = als.plug.builtin;
 }

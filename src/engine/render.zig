@@ -134,6 +134,9 @@ pub const Renderer = struct {
     mods_graph: ?*const Graph = null,
     env: [graph.max_tracks]f32 = @splat(0),
     gbuf: [2][max_block]f32 = undefined,
+    /// M4 mixer: group/return input buses (index = `graph.Track.bus`) and a send scratch buffer.
+    bus: [graph.max_buses][2][max_block]f32 = undefined,
+    sbuf: [2][max_block]f32 = undefined,
     pev: [64]graph.plugins.types.ParamEvent = undefined,
     mev: [64]graph.plugins.types.ModEvent = undefined,
     /// M4: this segment's note events for the track being rendered (offsets from the segment
@@ -186,6 +189,8 @@ pub const Renderer = struct {
         r.midi_in = null;
         r.midi_rec = null;
         @memset(std.mem.sliceAsBytes(&r.alt), 0);
+        @memset(std.mem.sliceAsBytes(&r.bus), 0); // touch the pages now, not on the audio thread
+        @memset(std.mem.sliceAsBytes(&r.sbuf), 0);
         @memset(std.mem.sliceAsBytes(&r.dry), 0);
         dsp.stretch.ensure();
         r.seg_no = 0;
@@ -255,7 +260,13 @@ pub const Renderer = struct {
         const bl = r.buf[0][0..n];
         const br = r.buf[1][0..n];
         r.evalMods(g, n);
-        for (g.tracks) |*t| {
+        for (r.bus[0..g.n_buses]) |*b| {
+            @memset(b[0][0..n], 0);
+            @memset(b[1][0..n], 0);
+        }
+        const nt: usize = if (g.order.len > 0) g.order.len else g.tracks.len;
+        for (0..nt) |oi| {
+            const t = &g.tracks[if (g.order.len > 0) g.order[oi] else oi];
             const st = &r.states[t.slot];
             if (st.owner != t.id) {
                 // New track in this slot: fresh state, gain starts at its target (no ramp).
@@ -287,6 +298,11 @@ pub const Renderer = struct {
             if (r.playing) for (t.clips) |*c| {
                 if (c.lanes.len == 0) r.clipInto(c, r.pos, bl, br) else r.renderClipLanes(g, c, bl, br);
             };
+            // M4: a bus track's input (its children / the sends to it), with its own clips
+            if (t.bus) |b| {
+                for (bl, r.bus[b][0][0..n]) |*x, y| x.* += y;
+                for (br, r.bus[b][1][0..n]) |*x, y| x.* += y;
+            }
             // Shapers run only while playing (their clocks follow the transport).
             if (r.playing) for (t.lanes) |*l| runShaper(g, l, @floatFromInt(r.pos), bl, br);
 
@@ -310,10 +326,26 @@ pub const Renderer = struct {
                     o += m;
                 }
             }
+            // M4: sends, tapped after the chain (gain resolved at compile), each delayed to its
+            // return's other inputs
+            for (t.sends) |*sd| {
+                const sl = r.sbuf[0][0..n];
+                const sr = r.sbuf[1][0..n];
+                for (sl, sr, bl, br) |*o, *q, x, y| {
+                    o.* = x * sd.gain;
+                    q.* = y * sd.gain;
+                }
+                if (sd.delay) |d| d.process(sd.pdc, sl, sr);
+                for (r.bus[sd.bus][0][0..n], sl) |*o, x| o.* += x;
+                for (r.bus[sd.bus][1][0..n], sr) |*o, x| o.* += x;
+            }
             if (t.delay) |d| d.process(t.pdc, bl, br);
+            // M4: output to the parent group's bus, else the master
+            const dl = if (t.dest) |b| r.bus[b][0][0..n] else out_l;
+            const dr = if (t.dest) |b| r.bus[b][1][0..n] else out_r;
 
             if (gain_targets) {
-                r.automatedGain(t, st, bl, br, out_l, out_r);
+                r.automatedGain(t, st, bl, br, dl, dr);
                 continue;
             }
 
@@ -325,7 +357,7 @@ pub const Renderer = struct {
             }
             var pl = st.peak[0];
             var pr = st.peak[1];
-            for (bl, br, out_l, out_r) |x, y, *ol, *or_| {
+            for (bl, br, dl, dr) |x, y, *ol, *or_| {
                 if (st.ramp_left > 0) {
                     st.ramp_left -= 1;
                     if (st.ramp_left == 0) {
@@ -540,7 +572,7 @@ pub const Renderer = struct {
             const s = r.pos + @as(i64, @intCast(i));
             const db = if (gt) |tg| auto.toReal(.gain_db, r.valueAt(tg, s)) else t.gain_db;
             const pan = if (pt) |tg| auto.toReal(.pan, r.valueAt(tg, s)) else t.pan;
-            const pg = dsp.panGain(pan);
+            const pg = graph.panLaw(t.balance, pan);
             const f = dsp.dbToLin(db) * t.audible;
             gl = f * pg[0];
             gr = f * pg[1];

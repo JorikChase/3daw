@@ -131,6 +131,7 @@ fn mapKey(code: u16) T.Key {
         51 => .backspace,
         6 => .z,
         17 => .t,
+        5 => .g,
         37 => .l,
         40 => .k,
         29 => .digit0,

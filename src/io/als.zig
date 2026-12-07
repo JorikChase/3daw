@@ -43,8 +43,20 @@ pub const Counts = struct {
     midi_tracks: usize = 0,
     group_tracks: usize = 0,
     return_tracks: usize = 0,
-    /// Track sends above Live's minimum (sends are not in core yet).
+    /// Track sends above Live's minimum.
     active_sends: usize = 0,
+    // M4 mixer
+    groups_imported: usize = 0,
+    returns_imported: usize = 0,
+    /// Children placed in their group (group tracks we created).
+    grouped_tracks: usize = 0,
+    sends_imported: usize = 0,
+    eq8_imported: usize = 0,
+    utility_imported: usize = 0,
+    /// Live built-ins with no 3DAW mapping (by name in `Report.skipped_builtins`).
+    builtins_skipped: usize = 0,
+    /// VST3/AU plug-ins imported onto group or return tracks.
+    bus_plugins: usize = 0,
     /// Arrangement audio clips found in the set.
     arrangement_audio_clips: usize = 0,
     /// Core clips created (a looped Live clip becomes one core clip per loop pass).
@@ -119,6 +131,8 @@ pub const Report = struct {
     missing: []const Missing = &.{},
     /// Plug-ins added as devices (the app checks them against the installed catalog).
     plugins: []const PluginNote = &.{},
+    /// M4: Live built-ins not mapped, by device tag, with how many.
+    skipped_builtins: []const struct { []const u8, usize } = &.{},
 
     pub fn deinit(r: *Report) void {
         r.arena.deinit();
@@ -368,6 +382,9 @@ const ClipX = struct {
 
 const TrackKind = enum { audio, midi, group, ret, other };
 
+/// Live's send minimum is 0.000316 (about −70 dB) = off.
+const send_floor = 0.00032;
+
 const TrackX = struct {
     kind: TrackKind,
     name: []const u8 = "",
@@ -380,6 +397,11 @@ const TrackX = struct {
     clips: std.ArrayList(ClipX) = .empty,
     /// Top-level device chain, in order.
     devices: std.ArrayList(plug.DevX) = .empty,
+    // M4 mixer
+    live_id: i64 = -1,
+    group_id: i64 = -1,
+    /// Send levels (linear) per return, in return-track order, and whether each is enabled.
+    sends: std.ArrayList(struct { f64, bool }) = .empty,
 };
 
 const SetX = struct {
@@ -388,6 +410,8 @@ const SetX = struct {
     time_sig: ?i64 = null,
     tempo_target: []const u8 = "",
     tracks: std.ArrayList(TrackX) = .empty,
+    /// M4: pre-fader flag per return track (`LiveSet/SendsPre/SendPreBool`).
+    sends_pre: std.ArrayList(bool) = .empty,
     /// Main-track envelopes: (pointee id, points after the default event)
     main_envs: std.ArrayList(struct { []const u8, usize }) = .empty,
 };
@@ -453,7 +477,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                 if (std.mem.eql(u8, s[2], "Tracks")) {
                     if (L == 4) {
                         const kind: TrackKind = if (std.mem.eql(u8, t.name, "AudioTrack")) .audio else if (std.mem.eql(u8, t.name, "MidiTrack")) .midi else if (std.mem.eql(u8, t.name, "GroupTrack")) .group else if (std.mem.eql(u8, t.name, "ReturnTrack")) .ret else .other;
-                        track = .{ .kind = kind };
+                        track = .{ .kind = kind, .live_id = inum(t.attr("Id")) };
                         continue;
                     }
                     const tr = if (track) |*tp| tp else continue;
@@ -479,8 +503,13 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         tr.speaker = isTrue(val);
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "SoloSink" })) {
                         tr.solo = isTrue(val);
+                    } else if (eqPath(s, 4, &.{"TrackGroupId"})) {
+                        tr.group_id = inum(val);
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Sends", "TrackSendHolder", "Send", "Manual" })) {
-                        if (fnum(val) > 0.00032) counts.active_sends += 1; // Live's minimum is about -70 dB
+                        if (fnum(val) > send_floor) counts.active_sends += 1; // Live's minimum is about -70 dB
+                        try tr.sends.append(ar, .{ fnum(val), true });
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Sends", "TrackSendHolder", "EnabledByUser" })) {
+                        if (tr.sends.items.len > 0) tr.sends.items[tr.sends.items.len - 1][1] = !std.mem.eql(u8, val orelse "true", "false");
                     } else if (L == 8 and eqPath(s[0..7], 4, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
                         counts.devices += 1;
                         dev = .{ .tag = t.name };
@@ -500,6 +529,11 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         env_points = 0;
                         env_target = "";
                     }
+                    continue;
+                }
+
+                if (L == 4 and std.mem.eql(u8, s[2], "SendsPre") and std.mem.eql(u8, t.name, "SendPreBool")) {
+                    try set.sends_pre.append(ar, isTrue(val));
                     continue;
                 }
 
@@ -685,6 +719,8 @@ const Builder = struct {
     lines: std.ArrayList([]const u8) = .empty,
     plugins: std.ArrayList(PluginNote) = .empty,
     made_media_dir: bool = false,
+    /// M4: Live built-ins with no mapping, by device tag → count.
+    skipped: std.StringArrayHashMapUnmanaged(usize) = .empty,
 
     fn cmd(b: *Builder, c: core.Command) !core.Id {
         return (b.p.apply(b.gpa, c) catch |e| switch (e) {
@@ -710,18 +746,33 @@ const Builder = struct {
             try b.line("time signature {d}/{d} has no quarter-note bar; kept 4/4", .{ ts[0], ts[1] });
         }
 
-        for (set.tracks.items) |*tr| switch (tr.kind) {
-            .audio => {
-                counts.audio_tracks += 1;
-                try b.audioTrack(tr, tempo);
-            },
-            .midi => counts.midi_tracks += 1,
-            .group => counts.group_tracks += 1,
-            .ret => counts.return_tracks += 1,
-            .other => {},
-        };
+        const ids = try b.ar.alloc(?core.Id, set.tracks.items.len);
+        for (set.tracks.items, ids) |*tr, *id| {
+            id.* = null;
+            switch (tr.kind) {
+                .audio => {
+                    counts.audio_tracks += 1;
+                    try b.audioTrack(tr, tempo);
+                    id.* = b.p.tracks.items[b.p.tracks.items.len - 1].id;
+                },
+                .midi => counts.midi_tracks += 1,
+                .group => {
+                    counts.group_tracks += 1;
+                    id.* = try b.busTrack(tr, .group);
+                },
+                .ret => {
+                    counts.return_tracks += 1;
+                    id.* = try b.busTrack(tr, .ret);
+                },
+                .other => {},
+            }
+        }
+        try b.mixer(set, ids);
         b.report.missing = b.missing.items;
         b.report.plugins = b.plugins.items;
+        const sk = try b.ar.alloc(struct { []const u8, usize }, b.skipped.count());
+        for (b.skipped.keys(), b.skipped.values(), sk) |k, v, *o| o.* = .{ k, v };
+        b.report.skipped_builtins = sk;
         try b.summarize();
         b.report.lines = b.lines.items;
     }
@@ -733,14 +784,25 @@ const Builder = struct {
     fn summarize(b: *Builder) !void {
         const c = b.report.counts;
         if (c.tempo_automated) try b.line("tempo automation ignored; constant {d} BPM", .{b.report.tempo_bpm});
-        if (c.group_tracks > 0) try b.line("{d} group tracks flattened (children kept; group mixer and devices dropped)", .{c.group_tracks});
-        if (c.return_tracks > 0) try b.line("{d} return tracks dropped", .{c.return_tracks});
-        if (c.active_sends > 0) try b.line("{d} active sends dropped", .{c.active_sends});
+        if (c.groups_imported > 0) try b.line("{d} group tracks imported ({d} tracks inside them)", .{ c.groups_imported, c.grouped_tracks });
+        if (c.returns_imported > 0) try b.line("{d} return tracks imported, {d} sends", .{ c.returns_imported, c.sends_imported });
+        if (c.active_sends > c.sends_imported) try b.line("{d} active sends not imported (from MIDI tracks, between returns, or switched off)", .{c.active_sends - c.sends_imported});
+        if (c.eq8_imported > 0) try b.line("{d} EQ Eight devices imported as 3DAW EQs", .{c.eq8_imported});
+        if (c.utility_imported > 0) try b.line("{d} Utility devices folded into track gain/pan/mute", .{c.utility_imported});
+        if (c.builtins_skipped > 0) {
+            var buf: std.ArrayList(u8) = .empty;
+            for (b.skipped.keys(), b.skipped.values(), 0..) |k, v, i| {
+                if (i > 0) try buf.appendSlice(b.ar, ", ");
+                try buf.print(b.ar, "{s} ×{d}", .{ k, v });
+            }
+            try b.line("{d} Live built-in devices skipped: {s}", .{ c.builtins_skipped, buf.items });
+        }
         if (c.midi_tracks > 0 or c.midi_clips > 0) try b.line("{d} MIDI tracks and {d} MIDI clips skipped", .{ c.midi_tracks, c.midi_clips });
         if (c.plugins_imported > 0) try b.line("{d} VST3/AU plug-ins added ({d} with their saved settings)", .{ c.plugins_imported, c.plugin_states });
         if (c.plugin_state_errors > 0) try b.line("{d} plug-in states unreadable (plug-in added with its defaults)", .{c.plugin_state_errors});
         if (c.vst2_plugins > 0) try b.line("{d} VST2 plug-ins skipped (3DAW hosts VST3, AU and CLAP)", .{c.vst2_plugins});
-        if (c.devices > c.plugins_imported + c.vst2_plugins) try b.line("{d} other devices skipped (Live built-ins, devices on MIDI/group/return/main tracks)", .{c.devices - c.plugins_imported - c.vst2_plugins});
+        const handled = c.plugins_imported + c.vst2_plugins + c.eq8_imported + c.utility_imported + c.builtins_skipped;
+        if (c.devices > handled) try b.line("{d} other devices skipped (on MIDI tracks or the main track, or plug-ins without an id)", .{c.devices - handled});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
         if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
         if (c.session_clips > 0) try b.line("{d} session clips skipped", .{c.session_clips});
@@ -766,7 +828,7 @@ const Builder = struct {
         if (pan != 0) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
         if (!tr.speaker) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
         if (tr.solo) _ = try b.cmd(.{ .set_track_solo = .{ .track = tid, .on = true } });
-        for (tr.devices.items) |*d| try b.plugin(tid, name, d);
+        try b.devices(tid, name, tr);
 
         const k = tempo / 60.0; // beats per second
         for (tr.clips.items) |*c| {
@@ -816,6 +878,95 @@ const Builder = struct {
 
     /// A VST3/AU device in Live's chain → a 3DAW plug-in device (same order, bypass, saved state).
     /// Live's built-in devices and VST2 plug-ins stay counted in `Counts.devices`.
+    // ---- M4 mixer
+
+    /// A group or return track: mixer, role and devices (no clips: Live's have none).
+    fn busTrack(b: *Builder, tr: *TrackX, role: core.project.TrackRole) !core.Id {
+        const name = if (tr.name.len > 0) tr.name else tr.user_name;
+        const tid = try b.cmd(.{ .add_track = .{ .name = Name.from(name), .color = liveColor(tr.color) } });
+        _ = try b.cmd(.{ .set_track_role = .{ .track = tid, .role = role } });
+        const db = linToDb(tr.volume);
+        if (db != 0) _ = try b.cmd(.{ .set_track_gain = .{ .track = tid, .db = db } });
+        const pan: f32 = @floatCast(std.math.clamp(tr.pan, -1, 1));
+        if (pan != 0) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
+        if (!tr.speaker) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
+        if (tr.solo) _ = try b.cmd(.{ .set_track_solo = .{ .track = tid, .on = true } });
+        try b.devices(tid, name, tr);
+        if (role == .group) b.report.counts.groups_imported += 1 else b.report.counts.returns_imported += 1;
+        return tid;
+    }
+
+    /// Group membership and sends, once every track exists. `ids[i]` = the core track made
+    /// for `set.tracks[i]` (null: skipped, e.g. MIDI).
+    fn mixer(b: *Builder, set: *const SetX, ids: []const ?core.Id) !void {
+        const counts = &b.report.counts;
+        for (set.tracks.items, ids) |*tr, id| {
+            const tid = id orelse continue;
+            if (tr.group_id < 0 or tr.kind == .ret) continue;
+            for (set.tracks.items, ids) |*g, gid| if (g.kind == .group and g.live_id == tr.group_id) {
+                const pid = gid orelse break;
+                if (b.p.apply(b.gpa, .{ .set_track_parent = .{ .track = tid, .parent = pid } })) |_| {
+                    counts.grouped_tracks += 1;
+                } else |e| if (e == error.OutOfMemory) return e;
+                break;
+            };
+        }
+        var rets: std.ArrayList(core.Id) = .empty;
+        for (set.tracks.items, ids) |*tr, id| if (tr.kind == .ret) {
+            if (id) |r| try rets.append(b.ar, r);
+        };
+        for (set.tracks.items, ids) |*tr, id| {
+            const tid = id orelse continue;
+            if (tr.kind == .ret) continue;
+            for (tr.sends.items, 0..) |sv, k| {
+                if (k >= rets.items.len or !sv[1] or !(sv[0] > send_floor)) continue;
+                const pre = k < set.sends_pre.items.len and set.sends_pre.items[k];
+                const db = std.math.clamp(linToDb(sv[0]), -150, 24);
+                if (b.p.apply(b.gpa, .{ .set_send = .{ .track = tid, .target = rets.items[k], .db = db, .pre = pre } })) |_| {
+                    counts.sends_imported += 1;
+                } else |e| if (e == error.OutOfMemory) return e;
+            }
+        }
+    }
+
+    /// A track's top-level chain: plug-ins, EQ Eight, Utility; other built-ins are reported.
+    fn devices(b: *Builder, tid: core.Id, track_name: []const u8, tr: *const TrackX) !void {
+        const counts = &b.report.counts;
+        for (tr.devices.items) |*d| switch (d.bi.kind) {
+            .eq8 => {
+                const bi = &d.bi;
+                const dev = try b.cmd(.{ .add_device = .{ .track = tid, .kind = .eq } });
+                for (0..8) |i| _ = try b.cmd(.{ .set_eq_band = .{ .device = dev, .band = @intCast(i), .value = plug.builtin.eqBand(bi, i) } });
+                if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+                if (bi.eq_mode != 0) try b.line("EQ Eight on \"{s}\" is in L/R or M/S mode: imported with the first channel's bands on both", .{track_name});
+                if (bi.global_gain != 0) try b.line("EQ Eight on \"{s}\": output gain {d:.1} dB not imported", .{ track_name, bi.global_gain });
+                counts.eq8_imported += 1;
+            },
+            .utility => {
+                counts.utility_imported += 1;
+                if (!d.on) continue;
+                const bi = &d.bi;
+                const t = b.p.findTrack(tid).?;
+                const db = std.math.clamp(t.gain_db + plug.builtin.utilityDb(bi), -150, 24);
+                if (db != t.gain_db) _ = try b.cmd(.{ .set_track_gain = .{ .track = tid, .db = db } });
+                const pan: f32 = @floatCast(std.math.clamp(@as(f64, t.pan) + bi.balance, -1, 1));
+                if (pan != t.pan) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
+                if (bi.mute) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
+                if (plug.builtin.utilityLoss(bi)) |what| try b.line("Utility on \"{s}\": {s} not imported", .{ track_name, what });
+            },
+            .none => if (d.format == .none) {
+                counts.builtins_skipped += 1;
+                const gop = try b.skipped.getOrPut(b.ar, d.tag);
+                if (!gop.found_existing) {
+                    gop.key_ptr.* = try b.ar.dupe(u8, d.tag); // the tag points into the XML, freed after import
+                    gop.value_ptr.* = 0;
+                }
+                gop.value_ptr.* += 1;
+            } else try b.plugin(tid, track_name, d),
+        };
+    }
+    // ---- end M4 mixer
+
     fn plugin(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX) !void {
         const counts = &b.report.counts;
         if (d.format == .vst2) counts.vst2_plugins += 1;
@@ -826,6 +977,7 @@ const Builder = struct {
         const dev = try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } });
         if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
         counts.plugins_imported += 1;
+        if (b.p.findTrack(tid).?.role != .normal) counts.bus_plugins += 1;
 
         var has_state = false;
         const blob = plug.stateBlob(b.gpa, d) catch |e| switch (e) {
@@ -1161,7 +1313,10 @@ test "R10 fixture parses" {
     try testing.expectEqual(@as(usize, 1), c.arrangement_audio_clips);
     try testing.expectEqual(@as(usize, 1), c.take_lane_clips);
     try testing.expectEqual(@as(usize, 0), c.warp_beyond_straight);
-    try testing.expectEqual(@as(usize, 2), r.project.tracks.items.len);
+    try testing.expectEqual(@as(usize, 4), r.project.tracks.items.len); // M4: + 2 returns
+    try testing.expectEqual(core.project.TrackRole.ret, r.project.tracks.items[2].role);
+    try testing.expectEqual(core.project.TrackRole.ret, r.project.tracks.items[3].role);
+    try testing.expectEqual(@as(usize, 2), c.builtins_skipped); // Reverb, Delay on the returns
     try testing.expectEqualStrings("1-Audio", r.project.tracks.items[0].name.slice());
     const clip = r.project.tracks.items[0].clips.items[0];
     try testing.expectEqual(@as(core.Tick, 0), clip.start);
@@ -1367,6 +1522,10 @@ test "synthetic set imports to the exact expected project" {
     _ = try want.addMedia(gpa, "media/0001-kick.wav", 48000, 1, 48000);
     _ = try want.addMedia(gpa, "media/0002-vox.wav", 22050, 1, 22050);
     _ = try want.addMedia(gpa, "media/0003-gone.wav", 48000, 2, 96000);
+    // M4: the group track (Live colour 3, volume 0.5), then its child
+    const grp = (try want.apply(gpa, .{ .add_track = .{ .name = Name.from("Grp"), .color = liveColor(3) } })).created;
+    _ = try want.apply(gpa, .{ .set_track_role = .{ .track = grp, .role = .group } });
+    _ = try want.apply(gpa, .{ .set_track_gain = .{ .track = grp, .db = linToDb(0.5) } });
     const t1 = (try want.apply(gpa, .{ .add_track = .{ .name = Name.from("Drums & Perc"), .color = clip_palette[1] } })).created;
     _ = try want.apply(gpa, .{ .set_track_gain = .{ .track = t1, .db = linToDb(0.5) } });
     _ = try want.apply(gpa, .{ .set_track_pan = .{ .track = t1, .pan = -0.25 } });
@@ -1399,8 +1558,24 @@ test "synthetic set imports to the exact expected project" {
     _ = try want.apply(gpa, .{ .add_warp_marker = .{ .clip = g1, .frame = 48000, .tick = time.quarters(2) } });
     _ = try want.apply(gpa, .{ .add_warp_marker = .{ .clip = g1, .frame = 0, .tick = 0 } });
     _ = try want.apply(gpa, .{ .set_clip_warp = .{ .clip = g1, .on = true, .mode = .beats } });
+    // M4: the return track (Reverb, Delay skipped), then membership and the send
+    const ret = (try want.apply(gpa, .{ .add_track = .{ .name = Name.from("A-Reverb"), .color = liveColor(13) } })).created;
+    _ = try want.apply(gpa, .{ .set_track_role = .{ .track = ret, .role = .ret } });
+    _ = try want.apply(gpa, .{ .set_track_parent = .{ .track = t1, .parent = grp } });
+    _ = try want.apply(gpa, .{ .set_send = .{ .track = t1, .target = ret, .db = linToDb(0.5) } });
 
     try expectSameProject(&want, &r.project);
+    for (want.tracks.items, r.project.tracks.items) |a, b| {
+        try testing.expectEqual(a.role, b.role);
+        try testing.expectEqual(a.parent, b.parent);
+        try testing.expectEqual(a.sends[0].target, b.sends[0].target);
+        try testing.expectApproxEqAbs(a.sends[0].gain_db, b.sends[0].gain_db, 1e-4);
+    }
+    try testing.expectEqual(@as(usize, 1), r.report.counts.groups_imported);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.returns_imported);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.grouped_tracks);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.sends_imported);
+    try testing.expectEqual(@as(usize, 3), r.report.counts.builtins_skipped); // Reverb ×2, Delay
 
     const c = r.report.counts;
     try testing.expectEqual(@as(usize, 2), c.audio_tracks);
@@ -1444,6 +1619,91 @@ test "synthetic set imports to the exact expected project" {
     try testing.expectError(error.FileNotFound, pd.access(io, "media/0003-gone.wav", .{}));
 }
 
+test "M4: EQ Eight, Utility and plug-ins on group and return tracks (hand-built XML)" {
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks>
+        \\<GroupTrack Id="10"><Name><EffectiveName Value="Bus"/></Name><TrackGroupId Value="-1"/>
+        \\  <DeviceChain><Mixer><Volume><Manual Value="1"/></Volume></Mixer><DeviceChain><Devices>
+        \\    <Eq8 Id="0"><On><Manual Value="true"/></On><Mode Value="0"/><Scale><Manual Value="1"/></Scale>
+        \\      <Bands.0><ParameterA><IsOn><Manual Value="true"/></IsOn><Mode><Manual Value="1"/></Mode><Freq><Manual Value="80"/></Freq><Gain><Manual Value="0"/></Gain><Q><Manual Value="0.71"/></Q></ParameterA>
+        \\        <ParameterB><IsOn><Manual Value="false"/></IsOn><Mode><Manual Value="3"/></Mode><Freq><Manual Value="999"/></Freq></ParameterB></Bands.0>
+        \\      <Bands.3><ParameterA><IsOn><Manual Value="true"/></IsOn><Mode><Manual Value="3"/></Mode><Freq><Manual Value="2500"/></Freq><Gain><Manual Value="-4.5"/></Gain><Q><Manual Value="1.5"/></Q></ParameterA></Bands.3>
+        \\      <Bands.7><ParameterA><IsOn><Manual Value="false"/></IsOn><Mode><Manual Value="6"/></Mode><Freq><Manual Value="16000"/></Freq><Gain><Manual Value="0"/></Gain><Q><Manual Value="0.71"/></Q></ParameterA></Bands.7>
+        \\    </Eq8>
+        \\    <AuPluginDevice Id="1"><On><Manual Value="true"/></On><PluginDesc><AuPluginInfo><Name Value="AUDelay"/>
+        \\      <ComponentType Value="1635083896"/><ComponentSubType Value="1684368505"/><ComponentManufacturer Value="1634758764"/>
+        \\      <Preset><AuPreset><Buffer>3C706C6973742076657273696F6E3D22312E30223E3C646963742F3E3C2F706C6973743E</Buffer></AuPreset></Preset></AuPluginInfo></PluginDesc></AuPluginDevice>
+        \\  </Devices></DeviceChain></DeviceChain></GroupTrack>
+        \\<AudioTrack Id="11"><Name><EffectiveName Value="Kick"/></Name><TrackGroupId Value="10"/>
+        \\  <DeviceChain><Mixer><Volume><Manual Value="0.5"/></Volume><Pan><Manual Value="0.2"/></Pan>
+        \\    <Sends><TrackSendHolder Id="0"><Send><Manual Value="0.25"/></Send><EnabledByUser Value="true"/></TrackSendHolder>
+        \\           <TrackSendHolder Id="1"><Send><Manual Value="1"/></Send><EnabledByUser Value="false"/></TrackSendHolder></Sends></Mixer>
+        \\  <DeviceChain><Devices>
+        \\    <StereoGain Id="0"><On><Manual Value="true"/></On><Gain><Manual Value="0.5"/></Gain><Balance><Manual Value="0.5"/></Balance>
+        \\      <Mute><Manual Value="false"/></Mute><StereoWidth><Manual Value="0"/></StereoWidth><LegacyMode Value="false"/></StereoGain>
+        \\    <Compressor2 Id="1"/><Compressor2 Id="2"/><Saturator Id="3"/>
+        \\  </Devices></DeviceChain></DeviceChain></AudioTrack>
+        \\<ReturnTrack Id="12"><Name><EffectiveName Value="A-Verb"/></Name>
+        \\  <DeviceChain><DeviceChain><Devices><AuPluginDevice Id="0"><On><Manual Value="false"/></On><PluginDesc><AuPluginInfo><Name Value="AUReverb"/>
+        \\      <ComponentType Value="1635083896"/><ComponentSubType Value="1920361010"/><ComponentManufacturer Value="1634758764"/></AuPluginInfo></PluginDesc></AuPluginDevice>
+        \\  </Devices></DeviceChain></DeviceChain></ReturnTrack>
+        \\<ReturnTrack Id="13"><Name><EffectiveName Value="B-Delay"/></Name></ReturnTrack>
+        \\</Tracks><SendsPre><SendPreBool Id="0" Value="true"/><SendPreBool Id="1" Value="false"/></SendsPre></LiveSet></Ableton>
+    ;
+    const gpa = testing.allocator;
+    var r = try importAlsBytes(gpa, testing.io, xml, "/nonexistent/Set.als", "unused-not-written.3daw", .{ .media = .locate_only });
+    defer r.deinit(gpa);
+    const p = &r.project;
+    try testing.expectEqual(@as(usize, 4), p.tracks.items.len);
+    const bus = &p.tracks.items[0];
+    const kick = &p.tracks.items[1];
+    const ra = &p.tracks.items[2];
+    try testing.expectEqual(core.project.TrackRole.group, bus.role);
+    try testing.expectEqual(bus.id, kick.parent);
+    // EQ Eight → our EQ, band by band (ParameterB ignored), then the AU on the group with its state
+    try testing.expectEqual(@as(usize, 2), bus.devices.items.len);
+    const e = &bus.devices.items[0];
+    try testing.expectEqual(core.project.DeviceKind.eq, e.kind);
+    try testing.expect(!e.bypass);
+    try testing.expectEqual(core.project.EqBandKind.low_cut, e.eq[0].kind);
+    try testing.expectEqual(@as(u8, 12), e.eq[0].slope_db);
+    try testing.expectEqual(@as(f32, 80), e.eq[0].freq_hz);
+    try testing.expect(e.eq[0].on);
+    try testing.expectEqual(core.project.EqBandKind.bell, e.eq[3].kind);
+    try testing.expectEqual(@as(f32, 2500), e.eq[3].freq_hz);
+    try testing.expectEqual(@as(f32, -4.5), e.eq[3].gain_db);
+    try testing.expectEqual(@as(f32, 1.5), e.eq[3].q);
+    try testing.expect(!e.eq[7].on);
+    try testing.expectEqual(core.project.EqBandKind.high_cut, e.eq[7].kind);
+    try testing.expectEqual(core.project.DeviceKind.plugin, bus.devices.items[1].kind);
+    try testing.expectEqualStrings("aufx:dely:appl", bus.devices.items[1].plugin.uid.slice());
+    try testing.expect(bus.devices.items[1].plugin.state_path.len > 0);
+    // Utility folded: -6 dB fader + -6 dB utility, pan 0.2 + 0.5; width loss reported
+    try testing.expectApproxEqAbs(@as(f32, -12.0412), kick.gain_db, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 0.7), kick.pan, 1e-6);
+    try testing.expectEqual(@as(usize, 0), kick.devices.items.len);
+    // returns: the bypassed AU (no state) and an empty one; one send (the other is switched off), pre-fader
+    try testing.expectEqual(core.project.TrackRole.ret, ra.role);
+    try testing.expect(ra.devices.items[0].bypass);
+    try testing.expectEqual(ra.id, kick.sends[0].target);
+    try testing.expectApproxEqAbs(linToDb(0.25), kick.sends[0].gain_db, 1e-4);
+    try testing.expect(kick.sends[0].pre);
+    try testing.expectEqual(core.project.none, kick.sends[1].target);
+    const c = r.report.counts;
+    try testing.expectEqual(@as(usize, 1), c.eq8_imported);
+    try testing.expectEqual(@as(usize, 1), c.utility_imported);
+    try testing.expectEqual(@as(usize, 2), c.plugins_imported);
+    try testing.expectEqual(@as(usize, 3), c.builtins_skipped);
+    try testing.expectEqual(@as(usize, 1), c.sends_imported);
+    var saw_skip = false;
+    var saw_width = false;
+    for (r.report.lines) |l| {
+        saw_skip = saw_skip or std.mem.indexOf(u8, l, "Compressor2 ×2, Saturator ×1") != null;
+        saw_width = saw_width or std.mem.indexOf(u8, l, "width/mono not imported") != null;
+    }
+    try testing.expect(saw_skip and saw_width);
+}
+
 test "bent warp markers import warped (M4 stretch) and are reported" {
     const xml =
         \\<Ableton Creator="t"><LiveSet><Tracks><AudioTrack Id="1"><DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>
@@ -1478,6 +1738,11 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
     var sets: usize = 0;
     var failed: usize = 0;
     var total: Counts = .{};
+    var skipped: std.StringArrayHashMapUnmanaged(usize) = .empty;
+    defer {
+        for (skipped.keys()) |k| gpa.free(k);
+        skipped.deinit(gpa);
+    }
     var it = std.mem.tokenizeScalar(u8, list, '\n');
     while (it.next()) |p| {
         var r = importAlsOpts(gpa, io, p, "/nonexistent", .{ .media = .locate_only }) catch |err| {
@@ -1492,6 +1757,15 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
         total.plugin_states += c.plugin_states;
         total.plugin_state_errors += c.plugin_state_errors;
         total.vst2_plugins += c.vst2_plugins;
+        inline for (.{ "group_tracks", "return_tracks", "groups_imported", "returns_imported", "grouped_tracks", "active_sends", "sends_imported", "eq8_imported", "utility_imported", "builtins_skipped", "bus_plugins", "devices", "audio_tracks", "midi_tracks" }) |f| @field(total, f) += @field(c, f);
+        for (r.report.skipped_builtins) |e| {
+            const gop = try skipped.getOrPut(gpa, e[0]);
+            if (!gop.found_existing) {
+                gop.key_ptr.* = try gpa.dupe(u8, e[0]);
+                gop.value_ptr.* = 0;
+            }
+            gop.value_ptr.* += e[1];
+        }
         // M4 stretch
         total.arrangement_audio_clips += c.arrangement_audio_clips;
         total.clips_created += c.clips_created;
@@ -1512,5 +1786,16 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
     }
     std.debug.print("  sweep: {d} sets ({d} failed), {d} plug-ins, {d} with state, {d} state errors, {d} VST2 skipped\n", .{ sets, failed, total.plugins_imported, total.plugin_states, total.plugin_state_errors, total.vst2_plugins });
     std.debug.print("  warp: {d} arrangement audio clips, {d} warped ({d} bent), {d} core clips, {d} markers; modes beats/tones/texture/re-pitch/complex/pro = {any}; pitched {d} ({d} unwarped, pitch dropped)\n", .{ total.arrangement_audio_clips, total.warped_clips, total.warp_beyond_straight, total.clips_created, total.warp_markers, total.warp_modes, total.pitched_clips, total.pitched_unwarped });
+    const T = total;
+    std.debug.print("  M4: {d} audio + {d} MIDI tracks; groups {d}/{d} imported holding {d} tracks; returns {d}/{d}; sends {d} of {d} active; plug-ins on groups/returns {d}\n", .{ T.audio_tracks, T.midi_tracks, T.groups_imported, T.group_tracks, T.grouped_tracks, T.returns_imported, T.return_tracks, T.sends_imported, T.active_sends, T.bus_plugins });
+    std.debug.print("  M4 devices: {d} in chains; EQ Eight {d}, Utility {d} mapped; {d} built-ins skipped:\n", .{ T.devices, T.eq8_imported, T.utility_imported, T.builtins_skipped });
+    const Ctx = struct {
+        vals: []const usize,
+        pub fn lessThan(c: @This(), a: usize, b: usize) bool {
+            return c.vals[a] > c.vals[b];
+        }
+    };
+    skipped.sort(Ctx{ .vals = skipped.values() });
+    for (skipped.keys()[0..@min(25, skipped.count())], skipped.values()[0..@min(25, skipped.count())]) |k, v| std.debug.print("    {s} ×{d}\n", .{ k, v });
     try std.testing.expectEqual(@as(usize, 0), total.plugin_state_errors);
 }
