@@ -2844,3 +2844,21 @@ test "UX audit F9: a press just outside a compact header button still hits it" {
     try f.click(.{ .mute = tr }, .{});
     gpa.free(try f.frame(.{}));
 }
+
+test "UX audit F11: a newly installed project starts without the old project's id-keyed view state" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .auto_toggle = tr }, .{});
+    try f.click(.{ .track_header = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.auto_open.contains(tr));
+    try testing.expect(f.v.sel_track != null);
+    f.v.forgetProject();
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.auto_open.contains(tr));
+    try testing.expect(f.v.sel_track == null);
+    try testing.expectEqual(@as(f32, 0), f.v.scroll_y);
+}

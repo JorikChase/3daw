@@ -653,6 +653,41 @@ pub const View = struct {
 
     /// Select a track, show its devices, and scroll it into view (⌘K track rows, MCP). The
     /// row is centred when it is off-screen; nothing scrolls when it is already fully visible.
+    /// A different project was installed (open, new, .als import). Its ids restart at 1, so
+    /// view state keyed by ids (open automation strips, folded groups, track heights, device
+    /// widths, selections) would land on unrelated tracks of the new project (UX audit F11:
+    /// opening a set showed the previous set's automation strip on its first track). Layout
+    /// sizes the user chose (header width, bottom height, zoom) stay.
+    pub fn forgetProject(v: *View) void {
+        v.auto_open.clearRetainingCapacity();
+        v.folded.clearRetainingCapacity();
+        v.track_hs.clearRetainingCapacity();
+        v.dev_w.clearRetainingCapacity();
+        v.sel_track = null;
+        v.sel_clip = null;
+        v.sel_band = null;
+        v.sel_device = null;
+        v.sel_shape = null;
+        v.sel_point = null;
+        v.sel_mod = null;
+        v.sel_lane = null;
+        v.sel_auto_point = null;
+        v.rack_revealed = null;
+        v.rack_track = null;
+        v.scroll_x = 0;
+        v.scroll_y = 0;
+        v.rack_scroll = 0;
+        v.drag = .none;
+        v.hover = .none;
+        v.focus = .none;
+        v.focus_visible = false;
+        v.pr.clip = null;
+        v.pr.sel_clip = null;
+        v.pr.sel.clearRetainingCapacity();
+        v.pr.centred_for = null;
+        if (v.bottom == .piano) v.bottom = .devices;
+    }
+
     pub fn revealTrack(v: *View, p: *const core.Project, id: Id) bool {
         const ti = p.trackIndex(id) orelse return false;
         v.sel_track = id;

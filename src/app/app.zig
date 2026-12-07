@@ -631,6 +631,8 @@ pub const App = struct {
         // builds still reading the old store).
         app.summaries.reset();
         if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity();
+        // ids restart in the new project: drop view state keyed by the old ones (UX audit F11)
+        if (app.win) |w| if (@hasField(ui.Window, "view")) w.view.forgetProject();
         app.engine.transport(.{ .set_loop = app.loop }) catch {};
         app.syncPanels();
         // From here the swap is done and must not fail. If the publish fails, the old graph keeps
