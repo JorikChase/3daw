@@ -406,11 +406,15 @@ test "scanner: child processes, crash → blocklist, cache reused" {
     const none: []const []const u8 = &.{};
     var cat = try scanner.Scanner.scan(gpa, .{ .cache_path = cache, .vst3_dirs = none, .clap_dirs = none, .au = false, .extra = &extra, .timeout_ms = 10_000 });
     defer cat.deinit();
-    try testing.expectEqual(@as(usize, 1), cat.plugins.items.len);
+    try testing.expectEqual(@as(usize, 2), cat.plugins.items.len); // delay-gain + the M4 test synth
     const p = cat.plugins.items[0];
     try testing.expectEqualStrings("com.3daw.test.delay-gain", p.uid);
     try testing.expectEqual(@as(u32, 2), p.n_in);
     try testing.expect(!p.is_instrument);
+    const syn = cat.plugins.items[1];
+    try testing.expectEqualStrings("com.3daw.test.synth", syn.uid);
+    try testing.expect(syn.is_instrument);
+    try testing.expectEqual(@as(u32, 0), syn.n_in);
     try testing.expectEqual(@as(usize, 2), cat.blocked.items.len);
     var saw_crash = false;
     for (cat.blocked.items) |b| if (std.mem.indexOf(u8, b.path, "crash-me") != null) {
@@ -438,6 +442,8 @@ const Installed = struct {
     const surge_vst3 = "/Library/Audio/Plug-Ins/VST3/Surge XT Effects.vst3";
     const surge_clap = "/Library/Audio/Plug-Ins/CLAP/Surge XT Effects.clap";
     const ozone = "/Library/Audio/Plug-Ins/VST3/Ozone 12 Maximizer.vst3";
+    const surge_synth_vst3 = "/Library/Audio/Plug-Ins/VST3/Surge XT.vst3";
+    const surge_synth_clap = "/Library/Audio/Plug-Ins/CLAP/Surge XT.clap";
 
     /// One crash-safe scan of the handful of plugins the tests use.
     fn get() ?*scanner.Catalog {
@@ -445,13 +451,13 @@ const Installed = struct {
         tried = true;
         cache = std.fmt.bufPrint(&cache_buf, "/tmp/3daw-wsp-test-{d}/installed.json", .{sys.getpid()}) catch return null;
         const none: []const []const u8 = &.{};
-        var extra: [3]scanner.Extra = undefined;
+        var extra: [5]scanner.Extra = undefined;
         var n: usize = 0;
-        for ([_]struct { T.Format, []const u8 }{ .{ .vst3, surge_vst3 }, .{ .clap, surge_clap }, .{ .vst3, ozone } }) |x| if (sys.exists(x[1])) {
+        for ([_]struct { T.Format, []const u8 }{ .{ .vst3, surge_vst3 }, .{ .clap, surge_clap }, .{ .vst3, ozone }, .{ .vst3, surge_synth_vst3 }, .{ .clap, surge_synth_clap } }) |x| if (sys.exists(x[1])) {
             extra[n] = .{ .format = x[0], .path = x[1] };
             n += 1;
         };
-        const au_ids = [_][]const u8{ "aufx:SFXT:VmbA", "aufx:dely:appl" };
+        const au_ids = [_][]const u8{ "aufx:SFXT:VmbA", "aufx:dely:appl", "aumu:SgXT:VmbA" };
         cat = scanner.Scanner.scan(std.heap.c_allocator, .{ .cache_path = cache, .vst3_dirs = none, .clap_dirs = none, .au = juce.api() != null, .au_filter = &au_ids, .extra = extra[0..n] }) catch return null;
         return &cat.?;
     }
@@ -688,4 +694,116 @@ test "full scan of the standard locations (opt-in: TDAW_TEST_FULL_SCAN=1)" {
         for (cat.blocked.items) |b| std.debug.print("    blocked [{s}] {s}: {s}\n", .{ @tagName(b.format), b.path, b.reason });
         try testing.expect(cat.plugins.items.len > 0);
     }
+}
+
+// ------------------------------------------------------------------ M4: instruments + notes
+
+fn synthInfo() T.Info {
+    return .{ .format = .clap, .uid = "com.3daw.test.synth", .name = "3DAW Test Synth", .path = opts.testplug, .is_instrument = true, .n_in = 0 };
+}
+
+/// Renders `len` frames of an instrument (no input) with note events at absolute offsets, in
+/// chunks of `chunk` frames (0 = uneven 700/300 like `render`).
+fn renderNotes(gpa: std.mem.Allocator, inst: *host_m.Instance, notes: []const T.NoteEvent, len: usize, chunk: usize) !Render {
+    const out: Render = .{ .l = try gpa.alloc(f32, len), .r = try gpa.alloc(f32, len) };
+    var pos: usize = 0;
+    var k: usize = 0;
+    var buf: [64]T.NoteEvent = undefined;
+    while (pos < len) : (k += 1) {
+        const n = @min(len - pos, if (chunk > 0) chunk else if (k % 3 == 0) @as(usize, 700) else 300);
+        var m: usize = 0;
+        for (notes) |e| if (e.offset >= pos and e.offset < pos + n) {
+            buf[m] = e;
+            buf[m].offset = @intCast(e.offset - pos);
+            m += 1;
+        };
+        const outs = [_][]f32{ out.l[pos..][0..n], out.r[pos..][0..n] };
+        inst.processEvents(&.{}, &outs, @intCast(n), .{ .notes = buf[0..m] });
+        pos += n;
+    }
+    return out;
+}
+
+const test_notes = [_]T.NoteEvent{
+    .{ .offset = 1000, .kind = .on, .key = 69, .note_id = 1, .value = 1 },
+    .{ .offset = 3000, .kind = .on, .key = 60, .note_id = 2, .value = 0.5 },
+    .{ .offset = 3000, .kind = .expr, .key = 60, .note_id = 2, .expr = @intFromEnum(T.NoteExpr.tuning), .value = 12 },
+    .{ .offset = 5000, .kind = .off, .key = 69, .note_id = 1 },
+    .{ .offset = 9000, .kind = .off, .key = 60, .note_id = 2 },
+};
+
+test "M4 clap: test synth plays notes sample-accurately; sandbox and any chunking are bit-identical" {
+    const gpa = testing.allocator;
+    var inst = try host_m.loadInfo(gpa, synthInfo(), SR, BLOCK, .{ .offline = true });
+    defer inst.deinit();
+    try testing.expectEqual(@as(u32, 0), inst.n_in);
+    const a = try renderNotes(gpa, inst, &test_notes, 12000, 0);
+    defer a.deinit(gpa);
+    try testing.expectEqual(@as(?usize, 1000), a.firstAbove(0));
+    try testing.expectEqual(@as(f32, 0.25), a.l[1000]); // cosine start × velocity 1 × 0.25
+    for (a.l[9000..]) |x| try testing.expectEqual(@as(f32, 0), x);
+    // the tuned note (+12 st on key 60 = 523.25 Hz) — count zero crossings over 5000..9000
+    var zc: usize = 0;
+    for (a.l[5001..9000], a.l[5000..8999]) |x, y| zc += @intFromBool((x >= 0) != (y >= 0));
+    const hz = @as(f64, @floatFromInt(zc)) / 2 / (4000.0 / SR);
+    try testing.expect(@abs(hz - 523.25) < 15);
+
+    var inst2 = try host_m.loadInfo(gpa, synthInfo(), SR, BLOCK, .{ .offline = true });
+    defer inst2.deinit();
+    const b = try renderNotes(gpa, inst2, &test_notes, 12000, 4096);
+    defer b.deinit(gpa);
+    try expectSame(a.l, b.l, 0);
+    try expectSame(a.r, b.r, 0);
+
+    var sb = try host_m.loadInfo(gpa, synthInfo(), SR, BLOCK, .{ .offline = true, .sandbox = true });
+    defer sb.deinit();
+    const c = try renderNotes(gpa, sb, &test_notes, 12000, 0);
+    defer c.deinit(gpa);
+    try expectSame(a.l, c.l, 0);
+}
+
+/// RMS of x[a..b].
+fn rms(x: []const f32, a: usize, b: usize) f64 {
+    var acc: f64 = 0;
+    for (x[a..b]) |v| acc += @as(f64, v) * v;
+    return @sqrt(acc / @as(f64, @floatFromInt(b - a)));
+}
+
+// Surge XT's init patch has per-voice analog drift (random), so two renders never match bit for
+// bit, whatever the chunking. Tolerant golden (A8: a device may set its own threshold): the note
+// starts within a few Surge blocks of its event, sustains, and is gone after release; the level
+// over 0.1..0.5 s agrees within 1 dB across chunkings.
+test "M4 installed: Surge XT (instrument) plays notes as CLAP, VST3 and AU; chunking does not change the sound" {
+    const quiet = Quiet.begin();
+    defer quiet.end();
+    const gpa = testing.allocator;
+    const notes = [_]T.NoteEvent{
+        .{ .offset = 0, .kind = .on, .key = 60, .note_id = 1, .value = 0.9 },
+        .{ .offset = 2048, .kind = .on, .key = 67, .note_id = 2, .value = 0.7 },
+        .{ .offset = 24000, .kind = .off, .key = 60, .note_id = 1 },
+        .{ .offset = 30000, .kind = .off, .key = 67, .note_id = 2 },
+    };
+    var found: usize = 0;
+    for ([_]T.Format{ .clap, .vst3, .au }) |f| {
+        const info = Installed.find(f, "Surge XT") orelse continue;
+        found += 1;
+        try testing.expect(info.is_instrument);
+        var x = try host_m.loadInfo(gpa, info, SR, BLOCK, .{ .offline = true });
+        defer x.deinit();
+        const r1 = try renderNotes(gpa, x, &notes, 48000, BLOCK);
+        defer r1.deinit(gpa);
+        var y = try host_m.loadInfo(gpa, info, SR, BLOCK, .{ .offline = true });
+        defer y.deinit();
+        const r2 = try renderNotes(gpa, y, &notes, 48000, 0);
+        defer r2.deinit(gpa);
+        const l1 = 20 * @log10(rms(r1.l, 4800, 24000));
+        const l2 = 20 * @log10(rms(r2.l, 4800, 24000));
+        const first = r1.firstAbove(0.0001) orelse return error.NoOutput;
+        std.debug.print("  Surge XT [{s}] io {d}->{d} peak {d:.3}, first sound at {d}, level {d:.2} / {d:.2} dB (block {d} / uneven)\n", .{ @tagName(f), x.n_in, x.n_out, r1.peak(), first, l1, l2, BLOCK });
+        try testing.expect(r1.peak() > 0.01);
+        try testing.expect(first < 128);
+        try testing.expect(@abs(l1 - l2) < 1);
+        try testing.expect(rms(r1.l, 46000, 48000) < 0.01 * rms(r1.l, 4800, 24000)); // released
+    }
+    if (found == 0) return error.SkipZigTest;
 }

@@ -28,6 +28,7 @@ pub const Offline = engine.Offline;
 pub const PluginLoader = graph.PluginLoader;
 pub const plugins = graph.plugins;
 pub const automation = @import("automation.zig");
+pub const midi = graph.midi;
 
 test {
     _ = graph;
@@ -35,6 +36,7 @@ test {
     _ = record;
     _ = src;
     _ = automation;
+    _ = midi;
     _ = engine;
     _ = @import("tests.zig");
 }

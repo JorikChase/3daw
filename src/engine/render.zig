@@ -11,6 +11,8 @@ const graph = @import("graph.zig");
 const src = @import("src.zig");
 const auto = @import("automation.zig");
 const max_shaper_ovr = 8;
+const NoteEvent = graph.plugins.types.NoteEvent;
+const max_note_events = 512;
 const no_grid = std.math.minInt(i64);
 
 const Graph = graph.Graph;
@@ -84,6 +86,8 @@ pub const TrackState = struct {
     env: f32 = 0,
     /// M3 plugin targets: the last value / mod amount sent per (plugin, param), for thinning.
     psent: [max_psent]PSent = @splat(.{}),
+    /// M4: notes sounding on this track's instrument.
+    midi: graph.midi.State = .{},
 };
 
 const max_psent = 32;
@@ -126,6 +130,15 @@ pub const Renderer = struct {
     gbuf: [2][max_block]f32 = undefined,
     pev: [64]graph.plugins.types.ParamEvent = undefined,
     mev: [64]graph.plugins.types.ModEvent = undefined,
+    /// M4: this segment's note events for the track being rendered (offsets from the segment
+    /// start), the slice for the current chain chunk, and live input drained once per `process`.
+    nseg: [max_note_events]NoteEvent = undefined,
+    nseg_n: usize = 0,
+    nchunk: [max_note_events]NoteEvent = undefined,
+    live: [256]NoteEvent = undefined,
+    live_n: usize = 0,
+    /// Live MIDI input (CoreMIDI thread → here); monitored on armed MIDI tracks.
+    midi_in: ?*graph.midi.Ring = null,
 
     /// Heap-allocate (the state pool is ~6 MiB) and touch every page now, not on the audio thread.
     pub fn create(gpa: std.mem.Allocator, sample_rate: f64) !*Renderer {
@@ -151,6 +164,9 @@ pub const Renderer = struct {
         r.mods_graph = null;
         r.mod_g0 = 0;
         r.env = @splat(0);
+        r.nseg_n = 0;
+        r.live_n = 0;
+        r.midi_in = null;
         @memset(std.mem.sliceAsBytes(&r.alt), 0);
         @memset(std.mem.sliceAsBytes(&r.dry), 0);
         return r;
@@ -175,6 +191,14 @@ pub const Renderer = struct {
         std.debug.assert(out_l.len == out_r.len and out_l.len <= max_block);
         if (r.last_bpm != g.bpm) r.graphChanged(g);
         const n = out_l.len;
+        r.live_n = 0;
+        if (r.midi_in) |q| while (r.live_n < r.live.len) {
+            const m = q.pop() orelse break;
+            if (graph.midi.liveEvent(m)) |e| {
+                r.live[r.live_n] = e;
+                r.live_n += 1;
+            }
+        };
         var off: usize = 0;
         while (off < n) {
             var seg = n - off;
@@ -188,6 +212,7 @@ pub const Renderer = struct {
                 }
             }
             r.segment(g, out_l[off..][0..seg], out_r[off..][0..seg]);
+            r.live_n = 0; // live input goes to the first segment only
             if (r.playing) r.pos += @intCast(seg);
             if (wrap_to) |w| r.pos = w;
             off += seg;
@@ -212,6 +237,18 @@ pub const Renderer = struct {
                 st.ramp_left = 0;
                 for (&st.eqs) |*e| e.id = 0;
                 st.psent = @splat(.{});
+                st.midi = .{};
+            }
+            r.nseg_n = 0;
+            if (t.instrument != null) {
+                r.nseg_n = graph.midi.schedule(&st.midi, .{ .notes = t.notes, .mpe = t.mpe, .expr = t.expr }, r.playing, r.pos, n, &r.nseg);
+                if (t.midi_armed and r.live_n > 0) {
+                    for (r.live[0..r.live_n]) |e| if (r.nseg_n < r.nseg.len) {
+                        r.nseg[r.nseg_n] = e;
+                        r.nseg_n += 1;
+                    };
+                    graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
+                }
             }
             @memset(bl, 0);
             @memset(br, 0);
@@ -318,8 +355,9 @@ pub const Renderer = struct {
                     const or_ = r.alt[1][0..n];
                     const ins = [2][]const f32{ bl, br };
                     const outs = [2][]f32{ ol, or_ };
-                    const ev = if (ovr != null) r.pluginEvents(t, st, i, pr.box, x0) else graph.plugins.types.Events{};
-                    if (ev.params.len + ev.mods.len > 0)
+                    var ev = if (ovr != null) r.pluginEvents(t, st, i, pr.box, x0) else graph.plugins.types.Events{};
+                    if (t.instrument == i and r.nseg_n > 0) ev.notes = r.chunkNotes(x0 - r.pos, n);
+                    if (ev.params.len + ev.mods.len + ev.notes.len > 0)
                         pr.box.inst.processEvents(&ins, &outs, @intCast(n), ev)
                     else
                         pr.box.inst.process(&ins, &outs, @intCast(n));
@@ -363,6 +401,19 @@ pub const Renderer = struct {
             }
         }
         return .{ .params = r.pev[0..np], .mods = r.mev[0..nm] };
+    }
+
+    /// The segment's note events inside [seg_off, seg_off + n), re-based to the chunk.
+    fn chunkNotes(r: *Renderer, seg_off: i64, n: usize) []const NoteEvent {
+        var k: usize = 0;
+        const lo: i64 = @max(0, seg_off);
+        const hi = lo + @as(i64, @intCast(n));
+        for (r.nseg[0..r.nseg_n]) |e| if (e.offset >= lo and e.offset < hi) {
+            r.nchunk[k] = e;
+            r.nchunk[k].offset = @intCast(e.offset - lo);
+            k += 1;
+        };
+        return r.nchunk[0..k];
     }
 
     fn psentFor(st: *TrackState, box: *const graph.PluginBox, param: u32) ?*PSent {

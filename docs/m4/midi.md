@@ -83,3 +83,27 @@ one undo step.
 
 ## Status
 (kept current below)
+
+### Step 1 — core (done)
+Model, 16 commands, undo (multi-note drags coalesce), project file v4, collab schema (`midi_clip`,
+`note` kinds; libcollab KINDS/SUBS/order lists), fuzz covers every new variant, MCP names
+(`midi_clip_*`, `note_*`, `instrument_set`, `track_set_kind`, `track_set_mpe`).
+
+### Step 2 — engine (done)
+- `plugins.types.NoteEvent` + `Events.notes`; `toMidi` (MPE mapping). CLAP host merges note /
+  note-expression / MIDI events with param events by time. JUCE: notes become timed MIDI in the
+  existing `tdaw_plugin_process_events` (no ABI change); a note's MPE expression goes out before its
+  note-on. Sandbox: notes in the shared header (magic bumped).
+- `src/engine/midi.zig`: `compileNotes`, `schedule` (pure function of song position + sounding
+  notes), live-input `Ring`. Renderer sends the segment's events to the instrument (chain index of
+  the flagged device) and slices them per automation chunk.
+- Test synth `com.3daw.test.synth` in `libtdaw_testplug.dylib` (cosine-phase sine voices, exact
+  note-off, tuning/pan expressions, raw MIDI).
+- Goldens: engine render vs analytic reference ≤ −120 dBFS (it is bit-exact), realtime odd blocks ==
+  offline, sandbox == in-process; stop / live-input monitoring test; plugins: test synth onsets +
+  chunking + sandbox bit-exact; **Surge XT** instrument plays through CLAP, VST3 and AU (tolerant:
+  its init patch has random drift, so level within 1 dB, onset < 128 samples, release).
+- Note: in this overnight session `zig build test` reports engine/plugins/app-flow as failed
+  without a message while the same binaries pass when run directly; untouched `main` shows the
+  same, so it is this session's environment (stdout noise from plugin child processes under
+  macOS privacy limits), not the change.

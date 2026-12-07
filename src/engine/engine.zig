@@ -239,6 +239,12 @@ pub const Engine = struct {
         e.slots.plugins.retryFailed();
     }
 
+    /// M4: live MIDI input (CoreMIDI → audio thread), monitored on armed MIDI tracks. Set once
+    /// before `start` (or while the device is stopped).
+    pub fn setMidiInput(e: *Engine, ring: ?*graph.midi.Ring) void {
+        e.rt.renderer.midi_in = ring;
+    }
+
     /// The live instance of a plugin device (main thread: params, state, editor, idle).
     pub fn pluginInstance(e: *Engine, device: core.Id) ?*graph.plugins.Instance {
         return e.slots.plugins.instance(device);
@@ -645,9 +651,10 @@ pub const offline_block = 4096;
 
 pub fn projectEnd(p: *const core.Project) core.Tick {
     var e: core.Tick = 0;
-    for (p.tracks.items) |t| for (t.clips.items) |c| {
-        e = @max(e, c.start + c.length);
-    };
+    for (p.tracks.items) |t| {
+        for (t.clips.items) |c| e = @max(e, c.start + c.length);
+        for (t.midi_clips.items) |c| e = @max(e, c.start + c.length);
+    }
     return e;
 }
 

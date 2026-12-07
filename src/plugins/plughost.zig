@@ -54,11 +54,12 @@ const Server = struct {
             while (sandbox.ringPop(h)) |p| _ = inst.setParam(p.id, p.value);
             const np = @min(@atomicLoad(u32, &h.n_pev, .acquire), sandbox.ev_cap);
             const nm = @min(@atomicLoad(u32, &h.n_mev, .acquire), sandbox.ev_cap);
+            const nn = @min(@atomicLoad(u32, &h.n_nev, .acquire), sandbox.ev_cap);
             for (0..inst.n_in) |c| ins[c] = s.shm.chan(false, c)[0..frames];
             for (0..inst.n_out) |c| outs[c] = s.shm.chan(true, c)[0..frames];
             s.busy.store(1, .seq_cst);
             if (s.paused.load(.seq_cst) == 0) {
-                inst.processEvents(ins[0..@min(inst.n_in, sandbox.max_ch)], outs[0..@min(inst.n_out, sandbox.max_ch)], frames, .{ .params = h.pev[0..np], .mods = h.mev[0..nm] });
+                inst.processEvents(ins[0..@min(inst.n_in, sandbox.max_ch)], outs[0..@min(inst.n_out, sandbox.max_ch)], frames, .{ .params = h.pev[0..np], .mods = h.mev[0..nm], .notes = h.nev[0..nn] });
             } else for (outs[0..@min(inst.n_out, sandbox.max_ch)]) |o| @memset(o, 0);
             s.busy.store(0, .seq_cst);
             @atomicStore(u32, &h.done_seq, last, .release);

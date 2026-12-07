@@ -93,6 +93,46 @@ pub const EventHeader = extern struct {
     type: u16,
     flags: u32 = 0,
 };
+pub const EVENT_NOTE_ON: u16 = 0;
+pub const EVENT_NOTE_OFF: u16 = 1;
+pub const EVENT_NOTE_EXPRESSION: u16 = 4;
+pub const EVENT_MIDI: u16 = 10;
+pub const EVENT_IS_LIVE: u32 = 1 << 0;
+pub const EventNote = extern struct {
+    header: EventHeader,
+    note_id: i32 = -1,
+    port_index: i16 = 0,
+    channel: i16 = 0,
+    key: i16 = 0,
+    velocity: f64 = 0,
+};
+pub const EventNoteExpression = extern struct {
+    header: EventHeader,
+    expression_id: i32,
+    note_id: i32 = -1,
+    port_index: i16 = 0,
+    channel: i16 = 0,
+    key: i16 = 0,
+    value: f64 = 0,
+};
+pub const EventMidi = extern struct {
+    header: EventHeader,
+    port_index: u16 = 0,
+    data: [3]u8,
+};
+pub const EXT_NOTE_PORTS = "clap.note-ports";
+pub const NOTE_DIALECT_CLAP: u32 = 1 << 0;
+pub const NOTE_DIALECT_MIDI: u32 = 1 << 1;
+pub const NotePortInfo = extern struct {
+    id: clap_id,
+    supported_dialects: u32,
+    preferred_dialect: u32,
+    name: [256]u8,
+};
+pub const PluginNotePorts = extern struct {
+    count: *const fn (p: *const Plugin, is_input: bool) callconv(.c) u32,
+    get: *const fn (p: *const Plugin, index: u32, is_input: bool, info: *NotePortInfo) callconv(.c) bool,
+};
 pub const EVENT_PARAM_VALUE: u16 = 5;
 pub const EVENT_PARAM_MOD: u16 = 6;
 pub const EVENT_PARAM_GESTURE_BEGIN: u16 = 7;
