@@ -107,6 +107,7 @@ D72 **Tune's algorithm is chosen after a large research pass** on neural and sta
 D73 **The 3die theme may ship real 3die assets** (tri-chevron mark, fonts, 3D scenes) from Jorik's own label; their licence is chosen separately from the AGPL code.   — Jorik, 2026-12-07 (design round)
 D74 **Live's shipped theme files may be read** (data, like .als) to measure the Live-style preset's colours; **a session may open a 3DAW-written set in Jorik's Live once**, with computer-use access approved by him at that time, to verify the .als writer.   — Jorik, 2026-12-07 (design round)
 D75 **Session view comes after** built-in device mapping, clip fades, take lanes and automation (ranked by use in Jorik's sets, R18).   — Jorik, 2026-12-07 (design round)
+D76 **Console is the 3DAW default look** (R14 rev 3, look C: framed instrument modules, chamfered frames, a neon per tool, LED-cell data, 7-segment readouts, glowing dials). Terminal and Field ship as built-in themes, and every other preset from D64/D65 (Minimal, 3die, the Arrange + Session / Patterns + Playlist / Edit + Mix workspaces, Alien Studio) is built, each in its own thread. Settles D58's base take.   — Jorik, 2026-12-07, "console but all the other aforementioned presets as well in their own threads"
 
 ## Assumed (default, say if not)
 
