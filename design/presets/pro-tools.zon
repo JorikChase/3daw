@@ -1,0 +1,333 @@
+// R20 proposal: "Edit + Mix" workspace preset and palette (Pro Tools-style topology), D27/D60/D64.
+// Status: PROPOSAL for the grill. Nothing here is loaded by the app yet; the schema is a draft that
+// R18 (Live) and R19 (FL Studio) presets should share (see docs/research/R20-pro-tools.md §5).
+//
+// Provenance (D6/D44/D60): topology, workflow, roles and key map are taken from Avid's public
+// Pro Tools Reference Guide / Shortcuts Guide 2024.10–2025.10 (page refs in the doc). Every colour
+// and every pixel value below was chosen by hand in this repo for the ROLE Avid names (e.g.
+// "solo = yellow", "mute = orange", "pre-fader send = blue"); none was sampled from Pro Tools
+// screenshots or files. Avid publishes no hex values and no pixel sizes.
+//
+// Three parts, loadable separately: `workspaces` (D27 area trees), `editing` (edit-model defaults
+// the preset switches on), `keymap`, and `palette` (a theme in R14 §5.2 terms, extends 3DAW Default).
+.{
+    .preset = .{
+        .id = "edit-mix",
+        .label = "Edit + Mix", // neutral name (R14 §7.4); "Pro Tools-style" only in docs (open question Q-L1)
+        .family = "pro-tools",
+        .schema = 1,
+        .extends = "builtin:3daw-default",
+        .theme = "edit-mix-dark", // the palette below; any theme may be combined with this layout
+    },
+
+    // ------------------------------------------------------------------ workspaces (D27 areas)
+    // Pro Tools has two main windows that never share the screen by default; Cmd+= flips them.
+    // We model each as a workspace tab; `toggle_group` makes one key cycle between them.
+    // Sizes: fractions of the parent, or fixed pt (`.pt`). `editor` = D27 editor type.
+    .workspaces = .{
+        .{
+            .id = "edit",
+            .label = "Edit",
+            .toggle_group = "edit-mix",
+            .root = .{
+                .split = .vertical,
+                .children = .{
+                    .{
+                        .editor = "toolbar",
+                        .pt = 52,
+                        .config = .{
+                            // left → right, user-reorderable (Pro Tools: Cmd-drag toolbar blocks)
+                            .blocks = .{ "edit_modes", "edit_tools", "zoom", "counters", "edit_selection", "grid_nudge", "status", "transport_mini", "meters_out" },
+                            .presets = .{ "minimal", "all" },
+                        },
+                    },
+                    .{ .editor = "universe", .pt = 40, .hidden = true }, // overview strip (Opt+7)
+                    .{
+                        .split = .horizontal,
+                        .children = .{
+                            .{
+                                .split = .vertical,
+                                .pt = 180,
+                                .collapsible = true,
+                                .children = .{
+                                    .{ .editor = "track_list", .fraction = 0.62 }, // show/hide, reorder, drag to hide
+                                    .{ .editor = "group_list", .fraction = 0.38 }, // a–z group ids
+                                },
+                            },
+                            .{
+                                .editor = "arrangement",
+                                .fill = true,
+                                .config = .{
+                                    .rulers = .{ "markers", "bars_beats", "min_sec", "tempo", "meter" }, // order = top→bottom
+                                    .main_timebase = "bars_beats",
+                                    .header_columns = .{ "color", "name_controls", "io", "inserts_a_e", "sends_a_e", "comments" },
+                                    .header_columns_available = .{ "color", "name_controls", "comments", "instrument", "inserts_a_e", "inserts_f_j", "sends_a_e", "sends_f_j", "io", "object", "realtime_properties", "marker_controls", "collaboration" },
+                                    .track_height = "medium",
+                                    .track_view = "waveform",
+                                    .playlists_view = false,
+                                    .session_type = "linear", // no scene grid in this workspace
+                                },
+                            },
+                            .{ .editor = "clip_list", .pt = 200, .collapsible = true },
+                        },
+                    },
+                    // Pro Tools docks ONE of MIDI Editor / Clip Effects / ARA editor at the bottom.
+                    .{ .editor = "dock", .pt = 240, .collapsed = true, .config = .{ .tabs = .{ "piano_roll", "clip_fx", "pitch_editor" } } },
+                },
+            },
+        },
+        .{
+            .id = "mix",
+            .label = "Mix",
+            .toggle_group = "edit-mix",
+            .root = .{
+                .split = .horizontal,
+                .children = .{
+                    .{
+                        .split = .vertical,
+                        .pt = 180,
+                        .collapsible = true,
+                        .children = .{
+                            .{ .editor = "track_list", .fraction = 0.62 },
+                            .{ .editor = "group_list", .fraction = 0.38 },
+                        },
+                    },
+                    .{
+                        .editor = "mixer",
+                        .fill = true,
+                        .config = .{
+                            // top → bottom. Order is our proposal: Avid does not list it in text (R20 §1.3).
+                            .strip_sections = .{ "inserts_a_e", "inserts_f_j", "sends_a_e", "sends_f_j", "io", "automation_mode", "group", "pan", "buttons", "fader_meter", "name", "color", "comments" },
+                            .strip_sections_on = .{ "inserts_a_e", "sends_a_e", "io", "automation_mode", "group", "pan", "buttons", "fader_meter", "name", "color" },
+                            .strip_width = "normal", // normal | narrow (Cmd+Opt+M)
+                            .pan_control = "knob", // knob in Mix, pop-up slider in Edit
+                            .fader_max_db = 12,
+                            .vca_strips = true,
+                            .folder_strips = true,
+                        },
+                    },
+                },
+            },
+        },
+        // Floating windows Pro Tools keeps outside the two main ones. In 3DAW they are areas that
+        // open as an overlay area (D27 maximise semantics) or can be docked by the user.
+        .{ .id = "midi", .label = "MIDI", .floating = true, .root = .{ .editor = "piano_roll", .fill = true } },
+        .{ .id = "score", .label = "Score", .floating = true, .root = .{ .editor = "score", .fill = true } }, // gap: 3DAW has no score editor
+        .{ .id = "memory_locations", .label = "Memory Locations", .floating = true, .root = .{ .editor = "markers_list", .fill = true } },
+        .{ .id = "transport", .label = "Transport", .floating = true, .root = .{ .editor = "transport", .fill = true } },
+        .{ .id = "big_counter", .label = "Big Counter", .floating = true, .root = .{ .editor = "counter", .fill = true } },
+        .{ .id = "io_setup", .label = "I/O Setup", .floating = true, .root = .{ .editor = "io_setup", .fill = true, .config = .{ .pages = .{ "input", "output", "bus", "insert", "hw_insert_delay" } } } },
+        .{ .id = "workspace_browser", .label = "Workspace", .floating = true, .root = .{ .editor = "browser", .fill = true } },
+    },
+
+    // Window configurations (Pro Tools: up to 99, keypad ". n *" recalls). In 3DAW: named,
+    // numbered snapshots of workspace + area sizes + per-area display settings. Per user, or saved
+    // into the project when the user chooses (tokens.json area rule 7).
+    .window_configurations = .{ .max = 99, .recall_key = "numpad . <n> *", .store_key = "numpad . <n> /", .stores = .{ "layout", "display_settings", "zoom" } },
+
+    // ------------------------------------------------------------------ editing model defaults
+    .editing = .{
+        .edit_mode = "slip", // shuffle | slip | spot | grid_absolute | grid_relative
+        .snap_to_grid_overlay = false, // Pro Tools "Snap to Grid" while in Shuffle/Slip/Spot
+        .grid = "1/16",
+        .grid_follows_main_timebase = true,
+        .nudge = "1 frame", // a time value; unit follows main timebase unless set
+        .smart_tool = true,
+        .smart_tool_zones = .{
+            // within a clip, fractions of clip height / pt from edges
+            .selector = "upper_half_middle",
+            .grabber = "lower_half_middle",
+            .trim = .{ .edge_pt = 8 },
+            .fade = .{ .edge_pt = 12, .top_fraction = 0.25 },
+            .crossfade = .{ .boundary_pt = 8, .bottom_fraction = 0.25 },
+        },
+        .link_timeline_and_edit_selection = true,
+        .link_track_and_edit_selection = true,
+        .insertion_follows_playback = false,
+        .tab_to_transients = false,
+        .keyboard_focus = "commands", // commands | clip_list | group_list
+        .track_heights_pt = .{ .micro = 16, .mini = 22, .small = 34, .medium = 56, .large = 88, .jumbo = 140, .extreme = 280 }, // ours; Avid gives names only
+        .clip_gain_line = false,
+        .clip_gain_info = true,
+        .default_fade = .{ .shape = "standard", .slope = "equal_power", .crossfade_link = "equal_power", .placement = "centered" },
+        .automation_modes = .{ "off", "read", "touch", "latch", "touch_latch", "write", "trim" },
+        .playlist_naming = "{track}.{nn}",
+    },
+
+    // ------------------------------------------------------------------ key map (Mac)
+    // Pro Tools-style bindings; only active in this preset. `cmdfocus:` = only with Commands
+    // keyboard focus on (single keys). Action ids are 3DAW command-palette ids (D32), most do
+    // not exist yet: `gap = true` marks those (R20 §7 gap list).
+    .keymap = .{
+        .{ .key = "cmd+=", .action = "workspace.toggle_group:edit-mix" },
+        .{ .key = "ctrl+=", .action = "workspace.open:midi" },
+        .{ .key = "f1", .action = "edit.mode:shuffle", .gap = true },
+        .{ .key = "f2", .action = "edit.mode:slip", .gap = true },
+        .{ .key = "f3", .action = "edit.mode:spot", .gap = true },
+        .{ .key = "f4", .action = "edit.mode:grid", .gap = true },
+        .{ .key = "`", .action = "edit.mode.cycle", .gap = true },
+        .{ .key = "f5", .action = "tool:zoomer", .gap = true },
+        .{ .key = "f6", .action = "tool:trim", .gap = true },
+        .{ .key = "f7", .action = "tool:selector", .gap = true },
+        .{ .key = "f8", .action = "tool:grabber", .gap = true },
+        .{ .key = "f9", .action = "tool:scrubber", .gap = true },
+        .{ .key = "f10", .action = "tool:pencil", .gap = true },
+        .{ .key = "f6+f7", .action = "tool:smart", .gap = true },
+        .{ .key = "esc", .action = "tool.cycle", .gap = true },
+        .{ .key = "cmd+e", .action = "clip.separate", .gap = true },
+        .{ .key = "cmdfocus:b", .action = "clip.separate", .gap = true },
+        .{ .key = "cmd+h", .action = "clip.heal", .gap = true },
+        .{ .key = "cmd+d", .action = "edit.duplicate" },
+        .{ .key = "opt+r", .action = "edit.repeat", .gap = true },
+        .{ .key = "cmd+t", .action = "clip.trim_to_selection", .gap = true },
+        .{ .key = "cmdfocus:a", .action = "clip.trim_start_to_cursor", .gap = true },
+        .{ .key = "cmdfocus:s", .action = "clip.trim_end_to_cursor", .gap = true },
+        .{ .key = "cmdfocus:d", .action = "clip.fade_from_start", .gap = true },
+        .{ .key = "cmdfocus:g", .action = "clip.fade_to_end", .gap = true },
+        .{ .key = "cmdfocus:f", .action = "clip.crossfade_default", .gap = true },
+        .{ .key = "cmd+f", .action = "clip.fades_dialog", .gap = true },
+        .{ .key = "cmd+m", .action = "clip.mute" },
+        .{ .key = "cmd+l", .action = "clip.lock", .gap = true },
+        .{ .key = "opt+shift+3", .action = "clip.consolidate", .gap = true },
+        .{ .key = "cmd+u", .action = "clip.strip_silence", .gap = true },
+        .{ .key = "cmd+opt+l", .action = "clip.loop", .gap = true },
+        .{ .key = "cmd+opt+g", .action = "clip.group", .gap = true },
+        .{ .key = "numpad +", .action = "edit.nudge_later", .gap = true },
+        .{ .key = "numpad -", .action = "edit.nudge_earlier", .gap = true },
+        .{ .key = "cmdfocus:.", .action = "edit.nudge_later", .gap = true },
+        .{ .key = "cmdfocus:,", .action = "edit.nudge_earlier", .gap = true },
+        .{ .key = "ctrl+\\", .action = "playlist.new", .gap = true },
+        .{ .key = "cmd+ctrl+\\", .action = "playlist.duplicate", .gap = true },
+        .{ .key = "shift+down", .action = "playlist.next", .gap = true },
+        .{ .key = "shift+up", .action = "playlist.previous", .gap = true },
+        .{ .key = "opt+shift+up", .action = "playlist.copy_selection_to_target", .gap = true },
+        .{ .key = "opt+shift+down", .action = "playlist.copy_selection_to_new", .gap = true },
+        .{ .key = "cmd+shift+up", .action = "playlist.cycle_selection_previous", .gap = true },
+        .{ .key = "cmd+shift+down", .action = "playlist.cycle_selection_next", .gap = true },
+        .{ .key = "shift+s", .action = "playlist.solo_lane", .gap = true },
+        .{ .key = "ctrl+-", .action = "track.view.toggle_waveform_volume", .gap = true },
+        .{ .key = "ctrl+shift+=", .action = "view.clip_gain_info", .gap = true },
+        .{ .key = "ctrl+shift+-", .action = "view.clip_gain_line", .gap = true },
+        .{ .key = "ctrl+shift+up", .action = "clip.gain_nudge_up", .gap = true },
+        .{ .key = "ctrl+shift+down", .action = "clip.gain_nudge_down", .gap = true },
+        .{ .key = "ctrl+up", .action = "track.height_up" },
+        .{ .key = "ctrl+down", .action = "track.height_down" },
+        .{ .key = "cmd+]", .action = "zoom.in" },
+        .{ .key = "cmd+[", .action = "zoom.out" },
+        .{ .key = "opt+f", .action = "zoom.selection" },
+        .{ .key = "opt+a", .action = "zoom.session" },
+        .{ .key = "opt+7", .action = "view.universe", .gap = true },
+        .{ .key = "cmd+opt+tab", .action = "edit.tab_to_transients.toggle", .gap = true },
+        .{ .key = "shift+/", .action = "edit.link_timeline_edit_selection", .gap = true },
+        .{ .key = "numpad enter", .action = "marker.add", .gap = true },
+        .{ .key = "cmd+numpad 5", .action = "workspace.open:memory_locations", .gap = true },
+        .{ .key = "cmd+opt+m", .action = "mixer.narrow" },
+        .{ .key = "cmd+shift+n", .action = "track.new" },
+        .{ .key = "cmd+g", .action = "group.new", .gap = true },
+        .{ .key = "cmd+opt+1", .action = "focus:commands", .gap = true },
+        .{ .key = "cmd+opt+2", .action = "focus:clip_list", .gap = true },
+        .{ .key = "cmd+opt+3", .action = "focus:group_list", .gap = true },
+        .{ .key = "space", .action = "transport.play_stop" },
+        .{ .key = "cmd+space", .action = "transport.record" },
+        .{ .key = "numpad 0", .action = "transport.play_stop", .mode = "numpad_transport" },
+        .{ .key = "numpad 3", .action = "transport.record", .mode = "numpad_transport" },
+        .{ .key = "numpad 4", .action = "transport.loop_playback", .mode = "numpad_transport" },
+        // Conflict to settle (R20 Q-L4): D27 uses Ctrl/Cmd+Space for area maximise; Pro Tools uses
+        // Cmd+Space for record. In this preset maximise moves to ctrl+opt+space.
+        .{ .key = "ctrl+opt+space", .action = "area.maximise" },
+    },
+
+    // ------------------------------------------------------------------ palette (theme, R14 §5.2)
+    // Role-faithful, value-original. Neutral mid-dark greys (a touch cooler than 3DAW Default),
+    // light text, colour reserved for state. Track colour shows as a header bar + strip band; clip
+    // body follows track colour (Pro Tools default "Track Color" clip colouring).
+    .palette = .{
+        .name = "edit-mix-dark",
+        .extends = "builtin:3daw-default",
+        .variants = .{"dark"},
+        .color = .{
+            .@"bg.app" = "#202225",
+            .@"surface.inset" = "#1a1c1f", // track lanes background
+            .@"surface.panel" = "#2b2e32", // lists, mixer body
+            .@"surface.raised" = "#363a3f", // track headers, strip sections
+            .@"surface.hover" = "#41454b",
+            .@"line.divider" = "#121315",
+            .@"line.grid" = "#2a2d31", // grid (Grid mode off)
+            .@"line.grid.bar" = "#3b4046",
+            .@"line.grid.active" = "#4a5f7a", // grid while Grid edit mode is on (Avid: two brightness levels)
+            .@"text.primary" = "#e4e6e8",
+            .@"text.secondary" = "#a7abb0",
+            .@"text.dim" = "#6e7378",
+            .accent = "#5a8dee", // edit/selection accent: blue family
+            .@"accent.soft" = "#2a3a55",
+            .@"selection.timeline" = "#5a8dee", // timeline selection markers in the main ruler
+            .@"selection.timeline.armed" = "#e5484d", // same markers when any track is record-armed
+            .@"selection.fill" = "#9ec2ff33", // edit selection over clips (translucent; Avid's exact look unverified)
+            .@"cursor.playback" = "#7fb0ff",
+            .@"cursor.edit" = "#e4e6e8", // blinking in Pro Tools; static here (D36)
+            .@"focus.ring" = "#f0c94a", // keyboard-focused toolbar/list: yellow outline role
+            .@"state.solo" = "#f0c94a",
+            .@"state.mute" = "#f08a3c",
+            .@"state.record" = "#e5484d",
+            .@"state.record.punch" = "#4f86f7",
+            .@"state.input" = "#5fc46a", // input monitoring on
+            .@"state.bypass" = "#4f86f7", // bypassed insert
+            .@"state.bypass.partial" = "#9a6cf0", // multi-mono partly bypassed
+            .@"state.inactive" = "#55595e", // inactive track/insert (text italic)
+            .@"send.pre" = "#4f86f7",
+            .@"auto.off" = "#a7abb0",
+            .@"auto.read" = "#5fc46a",
+            .@"auto.write" = "#e5484d", // touch, latch, touch/latch, write
+            .@"auto.trim" = "#f0c94a",
+            .@"auto.has_data" = "#f08a3c", // view selector text when the param is automated
+            .automation = "#e8ecf0", // breakpoint line (neutral; lane colour = role above)
+            .@"marker.default" = "#f2b233", // amber
+            .@"marker.line" = "#f2b23399",
+            .@"ruler.tempo_event" = "#5fc46a",
+            .@"ruler.meter_event" = "#f0c94a",
+            .@"playlist.has_alternates" = "#4f86f7",
+            .@"playlist.target_not_main" = "#f08a3c",
+            .@"comp.promote" = "#5fc46a",
+            .@"clip.offline" = "#7fb5d6",
+            .@"warp.out_of_range" = "#e5484d",
+            .@"meter.0dbfs.mark" = "#5fc46a",
+            .@"meter.clip.internal" = "#f0c94a", // >0 dBFS on a float bus: warning only
+            .@"meter.clip.output" = "#e5484d",
+        },
+        .meter = .{
+            .stops = .{
+                .{ .db = -60, .color = "#2f8f4e" },
+                .{ .db = -20, .color = "#5fc46a" }, // "colour break low" (moves with meter type)
+                .{ .db = -6, .color = "#f0c94a" }, // "colour break high"
+                .{ .db = 0, .color = "#e5484d" },
+            },
+            .default_type = "digital_vu",
+            .peak_hold = "3s",
+        },
+        .track_color = .{
+            .palette_size = 96, // Pro Tools Color Palette size; we reuse our 16 clipColors x 6 tints (proposal)
+            .shows_as = .{ "header_bar_left", "strip_band_under_name", "list_bar_left", "clip_body" },
+            .clip_coloring = "track", // none | track | clip_list | group | marker
+            .header_tint = .{ .brightness = 0.12, .saturation = 0.35 }, // "Apply to channel strip" style tint, off by default
+            .header_tint_on = false,
+        },
+        .waveform = .{ .mode = "clip_colour", .body_from = "clip", .line_from = "text.primary", .rainbow_allowed = true }, // D28/D49: the user can still pick rainbow
+        .type = .{
+            .ui = "Inter",
+            .value = "JetBrains Mono",
+            .counter = .{ .family = "JetBrains Mono", .size = 20, .weight = 500 }, // main counter
+            .big_counter = .{ .size = 64 },
+            .mode_labels = .{ .case = "lower" }, // "read", "waveform", "volume" style selectors
+        },
+        .control = .{
+            .pan = "knob", // Mix; pop-up slider in Edit columns
+            .fader = .{ .cap = "rect", .travel_pt = 180, .scale = .{ 12, 6, 0, -5, -10, -20, -30, -40, -60 } },
+            .insert_slot = .{ .height = 18, .style = "plate" },
+            .send_slot = .{ .height = 18, .style = "plate", .mini_fader = true },
+            .io_selector = .{ .height = 18, .style = "popup_plate" },
+            .track_button = .{ .size = 16, .glyphs = .{ .rec = "dot", .input = "I", .solo = "S", .mute = "M" } },
+            .strip_width = .{ .normal = 76, .narrow = 46 }, // ours; no published values
+        },
+        .shape = .{ .panel = .{ .corner = "square" }, .control = .{ .corner = "round", .size = 2 }, .clip = .{ .corner = "round", .size = 2 } },
+    },
+}

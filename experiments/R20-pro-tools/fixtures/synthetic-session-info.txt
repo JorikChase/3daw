@@ -1,0 +1,70 @@
+# SYNTHETIC: hand-written by R20 from the layout in Avid's Reference Guide (2025.10 p.677-679); not exported by Pro Tools.
+SESSION NAME:	R20 Synthetic
+SAMPLE RATE:	48000.000000
+BIT DEPTH:	24-bit
+SESSION START TIMECODE:	01:00:00:00
+TIMECODE FORMAT:	25 Frame
+# OF AUDIO TRACKS:	3
+# OF AUDIO CLIPS:	5
+# OF AUDIO FILES:	3
+
+
+O N L I N E  F I L E S  I N  S E S S I O N
+Filename                         	Location
+Kick.wav                         	Macintosh HD:Sessions:R20:Audio Files:
+Vox_01.wav                       	Macintosh HD:Sessions:R20:Audio Files:
+
+
+O F F L I N E  F I L E S  I N  S E S S I O N
+Filename                         	Location
+Bass_DI.wav	Macintosh HD:Sessions:R20:Audio Files:
+
+
+O N L I N E  C L I P S  I N  S E S S I O N
+CLIP NAME                    	Source File
+Kick	Kick.wav
+Vox_01-01	Vox_01.wav
+Vox_01-02	Vox_01.wav
+
+
+P L U G - I N S  L I S T I N G
+MANUFACTURER            	PLUG-IN NAME                    	VERSION         	FORMAT          	STEMS                   	NUMBER OF INSTANCES
+Avid                    	EQ3 7-Band                      	25.10.0         	AAX Native      	Mono / Mono             	2
+
+
+T R A C K  L I S T I N G
+TRACK NAME:	Kick
+COMMENTS:	close mic
+USER DELAY:	0 Samples
+STATE: 
+PLUG-INS: 	EQ3 7-Band	
+CHANNEL 	EVENT   	CLIP NAME                     	START TIME    	END TIME      	DURATION      	STATE
+1       	1       	Kick                          	01:00:00:00   	01:00:02:00   	00:00:02:00   	Unmuted
+1       	2       	Kick                          	01:00:04:00   	01:00:06:00   	00:00:02:00   	Muted
+
+
+TRACK NAME:	Vox
+COMMENTS:	
+USER DELAY:	-12 Samples
+STATE: Solo
+PLUG-INS: 	EQ3 7-Band	
+CHANNEL 	EVENT   	CLIP NAME                     	START TIME    	END TIME      	DURATION      	STATE
+1	1	Vox_01-01	01:00:01:12	01:00:03:00	00:00:01:13	Unmuted
+1	2	Vox_01-02	01:00:03:00	01:00:05:00	00:00:02:00	Unmuted
+2	1	Vox_01-01	01:00:01:12	01:00:03:00	00:00:01:13	Unmuted
+
+
+TRACK NAME:	Bass
+COMMENTS:	
+USER DELAY:	0 Samples
+STATE: Inactive Hidden
+PLUG-INS: 
+CHANNEL 	EVENT   	CLIP NAME                     	START TIME    	END TIME      	DURATION      	STATE
+1	1	Bass_DI	01:00:00:00	01:00:08:00	00:00:08:00	Unmuted
+
+
+M A R K E R S  L I S T I N G
+#   	LOCATION     	TIME REFERENCE    	UNITS    	NAME                             	COMMENTS
+1   	01:00:00:00  	0                 	Samples  	Intro	
+2   	01:00:04:00  	192000            	Samples  	Verse	first take
+
