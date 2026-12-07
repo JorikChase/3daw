@@ -2085,6 +2085,9 @@ const Long = struct {
     store_owned: bool = false,
     path: []u8 = &.{},
     old_folder: []u8 = &.{},
+    /// `.als` import: a copy of the installed plug-ins (VST2 devices load as their VST3/AU).
+    installed: []io_mod.als.Installed = &.{},
+    installed_arena: ?std.heap.ArenaAllocator = null,
     same_folder: bool = true,
     range: engine.Range = .{},
     render_progress: engine.Progress = .{},
@@ -2151,6 +2154,13 @@ const Long = struct {
                 l.old_folder = try gpa.dupe(u8, o.path); // the .als
                 l.path = if (o.folder) |f| try gpa.dupe(u8, f) else try alsFolder(gpa, app.io, app.folder, o.path);
                 if (hasProjectAt(app.io, l.path)) return error.AlreadyExists;
+                // copied: a background rescan may replace the catalog while the job runs
+                l.installed_arena = .init(gpa);
+                const ia = l.installed_arena.?.allocator();
+                var cat: std.ArrayList(plugins.Info) = .empty;
+                try app.plugs.catalog(&cat, ia);
+                l.installed = try ia.alloc(io_mod.als.Installed, cat.items.len);
+                for (cat.items, l.installed) |i, *o2| o2.* = .{ .format = i.format, .uid = try ia.dupe(u8, i.uid), .name = try ia.dupe(u8, i.name) };
             },
             else => unreachable,
         }
@@ -2166,6 +2176,7 @@ const Long = struct {
         }
         gpa.free(l.path);
         gpa.free(l.old_folder);
+        if (l.installed_arena) |*a| a.deinit();
         if (l.result_json) |j| gpa.free(j);
         gpa.free(l.message);
         if (l.session) |s| s.close();
@@ -2304,7 +2315,7 @@ const Long = struct {
     /// `.als` → new project folder (media copied/converted, project.json saved) → loaded store.
     fn importAls(l: *Long) !void {
         const gpa = l.gpa;
-        var r = try io_mod.als.importAls(gpa, l.io, l.old_folder, l.path);
+        var r = try io_mod.als.importAlsOpts(gpa, l.io, l.old_folder, l.path, .{ .installed = l.installed });
         defer r.report.deinit();
         errdefer r.project.deinit(gpa);
         try io_mod.project_file.save(gpa, l.io, Io.Dir.cwd(), l.path, &r.project);

@@ -92,8 +92,12 @@ pub const Counts = struct {
     plugin_states: usize = 0,
     /// Plug-in states that could not be decoded (plug-in added with its defaults).
     plugin_state_errors: usize = 0,
-    /// VST2 plug-ins on audio tracks (3DAW hosts VST3, AU and CLAP).
+    /// VST2 plug-ins with no installed VST3/AU of the same name (3DAW hosts VST3, AU and CLAP).
     vst2_plugins: usize = 0,
+    /// VST2 plug-ins loaded as the installed VST3/AU of the same name ...
+    vst2_replaced: usize = 0,
+    /// ... of which without their settings (parameter-list presets, AU targets).
+    vst2_defaults: usize = 0,
     automated_params: usize = 0,
     tempo_automated: bool = false,
     media_copied: usize = 0,
@@ -158,7 +162,11 @@ pub const MediaMode = enum {
     locate_only,
 };
 
-pub const Options = struct { media: MediaMode = .copy };
+/// An installed plug-in (from the app's catalog): lets a VST2 device in the set load as the
+/// same plug-in's VST3 or AU (3DAW does not host VST2).
+pub const Installed = struct { format: core.project.PluginFormat, uid: []const u8, name: []const u8 };
+
+pub const Options = struct { media: MediaMode = .copy, installed: []const Installed = &.{} };
 
 /// Import `als_path` into a new project whose folder is `project_dir` (created if needed;
 /// relative paths are against the cwd). Caller owns the result (`Result.deinit`).
@@ -800,7 +808,8 @@ const Builder = struct {
         if (c.midi_tracks > 0 or c.midi_clips > 0) try b.line("{d} MIDI tracks and {d} MIDI clips skipped", .{ c.midi_tracks, c.midi_clips });
         if (c.plugins_imported > 0) try b.line("{d} VST3/AU plug-ins added ({d} with their saved settings)", .{ c.plugins_imported, c.plugin_states });
         if (c.plugin_state_errors > 0) try b.line("{d} plug-in states unreadable (plug-in added with its defaults)", .{c.plugin_state_errors});
-        if (c.vst2_plugins > 0) try b.line("{d} VST2 plug-ins skipped (3DAW hosts VST3, AU and CLAP)", .{c.vst2_plugins});
+        if (c.vst2_replaced > 0) try b.line("{d} VST2 plug-ins loaded as their installed VST3/AU ({d} with default settings)", .{ c.vst2_replaced, c.vst2_defaults });
+        if (c.vst2_plugins > 0) try b.line("{d} VST2 plug-ins skipped: not installed as VST3/AU (3DAW does not host VST2)", .{c.vst2_plugins});
         const handled = c.plugins_imported + c.vst2_plugins + c.eq8_imported + c.utility_imported + c.builtins_skipped;
         if (c.devices > handled) try b.line("{d} other devices skipped (on MIDI tracks or the main track, or plug-ins without an id)", .{c.devices - handled});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
@@ -969,24 +978,48 @@ const Builder = struct {
 
     fn plugin(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX) !void {
         const counts = &b.report.counts;
-        if (d.format == .vst2) counts.vst2_plugins += 1;
-        if ((d.format != .vst3 and d.format != .au) or !d.hasId()) return;
         var ub: [64]u8 = undefined;
-        const uid = plug.uid(d, &ub);
-        const format: core.project.PluginFormat = if (d.format == .vst3) .vst3 else .au;
+        var uid: []const u8 = undefined;
+        var format: core.project.PluginFormat = undefined;
+        var blob: ?[]u8 = null;
+        if (d.format == .vst2) {
+            // VST2 → the installed VST3 (else AU) of the same name; a JUCE-built plug-in reads its
+            // VST2 chunk as VST3 component state (same `getStateInformation` data).
+            const sub = b.installedNamed(d.name) orelse {
+                counts.vst2_plugins += 1;
+                return;
+            };
+            format = sub.format;
+            uid = sub.uid;
+            counts.vst2_replaced += 1;
+            if (sub.format == .vst3) {
+                if (plug.vst2Chunk(b.gpa, d) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => null,
+                }) |chunk| {
+                    defer b.gpa.free(chunk);
+                    blob = try plug.juceVst3State(b.gpa, chunk, "");
+                }
+            }
+            if (blob == null) counts.vst2_defaults += 1;
+        } else {
+            if ((d.format != .vst3 and d.format != .au) or !d.hasId()) return;
+            uid = plug.uid(d, &ub);
+            format = if (d.format == .vst3) .vst3 else .au;
+            blob = plug.stateBlob(b.gpa, d) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => blk: {
+                    counts.plugin_state_errors += 1;
+                    break :blk null;
+                },
+            };
+        }
         const dev = try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } });
         if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
         counts.plugins_imported += 1;
         if (b.p.findTrack(tid).?.role != .normal) counts.bus_plugins += 1;
 
         var has_state = false;
-        const blob = plug.stateBlob(b.gpa, d) catch |e| switch (e) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => blk: {
-                counts.plugin_state_errors += 1;
-                break :blk null;
-            },
-        };
         if (blob) |bl| {
             defer b.gpa.free(bl);
             // same naming as the app's own saves (plugin_ctl.saveStates)
@@ -1003,6 +1036,18 @@ const Builder = struct {
             has_state = true;
         }
         try b.plugins.append(b.ar, .{ .track = track_name, .name = d.displayName(), .format = format, .uid = try b.ar.dupe(u8, uid), .device = dev, .state = has_state });
+    }
+
+    /// Installed VST3 (preferred) or AU whose name matches, ignoring case.
+    fn installedNamed(b: *Builder, name: []const u8) ?Installed {
+        if (name.len == 0) return null;
+        var au: ?Installed = null;
+        for (b.opts.installed) |i| {
+            if (!std.ascii.eqlIgnoreCase(i.name, name)) continue;
+            if (i.format == .vst3) return i;
+            if (i.format == .au and au == null) au = i;
+        }
+        return au;
     }
 
     fn emit(b: *Builder, tid: core.Id, c: *const ClipX, mk: MediaKey, pos0: f64, len0: f64, sec0: f64, k: f64) !void {

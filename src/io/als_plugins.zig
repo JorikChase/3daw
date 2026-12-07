@@ -33,6 +33,9 @@ pub const DevX = struct {
     proc_hex: []const u8 = "",
     ctrl_hex: []const u8 = "",
     buffer_hex: []const u8 = "",
+    /// VST2: the plug-in's parameter count (a buffer of exactly that many f32 is a parameter
+    /// list, anything else an opaque chunk).
+    param_count: u32 = 0,
     /// M4: Live built-ins we map (EQ Eight, Utility); `bi.kind` is set from the tag.
     bi: builtin.Builtin = .{},
 
@@ -79,6 +82,8 @@ pub fn field(d: *DevX, rel: []const []const u8, value: ?[]const u8, text: []cons
             d.ctrl_hex = text;
         } else if (eq(f, "Buffer")) {
             d.buffer_hex = text;
+        } else if (eq(f, "ParameterCount")) {
+            d.param_count = int32(value);
         } else if (eq(f, "Name") and d.name.len == 0) {
             d.name = value orelse "";
         }
@@ -156,6 +161,18 @@ pub fn liveBlob(gpa: std.mem.Allocator, hex: []const u8) StateError![]u8 {
     var z: std.compress.flate.Decompress = .init(&in, .zlib, &.{});
     _ = z.reader.streamRemaining(&aw.writer) catch return error.BadZip;
     return aw.toOwnedSlice();
+}
+
+/// A VST2 device's saved chunk (Live's `VstPreset/Buffer`, inflated), or null when there is none
+/// or the buffer is only the parameter values (`param_count` floats).
+pub fn vst2Chunk(gpa: std.mem.Allocator, d: *const DevX) StateError!?[]u8 {
+    if (d.format != .vst2 or d.buffer_hex.len == 0) return null;
+    const b = try liveBlob(gpa, d.buffer_hex);
+    if (b.len == 0 or (d.param_count > 0 and b.len == 4 * @as(usize, d.param_count))) {
+        gpa.free(b);
+        return null;
+    }
+    return b;
 }
 
 /// The blob our shim hands to JUCE's `setStateInformation`, or null when the set stores none.
