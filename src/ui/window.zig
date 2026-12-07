@@ -272,7 +272,7 @@ const GpuWindow = struct {
     pub fn screenshot(w: *GpuWindow, gpa: std.mem.Allocator, crop: ?draw.Rect) ![]u8 {
         const s = w.view.scale;
         const cr: ?[4]u32 = if (crop) |r| .{
-            @intFromFloat(@max(0, r.x * s)),             @intFromFloat(@max(0, r.y * s)),
+            @intFromFloat(@max(0, r.x * s)),        @intFromFloat(@max(0, r.y * s)),
             @intFromFloat(@max(1, @ceil(r.w * s))), @intFromFloat(@max(1, @ceil(r.h * s))),
         } else null;
         const img = try w.gpu.readback(gpa, w.view.drawList(), w.clear, cr);

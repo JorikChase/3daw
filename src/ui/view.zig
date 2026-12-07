@@ -114,6 +114,10 @@ pub const Target = union(enum) {
     auto_point: Id,
     save_panel: Id, // plugin device
     editor_area: Id, // plugin device (D54 docked editor)
+    // M4 stretch (devices_ui.clipWarpBar)
+    clip_warp: Id, // clip: warp on/off
+    clip_warp_mode: Id, // clip: cycle the warp mode
+    clip_transpose: struct { clip: Id, delta: i8 },
     overlay_backdrop,
     palette,
     palette_field,
@@ -855,7 +859,7 @@ pub const View = struct {
             },
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
-            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area => devices.pointerDown(v, L, p, target, x, y, clicks),
+            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
             else => {},
@@ -928,7 +932,17 @@ pub const View = struct {
                 if (start != d.last) {
                     d.last = start;
                     const delta_frames = core.time.tickToSample(start - d.start0, p.tempo_bpm, d.sr);
-                    const off: u64 = @intFromFloat(@max(0, @round(@as(f64, @floatFromInt(d.off0)) + delta_frames)));
+                    var off: u64 = @intFromFloat(@max(0, @round(@as(f64, @floatFromInt(d.off0)) + delta_frames)));
+                    // M4 stretch: a warped clip's new left edge reads the source through its markers
+                    if (p.findClip(d.clip)) |loc| {
+                        const tr = &p.tracks.items[loc.track];
+                        var c0 = tr.clips.items[loc.clip];
+                        c0.offset = d.off0;
+                        if (warpView(tr, &c0)) |w| {
+                            const f = core.project.warpFrameAt(w.m[0..w.n], w.tau0 + @as(f64, @floatFromInt(start - d.start0)));
+                            off = @intFromFloat(@max(0, @round(f)));
+                        }
+                    }
                     v.edit(.{ .trim_clip = .{ .clip = d.clip, .start = start, .length = end - start, .offset = off } }, v.dragKey(5, d.clip));
                 }
             },
@@ -1413,9 +1427,12 @@ pub const View = struct {
         e.text(.xs_medium, c.name.slice(), @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
         // audio body
         const body = Rect{ .x = r.x, .y = r.y + strip_h + 1, .w = r.w, .h = r.h - strip_h - 2 };
+        const wm = warpView(tr, c);
         if (body.h >= 4) if (v.media) |ml| if (ml.get(ml.ctx, c.media)) |mg| {
             const sec = @as(f64, @floatFromInt(c.length)) / @as(f64, @floatFromInt(tpq)) * 60.0 / p.tempo_bpm;
-            const frames = sec * mg.sample_rate;
+            // M4 stretch: a warped clip shows the source span its markers put under it (drawn
+            // linearly between the clip's edges; bent warps are approximate)
+            const frames = if (wm) |w| w.frames_end - @as(f64, @floatFromInt(c.offset)) else sec * mg.sample_rate;
             const hop: f64 = @floatFromInt(mg.hop);
             const fpp = frames / @max(1, @as(f64, r.w * e.s));
             var k: u32 = 0;
@@ -1437,8 +1454,50 @@ pub const View = struct {
             v.node(.{ .clip_l = c.id }, .{ .x = r.x - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
             v.node(.{ .clip_r = c.id }, .{ .x = r.x + r.w - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
         }
+        if (wm) |w| emitWarpMarkers(v, e, L, c, &w, r, body);
         shaper.emitFades(v, e, L, p, c, r, body);
         shaper.emitClipLanes(v, e, L, p, tr, c, body);
+    }
+
+    // ---- M4 stretch: warp markers on clips (display only; editing markers comes later)
+
+    const WarpView = struct {
+        m: [max_drawn_markers]core.project.WarpMarker,
+        n: usize,
+        /// Content tick at the clip's left edge.
+        tau0: f64,
+        /// Source frame at the clip's right edge.
+        frames_end: f64,
+    };
+    const max_drawn_markers = 256;
+
+    /// The clip's markers (sorted, first 256) and its edges through them; null if not warped.
+    fn warpView(tr: *const core.Track, c: *const core.Clip) ?WarpView {
+        if (!c.warp.on) return null;
+        var w: WarpView = .{ .m = undefined, .n = 0, .tau0 = 0, .frames_end = 0 };
+        for (tr.warp_markers.items) |m| {
+            if (m.clip != c.id or w.n == max_drawn_markers) continue;
+            var i = w.n;
+            while (i > 0 and w.m[i - 1].tick > m.tick) : (i -= 1) w.m[i] = w.m[i - 1];
+            w.m[i] = m;
+            w.n += 1;
+        }
+        if (w.n < 2) return null;
+        w.tau0 = core.project.warpTickAt(w.m[0..w.n], @floatFromInt(c.offset));
+        w.frames_end = core.project.warpFrameAt(w.m[0..w.n], w.tau0 + @as(f64, @floatFromInt(c.length)));
+        return w;
+    }
+
+    fn emitWarpMarkers(v: *View, e: *draw.Emitter, L: Layout, c: *const core.Clip, w: *const WarpView, r: Rect, body: Rect) void {
+        const t = &v.tok;
+        const lc = L.lanes;
+        for (w.m[0..w.n]) |m| {
+            const tl = @as(f64, @floatFromInt(c.start)) + @as(f64, @floatFromInt(m.tick)) - w.tau0;
+            const x = v.tickToX(L, @intFromFloat(@round(tl)));
+            if (x < r.x or x > r.x + r.w) continue;
+            e.rect(.{ .x = x - 0.5, .y = body.y, .w = 1, .h = body.h }, tk.withAlpha(t.text_primary, 140), 0, lc);
+            e.rect(.{ .x = x - 2.5, .y = body.y, .w = 5, .h = 3 }, t.text_primary, 1, lc);
+        }
     }
 
     pub fn curveFor(v: *View, dev: *const core.Device, sample_rate: f64, g: Rect) void {
@@ -1524,7 +1583,6 @@ pub const View = struct {
     pub fn vis(r: Rect, area: Rect) bool {
         return r.intersect(area).w > 0 and r.intersect(area).h > 0;
     }
-
 
     /// The whole UI as a flat node table (`3daw.ui-tree/1`, R8 §10.5): stable dotted ids from
     /// model ids, ARIA-style roles, bounds in window points, states, values, actions.

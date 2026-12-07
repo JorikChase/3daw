@@ -84,6 +84,7 @@ pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
         } else {
             const tr = &p.tracks.items[ti.?];
             title(v, tr);
+            clipWarpBar(v, p);
             if (v.selectedDevice(p)) |sel| switch (sel.dev.kind) {
                 .eq => eqBody(v, L, p, tr, sel.dev),
                 .shaper => shaperBody(v, L, p, tr, sel.dev),
@@ -452,12 +453,58 @@ fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Devic
     }
 }
 
+// ------------------------------------------------------------------ M4 stretch: clip warp bar
+
+const mode_labels = [_][]const u8{ "Beats", "Tones", "Texture", "Re-Pitch", "Complex", "Complex Pro" };
+
+/// Minimal clip inspector for the selected clip: warp on/off, mode, transpose (D-later: a full
+/// clip view with marker editing).
+fn clipWarpBar(v: *View, p: *const core.Project) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const cid = v.sel_clip orelse return;
+    const loc = p.findClip(cid) orelse return;
+    const c = &p.tracks.items[loc.track].clips.items[loc.clip];
+    const w = c.warp;
+    var nm: usize = 0;
+    for (p.tracks.items[loc.track].warp_markers.items) |m| nm += @intFromBool(m.clip == cid);
+    k.box(.{ .id = "clip_bar", .role = "toolbar", .name = "Clip", .w = .grow, .h = .fixed, .hv = 22, .bg = t.surface_raised, .pad = .{ .l = 8, .r = 12 }, .gap = 6, .cross = .center });
+    defer k.end();
+    k.text(c.name.slice(), .{ .face = .xs_medium, .color = t.text_secondary });
+    const clip_v = k.fmt("{{\"clip\":\"arrangement.clip.{d}\"}}", .{cid});
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.warp", .tag = .{ .clip_warp = cid }, .role = "toggle", .name = "Warp", .value = clip_v, .states = k.fmt(",\"checked\":{}", .{w.on}), .actions = "[\"click\"]", .w = .fixed, .wv = 40, .h = .fixed, .hv = 16 }, "WARP", w.on, t.accent);
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.mode", .tag = .{ .clip_warp_mode = cid }, .role = "button", .name = "Warp mode", .value = k.fmt("\"{s}\"", .{@tagName(w.mode)}), .actions = "[\"click\"]", .w = .fixed, .wv = 72, .h = .fixed, .hv = 16 }, mode_labels[@intFromEnum(w.mode)], false, t.accent);
+    k.leaf(.{ .w = .fixed, .wv = 6 });
+    k.text("Transpose", .{ .face = .micro, .color = t.text_dim });
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.transpose_down", .tag = .{ .clip_transpose = .{ .clip = cid, .delta = -1 } }, .role = "button", .name = "Transpose down", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "-", false, t.accent);
+    k.text(k.fmt("{d:>3} st{s}", .{ w.transpose, if (w.detune != 0) k.fmt(" {d:.0} ct", .{w.detune}) else "" }), .{ .face = .xs_medium, .color = if (w.on) t.text_primary else t.text_dim });
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.transpose_up", .tag = .{ .clip_transpose = .{ .clip = cid, .delta = 1 } }, .role = "button", .name = "Transpose up", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
+    k.leaf(.{ .w = .grow });
+    k.text(k.fmt("{d} warp markers", .{nm}), .{ .face = .micro, .color = t.text_dim });
+}
+
 // ------------------------------------------------------------------ input
 
 pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Target, x: f32, y: f32, clicks: u8) void {
     _ = .{ L, clicks };
     switch (target) {
         .device_tab => |id| v.sel_device = id,
+        // M4 stretch
+        .clip_warp => |id| if (p.findClip(id)) |loc| {
+            const w = p.tracks.items[loc.track].clips.items[loc.clip].warp;
+            v.edit(.{ .set_clip_warp = .{ .clip = id, .on = !w.on, .mode = w.mode } }, 0);
+        },
+        .clip_warp_mode => |id| if (p.findClip(id)) |loc| {
+            const w = p.tracks.items[loc.track].clips.items[loc.clip].warp;
+            const n = @typeInfo(core.project.WarpMode).@"enum".fields.len;
+            const next: core.project.WarpMode = @enumFromInt((@intFromEnum(w.mode) + 1) % n);
+            v.edit(.{ .set_clip_warp = .{ .clip = id, .on = w.on, .mode = next } }, 0);
+        },
+        .clip_transpose => |ct| if (p.findClip(ct.clip)) |loc| {
+            const w = p.tracks.items[loc.track].clips.items[loc.clip].warp;
+            const st = std.math.clamp(@as(i16, w.transpose) + ct.delta, -48, 48);
+            v.edit(.{ .set_clip_pitch = .{ .clip = ct.clip, .transpose = @intCast(st), .detune = w.detune } }, 0);
+        },
         .add_shaper => |track| v.edit(.{ .add_device = .{ .track = track, .kind = .shaper } }, 0),
         .plugin_sandbox => |id| if (p.findDevice(id)) |loc| {
             const d = p.tracks.items[loc.track].devices.items[loc.device];

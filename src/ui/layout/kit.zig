@@ -608,7 +608,7 @@ pub fn Kit(comptime Tag: type) type {
             }.lt);
             for (fl) |f| {
                 // capture: a floating element with a tag is emitted (and hit-registered) before its
-            // children and after everything below it, so its own node blocks what it covers.
+                // children and after everything below it, so its own node blocks what it covers.
                 k.emitElem(f, e, sink, k.root_clip, true);
             }
         }
