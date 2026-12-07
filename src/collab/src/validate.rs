@@ -163,7 +163,7 @@ fn order_list_ok(name: &str) -> bool {
     }
     let mut it = name.splitn(3, ':');
     matches!((it.next(), it.next(), it.next()), (Some("order"), Some(sub), Some(id))
-        if ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers"].contains(&sub) && digits(id))
+        if ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points"].contains(&sub) && digits(id))
 }
 
 fn id_value(v: &LoroValue) -> bool {

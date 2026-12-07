@@ -30,9 +30,9 @@ pub fn dividerRect(v: *const View, L: Layout, which: Divider) Rect {
     const e = v.tok.hit_edge;
     return switch (which) {
         // the hairline at panel.y - 1
-        .bottom => .{ .x = 0, .y = L.panel.y - 0.5 - e / 2, .w = L.w, .h = e },
+        .bottom => .{ .x = L.panel.x, .y = L.panel.y - 0.5 - e / 2, .w = L.panel.w, .h = e },
         // the hairline at headers.w - 1; the zone stays left of the lanes (clip trim handles)
-        .headers => .{ .x = L.headers.w - e + 1, .y = L.ruler.y, .w = e, .h = L.arr.y + L.arr.h - L.ruler.y },
+        .headers => .{ .x = L.headers.x + L.headers.w - e + 1, .y = L.ruler.y, .w = e, .h = L.arr.y + L.arr.h - L.ruler.y },
     };
 }
 
@@ -40,7 +40,7 @@ pub fn dividerRect(v: *const View, L: Layout, which: Divider) Rect {
 pub fn trackResizeRect(v: *const View, L: Layout, i: usize) Rect {
     const e = v.tok.hit_edge;
     const row = v.trackRow(L, i);
-    return .{ .x = 0, .y = row.y + row.h - e / 2, .w = @max(0, L.headers.w - e), .h = e };
+    return .{ .x = L.headers.x, .y = row.y + row.h - e / 2, .w = @max(0, L.headers.w - e), .h = e };
 }
 
 pub fn dividerSize(v: *const View, L: Layout, which: Divider) f32 {
@@ -65,13 +65,13 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         if (row.y + row.h < L.arr.y or row.y > L.arr.y + L.arr.h) continue;
         const id = p.tracks.items[i].id;
         v.node(.{ .track_resize = id }, trackResizeRect(v, L, i), L.headers);
-        if (v.dividerActive(.{ .track_resize = id })) e.rect(.{ .x = 0, .y = row.y + row.h - 1, .w = L.headers.w - 1, .h = 1 }, t.accent, 0, L.headers);
+        if (v.dividerActive(.{ .track_resize = id })) e.rect(.{ .x = L.headers.x, .y = row.y + row.h - 1, .w = L.headers.w - 1, .h = 1 }, t.accent, 0, L.headers);
     }
     const hd = dividerRect(v, L, .headers);
     v.node(.{ .divider = .headers }, hd, full);
-    if (v.dividerActive(.{ .divider = .headers })) e.rect(.{ .x = L.headers.w - 1, .y = hd.y, .w = 1, .h = hd.h }, t.accent, 0, full);
+    if (v.dividerActive(.{ .divider = .headers })) e.rect(.{ .x = L.headers.x + L.headers.w - 1, .y = hd.y, .w = 1, .h = hd.h }, t.accent, 0, full);
     v.node(.{ .divider = .bottom }, dividerRect(v, L, .bottom), full);
-    if (v.dividerActive(.{ .divider = .bottom })) e.rect(.{ .x = 0, .y = L.panel.y - 1, .w = L.w, .h = 1 }, t.accent, 0, full);
+    if (v.dividerActive(.{ .divider = .bottom })) e.rect(.{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 }, t.accent, 0, full);
 }
 
 // ------------------------------------------------------------------ input

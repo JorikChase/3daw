@@ -4,8 +4,13 @@
 //! A Zig port of the parts of `experiments/R10-formats/als_dump.py` that map onto `core.Project`:
 //! tempo, meter, audio tracks (name, colour, volume, pan, mute, solo) and their arrangement audio
 //! clips, and VST3/AU plug-ins on audio tracks with their saved state (`als_plugins.zig`).
-//! Everything else is counted in `Report` (MIDI, built-in devices, automation, session and take-lane
-//! clips, warping beyond a straight 1:1 warp, pitch, fades, sends, groups, returns).
+//! Everything else is counted in `Report` (MIDI, built-in devices, automation, session clips,
+//! warping beyond a straight 1:1 warp, pitch, fades, sends, groups, returns).
+//!
+//! D69: Live 12 take lanes import as the track's alternate playlists (shown as lanes when Live had
+//! them unfolded), their clips on those lanes; the arrangement (Live's main lane, the comp) is the
+//! main playlist. A looped Live clip unrolls into one core clip per pass, and the passes are linked
+//! clips (one shared content, as in Live: editing one pass edits the loop).
 //!
 //! Referenced samples are looked up relative to the set, then by absolute path, then relative to
 //! the set's parent folders. WAVs are copied byte for byte into `project_dir/media/`; AIFF/AIFC
@@ -65,6 +70,12 @@ pub const Counts = struct {
     midi_clips: usize = 0,
     session_clips: usize = 0,
     take_lane_clips: usize = 0,
+    // ---- Linked clips + playlists (D69)
+    /// Live take lanes imported as playlists, and the core clips created on them.
+    take_lanes: usize = 0,
+    take_lane_clips_created: usize = 0,
+    /// Loop passes created as linked instances of their clip's first pass.
+    linked_passes: usize = 0,
     disabled_clips: usize = 0,
     /// Warped clips whose markers are not a straight line at the set tempo (M4 stretch: imported
     /// warped and stretched like every warped clip; counted for comparison with older reports).
@@ -415,6 +426,14 @@ const ClipX = struct {
     kt_first: usize = 0,
     /// Per-note expression lists (MPE envelopes).
     note_expr: usize = 0,
+    /// D69: 0 = the arrangement (main lane), k = take lane k-1 of its track.
+    lane: usize = 0,
+};
+
+/// D69: a Live 12 take lane.
+const LaneX = struct {
+    name: []const u8 = "",
+    clips: std.ArrayList(ClipX) = .empty,
 };
 
 /// M5 MIDI: a `MidiNoteEvent` (content beats, Live velocity 1..127).
@@ -450,6 +469,9 @@ const TrackX = struct {
     group_id: i64 = -1,
     /// Send levels (linear) per return, in return-track order, and whether each is enabled.
     sends: std.ArrayList(struct { f64, bool }) = .empty,
+    // D69: take lanes (`TakeLanes/TakeLanes/TakeLane`) and whether Live showed them
+    lanes: std.ArrayList(LaneX) = .empty,
+    lanes_folded: bool = true,
 };
 
 const SetX = struct {
@@ -574,8 +596,18 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     } else if (L == 11 and eqPath(s[0..10], 4, &.{ "DeviceChain", "MainSequencer", "ClipSlotList", "ClipSlot", "ClipSlot", "Value" })) {
                         counts.session_clips += 1;
                         if (std.mem.eql(u8, t.name, "MidiClip")) counts.midi_clips += 1;
+                    } else if (eqPath(s, 4, &.{ "TakeLanes", "TakeLanes", "TakeLane" })) {
+                        try tr.lanes.append(ar, .{}); // D69
+                    } else if (eqPath(s, 4, &.{ "TakeLanes", "TakeLanes", "TakeLane", "Name" })) {
+                        if (tr.lanes.items.len > 0) tr.lanes.items[tr.lanes.items.len - 1].name = try decode(ar, val orelse "");
+                    } else if (eqPath(s, 4, &.{ "TakeLanes", "AreTakeLanesFolded" })) {
+                        tr.lanes_folded = isTrue(val);
                     } else if (L == 10 and eqPath(s[0..9], 4, &.{ "TakeLanes", "TakeLanes", "TakeLane", "ClipAutomation", "Events" })) {
                         counts.take_lane_clips += 1;
+                        if (tr.lanes.items.len > 0 and (std.mem.eql(u8, t.name, "AudioClip") or std.mem.eql(u8, t.name, "MidiClip"))) {
+                            clip = .{ .time = fnum(t.attr("Time")), .midi = std.mem.eql(u8, t.name, "MidiClip"), .lane = tr.lanes.items.len };
+                            clip_depth = L;
+                        }
                     } else if (eqPath(s, 4, &.{ "AutomationEnvelopes", "Envelopes", "AutomationEnvelope" })) {
                         env_depth = L;
                         env_points = 0;
@@ -638,7 +670,10 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     dev_depth = 0;
                 }
                 if (clip != null and L == clip_depth) {
-                    if (track) |*tr| try tr.clips.append(ar, clip.?);
+                    if (track) |*tr| {
+                        const c = clip.?;
+                        if (c.lane > 0) try tr.lanes.items[c.lane - 1].clips.append(ar, c) else try tr.clips.append(ar, c);
+                    }
                     clip = null;
                     clip_depth = 0;
                 }
@@ -903,7 +938,8 @@ const Builder = struct {
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
         if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
         if (c.session_clips > 0) try b.line("{d} session clips skipped", .{c.session_clips});
-        if (c.take_lane_clips > 0) try b.line("{d} take-lane clips skipped (the arrangement comp is imported)", .{c.take_lane_clips});
+        if (c.take_lanes > 0) try b.line("{d} take lanes imported as playlists ({d} clips in the set → {d} clips on lanes)", .{ c.take_lanes, c.take_lane_clips, c.take_lane_clips_created });
+        if (c.linked_passes > 0) try b.line("{d} loop passes imported as linked clips of their first pass", .{c.linked_passes});
         if (c.disabled_clips > 0) try b.line("{d} deactivated clips skipped", .{c.disabled_clips});
         if (c.looped_clips > 0) try b.line("{d} looped clips unrolled into one clip per pass", .{c.looped_clips});
         if (c.warped_clips > 0) try b.line("{d} warped clips stretched to the set's tempo ({d} warp markers; {d} with bent warps)", .{ c.warped_clips, c.warp_markers, c.warp_beyond_straight });
@@ -930,9 +966,41 @@ const Builder = struct {
         const k = tempo / 60.0; // beats per second
         for (tr.clips.items) |*c| {
             counts.arrangement_audio_clips += 1;
+            try b.audioClip(tid, c, k);
+        }
+        try b.takeLanes(tid, tr, k);
+    }
+
+    /// D69: Live's take lanes → the track's playlists, their clips on them.
+    fn takeLanes(b: *Builder, tid: core.Id, tr: *TrackX, k: f64) !void {
+        const counts = &b.report.counts;
+        for (tr.lanes.items) |*lane| {
+            const pl = try b.cmd(.{ .add_playlist = .{ .track = tid, .name = Name.from(lane.name) } });
+            counts.take_lanes += 1;
+            const ti = b.p.trackIndex(tid).?;
+            const na = b.p.tracks.items[ti].clips.items.len;
+            const nm = b.p.tracks.items[ti].midi_clips.items.len;
+            for (lane.clips.items) |*c| {
+                if (c.midi) try b.midiClip(tid, c) else try b.audioClip(tid, c, k);
+            }
+            const t = &b.p.tracks.items[ti];
+            var ids: std.ArrayList(core.Id) = .empty;
+            for (t.clips.items[na..]) |c| try ids.append(b.ar, c.id);
+            for (t.midi_clips.items[nm..]) |c| try ids.append(b.ar, c.id);
+            for (ids.items) |id| _ = try b.cmd(.{ .set_clip_lane = .{ .clip = id, .lane = pl } });
+            counts.take_lane_clips_created += ids.items.len;
+        }
+        if (tr.lanes.items.len > 0 and !tr.lanes_folded) _ = try b.cmd(.{ .set_track_lanes_shown = .{ .track = tid, .on = true } });
+    }
+
+    /// One Live arrangement audio clip → core clips (one per loop pass; passes after the first
+    /// are linked instances of it).
+    fn audioClip(b: *Builder, tid: core.Id, c: *const ClipX, k: f64) !void {
+        const counts = &b.report.counts;
+        {
             if (c.disabled) {
                 counts.disabled_clips += 1;
-                continue;
+                return;
             }
             if (c.pitched) counts.pitched_clips += 1;
             if (c.pitched and !c.warped) counts.pitched_unwarped += 1;
@@ -960,11 +1028,13 @@ const Builder = struct {
             const loops = c.loop_on and c.loop_end > c.loop_start;
             if (loops and remain > (c.loop_end - from) * unitToBeats + 1e-9) counts.looped_clips += 1;
             var passes: usize = 0;
+            var first: ?core.Id = null;
             while (remain > 1e-9 and passes < 4096) : (passes += 1) {
                 const avail = if (loops) (c.loop_end - from) * unitToBeats else remain;
                 const len = @min(remain, avail);
                 if (!(len > 1e-9)) break;
-                try b.emit(tid, c, mk, pos, len, toSec(c, from, k), k);
+                const id = try b.emit(tid, c, mk, pos, len, toSec(c, from, k), k, first);
+                if (first == null) first = id;
                 pos += len;
                 remain -= len;
                 if (!loops) break;
@@ -1117,9 +1187,20 @@ const Builder = struct {
         for (tr.clips.items) |*c| {
             if (!c.midi) continue;
             counts.arrangement_midi_clips += 1;
+            try b.midiClip(tid, c);
+        }
+        try b.takeLanes(tid, tr, 1);
+        return tid;
+    }
+
+    /// One Live MIDI clip → core MIDI clips, one per loop pass. The first pass holds every note
+    /// of the loop; later passes are linked instances of it (D69).
+    fn midiClip(b: *Builder, tid: core.Id, c: *const ClipX) !void {
+        const counts = &b.report.counts;
+        {
             if (c.disabled) {
                 counts.disabled_clips += 1;
-                continue;
+                return;
             }
             if (c.note_expr > 0) counts.midi_expression_clips += 1;
             for (c.notes.items) |n| {
@@ -1133,27 +1214,42 @@ const Builder = struct {
             const loops = c.loop_on and c.loop_end > c.loop_start;
             if (loops and remain > (c.loop_end - from) + 1e-9) counts.looped_clips += 1;
             var passes: usize = 0;
+            var first: ?core.Id = null;
+            // content window of all passes: the first pass's start .. the loop end
+            const lo = if (loops) @min(from, c.loop_start) else from;
+            const base = @min(lo, 0);
             while (remain > 1e-9 and passes < 4096) : (passes += 1) {
                 const len = if (loops) @min(remain, c.loop_end - from) else remain;
                 if (!(len > 1e-9)) break;
-                try b.midiPass(tid, c, pos, len, from);
+                if (first) |f| {
+                    const start = time.quarters(pos);
+                    const length = time.quarters(pos + len) - start;
+                    if (length > 0 and start >= 0) {
+                        const id = try b.cmd(.{ .duplicate_clip = .{ .clip = f, .start = start, .linked = true } });
+                        _ = try b.cmd(.{ .trim_midi_clip = .{ .clip = id, .start = start, .length = length, .offset = time.quarters(from - base) } });
+                        counts.midi_clips_created += 1;
+                        counts.linked_passes += 1;
+                    }
+                } else {
+                    const hi = if (loops) @max(from + len, c.loop_end) else from + len;
+                    first = try b.midiPass(tid, c, pos, len, from, base, lo, hi);
+                }
                 pos += len;
                 remain -= len;
                 if (!loops) break;
                 from = c.loop_start;
             }
         }
-        return tid;
     }
 
     /// One core MIDI clip at `pos` (beats) for `len` beats showing content from beat `from`.
-    fn midiPass(b: *Builder, tid: core.Id, c: *const ClipX, pos: f64, len: f64, from: f64) !void {
+    /// Notes starting in [lo, hi) are imported (the clip plays those in its window); `base` is the
+    /// content origin shift (content ticks must be ≥ 0 when the window starts before beat 0).
+    fn midiPass(b: *Builder, tid: core.Id, c: *const ClipX, pos: f64, len: f64, from: f64, base: f64, lo: f64, hi: f64) !?core.Id {
         const counts = &b.report.counts;
         const start = time.quarters(pos);
         const length = time.quarters(pos + len) - start;
-        if (length <= 0 or start < 0) return;
-        // content ticks must be ≥ 0: shift the origin when the window starts before beat 0
-        const base = @min(from, 0);
+        if (length <= 0 or start < 0) return null;
         const color: ?u32 = if (c.color) |ci| liveColor(ci) else null;
         const id = try b.cmd(.{ .add_midi_clip = .{ .track = tid, .start = start, .length = length, .name = Name.from(c.name), .color = color } });
         const off = time.quarters(from - base);
@@ -1161,7 +1257,7 @@ const Builder = struct {
         counts.midi_clips_created += 1;
         const eps = 1e-9;
         for (c.notes.items) |n| {
-            if (n.t < from - eps or n.t >= from + len - eps) continue; // Live plays notes that start in the window
+            if (n.t < lo - eps or n.t >= hi - eps) continue; // Live plays notes that start in the window
             if (n.key < 0 or n.key > 127) continue;
             const vel: f32 = @floatCast(std.math.clamp(n.vel / 127, 1.0 / 127.0, 1));
             const nid = try b.cmd(.{ .add_note = .{ .clip = id, .tick = time.quarters(n.t - base), .length = @max(1, time.quarters(n.dur)), .key = @intCast(n.key), .velocity = vel } });
@@ -1171,6 +1267,7 @@ const Builder = struct {
             }
             counts.notes_imported += 1;
         }
+        return id;
     }
     // ---- end M5 MIDI
 
@@ -1258,7 +1355,8 @@ const Builder = struct {
         return au;
     }
 
-    fn emit(b: *Builder, tid: core.Id, c: *const ClipX, mk: MediaKey, pos0: f64, len0: f64, sec0: f64, k: f64) !void {
+    /// One core clip for a pass; with `link` (the clip's first pass) a linked instance of it.
+    fn emit(b: *Builder, tid: core.Id, c: *const ClipX, mk: MediaKey, pos0: f64, len0: f64, sec0: f64, k: f64, link: ?core.Id) !?core.Id {
         var pos = pos0;
         var len = len0;
         var sec = sec0;
@@ -1274,7 +1372,14 @@ const Builder = struct {
         const length = time.quarters(pos + len) - start;
         if (length <= 0 or offset >= mk.frames) {
             b.report.counts.clips_outside_sample += 1;
-            return;
+            return null;
+        }
+        if (link) |first| { // D69: the same Live clip's next loop pass shares its content
+            const id = try b.cmd(.{ .duplicate_clip = .{ .clip = first, .start = start, .linked = true } });
+            _ = try b.cmd(.{ .trim_clip = .{ .clip = id, .start = start, .length = length, .offset = offset } });
+            b.report.counts.clips_created += 1;
+            b.report.counts.linked_passes += 1;
+            return id;
         }
         const color: ?u32 = if (c.color) |ci| liveColor(ci) else null;
         const id = try b.cmd(.{ .add_clip = .{ .track = tid, .media = mk.id, .start = start, .length = length, .offset = offset, .name = Name.from(c.name), .color = color } });
@@ -1282,6 +1387,7 @@ const Builder = struct {
         if (gdb != 0) _ = try b.cmd(.{ .set_clip_gain = .{ .clip = id, .db = gdb } });
         b.report.counts.clips_created += 1;
         if (c.warped) try b.warpClip(id, c, mk, k);
+        return id;
     }
 
     /// M4 stretch: markers (SecTime → source frame, BeatTime → content tick), mode, pitch.
@@ -1799,9 +1905,9 @@ test "synthetic set imports to the exact expected project" {
     const l1 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(16), .length = time.quarters(3), .offset = 24000, .name = Name.from("loop"), .color = clip_palette[5] } })).created;
     _ = try want.apply(gpa, .{ .set_clip_gain = .{ .clip = l1, .db = linToDb(0.5) } });
     try Warp.apply(&want, l1, .complex);
-    const l2 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(19), .length = time.quarters(3), .offset = 0, .name = Name.from("loop"), .color = clip_palette[5] } })).created;
-    _ = try want.apply(gpa, .{ .set_clip_gain = .{ .clip = l2, .db = linToDb(0.5) } });
-    try Warp.apply(&want, l2, .complex);
+    // D69: the second pass is a linked instance of the first (shared markers, gain, warp)
+    const l2 = (try want.apply(gpa, .{ .duplicate_clip = .{ .clip = l1, .start = time.quarters(19) } })).created;
+    _ = try want.apply(gpa, .{ .trim_clip = .{ .clip = l2, .start = time.quarters(19), .length = time.quarters(3), .offset = 0 } });
     const t2 = (try want.apply(gpa, .{ .add_track = .{ .name = Name.from("Vox"), .color = clip_palette[7] } })).created;
     _ = try want.apply(gpa, .{ .set_track_mute = .{ .track = t2, .on = true } });
     // unwarped: content in seconds, starts at 0.5 s = 11025 frames
@@ -1849,7 +1955,7 @@ test "synthetic set imports to the exact expected project" {
     try testing.expectEqual(@as(usize, 2), c.pitched_clips);
     try testing.expectEqual(@as(usize, 1), c.pitched_unwarped);
     try testing.expectEqual(@as(usize, 3), c.warped_clips);
-    try testing.expectEqual(@as(usize, 8), c.warp_markers);
+    try testing.expectEqual(@as(usize, 6), c.warp_markers); // D69: the loop's second pass shares the first's
     try testing.expectEqual(@as(usize, 2), c.warp_modes[@intFromEnum(core.project.WarpMode.beats)]);
     try testing.expectEqual(@as(usize, 1), c.warp_modes[@intFromEnum(core.project.WarpMode.complex)]);
     try testing.expectEqual(@as(usize, 1), c.clips_with_fades);
@@ -2026,21 +2132,21 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     try testing.expectEqual(@as(core.Tick, 0), c2.offset);
     try testing.expectEqual(liveColor(5), c1.color);
     try testing.expectEqualStrings("riff", c2.name.slice());
-    // pass 1: notes at 1.5 (G, muted) and 2 (C, half velocity); pass 2: 0 (C), 1.5 (G), 2 (C)
-    var n1: usize = 0;
-    var n2: usize = 0;
+    // D69: the passes are linked; the shared content holds the loop's notes 0 (C), 1.5 (G,
+    // muted), 2 (C, half velocity); pass 1 plays 1.5 and 2, pass 2 all three
+    try testing.expectEqual(c1.id, c1.link);
+    try testing.expectEqual(c1.id, c2.link);
+    try testing.expectEqual(@as(usize, 2), core.project.linkCount(p, c2.id));
+    try testing.expectEqual(@as(usize, 3), lead.notes.items.len);
     for (lead.notes.items) |n| {
-        if (n.clip == c1.id) n1 += 1 else if (n.clip == c2.id) n2 += 1;
+        try testing.expectEqual(c1.id, n.clip);
         if (n.key == 67) try testing.expect(n.mute) else try testing.expect(!n.mute);
-        if (n.clip == c1.id and n.key == 60) {
-            try testing.expectEqual(2 * q, n.tick);
+        if (n.key == 60 and n.tick == 2 * q) {
             try testing.expectEqual(q, n.length);
             try testing.expectApproxEqAbs(@as(f32, 0.5), n.velocity, 1e-6);
         }
-        if (n.clip == c2.id and n.tick == 0) try testing.expectEqual(@as(f32, 1), n.velocity);
+        if (n.tick == 0) try testing.expectEqual(@as(f32, 1), n.velocity);
     }
-    try testing.expectEqual(@as(usize, 2), n1);
-    try testing.expectEqual(@as(usize, 3), n2);
     // Simpler track: no instrument, EQ Eight kept
     const smp = &p.tracks.items[1];
     try testing.expectEqual(core.project.TrackKind.midi, smp.kind);
@@ -2050,8 +2156,9 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     try testing.expectEqual(@as(usize, 3), c.midi_tracks);
     try testing.expectEqual(@as(usize, 2), c.arrangement_midi_clips);
     try testing.expectEqual(@as(usize, 2), c.midi_clips_created);
-    try testing.expectEqual(@as(usize, 5), c.notes_imported);
-    try testing.expectEqual(@as(usize, 2), c.notes_disabled);
+    try testing.expectEqual(@as(usize, 3), c.notes_imported);
+    try testing.expectEqual(@as(usize, 1), c.linked_passes);
+    try testing.expectEqual(@as(usize, 1), c.notes_disabled); // shared by both passes
     try testing.expectEqual(@as(usize, 1), c.notes_probability);
     try testing.expectEqual(@as(usize, 1), c.notes_velocity_deviation);
     try testing.expectEqual(@as(usize, 1), c.midi_expression_clips);
@@ -2063,7 +2170,7 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     try testing.expectEqual(@as(usize, 1), c.midi_tracks_no_instrument);
     try testing.expectEqual(@as(usize, 1), c.sends_imported);
     var saw = false;
-    for (r.report.lines) |l| saw = saw or std.mem.indexOf(u8, l, "3 MIDI tracks imported: 2 arrangement MIDI clips → 2 clips, 5 notes") != null;
+    for (r.report.lines) |l| saw = saw or std.mem.indexOf(u8, l, "3 MIDI tracks imported: 2 arrangement MIDI clips → 2 clips, 3 notes") != null;
     try testing.expect(saw);
 }
 
@@ -2083,6 +2190,40 @@ test "bent warp markers import warped (M4 stretch) and are reported" {
     try testing.expectEqual(time.quarters(2), r.project.tracks.items[0].clips.items[0].length);
     try testing.expect(r.project.tracks.items[0].clips.items[0].warp.on);
     try testing.expectEqual(@as(usize, 3), r.project.tracks.items[0].warp_markers.items.len);
+}
+
+test "D69: Live take lanes import as playlists with their clips; unfolded lanes are shown" {
+    const clip =
+        \\<AudioClip Id="0" Time="{s}"><CurrentStart Value="0"/><CurrentEnd Value="2"/><Loop><LoopStart Value="0"/><LoopEnd Value="2"/></Loop>
+        \\<IsWarped Value="false"/><SampleRef><FileRef><Path Value="/nope/x.wav"/></FileRef><DefaultDuration Value="48000"/><DefaultSampleRate Value="48000"/></SampleRef></AudioClip>
+    ;
+    const xml = "<Ableton Creator=\"t\"><LiveSet><Tracks><AudioTrack Id=\"1\"><DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>" ++
+        std.fmt.comptimePrint(clip, .{"0"}) ++ "</Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain>" ++
+        "<TakeLanes><TakeLanes><TakeLane Id=\"0\"><Name Value=\"Take 1\"/><ClipAutomation><Events>" ++ std.fmt.comptimePrint(clip, .{"0"}) ++ std.fmt.comptimePrint(clip, .{"4"}) ++
+        "</Events></ClipAutomation></TakeLane><TakeLane Id=\"1\"><Name Value=\"Take 2\"/><ClipAutomation><Events>" ++ std.fmt.comptimePrint(clip, .{"8"}) ++
+        "</Events></ClipAutomation></TakeLane></TakeLanes><AreTakeLanesFolded Value=\"false\"/></TakeLanes></AudioTrack></Tracks>" ++
+        "<MainTrack><DeviceChain><Mixer><Tempo><Manual Value=\"120\"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>";
+    var r = try importAlsBytes(testing.allocator, testing.io, xml, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only });
+    defer r.deinit(testing.allocator);
+    const c = r.report.counts;
+    try testing.expectEqual(@as(usize, 2), c.take_lanes);
+    try testing.expectEqual(@as(usize, 3), c.take_lane_clips);
+    try testing.expectEqual(@as(usize, 3), c.take_lane_clips_created);
+    try testing.expectEqual(@as(usize, 1), c.arrangement_audio_clips);
+    const t = &r.project.tracks.items[0];
+    try testing.expect(t.show_lanes);
+    try testing.expectEqual(@as(usize, 2), t.playlists.items.len);
+    try testing.expectEqualStrings("Take 1", t.playlists.items[0].name.slice());
+    try testing.expectEqualStrings("Take 2", t.playlists.items[1].name.slice());
+    try testing.expectEqual(@as(usize, 4), t.clips.items.len);
+    try testing.expectEqual(core.project.none, t.clips.items[0].lane);
+    try testing.expectEqual(t.playlists.items[0].id, t.clips.items[1].lane);
+    try testing.expectEqual(t.playlists.items[0].id, t.clips.items[2].lane);
+    try testing.expectEqual(time.quarters(4), t.clips.items[2].start);
+    try testing.expectEqual(t.playlists.items[1].id, t.clips.items[3].lane);
+    var saw = false;
+    for (r.report.lines) |l| saw = saw or std.mem.indexOf(u8, l, "2 take lanes imported as playlists") != null;
+    try testing.expect(saw);
 }
 
 test "garbage is rejected" {
@@ -2119,7 +2260,7 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
         total.plugin_states += c.plugin_states;
         total.plugin_state_errors += c.plugin_state_errors;
         total.vst2_plugins += c.vst2_plugins;
-        inline for (.{ "group_tracks", "return_tracks", "groups_imported", "returns_imported", "grouped_tracks", "active_sends", "sends_imported", "eq8_imported", "utility_imported", "builtins_skipped", "bus_plugins", "devices", "audio_tracks", "midi_tracks", "arrangement_midi_clips", "midi_clips_created", "notes_imported", "notes_disabled", "notes_probability", "notes_velocity_deviation", "midi_expression_clips", "instruments_imported", "instrument_states", "builtin_instruments", "midi_tracks_no_instrument", "plugins_imported", "looped_clips", "session_clips" }) |f| @field(total, f) += @field(c, f);
+        inline for (.{ "take_lanes", "take_lane_clips", "take_lane_clips_created", "linked_passes", "group_tracks", "return_tracks", "groups_imported", "returns_imported", "grouped_tracks", "active_sends", "sends_imported", "eq8_imported", "utility_imported", "builtins_skipped", "bus_plugins", "devices", "audio_tracks", "midi_tracks", "arrangement_midi_clips", "midi_clips_created", "notes_imported", "notes_disabled", "notes_probability", "notes_velocity_deviation", "midi_expression_clips", "instruments_imported", "instrument_states", "builtin_instruments", "midi_tracks_no_instrument", "plugins_imported", "looped_clips", "session_clips" }) |f| @field(total, f) += @field(c, f);
         for (r.report.skipped_builtins) |e| {
             const gop = try skipped.getOrPut(gpa, e[0]);
             if (!gop.found_existing) {
@@ -2138,8 +2279,8 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
         total.pitched_unwarped += c.pitched_unwarped;
         for (&total.warp_modes, c.warp_modes) |*x, y| x.* += y;
         // every warped core clip has ≥ 2 strictly increasing markers
-        for (r.project.tracks.items) |*t| for (t.clips.items) |cl| if (cl.warp.on) {
-            const ms = try core.project.clipMarkers(gpa, t, cl.id);
+        for (r.project.tracks.items) |*t| for (t.clips.items) |*cl| if (cl.warp.on) {
+            const ms = try core.project.contentMarkers(gpa, &r.project, cl);
             defer gpa.free(ms);
             try std.testing.expect(ms.len >= 2);
             for (ms[0 .. ms.len - 1], ms[1..]) |a, b| try std.testing.expect(a.tick < b.tick and a.frame < b.frame);
@@ -2151,6 +2292,7 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
     const T = total;
     std.debug.print("  M4: {d} audio + {d} MIDI tracks; groups {d}/{d} imported holding {d} tracks; returns {d}/{d}; sends {d} of {d} active; plug-ins on groups/returns {d}\n", .{ T.audio_tracks, T.midi_tracks, T.groups_imported, T.group_tracks, T.grouped_tracks, T.returns_imported, T.return_tracks, T.sends_imported, T.active_sends, T.bus_plugins });
     std.debug.print("  M5 MIDI: {d} MIDI tracks; {d} arrangement MIDI clips → {d} clips, {d} notes ({d} muted, {d} with chance < 100 %, {d} with velocity range); {d} clips with MPE envelopes; instruments {d} ({d} with state), {d} Live instruments, {d} tracks without; {d} session clips skipped\n", .{ T.midi_tracks, T.arrangement_midi_clips, T.midi_clips_created, T.notes_imported, T.notes_disabled, T.notes_probability, T.notes_velocity_deviation, T.midi_expression_clips, T.instruments_imported, T.instrument_states, T.builtin_instruments, T.midi_tracks_no_instrument, T.session_clips });
+    std.debug.print("  D69: {d} take lanes → playlists; {d} take-lane clips in the sets → {d} core clips on lanes; {d} loop passes linked; {d} looped clips\n", .{ T.take_lanes, T.take_lane_clips, T.take_lane_clips_created, T.linked_passes, T.looped_clips });
     std.debug.print("  M4 devices: {d} in chains; EQ Eight {d}, Utility {d} mapped; {d} built-ins skipped:\n", .{ T.devices, T.eq8_imported, T.utility_imported, T.builtins_skipped });
     const Ctx = struct {
         vals: []const usize,

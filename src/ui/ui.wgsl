@@ -1,7 +1,7 @@
 // 3DAW UI shader (R4, D49). One pipeline, one instanced draw for the whole UI: rounded rects (SDF), glyphs from an R8 atlas,
 // and audio clip bodies (D49 view modes) drawn per pixel from precomputed per-slice analysis.
 // Every instance carries its own clip rect, so nested scroll regions need no scissor batching.
-struct Uniforms { viewport: vec2f, ramp_rows: vec2f }; // ramp_rows: LUT row for rainbow, spectrogram
+struct Uniforms { viewport: vec2f, ramp_rows: vec2f, plot_xf: vec4f }; // plot_xf: surface px → main px (x, y offset, 1/scale) // ramp_rows: LUT row for rainbow, spectrogram
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -204,11 +204,11 @@ fn plotFrag(in: VOut) -> vec4f {
   let glow = f32((in.kind >> 16u) & 255u);
   let mode = (in.kind >> 8u) & 15u;
   let no_line = ((in.kind >> 12u) & 1u) == 1u;
-  let hw = in.radius;
+  let hw = in.radius * u.plot_xf.z;
   let off = u32(in.prm.x);
   let n = u32(in.prm.y);
   if (n < 2u || off < 4u) { return vec4f(0.0); }
-  let p = in.pos.xy - vec2f(plotd[off - 4u], plotd[off - 3u]); // plot-local px, top-left origin
+  let p = in.pos.xy * u.plot_xf.z + u.plot_xf.xy - vec2f(plotd[off - 4u], plotd[off - 3u]); // plot-local main-window px
   let W = plotd[off - 2u];
   let H = plotd[off - 1u];
   let stepx = W / f32(n - 1u);

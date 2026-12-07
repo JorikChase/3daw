@@ -17,6 +17,9 @@
 //! shaper device) and `Device.shape_on`; older files load with default params, no hosted modules.
 //! Version 5 (EQ v2, D61) has 24 EQ bands with placement and dynamics, and `eq_cfg` per EQ device;
 //! older files load their 8 bands into bands 0..7 with v2 defaults for everything new.
+//! Version 6 (D69, A54) adds linked clips (`link` on clips, the `sources` pool), playlists / take
+//! lanes (`Track.playlists`, `show_lanes`, `lane` on clips) and clip gain envelopes
+//! (`Track.gain_points`); older files load with no links, no playlists, no envelopes.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -24,7 +27,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 5;
+pub const format_version: u32 = 6;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -47,6 +50,9 @@ const ClipJ = struct {
     fade_out: core.Tick = 0,
     fade_shape: P.FadeShape = .equal_power,
     warp: P.Warp = .{},
+    // v6 (D69)
+    link: core.Id = P.none,
+    lane: core.Id = P.none,
 };
 /// `Shape` with only its `n` used points (the in-memory array is fixed at 32).
 const ShapeJ = struct {
@@ -141,8 +147,24 @@ const TrackJ = struct {
     role: P.TrackRole = .normal,
     parent: core.Id = P.none,
     sends: []const P.Send = &.{},
+    // v6 (D69, A54)
+    playlists: []const PlaylistJ = &.{},
+    show_lanes: bool = false,
+    gain_points: []const P.GainPoint = &.{},
 };
-const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false };
+const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none };
+const PlaylistJ = struct { id: core.Id, name: []const u8 = "", rating: u8 = 0 };
+const SourceJ = struct {
+    id: core.Id,
+    kind: P.TrackKind = .audio,
+    name: []const u8 = "",
+    media: core.MediaId = 0,
+    gain_db: f32 = 0,
+    fade_in: core.Tick = 0,
+    fade_out: core.Tick = 0,
+    fade_shape: P.FadeShape = .equal_power,
+    warp: P.Warp = .{},
+};
 const FileJ = struct {
     format: []const u8 = format_name,
     version: u32 = format_version,
@@ -154,6 +176,7 @@ const FileJ = struct {
     next_id: core.Id = 1,
     media: []const MediaJ = &.{},
     tracks: []const TrackJ = &.{},
+    sources: []const SourceJ = &.{},
 };
 
 /// Serialize a project to JSON text (caller frees).
@@ -166,7 +189,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     const ts = try a.alloc(TrackJ, p.tracks.items.len);
     for (p.tracks.items, ts) |*t, *o| {
         const cs = try a.alloc(ClipJ, t.clips.items.len);
-        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp };
+        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane };
         const ds = try a.alloc(DeviceJ, t.devices.items.len);
         for (t.devices.items, ds) |*d, *od| od.* = .{
             .id = d.id,
@@ -190,7 +213,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             break :ms_ mj;
         }, .routes = t.routes.items, .kind = t.kind, .mpe = t.mpe, .midi_in_device = t.midi_in_device.slice(), .midi_in_channel = t.midi_in_channel, .notes = t.notes.items, .midi_clips = mc_: {
             const mj = try a.alloc(MidiClipJ, t.midi_clips.items.len);
-            for (t.midi_clips.items, mj) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute };
+            for (t.midi_clips.items, mj) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane };
             break :mc_ mj;
         }, .warp_markers = t.warp_markers.items, .role = t.role, .parent = t.parent, .sends = sends_: {
             var n: usize = 0;
@@ -202,9 +225,15 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
                 n += 1;
             };
             break :sends_ sj;
-        } };
+        }, .playlists = pl_: {
+            const pj = try a.alloc(PlaylistJ, t.playlists.items.len);
+            for (t.playlists.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .name = x.name.slice(), .rating = x.rating };
+            break :pl_ pj;
+        }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items };
     }
-    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts };
+    const ss = try a.alloc(SourceJ, p.sources.items.len);
+    for (p.sources.items, ss) |*x, *o| o.* = .{ .id = x.id, .kind = x.kind, .name = x.name.slice(), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp };
+    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
 }
 
@@ -236,7 +265,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         p.tracks.appendAssumeCapacity(nt); // owned by p from here (errdefer frees lists)
         const tp = &p.tracks.items[p.tracks.items.len - 1];
         try tp.clips.ensureTotalCapacity(gpa, t.clips.len);
-        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp });
+        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane });
         try tp.devices.ensureTotalCapacity(gpa, t.devices.len);
         for (t.devices) |d| {
             var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and d.kind == .plugin };
@@ -265,9 +294,13 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         tp.midi_in_device = core.Name.from(t.midi_in_device);
         tp.midi_in_channel = @min(t.midi_in_channel, 16);
         try tp.midi_clips.ensureTotalCapacity(gpa, t.midi_clips.len);
-        for (t.midi_clips) |c| tp.midi_clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute });
+        for (t.midi_clips) |c| tp.midi_clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane });
         try tp.notes.appendSlice(gpa, t.notes);
         try tp.warp_markers.appendSlice(gpa, t.warp_markers);
+        try tp.playlists.ensureTotalCapacity(gpa, t.playlists.len);
+        for (t.playlists) |x| tp.playlists.appendAssumeCapacity(.{ .id = x.id, .name = core.Name.from(x.name), .rating = @min(x.rating, 5) });
+        tp.show_lanes = t.show_lanes;
+        try tp.gain_points.appendSlice(gpa, t.gain_points);
         nt = undefined;
     }
     // Keep ids unique even if the file's counter is stale.
@@ -284,9 +317,33 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.midi_clips.items) |x| max_id = @max(max_id, x.id);
         for (t.notes.items) |x| max_id = @max(max_id, x.id);
         for (t.warp_markers.items) |x| max_id = @max(max_id, x.id);
+        for (t.playlists.items) |x| max_id = @max(max_id, x.id);
+        for (t.gain_points.items) |x| max_id = @max(max_id, x.id);
+        for (t.clips.items) |x| max_id = @max(max_id, x.link);
+        for (t.midi_clips.items) |x| max_id = @max(max_id, x.link);
+    }
+    try p.sources.ensureTotalCapacity(gpa, f.sources.len);
+    for (f.sources) |x| {
+        p.sources.appendAssumeCapacity(.{ .id = x.id, .kind = x.kind, .name = core.Name.from(x.name), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp });
+        max_id = @max(max_id, x.id);
     }
     p.next_id = @max(p.next_id, max_id + 1);
+    // a clip in a playlist that is not on its track plays in the main playlist
+    for (p.tracks.items) |*t| {
+        for (t.clips.items) |*c| if (c.lane != P.none and !hasPlaylist(t, c.lane)) {
+            c.lane = P.none;
+        };
+        for (t.midi_clips.items) |*c| if (c.lane != P.none and !hasPlaylist(t, c.lane)) {
+            c.lane = P.none;
+        };
+    }
+    try P.normalizeLinks(&p, gpa);
     return p;
+}
+
+fn hasPlaylist(t: *const core.Track, id: core.Id) bool {
+    for (t.playlists.items) |x| if (x.id == id) return true;
+    return false;
 }
 
 /// Save `p` into the folder `folder` (created if missing, e.g. "Song.3daw") under `dir`.
@@ -641,7 +698,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":6}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":7}"));
 }
 
 test "json round trip" {
@@ -757,4 +814,43 @@ test "json round trip: M5 FX devices, params, sidechain, goodizer routes" {
     try testing.expectEqualStrings(text, text2);
     // a file with no fx array loads with the kind's defaults
     try testing.expect(std.mem.indexOf(u8, text, "\"sidechain\"") != null);
+}
+
+test "json round trip v6: linked clips, sources, playlists, lanes, gain points" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-a.wav", 48_000, 1, 96_000);
+    const q = core.time.ticks_per_quarter;
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Vox") } })).created;
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Keys"), .kind = .midi } })).created;
+    const a = (try p.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = 0, .length = 4 * q } })).created;
+    _ = try p.apply(gpa, .{ .duplicate_clip = .{ .clip = a, .start = 8 * q } });
+    _ = try p.apply(gpa, .{ .add_gain_point = .{ .clip = a, .frame = 100, .db = -3 } });
+    const pl = (try p.apply(gpa, .{ .add_playlist = .{ .track = t1, .duplicate = true } })).created;
+    _ = try p.apply(gpa, .{ .rate_playlist = .{ .playlist = pl, .rating = 3 } });
+    _ = try p.apply(gpa, .{ .set_track_lanes_shown = .{ .track = t1, .on = true } });
+    const m = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t2, .start = 0, .length = 4 * q } }));
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = m.created, .tick = 0, .length = q, .key = 60 } });
+    _ = try p.apply(gpa, .{ .duplicate_clip = .{ .clip = m.created, .start = 4 * q } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var r = try fromJson(gpa, text);
+    defer r.deinit(gpa);
+    try testing.expectEqual(p.sources.items.len, r.sources.items.len);
+    try testing.expectEqualSlices(P.ClipSource, p.sources.items, r.sources.items);
+    for (p.tracks.items, r.tracks.items) |x, y| {
+        try testing.expectEqual(x.show_lanes, y.show_lanes);
+        try testing.expectEqual(x.playlists.items.len, y.playlists.items.len);
+        for (x.playlists.items, y.playlists.items) |u, v| {
+            try testing.expectEqual(u.id, v.id);
+            try testing.expectEqual(u.rating, v.rating);
+            try testing.expectEqualStrings(u.name.slice(), v.name.slice());
+        }
+        try testing.expectEqualSlices(P.GainPoint, x.gain_points.items, y.gain_points.items);
+        try testing.expectEqualSlices(P.Clip, x.clips.items, y.clips.items);
+        try testing.expectEqualSlices(P.MidiClip, x.midi_clips.items, y.midi_clips.items);
+        try testing.expectEqualSlices(P.Note, x.notes.items, y.notes.items);
+    }
+    try testing.expectEqual(@as(usize, 4), P.linkCount(&r, a));
 }

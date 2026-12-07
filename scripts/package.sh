@@ -38,6 +38,7 @@ cp "$WORK/out/bin/3daw" "$WORK/out/bin/3daw-plughost" "$APP/Contents/MacOS/"
 [ -f "$WORK/out/bin/libtdaw_pluginhost.dylib" ] && cp "$WORK/out/bin/libtdaw_pluginhost.dylib" "$APP/Contents/MacOS/"
 cp "$WORK/design/tokens.json" "$APP/Contents/Resources/design/"
 cp -R "$WORK/design/themes" "$APP/Contents/Resources/design/"
+mkdir -p "$APP/Contents/Resources/design/presets" && cp "$WORK"/design/presets/*.zon "$APP/Contents/Resources/design/presets/"
 cp -R "$REPO/src/ui/deps/fonts" "$APP/Contents/Resources/src/ui/deps/fonts"
 cp -R "$REPO/src/ui/deps/fonts" "$APP/Contents/Resources/fonts"
 

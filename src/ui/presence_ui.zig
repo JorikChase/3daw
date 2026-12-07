@@ -70,7 +70,7 @@ pub fn emitOutlines(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Projec
         }
         if (pr.selected_track) |tid| if (p.trackIndex(tid)) |ti| {
             const row = v.trackRow(L, ti);
-            outline(e, .{ .x = th, .y = row.y + th, .w = L.headers.w - 1 - 2 * th, .h = row.h - 2 * th }, th, col, L.headers);
+            outline(e, .{ .x = L.headers.x + th, .y = row.y + th, .w = L.headers.w - 1 - 2 * th, .h = row.h - 2 * th }, th, col, L.headers);
         };
     }
 }
@@ -105,13 +105,13 @@ pub fn emitCursors(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project
 // ------------------------------------------------------------------ transport + dialogs
 
 pub fn shareRect(L: Layout) Rect {
-    return .{ .x = L.w - 392, .y = 8, .w = 56, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - 392, .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
 }
 pub fn joinRect(L: Layout) Rect {
-    return .{ .x = L.w - 330, .y = 8, .w = 56, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - 330, .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
 }
 fn avatarRect(L: Layout, k: usize) Rect {
-    return .{ .x = L.w - 416 - @as(f32, @floatFromInt(k)) * 20, .y = 12, .w = 16, .h = 16 };
+    return .{ .x = L.top.x + L.top.w - 416 - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
 }
 
 pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {

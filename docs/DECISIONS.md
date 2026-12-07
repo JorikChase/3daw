@@ -108,6 +108,7 @@ D73 **The 3die theme may ship real 3die assets** (tri-chevron mark, fonts, 3D sc
 D74 **Live's shipped theme files may be read** (data, like .als) to measure the Live-style preset's colours; **a session may open a 3DAW-written set in Jorik's Live once**, with computer-use access approved by him at that time, to verify the .als writer.   — Jorik, 2026-12-07 (design round)
 D75 **Session view comes after** built-in device mapping, clip fades, take lanes and automation (ranked by use in Jorik's sets, R18).   — Jorik, 2026-12-07 (design round)
 D76 **Console is the 3DAW default look** (R14 rev 3, look C: framed instrument modules, chamfered frames, a neon per tool, LED-cell data, 7-segment readouts, glowing dials). Terminal and Field ship as built-in themes, and every other preset from D64/D65 (Minimal, 3die, the Arrange + Session / Patterns + Playlist / Edit + Mix workspaces, Alien Studio) is built, each in its own thread. Settles D58's base take.   — Jorik, 2026-12-07, "console but all the other aforementioned presets as well in their own threads"
+D77 **For now the Ableton-like look stays the default, with a one-click toggle to Console.** The Live-style look uses R18's measured Live 12 palette ladder (D74); Console (D76) is built fully and selectable at any time (toggle in the top bar, ⌘K, MCP). Refines D76 on which look starts by default.   — Jorik, 2026-12-07, "but maybe for now the ableton like look as default with a toggle"
 
 ## Assumed (default, say if not)
 

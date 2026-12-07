@@ -88,7 +88,16 @@ pub const NoGpuWindow = struct {
     pub fn themeInfo(_: *NoGpuWindow, _: *std.json.Stringify) !void {
         return error.GpuUnavailable;
     }
+    pub fn workspaces(w: *NoGpuWindow, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void {
+        av.startup(&w.view, presets_dir, prefs_dir);
+    }
+    pub fn saveWorkspaces(w: *NoGpuWindow, force: bool) void {
+        av.autosave(&w.view, force);
+    }
 };
+
+const av = @import("areas_view.zig");
+const at = @import("area_tree.zig");
 
 const GpuWindow = struct {
     const objc = @import("objc.zig");
@@ -113,6 +122,11 @@ const GpuWindow = struct {
     /// D59 theme files (hot reload, ui_theme_set, ⌘K "Theme: …").
     themes: theme.Store,
     theme_gen: u32 = 0,
+    /// D68: OS windows of detached areas (each its own Dawn surface on the shared device).
+    aux: [objc.max_aux]?Aux = @splat(null),
+    aux_buf: []draw.Instance = &.{},
+
+    const Aux = struct { node: u16, name: at.Name, os: objc.AuxWindow, surf: gpu_mod.Gpu.Surface, x: f32, scale: f32 = 2 };
 
     pub fn create(gpa: std.mem.Allocator, tokens_path: [:0]const u8, opts: T.Options) !*GpuWindow {
         var dir_buf: [512]u8 = undefined;
@@ -141,6 +155,8 @@ const GpuWindow = struct {
         w.last_cpu_ms = 0;
         w.themes = store;
         w.theme_gen = 0;
+        w.aux = @splat(null);
+        w.aux_buf = &.{};
         w.os = objc.Window.create(gpa, opts.width, opts.height, opts.title.ptr, opts.transparent, opts.float_panel);
         const sz = w.os.sizePoints();
         w.atlas = try text.Atlas.init(gpa, opts.assets_dir, .{ tok.font_sm, tok.font_xs, tok.font_micro, tok.font_xl }, sz.scale);
@@ -191,6 +207,13 @@ const GpuWindow = struct {
     }
 
     pub fn deinit(w: *GpuWindow) void {
+        av.autosave(&w.view, true);
+        for (&w.aux) |*a| if (a.*) |*x| {
+            w.gpu.releaseSurface(&x.surf);
+            x.os.close();
+            a.* = null;
+        };
+        if (w.aux_buf.len > 0) w.gpa.free(w.aux_buf);
         if (w.vsync) |*v| v.stop();
         w.os.close();
         w.os.pumpEvents(); // let AppKit deliver what the close produced, then drop it with the queue
@@ -294,13 +317,130 @@ const GpuWindow = struct {
         w.syncMedia(p);
         if (w.opts.look.len > 0) if (w.themes.poll(false)) |t| w.view.setTokens(t); // hot reload
         if (w.view.theme_gen != w.theme_gen) w.setClear();
+        w.auxBefore();
         const reqs = w.view.update(p, status, presence);
         objc.setCursor(w.view.cursor());
+        w.auxAfter();
         const t1 = gpu_mod.nowNs();
         w.gpu.writePlot(w.view.plot.slice());
         w.last = w.gpu.render(w.view.drawList(), w.clear);
+        w.auxRender();
         w.last_cpu_ms = @as(f64, @floatFromInt(t1 - t0 + w.last.encode_ns + w.last.submit_ns + w.last.present_ns)) / 1e6;
         return reqs;
+    }
+
+    // ---------------------------------------------------------------- D68 detached areas
+
+    /// Before the view's frame: OS windows the user closed dock back; sizes and screen
+    /// positions go into the area tree (the layout uses them).
+    fn auxBefore(w: *GpuWindow) void {
+        w.view.ws.main_screen = w.os.screenTopLeft();
+        for (&w.aux) |*slot| if (slot.*) |*a| {
+            if (a.os.closedByUser()) {
+                av.osWindowClosed(&w.view, a.node);
+                w.gpu.releaseSurface(&a.surf);
+                a.os.close();
+                slot.* = null;
+                continue;
+            }
+            const sz = a.os.sizePoints();
+            a.scale = sz.scale;
+            av.setDetachedFrame(&w.view, a.node, sz.w, sz.h, a.os.screenTopLeft());
+            const pw: u32 = @intFromFloat(@max(1, sz.w * sz.scale));
+            const ph: u32 = @intFromFloat(@max(1, sz.h * sz.scale));
+            if (pw != a.surf.width or ph != a.surf.height) w.gpu.configureSurface(&a.surf, pw, ph);
+        };
+    }
+
+    /// After the view's frame: open windows for newly detached areas, close the ones docked back.
+    fn auxAfter(w: *GpuWindow) void {
+        var buf: [objc.max_aux]av.Detached = undefined;
+        const want = av.detached(&w.view, &buf);
+        // close what is no longer detached (docked, closed, other workspace tab)
+        for (&w.aux) |*slot| if (slot.*) |*a| {
+            var keep = false;
+            for (want) |d| if (d.node == a.node and std.mem.eql(u8, d.name.slice(), a.name.slice())) {
+                keep = true;
+                a.x = d.x;
+                a.os.setOffset(.{ d.x, 0 });
+            };
+            if (!keep) {
+                w.gpu.releaseSurface(&a.surf);
+                a.os.close();
+                slot.* = null;
+            }
+        };
+        for (want) |d| {
+            var have = false;
+            for (w.aux) |slot| if (slot) |a| if (a.node == d.node and std.mem.eql(u8, d.name.slice(), a.name.slice())) {
+                have = true;
+            };
+            if (have) continue;
+            var free: ?usize = null;
+            for (w.aux, 0..) |slot, k| if (slot == null) {
+                free = k;
+                break;
+            };
+            const k = free orelse break;
+            var tb: [96]u8 = undefined;
+            const title = std.fmt.bufPrintZ(&tb, "3DAW — {s}", .{d.title}) catch "3DAW";
+            const os = objc.AuxWindow.create(@max(200, d.w), @max(120, d.h), d.screen, title.ptr, .{ d.x, 0 }) orelse continue;
+            const sz = os.sizePoints();
+            const surf = w.gpu.createSurface(os.layer, @intFromFloat(@max(1, sz.w * sz.scale)), @intFromFloat(@max(1, sz.h * sz.scale))) catch {
+                var o = os;
+                o.close();
+                continue;
+            };
+            w.aux[k] = .{ .node = d.node, .name = d.name, .os = os, .surf = surf, .x = d.x, .scale = sz.scale };
+        }
+    }
+
+    /// Draw each detached window: the instances of its virtual region, moved to its origin (and
+    /// rescaled when that monitor's backing scale differs).
+    fn auxRender(w: *GpuWindow) void {
+        const list = w.view.drawList();
+        const s = w.view.scale;
+        for (&w.aux) |*slot| if (slot.*) |*a| {
+            if (w.aux_buf.len < list.len) {
+                if (w.aux_buf.len > 0) w.gpa.free(w.aux_buf);
+                w.aux_buf = w.gpa.alloc(draw.Instance, @max(list.len, 4096)) catch &.{};
+            }
+            const x0 = a.x * s;
+            const x1 = (a.x + at.virt_base - 1) * s;
+            const k = a.scale / s;
+            var n: usize = 0;
+            for (list) |in| {
+                if (in.clip[0] < x0 - 1 or in.clip[0] >= x1) continue;
+                if (n == w.aux_buf.len) break;
+                var o = in;
+                o.rect = .{ (in.rect[0] - x0) * k, in.rect[1] * k, in.rect[2] * k, in.rect[3] * k };
+                o.clip = .{ (in.clip[0] - x0) * k, in.clip[1] * k, (in.clip[2] - x0) * k, in.clip[3] * k };
+                o.radius = in.radius * k;
+                switch (draw.kindOf(in.kind)) { // R14 primitives keep sizes in uv/extra (px)
+                    .shape => o.uv = .{ in.uv[0] * k, in.uv[1] * k, in.uv[2] * k, in.uv[3] * k },
+                    .arc => {
+                        o.uv[2] = in.uv[2] * k;
+                        o.extra = in.extra * k;
+                    },
+                    else => {}, // plot: evaluated in main-window px through gpu.plot_xform
+                }
+                w.aux_buf[n] = o;
+                n += 1;
+            }
+            w.gpu.plot_xform = .{ x0, 0, 1 / k };
+            _ = w.gpu.renderTo(&a.surf, w.aux_buf[0..n], w.clear);
+            w.gpu.plot_xform = .{ 0, 0, 1 };
+        };
+    }
+
+    /// Workspace presets and prefs (D27): `presets_dir` = design/presets, `prefs_dir` = the
+    /// user's 3DAW folder (null: nothing saved).
+    pub fn workspaces(w: *GpuWindow, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void {
+        av.startup(&w.view, presets_dir, prefs_dir);
+    }
+    /// Save the workspace prefs if they changed (call once a frame; `force` at exit).
+    pub fn saveWorkspaces(w: *GpuWindow, force: bool) void {
+        av.autosave(&w.view, force);
     }
 
     /// Select a track, scroll it into view and show its devices (⌘K track rows).
@@ -336,13 +476,38 @@ const GpuWindow = struct {
 
     /// PNG of the last presented frame (re-rendered offscreen from its draw list), optionally
     /// cropped to `crop` in window points. Caller frees.
-    pub fn screenshot(w: *GpuWindow, gpa: std.mem.Allocator, crop: ?draw.Rect) ![]u8 {
+    pub fn screenshot(w: *GpuWindow, gpa: std.mem.Allocator, crop_in: ?draw.Rect) ![]u8 {
         const s = w.view.scale;
+        // D68: a node in a detached window's virtual region renders that window's instances,
+        // moved to the origin (offscreen, so no screen-recording permission is involved)
+        var crop = crop_in;
+        var list = w.view.drawList();
+        if (crop) |r| if (r.x >= at.virt_base) {
+            const vx = @floor(r.x / at.virt_base) * at.virt_base;
+            const x0 = vx * s;
+            const x1 = (vx + at.virt_base - 1) * s;
+            if (w.aux_buf.len < list.len) {
+                if (w.aux_buf.len > 0) w.gpa.free(w.aux_buf);
+                w.aux_buf = try w.gpa.alloc(draw.Instance, @max(list.len, 4096));
+            }
+            var n: usize = 0;
+            for (list) |in| {
+                if (in.clip[0] < x0 - 1 or in.clip[0] >= x1) continue;
+                var o = in;
+                o.rect[0] -= x0;
+                o.clip[0] -= x0;
+                o.clip[2] -= x0;
+                w.aux_buf[n] = o;
+                n += 1;
+            }
+            list = w.aux_buf[0..n];
+            crop = .{ .x = r.x - vx, .y = r.y, .w = r.w, .h = r.h };
+        };
         const cr: ?[4]u32 = if (crop) |r| .{
             @intFromFloat(@max(0, r.x * s)),        @intFromFloat(@max(0, r.y * s)),
             @intFromFloat(@max(1, @ceil(r.w * s))), @intFromFloat(@max(1, @ceil(r.h * s))),
         } else null;
-        const img = try w.gpu.readback(gpa, w.view.drawList(), w.clear, cr);
+        const img = try w.gpu.readback(gpa, list, w.clear, cr);
         defer gpa.free(img.rgba);
         return png.encodeRgba(gpa, img.w, img.h, img.rgba);
     }

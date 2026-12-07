@@ -52,6 +52,9 @@ pub const Gpu = struct {
     /// R14 §6 Kind.plot samples, rewritten each frame (binding 6).
     plot_buf: c.WGPUBuffer = null,
     plot_cap: usize = 0, // f32 words
+    /// Surface px → main-window px for Kind.plot (D68 detached windows draw a translated copy of
+    /// the main draw list, but plot geometry lives in the shared buffer): offset x, y, 1/scale.
+    plot_xform: [3]f32 = .{ 0, 0, 1 },
 
     fn pumpWait(g: *Gpu) void {
         c.wgpuInstanceProcessEvents(g.instance);
@@ -67,6 +70,7 @@ pub const Gpu = struct {
         g.bind_group = null;
         g.plot_buf = null;
         g.plot_cap = 0;
+        g.plot_xform = .{ 0, 0, 1 };
         g.instance = c.wgpuCreateInstance(null) orelse return error.NoInstance;
         var src = std.mem.zeroes(c.WGPUSurfaceSourceMetalLayer);
         src.chain.sType = c.WGPUSType_SurfaceSourceMetalLayer;
@@ -138,7 +142,7 @@ pub const Gpu = struct {
         g.configure(width, height);
 
         var ubd = std.mem.zeroes(c.WGPUBufferDescriptor);
-        ubd.size = 16;
+        ubd.size = 32;
         ubd.usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst;
         g.ubo = c.wgpuDeviceCreateBuffer(g.device, &ubd);
         g.ibuf_cap = max_instances;
@@ -165,7 +169,7 @@ pub const Gpu = struct {
         ents[0].binding = 0;
         ents[0].visibility = c.WGPUShaderStage_Vertex | c.WGPUShaderStage_Fragment;
         ents[0].buffer.type = c.WGPUBufferBindingType_Uniform;
-        ents[0].buffer.minBindingSize = 16;
+        ents[0].buffer.minBindingSize = 32;
         ents[1].binding = 1;
         ents[1].visibility = c.WGPUShaderStage_Fragment;
         ents[1].texture.sampleType = c.WGPUTextureSampleType_Float;
@@ -299,7 +303,7 @@ pub const Gpu = struct {
         var bge = std.mem.zeroes([7]c.WGPUBindGroupEntry);
         for (&bge, 0..) |*e, i| e.binding = @intCast(i);
         bge[0].buffer = g.ubo;
-        bge[0].size = 16;
+        bge[0].size = 32;
         bge[1].textureView = g.atlas_view;
         bge[2].sampler = g.sampler;
         bge[3].buffer = g.summ_buf;
@@ -350,8 +354,12 @@ pub const Gpu = struct {
     }
 
     fn encode(g: *Gpu, view: c.WGPUTextureView, instances: []const Instance, clear: [4]f64) c.WGPUCommandBuffer {
-        const uni = [4]f32{ @floatFromInt(g.width), @floatFromInt(g.height), g.ramp_rows[0], g.ramp_rows[1] };
-        c.wgpuQueueWriteBuffer(g.queue, g.ubo, 0, &uni, 16);
+        return g.encodeSized(view, instances, clear, g.width, g.height);
+    }
+
+    fn encodeSized(g: *Gpu, view: c.WGPUTextureView, instances: []const Instance, clear: [4]f64, width: u32, height: u32) c.WGPUCommandBuffer {
+        const uni = [8]f32{ @floatFromInt(width), @floatFromInt(height), g.ramp_rows[0], g.ramp_rows[1], g.plot_xform[0], g.plot_xform[1], g.plot_xform[2], 0 };
+        c.wgpuQueueWriteBuffer(g.queue, g.ubo, 0, &uni, 32);
         const n = @min(instances.len, g.ibuf_cap);
         if (n > 0) c.wgpuQueueWriteBuffer(g.queue, g.ibuf, 0, instances.ptr, n * @sizeOf(Instance));
         const enc = c.wgpuDeviceCreateCommandEncoder(g.device, null);
@@ -376,6 +384,60 @@ pub const Gpu = struct {
         const cmd = c.wgpuCommandEncoderFinish(enc, null);
         c.wgpuCommandEncoderRelease(enc);
         return cmd;
+    }
+
+    // ---- D68: more surfaces on the same device (detached area windows share the pipeline,
+    // atlas and waveform buffers; each has its own swap chain).
+    pub const Surface = struct { surface: c.WGPUSurface, width: u32 = 0, height: u32 = 0 };
+
+    pub fn createSurface(g: *Gpu, layer: ?*anyopaque, width: u32, height: u32) !Surface {
+        var src = std.mem.zeroes(c.WGPUSurfaceSourceMetalLayer);
+        src.chain.sType = c.WGPUSType_SurfaceSourceMetalLayer;
+        src.layer = layer;
+        var sd = std.mem.zeroes(c.WGPUSurfaceDescriptor);
+        sd.nextInChain = @ptrCast(&src.chain);
+        var s = Surface{ .surface = c.wgpuInstanceCreateSurface(g.instance, &sd) orelse return error.NoSurface };
+        g.configureSurface(&s, width, height);
+        return s;
+    }
+
+    pub fn configureSurface(g: *Gpu, s: *Surface, w: u32, h: u32) void {
+        var cfg = std.mem.zeroes(c.WGPUSurfaceConfiguration);
+        cfg.device = g.device;
+        cfg.format = g.format;
+        cfg.usage = c.WGPUTextureUsage_RenderAttachment;
+        cfg.width = @max(1, w);
+        cfg.height = @max(1, h);
+        cfg.alphaMode = c.WGPUCompositeAlphaMode_Opaque;
+        cfg.presentMode = c.WGPUPresentMode_Fifo;
+        c.wgpuSurfaceConfigure(s.surface, &cfg);
+        s.width = @max(1, w);
+        s.height = @max(1, h);
+    }
+
+    pub fn releaseSurface(_: *Gpu, s: *Surface) void {
+        c.wgpuSurfaceUnconfigure(s.surface);
+        c.wgpuSurfaceRelease(s.surface);
+        s.surface = null;
+    }
+
+    /// Draw `instances` (already in that window's coordinates) into `s` and present.
+    pub fn renderTo(g: *Gpu, s: *Surface, instances: []const Instance, clear: [4]f64) bool {
+        var st = std.mem.zeroes(c.WGPUSurfaceTexture);
+        c.wgpuSurfaceGetCurrentTexture(s.surface, &st);
+        if (st.status != c.WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal and st.status != c.WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+            if (st.texture != null) c.wgpuTextureRelease(st.texture);
+            g.configureSurface(s, s.width, s.height);
+            return false;
+        }
+        const view = c.wgpuTextureCreateView(st.texture, null);
+        const cmd = g.encodeSized(view, instances, clear, s.width, s.height);
+        c.wgpuQueueSubmit(g.queue, 1, &cmd);
+        _ = c.wgpuSurfacePresent(s.surface);
+        c.wgpuCommandBufferRelease(cmd);
+        c.wgpuTextureViewRelease(view);
+        c.wgpuTextureRelease(st.texture);
+        return true;
     }
 
     /// Acquire, draw, present.

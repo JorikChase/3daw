@@ -135,7 +135,11 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
         const tokens = try std.fmt.allocPrintSentinel(arena, "{s}/design/tokens.json", .{root}, 0);
         const assets = try assetsDir(io, arena, root);
         const title = try std.fmt.allocPrintSentinel(arena, "3DAW ({s})", .{app_mod.build_id}, 0);
-        if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets, .title = title, .look = opt.theme })) {
+        // D27 workspaces: shipped presets next to tokens.json; tabs/areas saved per user
+        const presets = try std.fmt.allocPrint(arena, "{s}/design/presets", .{root});
+        const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
+        const prefs: ?[]const u8 = if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Application Support/3DAW", .{h}) else null;
+        if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets, .title = title, .presets_dir = presets, .prefs_dir = prefs, .look = opt.theme })) {
             std.debug.print("3DAW: window open\n", .{});
         } else |e| {
             std.debug.print("3DAW: no window ({t}; run src/ui/fetch-deps.sh?); continuing headless\n", .{e});

@@ -84,8 +84,123 @@ fn evPoint(view: id, ev: id) [2]f32 {
     const p = msg(CGPoint, ev, "locationInWindow", .{});
     const local = msg(CGPoint, view, "convertPoint:fromView:", .{ p, @as(id, null) });
     const b = msg(CGRect, view, "bounds", .{});
-    return .{ @floatCast(local.x), @floatCast(b.size.height - local.y) };
+    const o = auxOffset(view);
+    return .{ @as(f32, @floatCast(local.x)) + o[0], @as(f32, @floatCast(b.size.height - local.y)) + o[1] };
 }
+
+// ---------------------------------------------------------------- D68 detached area windows
+
+/// A detached area's OS window: events from its view are moved into the area's virtual region
+/// of the one UI view (`offset`), so the same hit testing and MCP ids work there.
+pub const max_aux = 8;
+const AuxSlot = struct { view: id = null, window: id = null, offset: [2]f32 = .{ 0, 0 }, closed: bool = false };
+var aux_slots: [max_aux]AuxSlot = @splat(.{});
+
+fn auxOffset(view: id) [2]f32 {
+    for (aux_slots) |s| if (s.view != null and s.view == view) return s.offset;
+    return .{ 0, 0 };
+}
+
+fn onAuxClose(_: id, _: SEL, note: id) callconv(.c) void {
+    const win = msg(id, note, "object", .{});
+    for (&aux_slots) |*s| if (s.window != null and s.window == win) {
+        s.closed = true;
+    };
+}
+
+/// Height of the primary screen (AppKit screen coordinates have a bottom-left origin).
+fn primaryHeight() f64 {
+    const screens = msg(id, cls("NSScreen"), "screens", .{});
+    if (screens == null or msg(u64, screens, "count", .{}) == 0) return 0;
+    const s0 = msg(id, screens, "objectAtIndex:", .{@as(u64, 0)});
+    return msg(CGRect, s0, "frame", .{}).size.height;
+}
+
+/// Top-left of a window's content area on screen, in points with a top-left origin.
+pub fn contentTopLeft(win: id) [2]f32 {
+    const content = msg(id, win, "contentView", .{});
+    const fr = msg(CGRect, content, "frame", .{});
+    const scr = msg(CGRect, win, "convertRectToScreen:", .{fr});
+    return .{ @floatCast(scr.origin.x), @floatCast(primaryHeight() - scr.origin.y - scr.size.height) };
+}
+
+pub const AuxWindow = struct {
+    slot: usize,
+    window: id,
+    view: id,
+    layer: id,
+
+    /// A titled, resizable window (another monitor is fine) with a Metal layer, events offset by
+    /// `offset`. `screen`: content top-left on screen (top-left origin), else cascaded.
+    pub fn create(w: f64, h: f64, screen: ?[2]f32, title: [*:0]const u8, offset: [2]f32) ?AuxWindow {
+        registerClasses();
+        var slot: ?usize = null;
+        for (aux_slots, 0..) |s, k| if (s.view == null) {
+            slot = k;
+            break;
+        };
+        const k = slot orelse return null;
+        const pool = objc_autoreleasePoolPush();
+        defer objc_autoreleasePoolPop(pool);
+        const style: u64 = 1 | 2 | 4 | 8; // titled|closable|miniaturizable|resizable
+        const rect = CGRect{ .origin = .{ .x = 200, .y = 200 }, .size = .{ .width = w, .height = h } };
+        var win = msg(id, cls("NSWindow"), "alloc", .{});
+        win = msg(id, win, "initWithContentRect:styleMask:backing:defer:", .{ rect, style, @as(u64, 2), false });
+        msg(void, win, "setTitle:", .{nsString(title)});
+        msg(void, win, "setReleasedWhenClosed:", .{false});
+        msg(void, win, "setAcceptsMouseMovedEvents:", .{true});
+        const local = CGRect{ .origin = .{ .x = 0, .y = 0 }, .size = rect.size };
+        var view = msg(id, cls("TDAWView"), "alloc", .{});
+        view = msg(id, view, "initWithFrame:", .{local});
+        const layer = msg(id, cls("CAMetalLayer"), "layer", .{});
+        msg(void, layer, "setContentsScale:", .{msg(f64, win, "backingScaleFactor", .{})});
+        msg(void, layer, "setOpaque:", .{true});
+        msg(void, view, "setLayer:", .{layer});
+        msg(void, view, "setWantsLayer:", .{true});
+        msg(void, view, "setAutoresizingMask:", .{@as(u64, 2 | 16)});
+        msg(void, win, "setContentView:", .{view});
+        msg(void, win, "makeFirstResponder:", .{view});
+        const delegate = msg(id, msg(id, cls("TDAWAuxDelegate"), "alloc", .{}), "init", .{});
+        msg(void, win, "setDelegate:", .{delegate});
+        if (screen) |sc| {
+            // setFrameTopLeftPoint takes the window frame's top-left (title bar included)
+            const fr = msg(CGRect, win, "frame", .{});
+            const title_h = fr.size.height - h;
+            msg(void, win, "setFrameTopLeftPoint:", .{CGPoint{ .x = sc[0], .y = primaryHeight() - sc[1] + title_h }});
+        } else msg(void, win, "center", .{});
+        msg(void, win, "makeKeyAndOrderFront:", .{@as(id, null)});
+        aux_slots[k] = .{ .view = view, .window = win, .offset = offset };
+        return .{ .slot = k, .window = win, .view = view, .layer = layer };
+    }
+
+    pub fn setOffset(a: *const AuxWindow, offset: [2]f32) void {
+        aux_slots[a.slot].offset = offset;
+    }
+
+    /// The user closed it (red button); cleared by `close`.
+    pub fn closedByUser(a: *const AuxWindow) bool {
+        return aux_slots[a.slot].closed;
+    }
+
+    pub fn sizePoints(a: *const AuxWindow) struct { w: f32, h: f32, scale: f32 } {
+        const b = msg(CGRect, a.view, "bounds", .{});
+        const scale = msg(f64, a.window, "backingScaleFactor", .{});
+        msg(void, a.layer, "setContentsScale:", .{scale});
+        return .{ .w = @floatCast(b.size.width), .h = @floatCast(b.size.height), .scale = @floatCast(scale) };
+    }
+
+    pub fn screenTopLeft(a: *const AuxWindow) [2]f32 {
+        return contentTopLeft(a.window);
+    }
+
+    pub fn close(a: *AuxWindow) void {
+        const win = a.window;
+        aux_slots[a.slot] = .{}; // first, so windowWillClose finds no slot
+        msg(void, win, "setDelegate:", .{@as(id, null)});
+        msg(void, win, "close", .{});
+        msg(void, win, "release", .{}); // alloc'd here, not released on close
+    }
+};
 
 fn onMouseDown(self: id, _: SEL, ev: id) callconv(.c) void {
     const p = evPoint(self, ev);
@@ -167,6 +282,23 @@ fn mapKey(code: u16) T.Key {
         21 => .digit4,
         23 => .digit5,
         22 => .digit6,
+        26 => .digit7,
+        28 => .digit8,
+        25 => .digit9,
+        11 => .b,
+        14 => .e,
+        4 => .h,
+        34 => .i,
+        46 => .m,
+        45 => .n,
+        31 => .o,
+        35 => .p,
+        15 => .r,
+        1 => .s,
+        13 => .w,
+        7 => .x,
+        44 => .slash,
+        111 => .f12,
         24, 69 => .equal, // =/+ and keypad +
         27, 78 => .minus, // - and keypad -
         48 => .tab,
@@ -303,6 +435,9 @@ fn registerClasses() void {
     const d = objc_allocateClassPair(objc_getClass("NSObject"), "TDAWDelegate", 0);
     add(d, "windowWillClose:", @ptrCast(&onWindowClose), "v@:@");
     objc_registerClassPair(d);
+    const ad = objc_allocateClassPair(objc_getClass("NSObject"), "TDAWAuxDelegate", 0);
+    add(ad, "windowWillClose:", @ptrCast(&onAuxClose), "v@:@");
+    objc_registerClassPair(ad);
 }
 
 pub const Window = struct {
@@ -436,5 +571,10 @@ pub const Window = struct {
 
     pub fn close(self: *Window) void {
         msg(void, self.window, "close", .{});
+    }
+
+    /// Top-left of the content area on screen (points, top-left origin).
+    pub fn screenTopLeft(self: *const Window) [2]f32 {
+        return contentTopLeft(self.window);
     }
 };

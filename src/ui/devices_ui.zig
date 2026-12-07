@@ -236,7 +236,7 @@ fn reveal(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) vo
 pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
     const t = &v.tok;
     const k = &v.lk;
-    e.rect(.{ .y = L.panel.y - 1, .w = L.w, .h = 1 }, t.line_divider, 0, .{ .w = L.w, .h = L.h });
+    e.rect(.{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 }, t.line_divider, 0, .{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 });
     _ = k.begin(L.panel, L.panel);
     const rack = rackRect(v, L, p);
     var chain: ?*const core.Track = null;
@@ -332,6 +332,10 @@ fn rackBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) 
         const d = &tr.devices.items[i];
         const DL = devLayout(v, L, p, d.id);
         const box: LK.Opts = .{ .w = .fixed, .wv = w, .h = .fixed, .hv = rack.h, .clip = true, .tag = .{ .device_body = d.id } };
+        if (vw.editors.toolShows(v, d.id)) { // D67: the full editor is in a tool area
+            summaryBody(v, d, box);
+            continue;
+        }
         switch (d.kind) {
             .eq => eqBody(v, DL, p, tr, d, box),
             .shaper => shaperBody(v, DL, p, tr, d, box),
@@ -339,6 +343,51 @@ fn rackBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) 
             .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => fxBody(v, DL, p, tr, d, box),
         }
     }
+}
+
+/// D67: compact summary of a device whose full editor is open in a tool area.
+fn summaryBody(v: *View, d: *const core.Device, col: LK.Opts) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    var o = col;
+    o.id = k.fmt("device_panel.summary.{d}", .{d.id});
+    o.role = "device";
+    o.name = deviceName(d);
+    o.dir = .column;
+    o.pad = .{ .l = 10, .t = 10, .r = 8 };
+    o.gap = 6;
+    o.bg = t.surface_raised;
+    o.actions = "[\"click\"]";
+    k.box(o);
+    defer k.end();
+    k.text(deviceName(d), .{ .face = .sm, .color = if (d.bypass) t.text_dim else t.text_primary });
+    k.text("Open in the tool editor area", .{ .face = .micro, .color = t.text_dim });
+}
+
+/// D67: one device's full editor in an area of its own; `r` is the area below its header.
+/// Uses the rack's ids (`device_panel.device.<id>…`): the rack shows a summary meanwhile.
+pub fn emitTool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, r: Rect, dev: Id) bool {
+    const loc = p.findDevice(dev) orelse return false;
+    const tr = &p.tracks.items[loc.track];
+    const d = &tr.devices.items[loc.device];
+    var DL = L;
+    DL.panel = .{ .x = r.x, .y = r.y - Layout.panel_title_h, .w = r.w, .h = r.h + Layout.panel_title_h };
+    const k = &v.lk;
+    _ = k.begin(r, r);
+    {
+        k.box(.{ .w = .grow, .h = .grow, .bg = v.tok.surface_panel });
+        defer k.end();
+        const box: LK.Opts = .{ .w = .fixed, .wv = r.w, .h = .fixed, .hv = r.h, .clip = true, .tag = .{ .device_body = d.id } };
+        switch (d.kind) {
+            .eq => eqBody(v, DL, p, tr, d, box),
+            .shaper => shaperBody(v, DL, p, tr, d, box),
+            .plugin => pluginBody(v, DL, tr, d, box),
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => fxBody(v, DL, p, tr, d, box),
+        }
+    }
+    k.finish();
+    k.emit(e, v.kitSink());
+    return true;
 }
 
 fn title(v: *View, tr: *const core.Track) void {
