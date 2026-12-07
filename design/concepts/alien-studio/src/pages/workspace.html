@@ -1,0 +1,175 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alien Studio · workspace</title>
+<!--@css-->
+<style>
+.win{position:relative;width:1488px;height:940px;border-radius:18px;overflow:hidden;box-shadow:0 30px 70px -20px rgba(4,50,100,.55),0 0 0 1px rgba(255,255,255,.7)}
+.win .abs{position:absolute}
+.tab{height:26px;padding:0 13px;border-radius:999px;display:inline-flex;align-items:center;font:600 12px var(--ui);color:#2b5f82;background:rgba(255,255,255,.45);border:1px solid rgba(255,255,255,.8)}
+.dark .tab{color:#9cc6dc;background:rgba(20,60,100,.45);border-color:rgba(160,230,255,.25)}
+.row{display:flex;align-items:center;gap:8px}
+.bank-item{display:flex;align-items:center;gap:9px;height:38px;padding:0 8px;border-radius:12px;font-size:12.5px;font-weight:600;color:#0b3a5e}
+.bank-item.sel{background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(200,238,255,.8));box-shadow:0 0 0 2px #fff,0 4px 10px -4px rgba(0,60,120,.4)}
+.dark .bank-item{color:#cdeeff}.dark .bank-item.sel{background:linear-gradient(180deg,rgba(80,170,220,.45),rgba(20,70,120,.5));box-shadow:0 0 0 1px rgba(160,240,255,.6)}
+.bank-item small{font:500 10px var(--mono);color:#5f8fb0;margin-left:auto}
+.grp{font:700 10.5px var(--mono);letter-spacing:1.5px;color:#3d82b3;margin:10px 6px 4px}
+.dark .grp{color:#7dffd4}
+.stat{font:500 11px var(--mono);color:var(--phos);display:flex;gap:18px;align-items:center;height:100%;padding:0 16px;white-space:nowrap}
+.stat b{color:#c9f75f;font-weight:500}.stat i{font-style:normal;color:#ff9ff0}
+.tool{display:flex;gap:8px;align-items:center}
+.variant-wrap{width:715px;height:452px;overflow:hidden;border-radius:16px;position:relative;box-shadow:0 18px 40px -16px rgba(4,50,100,.55)}
+.variant-wrap>.win{transform:scale(.4805);transform-origin:0 0;position:absolute;left:0;top:0}
+</style></head><body><div class="page">
+<div class="kicker">3DAW · Alien Studio · board 2 / 7 · D27 · D65 · D67 · D68 · D78</div>
+<h1>The Alien Studio workspace</h1>
+<p class="lede">A greenhouse aboard an alien research vessel. The shell is Frutiger Aero glass over a living sky-to-sea backdrop; every place where data lives is a dark, chamfered <b>terminal well</b> sunk into that glass. Sounds are organisms: they grow from a seed, rise like bubbles, mutate, cross-breed and morph. Shown in the default <b>Lagoon</b> mood at 1488 × 940 pt.</p>
+<div id="main"></div>
+<p class="cap">Areas (D27): control bar · <b>Seed Bank</b> (browser of grown sounds) · <b>Organism</b> (lineage + mutation, the synth editor) · <b>Genome</b> (all parameters as genes, modulation veins) · <b>Space</b> (2.5D parameter space, morph probe) · <b>Voice lane</b> (Tune, R16/R21) · floating <b>Perform</b> panel (D68, can detach to its own window) · terminal status bar. Every area can be split, joined, swapped, floated or detached like any other.</p>
+
+<h2>Area map and sizes (preset <code>alien-studio.zon</code>)</h2>
+<div class="grid g2">
+<div class="glass pad sheen"><h3>Tree</h3>
+<pre class="mono" style="font-size:12px;line-height:1.55;color:#0b4a82;margin:0">window  column
+├─ control_bar   bar 52        (workspace tabs, transport, mood, motion)
+├─ body          row
+│  ├─ left       column 250   min 190  collapse hide  ⌘⌥B
+│  │  ├─ seed_bank    area  editor=sound_bank       grow
+│  │  └─ specimen     area  editor=info   180        ?
+│  ├─ centre     column       grow
+│  │  ├─ top     row  ratio .62
+│  │  │  ├─ organism  area  editor=organism  grow   (focus ⌥1)
+│  │  │  └─ genome    area  editor=genome    418    (⌥2)
+│  │  └─ bottom  row  ratio .38   collapse strip
+│  │     ├─ space     area  editor=param_space ratio .41 (⌥3)
+│  │     └─ voice     area  editor=tune_lane   grow  (⌥4)
+├─ status_bar    bar 38        (terminal counters)
+floating: perform  editor=perform  300×190  anchored organism.br
+</pre></div>
+<div class="glass pad sheen"><h3>Why this arrangement</h3>
+<ul style="margin:0;padding-left:18px">
+<li><b>Listen first, numbers second.</b> The organism (pick by ear) is the biggest area; the genome (every raw parameter) sits beside it, not instead of it — Synplant's principle of hiding parameters until you ask, without hiding them from power users.</li>
+<li><b>One selection drives all.</b> Clicking a bubble selects that sound in the organism, the genome, the space and the bank at once (NOW = white ring, B = magenta ring for comparison/morph).</li>
+<li><b>Bottom row = dimensions.</b> Space shows three macro axes in 2.5D; the voice lane is the Tune editor area (D67) scoped to the vocal you are designing against. Both collapse to a strip (Shift+Tab) when you only want to grow.</li>
+<li><b>Perform floats</b> (D68): the morph pad and keys follow you, or go to a second monitor.</li>
+<li><b>Status bar is the terminal:</b> generation, specimen count, morph %, CPU, UI frame time and the motion state — always readable, never animated.</li>
+</ul></div>
+</div>
+
+<h2>Three moods of the same theme</h2>
+<p>Mood = a colour/backdrop variant of the one theme (<code>alien-studio</code> extends with <code>variant</code>). Layout, ids and hit targets are identical (theme rule, <code>theme_test.zig</code>).</p>
+<div class="grid g2" style="grid-template-columns:715px 715px;gap:26px 30px">
+<div><div class="variant-wrap" id="v-day"></div><p class="cap"><b>Daylight</b> — classic Frutiger Aero / "Eco": cloud sky over grass, whitest glass. For bright rooms and the full nostalgia hit.</p></div>
+<div><div class="variant-wrap" id="v-abyss"></div><p class="cap"><b>Abyss</b> — "Dark Aero": deep-sea/space navy, aurora, bioluminescent neon, smoked glass. For night sessions; closest to the terminal half of the concept.</p></div>
+</div>
+
+<h2>Ordinary panels with the theme active</h2>
+<p>When the Alien Studio theme is on in any workspace, the regular editors keep their layout (D60 topology) and only change look: tracks are glass strips, clips are gel capsules with their waveform in a terminal well, devices are glass pods, faders are liquid tubes, meters are bubble columns.</p>
+<div class="grid" style="grid-template-columns:1fr;gap:22px">
+<div class="scene lagoon" style="height:300px;padding:16px" id="arr"></div>
+<div class="grid g2" style="gap:22px">
+<div class="scene lagoon" style="height:330px;padding:16px" id="rack"></div>
+<div class="scene lagoon" style="height:330px;padding:16px" id="mix"></div>
+</div></div>
+<p class="footer">Board 2 of 7 · built by <code>design/concepts/alien-studio/src/build.py</code> · all drawing is procedural (no images, no product art; D6) · render fonts are stand-ins (Avenir Next, SF Pro Rounded, Menlo); shipping faces in the README.</p>
+</div>
+<!--@js-->
+<script>
+const el=(t,c,s,h)=>{const e=document.createElement(t);if(c)e.className=c;if(s)e.style.cssText=s;if(h!=null)e.innerHTML=h;return e;};
+const cv=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c;};
+function panel(win,x,y,w,h,title,ed,extra,dark){const p=el('div','glass sheen abs'+(dark?' dark':''),`left:${x}px;top:${y}px;width:${w}px;height:${h}px;border-radius:16px`);
+  p.appendChild(el('div','hdr',null,`<span class="dots">∙∙∙</span><span>${title}</span><span class="ed">${ed} ▾</span><span class="sp"></span>${extra||''}`));win.appendChild(p);return p;}
+function inset(p,x,y,w,h){const f=el('div','wellframe abs',`left:${x}px;top:${y}px;padding:2px;border-radius:10px`);const c=cv(w,h);const wl=el('div','well');wl.appendChild(c);f.appendChild(wl);p.appendChild(f);return c;}
+function build(root,v){
+  const dark=v==='abyss';const win=el('div','win scene '+v+(dark?' dark':''));root.appendChild(win);
+  const bg=cv(1488,940);bg.className='abs';bg.style.left=0;bg.style.top=0;win.appendChild(bg);const bc=AS.setup(bg);AS.floaters(bc,1488,940,70,v.length,dark?.35:.6,16);AS.caustics(bc,1488,940,3,dark?.05:.1);
+  // control bar
+  const cb=el('div','glass sheen abs'+(dark?' dark':''),'left:10px;top:8px;width:1468px;height:46px;border-radius:999px;display:flex;align-items:center;gap:10px;padding:0 10px');
+  cb.innerHTML=`<div class="bubble" style="--h:#86e05a;width:30px;height:30px;flex:none"></div><b style="font:700 15px var(--disp);color:${dark?'#cfffe0':'#0b4a82'}">3DAW</b>
+   <span class="tab">Arrange + Session</span><span class="tab">Patterns + Playlist</span><span class="tab">Edit + Mix</span><span class="gel green sm" style="height:26px">✦ Alien Studio</span><span class="tab">+</span>
+   <span style="flex:1"></span>
+   <span class="gel round sm" style="height:30px;width:30px">■</span><span class="gel green round" style="height:34px;width:34px">▶</span><span class="gel xeno round sm" style="height:30px;width:30px">●</span>
+   <div class="wellframe" style="padding:2px;border-radius:9px"><div class="well" style="padding:4px 12px;font-size:15px;letter-spacing:1px">128.00 <span style="color:#2e8c77;font-size:10px">BPM</span> &nbsp;17.3.2</div></div>
+   <span style="flex:1"></span>
+   <span class="pill"><span class="dot" style="color:#2fe6d6"></span>Lagoon ▾</span><span class="pill"><span class="dot" style="color:#b4ff39"></span>Motion on</span>
+   <div class="wellframe" style="padding:2px;border-radius:9px"><div class="well" style="padding:4px 10px;font-size:11px">CPU 9% · UI 1.6ms</div></div><span class="gel glassy sm">Share</span>`;
+  win.appendChild(cb);
+  // seed bank
+  const sb=panel(win,10,64,250,600,'Seed Bank','Sounds','',dark);
+  const list=el('div','abs','left:8px;top:34px;right:8px;bottom:8px');sb.appendChild(list);
+  list.innerHTML=`<div class="pill" style="width:100%;height:28px;font-weight:500;color:#5f8fb0">⌕ &nbsp;grow from… (seed, sample, voice)</div>
+   <div class="row" style="margin:8px 0 2px;gap:5px"><span class="gel sm green">Grown</span><span class="gel sm glassy">Seeds</span><span class="gel sm glassy">Voices</span><span class="gel sm glassy">★</span></div>`;
+  const items=[['COLONY · glass-pad',[['g5-c · tidal shimmer','#ffffff','G5',1],['g4-b · reef choir','#ff4fd8','G4'],['g3-a · wet chime','#2fe6d6','G3'],['g2-d · kelp drone','#86e05a','G2']]],
+    ['COLONY · voice-seed',[['v2-a · throat bell','#8a6bff','G2'],['v1-c · vocoder moss','#ffb23a','G1']]],
+    ['SEEDS',[['glass-pad','#b4ff39','SEED'],['bubble pluck','#4fb8ff','SEED'],['from sample: kalimba.wav','#ff6b7a','SEED']]]];
+  items.forEach(([g,rows])=>{list.appendChild(el('div','grp',null,g));rows.forEach(([n,c,t,s])=>list.appendChild(el('div','bank-item'+(s?' sel':''),null,`<div class="bubble" style="--h:${c};width:22px;height:22px;flex:none"></div>${n}<small>${t}</small>`)));});
+  // specimen info
+  const sp=panel(win,10,674,250,206,'Specimen','Info','',dark);
+  const sc=inset(sp,10,36,222,154);const sx=AS.setup(sc);AS.wellBg(sx,222,154,{step:999});
+  [['NAME','tidal shimmer'],['LINEAGE','seed › g2-d › g4-b › g5-c'],['SOURCE','hosted instrument · 214 p'],['MUTATED','23 genes · spread 0.31'],['LOCKED','FILTER, PITCH'],['TAGS','pad · bright · moving']].forEach(([k,val],i)=>{AS.label(sx,k,8,18+i*21,'#2e8c77',9.5);AS.label(sx,val,74,18+i*21,'#7dffd4',10);});
+  // organism
+  const org=panel(win,270,64,786,520,'Organism','Synth: hosted instrument',`<span class="pill" style="height:20px">NOW g5-c</span><span class="pill" style="height:20px;color:#c0148f">B g4-b</span>`,dark);
+  const pf=el('div','abs','left:8px;top:34px;width:770px;height:426px;border-radius:12px;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.7)');const pc=cv(770,426);pf.appendChild(pc);org.appendChild(pf);
+  AS.pond(pc,{dark,morph:true,grow:true,gens:6});
+  const tb=el('div','abs tool','left:12px;bottom:10px;right:12px;height:40px');
+  tb.innerHTML=`<span class="gel lime lg">✦ Grow 6</span><span class="gel sm glassy">Spread 0.31</span><span class="gel sm glassy">Cross-breed A×B</span><span class="gel sm uv">Morph A→B</span><span class="gel sm glassy">Lock genes…</span><span style="flex:1"></span><span class="gel sm glassy">↶ Gen</span><span class="gel sm glassy">Prune</span><span class="gel sm amber">Keep ★</span>`;
+  org.appendChild(tb);
+  // genome
+  const gn=panel(win,1066,64,412,520,'Genome','All parameters','<span class="pill" style="height:20px">214</span>',dark);
+  const gc=inset(gn,10,36,388,470);AS.genome(gc,{rowH:40,top:44});
+  // space
+  const spc=panel(win,270,594,440,286,'Space','Parameter space','<span class="pill" style="height:20px">2.5D</span>',dark);
+  const scv=inset(spc,10,36,416,236);AS.space(scv,{});
+  // voice lane
+  const vo=panel(win,720,594,758,286,'Voice lane','Tune','<span class="gel sm xeno">Voice → seed</span><span class="gel sm glassy">Key A min</span>',dark);
+  const vc=inset(vo,10,36,548,236);AS.pitch(vc,{});
+  const kn=el('div','abs','left:572px;top:36px;width:176px;height:240px');const kc=cv(176,240);kn.appendChild(kc);vo.appendChild(kn);const kx=AS.setup(kc);
+  [[44,50,.15,'Speed','12 ms','#ff4fd8'],[132,50,.62,'Flex','22 ¢','#2fe6d6'],[44,150,.4,'Humanize','40 %','#c9f75f'],[132,150,.55,'Throat','+0.8 st','#8a6bff']].forEach(([x,y,val,l,t,col])=>AS.knob(kx,x,y,20,val,col,{label:l,value:t,dark}));
+  // floating perform panel (D68)
+  const fl=el('div','glass sheen abs'+(dark?' dark':''),'left:742px;top:384px;width:300px;height:196px;border-radius:16px;box-shadow:0 26px 50px -12px rgba(2,30,70,.65),0 0 0 1px rgba(255,255,255,.9)');
+  fl.appendChild(el('div','hdr',null,'<span class="dots">∙∙∙</span><span>Perform</span><span class="ed">floating ▾</span><span class="sp"></span><span style="font-size:11px;color:#6fa6c8">Dock · Window · ×</span>'));
+  const xyc=inset(fl,10,34,120,110);AS.xypad(xyc,{corners:[['NOW','#ffffff'],['B','#ff4fd8'],['g3-a','#2fe6d6'],['seed','#b4ff39']]});
+  const kf=el('div','abs','left:140px;top:36px');const kk=cv(150,108);kf.appendChild(kk);fl.appendChild(kf);AS.keys(kk,{n:12,lit:[2,4,7]});
+  const fb=el('div','abs tool','left:10px;bottom:10px;right:10px');fb.innerHTML='<span class="gel sm glassy">Oct −</span><span class="gel sm glassy">Oct +</span><span class="gel sm green">Latch</span><span class="gel sm glassy">Pad: morph</span>';fl.appendChild(fb);
+  win.appendChild(fl);
+  // status bar
+  const st=el('div','abs wellframe','left:10px;top:890px;width:1468px;height:42px;padding:2px;border-radius:12px');
+  st.innerHTML=`<div class="well" style="height:100%"><div class="stat"><span>GEN <b>06</b></span><span>SPECIMENS <b>41</b></span><span>NOW <b>glass-pad/g5-c</b></span><span>B <i>g4-b</i></span><span>MORPH <i>38%</i></span><span>LOCKED <b>2/8</b></span><span>VOICE <b>A min · 22¢ flex</b></span><span style="flex:1"></span><span>CPU <b>9%</b></span><span>UI <b>1.6 ms</b></span><span>ANIM <b>3 live</b></span><span>MOTION <b>ON</b> · REDUCED OFF</span></div></div>`;
+  win.appendChild(st);
+  return win;
+}
+build(document.getElementById('main'),'lagoon');
+build(document.getElementById('v-day'),'daylight');
+build(document.getElementById('v-abyss'),'abyss');
+// ---- ordinary panels ----
+(function(){
+  const arr=document.getElementById('arr');const g=el('div','glass sheen','position:relative;height:268px;border-radius:16px;overflow:hidden');arr.appendChild(g);
+  g.appendChild(el('div','hdr',null,'<span class="dots">∙∙∙</span><span>Arrangement</span><span class="ed">Arrange ▾</span><span class="sp"></span><span class="mono" style="color:#3a6683">1 · 5 · 9 · 13 · 17</span>'));
+  const tracks=[['Lead organism','#2fe6d6',[[0,.3],[.34,.62],[.66,.98]]],['Vox (tuned)','#ff4fd8',[[.08,.46],[.52,.9]]],['Kelp drone','#86e05a',[[0,.98]]],['Bubble perc','#ffb23a',[[0,.24],[.25,.49],[.5,.74],[.75,.99]]]];
+  tracks.forEach(([n,c,clips],i)=>{const y=38+i*56;const hd=el('div','abs','left:10px;top:'+y+'px;width:170px;height:48px;border-radius:12px;background:linear-gradient(180deg,rgba(255,255,255,.9),rgba(210,240,255,.7));border:1px solid #fff;display:flex;align-items:center;gap:8px;padding:0 10px;font:600 12.5px var(--ui);color:#0b3a5e');
+    hd.innerHTML=`<div class="bubble" style="--h:${c};width:20px;height:20px;flex:none"></div>${n}<span style="margin-left:auto" class="gel sm glassy round" >M</span>`;g.appendChild(hd);
+    clips.forEach(([a,b],k)=>{const x=190+a*1250,w=(b-a)*1250-4;const cl=el('div','abs','left:'+x+'px;top:'+y+'px;width:'+w+'px;height:48px;border-radius:14px;overflow:hidden;background:linear-gradient(180deg,'+AS.mix(c,'#ffffff',.55)+','+c+');border:1px solid rgba(0,60,110,.3);box-shadow:0 4px 10px -4px rgba(0,60,120,.45),inset 0 1px 0 #fff');
+      cl.innerHTML='<div style="position:absolute;left:4px;right:4px;top:2px;height:40%;border-radius:12px;background:linear-gradient(180deg,rgba(255,255,255,.85),rgba(255,255,255,.1))"></div><div style="position:absolute;left:8px;top:3px;font:700 10.5px var(--ui);color:#06304f">'+n.split(' ')[0].toLowerCase()+' '+(k+1)+'</div>';
+      const wf=el('div','well','position:absolute;left:5px;right:5px;bottom:4px;height:24px;clip-path:polygon(5px 0,calc(100% - 5px) 0,100% 5px,100% 100%,0 100%,0 5px)');const wc=cv(Math.max(8,w-10),24);wf.appendChild(wc);cl.appendChild(wf);g.appendChild(cl);AS.wave(wc,{col:c,seed:i*7+k,beats:i===3?16:6,noBg:false,glow:4});});});
+  const ph=el('div','abs','left:640px;top:30px;width:2px;height:236px;background:#fff;box-shadow:0 0 8px #2fe6d6');g.appendChild(ph);
+  // rack
+  const rk=document.getElementById('rack');const rg=el('div','glass sheen','position:relative;height:298px;border-radius:16px');rk.appendChild(rg);
+  rg.appendChild(el('div','hdr',null,'<span class="dots">∙∙∙</span><span>Devices</span><span class="ed">Rack ▾</span><span class="sp"></span>'));
+  [['Organism','#b4ff39'],['EQ','#2fe6d6'],['Tune','#ff4fd8']].forEach(([n,c],i)=>{const x=10+i*228;const d=el('div','abs','left:'+x+'px;top:38px;width:218px;height:248px;border-radius:22px;background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(205,238,255,.75));border:1px solid #fff;box-shadow:0 10px 22px -10px rgba(0,60,120,.5),inset 0 -3px 8px '+AS.rgba(c,.35));
+    d.innerHTML=`<div style="display:flex;align-items:center;gap:7px;padding:9px 12px;font:700 13px var(--disp);color:#0b3a5e"><span class="dot" style="color:${c}"></span>${n}<span style="margin-left:auto" class="gel sm round ${i?'glassy':'green'}">⏻</span></div>`;
+    const w=el('div','wellframe abs','left:10px;top:40px;padding:2px;border-radius:10px');const wl=el('div','well');const c2=cv(194,92);wl.appendChild(c2);w.appendChild(wl);d.appendChild(w);
+    if(i===0){AS.pond(c2,{dark:true,gens:4,surface:10,seedName:' '});} else if(i===1) AS.spectrum(c2,{col:c}); else AS.pitch(c2,{lanes:false});
+    const kc=cv(198,110);const kd=el('div','abs','left:10px;top:138px');kd.appendChild(kc);d.appendChild(kd);const kx=AS.setup(kc);
+    [0,1,2].forEach(k=>AS.knob(kx,34+k*64,40,16,[.3,.62,.8][(k+i)%3],c,{label:[['Spread','Morph','Size'],['Freq','Gain','Q'],['Speed','Flex','Throat']][i][k],dots:19}));rg.appendChild(d);});
+  // mixer
+  const mx=document.getElementById('mix');const mg=el('div','glass sheen','position:relative;height:298px;border-radius:16px');mx.appendChild(mg);
+  mg.appendChild(el('div','hdr',null,'<span class="dots">∙∙∙</span><span>Mixer</span><span class="ed">Mix ▾</span><span class="sp"></span>'));
+  const mc=cv(680,256);const md=el('div','abs','left:10px;top:34px');md.appendChild(mc);mg.appendChild(md);const m=AS.setup(mc);
+  const ch=[['Lead','#2fe6d6',.72,.8],['Vox','#ff4fd8',.64,.9],['Drone','#86e05a',.55,.6],['Perc','#ffb23a',.68,.85],['Bus A','#8a6bff',.6,.7],['Master','#ffffff',.78,.92]];
+  ch.forEach(([n,c,f,lv],i)=>{const x=i*112;const g2=m.createLinearGradient(0,0,0,256);g2.addColorStop(0,'rgba(255,255,255,.7)');g2.addColorStop(1,'rgba(200,235,255,.35)');m.fillStyle=g2;m.beginPath();m.roundRect(x,0,104,252,16);m.fill();
+    m.strokeStyle='rgba(255,255,255,.95)';m.stroke();AS.label(m,n,x+52,18,'#0b3a5e',12,'center','700');
+    AS.knob(m,x+52,52,13,.5,c,{dots:15});
+    AS.tube(m,x+18,86,22,150,f,c,{peak:f+.05});AS.tube(m,x+62,86,10,150,lv,'#b4ff39',{peak:Math.min(.98,lv+.06)});AS.tube(m,x+76,86,10,150,lv-.06,'#b4ff39',{});
+    m.fillStyle='#fff';m.save();m.shadowColor='rgba(0,50,100,.5)';m.shadowBlur=6;m.beginPath();m.roundRect(x+12,86+150*(1-f)-6,34,12,6);m.fill();m.restore();
+    AS.label(m,(f*6-4.5).toFixed(1)+' dB',x+52,248,'#0b5aa6',10,'center');});
+})();
+</script>
+<!--@measure-->
+</body></html>

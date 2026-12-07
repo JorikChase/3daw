@@ -1,0 +1,91 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alien Studio · organism editor</title>
+<!--@css-->
+<style>
+.call{position:absolute;z-index:3;font:600 12.5px var(--ui);color:#fff;background:rgba(4,40,70,.72);border:1px solid rgba(255,255,255,.7);border-radius:12px;padding:7px 10px;max-width:250px;line-height:1.35;backdrop-filter:blur(6px)}
+.call b{color:#c9f75f}.call .n{display:inline-flex;width:18px;height:18px;border-radius:50%;background:#ff4fd8;color:#fff;font-size:11px;align-items:center;justify-content:center;margin-right:6px}
+.morph{display:flex;align-items:center;gap:0;justify-content:space-between}
+</style></head><body><div class="page">
+<div class="kicker">3DAW · Alien Studio · board 3 / 7 · D12 · D51 · D52 · D65 · D78</div>
+<h1>The organism: a synth editor you grow</h1>
+<p class="lede">Any instrument becomes an organism. Its parameter vector (every hosted plug-in parameter is a first-class <code>device/param</code> target, D51) is its <b>genome</b>; a sound is a <b>specimen</b>; new specimens are <b>bred</b> from it by mutation and cross-breeding and judged by ear. Specimens rise like bubbles from a seed pod toward the surface: height is generation, horizontal spread is how far a child drifted from its parent.</p>
+
+<div class="glass sheen" style="padding:10px;border-radius:22px;position:relative">
+ <canvas id="pond" width="1468" height="600"></canvas>
+ <div class="call abs" style="left:30px;top:520px"><span class="n">1</span><b>Seed pod.</b> Any preset, an init patch, or a sound grown from a sample (later). Double-click a specimen = replant it as the seed.</div>
+ <div class="call abs" style="left:470px;top:440px"><span class="n">2</span><b>Veins</b> carry the parent's colour into the child's: you can read a family by colour drift.</div>
+ <div class="call abs" style="left:1150px;top:300px"><span class="n">3</span><b>Drag a bubble up</b> = more mutation from its parent, <b>down</b> = back toward the parent (always a way back). Audition while you drag.</div>
+ <div class="call abs" style="left:1150px;top:430px"><span class="n">4</span><b>★ Keep</b> marks keepers; <b>Prune</b> drops the rest of a generation; ↶ undoes a whole generation.</div>
+ <div class="call abs" style="left:620px;top:30px"><span class="n">5</span><b>NOW</b> (white ring) is what the keys play. <b>B</b> (magenta) is the comparison; the magenta thread between them is the morph.</div>
+ <div class="call abs" style="left:22px;top:30px"><span class="n">6</span><b>Generation rulers</b> and labels are terminal data: mono, phosphor, never animated.</div>
+</div>
+<p class="cap">Original lineage metaphor (vertical "rising bubbles" with generation rows), not a radial plant: we take Synplant's <i>principles</i> — listen-first, a distance gesture for "how much change", replanting, raw parameters only on request — and none of its look (D6).</p>
+
+<h2>Breeding controls</h2>
+<div class="grid g3">
+<div class="glass pad sheen"><h3>Grow</h3>
+<p><span class="gel lime">✦ Grow 6</span> breeds N children of NOW (N = 4–12, keys 1–9). Each child gets <b>spread</b> × a per-gene step, drawn from a gene's <b>musical range</b> (not the full plug-in range: a cutoff gene mutates on a log scale inside 80 Hz–12 kHz, a level gene never jumps +12 dB).</p>
+<p><span class="gel sm glassy">Spread 0.31</span> how far children go. <span class="gel sm glassy">Tonal ⇄ Wild</span> narrows or widens pitch-related genes (Synplant calls the same idea atonality).</p></div>
+<div class="glass pad sheen"><h3>Cross-breed and morph</h3>
+<p><span class="gel sm glassy">Cross-breed A×B</span> (or ⌥-drag one bubble onto another): each child takes whole <b>strands</b> from A or B, then mutates lightly. Strands keep coherent sub-patches (an envelope stays an envelope).</p>
+<p><span class="gel sm uv">Morph A→B</span>: one continuous control interpolates every unlocked gene (log genes in log space, switches flip at 50 %). It is automatable and appears as a macro (D52 modulators can drive it).</p></div>
+<div class="glass pad sheen"><h3>Locks and rates</h3>
+<p>Each strand has a lock (<b>⊘</b>) and a mutation-rate tube; single genes can be locked from the genome (⌘-click a bead). Locked genes never change on grow, cross-breed or morph — the "lock what you like, re-roll the rest" principle.</p>
+<p>Defaults lock <i>master volume</i>, <i>polyphony</i>, <i>tuning</i> and any gene the plug-in marks as non-automatable.</p></div>
+</div>
+
+<h2>Genome and living modulation</h2>
+<div class="grid" style="grid-template-columns:760px 1fr;gap:22px">
+<div class="wellframe" style="border-radius:14px"><div class="well"><canvas id="genome" width="752" height="470"></canvas></div></div>
+<div>
+<div class="glass pad sheen" style="margin-bottom:18px"><h3>Strands</h3>
+<p>Parameters are grouped into strands by the instrument: native synths declare them (ZON panel, D53); for hosted plug-ins 3DAW guesses from parameter names and units (<code>osc*</code>, <code>filter|cutoff|res</code>, <code>attack|decay|env</code>, <code>lfo|rate</code>, <code>fx|reverb|delay</code> …) and the user can drag genes between strands. Bead size = value, colour = where in its range, a magenta ring = changed in the last generation.</p></div>
+<div class="glass pad sheen"><h3>Modulators as jellies, links as veins</h3>
+<p>Modulators (LFO, envelope, the <b>voice</b> pitch/energy from the Tune lane, macros) float as jellies under the genome. Drag a jelly onto a bead to connect it (D52: modulation sits on top of automation). The vein tapers from source to target; thickness = depth; pulses travel along it at the modulator's rate. Drag the vein's end to change depth; right-click to remove.</p>
+<p class="note">Reduced motion: pulses stop, the vein shows a static dash pattern whose spacing encodes rate.</p></div>
+</div></div>
+
+<h2>Space: three dimensions of the colony</h2>
+<div class="grid" style="grid-template-columns:900px 1fr;gap:22px">
+<div class="wellframe" style="border-radius:14px"><div class="well"><canvas id="space" width="892" height="440"></canvas></div></div>
+<div><div class="glass pad sheen"><h3>What the axes are</h3>
+<p>Every specimen is rendered once off-line (a short note, 1.5 s) and fingerprinted. Default axes are <b>audio descriptors</b>, so the space is about what you hear: BRIGHT = spectral centroid, MOTION = spectral flux over the note, GRIT = noisiness/inharmonicity. Any axis can instead be a gene or a macro.</p>
+<p>Bubbles stand on stems over a floor; the soft terrain is the colony's density. Orbit with ⌥-drag (parallax, D65), zoom with ⌘-wheel.</p>
+<h3 style="margin-top:14px">The probe</h3>
+<p>Drop the lime probe anywhere: the sound at that point is an inverse-distance blend of the nearest specimens' genomes (locked genes excluded). Drag it while holding a note to sweep timbre; record the drag as automation of the morph macro. "Keep" turns the probe point into a new specimen.</p>
+</div></div></div>
+
+<h2>Morph strip and the Perform pad</h2>
+<div class="grid" style="grid-template-columns:1fr 420px;gap:22px">
+<div class="glass pad sheen"><h3>A → B in five listening steps</h3><canvas id="strip" width="900" height="150"></canvas>
+<p class="cap">Click any step to audition; drag along the thread for a continuous morph. The strip is a view of the same morph macro, so automation and the Perform pad stay in sync.</p></div>
+<div class="glass pad sheen"><h3>Perform (floating, D68)</h3><div style="display:flex;gap:14px"><div class="wellframe" style="border-radius:10px"><div class="well"><canvas id="xy" width="170" height="150"></canvas></div></div><canvas id="keys" width="190" height="150"></canvas></div>
+<p class="cap">Four corners = four specimens (NOW, B and two picks); the puck blends them. The pad can throw the puck with inertia in Motion-on mode (it settles with a spring).</p></div>
+</div>
+
+<h2>Model, project and MCP</h2>
+<table class="spec">
+<tr><th style="width:220px">thing</th><th>what it is</th></tr>
+<tr><td><code>Organism</code></td><td>attached to one instrument device (native or hosted). Holds the lineage, strands, locks, rates, spread, tonal/wild and the morph state. Saved in the project, so collaborators see the same colony (Loro CRDT, D38); auditioning is per user.</td></tr>
+<tr><td><code>Specimen</code></td><td>id, parent ids (1 or 2), generation, genome (normalised 0..1 per gene + the plug-in's state blob for non-parameter state), keep flag, fingerprint (descriptor vector + 64-bin spectrum + 1.5 s preview, made lazily).</td></tr>
+<tr><td>Gene ranges</td><td>per gene: musical range, curve (lin/log/stepped), step size; from the instrument's ZON declaration, else from heuristics on the parameter name/unit, editable.</td></tr>
+<tr><td>Hosted plug-ins</td><td>applying a specimen = one batch of parameter changes (the D51 path, one undo step). Plug-ins whose sound depends on hidden state still work because each specimen also stores the plug-in state chunk of the moment it was kept.</td></tr>
+<tr><td>MCP (D13)</td><td><code>organism_get</code>, <code>organism_grow {n, spread}</code>, <code>organism_select {id}</code>, <code>organism_cross {a,b,n}</code>, <code>organism_morph {a,b,t}</code>, <code>organism_lock {strand|gene}</code>, <code>organism_keep</code>, <code>organism_prune</code>, <code>organism_replant</code>, <code>space_probe {x,y,z}</code>. Ids in the UI tree: <code>organism.specimen.&lt;id&gt;</code>, <code>genome.strand.&lt;k&gt;.gene.&lt;i&gt;</code>, <code>space.probe</code>.</td></tr>
+<tr><td>Later</td><td>"Grow from sample": a genetic search whose fitness is the distance between a specimen's fingerprint and a target sound (interactive evolution research: MutaSynth, Evosynth; automatic sound matching). A native 3DAW synth whose genes are designed for mutation.</td></tr>
+</table>
+<p class="footer">Board 3 of 7 · procedural drawing only · principles from Synplant, Microtonic morph, Playbeat locks, Pigments/Vital modulation display, NSynth/RAVE latent morphing; sources in <code>docs/alien-studio/research.md</code>.</p>
+</div>
+<!--@js-->
+<script>
+AS.pond(document.getElementById('pond'),{morph:true,grow:true,gens:7,left:120,right:340});
+AS.genome(document.getElementById('genome'),{rowH:40,top:44});
+AS.space(document.getElementById('space'),{n:70,scale:.6});
+(function(){const c=AS.setup(document.getElementById('strip'));const w=900;
+  c.save();c.shadowColor='#ff4fd8';c.shadowBlur=10;c.strokeStyle='#ff4fd8';c.lineWidth=3;c.beginPath();c.moveTo(60,70);c.bezierCurveTo(300,20,600,120,840,70);c.stroke();c.restore();
+  for(let i=0;i<7;i++){const t=i/6,x=60+t*780,y=70+Math.sin(t*Math.PI*2)*-14;const col=AS.mix('#ffffff','#ff4fd8',t);
+    AS.bubble(c,x,y,i===0||i===6?26:15+ (i===2?5:0),i===0?'#4fb8ff':col,{glow:12,core:.4,ring:i===2?'#c9f75f':null});
+    AS.label(c,i===0?'A · NOW':i===6?'B · g4-b':Math.round(t*100)+'%',x,y+(i===0||i===6?46:36),'#0b4a82',11,'center','700');}
+})();
+AS.xypad(document.getElementById('xy'),{});AS.keys(document.getElementById('keys'),{n:12,lit:[0,4,7]});
+</script>
+<!--@measure-->
+</body></html>

@@ -1,0 +1,62 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alien Studio · motion spec</title>
+<!--@css-->
+<style>@keyframes breathe{0%,100%{box-shadow:0 0 6px #b4ff39}50%{box-shadow:0 0 22px #b4ff39}}
+.fs{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}.fs div{text-align:center;font:600 11px var(--mono);color:#3a6683}</style>
+</head><body><div class="page">
+<div class="kicker">3DAW · Alien Studio · board 6 / 7 · D36 · D65 · D57 · WCAG 2.2.2 / 2.3.1 / 2.3.3</div>
+<h1>Motion spec</h1>
+<p class="lede">D36 keeps 3DAW instant; D65 lets Alien Studio move. Motion here has three jobs only: <b>feedback</b> (springy controls answer your hand), <b>growth</b> (new specimens appear where they come from) and <b>life</b> (the backdrop and modulation breathe). Data never animates for decoration, and one switch turns all of it into instant or crossfade.</p>
+
+<h2>Springs (tokens)</h2>
+<div class="grid" style="grid-template-columns:760px 1fr;gap:22px">
+<div class="wellframe" style="border-radius:14px"><div class="well"><canvas id="sp" width="752" height="330"></canvas></div></div>
+<div><table class="spec"><tr><th>token</th><th>duration · bounce</th><th>k · c (m = 1)</th><th>used for</th></tr>
+<tr><td><code>spring.snappy</code></td><td>0.28 s · 0.18</td><td>504 · 36.8</td><td>button press/release, toggles, chip select, knob detents</td></tr>
+<tr><td><code>spring.bouncy</code></td><td>0.45 s · 0.35</td><td>195 · 18.2</td><td>new specimen bubbles, droplet snap to scale, ring transpose</td></tr>
+<tr><td><code>spring.smooth</code></td><td>0.35 s · 0</td><td>322 · 35.9</td><td>panels float/dock, area resize settle, probe follow, morph puck</td></tr>
+<tr><td><code>spring.jelly</code></td><td>0.7 s · 0.45</td><td>81 · 9.9</td><td>modulator jelly wobble when connected/disconnected</td></tr>
+<tr><td><code>fade.reduced</code></td><td>0.12 s linear</td><td>—</td><td>replaces every spring when Reduce motion is on</td></tr></table>
+<p class="note">Designers set (duration, bounce); the engine uses k = (2π/duration)², ζ = 1 − bounce, c = 2ζ√k (matches SwiftUI's published conversions). Closed-form evaluation, so a retarget mid-flight keeps the current velocity and the result is frame-rate independent.</p></div>
+</div>
+
+<h2>Growth: a generation appearing (frames)</h2>
+<div class="glass sheen pad"><div class="fs" id="fs"></div>
+<p class="cap">Grow N: a ripple at the parent (0 ms), children leave the parent along their veins with <code>spring.bouncy</code>, staggered 40 ms each, scale 0 → 1.08 → 1; veins draw from parent to child over the same spring. Total ≤ 600 ms for 12 children; audio audition is never delayed by it.</p></div>
+
+<h2>What moves, and what it costs</h2>
+<table class="spec">
+<tr><th>motion</th><th>kind</th><th>when</th><th>reduced motion</th><th>budget</th></tr>
+<tr><td>Control press/hover (gel squash 97 %, knob detent nudge)</td><td>feedback</td><td>on input</td><td>instant state change (D57 states stay)</td><td>CPU only, &lt; 0.01 ms</td></tr>
+<tr><td>Knob/slider value glide after a click-to-value or MIDI jump</td><td>feedback</td><td>on input</td><td>instant</td><td>negligible</td></tr>
+<tr><td>Specimen birth, prune (bubbles pop into 6 droplets), replant (bubble sinks into the pod)</td><td>growth</td><td>on action</td><td>120 ms crossfade in place</td><td>≤ 40 instances animating</td></tr>
+<tr><td>Droplet snap to scale, ring transpose</td><td>growth</td><td>on drop</td><td>instant</td><td>negligible</td></tr>
+<tr><td>Floating panel dock / undock (D68) and area split preview</td><td>feedback</td><td>on drag end</td><td>instant</td><td>negligible</td></tr>
+<tr><td>Morph puck inertia ("throw" on the Perform pad)</td><td>feedback</td><td>after throw</td><td>puck stops where released</td><td>negligible; changes sound, so it is opt-in per pad</td></tr>
+<tr><td>Modulation vein pulses (rate = modulator rate, capped at 3 Hz visual)</td><td>life</td><td>always while visible</td><td>static dashes (spacing encodes rate)</td><td>1 plot instance per vein</td></tr>
+<tr><td>Breathing glow on NOW, the seed pod and the active Grow button (period 4 s)</td><td>life</td><td>idle</td><td>static glow</td><td>shared uniform</td></tr>
+<tr><td>Backdrop: rising floaters, caustics, aurora drift (Abyss), cloud drift (Daylight)</td><td>life</td><td>idle</td><td>frozen frame</td><td>one full-screen pass ≤ 0.35 ms at 2× on M1, 30 fps</td></tr>
+<tr><td>Space orbit parallax (⌥-drag), slow auto-orbit when idle (off by default)</td><td>feedback / life</td><td>on drag / idle</td><td>drag only, no auto-orbit</td><td>≤ 120 points</td></tr>
+<tr><td><b>Never</b>: meters, playhead, waveforms, numbers, pitch traces, generation rulers, status bar</td><td>data</td><td>—</td><td>—</td><td>these are real-time data (already drawn at display rate, A45), not decoration</td></tr>
+</table>
+
+<h2>Switches and budget</h2>
+<div class="grid g3">
+<div class="glass sheen pad"><h3>Motion switch</h3><p><span class="pill"><span class="dot" style="color:#b4ff39;animation:breathe 4s infinite"></span>Motion on ▾</span> in the control bar: <b>On</b> · <b>Calm</b> (feedback + growth, no idle life) · <b>Off</b> (everything instant, like the rest of 3DAW). Default follows macOS <i>Reduce motion</i> (<code>accessibilityDisplayShouldReduceMotion</code>, re-read on <code>accessibilityDisplayOptionsDidChange</code>): Reduce motion ⇒ Off with 120 ms fades. Also <code>ui_motion_set</code> over MCP, and ⌘K "Motion: …".</p></div>
+<div class="glass sheen pad"><h3>Clock</h3><p>One <b>animation clock</b> in the UI loop: a list of active springs/tweens and idle loops; the app only requests frames while the list is non-empty (idle loops count only when Motion = On and the window is visible and focused). Idle life runs at 30 fps, feedback at display rate. Screenshots/tests (<code>ui_screenshot</code>, golden tests) pin the clock to t = 0 so renders stay deterministic.</p></div>
+<div class="glass sheen pad"><h3>Budget</h3><p>Whole UI ≤ 4 ms/frame at 120 Hz (R4). Alien Studio allowance: GPU ≤ 1.0 ms at 2× full screen (backdrop 0.35, glass blur 0.3 when it lands, plots and glows 0.3), CPU ≤ 0.3 ms for the clock + spring integration. Battery or Low Power: idle life drops to 15 fps; performance mode (audio CPU &gt; 70 %) pauses idle life entirely. Nothing flashes faster than 3 Hz (WCAG 2.3.1); idle life longer than 5 s can always be paused (2.2.2).</p></div>
+</div>
+<p class="footer">Board 6 of 7 · spring sources and accessibility references in <code>docs/alien-studio/research.md</code> §5–6.</p>
+</div>
+<!--@js-->
+<script>
+const k=d=>(2*Math.PI/d);AS.springPlot(document.getElementById('sp'),[[0.28,0.82,'#c9f75f','snappy 0.28 s · b 0.18'],[0.45,0.65,'#ff4fd8','bouncy 0.45 s · b 0.35'],[0.35,1,'#2fe6d6','smooth 0.35 s · b 0'],[0.7,0.55,'#8a6bff','jelly 0.7 s · b 0.45']]);
+(function(){const host=document.getElementById('fs');const f=AS.springCurve(.45,.65);const T=[0,80,160,240,360,600];
+ T.forEach((ms,i)=>{const d=document.createElement('div');const cv=document.createElement('canvas');cv.width=220;cv.height=200;d.appendChild(cv);d.appendChild(document.createTextNode(ms+' ms'));host.appendChild(d);
+  const c=AS.setup(cv);let g=c.createLinearGradient(0,0,0,200);g.addColorStop(0,'#bdf0ff');g.addColorStop(1,'#1797cc');c.fillStyle=g;c.beginPath();c.roundRect(0,0,220,200,14);c.fill();
+  const px=110,py=160;AS.bubble(c,px,py,16,'#2fe6d6',{glow:6,ring:'#ffffff'});
+  if(ms<300){for(let r=1;r<=2;r++){c.strokeStyle=`rgba(255,255,255,${.6-r*.2})`;c.beginPath();c.ellipse(px,py-6,ms/8*r*.6+6,(ms/8*r*.6+6)*.35,0,0,7);c.stroke();}}
+  [-60,-20,20,60].forEach((dx,j)=>{const t=Math.max(0,(ms-j*40)/1000);const s=t>0?f(t):0;const tx=px+dx,ty=60;const x=px+(tx-px)*s,y=py+(ty-py)*s;
+   if(s>0){c.strokeStyle='rgba(255,255,255,.7)';c.lineWidth=2;c.beginPath();c.moveTo(px,py);c.bezierCurveTo(px,py-40,x,y+40,x,y);c.stroke();AS.bubble(c,x,y,Math.max(1,11*Math.min(1.1,s)),AS.HUES[j+2],{glow:8});}});});})();
+</script>
+<!--@measure-->
+</body></html>

@@ -1,0 +1,100 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alien Studio · autotune</title>
+<!--@css-->
+</head><body><div class="page">
+<div class="kicker">3DAW · Alien Studio · board 4 / 7 · D18 · D56 · D67 · D72 · A49 · D78</div>
+<h1>Voice lane: Tune inside Alien Studio</h1>
+<p class="lede">The Tune editor area (D67/A49, the shared <code>PitchEdit</code> model from R16) in the Alien Studio look, plus what this workspace adds: the voice as a <b>modulator</b> and as a <b>seed</b> for synth sound design. Detection and correction algorithms stay whatever D72's research picks; this board is look and workflow only.</p>
+
+<div class="scene lagoon" style="padding:18px">
+<div class="glass sheen" style="position:relative;height:600px;border-radius:20px">
+ <div class="hdr"><span class="dots">∙∙∙</span><span>Voice lane</span><span class="ed">Tune ▾</span><span class="pill" style="height:20px">Vox (tuned) · clip 2</span><span class="sp"></span><span class="gel sm xeno">Voice → seed</span><span class="gel sm uv">Voice → mod</span><span class="gel sm glassy">Notes → MIDI</span><span class="gel sm glassy">Key A minor ▾</span></div>
+ <div class="wellframe abs" style="left:12px;top:40px;border-radius:12px"><div class="well"><canvas id="pitch" width="1040" height="420"></canvas></div></div>
+ <div class="wellframe abs" style="left:12px;top:472px;border-radius:12px"><div class="well"><canvas id="conf" width="1040" height="110"></canvas></div></div>
+ <div class="abs" style="left:1072px;top:40px;width:380px"><canvas id="side" width="380" height="545"></canvas></div>
+</div></div>
+<p class="cap">Pink gel droplets = corrected notes; pale ghosts = what was sung; the white line is the output pitch, the pale line the detected pitch. Left: keys with in-scale rows glowing magenta (A42: pitch-class colour on in Tune). Bottom well: detection confidence, voicing and energy (terminal data, never animated) and the modulator taps.</p>
+
+<h2>Droplet anatomy</h2>
+<div class="grid" style="grid-template-columns:820px 1fr;gap:22px">
+<div class="wellframe" style="border-radius:14px"><div class="well"><canvas id="anat" width="812" height="300"></canvas></div></div>
+<div class="glass pad sheen"><h3>One note, three layers (R16 A1 §2)</h3>
+<ul style="margin:0;padding-left:18px">
+<li><b>Centre</b> (the droplet body): dragged vertically it snaps to scale degrees with a spring settle; ⌥ = free cents.</li>
+<li><b>Drift</b> (the slow curve inside): handle on the droplet's left end, 0–100 % (100 = as sung).</li>
+<li><b>Vibrato</b> (the wave): handle on the right end; −100…+200 %.</li>
+<li><b>Tolerance band</b> (the faint aqua halo): notes already within it are left alone (Flex-style gate).</li>
+<li><b>Transition</b> (the neck between droplets): its width is the retune speed for that join.</li>
+<li><b>Throat</b> (formant) per note as a small bubble on top: drag up/down.</li>
+</ul></div></div>
+
+<h2>The voice as material for synth sound design</h2>
+<div class="grid g3">
+<div class="glass pad sheen"><h3><span class="gel sm uv">Voice → mod</span></h3><p>The lane exports four modulators to the Genome: <b>pitch</b> (cents from the note centre), <b>note</b> (corrected MIDI note), <b>energy</b> (RMS envelope) and <b>breath</b> (aperiodicity). They appear as jellies; drag one onto any gene of any organism (D52). A synth pad can now breathe with the singer.</p></div>
+<div class="glass pad sheen"><h3><span class="gel sm glassy">Notes → MIDI</span></h3><p>The corrected notes become a MIDI clip on a new track whose instrument is the selected organism specimen: the grown sound sings the melody back. With Perform's morph pad the timbre can follow the voice's energy.</p></div>
+<div class="glass pad sheen"><h3><span class="gel sm xeno">Voice → seed</span></h3><p>Later (open question): use a short vocal phrase as the target of a "grow from sample" search, so the colony starts near the singer's timbre. Needs the fingerprint search from board 3.</p></div>
+</div>
+
+<h2>Realtime device (rack pod) and scale ring</h2>
+<div class="grid" style="grid-template-columns:520px 1fr;gap:22px">
+<div class="scene lagoon" style="padding:16px"><canvas id="pod" width="488" height="300"></canvas></div>
+<div class="glass pad sheen"><h3>Why a ring for the scale</h3><p>The twelve pitch classes as bubbles on a ring (circle of semitones): in-scale classes are filled gel, out-of-scale are empty glass, the tonic carries a seed. Click a bubble to allow/forbid a class; drag the ring to transpose the key (springs to the nearest semitone). The ring doubles as the pitch-class colour legend (A42).</p>
+<p>In the compact pod: Speed, Flex, Humanize, Throat and Mix as bubble knobs; the ring; a live detected-note readout in a terminal well (7-segment numerals are a Console thing; here the readout is phosphor mono).</p>
+<p class="note">Latency and algorithm: the pod shows the latency the chosen detector reports (R21: neural detector ≥ 65 ms look-ahead vs low-latency YIN); the lane's offline render uses the high-quality path.</p></div>
+</div>
+<p class="footer">Board 4 of 7 · pitch-correction principles from R16 (commercial survey) and R21 (detectors) · no third-party art.</p>
+</div>
+<!--@js-->
+<script>
+AS.pitch(document.getElementById('pitch'),{});
+(function(){const c=AS.setup(document.getElementById('conf')),w=1040,h=110;AS.wellBg(c,w,h,{step:999});const R=AS.rng(3);
+  const rows=[['CONF','#7dffd4'],['ENERGY','#c9f75f'],['BREATH','#8a6bff']];
+  rows.forEach(([n,col],i)=>{const y=12+i*32;AS.label(c,n,8,y+14,col,9.5);
+    for(let x=70;x<w-10;x+=4){const t=(x-70)/(w-80);const v=i===0?(.5+.5*Math.abs(Math.sin(t*22))*(R()*.3+.7)):i===1?Math.abs(Math.sin(t*Math.PI*7))**.6*(.6+R()*.4):R()*.35+.1*(t>.4&&t<.45?3:0);
+      c.fillStyle=AS.rgba(col,.25+.7*v);c.fillRect(x,y+20-v*18,3,v*18);} });
+  AS.label(c,'DETECT pYIN · LOOK-AHEAD 33 ms · VOICED 91% · RANGE A2–E5',w-420,h-8,'#2e8c77',9.5);})();
+(function(){const c=AS.setup(document.getElementById('side'));
+  // scale ring
+  const cx=190,cy=128,R=92,scale=[0,2,3,5,7,8,10],names=['A','A♯','B','C','C♯','D','D♯','E','F','F♯','G','G♯'];
+  const g=c.createRadialGradient(cx,cy,10,cx,cy,R+30);g.addColorStop(0,'rgba(255,255,255,.7)');g.addColorStop(1,'rgba(160,220,255,.15)');c.fillStyle=g;c.beginPath();c.arc(cx,cy,R+28,0,7);c.fill();
+  c.strokeStyle='rgba(255,255,255,.95)';c.lineWidth=1.5;c.beginPath();c.arc(cx,cy,R,0,7);c.stroke();
+  for(let i=0;i<12;i++){const a=-Math.PI/2+i/12*Math.PI*2,x=cx+Math.cos(a)*R,y=cy+Math.sin(a)*R;const ins=scale.includes(i);
+    if(ins)AS.bubble(c,x,y,i===0?17:13,i===0?'#b4ff39':'#ff4fd8',{glow:10,core:.6});else{c.strokeStyle='rgba(11,90,166,.45)';c.lineWidth=1.2;c.beginPath();c.arc(x,y,10,0,7);c.stroke();}
+    AS.label(c,names[i],cx+Math.cos(a)*(R-34),cy+Math.sin(a)*(R-34)+4,ins?'#0b2a40':'#7aa3bd',11,'center','700');}
+  AS.label(c,'A minor',cx,cy+5,'#0b4a82',16,'center','700');
+  const ks=[[60,300,.15,'Speed','12 ms','#ff4fd8'],[150,300,.62,'Flex','22 ¢','#2fe6d6'],[240,300,.4,'Humanize','40 %','#c9f75f'],[330,300,.55,'Throat','+0.8 st','#8a6bff'],
+            [60,420,.8,'Vibrato','80 %','#ffb23a'],[150,420,.3,'Drift','30 %','#4fb8ff'],[240,420,1,'Mix','100 %','#ffffff'],[330,420,.5,'Range','A2–E5','#2fe6d6']];
+  ks.forEach(([x,y,v,l,t,col])=>AS.knob(c,x,y,22,v,col,{label:l,value:t}));
+  AS.label(c,'SPRINGS ON KNOBS · DOUBLE-CLICK TYPES A VALUE (A4)',190,530,'#3a6683',9.5,'center');})();
+(function(){const c=AS.setup(document.getElementById('anat')),w=812,h=300;AS.wellBg(c,w,h,{step:30});
+  const y0=150,x0=150,x1=560;
+  // tolerance halo
+  c.fillStyle='rgba(47,230,214,.10)';c.beginPath();c.roundRect(x0-10,y0-46,x1-x0+20,92,46);c.fill();
+  // ghost
+  c.fillStyle='rgba(159,243,255,.12)';c.strokeStyle='rgba(159,243,255,.4)';c.beginPath();c.roundRect(x0,y0-58,x1-x0,40,20);c.fill();c.stroke();
+  // gel droplet
+  const g=c.createLinearGradient(0,y0-22,0,y0+22);g.addColorStop(0,'#ffb3f3');g.addColorStop(.5,'#ff4fd8');g.addColorStop(1,'#a3128a');
+  c.save();c.shadowColor='#ff4fd8';c.shadowBlur=14;c.fillStyle=g;c.beginPath();c.roundRect(x0,y0-22,x1-x0,44,22);c.fill();c.restore();
+  c.fillStyle='rgba(255,255,255,.6)';c.beginPath();c.roundRect(x0+8,y0-18,x1-x0-16,12,6);c.fill();
+  // drift + vibrato lines
+  c.strokeStyle='#ffffff';c.lineWidth=2;c.beginPath();for(let x=x0+10;x<x1-10;x+=2){const t=(x-x0)/(x1-x0);const yy=y0+Math.sin(t*3)*5+Math.sin(t*60)*6*Math.min(1,t*3);x===x0+10?c.moveTo(x,yy):c.lineTo(x,yy);}c.stroke();
+  // handles
+  [[x0+4,y0,'#4fb8ff','DRIFT 30%'],[x1-4,y0,'#ffb23a','VIBRATO 80%']].forEach(([x,y,col,t],i)=>{AS.bubble(c,x,y,9,col,{glow:10,core:.7});AS.label(c,t,x,y+(i?42:-34),col,10,'center');});
+  AS.bubble(c,(x0+x1)/2,y0-36,10,'#8a6bff',{glow:10,core:.6});AS.label(c,'THROAT +0.8',(x0+x1)/2,y0-56,'#b9a6ff',10,'center');
+  // neighbours + neck
+  c.fillStyle='rgba(255,79,216,.5)';c.beginPath();c.roundRect(20,y0+40,110,40,20);c.fill();c.beginPath();c.roundRect(600,y0-90,190,40,20);c.fill();
+  c.strokeStyle='#ff9ff0';c.lineWidth=2;c.setLineDash([3,3]);c.beginPath();c.moveTo(560,y0);c.quadraticCurveTo(590,y0,600,y0-70);c.stroke();c.setLineDash([]);
+  AS.label(c,'TRANSITION 18 ms',590,y0-20,'#ff9ff0',10);AS.label(c,'TOLERANCE ±22¢ (FLEX)',x0,y0+70,'#2fe6d6',10);AS.label(c,'SUNG (GHOST) +31¢',x0,y0-66,'#9ff3ff',10);
+  AS.label(c,'CENTRE E4 (SNAPPED)',x1-150,y0+40,'#ffffff',10);})();
+(function(){const c=AS.setup(document.getElementById('pod')),w=488,h=300;
+  const g=c.createLinearGradient(0,0,0,h);g.addColorStop(0,'rgba(255,255,255,.95)');g.addColorStop(1,'rgba(205,238,255,.8)');c.fillStyle=g;c.beginPath();c.roundRect(0,0,w,h,24);c.fill();c.strokeStyle='#fff';c.stroke();
+  c.fillStyle='rgba(255,255,255,.7)';c.beginPath();c.roundRect(8,4,w-16,90,[20,20,40,40]);c.fill();
+  AS.label(c,'● Tune',16,26,'#0b3a5e',14,'left','700');
+  c.save();c.beginPath();c.roundRect(16,40,200,90,10);c.clip();AS.wellBg(c,200,130,{step:999});c.restore();
+  c.save();c.translate(16,40);AS.label(c,'E4',14,52,'#7dffd4',34);AS.label(c,'−3¢',110,30,'#ff9ff0',14);AS.label(c,'LAT 14 ms',110,52,'#2e8c77',10);AS.label(c,'VOICED',110,70,'#c9f75f',10);c.restore();
+  const cx=350,cy=86,R=56,scale=[0,2,3,5,7,8,10];for(let i=0;i<12;i++){const a=-Math.PI/2+i/12*Math.PI*2,x=cx+Math.cos(a)*R,y=cy+Math.sin(a)*R;
+    if(scale.includes(i))AS.bubble(c,x,y,i?9:12,i?'#ff4fd8':'#b4ff39',{glow:8,core:.6});else{c.strokeStyle='rgba(11,90,166,.4)';c.beginPath();c.arc(x,y,6,0,7);c.stroke();}}
+  AS.label(c,'A min',cx,cy+5,'#0b4a82',13,'center','700');
+  [[.15,'Speed','#ff4fd8'],[.62,'Flex','#2fe6d6'],[.4,'Humanize','#c9f75f'],[.55,'Throat','#8a6bff'],[1,'Mix','#0b5aa6']].forEach(([v,l,col],i)=>AS.knob(c,50+i*96,210,20,v,col,{label:l,dots:21}));})();
+</script>
+<!--@measure-->
+</body></html>

@@ -1,0 +1,167 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alien Studio · element kit</title>
+<!--@css-->
+<style>.stack{display:flex;flex-wrap:wrap;gap:12px;align-items:center}.lab{font:600 11px var(--mono);color:#3a6683;letter-spacing:.5px;margin:12px 0 6px}
+.ic{width:46px;height:46px;display:flex;align-items:center;justify-content:center}.ic svg{width:24px;height:24px;position:relative}
+.ty{display:flex;align-items:baseline;gap:18px;border-bottom:1px solid rgba(120,190,230,.4);padding:8px 0}.ty span:first-child{width:140px;font:600 11px var(--mono);color:#3a6683}</style>
+</head><body><div class="page">
+<div class="kicker">3DAW · Alien Studio · board 5 / 7 · D29 · D57 · D59 · D78</div>
+<h1>Element kit</h1>
+<p class="lede">Two materials make the whole identity: <b>Aero glass</b> (round, glossy, bright, the shell you touch) and the <b>terminal well</b> (dark, chamfered, phosphor, where data lives). Everything else — gel capsules, bubbles, droplets, jellies, veins, liquid tubes — is a shape made from those two.</p>
+
+<h2>Palette — Lagoon (default)</h2>
+<div class="grid" style="grid-template-columns:repeat(8,1fr);gap:12px">
+<div class="sw lt" style="background:#f4fcff"><b>sky.0</b><i>#f4fcff</i></div>
+<div class="sw lt" style="background:#c9efff"><b>sky.1</b><i>#c9efff</i></div>
+<div class="sw" style="background:#7fd3fb"><b>sky.2</b><i>#7fd3fb</i></div>
+<div class="sw" style="background:#1f93e6"><b>aero</b><i>#1f93e6</i></div>
+<div class="sw" style="background:#0b5aa6"><b>deep</b><i>#0b5aa6</i></div>
+<div class="sw" style="background:#06223f"><b>abyss</b><i>#06223f</i></div>
+<div class="sw" style="background:#03161f"><b>well</b><i>#03161f</i></div>
+<div class="sw" style="background:#0b2a40"><b>ink</b><i>#0b2a40</i></div>
+<div class="sw lt" style="background:#2fe6d6"><b>aqua</b><i>#2fe6d6</i></div>
+<div class="sw lt" style="background:#86e05a"><b>leaf</b><i>#86e05a</i></div>
+<div class="sw lt" style="background:#c9f75f"><b>lime</b><i>#c9f75f</i></div>
+<div class="sw" style="background:#2fb050"><b>grass</b><i>#2fb050</i></div>
+<div class="sw lt" style="background:#b4ff39"><b>bio</b><i>#b4ff39 · alien</i></div>
+<div class="sw" style="background:#ff4fd8"><b>xeno</b><i>#ff4fd8 · alien</i></div>
+<div class="sw" style="background:#8a6bff"><b>uv</b><i>#8a6bff · alien</i></div>
+<div class="sw lt" style="background:#7dffd4;box-shadow:0 0 18px #7dffd4"><b>phosphor</b><i>#7dffd4 · data</i></div>
+</div>
+<p class="cap">Roles: sky/aero/deep = shell and chrome; aqua/leaf/lime/grass = nature, play, positive actions (Grow, play); bio/xeno/uv = the alien half — selection B, morph, modulation, Tune; phosphor = every number and label inside a well; amber <code>#ffb23a</code> and coral <code>#ff6b7a</code> = warnings, record. Guard rails (R14 §5.4) hold: text ≥ 4.5:1 (ink on glass, phosphor on well), neon ≥ 3:1 on the well, semantic colours ≥ 20 ΔE apart.</p>
+<div class="grid g3" style="margin-top:14px">
+<div><div class="lab">TOOL NEONS (A44) IN THIS THEME</div><div class="stack">
+<span class="pill"><span class="dot" style="color:#2fe6d6"></span>EQ</span><span class="pill"><span class="dot" style="color:#ffb23a"></span>Comp</span><span class="pill"><span class="dot" style="color:#ff6b7a"></span>Limit</span><span class="pill"><span class="dot" style="color:#c9f75f"></span>Shaper</span><span class="pill"><span class="dot" style="color:#8a6bff"></span>Reverb</span><span class="pill"><span class="dot" style="color:#4fb8ff"></span>Delay</span><span class="pill"><span class="dot" style="color:#ff4fd8"></span>Tune</span><span class="pill"><span class="dot" style="color:#b4ff39"></span>Organism</span></div></div>
+<div><div class="lab">DAYLIGHT MOOD</div><div class="scene daylight" style="height:90px;border-radius:14px"></div></div>
+<div><div class="lab">ABYSS MOOD</div><div class="scene abyss" style="height:90px;border-radius:14px"></div></div>
+</div>
+
+<h2>Materials</h2>
+<div class="scene lagoon" style="padding:22px"><div class="grid g4" style="gap:18px">
+<div class="glass sheen pad" style="height:170px"><h3>Aero glass</h3><p style="margin:0">blur-behind 14 pt, saturate 1.5, white rim, top sheen, sky inner glow, soft drop shadow</p></div>
+<div class="glass dark sheen pad" style="height:170px"><h3>Smoked glass (Abyss)</h3><p style="margin:0">same recipe, navy tint, cyan rim</p></div>
+<div class="wellframe" style="height:170px;border-radius:14px"><div class="well" style="height:100%;padding:14px"><div class="tag">TERMINAL WELL</div><div style="font-size:12px;margin-top:8px;line-height:1.6">chamfer 10 · scanlines 3 pt<br>phosphor text · grid 24 pt<br>inside a gel frame (2 pt)</div></div></div>
+<div class="glass sheen pad" style="height:170px"><h3>Liquid & bubble</h3><canvas id="mat" width="200" height="100"></canvas></div>
+</div></div>
+
+<h2>Controls and their states (D57: hover, pressed, focus, all reactive)</h2>
+<div class="grid g2">
+<div class="glass sheen pad"><h3>Gel capsules</h3>
+<div class="lab">REST · HOVER · PRESSED · FOCUS · OFF</div><div class="stack"><span class="gel">Grow</span><span class="gel hover">Grow</span><span class="gel pressed">Grow</span><span class="gel focus">Grow</span><span class="gel off">Grow</span></div>
+<div class="lab">COLOURS BY ROLE</div><div class="stack"><span class="gel lime">✦ Grow 6</span><span class="gel green">▶ Play</span><span class="gel xeno">Voice → seed</span><span class="gel uv">Morph</span><span class="gel amber">Keep ★</span><span class="gel glassy">Neutral</span></div>
+<div class="lab">SIZES 22 · 28 · 38 · ROUND</div><div class="stack"><span class="gel sm">sm</span><span class="gel">md</span><span class="gel lg">lg</span><span class="gel round">▶</span><span class="gel round green">●</span></div>
+<p class="note">Hover brightens + aqua halo; pressed sinks 1 pt and squashes to 97 % (spring back); focus ring is xeno magenta outside a white gap (never removed).</p></div>
+<div class="glass sheen pad"><h3>Bubble knobs, droplet handles, tubes</h3><canvas id="ctl" width="660" height="300"></canvas></div>
+</div>
+
+<h2>Shapes and icons</h2>
+<div class="grid g2">
+<div class="glass sheen pad"><h3>Shape grammar</h3><canvas id="shapes" width="660" height="260"></canvas></div>
+<div class="glass sheen pad"><h3>Icons (bubble set, 24 pt glyph in a 46 pt bubble)</h3><div class="stack" id="icons"></div>
+<p class="note">Original line glyphs, 1.8 pt stroke, round caps, sitting in glossy bubbles. As a whole-set swap (<code>glyphs</code> key, R14 §5.3) the other themes keep their own sets.</p></div>
+</div>
+
+<h2>Type</h2>
+<div class="grid g2">
+<div class="glass sheen pad"><h3>Roles (render stand-ins)</h3>
+<div class="ty"><span>DISPLAY · rounded</span><span style="font:700 34px var(--disp);color:#0b4a82">Grow a sound</span></div>
+<div class="ty"><span>UI · humanist</span><span style="font:600 15px var(--ui)">Cross-breed A × B · Spread 0.31</span></div>
+<div class="ty"><span>LABEL · humanist</span><span style="font:600 11.5px var(--ui)">Speed  Flex  Humanize  Throat</span></div>
+<div class="ty" style="border:0"><span>DATA · mono</span><span class="wellframe" style="padding:2px;border-radius:8px"><span class="well" style="display:inline-block;padding:4px 10px;font-size:13px">GEN 06 · E4 −3¢ · 128.00</span></span></div></div>
+<div class="glass sheen pad"><h3>Shipping faces (OFL 1.1, checked)</h3>
+<table class="spec"><tr><th>role</th><th>pick</th><th>alternates</th></tr>
+<tr><td>UI</td><td><b>Nunito Sans</b> (humanist, neutral)</td><td>Source Sans 3, Fira Sans, Selawik (open Segoe stand-in)</td></tr>
+<tr><td>Display</td><td><b>Nunito</b> (rounded terminals = bubble type)</td><td>Varela Round, M PLUS Rounded 1c</td></tr>
+<tr><td>Data</td><td><b>JetBrains Mono</b></td><td>IBM Plex Mono, Space Mono</td></tr>
+<tr><td>Never ship</td><td colspan="2">Frutiger (Monotype), Segoe UI (Microsoft), Myriad (Adobe): proprietary.</td></tr></table>
+<p class="note">Theme fonts need runtime atlas faces (R14 §6.2, "later" in the theme README); until then the theme renders in Inter + the existing mono, which already reads correctly.</p></div>
+</div>
+
+<h2>Panel anatomy</h2>
+<div class="scene lagoon" style="padding:22px"><canvas id="anat" width="1444" height="330"></canvas></div>
+
+<h2>Theme file sketch (<code>design/themes/alien-studio.json</code>)</h2>
+<div class="wellframe" style="border-radius:14px"><pre class="well" style="margin:0;padding:18px;font-size:12px;line-height:1.5;white-space:pre">{ "$theme": { "id": "alien-studio", "name": "Alien Studio", "extends": "studio-dark", "variant": "light", "mood": "lagoon" },
+  "color":   { "bg.app": "#5fc9f2", "surface.panel": "#e6f7ffd0", "surface.raised": "#ffffffe0", "text.primary": "#0b2a40", "display.well": "#03161f",
+               "device.body": "#eaf8ffd8", "device.rim": "#ffffff", "accent": "#2fb050", "focus.ring": "#ff4fd8", "modulation": "#8a6bff", "automation": "#ff6b7a", ... },
+  "tool":    { "eq": {"a":"#2fe6d6"}, "tune": {"a":"#ff4fd8"}, "shaper": {"a":"#c9f75f"}, "reverb": {"a":"#8a6bff"}, "organism": {"a":"#b4ff39"}, ... },
+  "shape":   { "panel": {"corner":"round","size":16,"material":"glass","mat":0.6,"sheen":0.7,"shadow":[0,14,34,0.35]},
+               "display": {"corner":"chamfer","size":10,"material":"scan","frame":"gel"},
+               "button": {"corner":"round","size":99,"material":"gel","sheen":0.9}, "control": {"corner":"round","size":99,"material":"bubble"} },
+  "control": { "knob": "bubble", "ticks": 25, "bar": "tube", "meter": "bubbles", "handle": "droplet" },
+  "viz":     { "spectrum": "line", "waveform": "line", "curve.width": 1.6, "dataColour": "tool", "glow": 1 },
+  "backdrop":{ "kind": "shader:lagoon", "floaters": 70, "caustics": 0.12 },
+  "motion":  { "enabled": true, "springs": {"snappy":[0.28,0.18], "bouncy":[0.45,0.35], "smooth":[0.35,0]}, "idle": {"breath": 4.0, "drift": 9.0} },
+  "glow": 0.8 }</pre></div>
+<p class="cap">New keys beyond the merged format: <code>material: glass | gel | bubble</code>, <code>sheen</code>, <code>shadow</code>, <code>frame: gel</code>, control styles <code>bubble / tube / bubbles / droplet</code>, <code>backdrop</code> (reserved in R14 §5.3, now used), <code>motion</code> (new; only honoured by themes the workspace allows to animate, D65). Details in the README §5.</p>
+<p class="footer">Board 5 of 7 · procedural drawing only · no third-party art or icons.</p>
+</div>
+<!--@js-->
+<script>
+(function(){const c=AS.setup(document.getElementById('mat'));AS.tube(c,10,6,26,88,.6,'#2fe6d6',{peak:.7});AS.bubble(c,90,50,30,'#2fe6d6',{glow:8});AS.bubble(c,150,40,18,'#ff4fd8',{glow:8});AS.bubble(c,180,76,10,'#b4ff39',{glow:8});})();
+(function(){const c=AS.setup(document.getElementById('ctl'));
+  AS.knob(c,50,60,22,.6,'#2fe6d6',{label:'rest',value:'0.60'});AS.knob(c,150,60,22,.6,'#2fe6d6',{label:'modulated',value:'+LFO 20%',mod:'#8a6bff',modAmt:.2});
+  c.save();c.translate(230,0);c.fillStyle='#062633';c.beginPath();c.roundRect(0,10,100,110,14);c.fill();c.restore();AS.knob(c,280,60,22,.35,'#ff4fd8',{label:'dark',value:'0.35',dark:true});
+  AS.knob(c,380,60,26,.8,'#b4ff39',{label:'large 52',value:'0.80'});AS.knob(c,470,60,14,.3,'#ffb23a',{label:'small',dots:17});
+  // droplet handles
+  const drop=(x,y,col,sel)=>{c.save();c.shadowColor=col;c.shadowBlur=sel?14:6;const g=c.createRadialGradient(x-3,y-4,1,x,y,12);g.addColorStop(0,'#fff');g.addColorStop(.5,col);g.addColorStop(1,AS.mix(col,'#003050',.4));
+    c.fillStyle=g;c.beginPath();c.moveTo(x,y-20);c.bezierCurveTo(x+4,y-12,x+12,y-6,x+12,y+2);c.arc(x,y+2,12,0,Math.PI);c.bezierCurveTo(x-12,y-6,x-4,y-12,x,y-20);c.fill();c.restore();if(sel){c.strokeStyle='#fff';c.lineWidth=2;c.beginPath();c.arc(x,y+2,17,0,7);c.stroke();}};
+  drop(560,60,'#2fe6d6');drop(610,60,'#ff4fd8',true);AS.label(c,'droplet handle · selected',585,108,'#3a6683',10.5,'center','600');
+  // tubes / sliders / toggles / meters
+  AS.tube(c,20,150,24,130,.7,'#2fe6d6',{peak:.78});AS.tube(c,56,150,24,130,.45,'#86e05a',{});AS.label(c,'fader tube',50,296,'#3a6683',10.5,'center','600');
+  for(let i=0;i<8;i++)AS.tube(c,110+i*14,170,10,110,[.3,.5,.8,.6,.9,.7,.4,.2][i],'#b4ff39',{});AS.label(c,'bubble-column meters',165,296,'#3a6683',10.5,'center','600');
+  // horizontal tube slider
+  c.save();c.translate(260,0);c.rotate(0);AS.tube(c,0,160,200,18,1,'#ffffff',{});c.restore();
+  c.save();const g=c.createLinearGradient(260,0,400,0);g.addColorStop(0,'#2fe6d6');g.addColorStop(1,'#c9f75f');c.fillStyle=g;c.beginPath();c.roundRect(262,162,136,14,7);c.fill();c.restore();AS.bubble(c,400,169,12,'#c9f75f',{glow:10,core:.5});
+  AS.label(c,'h-slider (liquid fill)',260,200,'#3a6683',10.5,'left','600');
+  // toggles
+  const tog=(x,y,on)=>{const g2=c.createLinearGradient(0,y,0,y+24);g2.addColorStop(0,on?'#b9f56a':'#e9f3f9');g2.addColorStop(1,on?'#2fae3d':'#b8cfdd');c.fillStyle=g2;c.beginPath();c.roundRect(x,y,48,24,12);c.fill();
+    c.fillStyle='rgba(255,255,255,.7)';c.beginPath();c.roundRect(x+3,y+2,42,8,4);c.fill();AS.bubble(c,on?x+36:x+12,y+12,10,'#ffffff',{});};
+  tog(260,230,true);tog(320,230,false);AS.label(c,'toggles',260,275,'#3a6683',10.5,'left','600');
+  // chips with neon dot + lock
+  c.font='600 12px Avenir Next';[['⊘ locked','#2e8c77'],['★ keep','#e98a00']].forEach(([t,col],i)=>{c.fillStyle='rgba(255,255,255,.9)';c.beginPath();c.roundRect(470,160+i*34,110,24,12);c.fill();c.strokeStyle='#9fd3ef';c.stroke();c.fillStyle=col;c.fillText(t,484,176+i*34);});
+})();
+(function(){const c=AS.setup(document.getElementById('shapes'));
+  const cap=(t,x,y)=>AS.label(c,t,x,y,'#3a6683',10.5,'center','600');
+  // capsule
+  c.fillStyle='#5fd0ff';c.beginPath();c.roundRect(20,40,110,34,17);c.fill();c.fillStyle='rgba(255,255,255,.7)';c.beginPath();c.roundRect(26,43,98,12,6);c.fill();cap('capsule (gel)',75,100);
+  AS.bubble(c,200,57,28,'#2fe6d6',{glow:6});cap('bubble',200,100);
+  c.save();c.fillStyle='#ff4fd8';c.beginPath();c.moveTo(290,22);c.bezierCurveTo(298,40,316,50,316,64);c.arc(290,64,26,0,Math.PI);c.bezierCurveTo(264,50,282,40,290,22);c.fill();c.restore();cap('droplet',290,104);
+  c.fillStyle='#062633';c.beginPath();const ch=(x,y,w,h,k)=>{c.moveTo(x+k,y);c.lineTo(x+w-k,y);c.lineTo(x+w,y+k);c.lineTo(x+w,y+h-k);c.lineTo(x+w-k,y+h);c.lineTo(x+k,y+h);c.lineTo(x,y+h-k);c.lineTo(x,y+k);c.closePath();};ch(360,30,110,56,10);c.fill();AS.label(c,'01 0110',378,62,'#7dffd4',12);cap('chamfered inlay',415,104);
+  // round shell with chamfer inlay
+  c.fillStyle='rgba(255,255,255,.85)';c.beginPath();c.roundRect(500,20,140,80,18);c.fill();c.strokeStyle='#fff';c.stroke();c.fillStyle='#062633';c.beginPath();ch(512,44,116,46,8);c.fill();cap('shell + inlay = the fusion',570,118);
+  // jelly
+  c.save();c.shadowColor='#8a6bff';c.shadowBlur=14;const g=c.createRadialGradient(70,170,2,75,175,26);g.addColorStop(0,'#fff');g.addColorStop(.4,'#b9a6ff');g.addColorStop(1,'rgba(138,107,255,.25)');c.fillStyle=g;c.beginPath();c.ellipse(75,180,30,22,0,Math.PI,0);c.quadraticCurveTo(105,192,75,192);c.quadraticCurveTo(45,192,45,180);c.fill();c.restore();
+  c.strokeStyle='#8a6bff';for(let k=-2;k<=2;k++){c.beginPath();c.moveTo(75+k*9,192);c.quadraticCurveTo(80+k*9,204,75+k*8,216);c.stroke();}cap('jelly (modulator)',75,240);
+  AS.vein(c,150,200,330,150,'#2fe6d6',{phase:.3});cap('vein (mod link, tapered)',240,240);
+  // seed pod
+  const sp=[420,180];let pg=c.createRadialGradient(sp[0]-6,sp[1]-8,2,sp[0],sp[1],26);pg.addColorStop(0,'#f4ffd0');pg.addColorStop(.5,'#9ee23a');pg.addColorStop(1,'#2f8a2a');c.save();c.shadowColor='#b4ff39';c.shadowBlur=18;c.fillStyle=pg;c.beginPath();c.ellipse(sp[0],sp[1],22,26,0,0,7);c.fill();c.restore();cap('seed pod',420,240);
+  // ripple
+  for(let i=1;i<=3;i++){c.strokeStyle=`rgba(31,147,230,${.7-i*.18})`;c.lineWidth=1.5;c.beginPath();c.ellipse(560,185,16*i,6*i,0,0,7);c.stroke();}cap('ripple (new growth)',560,240);
+})();
+(function(){const host=document.getElementById('icons');
+ const I={seed:'<ellipse cx="12" cy="13" rx="6" ry="8"/><path d="M12 5v16M9 7c1 4 1 8 0 12M15 7c-1 4-1 8 0 12"/>',grow:'<path d="M12 21V9"/><circle cx="12" cy="6" r="3"/><circle cx="6" cy="10" r="2"/><circle cx="18" cy="10" r="2"/><path d="M12 14c-3 0-6-2-6-4M12 14c3 0 6-2 6-4"/>',
+  mutate:'<circle cx="7" cy="17" r="3"/><circle cx="17" cy="7" r="3"/><path d="M9 15l6-6M14 17h5v-5"/>',lock:'<rect x="6" y="11" width="12" height="9" rx="3"/><path d="M8.5 11V8a3.5 3.5 0 017 0v3"/>',
+  cross:'<circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 9.5L11 15.5M15.5 9.5L13 15.5"/>',morph:'<circle cx="5" cy="12" r="3"/><circle cx="19" cy="12" r="3"/><path d="M8 12h8" stroke-dasharray="2 2.4"/><circle cx="12" cy="12" r="1.6"/>',
+  keep:'<path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.3 6L12 16.3 6.6 19.4l1.3-6L3.4 9.3l6-.7z"/>',prune:'<circle cx="6" cy="7" r="3"/><circle cx="6" cy="17" r="3"/><path d="M8.5 8.5L20 18M8.5 15.5L20 6"/>',
+  voice:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21"/>',space:'<path d="M4 17l8 4 8-4-8-4z"/><path d="M12 13V4"/><circle cx="12" cy="4" r="1.6"/><path d="M4 17V8"/>',
+  probe:'<circle cx="12" cy="12" r="5"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>',jelly:'<path d="M5 12a7 7 0 0114 0z"/><path d="M7 12c0 3 1 5 0 8M12 12v8M17 12c0 3-1 5 0 8"/>'};
+ const cols=['#86e05a','#c9f75f','#ff4fd8','#2fe6d6','#8a6bff','#ff4fd8','#ffb23a','#ff6b7a','#ff4fd8','#4fb8ff','#c9f75f','#8a6bff'];
+ Object.entries(I).forEach(([k,p],i)=>{const d=document.createElement('div');d.style.cssText='display:flex;flex-direction:column;align-items:center;gap:4px;font:600 10.5px var(--ui);color:#3a6683';
+  d.innerHTML=`<div class="bubble ic" style="--h:${cols[i]}"><svg viewBox="0 0 24 24" fill="none" stroke="#0b2a40" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg></div>${k}`;host.appendChild(d);});})();
+(function(){const c=AS.setup(document.getElementById('anat')),W=1444;
+  // big panel drawing with numbered parts
+  const x=40,y=20,w=760,h=290;c.save();c.shadowColor='rgba(8,70,130,.45)';c.shadowBlur=30;c.shadowOffsetY=14;c.fillStyle='rgba(235,249,255,.8)';c.beginPath();c.roundRect(x,y,w,h,18);c.fill();c.restore();
+  c.strokeStyle='#fff';c.lineWidth=1.5;c.beginPath();c.roundRect(x,y,w,h,18);c.stroke();
+  let g=c.createLinearGradient(0,y,0,y+120);g.addColorStop(0,'rgba(255,255,255,.85)');g.addColorStop(1,'rgba(255,255,255,0)');c.fillStyle=g;c.beginPath();c.roundRect(x+6,y+3,w-12,120,[14,14,40,40]);c.fill();
+  AS.label(c,'∙∙∙  Organism',x+14,y+22,'#0b4a82',13,'left','700');c.fillStyle='#fff';c.beginPath();c.roundRect(x+120,y+9,150,20,10);c.fill();AS.label(c,'Synth: hosted ▾',x+130,y+23,'#0b4a82',11.5,'left','600');
+  c.fillStyle='#1d6aa6';c.beginPath();c.roundRect(x+12,y+40,w-24,200,10);c.fill();
+  c.save();c.beginPath();const ch=(X,Y,Wd,Hd,k)=>{c.moveTo(X+k,Y);c.lineTo(X+Wd-k,Y);c.lineTo(X+Wd,Y+k);c.lineTo(X+Wd,Y+Hd-k);c.lineTo(X+Wd-k,Y+Hd);c.lineTo(X+k,Y+Hd);c.lineTo(X,Y+Hd-k);c.lineTo(X,Y+k);c.closePath();};ch(x+14,y+42,w-28,196,10);c.clip();
+  c.translate(x+14,y+42);AS.wellBg(c,w-28,196,{});AS.label(c,'G05 ── TIDAL SHIMMER ── 23 GENES CHANGED',14,22,'#7dffd4',11);for(let i=0;i<9;i++)AS.bubble(c,60+i*76,110+Math.sin(i)*30,8+i%3*4,AS.HUES[i%8],{glow:12,core:.4});c.restore();
+  c.fillStyle='#b9f56a';c.beginPath();c.roundRect(x+14,y+250,110,30,15);c.fill();AS.label(c,'✦ Grow 6',x+40,y+270,'#173b07',13,'left','700');
+  const notes=[[x+60,y+12,'1 header: drag dots = area corner (split/join), editor chip'],[x+w-30,y+70,'2 sheen: top 40 %, white → clear'],[x+w-40,y+140,'3 gel frame 2 pt around the well'],[x+400,y+200,'4 terminal well: chamfer 10, scan + grid, phosphor'],[x+70,y+265,'5 gel action capsule'],[x+w-4,y+h-10,'6 rim 1.5 pt white · shadow 0 14 34 / 35 % deep blue']];
+  notes.forEach(([px,py,t],i)=>{const lx=860,ly=40+i*46;c.strokeStyle='rgba(255,255,255,.85)';c.lineWidth=1;c.beginPath();c.moveTo(px,py);c.lineTo(lx-8,ly-4);c.stroke();AS.bubble(c,px,py,6,'#ff4fd8',{glow:8,core:.8});
+    c.fillStyle='rgba(4,40,70,.7)';c.beginPath();c.roundRect(lx,ly-20,560,28,14);c.fill();AS.label(c,t,lx+14,ly-1,'#ffffff',12.5,'left','600');});
+})();
+</script>
+<!--@measure-->
+</body></html>
