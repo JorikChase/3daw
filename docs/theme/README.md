@@ -12,16 +12,30 @@ Shipped themes:
 |---|---|---|
 | `classic` | **Classic** (default at start-up, D77) | Live-style: Studio Dark re-tuned to the Live 12 Default Dark Neutral Medium lightness ladder measured in R18 §3.2 (D74), re-tinted with 3DAW's cool grey; mid-dark surfaces separated by darker gaps, soft grey text, colour for state only. Accents are 3DAW tokens; no Live hex value is stored |
 | `console` | **Console** (D76, one click away) | R14 rev 3 look C: framed instrument modules on dark navy plates, chamfered frames with neon rims, inner rims and screws, a neon per tool, LED-cell data, 7-segment readouts, glowing dial rings, dotted glowing curves |
+| `terminal` | Terminal (R14 look A, built-in) | black, 1 px hairline boxes with titles inset into the top edge, dot-grid displays, monochrome greys (track colours drawn as greys) plus one acid neon; numeric drag fields with a 1 px value rule instead of dials, rule bars, square handles, 1 px line data, no glow |
+| `field` | Field (R14 look B, built-in) | borderless: every display is the tool's solid neon field with ink terrain data and a fat white curve; rounded dark cards with neon pill tabs, pill keys, fat sliders, disc handles, solid GR bars, no glow |
+| `minimal` | Minimal (D64 "3DAW Minimal", D58 Raw skeleton) | near-black, no module frames, hairline display wells only, square corners, per-tool neon on data and set values only, thin value arcs, plain-text titles, line data, no glow |
 | `studio-dark` | Studio Dark | the original look: `tokens.json` dark, flat grey panels, no frames, line data |
 | `studio-light` | Studio Light | `tokens.json` light |
 
-Terminal, Field, Minimal, 3die and the workspace presets are built in their own threads (D76);
-they are theme files on this same format.
+3die and the workspace presets are built in their own threads (D76); they are theme files on
+this same format.
+
+### Skins: one instrument drawing, many looks
+
+`skin` (`studio` / `console` / `terminal` / `field` / `minimal`) picks the drawing family.
+`studio` (Classic, Studio Dark/Light) keeps the original panel drawing. Every other value uses
+the one instrument drawing (`skin.zig`, `console_ui.zig`, `console_eq.zig`, `console_fx.zig`
+and the instrument paths in the tool panels), and that drawing reads the rest of the look:
+frames (`none` / `line` / `rim`), knob form, bar and meter style, tab style, data styles and
+the display well. So Terminal, Field and Minimal are theme files, not forks (R14 §4.6). A theme
+without `skin` whose devices have `rim` frames is treated as `console`.
 
 ## Using themes
 
 - **Top-bar toggle (D77):** the `Console` key left of Share switches Classic ⇄ Console in one
-  click (lit while Console is on; from any other theme it goes to Console). MCP id
+  click (lit while Console is on; from any other theme, Terminal, Field and Minimal included, it
+  goes to Console). The other looks are a ⌘K `Theme: …` row or `ui_theme_set` away. MCP id
   `transport.theme` (`checked` = Console, `theme` = current id); `ui_click` it to toggle.
 - **Start-up:** `3daw --theme <id>` (default `classic`). Bench: `zig build bench-ui -- --theme <id>`.
 - **⌘K:** `Toggle look: Classic / Console`; or type `theme` (or a theme's name): rows
@@ -55,9 +69,10 @@ they are theme files on this same format.
 | `tool` | per tool neon `a` and dim `b` (b defaults to `a` mixed 80 % into `display.well`): `eq`, `compressor`, `limiter`, `multiband`, `delay`, `saturator`, `reverb`, `tune`, `shaper`, `goodizer`, `plugin` (A44) |
 | `family` | `of: {tool: family}` with families `spectral`, `dynamics`, `time`, `pitch`, `other`; `colors: {family: ["#…", …]}` assigns a family's tool neons in tool order ("bundles") |
 | `shape` | per element class (below): `corner` (`square` / `round` / `chamfer`, or `[TL, TR, BR, BL]`), `size` (pt, or per corner), `frame` (`none` / `line` / `rim`), `stroke`, `inset`, `inner`, `brackets`, `screws`, `tab`, `material` (`flat` / `gradient` / `scan` / `dots` / `grid`), `mat` (strength), `glow`. Qualified: `device[limiter]` narrows to one tool |
-| `control` | `knob` (`ring` / `dial` / `wedge` / `disc`), `ticks`, `bar` (`fill` / `outline`), `meter` (`bar` / `led`), `handle` (`disc` / `ring` / `square` / `diamond`), `segment`, `gap` (LED cell length and gap, pt) |
+| `skin` | drawing family: `studio`, `console`, `terminal`, `field`, `minimal` (above) |
+| `control` | `knob` (`dial` Console tick ring; `field` Terminal drag field with a 1 px value rule; `slider` Field fat slider; `ring` / `wedge` / `disc` a thin value arc), `ticks`, `bar` (`fill` / `outline` LED cells / `rule` hairline + 1 px rule), `meter` (`bar` / `led`), `handle` (`disc` / `ring` / `square` / `diamond`), `segment`, `gap` (LED cell length and gap, pt), `tab` (`notch` / `inset` / `pill` / `text`: how module, editor and clip titles sit) |
 | `type` | `case` (`asis` / `upper`, for hand-placed labels), `numerals` (`font` / `seg7`), `readout` (7-segment digit height, pt) |
-| `viz` | `spectrum`, `waveform`, `gr`, `pitch`, `curve` — each `line` / `terrain` / `cells` / `dots`; `curve.width`, `fill.top`, `cell` `[w, h]` pt, `dataColour` (`tool` / `frequency`) |
+| `viz` | `spectrum`, `waveform`, `gr`, `pitch`, `curve` — each `line` / `terrain` / `cells` / `dots`; `curve.width`, `fill.top`, `cell` `[w, h]` pt, `dataColour` (`tool` / `frequency`); `well` (`dark` near-black well / `tool` the tool's neon field with ink data, R14 `surface.tool`), `data` (`tool` / `text`: colour of data masses on a dark well), `curveInk` (`text` / `tool`: colour of the main curve), `monochrome` (draw track and clip colours as greys; the project keeps its colours) |
 | `density` | `unit`, `row`, `gutter`, `margin` (see "What a theme cannot change") |
 | `glow` | global glow amount (A40: 0 in Studio; Console 1). Multiplies every glow radius |
 | `transform` | A52, FL-style, applied to every colour after the stack: `hue` (degrees), `saturation` (×), `lightness` (−1..1), `contrast` (×, around mid grey). Data ramps (waveform colour presets) are not transformed in v1 |
@@ -107,6 +122,8 @@ reload, transforms, guard rails (`theme.zig`) and the layout invariance (`theme_
 `3daw --theme console --port 7491` over MCP: builds a demo song, opens each tool as a full editor
 area and saves `ui_screenshot` PNGs to `docs/theme/<theme>/`. Console renders:
 `docs/theme/console/` (see `docs/theme/console/NOTES.md` for the comparison with the R14 board);
+Terminal, Field and Minimal: `docs/theme/terminal/`, `docs/theme/field/`, `docs/theme/minimal/`
+(Arrange + Session preset, audio playing);
 Classic (default) renders: `docs/theme/classic/`; the toggle: `docs/theme/toggle-classic.png` and
 `docs/theme/toggle-console.png`; Studio Dark/Light: `docs/theme/studio/`.
 
