@@ -33,6 +33,10 @@ const name_overrides = .{
     .{ "remove_auto_point", "auto_point_remove" },
     .{ "set_auto_bend", "auto_set_bend" },
     .{ "set_macro_value", "macro_set" },
+    // M4 stretch
+    .{ "add_warp_marker", "warp_marker_add" },
+    .{ "move_warp_marker", "warp_marker_move" },
+    .{ "remove_warp_marker", "warp_marker_remove" },
 };
 
 pub fn commandToolName(comptime field: []const u8) []const u8 {
@@ -625,6 +629,12 @@ test "M2 command tool names" {
         .{ "add_route", "route_add" },
         .{ "set_route", "route_set" },
         .{ "remove_route", "route_remove" },
+        // M4 stretch
+        .{ "set_clip_warp", "clip_set_warp" },
+        .{ "set_clip_pitch", "clip_set_pitch" },
+        .{ "add_warp_marker", "warp_marker_add" },
+        .{ "move_warp_marker", "warp_marker_move" },
+        .{ "remove_warp_marker", "warp_marker_remove" },
     };
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones
