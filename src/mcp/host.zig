@@ -138,6 +138,8 @@ pub const Host = struct {
         uiTree: *const fn (*anyopaque, *Stringify) anyerror!void,
         /// Inject pointer down+up through the OS input queue (source = mcp).
         click: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
+        /// M4: a double click (opens a MIDI clip in the piano roll, deletes a note, …).
+        doubleClick: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
         /// D53 panels: get / set (validated) / suggest; writes one JSON value.
         panel: *const fn (*anyopaque, PanelRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Arm/disarm automation recording (touch or latch).
@@ -250,6 +252,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "click")) return error.Unsupported;
                 return self(p).click(t);
             }
+            fn doubleClick(p: *anyopaque, t: ClickTarget) anyerror!ClickResult {
+                if (!@hasDecl(T, "doubleClick")) return error.Unsupported;
+                return self(p).doubleClick(t);
+            }
             fn typeText(p: *anyopaque, t: []const u8) anyerror!void {
                 if (!@hasDecl(T, "typeText")) return error.Unsupported;
                 return self(p).typeText(t);
@@ -284,6 +290,7 @@ pub const Host = struct {
                 .sessionStatus = sessionStatus,
                 .uiTree = uiTree,
                 .click = click,
+                .doubleClick = doubleClick,
                 .key = key,
                 .typeText = typeText,
                 .screenshot = screenshot,
@@ -324,6 +331,7 @@ pub const Request = union(enum) {
     session_status,
     ui_tree,
     click: ClickTarget,
+    double_click: ClickTarget,
     drag: DragRequest,
     key: KeyEvent,
     type_text: []const u8,
@@ -557,6 +565,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .new_project => |path| try s.write(.{ .ok = true, .path = try h.newProject(p, path, job.arena) }),
         .ui_tree => try h.uiTree(p, s),
         .click => |t| try s.write(try h.click(p, t)),
+        .double_click => |t| try s.write(try h.doubleClick(p, t)),
         .drag => |d| try s.write(try h.drag(p, d)),
         .key => |k| {
             try h.key(p, k);

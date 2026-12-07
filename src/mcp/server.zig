@@ -279,6 +279,17 @@ const hand_tools = [_]Hand{
             return .{ .click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
         }
     }.f),
+    hand("ui_double_click", "Double click", "Two clicks at the same spot through the OS input queue (source mcp): opens a MIDI clip in the piano roll, deletes a note, adds a MIDI clip on an empty MIDI-track lane. Target a node id or x/y.", struct {
+        id: ?[]const u8 = null,
+        x: ?f32 = null,
+        y: ?f32 = null,
+        pub const docs = .{ .id = "UI-tree node id.", .x = "Window x in logical px.", .y = "Window y in logical px." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            if (a.id) |id| return .{ .double_click = .{ .id = id } };
+            return .{ .double_click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
+        }
+    }.f),
     hand("ui_drag", "Drag", "Pointer down at `from`, moves in `steps`, up at `to`, through the OS input queue (source mcp), with optional modifiers held. Each end is a UI-tree node id (string, or {id}) or a point {x,y}; node targets are scrolled into view first.", DragArgs, .{}, struct {
         fn f(_: DragArgs) Request {
             unreachable; // parsed by hand in parseToolCall (string-or-object endpoints)

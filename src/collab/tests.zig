@@ -125,6 +125,8 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     if (tag == .add_track and r.boolean()) tag = .add_auto_point;
     if (tag == .add_clip and r.boolean()) tag = .add_auto_lane;
     if (tag == .set_tempo and r.boolean()) tag = .remove_auto_point;
+    if (tag == .set_track_kind and r.boolean()) tag = .add_note;
+    if ((tag == .remove_midi_clip or tag == .remove_note) and r.boolean()) tag = .add_midi_clip;
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {
@@ -202,6 +204,23 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_route => .{ .set_route = .{ .route = anyOf(r, p, "routes"), .depth = r.float(f32) * 2.2 - 1.1, .bipolar = r.boolean() } },
         .remove_route => .{ .remove_route = .{ .route = anyOf(r, p, "routes") } },
         .set_tempo => .{ .set_tempo = .{ .bpm = 60 + r.float(f64) * 140 } },
+        // M4 MIDI
+        .set_track_kind => .{ .set_track_kind = .{ .track = anyTrack(r, p), .kind = r.enumValue(P.TrackKind) } },
+        .set_track_mpe => .{ .set_track_mpe = .{ .track = anyTrack(r, p), .on = r.boolean() } },
+        .set_instrument => .{ .set_instrument = .{ .track = anyTrack(r, p), .format = r.enumValue(P.PluginFormat), .uid = Name.from(if (r.uintLessThan(u8, 5) == 0) "" else "org.example.synth"), .name = nm } },
+        .add_midi_clip => .{ .add_midi_clip = .{ .track = anyTrack(r, p), .start = r.intRangeAtMost(i64, -1, 64) * 705_600, .length = r.intRangeAtMost(i64, 0, 16) * 705_600, .name = nm, .color = if (r.boolean()) r.int(u32) & 0xffffff else null } },
+        .move_midi_clip => .{ .move_midi_clip = .{ .clip = anyOf(r, p, "midi_clips"), .track = anyTrack(r, p), .start = r.intRangeAtMost(i64, 0, 64) * 705_600 } },
+        .trim_midi_clip => .{ .trim_midi_clip = .{ .clip = anyOf(r, p, "midi_clips"), .start = r.intRangeAtMost(i64, 0, 64) * 705_600, .length = r.intRangeAtMost(i64, 0, 16) * 705_600, .offset = r.intRangeAtMost(i64, 0, 4) * 176_400 } },
+        .rename_midi_clip => .{ .rename_midi_clip = .{ .clip = anyOf(r, p, "midi_clips"), .name = nm } },
+        .set_midi_clip_mute => .{ .set_midi_clip_mute = .{ .clip = anyOf(r, p, "midi_clips"), .on = r.boolean() } },
+        .remove_midi_clip => .{ .remove_midi_clip = .{ .clip = anyOf(r, p, "midi_clips") } },
+        .add_note => .{ .add_note = .{ .clip = anyOf(r, p, "midi_clips"), .tick = r.intRangeAtMost(i64, -1, 32) * 88_200, .length = r.intRangeAtMost(i64, 0, 8) * 88_200, .key = r.uintLessThan(u8, 132), .velocity = r.float(f32) * 1.05 } },
+        .move_note => .{ .move_note = .{ .note = anyOf(r, p, "notes"), .tick = r.intRangeAtMost(i64, 0, 32) * 88_200, .key = r.uintLessThan(u8, 130) } },
+        .resize_note => .{ .resize_note = .{ .note = anyOf(r, p, "notes"), .tick = r.intRangeAtMost(i64, 0, 32) * 88_200, .length = r.intRangeAtMost(i64, 0, 8) * 88_200 } },
+        .set_note_velocity => .{ .set_note_velocity = .{ .note = anyOf(r, p, "notes"), .velocity = r.float(f32) * 1.05 } },
+        .set_note_expression => .{ .set_note_expression = .{ .note = anyOf(r, p, "notes"), .bend = r.float(f32) * 100 - 50, .pressure = r.float(f32), .timbre = r.float(f32), .pan = r.float(f32) * 2 - 1 } },
+        .set_note_mute => .{ .set_note_mute = .{ .note = anyOf(r, p, "notes"), .on = r.boolean() } },
+        .remove_note => .{ .remove_note = .{ .note = anyOf(r, p, "notes") } },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
             1 => .{ .set_view_mode = .{ .target = .track, .id = anyTrack(r, p), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },
@@ -269,7 +288,7 @@ fn fuzzOnce(seed: u64) !void {
     var rejected: usize = 0;
     var undos: usize = 0;
     var rounds: usize = 0;
-    while (rounds < 80) : (rounds += 1) {
+    while (rounds < 110) : (rounds += 1) {
         for ([_]*Session{ a, b }, [_][]const u8{ "ana", "ben" }) |s, user| {
             for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
                 if (r.uintLessThan(u8, 12) == 0) {

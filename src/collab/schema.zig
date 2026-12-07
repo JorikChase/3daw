@@ -41,11 +41,11 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, blob };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, blob, midi_clip, note };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
 pub const project_skip: []const []const u8 = &.{ "tracks", "media", "next_id", "revision" };
-pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes" };
+pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
 fn inList(comptime list: []const []const u8, comptime name: []const u8) bool {
@@ -499,6 +499,7 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
         }
     }
     try materializeM3(gpa, a, d, &p, &tracks, side);
+    try materializeM4(gpa, a, d, &p, &tracks);
     if (side) |sd| for (d.ents[@intFromEnum(Kind.blob)].items) |*e| {
         if (!alive(&e.f) or e.key.len != 32) continue;
         var key: [16]u8 = undefined;
@@ -509,6 +510,51 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
         try sd.blobs.append(gpa, .{ .key = key, .hash = hv.bytes[0..32].*, .size = size });
     };
     return p;
+}
+
+/// M4 MIDI: clips grouped by track; notes follow their clip (a note whose clip was removed
+/// concurrently dies with it, like core's remove_midi_clip cascade).
+fn materializeM4(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project, tracks: anytype) !void {
+    const Group = std.AutoHashMapUnmanaged(Id, std.ArrayList(Id));
+    const Child = struct { f: *const Lookup, track: Id };
+    var clips: std.AutoHashMapUnmanaged(Id, Child) = .empty;
+    var clip_g: Group = .empty;
+    for (d.ents[@intFromEnum(Kind.midi_clip)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        const t = getId(&e.f, "track");
+        if (!tracks.contains(t)) continue;
+        try clips.put(a, id, .{ .f = &e.f, .track = t });
+        const g = try clip_g.getOrPutValue(a, t, .empty);
+        try g.value_ptr.append(a, id);
+    }
+    var notes: std.AutoHashMapUnmanaged(Id, Child) = .empty;
+    var note_g: Group = .empty;
+    for (d.ents[@intFromEnum(Kind.note)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        const c = clips.get(getId(&e.f, "clip")) orelse continue;
+        try notes.put(a, id, .{ .f = &e.f, .track = c.track });
+        const g = try note_g.getOrPutValue(a, c.track, .empty);
+        try g.value_ptr.append(a, id);
+    }
+    for (p.tracks.items) |*tr| {
+        const tid = tr.id;
+        const co = try ordered(a, d.lists.get(try listName(a, "midi_clips", tid)), if (clip_g.get(tid)) |g| g.items else &.{});
+        try tr.midi_clips.ensureTotalCapacity(gpa, co.len);
+        for (co) |id| {
+            var c: P.MidiClip = .{ .id = id, .start = 0, .length = 1 };
+            decode(P.MidiClip, &c, "", entity_skip, clips.get(id).?.f);
+            tr.midi_clips.appendAssumeCapacity(c);
+        }
+        const no = try ordered(a, d.lists.get(try listName(a, "notes", tid)), if (note_g.get(tid)) |g| g.items else &.{});
+        try tr.notes.ensureTotalCapacity(gpa, no.len);
+        for (no) |id| {
+            var n: P.Note = .{ .id = id, .clip = P.none, .tick = 0, .length = 1 };
+            decode(P.Note, &n, "", entity_skip, notes.get(id).?.f);
+            tr.notes.appendAssumeCapacity(n);
+        }
+    }
 }
 
 fn addrKey(a: P.ParamAddr) u128 {
@@ -729,6 +775,8 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
     try childDiff(a, o, P.AutoPoint, "auto_points", .auto_point, before, after);
     try childDiff(a, o, P.Modulator, "modulators", .modulator, before, after);
     try childDiff(a, o, P.Route, "routes", .route, before, after);
+    try childDiff(a, o, P.MidiClip, "midi_clips", .midi_clip, before, after);
+    try childDiff(a, o, P.Note, "notes", .note, before, after);
 }
 
 /// Every project-level field, for seeding a fresh document.
@@ -780,6 +828,8 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
                 .auto_point => if (p.findAutoPoint(id)) |l| decode(P.AutoPoint, &p.tracks.items[l.track].auto_points.items[l.index], "", entity_skip, &one),
                 .modulator => if (p.findModulator(id)) |l| decode(P.Modulator, &p.tracks.items[l.track].modulators.items[l.index], "", entity_skip, &one),
                 .route => if (p.findRoute(id)) |l| decode(P.Route, &p.tracks.items[l.track].routes.items[l.index], "", entity_skip, &one),
+                .midi_clip => if (P.findMidiClip(p, id)) |l| decode(P.MidiClip, &p.tracks.items[l.track].midi_clips.items[l.index], "", entity_skip, &one),
+                .note => if (P.findNote(p, id)) |l| decode(P.Note, &p.tracks.items[l.track].notes.items[l.index], "", entity_skip, &one),
                 .media, .blob => {},
             }
         },
@@ -827,6 +877,8 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (t.auto_points.items) |*x| try canonFields(a, &out, " auto_point", x.id, try fieldsOf(a, P.AutoPoint, x, entity_skip, null));
         for (t.modulators.items) |*m| try canonFields(a, &out, " modulator", m.id, try fieldsOf(a, P.Modulator, m, entity_skip, null));
         for (t.routes.items) |*r| try canonFields(a, &out, " route", r.id, try fieldsOf(a, P.Route, r, entity_skip, null));
+        for (t.midi_clips.items) |*c| try canonFields(a, &out, " midi_clip", c.id, try fieldsOf(a, P.MidiClip, c, entity_skip, null));
+        for (t.notes.items) |*x| try canonFields(a, &out, " note", x.id, try fieldsOf(a, P.Note, x, entity_skip, null));
     }
     return gpa.dupe(u8, out.items);
 }
@@ -923,6 +975,18 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "route", "modulator", Limit{ .ref = .{ false, &.{"modulator"} } } },
         .{ "route", "depth", Limit{ .float = .{ -1, 1, 0 } } },
         .{ "media", "sample_rate", Limit{ .float = .{ 0, 1e6, 1 } } },
+        .{ "midi_clip", "start", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "midi_clip", "length", Limit{ .int = .{ 1, max_i64 } } },
+        .{ "midi_clip", "offset", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "note", "clip", Limit{ .ref = .{ false, &.{"midi_clip"} } } },
+        .{ "note", "tick", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "note", "length", Limit{ .int = .{ 1, max_i64 } } },
+        .{ "note", "key", Limit{ .int = .{ 0, 127 } } },
+        .{ "note", "velocity", Limit{ .float = .{ 0, 1, 1 } } },
+        .{ "note", "bend", Limit{ .float = .{ -48, 48, 0 } } },
+        .{ "note", "pressure", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "note", "timbre", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "note", "pan", Limit{ .float = .{ -1, 1, 0 } } },
     };
     inline for (table) |e| if (comptime std.mem.eql(u8, e[0], kind) and std.mem.eql(u8, e[1], k)) return e[2];
     inline for (shape_limits) |e| if (comptime std.mem.eql(u8, e[0], k)) return e[1];
@@ -991,6 +1055,8 @@ pub fn rules(gpa: Allocator) ![]u8 {
         Spec{ "auto_point", P.AutoPoint, entity_skip, true },
         Spec{ "modulator", P.Modulator, entity_skip, true },
         Spec{ "route", P.Route, entity_skip, true },
+        Spec{ "midi_clip", P.MidiClip, entity_skip, true },
+        Spec{ "note", P.Note, entity_skip, true },
     };
     inline for (specs) |sp| {
         try w.begin(sp[0]);

@@ -125,6 +125,10 @@ const Rt = struct {
     take: u32 = 0,
     rec: [record.max_rec_tracks]RecTrack = undefined,
     n_rec: usize = 0,
+    /// M4: MIDI takes (audio thread → `Engine.drainMidiTakes`) and the MIDI tracks recording.
+    midi_rec: graph.midi.RecRing = .{},
+    midi_rec_tracks: [32]core.Id = undefined,
+    n_midi_rec: usize = 0,
     // published to other threads
     playhead_sample: std.atomic.Value(i64) = .init(0),
     playhead_tick: std.atomic.Value(i64) = .init(0),
@@ -168,6 +172,7 @@ pub const Engine = struct {
     published_latency: u32 = 0,
     published_armed: bool = false,
     last_meter: MeterMsg = .{},
+    midi_recorder: graph.midi.Recorder = .{},
 
     pub fn create(gpa: std.mem.Allocator, cfg: Config) !*Engine {
         const sr: f64 = cfg.sample_rate orelse switch (cfg.device) {
@@ -200,6 +205,7 @@ pub const Engine = struct {
         @memset(&e.rt.zeros, 0);
         e.rt.ceiling = @min(1, dsp.dbToLin(cfg.output_ceiling_db));
         renderer.graphChanged(g0);
+        renderer.midi_rec = &e.rt.midi_rec;
 
         e.recorder = try gpa.create(record.Recorder);
         errdefer gpa.destroy(e.recorder);
@@ -213,6 +219,7 @@ pub const Engine = struct {
         e.recorder.running.store(false, .release);
         if (e.rec_thread) |t| t.join();
         e.recorder.deinit();
+        e.midi_recorder.deinit(e.gpa);
         e.gpa.destroy(e.recorder);
         while (e.rt.slot.drainRetired()) |g| g.destroy(e.gpa);
         if (e.rt.slot.pending.swap(null, .acq_rel)) |g| g.destroy(e.gpa);
@@ -252,6 +259,12 @@ pub const Engine = struct {
     pub fn setPluginLoader(e: *Engine, loader: ?graph.PluginLoader) void {
         e.slots.plugins.loader = loader;
         e.slots.plugins.retryFailed();
+    }
+
+    /// M4: live MIDI input (CoreMIDI → audio thread), monitored on armed MIDI tracks. Set once
+    /// before `start` (or while the device is stopped).
+    pub fn setMidiInput(e: *Engine, ring: ?*graph.midi.Ring) void {
+        e.rt.renderer.midi_in = ring;
     }
 
     /// The live instance of a plugin device (main thread: params, state, editor, idle).
@@ -360,6 +373,12 @@ pub const Engine = struct {
         s.n_mods = acc.n_mods; // values persist across snapshots (latest message wins)
         @memcpy(s.mods[0..acc.n_mods], acc.mods[0..acc.n_mods]);
         return s;
+    }
+
+    /// M4: finished MIDI takes (caller owns the slice and each take). Control thread.
+    pub fn drainMidiTakes(e: *Engine, gpa: std.mem.Allocator) ![]graph.midi.Take {
+        while (e.rt.midi_rec.pop()) |m| try e.midi_recorder.feed(e.gpa, m);
+        return e.midi_recorder.drain(gpa);
     }
 
     /// Finished takes (caller owns the slice and each Take; see `Take.commit`).
@@ -550,6 +569,13 @@ fn startRec(rt: *Rt, g: *const Graph) void {
         rt.rec[rt.n_rec] = .{ .track = t.id, .input = t.input };
         rt.n_rec += 1;
     }
+    rt.n_midi_rec = 0;
+    for (g.tracks) |t| {
+        if (!t.midi_armed or rt.n_midi_rec == rt.midi_rec_tracks.len) continue;
+        if (!rt.midi_rec.push(.{ .kind = .begin, .track = t.id, .tick = g.sampleToTick(r.pos) })) continue;
+        rt.midi_rec_tracks[rt.n_midi_rec] = t.id;
+        rt.n_midi_rec += 1;
+    }
     rt.recording = true;
     r.record_lock = true;
 }
@@ -574,6 +600,8 @@ fn stopRec(rt: *Rt) void {
     for (rt.rec[0..rt.n_rec]) |*rec| rec.ending = true;
     rt.recording = false;
     rt.renderer.record_lock = false;
+    for (rt.midi_rec_tracks[0..rt.n_midi_rec]) |id| _ = rt.midi_rec.push(.{ .kind = .end, .track = id, .tick = rt.graph.sampleToTick(rt.renderer.pos) });
+    rt.n_midi_rec = 0;
     flushRecEnds(rt);
 }
 
@@ -666,9 +694,10 @@ pub const offline_block = 4096;
 
 pub fn projectEnd(p: *const core.Project) core.Tick {
     var e: core.Tick = 0;
-    for (p.tracks.items) |t| for (t.clips.items) |c| {
-        e = @max(e, c.start + c.length);
-    };
+    for (p.tracks.items) |t| {
+        for (t.clips.items) |c| e = @max(e, c.start + c.length);
+        for (t.midi_clips.items) |c| e = @max(e, c.start + c.length);
+    }
     return e;
 }
 

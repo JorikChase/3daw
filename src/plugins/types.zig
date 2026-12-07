@@ -53,10 +53,95 @@ pub const ParamEvent = extern struct { offset: u32, param: u32, value: f32 };
 /// until the next ModEvent for that param. Sorted by `offset`.
 pub const ModEvent = extern struct { offset: u32, param: u32, amount: f32 };
 
+/// M4 MIDI: a note event at a sample offset inside the block (sorted by offset; at equal offsets
+/// offs come before ons). CLAP gets NOTE_ON/OFF/EXPRESSION/MIDI natively; VST3/AU get MIDI bytes
+/// through the shim's timed MIDI buffer (expressions as MPE channel messages on `channel`).
+pub const NoteKind = enum(u8) { on, off, expr, midi };
+
+/// CLAP note-expression ids (clap/events.h).
+pub const NoteExpr = enum(u8) { volume = 0, pan = 1, tuning = 2, vibrato = 3, expression = 4, brightness = 5, pressure = 6 };
+
+pub const NoteEvent = extern struct {
+    offset: u32,
+    kind: NoteKind,
+    /// on/off/expr: MIDI key. midi: first data byte.
+    key: u8 = 0,
+    /// on/off/expr: channel 0..15. midi: status byte.
+    channel: u8 = 0,
+    /// expr: which expression. midi: second data byte.
+    expr: u8 = 0,
+    /// CLAP note id (-1 = none, e.g. live input).
+    note_id: i32 = -1,
+    /// on/off: velocity 0..1. expr: tuning = semitones, pan 0..1 (0.5 centre), others 0..1.
+    value: f32 = 0,
+
+    pub fn midiBytes(e: NoteEvent) [3]u8 {
+        return .{ e.channel, e.key, e.expr };
+    }
+};
+
 pub const Events = struct {
     params: []const ParamEvent = &.{},
     mods: []const ModEvent = &.{},
+    notes: []const NoteEvent = &.{},
 };
+
+/// Bytes a MIDI message of this status byte carries (incl. status); 0 = not a channel message.
+pub fn midiLen(status: u8) u8 {
+    return switch (status & 0xF0) {
+        0x80, 0x90, 0xA0, 0xB0, 0xE0 => 3,
+        0xC0, 0xD0 => 2,
+        else => 0,
+    };
+}
+
+/// One note event as MIDI 1.0 bytes (VST3/AU via the shim). Expression maps to MPE channel
+/// messages on the note's channel: tuning → pitch bend (±48 st), pressure → channel pressure,
+/// brightness → CC74, pan → CC10. Returns the number of bytes (0 = nothing to send).
+pub fn toMidi(e: NoteEvent, out: *[3]u8) u8 {
+    const ch = e.channel & 0x0F;
+    const v7 = struct {
+        fn f(x: f32) u8 {
+            return @intFromFloat(std.math.clamp(@round(x * 127), 0, 127));
+        }
+    }.f;
+    switch (e.kind) {
+        .on => out.* = .{ 0x90 | ch, e.key & 0x7F, @max(1, v7(e.value)) },
+        .off => out.* = .{ 0x80 | ch, e.key & 0x7F, v7(e.value) },
+        .midi => {
+            out.* = e.midiBytes();
+            return midiLen(e.channel);
+        },
+        .expr => switch (@as(NoteExpr, @enumFromInt(e.expr))) {
+            .tuning => {
+                const b: u16 = @intFromFloat(std.math.clamp(@round(8192 + e.value / 48 * 8192), 0, 16383));
+                out.* = .{ 0xE0 | ch, @intCast(b & 0x7F), @intCast(b >> 7) };
+            },
+            .pressure => {
+                out.* = .{ 0xD0 | ch, v7(e.value), 0 };
+                return 2;
+            },
+            .brightness => out.* = .{ 0xB0 | ch, 74, v7(e.value) },
+            .pan => out.* = .{ 0xB0 | ch, 10, v7(e.value) },
+            else => return 0,
+        },
+    }
+    return 3;
+}
+
+test "note events as MIDI bytes (MPE expression)" {
+    var b: [3]u8 = undefined;
+    try std.testing.expectEqual(@as(u8, 3), toMidi(.{ .offset = 0, .kind = .on, .key = 60, .channel = 2, .value = 1 }, &b));
+    try std.testing.expectEqualSlices(u8, &.{ 0x92, 60, 127 }, &b);
+    _ = toMidi(.{ .offset = 0, .kind = .on, .key = 60, .value = 0.001 }, &b);
+    try std.testing.expectEqual(@as(u8, 1), b[2]); // note-on velocity never 0 (= note-off)
+    _ = toMidi(.{ .offset = 0, .kind = .expr, .channel = 1, .expr = @intFromEnum(NoteExpr.tuning), .value = 48 }, &b);
+    try std.testing.expectEqualSlices(u8, &.{ 0xE1, 0x7F, 0x7F }, &b);
+    _ = toMidi(.{ .offset = 0, .kind = .expr, .channel = 1, .expr = @intFromEnum(NoteExpr.tuning), .value = 0 }, &b);
+    try std.testing.expectEqualSlices(u8, &.{ 0xE1, 0, 0x40 }, &b);
+    try std.testing.expectEqual(@as(u8, 2), toMidi(.{ .offset = 0, .kind = .expr, .expr = @intFromEnum(NoteExpr.pressure), .value = 0.5 }, &b));
+    try std.testing.expectEqual(@as(u8, 2), toMidi(.{ .offset = 0, .kind = .midi, .channel = 0xC3, .key = 5 }, &b));
+}
 
 pub const TouchPhase = enum(u8) { begin = 0, change = 1, end = 2 };
 

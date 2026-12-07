@@ -56,6 +56,10 @@ const Client = struct {
     }
 
     fn shot(c: *Client, name: []const u8) !void {
+        return c.shotIn(shots_dir, name);
+    }
+
+    fn shotIn(c: *Client, dir: []const u8, name: []const u8) !void {
         const res = try c.rpc("tools/call", .{ .name = "ui_screenshot", .arguments = .{} });
         if (res.get("isError").?.bool) return error.ToolError;
         const item = res.get("content").?.array.items[0].object;
@@ -66,7 +70,7 @@ const Client = struct {
         try D.decode(png, b64);
         try testing.expectEqualSlices(u8, "\x89PNG", png[0..4]);
         var pb: [256]u8 = undefined;
-        const path = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ shots_dir, name });
+        const path = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name });
         try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = path, .data = png });
         // ui's PNG encoder stores pixels uncompressed (~16 MB at 2560x1600); re-encode with
         // macOS sips (zlib) so the docs stay small. Best effort: the raw PNG stays otherwise.
@@ -388,4 +392,130 @@ test "app-ui: plugin editor docks into the window, follows the area, undocks (op
     try app.applyUiRequest(.{ .dock_editor = .{ .device = dev, .rect = .{ .x = 0, .y = 0, .w = 400, .h = 300 } } });
     try testing.expect(app.dockedRect() == null);
     app.engine.pluginInstance(dev).?.closeEditor();
+}
+
+// ------------------------------------------------------------------ M4: piano roll
+
+const MidiScenario = struct {
+    c: Client,
+    done: std.atomic.Value(bool) = .init(false),
+    result: anyerror!void = {},
+    const dir = "docs/m4/shots";
+
+    fn run(s: *MidiScenario) void {
+        s.result = s.steps();
+        if (s.result) |_| {} else |e| {
+            std.debug.print("[app-ui m4] scenario failed: {t}\n", .{e});
+            if (@errorReturnTrace()) |t| std.debug.dumpErrorReturnTrace(t);
+        }
+        s.done.store(true, .release);
+    }
+
+    fn noteCount(c: *Client, track: i64) !usize {
+        return trackObj(try c.call("project_get", .{}), track).get("notes").?.array.items.len;
+    }
+
+    fn steps(s: *MidiScenario) !void {
+        const c = &s.c;
+        const a = c.arena;
+        _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "app-ui-m4", .version = "0" } });
+        // a lead with a melody + chords, and a bass track whose notes show behind it
+        const lead = int(try c.call("track_add", .{ .name = "Lead", .kind = "midi", .color = 0x9b7bff }), "created");
+        const bass = int(try c.call("track_add", .{ .name = "Bass", .kind = "midi", .color = 0x3fc1a5 }), "created");
+        const clip = int(try c.call("midi_clip_add", .{ .track = lead, .start = 0, .length = 8 * q, .name = "Lead riff" }), "created");
+        const clip2 = int(try c.call("midi_clip_add", .{ .track = lead, .start = 8 * q, .length = 8 * q, .name = "Lead B" }), "created");
+        const bclip = int(try c.call("midi_clip_add", .{ .track = bass, .start = 0, .length = 16 * q, .name = "Bass" }), "created");
+        const mel = [_][2]i64{ .{ 0, 72 }, .{ 1, 74 }, .{ 2, 76 }, .{ 3, 79 }, .{ 4, 77 }, .{ 5, 76 }, .{ 6, 74 }, .{ 7, 72 } };
+        for (mel) |m| _ = try c.call("note_add", .{ .clip = clip, .tick = m[0] * q, .length = q / 2 + q / 4, .key = m[1], .velocity = 0.6 + @as(f64, @floatFromInt(@mod(m[0], 3))) * 0.15 });
+        for ([_]i64{ 60, 64, 67 }) |k| _ = try c.call("note_add", .{ .clip = clip, .tick = 0, .length = 4 * q, .key = k, .velocity = 0.5 });
+        for ([_]i64{ 62, 65, 69 }) |k| _ = try c.call("note_add", .{ .clip = clip, .tick = 4 * q, .length = 4 * q, .key = k, .velocity = 0.5 });
+        for ([_]i64{ 0, 2, 4, 6 }) |b| _ = try c.call("note_add", .{ .clip = clip2, .tick = b * q, .length = q, .key = 84 - b, .velocity = 0.7 });
+        for ([_][2]i64{ .{ 0, 36 }, .{ 2, 36 }, .{ 4, 38 }, .{ 6, 41 }, .{ 8, 43 }, .{ 12, 41 } }) |m| _ = try c.call("note_add", .{ .clip = bclip, .tick = m[0] * q, .length = 2 * q - q / 4, .key = m[1], .velocity = 0.8 });
+        var t = try c.tree();
+        const cid = try std.fmt.allocPrint(a, "arrangement.track.{d}.midi_clip.{d}", .{ lead, clip });
+        try testing.expect(node(t, cid) != null);
+        try c.shotIn(dir, "01-arrangement-midi.png");
+
+        // double-click opens the piano roll in the bottom area
+        _ = try c.call("ui_double_click", .{ .id = cid });
+        t = try c.tree();
+        const pr = node(t, "piano_roll") orelse return error.NoPianoRoll;
+        try testing.expectEqual(clip, pr.get("value").?.object.get("clip").?.integer);
+        try c.shotIn(dir, "02-piano-roll.png");
+
+        // scale C major + scale-triad chord stamp, then draw at beat 2 on key 69 (A): A C E
+        _ = try c.call("ui_click", .{ .id = "piano_roll.scale_mode" });
+        _ = try c.call("ui_click", .{ .id = "piano_roll.chord" });
+        t = try c.tree();
+        const v = node(t, "piano_roll").?.get("value").?.object;
+        try testing.expectEqualStrings("major", v.get("scale").?.string);
+        try testing.expectEqualStrings("scale_triad", v.get("chord").?.string);
+        const before = try noteCount(c, lead);
+        const x = num(v.get("x_of_tick0").?) + 2.25 * num(v.get("ppq").?);
+        const y = num(v.get("y_of_key127").?) + (127 - 69) * num(v.get("key_h").?) + num(v.get("key_h").?) / 2;
+        _ = try c.call("ui_click", .{ .x = x, .y = y });
+        try testing.expectEqual(before + 3, try noteCount(c, lead));
+        // drag the first melody note up two keys
+        t = try c.tree();
+        var first_note: ?[]const u8 = null;
+        for (t.get("nodes").?.array.items) |n| {
+            const id = n.object.get("id").?.string;
+            if (std.mem.startsWith(u8, id, "piano_roll.note.") and std.mem.indexOfScalar(u8, id["piano_roll.note.".len..], '.') == null and n.object.get("value").?.object.get("key").?.integer == 72 and n.object.get("value").?.object.get("tick").?.integer == 0) first_note = id;
+        }
+        const fid = first_note orelse return error.NoNote;
+        const kh = num(v.get("key_h").?);
+        const b = node(t, fid).?.get("bounds").?.array.items;
+        const fx = num(b[0]) + 4;
+        const fy = num(b[1]) + num(b[3]) / 2;
+        _ = try c.call("ui_drag", .{ .from = .{ .x = fx, .y = fy }, .to = .{ .x = fx, .y = fy - 2 * kh }, .steps = 4 });
+        t = try c.tree();
+        try testing.expectEqual(@as(i64, 74), node(t, fid).?.get("value").?.object.get("key").?.integer);
+        try c.shotIn(dir, "03-scale-chord-stamp.png");
+        std.debug.print("\n[app-ui m4] piano roll over MCP: opened, scale + chord stamp added 3 notes, note dragged to 74\n", .{});
+    }
+};
+
+test "app-ui M4: piano roll over MCP (double-click to open, scale, chord stamp, drag a note, screenshots)" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try Io.Dir.cwd().createDirPath(io, MidiScenario.dir);
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.bufPrint(&fb, "{s}/Midi.3daw", .{base}), .device = .none, .sample_rate = 48_000, .sound_sources = &.{}, .plugins = .{ .scan = false, .marker_path = "" } });
+    defer app.destroy();
+    app.openWindow(.{ .float_panel = true, .width = 1280, .height = 800 }) catch |e| {
+        std.debug.print("[app-ui m4] skipped: no window ({t})\n", .{e});
+        return error.SkipZigTest;
+    };
+    var mailbox: mcp.Mailbox = .{};
+    const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+    var ub: [64]u8 = undefined;
+    var sc: MidiScenario = .{ .c = .{ .io = io, .gpa = gpa, .arena = arena_state.allocator(), .url = srv.url(&ub) } };
+    const th = try std.Thread.spawn(.{}, MidiScenario.run, .{&sc});
+    const t0 = Io.Timestamp.now(io, .awake).nanoseconds;
+    while (!sc.done.load(.acquire)) {
+        app.frame(&mailbox);
+        app.uiStep();
+        if (Io.Timestamp.now(io, .awake).nanoseconds - t0 > 60 * std.time.ns_per_s) break;
+        io.sleep(.fromMilliseconds(4), .awake) catch {};
+    }
+    var stopped: std.atomic.Value(bool) = .init(false);
+    const st = try std.Thread.spawn(.{}, struct {
+        fn f(s: *mcp.Server, d: *std.atomic.Value(bool)) void {
+            s.stop();
+            d.store(true, .release);
+        }
+    }.f, .{ srv, &stopped });
+    while (!stopped.load(.acquire)) {
+        app.frame(&mailbox);
+        io.sleep(.fromMilliseconds(2), .awake) catch {};
+    }
+    st.join();
+    th.join();
+    try sc.result;
 }

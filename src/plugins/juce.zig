@@ -158,6 +158,8 @@ pub const Inst = struct {
     host_val: []std.atomic.Value(u32),
     touches: *T.TouchQueue,
     ev: [max_events]ParamEv = undefined,
+    /// M4: timed MIDI for this block (notes from clips, live input).
+    midi: [max_events]MidiEvent = undefined,
     latency_changed: std.atomic.Value(bool) = .init(false),
     window: ?editor.Window = null,
     dock: ?editor.View = null,
@@ -290,7 +292,7 @@ pub const Inst = struct {
 
     /// Audio thread, in place over `ptrs` (inputs then outputs share channels). Automation and
     /// modulation (base + offset, D52) become timed parameter events; the shim splits the block.
-    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, base_off: u32) void {
+    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, nev: []const T.NoteEvent, base_off: u32) void {
         var n: usize = 0;
         while (q.pop()) |it| if (self.indexOf(it.id)) |idx| {
             self.base[idx].store(@bitCast(@as(f32, @floatCast(it.value))), .monotonic);
@@ -316,7 +318,27 @@ pub const Inst = struct {
             }
         }
         for (self.ptrs[self.n_in..]) |c| @memset(c[0..frames], 0);
-        self.a.tdaw_plugin_process_events(self.p, self.ptrs.ptr, @intCast(self.nch), @intCast(frames), null, 0, &self.ev, @intCast(n));
+        var nm: usize = 0;
+        var last_on: ?usize = null;
+        for (nev) |e| {
+            if (nm >= self.midi.len) break;
+            var mb: [3]u8 = undefined;
+            const len = T.toMidi(e, &mb);
+            if (len == 0) continue;
+            const ev: MidiEvent = .{ .frame = @intCast(@min(e.offset -| base_off, frames - 1)), .bytes = mb, .size = len };
+            if (e.kind == .expr and last_on != null and self.midi[last_on.?].frame == ev.frame and (self.midi[last_on.?].bytes[0] & 0x0F) == (mb[0] & 0x0F)) {
+                // MPE: a note's expression goes out before its note-on (on its member channel)
+                const at = last_on.?;
+                std.mem.copyBackwards(MidiEvent, self.midi[at + 1 .. nm + 1], self.midi[at..nm]);
+                self.midi[at] = ev;
+                last_on = at + 1;
+            } else {
+                self.midi[nm] = ev;
+                last_on = if (e.kind == .on) nm else null;
+            }
+            nm += 1;
+        }
+        self.a.tdaw_plugin_process_events(self.p, self.ptrs.ptr, @intCast(self.nch), @intCast(frames), if (nm > 0) &self.midi else null, @intCast(nm), &self.ev, @intCast(n));
     }
 
     pub fn latency(self: *Inst) u32 {

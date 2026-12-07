@@ -1410,3 +1410,145 @@ test "installed: .als plug-ins load with the settings saved in Live (VST3 + AU)"
     if (checked == 0) return error.SkipZigTest;
     try testing.expect(changed_total > 0);
 }
+
+// ------------------------------------------------------------------ M4: MIDI
+
+fn synthInfo() plugins.Info {
+    return .{ .format = .clap, .uid = "com.3daw.test.synth", .name = "3DAW Test Synth", .vendor = "3DAW", .path = app_test.testplug, .is_instrument = true, .n_in = 0 };
+}
+
+test "app M4: MIDI over MCP — instrument, clip, notes, expression; render plays them on time; undo; save/open; ⌘K instrument slot" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const extra = [_]plugins.Info{synthInfo()};
+    const popts: app_mod.plugin_ctl.Options = .{ .scan = false, .marker_path = "", .extra = &extra };
+    const folder = try std.fmt.allocPrint(arena, "{s}/Midi.3daw", .{base});
+    var notes_before: usize = 0;
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .plugins = popts });
+        defer app.destroy();
+        var mailbox: mcp.Mailbox = .{};
+        var ui: UiThread = .{ .app = app, .mailbox = &mailbox };
+        const th = try std.Thread.spawn(.{}, UiThread.run, .{&ui});
+        const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+        var ub: [64]u8 = undefined;
+        var c: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = srv.url(&ub) };
+        _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "m", .version = "0" } });
+        const t = int(try c.call("track_add", .{ .name = "Keys", .kind = "midi" }), "created");
+        const inst = int(try c.call("instrument_set", .{ .track = t, .format = "clap", .uid = "com.3daw.test.synth", .name = "Synth" }), "created");
+        const clip = int(try c.call("midi_clip_add", .{ .track = t, .start = 4 * q, .length = 4 * q, .name = "riff" }), "created");
+        const n1 = int(try c.call("note_add", .{ .clip = clip, .tick = 0, .length = q, .key = 69, .velocity = 1.0 }), "created");
+        const n2 = int(try c.call("note_add", .{ .clip = clip, .tick = q, .length = q, .key = 60, .velocity = 0.5 }), "created");
+        _ = try c.call("note_set_expression", .{ .note = n2, .bend = 12.0, .pan = -1.0 });
+        _ = try c.call("note_move", .{ .note = n1, .tick = q / 2, .key = 69 });
+        _ = try c.call("note_resize", .{ .note = n1, .tick = q / 2, .length = q / 2 });
+        _ = try c.callErr("note_add", .{ .clip = clip, .tick = 0, .length = q, .key = 200 });
+        // a throwaway note, then undo removes it again
+        _ = try c.call("note_add", .{ .clip = clip, .tick = 2 * q, .length = q, .key = 72 });
+        _ = try c.call("project_undo", .{});
+        const pj = try c.call("project_get", .{});
+        const tr = pj.get("tracks").?.array.items[0].object;
+        try testing.expectEqualStrings("midi", tr.get("kind").?.string);
+        try testing.expectEqual(@as(usize, 2), tr.get("notes").?.array.items.len);
+        try testing.expectEqual(@as(usize, 1), tr.get("midi_clips").?.array.items.len);
+        try testing.expect(tr.get("devices").?.array.items[0].object.get("instrument").?.bool);
+        const out = try std.fmt.allocPrint(arena, "{s}/midi.wav", .{base});
+        _ = try c.call("render_offline", .{ .start = 0, .end = 8 * q, .path = out });
+        srv.stop();
+        ui.stop.store(true, .release);
+        th.join();
+
+        try testing.expect(app.engine.pluginInstance(@intCast(inst)) != null);
+        var w = try io_mod.wav.readFile(gpa, io, tmp.dir, "midi.wav");
+        defer w.deinit(gpa);
+        // note 1 at beat 4.5 = 2.25 s @120 → sample 108000; note 2 (hard left) at beat 5 = 120000
+        const l = w.channels[0];
+        const r = w.channels[1];
+        var first: ?usize = null;
+        for (l, 0..) |v, i| if (v != 0) {
+            first = i;
+            break;
+        };
+        std.debug.print("\n[midi] MCP song: first sound at sample {?d} (note at 108000), peak {d:.3}\n", .{ first, dsp.meter.peak(l) });
+        try testing.expectEqual(@as(?usize, 108_000), first);
+        for (l[108_000 + 12_000 .. 120_000]) |v| try testing.expectEqual(@as(f32, 0), v); // n1 ended at beat 5
+        try testing.expect(dsp.meter.peak(l[120_000..144_000]) > 0.05);
+        try testing.expect(dsp.meter.peak(r[120_000..144_000]) == 0); // pan -1: right silent
+        notes_before = app.project.tracks.items[0].notes.items.len;
+
+        // ⌘K: an instrument plugin goes into the instrument slot of the selected track
+        const t2 = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Two") } })).created;
+        try app.pal.run(.plugin, 0, t2, null);
+        const tr2 = app.project.findTrack(t2).?;
+        try testing.expectEqual(core.TrackKind.midi, tr2.kind);
+        try testing.expect(tr2.devices.items[0].instrument);
+
+        var job: mcp.Job = .{ .req = .{ .save = folder }, .arena = arena };
+        try mailbox.post(io, &job);
+        try pumpJob(app, &mailbox, &job);
+    }
+    // reopen: MIDI clips, notes with expression and the instrument come back
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .plugins = popts });
+        defer app.destroy();
+        const tr = &app.project.tracks.items[0];
+        try testing.expectEqual(notes_before, tr.notes.items.len);
+        try testing.expectEqual(@as(f32, 12), tr.notes.items[1].bend);
+        try testing.expect(tr.devices.items[0].instrument);
+        try testing.expect(app.engine.pluginInstance(tr.devices.items[0].id) != null);
+    }
+}
+
+test "app M4: live MIDI on an armed MIDI track records a take into a clip (one undo step) through the App frame path" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    const folder = try std.fmt.bufPrint(&fb, "{s}/MRec.3daw", .{base});
+    const extra = [_]plugins.Info{synthInfo()};
+    const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .plugins = .{ .scan = false, .marker_path = "", .extra = &extra } });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    var ring: engine.midi.Ring = .{};
+    app.engine.setMidiInput(&ring);
+    const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Keys"), .kind = .midi } })).created;
+    _ = try app.applyCommand(.{ .set_instrument = .{ .track = t, .uid = core.Name.from("com.3daw.test.synth") } });
+    _ = try app.applyCommand(.{ .set_track_arm = .{ .track = t, .on = true } });
+    try app.transport(.{ .locate = 4 * q });
+    try app.transport(.{ .record = true });
+    var l: [480]f32 = undefined;
+    var r: [480]f32 = undefined;
+    app.engine.processCycle(&.{}, &l, &r);
+    for ([_][3]u8{ .{ 0x90, 60, 100 }, .{ 0x90, 64, 90 } }) |m| _ = ring.push(.{ .bytes = m, .len = 3 });
+    app.engine.processCycle(&.{}, &l, &r);
+    try testing.expect(dsp.meter.peak(&l) > 0.05); // monitored through the instrument
+    for (0..20) |_| app.engine.processCycle(&.{}, &l, &r);
+    for ([_][3]u8{ .{ 0x80, 60, 0 }, .{ 0x80, 64, 0 } }) |m| _ = ring.push(.{ .bytes = m, .len = 3 });
+    app.engine.processCycle(&.{}, &l, &r);
+    try app.transport(.{ .record = false });
+    app.engine.processCycle(&.{}, &l, &r);
+    var waited: usize = 0;
+    while (app.project.tracks.items[0].midi_clips.items.len == 0 and waited < 2000) : (waited += 5) {
+        app.frame(&mailbox);
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    const tr = &app.project.tracks.items[0];
+    try testing.expectEqual(@as(usize, 1), tr.midi_clips.items.len);
+    try testing.expectEqual(4 * q, tr.midi_clips.items[0].start);
+    try testing.expectEqual(@as(usize, 2), tr.notes.items.len);
+    try testing.expectEqual(@as(u8, 60), tr.notes.items[0].key);
+    // one undo removes the whole take
+    try testing.expect(try app.undo());
+    try testing.expectEqual(@as(usize, 0), app.project.tracks.items[0].midi_clips.items.len);
+    try testing.expectEqual(@as(usize, 0), app.project.tracks.items[0].notes.items.len);
+}

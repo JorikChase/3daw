@@ -7,6 +7,12 @@
 //! Output = input delayed by `latency_samples` × gain × level, gain/level changing at event times.
 //! State: "TDTP" + gain (f64 LE). Gives the tests a deterministic plugin for latency, state,
 //! params and sandbox crash/hang isolation, whatever is installed on the machine.
+//!
+//! M4: "com.3daw.test.synth": an instrument with no audio input, one CLAP+MIDI note port and a
+//! stereo output. Each note is a sine (cosine phase, so its first sample is non-zero: tests find
+//! onsets exactly) at amplitude velocity × 0.25, stopped on the exact note-off sample. Note
+//! expressions: tuning (semitones) moves the pitch, pan moves it left/right; pressure and
+//! brightness are kept but silent. Raw MIDI note on/off work too (live input).
 const std = @import("std");
 const k = @import("clap_abi.zig");
 
@@ -235,14 +241,195 @@ fn pExt(_: *const k.Plugin, id: [*:0]const u8) callconv(.c) ?*const anyopaque {
     return null;
 }
 
-// ---- factory + entry
-fn facCount(_: *const k.PluginFactory) callconv(.c) u32 {
+// ---- M4 test synth
+
+pub const synth_id = "com.3daw.test.synth";
+pub const synth_amp: f64 = 0.25;
+const max_voices = 32;
+
+const Voice = struct {
+    on: bool = false,
+    key: i16 = 0,
+    channel: i16 = 0,
+    note_id: i32 = -1,
+    vel: f64 = 0,
+    phase: f64 = 0,
+    tuning: f64 = 0,
+    pan: f64 = 0.5,
+    pressure: f64 = 0,
+    brightness: f64 = 0.5,
+};
+
+const Synth = struct {
+    plugin: k.Plugin,
+    sr: f64 = 48_000,
+    voices: [max_voices]Voice = @splat(.{}),
+    next: usize = 0,
+};
+
+const synth_features = [_:null]?[*:0]const u8{ "instrument", "synthesizer", null };
+const synth_desc = k.PluginDescriptor{
+    .clap_version = .{},
+    .id = synth_id,
+    .name = "3DAW Test Synth",
+    .vendor = "3DAW",
+    .url = null,
+    .manual_url = null,
+    .support_url = null,
+    .version = "1.0.0",
+    .description = "test instrument",
+    .features = &synth_features,
+};
+
+fn sdata(p: *const k.Plugin) *Synth {
+    return @ptrCast(@alignCast(p.plugin_data.?));
+}
+fn sDestroy(p: *const k.Plugin) callconv(.c) void {
+    std.heap.c_allocator.destroy(sdata(p));
+}
+fn sActivate(p: *const k.Plugin, sr: f64, _: u32, _: u32) callconv(.c) bool {
+    sdata(p).sr = sr;
+    return true;
+}
+fn sReset(p: *const k.Plugin) callconv(.c) void {
+    sdata(p).voices = @splat(.{});
+}
+
+fn noteOn(s: *Synth, key: i16, ch: i16, id: i32, vel: f64) void {
+    var slot: ?*Voice = null;
+    for (&s.voices) |*v| if (!v.on) {
+        slot = v;
+        break;
+    };
+    const v = slot orelse blk: {
+        s.next = (s.next + 1) % max_voices;
+        break :blk &s.voices[s.next];
+    };
+    v.* = .{ .on = true, .key = key, .channel = ch, .note_id = id, .vel = vel, .phase = 0.25 };
+}
+
+fn noteOff(s: *Synth, key: i16, ch: i16, id: i32) void {
+    for (&s.voices) |*v| if (v.on and (if (id >= 0) v.note_id == id else (v.key == key and (ch < 0 or v.channel == ch)))) {
+        v.on = false;
+    };
+}
+
+fn sApply(s: *Synth, h: *const k.EventHeader) void {
+    if (h.space_id != 0) return;
+    switch (h.type) {
+        k.EVENT_NOTE_ON, k.EVENT_NOTE_OFF => {
+            const e: *const k.EventNote = @ptrCast(@alignCast(h));
+            if (h.type == k.EVENT_NOTE_ON and e.velocity > 0) noteOn(s, e.key, e.channel, e.note_id, e.velocity) else noteOff(s, e.key, e.channel, e.note_id);
+        },
+        k.EVENT_NOTE_EXPRESSION => {
+            const e: *const k.EventNoteExpression = @ptrCast(@alignCast(h));
+            for (&s.voices) |*v| if (v.on and (if (e.note_id >= 0) v.note_id == e.note_id else v.key == e.key)) switch (e.expression_id) {
+                2 => v.tuning = e.value,
+                1 => v.pan = e.value,
+                6 => v.pressure = e.value,
+                5 => v.brightness = e.value,
+                else => {},
+            };
+        },
+        k.EVENT_MIDI => {
+            const e: *const k.EventMidi = @ptrCast(@alignCast(h));
+            const st = e.data[0] & 0xF0;
+            const ch: i16 = e.data[0] & 0x0F;
+            if (st == 0x90 and e.data[2] > 0) noteOn(s, e.data[1], ch, -1, @as(f64, @floatFromInt(e.data[2])) / 127);
+            if (st == 0x80 or (st == 0x90 and e.data[2] == 0)) noteOff(s, e.data[1], ch, -1);
+        },
+        else => {},
+    }
+}
+
+fn sProcess(p: *const k.Plugin, pr: *const k.Process) callconv(.c) k.ProcessStatus {
+    const s = sdata(p);
+    const out = pr.audio_outputs orelse return k.PROCESS_ERROR;
+    const oc = out.data32.?;
+    const evs = pr.in_events;
+    const nev = evs.size(evs);
+    var ei: u32 = 0;
+    for (0..pr.frames_count) |f| {
+        while (ei < nev) : (ei += 1) {
+            const h = evs.get(evs, ei) orelse continue;
+            if (h.time > f) break;
+            sApply(s, h);
+        }
+        var l: f64 = 0;
+        var r: f64 = 0;
+        for (&s.voices) |*v| if (v.on) {
+            const x = synth_amp * v.vel * @cos(2 * std.math.pi * (v.phase - 0.25));
+            l += x * @min(1, 2 * (1 - v.pan));
+            r += x * @min(1, 2 * v.pan);
+            const hz = 440 * std.math.pow(f64, 2, (@as(f64, @floatFromInt(v.key)) - 69 + v.tuning) / 12);
+            v.phase = @mod(v.phase + hz / s.sr, 1);
+        };
+        oc[0][f] = @floatCast(l);
+        oc[1][f] = @floatCast(r);
+    }
+    while (ei < nev) : (ei += 1) if (evs.get(evs, ei)) |h| sApply(s, h);
     return 1;
 }
+
+fn sPortCount(_: *const k.Plugin, is_input: bool) callconv(.c) u32 {
+    return if (is_input) 0 else 1;
+}
+fn sPortGet(_: *const k.Plugin, index: u32, is_input: bool, info: *k.AudioPortInfo) callconv(.c) bool {
+    if (index != 0 or is_input) return false;
+    info.* = .{ .id = 1, .name = @splat(0), .flags = 1, .channel_count = 2, .port_type = "stereo", .in_place_pair = k.INVALID_ID };
+    @memcpy(info.name[0..4], "main");
+    return true;
+}
+const synth_ports = k.PluginAudioPorts{ .count = sPortCount, .get = sPortGet };
+fn nPortCount(_: *const k.Plugin, is_input: bool) callconv(.c) u32 {
+    return if (is_input) 1 else 0;
+}
+fn nPortGet(_: *const k.Plugin, index: u32, is_input: bool, info: *k.NotePortInfo) callconv(.c) bool {
+    if (index != 0 or !is_input) return false;
+    info.* = .{ .id = 0, .supported_dialects = k.NOTE_DIALECT_CLAP | k.NOTE_DIALECT_MIDI, .preferred_dialect = k.NOTE_DIALECT_CLAP, .name = @splat(0) };
+    @memcpy(info.name[0..5], "notes");
+    return true;
+}
+const synth_note_ports = k.PluginNotePorts{ .count = nPortCount, .get = nPortGet };
+fn sExt(_: *const k.Plugin, id: [*:0]const u8) callconv(.c) ?*const anyopaque {
+    const s = std.mem.span(id);
+    if (std.mem.eql(u8, s, k.EXT_AUDIO_PORTS)) return &synth_ports;
+    if (std.mem.eql(u8, s, k.EXT_NOTE_PORTS)) return &synth_note_ports;
+    return null;
+}
+
+fn createSynth() ?*const k.Plugin {
+    const s = std.heap.c_allocator.create(Synth) catch return null;
+    s.* = .{ .plugin = .{
+        .desc = &synth_desc,
+        .plugin_data = s,
+        .init = pInit,
+        .destroy = sDestroy,
+        .activate = sActivate,
+        .deactivate = pVoid,
+        .start_processing = pTrue,
+        .stop_processing = pVoid,
+        .reset = sReset,
+        .process = sProcess,
+        .get_extension = sExt,
+        .on_main_thread = pVoid,
+    } };
+    return &s.plugin;
+}
+
+// ---- factory + entry
+fn facCount(_: *const k.PluginFactory) callconv(.c) u32 {
+    return 2;
+}
 fn facDesc(_: *const k.PluginFactory, i: u32) callconv(.c) ?*const k.PluginDescriptor {
-    return if (i == 0) &desc else null;
+    return switch (i) {
+        0 => &desc,
+        1 => &synth_desc,
+        else => null,
+    };
 }
 fn facCreate(_: *const k.PluginFactory, host: *const k.Host, id: [*:0]const u8) callconv(.c) ?*const k.Plugin {
+    if (std.mem.eql(u8, std.mem.span(id), synth_id)) return createSynth();
     if (!std.mem.eql(u8, std.mem.span(id), std.mem.span(desc.id))) return null;
     const d = std.heap.c_allocator.create(Data) catch return null;
     d.* = .{ .host = host, .plugin = .{

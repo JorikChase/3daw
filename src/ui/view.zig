@@ -21,6 +21,12 @@ const automation = @import("automation_ui.zig");
 const pui = @import("params_ui.zig");
 const presence = @import("presence_ui.zig");
 const devices = @import("devices_ui.zig");
+pub const piano = @import("piano_ui.zig");
+
+/// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
+/// switches between the device panel and the piano roll.
+pub const Bottom = enum { devices, piano };
+pub const PrTool = enum { draw, select };
 pub const lay = @import("layout/kit.zig");
 
 const Rect = draw.Rect;
@@ -129,6 +135,25 @@ pub const Target = union(enum) {
     dialog_join,
     dialog_close,
     peer: u64,
+    // M4 (piano_ui.zig)
+    midi_clip: Id,
+    midi_clip_l: Id,
+    midi_clip_r: Id,
+    add_midi_track,
+    area_editor: Bottom,
+    piano_area,
+    pr_tool: PrTool,
+    pr_root,
+    pr_mode,
+    pr_chord,
+    pr_ghosts,
+    pr_others,
+    piano_grid,
+    piano_keys,
+    piano_note: Id,
+    piano_note_r: Id,
+    piano_vel: Id,
+    piano_vel_lane,
 };
 
 pub const Node = struct { target: Target, rect: Rect, clip: Rect };
@@ -155,7 +180,11 @@ pub const Layout = struct {
     pub const add_row_h: f32 = 26;
 
     pub fn compute(w: f32, h: f32, t: *const tk.Tokens) Layout {
-        const panel_h = t.device_h + panel_title_h;
+        return computeWith(w, h, t.device_h + panel_title_h, t);
+    }
+
+    /// Same workspace with a bottom area `panel_h` tall (M4: the piano roll wants more room).
+    pub fn computeWith(w: f32, h: f32, panel_h: f32, t: *const tk.Tokens) Layout {
         const arr_y = top_h + ruler_h;
         const arr_h = @max(0, h - arr_y - panel_h - 1);
         const arr = Rect{ .x = 0, .y = arr_y, .w = w, .h = arr_h };
@@ -314,6 +343,14 @@ const Drag = union(enum) {
     macro: struct { modulator: Id, x0: f32, v0: f32, w: f32 },
     mod_route: struct { modulator: Id, from: [2]f32 },
     palette_item: struct { idx: u32, x0: f32, y0: f32, dragging: bool },
+    // M4 (piano_ui.zig)
+    midi_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
+    midi_trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: Tick, last: Tick },
+    midi_trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: Tick, last: Tick },
+    pr_move: struct { x0: f32, y0: f32, last_dt: Tick, last_dk: i32, anchor: Id },
+    pr_resize: struct { x0: f32, last: Tick, anchor: Id },
+    pr_vel: struct { lane: Rect, anchor: Id, last: f32 },
+    pr_box: struct { x0: f32, y0: f32, x1: f32, y1: f32 },
 };
 
 pub const Dialog = enum { none, share, join };
@@ -392,6 +429,9 @@ pub const View = struct {
     curve_freqs: []f64 = &.{},
     curve_db: []f64 = &.{},
     curve_key: u64 = 0,
+    // M4
+    bottom: Bottom = .devices,
+    pr: piano.State = .{},
 
     pub const max_instances = 400_000;
 
@@ -427,6 +467,7 @@ pub const View = struct {
         v.row_top.deinit(v.gpa);
         v.param_vals.deinit(v.gpa);
         v.mod_vals.deinit(v.gpa);
+        v.pr.deinit(v.gpa);
         v.* = undefined;
     }
 
@@ -484,6 +525,7 @@ pub const View = struct {
     }
 
     pub fn layout(v: *const View) Layout {
+        if (v.bottom == .piano) return Layout.computeWith(v.w, v.h, @max(v.tok.device_h + Layout.panel_title_h, @round(v.h * 0.45)), &v.tok);
         return Layout.compute(v.w, v.h, &v.tok);
     }
 
@@ -539,7 +581,7 @@ pub const View = struct {
         return .{ .x = x0, .y = row.y + 1, .w = @max(1, x1 - x0), .h = row.h - 2 };
     }
 
-    fn addRow(v: *const View, L: Layout, n_tracks: usize) Rect {
+    pub fn addRow(v: *const View, L: Layout, n_tracks: usize) Rect {
         const row = v.trackRow(L, n_tracks);
         return .{ .x = 8, .y = row.y + 3, .w = 96, .h = Layout.add_row_h - 6 };
     }
@@ -683,6 +725,15 @@ pub const View = struct {
         if (v.sel_auto_point) |id| if (p.findAutoPoint(id) == null) {
             v.sel_auto_point = null;
         };
+        if (v.pr.sel_clip) |id| if (core.project.findMidiClip(p, id) == null) {
+            v.pr.sel_clip = null;
+        };
+        {
+            var i: usize = 0;
+            while (i < v.pr.sel.count()) {
+                if (core.project.findNote(p, v.pr.sel.keys()[i]) == null) v.pr.sel.swapRemoveAt(i) else i += 1;
+            }
+        }
 
         for (v.events.items) |ev| v.handle(L, p, ev);
         v.events.clearRetainingCapacity();
@@ -691,8 +742,9 @@ pub const View = struct {
         _ = v.arenas[v.arena_in].reset(.retain_capacity);
 
         automation.computeRows(v, p); // lanes added/removed by this frame's events show next frame
-        v.clampScroll(L, p);
-        v.emit(L, p);
+        const L2 = v.layout(); // M4: an event may have switched the bottom area's editor (size)
+        v.clampScroll(L2, p);
+        v.emit(L2, p);
         return v.requests.items;
     }
 
@@ -742,6 +794,7 @@ pub const View = struct {
         const target = v.hitTest(x, y);
         v.drag = .none;
         if (automation.intercept(v, L, p, target, x, y, mods)) return;
+        if (piano.intercept(v, L, p, target, x, y, mods, clicks)) return;
         switch (target) {
             .play => v.req(.{ .transport = .play }),
             .stop => v.req(.{ .transport = .stop }),
@@ -858,6 +911,7 @@ pub const View = struct {
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area => devices.pointerDown(v, L, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
+            .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_note, .piano_note_r, .piano_vel => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
         }
     }
@@ -875,6 +929,7 @@ pub const View = struct {
                 v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.py, .value = d.last[1], .gesture = .end } });
             },
             .palette_item => |d| palette.release(v, L, p, d.idx, d.dragging, x, y),
+            .pr_box => piano.pointerUp(v, L, p),
             else => {},
         }
     }
@@ -984,6 +1039,7 @@ pub const View = struct {
             .palette_item => |*d| {
                 if (@abs(x - d.x0) + @abs(y - d.y0) > 4) d.dragging = true;
             },
+            .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box => piano.pointerDrag(v, L, p, x, y, mods),
             .band => |d| {
                 const g = deviceParts(L).graph;
                 var val = d.value0;
@@ -998,6 +1054,7 @@ pub const View = struct {
     fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) void {
         if (v.pal.open) return palette.scroll(v, dy);
         if (v.dialog != .none) return;
+        if (piano.scrolled(v, L, x, y, dx, dy, mods)) return;
         // Q on an EQ band handle
         switch (v.hitTest(x, y)) {
             .plugin_param => {
@@ -1031,6 +1088,7 @@ pub const View = struct {
     }
 
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
+        if (piano.keyDown(v, p, key, mods)) return;
         switch (key) {
             .v => if (mods.cmd) {} else if (mods.shift) {
                 if (v.sel_clip) |id| if (p.findClip(id)) |loc| {
@@ -1150,7 +1208,7 @@ pub const View = struct {
         v.emitArrangement(&e, L, p);
         v.emitRuler(&e, L, p);
         v.emitTransport(&e, L, p);
-        devices.emitPanel(v, &e, L, p);
+        if (v.bottom == .piano) piano.emit(v, &e, L, p) else devices.emitPanel(v, &e, L, p);
         automation.emitRings(v, &e, L, p);
         devices.syncDock(v, L, p);
         presence.emitCursors(v, &e, L, p);
@@ -1321,6 +1379,7 @@ pub const View = struct {
                 if (r.x > L.lanes.x + L.lanes.w or r.x + r.w < L.lanes.x) continue;
                 v.emitClip(e, L, p, tr, c, r);
             }
+            piano.emitArrangeClips(v, e, L, tr, i);
             shaper.emitTrackLanes(v, e, L, p, tr, i, row);
             v.emitHeader(e, L, tr, i, row, sel_t);
             automation.emitTrack(v, e, L, p, tr, i, row);
@@ -1331,6 +1390,9 @@ pub const View = struct {
         if (add.y < L.arr.y + L.arr.h) {
             v.button(e, add, "+ Track", false, t.accent, L.headers);
             v.node(.add_track, add, L.headers);
+            const am = piano.addMidiRect(add);
+            v.button(e, am, "+ MIDI", false, t.accent, L.headers);
+            v.node(.add_midi_track, am, L.headers);
         }
         e.rect(.{ .x = Layout.header_w - 1, .y = L.arr.y, .w = 1, .h = L.arr.h }, t.line_divider, 0, L.arr);
         // playhead (audio-bound: never eased)
@@ -1614,6 +1676,7 @@ pub const View = struct {
         const add = v.addRow(L, p.tracks.items.len);
         try put(w, &first, filter, .{ .id = "arrangement.add_track", .parent = "arrangement", .role = "button", .name = "Add track", .rect = add, .visible = vis(add, L.arr), .actions = "[\"click\"]" });
 
+        try piano.writeTree(v, w, &first, filter, L, p);
         try v.writeKitTree(w, &first, filter);
         try presence.writeTree(v, w, &first, filter, L, p);
         try w.writeAll("]}\n");

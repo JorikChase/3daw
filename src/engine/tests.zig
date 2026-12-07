@@ -1136,3 +1136,178 @@ test "envelope follower: the live value reaches the snapshot (non-zero with sign
     // a later snapshot with nothing processed keeps the last value
     try testing.expectEqual(v, e.snapshot().modValue(env).?);
 }
+
+// ---------------------------------------------------------------- M4 MIDI
+
+fn midiSong(sandbox: bool) !core.Project {
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    errdefer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .kind = .midi } })).created;
+    _ = try p.apply(gpa, .{ .set_instrument = .{ .track = t, .format = .clap, .uid = Name.from("com.3daw.test.synth"), .sandbox = sandbox } });
+    const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = q(1), .length = q(4) } })).created;
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 0, .length = q(1), .key = 69, .velocity = 1 } });
+    const b = (try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = q(0.5), .length = q(1), .key = 60, .velocity = 0.5 } })).created;
+    _ = try p.apply(gpa, .{ .set_note_expression = .{ .note = b, .bend = 12, .pan = -1 } });
+    return p;
+}
+
+/// The test synth (src/plugins/testplug.zig) computed here with the same f64 maths: note A (69,
+/// vel 1) on 24000..48000, note B (60 + 12 st, vel 0.5, pan hard left) on 36000..60000.
+fn midiReference(n: usize) [2][]f32 {
+    const out = [2][]f32{ gpa.alloc(f32, n) catch unreachable, gpa.alloc(f32, n) catch unreachable };
+    const V = struct { on: bool = false, key: f64, vel: f64, tuning: f64 = 0, pan: f64 = 0.5, phase: f64 = 0.25 };
+    var v = [2]V{ .{ .key = 69, .vel = 1 }, .{ .key = 60, .vel = 0.5, .tuning = 12, .pan = 0 } };
+    const pg = dsp.panGain(0);
+    for (0..n) |f| {
+        if (f == 24000) v[0].on = true;
+        if (f == 36000) v[1].on = true;
+        if (f == 48000) v[0].on = false;
+        if (f == 60000) v[1].on = false;
+        var l: f64 = 0;
+        var r: f64 = 0;
+        for (&v) |*x| if (x.on) {
+            const s = 0.25 * x.vel * @cos(2 * std.math.pi * (x.phase - 0.25));
+            l += s * @min(1, 2 * (1 - x.pan));
+            r += s * @min(1, 2 * x.pan);
+            const hz = 440 * std.math.pow(f64, 2, (x.key - 69 + x.tuning) / 12);
+            x.phase = @mod(x.phase + hz / 48_000, 1);
+        };
+        out[0][f] = @as(f32, @floatCast(l)) * pg[0];
+        out[1][f] = @as(f32, @floatCast(r)) * pg[1];
+    }
+    return out;
+}
+
+test "M4 MIDI golden: clip notes reach the CLAP test synth sample-accurately; offline == realtime == reference; sandbox == in-process" {
+    const n = 144_000; // 3 s = 6 quarters at 120 bpm
+    const ref = midiReference(n);
+    defer for (ref) |c| gpa.free(c);
+    var outs: [2][2][]f32 = undefined;
+    for ([_]bool{ false, true }, 0..) |sandbox, mi| {
+        var p = try midiSong(sandbox);
+        defer p.deinit(gpa);
+        var store = io.MediaStore.init(gpa, testing.io);
+        defer store.deinit();
+        var tl: TestLoader = .{};
+        const off = try engine.Offline.prepare(gpa, &p, &store, tl.loader());
+        const got = try off.render(.{ .end = q(6) }, null);
+        off.destroy();
+        outs[mi] = got;
+        try testing.expectEqual(@as(usize, n), got[0].len);
+
+        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+        defer e.destroy();
+        var tl2: TestLoader = .{};
+        e.setPluginLoader(tl2.loader());
+        try e.publish(&p, &store);
+        try e.transport(.play);
+        const rl = try gpa.alloc(f32, n);
+        defer gpa.free(rl);
+        const rr = try gpa.alloc(f32, n);
+        defer gpa.free(rr);
+        const sizes = [_]usize{ 61, 1, 97, 128, 1024, 333, 7 };
+        var pos: usize = 0;
+        var k: usize = 0;
+        while (pos < n) : (k += 1) {
+            const m = @min(sizes[k % sizes.len], n - pos);
+            e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+            pos += m;
+        }
+        try testing.expectEqualSlices(f32, got[0], rl);
+        try testing.expectEqualSlices(f32, got[1], rr);
+    }
+    defer for (outs) |o| for (o) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, outs[0][0], outs[1][0]);
+    var worst: f64 = 0;
+    for (0..2) |c| for (outs[0][c], ref[c]) |a, b| {
+        worst = @max(worst, @abs(@as(f64, a) - b));
+    };
+    std.debug.print("\n[midi] clip notes → CLAP test synth vs reference: {d:.1} dBFS; realtime (odd blocks) == offline, sandbox == in-process\n", .{dbfs(worst)});
+    try testing.expect(dbfs(worst) <= -120);
+    try testing.expectEqual(@as(f32, 0), outs[0][0][23_999]);
+    try testing.expect(outs[0][0][24_000] != 0); // first sample of the first note
+}
+
+test "M4 MIDI: stop and loop wrap end sounding notes; live input plays on an armed MIDI track while stopped" {
+    var p = try midiSong(false);
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var tl: TestLoader = .{};
+    e.setPluginLoader(tl.loader());
+    var ring: graph.midi.Ring = .{};
+    e.setMidiInput(&ring);
+    try e.publish(&p, &store);
+    var l: [512]f32 = undefined;
+    var r: [512]f32 = undefined;
+    // play into note A, then stop: silence from the next block on
+    try e.transport(.{ .locate = q(1) });
+    try e.transport(.play);
+    e.processCycle(&.{}, &l, &r);
+    try testing.expect(dsp.meter.peak(&l) > 0.1);
+    try e.transport(.stop);
+    e.processCycle(&.{}, &l, &r);
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+    // not armed: live input is not monitored
+    _ = ring.push(.{ .bytes = .{ 0x90, 72, 100 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+    _ = ring.push(.{ .bytes = .{ 0x80, 72, 0 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+    // armed MIDI track monitors live input through its instrument, transport stopped
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = p.tracks.items[0].id, .on = true } });
+    try e.publish(&p, &store);
+    _ = ring.push(.{ .bytes = .{ 0x90, 72, 100 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+    try testing.expect(l[0] != 0 and dsp.meter.peak(&l) > 0.1);
+    _ = ring.push(.{ .bytes = .{ 0x80, 72, 0 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+}
+
+test "M4 MIDI record: live input on an armed MIDI track becomes a take (clip + notes) when recording stops" {
+    var p = try midiSong(false);
+    defer p.deinit(gpa);
+    const tid = p.tracks.items[0].id;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = tid, .on = true } });
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var tl: TestLoader = .{};
+    e.setPluginLoader(tl.loader());
+    var ring: graph.midi.Ring = .{};
+    e.setMidiInput(&ring);
+    try e.publish(&p, &store);
+    var l: [480]f32 = undefined; // 10 ms blocks
+    var r: [480]f32 = undefined;
+    try e.transport(.{ .locate = q(8) });
+    try e.transport(.record);
+    e.processCycle(&.{}, &l, &r); // take starts at beat 8
+    _ = ring.push(.{ .bytes = .{ 0x90, 67, 64 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r); // note at +480 samples
+    for (0..49) |_| e.processCycle(&.{}, &l, &r);
+    _ = ring.push(.{ .bytes = .{ 0x80, 67, 0 }, .len = 3 }); // off at +50 blocks
+    e.processCycle(&.{}, &l, &r);
+    e.processCycle(&.{}, &l, &r);
+    try e.transport(.stop);
+    e.processCycle(&.{}, &l, &r);
+    const takes = try e.drainMidiTakes(gpa);
+    defer {
+        for (takes) |*t| t.deinit(gpa);
+        gpa.free(takes);
+    }
+    try testing.expectEqual(@as(usize, 1), takes.len);
+    try testing.expectEqual(tid, takes[0].track);
+    try testing.expectEqual(q(8), takes[0].start);
+    try testing.expectEqual(@as(usize, 1), takes[0].notes.len);
+    const nt = takes[0].notes[0];
+    try testing.expectEqual(@as(u8, 67), nt.key);
+    try testing.expectEqual(core.time.sampleToTick(480, 120, 48_000), nt.tick);
+    try testing.expectEqual(core.time.sampleToTick(480 * 50, 120, 48_000), nt.length);
+    try testing.expect(@abs(nt.velocity - 64.0 / 127.0) < 1e-6);
+}

@@ -9,6 +9,7 @@ const io = @import("io");
 pub const plugins = @import("plugins");
 const src = @import("src.zig");
 pub const automation = @import("automation.zig");
+pub const midi = @import("midi.zig");
 
 pub const max_tracks = 256;
 /// EQ devices per track that get processed (more are compiled out and counted in `dropped_devices`).
@@ -292,6 +293,14 @@ pub const Track = struct {
     audible: f32 = 1,
     gain_db: f32 = 0,
     pan: f32 = 0,
+    /// M4: notes of the MIDI clips (sorted) and the instrument (index into `plugins`) they go to.
+    notes: []const midi.NoteC = &.{},
+    instrument: ?u16 = null,
+    /// MPE output (VST3/AU member channels) and whether note expressions are sent at all.
+    mpe: bool = false,
+    expr: bool = false,
+    /// Armed MIDI track: live input is monitored through its instrument.
+    midi_armed: bool = false,
 };
 
 /// Persistent state of one shaper device or lane (keyed by its core id). Allocated and freed on
@@ -549,6 +558,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         var shapers: std.ArrayList(ShaperRef) = .empty;
         var plugs: std.ArrayList(PluginRef) = .empty;
         var chain: std.ArrayList(Link) = .empty;
+        var instrument: ?u16 = null;
+        var inst_clap = false;
         for (t.devices.items) |d| switch (d.kind) {
             .eq => {
                 if (eqs.items.len == max_devices) {
@@ -568,6 +579,10 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 b.refs += 1;
                 pboxes.appendAssumeCapacity(b);
                 g.plugin_boxes = pboxes.items;
+                if (d.instrument and instrument == null) {
+                    instrument = @intCast(plugs.items.len);
+                    inst_clap = d.plugin.format == .clap;
+                }
                 try chain.append(a, .{ .plugin = @intCast(plugs.items.len) });
                 try plugs.append(a, .{ .box = b, .bypass = d.bypass });
             },
@@ -581,7 +596,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .gain = .{ gl, gr },
             .clips = clips.items,
             .eqs = eqs.items,
-            .armed = t.arm,
+            .armed = t.arm and t.kind == .audio, // M4: armed MIDI tracks record notes, not audio
             .input = t.input,
             .lanes = tlanes.items,
             .shapers = shapers.items,
@@ -590,6 +605,11 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .audible = if (audible) 1 else 0,
             .gain_db = t.gain_db,
             .pan = t.pan,
+            .notes = if (t.kind == .midi) try midi.compileNotes(a, t, p.tempo_bpm, sample_rate) else &.{},
+            .instrument = instrument,
+            .mpe = t.mpe,
+            .expr = t.mpe or inst_clap,
+            .midi_armed = t.kind == .midi and t.arm,
         };
     }
     g.tracks = tracks;

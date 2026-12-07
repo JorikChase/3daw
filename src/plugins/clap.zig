@@ -227,6 +227,15 @@ fn portCounts(p: *const k.Plugin) [2]u32 {
 // ------------------------------------------------------------------ instance
 pub const max_events = 1024;
 
+/// One input event of any kind we send (all start with the CLAP header).
+const EvSlot = extern union {
+    header: k.EventHeader,
+    param: k.EventParamValue,
+    note: k.EventNote,
+    expr: k.EventNoteExpression,
+    midi: k.EventMidi,
+};
+
 pub const Inst = struct {
     gpa: std.mem.Allocator,
     bundle: usize,
@@ -248,7 +257,7 @@ pub const Inst = struct {
     /// Last value seen per slot (normalised f32 bits): gesture begin/end report it.
     last_norm: []std.atomic.Value(u32) = &.{},
     touches: *T.TouchQueue,
-    events: [max_events]k.EventParamValue = undefined,
+    events: [max_events]EvSlot = undefined,
     n_events: u32 = 0,
     in_events: k.InputEvents = undefined,
     out_events: k.OutputEvents = undefined,
@@ -387,18 +396,58 @@ pub const Inst = struct {
         const sl = &self.slots[si];
         const v = if (ty == k.EVENT_PARAM_VALUE) sl.toPlain(norm_or_amount) else norm_or_amount * (sl.plain_max - sl.plain_min);
         if (ty == k.EVENT_PARAM_VALUE) self.last_norm[si].store(@bitCast(@as(f32, @floatCast(norm_or_amount))), .release);
-        self.events[self.n_events] = .{
+        self.events[self.n_events] = .{ .param = .{
             .header = .{ .size = @sizeOf(k.EventParamValue), .time = time, .type = ty },
             .param_id = id,
             .cookie = sl.cookie,
             .value = v,
+        } };
+        self.n_events += 1;
+    }
+
+    /// M4: note on/off/expression or raw MIDI (live input) as CLAP events on note port 0.
+    fn addNote(self: *Inst, time: u32, e: T.NoteEvent) void {
+        if (self.n_events >= max_events) return;
+        const live: u32 = if (e.note_id < 0) k.EVENT_IS_LIVE else 0;
+        self.events[self.n_events] = switch (e.kind) {
+            .on, .off => .{ .note = .{
+                .header = .{ .size = @sizeOf(k.EventNote), .time = time, .type = if (e.kind == .on) k.EVENT_NOTE_ON else k.EVENT_NOTE_OFF, .flags = live },
+                .note_id = e.note_id,
+                .channel = e.channel,
+                .key = e.key,
+                .velocity = e.value,
+            } },
+            .expr => .{ .expr = .{
+                .header = .{ .size = @sizeOf(k.EventNoteExpression), .time = time, .type = k.EVENT_NOTE_EXPRESSION, .flags = live },
+                .expression_id = e.expr,
+                .note_id = e.note_id,
+                .channel = e.channel,
+                .key = e.key,
+                .value = e.value,
+            } },
+            .midi => .{ .midi = .{
+                .header = .{ .size = @sizeOf(k.EventMidi), .time = time, .type = k.EVENT_MIDI, .flags = live },
+                .data = e.midiBytes(),
+            } },
         };
         self.n_events += 1;
     }
 
+    /// Stable sort of the queued events by time (CLAP requires time order; params, mods and
+    /// notes each arrive sorted, so this is a cheap merge in practice).
+    fn sortEvents(self: *Inst) void {
+        var i: usize = 1;
+        while (i < self.n_events) : (i += 1) {
+            const x = self.events[i];
+            var j = i;
+            while (j > 0 and self.events[j - 1].header.time > x.header.time) : (j -= 1) self.events[j] = self.events[j - 1];
+            self.events[j] = x;
+        }
+    }
+
     /// Audio thread. Inputs are already in `inputs()`; results land in `outputs()`.
     /// `pev`/`mev` are this chunk's events (sorted), offsets relative to `base`.
-    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, base: u32) void {
+    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, nev: []const T.NoteEvent, base: u32) void {
         is_audio_thread = true;
         self.in_run.store(1, .seq_cst);
         defer {
@@ -428,6 +477,8 @@ pub const Inst = struct {
                 b += 1;
             }
         }
+        for (nev) |e| self.addNote(@min(e.offset -| base, frames - 1), e);
+        if (nev.len > 0) self.sortEvents();
         const ib = k.AudioBuffer{ .data32 = self.in_ptrs.ptr, .channel_count = self.n_in };
         var ob = k.AudioBuffer{ .data32 = self.out_ptrs.ptr, .channel_count = self.n_out };
         const pr = k.Process{

@@ -94,6 +94,7 @@ pub const Instance = struct {
         var off: usize = 0;
         var pa: usize = 0;
         var ma: usize = 0;
+        var na: usize = 0;
         while (off < frames) {
             const n: u32 = @intCast(@min(self.max_block, frames - off));
             const lim = off + n;
@@ -101,6 +102,10 @@ pub const Instance = struct {
             while (pb < ev.params.len and ev.params[pb].offset < lim) pb += 1;
             var mb = ma;
             while (mb < ev.mods.len and ev.mods[mb].offset < lim) mb += 1;
+            var nb = na;
+            while (nb < ev.notes.len and ev.notes[nb].offset < lim) nb += 1;
+            const nev = ev.notes[na..nb];
+            na = nb;
             const pev = ev.params[pa..pb];
             const mev = ev.mods[ma..mb];
             pa = pb;
@@ -118,14 +123,14 @@ pub const Instance = struct {
             const base: u32 = @intCast(off);
             const ok = switch (self.backend) {
                 .clap => |b| blk: {
-                    b.run(n, &self.queue, pev, mev, base);
+                    b.run(n, &self.queue, pev, mev, nev, base);
                     break :blk true;
                 },
                 .juce => |b| blk: {
-                    b.run(n, &self.queue, pev, mev, base);
+                    b.run(n, &self.queue, pev, mev, nev, base);
                     break :blk true;
                 },
-                .sandbox => |b| b.run(n, &self.queue, pev, mev, base),
+                .sandbox => |b| b.run(n, &self.queue, pev, mev, nev, base),
             };
             const outs = switch (self.backend) {
                 inline else => |b| b.outputs(),
