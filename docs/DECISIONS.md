@@ -104,6 +104,9 @@ D69 **Track/clip model grows by linked clips + playlists**: shared/linked clips 
 D70 **Workspace presets use neutral names in the UI**: "Arrange + Session", "Patterns + Playlist", "Edit + Mix"; "Live-style" etc. appear only in docs. Settles the naming question in D60.   — Jorik, 2026-12-07 (design round)
 D71 **Exchange order: .als write-back first** (patch-mode writer keeping Live's tree, R18), then FL import (.flp, R19), then Pro Tools AAF (R20). **Our native devices also ship as VST3/AU** (via a CLAP wrapper) so projects handed back to Live/FL keep them editable and sounding the same.   — Jorik, 2026-12-07 (design round)
 D72 **Tune's algorithm is chosen after a large research pass** on neural and state-of-the-art pitch algorithms and their efficiency (including the predictive/estimation algorithms used in the new Freenet's routing), building the researched variants as experiments; the tool design is then decided in a discussion with Jorik. Refines D56; until then Tune stays classical DSP.   — Jorik, 2026-12-07, "we should try to build the researched and sota variants and then design the tool with a discussion for us"
+D73 **The 3die theme may ship real 3die assets** (tri-chevron mark, fonts, 3D scenes) from Jorik's own label; their licence is chosen separately from the AGPL code.   — Jorik, 2026-12-07 (design round)
+D74 **Live's shipped theme files may be read** (data, like .als) to measure the Live-style preset's colours; **a session may open a 3DAW-written set in Jorik's Live once**, with computer-use access approved by him at that time, to verify the .als writer.   — Jorik, 2026-12-07 (design round)
+D75 **Session view comes after** built-in device mapping, clip fades, take lanes and automation (ranked by use in Jorik's sets, R18).   — Jorik, 2026-12-07 (design round)
 
 ## Assumed (default, say if not)
 
@@ -120,6 +123,24 @@ A10 Every animation token R9 proposed beyond `instant` is a proposal under D36, 
 A11 Development builds use n0's public iroh relays (R6: allowed for development/hobby use). Running our own relays is outward-facing and needs Jorik's go.
 A12 Freesound uses OAuth2 + PKCE with a public client id and no secret (R11). Registering the app with Freesound is Jorik's step; until then ⌘K searches Openverse only.
 
+
+Design round 2026-12-07 defaults (from R14–R20 open questions; say if not):
+A40 Glow is a token, off by default in the base look; themes may turn it on.
+A41 The orange selection accent stays inside devices; final call comes with the redone base looks.
+A42 Data colour: frequency colouring on by default in EQ/analyzers; pitch-class colouring on in Tune, optional in the piano roll.
+A43 Theme files are JSON extending `design/tokens.json` (D29 live edit, MCP); geometry keys per R14 §5. No user WGSL shaders in theme v1; live backdrops off by default.
+A44 Tool colours: each built-in tool has its own neon, grouped into families (dynamics, spectral, time, pitch) for frames; native SDK plug-ins may declare a tool neon and use theme control styles.
+A45 Analyzers: on by default, post-processing (pre as an option), drawn at display rate capped at 60 fps. Tool editor areas get zoom plus size presets.
+A46 Dynamic EQ: threshold + range + attack/release, ratio under "advanced". Resonance suppression is a later, separate device. Multiband ships zero-latency and linear-phase crossovers only.
+A47 Auto gain on by default for EQ and multiband, off for the compressor. No character saturation inside EQ/compressor (use the Saturator). Mix stays 0-100 %. Dither is an export setting.
+A48 Masking/collision default target: everything else in the same group/bus; any track selectable. Generic names avoid other products' signature terms (no "Safe").
+A49 Tune: realtime device plus a separate Pitch editor area for graphical note editing (both, sharing the PitchEdit model); live latency target stays 14-33 ms until R21 reports.
+A50 Shapes may grow to 128 points (project file bump allowed).
+A51 3die theme: Lemon Signal palette leads; motion in the 3die theme only via its own decision (D36); the orb launcher and specimen-map view are later proposals, not v1.
+A52 Theme format gets global hue/saturation/lightness/contrast transforms (FL-style), useful for every theme.
+A53 FL exchange: import + tier-1 hand-back (stems + MIDI + manifest) first; native FL generators import as silent placeholders with a rendered stand-in; patch-in-place .flp writing later. A step-sequencer view works on any MIDI clip in every preset.
+A54 Pro Tools preset: clip colour = track colour; window configurations per user, optionally saved in the project; per-preset key rebinding allowed. Clip gain becomes an envelope with today's static gain as its offset. Ripple/shuffle is per track (grouped tracks follow). Score editor out of scope.
+A55 AAF reader/writer written in Zig from the AMWA specs (pyaaf2 as reference), not by vendoring LibAAF.
 ## Out of scope
 
 - Decompiling Ableton Live or any proprietary binary.
