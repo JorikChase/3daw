@@ -13,6 +13,11 @@ pub const fft = @import("fft.zig");
 pub const stretch = @import("stretch.zig");
 pub const pyin = @import("pyin.zig");
 pub const tune = @import("tune.zig");
+// ---- M5 FX
+pub const dyn = @import("dyn.zig");
+pub const delay = @import("delay.zig");
+pub const sat = @import("sat.zig");
+pub const xover = @import("xover.zig");
 
 pub const Eq = eq.Eq;
 pub const TrackEq = eq.TrackEq;
@@ -35,4 +40,9 @@ test {
     _ = stretch;
     _ = pyin;
     _ = tune;
+    _ = dyn;
+    _ = delay;
+    _ = sat;
+    _ = xover;
+    _ = @import("fx_bench.zig");
 }

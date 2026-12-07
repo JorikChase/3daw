@@ -13,8 +13,6 @@
 //! the instrument flag on devices; older files load as audio tracks without MIDI.
 //! Version 4 (M4 stretch) adds `Clip.warp` (on, mode, transpose, detune) and per-track
 //! `warp_markers`; older files load with warp off and no markers.
-//! Version 5 (M5 pitch) adds `Device.tune` (key, scale, speed_ms, humanize, mix, formant) for
-//! pitch-correction devices; older files have none.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -22,7 +20,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 5;
+pub const format_version: u32 = 4;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -86,7 +84,9 @@ const DeviceJ = struct {
     eq: []const core.EqBand = &.{},
     shape: ?ShapeJ = null,
     plugin: ?PluginJ = null,
-    tune: ?P.Tune = null, // M5 pitch
+    // ---- M5 FX: the kind's own params (real units, `core.fx` order) and the compressor key
+    fx: []const f32 = &.{},
+    sidechain: core.Id = P.none,
 };
 const ModJ = struct {
     id: core.Id,
@@ -119,6 +119,9 @@ const TrackJ = struct {
     routes: []const P.Route = &.{},
     kind: P.TrackKind = .audio,
     mpe: bool = false,
+    // M5 MIDI (absent in older files: all sources, all channels)
+    midi_in_device: []const u8 = "",
+    midi_in_channel: u8 = 0,
     midi_clips: []const MidiClipJ = &.{},
     notes: []const P.Note = &.{},
     warp_markers: []const P.WarpMarker = &.{},
@@ -162,7 +165,8 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             .eq = if (d.kind == .eq) &d.eq else &.{},
             .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
             .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
-            .tune = if (d.kind == .tune) d.tune else null,
+            .fx = if (P.fxKind(d.kind)) |k| d.fx[0..core.fx.specs(k).len] else &.{},
+            .sidechain = d.sidechain,
         };
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
         for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape) };
@@ -170,7 +174,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const mj = try a.alloc(ModJ, t.modulators.items.len);
             for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = ShapeJ.of(&m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
             break :ms_ mj;
-        }, .routes = t.routes.items, .kind = t.kind, .mpe = t.mpe, .notes = t.notes.items, .midi_clips = mc_: {
+        }, .routes = t.routes.items, .kind = t.kind, .mpe = t.mpe, .midi_in_device = t.midi_in_device.slice(), .midi_in_channel = t.midi_in_channel, .notes = t.notes.items, .midi_clips = mc_: {
             const mj = try a.alloc(MidiClipJ, t.midi_clips.items.len);
             for (t.midi_clips.items, mj) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute };
             break :mc_ mj;
@@ -185,7 +189,6 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             };
             break :sends_ sj;
         } };
-
     }
     const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
@@ -225,8 +228,13 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
             var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and d.kind == .plugin };
             for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
             if (d.shape) |sj| nd.shape = sj.toCore();
-            if (d.tune) |tj| nd.tune = if (tj.valid()) tj else .{};
             if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };
+            if (P.fxKind(d.kind)) |k| { // M5 FX: defaults, then the saved values (clamped)
+                const ss = core.fx.specs(k);
+                nd.fx = core.fx.defaults(k);
+                for (d.fx[0..@min(d.fx.len, ss.len)], 0..) |x, i| nd.fx[i] = if (std.math.isFinite(x)) core.fx.clampReal(ss[i], x) else ss[i].def;
+                if (d.kind == .compressor) nd.sidechain = d.sidechain;
+            }
             tp.devices.appendAssumeCapacity(nd);
         }
         try tp.lanes.ensureTotalCapacity(gpa, t.lanes.len);
@@ -238,6 +246,8 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         try tp.routes.appendSlice(gpa, t.routes);
         tp.kind = t.kind;
         tp.mpe = t.mpe;
+        tp.midi_in_device = core.Name.from(t.midi_in_device);
+        tp.midi_in_channel = @min(t.midi_in_channel, 16);
         try tp.midi_clips.ensureTotalCapacity(gpa, t.midi_clips.len);
         for (t.midi_clips) |c| tp.midi_clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute });
         try tp.notes.appendSlice(gpa, t.notes);
@@ -396,8 +406,11 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.bypass, d.bypass);
             switch (c.kind) {
                 .eq => try testing.expectEqualDeep(c.eq, d.eq),
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune => {
+                    try testing.expectEqualDeep(c.fx, d.fx);
+                    try testing.expectEqual(c.sidechain, d.sidechain);
+                },
                 .shaper => try expectSameShape(&c.shape, &d.shape),
-                .tune => try testing.expectEqual(c.tune, d.tune),
                 .plugin => {
                     try testing.expectEqual(c.plugin.format, d.plugin.format);
                     try testing.expectEqualStrings(c.plugin.uid.slice(), d.plugin.uid.slice());
@@ -449,20 +462,6 @@ test "json round trip: M4 clip warp + markers" {
     try testing.expect(q.next_id > q.tracks.items[0].warp_markers.items[2].id);
 }
 
-test "json round trip: M5 pitch-correction device" {
-    const gpa = testing.allocator;
-    var p = try demoProjectM2(gpa);
-    defer p.deinit(gpa);
-    const d = (try p.apply(gpa, .{ .add_device = .{ .track = p.tracks.items[0].id, .kind = .tune } })).created;
-    _ = try p.apply(gpa, .{ .set_tune = .{ .device = d, .value = .{ .key = 7, .scale = .blues, .speed_ms = 35, .humanize = 0.4, .mix = 0.8, .formant = 0.25 } } });
-    const text = try toJson(gpa, &p);
-    defer gpa.free(text);
-    try testing.expect(std.mem.indexOf(u8, text, "\"blues\"") != null);
-    var q = try fromJson(gpa, text);
-    defer q.deinit(gpa);
-    try expectSameProject(&p, &q);
-}
-
 test "json round trip: M3 automation lanes, points, modulators, routes" {
     const gpa = testing.allocator;
     var p = try demoProjectM2(gpa);
@@ -503,6 +502,7 @@ test "json round trip: M4 MIDI clips, notes, instrument, mpe" {
     const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Keys"), .kind = .midi } })).created;
     _ = try p.apply(gpa, .{ .set_instrument = .{ .track = t, .format = .vst3, .uid = core.Name.from("ABCDEF"), .name = core.Name.from("Surge XT") } });
     _ = try p.apply(gpa, .{ .set_track_mpe = .{ .track = t, .on = true } });
+    _ = try p.apply(gpa, .{ .set_track_midi_input = .{ .track = t, .device = core.Name.from("Keystep"), .channel = 3 } }); // M5
     const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 960, .length = 705_600 * 4, .name = core.Name.from("riff") } })).created;
     _ = try p.apply(gpa, .{ .trim_midi_clip = .{ .clip = c, .start = 960, .length = 705_600 * 3, .offset = 705_600 } });
     const n = (try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 705_600, .length = 352_800, .key = 67, .velocity = 0.5 } })).created;
@@ -515,6 +515,8 @@ test "json round trip: M4 MIDI clips, notes, instrument, mpe" {
     try expectSameProject(&p, &q);
     const x = &p.tracks.items[2];
     const y = &q.tracks.items[2];
+    try testing.expectEqualStrings("Keystep", y.midi_in_device.slice());
+    try testing.expectEqual(@as(u8, 3), y.midi_in_channel);
     try testing.expectEqual(P.TrackKind.midi, y.kind);
     try testing.expect(y.mpe and y.devices.items[0].instrument);
     try testing.expectEqualSlices(P.Note, x.notes.items, y.notes.items);
@@ -610,7 +612,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":6}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":5}"));
 }
 
 test "json round trip" {
@@ -690,4 +692,34 @@ test "json round trip: M4 groups, returns, sends" {
     try testing.expectEqual(@as(f32, -6), q.tracks.items[1].sends[0].gain_db);
     try testing.expect(q.tracks.items[1].sends[0].pre);
     try testing.expectEqual(P.none, q.tracks.items[1].sends[1].target);
+}
+
+// ---- M5 FX
+test "json round trip: M5 FX devices, params, sidechain, goodizer routes" {
+    const gpa = testing.allocator;
+    var p = try demoProjectM2(gpa);
+    defer p.deinit(gpa);
+    const t1 = p.tracks.items[0].id;
+    const t2 = p.tracks.items[1].id;
+    const c = (try p.apply(gpa, .{ .add_device = .{ .track = t2, .kind = .compressor } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = c, .param = core.fx.comp.ratio, .value = 0.5 } });
+    _ = try p.apply(gpa, .{ .set_sidechain = .{ .device = c, .track = t1 } });
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t2, .kind = .delay } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = d, .param = core.fx.delay.pingpong, .value = 1 } });
+    _ = try p.apply(gpa, .{ .add_goodizer = .{ .track = t1 } });
+    // M5 pitch: the tune device is an FX kind (params in `fx`)
+    const tu = (try p.apply(gpa, .{ .add_device = .{ .track = t1, .kind = .tune } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = tu, .param = core.fx.tune.scale, .value = 8 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = tu, .param = core.fx.tune.speed, .value = 35 } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try expectSameProject(&p, &q);
+    try testing.expectEqual(p.tracks.items[0].routes.items.len, q.tracks.items[0].routes.items.len);
+    const text2 = try toJson(gpa, &q);
+    defer gpa.free(text2);
+    try testing.expectEqualStrings(text, text2);
+    // a file with no fx array loads with the kind's defaults
+    try testing.expect(std.mem.indexOf(u8, text, "\"sidechain\"") != null);
 }

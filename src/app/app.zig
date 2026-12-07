@@ -116,7 +116,8 @@ pub const App = struct {
     rec: autorec.Recorder = .{},
     live_params: std.ArrayList(ui.types.ParamValue) = .empty,
     live_mods: std.ArrayList(ui.types.ModValue) = .empty,
-    live_tunes: std.ArrayList(ui.types.TuneReadout) = .empty, // M5 pitch
+    /// M5 FX: gain-reduction meters for the device panel.
+    fx_gr: std.ArrayList(ui.types.FxGr) = .empty,
     /// Plugin editor gestures in progress (begin seen, no end yet).
     gestures: std.ArrayList(core.project.ParamAddr) = .empty,
     /// Device whose editor is docked in the UI's editor area (D54), its host view and rect.
@@ -134,6 +135,8 @@ pub const App = struct {
     user_name_len: usize = 0,
     collab_network: collab.Network = .n0,
     shared_drag: ?SharedDrag = null,
+    /// M5 MIDI: owns the batch payload of `shared_drag.cmd` (the UI's copy lives one frame).
+    drag_store: core.project.CommandStore = .{},
     had_overlay: bool = false,
     last_peers: usize = 0,
     last_rejected: u64 = 0,
@@ -219,6 +222,7 @@ pub const App = struct {
             try app.openProject(opt.project_folder);
         } else {
             app.project.name = core.Name.from(std.fs.path.stem(opt.project_folder));
+            _ = try core.project.ensureMain(&app.project, gpa);
             try e.setProjectDir(Io.Dir.cwd(), folder);
             try app.syncEngine();
         }
@@ -243,7 +247,7 @@ pub const App = struct {
         app.gestures.deinit(gpa);
         app.live_params.deinit(gpa);
         app.live_mods.deinit(gpa);
-        app.live_tunes.deinit(gpa); // M5 pitch
+        app.fx_gr.deinit(gpa);
         app.applied_states.deinit(gpa);
         app.sounds.deinit();
         app.closeSampleSources();
@@ -257,6 +261,7 @@ pub const App = struct {
         if (app.midi_in) |m| m.destroy(); // after the engine: the audio thread reads its ring
         app.plugs.deinit(); // clean exit: crash markers cleared
         app.history.deinit(gpa);
+        app.drag_store.deinit(gpa);
         app.project.deinit(gpa);
         app.media.deinit();
         gpa.destroy(app.media);
@@ -458,7 +463,7 @@ pub const App = struct {
             if (coalesce == 0) return app.applyCommand(c);
             if (app.shared_drag) |d| if (d.key != coalesce) app.releaseDrag();
             try s.drag(c, app.userId()); // validates; streams ≤ 60 Hz to peers
-            app.shared_drag = .{ .key = coalesce, .cmd = c, .last_ns = Io.Timestamp.now(app.io, .awake).nanoseconds };
+            app.shared_drag = .{ .key = coalesce, .cmd = try app.drag_store.keep(app.gpa, c), .last_ns = Io.Timestamp.now(app.io, .awake).nanoseconds };
             // heard and seen locally right away, on top of the shared view
             _ = try app.project.apply(app.gpa, c);
             try app.forcePublish();
@@ -592,6 +597,7 @@ pub const App = struct {
             l.store.deinit();
             app.gpa.destroy(l.store);
         }
+        _ = try core.project.ensureMain(&l.project, app.gpa);
         try app.install(l.project, l.store, path);
     }
 
@@ -645,6 +651,7 @@ pub const App = struct {
         errdefer store.deinit();
         var p: core.Project = .{ .name = core.Name.from(std.fs.path.stem(folder)), .sample_rate = app.project.sample_rate };
         errdefer p.deinit(app.gpa);
+        _ = try core.project.ensureMain(&p, app.gpa);
         try app.install(p, store, folder);
         return folder;
     }
@@ -691,12 +698,14 @@ pub const App = struct {
     /// many plug-ins came across and which of them are not installed here.
     fn notePlugins(app: *App, l: *Long) void {
         var total: usize = 0;
+        var with_state: usize = 0;
         var missing: std.ArrayList(u8) = .empty;
         defer missing.deinit(app.gpa);
         var n_missing: usize = 0;
         for (l.project.tracks.items) |t| for (t.devices.items) |d| {
             if (d.kind != .plugin) continue;
             total += 1;
+            with_state += @intFromBool(d.plugin.state_path.len > 0);
             if (app.plugs.find(d.plugin.format, d.plugin.uid.slice()) != null) continue;
             n_missing += 1;
             if (n_missing <= 4) missing.print(app.gpa, "{s}{s}", .{ if (n_missing > 1) ", " else "", d.plugin.name.slice() }) catch {};
@@ -704,7 +713,7 @@ pub const App = struct {
         if (total == 0) return;
         const more = if (n_missing > 4) "…" else "";
         const msg = if (n_missing == 0)
-            std.fmt.allocPrint(app.gpa, "{s}; {d} plug-in(s) with their Live settings", .{ l.message, total })
+            std.fmt.allocPrint(app.gpa, "{s}; {d} plug-in(s), {d} with their Live settings", .{ l.message, total, with_state })
         else
             std.fmt.allocPrint(app.gpa, "{s}; {d} plug-in(s), {d} not installed: {s}{s}", .{ l.message, total, n_missing, missing.items, more });
         const m = msg catch return;
@@ -718,6 +727,9 @@ pub const App = struct {
             .render => {},
             .als => if (blk: {
                 app.notePlugins(l);
+                // our own project (imported, opened): it gets a main track if it has none; a
+                // joined project is the host's and stays as it is
+                _ = core.project.ensureMain(&l.project, app.gpa) catch |e| break :blk e;
                 break :blk app.install(l.project, l.store, l.path);
             }) {
                 l.project = .{};
@@ -731,7 +743,10 @@ pub const App = struct {
                 };
                 if (app.session) |sess| if (l.same_folder) sess.save() catch {}; // project.loro with history
             },
-            .open => if (app.install(l.project, l.store, l.path)) {
+            .open => if (blk: {
+                _ = core.project.ensureMain(&l.project, app.gpa) catch |e| break :blk e;
+                break :blk app.install(l.project, l.store, l.path);
+            }) {
                 l.project = .{}; // owned by the app now
                 l.store_owned = false;
             } else |e| {
@@ -1057,7 +1072,12 @@ pub const App = struct {
                 for (ps) |pp| if (pp.id == addr.param) break :blk @floatCast(pp.value);
                 break :blk null;
             },
-            .tune => P.tune_params.fromReal(addr.param, d.tune.real(addr.param)), // M5 pitch
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+                const ss = core.fx.specs(P.fxKind(d.kind).?);
+                if (addr.param >= ss.len) break :blk null;
+                break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
+            },
         };
     }
 
@@ -1079,16 +1099,6 @@ pub const App = struct {
         app.live_params.append(app.gpa, .{ .addr = addr, .base = lv.base, .value = lv.value }) catch {};
     }
 
-    /// M5 pitch: readouts of every tune device in the project (for the device panel).
-    fn liveTunes(app: *App) []const ui.types.TuneReadout {
-        app.live_tunes.clearRetainingCapacity();
-        for (app.project.tracks.items) |t| for (t.devices.items) |d| if (d.kind == .tune) {
-            const r = app.engine.tuneReadout(d.id) orelse continue;
-            app.live_tunes.append(app.gpa, .{ .device = d.id, .detected_hz = r.detected_hz, .corrected_hz = r.corrected_hz, .note = r.note }) catch {};
-        };
-        return app.live_tunes.items;
-    }
-
     fn liveMods(app: *App) []const ui.types.ModValue {
         app.live_mods.clearRetainingCapacity();
         const s = app.engine.snapshot();
@@ -1102,6 +1112,20 @@ pub const App = struct {
             app.live_mods.append(app.gpa, .{ .modulator = m.id, .value = v }) catch {};
         };
         return app.live_mods.items;
+    }
+
+    /// M5 FX: gain reduction of every dynamics device (boxes live in the engine's pool on this
+    /// thread; the audio thread writes the meters atomically).
+    fn fxGr(app: *App) []const ui.types.FxGr {
+        app.fx_gr.clearRetainingCapacity();
+        for (app.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
+            // M5 pitch: a tune device's three slots carry detected Hz, corrected Hz, target note
+            .compressor, .limiter, .multiband, .tune => if (app.engine.slots.fxs.find(d.id)) |b| {
+                app.fx_gr.append(app.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
+            },
+            else => {},
+        };
+        return app.fx_gr.items;
     }
 
     fn describeParam(ctx: ?*anyopaque, addr: core.project.ParamAddr) ?ui.types.ParamDesc {
@@ -1128,12 +1152,18 @@ pub const App = struct {
                 for (ps) |pp| if (pp.id == addr.param) break :blk .{ .name = pp.name, .steps = pp.steps, .default = @floatCast(pp.default) };
                 break :blk null;
             },
-            .tune => if (addr.param < P.tune_params.count) .{ // M5 pitch
-                .name = P.tune_params.names[addr.param],
-                .unit = if (addr.param == P.tune_params.speed) "ms" else "",
-                .steps = P.tune_params.steps(addr.param),
-                .default = P.tune_params.fromReal(addr.param, (P.Tune{}).real(addr.param)),
-            } else null,
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+                const ss = core.fx.specs(P.fxKind(d.kind).?);
+                if (addr.param >= ss.len) break :blk null;
+                const sp = ss[addr.param];
+                const steps: u32 = switch (sp.scale) {
+                    .choice => @intCast(sp.choices.len - 1),
+                    .toggle => 1,
+                    else => 0,
+                };
+                break :blk .{ .name = sp.name, .unit = sp.unit, .steps = steps, .default = core.fx.toNorm(sp, sp.def) };
+            },
         };
     }
 
@@ -1161,7 +1191,13 @@ pub const App = struct {
                 const inst = app.engine.pluginInstance(d.id) orelse break :blk "";
                 break :blk inst.valueToText(addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "");
             },
-            .tune => P.tune_params.format(addr.param, value, buf), // M5 pitch
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+                const k = P.fxKind(d.kind).?;
+                const ss = core.fx.specs(k);
+                if (addr.param >= ss.len) break :blk "";
+                break :blk core.fx.format(k, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
+            },
         };
     }
 
@@ -1826,8 +1862,8 @@ pub const App = struct {
             .master = .{ .peak = s.master_peak },
             .param_values = app.liveParams(),
             .mod_values = app.liveMods(),
+            .fx_gr = app.fxGr(),
             .auto_record = app.rec.armed,
-            .tunes = app.liveTunes(),
             .message = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) app.connSummary() else app.message(),
             .severity = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) .info else app.msg_severity,
         };
@@ -1842,6 +1878,7 @@ pub const App = struct {
         log.crumb("ui request {t}", .{r});
         switch (r) {
             .edit => |e| _ = try app.applyCoalesced(e.cmd, e.coalesce),
+            .audition => |a| _ = app.engine.audition(a.track, a.key, a.velocity, a.on), // M5 MIDI
             .undo => _ = try app.undo(),
             .redo => _ = try app.redo(),
             .import => |i| for (i.paths) |p| try app.importAt(p, i.track, i.at),
@@ -1910,6 +1947,10 @@ pub const App = struct {
     /// File drop: import, then a clip at `at` on `track` (null = a new track named after the file).
     pub fn importAt(app: *App, path: []const u8, track: ?core.Id, at: core.Tick) !void {
         if (std.ascii.endsWithIgnoreCase(path, ".als")) return app.startUiLong(.{ .open_als = .{ .path = path } });
+        if (isMidiPath(path)) { // M5 MIDI
+            const r = try app.importMidi(path, track, at);
+            return app.say("Imported {d} note(s) on {d} track(s)", .{ r.notes, @max(r.tracks, 1) });
+        }
         const id = if (std.ascii.endsWithIgnoreCase(path, ".wav") or std.ascii.endsWithIgnoreCase(path, ".wave"))
             try app.importAudio(path)
         else
@@ -1920,6 +1961,65 @@ pub const App = struct {
         const len = core.time.sampleToTick(@floatFromInt(m.frames), app.project.tempo_bpm, m.sample_rate);
         _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id, .start = @max(at, 0), .length = @max(len, 1), .name = name } });
     }
+
+    // ---- M5 MIDI
+    pub fn isMidiPath(path: []const u8) bool {
+        return std.ascii.endsWithIgnoreCase(path, ".mid") or std.ascii.endsWithIgnoreCase(path, ".midi") or std.ascii.endsWithIgnoreCase(path, ".smf");
+    }
+
+    pub const MidiImported = io_mod.smf.Imported;
+
+    /// Connected CoreMIDI source names (for ⌘K / MCP), into `a`.
+    pub fn midiSources(app: *App, a: std.mem.Allocator) ![]const []const u8 {
+        const m = app.midi_in orelse return &.{};
+        const out = try a.alloc([]const u8, m.n);
+        var buf: [128]u8 = undefined;
+        for (out, 0..) |*o, i| o.* = try a.dupe(u8, m.sourceName(i, &buf));
+        return out;
+    }
+
+    /// A Standard MIDI File → MIDI clips at `at`, one undo step. Dropped on a MIDI track with a
+    /// one-track file: a clip on that track; otherwise a new MIDI track per file track (after
+    /// `track` when given). Tempo/time signature are reported, not applied (the song keeps its own).
+    pub fn importMidi(app: *App, path: []const u8, track: ?core.Id, at: core.Tick) !MidiImported {
+        const bytes = try Io.Dir.cwd().readFileAlloc(app.io, path, app.gpa, .limited(64 << 20));
+        defer app.gpa.free(bytes);
+        var song = try io_mod.smf.parse(app.gpa, bytes);
+        defer song.deinit();
+        if (song.tracks.len == 0) return error.NoNotes;
+        const stem = std.fs.path.stem(path);
+        var target: io_mod.smf.Target = .{ .at = @max(at, 0), .name = stem };
+        if (track) |id| if (app.project.trackIndex(id)) |i| {
+            if (app.project.tracks.items[i].kind == .midi and song.tracks.len == 1) target.track = id else target.index = @intCast(i + 1);
+        };
+        app.midi_takes +%= 1;
+        const Applier = struct {
+            app: *App,
+            group: u64,
+            pub fn apply(s: @This(), c: core.Command) !core.project.Applied {
+                return s.app.applyGrouped(c, s.group, false);
+            }
+        };
+        const group = 0x4D35_4D49_0000_0000 | @as(u64, app.midi_takes); // "M5MI" + counter
+        const r = try io_mod.smf.importSong(&song, Applier{ .app = app, .group = group }, target, app.project.beats_per_bar, &io_mod.als.clip_palette);
+        try app.syncEngine();
+        if (song.tempo_changes > 0 or @abs(song.tempo_bpm - app.project.tempo_bpm) > 1e-6)
+            std.log.info("MIDI file {s}: tempo {d:.2} BPM ({d} changes) not applied; song stays at {d:.2}", .{ stem, song.tempo_bpm, song.tempo_changes, app.project.tempo_bpm });
+        return r;
+    }
+
+    /// The whole song's MIDI tracks (`clip` null) or one MIDI clip → a type-1 MIDI file.
+    /// Returns the number of notes written.
+    pub fn exportMidi(app: *App, path: []const u8, clip: ?core.Id) !usize {
+        if (clip) |c| if (core.project.findMidiClip(&app.project, c) == null) return error.NotFound;
+        var song = try io_mod.smf.fromProject(app.gpa, &app.project, clip);
+        defer song.deinit();
+        const bytes = try io_mod.smf.write(app.gpa, &song);
+        defer app.gpa.free(bytes);
+        try Io.Dir.cwd().writeFile(app.io, .{ .sub_path = path, .data = bytes });
+        return song.noteCount();
+    }
+    // ---- end M5 MIDI
 
     /// Bounds (window points) of a UI-tree node from the last frame.
     fn nodeBounds(app: *App, id: []const u8) !?ui.draw.Rect {
@@ -2106,6 +2206,9 @@ const Long = struct {
     store_owned: bool = false,
     path: []u8 = &.{},
     old_folder: []u8 = &.{},
+    /// `.als` import: a copy of the installed plug-ins (VST2 devices load as their VST3/AU).
+    installed: []io_mod.als.Installed = &.{},
+    installed_arena: ?std.heap.ArenaAllocator = null,
     same_folder: bool = true,
     range: engine.Range = .{},
     render_progress: engine.Progress = .{},
@@ -2172,6 +2275,13 @@ const Long = struct {
                 l.old_folder = try gpa.dupe(u8, o.path); // the .als
                 l.path = if (o.folder) |f| try gpa.dupe(u8, f) else try alsFolder(gpa, app.io, app.folder, o.path);
                 if (hasProjectAt(app.io, l.path)) return error.AlreadyExists;
+                // copied: a background rescan may replace the catalog while the job runs
+                l.installed_arena = .init(gpa);
+                const ia = l.installed_arena.?.allocator();
+                var cat: std.ArrayList(plugins.Info) = .empty;
+                try app.plugs.catalog(&cat, ia);
+                l.installed = try ia.alloc(io_mod.als.Installed, cat.items.len);
+                for (cat.items, l.installed) |i, *o2| o2.* = .{ .format = i.format, .uid = try ia.dupe(u8, i.uid), .name = try ia.dupe(u8, i.name) };
             },
             else => unreachable,
         }
@@ -2187,6 +2297,7 @@ const Long = struct {
         }
         gpa.free(l.path);
         gpa.free(l.old_folder);
+        if (l.installed_arena) |*a| a.deinit();
         if (l.result_json) |j| gpa.free(j);
         gpa.free(l.message);
         if (l.session) |s| s.close();
@@ -2325,7 +2436,7 @@ const Long = struct {
     /// `.als` → new project folder (media copied/converted, project.json saved) → loaded store.
     fn importAls(l: *Long) !void {
         const gpa = l.gpa;
-        var r = try io_mod.als.importAls(gpa, l.io, l.old_folder, l.path);
+        var r = try io_mod.als.importAlsOpts(gpa, l.io, l.old_folder, l.path, .{ .installed = l.installed });
         defer r.report.deinit();
         errdefer r.project.deinit(gpa);
         try io_mod.project_file.save(gpa, l.io, Io.Dir.cwd(), l.path, &r.project);

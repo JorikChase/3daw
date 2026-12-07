@@ -17,6 +17,12 @@
 //!   and locks drawn/moved keys to the scale; the chord stamp builds chords from the scale
 //!   (triad / seventh) or fixed shapes.
 //! Every edit is a core.Command (multi-note edits share one coalesce key = one undo step).
+//! M5 MIDI: multi-note edits are ONE batch command each (`add_notes`, `edit_notes`,
+//! `remove_notes`, `quantize_notes`, `legato_notes`), so a drag of a selection is one op in a
+//! shared session too. Keys: ⌘A select all, ⌘C copy, ⌘V paste (at the playhead when it is
+//! inside the clip, else after the selection), ⌘D duplicate after the selection, ⌘U quantise to
+//! the grid, ⌘J legato (selection, or every note of the clip). Clicking a note, a key or drawing
+//! auditions it through the track's instrument until the pointer is released.
 const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
@@ -76,10 +82,25 @@ pub const State = struct {
     grid: Tick = @divTrunc(tpq, 4),
     centred_for: ?Id = null,
     orig: std.ArrayList(Orig) = .empty,
+    // M5 MIDI
+    /// Copied notes, ticks relative to the first one.
+    clipboard: std.ArrayList(M.NewNote) = .empty,
+    /// Length of the copied range (duplicate step), at least one grid step.
+    clip_span: Tick = 0,
+    /// After a paste/duplicate: select the notes of `pending` that are not in `known`.
+    pending: ?Id = null,
+    pending_frames: u16 = 0,
+    known: std.AutoArrayHashMapUnmanaged(Id, void) = .empty,
+    /// Note sounding for audition (released on pointer up).
+    audition: ?struct { track: Id, key: u8 } = null,
+    /// ⌘U quantise strength 0..1.
+    q_strength: f32 = 1,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.sel.deinit(gpa);
         s.orig.deinit(gpa);
+        s.clipboard.deinit(gpa);
+        s.known.deinit(gpa);
     }
 };
 
@@ -411,6 +432,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     v.lk.emit(e, v.kitSink());
     const cl = c orelse return;
     centre(v, P, p);
+    adoptPending(v, cl);
     const s = &v.pr;
     const G = P.grid;
     // rows
@@ -603,19 +625,26 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             const ks = chordKeys(s, k, &keys);
             const key = v.dragKey(60, cl.clip.id);
             s.sel.clearRetainingCapacity();
-            for (ks) |kk| v.edit(.{ .add_note = .{ .clip = cl.clip.id, .tick = tick, .length = s.note_len, .key = kk, .velocity = 100.0 / 127.0 } }, key);
+            const news = batch(v, M.NewNote, ks.len) orelse return;
+            for (news, ks) |*nn, kk| nn.* = .{ .tick = tick, .length = s.note_len, .key = kk, .velocity = 100.0 / 127.0 };
+            v.edit(.{ .add_notes = .{ .clip = cl.clip.id, .notes = news } }, key);
             v.drag_serial +%= 1;
+            audition(v, cl.tr.id, k, 100.0 / 127.0);
+        },
+        .piano_keys => {
+            const cl = clipOf(p, s.clip orelse return) orelse return;
+            audition(v, cl.tr.id, @intCast(std.math.clamp(yKey(v, P, y), 0, 127)), 100.0 / 127.0);
         },
         .piano_note, .piano_note_r => |id| {
             const n = noteOf(p, id) orelse return;
             if (clicks >= 2 and target == .piano_note) {
                 const key = v.dragKey(61, id);
                 if (s.sel.contains(id)) {
-                    for (s.sel.keys()) |sid| v.edit(.{ .remove_note = .{ .note = sid } }, key);
-                    s.sel.clearRetainingCapacity();
+                    removeSel(v, p, key);
                 } else v.edit(.{ .remove_note = .{ .note = id } }, key);
                 return;
             }
+            if (clipOf(p, n.clip)) |nc| audition(v, nc.tr.id, n.key, n.velocity);
             if (mods.shift) {
                 if (s.sel.contains(id)) _ = s.sel.swapRemove(id) else s.sel.put(v.gpa, id, {}) catch {};
             } else if (!s.sel.contains(id)) {
@@ -685,21 +714,26 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
             d.last_dt = dt;
             d.last_dk = dk;
             const key = v.dragKey(53, d.anchor);
-            for (s.orig.items) |o| {
-                const k = if (s.mode != .off) lockKey(s, @as(i32, o.key) + dk) else @as(u8, @intCast(std.math.clamp(@as(i32, o.key) + dk, 0, 127)));
-                v.edit(.{ .move_note = .{ .note = o.id, .tick = @max(0, o.tick + dt), .key = k } }, key);
+            const ed = liveOrig(v, p) orelse return;
+            for (ed) |*e| {
+                const k = if (s.mode != .off) lockKey(s, @as(i32, e.key) + dk) else @as(u8, @intCast(std.math.clamp(@as(i32, e.key) + dk, 0, 127)));
+                if (e.note == d.anchor) if (s.audition) |au| if (au.key != k) audition(v, au.track, k, e.velocity);
+                e.tick = @max(0, e.tick + dt);
+                e.key = k;
             }
+            v.edit(.{ .edit_notes = .{ .edits = ed } }, key);
         },
         .pr_resize => |*d| {
             const dl = snapDelta(v, dxTicks(v, x - d.x0), mods);
             if (dl == d.last) return;
             d.last = dl;
             const key = v.dragKey(54, d.anchor);
-            for (s.orig.items) |o| {
-                const len = @max(min_len, o.length + dl);
-                if (o.id == d.anchor) s.note_len = len;
-                v.edit(.{ .resize_note = .{ .note = o.id, .tick = o.tick, .length = len } }, key);
+            const ed = liveOrig(v, p) orelse return;
+            for (ed) |*e| {
+                e.length = @max(min_len, e.length + dl);
+                if (e.note == d.anchor) s.note_len = e.length;
             }
+            v.edit(.{ .edit_notes = .{ .edits = ed } }, key);
         },
         .pr_vel => |*d| {
             const vel = std.math.clamp((d.lane.y + d.lane.h - 4 - y) / (d.lane.h - 8), 1.0 / 127.0, 1);
@@ -707,7 +741,9 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
             if (q == d.last) return;
             d.last = q;
             const key = v.dragKey(55, d.anchor);
-            for (s.orig.items) |o| v.edit(.{ .set_note_velocity = .{ .note = o.id, .velocity = q } }, key);
+            const ed = liveOrig(v, p) orelse return;
+            for (ed) |*e| e.velocity = q;
+            v.edit(.{ .edit_notes = .{ .edits = ed } }, key);
         },
         .pr_box => |*d| {
             d.x1 = x;
@@ -745,32 +781,201 @@ pub fn pointerUp(v: *View, L: Layout, p: *const core.Project) void {
     }
 }
 
+// ------------------------------------------------------------------ M5 MIDI: batch edits
+
+/// `n` items from the frame's batch arena (valid until the requests are applied).
+fn batch(v: *View, comptime E: type, n: usize) ?[]E {
+    if (n == 0) return null;
+    return v.batch.allocator().alloc(E, n) catch null;
+}
+
+/// The drag originals that still exist (a peer may have removed some), as edits to fill in.
+fn liveOrig(v: *View, p: *const core.Project) ?[]M.NoteEdit {
+    var n: usize = 0;
+    for (v.pr.orig.items) |o| n += @intFromBool(noteOf(p, o.id) != null);
+    const ed = batch(v, M.NoteEdit, n) orelse return null;
+    var i: usize = 0;
+    for (v.pr.orig.items) |o| if (noteOf(p, o.id) != null) {
+        ed[i] = .{ .note = o.id, .tick = o.tick, .length = o.length, .key = o.key, .velocity = o.vel };
+        i += 1;
+    };
+    return ed;
+}
+
+fn removeSel(v: *View, p: *const core.Project, coalesce: u64) void {
+    const s = &v.pr;
+    var n: usize = 0;
+    for (s.sel.keys()) |id| n += @intFromBool(noteOf(p, id) != null);
+    if (batch(v, Id, n)) |ids| {
+        var i: usize = 0;
+        for (s.sel.keys()) |id| if (noteOf(p, id) != null) {
+            ids[i] = id;
+            i += 1;
+        };
+        v.edit(.{ .remove_notes = .{ .notes = ids } }, coalesce);
+    }
+    s.sel.clearRetainingCapacity();
+}
+
+fn audition(v: *View, track: Id, key: u8, vel: f32) void {
+    releaseAudition(v);
+    v.req(.{ .audition = .{ .track = track, .key = key, .velocity = vel, .on = true } });
+    v.pr.audition = .{ .track = track, .key = key };
+}
+
+/// Note-off for the auditioned note (pointer up).
+pub fn releaseAudition(v: *View) void {
+    const a = v.pr.audition orelse return;
+    v.req(.{ .audition = .{ .track = a.track, .key = a.key, .on = false } });
+    v.pr.audition = null;
+}
+
+/// The selected notes of the open clip, or all of its notes when nothing is selected.
+fn targetIds(v: *View, p: *const core.Project, a: std.mem.Allocator) ?[]Id {
+    const s = &v.pr;
+    const cl = clipOf(p, s.clip orelse return null) orelse return null;
+    var out: std.ArrayList(Id) = .empty;
+    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id and (s.sel.count() == 0 or s.sel.contains(n.id))) out.append(a, n.id) catch return null;
+    return if (out.items.len == 0) null else out.items;
+}
+
+/// ⌘U / ⌘K: quantise the selection (or the whole clip) to the piano-roll grid.
+pub fn quantizeCmd(v: *View, p: *const core.Project, a: std.mem.Allocator, strength: f32) ?core.Command {
+    const ids = targetIds(v, p, a) orelse return null;
+    return .{ .quantize_notes = .{ .notes = ids, .grid = v.pr.grid, .strength = std.math.clamp(strength, 0, 1) } };
+}
+
+/// ⌘J / ⌘K: legato over the selection (or the whole clip).
+pub fn legatoCmd(v: *View, p: *const core.Project, a: std.mem.Allocator) ?core.Command {
+    const ids = targetIds(v, p, a) orelse return null;
+    return .{ .legato_notes = .{ .notes = ids } };
+}
+
+/// ⌘C: the selected notes of the open clip → clipboard (ticks from the first note).
+pub fn copySel(v: *View, p: *const core.Project) void {
+    const s = &v.pr;
+    const cl = clipOf(p, s.clip orelse return) orelse return;
+    var lo: Tick = std.math.maxInt(Tick);
+    var hi: Tick = 0;
+    var any = false;
+    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id and s.sel.contains(n.id)) {
+        lo = @min(lo, n.tick);
+        hi = @max(hi, n.tick + n.length);
+        any = true;
+    };
+    if (!any) return;
+    s.clipboard.clearRetainingCapacity();
+    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id and s.sel.contains(n.id)) {
+        s.clipboard.append(v.gpa, .{ .tick = n.tick - lo, .length = n.length, .key = n.key, .velocity = n.velocity }) catch {};
+    };
+    const g = @max(s.grid, 1);
+    s.clip_span = @max(g, @divFloor(hi - lo + g - 1, g) * g);
+}
+
+/// ⌘V (at the playhead inside the clip, else after the selection, else at the clip's left edge)
+/// or ⌘D (right after the selection, one copied span later). The new notes get selected.
+pub fn pasteCmd(v: *View, p: *const core.Project, a: std.mem.Allocator, how: enum { paste, duplicate }) ?core.Command {
+    const s = &v.pr;
+    if (s.clipboard.items.len == 0) return null;
+    const cl = clipOf(p, s.clip orelse return null) orelse return null;
+    var sel_lo: ?Tick = null;
+    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id and s.sel.contains(n.id)) {
+        sel_lo = @min(sel_lo orelse n.tick, n.tick);
+    };
+    const ph = v.status.playhead - cl.clip.start + cl.clip.offset; // playhead as a content tick
+    const in_clip = v.status.playhead >= cl.clip.start and v.status.playhead < cl.clip.start + cl.clip.length;
+    const at: Tick = switch (how) {
+        .duplicate => (sel_lo orelse return null) + s.clip_span,
+        .paste => if (in_clip) ph else if (sel_lo) |lo| lo + s.clip_span else cl.clip.offset,
+    };
+    const news = a.alloc(M.NewNote, s.clipboard.items.len) catch return null;
+    for (news, s.clipboard.items) |*o, n| {
+        o.* = n;
+        o.tick = @max(0, n.tick + at);
+    }
+    s.known.clearRetainingCapacity();
+    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id) s.known.put(v.gpa, n.id, {}) catch {};
+    s.pending = cl.clip.id;
+    s.pending_frames = 0;
+    return .{ .add_notes = .{ .clip = cl.clip.id, .notes = news } };
+}
+
+/// Once the pasted notes exist, select them (called every frame).
+fn adoptPending(v: *View, cl: ClipLoc) void {
+    const s = &v.pr;
+    const id = s.pending orelse return;
+    s.pending_frames += 1;
+    if (id != cl.clip.id or s.pending_frames > 120) {
+        s.pending = null;
+        return;
+    }
+    var found = false;
+    for (cl.tr.notes.items) |n| if (n.clip == id and !s.known.contains(n.id)) {
+        if (!found) s.sel.clearRetainingCapacity();
+        found = true;
+        s.sel.put(v.gpa, n.id, {}) catch {};
+    };
+    if (found) s.pending = null;
+}
+
 /// Piano-roll keys while it is open (true = handled).
 pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool {
     const s = &v.pr;
+    if (v.bottom == .piano and mods.cmd) if (s.clip) |cid| if (clipOf(p, cid)) |cl| {
+        const a = v.batch.allocator();
+        switch (key) {
+            .a => {
+                s.sel.clearRetainingCapacity();
+                for (cl.tr.notes.items) |n| if (n.clip == cid) s.sel.put(v.gpa, n.id, {}) catch {};
+                return true;
+            },
+            .c => {
+                copySel(v, p);
+                return true;
+            },
+            .v => {
+                if (pasteCmd(v, p, a, .paste)) |c| v.edit(c, 0);
+                return true;
+            },
+            .d => {
+                copySel(v, p);
+                if (pasteCmd(v, p, a, .duplicate)) |c| v.edit(c, 0);
+                return true;
+            },
+            .u => {
+                if (quantizeCmd(v, p, a, s.q_strength)) |c| v.edit(c, 0);
+                return true;
+            },
+            .j => {
+                if (legatoCmd(v, p, a)) |c| v.edit(c, 0);
+                return true;
+            },
+            else => {},
+        }
+    };
     if (v.bottom == .piano and s.sel.count() > 0) {
         switch (key) {
             .delete, .backspace => {
-                const k = v.dragKey(56, s.sel.keys()[0]);
-                for (s.sel.keys()) |id| v.edit(.{ .remove_note = .{ .note = id } }, k);
-                s.sel.clearRetainingCapacity();
+                removeSel(v, p, v.dragKey(56, s.sel.keys()[0]));
                 v.drag_serial +%= 1;
                 return true;
             },
             .up, .down, .left, .right => {
                 const k = v.dragKey(57, s.sel.keys()[0]);
-                for (s.sel.keys()) |id| if (noteOf(p, id)) |n| {
-                    var tick = n.tick;
-                    var nk: i32 = n.key;
+                snapshot(v, p);
+                const ed = liveOrig(v, p) orelse return true;
+                for (ed) |*e| {
+                    var nk: i32 = e.key;
                     switch (key) {
                         .up => nk += if (mods.shift) 12 else 1,
                         .down => nk -= if (mods.shift) 12 else 1,
-                        .left => tick = @max(0, tick - s.grid),
-                        .right => tick += s.grid,
+                        .left => e.tick = @max(0, e.tick - s.grid),
+                        .right => e.tick += s.grid,
                         else => {},
                     }
-                    v.edit(.{ .move_note = .{ .note = id, .tick = tick, .key = @intCast(std.math.clamp(nk, 0, 127)) } }, k);
-                };
+                    e.key = @intCast(std.math.clamp(nk, 0, 127));
+                }
+                v.edit(.{ .edit_notes = .{ .edits = ed } }, k);
                 v.drag_serial +%= 1;
                 return true;
             },

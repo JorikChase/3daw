@@ -7,6 +7,7 @@
 const std = @import("std");
 const time = @import("time.zig");
 const Tick = time.Tick;
+pub const fx = @import("fx.zig");
 
 pub const Id = u64;
 pub const MediaId = u32;
@@ -50,7 +51,32 @@ pub const EqBand = struct {
 
 pub const eq_bands = 8; // M1 UI shows 8; R7's DSP supports 24.
 
-pub const DeviceKind = enum { eq, shaper, plugin, tune };
+/// M5 FX: the param table kind of a native FX device, or null for eq / shaper / plugin.
+pub fn fxKind(k: DeviceKind) ?fx.Kind {
+    return switch (k) {
+        .compressor => .compressor,
+        .delay => .delay,
+        .saturator => .saturator,
+        .limiter => .limiter,
+        .multiband => .multiband,
+        .tune => .tune,
+        .eq, .shaper, .plugin => null,
+    };
+}
+
+pub const DeviceKind = enum {
+    eq,
+    shaper,
+    plugin,
+    // ---- M5 FX (D16): native devices, params in `fx` (see core/fx.zig)
+    compressor,
+    delay,
+    saturator,
+    limiter,
+    multiband,
+    // ---- M5 pitch: hard-tune pitch correction, params in `fx` (`fx.tune`)
+    tune,
+};
 
 // ---- Shaper (D17): one curve engine used by timeline lanes and by the rack device (R7 §7.5).
 
@@ -124,8 +150,11 @@ pub const Device = struct {
     plugin: PluginRef = .{},
     /// M4: the track's instrument (receives the MIDI clips' notes); always chain index 0.
     instrument: bool = false,
-    /// M5 pitch: used when kind == .tune.
-    tune: Tune = .{},
+    // ---- M5 FX
+    /// Real parameter values of an M5 FX kind (index = `ParamAddr.param`, see `fx.specs`).
+    fx: [fx.max_params]f32 = @splat(0),
+    /// Compressor: the track whose signal keys the detector (`none` = its own input).
+    sidechain: Id = none,
 };
 
 pub const FadeShape = enum { linear, equal_power, s_curve };
@@ -231,7 +260,26 @@ pub const TrackRole = enum {
     group,
     /// A return: the sum of every send aimed at it, through its devices, to the master.
     ret,
+    /// The main track (one per project, kept last): every top-level track and return sums into
+    /// it, through its devices and fader, to the output. It cannot be removed, re-roled, grouped
+    /// or send.
+    main,
 };
+
+/// Index of the main track, if the project has one.
+pub fn mainIndex(p: *const Project) ?usize {
+    for (p.tracks.items, 0..) |t, i| if (t.role == .main) return i;
+    return null;
+}
+
+/// The project's main track, added at the end when missing (opening an older project, a new
+/// project). Not a command: callers do it before the project is shown or shared.
+pub fn ensureMain(p: *Project, gpa: std.mem.Allocator) !Id {
+    if (mainIndex(p)) |i| return p.tracks.items[i].id;
+    const t: Track = .{ .id = p.newId(), .name = Name.from("Main"), .color = 0x8f9aa3, .role = .main };
+    try p.tracks.append(gpa, t);
+    return t.id;
+}
 
 /// Sends per track (Live allows 12 returns).
 pub const max_sends = 12;
@@ -268,6 +316,10 @@ pub const Track = struct {
     kind: TrackKind = .audio,
     /// Send MPE (member channel per note + expression) to VST3/AU instruments (A16).
     mpe: bool = false,
+    /// M5 MIDI: live input source (CoreMIDI display name; empty = all sources) and channel
+    /// (1..16, 0 = all) an armed MIDI track listens to.
+    midi_in_device: Name = .{},
+    midi_in_channel: u8 = 0,
     midi_clips: std.ArrayList(MidiClip) = .empty,
     notes: std.ArrayList(Note) = .empty,
     /// M4 stretch: warp markers of this track's clips (any order; `WarpMarker.clip` = parent).
@@ -401,6 +453,14 @@ pub const Command = union(enum) {
     set_note_expression: midi_cmd.SetNoteExpression,
     set_note_mute: midi_cmd.SetNoteMute,
     remove_note: midi_cmd.RemoveNote,
+    // M5 MIDI (payloads in the M5 MIDI block below): batch note edits, one command = one undo
+    // step and one shared-session op.
+    add_notes: m5_cmd.AddNotes,
+    edit_notes: m5_cmd.EditNotes,
+    remove_notes: m5_cmd.RemoveNotes,
+    quantize_notes: m5_cmd.QuantizeNotes,
+    legato_notes: m5_cmd.LegatoNotes,
+    set_track_midi_input: m5_cmd.SetTrackMidiInput,
     // ---- M4 stretch
     /// Warp on/off + mode. Turning warp on for a clip with fewer than 2 markers first adds two
     /// markers that keep it sounding as it does now (source at its own speed at the set tempo).
@@ -421,9 +481,14 @@ pub const Command = union(enum) {
     /// Create or change the send from `track` to return `target`.
     set_send: struct { track: Id, target: Id, db: f32, pre: bool = false },
     remove_send: struct { track: Id, target: Id },
-    // ---- M5 pitch
-    /// All settings of a pitch-correction (`tune`) device at once.
-    set_tune: struct { device: Id, value: Tune },
+    // ---- M5 FX
+    /// Real value (units of `fx.specs`), clamped into range; choices/toggles round.
+    set_fx_param: fx_cmd.SetFxParam,
+    /// Key a compressor from another track's post-chain signal (`none` = its own input).
+    set_sidechain: fx_cmd.SetSidechain,
+    /// D19 sound-goodizer: Multiband → Saturator → EQ (air) → Limiter + an "Amount" macro routed
+    /// to them, one undo step. `created` = the macro modulator.
+    add_goodizer: fx_cmd.AddGoodizer,
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -536,8 +601,57 @@ pub const Project = struct {
             .eq => addr.param / 8 < eq_bands and addr.param % 8 <= params.eq_q,
             .shaper => addr.param <= params.shaper_phase,
             .plugin => true, // the plugin's own ids; checked by the host at runtime
-            .tune => addr.param < tune_params.count, // M5 pitch
+            else => addr.param < fx.specs(fxKind(d.kind).?).len,
         };
+    }
+
+    // ---- M5 FX
+    /// D19: the goodizer chain (see `Command.add_goodizer`). At Amount = 0 every device sits at a
+    /// transparent setting (thresholds 0 dB, drive 0 dB / mix 0, shelf 0 dB, limiter +0 dB at
+    /// −1 dBFS); the macro's routes are offsets on the normalised values (M3), so turning Amount up
+    /// lowers the band thresholds to −24 dB, drives the saturator +12 dB at 60 % mix, lifts the
+    /// air shelf +3 dB and pushes the limiter +8 dB.
+    fn addGoodizer(p: *Project, gpa: std.mem.Allocator, track: Id, index: ?u32) ApplyError!Id {
+        const t = p.findTrack(track) orelse return error.NotFound;
+        var at: u32 = @intCast(if (index) |i| @min(i, t.devices.items.len) else t.devices.items.len);
+        const kinds = [_]DeviceKind{ .multiband, .saturator, .eq, .limiter };
+        var ids: [kinds.len]Id = undefined;
+        for (kinds, &ids) |k, *id| {
+            id.* = (try p.apply(gpa, .{ .add_device = .{ .track = track, .kind = k, .index = at } })).created;
+            at += 1;
+        }
+        const mbd = ids[0];
+        const sat = ids[1];
+        const eq = ids[2];
+        const lim = ids[3];
+        const set = struct {
+            fn f(pp: *Project, g: std.mem.Allocator, dev: Id, param: u32, v: f32) ApplyError!void {
+                _ = try pp.apply(g, .{ .set_fx_param = .{ .device = dev, .param = param, .value = v } });
+            }
+        }.f;
+        const ratios = [3]f32{ 2, 3, 2.5 };
+        for (0..3) |b| {
+            try set(p, gpa, mbd, fx.mb.band(@intCast(b), fx.mb.threshold), 0);
+            try set(p, gpa, mbd, fx.mb.band(@intCast(b), fx.mb.ratio), ratios[b]);
+        }
+        try set(p, gpa, sat, fx.sat.drive, 0);
+        try set(p, gpa, sat, fx.sat.mix, 0);
+        try set(p, gpa, lim, fx.lim.input, 0);
+        try set(p, gpa, lim, fx.lim.ceiling, -1);
+        _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 7, .value = .{ .on = true, .kind = .high_shelf, .freq_hz = 10_000, .gain_db = 0, .q = 0.707 } } });
+        const mac = (try p.apply(gpa, .{ .add_modulator = .{ .track = track, .kind = .macro, .name = Name.from("Goodizer Amount") } })).created;
+        const R = struct { dev: Id, param: u32, depth: f32 };
+        const routes = [_]R{
+            .{ .dev = mbd, .param = fx.mb.band(0, fx.mb.threshold), .depth = -0.4 },
+            .{ .dev = mbd, .param = fx.mb.band(1, fx.mb.threshold), .depth = -0.4 },
+            .{ .dev = mbd, .param = fx.mb.band(2, fx.mb.threshold), .depth = -0.4 },
+            .{ .dev = sat, .param = fx.sat.drive, .depth = 12.0 / 36.0 },
+            .{ .dev = sat, .param = fx.sat.mix, .depth = 0.6 },
+            .{ .dev = eq, .param = params.eq(7, params.eq_gain), .depth = 3.0 / 60.0 },
+            .{ .dev = lim, .param = fx.lim.input, .depth = 8.0 / 24.0 },
+        };
+        for (routes) |r| _ = try p.apply(gpa, .{ .add_route = .{ .modulator = mac, .addr = .{ .owner = r.dev, .param = r.param }, .depth = r.depth, .bipolar = false } });
+        return mac;
     }
 
     // ---- M4 mixer
@@ -603,15 +717,21 @@ pub const Project = struct {
         switch (cmd) {
             .add_track => |a| {
                 const t: Track = .{ .id = p.newId(), .name = a.name, .color = a.color, .kind = a.kind };
-                const at = if (a.index) |i| @min(i, p.tracks.items.len) else p.tracks.items.len;
+                const end = mainIndex(p) orelse p.tracks.items.len; // the main track stays last
+                const at = if (a.index) |i| @min(i, end) else end;
                 try p.tracks.insert(gpa, at, t);
                 out.created = t.id;
             },
             .remove_track => |a| {
                 const i = p.trackIndex(a.track) orelse return error.NotFound;
+                if (p.tracks.items[i].role == .main) return error.BadValue;
                 var t = p.tracks.orderedRemove(i);
                 p.detachMixer(t.id, t.parent);
                 p.purgeTargets(t.id);
+                // M5 FX: compressors keyed by this track go back to their own input
+                for (p.tracks.items) |*o| for (o.devices.items) |*d| {
+                    if (d.sidechain == t.id) d.sidechain = none;
+                };
                 for (t.devices.items) |d| p.purgeTargets(d.id);
                 t.deinitLists(gpa);
             },
@@ -631,8 +751,9 @@ pub const Project = struct {
             .set_track_input => |a| (p.findTrack(a.track) orelse return error.NotFound).input = a.input,
             .move_track => |a| {
                 const i = p.trackIndex(a.track) orelse return error.NotFound;
+                if (p.tracks.items[i].role == .main) return error.BadValue;
                 const t = p.tracks.orderedRemove(i);
-                p.tracks.insertAssumeCapacity(@min(a.index, p.tracks.items.len), t);
+                p.tracks.insertAssumeCapacity(@min(a.index, mainIndex(p) orelse p.tracks.items.len), t);
             },
 
             .add_clip => |a| {
@@ -720,7 +841,8 @@ pub const Project = struct {
 
             .add_device => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
-                const d: Device = .{ .id = p.next_id, .kind = a.kind };
+                var d: Device = .{ .id = p.next_id, .kind = a.kind };
+                if (fxKind(a.kind)) |k| d.fx = fx.defaults(k);
                 const at = if (a.index) |i| @min(i, t.devices.items.len) else t.devices.items.len;
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
@@ -907,25 +1029,32 @@ pub const Project = struct {
                 _ = p.tracks.items[loc.track].routes.orderedRemove(loc.index);
             },
             .set_track_kind, .set_track_mpe, .set_instrument, .add_midi_clip, .move_midi_clip, .trim_midi_clip, .rename_midi_clip, .set_midi_clip_mute, .remove_midi_clip, .add_note, .move_note, .resize_note, .set_note_velocity, .set_note_expression, .set_note_mute, .remove_note => out = try applyMidi(p, gpa, cmd),
+            .add_notes, .edit_notes, .remove_notes, .quantize_notes, .legato_notes, .set_track_midi_input => out = try applyM5Midi(p, gpa, cmd),
             .set_clip_warp, .set_clip_pitch, .add_warp_marker, .move_warp_marker, .remove_warp_marker => out = try applyStretch(p, gpa, cmd),
-            .set_tune => |a| try applyTune(p, a.device, a.value), // M5 pitch
             .set_track_role => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 if (t.role == a.role) {} else {
+                    if (t.role == .main) return error.BadValue;
+                    if (a.role == .main and mainIndex(p) != null) return error.BadValue;
                     const old = t.role;
                     t.role = a.role;
                     if (old != .normal) p.detachMixer(t.id, t.parent); // children up, sends to it gone
-                    if (a.role == .ret) {
+                    if (a.role == .ret or a.role == .main) {
                         const tt = p.findTrack(a.track).?;
                         tt.parent = none;
                         tt.sends = @splat(.{});
+                    }
+                    if (a.role == .main) { // kept last
+                        const i = p.trackIndex(a.track).?;
+                        const mt = p.tracks.orderedRemove(i);
+                        p.tracks.appendAssumeCapacity(mt);
                     }
                 }
             },
             .set_track_parent => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 if (a.parent != none) {
-                    if (t.role == .ret or a.parent == a.track) return error.BadValue;
+                    if (t.role == .ret or t.role == .main or a.parent == a.track) return error.BadValue;
                     const g = p.findTrack(a.parent) orelse return error.NotFound;
                     if (g.role != .group) return error.BadValue;
                     // no cycles: the new parent must not sit inside `track`
@@ -943,7 +1072,7 @@ pub const Project = struct {
                 const tgt = p.findTrack(a.target) orelse return error.NotFound;
                 if (tgt.role != .ret) return error.BadValue;
                 const t = p.findTrack(a.track) orelse return error.NotFound;
-                if (t.role == .ret) return error.BadValue;
+                if (t.role == .ret or t.role == .main) return error.BadValue;
                 var slot: ?*Send = null;
                 for (&t.sends) |*sd| if (sd.target == a.target) {
                     slot = sd;
@@ -962,6 +1091,27 @@ pub const Project = struct {
                     sd.* = .{};
                 };
             },
+            // ---- M5 FX
+            .set_fx_param => |a| {
+                const loc = p.findDevice(a.device) orelse return error.NotFound;
+                const d = &p.tracks.items[loc.track].devices.items[loc.device];
+                const k = fxKind(d.kind) orelse return error.BadValue;
+                const ss = fx.specs(k);
+                if (a.param >= ss.len or !std.math.isFinite(a.value)) return error.BadValue;
+                d.fx[a.param] = fx.clampReal(ss[a.param], a.value);
+            },
+            .set_sidechain => |a| {
+                const loc = p.findDevice(a.device) orelse return error.NotFound;
+                const t = &p.tracks.items[loc.track];
+                const d = &t.devices.items[loc.device];
+                if (d.kind != .compressor) return error.BadValue;
+                if (a.track != none) {
+                    if (p.trackIndex(a.track) == null) return error.NotFound;
+                    if (a.track == t.id) return error.BadValue;
+                }
+                d.sidechain = a.track;
+            },
+            .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -1077,6 +1227,26 @@ pub const Note = struct {
     pub fn hasExpression(n: *const Note) bool {
         return n.bend != 0 or n.pressure != 0 or n.timbre != 0.5 or n.pan != 0;
     }
+};
+
+// ---- M5 FX: command payloads (MCP reads `docs`)
+pub const fx_cmd = struct {
+    pub const SetFxParam = struct {
+        device: Id,
+        param: u32,
+        value: f32,
+        pub const docs = .{ .device = "Device id (compressor, delay, saturator, limiter or multiband).", .param = fx.mcp_doc, .value = "Real value in the param's unit; clamped to its range. Choices: index; toggles: 0/1." };
+    };
+    pub const SetSidechain = struct {
+        device: Id,
+        track: Id = none,
+        pub const docs = .{ .device = "Compressor device id.", .track = "Track whose post-chain (pre-fader) signal keys the detector; 0 = the compressor's own input." };
+    };
+    pub const AddGoodizer = struct {
+        track: Id,
+        index: ?u32 = null,
+        pub const docs = .{ .track = "Track id.", .index = "Chain position (default: end). Adds Multiband, Saturator, EQ (air shelf), Limiter and a macro modulator 'Goodizer Amount' (set it with set_macro_value 0..1)." };
+    };
 };
 
 pub const midi_cmd = struct {
@@ -1240,6 +1410,155 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
         .remove_note => |a| {
             const loc = findNote(p, a.note) orelse return error.NotFound;
             _ = p.tracks.items[loc.track].notes.orderedRemove(loc.index);
+        },
+        else => unreachable,
+    }
+    return out;
+}
+
+// ---- M5 MIDI ------------------------------------------------------------------------------
+// Batch note commands (docs/m5/midi2.md): paste/duplicate, multi-note drags, delete, quantise
+// and legato each apply as ONE command, so they are one undo step and one shared-session op.
+// Payloads are slices: they borrow from the caller (UI frame arena, MCP request JSON) until the
+// command is applied; anything that keeps a command longer copies it (`CommandStore`).
+
+pub const max_batch_notes = 1 << 16;
+
+pub const NewNote = struct { tick: Tick, length: Tick, key: u8, velocity: f32 = 0.8 };
+pub const NoteEdit = struct { note: Id, tick: Tick, length: Tick, key: u8, velocity: f32 };
+
+pub const m5_cmd = struct {
+    /// New notes in `clip`; ids are consecutive, `created` = the first.
+    pub const AddNotes = struct { clip: Id, notes: []const NewNote };
+    /// Absolute position/length/key/velocity per note (all checked before any changes).
+    pub const EditNotes = struct { edits: []const NoteEdit };
+    pub const RemoveNotes = struct { notes: []const Id };
+    /// Move note starts (and with `ends` also note ends) toward the song-time grid by
+    /// `strength` (0..1).
+    pub const QuantizeNotes = struct { notes: []const Id, grid: Tick, strength: f32 = 1, ends: bool = false };
+    /// Each note lasts until the next later start among the given notes of its clip (the last
+    /// keeps its length).
+    pub const LegatoNotes = struct { notes: []const Id };
+    /// Live input for the track: a CoreMIDI source by display name (empty = all) and a
+    /// channel 1..16 (0 = all).
+    pub const SetTrackMidiInput = struct { track: Id, device: Name = .{}, channel: u8 = 0 };
+};
+
+/// Owns copies of batch payloads so a command can outlive its caller's buffers (App drags).
+pub const CommandStore = struct {
+    new: std.ArrayList(NewNote) = .empty,
+    edits: std.ArrayList(NoteEdit) = .empty,
+    ids: std.ArrayList(Id) = .empty,
+
+    pub fn deinit(s: *CommandStore, gpa: std.mem.Allocator) void {
+        s.new.deinit(gpa);
+        s.edits.deinit(gpa);
+        s.ids.deinit(gpa);
+    }
+
+    /// `c` with its slices copied into the store (replacing what it held before).
+    pub fn keep(s: *CommandStore, gpa: std.mem.Allocator, c: Command) !Command {
+        var out = c;
+        switch (out) {
+            .add_notes => |*a| a.notes = try copyInto(NewNote, &s.new, gpa, a.notes),
+            .edit_notes => |*a| a.edits = try copyInto(NoteEdit, &s.edits, gpa, a.edits),
+            .remove_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .quantize_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .legato_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            else => {},
+        }
+        return out;
+    }
+
+    fn copyInto(comptime T: type, l: *std.ArrayList(T), gpa: std.mem.Allocator, src: []const T) ![]const T {
+        if (src.ptr == l.items.ptr) return src;
+        l.clearRetainingCapacity();
+        try l.appendSlice(gpa, src);
+        return l.items;
+    }
+};
+
+fn quantizeTick(t: Tick, origin: Tick, grid: Tick, strength: f32) Tick {
+    const abs = t + origin;
+    const q = @divFloor(abs + @divFloor(grid, 2), grid) * grid;
+    const moved: Tick = @intFromFloat(@round(@as(f64, @floatFromInt(q - abs)) * @as(f64, strength)));
+    return abs + moved - origin;
+}
+
+fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+    var out: Applied = .{};
+    switch (cmd) {
+        .add_notes => |a| {
+            const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
+            if (a.notes.len == 0 or a.notes.len > max_batch_notes) return error.BadValue;
+            for (a.notes) |n| if (n.tick < 0 or n.length <= 0 or !validKey(n.key) or !(n.velocity > 0 and n.velocity <= 1)) return error.BadValue;
+            const t = &p.tracks.items[loc.track];
+            try t.notes.ensureUnusedCapacity(gpa, a.notes.len);
+            out.created = p.next_id;
+            for (a.notes) |n| {
+                t.notes.appendAssumeCapacity(.{ .id = p.next_id, .clip = a.clip, .tick = n.tick, .length = n.length, .key = n.key, .velocity = n.velocity });
+                p.next_id += 1;
+            }
+        },
+        .edit_notes => |a| {
+            if (a.edits.len == 0 or a.edits.len > max_batch_notes) return error.BadValue;
+            for (a.edits) |e| {
+                _ = findNote(p, e.note) orelse return error.NotFound;
+                if (e.tick < 0 or e.length <= 0 or !validKey(e.key) or !(e.velocity > 0 and e.velocity <= 1)) return error.BadValue;
+            }
+            for (a.edits) |e| {
+                const loc = findNote(p, e.note).?;
+                const n = &p.tracks.items[loc.track].notes.items[loc.index];
+                n.tick = e.tick;
+                n.length = e.length;
+                n.key = e.key;
+                n.velocity = e.velocity;
+            }
+        },
+        .remove_notes => |a| {
+            if (a.notes.len == 0 or a.notes.len > max_batch_notes) return error.BadValue;
+            for (a.notes) |id| _ = findNote(p, id) orelse return error.NotFound;
+            for (a.notes) |id| if (findNote(p, id)) |loc| { // a repeated id is removed once
+                _ = p.tracks.items[loc.track].notes.orderedRemove(loc.index);
+            };
+        },
+        .quantize_notes => |a| {
+            if (a.notes.len == 0 or a.notes.len > max_batch_notes or a.grid <= 0 or !(a.strength >= 0 and a.strength <= 1)) return error.BadValue;
+            for (a.notes) |id| _ = findNote(p, id) orelse return error.NotFound;
+            for (a.notes) |id| {
+                const loc = findNote(p, id).?;
+                const t = &p.tracks.items[loc.track];
+                const n = &t.notes.items[loc.index];
+                const cl = findMidiClip(p, n.clip) orelse continue;
+                const c = p.tracks.items[cl.track].midi_clips.items[cl.index];
+                const origin = c.start - c.offset; // song tick of content tick 0
+                const end = n.tick + n.length;
+                const start = @max(0, quantizeTick(n.tick, origin, a.grid, a.strength));
+                const new_end = if (a.ends) quantizeTick(end, origin, a.grid, a.strength) else end + (start - n.tick);
+                n.tick = start;
+                n.length = @max(1, new_end - start);
+            }
+        },
+        .legato_notes => |a| {
+            if (a.notes.len == 0 or a.notes.len > max_batch_notes) return error.BadValue;
+            for (a.notes) |id| _ = findNote(p, id) orelse return error.NotFound;
+            for (a.notes) |id| {
+                const loc = findNote(p, id).?;
+                const t = &p.tracks.items[loc.track];
+                const n = t.notes.items[loc.index];
+                var next: ?Tick = null;
+                for (a.notes) |o| if (findNote(p, o)) |ol| {
+                    const m = p.tracks.items[ol.track].notes.items[ol.index];
+                    if (m.clip == n.clip and m.tick > n.tick and (next == null or m.tick < next.?)) next = m.tick;
+                };
+                if (next) |nx| t.notes.items[loc.index].length = nx - n.tick;
+            }
+        },
+        .set_track_midi_input => |a| {
+            const t = p.findTrack(a.track) orelse return error.NotFound;
+            if (a.channel > 16) return error.BadValue;
+            t.midi_in_device = a.device;
+            t.midi_in_channel = a.channel;
         },
         else => unreachable,
     }
@@ -1502,144 +1821,6 @@ test "M4 stretch: warp on keeps the sound, markers stay monotonic, follow their 
     try testing.expectEqual(@as(usize, 0), p.tracks.items[0].warp_markers.items.len);
 }
 
-// ---------------------------------------------------------------- M5 pitch
-//
-// Hard-tune pitch correction device (docs/m5/pitch.md, D16/D18). DSP: `dsp.tune` (pYIN detection,
-// key/scale correction, PSOLA shifter with formant control). Parameter numbers below are its
-// automation/modulation addresses (`ParamAddr{ device, params.tune_* }`), values normalised 0..1
-// like every built-in parameter; `engine/automation.zig` maps them to these real ranges.
-
-/// Same members and order as `dsp.tune.Scale` (checked there at compile time).
-pub const TuneScale = enum { chromatic, major, minor, harmonic_minor, dorian, mixolydian, major_pentatonic, minor_pentatonic, blues };
-
-pub const Tune = struct {
-    /// Key root pitch class, 0 = C .. 11 = B.
-    key: u8 = 0,
-    scale: TuneScale = .chromatic,
-    /// Retune speed (correction time constant), ms, 0..400. 0 = instant (the classic hard-tune).
-    speed_ms: f32 = 0,
-    /// 0..1: slows the correction on sustained notes only.
-    humanize: f32 = 0,
-    /// Wet/dry 0..1.
-    mix: f32 = 1,
-    /// Formant preservation 0..1 (1 = formants stay put, 0 = they move with the pitch).
-    formant: f32 = 1,
-
-    /// Real value of parameter `param` (tune_params numbering).
-    pub fn real(t: Tune, param: u32) f32 {
-        return switch (param) {
-            tune_params.key => @floatFromInt(t.key),
-            tune_params.scale => @floatFromInt(@intFromEnum(t.scale)),
-            tune_params.speed => t.speed_ms,
-            tune_params.humanize => t.humanize,
-            tune_params.mix => t.mix,
-            else => t.formant,
-        };
-    }
-
-    /// Set parameter `param` from a real value (clamped into range).
-    pub fn setReal(t: *Tune, param: u32, x: f32) void {
-        switch (param) {
-            tune_params.key => t.key = @intFromFloat(std.math.clamp(@round(x), 0, 11)),
-            tune_params.scale => t.scale = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(x), 0, tune_params.n_scales - 1)))),
-            tune_params.speed => t.speed_ms = std.math.clamp(x, 0, 400),
-            tune_params.humanize => t.humanize = std.math.clamp(x, 0, 1),
-            tune_params.mix => t.mix = std.math.clamp(x, 0, 1),
-            else => t.formant = std.math.clamp(x, 0, 1),
-        }
-    }
-
-    pub fn valid(t: Tune) bool {
-        return t.key < 12 and t.speed_ms >= 0 and t.speed_ms <= 400 and t.humanize >= 0 and t.humanize <= 1 and
-            t.mix >= 0 and t.mix <= 1 and t.formant >= 0 and t.formant <= 1;
-    }
-};
-
-pub const tune_params = struct {
-    pub const key: u32 = 0;
-    pub const scale: u32 = 1;
-    pub const speed: u32 = 2;
-    pub const humanize: u32 = 3;
-    pub const mix: u32 = 4;
-    pub const formant: u32 = 5;
-    pub const count: u32 = 6;
-
-    const n_scales: f32 = @floatFromInt(@typeInfo(TuneScale).@"enum".fields.len);
-    pub const key_names = [12][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-    pub const scale_names = [_][]const u8{ "Chromatic", "Major", "Minor", "Harmonic minor", "Dorian", "Mixolydian", "Major pentatonic", "Minor pentatonic", "Blues" };
-    pub const names = [count][]const u8{ "Key", "Scale", "Retune speed", "Humanize", "Mix", "Formant" };
-
-    /// Normalised 0..1 → real. Key and scale are steps; speed is 0..400 ms on a square law.
-    pub fn toReal(param: u32, v_in: f32) f32 {
-        const v = std.math.clamp(v_in, 0, 1);
-        return switch (param) {
-            key => @min(11, @floor(v * 12)),
-            scale => @min(n_scales - 1, @floor(v * n_scales)),
-            speed => 400 * v * v,
-            else => v,
-        };
-    }
-
-    pub fn fromReal(param: u32, x: f32) f32 {
-        const v: f32 = switch (param) {
-            key => (x + 0.5) / 12,
-            scale => (x + 0.5) / n_scales,
-            speed => @sqrt(@max(x, 0) / 400),
-            else => x,
-        };
-        return std.math.clamp(v, 0, 1);
-    }
-
-    /// Steps of a stepped parameter (0 = continuous), as in `ParamDesc.steps`.
-    pub fn steps(param: u32) u32 {
-        return switch (param) {
-            key => 11,
-            scale => @intFromFloat(n_scales - 1),
-            else => 0,
-        };
-    }
-
-    /// Display text of a normalised value.
-    pub fn format(param: u32, v: f32, buf: []u8) []const u8 {
-        const x = toReal(param, v);
-        return switch (param) {
-            key => key_names[@intFromFloat(x)],
-            scale => scale_names[@intFromFloat(x)],
-            speed => std.fmt.bufPrint(buf, "{d:.0} ms", .{x}) catch "",
-            else => std.fmt.bufPrint(buf, "{d:.0} %", .{x * 100}) catch "",
-        };
-    }
-};
-
-fn applyTune(p: *Project, device: Id, v: Tune) ApplyError!void {
-    const loc = p.findDevice(device) orelse return error.NotFound;
-    const d = &p.tracks.items[loc.track].devices.items[loc.device];
-    if (d.kind != .tune) return error.BadValue;
-    if (!v.valid()) return error.BadValue;
-    d.tune = v;
-}
-
-test "M5 pitch: tune device settings, validation, undo" {
-    const gpa = testing.allocator;
-    var p: Project = .{};
-    defer p.deinit(gpa);
-    var h: History = .{};
-    defer h.deinit(gpa);
-    const t = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Vox") } }, 0)).created;
-    const dv = (try h.do(gpa, &p, .{ .add_device = .{ .track = t, .kind = .tune } }, 0)).created;
-    const eq = (try h.do(gpa, &p, .{ .add_device = .{ .track = t, .kind = .eq } }, 0)).created;
-    try testing.expect(p.paramExists(.{ .owner = dv, .param = tune_params.formant }));
-    try testing.expect(!p.paramExists(.{ .owner = dv, .param = tune_params.count }));
-    _ = try h.do(gpa, &p, .{ .set_tune = .{ .device = dv, .value = .{ .key = 9, .scale = .minor, .speed_ms = 20 } } }, 0);
-    const loc = p.findDevice(dv).?;
-    try testing.expectEqual(TuneScale.minor, p.tracks.items[loc.track].devices.items[loc.device].tune.scale);
-    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_tune = .{ .device = dv, .value = .{ .key = 12 } } }));
-    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_tune = .{ .device = dv, .value = .{ .speed_ms = 500 } } }));
-    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_tune = .{ .device = eq, .value = .{} } }));
-    _ = try h.undo(gpa, &p);
-    try testing.expectEqual(@as(u8, 0), p.tracks.items[loc.track].devices.items[loc.device].tune.key);
-}
-
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
@@ -1846,4 +2027,126 @@ test "M4 mixer: groups nest without cycles, returns take sends, removal cleans u
     var c = try p.clone(gpa);
     defer c.deinit(gpa);
     try std.testing.expectEqual(TrackRole.group, c.tracks.items[0].role);
+}
+
+test "main track: one per project, kept last, cannot be removed, grouped or send" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const m = try ensureMain(&p, gpa);
+    try std.testing.expectEqual(m, try ensureMain(&p, gpa));
+    const a = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const r = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("R"), .index = 99 } })).created;
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    try std.testing.expectEqual(a, p.tracks.items[0].id);
+    try std.testing.expectEqual(m, p.tracks.items[2].id);
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .remove_track = .{ .track = m } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .move_track = .{ .track = m, .index = 0 } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_track_role = .{ .track = m, .role = .normal } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_track_role = .{ .track = a, .role = .main } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_send = .{ .track = m, .target = r, .db = 0 } }));
+    _ = try p.apply(gpa, .{ .move_track = .{ .track = a, .index = 9 } });
+    try std.testing.expectEqual(m, p.tracks.items[2].id);
+    // devices and gain like any track
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = m, .kind = .eq } });
+    _ = try p.apply(gpa, .{ .set_track_gain = .{ .track = m, .db = -3 } });
+    try std.testing.expectEqual(@as(usize, 1), p.tracks.items[2].devices.items.len);
+}
+
+// ---- M5 FX
+test "M5 FX: add with defaults, set params (clamped), sidechain, goodizer is one undo step" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t1 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Bass") } }, 0)).created;
+    const t2 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Kick") } }, 0)).created;
+    const c = (try h.do(gpa, &p, .{ .add_device = .{ .track = t1, .kind = .compressor } }, 0)).created;
+    const d = p.tracks.items[0].devices.items[0];
+    try testing.expectEqual(@as(f32, -18), d.fx[fx.comp.threshold]);
+    _ = try h.do(gpa, &p, .{ .set_fx_param = .{ .device = c, .param = fx.comp.ratio, .value = 1000 } }, 0);
+    try testing.expectEqual(@as(f32, 100), p.tracks.items[0].devices.items[0].fx[fx.comp.ratio]);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_fx_param = .{ .device = c, .param = 9, .value = 0 } }));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_fx_param = .{ .device = c, .param = 0, .value = std.math.nan(f32) } }));
+    try testing.expect(p.paramExists(.{ .owner = c, .param = fx.comp.mix }));
+    try testing.expect(!p.paramExists(.{ .owner = c, .param = 9 }));
+    _ = try h.do(gpa, &p, .{ .set_sidechain = .{ .device = c, .track = t2 } }, 0);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_sidechain = .{ .device = c, .track = t1 } }));
+    _ = try h.do(gpa, &p, .{ .remove_track = .{ .track = t2 } }, 0);
+    try testing.expectEqual(none, p.tracks.items[0].devices.items[0].sidechain);
+    const n_undo = h.undo_stack.items.len;
+    const mac = (try h.do(gpa, &p, .{ .add_goodizer = .{ .track = t1 } }, 0)).created;
+    try testing.expectEqual(n_undo + 1, h.undo_stack.items.len);
+    const t = &p.tracks.items[0];
+    try testing.expectEqual(@as(usize, 5), t.devices.items.len);
+    try testing.expectEqual(DeviceKind.multiband, t.devices.items[1].kind);
+    try testing.expectEqual(DeviceKind.limiter, t.devices.items[4].kind);
+    try testing.expectEqual(@as(usize, 7), t.routes.items.len);
+    try testing.expectEqual(mac, t.modulators.items[0].id);
+    try testing.expect(try h.undo(gpa, &p));
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].devices.items.len);
+}
+
+test "M5 MIDI: batch note commands are one undo step; quantise, legato, validation" {
+    const gpa = testing.allocator;
+    const q = time.ticks_per_quarter;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("K"), .kind = .midi } }, 0)).created;
+    const c = (try h.do(gpa, &p, .{ .add_midi_clip = .{ .track = t, .start = 4 * q, .length = 8 * q } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .trim_midi_clip = .{ .clip = c, .start = 4 * q, .length = 8 * q, .offset = q / 8 } }, 0); // content origin off the grid
+    const news = [_]NewNote{
+        .{ .tick = q / 8 + q / 10, .length = q / 2, .key = 60 },
+        .{ .tick = q / 8 + q + q / 3, .length = q / 4, .key = 64, .velocity = 1 },
+        .{ .tick = q / 8 + 3 * q, .length = q / 4, .key = 67 },
+    };
+    const first = (try h.do(gpa, &p, .{ .add_notes = .{ .clip = c, .notes = &news } }, 0)).created;
+    const tr = &p.tracks.items[0];
+    try testing.expectEqual(@as(usize, 3), tr.notes.items.len);
+    const ids = [_]Id{ first, first + 1, first + 2 };
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_notes = .{ .clip = c, .notes = &.{.{ .tick = 0, .length = q, .key = 200 }} } }));
+    try testing.expectError(error.NotFound, p.apply(gpa, .{ .remove_notes = .{ .notes = &.{ first, 999_999 } } }));
+    try testing.expectEqual(@as(usize, 3), p.tracks.items[0].notes.items.len); // nothing removed
+
+    // quantise to 1/4 at 100 %: song ticks 4q + q/10 → 4q; 5q + q/3 → 5q; 7q stays
+    _ = try h.do(gpa, &p, .{ .quantize_notes = .{ .notes = &ids, .grid = q } }, 0);
+    try testing.expectEqual(q / 8, p.tracks.items[0].notes.items[0].tick);
+    try testing.expectEqual(q / 8 + q, p.tracks.items[0].notes.items[1].tick);
+    try testing.expectEqual(@as(Tick, q / 2), p.tracks.items[0].notes.items[0].length); // length kept
+    _ = try h.undo(gpa, &p);
+    // 50 %: half way
+    _ = try h.do(gpa, &p, .{ .quantize_notes = .{ .notes = &ids, .grid = q, .strength = 0.5 } }, 0);
+    try testing.expectEqual(q / 8 + q / 20, p.tracks.items[0].notes.items[0].tick);
+    _ = try h.undo(gpa, &p);
+
+    // legato: each lasts until the next start; the last keeps its length
+    _ = try h.do(gpa, &p, .{ .legato_notes = .{ .notes = &ids } }, 0);
+    try testing.expectEqual(news[1].tick - news[0].tick, p.tracks.items[0].notes.items[0].length);
+    try testing.expectEqual(news[2].tick - news[1].tick, p.tracks.items[0].notes.items[1].length);
+    try testing.expectEqual(q / 4, p.tracks.items[0].notes.items[2].length);
+
+    // a drag of the whole selection: one edit_notes
+    const edits = [_]NoteEdit{
+        .{ .note = first, .tick = 0, .length = q, .key = 61, .velocity = 0.5 },
+        .{ .note = first + 2, .tick = 2 * q, .length = q, .key = 68, .velocity = 0.25 },
+    };
+    _ = try h.do(gpa, &p, .{ .edit_notes = .{ .edits = &edits } }, 0);
+    try testing.expectEqual(@as(u8, 61), p.tracks.items[0].notes.items[0].key);
+    try testing.expectEqual(@as(f32, 0.25), p.tracks.items[0].notes.items[2].velocity);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .edit_notes = .{ .edits = &.{.{ .note = first, .tick = -1, .length = q, .key = 1, .velocity = 1 }} } }));
+    _ = try h.do(gpa, &p, .{ .remove_notes = .{ .notes = &ids } }, 0);
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].notes.items.len);
+    for (0..4) |_| try testing.expect(try h.undo(gpa, &p)); // remove, edit, legato, add
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].notes.items.len);
+
+    // the store keeps a copy that outlives the caller's buffer
+    var st: CommandStore = .{};
+    defer st.deinit(gpa);
+    var buf = [_]Id{ 1, 2 };
+    const kept = try st.keep(gpa, .{ .remove_notes = .{ .notes = &buf } });
+    buf[0] = 9;
+    try testing.expectEqual(@as(Id, 1), kept.remove_notes.notes[0]);
 }

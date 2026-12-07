@@ -113,14 +113,35 @@ pub fn sanitize(p: *P.Project) usize {
             fx.name(&d.plugin.uid);
             fx.name(&d.plugin.name);
             fx.name(&d.plugin.state_path);
+            // M5 FX: every param into its spec's range (choices/toggles rounded), the key a track
+            if (P.fxKind(d.kind)) |k| for (core.fx.specs(k), 0..) |sp, i| {
+                const want = if (finite(d.fx[i])) core.fx.clampReal(sp, d.fx[i]) else sp.def;
+                if (want != d.fx[i]) {
+                    fx.n += 1;
+                    d.fx[i] = want;
+                }
+            };
+            if (d.sidechain != P.none and (d.kind != .compressor or p.trackIndex(d.sidechain) == null or d.sidechain == t.id)) {
+                fx.n += 1;
+                d.sidechain = P.none;
+            }
         }
         for (t.lanes.items) |*l| fx.shape(&l.shape);
     }
     // M4 mixer (merged peer state can break what commands guarantee): parents must be groups and
-    // acyclic, returns stay top level, sends go only to returns and never from a return
+    // acyclic, returns stay top level, sends go only to returns and never from a return; one main
+    // track (two peers adding one at once: the later ones become plain tracks), no parent, no sends
+    var seen_main = false;
+    for (p.tracks.items) |*t| if (t.role == .main) {
+        if (seen_main) {
+            t.role = .normal;
+            fx.n += 1;
+        }
+        seen_main = true;
+    };
     for (p.tracks.items) |*t| {
         if (t.parent != P.none) {
-            const ok = t.role != .ret and t.parent != t.id and if (p.trackIndex(t.parent)) |k| p.tracks.items[k].role == .group else false;
+            const ok = t.role != .ret and t.role != .main and t.parent != t.id and if (p.trackIndex(t.parent)) |k| p.tracks.items[k].role == .group else false;
             if (!ok or p.trackDepth(t.id) == 0) {
                 t.parent = P.none;
                 fx.n += 1;
@@ -128,7 +149,7 @@ pub fn sanitize(p: *P.Project) usize {
         }
         for (&t.sends) |*sd| {
             if (sd.target == P.none) continue;
-            const ok = t.role != .ret and if (p.trackIndex(sd.target)) |k| p.tracks.items[k].role == .ret else false;
+            const ok = t.role != .ret and t.role != .main and if (p.trackIndex(sd.target)) |k| p.tracks.items[k].role == .ret else false;
             if (!ok) {
                 sd.* = .{};
                 fx.n += 1;

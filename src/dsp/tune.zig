@@ -56,23 +56,24 @@ pub const Scale = enum(u8) {
     }
 };
 
-/// Device settings from the project model (`core.project.Tune`, M5 block).
-pub fn paramsOf(t: core.project.Tune) Params {
+/// Device settings from the project model: a tune device's `Device.fx` values (real units,
+/// indices `core.fx.tune`).
+pub fn paramsOf(p: *const [core.fx.max_params]f32) Params {
+    const T = core.fx.tune;
     return .{
-        .key = @intCast(@min(t.key, 11)),
-        .scale = @enumFromInt(@intFromEnum(t.scale)),
-        .speed_ms = t.speed_ms,
-        .humanize = t.humanize,
-        .mix = t.mix,
-        .formant = t.formant,
+        .key = @intFromFloat(std.math.clamp(@round(p[T.key]), 0, 11)),
+        .scale = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(p[T.scale]), 0, @as(f32, @floatFromInt(core.fx.scale_names.len - 1)))))),
+        .speed_ms = std.math.clamp(p[T.speed], 0, 400),
+        .humanize = std.math.clamp(p[T.humanize], 0, 1),
+        .mix = std.math.clamp(p[T.mix], 0, 1),
+        .formant = std.math.clamp(p[T.formant], 0, 1),
     };
 }
 
 comptime {
+    // the device's Scale choices are these, in this order
     const a = @typeInfo(Scale).@"enum".fields;
-    const b = @typeInfo(core.project.TuneScale).@"enum".fields;
-    std.debug.assert(a.len == b.len);
-    for (a, b) |x, y| std.debug.assert(std.mem.eql(u8, x.name, y.name) and x.value == y.value);
+    std.debug.assert(a.len == core.fx.scale_names.len);
 }
 
 pub const Params = struct {

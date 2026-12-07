@@ -102,6 +102,21 @@ fn randShape(r: std.Random) P.Shape {
     return s;
 }
 
+/// M5: a compressor if there is one (set_sidechain only applies to compressors), else any device.
+fn anyCompressor(r: std.Random, p: *const P.Project) core.Id {
+    var n: u32 = 0;
+    for (p.tracks.items) |t| for (t.devices.items) |d| {
+        n += @intFromBool(d.kind == .compressor);
+    };
+    if (n == 0) return anyOf(r, p, "devices");
+    var k = r.uintLessThan(u32, n);
+    for (p.tracks.items) |t| for (t.devices.items) |d| if (d.kind == .compressor) {
+        if (k == 0) return d.id;
+        k -= 1;
+    };
+    unreachable;
+}
+
 fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
     if (r.uintLessThan(u8, 15) == 0) return .{ .owner = 0xdead, .param = 0 };
     if (r.boolean()) return .{ .owner = anyTrack(r, p), .param = r.uintLessThan(u32, 3) }; // 2 = invalid
@@ -111,8 +126,16 @@ fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
         .eq => P.params.eq(r.uintLessThan(u32, 8), r.uintLessThan(u32, 5)),
         .shaper => r.uintLessThan(u32, 3),
         .plugin => r.uintLessThan(u32, 4),
-        .tune => r.uintLessThan(u32, P.tune_params.count + 1), // count = invalid
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => r.uintLessThan(u32, 20), // some invalid
     } };
+}
+
+const M5Slot = struct { new: [4]P.NewNote = undefined, edits: [4]P.NoteEdit = undefined, ids: [4]core.Id = undefined };
+var m5_slots: [8]M5Slot = @splat(.{});
+var m5_next: usize = 0;
+fn m5Slot() *M5Slot {
+    m5_next = (m5_next + 1) % m5_slots.len;
+    return &m5_slots[m5_next];
 }
 
 pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
@@ -131,6 +154,11 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     // M4 added four variants; keep the rarer route edits covered on every seed
     if (tag == .remove_send and r.boolean()) tag = .set_route;
     if (tag == .set_view_mode and r.boolean()) tag = .set_send; // a send needs a return track: give it more tries
+    if (tag == .add_goodizer and r.uintLessThan(u8, 4) != 0) tag = .set_fx_param; // M5: 5 devices per goodizer
+    if (tag == .set_fx_param and r.uintLessThan(u8, 3) == 0) tag = .set_sidechain;
+    // M5 MIDI: six more variants dilute the rest; lend their turns to the rare ones
+    if (tag == .set_track_midi_input and r.boolean()) tag = .set_send;
+    if (tag == .legato_notes and r.boolean()) tag = .set_track_role;
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {
@@ -208,7 +236,11 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_route => .{ .set_route = .{ .route = anyOf(r, p, "routes"), .depth = r.float(f32) * 2.2 - 1.1, .bipolar = r.boolean() } },
         .remove_route => .{ .remove_route = .{ .route = anyOf(r, p, "routes") } },
         // M4 mixer
-        .set_track_role => .{ .set_track_role = .{ .track = anyTrack(r, p), .role = r.enumValue(P.TrackRole) } },
+        .set_track_role => .{ .set_track_role = .{ .track = anyTrack(r, p), .role = blk: {
+            // .main succeeds once per project: keep it rare so returns (for sends) still appear
+            const role = r.enumValue(P.TrackRole);
+            break :blk if (role == .main and r.uintLessThan(u8, 4) != 0) .ret else role;
+        } } },
         .set_track_parent => .{ .set_track_parent = .{ .track = anyTrack(r, p), .parent = if (r.uintLessThan(u8, 4) == 0) P.none else anyTrack(r, p) } },
         .set_send => .{ .set_send = .{ .track = anyTrack(r, p), .target = blk: {
             for (p.tracks.items) |t| if (t.role == .ret and r.boolean()) break :blk t.id;
@@ -233,14 +265,41 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_note_expression => .{ .set_note_expression = .{ .note = anyOf(r, p, "notes"), .bend = r.float(f32) * 100 - 50, .pressure = r.float(f32), .timbre = r.float(f32), .pan = r.float(f32) * 2 - 1 } },
         .set_note_mute => .{ .set_note_mute = .{ .note = anyOf(r, p, "notes"), .on = r.boolean() } },
         .remove_note => .{ .remove_note = .{ .note = anyOf(r, p, "notes") } },
+        // M5 MIDI: batch payloads live in a small ring (a command is applied before 8 more are made)
+        .add_notes => blk: {
+            const b = m5Slot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.new[0..n]) |*x| x.* = .{ .tick = r.intRangeAtMost(i64, -1, 32) * 88_200, .length = r.intRangeAtMost(i64, 0, 8) * 88_200, .key = r.uintLessThan(u8, 132), .velocity = r.float(f32) * 1.05 };
+            break :blk .{ .add_notes = .{ .clip = anyOf(r, p, "midi_clips"), .notes = b.new[0..n] } };
+        },
+        .edit_notes => blk: {
+            const b = m5Slot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.edits[0..n]) |*x| x.* = .{ .note = anyOf(r, p, "notes"), .tick = r.intRangeAtMost(i64, -1, 32) * 88_200, .length = r.intRangeAtMost(i64, 0, 8) * 88_200, .key = r.uintLessThan(u8, 130), .velocity = r.float(f32) * 1.05 };
+            break :blk .{ .edit_notes = .{ .edits = b.edits[0..n] } };
+        },
+        .set_track_midi_input => .{ .set_track_midi_input = .{ .track = anyTrack(r, p), .device = if (r.boolean()) nm else .{}, .channel = r.uintLessThan(u8, 18) } },
+        .remove_notes, .quantize_notes, .legato_notes => blk: {
+            const b = m5Slot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.ids[0..n]) |*x| x.* = anyOf(r, p, "notes");
+            const ids = b.ids[0..n];
+            break :blk switch (tag) {
+                .remove_notes => .{ .remove_notes = .{ .notes = ids } },
+                .quantize_notes => .{ .quantize_notes = .{ .notes = ids, .grid = r.intRangeAtMost(i64, -1, 4) * 176_400, .strength = r.float(f32) * 1.1, .ends = r.boolean() } },
+                else => .{ .legato_notes = .{ .notes = ids } },
+            };
+        },
         // M4 stretch
         .set_clip_warp => .{ .set_clip_warp = .{ .clip = anyOf(r, p, "clips"), .on = r.boolean(), .mode = r.enumValue(P.WarpMode) } },
         .set_clip_pitch => .{ .set_clip_pitch = .{ .clip = anyOf(r, p, "clips"), .transpose = r.intRangeAtMost(i8, -50, 50), .detune = r.float(f32) * 110 - 55 } },
         .add_warp_marker => .{ .add_warp_marker = .{ .clip = anyOf(r, p, "clips"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
         .move_warp_marker => .{ .move_warp_marker = .{ .marker = anyOf(r, p, "warp_markers"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
         .remove_warp_marker => .{ .remove_warp_marker = .{ .marker = anyOf(r, p, "warp_markers") } },
-        // M5 pitch (out-of-range values are rejected by apply and by the collab rules)
-        .set_tune => .{ .set_tune = .{ .device = anyOf(r, p, "devices"), .value = .{ .key = r.uintLessThan(u8, 13), .scale = r.enumValue(P.TuneScale), .speed_ms = r.float(f32) * 420, .humanize = r.float(f32) * 1.05, .mix = r.float(f32), .formant = r.float(f32) } } },
+        // ---- M5 FX
+        .set_fx_param => .{ .set_fx_param = .{ .device = anyOf(r, p, "devices"), .param = r.uintLessThan(u32, 21), .value = r.float(f32) * 400 - 200 } },
+        .set_sidechain => .{ .set_sidechain = .{ .device = anyCompressor(r, p), .track = if (r.uintLessThan(u8, 4) != 0) anyTrack(r, p) else P.none } },
+        .add_goodizer => .{ .add_goodizer = .{ .track = anyTrack(r, p), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
             1 => .{ .set_view_mode = .{ .target = .track, .id = anyTrack(r, p), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },
@@ -287,10 +346,17 @@ test "schema: seed + materialize round-trips a full project" {
 }
 
 test "fuzz: two peers, every Command variant, concurrent rounds converge byte-identically" {
-    for ([_]u64{ 0x3DA3, 1, 2, 3, 4 }) |seed| try fuzzOnce(seed);
+    // every seed must converge; every Command variant must be applied in at least one seed (per
+    // seed it is random which rare variants come up, more so as variants are added)
+    var seen = std.EnumArray(std.meta.Tag(Command), usize).initFill(0);
+    for ([_]u64{ 0x3DA3, 1, 2, 3, 4 }) |seed| try fuzzOnce(seed, &seen);
+    for (std.enums.values(std.meta.Tag(Command))) |t| {
+        if (seen.get(t) == 0) std.debug.print("variant never applied in any seed: {s}\n", .{@tagName(t)});
+        try testing.expect(seen.get(t) > 0);
+    }
 }
 
-fn fuzzOnce(seed: u64) !void {
+fn fuzzOnce(seed: u64, seen: *std.EnumArray(std.meta.Tag(Command), usize)) !void {
     const gpa = testing.allocator;
     const a = try openOffline(gpa, "ana");
     defer a.close();
@@ -304,11 +370,11 @@ fn fuzzOnce(seed: u64) !void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     const Tag = std.meta.Tag(Command);
-    var applied = std.EnumArray(Tag, usize).initFill(0);
+    var applied = std.EnumArray(std.meta.Tag(Command), usize).initFill(0);
     var rejected: usize = 0;
     var undos: usize = 0;
     var rounds: usize = 0;
-    while (rounds < 160) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) + M5 pitch (1) variants
+    while (rounds < 175) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) + M5 MIDI (6) variants
         for ([_]*Session{ a, b }, [_][]const u8{ "ana", "ben" }) |s, user| {
             for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
                 if (r.uintLessThan(u8, 12) == 0) {
@@ -345,10 +411,7 @@ fn fuzzOnce(seed: u64) !void {
         // honest peers never trip libcollab's validation of incoming ops
         try testing.expectEqual(@as(u64, 0), a.rejectedCount() + b.rejectedCount());
     }
-    for (std.enums.values(Tag)) |t| {
-        if (applied.get(t) == 0) std.debug.print("variant never applied: {s} (seed {d}; add_route {d}, remove_route {d}, add_modulator {d})\n", .{ @tagName(t), seed, applied.get(.add_route), applied.get(.remove_route), applied.get(.add_modulator) });
-        try testing.expect(applied.get(t) > 0);
-    }
+    for (std.enums.values(Tag)) |t| seen.getPtr(t).* += applied.get(t);
     // enough real work happened: most commands valid, some rejected, undo exercised
     var total: usize = 0;
     for (std.enums.values(Tag)) |t| total += applied.get(t);

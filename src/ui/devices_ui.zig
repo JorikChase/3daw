@@ -15,6 +15,7 @@ const vw = @import("view.zig");
 const shaper = @import("shaper_ui.zig");
 const wg = @import("layout/widgets.zig");
 const panels = @import("layout/panels.zig");
+const fxui = @import("fx_ui.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
@@ -26,8 +27,8 @@ pub fn deviceName(d: *const core.Device) []const u8 {
     return switch (d.kind) {
         .eq => "EQ",
         .shaper => "Shaper",
-        .tune => "Tune",
         .plugin => if (d.plugin.name.len > 0) d.plugin.name.slice() else d.plugin.uid.slice(),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => fxui.kindName(d.kind),
     };
 }
 
@@ -90,7 +91,7 @@ pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
                 .eq => eqBody(v, L, p, tr, sel.dev),
                 .shaper => shaperBody(v, L, p, tr, sel.dev),
                 .plugin => pluginBody(v, L, tr, sel.dev),
-                .tune => @import("tune_ui.zig").body(v, L, tr, sel.dev),
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune => fxBody(v, L, p, tr, sel.dev),
             } else {
                 k.box(.{ .w = .grow, .h = .grow, .pad = .{ .l = 44, .t = 18 } });
                 k.text("No devices on this track: add one above, or with Cmd+K", .{ .face = .sm, .color = t.text_dim });
@@ -151,12 +152,11 @@ fn title(v: *View, tr: *const core.Track) void {
     const track_v = k.fmt("{{\"track\":\"arrangement.track.{d}\"}}", .{tr.id});
     wg.button(k, t, LK.Opts{ .id = "device_panel.add_eq", .tag = .{ .add_eq = tr.id }, .role = "button", .name = "Add EQ", .value = track_v, .actions = "[\"click\"]", .w = .fixed, .wv = 38, .h = .fixed, .hv = 16 }, "+ EQ", false, t.accent);
     wg.button(k, t, LK.Opts{ .id = "device_panel.add_shaper", .tag = .{ .add_shaper = tr.id }, .role = "button", .name = "Add shaper", .value = track_v, .actions = "[\"click\"]", .w = .fixed, .wv = 58, .h = .fixed, .hv = 16 }, "+ Shaper", false, t.accent);
-    wg.button(k, t, LK.Opts{ .id = "device_panel.add_tune", .tag = .{ .add_tune = tr.id }, .role = "button", .name = "Add pitch correction", .value = track_v, .actions = "[\"click\"]", .w = .fixed, .wv = 48, .h = .fixed, .hv = 16 }, "+ Tune", false, t.accent);
     k.leaf(.{ .w = .grow });
     k.text(tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
 }
 
-pub fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, o: LK.Opts) []const u8 {
+fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, o: LK.Opts) []const u8 {
     const k = &v.lk;
     const did = k.fmt("device_panel.device.{d}", .{d.id});
     var opts = o;
@@ -458,6 +458,14 @@ fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Devic
         const start = v.param_scroll * rows;
         k.textOpts(k.fmt("{d}-{d} of {d} (scroll)", .{ start + 1, @min(n, start + page), n }), .{ .face = .micro, .color = t.text_dim }, .{ .floating = .{ .parent_anchor = .{ 0, 1 }, .self_anchor = .{ 0, 1 }, .offset = .{ 12, -1 } } });
     }
+}
+
+// ------------------------------------------------------------------ M5 FX
+
+fn fxBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device) void {
+    const did = deviceBox(v, tr, dev, .{ .w = .grow, .h = .grow, .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 12 });
+    defer v.lk.end();
+    fxui.body(v, L, p, tr, dev, did);
 }
 
 // ------------------------------------------------------------------ M4 stretch: clip warp bar

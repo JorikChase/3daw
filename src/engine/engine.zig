@@ -120,6 +120,8 @@ const Rt = struct {
     cmds: core.rt.Spsc(TransportCmd, 256) = .{},
     meters: core.rt.Spsc(MeterMsg, meter_ring) = .{},
     rec_ring: *record.Ring,
+    /// M5 MIDI: piano-roll audition notes (UI thread → audio thread).
+    audition: graph.midi.Ring = .{},
     // recording (audio thread only)
     recording: bool = false,
     take: u32 = 0,
@@ -200,6 +202,8 @@ pub const Engine = struct {
         errdefer gpa.destroy(pv0);
         pv0.* = .{ .ch = .{ &.{}, &.{} }, .gain = 0 };
         e.rt.* = .{ .renderer = renderer, .graph = g0, .rec_ring = e.rec_ring, .preview = pv0 };
+        renderer.audition_in = &e.rt.audition; // M5 MIDI
+        renderer.host_per_sample = hostPerSample(sr);
         @memset(std.mem.sliceAsBytes(&e.rt.in_bufs), 0);
         @memset(std.mem.sliceAsBytes(&e.rt.out), 0);
         @memset(&e.rt.zeros, 0);
@@ -278,12 +282,6 @@ pub const Engine = struct {
     }
 
     /// Graph-wide plugin latency of the last published graph (samples).
-    /// M5 pitch: live detected / corrected pitch of a tune device (null when not in the graph).
-    pub fn tuneReadout(e: *const Engine, device: core.Id) ?graph.TuneBox.Readout {
-        const b = e.slots.tunes.find(device) orelse return null;
-        return b.readout();
-    }
-
     pub fn latency(e: *const Engine) u32 {
         return e.published_latency;
     }
@@ -478,16 +476,51 @@ pub const Engine = struct {
     pub fn processCycle(e: *Engine, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
         cycle(e.rt, inputs, out_l, out_r);
     }
+
+    // ---- M5 MIDI
+    /// Like `processCycle` for a block whose first sample plays at host time `host` (tests of
+    /// timestamped live input; the device callback passes CoreAudio's output time).
+    pub fn processCycleAt(e: *Engine, host: u64, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
+        e.rt.renderer.block_host = host;
+        cycle(e.rt, inputs, out_l, out_r);
+        e.rt.renderer.block_host = 0;
+    }
+
+    /// Host units (mach_absolute_time) per sample at this engine's rate.
+    pub fn hostUnitsPerSample(e: *const Engine) f64 {
+        return e.rt.renderer.host_per_sample;
+    }
+
+    /// Plays (`on`) or releases a note on `track`'s instrument now, whether or not it is armed
+    /// (piano-roll audition). Main thread. False if the queue is full.
+    pub fn audition(e: *Engine, track: core.Id, key: u8, velocity: f32, on: bool) bool {
+        const v: u8 = @intFromFloat(std.math.clamp(@round(velocity * 127), 1, 127));
+        return e.rt.audition.push(.{ .bytes = .{ if (on) 0x90 else 0x80, key & 0x7f, if (on) v else 0 }, .len = 3, .track = track });
+    }
+    // ---- end M5 MIDI
 };
 
 fn m_max(a: *[2]f32, b: [2]f32) void {
     a.* = .{ @max(a[0], b[0]), @max(a[1], b[1]) };
 }
 
+const MachTimebase = extern struct { numer: u32, denom: u32 };
+extern "c" fn mach_timebase_info(info: *MachTimebase) c_int;
+
+/// M5 MIDI: mach_absolute_time units per sample.
+fn hostPerSample(sr: f64) f64 {
+    var tb: MachTimebase = .{ .numer = 1, .denom = 1 };
+    if (mach_timebase_info(&tb) != 0 or tb.numer == 0) return 1e9 / sr;
+    return 1e9 / sr * @as(f64, @floatFromInt(tb.denom)) / @as(f64, @floatFromInt(tb.numer));
+}
+
 fn cycle(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
     var off: usize = 0;
+    const host0 = rt.renderer.block_host; // M5 MIDI: each chunk's own start time
+    defer rt.renderer.block_host = host0;
     while (off < out_l.len) {
         const n = @min(max_block, out_l.len - off);
+        if (host0 != 0) rt.renderer.block_host = host0 + @as(u64, @intFromFloat(@as(f64, @floatFromInt(off)) * rt.renderer.host_per_sample));
         var ins: [max_inputs][]const f32 = undefined;
         const ni = @min(inputs.len, max_inputs);
         for (0..ni) |k| ins[k] = inputs[k][off..][0..n];
@@ -663,6 +696,8 @@ fn ioProc(
 
     const l = rt.out[0][0..n];
     const r = rt.out[1][0..n];
+    // M5 MIDI: when this buffer plays, for timestamped live MIDI (kAudioTimeStampHostTimeValid)
+    rt.renderer.block_host = if (out_time.mFlags & 2 != 0) out_time.mHostTime else 0;
     cycle(rt, ins[0..ni], l, r);
 
     const ceil = rt.ceiling;

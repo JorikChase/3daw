@@ -41,4 +41,5 @@ test {
     _ = coremidi;
     _ = engine;
     _ = @import("tests.zig");
+    _ = @import("fx_tests.zig"); // M5 FX
 }

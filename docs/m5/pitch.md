@@ -10,7 +10,7 @@ Goal: a realtime pitch-correction device in the rack. It detects the pitch of a 
 |---|---|---|---|
 | 1 | Detection: pYIN from the papers, realtime, with a voiced/unvoiced decision | `src/dsp/pyin.zig` | done |
 | 2 | Correction (key/scale/chromatic/forced note, speed, humanize) and shifting (PSOLA with formant control); compare against `dsp.stretch` | `src/dsp/tune.zig` | done |
-| 3 | Device: model + `set_tune`, automation/modulation addresses, engine (state pool, PDC latency, overrides), live readout, panel, ⌘K, MCP, project file v5, collab rules | `core/project.zig` (`// ---- M5 pitch`), `engine/{graph,render,automation,engine}.zig`, `ui/tune_ui.zig`, `app/{app,palette}.zig`, `mcp/codec.zig`, `io/project_file.zig`, `collab/{schema,tests}.zig` | done |
+| 3 | Device: an M5 FX kind (`DeviceKind.tune`, param table `core.fx.tune`, `set_fx_param`), run by `engine/fx.zig` (FxBox, latency for PDC, automation/modulation), live readout through the FX meter slots, generic FX panel + readout row, ⌘K | `core/fx.zig`, `core/project.zig`, `engine/fx.zig`, `ui/{fx_ui,tune_ui}.zig`, `app/palette.zig` | done (rebased onto the FX suite's model 2026-12-07) |
 | 4 | Golden tests: +30 c sine on pitch at speed 0, vibrato flattened, unvoiced input unchanged | `src/dsp/tune.zig`, `src/engine/tests.zig` | done |
 | — | MIDI-note target from a sidechain / MIDI track | `Params.target_note` exists in the DSP | not wired (gap) |
 
@@ -62,33 +62,37 @@ Changes for realtime use:
 
 ## Model, engine, UI, files
 
-**Core.** The M5 pitch block holds these:
-- `DeviceKind.tune` and `Device.tune: Tune{ key u8 0..11, scale TuneScale, speed_ms 0..400, humanize 0..1, mix 0..1, formant 0..1 }`.
-- Command `set_tune{ device, value }`, validated by `Tune.valid()`.
+The device uses the M5 FX suite's model end to end. There is one way to store, address, run and draw built-in device params.
 
-**Parameters.** `tune_params` numbers the device's parameters 0..5 (key, scale, speed, humanize, mix, formant), so `ParamAddr{ device, n }` works for automation, modulators, MCP and collaborators (D51/D52).
-- `tune_params.toReal/fromReal/format/steps` is the single mapping. Key and scale are steps, and speed uses a square law (400·v² ms).
-- The engine, the UI and the app all call that mapping.
+**Core.**
+- `DeviceKind.tune`, and `fxKind(.tune) = .tune`.
+- The params live in `Device.fx` as real values. Indices are in `core.fx.tune`:
 
-**Engine:**
-- `graph.TuneBox` holds the persistent `dsp.tune.Tune` per device id. `TunePool` sits in `SlotMap`, like shaper boxes.
-- `Link.tune` and `Track.tunes` carry the device in the graph.
-- The renderer runs the device inside `runChain`, also while the transport is stopped, so live input is monitored.
-- Automated or modulated settings are applied on the 32-sample grid through `TrackState.tune_ovr`.
-- The audio thread publishes the readout (detected Hz, corrected Hz, target note) as atomics. `Engine.tuneReadout(device)` reads them.
+| # | Param | Range |
+|---|---|---|
+| 0 | Key | choice C … B |
+| 1 | Scale | choice: Chromatic, Major, Minor, Harmonic minor, Dorian, Mixolydian, Major pentatonic, Minor pentatonic, Blues |
+| 2 | Retune speed | 0–400 ms, linear |
+| 3 | Humanize | 0–1 |
+| 4 | Mix | 0–1 |
+| 5 | Formant | 0–1 |
 
-**UI** (`ui/tune_ui.zig`):
-- A "+ Tune" button on the device bar.
-- Six sliders, which record automation through the usual gesture path.
-- A live readout: detected Hz with note and cents, corrected Hz, and the latency.
-- A ±100-cent meter with a detected and a corrected marker. The values are redrawn every frame and nothing is animated (D36).
-- ⌘K finds "Tune" (also when you type "autotune", "pitch", "vocal" …).
+- Edits go through `set_fx_param`. Defaults, clamping, normalised ↔ real and display text all come from the spec table, so automation, modulators, MCP and collaborators address `ParamAddr{ device, i }` like every FX param (D51/D52).
 
-**MCP.** The codec is generic. `device_add {kind:"tune"}` and `tune_set {device, value:{…}}` are tools, and the parameters automate through `auto_lane_add`.
+**Engine** (`engine/fx.zig`):
+- `FxBox.st = .tune`: a heap `dsp.tune.Tune`, pooled per device id.
+- `latencyOf(.tune)` = `dsp.tune.Tune.latencyFor(fs)`, which feeds the FX chain latency and PDC.
+- `process` runs `Tune.process(dsp.tune.paramsOf(params))` with automated or modulated values per chunk.
+- The audio thread writes the readout into the box's three meter slots: detected Hz, corrected Hz, target note. `FxBox.tuneReadout()` decodes them.
 
-**Project file.** v5 adds `devices[].tune`. Older files load without it.
+**UI:**
+- The generic FX panel (`ui/fx_ui.zig`) draws the six param rows (click, drag, wheel, double-click reset; choices cycle).
+- `ui/tune_ui.zig` adds the header readout: detected Hz with note and cents, a ±100-cent meter, and corrected Hz. It reads `Status.fx_gr`, which the app fills for tune devices too. D36: nothing is animated.
+- ⌘K finds "Tune" ("autotune", "pitch", "vocal" …).
 
-**Collab.** Tune fields sync by reflection as `tune.key`, `tune.scale`, …. Range rules cover `tune.key/speed_ms/humanize/mix/formant`. The fuzz generates `set_tune` (160 rounds now).
+**MCP.** `device_add {kind:"tune"}` and `fx_set_param {device, param, value}`. The param list is in `core.fx.mcp_doc`, which is generated from the table.
+
+**Project file and collab.** No changes beyond the FX suite's: `devices[].fx` carries the values and core clamps them on edit and load.
 
 ## Measurements
 
@@ -141,30 +145,23 @@ Rubber Band was not vendored. D18 asked for it only as a starting point, and our
 ## How to try it in the app
 
 1. `zig build run`, select an audio track, then import a vocal: ⌘K → `import /path/to/vocal.wav` (lands at the playhead).
-2. Select the track. In the device panel, click **+ Tune**, or press ⌘K and type "tune".
+2. Select the track and press ⌘K, type "tune", Enter (adds the device to the selected track).
 3. The default is chromatic at speed 0, which gives the hard-tune sound at once. Set **Key** and **Scale** to the song's key (for example A, Minor).
 4. Play. The panel shows the detected pitch with its note and cents, and the corrected pitch, live.
 5. For a natural sound: Speed 30–80 ms, Humanize 0.3–0.6. **Formant** at 0 gives the "chipmunk" colour on large corrections.
-6. To automate, Cmd-click a slider for a lane, or arm AUTO and drag while playing. Over MCP: `device_add {"track":…, "kind":"tune"}`, then `tune_set {"device":…, "value":{"key":9, "scale":"minor", "speed_ms":0}}`.
+6. To automate, Cmd-click a param row for a lane, or arm AUTO and drag while playing. Over MCP: `device_add {"track":…, "kind":"tune"}`, then `fx_set_param {"device":…, "param":1, "value":2}` (Scale = Minor) and `{"param":0, "value":9}` (Key = A).
 7. Live input: arm the track and monitor. The device runs while the transport is stopped, with 32.9 ms of added latency.
 
-## Integrator notes (merging with FX suite / MIDI part 2)
+## Integrator notes
 
-These touch shared files outside the M5 block:
-
-| File | What changed |
-|---|---|
-| `core/project.zig` | `DeviceKind` gains `tune`; `Device.tune`; `Command.set_tune`; one dispatch line; one `paramExists` arm |
-| `io/project_file.zig` | `format_version` 4 → **5**. If another branch also bumps it, take the higher number and keep both sets of fields (all have defaults). The "unsupported version" test uses version 6 |
-| `engine/graph.zig` | `Link.tune`; `Track.tunes`; `Graph.tune_boxes`; `SlotMap.tunes`; chain compile arm; PDC loop; `resolve` arm; the M5 block after `CompileError` |
-| `engine/automation.zig` | six `Field` values plus `Kind.tune` |
-| `engine/render.zig` | `tune_ovr`; one `runChain` arm; two lines in `refreshOverrides` |
-| `ui` | `params_ui.Field` gains the same six values; `view.Target` gains `tune_param`/`add_tune`; `Drag.tune_param`; `Status.tunes` + `TuneReadout`; `devices_ui` arms and the "+ Tune" button |
-| `app` | `liveTunes`; describe/format/base arms; palette `Device.tune` |
-| `mcp/codec.zig` | name override `set_tune → tune_set` |
-| `collab` | five schema `Limit` rows; the fuzz `set_tune` generator; fuzz rounds 140 → 160 (a new variant shifted seeds so `set_send` went unapplied on one seed at 140) |
-
-Any new `DeviceKind` from another branch needs an arm in the same switch sites. The compiler lists them all.
+- Merged with main at e9f2d4d (FX suite, MIDI part 2, main track). On merge, the first version's parallel system was dropped: `Device.tune`, `set_tune`, `tune_params`, its own TuneBox/pool, automation fields, project file v5, collab rows and the `tune_set` tool. Tune is now one more FX kind.
+- Changes in FX-suite code:
+  - `core/fx.zig`: `Kind.tune`, the `tune` index struct, `key_names`, `scale_names`, `tune_specs`, one `specs` arm.
+  - `engine/fx.zig`: `State.tune` (create, free), `latencyOf` and `process` arms, `FxBox.tuneReadout`, a doc line on the meter slots.
+  - `ui/fx_ui.zig`: `kindName` arm, and one line in the header that calls `tune_ui.readout`.
+  - `.tune` was added to the FX kind lists in `graph.zig`, `params_ui.zig`, `devices_ui.zig`, `app.zig` (including `fxGr`), `project_file.zig` and `collab/tests.zig`.
+  - `palette.zig`: `Device.tune = 9`, plus an entry.
+- No new commands and no file-format bump.
 
 ## Gaps
 
@@ -180,6 +177,6 @@ Any new `DeviceKind` from another branch needs an arm in the same switch sites. 
 - **A21** D18 is refined: the pitch-correction device uses our own Zig DSP from the start: realtime pYIN detection and TD-PSOLA shifting with formant control. Rubber Band is not vendored. Our own code measures better for this job: 33 ms latency against 74 ms; ratio changes per frame; formants preserved; unvoiced pass-through. `dsp.stretch`'s phase vocoder stays for clip transpose.
 - **A22** The device is named "Tune" in the UI and ⌘K ("hard-tune pitch correction" in descriptions, D6).
 - **A23** Latency is fixed at ceil(2.3·fs/70 Hz)+2 samples (32.9 ms at 48 kHz) and reported for PDC. A voice-range setting that trades low-note coverage for latency is a later option.
-- **A24** Parameters and ranges: key 0–11; scale ∈ {chromatic, major, minor, harmonic minor, dorian, mixolydian, major pentatonic, minor pentatonic, blues}; speed 0–400 ms (square-law normalisation); humanize 0–1 (up to +300 ms on held notes); mix 0–1; formant 0–1. Note hysteresis is 0.15 st. Correction is clamped to ±4 st.
+- **A24** Parameters (an FX param table): Key (choice C…B), Scale (9 choices: chromatic, major, minor, harmonic minor, dorian, mixolydian, major/minor pentatonic, blues), Retune speed 0–400 ms (linear), Humanize 0–1 (up to +300 ms on held notes), Mix 0–1, Formant 0–1. Note hysteresis is 0.15 st. Correction is clamped to ±4 st.
 - **A25** The device runs while the transport is stopped, so armed live input is corrected while monitoring, like EQ (shapers stop with the transport).
-- **A26** Project file v5 carries `Device.tune`.
+- **A26** The device is an M5 FX kind: no own command, no file-format change. Its live readout reuses the FX meter slots (detected Hz, corrected Hz, note).

@@ -92,8 +92,12 @@ pub const Counts = struct {
     plugin_states: usize = 0,
     /// Plug-in states that could not be decoded (plug-in added with its defaults).
     plugin_state_errors: usize = 0,
-    /// VST2 plug-ins on audio tracks (3DAW hosts VST3, AU and CLAP).
+    /// VST2 plug-ins with no installed VST3/AU of the same name (3DAW hosts VST3, AU and CLAP).
     vst2_plugins: usize = 0,
+    /// VST2 plug-ins loaded as the installed VST3/AU of the same name ...
+    vst2_replaced: usize = 0,
+    /// ... of which without their settings (parameter-list presets, AU targets).
+    vst2_defaults: usize = 0,
     automated_params: usize = 0,
     tempo_automated: bool = false,
     media_copied: usize = 0,
@@ -102,6 +106,28 @@ pub const Counts = struct {
     media_missing: usize = 0,
     /// Distinct samples found but in a format we do not convert (placeholder media registered).
     media_unsupported: usize = 0,
+    // ---- M5 MIDI
+    /// Core MIDI clips created (a looped Live clip becomes one per pass).
+    midi_clips_created: usize = 0,
+    /// Arrangement MIDI clips found on MIDI tracks.
+    arrangement_midi_clips: usize = 0,
+    notes_imported: usize = 0,
+    /// Notes Live has switched off (imported muted).
+    notes_disabled: usize = 0,
+    /// Notes with a play chance below 100 % (imported as always playing).
+    notes_probability: usize = 0,
+    /// Notes with a velocity range (imported at their base velocity).
+    notes_velocity_deviation: usize = 0,
+    /// MIDI clips with per-note expression envelopes (MPE; not imported).
+    midi_expression_clips: usize = 0,
+    /// VST3/AU instruments put in a MIDI track's instrument slot (also in `plugins_imported`).
+    instruments_imported: usize = 0,
+    instrument_states: usize = 0,
+    /// MIDI tracks whose instrument is a Live built-in (Simpler, racks, ...): imported without one.
+    builtin_instruments: usize = 0,
+    /// MIDI tracks with no instrument at all.
+    midi_tracks_no_instrument: usize = 0,
+    // ---- end M5 MIDI
 };
 
 pub const Missing = struct {
@@ -158,7 +184,11 @@ pub const MediaMode = enum {
     locate_only,
 };
 
-pub const Options = struct { media: MediaMode = .copy };
+/// An installed plug-in (from the app's catalog): lets a VST2 device in the set load as the
+/// same plug-in's VST3 or AU (3DAW does not host VST2).
+pub const Installed = struct { format: core.project.PluginFormat, uid: []const u8, name: []const u8 };
+
+pub const Options = struct { media: MediaMode = .copy, installed: []const Installed = &.{} };
 
 /// Import `als_path` into a new project whose folder is `project_dir` (created if needed;
 /// relative paths are against the cwd). Caller owns the result (`Result.deinit`).
@@ -378,6 +408,24 @@ const ClipX = struct {
     fades: bool = false,
     /// (seconds in the sample, beats in the clip)
     markers: std.ArrayList([2]f64) = .empty,
+    // M5 MIDI
+    midi: bool = false,
+    notes: std.ArrayList(NoteX) = .empty,
+    /// First note of the `KeyTrack` being read (its `MidiKey` comes after its notes).
+    kt_first: usize = 0,
+    /// Per-note expression lists (MPE envelopes).
+    note_expr: usize = 0,
+};
+
+/// M5 MIDI: a `MidiNoteEvent` (content beats, Live velocity 1..127).
+const NoteX = struct {
+    t: f64,
+    dur: f64,
+    vel: f64,
+    key: i64 = -1,
+    prob: f64 = 1,
+    vdev: f64 = 0,
+    on: bool = true,
 };
 
 const TrackKind = enum { audio, midi, group, ret, other };
@@ -414,6 +462,8 @@ const SetX = struct {
     sends_pre: std.ArrayList(bool) = .empty,
     /// Main-track envelopes: (pointee id, points after the default event)
     main_envs: std.ArrayList(struct { []const u8, usize }) = .empty,
+    /// Live's Main (master) track: volume, pan and its device chain.
+    main: TrackX = .{ .kind = .other },
 };
 
 fn eqPath(s: []const []const u8, base: usize, comptime path: []const []const u8) bool {
@@ -519,6 +569,8 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         clip_depth = L;
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "MainSequencer", "ClipTimeable", "ArrangerAutomation", "Events", "MidiClip" })) {
                         counts.midi_clips += 1;
+                        clip = .{ .time = fnum(t.attr("Time")), .midi = true }; // M5 MIDI
+                        clip_depth = L;
                     } else if (L == 11 and eqPath(s[0..10], 4, &.{ "DeviceChain", "MainSequencer", "ClipSlotList", "ClipSlot", "ClipSlot", "Value" })) {
                         counts.session_clips += 1;
                         if (std.mem.eql(u8, t.name, "MidiClip")) counts.midi_clips += 1;
@@ -539,7 +591,15 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
 
                 if (std.mem.eql(u8, s[2], "MainTrack") or std.mem.eql(u8, s[2], "MasterTrack")) {
                     main_base = 3;
-                    if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Tempo", "Manual" })) {
+                    if (dev) |*d| {
+                        if (L > dev_depth) plug.field(d, s[dev_depth..], val, x.text());
+                        continue;
+                    }
+                    if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Volume", "Manual" })) {
+                        set.main.volume = fnum(val);
+                    } else if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Pan", "Manual" })) {
+                        set.main.pan = fnum(val);
+                    } else if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Tempo", "Manual" })) {
                         set.tempo = fnum(val);
                     } else if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Tempo", "AutomationTarget" })) {
                         set.tempo_target = t.attr("Id") orelse "";
@@ -547,6 +607,8 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         set.time_sig = inum(val);
                     } else if (L == 7 and eqPath(s[0..6], 3, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
                         counts.devices += 1;
+                        dev = .{ .tag = t.name };
+                        dev_depth = L;
                     } else if (eqPath(s, 3, &.{ "AutomationEnvelopes", "Envelopes", "AutomationEnvelope" })) {
                         env_depth = L;
                         env_points = 0;
@@ -567,7 +629,11 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     var d = dev.?;
                     d.name = try decode(ar, d.name);
                     d.user_name = try decode(ar, d.user_name);
-                    if (track) |*tr| try tr.devices.append(ar, d);
+                    if (track) |*tr| {
+                        try tr.devices.append(ar, d);
+                    } else if (std.mem.eql(u8, stack.items[2], "MainTrack") or std.mem.eql(u8, stack.items[2], "MasterTrack")) {
+                        try set.main.devices.append(ar, d);
+                    }
                     dev = null;
                     dev_depth = 0;
                 }
@@ -637,6 +703,24 @@ fn clipField(ar: std.mem.Allocator, c: *ClipX, s: []const []const u8, d: usize, 
         try c.markers.append(ar, .{ fnum(t.attr("SecTime")), fnum(t.attr("BeatTime")) });
     } else if (eqPath(s, d, &.{ "Envelopes", "Envelopes", "ClipEnvelope" })) {
         counts.clip_envelopes += 1;
+    } else if (c.midi) {
+        // ---- M5 MIDI: Notes/KeyTracks/KeyTrack/{Notes/MidiNoteEvent…, MidiKey}
+        if (eqPath(s, d, &.{ "Notes", "KeyTracks", "KeyTrack" })) {
+            c.kt_first = c.notes.items.len;
+        } else if (eqPath(s, d, &.{ "Notes", "KeyTracks", "KeyTrack", "Notes", "MidiNoteEvent" })) {
+            try c.notes.append(ar, .{
+                .t = fnum(t.attr("Time")),
+                .dur = fnum(t.attr("Duration")),
+                .vel = fnum(t.attr("Velocity")),
+                .prob = if (t.attr("Probability")) |v| fnum(v) else 1,
+                .vdev = fnum(t.attr("VelocityDeviation")),
+                .on = !std.mem.eql(u8, t.attr("IsEnabled") orelse "true", "false"),
+            });
+        } else if (eqPath(s, d, &.{ "Notes", "KeyTracks", "KeyTrack", "MidiKey" })) {
+            for (c.notes.items[@min(c.kt_first, c.notes.items.len)..]) |*n| n.key = inum(val);
+        } else if (s.len == d + 4 and eqPath(s[0 .. d + 3], d, &.{ "Notes", "PerNoteEventStore", "EventLists" })) {
+            c.note_expr += 1;
+        }
     }
 }
 
@@ -755,7 +839,10 @@ const Builder = struct {
                     try b.audioTrack(tr, tempo);
                     id.* = b.p.tracks.items[b.p.tracks.items.len - 1].id;
                 },
-                .midi => counts.midi_tracks += 1,
+                .midi => {
+                    counts.midi_tracks += 1;
+                    id.* = try b.midiTrack(tr); // M5 MIDI
+                },
                 .group => {
                     counts.group_tracks += 1;
                     id.* = try b.busTrack(tr, .group);
@@ -768,6 +855,7 @@ const Builder = struct {
             }
         }
         try b.mixer(set, ids);
+        try b.mainTrack(&set.main);
         b.report.missing = b.missing.items;
         b.report.plugins = b.plugins.items;
         const sk = try b.ar.alloc(struct { []const u8, usize }, b.skipped.count());
@@ -786,7 +874,7 @@ const Builder = struct {
         if (c.tempo_automated) try b.line("tempo automation ignored; constant {d} BPM", .{b.report.tempo_bpm});
         if (c.groups_imported > 0) try b.line("{d} group tracks imported ({d} tracks inside them)", .{ c.groups_imported, c.grouped_tracks });
         if (c.returns_imported > 0) try b.line("{d} return tracks imported, {d} sends", .{ c.returns_imported, c.sends_imported });
-        if (c.active_sends > c.sends_imported) try b.line("{d} active sends not imported (from MIDI tracks, between returns, or switched off)", .{c.active_sends - c.sends_imported});
+        if (c.active_sends > c.sends_imported) try b.line("{d} active sends not imported (between returns, or switched off)", .{c.active_sends - c.sends_imported});
         if (c.eq8_imported > 0) try b.line("{d} EQ Eight devices imported as 3DAW EQs", .{c.eq8_imported});
         if (c.utility_imported > 0) try b.line("{d} Utility devices folded into track gain/pan/mute", .{c.utility_imported});
         if (c.builtins_skipped > 0) {
@@ -797,12 +885,21 @@ const Builder = struct {
             }
             try b.line("{d} Live built-in devices skipped: {s}", .{ c.builtins_skipped, buf.items });
         }
-        if (c.midi_tracks > 0 or c.midi_clips > 0) try b.line("{d} MIDI tracks and {d} MIDI clips skipped", .{ c.midi_tracks, c.midi_clips });
+        // M5 MIDI
+        if (c.midi_tracks > 0) try b.line("{d} MIDI tracks imported: {d} arrangement MIDI clips → {d} clips, {d} notes", .{ c.midi_tracks, c.arrangement_midi_clips, c.midi_clips_created, c.notes_imported });
+        if (c.instruments_imported > 0) try b.line("{d} VST3/AU instruments in instrument slots ({d} with their saved settings)", .{ c.instruments_imported, c.instrument_states });
+        if (c.builtin_instruments > 0) try b.line("{d} MIDI tracks play a Live instrument (Simpler, racks, …): imported without an instrument", .{c.builtin_instruments});
+        if (c.midi_tracks_no_instrument > 0) try b.line("{d} MIDI tracks have no instrument", .{c.midi_tracks_no_instrument});
+        if (c.notes_probability > 0) try b.line("{d} notes with a chance below 100 % imported as always playing", .{c.notes_probability});
+        if (c.notes_velocity_deviation > 0) try b.line("{d} notes with a velocity range imported at their base velocity", .{c.notes_velocity_deviation});
+        if (c.notes_disabled > 0) try b.line("{d} deactivated notes imported muted", .{c.notes_disabled});
+        if (c.midi_expression_clips > 0) try b.line("{d} MIDI clips with per-note expression (MPE envelopes) imported without it", .{c.midi_expression_clips});
         if (c.plugins_imported > 0) try b.line("{d} VST3/AU plug-ins added ({d} with their saved settings)", .{ c.plugins_imported, c.plugin_states });
         if (c.plugin_state_errors > 0) try b.line("{d} plug-in states unreadable (plug-in added with its defaults)", .{c.plugin_state_errors});
-        if (c.vst2_plugins > 0) try b.line("{d} VST2 plug-ins skipped (3DAW hosts VST3, AU and CLAP)", .{c.vst2_plugins});
+        if (c.vst2_replaced > 0) try b.line("{d} VST2 plug-ins loaded as their installed VST3/AU ({d} with default settings)", .{ c.vst2_replaced, c.vst2_defaults });
+        if (c.vst2_plugins > 0) try b.line("{d} VST2 plug-ins skipped: not installed as VST3/AU (3DAW does not host VST2)", .{c.vst2_plugins});
         const handled = c.plugins_imported + c.vst2_plugins + c.eq8_imported + c.utility_imported + c.builtins_skipped;
-        if (c.devices > handled) try b.line("{d} other devices skipped (on MIDI tracks or the main track, or plug-ins without an id)", .{c.devices - handled});
+        if (c.devices > handled) try b.line("{d} other devices skipped (on the main track, or plug-ins without an id)", .{c.devices - handled});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
         if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
         if (c.session_clips > 0) try b.line("{d} session clips skipped", .{c.session_clips});
@@ -896,6 +993,17 @@ const Builder = struct {
         return tid;
     }
 
+    /// Live's Main track → our main track (last): volume, pan, plug-ins and mapped built-ins.
+    fn mainTrack(b: *Builder, m: *TrackX) !void {
+        const mid = try core.project.ensureMain(b.p, b.gpa);
+        const db = linToDb(m.volume);
+        if (db != 0) _ = try b.cmd(.{ .set_track_gain = .{ .track = mid, .db = std.math.clamp(db, -150, 24) } });
+        const pan: f32 = @floatCast(std.math.clamp(m.pan, -1, 1));
+        if (pan != 0) _ = try b.cmd(.{ .set_track_pan = .{ .track = mid, .pan = pan } });
+        try b.devices(mid, "Main", m);
+        if (m.devices.items.len > 0 or db != 0) try b.line("Main track: {d:.1} dB, {d} device(s) from Live's Main", .{ db, m.devices.items.len });
+    }
+
     /// Group membership and sends, once every track exists. `ids[i]` = the core track made
     /// for `set.tracks[i]` (null: skipped, e.g. MIDI).
     fn mixer(b: *Builder, set: *const SetX, ids: []const ?core.Id) !void {
@@ -932,7 +1040,32 @@ const Builder = struct {
     /// A track's top-level chain: plug-ins, EQ Eight, Utility; other built-ins are reported.
     fn devices(b: *Builder, tid: core.Id, track_name: []const u8, tr: *const TrackX) !void {
         const counts = &b.report.counts;
-        for (tr.devices.items) |*d| switch (d.bi.kind) {
+        // M5 MIDI: on a MIDI track Live orders MIDI effects → instrument → audio effects. The
+        // first device that is not a MIDI effect is the instrument: a VST3/AU instrument goes in
+        // the instrument slot, a Live one is reported; everything after it is handled as usual.
+        var want_inst = tr.kind == .midi;
+        for (tr.devices.items) |*d| {
+            if (want_inst and !isMidiEffect(d)) {
+                want_inst = false;
+                if (d.format != .none and d.isInstrument() and d.hasId()) {
+                    try b.pluginAs(tid, track_name, d, true);
+                    continue;
+                }
+                if (d.format == .none and d.bi.kind == .none) counts.builtin_instruments += 1 else counts.midi_tracks_no_instrument += 1;
+            }
+            try b.device(tid, track_name, d);
+        }
+        if (want_inst) counts.midi_tracks_no_instrument += 1;
+    }
+
+    /// Live's MIDI effects (built-in `Midi*` devices, Max MIDI effects).
+    fn isMidiEffect(d: *const plug.DevX) bool {
+        return d.format == .none and (std.mem.startsWith(u8, d.tag, "Midi") or std.mem.eql(u8, d.tag, "MxDeviceMidiEffect"));
+    }
+
+    fn device(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX) !void {
+        const counts = &b.report.counts;
+        switch (d.bi.kind) {
             .eq8 => {
                 const bi = &d.bi;
                 const dev = try b.cmd(.{ .add_device = .{ .track = tid, .kind = .eq } });
@@ -944,7 +1077,7 @@ const Builder = struct {
             },
             .utility => {
                 counts.utility_imported += 1;
-                if (!d.on) continue;
+                if (!d.on) return;
                 const bi = &d.bi;
                 const t = b.p.findTrack(tid).?;
                 const db = std.math.clamp(t.gain_db + plug.builtin.utilityDb(bi), -150, 24);
@@ -963,30 +1096,137 @@ const Builder = struct {
                 }
                 gop.value_ptr.* += 1;
             } else try b.plugin(tid, track_name, d),
-        };
+        }
     }
     // ---- end M4 mixer
 
-    fn plugin(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX) !void {
+    // ---- M5 MIDI
+    /// A MIDI track: mixer, instrument + effects, arrangement MIDI clips (loops unrolled like
+    /// audio clips: one core clip per pass, each with the notes that start inside it).
+    fn midiTrack(b: *Builder, tr: *TrackX) !core.Id {
         const counts = &b.report.counts;
-        if (d.format == .vst2) counts.vst2_plugins += 1;
-        if ((d.format != .vst3 and d.format != .au) or !d.hasId()) return;
+        const name = if (tr.name.len > 0) tr.name else tr.user_name;
+        const tid = try b.cmd(.{ .add_track = .{ .name = Name.from(name), .color = liveColor(tr.color), .kind = .midi } });
+        const db = linToDb(tr.volume);
+        if (db != 0) _ = try b.cmd(.{ .set_track_gain = .{ .track = tid, .db = db } });
+        const pan: f32 = @floatCast(std.math.clamp(tr.pan, -1, 1));
+        if (pan != 0) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
+        if (!tr.speaker) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
+        if (tr.solo) _ = try b.cmd(.{ .set_track_solo = .{ .track = tid, .on = true } });
+        try b.devices(tid, name, tr);
+        for (tr.clips.items) |*c| {
+            if (!c.midi) continue;
+            counts.arrangement_midi_clips += 1;
+            if (c.disabled) {
+                counts.disabled_clips += 1;
+                continue;
+            }
+            if (c.note_expr > 0) counts.midi_expression_clips += 1;
+            for (c.notes.items) |n| {
+                if (n.prob < 1) counts.notes_probability += 1;
+                if (n.vdev != 0) counts.notes_velocity_deviation += 1;
+            }
+            // MIDI clip content is always in beats
+            var pos = c.time;
+            var remain = c.cur_end - c.cur_start;
+            var from = c.loop_start + (if (c.loop_on) c.start_rel else 0);
+            const loops = c.loop_on and c.loop_end > c.loop_start;
+            if (loops and remain > (c.loop_end - from) + 1e-9) counts.looped_clips += 1;
+            var passes: usize = 0;
+            while (remain > 1e-9 and passes < 4096) : (passes += 1) {
+                const len = if (loops) @min(remain, c.loop_end - from) else remain;
+                if (!(len > 1e-9)) break;
+                try b.midiPass(tid, c, pos, len, from);
+                pos += len;
+                remain -= len;
+                if (!loops) break;
+                from = c.loop_start;
+            }
+        }
+        return tid;
+    }
+
+    /// One core MIDI clip at `pos` (beats) for `len` beats showing content from beat `from`.
+    fn midiPass(b: *Builder, tid: core.Id, c: *const ClipX, pos: f64, len: f64, from: f64) !void {
+        const counts = &b.report.counts;
+        const start = time.quarters(pos);
+        const length = time.quarters(pos + len) - start;
+        if (length <= 0 or start < 0) return;
+        // content ticks must be ≥ 0: shift the origin when the window starts before beat 0
+        const base = @min(from, 0);
+        const color: ?u32 = if (c.color) |ci| liveColor(ci) else null;
+        const id = try b.cmd(.{ .add_midi_clip = .{ .track = tid, .start = start, .length = length, .name = Name.from(c.name), .color = color } });
+        const off = time.quarters(from - base);
+        if (off != 0) _ = try b.cmd(.{ .trim_midi_clip = .{ .clip = id, .start = start, .length = length, .offset = off } });
+        counts.midi_clips_created += 1;
+        const eps = 1e-9;
+        for (c.notes.items) |n| {
+            if (n.t < from - eps or n.t >= from + len - eps) continue; // Live plays notes that start in the window
+            if (n.key < 0 or n.key > 127) continue;
+            const vel: f32 = @floatCast(std.math.clamp(n.vel / 127, 1.0 / 127.0, 1));
+            const nid = try b.cmd(.{ .add_note = .{ .clip = id, .tick = time.quarters(n.t - base), .length = @max(1, time.quarters(n.dur)), .key = @intCast(n.key), .velocity = vel } });
+            if (!n.on) {
+                _ = try b.cmd(.{ .set_note_mute = .{ .note = nid, .on = true } });
+                counts.notes_disabled += 1;
+            }
+            counts.notes_imported += 1;
+        }
+    }
+    // ---- end M5 MIDI
+
+    fn plugin(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX) !void {
+        return b.pluginAs(tid, track_name, d, false);
+    }
+
+    /// `instrument`: M5 MIDI, into the track's instrument slot (`set_instrument`).
+    fn pluginAs(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX, instrument: bool) !void {
+        const counts = &b.report.counts;
         var ub: [64]u8 = undefined;
-        const uid = plug.uid(d, &ub);
-        const format: core.project.PluginFormat = if (d.format == .vst3) .vst3 else .au;
-        const dev = try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } });
+        var uid: []const u8 = undefined;
+        var format: core.project.PluginFormat = undefined;
+        var blob: ?[]u8 = null;
+        if (d.format == .vst2) {
+            // VST2 → the installed VST3 (else AU) of the same name; a JUCE-built plug-in reads its
+            // VST2 chunk as VST3 component state (same `getStateInformation` data).
+            const sub = b.installedNamed(d.name) orelse {
+                counts.vst2_plugins += 1;
+                return;
+            };
+            format = sub.format;
+            uid = sub.uid;
+            counts.vst2_replaced += 1;
+            if (sub.format == .vst3) {
+                if (plug.vst2Chunk(b.gpa, d) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => null,
+                }) |chunk| {
+                    defer b.gpa.free(chunk);
+                    blob = try plug.juceVst3State(b.gpa, chunk, "");
+                }
+            }
+            if (blob == null) counts.vst2_defaults += 1;
+        } else {
+            if ((d.format != .vst3 and d.format != .au) or !d.hasId()) return;
+            uid = plug.uid(d, &ub);
+            format = if (d.format == .vst3) .vst3 else .au;
+            blob = plug.stateBlob(b.gpa, d) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => blk: {
+                    counts.plugin_state_errors += 1;
+                    break :blk null;
+                },
+            };
+        }
+        const dev = if (instrument)
+            try b.cmd(.{ .set_instrument = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } })
+        else
+            try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } });
+        if (instrument) counts.instruments_imported += 1;
         if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
         counts.plugins_imported += 1;
         if (b.p.findTrack(tid).?.role != .normal) counts.bus_plugins += 1;
 
         var has_state = false;
-        const blob = plug.stateBlob(b.gpa, d) catch |e| switch (e) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => blk: {
-                counts.plugin_state_errors += 1;
-                break :blk null;
-            },
-        };
         if (blob) |bl| {
             defer b.gpa.free(bl);
             // same naming as the app's own saves (plugin_ctl.saveStates)
@@ -1000,9 +1240,22 @@ const Builder = struct {
             }
             _ = try b.cmd(.{ .set_plugin_state = .{ .device = dev, .state_path = Name.from(rel) } });
             counts.plugin_states += 1;
+            if (instrument) counts.instrument_states += 1;
             has_state = true;
         }
         try b.plugins.append(b.ar, .{ .track = track_name, .name = d.displayName(), .format = format, .uid = try b.ar.dupe(u8, uid), .device = dev, .state = has_state });
+    }
+
+    /// Installed VST3 (preferred) or AU whose name matches, ignoring case.
+    fn installedNamed(b: *Builder, name: []const u8) ?Installed {
+        if (name.len == 0) return null;
+        var au: ?Installed = null;
+        for (b.opts.installed) |i| {
+            if (!std.ascii.eqlIgnoreCase(i.name, name)) continue;
+            if (i.format == .vst3) return i;
+            if (i.format == .au and au == null) au = i;
+        }
+        return au;
     }
 
     fn emit(b: *Builder, tid: core.Id, c: *const ClipX, mk: MediaKey, pos0: f64, len0: f64, sec0: f64, k: f64) !void {
@@ -1313,7 +1566,7 @@ test "R10 fixture parses" {
     try testing.expectEqual(@as(usize, 1), c.arrangement_audio_clips);
     try testing.expectEqual(@as(usize, 1), c.take_lane_clips);
     try testing.expectEqual(@as(usize, 0), c.warp_beyond_straight);
-    try testing.expectEqual(@as(usize, 4), r.project.tracks.items.len); // M4: + 2 returns
+    try testing.expectEqual(@as(usize, 5), r.project.tracks.items.len); // M4: + 2 returns, + main
     try testing.expectEqual(core.project.TrackRole.ret, r.project.tracks.items[2].role);
     try testing.expectEqual(core.project.TrackRole.ret, r.project.tracks.items[3].role);
     try testing.expectEqual(@as(usize, 2), c.builtins_skipped); // Reverb, Delay on the returns
@@ -1558,11 +1811,14 @@ test "synthetic set imports to the exact expected project" {
     _ = try want.apply(gpa, .{ .add_warp_marker = .{ .clip = g1, .frame = 48000, .tick = time.quarters(2) } });
     _ = try want.apply(gpa, .{ .add_warp_marker = .{ .clip = g1, .frame = 0, .tick = 0 } });
     _ = try want.apply(gpa, .{ .set_clip_warp = .{ .clip = g1, .on = true, .mode = .beats } });
+    // M5 MIDI: the MIDI track (its one clip is empty: CurrentStart = CurrentEnd)
+    _ = try want.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .color = liveColor(13), .kind = .midi } });
     // M4: the return track (Reverb, Delay skipped), then membership and the send
     const ret = (try want.apply(gpa, .{ .add_track = .{ .name = Name.from("A-Reverb"), .color = liveColor(13) } })).created;
     _ = try want.apply(gpa, .{ .set_track_role = .{ .track = ret, .role = .ret } });
     _ = try want.apply(gpa, .{ .set_track_parent = .{ .track = t1, .parent = grp } });
     _ = try want.apply(gpa, .{ .set_send = .{ .track = t1, .target = ret, .db = linToDb(0.5) } });
+    _ = try core.project.ensureMain(&want, gpa); // Live's Main track (no devices, 0 dB)
 
     try expectSameProject(&want, &r.project);
     for (want.tracks.items, r.project.tracks.items) |a, b| {
@@ -1654,7 +1910,7 @@ test "M4: EQ Eight, Utility and plug-ins on group and return tracks (hand-built 
     var r = try importAlsBytes(gpa, testing.io, xml, "/nonexistent/Set.als", "unused-not-written.3daw", .{ .media = .locate_only });
     defer r.deinit(gpa);
     const p = &r.project;
-    try testing.expectEqual(@as(usize, 4), p.tracks.items.len);
+    try testing.expectEqual(@as(usize, 5), p.tracks.items.len); // + the main track
     const bus = &p.tracks.items[0];
     const kick = &p.tracks.items[1];
     const ra = &p.tracks.items[2];
@@ -1702,6 +1958,113 @@ test "M4: EQ Eight, Utility and plug-ins on group and return tracks (hand-built 
         saw_width = saw_width or std.mem.indexOf(u8, l, "width/mono not imported") != null;
     }
     try testing.expect(saw_skip and saw_width);
+}
+
+test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)" {
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks>
+        \\<MidiTrack Id="20"><Name><EffectiveName Value="Lead"/></Name><Color Value="2"/>
+        \\  <DeviceChain><Mixer><Volume><Manual Value="0.5"/></Volume><Speaker><Manual Value="true"/></Speaker>
+        \\    <Sends><TrackSendHolder Id="0"><Send><Manual Value="0.5"/></Send><EnabledByUser Value="true"/></TrackSendHolder></Sends></Mixer>
+        \\  <MainSequencer><ClipTimeable><ArrangerAutomation><Events>
+        \\    <MidiClip Id="0" Time="8"><CurrentStart Value="8"/><CurrentEnd Value="14"/>
+        \\      <Loop><LoopStart Value="0"/><LoopEnd Value="4"/><StartRelative Value="1"/><LoopOn Value="true"/></Loop>
+        \\      <Name Value="riff"/><Color Value="5"/><Disabled Value="false"/>
+        \\      <Notes><KeyTracks>
+        \\        <KeyTrack Id="0"><Notes>
+        \\          <MidiNoteEvent Time="0" Duration="0.5" Velocity="127" OffVelocity="64" VelocityDeviation="0" Probability="1" IsEnabled="true" NoteId="1"/>
+        \\          <MidiNoteEvent Time="2" Duration="1" Velocity="63.5" OffVelocity="64" VelocityDeviation="20" Probability="0.5" IsEnabled="true" NoteId="2"/>
+        \\        </Notes><MidiKey Value="60"/></KeyTrack>
+        \\        <KeyTrack Id="1"><Notes>
+        \\          <MidiNoteEvent Time="1.5" Duration="0.25" Velocity="100" OffVelocity="64" IsEnabled="false" NoteId="3"/>
+        \\        </Notes><MidiKey Value="67"/></KeyTrack>
+        \\      </KeyTracks><PerNoteEventStore><EventLists><PerNoteEventList NoteId="3"/></EventLists></PerNoteEventStore></Notes>
+        \\    </MidiClip>
+        \\    <MidiClip Id="1" Time="20"><CurrentStart Value="20"/><CurrentEnd Value="21"/><Disabled Value="true"/></MidiClip>
+        \\  </Events></ArrangerAutomation></ClipTimeable></MainSequencer>
+        \\  <DeviceChain><Devices>
+        \\    <MidiPitcher Id="0"/>
+        \\    <PluginDevice Id="1"><On><Manual Value="true"/></On><PluginDesc><Vst3PluginInfo><Name Value="SynthX"/><DeviceType Value="1"/>
+        \\      <Preset><Vst3Preset><Uid><Fields.0 Value="1"/><Fields.1 Value="2"/><Fields.2 Value="3"/><Fields.3 Value="-1"/></Uid></Vst3Preset></Preset></Vst3PluginInfo></PluginDesc></PluginDevice>
+        \\    <AuPluginDevice Id="2"><On><Manual Value="false"/></On><PluginDesc><AuPluginInfo><Name Value="AUDelay"/>
+        \\      <ComponentType Value="1635083896"/><ComponentSubType Value="1684368505"/><ComponentManufacturer Value="1634758764"/></AuPluginInfo></PluginDesc></AuPluginDevice>
+        \\  </Devices></DeviceChain></DeviceChain></MidiTrack>
+        \\<MidiTrack Id="21"><Name><EffectiveName Value="Sampler"/></Name>
+        \\  <DeviceChain><DeviceChain><Devices><OriginalSimpler Id="0"/><Eq8 Id="1"><On><Manual Value="true"/></On></Eq8></Devices></DeviceChain></DeviceChain></MidiTrack>
+        \\<MidiTrack Id="22"><Name><EffectiveName Value="Empty"/></Name></MidiTrack>
+        \\<ReturnTrack Id="23"><Name><EffectiveName Value="A"/></Name></ReturnTrack>
+        \\</Tracks></LiveSet></Ableton>
+    ;
+    const gpa = testing.allocator;
+    var r = try importAlsBytes(gpa, testing.io, xml, "/nonexistent/Set.als", "unused-not-written.3daw", .{ .media = .locate_only });
+    defer r.deinit(gpa);
+    const p = &r.project;
+    try testing.expectEqual(@as(usize, 5), p.tracks.items.len); // + the main track
+    const lead = &p.tracks.items[0];
+    try testing.expectEqual(core.project.TrackKind.midi, lead.kind);
+    try testing.expectApproxEqAbs(linToDb(0.5), lead.gain_db, 1e-4);
+    // the instrument in the slot (index 0, flagged), the bypassed AU effect after it; MidiPitcher skipped
+    try testing.expectEqual(@as(usize, 2), lead.devices.items.len);
+    try testing.expect(lead.devices.items[0].instrument);
+    try testing.expectEqual(core.project.PluginFormat.vst3, lead.devices.items[0].plugin.format);
+    try testing.expectEqualStrings("SynthX", lead.devices.items[0].plugin.name.slice());
+    try testing.expect(!lead.devices.items[1].instrument);
+    try testing.expect(lead.devices.items[1].bypass);
+    try testing.expectEqualStrings("aufx:dely:appl", lead.devices.items[1].plugin.uid.slice());
+    // the send from a MIDI track now imports
+    try testing.expectEqual(p.tracks.items[3].id, lead.sends[0].target);
+    // loop 0..4 from beat 1, 6 beats long: pass 1 = beats 8..11 (content 1..4), pass 2 = 11..14 (0..3)
+    const q = time.quarters(1);
+    try testing.expectEqual(@as(usize, 2), lead.midi_clips.items.len);
+    const c1 = lead.midi_clips.items[0];
+    const c2 = lead.midi_clips.items[1];
+    try testing.expectEqual(8 * q, c1.start);
+    try testing.expectEqual(3 * q, c1.length);
+    try testing.expectEqual(q, c1.offset);
+    try testing.expectEqual(11 * q, c2.start);
+    try testing.expectEqual(3 * q, c2.length);
+    try testing.expectEqual(@as(core.Tick, 0), c2.offset);
+    try testing.expectEqual(liveColor(5), c1.color);
+    try testing.expectEqualStrings("riff", c2.name.slice());
+    // pass 1: notes at 1.5 (G, muted) and 2 (C, half velocity); pass 2: 0 (C), 1.5 (G), 2 (C)
+    var n1: usize = 0;
+    var n2: usize = 0;
+    for (lead.notes.items) |n| {
+        if (n.clip == c1.id) n1 += 1 else if (n.clip == c2.id) n2 += 1;
+        if (n.key == 67) try testing.expect(n.mute) else try testing.expect(!n.mute);
+        if (n.clip == c1.id and n.key == 60) {
+            try testing.expectEqual(2 * q, n.tick);
+            try testing.expectEqual(q, n.length);
+            try testing.expectApproxEqAbs(@as(f32, 0.5), n.velocity, 1e-6);
+        }
+        if (n.clip == c2.id and n.tick == 0) try testing.expectEqual(@as(f32, 1), n.velocity);
+    }
+    try testing.expectEqual(@as(usize, 2), n1);
+    try testing.expectEqual(@as(usize, 3), n2);
+    // Simpler track: no instrument, EQ Eight kept
+    const smp = &p.tracks.items[1];
+    try testing.expectEqual(core.project.TrackKind.midi, smp.kind);
+    try testing.expectEqual(@as(usize, 1), smp.devices.items.len);
+    try testing.expectEqual(core.project.DeviceKind.eq, smp.devices.items[0].kind);
+    const c = r.report.counts;
+    try testing.expectEqual(@as(usize, 3), c.midi_tracks);
+    try testing.expectEqual(@as(usize, 2), c.arrangement_midi_clips);
+    try testing.expectEqual(@as(usize, 2), c.midi_clips_created);
+    try testing.expectEqual(@as(usize, 5), c.notes_imported);
+    try testing.expectEqual(@as(usize, 2), c.notes_disabled);
+    try testing.expectEqual(@as(usize, 1), c.notes_probability);
+    try testing.expectEqual(@as(usize, 1), c.notes_velocity_deviation);
+    try testing.expectEqual(@as(usize, 1), c.midi_expression_clips);
+    try testing.expectEqual(@as(usize, 1), c.disabled_clips);
+    try testing.expectEqual(@as(usize, 1), c.looped_clips);
+    try testing.expectEqual(@as(usize, 1), c.instruments_imported);
+    try testing.expectEqual(@as(usize, 2), c.plugins_imported);
+    try testing.expectEqual(@as(usize, 1), c.builtin_instruments);
+    try testing.expectEqual(@as(usize, 1), c.midi_tracks_no_instrument);
+    try testing.expectEqual(@as(usize, 1), c.sends_imported);
+    var saw = false;
+    for (r.report.lines) |l| saw = saw or std.mem.indexOf(u8, l, "3 MIDI tracks imported: 2 arrangement MIDI clips → 2 clips, 5 notes") != null;
+    try testing.expect(saw);
 }
 
 test "bent warp markers import warped (M4 stretch) and are reported" {
@@ -1753,11 +2116,10 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
         defer r.deinit(gpa);
         sets += 1;
         const c = r.report.counts;
-        total.plugins_imported += c.plugins_imported;
         total.plugin_states += c.plugin_states;
         total.plugin_state_errors += c.plugin_state_errors;
         total.vst2_plugins += c.vst2_plugins;
-        inline for (.{ "group_tracks", "return_tracks", "groups_imported", "returns_imported", "grouped_tracks", "active_sends", "sends_imported", "eq8_imported", "utility_imported", "builtins_skipped", "bus_plugins", "devices", "audio_tracks", "midi_tracks" }) |f| @field(total, f) += @field(c, f);
+        inline for (.{ "group_tracks", "return_tracks", "groups_imported", "returns_imported", "grouped_tracks", "active_sends", "sends_imported", "eq8_imported", "utility_imported", "builtins_skipped", "bus_plugins", "devices", "audio_tracks", "midi_tracks", "arrangement_midi_clips", "midi_clips_created", "notes_imported", "notes_disabled", "notes_probability", "notes_velocity_deviation", "midi_expression_clips", "instruments_imported", "instrument_states", "builtin_instruments", "midi_tracks_no_instrument", "plugins_imported", "looped_clips", "session_clips" }) |f| @field(total, f) += @field(c, f);
         for (r.report.skipped_builtins) |e| {
             const gop = try skipped.getOrPut(gpa, e[0]);
             if (!gop.found_existing) {
@@ -1788,6 +2150,7 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
     std.debug.print("  warp: {d} arrangement audio clips, {d} warped ({d} bent), {d} core clips, {d} markers; modes beats/tones/texture/re-pitch/complex/pro = {any}; pitched {d} ({d} unwarped, pitch dropped)\n", .{ total.arrangement_audio_clips, total.warped_clips, total.warp_beyond_straight, total.clips_created, total.warp_markers, total.warp_modes, total.pitched_clips, total.pitched_unwarped });
     const T = total;
     std.debug.print("  M4: {d} audio + {d} MIDI tracks; groups {d}/{d} imported holding {d} tracks; returns {d}/{d}; sends {d} of {d} active; plug-ins on groups/returns {d}\n", .{ T.audio_tracks, T.midi_tracks, T.groups_imported, T.group_tracks, T.grouped_tracks, T.returns_imported, T.return_tracks, T.sends_imported, T.active_sends, T.bus_plugins });
+    std.debug.print("  M5 MIDI: {d} MIDI tracks; {d} arrangement MIDI clips → {d} clips, {d} notes ({d} muted, {d} with chance < 100 %, {d} with velocity range); {d} clips with MPE envelopes; instruments {d} ({d} with state), {d} Live instruments, {d} tracks without; {d} session clips skipped\n", .{ T.midi_tracks, T.arrangement_midi_clips, T.midi_clips_created, T.notes_imported, T.notes_disabled, T.notes_probability, T.notes_velocity_deviation, T.midi_expression_clips, T.instruments_imported, T.instrument_states, T.builtin_instruments, T.midi_tracks_no_instrument, T.session_clips });
     std.debug.print("  M4 devices: {d} in chains; EQ Eight {d}, Utility {d} mapped; {d} built-ins skipped:\n", .{ T.devices, T.eq8_imported, T.utility_imported, T.builtins_skipped });
     const Ctx = struct {
         vals: []const usize,

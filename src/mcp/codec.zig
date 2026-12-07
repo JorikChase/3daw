@@ -27,8 +27,6 @@ const name_overrides = .{
     // M4 mixer
     .{ "set_send", "send_set" },
     .{ "remove_send", "send_remove" },
-    // M5 pitch: the pitch-correction device's settings
-    .{ "set_tune", "tune_set" },
     // M3: automation lanes/points are their own nouns (not shaper lanes)
     .{ "add_auto_lane", "auto_lane_add" },
     .{ "set_auto_lane_on", "auto_lane_set_on" },
@@ -49,7 +47,22 @@ const name_overrides = .{
     .{ "add_warp_marker", "warp_marker_add" },
     .{ "move_warp_marker", "warp_marker_move" },
     .{ "remove_warp_marker", "warp_marker_remove" },
+    // M5 FX
+    .{ "set_fx_param", "fx_set_param" },
+    .{ "set_sidechain", "fx_set_sidechain" },
+    .{ "add_goodizer", "goodizer_add" },
+    // M5 MIDI: batch note commands
+    .{ "add_notes", "notes_add" },
+    .{ "edit_notes", "notes_edit" },
+    .{ "remove_notes", "notes_remove" },
+    .{ "quantize_notes", "notes_quantize" },
+    .{ "legato_notes", "notes_legato" },
 };
+
+/// M5 MIDI: a slice payload other than a string (batch note commands).
+fn isListSlice(comptime T: type) bool {
+    return T != []const u8 and @typeInfo(T) == .pointer and @typeInfo(T).pointer.size == .slice;
+}
 
 pub fn commandToolName(comptime field: []const u8) []const u8 {
     return comptime blk: {
@@ -103,7 +116,8 @@ pub fn isCommandTool(name: []const u8) bool {
 pub const DecodeError = error{ MissingField, UnknownField, WrongType, OutOfRange, BadEnum, NameTooLong, OutOfMemory };
 
 /// Where a decode error happened (last field name visited), for the tool error message.
-pub const Diag = struct { field: []const u8 = "" };
+/// `arena` (M5 MIDI): where list payloads are decoded; they live as long as the request JSON.
+pub const Diag = struct { field: []const u8 = "", arena: ?std.mem.Allocator = null };
 
 /// Decodes `args` for command tool `name`. Returns null if `name` is not a command tool.
 pub fn decodeCommand(name: []const u8, args: std.json.Value, diag: *Diag) DecodeError!?Command {
@@ -170,6 +184,17 @@ fn writeShape(s: *Stringify, sh: Shape) Stringify.Error!void {
 pub fn decodeValue(comptime T: type, v: std.json.Value, diag: *Diag) DecodeError!T {
     if (T == Shape) return decodeShape(v, diag);
     if (T == []const u8) return if (v == .string) v.string else error.WrongType; // borrowed from the parsed JSON
+    if (comptime isListSlice(T)) {
+        const E = @typeInfo(T).pointer.child;
+        if (v != .array) return error.WrongType;
+        if (v.array.items.len > core.project.max_batch_notes) return error.OutOfRange;
+        const a = diag.arena orelse return error.OutOfMemory;
+        const out = try a.alloc(E, v.array.items.len);
+        const field = diag.field;
+        for (out, v.array.items) |*o, item| o.* = try decodeValue(E, item, diag);
+        diag.field = field;
+        return out;
+    }
     if (T == Name) {
         if (v != .string) return error.WrongType;
         if (v.string.len > @as(Name, .{}).buf.len) return error.NameTooLong;
@@ -267,6 +292,11 @@ pub fn writeValue(s: *Stringify, value: anytype) Stringify.Error!void {
     const T = @TypeOf(value);
     if (T == Name) return s.write(value.slice());
     if (T == Shape) return writeShape(s, value);
+    if (comptime isListSlice(T)) {
+        try s.beginArray();
+        for (value) |item| try writeValue(s, item);
+        return s.endArray();
+    }
     if (comptime isArrayList(T)) {
         try s.beginArray();
         for (value.items) |item| try writeValue(s, item);
@@ -364,6 +394,11 @@ fn fieldDescription(comptime name: []const u8) ?[]const u8 {
         .{ "slope_db", "Cut slope dB/oct, 6..96, multiple of 6." },
         .{ "mode", "View mode; null = inherit." },
         .{ "id", "Track or clip id for target track/clip; ignored for global." },
+        .{ "notes", "notes_add: the new notes; other notes_* tools: note ids." },
+        .{ "edits", "Absolute new tick/length/key/velocity per note id, applied together." },
+        .{ "grid", "Grid in ticks (705600 = 1/4, 176400 = 1/16), song time." },
+        .{ "strength", "0..1: how far notes move toward the grid. Optional (1)." },
+        .{ "ends", "Also quantise note ends. Optional (false)." },
     };
     inline for (table) |e| if (comptime std.mem.eql(u8, e[0], name)) return e[1];
     return null;
@@ -383,6 +418,16 @@ pub fn writeSchema(s: *Stringify, comptime T: type, nullable: bool, desc: ?[]con
     }
     if (T == []const u8) {
         try writeType(s, "string", nullable);
+        return s.endObject();
+    }
+    if (comptime isListSlice(T)) {
+        try writeType(s, "array", nullable);
+        try s.objectField("items");
+        try writeSchema(s, @typeInfo(T).pointer.child, false, null);
+        try s.objectField("minItems");
+        try s.write(1);
+        try s.objectField("maxItems");
+        try s.write(core.project.max_batch_notes);
         return s.endObject();
     }
     if (T == Name) {
@@ -499,6 +544,13 @@ const testing = std.testing;
 /// A non-default sample value for every type a Command can contain.
 fn sample(comptime T: type, comptime salt: u32) T {
     if (T == Name) return Name.from("n" ++ std.fmt.comptimePrint("{d}", .{salt}));
+    if (comptime isListSlice(T)) {
+        const E = @typeInfo(T).pointer.child;
+        const S = struct {
+            const v = [_]E{ sample(E, salt), sample(E, salt + 7) };
+        };
+        return &S.v;
+    }
     if (T == Shape) {
         var sh: Shape = .{ .target = .time, .rate = .free, .free_hz = 2.5, .depth = 0.5, .phase = 0.25, .n = 3 + salt % 5 };
         for (sh.points[0..sh.n], 0..) |*pt, i| pt.* = .{ .x = @as(f32, @floatFromInt(i)) / 8, .y = 0.5, .bend = -0.5 };
@@ -529,6 +581,11 @@ fn deepEql(a: anytype, b: @TypeOf(a)) bool {
     if (T == Name) return std.mem.eql(u8, a.slice(), b.slice());
     if (T == Shape) return a.target == b.target and a.rate == b.rate and a.free_hz == b.free_hz and a.depth == b.depth and
         a.phase == b.phase and a.n == b.n and std.mem.eql(u8, std.mem.sliceAsBytes(a.points[0..a.n]), std.mem.sliceAsBytes(b.points[0..b.n]));
+    if (comptime isListSlice(T)) {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| if (!deepEql(x, y)) return false;
+        return true;
+    }
     return switch (@typeInfo(T)) {
         .optional => if (a) |x| (if (b) |y| deepEql(x, y) else false) else b == null,
         .array => for (a, b) |x, y| {
@@ -552,7 +609,7 @@ fn roundTrip(cmd: Command) !void {
     var s: Stringify = .{ .writer = &aw.writer };
     try writeCommandArgs(&s, cmd);
     const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw.written(), .{});
-    var diag: Diag = .{};
+    var diag: Diag = .{ .arena = arena };
     const back = (try decodeCommand(commandName(cmd), v, &diag)) orelse return error.NotACommandTool;
     if (!deepEql(cmd, back)) {
         std.debug.print("round trip mismatch for {s}: {s}\n", .{ commandName(cmd), aw.written() });
@@ -673,8 +730,10 @@ test "M2 command tool names" {
         .{ "set_track_parent", "track_set_parent" },
         .{ "set_send", "send_set" },
         .{ "remove_send", "send_remove" },
-        // M5 pitch
-        .{ "set_tune", "tune_set" },
+        // M5 FX
+        .{ "set_fx_param", "fx_set_param" },
+        .{ "set_sidechain", "fx_set_sidechain" },
+        .{ "add_goodizer", "goodizer_add" },
     };
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones
@@ -705,20 +764,6 @@ test "shape_set: short point lists, n implied, bad input rejected" {
     try testing.expectError(error.UnknownField, decodeCommand("shape_set", P.val(a, "{\"target\":5,\"shape\":{\"speed\":1}}"), &diag));
     const f = (try decodeCommand("clip_set_fades", P.val(a, "{\"clip\":2,\"fade_in\":100,\"fade_out\":0,\"shape\":\"s_curve\"}"), &diag)).?;
     try testing.expectEqual(core.project.FadeShape.s_curve, f.set_clip_fades.shape);
-}
-
-test "M5 pitch: tune_set decodes, partial settings take defaults, bad scale rejected" {
-    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    var diag: Diag = .{};
-    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"device\":7,\"value\":{\"key\":9,\"scale\":\"minor\",\"speed_ms\":15,\"formant\":0.5}}", .{});
-    const c = (try decodeCommand("tune_set", v, &diag)).?;
-    try testing.expectEqual(@as(core.Id, 7), c.set_tune.device);
-    try testing.expectEqual(core.project.TuneScale.minor, c.set_tune.value.scale);
-    try testing.expectEqual(@as(f32, 1), c.set_tune.value.mix);
-    const bad = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"device\":7,\"value\":{\"scale\":\"lydian\"}}", .{});
-    try testing.expect(std.meta.isError(decodeCommand("tune_set", bad, &diag)));
 }
 
 test "schema for every command is valid JSON with matching required fields" {

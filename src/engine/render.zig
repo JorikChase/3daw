@@ -11,7 +11,6 @@ const graph = @import("graph.zig");
 const src = @import("src.zig");
 const auto = @import("automation.zig");
 const max_shaper_ovr = 8;
-const max_tune_ovr = 4;
 const NoteEvent = graph.plugins.types.NoteEvent;
 const max_note_events = 512;
 const no_grid = std.math.minInt(i64);
@@ -81,7 +80,6 @@ pub const TrackState = struct {
     /// M3: modulated/automated EQ bands and shaper depth/phase, refreshed at each 32-sample grid start.
     eq_ovr: [graph.max_devices][core.project.eq_bands]core.EqBand = undefined,
     sh_ovr: [max_shaper_ovr][2]f32 = undefined,
-    tune_ovr: [max_tune_ovr]core.project.Tune = undefined,
     ovr_g: i64 = no_grid,
     ovr_graph: ?*const Graph = null,
     /// Post-fader RMS of the last processed segment (envelope-follower source).
@@ -153,6 +151,15 @@ pub const Renderer = struct {
     midi_rec: ?*graph.midi.RecRing = null,
     /// Live MIDI input (CoreMIDI thread → here); monitored on armed MIDI tracks.
     midi_in: ?*graph.midi.Ring = null,
+    /// M5 MIDI: audition notes (UI thread → here), each for one track.
+    audition_in: ?*graph.midi.Ring = null,
+    /// M5 MIDI: host time at which this block's first sample plays (0 = unknown) and host
+    /// units per sample, for sample-accurate live input (`midi.liveOffset`).
+    block_host: u64 = 0,
+    host_per_sample: f64 = 0,
+    /// Block-relative sample offset of each live message; start of the current segment.
+    live_off: [256]u32 = undefined,
+    seg_off: usize = 0,
     /// M4 stretch: phase-vocoder voices (preallocated; claimed by warped clips while they play),
     /// the segment counter that dates their use, scratch for one warped clip, and how many
     /// warped clips found no free voice (they stay silent; diagnostics).
@@ -160,6 +167,9 @@ pub const Renderer = struct {
     seg_no: u64 = 0,
     wbuf: [2][max_block]f32 = undefined,
     pv_overflow: u32 = 0,
+    // ---- M5 FX: sidechain key taps (post-chain, pre-fader) and the aligned key of one chunk
+    taps: [graph.fx.max_taps][2][max_block]f32 = undefined,
+    kbuf: [2][max_block]f32 = undefined,
 
     /// Heap-allocate (the state pool is ~6 MiB) and touch every page now, not on the audio thread.
     pub fn create(gpa: std.mem.Allocator, sample_rate: f64) !*Renderer {
@@ -190,10 +200,16 @@ pub const Renderer = struct {
         r.live_n = 0;
         r.midi_in = null;
         r.midi_rec = null;
+        r.audition_in = null; // M5 MIDI
+        r.block_host = 0;
+        r.host_per_sample = 0;
+        r.seg_off = 0;
         @memset(std.mem.sliceAsBytes(&r.alt), 0);
         @memset(std.mem.sliceAsBytes(&r.bus), 0); // touch the pages now, not on the audio thread
         @memset(std.mem.sliceAsBytes(&r.sbuf), 0);
         @memset(std.mem.sliceAsBytes(&r.dry), 0);
+        @memset(std.mem.sliceAsBytes(&r.taps), 0);
+        @memset(std.mem.sliceAsBytes(&r.kbuf), 0);
         dsp.stretch.ensure();
         r.seg_no = 0;
         r.pv_overflow = 0;
@@ -225,11 +241,12 @@ pub const Renderer = struct {
         if (r.last_bpm != g.bpm) r.graphChanged(g);
         const n = out_l.len;
         r.live_n = 0;
-        if (r.midi_in) |q| while (r.live_n < r.live.len) {
+        for ([_]?*graph.midi.Ring{ r.audition_in, r.midi_in }) |ring| if (ring) |q| while (r.live_n < r.live.len) {
             const m = q.pop() orelse break;
             if (graph.midi.liveEvent(m)) |e| {
                 r.live[r.live_n] = e;
                 r.live_raw[r.live_n] = m;
+                r.live_off[r.live_n] = @intCast(graph.midi.liveOffset(m.host_time, r.block_host, n, r.host_per_sample));
                 r.live_n += 1;
             }
         };
@@ -245,8 +262,8 @@ pub const Renderer = struct {
                     wrap_to = ls;
                 }
             }
+            r.seg_off = off;
             r.segment(g, out_l[off..][0..seg], out_r[off..][0..seg]);
-            r.live_n = 0; // live input goes to the first segment only
             if (r.playing) r.pos += @intCast(seg);
             if (wrap_to) |w| r.pos = w;
             off += seg;
@@ -280,19 +297,29 @@ pub const Renderer = struct {
                 st.psent = @splat(.{});
                 st.midi = .{};
             }
+            // M5 MIDI: live input at its sample (this segment's share), filtered per track;
+            // auditions go to their track only and are never recorded
             if (t.midi_armed and r.live_n > 0 and r.record_lock) if (r.midi_rec) |q| {
-                const tick = g.sampleToTick(r.pos);
-                for (r.live_raw[0..r.live_n]) |m| _ = q.push(.{ .kind = .msg, .track = t.id, .tick = tick, .msg = m });
+                for (r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |m, o| {
+                    if (m.track != 0 or o < r.seg_off or o >= r.seg_off + n or !graph.midi.accepts(m, t.midi_src, t.midi_ch)) continue;
+                    _ = q.push(.{ .kind = .msg, .track = t.id, .tick = g.sampleToTick(r.pos + @as(i64, @intCast(o - r.seg_off))), .msg = m });
+                }
             };
             r.nseg_n = 0;
             if (t.instrument != null) {
                 r.nseg_n = graph.midi.schedule(&st.midi, .{ .notes = t.notes, .mpe = t.mpe, .expr = t.expr }, r.playing, r.pos, n, &r.nseg);
-                if (t.midi_armed and r.live_n > 0) {
-                    for (r.live[0..r.live_n]) |e| if (r.nseg_n < r.nseg.len) {
-                        r.nseg[r.nseg_n] = e;
+                if (r.live_n > 0) {
+                    const before = r.nseg_n;
+                    for (r.live[0..r.live_n], r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |e, m, o| {
+                        if (o < r.seg_off or o >= r.seg_off + n or r.nseg_n >= r.nseg.len) continue;
+                        const mine = if (m.track != 0) m.track == t.id else t.midi_armed and graph.midi.accepts(m, t.midi_src, t.midi_ch);
+                        if (!mine) continue;
+                        var ev = e;
+                        ev.offset = @intCast(o - r.seg_off);
+                        r.nseg[r.nseg_n] = ev;
                         r.nseg_n += 1;
-                    };
-                    graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
+                    }
+                    if (r.nseg_n != before) graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
                 }
             }
             @memset(bl, 0);
@@ -307,12 +334,14 @@ pub const Renderer = struct {
             }
             // Shapers run only while playing (their clocks follow the transport).
             if (r.playing) for (t.lanes) |*l| runShaper(g, l, @floatFromInt(r.pos), bl, br);
+            // M5 FX: a late sidechain key delays this chain's input (PDC)
+            if (t.pre_delay) |d| d.process(t.pre, bl, br);
 
             var chain_targets = false;
             var gain_targets = false;
             for (t.targets) |*tg| switch (tg.kind) {
                 .track_gain, .track_pan => gain_targets = true,
-                .eq, .shaper, .plugin, .tune => chain_targets = true,
+                .eq, .shaper, .plugin, .fx => chain_targets = true,
             };
             if (!chain_targets) {
                 r.runChain(g, t, st, bl, br, r.pos, null);
@@ -327,6 +356,11 @@ pub const Renderer = struct {
                     r.runChain(g, t, st, bl[o..][0..m], br[o..][0..m], x, st);
                     o += m;
                 }
+            }
+            // M5 FX: this track keys a compressor (post-chain, pre-fader)
+            if (t.sc_tap) |k| {
+                @memcpy(r.taps[k][0][0..n], bl);
+                @memcpy(r.taps[k][1][0..n], br);
             }
             // M4: sends, tapped after the chain (gain resolved at compile), each delayed to its
             // return's other inputs
@@ -431,14 +465,27 @@ pub const Renderer = struct {
                     @memcpy(br, or_);
                 }
             },
-            .tune => |i| { // M5 pitch: runs while stopped too (live input monitoring)
-                const tr = &t.tunes[i];
-                if (!tr.bypass) {
-                    const s = if (ovr != null and i < max_tune_ovr) st.tune_ovr[i] else tr.settings;
-                    tr.box.process(s, bl, br);
-                }
-            },
+            .fx => |i| r.runFx(g, t, i, bl, br, x0, ovr != null),
         };
+    }
+
+    /// M5 FX device `i` over one chunk; `x0` = song sample of bl[0] (the key tap is indexed by
+    /// its offset in the segment). `automated` = use the box's per-chunk overrides.
+    fn runFx(r: *Renderer, g: *const Graph, t: *const graph.Track, i: u16, bl: []f32, br: []f32, x0: i64, automated: bool) void {
+        const f = &t.fxs[i];
+        if (f.bypass) return;
+        const n = bl.len;
+        var key: ?[2][]const f32 = null;
+        if (f.key) |k| {
+            const off: usize = @intCast(x0 - r.pos);
+            const kl = r.kbuf[0][0..n];
+            const kr = r.kbuf[1][0..n];
+            @memcpy(kl, r.taps[k][0][off..][0..n]);
+            @memcpy(kr, r.taps[k][1][off..][0..n]);
+            if (f.key_delay) |d| d.process(f.key_pdc, kl, kr);
+            key = .{ kl, kr };
+        }
+        graph.fx.process(f, if (automated) &f.box.ovr else &f.params, g.bpm, g.beats_per_bar, bl, br, key);
     }
 
     /// Automation (param events) and modulation (mod events) for plugin `idx` at the start of a
@@ -540,7 +587,7 @@ pub const Renderer = struct {
     fn refreshOverrides(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, x: i64) void {
         for (t.eqs, 0..) |e, i| st.eq_ovr[i] = e.bands;
         for (t.shapers[0..@min(t.shapers.len, max_shaper_ovr)], 0..) |sh, i| st.sh_ovr[i] = .{ sh.shape.depth, sh.shape.phase };
-        for (t.tunes[0..@min(t.tunes.len, max_tune_ovr)], 0..) |tr, i| st.tune_ovr[i] = tr.settings;
+        for (t.fxs) |*f| f.box.ovr = f.params;
         for (t.targets) |*tg| {
             const v = r.valueAt(tg, x);
             switch (tg.kind) {
@@ -557,7 +604,7 @@ pub const Renderer = struct {
                 .shaper => |sh| if (sh.idx < max_shaper_ovr) {
                     st.sh_ovr[sh.idx][if (sh.field == .shaper_phase) 1 else 0] = auto.toReal(sh.field, v);
                 },
-                .tune => |tu| if (tu.idx < max_tune_ovr) graph.setTuneReal(&st.tune_ovr[tu.idx], tu.field, auto.toReal(tu.field, v)),
+                .fx => |fk| t.fxs[fk.idx].box.ovr[fk.param] = core.fx.fromNorm(fk.spec, v),
                 else => {},
             }
         }

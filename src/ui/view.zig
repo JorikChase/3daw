@@ -22,7 +22,7 @@ const mixer = @import("mixer_ui.zig");
 const pui = @import("params_ui.zig");
 const presence = @import("presence_ui.zig");
 const devices = @import("devices_ui.zig");
-const tune = @import("tune_ui.zig");
+const fxui = @import("fx_ui.zig");
 pub const piano = @import("piano_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
@@ -112,9 +112,9 @@ pub const Target = union(enum) {
     plugin_param: ParamRef,
     panel_param: struct { dev: Id, param: u32, kind: panels.Kind }, // D53 ZON panel widget
     panel_xy: struct { dev: Id, x: u32, y: u32 },
-    // M5 pitch (tune_ui.zig)
-    tune_param: struct { dev: Id, param: u32 },
-    add_tune: Id, // track
+    // M5 FX (fx_ui.zig)
+    fx_param: struct { dev: Id, param: u32 },
+    fx_key: Id, // compressor: cycle the sidechain
     // M3 (automation_ui.zig)
     auto_toggle: Id, // track: show automation lanes + modulator strip
     auto_record,
@@ -353,8 +353,8 @@ const Drag = union(enum) {
     shape_point: struct { target: Id, idx: u8, rect: Rect, shape0: core.project.Shape, bend: bool, y0: f32 },
     shape_param: struct { target: Id, phase: bool, x0: f32, v0: f32, w: f32, shape0: core.project.Shape },
     plugin_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, last: f32 },
-    tune_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, t0: core.project.Tune },
     panel_xy: struct { dev: Id, px: u32, py: u32, rect: Rect, last: [2]f32 },
+    fx_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, key: u64 },
     auto_point: struct { point: Id, body: Rect, tick0: Tick, v0: f32, b0: f32, x0: f32, y0: f32, bend: bool },
     route_depth: struct { route: Id, y0: f32, d0: f32, bipolar: bool },
     macro: struct { modulator: Id, x0: f32, v0: f32, w: f32 },
@@ -438,6 +438,8 @@ pub const View = struct {
     arenas: [2]std.heap.ArenaAllocator,
     arena_in: u1 = 0,
     requests: std.ArrayList(T.Request) = .empty,
+    /// M5 MIDI: payloads of batch commands in `requests` (reset with them each frame).
+    batch: std.heap.ArenaAllocator,
     nodes: std.ArrayList(Node) = .empty,
     instances: []draw.Instance,
     n_instances: usize = 0,
@@ -459,6 +461,7 @@ pub const View = struct {
             .gpa = gpa,
             .tok = tok,
             .arenas = .{ std.heap.ArenaAllocator.init(gpa), std.heap.ArenaAllocator.init(gpa) },
+            .batch = std.heap.ArenaAllocator.init(gpa),
             .instances = try gpa.alloc(draw.Instance, max_instances),
             .presence_arena = std.heap.ArenaAllocator.init(gpa),
             .pal = palette.State.init(gpa),
@@ -471,6 +474,7 @@ pub const View = struct {
         v.events.deinit(v.gpa);
         v.arenas[0].deinit();
         v.arenas[1].deinit();
+        v.batch.deinit();
         v.requests.deinit(v.gpa);
         v.nodes.deinit(v.gpa);
         v.meters.deinit(v.gpa);
@@ -707,6 +711,7 @@ pub const View = struct {
     /// stay valid until the next `update`.
     pub fn update(v: *View, p: *const core.Project, status: T.Status, pres: T.Presence) []const T.Request {
         v.requests.clearRetainingCapacity();
+        _ = v.batch.reset(.retain_capacity);
         presence.copyIn(v, pres);
         const L = v.layout();
         v.project = p;
@@ -928,12 +933,12 @@ pub const View = struct {
                 } else v.drag = .{ .fade = .{ .clip = id, .out = out, .x0 = x, .f0 = if (out) c.fade_out else c.fade_in, .other = if (out) c.fade_in else c.fade_out, .len = c.length, .shape = c.fade_shape } };
             },
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
-            .tune_param, .add_tune => tune.pointerDown(v, p, target, x),
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
+            .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
-            .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_note, .piano_note_r, .piano_vel => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
+            .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
         }
     }
@@ -954,6 +959,7 @@ pub const View = struct {
             .pr_box => piano.pointerUp(v, L, p),
             else => {},
         }
+        piano.releaseAudition(v);
     }
 
     fn enableBand(b: core.EqBand, i: u8) core.EqBand {
@@ -1052,9 +1058,9 @@ pub const View = struct {
                 v.edit(.{ .set_clip_fades = .{ .clip = d.clip, .fade_in = fi, .fade_out = fo, .shape = d.shape } }, v.dragKey(8, d.clip));
             },
             .shape_point, .shape_param => shaper.pointerDrag(v, p, x, y, mods),
-            .tune_param => tune.pointerDrag(v, x, mods),
             .auto_point, .route_depth, .macro => automation.pointerDrag(v, L, x, y, mods),
             .mod_route => {},
+            .fx_param => fxui.pointerDrag(v, p, x, mods.shift),
             .plugin_param => |*d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
                 const val = std.math.clamp(d.v0 + (x - d.x0) / d.w * k, 0, 1);
@@ -1095,6 +1101,7 @@ pub const View = struct {
                 if (dy > 0) v.param_scroll += 1 else if (dy < 0) v.param_scroll -|= 1;
                 return;
             },
+            .fx_param => |fp| return fxui.wheel(v, p, fp, dy, mods.shift),
             .panel_param => |pp| if (pp.kind == .knob or pp.kind == .slider) {
                 const cur = panels.paramValue(v.plugin_params, pp.dev, pp.param) orelse return;
                 const nv = std.math.clamp(cur - dy * (if (mods.shift) @as(f32, 0.001) else 0.005), 0, 1);

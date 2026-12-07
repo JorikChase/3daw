@@ -10,6 +10,8 @@ pub const plugins = @import("plugins");
 const src = @import("src.zig");
 pub const automation = @import("automation.zig");
 pub const midi = @import("midi.zig");
+/// M5 FX devices (compressor, delay, saturator, limiter, multiband).
+pub const fx = @import("fx.zig");
 
 pub const max_tracks = 256;
 /// EQ devices per track that get processed (more are compiled out and counted in `dropped_devices`).
@@ -81,7 +83,7 @@ pub const ShaperRef = struct {
 
 /// Device chain order: EQs (index into `Track.eqs`), shaper devices (`Track.shapers`) and
 /// plugin instances (`Track.plugins`).
-pub const Link = union(enum) { eq: u8, shaper: u16, plugin: u16, tune: u16 };
+pub const Link = union(enum) { eq: u8, shaper: u16, plugin: u16, fx: u16 };
 
 /// A plugin device in a graph: the live instance (owned by the `PluginPool`).
 pub const PluginRef = struct { box: *PluginBox, bypass: bool };
@@ -290,8 +292,6 @@ pub const Track = struct {
     /// Shaper devices (on the song clock), processed where `chain` puts them.
     shapers: []const ShaperRef = &.{},
     plugins: []const PluginRef = &.{},
-    /// M5 pitch: pitch-correction devices (`Link.tune` indexes this).
-    tunes: []const TuneRef = &.{},
     chain: []const Link = &.{},
     /// Plugin delay compensation: extra delay so every track lines up with the slowest one.
     pdc: u32 = 0,
@@ -310,6 +310,9 @@ pub const Track = struct {
     expr: bool = false,
     /// Armed MIDI track: live input is monitored through its instrument.
     midi_armed: bool = false,
+    /// M5 MIDI: input filter (source id from `midi.sourceId`, 0 = all; channel 1..16, 0 = all).
+    midi_src: u16 = 0,
+    midi_ch: u8 = 0,
     // M4 mixer
     /// Input bus (group: its children; return: the sends aimed at it), added before the chain.
     bus: ?u16 = null,
@@ -318,6 +321,13 @@ pub const Track = struct {
     /// Output bus (the parent group's); null = the master.
     dest: ?u16 = null,
     sends: []const SendC = &.{},
+    // ---- M5 FX
+    fxs: []const fx.FxRef = &.{},
+    /// This track keys a compressor: its post-chain signal goes to renderer tap `sc_tap`.
+    sc_tap: ?u16 = null,
+    /// Delay at the chain input so a late-arriving key lines up (sidechain PDC).
+    pre: u32 = 0,
+    pre_delay: ?*DelayBox = null,
 };
 
 /// M4: one send, resolved. `gain` includes the send level, mute/solo and (post-fader) the fader.
@@ -428,7 +438,6 @@ pub const Graph = struct {
     boxes: []const *ShaperBox = &.{},
     plugin_boxes: []const *PluginBox = &.{},
     delay_boxes: []const *DelayBox = &.{},
-    tune_boxes: []const *TuneBox = &.{},
     /// Graph-wide plugin latency (samples): every track's output is delayed by this much.
     latency: u32 = 0,
     /// M3: every modulator that is on (routes index into this).
@@ -442,12 +451,17 @@ pub const Graph = struct {
     /// non-return before the returns. Empty = `tracks` in order.
     order: []const u16 = &.{},
     n_buses: u16 = 0,
+    // ---- M5 FX
+    fx_boxes: []const *fx.FxBox = &.{},
+    /// Sidechain key taps in use, and keys ignored (cycle, missing track, too many taps).
+    n_taps: u16 = 0,
+    sc_dropped: u32 = 0,
 
     pub fn destroy(g: *Graph, gpa: std.mem.Allocator) void {
         for (g.boxes) |b| b.unref(gpa);
         for (g.plugin_boxes) |b| b.unref(gpa);
         for (g.delay_boxes) |b| b.unref(gpa);
-        for (g.tune_boxes) |b| b.unref(gpa);
+        for (g.fx_boxes) |b| b.unref(gpa);
         g.arena.deinit();
         gpa.destroy(g);
     }
@@ -474,7 +488,7 @@ pub const SlotMap = struct {
     plugins: PluginPool = .{},
     delays: DelayPool = .{},
     onsets: OnsetCache = .{},
-    tunes: TunePool = .{},
+    fxs: fx.FxPool = .{},
 
     /// Frees the shaper/plugin/delay states; every graph compiled with this map must be destroyed first.
     pub fn deinit(m: *SlotMap, gpa: std.mem.Allocator) void {
@@ -482,7 +496,7 @@ pub const SlotMap = struct {
         m.plugins.deinit(gpa);
         m.delays.deinit(gpa);
         m.onsets.deinit(gpa);
-        m.tunes.deinit(gpa);
+        m.fxs.deinit(gpa);
     }
 
     fn assign(m: *SlotMap, id: core.Id, used: *std.StaticBitSet(max_tracks)) ?u16 {
@@ -495,110 +509,6 @@ pub const SlotMap = struct {
 };
 
 pub const CompileError = error{ TooManyTracks, OutOfMemory };
-
-// ---------------------------------------------------------------- M5 pitch
-
-/// A pitch-correction device in a graph: its persistent DSP state + this graph's settings.
-pub const TuneRef = struct { box: *TuneBox, settings: core.project.Tune, bypass: bool };
-
-/// Persistent `dsp.tune.Tune` state of one device (pooled by device id across compiles, like
-/// shaper boxes). The audio thread writes the readout atomics; the UI reads them via the engine.
-pub const TuneBox = struct {
-    id: core.Id,
-    tune: dsp.tune.Tune,
-    refs: u32 = 0,
-    in_pool: bool = true,
-    used: u64 = 0,
-    /// Last frame's detected / corrected pitch in Hz (f32 bits; 0 = unvoiced) and target note.
-    detected: std.atomic.Value(u32) = .init(0),
-    corrected: std.atomic.Value(u32) = .init(0),
-    note: std.atomic.Value(i32) = .init(-1),
-
-    fn free(b: *TuneBox, gpa: std.mem.Allocator) void {
-        gpa.destroy(b);
-    }
-
-    fn unref(b: *TuneBox, gpa: std.mem.Allocator) void {
-        b.refs -= 1;
-        if (b.refs == 0 and !b.in_pool) b.free(gpa);
-    }
-
-    /// Audio thread: run the device over one chunk and publish the readout.
-    pub fn process(b: *TuneBox, s: core.project.Tune, l: []f32, r: []f32) void {
-        b.tune.process(dsp.tune.paramsOf(s), l, r);
-        b.detected.store(@bitCast(b.tune.detected_hz), .monotonic);
-        b.corrected.store(@bitCast(b.tune.corrected_hz), .monotonic);
-        b.note.store(b.tune.target_note, .monotonic);
-    }
-
-    pub const Readout = struct { detected_hz: f32, corrected_hz: f32, note: i32 };
-
-    pub fn readout(b: *const TuneBox) Readout {
-        return .{ .detected_hz = @bitCast(b.detected.load(.monotonic)), .corrected_hz = @bitCast(b.corrected.load(.monotonic)), .note = b.note.load(.monotonic) };
-    }
-};
-
-pub const TunePool = struct {
-    boxes: std.ArrayList(*TuneBox) = .empty,
-
-    fn get(pool: *TunePool, gpa: std.mem.Allocator, compiles: u64, id: core.Id, sample_rate: f64) !*TuneBox {
-        for (pool.boxes.items, 0..) |b, i| if (b.id == id) {
-            if (b.tune.fs == sample_rate) {
-                b.used = compiles;
-                return b;
-            }
-            _ = pool.boxes.swapRemove(i);
-            b.in_pool = false;
-            if (b.refs == 0) b.free(gpa);
-            break;
-        };
-        try pool.boxes.ensureUnusedCapacity(gpa, 1);
-        dsp.fft.ensure();
-        const b = try gpa.create(TuneBox);
-        b.* = .{ .id = id, .tune = .{}, .used = compiles };
-        b.tune.init(sample_rate);
-        pool.boxes.appendAssumeCapacity(b);
-        return b;
-    }
-
-    fn sweep(pool: *TunePool, gpa: std.mem.Allocator, compiles: u64) void {
-        var i: usize = 0;
-        while (i < pool.boxes.items.len) {
-            const b = pool.boxes.items[i];
-            if (b.used == compiles) {
-                i += 1;
-                continue;
-            }
-            _ = pool.boxes.swapRemove(i);
-            b.in_pool = false;
-            if (b.refs == 0) b.free(gpa);
-        }
-    }
-
-    /// The pooled box for device `id` (control thread), for the device panel's readout.
-    pub fn find(pool: *const TunePool, id: core.Id) ?*const TuneBox {
-        for (pool.boxes.items) |b| if (b.id == id) return b;
-        return null;
-    }
-
-    pub fn deinit(pool: *TunePool, gpa: std.mem.Allocator) void {
-        for (pool.boxes.items) |b| {
-            std.debug.assert(b.refs == 0);
-            b.free(gpa);
-        }
-        pool.boxes.deinit(gpa);
-    }
-};
-
-/// Real value of one tune field (for automation's base value).
-pub fn tuneReal(t: core.project.Tune, f: automation.Field) f32 {
-    return t.real(automation.tuneParam(f));
-}
-
-/// Apply an automated real value to a settings copy.
-pub fn setTuneReal(t: *core.project.Tune, f: automation.Field, x: f32) void {
-    t.setReal(automation.tuneParam(f), x);
-}
 
 // ---------------------------------------------------------------- M4 stretch
 
@@ -716,7 +626,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     slots.shapers.compiles += 1;
     var boxes: std.ArrayList(*ShaperBox) = .empty;
     var pboxes: std.ArrayList(*PluginBox) = .empty;
-    var tboxes: std.ArrayList(*TuneBox) = .empty;
+    var fboxes: std.ArrayList(*fx.FxBox) = .empty;
     // `g.boxes` always lists exactly the boxes referenced so far, so errdefer destroy unrefs them.
     const Ctx = struct {
         gpa: std.mem.Allocator,
@@ -791,7 +701,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
 
     const tracks = try a.alloc(Track, p.tracks.items.len);
     for (p.tracks.items, tracks, 0..) |*t, *gt, ti| {
-        const audible = !t.mute and (!any_solo or soloed[ti] or t.role == .ret);
+        const audible = !t.mute and (!any_solo or soloed[ti] or t.role == .ret or t.role == .main);
         const pg = panLaw(t.role != .normal, t.pan);
         const fader = dsp.dbToLin(t.gain_db);
         const gl: f32 = if (audible) fader * pg[0] else 0;
@@ -846,7 +756,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         var eqs: std.ArrayList(Eq) = .empty;
         var shapers: std.ArrayList(ShaperRef) = .empty;
         var plugs: std.ArrayList(PluginRef) = .empty;
-        var tunes: std.ArrayList(TuneRef) = .empty;
+        var fxs: std.ArrayList(fx.FxRef) = .empty;
         var chain: std.ArrayList(Link) = .empty;
         var instrument: ?u16 = null;
         var inst_clap = false;
@@ -876,14 +786,23 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 try chain.append(a, .{ .plugin = @intCast(plugs.items.len) });
                 try plugs.append(a, .{ .box = b, .bypass = d.bypass });
             },
-            .tune => { // M5 pitch
-                try tboxes.ensureUnusedCapacity(a, 1);
-                const b = try slots.tunes.get(gpa, slots.shapers.compiles, d.id, sample_rate);
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune => {
+                const k = core.project.fxKind(d.kind).?;
+                try fboxes.ensureUnusedCapacity(a, 1);
+                const b = try slots.fxs.get(gpa, slots.shapers.compiles, d.id, d.kind, sample_rate);
                 b.refs += 1;
-                tboxes.appendAssumeCapacity(b);
-                g.tune_boxes = tboxes.items;
-                try chain.append(a, .{ .tune = @intCast(tunes.items.len) });
-                try tunes.append(a, .{ .box = b, .settings = d.tune, .bypass = d.bypass });
+                fboxes.appendAssumeCapacity(b);
+                g.fx_boxes = fboxes.items;
+                try chain.append(a, .{ .fx = @intCast(fxs.items.len) });
+                try fxs.append(a, .{
+                    .box = b,
+                    .kind = k,
+                    .bypass = d.bypass,
+                    .params = d.fx,
+                    .key_track = if (d.kind == .compressor and !d.bypass) d.sidechain else core.project.none,
+                    .latency = if (d.bypass) 0 else fx.latencyOf(k, &d.fx, sample_rate),
+                });
             },
         };
         var tlanes: std.ArrayList(ShaperRef) = .empty;
@@ -900,8 +819,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .lanes = tlanes.items,
             .shapers = shapers.items,
             .plugins = plugs.items,
-            .tunes = tunes.items,
             .chain = chain.items,
+            .fxs = fxs.items,
             .audible = if (audible) 1 else 0,
             .gain_db = t.gain_db,
             .pan = t.pan,
@@ -910,11 +829,14 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .mpe = t.mpe,
             .expr = t.mpe or inst_clap,
             .midi_armed = t.kind == .midi and t.arm,
+            .midi_src = midi.sourceId(t.midi_in_device.slice()),
+            .midi_ch = t.midi_in_channel,
         };
     }
     g.tracks = tracks;
     try compileTargets(a, g, p, tracks, sample_rate);
     try compileMixer(a, g, p, tracks, soloed, any_solo);
+    try fx.orderSidechains(a, g, p, tracks);
 
     // PDC per edge. A track's output latency O = (its bus's input latency) + its own plugin
     // latency; every input of a bus (children, sends) and of the master is delayed to the slowest
@@ -925,13 +847,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     var master_lat: u32 = 0;
     for (g.order) |oi| {
         const gt = &tracks[oi];
-        var l: u32 = if (gt.bus) |b| in_lat[b] else 0;
-        for (gt.plugins) |pr| if (!pr.bypass) {
-            l += pr.box.inst.latency();
-        };
-        for (gt.tunes) |tr| if (!tr.bypass) {
-            l += @intCast(tr.box.tune.latency());
-        };
+        // plugins and M5 FX in chain order, with sidechain alignment (`fx.chainLatency`)
+        const l = fx.chainLatency(gt, if (gt.bus) |b| in_lat[b] else 0, out_lat, p);
         out_lat[oi] = l;
         if (gt.dest) |d| in_lat[d] = @max(in_lat[d], l) else master_lat = @max(master_lat, l);
         for (gt.sends) |sd| in_lat[sd.bus] = @max(in_lat[sd.bus], l);
@@ -953,6 +870,11 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         const want = if (gt.dest) |d| in_lat[d] else master_lat;
         gt.pdc = want - out_lat[i];
         gt.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id, gt.pdc);
+        // M5 FX: sidechain alignment delays (chain input, and each early key)
+        gt.pre_delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, 0xFE) << 56), gt.pre);
+        for (@constCast(gt.fxs)) |*f| if (f.key != null) {
+            f.key_delay = try Del.box(gpa, a, slots, &dboxes, g, f.box.id ^ (@as(core.Id, 0xFD) << 56), f.key_pdc);
+        };
         for (@constCast(gt.sends), 0..) |*sd, k| {
             sd.pdc = in_lat[sd.bus] - out_lat[i];
             sd.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, k + 1) << 56), sd.pdc);
@@ -961,7 +883,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     slots.shapers.sweep(gpa); // only after success: a failed compile keeps the live states
     slots.plugins.sweep(gpa, slots.shapers.compiles);
     slots.delays.sweep(gpa, slots.shapers.compiles);
-    slots.tunes.sweep(gpa, slots.shapers.compiles);
+    slots.fxs.sweep(gpa, slots.shapers.compiles);
     return g;
 }
 
@@ -979,8 +901,15 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
     const n = pt.len;
     var bus_of = try a.alloc(?u16, n);
     var nb: u16 = 0;
+    // the main track's bus first, so it always has one
+    const main_i = core.project.mainIndex(p);
+    for (bus_of) |*b| b.* = null;
+    if (main_i) |mi| {
+        bus_of[mi] = 0;
+        nb = 1;
+    }
     for (pt, 0..) |t, i| {
-        bus_of[i] = null;
+        if (t.role == .main) continue;
         if (t.role != .normal and nb < max_buses) {
             bus_of[i] = nb;
             nb += 1;
@@ -998,7 +927,11 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
                 tracks[i].dest = bus_of[k];
             };
         }
-        if (t.role == .ret) continue;
+        // everything else that would reach the output goes through the main track
+        if (t.role != .main and tracks[i].dest == null) if (main_i) |mi| {
+            tracks[i].dest = bus_of[mi];
+        };
+        if (t.role == .ret or t.role == .main) continue;
         var sends: std.ArrayList(SendC) = .empty;
         const audible = !t.mute and (!any_solo or soloed[i]);
         const fader = dsp.dbToLin(t.gain_db);
@@ -1021,7 +954,7 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
     var d = maxd + 1;
     while (d > 0) {
         d -= 1;
-        for (pt, 0..) |t, i| if (t.role != .ret and depth[i] == d) {
+        for (pt, 0..) |t, i| if (t.role != .ret and t.role != .main and depth[i] == d) {
             order[k] = @intCast(i);
             k += 1;
         };
@@ -1030,6 +963,10 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
         order[k] = @intCast(i);
         k += 1;
     };
+    if (main_i) |mi| { // last: it sums everything above
+        order[k] = @intCast(mi);
+        k += 1;
+    }
     g.order = order[0..k];
 }
 
@@ -1110,12 +1047,12 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
             const d = &t.devices.items[loc.device];
             var eqi: usize = 0;
             var shi: usize = 0;
-            var tui: usize = 0;
+            var fxi: usize = 0;
             for (t.devices.items[0..loc.device]) |o| switch (o.kind) {
                 .eq => eqi += 1,
                 .shaper => shi += 1,
                 .plugin => {},
-                .tune => tui += 1,
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune => fxi += 1,
             };
             switch (d.kind) {
                 .eq => {
@@ -1141,10 +1078,11 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                     for (gts[loc.track].plugins, 0..) |pr, i| if (pr.box.id == d.id) return .{ loc.track, .{ .plugin = .{ .idx = @intCast(i), .id = addr.param } }, 0 };
                     return null;
                 },
-                .tune => {
-                    if (addr.param >= core.project.tune_params.count) return null;
-                    const f = A.tuneField(addr.param);
-                    return .{ loc.track, .{ .tune = .{ .idx = @intCast(tui), .field = f } }, A.fromReal(f, tuneReal(d.tune, f)) };
+                // ---- M5 FX
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune => {
+                    const ss = core.fx.specs(core.project.fxKind(d.kind).?);
+                    if (addr.param >= ss.len or !ss[addr.param].automatable) return null;
+                    return .{ loc.track, .{ .fx = .{ .idx = @intCast(fxi), .param = @intCast(addr.param), .spec = ss[addr.param] } }, core.fx.toNorm(ss[addr.param], d.fx[addr.param]) };
                 },
             }
         }

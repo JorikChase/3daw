@@ -28,30 +28,7 @@ pub const grid = 32;
 
 // ---------------------------------------------------------------- normalised ↔ real
 
-pub const Field = enum { gain_db, pan, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin, tune_key, tune_scale, tune_speed, tune_humanize, tune_mix, tune_formant };
-
-/// M5 pitch: tune device param number → field.
-pub fn tuneField(param: u32) Field {
-    return switch (param) {
-        P.tune_params.key => .tune_key,
-        P.tune_params.scale => .tune_scale,
-        P.tune_params.speed => .tune_speed,
-        P.tune_params.humanize => .tune_humanize,
-        P.tune_params.mix => .tune_mix,
-        else => .tune_formant,
-    };
-}
-
-pub fn tuneParam(f: Field) u32 {
-    return switch (f) {
-        .tune_key => P.tune_params.key,
-        .tune_scale => P.tune_params.scale,
-        .tune_speed => P.tune_params.speed,
-        .tune_humanize => P.tune_params.humanize,
-        .tune_mix => P.tune_params.mix,
-        else => P.tune_params.formant,
-    };
-}
+pub const Field = enum { gain_db, pan, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin };
 
 /// Track gain: v = 0 → silence (−150 dB), else −60 + 66·v dB (0 dB at v = 10/11, +6 dB at 1).
 pub fn toReal(f: Field, v_in: f32) f32 {
@@ -66,7 +43,6 @@ pub fn toReal(f: Field, v_in: f32) f32 {
         .shaper_depth => v,
         .shaper_phase => @min(v, 0.9999),
         .plugin => v,
-        .tune_key, .tune_scale, .tune_speed, .tune_humanize, .tune_mix, .tune_formant => P.tune_params.toReal(tuneParam(f), v), // M5 pitch
     };
 }
 
@@ -79,7 +55,6 @@ pub fn fromReal(f: Field, x: f32) f32 {
         .eq_gain => (x + 30) / 60,
         .eq_q => @log(@max(x, 0.1) / 0.1) / @log(@as(f32, 400)),
         .shaper_depth, .shaper_phase, .plugin => x,
-        .tune_key, .tune_scale, .tune_speed, .tune_humanize, .tune_mix, .tune_formant => P.tune_params.fromReal(tuneParam(f), x),
     };
     return std.math.clamp(v, 0, 1);
 }
@@ -106,8 +81,8 @@ pub const Kind = union(enum) {
     eq: struct { eq: u8, band: u8, field: Field },
     shaper: struct { idx: u16, field: Field },
     plugin: struct { idx: u16, id: u32 },
-    /// M5 pitch: `idx` into Track.tunes.
-    tune: struct { idx: u16, field: Field },
+    /// M5 FX: index into Track.fxs, param index, its spec (normalised → real).
+    fx: struct { idx: u16, param: u16, spec: core.fx.Spec },
 };
 
 pub const Target = struct {

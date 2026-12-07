@@ -100,6 +100,7 @@ fn encodeOne(a: Allocator, comptime F: type, p: *const F, comptime key: []const 
             return encode(a, F, p, key ++ ".", &.{}, out);
         },
         .array => |arr| {
+            @setEvalBranchQuota(20_000); // M5 FX: `fx` is 32 per-param LWW keys (fx0 … fx31)
             inline for (0..arr.len) |i| try encodeOne(a, arr.child, &p[i], key ++ std.fmt.comptimePrint("{d}", .{i}), out);
             return;
         },
@@ -150,6 +151,7 @@ fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Look
             return decode(F, p, key ++ ".", &.{}, get);
         },
         .array => |arr| {
+            @setEvalBranchQuota(20_000);
             inline for (0..arr.len) |i| decodeOne(arr.child, &p[i], key ++ std.fmt.comptimePrint("{d}", .{i}), get);
             return;
         },
@@ -976,6 +978,7 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "project", "beats_per_bar", Limit{ .int = .{ 1, 255 } } },
         .{ "track", "gain_db", Limit{ .float = .{ -150, 24, 0 } } },
         .{ "track", "pan", Limit{ .float = .{ -1, 1, 0 } } },
+        .{ "track", "midi_in_channel", Limit{ .int = .{ 0, 16 } } }, // M5 MIDI
         // M4 mixer
         .{ "track", "parent", Limit{ .ref = .{ true, &.{"track"} } } },
         .{ "track", "sends#.target", Limit{ .ref = .{ true, &.{"track"} } } },
@@ -992,12 +995,8 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "device", "eq#.gain_db", Limit{ .float = .{ -30, 30, 0 } } },
         .{ "device", "eq#.q", Limit{ .float = .{ 0.01, 40, 1 } } },
         .{ "device", "eq#.slope_db", Limit{ .int = .{ 6, 96 } } },
-        // M5 pitch (core.project.Tune.valid)
-        .{ "device", "tune.key", Limit{ .int = .{ 0, 11 } } },
-        .{ "device", "tune.speed_ms", Limit{ .float = .{ 0, 400, 0 } } },
-        .{ "device", "tune.humanize", Limit{ .float = .{ 0, 1, 0 } } },
-        .{ "device", "tune.mix", Limit{ .float = .{ 0, 1, 0 } } },
-        .{ "device", "tune.formant", Limit{ .float = .{ 0, 1, 0 } } },
+        // M5 FX: per-kind ranges are enforced by core (`fx.clampReal`) on edit and on load
+        .{ "device", "sidechain", Limit{ .ref = .{ true, &.{"track"} } } },
         .{ "lane", "clip", Limit{ .ref = .{ true, &.{"clip"} } } },
         .{ "auto_point", "lane", Limit{ .ref = .{ false, &.{"auto_lane"} } } },
         .{ "auto_point", "tick", Limit{ .int = .{ 0, max_i64 } } },

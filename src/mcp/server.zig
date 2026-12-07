@@ -253,6 +253,25 @@ const hand_tools = [_]Hand{
             return .{ .import_audio = a.path };
         }
     }.f),
+    hand("midi_import", "Import MIDI file", "Import a Standard MIDI File (type 0/1): with `track` = a MIDI track and a one-track file, one clip on that track; otherwise a new MIDI track per file track (after `track` if given). Clips start at `at` (ticks). One undo step. Returns {tracks, clips, notes, clip}. The file's tempo is not applied.", struct {
+        path: []const u8,
+        track: ?core.Id = null,
+        at: core.Tick = 0,
+        pub const docs = .{ .path = "Absolute .mid path.", .track = "Target track id (optional).", .at = "Clip start in ticks (default 0)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .midi_import = .{ .path = a.path, .track = a.track, .at = a.at } };
+        }
+    }.f),
+    hand("midi_export", "Export MIDI file", "Write a type-1 Standard MIDI File (960 PPQ, tempo, time signature, one named track per MIDI track): the whole song, or only `clip` (from its start). Returns {notes}.", struct {
+        path: []const u8,
+        clip: ?core.Id = null,
+        pub const docs = .{ .path = "Absolute output .mid path.", .clip = "MIDI clip id; omitted = every MIDI track of the song." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .midi_export = .{ .path = a.path, .clip = a.clip } };
+        }
+    }.f),
     hand("render_offline", "Render offline", "Render ticks [start, end) of the project (as it is when the call arrives) to a 32-bit float WAV. Runs on a worker: the window stays live, status_get shows progress; returns when the file is written. When the song uses library sounds, writes CREDITS.txt next to the WAV and returns `credits` with licence warnings (NC/SA/ND/unknown/preview quality).", struct {
         start: core.Tick,
         end: core.Tick,
@@ -692,7 +711,7 @@ pub const Server = struct {
             if (nv != .string) return error.NoName;
             const name = nv.string;
             const args: std.json.Value = params.get("arguments") orelse .{ .object = .empty };
-            var diag: codec.Diag = .{};
+            var diag: codec.Diag = .{ .arena = arena };
             const parsed = parseToolCall(name, args, &diag);
             if (parsed) |req| {
                 const job = try srv.runJob(arena, req);

@@ -14,33 +14,7 @@ const Id = core.Id;
 const ParamAddr = core.project.ParamAddr;
 const P = core.project.params;
 
-pub const Field = enum { gain_db, pan, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin, tune_key, tune_scale, tune_speed, tune_humanize, tune_mix, tune_formant };
-
-const TP = core.project.tune_params;
-
-/// M5 pitch: tune field ↔ param number (mapping maths lives in `core.project.tune_params`).
-pub fn tuneParam(f: Field) u32 {
-    return switch (f) {
-        .tune_key => TP.key,
-        .tune_scale => TP.scale,
-        .tune_speed => TP.speed,
-        .tune_humanize => TP.humanize,
-        .tune_mix => TP.mix,
-        else => TP.formant,
-    };
-}
-
-pub fn tuneField(param: u32) ?Field {
-    return switch (param) {
-        TP.key => .tune_key,
-        TP.scale => .tune_scale,
-        TP.speed => .tune_speed,
-        TP.humanize => .tune_humanize,
-        TP.mix => .tune_mix,
-        TP.formant => .tune_formant,
-        else => null,
-    };
-}
+pub const Field = enum { gain_db, pan, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin, fx };
 
 pub fn toReal(f: Field, v_in: f32) f32 {
     const v = std.math.clamp(v_in, 0, 1);
@@ -53,8 +27,7 @@ pub fn toReal(f: Field, v_in: f32) f32 {
         .eq_q => 0.1 * std.math.pow(f32, 400, v),
         .shaper_depth => v,
         .shaper_phase => @min(v, 0.9999),
-        .plugin => v,
-        .tune_key, .tune_scale, .tune_speed, .tune_humanize, .tune_mix, .tune_formant => TP.toReal(tuneParam(f), v),
+        .plugin, .fx => v, // M5 FX: real values via core.fx (needs the spec; see `format`)
     };
 }
 
@@ -66,8 +39,7 @@ pub fn fromReal(f: Field, x: f32) f32 {
         .eq_freq => @log(@max(x, 10) / 10) / @log(@as(f32, 3000)),
         .eq_gain => (x + 30) / 60,
         .eq_q => @log(@max(x, 0.1) / 0.1) / @log(@as(f32, 400)),
-        .shaper_depth, .shaper_phase, .plugin => x,
-        .tune_key, .tune_scale, .tune_speed, .tune_humanize, .tune_mix, .tune_formant => TP.fromReal(tuneParam(f), x),
+        .shaper_depth, .shaper_phase, .plugin, .fx => x,
     };
     return std.math.clamp(v, 0, 1);
 }
@@ -95,7 +67,7 @@ pub fn field(p: *const core.Project, addr: ParamAddr) ?Field {
             else => null,
         },
         .plugin => .plugin,
-        .tune => tuneField(addr.param),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => if (addr.param < core.fx.specs(core.project.fxKind(d.kind).?).len) .fx else null,
     };
 }
 
@@ -124,7 +96,7 @@ pub fn current(v: *const View, p: *const core.Project, addr: ParamAddr) ?f32 {
         },
         .shaper => if (f == .shaper_depth) d.shape.depth else d.shape.phase,
         .plugin => panels.paramValue(v.plugin_params, addr.owner, addr.param),
-        .tune => fromReal(f, d.tune.real(addr.param)),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => core.fx.toNorm(core.fx.specs(core.project.fxKind(d.kind).?)[addr.param], d.fx[addr.param]),
     };
 }
 
@@ -145,7 +117,6 @@ pub fn name(v: *const View, p: *const core.Project, addr: ParamAddr, buf: []u8) 
     return switch (d.kind) {
         .eq => std.fmt.bufPrint(buf, "EQ {d} {s}", .{ addr.param / 8 + 1, eq_field_names[@min(addr.param % 8, 3)] }) catch "EQ",
         .shaper => if (addr.param == P.shaper_depth) "Shaper Depth" else "Shaper Phase",
-        .tune => if (addr.param < TP.count) TP.names[addr.param] else "?",
         .plugin => blk: {
             const prov = v.plugin_params orelse break :blk std.fmt.bufPrint(buf, "Param {d}", .{addr.param}) catch "?";
             const n = prov.count(prov.ctx, addr.owner);
@@ -153,6 +124,10 @@ pub fn name(v: *const View, p: *const core.Project, addr: ParamAddr, buf: []u8) 
             while (i < n) : (i += 1) if (prov.get(prov.ctx, addr.owner, i)) |prm| if (prm.id == addr.param)
                 break :blk std.fmt.bufPrint(buf, "{s}", .{prm.name}) catch "?";
             break :blk std.fmt.bufPrint(buf, "Param {d}", .{addr.param}) catch "?";
+        },
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+            const ss = core.fx.specs(core.project.fxKind(d.kind).?);
+            break :blk if (addr.param < ss.len) ss[addr.param].name else "?";
         },
     };
 }
@@ -172,7 +147,13 @@ pub fn format(v: *const View, p: *const core.Project, addr: ParamAddr, value: f3
         .shaper_depth => std.fmt.bufPrint(buf, "{d:.0}%", .{x * 100}) catch "",
         .shaper_phase => std.fmt.bufPrint(buf, "{d:.0} deg", .{x * 360}) catch "",
         .plugin => std.fmt.bufPrint(buf, "{d:.0}%", .{x * 100}) catch "",
-        .tune_key, .tune_scale, .tune_speed, .tune_humanize, .tune_mix, .tune_formant => TP.format(tuneParam(f), value, buf),
+        .fx => blk: {
+            const loc = p.findDevice(addr.owner) orelse break :blk "";
+            const k = core.project.fxKind(p.tracks.items[loc.track].devices.items[loc.device].kind) orelse break :blk "";
+            const ss = core.fx.specs(k);
+            if (addr.param >= ss.len) break :blk "";
+            break :blk core.fx.format(k, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
+        },
     };
 }
 
@@ -191,8 +172,8 @@ pub fn ofTarget(v: *const View, p: *const core.Project, t: vw.Target) ?ParamAddr
             break :blk .{ .owner = pr.dev, .param = prm.id };
         },
         .panel_param => |pp| .{ .owner = pp.dev, .param = pp.param },
-        .tune_param => |tp| .{ .owner = tp.dev, .param = tp.param },
         .panel_xy => |xy| .{ .owner = xy.dev, .param = xy.x },
+        .fx_param => |fp| .{ .owner = fp.dev, .param = fp.param },
         else => null,
     };
 }

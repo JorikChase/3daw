@@ -525,36 +525,6 @@ test "device panel: tabs, + Shaper, shaper editor depth/phase/points" {
     try testing.expect(dv.bypass);
 }
 
-test "M5 pitch: + Tune, sliders write set_tune (speed square law, key steps), live readout renders" {
-    const gpa = testing.allocator;
-    var f = try Fixture.init(gpa, 1);
-    defer f.deinit();
-    gpa.free(try f.frame(.{}));
-    const tr = f.p.tracks.items[0].id;
-    try f.click(.{ .track_header = tr }, .{});
-    gpa.free(try f.frame(.{}));
-    try f.click(.{ .add_tune = tr }, .{});
-    gpa.free(try f.frame(.{}));
-    try testing.expectEqual(core.project.DeviceKind.tune, f.p.tracks.items[0].devices.items[0].kind);
-    const dv = f.p.tracks.items[0].devices.items[0].id;
-    gpa.free(try f.frame(.{}));
-    try f.click(.{ .device_tab = dv }, .{});
-    const P = core.project.tune_params;
-    const readout = [_]T.TuneReadout{.{ .device = dv, .detected_hz = 223.85, .corrected_hz = 220, .note = 57 }};
-    gpa.free(try f.frame(.{ .tunes = &readout }));
-    const sp = f.v.findNode(.{ .tune_param = .{ .dev = dv, .param = P.speed } }).?.rect;
-    try f.ev(.{ .pointer_down = .{ .x = sp.x + 2, .y = sp.y + 5 } });
-    try f.ev(.{ .pointer_up = .{ .x = sp.x + 2 + sp.w / 2, .y = sp.y + 5 } });
-    gpa.free(try f.frame(.{ .tunes = &readout }));
-    try testing.expectApproxEqAbs(@as(f32, 100), f.p.tracks.items[0].devices.items[0].tune.speed_ms, 0.5);
-    const ky = f.v.findNode(.{ .tune_param = .{ .dev = dv, .param = P.key } }).?.rect;
-    try f.ev(.{ .pointer_down = .{ .x = ky.x + 2, .y = ky.y + 5 } });
-    try f.ev(.{ .pointer_up = .{ .x = ky.x + 2 + ky.w * 0.8, .y = ky.y + 5 } }); // 0.04 + 0.8 → key 10 (A#)
-    gpa.free(try f.frame(.{}));
-    try testing.expectEqual(@as(u8, 10), f.p.tracks.items[0].devices.items[0].tune.key);
-    try testing.expect(f.v.findNode(.{ .tune_param = .{ .dev = dv, .param = P.formant } }) != null);
-}
-
 const FakeParams = struct {
     const names = [_][]const u8{ "Cutoff", "Resonance", "Drive", "Mix" };
     fn count(_: ?*anyopaque, _: core.Id) u32 {
@@ -1471,7 +1441,7 @@ test "M4: MIDI clips in the arrangement; double-click opens the piano roll; tree
     try testing.expectEqual(view.Bottom.devices, f.v.bottom);
 }
 
-test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, velocity, box select, delete" {
+test "M4 piano roll: draw a note, a scale chord in one command; move, resize, velocity, box select, delete" {
     const gpa = testing.allocator;
     var m = try midiFixture(gpa);
     defer m.f.deinit();
@@ -1487,11 +1457,21 @@ test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, 
     try f.ev(.{ .pointer_down = .{ .x = x, .y = y } });
     try f.ev(.{ .pointer_up = .{ .x = x, .y = y } });
     var r = try f.frame(.{});
-    try testing.expectEqual(@as(usize, 1), edits(r, .add_note));
-    for (r) |q| if (q == .edit and q.edit.cmd == .add_note) {
-        try testing.expectEqual(@as(u8, 67), q.edit.cmd.add_note.key);
-        try testing.expectEqual(2 * tpq, q.edit.cmd.add_note.tick);
+    try testing.expectEqual(@as(usize, 1), edits(r, .add_notes)); // M5: batch command
+    for (r) |q| if (q == .edit and q.edit.cmd == .add_notes) {
+        try testing.expectEqual(@as(usize, 1), q.edit.cmd.add_notes.notes.len);
+        try testing.expectEqual(@as(u8, 67), q.edit.cmd.add_notes.notes[0].key);
+        try testing.expectEqual(2 * tpq, q.edit.cmd.add_notes.notes[0].tick);
     };
+    // M5: drawing auditions the note through the track's instrument, released on pointer up
+    var aud: usize = 0;
+    for (r) |q| if (q == .audition) {
+        try testing.expectEqual(m.track, q.audition.track);
+        try testing.expectEqual(@as(u8, 67), q.audition.key);
+        try testing.expectEqual(aud == 0, q.audition.on);
+        aud += 1;
+    };
+    try testing.expectEqual(@as(usize, 2), aud);
     gpa.free(r);
     // C major + scale triad stamp: G → G B D, locked to the scale (G# → G), one coalesce key
     f.v.pr.mode = .major;
@@ -1500,17 +1480,14 @@ test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, 
     try f.ev(.{ .pointer_down = .{ .x = x + 40, .y = y2 } });
     try f.ev(.{ .pointer_up = .{ .x = x + 40, .y = y2 } });
     r = try f.frame(.{});
-    try testing.expectEqual(@as(usize, 3), edits(r, .add_note));
+    try testing.expectEqual(@as(usize, 1), edits(r, .add_notes));
     var keys: [3]u8 = undefined;
-    var k: usize = 0;
-    var key0: u64 = 0;
-    for (r) |q| if (q == .edit and q.edit.cmd == .add_note) {
-        keys[k] = q.edit.cmd.add_note.key;
-        if (k == 0) key0 = q.edit.coalesce else try testing.expectEqual(key0, q.edit.coalesce);
-        k += 1;
+    for (r) |q| if (q == .edit and q.edit.cmd == .add_notes) {
+        try testing.expectEqual(@as(usize, 3), q.edit.cmd.add_notes.notes.len);
+        for (q.edit.cmd.add_notes.notes, &keys) |n, *kk| kk.* = n.key;
+        try testing.expect(q.edit.coalesce != 0);
     };
     try testing.expectEqualSlices(u8, &.{ 67, 71, 74 }, &keys);
-    try testing.expect(key0 != 0);
     gpa.free(r);
     f.v.pr.chord = .off;
     f.v.pr.mode = .off;
@@ -1526,7 +1503,7 @@ test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, 
     try f.ev(.{ .pointer_move = .{ .x = c[0] + f.v.pr.ppq, .y = c[1] - 2 * f.v.pr.key_h } });
     try f.ev(.{ .pointer_up = .{ .x = c[0] + f.v.pr.ppq, .y = c[1] - 2 * f.v.pr.key_h } });
     r = try f.frame(.{});
-    try testing.expectEqual(@as(usize, 2), edits(r, .move_note));
+    try testing.expectEqual(@as(usize, 1), edits(r, .edit_notes)); // M5: one op for the whole selection
     gpa.free(r);
     const nt = &f.p.tracks.items[2].notes.items;
     try testing.expectEqual(@as(u8, 62), nt.*[0].key);
@@ -1567,9 +1544,77 @@ test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, 
     try testing.expect(visible >= 2);
     try f.ev(.{ .key = .{ .key = .delete } });
     r = try f.frame(.{});
-    try testing.expectEqual(visible, edits(r, .remove_note));
+    try testing.expectEqual(@as(usize, 1), edits(r, .remove_notes));
     gpa.free(r);
     try testing.expectEqual(@as(usize, 6) - visible, f.p.tracks.items[2].notes.items.len);
+}
+
+test "M5 piano roll: Cmd+A/C/V/D/U/J — select all, copy, paste at the playhead, duplicate, quantise, legato; audition on a key" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const notes = &f.p.tracks.items[2].notes;
+    const cmd: T.Mods = .{ .cmd = true };
+    // Cmd+A selects both notes of the clip
+    try f.ev(.{ .key = .{ .key = .a, .mods = cmd } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.v.pr.sel.count());
+    // Cmd+D: copy + one add_notes right after the selection (2 beats later); the copies get selected
+    try f.ev(.{ .key = .{ .key = .d, .mods = cmd } });
+    var r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 1), edits(r, .add_notes));
+    gpa.free(r);
+    try testing.expectEqual(@as(usize, 4), notes.items.len);
+    try testing.expectEqual(2 * tpq, notes.items[2].tick);
+    try testing.expectEqual(3 * tpq, notes.items[3].tick);
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.v.pr.sel.count());
+    try testing.expect(f.v.pr.sel.contains(notes.items[2].id) and f.v.pr.sel.contains(notes.items[3].id));
+    // Cmd+V with the playhead inside the clip (song beat 7.5 = content beat 3.5): pasted there
+    try f.ev(.{ .key = .{ .key = .v, .mods = cmd } });
+    r = try f.frame(.{ .playhead = 7 * tpq + @divTrunc(tpq, 2) });
+    gpa.free(r);
+    try testing.expectEqual(@as(usize, 6), notes.items.len);
+    try testing.expectEqual(3 * tpq + @divTrunc(tpq, 2), notes.items[4].tick);
+    // Cmd+U: quantise the selection (the pasted notes) to the 1/16 grid — already on it: no move
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.v.pr.sel.count());
+    try f.ev(.{ .key = .{ .key = .u, .mods = cmd } });
+    r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 1), edits(r, .quantize_notes));
+    gpa.free(r);
+    try testing.expectEqual(3 * tpq + @divTrunc(tpq, 2), notes.items[4].tick);
+    // Cmd+J with nothing selected: legato over the whole clip, one command
+    try f.ev(.{ .key = .{ .key = .escape } });
+    try f.ev(.{ .key = .{ .key = .j, .mods = cmd } });
+    r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 1), edits(r, .legato_notes));
+    gpa.free(r);
+    try testing.expectEqual(tpq, notes.items[0].length); // n1 (beat 0) lasts until n2 (beat 1)
+    // clicking a key auditions it on the clip's track until release
+    const L = f.v.layout();
+    const P = piano.parts(L);
+    const ky = piano.keyY(&f.v, P, 72) + 3;
+    try f.ev(.{ .pointer_down = .{ .x = P.keys.x + 5, .y = ky } });
+    r = try f.frame(.{});
+    var on = false;
+    for (r) |q| if (q == .audition) {
+        on = q.audition.on and q.audition.key == 72 and q.audition.track == m.track;
+    };
+    gpa.free(r);
+    try testing.expect(on);
+    try f.ev(.{ .pointer_up = .{ .x = P.keys.x + 5, .y = ky } });
+    r = try f.frame(.{});
+    var off = false;
+    for (r) |q| if (q == .audition) {
+        off = !q.audition.on and q.audition.key == 72;
+    };
+    gpa.free(r);
+    try testing.expect(off);
 }
 
 test "M4 arrangement: drag a MIDI clip to another track; left trim keeps notes; Delete removes it; + MIDI adds a MIDI track" {
@@ -1725,4 +1770,72 @@ test "M4 mixer: fold a group, send bars per return, + Track above returns, + Ret
     try f.ev(.{ .key = .{ .key = .g, .mods = .{ .cmd = true, .shift = true } } });
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(core.project.none, f.p.tracks.items[2].parent);
+}
+
+// ---- M5 FX
+test "M5 pitch: tune device in the FX panel: six param rows, live readout row, scale choice cycles" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const d = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .tune } })).created;
+    f.v.sel_track = tr;
+    f.v.sel_device = d;
+    // readout through the FX meter slots: detected Hz, corrected Hz, target note
+    gpa.free(try f.frame(.{ .fx_gr = &.{.{ .dev = d, .gr = .{ 223.85, 220, 57 } }} }));
+    for (0..core.fx.specs(.tune).len) |i| try testing.expect(f.v.findNode(.{ .fx_param = .{ .dev = d, .param = @intCast(i) } }) != null);
+    var idb: [64]u8 = undefined;
+    for ([_][]const u8{ "detected", "corrected", "pitch_meter" }) |w|
+        try testing.expect(f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.{s}", .{ d, w }), null) != null);
+    try f.click(.{ .fx_param = .{ .dev = d, .param = core.fx.tune.scale } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].devices.items[0].fx[core.fx.tune.scale] != 0);
+}
+
+test "M5 FX panel: param rows from the spec table; drag is one coalesced edit; choice cycles; key chip; GR meter" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const kick = f.p.tracks.items[1].id;
+    const c = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .compressor } })).created;
+    f.v.sel_track = tr;
+    f.v.sel_device = c;
+    gpa.free(try f.frame(.{ .fx_gr = &.{.{ .dev = c, .gr = .{ -6.5, 0, 0 } }} }));
+    // every compressor param has a row; the meter reports the app's value
+    for (0..core.fx.specs(.compressor).len) |i| try testing.expect(f.v.findNode(.{ .fx_param = .{ .dev = c, .param = @intCast(i) } }) != null);
+    var idb: [64]u8 = undefined;
+    const gr = f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.gr.0", .{c}), null);
+    try testing.expect(gr != null);
+    // drag the threshold bar: several set_fx_param edits sharing one coalesce key
+    const th = f.v.findNode(.{ .fx_param = .{ .dev = c, .param = core.fx.comp.threshold } }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = th.x + th.w * 0.5, .y = th.y + th.h / 2 } });
+    try f.ev(.{ .pointer_move = .{ .x = th.x + th.w * 0.25, .y = th.y + th.h / 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = th.x + th.w * 0.25, .y = th.y + th.h / 2 } });
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        var key: ?u64 = null;
+        var n: usize = 0;
+        for (r) |q| if (q == .edit and q.edit.cmd == .set_fx_param) {
+            if (key) |k| try testing.expectEqual(k, q.edit.coalesce) else key = q.edit.coalesce;
+            n += 1;
+        };
+        try testing.expect(n >= 2 and key.? != 0);
+    }
+    try testing.expectApproxEqAbs(@as(f32, -45), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold], 0.5);
+    // detector is a choice: a click cycles Peak → RMS
+    try f.click(.{ .fx_param = .{ .dev = c, .param = core.fx.comp.detector } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 1), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.detector]);
+    // the key chip cycles the sidechain to the other track
+    try f.click(.{ .fx_key = c }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(kick, f.p.tracks.items[0].devices.items[0].sidechain);
+    // double-click resets to the default
+    const ctr = f.centre(.{ .fx_param = .{ .dev = c, .param = core.fx.comp.threshold } });
+    try f.ev(.{ .pointer_down = .{ .x = ctr[0], .y = ctr[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = ctr[0], .y = ctr[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, -18), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold]);
 }

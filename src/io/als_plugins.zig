@@ -30,9 +30,14 @@ pub const DevX = struct {
     au: [3]u32 = .{ 0, 0, 0 }, // type, subtype, manufacturer
     vst3: [4]u32 = .{ 0, 0, 0, 0 },
     vst3_fields: u4 = 0, // bit per Fields.N seen
+    /// M5 MIDI: `Vst3PluginInfo/DeviceType` (1 = instrument, 2 = audio effect).
+    vst3_type: i64 = 0,
     proc_hex: []const u8 = "",
     ctrl_hex: []const u8 = "",
     buffer_hex: []const u8 = "",
+    /// VST2: the plug-in's parameter count (a buffer of exactly that many f32 is a parameter
+    /// list, anything else an opaque chunk).
+    param_count: u32 = 0,
     /// M4: Live built-ins we map (EQ Eight, Utility); `bi.kind` is set from the tag.
     bi: builtin.Builtin = .{},
 
@@ -40,6 +45,15 @@ pub const DevX = struct {
         return switch (d.format) {
             .vst3 => d.vst3_fields == 0xf,
             .au => d.au[0] != 0 and d.au[1] != 0,
+            else => false,
+        };
+    }
+
+    /// M5 MIDI: an instrument plug-in (VST3 DeviceType 1, AU type `aumu` / `aumf`).
+    pub fn isInstrument(d: *const DevX) bool {
+        return switch (d.format) {
+            .vst3 => d.vst3_type == 1,
+            .au => d.au[0] == 0x61756d75 or d.au[0] == 0x61756d66,
             else => false,
         };
     }
@@ -64,6 +78,8 @@ pub fn field(d: *DevX, rel: []const []const u8, value: ?[]const u8, text: []cons
         const f = rel[2];
         if (eq(f, "Name") or eq(f, "PlugName")) {
             if (d.name.len == 0) d.name = value orelse "";
+        } else if (eq(f, "DeviceType") and eq(rel[1], "Vst3PluginInfo")) {
+            d.vst3_type = std.fmt.parseInt(i64, value orelse "0", 10) catch 0;
         } else if (eq(f, "ComponentType")) {
             d.au[0] = int32(value);
         } else if (eq(f, "ComponentSubType")) {
@@ -79,6 +95,8 @@ pub fn field(d: *DevX, rel: []const []const u8, value: ?[]const u8, text: []cons
             d.ctrl_hex = text;
         } else if (eq(f, "Buffer")) {
             d.buffer_hex = text;
+        } else if (eq(f, "ParameterCount")) {
+            d.param_count = int32(value);
         } else if (eq(f, "Name") and d.name.len == 0) {
             d.name = value orelse "";
         }
@@ -156,6 +174,18 @@ pub fn liveBlob(gpa: std.mem.Allocator, hex: []const u8) StateError![]u8 {
     var z: std.compress.flate.Decompress = .init(&in, .zlib, &.{});
     _ = z.reader.streamRemaining(&aw.writer) catch return error.BadZip;
     return aw.toOwnedSlice();
+}
+
+/// A VST2 device's saved chunk (Live's `VstPreset/Buffer`, inflated), or null when there is none
+/// or the buffer is only the parameter values (`param_count` floats).
+pub fn vst2Chunk(gpa: std.mem.Allocator, d: *const DevX) StateError!?[]u8 {
+    if (d.format != .vst2 or d.buffer_hex.len == 0) return null;
+    const b = try liveBlob(gpa, d.buffer_hex);
+    if (b.len == 0 or (d.param_count > 0 and b.len == 4 * @as(usize, d.param_count))) {
+        gpa.free(b);
+        return null;
+    }
+    return b;
 }
 
 /// The blob our shim hands to JUCE's `setStateInformation`, or null when the set stores none.

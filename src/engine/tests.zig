@@ -1312,6 +1312,73 @@ test "M4 MIDI record: live input on an armed MIDI track becomes a take (clip + n
     try testing.expect(@abs(nt.velocity - 64.0 / 127.0) < 1e-6);
 }
 
+test "M5 MIDI: audition plays one track unarmed; timestamped live input lands on its sample; per-track source/channel filter" {
+    var p = try midiSong(false);
+    defer p.deinit(gpa);
+    const tid = p.tracks.items[0].id;
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var tl: TestLoader = .{};
+    e.setPluginLoader(tl.loader());
+    var ring: graph.midi.Ring = .{};
+    e.setMidiInput(&ring);
+    try e.publish(&p, &store);
+    var l: [512]f32 = undefined;
+    var r: [512]f32 = undefined;
+    // audition: the track is not armed and the transport is stopped
+    try testing.expect(e.audition(tid, 72, 0.8, true));
+    e.processCycle(&.{}, &l, &r);
+    try testing.expect(l[0] != 0);
+    try testing.expect(e.audition(tid, 72, 0, false));
+    e.processCycle(&.{}, &l, &r);
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+    // unarmed: live input is still not monitored
+    _ = ring.push(.{ .bytes = .{ 0x90, 72, 100 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+    _ = ring.push(.{ .bytes = .{ 0x80, 72, 0 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+
+    // armed: a message stamped 100 samples after the previous block began plays at sample 100
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = tid, .on = true } });
+    try e.publish(&p, &store);
+    const hps = e.hostUnitsPerSample();
+    try testing.expect(hps > 0);
+    const H: u64 = 50_000_000_000;
+    const at = struct {
+        fn f(h: u64, k: f64, samples: f64) u64 {
+            return h - @as(u64, @intFromFloat(@round(k * samples)));
+        }
+    }.f;
+    _ = ring.push(.{ .bytes = .{ 0x90, 72, 100 }, .len = 3, .host_time = at(H, hps, 512 - 100) });
+    e.processCycleAt(H, &.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(l[0..100]));
+    try testing.expect(l[100] != 0);
+    _ = ring.push(.{ .bytes = .{ 0x80, 72, 0 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r);
+    e.processCycle(&.{}, &l, &r);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+
+    // filter: source "Keystep", channel 2
+    _ = try p.apply(gpa, .{ .set_track_midi_input = .{ .track = tid, .device = core.Name.from("Keystep"), .channel = 2 } });
+    try e.publish(&p, &store);
+    const ks = graph.midi.sourceId("Keystep");
+    for ([_]graph.midi.Msg{
+        .{ .bytes = .{ 0x91, 72, 100 }, .len = 3, .src = graph.midi.sourceId("Other") }, // other device
+        .{ .bytes = .{ 0x90, 72, 100 }, .len = 3, .src = ks }, // channel 1
+    }) |m| {
+        _ = ring.push(m);
+        e.processCycle(&.{}, &l, &r);
+        try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
+    }
+    _ = ring.push(.{ .bytes = .{ 0x91, 72, 100 }, .len = 3, .src = ks });
+    e.processCycle(&.{}, &l, &r);
+    try testing.expect(l[0] != 0);
+}
+
 // ---------------------------------------------------------------- M4 stretch
 
 fn zcHz(x: []const f32, sr: f64) f64 {
@@ -1608,6 +1675,34 @@ test "M4: PDC aligns a plugin inside a group with a dry track and a send to a re
     try testing.expect(dbfs(w) <= -120);
 }
 
+test "main track: a centred main at 0 dB changes nothing; its fader scales tracks and returns; solo keeps it" {
+    const x = try sine(24_000);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const r = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Return A") } })).created;
+    _ = try s.p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    _ = try s.p.apply(gpa, .{ .set_send = .{ .track = s.track, .target = r, .db = -6, .pre = true } });
+    const pc: f64 = dsp.panGain(0)[0];
+    const sg: f64 = dsp.dbToLin(-6);
+    const without = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (without) |c| gpa.free(c);
+    const m = try core.project.ensureMain(&s.p, gpa);
+    {
+        const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+        defer for (got) |c| gpa.free(c);
+        try testing.expectEqualSlices(f32, without[0], got[0]); // balance pan: unity at centre
+        try testing.expectEqualSlices(f32, without[1], got[1]);
+    }
+    _ = try s.p.apply(gpa, .{ .set_track_gain = .{ .track = m, .db = -6 } });
+    _ = try s.p.apply(gpa, .{ .set_track_solo = .{ .track = s.track, .on = true } });
+    const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (got) |c| gpa.free(c);
+    const w = @max(worstDiff(got[0], x, (pc + sg) * sg), worstDiff(got[1], x, (pc + sg) * sg));
+    std.debug.print("\n[main] main -6 dB over track + return vs reference: {d:.1} dBFS\n", .{dbfs(w)});
+    try testing.expect(dbfs(w) <= -120);
+}
+
 // ---------------------------------------------------------------- M5 pitch
 
 fn tuneHz(y: []const f32, fs: f64) f64 {
@@ -1622,7 +1717,7 @@ fn tuneHz(y: []const f32, fs: f64) f64 {
     return fs * @as(f64, @floatFromInt(count)) / (last - first.?);
 }
 
-test "M5 pitch: tune device — PDC latency, automated mix, on pitch offline and realtime, live readout" {
+test "M5 pitch: tune FX device — PDC latency, automated mix, on pitch offline and realtime, live readout" {
     const n = 96_000;
     const x = try gpa.alloc(f32, n);
     const f_in = 220 * std.math.pow(f64, 2, 30.0 / 1200.0);
@@ -1632,7 +1727,7 @@ test "M5 pitch: tune device — PDC latency, automated mix, on pitch offline and
     defer s.store.deinit();
     const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .tune } })).created;
     // mix automated: 0 for the first second, a step to 1 at 1 s (= 2 quarters at 120 BPM)
-    const lane = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = s.track, .addr = .{ .owner = dev, .param = core.project.tune_params.mix } } })).created;
+    const lane = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = s.track, .addr = .{ .owner = dev, .param = core.fx.tune.mix } } })).created;
     _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = 0 } });
     _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(2), .value = 0 } });
     _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(2), .value = 1 } });
@@ -1670,12 +1765,14 @@ test "M5 pitch: tune device — PDC latency, automated mix, on pitch offline and
         pos += m;
     }
     for (rl[lat..], got[0][0 .. n - lat]) |a, b| try testing.expectEqual(b, a);
-    const ro = e.tuneReadout(dev).?;
+    const ro = e.slots.fxs.find(dev).?.tuneReadout();
     std.debug.print("[tune] readout: detected {d:.2} Hz, corrected {d:.2} Hz, note {d}\n", .{ ro.detected_hz, ro.corrected_hz, ro.note });
     try testing.expectApproxEqAbs(@as(f32, @floatCast(f_in)), ro.detected_hz, 0.3);
     try testing.expectApproxEqAbs(@as(f32, 220), ro.corrected_hz, 0.3);
     try testing.expectEqual(@as(i32, 57), ro.note);
 
+    // the panel's view of it: the FX meter slots
+    try testing.expectEqual(ro.note, @as(i32, @intFromFloat(e.slots.fxs.find(dev).?.grDb()[2])));
     // bypass removes the latency (PDC recomputed)
     _ = try s.p.apply(gpa, .{ .set_device_bypass = .{ .device = dev, .on = true } });
     const o2 = try engine.Offline.prepare(gpa, &s.p, &s.store, null);

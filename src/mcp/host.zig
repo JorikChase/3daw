@@ -31,6 +31,8 @@ pub const Transport = union(enum) {
 
 /// Timeline range in ticks, `end` exclusive.
 pub const Range = struct { start: Tick, end: Tick };
+/// M5 MIDI: what `midi_import` created.
+pub const MidiImported = struct { tracks: usize = 0, clips: usize = 0, notes: usize = 0, first_clip: core.Id = 0 };
 
 pub const Meter = struct { track: core.Id, peak_db: [2]f32 };
 
@@ -122,6 +124,9 @@ pub const Host = struct {
         status: *const fn (*anyopaque) Status,
         /// Copy/register an audio file into the project's media; returns the new media id.
         importAudio: *const fn (*anyopaque, path: []const u8) anyerror!core.MediaId,
+        /// M5 MIDI: import a Standard MIDI File as clips (one undo step); export a clip or the song.
+        midiImport: *const fn (*anyopaque, path: []const u8, track: ?core.Id, at: core.Tick) anyerror!MidiImported,
+        midiExport: *const fn (*anyopaque, path: []const u8, clip: ?core.Id) anyerror!usize,
         /// Render `range` of the current project to a WAV at `out_path` (blocking; used when the
         /// host has no `beginLong`).
         renderOffline: *const fn (*anyopaque, Range, out_path: []const u8) anyerror!void,
@@ -200,6 +205,15 @@ pub const Host = struct {
                 if (!@hasDecl(T, "importAudio")) return error.Unsupported;
                 return self(p).importAudio(path);
             }
+            fn midiImport(p: *anyopaque, path: []const u8, track: ?core.Id, at: core.Tick) anyerror!MidiImported {
+                if (!@hasDecl(T, "importMidi")) return error.Unsupported;
+                const r = try self(p).importMidi(path, track, at);
+                return .{ .tracks = r.tracks, .clips = r.clips, .notes = r.notes, .first_clip = r.first_clip };
+            }
+            fn midiExport(p: *anyopaque, path: []const u8, clip: ?core.Id) anyerror!usize {
+                if (!@hasDecl(T, "exportMidi")) return error.Unsupported;
+                return self(p).exportMidi(path, clip);
+            }
             fn renderOffline(p: *anyopaque, r: Range, out: []const u8) anyerror!void {
                 if (!@hasDecl(T, "renderOffline")) return error.Unsupported;
                 return self(p).renderOffline(r, out);
@@ -277,6 +291,8 @@ pub const Host = struct {
                 .transport = transport,
                 .status = status,
                 .importAudio = importAudio,
+                .midiImport = midiImport,
+                .midiExport = midiExport,
                 .renderOffline = renderOffline,
                 .saveProject = saveProject,
                 .openProject = openProject,
@@ -314,6 +330,8 @@ pub const Request = union(enum) {
     transport: Transport,
     status,
     import_audio: []const u8,
+    midi_import: struct { path: []const u8, track: ?core.Id = null, at: core.Tick = 0 },
+    midi_export: struct { path: []const u8, clip: ?core.Id = null },
     render_offline: struct { range: Range, path: []const u8 },
     save: []const u8,
     open: []const u8,
@@ -538,6 +556,11 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),
+        .midi_import => |a| {
+            const r = try h.midiImport(p, a.path, a.track, a.at);
+            try s.write(.{ .tracks = r.tracks, .clips = r.clips, .notes = r.notes, .clip = r.first_clip });
+        },
+        .midi_export => |a| try s.write(.{ .ok = true, .path = a.path, .notes = try h.midiExport(p, a.path, a.clip) }),
         .render_offline => |r| {
             try h.renderOffline(p, r.range, r.path);
             try s.write(.{ .ok = true, .path = r.path, .start = r.range.start, .end = r.range.end });
