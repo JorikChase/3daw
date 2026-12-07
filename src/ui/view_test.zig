@@ -2765,3 +2765,34 @@ test "UX audit F6: header gain, pan and tempo follow a vertical drag as well as 
     gpa.free(try f.frame(.{}));
     try testing.expect(f.p.tempo_bpm > bpm0);
 }
+
+test "UX audit F7: tracks inside a folded group are not visible in the tree" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 3);
+    defer f.deinit();
+    const g = f.p.tracks.items[0].id;
+    const c = f.p.tracks.items[1].id;
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = g, .role = .group } });
+    _ = try f.p.apply(gpa, .{ .set_track_parent = .{ .track = c, .parent = g } });
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .fold = g }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    var b: [64]u8 = undefined;
+    const pre = try std.fmt.bufPrint(&b, "arrangement.track.{d}", .{c});
+    var n_child: usize = 0;
+    for (parsed.value.object.get("nodes").?.array.items) |n| {
+        const id = n.object.get("id").?.string;
+        const vis = n.object.get("states").?.object.get("visible").?.bool;
+        if (std.mem.startsWith(u8, id, pre) and (id.len == pre.len or id[pre.len] == '.')) {
+            n_child += 1;
+            try testing.expect(!vis);
+        }
+    }
+    try testing.expect(n_child > 4);
+}

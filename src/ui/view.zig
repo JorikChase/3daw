@@ -1865,7 +1865,21 @@ pub const View = struct {
         hovered: []const u8 = "",
         pressed: []const u8 = "",
         focused: []const u8 = "",
+        /// Filled by `writeTree`: tracks inside a folded group. Every node of theirs
+        /// ("arrangement.track.<id>…") is listed with visible=false (UX audit F7).
+        hidden_tracks: []const Id = &.{},
     };
+
+    /// Whether `id` belongs to a track in `hidden` ("arrangement.track.<id>" or below).
+    fn inHiddenTrack(hidden: []const Id, id: []const u8) bool {
+        if (hidden.len == 0) return false;
+        const pre = "arrangement.track.";
+        if (!std.mem.startsWith(u8, id, pre)) return false;
+        const rest = id[pre.len..];
+        const end = std.mem.indexOfScalar(u8, rest, '.') orelse rest.len;
+        const tid = std.fmt.parseInt(Id, rest[0..end], 10) catch return false;
+        return std.mem.indexOfScalar(Id, hidden, tid) != null;
+    }
 
     fn keep(f: TreeFilter, n: NodeOut) bool {
         if (f.visible_only and !n.visible) return false;
@@ -1873,7 +1887,9 @@ pub const View = struct {
         return std.mem.eql(u8, n.id, f.root) or (std.mem.startsWith(u8, n.id, f.root) and n.id.len > f.root.len and n.id[f.root.len] == '.');
     }
 
-    pub fn put(w: *std.Io.Writer, first: *bool, f: TreeFilter, n: NodeOut) !void {
+    pub fn put(w: *std.Io.Writer, first: *bool, f: TreeFilter, n_in: NodeOut) !void {
+        var n = n_in;
+        if (n.visible and inHiddenTrack(f.hidden_tracks, n.id)) n.visible = false;
         if (!keep(f, n)) return;
         if (!first.*) try w.writeByte(',');
         first.* = false;
@@ -1905,6 +1921,13 @@ pub const View = struct {
         filter.hovered = states.treeId(v, v.hover, &hb);
         filter.pressed = states.treeId(v, v.pressed, &pb);
         filter.focused = if (v.focus_visible) states.treeId(v, v.focus, &fb) else "";
+        var hidden_buf: [512]Id = undefined;
+        var n_hidden: usize = 0;
+        for (p.tracks.items, 0..) |tr, i| if (n_hidden < hidden_buf.len and mixer.hidden(v, p, i)) {
+            hidden_buf[n_hidden] = tr.id;
+            n_hidden += 1;
+        };
+        filter.hidden_tracks = hidden_buf[0..n_hidden];
         const s = v.status;
         const R = transportRects(L);
         var first = true;
