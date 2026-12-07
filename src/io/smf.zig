@@ -349,10 +349,13 @@ pub fn fromProject(gpa: std.mem.Allocator, p: *const core.Project, clip: ?core.I
         for (t.midi_clips.items) |c| {
             if (clip) |id| {
                 if (c.id != id) continue;
-            } else if (c.mute) continue;
+            } else if (c.mute or c.lane != core.project.none) continue; // D69: take lanes don't play
             const origin: Tick = if (clip != null) 0 else c.start;
-            for (t.notes.items) |n| {
-                if (n.clip != c.id or n.mute) continue;
+            // D69: a linked clip's notes are its group's, on the group's home track
+            const key = core.project.contentKey(c.link, c.id);
+            const nt = if (c.link == core.project.none) t else &p.tracks.items[core.project.homeTrack(p, key) orelse 0];
+            for (nt.notes.items) |n| {
+                if (n.clip != key or n.mute) continue;
                 if (n.tick < c.offset or n.tick >= c.offset + c.length) continue;
                 const at = n.tick - c.offset;
                 try notes.append(ar, .{ .tick = origin + at, .length = @min(n.length, c.length - at), .key = n.key, .velocity = n.velocity });

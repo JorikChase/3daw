@@ -224,12 +224,24 @@ fn cycle(comptime E: type, x: E) E {
 
 // ------------------------------------------------------------------ model lookups
 
-pub const ClipLoc = struct { ti: usize, tr: *const core.Track, clip: *const M.MidiClip };
+/// `nt`/`key`: where the clip's notes live and the key they carry (D69: a linked clip's notes are
+/// its group's, on the group's home track).
+pub const ClipLoc = struct { ti: usize, tr: *const core.Track, clip: *const M.MidiClip, nt: *const core.Track, key: Id };
 
 pub fn clipOf(p: *const core.Project, id: Id) ?ClipLoc {
     const loc = M.findMidiClip(p, id) orelse return null;
     const tr = &p.tracks.items[loc.track];
-    return .{ .ti = loc.track, .tr = tr, .clip = &tr.midi_clips.items[loc.index] };
+    const c = &tr.midi_clips.items[loc.index];
+    const nk = notesOf(p, tr, c);
+    return .{ .ti = loc.track, .tr = tr, .clip = c, .nt = nk.nt, .key = nk.key };
+}
+
+/// The track holding MIDI clip `c`'s notes and their key.
+pub fn notesOf(p: *const core.Project, tr: *const core.Track, c: *const M.MidiClip) struct { nt: *const core.Track, key: Id } {
+    const key = M.contentKey(c.link, c.id);
+    if (c.link == M.none) return .{ .nt = tr, .key = key };
+    const hi = M.homeTrack(p, key) orelse return .{ .nt = tr, .key = key };
+    return .{ .nt = &p.tracks.items[hi], .key = key };
 }
 
 fn noteOf(p: *const core.Project, id: Id) ?*const M.Note {
@@ -305,7 +317,7 @@ fn centre(v: *View, P: Parts, p: *const core.Project) void {
     const c = clipOf(p, id) orelse return;
     var lo: u8 = 127;
     var hi: u8 = 0;
-    for (c.tr.notes.items) |n| if (n.clip == id) {
+    for (c.nt.notes.items) |n| if (n.clip == c.key) {
         lo = @min(lo, n.key);
         hi = @max(hi, n.key);
     };
@@ -330,12 +342,20 @@ pub fn midiClipRect(v: *const View, L: Layout, i: usize, c: *const M.MidiClip) R
     return .{ .x = x0, .y = row.y + 1, .w = @max(1, x1 - x0), .h = row.h - 2 };
 }
 
-pub fn emitArrangeClips(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: usize) void {
+pub fn emitArrangeClips(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, i: usize) void {
+    for (tr.midi_clips.items) |*c| {
+        if (c.lane != M.none) continue; // D69: take-lane clips draw in their lane
+        emitArrangeClip(v, e, L, p, tr, c, midiClipRect(v, L, i, c));
+    }
+}
+
+/// One MIDI clip in the arrangement at `r` (main row or a take lane).
+pub fn emitArrangeClip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, c: *const M.MidiClip, r: Rect) void {
     const t = &v.tok;
     const lc = L.lanes;
-    for (tr.midi_clips.items) |*c| {
-        const r = midiClipRect(v, L, i, c);
-        if (r.x > lc.x + lc.w or r.x + r.w < lc.x) continue;
+    const nk = notesOf(p, tr, c);
+    {
+        if (r.x > lc.x + lc.w or r.x + r.w < lc.x) return;
         const col = tk.fromRgb24(c.color);
         const sel = v.pr.sel_clip != null and v.pr.sel_clip.? == c.id;
         if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, t.radius_sm + 1, lc);
@@ -349,7 +369,7 @@ pub fn emitArrangeClips(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.T
         if (body.h >= 4) {
             var lo: u8 = 127;
             var hi: u8 = 0;
-            for (tr.notes.items) |n| if (n.clip == c.id) {
+            for (nk.nt.notes.items) |n| if (n.clip == nk.key) {
                 lo = @min(lo, n.key);
                 hi = @max(hi, n.key);
             };
@@ -357,7 +377,7 @@ pub fn emitArrangeClips(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.T
                 const span: f32 = @floatFromInt(@as(u16, hi - lo) + 1);
                 const nh = @max(1, @min(4, body.h / span));
                 const bc = body.intersect(lc);
-                for (tr.notes.items) |n| if (n.clip == c.id) {
+                for (nk.nt.notes.items) |n| if (n.clip == nk.key) {
                     const t0 = c.start + (n.tick - c.offset);
                     if (t0 >= c.start + c.length or t0 + n.length <= c.start) continue;
                     const x0 = v.tickToX(L, @max(t0, c.start));
@@ -373,6 +393,7 @@ pub fn emitArrangeClips(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.T
             v.node(.{ .midi_clip_l = c.id }, .{ .x = r.x - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
             v.node(.{ .midi_clip_r = c.id }, .{ .x = r.x + r.w - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
         }
+        @import("takes_ui.zig").emitBadge(v, e, p, c.id, r, lc); // D69 linked clips
     }
 }
 
@@ -494,9 +515,10 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         if (!same and !s.others) continue;
         const col = if (same) tk.withAlpha(t.text_dim, 110) else tk.withAlpha(tk.fromRgb24(ot.color), 80);
         for (ot.midi_clips.items) |*oc| {
-            if (oc.id == cl.clip.id or oc.mute) continue;
-            for (ot.notes.items) |*n| {
-                if (n.clip != oc.id or n.mute) continue;
+            if (oc.id == cl.clip.id or oc.mute or oc.lane != M.none) continue;
+            const on = notesOf(p, ot, oc);
+            for (on.nt.notes.items) |*n| {
+                if (n.clip != on.key or n.mute) continue;
                 const t0 = oc.start + (n.tick - oc.offset); // timeline
                 if (t0 < oc.start or t0 >= oc.start + oc.length) continue;
                 const t1 = @min(t0 + n.length, oc.start + oc.length);
@@ -517,8 +539,8 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     }
     // this clip's notes
     const ccol = tk.fromRgb24(cl.clip.color);
-    for (cl.tr.notes.items) |*n| {
-        if (n.clip != cl.clip.id) continue;
+    for (cl.nt.notes.items) |*n| {
+        if (n.clip != cl.key) continue;
         const r = noteRect(v, P, n);
         if (r.x > G.x + G.w or r.x + r.w < G.x or r.y > G.y + G.h or r.y + r.h < G.y) continue;
         const sel = s.sel.contains(n.id);
@@ -544,8 +566,8 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     e.rect(P.vel, t.surface_inset, 0, P.vel);
     e.rect(.{ .x = P.vel.x, .y = P.vel.y, .w = P.vel.w, .h = 1 / v.scale }, t.line_divider, 0, P.vel);
     v.node(.piano_vel_lane, P.vel, P.vel);
-    for (cl.tr.notes.items) |*n| {
-        if (n.clip != cl.clip.id) continue;
+    for (cl.nt.notes.items) |*n| {
+        if (n.clip != cl.key) continue;
         const r = velStem(v, P, n);
         if (r.x > P.vel.x + P.vel.w or r.x + r.w < P.vel.x) continue;
         const sel = s.sel.contains(n.id);
@@ -813,8 +835,8 @@ pub fn pointerUp(v: *View, L: Layout, p: *const core.Project) void {
             const P = parts(L);
             const r = Rect{ .x = @min(d.x0, d.x1), .y = @min(d.y0, d.y1), .w = @abs(d.x1 - d.x0), .h = @abs(d.y1 - d.y0) };
             const cl = clipOf(p, v.pr.clip orelse return) orelse return;
-            for (cl.tr.notes.items) |*n| {
-                if (n.clip != cl.clip.id) continue;
+            for (cl.nt.notes.items) |*n| {
+                if (n.clip != cl.key) continue;
                 const nr = noteRect(v, P, n);
                 if (nr.x < r.x + r.w and nr.x + nr.w > r.x and nr.y < r.y + r.h and nr.y + nr.h > r.y) v.pr.sel.put(v.gpa, n.id, {}) catch {};
             }
@@ -877,7 +899,7 @@ fn targetIds(v: *View, p: *const core.Project, a: std.mem.Allocator) ?[]Id {
     const s = &v.pr;
     const cl = clipOf(p, s.clip orelse return null) orelse return null;
     var out: std.ArrayList(Id) = .empty;
-    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id and (s.sel.count() == 0 or s.sel.contains(n.id))) out.append(a, n.id) catch return null;
+    for (cl.nt.notes.items) |n| if (n.clip == cl.key and (s.sel.count() == 0 or s.sel.contains(n.id))) out.append(a, n.id) catch return null;
     return if (out.items.len == 0) null else out.items;
 }
 
@@ -900,14 +922,14 @@ pub fn copySel(v: *View, p: *const core.Project) void {
     var lo: Tick = std.math.maxInt(Tick);
     var hi: Tick = 0;
     var any = false;
-    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id and s.sel.contains(n.id)) {
+    for (cl.nt.notes.items) |n| if (n.clip == cl.key and s.sel.contains(n.id)) {
         lo = @min(lo, n.tick);
         hi = @max(hi, n.tick + n.length);
         any = true;
     };
     if (!any) return;
     s.clipboard.clearRetainingCapacity();
-    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id and s.sel.contains(n.id)) {
+    for (cl.nt.notes.items) |n| if (n.clip == cl.key and s.sel.contains(n.id)) {
         s.clipboard.append(v.gpa, .{ .tick = n.tick - lo, .length = n.length, .key = n.key, .velocity = n.velocity }) catch {};
     };
     const g = @max(s.grid, 1);
@@ -921,7 +943,7 @@ pub fn pasteCmd(v: *View, p: *const core.Project, a: std.mem.Allocator, how: enu
     if (s.clipboard.items.len == 0) return null;
     const cl = clipOf(p, s.clip orelse return null) orelse return null;
     var sel_lo: ?Tick = null;
-    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id and s.sel.contains(n.id)) {
+    for (cl.nt.notes.items) |n| if (n.clip == cl.key and s.sel.contains(n.id)) {
         sel_lo = @min(sel_lo orelse n.tick, n.tick);
     };
     const ph = v.status.playhead - cl.clip.start + cl.clip.offset; // playhead as a content tick
@@ -936,7 +958,7 @@ pub fn pasteCmd(v: *View, p: *const core.Project, a: std.mem.Allocator, how: enu
         o.tick = @max(0, n.tick + at);
     }
     s.known.clearRetainingCapacity();
-    for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id) s.known.put(v.gpa, n.id, {}) catch {};
+    for (cl.nt.notes.items) |n| if (n.clip == cl.key) s.known.put(v.gpa, n.id, {}) catch {};
     s.pending = cl.clip.id;
     s.pending_frames = 0;
     return .{ .add_notes = .{ .clip = cl.clip.id, .notes = news } };
@@ -952,7 +974,7 @@ fn adoptPending(v: *View, cl: ClipLoc) void {
         return;
     }
     var found = false;
-    for (cl.tr.notes.items) |n| if (n.clip == id and !s.known.contains(n.id)) {
+    for (cl.nt.notes.items) |n| if (n.clip == cl.key and !s.known.contains(n.id)) {
         if (!found) s.sel.clearRetainingCapacity();
         found = true;
         s.sel.put(v.gpa, n.id, {}) catch {};
@@ -968,7 +990,7 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
         switch (key) {
             .a => {
                 s.sel.clearRetainingCapacity();
-                for (cl.tr.notes.items) |n| if (n.clip == cid) s.sel.put(v.gpa, n.id, {}) catch {};
+                for (cl.nt.notes.items) |n| if (n.clip == cl.key) s.sel.put(v.gpa, n.id, {}) catch {};
                 return true;
             },
             .c => {
@@ -1071,7 +1093,8 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         for (tr.midi_clips.items) |*c| {
             const r = midiClipRect(v, L, i, c);
             var nn: usize = 0;
-            for (tr.notes.items) |n| nn += @intFromBool(n.clip == c.id);
+            const nk = notesOf(p, tr, c);
+            for (nk.nt.notes.items) |n| nn += @intFromBool(n.clip == nk.key);
             try View.put(w, first, filter, .{
                 .id = try F(&idb, "{s}.midi_clip.{d}", .{ tid, c.id }),
                 .parent = tid,
@@ -1109,8 +1132,8 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     try View.put(w, first, filter, .{ .id = "piano_roll.grid", .parent = "piano_roll", .role = "grid", .name = "Notes", .rect = P.grid, .visible = true, .actions = "[\"click\",\"drag\"]" });
     try View.put(w, first, filter, .{ .id = "piano_roll.keys", .parent = "piano_roll", .role = "keyboard", .name = "Keys", .rect = P.keys, .visible = true });
     try View.put(w, first, filter, .{ .id = "piano_roll.velocity", .parent = "piano_roll", .role = "lane", .name = "Velocity", .rect = P.vel, .visible = true, .actions = "[\"drag\"]" });
-    for (cl.tr.notes.items) |*n| {
-        if (n.clip != cl.clip.id) continue;
+    for (cl.nt.notes.items) |*n| {
+        if (n.clip != cl.key) continue;
         const r = noteRect(v, P, n);
         const nid = try F(&idb, "piano_roll.note.{d}", .{n.id});
         var kb: [8]u8 = undefined;

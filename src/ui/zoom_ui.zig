@@ -148,7 +148,7 @@ fn prSelRange(v: *const View, p: *const core.Project) ?[2]Tick {
     const cl = piano.clipOf(p, v.pr.clip orelse return null) orelse return null;
     var lo: Tick = std.math.maxInt(Tick);
     var hi: Tick = 0;
-    for (cl.tr.notes.items) |n| if (v.pr.sel.contains(n.id)) {
+    for (cl.nt.notes.items) |n| if (v.pr.sel.contains(n.id)) {
         lo = @min(lo, n.tick);
         hi = @max(hi, n.tick + n.length);
     };

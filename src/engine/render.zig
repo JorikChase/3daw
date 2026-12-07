@@ -619,10 +619,10 @@ pub const Renderer = struct {
             };
             v.render(w, c.warp_key, a, wl, wr);
         } else dsp.stretch.renderStateless(w, a, wl, wr);
-        const faded = c.fade_in > 0 or c.fade_out > 0;
+        const faded = c.fade_in > 0 or c.fade_out > 0 or c.env.len > 0; // A54: envelope too
         var t = a;
         for (bl[o0..o1], br[o0..o1], wl, wr) |*x, *y, u, q| {
-            const gn = if (faded) c.gain * c.fadeGain(t) else c.gain;
+            const gn = if (faded) c.gainAt(t) else c.gain;
             t += 1;
             x.* += u * gn;
             y.* += q * gn;
@@ -708,13 +708,13 @@ fn renderClip(c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
     if (a >= b) return;
     const o0: usize = @intCast(a - pos);
     const o1: usize = @intCast(b - pos);
-    const faded = c.fade_in > 0 or c.fade_out > 0;
+    const faded = c.fade_in > 0 or c.fade_out > 0 or c.env.len > 0; // A54: envelope too
     if (c.ratio == 1) {
         const len = c.ch[0].len;
         var t = a;
         for (o0..o1) |i| {
             const idx: u64 = c.offset + @as(u64, @intCast(t - c.start));
-            const g = if (faded) c.gain * c.fadeGain(t) else c.gain;
+            const g = if (faded) c.gainAt(t) else c.gain;
             t += 1;
             if (idx >= len) break;
             bl[i] += c.ch[0][idx] * g;
@@ -725,7 +725,7 @@ fn renderClip(c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
         var t = a;
         for (o0..o1) |i| {
             const x = off + @as(f64, @floatFromInt(t - c.start)) * c.ratio;
-            const g = if (faded) c.gain * c.fadeGain(t) else c.gain;
+            const g = if (faded) c.gainAt(t) else c.gain;
             t += 1;
             const l = src.interp(c.ch[0], x, c.cutoff);
             bl[i] += l * g;

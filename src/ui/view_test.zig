@@ -2634,3 +2634,53 @@ test "D63 Lane Stack: preset curves by category, curve input cycles lanes / LFOs
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(core.project.none, f.p.tracks.items[0].devices.items[0].shape.input);
 }
+
+test "D69: T toggles take lanes (adds one), drag on a lane comps the range, link badge makes unique" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tid = f.p.tracks.items[0].id;
+    try f.click(.{ .takes_toggle = tid }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{})); // rows recompute next frame
+    try testing.expect(f.p.tracks.items[0].show_lanes);
+    try testing.expectEqual(@as(usize, 1), f.p.tracks.items[0].playlists.items.len);
+    const pl = f.p.tracks.items[0].playlists.items[0].id;
+    // the second track moved down by one lane
+    const lane = f.v.findNode(.{ .take_lane = pl }) orelse return error.TestUnexpectedResult;
+    const row1 = f.v.findNode(.{ .track_header = f.p.tracks.items[1].id }).?;
+    try testing.expect(row1.rect.y >= lane.rect.y + lane.rect.h - 1);
+    // a take on the lane over bars 2..3 (ticks 4..12 quarters)
+    const take = (try f.p.apply(gpa, .{ .add_clip = .{ .track = tid, .media = 1, .start = 4 * tpq, .length = 8 * tpq, .name = Name.from("take") } })).created;
+    _ = try f.p.apply(gpa, .{ .set_clip_lane = .{ .clip = take, .lane = pl } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.findNode(.{ .clip = take }) != null); // drawn in the lane
+    // drag on the lane from quarter 2 to quarter 6 (snapped): comps that range into the main playlist
+    const L = f.v.layout();
+    const y = lane.rect.y + 4; // the lane's top strip, above the clip body
+    const x0 = f.v.tickToX(L, 2 * tpq);
+    const x1 = f.v.tickToX(L, 6 * tpq);
+    try f.ev(.{ .pointer_down = .{ .x = x0, .y = y } });
+    try f.ev(.{ .pointer_move = .{ .x = x1, .y = y } });
+    try f.ev(.{ .pointer_up = .{ .x = x1, .y = y } });
+    const reqs = try f.frame(.{});
+    defer gpa.free(reqs);
+    var comp = false;
+    for (reqs) |r| if (r == .edit and r.edit.cmd == .comp_playlist) {
+        comp = true;
+        try testing.expectEqual(pl, r.edit.cmd.comp_playlist.playlist);
+    };
+    try testing.expect(comp);
+    var piece = false;
+    for (f.p.tracks.items[0].clips.items) |c| piece = piece or (c.lane == core.project.none and c.start == 4 * tpq and c.length == 2 * tpq);
+    try testing.expect(piece);
+    // a linked duplicate shows the badge on both; clicking it makes that clip unique
+    const a = f.p.tracks.items[1].clips.items[0].id;
+    const b = (try f.p.apply(gpa, .{ .duplicate_clip = .{ .clip = a, .start = 24 * tpq } })).created;
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.findNode(.{ .link_badge = a }) != null);
+    try f.click(.{ .link_badge = b }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), core.project.linkCount(&f.p, b));
+}

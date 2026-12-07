@@ -332,6 +332,24 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_fx_param => .{ .set_fx_param = .{ .device = anyOf(r, p, "devices"), .param = r.uintLessThan(u32, 21), .value = r.float(f32) * 400 - 200 } },
         .set_sidechain => .{ .set_sidechain = .{ .device = anyCompressor(r, p), .track = if (r.uintLessThan(u8, 4) != 0) anyTrack(r, p) else P.none } },
         .add_goodizer => .{ .add_goodizer = .{ .track = anyTrack(r, p), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
+        // ---- Linked clips + playlists
+        .duplicate_clip => .{ .duplicate_clip = .{ .clip = if (r.boolean()) anyOf(r, p, "clips") else anyOf(r, p, "midi_clips"), .start = r.intRangeAtMost(i64, -1, 64) * 705_600, .track = if (r.boolean()) P.none else anyTrack(r, p), .linked = r.uintLessThan(u8, 4) != 0 } },
+        .make_clip_unique => .{ .make_clip_unique = .{ .clip = if (r.boolean()) anyOf(r, p, "clips") else anyOf(r, p, "midi_clips") } },
+        .add_playlist => .{ .add_playlist = .{ .track = anyTrack(r, p), .name = if (r.boolean()) nm else .{}, .duplicate = r.boolean() } },
+        .remove_playlist => .{ .remove_playlist = .{ .playlist = anyOf(r, p, "playlists") } },
+        .rename_playlist => .{ .rename_playlist = .{ .playlist = anyOf(r, p, "playlists"), .name = nm } },
+        .rate_playlist => .{ .rate_playlist = .{ .playlist = anyOf(r, p, "playlists"), .rating = r.uintLessThan(u8, 7) } },
+        .swap_playlist => .{ .swap_playlist = .{ .playlist = anyOf(r, p, "playlists") } },
+        .comp_playlist => blk: {
+            const s0 = r.intRangeAtMost(i64, 0, 32) * 352_800;
+            break :blk .{ .comp_playlist = .{ .playlist = anyOf(r, p, "playlists"), .start = s0, .end = s0 + r.intRangeAtMost(i64, -1, 16) * 352_800 } };
+        },
+        .set_clip_lane => .{ .set_clip_lane = .{ .clip = if (r.boolean()) anyOf(r, p, "clips") else anyOf(r, p, "midi_clips"), .lane = if (r.uintLessThan(u8, 3) == 0) P.none else anyOf(r, p, "playlists") } },
+        .set_track_lanes_shown => .{ .set_track_lanes_shown = .{ .track = anyTrack(r, p), .on = r.boolean() } },
+        .add_gain_point => .{ .add_gain_point = .{ .clip = anyOf(r, p, "clips"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .db = r.float(f32) * 200 - 160 } },
+        .move_gain_point => .{ .move_gain_point = .{ .point = anyOf(r, p, "gain_points"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .db = r.float(f32) * 60 - 40 } },
+        .remove_gain_point => .{ .remove_gain_point = .{ .point = anyOf(r, p, "gain_points") } },
+        .clear_gain_points => .{ .clear_gain_points = .{ .clip = anyOf(r, p, "clips") } },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
             1 => .{ .set_view_mode = .{ .target = .track, .id = anyTrack(r, p), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },
@@ -940,4 +958,58 @@ fn exportOf(gpa: std.mem.Allocator, h: *ffi.Handle) ![]u8 {
     if (ffi.c3d_export(h, 1, &ptr, &len) < 0) return error.Doc;
     defer ffi.c3d_free(ptr, len);
     return gpa.dupe(u8, ptr[0..len]);
+}
+
+test "D69: concurrent edits of shared content through different linked instances converge" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    try sync(gpa, a, b);
+    const q = core.time.ticks_per_quarter;
+    const t = (try a.apply(.{ .add_track = .{ .name = Name.from("Vox") } }, "ana")).created;
+    const c1 = (try a.apply(.{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 4 * q } }, "ana")).created;
+    const c2 = (try a.apply(.{ .duplicate_clip = .{ .clip = c1, .start = 8 * q } }, "ana")).created;
+    const m = (try a.apply(.{ .add_midi_clip = .{ .track = t, .start = 16 * q, .length = 4 * q } }, "ana")).created;
+    const m2 = (try a.apply(.{ .duplicate_clip = .{ .clip = m, .start = 20 * q } }, "ana")).created;
+    try sync(gpa, a, b);
+    // concurrently: ana fades through c1, ben through c2; both add notes through different instances
+    _ = try a.apply(.{ .set_clip_fades = .{ .clip = c1, .fade_in = q, .fade_out = 0 } }, "ana");
+    _ = try b.apply(.{ .set_clip_fades = .{ .clip = c2, .fade_in = 0, .fade_out = q / 2, .shape = .linear } }, "ben");
+    _ = try a.apply(.{ .add_note = .{ .clip = m, .tick = 0, .length = q, .key = 60 } }, "ana");
+    _ = try b.apply(.{ .add_note = .{ .clip = m2, .tick = q, .length = q, .key = 64 } }, "ben");
+    _ = try b.apply(.{ .add_gain_point = .{ .clip = c2, .frame = 1000, .db = -6 } }, "ben");
+    try sync(gpa, a, b);
+    const ca = try canon(gpa, a);
+    defer gpa.free(ca);
+    const cb = try canon(gpa, b);
+    defer gpa.free(cb);
+    try testing.expectEqualStrings(ca, cb);
+    // the instances agree with each other (one winner for the shared fields), both notes are shared
+    _ = try a.refresh();
+    const tr = a.cur.tracks.items[0];
+    try testing.expectEqual(tr.clips.items[0].fade_in, tr.clips.items[1].fade_in);
+    try testing.expectEqual(tr.clips.items[0].fade_out, tr.clips.items[1].fade_out);
+    try testing.expectEqual(tr.clips.items[0].fade_shape, tr.clips.items[1].fade_shape);
+    try testing.expectEqual(@as(usize, 2), tr.notes.items.len);
+    for (tr.notes.items) |n| try testing.expectEqual(m, n.clip);
+    try testing.expectEqual(@as(usize, 1), tr.gain_points.items.len);
+    try testing.expectEqual(c1, tr.gain_points.items[0].clip);
+    // ana makes c2 unique; both peers agree after the sync
+    _ = try a.apply(.{ .make_clip_unique = .{ .clip = c2 } }, "ana");
+    try sync(gpa, a, b);
+    const ca2 = try canon(gpa, a);
+    defer gpa.free(ca2);
+    const cb2 = try canon(gpa, b);
+    defer gpa.free(cb2);
+    try testing.expectEqualStrings(ca2, cb2);
+    // undo of a link edit is the user's own step
+    try testing.expect(try a.undo("ana"));
+    try sync(gpa, a, b);
+    _ = try a.refresh();
+    try testing.expectEqual(@as(usize, 2), P.linkCount(&a.cur, c2));
 }

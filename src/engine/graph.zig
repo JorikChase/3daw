@@ -49,6 +49,32 @@ pub const Clip = struct {
     /// nothing about this clip.
     warp: ?*const dsp.stretch.Source = null,
     warp_key: u64 = 0,
+    /// A54 clip gain envelope: breakpoints in timeline samples (sorted), linear in dB between
+    /// them, flat outside; empty = static gain only.
+    env: []const EnvPt = &.{},
+
+    /// Envelope gain (linear) at timeline sample `t`. Pure function of `t` like `fadeGain`.
+    pub fn envGain(c: *const Clip, t: i64) f32 {
+        const e = c.env;
+        if (e.len == 0) return 1;
+        const x: f64 = @floatFromInt(t);
+        if (x <= e[0].s) return dsp.dbToLin(e[0].db);
+        if (x >= e[e.len - 1].s) return dsp.dbToLin(e[e.len - 1].db);
+        var lo: usize = 0;
+        var hi: usize = e.len - 1;
+        while (hi - lo > 1) {
+            const mid = (lo + hi) / 2;
+            if (e[mid].s <= x) lo = mid else hi = mid;
+        }
+        const span = e[hi].s - e[lo].s;
+        const k: f32 = if (span > 0) @floatCast((x - e[lo].s) / span) else 1;
+        return dsp.dbToLin(e[lo].db + (e[hi].db - e[lo].db) * k);
+    }
+
+    /// Static gain × fades × envelope at timeline sample `t`.
+    pub inline fn gainAt(c: *const Clip, t: i64) f32 {
+        return c.gain * c.fadeGain(t) * c.envGain(t);
+    }
 
     /// Fade gain at timeline sample `t` (start ≤ t < end). Fade-in: 0 at the first sample;
     /// fade-out mirrors it, 0 at the last sample. Pure function of `t`, so realtime and offline
@@ -61,6 +87,8 @@ pub const Clip = struct {
         return 1;
     }
 };
+
+pub const EnvPt = struct { s: f64, db: f32 };
 
 /// Fade curves (0 → 1 for x in 0..1). Equal power keeps loudness constant across a crossfade of
 /// uncorrelated material; the S-curve (raised cosine) sums to 1 with its mirror, like linear.
@@ -627,7 +655,8 @@ pub fn warpAlgo(mode: core.project.WarpMode) struct { algo: dsp.stretch.Algo, pv
 /// map (markers that break strict monotonicity, e.g. after a concurrent edit, are skipped).
 /// Null if fewer than 2 usable markers remain (the clip then plays unwarped).
 fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, c: *const core.Clip, b: *const io.media.Buffer, start: i64, sr: f64, onsets: *OnsetCache) !?struct { src: ?*const dsp.stretch.Source, key: u64 } {
-    const all = try core.project.clipMarkers(gpa, t, c.id);
+    _ = t;
+    const all = try core.project.contentMarkers(gpa, p, c); // linked clips: shared markers
     defer gpa.free(all);
     var ms: std.ArrayList(core.project.WarpMarker) = .empty;
     for (all) |m| {
@@ -682,6 +711,41 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
     h.update(std.mem.asBytes(&c.warp.mode));
     h.update(std.mem.asBytes(&@intFromPtr(b.channels[0].ptr)));
     return .{ .src = src_, .key = h.final() | 1 };
+}
+
+/// A54: a clip's gain breakpoints (source frames) as timeline samples, through the clip's warp
+/// map when warped (≥ 2 usable markers) else at the media's own speed.
+fn compileEnv(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, c: *const core.Clip, b: *const io.media.Buffer, start: i64, sr: f64) ![]const EnvPt {
+    const pts = try core.project.contentGainPoints(gpa, p, c);
+    defer gpa.free(pts);
+    if (pts.len == 0) return &.{};
+    var ms: []core.project.WarpMarker = &.{};
+    defer gpa.free(ms);
+    if (c.warp.on) {
+        ms = try core.project.contentMarkers(gpa, p, c);
+        if (ms.len < 2) {
+            gpa.free(ms);
+            ms = &.{};
+        }
+    }
+    const out = try a.alloc(EnvPt, pts.len);
+    const spt = 60.0 / (p.tempo_bpm * @as(f64, @floatFromInt(core.time.ticks_per_quarter))) * sr;
+    const ratio = b.sample_rate / sr;
+    for (pts, out) |g, *o| {
+        const f: f64 = @floatFromInt(g.frame);
+        o.db = g.db;
+        if (ms.len >= 2) {
+            const tau0 = core.project.warpTickAt(ms, @floatFromInt(c.offset));
+            o.s = (@as(f64, @floatFromInt(c.start)) + core.project.warpTickAt(ms, f) - tau0) * spt;
+        } else o.s = @as(f64, @floatFromInt(start)) + (f - @as(f64, @floatFromInt(c.offset))) / ratio;
+    }
+    // warp maps are monotonic, so the order holds; keep it sorted anyway
+    std.mem.sort(EnvPt, out, {}, struct {
+        fn lt(_: void, x: EnvPt, y: EnvPt) bool {
+            return x.s < y.s;
+        }
+    }.lt);
+    return out;
 }
 
 /// Compile `p` for an engine running at `sample_rate`.
@@ -781,6 +845,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
 
         var clips: std.ArrayList(Clip) = .empty;
         for (t.clips.items) |c| {
+            if (c.lane != core.project.none) continue; // D69: alternate playlists don't play
             const buf = if (store) |s| s.get(c.media) else null;
             const b = buf orelse {
                 g.missing_media += 1;
@@ -811,7 +876,9 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                     if (w.src == null) g.warp_natural += 1;
                 } else g.warp_fallbacks += 1;
             }
+            const env = try compileEnv(gpa, a, p, &c, b, start, sample_rate);
             try clips.append(a, .{
+                .env = env,
                 .warp = warp,
                 .warp_key = warp_key,
                 .lanes = clanes.items,
@@ -937,7 +1004,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .audible = if (audible) 1 else 0,
             .gain_db = t.gain_db,
             .pan = t.pan,
-            .notes = if (t.kind == .midi) try midi.compileNotes(a, t, p.tempo_bpm, sample_rate) else &.{},
+            .notes = if (t.kind == .midi) try midi.compileNotes(a, p, t, p.tempo_bpm, sample_rate) else &.{},
             .instrument = instrument,
             .mpe = t.mpe,
             .expr = t.mpe or inst_clap,
