@@ -742,8 +742,9 @@ pub const View = struct {
         _ = v.arenas[v.arena_in].reset(.retain_capacity);
 
         automation.computeRows(v, p); // lanes added/removed by this frame's events show next frame
-        v.clampScroll(L, p);
-        v.emit(L, p);
+        const L2 = v.layout(); // M4: an event may have switched the bottom area's editor (size)
+        v.clampScroll(L2, p);
+        v.emit(L2, p);
         return v.requests.items;
     }
 

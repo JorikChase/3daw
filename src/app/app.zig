@@ -1966,6 +1966,19 @@ pub const App = struct {
         return res;
     }
 
+    /// ui_double_click (M4): the second press carries clicks = 2.
+    pub fn doubleClick(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        const res = try app.targetPoint(t);
+        try w.inject(.{ .pointer_down = .{ .x = res.x, .y = res.y } });
+        try w.inject(.{ .pointer_up = .{ .x = res.x, .y = res.y } });
+        try w.inject(.{ .pointer_down = .{ .x = res.x, .y = res.y, .clicks = 2 } });
+        try w.inject(.{ .pointer_up = .{ .x = res.x, .y = res.y } });
+        app.uiStep();
+        return res;
+    }
+
     /// ui_drag: down at `from`, `steps` moves (one UI frame each, so drags that read the
     /// pointer per frame see them), up at `to`; modifiers held throughout.
     pub fn drag(app: *App, d: mcp.DragRequest) !mcp.DragResult {
