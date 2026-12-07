@@ -1,0 +1,4 @@
+fixtures/
+models/dl_*/
+zig-out/
+.zig-cache/
