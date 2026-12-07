@@ -1,0 +1,175 @@
+// 3DAW workspace preset: "Arrange + Session" (D70 neutral name; in docs: the Live-style workspace).
+// Live 12's topology (D60: matched as closely as possible, topology and workflow only, D6/D44),
+// from R18 (docs/research/R18-ableton.md on claude/r18-ableton-06e25c, design/presets/live12.zon there).
+// Loaded by src/ui/workspace.zig (R18 schema). Sizes are logical pt at 100 % zoom. `source`:
+//   measured-als  = Live's own view state, read from 330 of Jorik's saved sets (R18 §2.3)
+//   estimate      = R1 §2.11 estimate (±20 %), not yet measured on screen
+//   ours          = 3DAW choice where Live has no counterpart
+// The `theme` block is R18's colour proposal; the theme system (R14/D76) applies it, the area
+// loader only keeps it.
+.{
+    .schema = "3daw.workspace/1",
+    .id = "arrange_session",
+    .label = "Arrange + Session",
+    .provenance = "R18 (docs/research/R18-ableton.md). Topology after the Live 12 manual and Live's saved view state; no Ableton artwork, icons, fonts or names in the UI.",
+    .reference_window = .{ 1512, 982 },
+
+    .theme = .{
+        .base = "studio-dark",
+        .variant = "live-medium",
+        .provenance = "Greys: Live 12 'Default Dark Neutral Medium' lightness ladder (CIELAB L*, measured, R18 §3.2) re-tinted with 3DAW's cool grey (h 262, C 2) by experiments/R18-ableton/ladder.py. Accents: 3DAW tokens (design/tokens.json), unchanged. No Live hex value is stored here.",
+        .color = .{
+            .{ .key = "surface.inset", .value = "#16181a" }, // DisplayBackground / MeterBackground, L* 8
+            .{ .key = "control.well", .value = "#1c1e20" }, // ControlBackground, L* 11
+            .{ .key = "bg.app", .value = "#222426" }, // SurfaceArea: the gaps between panels, L* 14
+            .{ .key = "bg.desktop", .value = "#282a2d" }, // Desktop, L* 17
+            .{ .key = "surface.panel", .value = "#35373a" }, // SurfaceBackground, L* 23
+            .{ .key = "surface.detail", .value = "#3c3e40" }, // DetailViewBackground, L* 26
+            .{ .key = "surface.raised", .value = "#45474a" }, // SurfaceHighlight, L* 30
+            .{ .key = "control.fill", .value = "#5c5f61" }, // ControlFillHandle, L* 40
+            .{ .key = "text.dim", .value = "#727578" }, // TextDisabled, L* 49
+            .{ .key = "loop.bar", .value = "#8e9194" }, // LoopColor, L* 60
+            .{ .key = "text.primary", .value = "#b4b6b9" }, // ControlForeground, L* 74
+            .{ .key = "text.on.accent", .value = "#0b0c0d" }, // ControlOnForeground: near-black text on lit controls
+            .{ .key = "accent", .value = "#f2a33a" }, // 3DAW accent (Live's 'chosen' role is also a warm orange)
+            .{ .key = "accent.alt", .value = "#4cc2d6" }, // second selection/range hue (3DAW modulation cyan)
+            .{ .key = "state.play", .value = "#62d26f" },
+            .{ .key = "state.record", .value = "#ff4b4b" },
+            .{ .key = "state.cue", .value = "#5b7fd6" }, // pre-listen / cue (ours)
+            .{ .key = "automation", .value = "#e5484d" },
+            .{ .key = "modulation", .value = "#4cc2d6" },
+            .{ .key = "scale.highlight", .value = "#b58cff" }, // in-scale rows / scale awareness (3DAW presence.3 hue)
+        },
+        .roles = .{
+            .{ .role = "SurfaceArea", .token = "bg.app" },
+            .{ .role = "SurfaceBackground", .token = "surface.panel" },
+            .{ .role = "DetailViewBackground", .token = "surface.detail" },
+            .{ .role = "SurfaceHighlight", .token = "surface.raised" },
+            .{ .role = "Desktop", .token = "bg.desktop" },
+            .{ .role = "DisplayBackground", .token = "surface.inset" },
+            .{ .role = "MeterBackground", .token = "surface.inset" },
+            .{ .role = "ControlBackground", .token = "control.well" },
+            .{ .role = "ControlFillHandle", .token = "control.fill" },
+            .{ .role = "ControlForeground", .token = "text.primary" },
+            .{ .role = "TextDisabled", .token = "text.dim" },
+            .{ .role = "ControlOnForeground", .token = "text.on.accent" },
+            .{ .role = "ChosenDefault", .token = "accent", .note = "lit toggles, selected clip slot, active view button" },
+            .{ .role = "ChosenAlternative", .token = "accent.alt" },
+            .{ .role = "RangeDefault", .token = "accent.alt", .note = "time/loop range in editors" },
+            .{ .role = "ChosenPlay", .token = "state.play" },
+            .{ .role = "ChosenRecord", .token = "state.record" },
+            .{ .role = "ChosenPreListen", .token = "state.cue" },
+            .{ .role = "AutomationColor", .token = "automation" },
+            .{ .role = "Modulation", .token = "modulation" },
+            .{ .role = "ScaleAwareness", .token = "scale.highlight" },
+            .{ .role = "LoopColor", .token = "loop.bar" },
+            .{ .role = "SelectionBackground", .token = "selection.inactive", .note = "Live: pale cool tint; 3DAW keeps its own selection tokens" },
+            .{ .role = "MainViewFocusIndicator", .token = "focus.ring" },
+        },
+        .type_ui_px = 11, // D35 (Live's UI type reads ~10–11 pt at 100 %; Live's own typeface is NOT used)
+        .type_value_px = 11,
+        .density = "default",
+    },
+
+    // ---------------------------------------------------------------- area tree (D27)
+    .root = .{ .id = "window", .kind = .column, .children = .{
+        .{ .id = "control_bar", .kind = .bar, .size = 30, .editor = "control_bar", .source = "estimate" },
+        .{ .id = "body", .kind = .row, .children = .{
+            .{ .id = "left", .kind = .column, .size = 260, .min = 160, .collapse = .hide, .toggle = "view.browser", .source = "estimate", .children = .{
+                .{ .id = "browser", .kind = .area, .editor = "browser", .collapse = .full_height, .toggle = "view.browser", .source = "estimate" },
+                .{ .id = "groove_pool", .kind = .area, .size = 140, .editor = "groove_pool", .visible = false, .toggle = "view.groove_pool", .source = "estimate" },
+                .{ .id = "info", .kind = .area, .size = 120, .editor = "info", .collapse = .hide, .toggle = "view.info", .source = "estimate" },
+            } },
+            .{ .id = "right", .kind = .column, .children = .{
+                .{ .id = "overview", .kind = .bar, .size = 16, .editor = "overview", .toggle = "view.overview", .source = "estimate" },
+                .{ .id = "main", .kind = .area, .min = 48, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .toggle = "view.main.swap" },
+                .{ .id = "detail", .kind = .area, .size = 230, .min = 72, .collapse = .strip, .editor = "device_chain", .alt_editors = .{ "device_chain", "clip" }, .toggle = "view.detail.swap", .source = "estimate", .children = .{} },
+            } },
+        } },
+        .{ .id = "status_bar", .kind = .bar, .size = 20, .editor = "status_bar", .source = "estimate" },
+    } },
+
+    // ---------------------------------------------------------------- editor sections
+    .sections = .{
+        // Arrangement
+        .{ .editor = "arrangement", .id = "track_header_side", .visible = true, .source = "ours", .toggle = "" }, // right side, as Live (R1 Q3: toggle offered)
+        .{ .editor = "arrangement", .id = "track_height", .visible = true, .size = 68, .source = "measured-als" }, // default lane height; Live steps by 17 (17 folded, 51, 68, 85)
+        .{ .editor = "arrangement", .id = "take_lane_height", .visible = true, .size = 51, .source = "measured-als" },
+        .{ .editor = "arrangement", .id = "take_lanes", .visible = false, .toggle = "view.take_lanes" },
+        .{ .editor = "arrangement", .id = "automation_lanes", .visible = false, .toggle = "mode.automation" },
+        .{ .editor = "arrangement", .id = "mixer", .visible = false, .size = 120, .toggle = "view.mixer", .source = "measured-als" }, // MixerInArrangement 0 in all 328 sets; volume section 120
+        .{ .editor = "arrangement", .id = "mixer.io", .visible = true, .toggle = "view.io" },
+        .{ .editor = "arrangement", .id = "mixer.sends", .visible = true, .toggle = "view.sends" },
+        .{ .editor = "arrangement", .id = "mixer.returns", .visible = true, .toggle = "view.returns" },
+        .{ .editor = "arrangement", .id = "mixer.track_delay", .visible = false },
+        .{ .editor = "arrangement", .id = "mixer.crossfader", .visible = false },
+        .{ .editor = "arrangement", .id = "mixer.performance_impact", .visible = false },
+        // Session
+        .{ .editor = "session", .id = "track_width", .visible = true, .size = 93, .source = "measured-als" }, // 4112 of 4770 strips
+        .{ .editor = "session", .id = "main_strip_width", .visible = true, .size = 103, .source = "measured-als" },
+        .{ .editor = "session", .id = "mixer", .visible = true, .size = 120, .toggle = "view.mixer", .source = "measured-als" },
+        .{ .editor = "session", .id = "mixer.io", .visible = true, .toggle = "view.io" },
+        .{ .editor = "session", .id = "mixer.sends", .visible = true, .toggle = "view.sends" },
+        .{ .editor = "session", .id = "mixer.returns", .visible = true, .toggle = "view.returns" },
+        .{ .editor = "session", .id = "mixer.crossfader", .visible = false },
+        .{ .editor = "session", .id = "scene_tempo_signature", .visible = false }, // ShouldSceneTempoAndTimeSignatureBeVisible false in all 328 sets
+        .{ .editor = "session", .id = "fx_slots", .visible = true, .size = 4, .source = "measured-als" }, // ViewStateFxSlotCount
+        // Clip editor (MIDI)
+        .{ .editor = "clip", .id = "clip_panels", .visible = true, .size = 210, .toggle = "view.clip_panels", .source = "estimate" },
+        .{ .editor = "clip", .id = "lane.velocity", .visible = true, .size = 41, .source = "measured-als" },
+        .{ .editor = "clip", .id = "lane.chance", .visible = false, .size = 41, .source = "measured-als" },
+        .{ .editor = "clip", .id = "lane.minimized", .visible = true, .size = 25, .source = "measured-als" },
+        .{ .editor = "clip", .id = "scale_highlight", .visible = true, .toggle = "midi.highlight_scale" },
+        .{ .editor = "clip", .id = "tuning", .visible = false, .toggle = "view.tuning" },
+        // Device chain
+        .{ .editor = "device_chain", .id = "stack_with_clip", .visible = false, .toggle = "view.detail.stack" },
+    },
+
+    // ---------------------------------------------------------------- shortcuts (Live 12 functional bindings, R18 §2.4)
+    .toggles = .{
+        .{ .action = "view.main.swap", .mac = "Tab", .win = "Tab", .kind = .swap, .target = "main" },
+        .{ .action = "view.detail.swap", .mac = "Shift+Tab", .win = "Shift+Tab", .kind = .swap, .target = "detail" },
+        .{ .action = "view.detail.swap.alt", .mac = "F12", .win = "F12", .kind = .swap, .target = "detail" },
+        .{ .action = "view.detail.stack", .mac = "Opt-click view toggle", .win = "Alt-click view toggle", .kind = .stack, .target = "detail" },
+        .{ .action = "view.browser", .mac = "Cmd+Opt+B", .win = "Ctrl+Alt+B", .target = "left" },
+        .{ .action = "view.overview", .mac = "Cmd+Opt+O", .win = "Ctrl+Alt+O", .target = "overview" },
+        .{ .action = "view.io", .mac = "Cmd+Opt+I", .win = "Ctrl+Alt+I", .target = "mixer.io" },
+        .{ .action = "view.sends", .mac = "Cmd+Opt+S", .win = "Ctrl+Alt+S", .target = "mixer.sends" },
+        .{ .action = "view.returns", .mac = "Cmd+Opt+R", .win = "Ctrl+Alt+R", .target = "mixer.returns" },
+        .{ .action = "view.mixer", .mac = "Cmd+Opt+M", .win = "Ctrl+Alt+M", .target = "mixer" },
+        .{ .action = "view.clip", .mac = "Cmd+Opt+3", .win = "Ctrl+Alt+3", .target = "detail" },
+        .{ .action = "view.device", .mac = "Cmd+Opt+4", .win = "Ctrl+Alt+4", .target = "detail" },
+        .{ .action = "view.groove_pool", .mac = "Cmd+Opt+6", .win = "Ctrl+Alt+6", .target = "groove_pool" },
+        .{ .action = "view.learn", .mac = "Cmd+Opt+7", .win = "Ctrl+Alt+7", .target = "left" },
+        .{ .action = "view.info", .mac = "?", .win = "?", .target = "info" },
+        .{ .action = "view.take_lanes", .mac = "Cmd+Opt+U", .win = "Ctrl+Alt+U", .target = "take_lanes" },
+        .{ .action = "view.filter", .mac = "Cmd+Opt+G", .win = "Ctrl+Alt+G", .target = "browser" },
+        .{ .action = "view.plugin_windows", .mac = "Cmd+Opt+P", .win = "Ctrl+Alt+P" },
+        .{ .action = "view.video", .mac = "Cmd+Opt+V", .win = "Ctrl+Alt+V" },
+        .{ .action = "view.second_window", .mac = "Cmd+Shift+W", .win = "Ctrl+Shift+W" },
+        .{ .action = "view.full_screen", .mac = "Ctrl+Cmd+F", .win = "F11" },
+        .{ .action = "mode.automation", .mac = "A", .win = "A", .kind = .mode },
+        .{ .action = "mode.draw", .mac = "B", .win = "B", .kind = .mode },
+        .{ .action = "midi.fold", .mac = "F", .win = "F", .kind = .mode },
+        .{ .action = "midi.fold_scale", .mac = "G", .win = "G", .kind = .mode },
+        .{ .action = "midi.highlight_scale", .mac = "K", .win = "K", .kind = .mode },
+        .{ .action = "midi.focus", .mac = "N", .win = "N", .kind = .mode },
+        .{ .action = "focus.control_bar", .mac = "Opt+0", .win = "Alt+0", .kind = .focus, .target = "control_bar" },
+        .{ .action = "focus.session", .mac = "Opt+1", .win = "Alt+1", .kind = .focus, .target = "main" },
+        .{ .action = "focus.arrangement", .mac = "Opt+2", .win = "Alt+2", .kind = .focus, .target = "main" },
+        .{ .action = "focus.clip", .mac = "Opt+3", .win = "Alt+3", .kind = .focus, .target = "detail" },
+        .{ .action = "focus.device", .mac = "Opt+4", .win = "Alt+4", .kind = .focus, .target = "detail" },
+        .{ .action = "focus.browser", .mac = "Opt+5", .win = "Alt+5", .kind = .focus, .target = "browser" },
+        .{ .action = "focus.groove_pool", .mac = "Opt+6", .win = "Alt+6", .kind = .focus, .target = "groove_pool" },
+        .{ .action = "focus.learn", .mac = "Opt+7", .win = "Alt+7", .kind = .focus, .target = "left" },
+        .{ .action = "focus.clip_panel", .mac = "Opt+8", .win = "Alt+8", .kind = .focus, .target = "detail" },
+        .{ .action = "focus.arrangement_mixer", .mac = "Opt+Shift+M", .win = "Alt+Shift+M", .kind = .focus, .target = "mixer" },
+        .{ .action = "track.height.optimize", .mac = "H", .win = "H", .kind = .mode },
+        .{ .action = "track.width.optimize", .mac = "W", .win = "W", .kind = .mode },
+        .{ .action = "zoom.selection", .mac = "Z", .win = "Z", .kind = .mode },
+        .{ .action = "zoom.back", .mac = "X", .win = "X", .kind = .mode },
+    },
+
+    // Opt/Alt+0…8 order; Tab moves focus between controls only when "Tab moves focus" is on (Live 12 Navigate menu).
+    .focus_order = .{ "control_bar", "main", "detail", "browser", "groove_pool", "info", "status_bar" },
+}

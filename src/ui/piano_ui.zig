@@ -427,7 +427,7 @@ fn toolbar(v: *View, L: Layout, c: ?ClipLoc) void {
 pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
     const t = &v.tok;
     const P = parts(L);
-    e.rect(.{ .y = L.panel.y - 1, .w = L.w, .h = 1 }, t.line_divider, 0, .{ .w = L.w, .h = L.h });
+    e.rect(.{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 }, t.line_divider, 0, .{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 });
     e.rect(L.panel, t.surface_panel, 0, L.panel);
     if (v.pr.clip) |id| if (clipOf(p, id) == null) {
         v.pr.clip = null;

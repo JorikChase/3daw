@@ -1,0 +1,20 @@
+// 3DAW workspace preset: "3DAW Default" (D64), the M1–M5 layout on the D27 area model.
+// Same tree as the built-in `area_tree.defaultTree()` (a test keeps them equal).
+// Schema: src/ui/workspace.zig (R18's workspace_schema + optional additions); docs/workspaces/README.md.
+.{
+    .schema = "3daw.workspace/1",
+    .id = "3daw_default",
+    .label = "3DAW Default",
+    .provenance = "Built in: the M1–M5 layout (control bar, arrangement, bottom area switching devices / piano roll).",
+    .reference_window = .{ 1440, 900 },
+    .root = .{ .id = "window", .kind = .column, .children = .{
+        .{ .id = "control_bar", .kind = .bar, .size = 40, .editor = "control_bar", .source = "ours" },
+        .{ .id = "main", .kind = .area, .min = 22, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" } },
+        // height follows the editor (devices 194, piano roll 45 % of the window), docs/m5/layout.md
+        .{ .id = "detail", .kind = .area, .size = 194, .min = 22, .collapse = .strip, .editor = "device_chain", .alt_editors = .{ "device_chain", "clip" }, .source = "ours" },
+    } },
+    .toggles = .{
+        .{ .action = "area.maximize", .mac = "Cmd+Shift+M", .kind = .mode },
+    },
+    .focus_order = .{ "control_bar", "main", "detail" },
+}

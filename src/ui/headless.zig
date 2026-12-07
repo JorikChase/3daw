@@ -11,4 +11,7 @@ test {
     _ = view;
     _ = layout;
     _ = @import("view_test.zig");
+    _ = @import("area_tree.zig");
+    _ = @import("workspace.zig");
+    _ = @import("areas_test.zig");
 }
