@@ -448,6 +448,32 @@ const hand_tools = [_]Hand{
             return .{ .type_text = a.text };
         }
     }.f),
+    hand("ui_theme_list", "List themes", "D59 themes in design/themes (plus the built-in Studio Dark/Light): [{id, name, current}]. Classic (Live-style) is the default look (D77); Console is one click away (ui_theme_set id console, or ui_click transport.theme).", NoArgs, .{ .ro = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .theme = .list };
+        }
+    }.f),
+    hand("ui_theme_get", "Current theme", "The current theme: id, name, extends chain, file, guard-rail warnings (R14 §5.4), the last load error, and its look (shapes, control and data styles, tool neons).", NoArgs, .{ .ro = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .theme = .get };
+        }
+    }.f),
+    hand("ui_theme_set", "Set theme", "Switch the whole UI to a theme by id (e.g. console, studio-dark, studio-light, or any <id>.json in design/themes). Themes change colours, shapes and styles, never layout, ids or hit sizes. Theme files hot-reload when edited.", struct {
+        id: []const u8,
+        pub const docs = .{ .id = "Theme id (file name without .json)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .theme = .{ .set = a.id } };
+        }
+    }.f),
+    hand("ui_theme_patch", "Patch theme live", "Lay a JSON object with theme-file keys (color, tool, shape, control, type, viz, density, glow, transform) over the current theme, live (D29). Replaces the previous patch; \"{}\" clears it; ui_theme_set also clears it. Not saved: write the theme file for that.", struct {
+        json: []const u8,
+        pub const docs = .{ .json = "JSON object text, e.g. {\"color\":{\"accent\":\"#ff00aa\"},\"transform\":{\"hue\":30}}." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .theme = .{ .patch = a.json } };
+        }
+    }.f),
     hand("ui_screenshot", "Screenshot", "PNG of the last presented frame, or of one node's visible bounds.", struct {
         id: ?[]const u8 = null,
         pub const docs = .{ .id = "UI-tree node id; omitted = whole window." };
@@ -525,7 +551,7 @@ const instructions =
     \\3DAW: every edit is a project command (track_*, clip_*, device_*, eq_*, project_set_*), applied on the UI thread with one undo step each.
     \\Positions/lengths are ticks (705600 per quarter note); clip offsets are media sample frames.
     \\Typical flow: track_add -> media_import -> clip_add (track, media, start, length) -> device_add {kind:"eq"} -> eq_set_band -> project_get to verify; project_undo/redo; transport_*; render_offline. eq_set_band and eq_set_config are partial: only the fields you send change. EQ v2: eq_add_band / eq_remove_band / eq_solo / eq_analyzer.
-    \\UI: ui_get_tree (stable dotted ids), ui_click / ui_key, ui_screenshot to verify. Layout: area_list / area_split / area_join / area_set / area_float / area_close, workspace_list / workspace_switch / workspace_save.
+    \\UI: ui_get_tree (stable dotted ids), ui_click / ui_key, ui_screenshot to verify. Layout: area_list / area_split / area_join / area_set / area_float / area_close, workspace_list / workspace_switch / workspace_save. Themes: ui_theme_list / ui_theme_get / ui_theme_set / ui_theme_patch.
 ;
 
 const resources_list_json =

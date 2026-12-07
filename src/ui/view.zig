@@ -30,6 +30,9 @@ pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
 pub const states = @import("states_ui.zig");
+/// D59 / D76: theme-driven drawing (Console look) of shared pieces and of the main view.
+pub const skin = @import("skin.zig");
+const console = @import("console_ui.zig");
 /// D27/D68 area tree, workspace presets, floating/detached areas (docs/workspaces/README.md).
 pub const area_tree = @import("area_tree.zig");
 pub const workspace = @import("workspace.zig");
@@ -75,6 +78,8 @@ pub const Target = union(enum) {
     stop,
     record,
     loop_toggle,
+    /// D77: Classic ⇄ Console look toggle in the top bar.
+    theme_toggle,
     position,
     tempo,
     master_meter,
@@ -248,6 +253,8 @@ pub const Layout = struct {
     track_h: f32,
     /// Width the workspace tabs take in the control bar (the status message gives way).
     tabs_w: f32 = 0,
+    /// D77: left edge of the workspace tabs (the look toggle sits just left of them); 0 = unknown.
+    tabs_x: f32 = 0,
 
     pub const top_h: f32 = 40;
     pub const ruler_h: f32 = 22;
@@ -310,13 +317,16 @@ pub const Layout = struct {
     }
 };
 
-pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, loop: Rect, position: Rect, tempo: Rect, auto: Rect, meter: Rect, cpu: Rect };
+pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, loop: Rect, position: Rect, tempo: Rect, auto: Rect, meter: Rect, cpu: Rect, theme: Rect };
 
 /// Status line: between the view-mode label and the Share/Join buttons.
 pub fn statusRect(L: Layout) Rect {
     const x0 = L.top.x + 650;
-    return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - L.tabs_w - x0 - 70), .h = 22 };
+    return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - L.tabs_w - x0 - 70 - theme_toggle_w - 6), .h = 22 };
 }
+
+/// D77 look toggle width (the status line gives up the same width).
+pub const theme_toggle_w: f32 = 62;
 
 pub fn transportRects(L: Layout) TransportRects {
     // centred in the control bar (40 pt by default, 30 in the Live-style preset)
@@ -333,6 +343,8 @@ pub fn transportRects(L: Layout) TransportRects {
         .auto = .{ .x = x + 464, .y = y, .w = 46, .h = 24 },
         .meter = .{ .x = r - 196, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 180, .h = 14 },
         .cpu = .{ .x = r - 260, .y = y, .w = 56, .h = 24 },
+        // D77: Classic ⇄ Console look toggle (top bar)
+        .theme = .{ .x = (if (L.tabs_x > 0) L.tabs_x else r - 434) - theme_toggle_w - 6, .y = y, .w = theme_toggle_w, .h = 24 },
     };
 }
 
@@ -448,6 +460,12 @@ pub fn modeId(m: core.ViewMode) []const u8 {
         .three_band => "3band",
         .spectrogram => "spectrogram",
     };
+}
+pub fn modeLabelPub(m: core.ViewMode) []const u8 {
+    return modeLabel(m);
+}
+pub fn modeBadgePub(m: core.ViewMode) []const u8 {
+    return modeBadge(m);
 }
 fn modeLabel(m: core.ViewMode) []const u8 {
     return switch (m) {
@@ -604,6 +622,8 @@ pub const View = struct {
     nodes: std.ArrayList(Node) = .empty,
     instances: []draw.Instance,
     n_instances: usize = 0,
+    /// R14 §6: samples of this frame's Kind.plot curves (uploaded with the draw list).
+    plot: draw.PlotData,
     meters: std.ArrayList(T.Meter) = .empty,
     status: T.Status = .{},
     project: ?*const core.Project = null,
@@ -648,10 +668,15 @@ pub const View = struct {
     /// Keyboard focus (Tab walks controls, Return activates); ring shown only after Tab.
     focus: Target = .none,
     focus_visible: bool = false,
+    /// Bumped by `setTokens` (the window re-derives its clear colour).
+    theme_gen: u32 = 0,
+    /// D76 Console FX displays: per-device gain-reduction history (UI state).
+    console_hist: @import("console_fx.zig").History = .{},
     /// D27/D68: workspace tabs, the area tree, floating/detached areas (areas_view.zig).
     ws: av.State,
 
     pub const max_instances = 400_000;
+    pub const max_plot = 1 << 18;
 
     pub fn init(gpa: std.mem.Allocator, tok: tk.Tokens) !View {
         var v: View = .{
@@ -660,6 +685,7 @@ pub const View = struct {
             .arenas = .{ std.heap.ArenaAllocator.init(gpa), std.heap.ArenaAllocator.init(gpa) },
             .batch = std.heap.ArenaAllocator.init(gpa),
             .instances = try gpa.alloc(draw.Instance, max_instances),
+            .plot = .{ .buf = try gpa.alloc(f32, max_plot) },
             .presence_arena = std.heap.ArenaAllocator.init(gpa),
             .pal = palette.State.init(gpa),
             .lk = LK.init(gpa, .{ .width = kitWidth, .line_h = kitLineH }),
@@ -679,6 +705,7 @@ pub const View = struct {
         v.nodes.deinit(v.gpa);
         v.meters.deinit(v.gpa);
         v.gpa.free(v.instances);
+        v.gpa.free(v.plot.buf);
         v.gpa.free(v.curve_freqs);
         v.gpa.free(v.curve_db);
         eq.deinitStates(v);
@@ -698,6 +725,12 @@ pub const View = struct {
         v.pr.deinit(v.gpa);
         v.ws.deinit();
         v.* = undefined;
+    }
+
+    /// Swap the theme (D59): colours and look change, layout never does (theme.lockLayout).
+    pub fn setTokens(v: *View, t: tk.Tokens) void {
+        v.tok = t;
+        v.theme_gen +%= 1;
     }
 
     pub fn resize(v: *View, w: f32, h: f32, scale: f32) void {
@@ -1177,6 +1210,7 @@ pub const View = struct {
             .stop => v.req(.{ .transport = .stop }),
             .record => v.req(.{ .transport = .record }),
             .loop_toggle => v.req(.{ .transport = .toggle_loop }),
+            .theme_toggle => v.req(.toggle_theme),
             .tempo => v.drag = .{ .tempo = .{ .x0 = x, .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
             .ruler => zoom.rulerDown(v, L, p, x, y, clicks), // click locates on release, drag zooms
             .pr_ruler => zoom.prRulerDown(v, L, p, x, y, clicks),
@@ -1592,7 +1626,8 @@ pub const View = struct {
         v.lk.reset();
         v.lk.measure.ctx = v;
         v.panels.poll(false);
-        var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
+        v.plot.reset();
+        var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl }, .plot_data = &v.plot };
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
         e.rect(full, t.bg_app, 0, full);
@@ -1644,6 +1679,11 @@ pub const View = struct {
 
     /// Meter bar(s); horizontal when wider than tall. −60..+6 dB.
     fn meter(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, m: T.Meter, clip: Rect) void {
+        if (t.look.control.meter == .led) {
+            var db: [2]f32 = undefined;
+            for (0..2) |ch| db[ch] = if (m.peak[ch] <= 1e-6) -120 else 20 * std.math.log10(m.peak[ch]);
+            return skin.meterLed(e, t, r, db, 2, clip);
+        }
         e.rect(r, t.surface_inset, 1, clip);
         const horiz = r.w > r.h;
         for (0..2) |ch| {
@@ -1665,13 +1705,17 @@ pub const View = struct {
 
     pub fn button(v: *View, e: *draw.Emitter, r: Rect, label: []const u8, on: bool, on_color: tk.Rgba, clip: Rect) void {
         const t = &v.tok;
+        if (skin.framed(t)) return skin.key(e, t, r, label, on, on_color, clip);
         e.rect(r, if (on) on_color else t.surface_hover, t.radius_sm, clip);
         const lw = e.measure(.micro, label);
-        e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) tk.rgba(0, 0, 0, 255) else t.text_secondary, clip);
+        const on_c = if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255);
+        const off_c = if (t.control_text != 0) t.control_text else t.text_secondary;
+        e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) on_c else off_c, clip);
     }
 
     fn emitTransport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
         const t = &v.tok;
+        if (skin.framed(t)) return console.transport(v, e, L, p);
         const s = v.status;
         const R = transportRects(L);
         const full = Rect{ .w = L.w, .h = L.h };
@@ -1692,6 +1736,8 @@ pub const View = struct {
         v.node(.loop_toggle, R.loop, full);
         v.button(e, R.auto, "AUTO", s.auto_record, t.state_record, full); // M3: automation record
         v.node(.auto_record, R.auto, full);
+        v.button(e, R.theme, "Console", false, t.accent, full); // D77: switch to the Console look
+        v.node(.theme_toggle, R.theme, full);
         // position + tempo
         var buf: [48]u8 = undefined;
         const b = core.time.toBbs(s.playhead, p.beats_per_bar);
@@ -1767,7 +1813,7 @@ pub const View = struct {
             const x0 = v.tickToX(L, st.loop_start);
             const x1 = v.tickToX(L, st.loop_end);
             const br = Rect{ .x = x0, .y = L.ruler.y + 2, .w = x1 - x0, .h = 7 };
-            e.rect(br, if (st.loop_on) t.accent else t.text_dim, 1, L.ruler);
+            e.rect(br, if (st.loop_on) (if (t.loop_bar != 0) t.loop_bar else t.accent) else t.text_dim, 1, L.ruler);
             const edge = t.hit_edge;
             v.node(.loop_body, br, L.ruler);
             v.node(.loop_l, .{ .x = x0 - edge / 2, .y = br.y, .w = edge, .h = br.h }, L.ruler);
@@ -1779,7 +1825,7 @@ pub const View = struct {
 
     fn emitArrangement(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
         const t = &v.tok;
-        e.rect(L.lanes, t.surface_inset, 0, L.lanes);
+        e.rect(L.lanes, if (t.arrangement_lane != 0) t.arrangement_lane else t.surface_inset, 0, L.lanes);
         // grid
         const grid_ticks: Tick = zoom.gridTicks(v.ppq, p.beats_per_bar);
         var g: i64 = @divFloor(v.xToTick(L, L.lanes.x), grid_ticks);
@@ -1805,7 +1851,7 @@ pub const View = struct {
             const tr = &p.tracks.items[i];
             const lane = Rect{ .x = L.lanes.x, .y = row.y, .w = L.lanes.w, .h = row.h };
             const sel_t = v.sel_track != null and v.sel_track.? == tr.id;
-            if (sel_t) e.rect(lane.intersect(L.lanes), tk.withAlpha(t.text_primary, 8), 0, L.lanes);
+            if (sel_t) e.rect(lane.intersect(L.lanes), tk.withAlpha(t.text_primary, t.sel_lane_alpha), 0, L.lanes);
             v.node(.{ .lane = tr.id }, lane, L.lanes);
             e.rect(.{ .x = lane.x, .y = row.y + row.h - 1 / v.scale, .w = lane.w, .h = 1 / v.scale }, t.line_divider, 0, L.lanes);
             for (tr.clips.items) |*c| {
@@ -1847,6 +1893,7 @@ pub const View = struct {
 
     fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: usize, row: Rect, sel: bool) void {
         const t = &v.tok;
+        if (skin.framed(t)) return console.header(v, e, L, tr, i, row, sel);
         const H = headerParts(row, L.headers.w);
         const clip = L.headers;
         const hr = Rect{ .x = L.headers.x, .y = row.y, .w = L.headers.w - 1, .h = row.h - 1 / v.scale };
@@ -1896,10 +1943,15 @@ pub const View = struct {
         const col = tk.fromRgb24(c.color);
         const mode = p.effectiveViewMode(tr, c);
         const sel = v.sel_clip != null and v.sel_clip.? == c.id;
-        if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, t.radius_sm + 1, lc);
-        e.rect(r, if (mode == .spectrogram) t.waveform_body else tk.mix(col, t.waveform_body, 0.74), t.radius_sm, lc);
         const strip_h: f32 = 13;
-        e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = strip_h }, col, t.radius_sm, lc);
+        const framed = skin.framed(t);
+        if (framed) {
+            console.clipChrome(v, e, r, col, sel, c.name.slice(), lc, strip_h);
+        } else {
+            if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, t.radius_sm + 1, lc);
+            e.rect(r, if (mode == .spectrogram) t.waveform_body else tk.mix(col, t.waveform_body, 0.74), t.radius_sm, lc);
+            e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = strip_h }, col, t.radius_sm, lc);
+        }
         var name_right = r.x + r.w - 3;
         const ov: ?core.ViewMode = c.view_mode orelse tr.view_mode;
         if (ov) |m| if (r.w > 30) {
@@ -1911,7 +1963,7 @@ pub const View = struct {
             name_right = bx.x - 2;
         };
         const nc = Rect{ .x = r.x + 3, .y = r.y, .w = name_right - r.x - 3, .h = strip_h };
-        e.text(.xs_medium, c.name.slice(), @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
+        if (!framed) e.text(.xs_medium, c.name.slice(), @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
         // audio body
         const body = Rect{ .x = r.x, .y = r.y + strip_h + 1, .w = r.w, .h = r.h - strip_h - 2 };
         const wm = warpView(p, tr, c);
@@ -1933,7 +1985,7 @@ pub const View = struct {
                 .three_band => .audio_band3,
                 .spectrogram => .audio_spectrogram,
             };
-            e.audio(body, prm, body.intersect(lc), col, kind, t.waveform_alpha);
+            if (framed) console.audio(v, e, body, prm, body.intersect(lc), col, kind, t.waveform_alpha) else e.audio(body, prm, body.intersect(lc), col, kind, t.waveform_alpha);
         };
         v.node(.{ .clip = c.id }, r, lc);
         const edge = t.hit_edge;
@@ -2142,6 +2194,7 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "transport.record", .parent = "transport", .role = "toggle", .name = "Record", .rect = R.record, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.recording}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.auto_record", .parent = "transport", .role = "toggle", .name = "Automation record", .rect = R.auto, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.auto_record}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.loop", .parent = "transport", .role = "toggle", .name = "Loop", .rect = R.loop, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.loop_on}), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = true, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.framed(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
         const bbs = core.time.toBbs(s.playhead, p.beats_per_bar);
         try put(w, &first, filter, .{ .id = "transport.position", .parent = "transport", .role = "textfield", .name = "Position", .rect = R.position, .visible = true, .value = try F(&b2, "{{\"current\":{d},\"unit\":\"tick\",\"display\":\"{d}.{d}.{d}\"}}", .{ s.playhead, bbs.bar, bbs.beat, bbs.six }) });
         try put(w, &first, filter, .{ .id = "transport.tempo", .parent = "transport", .role = "slider", .name = "Tempo", .rect = R.tempo, .visible = true, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":20,\"max\":999,\"unit\":\"bpm\"}}", .{p.tempo_bpm}), .actions = "[\"drag\"]" });

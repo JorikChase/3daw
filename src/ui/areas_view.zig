@@ -253,6 +253,7 @@ pub fn layoutFrom(v: *const View, s: *const at.Solution) Layout {
     const panel: Rect = if (st.detail != nil and s.shown[st.detail]) content(v, s, st.detail) else .{};
     var L = Layout.fromAreas(v.w, v.h, top, main, panel, v.header_w, v.trackHDefault());
     L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidth(v) + 8 else 0;
+    if (top.h > 0) L.tabs_x = tabsRect(v, L).x; // D77: the look toggle goes left of the tabs
     return L;
 }
 
@@ -1180,7 +1181,10 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
             v.node(.{ .float_button = @as(u32, i) << 4 | @as(u32, @intCast(k)) }, br, hr);
             bx -= 4;
         }
-        if (!f.detached) outline(e, r, tok.line_divider, .{ .w = v.w, .h = v.h });
+        if (!f.detached) {
+            // D76 Console: a floating area is a framed overlay module with a neon rim
+            if (tok.look.framed()) @import("skin.zig").frame(e, tok, r, .overlay, .{ .color = tok.look.neon(.eq), .fill = false }, .{ .w = v.w, .h = v.h }) else outline(e, r, tok.line_divider, .{ .w = v.w, .h = v.h });
+        }
     }
 }
 
@@ -1210,9 +1214,22 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
         const tw = tabW(v, w.label.slice());
         const tr = Rect{ .x = x, .y = r.y, .w = tw, .h = r.h };
         const on = k == v.ws.active;
-        e.rect(tr, if (on) tok.surface_hover else tok.surface_inset, tok.radius_sm, tr);
-        if (on) e.rect(.{ .x = tr.x + 4, .y = tr.y + tr.h - 2, .w = tr.w - 8, .h = 2 }, tok.accent, 0, tr);
-        e.text(.xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) tok.text_primary else tok.text_secondary, tr);
+        if (tok.look.framed()) { // D76 Console: workspace tabs as notch tabs, active one lit
+            const prim = @import("prim.zig");
+            const c = tok.look.neon(.eq);
+            var st = tok.look.shapeOf(.header).style();
+            st.size = .{ 0, 8, 0, 0 };
+            if (on) prim.shape(e, tr, c, st, tr) else {
+                prim.shape(e, tr, tok.look.device_body, st, tr);
+                st.stroke = 1;
+                prim.shape(e, tr, tk.withAlpha(c, 110), st, tr);
+            }
+            e.text(.xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) @import("skin.zig").onColor(c) else tok.text_secondary, tr);
+        } else {
+            e.rect(tr, if (on) tok.surface_hover else tok.surface_inset, tok.radius_sm, tr);
+            if (on) e.rect(.{ .x = tr.x + 4, .y = tr.y + tr.h - 2, .w = tr.w - 8, .h = 2 }, tok.accent, 0, tr);
+            e.text(.xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) tok.text_primary else tok.text_secondary, tr);
+        }
         v.node(.{ .ws_tab = @intCast(k) }, tr, tr);
         x += tw + 2;
     }

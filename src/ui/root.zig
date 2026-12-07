@@ -11,10 +11,17 @@ pub const types = @import("types.zig");
 pub const tokens = @import("tokens.zig");
 pub const draw = @import("draw.zig");
 pub const view = @import("view.zig");
+/// R14 §6 renderer primitives (shapes, plots, arcs, 7-segment, LED bars).
+pub const prim = @import("prim.zig");
+/// D59 / R14 §5 theme files (look + loader, hot reload, guard rails).
+pub const look = @import("look.zig");
+pub const theme = @import("theme.zig");
+pub const skin = @import("skin.zig");
 /// D55 layout kit (panels, overlays) and D53 ZON panels.
 pub const layout = @import("layout/kit.zig");
 pub const panels = @import("layout/panels.zig");
 pub const window = @import("window.zig");
+pub const png = @import("png.zig");
 /// Cocoa bridge (no Dawn needed); `simulateOsEvent` is a test hook for the OS-side queue.
 pub const platform = @import("objc.zig");
 

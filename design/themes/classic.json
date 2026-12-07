@@ -1,0 +1,53 @@
+{
+  "$theme": {
+    "id": "classic",
+    "name": "Classic",
+    "extends": "studio-dark",
+    "variant": "dark",
+    "version": 1,
+    "about": "D77 default look (Live-style): Studio Dark re-tuned to the Live 12 Default Dark Neutral Medium lightness ladder measured in R18 \u00a73.2 (CIELAB L*, D74), re-tinted with 3DAW's cool grey by experiments/R18-ableton/ladder.py (values from design/presets/live12.zon on claude/r18-ableton-06e25c). Mid-dark surfaces, panels separated by a darker gap, soft grey text, colour reserved for state. Accents are 3DAW tokens. No Live hex value is stored here. Tuned by the UX audit (claude/ux-audit-classic-55fb53, design/themes/classic-tuning.json): lighter soft text that passes 4.5:1 on every surface, calmer grid and hover, neutral grey value fills (one accent, one meaning), lighter lanes, opaque overlays. Rejected deltas are listed in docs/theme/README.md."
+  },
+  "color": {
+    "surface.inset": "#16181a",
+    "waveform.body": "#1e2022",
+    "bg.app": "#222426",
+    "line.divider": "#222426",
+    "surface.panel": "#35373a",
+    "area.header": "#3c3e40",
+    "surface.raised": "#45474a",
+    "surface.hover": "#505355",
+    "line.grid": "#313335",
+    "line.grid.bar": "#3c3e40",
+    "text.dim": "#7f8184",
+    "text.secondary": "#a3a6a9",
+    "text.primary": "#c4c7ca",
+    "accent": "#f2a33a",
+    "accent.soft": "#4a3a24",
+    "selection.inactive": "#3a3c3f",
+    "state.play": "#62d26f",
+    "state.record": "#ff4b4b",
+    "automation": "#e5484d",
+    "modulation": "#4cc2d6",
+    "overlay.glass": "#35373aff",
+    "device.body": "#3c3e40",
+    "display.well": "#16181a",
+    "device.line": "#222426",
+    "device.rim": "#5c5f61",
+    "track.plate": "#45474a",
+    "state.hover": "#ffffff10",
+    "state.pressed": "#ffffff24",
+    "control.fill": "#5c5f61",
+    "control.well": "#1c1e20",
+    "arrangement.lane": "#2a2c2f",
+    "text.on.accent": "#0e0e0e",
+    "control.text": "#c4c7ca",
+    "loop.bar": "#8e9194",
+    "selection.lane.alpha": 20
+  },
+  "density": {
+    "unit": 4,
+    "row": 20,
+    "gutter": 6,
+    "margin": 8
+  }
+}

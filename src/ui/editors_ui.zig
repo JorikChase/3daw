@@ -73,8 +73,15 @@ fn header(v: *View, e: *draw.Emitter, i: u16, r: Rect, title: []const u8) Rect {
     const label = n.editor.label();
     const cw = @round(e.measure(.xs_medium, label)) + 22;
     const chip = Rect{ .x = r.x + 12, .y = r.y + 3, .w = cw, .h = 16 };
-    e.rect(chip, t.surface_raised, t.radius_sm, hr);
-    e.text(.xs_medium, label, chip.x + 7, chip.y + 12, t.text_primary, chip);
+    if (t.look.framed()) { // D76 Console: the editor chip as a neon header tab
+        const prim = @import("prim.zig");
+        const c = t.look.neon(.eq);
+        prim.shape(e, chip, c, t.look.shapeOf(.header).style(), hr);
+        e.text(.xs_medium, label, chip.x + 7, chip.y + 12, @import("skin.zig").onColor(c), chip);
+    } else {
+        e.rect(chip, t.surface_raised, t.radius_sm, hr);
+        e.text(.xs_medium, label, chip.x + 7, chip.y + 12, t.text_primary, chip);
+    }
     e.triangle(.{ .x = chip.x + chip.w - 11, .y = chip.y + 6, .w = 6, .h = 5 }, t.text_dim, hr);
     v.node(.{ .area_chip = i }, chip, hr);
     if (title.len > 0) e.text(.micro, title, chip.x + chip.w + 8, r.y + 14.5, t.text_dim, hr);

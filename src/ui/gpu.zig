@@ -49,6 +49,12 @@ pub const Gpu = struct {
     spec_buf: c.WGPUBuffer = null,
     spec_cap: usize = 0,
     ramp_rows: [2]f32 = .{ 0, 1 },
+    /// R14 §6 Kind.plot samples, rewritten each frame (binding 6).
+    plot_buf: c.WGPUBuffer = null,
+    plot_cap: usize = 0, // f32 words
+    /// Surface px → main-window px for Kind.plot (D68 detached windows draw a translated copy of
+    /// the main draw list, but plot geometry lives in the shared buffer): offset x, y, 1/scale.
+    plot_xform: [3]f32 = .{ 0, 0, 1 },
 
     fn pumpWait(g: *Gpu) void {
         c.wgpuInstanceProcessEvents(g.instance);
@@ -62,6 +68,9 @@ pub const Gpu = struct {
         g.summ_cap = 0;
         g.spec_cap = 0;
         g.bind_group = null;
+        g.plot_buf = null;
+        g.plot_cap = 0;
+        g.plot_xform = .{ 0, 0, 1 };
         g.instance = c.wgpuCreateInstance(null) orelse return error.NoInstance;
         var src = std.mem.zeroes(c.WGPUSurfaceSourceMetalLayer);
         src.chain.sType = c.WGPUSType_SurfaceSourceMetalLayer;
@@ -133,7 +142,7 @@ pub const Gpu = struct {
         g.configure(width, height);
 
         var ubd = std.mem.zeroes(c.WGPUBufferDescriptor);
-        ubd.size = 16;
+        ubd.size = 32;
         ubd.usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst;
         g.ubo = c.wgpuDeviceCreateBuffer(g.device, &ubd);
         g.ibuf_cap = max_instances;
@@ -156,11 +165,11 @@ pub const Gpu = struct {
         smp.maxAnisotropy = 1;
         g.sampler = c.wgpuDeviceCreateSampler(g.device, &smp);
 
-        var ents = std.mem.zeroes([6]c.WGPUBindGroupLayoutEntry);
+        var ents = std.mem.zeroes([7]c.WGPUBindGroupLayoutEntry);
         ents[0].binding = 0;
         ents[0].visibility = c.WGPUShaderStage_Vertex | c.WGPUShaderStage_Fragment;
         ents[0].buffer.type = c.WGPUBufferBindingType_Uniform;
-        ents[0].buffer.minBindingSize = 16;
+        ents[0].buffer.minBindingSize = 32;
         ents[1].binding = 1;
         ents[1].visibility = c.WGPUShaderStage_Fragment;
         ents[1].texture.sampleType = c.WGPUTextureSampleType_Float;
@@ -177,10 +186,15 @@ pub const Gpu = struct {
         ents[5].visibility = c.WGPUShaderStage_Fragment;
         ents[5].texture.sampleType = c.WGPUTextureSampleType_UnfilterableFloat;
         ents[5].texture.viewDimension = c.WGPUTextureViewDimension_2D;
+        ents[6].binding = 6;
+        ents[6].visibility = c.WGPUShaderStage_Fragment;
+        ents[6].buffer.type = c.WGPUBufferBindingType_ReadOnlyStorage;
         var bgld = std.mem.zeroes(c.WGPUBindGroupLayoutDescriptor);
-        bgld.entryCount = 6;
+        bgld.entryCount = 7;
         bgld.entries = &ents;
         g.bgl = c.wgpuDeviceCreateBindGroupLayout(g.device, &bgld);
+        g.plot_buf = g.storage(1 << 16);
+        g.plot_cap = 1 << 16;
         g.ensureSummaryCapacity(1 << 16, 1 << 19);
 
         var pld = std.mem.zeroes(c.WGPUPipelineLayoutDescriptor);
@@ -282,10 +296,14 @@ pub const Gpu = struct {
         }
         const cmd = c.wgpuCommandEncoderFinish(enc, null);
         c.wgpuQueueSubmit(g.queue, 1, &cmd);
-        var bge = std.mem.zeroes([6]c.WGPUBindGroupEntry);
+        g.rebind();
+    }
+
+    fn rebind(g: *Gpu) void {
+        var bge = std.mem.zeroes([7]c.WGPUBindGroupEntry);
         for (&bge, 0..) |*e, i| e.binding = @intCast(i);
         bge[0].buffer = g.ubo;
-        bge[0].size = 16;
+        bge[0].size = 32;
         bge[1].textureView = g.atlas_view;
         bge[2].sampler = g.sampler;
         bge[3].buffer = g.summ_buf;
@@ -293,9 +311,11 @@ pub const Gpu = struct {
         bge[4].buffer = g.spec_buf;
         bge[4].size = g.spec_cap * 4;
         bge[5].textureView = g.ramp_view;
+        bge[6].buffer = g.plot_buf;
+        bge[6].size = g.plot_cap * 4;
         var bgd = std.mem.zeroes(c.WGPUBindGroupDescriptor);
         bgd.layout = g.bgl;
-        bgd.entryCount = 6;
+        bgd.entryCount = 7;
         bgd.entries = &bge;
         g.bind_group = c.wgpuDeviceCreateBindGroup(g.device, &bgd);
     }
@@ -305,6 +325,18 @@ pub const Gpu = struct {
         g.ensureSummaryCapacity(at + words.len, spec_at + spectrum.len);
         if (words.len > 0) c.wgpuQueueWriteBuffer(g.queue, g.summ_buf, at * 4, words.ptr, words.len * 4);
         if (spectrum.len > 0) c.wgpuQueueWriteBuffer(g.queue, g.spec_buf, spec_at * 4, spectrum.ptr, spectrum.len * 4);
+    }
+
+    /// Uploads this frame's plot samples (grows the buffer and rebinds when needed).
+    pub fn writePlot(g: *Gpu, data: []const f32) void {
+        if (data.len == 0) return;
+        if (data.len > g.plot_cap) {
+            const n = @max(data.len, g.plot_cap * 2);
+            g.plot_buf = g.storage(n);
+            g.plot_cap = n;
+            g.rebind();
+        }
+        c.wgpuQueueWriteBuffer(g.queue, g.plot_buf, 0, data.ptr, data.len * 4);
     }
 
     pub fn configure(g: *Gpu, w: u32, h: u32) void {
@@ -326,8 +358,8 @@ pub const Gpu = struct {
     }
 
     fn encodeSized(g: *Gpu, view: c.WGPUTextureView, instances: []const Instance, clear: [4]f64, width: u32, height: u32) c.WGPUCommandBuffer {
-        const uni = [4]f32{ @floatFromInt(width), @floatFromInt(height), g.ramp_rows[0], g.ramp_rows[1] };
-        c.wgpuQueueWriteBuffer(g.queue, g.ubo, 0, &uni, 16);
+        const uni = [8]f32{ @floatFromInt(width), @floatFromInt(height), g.ramp_rows[0], g.ramp_rows[1], g.plot_xform[0], g.plot_xform[1], g.plot_xform[2], 0 };
+        c.wgpuQueueWriteBuffer(g.queue, g.ubo, 0, &uni, 32);
         const n = @min(instances.len, g.ibuf_cap);
         if (n > 0) c.wgpuQueueWriteBuffer(g.queue, g.ibuf, 0, instances.ptr, n * @sizeOf(Instance));
         const enc = c.wgpuDeviceCreateCommandEncoder(g.device, null);

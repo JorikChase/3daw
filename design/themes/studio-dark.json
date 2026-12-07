@@ -1,0 +1,10 @@
+{
+  "$theme": {
+    "id": "studio-dark",
+    "name": "Studio Dark",
+    "extends": "base",
+    "variant": "dark",
+    "version": 1,
+    "about": "The original 3DAW look on the theme system: design/tokens.json dark, flat grey panels, no frames, line data (D26, D29, D44)."
+  }
+}
