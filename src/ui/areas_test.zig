@@ -375,3 +375,29 @@ test "areas: tool editor shows one device full size, the rack shows a summary (D
     try testing.expect(n.rect.x >= ar.x and n.rect.x + n.rect.w <= ar.x + ar.w + 0.5);
     try testing.expectEqual(@as(u32, 0), f.v.lk.duplicates);
 }
+
+test "areas: dragging a detached window's header back over the main window docks it" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    f.v.resize(1440, 900, 2);
+    try f.frame();
+    const t = av.tree(&f.v);
+    const b = try av.apply(&f.v, t.find("main").?, .{ .split = .{ .dir = .vertical, .frac = 0.3, .editor = .mixer } });
+    _ = try av.apply(&f.v, b, .{ .detach = .{ .w = 500, .h = 300 } });
+    // the OS windows: main content at (100, 100) on screen, the detached one at (1700, 200)
+    f.v.ws.main_screen = .{ 100, 100 };
+    av.setDetachedFrame(&f.v, b, 500, 300, .{ 1700, 200 });
+    try f.frame();
+    const hd = f.v.findNode(.{ .float_header = b }).?;
+    try testing.expect(hd.rect.x >= at.virt_base);
+    // drop onto the left edge of the arrangement: main-window (40, 400) = screen (140, 500)
+    // = detached-window local (140 - 1700, 500 - 200) → virtual x + that
+    const tx = at.virt_base + (140 - 1700);
+    const ty: f32 = 500 - 200;
+    try f.drag(hd.rect.x + 40, hd.rect.y + 8, tx, ty, .{});
+    try testing.expect(t.floatOf(b) == null);
+    try testing.expect(t.validate());
+    try testing.expectEqual(@as(f32, 0), f.area(t.nodes[b].name.slice()).x);
+    var d: [4]av.Detached = undefined;
+    try testing.expectEqual(@as(usize, 0), av.detached(&f.v, &d).len);
+}
