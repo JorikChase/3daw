@@ -1801,3 +1801,60 @@ test "M5 pitch: a dry track and a tune track line up (PDC)" {
     std.debug.print("[tune] noise through tune + dry track vs aligned reference: {d:.1} dBFS\n", .{dbfs(worst)});
     try testing.expect(dbfs(worst) <= -120);
 }
+
+// ---- Reverb (D61)
+test "Reverb: on a return (wet only by default), automated Space + LFO on Character, offline == realtime, no latency" {
+    const n = 96_000;
+    const x = try gpa.alloc(f32, n);
+    var prng = std.Random.DefaultPrng.init(11);
+    for (x, 0..) |*v, i| v.* = if (i < 9600) 0.4 * (prng.random().float(f32) * 2 - 1) else 0;
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const r = (try s.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Return A") } })).created;
+    _ = try s.p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    _ = try s.p.apply(gpa, .{ .set_send = .{ .track = s.track, .target = r, .db = 0 } });
+    const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = r, .kind = .reverb } })).created;
+    const ri = s.p.trackIndex(r).?;
+    const d = &s.p.tracks.items[ri].devices.items[0];
+    try testing.expectEqual(@as(f32, 1), d.fx[core.fx.reverb.wet_only]);
+    try testing.expectEqual(@as(f32, 1), d.fx[core.fx.reverb.mix]);
+    // Space automated 1 s → 3 s over the first second; an LFO on Character
+    const lane = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = r, .addr = .{ .owner = dev, .param = core.fx.reverb.space } } })).created;
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = core.fx.toNorm(core.fx.specs(.reverb)[core.fx.reverb.space], 1) } });
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(2), .value = core.fx.toNorm(core.fx.specs(.reverb)[core.fx.reverb.space], 3) } });
+    const lfo = (try s.p.apply(gpa, .{ .add_modulator = .{ .track = r, .kind = .lfo } })).created;
+    _ = try s.p.apply(gpa, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = dev, .param = core.fx.reverb.character }, .depth = 0.3 } });
+
+    const off = try engine.Offline.prepare(gpa, &s.p, &s.store, null);
+    try testing.expectEqual(@as(u32, 0), off.latency());
+    const got = try off.render(.{}, null);
+    off.destroy();
+    defer for (got) |c| gpa.free(c);
+    // the tail is there after the dry burst ends (wet only on the return, dry from the track)
+    var tail: f64 = 0;
+    for (got[0][24_000..48_000]) |v| tail += v * v;
+    std.debug.print("\n[reverb] engine: tail energy 0.5–1 s after the burst {d:.3}\n", .{tail});
+    try testing.expect(tail > 1);
+
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 61, 1, 97, 128, 1024, 333 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < n) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], n - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, got[0], rl);
+    try testing.expectEqualSlices(f32, got[1], rr);
+    // meters: wet level is live
+    try testing.expect(e.slots.fxs.find(dev).?.grDb()[0] > -120);
+}

@@ -60,6 +60,7 @@ pub fn fxKind(k: DeviceKind) ?fx.Kind {
         .limiter => .limiter,
         .multiband => .multiband,
         .tune => .tune,
+        .reverb => .reverb,
         .eq, .shaper, .plugin => null,
     };
 }
@@ -76,6 +77,8 @@ pub const DeviceKind = enum {
     multiband,
     // ---- M5 pitch: hard-tune pitch correction, params in `fx` (`fx.tune`)
     tune,
+    // ---- Reverb (D61): params in `fx` (`fx.reverb`)
+    reverb,
 };
 
 // ---- Shaper (D17): one curve engine used by timeline lanes and by the rack device (R7 §7.5).
@@ -843,6 +846,11 @@ pub const Project = struct {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 var d: Device = .{ .id = p.next_id, .kind = a.kind };
                 if (fxKind(a.kind)) |k| d.fx = fx.defaults(k);
+                // ---- Reverb: send-friendly on a return track (wet only, mix 100 %)
+                if (a.kind == .reverb and t.role == .ret) {
+                    d.fx[fx.reverb.wet_only] = 1;
+                    d.fx[fx.reverb.mix] = 1;
+                }
                 const at = if (a.index) |i| @min(i, t.devices.items.len) else t.devices.items.len;
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
@@ -2150,3 +2158,25 @@ test "M5 MIDI: batch note commands are one undo step; quantise, legato, validati
     buf[0] = 9;
     try testing.expectEqual(@as(Id, 1), kept.remove_notes.notes[0]);
 }
+
+// ---- Reverb
+test "Reverb: added to a return track it is send-ready (wet only, mix 100 %); elsewhere defaults" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Vox") } })).created;
+    const r = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Return A") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    const a = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .reverb } })).created;
+    const b = (try p.apply(gpa, .{ .add_device = .{ .track = r, .kind = .reverb } })).created;
+    const da = p.tracks.items[p.findDevice(a).?.track].devices.items[p.findDevice(a).?.device];
+    const db = p.tracks.items[p.findDevice(b).?.track].devices.items[p.findDevice(b).?.device];
+    try testing.expectEqual(@as(f32, 0), da.fx[fx.reverb.wet_only]);
+    try testing.expectEqual(@as(f32, 0.25), da.fx[fx.reverb.mix]);
+    try testing.expectEqual(@as(f32, 1), db.fx[fx.reverb.wet_only]);
+    try testing.expectEqual(@as(f32, 1), db.fx[fx.reverb.mix]);
+    // every param is addressable (set_fx_param clamps to the spec)
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = a, .param = fx.reverb.space, .value = 99 } });
+    try testing.expectEqual(@as(f32, 10), p.tracks.items[0].devices.items[0].fx[fx.reverb.space]);
+}
+

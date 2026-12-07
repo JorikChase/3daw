@@ -2327,3 +2327,85 @@ test "M5 reactive UI: hover and press states on the right node, cursors, cleared
     gpa.free(try f.frame(.{}));
     try testing.expect(!f.v.focus_visible);
 }
+
+// ---- Reverb (D61)
+test "Reverb panel: Pro-R-style knobs (Space big, centre), display with handles, style/freeze, vertical knob drag, handle drag, wheel Q" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const d = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .reverb } })).created;
+    f.v.sel_track = tr;
+    f.v.sel_device = d;
+    const R = core.fx.reverb;
+    var rv: T.ReverbView = .{ .dev = d, .t60_1k = 1.8, .live = true };
+    for (&rv.spec_db, 0..) |*x, i| x.* = -30 - @as(f32, @floatFromInt(i)) * 0.3;
+    rv.trail_db = rv.spec_db;
+    const st: T.Status = .{ .reverb = &.{rv}, .fx_gr = &.{.{ .dev = d, .gr = .{ -18, 0, 0 } }} };
+    gpa.free(try f.frame(st));
+    gpa.free(try f.frame(st));
+    // MCP tree ids
+    var idb: [96]u8 = undefined;
+    for ([_][]const u8{ "knob.space", "knob.decay_rate", "knob.character", "knob.thickness", "knob.distance", "knob.brightness", "knob.width", "knob.ducking", "knob.predelay", "knob.mix", "display", "handle.decay_low", "handle.decay_mid", "handle.decay_high", "handle.post_low_cut", "handle.post_high_cut", "handle.post_low_shelf", "handle.post_high_shelf", "style.0", "style.2", "freeze", "gate", "wet_only", "predelay_sync", "wet_meter" }) |w|
+        try testing.expect(f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.{s}", .{ d, w }), null) != null);
+    // Space is the biggest knob and sits between Distance and Brightness
+    const sp = f.v.findNode(.{ .rv_knob = .{ .dev = d, .param = R.space } }).?.rect;
+    const ds = f.v.findNode(.{ .rv_knob = .{ .dev = d, .param = R.distance } }).?.rect;
+    const br = f.v.findNode(.{ .rv_knob = .{ .dev = d, .param = R.brightness } }).?.rect;
+    const mx = f.v.findNode(.{ .rv_knob = .{ .dev = d, .param = R.mix } }).?.rect;
+    try testing.expect(sp.w > 1.5 * ds.w and ds.x < sp.x and sp.x < br.x and br.x < mx.x);
+    // the display sits under the knobs
+    const g = f.v.findNode(.{ .rv_display = d }).?.rect;
+    std.debug.print("\n[reverb ui] panel h {d}, knob {any}, display {any}\n", .{ f.v.layout().panel.h, sp, g });
+    try testing.expect(g.y > sp.y + sp.h and g.h > 55);
+
+    // knob: drag up = more, one coalesced edit stream
+    const c = f.centre(.{ .rv_knob = .{ .dev = d, .param = R.space } });
+    try f.ev(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = c[0], .y = c[1] - 30 } });
+    try f.ev(.{ .pointer_move = .{ .x = c[0], .y = c[1] - 60 } });
+    try f.ev(.{ .pointer_up = .{ .x = c[0], .y = c[1] - 60 } });
+    {
+        const r = try f.frame(st);
+        defer gpa.free(r);
+        var key: ?u64 = null;
+        for (r) |q| if (q == .edit and q.edit.cmd == .set_fx_param) {
+            if (key) |k| try testing.expectEqual(k, q.edit.coalesce) else key = q.edit.coalesce;
+        };
+        try testing.expect(key != null and key.? != 0);
+    }
+    const space = f.p.tracks.items[0].devices.items[0].fx[R.space];
+    try testing.expect(space > 1.8 * 1.5);
+    // double-click resets
+    try f.ev(.{ .pointer_down = .{ .x = c[0], .y = c[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+    gpa.free(try f.frame(st));
+    try testing.expectEqual(@as(f32, 1.8), f.p.tracks.items[0].devices.items[0].fx[R.space]);
+
+    // style segment and freeze toggle
+    try f.click(.{ .rv_set = .{ .dev = d, .param = R.style, .value = 2 } }, .{});
+    gpa.free(try f.frame(st));
+    try testing.expectEqual(@as(f32, 2), f.p.tracks.items[0].devices.items[0].fx[R.style]);
+    try f.click(.{ .rv_set = .{ .dev = d, .param = R.freeze, .value = 1 } }, .{});
+    gpa.free(try f.frame(st));
+    try testing.expectEqual(@as(f32, 1), f.p.tracks.items[0].devices.items[0].fx[R.freeze]);
+
+    // decay-high handle: drag down-left = shorter highs from a lower corner
+    gpa.free(try f.frame(st));
+    const hc = f.centre(.{ .rv_handle = .{ .dev = d, .which = 2 } });
+    try drag(&f, hc, .{ hc[0] - 60, hc[1] + 40 }, .{});
+    gpa.free(try f.frame(st));
+    const dv = f.p.tracks.items[0].devices.items[0].fx;
+    try testing.expect(dv[R.eq_high] < 0.8 and dv[R.eq_high_hz] < 6000);
+    // wheel on the mid band changes its Q
+    const mc = f.centre(.{ .rv_handle = .{ .dev = d, .which = 1 } });
+    try f.ev(.{ .pointer_move = .{ .x = mc[0], .y = mc[1] } });
+    try f.ev(.{ .scroll = .{ .x = mc[0], .y = mc[1], .dx = 0, .dy = -4 } });
+    gpa.free(try f.frame(st));
+    try testing.expect(f.p.tracks.items[0].devices.items[0].fx[R.eq_mid_q] > 1.01);
+    // hover lights a knob (no square overlay), cursor is a pointing hand
+    try f.ev(.{ .pointer_move = .{ .x = c[0], .y = c[1] } });
+    gpa.free(try f.frame(st));
+    try testing.expect(f.v.hover == .rv_knob);
+    try testing.expectEqual(T.Cursor.pointing_hand, f.v.cursor());
+}

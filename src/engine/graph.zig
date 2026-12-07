@@ -787,7 +787,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 try plugs.append(a, .{ .box = b, .bypass = d.bypass });
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune => {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => {
                 const k = core.project.fxKind(d.kind).?;
                 try fboxes.ensureUnusedCapacity(a, 1);
                 const b = try slots.fxs.get(gpa, slots.shapers.compiles, d.id, d.kind, sample_rate);
@@ -1052,7 +1052,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                 .eq => eqi += 1,
                 .shaper => shi += 1,
                 .plugin => {},
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune => fxi += 1,
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => fxi += 1,
             };
             switch (d.kind) {
                 .eq => {
@@ -1079,7 +1079,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                     return null;
                 },
                 // ---- M5 FX
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune => {
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => {
                     const ss = core.fx.specs(core.project.fxKind(d.kind).?);
                     if (addr.param >= ss.len or !ss[addr.param].automatable) return null;
                     return .{ loc.track, .{ .fx = .{ .idx = @intCast(fxi), .param = @intCast(addr.param), .spec = ss[addr.param] } }, core.fx.toNorm(ss[addr.param], d.fx[addr.param]) };

@@ -126,7 +126,7 @@ fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
         .eq => P.params.eq(r.uintLessThan(u32, 8), r.uintLessThan(u32, 5)),
         .shaper => r.uintLessThan(u32, 3),
         .plugin => r.uintLessThan(u32, 4),
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune => r.uintLessThan(u32, 20), // some invalid
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => r.uintLessThan(u32, 20), // some invalid
     } };
 }
 

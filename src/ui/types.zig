@@ -35,9 +35,31 @@ pub const Status = struct {
     auto_record: bool = false,
     /// M5 FX: gain reduction (dB) of compressors / limiters / multiband bands, by device.
     fx_gr: []const FxGr = &.{},
+    // ---- Reverb
+    /// Display data of each reverb device (curves, live wet spectrum, decay trails).
+    reverb: []const ReverbView = &.{},
 };
 
 pub const FxGr = struct { dev: core.Id, gr: [3]f32 };
+
+// ---- Reverb (D61): what the reverb panel draws, computed by the app (dsp.reverb.viewCurves /
+// analyze) at `reverb_bins` log-spaced points 20 Hz … 20 kHz (the graph's own mapping).
+pub const reverb_bins = 96;
+pub const ReverbView = struct {
+    dev: core.Id,
+    /// Decay-rate EQ as a ratio of the decay time (1 = 100 %).
+    decay_eq: [reverb_bins]f32 = @splat(1),
+    /// Effective decay T60(f) / (Space × Decay Rate): room voicing + Brightness + decay EQ.
+    decay_eff: [reverb_bins]f32 = @splat(1),
+    post_db: [reverb_bins]f32 = @splat(0),
+    /// Live wet output spectrum (dBFS) and its decay trails.
+    spec_db: [reverb_bins]f32 = @splat(-140),
+    trail_db: [reverb_bins]f32 = @splat(-140),
+    /// RT60 at 1 kHz (s), the Space knob's readout.
+    t60_1k: f32 = 0,
+    /// Engine box running (spectrum valid).
+    live: bool = false,
+};
 
 pub const ParamValue = struct { addr: core.project.ParamAddr, base: f32, value: f32 };
 pub const ModValue = struct { modulator: core.Id, value: f32 };

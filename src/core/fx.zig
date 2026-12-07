@@ -22,7 +22,16 @@ pub const Spec = struct {
     automatable: bool = true,
 };
 
-pub const Kind = enum { compressor, delay, saturator, limiter, multiband, tune };
+pub const Kind = enum {
+    compressor,
+    delay,
+    saturator,
+    limiter,
+    multiband,
+    tune,
+    // ---- Reverb
+    reverb,
+};
 
 // ---- compressor
 pub const comp = struct {
@@ -167,6 +176,83 @@ const tune_specs = [_]Spec{
     .{ .name = "Formant", .unit = "%", .min = 0, .max = 1, .def = 1 },
 };
 
+// ---- Reverb (D61: the flagship reverb, Pro-R 2 class; dsp/reverb.zig, docs/reverb.md)
+pub const reverb = struct {
+    pub const space = 0;
+    pub const decay_rate = 1;
+    pub const style = 2;
+    pub const predelay = 3;
+    pub const predelay_sync = 4;
+    pub const predelay_offset = 5;
+    pub const character = 6;
+    pub const thickness = 7;
+    pub const distance = 8;
+    pub const brightness = 9;
+    pub const width = 10;
+    pub const ducking = 11;
+    pub const gate = 12;
+    pub const gate_hold = 13;
+    pub const freeze = 14;
+    pub const mix = 15;
+    pub const wet_only = 16;
+    pub const output = 17;
+    // decay-rate EQ: low shelf, bell, high shelf; rates are ratios of the decay time
+    pub const eq_low_hz = 18;
+    pub const eq_low = 19;
+    pub const eq_mid_hz = 20;
+    pub const eq_mid = 21;
+    pub const eq_mid_q = 22;
+    pub const eq_high_hz = 23;
+    pub const eq_high = 24;
+    // post-EQ on the wet signal
+    pub const post_lc = 25;
+    pub const post_hc = 26;
+    pub const post_low = 27;
+    pub const post_high = 28;
+};
+pub const reverb_styles = [_][]const u8{ "Modern", "Vintage", "Plate" };
+pub const predelay_syncs = [_][]const u8{ "Off", "1/4", "1/8", "1/16", "1/32" };
+pub fn predelaySyncQuarters(i: usize) f64 {
+    return switch (i) {
+        1 => 1,
+        2 => 0.5,
+        3 => 0.25,
+        4 => 0.125,
+        else => 0,
+    };
+}
+const reverb_specs = [_]Spec{
+    .{ .name = "Space", .unit = "s", .min = 0.2, .max = 10, .def = 1.8, .scale = .log },
+    .{ .name = "Decay Rate", .unit = "%", .min = 0.25, .max = 4, .def = 1, .scale = .log },
+    .{ .name = "Style", .min = 0, .max = reverb_styles.len - 1, .def = 0, .scale = .choice, .choices = &reverb_styles },
+    .{ .name = "Predelay", .unit = "ms", .min = 0, .max = 500, .def = 0 },
+    .{ .name = "Predelay Sync", .min = 0, .max = predelay_syncs.len - 1, .def = 0, .scale = .choice, .choices = &predelay_syncs },
+    .{ .name = "Predelay Offset", .unit = "%", .min = 0.5, .max = 2, .def = 1, .scale = .log },
+    .{ .name = "Character", .unit = "%", .min = 0, .max = 1, .def = 0.25 },
+    .{ .name = "Thickness", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+    .{ .name = "Distance", .unit = "%", .min = 0, .max = 1, .def = 0.3 },
+    .{ .name = "Brightness", .unit = "%", .min = -1, .max = 1, .def = 0 },
+    .{ .name = "Stereo Width", .unit = "%", .min = 0, .max = 2, .def = 1 },
+    .{ .name = "Ducking", .unit = "dB", .min = 0, .max = 30, .def = 0 },
+    .{ .name = "Auto Gate", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Gate Hold", .unit = "ms", .min = 10, .max = 2000, .def = 250, .scale = .log },
+    .{ .name = "Freeze", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 0.25 },
+    .{ .name = "Wet Only", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Output", .unit = "dB", .min = -24, .max = 12, .def = 0 },
+    .{ .name = "Decay Low Freq", .unit = "Hz", .min = 20, .max = 2000, .def = 200, .scale = .log },
+    .{ .name = "Decay Low", .unit = "%", .min = 0.12, .max = 4, .def = 1, .scale = .log },
+    .{ .name = "Decay Mid Freq", .unit = "Hz", .min = 100, .max = 10000, .def = 1000, .scale = .log },
+    .{ .name = "Decay Mid", .unit = "%", .min = 0.12, .max = 4, .def = 1, .scale = .log },
+    .{ .name = "Decay Mid Q", .min = 0.2, .max = 6, .def = 1, .scale = .log },
+    .{ .name = "Decay High Freq", .unit = "Hz", .min = 1000, .max = 20000, .def = 6000, .scale = .log },
+    .{ .name = "Decay High", .unit = "%", .min = 0.12, .max = 4, .def = 1, .scale = .log },
+    .{ .name = "Post Low Cut", .unit = "Hz", .min = 20, .max = 2000, .def = 20, .scale = .log },
+    .{ .name = "Post High Cut", .unit = "Hz", .min = 1000, .max = 20000, .def = 20000, .scale = .log },
+    .{ .name = "Post Low", .unit = "dB", .min = -18, .max = 18, .def = 0 },
+    .{ .name = "Post High", .unit = "dB", .min = -18, .max = 18, .def = 0 },
+};
+
 pub fn specs(k: Kind) []const Spec {
     return switch (k) {
         .compressor => &comp_specs,
@@ -175,6 +261,7 @@ pub fn specs(k: Kind) []const Spec {
         .limiter => &lim_specs,
         .multiband => &mb_specs,
         .tune => &tune_specs,
+        .reverb => &reverb_specs,
     };
 }
 
@@ -224,6 +311,7 @@ pub fn format(k: Kind, i: usize, x: f32, buf: []u8) []const u8 {
             if (std.mem.eql(u8, s.unit, ":1")) break :blk if (x >= 100) "∞:1" else std.fmt.bufPrint(buf, "{d:.1}:1", .{x}) catch "";
             if (std.mem.eql(u8, s.unit, "%")) break :blk std.fmt.bufPrint(buf, "{d:.0} %", .{x * 100}) catch "";
             if (std.mem.eql(u8, s.unit, "Hz") and x >= 1000) break :blk std.fmt.bufPrint(buf, "{d:.2} kHz", .{x / 1000}) catch "";
+            if (std.mem.eql(u8, s.unit, "s")) break :blk if (x < 1) std.fmt.bufPrint(buf, "{d:.0} ms", .{x * 1000}) catch "" else std.fmt.bufPrint(buf, "{d:.2} s", .{x}) catch "";
             if (std.mem.eql(u8, s.unit, "ms") and x < 1) break :blk std.fmt.bufPrint(buf, "{d:.2} ms", .{x}) catch "";
             break :blk std.fmt.bufPrint(buf, "{d:.1} {s}", .{ x, s.unit }) catch "";
         },

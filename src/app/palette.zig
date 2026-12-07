@@ -132,7 +132,7 @@ pub const Action = enum(u32) {
     const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel };
 };
 
-pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9 };
+pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10 };
 
 /// M5 FX entries for ⌘K: tag, title, detail, haystack.
 const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
@@ -142,6 +142,8 @@ const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
     .{ .limiter, "Limiter", "brickwall, lookahead, true-peak-ish ceiling", "Limiter device brickwall ceiling loud master true peak" },
     .{ .multiband, "Multiband", "3-band compressor (Linkwitz-Riley)", "Multiband device compressor 3 band crossover" },
     .{ .tune, "Tune", "hard-tune pitch correction: key, scale, retune speed, formant", "Tune device pitch correction autotune hard-tune tuner vocal key scale" },
+    // ---- Reverb (D61)
+    .{ .reverb, "Reverb", "algorithmic reverb: space, decay-rate EQ, distance, character, freeze", "Reverb device room hall plate vintage space decay ambience freeze tail send return verb" },
     .{ .goodizer, "Sound-goodizer", "one knob: multiband + saturation + air + limiter", "Sound-goodizer goodizer device one knob loud macro master" },
 };
 
@@ -437,6 +439,7 @@ pub const Palette = struct {
                 .limiter => .limiter,
                 .multiband => .multiband,
                 .tune => .tune,
+                .reverb => .reverb,
                 .goodizer => {
                     _ = try app.applyCommand(.{ .add_goodizer = .{ .track = t } });
                     return;

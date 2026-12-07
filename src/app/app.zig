@@ -118,6 +118,9 @@ pub const App = struct {
     live_mods: std.ArrayList(ui.types.ModValue) = .empty,
     /// M5 FX: gain-reduction meters for the device panel.
     fx_gr: std.ArrayList(ui.types.FxGr) = .empty,
+    // ---- Reverb: panel data and per-device analysis state
+    reverb_views: std.ArrayList(ui.types.ReverbView) = .empty,
+    reverb_state: std.ArrayList(struct { dev: core.Id, st: dsp.reverb.ViewState }) = .empty,
     /// Plugin editor gestures in progress (begin seen, no end yet).
     gestures: std.ArrayList(core.project.ParamAddr) = .empty,
     /// Device whose editor is docked in the UI's editor area (D54), its host view and rect.
@@ -248,6 +251,8 @@ pub const App = struct {
         app.live_params.deinit(gpa);
         app.live_mods.deinit(gpa);
         app.fx_gr.deinit(gpa);
+        app.reverb_views.deinit(gpa);
+        app.reverb_state.deinit(gpa);
         app.applied_states.deinit(gpa);
         app.sounds.deinit();
         app.closeSampleSources();
@@ -1073,7 +1078,7 @@ pub const App = struct {
                 break :blk null;
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
@@ -1120,12 +1125,45 @@ pub const App = struct {
         app.fx_gr.clearRetainingCapacity();
         for (app.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
             // M5 pitch: a tune device's three slots carry detected Hz, corrected Hz, target note
-            .compressor, .limiter, .multiband, .tune => if (app.engine.slots.fxs.find(d.id)) |b| {
+            .compressor, .limiter, .multiband, .tune, .reverb => if (app.engine.slots.fxs.find(d.id)) |b| {
                 app.fx_gr.append(app.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
             },
             else => {},
         };
         return app.fx_gr.items;
+    }
+
+    /// ---- Reverb: curves and the live wet spectrum of every reverb device (UI thread; the audio
+    /// thread fills the scope lock-free).
+    fn reverbViews(app: *App) []const ui.types.ReverbView {
+        comptime std.debug.assert(ui.types.reverb_bins == dsp.reverb.view_bins);
+        app.reverb_views.clearRetainingCapacity();
+        const fs = app.engine.sample_rate;
+        for (app.project.tracks.items) |t| for (t.devices.items) |d| {
+            if (d.kind != .reverb) continue;
+            const prm = dsp.reverb.paramsOf(&d.fx, app.project.tempo_bpm, app.project.beats_per_bar, fs);
+            var rv: ui.types.ReverbView = .{ .dev = d.id };
+            dsp.reverb.viewCurves(&prm, fs, &rv.decay_eq, &rv.decay_eff, &rv.post_db);
+            rv.t60_1k = @floatCast(dsp.reverb.decayTime(&prm, 1000));
+            if (app.engine.slots.fxs.find(d.id)) |b| switch (b.st) {
+                .reverb => |z| {
+                    const st = blk: {
+                        for (app.reverb_state.items) |*x| if (x.dev == d.id) break :blk &x.st;
+                        app.reverb_state.append(app.gpa, .{ .dev = d.id, .st = .{} }) catch break :blk null;
+                        break :blk &app.reverb_state.items[app.reverb_state.items.len - 1].st;
+                    };
+                    if (st) |s| {
+                        dsp.reverb.analyze(&z.scope, fs, &prm, s);
+                        rv.spec_db = s.spec_db;
+                        rv.trail_db = s.trail_db;
+                        rv.live = true;
+                    }
+                },
+                else => {},
+            };
+            app.reverb_views.append(app.gpa, rv) catch {};
+        };
+        return app.reverb_views.items;
     }
 
     fn describeParam(ctx: ?*anyopaque, addr: core.project.ParamAddr) ?ui.types.ParamDesc {
@@ -1153,7 +1191,7 @@ pub const App = struct {
                 break :blk null;
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 const sp = ss[addr.param];
@@ -1192,7 +1230,7 @@ pub const App = struct {
                 break :blk inst.valueToText(addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "");
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => blk: {
                 const k = P.fxKind(d.kind).?;
                 const ss = core.fx.specs(k);
                 if (addr.param >= ss.len) break :blk "";
@@ -1863,6 +1901,7 @@ pub const App = struct {
             .param_values = app.liveParams(),
             .mod_values = app.liveMods(),
             .fx_gr = app.fxGr(),
+            .reverb = app.reverbViews(),
             .auto_record = app.rec.armed,
             .message = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) app.connSummary() else app.message(),
             .severity = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) .info else app.msg_severity,

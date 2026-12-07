@@ -657,7 +657,7 @@ test "decode errors: missing, unknown, wrong type, range, enum, long name" {
     try testing.expectEqualStrings("dB", diag.field);
     try testing.expectError(error.WrongType, decodeCommand("track_set_gain", P.val(a, "{\"track\":\"1\",\"db\":0}"), &diag));
     try testing.expectError(error.OutOfRange, decodeCommand("track_set_input", P.val(a, "{\"track\":1,\"input\":300}"), &diag));
-    try testing.expectError(error.BadEnum, decodeCommand("device_add", P.val(a, "{\"track\":1,\"kind\":\"reverb\"}"), &diag));
+    try testing.expectError(error.BadEnum, decodeCommand("device_add", P.val(a, "{\"track\":1,\"kind\":\"flanger\"}"), &diag));
     try testing.expectError(error.NameTooLong, decodeCommand("track_rename", P.val(a, "{\"track\":1,\"name\":\"" ++ "x" ** 49 ++ "\"}"), &diag));
     try testing.expectEqual(@as(?Command, null), try decodeCommand("track_nope", P.val(a, "{}"), &diag));
     // integral floats are accepted for integers, integers for floats
