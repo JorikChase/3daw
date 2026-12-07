@@ -47,18 +47,19 @@ svg text{font-family:Inter,system-ui,sans-serif}
 .callout{fill:var(--t1);font-size:10px}
 @media (max-width:900px){.body{grid-template-columns:1fr}.canvas{border-right:0}.inspector{grid-template-columns:repeat(4,1fr)}}
 </style>
+<link rel="stylesheet" href="r16-base.css">
 </head>
 <body>
 <div class="page">
   <h1>Tune · Alternative A — “Pitch Lens”</h1>
   <p class="lead">One canvas for both workflows. Live, it is a scrolling pitch view: what was sung (thin line) and what comes out (thick line), with the correction drawn as the gap between them. Capture a take and the same canvas turns into an editor: notes become blobs with handles for centre, drift, vibrato and transitions. No mode switch, no second window.
-  <br><span class="tag">D6 own look</span><span class="tag">D36 static UI, live curves are data</span><span class="tag">D56 one tool, two paths</span><span class="tag">D57 reactive states</span></p>
+  <br><span class="tag">D58 base</span><span class="tag">D59 themes</span><span class="tag">D6 own look</span><span class="tag">D36 static UI, live curves are data</span><span class="tag">D56 one tool, two paths</span><span class="tag">D57 reactive states</span></p>
 
   <div class="device">
     <div class="title"><b>Tune</b><span class="pill on">Live</span><span class="pill">Capture ●</span><span class="pill">Edit</span>
       <span style="flex:1"></span><span class="pill">Detector: pYIN-RT ▾</span><span class="pill">Shifter: PSOLA ▾</span><span class="pill">33 ms</span></div>
     <div class="body">
-      <div class="canvas"><svg id="lens" viewBox="0 0 1060 470" width="100%" style="display:block"></svg>
+      <div class="canvas"><svg id="lens" viewBox="0 0 1060 470" width="100%" style="display:block"></svg><div class="telemetry"><span>DET <b>174.61 HZ</b></span><span>P(V) <b>0.98</b></span><span>NOTE <b>F3 −15 C</b></span><span>OUT <b>174.61→174.61 HZ</b></span><span>SHIFT <b>+15.0 C</b></span><span>LAT <b>33.0 MS</b></span><span>CPU <b>0.7 %</b></span></div>
         <div class="inspector">
           <div><div class="k">Note</div><div class="v">A3 · 220.0 Hz</div></div>
           <div><div class="k">Sung centre</div><div class="v">+8 c</div></div>
@@ -119,7 +120,8 @@ svg text{font-family:Inter,system-ui,sans-serif}
       <li><b>Detector ▾ / Shifter ▾</b> list built-ins and SDK plug-ins (<code>com.3daw.pitch-detector</code>, <code>com.3daw.pitch-shifter</code>). Each shows its latency, CPU, and whether it is realtime or offline-only.</li>
       <li>Blob handles are generic “note property” handles. A plug-in shifter that exports extra per-note properties (breath, growl…) gets more handles in the inspector without UI code.</li>
     </ul></div>
-  </div>
+    <div class="card"><h3>D58 base · D59 themeable</h3><ul><li>Base: dark, hard edges, hairline frames with corner brackets, neon data lines, mono data readouts. Use the theme bar on top to switch to Phosphor or Alien desk (instant, D36).</li><li>Panel frame: chamfer, outline weight, corner brackets (per-panel shape tokens)</li><li>Pitch-class ring: the 12 hues as a palette token set (one ring for Tune, piano roll, scale tools)</li><li>Data line styles: sung/corrected stroke width, glow on/off, gap-fill opacity</li><li>Keyboard axis: key shape (bar / slab / tick) and out-of-scale treatment (dim / hatch / hide)</li><li>Scale ring: sector geometry (ring / polygon / bar strip) — same data, different instrument face</li><li>Knobs: arc vs bar vs numeric-only readouts; label case and data font</li><li>Not themeable: axes, units, the data itself, hit targets (sizes stay for D57 states)</li></ul></div>
+</div>
 </div>
 <script>
 // ---- deterministic synthetic phrase (same shape as experiments/R16-autotune)
@@ -143,9 +145,9 @@ const y=m=>H-18-(m-lo)/(hi-lo)*(H-30), x=tt=>KX+8+tt/T*(W-KX-30);
 for(let m=Math.ceil(lo);m<=hi;m++){const pc=m%12,ins=scale.includes(pc),black=[1,3,6,8,10].includes(pc);
   el('rect',{x:KX,y:y(m+.5),width:W-KX,height:y(m-.5)-y(m+.5),fill:ins?PC[pc]+'12':'#00000033'},svg);
   if(!ins)el('line',{x1:KX,x2:W,y1:y(m),y2:y(m),stroke:'#ffffff08','stroke-dasharray':'2 6'},svg);
-  el('rect',{x:0,y:y(m+.5)+.5,width:KX-2,height:y(m-.5)-y(m+.5)-1,fill:black?'#2a2b2e':'#c9c9c6',opacity:ins?1:.45},svg);
+  el('rect',{x:0,y:y(m+.5)+.5,width:KX-2,height:y(m-.5)-y(m+.5)-1,fill:black?'#0b0d0f':'#1d2329',opacity:ins?1:.45},svg);
   if(ins)el('rect',{x:KX-6,y:y(m+.5)+.5,width:4,height:y(m-.5)-y(m+.5)-1,fill:PC[pc]},svg);
-  if(pc===9||pc===0){const tx=el('text',{x:4,y:y(m)+3,fill:black?'#aaa':'#222','font-size':9},svg);tx.textContent=(pc===9?'A':'C')+(Math.floor(m/12)-1)}}
+  if(pc===9||pc===0){const tx=el('text',{x:4,y:y(m)+3,fill:'#8b979c','font-size':9},svg);tx.textContent=(pc===9?'A':'C')+(Math.floor(m/12)-1)}}
 for(let b=0;b<=T;b+=0.25){el('line',{x1:x(b),x2:x(b),y1:0,y2:H,stroke:b%1===0?'#3a3c41':'#2b2c30'},svg)}
 // blobs for the first part (captured), live curve for all
 const capEnd=2.2;
@@ -192,6 +194,28 @@ function knob(id,v,col){const s=document.getElementById(id);const a0=-225,a1=45;
   el('path',{d:arc(a0,a1),stroke:'#3a3b40','stroke-width':3,fill:'none'},s);const e=a0+(a1-a0)*v;el('path',{d:arc(a0,e+0.01),stroke:col,'stroke-width':3,fill:'none'},s);
   el('line',{x1:c[0],y1:c[1],x2:c[0]+(r-4)*Math.cos(A(e)),y2:c[1]+(r-4)*Math.sin(A(e)),stroke:'#e6e6e3','stroke-width':1.5},s)}
 knob('k1',0,'#f2a33a');knob('k2',.4,'#f2a33a');knob('k3',0,'#f2a33a');knob('k4',.7,'#f2a33a');knob('k5',.5,'#4cc2d6');knob('k6',1,'#4cc2d6');knob('k7',.2,'#4cc2d6');knob('k8',1,'#4cc2d6');
+</script>
+<script>
+// R16 boards: D58 base skin helpers. Adds the glow filter used by `.neon` data curves, tags thick
+// data strokes as neon, and inserts an instant theme switcher (D59 demo; nothing animates, D36).
+(function(){
+  const NS="http://www.w3.org/2000/svg";
+  const defs=document.createElementNS(NS,"svg");defs.setAttribute("width","0");defs.setAttribute("height","0");defs.style.position="absolute";
+  defs.innerHTML='<filter id="r16-glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>';
+  document.body.prepend(defs);
+  // data curves = strokes ≥ 1.8 px with no fill
+  document.querySelectorAll("svg path, svg line").forEach(p=>{
+    const w=parseFloat(p.getAttribute("stroke-width")||"0");
+    if(w>=1.8&&(!p.getAttribute("fill")||p.getAttribute("fill")==="none"))p.classList.add("neon");
+  });
+  const bar=document.createElement("div");bar.className="r16-themes";
+  bar.innerHTML='Theme (D59 demo) <button data-t="base" aria-pressed="true">Base · brutal</button><button data-t="phosphor">Phosphor</button><button data-t="alien">Alien desk</button><span style="margin-left:10px">Glow</span><button data-g="1" aria-pressed="true">on</button><button data-g="0">off</button>';
+  document.body.prepend(bar);
+  const root=document.documentElement;root.dataset.theme="base";root.dataset.glow="1";
+  bar.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+    if(b.dataset.t){root.dataset.theme=b.dataset.t;bar.querySelectorAll("[data-t]").forEach(x=>x.setAttribute("aria-pressed",x===b))}
+    if(b.dataset.g){root.dataset.glow=b.dataset.g;bar.querySelectorAll("[data-g]").forEach(x=>x.setAttribute("aria-pressed",x===b))}});
+})();
 </script>
 </body>
 </html>

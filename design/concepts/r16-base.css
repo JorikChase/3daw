@@ -1,0 +1,62 @@
+/* R16 boards: D58 base skin (data + neon + brutal, sci-fi instrument panels) and D59 theme demo.
+   Loaded after each board's own <style>, so it overrides it. Every value a theme may restyle is a
+   custom property below. The theme switch is instant: nothing transitions (D36).
+   Proposal only: R14 owns the real identity tokens. */
+:root, [data-theme="base"]{
+  --bg:#08090a; --inset:#050606; --panel:#0d0f11; --raised:#121519; --hover:#1a1e23; --div:#22272e;
+  --grid:#15191d; --bar:#232a31; --t1:#e8f1f2; --t2:#8b979c; --t3:#4b565b;
+  --accent:#ff9f1c; --mod:#22e1ff; --neon:#22e1ff; --neon2:#ff2bd6; --warn:#f5ff3b;
+  --r:0px;                    /* corner radius of every panel/control */
+  --frame:1px solid var(--div);
+  --bracket:var(--neon);      /* sci-fi corner brackets on panels */
+  --bracket-size:10px;
+  --cut:0px;                  /* chamfer size; 0 = square panels */
+  --glow:1;                   /* 0 = flat data lines, 1 = neon glow */
+  --data-font:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  --label-case:uppercase;
+  --svg-filter:none;          /* per-tool palette shift for data hues */
+}
+[data-theme="phosphor"]{
+  --bg:#020602; --inset:#010401; --panel:#041004; --raised:#061806; --hover:#0a240a; --div:#0f3a12;
+  --t1:#b6ffb0; --t2:#4fd35a; --t3:#1f6a25; --accent:#7dff6a; --neon:#39ff14; --neon2:#c8ff00; --bracket:#39ff14;
+  --svg-filter:grayscale(1) sepia(1) hue-rotate(65deg) saturate(4) brightness(1.05);
+}
+[data-theme="alien"]{
+  --bg:#0b0414; --inset:#07020d; --panel:#140826; --raised:#1d0c38; --hover:#2a1250; --div:#5b1fa8;
+  --t1:#f3e9ff; --t2:#b493e6; --t3:#6a4a9a; --accent:#c6ff00; --neon:#c6ff00; --neon2:#ff2bd6; --bracket:#ff2bd6;
+  --frame:2px solid var(--div); --bracket-size:18px; --cut:14px;
+  --svg-filter:hue-rotate(200deg) saturate(1.6);
+}
+body{background:var(--bg)!important;color:var(--t1)}
+h1{font-family:var(--data-font);letter-spacing:.02em;text-transform:var(--label-case);font-size:16px}
+h2,.sec,.k,.inspector .k,.tag,.pill,.title b,.lh .nm{font-family:var(--data-font);letter-spacing:.04em}
+h2{text-transform:var(--label-case);font-size:12px;color:var(--neon)}
+.tag,.pill{text-transform:var(--label-case);font-size:9.5px}
+.v,.param span:last-child,.kv b,.lr b,.knob span,.inspector .v{font-family:var(--data-font)}
+/* hard edges everywhere */
+.device,.box,.card,.pill,.tag,.param,.kv,.slot,.mod,.tool,.inspector div,.slider i,.slider i b{border-radius:var(--r)!important}
+/* panels = instrument modules: hairline frame, corner brackets, optional chamfer */
+.device,.box{position:relative;border:var(--frame)!important;background:var(--panel)!important;
+  clip-path:polygon(var(--cut) 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%,0 var(--cut))}
+.device::before,.box::before,.device::after,.box::after{content:"";position:absolute;width:var(--bracket-size);height:var(--bracket-size);pointer-events:none;z-index:2}
+.device::before,.box::before{left:0;top:0;border-left:2px solid var(--bracket);border-top:2px solid var(--bracket)}
+.device::after,.box::after{right:0;bottom:0;border-right:2px solid var(--bracket);border-bottom:2px solid var(--bracket)}
+.card{border:var(--frame)!important;background:var(--panel)!important}
+.card h3{font-family:var(--data-font);text-transform:var(--label-case);font-size:11px;color:var(--neon)}
+.title{background:var(--raised)!important;border-bottom:var(--frame)!important}
+.pill{background:transparent!important;border:1px solid var(--div);color:var(--t2)}
+.pill.on{border-color:var(--neon);color:var(--neon)!important;background:transparent!important}
+.tool.on,.mod.on{outline:1px solid var(--neon);background:transparent!important;color:var(--neon)}
+.param,.kv,.inspector div{background:var(--inset)!important}
+.slider i b{background:var(--neon)!important}
+svg{filter:var(--svg-filter)}
+.neon{filter:url(#r16-glow)}
+[data-glow="0"] .neon{filter:none}
+/* theme switcher (board chrome, not product UI) */
+.r16-themes{position:sticky;top:0;z-index:10;display:flex;gap:6px;align-items:center;padding:6px 16px;background:var(--bg);border-bottom:var(--frame);font-family:var(--data-font);text-transform:uppercase;font-size:10px;color:var(--t2)}
+.r16-themes button{all:unset;cursor:pointer;padding:2px 8px;border:1px solid var(--div);color:var(--t2)}
+.r16-themes button:hover{background:var(--hover)}
+.r16-themes button[aria-pressed="true"]{border-color:var(--neon);color:var(--neon)}
+.r16-themes button:focus-visible{outline:1px solid #fff}
+.telemetry{font-family:var(--data-font);font-size:10px;color:var(--t2);padding:4px 8px;border-top:var(--frame);background:var(--inset);display:flex;gap:18px;flex-wrap:wrap;text-transform:uppercase}
+.telemetry b{color:var(--neon);font-weight:400}

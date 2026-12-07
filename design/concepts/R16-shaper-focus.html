@@ -31,12 +31,13 @@ p,li{color:var(--t2);max-width:82ch}.lead{font-size:12px;margin:0 0 16px}.tag{di
 svg text{font-family:Inter,system-ui,sans-serif}
 @media (max-width:1000px){.main{grid-template-columns:110px 34px 1fr}.side{display:none}.two{grid-template-columns:1fr}}
 </style>
+<link rel="stylesheet" href="r16-base.css">
 </head>
 <body>
 <div class="page">
 <h1>Shaper v2 · Alternative B — “Focus Canvas”</h1>
 <p class="lead">One large canvas edits the selected module. The other modules sit in a colourful rail as live thumbnails, so the device keeps its full height for drawing. Drawing is the main gesture: pen, stamps, a step brush, a random brush. A <b>rhythm layer</b> below the canvas decides <i>where</i> the drawn cycle plays. Time gets its own canvas semantics, and the audio trigger gets its own panel with a listenable detector.
-<br><span class="tag">D6</span><span class="tag">D17</span><span class="tag">D31 stamps</span><span class="tag">D36</span><span class="tag">D52</span><span class="tag">D57</span></p>
+<br><span class="tag">D58 base</span><span class="tag">D59 themes</span><span class="tag">D6</span><span class="tag">D17</span><span class="tag">D31 stamps</span><span class="tag">D36</span><span class="tag">D52</span><span class="tag">D57</span></p>
 
 <div class="box">
   <div class="title"><b>Shaper</b><span class="pill on">Volume</span><span class="pill">1/2 bar ▾</span><span class="pill">Grid 1/16 ▾</span><span class="pill">Swing 12 %</span><span class="pill on">In / Out scope</span><span class="pill">Pattern 3 / 12</span><span style="flex:1"></span><span class="pill">Trigger: Audio ▾</span><span class="pill">⏻</span></div>
@@ -47,7 +48,7 @@ svg text{font-family:Inter,system-ui,sans-serif}
       <div class="tool" title="Random brush">⁂</div><div class="tool" title="Erase">⌫</div><div class="tool" title="Mirror">⇋</div><div class="tool" title="Invert">⇅</div><div class="tool" title="×2 / ÷2">×2</div>
     </div>
     <div style="background:var(--inset)"><svg id="cv" viewBox="0 0 860 380" width="100%" style="display:block"></svg>
-      <svg id="rh" viewBox="0 0 860 54" width="100%" style="display:block;border-top:1px solid #0f1011"></svg></div>
+      <div class="telemetry"><span>MODULE <b>VOLUME</b></span><span>X <b>0.535</b></span><span>Y <b>1.000</b></span><span>BEND <b>+0.45</b></span><span>OUT <b>−0.9 DB</b></span><span>HITS <b>8 / BAR</b></span><span>OFFSET <b>−2.0 MS</b></span></div><svg id="rh" viewBox="0 0 860 54" width="100%" style="display:block;border-top:1px solid #0f1011"></svg></div>
     <div class="side">
       <div class="sec">Segment (selected)</div>
       <svg id="seg" viewBox="0 0 194 104" width="194" height="104"></svg>
@@ -86,6 +87,7 @@ svg text{font-family:Inter,system-ui,sans-serif}
     <li>The colourful rail with live thumbnails keeps the overview.</li>
     <li><b>Cost:</b> module interplay is less visible than in the Lane Stack. Clip lanes in the arrangement still use the stacked look, so the two places look less alike.</li>
   </ul></div>
+  <div class="card"><h3>D58 base · D59 themeable</h3><ul><li>Base: dark, hard edges, hairline frames with corner brackets, neon data lines, mono data readouts. Use the theme bar on top to switch to Phosphor or Alien desk (instant, D36).</li><li>Module rail: tile shape, thumbnail stroke, per-module colour tokens</li><li>Canvas: scope style, curve stroke/glow, fill under curve on/off</li><li>Rhythm steps: block, LED dot, or tick</li><li>Segment-type and stamp tiles: frame and glyph style</li><li>Time view warning wedge colour (keeps meaning: danger token)</li><li>Not themeable: corner-kind glyph shapes, grid, axes, values</li></ul></div>
 </div>
 </div>
 <script>
@@ -150,6 +152,28 @@ el('path',{d:gp,stroke:'#4cc2d666','stroke-width':1},tg);el('line',{x1:0,x2:GW,y
 hits.forEach(h=>{el('line',{x1:h,x2:h,y1:186,y2:206,stroke:'#f2a33a','stroke-width':2},tg)});
 const l1=el('text',{x:12,y:16,'font-size':10,fill:'#a4a5a8'},tg);l1.textContent='sidechain: Kick · band 40–160 Hz · threshold −9 dB · hold 60 ms · nudge −2 ms';
 const l2=el('text',{x:12,y:214,'font-size':9,fill:'#6b6c71'},tg);l2.textContent='detected hits restart the cycle (and can be emitted as MIDI notes)';
+</script>
+<script>
+// R16 boards: D58 base skin helpers. Adds the glow filter used by `.neon` data curves, tags thick
+// data strokes as neon, and inserts an instant theme switcher (D59 demo; nothing animates, D36).
+(function(){
+  const NS="http://www.w3.org/2000/svg";
+  const defs=document.createElementNS(NS,"svg");defs.setAttribute("width","0");defs.setAttribute("height","0");defs.style.position="absolute";
+  defs.innerHTML='<filter id="r16-glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>';
+  document.body.prepend(defs);
+  // data curves = strokes ≥ 1.8 px with no fill
+  document.querySelectorAll("svg path, svg line").forEach(p=>{
+    const w=parseFloat(p.getAttribute("stroke-width")||"0");
+    if(w>=1.8&&(!p.getAttribute("fill")||p.getAttribute("fill")==="none"))p.classList.add("neon");
+  });
+  const bar=document.createElement("div");bar.className="r16-themes";
+  bar.innerHTML='Theme (D59 demo) <button data-t="base" aria-pressed="true">Base · brutal</button><button data-t="phosphor">Phosphor</button><button data-t="alien">Alien desk</button><span style="margin-left:10px">Glow</span><button data-g="1" aria-pressed="true">on</button><button data-g="0">off</button>';
+  document.body.prepend(bar);
+  const root=document.documentElement;root.dataset.theme="base";root.dataset.glow="1";
+  bar.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+    if(b.dataset.t){root.dataset.theme=b.dataset.t;bar.querySelectorAll("[data-t]").forEach(x=>x.setAttribute("aria-pressed",x===b))}
+    if(b.dataset.g){root.dataset.glow=b.dataset.g;bar.querySelectorAll("[data-g]").forEach(x=>x.setAttribute("aria-pressed",x===b))}});
+})();
 </script>
 </body>
 </html>

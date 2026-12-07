@@ -30,17 +30,18 @@ p,li{color:var(--t2);max-width:82ch}.lead{font-size:12px;margin:0 0 16px}.tag{di
 svg text{font-family:Inter,system-ui,sans-serif}
 @media (max-width:900px){.lane{grid-template-columns:120px 1fr}.lr{display:none}}
 </style>
+<link rel="stylesheet" href="r16-base.css">
 </head>
 <body>
 <div class="page">
 <h1>Shaper v2 · Alternative A — “Lane Stack”</h1>
 <p class="lead">Every module is a horizontal lane, and all lanes are visible at once, each drawn over the audio it is shaping. You read the device top to bottom like a small arrangement. Lanes in the device and lanes pinned to a clip are the <b>same object</b> (D17), so the second panel shows the identical stack unfolded under a clip in the timeline.
-<br><span class="tag">D6</span><span class="tag">D17 one engine, two clocks</span><span class="tag">D31 shape stamps</span><span class="tag">D36</span><span class="tag">D52 modulators</span><span class="tag">D57</span></p>
+<br><span class="tag">D58 base</span><span class="tag">D59 themes</span><span class="tag">D6</span><span class="tag">D17 one engine, two clocks</span><span class="tag">D31 shape stamps</span><span class="tag">D36</span><span class="tag">D52 modulators</span><span class="tag">D57</span></p>
 
 <div class="box">
   <div class="title"><b>Shaper</b><span class="pill">Sync 1 bar ▾</span><span class="pill">Trigger: Transport ▾</span><span class="pill">Bands: Full ▾</span><span class="pill on">Before / After</span><span style="flex:1"></span><span class="pill">Lookahead 2 ms</span><span class="pill">⏻</span></div>
   <div class="bank"><span style="color:var(--t3);margin-right:4px">PATTERNS</span><span id="slots" style="display:flex;gap:3px;flex-wrap:wrap"></span><span class="pill" style="margin-left:6px">MIDI C1–B1 switch · C0 retrigger</span></div>
-  <div id="lanes"></div>
+  <div id="lanes"></div><div class="telemetry"><span>CYCLE <b>1 BAR</b></span><span>PHASE <b>0.620</b></span><span>GR <b>−11.8 DB</b></span><span>PAN <b>R 18</b></span><span>CUTOFF <b>2.41 KHZ</b></span><span>TIME <b>−0.000 S</b></span><span>PATTERN <b>3/12</b></span></div>
 </div>
 
 <h2>In the arrangement: the same lanes pinned to a clip</h2>
@@ -63,6 +64,7 @@ svg text{font-family:Inter,system-ui,sans-serif}
     <li>Dense, in line with D26/D44.</li>
     <li><b>Cost:</b> lanes are short (≈ 60 px), so precise drawing wants a zoomed single-lane view anyway. Double-click a lane to give it the full height. That zoomed view is Alternative B’s editor.</li>
   </ul></div>
+  <div class="card"><h3>D58 base · D59 themeable</h3><ul><li>Base: dark, hard edges, hairline frames with corner brackets, neon data lines, mono data readouts. Use the theme bar on top to switch to Phosphor or Alien desk (instant, D36).</li><li>Module colours: one token per target (volume, pan, filter, time, drive, noise, width, crush)</li><li>Lane scopes: input/output waveform style (bars, line, dots), before/after opacity</li><li>Shape stroke and point glyphs (□ ◇ ○ corner kinds keep distinct shapes in every theme)</li><li>Pattern slot tiles: thumbnail style, active marker</li><li>Panel frame, brackets, chamfer; lane header density</li><li>Not themeable: grid, cycle length, values</li></ul></div>
 </div>
 </div>
 <script>
@@ -126,6 +128,28 @@ let wd='';for(let i=0;i<(cx1-cx0);i+=2){const a=audio[Math.floor((i/(145))*N/1)%
   el('path',{d,fill:'none',stroke:M[nm],'stroke-width':c===0?1.8:1.2,opacity:c===0?1:.45},ar)}
   el('line',{x1:cx0+145,x2:cx0+145,y1:yy-14,y2:yy+16,stroke:'#ffffff40','stroke-dasharray':'2 2'},ar)});
 const g1=el('text',{x:cx0+150,y:212,'font-size':10,fill:'#a4a5a8'},ar);g1.textContent='cycles after the first are ghosts of the same shape · “Unroll” turns a lane into editable automation · moving the clip moves its lanes';
+</script>
+<script>
+// R16 boards: D58 base skin helpers. Adds the glow filter used by `.neon` data curves, tags thick
+// data strokes as neon, and inserts an instant theme switcher (D59 demo; nothing animates, D36).
+(function(){
+  const NS="http://www.w3.org/2000/svg";
+  const defs=document.createElementNS(NS,"svg");defs.setAttribute("width","0");defs.setAttribute("height","0");defs.style.position="absolute";
+  defs.innerHTML='<filter id="r16-glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>';
+  document.body.prepend(defs);
+  // data curves = strokes ≥ 1.8 px with no fill
+  document.querySelectorAll("svg path, svg line").forEach(p=>{
+    const w=parseFloat(p.getAttribute("stroke-width")||"0");
+    if(w>=1.8&&(!p.getAttribute("fill")||p.getAttribute("fill")==="none"))p.classList.add("neon");
+  });
+  const bar=document.createElement("div");bar.className="r16-themes";
+  bar.innerHTML='Theme (D59 demo) <button data-t="base" aria-pressed="true">Base · brutal</button><button data-t="phosphor">Phosphor</button><button data-t="alien">Alien desk</button><span style="margin-left:10px">Glow</span><button data-g="1" aria-pressed="true">on</button><button data-g="0">off</button>';
+  document.body.prepend(bar);
+  const root=document.documentElement;root.dataset.theme="base";root.dataset.glow="1";
+  bar.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+    if(b.dataset.t){root.dataset.theme=b.dataset.t;bar.querySelectorAll("[data-t]").forEach(x=>x.setAttribute("aria-pressed",x===b))}
+    if(b.dataset.g){root.dataset.glow=b.dataset.g;bar.querySelectorAll("[data-g]").forEach(x=>x.setAttribute("aria-pressed",x===b))}});
+})();
 </script>
 </body>
 </html>

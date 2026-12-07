@@ -1,6 +1,6 @@
 # R16: production pitch correction (D56) and shaper v2 UI/UX
 
-Thread R16 · 2026-12-07 · branch `claude/r16-tune-shaper-5bd656` · decisions D6, D10, D16, D17, D18, D27, D30, D31, D36, D41, D51, D52, D56, D57 · research only, no product code changed.
+Thread R16 · 2026-12-07 · branch `claude/r16-tune-shaper-5bd656` · decisions D6, D10, D16, D17, D18, D27, D30, D31, D36, D41, D51, D52, D56, D57, D58, D59 · research only, no product code changed.
 
 **Deliverables**
 
@@ -11,6 +11,7 @@ Thread R16 · 2026-12-07 · branch `claude/r16-tune-shaper-5bd656` · decisions 
 | Offline experiment (Zig, reuses `src/dsp`), raw results | `experiments/R16-autotune/` (`results.md`) |
 | Concept boards: pitch correction | `design/concepts/R16-tune-lens.html` (A), `design/concepts/R16-tune-workbench.html` (B) |
 | Concept boards: shaper v2 | `design/concepts/R16-shaper-stack.html` (A), `design/concepts/R16-shaper-focus.html` (B) |
+| Shared D58 base skin + D59 theme demo for the boards | `design/concepts/r16-base.css` |
 
 D6: product names appear only in this research text, as the record of what we studied. The boards and any future UI say "pitch correction", "hard-tune", "shaper" and never copy names, layouts or art.
 
@@ -324,7 +325,7 @@ Rules:
 
 ## A6. UI: two alternatives
 
-Both use the Studio Dark tokens and a proposed **12-hue pitch-class ring**: C red → B pink. The same note has the same colour on the device, in the editor and in the piano roll, and a scale reads as a colour chord. The ring is provisional until R14 (the shared identity) settles its palette rules (Q5).
+Both use the D58 base skin (see "UI base" below) and a proposed **12-hue pitch-class ring**: C red → B pink. The same note has the same colour on the device, in the editor and in the piano roll, and a scale reads as a colour chord. The ring is provisional until R14 (the shared identity) settles its palette rules (Q5).
 
 The boards follow D36: live curves are data and scroll with the audio; the chrome never animates. They follow D57: hover/pressed/focus states and cursors on every handle.
 
@@ -355,6 +356,66 @@ A small dense rack device, with a strip view, a scale keyboard that doubles as t
 - Cost: two surfaces to build.
 
 Both alternatives combine well: A's live view could be B's device in an enlarged state. That choice is Jorik's (Q4).
+
+
+## UI base: D58 aesthetic and D59 themes (applies to A6 and B4)
+
+On 2026-12-07 Jorik set the base design direction after the first board drafts. All four boards now sit inside it. They share one skin, `design/concepts/r16-base.css`, and each board carries a small inline helper script.
+
+**What the boards use, by element**
+
+| Element | Treatment |
+|---|---|
+| Base | near-black, hard edges (radius 0), hairline frames |
+| Panels | read as **sci-fi instrument modules**: corner brackets on each device and editor panel |
+| Labels and readouts | monospaced, upper-case |
+| Telemetry row | under each main canvas, raw numbers: detected Hz, P(voiced), shift in cents, latency, CPU, cycle phase, gain reduction, cutoff, hits per bar, offset |
+| Data | **data-first**: pitch curves, shapes, scopes and blobs are the brightest things on screen |
+| Neon glow | only on data strokes; chrome never glows. A static SVG filter, not animation (D36). Toggleable. |
+| Colour | dark grey chrome; colour lives in the data (12-hue pitch ring, per-module shaper colours) and in one neon accent for active state |
+
+**Theme demo (D59).** A bar on top of each board switches instantly between three themes. All three change only custom properties, so they are tokens a theme file could set:
+- **Base · brutal**
+- **Phosphor**: monochrome green CRT, with the data hues remapped
+- **Alien desk**: chamfered panels, 2 px violet frames, large magenta brackets, acid-green accent, shifted data palette
+
+**What a theme may restyle**
+
+- **Panels (per panel, D59 "per-panel styles")**
+  - chamfer size
+  - outline weight and colour
+  - corner-bracket size and colour
+  - material (fill)
+  - header density
+- **Palettes**
+  - the pitch-class ring
+  - the per-module shaper colours
+  - the accent and neon colours
+  - a per-tool palette shift
+- **Data line styles**
+  - stroke widths
+  - glow on/off and strength
+  - gap-fill and scope opacity
+  - scope drawing style (bars, line, dots)
+- **Instrument faces**
+  - scale ring as ring, polygon or strip
+  - knobs as arc, bar or numeric
+  - rhythm steps as blocks, LEDs or ticks
+  - keyboard axis as slab, bar or tick
+  - blob style: filled envelope, outline or bar
+- **Type**
+  - data font
+  - label case
+
+**What a theme may not change.** These are kept so every theme stays usable and testable over MCP:
+- axes, grids, units and values;
+- hit-target sizes and the D57 hover/pressed/focus states;
+- the distinct shapes of the point corner kinds (□ ◇ ○);
+- the *meaning* of the danger colour, e.g. the time module's "buffer not filled" wedge.
+
+Each board lists its own restylable elements in a "D58 base · D59 themeable" card.
+
+These tokens are proposals for R14. Theme geometry, meaning chamfers, brackets and materials as tokens, is the part D59 adds beyond D29's colour tokens. It needs support in the layout kit and the renderer: `src/ui/layout` panels drawing a clip path and brackets. That is engineering for the identity track, not for R16.
 
 ---
 
@@ -532,7 +593,7 @@ A hybrid is likely: A as the device's default view and B as its "expand" view. T
 2. **Q2 — Live mode.** Is ≤ 5 ms in-ear live vocal correction a goal for the focus track (T6), knowing it trades onset accuracy? Or is 14–33 ms with a voice-range selector enough for now?
 3. **Q3 — ML in the built-ins.** Should the bundled Tune include any neural model (for example the PESTO detector, LGPL weights), or stay classical DSP with ML only through SDK plug-ins? If ML is in, which runtime: hand-written Zig inference for tiny models, ONNX Runtime, or WebGPU compute?
 4. **Q4 — Board picks.** Which tune board (Lens / Workbench / hybrid) and which shaper board (Lane Stack / Focus Canvas / hybrid)?
-5. **Q5 — Colour systems.** Should the 12-hue pitch-class ring and the per-module shaper colours be adopted? They need to fit R14's shared identity: one ring shared by Tune, piano roll and scale tools?
+5. **Q5 — Colour and theme systems.** Do the D58 base skin and the three demo themes (Base, Phosphor, Alien desk) match your intent? Are the restylable / fixed lists ("UI base" section) the right split? Should the 12-hue pitch-class ring and the per-module shaper colours be adopted? They need to fit R14's shared identity: one ring shared by Tune, piano roll and scale tools?
 6. **Q6 — Formant vs throat.** Is a "throat length" (tract scaling) control wanted as its own creative axis, beyond formant shift? It is a different DSP: an envelope warp vs a tract model.
 7. **Q7 — Test data.** May we download Vocadito and VocalSet (CC BY 4.0, a few hundred MB) for local evaluation, and commit a small attributed subset as golden fixtures?
 8. **Q8 — Natural-mode target.** What is "rich, production-quality correction" for you: Melodyne-style transparent editing, hard-tune character, or both equally? It decides whether T3 (target engine) or T5 (graphical path) goes first.
