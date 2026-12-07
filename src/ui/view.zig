@@ -1561,7 +1561,14 @@ pub const View = struct {
         v.node(.tempo, R.tempo, full);
         // view mode + cpu + master meter
         const vm = std.fmt.bufPrint(&buf, "View: {s} (V)", .{modeLabel(p.view_mode)}) catch "";
-        e.text(.xs_medium, vm, R.auto.x + R.auto.w + 12, 25, t.text_secondary, full);
+        {
+            // UX audit F10: on a narrow window the label ran under Share/Join; it now stops
+            // before them (and before the status message when one shows)
+            const vx = R.auto.x + R.auto.w + 12;
+            var end = presence.shareRect(L).x - 8;
+            if (s.message.len > 0 and statusRect(L).w > 40) end = @min(end, statusRect(L).x - 8);
+            textFit(e, .xs_medium, vm, vx, 25, t.text_secondary, end - vx, full);
+        }
         if (s.message.len > 0) {
             const mr = statusRect(L);
             const col = switch (s.severity) {
@@ -1570,7 +1577,9 @@ pub const View = struct {
                 .err => t.state_record,
             };
             e.rect(.{ .x = mr.x, .y = mr.y + 8, .w = 6, .h = 6 }, col, 3, full);
-            e.text(.xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr);
+            // cut with an ellipsis instead of mid-word at the clip (UX audit F10); the full text
+            // stays in the tree (transport.status value)
+            textFit(e, .xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr.w - 12, mr);
         }
         if (s.cpu > 0) {
             const cpu = std.fmt.bufPrint(&buf, "CPU {d:.0}%", .{s.cpu * 100}) catch "";
