@@ -41,3 +41,24 @@ the XML Live writes), D20 (Ableton + MIDI formats), D27, D30, D41.
   (loops unrolled), 52 668 notes; 67 VST3/AU instruments, all with state; 215 tracks on a Live
   instrument (Simpler ×152, racks, Drum Rack, Operator…), 77 with none; 0 notes with chance
   < 100 % or a velocity range, 0 MPE clips; sends 38/38 (was 15/38); 70 session clips skipped.
+
+### Step 2 — Standard MIDI Files (done)
+- `src/io/smf.zig`: `parse` (type 0/1, any PPQ, running status, velocity-0 note-off, FIFO
+  pairing of overlapping same-key notes, open notes closed at track end, type 0 split per
+  channel, first tempo + count of later changes, time signature at tick 0, CC/bend/SysEx
+  counted and skipped; SMPTE division rejected), `write` (type 1, 960 PPQ = core ticks / 735,
+  conductor track with name/tempo/time signature, one named track per MIDI track, offs before
+  ons at the same tick), `fromProject` (song or one clip; muted clips/notes left out, notes cut to
+  the clip window), `importSong` (through any command applier: new MIDI tracks, or one clip on a
+  given track; clips rounded up to whole bars).
+- App: `importMidi` / `exportMidi` (one undo group per import, `applyGrouped`); `importAt`
+  (file drop) routes `.mid/.midi/.smf` there — dropped on a MIDI track with a one-track file =
+  a clip on that track, else new tracks after it. ⌘K: "Import MIDI file", "Export song as MIDI
+  file", "Export MIDI clip" (the piano roll's clip) from `import|export [clip] /path/x.mid`.
+- MCP: `midi_import {path, track?, at?}` → {tracks, clips, notes, clip}; `midi_export {path,
+  clip?}` → {notes}.
+- Tests: `smf.zig` (hand-built type-0 bytes, garbage/SMPTE/truncated, project → .mid → project
+  round trip incl. trim offset, cut at clip end, overlaps, one-clip export, import into a track);
+  `tests/app/flow.zig` "app M5" (MCP export/import, one undo step each, drop path).
+- The file's tempo is not applied (the song keeps its own; logged). Tempo maps and CC/pitch
+  bend import are gaps.

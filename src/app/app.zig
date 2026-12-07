@@ -1889,6 +1889,10 @@ pub const App = struct {
     /// File drop: import, then a clip at `at` on `track` (null = a new track named after the file).
     pub fn importAt(app: *App, path: []const u8, track: ?core.Id, at: core.Tick) !void {
         if (std.ascii.endsWithIgnoreCase(path, ".als")) return app.startUiLong(.{ .open_als = .{ .path = path } });
+        if (isMidiPath(path)) { // M5 MIDI
+            const r = try app.importMidi(path, track, at);
+            return app.say("Imported {d} note(s) on {d} track(s)", .{ r.notes, @max(r.tracks, 1) });
+        }
         const id = if (std.ascii.endsWithIgnoreCase(path, ".wav") or std.ascii.endsWithIgnoreCase(path, ".wave"))
             try app.importAudio(path)
         else
@@ -1899,6 +1903,56 @@ pub const App = struct {
         const len = core.time.sampleToTick(@floatFromInt(m.frames), app.project.tempo_bpm, m.sample_rate);
         _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id, .start = @max(at, 0), .length = @max(len, 1), .name = name } });
     }
+
+    // ---- M5 MIDI
+    pub fn isMidiPath(path: []const u8) bool {
+        return std.ascii.endsWithIgnoreCase(path, ".mid") or std.ascii.endsWithIgnoreCase(path, ".midi") or std.ascii.endsWithIgnoreCase(path, ".smf");
+    }
+
+    pub const MidiImported = io_mod.smf.Imported;
+
+    /// A Standard MIDI File → MIDI clips at `at`, one undo step. Dropped on a MIDI track with a
+    /// one-track file: a clip on that track; otherwise a new MIDI track per file track (after
+    /// `track` when given). Tempo/time signature are reported, not applied (the song keeps its own).
+    pub fn importMidi(app: *App, path: []const u8, track: ?core.Id, at: core.Tick) !MidiImported {
+        const bytes = try Io.Dir.cwd().readFileAlloc(app.io, path, app.gpa, .limited(64 << 20));
+        defer app.gpa.free(bytes);
+        var song = try io_mod.smf.parse(app.gpa, bytes);
+        defer song.deinit();
+        if (song.tracks.len == 0) return error.NoNotes;
+        const stem = std.fs.path.stem(path);
+        var target: io_mod.smf.Target = .{ .at = @max(at, 0), .name = stem };
+        if (track) |id| if (app.project.trackIndex(id)) |i| {
+            if (app.project.tracks.items[i].kind == .midi and song.tracks.len == 1) target.track = id else target.index = @intCast(i + 1);
+        };
+        app.midi_takes +%= 1;
+        const Applier = struct {
+            app: *App,
+            group: u64,
+            pub fn apply(s: @This(), c: core.Command) !core.project.Applied {
+                return s.app.applyGrouped(c, s.group, false);
+            }
+        };
+        const group = 0x4D35_4D49_0000_0000 | @as(u64, app.midi_takes); // "M5MI" + counter
+        const r = try io_mod.smf.importSong(&song, Applier{ .app = app, .group = group }, target, app.project.beats_per_bar, &io_mod.als.clip_palette);
+        try app.syncEngine();
+        if (song.tempo_changes > 0 or @abs(song.tempo_bpm - app.project.tempo_bpm) > 1e-6)
+            std.log.info("MIDI file {s}: tempo {d:.2} BPM ({d} changes) not applied; song stays at {d:.2}", .{ stem, song.tempo_bpm, song.tempo_changes, app.project.tempo_bpm });
+        return r;
+    }
+
+    /// The whole song's MIDI tracks (`clip` null) or one MIDI clip → a type-1 MIDI file.
+    /// Returns the number of notes written.
+    pub fn exportMidi(app: *App, path: []const u8, clip: ?core.Id) !usize {
+        if (clip) |c| if (core.project.findMidiClip(&app.project, c) == null) return error.NotFound;
+        var song = try io_mod.smf.fromProject(app.gpa, &app.project, clip);
+        defer song.deinit();
+        const bytes = try io_mod.smf.write(app.gpa, &song);
+        defer app.gpa.free(bytes);
+        try Io.Dir.cwd().writeFile(app.io, .{ .sub_path = path, .data = bytes });
+        return song.noteCount();
+    }
+    // ---- end M5 MIDI
 
     /// Bounds (window points) of a UI-tree node from the last frame.
     fn nodeBounds(app: *App, id: []const u8) !?ui.draw.Rect {

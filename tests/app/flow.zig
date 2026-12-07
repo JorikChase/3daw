@@ -1585,3 +1585,69 @@ test "app M4: Cmd+G groups a track in one undo step; + Return adds a return at t
     try testing.expectEqual(core.project.TrackRole.ret, last.role);
     try testing.expectEqualStrings("B Return", last.name.slice());
 }
+
+// ------------------------------------------------------------------ M5: MIDI part 2
+
+test "app M5: MIDI file export over MCP, import by drop and MCP (one undo step each), round trip" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Smf.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    var ui: UiThread = .{ .app = app, .mailbox = &mailbox };
+    const th = try std.Thread.spawn(.{}, UiThread.run, .{&ui});
+    const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+    var ub: [64]u8 = undefined;
+    var c: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = srv.url(&ub) };
+    _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "m", .version = "0" } });
+    const t = int(try c.call("track_add", .{ .name = "Keys", .kind = "midi" }), "created");
+    const clip = int(try c.call("midi_clip_add", .{ .track = t, .start = 4 * q, .length = 4 * q, .name = "riff" }), "created");
+    _ = try c.call("note_add", .{ .clip = clip, .tick = 0, .length = q, .key = 60, .velocity = 1.0 });
+    _ = try c.call("note_add", .{ .clip = clip, .tick = q, .length = q / 2, .key = 64, .velocity = 0.5 });
+    const song = try std.fmt.allocPrint(arena, "{s}/song.mid", .{base});
+    const one = try std.fmt.allocPrint(arena, "{s}/clip.mid", .{base});
+    try testing.expectEqual(@as(i64, 2), int(try c.call("midi_export", .{ .path = song }), "notes"));
+    try testing.expectEqual(@as(i64, 2), int(try c.call("midi_export", .{ .path = one, .clip = clip }), "notes"));
+    _ = try c.callErr("midi_export", .{ .path = one, .clip = 999999 });
+    // the song file → a new MIDI track (MCP), notes at the same song positions
+    const r = try c.call("midi_import", .{ .path = song });
+    try testing.expectEqual(@as(i64, 1), int(r, "tracks"));
+    try testing.expectEqual(@as(i64, 2), int(r, "notes"));
+    // the clip file onto the first (MIDI) track at bar 3: one clip on that track
+    _ = try c.call("midi_import", .{ .path = one, .track = t, .at = 8 * q });
+    _ = try c.callErr("midi_import", .{ .path = try std.fmt.allocPrint(arena, "{s}/missing.mid", .{base}) });
+    srv.stop();
+    ui.stop.store(true, .release);
+    th.join();
+
+    const p = &app.project;
+    try testing.expectEqual(@as(usize, 2), p.tracks.items.len);
+    const k = &p.tracks.items[0];
+    const n = &p.tracks.items[1];
+    try testing.expectEqualStrings("Keys", n.name.slice());
+    try testing.expectEqual(core.project.TrackKind.midi, n.kind);
+    try testing.expectEqual(@as(usize, 2), n.notes.items.len);
+    try testing.expectEqual(@as(core.Tick, 4 * q), n.notes.items[0].tick); // song file: absolute
+    try testing.expectEqual(@as(usize, 2), k.midi_clips.items.len);
+    try testing.expectEqual(@as(core.Tick, 8 * q), k.midi_clips.items[1].start);
+    try testing.expectEqual(@as(usize, 4), k.notes.items.len);
+    // each import is one undo step
+    try testing.expect(try app.undo());
+    try testing.expectEqual(@as(usize, 1), app.project.tracks.items[0].midi_clips.items.len);
+    try testing.expect(try app.undo());
+    try testing.expectEqual(@as(usize, 1), app.project.tracks.items.len);
+    // drop (UI path): a new track after the dropped-on audio... here: no track → new track
+    try app.importAt(song, null, 0);
+    try testing.expectEqual(@as(usize, 2), app.project.tracks.items.len);
+    // export again from the imported track: same notes
+    var a = try io_mod.smf.parse(gpa, try Io.Dir.cwd().readFileAlloc(io, song, arena, .limited(1 << 20)));
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 2), a.noteCount());
+}

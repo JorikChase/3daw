@@ -43,6 +43,10 @@ pub const Action = enum(u32) {
     next_chord,
     toggle_mpe,
     set_scale,
+    // M5 MIDI (with a path argument)
+    import_midi,
+    export_midi,
+    export_midi_clip,
 
     pub fn title(a: Action) []const u8 {
         return switch (a) {
@@ -76,6 +80,9 @@ pub const Action = enum(u32) {
             .next_chord => "Piano roll: next chord stamp",
             .toggle_mpe => "MPE output on/off for selected track",
             .set_scale => "Piano roll: set scale",
+            .import_midi => "Import MIDI file",
+            .export_midi => "Export song as MIDI file",
+            .export_midi_clip => "Export MIDI clip",
         };
     }
 
@@ -95,11 +102,14 @@ pub const Action = enum(u32) {
             .set_tempo => "type: tempo 128",
             .set_scale => "type: scale D dorian",
             .open_piano_roll => "double-click a MIDI clip",
+            .import_midi => "type: import /path/song.mid",
+            .export_midi => "type: export /path/song.mid",
+            .export_midi_clip => "type: export clip /path/clip.mid",
             else => "",
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2 };
@@ -125,6 +135,8 @@ fn hasExt(p: []const u8, exts: []const []const u8) bool {
     for (exts) |e| if (std.ascii.endsWithIgnoreCase(std.mem.trimEnd(u8, p, "/"), e)) return true;
     return false;
 }
+
+pub const midi_exts = [_][]const u8{ ".mid", ".midi", ".smf" };
 
 pub const audio_exts = [_][]const u8{ ".wav", ".wave", ".mp3", ".aif", ".aiff", ".flac", ".m4a", ".caf", ".ogg" };
 
@@ -192,7 +204,7 @@ pub const Palette = struct {
             const args = argActions(text, &abuf);
             for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text, .score = 0.9 });
             if (args.len == 0) for (Action.fixed) |act| {
-                const arg_only = act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo;
+                const arg_only = act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip;
                 if (arg_only and text.len == 0) continue;
                 const sc = score(text, act.title());
                 if (sc == 0) continue;
@@ -256,6 +268,15 @@ pub const Palette = struct {
             if (hasExt(path, &.{".als"})) {
                 buf[n] = .open_als;
                 n += 1;
+            } else if (hasExt(path, &midi_exts)) { // M5 MIDI: the verb picks the order
+                const t = std.mem.trimStart(u8, text, " \t");
+                const exp = std.ascii.startsWithIgnoreCase(t, "export");
+                const clip = std.ascii.indexOfIgnoreCase(t[0 .. t.len - path.len], "clip") != null;
+                const order: [3]Action = if (exp and clip) .{ .export_midi_clip, .export_midi, .import_midi } else if (exp) .{ .export_midi, .export_midi_clip, .import_midi } else .{ .import_midi, .export_midi, .export_midi_clip };
+                for (order) |a| {
+                    buf[n] = a;
+                    n += 1;
+                }
             } else if (hasExt(path, &.{".3daw"})) {
                 buf[n] = .open_path;
                 buf[n + 1] = .save_as;
@@ -325,7 +346,7 @@ pub const Palette = struct {
         const args = argActions(text, &abuf);
         for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text });
         if (args.len == 0) for (Action.fixed) |act| {
-            if (act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo) {
+            if (act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip) {
                 if (text.len == 0 or !matches(text, act.title())) continue;
             } else if (!matches(text, act.title())) continue;
             sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = act.hint() });
@@ -445,6 +466,16 @@ pub const Palette = struct {
             .save_as => try app.startUiLong(.{ .save = try p.needPath(text) }),
             .render_to => try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = @import("engine").engine.projectEnd(&app.project) }, .path = try p.needPath(text) } }),
             .import_audio => try app.importAt(try p.needPath(text), track, app.engine.snapshot().playhead),
+            .import_midi => try app.importAt(try p.needPath(text), track, app.engine.snapshot().playhead),
+            .export_midi, .export_midi_clip => {
+                const path = try p.needPath(text);
+                const clip: ?core.Id = if (act == .export_midi) null else blk: {
+                    const w = app.win orelse return app.say("No window", .{});
+                    break :blk w.view.pr.clip orelse return app.say("Open a MIDI clip in the piano roll first", .{});
+                };
+                const n = try app.exportMidi(path, clip);
+                app.say("Wrote {d} note(s) to {s}", .{ n, path });
+            },
             .set_tempo => _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = tempoArg(text) orelse return error.BadValue } }),
             .add_midi_track => _ = try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi } }),
             .add_midi_clip => {
