@@ -53,8 +53,10 @@ pub const Counts = struct {
     sends_imported: usize = 0,
     eq8_imported: usize = 0,
     utility_imported: usize = 0,
-    /// Live built-ins with no 3DAW mapping (by name in the report lines).
+    /// Live built-ins with no 3DAW mapping (by name in `Report.skipped_builtins`).
     builtins_skipped: usize = 0,
+    /// VST3/AU plug-ins imported onto group or return tracks.
+    bus_plugins: usize = 0,
     /// Arrangement audio clips found in the set.
     arrangement_audio_clips: usize = 0,
     /// Core clips created (a looped Live clip becomes one core clip per loop pass).
@@ -118,6 +120,8 @@ pub const Report = struct {
     missing: []const Missing = &.{},
     /// Plug-ins added as devices (the app checks them against the installed catalog).
     plugins: []const PluginNote = &.{},
+    /// M4: Live built-ins not mapped, by device tag, with how many.
+    skipped_builtins: []const struct { []const u8, usize } = &.{},
 
     pub fn deinit(r: *Report) void {
         r.arena.deinit();
@@ -724,6 +728,9 @@ const Builder = struct {
         try b.mixer(set, ids);
         b.report.missing = b.missing.items;
         b.report.plugins = b.plugins.items;
+        const sk = try b.ar.alloc(struct { []const u8, usize }, b.skipped.count());
+        for (b.skipped.keys(), b.skipped.values(), sk) |k, v, *o| o.* = .{ k, v };
+        b.report.skipped_builtins = sk;
         try b.summarize();
         b.report.lines = b.lines.items;
     }
@@ -902,7 +909,10 @@ const Builder = struct {
             .none => if (d.format == .none) {
                 counts.builtins_skipped += 1;
                 const gop = try b.skipped.getOrPut(b.ar, d.tag);
-                if (!gop.found_existing) gop.value_ptr.* = 0;
+                if (!gop.found_existing) {
+                    gop.key_ptr.* = try b.ar.dupe(u8, d.tag); // the tag points into the XML, freed after import
+                    gop.value_ptr.* = 0;
+                }
                 gop.value_ptr.* += 1;
             } else try b.plugin(tid, track_name, d),
         };
@@ -919,6 +929,7 @@ const Builder = struct {
         const dev = try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } });
         if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
         counts.plugins_imported += 1;
+        if (b.p.findTrack(tid).?.role != .normal) counts.bus_plugins += 1;
 
         var has_state = false;
         const blob = plug.stateBlob(b.gpa, d) catch |e| switch (e) {
@@ -1616,6 +1627,11 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
     var sets: usize = 0;
     var failed: usize = 0;
     var total: Counts = .{};
+    var skipped: std.StringArrayHashMapUnmanaged(usize) = .empty;
+    defer {
+        for (skipped.keys()) |k| gpa.free(k);
+        skipped.deinit(gpa);
+    }
     var it = std.mem.tokenizeScalar(u8, list, '\n');
     while (it.next()) |p| {
         var r = importAlsOpts(gpa, io, p, "/nonexistent", .{ .media = .locate_only }) catch |err| {
@@ -1630,8 +1646,28 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
         total.plugin_states += c.plugin_states;
         total.plugin_state_errors += c.plugin_state_errors;
         total.vst2_plugins += c.vst2_plugins;
+        inline for (.{ "group_tracks", "return_tracks", "groups_imported", "returns_imported", "grouped_tracks", "active_sends", "sends_imported", "eq8_imported", "utility_imported", "builtins_skipped", "bus_plugins", "devices", "audio_tracks", "midi_tracks" }) |f| @field(total, f) += @field(c, f);
+        for (r.report.skipped_builtins) |e| {
+            const gop = try skipped.getOrPut(gpa, e[0]);
+            if (!gop.found_existing) {
+                gop.key_ptr.* = try gpa.dupe(u8, e[0]);
+                gop.value_ptr.* = 0;
+            }
+            gop.value_ptr.* += e[1];
+        }
         if (c.plugin_state_errors > 0) std.debug.print("  state errors in {s}: {d}\n", .{ p, c.plugin_state_errors });
     }
     std.debug.print("  sweep: {d} sets ({d} failed), {d} plug-ins, {d} with state, {d} state errors, {d} VST2 skipped\n", .{ sets, failed, total.plugins_imported, total.plugin_states, total.plugin_state_errors, total.vst2_plugins });
+    const T = total;
+    std.debug.print("  M4: {d} audio + {d} MIDI tracks; groups {d}/{d} imported holding {d} tracks; returns {d}/{d}; sends {d} of {d} active; plug-ins on groups/returns {d}\n", .{ T.audio_tracks, T.midi_tracks, T.groups_imported, T.group_tracks, T.grouped_tracks, T.returns_imported, T.return_tracks, T.sends_imported, T.active_sends, T.bus_plugins });
+    std.debug.print("  M4 devices: {d} in chains; EQ Eight {d}, Utility {d} mapped; {d} built-ins skipped:\n", .{ T.devices, T.eq8_imported, T.utility_imported, T.builtins_skipped });
+    const Ctx = struct {
+        vals: []const usize,
+        pub fn lessThan(c: @This(), a: usize, b: usize) bool {
+            return c.vals[a] > c.vals[b];
+        }
+    };
+    skipped.sort(Ctx{ .vals = skipped.values() });
+    for (skipped.keys()[0..@min(25, skipped.count())], skipped.values()[0..@min(25, skipped.count())]) |k, v| std.debug.print("    {s} ×{d}\n", .{ k, v });
     try std.testing.expectEqual(@as(usize, 0), total.plugin_state_errors);
 }
