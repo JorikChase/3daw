@@ -20,6 +20,26 @@ const LK = vw.LK;
 
 pub const col_w: f32 = 232;
 pub const row_h: f32 = 18;
+/// Narrowest parameter column that still shows name, bar and value (UX audit F2).
+pub const col_min: f32 = 160;
+
+/// Height of the parameter grid in a device column `panel_h` tall (title row included).
+pub fn gridH(panel_h: f32) f32 {
+    return @max(0, panel_h - Layout.panel_title_h - 44);
+}
+
+/// Parameter columns a device of `kind` needs at this height.
+pub fn columns(kind: core.fx.Kind, panel_h: f32) usize {
+    const n = F.specs(kind).len;
+    const rows: usize = @max(1, @as(usize, @intFromFloat(gridH(panel_h) / row_h)));
+    return (n + rows - 1) / rows;
+}
+
+/// Width that fits every parameter column at `col_min` (devices_ui raises its minimum to it,
+/// so a crowded rack scrolls instead of clipping a column to a stub).
+pub fn fitWidth(kind: core.fx.Kind, panel_h: f32) f32 {
+    return 24 + @as(f32, @floatFromInt(columns(kind, panel_h))) * col_min;
+}
 
 pub fn kindName(k: core.project.DeviceKind) []const u8 {
     return switch (k) {
@@ -101,12 +121,13 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             k.text(k.fmt("{d:.1} dB", .{gr[0]}), .{ .face = .micro, .color = t.text_dim });
         }
     }
-    const grid_h = @max(0, L.panel.h - Layout.panel_title_h - 44);
+    const grid_h = gridH(L.panel.h);
     const rows: usize = @max(1, @as(usize, @intFromFloat(grid_h / row_h)));
     const cols = (ss.len + rows - 1) / rows;
-    // M5 layout: columns share the device's width (between 160 and col_w each), so a narrower
-    // device keeps every row instead of clipping a column
-    const cw = std.math.clamp((L.panel.w - 24) / @as(f32, @floatFromInt(@max(cols, 1))), 160, col_w);
+    // M5 layout: columns share the device's width (at most col_w each). The rack keeps a device
+    // at least `fitWidth` wide; a column is never wider than its share, so a device dragged
+    // narrower squeezes every column (names clip) instead of cutting the last one to a stub.
+    const cw = @max(1, @min(col_w, (L.panel.w - 24) / @as(f32, @floatFromInt(@max(cols, 1)))));
     const name_w = @round(cw * 96 / col_w);
     const bar_w = @round(cw * 70 / col_w);
     k.box(.{ .w = .grow, .h = .fixed, .hv = grid_h, .clip = true });
@@ -162,7 +183,7 @@ fn devOf(p: *const core.Project, id: Id) ?*const core.Device {
     return &p.tracks.items[loc.track].devices.items[loc.device];
 }
 
-pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, clicks: u32) void {
+pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, y: f32, clicks: u32) void {
     switch (target) {
         .fx_param => |fp| {
             const d = devOf(p, fp.dev) orelse return;
@@ -181,10 +202,12 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
                 else => {},
             }
             const r = (v.findNode(target) orelse return).rect;
-            const u = std.math.clamp((x - r.x) / r.w, 0, 1); // click sets, drag adjusts
+            // UX audit F13: a press never changes the value (it used to jump to the pointer, so
+            // a stray click moved a threshold); the drag is relative from the current value and
+            // reads both axes like every other value control (A4: Live drags numbers vertically)
+            const u = if (pui.live(v, .{ .owner = d.id, .param = fp.param })) |lv| lv.value else F.toNorm(s, d.fx[fp.param]);
             const key = v.dragKey(11, fp.dev ^ (@as(u64, fp.param) << 48));
-            setNorm(v, d, fp.param, u, key);
-            v.drag = .{ .fx_param = .{ .dev = fp.dev, .param = fp.param, .x0 = x, .v0 = u, .w = r.w, .key = key } };
+            v.drag = .{ .fx_param = .{ .dev = fp.dev, .param = fp.param, .x0 = x, .y0 = y, .v0 = u, .w = @max(r.w, 60), .key = key } };
         },
         .fx_key => |id| {
             // cycle: own input → each other track → own input
@@ -206,14 +229,14 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
     }
 }
 
-pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, shift: bool) void {
+pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, y: f32, shift: bool) void {
     const d = switch (v.drag) {
         .fx_param => |d| d,
         else => return,
     };
     const dev = devOf(p, d.dev) orelse return;
     const k: f32 = if (shift) 0.1 else 1;
-    setNorm(v, dev, d.param, std.math.clamp(d.v0 + (x - d.x0) / d.w * k, 0, 1), d.key);
+    setNorm(v, dev, d.param, std.math.clamp(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / d.w * k, 0, 1), d.key);
 }
 
 pub fn wheel(v: *View, p: *const core.Project, fp: anytype, dy: f32, shift: bool) void {

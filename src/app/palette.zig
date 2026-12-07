@@ -252,10 +252,13 @@ pub const Palette = struct {
         if (t.len == 0) return 0.1;
         if (!matches(t, title)) return 0;
         if (std.ascii.eqlIgnoreCase(t, title)) return 1;
-        if (std.ascii.startsWithIgnoreCase(title, t)) return 0.8;
+        // within a tier, the title the text covers more of ranks first (UX audit: "rev" made
+        // "Reveal logs in Finder" the TOP HIT over the Reverb device, a tie broken by order)
+        const cover = 0.15 * @as(f32, @floatFromInt(t.len)) / @as(f32, @floatFromInt(@max(title.len, 1)));
+        if (std.ascii.startsWithIgnoreCase(title, t)) return 0.8 + cover;
         var it = std.mem.tokenizeAny(u8, title, " -_./");
-        while (it.next()) |w| if (std.ascii.startsWithIgnoreCase(w, t)) return 0.6;
-        return 0.4;
+        while (it.next()) |w| if (std.ascii.startsWithIgnoreCase(w, t)) return 0.6 + cover;
+        return 0.4 + cover;
     }
 
     /// D50: one scope's results. Online sounds only for `.online`; `.all` is everything local.
@@ -780,4 +783,13 @@ test "palette text helpers" {
     try std.testing.expectEqual(@as(?f64, 128), Palette.tempoArg("tempo 128"));
     try std.testing.expectEqual(@as(?f64, 90.5), Palette.tempoArg("90.5 bpm"));
     try std.testing.expect(Palette.tempoArg("track 2") == null);
+}
+
+test "palette score: tiers stay ordered; within a tier the closer title wins (UX audit)" {
+    const s = Palette.score;
+    try std.testing.expect(s("rev", "Reverb") > s("rev", "Reveal logs in Finder"));
+    try std.testing.expect(s("rev", "Reveal logs in Finder") > s("rev", "AUMatrixReverb")); // prefix > substring
+    try std.testing.expect(s("eq", "EQ") == 1);
+    try std.testing.expect(s("eq", "EQ Eight") < 1);
+    try std.testing.expect(s("time", "Shaper: Time") < s("time", "Time stretch"));
 }

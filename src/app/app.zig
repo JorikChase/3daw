@@ -631,6 +631,8 @@ pub const App = struct {
         // builds still reading the old store).
         app.summaries.reset();
         if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity();
+        // ids restart in the new project: drop view state keyed by the old ones (UX audit F11)
+        if (app.win) |w| if (@hasField(ui.Window, "view")) w.view.forgetProject();
         app.engine.transport(.{ .set_loop = app.loop }) catch {};
         app.syncPanels();
         // From here the swap is done and must not fail. If the publish fails, the old graph keeps
@@ -2624,7 +2626,7 @@ const Long = struct {
             .als = l.old_folder,
             .creator = rep.creator,
             .tempo_bpm = rep.tempo_bpm,
-            .time_sig = rep.time_sig,
+            .time_sig = [2]u16{ rep.time_sig[0], rep.time_sig[1] }, // [2]u8 would serialise as a 2-byte string ("\u0004\u0004")
             .tracks = r.project.tracks.items.len,
             .clips = clips,
             .counts = rep.counts,

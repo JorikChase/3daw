@@ -11,6 +11,9 @@ const testing = std.testing;
 const tpq = core.time.ticks_per_quarter;
 const Name = core.Name;
 const Rect = @import("draw.zig").Rect;
+const draw = @import("draw.zig");
+const mixer_ui = @import("mixer_ui.zig");
+const states_ui = @import("states_ui.zig");
 extern fn clock_gettime_nsec_np(clock: c_int) u64;
 
 const Fixture = struct {
@@ -456,7 +459,7 @@ test "tree: valid JSON, stable ids, off-screen clips present, states reflect mod
     const rp = try std.json.parseFromSlice(std.json.Value, gpa, rw.written(), .{});
     defer rp.deinit();
     const rn = rp.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1 + 1 + 1), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3), kind (M4), height separator (M5)
+    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1 + 1 + 1 + 4), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3), kind (M4), height separator (M5), + LFO/Rnd/Env/Mac (UX audit F8)
 }
 
 test "200-track frame: headless layout + draw-list cost" {
@@ -1318,9 +1321,9 @@ test "M3: Cmd-click a control adds its lane; points add/move/bend/delete; rows b
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
     defer parsed.deinit();
     const nodes = parsed.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 2), nodes.len); // lane + its point
+    try testing.expectEqual(@as(usize, 4), nodes.len); // lane, its on/remove buttons (UX audit F8), its point
     try testing.expectEqualStrings("Gain", nodes[0].object.get("name").?.string);
-    try testing.expect(nodes[1].object.get("states").?.object.get("visible").?.bool);
+    try testing.expect(nodes[3].object.get("states").?.object.get("visible").?.bool);
     const pc3 = f.centre(.{ .auto_point = pt.id });
     try f.ev(.{ .pointer_down = .{ .x = pc3[0], .y = pc3[1], .clicks = 2 } });
     try f.ev(.{ .pointer_up = .{ .x = pc3[0], .y = pc3[1] } });
@@ -1922,9 +1925,10 @@ test "M5 FX panel: param rows from the spec table; drag is one coalesced edit; c
             if (key) |k| try testing.expectEqual(k, q.edit.coalesce) else key = q.edit.coalesce;
             n += 1;
         };
-        try testing.expect(n >= 2 and key.? != 0);
+        try testing.expect(n >= 1 and key.? != 0);
     }
-    try testing.expectApproxEqAbs(@as(f32, -45), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold], 0.5);
+    // relative (UX audit F13): -18 dB is u 0.7; a quarter of the bar to the left gives u 0.45
+    try testing.expectApproxEqAbs(@as(f32, -33), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold], 0.5);
     // detector is a choice: a click cycles Peak → RMS
     try f.click(.{ .fx_param = .{ .dev = c, .param = core.fx.comp.detector } }, .{});
     gpa.free(try f.frame(.{}));
@@ -2683,4 +2687,249 @@ test "D69: T toggles take lanes (adds one), drag on a lane comps the range, link
     try f.click(.{ .link_badge = b }, .{});
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(usize, 0), core.project.linkCount(&f.p, b));
+}
+
+test "UX audit F2: a crowded rack scrolls instead of cutting an FX device's parameter column" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const kinds = [_]core.project.DeviceKind{ .eq, .compressor, .limiter, .multiband, .delay, .saturator, .reverb, .tune, .shaper };
+    var ids: [kinds.len]core.Id = undefined;
+    for (kinds, 0..) |k, i| ids[i] = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = k } })).created;
+    f.v.sel_track = tr;
+    gpa.free(try f.frame(.{}));
+    const L = f.v.layout();
+    for (ids, kinds) |id, k| {
+        const fk = core.project.fxKind(k) orelse continue;
+        if (k == .reverb) continue;
+        const c = devices_ui.column(&f.v, L, &f.p, id).?;
+        // every parameter bar lies fully inside its device column, at its full width
+        for (0..core.fx.specs(fk).len) |pi| {
+            const n = f.v.findNode(.{ .fx_param = .{ .dev = id, .param = @intCast(pi) } }) orelse return error.MissingParam;
+            try testing.expect(n.rect.x >= c.x - 0.01 and n.rect.x + n.rect.w <= c.x + c.w + 0.01);
+            try testing.expect(n.rect.w >= 40);
+        }
+    }
+}
+
+test "UX audit F1: track names end with an ellipsis before the header chips" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    var buf: [4]draw.Instance = undefined;
+    const e = f.v.emitter(&buf);
+    const long = "2-looperman-l-6643862-0387058-firez-piano-loop";
+    const w = e.measure(.sm, "2-looperman");
+    const cut = view.fitPrefix(&e, .sm, long, w);
+    try testing.expect(cut.len < long.len and cut.len > 0);
+    try testing.expect(e.measure(.sm, cut) + e.measure(.sm, "\u{2026}") <= w + 0.01);
+    try testing.expectEqualStrings("Main", view.fitPrefix(&e, .sm, "Main", w));
+    // the name stops left of the automation toggle, and of the fold chip on a group
+    const row = draw.Rect{ .x = 0, .y = 0, .w = 220, .h = 48 };
+    const H = view.headerParts(row, 220);
+    try testing.expect(mixer_ui.nameRight(.normal, row, 220) < H.mute.x - 36);
+    try testing.expect(mixer_ui.nameRight(.group, row, 220) < mixer_ui.nameRight(.normal, row, 220));
+}
+
+/// UX audit F3 helper: interactive nodes on screen whose MCP tree id is missing or absent from
+/// `ui_get_tree` (so MCP cannot see, hover-report or drive them). Returns the count; prints them.
+fn treeGaps(f: *Fixture, print: bool) !usize {
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    const tree = aw.written();
+    var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    defer seen.deinit(testing.allocator);
+    var gaps: usize = 0;
+    for (f.v.nodes.items) |n| {
+        if (states_ui.kind(n.target) == .none) continue;
+        const r = n.rect.intersect(n.clip);
+        if (r.w <= 1 or r.h <= 1) continue;
+        const tag = @intFromEnum(std.meta.activeTag(n.target));
+        if ((try seen.getOrPut(testing.allocator, tag)).found_existing) continue;
+        var b: [160]u8 = undefined;
+        const id = states_ui.treeId(&f.v, n.target, &b);
+        var q: [180]u8 = undefined;
+        const needle = std.fmt.bufPrint(&q, "\"id\":\"{s}\"", .{id}) catch continue;
+        if (id.len == 0 or std.mem.indexOf(u8, tree, needle) == null) {
+            gaps += 1;
+            if (print) std.debug.print("[tree gap] {t} id='{s}'\n", .{ std.meta.activeTag(n.target), id });
+        }
+    }
+    return gaps;
+}
+
+test "UX audit F3: every interactive node on screen has its MCP tree id" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 4);
+    defer f.deinit();
+    const ids = [_]core.Id{ f.p.tracks.items[0].id, f.p.tracks.items[1].id, f.p.tracks.items[2].id, f.p.tracks.items[3].id };
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = ids[0], .role = .group } });
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = ids[3], .role = .ret } });
+    for (ids[1..3]) |c| _ = try f.p.apply(gpa, .{ .set_track_parent = .{ .track = c, .parent = ids[0] } });
+    f.v.tok.track_h = 68;
+    for ([_]core.project.DeviceKind{ .eq, .compressor, .reverb, .tune, .shaper }) |k| _ = try f.p.apply(gpa, .{ .add_device = .{ .track = ids[1], .kind = k } });
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .clip = f.p.tracks.items[1].clips.items[0].id }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), try treeGaps(&f, true));
+    // F8: the automation strip (modulators of every kind, a lane with a point)
+    for ([_]core.project.ModulatorKind{ .lfo, .envelope_follower, .macro }) |k| _ = try f.p.apply(gpa, .{ .add_modulator = .{ .track = ids[2], .kind = k } });
+    const lane = (try f.p.apply(gpa, .{ .add_auto_lane = .{ .track = ids[2], .addr = .{ .owner = ids[2], .param = core.project.params.track_gain } } })).created;
+    _ = try f.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 4 * tpq, .value = 0.5 } });
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .auto_toggle = ids[2] }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), try treeGaps(&f, true));
+}
+
+test "UX audit: ui_get_tree reports the pointer and its cursor (MCP can check cursors)" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    for ([_]struct { view.Target, []const u8 }{ .{ .{ .mute = tr }, "pointing_hand" }, .{ .{ .track_resize = tr }, "resize_ns" }, .{ .{ .clip = f.p.tracks.items[0].clips.items[0].id }, "open_hand" } }) |c| {
+        const m = f.centre(c[0]);
+        try f.ev(.{ .pointer_move = .{ .x = m[0], .y = m[1] } });
+        gpa.free(try f.frame(.{}));
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try f.v.writeTree(&aw.writer, &f.p, .{});
+        const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+        defer parsed.deinit();
+        try testing.expectEqualStrings(c[1], parsed.value.object.get("pointer").?.object.get("cursor").?.string);
+    }
+}
+
+test "UX audit F6: header gain, pan and tempo follow a vertical drag as well as a horizontal one" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    const g = f.centre(.{ .gain = tr });
+    try drag(&f, g, .{ g[0], g[1] - 20 }, .{}); // up raises
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].gain_db > 0);
+    const pn = f.centre(.{ .pan = tr });
+    try drag(&f, pn, .{ pn[0], pn[1] + 10 }, .{}); // down = left
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].pan < 0);
+    const tp = f.centre(.tempo);
+    const bpm0 = f.p.tempo_bpm;
+    try drag(&f, tp, .{ tp[0] + 10, tp[1] }, .{}); // right raises
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tempo_bpm > bpm0);
+}
+
+test "UX audit F7: tracks inside a folded group are not visible in the tree" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 3);
+    defer f.deinit();
+    const g = f.p.tracks.items[0].id;
+    const c = f.p.tracks.items[1].id;
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = g, .role = .group } });
+    _ = try f.p.apply(gpa, .{ .set_track_parent = .{ .track = c, .parent = g } });
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .fold = g }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    var b: [64]u8 = undefined;
+    const pre = try std.fmt.bufPrint(&b, "arrangement.track.{d}", .{c});
+    var n_child: usize = 0;
+    for (parsed.value.object.get("nodes").?.array.items) |n| {
+        const id = n.object.get("id").?.string;
+        const vis = n.object.get("states").?.object.get("visible").?.bool;
+        if (std.mem.startsWith(u8, id, pre) and (id.len == pre.len or id[pre.len] == '.')) {
+            n_child += 1;
+            try testing.expect(!vis);
+        }
+    }
+    try testing.expect(n_child > 4);
+}
+
+test "UX audit F8 probe: every Tab stop has a tree id" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 4);
+    defer f.deinit();
+    const g = f.p.tracks.items[0].id;
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = g, .role = .group } });
+    _ = try f.p.apply(gpa, .{ .set_track_parent = .{ .track = f.p.tracks.items[1].id, .parent = g } });
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = f.p.tracks.items[3].id, .role = .ret } });
+    gpa.free(try f.frame(.{}));
+    var missing: usize = 0;
+    for (0..40) |_| {
+        states_ui.focusNext(&f.v);
+        var b: [160]u8 = undefined;
+        if (states_ui.treeId(&f.v, f.v.focus, &b).len == 0) {
+            missing += 1;
+            std.debug.print("[focus gap] {any}\n", .{f.v.focus});
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), missing);
+}
+
+test "UX audit F9: a press just outside a compact header button still hits it" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    const m = f.v.findNode(.{ .mute = tr }).?.rect;
+    // 2 pt below the 15 pt high M button: the header, before; M now
+    try testing.expectEqualDeep(view.Target{ .mute = tr }, f.v.hitTest(m.x + m.w / 2, m.y + m.h + 2));
+    // far from any button: still the header
+    try testing.expectEqualDeep(view.Target{ .track_header = tr }, f.v.hitTest(40, m.y + m.h + 2));
+    // between M and S the nearer one wins; exact hits are unchanged
+    const s = f.v.findNode(.{ .solo = tr }).?.rect;
+    try testing.expectEqualDeep(view.Target{ .solo = tr }, f.v.hitTest(s.x + 1, s.y + 1));
+    try f.click(.{ .mute = tr }, .{});
+    gpa.free(try f.frame(.{}));
+}
+
+test "UX audit F11: a newly installed project starts without the old project's id-keyed view state" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .auto_toggle = tr }, .{});
+    try f.click(.{ .track_header = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.auto_open.contains(tr));
+    try testing.expect(f.v.sel_track != null);
+    f.v.forgetProject();
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.auto_open.contains(tr));
+    try testing.expect(f.v.sel_track == null);
+    try testing.expectEqual(@as(f32, 0), f.v.scroll_y);
+}
+
+test "UX audit F13: a press on an FX bar never changes the value; a vertical drag does" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const c = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .compressor } })).created;
+    f.v.sel_track = tr;
+    gpa.free(try f.frame(.{}));
+    const tgt = view.Target{ .fx_param = .{ .dev = c, .param = core.fx.comp.threshold } };
+    const r = f.v.findNode(tgt).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = r.x + 2, .y = r.y + r.h / 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = r.x + 2, .y = r.y + r.h / 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, -18), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold]);
+    const m = f.centre(tgt);
+    try drag(&f, m, .{ m[0], m[1] - 20 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold] > -18);
 }

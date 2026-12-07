@@ -558,7 +558,11 @@ pub fn Kit(comptime Tag: type) type {
             const el = &k.elems.items[i];
             const r = rectOf(el);
             el.clip = clip;
-            if (!el.o.hidden) {
+            // a hidden element hides its whole subtree: its children are neither drawn nor hit,
+            // and an empty clip makes `visible` false for them in the tree (UX audit F4: the
+            // hidden ⌘K scope chips still drew their labels over the TOP HIT header)
+            if (el.o.hidden) return k.hideSubtree(i);
+            {
                 if (el.o.bg) |bg| e.rect(r, bg, el.o.radius, clip);
                 if (el.o.border) |bc| {
                     const bw = el.o.border_w;
@@ -576,6 +580,14 @@ pub fn Kit(comptime Tag: type) type {
             while (c != none) : (c = k.elems.items[c].next) {
                 if (skip_floating and floating(&k.elems.items[c])) continue;
                 k.emitElem(c, e, sink, child_clip, true);
+            }
+        }
+
+        fn hideSubtree(k: *Self, i: u32) void {
+            var c = k.elems.items[i].first;
+            while (c != none) : (c = k.elems.items[c].next) {
+                k.elems.items[c].clip = .{};
+                k.hideSubtree(c);
             }
         }
 
@@ -801,4 +813,24 @@ test "duplicate ids are detected (debug assertion; counted when panics are off)"
     k.leaf(.{ .id = "same", .idx = 2 });
     k.finish();
     try testing.expectEqual(@as(u32, 1), k.duplicates);
+}
+
+test "hidden: the whole subtree is neither drawn, hit nor visible (UX audit F4)" {
+    var k = kit();
+    defer k.deinit();
+    k.reset();
+    _ = k.begin(.{ .w = 400, .h = 300 }, .{ .w = 400, .h = 300 });
+    {
+        k.box(.{ .id = "chip", .tag = 1, .hidden = true, .w = .fixed, .wv = 60, .h = .fixed, .hv = 20, .bg = tk.rgba(255, 0, 0, 255) });
+        defer k.end();
+        k.leaf(.{ .id = "inner", .tag = 2, .w = .fixed, .wv = 20, .h = .fixed, .hv = 10, .bg = tk.rgba(0, 255, 0, 255) });
+    }
+    k.finish();
+    var buf: [8]draw.Instance = undefined;
+    var e = draw.Emitter{ .out = &buf, .s = 2 };
+    k.emit(&e, null);
+    try testing.expectEqual(@as(usize, 0), e.n);
+    try testing.expect(!k.visible(k.byId("chip", null).?));
+    try testing.expect(!k.visible(k.byId("inner", null).?));
+    try testing.expect(k.hit(5, 5) == null);
 }

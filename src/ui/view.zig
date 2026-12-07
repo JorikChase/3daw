@@ -336,6 +336,37 @@ pub fn transportRects(L: Layout) TransportRects {
     };
 }
 
+/// Draws `s`, cut with "…" when wider than `max_w` (points), so a long label never runs under
+/// the control next to it (UX audit F1).
+pub fn textFit(e: *draw.Emitter, face: draw.Face, s: []const u8, x: f32, baseline: f32, color: tk.Rgba, max_w: f32, clip: Rect) void {
+    const cut = fitPrefix(e, face, s, max_w);
+    e.text(face, cut, x, baseline, color, clip);
+    if (cut.len < s.len) e.text(face, "\u{2026}", x + e.measure(face, cut), baseline, color, clip);
+}
+
+/// Longest prefix of `s` (whole code points) that fits `max_w` with an ellipsis after it; all of
+/// `s` when it fits as it is.
+pub fn fitPrefix(e: *const draw.Emitter, face: draw.Face, s: []const u8, max_w: f32) []const u8 {
+    if (e.measure(face, s) <= max_w) return s;
+    const room = max_w - e.measure(face, "\u{2026}");
+    var i: usize = 0;
+    var last: usize = 0;
+    while (i < s.len) {
+        const start = i;
+        _ = draw.nextCp(s, &i);
+        if (e.measure(face, s[0..i]) > room) return std.mem.trimEnd(u8, s[0..start], " -_");
+        last = i;
+    }
+    return s[0..last];
+}
+
+/// Value drags read both axes (UX audit F6): right or up raises the value, left or down lowers
+/// it. The header gain/pan bars looked horizontal but Live's habit (A4) is vertical drag, and
+/// tempo was vertical only; now either gesture works on each.
+pub fn dragDelta(x0: f32, y0: f32, x: f32, y: f32) f32 {
+    return (x - x0) + (y0 - y);
+}
+
 pub const HeaderParts = struct { row: Rect, name: Rect, mute: Rect, solo: Rect, arm: Rect, gain: Rect, pan: Rect, meter: Rect };
 
 /// Parts of a track header `hw` wide (the user can drag the column, D27).
@@ -438,10 +469,10 @@ fn modeBadge(m: core.ViewMode) []const u8 {
 const Drag = union(enum) {
     none,
     comp: struct { playlist: Id, track: Id, t0: Tick, t1: Tick }, // takes_ui
-    tempo: struct { y0: f32, bpm0: f64, last: f64 },
-    gain: struct { track: Id, x0: f32, db0: f32, w: f32 },
+    tempo: struct { x0: f32 = 0, y0: f32, bpm0: f64, last: f64 },
+    gain: struct { track: Id, x0: f32, y0: f32 = 0, db0: f32, w: f32 },
     send: struct { track: Id, ret: Id, x0: f32, db0: f32, w: f32, pre: bool },
-    pan: struct { track: Id, x0: f32, p0: f32, w: f32 },
+    pan: struct { track: Id, x0: f32, y0: f32 = 0, p0: f32, w: f32 },
     clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
     trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: u64, sr: f64, last: Tick },
     trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, max_len: Tick, last: Tick },
@@ -455,7 +486,7 @@ const Drag = union(enum) {
     shaper_param: struct { target: Id, param: u8, x0: f32, v0: f32, w: f32, key: u64 },
     plugin_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, last: f32 },
     panel_xy: struct { dev: Id, px: u32, py: u32, rect: Rect, last: [2]f32 },
-    fx_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, key: u64 },
+    fx_param: struct { dev: Id, param: u32, x0: f32, y0: f32 = 0, v0: f32, w: f32, key: u64 },
     // ---- Reverb
     rv_knob: struct { dev: Id, param: u32, y0: f32, v0: f32, key: u64 },
     rv_handle: struct { dev: Id, which: u8, rect: Rect, key: u64 },
@@ -690,6 +721,41 @@ pub const View = struct {
 
     /// Select a track, show its devices, and scroll it into view (⌘K track rows, MCP). The
     /// row is centred when it is off-screen; nothing scrolls when it is already fully visible.
+    /// A different project was installed (open, new, .als import). Its ids restart at 1, so
+    /// view state keyed by ids (open automation strips, folded groups, track heights, device
+    /// widths, selections) would land on unrelated tracks of the new project (UX audit F11:
+    /// opening a set showed the previous set's automation strip on its first track). Layout
+    /// sizes the user chose (header width, bottom height, zoom) stay.
+    pub fn forgetProject(v: *View) void {
+        v.auto_open.clearRetainingCapacity();
+        v.folded.clearRetainingCapacity();
+        v.track_hs.clearRetainingCapacity();
+        v.dev_w.clearRetainingCapacity();
+        v.sel_track = null;
+        v.sel_clip = null;
+        v.sel_band = null;
+        v.sel_device = null;
+        v.sel_shape = null;
+        v.sel_point = null;
+        v.sel_mod = null;
+        v.sel_lane = null;
+        v.sel_auto_point = null;
+        v.rack_revealed = null;
+        v.rack_track = null;
+        v.scroll_x = 0;
+        v.scroll_y = 0;
+        v.rack_scroll = 0;
+        v.drag = .none;
+        v.hover = .none;
+        v.focus = .none;
+        v.focus_visible = false;
+        v.pr.clip = null;
+        v.pr.sel_clip = null;
+        v.pr.sel.clearRetainingCapacity();
+        v.pr.centred_for = null;
+        if (v.bottom == .piano) v.bottom = .devices;
+    }
+
     pub fn revealTrack(v: *View, p: *const core.Project, id: Id) bool {
         const ti = p.trackIndex(id) orelse return false;
         v.sel_track = id;
@@ -856,7 +922,45 @@ pub const View = struct {
         v.scroll_x = @max(0, v.scroll_x);
     }
 
+    /// Smallest comfortable pointer target (design/tokens.json size.hit.target).
+    pub const hit_target: f32 = 24;
+    /// Most a compact button's hit area grows on each side (keeps neighbours apart).
+    pub const hit_slop_max: f32 = 3;
+
     pub fn hitTest(v: *const View, x: f32, y: f32) Target {
+        const exact = v.hitExact(x, y);
+        // UX audit F9: a press that just misses a compact button (M/S/R are 20×15, the A and
+        // fold chips 16×15) lands on the header or panel behind it and does nothing visible.
+        // Over such a container, the nearest small button within its slop takes the press.
+        switch (exact) {
+            .none, .track_header, .device_body => {},
+            else => return exact,
+        }
+        var best: Target = exact;
+        var best_d: f32 = std.math.inf(f32);
+        for (v.nodes.items) |n| {
+            if (states.kind(n.target) != .button) continue;
+            switch (n.target) {
+                .track_header, .auto_lane => continue, // containers themselves
+                else => {},
+            }
+            const r = n.rect.intersect(n.clip);
+            if (r.w <= 0 or r.h <= 0 or !n.clip.contains(x, y)) continue;
+            const px = std.math.clamp((hit_target - r.w) / 2, 0, hit_slop_max);
+            const py = std.math.clamp((hit_target - r.h) / 2, 0, hit_slop_max);
+            if (x < r.x - px or x >= r.x + r.w + px or y < r.y - py or y >= r.y + r.h + py) continue;
+            const dx = @max(r.x - x, 0, x - (r.x + r.w));
+            const dy = @max(r.y - y, 0, y - (r.y + r.h));
+            const d = dx * dx + dy * dy;
+            if (d < best_d) {
+                best_d = d;
+                best = n.target;
+            }
+        }
+        return best;
+    }
+
+    fn hitExact(v: *const View, x: f32, y: f32) Target {
         var i = v.nodes.items.len;
         while (i > 0) {
             i -= 1;
@@ -1073,7 +1177,7 @@ pub const View = struct {
             .stop => v.req(.{ .transport = .stop }),
             .record => v.req(.{ .transport = .record }),
             .loop_toggle => v.req(.{ .transport = .toggle_loop }),
-            .tempo => v.drag = .{ .tempo = .{ .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
+            .tempo => v.drag = .{ .tempo = .{ .x0 = x, .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
             .ruler => zoom.rulerDown(v, L, p, x, y, clicks), // click locates on release, drag zooms
             .pr_ruler => zoom.prRulerDown(v, L, p, x, y, clicks),
             .position => {},
@@ -1094,7 +1198,7 @@ pub const View = struct {
                     v.edit(.{ .set_track_gain = .{ .track = id, .db = 0 } }, 0);
                 } else {
                     const r = headerParts(v.trackRow(L, i), L.headers.w).gain;
-                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = r.w } };
+                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .y0 = y, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = r.w } };
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_gain }, pui.fromReal(.gain_db, p.tracks.items[i].gain_db));
                 }
             },
@@ -1104,7 +1208,7 @@ pub const View = struct {
                     v.edit(.{ .set_track_pan = .{ .track = id, .pan = 0 } }, 0);
                 } else {
                     const r = headerParts(v.trackRow(L, i), L.headers.w).pan;
-                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .p0 = p.tracks.items[i].pan, .w = r.w } };
+                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .y0 = y, .p0 = p.tracks.items[i].pan, .w = r.w } };
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_pan }, pui.fromReal(.pan, p.tracks.items[i].pan));
                 }
             },
@@ -1164,7 +1268,7 @@ pub const View = struct {
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase, .shaper_param, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
-            .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, clicks),
+            .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y, clicks),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
@@ -1213,7 +1317,7 @@ pub const View = struct {
             .comp => takes.pointerDrag(v, L, x, mods),
             .tempo => |*d| {
                 const step: f64 = if (mods.shift) 0.05 else 0.5;
-                const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, d.y0 - y) * step) * 100) / 100, 20, 999);
+                const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, dragDelta(d.x0, d.y0, x, y)) * step) * 100) / 100, 20, 999);
                 if (bpm != d.last) {
                     d.last = bpm;
                     v.edit(.{ .set_tempo = .{ .bpm = bpm } }, v.dragKey(1, 0));
@@ -1221,14 +1325,14 @@ pub const View = struct {
             },
             .gain => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const db = std.math.clamp(d.db0 + (x - d.x0) / d.w * (gain_max - gain_min) * k, gain_min, gain_max);
+                const db = std.math.clamp(d.db0 + dragDelta(d.x0, d.y0, x, y) / d.w * (gain_max - gain_min) * k, gain_min, gain_max);
                 v.edit(.{ .set_track_gain = .{ .track = d.track, .db = @round(db * 10) / 10 } }, v.dragKey(2, d.track));
                 v.gestureChange(pui.fromReal(.gain_db, @round(db * 10) / 10));
             },
             .send => |d| mixer.dragSend(v, d, x, mods),
             .pan => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const pan = std.math.clamp(d.p0 + (x - d.x0) / d.w * 2 * k, -1, 1);
+                const pan = std.math.clamp(d.p0 + dragDelta(d.x0, d.y0, x, y) / d.w * 2 * k, -1, 1);
                 v.edit(.{ .set_track_pan = .{ .track = d.track, .pan = @round(pan * 100) / 100 } }, v.dragKey(3, d.track));
                 v.gestureChange(pui.fromReal(.pan, @round(pan * 100) / 100));
             },
@@ -1297,7 +1401,7 @@ pub const View = struct {
             .shape_point, .shape_param, .shaper_param => shaper.pointerDrag(v, p, x, y, mods),
             .auto_point, .route_depth, .macro => automation.pointerDrag(v, L, x, y, mods),
             .mod_route => {},
-            .fx_param => fxui.pointerDrag(v, p, x, mods.shift),
+            .fx_param => fxui.pointerDrag(v, p, x, y, mods.shift),
             .rv_knob, .rv_handle => reverb.pointerDrag(v, p, x, y, mods.shift),
             .plugin_param => |*d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
@@ -1601,7 +1705,14 @@ pub const View = struct {
         v.node(.tempo, R.tempo, full);
         // view mode + cpu + master meter
         const vm = std.fmt.bufPrint(&buf, "View: {s} (V)", .{modeLabel(p.view_mode)}) catch "";
-        e.text(.xs_medium, vm, R.auto.x + R.auto.w + 12, R.auto.y + 17, t.text_secondary, full);
+        {
+            // UX audit F10: on a narrow window the label ran under Share/Join; it now stops
+            // before them (and before the status message when one shows)
+            const vx = R.auto.x + R.auto.w + 12;
+            var end = presence.shareRect(L).x - 8;
+            if (s.message.len > 0 and statusRect(L).w > 40) end = @min(end, statusRect(L).x - 8);
+            textFit(e, .xs_medium, vm, vx, 25, t.text_secondary, end - vx, full);
+        }
         if (s.message.len > 0 and !v.statusInBar()) {
             const mr = statusRect(L);
             const col = switch (s.severity) {
@@ -1610,7 +1721,9 @@ pub const View = struct {
                 .err => t.state_record,
             };
             e.rect(.{ .x = mr.x, .y = mr.y + 8, .w = 6, .h = 6 }, col, 3, full);
-            e.text(.xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr);
+            // cut with an ellipsis instead of mid-word at the clip (UX audit F10); the full text
+            // stays in the tree (transport.status value)
+            textFit(e, .xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr.w - 12, mr);
         }
         if (s.cpu > 0) {
             const cpu = std.fmt.bufPrint(&buf, "CPU {d:.0}%", .{s.cpu * 100}) catch "";
@@ -1740,7 +1853,8 @@ pub const View = struct {
         e.rect(hr, if (sel) t.surface_hover else t.surface_raised, 0, clip);
         v.node(.{ .track_header = tr.id }, hr, clip);
         e.rect(.{ .x = L.headers.x, .y = row.y, .w = 4, .h = hr.h }, tk.fromRgb24(tr.color), 0, clip);
-        e.text(.sm, tr.name.slice(), H.name.x, H.name.y + 12, t.text_primary, H.name.intersect(clip));
+        const name_w = @max(0, mixer.nameRight(tr.role, row, L.headers.w) - H.name.x);
+        textFit(e, .sm, tr.name.slice(), H.name.x, H.name.y + 12, t.text_primary, name_w, H.name.intersect(clip));
         v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
         v.node(.{ .mute = tr.id }, H.mute, clip);
         v.button(e, H.solo, "S", tr.solo, t.modulation, clip);
@@ -1948,7 +2062,21 @@ pub const View = struct {
         hovered: []const u8 = "",
         pressed: []const u8 = "",
         focused: []const u8 = "",
+        /// Filled by `writeTree`: tracks inside a folded group. Every node of theirs
+        /// ("arrangement.track.<id>…") is listed with visible=false (UX audit F7).
+        hidden_tracks: []const Id = &.{},
     };
+
+    /// Whether `id` belongs to a track in `hidden` ("arrangement.track.<id>" or below).
+    fn inHiddenTrack(hidden: []const Id, id: []const u8) bool {
+        if (hidden.len == 0) return false;
+        const pre = "arrangement.track.";
+        if (!std.mem.startsWith(u8, id, pre)) return false;
+        const rest = id[pre.len..];
+        const end = std.mem.indexOfScalar(u8, rest, '.') orelse rest.len;
+        const tid = std.fmt.parseInt(Id, rest[0..end], 10) catch return false;
+        return std.mem.indexOfScalar(Id, hidden, tid) != null;
+    }
 
     fn keep(f: TreeFilter, n: NodeOut) bool {
         if (f.visible_only and !n.visible) return false;
@@ -1956,7 +2084,9 @@ pub const View = struct {
         return std.mem.eql(u8, n.id, f.root) or (std.mem.startsWith(u8, n.id, f.root) and n.id.len > f.root.len and n.id[f.root.len] == '.');
     }
 
-    pub fn put(w: *std.Io.Writer, first: *bool, f: TreeFilter, n: NodeOut) !void {
+    pub fn put(w: *std.Io.Writer, first: *bool, f: TreeFilter, n_in: NodeOut) !void {
+        var n = n_in;
+        if (n.visible and inHiddenTrack(f.hidden_tracks, n.id)) n.visible = false;
         if (!keep(f, n)) return;
         if (!first.*) try w.writeByte(',');
         first.* = false;
@@ -1988,6 +2118,13 @@ pub const View = struct {
         filter.hovered = states.treeId(v, v.hover, &hb);
         filter.pressed = states.treeId(v, v.pressed, &pb);
         filter.focused = if (v.focus_visible) states.treeId(v, v.focus, &fb) else "";
+        var hidden_buf: [512]Id = undefined;
+        var n_hidden: usize = 0;
+        for (p.tracks.items, 0..) |tr, i| if (n_hidden < hidden_buf.len and mixer.hidden(v, p, i)) {
+            hidden_buf[n_hidden] = tr.id;
+            n_hidden += 1;
+        };
+        filter.hidden_tracks = hidden_buf[0..n_hidden];
         const s = v.status;
         const R = transportRects(L);
         var first = true;
@@ -1996,7 +2133,7 @@ pub const View = struct {
         var b3: [256]u8 = undefined;
         var b4: [96]u8 = undefined;
         const F = std.fmt.bufPrint;
-        try w.print("{{\"schema\":\"3daw.ui-tree/1\",\"revision\":{d},\"window\":{{\"w\":{d:.0},\"h\":{d:.0},\"scale\":{d:.1}}},\"scroll\":{{\"x\":{d:.1},\"y\":{d:.1},\"ppq\":{d:.4},\"piano_ppq\":{d:.4},\"rack_x\":{d:.1}}},\"layout\":{{\"bottom_h\":{d:.0},\"bottom_editor\":\"{s}\",\"bottom_collapsed\":{},\"header_w\":{d:.0},\"track_h\":{d:.0}}},\"nodes\":[", .{ p.revision, L.w, L.h, v.scale, v.scroll_x, v.scroll_y, v.ppq, v.pr.ppq, v.rack_scroll, L.panel.h, @tagName(v.bottom), v.bottom_collapsed, L.headers.w, L.track_h });
+        try w.print("{{\"schema\":\"3daw.ui-tree/1\",\"revision\":{d},\"window\":{{\"w\":{d:.0},\"h\":{d:.0},\"scale\":{d:.1}}},\"scroll\":{{\"x\":{d:.1},\"y\":{d:.1},\"ppq\":{d:.4},\"piano_ppq\":{d:.4},\"rack_x\":{d:.1}}},\"layout\":{{\"bottom_h\":{d:.0},\"bottom_editor\":\"{s}\",\"bottom_collapsed\":{},\"header_w\":{d:.0},\"track_h\":{d:.0}}},\"pointer\":{{\"x\":{d:.1},\"y\":{d:.1},\"cursor\":\"{s}\"}},\"nodes\":[", .{ p.revision, L.w, L.h, v.scale, v.scroll_x, v.scroll_y, v.ppq, v.pr.ppq, v.rack_scroll, L.panel.h, @tagName(v.bottom), v.bottom_collapsed, L.headers.w, L.track_h, v.pointer[0], v.pointer[1], @tagName(v.cursor()) });
         const full = Rect{ .w = L.w, .h = L.h };
         try put(w, &first, filter, .{ .id = "app", .parent = "", .role = "window", .name = p.name.slice(), .rect = full, .visible = true, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}) });
         try put(w, &first, filter, .{ .id = "transport", .parent = "app", .role = "toolbar", .name = "Transport", .rect = L.top, .visible = L.top.h > 0 });
@@ -2043,7 +2180,7 @@ pub const View = struct {
             const toggles = [_]struct { []const u8, []const u8, bool, Rect }{ .{ "mute", "Mute", tr.mute, H.mute }, .{ "solo", "Solo", tr.solo, H.solo }, .{ "arm", "Arm", tr.arm, H.arm } };
             for (toggles) |tg| try put(w, &first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ hid, tg[0] }), .parent = hid, .role = "toggle", .name = tg[1], .rect = tg[3], .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{tg[2]}), .actions = "[\"click\"]" });
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
-            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "knob", .name = "Pan", .rect = H.pan, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "slider", .name = "Pan", .rect = H.pan, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
             const m: T.Meter = if (i < s.meters.len) s.meters[i] else .{};
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.meter", .{hid}), .parent = hid, .role = "meter", .name = "Meter", .rect = H.meter, .visible = rv, .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ m.peak[0], m.peak[1] }) });
             for (tr.clips.items) |*c| {
@@ -2073,6 +2210,7 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "arrangement.add_track", .parent = "arrangement", .role = "button", .name = "Add track", .rect = add, .visible = vis(add, L.arr), .actions = "[\"click\"]" });
 
         try piano.writeTree(v, w, &first, filter, L, p);
+        try mixer.writeTree(v, w, &first, filter, L, p);
         try areas.writeTree(v, w, &first, filter, L, p);
         try v.writeKitTree(w, &first, filter);
         try presence.writeTree(v, w, &first, filter, L, p);
