@@ -50,7 +50,8 @@ pub fn extraHeight(v: *const View, tr: *const core.Track) f32 {
 pub fn computeRows(v: *View, p: *const core.Project) void {
     v.row_top.clearRetainingCapacity();
     v.row_h.clearRetainingCapacity();
-    if (v.auto_open.count() == 0 and v.folded.count() == 0 and v.track_hs.count() == 0) return; // uniform rows: trackRow's fast path
+    const takes = @import("takes_ui.zig"); // D69 take lanes add height too
+    if (v.auto_open.count() == 0 and v.folded.count() == 0 and v.track_hs.count() == 0 and !takes.anyShown(p)) return; // uniform rows: trackRow's fast path
     var y: f32 = 0;
     v.row_top.ensureTotalCapacity(v.gpa, p.tracks.items.len + 1) catch return;
     v.row_h.ensureTotalCapacity(v.gpa, p.tracks.items.len) catch {
@@ -62,7 +63,7 @@ pub fn computeRows(v: *View, p: *const core.Project) void {
         const h = v.trackH(tr.id); // M5: per-track height (drag the bottom edge)
         v.row_h.appendAssumeCapacity(h);
         if (@import("mixer_ui.zig").hidden(v, p, i)) continue; // M4: inside a folded group
-        y += h + extraHeight(v, tr);
+        y += h + extraHeight(v, tr) + takes.extraHeight(tr);
     }
     v.row_top.appendAssumeCapacity(y);
 }

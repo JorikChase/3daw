@@ -18,6 +18,7 @@ const shaper = @import("shaper_ui.zig");
 const palette = @import("palette.zig");
 pub const panels = @import("layout/panels.zig");
 const automation = @import("automation_ui.zig");
+const takes = @import("takes_ui.zig");
 const mixer = @import("mixer_ui.zig");
 pub const pui = @import("params_ui.zig");
 const presence = @import("presence_ui.zig");
@@ -200,6 +201,10 @@ pub const Target = union(enum) {
     device_body: Id,
     rack,
     pr_ruler,
+    // ---- Linked clips + playlists (takes_ui.zig)
+    takes_toggle: Id, // track: show/hide take lanes
+    take_lane: Id, // playlist: drag to comp a range
+    link_badge: Id, // clip: make unique
 };
 
 pub const Node = struct { target: Target, rect: Rect, clip: Rect };
@@ -383,6 +388,7 @@ fn modeBadge(m: core.ViewMode) []const u8 {
 
 const Drag = union(enum) {
     none,
+    comp: struct { playlist: Id, track: Id, t0: Tick, t1: Tick }, // takes_ui
     tempo: struct { y0: f32, bpm0: f64, last: f64 },
     gain: struct { track: Id, x0: f32, db0: f32, w: f32 },
     send: struct { track: Id, ret: Id, x0: f32, db0: f32, w: f32, pre: bool },
@@ -986,6 +992,7 @@ pub const View = struct {
         const target = v.hitTest(x, y);
         v.drag = .none;
         if (automation.intercept(v, L, p, target, x, y, mods)) return;
+        if (takes.intercept(v, L, p, target, x, mods)) return;
         if (piano.intercept(v, L, p, target, x, y, mods, clicks)) return;
         if (mixer.pointerDown(v, L, p, target, x, clicks)) return;
         if (areas.pointerDown(v, L, p, target, x, y, clicks)) return;
@@ -1108,6 +1115,7 @@ pub const View = struct {
             },
             .palette_item => |d| palette.release(v, L, p, d.idx, d.dragging, x, y),
             .pr_box => piano.pointerUp(v, L, p),
+            .comp => takes.pointerUp(v),
             .ruler_zoom => zoom.rulerUp(v, L, mods),
             .divider => areas.pointerUp(v),
             else => {},
@@ -1128,6 +1136,7 @@ pub const View = struct {
     fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
         switch (v.drag) {
             .none => {},
+            .comp => takes.pointerDrag(v, L, x, mods),
             .tempo => |*d| {
                 const step: f64 = if (mods.shift) 0.05 else 0.5;
                 const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, d.y0 - y) * step) * 100) / 100, 20, 999);
@@ -1587,15 +1596,17 @@ pub const View = struct {
             v.node(.{ .lane = tr.id }, lane, L.lanes);
             e.rect(.{ .x = lane.x, .y = row.y + row.h - 1 / v.scale, .w = lane.w, .h = 1 / v.scale }, t.line_divider, 0, L.lanes);
             for (tr.clips.items) |*c| {
+                if (c.lane != core.project.none) continue; // D69: take-lane clips draw in their lane
                 const r = v.clipRect(L, i, c);
                 if (r.x > L.lanes.x + L.lanes.w or r.x + r.w < L.lanes.x) continue;
                 v.emitClip(e, L, p, tr, c, r);
             }
-            piano.emitArrangeClips(v, e, L, tr, i);
+            piano.emitArrangeClips(v, e, L, p, tr, i);
             shaper.emitTrackLanes(v, e, L, p, tr, i, row);
             v.emitHeader(e, L, tr, i, row, sel_t);
             mixer.emitHeader(v, e, L, p, tr, row);
             automation.emitTrack(v, e, L, p, tr, i, row);
+            takes.emitTrack(v, e, L, p, tr, i, row);
         }
         presence.emitOutlines(v, e, L, p);
         // add-track row
@@ -1665,7 +1676,7 @@ pub const View = struct {
         v.node(.{ .track_meter = tr.id }, H.meter, clip);
     }
 
-    fn emitClip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, c: *const core.Clip, r: Rect) void {
+    pub fn emitClip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, c: *const core.Clip, r: Rect) void {
         const t = &v.tok;
         const lc = L.lanes;
         const col = tk.fromRgb24(c.color);
@@ -1719,6 +1730,7 @@ pub const View = struct {
         if (wm) |w| emitWarpMarkers(v, e, L, c, &w, r, body);
         shaper.emitFades(v, e, L, p, c, r, body);
         shaper.emitClipLanes(v, e, L, p, tr, c, body);
+        takes.emitBadge(v, e, p, c.id, r, lc);
     }
 
     // ---- M4 stretch: warp markers on clips (display only; editing markers comes later)

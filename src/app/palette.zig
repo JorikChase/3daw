@@ -54,6 +54,13 @@ pub const Action = enum(u32) {
     select_all_notes,
     set_midi_input,
     set_midi_channel,
+    // ---- Linked clips + playlists (D69)
+    make_clip_unique,
+    duplicate_clip_linked,
+    duplicate_clip_copy,
+    toggle_take_lanes,
+    new_playlist,
+    duplicate_playlist,
 
     pub fn title(a: Action) []const u8 {
         return switch (a) {
@@ -97,6 +104,12 @@ pub const Action = enum(u32) {
             .select_all_notes => "Piano roll: select all notes",
             .set_midi_input => "MIDI input device for selected track",
             .set_midi_channel => "MIDI input channel for selected track",
+            .make_clip_unique => "Make clip unique (break its link)",
+            .duplicate_clip_linked => "Duplicate clip as linked",
+            .duplicate_clip_copy => "Duplicate clip as copy",
+            .toggle_take_lanes => "Show take lanes / playlists",
+            .new_playlist => "New playlist (empty take lane)",
+            .duplicate_playlist => "Duplicate playlist",
         };
     }
 
@@ -125,11 +138,13 @@ pub const Action = enum(u32) {
             .select_all_notes => "⌘A",
             .set_midi_input => "type: midi in Keystep (or: midi in all)",
             .set_midi_channel => "type: midi channel 2 (or: midi channel all)",
+            .make_clip_unique => "or click the ∞ badge",
+            .toggle_take_lanes => "T in the track header",
             else => "",
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10 };
@@ -569,10 +584,49 @@ pub const Palette = struct {
         }
     }
 
+    /// The selected clip: the arrangement's audio clip, else the selected MIDI clip.
+    fn selClip(p: *Palette) ?core.Id {
+        const w = p.app.win orelse return null;
+        if (w.view.sel_clip) |c| if (p.app.project.findClip(c) != null) return c;
+        if (w.view.pr.sel_clip) |c| if (core.project.findMidiClip(&p.app.project, c) != null) return c;
+        return null;
+    }
+
     fn runAction(p: *Palette, act: Action, track: ?core.Id) !void {
         const app = p.app;
         const text = p.text.items;
         switch (act) {
+            // ---- Linked clips + playlists (D69)
+            .make_clip_unique => {
+                const c = p.selClip() orelse return app.say("Select a clip first", .{});
+                if (core.project.linkCount(&app.project, c) == 0) return app.say("The clip is not linked", .{});
+                _ = try app.applyCommand(.{ .make_clip_unique = .{ .clip = c } });
+            },
+            .duplicate_clip_linked, .duplicate_clip_copy => {
+                const c = p.selClip() orelse return app.say("Select a clip first", .{});
+                const end = switch (core.project.findAnyClip(&app.project, c).?) {
+                    .audio => |l| blk: {
+                        const x = app.project.tracks.items[l.track].clips.items[l.clip];
+                        break :blk x.start + x.length;
+                    },
+                    .midi => |l| blk: {
+                        const x = app.project.tracks.items[l.track].midi_clips.items[l.index];
+                        break :blk x.start + x.length;
+                    },
+                };
+                _ = try app.applyCommand(.{ .duplicate_clip = .{ .clip = c, .start = end, .linked = act == .duplicate_clip_linked } });
+            },
+            .toggle_take_lanes => {
+                const id = track orelse return app.say("Select a track first", .{});
+                const t = app.project.findTrack(id) orelse return error.NotFound;
+                if (!t.show_lanes and t.playlists.items.len == 0) _ = try app.applyCommand(.{ .add_playlist = .{ .track = id } });
+                _ = try app.applyCommand(.{ .set_track_lanes_shown = .{ .track = id, .on = !t.show_lanes } });
+            },
+            .new_playlist, .duplicate_playlist => {
+                const id = track orelse return app.say("Select a track first", .{});
+                _ = try app.applyCommand(.{ .add_playlist = .{ .track = id, .duplicate = act == .duplicate_playlist } });
+                _ = try app.applyCommand(.{ .set_track_lanes_shown = .{ .track = id, .on = true } });
+            },
             .play => try app.transport(.play),
             .stop => try app.transport(.stop),
             .record => try app.transport(.{ .record = true }),
@@ -671,7 +725,7 @@ pub const Palette = struct {
                     .select_all_notes => {
                         const cl = pr.clipOf(&app.project, v.pr.clip orelse return app.say("Open a MIDI clip first", .{})) orelse return;
                         v.pr.sel.clearRetainingCapacity();
-                        for (cl.tr.notes.items) |n| if (n.clip == cl.clip.id) try v.pr.sel.put(v.gpa, n.id, {});
+                        for (cl.nt.notes.items) |n| if (n.clip == cl.key) try v.pr.sel.put(v.gpa, n.id, {});
                     },
                     .duplicate_notes => {
                         pr.copySel(v, &app.project);
