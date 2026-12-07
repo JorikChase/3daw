@@ -28,6 +28,7 @@ pub fn kindName(k: core.project.DeviceKind) []const u8 {
         .saturator => "Saturator",
         .limiter => "Limiter",
         .multiband => "Multiband",
+        .tune => "Tune",
         else => "?",
     };
 }
@@ -76,6 +77,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             }, k.fmt("Key: {s}", .{key_name}), dev.sidechain != core.project.none, t.accent);
         }
         k.leaf(.{ .w = .grow });
+        if (dev.kind == .tune) @import("tune_ui.zig").readout(v, dev, did, grOf(v, dev.id));
         if (dev.kind == .compressor or dev.kind == .limiter or dev.kind == .multiband) {
             const gr = grOf(v, dev.id);
             const nb: usize = if (dev.kind == .multiband) 3 else 1;

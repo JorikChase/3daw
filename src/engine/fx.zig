@@ -28,6 +28,8 @@ pub const State = union(enum) {
     sat: dsp.sat.Saturator,
     lim: dsp.dyn.Limiter,
     mb: dsp.xover.Multiband,
+    /// M5 pitch: large (rings + detector), so it lives on the heap.
+    tune: *dsp.tune.Tune,
 };
 
 pub const FxBox = struct {
@@ -38,6 +40,8 @@ pub const FxBox = struct {
     /// This chunk's params (real units) when automated or modulated.
     ovr: [F.max_params]f32 = @splat(0),
     /// Gain-reduction meter (dB as f32 bits; up to 3 bands), written by the audio thread.
+    /// A tune device writes its readout here instead: detected Hz, corrected Hz, target MIDI
+    /// note (0 Hz = unvoiced, note −1 = none); see `tuneReadout`.
     gr: [3]std.atomic.Value(u32) = @splat(.init(0)),
     refs: u32 = 0,
     in_pool: bool = true,
@@ -52,6 +56,13 @@ pub const FxBox = struct {
             .saturator => .{ .sat = dsp.sat.Saturator.init(fs) },
             .limiter => .{ .lim = try dsp.dyn.Limiter.init(gpa, fs) },
             .multiband => .{ .mb = dsp.xover.Multiband.init(fs) },
+            .tune => blk: {
+                dsp.fft.ensure();
+                const z = try gpa.create(dsp.tune.Tune);
+                z.* = .{};
+                z.init(fs);
+                break :blk .{ .tune = z };
+            },
             else => unreachable,
         } };
         return b;
@@ -63,6 +74,7 @@ pub const FxBox = struct {
             .delay => |*d| d.deinit(gpa),
             .lim => |*m| m.deinit(gpa),
             .sat, .mb => {},
+            .tune => |z| gpa.destroy(z),
         }
         gpa.destroy(b);
     }
@@ -70,6 +82,14 @@ pub const FxBox = struct {
     pub fn unref(b: *FxBox, gpa: std.mem.Allocator) void {
         b.refs -= 1;
         if (b.refs == 0 and !b.in_pool) b.free(gpa);
+    }
+
+    pub const TuneReadout = struct { detected_hz: f32, corrected_hz: f32, note: i32 };
+
+    /// M5 pitch: the tune device's last analysed frame (any thread).
+    pub fn tuneReadout(b: *const FxBox) TuneReadout {
+        const g = b.grDb();
+        return .{ .detected_hz = g[0], .corrected_hz = g[1], .note = @intFromFloat(g[2]) };
     }
 
     /// Gain reduction (dB) per band for the UI meter (any thread).
@@ -150,6 +170,7 @@ pub fn latencyOf(kind: F.Kind, p: *const [F.max_params]f32, fs: f64) u32 {
         .saturator => dsp.sat.latency,
         .limiter => @intCast(dsp.dyn.Limiter.latency(fs, &limParams(p))),
         .delay, .multiband => 0,
+        .tune => @intCast(dsp.tune.Tune.latencyFor(fs)),
     };
 }
 
@@ -231,6 +252,10 @@ pub fn process(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, bp
             const mp = mbParams(params);
             m.process(&mp, l, r);
             gr = m.gr_db;
+        },
+        .tune => |z| {
+            z.process(dsp.tune.paramsOf(params), l, r);
+            gr = .{ z.detected_hz, z.corrected_hz, @floatFromInt(z.target_note) };
         },
     }
     for (&b.gr, gr) |*a, v| a.store(@bitCast(v), .monotonic);

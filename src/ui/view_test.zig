@@ -1773,6 +1773,25 @@ test "M4 mixer: fold a group, send bars per return, + Track above returns, + Ret
 }
 
 // ---- M5 FX
+test "M5 pitch: tune device in the FX panel: six param rows, live readout row, scale choice cycles" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const d = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .tune } })).created;
+    f.v.sel_track = tr;
+    f.v.sel_device = d;
+    // readout through the FX meter slots: detected Hz, corrected Hz, target note
+    gpa.free(try f.frame(.{ .fx_gr = &.{.{ .dev = d, .gr = .{ 223.85, 220, 57 } }} }));
+    for (0..core.fx.specs(.tune).len) |i| try testing.expect(f.v.findNode(.{ .fx_param = .{ .dev = d, .param = @intCast(i) } }) != null);
+    var idb: [64]u8 = undefined;
+    for ([_][]const u8{ "detected", "corrected", "pitch_meter" }) |w|
+        try testing.expect(f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.{s}", .{ d, w }), null) != null);
+    try f.click(.{ .fx_param = .{ .dev = d, .param = core.fx.tune.scale } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].devices.items[0].fx[core.fx.tune.scale] != 0);
+}
+
 test "M5 FX panel: param rows from the spec table; drag is one coalesced edit; choice cycles; key chip; GR meter" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 2);

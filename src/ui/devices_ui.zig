@@ -28,7 +28,7 @@ pub fn deviceName(d: *const core.Device) []const u8 {
         .eq => "EQ",
         .shaper => "Shaper",
         .plugin => if (d.plugin.name.len > 0) d.plugin.name.slice() else d.plugin.uid.slice(),
-        .compressor, .delay, .saturator, .limiter, .multiband => fxui.kindName(d.kind),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => fxui.kindName(d.kind),
     };
 }
 
@@ -91,7 +91,7 @@ pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
                 .eq => eqBody(v, L, p, tr, sel.dev),
                 .shaper => shaperBody(v, L, p, tr, sel.dev),
                 .plugin => pluginBody(v, L, tr, sel.dev),
-                .compressor, .delay, .saturator, .limiter, .multiband => fxBody(v, L, p, tr, sel.dev),
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune => fxBody(v, L, p, tr, sel.dev),
             } else {
                 k.box(.{ .w = .grow, .h = .grow, .pad = .{ .l = 44, .t = 18 } });
                 k.text("No devices on this track: add one above, or with Cmd+K", .{ .face = .sm, .color = t.text_dim });

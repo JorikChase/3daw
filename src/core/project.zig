@@ -59,6 +59,7 @@ pub fn fxKind(k: DeviceKind) ?fx.Kind {
         .saturator => .saturator,
         .limiter => .limiter,
         .multiband => .multiband,
+        .tune => .tune,
         .eq, .shaper, .plugin => null,
     };
 }
@@ -73,6 +74,8 @@ pub const DeviceKind = enum {
     saturator,
     limiter,
     multiband,
+    // ---- M5 pitch: hard-tune pitch correction, params in `fx` (`fx.tune`)
+    tune,
 };
 
 // ---- Shaper (D17): one curve engine used by timeline lanes and by the rack device (R7 §7.5).

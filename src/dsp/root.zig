@@ -11,6 +11,8 @@ pub const fade = @import("fade.zig");
 pub const smooth = @import("smooth.zig");
 pub const fft = @import("fft.zig");
 pub const stretch = @import("stretch.zig");
+pub const pyin = @import("pyin.zig");
+pub const tune = @import("tune.zig");
 // ---- M5 FX
 pub const dyn = @import("dyn.zig");
 pub const delay = @import("delay.zig");
@@ -36,6 +38,8 @@ test {
     _ = smooth;
     _ = fft;
     _ = stretch;
+    _ = pyin;
+    _ = tune;
     _ = dyn;
     _ = delay;
     _ = sat;

@@ -22,7 +22,7 @@ pub const Spec = struct {
     automatable: bool = true,
 };
 
-pub const Kind = enum { compressor, delay, saturator, limiter, multiband };
+pub const Kind = enum { compressor, delay, saturator, limiter, multiband, tune };
 
 // ---- compressor
 pub const comp = struct {
@@ -145,6 +145,28 @@ const mb_specs = blk: {
     break :blk s;
 };
 
+// ---- M5 pitch: hard-tune pitch correction (dsp/tune.zig, docs/m5/pitch.md)
+pub const tune = struct {
+    pub const key = 0;
+    pub const scale = 1;
+    pub const speed = 2;
+    pub const humanize = 3;
+    pub const mix = 4;
+    pub const formant = 5;
+};
+pub const key_names = [_][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+/// Same order as `dsp.tune.Scale` (checked in engine/fx.zig).
+pub const scale_names = [_][]const u8{ "Chromatic", "Major", "Minor", "Harmonic minor", "Dorian", "Mixolydian", "Major pentatonic", "Minor pentatonic", "Blues" };
+const tune_specs = [_]Spec{
+    .{ .name = "Key", .min = 0, .max = 11, .def = 0, .scale = .choice, .choices = &key_names },
+    .{ .name = "Scale", .min = 0, .max = scale_names.len - 1, .def = 0, .scale = .choice, .choices = &scale_names },
+    // 0 = instant: the classic hard-tune sound
+    .{ .name = "Retune speed", .unit = "ms", .min = 0, .max = 400, .def = 0 },
+    .{ .name = "Humanize", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+    .{ .name = "Formant", .unit = "%", .min = 0, .max = 1, .def = 1 },
+};
+
 pub fn specs(k: Kind) []const Spec {
     return switch (k) {
         .compressor => &comp_specs,
@@ -152,6 +174,7 @@ pub fn specs(k: Kind) []const Spec {
         .saturator => &sat_specs,
         .limiter => &lim_specs,
         .multiband => &mb_specs,
+        .tune => &tune_specs,
     };
 }
 
