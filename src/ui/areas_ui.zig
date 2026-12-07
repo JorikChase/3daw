@@ -192,22 +192,6 @@ pub fn scaleTracks(v: *View, f: f32) void {
     while (it.next()) |h| h.* = std.math.clamp(@round(h.* * f), v.tok.track_h_min, View.track_h_max);
 }
 
-/// Resize cursor while over or dragging a divider.
-pub fn cursor(v: *const View) T.Cursor {
-    return switch (v.drag) {
-        .divider => |d| if (d.which == .headers) .resize_ew else .resize_ns,
-        .dev_resize => .resize_ew,
-        .track_resize => .resize_ns,
-        .none => switch (v.hover) {
-            .divider => |d| if (d == .headers) .resize_ew else .resize_ns,
-            .dev_resize => .resize_ew,
-            .track_resize => .resize_ns,
-            else => .arrow,
-        },
-        else => .arrow,
-    };
-}
-
 // ------------------------------------------------------------------ MCP tree
 
 pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, L: Layout, p: *const core.Project) !void {

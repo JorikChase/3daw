@@ -134,8 +134,8 @@ pub const Mods = packed struct(u8) {
 /// the bottom area).
 pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other };
 
-/// Mouse cursor the window shows (M5: resize cursors over dividers).
-pub const Cursor = enum { arrow, resize_ew, resize_ns };
+/// Mouse cursor the window shows (M5: resize over dividers/edges, hand over controls).
+pub const Cursor = enum { arrow, resize_ew, resize_ns, pointing_hand, open_hand, closed_hand };
 
 pub const Button = enum { left, right };
 

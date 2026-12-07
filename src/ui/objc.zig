@@ -128,7 +128,7 @@ fn onMagnify(self: id, _: SEL, ev: id) callconv(.c) void {
 }
 
 var cursor_shown: T.Cursor = .arrow;
-/// Show a resize cursor over dividers (set every frame while not the arrow: AppKit resets it).
+/// Show the view's cursor (set every frame while not the arrow: AppKit resets it).
 pub fn setCursor(c: T.Cursor) void {
     if (c == .arrow and cursor_shown == .arrow) return;
     cursor_shown = c;
@@ -136,6 +136,9 @@ pub fn setCursor(c: T.Cursor) void {
         .arrow => "arrowCursor",
         .resize_ew => "resizeLeftRightCursor",
         .resize_ns => "resizeUpDownCursor",
+        .pointing_hand => "pointingHandCursor",
+        .open_hand => "openHandCursor",
+        .closed_hand => "closedHandCursor",
     };
     msg(void, msg(id, cls("NSCursor"), name, .{}), "set", .{});
 }

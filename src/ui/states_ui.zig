@@ -1,0 +1,202 @@
+//! M5 reactive UI: hover, pressed and keyboard-focus states for every interactive node, and the
+//! mouse cursor that goes with them (docs/m5/layout.md). D36: states switch instantly.
+//!
+//! - `View.hover` = topmost hit target under the pointer, updated on every pointer move and
+//!   again after each layout (so it follows the UI moving under a still pointer);
+//!   `View.hover_serial` changes only when it does (redraw hint).
+//! - `View.pressed` = the target the pointer went down on, until it is released.
+//! - `View.focus` = keyboard focus: Tab walks the buttons/toggles/chips on screen in paint order,
+//!   Return activates the focused one, Esc drops it; the ring only shows after Tab.
+//! - One generic overlay draws the states (`state.hover` / `state.pressed` tokens, focus ring
+//!   in `focus.ring`), so every button, chip, toggle, tab, param row, knob and palette item gets
+//!   them without per-widget code. Dividers keep their accent line (areas_ui).
+//! - Cursors: pointing hand on buttons and value controls, open/closed hand on things you move
+//!   (clips, notes, handles, the loop), left-right / up-down arrows on edges and dividers.
+//! - `ui_get_tree`: the matching node gets `"hovered":true`, `"pressed":true`, `"focused":true`.
+const std = @import("std");
+const core = @import("core");
+const T = @import("types.zig");
+const tk = @import("tokens.zig");
+const draw = @import("draw.zig");
+const vw = @import("view.zig");
+
+const View = vw.View;
+const Target = vw.Target;
+const Rect = draw.Rect;
+
+pub const Kind = enum { none, button, value, grab, resize_ew, resize_ns };
+
+/// What a target does under the pointer.
+pub fn kind(t: Target) Kind {
+    return switch (t) {
+        .play, .stop, .record, .loop_toggle, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .fx_key, .palette_item, .palette_chip, .share_button, .join_button, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane => .button,
+        .gain, .pan, .send, .tempo, .plugin_param, .panel_param, .panel_xy, .fx_param, .shape_depth, .shape_phase, .mod_macro, .piano_vel => .value,
+        .clip, .midi_clip, .piano_note, .loop_body, .eq_band, .shape_point, .auto_point, .mod_handle => .grab,
+        .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
+        .track_resize => .resize_ns,
+        .divider => |d| if (d == .headers) .resize_ew else .resize_ns,
+        else => .none,
+    };
+}
+
+pub fn cursor(v: *const View) T.Cursor {
+    return switch (v.drag) {
+        .none => switch (kind(v.hover)) {
+            .none => .arrow,
+            .button, .value => .pointing_hand,
+            .grab => .open_hand,
+            .resize_ew => .resize_ew,
+            .resize_ns => .resize_ns,
+        },
+        .divider => |d| if (d.which == .headers) .resize_ew else .resize_ns,
+        .dev_resize, .trim_l, .trim_r, .midi_trim_l, .midi_trim_r, .pr_resize, .fade => .resize_ew,
+        .track_resize => .resize_ns,
+        .clip_move, .midi_move, .pr_move, .band, .shape_point, .auto_point, .mod_route, .rack_pan, .palette_item => .closed_hand,
+        .loop => |d| if (d.part == .body) .closed_hand else .resize_ew,
+        .ruler_zoom, .pr_ruler_zoom => .arrow,
+        else => .pointing_hand, // value drags (gain, pan, params, tempo …)
+    };
+}
+
+/// Topmost node drawn for `t` (paint order).
+pub fn topNode(v: *const View, t: Target) ?vw.Node {
+    var i = v.nodes.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (std.meta.eql(v.nodes.items[i].target, t)) return v.nodes.items[i];
+    }
+    return null;
+}
+
+/// After layout: re-resolve what is under the (possibly still) pointer.
+pub fn refreshHover(v: *View) void {
+    if (v.drag != .none) return;
+    setHover(v, v.hitTest(v.pointer[0], v.pointer[1]));
+}
+
+pub fn setHover(v: *View, t: Target) void {
+    if (std.meta.eql(v.hover, t)) return;
+    v.hover = t;
+    v.hover_serial +%= 1;
+}
+
+// ------------------------------------------------------------------ drawing
+
+fn overlay(e: *draw.Emitter, n: vw.Node, c: tk.Rgba, radius: f32) void {
+    const r = n.rect.intersect(n.clip);
+    if (r.w <= 0 or r.h <= 0) return;
+    e.rect(r, c, radius, n.clip);
+}
+
+fn ring(e: *draw.Emitter, n: vw.Node, c: tk.Rgba, w: f32) void {
+    const r = n.rect;
+    const clip = n.clip;
+    e.rect(.{ .x = r.x - w, .y = r.y - w, .w = r.w + 2 * w, .h = w }, c, 0, clip);
+    e.rect(.{ .x = r.x - w, .y = r.y + r.h, .w = r.w + 2 * w, .h = w }, c, 0, clip);
+    e.rect(.{ .x = r.x - w, .y = r.y, .w = w, .h = r.h }, c, 0, clip);
+    e.rect(.{ .x = r.x + r.w, .y = r.y, .w = w, .h = r.h }, c, 0, clip);
+}
+
+/// Last in the frame: hover, pressed and focus over whatever drew the control.
+pub fn emit(v: *View, e: *draw.Emitter) void {
+    const t = &v.tok;
+    const pressed_on = v.pressed != .none and std.meta.eql(v.pressed, v.hover);
+    if (v.drag == .none or pressed_on) switch (kind(v.hover)) {
+        .button, .value, .grab => if (topNode(v, v.hover)) |n| overlay(e, n, if (pressed_on) t.state_pressed else t.state_hover, t.radius_sm),
+        else => {},
+    };
+    if (v.focus_visible) if (topNode(v, v.focus)) |n| ring(e, n, t.focus_ring, 1.5);
+}
+
+// ------------------------------------------------------------------ keyboard focus
+
+fn focusable(v: *const View, n: vw.Node) bool {
+    if (kind(n.target) != .button) return false;
+    const r = n.rect.intersect(n.clip);
+    return r.w > 2 and r.h > 2 and r.x >= 0 and r.y >= 0 and r.x < v.w and r.y < v.h;
+}
+
+/// Tab: the next focusable node after the focused one (paint order, wraps).
+pub fn focusNext(v: *View) void {
+    const ns = v.nodes.items;
+    var start: usize = 0;
+    if (v.focus != .none) for (ns, 0..) |n, i| if (std.meta.eql(n.target, v.focus)) {
+        start = i + 1;
+    };
+    for (0..ns.len) |k| {
+        const n = ns[(start + k) % ns.len];
+        if (!focusable(v, n) or std.meta.eql(n.target, v.focus)) continue;
+        v.focus = n.target;
+        v.focus_visible = true;
+        return;
+    }
+}
+
+/// Return on a focused control: where to click (the view runs the same path as the pointer).
+pub fn focusPoint(v: *const View) ?[2]f32 {
+    if (!v.focus_visible) return null;
+    const n = topNode(v, v.focus) orelse return null;
+    const r = n.rect.intersect(n.clip);
+    return .{ r.x + r.w / 2, r.y + r.h / 2 };
+}
+
+// ------------------------------------------------------------------ MCP tree
+
+/// The ui_get_tree id of a target (hand-laid nodes; kit nodes are found by their tag).
+pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
+    if (t == .none) return "";
+    for (v.lk.elems.items) |*el| if (el.o.tag) |tag| if (std.meta.eql(tag, t)) if (el.o.id != null) {
+        const k: *vw.LK = @constCast(&v.lk);
+        const s = k.idString(el);
+        if (s.len <= buf.len) {
+            @memcpy(buf[0..s.len], s);
+            return buf[0..s.len];
+        }
+    };
+    const p = v.project orelse return "";
+    const F = std.fmt.bufPrint;
+    return switch (t) {
+        .play => "transport.play",
+        .stop => "transport.stop",
+        .record => "transport.record",
+        .loop_toggle => "transport.loop",
+        .auto_record => "transport.auto_record",
+        .tempo => "transport.tempo",
+        .position => "transport.position",
+        .ruler => "arrangement.ruler",
+        .loop_body, .loop_l, .loop_r => "arrangement.loop",
+        .add_track => "arrangement.add_track",
+        .add_midi_track => "arrangement.add_midi_track",
+        .pr_ruler => "piano_roll.ruler",
+        .divider => |d| if (d == .bottom) "area.divider.bottom" else "area.divider.headers",
+        .track_header => |id| F(buf, "arrangement.track.{d}.header", .{id}) catch "",
+        .mute => |id| F(buf, "arrangement.track.{d}.header.mute", .{id}) catch "",
+        .solo => |id| F(buf, "arrangement.track.{d}.header.solo", .{id}) catch "",
+        .arm => |id| F(buf, "arrangement.track.{d}.header.arm", .{id}) catch "",
+        .gain => |id| F(buf, "arrangement.track.{d}.header.gain", .{id}) catch "",
+        .pan => |id| F(buf, "arrangement.track.{d}.header.pan", .{id}) catch "",
+        .track_meter => |id| F(buf, "arrangement.track.{d}.header.meter", .{id}) catch "",
+        .auto_toggle => |id| F(buf, "arrangement.track.{d}.header.automation", .{id}) catch "",
+        .track_resize => |id| F(buf, "arrangement.track.{d}.header.resize", .{id}) catch "",
+        .dev_resize => |id| F(buf, "device_panel.device.{d}.resize", .{id}) catch "",
+        .clip, .clip_l, .clip_r => |id| if (p.findClip(id)) |loc| F(buf, "arrangement.track.{d}.clip.{d}", .{ p.tracks.items[loc.track].id, id }) catch "" else "",
+        .midi_clip, .midi_clip_l, .midi_clip_r => |id| blk: {
+            for (p.tracks.items) |*tr| for (tr.midi_clips.items) |c| if (c.id == id) break :blk F(buf, "arrangement.track.{d}.midi_clip.{d}", .{ tr.id, id }) catch "";
+            break :blk "";
+        },
+        .piano_note => |id| F(buf, "piano_roll.note.{d}", .{id}) catch "",
+        .piano_note_r => |id| F(buf, "piano_roll.note.{d}.end", .{id}) catch "",
+        .piano_grid => "piano_roll.grid",
+        else => "",
+    };
+}
+
+/// `,"hovered":true` etc. for the node with this id (appended to its states).
+pub fn extra(f: View.TreeFilter, id: []const u8, buf: []u8) []const u8 {
+    if (id.len == 0) return "";
+    var w: std.Io.Writer = .fixed(buf);
+    if (std.mem.eql(u8, id, f.hovered)) w.writeAll(",\"hovered\":true") catch {};
+    if (std.mem.eql(u8, id, f.pressed)) w.writeAll(",\"pressed\":true") catch {};
+    if (std.mem.eql(u8, id, f.focused)) w.writeAll(",\"focused\":true") catch {};
+    return w.buffered();
+}

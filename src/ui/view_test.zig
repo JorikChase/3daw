@@ -2230,3 +2230,100 @@ test "M5 piano roll: its own ruler zooms around the pressed time; double-click f
     try f.v.writeTree(&aw.writer, &f.p, .{ .root = "piano_roll" });
     try testing.expect(std.mem.indexOf(u8, aw.written(), "\"piano_roll.ruler\"") != null);
 }
+
+fn treeStates(f: *Fixture, id: []const u8) !?std.json.Parsed(std.json.Value) {
+    var aw: std.Io.Writer.Allocating = .init(f.gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = id });
+    const parsed = try std.json.parseFromSlice(std.json.Value, f.gpa, aw.written(), .{});
+    for (parsed.value.object.get("nodes").?.array.items) |n| if (std.mem.eql(u8, n.object.get("id").?.string, id)) return parsed;
+    parsed.deinit();
+    return null;
+}
+
+fn stateOf(f: *Fixture, id: []const u8, key: []const u8) !bool {
+    const parsed = (try treeStates(f, id)) orelse return error.NodeMissing;
+    defer parsed.deinit();
+    for (parsed.value.object.get("nodes").?.array.items) |n| if (std.mem.eql(u8, n.object.get("id").?.string, id)) {
+        const v = n.object.get("states").?.object.get(key) orelse return false;
+        return v.bool;
+    };
+    return false;
+}
+
+test "M5 reactive UI: hover and press states on the right node, cursors, cleared on leave; Tab focus + Return" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const t0 = f.p.tracks.items[0].id;
+    var b: [96]u8 = undefined;
+    const mute_id = try std.fmt.bufPrint(&b, "arrangement.track.{d}.header.mute", .{t0});
+    // hover follows the pointer without a click
+    const m = f.centre(.{ .mute = t0 });
+    const serial = f.v.hover_serial;
+    try f.ev(.{ .pointer_move = .{ .x = m[0], .y = m[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqualDeep(view.Target{ .mute = t0 }, f.v.hover);
+    try testing.expect(f.v.hover_serial != serial);
+    try testing.expectEqual(T.Cursor.pointing_hand, f.v.cursor());
+    try testing.expect(try stateOf(&f, mute_id, "hovered"));
+    try testing.expect(!try stateOf(&f, mute_id, "pressed"));
+    // a still pointer: no change, no new serial
+    const s2 = f.v.hover_serial;
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(s2, f.v.hover_serial);
+    // press: pressed on that node until release
+    try f.ev(.{ .pointer_down = .{ .x = m[0], .y = m[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(try stateOf(&f, mute_id, "pressed"));
+    const solo_id = try std.fmt.bufPrint(b[48..], "arrangement.track.{d}.header.solo", .{t0});
+    try testing.expect(!try stateOf(&f, solo_id, "pressed"));
+    try f.ev(.{ .pointer_up = .{ .x = m[0], .y = m[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!try stateOf(&f, mute_id, "pressed"));
+    try testing.expect(try stateOf(&f, mute_id, "hovered"));
+    // over a clip: open hand; dragging it: closed hand
+    const clip = f.p.tracks.items[1].clips.items[1].id;
+    const cc = f.centre(.{ .clip = clip });
+    try f.ev(.{ .pointer_move = .{ .x = cc[0], .y = cc[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.Cursor.open_hand, f.v.cursor());
+    try testing.expect(!try stateOf(&f, mute_id, "hovered")); // moved on
+    try f.ev(.{ .pointer_down = .{ .x = cc[0], .y = cc[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = cc[0] + 3, .y = cc[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(T.Cursor.closed_hand, f.v.cursor());
+    try f.ev(.{ .pointer_up = .{ .x = cc[0] + 3, .y = cc[1] } });
+    gpa.free(try f.frame(.{}));
+    // leaving the window clears it
+    try f.ev(.{ .pointer_move = .{ .x = -10, .y = -10 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(view.Target.none, f.v.hover);
+    try testing.expectEqual(T.Cursor.arrow, f.v.cursor());
+    // keyboard: Tab focuses the first control (ring + tree), Return clicks it
+    try f.ev(.{ .key = .{ .key = .tab } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.focus_visible);
+    try testing.expectEqual(view.states.Kind.button, view.states.kind(f.v.focus));
+    var fb: [128]u8 = undefined;
+    const fid = view.states.treeId(&f.v, f.v.focus, &fb);
+    try testing.expect(fid.len > 0);
+    try testing.expect(try stateOf(&f, fid, "focused"));
+    var guard: usize = 0;
+    while (!std.meta.eql(f.v.focus, view.Target{ .mute = t0 }) and guard < 200) : (guard += 1) {
+        try f.ev(.{ .key = .{ .key = .tab } });
+        gpa.free(try f.frame(.{}));
+    }
+    try testing.expectEqualDeep(view.Target{ .mute = t0 }, f.v.focus);
+    const was = f.p.tracks.items[0].mute;
+    try f.ev(.{ .key = .{ .key = .enter } });
+    const r = try f.frame(.{});
+    defer gpa.free(r);
+    try testing.expect(f.p.tracks.items[0].mute != was);
+    try testing.expect(!hasTransport(r)); // not "go to start"
+    // Esc drops the focus
+    try f.ev(.{ .key = .{ .key = .escape } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.focus_visible);
+}

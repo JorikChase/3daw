@@ -26,6 +26,7 @@ const fxui = @import("fx_ui.zig");
 pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
+pub const states = @import("states_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
 /// switches between the device panel and the piano roll.
@@ -507,8 +508,15 @@ pub const View = struct {
     rack_revealed: ?Id = null,
     /// Track the rack scroll belongs to (another track starts at 0).
     rack_track: ?Id = null,
-    /// Hit target under the pointer when nothing is dragged (divider highlight + cursor).
+    /// Hit target under the pointer when nothing is dragged (states_ui: overlay, cursor, tree).
     hover: Target = .none,
+    /// Bumped only when `hover` changes (redraw hint for hosts that skip idle frames).
+    hover_serial: u32 = 0,
+    /// Target the pointer went down on, until release.
+    pressed: Target = .none,
+    /// Keyboard focus (Tab walks controls, Return activates); ring shown only after Tab.
+    focus: Target = .none,
+    focus_visible: bool = false,
 
     pub const max_instances = 400_000;
 
@@ -652,7 +660,7 @@ pub const View = struct {
 
     /// Mouse cursor the window should show (resize cursors over dividers).
     pub fn cursor(v: *const View) T.Cursor {
-        return areas.cursor(v);
+        return states.cursor(v);
     }
 
     pub fn toggleBottom(v: *View) void {
@@ -906,11 +914,13 @@ pub const View = struct {
             .text => {},
             .pointer_down => |e| {
                 v.pointer = .{ e.x, e.y };
+                v.pressed = v.hitTest(e.x, e.y);
+                v.focus_visible = false;
                 v.pointerDown(L, p, e.x, e.y, e.mods, e.clicks);
             },
             .pointer_move => |e| {
                 v.pointer = .{ e.x, e.y };
-                if (v.drag == .none) v.hover = v.hitTest(e.x, e.y);
+                if (v.drag == .none) states.setHover(v, v.hitTest(e.x, e.y));
                 if (v.pal.open) palette.hover(v, L, e.x, e.y);
                 v.pointerDrag(L, p, e.x, e.y, e.mods);
             },
@@ -919,6 +929,7 @@ pub const View = struct {
                 v.pointerUp(L, p, e.x, e.y, e.mods);
                 if (v.drag != .none) v.drag_serial +%= 1;
                 v.drag = .none;
+                v.pressed = .none;
             },
             .scroll => |e| v.scrolled(L, p, e.x, e.y, e.dx, e.dy, e.mods),
             .magnify => |e| if (!v.pal.open and v.dialog == .none) zoom.magnify(v, v.layout(), e.x, e.y, e.amount),
@@ -1264,12 +1275,18 @@ pub const View = struct {
                 };
             } else v.edit(.{ .set_view_mode = .{ .target = .global, .mode = nextMode(v.pendingMode(.global, core.project.none, p.view_mode) orelse p.view_mode) } }, 0),
             .space => v.req(.{ .transport = .toggle_play }),
-            .enter, .home => v.req(.{ .transport = .{ .locate = 0 } }),
+            .enter => if (states.focusPoint(v)) |c| { // keyboard focus: Return = click
+                const L = v.layout();
+                v.pointerDown(L, p, c[0], c[1], .{}, 1);
+                v.pointerUp(L, p, c[0], c[1], .{});
+                v.drag = .none;
+            } else v.req(.{ .transport = .{ .locate = 0 } }),
+            .home => v.req(.{ .transport = .{ .locate = 0 } }),
             .l => if (mods.cmd and mods.shift) shaper.addLaneForSelection(v, p) else if (mods.cmd) v.req(.{ .transport = .toggle_loop }),
             .z => if (mods.cmd) v.req(if (mods.shift) .redo else .undo),
             .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
             .g => mixer.groupKey(v, p, mods),
-            .tab => if (mods.shift and !mods.cmd) v.toggleBottom(), // collapse / restore the bottom area
+            .tab => if (mods.shift and !mods.cmd) v.toggleBottom() else if (!mods.cmd) states.focusNext(v), // Shift+Tab: collapse / restore the bottom area; Tab: next control
             .delete, .backspace => {
                 if (automation.deleteSelected(v, p)) {} else if (v.sel_shape != null and v.sel_point != null) {
                     shaper.deleteSelectedPoint(v, p);
@@ -1282,6 +1299,8 @@ pub const View = struct {
                 };
             },
             .escape => {
+                v.focus = .none;
+                v.focus_visible = false;
                 v.sel_clip = null;
                 v.sel_band = null;
                 v.sel_shape = null;
@@ -1380,6 +1399,8 @@ pub const View = struct {
         areas.emit(v, &e, L, p); // dividers on top of what they border, under overlays
         palette.emit(v, &e, L);
         presence.emitDialog(v, &e, L);
+        states.refreshHover(v); // the UI may have moved under a still pointer
+        states.emit(v, &e); // hover / pressed / focus, instant (D36)
         v.n_instances = e.n;
     }
 
@@ -1781,6 +1802,10 @@ pub const View = struct {
         visible_only: bool = false,
         /// Only nodes whose id equals or starts with "<root>." (e.g. "arrangement.track.12").
         root: []const u8 = "",
+        /// Filled by `writeTree`: ids that get "hovered" / "pressed" / "focused" states.
+        hovered: []const u8 = "",
+        pressed: []const u8 = "",
+        focused: []const u8 = "",
     };
 
     fn keep(f: TreeFilter, n: NodeOut) bool {
@@ -1799,7 +1824,8 @@ pub const View = struct {
         try jsonStr(w, n.parent);
         try w.print(",\"role\":\"{s}\",\"name\":", .{n.role});
         try jsonStr(w, n.name);
-        try w.print(",\"bounds\":[{d:.1},{d:.1},{d:.1},{d:.1}],\"states\":{{\"visible\":{}{s}}}", .{ n.rect.x, n.rect.y, n.rect.w, n.rect.h, n.visible, n.extra });
+        var sb: [64]u8 = undefined;
+        try w.print(",\"bounds\":[{d:.1},{d:.1},{d:.1},{d:.1}],\"states\":{{\"visible\":{}{s}{s}}}", .{ n.rect.x, n.rect.y, n.rect.w, n.rect.h, n.visible, n.extra, states.extra(f, n.id, &sb) });
         if (n.value.len > 0) try w.print(",\"value\":{s}", .{n.value});
         try w.print(",\"actions\":{s}}}", .{n.actions});
     }
@@ -1811,8 +1837,15 @@ pub const View = struct {
     /// The whole UI as a flat node table (`3daw.ui-tree/1`, R8 §10.5): stable dotted ids from
     /// model ids, ARIA-style roles, bounds in window points, states, values, actions.
     /// Off-screen tracks and clips are included (visible=false) so MCP can reach them.
-    pub fn writeTree(v: *const View, w: *std.Io.Writer, p: *const core.Project, filter: TreeFilter) !void {
+    pub fn writeTree(v: *const View, w: *std.Io.Writer, p: *const core.Project, filter_in: TreeFilter) !void {
         const L = v.layout();
+        var hb: [128]u8 = undefined;
+        var pb: [128]u8 = undefined;
+        var fb: [128]u8 = undefined;
+        var filter = filter_in;
+        filter.hovered = states.treeId(v, v.hover, &hb);
+        filter.pressed = states.treeId(v, v.pressed, &pb);
+        filter.focused = if (v.focus_visible) states.treeId(v, v.focus, &fb) else "";
         const s = v.status;
         const R = transportRects(L);
         var first = true;

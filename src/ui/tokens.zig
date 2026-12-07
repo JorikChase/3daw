@@ -58,6 +58,9 @@ pub const Tokens = struct {
     surface_panel: Rgba = parseHex("#26272a"),
     surface_raised: Rgba = parseHex("#303135"),
     surface_hover: Rgba = parseHex("#3a3b40"),
+    /// Interaction states (M5): laid over any hovered / pressed control, instantly (D36).
+    state_hover: Rgba = parseHex("#ffffff14"),
+    state_pressed: Rgba = parseHex("#ffffff30"),
     line_divider: Rgba = parseHex("#0f1011"),
     line_grid: Rgba = parseHex("#2b2c30"),
     line_grid_bar: Rgba = parseHex("#3a3c41"),
@@ -192,6 +195,8 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, theme: []const u8) !Toke
         J.color(c, "accent.soft", &t.accent_soft);
         J.color(c, "selection.inactive", &t.selection_inactive);
         J.color(c, "focus.ring", &t.focus_ring);
+        J.color(c, "state.hover", &t.state_hover);
+        J.color(c, "state.pressed", &t.state_pressed);
         J.color(c, "automation", &t.automation);
         J.color(c, "modulation", &t.modulation);
         J.color(c, "state.play", &t.state_play);
