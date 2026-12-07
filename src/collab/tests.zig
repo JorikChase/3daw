@@ -521,7 +521,8 @@ test "iroh: join with ticket, converge, presence, drag, media by hash, wrong sec
         try testing.expect(ci.path == .direct);
         try testing.expect(ci.rtt_ms > 0 and ci.rtt_ms < 1000);
         try testing.expect(a.connInfo(b.presence.endpoint).path == .direct);
-        try testing.expect(a.connInfo(@splat(7)).path == .unknown);
+        try testing.expect(a.connInfo(@splat(7)).path == .unknown); // host: not a peer
+        try testing.expect(b.connInfo(@splat(7)).path == .via_host); // guest: another guest
     }
 
     // plugin state as a hashed blob: a stores it, b fetches it by the hash behind the path

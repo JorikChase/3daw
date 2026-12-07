@@ -139,7 +139,9 @@ pub const PresenceUpdate = struct {
 pub const Drag = struct { user_id: []const u8, ops: []const u8 };
 
 pub const Blob = struct { hash: [32]u8, path: P.Name, size: u64 };
-pub const ConnInfo = struct { path: enum { direct, relay, unknown }, rtt_ms: f64 = 0 };
+/// `via_host`: a guest's view of another guest (star topology: no direct link, every byte goes
+/// through the host, so the host link's path applies and the end-to-end RTT is not measured).
+pub const ConnInfo = struct { path: enum { direct, relay, via_host, unknown }, rtt_ms: f64 = 0 };
 
 pub const MediaState = enum { local, fetching, failed, missing };
 pub const MediaStatus = struct { state: MediaState, done: u64 = 0, total: u64 = 0 };
@@ -164,6 +166,8 @@ pub const Session = struct {
     presence: Presence = .{},
     presence_ns: i64 = 0,
     last_eph: i64 = 0,
+    /// Joined someone else's session (a guest): peers we have no link to are reached via the host.
+    joined: bool = false,
 
     /// Open a session for the project in `project_dir`, loading `project_dir/project.loro` if
     /// present. Use `seed` to put an existing solo Project into a fresh document, then `share`.
@@ -193,7 +197,10 @@ pub const Session = struct {
         defer gpa.free(t);
         const r = ffi.c3d_join(s.h, t, opts.join_timeout_ms);
         return switch (r) {
-            0 => s,
+            0 => blk: {
+                s.joined = true;
+                break :blk s;
+            },
             ffi.E_TICKET => error.BadTicket,
             ffi.E_REJECTED => error.Rejected,
             ffi.E_TIMEOUT => error.Timeout,
@@ -685,14 +692,15 @@ pub const Session = struct {
     }
 
     /// How we reach a peer (its `Presence.endpoint`): direct or via relay, and the selected path's
-    /// round-trip time from iroh's path stats. `.unknown` when not connected to it directly (star
-    /// topology: guests reach each other through the host).
+    /// round-trip time from iroh's path stats. A guest sees the other guests as `.via_host` (star
+    /// topology: guests reach each other through the host); `.unknown` otherwise.
     pub fn connInfo(s: *Session, peer: [32]u8) ConnInfo {
         var rtt: f64 = 0;
         return switch (ffi.c3d_conn_info(s.h, &peer, &rtt)) {
             1 => .{ .path = .direct, .rtt_ms = rtt },
             2 => .{ .path = .relay, .rtt_ms = rtt },
-            else => .{ .path = .unknown },
+            // a guest with a live host link reaches the other guests through it
+            else => if (s.joined and s.peerCount() > 0 and !std.mem.allEqual(u8, &peer, 0)) .{ .path = .via_host } else .{ .path = .unknown },
         };
     }
 

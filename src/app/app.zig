@@ -1458,7 +1458,7 @@ pub const App = struct {
         for (ps) |*p| {
             if (std.mem.eql(u8, p.user_id.slice(), app.userId())) continue;
             const ci = s.connInfo(p.endpoint);
-            if (ci.path == .unknown) continue;
+            if (ci.path == .unknown or ci.path == .via_host) continue;
             if (best) |b| {
                 if (b.path == .relay and ci.path == .direct) best = ci else if (b.path == ci.path and ci.rtt_ms < b.rtt_ms) best = ci;
             } else best = ci;
@@ -1536,7 +1536,7 @@ pub const App = struct {
             const dg = app.diag.find(p.user_id.slice());
             const me = std.mem.eql(u8, p.user_id.slice(), app.userId());
             const ci = if (me) collab.ConnInfo{ .path = .unknown } else sess.connInfo(p.endpoint);
-            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = me, .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .path = @tagName(ci.path), .rtt_ms = if (ci.path != .unknown) @as(?f64, ci.rtt_ms) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
+            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = me, .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .path = @tagName(ci.path), .rtt_ms = if (ci.path == .direct or ci.path == .relay) @as(?f64, ci.rtt_ms) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
         }
         try s.endArray();
         try s.objectField("media");
