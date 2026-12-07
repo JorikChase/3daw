@@ -26,6 +26,7 @@ art or trademarks (D6); every dependency gets its license checked against AGPL-3
 | R9  | UX & motion research: design and transitions across audio apps (Live, Bitwig, FL, Logic, Reaper) and best-in-class non-audio tools; principles, motion durations/easings, density rules → tokens. | 5.9, 12 | Updated `design/tokens.json` + palette page demos |
 | R10 | File formats & export: `.als` structure (XML) read/write, Live 12 export options (formats, bit depths, stems, MIDI), codec libs and licenses. | 11 | Parse a real `.als` and list tracks/clips/devices |
 | R11 | Royalty-free sound libraries & licences: Freesound, Openverse, Pixabay (no audio API), others; source-plugin interface; ⌘K/browser results; licence record + credits file. | 14 | CLI searching Openverse (Freesound needs `FREESOUND_API_KEY`) and writing a credits file |
+| R18 | Ableton Live 12 layout architecture, design palette and document model: every view/panel mapped onto D27 areas, theme roles → tokens, `.als` DOM vs core, gaps ranked over Jorik's 330 sets, `.als` round-trip and collaboration. | 5, 11 | `design/presets/live12.zon` (parses), feature sweep, byte-exact `.als` re-serialiser |
 
 Launch order: all ten can start in parallel — they write to separate files.
 Cross-thread dependencies: R8 uses R4's window; R7's rack model feeds R6's CRDT schema.

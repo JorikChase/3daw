@@ -1,0 +1,603 @@
+{
+ "sets_scanned": 330,
+ "features": {
+  "audio.crossfade": {
+   "sets": 87,
+   "total": 420
+  },
+  "audio.fade_curve": {
+   "sets": 75,
+   "total": 457
+  },
+  "audio.fade_custom": {
+   "sets": 257,
+   "total": 17178
+  },
+  "audio.gain": {
+   "sets": 242,
+   "total": 25811
+  },
+  "audio.pitched": {
+   "sets": 171,
+   "total": 7336
+  },
+  "audio.user_onsets": {
+   "sets": 88,
+   "total": 1296
+  },
+  "audio.warp_markers>2": {
+   "sets": 198,
+   "total": 29561
+  },
+  "audio.warped": {
+   "sets": 289,
+   "total": 53232
+  },
+  "audio.warpmode.0": {
+   "sets": 267,
+   "total": 31707
+  },
+  "audio.warpmode.1": {
+   "sets": 2,
+   "total": 2
+  },
+  "audio.warpmode.2": {
+   "sets": 6,
+   "total": 39
+  },
+  "audio.warpmode.4": {
+   "sets": 224,
+   "total": 21326
+  },
+  "audio.warpmode.6": {
+   "sets": 14,
+   "total": 158
+  },
+  "auto.bool_or_enum": {
+   "sets": 11,
+   "total": 12
+  },
+  "auto.curved_segments": {
+   "sets": 2,
+   "total": 2
+  },
+  "auto.envelope": {
+   "sets": 78,
+   "total": 371
+  },
+  "auto.events": {
+   "sets": 78,
+   "total": 9402
+  },
+  "auto.lock_envelope": {
+   "sets": 120,
+   "total": 1077
+  },
+  "auto.target.builtin": {
+   "sets": 29,
+   "total": 71
+  },
+  "auto.target.mixer:Pan": {
+   "sets": 30,
+   "total": 58
+  },
+  "auto.target.mixer:Speaker": {
+   "sets": 6,
+   "total": 6
+  },
+  "auto.target.mixer:Volume": {
+   "sets": 21,
+   "total": 30
+  },
+  "auto.target.plugin": {
+   "sets": 42,
+   "total": 206
+  },
+  "clip.arr.AudioClip": {
+   "sets": 318,
+   "total": 71424
+  },
+  "clip.arr.MidiClip": {
+   "sets": 66,
+   "total": 2793
+  },
+  "clip.arr_looped_repeats": {
+   "sets": 164,
+   "total": 2003
+  },
+  "clip.disabled": {
+   "sets": 1,
+   "total": 2
+  },
+  "clip.envelope.automation": {
+   "sets": 2,
+   "total": 5
+  },
+  "clip.envelope_target.unresolved": {
+   "sets": 2,
+   "total": 5
+  },
+  "clip.groove": {
+   "sets": 14,
+   "total": 366
+  },
+  "clip.in_key(scale)": {
+   "sets": 172,
+   "total": 14109
+  },
+  "clip.session.AudioClip": {
+   "sets": 3,
+   "total": 5
+  },
+  "clip.session.MidiClip": {
+   "sets": 1,
+   "total": 65
+  },
+  "clip.take.AudioClip": {
+   "sets": 191,
+   "total": 3511
+  },
+  "clip.take.MidiClip": {
+   "sets": 18,
+   "total": 168
+  },
+  "clip.timesig_not_4_4": {
+   "sets": 1,
+   "total": 2
+  },
+  "dev.builtin": {
+   "sets": 318,
+   "total": 2720
+  },
+  "dev.m4l": {
+   "sets": 13,
+   "total": 22
+  },
+  "dev.off": {
+   "sets": 127,
+   "total": 350
+  },
+  "dev.sidechain_on": {
+   "sets": 245,
+   "total": 2204
+  },
+  "dev.top_level": {
+   "sets": 318,
+   "total": 3870
+  },
+  "dev.total": {
+   "sets": 318,
+   "total": 4557
+  },
+  "midi.clip_scale_set": {
+   "sets": 48,
+   "total": 2711
+  },
+  "midi.note_fractional_velocity": {
+   "sets": 8,
+   "total": 8106
+  },
+  "midi.note_release_vel": {
+   "sets": 14,
+   "total": 35578
+  },
+  "midi.notes": {
+   "sets": 64,
+   "total": 63735
+  },
+  "mixer.mute": {
+   "sets": 186,
+   "total": 707
+  },
+  "mixer.pan": {
+   "sets": 23,
+   "total": 87
+  },
+  "mixer.send_active": {
+   "sets": 3,
+   "total": 38
+  },
+  "mixer.solo": {
+   "sets": 4,
+   "total": 4
+  },
+  "mixer.split_pan": {
+   "sets": 2,
+   "total": 8
+  },
+  "mixer.volume": {
+   "sets": 113,
+   "total": 488
+  },
+  "plugin.au": {
+   "sets": 170,
+   "total": 738
+  },
+  "plugin.params_configured": {
+   "sets": 197,
+   "total": 120832
+  },
+  "plugin.vst2": {
+   "sets": 65,
+   "total": 182
+  },
+  "plugin.vst3": {
+   "sets": 180,
+   "total": 762
+  },
+  "rack.AudioEffectGroupDevice": {
+   "sets": 2,
+   "total": 5
+  },
+  "rack.DrumGroupDevice": {
+   "sets": 9,
+   "total": 15
+  },
+  "rack.InstrumentGroupDevice": {
+   "sets": 15,
+   "total": 113
+  },
+  "rack.chain_select_zones": {
+   "sets": 20,
+   "total": 551
+  },
+  "rack.chains": {
+   "sets": 20,
+   "total": 552
+  },
+  "rack.drum_returns": {
+   "sets": 5,
+   "total": 8
+  },
+  "rack.named_macros": {
+   "sets": 16,
+   "total": 122
+  },
+  "rack.variations": {
+   "sets": 11,
+   "total": 19
+  },
+  "routing.AudioInputRouting.custom": {
+   "sets": 2,
+   "total": 2
+  },
+  "routing.AudioOutputRouting.custom": {
+   "sets": 1,
+   "total": 12
+  },
+  "routing.MidiInputRouting.custom": {
+   "sets": 2,
+   "total": 2
+  },
+  "routing.MidiOutputRouting.custom": {
+   "sets": 2,
+   "total": 2
+  },
+  "routing.track_to_track": {
+   "sets": 1,
+   "total": 12
+  },
+  "song.groove_amount": {
+   "sets": 121,
+   "total": 121
+  },
+  "song.grooves": {
+   "sets": 123,
+   "total": 123
+  },
+  "song.in_key": {
+   "sets": 301,
+   "total": 301
+  },
+  "song.locators": {
+   "sets": 16,
+   "total": 157
+  },
+  "song.loop_on": {
+   "sets": 64,
+   "total": 64
+  },
+  "song.scale_set": {
+   "sets": 195,
+   "total": 195
+  },
+  "song.scene_named": {
+   "sets": 1,
+   "total": 7
+  },
+  "song.scenes": {
+   "sets": 330,
+   "total": 2640
+  },
+  "song.tempo_automation": {
+   "sets": 5,
+   "total": 5
+  },
+  "song.timesig_changes": {
+   "sets": 1,
+   "total": 1
+  },
+  "take.clip": {
+   "sets": 201,
+   "total": 3679
+  },
+  "take.lane": {
+   "sets": 201,
+   "total": 3219
+  },
+  "track.armed": {
+   "sets": 190,
+   "total": 191
+  },
+  "track.monitoring_nondefault": {
+   "sets": 326,
+   "total": 2190
+  },
+  "track.nested_group(depth>=2)": {
+   "sets": 44,
+   "total": 273
+  },
+  "track.username": {
+   "sets": 164,
+   "total": 528
+  },
+  "track:AudioTrack": {
+   "sets": 329,
+   "total": 2724
+  },
+  "track:GroupTrack": {
+   "sets": 181,
+   "total": 388
+  },
+  "track:MidiTrack": {
+   "sets": 120,
+   "total": 359
+  },
+  "track:ReturnTrack": {
+   "sets": 318,
+   "total": 639
+  },
+  "view.ViewStateMainWindowClipDetailOpen": {
+   "sets": 166,
+   "total": 166
+  },
+  "view.ViewStateMainWindowDeviceDetailOpen": {
+   "sets": 162,
+   "total": 162
+  }
+ },
+ "devices": {
+  "PluginDevice": {
+   "sets": 197,
+   "total": 944
+  },
+  "AuPluginDevice": {
+   "sets": 170,
+   "total": 738
+  },
+  "OriginalSimpler": {
+   "sets": 49,
+   "total": 593
+  },
+  "GlueCompressor": {
+   "sets": 188,
+   "total": 524
+  },
+  "Reverb": {
+   "sets": 318,
+   "total": 357
+  },
+  "Delay": {
+   "sets": 318,
+   "total": 333
+  },
+  "Compressor2": {
+   "sets": 40,
+   "total": 154
+  },
+  "InstrumentGroupDevice": {
+   "sets": 15,
+   "total": 113
+  },
+  "Eq8": {
+   "sets": 39,
+   "total": 107
+  },
+  "Chorus2": {
+   "sets": 29,
+   "total": 77
+  },
+  "MultibandDynamics": {
+   "sets": 42,
+   "total": 72
+  },
+  "Echo": {
+   "sets": 32,
+   "total": 53
+  },
+  "Saturator": {
+   "sets": 23,
+   "total": 53
+  },
+  "Overdrive": {
+   "sets": 16,
+   "total": 51
+  },
+  "Gate": {
+   "sets": 22,
+   "total": 44
+  },
+  "Limiter": {
+   "sets": 25,
+   "total": 30
+  },
+  "Shifter": {
+   "sets": 17,
+   "total": 28
+  },
+  "Cabinet": {
+   "sets": 8,
+   "total": 27
+  },
+  "AutoFilter": {
+   "sets": 8,
+   "total": 23
+  },
+  "Amp": {
+   "sets": 14,
+   "total": 22
+  },
+  "StereoGain": {
+   "sets": 13,
+   "total": 20
+  },
+  "DrumGroupDevice": {
+   "sets": 9,
+   "total": 15
+  },
+  "MxDeviceAudioEffect": {
+   "sets": 8,
+   "total": 15
+  },
+  "Roar": {
+   "sets": 3,
+   "total": 12
+  },
+  "Erosion": {
+   "sets": 6,
+   "total": 11
+  },
+  "Redux2": {
+   "sets": 11,
+   "total": 11
+  },
+  "Drift": {
+   "sets": 8,
+   "total": 10
+  },
+  "AutoPan": {
+   "sets": 6,
+   "total": 9
+  },
+  "PhaserNew": {
+   "sets": 6,
+   "total": 8
+  },
+  "AutoShift": {
+   "sets": 5,
+   "total": 8
+  },
+  "ChannelEq": {
+   "sets": 7,
+   "total": 7
+  },
+  "Operator": {
+   "sets": 7,
+   "total": 7
+  },
+  "Hybrid": {
+   "sets": 5,
+   "total": 7
+  },
+  "MxDeviceMidiEffect": {
+   "sets": 5,
+   "total": 7
+  },
+  "AutoFilter2": {
+   "sets": 2,
+   "total": 6
+  },
+  "Corpus": {
+   "sets": 4,
+   "total": 6
+  },
+  "Vocoder": {
+   "sets": 3,
+   "total": 5
+  },
+  "Collision": {
+   "sets": 4,
+   "total": 5
+  },
+  "AudioEffectGroupDevice": {
+   "sets": 2,
+   "total": 5
+  },
+  "InstrumentMeld": {
+   "sets": 2,
+   "total": 4
+  },
+  "InstrumentVector": {
+   "sets": 2,
+   "total": 4
+  },
+  "Pedal": {
+   "sets": 3,
+   "total": 3
+  },
+  "MidiVelocity": {
+   "sets": 2,
+   "total": 3
+  },
+  "MidiRandom": {
+   "sets": 2,
+   "total": 3
+  },
+  "MultiSampler": {
+   "sets": 1,
+   "total": 3
+  },
+  "LoungeLizard": {
+   "sets": 1,
+   "total": 3
+  },
+  "Resonator": {
+   "sets": 2,
+   "total": 2
+  },
+  "Tube": {
+   "sets": 2,
+   "total": 2
+  },
+  "MidiPitcher": {
+   "sets": 2,
+   "total": 2
+  },
+  "MidiNoteLength": {
+   "sets": 1,
+   "total": 2
+  },
+  "ProxyInstrumentDevice": {
+   "sets": 2,
+   "total": 2
+  },
+  "Redux": {
+   "sets": 1,
+   "total": 1
+  },
+  "SpectrumAnalyzer": {
+   "sets": 1,
+   "total": 1
+  },
+  "GrainDelay": {
+   "sets": 1,
+   "total": 1
+  },
+  "StringStudio": {
+   "sets": 1,
+   "total": 1
+  },
+  "InstrumentImpulse": {
+   "sets": 1,
+   "total": 1
+  },
+  "UltraAnalog": {
+   "sets": 1,
+   "total": 1
+  },
+  "Vinyl": {
+   "sets": 1,
+   "total": 1
+  }
+ }
+}

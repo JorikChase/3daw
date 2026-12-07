@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R18 Live-style workspace</title>
+<!-- R18 board: the Live 12 panel topology drawn as 3DAW areas (D27) with the live12 preset palette
+     (design/presets/live12.zon). Self-contained, no external assets. Topology and sizes only:
+     no Ableton artwork, icons, typeface or names appear in the drawn UI (D6/D44/D60). -->
+<style>
+:root{
+  --inset:#16181a;--well:#1c1e20;--app:#222426;--desk:#282a2d;--panel:#35373a;--detail:#3c3e40;--raised:#45474a;
+  --fill:#5c5f61;--dim:#727578;--loop:#8e9194;--text:#b4b6b9;--onacc:#0b0c0d;
+  --accent:#f2a33a;--alt:#4cc2d6;--play:#62d26f;--rec:#ff4b4b;--cue:#5b7fd6;--auto:#e5484d;--mod:#4cc2d6;--scale:#b58cff;
+  --page:#121314;--pagetext:#d8d9db;--pagedim:#8a8c90;--measure:#ff4dff;
+  font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+:root[data-theme="light"]{
+  --inset:#5a5c5f;--well:#cccfd2;--app:#6b6d70;--desk:#7f8184;--panel:#a3a6a9;--detail:#c4c7ca;--raised:#b9bcbf;
+  --fill:#cccfd2;--dim:#6b6d70;--loop:#3c3e40;--text:#111416;--onacc:#111416;
+  --page:#eceef0;--pagetext:#1b1c1e;--pagedim:#5b5d61;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--pagetext);font-size:13px;line-height:1.45}
+header.top{padding:20px 16px 8px;max-width:1560px;margin:0 auto}
+h1{font-size:20px;margin:0 0 4px;font-weight:650}
+h2{font-size:15px;margin:28px 0 8px;font-weight:650}
+p.lede{margin:0;color:var(--pagedim);max-width:900px}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.controls button{font:inherit;font-size:12px;padding:5px 10px;border:1px solid var(--pagedim);background:transparent;color:var(--pagetext);cursor:pointer;border-radius:2px}
+.controls button[aria-pressed="true"]{background:var(--accent);color:#111;border-color:var(--accent)}
+main{max-width:1560px;margin:0 auto;padding:0 16px 40px}
+.frame{overflow:auto;border:1px solid #0006}
+/* ---------- the workspace, 1512 x 982 pt reference, scaled to fit */
+.ws-wrap{width:100%;aspect-ratio:1512/982;position:relative}
+.ws{position:absolute;left:0;top:0;width:1512px;height:982px;transform-origin:0 0;background:var(--app);color:var(--text);font-size:11px;
+  display:grid;grid-template-rows:30px 1fr 20px;gap:1px;overflow:hidden;user-select:none}
+.bar{background:var(--panel);display:flex;align-items:center;gap:6px;padding:0 8px;white-space:nowrap;overflow:hidden}
+.body{display:grid;grid-template-columns:260px 1fr;gap:1px;min-height:0}
+.body.nobrowser{grid-template-columns:0 1fr}
+.left{display:grid;grid-template-rows:1fr 120px;gap:1px;min-height:0;overflow:hidden}
+.left.groove{grid-template-rows:1fr 140px 120px}
+.right{display:grid;grid-template-rows:16px 1fr 230px;gap:1px;min-height:0;min-width:0}
+.right.session{grid-template-rows:0 1fr 230px}
+.right.stacked{grid-template-rows:16px 1fr 200px 230px}
+.right.session.stacked{grid-template-rows:0 1fr 200px 230px}
+#ov{overflow:hidden}
+.area{background:var(--panel);position:relative;overflow:hidden;min-height:0;min-width:0}
+.area.detail{background:var(--detail)}
+.chip{display:inline-flex;align-items:center;height:18px;padding:0 6px;background:var(--well);border-radius:2px;color:var(--text)}
+.chip.on{background:var(--accent);color:var(--onacc)}
+.chip.play{background:var(--play);color:var(--onacc)} .chip.rec{background:var(--rec);color:var(--onacc)}
+.lcd{font-family:"JetBrains Mono",ui-monospace,monospace;background:var(--inset);padding:0 6px;height:18px;display:inline-flex;align-items:center;border-radius:2px}
+.sp{flex:1}
+.tag{position:absolute;font:600 10px/1.2 ui-monospace,monospace;color:var(--measure);background:#000a;padding:1px 4px;pointer-events:none;z-index:5;white-space:nowrap}
+.show-measure .tag{display:block} .tag{display:none}
+/* browser */
+.browser{display:grid;grid-template-columns:110px 1fr;height:100%;gap:1px;background:var(--app)}
+.browser .side,.browser .list{background:var(--panel);padding:6px 0;overflow:hidden}
+.browser .search{margin:0 6px 6px;height:20px;background:var(--well);border-radius:2px;color:var(--dim);display:flex;align-items:center;padding:0 6px}
+.row{height:20px;display:flex;align-items:center;padding:0 8px;gap:6px;white-space:nowrap;overflow:hidden}
+.row.h{color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.06em;height:22px}
+.row.sel{background:var(--raised)}
+.dot{width:8px;height:8px;border-radius:50%}
+.info{background:var(--panel);padding:8px;color:var(--text)}
+.info b{display:block;margin-bottom:4px}
+/* arrangement */
+.arr{display:grid;grid-template-columns:1fr 210px;grid-template-rows:22px 1fr;height:100%;background:var(--app);gap:0 1px}
+.ruler{background:var(--panel);position:relative;border-bottom:1px solid var(--app)}
+.ruler span{position:absolute;top:4px;font:10px ui-monospace,monospace;color:var(--dim)}
+.loopbar{position:absolute;top:15px;height:6px;background:var(--loop)}
+.hdrcap{background:var(--panel)}
+.lanes{position:relative;background:var(--inset);overflow:hidden}
+.heads{background:var(--app);overflow:hidden}
+.lane{position:absolute;left:0;right:0;border-bottom:1px solid var(--app)}
+.clip{position:absolute;top:1px;bottom:1px;border-radius:2px;overflow:hidden}
+.clip .ttl{height:12px;font-size:9px;padding:0 4px;color:var(--onacc);white-space:nowrap;overflow:hidden}
+.clip .body{position:absolute;top:12px;left:0;right:0;bottom:0;background:#0006}
+.clip svg{position:absolute;inset:0}
+.th{position:absolute;left:0;right:0;background:var(--raised);border-bottom:1px solid var(--app);display:flex;gap:4px;padding:3px 6px;align-items:flex-start}
+.th .nm{flex:1;padding:1px 4px;border-radius:2px;color:var(--onacc);white-space:nowrap;overflow:hidden;font-size:10px}
+.mini{width:16px;height:14px;background:var(--well);border-radius:2px;font-size:9px;display:flex;align-items:center;justify-content:center;color:var(--text)}
+.mini.on{background:var(--accent);color:var(--onacc)}
+.playhead{position:absolute;top:0;bottom:0;width:1px;background:var(--text)}
+.autolane{position:absolute;left:0;right:0;}
+/* session */
+.ses{display:grid;grid-template-rows:1fr 120px;height:100%;gap:1px;background:var(--app)}
+.grid{display:flex;gap:1px;overflow:hidden;background:var(--app)}
+.col{width:93px;flex:none;background:var(--panel);display:flex;flex-direction:column;gap:1px}
+.col.main{width:103px}
+.col .t{height:20px;display:flex;align-items:center;padding:0 6px;color:var(--onacc);font-size:10px}
+.slot{height:20px;background:var(--well);display:flex;align-items:center;gap:4px;padding:0 4px;font-size:10px;white-space:nowrap;overflow:hidden}
+.slot .tri{width:0;height:0;border-left:6px solid var(--dim);border-top:4px solid transparent;border-bottom:4px solid transparent}
+.slot.full{color:var(--onacc)}
+.slot.full .tri{border-left-color:var(--onacc)}
+.mixer{display:flex;gap:1px;background:var(--app)}
+.strip{width:93px;flex:none;background:var(--panel);display:flex;gap:4px;padding:6px;align-items:flex-end}
+.strip.main{width:103px}
+.meter{width:6px;height:100%;background:var(--inset);position:relative}
+.meter i{position:absolute;left:0;right:0;bottom:0;background:var(--play)}
+.fader{flex:1;height:100%;display:flex;flex-direction:column;gap:4px;justify-content:flex-end}
+.knob{width:22px;height:22px;border-radius:50%;background:var(--well);position:relative;margin:0 auto}
+.knob::after{content:"";position:absolute;left:10px;top:2px;width:2px;height:8px;background:var(--text);transform-origin:1px 9px;transform:rotate(var(--a,0deg))}
+/* device chain */
+.chain{display:flex;gap:1px;height:100%;background:var(--app);overflow:hidden}
+.dev{flex:none;background:var(--detail);display:flex;flex-direction:column}
+.dev .dt{height:18px;background:var(--raised);display:flex;align-items:center;gap:6px;padding:0 6px;font-size:10px}
+.dev .db{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px;align-content:start}
+.dev .db .k{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:9px;color:var(--dim)}
+.disp{grid-column:1/-1;height:70px;background:var(--inset);border-radius:2px;position:relative;overflow:hidden}
+/* clip editor */
+.clipv{display:grid;grid-template-columns:210px 1fr;height:100%;gap:1px;background:var(--app)}
+.panels{background:var(--detail);padding:6px;display:flex;flex-direction:column;gap:6px}
+.pr{display:grid;grid-template-columns:28px 1fr;grid-template-rows:1fr 41px;height:100%;background:var(--app);gap:1px}
+.keys{background:var(--well);position:relative}
+.notes{background:var(--inset);position:relative;overflow:hidden}
+.vel{grid-column:1/-1;background:var(--detail);position:relative}
+/* docs below */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+.card{border:1px solid #8884;padding:12px;border-radius:3px}
+table{border-collapse:collapse;width:100%;font-size:12px}
+td,th{border-bottom:1px solid #8883;padding:4px 6px;text-align:left;vertical-align:top}
+th{color:var(--pagedim);font-weight:600}
+.sw{display:inline-block;width:14px;height:14px;border-radius:2px;vertical-align:middle;border:1px solid #8886;margin-right:6px}
+code{font-family:ui-monospace,monospace;font-size:11.5px}
+.ladder{display:flex;height:46px;border:1px solid #8884}
+.ladder div{flex:1;display:flex;align-items:flex-end;padding:3px;font:10px ui-monospace,monospace}
+.tree{font:12px/1.5 ui-monospace,monospace;white-space:pre;overflow:auto;background:#8881;padding:10px;border-radius:3px}
+@media (max-width:700px){ header.top{padding:16px} }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>R18 · Live-style workspace on the 3DAW area model</h1>
+  <p class="lede">Live 12's panel topology drawn as D27 areas with the <code>live12</code> preset palette
+  (<code>design/presets/live12.zon</code>). Reference window 1512 × 982 pt at 100 % zoom. Sizes marked
+  <b>measured</b> come from Live's own view state in 330 saved sets; the rest are R1 estimates (±20 %).
+  Generic shapes only: no Ableton artwork, icons, typeface or names.</p>
+  <div class="controls" role="toolbar" aria-label="Board controls">
+    <button data-k="main" aria-pressed="true">Arrangement</button>
+    <button data-k="main2" aria-pressed="false">Session</button>
+    <button data-k="detail" aria-pressed="true">Detail: devices</button>
+    <button data-k="detail2" aria-pressed="false">Detail: clip</button>
+    <button data-k="stack" aria-pressed="false">Stack clip + devices</button>
+    <button data-k="browser" aria-pressed="true">Browser</button>
+    <button data-k="groove" aria-pressed="false">Groove pool</button>
+    <button data-k="mixer" aria-pressed="false">Arrangement mixer</button>
+    <button data-k="auto" aria-pressed="false">Automation lanes</button>
+    <button data-k="measure" aria-pressed="true">Sizes</button>
+    <button data-k="theme" aria-pressed="false">Light</button>
+  </div>
+</header>
+<main>
+<div class="frame"><div class="ws-wrap" id="wrap"><div class="ws show-measure" id="ws">
+  <div class="bar" id="ctl">
+    <span class="chip">LINK</span><span class="lcd">120.00</span><span class="lcd">4 / 4</span><span class="chip">● ●</span><span class="chip">1 Bar</span>
+    <span class="sp"></span><span class="lcd">1. 1. 1</span><span class="chip play">▶</span><span class="chip">■</span><span class="chip rec">●</span><span class="chip">+</span><span class="chip">↻</span><span class="chip">✎</span>
+    <span class="sp"></span><span class="lcd">1. 1. 1</span><span class="chip">↺</span><span class="lcd">4. 0. 0</span><span class="chip">KEY</span><span class="chip">MIDI</span><span class="lcd">CPU 6 %</span>
+    <span class="tag" style="left:4px;top:2px">control_bar · 30 est.</span>
+  </div>
+  <div class="body" id="body">
+    <div class="left" id="left">
+      <div class="area"><div class="browser">
+        <div class="side">
+          <div class="row h">Collections</div>
+          <div class="row"><span class="dot" style="background:var(--rec)"></span>Favourites</div>
+          <div class="row h">Library</div>
+          <div class="row">All</div><div class="row sel">Sounds</div><div class="row">Drums</div><div class="row">Instruments</div>
+          <div class="row">Audio Effects</div><div class="row">MIDI Effects</div><div class="row">Modulators</div><div class="row">Plug-Ins</div>
+          <div class="row">Clips</div><div class="row">Samples</div><div class="row">Grooves</div><div class="row">Tunings</div><div class="row">Templates</div>
+          <div class="row h">Places</div><div class="row">Packs</div><div class="row">User Library</div><div class="row">Current Project</div><div class="row">+ Add Folder</div>
+        </div>
+        <div class="list">
+          <div class="search">Search (⌘F)</div>
+          <div class="row h">Name</div>
+          <div class="row">Bass</div><div class="row">Brass</div><div class="row sel">Keys</div><div class="row">Pad</div><div class="row">Pluck</div><div class="row">Synth Lead</div><div class="row">Texture</div><div class="row">Voices</div>
+        </div>
+      </div><span class="tag" style="left:4px;top:4px">left · browser 260 est. (sidebar 110) · min 160</span></div>
+      <div class="area" id="groovearea" style="display:none"><div class="row h">Groove pool</div>
+        <div class="row" style="gap:10px;color:var(--dim)">Base · Quantize · Timing · Random · Velocity</div><div class="row">Swing 16-55 <span class="sp"></span><span class="lcd">100 %</span></div>
+        <span class="tag" style="left:4px;top:4px">groove_pool 140 est.</span></div>
+      <div class="info"><b>Info</b>Hover help for the control under the pointer. Toggle: ? key.<span class="tag" style="left:4px;bottom:4px">info 120 est.</span></div>
+    </div>
+    <div class="right" id="right">
+      <div class="bar" style="background:var(--inset);padding:0;position:relative" id="ov">
+        <div style="position:absolute;left:4%;width:38%;top:3px;bottom:3px;border:1px solid var(--text)"></div>
+        <span class="tag" style="right:4px;top:1px">overview 16 est.</span></div>
+      <div class="area" id="mainarea"></div>
+      <div class="area detail" id="clipdetail" style="display:none"></div>
+      <div class="area detail" id="detailarea"></div>
+    </div>
+  </div>
+  <div class="bar" style="font-size:10px;color:var(--dim)">Status: ready<span class="sp"></span><span class="chip" style="height:14px">Mixer</span><span class="chip on" style="height:14px">Devices</span>
+    <span class="tag" style="left:4px;top:1px">status_bar 20 est.</span></div>
+</div></div></div>
+
+<h2>Area tree (what <code>live12.zon</code> encodes)</h2>
+<div class="tree" id="tree">window (column)
+├─ control_bar            bar   30   est.
+├─ body (row)
+│  ├─ left (column)       260 est. · min 160 · ⌘⌥B hides
+│  │  ├─ browser          area  grow · can go full-height (covers info)
+│  │  ├─ groove_pool      area  140 est. · hidden · ⌘⌥6
+│  │  └─ info             area  120 est. · ? key
+│  └─ right (column)
+│     ├─ overview         bar   16   est. · Arrangement only · ⌘⌥O
+│     ├─ main             area  grow · editor arrangement ⇄ session (Tab)
+│     └─ detail           area  230 est. · min 72 → strip · editor device_chain ⇄ clip (⇧Tab)
+│                               ⌥-click view toggle = stack clip above devices
+└─ status_bar             bar   20   est.
+
+editor sections (measured from Live's saved view state, 330 sets):
+  arrangement  track height 68 (steps of 17: 17 folded · 51 · 68 · 85) · take lane 51 · mixer off
+  session      strip 93 (main 103) · mixer volume section 120 · 4 fx slots · scene tempo/sig hidden
+  clip (MIDI)  expression lane 41 (minimised 25)</div>
+
+<h2>Palette: Live 12 lightness ladder, 3DAW hues</h2>
+<p class="lede">Greys sit at the lightness steps of Live's default dark (medium contrast) theme, measured as CIELAB L* and
+re-tinted with 3DAW's cool grey. Accents are 3DAW's own tokens. Compare: Studio Dark's panel is L* 16 where Live's is L* 23,
+and Studio Dark's text is L* 91 where Live's is L* 74. Live is lighter and lower in contrast.</p>
+<div class="cards" style="margin-top:10px">
+  <div class="card"><b>Grey ladder (dark)</b><div class="ladder" id="ladder"></div>
+    <div class="ladder" id="ladderStudio" style="margin-top:6px"></div><div style="font-size:11px;color:var(--pagedim);margin-top:4px">top: live12 preset · bottom: current Studio Dark</div></div>
+  <div class="card"><b>Role → token</b><table id="roles"></table></div>
+</div>
+
+<h2>What 3DAW has vs what this workspace needs</h2>
+<table>
+<tr><th>Live 12 panel</th><th>3DAW today (main @ 8ff0eeb)</th><th>Gap</th></tr>
+<tr><td>Control bar</td><td>transport bar 40 pt</td><td>tempo/sig/quantize/loop/key/CPU groups; 30 pt height</td></tr>
+<tr><td>Browser (sidebar + list, filter, tags)</td><td>⌘K palette, sounds search</td><td><b>missing</b>: browser editor, left column</td></tr>
+<tr><td>Info view</td><td>—</td><td><b>missing</b> (hover help from the MCP tree's labels)</td></tr>
+<tr><td>Overview</td><td>—</td><td><b>missing</b></td></tr>
+<tr><td>Arrangement</td><td>yes, headers on the <b>left</b> (220 pt), track 48 pt</td><td>headers right (option), 68 pt lanes, locators, take lanes, automation lanes per parameter</td></tr>
+<tr><td>Session (clip grid, scenes, mixer)</td><td>—</td><td><b>missing</b> (needs session clips/scenes in core)</td></tr>
+<tr><td>Detail: device chain</td><td>yes (rack, resizable devices)</td><td>rack chains/macros UI; stack with clip editor</td></tr>
+<tr><td>Detail: clip view</td><td>piano roll as bottom editor</td><td>clip panels (left 210), sample editor, envelopes tab, scale/tuning</td></tr>
+<tr><td>Mixer in Arrangement</td><td>mixer in track headers</td><td>bottom-strip mixer with section toggles</td></tr>
+<tr><td>Groove pool, Learn view, tuning section</td><td>—</td><td>missing (groove model too)</td></tr>
+<tr><td>Area split/join, presets from file</td><td>fixed layout, two dividers (A17)</td><td><b>area tree + preset loader</b> (this file)</td></tr>
+</table>
+</main>
+<script>
+(function(){
+  const $=s=>document.querySelector(s);
+  const ws=$("#ws"), wrap=$("#wrap");
+  function fit(){ws.style.transform=`scale(${wrap.clientWidth/1512})`;}
+  addEventListener("resize",fit); fit();
+  const colours=["#ff6b6b","#ff9f43","#ffd23f","#c9e265","#6bd66b","#3dd9a5","#3cc8e6","#4c9bff","#7b7bff","#b072ff","#e66bd8","#ff7aa8"];
+  const tracks=[["Drums",1],["Bass",7],["Keys",3],["Pad",9],["Vox",11],["FX",5],["Perc",0],["Lead",8]];
+  let st={main:"arr",detail:"dev",stack:false,browser:true,groove:false,mixer:false,auto:false,measure:true,light:false};
+  // pseudo-random but stable
+  let seed=7; const rnd=()=>((seed=(seed*16807)%2147483647)/2147483647);
+  function wave(w,h,col){let d="";const n=Math.max(8,Math.floor(w/2));for(let i=0;i<n;i++){const a=(0.25+0.7*rnd())*h/2;d+=`M${(i/n*w).toFixed(1)} ${(h/2-a).toFixed(1)}V${(h/2+a).toFixed(1)}`;}return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><path d="${d}" stroke="${col}" stroke-width="1" opacity=".9"/></svg>`;}
+  function arrangement(){
+    seed=7; const H=68, AH=51; let lanes="",heads="",y=0;
+    const ppb=34;
+    tracks.forEach(([n,c],i)=>{
+      const col=colours[c];
+      lanes+=`<div class="lane" style="top:${y}px;height:${H}px">`;
+      let x=8+((i*3)%5)*ppb;
+      while(x<1100){const w=ppb*(4+Math.floor(rnd()*8));if(rnd()>0.25)lanes+=`<div class="clip" style="left:${x}px;width:${w-2}px;background:${col}"><div class="ttl">${n} ${Math.floor(x/ppb)+1}</div><div class="body">${wave(w,H-14,"#ffffffcc")}</div></div>`;x+=w+ppb*Math.floor(rnd()*3);}
+      lanes+=`</div>`;
+      heads+=`<div class="th" style="top:${y}px;height:${H}px"><div class="nm" style="background:${col}">${n}</div><div class="mini on">${i+1}</div><div class="mini">S</div><div class="mini">●</div></div>`;
+      y+=H;
+      if(st.auto&&(i===1||i===3)){
+        lanes+=`<div class="autolane" style="top:${y}px;height:${AH}px;background:var(--well)"><svg viewBox="0 0 1100 ${AH}" preserveAspectRatio="none" style="position:absolute;inset:0"><polyline fill="none" stroke="var(--auto)" stroke-width="1.5" points="0,40 180,40 260,12 520,12 600,30 800,30 900,8 1100,8"/></svg></div>`;
+        heads+=`<div class="th" style="top:${y}px;height:${AH}px;background:var(--panel)"><span style="font-size:10px;color:var(--dim)">${i===1?"Mixer · Volume":"Filter · Cutoff"}</span></div>`;
+        y+=AH;
+      }
+    });
+    let ruler="";for(let b=0;b<32;b++)ruler+=`<span style="left:${4+b*ppb*4}px">${b*4+1}</span>`;
+    const mixer=st.mixer?`<div style="position:absolute;left:0;right:0;bottom:0;height:120px;background:var(--panel);border-top:1px solid var(--app);display:flex;gap:1px">${tracks.map(([n,c])=>strip(n,c,false)).join("")}<span class="tag" style="left:4px;top:4px">arrangement mixer · volume section 120 measured</span></div>`:"";
+    return `<div class="arr"><div class="ruler">${ruler}<div class="loopbar" style="left:${4+16*ppb}px;width:${8*ppb*4/2}px"></div></div><div class="hdrcap"></div>
+      <div class="lanes">${lanes}<div class="playhead" style="left:${4+21.5*ppb}px"></div>${mixer}
+      <span class="tag" style="left:6px;top:4px">main · arrangement · track lane 68 measured (steps of 17) ${st.auto?"· automation lane 51":""}</span></div>
+      <div class="heads" style="position:relative">${heads}<span class="tag" style="right:4px;top:4px">track headers, right · 210 est.</span></div></div>`;
+  }
+  function strip(n,c,main){
+    const col=main?"var(--fill)":colours[c];const lv=30+Math.floor(rnd()*60);
+    return `<div class="strip${main?" main":""}"><div class="meter"><i style="height:${lv}%"></i></div><div class="fader"><div class="knob" style="--a:${-40+rnd()*80}deg"></div><div class="mini on" style="width:auto;background:${col}">${n}</div><div style="display:flex;gap:2px"><div class="mini">S</div><div class="mini">●</div></div></div></div>`;
+  }
+  function session(){
+    seed=11;let cols="";
+    tracks.forEach(([n,c],i)=>{let s=`<div class="col"><div class="t" style="background:${colours[c]}">${n}</div>`;
+      for(let r=0;r<12;r++){const full=rnd()>0.45;s+=full?`<div class="slot full" style="background:${colours[c]}"><span class="tri"></span>${n} ${r+1}</div>`:`<div class="slot"><span class="tri" style="opacity:.4"></span></div>`;}
+      cols+=s+`</div>`;});
+    let m=`<div class="col main"><div class="t" style="background:var(--fill)">Main</div>`;for(let r=0;r<12;r++)m+=`<div class="slot"><span class="tri"></span>${r+1}</div>`;cols+=m+`</div>`;
+    seed=5;const mix=tracks.map(([n,c])=>strip(n,c,false)).join("")+strip("Main",0,true);
+    return `<div class="ses"><div class="grid">${cols}<span class="tag" style="left:6px;top:24px">main · session · strip 93 / main 103 measured</span></div><div class="mixer">${mix}<span class="tag" style="left:6px;top:4px">session mixer · volume section 120 measured · I/O, sends, returns on</span></div></div>`;
+  }
+  function devices(){
+    const devs=[["Instrument",360],["EQ",430],["Comp",300],["Delay",260],["Shaper",400]];
+    return `<div class="chain">${devs.map(([n,w],i)=>`<div class="dev" style="width:${w}px"><div class="dt"><span class="mini on">●</span>${n}</div><div class="db">${i===1?`<div class="disp"><svg viewBox="0 0 400 70" preserveAspectRatio="none" style="position:absolute;inset:0"><path d="M0 40 C80 40 100 18 150 22 S240 50 300 36 S360 28 400 30" fill="none" stroke="var(--accent)" stroke-width="2"/></svg></div>`:""}${["Freq","Gain","Q","Mix"].map(k=>`<div class="k"><div class="knob" style="--a:${(k.length*29)%120-60}deg"></div>${k}</div>`).join("")}</div></div>`).join("")}<span class="tag" style="left:6px;top:22px">detail · device_chain · 230 est. · min 72 → strip</span></div>`;
+  }
+  function clipEditor(){
+    seed=3;let notes="";for(let i=0;i<40;i++){const x=10+i*26+Math.floor(rnd()*6),y=8+Math.floor(rnd()*14)*9;notes+=`<div style="position:absolute;left:${x}px;top:${y}px;width:${18+Math.floor(rnd()*30)}px;height:8px;background:var(--accent);border:1px solid var(--onacc)"></div>`;}
+    let rows="";for(let r=0;r<18;r++){if([1,3,6,8,10].includes(r%12))rows+=`<div style="position:absolute;left:0;right:0;top:${r*9}px;height:9px;background:#0003"></div>`;if([0,2,4,5,7,9,11].includes(r%12))rows+=`<div style="position:absolute;left:0;width:3px;top:${r*9}px;height:9px;background:var(--scale);opacity:.7"></div>`;}
+    let vel="";for(let i=0;i<40;i++)vel+=`<div style="position:absolute;bottom:2px;left:${12+i*26}px;width:2px;height:${10+rnd()*26}px;background:var(--accent)"></div>`;
+    return `<div class="clipv"><div class="panels"><div class="row h" style="padding:0">Clip</div><div class="chip">Start 1.1.1</div><div class="chip">Loop ✓  4.0.0</div><div class="chip">Sig 4/4 · Groove none</div><div class="chip" style="background:var(--scale);color:var(--onacc)">Scale: C minor</div><div class="row h" style="padding:0">Notes · Transform · Generate</div><span class="tag" style="left:4px;bottom:4px">clip panels 210 est.</span></div>
+      <div class="pr"><div class="keys"></div><div class="notes">${rows}${notes}</div><div class="vel">${vel}<span class="tag" style="left:30px;top:2px">velocity lane 41 measured</span></div></div></div>`;
+  }
+  function render(){
+    $("#mainarea").innerHTML=st.main==="arr"?arrangement():session();
+    $("#right").className="right"+(st.main==="ses"?" session":"")+(st.stack?" stacked":"");
+    $("#ov").style.visibility=st.main==="ses"?"hidden":"";
+    $("#clipdetail").style.display=st.stack?"":"none";
+    if(st.stack){$("#clipdetail").innerHTML=clipEditor();$("#detailarea").innerHTML=devices();}
+    else $("#detailarea").innerHTML=st.detail==="dev"?devices():clipEditor();
+    $("#body").className="body"+(st.browser?"":" nobrowser");
+    $("#left").className="left"+(st.groove?" groove":"");
+    $("#groovearea").style.display=st.groove?"":"none";
+    ws.classList.toggle("show-measure",st.measure);
+    document.documentElement.dataset.theme=st.light?"light":"dark";
+    const p={main:st.main==="arr",main2:st.main==="ses",detail:st.detail==="dev"&&!st.stack,detail2:st.detail==="clip"&&!st.stack,stack:st.stack,browser:st.browser,groove:st.groove,mixer:st.mixer,auto:st.auto,measure:st.measure,theme:st.light};
+    document.querySelectorAll(".controls button").forEach(b=>b.setAttribute("aria-pressed",p[b.dataset.k]?"true":"false"));
+    fit();
+  }
+  document.querySelectorAll(".controls button").forEach(b=>b.onclick=()=>{
+    const k=b.dataset.k;
+    if(k==="main")st.main="arr";else if(k==="main2")st.main="ses";
+    else if(k==="detail"){st.detail="dev";st.stack=false}else if(k==="detail2"){st.detail="clip";st.stack=false}
+    else if(k==="theme")st.light=!st.light;else st[k]=!st[k];
+    render();
+  });
+  addEventListener("keydown",e=>{if(e.key==="Tab"&&!e.metaKey){e.preventDefault();if(e.shiftKey){st.detail=st.detail==="dev"?"clip":"dev";st.stack=false}else st.main=st.main==="arr"?"ses":"arr";render();}});
+  // palette cards
+  const ladder=[["inset",8,"#16181a"],["well",11,"#1c1e20"],["app",14,"#222426"],["desk",17,"#282a2d"],["panel",23,"#35373a"],["detail",26,"#3c3e40"],["raised",30,"#45474a"],["fill",40,"#5c5f61"],["dim",49,"#727578"],["loop",60,"#8e9194"],["text",74,"#b4b6b9"]];
+  const studio=[["inset",8,"#161719"],["app",11,"#1c1d1f"],["panel",16,"#26272a"],["raised",20,"#303135"],["hover",25,"#3a3b40"],["dim",46,"#6b6c71"],["text2",68,"#a4a5a8"],["text",91,"#e6e6e3"]];
+  const lad=(a)=>a.map(([n,L,h])=>`<div style="background:${h};color:${L>50?"#111":"#ddd"}">${n}<br>L*${L}</div>`).join("");
+  $("#ladder").innerHTML=lad(ladder);$("#ladderStudio").innerHTML=lad(studio);
+  const roles=[["SurfaceArea","bg.app","#222426"],["SurfaceBackground","surface.panel","#35373a"],["DetailViewBackground","surface.detail","#3c3e40"],["ControlForeground","text.primary","#b4b6b9"],["ChosenDefault","accent","#f2a33a"],["RangeDefault","accent.alt","#4cc2d6"],["ChosenPlay","state.play","#62d26f"],["ChosenRecord","state.record","#ff4b4b"],["ChosenPreListen","state.cue","#5b7fd6"],["AutomationColor","automation","#e5484d"],["Modulation","modulation","#4cc2d6"],["ScaleAwareness","scale.highlight","#b58cff"]];
+  $("#roles").innerHTML=`<tr><th>Live role (vocabulary)</th><th>3DAW token</th></tr>`+roles.map(([r,t,h])=>`<tr><td><code>${r}</code></td><td><span class="sw" style="background:${h}"></span><code>${t}</code></td></tr>`).join("");
+  render();
+})();
+</script>
+</body>
+</html>
