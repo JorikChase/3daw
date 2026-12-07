@@ -116,6 +116,7 @@ fn assetsDir(io: Io, arena: std.mem.Allocator, root: []const u8) ![:0]const u8 {
 fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const u8, port: u16, audio: bool, opt: RunOptions) !void {
     log.open(io, null) catch |e| std.debug.print("3DAW: no log file ({t})\n", .{e});
     defer log.close();
+    defer if (log.shuttingDown()) log.endShutdown(); // after app.destroy: the last line of a clean run
     log.installCrashHandler();
     var vb: [32]u8 = undefined;
     std.log.info("3DAW {s} starting; macOS {s}; pid {d}", .{ app_mod.build_id, log.macosVersion(&vb), std.c.getpid() });
@@ -163,9 +164,13 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
 
     var stats: FrameStats = .{};
     var next = Io.Timestamp.now(io, .awake).nanoseconds;
+    var reason: []const u8 = "signal";
     while (!quit.load(.acquire)) {
         if (app.win) |w| {
-            if (w.shouldClose()) break;
+            if (w.shouldClose()) {
+                reason = "window closed";
+                break;
+            }
             w.waitFrame(); // display-paced
         } else {
             next += frame_ns;
@@ -180,7 +185,8 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
 
     // Shutdown: Server.stop waits for open connections, which may wait on a job, so keep
     // servicing the mailbox until it returns.
-    std.debug.print("\n3DAW: shutting down\n", .{});
+    // Once only (log.beginShutdown), and logged to the file as well as stderr.
+    if (!log.beginShutdown(reason)) return;
     var stopped: std.atomic.Value(bool) = .init(false);
     const t = try std.Thread.spawn(.{}, stopServer, .{ srv, &stopped });
     while (!stopped.load(.acquire)) {
@@ -189,6 +195,7 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
     }
     t.join();
     if (disc) |*d| d.remove(io);
+    // app.destroy (deferred above) runs next; the final line goes out after it, before log.close
 }
 
 fn stopServer(srv: *mcp.Server, done: *std.atomic.Value(bool)) void {
