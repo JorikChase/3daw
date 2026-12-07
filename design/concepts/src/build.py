@@ -324,7 +324,10 @@ def themes_page():
 
 
 def main():
-    for i, (key, d) in enumerate(DIRECTIONS.items()):
+    # rev 3: the Raw/Signal/Instrument take boards were superseded by the three looks
+    # (build_looks.py); pass --takes to regenerate them anyway. The theme board stays.
+    import sys
+    for i, (key, d) in enumerate(DIRECTIONS.items() if "--takes" in sys.argv else []):
         direction = {k: d[k] for k in ("name", "themes", "tools", "style", "shaperLane", "codes")}
         direction["meter"] = METER
         direction["swatchKeys"] = SWATCH_KEYS
