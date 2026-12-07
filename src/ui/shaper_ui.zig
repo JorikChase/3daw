@@ -284,7 +284,7 @@ fn drawCurveConsole(v: *const View, e: *draw.Emitter, L: Layout, o: Origin, vis:
     }
     const area = Rect{ .x = vis.x, .y = o.area.y, .w = vis.w, .h = o.area.h };
     const cell = t.look.viz.cell;
-    if (area.h >= cell[1] * 3) prim.plotDraw(e, area, h, tk.withAlpha(color, 150), .{ .mode = .cells, .cell = .{ cell[0], @max(3, @min(cell[1], area.h / 8)) }, .fill = 0.06 }, clip);
+    if (area.h >= cell[1] * 3) prim.plotDraw(e, area, h, tk.withAlpha(color, 95), .{ .mode = .cells, .cell = .{ cell[0], @max(3, @min(cell[1], area.h / 8)) }, .fill = 0.06 }, clip);
     prim.plotDraw(e, area, h, t.text_primary, .{ .mode = if (area.h >= 40) .dots else .line, .cell = .{ cell[0] * 0.75, 0 }, .width = if (area.h >= 40) t.look.viz.curve_width else 1.2, .glow = t.look.glowOf(4) }, clip);
 }
 
