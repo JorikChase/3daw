@@ -95,6 +95,25 @@ fn board(e: *draw.Emitter) void {
     prim.ledBar(e, .{ .x = 600, .y = 410, .w = 12, .h = 120 }, 0.5, lime, .{ .cell = 4, .gap = 2, .off = tk.withAlpha(lime, 30) }, full, null);
 }
 
+/// D78 Alien Studio: orbs (aero, alien, flat, strata, two liquids) and the Aero materials.
+const sky = tk.rgba(60, 120, 180, 255);
+const wave = [_]f32{ 0, 0.6, 0, -0.6, 0, 0.6, 0, -0.6 };
+const st = [_]prim.Stratum{ .{ .color = tk.rgba(255, 40, 40, 255), .frac = 0.3 }, .{ .color = tk.rgba(40, 255, 80, 255), .frac = 0.3 }, .{ .color = tk.rgba(60, 120, 255, 255), .frac = 0.3 } };
+fn aeroBoard(e: *draw.Emitter) void {
+    const full = Rect{ .w = W, .h = H };
+    e.rect(full, sky, 0, full);
+    prim.orb(e, 100, 110, 70, cyan, .{ .level = 0.5, .wave = &wave, .bubbles = 0.4, .swirl = 0.5, .core = tk.withAlpha(lime, 200) }, full);
+    prim.orb(e, 280, 110, 70, lime, .{ .look = .alien, .level = 0.6, .glow = 8 }, full);
+    prim.orb(e, 460, 110, 70, cyan, .{ .look = .flat, .level = 0.3 }, full);
+    prim.orb(e, 640, 110, 70, white, .{ .level = 0.9, .strata = &st }, full);
+    prim.orb(e, 810, 110, 70, cyan, .{ .level = 0.7, .col2 = magenta, .mix = 0.5, .swirl = 0.8 }, full);
+    // materials
+    prim.shape(e, .{ .x = 30, .y = 260, .w = 180, .h = 120 }, tk.rgba(0, 0, 0, 120), .{ .corner = @splat(.round), .size = @splat(12), .material = .shadow, .glow = 14 }, full);
+    prim.shape(e, .{ .x = 30, .y = 250, .w = 180, .h = 120 }, tk.rgba(30, 127, 192, 140), .{ .corner = @splat(.round), .size = @splat(12), .material = .glass, .mat = 1 }, full);
+    prim.shape(e, .{ .x = 250, .y = 280, .w = 160, .h = 40 }, tk.rgba(47, 176, 80, 255), .{ .corner = @splat(.round), .size = @splat(20), .material = .gel, .mat = 1 }, full);
+    prim.shape(e, .{ .x = 450, .y = 250, .w = 120, .h = 120 }, cyan, .{ .corner = @splat(.round), .size = @splat(60), .material = .bubble, .mat = 1 }, full);
+}
+
 /// A busy Console EQ editor: 96×30 cell spectrum, 6 band curves + a glowing sum, 6 dials with
 /// 31 ticks, frames, a 7-seg readout; then the same element count as plain rects.
 fn busy(e: *draw.Emitter, rects_only: bool) void {
@@ -184,6 +203,53 @@ pub fn main(init: std.process.Init) !void {
     isLit(im, "seg7 '8': top segment", 480 + 15.6, 443, 150);
     isLit(im, "LED bar: bottom cell lit", 606, 527, 100);
     between(im, "LED bar: top cell dim", 606, 413, 0, 60);
+
+    // D78 Alien Studio board
+    {
+        pd.reset();
+        e.n = 0;
+        aeroBoard(&e);
+        const ai = try win.renderList(gpa, inst[0..e.n], pd.slice(), .{ 0, 0, 0, 1 });
+        defer gpa.free(ai.rgba);
+        const a = Img{ .rgba = ai.rgba, .w = ai.w, .h = ai.h, .s = s };
+        std.debug.print("alien studio: orbs + aero materials\n", .{});
+        const liq = a.at(100, 150);
+        expect("orb: under the surface = liquid (cyan)", liq[1] > 150 and liq[2] > 150 and liq[0] < liq[1], liq);
+        const air = a.at(100, 70);
+        expect("orb: above the surface ≠ liquid", @abs(lum(air) - lum(liq)) > 15 or air[0] > liq[0] + 20, air);
+        expect("orb: outside the disc = backdrop", @abs(lum(a.at(100, 185)) - lum(.{ 60, 120, 180, 255 })) < 12, a.at(100, 185));
+        const alien_in = a.at(280, 80);
+        expect("alien orb: empty part dark", lum(alien_in) < lum(.{ 60, 120, 180, 255 }), alien_in);
+        const alien_glow = a.at(280 + 74, 110);
+        expect("alien orb: rim glow outside the disc", alien_glow[1] > 120, alien_glow);
+        between(a, "flat orb: liquid at the bottom", 460, 165, 100, 255);
+        const fl = a.at(460, 80);
+        expect("flat orb: empty part flat dark", lum(fl) < 60, fl);
+        const s0 = a.at(640, 170);
+        expect("strata: bottom layer red", s0[0] > s0[1] and s0[0] > s0[2], s0);
+        const s1 = a.at(640, 120);
+        expect("strata: middle layer green", s1[1] > s1[0] and s1[1] > s1[2], s1);
+        const sh = a.at(120, 380);
+        expect("shadow: under the glass, darker than the sky", lum(sh) < lum(.{ 60, 120, 180, 255 }) - 4, sh);
+        expect("glass: top brighter than bottom", lum(a.at(120, 262)) > lum(a.at(120, 360)) + 10, a.at(120, 262));
+        expect("gel: highlight brighter than the base", lum(a.at(330, 290)) > lum(a.at(330, 315)) + 10, a.at(330, 290));
+        expect("bubble: centre clearer than the rim", lum(a.at(510, 310)) < lum(a.at(452, 310)) + 40 and a.at(510, 310)[0] < 200, a.at(510, 310));
+        const ap = try ui.png.encodeRgba(gpa, ai.w, ai.h, ai.rgba);
+        defer gpa.free(ap);
+        std.Io.Dir.cwd().createDirPath(io, "docs/alien-studio") catch {};
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = "docs/alien-studio/orb-primitives.png", .data = ap });
+        // cost: 40 orbs (a browser of sample orbs) + 30 at 60 pt (a garden)
+        pd.reset();
+        e.n = 0;
+        for (0..40) |k| prim.orb(&e, 30 + @as(f32, @floatFromInt(k % 10)) * 85, 40 + @as(f32, @floatFromInt(k / 10)) * 80, 32, cyan, .{ .level = 0.6, .bubbles = 0.3, .swirl = 0.4, .wave = &wave, .strata = &st, .time = 1.3 }, .{ .w = W, .h = H });
+        const ms40 = win.benchList(inst[0..e.n], pd.slice(), 200);
+        std.debug.print("  {s:<34} {d:>6} instances  {d:.3} ms/frame\n", .{ "40 sample orbs (32 pt, strata+wave)", e.n, ms40 });
+        pd.reset();
+        e.n = 0;
+        for (0..30) |k| prim.orb(&e, 60 + @as(f32, @floatFromInt(k % 7)) * 120, 60 + @as(f32, @floatFromInt(k / 7)) * 120, 60, lime, .{ .level = 0.6, .bubbles = 0.3, .swirl = 0.6, .time = 2 }, .{ .w = W, .h = H });
+        const ms30 = win.benchList(inst[0..e.n], pd.slice(), 200);
+        std.debug.print("  {s:<34} {d:>6} instances  {d:.3} ms/frame\n", .{ "30 garden orbs (60 pt)", e.n, ms30 });
+    }
 
     // board PNG for docs/theme
     const png = try ui.png.encodeRgba(gpa, img.w, img.h, img.rgba);

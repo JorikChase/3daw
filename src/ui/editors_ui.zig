@@ -111,6 +111,16 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
         .session => session(v, e, p, i, r),
         .mixer => mixer(v, e, p, i, r),
         .tool => tool(v, e, L, p, i, r),
+        .organism => {
+            const b = header(v, e, i, r, "grow a sound");
+            bodyBg(v, e, i, b);
+            @import("aero_ui.zig").drawOrganism(v, e, p, i, b);
+        },
+        .orbs => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            @import("aero_ui.zig").drawOrbs(v, e, p, i, b);
+        },
         .groove_pool => {
             const b = header(v, e, i, r, "");
             bodyBg(v, e, i, b);

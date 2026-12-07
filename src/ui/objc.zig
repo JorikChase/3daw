@@ -41,6 +41,13 @@ pub fn msg(comptime R: type, obj: id, sel_name: [*:0]const u8, args: anytype) R 
     };
 }
 
+/// D65: System Settings › Accessibility › Display › Reduce motion.
+pub fn reduceMotion() bool {
+    const ws = msg(id, cls("NSWorkspace"), "sharedWorkspace", .{});
+    if (ws == null) return false;
+    return msg(bool, ws, "accessibilityDisplayShouldReduceMotion", .{});
+}
+
 pub fn nsString(s: [*:0]const u8) id {
     return msg(id, cls("NSString"), "stringWithUTF8String:", .{s});
 }

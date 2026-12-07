@@ -1,0 +1,38 @@
+// 3DAW workspace preset: "Alien Studio" (D65/D78): sound design for grown synth sounds, samples and voices.
+// Design: design/concepts/alien-studio/ (boards 2, 3, 7), docs/alien-studio/README.md §3.
+// `look` switches the whole UI to the Alien Studio theme while this tab is active (the theme that
+// was on before comes back when you leave). Schema: src/ui/workspace.zig.
+.{
+    .schema = "3daw.workspace/1",
+    .id = "alien_studio",
+    .label = "Alien Studio",
+    .provenance = "Ours (D65/D78): organism editor (grow a synth sound from its instrument plug-in), sample orbs, Tune as a tool area; arrangement and devices stay available.",
+    .reference_window = .{ 1440, 900 },
+    .look = "alien-studio",
+    .root = .{ .id = "window", .kind = .column, .children = .{
+        .{ .id = "control_bar", .kind = .bar, .size = 40, .editor = "control_bar", .source = "ours" },
+        .{ .id = "body", .kind = .row, .children = .{
+            .{ .id = "left", .kind = .column, .size = 250, .min = 180, .collapse = .hide, .toggle = "view.browser", .source = "ours", .children = .{
+                .{ .id = "browser", .kind = .area, .editor = "browser", .source = "ours" },
+                .{ .id = "orbs", .kind = .area, .size = 330, .min = 120, .editor = "orbs", .source = "ours" },
+            } },
+            .{ .id = "centre", .kind = .column, .children = .{
+                .{ .id = "organism", .kind = .area, .ratio = 0.56, .min = 200, .editor = "organism", .source = "ours" },
+                .{ .id = "main", .kind = .area, .min = 48, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .toggle = "view.main.swap" },
+                .{ .id = "detail", .kind = .area, .size = 194, .min = 72, .collapse = .strip, .editor = "device_chain", .alt_editors = .{ "device_chain", "clip" }, .toggle = "view.detail.swap", .source = "ours" },
+            } },
+            .{ .id = "right", .kind = .column, .size = 360, .min = 220, .collapse = .hide, .toggle = "view.right", .source = "ours", .children = .{
+                .{ .id = "voice", .kind = .area, .editor = "tool", .source = "ours" },
+            } },
+        } },
+        .{ .id = "status_bar", .kind = .bar, .size = 22, .editor = "status_bar", .source = "ours" },
+    } },
+    .toggles = .{
+        .{ .action = "view.main.swap", .mac = "Tab", .win = "Tab", .kind = .swap, .target = "main" },
+        .{ .action = "view.detail.swap", .mac = "Shift+Tab", .win = "Shift+Tab", .kind = .swap, .target = "detail" },
+        .{ .action = "view.browser", .mac = "Cmd+Opt+B", .win = "Ctrl+Alt+B", .target = "left" },
+        .{ .action = "view.right", .mac = "Cmd+Opt+T", .win = "Ctrl+Alt+T", .target = "right" },
+        .{ .action = "area.maximize", .mac = "Cmd+Shift+M", .kind = .mode },
+    },
+    .focus_order = .{ "control_bar", "organism", "main", "detail", "browser", "orbs", "voice", "status_bar" },
+}

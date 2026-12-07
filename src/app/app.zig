@@ -2064,6 +2064,9 @@ pub const App = struct {
             },
             .copy_text => |x| if (app.win) |w| w.copyToClipboard(x.text),
             .toggle_theme => app.toggleLook(),
+            .set_look => |x| if (app.win) |w| {
+                w.setTheme(x.id) catch |e| app.say("Theme {s}: {s}", .{ x.id, @errorName(e) });
+            },
             // Plugins and collaboration arrive in phase B part 2.
             .param_gesture => |x| app.paramTouch(x.addr, x.value, switch (x.gesture) {
                 .begin => .begin,

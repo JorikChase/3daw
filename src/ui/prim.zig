@@ -14,6 +14,8 @@
 //!   shape: 8-15 corner kinds (2 bits per corner TL TR BR BL), 16-23 glow px, 24-27 material
 //!   plot:  8-11 mode, 12 no-line, 16-23 glow px
 //!   arc:   8 round caps, 16-23 glow px
+//!   orb:   8-9 style (aero, alien, flat), 10 strata, 11 waveform, 16-23 glow px; aux floats in the
+//!          plot buffer (see `orb`)
 //!   audio bodies: 8 dot columns (pitch in `radius`)
 const std = @import("std");
 const draw = @import("draw.zig");
@@ -23,7 +25,21 @@ const Rect = draw.Rect;
 const Emitter = draw.Emitter;
 
 pub const Corner = enum(u2) { square = 0, round = 1, chamfer = 2 };
-pub const Material = enum(u4) { flat = 0, gradient = 1, scan = 2, dots = 3, grid = 4 };
+pub const Material = enum(u4) {
+    flat = 0,
+    gradient = 1,
+    scan = 2,
+    dots = 3,
+    grid = 4,
+    /// D78 Aero glass: translucent, bright top, sheen band, white rim light.
+    glass = 5,
+    /// D78 gel capsule: glossy gradient, highlight capsule, bottom inner light.
+    gel = 6,
+    /// D78 bubble: sphere shading (specular spot, bright rim, clear centre).
+    bubble = 7,
+    /// D78 soft drop shadow over the glow radius (no fill rim).
+    shadow = 8,
+};
 
 pub const ShapeStyle = struct {
     /// TL, TR, BR, BL.
@@ -480,4 +496,117 @@ test "arc packs angles, thickness and tick step" {
     try std.testing.expectEqual(@as(f32, 40), i.radius);
     try std.testing.expectEqual(@as(f32, 6), i.uv[2]);
     try std.testing.expectApproxEqAbs(@as(f32, 0.1), i.uv[3], 1e-6);
+}
+
+// ------------------------------------------------------------------ D78 orb
+
+pub const OrbLook = enum(u2) { aero = 0, alien = 1, flat = 2 };
+
+pub const OrbStyle = struct {
+    look: OrbLook = .aero,
+    /// Fill level 0..1 (bottom → top).
+    level: f32 = 0.5,
+    /// Surface tilt, radians (slosh / pan).
+    tilt: f32 = 0,
+    /// Animation clock (seconds); constant = still (reduced motion).
+    time: f32 = 0,
+    /// Swirl / modulation 0..1.
+    swirl: f32 = 0,
+    /// Bubble density 0..1 (transients / notes).
+    bubbles: f32 = 0,
+    /// Idle swell amplitude (fraction of the radius).
+    swell: f32 = 0.035,
+    /// Core glow (pitch class); alpha = strength.
+    core: ?tk.Rgba = null,
+    /// Second liquid and how far it has mixed in (A ↔ B morph), 0 = none.
+    col2: ?tk.Rgba = null,
+    mix: f32 = 0,
+    /// Live waveform on the surface, −1..1 (up to 64 samples).
+    wave: []const f32 = &.{},
+    /// Spectral strata bottom-up: colour + fraction of the height (up to 8).
+    strata: []const Stratum = &.{},
+    /// Outer glow (alien rim), points.
+    glow: f32 = 0,
+};
+pub const Stratum = struct { color: tk.Rgba, frac: f32 };
+
+fn rgbF(c: tk.Rgba) [4]f32 {
+    return .{
+        @as(f32, @floatFromInt(c & 0xff)) / 255,
+        @as(f32, @floatFromInt((c >> 8) & 0xff)) / 255,
+        @as(f32, @floatFromInt((c >> 16) & 0xff)) / 255,
+        @as(f32, @floatFromInt((c >> 24) & 0xff)) / 255,
+    };
+}
+
+/// Aux float count of an orb in the plot buffer.
+pub fn orbAuxLen(st: OrbStyle) usize {
+    return 12 + @min(st.wave.len, 64) + 4 * @min(st.strata.len, 8);
+}
+
+/// A liquid orb centred at (cx, cy), radius `r` points (one instance; aux data rides in the
+/// plot buffer: core rgba, second liquid rgb + mix, swell, wave count, strata count, then the
+/// samples and strata). Without a plot buffer the orb still draws, with one plain liquid.
+pub fn orb(e: *Emitter, cx: f32, cy: f32, r: f32, color: tk.Rgba, st: OrbStyle, clip: Rect) void {
+    if (r <= 0) return;
+    const g = glowPx(e, st.glow);
+    const nw = @min(st.wave.len, 64);
+    const ns = @min(st.strata.len, 8);
+    var off: f32 = 0;
+    if (e.plot_data) |pd| if (pd.alloc(orbAuxLen(st))) |a| {
+        const b = a.s;
+        const core = if (st.core) |c| rgbF(c) else [4]f32{ 0, 0, 0, 0 };
+        const c2 = rgbF(st.col2 orelse color);
+        b[0] = core[0];
+        b[1] = core[1];
+        b[2] = core[2];
+        b[3] = core[3];
+        b[4] = c2[0];
+        b[5] = c2[1];
+        b[6] = c2[2];
+        b[7] = if (st.col2 != null) std.math.clamp(st.mix, 0, 1) else 0;
+        b[8] = st.swell;
+        b[9] = @floatFromInt(nw);
+        b[10] = @floatFromInt(ns);
+        b[11] = 0;
+        for (st.wave[0..nw], 0..) |w, i| b[12 + i] = std.math.clamp(w, -1, 1);
+        for (st.strata[0..ns], 0..) |s, i| {
+            const c = rgbF(s.color);
+            const o = 12 + nw + 4 * i;
+            b[o] = c[0];
+            b[o + 1] = c[1];
+            b[o + 2] = c[2];
+            b[o + 3] = s.frac;
+        }
+        off = @floatFromInt(a.off);
+    };
+    const flags: u32 = @as(u32, @intFromEnum(st.look)) << 8 | @as(u32, @intFromBool(ns > 0)) << 10 | @as(u32, @intFromBool(nw > 1)) << 11 | g << 16;
+    const gp = @as(f32, @floatFromInt(g)) / e.s;
+    e.push(.{
+        .rect = .{ (cx - r - gp) * e.s, (cy - r - gp) * e.s, 2 * (r + gp) * e.s, 2 * (r + gp) * e.s },
+        .uv = .{ std.math.clamp(st.level, 0, 1), st.tilt, st.time, std.math.clamp(st.swirl, 0, 1) },
+        .clip = e.px(clip),
+        .color = color,
+        .kind = @intFromEnum(draw.Kind.orb) | flags,
+        .radius = off,
+        .extra = std.math.clamp(st.bubbles, 0, 1),
+    });
+}
+
+test "orb: one instance, aux floats in the plot buffer" {
+    var inst: [4]draw.Instance = undefined;
+    var buf: [256]f32 = undefined;
+    var pd = draw.PlotData{ .buf = &buf };
+    var e = Emitter{ .out = &inst, .s = 2, .plot_data = &pd };
+    const w = [_]f32{ 0, 0.5, -0.5, 1 };
+    const sv = [_]Stratum{ .{ .color = tk.parseHex("#ff0000"), .frac = 0.3 }, .{ .color = tk.parseHex("#00ff00"), .frac = 0.7 } };
+    orb(&e, 50, 50, 20, tk.parseHex("#2fe6d6"), .{ .level = 0.6, .wave = &w, .strata = &sv, .look = .alien }, .{ .w = 200, .h = 200 });
+    try std.testing.expectEqual(@as(usize, 1), e.n);
+    try std.testing.expectEqual(draw.Kind.orb, draw.kindOf(inst[0].kind));
+    try std.testing.expectEqual(@as(u32, 1), (inst[0].kind >> 8) & 3);
+    try std.testing.expect((inst[0].kind >> 10) & 1 == 1 and (inst[0].kind >> 11) & 1 == 1);
+    try std.testing.expectEqual(@as(usize, 12 + 4 + 8), pd.n);
+    try std.testing.expectEqual(@as(f32, 4), buf[9]);
+    try std.testing.expectEqual(@as(f32, 0.7), buf[12 + 4 + 4 + 3]);
+    try std.testing.expectEqual(@as(f32, 0.6), inst[0].uv[0]);
 }
