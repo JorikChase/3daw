@@ -306,6 +306,13 @@ pub fn fitPrefix(e: *const draw.Emitter, face: draw.Face, s: []const u8, max_w: 
     return s[0..last];
 }
 
+/// Value drags read both axes (UX audit F6): right or up raises the value, left or down lowers
+/// it. The header gain/pan bars looked horizontal but Live's habit (A4) is vertical drag, and
+/// tempo was vertical only; now either gesture works on each.
+pub fn dragDelta(x0: f32, y0: f32, x: f32, y: f32) f32 {
+    return (x - x0) + (y0 - y);
+}
+
 pub const HeaderParts = struct { row: Rect, name: Rect, mute: Rect, solo: Rect, arm: Rect, gain: Rect, pan: Rect, meter: Rect };
 
 /// Parts of a track header `hw` wide (the user can drag the column, D27).
@@ -407,10 +414,10 @@ fn modeBadge(m: core.ViewMode) []const u8 {
 
 const Drag = union(enum) {
     none,
-    tempo: struct { y0: f32, bpm0: f64, last: f64 },
-    gain: struct { track: Id, x0: f32, db0: f32, w: f32 },
+    tempo: struct { x0: f32 = 0, y0: f32, bpm0: f64, last: f64 },
+    gain: struct { track: Id, x0: f32, y0: f32 = 0, db0: f32, w: f32 },
     send: struct { track: Id, ret: Id, x0: f32, db0: f32, w: f32, pre: bool },
-    pan: struct { track: Id, x0: f32, p0: f32, w: f32 },
+    pan: struct { track: Id, x0: f32, y0: f32 = 0, p0: f32, w: f32 },
     clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
     trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: u64, sr: f64, last: Tick },
     trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, max_len: Tick, last: Tick },
@@ -1018,7 +1025,7 @@ pub const View = struct {
             .stop => v.req(.{ .transport = .stop }),
             .record => v.req(.{ .transport = .record }),
             .loop_toggle => v.req(.{ .transport = .toggle_loop }),
-            .tempo => v.drag = .{ .tempo = .{ .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
+            .tempo => v.drag = .{ .tempo = .{ .x0 = x, .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
             .ruler => zoom.rulerDown(v, L, p, x, y, clicks), // click locates on release, drag zooms
             .pr_ruler => zoom.prRulerDown(v, L, p, x, y, clicks),
             .position => {},
@@ -1039,7 +1046,7 @@ pub const View = struct {
                     v.edit(.{ .set_track_gain = .{ .track = id, .db = 0 } }, 0);
                 } else {
                     const r = headerParts(v.trackRow(L, i), L.headers.w).gain;
-                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = r.w } };
+                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .y0 = y, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = r.w } };
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_gain }, pui.fromReal(.gain_db, p.tracks.items[i].gain_db));
                 }
             },
@@ -1049,7 +1056,7 @@ pub const View = struct {
                     v.edit(.{ .set_track_pan = .{ .track = id, .pan = 0 } }, 0);
                 } else {
                     const r = headerParts(v.trackRow(L, i), L.headers.w).pan;
-                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .p0 = p.tracks.items[i].pan, .w = r.w } };
+                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .y0 = y, .p0 = p.tracks.items[i].pan, .w = r.w } };
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_pan }, pui.fromReal(.pan, p.tracks.items[i].pan));
                 }
             },
@@ -1154,7 +1161,7 @@ pub const View = struct {
             .none => {},
             .tempo => |*d| {
                 const step: f64 = if (mods.shift) 0.05 else 0.5;
-                const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, d.y0 - y) * step) * 100) / 100, 20, 999);
+                const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, dragDelta(d.x0, d.y0, x, y)) * step) * 100) / 100, 20, 999);
                 if (bpm != d.last) {
                     d.last = bpm;
                     v.edit(.{ .set_tempo = .{ .bpm = bpm } }, v.dragKey(1, 0));
@@ -1162,14 +1169,14 @@ pub const View = struct {
             },
             .gain => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const db = std.math.clamp(d.db0 + (x - d.x0) / d.w * (gain_max - gain_min) * k, gain_min, gain_max);
+                const db = std.math.clamp(d.db0 + dragDelta(d.x0, d.y0, x, y) / d.w * (gain_max - gain_min) * k, gain_min, gain_max);
                 v.edit(.{ .set_track_gain = .{ .track = d.track, .db = @round(db * 10) / 10 } }, v.dragKey(2, d.track));
                 v.gestureChange(pui.fromReal(.gain_db, @round(db * 10) / 10));
             },
             .send => |d| mixer.dragSend(v, d, x, mods),
             .pan => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const pan = std.math.clamp(d.p0 + (x - d.x0) / d.w * 2 * k, -1, 1);
+                const pan = std.math.clamp(d.p0 + dragDelta(d.x0, d.y0, x, y) / d.w * 2 * k, -1, 1);
                 v.edit(.{ .set_track_pan = .{ .track = d.track, .pan = @round(pan * 100) / 100 } }, v.dragKey(3, d.track));
                 v.gestureChange(pui.fromReal(.pan, @round(pan * 100) / 100));
             },
@@ -1952,7 +1959,7 @@ pub const View = struct {
             const toggles = [_]struct { []const u8, []const u8, bool, Rect }{ .{ "mute", "Mute", tr.mute, H.mute }, .{ "solo", "Solo", tr.solo, H.solo }, .{ "arm", "Arm", tr.arm, H.arm } };
             for (toggles) |tg| try put(w, &first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ hid, tg[0] }), .parent = hid, .role = "toggle", .name = tg[1], .rect = tg[3], .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{tg[2]}), .actions = "[\"click\"]" });
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
-            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "knob", .name = "Pan", .rect = H.pan, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "slider", .name = "Pan", .rect = H.pan, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
             const m: T.Meter = if (i < s.meters.len) s.meters[i] else .{};
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.meter", .{hid}), .parent = hid, .role = "meter", .name = "Meter", .rect = H.meter, .visible = rv, .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ m.peak[0], m.peak[1] }) });
             for (tr.clips.items) |*c| {

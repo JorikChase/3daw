@@ -2744,3 +2744,24 @@ test "UX audit: ui_get_tree reports the pointer and its cursor (MCP can check cu
         try testing.expectEqualStrings(c[1], parsed.value.object.get("pointer").?.object.get("cursor").?.string);
     }
 }
+
+test "UX audit F6: header gain, pan and tempo follow a vertical drag as well as a horizontal one" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    const g = f.centre(.{ .gain = tr });
+    try drag(&f, g, .{ g[0], g[1] - 20 }, .{}); // up raises
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].gain_db > 0);
+    const pn = f.centre(.{ .pan = tr });
+    try drag(&f, pn, .{ pn[0], pn[1] + 10 }, .{}); // down = left
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].pan < 0);
+    const tp = f.centre(.tempo);
+    const bpm0 = f.p.tempo_bpm;
+    try drag(&f, tp, .{ tp[0] + 10, tp[1] }, .{}); // right raises
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tempo_bpm > bpm0);
+}
