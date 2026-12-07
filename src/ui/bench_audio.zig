@@ -172,4 +172,3 @@ pub fn synth(kind: usize, variant: u32, out: []f32, sr_u: u32) void {
     const g = 0.9 / peak;
     for (out) |*x| x.* *= g;
 }
-

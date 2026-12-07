@@ -40,6 +40,10 @@ const name_overrides = .{
     .{ "rename_midi_clip", "midi_clip_rename" },
     .{ "set_midi_clip_mute", "midi_clip_set_mute" },
     .{ "remove_midi_clip", "midi_clip_remove" },
+    // M4 stretch
+    .{ "add_warp_marker", "warp_marker_add" },
+    .{ "move_warp_marker", "warp_marker_move" },
+    .{ "remove_warp_marker", "warp_marker_remove" },
 };
 
 pub fn commandToolName(comptime field: []const u8) []const u8 {
@@ -653,6 +657,12 @@ test "M2 command tool names" {
         .{ "set_note_velocity", "note_set_velocity" },
         .{ "set_note_expression", "note_set_expression" },
         .{ "remove_note", "note_remove" },
+        // M4 stretch
+        .{ "set_clip_warp", "clip_set_warp" },
+        .{ "set_clip_pitch", "clip_set_pitch" },
+        .{ "add_warp_marker", "warp_marker_add" },
+        .{ "move_warp_marker", "warp_marker_move" },
+        .{ "remove_warp_marker", "warp_marker_remove" },
     };
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones

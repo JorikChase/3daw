@@ -41,11 +41,11 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, blob, midi_clip, note };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
 pub const project_skip: []const []const u8 = &.{ "tracks", "media", "next_id", "revision" };
-pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes" };
+pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
 fn inList(comptime list: []const []const u8, comptime name: []const u8) bool {
@@ -466,6 +466,17 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
         const g = try lane_g.getOrPutValue(a, t, .empty);
         try g.value_ptr.append(a, id);
     }
+    // M4 stretch: warp markers live on their clip's track and die with the clip
+    var marks: std.AutoHashMapUnmanaged(Id, Child) = .empty;
+    var mark_g: Group = .empty;
+    for (d.ents[@intFromEnum(Kind.warp_marker)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        const cl = clips.get(getId(&e.f, "clip")) orelse continue;
+        try marks.put(a, id, .{ .f = &e.f, .track = cl.track });
+        const g = try mark_g.getOrPutValue(a, cl.track, .empty);
+        try g.value_ptr.append(a, id);
+    }
 
     try p.tracks.ensureTotalCapacity(gpa, torder.len);
     for (torder) |tid| {
@@ -496,6 +507,13 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
             var l: P.Lane = .{ .id = lid };
             decode(P.Lane, &l, "", entity_skip, lanes.get(lid).?.f);
             tr.lanes.appendAssumeCapacity(l);
+        }
+        const wo = try ordered(a, d.lists.get(try listName(a, "warp_markers", tid)), if (mark_g.get(tid)) |g| g.items else &.{});
+        try tr.warp_markers.ensureTotalCapacity(gpa, wo.len);
+        for (wo) |id| {
+            var m: P.WarpMarker = .{ .id = id, .clip = P.none, .frame = 0, .tick = 0 };
+            decode(P.WarpMarker, &m, "", entity_skip, marks.get(id).?.f);
+            tr.warp_markers.appendAssumeCapacity(m);
         }
     }
     try materializeM3(gpa, a, d, &p, &tracks, side);
@@ -777,6 +795,7 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
     try childDiff(a, o, P.Route, "routes", .route, before, after);
     try childDiff(a, o, P.MidiClip, "midi_clips", .midi_clip, before, after);
     try childDiff(a, o, P.Note, "notes", .note, before, after);
+    try childDiff(a, o, P.WarpMarker, "warp_markers", .warp_marker, before, after);
 }
 
 /// Every project-level field, for seeding a fresh document.
@@ -830,6 +849,7 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
                 .route => if (p.findRoute(id)) |l| decode(P.Route, &p.tracks.items[l.track].routes.items[l.index], "", entity_skip, &one),
                 .midi_clip => if (P.findMidiClip(p, id)) |l| decode(P.MidiClip, &p.tracks.items[l.track].midi_clips.items[l.index], "", entity_skip, &one),
                 .note => if (P.findNote(p, id)) |l| decode(P.Note, &p.tracks.items[l.track].notes.items[l.index], "", entity_skip, &one),
+                .warp_marker => if (P.findWarpMarker(p, id)) |l| decode(P.WarpMarker, &p.tracks.items[l.track].warp_markers.items[l.index], "", entity_skip, &one),
                 .media, .blob => {},
             }
         },
@@ -879,6 +899,7 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (t.routes.items) |*r| try canonFields(a, &out, " route", r.id, try fieldsOf(a, P.Route, r, entity_skip, null));
         for (t.midi_clips.items) |*c| try canonFields(a, &out, " midi_clip", c.id, try fieldsOf(a, P.MidiClip, c, entity_skip, null));
         for (t.notes.items) |*x| try canonFields(a, &out, " note", x.id, try fieldsOf(a, P.Note, x, entity_skip, null));
+        for (t.warp_markers.items) |*x| try canonFields(a, &out, " warp_marker", x.id, try fieldsOf(a, P.WarpMarker, x, entity_skip, null));
     }
     return gpa.dupe(u8, out.items);
 }
@@ -960,6 +981,9 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "clip", "fade_in", Limit{ .int = .{ 0, max_i64 } } },
         .{ "clip", "fade_out", Limit{ .int = .{ 0, max_i64 } } },
         .{ "clip", "media", Limit{ .ref = .{ false, &.{"media_id"} } } },
+        .{ "clip", "warp.transpose", Limit{ .int = .{ -48, 48 } } },
+        .{ "clip", "warp.detune", Limit{ .float = .{ -50, 50, 0 } } },
+        .{ "warp_marker", "clip", Limit{ .ref = .{ false, &.{"clip"} } } },
         .{ "device", "eq#.freq_hz", Limit{ .float = .{ 10, 30_000, 0 } } },
         .{ "device", "eq#.gain_db", Limit{ .float = .{ -30, 30, 0 } } },
         .{ "device", "eq#.q", Limit{ .float = .{ 0.01, 40, 1 } } },
@@ -1057,6 +1081,7 @@ pub fn rules(gpa: Allocator) ![]u8 {
         Spec{ "route", P.Route, entity_skip, true },
         Spec{ "midi_clip", P.MidiClip, entity_skip, true },
         Spec{ "note", P.Note, entity_skip, true },
+        Spec{ "warp_marker", P.WarpMarker, entity_skip, true },
     };
     inline for (specs) |sp| {
         try w.begin(sp[0]);

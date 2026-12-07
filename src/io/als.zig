@@ -54,9 +54,20 @@ pub const Counts = struct {
     session_clips: usize = 0,
     take_lane_clips: usize = 0,
     disabled_clips: usize = 0,
-    /// Warped clips whose markers are not a straight line at the set tempo (imported unwarped).
+    /// Warped clips whose markers are not a straight line at the set tempo (M4 stretch: imported
+    /// warped and stretched like every warped clip; counted for comparison with older reports).
     warp_beyond_straight: usize = 0,
+    /// Clips with transpose/detune.
     pitched_clips: usize = 0,
+    /// M4 stretch: warped Live clips imported with warp on (markers, mode, transpose/detune).
+    warped_clips: usize = 0,
+    /// Warp markers created (one set per core clip, so looped clips count once per pass).
+    warp_markers: usize = 0,
+    /// Pitched clips that are not warped: their transpose/detune is dropped (no re-pitch of
+    /// unwarped clips yet).
+    pitched_unwarped: usize = 0,
+    /// Warped clips per Live warp mode: beats, tones, texture, re-pitch, complex, complex pro.
+    warp_modes: [6]usize = @splat(0),
     clips_with_fades: usize = 0,
     clip_envelopes: usize = 0,
     /// Clips (or loop passes) that start past the end of their sample, dropped.
@@ -346,6 +357,10 @@ const ClipX = struct {
     frames: u64 = 0,
     volume: f64 = 1,
     pitched: bool = false,
+    /// M4 stretch: Live `WarpMode` (0 beats … 6 complex pro), PitchCoarse (st), PitchFine (ct).
+    warp_mode: i64 = 0,
+    pitch_coarse: f64 = 0,
+    pitch_fine: f64 = 0,
     fades: bool = false,
     /// (seconds in the sample, beats in the clip)
     markers: std.ArrayList([2]f64) = .empty,
@@ -579,6 +594,9 @@ fn clipField(ar: std.mem.Allocator, c: *ClipX, s: []const []const u8, d: usize, 
         c.volume = fnum(val);
     } else if (eqPath(s, d, &.{"PitchCoarse"}) or eqPath(s, d, &.{"PitchFine"})) {
         if (fnum(val) != 0) c.pitched = true;
+        if (eqPath(s, d, &.{"PitchCoarse"})) c.pitch_coarse = fnum(val) else c.pitch_fine = fnum(val);
+    } else if (eqPath(s, d, &.{"WarpMode"})) {
+        c.warp_mode = inum(val);
     } else if (eqPath(s, d, &.{ "Fades", "FadeInLength" }) or eqPath(s, d, &.{ "Fades", "FadeOutLength" })) {
         if (fnum(val) != 0) c.fades = true;
     } else if (eqPath(s, d, &.{ "WarpMarkers", "WarpMarker" })) {
@@ -615,6 +633,30 @@ fn warpSec(m: []const [2]f64, beat: f64, k: f64) f64 {
     const b = m[i + 1];
     if (b[1] == a[1]) return a[0];
     return a[0] + (beat - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+}
+
+/// Inverse of `warpSec`: the clip beat at `sec` seconds in the sample.
+fn warpBeat(m: []const [2]f64, sec: f64, k: f64) f64 {
+    if (m.len == 0) return sec * k;
+    if (m.len == 1) return m[0][1] + (sec - m[0][0]) * k;
+    var i: usize = 0;
+    while (i + 2 < m.len and sec > m[i + 1][0]) i += 1;
+    const a = m[i];
+    const b = m[i + 1];
+    if (b[0] == a[0]) return a[1];
+    return a[1] + (sec - a[0]) * (b[1] - a[1]) / (b[0] - a[0]);
+}
+
+/// Live `WarpMode` → core (R10: 0 beats, 1 tones, 2 texture, 3 re-pitch, 4 complex, 6 complex pro).
+fn warpModeOf(v: i64) core.project.WarpMode {
+    return switch (v) {
+        1 => .tones,
+        2 => .texture,
+        3 => .repitch,
+        4 => .complex,
+        5, 6 => .complex_pro,
+        else => .beats,
+    };
 }
 
 fn straightWarp(m: []const [2]f64, k: f64) bool {
@@ -705,8 +747,8 @@ const Builder = struct {
         if (c.take_lane_clips > 0) try b.line("{d} take-lane clips skipped (the arrangement comp is imported)", .{c.take_lane_clips});
         if (c.disabled_clips > 0) try b.line("{d} deactivated clips skipped", .{c.disabled_clips});
         if (c.looped_clips > 0) try b.line("{d} looped clips unrolled into one clip per pass", .{c.looped_clips});
-        if (c.warp_beyond_straight > 0) try b.line("{d} clips warped beyond a straight 1:1 warp imported unwarped", .{c.warp_beyond_straight});
-        if (c.pitched_clips > 0) try b.line("{d} clips imported without their transpose/detune", .{c.pitched_clips});
+        if (c.warped_clips > 0) try b.line("{d} warped clips stretched to the set's tempo ({d} warp markers; {d} with bent warps)", .{ c.warped_clips, c.warp_markers, c.warp_beyond_straight });
+        if (c.pitched_unwarped > 0) try b.line("{d} unwarped clips imported without their transpose/detune", .{c.pitched_unwarped});
         if (c.clips_with_fades > 0) try b.line("{d} clip fades not imported", .{c.clips_with_fades});
         if (c.clips_outside_sample > 0) try b.line("{d} clip parts beyond the end of their sample dropped", .{c.clips_outside_sample});
         if (c.media_converted > 0) try b.line("{d} AIFF files converted to WAV", .{c.media_converted});
@@ -734,6 +776,11 @@ const Builder = struct {
                 continue;
             }
             if (c.pitched) counts.pitched_clips += 1;
+            if (c.pitched and !c.warped) counts.pitched_unwarped += 1;
+            if (c.warped) {
+                counts.warped_clips += 1;
+                counts.warp_modes[@intFromEnum(warpModeOf(c.warp_mode))] += 1;
+            }
             if (c.fades) counts.clips_with_fades += 1;
             const straight = !c.warped or straightWarp(c.markers.items, k);
             if (!straight) counts.warp_beyond_straight += 1;
@@ -745,7 +792,8 @@ const Builder = struct {
                     return if (cc.warped) warpSec(cc.markers.items, u, kk) else u;
                 }
             }.f;
-            const unitToBeats: f64 = if (c.warped and straight) 1 else if (c.warped) k * (warpSec(c.markers.items, 1, k) - warpSec(c.markers.items, 0, k)) else k;
+            // M4 stretch: warped clips import warped, so their content beats are timeline beats
+            const unitToBeats: f64 = if (c.warped) 1 else k;
 
             var pos = c.time;
             var remain = c.cur_end - c.cur_start;
@@ -810,8 +858,10 @@ const Builder = struct {
         var len = len0;
         var sec = sec0;
         if (sec < 0) { // the clip starts before its sample: start the core clip where sound starts
-            pos += -sec * k;
-            len -= -sec * k;
+            // warped: the beat where the sample starts, through the markers (M4 stretch)
+            const skip = if (c.warped) warpBeat(c.markers.items, 0, k) - warpBeat(c.markers.items, sec, k) else -sec * k;
+            pos += skip;
+            len -= skip;
             sec = 0;
         }
         const offset: u64 = @intFromFloat(@round(sec * mk.rate));
@@ -826,6 +876,42 @@ const Builder = struct {
         const gdb = linToDb(c.volume);
         if (gdb != 0) _ = try b.cmd(.{ .set_clip_gain = .{ .clip = id, .db = gdb } });
         b.report.counts.clips_created += 1;
+        if (c.warped) try b.warpClip(id, c, mk, k);
+    }
+
+    /// M4 stretch: markers (SecTime → source frame, BeatTime → content tick), mode, pitch.
+    fn warpClip(b: *Builder, id: core.Id, c: *const ClipX, mk: MediaKey, k: f64) !void {
+        var last_f: i64 = std.math.minInt(i64);
+        var last_t: core.Tick = std.math.minInt(core.Tick);
+        var n: usize = 0;
+        for (c.markers.items) |m| {
+            const f: i64 = @intFromFloat(@round(m[0] * mk.rate));
+            const t = time.quarters(m[1]);
+            if (f <= last_f or t <= last_t) continue; // rounding or a bent set: keep it monotonic
+            _ = b.cmd(.{ .add_warp_marker = .{ .clip = id, .frame = f, .tick = t } }) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => continue,
+            };
+            last_f = f;
+            last_t = t;
+            n += 1;
+        }
+        if (n < 2) {
+            // Live keeps ≥ 2 markers, but be safe: a straight warp at the set tempo from marker 0
+            const f0: i64 = if (n == 1) last_f else 0;
+            const t0: core.Tick = if (n == 1) last_t else 0;
+            const f1 = f0 + @as(i64, @intFromFloat(@round(mk.rate)));
+            const t1 = t0 + time.quarters(k);
+            if (b.cmd(.{ .add_warp_marker = .{ .clip = id, .frame = f1, .tick = t1 } })) |_| n += 1 else |e| if (e == error.OutOfMemory) return e;
+            if (n == 1) {
+                if (b.cmd(.{ .add_warp_marker = .{ .clip = id, .frame = f0, .tick = t0 } })) |_| n += 1 else |e| if (e == error.OutOfMemory) return e;
+            }
+        }
+        b.report.counts.warp_markers += n;
+        _ = try b.cmd(.{ .set_clip_warp = .{ .clip = id, .on = true, .mode = warpModeOf(c.warp_mode) } });
+        const st: i8 = @intFromFloat(std.math.clamp(@round(c.pitch_coarse), -48, 48));
+        const ct: f32 = @floatCast(std.math.clamp(c.pitch_fine, -50, 50));
+        if (st != 0 or ct != 0) _ = try b.cmd(.{ .set_clip_pitch = .{ .clip = id, .transpose = st, .detune = ct } });
     }
 
     fn exists(b: *Builder, path: []const u8) bool {
@@ -1160,7 +1246,7 @@ const synth_xml =
     \\          <Name Value="loop"/><Color Value="5"/><IsWarped Value="true"/>
     \\          <SampleRef><FileRef><RelativePath Value="Samples/kick.wav"/><Path Value=""/></FileRef>
     \\            <DefaultDuration Value="48000"/><DefaultSampleRate Value="48000"/></SampleRef>
-    \\          <SampleVolume Value="0.5"/>
+    \\          <SampleVolume Value="0.5"/><WarpMode Value="4"/><PitchCoarse Value="-3"/><PitchFine Value="25"/>
     \\          <WarpMarkers><WarpMarker Id="0" SecTime="0" BeatTime="0"/><WarpMarker Id="1" SecTime="0.5" BeatTime="1"/></WarpMarkers>
     \\        </AudioClip>
     \\      </Events></ArrangerAutomation></Sample>
@@ -1237,7 +1323,9 @@ fn expectSameProject(want: *const core.Project, got: *const core.Project) !void 
             try testing.expectEqual(x.length, y.length);
             try testing.expectEqual(x.offset, y.offset);
             try testing.expectApproxEqAbs(x.gain_db, y.gain_db, 1e-4);
+            try testing.expectEqual(x.warp, y.warp);
         }
+        try testing.expectEqualSlices(core.project.WarpMarker, a.warp_markers.items, b.warp_markers.items);
     }
 }
 
@@ -1284,17 +1372,33 @@ test "synthetic set imports to the exact expected project" {
     _ = try want.apply(gpa, .{ .set_track_pan = .{ .track = t1, .pan = -0.25 } });
     _ = try want.apply(gpa, .{ .set_track_solo = .{ .track = t1, .on = true } });
     // kick: timeline beat 4..8, content from clip beat 1 = 0.5 s = 24000 frames
-    _ = try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(4), .length = time.quarters(4), .offset = 24000, .name = Name.from("kick"), .color = clip_palette[5] } });
+    const k1 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(4), .length = time.quarters(4), .offset = 24000, .name = Name.from("kick"), .color = clip_palette[5] } })).created;
+    // M4 stretch: warped clips keep their markers (0 s ↔ beat 0, 0.5 s ↔ beat 1), mode, pitch
+    const Warp = struct {
+        fn apply(p: *core.Project, clip: core.Id, mode: core.project.WarpMode) !void {
+            _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = clip, .frame = 0, .tick = 0 } });
+            _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = clip, .frame = 24000, .tick = time.quarters(1) } });
+            _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = clip, .on = true, .mode = mode } });
+            if (mode == .complex) _ = try p.apply(gpa, .{ .set_clip_pitch = .{ .clip = clip, .transpose = -3, .detune = 25 } });
+        }
+    };
+    try Warp.apply(&want, k1, .beats);
     // loop: 6 beats from loop start+1 (beat 1..4 = 3 beats), then 0..3 (3 beats of the 4-beat loop)
     const l1 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(16), .length = time.quarters(3), .offset = 24000, .name = Name.from("loop"), .color = clip_palette[5] } })).created;
     _ = try want.apply(gpa, .{ .set_clip_gain = .{ .clip = l1, .db = linToDb(0.5) } });
+    try Warp.apply(&want, l1, .complex);
     const l2 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(19), .length = time.quarters(3), .offset = 0, .name = Name.from("loop"), .color = clip_palette[5] } })).created;
     _ = try want.apply(gpa, .{ .set_clip_gain = .{ .clip = l2, .db = linToDb(0.5) } });
+    try Warp.apply(&want, l2, .complex);
     const t2 = (try want.apply(gpa, .{ .add_track = .{ .name = Name.from("Vox"), .color = clip_palette[7] } })).created;
     _ = try want.apply(gpa, .{ .set_track_mute = .{ .track = t2, .on = true } });
     // unwarped: content in seconds, starts at 0.5 s = 11025 frames
     _ = try want.apply(gpa, .{ .add_clip = .{ .track = t2, .media = 2, .start = time.quarters(2), .length = time.quarters(1), .offset = 11025, .name = Name.from("vox"), .color = clip_palette[7] } });
-    _ = try want.apply(gpa, .{ .add_clip = .{ .track = t2, .media = 3, .start = time.quarters(8), .length = time.quarters(1), .offset = 0, .name = Name.from("gone") } });
+    const g1 = (try want.apply(gpa, .{ .add_clip = .{ .track = t2, .media = 3, .start = time.quarters(8), .length = time.quarters(1), .offset = 0, .name = Name.from("gone") } })).created;
+    // no markers in the set: a straight warp at the set tempo (1 s ↔ 2 beats at 120)
+    _ = try want.apply(gpa, .{ .add_warp_marker = .{ .clip = g1, .frame = 48000, .tick = time.quarters(2) } });
+    _ = try want.apply(gpa, .{ .add_warp_marker = .{ .clip = g1, .frame = 0, .tick = 0 } });
+    _ = try want.apply(gpa, .{ .set_clip_warp = .{ .clip = g1, .on = true, .mode = .beats } });
 
     try expectSameProject(&want, &r.project);
 
@@ -1311,7 +1415,12 @@ test "synthetic set imports to the exact expected project" {
     try testing.expectEqual(@as(usize, 4), c.arrangement_audio_clips);
     try testing.expectEqual(@as(usize, 5), c.clips_created);
     try testing.expectEqual(@as(usize, 1), c.looped_clips);
-    try testing.expectEqual(@as(usize, 1), c.pitched_clips);
+    try testing.expectEqual(@as(usize, 2), c.pitched_clips);
+    try testing.expectEqual(@as(usize, 1), c.pitched_unwarped);
+    try testing.expectEqual(@as(usize, 3), c.warped_clips);
+    try testing.expectEqual(@as(usize, 8), c.warp_markers);
+    try testing.expectEqual(@as(usize, 2), c.warp_modes[@intFromEnum(core.project.WarpMode.beats)]);
+    try testing.expectEqual(@as(usize, 1), c.warp_modes[@intFromEnum(core.project.WarpMode.complex)]);
     try testing.expectEqual(@as(usize, 1), c.clips_with_fades);
     try testing.expect(!c.tempo_automated);
     try testing.expectEqual(@as(usize, 1), c.media_copied);
@@ -1335,7 +1444,7 @@ test "synthetic set imports to the exact expected project" {
     try testing.expectError(error.FileNotFound, pd.access(io, "media/0003-gone.wav", .{}));
 }
 
-test "bent warp markers import unwarped and are reported" {
+test "bent warp markers import warped (M4 stretch) and are reported" {
     const xml =
         \\<Ableton Creator="t"><LiveSet><Tracks><AudioTrack Id="1"><DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>
         \\<AudioClip Id="0" Time="0"><CurrentStart Value="0"/><CurrentEnd Value="2"/><Loop><LoopStart Value="0"/><LoopEnd Value="2"/></Loop>
@@ -1349,6 +1458,8 @@ test "bent warp markers import unwarped and are reported" {
     try testing.expectEqual(@as(usize, 1), r.report.counts.warp_beyond_straight);
     try testing.expectEqual(@as(usize, 1), r.report.counts.media_missing);
     try testing.expectEqual(time.quarters(2), r.project.tracks.items[0].clips.items[0].length);
+    try testing.expect(r.project.tracks.items[0].clips.items[0].warp.on);
+    try testing.expectEqual(@as(usize, 3), r.project.tracks.items[0].warp_markers.items.len);
 }
 
 test "garbage is rejected" {
@@ -1381,8 +1492,25 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
         total.plugin_states += c.plugin_states;
         total.plugin_state_errors += c.plugin_state_errors;
         total.vst2_plugins += c.vst2_plugins;
+        // M4 stretch
+        total.arrangement_audio_clips += c.arrangement_audio_clips;
+        total.clips_created += c.clips_created;
+        total.warped_clips += c.warped_clips;
+        total.warp_beyond_straight += c.warp_beyond_straight;
+        total.warp_markers += c.warp_markers;
+        total.pitched_clips += c.pitched_clips;
+        total.pitched_unwarped += c.pitched_unwarped;
+        for (&total.warp_modes, c.warp_modes) |*x, y| x.* += y;
+        // every warped core clip has ≥ 2 strictly increasing markers
+        for (r.project.tracks.items) |*t| for (t.clips.items) |cl| if (cl.warp.on) {
+            const ms = try core.project.clipMarkers(gpa, t, cl.id);
+            defer gpa.free(ms);
+            try std.testing.expect(ms.len >= 2);
+            for (ms[0 .. ms.len - 1], ms[1..]) |a, b| try std.testing.expect(a.tick < b.tick and a.frame < b.frame);
+        };
         if (c.plugin_state_errors > 0) std.debug.print("  state errors in {s}: {d}\n", .{ p, c.plugin_state_errors });
     }
     std.debug.print("  sweep: {d} sets ({d} failed), {d} plug-ins, {d} with state, {d} state errors, {d} VST2 skipped\n", .{ sets, failed, total.plugins_imported, total.plugin_states, total.plugin_state_errors, total.vst2_plugins });
+    std.debug.print("  warp: {d} arrangement audio clips, {d} warped ({d} bent), {d} core clips, {d} markers; modes beats/tones/texture/re-pitch/complex/pro = {any}; pitched {d} ({d} unwarped, pitch dropped)\n", .{ total.arrangement_audio_clips, total.warped_clips, total.warp_beyond_straight, total.clips_created, total.warp_markers, total.warp_modes, total.pitched_clips, total.pitched_unwarped });
     try std.testing.expectEqual(@as(usize, 0), total.plugin_state_errors);
 }

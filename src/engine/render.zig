@@ -101,6 +101,10 @@ const PSent = struct {
 /// Smallest change worth an event (VST3/AU pay a process split per distinct offset).
 const plugin_resolution: f32 = 1.0 / 4096.0;
 
+/// Phase-vocoder voices per renderer (~300 KiB each): warped clips in tones/texture/complex
+/// modes that can sound at the same time.
+pub const max_pv_voices = 48;
+
 pub const Loop = struct { on: bool = false, start: core.Tick = 0, end: core.Tick = 0 };
 
 pub const Renderer = struct {
@@ -144,6 +148,13 @@ pub const Renderer = struct {
     midi_rec: ?*graph.midi.RecRing = null,
     /// Live MIDI input (CoreMIDI thread → here); monitored on armed MIDI tracks.
     midi_in: ?*graph.midi.Ring = null,
+    /// M4 stretch: phase-vocoder voices (preallocated; claimed by warped clips while they play),
+    /// the segment counter that dates their use, scratch for one warped clip, and how many
+    /// warped clips found no free voice (they stay silent; diagnostics).
+    pv: []dsp.stretch.Pv = &.{},
+    seg_no: u64 = 0,
+    wbuf: [2][max_block]f32 = undefined,
+    pv_overflow: u32 = 0,
 
     /// Heap-allocate (the state pool is ~6 MiB) and touch every page now, not on the audio thread.
     pub fn create(gpa: std.mem.Allocator, sample_rate: f64) !*Renderer {
@@ -176,10 +187,18 @@ pub const Renderer = struct {
         r.midi_rec = null;
         @memset(std.mem.sliceAsBytes(&r.alt), 0);
         @memset(std.mem.sliceAsBytes(&r.dry), 0);
+        dsp.stretch.ensure();
+        r.seg_no = 0;
+        r.pv_overflow = 0;
+        r.pv = &.{};
+        errdefer gpa.destroy(r);
+        r.pv = try gpa.alloc(dsp.stretch.Pv, max_pv_voices);
+        for (r.pv) |*v| v.init(); // touches every page
         return r;
     }
 
     pub fn destroy(r: *Renderer, gpa: std.mem.Allocator) void {
+        gpa.free(r.pv);
         gpa.destroy(r);
     }
 
@@ -228,6 +247,7 @@ pub const Renderer = struct {
     }
 
     fn segment(r: *Renderer, g: *const Graph, out_l: []f32, out_r: []f32) void {
+        r.seg_no += 1;
         const n = out_l.len;
         @memset(out_l, 0);
         @memset(out_r, 0);
@@ -265,7 +285,7 @@ pub const Renderer = struct {
             @memset(bl, 0);
             @memset(br, 0);
             if (r.playing) for (t.clips) |*c| {
-                if (c.lanes.len == 0) renderClip(c, r.pos, bl, br) else r.renderClipLanes(g, c, bl, br);
+                if (c.lanes.len == 0) r.clipInto(c, r.pos, bl, br) else r.renderClipLanes(g, c, bl, br);
             };
             // Shapers run only while playing (their clocks follow the transport).
             if (r.playing) for (t.lanes) |*l| runShaper(g, l, @floatFromInt(r.pos), bl, br);
@@ -539,6 +559,53 @@ pub const Renderer = struct {
         r.env[t.slot] = rmsOf(bl, br, .{ gl, gr });
     }
 
+    // ---- M4 stretch
+
+    /// Add clip `c` for timeline samples [pos, pos + bl.len) into bl/br (warped or not).
+    fn clipInto(r: *Renderer, c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
+        const w = c.warp orelse return renderClip(c, pos, bl, br);
+        const n: i64 = @intCast(bl.len);
+        const a = @max(c.start, pos);
+        const b = @min(c.end, pos + n);
+        if (a >= b) return;
+        const o0: usize = @intCast(a - pos);
+        const o1: usize = @intCast(b - pos);
+        const wl = r.wbuf[0][0 .. o1 - o0];
+        const wr = r.wbuf[1][0 .. o1 - o0];
+        if (w.algo == .pv) {
+            const v = r.voiceFor(c.warp_key) orelse {
+                r.pv_overflow += 1;
+                return;
+            };
+            v.render(w, c.warp_key, a, wl, wr);
+        } else dsp.stretch.renderStateless(w, a, wl, wr);
+        const faded = c.fade_in > 0 or c.fade_out > 0;
+        var t = a;
+        for (bl[o0..o1], br[o0..o1], wl, wr) |*x, *y, u, q| {
+            const gn = if (faded) c.gain * c.fadeGain(t) else c.gain;
+            t += 1;
+            x.* += u * gn;
+            y.* += q * gn;
+        }
+    }
+
+    /// The voice already rendering `key`, else the least recently used voice not used in this
+    /// segment (reset on its first render). Deterministic: depends only on the render sequence.
+    fn voiceFor(r: *Renderer, key: u64) ?*dsp.stretch.Pv {
+        var best: ?*dsp.stretch.Pv = null;
+        for (r.pv) |*v| {
+            if (v.key == key) {
+                v.used = r.seg_no;
+                return v;
+            }
+            if (v.used < r.seg_no and (best == null or v.used < best.?.used)) best = v;
+        }
+        const v = best orelse return null;
+        v.key = 0;
+        v.used = r.seg_no;
+        return v;
+    }
+
     /// A clip with clip-pinned lanes: render it alone (into `alt`), run its lanes on a clock
     /// starting at the clip's first sample, then add it to the track.
     fn renderClipLanes(r: *Renderer, g: *const Graph, c: *const graph.Clip, bl: []f32, br: []f32) void {
@@ -552,7 +619,7 @@ pub const Renderer = struct {
         const cr = r.alt[1][0..bl.len];
         @memset(cl[o0..o1], 0);
         @memset(cr[o0..o1], 0);
-        renderClip(c, r.pos, cl, cr);
+        r.clipInto(c, r.pos, cl, cr);
         for (c.lanes) |*l| runShaper(g, l, @floatFromInt(a - c.start), cl[o0..o1], cr[o0..o1]);
         for (bl[o0..o1], br[o0..o1], cl[o0..o1], cr[o0..o1]) |*x, *y, u, v| {
             x.* += u;

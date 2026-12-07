@@ -221,6 +221,12 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_note_expression => .{ .set_note_expression = .{ .note = anyOf(r, p, "notes"), .bend = r.float(f32) * 100 - 50, .pressure = r.float(f32), .timbre = r.float(f32), .pan = r.float(f32) * 2 - 1 } },
         .set_note_mute => .{ .set_note_mute = .{ .note = anyOf(r, p, "notes"), .on = r.boolean() } },
         .remove_note => .{ .remove_note = .{ .note = anyOf(r, p, "notes") } },
+        // M4 stretch
+        .set_clip_warp => .{ .set_clip_warp = .{ .clip = anyOf(r, p, "clips"), .on = r.boolean(), .mode = r.enumValue(P.WarpMode) } },
+        .set_clip_pitch => .{ .set_clip_pitch = .{ .clip = anyOf(r, p, "clips"), .transpose = r.intRangeAtMost(i8, -50, 50), .detune = r.float(f32) * 110 - 55 } },
+        .add_warp_marker => .{ .add_warp_marker = .{ .clip = anyOf(r, p, "clips"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
+        .move_warp_marker => .{ .move_warp_marker = .{ .marker = anyOf(r, p, "warp_markers"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
+        .remove_warp_marker => .{ .remove_warp_marker = .{ .marker = anyOf(r, p, "warp_markers") } },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
             1 => .{ .set_view_mode = .{ .target = .track, .id = anyTrack(r, p), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },
@@ -288,7 +294,7 @@ fn fuzzOnce(seed: u64) !void {
     var rejected: usize = 0;
     var undos: usize = 0;
     var rounds: usize = 0;
-    while (rounds < 110) : (rounds += 1) {
+    while (rounds < 130) : (rounds += 1) { // M4 MIDI (16) + stretch (5) variants
         for ([_]*Session{ a, b }, [_][]const u8{ "ana", "ben" }) |s, user| {
             for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
                 if (r.uintLessThan(u8, 12) == 0) {

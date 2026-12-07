@@ -25,7 +25,6 @@ pub const MidiClip = project.MidiClip;
 pub const Note = project.Note;
 pub const TrackKind = project.TrackKind;
 
-
 test {
     _ = time;
     _ = rt;

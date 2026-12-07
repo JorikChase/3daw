@@ -1311,3 +1311,186 @@ test "M4 MIDI record: live input on an armed MIDI track becomes a take (clip + n
     try testing.expectEqual(core.time.sampleToTick(480 * 50, 120, 48_000), nt.length);
     try testing.expect(@abs(nt.velocity - 64.0 / 127.0) < 1e-6);
 }
+
+// ---------------------------------------------------------------- M4 stretch
+
+fn zcHz(x: []const f32, sr: f64) f64 {
+    var first: ?f64 = null;
+    var last: f64 = 0;
+    var count: usize = 0;
+    for (1..x.len) |i| if (x[i - 1] < 0 and x[i] >= 0) {
+        const f = @as(f64, @floatFromInt(i - 1)) + x[i - 1] / (x[i - 1] - x[i]);
+        if (first == null) first = f else count += 1;
+        last = f;
+    };
+    if (count == 0) return 0;
+    return sr * @as(f64, @floatFromInt(count)) / (last - first.?);
+}
+
+test "warped clips: stretch follows markers and tempo, pitch independent, realtime == offline" {
+    const n0 = 96_000; // 2 s of 440 Hz at 48 kHz
+    const x = try gpa.alloc(f32, n0);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.4 * @sin(2 * std.math.pi * 440 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    _ = try s.p.apply(gpa, .{ .set_clip_warp = .{ .clip = s.clip, .on = true, .mode = .complex } });
+    // the end marker moves from beat 4 to beat 8: the 2 s sample now spans 8 beats (4 s at 120)
+    const end_m = s.p.tracks.items[0].warp_markers.items[1].id;
+    _ = try s.p.apply(gpa, .{ .move_warp_marker = .{ .marker = end_m, .frame = n0, .tick = q(8) } });
+    _ = try s.p.apply(gpa, .{ .trim_clip = .{ .clip = s.clip, .start = 0, .length = q(8), .offset = 0 } });
+
+    const off = try engine.renderToBuffers(gpa, &s.p, &s.store, .{ .start = 0, .end = q(8) });
+    defer for (off) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, 192_000), off[0].len);
+    try testing.expectApproxEqRel(@as(f64, 440), zcHz(off[0][20_000..170_000], 48_000), 0.002);
+    try testing.expect(dsp.meter.peak(off[0][185_000..190_000]) > 0.2); // still sounding near the end
+
+    // realtime, odd block sizes, same start: bit-exact
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, off[0].len);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, off[0].len);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 1, 61, 97, 128, 1024, 7, 333, 4096 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < rl.len) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], rl.len - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+    try testing.expectEqualSlices(f32, off[1], rr);
+
+    // half the tempo: same 8 beats now last 8 s, pitch unchanged
+    var slow = try s.p.clone(gpa);
+    defer slow.deinit(gpa);
+    _ = try slow.apply(gpa, .{ .set_tempo = .{ .bpm = 60 } });
+    const so = try engine.renderToBuffers(gpa, &slow, &s.store, .{ .start = 0, .end = q(8) });
+    defer for (so) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, 384_000), so[0].len);
+    try testing.expectApproxEqRel(@as(f64, 440), zcHz(so[0][40_000..340_000], 48_000), 0.002);
+    try testing.expect(dsp.meter.peak(so[0][370_000..380_000]) > 0.2);
+
+    // +12 semitones: an octave up, same length
+    var up = try s.p.clone(gpa);
+    defer up.deinit(gpa);
+    _ = try up.apply(gpa, .{ .set_clip_pitch = .{ .clip = s.clip, .transpose = 12 } });
+    const uo = try engine.renderToBuffers(gpa, &up, &s.store, .{ .start = 0, .end = q(8) });
+    defer for (uo) |c| gpa.free(c);
+    try testing.expectApproxEqRel(@as(f64, 880), zcHz(uo[0][20_000..170_000], 48_000), 0.002);
+
+    // re-pitch: speed and pitch together (half speed → 220 Hz); beats: pitch kept
+    for ([_]struct { m: core.project.WarpMode, hz: f64 }{ .{ .m = .repitch, .hz = 220 }, .{ .m = .beats, .hz = 440 }, .{ .m = .tones, .hz = 440 } }) |cs| {
+        var rp = try s.p.clone(gpa);
+        defer rp.deinit(gpa);
+        _ = try rp.apply(gpa, .{ .set_clip_warp = .{ .clip = s.clip, .on = true, .mode = cs.m } });
+        const ro = try engine.renderToBuffers(gpa, &rp, &s.store, .{ .start = 0, .end = q(8) });
+        defer for (ro) |c| gpa.free(c);
+        // beats on a pure tone: one segment, played once then silent: measure its first second
+        const seg = if (cs.m == .beats) ro[0][2_000..40_000] else ro[0][20_000..170_000];
+        try testing.expectApproxEqRel(cs.hz, zcHz(seg, 48_000), 0.003);
+    }
+    std.debug.print("\n[stretch] complex 2x + tempo halving + transpose, re-pitch/beats/tones: pitch and length as mapped; realtime == offline (bit-exact)\n", .{});
+}
+
+test "warped .als render (opt-in: TDAW_ALS_RENDER=<set.als>, TDAW_ALS_OUT=<dir>)" {
+    const als_path = std.mem.span(std.c.getenv("TDAW_ALS_RENDER") orelse return error.SkipZigTest);
+    const out_dir = std.mem.span(std.c.getenv("TDAW_ALS_OUT") orelse return error.SkipZigTest);
+    const io_ = testing.io;
+    const proj = try std.fs.path.join(gpa, &.{ out_dir, "import.3daw" });
+    defer gpa.free(proj);
+    var r = try io.als.importAls(gpa, io_, als_path, proj);
+    defer r.deinit(gpa);
+    for (r.report.lines) |l| std.debug.print("  | {s}\n", .{l});
+    var store = io.MediaStore.init(gpa, io_);
+    defer store.deinit();
+    _ = try io.project_file.loadMedia(gpa, io_, std.Io.Dir.cwd(), proj, &r.project, &store);
+    var dir = try std.Io.Dir.cwd().openDir(io_, out_dir, .{});
+    defer dir.close(io_);
+    var modes = [_]usize{0} ** 6;
+    for (r.project.tracks.items) |t| for (t.clips.items) |c| if (c.warp.on) {
+        modes[@intFromEnum(c.warp.mode)] += 1;
+    };
+    {
+        var sl: graph.SlotMap = .{};
+        defer sl.deinit(gpa);
+        const gg = try graph.compile(gpa, &r.project, &store, 48_000, &sl);
+        defer gg.destroy(gpa);
+        var shown: usize = 0;
+        for (gg.tracks, 0..) |gt, ti| for (gt.clips, 0..) |gc, ci| if (shown < 40) {
+            shown += 1;
+            const cc = r.project.tracks.items[ti].clips.items[ci];
+            const ms = try core.project.clipMarkers(gpa, &r.project.tracks.items[ti], cc.id);
+            defer gpa.free(ms);
+            const m = r.project.findMedia(cc.media).?;
+            std.debug.print("  clip {s}: start {d:.3} q len {d:.3} q offset {d} media {d} Hz {d} fr; markers:", .{ cc.name.slice(), @as(f64, @floatFromInt(cc.start)) / 705_600, @as(f64, @floatFromInt(cc.length)) / 705_600, cc.offset, m.sample_rate, m.frames });
+            for (ms) |x| std.debug.print(" ({d},{d:.3}q)", .{ x.frame, @as(f64, @floatFromInt(x.tick)) / 705_600 });
+            if (gc.warp) |w| {
+                std.debug.print("\n    map:", .{});
+                for (w.map.t, w.map.s) |a, b| std.debug.print(" ({d:.0}->{d:.0})", .{ a, b });
+                std.debug.print(" clip [{d},{d}) rate {d:.4} algo {t} onsets {d}\n", .{ gc.start, gc.end, w.rate, w.algo, w.onsets.len });
+            } else std.debug.print("\n    UNWARPED in graph\n", .{});
+        };
+    }
+    std.debug.print("  warped core clips by mode beats/tones/texture/re-pitch/complex/pro: {any}\n", .{modes});
+    const warped = try engine.renderOfflineTo(gpa, io_, &r.project, &store, .{}, dir, "warped.wav");
+    std.debug.print("  warped render: {d:.1} s of audio in {d:.2} s ({d:.0}x realtime)\n", .{ warped.seconds_audio, warped.seconds_wall, warped.seconds_audio / warped.seconds_wall });
+    // the same set with warp off everywhere (what 3DAW played before M4)
+    var flat = try r.project.clone(gpa);
+    defer flat.deinit(gpa);
+    for (flat.tracks.items) |*t| for (t.clips.items) |*c| {
+        c.warp.on = false;
+    };
+    const plain = try engine.renderOfflineTo(gpa, io_, &flat, &store, .{}, dir, "unwarped.wav");
+    std.debug.print("  unwarped render: {d:.1} s of audio in {d:.2} s ({d:.0}x realtime)\n", .{ plain.seconds_audio, plain.seconds_wall, plain.seconds_audio / plain.seconds_wall });
+    // timing: how many onsets of each render sit on the set's 1/16 grid
+    for (0..r.project.tracks.items.len) |solo| for ([_]struct { p: *core.Project, name: []const u8 }{ .{ .p = &r.project, .name = "warped" }, .{ .p = &flat, .name = "unwarped" } }) |v| {
+        for (v.p.tracks.items, 0..) |*t, i| t.mute = i != solo;
+        std.debug.print("  track {s} ", .{v.p.tracks.items[solo].name.slice()});
+        const ch = try engine.renderToBuffers(gpa, v.p, &store, .{});
+        defer for (ch) |c| gpa.free(c);
+        if (solo == 1) {
+            var nb: [64]u8 = undefined;
+            try io.wav.writeFile(gpa, io_, dir, try std.fmt.bufPrint(&nb, "track2-{s}.wav", .{v.name}), &.{ ch[0], ch[1] }, 48_000, .f32);
+        }
+        const on = try dsp.stretch.detectOnsets(gpa, ch[0], ch[1], 48_000);
+        defer gpa.free(on);
+        const grid = 48_000.0 * 60 / r.project.tempo_bpm / 4;
+        var near: usize = 0;
+        var devs: std.ArrayList(f64) = .empty;
+        defer devs.deinit(gpa);
+        for (on[1..]) |o| {
+            const d = @abs(@mod(o + grid / 2, grid) - grid / 2);
+            if (d < 0.006 * 48_000) near += 1;
+            try devs.append(gpa, d / 48);
+        }
+        std.mem.sort(f64, devs.items, {}, std.sort.asc(f64));
+        const med = if (devs.items.len > 0) devs.items[devs.items.len / 2] else 0;
+        std.debug.print("{s}: {d} onsets, {d:.0} % within 6 ms of the 1/16 grid, median deviation {d:.1} ms\n", .{ v.name, on.len - 1, 100 * @as(f64, @floatFromInt(near)) / @as(f64, @floatFromInt(@max(on.len - 1, 1))), med });
+    };
+}
+
+test "warped clip at natural speed plays bit-exact like the unwarped clip" {
+    const x = try gpa.alloc(f32, 48_000);
+    var seed: u32 = 9;
+    for (x) |*v| v.* = noise(&seed) * 0.3;
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const a = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (a) |c| gpa.free(c);
+    _ = try s.p.apply(gpa, .{ .set_clip_warp = .{ .clip = s.clip, .on = true, .mode = .complex } });
+    var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
+    const g = try graph.compile(gpa, &s.p, &s.store, 48_000, &slots);
+    defer g.destroy(gpa);
+    try testing.expectEqual(@as(u32, 1), g.warp_natural);
+    const b = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (b) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, a[0], b[0]);
+}

@@ -1586,3 +1586,42 @@ test "M4 arrangement: drag a MIDI clip to another track; left trim keeps notes; 
     try testing.expectEqual(@as(usize, 1), f.p.tracks.items[4].midi_clips.items.len);
     try testing.expectEqual(8 * tpq, f.p.tracks.items[4].midi_clips.items[0].start);
 }
+
+test "M4 stretch: clip warp bar toggles warp, cycles the mode, transposes; markers drawn; warped left trim follows markers" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const clip = f.p.tracks.items[0].clips.items[1].id;
+    try f.click(.{ .clip = clip }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.findNode(.{ .clip_warp = clip }) != null);
+    try f.click(.{ .clip_warp = clip }, .{});
+    gpa.free(try f.frame(.{}));
+    var c = f.p.tracks.items[0].clips.items[1];
+    try testing.expect(c.warp.on);
+    try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].warp_markers.items.len);
+    try f.click(.{ .clip_warp_mode = clip }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .clip_transpose = .{ .clip = clip, .delta = 1 } }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .clip_transpose = .{ .clip = clip, .delta = 1 } }, .{});
+    gpa.free(try f.frame(.{}));
+    c = f.p.tracks.items[0].clips.items[1];
+    try testing.expectEqual(core.project.WarpMode.complex_pro, c.warp.mode);
+    try testing.expectEqual(@as(i8, 2), c.warp.transpose);
+
+    // bend the warp: the source's first 60 s now span 240 beats (half speed at 120 bpm), so a
+    // left trim by 2 beats moves the offset by 0.5 s, not 1 s
+    const ms = f.p.tracks.items[0].warp_markers.items;
+    _ = try f.p.apply(gpa, .{ .move_warp_marker = .{ .marker = ms[1].id, .frame = ms[1].frame, .tick = 240 * tpq } });
+    gpa.free(try f.frame(.{}));
+    const h = f.centre(.{ .clip_l = clip });
+    try f.ev(.{ .pointer_down = .{ .x = h[0], .y = h[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = h[0] + 20, .y = h[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = h[0] + 40, .y = h[1] } }); // +2 quarters (20 px per quarter)
+    gpa.free(try f.frame(.{}));
+    c = f.p.tracks.items[0].clips.items[1];
+    try testing.expectEqual(10 * tpq, c.start);
+    try testing.expectEqual(@as(u64, 48_000 + 24_000), c.offset);
+}

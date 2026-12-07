@@ -9,6 +9,8 @@ pub const meter = @import("meter.zig");
 pub const shaper = @import("shaper.zig");
 pub const fade = @import("fade.zig");
 pub const smooth = @import("smooth.zig");
+pub const fft = @import("fft.zig");
+pub const stretch = @import("stretch.zig");
 
 pub const Eq = eq.Eq;
 pub const TrackEq = eq.TrackEq;
@@ -27,4 +29,6 @@ test {
     _ = shaper;
     _ = fade;
     _ = smooth;
+    _ = fft;
+    _ = stretch;
 }

@@ -144,6 +144,8 @@ pub const Clip = struct {
     fade_in: Tick = 0,
     fade_out: Tick = 0,
     fade_shape: FadeShape = .equal_power,
+    /// M4 stretch: warp on/off, mode, transpose/detune (markers live in `Track.warp_markers`).
+    warp: Warp = .{},
 };
 
 // ---- M3 (D51, D52): parameters as first-class targets, automation, modulators.
@@ -244,6 +246,8 @@ pub const Track = struct {
     mpe: bool = false,
     midi_clips: std.ArrayList(MidiClip) = .empty,
     notes: std.ArrayList(Note) = .empty,
+    /// M4 stretch: warp markers of this track's clips (any order; `WarpMarker.clip` = parent).
+    warp_markers: std.ArrayList(WarpMarker) = .empty,
 
     pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
         t.clips.deinit(gpa);
@@ -255,6 +259,7 @@ pub const Track = struct {
         t.routes.deinit(gpa);
         t.midi_clips.deinit(gpa);
         t.notes.deinit(gpa);
+        t.warp_markers.deinit(gpa);
     }
 
     /// Deep copy of every list.
@@ -269,6 +274,7 @@ pub const Track = struct {
         n.routes = .empty;
         n.midi_clips = .empty;
         n.notes = .empty;
+        n.warp_markers = .empty;
         errdefer n.deinitLists(gpa);
         n.clips = try t.clips.clone(gpa);
         n.devices = try t.devices.clone(gpa);
@@ -279,6 +285,7 @@ pub const Track = struct {
         n.routes = try t.routes.clone(gpa);
         n.midi_clips = try t.midi_clips.clone(gpa);
         n.notes = try t.notes.clone(gpa);
+        n.warp_markers = try t.warp_markers.clone(gpa);
         return n;
     }
 };
@@ -365,6 +372,17 @@ pub const Command = union(enum) {
     set_note_expression: midi_cmd.SetNoteExpression,
     set_note_mute: midi_cmd.SetNoteMute,
     remove_note: midi_cmd.RemoveNote,
+    // ---- M4 stretch
+    /// Warp on/off + mode. Turning warp on for a clip with fewer than 2 markers first adds two
+    /// markers that keep it sounding as it does now (source at its own speed at the set tempo).
+    set_clip_warp: struct { clip: Id, on: bool, mode: WarpMode = .complex },
+    /// Transpose in semitones (−48..48) and detune in cents (−50..50), independent of tempo.
+    set_clip_pitch: struct { clip: Id, transpose: i8, detune: f32 = 0 },
+    /// A marker pins source frame `frame` to content tick `tick` (musical time from the media's
+    /// beat 0). A clip's markers must stay strictly increasing in both.
+    add_warp_marker: struct { clip: Id, frame: i64, tick: Tick },
+    move_warp_marker: struct { marker: Id, frame: i64, tick: Tick },
+    remove_warp_marker: struct { marker: Id },
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -578,13 +596,20 @@ pub const Project = struct {
                     const d = &p.tracks.items[dst];
                     var pinned: usize = 0;
                     for (src.lanes.items) |l| pinned += @intFromBool(l.clip == a.clip);
+                    var marks: usize = 0; // M4 stretch: markers move with their clip
+                    for (src.warp_markers.items) |m| marks += @intFromBool(m.clip == a.clip);
                     try d.clips.ensureUnusedCapacity(gpa, 1);
                     try d.lanes.ensureUnusedCapacity(gpa, pinned);
+                    try d.warp_markers.ensureUnusedCapacity(gpa, marks);
                     _ = src.clips.orderedRemove(loc.clip);
                     d.clips.appendAssumeCapacity(c);
                     var li: usize = 0;
                     while (li < src.lanes.items.len) {
                         if (src.lanes.items[li].clip == a.clip) d.lanes.appendAssumeCapacity(src.lanes.orderedRemove(li)) else li += 1;
+                    }
+                    var mi: usize = 0;
+                    while (mi < src.warp_markers.items.len) {
+                        if (src.warp_markers.items[mi].clip == a.clip) d.warp_markers.appendAssumeCapacity(src.warp_markers.orderedRemove(mi)) else mi += 1;
                     }
                 }
             },
@@ -614,6 +639,7 @@ pub const Project = struct {
                 while (li < t.lanes.items.len) {
                     if (t.lanes.items[li].clip == a.clip) _ = t.lanes.orderedRemove(li) else li += 1;
                 }
+                removeMarkersOf(t, a.clip); // M4 stretch
             },
             .set_clip_fades => |a| {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
@@ -813,6 +839,7 @@ pub const Project = struct {
                 _ = p.tracks.items[loc.track].routes.orderedRemove(loc.index);
             },
             .set_track_kind, .set_track_mpe, .set_instrument, .add_midi_clip, .move_midi_clip, .trim_midi_clip, .rename_midi_clip, .set_midi_clip_mute, .remove_midi_clip, .add_note, .move_note, .resize_note, .set_note_velocity, .set_note_expression, .set_note_mute, .remove_note => out = try applyMidi(p, gpa, cmd),
+            .set_clip_warp, .set_clip_pitch, .add_warp_marker, .move_warp_marker, .remove_warp_marker => out = try applyStretch(p, gpa, cmd),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -1097,6 +1124,162 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
     return out;
 }
 
+// ---------------------------------------------------------------- M4 stretch
+//
+// Clip warping (docs/m4/stretch.md, R13). A warped clip plays its media through a piecewise-
+// linear map content tick → source frame given by its warp markers. The clip's `offset` (source
+// frame at its left edge) still says where it starts, so move/trim/split code needs no change;
+// the content tick at the left edge is the map's inverse at `offset`. Tempo changes move nothing
+// in tick space, so warped clips follow the tempo by construction.
+
+/// Live-compatible warp modes (R10 `WarpMode` 0 beats, 1 tones, 2 texture, 3 re-pitch,
+/// 4 complex, 6 complex pro). The engine maps them onto dsp.stretch algorithms.
+pub const WarpMode = enum { beats, tones, texture, repitch, complex, complex_pro };
+
+pub const Warp = struct {
+    on: bool = false,
+    mode: WarpMode = .complex,
+    /// Semitones, −48..48.
+    transpose: i8 = 0,
+    /// Cents, −50..50.
+    detune: f32 = 0,
+
+    /// Frequency factor of transpose + detune.
+    pub fn pitchFactor(w: Warp) f64 {
+        const st = @as(f64, @floatFromInt(w.transpose)) + @as(f64, w.detune) / 100;
+        return std.math.pow(f64, 2, st / 12);
+    }
+};
+
+pub const WarpMarker = struct {
+    id: Id,
+    clip: Id,
+    /// Source frame (media rate). May be negative (a marker before the sample's first frame).
+    frame: i64,
+    /// Content tick: musical time from the media's beat 0, independent of the clip's position.
+    tick: Tick,
+};
+
+pub const max_warp_markers = 4096;
+
+/// The markers of `clip` on track `t`, sorted by tick (caller frees).
+pub fn clipMarkers(gpa: std.mem.Allocator, t: *const Track, clip: Id) ![]WarpMarker {
+    var out: std.ArrayList(WarpMarker) = .empty;
+    errdefer out.deinit(gpa);
+    for (t.warp_markers.items) |m| if (m.clip == clip) try out.append(gpa, m);
+    std.mem.sort(WarpMarker, out.items, {}, struct {
+        fn lt(_: void, a: WarpMarker, b: WarpMarker) bool {
+            return a.tick < b.tick;
+        }
+    }.lt);
+    return out.toOwnedSlice(gpa);
+}
+
+/// Source frame at content tick `tick` (sorted markers, len ≥ 2; extrapolates the end segments).
+pub fn warpFrameAt(m: []const WarpMarker, tick: f64) f64 {
+    var i: usize = 0;
+    while (i + 2 < m.len and tick >= @as(f64, @floatFromInt(m[i + 1].tick))) i += 1;
+    const t0: f64 = @floatFromInt(m[i].tick);
+    const t1: f64 = @floatFromInt(m[i + 1].tick);
+    const f0: f64 = @floatFromInt(m[i].frame);
+    const f1: f64 = @floatFromInt(m[i + 1].frame);
+    return f0 + (tick - t0) * (f1 - f0) / (t1 - t0);
+}
+
+/// Content tick at source frame `frame` (inverse of `warpFrameAt`).
+pub fn warpTickAt(m: []const WarpMarker, frame: f64) f64 {
+    var i: usize = 0;
+    while (i + 2 < m.len and frame >= @as(f64, @floatFromInt(m[i + 1].frame))) i += 1;
+    const t0: f64 = @floatFromInt(m[i].tick);
+    const t1: f64 = @floatFromInt(m[i + 1].tick);
+    const f0: f64 = @floatFromInt(m[i].frame);
+    const f1: f64 = @floatFromInt(m[i + 1].frame);
+    return t0 + (frame - f0) * (t1 - t0) / (f1 - f0);
+}
+
+pub fn findWarpMarker(p: *const Project, id: Id) ?Project.ItemLoc {
+    for (p.tracks.items, 0..) |t, ti| for (t.warp_markers.items, 0..) |x, i| if (x.id == id) return .{ .track = ti, .index = i };
+    return null;
+}
+
+fn removeMarkersOf(t: *Track, clip: Id) void {
+    var i: usize = 0;
+    while (i < t.warp_markers.items.len) {
+        if (t.warp_markers.items[i].clip == clip) _ = t.warp_markers.orderedRemove(i) else i += 1;
+    }
+}
+
+/// True if a marker (frame, tick) keeps `clip`'s markers strictly increasing in both
+/// (ignoring the marker `skip`).
+fn markerFits(t: *const Track, clip: Id, skip: Id, frame: i64, tick: Tick) bool {
+    var n: usize = 0;
+    for (t.warp_markers.items) |m| {
+        if (m.clip != clip or m.id == skip) continue;
+        n += 1;
+        if (m.tick == tick or m.frame == frame) return false;
+        if ((m.tick < tick) != (m.frame < frame)) return false;
+    }
+    return n < max_warp_markers;
+}
+
+fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+    var out: Applied = .{};
+    switch (cmd) {
+        .set_clip_warp => |a| {
+            const loc = p.findClip(a.clip) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            const c = &t.clips.items[loc.clip];
+            if (a.on) {
+                var n: usize = 0;
+                for (t.warp_markers.items) |m| n += @intFromBool(m.clip == a.clip);
+                if (n < 2) {
+                    // keep the clip sounding as now: the source at its own speed at this tempo
+                    const m = p.findMedia(c.media) orelse return error.NotFound;
+                    if (m.frames == 0 or !(m.sample_rate > 0)) return error.BadValue;
+                    removeMarkersOf(t, a.clip);
+                    const secs = @as(f64, @floatFromInt(m.frames)) / m.sample_rate;
+                    const end_tick: Tick = @intFromFloat(@round(secs * p.tempo_bpm / 60 * @as(f64, @floatFromInt(time.ticks_per_quarter))));
+                    if (end_tick <= 0) return error.BadValue;
+                    try t.warp_markers.ensureUnusedCapacity(gpa, 2);
+                    t.warp_markers.appendAssumeCapacity(.{ .id = p.newId(), .clip = a.clip, .frame = 0, .tick = 0 });
+                    t.warp_markers.appendAssumeCapacity(.{ .id = p.newId(), .clip = a.clip, .frame = @intCast(m.frames), .tick = end_tick });
+                }
+            }
+            c.warp.on = a.on;
+            c.warp.mode = a.mode;
+        },
+        .set_clip_pitch => |a| {
+            if (a.transpose < -48 or a.transpose > 48 or !(a.detune >= -50 and a.detune <= 50)) return error.BadValue;
+            const loc = p.findClip(a.clip) orelse return error.NotFound;
+            const c = &p.tracks.items[loc.track].clips.items[loc.clip];
+            c.warp.transpose = a.transpose;
+            c.warp.detune = a.detune;
+        },
+        .add_warp_marker => |a| {
+            const loc = p.findClip(a.clip) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            if (!markerFits(t, a.clip, none, a.frame, a.tick)) return error.BadValue;
+            const id = p.newId();
+            try t.warp_markers.append(gpa, .{ .id = id, .clip = a.clip, .frame = a.frame, .tick = a.tick });
+            out.created = id;
+        },
+        .move_warp_marker => |a| {
+            const loc = findWarpMarker(p, a.marker) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            const m = &t.warp_markers.items[loc.index];
+            if (!markerFits(t, m.clip, m.id, a.frame, a.tick)) return error.BadValue;
+            m.frame = a.frame;
+            m.tick = a.tick;
+        },
+        .remove_warp_marker => |a| {
+            const loc = findWarpMarker(p, a.marker) orelse return error.NotFound;
+            _ = p.tracks.items[loc.track].warp_markers.orderedRemove(loc.index);
+        },
+        else => unreachable,
+    }
+    return out;
+}
+
 test "M4: midi clips, notes, instrument, move across tracks, undo" {
     const gpa = testing.allocator;
     var p: Project = .{};
@@ -1155,6 +1338,46 @@ test "M4: midi clips, notes, instrument, move across tracks, undo" {
     try testing.expectEqual(@as(u8, 64), p.tracks.items[back.track].notes.items[1].key);
     while (try h.undo(gpa, &p)) {}
     try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
+}
+
+test "M4 stretch: warp on keeps the sound, markers stay monotonic, follow their clip" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("a") } })).created;
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("b") } })).created;
+    _ = try p.addMedia(gpa, "media/x.wav", 48_000, 2, 96_000); // 2 s
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = 0, .length = time.quarters(4) } })).created;
+    _ = try h.do(gpa, &p, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .beats } }, 0);
+    const ms = try clipMarkers(gpa, &p.tracks.items[0], c);
+    defer gpa.free(ms);
+    try testing.expectEqual(@as(usize, 2), ms.len);
+    // 2 s at 120 bpm = 4 quarters
+    try testing.expectEqual(time.quarters(4), ms[1].tick);
+    try testing.expectEqual(@as(f64, 48_000), warpFrameAt(ms, @floatFromInt(time.quarters(2))));
+    try testing.expectEqual(@as(f64, @floatFromInt(time.quarters(1))), warpTickAt(ms, 24_000));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_warp_marker = .{ .clip = c, .frame = 100_000, .tick = time.quarters(3) } }));
+    const mid = (try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c, .frame = 60_000, .tick = time.quarters(2) } })).created;
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .move_warp_marker = .{ .marker = mid, .frame = 97_000, .tick = time.quarters(2) } }));
+    _ = try p.apply(gpa, .{ .move_warp_marker = .{ .marker = mid, .frame = 30_000, .tick = time.quarters(2) } });
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_clip_pitch = .{ .clip = c, .transpose = 49 } }));
+    _ = try p.apply(gpa, .{ .set_clip_pitch = .{ .clip = c, .transpose = 12, .detune = -50 } });
+    try testing.expectApproxEqAbs(@as(f64, 2 * std.math.pow(f64, 2, -0.5 / 12.0)), p.tracks.items[0].clips.items[0].warp.pitchFactor(), 1e-12);
+    _ = try p.apply(gpa, .{ .move_clip = .{ .clip = c, .track = t2, .start = 0 } });
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].warp_markers.items.len);
+    try testing.expectEqual(@as(usize, 3), p.tracks.items[1].warp_markers.items.len);
+    var cl = try p.clone(gpa);
+    defer cl.deinit(gpa);
+    try testing.expectEqual(@as(usize, 3), cl.tracks.items[1].warp_markers.items.len);
+    _ = try p.apply(gpa, .{ .remove_warp_marker = .{ .marker = mid } });
+    _ = try p.apply(gpa, .{ .remove_clip = .{ .clip = c } });
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[1].warp_markers.items.len);
+    // undo back to before warp: no markers, warp off
+    while (try h.undo(gpa, &p)) {}
+    try testing.expect(!p.tracks.items[0].clips.items[0].warp.on);
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].warp_markers.items.len);
 }
 
 // ---------------------------------------------------------------- tests
