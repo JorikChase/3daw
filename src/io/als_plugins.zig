@@ -30,6 +30,8 @@ pub const DevX = struct {
     au: [3]u32 = .{ 0, 0, 0 }, // type, subtype, manufacturer
     vst3: [4]u32 = .{ 0, 0, 0, 0 },
     vst3_fields: u4 = 0, // bit per Fields.N seen
+    /// M5 MIDI: `Vst3PluginInfo/DeviceType` (1 = instrument, 2 = audio effect).
+    vst3_type: i64 = 0,
     proc_hex: []const u8 = "",
     ctrl_hex: []const u8 = "",
     buffer_hex: []const u8 = "",
@@ -40,6 +42,15 @@ pub const DevX = struct {
         return switch (d.format) {
             .vst3 => d.vst3_fields == 0xf,
             .au => d.au[0] != 0 and d.au[1] != 0,
+            else => false,
+        };
+    }
+
+    /// M5 MIDI: an instrument plug-in (VST3 DeviceType 1, AU type `aumu` / `aumf`).
+    pub fn isInstrument(d: *const DevX) bool {
+        return switch (d.format) {
+            .vst3 => d.vst3_type == 1,
+            .au => d.au[0] == 0x61756d75 or d.au[0] == 0x61756d66,
             else => false,
         };
     }
@@ -64,6 +75,8 @@ pub fn field(d: *DevX, rel: []const []const u8, value: ?[]const u8, text: []cons
         const f = rel[2];
         if (eq(f, "Name") or eq(f, "PlugName")) {
             if (d.name.len == 0) d.name = value orelse "";
+        } else if (eq(f, "DeviceType") and eq(rel[1], "Vst3PluginInfo")) {
+            d.vst3_type = std.fmt.parseInt(i64, value orelse "0", 10) catch 0;
         } else if (eq(f, "ComponentType")) {
             d.au[0] = int32(value);
         } else if (eq(f, "ComponentSubType")) {
