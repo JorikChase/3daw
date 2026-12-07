@@ -129,6 +129,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     if ((tag == .remove_midi_clip or tag == .remove_note) and r.boolean()) tag = .add_midi_clip;
     // M4 added four variants; keep the rarer route edits covered on every seed
     if (tag == .remove_send and r.boolean()) tag = .set_route;
+    if (tag == .set_view_mode and r.boolean()) tag = .set_send; // a send needs a return track: give it more tries
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {

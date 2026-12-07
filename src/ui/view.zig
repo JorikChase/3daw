@@ -598,7 +598,7 @@ pub const View = struct {
 
     pub fn addRow(v: *const View, L: Layout, n_tracks: usize) Rect {
         const row = v.trackRow(L, n_tracks);
-        return .{ .x = 8, .y = row.y + 3, .w = 96, .h = Layout.add_row_h - 6 };
+        return .{ .x = 8, .y = row.y + 3, .w = 64, .h = Layout.add_row_h - 6 }; // + Track, + MIDI, + Return fit the 220 pt header
     }
 
     pub fn trackAtY(v: *const View, L: Layout, p: *const core.Project, y: f32) ?usize {
@@ -1423,7 +1423,7 @@ pub const View = struct {
             const am = piano.addMidiRect(add);
             v.button(e, am, "+ MIDI", false, t.accent, L.headers);
             v.node(.add_midi_track, am, L.headers);
-            mixer.emitAddRow(v, e, L, add);
+            mixer.emitAddRow(v, e, L, am); // after "+ MIDI"
         }
         e.rect(.{ .x = Layout.header_w - 1, .y = L.arr.y, .w = 1, .h = L.arr.h }, t.line_divider, 0, L.arr);
         // playhead (audio-bound: never eased)

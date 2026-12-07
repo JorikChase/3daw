@@ -350,7 +350,7 @@ pub fn emitArrangeClips(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.T
 }
 
 pub fn addMidiRect(add: Rect) Rect {
-    return .{ .x = add.x + add.w + 6, .y = add.y, .w = 70, .h = add.h };
+    return .{ .x = add.x + add.w + 6, .y = add.y, .w = 56, .h = add.h };
 }
 
 // ------------------------------------------------------------------ the editor
