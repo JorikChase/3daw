@@ -375,7 +375,13 @@ pub const Options = struct {
     float_panel: bool = false,
     /// Directory with `fonts/Inter-Regular.ttf`, `fonts/Inter-Medium.ttf` (see fetch-deps.sh).
     assets_dir: [:0]const u8 = "src/ui/deps",
+    /// tokens.json variant used when no theme file loads ("dark" / "light").
     theme: []const u8 = "dark",
+    /// D59/D76 theme id from `<tokens dir>/themes/<id>.json` ("" = tokens.json only).
+    /// Console is the default look (D76).
+    look: []const u8 = "console",
+    /// Theme folder; null = `themes/` next to the tokens file.
+    themes_dir: ?[]const u8 = null,
     summaries: ?SummaryProvider = null,
     response: ?ResponseFn = null,
     eq_provider: ?EqProvider = null,

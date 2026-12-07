@@ -197,8 +197,14 @@ pub const midi_exts = [_][]const u8{ ".mid", ".midi", ".smf" };
 
 pub const audio_exts = [_][]const u8{ ".wav", ".wave", ".mp3", ".aif", ".aiff", ".flac", ".m4a", ".caf", ".ogg" };
 
+/// ⌘K "Theme: <name>" rows (D59): action keys `theme_key + i` into `Palette.themes`.
+pub const theme_key: u64 = 10_000;
+
 pub const Palette = struct {
     app: *App,
+    /// Theme ids listed by the last query (a row's key indexes this).
+    themes: [32]ui.look.Name = undefined,
+    n_themes: usize = 0,
     /// The text of the last query (path/number arguments for actions).
     text: std.ArrayList(u8) = .empty,
     scratch: std.heap.ArenaAllocator,
@@ -260,6 +266,7 @@ pub const Palette = struct {
             var abuf: [4]Action = undefined;
             const args = argActions(text, &abuf);
             for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text, .score = 0.9 });
+            if (args.len == 0) p.themeRows(text, sink);
             if (args.len == 0) for (Action.fixed) |act| {
                 const arg_only = act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel;
                 if (arg_only and text.len == 0) continue;
@@ -515,6 +522,7 @@ pub const Palette = struct {
             }
         }.f;
         if (is(tag, "action")) {
+            if (key >= theme_key) return p.runTheme(key - theme_key);
             try p.runAction(@enumFromInt(@as(u32, @intCast(key))), track);
         } else if (is(tag, "device")) {
             const t = track orelse return app.say("Select a track first", .{});
@@ -567,6 +575,33 @@ pub const Palette = struct {
         } else {
             app.say("{s}: not yet", .{tag});
         }
+    }
+
+    fn themeRows(p: *Palette, text: []const u8, sink: *const ui.types.PaletteSink) void {
+        p.n_themes = 0;
+        const w = p.app.win orelse return;
+        const store = w.themeStore();
+        var buf: [32]ui.theme.Store.Entry = undefined;
+        const a = p.scratch.allocator();
+        for (store.list(&buf)) |e| {
+            const title = std.fmt.allocPrint(a, "Theme: {s}", .{e.name.slice()}) catch continue;
+            const hay = std.fmt.allocPrint(a, "{s} {s} theme look skin colours appearance", .{ title, e.id.slice() }) catch continue;
+            if (text.len == 0 or !matches(text, hay)) continue; // typed only: never clutters the default list
+            const current = std.mem.eql(u8, e.id.slice(), store.id.slice());
+            p.themes[p.n_themes] = e.id;
+            sink.add(.{ .section = .action, .key = theme_key + p.n_themes, .title = title, .detail = if (current) "current theme" else "switch the whole UI (colours, shapes, data styles)", .score = @max(score(text, title), 0.35) });
+            p.n_themes += 1;
+            if (p.n_themes == p.themes.len) break;
+        }
+    }
+
+    fn runTheme(p: *Palette, i: u64) !void {
+        const app = p.app;
+        if (i >= p.n_themes) return;
+        const w = app.win orelse return;
+        const id = p.themes[@intCast(i)];
+        w.setTheme(id.slice()) catch |e| return app.say("Theme {s}: {s}", .{ id.slice(), @errorName(e) });
+        app.say("Theme: {s}", .{w.view.tok.look.name.slice()});
     }
 
     fn runAction(p: *Palette, act: Action, track: ?core.Id) !void {

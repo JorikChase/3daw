@@ -1894,6 +1894,8 @@ pub const App = struct {
         width: f32 = 1440,
         height: f32 = 900,
         title: [:0]const u8 = "3DAW",
+        /// D59 theme id (design/themes); Console by default (D76).
+        look: []const u8 = "console",
     };
 
     /// Opens the window. error.GpuUnavailable when built without src/ui/deps (fetch-deps.sh).
@@ -1903,6 +1905,7 @@ pub const App = struct {
             .height = wo.height,
             .float_panel = wo.float_panel,
             .title = wo.title,
+            .look = wo.look,
             .assets_dir = wo.assets_dir,
             .summaries = app.summaries.provider(),
             .response = .{ .call = eqResponse },
@@ -2324,6 +2327,19 @@ pub const App = struct {
         const w = app.win orelse return error.Unsupported;
         try w.inject(.{ .text = .{ .text = text } });
         app.uiStep();
+    }
+
+    /// D59 themes over MCP (ui_theme_list / get / set / patch).
+    pub fn theme(app: *App, r: mcp.ThemeRequest, _: std.mem.Allocator, s: *Stringify) !void {
+        const w = app.win orelse return error.Unsupported;
+        switch (r) {
+            .list => return w.themeList(s),
+            .get => {},
+            .set => |id| try w.setTheme(id),
+            .patch => |json| try w.patchTheme(json),
+        }
+        app.uiStep();
+        try w.themeInfo(s);
     }
 
     pub fn screenshot(app: *App, arena: std.mem.Allocator, node: ?[]const u8) ![]u8 {

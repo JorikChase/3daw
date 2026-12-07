@@ -557,6 +557,8 @@ pub const View = struct {
     /// Keyboard focus (Tab walks controls, Return activates); ring shown only after Tab.
     focus: Target = .none,
     focus_visible: bool = false,
+    /// Bumped by `setTokens` (the window re-derives its clear colour).
+    theme_gen: u32 = 0,
 
     pub const max_instances = 400_000;
     pub const max_plot = 1 << 18;
@@ -604,6 +606,12 @@ pub const View = struct {
         v.mod_vals.deinit(v.gpa);
         v.pr.deinit(v.gpa);
         v.* = undefined;
+    }
+
+    /// Swap the theme (D59): colours and look change, layout never does (theme.lockLayout).
+    pub fn setTokens(v: *View, t: tk.Tokens) void {
+        v.tok = t;
+        v.theme_gen +%= 1;
     }
 
     pub fn resize(v: *View, w: f32, h: f32, scale: f32) void {

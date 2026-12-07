@@ -7,11 +7,16 @@ pub const view = @import("view.zig");
 pub const layout = @import("layout/kit.zig");
 /// R14 §6 renderer primitives (shapes, plots, arcs, 7-segment, LED bars).
 pub const prim = @import("prim.zig");
+/// D59 / R14 §5 theme files (look + loader, hot reload, guard rails).
+pub const look = @import("look.zig");
+pub const theme = @import("theme.zig");
 
 test {
     _ = tokens;
     _ = view;
     _ = layout;
     _ = prim;
+    _ = look;
+    _ = theme;
     _ = @import("view_test.zig");
 }

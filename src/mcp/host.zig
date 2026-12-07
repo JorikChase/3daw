@@ -92,6 +92,15 @@ pub const PanelRequest = struct {
 
 pub const RecordMode = enum { touch, latch };
 
+/// D59 themes over MCP: list the theme folder, read the current theme, switch, or lay a live
+/// JSON patch (same keys as a theme file) over the current theme.
+pub const ThemeRequest = union(enum) {
+    list,
+    get,
+    set: []const u8,
+    patch: []const u8,
+};
+
 /// EQ v2 (D61) tools: `eq_add_band`, `eq_remove_band`, `eq_solo`, `eq_analyzer`.
 pub const EqRequest = union(enum) {
     /// Put a band into the first free slot (unset fields: Pro-Q-like defaults for the shape).
@@ -187,6 +196,8 @@ pub const Host = struct {
         typeText: *const fn (*anyopaque, text: []const u8) anyerror!void,
         /// PNG of the last presented frame, or of one node's visible bounds; allocate in `arena`.
         screenshot: *const fn (*anyopaque, arena: std.mem.Allocator, node: ?[]const u8) anyerror![]u8,
+        /// D59 themes: list / get / set / patch; writes one JSON value.
+        theme: *const fn (*anyopaque, ThemeRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
     };
 
     /// Builds a Host from any type with methods of the same names (first parameter `*T`).
@@ -310,6 +321,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "screenshot")) return error.Unsupported;
                 return self(p).screenshot(a, node);
             }
+            fn theme(p: *anyopaque, r: ThemeRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "theme")) return error.Unsupported;
+                return self(p).theme(r, a, s);
+            }
             const vt: VTable = .{
                 .applyCommand = applyCommand,
                 .eqBand = eqBand,
@@ -339,6 +354,7 @@ pub const Host = struct {
                 .key = key,
                 .typeText = typeText,
                 .screenshot = screenshot,
+                .theme = theme,
             };
         };
         return .{ .ptr = impl, .vtable = &S.vt };
@@ -384,6 +400,7 @@ pub const Request = union(enum) {
     key: KeyEvent,
     type_text: []const u8,
     screenshot: ?[]const u8,
+    theme: ThemeRequest,
 };
 
 pub const Result = union(enum) { pending, json: []u8, png: []u8, err: []const u8 };
@@ -629,6 +646,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try h.typeText(p, t);
             try s.write(.{ .ok = true, .typed = t.len });
         },
+        .theme => |r| try h.theme(p, r, job.arena, s),
         .screenshot => unreachable,
     }
 }
