@@ -129,6 +129,10 @@ pub const State = struct {
     saved_serial: u64 = 0,
     message: [96]u8 = undefined,
     message_len: u8 = 0,
+    /// Prefs file (`<prefs dir>/workspaces.zon`), written by `autosave`.
+    prefs_path: ?[]u8 = null,
+    saved_key: u64 = 0,
+    saved_ns: u64 = 0,
 
     pub fn init(gpa: std.mem.Allocator) State {
         var s = State{ .gpa = gpa, .lib_arena = std.heap.ArenaAllocator.init(gpa) };
@@ -146,6 +150,7 @@ pub const State = struct {
         s.info.deinit(s.gpa);
         if (s.presets_dir) |d| s.gpa.free(d);
         if (s.user_dir) |d| s.gpa.free(d);
+        if (s.prefs_path) |d| s.gpa.free(d);
     }
 };
 
@@ -405,6 +410,9 @@ fn applySections(v: *View, w: *Ws) void {
     // the bottom area's own size is the devices height (piano roll keeps its 45 % default)
     for (t.nodes[0..t.n_nodes]) |*n| if (n.live and (n.editor == .device_chain or n.editor == .clip) and n.size > 0) {
         if (v.bottom_h[0] == null) v.bottom_h[0] = n.size;
+        // Live-style presets keep one detail height for devices and clip (the 3DAW Default
+        // keeps M4's taller piano roll)
+        if (v.bottom_h[1] == null and !w.id.eql(wsp.default_id)) v.bottom_h[1] = n.size;
         break;
     };
     v.header_w = w.sizes.header_w;
@@ -710,6 +718,53 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.bar = nil;
     sync(v);
     return true;
+}
+
+extern "c" fn clock_gettime_nsec_np(clock: u32) u64;
+
+/// App start: preset folders, then the saved tabs from prefs (else the shipped presets open as
+/// tabs, the 3DAW Default first). `prefs_dir` null = nothing is read or written (tests, CI).
+pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void {
+    var ub: [1024]u8 = undefined;
+    const user: ?[]const u8 = if (prefs_dir) |d| std.fmt.bufPrint(&ub, "{s}/workspaces", .{d}) catch null else null;
+    setDirs(v, presets_dir, user);
+    if (prefs_dir) |d| {
+        v.ws.prefs_path = std.fmt.allocPrint(v.gpa, "{s}/workspaces.zon", .{d}) catch null;
+        if (v.ws.prefs_path) |pp| {
+            var arena = std.heap.ArenaAllocator.init(v.gpa);
+            defer arena.deinit();
+            if (readFileZ(arena.allocator(), pp)) |src| {
+                if (readPrefs(v, src)) {
+                    v.ws.saved_key = prefsKey(v);
+                    return;
+                }
+                std.log.warn("ui: {s} did not parse; starting from the presets", .{pp});
+            } else |_| {}
+        }
+    }
+    openShipped(v);
+    v.ws.saved_key = prefsKey(v);
+}
+
+/// Write the prefs file when something changed (at most once a second unless `force`).
+pub fn autosave(v: *View, force: bool) void {
+    const path = v.ws.prefs_path orelse return;
+    const key = prefsKey(v);
+    if (key == v.ws.saved_key) return;
+    const now = clock_gettime_nsec_np(8);
+    if (!force and now -% v.ws.saved_ns < std.time.ns_per_s) return;
+    v.ws.saved_ns = now;
+    var arena = std.heap.ArenaAllocator.init(v.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(a);
+    writePrefs(v, &aw.writer) catch return;
+    if (std.fs.path.dirname(path)) |dir| _ = mkdir((a.dupeZ(u8, dir) catch return).ptr, 0o755);
+    writeFile(a, path, aw.written()) catch |e| {
+        std.log.warn("ui: workspace prefs not saved: {t}", .{e});
+        return;
+    };
+    v.ws.saved_key = key;
 }
 
 // ------------------------------------------------------------------ operations (menu, keys, ⌘K, MCP)

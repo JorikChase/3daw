@@ -93,9 +93,9 @@ after Tab, never after a mouse click.
 
 ## Gaps / next
 
-- **Next step: full Blender area split/join** (corner hotspots, any editor in any area,
-  workspace tabs, `Ctrl/Cmd+Space` maximise) — `design/tokens.json` already describes it.
-- Sizes are session-only until a per-user prefs/view-state file exists.
+- Area split/join, workspace tabs, floating/detached areas and presets: done, see
+  `docs/workspaces/README.md` (the dividers above keep working inside the area tree).
+- Sizes are saved per workspace tab in `~/Library/Application Support/3DAW/workspaces.zon`.
 - No time selection yet, so `Z` uses the selected clip or the loop.
 - Hover overlays are generic rectangles over the hit rect; widgets with their own hover look
   (⌘K rows) get both. Nodes without a tree id (e.g. some automation/modulator parts) do not

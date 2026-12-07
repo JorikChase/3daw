@@ -214,8 +214,12 @@ fn browser(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16
             if (sel) e.rect(rr, t.surface_hover, 0, body);
             e.text(face, it.title, rr.x + 28, rr.y + rh / 2 + 4, t.text_primary, rr.intersect(body));
             if (it.detail.len > 0 and body.w > 220) {
+                // right-aligned, never over the title: clipped on its left at the title's end
+                const tend = rr.x + 28 + e.measure(face, it.title) + 12;
                 const dw = e.measure(.micro, it.detail);
-                e.text(.micro, it.detail, rr.x + rr.w - dw - 10, rr.y + rh / 2 + 3, t.text_dim, rr.intersect(body));
+                const dx = @max(tend, rr.x + rr.w - dw - 10);
+                const dclip = Rect{ .x = tend, .y = rr.y, .w = @max(0, rr.x + rr.w - 10 - tend), .h = rr.h };
+                if (dclip.w > 24) e.text(.micro, it.detail, dx, rr.y + rh / 2 + 3, t.text_dim, dclip.intersect(body));
             }
             v.node(.{ .browser_row = k }, rr, body);
         } else {

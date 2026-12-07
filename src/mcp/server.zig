@@ -173,6 +173,99 @@ const hand_tools = [_]Hand{
             return .{ .panel = .{ .op = .suggest, .uid = a.uid } };
         }
     }.f),
+    // ---- D27/D68 areas + workspaces (areas_view.zig). Area ids are the ui_get_tree ids
+    // `area.<name>` (or just `<name>`, or an editor name = the first area showing it).
+    hand("area_list", "List areas", "The active workspace's area tree: splits, areas (editor, rect, zoom, focused/maximised) and floating/detached areas.", NoArgs, .{ .ro = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .area = .{ .op = "area_list" } };
+        }
+    }.f),
+    hand("area_split", "Split area", "Split an area in two (D27). dir vertical = side by side, horizontal = stacked; the new area takes `frac` of the space, on the right/bottom (side left/top = before). Returns the new area id and the tree.", struct {
+        area: []const u8,
+        dir: []const u8 = "vertical",
+        frac: f32 = 0.5,
+        editor: []const u8 = "",
+        side: []const u8 = "",
+        pub const docs = .{ .area = "Area id (area.main) or editor name.", .dir = "vertical (side by side) or horizontal (stacked).", .frac = "Share of the new area, 0.05..0.95.", .editor = "Editor of the new area: arrangement session device_chain clip mixer browser info overview groove_pool tool empty (default: browser for singleton editors, else the same).", .side = "left/top = the new area goes first." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "area_split", .area = a.area, .dir = a.dir, .frac = a.frac, .editor = a.editor, .side = a.side } };
+        }
+    }.f),
+    hand("area_join", "Join areas", "Blender-style join: `area` takes over the space of its neighbour `other` (siblings, next to each other).", struct {
+        area: []const u8,
+        other: []const u8,
+        pub const docs = .{ .area = "The area that stays.", .other = "The neighbour that goes." };
+    }, .{ .destructive = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "area_join", .area = a.area, .other = a.other } };
+        }
+    }.f),
+    hand("area_set", "Set area", "Change one area: its editor, show/hide (also splits such as area.left), size in pt, per-area zoom (0.75..2), the device a tool area shows, or an action: focus, maximize (toggle), swap (alt editors), toggle (show/hide or collapse to its strip).", struct {
+        area: []const u8,
+        editor: []const u8 = "",
+        visible: ?bool = null,
+        size: f32 = 0,
+        zoom: f32 = 0,
+        device: core.Id = 0,
+        action: []const u8 = "",
+        pub const docs = .{ .area = "Area id.", .editor = "New editor.", .visible = "Show or hide.", .size = "Size along its split in pt.", .zoom = "Per-area zoom.", .device = "Device id for a tool area (0 = follow the selection).", .action = "focus | maximize | swap | toggle." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "area_set", .area = a.area, .editor = a.editor, .visible = a.visible, .size = a.size, .zoom = a.zoom, .device = a.device, .name = a.action } };
+        }
+    }.f),
+    hand("area_float", "Float / detach / dock area", "D68: mode float = over the window at x,y,w,h; detach = its own OS window (w,h); dock = back into the tree next to `other` on `side` (left right top bottom center=swap), or where it came from when `other` is empty.", struct {
+        area: []const u8,
+        mode: []const u8 = "float",
+        x: ?f32 = null,
+        y: ?f32 = null,
+        w: ?f32 = null,
+        h: ?f32 = null,
+        other: []const u8 = "",
+        side: []const u8 = "",
+        frac: f32 = 0.35,
+        pub const docs = .{ .area = "Area id.", .mode = "float | detach | dock.", .x = "Float x (window pt).", .y = "Float y.", .w = "Width.", .h = "Height.", .other = "Dock target area.", .side = "Dock side.", .frac = "Share the docked area takes." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            const r: ?[4]f32 = if (a.w != null and a.h != null) .{ a.x orelse 60, a.y orelse 80, a.w.?, a.h.? } else null;
+            return .{ .area = .{ .op = "area_float", .area = a.area, .name = a.mode, .rect = r, .other = a.other, .side = a.side, .frac = a.frac } };
+        }
+    }.f),
+    hand("area_close", "Close area", "Remove an area (its neighbours grow into its space); the last area cannot be closed.", struct {
+        area: []const u8,
+        pub const docs = .{ .area = "Area id." };
+    }, .{ .destructive = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "area_close", .area = a.area } };
+        }
+    }.f),
+    hand("workspace_list", "List workspaces", "Open workspace tabs (the active one first in `active`) and the presets on disk (design/presets, the user's workspaces folder).", NoArgs, .{ .ro = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .area = .{ .op = "workspace_list" } };
+        }
+    }.f),
+    hand("workspace_switch", "Switch workspace", "Show a workspace tab, opening the preset if needed: id or label, e.g. arrange_session / \"Arrange + Session\", 3daw_default.", struct {
+        name: []const u8,
+        pub const docs = .{ .name = "Preset id or label." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "workspace_switch", .name = a.name } };
+        }
+    }.f),
+    hand("workspace_save", "Save workspace", "Save the active workspace (tree, floats, sizes, keys) as a user preset in ~/Library/Application Support/3DAW/workspaces; it becomes a tab. Returns its id.", struct {
+        name: []const u8 = "",
+        pub const docs = .{ .name = "Label (default: the current tab's)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "workspace_save", .name = a.name } };
+        }
+    }.f),
+    hand("workspace_reset", "Reset workspace", "Put the active workspace back to its preset file's layout.", NoArgs, .{ .destructive = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .area = .{ .op = "workspace_reset" } };
+        }
+    }.f),
     // ---- EQ v2 (D61)
     hand("eq_add_band", "EQ add band", "Add a band to an EQ device in its first free slot (24 slots). Returns {band}. Shapes: bell low_shelf high_shelf low_cut high_cut notch band_pass tilt_shelf flat_tilt; place: stereo left right mid side; dyn = dynamic band (threshold/range). Change it later with eq_set_band (partial).", @FieldType(hostmod.EqRequest, "add"), .{}, struct {
         fn f(a: anytype) Request {
@@ -432,7 +525,7 @@ const instructions =
     \\3DAW: every edit is a project command (track_*, clip_*, device_*, eq_*, project_set_*), applied on the UI thread with one undo step each.
     \\Positions/lengths are ticks (705600 per quarter note); clip offsets are media sample frames.
     \\Typical flow: track_add -> media_import -> clip_add (track, media, start, length) -> device_add {kind:"eq"} -> eq_set_band -> project_get to verify; project_undo/redo; transport_*; render_offline. eq_set_band and eq_set_config are partial: only the fields you send change. EQ v2: eq_add_band / eq_remove_band / eq_solo / eq_analyzer.
-    \\UI: ui_get_tree (stable dotted ids), ui_click / ui_key, ui_screenshot to verify.
+    \\UI: ui_get_tree (stable dotted ids), ui_click / ui_key, ui_screenshot to verify. Layout: area_list / area_split / area_join / area_set / area_float / area_close, workspace_list / workspace_switch / workspace_save.
 ;
 
 const resources_list_json =
