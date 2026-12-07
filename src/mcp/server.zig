@@ -173,6 +173,27 @@ const hand_tools = [_]Hand{
             return .{ .panel = .{ .op = .suggest, .uid = a.uid } };
         }
     }.f),
+    // ---- EQ v2 (D61)
+    hand("eq_add_band", "EQ add band", "Add a band to an EQ device in its first free slot (24 slots). Returns {band}. Shapes: bell low_shelf high_shelf low_cut high_cut notch band_pass tilt_shelf flat_tilt; place: stereo left right mid side; dyn = dynamic band (threshold/range). Change it later with eq_set_band (partial).", @FieldType(hostmod.EqRequest, "add"), .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .eq = .{ .add = a } };
+        }
+    }.f),
+    hand("eq_remove_band", "EQ remove band", "Remove (free) band slot `band` of an EQ device.", @FieldType(hostmod.EqRequest, "remove"), .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .eq = .{ .remove = a } };
+        }
+    }.f),
+    hand("eq_solo", "EQ band solo", "Listen to one band (Pro-Q solo: the band-filtered input; a cut plays what it removes). band omitted = solo off. Not an edit, not saved.", @FieldType(hostmod.EqRequest, "solo"), .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .eq = .{ .solo = a } };
+        }
+    }.f),
+    hand("eq_analyzer", "EQ analyzer snapshot", "Analyzer data of an EQ device as numbers: `cols` log-spaced columns 10 Hz–30 kHz with pre/post spectrum (dBFS, tilted by the device's analyzer tilt), peak hold, the collision track's spectrum and overlap 0..1, the summed EQ curve (dB), live dynamic gain per band, output peak, latency. The analyzer runs while asked: call twice ~0.2 s apart while audio plays for a fresh frame.", @FieldType(hostmod.EqRequest, "analyzer"), .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .eq = .{ .analyzer = a } };
+        }
+    }.f),
     hand("automation_record", "Automation record", "Arm/disarm automation recording: while playing, knob/fader drags (and plugin editor touches) write points into the parameter's automation lane, ≤ 1 point per 10 ms, one undo step per gesture. touch = only while touching; latch = keeps writing the last value until stop.", struct {
         on: bool,
         mode: hostmod.RecordMode = .touch,
@@ -353,6 +374,7 @@ pub fn parseToolCall(name: []const u8, args: std.json.Value, diag: *codec.Diag) 
     if (try codec.decodeCommand(name, args, diag)) |c| {
         // decodeCommand validated everything; partial fields are merged on the UI thread.
         if (c == .set_eq_band) return .{ .eq_band_patch = .{ .device = c.set_eq_band.device, .band = c.set_eq_band.band, .value = args.object.get("value").? } };
+        if (c == .set_eq_config) return .{ .eq = .{ .config_patch = .{ .device = c.set_eq_config.device, .value = args.object.get("value").? } } };
         return .{ .command = c };
     }
     if (std.mem.eql(u8, name, "ui_drag")) return parseDrag(args, diag);
@@ -409,7 +431,7 @@ pub fn writeToolsList(s: *Stringify) Stringify.Error!void {
 const instructions =
     \\3DAW: every edit is a project command (track_*, clip_*, device_*, eq_*, project_set_*), applied on the UI thread with one undo step each.
     \\Positions/lengths are ticks (705600 per quarter note); clip offsets are media sample frames.
-    \\Typical flow: track_add -> media_import -> clip_add (track, media, start, length) -> device_add {kind:"eq"} -> eq_set_band -> project_get to verify; project_undo/redo; transport_*; render_offline. eq_set_band is partial: only the band fields you send change.
+    \\Typical flow: track_add -> media_import -> clip_add (track, media, start, length) -> device_add {kind:"eq"} -> eq_set_band -> project_get to verify; project_undo/redo; transport_*; render_offline. eq_set_band and eq_set_config are partial: only the fields you send change. EQ v2: eq_add_band / eq_remove_band / eq_solo / eq_analyzer.
     \\UI: ui_get_tree (stable dotted ids), ui_click / ui_key, ui_screenshot to verify.
 ;
 

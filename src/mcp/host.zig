@@ -92,6 +92,28 @@ pub const PanelRequest = struct {
 
 pub const RecordMode = enum { touch, latch };
 
+/// EQ v2 (D61) tools: `eq_add_band`, `eq_remove_band`, `eq_solo`, `eq_analyzer`.
+pub const EqRequest = union(enum) {
+    /// Put a band into the first free slot (unset fields: Pro-Q-like defaults for the shape).
+    add: struct {
+        device: core.Id,
+        kind: core.project.EqBandKind = .bell,
+        freq_hz: f32 = 1000,
+        gain_db: f32 = 0,
+        q: ?f32 = null,
+        slope_db: u8 = 24,
+        place: core.project.EqPlace = .stereo,
+        dyn: bool = false,
+        dyn_thresh_db: f32 = -30,
+        dyn_range_db: f32 = -6,
+    },
+    remove: struct { device: core.Id, band: u8 },
+    solo: struct { device: core.Id, band: ?u8 = null },
+    analyzer: struct { device: core.Id, cols: u16 = 96 },
+    /// `eq_set_config` with a partial `value` (merged over the device's config on the UI thread).
+    config_patch: struct { device: core.Id, value: std.json.Value },
+};
+
 pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8 };
 
 pub const DragResult = struct { from: ClickResult, to: ClickResult };
@@ -147,6 +169,8 @@ pub const Host = struct {
         doubleClick: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
         /// D53 panels: get / set (validated) / suggest; writes one JSON value.
         panel: *const fn (*anyopaque, PanelRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        /// EQ v2: add/remove a band, solo, analyzer snapshot; writes one JSON value.
+        eq: *const fn (*anyopaque, EqRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Arm/disarm automation recording (touch or latch).
         autoRecord: *const fn (*anyopaque, on: bool, mode: RecordMode) anyerror!void,
         /// Co-editing (D14/D15): start sharing and return the ticket (allocated in `arena`).
@@ -238,6 +262,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "panel")) return error.Unsupported;
                 return self(p).panel(r, a, s);
             }
+            fn eq(p: *anyopaque, r: EqRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "eq")) return error.Unsupported;
+                return self(p).eq(r, a, s);
+            }
             fn autoRecord(p: *anyopaque, on: bool, m: RecordMode) anyerror!void {
                 if (!@hasDecl(T, "autoRecord")) return error.Unsupported;
                 return self(p).autoRecord(on, m);
@@ -300,6 +328,7 @@ pub const Host = struct {
                 .beginLong = beginLong,
                 .drag = drag,
                 .panel = panel,
+                .eq = eq,
                 .autoRecord = autoRecord,
                 .sessionShare = sessionShare,
                 .sessionLeave = sessionLeave,
@@ -341,6 +370,7 @@ pub const Request = union(enum) {
     /// current project, named after the set) and open it. Long job.
     open_als: struct { path: []const u8, folder: ?[]const u8 = null },
     panel: PanelRequest,
+    eq: EqRequest,
     auto_record: struct { on: bool, mode: RecordMode = .touch },
     session_share,
     /// Join a shared project into a new folder (`folder` null = next to the current project). Long job.
@@ -575,6 +605,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         },
         .open_als, .session_join => return error.Unsupported, // needs a host with beginLong
         .panel => |r| try h.panel(p, r, job.arena, s),
+        .eq => |r| try h.eq(p, r, job.arena, s),
         .auto_record => |r| {
             try h.autoRecord(p, r.on, r.mode);
             try s.write(.{ .ok = true, .recording_automation = r.on, .mode = @tagName(r.mode) });

@@ -118,6 +118,7 @@ const GpuWindow = struct {
         w.view.glyphs = w.atlas.glyphs();
         w.view.media = .{ .ctx = w, .get = lookup };
         w.view.response = opts.response;
+        w.view.eq_provider = opts.eq_provider;
         w.view.palette_provider = opts.palette;
         w.view.plugin_params = opts.plugin_params;
         w.view.shape_eval = opts.shape_eval;

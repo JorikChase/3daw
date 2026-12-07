@@ -1661,3 +1661,83 @@ test "app M5: MIDI file export over MCP, import by drop and MCP (one undo step e
     defer a.deinit();
     try testing.expectEqual(@as(usize, 2), a.noteCount());
 }
+
+test "app EQ v2: eq tools over MCP (add/set/config/solo/analyzer/remove), save/open keeps 24 bands + config, 8-band v4 file migrates" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Eq.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    var ui: UiThread = .{ .app = app, .mailbox = &mailbox };
+    const th = try std.Thread.spawn(.{}, UiThread.run, .{&ui});
+    const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+    var ub: [64]u8 = undefined;
+    var c: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = srv.url(&ub) };
+    _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "eq", .version = "0" } });
+    const m = int(try c.call("media_import", .{ .path = try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base}) }), "media");
+    const t = int(try c.call("track_add", .{ .name = "Saw" }), "created");
+    const t2 = int(try c.call("track_add", .{ .name = "Other" }), "created");
+    _ = try c.call("clip_add", .{ .track = t, .media = m, .start = 0, .length = 4 * q });
+    const eq = int(try c.call("device_add", .{ .track = t, .kind = "eq" }), "created");
+    // add: first free slot, shape defaults
+    try testing.expectEqual(@as(i64, 0), int(try c.call("eq_add_band", .{ .device = eq, .kind = "low_cut", .freq_hz = 40 }), "band"));
+    try testing.expectEqual(@as(i64, 1), int(try c.call("eq_add_band", .{ .device = eq, .kind = "bell", .freq_hz = 2000, .gain_db = 4, .place = "mid", .dyn = true }), "band"));
+    try testing.expectEqual(@as(i64, 2), int(try c.call("eq_add_band", .{ .device = eq, .kind = "flat_tilt", .freq_hz = 1000, .gain_db = 3 }), "band"));
+    _ = try c.call("eq_set_band", .{ .device = eq, .band = 20, .value = .{ .on = true, .kind = "tilt_shelf", .freq_hz = 800, .gain_db = -2 } });
+    _ = try c.call("eq_set_config", .{ .device = eq, .value = .{ .phase = "linear", .lin_quality = "low", .auto_gain = true, .out_gain_db = -1.5, .collide = t2 } });
+    try testing.expectEqualStrings("BadValue", try c.callErr("eq_set_config", .{ .device = eq, .value = .{ .ana_range_db = 77 } }));
+    _ = try c.call("fx_set_sidechain", .{ .device = eq, .track = t2 });
+    _ = try c.call("eq_solo", .{ .device = eq, .band = 1 });
+    _ = try c.call("eq_solo", .{ .device = eq });
+    // analyzer snapshot as data (no audio device here: the curve and settings, no spectrum yet)
+    const an = try c.call("eq_analyzer", .{ .device = eq, .cols = 48 });
+    try testing.expectEqualStrings("linear", an.get("phase").?.string);
+    try testing.expectEqual(@as(i64, @intCast(dsp.eq.lin.taps(.low, 48_000) / 2 + dsp.eq.lin.part)), int(an, "latency"));
+    const curve = an.get("curve_db").?.array.items;
+    try testing.expectEqual(@as(usize, 48), curve.len);
+    try testing.expect(num(curve[0]) < -20); // the 40 Hz low cut, far below it
+    try testing.expectEqual(@as(usize, 24), an.get("dyn_db").?.array.items.len);
+    _ = try c.call("eq_remove_band", .{ .device = eq, .band = 2 });
+    // save / open: 24 bands, placement, dynamics and config survive
+    const saved = try std.fmt.allocPrint(arena, "{s}/Saved.3daw", .{base});
+    _ = try c.call("project_save", .{ .path = saved });
+    _ = try c.call("project_open", .{ .path = saved });
+    const p = try c.call("project_get", .{});
+    const dev = p.get("tracks").?.array.items[0].object.get("devices").?.array.items[0].object;
+    const bands = dev.get("eq").?.array.items;
+    try testing.expectEqual(@as(usize, 24), bands.len);
+    try testing.expectEqualStrings("mid", bands[1].object.get("place").?.string);
+    try testing.expect(bands[1].object.get("dyn").?.bool);
+    try testing.expect(!bands[2].object.get("on").?.bool);
+    try testing.expectEqualStrings("tilt_shelf", bands[20].object.get("kind").?.string);
+    try testing.expectEqualStrings("linear", dev.get("eq_cfg").?.object.get("phase").?.string);
+    try testing.expectEqual(@as(f64, -1.5), num(dev.get("eq_cfg").?.object.get("out_gain_db").?));
+    srv.stop();
+    ui.stop.store(true, .release);
+    th.join();
+    // a version-4 (8-band) file loads into bands 0..7 with v2 defaults
+    {
+        const old =
+            \\{"format":"3daw-project","version":4,"name":"Old","tempo_bpm":120,"next_id":4,
+            \\ "tracks":[{"id":1,"name":"T","gain_db":0,"pan":0,"mute":false,"solo":false,"arm":false,"input":0,"clips":[],
+            \\   "devices":[{"id":3,"kind":"eq","bypass":false,"eq":[{"on":true,"kind":"bell","freq_hz":200,"gain_db":3,"q":1,"slope_db":12},{"on":true,"kind":"high_cut","freq_hz":9000,"gain_db":0,"q":0.7,"slope_db":48}]}]}]}
+        ;
+        var fp = try io_mod.project_file.fromJson(gpa, old);
+        defer fp.deinit(gpa);
+        const d = fp.tracks.items[0].devices.items[0];
+        try testing.expectEqual(@as(f32, 200), d.eq[0].freq_hz);
+        try testing.expectEqual(@as(u8, 48), d.eq[1].slope_db);
+        try testing.expectEqual(core.project.EqPlace.stereo, d.eq[0].place);
+        try testing.expect(!d.eq[0].dyn and !d.eq[0].bypass);
+        try testing.expect(!d.eq[23].on);
+        try testing.expectEqual(core.project.EqPhase.zero_latency, d.eq_cfg.phase);
+    }
+}

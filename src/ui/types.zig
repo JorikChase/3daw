@@ -116,6 +116,9 @@ pub const Request = union(enum) {
     group_track: struct { track: core.Id },
     /// A new return track at the bottom.
     add_return,
+    // ---- EQ v2
+    /// Band solo (listen) on an EQ device: the band index, or null to stop. Not an edit.
+    eq_solo: struct { device: core.Id, band: ?u8 },
 };
 
 pub const Rect4 = struct { x: f32, y: f32, w: f32, h: f32 };
@@ -303,6 +306,36 @@ pub const ResponseFn = struct {
     call: *const fn (ctx: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand, sample_rate: f64, freqs: []const f64, out_db: []f64) void,
 };
 
+// ---- EQ v2 (D61): curves and live analyzer data for the EQ editor (eq_ui.zig).
+
+pub const eq_max_cols = 512;
+
+/// One analyzer frame of an EQ device: log columns 10 Hz – 30 kHz (dB, tilted), the other
+/// track's spectrum and the collision strength (0..1), live dynamic gains, the output peak.
+pub const EqFrame = struct {
+    cols: u16 = 0,
+    has_pre: bool = false,
+    has_post: bool = false,
+    has_other: bool = false,
+    pre: [eq_max_cols]f32 = @splat(-150),
+    post: [eq_max_cols]f32 = @splat(-150),
+    peak: [eq_max_cols]f32 = @splat(-150),
+    other: [eq_max_cols]f32 = @splat(-150),
+    collide: [eq_max_cols]f32 = @splat(0),
+    dyn_db: [core.project.eq_bands]f32 = @splat(0),
+    /// Linear output peak per channel since the last frame.
+    out_peak: [2]f32 = .{ 0, 0 },
+};
+
+pub const EqProvider = struct {
+    ctx: ?*anyopaque = null,
+    /// Summed response (stereo + mid + left bands) and each band's own response; `per_band` is
+    /// eq_bands × freqs.len (band-major).
+    curve: *const fn (ctx: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand, scale: f32, sample_rate: f64, freqs: []const f64, total: []f64, per_band: []f64) void,
+    /// Fill `out` for a device (false = no engine box / nothing new). `freeze` keeps the spectrum.
+    frame: *const fn (ctx: ?*anyopaque, device: core.Id, cfg: *const core.project.EqConfig, cols: u16, freeze: bool, out: *EqFrame) bool,
+};
+
 pub const Options = struct {
     width: f32 = 1440,
     height: f32 = 900,
@@ -315,6 +348,7 @@ pub const Options = struct {
     theme: []const u8 = "dark",
     summaries: ?SummaryProvider = null,
     response: ?ResponseFn = null,
+    eq_provider: ?EqProvider = null,
     palette: ?PaletteProvider = null,
     plugin_params: ?PluginParams = null,
     shape_eval: ?ShapeEval = null,

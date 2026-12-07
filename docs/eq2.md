@@ -96,6 +96,46 @@ linear phase symmetry+magnitude+latency, dynamic bands (static, compress, expand
 block-size independence, stability. Engine: glide/crossfade click test, offline == realtime,
 key PDC. Core/collab: v2 commands, migration of 8-band files, collab fuzz with v2 fields.
 
-## 8. Measurements and gaps
+## 8. Measurements (2026-12-07, M-series Mac)
 
-See the final section of this file (filled in when the work lands).
+| what | result |
+|---|---|
+| matched vs analog, bell/shelf/tilt, f0 ≤ 10 kHz, Q 0.3–8 (shelves ≤ 2), ±6/18 dB, fs 44.1/48/96 k, 20 Hz–20 kHz | max 1.04 dB (a 1 kHz +12 dB bell: < 0.02 dB) |
+| same, f0 16–19 kHz | max 1.78 dB |
+| cuts / band pass (curve above −30 dB) | max 1.85 dB (f0 ≤ 10 k), 4.48 dB (16–19 k) |
+| cramping: 16 kHz +12 dB Q 1 bell at 44.1 kHz, gain at 20 kHz | analog 9.65 dB · matched 8.72 dB · RBJ bilinear 1.64 dB |
+| natural phase, 12 kHz +9 dB Q 1.5 bell at 48 k, up to 20 kHz | magnitude error 0.029 dB, phase error 0.61°, latency 48 |
+| linear phase, 8192 taps at 48 k | magnitude error 0.005 dB (100 Hz–18 kHz), impulse symmetric to 2.6e-8, latency 4352 |
+| PDC: a 0 dB band vs no EQ on a parallel track | zero latency −322 dBFS · natural −78 dBFS (resampler ripple) · linear −145 dBFS |
+| dynamic band, external key (−30 dB threshold, −12 dB range, 1/30 ms) | 0.00 dB before · −12.00 dB keyed · 0.00 dB after; realtime == offline bit-exact |
+| analyzer: −12 dB bell at 8 kHz, post − pre | −11.99 dB |
+| CPU per instance, 8 bands (1 dynamic, 1 on side), stereo 48 kHz, ReleaseFast | zero latency 0.18 % · natural 2.11 % · linear (8192 taps) 0.91 % of one core |
+
+## 9. Gaps and assumptions
+
+Gaps (not done in this pass):
+- Dynamic bands in linear phase run as minimum-phase IIR after the FIR (Pro-Q keeps them linear).
+- Automation/modulation of band parameters is followed sample-accurately in zero-latency and
+  natural modes; in linear phase the FIR follows project edits (graph swaps), not automation.
+- Spectrogram (D16 asks for one): not built; the analyzer data path is ready for it.
+- EQ Match, EQ Sketch, Spectrum Grab, instance list, brickwall cuts, all-pass shape, per-band
+  phase blend, character modes: not built.
+- Marquee multi-select and relative gain scaling of several bands: not built.
+- Typed value entry ("2k", "A4") in the band panel: not built (drag/wheel/double-click reset only).
+- Themes (D59): the EQ editor uses its own Pro-Q-matching palette constants, not tokens yet.
+- Bypass in natural/linear mode is a hard switch (the graph latency changes with it).
+- Resonant shelves are limited to Q 2 (beyond it the 44.1/48 kHz matched design cannot follow
+  the analog curve near Nyquist).
+
+Assumptions (Jorik unavailable; decided in the spirit of D61):
+- Dynamic gain law: 1:1 above a 6 dB soft knee, capped by the range (no ratio control), as Pro-Q.
+- Flat tilt gain = ±gain at the ends of a 10-octave span (slope gain/5 dB/oct through 0 dB at f).
+- Tilt shelf = ±gain/2 around f.
+- Cut "Q" above 0.707 adds resonance to the steepest section only.
+- Collision = both spectra within 40 dB of the louder top and within 18 dB of each other.
+- Analyzer: 8192-point Hann FFT on the reader's thread, range +6 dB … −60/90/120 dB, fall
+  6–96 dB/s, tilt around 1 kHz, peak hold until cleared.
+- Band solo is momentary and not saved (Pro-Q); band panel/menu/selection are view state.
+- Project file version 5 (other branches bumping the version will need a merge).
+- Close visual match to Pro-Q 3 (D61) implemented with our own drawing code and colours chosen to
+  read like it: dark slate display, filled spectrum, yellow-white summed curve, coloured nodes.

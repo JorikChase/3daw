@@ -13,6 +13,8 @@
 //! the instrument flag on devices; older files load as audio tracks without MIDI.
 //! Version 4 (M4 stretch) adds `Clip.warp` (on, mode, transpose, detune) and per-track
 //! `warp_markers`; older files load with warp off and no markers.
+//! Version 5 (EQ v2, D61) has 24 EQ bands with placement and dynamics, and `eq_cfg` per EQ device;
+//! older files load their 8 bands into bands 0..7 with v2 defaults for everything new.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -20,7 +22,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 4;
+pub const format_version: u32 = 5;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -82,6 +84,8 @@ const DeviceJ = struct {
     bypass: bool = false,
     instrument: bool = false,
     eq: []const core.EqBand = &.{},
+    /// EQ v2 (version 5): device settings; absent = defaults.
+    eq_cfg: ?P.EqConfig = null,
     shape: ?ShapeJ = null,
     plugin: ?PluginJ = null,
     // ---- M5 FX: the kind's own params (real units, `core.fx` order) and the compressor key
@@ -163,6 +167,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             .instrument = d.instrument,
             // Each kind saves only its own payload.
             .eq = if (d.kind == .eq) &d.eq else &.{},
+            .eq_cfg = if (d.kind == .eq) d.eq_cfg else null,
             .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
             .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
             .fx = if (P.fxKind(d.kind)) |k| d.fx[0..core.fx.specs(k).len] else &.{},
@@ -227,6 +232,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.devices) |d| {
             var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and d.kind == .plugin };
             for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
+            if (d.eq_cfg) |cfg| nd.eq_cfg = cfg;
             if (d.shape) |sj| nd.shape = sj.toCore();
             if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };
             if (P.fxKind(d.kind)) |k| { // M5 FX: defaults, then the saved values (clamped)
@@ -612,7 +618,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":5}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":6}"));
 }
 
 test "json round trip" {

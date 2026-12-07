@@ -29,8 +29,8 @@ pub const Kind = enum { none, button, value, grab, resize_ew, resize_ns };
 /// What a target does under the pointer.
 pub fn kind(t: Target) Kind {
     return switch (t) {
-        .play, .stop, .record, .loop_toggle, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .fx_key, .palette_item, .palette_chip, .share_button, .join_button, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane => .button,
-        .gain, .pan, .send, .tempo, .plugin_param, .panel_param, .panel_xy, .fx_param, .shape_depth, .shape_phase, .mod_macro, .piano_vel => .value,
+        .play, .stop, .record, .loop_toggle, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .eq_cfg, .eq_menu, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .fx_key, .palette_item, .palette_chip, .share_button, .join_button, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane => .button,
+        .gain, .pan, .send, .tempo, .eq_ctl, .plugin_param, .panel_param, .panel_xy, .fx_param, .shape_depth, .shape_phase, .mod_macro, .piano_vel => .value,
         .clip, .midi_clip, .piano_note, .loop_body, .eq_band, .shape_point, .auto_point, .mod_handle => .grab,
         .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
         .track_resize => .resize_ns,
@@ -102,7 +102,10 @@ pub fn emit(v: *View, e: *draw.Emitter) void {
     const t = &v.tok;
     const pressed_on = v.pressed != .none and std.meta.eql(v.pressed, v.hover);
     if (v.drag == .none or pressed_on) switch (kind(v.hover)) {
-        .button, .value, .grab => if (topNode(v, v.hover)) |n| overlay(e, n, if (pressed_on) t.state_pressed else t.state_hover, t.radius_sm),
+        .button, .value, .grab => if (topNode(v, v.hover)) |n| {
+            // EQ v2 nodes and knobs draw their own hover/pressed look (round)
+            if (v.hover == .eq_band or v.hover == .eq_ctl) {} else overlay(e, n, if (pressed_on) t.state_pressed else t.state_hover, t.radius_sm);
+        },
         else => {},
     };
     if (v.focus_visible) if (topNode(v, v.focus)) |n| ring(e, n, t.focus_ring, 1.5);

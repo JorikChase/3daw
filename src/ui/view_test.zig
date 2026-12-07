@@ -80,7 +80,8 @@ test "layout: fixed M1 workspace regions do not overlap" {
         try testing.expect(r.y >= 0 and r.y + r.h <= L.top.h);
     }
     const P = view.deviceParts(L);
-    try testing.expect(P.graph.x + P.graph.w <= P.list.x);
+    try testing.expect(P.graph.x + P.graph.w <= L.panel.x + L.panel.w);
+    try testing.expect(P.bar.y >= P.graph.y + P.graph.h);
     try testing.expect(P.graph.y >= L.panel.y and P.graph.y + P.graph.h <= L.panel.y + L.panel.h);
 }
 
@@ -247,18 +248,36 @@ test "gain/pan drags coalesce and stay in range; double-click resets; delete rem
     try testing.expectEqual(@as(?core.project.Project.ClipLoc, null), f.p.findClip(clip));
 }
 
-test "device panel: add EQ, enable + drag a band, Q by scroll; response callback is used" {
+test "EQ v2 editor: double-click adds, drag, wheel Q/slope, band panel, menu, alt solo, bar, curves" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 1);
     defer f.deinit();
-    const Resp = struct {
-        var calls: usize = 0;
-        fn call(_: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand, _: f64, freqs: []const f64, out: []f64) void {
-            calls += 1;
-            for (freqs, out) |fr, *o| o.* = if (bands[3].on and @abs(@log(fr / bands[3].freq_hz)) < 0.3) bands[3].gain_db else 0;
+    const Prov = struct {
+        var curves: usize = 0;
+        var frames: usize = 0;
+        fn curve(_: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand, _: f32, _: f64, freqs: []const f64, total: []f64, per: []f64) void {
+            curves += 1;
+            @memset(total, 0);
+            @memset(per, 0);
+            for (bands, 0..) |b, bi| {
+                if (!b.on) continue;
+                for (freqs, 0..) |fr, i| {
+                    const v: f64 = if (@abs(@log(fr / b.freq_hz)) < 0.3) b.gain_db else 0;
+                    per[bi * freqs.len + i] = v;
+                    total[i] += v;
+                }
+            }
+        }
+        fn frame(_: ?*anyopaque, _: core.Id, _: *const core.project.EqConfig, cols: u16, _: bool, out: *T.EqFrame) bool {
+            frames += 1;
+            out.cols = cols;
+            out.has_post = true;
+            for (out.post[0..cols], 0..) |*x, i| x.* = -40 - @as(f32, @floatFromInt(i % 7));
+            out.out_peak = .{ 0.5, 0.25 };
+            return true;
         }
     };
-    f.v.response = .{ .call = Resp.call };
+    f.v.eq_provider = .{ .curve = Prov.curve, .frame = Prov.frame };
     gpa.free(try f.frame(.{}));
     const tr = f.p.tracks.items[0].id;
     try f.click(.{ .track_header = tr }, .{});
@@ -267,26 +286,105 @@ test "device panel: add EQ, enable + drag a band, Q by scroll; response callback
     gpa.free(try f.frame(.{}));
     const dev = f.p.tracks.items[0].devices.items[0].id;
     gpa.free(try f.frame(.{}));
-    try f.click(.{ .eq_band_toggle = .{ .dev = dev, .band = 3 } }, .{});
+    const g = view.deviceParts(devices_ui.devLayout(&f.v, f.v.layout(), &f.p, dev)).graph;
+    // double-click on the display adds a bell there
+    try f.ev(.{ .pointer_down = .{ .x = view.graphX(g, 1000), .y = view.graphY(g, 4), .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = view.graphX(g, 1000), .y = view.graphY(g, 4) } });
     gpa.free(try f.frame(.{}));
-    try testing.expect(f.p.tracks.items[0].devices.items[0].eq[3].on);
-    gpa.free(try f.frame(.{})); // handle appears in the frame after the edit is applied
-    const h = f.centre(.{ .eq_band = .{ .dev = dev, .band = 3 } });
-    const g = view.deviceParts(f.v.layout()).graph;
+    var b = f.p.tracks.items[0].devices.items[0].eq[0];
+    try testing.expect(b.on and b.kind == .bell);
+    try testing.expectApproxEqRel(@as(f32, 1000), b.freq_hz, 0.02);
+    try testing.expectApproxEqAbs(@as(f32, 4), b.gain_db, 0.15);
+    // ... and at the far left edge a low cut
+    try f.ev(.{ .pointer_down = .{ .x = g.x + 3, .y = view.graphY(g, 0), .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = g.x + 3, .y = view.graphY(g, 0) } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.EqBandKind.low_cut, f.p.tracks.items[0].devices.items[0].eq[1].kind);
+    gpa.free(try f.frame(.{})); // nodes appear in the frame after the edit is applied
+    // drag band 0 to 2 kHz / +6 dB
+    const h = f.centre(.{ .eq_band = .{ .dev = dev, .band = 0 } });
     try f.ev(.{ .pointer_down = .{ .x = h[0], .y = h[1] } });
     try f.ev(.{ .pointer_move = .{ .x = view.graphX(g, 2000), .y = view.graphY(g, 6) } });
     try f.ev(.{ .pointer_up = .{ .x = view.graphX(g, 2000), .y = view.graphY(g, 6) } });
     gpa.free(try f.frame(.{}));
-    var b = f.p.tracks.items[0].devices.items[0].eq[3];
+    b = f.p.tracks.items[0].devices.items[0].eq[0];
     try testing.expectApproxEqRel(@as(f32, 2000), b.freq_hz, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 6), b.gain_db, 0.11);
-    const h2 = f.centre(.{ .eq_band = .{ .dev = dev, .band = 3 } });
+    // wheel = Q on a bell, slope steps on a cut
+    const h2 = f.centre(.{ .eq_band = .{ .dev = dev, .band = 0 } });
     try f.ev(.{ .scroll = .{ .x = h2[0], .y = h2[1], .dx = 0, .dy = -50 } });
     gpa.free(try f.frame(.{}));
-    b = f.p.tracks.items[0].devices.items[0].eq[3];
-    try testing.expect(b.q > 1.0 and b.q < 1.3);
-    try testing.expect(Resp.calls >= 2);
-    try testing.expectApproxEqAbs(@as(f64, 6), std.mem.max(f64, f.v.curve_db), 0.2);
+    b = f.p.tracks.items[0].devices.items[0].eq[0];
+    try testing.expect(b.q > 1.5 and b.q < 1.8);
+    const hc = f.centre(.{ .eq_band = .{ .dev = dev, .band = 1 } });
+    try f.ev(.{ .scroll = .{ .x = hc[0], .y = hc[1], .dx = 0, .dy = -3 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 18), f.p.tracks.items[0].devices.items[0].eq[1].slope_db);
+    // the selected band (the cut, last touched) has its floating panel: shape chip cycles
+    try f.click(.{ .eq_band = .{ .dev = dev, .band = 0 } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.findNode(.{ .eq_ctl = .{ .dev = dev, .band = 0, .ctl = @intFromEnum(view.eq.Ctl.freq) } }) != null);
+    try f.click(.{ .eq_ctl = .{ .dev = dev, .band = 0, .ctl = @intFromEnum(view.eq.Ctl.place) } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.EqPlace.left, f.p.tracks.items[0].devices.items[0].eq[0].place);
+    // gain knob: drag up 100 pt = +0.5 of the range (60 dB) → +30 clamps
+    const kn = f.centre(.{ .eq_ctl = .{ .dev = dev, .band = 0, .ctl = @intFromEnum(view.eq.Ctl.gain) } });
+    try f.ev(.{ .pointer_down = .{ .x = kn[0], .y = kn[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = kn[0], .y = kn[1] - 20 } });
+    try f.ev(.{ .pointer_up = .{ .x = kn[0], .y = kn[1] - 20 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@as(f32, 12), f.p.tracks.items[0].devices.items[0].eq[0].gain_db, 0.05);
+    // right-click: the band menu; pick "Notch"
+    const h3 = f.centre(.{ .eq_band = .{ .dev = dev, .band = 0 } });
+    try f.ev(.{ .pointer_down = .{ .x = h3[0], .y = h3[1], .button = .right } });
+    try f.ev(.{ .pointer_up = .{ .x = h3[0], .y = h3[1] } });
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .eq_menu = .{ .dev = dev, .band = 0, .item = 5 } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.EqBandKind.notch, f.p.tracks.items[0].devices.items[0].eq[0].kind);
+    // alt-drag a node: solo on, then off on release (requests, not edits)
+    gpa.free(try f.frame(.{}));
+    const h4 = f.centre(.{ .eq_band = .{ .dev = dev, .band = 1 } });
+    try f.ev(.{ .pointer_down = .{ .x = h4[0], .y = h4[1], .mods = .{ .alt = true } } });
+    const r1 = try f.frame(.{});
+    defer gpa.free(r1);
+    var solo_on = false;
+    for (r1) |r| if (r == .eq_solo and r.eq_solo.band != null) {
+        solo_on = true;
+    };
+    try testing.expect(solo_on);
+    try f.ev(.{ .pointer_up = .{ .x = h4[0], .y = h4[1] } });
+    const r2 = try f.frame(.{});
+    defer gpa.free(r2);
+    var solo_off = false;
+    for (r2) |r| if (r == .eq_solo and r.eq_solo.band == null) {
+        solo_off = true;
+    };
+    try testing.expect(solo_off);
+    // bottom bar: phase mode cycles, display range cycles
+    try f.click(.{ .eq_cfg = .{ .dev = dev, .ctl = @intFromEnum(view.eq.Cfg.phase) } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.EqPhase.natural, f.p.tracks.items[0].devices.items[0].eq_cfg.phase);
+    try f.click(.{ .eq_cfg = .{ .dev = dev, .ctl = @intFromEnum(view.eq.Cfg.display) } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 30), f.p.tracks.items[0].devices.items[0].eq_cfg.display_db);
+    // double-click a node removes the band
+    gpa.free(try f.frame(.{}));
+    const h5 = f.centre(.{ .eq_band = .{ .dev = dev, .band = 1 } });
+    try f.ev(.{ .pointer_down = .{ .x = h5[0], .y = h5[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = h5[0], .y = h5[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.p.tracks.items[0].devices.items[0].eq[1].on);
+    // providers were used; the meter has the frame's peak
+    try testing.expect(Prov.curves >= 2 and Prov.frames >= 2);
+    try testing.expect(view.eq.state(&f.v, dev).?.meter[0] > -7);
+    // MCP tree: nodes, panel and bar carry ids
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    const tree = aw.written();
+    try testing.expect(std.mem.indexOf(u8, tree, ".band.0\"") != null);
+    try testing.expect(std.mem.indexOf(u8, tree, ".bar.phase\"") != null);
 }
 
 test "file drop → import request with track, snapped tick and stable paths" {
@@ -1015,10 +1113,7 @@ test "D55: kit device panel reproduces deviceParts / shaperParts / pluginParts a
         const band = f.p.tracks.items[0].devices.items[0].eq[2];
         try expectRect(view.bandHandle(P.graph, band), f.v.findNode(.{ .eq_band = .{ .dev = eq, .band = 2 } }).?.rect);
         try testing.expect(f.v.findNode(.{ .eq_band = .{ .dev = eq, .band = 0 } }) == null); // off: not hit
-        for (0..core.project.eq_bands) |i| {
-            const row = view.bandRow(P.list, i);
-            try expectRect(.{ .x = row.x, .y = row.y, .w = 18, .h = 17 }, f.v.findNode(.{ .eq_band_toggle = .{ .dev = eq, .band = @intCast(i) } }).?.rect);
-        }
+        try testing.expect(f.v.findNode(.{ .eq_cfg = .{ .dev = eq, .ctl = @intFromEnum(view.eq.Cfg.phase) } }).?.rect.y >= P.bar.y);
         f.v.sel_device = sh;
         gpa.free(try f.frame(.{}));
         const S = devices.shaperParts(devices.devLayout(&f.v, f.v.layout(), &f.p, sh));
@@ -2143,7 +2238,9 @@ test "M5 rack: every device side by side, scrolls when it overflows, selection s
     try testing.expectApproxEqAbs(comp.w + 300, devices_ui.column(&f.v, L, &f.p, ids[2]).?.w, 0.01);
     try testing.expectApproxEqAbs(next_x + 300, devices_ui.column(&f.v, L, &f.p, ids[3]).?.x, 0.01);
     try testing.expectEqual(@as(f32, 70), f.v.findNode(.{ .fx_param = .{ .dev = ids[2], .param = 0 } }).?.rect.w); // reflowed wider
-    // not below the device's minimum
+    // not below the device's minimum (EQ v2 is wider: scroll that edge into view first)
+    f.v.rack_scroll = 300;
+    gpa.free(try f.frame(.{}));
     const ez2 = f.centre(.{ .dev_resize = ids[2] });
     try drag(&f, ez2, .{ ez2[0] - 2000, ez2[1] }, .{});
     gpa.free(try f.frame(.{}));

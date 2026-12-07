@@ -275,9 +275,11 @@ pub const EqBox = struct {
                 b.wet_left = gain_ramp;
                 b.wet_step = (wet_tgt - b.wet) / @as(f32, @floatFromInt(gain_ramp));
             } else {
-                // latency modes switch at once (the graph's latency changes with bypass)
+                // latency modes switch at once (the graph's latency changes with bypass); coming
+                // back starts from rest so no pre-bypass history leaks out of the FIR/resampler
                 b.wet = wet_tgt;
                 b.wet_left = 0;
+                if (wet_tgt == 1) b.restart(phase, bands, s.cfg.gain_scale);
             }
         }
         if (b.wet == 0 and b.wet_left == 0) return;
