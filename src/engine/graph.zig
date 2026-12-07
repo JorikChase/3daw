@@ -37,6 +37,11 @@ pub const Clip = struct {
     /// Clip-pinned shaper lanes (on), applied to this clip's audio only while it plays, on a
     /// clock that starts at the clip's first sample.
     lanes: []const ShaperRef = &.{},
+    /// M4 stretch: set for a warped clip (then offset/ratio/cutoff are unused). `warp_key`
+    /// identifies clip + settings so a phase-vocoder voice survives graph swaps that change
+    /// nothing about this clip.
+    warp: ?*const dsp.stretch.Source = null,
+    warp_key: u64 = 0,
 
     /// Fade gain at timeline sample `t` (start ≤ t < end). Fade-in: 0 at the first sample;
     /// fade-out mirrors it, 0 at the last sample. Pure function of `t`, so realtime and offline
@@ -396,6 +401,8 @@ pub const Graph = struct {
     latency: u32 = 0,
     /// M3: every modulator that is on (routes index into this).
     mods: []const automation.ModC = &.{},
+    /// M4 stretch: warped clips played unwarped because their markers were unusable (< 2).
+    warp_fallbacks: u32 = 0,
 
     pub fn destroy(g: *Graph, gpa: std.mem.Allocator) void {
         for (g.boxes) |b| b.unref(gpa);
@@ -426,12 +433,14 @@ pub const SlotMap = struct {
     shapers: ShaperPool = .{},
     plugins: PluginPool = .{},
     delays: DelayPool = .{},
+    onsets: OnsetCache = .{},
 
     /// Frees the shaper/plugin/delay states; every graph compiled with this map must be destroyed first.
     pub fn deinit(m: *SlotMap, gpa: std.mem.Allocator) void {
         m.shapers.deinit(gpa);
         m.plugins.deinit(gpa);
         m.delays.deinit(gpa);
+        m.onsets.deinit(gpa);
     }
 
     fn assign(m: *SlotMap, id: core.Id, used: *std.StaticBitSet(max_tracks)) ?u16 {
@@ -444,6 +453,102 @@ pub const SlotMap = struct {
 };
 
 pub const CompileError = error{ TooManyTracks, OutOfMemory };
+
+// ---------------------------------------------------------------- M4 stretch
+
+/// Onset lists per media buffer for `beats` and transient anchoring (computed once per buffer on
+/// the control thread; graphs copy what they use into their arena, so entries can be freed at
+/// any time). Keyed by buffer address + length + a sample fingerprint.
+pub const OnsetCache = struct {
+    map: std.AutoHashMapUnmanaged(u64, []f64) = .empty,
+
+    fn keyOf(b: *const io.media.Buffer) u64 {
+        var h = std.hash.Wyhash.init(0x0815);
+        h.update(std.mem.asBytes(&@intFromPtr(b.channels[0].ptr)));
+        h.update(std.mem.asBytes(&b.channels[0].len));
+        h.update(std.mem.sliceAsBytes(b.channels[0][0..@min(256, b.channels[0].len)]));
+        return h.final();
+    }
+
+    pub fn get(oc: *OnsetCache, gpa: std.mem.Allocator, b: *const io.media.Buffer) ![]const f64 {
+        const k = keyOf(b);
+        if (oc.map.get(k)) |v| return v;
+        const on = try dsp.stretch.detectOnsets(gpa, b.channels[0], b.channels[if (b.channels.len > 1) 1 else 0], b.sample_rate);
+        errdefer gpa.free(on);
+        try oc.map.put(gpa, k, on);
+        return on;
+    }
+
+    pub fn deinit(oc: *OnsetCache, gpa: std.mem.Allocator) void {
+        var it = oc.map.valueIterator();
+        while (it.next()) |v| gpa.free(v.*);
+        oc.map.deinit(gpa);
+    }
+};
+
+/// dsp.stretch settings for each warp mode (R13 §4).
+pub fn warpAlgo(mode: core.project.WarpMode) struct { algo: dsp.stretch.Algo, pv: dsp.stretch.PvParams } {
+    return switch (mode) {
+        .repitch => .{ .algo = .repitch, .pv = .{} },
+        .beats => .{ .algo = .beats, .pv = .{} },
+        .tones => .{ .algo = .pv, .pv = .{ .n = 2048, .overlap = 4, .transients = false } },
+        .texture => .{ .algo = .pv, .pv = .{ .n = 4096, .overlap = 4, .transients = false } },
+        .complex => .{ .algo = .pv, .pv = .{ .n = 4096, .overlap = 4, .transients = true } },
+        .complex_pro => .{ .algo = .pv, .pv = .{ .n = 4096, .overlap = 8, .transients = true } },
+    };
+}
+
+/// The render-time description of a warped clip: its markers as a timeline-sample → source-frame
+/// map (markers that break strict monotonicity, e.g. after a concurrent edit, are skipped).
+/// Null if fewer than 2 usable markers remain (the clip then plays unwarped).
+fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, c: *const core.Clip, b: *const io.media.Buffer, start: i64, sr: f64, onsets: *OnsetCache) !?struct { src: *const dsp.stretch.Source, key: u64 } {
+    const all = try core.project.clipMarkers(gpa, t, c.id);
+    defer gpa.free(all);
+    var ms: std.ArrayList(core.project.WarpMarker) = .empty;
+    for (all) |m| {
+        if (ms.items.len > 0) {
+            const last = ms.items[ms.items.len - 1];
+            if (m.tick <= last.tick or m.frame <= last.frame) continue;
+        }
+        try ms.append(a, m);
+    }
+    if (ms.items.len < 2) return null;
+    const mk = ms.items;
+    // content tick at the clip's left edge, then each marker's timeline position
+    const tau0 = core.project.warpTickAt(mk, @floatFromInt(c.offset));
+    const spt = 60.0 / (p.tempo_bpm * @as(f64, @floatFromInt(core.time.ticks_per_quarter))) * sr; // samples per tick
+    const ts = try a.alloc(f64, mk.len);
+    const ss = try a.alloc(f64, mk.len);
+    const c0: f64 = @floatFromInt(c.start);
+    for (mk, ts, ss) |m, *tt, *s0| {
+        tt.* = (c0 + @as(f64, @floatFromInt(m.tick)) - tau0) * spt;
+        s0.* = @floatFromInt(m.frame);
+    }
+    const sel = warpAlgo(c.warp.mode);
+    const on: []const f64 = if (sel.algo == .beats or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
+    const src_ = try a.create(dsp.stretch.Source);
+    src_.* = .{
+        .ch = .{ b.channels[0], b.channels[if (b.channels.len > 1) 1 else 0] },
+        .mono = b.channels.len == 1,
+        .map = .{ .t = ts, .s = ss },
+        .origin = start,
+        .pitch = c.warp.pitchFactor(),
+        .rate = b.sample_rate / sr,
+        .algo = sel.algo,
+        .pv = sel.pv,
+        .onsets = on,
+        .beat_fade = 0.004 * sr,
+    };
+    var h = std.hash.Wyhash.init(c.id);
+    h.update(std.mem.sliceAsBytes(ts));
+    h.update(std.mem.sliceAsBytes(ss));
+    h.update(std.mem.asBytes(&src_.pitch));
+    h.update(std.mem.asBytes(&src_.rate));
+    h.update(std.mem.asBytes(&start));
+    h.update(std.mem.asBytes(&c.warp.mode));
+    h.update(std.mem.asBytes(&@intFromPtr(b.channels[0].ptr)));
+    return .{ .src = src_, .key = h.final() | 1 };
+}
 
 /// Compile `p` for an engine running at `sample_rate`.
 pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io.MediaStore, sample_rate: f64, slots: *SlotMap) CompileError!*Graph {
@@ -529,7 +634,17 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             if (c.fade_out > 0) fo = std.math.clamp(end - @as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.length - c.fade_out, p.tempo_bpm, sample_rate)))), 0, len - fi);
             var clanes: std.ArrayList(ShaperRef) = .empty;
             for (t.lanes.items) |l| if (l.on and l.clip == c.id) try clanes.append(a, try sc.ref(l.id, l.shape, false));
+            var warp: ?*const dsp.stretch.Source = null;
+            var warp_key: u64 = 0;
+            if (c.warp.on) {
+                if (try compileWarp(gpa, a, p, t, &c, b, start, sample_rate, &slots.onsets)) |w| {
+                    warp = w.src;
+                    warp_key = w.key;
+                } else g.warp_fallbacks += 1;
+            }
             try clips.append(a, .{
+                .warp = warp,
+                .warp_key = warp_key,
                 .lanes = clanes.items,
                 .fade_in = fi,
                 .fade_out = fo,
@@ -663,7 +778,6 @@ test "compile: positions, solo/mute, slots stay stable and are reused" {
     try testing.expectEqual(sb, g2.tracks[1].slot); // B kept its slot
     try testing.expect(g2.tracks[0].slot != sb);
 }
-
 
 // ---------------------------------------------------------------- M3 targets
 

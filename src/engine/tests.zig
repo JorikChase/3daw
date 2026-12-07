@@ -1108,3 +1108,89 @@ test "CoreAudio run (opt-in)" {
     e.stop();
     try testing.expect(s.playing);
 }
+
+// ---------------------------------------------------------------- M4 stretch
+
+fn zcHz(x: []const f32, sr: f64) f64 {
+    var first: ?f64 = null;
+    var last: f64 = 0;
+    var count: usize = 0;
+    for (1..x.len) |i| if (x[i - 1] < 0 and x[i] >= 0) {
+        const f = @as(f64, @floatFromInt(i - 1)) + x[i - 1] / (x[i - 1] - x[i]);
+        if (first == null) first = f else count += 1;
+        last = f;
+    };
+    if (count == 0) return 0;
+    return sr * @as(f64, @floatFromInt(count)) / (last - first.?);
+}
+
+test "warped clips: stretch follows markers and tempo, pitch independent, realtime == offline" {
+    const n0 = 96_000; // 2 s of 440 Hz at 48 kHz
+    const x = try gpa.alloc(f32, n0);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.4 * @sin(2 * std.math.pi * 440 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    _ = try s.p.apply(gpa, .{ .set_clip_warp = .{ .clip = s.clip, .on = true, .mode = .complex } });
+    // the end marker moves from beat 4 to beat 8: the 2 s sample now spans 8 beats (4 s at 120)
+    const end_m = s.p.tracks.items[0].warp_markers.items[1].id;
+    _ = try s.p.apply(gpa, .{ .move_warp_marker = .{ .marker = end_m, .frame = n0, .tick = q(8) } });
+    _ = try s.p.apply(gpa, .{ .trim_clip = .{ .clip = s.clip, .start = 0, .length = q(8), .offset = 0 } });
+
+    const off = try engine.renderToBuffers(gpa, &s.p, &s.store, .{ .start = 0, .end = q(8) });
+    defer for (off) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, 192_000), off[0].len);
+    try testing.expectApproxEqRel(@as(f64, 440), zcHz(off[0][20_000..170_000], 48_000), 0.002);
+    try testing.expect(dsp.meter.peak(off[0][185_000..190_000]) > 0.2); // still sounding near the end
+
+    // realtime, odd block sizes, same start: bit-exact
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, off[0].len);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, off[0].len);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 1, 61, 97, 128, 1024, 7, 333, 4096 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < rl.len) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], rl.len - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+    try testing.expectEqualSlices(f32, off[1], rr);
+
+    // half the tempo: same 8 beats now last 8 s, pitch unchanged
+    var slow = try s.p.clone(gpa);
+    defer slow.deinit(gpa);
+    _ = try slow.apply(gpa, .{ .set_tempo = .{ .bpm = 60 } });
+    const so = try engine.renderToBuffers(gpa, &slow, &s.store, .{ .start = 0, .end = q(8) });
+    defer for (so) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, 384_000), so[0].len);
+    try testing.expectApproxEqRel(@as(f64, 440), zcHz(so[0][40_000..340_000], 48_000), 0.002);
+    try testing.expect(dsp.meter.peak(so[0][370_000..380_000]) > 0.2);
+
+    // +12 semitones: an octave up, same length
+    var up = try s.p.clone(gpa);
+    defer up.deinit(gpa);
+    _ = try up.apply(gpa, .{ .set_clip_pitch = .{ .clip = s.clip, .transpose = 12 } });
+    const uo = try engine.renderToBuffers(gpa, &up, &s.store, .{ .start = 0, .end = q(8) });
+    defer for (uo) |c| gpa.free(c);
+    try testing.expectApproxEqRel(@as(f64, 880), zcHz(uo[0][20_000..170_000], 48_000), 0.002);
+
+    // re-pitch: speed and pitch together (half speed → 220 Hz); beats: pitch kept
+    for ([_]struct { m: core.project.WarpMode, hz: f64 }{ .{ .m = .repitch, .hz = 220 }, .{ .m = .beats, .hz = 440 }, .{ .m = .tones, .hz = 440 } }) |cs| {
+        var rp = try s.p.clone(gpa);
+        defer rp.deinit(gpa);
+        _ = try rp.apply(gpa, .{ .set_clip_warp = .{ .clip = s.clip, .on = true, .mode = cs.m } });
+        const ro = try engine.renderToBuffers(gpa, &rp, &s.store, .{ .start = 0, .end = q(8) });
+        defer for (ro) |c| gpa.free(c);
+        // beats on a pure tone: one segment, played once then silent: measure its first second
+        const seg = if (cs.m == .beats) ro[0][2_000..40_000] else ro[0][20_000..170_000];
+        try testing.expectApproxEqRel(cs.hz, zcHz(seg, 48_000), 0.003);
+    }
+    std.debug.print("\n[stretch] complex 2x + tempo halving + transpose, re-pitch/beats/tones: pitch and length as mapped; realtime == offline (bit-exact)\n", .{});
+}
