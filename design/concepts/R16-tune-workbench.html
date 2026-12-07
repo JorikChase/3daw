@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tune — Workbench</title>
+<!-- R16 concept board B for pitch correction (docs/research/R16-tune-shaper.md §A6).
+     A small realtime device in the rack + a "Pitch" area editor (D27) for graphical, multi-track note editing.
+     Static mock from deterministic data; no animation (D36). Colours: tokens.json Studio Dark + provisional 12-hue pitch ring. -->
+<style>
+:root{--bg:#1c1d1f;--inset:#161719;--panel:#26272a;--raised:#303135;--hover:#3a3b40;--div:#0f1011;--grid:#2b2c30;--bar:#3a3c41;--t1:#e6e6e3;--t2:#a4a5a8;--t3:#6b6c71;--accent:#f2a33a;--mod:#4cc2d6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--t1);font:11px/1.45 Inter,system-ui,-apple-system,sans-serif}
+.page{max-width:1320px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:18px;margin:0 0 4px;font-weight:600}h2{font-size:13px;margin:28px 0 8px;font-weight:600}
+p,li{color:var(--t2);max-width:82ch}.lead{font-size:12px;margin:0 0 16px}
+.tag{display:inline-block;padding:1px 6px;border-radius:3px;background:var(--raised);color:var(--t2);margin-right:4px;font-size:10px}
+.grid{display:grid;grid-template-columns:380px 1fr;gap:12px;align-items:start}
+.box{background:var(--panel);border:1px solid var(--div);border-radius:3px;overflow:hidden}
+.title{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;background:var(--raised);border-bottom:1px solid var(--div)}
+.title b{font-weight:600}.pill{padding:1px 7px;border-radius:9px;background:var(--inset);color:var(--t2);white-space:nowrap}
+.pill.on{background:#4a3a24;color:var(--accent)}
+.sec{color:var(--t3);text-transform:uppercase;letter-spacing:.06em;font-size:9px;margin:8px 0 4px}
+.pad{padding:8px 10px}
+.params{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.param{background:var(--inset);border-radius:2px;padding:4px 6px;display:flex;justify-content:space-between}
+.param span:last-child{color:var(--t1);font-variant-numeric:tabular-nums}
+.param.hov{outline:1px solid #ffffff30}
+.tools{display:flex;flex-direction:column;gap:2px;padding:6px 4px;background:var(--raised);border-right:1px solid var(--div)}
+.tool{width:28px;height:28px;border-radius:3px;display:grid;place-items:center;color:var(--t2);font-size:13px}
+.tool.on{background:#4a3a24;color:var(--accent)}
+.editor{display:grid;grid-template-columns:36px 1fr}
+.macros{display:flex;gap:14px;align-items:center;padding:6px 10px;border-top:1px solid var(--div);background:var(--panel);flex-wrap:wrap}
+.slider{display:flex;align-items:center;gap:6px;color:var(--t2)}
+.slider i{display:block;width:90px;height:4px;background:var(--hover);border-radius:2px;position:relative}
+.slider i b{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:2px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px}
+.card{background:var(--panel);border:1px solid var(--div);border-radius:3px;padding:10px 12px}.card h3{margin:0 0 6px;font-size:12px}.card ul{margin:0;padding-left:16px}
+svg text{font-family:Inter,system-ui,sans-serif}
+@media (max-width:980px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>Tune · Alternative B — “Workbench”</h1>
+<p class="lead">Two tools for two jobs. In the rack, <b>Tune</b> is a small realtime device, dense like every other 3DAW device: its readout is a scrolling strip and a scale keyboard. Graphical editing lives in a <b>Pitch</b> area (an editor type in the D27 area model), next to the arrangement. There, every vocal track’s notes show as blobs at once: the lead is editable and the harmonies show as ghosts (as in the D30 piano roll).
+<br><span class="tag">D6</span><span class="tag">D27 area editor</span><span class="tag">D30 ghosts</span><span class="tag">D36</span><span class="tag">D56</span><span class="tag">D57</span></p>
+
+<div class="grid">
+  <!-- realtime device -->
+  <div class="box">
+    <div class="title"><b>Tune</b><span style="flex:1"></span><span class="pill">33 ms</span><span class="pill">⏻</span></div>
+    <svg id="strip" viewBox="0 0 378 120" width="100%" style="display:block;background:var(--inset)"></svg>
+    <svg id="keys" viewBox="0 0 378 46" width="100%" style="display:block;background:var(--panel)"></svg>
+    <div class="pad">
+      <div class="params">
+        <div class="param"><span>Key</span><span>A</span></div>
+        <div class="param"><span>Scale</span><span>Minor</span></div>
+        <div class="param hov"><span>Speed</span><span>0 ms</span></div>
+        <div class="param"><span>Humanize</span><span>40 %</span></div>
+        <div class="param"><span>Flex</span><span>0 c</span></div>
+        <div class="param"><span>Vibrato</span><span>100 %</span></div>
+        <div class="param"><span>Formant</span><span>0 st</span></div>
+        <div class="param"><span>Preserve</span><span>100 %</span></div>
+        <div class="param"><span>Mix</span><span>100 %</span></div>
+      </div>
+      <div class="sec">Engine</div>
+      <div class="params" style="grid-template-columns:1fr 1fr">
+        <div class="param"><span>Detect</span><span>pYIN-RT ▾</span></div>
+        <div class="param"><span>Shift</span><span>PSOLA ▾</span></div>
+        <div class="param"><span>Range</span><span>Low (70 Hz) ▾</span></div>
+        <div class="param"><span>Target</span><span>Scale ▾ / MIDI</span></div>
+      </div>
+      <p style="margin:8px 0 0;color:var(--t3)">The keyboard strip is also the note filter: click a key to bypass it or to remove it from the scale (custom scales). Keys light with the note being corrected.</p>
+    </div>
+  </div>
+
+  <!-- pitch area editor -->
+  <div class="box">
+    <div class="title"><b>Pitch</b><span class="pill">Lead Vox ▾</span><span class="pill">ghosts: Harmony 1, Harmony 2</span><span style="flex:1"></span>
+      <span class="pill on">Notes</span><span class="pill">Curve</span><span class="pill">Formant</span><span class="pill">Level</span><span class="pill">A minor (detected 92 %)</span></div>
+    <div class="editor">
+      <div class="tools">
+        <div class="tool on" title="Select / move">↖</div><div class="tool" title="Pitch centre">⇕</div><div class="tool" title="Drift">∿</div>
+        <div class="tool" title="Vibrato">≈</div><div class="tool" title="Transition">⌒</div><div class="tool" title="Formant">◐</div>
+        <div class="tool" title="Level">▮</div><div class="tool" title="Split">✂</div><div class="tool" title="Draw pitch">✎</div>
+      </div>
+      <svg id="ed" viewBox="0 0 900 430" width="100%" style="display:block;background:var(--inset)"></svg>
+    </div>
+    <div class="macros">
+      <span class="pill">Selection: 6 notes</span>
+      <div class="slider">Snap centre<i><b style="width:80%"></b></i>80 %</div>
+      <div class="slider">Reduce drift<i><b style="width:50%"></b></i>50 %</div>
+      <div class="slider">Vibrato<i><b style="width:70%"></b></i>70 %</div>
+      <div class="slider">Transitions<i><b style="width:35%"></b></i>35 ms</div>
+      <span class="pill">Quantize timing ▾</span><span class="pill">Notes → MIDI clip</span>
+    </div>
+  </div>
+</div>
+
+<h2>How it reads</h2>
+<div class="notes">
+  <div class="card"><h3>Realtime device</h3><ul>
+    <li>The 120 px <b>strip</b> shows the last 4 s, with the sung line and the corrected line on a ±1-octave window centred on the current note. The window jumps per note and never glides (D36).</li>
+    <li>Parameters are the generic FX rows (A24 table + new rows: Flex, Vibrato, Preserve). Automation, modulators and MCP need nothing new (D51/D52).</li>
+    <li><b>Range</b> selects the lowest note the detector follows. A higher floor gives lower latency (2.3·fs/fmin): Low 70 Hz → 33 ms, Mid 110 Hz → 21 ms, High 160 Hz → 14 ms.</li>
+  </ul></div>
+  <div class="card"><h3>Pitch area</h3><ul>
+    <li>Blob height = loudness envelope. Its outline colour = pitch class, using the same ring as the device and the piano roll. The line through it is the sung pitch curve. A faint bar marks the snapped centre.</li>
+    <li>Tools edit one property each, so a drag is never ambiguous. Each tool’s macro slider acts on the selection.</li>
+    <li>The keyboard edge carries a <b>time-per-note histogram</b>, which is what key detection is based on. The detected key and its confidence are shown in the header.</li>
+    <li><b>Notes → MIDI clip</b> exports the segmentation (the “audio to MIDI” path). <b>Target: MIDI</b> on the device does the reverse.</li>
+  </ul></div>
+  <div class="card"><h3>Why this alternative</h3><ul>
+    <li>Scales to real sessions: comping, harmonies, doubles. Several takes can be compared and aligned on one grid.</li>
+    <li>The device stays small and fast to read, consistent with EQ, Comp and the other dense rack panels.</li>
+    <li><b>Cost:</b> two surfaces to build. The device’s live view and the editor share less code than in Alternative A.</li>
+  </ul></div>
+</div>
+</div>
+<script>
+const PC=["#ff6b6b","#ff8f4a","#ffb547","#ffd23a","#c9e04a","#5fe06a","#3ad6a8","#3cc8ff","#5f9bff","#8a7bff","#c07bff","#ff7bd0"];
+const scale=[0,2,3,5,7,8,10].map(x=>(x+9)%12);const NS="http://www.w3.org/2000/svg";
+function el(t,a,p){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e}
+let seed=3;function rnd(){seed=(seed*1103515245+12345)%2147483648;return seed/2147483648}
+function phrase(notes,gaps,vibs){const segs=[];let t=0,prev=null;notes.forEach((n,i)=>{t+=gaps[i];const [m,d,det]=n;const leg=gaps[i]===0&&prev!==null;const s=[];
+  for(let u=0;u<d;u+=0.01){let c=det+(leg?(prev-m)*100*Math.exp(-u/.035):-70*Math.exp(-u/.05));c+=(vibs[i]||0)*Math.min(1,Math.max(0,(u-.25)/.3))*Math.sin(2*Math.PI*5.6*u)+(rnd()-.5)*5;
+  const lvl=Math.min(1,u/.03,(d-u)/.05)*(0.7+0.3*Math.sin(u*3+i));s.push({t:t+u,m:m+c/100,lvl});}segs.push({note:m,t0:t,t1:t+d,pts:s});t+=d;prev=m});return segs}
+const lead=phrase([[57,.45,-25],[60,.3,18],[59,.3,-12],[57,.9,8],[55,.4,-30],[52,.35,20],[53,.6,-15],[52,.9,6]],[.1,0,0,0,.14,0,.22,0],[0,0,0,45,0,0,30,55]);
+const h1=phrase([[60,.45,10],[64,.3,-8],[62,.3,5],[60,.9,-14],[59,.4,12],[55,.35,-6],[57,.6,9],[55,.9,-4]],[.12,0,0,0,.13,0,.2,0],[0,0,0,30,0,0,20,30]);
+// ---- editor
+const ed=document.getElementById('ed');const W=900,H=430,KX=40,lo=50,hi=66,T=5;
+const y=m=>H-10-(m-lo)/(hi-lo)*(H-20),x=t=>KX+6+t/T*(W-KX-12);
+const hist=new Array(12).fill(0);lead.forEach(s=>hist[s.note%12]+=s.t1-s.t0);const hm=Math.max(...hist);
+for(let m=lo;m<=hi;m++){const pc=m%12,ins=scale.includes(pc),bk=[1,3,6,8,10].includes(pc),hh=y(m-.5)-y(m+.5);
+  el('rect',{x:KX,y:y(m+.5),width:W,height:hh,fill:ins?'#ffffff05':'#00000040'},ed);
+  el('rect',{x:0,y:y(m+.5)+.5,width:KX-10,height:hh-1,fill:bk?'#2a2b2e':'#c9c9c6',opacity:ins?1:.4},ed);
+  el('rect',{x:KX-9,y:y(m+.5)+1,width:8*hist[pc]/hm+0.5,height:hh-2,fill:PC[pc],opacity:ins?.9:.4},ed);
+  if(pc===9||pc===0){const t=el('text',{x:3,y:y(m)+3,'font-size':8,fill:bk?'#aaa':'#222'},ed);t.textContent=(pc===9?'A':'C')+(Math.floor(m/12)-1)}}
+for(let b=0;b<=T;b+=.25)el('line',{x1:x(b),x2:x(b),y1:0,y2:H,stroke:b%1===0?'#3a3c41':'#2b2c30'},ed);
+function blobs(segs,ghost,selFrom){segs.forEach((s,i)=>{const col=PC[s.note%12];
+  let top='',bot='';s.pts.forEach((p,k)=>{const yy=y(p.m),h=4+12*p.lvl;top+=(k?'L':'M')+x(p.t).toFixed(1)+' '+(yy-h).toFixed(1);bot=' L'+x(p.t).toFixed(1)+' '+(yy+h).toFixed(1)+bot});
+  const sel=!ghost&&i>=selFrom;
+  el('path',{d:top+bot+'Z',fill:ghost?'#ffffff08':col+(sel?'55':'33'),stroke:ghost?'#ffffff30':col,'stroke-width':sel?1.6:1,'stroke-dasharray':ghost?'3 3':''},ed);
+  if(!ghost){el('line',{x1:x(s.t0)+4,x2:x(s.t1)-4,y1:y(s.note),y2:y(s.note),stroke:'#ffffff55','stroke-width':1},ed);
+    let d='';s.pts.forEach((p,k)=>d+=(k?'L':'M')+x(p.t).toFixed(1)+' '+y(p.m).toFixed(1));el('path',{d,fill:'none',stroke:'#e6e6e3','stroke-width':1},ed);
+    if(sel){[s.t0,s.t1].forEach(tt=>el('rect',{x:x(tt)-3,y:y(s.note)-3,width:6,height:6,fill:'#1c1d1f',stroke:'#f2a33a'},ed))}}});}
+blobs(h1,true,99);blobs(lead,false,2);
+el('rect',{x:x(lead[2].t0)-6,y:4,width:x(lead[7].t1)-x(lead[2].t0)+12,height:H-8,fill:'none',stroke:'#f2a33a55','stroke-dasharray':'4 4'},ed);
+const pl=x(3.05);el('line',{x1:pl,x2:pl,y1:0,y2:H,stroke:'#e6e6e3'},ed);
+function note(px,py,tx,ty,txt){el('line',{x1:px,y1:py,x2:tx,y2:ty,stroke:'#e6e6e388'},ed);el('circle',{cx:px,cy:py,r:2.5,fill:'#e6e6e3'},ed);const k=el('text',{x:tx+4,y:ty+3,'font-size':10,fill:'#e6e6e3'},ed);k.textContent=txt}
+note(x(1.3),y(57.3),x(1.0),y(64.5),'blob height = level, line = sung pitch');
+note(x(0.55),y(60.5),x(0.4),y(62.6),'ghost: Harmony 1 (read-only)');
+note(KX-5,y(57),x(0.15),y(51.2),'time per note → key detection');
+// ---- device strip
+const st=document.getElementById('strip');const sy=m=>60-(m-53)*8,sx=t=>4+t/5*370;
+for(let m=46;m<=61;m++){const pc=m%12;if(scale.includes(pc))el('rect',{x:0,y:sy(m+.5),width:378,height:8,fill:PC[pc]+'14'},st)}
+lead.forEach(s=>{let d='',c='';s.pts.forEach((p,k)=>{d+=(k?'L':'M')+sx(p.t).toFixed(1)+' '+sy(p.m).toFixed(1);c+=(k?'L':'M')+sx(p.t).toFixed(1)+' '+sy(s.note).toFixed(1)});
+  el('path',{d,fill:'none',stroke:'#8a8b90','stroke-width':1},st);el('path',{d:c,fill:'none',stroke:PC[s.note%12],'stroke-width':2.4},st)});
+el('line',{x1:sx(5)-1,x2:sx(5)-1,y1:0,y2:120,stroke:'#e6e6e3'},st);
+const r=el('text',{x:8,y:14,'font-size':11,fill:'#e6e6e3'},st);r.textContent='E3  +6 c → 0 c';
+const r2=el('text',{x:8,y:112,'font-size':9,fill:'#6b6c71'},st);r2.textContent='−4 s';
+// ---- keys strip (one octave + names), lit key, bypassed key
+const ks=document.getElementById('keys');const names=['C','C♯','D','E♭','E','F','F♯','G','A♭','A','B♭','B'];
+for(let i=0;i<12;i++){const ins=scale.includes(i),w=378/12;const g=el('g',{},ks);
+  el('rect',{x:i*w+1,y:4,width:w-2,height:38,rx:2,fill:ins?(i===4?PC[i]:PC[i]+'55'):'#1c1d1f',stroke:i===2?'#ffffff88':'#0f1011','stroke-dasharray':i===2?'2 2':''},g);
+  const t=el('text',{x:i*w+w/2,y:28,'text-anchor':'middle','font-size':10,fill:ins?'#111':'#6b6c71','font-weight':i===4?700:400},g);t.textContent=names[i];}
+const bt=el('text',{x:2*378/12+378/24,y:40,'text-anchor':'middle','font-size':7,fill:'#a4a5a8'},ks);bt.textContent='bypass';
+</script>
+</body>
+</html>

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shaper — Lane Stack</title>
+<!-- R16 concept board A for shaper v2 (docs/research/R16-tune-shaper.md §B). All modules visible at once as stacked lanes,
+     each over the audio it shapes, with the same lanes pinned to clips in the arrangement. Static, deterministic, no animation (D36).
+     Module colours are a provisional proposal until R14 settles the shared identity. -->
+<style>
+:root{--bg:#1c1d1f;--inset:#161719;--panel:#26272a;--raised:#303135;--hover:#3a3b40;--div:#0f1011;--grid:#2b2c30;--bar:#3a3c41;--t1:#e6e6e3;--t2:#a4a5a8;--t3:#6b6c71;--accent:#f2a33a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t1);font:11px/1.45 Inter,system-ui,-apple-system,sans-serif}
+.page{max-width:1320px;margin:0 auto;padding:20px 16px 48px}h1{font-size:18px;margin:0 0 4px;font-weight:600}h2{font-size:13px;margin:28px 0 8px;font-weight:600}
+p,li{color:var(--t2);max-width:82ch}.lead{font-size:12px;margin:0 0 16px}.tag{display:inline-block;padding:1px 6px;border-radius:3px;background:var(--raised);color:var(--t2);margin-right:4px;font-size:10px}
+.box{background:var(--panel);border:1px solid var(--div);border-radius:3px;overflow:hidden}
+.title{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;background:var(--raised);border-bottom:1px solid var(--div)}
+.pill{padding:1px 7px;border-radius:9px;background:var(--inset);color:var(--t2);white-space:nowrap}.pill.on{background:#4a3a24;color:var(--accent)}
+.lane{display:grid;grid-template-columns:168px 1fr 120px;border-bottom:1px solid var(--div);min-height:74px}
+.lh{padding:6px 8px;background:var(--panel);display:flex;flex-direction:column;gap:3px}
+.lh .nm{display:flex;align-items:center;gap:6px;font-weight:600}.lh .nm i{width:8px;height:8px;border-radius:2px;display:inline-block}
+.lh .sub{display:flex;gap:4px;flex-wrap:wrap}.lh .sub span{background:var(--inset);border-radius:2px;padding:0 5px;color:var(--t2)}
+.lc{background:var(--inset);position:relative}.lr{padding:6px 8px;background:var(--panel);color:var(--t2);display:flex;flex-direction:column;gap:3px;border-left:1px solid var(--div)}
+.lr b{color:var(--t1);font-weight:500;font-variant-numeric:tabular-nums}
+.lane.off .lc{opacity:.35}
+.bank{display:flex;gap:3px;padding:6px 8px;align-items:center;background:var(--panel);border-bottom:1px solid var(--div);flex-wrap:wrap}
+.slot{width:38px;height:24px;border-radius:2px;background:var(--inset);border:1px solid #0f1011;position:relative}
+.slot.on{outline:1px solid var(--accent)}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px}
+.card{background:var(--panel);border:1px solid var(--div);border-radius:3px;padding:10px 12px}.card h3{margin:0 0 6px;font-size:12px}.card ul{margin:0;padding-left:16px}
+svg text{font-family:Inter,system-ui,sans-serif}
+@media (max-width:900px){.lane{grid-template-columns:120px 1fr}.lr{display:none}}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>Shaper v2 · Alternative A — “Lane Stack”</h1>
+<p class="lead">Every module is a horizontal lane, and all lanes are visible at once, each drawn over the audio it is shaping. You read the device top to bottom like a small arrangement. Lanes in the device and lanes pinned to a clip are the <b>same object</b> (D17), so the second panel shows the identical stack unfolded under a clip in the timeline.
+<br><span class="tag">D6</span><span class="tag">D17 one engine, two clocks</span><span class="tag">D31 shape stamps</span><span class="tag">D36</span><span class="tag">D52 modulators</span><span class="tag">D57</span></p>
+
+<div class="box">
+  <div class="title"><b>Shaper</b><span class="pill">Sync 1 bar ▾</span><span class="pill">Trigger: Transport ▾</span><span class="pill">Bands: Full ▾</span><span class="pill on">Before / After</span><span style="flex:1"></span><span class="pill">Lookahead 2 ms</span><span class="pill">⏻</span></div>
+  <div class="bank"><span style="color:var(--t3);margin-right:4px">PATTERNS</span><span id="slots" style="display:flex;gap:3px;flex-wrap:wrap"></span><span class="pill" style="margin-left:6px">MIDI C1–B1 switch · C0 retrigger</span></div>
+  <div id="lanes"></div>
+</div>
+
+<h2>In the arrangement: the same lanes pinned to a clip</h2>
+<div class="box"><svg id="arr" viewBox="0 0 1290 230" width="100%" style="display:block;background:var(--inset)"></svg></div>
+
+<h2>How it reads</h2>
+<div class="notes">
+  <div class="card"><h3>Lane anatomy</h3><ul>
+    <li>Behind each shape is the <b>audio</b>: the input waveform in grey, and the output in the module colour when Before / After is on. You see what the curve does, not just the curve.</li>
+    <li>A thin white trace is the <b>effective</b> value after smoothing, depth and any audio follower. A gap between it and the drawn curve shows the declick at work.</li>
+    <li>The header holds depth, rate (per lane, so lanes can run polymetric), band, and mute/solo. The right column holds the lane’s numeric readouts.</li>
+    <li>Each lane’s <b>Time</b> curve is drawn with its own semantics: the y-axis is “seconds back”, with reverse-speed diagonals and a red zone where the buffer is not filled yet.</li>
+  </ul></div>
+  <div class="card"><h3>Patterns and triggers</h3><ul>
+    <li>12 pattern slots per device. Each slot stores <i>all</i> lanes together. Slots are switched by MIDI notes, by automation (a Pattern param), or by clicking.</li>
+    <li>Triggers: Transport (default, song-position locked, A27), MIDI note (retrigger key + legato), Audio (transient detector on the sidechain with threshold, band and listen), or Follow (continuous envelope).</li>
+  </ul></div>
+  <div class="card"><h3>Why this alternative</h3><ul>
+    <li>Interactions between modules are visible, for example a volume gate against a time stutter. The stack maps 1:1 onto clip lanes, so the shaper and the timeline look the same.</li>
+    <li>Dense, in line with D26/D44.</li>
+    <li><b>Cost:</b> lanes are short (≈ 60 px), so precise drawing wants a zoomed single-lane view anyway. Double-click a lane to give it the full height. That zoomed view is Alternative B’s editor.</li>
+  </ul></div>
+</div>
+</div>
+<script>
+const NS="http://www.w3.org/2000/svg";function el(t,a,p){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e}
+let seed=5;function rnd(){seed=(seed*1103515245+12345)%2147483648;return seed/2147483648}
+// a drum-ish loop: 1 bar, kicks on beats, hats on 8ths, a sustained pad underneath
+const N=800;const audio=[];for(let i=0;i<N;i++){const t=i/N*4;const b=t%1,h=(t*2)%1;
+  audio.push(Math.min(1,0.25+0.9*Math.exp(-b*9)+0.25*Math.exp(-h*30)*(rnd()))*(0.7+0.3*rnd()))}
+const M={volume:'#f2a33a',pan:'#3ad6a8',filter:'#8a7bff',time:'#ff7bd0',drive:'#ff6b4a',noise:'#8fa3b8',width:'#5fe06a',crush:'#ffd23a'};
+// shapes: [x,y,bend,type] in one cycle
+const shapes={
+ volume:{pts:[[0,0,0],[.02,1,0],[.22,.15,.6],[.25,0,0],[.27,1,0],[.47,.15,.6],[.5,0,0],[.52,1,0],[.72,.15,.6],[.75,0,0],[.77,1,0],[.97,.15,.6],[1,0,0]],rate:'1 bar',depth:'85 %',band:'Full',read:['GR max −14 dB','smooth 1.5 ms']},
+ pan:{sine:true,rate:'2 bar',depth:'60 %',band:'High',read:['L 42 … R 42','phase 0°']},
+ filter:{pts:[[0,.2,0],[.5,.95,.5],[.75,.4,-.4],[1,.2,0]],rate:'1 bar',depth:'100 %',band:'Full',read:['LP 24 · Q 0.9','140 Hz – 9.8 kHz']},
+ time:{time:true,rate:'1 bar',depth:'100 %',band:'Full',read:['stutter ×4 on 4','window 1 bar']},
+ drive:{pts:[[0,.1,0],[.48,.1,0],[.5,.9,0],[.6,.3,.5],[1,.1,0]],rate:'1 bar',depth:'50 %',band:'Low',read:['tanh, +9 dB','post-gain auto'],off:false},
+ noise:{pts:[[0,0,0],[.7,0,0],[.72,.8,0],[1,0,-.6]],rate:'1 bar',depth:'30 %',band:'Full',read:['white → 6 kHz BP','follows input'],off:true},
+};
+const lanes=document.getElementById('lanes');
+function val(s,x){if(s.sine)return .5+.5*Math.sin(2*Math.PI*x);const p=s.pts;for(let i=1;i<p.length;i++){if(x<=p[i][0]){const w=p[i][0]-p[i-1][0];if(w<=0)return p[i][1];let u=(x-p[i-1][0])/w;const k=p[i][2]*6;if(Math.abs(k)>1e-6)u=(Math.exp(k*u)-1)/(Math.exp(k)-1);return p[i-1][1]+(p[i][1]-p[i-1][1])*u}}return p[p.length-1][1]}
+Object.entries(shapes).forEach(([name,s])=>{
+  const row=document.createElement('div');row.className='lane'+(s.off?' off':'');
+  row.innerHTML=`<div class="lh"><div class="nm"><i style="background:${M[name]}"></i>${name[0].toUpperCase()+name.slice(1)}<span style="flex:1"></span><span style="color:var(--t3)">M S</span></div><div class="sub"><span>${s.rate}</span><span>depth ${s.depth}</span><span>${s.band}</span></div></div><div class="lc"></div><div class="lr">${s.read.map(r=>'<b>'+r+'</b>').join('')}</div>`;
+  lanes.appendChild(row);const W=1000,H=72;const sv=el('svg',{viewBox:`0 0 ${W} ${H}`,width:'100%',height:'100%',preserveAspectRatio:'none',style:'display:block;position:absolute;inset:0'},row.querySelector('.lc'));
+  for(let b=0;b<=16;b++)el('line',{x1:b*W/16,x2:b*W/16,y1:0,y2:H,stroke:b%4===0?'#3a3c41':'#2b2c30'},sv);
+  // input waveform (grey) + output (colour)
+  let din='',dout='';for(let i=0;i<N;i++){const xx=i/N*W,a=audio[i]*H*.42;din+=`M${xx.toFixed(1)} ${(H/2-a).toFixed(1)}V${(H/2+a).toFixed(1)}`;
+    let g=1;if(name==='volume')g=1-.85*(1-val(s,i/N));if(name==='filter')g=.4+.6*val(s,i/N);if(name==='drive')g=Math.min(1.25,1+.6*val(s,(i/N)));if(name==='pan'||name==='noise'||name==='time')g=1;
+    const ao=a*g;dout+=`M${xx.toFixed(1)} ${(H/2-ao).toFixed(1)}V${(H/2+ao).toFixed(1)}`;}
+  el('path',{d:din,stroke:'#ffffff22','stroke-width':1.2},sv);el('path',{d:dout,stroke:M[name]+'55','stroke-width':1.2},sv);
+  const reps=name==='volume'?1:(name==='pan'?0.5:4);
+  if(s.time){ // seconds-back semantics: diagonals + unfilled zone
+    el('path',{d:`M0 ${H} L${W*0.03} 0 L0 0Z`,fill:'#e5484d33'},sv);
+    for(let q=0;q<4;q++){el('line',{x1:q*W/4,y1:H-2,x2:(q+1)*W/4,y2:2,stroke:'#ffffff18','stroke-dasharray':'3 3'},sv)}
+    // stutter on beat 4: read head jumps back repeatedly
+    let d=`M0 ${H-3} L${W*.75} ${H-3}`;for(let r=0;r<4;r++){const x0=W*.75+r*W/16;d+=` L${x0} ${H-3} L${x0} ${H-3-(r+1)*H*0.06} L${x0+W/16} ${H-3-(r+1)*H*0.06+H*0.06}`}
+    el('path',{d,fill:'none',stroke:M[name],'stroke-width':2},sv);
+  }else{let d='';for(let i=0;i<=400;i++){const xx=i/400*W;const v=val(s,((i/400)*(name==='pan'?.5:1))%1);d+=(i?'L':'M')+xx.toFixed(1)+' '+(H-4-v*(H-8)).toFixed(1)}
+    el('path',{d,fill:'none',stroke:M[name],'stroke-width':2},sv);
+    if(name==='volume'){let e='';for(let i=0;i<=400;i++){const xx=i/400*W;const v=1-.85*(1-val(s,i/400));e+=(i?'L':'M')+xx.toFixed(1)+' '+(H-4-v*(H-8)).toFixed(1)}el('path',{d:e,fill:'none',stroke:'#ffffffaa','stroke-width':.8},sv)}
+    if(s.pts&&name!=='volume')s.pts.forEach(p=>el('circle',{cx:p[0]*W,cy:H-4-p[1]*(H-8),r:3,fill:'#1c1d1f',stroke:M[name]},sv));}
+  el('line',{x1:W*.62,x2:W*.62,y1:0,y2:H,stroke:'#e6e6e3'},sv);
+});
+// pattern slots
+const slots=document.getElementById('slots');for(let i=0;i<12;i++){const d=document.createElement('div');d.className='slot'+(i===2?' on':'');
+  const sv=el('svg',{viewBox:'0 0 38 24',width:38,height:24},d);let p='';for(let k=0;k<=20;k++){const v=[0,.5,1,.3][i%4]*Math.sin(k/20*Math.PI*(1+i%3))*.5+.5;p+=(k?'L':'M')+(k/20*36+1)+' '+(22-v*20)}
+  el('path',{d:p,fill:'none',stroke:i<5?'#f2a33a':'#6b6c71','stroke-width':1.2},sv);slots.appendChild(d)}
+// arrangement view
+const ar=document.getElementById('arr');const AW=1290;
+el('rect',{x:0,y:0,width:AW,height:18,fill:'#26272a'},ar);for(let b=0;b<8;b++){const t=el('text',{x:130+b*145+3,y:13,'font-size':10,fill:'#a4a5a8'},ar);t.textContent=String(b+1)}
+el('rect',{x:0,y:18,width:126,height:212,fill:'#303135'},ar);const tn=el('text',{x:8,y:40,'font-size':11,fill:'#e6e6e3','font-weight':600},ar);tn.textContent='Drums';
+['Clip lanes (pinned):','  Volume','  Time','  Filter'].forEach((s,i)=>{const t=el('text',{x:8,y:96+i*38,'font-size':10,fill:i?'#a4a5a8':'#6b6c71'},ar);t.textContent=s});
+for(let b=0;b<=8;b++)el('line',{x1:130+b*145,x2:130+b*145,y1:18,y2:230,stroke:'#3a3c41'},ar);
+// clip body with waveform, bars 2-6
+const cx0=130+145,cx1=130+145*6;el('rect',{x:cx0,y:24,width:cx1-cx0,height:52,fill:'#18191b',stroke:'#5fe06a',rx:2},ar);el('rect',{x:cx0,y:24,width:cx1-cx0,height:11,fill:'#5fe06a'},ar);
+const ct=el('text',{x:cx0+4,y:33,'font-size':9,fill:'#111'},ar);ct.textContent='break_loop.wav';
+let wd='';for(let i=0;i<(cx1-cx0);i+=2){const a=audio[Math.floor((i/(145))*N/1)%N]*18;wd+=`M${cx0+i} ${56-a}V${56+a}`}el('path',{d:wd,stroke:'#5fe06a88'},ar);
+// pinned lanes: shape repeats with ghosts outside first cycle
+[['volume',90],['time',128],['filter',166]].forEach(([nm,yy])=>{el('rect',{x:cx0,y:yy-14,width:cx1-cx0,height:30,fill:'#1c1d1f'},ar);
+  for(let c=0;c<5;c++){const x0=cx0+c*145;let d='';for(let i=0;i<=100;i++){const xx=x0+i/100*145;let v;if(nm==='time'){v=i<75?0:((i-75)%6)/6}else v=val(shapes[nm],(i/100)%1);d+=(i?'L':'M')+xx.toFixed(1)+' '+(yy+14-v*26).toFixed(1)}
+  el('path',{d,fill:'none',stroke:M[nm],'stroke-width':c===0?1.8:1.2,opacity:c===0?1:.45},ar)}
+  el('line',{x1:cx0+145,x2:cx0+145,y1:yy-14,y2:yy+16,stroke:'#ffffff40','stroke-dasharray':'2 2'},ar)});
+const g1=el('text',{x:cx0+150,y:212,'font-size':10,fill:'#a4a5a8'},ar);g1.textContent='cycles after the first are ghosts of the same shape · “Unroll” turns a lane into editable automation · moving the clip moves its lanes';
+</script>
+</body>
+</html>

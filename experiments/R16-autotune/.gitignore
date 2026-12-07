@@ -1,0 +1,3 @@
+fixtures/
+zig-out/
+.zig-cache/
