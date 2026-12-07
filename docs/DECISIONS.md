@@ -87,6 +87,8 @@ D53 **3DAW panels are ZON files** (Zig Object Notation): widgets bound to parame
 D54 **Native plugin editors dock or float**: docked inside a 3DAW area when the plugin runs in-process, a floating window when sandboxed (macOS cannot embed views across processes).   — Jorik, 2026-12-06
 
 D55 **No Clay dependency: we write our own layout kit in Zig** (`src/ui/layout`), taking what R12 showed Clay does well — two-pass sizing (fit bottom-up, grow/percent top-down), padding/gap/alignment, row/column direction, floating elements anchored to a parent, clipped scroll areas with our own offset (no momentum, D36), text measured through our glyph atlas, a per-frame arena. Required explicit ids that are also the MCP tree ids. Used for ZON plugin panels (D53), device panels, ⌘K and dialogs; the arrangement, ruler and lanes keep their hand layout. Clay (zlib) may be studied and credited.   — Jorik, 2026-12-06, "lets not adopt it … take whatever it does nicely and rewrite it ourselves"
+D56 **A full, production-grade autotune is its own focus track** (when we get to it): first research state-of-the-art pitch-correction techniques for rich, production-quality correction, then build it extendable so others can develop it further. M5 Tune (pYIN + PSOLA) is the v1 base. Refines D18.   — Jorik, 2026-12-07, "a strong fully advancable autotune ... extendable so people can develop this sophisticated tool"
+D57 **The UX is reactive**: every clickable or draggable element shows hover, pressed and keyboard-focus states and the matching cursor; states switch instantly (D36).   — Jorik, 2026-12-07, "the buttons should be more interactive/hoverable and active ... we must make the ux reactive"
 
 ## Assumed (default, say if not)
 

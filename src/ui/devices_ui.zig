@@ -681,7 +681,8 @@ fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Devic
 fn fxBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, col: LK.Opts) void {
     const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 12 });
     defer v.lk.end();
-    fxui.body(v, L, p, tr, dev, did);
+    // the device's own column, so the parameter grid splits its width, not the whole rack's
+    fxui.body(v, devLayout(v, L, p, dev.id), p, tr, dev, did);
 }
 
 // ------------------------------------------------------------------ M4 stretch: clip warp bar
