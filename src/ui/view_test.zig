@@ -2725,3 +2725,22 @@ test "UX audit F3: every interactive node on screen has its MCP tree id" {
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(usize, 0), try treeGaps(&f, true));
 }
+
+test "UX audit: ui_get_tree reports the pointer and its cursor (MCP can check cursors)" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    for ([_]struct { view.Target, []const u8 }{ .{ .{ .mute = tr }, "pointing_hand" }, .{ .{ .track_resize = tr }, "resize_ns" }, .{ .{ .clip = f.p.tracks.items[0].clips.items[0].id }, "open_hand" } }) |c| {
+        const m = f.centre(c[0]);
+        try f.ev(.{ .pointer_move = .{ .x = m[0], .y = m[1] } });
+        gpa.free(try f.frame(.{}));
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try f.v.writeTree(&aw.writer, &f.p, .{});
+        const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+        defer parsed.deinit();
+        try testing.expectEqualStrings(c[1], parsed.value.object.get("pointer").?.object.get("cursor").?.string);
+    }
+}

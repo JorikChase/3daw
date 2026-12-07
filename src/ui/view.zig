@@ -1906,7 +1906,7 @@ pub const View = struct {
         var b3: [256]u8 = undefined;
         var b4: [96]u8 = undefined;
         const F = std.fmt.bufPrint;
-        try w.print("{{\"schema\":\"3daw.ui-tree/1\",\"revision\":{d},\"window\":{{\"w\":{d:.0},\"h\":{d:.0},\"scale\":{d:.1}}},\"scroll\":{{\"x\":{d:.1},\"y\":{d:.1},\"ppq\":{d:.4},\"piano_ppq\":{d:.4},\"rack_x\":{d:.1}}},\"layout\":{{\"bottom_h\":{d:.0},\"bottom_editor\":\"{s}\",\"bottom_collapsed\":{},\"header_w\":{d:.0},\"track_h\":{d:.0}}},\"nodes\":[", .{ p.revision, L.w, L.h, v.scale, v.scroll_x, v.scroll_y, v.ppq, v.pr.ppq, v.rack_scroll, L.panel.h, @tagName(v.bottom), v.bottom_collapsed, L.headers.w, L.track_h });
+        try w.print("{{\"schema\":\"3daw.ui-tree/1\",\"revision\":{d},\"window\":{{\"w\":{d:.0},\"h\":{d:.0},\"scale\":{d:.1}}},\"scroll\":{{\"x\":{d:.1},\"y\":{d:.1},\"ppq\":{d:.4},\"piano_ppq\":{d:.4},\"rack_x\":{d:.1}}},\"layout\":{{\"bottom_h\":{d:.0},\"bottom_editor\":\"{s}\",\"bottom_collapsed\":{},\"header_w\":{d:.0},\"track_h\":{d:.0}}},\"pointer\":{{\"x\":{d:.1},\"y\":{d:.1},\"cursor\":\"{s}\"}},\"nodes\":[", .{ p.revision, L.w, L.h, v.scale, v.scroll_x, v.scroll_y, v.ppq, v.pr.ppq, v.rack_scroll, L.panel.h, @tagName(v.bottom), v.bottom_collapsed, L.headers.w, L.track_h, v.pointer[0], v.pointer[1], @tagName(v.cursor()) });
         const full = Rect{ .w = L.w, .h = L.h };
         try put(w, &first, filter, .{ .id = "app", .parent = "", .role = "window", .name = p.name.slice(), .rect = full, .visible = true, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}) });
         try put(w, &first, filter, .{ .id = "transport", .parent = "app", .role = "toolbar", .name = "Transport", .rect = L.top, .visible = true });
