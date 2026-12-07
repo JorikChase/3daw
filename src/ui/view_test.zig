@@ -459,7 +459,7 @@ test "tree: valid JSON, stable ids, off-screen clips present, states reflect mod
     const rp = try std.json.parseFromSlice(std.json.Value, gpa, rw.written(), .{});
     defer rp.deinit();
     const rn = rp.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1 + 1 + 1), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3), kind (M4), height separator (M5)
+    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1 + 1 + 1 + 4), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3), kind (M4), height separator (M5), + LFO/Rnd/Env/Mac (UX audit F8)
 }
 
 test "200-track frame: headless layout + draw-list cost" {
@@ -1321,9 +1321,9 @@ test "M3: Cmd-click a control adds its lane; points add/move/bend/delete; rows b
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
     defer parsed.deinit();
     const nodes = parsed.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 2), nodes.len); // lane + its point
+    try testing.expectEqual(@as(usize, 4), nodes.len); // lane, its on/remove buttons (UX audit F8), its point
     try testing.expectEqualStrings("Gain", nodes[0].object.get("name").?.string);
-    try testing.expect(nodes[1].object.get("states").?.object.get("visible").?.bool);
+    try testing.expect(nodes[3].object.get("states").?.object.get("visible").?.bool);
     const pc3 = f.centre(.{ .auto_point = pt.id });
     try f.ev(.{ .pointer_down = .{ .x = pc3[0], .y = pc3[1], .clicks = 2 } });
     try f.ev(.{ .pointer_up = .{ .x = pc3[0], .y = pc3[1] } });
@@ -2724,6 +2724,15 @@ test "UX audit F3: every interactive node on screen has its MCP tree id" {
     gpa.free(try f.frame(.{}));
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(usize, 0), try treeGaps(&f, true));
+    // F8: the automation strip (modulators of every kind, a lane with a point)
+    for ([_]core.project.ModulatorKind{ .lfo, .envelope_follower, .macro }) |k| _ = try f.p.apply(gpa, .{ .add_modulator = .{ .track = ids[2], .kind = k } });
+    const lane = (try f.p.apply(gpa, .{ .add_auto_lane = .{ .track = ids[2], .addr = .{ .owner = ids[2], .param = core.project.params.track_gain } } })).created;
+    _ = try f.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 4 * tpq, .value = 0.5 } });
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .auto_toggle = ids[2] }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), try treeGaps(&f, true));
 }
 
 test "UX audit: ui_get_tree reports the pointer and its cursor (MCP can check cursors)" {
@@ -2795,4 +2804,25 @@ test "UX audit F7: tracks inside a folded group are not visible in the tree" {
         }
     }
     try testing.expect(n_child > 4);
+}
+
+test "UX audit F8 probe: every Tab stop has a tree id" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 4);
+    defer f.deinit();
+    const g = f.p.tracks.items[0].id;
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = g, .role = .group } });
+    _ = try f.p.apply(gpa, .{ .set_track_parent = .{ .track = f.p.tracks.items[1].id, .parent = g } });
+    _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = f.p.tracks.items[3].id, .role = .ret } });
+    gpa.free(try f.frame(.{}));
+    var missing: usize = 0;
+    for (0..40) |_| {
+        states_ui.focusNext(&f.v);
+        var b: [160]u8 = undefined;
+        if (states_ui.treeId(&f.v, f.v.focus, &b).len == 0) {
+            missing += 1;
+            std.debug.print("[focus gap] {any}\n", .{f.v.focus});
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), missing);
 }

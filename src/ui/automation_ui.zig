@@ -602,6 +602,16 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
     const row = v.trackRow(L, ti);
     const rv = View.vis(row, L.arr);
     try put(w, first, filter, .{ .id = try F(&idb, "{s}.header.automation", .{tid}), .parent = try F(&pidb, "{s}.header", .{tid}), .role = "toggle", .name = "Show automation", .rect = autoToggleRect(vw.headerParts(row, L.headers.w)), .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{is_open}), .actions = "[\"click\"]" });
+    // "+LFO / +Rnd / +Env / +Mac" (UX audit F8: Tab reached them, MCP could not)
+    {
+        const kinds = [_]M.ModulatorKind{ .lfo, .random, .envelope_follower, .macro };
+        const names = [_][]const u8{ "Add LFO", "Add random", "Add envelope follower", "Add macro" };
+        const s = if (is_open) stripRect(v, L, ti) else Rect{};
+        for (kinds, names, 0..) |kd, nm, k| {
+            const r = if (is_open) addModRect(s, k) else Rect{};
+            try put(w, first, filter, .{ .id = try F(&idb, "{s}.add_mod.{s}", .{ tid, @tagName(kd) }), .parent = tid, .role = "button", .name = nm, .rect = r, .visible = is_open and View.vis(r, L.headers), .actions = "[\"click\"]" });
+        }
+    }
     // modulators (always listed; bounds only when the strip is open)
     for (tr.modulators.items, 0..) |*m, k| {
         const c = if (is_open) cardRect(v, L, ti, k) else Rect{};
@@ -615,6 +625,12 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
         const C = cardParts(c);
         try put(w, first, filter, .{ .id = try F(&idb, "{s}.handle", .{mid}), .parent = mid, .role = "handle", .name = "Route", .rect = C.handle, .visible = is_open and View.vis(C.handle, L.lanes), .actions = "[\"drag\"]" });
         try put(w, first, filter, .{ .id = try F(&idb, "{s}.on", .{mid}), .parent = mid, .role = "toggle", .name = "On", .rect = C.on, .visible = is_open and View.vis(C.on, L.lanes), .extra = if (m.on) ",\"checked\":true" else ",\"checked\":false", .actions = "[\"click\"]" });
+        try put(w, first, filter, .{ .id = try F(&idb, "{s}.remove", .{mid}), .parent = mid, .role = "button", .name = "Remove modulator", .rect = C.remove, .visible = is_open and View.vis(C.remove, L.lanes), .actions = "[\"click\"]" });
+        if (m.kind == .lfo or m.kind == .random) try put(w, first, filter, .{ .id = try F(&idb, "{s}.rate", .{mid}), .parent = mid, .role = "button", .name = "Rate", .rect = C.chip, .visible = is_open and View.vis(C.chip, L.lanes), .value = try F(&b1, "{{\"current\":\"{s}\"}}", .{@tagName(m.shape.rate)}), .actions = "[\"click\",\"shift_click\"]" });
+        if (m.kind == .envelope_follower) {
+            const sr = Rect{ .x = C.graph.x, .y = C.graph.y + 16, .w = c.w - 12, .h = 16 };
+            try put(w, first, filter, .{ .id = try F(&idb, "{s}.source", .{mid}), .parent = mid, .role = "button", .name = "Source", .rect = sr, .visible = is_open and View.vis(sr, L.lanes), .actions = "[\"click\"]" });
+        }
         if (m.kind == .macro) try put(w, first, filter, .{ .id = try F(&idb, "{s}.value", .{mid}), .parent = mid, .role = "slider", .name = "Macro", .rect = .{ .x = C.graph.x, .y = C.graph.y + 8, .w = c.w - 12, .h = 14 }, .visible = is_open, .value = try F(&b1, "{{\"current\":{d:.4},\"min\":0,\"max\":1}}", .{m.value}), .actions = "[\"click\",\"drag\"]" });
         // routes of this modulator (bounds: the control they modulate, when drawn)
         for (tr.routes.items) |r| if (r.modulator == m.id) {
@@ -634,6 +650,11 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
         for (pts, 0..) |pt, i| try pw.writer.print("{s}[{d},{d:.4},{d:.2}]", .{ if (i == 0) "" else ",", pt.tick, pt.value, pt.bend });
         try pw.writer.writeAll("]}");
         try put(w, first, filter, .{ .id = lid, .parent = tid, .role = "lane", .name = prm.name(v, p, lane.addr, &nb), .rect = body, .visible = is_open and View.vis(body, L.lanes), .extra = try F(&b1, ",\"checked\":{},\"automation\":true", .{lane.on}), .value = pw.written(), .actions = "[\"click\",\"double_click\"]" });
+        {
+            const hp = laneHeaderParts(lr, L.headers.w);
+            try put(w, first, filter, .{ .id = try F(&idb, "{s}.on", .{lid}), .parent = lid, .role = "toggle", .name = "Lane on", .rect = if (is_open) hp.on else Rect{}, .visible = is_open and View.vis(hp.on, L.headers), .extra = try F(&b1, ",\"checked\":{}", .{lane.on}), .actions = "[\"click\"]" });
+            try put(w, first, filter, .{ .id = try F(&idb, "{s}.remove", .{lid}), .parent = lid, .role = "button", .name = "Remove lane", .rect = if (is_open) hp.remove else Rect{}, .visible = is_open and View.vis(hp.remove, L.headers), .actions = "[\"click\"]" });
+        }
         for (pts) |pt| {
             const hr = if (is_open) pointRect(v, L, body, pt) else Rect{};
             try put(w, first, filter, .{ .id = try F(&idb, "{s}.point.{d}", .{ lid, pt.id }), .parent = lid, .role = "handle", .name = "Point", .rect = hr, .visible = is_open and View.vis(hr, L.lanes), .value = try F(&b1, "{{\"tick\":{d},\"value\":{d:.4},\"bend\":{d:.2}}}", .{ pt.tick, pt.value, pt.bend }), .actions = "[\"drag\",\"double_click\"]" });

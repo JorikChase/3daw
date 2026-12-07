@@ -190,6 +190,23 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .piano_note_r => |id| F(buf, "piano_roll.note.{d}.end", .{id}) catch "",
         .piano_grid => "piano_roll.grid",
         // UX audit F3: these had tree nodes (or now do) but no id here, so MCP saw no hover/focus
+        // automation / modulator strip (UX audit F8)
+        .add_mod => |a| F(buf, "arrangement.track.{d}.add_mod.{s}", .{ a.track, @tagName(a.kind) }) catch "",
+        .mod_card, .mod_on, .mod_handle, .mod_remove, .mod_macro, .mod_source => |id| if (p.findModulator(id)) |loc| F(buf, "arrangement.track.{d}.mod.{d}{s}", .{ p.tracks.items[loc.track].id, id, switch (t) {
+            .mod_on => ".on",
+            .mod_handle => ".handle",
+            .mod_remove => ".remove",
+            .mod_macro => ".value",
+            .mod_source => ".source",
+            else => "",
+        } }) catch "" else "",
+        .shape_chip_rate => |id| if (p.findModulator(id)) |loc| F(buf, "arrangement.track.{d}.mod.{d}.rate", .{ p.tracks.items[loc.track].id, id }) catch "" else "",
+        .auto_lane, .auto_lane_on, .auto_lane_remove => |id| if (p.findAutoLane(id)) |loc| F(buf, "arrangement.track.{d}.auto.{d}{s}", .{ p.tracks.items[loc.track].id, id, switch (t) {
+            .auto_lane_on => ".on",
+            .auto_lane_remove => ".remove",
+            else => "",
+        } }) catch "" else "",
+        .auto_point => |id| if (p.findAutoPoint(id)) |loc| F(buf, "arrangement.track.{d}.auto.{d}.point.{d}", .{ p.tracks.items[loc.track].id, p.tracks.items[loc.track].auto_points.items[loc.index].lane, id }) catch "" else "",
         .share_button => "transport.share",
         .join_button => "transport.join",
         .add_return => "arrangement.add_return",
