@@ -77,6 +77,12 @@ def canon(t):
     return (t.get("layout"), t.get("scroll"), [(n["id"], n.get("bounds"), n.get("value"), {k: v for k, v in n["states"].items() if k not in hv}) for n in t["nodes"]])
 
 
+def tree_opened(t0, t1):
+    """A dialog or the palette appeared (it covers the node, so no hover is right)."""
+    ids0 = {n["id"] for n in t0["nodes"]}
+    return any(n["id"] not in ids0 and (n["id"].startswith("dialog.") or n["id"] == "palette") for n in t1["nodes"])
+
+
 def centre(n):
     x, y, w, h = n["bounds"]
     return x + w / 2, y + h / 2
@@ -151,10 +157,13 @@ def run(args):
             r["alive"] = True
             after = next((x for x in t1["nodes"] if x["id"] == nid), None)
             r["id_stable"] = after is not None or bool(REMOVES.search(nid))
-            if after is not None:
+            # hover and cursor are judged after a click only (a drag leaves the pointer elsewhere),
+            # and only when the node did not move (a click that inserts rows moves it away)
+            still = after is not None and r["action"] == "click" and after["bounds"] == cur["bounds"] and not tree_opened(t0, t1)
+            if still:
                 r["hovered"] = bool(after["states"].get("hovered"))
             ptr = t1.get("pointer")
-            if ptr and r["role"] in CURSOR and after is not None:
+            if still and ptr and r["role"] in CURSOR:
                 r["cursor"] = ptr["cursor"]
                 r["cursor_ok"] = ptr["cursor"] in CURSOR[r["role"]]
             p1 = m.project()
