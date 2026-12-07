@@ -122,6 +122,8 @@ pub const Device = struct {
     shape: Shape = .{},
     /// Used when kind == .plugin.
     plugin: PluginRef = .{},
+    /// M4: the track's instrument (receives the MIDI clips' notes); always chain index 0.
+    instrument: bool = false,
 };
 
 pub const FadeShape = enum { linear, equal_power, s_curve };
@@ -236,6 +238,12 @@ pub const Track = struct {
     auto_points: std.ArrayList(AutoPoint) = .empty,
     modulators: std.ArrayList(Modulator) = .empty,
     routes: std.ArrayList(Route) = .empty,
+    /// M4 MIDI (see the M4 MIDI block below).
+    kind: TrackKind = .audio,
+    /// Send MPE (member channel per note + expression) to VST3/AU instruments (A16).
+    mpe: bool = false,
+    midi_clips: std.ArrayList(MidiClip) = .empty,
+    notes: std.ArrayList(Note) = .empty,
 
     pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
         t.clips.deinit(gpa);
@@ -245,6 +253,8 @@ pub const Track = struct {
         t.auto_points.deinit(gpa);
         t.modulators.deinit(gpa);
         t.routes.deinit(gpa);
+        t.midi_clips.deinit(gpa);
+        t.notes.deinit(gpa);
     }
 
     /// Deep copy of every list.
@@ -257,6 +267,8 @@ pub const Track = struct {
         n.auto_points = .empty;
         n.modulators = .empty;
         n.routes = .empty;
+        n.midi_clips = .empty;
+        n.notes = .empty;
         errdefer n.deinitLists(gpa);
         n.clips = try t.clips.clone(gpa);
         n.devices = try t.devices.clone(gpa);
@@ -265,6 +277,8 @@ pub const Track = struct {
         n.auto_points = try t.auto_points.clone(gpa);
         n.modulators = try t.modulators.clone(gpa);
         n.routes = try t.routes.clone(gpa);
+        n.midi_clips = try t.midi_clips.clone(gpa);
+        n.notes = try t.notes.clone(gpa);
         return n;
     }
 };
@@ -280,7 +294,7 @@ pub const Media = struct {
 };
 
 pub const Command = union(enum) {
-    add_track: struct { name: Name, color: u32 = 0x8f9aa3, index: ?u32 = null },
+    add_track: struct { name: Name, color: u32 = 0x8f9aa3, index: ?u32 = null, kind: TrackKind = .audio },
     remove_track: struct { track: Id },
     rename_track: struct { track: Id, name: Name },
     set_track_color: struct { track: Id, color: u32 },
@@ -333,6 +347,24 @@ pub const Command = union(enum) {
     add_route: struct { modulator: Id, addr: ParamAddr, depth: f32 = 0.25, bipolar: bool = true },
     set_route: struct { route: Id, depth: f32, bipolar: bool = true },
     remove_route: struct { route: Id },
+
+    // M4 MIDI (payloads in the M4 MIDI block below)
+    set_track_kind: midi_cmd.SetTrackKind,
+    set_track_mpe: midi_cmd.SetTrackMpe,
+    set_instrument: midi_cmd.SetInstrument,
+    add_midi_clip: midi_cmd.AddMidiClip,
+    move_midi_clip: midi_cmd.MoveMidiClip,
+    trim_midi_clip: midi_cmd.TrimMidiClip,
+    rename_midi_clip: midi_cmd.RenameMidiClip,
+    set_midi_clip_mute: midi_cmd.SetMidiClipMute,
+    remove_midi_clip: midi_cmd.RemoveMidiClip,
+    add_note: midi_cmd.AddNote,
+    move_note: midi_cmd.MoveNote,
+    resize_note: midi_cmd.ResizeNote,
+    set_note_velocity: midi_cmd.SetNoteVelocity,
+    set_note_expression: midi_cmd.SetNoteExpression,
+    set_note_mute: midi_cmd.SetNoteMute,
+    remove_note: midi_cmd.RemoveNote,
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -485,7 +517,7 @@ pub const Project = struct {
         var out: Applied = .{};
         switch (cmd) {
             .add_track => |a| {
-                const t: Track = .{ .id = p.newId(), .name = a.name, .color = a.color };
+                const t: Track = .{ .id = p.newId(), .name = a.name, .color = a.color, .kind = a.kind };
                 const at = if (a.index) |i| @min(i, p.tracks.items.len) else p.tracks.items.len;
                 try p.tracks.insert(gpa, at, t);
                 out.created = t.id;
@@ -780,6 +812,7 @@ pub const Project = struct {
                 const loc = p.findRoute(a.route) orelse return error.NotFound;
                 _ = p.tracks.items[loc.track].routes.orderedRemove(loc.index);
             },
+            .set_track_kind, .set_track_mpe, .set_instrument, .add_midi_clip, .move_midi_clip, .trim_midi_clip, .rename_midi_clip, .set_midi_clip_mute, .remove_midi_clip, .add_note, .move_note, .resize_note, .set_note_velocity, .set_note_expression, .set_note_mute, .remove_note => out = try applyMidi(p, gpa, cmd),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -851,6 +884,278 @@ pub const History = struct {
         return true;
     }
 };
+
+// ---- M4 MIDI ------------------------------------------------------------------------------
+// MIDI clips, notes with per-note expression (A13), the instrument slot (A14) and their commands.
+// Kept in one block so the integrator can merge it next to other sessions' core additions.
+
+pub const TrackKind = enum { audio, midi };
+
+pub const MidiClip = struct {
+    id: Id,
+    name: Name = .{},
+    color: u32 = 0,
+    /// Position and length on the timeline.
+    start: Tick,
+    length: Tick,
+    /// Ticks into the note content that play at `start` (left trim keeps notes in place).
+    offset: Tick = 0,
+    mute: bool = false,
+};
+
+pub const max_bend_st: f32 = 48;
+
+/// One note. `tick` is relative to its clip's content origin (content tick `offset` plays at the
+/// clip's `start`). Values are plain data so a note maps 1:1 onto a CRDT map.
+pub const Note = struct {
+    id: Id,
+    clip: Id,
+    tick: Tick,
+    length: Tick,
+    key: u8 = 60,
+    /// 0 < velocity ≤ 1 (MIDI 1..127, CLAP 0..1).
+    velocity: f32 = 0.8,
+    /// Per-note expression, one value per note (A13). Pitch offset in semitones (±48, MPE range).
+    bend: f32 = 0,
+    /// 0..1 (MPE channel pressure, CLAP pressure).
+    pressure: f32 = 0,
+    /// 0..1, rest 0.5 (MPE CC74, CLAP brightness).
+    timbre: f32 = 0.5,
+    /// -1..1 (CC10 on the member channel, CLAP pan).
+    pan: f32 = 0,
+    mute: bool = false,
+
+    pub fn hasExpression(n: *const Note) bool {
+        return n.bend != 0 or n.pressure != 0 or n.timbre != 0.5 or n.pan != 0;
+    }
+};
+
+pub const midi_cmd = struct {
+    pub const SetTrackKind = struct { track: Id, kind: TrackKind };
+    pub const SetTrackMpe = struct { track: Id, on: bool };
+    /// Puts an instrument plugin at chain index 0 (replacing the current one); empty uid removes it.
+    pub const SetInstrument = struct { track: Id, format: PluginFormat = .clap, uid: Name = .{}, name: Name = .{}, sandbox: bool = false };
+    pub const AddMidiClip = struct { track: Id, start: Tick, length: Tick, name: Name = .{}, color: ?u32 = null };
+    pub const MoveMidiClip = struct { clip: Id, track: Id, start: Tick };
+    pub const TrimMidiClip = struct { clip: Id, start: Tick, length: Tick, offset: Tick };
+    pub const RenameMidiClip = struct { clip: Id, name: Name };
+    pub const SetMidiClipMute = struct { clip: Id, on: bool };
+    pub const RemoveMidiClip = struct { clip: Id };
+    pub const AddNote = struct { clip: Id, tick: Tick, length: Tick, key: u8, velocity: f32 = 0.8 };
+    pub const MoveNote = struct { note: Id, tick: Tick, key: u8 };
+    pub const ResizeNote = struct { note: Id, tick: Tick, length: Tick };
+    pub const SetNoteVelocity = struct { note: Id, velocity: f32 };
+    pub const SetNoteExpression = struct { note: Id, bend: f32 = 0, pressure: f32 = 0, timbre: f32 = 0.5, pan: f32 = 0 };
+    pub const SetNoteMute = struct { note: Id, on: bool };
+    pub const RemoveNote = struct { note: Id };
+};
+
+pub fn findMidiClip(p: *const Project, id: Id) ?Project.ItemLoc {
+    return p.findIn("midi_clips", id);
+}
+
+pub fn findNote(p: *const Project, id: Id) ?Project.ItemLoc {
+    return p.findIn("notes", id);
+}
+
+/// The chain index of the track's instrument device, if any.
+pub fn instrumentIndex(t: *const Track) ?usize {
+    for (t.devices.items, 0..) |d, i| if (d.instrument) return i;
+    return null;
+}
+
+fn validKey(k: u8) bool {
+    return k <= 127;
+}
+
+fn removeNotesOf(t: *Track, clip: Id) void {
+    var i: usize = 0;
+    while (i < t.notes.items.len) {
+        if (t.notes.items[i].clip == clip) _ = t.notes.orderedRemove(i) else i += 1;
+    }
+}
+
+fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+    var out: Applied = .{};
+    switch (cmd) {
+        .set_track_kind => |a| (p.findTrack(a.track) orelse return error.NotFound).kind = a.kind,
+        .set_track_mpe => |a| (p.findTrack(a.track) orelse return error.NotFound).mpe = a.on,
+        .set_instrument => |a| {
+            const t = p.findTrack(a.track) orelse return error.NotFound;
+            if (instrumentIndex(t)) |i| {
+                const old = t.devices.orderedRemove(i);
+                p.purgeTargets(old.id);
+            }
+            if (a.uid.len == 0) return out;
+            const d: Device = .{ .id = p.next_id, .kind = .plugin, .instrument = true, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox } };
+            try t.devices.insert(gpa, 0, d);
+            t.kind = .midi;
+            p.next_id += 1;
+            out.created = d.id;
+        },
+        .add_midi_clip => |a| {
+            const t = p.findTrack(a.track) orelse return error.NotFound;
+            if (a.length <= 0 or a.start < 0) return error.BadValue;
+            const c: MidiClip = .{ .id = p.next_id, .name = a.name, .color = a.color orelse t.color, .start = a.start, .length = a.length };
+            try t.midi_clips.append(gpa, c);
+            t.kind = .midi;
+            p.next_id += 1;
+            out.created = c.id;
+        },
+        .move_midi_clip => |a| {
+            const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
+            const dst = p.trackIndex(a.track) orelse return error.NotFound;
+            if (a.start < 0) return error.BadValue;
+            if (dst == loc.track) {
+                p.tracks.items[dst].midi_clips.items[loc.index].start = a.start;
+            } else {
+                const src = &p.tracks.items[loc.track];
+                const d = &p.tracks.items[dst];
+                var c = src.midi_clips.items[loc.index];
+                c.start = a.start;
+                var n: usize = 0;
+                for (src.notes.items) |x| n += @intFromBool(x.clip == a.clip);
+                try d.midi_clips.ensureUnusedCapacity(gpa, 1);
+                try d.notes.ensureUnusedCapacity(gpa, n);
+                _ = src.midi_clips.orderedRemove(loc.index);
+                d.midi_clips.appendAssumeCapacity(c);
+                var i: usize = 0;
+                while (i < src.notes.items.len) {
+                    if (src.notes.items[i].clip == a.clip) d.notes.appendAssumeCapacity(src.notes.orderedRemove(i)) else i += 1;
+                }
+                d.kind = .midi;
+            }
+        },
+        .trim_midi_clip => |a| {
+            const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
+            if (a.length <= 0 or a.start < 0 or a.offset < 0) return error.BadValue;
+            const c = &p.tracks.items[loc.track].midi_clips.items[loc.index];
+            c.start = a.start;
+            c.length = a.length;
+            c.offset = a.offset;
+        },
+        .rename_midi_clip => |a| {
+            const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
+            p.tracks.items[loc.track].midi_clips.items[loc.index].name = a.name;
+        },
+        .set_midi_clip_mute => |a| {
+            const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
+            p.tracks.items[loc.track].midi_clips.items[loc.index].mute = a.on;
+        },
+        .remove_midi_clip => |a| {
+            const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            _ = t.midi_clips.orderedRemove(loc.index);
+            removeNotesOf(t, a.clip);
+        },
+        .add_note => |a| {
+            const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
+            if (a.tick < 0 or a.length <= 0 or !validKey(a.key) or !(a.velocity > 0 and a.velocity <= 1)) return error.BadValue;
+            const n: Note = .{ .id = p.next_id, .clip = a.clip, .tick = a.tick, .length = a.length, .key = a.key, .velocity = a.velocity };
+            try p.tracks.items[loc.track].notes.append(gpa, n);
+            p.next_id += 1;
+            out.created = n.id;
+        },
+        .move_note => |a| {
+            const loc = findNote(p, a.note) orelse return error.NotFound;
+            if (a.tick < 0 or !validKey(a.key)) return error.BadValue;
+            const n = &p.tracks.items[loc.track].notes.items[loc.index];
+            n.tick = a.tick;
+            n.key = a.key;
+        },
+        .resize_note => |a| {
+            const loc = findNote(p, a.note) orelse return error.NotFound;
+            if (a.tick < 0 or a.length <= 0) return error.BadValue;
+            const n = &p.tracks.items[loc.track].notes.items[loc.index];
+            n.tick = a.tick;
+            n.length = a.length;
+        },
+        .set_note_velocity => |a| {
+            const loc = findNote(p, a.note) orelse return error.NotFound;
+            if (!(a.velocity > 0 and a.velocity <= 1)) return error.BadValue;
+            p.tracks.items[loc.track].notes.items[loc.index].velocity = a.velocity;
+        },
+        .set_note_expression => |a| {
+            const loc = findNote(p, a.note) orelse return error.NotFound;
+            if (!(a.bend >= -max_bend_st and a.bend <= max_bend_st and Project.unit(a.pressure) and Project.unit(a.timbre) and a.pan >= -1 and a.pan <= 1)) return error.BadValue;
+            const n = &p.tracks.items[loc.track].notes.items[loc.index];
+            n.bend = a.bend;
+            n.pressure = a.pressure;
+            n.timbre = a.timbre;
+            n.pan = a.pan;
+        },
+        .set_note_mute => |a| {
+            const loc = findNote(p, a.note) orelse return error.NotFound;
+            p.tracks.items[loc.track].notes.items[loc.index].mute = a.on;
+        },
+        .remove_note => |a| {
+            const loc = findNote(p, a.note) orelse return error.NotFound;
+            _ = p.tracks.items[loc.track].notes.orderedRemove(loc.index);
+        },
+        else => unreachable,
+    }
+    return out;
+}
+
+test "M4: midi clips, notes, instrument, move across tracks, undo" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t1 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Keys"), .kind = .midi } }, 0)).created;
+    const t2 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Bass") } }, 0)).created;
+    try testing.expectEqual(TrackKind.midi, p.findTrack(t1).?.kind);
+    const inst = (try h.do(gpa, &p, .{ .set_instrument = .{ .track = t1, .format = .clap, .uid = Name.from("com.3daw.test.synth"), .name = Name.from("Synth") } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .add_device = .{ .track = t1, .kind = .eq } }, 0);
+    try testing.expectEqual(@as(?usize, 0), instrumentIndex(p.findTrack(t1).?));
+    // replacing the instrument keeps it at index 0 and drops lanes aimed at the old one
+    _ = try h.do(gpa, &p, .{ .add_auto_lane = .{ .track = t1, .addr = .{ .owner = inst, .param = 3 } } }, 0);
+    const inst2 = (try h.do(gpa, &p, .{ .set_instrument = .{ .track = t1, .uid = Name.from("other") } }, 0)).created;
+    try testing.expect(inst2 != inst);
+    try testing.expectEqual(@as(usize, 2), p.findTrack(t1).?.devices.items.len);
+    try testing.expect(p.findTrack(t1).?.devices.items[0].instrument);
+    try testing.expectEqual(@as(usize, 0), p.findTrack(t1).?.auto_lanes.items.len);
+
+    const q = time.ticks_per_quarter;
+    const c = (try h.do(gpa, &p, .{ .add_midi_clip = .{ .track = t1, .start = 4 * q, .length = 4 * q } }, 0)).created;
+    const n1 = (try h.do(gpa, &p, .{ .add_note = .{ .clip = c, .tick = 0, .length = q, .key = 60 } }, 0)).created;
+    const n2 = (try h.do(gpa, &p, .{ .add_note = .{ .clip = c, .tick = q, .length = q, .key = 64, .velocity = 1 } }, 0)).created;
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 0, .length = q, .key = 128 } }));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 0, .length = 0, .key = 1 } }));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_note_velocity = .{ .note = n1, .velocity = 0 } }));
+    // a drag = several commands with one coalesce key = one undo step
+    _ = try h.do(gpa, &p, .{ .move_note = .{ .note = n1, .tick = q / 2, .key = 62 } }, 77);
+    _ = try h.do(gpa, &p, .{ .move_note = .{ .note = n2, .tick = q + q / 2, .key = 66 } }, 77);
+    _ = try h.do(gpa, &p, .{ .resize_note = .{ .note = n2, .tick = q, .length = 2 * q } }, 0);
+    _ = try h.do(gpa, &p, .{ .set_note_expression = .{ .note = n2, .bend = -2, .pressure = 0.5, .timbre = 0.25, .pan = -0.5 } }, 0);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_note_expression = .{ .note = n2, .bend = 49 } }));
+    const nn = p.tracks.items[0].notes.items[1];
+    try testing.expect(nn.hasExpression() and nn.bend == -2 and nn.length == 2 * q);
+    // move the clip to the other track: notes follow, track becomes a midi track
+    _ = try h.do(gpa, &p, .{ .move_midi_clip = .{ .clip = c, .track = t2, .start = 0 } }, 0);
+    try testing.expectEqual(@as(usize, 0), p.findTrack(t1).?.notes.items.len);
+    try testing.expectEqual(@as(usize, 2), p.findTrack(t2).?.notes.items.len);
+    try testing.expectEqual(TrackKind.midi, p.findTrack(t2).?.kind);
+    _ = try h.do(gpa, &p, .{ .trim_midi_clip = .{ .clip = c, .start = q, .length = 3 * q, .offset = q } }, 0);
+    _ = try h.do(gpa, &p, .{ .remove_note = .{ .note = n1 } }, 0);
+    _ = try h.do(gpa, &p, .{ .remove_midi_clip = .{ .clip = c } }, 0);
+    try testing.expectEqual(@as(usize, 0), p.findTrack(t2).?.notes.items.len);
+    // undo back through: clip and notes come back, then the drag undoes in one step
+    _ = try h.undo(gpa, &p);
+    _ = try h.undo(gpa, &p);
+    try testing.expectEqual(@as(usize, 2), p.findTrack(t2).?.notes.items.len);
+    _ = try h.undo(gpa, &p); // trim
+    _ = try h.undo(gpa, &p); // move clip
+    _ = try h.undo(gpa, &p); // expression
+    _ = try h.undo(gpa, &p); // resize
+    _ = try h.undo(gpa, &p); // the coalesced drag
+    const back = findNote(&p, n1).?;
+    try testing.expectEqual(@as(u8, 60), p.tracks.items[back.track].notes.items[back.index].key);
+    try testing.expectEqual(@as(u8, 64), p.tracks.items[back.track].notes.items[1].key);
+    while (try h.undo(gpa, &p)) {}
+    try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
+}
 
 // ---------------------------------------------------------------- tests
 

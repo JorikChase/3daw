@@ -21,6 +21,9 @@ pub const AutoLane = project.AutoLane;
 pub const AutoPoint = project.AutoPoint;
 pub const Modulator = project.Modulator;
 pub const Route = project.Route;
+pub const MidiClip = project.MidiClip;
+pub const Note = project.Note;
+pub const TrackKind = project.TrackKind;
 
 
 test {

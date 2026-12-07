@@ -19,7 +19,7 @@ const Command = core.Command;
 const Name = core.Name;
 const Stringify = std.json.Stringify;
 
-pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane", "modulator", "route" };
+pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane", "modulator", "route", "note", "instrument" };
 
 /// Variant tag -> tool name where the noun rule reads badly (every lane is a shaper lane).
 const name_overrides = .{
@@ -33,6 +33,13 @@ const name_overrides = .{
     .{ "remove_auto_point", "auto_point_remove" },
     .{ "set_auto_bend", "auto_set_bend" },
     .{ "set_macro_value", "macro_set" },
+    // M4 MIDI: MIDI clips are their own noun (not audio clips)
+    .{ "add_midi_clip", "midi_clip_add" },
+    .{ "move_midi_clip", "midi_clip_move" },
+    .{ "trim_midi_clip", "midi_clip_trim" },
+    .{ "rename_midi_clip", "midi_clip_rename" },
+    .{ "set_midi_clip_mute", "midi_clip_set_mute" },
+    .{ "remove_midi_clip", "midi_clip_remove" },
 };
 
 pub fn commandToolName(comptime field: []const u8) []const u8 {
@@ -321,7 +328,15 @@ fn fieldDescription(comptime name: []const u8) ?[]const u8 {
     const table = .{
         .{ "start", "Timeline position in ticks (705600 per quarter note)." },
         .{ "length", "Length in ticks (705600 per quarter note), > 0." },
-        .{ "offset", "Offset into the media in sample frames." },
+        .{ "offset", "Audio clips: offset into the media in sample frames. MIDI clips: ticks into the note content." },
+        .{ "tick", "Position in ticks (705600 per quarter note), >= 0. Notes: relative to the MIDI clip's content origin." },
+        .{ "key", "MIDI key 0..127 (60 = middle C)." },
+        .{ "velocity", "Note velocity, 0 < v <= 1." },
+        .{ "note", "Note id (from note_add's `created`)." },
+        .{ "bend", "Per-note pitch offset in semitones, -48..48 (CLAP tuning / MPE pitch bend)." },
+        .{ "pressure", "Per-note pressure 0..1." },
+        .{ "timbre", "Per-note timbre 0..1, rest 0.5 (MPE CC74 / CLAP brightness)." },
+        .{ "uid", "Plugin id from plugin_list (VST3 class id, AU type:subtype:manufacturer, CLAP id). instrument_set: empty removes the instrument." },
         .{ "track", "Track id (from project_get or track.add's `created`)." },
         .{ "clip", "Clip id." },
         .{ "device", "Device id (from device.add's `created`)." },
@@ -625,6 +640,19 @@ test "M2 command tool names" {
         .{ "add_route", "route_add" },
         .{ "set_route", "route_set" },
         .{ "remove_route", "route_remove" },
+        // M4
+        .{ "set_track_kind", "track_set_kind" },
+        .{ "set_track_mpe", "track_set_mpe" },
+        .{ "set_instrument", "instrument_set" },
+        .{ "add_midi_clip", "midi_clip_add" },
+        .{ "trim_midi_clip", "midi_clip_trim" },
+        .{ "remove_midi_clip", "midi_clip_remove" },
+        .{ "add_note", "note_add" },
+        .{ "move_note", "note_move" },
+        .{ "resize_note", "note_resize" },
+        .{ "set_note_velocity", "note_set_velocity" },
+        .{ "set_note_expression", "note_set_expression" },
+        .{ "remove_note", "note_remove" },
     };
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones
