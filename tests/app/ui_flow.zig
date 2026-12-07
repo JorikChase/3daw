@@ -563,6 +563,24 @@ const FxScenario = struct {
         t = try c.tree();
         try c.shotIn(dir, "02-goodizer-multiband.png");
         std.debug.print("\n[app-ui m5] compressor keyed by Kick, delay, goodizer chain of 4 on the mix bus (screenshots in {s})\n", .{dir});
+        // ---- Reverb (D61): on a return track it comes up send-ready; Pro-R-style panel
+        const ret = int(try c.call("track_add", .{ .name = "Reverb", .color = 0x4aa0ff }), "created");
+        _ = try c.call("track_set_role", .{ .track = ret, .role = "ret" });
+        const rv = int(try c.call("device_add", .{ .track = ret, .kind = "reverb" }), "created");
+        const sets = [_][2]f64{ .{ 0, 2.4 }, .{ 6, 0.35 }, .{ 8, 0.4 }, .{ 18, 250 }, .{ 19, 1.6 }, .{ 20, 1500 }, .{ 21, 0.75 }, .{ 23, 5000 }, .{ 24, 0.45 }, .{ 25, 120 }, .{ 26, 9000 }, .{ 28, -3 } };
+        for (sets) |sv| _ = try c.call("fx_set_param", .{ .device = rv, .param = @as(u32, @intFromFloat(sv[0])), .value = sv[1] });
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "arrangement.track.{d}.header", .{ret}) });
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.tab.{d}", .{rv}) });
+        t = try c.tree();
+        const mixk = node(t, try std.fmt.allocPrint(a, "device_panel.device.{d}.knob.mix", .{rv})) orelse return error.NoMixKnob;
+        try testing.expectEqualStrings("100 %", mixk.get("value").?.object.get("display").?.string);
+        _ = node(t, try std.fmt.allocPrint(a, "device_panel.device.{d}.handle.decay_mid", .{rv})) orelse return error.NoHandle;
+        try c.shotIn(dir, "03-reverb-compact.png");
+        // a taller bottom area: full Pro-R proportions
+        _ = try c.call("ui_drag", .{ .from = "area.divider.bottom", .to = .{ .x = 640, .y = 230 } });
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.device.{d}.knob.space", .{rv}) });
+        try c.shotIn(dir, "04-reverb.png");
+        std.debug.print("[app-ui reverb] return track reverb: wet only, mix 100 %, panel screenshots in {s}\n", .{dir});
     }
 };
 

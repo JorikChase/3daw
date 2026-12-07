@@ -90,7 +90,8 @@ pub fn defaultWidth(v: *const View, d: *const core.Device) f32 {
         .eq => 680,
         .shaper => 460,
         .plugin => if (hasPanel(v, d)) 560 else 520,
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => 24 + 2 * fxui.col_w,
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => 24 + 2 * fxui.col_w,
+        .reverb => 900, // ---- Reverb: knob strip + display (Pro-R proportions)
     };
 }
 
@@ -100,7 +101,8 @@ pub fn minWidth(d: *const core.Device) f32 {
         .eq => 430,
         .shaper => 400,
         .plugin => 360,
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => 260,
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => 260,
+        .reverb => 820,
     };
 }
 

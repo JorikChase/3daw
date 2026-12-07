@@ -52,6 +52,8 @@ fn grOf(v: *const View, dev: Id) [3]f32 {
 pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, did: []const u8) void {
     const t = &v.tok;
     const k = &v.lk;
+    // ---- Reverb: its own Pro-R-style panel (D61)
+    if (dev.kind == .reverb) return @import("reverb_ui.zig").body(v, L, p, tr, dev, did);
     const kind = core.project.fxKind(dev.kind) orelse return;
     const ss = F.specs(kind);
     // header row: name, sidechain key (compressor), gain reduction
@@ -146,7 +148,6 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
         }
     }
-    _ = tr;
 }
 
 fn setNorm(v: *View, dev: *const core.Device, param: u32, u: f32, key: u64) void {

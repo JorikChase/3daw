@@ -1062,6 +1062,93 @@ pub const Reverb = struct {
     }
 };
 
+// ---------------------------------------------------------------- display data (UI thread)
+
+/// Points of the display curves, log-spaced 20 Hz … 20 kHz (the UI's graph mapping).
+pub const view_bins = 96;
+pub fn viewFreq(i: usize) f64 {
+    return 20.0 * std.math.pow(f64, 1000.0, @as(f64, @floatFromInt(i)) / @as(f64, view_bins - 1));
+}
+
+/// Curves the panel draws: the user's decay-rate EQ (ratio), the effective decay
+/// (T60(f) / (Space × Decay rate), room voicing and Brightness included), the post-EQ (dB).
+pub fn viewCurves(p: *const Params, fs: f64, decay_eq: *[view_bins]f32, decay_eff: *[view_bins]f32, post_db: *[view_bins]f32) void {
+    const base: f64 = @as(f64, std.math.clamp(p.space_s, 0.05, 30)) * std.math.clamp(p.decay_rate, 0.1, 10);
+    for (0..view_bins) |i| {
+        const f = viewFreq(i);
+        decay_eq[i] = @floatCast(decayEqRatio(p, f));
+        decay_eff[i] = @floatCast(decayTime(p, f) / base);
+        post_db[i] = @floatCast(postEqDb(p, @min(f, 0.45 * fs), fs));
+    }
+}
+
+/// Live analysis state of one reverb panel: the wet spectrum and its decay trails.
+pub const ViewState = struct {
+    pos: u32 = 0,
+    primed: bool = false,
+    spec_db: [view_bins]f32 = @splat(-120),
+    trail_db: [view_bins]f32 = @splat(-120),
+};
+
+const view_fft = 2048;
+
+/// Update `st` from the scope: Hann-windowed FFT of the newest wet samples into the view bins
+/// (a full-scale sine reads 0 dB), and trails that fall at the decay rate of each frequency
+/// (60 dB per T60(f)), aged by the audio time that passed (the scope's sample counter), so a
+/// stopped transport freezes them and nothing moves on its own (D36: data, not animation).
+pub fn analyze(scope: *const Scope, fs: f64, p: *const Params, st: *ViewState) void {
+    const fft = @import("fft.zig");
+    fft.ensure();
+    var x: [view_fft]f32 = undefined;
+    scope.read(1, &x);
+    const pos = scope.pos.load(.acquire);
+    for (&x, 0..) |*v, i| v.* *= @floatCast(0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / view_fft));
+    var xr: [view_fft / 2 + 1]f32 = undefined;
+    var xi: [view_fft / 2 + 1]f32 = undefined;
+    var zr: [view_fft / 2]f32 = undefined;
+    var zi: [view_fft / 2]f32 = undefined;
+    fft.forward(&x, &xr, &xi, &zr, &zi);
+    const norm = std.math.pow(f64, 4.0 / @as(f64, view_fft), 2);
+    const hz_per_bin = fs / view_fft;
+    const elapsed: f64 = if (st.primed) @as(f64, @floatFromInt(pos -% st.pos)) / fs else 0;
+    st.pos = pos;
+    st.primed = true;
+    for (0..view_bins) |b| {
+        const f = viewFreq(b);
+        const lo = f / std.math.pow(f64, 1000.0, 0.5 / @as(f64, view_bins - 1));
+        const hi = f * std.math.pow(f64, 1000.0, 0.5 / @as(f64, view_bins - 1));
+        var k0: usize = @intFromFloat(@max(1, @floor(lo / hz_per_bin)));
+        var k1: usize = @intFromFloat(@max(1, @ceil(hi / hz_per_bin)));
+        k0 = @min(k0, view_fft / 2);
+        k1 = @min(@max(k1, k0 + 1), view_fft / 2 + 1);
+        var pw: f64 = 0;
+        for (k0..k1) |k| pw = @max(pw, @as(f64, xr[k]) * xr[k] + @as(f64, xi[k]) * xi[k]);
+        const db: f32 = @floatCast(if (pw * norm > 1e-14) 10 * std.math.log10(pw * norm) else -140);
+        st.spec_db[b] = db;
+        const fall: f32 = @floatCast(60 * @min(elapsed, 1) / decayTime(p, f));
+        st.trail_db[b] = @max(db, st.trail_db[b] - fall);
+    }
+}
+
+test "reverb view: a full-scale sine reads 0 dB in its bin; trails fall at the decay rate" {
+    var sc: Scope = .{};
+    const fs = 48000.0;
+    const f0 = viewFreq(48);
+    for (0..scope_len) |i| sc.put(@intCast(i), 0, @floatCast(@sin(2 * std.math.pi * f0 * @as(f64, @floatFromInt(i)) / fs)));
+    sc.pos.store(scope_len, .release);
+    var st: ViewState = .{};
+    const p: Params = .{ .space_s = 2, .character = 0 };
+    analyze(&sc, fs, &p, &st);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), st.spec_db[48], 0.5);
+    try std.testing.expect(st.spec_db[30] < -40);
+    // silence for 0.5 s of audio: the trail at that bin falls by 60·0.5/T60
+    for (0..scope_len) |i| sc.put(@intCast(scope_len + i), 0, 0);
+    sc.pos.store(scope_len + 24000, .release);
+    analyze(&sc, fs, &p, &st);
+    const want: f32 = @floatCast(-60 * 0.5 / decayTime(&p, f0));
+    try std.testing.expectApproxEqAbs(want, st.trail_db[48], 0.6);
+}
+
 /// Map the device's real-valued param table (core.fx.reverb) to DSP params. `bpm` / `bpb`
 /// resolve the tempo-synced pre-delay.
 pub fn paramsOf(p: *const [core.fx.max_params]f32, bpm: f64, bpb: u8, fs: f64) Params {

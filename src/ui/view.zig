@@ -23,6 +23,7 @@ const pui = @import("params_ui.zig");
 const presence = @import("presence_ui.zig");
 const devices = @import("devices_ui.zig");
 const fxui = @import("fx_ui.zig");
+const reverb = @import("reverb_ui.zig");
 pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
@@ -118,6 +119,11 @@ pub const Target = union(enum) {
     // M5 FX (fx_ui.zig)
     fx_param: struct { dev: Id, param: u32 },
     fx_key: Id, // compressor: cycle the sidechain
+    // ---- Reverb (reverb_ui.zig)
+    rv_knob: struct { dev: Id, param: u32 },
+    rv_set: struct { dev: Id, param: u32, value: f32 }, // style segment, toggles
+    rv_handle: struct { dev: Id, which: u8 }, // decay-rate / post-EQ handle on the display
+    rv_display: Id,
     // M3 (automation_ui.zig)
     auto_toggle: Id, // track: show automation lanes + modulator strip
     auto_record,
@@ -380,6 +386,9 @@ const Drag = union(enum) {
     plugin_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, last: f32 },
     panel_xy: struct { dev: Id, px: u32, py: u32, rect: Rect, last: [2]f32 },
     fx_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, key: u64 },
+    // ---- Reverb
+    rv_knob: struct { dev: Id, param: u32, y0: f32, v0: f32, key: u64 },
+    rv_handle: struct { dev: Id, which: u8, rect: Rect, key: u64 },
     auto_point: struct { point: Id, body: Rect, tick0: Tick, v0: f32, b0: f32, x0: f32, y0: f32, bend: bool },
     route_depth: struct { route: Id, y0: f32, d0: f32, bipolar: bool },
     macro: struct { modulator: Id, x0: f32, v0: f32, w: f32 },
@@ -514,6 +523,8 @@ pub const View = struct {
     hover_serial: u32 = 0,
     /// Target the pointer went down on, until release.
     pressed: Target = .none,
+    /// ---- Reverb: the panel's strip is compact this frame (short device panel).
+    rv_compact: bool = false,
     /// Keyboard focus (Tab walks controls, Return activates); ring shown only after Tab.
     focus: Target = .none,
     focus_visible: bool = false,
@@ -1064,6 +1075,7 @@ pub const View = struct {
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
             .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, clicks),
+            .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
@@ -1191,6 +1203,7 @@ pub const View = struct {
             .auto_point, .route_depth, .macro => automation.pointerDrag(v, L, x, y, mods),
             .mod_route => {},
             .fx_param => fxui.pointerDrag(v, p, x, mods.shift),
+            .rv_knob, .rv_handle => reverb.pointerDrag(v, p, x, y, mods.shift),
             .plugin_param => |*d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
                 const val = std.math.clamp(d.v0 + (x - d.x0) / d.w * k, 0, 1);
@@ -1235,6 +1248,10 @@ pub const View = struct {
                 return;
             },
             .fx_param => |fp| return fxui.wheel(v, p, fp, dy, mods.shift),
+            .rv_knob, .rv_handle => {
+                _ = reverb.wheel(v, p, v.hitTest(x, y), dy, mods.shift);
+                return;
+            },
             .panel_param => |pp| if (pp.kind == .knob or pp.kind == .slider) {
                 const cur = panels.paramValue(v.plugin_params, pp.dev, pp.param) orelse return;
                 const nv = std.math.clamp(cur - dy * (if (mods.shift) @as(f32, 0.001) else 0.005), 0, 1);
