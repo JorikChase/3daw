@@ -357,7 +357,7 @@ test "tree: valid JSON, stable ids, off-screen clips present, states reflect mod
     const rp = try std.json.parseFromSlice(std.json.Value, gpa, rw.written(), .{});
     defer rp.deinit();
     const rn = rp.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3)
+    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1 + 1), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3), kind (M4)
 }
 
 test "200-track frame: headless layout + draw-list cost" {
@@ -1369,4 +1369,220 @@ test "M3: AUTO record toggle, param gestures, Save as panel, docked editor rect 
         try testing.expect(findReq(r, .dock_editor).?.dock_editor.rect == null);
     }
     try testing.expect(f.v.dock_sent == null);
+}
+
+// ------------------------------------------------------------------ M4: MIDI clips + piano roll
+
+const piano = view.piano;
+
+fn midiFixture(gpa: std.mem.Allocator) !struct { f: Fixture, track: core.Id, clip: core.Id, n1: core.Id, n2: core.Id } {
+    var f = try Fixture.init(gpa, 2);
+    errdefer f.deinit();
+    const t = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .kind = .midi, .color = 0x9b7bff } })).created;
+    const c = (try f.p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 4 * tpq, .length = 4 * tpq, .name = Name.from("riff") } })).created;
+    const n1 = (try f.p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 0, .length = tpq, .key = 60 } })).created;
+    const n2 = (try f.p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = tpq, .length = tpq, .key = 64 } })).created;
+    // another MIDI track whose notes show semi-transparent (not interactive)
+    const t2 = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Bass"), .kind = .midi } })).created;
+    const c2 = (try f.p.apply(gpa, .{ .add_midi_clip = .{ .track = t2, .start = 4 * tpq, .length = 4 * tpq } })).created;
+    _ = try f.p.apply(gpa, .{ .add_note = .{ .clip = c2, .tick = 0, .length = 2 * tpq, .key = 48 } });
+    return .{ .f = f, .track = t, .clip = c, .n1 = n1, .n2 = n2 };
+}
+
+fn edits(reqs: []const T.Request, comptime tag: std.meta.Tag(core.Command)) usize {
+    var n: usize = 0;
+    for (reqs) |r| if (r == .edit and r.edit.cmd == tag) {
+        n += 1;
+    };
+    return n;
+}
+
+test "M4: MIDI clips in the arrangement; double-click opens the piano roll; tree ids" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    gpa.free(try f.frame(.{}));
+    const c = f.centre(.{ .midi_clip = m.clip });
+    try f.ev(.{ .pointer_down = .{ .x = c[0], .y = c[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(view.Bottom.piano, f.v.bottom);
+    try testing.expectEqual(@as(?core.Id, m.clip), f.v.pr.clip);
+    gpa.free(try f.frame(.{})); // drawn with the taller bottom area
+    try testing.expect(f.v.findNode(.{ .piano_note = m.n1 }) != null);
+    try testing.expect(f.v.findNode(.piano_grid) != null);
+    // only this clip's notes are interactive (other tracks' notes are drawn, not hit-tested)
+    var notes: usize = 0;
+    for (f.v.nodes.items) |n| notes += @intFromBool(n.target == .piano_note);
+    try testing.expectEqual(@as(usize, 2), notes);
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+    var ids = std.StringHashMap(std.json.Value).init(gpa);
+    defer ids.deinit();
+    for (parsed.value.object.get("nodes").?.array.items) |n| try ids.put(n.object.get("id").?.string, n);
+    var b: [96]u8 = undefined;
+    try testing.expect(ids.get(try std.fmt.bufPrint(&b, "arrangement.track.{d}.midi_clip.{d}", .{ m.track, m.clip })) != null);
+    const pr = ids.get("piano_roll").?;
+    try testing.expectEqual(@as(i64, @intCast(m.clip)), pr.object.get("value").?.object.get("clip").?.integer);
+    const note = ids.get(try std.fmt.bufPrint(&b, "piano_roll.note.{d}", .{m.n2})).?;
+    try testing.expectEqual(@as(i64, 64), note.object.get("value").?.object.get("key").?.integer);
+    for ([_][]const u8{ "piano_roll.grid", "piano_roll.velocity", "piano_roll.tool.draw", "piano_roll.scale_mode", "piano_roll.chord", "area.editor.devices", "area.editor.piano", "arrangement.add_midi_track" }) |id| {
+        if (ids.get(id) == null) std.debug.print("missing {s}\n", .{id});
+        try testing.expect(ids.get(id) != null);
+    }
+    // switch the area back to the device panel
+    try f.click(.{ .area_editor = .devices }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(view.Bottom.devices, f.v.bottom);
+}
+
+test "M4 piano roll: draw a note, a scale chord in one undo step; move, resize, velocity, box select, delete" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const L = f.v.layout();
+    const P = piano.parts(L);
+    // draw at key 67, beat 2 (+ a bit): snapped down to the 1/16 grid
+    const x = piano.tickX(&f.v, P, 2 * tpq) + 3;
+    const y = piano.keyY(&f.v, P, 67) + 4;
+    try f.ev(.{ .pointer_down = .{ .x = x, .y = y } });
+    try f.ev(.{ .pointer_up = .{ .x = x, .y = y } });
+    var r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 1), edits(r, .add_note));
+    for (r) |q| if (q == .edit and q.edit.cmd == .add_note) {
+        try testing.expectEqual(@as(u8, 67), q.edit.cmd.add_note.key);
+        try testing.expectEqual(2 * tpq, q.edit.cmd.add_note.tick);
+    };
+    gpa.free(r);
+    // C major + scale triad stamp: G → G B D, locked to the scale (G# → G), one coalesce key
+    f.v.pr.mode = .major;
+    f.v.pr.chord = .scale_triad;
+    const y2 = piano.keyY(&f.v, P, 68) + 4; // G#: not in C major
+    try f.ev(.{ .pointer_down = .{ .x = x + 40, .y = y2 } });
+    try f.ev(.{ .pointer_up = .{ .x = x + 40, .y = y2 } });
+    r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 3), edits(r, .add_note));
+    var keys: [3]u8 = undefined;
+    var k: usize = 0;
+    var key0: u64 = 0;
+    for (r) |q| if (q == .edit and q.edit.cmd == .add_note) {
+        keys[k] = q.edit.cmd.add_note.key;
+        if (k == 0) key0 = q.edit.coalesce else try testing.expectEqual(key0, q.edit.coalesce);
+        k += 1;
+    };
+    try testing.expectEqualSlices(u8, &.{ 67, 71, 74 }, &keys);
+    try testing.expect(key0 != 0);
+    gpa.free(r);
+    f.v.pr.chord = .off;
+    f.v.pr.mode = .off;
+    gpa.free(try f.frame(.{}));
+
+    // select n1 + shift n2, drag n1 up 2 keys and right one beat: both move
+    try f.click(.{ .piano_note = m.n1 }, .{});
+    try f.click(.{ .piano_note = m.n2 }, .{ .shift = true });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.v.pr.sel.count());
+    const c = f.centre(.{ .piano_note = m.n1 });
+    try f.ev(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = c[0] + f.v.pr.ppq, .y = c[1] - 2 * f.v.pr.key_h } });
+    try f.ev(.{ .pointer_up = .{ .x = c[0] + f.v.pr.ppq, .y = c[1] - 2 * f.v.pr.key_h } });
+    r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 2), edits(r, .move_note));
+    gpa.free(r);
+    const nt = &f.p.tracks.items[2].notes.items;
+    try testing.expectEqual(@as(u8, 62), nt.*[0].key);
+    try testing.expectEqual(tpq, nt.*[0].tick);
+    try testing.expectEqual(@as(u8, 66), nt.*[1].key);
+    try testing.expectEqual(2 * tpq, nt.*[1].tick);
+
+    // resize both by half a beat from n2's end
+    gpa.free(try f.frame(.{}));
+    const e = f.centre(.{ .piano_note_r = m.n2 });
+    try f.ev(.{ .pointer_down = .{ .x = e[0], .y = e[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = e[0] + f.v.pr.ppq / 2, .y = e[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = e[0] + f.v.pr.ppq / 2, .y = e[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(tpq + @divTrunc(tpq, 2), nt.*[0].length);
+    try testing.expectEqual(tpq + @divTrunc(tpq, 2), nt.*[1].length);
+
+    // velocity lane: drag the stem to the bottom
+    gpa.free(try f.frame(.{}));
+    const vs = f.centre(.{ .piano_vel = m.n1 });
+    try f.ev(.{ .pointer_down = .{ .x = vs[0], .y = vs[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = vs[0], .y = P.vel.y + P.vel.h } });
+    try f.ev(.{ .pointer_up = .{ .x = vs[0], .y = P.vel.y + P.vel.h } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@as(f32, 1.0 / 127.0), nt.*[0].velocity, 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 1.0 / 127.0), nt.*[1].velocity, 1e-6);
+
+    // box select (Select tool) everything, then Delete removes them in one step
+    f.v.pr.tool = .select;
+    try f.ev(.{ .key = .{ .key = .escape } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), f.v.pr.sel.count());
+    try f.ev(.{ .pointer_down = .{ .x = P.grid.x + 1, .y = P.grid.y + 1 } });
+    try f.ev(.{ .pointer_move = .{ .x = P.grid.x + P.grid.w - 1, .y = P.grid.y + P.grid.h - 1 } });
+    try f.ev(.{ .pointer_up = .{ .x = P.grid.x + P.grid.w - 1, .y = P.grid.y + P.grid.h - 1 } });
+    gpa.free(try f.frame(.{}));
+    const visible = f.v.pr.sel.count();
+    try testing.expect(visible >= 2);
+    try f.ev(.{ .key = .{ .key = .delete } });
+    r = try f.frame(.{});
+    try testing.expectEqual(visible, edits(r, .remove_note));
+    gpa.free(r);
+    try testing.expectEqual(@as(usize, 6) - visible, f.p.tracks.items[2].notes.items.len);
+}
+
+test "M4 arrangement: drag a MIDI clip to another track; left trim keeps notes; Delete removes it; + MIDI adds a MIDI track" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    gpa.free(try f.frame(.{}));
+    const L = f.v.layout();
+    // trim the left edge one beat right: offset follows
+    const l = f.centre(.{ .midi_clip_l = m.clip });
+    try f.ev(.{ .pointer_down = .{ .x = l[0], .y = l[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = l[0] + f.v.ppq, .y = l[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = l[0] + f.v.ppq, .y = l[1] } });
+    gpa.free(try f.frame(.{}));
+    const mc = f.p.tracks.items[2].midi_clips.items[0];
+    try testing.expectEqual(5 * tpq, mc.start);
+    try testing.expectEqual(tpq, mc.offset);
+    try testing.expectEqual(3 * tpq, mc.length);
+    // move to track 3 (the other MIDI track), notes travel along
+    const c = f.centre(.{ .midi_clip = m.clip });
+    const row3 = f.v.trackRow(L, 3);
+    try f.ev(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = c[0], .y = row3.y + row3.h / 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = c[0], .y = row3.y + row3.h / 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), f.p.tracks.items[2].midi_clips.items.len);
+    try testing.expectEqual(@as(usize, 3), f.p.tracks.items[3].notes.items.len);
+    // Delete removes the selected MIDI clip
+    try f.ev(.{ .key = .{ .key = .delete } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 1), f.p.tracks.items[3].midi_clips.items.len);
+    // + MIDI
+    try f.click(.add_midi_track, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.TrackKind.midi, f.p.tracks.items[4].kind);
+    // double-click an empty lane of a MIDI track: one-bar clip at the bar
+    gpa.free(try f.frame(.{}));
+    const row4 = f.v.trackRow(L, 4);
+    const x = f.v.tickToX(L, 9 * tpq);
+    try f.ev(.{ .pointer_down = .{ .x = x, .y = row4.y + row4.h / 2, .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = x, .y = row4.y + row4.h / 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 1), f.p.tracks.items[4].midi_clips.items.len);
+    try testing.expectEqual(8 * tpq, f.p.tracks.items[4].midi_clips.items[0].start);
 }

@@ -106,6 +106,10 @@ fn title(v: *View, tr: *const core.Track) void {
     const sel = v.selectedDevice(p);
     k.box(.{ .w = .grow, .h = .fixed, .hv = Layout.panel_title_h, .bg = t.area_header, .pad = .{ .l = 8, .r = 12 }, .gap = 4, .cross = .center });
     defer k.end();
+    if (tr.kind == .midi) { // M4: this area can show the piano roll instead (D27)
+        vw.piano.editorChips(v, true);
+        k.leaf(.{ .w = .fixed, .wv = 6 });
+    }
     for (tr.devices.items) |*d| {
         const is_sel = sel != null and sel.?.dev.id == d.id;
         k.box(.{

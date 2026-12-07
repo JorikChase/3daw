@@ -35,6 +35,14 @@ pub const Action = enum(u32) {
     save_as,
     render_to,
     set_tempo,
+    // M4 MIDI
+    add_midi_track,
+    add_midi_clip,
+    open_piano_roll,
+    next_scale,
+    next_chord,
+    toggle_mpe,
+    set_scale,
 
     pub fn title(a: Action) []const u8 {
         return switch (a) {
@@ -61,6 +69,13 @@ pub const Action = enum(u32) {
             .save_as => "Save project as",
             .render_to => "Render song to",
             .set_tempo => "Set tempo",
+            .add_midi_track => "New MIDI track",
+            .add_midi_clip => "Insert MIDI clip at the playhead",
+            .open_piano_roll => "Open piano roll",
+            .next_scale => "Piano roll: next scale",
+            .next_chord => "Piano roll: next chord stamp",
+            .toggle_mpe => "MPE output on/off for selected track",
+            .set_scale => "Piano roll: set scale",
         };
     }
 
@@ -78,11 +93,13 @@ pub const Action = enum(u32) {
             .save_as => "type: save as /path/New.3daw",
             .render_to => "type: render /path/mix.wav",
             .set_tempo => "type: tempo 128",
+            .set_scale => "type: scale D dorian",
+            .open_piano_roll => "double-click a MIDI clip",
             else => "",
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2 };
@@ -254,8 +271,32 @@ pub const Palette = struct {
         } else if (tempoArg(text) != null) {
             buf[n] = .set_tempo;
             n += 1;
+        } else if (scaleArg(text) != null) {
+            buf[n] = .set_scale;
+            n += 1;
         }
         return buf[0..n];
+    }
+
+    /// "scale D dorian", "scale f# minor", "scale off" → (root 0..11, mode).
+    pub fn scaleArg(text: []const u8) ?struct { root: u8, mode: ui.view.piano.ScaleMode } {
+        var it = std.mem.tokenizeAny(u8, text, " \t");
+        const first = it.next() orelse return null;
+        if (!std.ascii.eqlIgnoreCase(first, "scale")) return null;
+        const r = it.next() orelse return null;
+        if (std.ascii.eqlIgnoreCase(r, "off")) return .{ .root = 0, .mode = .off };
+        const names = [_][]const u8{ "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b" };
+        const flats = [_][]const u8{ "", "db", "", "eb", "", "", "gb", "", "ab", "", "bb", "" };
+        var root: ?u8 = null;
+        for (names, flats, 0..) |nm, fl, i| if (std.ascii.eqlIgnoreCase(r, nm) or (fl.len > 0 and std.ascii.eqlIgnoreCase(r, fl))) {
+            root = @intCast(i);
+        };
+        const mw = it.next() orelse "major";
+        var mode: ?ui.view.piano.ScaleMode = null;
+        inline for (@typeInfo(ui.view.piano.ScaleMode).@"enum".fields) |fd| {
+            if (std.ascii.startsWithIgnoreCase(fd.name, mw)) mode = mode orelse @enumFromInt(fd.value);
+        }
+        return .{ .root = root orelse return null, .mode = mode orelse return null };
     }
 
     pub fn tempoArg(text: []const u8) ?f64 {
@@ -405,6 +446,41 @@ pub const Palette = struct {
             .render_to => try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = @import("engine").engine.projectEnd(&app.project) }, .path = try p.needPath(text) } }),
             .import_audio => try app.importAt(try p.needPath(text), track, app.engine.snapshot().playhead),
             .set_tempo => _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = tempoArg(text) orelse return error.BadValue } }),
+            .add_midi_track => _ = try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi } }),
+            .add_midi_clip => {
+                const id = track orelse return app.say("Select a track first", .{});
+                const bar = core.time.bars(1, app.project.beats_per_bar);
+                const at = @divFloor(app.engine.snapshot().playhead, bar) * bar;
+                const c = try app.applyCommand(.{ .add_midi_clip = .{ .track = id, .start = at, .length = bar } });
+                if (app.win) |w| ui.view.piano.open(&w.view, &app.project, c.created);
+            },
+            .open_piano_roll => {
+                const w = app.win orelse return app.say("No window", .{});
+                var clip: ?core.Id = w.view.pr.sel_clip;
+                if (clip == null) if (track) |id| if (app.project.findTrack(id)) |t| if (t.midi_clips.items.len > 0) {
+                    clip = t.midi_clips.items[0].id;
+                };
+                if (clip) |c| ui.view.piano.open(&w.view, &app.project, c) else w.view.bottom = .piano;
+            },
+            .next_scale, .next_chord, .set_scale => {
+                const w = app.win orelse return app.say("No window", .{});
+                const s = &w.view.pr;
+                switch (act) {
+                    .next_scale => s.mode = @enumFromInt((@intFromEnum(s.mode) + 1) % @typeInfo(ui.view.piano.ScaleMode).@"enum".fields.len),
+                    .next_chord => s.chord = @enumFromInt((@intFromEnum(s.chord) + 1) % @typeInfo(ui.view.piano.Chord).@"enum".fields.len),
+                    else => {
+                        const a = scaleArg(text) orelse return error.BadValue;
+                        s.root = a.root;
+                        s.mode = a.mode;
+                    },
+                }
+                app.say("Scale {s} · chord {s}", .{ @tagName(s.mode), @tagName(s.chord) });
+            },
+            .toggle_mpe => {
+                const id = track orelse return app.say("Select a track first", .{});
+                const t = app.project.findTrack(id) orelse return error.NotFound;
+                _ = try app.applyCommand(.{ .set_track_mpe = .{ .track = id, .on = !t.mpe } });
+            },
         }
     }
 

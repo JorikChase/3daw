@@ -117,3 +117,22 @@ Model, 16 commands, undo (multi-note drags coalesce), project file v4, collab sc
   `Engine.drainMidiTakes` → `App.pollMidiRecorded` → one `add_midi_clip` + `add_note`s per take,
   one undo step. Live timing is the block start (≤ one buffer of jitter; host timestamps later).
 - ⌘K: choosing an instrument plugin puts it in the track's instrument slot (`set_instrument`).
+
+### Step 4 — UI (done)
+- `src/ui/piano_ui.zig` (+ hooks in `view.zig`): MIDI clips in the arrangement (mini notes;
+  move across tracks, trim both edges — left trim keeps notes in place via `offset`; double-click
+  opens; double-click an empty MIDI-track lane makes a 1-bar clip; "+ MIDI" adds a MIDI track).
+- Bottom area editor switch (Devices | Piano roll, A17) — the piano roll takes ~45 % height.
+- Piano roll: keys (C3 = 60, Live's naming), grid with the clip window lit, draw/select tools,
+  click-to-draw at the last length, chord stamp (scale triad/7th or fixed shapes), scale
+  highlight + scale lock, select / Shift-select / box select, move (1/16 snap, Cmd free), resize
+  from the right edge, velocity lane, Delete / arrows / Esc, wheel scroll and zoom per area.
+  Other MIDI tracks' notes semi-transparent in their colour, ghost notes (other clips of the same
+  track) as outlines, notes with expression marked with a small modulation tick.
+- MCP tree: `arrangement.track.<t>.midi_clip.<c>`, `.kind`, `arrangement.add_midi_track`,
+  `piano_roll` (value has clip, tool, scale, chord, `x_of_tick0`, `y_of_key127`, `ppq`, `key_h`
+  so clients can aim clicks), `piano_roll.grid|keys|velocity`, `piano_roll.note.<n>` (+ `.end`),
+  `piano_roll.velocity.<n>`, toolbar chips (`piano_roll.tool.draw`, `.scale_root`, `.scale_mode`,
+  `.chord`, `.ghosts`, `.others`) and `area.editor.devices|piano`.
+- ⌘K: New MIDI track, Insert MIDI clip at the playhead, Open piano roll, next scale / chord
+  stamp, "scale D dorian", MPE on/off.
