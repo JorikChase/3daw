@@ -1696,3 +1696,52 @@ test "M4 mixer: fold a group, send bars per return, + Track above returns, + Ret
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(core.project.none, f.p.tracks.items[2].parent);
 }
+
+// ---- M5 FX
+test "M5 FX panel: param rows from the spec table; drag is one coalesced edit; choice cycles; key chip; GR meter" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const kick = f.p.tracks.items[1].id;
+    const c = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .compressor } })).created;
+    f.v.sel_track = tr;
+    f.v.sel_device = c;
+    gpa.free(try f.frame(.{ .fx_gr = &.{.{ .dev = c, .gr = .{ -6.5, 0, 0 } }} }));
+    // every compressor param has a row; the meter reports the app's value
+    for (0..core.fx.specs(.compressor).len) |i| try testing.expect(f.v.findNode(.{ .fx_param = .{ .dev = c, .param = @intCast(i) } }) != null);
+    var idb: [64]u8 = undefined;
+    const gr = f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.gr.0", .{c}), null);
+    try testing.expect(gr != null);
+    // drag the threshold bar: several set_fx_param edits sharing one coalesce key
+    const th = f.v.findNode(.{ .fx_param = .{ .dev = c, .param = core.fx.comp.threshold } }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = th.x + th.w * 0.5, .y = th.y + th.h / 2 } });
+    try f.ev(.{ .pointer_move = .{ .x = th.x + th.w * 0.25, .y = th.y + th.h / 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = th.x + th.w * 0.25, .y = th.y + th.h / 2 } });
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        var key: ?u64 = null;
+        var n: usize = 0;
+        for (r) |q| if (q == .edit and q.edit.cmd == .set_fx_param) {
+            if (key) |k| try testing.expectEqual(k, q.edit.coalesce) else key = q.edit.coalesce;
+            n += 1;
+        };
+        try testing.expect(n >= 2 and key.? != 0);
+    }
+    try testing.expectApproxEqAbs(@as(f32, -45), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold], 0.5);
+    // detector is a choice: a click cycles Peak → RMS
+    try f.click(.{ .fx_param = .{ .dev = c, .param = core.fx.comp.detector } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 1), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.detector]);
+    // the key chip cycles the sidechain to the other track
+    try f.click(.{ .fx_key = c }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(kick, f.p.tracks.items[0].devices.items[0].sidechain);
+    // double-click resets to the default
+    const ctr = f.centre(.{ .fx_param = .{ .dev = c, .param = core.fx.comp.threshold } });
+    try f.ev(.{ .pointer_down = .{ .x = ctr[0], .y = ctr[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = ctr[0], .y = ctr[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, -18), f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold]);
+}

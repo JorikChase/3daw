@@ -519,3 +519,94 @@ test "app-ui M4: piano roll over MCP (double-click to open, scale, chord stamp, 
     th.join();
     try sc.result;
 }
+
+// ------------------------------------------------------------------ M5: FX devices
+
+const FxScenario = struct {
+    c: Client,
+    done: std.atomic.Value(bool) = .init(false),
+    result: anyerror!void = {},
+    const dir = "docs/m5/shots";
+
+    fn run(s: *FxScenario) void {
+        s.result = s.steps();
+        if (s.result) |_| {} else |e| std.debug.print("[app-ui m5] scenario failed: {t}\n", .{e});
+        s.done.store(true, .release);
+    }
+
+    fn steps(s: *FxScenario) !void {
+        const c = &s.c;
+        const a = c.arena;
+        _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "app-ui-m5", .version = "0" } });
+        const bass = int(try c.call("track_add", .{ .name = "Bass", .color = 0x3fc1a5 }), "created");
+        const kick = int(try c.call("track_add", .{ .name = "Kick", .color = 0xff7a59 }), "created");
+        const mix = int(try c.call("track_add", .{ .name = "Mix bus", .color = 0x9b7bff }), "created");
+        const comp = int(try c.call("device_add", .{ .track = bass, .kind = "compressor" }), "created");
+        _ = try c.call("fx_set_param", .{ .device = comp, .param = 0, .value = -30 });
+        _ = try c.call("fx_set_param", .{ .device = comp, .param = 1, .value = 8 });
+        _ = try c.call("fx_set_sidechain", .{ .device = comp, .track = kick });
+        _ = try c.call("device_add", .{ .track = bass, .kind = "delay" });
+        _ = try c.call("goodizer_add", .{ .track = mix });
+        // select Bass, its compressor tab
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "arrangement.track.{d}.header", .{bass}) });
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.tab.{d}", .{comp}) });
+        var t = try c.tree();
+        const key = node(t, try std.fmt.allocPrint(a, "device_panel.device.{d}.sidechain", .{comp})) orelse return error.NoKeyChip;
+        try testing.expectEqual(kick, key.get("value").?.object.get("track").?.integer);
+        try c.shotIn(dir, "01-compressor-sidechain.png");
+        // the goodizer's multiband on the mix bus
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "arrangement.track.{d}.header", .{mix}) });
+        const proj = try c.call("project_get", .{});
+        const devs = trackObj(proj, mix).get("devices").?.array.items;
+        try testing.expectEqual(@as(usize, 4), devs.len);
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.tab.{d}", .{devs[0].object.get("id").?.integer}) });
+        t = try c.tree();
+        try c.shotIn(dir, "02-goodizer-multiband.png");
+        std.debug.print("\n[app-ui m5] compressor keyed by Kick, delay, goodizer chain of 4 on the mix bus (screenshots in {s})\n", .{dir});
+    }
+};
+
+test "app-ui M5: FX devices over MCP (compressor + sidechain, delay, goodizer; screenshots)" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try Io.Dir.cwd().createDirPath(io, FxScenario.dir);
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.bufPrint(&fb, "{s}/Fx.3daw", .{base}), .device = .none, .sample_rate = 48_000, .sound_sources = &.{}, .plugins = .{ .scan = false, .marker_path = "" } });
+    defer app.destroy();
+    app.openWindow(.{ .float_panel = true, .width = 1280, .height = 800 }) catch |e| {
+        std.debug.print("[app-ui m5] skipped: no window ({t})\n", .{e});
+        return error.SkipZigTest;
+    };
+    var mailbox: mcp.Mailbox = .{};
+    const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+    var ub: [64]u8 = undefined;
+    var sc: FxScenario = .{ .c = .{ .io = io, .gpa = gpa, .arena = arena_state.allocator(), .url = srv.url(&ub) } };
+    const th = try std.Thread.spawn(.{}, FxScenario.run, .{&sc});
+    const t0 = Io.Timestamp.now(io, .awake).nanoseconds;
+    while (!sc.done.load(.acquire)) {
+        app.frame(&mailbox);
+        app.uiStep();
+        if (Io.Timestamp.now(io, .awake).nanoseconds - t0 > 60 * std.time.ns_per_s) break;
+        io.sleep(.fromMilliseconds(4), .awake) catch {};
+    }
+    var stopped: std.atomic.Value(bool) = .init(false);
+    const st = try std.Thread.spawn(.{}, struct {
+        fn f(s: *mcp.Server, d: *std.atomic.Value(bool)) void {
+            s.stop();
+            d.store(true, .release);
+        }
+    }.f, .{ srv, &stopped });
+    while (!stopped.load(.acquire)) {
+        app.frame(&mailbox);
+        io.sleep(.fromMilliseconds(2), .awake) catch {};
+    }
+    st.join();
+    th.join();
+    try sc.result;
+}

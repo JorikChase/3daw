@@ -40,4 +40,5 @@ test {
     _ = delay;
     _ = sat;
     _ = xover;
+    _ = @import("fx_bench.zig");
 }
