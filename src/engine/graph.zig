@@ -403,6 +403,9 @@ pub const Graph = struct {
     mods: []const automation.ModC = &.{},
     /// M4 stretch: warped clips played unwarped because their markers were unusable (< 2).
     warp_fallbacks: u32 = 0,
+    /// Warped clips whose markers run at the media's own speed with no pitch change: played on
+    /// the plain path (bit-exact, no stretcher cost).
+    warp_natural: u32 = 0,
 
     pub fn destroy(g: *Graph, gpa: std.mem.Allocator) void {
         for (g.boxes) |b| b.unref(gpa);
@@ -501,7 +504,7 @@ pub fn warpAlgo(mode: core.project.WarpMode) struct { algo: dsp.stretch.Algo, pv
 /// The render-time description of a warped clip: its markers as a timeline-sample → source-frame
 /// map (markers that break strict monotonicity, e.g. after a concurrent edit, are skipped).
 /// Null if fewer than 2 usable markers remain (the clip then plays unwarped).
-fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, c: *const core.Clip, b: *const io.media.Buffer, start: i64, sr: f64, onsets: *OnsetCache) !?struct { src: *const dsp.stretch.Source, key: u64 } {
+fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, c: *const core.Clip, b: *const io.media.Buffer, start: i64, sr: f64, onsets: *OnsetCache) !?struct { src: ?*const dsp.stretch.Source, key: u64 } {
     const all = try core.project.clipMarkers(gpa, t, c.id);
     defer gpa.free(all);
     var ms: std.ArrayList(core.project.WarpMarker) = .empty;
@@ -525,6 +528,15 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
         s0.* = @floatFromInt(m.frame);
     }
     const sel = warpAlgo(c.warp.mode);
+    // natural speed everywhere (and no pitch, or re-pitch): nothing to stretch
+    const rate = b.sample_rate / sr;
+    if (c.warp.pitchFactor() == 1 or sel.algo == .repitch) {
+        var natural = true;
+        for (ts[0 .. ts.len - 1], ts[1..], ss[0 .. ss.len - 1], ss[1..]) |t0, t1, s0, s1| {
+            if (@abs((s1 - s0) / (t1 - t0) - rate) > 1e-9 * rate) natural = false;
+        }
+        if (natural) return .{ .src = null, .key = 0 };
+    }
     const on: []const f64 = if (sel.algo == .beats or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
     const src_ = try a.create(dsp.stretch.Source);
     src_.* = .{
@@ -638,8 +650,9 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             var warp_key: u64 = 0;
             if (c.warp.on) {
                 if (try compileWarp(gpa, a, p, t, &c, b, start, sample_rate, &slots.onsets)) |w| {
-                    warp = w.src;
+                    warp = w.src; // null: natural speed, no pitch → the plain (bit-exact) path
                     warp_key = w.key;
+                    if (w.src == null) g.warp_natural += 1;
                 } else g.warp_fallbacks += 1;
             }
             try clips.append(a, .{

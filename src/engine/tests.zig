@@ -1271,3 +1271,23 @@ test "warped .als render (opt-in: TDAW_ALS_RENDER=<set.als>, TDAW_ALS_OUT=<dir>)
         std.debug.print("{s}: {d} onsets, {d:.0} % within 6 ms of the 1/16 grid, median deviation {d:.1} ms\n", .{ v.name, on.len - 1, 100 * @as(f64, @floatFromInt(near)) / @as(f64, @floatFromInt(@max(on.len - 1, 1))), med });
     };
 }
+
+test "warped clip at natural speed plays bit-exact like the unwarped clip" {
+    const x = try gpa.alloc(f32, 48_000);
+    var seed: u32 = 9;
+    for (x) |*v| v.* = noise(&seed) * 0.3;
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const a = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (a) |c| gpa.free(c);
+    _ = try s.p.apply(gpa, .{ .set_clip_warp = .{ .clip = s.clip, .on = true, .mode = .complex } });
+    var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
+    const g = try graph.compile(gpa, &s.p, &s.store, 48_000, &slots);
+    defer g.destroy(gpa);
+    try testing.expectEqual(@as(u32, 1), g.warp_natural);
+    const b = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (b) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, a[0], b[0]);
+}
