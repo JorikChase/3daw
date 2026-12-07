@@ -1,0 +1,251 @@
+//! M5 built-in FX (D16, D19): the parameter tables of the native devices.
+//!
+//! One table per device kind. A device stores real values (`Device.fx[i]`, units as below); the
+//! parameter's address is `ParamAddr{ .owner = device, .param = i }` (D51). Normalised ↔ real is
+//! `toNorm` / `fromNorm`, shared by the engine (automation, modulation), the UI knobs and MCP.
+const std = @import("std");
+
+pub const max_params = 32;
+
+pub const Scale = enum { lin, log, choice, toggle };
+
+pub const Spec = struct {
+    name: []const u8,
+    unit: []const u8 = "",
+    min: f32,
+    max: f32,
+    def: f32,
+    scale: Scale = .lin,
+    choices: []const []const u8 = &.{},
+    /// Lookahead-type params change the device latency: edits recompile (PDC), so they are not
+    /// automation / modulation targets.
+    automatable: bool = true,
+};
+
+pub const Kind = enum { compressor, delay, saturator, limiter, multiband };
+
+// ---- compressor
+pub const comp = struct {
+    pub const threshold = 0;
+    pub const ratio = 1;
+    pub const knee = 2;
+    pub const attack = 3;
+    pub const release = 4;
+    pub const detector = 5;
+    pub const lookahead = 6;
+    pub const makeup = 7;
+    pub const mix = 8;
+};
+/// Ratio at the top of the range means ∞:1 (dsp.dyn.ratio_inf).
+const comp_specs = [_]Spec{
+    .{ .name = "Threshold", .unit = "dB", .min = -60, .max = 0, .def = -18 },
+    .{ .name = "Ratio", .unit = ":1", .min = 0.25, .max = 100, .def = 4, .scale = .log },
+    .{ .name = "Knee", .unit = "dB", .min = 0, .max = 24, .def = 6 },
+    .{ .name = "Attack", .unit = "ms", .min = 0.01, .max = 500, .def = 10, .scale = .log },
+    .{ .name = "Release", .unit = "ms", .min = 1, .max = 5000, .def = 120, .scale = .log },
+    .{ .name = "Detector", .min = 0, .max = 1, .def = 0, .scale = .choice, .choices = &.{ "Peak", "RMS" } },
+    .{ .name = "Lookahead", .unit = "ms", .min = 0, .max = 20, .def = 0, .automatable = false },
+    .{ .name = "Makeup", .unit = "dB", .min = -24, .max = 24, .def = 0 },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+};
+
+// ---- delay
+pub const delay = struct {
+    pub const sync = 0;
+    pub const division = 1;
+    pub const time = 2;
+    pub const feedback = 3;
+    pub const pingpong = 4;
+    pub const hp = 5;
+    pub const lp = 6;
+    pub const mix = 7;
+};
+pub const divisions = [_][]const u8{ "1/32", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2", "1 bar", "2 bars" };
+/// Length of each division in quarter notes (bars use the project's beats per bar).
+pub fn divisionQuarters(i: usize, beats_per_bar: u8) f64 {
+    const q = [_]f64{ 0.125, 1.0 / 6.0, 0.25, 0.375, 1.0 / 3.0, 0.5, 0.75, 2.0 / 3.0, 1, 1.5, 2, 0, 0 };
+    const bpb: f64 = @floatFromInt(@max(beats_per_bar, 1));
+    return switch (@min(i, divisions.len - 1)) {
+        11 => bpb,
+        12 => 2 * bpb,
+        else => |k| q[k],
+    };
+}
+const delay_specs = [_]Spec{
+    .{ .name = "Sync", .min = 0, .max = 1, .def = 1, .scale = .toggle },
+    .{ .name = "Division", .min = 0, .max = divisions.len - 1, .def = 6, .scale = .choice, .choices = &divisions },
+    .{ .name = "Time", .unit = "ms", .min = 1, .max = 5000, .def = 375, .scale = .log },
+    .{ .name = "Feedback", .unit = "%", .min = 0, .max = 1.1, .def = 0.35 },
+    .{ .name = "Ping-pong", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "High-pass", .unit = "Hz", .min = 20, .max = 2000, .def = 40, .scale = .log },
+    .{ .name = "Low-pass", .unit = "Hz", .min = 500, .max = 20000, .def = 12000, .scale = .log },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 0.3 },
+};
+
+// ---- saturator
+pub const sat = struct {
+    pub const drive = 0;
+    pub const curve = 1;
+    pub const output = 2;
+    pub const mix = 3;
+};
+const sat_specs = [_]Spec{
+    .{ .name = "Drive", .unit = "dB", .min = 0, .max = 36, .def = 6 },
+    .{ .name = "Curve", .min = 0, .max = 3, .def = 0, .scale = .choice, .choices = &.{ "Soft", "Hard", "Tube", "Fold" } },
+    .{ .name = "Output", .unit = "dB", .min = -24, .max = 12, .def = 0 },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+};
+
+// ---- limiter
+pub const lim = struct {
+    pub const input = 0;
+    pub const ceiling = 1;
+    pub const release = 2;
+    pub const lookahead = 3;
+};
+const lim_specs = [_]Spec{
+    .{ .name = "Input", .unit = "dB", .min = 0, .max = 24, .def = 0 },
+    .{ .name = "Ceiling", .unit = "dB", .min = -24, .max = 0, .def = -1 },
+    .{ .name = "Release", .unit = "ms", .min = 1, .max = 1000, .def = 80, .scale = .log },
+    .{ .name = "Lookahead", .unit = "ms", .min = 0.5, .max = 10, .def = 1.5, .automatable = false },
+};
+
+// ---- multiband compressor (3 bands)
+pub const mb = struct {
+    pub const xlo = 0;
+    pub const xhi = 1;
+    /// Band b's field f: 2 + 5·b + f.
+    pub fn band(b: u32, f: u32) u32 {
+        return 2 + 5 * b + f;
+    }
+    pub const threshold = 0;
+    pub const ratio = 1;
+    pub const attack = 2;
+    pub const release = 3;
+    pub const makeup = 4;
+    pub const output = 17;
+    pub const mix = 18;
+};
+const band_names = [3][]const u8{ "Low", "Mid", "High" };
+const mb_specs = blk: {
+    var s: [19]Spec = undefined;
+    s[0] = .{ .name = "Low / Mid", .unit = "Hz", .min = 40, .max = 1000, .def = 120, .scale = .log };
+    s[1] = .{ .name = "Mid / High", .unit = "Hz", .min = 1000, .max = 12000, .def = 2500, .scale = .log };
+    for (0..3) |b| {
+        const atk = [3]f32{ 20, 10, 5 };
+        const rel = [3]f32{ 200, 120, 80 };
+        s[2 + 5 * b + 0] = .{ .name = band_names[b] ++ " Threshold", .unit = "dB", .min = -60, .max = 0, .def = -18 };
+        s[2 + 5 * b + 1] = .{ .name = band_names[b] ++ " Ratio", .unit = ":1", .min = 0.25, .max = 100, .def = 3, .scale = .log };
+        s[2 + 5 * b + 2] = .{ .name = band_names[b] ++ " Attack", .unit = "ms", .min = 0.01, .max = 500, .def = atk[b], .scale = .log };
+        s[2 + 5 * b + 3] = .{ .name = band_names[b] ++ " Release", .unit = "ms", .min = 1, .max = 5000, .def = rel[b], .scale = .log };
+        s[2 + 5 * b + 4] = .{ .name = band_names[b] ++ " Makeup", .unit = "dB", .min = -24, .max = 24, .def = 0 };
+    }
+    s[17] = .{ .name = "Output", .unit = "dB", .min = -24, .max = 24, .def = 0 };
+    s[18] = .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 };
+    break :blk s;
+};
+
+pub fn specs(k: Kind) []const Spec {
+    return switch (k) {
+        .compressor => &comp_specs,
+        .delay => &delay_specs,
+        .saturator => &sat_specs,
+        .limiter => &lim_specs,
+        .multiband => &mb_specs,
+    };
+}
+
+pub fn defaults(k: Kind) [max_params]f32 {
+    var v: [max_params]f32 = @splat(0);
+    for (specs(k), 0..) |s, i| v[i] = s.def;
+    return v;
+}
+
+/// Clamp (and round choices / toggles) a real value into the spec's range.
+pub fn clampReal(s: Spec, x: f32) f32 {
+    const c = std.math.clamp(x, s.min, s.max);
+    return switch (s.scale) {
+        .choice => @round(c),
+        .toggle => if (c >= 0.5) 1 else 0,
+        else => c,
+    };
+}
+
+pub fn toNorm(s: Spec, x: f32) f32 {
+    const c = clampReal(s, x);
+    if (s.max <= s.min) return 0;
+    return switch (s.scale) {
+        .log => @log(c / s.min) / @log(s.max / s.min),
+        else => (c - s.min) / (s.max - s.min),
+    };
+}
+
+pub fn fromNorm(s: Spec, v_in: f32) f32 {
+    const v = std.math.clamp(v_in, 0, 1);
+    const x = switch (s.scale) {
+        .log => s.min * std.math.pow(f32, s.max / s.min, v),
+        else => s.min + (s.max - s.min) * v,
+    };
+    return clampReal(s, x);
+}
+
+/// Display text for a real value ("−18.0 dB", "4.0:1", "∞:1", "1/8D", "On").
+pub fn format(k: Kind, i: usize, x: f32, buf: []u8) []const u8 {
+    const ss = specs(k);
+    if (i >= ss.len) return "";
+    const s = ss[i];
+    return switch (s.scale) {
+        .choice => s.choices[@intFromFloat(@min(@round(clampReal(s, x)), @as(f32, @floatFromInt(s.choices.len - 1))))],
+        .toggle => if (x >= 0.5) "On" else "Off",
+        else => blk: {
+            if (std.mem.eql(u8, s.unit, ":1")) break :blk if (x >= 100) "∞:1" else std.fmt.bufPrint(buf, "{d:.1}:1", .{x}) catch "";
+            if (std.mem.eql(u8, s.unit, "%")) break :blk std.fmt.bufPrint(buf, "{d:.0} %", .{x * 100}) catch "";
+            if (std.mem.eql(u8, s.unit, "Hz") and x >= 1000) break :blk std.fmt.bufPrint(buf, "{d:.2} kHz", .{x / 1000}) catch "";
+            if (std.mem.eql(u8, s.unit, "ms") and x < 1) break :blk std.fmt.bufPrint(buf, "{d:.2} ms", .{x}) catch "";
+            break :blk std.fmt.bufPrint(buf, "{d:.1} {s}", .{ x, s.unit }) catch "";
+        },
+    };
+}
+
+/// Every kind's param list for MCP (`set_fx_param.param` docs).
+pub const mcp_doc: []const u8 = blk: {
+    @setEvalBranchQuota(200_000);
+    var s: []const u8 = "Param index (ParamAddr.param; automation/modulation address the same index). ";
+    for (std.meta.fields(Kind)) |f| {
+        s = s ++ f.name ++ ": ";
+        for (specs(@enumFromInt(f.value)), 0..) |sp, i| {
+            s = s ++ std.fmt.comptimePrint("{d} {s}", .{ i, sp.name });
+            if (sp.scale == .choice) {
+                s = s ++ " [";
+                for (sp.choices, 0..) |c, ci| s = s ++ (if (ci > 0) "|" else "") ++ c;
+                s = s ++ "]";
+            } else if (sp.scale == .toggle) {
+                s = s ++ " (0/1)";
+            } else s = s ++ std.fmt.comptimePrint(" {d}..{d}{s}{s}", .{ sp.min, sp.max, if (sp.unit.len > 0) " " else "", sp.unit });
+            s = s ++ "; ";
+        }
+    }
+    break :blk s;
+};
+
+const testing = std.testing;
+
+test "fx specs: defaults in range, norm round-trips, names unique per kind" {
+    inline for (std.meta.fields(Kind)) |f| {
+        const k: Kind = @enumFromInt(f.value);
+        const ss = specs(k);
+        try testing.expect(ss.len <= max_params);
+        for (ss, 0..) |s, i| {
+            try testing.expect(s.def >= s.min and s.def <= s.max);
+            try testing.expect(s.scale != .log or s.min > 0);
+            try testing.expectApproxEqRel(clampReal(s, s.def), fromNorm(s, toNorm(s, s.def)), 1e-4);
+            for (ss[i + 1 ..]) |o| try testing.expect(!std.mem.eql(u8, s.name, o.name));
+        }
+    }
+    try testing.expectEqual(@as(f32, 2), fromNorm(specs(.saturator)[sat.curve], 0.62));
+    try testing.expectEqual(@as(f64, 1.5), divisionQuarters(9, 4));
+    try testing.expectEqual(@as(f64, 3), divisionQuarters(11, 3));
+    var b: [32]u8 = undefined;
+    try testing.expectEqualStrings("∞:1", format(.compressor, comp.ratio, 100, &b));
+    try testing.expectEqualStrings("1/8D", format(.delay, delay.division, 6, &b));
+}

@@ -113,6 +113,18 @@ pub fn sanitize(p: *P.Project) usize {
             fx.name(&d.plugin.uid);
             fx.name(&d.plugin.name);
             fx.name(&d.plugin.state_path);
+            // M5 FX: every param into its spec's range (choices/toggles rounded), the key a track
+            if (P.fxKind(d.kind)) |k| for (core.fx.specs(k), 0..) |sp, i| {
+                const want = if (finite(d.fx[i])) core.fx.clampReal(sp, d.fx[i]) else sp.def;
+                if (want != d.fx[i]) {
+                    fx.n += 1;
+                    d.fx[i] = want;
+                }
+            };
+            if (d.sidechain != P.none and (d.kind != .compressor or p.trackIndex(d.sidechain) == null or d.sidechain == t.id)) {
+                fx.n += 1;
+                d.sidechain = P.none;
+            }
         }
         for (t.lanes.items) |*l| fx.shape(&l.shape);
     }

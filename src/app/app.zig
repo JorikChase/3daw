@@ -116,6 +116,8 @@ pub const App = struct {
     rec: autorec.Recorder = .{},
     live_params: std.ArrayList(ui.types.ParamValue) = .empty,
     live_mods: std.ArrayList(ui.types.ModValue) = .empty,
+    /// M5 FX: gain-reduction meters for the device panel.
+    fx_gr: std.ArrayList(ui.types.FxGr) = .empty,
     /// Plugin editor gestures in progress (begin seen, no end yet).
     gestures: std.ArrayList(core.project.ParamAddr) = .empty,
     /// Device whose editor is docked in the UI's editor area (D54), its host view and rect.
@@ -242,6 +244,7 @@ pub const App = struct {
         app.gestures.deinit(gpa);
         app.live_params.deinit(gpa);
         app.live_mods.deinit(gpa);
+        app.fx_gr.deinit(gpa);
         app.applied_states.deinit(gpa);
         app.sounds.deinit();
         app.closeSampleSources();
@@ -1055,6 +1058,12 @@ pub const App = struct {
                 for (ps) |pp| if (pp.id == addr.param) break :blk @floatCast(pp.value);
                 break :blk null;
             },
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband => blk: {
+                const ss = core.fx.specs(P.fxKind(d.kind).?);
+                if (addr.param >= ss.len) break :blk null;
+                break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
+            },
         };
     }
 
@@ -1091,6 +1100,19 @@ pub const App = struct {
         return app.live_mods.items;
     }
 
+    /// M5 FX: gain reduction of every dynamics device (boxes live in the engine's pool on this
+    /// thread; the audio thread writes the meters atomically).
+    fn fxGr(app: *App) []const ui.types.FxGr {
+        app.fx_gr.clearRetainingCapacity();
+        for (app.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
+            .compressor, .limiter, .multiband => if (app.engine.slots.fxs.find(d.id)) |b| {
+                app.fx_gr.append(app.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
+            },
+            else => {},
+        };
+        return app.fx_gr.items;
+    }
+
     fn describeParam(ctx: ?*anyopaque, addr: core.project.ParamAddr) ?ui.types.ParamDesc {
         const app: *App = @ptrCast(@alignCast(ctx.?));
         const P = core.project;
@@ -1114,6 +1136,18 @@ pub const App = struct {
                 const ps = inst.params(app.plugs.params_arena.allocator()) catch break :blk null;
                 for (ps) |pp| if (pp.id == addr.param) break :blk .{ .name = pp.name, .steps = pp.steps, .default = @floatCast(pp.default) };
                 break :blk null;
+            },
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband => blk: {
+                const ss = core.fx.specs(P.fxKind(d.kind).?);
+                if (addr.param >= ss.len) break :blk null;
+                const sp = ss[addr.param];
+                const steps: u32 = switch (sp.scale) {
+                    .choice => @intCast(sp.choices.len - 1),
+                    .toggle => 1,
+                    else => 0,
+                };
+                break :blk .{ .name = sp.name, .unit = sp.unit, .steps = steps, .default = core.fx.toNorm(sp, sp.def) };
             },
         };
     }
@@ -1141,6 +1175,13 @@ pub const App = struct {
             .plugin => blk: {
                 const inst = app.engine.pluginInstance(d.id) orelse break :blk "";
                 break :blk inst.valueToText(addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "");
+            },
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband => blk: {
+                const k = P.fxKind(d.kind).?;
+                const ss = core.fx.specs(k);
+                if (addr.param >= ss.len) break :blk "";
+                break :blk core.fx.format(k, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
             },
         };
     }
@@ -1806,6 +1847,7 @@ pub const App = struct {
             .master = .{ .peak = s.master_peak },
             .param_values = app.liveParams(),
             .mod_values = app.liveMods(),
+            .fx_gr = app.fxGr(),
             .auto_record = app.rec.armed,
             .message = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) app.connSummary() else app.message(),
             .severity = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) .info else app.msg_severity,

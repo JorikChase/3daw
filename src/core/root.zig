@@ -3,6 +3,7 @@
 pub const time = @import("time.zig");
 pub const rt = @import("rt.zig");
 pub const project = @import("project.zig");
+pub const fx = project.fx;
 
 pub const Tick = time.Tick;
 pub const Id = project.Id;
@@ -29,4 +30,5 @@ test {
     _ = time;
     _ = rt;
     _ = project;
+    _ = fx;
 }

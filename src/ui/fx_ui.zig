@@ -1,0 +1,217 @@
+//! M5 FX device panel (D16): one generic editor for every native FX kind, built from the
+//! `core.fx` param tables on the D55 layout kit. Columns of "name · bar · value" rows; click sets,
+//! drag adjusts (Shift = fine), wheel nudges, double-click resets to the default. Every edit is a
+//! `set_fx_param` command (coalesced per drag, so one gesture = one undo step). A gain-reduction
+//! meter (per band for the multiband) reads `Status.fx_gr`. The compressor has a "Key" chip that
+//! cycles its sidechain through the other tracks (`set_sidechain`). D36: no animation; D6: our look.
+const std = @import("std");
+const core = @import("core");
+const tk = @import("tokens.zig");
+const draw = @import("draw.zig");
+const vw = @import("view.zig");
+const wg = @import("layout/widgets.zig");
+const pui = @import("params_ui.zig");
+
+const View = vw.View;
+const Layout = vw.Layout;
+const Id = core.Id;
+const F = core.fx;
+const LK = vw.LK;
+
+pub const col_w: f32 = 232;
+pub const row_h: f32 = 18;
+
+pub fn kindName(k: core.project.DeviceKind) []const u8 {
+    return switch (k) {
+        .compressor => "Compressor",
+        .delay => "Delay",
+        .saturator => "Saturator",
+        .limiter => "Limiter",
+        .multiband => "Multiband",
+        else => "?",
+    };
+}
+
+const MeterCtx = struct { t: *const tk.Tokens, db: f32 };
+
+/// Gain reduction bar: grows from the left by |dB| over a 24 dB scale (expansion in another tone).
+fn drawGr(ctx: ?*const anyopaque, e: *draw.Emitter, r: draw.Rect, clip: draw.Rect) void {
+    const c: *const MeterCtx = @ptrCast(@alignCast(ctx));
+    e.rect(r, c.t.surface_inset, c.t.radius_sm, clip);
+    const u = std.math.clamp(@abs(c.db) / 24, 0, 1);
+    e.rect(.{ .x = r.x, .y = r.y, .w = r.w * u, .h = r.h }, if (c.db > 0) c.t.state_warn else c.t.accent, c.t.radius_sm, clip);
+}
+
+fn grOf(v: *const View, dev: Id) [3]f32 {
+    for (v.status.fx_gr) |g| if (g.dev == dev) return g.gr;
+    return .{ 0, 0, 0 };
+}
+
+pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, did: []const u8) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const kind = core.project.fxKind(dev.kind) orelse return;
+    const ss = F.specs(kind);
+    // header row: name, sidechain key (compressor), gain reduction
+    {
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .gap = 8, .cross = .center });
+        defer k.end();
+        k.text(kindName(dev.kind), .{ .face = .sm, .color = t.text_primary });
+        if (dev.kind == .compressor) {
+            const key_name = if (dev.sidechain != core.project.none)
+                (if (p.trackIndex(dev.sidechain)) |ki| p.tracks.items[ki].name.slice() else "?")
+            else
+                "own input";
+            wg.button(k, t, LK.Opts{
+                .id = k.fmt("{s}.sidechain", .{did}),
+                .tag = .{ .fx_key = dev.id },
+                .role = "button",
+                .name = "Sidechain",
+                .value = k.fmt("{{\"track\":{d},\"name\":\"{s}\"}}", .{ dev.sidechain, key_name }),
+                .actions = "[\"click\"]",
+                .w = .fixed,
+                .wv = 150,
+                .h = .fixed,
+                .hv = 16,
+            }, k.fmt("Key: {s}", .{key_name}), dev.sidechain != core.project.none, t.accent);
+        }
+        k.leaf(.{ .w = .grow });
+        if (dev.kind == .compressor or dev.kind == .limiter or dev.kind == .multiband) {
+            const gr = grOf(v, dev.id);
+            const nb: usize = if (dev.kind == .multiband) 3 else 1;
+            for (0..nb) |b| {
+                k.leaf(.{
+                    .id = k.fmt("{s}.gr.{d}", .{ did, b }),
+                    .role = "meter",
+                    .name = "Gain reduction",
+                    .value = k.fmt("{{\"db\":{d:.2}}}", .{gr[b]}),
+                    .w = .fixed,
+                    .wv = if (nb == 1) 120 else 46,
+                    .h = .fixed,
+                    .hv = 10,
+                    .custom = drawGr,
+                    .custom_ctx = k.keep(MeterCtx, .{ .t = t, .db = gr[b] }),
+                });
+            }
+            k.text(k.fmt("{d:.1} dB", .{gr[0]}), .{ .face = .micro, .color = t.text_dim });
+        }
+    }
+    const grid_h = L.panel.h - Layout.panel_title_h - 44;
+    const rows: usize = @max(1, @as(usize, @intFromFloat(grid_h / row_h)));
+    const cols = (ss.len + rows - 1) / rows;
+    k.box(.{ .w = .grow, .h = .fixed, .hv = grid_h, .clip = true });
+    defer k.end();
+    var i: usize = 0;
+    for (0..cols) |_| {
+        k.box(.{ .w = .fixed, .wv = col_w, .h = .grow, .dir = .column });
+        defer k.end();
+        var r: usize = 0;
+        while (r < rows and i < ss.len) : ({
+            r += 1;
+            i += 1;
+        }) {
+            const s = ss[i];
+            const x = dev.fx[i];
+            const addr: core.ParamAddr = .{ .owner = dev.id, .param = @intCast(i) };
+            const u = if (pui.live(v, addr)) |lv| lv.value else F.toNorm(s, x);
+            var buf: [32]u8 = undefined;
+            const disp = F.format(kind, i, x, &buf);
+            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .gap = 4, .cross = .center });
+            defer k.end();
+            k.box(.{ .w = .fixed, .wv = 96, .h = .fixed, .hv = row_h - 3, .clip = true, .cross = .center });
+            k.text(s.name, .{ .face = .micro, .color = t.text_secondary });
+            k.end();
+            k.leaf(.{
+                .id = k.fmt("{s}.param.{d}", .{ did, i }),
+                .tag = .{ .fx_param = .{ .dev = dev.id, .param = @intCast(i) } },
+                .role = "slider",
+                .name = s.name,
+                .value = k.fmt("{{\"current\":{d:.4},\"real\":{d:.4},\"min\":{d},\"max\":{d},\"unit\":\"{s}\",\"display\":\"{s}\"}}", .{ u, x, s.min, s.max, s.unit, disp }),
+                .actions = "[\"click\",\"drag\",\"scroll\",\"double_click\"]",
+                .w = .fixed,
+                .wv = 70,
+                .h = .fixed,
+                .hv = row_h - 6,
+                .custom = wg.drawBar,
+                .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u }),
+            });
+            k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
+        }
+    }
+    _ = tr;
+}
+
+fn setNorm(v: *View, dev: *const core.Device, param: u32, u: f32, key: u64) void {
+    const kind = core.project.fxKind(dev.kind) orelse return;
+    const ss = F.specs(kind);
+    if (param >= ss.len) return;
+    v.edit(.{ .set_fx_param = .{ .device = dev.id, .param = param, .value = F.fromNorm(ss[param], u) } }, key);
+}
+
+fn devOf(p: *const core.Project, id: Id) ?*const core.Device {
+    const loc = p.findDevice(id) orelse return null;
+    return &p.tracks.items[loc.track].devices.items[loc.device];
+}
+
+pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, clicks: u32) void {
+    switch (target) {
+        .fx_param => |fp| {
+            const d = devOf(p, fp.dev) orelse return;
+            const kind = core.project.fxKind(d.kind) orelse return;
+            const ss = F.specs(kind);
+            if (fp.param >= ss.len) return;
+            const s = ss[fp.param];
+            if (clicks >= 2) return setNorm(v, d, fp.param, F.toNorm(s, s.def), 0);
+            switch (s.scale) {
+                .toggle => return setNorm(v, d, fp.param, if (d.fx[fp.param] >= 0.5) 0 else 1, 0),
+                .choice => {
+                    const n: f32 = @floatFromInt(s.choices.len);
+                    const nx = @mod(d.fx[fp.param] + 1, n);
+                    return v.edit(.{ .set_fx_param = .{ .device = d.id, .param = fp.param, .value = nx } }, 0);
+                },
+                else => {},
+            }
+            const r = (v.findNode(target) orelse return).rect;
+            const u = std.math.clamp((x - r.x) / r.w, 0, 1); // click sets, drag adjusts
+            const key = v.dragKey(11, fp.dev ^ (@as(u64, fp.param) << 48));
+            setNorm(v, d, fp.param, u, key);
+            v.drag = .{ .fx_param = .{ .dev = fp.dev, .param = fp.param, .x0 = x, .v0 = u, .w = r.w, .key = key } };
+        },
+        .fx_key => |id| {
+            // cycle: own input → each other track → own input
+            const d = devOf(p, id) orelse return;
+            const own = (p.findDevice(id) orelse return).track;
+            var next: Id = core.project.none;
+            var take = d.sidechain == core.project.none;
+            for (p.tracks.items, 0..) |*t, i| {
+                if (i == own) continue;
+                if (take) {
+                    next = t.id;
+                    break;
+                }
+                if (t.id == d.sidechain) take = true;
+            }
+            v.edit(.{ .set_sidechain = .{ .device = id, .track = next } }, 0);
+        },
+        else => {},
+    }
+}
+
+pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, shift: bool) void {
+    const d = switch (v.drag) {
+        .fx_param => |d| d,
+        else => return,
+    };
+    const dev = devOf(p, d.dev) orelse return;
+    const k: f32 = if (shift) 0.1 else 1;
+    setNorm(v, dev, d.param, std.math.clamp(d.v0 + (x - d.x0) / d.w * k, 0, 1), d.key);
+}
+
+pub fn wheel(v: *View, p: *const core.Project, fp: anytype, dy: f32, shift: bool) void {
+    const d = devOf(p, fp.dev) orelse return;
+    const kind = core.project.fxKind(d.kind) orelse return;
+    const ss = F.specs(kind);
+    if (fp.param >= ss.len) return;
+    const u = F.toNorm(ss[fp.param], d.fx[fp.param]);
+    setNorm(v, d, fp.param, std.math.clamp(u - dy * (if (shift) @as(f32, 0.001) else 0.005), 0, 1), v.dragKey(12, fp.dev ^ (@as(u64, fp.param) << 48)));
+}
