@@ -1194,3 +1194,80 @@ test "warped clips: stretch follows markers and tempo, pitch independent, realti
     }
     std.debug.print("\n[stretch] complex 2x + tempo halving + transpose, re-pitch/beats/tones: pitch and length as mapped; realtime == offline (bit-exact)\n", .{});
 }
+
+test "warped .als render (opt-in: TDAW_ALS_RENDER=<set.als>, TDAW_ALS_OUT=<dir>)" {
+    const als_path = std.mem.span(std.c.getenv("TDAW_ALS_RENDER") orelse return error.SkipZigTest);
+    const out_dir = std.mem.span(std.c.getenv("TDAW_ALS_OUT") orelse return error.SkipZigTest);
+    const io_ = testing.io;
+    const proj = try std.fs.path.join(gpa, &.{ out_dir, "import.3daw" });
+    defer gpa.free(proj);
+    var r = try io.als.importAls(gpa, io_, als_path, proj);
+    defer r.deinit(gpa);
+    for (r.report.lines) |l| std.debug.print("  | {s}\n", .{l});
+    var store = io.MediaStore.init(gpa, io_);
+    defer store.deinit();
+    _ = try io.project_file.loadMedia(gpa, io_, std.Io.Dir.cwd(), proj, &r.project, &store);
+    var dir = try std.Io.Dir.cwd().openDir(io_, out_dir, .{});
+    defer dir.close(io_);
+    var modes = [_]usize{0} ** 6;
+    for (r.project.tracks.items) |t| for (t.clips.items) |c| if (c.warp.on) {
+        modes[@intFromEnum(c.warp.mode)] += 1;
+    };
+    {
+        var sl: graph.SlotMap = .{};
+        defer sl.deinit(gpa);
+        const gg = try graph.compile(gpa, &r.project, &store, 48_000, &sl);
+        defer gg.destroy(gpa);
+        var shown: usize = 0;
+        for (gg.tracks, 0..) |gt, ti| for (gt.clips, 0..) |gc, ci| if (shown < 40) {
+            shown += 1;
+            const cc = r.project.tracks.items[ti].clips.items[ci];
+            const ms = try core.project.clipMarkers(gpa, &r.project.tracks.items[ti], cc.id);
+            defer gpa.free(ms);
+            const m = r.project.findMedia(cc.media).?;
+            std.debug.print("  clip {s}: start {d:.3} q len {d:.3} q offset {d} media {d} Hz {d} fr; markers:", .{ cc.name.slice(), @as(f64, @floatFromInt(cc.start)) / 705_600, @as(f64, @floatFromInt(cc.length)) / 705_600, cc.offset, m.sample_rate, m.frames });
+            for (ms) |x| std.debug.print(" ({d},{d:.3}q)", .{ x.frame, @as(f64, @floatFromInt(x.tick)) / 705_600 });
+            if (gc.warp) |w| {
+                std.debug.print("\n    map:", .{});
+                for (w.map.t, w.map.s) |a, b| std.debug.print(" ({d:.0}->{d:.0})", .{ a, b });
+                std.debug.print(" clip [{d},{d}) rate {d:.4} algo {t} onsets {d}\n", .{ gc.start, gc.end, w.rate, w.algo, w.onsets.len });
+            } else std.debug.print("\n    UNWARPED in graph\n", .{});
+        };
+    }
+    std.debug.print("  warped core clips by mode beats/tones/texture/re-pitch/complex/pro: {any}\n", .{modes});
+    const warped = try engine.renderOfflineTo(gpa, io_, &r.project, &store, .{}, dir, "warped.wav");
+    std.debug.print("  warped render: {d:.1} s of audio in {d:.2} s ({d:.0}x realtime)\n", .{ warped.seconds_audio, warped.seconds_wall, warped.seconds_audio / warped.seconds_wall });
+    // the same set with warp off everywhere (what 3DAW played before M4)
+    var flat = try r.project.clone(gpa);
+    defer flat.deinit(gpa);
+    for (flat.tracks.items) |*t| for (t.clips.items) |*c| {
+        c.warp.on = false;
+    };
+    const plain = try engine.renderOfflineTo(gpa, io_, &flat, &store, .{}, dir, "unwarped.wav");
+    std.debug.print("  unwarped render: {d:.1} s of audio in {d:.2} s ({d:.0}x realtime)\n", .{ plain.seconds_audio, plain.seconds_wall, plain.seconds_audio / plain.seconds_wall });
+    // timing: how many onsets of each render sit on the set's 1/16 grid
+    for (0..r.project.tracks.items.len) |solo| for ([_]struct { p: *core.Project, name: []const u8 }{ .{ .p = &r.project, .name = "warped" }, .{ .p = &flat, .name = "unwarped" } }) |v| {
+        for (v.p.tracks.items, 0..) |*t, i| t.mute = i != solo;
+        std.debug.print("  track {s} ", .{v.p.tracks.items[solo].name.slice()});
+        const ch = try engine.renderToBuffers(gpa, v.p, &store, .{});
+        defer for (ch) |c| gpa.free(c);
+        if (solo == 1) {
+            var nb: [64]u8 = undefined;
+            try io.wav.writeFile(gpa, io_, dir, try std.fmt.bufPrint(&nb, "track2-{s}.wav", .{v.name}), &.{ ch[0], ch[1] }, 48_000, .f32);
+        }
+        const on = try dsp.stretch.detectOnsets(gpa, ch[0], ch[1], 48_000);
+        defer gpa.free(on);
+        const grid = 48_000.0 * 60 / r.project.tempo_bpm / 4;
+        var near: usize = 0;
+        var devs: std.ArrayList(f64) = .empty;
+        defer devs.deinit(gpa);
+        for (on[1..]) |o| {
+            const d = @abs(@mod(o + grid / 2, grid) - grid / 2);
+            if (d < 0.006 * 48_000) near += 1;
+            try devs.append(gpa, d / 48);
+        }
+        std.mem.sort(f64, devs.items, {}, std.sort.asc(f64));
+        const med = if (devs.items.len > 0) devs.items[devs.items.len / 2] else 0;
+        std.debug.print("{s}: {d} onsets, {d:.0} % within 6 ms of the 1/16 grid, median deviation {d:.1} ms\n", .{ v.name, on.len - 1, 100 * @as(f64, @floatFromInt(near)) / @as(f64, @floatFromInt(@max(on.len - 1, 1))), med });
+    };
+}

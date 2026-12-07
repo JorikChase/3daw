@@ -500,18 +500,24 @@ pub const Pv = struct {
         // time and the attack is reproduced as recorded (no smear, no pre-echo). The stretch is
         // taken up by the frames between onsets.
         var anchored = false;
-        if (s.pv.transients and s.onsets.len > 1) {
-            // anchor every frame whose window holds the onset (in source or output terms)
+        if (s.pv.transients and s.onsets.len > 0) {
+            // anchor every frame whose window holds an onset (in source or output terms); the
+            // clip's own first sample counts as one, so a clip always starts crisp
             const zone = 0.5 * @as(f64, @floatFromInt(v.n));
-            const j = onsetIndex(s.onsets, c_f);
+            const c_def = c_f;
+            const j = onsetIndex(s.onsets, c_def);
             var best: f64 = std.math.inf(f64);
-            for ([_]usize{ j, @min(j + 1, s.onsets.len - 1) }) |q| {
-                const on = s.onsets[q];
-                const uq = pe * (s.map.inverse(on) - @as(f64, @floatFromInt(s.origin)));
-                const d = u_k - uq;
-                if ((@abs(d) < zone or @abs(c_f - on) < zone) and @abs(d) < best) {
+            const start_src = s.map.at(@floatFromInt(s.origin));
+            const cands = [_][2]f64{
+                .{ s.onsets[j], pe * (s.map.inverse(s.onsets[j]) - @as(f64, @floatFromInt(s.origin))) },
+                .{ s.onsets[@min(j + 1, s.onsets.len - 1)], pe * (s.map.inverse(s.onsets[@min(j + 1, s.onsets.len - 1)]) - @as(f64, @floatFromInt(s.origin))) },
+                .{ start_src, 0 },
+            };
+            for (cands) |cd| {
+                const d = u_k - cd[1];
+                if ((@abs(d) < zone or @abs(c_def - cd[0]) < zone) and @abs(d) < best) {
                     best = @abs(d);
-                    c_f = on + d / s.pitch;
+                    c_f = cd[0] + d / s.pitch;
                     anchored = true;
                 }
             }
@@ -558,7 +564,7 @@ pub const Pv = struct {
 
         // transient detection: fraction of active bins rising by > 3 dB, as a rising peak
         var phase_reset = !v.have_prev or anchored;
-        if (v.have_prev and s.pv.transients and s.onsets.len <= 1) {
+        if (v.have_prev and s.pv.transients and s.onsets.len == 0) {
             var rise: u32 = 0;
             var act: u32 = 0;
             for (0..nb) |b| {
