@@ -107,24 +107,54 @@ for every shaper box (≈ 0.3 MB at 48 kHz), so switching kinds never allocates.
 
 ## 4. UI
 
-See `src/ui/shaper_ui.zig`. The device panel uses R16's **Lane Stack**: every module is a lane
-(colour per kind, R16 B4), with the input waveform behind it and the before/after scope; a "+"
-chip opens the module menu; ⌘K lists "Shaper: Time", "Shaper: Crush" … (adds the module to the
-selected shaper device, or a new shaper device on the selected track). The same kinds are offered
-for track and clip lanes in the arrangement. MCP tree ids: see §5 of this file's UI notes in code.
+**Device: R16 Lane Stack** (`devices_ui.shaperBody`, helpers in `shaper_ui.zig`), top to bottom:
 
-| Kind | Colour (provisional until R14) |
+1. The selected module's chips: `~` (edit points), kind (click = next kind, shift-click = back;
+   params reset to the kind's defaults, the curve stays), rate, Depth, Phase.
+2. The selected module's params as small sliders (click sets, drag adjusts, shift = fine,
+   double-click = default; choices cycle and toggles flip on click). One `set_shaper_param` per
+   gesture (coalesced), so one undo step per drag.
+3. One lane per module in processing order. Header: colour bar, on/off dot, kind label, `x`
+   (remove; hosted modules only); clicking the header selects the module. Graph: the **before**
+   (grey) and **after** (module colour) scope — peak |in| / |out| folded over one cycle, written
+   by the audio thread into 64 bins per module (atomic, no locks) and read by the UI through
+   `View.shaper_scope` — then the curve, and the point handles when the module is selected.
+4. `+ Module`: opens one chip per kind; picking one adds it at the end (`add_shaper_module`).
+
+**⌘K**: "Shaper: Volume" … "Shaper: Noise" in the Devices section. Running one adds that module
+to the selected shaper device on the selected track, else to the track's last shaper device,
+else creates a shaper device whose first module is that kind (two undo steps in that last case),
+and selects the new module.
+
+**Arrangement**: track and clip lanes draw in their kind's colour; the kind chip walks all ten
+kinds. Hosted modules never draw on the track row (they live in the device).
+
+**D57**: every new control is a kit node with a role, so the generic hover / pressed / focus
+overlay and cursors apply (`shaper_param` = value cursor, the rest = buttons).
+
+**MCP tree ids** (device `D`, hosted module lane `M`):
+
+| Id | Role |
+|---|---|
+| `device_panel.device.D.{select,target,rate,depth,phase}` | the selected module's chips / sliders (`value.module` names it) |
+| `device_panel.device.D.param.N` | the selected module's param N (`value`: current, real, min, max, unit, display) |
+| `device_panel.device.D.modules` | the stack (list, `value.count`) |
+| `device_panel.device.D.{header,on,curve,point.N}` | the first module's lane |
+| `device_panel.device.D.module.M.{header,on,remove,curve,point.N}` | a hosted module's lane |
+| `device_panel.device.D.add_module`, `device_panel.device.D.add.<kind>` | the menu and its items |
+
+| Kind | Colour token `shaper.<kind>` (provisional until R14) |
 |---|---|
 | volume | amber `#f2a33a` |
 | pan | teal `#3ac2c2` |
-| filter | violet `#9a7bff` |
+| filter_cutoff | violet `#9a7bff` |
 | time | magenta `#e04fd0` |
-| drive | red-orange `#ff5a36` |
-| noise | slate `#8a9bb0` |
 | width | green `#4fd67a` |
+| drive | red-orange `#ff5a36` |
 | crush | yellow `#e8d23a` |
-| liquid | cyan-blue `#3a9bff` |
+| liquid | blue `#3a9bff` |
 | pitch | rose `#ff7aa8` |
+| noise | slate `#8a9bb0` |
 
 ## 5. Gaps and follow-ups
 
@@ -135,3 +165,23 @@ for track and clip lanes in the arrangement. MCP tree ids: see §5 of this file'
 - Drive has no oversampling (zero latency); aliasing at high drive is audible on bright material.
 - Timeline / clip lanes' params are settable but not automatable (they are curves themselves).
 - A hosted module whose device was removed by a concurrent peer stays as an orphan lane (silent).
+- The Lane Stack has no drag-to-reorder yet (`move_shaper_module` exists for MCP); no Focus Canvas
+  "expand" view (R16 alternative B); clip / track lanes show no scope.
+- Module colours are tokens with defaults in `tokens.zig`; `design/tokens.json` does not list them
+  yet (R14 owns the palette).
+
+## 6. Assumptions (D62 decided without Jorik; say if not)
+
+- A shaper device keeps `Device.shape` as its first module, so v1 devices need no migration;
+  further modules are lanes hosted by the device (same object as timeline lanes, R16 A31).
+- "Only the ones we don't already have": volume / pan / filter / time stay as they are (time
+  gained a fine range); drive is a module even though the Saturator device exists, because a
+  per-cycle drive shape is ShaperBox's point and the brief named reusing the saturator DSP.
+- Pitch uses a zero-latency dual-head shifter, not Tune's PSOLA (monophonic, f0-driven).
+- New modules rest transparent where the kind allows it (drive, crush, noise, pitch at 0 / ½);
+  liquid always colours (its Mix is the amount), like the reference.
+- Up = more effect for drive / crush / noise; ½ = neutral for the bipolar kinds (pan, width,
+  pitch, liquid sweep).
+- Pattern bank deferred: 12 slots × modules would make every `Device` heavy in the snapshot
+  undo; it wants the R16 B5 map-by-id model first.
+

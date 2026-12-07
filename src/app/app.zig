@@ -1774,6 +1774,7 @@ pub const App = struct {
             .plugin_params = app.plugs.provider(),
             .param_info = .{ .ctx = app, .describe = describeParam, .format = formatParam },
             .shape_eval = .{ .call = shapeEval },
+            .shaper_scope = .{ .ctx = app, .read = shaperScope },
         });
         app.syncPanels();
     }
@@ -1816,6 +1817,12 @@ pub const App = struct {
             defer app.gpa.free(src);
             w.view.panels.set(e.name[0 .. e.name.len - 4], src) catch {};
         }
+    }
+
+    fn shaperScope(ctx: ?*anyopaque, id: core.Id, out: *[2][ui.types.shaper_scope_bins]f32) bool {
+        const app: *App = @ptrCast(@alignCast(ctx.?));
+        comptime std.debug.assert(ui.types.shaper_scope_bins == dsp.shaper.scope_bins);
+        return app.engine.shaperScope(id, out);
     }
 
     fn shapeEval(_: ?*anyopaque, shape: *const core.project.Shape, u: f32) f32 {

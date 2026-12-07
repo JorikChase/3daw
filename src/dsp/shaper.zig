@@ -277,6 +277,7 @@ pub const pitch_d0: f64 = 2;
 // ---------------------------------------------------------------- processor
 
 pub const jump_threshold: f64 = 4;
+pub const scope_bins = 64;
 
 /// Per-sample control of one module: the main value `c` (target units, see the maps above),
 /// a right-channel value `c_r` (liquid spread) and the module params `p` (real values).
@@ -354,6 +355,12 @@ pub const Shaper = struct {
     // noise
     nz_lp: [2]f64 = .{ 0, 0 },
     nz_env: f64 = 0,
+
+    /// Before/after scope (UI, R16 B4): peak |input| and |output| per bin of the current module's
+    /// cycle, the latest pass. Written by the audio thread only (atomic f32 bits), read by the UI.
+    scope: [2][scope_bins]u32 = @splat(@splat(0)),
+    sc_bin: usize = scope_bins,
+    sc_peak: [2]f32 = .{ 0, 0 },
 
     /// Allocates the time-remap ring for windows up to `max_window_seconds` (4 bars at 60 BPM
     /// = 16 s ≈ 6 MB stereo at 48 kHz). 0 disables time-remap (it then passes audio through).
@@ -515,6 +522,16 @@ pub const Shaper = struct {
                 }
                 left[k] = @floatCast(out[0]);
                 right[k] = @floatCast(out[1]);
+                // scope: fold |in| / |out| peaks onto the cycle (one bin store per bin change)
+                const cyc = x / w_new + self.shape.phase;
+                const bin: usize = @min(scope_bins - 1, @as(usize, @intFromFloat((cyc - @floor(cyc)) * scope_bins)));
+                if (bin != self.sc_bin) {
+                    if (self.sc_bin < scope_bins) for (0..2) |j| @atomicStore(u32, &self.scope[j][self.sc_bin], @bitCast(self.sc_peak[j]), .monotonic);
+                    self.sc_bin = bin;
+                    self.sc_peak = .{ 0, 0 };
+                }
+                self.sc_peak[0] = @max(self.sc_peak[0], @as(f32, @floatCast(@max(@abs(in[0]), @abs(in[1])))));
+                self.sc_peak[1] = @max(self.sc_peak[1], @max(@abs(left[k]), @abs(right[k])));
             }
             if (ramping and !self.ramp.active()) {
                 self.old = self.shape;
@@ -525,6 +542,13 @@ pub const Shaper = struct {
                 }
             }
         }
+    }
+
+    /// The before/after scope (any thread): [0] = input peaks, [1] = output peaks per bin.
+    pub fn readScope(self: *const Shaper, out: *[2][scope_bins]f32) void {
+        for (0..2) |j| for (0..scope_bins) |i| {
+            out[j][i] = @bitCast(@atomicLoad(u32, &self.scope[j][i], .monotonic));
+        };
     }
 
     inline fn writeRing(self: *Shaper, n: u64, l: f32, r: f32) void {

@@ -39,16 +39,23 @@ pub fn deviceName(d: *const core.Device) []const u8 {
 
 pub const ShaperParts = struct { target_x: f32, chips_y: f32, depth: Rect, phase: Rect, graph: Rect };
 
+/// D62 Lane Stack geometry (== shaperBody): `graph` is the first module's lane graph when the
+/// device has one module.
 pub fn shaperParts(L: Layout) ShaperParts {
     const p = L.panel;
     const y = p.y + Layout.panel_title_h + 8;
     return .{
         .target_x = p.x + 12,
         .chips_y = y + 3,
-        .depth = .{ .x = p.x + 130, .y = y, .w = 120, .h = 18 },
-        .phase = .{ .x = p.x + 262, .y = y, .w = 120, .h = 18 },
-        .graph = .{ .x = p.x + 12, .y = y + 28, .w = p.w - 24, .h = p.h - Layout.panel_title_h - 44 },
+        .depth = .{ .x = p.x + 118, .y = y, .w = 110, .h = 18 },
+        .phase = .{ .x = p.x + 236, .y = y, .w = 110, .h = 18 },
+        .graph = .{ .x = p.x + 86, .y = y + 42, .w = p.w - 98, .h = stackH(L) },
     };
+}
+
+/// Height of the Lane Stack (all module lanes).
+pub fn stackH(L: Layout) f32 {
+    return @max(18, L.panel.h - Layout.panel_title_h - 8 - 18 - 14 - 14 - 5 * 3 - 10);
 }
 
 pub const PluginParts = struct { sandbox: Rect, editor: Rect, grid: Rect };
@@ -504,20 +511,34 @@ fn eqBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, de
     }
 }
 
-// ------------------------------------------------------------------ shaper
+// ------------------------------------------------------------------ shaper (D62 Lane Stack)
 
-const ShapeCtx = struct { v: *View, dev: *const core.Device, p: *const core.Project };
+/// One module lane's graph: before (grey) / after (module colour) scope behind the curve.
+const ModCtx = struct { v: *View, p: *const core.Project, id: Id, shape: core.project.Shape, color: tk.Rgba };
 
-fn drawShape(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, _: Rect) void {
-    const c: *const ShapeCtx = @ptrCast(@alignCast(ctx));
+fn drawModule(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, clip: Rect) void {
+    const c: *const ModCtx = @ptrCast(@alignCast(ctx));
     const t = &c.v.tok;
-    e.rect(g, t.surface_inset, t.radius_sm, g);
+    const gc = g.intersect(clip);
+    e.rect(g, t.surface_inset, t.radius_sm, gc);
     for (1..4) |q| {
         const x = g.x + g.w * @as(f32, @floatFromInt(q)) / 4;
-        e.rect(.{ .x = x, .y = g.y, .w = 1 / c.v.scale, .h = g.h }, t.line_grid, 0, g);
+        e.rect(.{ .x = x, .y = g.y, .w = 1 / c.v.scale, .h = g.h }, t.line_grid, 0, gc);
     }
-    e.rect(.{ .x = g.x, .y = g.y + g.h / 2, .w = g.w, .h = 1 / c.v.scale }, t.line_grid, 0, g);
-    shaper.drawDeviceCurveOnly(c.v, e, c.p, c.dev, g);
+    if (c.v.shaper_scope) |sc| {
+        var bins: [2][T.shaper_scope_bins]f32 = undefined;
+        if (sc.read(sc.ctx, c.id, &bins)) {
+            const bw = g.w / @as(f32, T.shaper_scope_bins);
+            const mid = g.y + g.h / 2;
+            for (0..2) |j| for (bins[j], 0..) |pk, i| {
+                const h = @min(1, pk) * g.h;
+                if (h < 0.5) continue;
+                const col = if (j == 0) tk.withAlpha(t.text_dim, 70) else tk.withAlpha(c.color, 60);
+                e.rect(.{ .x = g.x + @as(f32, @floatFromInt(i)) * bw, .y = mid - h / 2, .w = bw - 0.5, .h = h }, col, 0, gc);
+            };
+        }
+    }
+    shaper.drawModuleCurve(c.v, e, c.p, &c.shape, g, gc, c.color);
 }
 
 fn chip(k: *LK, t: *const tk.Tokens, o: LK.Opts, label: []const u8, on: bool, color: tk.Rgba) void {
@@ -533,57 +554,159 @@ fn chip(k: *LK, t: *const tk.Tokens, o: LK.Opts, label: []const u8, on: bool, co
     k.text(label, .{ .face = .micro, .color = if (on) tk.rgba(0, 0, 0, 255) else t.text_primary });
 }
 
+/// MCP id of a module inside the device: the device's first module keeps the device's own ids
+/// (`….curve`, `….point.N`), hosted modules are `device_panel.device.<dev>.module.<lane>`.
+fn moduleUiId(k: *LK, did: []const u8, dev: Id, id: Id) []const u8 {
+    return if (id == dev) did else k.fmt("{s}.module.{d}", .{ did, id });
+}
+
+/// R16 Lane Stack: the selected module's chips, depth / phase and params on top, then one lane
+/// per module (processing order, top to bottom), then "+ Module" and its kind menu.
 fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, col: LK.Opts) void {
     const t = &v.tok;
     const k = &v.lk;
-    const s = shaper.pendingShape(v, dev.id, dev.shape);
-    // geometry == shaperParts: chips at +12, depth at +130, phase at +262, graph 28 below
-    const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 10 });
+    const sel = shaper.selectedModule(v, p, dev.id);
+    const s = shaper.pendingShape(v, sel, shaper.shapeOf(p, sel) orelse dev.shape);
+    const kc = shaper.moduleColor(t, s.target);
+    const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 5 });
     defer k.end();
     {
-        k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .cross = .center });
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .cross = .center, .clip = true });
         defer k.end();
-        chip(k, t, .{ .id = k.fmt("{s}.select", .{did}), .tag = .{ .shape_select = dev.id }, .role = "button", .name = "Edit points", .actions = "[\"click\"]", .w = .fixed, .wv = 14 }, "~", true, t.modulation);
+        chip(k, t, .{ .id = k.fmt("{s}.select", .{did}), .tag = .{ .shape_select = sel }, .role = "button", .name = "Edit points", .actions = "[\"click\"]", .w = .fixed, .wv = 14 }, "~", true, kc);
         k.leaf(.{ .w = .fixed, .wv = 2 });
-        chip(k, t, .{ .id = k.fmt("{s}.target", .{did}), .tag = .{ .shape_chip_target = dev.id }, .role = "button", .name = "Target", .value = k.fmt("{{\"current\":\"{s}\"}}", .{@tagName(s.target)}), .actions = "[\"click\"]", .w = .fixed, .wv = 30 }, shaper.target_label[@intFromEnum(s.target)], false, t.modulation);
+        chip(k, t, .{ .id = k.fmt("{s}.target", .{did}), .tag = .{ .shape_chip_target = sel }, .role = "button", .name = "Module kind", .value = k.fmt("{{\"current\":\"{s}\",\"module\":\"{s}\"}}", .{ @tagName(s.target), moduleUiId(k, did, dev.id, sel) }), .actions = "[\"click\",\"shift_click\"]", .w = .fixed, .wv = 42 }, shaper.target_label[@intFromEnum(s.target)], false, kc);
         k.leaf(.{ .w = .fixed, .wv = 2 });
-        chip(k, t, .{ .id = k.fmt("{s}.rate", .{did}), .tag = .{ .shape_chip_rate = dev.id }, .role = "button", .name = "Rate", .value = k.fmt("{{\"current\":\"{s}\"}}", .{@tagName(s.rate)}), .actions = "[\"click\",\"shift_click\"]", .w = .fixed, .wv = 34 }, shaper.rate_label[@intFromEnum(s.rate)], false, t.modulation);
-        k.leaf(.{ .w = .fixed, .wv = 36 });
-        const fill = tk.withAlpha(t.modulation, 120);
-        k.leaf(.{ .id = k.fmt("{s}.depth", .{did}), .tag = .{ .shape_depth = dev.id }, .role = "slider", .name = "Depth", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.depth}), .actions = "[\"drag\"]", .w = .fixed, .wv = 120, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.depth, .label = k.fmt("Depth {d:.0}%", .{s.depth * 100}), .fill = fill }) });
+        chip(k, t, .{ .id = k.fmt("{s}.rate", .{did}), .tag = .{ .shape_chip_rate = sel }, .role = "button", .name = "Rate", .value = k.fmt("{{\"current\":\"{s}\"}}", .{@tagName(s.rate)}), .actions = "[\"click\",\"shift_click\"]", .w = .fixed, .wv = 34 }, shaper.rate_label[@intFromEnum(s.rate)], false, kc);
         k.leaf(.{ .w = .fixed, .wv = 12 });
-        k.leaf(.{ .id = k.fmt("{s}.phase", .{did}), .tag = .{ .shape_phase = dev.id }, .role = "slider", .name = "Phase", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.phase}), .actions = "[\"drag\"]", .w = .fixed, .wv = 120, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.phase, .label = k.fmt("Phase {d:.0} deg", .{s.phase * 360}), .fill = fill }) });
+        const fill = tk.withAlpha(kc, 120);
+        k.leaf(.{ .id = k.fmt("{s}.depth", .{did}), .tag = .{ .shape_depth = sel }, .role = "slider", .name = "Depth", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.depth}), .actions = "[\"drag\"]", .w = .fixed, .wv = 110, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.depth, .label = k.fmt("Depth {d:.0}%", .{s.depth * 100}), .fill = fill }) });
+        k.leaf(.{ .w = .fixed, .wv = 8 });
+        k.leaf(.{ .id = k.fmt("{s}.phase", .{did}), .tag = .{ .shape_phase = sel }, .role = "slider", .name = "Phase", .value = k.fmt("{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{s.phase}), .actions = "[\"drag\"]", .w = .fixed, .wv = 110, .h = .fixed, .hv = 18, .custom = wg.drawSlider, .custom_ctx = k.keep(wg.SliderCtx, .{ .t = t, .u = s.phase, .label = k.fmt("Phase {d:.0} deg", .{s.phase * 360}), .fill = fill }) });
+    }
+    { // the selected module's params (D62), real values via its spec table
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 14, .gap = 4, .cross = .center, .clip = true });
+        defer k.end();
+        const ss = core.project.moduleSpecs(s.target);
+        if (ss.len == 0) k.text(k.fmt("{s}: depth and phase only", .{core.project.moduleName(s.target)}), .{ .face = .micro, .color = t.text_dim });
+        for (ss, 0..) |sp, i| {
+            const x = s.p[i];
+            const u = core.fx.toNorm(sp, x);
+            var buf: [32]u8 = undefined;
+            const disp = core.fx.formatSpec(sp, x, &buf);
+            k.text(sp.name, .{ .face = .micro, .color = t.text_secondary });
+            k.leaf(.{
+                .id = k.fmt("{s}.param.{d}", .{ did, i }),
+                .tag = .{ .shaper_param = .{ .target = sel, .param = @intCast(i) } },
+                .role = "slider",
+                .name = sp.name,
+                .value = k.fmt("{{\"current\":{d:.4},\"real\":{d:.4},\"min\":{d},\"max\":{d},\"unit\":\"{s}\",\"display\":\"{s}\",\"module\":\"{s}\"}}", .{ u, x, sp.min, sp.max, sp.unit, disp, moduleUiId(k, did, dev.id, sel) }),
+                .actions = "[\"click\",\"drag\",\"double_click\"]",
+                .w = .fixed,
+                .wv = 44,
+                .h = .fixed,
+                .hv = 10,
+                .custom = wg.drawBar,
+                .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u }),
+            });
+            k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
+            k.leaf(.{ .w = .fixed, .wv = 4 });
+        }
+    }
+    var buf: [33]Id = undefined;
+    const mods = shaper.deviceModules(tr, dev.id, &buf);
+    const n: f32 = @floatFromInt(mods.len);
+    const stack_h = stackH(L);
+    const lane_h = @max(16, (stack_h - 2 * (n - 1)) / n);
+    {
+        k.box(.{ .id = k.fmt("{s}.modules", .{did}), .role = "list", .name = "Modules", .value = k.fmt("{{\"count\":{d}}}", .{mods.len}), .dir = .column, .w = .grow, .h = .fixed, .hv = stack_h, .gap = 2, .clip = true });
+        defer k.end();
+        for (mods, 0..) |mid, i| moduleLane(v, p, dev, did, mid, i, lane_h, mid == sel);
+    }
+    { // "+ Module" and, when open, one chip per kind
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 14, .gap = 3, .cross = .center, .clip = true });
+        defer k.end();
+        const open = v.shaper_menu != null and v.shaper_menu.? == dev.id;
+        wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.add_module", .{did}), .tag = .{ .shaper_add = dev.id }, .role = "button", .name = "Add module", .states = k.fmt(",\"expanded\":{}", .{open}), .actions = "[\"click\"]", .w = .fixed, .wv = 62, .h = .fixed, .hv = 14 }, "+ Module", open, t.accent);
+        if (open) inline for (@typeInfo(core.project.ShapeTarget).@"enum".fields) |fd| {
+            const kind: core.project.ShapeTarget = @enumFromInt(fd.value);
+            chip(k, t, .{ .id = k.fmt("{s}.add.{s}", .{ did, fd.name }), .tag = .{ .shaper_add_kind = .{ .device = dev.id, .kind = kind } }, .role = "menu_item", .name = k.fmt("Shaper: {s}", .{core.project.moduleName(kind)}), .actions = "[\"click\"]", .w = .fixed, .wv = 40 }, shaper.target_label[fd.value], true, shaper.moduleColor(t, kind));
+        };
+    }
+}
+
+/// One lane of the stack: header (name, on, remove) + graph (scope, curve, points if selected).
+fn moduleLane(v: *View, p: *const core.Project, dev: *const core.Device, did: []const u8, mid: Id, i: usize, h: f32, selected: bool) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const model = shaper.shapeOf(p, mid) orelse return;
+    const s = shaper.pendingShape(v, mid, model);
+    const on = shaper.moduleOn(p, mid) and !dev.bypass;
+    const kc = shaper.moduleColor(t, s.target);
+    const color = if (on) kc else t.text_dim;
+    const lid = moduleUiId(k, did, dev.id, mid);
+    k.box(.{ .w = .grow, .h = .fixed, .hv = h, .gap = 4 });
+    defer k.end();
+    {
+        k.box(.{
+            .id = k.fmt("{s}.header", .{lid}),
+            .tag = .{ .shape_select = mid },
+            .role = "button",
+            .name = core.project.moduleName(s.target),
+            .states = k.fmt(",\"selected\":{},\"checked\":{}", .{ selected, shaper.moduleOn(p, mid) }),
+            .value = k.fmt("{{\"kind\":\"{s}\",\"index\":{d},\"lane\":{d}}}", .{ @tagName(s.target), i, mid }),
+            .actions = "[\"click\"]",
+            .w = .fixed,
+            .wv = 70,
+            .h = .grow,
+            .pad = .{ .l = 2, .r = 2 },
+            .gap = 3,
+            .cross = .center,
+            .bg = if (selected) t.surface_hover else t.surface_raised,
+            .radius = t.radius_sm,
+            .clip = true,
+        });
+        defer k.end();
+        // [colour bar | on | LABEL ......... x]: the empty middle selects the module
+        k.leaf(.{ .w = .fixed, .wv = 2, .h = .grow, .bg = color });
+        k.leaf(.{ .id = k.fmt("{s}.on", .{lid}), .tag = .{ .shape_toggle = mid }, .role = "toggle", .name = "Module on", .states = k.fmt(",\"checked\":{}", .{shaper.moduleOn(p, mid)}), .actions = "[\"click\"]", .w = .fixed, .wv = 12, .h = .fixed, .hv = 12, .custom = wg.drawDot, .custom_ctx = k.keep(wg.DotCtx, .{ .color = if (shaper.moduleOn(p, mid)) kc else t.text_dim, .size = 7 }) });
+        k.text(shaper.target_label[@intFromEnum(s.target)], .{ .face = .micro, .color = color });
+        k.leaf(.{ .w = .grow });
+        if (mid != dev.id) {
+            k.box(.{ .id = k.fmt("{s}.remove", .{lid}), .tag = .{ .shaper_module_remove = mid }, .role = "button", .name = "Remove module", .actions = "[\"click\"]", .w = .fixed, .wv = 12, .h = .fixed, .hv = 12, .cross = .center, .pad = .{ .l = 3 } });
+            k.text("x", .{ .face = .micro, .color = t.text_dim });
+            k.end();
+        }
     }
     k.box(.{
-        .id = k.fmt("{s}.curve", .{did}),
-        .tag = .{ .shape_area = dev.id },
+        .id = k.fmt("{s}.curve", .{lid}),
+        .tag = .{ .shape_area = mid },
         .role = "curve",
         .name = "Shape",
-        .value = k.fmt("{{\"points\":{d}}}", .{s.n}),
+        .value = k.fmt("{{\"points\":{d},\"kind\":\"{s}\",\"rate\":\"{s}\",\"depth\":{d:.3}}}", .{ s.n, @tagName(s.target), @tagName(s.rate), s.depth }),
         .actions = "[\"click\"]",
         .w = .grow,
-        .h = .fixed,
-        .hv = @max(0, L.panel.h - Layout.panel_title_h - 44),
-        .custom = drawShape,
-        .custom_ctx = k.keep(ShapeCtx, .{ .v = v, .dev = dev, .p = p }),
+        .h = .grow,
+        .custom = drawModule,
+        .custom_ctx = k.keep(ModCtx, .{ .v = v, .p = p, .id = mid, .shape = s, .color = color }),
     });
     defer k.end();
-    const color = if (dev.bypass) t.text_dim else t.modulation;
-    for (s.points[0..s.n], 0..) |pt, i| {
+    if (!selected) return;
+    for (s.points[0..s.n], 0..) |pt, pi| {
         k.leaf(.{
-            .id = k.fmt("{s}.point.{d}", .{ did, i }),
-            .tag = .{ .shape_point = .{ .target = dev.id, .idx = @intCast(i) } },
+            .id = k.fmt("{s}.point.{d}", .{ lid, pi }),
+            .tag = .{ .shape_point = .{ .target = mid, .idx = @intCast(pi) } },
             .role = "handle",
             .name = "Point",
             .value = k.fmt("{{\"x\":{d:.3},\"y\":{d:.3},\"bend\":{d:.2}}}", .{ pt.x, pt.y, pt.bend }),
             .actions = "[\"drag\",\"double_click\"]",
             .w = .fixed,
-            .wv = 12,
+            .wv = 10,
             .h = .fixed,
-            .hv = 12,
+            .hv = 10,
             .floating = .{ .parent_anchor = .{ pt.x, 1 - pt.y }, .self_anchor = .{ 0.5, 0.5 }, .z = 2 },
             .custom = wg.drawHandle,
-            .custom_ctx = k.keep(wg.HandleCtx, .{ .t = t, .color = color, .size = 8, .selected = v.sel_point != null and v.sel_point.? == i }),
+            .custom_ctx = k.keep(wg.HandleCtx, .{ .t = t, .color = color, .size = 7, .selected = v.sel_point != null and v.sel_point.? == pi }),
         });
     }
 }

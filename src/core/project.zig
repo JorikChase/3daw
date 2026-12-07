@@ -1874,7 +1874,6 @@ test "M4 stretch: warp on keeps the sound, markers stay monotonic, follow their 
     try testing.expectEqual(@as(usize, 0), p.tracks.items[0].warp_markers.items.len);
 }
 
-
 // ---- Shaper modules (D62) -----------------------------------------------------------------
 // ShaperBox-class modules on the one shape engine (`dsp.shaper`). A module is a `Shape` (curve +
 // target + params `p`). A shaper device's first module is `Device.shape`; further modules are

@@ -75,6 +75,12 @@ pub const Tokens = struct {
     focus_ring: Rgba = parseHex("#ffffff"),
     automation: Rgba = parseHex("#e5484d"),
     modulation: Rgba = parseHex("#4cc2d6"),
+    /// D62 shaper module colours by `core.project.ShapeTarget` (R16 B4, provisional until R14);
+    /// theme keys `shaper.<kind>` (shaper.volume … shaper.noise).
+    shaper_module: [10]Rgba = .{
+        parseHex("#f2a33a"), parseHex("#3ac2c2"), parseHex("#9a7bff"), parseHex("#e04fd0"), parseHex("#4fd67a"),
+        parseHex("#ff5a36"), parseHex("#e8d23a"), parseHex("#3a9bff"), parseHex("#ff7aa8"), parseHex("#8a9bb0"),
+    },
     state_play: Rgba = parseHex("#62d26f"),
     state_record: Rgba = parseHex("#ff4b4b"),
     state_warn: Rgba = parseHex("#f5c542"),
@@ -199,6 +205,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, theme: []const u8) !Toke
         J.color(c, "state.pressed", &t.state_pressed);
         J.color(c, "automation", &t.automation);
         J.color(c, "modulation", &t.modulation);
+        inline for (.{ "volume", "pan", "filter_cutoff", "time", "width", "drive", "crush", "liquid", "pitch", "noise" }, 0..) |kn, i| J.color(c, "shaper." ++ kn, &t.shaper_module[i]);
         J.color(c, "state.play", &t.state_play);
         J.color(c, "state.record", &t.state_record);
         J.color(c, "state.warn", &t.state_warn);

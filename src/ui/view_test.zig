@@ -2327,3 +2327,95 @@ test "M5 reactive UI: hover and press states on the right node, cursors, cleared
     gpa.free(try f.frame(.{}));
     try testing.expect(!f.v.focus_visible);
 }
+
+// ---- Shaper modules (D62)
+test "D62 Lane Stack: + Module menu adds a module; select, params, kind, on/off, remove; scope" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const Fake = struct {
+        fn read(_: ?*anyopaque, _: core.Id, out: *[2][T.shaper_scope_bins]f32) bool {
+            for (0..T.shaper_scope_bins) |i| {
+                out[0][i] = 0.5;
+                out[1][i] = @as(f32, @floatFromInt(i)) / T.shaper_scope_bins;
+            }
+            return true;
+        }
+    };
+    f.v.shaper_scope = .{ .read = Fake.read };
+    gpa.free(try f.frame(.{}));
+    const tr = f.p.tracks.items[0].id;
+    try f.click(.{ .track_header = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .add_shaper = tr }, .{});
+    gpa.free(try f.frame(.{}));
+    const sh = f.p.tracks.items[0].devices.items[0].id;
+    f.v.sel_device = sh;
+    gpa.free(try f.frame(.{}));
+    // the menu opens on "+ Module" and closes once a kind is picked
+    try testing.expect(f.v.findNode(.{ .shaper_add_kind = .{ .device = sh, .kind = .crush } }) == null);
+    try f.click(.{ .shaper_add = sh }, .{});
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .shaper_add_kind = .{ .device = sh, .kind = .crush } }, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.shaper_menu == null);
+    const lanes = f.p.tracks.items[0].lanes.items;
+    try testing.expectEqual(@as(usize, 1), lanes.len);
+    const m = lanes[0].id;
+    try testing.expectEqual(sh, lanes[0].host);
+    try testing.expectEqual(core.project.ShapeTarget.crush, lanes[0].shape.target);
+    // its lane sits in the device panel (not on the track row), under the first module's lane
+    const L = f.v.layout();
+    const a0 = f.v.findNode(.{ .shape_area = sh }).?.rect;
+    const a1 = f.v.findNode(.{ .shape_area = m }).?.rect;
+    try testing.expect(a1.y >= L.panel.y and a1.y > a0.y);
+    // select it: its params show in the param row; drag the first (Bits) to the far right
+    try f.click(.{ .shape_select = m }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(m, f.v.sel_shape.?);
+    const pr = f.v.findNode(.{ .shaper_param = .{ .target = m, .param = 0 } }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = pr.x + 1, .y = pr.y + pr.h / 2 } });
+    try f.ev(.{ .pointer_move = .{ .x = pr.x + pr.w + 40, .y = pr.y + pr.h / 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = pr.x + pr.w + 40, .y = pr.y + pr.h / 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 16), f.p.tracks.items[0].lanes.items[0].shape.p[0]);
+    // the Anti-alias toggle flips on click
+    try f.click(.{ .shaper_param = .{ .target = m, .param = 2 } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 0), f.p.tracks.items[0].lanes.items[0].shape.p[2]);
+    // kind chip: crush → liquid with liquid's defaults
+    try f.click(.{ .shape_chip_target = m }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.ShapeTarget.liquid, f.p.tracks.items[0].lanes.items[0].shape.target);
+    try testing.expectEqual(core.project.moduleDefaults(.liquid), f.p.tracks.items[0].lanes.items[0].shape.p);
+    // on/off for a hosted module and for the device's first module
+    try f.click(.{ .shape_toggle = m }, .{});
+    try f.click(.{ .shape_toggle = sh }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.p.tracks.items[0].lanes.items[0].on);
+    try testing.expect(!f.p.tracks.items[0].devices.items[0].shape_on);
+    // remove
+    try f.click(.{ .shaper_module_remove = m }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 0), f.p.tracks.items[0].lanes.items.len);
+    try testing.expect(f.v.sel_shape == null);
+}
+
+test "D62 arrangement: track lanes take every module kind; hosted modules stay off the timeline" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const sh = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .shaper } })).created;
+    const hosted = (try f.p.apply(gpa, .{ .add_shaper_module = .{ .device = sh, .target = .pitch } })).created;
+    const lane = (try f.p.apply(gpa, .{ .add_shaper_lane = .{ .track = tr, .target = .noise } })).created;
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.findNode(.{ .shape_chip_target = lane }) != null);
+    try testing.expect(f.v.findNode(.{ .shape_chip_target = hosted }) == null);
+    // the chip walks all ten kinds (shift = back) and resets params to the kind's defaults
+    try f.click(.{ .shape_chip_target = lane }, .{ .shift = true });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(core.project.ShapeTarget.pitch, f.p.tracks.items[0].lanes.items[1].shape.target);
+    try testing.expectEqual(core.project.moduleDefaults(.pitch), f.p.tracks.items[0].lanes.items[1].shape.p);
+}

@@ -49,7 +49,7 @@ const Fixer = struct {
     fn shape(fx: *Fixer, s: *P.Shape) void {
         if (s.valid()) return;
         fx.n += 1;
-        s.* = .{ .target = s.target };
+        s.* = P.Shape.forTarget(s.target); // D62: the kind's rest shape and default params
     }
 
     fn band(fx: *Fixer, b: *P.EqBand) void {

@@ -2,6 +2,11 @@
 //! over clip bodies (clip-pinned lanes), the shared point editor (add / move / bend / delete),
 //! target + rate chips, and clip fade handles with their curves. All edits are core.Commands
 //! (`set_shape`, `set_lane_on`, `add_shaper_lane`, `set_clip_fades`). D36: everything instant.
+//!
+//! D62 shaper modules: every module kind has its colour (`tokens.shaper_module`) and label; the
+//! shaper device shows its modules as R16's **Lane Stack** (devices_ui.shaperBody, helpers here):
+//! one lane per module with the before/after scope behind the curve, a "+ Module" menu,
+//! module params as sliders (`set_shaper_param`), on/off and remove per module.
 const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
@@ -19,7 +24,47 @@ const Tick = core.Tick;
 const Shape = core.project.Shape;
 const tpq_f: f64 = @floatFromInt(core.time.ticks_per_quarter);
 
-pub const target_label = [_][]const u8{ "VOL", "PAN", "FILT", "TIME" };
+pub const target_label = [_][]const u8{ "VOL", "PAN", "FILT", "TIME", "WIDTH", "DRIVE", "CRUSH", "LIQUID", "PITCH", "NOISE" };
+
+pub fn moduleColor(t: *const tk.Tokens, k: core.project.ShapeTarget) tk.Rgba {
+    return t.shaper_module[@intFromEnum(k)];
+}
+
+/// The next (or previous) module kind; params reset to the new kind's defaults, curve kept.
+pub fn cycleTarget(s: *Shape, back: bool) void {
+    const n: u8 = @typeInfo(core.project.ShapeTarget).@"enum".fields.len;
+    const cur: u8 = @intFromEnum(s.target);
+    s.target = @enumFromInt(if (back) (cur + n - 1) % n else (cur + 1) % n);
+    s.p = core.project.moduleDefaults(s.target);
+}
+
+/// A shaper device's modules in processing order: the device itself (first module), then its
+/// hosted lanes.
+pub fn deviceModules(tr: *const core.Track, dev: Id, buf: []Id) []Id {
+    var n: usize = 0;
+    buf[0] = dev;
+    n = 1;
+    for (tr.lanes.items) |l| if (l.host == dev and n < buf.len) {
+        buf[n] = l.id;
+        n += 1;
+    };
+    return buf[0..n];
+}
+
+/// The module of `dev` being edited: the selected shape if it is one of its modules, else the
+/// device's first module.
+pub fn selectedModule(v: *const View, p: *const core.Project, dev: Id) Id {
+    const sid = v.sel_shape orelse return dev;
+    if (sid == dev) return dev;
+    if (p.findLane(sid)) |loc| if (p.tracks.items[loc.track].lanes.items[loc.lane].host == dev) return sid;
+    return dev;
+}
+
+pub fn moduleOn(p: *const core.Project, id: Id) bool {
+    if (p.findLane(id)) |loc| return p.tracks.items[loc.track].lanes.items[loc.lane].on;
+    if (p.findDevice(id)) |loc| return p.tracks.items[loc.track].devices.items[loc.device].shape_on;
+    return false;
+}
 pub const rate_label = [_][]const u8{ "4 bar", "2 bar", "1 bar", "1/2", "1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T", "1/8.", "1/16.", "Free" };
 
 /// The shape of a shaper device or a lane, by id.
@@ -87,14 +132,24 @@ fn eval(v: *const View, s: *const Shape, u: f32) f32 {
 
 /// Shape including edits already emitted this frame (several events per frame).
 pub fn pendingShape(v: *const View, target: Id, model: Shape) Shape {
-    var i = v.requests.items.len;
-    while (i > 0) {
-        i -= 1;
-        const r = v.requests.items[i];
-        if (r == .edit and r.edit.cmd == .set_shape and r.edit.cmd.set_shape.target == target) return r.edit.cmd.set_shape.shape;
-        if (r == .edit and r.edit.cmd == .set_modulator_shape and r.edit.cmd.set_modulator_shape.modulator == target) return r.edit.cmd.set_modulator_shape.shape;
+    var s = model;
+    for (v.requests.items) |r| {
+        if (r != .edit) continue;
+        switch (r.edit.cmd) {
+            .set_shape => |a| if (a.target == target) {
+                s = a.shape;
+            },
+            .set_modulator_shape => |a| if (a.modulator == target) {
+                s = a.shape;
+            },
+            .set_shaper_param => |a| if (a.target == target) { // D62
+                const ss = core.project.moduleSpecs(s.target);
+                if (a.param < ss.len) s.p[a.param] = core.fx.clampReal(ss[a.param], a.value);
+            },
+            else => {},
+        }
     }
-    return model;
+    return s;
 }
 
 fn setShape(v: *View, target: Id, s: Shape, coalesce: u64) void {
@@ -118,10 +173,15 @@ fn clipBody(v: *const View, L: Layout, ti: usize, c: *const core.Clip) Rect {
 
 /// Where a shape is drawn/edited: the panel graph (device) or a lane area + its time origin.
 fn origin(v: *const View, L: Layout, p: *const core.Project, id: Id) ?Origin {
-    if (p.findDevice(id)) |_| return .{ .area = devices.shaperParts(devices.devLayout(v, L, p, id)).graph, .origin = 0, .device = true };
+    if (p.findDevice(id)) |_| {
+        // D62: the module's lane in the device's Lane Stack (laid out last frame)
+        if (nodeRect(v, .{ .shape_area = id })) |r| return .{ .area = r, .origin = 0, .device = true };
+        return .{ .area = devices.shaperParts(devices.devLayout(v, L, p, id)).graph, .origin = 0, .device = true };
+    }
     if (p.findModulator(id) != null) return .{ .area = automation.modGraph(v, L, p, id) orelse return null, .origin = 0, .device = true };
     const loc = p.findLane(id) orelse return null;
     const lane = p.tracks.items[loc.track].lanes.items[loc.lane];
+    if (lane.host != core.project.none) return .{ .area = nodeRect(v, .{ .shape_area = id }) orelse return null, .origin = 0, .device = true };
     if (lane.clip == core.project.none) return .{ .area = laneArea(L, v.trackRow(L, loc.track)), .origin = 0, .device = false };
     const cl = p.findClip(lane.clip) orelse return null;
     const c = &p.tracks.items[cl.track].clips.items[cl.clip];
@@ -198,11 +258,11 @@ fn chips(v: *View, e: *draw.Emitter, id: Id, x: f32, y: f32, s: *const Shape, on
     e.text(.micro, "~", sel.x + 3.5, sel.y + 9, if (active) tk.rgba(0, 0, 0, 255) else color, clip);
     v.node(.{ .shape_select = id }, sel, clip);
     cx += 16;
-    const tg = Rect{ .x = cx, .y = y, .w = 30, .h = 12 };
+    const tg = Rect{ .x = cx, .y = y, .w = 42, .h = 12 };
     e.rect(tg, t.surface_raised, 2, clip);
     e.text(.micro, target_label[@intFromEnum(s.target)], tg.x + 3, tg.y + 9, t.text_primary, clip);
     v.node(.{ .shape_chip_target = id }, tg, clip);
-    cx += 32;
+    cx += 44;
     const rt = Rect{ .x = cx, .y = y, .w = 34, .h = 12 };
     e.rect(rt, t.surface_raised, 2, clip);
     e.text(.micro, rate_label[@intFromEnum(s.rate)], rt.x + 3, rt.y + 9, t.text_primary, clip);
@@ -220,17 +280,18 @@ pub fn emitTrackLanes(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Proj
     const t = &v.tok;
     var k: usize = 0;
     for (tr.lanes.items) |*lane| {
-        if (lane.clip != core.project.none) continue;
+        if (lane.clip != core.project.none or lane.host != core.project.none) continue;
         const active = v.sel_shape != null and v.sel_shape.? == lane.id;
         const s = pendingShape(v, lane.id, lane.shape);
-        const color = if (!lane.on) t.text_dim else if (active) t.modulation else tk.mix(t.modulation, t.surface_inset, 0.35);
+        const kc = moduleColor(t, s.target);
+        const color = if (!lane.on) t.text_dim else if (active) kc else tk.mix(kc, t.surface_inset, 0.35);
         const o = Origin{ .area = laneArea(L, row), .origin = 0, .device = false };
         drawCurve(v, e, L, p, o, L.lanes, &s, color);
         if (active) {
             v.node(.{ .shape_area = lane.id }, o.area.intersect(L.lanes), L.lanes);
             drawHandles(v, e, L, p, lane.id, o, L.lanes, &s, color);
         }
-        chips(v, e, lane.id, L.lanes.x + 4 + @as(f32, @floatFromInt(k)) * 112, row.y + row.h - 15, &s, lane.on, active, L.lanes, t.modulation);
+        chips(v, e, lane.id, L.lanes.x + 4 + @as(f32, @floatFromInt(k)) * 124, row.y + row.h - 15, &s, lane.on, active, L.lanes, kc);
         k += 1;
     }
     _ = i;
@@ -244,14 +305,15 @@ pub fn emitClipLanes(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Proje
         if (lane.clip != c.id) continue;
         const active = v.sel_shape != null and v.sel_shape.? == lane.id;
         const s = pendingShape(v, lane.id, lane.shape);
-        const color = if (!lane.on) t.text_dim else if (active) t.modulation else tk.mix(t.modulation, t.waveform_body, 0.25);
+        const kc = moduleColor(t, s.target);
+        const color = if (!lane.on) t.text_dim else if (active) kc else tk.mix(kc, t.waveform_body, 0.25);
         const o = Origin{ .area = body, .origin = @floatFromInt(c.start), .device = false };
         drawCurve(v, e, L, p, o, clip, &s, color);
         if (active) {
             v.node(.{ .shape_area = lane.id }, clip, clip);
             drawHandles(v, e, L, p, lane.id, o, clip, &s, color);
         }
-        if (body.w > 120 and body.h >= 14) chips(v, e, lane.id, body.x + 4, body.y + body.h - 13, &s, lane.on, active, clip, t.modulation);
+        if (body.w > 132 and body.h >= 14) chips(v, e, lane.id, body.x + 4, body.y + body.h - 13, &s, lane.on, active, clip, kc);
         break; // one clip lane drawn per clip in M2
     }
 }
@@ -270,6 +332,11 @@ pub fn emitDeviceCurve(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
 pub fn drawDeviceCurveOnly(v: *const View, e: *draw.Emitter, p: *const core.Project, dev: *const core.Device, g: Rect) void {
     const s = pendingShape(v, dev.id, dev.shape);
     drawCurve(v, e, v.layout(), p, .{ .area = g, .origin = 0, .device = true }, g, &s, if (dev.bypass) v.tok.text_dim else v.tok.modulation);
+}
+
+/// D62: one module's curve across a Lane Stack graph (one cycle).
+pub fn drawModuleCurve(v: *const View, e: *draw.Emitter, p: *const core.Project, s: *const Shape, g: Rect, clip: Rect, color: tk.Rgba) void {
+    drawCurve(v, e, v.layout(), p, .{ .area = g, .origin = 0, .device = true }, clip, s, color);
 }
 
 /// A modulator's one-cycle editor (strip card graph): curve, handles and the area node.
@@ -352,14 +419,45 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             v.sel_point = null;
             v.sel_shape = if (v.sel_shape != null and v.sel_shape.? == id) null else id;
         },
-        .shape_toggle => |id| if (p.findLane(id)) |loc| {
-            const on = p.tracks.items[loc.track].lanes.items[loc.lane].on;
-            v.edit(.{ .set_lane_on = .{ .lane = id, .on = !on } }, 0);
+        .shape_toggle => |id| if (p.findLane(id) != null or p.findDevice(id) != null) {
+            v.edit(.{ .set_lane_on = .{ .lane = id, .on = !moduleOn(p, id) } }, 0);
         },
         .shape_chip_target => |id| if (shapeOf(p, id)) |m| {
             var s = pendingShape(v, id, m);
-            s.target = @enumFromInt((@as(u8, @intFromEnum(s.target)) + 1) % 4);
+            if (p.findModulator(id) != null) { // LFO / random: the target is unused, keep the 4 M2 kinds
+                s.target = @enumFromInt((@as(u8, @intFromEnum(s.target)) + 1) % 4);
+            } else cycleTarget(&s, mods.shift);
             setShape(v, id, s, 0);
+        },
+        // ---- Shaper modules (D62)
+        .shaper_param => |sp| if (shapeOf(p, sp.target)) |m| {
+            const s = pendingShape(v, sp.target, m);
+            const ss = core.project.moduleSpecs(s.target);
+            if (sp.param >= ss.len) return;
+            const spec = ss[sp.param];
+            if (clicks >= 2) return v.edit(.{ .set_shaper_param = .{ .target = sp.target, .param = sp.param, .value = spec.def } }, 0);
+            switch (spec.scale) {
+                .toggle => return v.edit(.{ .set_shaper_param = .{ .target = sp.target, .param = sp.param, .value = if (s.p[sp.param] >= 0.5) 0 else 1 } }, 0),
+                .choice => {
+                    const n: f32 = @floatFromInt(spec.choices.len);
+                    return v.edit(.{ .set_shaper_param = .{ .target = sp.target, .param = sp.param, .value = @mod(s.p[sp.param] + 1, n) } }, 0);
+                },
+                else => {},
+            }
+            const r = nodeRect(v, target) orelse return;
+            const u = std.math.clamp((x - r.x) / r.w, 0, 1); // click sets, drag adjusts
+            const key = v.dragKey(13, sp.target ^ (@as(u64, sp.param) << 48));
+            v.edit(.{ .set_shaper_param = .{ .target = sp.target, .param = sp.param, .value = core.fx.fromNorm(spec, u) } }, key);
+            v.drag = .{ .shaper_param = .{ .target = sp.target, .param = sp.param, .x0 = x, .v0 = u, .w = r.w, .key = key } };
+        },
+        .shaper_add => |dev| v.shaper_menu = if (v.shaper_menu != null and v.shaper_menu.? == dev) null else dev,
+        .shaper_add_kind => |a| {
+            v.shaper_menu = null;
+            v.edit(.{ .add_shaper_module = .{ .device = a.device, .target = a.kind } }, 0);
+        },
+        .shaper_module_remove => |id| {
+            if (v.sel_shape != null and v.sel_shape.? == id) v.sel_shape = null;
+            v.edit(.{ .remove_lane = .{ .lane = id } }, 0);
         },
         .shape_chip_rate => |id| if (shapeOf(p, id)) |m| {
             var s = pendingShape(v, id, m);
@@ -415,7 +513,6 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
 }
 
 pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
-    _ = p;
     switch (v.drag) {
         .shape_point => |d| {
             var s = d.shape0;
@@ -435,6 +532,14 @@ pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, y: f32, mods: T.Mod
                 s.points[i].y = std.math.clamp(val, 0, 1);
             }
             setShape(v, d.target, s, v.dragKey(9, d.target));
+        },
+        .shaper_param => |d| if (shapeOf(p, d.target)) |m| {
+            const s = pendingShape(v, d.target, m);
+            const ss = core.project.moduleSpecs(s.target);
+            if (d.param >= ss.len) return;
+            const k: f32 = if (mods.shift) 0.1 else 1;
+            const u = std.math.clamp(d.v0 + (x - d.x0) / d.w * k, 0, 1);
+            v.edit(.{ .set_shaper_param = .{ .target = d.target, .param = d.param, .value = core.fx.fromNorm(ss[d.param], u) } }, d.key);
         },
         .shape_param => |d| {
             var s = d.shape0;
@@ -479,6 +584,7 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
     var b2: [1600]u8 = undefined;
     const F = std.fmt.bufPrint;
     for (tr.lanes.items) |*lane| {
+        if (lane.host != core.project.none) continue; // D62: in the device panel's tree
         const o = origin(v, L, p, lane.id) orelse continue;
         const lid = try F(&pidb, "{s}.lane.{d}", .{ tid, lane.id });
         const s = &lane.shape;

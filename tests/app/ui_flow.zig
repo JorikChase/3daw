@@ -255,6 +255,29 @@ const Scenario = struct {
         _ = try c.call("ui_key", .{ .key = "escape" });
         t = try c.tree();
         try testing.expect(node(t, "palette") == null);
+
+        // 9. (D62) shaper modules: a shaper device on track 1 with crush + liquid modules (Lane
+        // Stack), the second selected, the "+ Module" menu open; a pitch lane on the track row
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "arrangement.track.{d}.header", .{t1}) });
+        _ = try c.call("ui_click", .{ .id = "device_panel.add_shaper" });
+        const sdevs = trackObj(try c.call("project_get", .{}), t1).get("devices").?.array.items;
+        const sh = sdevs[sdevs.len - 1].object.get("id").?.integer;
+        const ramp = .{ .target = "crush", .rate = "eighth", .points = .{ .{ .x = 0, .y = 0 }, .{ .x = 0.5, .y = 1, .bend = 0.4 }, .{ .x = 1, .y = 0.2 } } };
+        _ = try c.call("shape_set", .{ .target = sh, .shape = .{ .target = "volume", .rate = "quarter", .points = .{ .{ .x = 0, .y = 1 }, .{ .x = 0.5, .y = 0.2 }, .{ .x = 0.6, .y = 1 }, .{ .x = 1, .y = 1 } } } });
+        const sm1 = int(try c.call("shaper_module_add", .{ .device = sh, .target = "crush" }), "created");
+        _ = try c.call("shape_set", .{ .target = sm1, .shape = ramp });
+        const sm2 = int(try c.call("shaper_module_add", .{ .device = sh, .target = "liquid" }), "created");
+        _ = try c.call("shaper_param_set", .{ .target = sm2, .param = 0, .value = 2 });
+        const pl = int(try c.call("lane_add", .{ .track = t1, .target = "pitch" }), "created");
+        _ = try c.call("shape_set", .{ .target = pl, .shape = .{ .target = "pitch", .rate = "half", .points = .{ .{ .x = 0, .y = 0.5 }, .{ .x = 0.5, .y = 1 }, .{ .x = 1, .y = 0.5 } } } });
+        const did = try std.fmt.allocPrint(a, "device_panel.device.{d}", .{sh});
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "{s}.module.{d}.header", .{ did, sm2 }) });
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "{s}.add_module", .{did}) });
+        t = try c.tree();
+        try testing.expect(node(t, try std.fmt.allocPrint(a, "{s}.add.time", .{did})) != null);
+        try testing.expect(state(node(t, try std.fmt.allocPrint(a, "{s}.module.{d}.header", .{ did, sm2 })).?, "selected").bool);
+        try testing.expect(node(t, try std.fmt.allocPrint(a, "{s}.param.0", .{did})) != null);
+        try c.shot("07-shaper-modules.png");
     }
 };
 

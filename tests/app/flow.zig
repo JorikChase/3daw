@@ -800,6 +800,13 @@ test "app M2-B: ⌘K sounds from a local source: search, preview, drop with lice
     sink.query(app, "shaper");
     try app.applyUiRequest(.{ .palette_run = .{ .section = .device, .key = sink.find(.device, "Shaper").?.key, .track = drums } });
     try testing.expectEqual(core.project.DeviceKind.shaper, app.project.tracks.items[0].devices.items[0].kind);
+    // D62: "Shaper: Crush" adds a module to that shaper device
+    sink.query(app, "shaper crush");
+    try app.applyUiRequest(.{ .palette_run = .{ .section = .device, .key = sink.find(.device, "Shaper: Crush").?.key, .track = drums } });
+    const hosted = app.project.tracks.items[0].lanes.items;
+    try testing.expectEqual(@as(usize, 1), hosted.len);
+    try testing.expectEqual(app.project.tracks.items[0].devices.items[0].id, hosted[0].host);
+    try testing.expectEqual(core.project.ShapeTarget.crush, hosted[0].shape.target);
     sink.query(app, "tempo 140");
     const ta = sink.find(.action, "Set tempo").?;
     try testing.expect(sink.find(.sound, "") == null); // argument actions don't search sounds
