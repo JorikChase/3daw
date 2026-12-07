@@ -1,17 +1,19 @@
 # 3DAW tester prompt (paste into Claude Code)
 
-Paste everything between the lines into Claude Code (`claude` in Terminal) on the tester's Mac.
+Paste everything between the lines into Claude Code in the Claude desktop app (Code tab) on the tester's Mac.
 Pasting it again later updates 3DAW.
 
 ---
 
-Install or update 3DAW on this Mac and launch it. 3DAW is a music app my friend Jorik is building
-(open source, github.com/JorikChase/3daw). Be careful and transparent: never use sudo, don't change
+You're Claude Code in the Claude desktop app on my Mac. Install or update 3DAW and launch it. 3DAW is
+a music app my friend Jorik is building (open source, github.com/JorikChase/3daw). Be careful and transparent: never use sudo, don't change
 system settings, show me each command before you run it, never type passwords or tokens for me, and
-move old copies of the app to the Trash instead of deleting them.
+move old copies of the app to the Trash instead of deleting them. Use absolute paths (~/...), since
+your working folder may be anywhere. Run anything that may take over 2 minutes as a background
+command, and wait for it to finish before you go on.
 
-First tell me this Mac's chip (`uname -m`) and macOS version (`sw_vers -productVersion`), then let
-me choose one of two options:
+First tell me this Mac's chip (`uname -m`) and macOS version (`sw_vers -productVersion`), then ask me
+to choose one of two options:
 
 **Option A: ready-made app.** Needs macOS 26 (Tahoe) or newer. If I'm on an older macOS, tell me I can
 update in System Settings → General → Software Update and then come back to this option, or pick B.
@@ -30,15 +32,16 @@ update in System Settings → General → Software Update and then come back to 
 
 **Option B: build from source.** Works on macOS 13 or newer, with no macOS update needed.
 1. Check Homebrew (`brew`) and the Command Line Tools (`xcode-select -p`) are installed. If either is
-   missing, tell me how to install it and wait for me.
-2. Check `gh auth status`. If I'm not logged in, ask me to run `gh auth login` myself.
+   missing, give me the exact install command to run in Terminal myself, and wait for me to say it's done.
+2. Check `gh auth status`. If I'm not logged in, ask me to run `gh auth login` in Terminal myself
+   and tell you when it's done.
 3. If `~/3DAW` doesn't exist, run `gh repo clone JorikChase/3daw ~/3DAW`. If GitHub says the repo isn't
    found, tell me to ask Jorik to invite my GitHub account, and stop.
-4. Run `sh ~/3DAW/scripts/setup.sh`. If your command times out, run it in the background. It installs
+4. Run `sh ~/3DAW/scripts/setup.sh` as a background command and wait for it to finish. It installs
    zig, cmake, gh and rustup with brew if they're missing, pulls the newest code, fetches dependencies,
    builds 3DAW for this macOS version, installs `~/Applications/3DAW.app` and opens it. On a macOS older
    than 26, the first run also builds the WebGPU library (Dawn) from source, which takes 20-60 minutes
-   once. Later updates take a few minutes.
+   once. Later updates take a few minutes. Give me a short progress note now and then.
 5. Touch nothing outside `~/3DAW`, Homebrew packages, `~/.cargo`, `~/.rustup` and `~/Applications/3DAW.app`.
 
 For either option: if a step fails, show me the last 40 lines of the error and stop. Don't improvise
