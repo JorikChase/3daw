@@ -109,6 +109,16 @@ pub const Target = union(enum) {
     shape_chip_rate: Id,
     shape_depth: Id,
     shape_phase: Id,
+    // ---- Shaper modules (D62, shaper_ui.zig)
+    shaper_param: struct { target: Id, param: u8 }, // a module param slider
+    shaper_add: Id, // device: open/close the module menu
+    shaper_add_kind: struct { device: Id, kind: core.project.ShapeTarget },
+    shaper_module_remove: Id, // hosted module lane
+    // ---- D63
+    shaper_preset_menu: Id, // module: open/close the preset curves menu
+    shaper_preset_cat: Id, // module: next preset category
+    shaper_preset: struct { target: Id, preset: u16 },
+    shaper_input: Id, // module: cycle its curve input (own → lanes → LFOs → automation lanes)
     device_tab: Id,
     add_shaper: Id, // track
     plugin_sandbox: Id,
@@ -383,6 +393,7 @@ const Drag = union(enum) {
     fade: struct { clip: Id, out: bool, x0: f32, f0: Tick, other: Tick, len: Tick, shape: core.project.FadeShape },
     shape_point: struct { target: Id, idx: u8, rect: Rect, shape0: core.project.Shape, bend: bool, y0: f32 },
     shape_param: struct { target: Id, phase: bool, x0: f32, v0: f32, w: f32, shape0: core.project.Shape },
+    shaper_param: struct { target: Id, param: u8, x0: f32, v0: f32, w: f32, key: u64 },
     plugin_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, last: f32 },
     panel_xy: struct { dev: Id, px: u32, py: u32, rect: Rect, last: [2]f32 },
     fx_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, key: u64 },
@@ -439,6 +450,13 @@ pub const View = struct {
     palette_provider: ?T.PaletteProvider = null,
     plugin_params: ?T.PluginParams = null,
     shape_eval: ?T.ShapeEval = null,
+    /// D62: before/after scopes of shaper modules (the app reads them from the engine).
+    shaper_scope: ?T.ShaperScope = null,
+    /// D62: the shaper device whose "+ Module" menu is open.
+    shaper_menu: ?Id = null,
+    /// D63: the module whose preset menu is open, and the category it shows.
+    shaper_preset_for: ?Id = null,
+    shaper_preset_cat: u8 = 0,
     pal: palette.State = .{},
     /// D53 plugin panels by uid (hot-reloaded when `watch`ed).
     panels: panels.Store,
@@ -1071,7 +1089,7 @@ pub const View = struct {
                     v.edit(.{ .set_clip_fades = .{ .clip = id, .fade_in = c.fade_in, .fade_out = c.fade_out, .shape = next } }, 0);
                 } else v.drag = .{ .fade = .{ .clip = id, .out = out, .x0 = x, .f0 = if (out) c.fade_out else c.fade_in, .other = if (out) c.fade_in else c.fade_out, .len = c.length, .shape = c.fade_shape } };
             },
-            .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
+            .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase, .shaper_param, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
             .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, clicks),
@@ -1199,7 +1217,7 @@ pub const View = struct {
                 const fo = if (d.out) f else d.other;
                 v.edit(.{ .set_clip_fades = .{ .clip = d.clip, .fade_in = fi, .fade_out = fo, .shape = d.shape } }, v.dragKey(8, d.clip));
             },
-            .shape_point, .shape_param => shaper.pointerDrag(v, p, x, y, mods),
+            .shape_point, .shape_param, .shaper_param => shaper.pointerDrag(v, p, x, y, mods),
             .auto_point, .route_depth, .macro => automation.pointerDrag(v, L, x, y, mods),
             .mod_route => {},
             .fx_param => fxui.pointerDrag(v, p, x, mods.shift),

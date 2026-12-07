@@ -276,6 +276,15 @@ pub const Engine = struct {
         return e.slots.plugins.instance(device);
     }
 
+    /// D62: a shaper module's before/after scope (device id or module lane id; main thread).
+    pub fn shaperScope(e: *Engine, id: core.Id, out: *[2][dsp.shaper.scope_bins]f32) bool {
+        for (e.slots.shapers.boxes.items) |b| if (b.id == id) {
+            b.shaper.readScope(out);
+            return true;
+        };
+        return false;
+    }
+
     /// All live plugin instances (main thread; for `idle`).
     pub fn pluginBoxes(e: *Engine) []const *graph.PluginBox {
         return e.slots.plugins.boxes.items;

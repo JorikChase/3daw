@@ -28,6 +28,8 @@
 const std = @import("std");
 const core = @import("core");
 const smooth = @import("smooth.zig");
+const sat = @import("sat.zig");
+const P = core.project;
 const time = core.time;
 const Shape = core.project.Shape;
 const ShapeRate = core.project.ShapeRate;
@@ -155,9 +157,146 @@ pub inline fn timeLookback(y: f64, p: f64, depth: f64, w: f64) f64 {
     return depth * (p - @min(y, p)) * w;
 }
 
+// ---- Shaper modules (D62): the new module kinds' curve → control maps.
+
+/// Time module "Range" choices: 0 = linked to the cycle (R7 lookback), else a fine window in ms
+/// (lookback = depth·(1 − y)·range: wow, vibrato, chorus-like wobble).
+pub const time_fine_ms = [_]f64{ 0, 2.5, 10, 20 };
+
+/// Width factor on the side signal: y 0 = mono, 0.5 = unchanged, 1 = `max_w`; depth blends
+/// toward 1 (unchanged).
+pub inline fn widthFactor(y: f64, depth: f64, max_w: f64) f64 {
+    const u = 2 * y - 1;
+    const t = if (u < 0) 1 + u else 1 + u * (max_w - 1);
+    return 1 + depth * (t - 1);
+}
+
+/// Amount 0..1 of the "more is up" modules (drive, crush, noise).
+pub inline fn amount(y: f64, depth: f64) f64 {
+    return depth * y;
+}
+
+/// Liquid sweep position 0..1 (depth 0 parks it at the middle).
+pub inline fn liquidPos(y: f64, depth: f64) f64 {
+    return 0.5 + depth * (y - 0.5);
+}
+
+/// Liquid sweep ranges: chorus / flanger delay in ms, phaser allpass corner in Hz (log sweeps).
+pub const liquid_range = [3][2]f64{ .{ 5, 25 }, .{ 0.25, 8 }, .{ 100, 6000 } };
+pub const phaser_stages = 6;
+
+pub inline fn liquidValue(mode: usize, v: f64) f64 {
+    const r = liquid_range[@min(mode, 2)];
+    return r[0] * std.math.pow(f64, r[1] / r[0], v);
+}
+
+/// Pitch module transposition in semitones: y 0.5 = none, 1 = +range, 0 = −range.
+pub inline fn pitchSemis(y: f64, depth: f64, range: f64, snap: bool) f64 {
+    const st = depth * range * (2 * y - 1);
+    return if (snap) @round(st) else st;
+}
+
+/// Crush: effective bit depth (≥ 23.99 means no quantisation) and hold length in samples.
+pub inline fn crushBits(a: f64, bits: f64) f64 {
+    return 24 - a * (24 - bits);
+}
+pub inline fn crushFactor(a: f64, down: f64) f64 {
+    return std.math.pow(f64, @max(down, 1), a);
+}
+
+pub inline fn quantize(x: f64, bits: f64) f64 {
+    if (bits >= 23.99) return x;
+    const q = std.math.pow(f64, 2, bits - 1);
+    return @round(x * q) / q;
+}
+
+inline fn dbLin(db: f64) f64 {
+    return std.math.pow(f64, 10, db / 20);
+}
+
+/// Song-position noise: uniform −1..1 from the sample index and channel (splitmix64), so a
+/// render from any start position is the same noise (offline == realtime).
+pub inline fn noiseAt(i: i64, ch: u64) f64 {
+    var z: u64 = @as(u64, @bitCast(i)) *% 2 +% ch +% 0x9E3779B97F4A7C15;
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;
+    z ^= z >> 31;
+    return @as(f64, @floatFromInt(z >> 11)) / @as(f64, 1 << 52) - 1;
+}
+
+/// 2-pole TPT state-variable low-pass (one channel), coefficients per sample.
+pub const Lp2 = struct {
+    ic1: f64 = 0,
+    ic2: f64 = 0,
+    pub inline fn tick(f: *Lp2, x: f64, g: f64, k: f64) f64 {
+        const a1 = 1 / (1 + g * (g + k));
+        const a2 = g * a1;
+        const a3 = g * a2;
+        const v3 = x - f.ic2;
+        const v1 = a1 * f.ic1 + a2 * v3;
+        const v2 = f.ic2 + a2 * f.ic1 + a3 * v3;
+        f.ic1 = 2 * v1 - f.ic1;
+        f.ic2 = 2 * v2 - f.ic2;
+        return v2;
+    }
+};
+/// 4-pole Butterworth as two SVF sections (k = 1/Q).
+pub const butter4_k = [2]f64{ 1.0 / 0.5411961001461970, 1.0 / 1.3065629648763766 };
+
+/// Cubic (Catmull-Rom) read at fractional position `pos` from a power-of-two ring.
+inline fn ringCubic(buf: []const f32, mask: u64, pos: f64) f64 {
+    const fl = @floor(pos);
+    const f = pos - fl;
+    const i: i64 = @intFromFloat(fl);
+    var y: [4]f64 = undefined;
+    inline for (0..4) |j| y[j] = buf[@intCast(@as(u64, @bitCast(i - 1 + @as(i64, j))) & mask)];
+    if (f == 0) return y[1];
+    const c1 = 0.5 * (y[2] - y[0]);
+    const c2 = y[0] - 2.5 * y[1] + 2 * y[2] - 0.5 * y[3];
+    const c3 = 0.5 * (y[3] - y[0]) + 1.5 * (y[1] - y[2]);
+    return ((c3 * f + c2) * f + c1) * f + y[1];
+}
+
+/// Linear read at fractional position `pos` from a power-of-two ring.
+inline fn ringLinear(buf: []const f32, mask: u64, pos: f64) f64 {
+    const fl = @floor(pos);
+    const f = pos - fl;
+    const i: u64 = @bitCast(@as(i64, @intFromFloat(fl)));
+    const a: f64 = buf[@intCast(i & mask)];
+    const b: f64 = buf[@intCast((i +% 1) & mask)];
+    return a + (b - a) * f;
+}
+
+fn ringSize(fs: f64, seconds: f64) usize {
+    return @intCast(std.math.ceilPowerOfTwoAssert(u64, @intFromFloat(@ceil(fs * seconds) + 16)));
+}
+pub const liquid_max_s: f64 = 0.03;
+pub const pitch_max_s: f64 = 0.11;
+pub const pitch_d0: f64 = 2;
+
 // ---------------------------------------------------------------- processor
 
 pub const jump_threshold: f64 = 4;
+pub const scope_bins = 64;
+
+/// Per-sample control of one module: the main value `c` (target units, see the maps above),
+/// a right-channel value `c_r` (liquid spread) and the module params `p` (real values).
+pub const Ctl = struct { c: f64, c_r: f64 = 0, p: [P.module_params]f64 = @splat(0) };
+
+fn lerpCtl(a: Ctl, b: Ctl, r: f64) Ctl {
+    var o: Ctl = .{ .c = a.c + (b.c - a.c) * r, .c_r = a.c_r + (b.c_r - a.c_r) * r };
+    for (&o.p, a.p, b.p) |*x, u, v| x.* = u + (v - u) * r;
+    return o;
+}
+
+/// Same target and the same choice / toggle params: a change can blend the controls.
+fn blendable(a: *const Shape, b: *const Shape) bool {
+    if (a.target != b.target) return false;
+    for (P.moduleSpecs(a.target), 0..) |sp, i| if (sp.scale == .choice or sp.scale == .toggle) {
+        if (a.p[i] != b.p[i]) return false;
+    };
+    return true;
+}
 
 pub const Shaper = struct {
     fs: f64,
@@ -186,40 +325,91 @@ pub const Shaper = struct {
     xf_active: bool = false,
     old_head: f64 = 0,
 
+    /// D63 curve input: per-sample curve values (0..1) for the block being processed, replacing
+    /// the shape's own points (set by the caller around `processAtSample`; null = own curve).
+    ext: ?[]const f32 = null,
+
+    /// Module kinds whose state is warm (a kind that sat out a block restarts from rest).
+    live: std.EnumSet(ShapeTarget) = .initEmpty(),
+
     // filter
-    filter_live: bool = false,
     cut: smooth.OnePole,
     ic1: [2]f64 = .{ 0, 0 },
     ic2: [2]f64 = .{ 0, 0 },
 
+    // ---- Shaper modules (D62)
+    // crush
+    cr_phase: f64 = 1,
+    cr_held: [2]f64 = .{ 0, 0 },
+    cr_pre: [2][2]Lp2 = @splat(@splat(.{})),
+    cr_post: [2][2]Lp2 = @splat(@splat(.{})),
+    // liquid
+    lq: [2][]f32 = .{ &.{}, &.{} },
+    lq_mask: u64 = 0,
+    lq_n: u64 = 0,
+    lq_wet: [2]f64 = .{ 0, 0 },
+    lq_v: [2]smooth.OnePole,
+    lq_ap: [2][phaser_stages]f64 = @splat(@splat(0)),
+    // pitch
+    pt: [2][]f32 = .{ &.{}, &.{} },
+    pt_mask: u64 = 0,
+    pt_n: u64 = 0,
+    pt_phase: f64 = 0,
+    pt_st: smooth.OnePole,
+    // noise
+    nz_lp: [2]f64 = .{ 0, 0 },
+    nz_env: f64 = 0,
+
+    /// Before/after scope (UI, R16 B4): peak |input| and |output| per bin of the current module's
+    /// cycle, the latest pass. Written by the audio thread only (atomic f32 bits), read by the UI.
+    scope: [2][scope_bins]u32 = @splat(@splat(0)),
+    sc_bin: usize = scope_bins,
+    sc_peak: [2]f32 = .{ 0, 0 },
+
     /// Allocates the time-remap ring for windows up to `max_window_seconds` (4 bars at 60 BPM
     /// = 16 s ≈ 6 MB stereo at 48 kHz). 0 disables time-remap (it then passes audio through).
+    /// The liquid and pitch modules' short delay lines are always allocated (≈ 0.3 MB at 48 kHz).
     pub fn prepare(gpa: std.mem.Allocator, sample_rate: f64, max_window_seconds: f64) !Shaper {
         var s: Shaper = .{
             .fs = sample_rate,
             .ramp = smooth.LinearRamp.init(5, sample_rate, 1),
             .xf_len = smooth.LinearRamp.samplesFor(2, sample_rate),
             .cut = smooth.OnePole.init(cutoff_tau_ms, sample_rate, 1),
+            .lq_v = @splat(smooth.OnePole.init(1, sample_rate, 0.5)),
+            .pt_st = smooth.OnePole.init(1, sample_rate, 0),
         };
+        errdefer s.deinit(gpa);
         if (max_window_seconds > 0) {
             const need: u64 = @intFromFloat(@ceil(max_window_seconds * sample_rate) + 16);
             const size = std.math.ceilPowerOfTwoAssert(u64, need);
-            const l = try gpa.alloc(f32, @intCast(size));
-            errdefer gpa.free(l);
-            const r = try gpa.alloc(f32, @intCast(size));
-            @memset(l, 0);
-            @memset(r, 0);
-            s.ring = .{ l, r };
+            s.ring[0] = try gpa.alloc(f32, @intCast(size));
+            s.ring[1] = try gpa.alloc(f32, @intCast(size));
+            @memset(s.ring[0], 0);
+            @memset(s.ring[1], 0);
             s.mask = size - 1;
             s.max_lookback = size - 8;
         }
+        const lqn = ringSize(sample_rate, liquid_max_s);
+        const ptn = ringSize(sample_rate, pitch_max_s);
+        for (0..2) |ch| {
+            s.lq[ch] = try gpa.alloc(f32, lqn);
+            @memset(s.lq[ch], 0);
+            s.pt[ch] = try gpa.alloc(f32, ptn);
+            @memset(s.pt[ch], 0);
+        }
+        s.lq_mask = lqn - 1;
+        s.pt_mask = ptn - 1;
         return s;
     }
 
     pub fn deinit(self: *Shaper, gpa: std.mem.Allocator) void {
-        if (self.ring[0].len > 0) {
-            gpa.free(self.ring[0]);
-            gpa.free(self.ring[1]);
+        if (self.ring[0].len > 0) gpa.free(self.ring[0]);
+        if (self.ring[1].len > 0) gpa.free(self.ring[1]);
+        for (&self.lq, &self.pt) |*a, *b| {
+            if (a.len > 0) gpa.free(a.*);
+            if (b.len > 0) gpa.free(b.*);
+            a.* = &.{};
+            b.* = &.{};
         }
         self.ring = .{ &.{}, &.{} };
     }
@@ -258,7 +448,7 @@ pub const Shaper = struct {
         self.filled = 0;
         self.head_valid = false;
         self.xf_active = false;
-        self.filter_live = false;
+        self.live = .initEmpty();
         self.expected_x = std.math.nan(f64);
     }
 
@@ -283,6 +473,7 @@ pub const Shaper = struct {
             self.filled = 0;
             self.head_valid = false;
             self.xf_active = false;
+            self.live = .initEmpty();
         }
         self.expected_x = x0 + @as(f64, @floatFromInt(left.len));
 
@@ -291,38 +482,61 @@ pub const Shaper = struct {
             // run until the ramp ends, then start a queued shape
             const ramping = self.ramp.active();
             const end = if (ramping) @min(left.len, k + self.ramp.remaining) else left.len;
-            const uses_filter = self.shape.target == .filter_cutoff or (ramping and self.old.target == .filter_cutoff);
-            const uses_time = self.shape.target == .time or (ramping and self.old.target == .time);
-            if (!uses_filter) self.filter_live = false;
-            if (!uses_time) {
+            var used: std.EnumSet(ShapeTarget) = .initOne(self.shape.target);
+            if (ramping) used.insert(self.old.target);
+            self.live = self.live.intersectWith(used);
+            if (!used.contains(.time)) {
                 self.head_valid = false;
                 self.xf_active = false;
             }
             const w_new = cycleLengthSig(&self.shape, bpm, self.fs, self.beats_per_bar);
             const w_old = cycleLengthSig(&self.old, bpm, self.fs, self.beats_per_bar);
+            const blend = ramping and blendable(&self.old, &self.shape);
             while (k < end) : (k += 1) {
                 const n = self.count;
                 self.writeRing(n, left[k], right[k]);
                 const x = x0 + @as(f64, @floatFromInt(k));
                 const in = [2]f64{ left[k], right[k] };
-                const c_new = control(&self.shape, x, w_new);
+                const yo: ?f64 = if (self.ext) |e| e[k] else null;
+                const c_new = control(&self.shape, x, w_new, self.fs, yo);
                 var out: [2]f64 = undefined;
                 if (!ramping) {
-                    out = self.apply(self.shape.target, c_new, n, in);
+                    out = self.apply(self.shape.target, c_new, n, x, in);
                 } else {
                     const r = self.ramp.next();
-                    const c_old = control(&self.old, x, w_old);
-                    if (self.old.target == self.shape.target) {
-                        const c = if (self.shape.target == .time) c_new else c_old + (c_new - c_old) * r;
-                        out = self.apply(self.shape.target, c, n, in);
+                    const c_old = control(&self.old, x, w_old, self.fs, yo);
+                    if (self.shape.target == .time and self.old.target == .time) {
+                        out = self.apply(.time, c_new, n, x, in);
+                    } else if (blend) {
+                        out = self.apply(self.shape.target, lerpCtl(c_old, c_new, r), n, x, in);
+                    } else if (self.old.target == self.shape.target) {
+                        // a mode / toggle change: dip to silence and back across the ramp
+                        var c = lerpCtl(c_old, c_new, r);
+                        const src = if (r < 0.5) c_old else c_new;
+                        for (P.moduleSpecs(self.shape.target), 0..) |sp, i| if (sp.scale == .choice or sp.scale == .toggle) {
+                            c.p[i] = src.p[i];
+                        };
+                        const o = self.apply(self.shape.target, c, n, x, in);
+                        const g = @abs(2 * r - 1);
+                        out = .{ o[0] * g, o[1] * g };
                     } else {
-                        const a = self.apply(self.old.target, c_old, n, in);
-                        const b = self.apply(self.shape.target, c_new, n, in);
+                        const a = self.apply(self.old.target, c_old, n, x, in);
+                        const b = self.apply(self.shape.target, c_new, n, x, in);
                         out = .{ a[0] + (b[0] - a[0]) * r, a[1] + (b[1] - a[1]) * r };
                     }
                 }
                 left[k] = @floatCast(out[0]);
                 right[k] = @floatCast(out[1]);
+                // scope: fold |in| / |out| peaks onto the cycle (one bin store per bin change)
+                const cyc = x / w_new + self.shape.phase;
+                const bin: usize = @min(scope_bins - 1, @as(usize, @intFromFloat((cyc - @floor(cyc)) * scope_bins)));
+                if (bin != self.sc_bin) {
+                    if (self.sc_bin < scope_bins) for (0..2) |j| @atomicStore(u32, &self.scope[j][self.sc_bin], @bitCast(self.sc_peak[j]), .monotonic);
+                    self.sc_bin = bin;
+                    self.sc_peak = .{ 0, 0 };
+                }
+                self.sc_peak[0] = @max(self.sc_peak[0], @as(f32, @floatCast(@max(@abs(in[0]), @abs(in[1])))));
+                self.sc_peak[1] = @max(self.sc_peak[1], @max(@abs(left[k]), @abs(right[k])));
             }
             if (ramping and !self.ramp.active()) {
                 self.old = self.shape;
@@ -335,6 +549,13 @@ pub const Shaper = struct {
         }
     }
 
+    /// The before/after scope (any thread): [0] = input peaks, [1] = output peaks per bin.
+    pub fn readScope(self: *const Shaper, out: *[2][scope_bins]f32) void {
+        for (0..2) |j| for (0..scope_bins) |i| {
+            out[j][i] = @bitCast(@atomicLoad(u32, &self.scope[j][i], .monotonic));
+        };
+    }
+
     inline fn writeRing(self: *Shaper, n: u64, l: f32, r: f32) void {
         if (self.ring[0].len > 0) {
             const i: usize = @intCast(n & self.mask);
@@ -345,38 +566,59 @@ pub const Shaper = struct {
         self.count = n + 1;
     }
 
-    /// Per-target control value at song-sample position x (see the file header).
-    fn control(s: *const Shape, x: f64, w: f64) f64 {
+    /// Per-target control at song-sample position x (see the file header).
+    pub fn control(s: *const Shape, x: f64, w: f64, fs: f64, yo: ?f64) Ctl {
         const cyc = x / w + s.phase;
         const p = cyc - @floor(cyc);
-        const y = evalCurve(s, p);
+        const y = yo orelse evalCurve(s, p);
         const depth: f64 = s.depth;
-        return switch (s.target) {
+        var o: Ctl = .{ .c = 0 };
+        for (&o.p, s.p) |*d, v| d.* = v;
+        o.c = switch (s.target) {
             .volume => volumeGain(y, depth),
             .pan => panValue(y, depth),
             .filter_cutoff => cutoffPos(y, depth),
-            .time => timeLookback(y, p, depth, w),
+            .time => blk: {
+                const fine = time_fine_ms[@min(@as(usize, @intFromFloat(@max(0, @round(s.p[0])))), 3)];
+                break :blk if (fine > 0) depth * (1 - y) * fine * 0.001 * fs else timeLookback(y, p, depth, w);
+            },
+            .width => widthFactor(y, depth, s.p[0]),
+            .drive, .crush, .noise => amount(y, depth),
+            .liquid => blk: {
+                const cr = p + 0.5 * @as(f64, s.p[3]);
+                o.c_r = liquidPos(if (yo != null) y else evalCurve(s, cr - @floor(cr)), depth);
+                break :blk liquidPos(y, depth);
+            },
+            .pitch => pitchSemis(y, depth, s.p[0], s.p[1] >= 0.5),
         };
+        return o;
     }
 
-    fn apply(self: *Shaper, t: ShapeTarget, c: f64, n: u64, in: [2]f64) [2]f64 {
+    fn apply(self: *Shaper, t: ShapeTarget, c: Ctl, n: u64, x: f64, in: [2]f64) [2]f64 {
+        const warm = self.live.contains(t);
+        self.live.insert(t);
         return switch (t) {
-            .volume => .{ in[0] * c, in[1] * c },
+            .volume => .{ in[0] * c.c, in[1] * c.c },
             .pan => blk: {
-                const g = panGains(c);
+                const g = panGains(c.c);
                 break :blk .{ in[0] * g[0], in[1] * g[1] };
             },
-            .filter_cutoff => self.filterSample(c, in),
-            .time => self.timeSample(c, n, in),
+            .filter_cutoff => self.filterSample(c.c, in, warm),
+            .time => self.timeSample(c.c, n, in),
+            .width => widthSample(c, in),
+            .drive => driveSample(c, in),
+            .crush => self.crushSample(c, in, warm),
+            .liquid => self.liquidSample(c, in, warm),
+            .pitch => self.pitchSample(c, in, warm),
+            .noise => self.noiseSample(c, x, in, warm),
         };
     }
 
-    fn filterSample(self: *Shaper, v_target: f64, in: [2]f64) [2]f64 {
-        if (!self.filter_live) {
+    fn filterSample(self: *Shaper, v_target: f64, in: [2]f64, warm: bool) [2]f64 {
+        if (!warm) {
             self.ic1 = .{ 0, 0 };
             self.ic2 = .{ 0, 0 };
             self.cut.snap(v_target);
-            self.filter_live = true;
         }
         self.cut.set(v_target);
         const v = self.cut.next();
@@ -443,6 +685,176 @@ pub const Shaper = struct {
         const c2 = y[0] - 2.5 * y[1] + 2 * y[2] - 0.5 * y[3];
         const c3 = 0.5 * (y[3] - y[0]) + 1.5 * (y[1] - y[2]);
         return ((c3 * f + c2) * f + c1) * f + y[1];
+    }
+
+    // ---- Shaper modules (D62)
+
+    /// Width: M/S, only the side is scaled (mono compatible), then the output trim.
+    pub fn widthSample(c: Ctl, in: [2]f64) [2]f64 {
+        const m = 0.5 * (in[0] + in[1]);
+        const s = 0.5 * (in[0] - in[1]) * c.c;
+        const g = if (c.p[1] == 0) 1 else dbLin(c.p[1]);
+        return .{ (m + s) * g, (m - s) * g };
+    }
+
+    /// Drive: the saturator's waveshaper curves (`sat.shape`, no oversampling: zero latency),
+    /// drive = amount·Drive dB, wet = Mix·min(1, 8·amount) so amount 0 is bit-exact dry.
+    pub fn driveSample(c: Ctl, in: [2]f64) [2]f64 {
+        const a = c.c;
+        if (a <= 0) return in;
+        const g = dbLin(a * c.p[0]);
+        const og = dbLin(c.p[2]);
+        const curve: sat.Curve = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(c.p[1]), 0, 3))));
+        const k = c.p[3] * @min(1, 8 * a);
+        var out: [2]f64 = undefined;
+        inline for (0..2) |ch| out[ch] = in[ch] + k * (sat.shape(curve, in[ch] * g) * og - in[ch]);
+        return out;
+    }
+
+    /// Crush: bit depth 24 → Bits and hold factor 1 → Downsample (geometric) with the amount;
+    /// anti-alias = 4-pole low-pass at the held rate's Nyquist before the hold and after it,
+    /// faded in over the first ×2 of reduction so amount 0 stays bit-exact dry.
+    fn crushSample(self: *Shaper, c: Ctl, in: [2]f64, warm: bool) [2]f64 {
+        if (!warm) {
+            self.cr_phase = 1;
+            self.cr_pre = @splat(@splat(.{}));
+            self.cr_post = @splat(@splat(.{}));
+        }
+        const a = c.c;
+        const bits = crushBits(a, c.p[0]);
+        const f = crushFactor(a, c.p[1]);
+        const aa = c.p[2] >= 0.5;
+        const kf = std.math.clamp(f - 1, 0, 1);
+        const g = if (aa) @tan(std.math.pi * @min(0.45, 0.45 / f)) else 0;
+        var xf = in;
+        if (aa) inline for (0..2) |ch| {
+            var y = in[ch];
+            for (&self.cr_pre[ch], butter4_k) |*st, kk| y = st.tick(y, g, kk);
+            xf[ch] = in[ch] + kf * (y - in[ch]);
+        };
+        if (self.cr_phase >= 1) {
+            self.cr_held = xf;
+            self.cr_phase -= 1;
+        }
+        self.cr_phase += 1 / f;
+        var out: [2]f64 = undefined;
+        inline for (0..2) |ch| {
+            var w = quantize(self.cr_held[ch], bits);
+            if (aa) {
+                var y = w;
+                for (&self.cr_post[ch], butter4_k) |*st, kk| y = st.tick(y, g, kk);
+                w += kf * (y - w);
+            }
+            out[ch] = in[ch] + c.p[3] * (w - in[ch]);
+        }
+        return out;
+    }
+
+    /// Liquid: chorus / flanger (modulated delay with feedback, linear reads) or a 6-stage
+    /// phaser; the sweep position is smoothed (1 ms) per channel; right channel follows the
+    /// curve `Spread`·½ cycle later.
+    fn liquidSample(self: *Shaper, c: Ctl, in: [2]f64, warm: bool) [2]f64 {
+        if (!warm) {
+            @memset(self.lq[0], 0);
+            @memset(self.lq[1], 0);
+            self.lq_wet = .{ 0, 0 };
+            self.lq_ap = @splat(@splat(0));
+            self.lq_v[0].snap(c.c);
+            self.lq_v[1].snap(c.c_r);
+        }
+        const mode: usize = @intFromFloat(std.math.clamp(@round(c.p[0]), 0, 2));
+        const fb = c.p[1];
+        const mix = c.p[2];
+        const tgt = [2]f64{ c.c, c.c_r };
+        var out: [2]f64 = undefined;
+        const n = self.lq_n;
+        inline for (0..2) |ch| {
+            self.lq_v[ch].set(tgt[ch]);
+            const v = self.lq_v[ch].next();
+            const val = liquidValue(mode, v);
+            var wet: f64 = undefined;
+            if (mode < 2) {
+                const d = val * 0.001 * self.fs;
+                wet = ringLinear(self.lq[ch], self.lq_mask, @as(f64, @floatFromInt(n)) - d);
+                self.lq[ch][@intCast(n & self.lq_mask)] = @floatCast(in[ch] + fb * wet);
+            } else {
+                const t = @tan(std.math.pi * @min(val, 0.45 * self.fs) / self.fs);
+                const ap = (t - 1) / (t + 1);
+                var u = in[ch] + fb * self.lq_wet[ch];
+                for (&self.lq_ap[ch]) |*z| {
+                    const y = ap * u + z.*;
+                    z.* = u - ap * y;
+                    u = y;
+                }
+                wet = u;
+            }
+            self.lq_wet[ch] = wet;
+            out[ch] = in[ch] + mix * (wet - in[ch]);
+        }
+        self.lq_n = n + 1;
+        return out;
+    }
+
+    /// Pitch: dual-head delay-line shifter (two read heads ½ grain apart, sin²/cos² windows,
+    /// cubic reads; polyphonic, zero latency). Semitones smoothed over 1 ms; below ½ st the
+    /// shifted signal fades toward dry, so the rest position is bit-exact dry.
+    fn pitchSample(self: *Shaper, c: Ctl, in: [2]f64, warm: bool) [2]f64 {
+        if (!warm) {
+            @memset(self.pt[0], 0);
+            @memset(self.pt[1], 0);
+            self.pt_n = 0;
+            self.pt_phase = 0;
+            self.pt_st.snap(c.c);
+        }
+        self.pt_st.set(c.c);
+        const st = self.pt_st.next();
+        const n = self.pt_n;
+        inline for (0..2) |ch| self.pt[ch][@intCast(n & self.pt_mask)] = @floatCast(in[ch]);
+        self.pt_n = n + 1;
+        const e = @min(1, @abs(st) * 2) * c.p[3];
+        if (e <= 0) return in;
+        const ratio = std.math.pow(f64, 2, st / 12);
+        const grain = std.math.clamp(c.p[2], 20, 100) * 0.001 * self.fs;
+        self.pt_phase += (1 - ratio) / grain;
+        self.pt_phase -= @floor(self.pt_phase);
+        const ph2 = self.pt_phase + 0.5 - @floor(self.pt_phase + 0.5);
+        const nf: f64 = @floatFromInt(n);
+        const have: f64 = @floatFromInt(@min(n, self.pt_mask - 4));
+        const r1 = nf - @min(pitch_d0 + self.pt_phase * grain, have);
+        const r2 = nf - @min(pitch_d0 + ph2 * grain, have);
+        const s1 = @sin(std.math.pi * self.pt_phase);
+        const g1 = s1 * s1;
+        var out: [2]f64 = undefined;
+        inline for (0..2) |ch| {
+            const y = g1 * ringCubic(self.pt[ch], self.pt_mask, r1) + (1 - g1) * ringCubic(self.pt[ch], self.pt_mask, r2);
+            out[ch] = in[ch] + e * (y - in[ch]);
+        }
+        return out;
+    }
+
+    /// Noise: song-position white noise (`noiseAt`), Colour = one-pole low-pass (RMS kept),
+    /// Stereo blends mono → independent, Follow scales it by the input envelope (10 ms).
+    fn noiseSample(self: *Shaper, c: Ctl, x: f64, in: [2]f64, warm: bool) [2]f64 {
+        if (!warm) {
+            self.nz_lp = .{ 0, 0 };
+            self.nz_env = 0;
+        }
+        const env_a = @exp(-1.0 / (0.01 * self.fs));
+        self.nz_env = @max(@abs(in[0]), @abs(in[1])) + env_a * (self.nz_env - @max(@abs(in[0]), @abs(in[1])));
+        const level = c.c * dbLin(c.p[0]) * (1 + c.p[3] * (@min(1, self.nz_env * 4) - 1));
+        if (level <= 0) return in;
+        const xi: i64 = @intFromFloat(@floor(x));
+        const wl = noiseAt(xi, 0);
+        const wr = wl + c.p[2] * (noiseAt(xi, 1) - wl);
+        const al = std.math.clamp(c.p[1], 0, 1) * 0.95;
+        const norm = 1 / @sqrt((1 - al) / (1 + al));
+        var out: [2]f64 = undefined;
+        inline for (0..2) |ch| {
+            const w = if (ch == 0) wl else wr;
+            self.nz_lp[ch] = (1 - al) * w + al * self.nz_lp[ch];
+            out[ch] = in[ch] + level * self.nz_lp[ch] * norm;
+        }
+        return out;
     }
 };
 
@@ -875,4 +1287,399 @@ test "seek resets time-remap history; queued shape applies after the ramp" {
     }
     try testing.expectEqual(@as(f32, 0.25), l[511]);
     try testing.expect(!sh.has_pending);
+}
+
+// ---------------------------------------------------------------- Shaper modules (D62) tests
+
+fn mkMod(target: ShapeTarget, rate: ShapeRate, depth: f32, pts: []const core.project.ShapePoint, p: [P.module_params]f32) Shape {
+    var s: Shape = .{ .target = target, .rate = rate, .depth = depth, .n = @intCast(pts.len), .p = p };
+    for (pts, 0..) |pt, i| s.points[i] = pt;
+    std.debug.assert(s.valid());
+    return s;
+}
+
+fn flatPts(y: f32) [2]core.project.ShapePoint {
+    return .{ .{ .x = 0, .y = y }, .{ .x = 1, .y = y } };
+}
+
+/// Run `s` over noise in uneven engine-style blocks; returns (in, out) copies.
+fn runModule(s: *const Shape, comptime N: usize, seed: u64, out_l: *[N]f32, out_r: *[N]f32) !void {
+    const gpa = testing.allocator;
+    var sh = try Shaper.prepare(gpa, fs_t, 1);
+    defer sh.deinit(gpa);
+    sh.setShape(s);
+    noise(out_l, seed);
+    noise(out_r, seed + 1);
+    render(&sh, 0, out_l, out_r);
+}
+
+fn goertzelDb(x: []const f32, hz: f64) f64 {
+    const w = 2 * std.math.pi * hz / fs_t;
+    const cw = 2 * @cos(w);
+    var s1: f64 = 0;
+    var s2: f64 = 0;
+    for (x) |v| {
+        const s0 = v + cw * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    const pw = s1 * s1 + s2 * s2 - cw * s1 * s2;
+    return 10 * std.math.log10(pw / @as(f64, @floatFromInt(x.len * x.len)) + 1e-300);
+}
+
+test "module specs: forTarget rests flat, defaults are valid, specs line up with the kernel" {
+    inline for (@typeInfo(ShapeTarget).@"enum".fields) |f| {
+        const t: ShapeTarget = @enumFromInt(f.value);
+        const s = Shape.forTarget(t);
+        try testing.expect(s.valid());
+        try testing.expect(P.moduleSpecs(t).len <= P.module_params);
+    }
+}
+
+test "every module at rest (flat default) is bit-exact dry, in any block split" {
+    const N = 20_000;
+    inline for (@typeInfo(ShapeTarget).@"enum".fields) |f| {
+        const t: ShapeTarget = @enumFromInt(f.value);
+        // a 20 kHz low-pass is not a wire; liquid colours at any sweep position (Mix sets it)
+        if (t == .filter_cutoff or t == .liquid) continue;
+        const s = Shape.forTarget(t);
+        var l: [N]f32 = undefined;
+        var r: [N]f32 = undefined;
+        try runModule(&s, N, 21, &l, &r);
+        var il: [N]f32 = undefined;
+        var ir: [N]f32 = undefined;
+        noise(&il, 21);
+        noise(&ir, 22);
+        if (!std.mem.eql(f32, &il, &l) or !std.mem.eql(f32, &ir, &r)) {
+            std.debug.print("module {s} is not transparent at rest\n", .{@tagName(t)});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "width golden: M/S side scaling + trim vs analytic, -120 dBFS; y 0 is mono" {
+    const N = 30_000;
+    const s = mkMod(.width, .eighth, 0.8, &bendy, .{ 3, 3, 0, 0 });
+    var l: [N]f32 = undefined;
+    var r: [N]f32 = undefined;
+    try runModule(&s, N, 31, &l, &r);
+    var il: [N]f32 = undefined;
+    var ir: [N]f32 = undefined;
+    noise(&il, 31);
+    noise(&ir, 32);
+    var ref_l: [N]f64 = undefined;
+    var ref_r: [N]f64 = undefined;
+    const g = std.math.pow(f64, 10, 3.0 / 20.0);
+    for (0..N) |n| {
+        const q = refShape(&s, @floatFromInt(n), 12_000);
+        const u = 2 * q.y - 1;
+        const tw = if (u < 0) 1 + u else 1 + 2 * u; // max 3
+        const w = 1 + 0.8 * (tw - 1);
+        const m = 0.5 * (@as(f64, il[n]) + ir[n]);
+        const sd = 0.5 * (@as(f64, il[n]) - ir[n]);
+        ref_l[n] = (m + w * sd) * g;
+        ref_r[n] = (m - w * sd) * g;
+    }
+    try testing.expect(nullDb(&l, &ref_l) <= -120);
+    try testing.expect(nullDb(&r, &ref_r) <= -120);
+    // y = 0, depth 1: both channels equal (mono)
+    const mono = mkMod(.width, .quarter, 1, &flatPts(0), .{ 2, 0, 0, 0 });
+    try runModule(&mono, N, 33, &l, &r);
+    for (l, r) |a, b| try testing.expectApproxEqAbs(a, b, 1e-7);
+}
+
+test "drive golden: sat curves x amount vs analytic, -120 dBFS" {
+    const N = 20_000;
+    for ([_]f32{ 0, 1, 2, 3 }) |curve| {
+        const s = mkMod(.drive, .quarter, 0.9, &bendy, .{ 24, curve, -3, 0.8 });
+        var l: [N]f32 = undefined;
+        var r: [N]f32 = undefined;
+        try runModule(&s, N, 41, &l, &r);
+        var il: [N]f32 = undefined;
+        var ir: [N]f32 = undefined;
+        noise(&il, 41);
+        noise(&ir, 42);
+        var ref: [2][N]f64 = undefined;
+        for (0..N) |n| {
+            const q = refShape(&s, @floatFromInt(n), 24_000);
+            const a = 0.9 * q.y;
+            const g = std.math.pow(f64, 10, a * 24 / 20);
+            const og = std.math.pow(f64, 10, -3.0 / 20.0);
+            const k = 0.8 * @min(1, 8 * a);
+            const c: sat.Curve = @enumFromInt(@as(u8, @intFromFloat(curve)));
+            for ([_][]const f32{ &il, &ir }, 0..) |in, ch| {
+                const x: f64 = in[n];
+                ref[ch][n] = if (a <= 0) x else x + k * (sat.shape(c, x * g) * og - x);
+            }
+        }
+        try testing.expect(nullDb(&l, &ref[0]) <= -120);
+        try testing.expect(nullDb(&r, &ref[1]) <= -120);
+    }
+}
+
+test "crush golden: bit depth exact, hold exact, anti-alias rejects the fold-down" {
+    const N = 12_000;
+    // full amount, 4 bits, no downsampling: round(x·8)/8
+    {
+        const s = mkMod(.crush, .quarter, 1, &flatPts(1), .{ 4, 1, 0, 1 });
+        var l: [N]f32 = undefined;
+        var r: [N]f32 = undefined;
+        try runModule(&s, N, 51, &l, &r);
+        var il: [N]f32 = undefined;
+        noise(&il, 51);
+        for (l, il) |o, x| try testing.expectEqual(@as(f32, @floatCast(@round(@as(f64, x) * 8) / 8)), o);
+    }
+    // full amount, 16 bits, hold ×4 without anti-alias: x[4⌊n/4⌋] quantised to 16 bits
+    {
+        const s = mkMod(.crush, .quarter, 1, &flatPts(1), .{ 16, 4, 0, 1 });
+        var l: [N]f32 = undefined;
+        var r: [N]f32 = undefined;
+        try runModule(&s, N, 52, &l, &r);
+        var il: [N]f32 = undefined;
+        noise(&il, 52);
+        for (l, 0..) |o, n| {
+            const h: f64 = il[n - n % 4];
+            try testing.expectEqual(@as(f32, @floatCast(@round(h * 32768) / 32768)), o);
+        }
+    }
+    // a 14 kHz sine held ×8 (6 kHz) folds to 2 kHz; the anti-alias filter removes most of it
+    {
+        var alias: [2]f64 = undefined;
+        for ([_]f32{ 0, 1 }, 0..) |aa, i| {
+            const gpa = testing.allocator;
+            var sh = try Shaper.prepare(gpa, fs_t, 0);
+            defer sh.deinit(gpa);
+            const s = mkMod(.crush, .quarter, 1, &flatPts(1), .{ 16, 8, aa, 1 });
+            sh.setShape(&s);
+            var l: [N]f32 = undefined;
+            var r: [N]f32 = undefined;
+            for (&l, &r, 0..) |*a, *b, n| {
+                a.* = @floatCast(0.5 * @sin(2 * std.math.pi * 14_000 * @as(f64, @floatFromInt(n)) / fs_t));
+                b.* = a.*;
+            }
+            sh.processAtSample(0, bpm_t, &l, &r);
+            alias[i] = goertzelDb(l[2000..], 2000);
+        }
+        std.debug.print("[shaper crush] 14 kHz held x8: 2 kHz alias {d:.1} dB → {d:.1} dB with anti-alias\n", .{ alias[0], alias[1] });
+        try testing.expect(alias[1] < alias[0] - 30);
+    }
+}
+
+test "liquid golden: static flanger (feedback, mix) and phaser vs reference, -120 dBFS" {
+    const N = 20_000;
+    for ([_]f32{ 1, 2, 0 }) |mode| {
+        const s = mkMod(.liquid, .quarter, 0.7, &flatPts(0.8), .{ mode, 0.6, 0.5, 0 });
+        var l: [N]f32 = undefined;
+        var r: [N]f32 = undefined;
+        try runModule(&s, N, 61, &l, &r);
+        var il: [N]f32 = undefined;
+        var ir: [N]f32 = undefined;
+        noise(&il, 61);
+        noise(&ir, 62);
+        const v = 0.5 + @as(f64, @as(f32, 0.7)) * (@as(f64, @as(f32, 0.8)) - 0.5);
+        const m: usize = @intFromFloat(mode);
+        const val = liquidValue(m, v);
+        var ref: [2][N]f64 = undefined;
+        for ([_][]const f32{ &il, &ir }, 0..) |in, ch| {
+            var buf: [N]f64 = undefined;
+            var ap: [phaser_stages]f64 = @splat(0);
+            var last: f64 = 0;
+            for (0..N) |n| {
+                const x: f64 = in[n];
+                var wet: f64 = undefined;
+                if (m < 2) {
+                    const pos = @as(f64, @floatFromInt(n)) - val * 0.001 * fs_t;
+                    const fl0 = @floor(pos);
+                    const fr = pos - fl0;
+                    const k: i64 = @intFromFloat(fl0);
+                    const a = if (k >= 0) buf[@intCast(k)] else 0;
+                    const b = if (k + 1 >= 0) buf[@intCast(k + 1)] else 0;
+                    wet = a + (b - a) * fr;
+                    buf[n] = @as(f64, @as(f32, @floatCast(x + 0.6 * wet)));
+                } else {
+                    const t = @tan(std.math.pi * val / fs_t);
+                    const c = (t - 1) / (t + 1);
+                    var u = x + 0.6 * last;
+                    for (&ap) |*z| {
+                        const y = c * u + z.*;
+                        z.* = u - c * y;
+                        u = y;
+                    }
+                    wet = u;
+                }
+                last = wet;
+                ref[ch][n] = x + 0.5 * (wet - x);
+            }
+        }
+        try testing.expect(nullDb(&l, &ref[0]) <= -120);
+        try testing.expect(nullDb(&r, &ref[1]) <= -120);
+    }
+}
+
+test "pitch: +12 / -12 st moves a sine an octave; snap rounds; rest is dry" {
+    const N = 24_000;
+    for ([_]struct { y: f32, hz: f64 }{ .{ .y = 1, .hz = 880 }, .{ .y = 0, .hz = 220 } }) |cs| {
+        const gpa = testing.allocator;
+        var sh = try Shaper.prepare(gpa, fs_t, 0);
+        defer sh.deinit(gpa);
+        const s = mkMod(.pitch, .quarter, 1, &flatPts(cs.y), .{ 12, 1, 50, 1 });
+        sh.setShape(&s);
+        var l: [N]f32 = undefined;
+        var r: [N]f32 = undefined;
+        for (&l, &r, 0..) |*a, *b, n| {
+            a.* = @floatCast(0.5 * @sin(2 * std.math.pi * 440 * @as(f64, @floatFromInt(n)) / fs_t));
+            b.* = a.*;
+        }
+        sh.processAtSample(0, bpm_t, &l, &r);
+        const want = goertzelDb(l[6000..], cs.hz);
+        const orig = goertzelDb(l[6000..], 440);
+        std.debug.print("[shaper pitch] 440 Hz → {d:.0} Hz: {d:.1} dB vs 440 Hz left {d:.1} dB\n", .{ cs.hz, want, orig });
+        try testing.expect(want > orig + 20);
+    }
+    try testing.expectEqual(@as(f64, 5), pitchSemis(0.7, 1, 12, true)); // 4.8 → 5
+    try testing.expectApproxEqAbs(@as(f64, 4.8), pitchSemis(0.7, 1, 12, false), 1e-12);
+}
+
+test "noise: song-position noise, level x amount; a render from any start matches" {
+    const N = 10_000;
+    const s = mkMod(.noise, .quarter, 1, &flatPts(0.5), .{ -6, 0, 1, 0 });
+    const gpa = testing.allocator;
+    var a = try Shaper.prepare(gpa, fs_t, 0);
+    defer a.deinit(gpa);
+    var b = try Shaper.prepare(gpa, fs_t, 0);
+    defer b.deinit(gpa);
+    a.setShape(&s);
+    b.setShape(&s);
+    var l: [N]f32 = @splat(0);
+    var r: [N]f32 = @splat(0);
+    a.processAtSample(0, bpm_t, &l, &r);
+    const lvl = 0.5 * std.math.pow(f64, 10, -6.0 / 20.0);
+    for (l, r, 0..) |x, y, n| {
+        try testing.expectEqual(@as(f32, @floatCast(lvl * noiseAt(@intCast(n), 0))), x);
+        try testing.expectEqual(@as(f32, @floatCast(lvl * noiseAt(@intCast(n), 1))), y);
+    }
+    var l2: [N - 3000]f32 = @splat(0);
+    var r2: [N - 3000]f32 = @splat(0);
+    b.processAtSample(3000, bpm_t, &l2, &r2);
+    try testing.expectEqualSlices(f32, l[3000..], &l2);
+    // noise is roughly uniform: mean ≈ 0, rms ≈ 1/√3
+    var sum: f64 = 0;
+    var sq: f64 = 0;
+    for (0..100_000) |i| {
+        const v = noiseAt(@intCast(i), 0);
+        sum += v;
+        sq += v * v;
+    }
+    try testing.expectApproxEqAbs(@as(f64, 0), sum / 100_000, 0.01);
+    try testing.expectApproxEqAbs(@as(f64, 1.0 / 3.0), sq / 100_000, 0.01);
+}
+
+test "time module fine range: a flat curve is a fixed lookback (10 ms = 480 samples)" {
+    const N = 5_000;
+    const s = mkMod(.time, .quarter, 1, &flatPts(0.5), .{ 2, 0, 0, 0 });
+    var l: [N]f32 = undefined;
+    var r: [N]f32 = undefined;
+    try runModule(&s, N, 71, &l, &r);
+    var il: [N]f32 = undefined;
+    noise(&il, 71);
+    for (l[240..], 240..) |o, n| try testing.expectEqual(il[n - 240], o);
+}
+
+test "offline == realtime: every module renders the same in one block and in uneven blocks" {
+    const N = 30_000;
+    inline for (@typeInfo(ShapeTarget).@"enum".fields) |f| {
+        const t: ShapeTarget = @enumFromInt(f.value);
+        var s = Shape.forTarget(t);
+        s.n = bendy.len;
+        for (bendy, 0..) |pt, i| s.points[i] = pt;
+        s.depth = 0.9;
+        s.rate = .eighth;
+        const gpa = testing.allocator;
+        var a = try Shaper.prepare(gpa, fs_t, 1);
+        defer a.deinit(gpa);
+        var b = try Shaper.prepare(gpa, fs_t, 1);
+        defer b.deinit(gpa);
+        a.setShape(&s);
+        b.setShape(&s);
+        var l1: [N]f32 = undefined;
+        var r1: [N]f32 = undefined;
+        noise(&l1, 81);
+        noise(&r1, 82);
+        var l2 = l1;
+        var r2 = r1;
+        a.processAtSample(0, bpm_t, &l1, &r1);
+        render(&b, 0, &l2, &r2);
+        if (!std.mem.eql(f32, &l1, &l2) or !std.mem.eql(f32, &r1, &r2)) {
+            std.debug.print("module {s}: block split changes the output\n", .{@tagName(t)});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "module changes mid-block stay click-free (blend, mode dip, kind crossfade)" {
+    const sine_d = 2 * std.math.pi * 200 / fs_t * 0.5;
+    const liq = mkMod(.liquid, .quarter, 1, &flatPts(0.5), .{ 1, 0.5, 0.5, 0.5 });
+    var liq_ph = liq;
+    liq_ph.p[0] = 2; // flanger → phaser: dip
+    var liq_fb = liq;
+    liq_fb.p[1] = -0.5; // feedback only: blend
+    const crush = mkMod(.crush, .quarter, 1, &flatPts(0.6), .{ 6, 4, 1, 1 });
+    const width = mkMod(.width, .quarter, 1, &flatPts(0.9), .{ 2, 0, 0, 0 });
+    const pitch = mkMod(.pitch, .quarter, 1, &flatPts(0.75), .{ 12, 1, 50, 1 });
+    const drive = mkMod(.drive, .quarter, 1, &flatPts(0.7), .{ 18, 0, 0, 1 });
+    // bound: the louder of the two settings' own steady-state max step, + 20 %
+    const pairs = [_][2]Shape{ .{ liq, liq_ph }, .{ liq, liq_fb }, .{ Shape.forTarget(.volume), drive }, .{ width, Shape.forTarget(.width) }, .{ Shape.forTarget(.pitch), pitch }, .{ Shape.forTarget(.volume), crush } };
+    for (pairs) |pr| {
+        const s0 = try runChange(.{ .from = pr[0], .to = pr[0], .sine = true, .bound = 0 }, 5);
+        const s1 = try runChange(.{ .from = pr[1], .to = pr[1], .sine = true, .bound = 0 }, 5);
+        const bound = @max(@max(s0, s1), sine_d) * 1.2 + 0.002;
+        const d = try runChange(.{ .from = pr[0], .to = pr[1], .sine = true, .bound = bound }, 5);
+        if (d > bound) std.debug.print("change {s}->{s}: max delta {d:.5} > {d:.5}\n", .{ @tagName(pr[0].target), @tagName(pr[1].target), d, bound });
+        try testing.expect(d <= bound);
+    }
+}
+
+test "D63 curve input: an external curve replaces the points, sample for sample" {
+    const N = 4096;
+    const gpa = testing.allocator;
+    var sh = try Shaper.prepare(gpa, fs_t, 0);
+    defer sh.deinit(gpa);
+    const s = mkShape(.volume, .quarter, 1, 0, &bendy);
+    sh.setShape(&s);
+    var ext: [N]f32 = undefined;
+    for (&ext, 0..) |*e, n| e.* = @floatCast(0.5 + 0.5 * @sin(@as(f64, @floatFromInt(n)) * 0.01));
+    var l: [N]f32 = @splat(0.5);
+    var r: [N]f32 = @splat(0.5);
+    sh.ext = &ext;
+    sh.processAtSample(0, bpm_t, &l, &r);
+    sh.ext = null;
+    for (l, ext) |o, e| try testing.expectEqual(@as(f32, @floatCast(0.5 * @as(f64, e))), o);
+}
+
+test "D63 CPU per shaper node (informative; -Doptimize=ReleaseFast for real numbers)" {
+    const n = 512;
+    const secs = 1;
+    var l: [n]f32 = undefined;
+    var r: [n]f32 = undefined;
+    inline for (@typeInfo(ShapeTarget).@"enum".fields) |f| {
+        const gpa = testing.allocator;
+        var sh = try Shaper.prepare(gpa, fs_t, 1);
+        defer sh.deinit(gpa);
+        var s = Shape.forTarget(@enumFromInt(f.value));
+        s.n = bendy.len;
+        for (bendy, 0..) |pt, i| s.points[i] = pt;
+        s.rate = .eighth;
+        sh.setShape(&s);
+        const t0 = std.Io.Clock.awake.now(testing.io);
+        var blk: usize = 0;
+        while (blk < secs * 48_000 / n) : (blk += 1) {
+            for (&l, &r, 0..) |*a, *b, i| {
+                a.* = @floatCast(0.5 * @sin(@as(f64, @floatFromInt(blk * n + i)) * 0.05));
+                b.* = a.*;
+            }
+            sh.processAtSample(@floatFromInt(blk * n), bpm_t, &l, &r);
+        }
+        const ns: u64 = @intCast(t0.durationTo(std.Io.Clock.awake.now(testing.io)).nanoseconds);
+        std.debug.print("[shaper cpu] {s}: {d:.2} % of one core (stereo, 48 kHz)\n", .{ f.name, @as(f64, @floatFromInt(ns)) / 1e9 / secs * 100 });
+    }
 }

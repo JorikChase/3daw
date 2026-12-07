@@ -301,6 +301,14 @@ pub const ShapeEval = struct {
     call: *const fn (ctx: ?*anyopaque, shape: *const core.project.Shape, u: f32) f32,
 };
 
+/// D62: a shaper module's before/after scope from the engine (peaks folded over one cycle).
+pub const shaper_scope_bins = 64;
+pub const ShaperScope = struct {
+    ctx: ?*anyopaque = null,
+    /// [0] = input peaks, [1] = output peaks; false when the module has no running state.
+    read: *const fn (ctx: ?*anyopaque, id: core.Id, out: *[2][shaper_scope_bins]f32) bool,
+};
+
 /// One mip level of a media summary (layout of `io.summary.Level`).
 pub const SummaryLevel = struct {
     /// 2 per slice: peak | rms<<8 | centroid<<16, low | mid<<8 | high<<16.
@@ -341,4 +349,5 @@ pub const Options = struct {
     plugin_params: ?PluginParams = null,
     shape_eval: ?ShapeEval = null,
     param_info: ?ParamInfo = null,
+    shaper_scope: ?ShaperScope = null,
 };

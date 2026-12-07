@@ -147,6 +147,30 @@ const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
     .{ .goodizer, "Sound-goodizer", "one knob: multiband + saturation + air + limiter", "Sound-goodizer goodizer device one knob loud macro master" },
 };
 
+// ---- Shaper modules (D62): "Shaper: Time", "Shaper: Crush" … in the device section. Running one
+// adds the module to the selected shaper device (else the track's last shaper device, else a new
+// shaper device whose first module is that kind). Keys: `shaper_module_key + ShapeTarget`.
+pub const shaper_module_key: u64 = 100;
+/// D63: "Curve: <preset>" keys (`curve_preset_key + preset index`); applied to the selected shape
+/// (module / lane), else the first module of the track's shaper device.
+pub const curve_preset_key: u64 = 200;
+const shaper_module_detail = [_][]const u8{
+    "shaper module: volume (gate, tremolo, sidechain-style pumping)",
+    "shaper module: pan (auto-pan)",
+    "shaper module: filter cutoff sweep",
+    "shaper module: time (stutter, reverse, tape stop; fine range for wow / vibrato)",
+    "shaper module: stereo width (side only, mono-safe)",
+    "shaper module: drive (saturator curves)",
+    "shaper module: crush (bit depth + sample-rate, anti-aliased option)",
+    "shaper module: liquid (chorus / flanger / phaser)",
+    "shaper module: pitch (shaped transposition)",
+    "shaper module: noise (shaped noise layer)",
+};
+
+fn shaperModuleTitle(a: std.mem.Allocator, k: core.project.ShapeTarget) []const u8 {
+    return std.fmt.allocPrint(a, "Shaper: {s}", .{core.project.moduleName(k)}) catch "Shaper";
+}
+
 /// Every typed word appears in `hay` (case-insensitive). Empty text matches everything.
 pub fn matches(text: []const u8, hay: []const u8) bool {
     var it = std.mem.tokenizeAny(u8, text, " \t");
@@ -252,6 +276,18 @@ pub const Palette = struct {
                 if (!matches(text, d[3])) continue;
                 sink.add(.{ .section = .device, .key = @intFromEnum(d[0]), .title = d[1], .detail = d[2], .score = @max(score(text, d[1]), 0.3) });
             }
+            inline for (@typeInfo(core.project.ShapeTarget).@"enum".fields) |fd| {
+                const kind: core.project.ShapeTarget = @enumFromInt(fd.value);
+                const title = shaperModuleTitle(a, kind);
+                const hay = std.fmt.allocPrint(a, "{s} {s} shaper module {s}", .{ title, shaper_module_detail[fd.value], fd.name }) catch title;
+                if (matches(text, hay)) sink.add(.{ .section = .device, .key = shaper_module_key + fd.value, .title = title, .detail = shaper_module_detail[fd.value], .score = @max(score(text, title), 0.25) });
+            }
+            if (text.len > 0) for (core.project.curve_presets, 0..) |cp, i| {
+                const title = std.fmt.allocPrint(a, "Curve: {s}", .{cp.name}) catch continue;
+                const cat = core.project.curveCategoryName(cp.category);
+                const hay = std.fmt.allocPrint(a, "{s} {s} curve preset shape", .{ title, cat }) catch continue;
+                if (matches(text, hay)) sink.add(.{ .section = .device, .key = curve_preset_key + i, .title = title, .detail = cat, .score = @max(score(text, title), 0.2) });
+            };
         }
         if (want(scope, .plugin)) {
             var list: std.ArrayList(@import("plugins").Info) = .empty;
@@ -402,6 +438,15 @@ pub const Palette = struct {
         if (matches(text, "EQ equalizer device")) sink.add(.{ .section = .device, .key = @intFromEnum(Device.eq), .title = "EQ", .detail = "8-band equalizer" });
         if (matches(text, "Shaper device lfo volume pan filter time")) sink.add(.{ .section = .device, .key = @intFromEnum(Device.shaper), .title = "Shaper", .detail = "volume / pan / filter / time shapes" });
         for (fx_devices) |d| if (matches(text, d[3])) sink.add(.{ .section = .device, .key = @intFromEnum(d[0]), .title = d[1], .detail = d[2] });
+        inline for (@typeInfo(core.project.ShapeTarget).@"enum".fields) |fd| {
+            const title = shaperModuleTitle(a, @enumFromInt(fd.value));
+            if (text.len > 0 and matches(text, title)) sink.add(.{ .section = .device, .key = shaper_module_key + fd.value, .title = title, .detail = shaper_module_detail[fd.value] });
+        }
+        if (text.len > 0) for (core.project.curve_presets, 0..) |cp, i| {
+            const title = std.fmt.allocPrint(a, "Curve: {s}", .{cp.name}) catch continue;
+            const hay = std.fmt.allocPrint(a, "{s} {s}", .{ title, core.project.curveCategoryName(cp.category) }) catch continue;
+            if (matches(text, hay)) sink.add(.{ .section = .device, .key = curve_preset_key + i, .title = title, .detail = core.project.curveCategoryName(cp.category) });
+        };
         // tracks
         for (app.project.tracks.items) |*t| {
             if (text.len > 0 and !matches(text, t.name.slice())) continue;
@@ -414,6 +459,49 @@ pub const Palette = struct {
             app.sounds.rows(&rows, a) catch {};
             for (rows.items) |r| sink.add(.{ .section = .sound, .key = r.key, .title = r.title, .detail = r.author, .licence = r.licence, .duration_s = r.duration_s });
         }
+    }
+
+    /// D63: "Curve: <preset>" on the selected shape, else the track's (last) shaper device.
+    pub fn applyCurvePreset(p: *Palette, track: core.Id, preset: u16) !void {
+        const app = p.app;
+        var target: ?core.Id = null;
+        if (app.win) |w| if (w.view.sel_shape) |id| {
+            if (app.project.findLane(id) != null or app.project.findDevice(id) != null) target = id;
+        };
+        if (target == null) if (app.project.trackIndex(track)) |ti| for (app.project.tracks.items[ti].devices.items) |d| if (d.kind == .shaper) {
+            target = d.id;
+        };
+        const id = target orelse return app.say("Select a shaper module or lane first", .{});
+        _ = try app.applyCommand(.{ .set_shape_preset = .{ .target = id, .preset = preset } });
+        app.say("Curve: {s}", .{core.project.curve_presets[preset].name});
+    }
+
+    /// D62: "Shaper: <kind>" on `track` (see `shaper_module_key`).
+    pub fn addShaperModule(p: *Palette, track: core.Id, kind: core.project.ShapeTarget) !void {
+        const app = p.app;
+        const ti = app.project.trackIndex(track) orelse return error.NotFound;
+        const tr = &app.project.tracks.items[ti];
+        var dev: ?core.Id = null;
+        for (tr.devices.items) |d| if (d.kind == .shaper) {
+            dev = d.id;
+        };
+        if (app.win) |w| if (w.view.sel_device) |sd| for (tr.devices.items) |d| if (d.id == sd and d.kind == .shaper) {
+            dev = sd;
+        };
+        var sel: core.Id = undefined;
+        if (dev) |d| {
+            sel = (try app.applyCommand(.{ .add_shaper_module = .{ .device = d, .target = kind } })).created;
+        } else {
+            const d = (try app.applyCommand(.{ .add_device = .{ .track = track, .kind = .shaper } })).created;
+            _ = try app.applyCommand(.{ .set_shape = .{ .target = d, .shape = core.project.Shape.forTarget(kind) } });
+            dev = d;
+            sel = d;
+        }
+        if (app.win) |w| {
+            w.view.sel_device = dev;
+            w.view.sel_shape = sel;
+        }
+        app.say("Shaper: {s} added", .{core.project.moduleName(kind)});
     }
 
     /// palette_run (track = selected track) / palette_drop (track under the pointer, `at` given).
@@ -430,6 +518,8 @@ pub const Palette = struct {
             try p.runAction(@enumFromInt(@as(u32, @intCast(key))), track);
         } else if (is(tag, "device")) {
             const t = track orelse return app.say("Select a track first", .{});
+            if (key >= curve_preset_key) return p.applyCurvePreset(t, @intCast(key - curve_preset_key));
+            if (key >= shaper_module_key) return p.addShaperModule(t, @enumFromInt(@as(u8, @intCast(key - shaper_module_key))));
             const kind: core.project.DeviceKind = switch (@as(Device, @enumFromInt(@as(u32, @intCast(key))))) {
                 .eq => .eq,
                 .shaper => .shaper,

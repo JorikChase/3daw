@@ -28,7 +28,7 @@ pub const grid = 32;
 
 // ---------------------------------------------------------------- normalised ↔ real
 
-pub const Field = enum { gain_db, pan, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin };
+pub const Field = enum { gain_db, pan, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin, shaper_param };
 
 /// Track gain: v = 0 → silence (−150 dB), else −60 + 66·v dB (0 dB at v = 10/11, +6 dB at 1).
 pub fn toReal(f: Field, v_in: f32) f32 {
@@ -43,6 +43,7 @@ pub fn toReal(f: Field, v_in: f32) f32 {
         .shaper_depth => v,
         .shaper_phase => @min(v, 0.9999),
         .plugin => v,
+        .shaper_param => v, // D62: real value via the module's spec (`Kind.shaper.spec`)
     };
 }
 
@@ -54,7 +55,7 @@ pub fn fromReal(f: Field, x: f32) f32 {
         .eq_freq => @log(@max(x, 10) / 10) / @log(@as(f32, 3000)),
         .eq_gain => (x + 30) / 60,
         .eq_q => @log(@max(x, 0.1) / 0.1) / @log(@as(f32, 400)),
-        .shaper_depth, .shaper_phase, .plugin => x,
+        .shaper_depth, .shaper_phase, .plugin, .shaper_param => x,
     };
     return std.math.clamp(v, 0, 1);
 }
@@ -79,7 +80,9 @@ pub const Kind = union(enum) {
     track_pan,
     /// `eq` index into Track.eqs, band 0..7, field.
     eq: struct { eq: u8, band: u8, field: Field },
-    shaper: struct { idx: u16, field: Field },
+    /// `idx` into Track.shapers (device first modules and D62 hosted modules); `p`/`spec` for
+    /// `field == .shaper_param` (module param p, normalised ↔ real through `spec`).
+    shaper: struct { idx: u16, field: Field, p: u8 = 0, spec: core.fx.Spec = .{ .name = "", .min = 0, .max = 1, .def = 0 } },
     plugin: struct { idx: u16, id: u32 },
     /// M5 FX: index into Track.fxs, param index, its spec (normalised → real).
     fx: struct { idx: u16, param: u16, spec: core.fx.Spec },

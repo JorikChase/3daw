@@ -159,6 +159,8 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     // M5 MIDI: six more variants dilute the rest; lend their turns to the rare ones
     if (tag == .set_track_midi_input and r.boolean()) tag = .set_send;
     if (tag == .legato_notes and r.boolean()) tag = .set_track_role;
+    // D62/D63: six shaper variants; the move needs a hosted module first
+    if ((tag == .set_shape_preset or tag == .set_shape_input) and r.boolean()) tag = .move_shaper_module;
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {
@@ -201,7 +203,19 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             };
             break :blk .{ .add_shaper_lane = .{ .track = t, .clip = clip, .target = r.enumValue(P.ShapeTarget) } };
         },
-        .set_lane_on => .{ .set_lane_on = .{ .lane = anyOf(r, p, "lanes"), .on = r.boolean() } },
+        // ---- Shaper modules (D62)
+        .add_shaper_module => .{ .add_shaper_module = .{ .device = anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget), .index = if (r.boolean()) r.uintLessThan(u32, 3) else null } },
+        .move_shaper_module => .{ .move_shaper_module = .{ .lane = blk: {
+            var found: ?core.Id = null; // a hosted module, else add one so later rounds can move it
+            for (p.tracks.items) |t| for (t.lanes.items) |l| if (l.host != P.none and (found == null or r.boolean())) {
+                found = l.id;
+            };
+            break :blk found orelse return .{ .add_shaper_module = .{ .device = anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget) } };
+        }, .index = r.uintLessThan(u32, 4) } },
+        .set_shaper_param => .{ .set_shaper_param = .{ .target = if (r.boolean()) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .param = r.uintLessThan(u8, 5), .value = r.float(f32) * 40 - 10 } },
+        .set_shape_preset => .{ .set_shape_preset = .{ .target = if (r.boolean()) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .preset = r.uintLessThan(u16, P.curve_presets.len + 1) } },
+        .set_shape_input => .{ .set_shape_input = .{ .target = if (r.boolean()) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .input = if (r.boolean()) P.none else if (r.boolean()) anyOf(r, p, "lanes") else anyOf(r, p, "auto_lanes") } },
+        .set_lane_on => .{ .set_lane_on = .{ .lane = if (r.uintLessThan(u8, 4) == 0) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .on = r.boolean() } },
         .remove_lane => .{ .remove_lane = .{ .lane = anyOf(r, p, "lanes") } },
         .remove_device => .{ .remove_device = .{ .device = anyOf(r, p, "devices") } },
         .set_device_bypass => .{ .set_device_bypass = .{ .device = anyOf(r, p, "devices"), .on = r.boolean() } },
