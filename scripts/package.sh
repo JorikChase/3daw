@@ -6,12 +6,13 @@
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 REF=${1:-HEAD}
-MINOS=26.0
+MINOS=${TDAW_MINOS:-26.0}   # scripts/setup.sh sets this Mac's version for local builds
+ARCH=$(uname -m)
 BUILD=$(git -C "$REPO" rev-parse --short "$REF")-$(date +%Y%m%d)
 WORK=${TMPDIR:-/tmp}/3daw-package-$$
 DIST="$REPO/dist"
 
-echo "3DAW package: $BUILD (macOS $MINOS+, arm64)"
+echo "3DAW package: $BUILD (macOS $MINOS+, $ARCH)"
 git -C "$REPO" worktree add --detach "$WORK" "$REF" >/dev/null
 trap 'git -C "$REPO" worktree remove --force "$WORK" >/dev/null 2>&1 || true' EXIT
 
@@ -57,7 +58,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key><string>0.2.0</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>$MINOS</string>
-  <key>LSArchitecturePriority</key><array><string>arm64</string></array>
+  <key>LSArchitecturePriority</key><array><string>$ARCH</string></array>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>3DAW records audio from your input when a track is armed.</string>
 </dict></plist>
@@ -70,7 +71,7 @@ codesign --verify --deep --strict "$APP"
 
 cat > "$DIST/READ-ME.txt" <<EOF
 3DAW development build $BUILD
-Apple Silicon Mac, macOS $MINOS or newer.
+$ARCH Mac, macOS $MINOS or newer.
 
 INSTALL
   1. Unzip and drag 3DAW.app to Applications.
