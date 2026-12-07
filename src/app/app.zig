@@ -1896,6 +1896,8 @@ pub const App = struct {
         width: f32 = 1440,
         height: f32 = 900,
         title: [:0]const u8 = "3DAW",
+        /// D59 theme id (design/themes); Classic by default (D77), Console a toggle away.
+        look: []const u8 = "classic",
         /// D27 workspace presets (`design/presets`); null = only the built-in 3DAW Default.
         presets_dir: ?[]const u8 = null,
         /// Where workspace tabs/areas are saved (`workspaces.zon`) and user presets go
@@ -1910,6 +1912,7 @@ pub const App = struct {
             .height = wo.height,
             .float_panel = wo.float_panel,
             .title = wo.title,
+            .look = wo.look,
             .assets_dir = wo.assets_dir,
             .summaries = app.summaries.provider(),
             .response = .{ .call = eqResponse },
@@ -2060,6 +2063,7 @@ pub const App = struct {
                 try app.engine.previewStop();
             },
             .copy_text => |x| if (app.win) |w| w.copyToClipboard(x.text),
+            .toggle_theme => app.toggleLook(),
             // Plugins and collaboration arrive in phase B part 2.
             .param_gesture => |x| app.paramTouch(x.addr, x.value, switch (x.gesture) {
                 .begin => .begin,
@@ -2333,6 +2337,27 @@ pub const App = struct {
         const w = app.win orelse return error.Unsupported;
         try w.inject(.{ .text = .{ .text = text } });
         app.uiStep();
+    }
+
+    /// D77: Classic (default, Live-style) ⇄ Console; any other theme goes to Console.
+    pub fn toggleLook(app: *App) void {
+        const w = app.win orelse return;
+        const to: []const u8 = if (w.view.tok.look.framed()) "classic" else "console";
+        w.setTheme(to) catch |e| return app.say("Theme {s}: {s}", .{ to, @errorName(e) });
+        app.say("Look: {s}", .{w.view.tok.look.name.slice()});
+    }
+
+    /// D59 themes over MCP (ui_theme_list / get / set / patch).
+    pub fn theme(app: *App, r: mcp.ThemeRequest, _: std.mem.Allocator, s: *Stringify) !void {
+        const w = app.win orelse return error.Unsupported;
+        switch (r) {
+            .list => return w.themeList(s),
+            .get => {},
+            .set => |id| try w.setTheme(id),
+            .patch => |json| try w.patchTheme(json),
+        }
+        app.uiStep();
+        try w.themeInfo(s);
     }
 
     /// D27/D68 `area_*` / `workspace_*` tools: run on the view, then a frame so the result shows.

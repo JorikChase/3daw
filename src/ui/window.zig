@@ -9,6 +9,7 @@ const T = @import("types.zig");
 const tk = @import("tokens.zig");
 const draw = @import("draw.zig");
 const view_mod = @import("view.zig");
+const theme = @import("theme.zig");
 
 pub const Window = if (build.have_gpu) GpuWindow else NoGpuWindow;
 
@@ -66,6 +67,27 @@ pub const NoGpuWindow = struct {
     pub fn screenshot(_: *NoGpuWindow, _: std.mem.Allocator, _: ?draw.Rect) ![]u8 {
         return error.GpuUnavailable;
     }
+    pub fn renderList(_: *NoGpuWindow, _: std.mem.Allocator, _: []const draw.Instance, _: []const f32, _: [4]f64) !GpuWindow.Image {
+        return error.GpuUnavailable;
+    }
+    pub fn benchList(_: *NoGpuWindow, _: []const draw.Instance, _: []const f32, _: u32) f64 {
+        return 0;
+    }
+    pub fn setTheme(_: *NoGpuWindow, _: []const u8) !void {
+        return error.GpuUnavailable;
+    }
+    pub fn themeStore(_: *NoGpuWindow) ?*theme.Store {
+        return null;
+    }
+    pub fn patchTheme(_: *NoGpuWindow, _: []const u8) !void {
+        return error.GpuUnavailable;
+    }
+    pub fn themeList(_: *NoGpuWindow, _: *std.json.Stringify) !void {
+        return error.GpuUnavailable;
+    }
+    pub fn themeInfo(_: *NoGpuWindow, _: *std.json.Stringify) !void {
+        return error.GpuUnavailable;
+    }
     pub fn workspaces(w: *NoGpuWindow, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void {
         av.startup(&w.view, presets_dir, prefs_dir);
     }
@@ -97,6 +119,9 @@ const GpuWindow = struct {
     last: gpu_mod.FrameTimes = .{},
     /// CPU ms of the last frame: events + layout/draw list + upload/encode/submit (excl. vsync wait).
     last_cpu_ms: f64 = 0,
+    /// D59 theme files (hot reload, ui_theme_set, ⌘K "Theme: …").
+    themes: theme.Store,
+    theme_gen: u32 = 0,
     /// D68: OS windows of detached areas (each its own Dawn surface on the shared device).
     aux: [objc.max_aux]?Aux = @splat(null),
     aux_buf: []draw.Instance = &.{},
@@ -104,7 +129,13 @@ const GpuWindow = struct {
     const Aux = struct { node: u16, name: at.Name, os: objc.AuxWindow, surf: gpu_mod.Gpu.Surface, x: f32, scale: f32 = 2 };
 
     pub fn create(gpa: std.mem.Allocator, tokens_path: [:0]const u8, opts: T.Options) !*GpuWindow {
-        const tok = blk: {
+        var dir_buf: [512]u8 = undefined;
+        var store = theme.Store.init(gpa, tokens_path, opts.themes_dir orelse theme.Store.defaultDir(tokens_path, &dir_buf));
+        const themed: ?tk.Tokens = if (opts.look.len == 0) null else store.load(opts.look) catch |e| blk: {
+            std.log.warn("ui: theme '{s}' did not load ({s}): {s}", .{ opts.look, @errorName(e), store.lastError() });
+            break :blk null;
+        };
+        const tok = themed orelse blk: {
             const bytes = text.Atlas.readFile(gpa, tokens_path) catch {
                 std.log.warn("ui: {s} not readable, using built-in token defaults", .{tokens_path});
                 break :blk tk.defaults();
@@ -122,6 +153,8 @@ const GpuWindow = struct {
         w.vsync = null;
         w.last = .{};
         w.last_cpu_ms = 0;
+        w.themes = store;
+        w.theme_gen = 0;
         w.aux = @splat(null);
         w.aux_buf = &.{};
         w.os = objc.Window.create(gpa, opts.width, opts.height, opts.title.ptr, opts.transparent, opts.float_panel);
@@ -140,10 +173,37 @@ const GpuWindow = struct {
         w.view.shape_eval = opts.shape_eval;
         w.view.shaper_scope = opts.shaper_scope;
         w.view.param_info = opts.param_info;
-        const bg = tok.bg_app;
-        const a: f64 = if (opts.transparent) 0 else 1;
-        w.clear = .{ @as(f64, @floatFromInt(bg & 0xff)) / 255 * a, @as(f64, @floatFromInt((bg >> 8) & 0xff)) / 255 * a, @as(f64, @floatFromInt((bg >> 16) & 0xff)) / 255 * a, a };
+        w.setClear();
         return w;
+    }
+
+    fn setClear(w: *GpuWindow) void {
+        const bg = w.view.tok.bg_app;
+        const a: f64 = if (w.opts.transparent) 0 else 1;
+        w.clear = .{ @as(f64, @floatFromInt(bg & 0xff)) / 255 * a, @as(f64, @floatFromInt((bg >> 8) & 0xff)) / 255 * a, @as(f64, @floatFromInt((bg >> 16) & 0xff)) / 255 * a, a };
+        w.theme_gen = w.view.theme_gen;
+    }
+
+    /// Switch theme by id (MCP `ui_theme_set`, ⌘K "Theme: …"); the old one stays on error.
+    pub fn setTheme(w: *GpuWindow, id: []const u8) !void {
+        const t = try w.themes.load(id);
+        w.view.setTokens(t);
+        w.setClear();
+    }
+    pub fn themeStore(w: *GpuWindow) *theme.Store {
+        return &w.themes;
+    }
+    /// MCP `ui_theme_patch`: a live JSON layer over the current theme.
+    pub fn patchTheme(w: *GpuWindow, json: []const u8) !void {
+        const t = try w.themes.setPatch(json);
+        w.view.setTokens(t);
+        w.setClear();
+    }
+    pub fn themeList(w: *GpuWindow, s: *std.json.Stringify) !void {
+        try theme.writeList(&w.themes, s);
+    }
+    pub fn themeInfo(w: *GpuWindow, s: *std.json.Stringify) !void {
+        try theme.writeInfo(&w.themes, &w.view.tok, s);
     }
 
     pub fn deinit(w: *GpuWindow) void {
@@ -159,6 +219,7 @@ const GpuWindow = struct {
         w.os.pumpEvents(); // let AppKit deliver what the close produced, then drop it with the queue
         objc.shutdown();
         w.view.deinit();
+        w.themes.deinit();
         w.atlas.deinit(w.gpa);
         w.media.deinit(w.gpa);
         const gpa = w.gpa;
@@ -254,11 +315,14 @@ const GpuWindow = struct {
         if ((pw != w.gpu.width or ph != w.gpu.height) and pw > 0 and ph > 0) w.gpu.configure(pw, ph);
         w.view.resize(sz.w, sz.h, sz.scale);
         w.syncMedia(p);
+        if (w.opts.look.len > 0) if (w.themes.poll(false)) |t| w.view.setTokens(t); // hot reload
+        if (w.view.theme_gen != w.theme_gen) w.setClear();
         w.auxBefore();
         const reqs = w.view.update(p, status, presence);
         objc.setCursor(w.view.cursor());
         w.auxAfter();
         const t1 = gpu_mod.nowNs();
+        w.gpu.writePlot(w.view.plot.slice());
         w.last = w.gpu.render(w.view.drawList(), w.clear);
         w.auxRender();
         w.last_cpu_ms = @as(f64, @floatFromInt(t1 - t0 + w.last.encode_ns + w.last.submit_ns + w.last.present_ns)) / 1e6;
@@ -352,10 +416,20 @@ const GpuWindow = struct {
                 o.rect = .{ (in.rect[0] - x0) * k, in.rect[1] * k, in.rect[2] * k, in.rect[3] * k };
                 o.clip = .{ (in.clip[0] - x0) * k, in.clip[1] * k, (in.clip[2] - x0) * k, in.clip[3] * k };
                 o.radius = in.radius * k;
+                switch (draw.kindOf(in.kind)) { // R14 primitives keep sizes in uv/extra (px)
+                    .shape => o.uv = .{ in.uv[0] * k, in.uv[1] * k, in.uv[2] * k, in.uv[3] * k },
+                    .arc => {
+                        o.uv[2] = in.uv[2] * k;
+                        o.extra = in.extra * k;
+                    },
+                    else => {}, // plot: evaluated in main-window px through gpu.plot_xform
+                }
                 w.aux_buf[n] = o;
                 n += 1;
             }
+            w.gpu.plot_xform = .{ x0, 0, 1 / k };
             _ = w.gpu.renderTo(&a.surf, w.aux_buf[0..n], w.clear);
+            w.gpu.plot_xform = .{ 0, 0, 1 };
         };
     }
 
@@ -442,6 +516,20 @@ const GpuWindow = struct {
     pub fn gpuBench(w: *GpuWindow, n: u32) f64 {
         return w.gpu.offscreenBench(w.view.drawList(), n);
     }
+
+    /// Golden tests / theme boards: render any draw list (+ its plot samples) offscreen and read
+    /// it back as straight RGBA at the drawable size. Caller frees `rgba`.
+    pub fn renderList(w: *GpuWindow, gpa: std.mem.Allocator, instances: []const draw.Instance, plot: []const f32, clear: [4]f64) !Image {
+        w.gpu.writePlot(plot);
+        const img = try w.gpu.readback(gpa, instances, clear, null);
+        return .{ .rgba = img.rgba, .w = img.w, .h = img.h };
+    }
+    /// GPU ms per frame of an arbitrary draw list (`n` offscreen repeats).
+    pub fn benchList(w: *GpuWindow, instances: []const draw.Instance, plot: []const f32, n: u32) f64 {
+        w.gpu.writePlot(plot);
+        return w.gpu.offscreenBench(instances, n);
+    }
+    pub const Image = struct { rgba: []u8, w: u32, h: u32 };
 
     /// D54: the NSView docked plugin editors are added to (subviews above the Metal view).
     pub fn contentView(w: *GpuWindow) *anyopaque {

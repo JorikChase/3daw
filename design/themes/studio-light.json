@@ -1,0 +1,10 @@
+{
+  "$theme": {
+    "id": "studio-light",
+    "name": "Studio Light",
+    "extends": "base",
+    "variant": "light",
+    "version": 1,
+    "about": "design/tokens.json light on the theme system (D29)."
+  }
+}

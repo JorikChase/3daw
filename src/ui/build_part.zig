@@ -50,6 +50,14 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const run = b.addRunArtifact(exe);
     if (b.args) |args| run.addArgs(args);
     b.step("bench-ui", "UI benchmark: 200 tracks at 120 Hz, D49 modes (needs src/ui/fetch-deps.sh)").dependOn(&run.step);
+
+    // R14 §6 primitives: GPU pixel checks + docs/theme/primitives.png + frame cost (opt-in, GUI).
+    const gmod = b.createModule(.{ .root_source_file = b.path("src/ui/golden.zig"), .target = c.target, .optimize = .ReleaseFast, .link_libc = true });
+    gmod.addImport("ui", rui);
+    const gexe = b.addExecutable(.{ .name = "golden-ui", .root_module = gmod });
+    const grun = b.addRunArtifact(gexe);
+    grun.setCwd(b.path("."));
+    b.step("golden-ui", "GPU pixel tests of the renderer primitives (needs Dawn + a GUI session)").dependOn(&grun.step);
 }
 
 fn fullModule(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, have_gpu: bool) *std.Build.Module {

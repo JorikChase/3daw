@@ -5,12 +5,24 @@ pub const tokens = @import("tokens.zig");
 pub const draw = @import("draw.zig");
 pub const view = @import("view.zig");
 pub const layout = @import("layout/kit.zig");
+/// R14 §6 renderer primitives (shapes, plots, arcs, 7-segment, LED bars).
+pub const prim = @import("prim.zig");
+/// D59 / R14 §5 theme files (look + loader, hot reload, guard rails).
+pub const look = @import("look.zig");
+pub const theme = @import("theme.zig");
+pub const skin = @import("skin.zig");
 
 test {
     _ = tokens;
     _ = view;
     _ = layout;
+    _ = prim;
+    _ = look;
+    _ = theme;
+    _ = skin;
     _ = @import("view_test.zig");
+    _ = @import("theme_test.zig");
+    _ = @import("console_fx.zig");
     _ = @import("area_tree.zig");
     _ = @import("workspace.zig");
     _ = @import("areas_test.zig");

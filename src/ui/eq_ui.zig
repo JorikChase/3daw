@@ -246,6 +246,14 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, _: Rect) void 
     const range = displayRange(cfg);
     ensureCurves(v, s, dev, c.fs, g);
     if (s.n < 2) return;
+    if (v.tok.look.framed()) { // D76 Console: same display, instrument drawing
+        const hb: ?usize = switch (v.hover) {
+            .eq_band => |b| if (b.dev == dev.id) b.band else null,
+            else => null,
+        };
+        @import("console_eq.zig").display(&v.tok, e, g, dev, s, hb, v.scale);
+        return drawReadout(v, e, g, dev, s, hb, range);
+    }
     // background (Pro-Q: dark slate, darker toward the bottom)
     e.rect(g, col.bg_bot, 3, g);
     e.vfade(g, col.bg_top, 0, g);
@@ -340,6 +348,15 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, _: Rect) void 
         const kc = if (m == focus_m) col.curve else if (black) col.key_black else col.key_white;
         e.rect(.{ .x = xa + 0.25, .y = py + 1, .w = @max(0.5, xb - xa - 0.5), .h = if (black) piano_h * 0.6 else piano_h - 1 }, kc, 0, g);
     }
+    drawReadout(v, e, g, dev, s, hot_band, range);
+}
+
+/// Values next to the hovered / dragged / selected node (+ "FROZEN").
+fn drawReadout(v: *View, e: *draw.Emitter, g: Rect, dev: *const core.Device, s: *const State, hot_band: ?usize, range: f32) void {
+    var buf: [32]u8 = undefined;
+    const framed = v.tok.look.framed();
+    const txt_c = if (framed) v.tok.text_primary else col.text;
+    const dim_c = if (framed) v.tok.text_dim else col.text_dim;
     // readout next to the hovered / dragged / selected node
     const ri: ?usize = hot_band orelse (if (s.sel) |x| @as(usize, x) else null);
     if (ri) |bi| {
@@ -354,8 +371,8 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, _: Rect) void 
             const r = nodeRect(g, b, range);
             const tx = std.math.clamp(r.x + node_d + 4, g.x + 2, g.x + g.w - 110);
             const ty = if (r.y > g.y + 20) r.y - 3 else r.y + node_d + 12;
-            e.text(.micro, txt, tx, ty, col.text, g);
-            e.text(.micro, noteName(&nbuf, b.freq_hz), tx, ty + 11, col.text_dim, g);
+            e.text(.micro, txt, tx, ty, txt_c, g);
+            e.text(.micro, noteName(&nbuf, b.freq_hz), tx, ty + 11, dim_c, g);
         }
     }
     if (s.freeze) e.text(.micro, "FROZEN", g.x + 6, g.y + 12, col.other, g);
@@ -446,10 +463,11 @@ fn drawSpectrum(e: *draw.Emitter, g: Rect, s: *const State, cfg: *const P.EqConf
     }
 }
 
-const MeterCtx = struct { s: *const State };
+const MeterCtx = struct { s: *const State, t: ?*const tk.Tokens = null };
 
 fn drawMeter(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const MeterCtx = @ptrCast(@alignCast(ctx));
+    if (c.t) |t| if (t.look.control.meter == .led) return @import("skin.zig").meterLed(e, t, r, c.s.meter, 2, clip);
     e.rect(r, col.bg_bot, 2, clip);
     const w = (r.w - 3) / 2;
     for (0..2) |ch| {
@@ -464,10 +482,11 @@ fn drawMeter(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void
     e.rect(.{ .x = r.x, .y = y0, .w = r.w, .h = 1 }, col.db_label, 0, clip);
 }
 
-const NodeCtx = struct { color: tk.Rgba, sel: bool, hot: bool, off: bool, dyn: bool, place: P.EqPlace };
+const NodeCtx = struct { color: tk.Rgba, sel: bool, hot: bool, off: bool, dyn: bool, place: P.EqPlace, t: ?*const tk.Tokens = null, index: usize = 0 };
 
 fn drawNode(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const NodeCtx = @ptrCast(@alignCast(ctx));
+    if (c.t) |t| if (t.look.framed()) return @import("console_eq.zig").node(t, e, r, t.look.neon(.eq), c.sel, c.hot, c.off, c.index, clip);
     const d: f32 = if (c.hot or c.sel) node_d + 2 else node_d;
     const cx = r.x + r.w / 2;
     const cy = r.y + r.h / 2;
@@ -545,7 +564,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
                     .hidden = !b.on,
                     .floating = .{ .parent_anchor = .{ fx, fy }, .self_anchor = .{ 0.5, 0.5 }, .z = 3 },
                     .custom = drawNode,
-                    .custom_ctx = k.keep(NodeCtx, .{ .color = bandColor(i, 255), .sel = sel, .hot = hot, .off = b.bypass or dev.bypass, .dyn = b.dyn and P.eqHasGain(b.kind), .place = b.place }),
+                    .custom_ctx = k.keep(NodeCtx, .{ .color = bandColor(i, 255), .sel = sel, .hot = hot, .off = b.bypass or dev.bypass, .dyn = b.dyn and P.eqHasGain(b.kind), .place = b.place, .t = &v.tok, .index = i }),
                 });
             }
             if (s.menu == null) if (s.sel) |si| bandPanel(v, did, dev, si, g, range); // the menu replaces the panel
@@ -561,7 +580,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             .h = .fixed,
             .hv = g.h,
             .custom = drawMeter,
-            .custom_ctx = k.keep(MeterCtx, .{ .s = s }),
+            .custom_ctx = k.keep(MeterCtx, .{ .s = s, .t = &v.tok }),
         });
     }
     // bottom bar
