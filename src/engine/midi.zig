@@ -186,34 +186,147 @@ pub fn schedule(st: *State, t: Track, playing: bool, x0: i64, n: usize, buf: []N
 
 // ---------------------------------------------------------------- live input (CoreMIDI → audio)
 
-/// Single-producer (MIDI thread) / single-consumer (audio thread) ring of raw MIDI messages.
-pub const Ring = struct {
-    pub const cap = 1024;
-    pub const Msg = extern struct { bytes: [3]u8, len: u8 };
-    head: std.atomic.Value(u32) = .init(0),
-    tail: std.atomic.Value(u32) = .init(0),
-    items: [cap]Msg = undefined,
+/// Lock-free single-producer / single-consumer ring (fixed capacity, no allocation).
+pub fn Spsc(comptime T: type, comptime capacity: u32) type {
+    return struct {
+        const Self = @This();
+        pub const cap = capacity;
+        head: std.atomic.Value(u32) = .init(0),
+        tail: std.atomic.Value(u32) = .init(0),
+        items: [cap]T = undefined,
 
-    pub fn push(q: *Ring, m: Msg) bool {
-        const t = q.tail.load(.monotonic);
-        if (t -% q.head.load(.acquire) >= cap) return false;
-        q.items[t % cap] = m;
-        q.tail.store(t +% 1, .release);
-        return true;
+        pub fn push(q: *Self, m: T) bool {
+            const t = q.tail.load(.monotonic);
+            if (t -% q.head.load(.acquire) >= cap) return false;
+            q.items[t % cap] = m;
+            q.tail.store(t +% 1, .release);
+            return true;
+        }
+
+        pub fn pop(q: *Self) ?T {
+            const h = q.head.load(.monotonic);
+            if (h == q.tail.load(.acquire)) return null;
+            const m = q.items[h % cap];
+            q.head.store(h +% 1, .release);
+            return m;
+        }
+    };
+}
+
+pub const Msg = extern struct { bytes: [3]u8, len: u8 };
+
+/// Raw MIDI messages from the CoreMIDI thread to the audio thread.
+pub const Ring = struct {
+    pub const Msg = midi_msg;
+    q: Spsc(midi_msg, 1024) = .{},
+    pub fn push(r: *Ring, m: midi_msg) bool {
+        return r.q.push(m);
+    }
+    pub fn pop(r: *Ring) ?midi_msg {
+        return r.q.pop();
+    }
+};
+const midi_msg = Msg;
+
+// ---------------------------------------------------------------- recording (audio → control)
+
+/// What the audio thread reports while recording: a take begins / a message arrives / it ends,
+/// per armed MIDI track, at a song tick (live input lands at its block's first sample).
+pub const RecMsg = struct {
+    kind: enum(u8) { begin, msg, end },
+    track: core.Id,
+    tick: core.Tick,
+    msg: Msg = .{ .bytes = .{ 0, 0, 0 }, .len = 0 },
+};
+pub const RecRing = Spsc(RecMsg, 4096);
+
+pub const RecNote = struct { tick: core.Tick, length: core.Tick, key: u8, velocity: f32 };
+
+/// A finished MIDI take: a clip [start, end) on `track` with notes relative to `start`.
+pub const Take = struct {
+    track: core.Id,
+    start: core.Tick,
+    end: core.Tick,
+    notes: []RecNote,
+
+    pub fn deinit(t: *Take, gpa: std.mem.Allocator) void {
+        gpa.free(t.notes);
+    }
+};
+
+/// Control-thread side: pairs note-ons with note-offs into takes.
+pub const Recorder = struct {
+    const Open = struct { tick: core.Tick, vel: f32 };
+    const Cur = struct {
+        track: core.Id,
+        start: core.Tick,
+        notes: std.ArrayList(RecNote) = .empty,
+        open: [16][128]?Open = @splat(@splat(null)),
+    };
+    cur: std.ArrayList(Cur) = .empty,
+    done: std.ArrayList(Take) = .empty,
+
+    pub fn deinit(r: *Recorder, gpa: std.mem.Allocator) void {
+        for (r.cur.items) |*c| c.notes.deinit(gpa);
+        r.cur.deinit(gpa);
+        for (r.done.items) |*t| t.deinit(gpa);
+        r.done.deinit(gpa);
     }
 
-    pub fn pop(q: *Ring) ?Msg {
-        const h = q.head.load(.monotonic);
-        if (h == q.tail.load(.acquire)) return null;
-        const m = q.items[h % cap];
-        q.head.store(h +% 1, .release);
-        return m;
+    fn find(r: *Recorder, track: core.Id) ?usize {
+        for (r.cur.items, 0..) |c, i| if (c.track == track) return i;
+        return null;
+    }
+
+    fn close(c: *Cur, gpa: std.mem.Allocator, ch: usize, key: usize, at: core.Tick) !void {
+        const o = c.open[ch][key] orelse return;
+        c.open[ch][key] = null;
+        const s = @max(o.tick, c.start);
+        try c.notes.append(gpa, .{ .tick = s - c.start, .length = @max(1, at - s), .key = @intCast(key), .velocity = o.vel });
+    }
+
+    pub fn feed(r: *Recorder, gpa: std.mem.Allocator, m: RecMsg) !void {
+        switch (m.kind) {
+            .begin => {
+                if (r.find(m.track) != null) return;
+                try r.cur.append(gpa, .{ .track = m.track, .start = m.tick });
+            },
+            .msg => {
+                const i = r.find(m.track) orelse return;
+                const c = &r.cur.items[i];
+                const st = m.msg.bytes[0] & 0xF0;
+                const ch = m.msg.bytes[0] & 0x0F;
+                const key = m.msg.bytes[1] & 0x7F;
+                if (st == 0x90 and m.msg.bytes[2] > 0) {
+                    try close(c, gpa, ch, key, m.tick); // retrigger ends the previous one
+                    c.open[ch][key] = .{ .tick = m.tick, .vel = @as(f32, @floatFromInt(m.msg.bytes[2])) / 127 };
+                } else if (st == 0x80 or st == 0x90) try close(c, gpa, ch, key, m.tick);
+            },
+            .end => {
+                const i = r.find(m.track) orelse return;
+                var c = r.cur.swapRemove(i);
+                defer c.notes.deinit(gpa);
+                for (0..16) |ch| for (0..128) |k| try close(&c, gpa, ch, k, m.tick);
+                if (c.notes.items.len == 0) return;
+                std.mem.sort(RecNote, c.notes.items, {}, struct {
+                    fn lt(_: void, a: RecNote, b: RecNote) bool {
+                        return if (a.tick != b.tick) a.tick < b.tick else a.key < b.key;
+                    }
+                }.lt);
+                try r.done.append(gpa, .{ .track = c.track, .start = c.start, .end = @max(m.tick, c.start + 1), .notes = try c.notes.toOwnedSlice(gpa) });
+            },
+        }
+    }
+
+    /// Finished takes (caller owns the slice and each Take).
+    pub fn drain(r: *Recorder, gpa: std.mem.Allocator) ![]Take {
+        return r.done.toOwnedSlice(gpa);
     }
 };
 
 /// A raw MIDI message as a live note event at offset 0 (CLAP: NOTE_ON/OFF for notes, MIDI for
 /// the rest; VST3/AU: the bytes as they came).
-pub fn liveEvent(m: Ring.Msg) ?NoteEvent {
+pub fn liveEvent(m: Msg) ?NoteEvent {
     if (m.len == 0) return null;
     const st = m.bytes[0];
     const ch = st & 0x0F;
@@ -302,4 +415,27 @@ test "compileNotes: clip window, offset, mute" {
     try testing.expectEqual(@as(i64, 96000), notes[0].start); // beat 4 at 120 bpm
     try testing.expectEqual(@as(i64, 144000), notes[0].end); // clip end (beat 6)
     try testing.expectEqual(@as(u8, 62), notes[0].key);
+}
+
+test "recorder: note pairs become a take relative to its start; open notes end with the take" {
+    const gpa = testing.allocator;
+    var r: Recorder = .{};
+    defer r.deinit(gpa);
+    try r.feed(gpa, .{ .kind = .begin, .track = 7, .tick = 1000 });
+    try r.feed(gpa, .{ .kind = .msg, .track = 7, .tick = 1100, .msg = .{ .bytes = .{ 0x90, 60, 127 }, .len = 3 } });
+    try r.feed(gpa, .{ .kind = .msg, .track = 9, .tick = 1100, .msg = .{ .bytes = .{ 0x90, 61, 127 }, .len = 3 } }); // not recording
+    try r.feed(gpa, .{ .kind = .msg, .track = 7, .tick = 1200, .msg = .{ .bytes = .{ 0x91, 64, 64 }, .len = 3 } });
+    try r.feed(gpa, .{ .kind = .msg, .track = 7, .tick = 1500, .msg = .{ .bytes = .{ 0x90, 60, 0 }, .len = 3 } });
+    try r.feed(gpa, .{ .kind = .end, .track = 7, .tick = 2000 });
+    const takes = try r.drain(gpa);
+    defer {
+        for (takes) |*t| t.deinit(gpa);
+        gpa.free(takes);
+    }
+    try testing.expectEqual(@as(usize, 1), takes.len);
+    try testing.expectEqual(@as(core.Tick, 1000), takes[0].start);
+    try testing.expectEqual(@as(core.Tick, 2000), takes[0].end);
+    try testing.expectEqual(@as(usize, 2), takes[0].notes.len);
+    try testing.expectEqual(RecNote{ .tick = 100, .length = 400, .key = 60, .velocity = 1 }, takes[0].notes[0]);
+    try testing.expectEqual(@as(core.Tick, 800), takes[0].notes[1].length); // held to the end
 }

@@ -136,7 +136,10 @@ pub const Renderer = struct {
     nseg_n: usize = 0,
     nchunk: [max_note_events]NoteEvent = undefined,
     live: [256]NoteEvent = undefined,
+    live_raw: [256]graph.midi.Msg = undefined,
     live_n: usize = 0,
+    /// Recording: live input on armed MIDI tracks goes here too (set by the engine).
+    midi_rec: ?*graph.midi.RecRing = null,
     /// Live MIDI input (CoreMIDI thread → here); monitored on armed MIDI tracks.
     midi_in: ?*graph.midi.Ring = null,
 
@@ -167,6 +170,7 @@ pub const Renderer = struct {
         r.nseg_n = 0;
         r.live_n = 0;
         r.midi_in = null;
+        r.midi_rec = null;
         @memset(std.mem.sliceAsBytes(&r.alt), 0);
         @memset(std.mem.sliceAsBytes(&r.dry), 0);
         return r;
@@ -196,6 +200,7 @@ pub const Renderer = struct {
             const m = q.pop() orelse break;
             if (graph.midi.liveEvent(m)) |e| {
                 r.live[r.live_n] = e;
+                r.live_raw[r.live_n] = m;
                 r.live_n += 1;
             }
         };
@@ -239,6 +244,10 @@ pub const Renderer = struct {
                 st.psent = @splat(.{});
                 st.midi = .{};
             }
+            if (t.midi_armed and r.live_n > 0 and r.record_lock) if (r.midi_rec) |q| {
+                const tick = g.sampleToTick(r.pos);
+                for (r.live_raw[0..r.live_n]) |m| _ = q.push(.{ .kind = .msg, .track = t.id, .tick = tick, .msg = m });
+            };
             r.nseg_n = 0;
             if (t.instrument != null) {
                 r.nseg_n = graph.midi.schedule(&st.midi, .{ .notes = t.notes, .mpe = t.mpe, .expr = t.expr }, r.playing, r.pos, n, &r.nseg);

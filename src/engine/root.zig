@@ -29,6 +29,7 @@ pub const PluginLoader = graph.PluginLoader;
 pub const plugins = graph.plugins;
 pub const automation = @import("automation.zig");
 pub const midi = graph.midi;
+pub const coremidi = @import("coremidi.zig");
 
 test {
     _ = graph;
@@ -37,6 +38,7 @@ test {
     _ = src;
     _ = automation;
     _ = midi;
+    _ = coremidi;
     _ = engine;
     _ = @import("tests.zig");
 }

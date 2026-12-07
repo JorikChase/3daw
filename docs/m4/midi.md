@@ -107,3 +107,13 @@ Model, 16 commands, undo (multi-note drags coalesce), project file v4, collab sc
   without a message while the same binaries pass when run directly; untouched `main` shows the
   same, so it is this session's environment (stdout noise from plugin child processes under
   macOS privacy limits), not the change.
+
+### Step 3 — MIDI input + record (done)
+- `src/engine/coremidi.zig`: CoreMIDI client + input port on every source (`refresh` picks up new
+  devices; the app calls it every ~2 s), running-status parser, pushes to the engine's live ring.
+  Opened by `App.startAudio` (not in device-less tests).
+- Armed MIDI tracks monitor live input through their instrument whether or not the transport runs
+  (armed MIDI tracks never record audio). While recording, each armed MIDI track's input goes to
+  `Engine.drainMidiTakes` → `App.pollMidiRecorded` → one `add_midi_clip` + `add_note`s per take,
+  one undo step. Live timing is the block start (≤ one buffer of jitter; host timestamps later).
+- ⌘K: choosing an instrument plugin puts it in the track's instrument slot (`set_instrument`).

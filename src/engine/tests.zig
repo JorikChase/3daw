@@ -1240,3 +1240,46 @@ test "M4 MIDI: stop and loop wrap end sounding notes; live input plays on an arm
     e.processCycle(&.{}, &l, &r);
     try testing.expectEqual(@as(f32, 0), dsp.meter.peak(&l));
 }
+
+test "M4 MIDI record: live input on an armed MIDI track becomes a take (clip + notes) when recording stops" {
+    var p = try midiSong(false);
+    defer p.deinit(gpa);
+    const tid = p.tracks.items[0].id;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = tid, .on = true } });
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var tl: TestLoader = .{};
+    e.setPluginLoader(tl.loader());
+    var ring: graph.midi.Ring = .{};
+    e.setMidiInput(&ring);
+    try e.publish(&p, &store);
+    var l: [480]f32 = undefined; // 10 ms blocks
+    var r: [480]f32 = undefined;
+    try e.transport(.{ .locate = q(8) });
+    try e.transport(.record);
+    e.processCycle(&.{}, &l, &r); // take starts at beat 8
+    _ = ring.push(.{ .bytes = .{ 0x90, 67, 64 }, .len = 3 });
+    e.processCycle(&.{}, &l, &r); // note at +480 samples
+    for (0..49) |_| e.processCycle(&.{}, &l, &r);
+    _ = ring.push(.{ .bytes = .{ 0x80, 67, 0 }, .len = 3 }); // off at +50 blocks
+    e.processCycle(&.{}, &l, &r);
+    e.processCycle(&.{}, &l, &r);
+    try e.transport(.stop);
+    e.processCycle(&.{}, &l, &r);
+    const takes = try e.drainMidiTakes(gpa);
+    defer {
+        for (takes) |*t| t.deinit(gpa);
+        gpa.free(takes);
+    }
+    try testing.expectEqual(@as(usize, 1), takes.len);
+    try testing.expectEqual(tid, takes[0].track);
+    try testing.expectEqual(q(8), takes[0].start);
+    try testing.expectEqual(@as(usize, 1), takes[0].notes.len);
+    const nt = takes[0].notes[0];
+    try testing.expectEqual(@as(u8, 67), nt.key);
+    try testing.expectEqual(core.time.sampleToTick(480, 120, 48_000), nt.tick);
+    try testing.expectEqual(core.time.sampleToTick(480 * 50, 120, 48_000), nt.length);
+    try testing.expect(@abs(nt.velocity - 64.0 / 127.0) < 1e-6);
+}

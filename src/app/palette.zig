@@ -343,7 +343,11 @@ pub const Palette = struct {
             app.plugs.catalog(&list, p.scratch.allocator()) catch {};
             if (key >= list.items.len) return error.NotFound;
             const info = list.items[key];
-            _ = try app.applyCommand(.{ .add_plugin = .{ .track = t, .format = info.format, .uid = core.Name.from(info.uid), .name = core.Name.from(info.name) } });
+            if (info.is_instrument) {
+                // M4: an instrument goes into the track's instrument slot (the track becomes MIDI)
+                _ = try app.applyCommand(.{ .set_instrument = .{ .track = t, .format = info.format, .uid = core.Name.from(info.uid), .name = core.Name.from(info.name) } });
+                app.say("{s} is now the instrument", .{info.name});
+            } else _ = try app.applyCommand(.{ .add_plugin = .{ .track = t, .format = info.format, .uid = core.Name.from(info.uid), .name = core.Name.from(info.name) } });
         } else if (is(tag, "sample")) {
             try app.dropSample(key, track, at orelse app.engine.snapshot().playhead);
         } else if (is(tag, "sound")) {

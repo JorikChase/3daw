@@ -162,6 +162,10 @@ pub const App = struct {
     /// project.revision last published to the engine (null = force).
     published_rev: ?u64 = null,
     audio_running: bool = false,
+    /// M4: CoreMIDI input (opened with the audio device), polled for new sources now and then.
+    midi_in: ?*engine.coremidi.Input = null,
+    midi_refresh_frame: u32 = 0,
+    midi_takes: u32 = 0,
     loop: engine.render.Loop = .{},
     meters: [engine.engine.max_tracks]mcp.Meter = undefined,
     /// Takes that failed to commit (reported in the log; counted for tests).
@@ -248,6 +252,7 @@ pub const App = struct {
         app.ui_meters.deinit(gpa);
         app.summaries.deinit(); // joins builds reading MediaStore buffers
         app.engine.destroy(); // before any MediaStore (and frees plugin instances)
+        if (app.midi_in) |m| m.destroy(); // after the engine: the audio thread reads its ring
         app.plugs.deinit(); // clean exit: crash markers cleared
         app.history.deinit(gpa);
         app.project.deinit(gpa);
@@ -271,6 +276,13 @@ pub const App = struct {
 
     /// Opens the default audio device. On failure the app keeps running offline-only.
     pub fn startAudio(app: *App) !void {
+        if (app.midi_in == null) {
+            app.midi_in = engine.coremidi.Input.create(app.gpa) catch |e| blk: {
+                std.log.warn("MIDI input unavailable: {t}", .{e});
+                break :blk null;
+            };
+            if (app.midi_in) |m| app.engine.setMidiInput(&m.ring);
+        }
         try app.engine.start();
         app.audio_running = true;
     }
@@ -287,6 +299,7 @@ pub const App = struct {
         app.pollPlugins();
         app.pollRecord();
         app.pollRecorded();
+        app.pollMidiRecorded();
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
     }
@@ -316,6 +329,42 @@ pub const App = struct {
     fn forcePublish(app: *App) !void {
         app.published_rev = null;
         try app.syncEngine();
+    }
+
+    /// M4: finished MIDI takes → one MIDI clip with its notes per take, one undo step each.
+    pub fn pollMidiRecorded(app: *App) void {
+        app.midi_refresh_frame +%= 1;
+        if (app.midi_refresh_frame % 240 == 0) if (app.midi_in) |m| m.refresh(); // ~2 s
+        const takes = app.engine.drainMidiTakes(app.gpa) catch return;
+        defer {
+            for (takes) |*t| t.deinit(app.gpa);
+            app.gpa.free(takes);
+        }
+        for (takes) |t| {
+            app.midi_takes +%= 1;
+            const group = 0x4D49_4449_0000_0000 | @as(u64, app.midi_takes); // "MIDI" + take number
+            const c = app.applyGrouped(.{ .add_midi_clip = .{ .track = t.track, .start = t.start, .length = t.end - t.start, .name = core.Name.from("Recorded") } }, group, false) catch |e| {
+                std.log.err("recorded MIDI take not added: {t}", .{e});
+                continue;
+            };
+            for (t.notes) |n| _ = app.applyGrouped(.{ .add_note = .{ .clip = c.created, .tick = n.tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group, false) catch {};
+            app.syncEngine() catch {};
+            app.say("Recorded {d} note(s)", .{t.notes.len});
+        }
+    }
+
+    /// Several commands as one undo step (same `key`); in a shared session each is its own op.
+    /// `sync` false defers the engine publish (call `syncEngine` after the last one).
+    pub fn applyGrouped(app: *App, c: core.Command, group: u64, sync: bool) !core.project.Applied {
+        if (app.session) |s| {
+            app.releaseDrag();
+            const r = try s.apply(c, app.userId());
+            try app.refreshShared(sync);
+            return r;
+        }
+        const r = try app.history.do(app.gpa, &app.project, c, group);
+        if (sync) try app.syncEngine();
+        return r;
     }
 
     /// Finished takes → media table + store → `add_clip` through History (undoable).

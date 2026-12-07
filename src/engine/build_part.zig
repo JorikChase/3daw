@@ -20,6 +20,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     opts.addOptionPath("testplug", tp.getEmittedBin());
     mod.addOptions("engine_test", opts);
     mod.linkFramework("CoreAudio", .{});
+    mod.linkFramework("CoreMIDI", .{}); // M4: MIDI input
     mod.linkFramework("CoreFoundation", .{});
     c.engine = mod;
     c.addTests(b, "engine", mod);
