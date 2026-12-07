@@ -995,9 +995,15 @@ pub const App = struct {
 
     fn liveMods(app: *App) []const ui.types.ModValue {
         app.live_mods.clearRetainingCapacity();
-        const x = app.engine.snapshot().playhead_sample;
+        const s = app.engine.snapshot();
+        const x = s.playhead_sample;
         for (app.project.tracks.items) |t| for (t.modulators.items) |*m| {
-            app.live_mods.append(app.gpa, .{ .modulator = m.id, .value = engine.automation.modulatorAt(m, x, app.project.tempo_bpm, app.engine.sample_rate, app.project.beats_per_bar) }) catch {};
+            // Envelope followers depend on the rendered signal: only the audio thread knows them.
+            const v = if (m.kind == .envelope_follower)
+                (if (m.on) s.modValue(m.id) orelse 0 else 0)
+            else
+                engine.automation.modulatorAt(m, x, app.project.tempo_bpm, app.engine.sample_rate, app.project.beats_per_bar);
+            app.live_mods.append(app.gpa, .{ .modulator = m.id, .value = v }) catch {};
         };
         return app.live_mods.items;
     }

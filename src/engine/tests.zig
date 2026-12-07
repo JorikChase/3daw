@@ -1108,3 +1108,31 @@ test "CoreAudio run (opt-in)" {
     e.stop();
     try testing.expect(s.playing);
 }
+
+test "envelope follower: the live value reaches the snapshot (non-zero with signal)" {
+    const x = try gpa.alloc(f32, 48_000);
+    for (x, 0..) |*v, i| v.* = 0.5 * @sin(@as(f32, @floatFromInt(i)) * 0.05);
+    var f = try oneTrack(x);
+    defer f.p.deinit(gpa);
+    defer f.store.deinit();
+    const env = (try f.p.apply(gpa, .{ .add_modulator = .{ .track = f.track, .kind = .envelope_follower } })).created;
+    _ = try f.p.apply(gpa, .{ .set_modulator_source = .{ .modulator = env, .source = f.track, .smooth_ms = 5 } });
+    const lfo = (try f.p.apply(gpa, .{ .add_modulator = .{ .track = f.track, .kind = .lfo } })).created;
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&f.p, &f.store);
+    try e.transport(.play);
+    var l: [512]f32 = undefined;
+    var r: [512]f32 = undefined;
+    for (0..20) |_| {
+        e.processCycle(&.{}, &l, &r);
+        _ = e.snapshot();
+    }
+    e.processCycle(&.{}, &l, &r);
+    const s = e.snapshot();
+    const v = s.modValue(env) orelse return error.TestUnexpectedResult;
+    try testing.expect(v > 0.05); // RMS of a 0.5 sine ≈ 0.35
+    try testing.expect(s.modValue(lfo) != null);
+    // a later snapshot with nothing processed keeps the last value
+    try testing.expectEqual(v, e.snapshot().modValue(env).?);
+}
