@@ -20,6 +20,26 @@ const LK = vw.LK;
 
 pub const col_w: f32 = 232;
 pub const row_h: f32 = 18;
+/// Narrowest parameter column that still shows name, bar and value (UX audit F2).
+pub const col_min: f32 = 160;
+
+/// Height of the parameter grid in a device column `panel_h` tall (title row included).
+pub fn gridH(panel_h: f32) f32 {
+    return @max(0, panel_h - Layout.panel_title_h - 44);
+}
+
+/// Parameter columns a device of `kind` needs at this height.
+pub fn columns(kind: core.fx.Kind, panel_h: f32) usize {
+    const n = F.specs(kind).len;
+    const rows: usize = @max(1, @as(usize, @intFromFloat(gridH(panel_h) / row_h)));
+    return (n + rows - 1) / rows;
+}
+
+/// Width that fits every parameter column at `col_min` (devices_ui raises its minimum to it,
+/// so a crowded rack scrolls instead of clipping a column to a stub).
+pub fn fitWidth(kind: core.fx.Kind, panel_h: f32) f32 {
+    return 24 + @as(f32, @floatFromInt(columns(kind, panel_h))) * col_min;
+}
 
 pub fn kindName(k: core.project.DeviceKind) []const u8 {
     return switch (k) {
@@ -101,12 +121,13 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             k.text(k.fmt("{d:.1} dB", .{gr[0]}), .{ .face = .micro, .color = t.text_dim });
         }
     }
-    const grid_h = @max(0, L.panel.h - Layout.panel_title_h - 44);
+    const grid_h = gridH(L.panel.h);
     const rows: usize = @max(1, @as(usize, @intFromFloat(grid_h / row_h)));
     const cols = (ss.len + rows - 1) / rows;
-    // M5 layout: columns share the device's width (between 160 and col_w each), so a narrower
-    // device keeps every row instead of clipping a column
-    const cw = std.math.clamp((L.panel.w - 24) / @as(f32, @floatFromInt(@max(cols, 1))), 160, col_w);
+    // M5 layout: columns share the device's width (at most col_w each). The rack keeps a device
+    // at least `fitWidth` wide; a column is never wider than its share, so a device dragged
+    // narrower squeezes every column (names clip) instead of cutting the last one to a stub.
+    const cw = @max(1, @min(col_w, (L.panel.w - 24) / @as(f32, @floatFromInt(@max(cols, 1)))));
     const name_w = @round(cw * 96 / col_w);
     const bar_w = @round(cw * 70 / col_w);
     k.box(.{ .w = .grow, .h = .fixed, .hv = grid_h, .clip = true });

@@ -2634,3 +2634,27 @@ test "D63 Lane Stack: preset curves by category, curve input cycles lanes / LFOs
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(core.project.none, f.p.tracks.items[0].devices.items[0].shape.input);
 }
+
+test "UX audit F2: a crowded rack scrolls instead of cutting an FX device's parameter column" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    const kinds = [_]core.project.DeviceKind{ .eq, .compressor, .limiter, .multiband, .delay, .saturator, .reverb, .tune, .shaper };
+    var ids: [kinds.len]core.Id = undefined;
+    for (kinds, 0..) |k, i| ids[i] = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = k } })).created;
+    f.v.sel_track = tr;
+    gpa.free(try f.frame(.{}));
+    const L = f.v.layout();
+    for (ids, kinds) |id, k| {
+        const fk = core.project.fxKind(k) orelse continue;
+        if (k == .reverb) continue;
+        const c = devices_ui.column(&f.v, L, &f.p, id).?;
+        // every parameter bar lies fully inside its device column, at its full width
+        for (0..core.fx.specs(fk).len) |pi| {
+            const n = f.v.findNode(.{ .fx_param = .{ .dev = id, .param = @intCast(pi) } }) orelse return error.MissingParam;
+            try testing.expect(n.rect.x >= c.x - 0.01 and n.rect.x + n.rect.w <= c.x + c.w + 0.01);
+            try testing.expect(n.rect.w >= 40);
+        }
+    }
+}

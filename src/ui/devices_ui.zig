@@ -130,6 +130,18 @@ pub fn rackRect(v: *const View, L: Layout, p: *const core.Project) Rect {
     return .{ .x = L.panel.x, .y = y, .w = L.panel.w, .h = @max(0, L.panel.y + L.panel.h - y) };
 }
 
+/// Smallest width a device gets when the rack shares out its width: `minWidth`, raised for the
+/// parameter-grid devices to fit all their columns at the rack's current height (UX audit F2:
+/// with many devices the second column of Compressor/Multiband was cut to an 8 px stub and its
+/// parameters were unreachable). A width the user dragged is still only held to `minWidth`.
+pub fn autoMinWidth(v: *const View, L: Layout, p: *const core.Project, d: *const core.Device) f32 {
+    const kind = switch (d.kind) {
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune => core.project.fxKind(d.kind) orelse return minWidth(d),
+        else => return minWidth(d),
+    };
+    return @max(minWidth(d), fxui.fitWidth(kind, rackRect(v, L, p).h + Layout.panel_title_h));
+}
+
 /// Widths of a track's devices (unscrolled), written to `out` (first `out.len` devices).
 pub fn widths(v: *const View, L: Layout, p: *const core.Project, tr: *const core.Track, out: []f32) []f32 {
     const n = @min(out.len, tr.devices.items.len);
@@ -145,7 +157,7 @@ pub fn widths(v: *const View, L: Layout, p: *const core.Project, tr: *const core
         out[i] = if (v.dev_w.get(d.id)) |w|
             std.math.clamp(w, minWidth(d), dev_w_max)
         else
-            std.math.clamp(@floor(defaultWidth(v, d) * k), minWidth(d), dev_w_max);
+            std.math.clamp(@floor(defaultWidth(v, d) * k), autoMinWidth(v, L, p, d), dev_w_max);
     }
     // auto devices take the rounding rest so a fitting chain ends exactly at the rack edge
     if (basis > 0) {
