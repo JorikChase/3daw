@@ -1,0 +1,1033 @@
+//! Clip time-stretch and pitch-shift (M4, docs/research/R13-stretch.md).
+//!
+//! A warped clip is described by a piecewise-linear `Map` from timeline samples (engine rate) to
+//! source frames (media rate), built from the clip's warp markers. Three algorithms read it:
+//!
+//!  - `repitch`: variable-speed band-limited resampling along the map. Pitch follows speed.
+//!    Stateless: every output sample is a pure function of its timeline position.
+//!  - `beats`: the source is cut at its onsets; each segment plays at its own speed (× pitch)
+//!    from the timeline position its onset maps to, fades out before the next onset when slowed
+//!    down and is cut with a short crossfade when sped up. Attacks are never smeared. Stateless.
+//!  - `pv`: phase vocoder with phase-gradient heap integration (Průša & Holighaus 2017) using the
+//!    analysis phase differences for both derivatives, transient phase reset (spectral flux), a
+//!    shared mid-channel phase so stereo stays coherent, and pitch shift by resampling the
+//!    stretched stream (anti-aliased in the spectrum first). Stateful: one `Pv` voice per playing
+//!    clip, preallocated, never allocating. Frames sit on a fixed grid anchored at the clip start,
+//!    so the output does not depend on block size: offline == realtime for the same start point.
+//!
+//! Everything here is RT-safe after `ensure()` (tables) except `detectOnsets` (control thread).
+const std = @import("std");
+const fft = @import("fft.zig");
+
+pub const max_n = 4096;
+pub const max_bins = max_n / 2 + 1;
+
+// ---------------------------------------------------------------- interpolation kernel
+
+/// Windowed-sinc half width (zero crossings each side) for fractional reads.
+pub const k_half = 16;
+const k_phases = 512;
+const k_beta = 9.0;
+const k_len = k_half * k_phases + 2;
+var ktab: [k_len]f32 = undefined;
+var kstate: std.atomic.Value(u8) = .init(0);
+
+fn besselI0(x: f64) f64 {
+    var sum: f64 = 1;
+    var term: f64 = 1;
+    const q = x * x / 4;
+    var k: f64 = 1;
+    while (k < 64) : (k += 1) {
+        term *= q / (k * k);
+        sum += term;
+        if (term < sum * 1e-17) break;
+    }
+    return sum;
+}
+
+/// Build the FFT and kernel tables (idempotent). Call off the audio thread before rendering.
+pub fn ensure() void {
+    fft.ensure();
+    if (kstate.load(.acquire) == 2) return;
+    if (kstate.cmpxchgStrong(0, 1, .acq_rel, .acquire)) |_| {
+        while (kstate.load(.acquire) != 2) std.atomic.spinLoopHint();
+        return;
+    }
+    const ib = besselI0(k_beta);
+    for (&ktab, 0..) |*v, i| {
+        const t = @as(f64, @floatFromInt(i)) / k_phases;
+        if (t >= k_half) {
+            v.* = 0;
+            continue;
+        }
+        const s = if (i == 0) 1.0 else @sin(std.math.pi * t) / (std.math.pi * t);
+        const r = t / k_half;
+        v.* = @floatCast(s * besselI0(k_beta * @sqrt(1 - r * r)) / ib);
+    }
+    kstate.store(2, .release);
+}
+
+inline fn kern(t_abs: f64) f32 {
+    const x = t_abs * k_phases;
+    const i: usize = @intFromFloat(x);
+    if (i >= k_len - 1) return 0;
+    const f: f32 = @floatCast(x - @as(f64, @floatFromInt(i)));
+    return ktab[i] + (ktab[i + 1] - ktab[i]) * f;
+}
+
+/// Band-limited value of `x` at fractional position `pos` (zero outside). `c` = cutoff as a
+/// fraction of Nyquist (≤ 1; lower it when reading faster than 1 sample per sample).
+pub fn interp(x: []const f32, pos: f64, c: f64) f32 {
+    const span = @as(f64, k_half) / c;
+    const lo_f = @ceil(pos - span);
+    const hi_f = @floor(pos + span);
+    const len_f: f64 = @floatFromInt(x.len);
+    if (hi_f < 0 or lo_f >= len_f) return 0;
+    const lo: usize = @intFromFloat(@max(lo_f, 0));
+    const hi: usize = @intFromFloat(@min(hi_f, len_f - 1));
+    var acc: f32 = 0;
+    if (c >= 1) {
+        // fast path: unit cutoff, kernel phase steps by exactly 1 per tap
+        var d = pos - @as(f64, @floatFromInt(lo));
+        for (x[lo .. hi + 1]) |v| {
+            acc += v * kern(@abs(d));
+            d -= 1;
+        }
+        return acc;
+    }
+    var d = (pos - @as(f64, @floatFromInt(lo))) * c;
+    for (x[lo .. hi + 1]) |v| {
+        acc += v * kern(@abs(d));
+        d -= c;
+    }
+    return acc * @as(f32, @floatCast(c));
+}
+
+// ---------------------------------------------------------------- warp map
+
+/// Piecewise-linear map timeline sample → source frame. `t` strictly increasing, `s`
+/// non-decreasing, len ≥ 2. Extrapolated with the end segments' slopes.
+pub const Map = struct {
+    t: []const f64,
+    s: []const f64,
+
+    /// Index i of the segment [t[i], t[i+1]) holding `x` (clamped to the end segments).
+    pub fn segment(m: Map, x: f64) usize {
+        const n = m.t.len;
+        var lo: usize = 0;
+        var hi: usize = n - 2;
+        if (x >= m.t[hi]) return hi;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) / 2;
+            if (m.t[mid] <= x) lo = mid else hi = mid - 1;
+        }
+        return lo;
+    }
+
+    pub fn slope(m: Map, i: usize) f64 {
+        return (m.s[i + 1] - m.s[i]) / (m.t[i + 1] - m.t[i]);
+    }
+
+    pub fn atSeg(m: Map, i: usize, x: f64) f64 {
+        return m.s[i] + (x - m.t[i]) * m.slope(i);
+    }
+
+    pub fn at(m: Map, x: f64) f64 {
+        return m.atSeg(m.segment(x), x);
+    }
+
+    /// Timeline position where the map reaches source frame `y` (first one if flat).
+    pub fn inverse(m: Map, y: f64) f64 {
+        const n = m.s.len;
+        var i: usize = 0;
+        if (y >= m.s[n - 2]) {
+            i = n - 2;
+        } else {
+            var lo: usize = 0;
+            var hi: usize = n - 2;
+            while (lo < hi) {
+                const mid = (lo + hi + 1) / 2;
+                if (m.s[mid] <= y) lo = mid else hi = mid - 1;
+            }
+            i = lo;
+        }
+        const ds = m.s[i + 1] - m.s[i];
+        if (ds <= 0) return m.t[i];
+        return m.t[i] + (y - m.s[i]) * (m.t[i + 1] - m.t[i]) / ds;
+    }
+};
+
+// ---------------------------------------------------------------- clip description
+
+pub const Algo = enum { repitch, beats, pv };
+
+pub const PvParams = struct {
+    /// FFT size (power of two, 512 .. max_n).
+    n: u16 = 4096,
+    /// Frames per window length (synthesis hop = n / overlap).
+    overlap: u8 = 4,
+    /// Phase reset on detected transients.
+    transients: bool = true,
+};
+
+/// Everything a stretched clip needs at render time (immutable, built by the graph compiler).
+pub const Source = struct {
+    ch: [2][]const f32,
+    mono: bool,
+    map: Map,
+    /// Timeline sample of the clip start: the pv frame grid and the pitch resampler start here.
+    origin: i64,
+    /// Frequency factor from transpose/detune (2^(semitones/12)). Not used by `repitch`.
+    pitch: f64 = 1,
+    /// media_rate / engine_rate.
+    rate: f64 = 1,
+    algo: Algo = .pv,
+    pv: PvParams = .{},
+    /// Onsets in source frames, sorted, first = 0: segment starts for `beats`, anchors for `pv`
+    /// with `transients` (empty → the pv falls back to spectral-flux phase reset).
+    onsets: []const f64 = &.{},
+    /// `beats`: fade length in engine samples at a segment's end.
+    beat_fade: f64 = 192,
+
+    fn chan(s: *const Source, c: usize) []const f32 {
+        return s.ch[if (s.mono) 0 else c];
+    }
+};
+
+/// Render the stateless algorithms (`repitch`, `beats`) for timeline samples [t0, t0 + l.len).
+/// Overwrites l/r.
+pub fn renderStateless(s: *const Source, t0: i64, l: []f32, r: []f32) void {
+    switch (s.algo) {
+        .repitch => renderRepitch(s, t0, l, r),
+        .beats => renderBeats(s, t0, l, r),
+        .pv => unreachable,
+    }
+}
+
+fn renderRepitch(s: *const Source, t0: i64, l: []f32, r: []f32) void {
+    const m = s.map;
+    var seg = m.segment(@floatFromInt(t0));
+    for (l, r, 0..) |*ol, *or_, i| {
+        const t: f64 = @floatFromInt(t0 + @as(i64, @intCast(i)));
+        while (seg + 2 < m.t.len and t >= m.t[seg + 1]) seg += 1;
+        const speed = @abs(m.slope(seg));
+        const c: f64 = if (speed <= 1) 1 else 0.97 / speed;
+        const pos = m.atSeg(seg, t);
+        ol.* = interp(s.chan(0), pos, c);
+        or_.* = if (s.mono) ol.* else interp(s.chan(1), pos, c);
+    }
+}
+
+/// Segment index j with onsets[j] ≤ y (0 if y precedes every onset).
+fn onsetIndex(on: []const f64, y: f64) usize {
+    var lo: usize = 0;
+    var hi: usize = on.len - 1;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) / 2;
+        if (on[mid] <= y) lo = mid else hi = mid - 1;
+    }
+    return lo;
+}
+
+fn renderBeats(s: *const Source, t0: i64, l: []f32, r: []f32) void {
+    const m = s.map;
+    const on = s.onsets;
+    std.debug.assert(on.len >= 1);
+    const speed = s.rate * s.pitch; // source frames per timeline sample inside a segment
+    const c: f64 = if (speed <= 1) 1 else 0.97 / speed;
+    const fade = s.beat_fade;
+    var cur_j: usize = std.math.maxInt(usize);
+    var tj: f64 = 0;
+    var tp: f64 = 0; // timeline start of segment j-1
+    for (l, r, 0..) |*ol, *or_, i| {
+        const t: f64 = @floatFromInt(t0 + @as(i64, @intCast(i)));
+        const j = onsetIndex(on, m.at(t));
+        if (j != cur_j) {
+            cur_j = j;
+            tj = m.inverse(on[j]);
+            if (j > 0) tp = m.inverse(on[j - 1]);
+        }
+        var vl: f32 = 0;
+        var vr: f32 = 0;
+        // current segment
+        {
+            const pos = on[j] + (t - tj) * speed;
+            const g = segGain(on, j, pos, fade * speed);
+            if (g > 0) {
+                vl += g * interp(s.chan(0), pos, c);
+                vr += if (s.mono) 0 else g * interp(s.chan(1), pos, c);
+            }
+        }
+        // tail of the previous segment, cut by this one: short linear crossfade
+        const since = t - tj;
+        if (j > 0 and since < fade) {
+            const pos = on[j - 1] + (t - tp) * speed;
+            const g = segGain(on, j - 1, pos, fade * speed) * @as(f32, @floatCast(1 - since / fade));
+            if (g > 0) {
+                vl += g * interp(s.chan(0), pos, c);
+                vr += if (s.mono) 0 else g * interp(s.chan(1), pos, c);
+            }
+        }
+        ol.* = vl;
+        or_.* = if (s.mono) vl else vr;
+    }
+}
+
+/// Gain of segment j at source position `pos`: 1, fading to 0 over `f` source frames before the
+/// next onset (so a slowed-down segment never plays into the next attack), 0 after it.
+fn segGain(on: []const f64, j: usize, pos: f64, f: f64) f32 {
+    if (j + 1 >= on.len) return 1;
+    const end = on[j + 1];
+    if (pos >= end) return 0;
+    if (pos > end - f) return @floatCast((end - pos) / f);
+    return 1;
+}
+
+// ---------------------------------------------------------------- onsets (control thread)
+
+/// Onset positions (source frames, sorted, first = 0) for `beats` mode: rises of ≥ 6 dB in the
+/// high-frequency (first-difference) energy over 256-frame blocks, ≥ ~50 ms apart, refined to the
+/// first sample of the rise. Caller frees.
+pub fn detectOnsets(gpa: std.mem.Allocator, l: []const f32, r: []const f32, rate: f64) ![]f64 {
+    const block = 256;
+    const nb = l.len / block;
+    var out: std.ArrayList(f64) = .empty;
+    errdefer out.deinit(gpa);
+    try out.append(gpa, 0);
+    if (nb < 8) return out.toOwnedSlice(gpa);
+    const le = try gpa.alloc(f32, nb);
+    defer gpa.free(le);
+    for (0..nb) |b| {
+        var e: f64 = 0;
+        var prev: f32 = if (b == 0) 0 else 0.5 * (l[b * block - 1] + r[b * block - 1]);
+        for (b * block..(b + 1) * block) |i| {
+            const x = 0.5 * (l[i] + r[i]);
+            const d = x - prev;
+            prev = x;
+            e += d * d;
+        }
+        le[b] = @floatCast(10 * std.math.log10(e / block + 1e-12));
+    }
+    const min_gap: usize = @max(1, @as(usize, @intFromFloat(0.05 * rate / block)));
+    var last: usize = 0;
+    for (4..nb) |b| {
+        var avg: f32 = 0;
+        for (b - 4..b) |k| avg += le[k];
+        avg /= 4;
+        if (le[b] - avg < 6 or le[b] < -60) continue;
+        if (b + 1 < nb and le[b + 1] > le[b] + 3) continue; // still rising: take the next block
+        if (out.items.len > 1 and b - last < min_gap) continue;
+        // refine: first sample in [b-1, b] whose |difference| reaches 30 % of the block's max
+        const a0 = (b - 1) * block;
+        const a1 = (b + 1) * block;
+        var mx: f32 = 0;
+        for (a0 + 1..a1) |i| mx = @max(mx, @abs(0.5 * (l[i] + r[i] - l[i - 1] - r[i - 1])));
+        var at: usize = b * block;
+        for (a0 + 1..a1) |i| if (@abs(0.5 * (l[i] + r[i] - l[i - 1] - r[i - 1])) >= 0.3 * mx) {
+            at = i - 1;
+            break;
+        };
+        // a short pre-roll so the segment owns the very first sample of the attack
+        const pre: usize = @intFromFloat(@round(0.0005 * rate));
+        const at_pre: f64 = @floatFromInt(at -| pre);
+        if (at_pre <= out.items[out.items.len - 1]) continue;
+        try out.append(gpa, at_pre);
+        last = b;
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+// ---------------------------------------------------------------- phase vocoder voice
+
+/// atan2 with |error| < 1e-5 rad (odd minimax polynomial on [0, 1] + octant folding).
+inline fn fastAtan2(y: f32, x: f32) f32 {
+    const ax = @abs(x);
+    const ay = @abs(y);
+    const mx = @max(ax, ay);
+    if (mx == 0) return 0;
+    const a = @min(ax, ay) / mx;
+    const q = a * a;
+    var r = ((((((-0.0040540580 * q + 0.0218612288) * q - 0.0559098861) * q + 0.0964200441) * q - 0.1390853351) * q + 0.1994653599) * q - 0.3332985605) * q * a + a;
+    if (ay > ax) r = 0.5 * std.math.pi - r;
+    if (x < 0) r = std.math.pi - r;
+    return if (y < 0) -r else r;
+}
+
+inline fn princarg(x: f32) f32 {
+    return x - 2 * std.math.pi * @round(x / (2 * std.math.pi));
+}
+
+/// One stereo phase-vocoder voice (~300 KiB). Owned by the renderer, reused across clips; all
+/// buffers are fixed-size, so `render` never allocates.
+pub const Pv = struct {
+    /// Identity of the clip + settings this voice is rendering (0 = free).
+    key: u64 = 0,
+    /// Renderer block stamp of the last use (for voice reuse).
+    used: u64 = 0,
+    /// Next timeline sample the voice expects; anything else is a seek → reset.
+    expect: i64 = std.math.minInt(i64),
+
+    n: usize = 0,
+    hs: usize = 0,
+    k_next: i64 = 0,
+    y_base: i64 = 0,
+    have_prev: bool = false,
+    prev_c: i64 = 0,
+    prev_flux: f32 = 0,
+    /// Count of frames reset by the transient detector (diagnostics / tests).
+    resets: u32 = 0,
+    frames: u64 = 0,
+
+    win: [max_n]f32 = undefined,
+    pha_prev: [max_bins]f32 = undefined,
+    phs_prev: [max_bins]f32 = undefined,
+    if_prev: [max_bins]f32 = undefined,
+    mag_prev: [max_bins]f32 = undefined,
+    pha: [max_bins]f32 = undefined,
+    phs: [max_bins]f32 = undefined,
+    ifc: [max_bins]f32 = undefined,
+    mag: [max_bins]f32 = undefined,
+    done: [max_bins]bool = undefined,
+    ifc_tmp_c: [max_bins]f32 = undefined,
+    ifc_tmp_s: [max_bins]f32 = undefined,
+    qhead: [1024]u16 = undefined,
+    qnext: [2 * max_bins]u16 = undefined,
+    qtop: u16 = 0,
+    qcount: u32 = 0,
+    xr: [2][max_bins]f32 = undefined,
+    xi: [2][max_bins]f32 = undefined,
+    frame: [max_n]f32 = undefined,
+    zr: [max_n / 2]f32 = undefined,
+    zi: [max_n / 2]f32 = undefined,
+    /// Stretched (pre-pitch) stream, u-domain, y[i] ↔ u = y_base + i.
+    y: [2][y_len]f32 = undefined,
+
+    const y_len = 4 * max_n;
+
+    /// Zero the voice (control thread; touches every page).
+    pub fn init(v: *Pv) void {
+        @memset(std.mem.asBytes(v), 0);
+        v.expect = std.math.minInt(i64);
+    }
+
+    fn setup(v: *Pv, p: PvParams) void {
+        const n: usize = std.math.clamp(p.n, 512, max_n);
+        if (v.n != n) {
+            v.n = n;
+            for (0..n) |i| v.win[i] = @floatCast(0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n))));
+        }
+        v.hs = n / @max(@as(usize, p.overlap), 2);
+    }
+
+    fn pEff(s: *const Source) f64 {
+        return s.pitch * s.rate;
+    }
+
+    /// Restart so that timeline sample `t` can be produced: frames from the first one that
+    /// overlaps the read window, first frame phase-reset.
+    fn reset(v: *Pv, s: *const Source, t: i64) void {
+        v.setup(s.pv);
+        const ur = pEff(s) * @as(f64, @floatFromInt(t - s.origin));
+        const n2: f64 = @floatFromInt(v.n / 2);
+        const hs: f64 = @floatFromInt(v.hs);
+        v.k_next = @as(i64, @intFromFloat(@floor((ur - k_half - 2 - n2) / hs))) + 1;
+        v.y_base = v.k_next * @as(i64, @intCast(v.hs)) - @as(i64, @intCast(v.n / 2));
+        @memset(&v.y[0], 0);
+        if (!s.mono) @memset(&v.y[1], 0);
+        v.have_prev = false;
+        v.prev_flux = 0;
+    }
+
+    /// Render timeline samples [t0, t0 + l.len) of clip `s` (overwrites l/r). `key` identifies
+    /// the clip and its settings; a different key or a jump in `t0` resets the voice.
+    pub fn render(v: *Pv, s: *const Source, key: u64, t0: i64, l: []f32, r: []f32) void {
+        if (key != v.key or t0 != v.expect) {
+            v.key = key;
+            v.reset(s, t0);
+        }
+        v.expect = t0 + @as(i64, @intCast(l.len));
+        const pe = pEff(s);
+        const unit = pe == 1;
+        const c: f64 = if (pe > 1) 1 else 0.97; // spectrum is already cut below Nyquist/pe
+        for (l, r, 0..) |*ol, *or_, i| {
+            const t = t0 + @as(i64, @intCast(i));
+            const u = pe * @as(f64, @floatFromInt(t - s.origin));
+            const need: i64 = @as(i64, @intFromFloat(@floor(u))) + k_half + 2;
+            v.produce(s, need);
+            if (unit) {
+                const idx: usize = @intCast(@as(i64, @intFromFloat(u)) - v.y_base);
+                ol.* = v.y[0][idx];
+                or_.* = if (s.mono) ol.* else v.y[1][idx];
+            } else {
+                const rel = u - @as(f64, @floatFromInt(v.y_base));
+                ol.* = interp(&v.y[0], rel, c);
+                or_.* = if (s.mono) ol.* else interp(&v.y[1], rel, c);
+            }
+        }
+    }
+
+    /// Synthesize frames until y is final up to u-index `need` (exclusive of later frames).
+    fn produce(v: *Pv, s: *const Source, need: i64) void {
+        const hs: i64 = @intCast(v.hs);
+        const n2: i64 = @intCast(v.n / 2);
+        while (v.k_next * hs - n2 <= need) {
+            // keep the frame's span inside y: drop what is behind the read window
+            const end = v.k_next * hs + n2;
+            if (end - v.y_base > y_len) {
+                const keep_from = v.k_next * hs - n2 - (k_half + 2) - hs;
+                const drop: usize = @intCast(@max(keep_from - v.y_base, 0));
+                for (&v.y) |*ch| {
+                    std.mem.copyForwards(f32, ch[0 .. y_len - drop], ch[drop..]);
+                    @memset(ch[y_len - drop ..], 0);
+                }
+                v.y_base += @intCast(drop);
+            }
+            v.synth(s, v.k_next);
+            v.k_next += 1;
+        }
+    }
+
+    fn synth(v: *Pv, s: *const Source, k: i64) void {
+        const n = v.n;
+        const nb = n / 2 + 1;
+        const hs: f32 = @floatFromInt(v.hs);
+        const pe = pEff(s);
+        const u_k: f64 = @floatFromInt(k * @as(i64, @intCast(v.hs)));
+        const t_k = @as(f64, @floatFromInt(s.origin)) + u_k / pe;
+        var c_f = s.map.at(t_k);
+        // Onset anchoring: a frame near an onset analyses the source at natural speed around it,
+        // with its phases reset, so every frame holding the attack places it at the same output
+        // time and the attack is reproduced as recorded (no smear, no pre-echo). The stretch is
+        // taken up by the frames between onsets.
+        var anchored = false;
+        if (s.pv.transients and s.onsets.len > 1) {
+            // anchor every frame whose window holds the onset (in source or output terms)
+            const zone = 0.5 * @as(f64, @floatFromInt(v.n));
+            const j = onsetIndex(s.onsets, c_f);
+            var best: f64 = std.math.inf(f64);
+            for ([_]usize{ j, @min(j + 1, s.onsets.len - 1) }) |q| {
+                const on = s.onsets[q];
+                const uq = pe * (s.map.inverse(on) - @as(f64, @floatFromInt(s.origin)));
+                const d = u_k - uq;
+                if ((@abs(d) < zone or @abs(c_f - on) < zone) and @abs(d) < best) {
+                    best = @abs(d);
+                    c_f = on + d / s.pitch;
+                    anchored = true;
+                }
+            }
+        }
+        const c: i64 = @intFromFloat(@round(c_f));
+        const chans: usize = if (s.mono) 1 else 2;
+        v.frames += 1;
+
+        // analysis (zero-phase: window centred on c, rotated so the centre is index 0)
+        for (0..chans) |ch| {
+            const x = s.chan(ch);
+            const len: i64 = @intCast(x.len);
+            for (0..n) |i| {
+                const idx = c - @as(i64, @intCast(n / 2)) + @as(i64, @intCast(i));
+                const val: f32 = if (idx >= 0 and idx < len) x[@intCast(idx)] else 0;
+                v.frame[(i + n / 2) % n] = val * v.win[i];
+            }
+            fft.forward(v.frame[0..n], &v.xr[ch], &v.xi[ch], &v.zr, &v.zi);
+        }
+        // mid channel magnitude / phase
+        var mx: f32 = 0;
+        for (0..nb) |b| {
+            const re = if (chans == 2) 0.5 * (v.xr[0][b] + v.xr[1][b]) else v.xr[0][b];
+            const im = if (chans == 2) 0.5 * (v.xi[0][b] + v.xi[1][b]) else v.xi[0][b];
+            v.mag[b] = @sqrt(re * re + im * im);
+            v.pha[b] = fastAtan2(im, re);
+            mx = @max(mx, v.mag[b]);
+        }
+        const tol = mx * 1e-5;
+        const nf: f32 = @floatFromInt(n);
+        const ha: f32 = @floatFromInt(c - v.prev_c);
+
+        // instantaneous frequency (rad per source frame) from the analysis phase advance
+        if (v.have_prev and ha > 0) {
+            for (0..nb) |b| {
+                const w = 2 * std.math.pi * @as(f32, @floatFromInt(b)) / nf;
+                v.ifc[b] = w + princarg(v.pha[b] - v.pha_prev[b] - w * ha) / ha;
+            }
+        } else if (v.have_prev) {
+            @memcpy(v.ifc[0..nb], v.if_prev[0..nb]); // source did not advance: keep the last estimate
+        } else {
+            for (0..nb) |b| v.ifc[b] = 2 * std.math.pi * @as(f32, @floatFromInt(b)) / nf;
+        }
+
+        // transient detection: fraction of active bins rising by > 3 dB, as a rising peak
+        var phase_reset = !v.have_prev or anchored;
+        if (v.have_prev and s.pv.transients and s.onsets.len <= 1) {
+            var rise: u32 = 0;
+            var act: u32 = 0;
+            for (0..nb) |b| {
+                if (v.mag[b] < tol * 100) continue;
+                act += 1;
+                if (v.mag[b] > 1.4125 * v.mag_prev[b]) rise += 1;
+            }
+            const flux: f32 = if (act > 0) @as(f32, @floatFromInt(rise)) / @as(f32, @floatFromInt(act)) else 0;
+            if (flux > 0.35 and flux > v.prev_flux * 1.2) {
+                phase_reset = true;
+                v.resets += 1;
+            }
+            v.prev_flux = flux;
+        }
+
+        if (phase_reset) {
+            @memcpy(v.phs[0..nb], v.pha[0..nb]);
+        } else {
+            v.integrate(nb, hs, tol);
+        }
+
+        // apply the phase rotation to every channel, cut above Nyquist / pe, back to time domain
+        const cut: usize = if (pe > 1) @intFromFloat(@floor(0.97 * @as(f64, @floatFromInt(nb - 1)) / pe)) else nb;
+        const scale: f32 = hs / (0.375 * nf); // Hann² overlap-add gain
+        const base = k * @as(i64, @intCast(v.hs)) - @as(i64, @intCast(n / 2)) - v.y_base;
+        // rotation phasor per bin, shared by the channels (mid-channel phase → stereo coherent)
+        for (0..@min(cut, nb)) |b| {
+            const rot = v.phs[b] - v.pha[b];
+            v.ifc_tmp_c[b] = @cos(rot);
+            v.ifc_tmp_s[b] = @sin(rot);
+        }
+        for (0..chans) |ch| {
+            for (0..nb) |b| {
+                if (b >= cut) {
+                    v.xr[ch][b] = 0;
+                    v.xi[ch][b] = 0;
+                    continue;
+                }
+                const cr = v.ifc_tmp_c[b];
+                const sr = v.ifc_tmp_s[b];
+                const re = v.xr[ch][b];
+                const im = v.xi[ch][b];
+                v.xr[ch][b] = re * cr - im * sr;
+                v.xi[ch][b] = re * sr + im * cr;
+            }
+            fft.inverse(v.xr[ch][0..nb], v.xi[ch][0..nb], v.frame[0..n], &v.zr, &v.zi);
+            const dst = &v.y[ch];
+            for (0..n) |i| {
+                const yi = base + @as(i64, @intCast(i));
+                if (yi < 0 or yi >= y_len) continue;
+                dst[@intCast(yi)] += v.frame[(i + n / 2) % n] * v.win[i] * scale;
+            }
+        }
+
+        @memcpy(v.pha_prev[0..nb], v.pha[0..nb]);
+        @memcpy(v.phs_prev[0..nb], v.phs[0..nb]);
+        @memcpy(v.if_prev[0..nb], v.ifc[0..nb]);
+        @memcpy(v.mag_prev[0..nb], v.mag[0..nb]);
+        v.prev_c = c;
+        v.have_prev = true;
+    }
+
+    // ---- phase-gradient heap integration
+    //
+    // The "heap" is a bucket queue on the float bits of the magnitude (1024 buckets ≈ 1.5 dB
+    // apart, LIFO inside a bucket): the processing order differs from an exact max-heap only
+    // between bins within ~1.5 dB of each other, and every operation is O(1).
+
+    const nil: u16 = 0xffff;
+
+    inline fn bucketOf(m: f32) u16 {
+        return @intCast(@as(u32, @bitCast(m)) >> 21);
+    }
+
+    fn qpush(v: *Pv, item: u16, m: f32) void {
+        const k = bucketOf(m);
+        v.qnext[item] = v.qhead[k];
+        v.qhead[k] = item;
+        if (k > v.qtop) v.qtop = k;
+        v.qcount += 1;
+    }
+
+    fn qpop(v: *Pv) u16 {
+        while (v.qhead[v.qtop] == nil) v.qtop -= 1;
+        const it = v.qhead[v.qtop];
+        v.qhead[v.qtop] = v.qnext[it];
+        v.qcount -= 1;
+        return it;
+    }
+
+    fn integrate(v: *Pv, nb: usize, hs: f32, tol: f32) void {
+        @memset(&v.qhead, nil);
+        v.qtop = 0;
+        v.qcount = 0;
+        var left: usize = 0;
+        for (0..nb) |b| {
+            if (v.mag[b] < tol) {
+                v.done[b] = true;
+                v.phs[b] = v.pha[b];
+            } else {
+                v.done[b] = false;
+                left += 1;
+            }
+        }
+        for (0..nb) |b| if (v.mag_prev[b] >= tol) v.qpush(@intCast(b + max_bins), v.mag_prev[b]);
+        while (left > 0) {
+            if (v.qcount == 0) {
+                // new island: strongest unassigned bin, integrated in time
+                var best: usize = 0;
+                var bm: f32 = -1;
+                for (0..nb) |b| if (!v.done[b] and v.mag[b] > bm) {
+                    bm = v.mag[b];
+                    best = b;
+                };
+                v.phs[best] = v.phs_prev[best] + hs * 0.5 * (v.if_prev[best] + v.ifc[best]);
+                v.done[best] = true;
+                left -= 1;
+                v.qpush(@intCast(best), v.mag[best]);
+                continue;
+            }
+            const it = v.qpop();
+            if (it >= max_bins) {
+                const b: usize = it - max_bins;
+                if (v.done[b]) continue;
+                v.phs[b] = v.phs_prev[b] + hs * 0.5 * (v.if_prev[b] + v.ifc[b]);
+                v.done[b] = true;
+                left -= 1;
+                v.qpush(@intCast(b), v.mag[b]);
+            } else {
+                const b: usize = it;
+                if (b > 0 and !v.done[b - 1]) {
+                    v.phs[b - 1] = v.phs[b] + princarg(v.pha[b - 1] - v.pha[b]);
+                    v.done[b - 1] = true;
+                    left -= 1;
+                    v.qpush(@intCast(b - 1), v.mag[b - 1]);
+                }
+                if (b + 1 < nb and !v.done[b + 1]) {
+                    v.phs[b + 1] = v.phs[b] + princarg(v.pha[b + 1] - v.pha[b]);
+                    v.done[b + 1] = true;
+                    left -= 1;
+                    v.qpush(@intCast(b + 1), v.mag[b + 1]);
+                }
+            }
+        }
+        // keep phases bounded so f32 precision holds over long clips
+        for (v.phs[0..nb]) |*p| p.* = princarg(p.*);
+    }
+};
+
+// ---------------------------------------------------------------- tests
+
+const testing = std.testing;
+const verbose = false;
+
+fn sine(gpa: std.mem.Allocator, len: usize, hz: f64, sr: f64) ![]f32 {
+    const x = try gpa.alloc(f32, len);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2 * std.math.pi * hz * @as(f64, @floatFromInt(i)) / sr));
+    return x;
+}
+
+/// Frequency by counting positive zero crossings with linear interpolation.
+fn zcFreq(x: []const f32, sr: f64) f64 {
+    var first: ?f64 = null;
+    var last: f64 = 0;
+    var count: usize = 0;
+    for (1..x.len) |i| {
+        if (x[i - 1] < 0 and x[i] >= 0) {
+            const f = @as(f64, @floatFromInt(i - 1)) + x[i - 1] / (x[i - 1] - x[i]);
+            if (first == null) first = f else count += 1;
+            last = f;
+        }
+    }
+    if (count == 0) return 0;
+    return sr * @as(f64, @floatFromInt(count)) / (last - first.?);
+}
+
+fn renderAll(gpa: std.mem.Allocator, v: *Pv, s: *const Source, len: usize, block: usize) ![2][]f32 {
+    const l = try gpa.alloc(f32, len);
+    const r = try gpa.alloc(f32, len);
+    var o: usize = 0;
+    while (o < len) {
+        const m = @min(block, len - o);
+        v.render(s, 1, s.origin + @as(i64, @intCast(o)), l[o..][0..m], r[o..][0..m]);
+        o += m;
+    }
+    return .{ l, r };
+}
+
+fn testVoice(gpa: std.mem.Allocator) !*Pv {
+    const v = try gpa.create(Pv);
+    v.init();
+    return v;
+}
+
+test "fastAtan2 accuracy" {
+    var max_err: f32 = 0;
+    var i: usize = 0;
+    while (i < 10_000) : (i += 1) {
+        const a = @as(f32, @floatFromInt(i)) * 0.000628 - 3.14;
+        const y = @sin(a) * 1.7;
+        const x = @cos(a) * 1.7;
+        max_err = @max(max_err, @abs(princarg(fastAtan2(y, x) - std.math.atan2(y, x))));
+    }
+    try testing.expect(max_err < 2e-5);
+}
+
+test "map: lookup, extrapolation, inverse" {
+    const m: Map = .{ .t = &.{ 0, 100, 300 }, .s = &.{ 0, 50, 250 } };
+    try testing.expectEqual(@as(f64, 25), m.at(50));
+    try testing.expectEqual(@as(f64, 150), m.at(200));
+    try testing.expectEqual(@as(f64, 350), m.at(400));
+    try testing.expectEqual(@as(f64, -10), m.at(-20));
+    try testing.expectEqual(@as(f64, 200), m.inverse(150));
+    try testing.expectEqual(@as(f64, 50), m.inverse(25));
+}
+
+test "pv: a stretched sine keeps its frequency (0.5x, 2x, 4x)" {
+    ensure();
+    const gpa = testing.allocator;
+    const sr = 48_000.0;
+    const x = try sine(gpa, 96_000, 440, sr);
+    defer gpa.free(x);
+    const v = try testVoice(gpa);
+    defer gpa.destroy(v);
+    for ([_]f64{ 0.5, 2, 4, 0.25 }) |ratio| {
+        const out_len: usize = @intFromFloat(48_000 * ratio);
+        const s: Source = .{ .ch = .{ x, x }, .mono = true, .map = .{ .t = &.{ 0, 48_000 * ratio }, .s = &.{ 0, 48_000 } }, .origin = 0 };
+        v.key = 0;
+        const o = try renderAll(gpa, v, &s, out_len, 512);
+        defer gpa.free(o[0]);
+        defer gpa.free(o[1]);
+        const mid = o[0][out_len / 4 .. out_len * 3 / 4];
+        const f = zcFreq(mid, sr);
+        try testing.expectApproxEqRel(@as(f64, 440), f, 0.002);
+        // steady amplitude (no phasiness dips): rms ≈ 0.5/√2 within 1 dB
+        var acc: f64 = 0;
+        for (mid) |q| acc += q * q;
+        const rms = @sqrt(acc / @as(f64, @floatFromInt(mid.len)));
+        try testing.expect(@abs(20 * std.math.log10(rms / (0.5 / std.math.sqrt2))) < 1.0);
+    }
+}
+
+test "pv: pitch shift is independent of tempo" {
+    ensure();
+    const gpa = testing.allocator;
+    const x = try sine(gpa, 96_000, 440, 48_000);
+    defer gpa.free(x);
+    const v = try testVoice(gpa);
+    defer gpa.destroy(v);
+    // +12 semitones at 1:1 time, then +7 semitones at 1.5x time, then −5 at 44.1k media rate
+    const cases = [_]struct { st: f64, ratio: f64, rate: f64 }{ .{ .st = 12, .ratio = 1, .rate = 1 }, .{ .st = 7, .ratio = 1.5, .rate = 1 }, .{ .st = -5, .ratio = 1, .rate = 44_100.0 / 48_000.0 } };
+    for (cases) |cs| {
+        const p = std.math.pow(f64, 2, cs.st / 12);
+        const len: usize = @intFromFloat(40_000 * cs.ratio);
+        // source frames per timeline sample = rate / ratio
+        const s: Source = .{ .ch = .{ x, x }, .mono = true, .map = .{ .t = &.{ 0, 40_000 * cs.ratio }, .s = &.{ 0, 40_000 * cs.rate } }, .origin = 0, .pitch = p, .rate = cs.rate };
+        v.key = 0;
+        const o = try renderAll(gpa, v, &s, len, 333);
+        defer gpa.free(o[0]);
+        defer gpa.free(o[1]);
+        // the source sine at media rate `rate` × 48k plays at 440 × (48k·rate)/(48k·rate)… the
+        // source was generated at 48k, so at media rate r it sounds at 440·r Hz; shift by p.
+        const want = 440.0 * cs.rate * p;
+        try testing.expectApproxEqRel(want, zcFreq(o[0][len / 4 .. len * 3 / 4], 48_000), 0.003);
+    }
+}
+
+test "pv: offline == realtime (block size independent, bit exact)" {
+    ensure();
+    const gpa = testing.allocator;
+    const x = try gpa.alloc(f32, 60_000);
+    defer gpa.free(x);
+    var prng = std.Random.DefaultPrng.init(3);
+    for (x, 0..) |*q, i| q.* = 0.3 * @sin(@as(f32, @floatFromInt(i)) * 0.05) + 0.1 * (prng.random().float(f32) - 0.5);
+    const v = try testVoice(gpa);
+    defer gpa.destroy(v);
+    const s: Source = .{ .ch = .{ x, x }, .mono = false, .map = .{ .t = &.{ 1000, 30_000, 80_000 }, .s = &.{ 0, 20_000, 60_000 } }, .origin = 1000, .pitch = 1.1, .rate = 0.95 };
+    v.key = 0;
+    const a = try renderAll(gpa, v, &s, 70_000, 4096);
+    defer gpa.free(a[0]);
+    defer gpa.free(a[1]);
+    v.key = 0;
+    const b = try renderAll(gpa, v, &s, 70_000, 37);
+    defer gpa.free(b[0]);
+    defer gpa.free(b[1]);
+    try testing.expectEqualSlices(f32, a[0], b[0]);
+    try testing.expectEqualSlices(f32, a[1], b[1]);
+}
+
+/// Clicks (short decaying noise bursts) every `period` frames.
+fn clicks(gpa: std.mem.Allocator, len: usize, period: usize) ![]f32 {
+    const x = try gpa.alloc(f32, len);
+    @memset(x, 0);
+    var prng = std.Random.DefaultPrng.init(11);
+    var p: usize = period / 2;
+    while (p + 480 < len) : (p += period) {
+        for (0..480) |i| x[p + i] = (prng.random().float(f32) * 2 - 1) * @exp(-@as(f32, @floatFromInt(i)) / 60);
+    }
+    return x;
+}
+
+/// Envelope stats around an expected click at `at`: 10→90 % rise time of the 32-sample peak
+/// envelope and the energy in [at − 40 ms, at − 4 ms] relative to the click (pre-echo).
+fn clickStats(y: []const f32, at: usize) struct { rise: f64, pre_db: f64 } {
+    var pk: f32 = 0;
+    for (y[at - 2000 .. at + 2000]) |q| pk = @max(pk, @abs(q));
+    var t10: usize = 0;
+    var t90: usize = 0;
+    var i = at - 2000;
+    while (i < at + 2000) : (i += 1) {
+        if (t10 == 0 and @abs(y[i]) >= 0.1 * pk) t10 = i;
+        if (t10 != 0 and @abs(y[i]) >= 0.9 * pk) {
+            t90 = i;
+            break;
+        }
+    }
+    var pre: f64 = 0;
+    var post: f64 = 0;
+    for (y[at - 1920 .. at - 192]) |q| pre += q * q;
+    for (y[at .. at + 1728]) |q| post += q * q;
+    return .{ .rise = @floatFromInt(t90 - t10), .pre_db = 10 * std.math.log10(pre / post + 1e-20) };
+}
+
+test "pv: transients stay sharp and land where the map puts them" {
+    ensure();
+    const gpa = testing.allocator;
+    const period = 24_000;
+    const x = try clicks(gpa, 6 * period, period);
+    defer gpa.free(x);
+    const v = try testVoice(gpa);
+    defer gpa.destroy(v);
+    const ratio = 1.5;
+    const len: usize = @intFromFloat(@as(f64, @floatFromInt(x.len)) * ratio);
+    const on = try detectOnsets(gpa, x, x, 48_000);
+    defer gpa.free(on);
+    for ([_]bool{ true, false }) |anchor| {
+        const s: Source = .{ .ch = .{ x, x }, .mono = true, .onsets = if (anchor) on else &.{}, .map = .{ .t = &.{ 0, @as(f64, @floatFromInt(x.len)) * ratio }, .s = &.{ 0, @floatFromInt(x.len) } }, .origin = 0 };
+        v.key = 0;
+        v.resets = 0;
+        const o = try renderAll(gpa, v, &s, len, 512);
+        defer gpa.free(o[0]);
+        defer gpa.free(o[1]);
+        for (1..5) |k| {
+            const src_at = period / 2 + k * period;
+            // the attack plays at natural speed from where its onset maps
+            const at: usize = @intFromFloat(@round(on[k + 1] * ratio + (@as(f64, @floatFromInt(src_at)) - on[k + 1])));
+            const st = clickStats(o[0], at);
+            if (verbose) std.debug.print("anchor {} click {d}: rise {d} pre {d:.1} dB resets {d}\n", .{ anchor, k, st.rise, st.pre_db, v.resets });
+            if (!anchor) continue;
+            // bounds (R13): rise ≤ 3 ms, pre-echo ≤ −40 dB
+            try testing.expect(st.rise <= 144);
+            try testing.expect(st.pre_db < -40);
+        }
+    }
+}
+
+test "beats: attacks are untouched and follow the map" {
+    ensure();
+    const gpa = testing.allocator;
+    const period = 24_000;
+    const x = try clicks(gpa, 6 * period, period);
+    defer gpa.free(x);
+    const on = try detectOnsets(gpa, x, x, 48_000);
+    defer gpa.free(on);
+    try testing.expectEqual(@as(usize, 7), on.len);
+    for (on[1..], 0..) |o, i| try testing.expectApproxEqAbs(@as(f64, @floatFromInt(period / 2 + i * period)) - 24, o, 8);
+    for ([_]f64{ 1.5, 0.7 }) |ratio| {
+        const len: usize = @intFromFloat(@as(f64, @floatFromInt(x.len)) * ratio);
+        const s: Source = .{ .ch = .{ x, x }, .mono = true, .algo = .beats, .onsets = on, .map = .{ .t = &.{ 0, @as(f64, @floatFromInt(x.len)) * ratio }, .s = &.{ 0, @floatFromInt(x.len) } }, .origin = 0 };
+        const l = try gpa.alloc(f32, len);
+        defer gpa.free(l);
+        const r = try gpa.alloc(f32, len);
+        defer gpa.free(r);
+        renderStateless(&s, 0, l, r);
+        for (1..5) |k| {
+            const src_at = period / 2 + k * period;
+            const at: usize = @intFromFloat(@round(on[k + 1] * ratio + (@as(f64, @floatFromInt(src_at)) - on[k + 1])));
+            // the burst is copied sample for sample, its segment starting where its onset maps
+            const frac = (@as(f64, @floatFromInt(at)) - on[k + 1] * ratio) - (@as(f64, @floatFromInt(src_at)) - on[k + 1]);
+            for (0..400) |i| try testing.expectApproxEqAbs(interp(x, @as(f64, @floatFromInt(src_at + i)) + frac, 1), l[at + i], 1e-4);
+            try testing.expect(clickStats(l, at).pre_db < -60);
+        }
+    }
+}
+
+test "repitch: speed and pitch follow the map" {
+    ensure();
+    const gpa = testing.allocator;
+    const x = try sine(gpa, 96_000, 440, 48_000);
+    defer gpa.free(x);
+    const s: Source = .{ .ch = .{ x, x }, .mono = true, .algo = .repitch, .map = .{ .t = &.{ 0, 48_000 }, .s = &.{ 0, 72_000 } }, .origin = 0 };
+    const l = try gpa.alloc(f32, 40_000);
+    defer gpa.free(l);
+    const r = try gpa.alloc(f32, 40_000);
+    defer gpa.free(r);
+    renderStateless(&s, 0, l, r);
+    try testing.expectApproxEqRel(@as(f64, 660), zcFreq(l[1000..39_000], 48_000), 0.001);
+}
+
+extern fn clock_gettime_nsec_np(clock: c_int) u64;
+
+test "bench: CPU per voice (opt-in, TDAW_BENCH=1)" {
+    if (std.c.getenv("TDAW_BENCH") == null) return error.SkipZigTest;
+    ensure();
+    const gpa = testing.allocator;
+    const len = 44_100 * 20;
+    const xl = try gpa.alloc(f32, len);
+    defer gpa.free(xl);
+    const xr = try gpa.alloc(f32, len);
+    defer gpa.free(xr);
+    var prng = std.Random.DefaultPrng.init(5);
+    for (xl, xr, 0..) |*a, *b, i| {
+        const t: f32 = @floatFromInt(i);
+        a.* = 0.3 * @sin(t * 0.031) + 0.05 * (prng.random().float(f32) - 0.5);
+        b.* = 0.3 * @sin(t * 0.029) + 0.05 * (prng.random().float(f32) - 0.5);
+    }
+    const on = try detectOnsets(gpa, xl, xr, 44_100);
+    defer gpa.free(on);
+    const v = try testVoice(gpa);
+    defer gpa.destroy(v);
+    const out_len = 48_000 * 10;
+    const l = try gpa.alloc(f32, 512);
+    defer gpa.free(l);
+    const r = try gpa.alloc(f32, 512);
+    defer gpa.free(r);
+    const Case = struct { name: []const u8, algo: Algo, pv: PvParams, pitch: f64 };
+    const cases = [_]Case{
+        .{ .name = "complex 4096/4 (44.1k media, 0.9x tempo)", .algo = .pv, .pv = .{}, .pitch = 1 },
+        .{ .name = "complex +3 st", .algo = .pv, .pv = .{}, .pitch = std.math.pow(f64, 2, 3.0 / 12.0) },
+        .{ .name = "complex pro 4096/8", .algo = .pv, .pv = .{ .overlap = 8 }, .pitch = 1 },
+        .{ .name = "tones 2048/4", .algo = .pv, .pv = .{ .n = 2048, .transients = false }, .pitch = 1 },
+        .{ .name = "complex, 48k media (no resampling)", .algo = .pv, .pv = .{}, .pitch = 0 },
+        .{ .name = "beats", .algo = .beats, .pv = .{}, .pitch = 1 },
+        .{ .name = "repitch", .algo = .repitch, .pv = .{}, .pitch = 1 },
+    };
+    for (cases) |cs| {
+        const s: Source = .{ .ch = .{ xl, xr }, .mono = false, .algo = cs.algo, .pv = cs.pv, .pitch = if (cs.pitch == 0) 1 else cs.pitch, .rate = if (cs.pitch == 0) 1 else 44_100.0 / 48_000.0, .onsets = on, .map = .{ .t = &.{ 0, 480_000 }, .s = &.{ 0, 396_900 } }, .origin = 0 };
+        v.key = 0;
+        const t_start = clock_gettime_nsec_np(8);
+        var t: i64 = 0;
+        while (t < out_len) : (t += 512) {
+            if (cs.algo == .pv) v.render(&s, 1, t, l, r) else renderStateless(&s, t, l, r);
+        }
+        const ns: f64 = @floatFromInt(clock_gettime_nsec_np(8) - t_start);
+        std.debug.print("  {s}: {d:.2} % of one core per stereo voice (10 s in {d:.1} ms)\n", .{ cs.name, ns / 1e9 / 10 * 100, ns / 1e6 });
+    }
+}
+
+test "bench: pieces (opt-in)" {
+    if (std.c.getenv("TDAW_BENCH") == null) return error.SkipZigTest;
+    ensure();
+    const gpa = testing.allocator;
+    const v = try testVoice(gpa);
+    defer gpa.destroy(v);
+    v.setup(.{});
+    for (0..4096) |i| v.frame[i] = @sin(@as(f32, @floatFromInt(i)));
+    var t0 = clock_gettime_nsec_np(8);
+    for (0..1000) |_| fft.forward(v.frame[0..4096], &v.xr[0], &v.xi[0], &v.zr, &v.zi);
+    std.debug.print("  fft fwd 4096: {d:.1} us\n", .{@as(f64, @floatFromInt(clock_gettime_nsec_np(8) - t0)) / 1000 / 1000});
+    var prng = std.Random.DefaultPrng.init(1);
+    for (0..2049) |b| {
+        v.mag[b] = prng.random().float(f32);
+        v.mag_prev[b] = prng.random().float(f32);
+        v.pha[b] = prng.random().float(f32);
+        v.ifc[b] = 0.1;
+        v.if_prev[b] = 0.1;
+        v.phs_prev[b] = 0;
+    }
+    t0 = clock_gettime_nsec_np(8);
+    for (0..1000) |_| v.integrate(2049, 1024, 1e-6);
+    std.debug.print("  heap integrate: {d:.1} us\n", .{@as(f64, @floatFromInt(clock_gettime_nsec_np(8) - t0)) / 1000 / 1000});
+}
