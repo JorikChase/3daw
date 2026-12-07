@@ -1066,7 +1066,7 @@ pub const Reverb = struct {
 /// resolve the tempo-synced pre-delay.
 pub fn paramsOf(p: *const [core.fx.max_params]f32, bpm: f64, bpb: u8, fs: f64) Params {
     const R = core.fx.reverb;
-    const sync: usize = @intFromFloat(std.math.clamp(@round(p[R.predelay_sync]), 0, core.fx.predelay_syncs.len - 1));
+    const sync: usize = @intFromFloat(std.math.clamp(@round(p[R.predelay_sync]), 0, @as(f32, @floatFromInt(core.fx.predelay_syncs.len - 1))));
     const pre_s: f64 = if (sync > 0)
         core.fx.predelaySyncQuarters(sync) * 60.0 / @max(bpm, 1) * std.math.clamp(p[R.predelay_offset], 0.5, 2)
     else
@@ -1075,7 +1075,7 @@ pub fn paramsOf(p: *const [core.fx.max_params]f32, bpm: f64, bpb: u8, fs: f64) P
     return .{
         .space_s = p[R.space],
         .decay_rate = p[R.decay_rate],
-        .style = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(p[R.style]), 0, Style.names.len - 1)))),
+        .style = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(p[R.style]), 0, @as(f32, @floatFromInt(Style.names.len - 1)))))),
         .predelay = @min(pre_s, max_predelay_s) * fs,
         .character = p[R.character],
         .thickness = p[R.thickness],

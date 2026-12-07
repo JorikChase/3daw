@@ -406,7 +406,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.bypass, d.bypass);
             switch (c.kind) {
                 .eq => try testing.expectEqualDeep(c.eq, d.eq),
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune => {
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => {
                     try testing.expectEqualDeep(c.fx, d.fx);
                     try testing.expectEqual(c.sidechain, d.sidechain);
                 },
@@ -711,6 +711,12 @@ test "json round trip: M5 FX devices, params, sidechain, goodizer routes" {
     const tu = (try p.apply(gpa, .{ .add_device = .{ .track = t1, .kind = .tune } })).created;
     _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = tu, .param = core.fx.tune.scale, .value = 8 } });
     _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = tu, .param = core.fx.tune.speed, .value = 35 } });
+    // ---- Reverb: params incl. decay-rate EQ and post-EQ survive the round trip
+    const rv = (try p.apply(gpa, .{ .add_device = .{ .track = t2, .kind = .reverb } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = rv, .param = core.fx.reverb.space, .value = 4.2 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = rv, .param = core.fx.reverb.style, .value = 2 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = rv, .param = core.fx.reverb.eq_high, .value = 0.4 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = rv, .param = core.fx.reverb.post_hc, .value = 7000 } });
     const text = try toJson(gpa, &p);
     defer gpa.free(text);
     var q = try fromJson(gpa, text);

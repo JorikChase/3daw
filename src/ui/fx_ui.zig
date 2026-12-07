@@ -29,6 +29,7 @@ pub fn kindName(k: core.project.DeviceKind) []const u8 {
         .limiter => "Limiter",
         .multiband => "Multiband",
         .tune => "Tune",
+        .reverb => "Reverb",
         else => "?",
     };
 }

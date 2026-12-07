@@ -29,6 +29,8 @@ pub const Kind = enum {
     limiter,
     multiband,
     tune,
+    // ---- Reverb
+    reverb,
 };
 
 // ---- compressor
@@ -259,6 +261,7 @@ pub fn specs(k: Kind) []const Spec {
         .limiter => &lim_specs,
         .multiband => &mb_specs,
         .tune => &tune_specs,
+        .reverb => &reverb_specs,
     };
 }
 

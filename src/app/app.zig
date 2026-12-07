@@ -1073,7 +1073,7 @@ pub const App = struct {
                 break :blk null;
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
@@ -1120,7 +1120,7 @@ pub const App = struct {
         app.fx_gr.clearRetainingCapacity();
         for (app.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
             // M5 pitch: a tune device's three slots carry detected Hz, corrected Hz, target note
-            .compressor, .limiter, .multiband, .tune => if (app.engine.slots.fxs.find(d.id)) |b| {
+            .compressor, .limiter, .multiband, .tune, .reverb => if (app.engine.slots.fxs.find(d.id)) |b| {
                 app.fx_gr.append(app.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
             },
             else => {},
@@ -1153,7 +1153,7 @@ pub const App = struct {
                 break :blk null;
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 const sp = ss[addr.param];
@@ -1192,7 +1192,7 @@ pub const App = struct {
                 break :blk inst.valueToText(addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "");
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => blk: {
                 const k = P.fxKind(d.kind).?;
                 const ss = core.fx.specs(k);
                 if (addr.param >= ss.len) break :blk "";

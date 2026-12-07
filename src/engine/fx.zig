@@ -30,6 +30,8 @@ pub const State = union(enum) {
     mb: dsp.xover.Multiband,
     /// M5 pitch: large (rings + detector), so it lives on the heap.
     tune: *dsp.tune.Tune,
+    // ---- Reverb: large (16 lines + scope), heap
+    reverb: *dsp.reverb.Reverb,
 };
 
 pub const FxBox = struct {
@@ -63,6 +65,12 @@ pub const FxBox = struct {
                 z.init(fs);
                 break :blk .{ .tune = z };
             },
+            .reverb => blk: {
+                const z = try gpa.create(dsp.reverb.Reverb);
+                errdefer gpa.destroy(z);
+                z.* = try dsp.reverb.Reverb.init(gpa, fs);
+                break :blk .{ .reverb = z };
+            },
             else => unreachable,
         } };
         return b;
@@ -75,6 +83,10 @@ pub const FxBox = struct {
             .lim => |*m| m.deinit(gpa),
             .sat, .mb => {},
             .tune => |z| gpa.destroy(z),
+            .reverb => |z| {
+                z.deinit(gpa);
+                gpa.destroy(z);
+            },
         }
         gpa.destroy(b);
     }
@@ -171,6 +183,19 @@ pub fn latencyOf(kind: F.Kind, p: *const [F.max_params]f32, fs: f64) u32 {
         .limiter => @intCast(dsp.dyn.Limiter.latency(fs, &limParams(p))),
         .delay, .multiband => 0,
         .tune => @intCast(dsp.tune.Tune.latencyFor(fs)),
+        .reverb => dsp.reverb.Reverb.latency,
+    };
+}
+
+fn dbOf(g: f64) f32 {
+    return @floatCast(if (g > 1e-6) 20 * std.math.log10(g) else -120);
+}
+
+/// ---- Reverb: the live scope (input / wet) of a reverb box, for the UI spectrum (any thread).
+pub fn reverbScope(b: *const FxBox) ?*const dsp.reverb.Scope {
+    return switch (b.st) {
+        .reverb => |z| &z.scope,
+        else => null,
     };
 }
 
@@ -256,6 +281,11 @@ pub fn process(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, bp
         .tune => |z| {
             z.process(dsp.tune.paramsOf(params), l, r);
             gr = .{ z.detected_hz, z.corrected_hz, @floatFromInt(z.target_note) };
+        },
+        // ---- Reverb: meters = wet level (dB), ducking and gate gain (dB)
+        .reverb => |z| {
+            z.process(&dsp.reverb.paramsOf(params, bpm, bpb, b.fs), l, r);
+            gr = .{ z.wet_level, dbOf(z.duck_gain), dbOf(z.gate_gain) };
         },
     }
     for (&b.gr, gr) |*a, v| a.store(@bitCast(v), .monotonic);
