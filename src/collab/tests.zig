@@ -310,10 +310,17 @@ test "schema: seed + materialize round-trips a full project" {
 }
 
 test "fuzz: two peers, every Command variant, concurrent rounds converge byte-identically" {
-    for ([_]u64{ 0x3DA3, 1, 2, 3, 4 }) |seed| try fuzzOnce(seed);
+    // every seed must converge; every Command variant must be applied in at least one seed (per
+    // seed it is random which rare variants come up, more so as variants are added)
+    var seen = std.EnumArray(std.meta.Tag(Command), usize).initFill(0);
+    for ([_]u64{ 0x3DA3, 1, 2, 3, 4 }) |seed| try fuzzOnce(seed, &seen);
+    for (std.enums.values(std.meta.Tag(Command))) |t| {
+        if (seen.get(t) == 0) std.debug.print("variant never applied in any seed: {s}\n", .{@tagName(t)});
+        try testing.expect(seen.get(t) > 0);
+    }
 }
 
-fn fuzzOnce(seed: u64) !void {
+fn fuzzOnce(seed: u64, seen: *std.EnumArray(std.meta.Tag(Command), usize)) !void {
     const gpa = testing.allocator;
     const a = try openOffline(gpa, "ana");
     defer a.close();
@@ -327,7 +334,7 @@ fn fuzzOnce(seed: u64) !void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     const Tag = std.meta.Tag(Command);
-    var applied = std.EnumArray(Tag, usize).initFill(0);
+    var applied = std.EnumArray(std.meta.Tag(Command), usize).initFill(0);
     var rejected: usize = 0;
     var undos: usize = 0;
     var rounds: usize = 0;
@@ -368,10 +375,7 @@ fn fuzzOnce(seed: u64) !void {
         // honest peers never trip libcollab's validation of incoming ops
         try testing.expectEqual(@as(u64, 0), a.rejectedCount() + b.rejectedCount());
     }
-    for (std.enums.values(Tag)) |t| {
-        if (applied.get(t) == 0) std.debug.print("variant never applied: {s} (seed {d}; add_route {d}, remove_route {d}, add_modulator {d})\n", .{ @tagName(t), seed, applied.get(.add_route), applied.get(.remove_route), applied.get(.add_modulator) });
-        try testing.expect(applied.get(t) > 0);
-    }
+    for (std.enums.values(Tag)) |t| seen.getPtr(t).* += applied.get(t);
     // enough real work happened: most commands valid, some rejected, undo exercised
     var total: usize = 0;
     for (std.enums.values(Tag)) |t| total += applied.get(t);
