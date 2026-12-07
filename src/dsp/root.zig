@@ -12,6 +12,7 @@ pub const smooth = @import("smooth.zig");
 pub const fft = @import("fft.zig");
 pub const stretch = @import("stretch.zig");
 pub const pyin = @import("pyin.zig");
+pub const tune = @import("tune.zig");
 
 pub const Eq = eq.Eq;
 pub const TrackEq = eq.TrackEq;
@@ -33,4 +34,5 @@ test {
     _ = fft;
     _ = stretch;
     _ = pyin;
+    _ = tune;
 }
