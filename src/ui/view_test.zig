@@ -11,6 +11,8 @@ const testing = std.testing;
 const tpq = core.time.ticks_per_quarter;
 const Name = core.Name;
 const Rect = @import("draw.zig").Rect;
+const draw = @import("draw.zig");
+const mixer_ui = @import("mixer_ui.zig");
 extern fn clock_gettime_nsec_np(clock: c_int) u64;
 
 const Fixture = struct {
@@ -2657,4 +2659,23 @@ test "UX audit F2: a crowded rack scrolls instead of cutting an FX device's para
             try testing.expect(n.rect.w >= 40);
         }
     }
+}
+
+test "UX audit F1: track names end with an ellipsis before the header chips" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    var buf: [4]draw.Instance = undefined;
+    const e = f.v.emitter(&buf);
+    const long = "2-looperman-l-6643862-0387058-firez-piano-loop";
+    const w = e.measure(.sm, "2-looperman");
+    const cut = view.fitPrefix(&e, .sm, long, w);
+    try testing.expect(cut.len < long.len and cut.len > 0);
+    try testing.expect(e.measure(.sm, cut) + e.measure(.sm, "\u{2026}") <= w + 0.01);
+    try testing.expectEqualStrings("Main", view.fitPrefix(&e, .sm, "Main", w));
+    // the name stops left of the automation toggle, and of the fold chip on a group
+    const row = draw.Rect{ .x = 0, .y = 0, .w = 220, .h = 48 };
+    const H = view.headerParts(row, 220);
+    try testing.expect(mixer_ui.nameRight(.normal, row, 220) < H.mute.x - 36);
+    try testing.expect(mixer_ui.nameRight(.group, row, 220) < mixer_ui.nameRight(.normal, row, 220));
 }

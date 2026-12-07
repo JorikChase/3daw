@@ -282,6 +282,30 @@ pub fn transportRects(L: Layout) TransportRects {
     };
 }
 
+/// Draws `s`, cut with "…" when wider than `max_w` (points), so a long label never runs under
+/// the control next to it (UX audit F1).
+pub fn textFit(e: *draw.Emitter, face: draw.Face, s: []const u8, x: f32, baseline: f32, color: tk.Rgba, max_w: f32, clip: Rect) void {
+    const cut = fitPrefix(e, face, s, max_w);
+    e.text(face, cut, x, baseline, color, clip);
+    if (cut.len < s.len) e.text(face, "\u{2026}", x + e.measure(face, cut), baseline, color, clip);
+}
+
+/// Longest prefix of `s` (whole code points) that fits `max_w` with an ellipsis after it; all of
+/// `s` when it fits as it is.
+pub fn fitPrefix(e: *const draw.Emitter, face: draw.Face, s: []const u8, max_w: f32) []const u8 {
+    if (e.measure(face, s) <= max_w) return s;
+    const room = max_w - e.measure(face, "\u{2026}");
+    var i: usize = 0;
+    var last: usize = 0;
+    while (i < s.len) {
+        const start = i;
+        _ = draw.nextCp(s, &i);
+        if (e.measure(face, s[0..i]) > room) return std.mem.trimEnd(u8, s[0..start], " -_");
+        last = i;
+    }
+    return s[0..last];
+}
+
 pub const HeaderParts = struct { row: Rect, name: Rect, mute: Rect, solo: Rect, arm: Rect, gain: Rect, pan: Rect, meter: Rect };
 
 /// Parts of a track header `hw` wide (the user can drag the column, D27).
@@ -1629,7 +1653,8 @@ pub const View = struct {
         e.rect(hr, if (sel) t.surface_hover else t.surface_raised, 0, clip);
         v.node(.{ .track_header = tr.id }, hr, clip);
         e.rect(.{ .y = row.y, .w = 4, .h = hr.h }, tk.fromRgb24(tr.color), 0, clip);
-        e.text(.sm, tr.name.slice(), H.name.x, H.name.y + 12, t.text_primary, H.name.intersect(clip));
+        const name_w = @max(0, mixer.nameRight(tr.role, row, L.headers.w) - H.name.x);
+        textFit(e, .sm, tr.name.slice(), H.name.x, H.name.y + 12, t.text_primary, name_w, H.name.intersect(clip));
         v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
         v.node(.{ .mute = tr.id }, H.mute, clip);
         v.button(e, H.solo, "S", tr.solo, t.modulation, clip);

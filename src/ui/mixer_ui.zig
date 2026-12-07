@@ -53,6 +53,19 @@ fn foldRect(row: Rect, hw: f32) Rect {
     return .{ .x = H.mute.x - 56, .y = H.mute.y, .w = 18, .h = 15 };
 }
 
+/// Right edge for the track name: left of the first chip in the title row (fold / RET / MAIN,
+/// else the automation "A" toggle), with a 4 pt gap (UX audit F1: long names ran under them).
+pub fn nameRight(role: M.TrackRole, row: Rect, hw: f32) f32 {
+    const H = vw.headerParts(row, hw);
+    const f = foldRect(row, hw);
+    const left = switch (role) {
+        .group, .ret => f.x,
+        .main => f.x - 8,
+        .normal => H.mute.x - 36, // automation_ui.autoToggleRect
+    };
+    return left - 4;
+}
+
 pub fn sendRect(p: *const core.Project, row: Rect, k: usize, hw: f32) Rect {
     var n: usize = 0;
     for (p.tracks.items) |t| n += @intFromBool(t.role == .ret);
