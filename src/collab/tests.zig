@@ -102,6 +102,21 @@ fn randShape(r: std.Random) P.Shape {
     return s;
 }
 
+/// M5: a compressor if there is one (set_sidechain only applies to compressors), else any device.
+fn anyCompressor(r: std.Random, p: *const P.Project) core.Id {
+    var n: u32 = 0;
+    for (p.tracks.items) |t| for (t.devices.items) |d| {
+        n += @intFromBool(d.kind == .compressor);
+    };
+    if (n == 0) return anyOf(r, p, "devices");
+    var k = r.uintLessThan(u32, n);
+    for (p.tracks.items) |t| for (t.devices.items) |d| if (d.kind == .compressor) {
+        if (k == 0) return d.id;
+        k -= 1;
+    };
+    unreachable;
+}
+
 fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
     if (r.uintLessThan(u8, 15) == 0) return .{ .owner = 0xdead, .param = 0 };
     if (r.boolean()) return .{ .owner = anyTrack(r, p), .param = r.uintLessThan(u32, 3) }; // 2 = invalid
@@ -111,6 +126,7 @@ fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
         .eq => P.params.eq(r.uintLessThan(u32, 8), r.uintLessThan(u32, 5)),
         .shaper => r.uintLessThan(u32, 3),
         .plugin => r.uintLessThan(u32, 4),
+        .compressor, .delay, .saturator, .limiter, .multiband => r.uintLessThan(u32, 20), // some invalid
     } };
 }
 
@@ -130,6 +146,8 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     // M4 added four variants; keep the rarer route edits covered on every seed
     if (tag == .remove_send and r.boolean()) tag = .set_route;
     if (tag == .set_view_mode and r.boolean()) tag = .set_send; // a send needs a return track: give it more tries
+    if (tag == .add_goodizer and r.uintLessThan(u8, 4) != 0) tag = .set_fx_param; // M5: 5 devices per goodizer
+    if (tag == .set_fx_param and r.uintLessThan(u8, 3) == 0) tag = .set_sidechain;
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {
@@ -242,6 +260,10 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .add_warp_marker => .{ .add_warp_marker = .{ .clip = anyOf(r, p, "clips"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
         .move_warp_marker => .{ .move_warp_marker = .{ .marker = anyOf(r, p, "warp_markers"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
         .remove_warp_marker => .{ .remove_warp_marker = .{ .marker = anyOf(r, p, "warp_markers") } },
+        // ---- M5 FX
+        .set_fx_param => .{ .set_fx_param = .{ .device = anyOf(r, p, "devices"), .param = r.uintLessThan(u32, 21), .value = r.float(f32) * 400 - 200 } },
+        .set_sidechain => .{ .set_sidechain = .{ .device = anyCompressor(r, p), .track = if (r.uintLessThan(u8, 4) != 0) anyTrack(r, p) else P.none } },
+        .add_goodizer => .{ .add_goodizer = .{ .track = anyTrack(r, p), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
             1 => .{ .set_view_mode = .{ .target = .track, .id = anyTrack(r, p), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },

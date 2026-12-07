@@ -158,6 +158,9 @@ pub const Renderer = struct {
     seg_no: u64 = 0,
     wbuf: [2][max_block]f32 = undefined,
     pv_overflow: u32 = 0,
+    // ---- M5 FX: sidechain key taps (post-chain, pre-fader) and the aligned key of one chunk
+    taps: [graph.fx.max_taps][2][max_block]f32 = undefined,
+    kbuf: [2][max_block]f32 = undefined,
 
     /// Heap-allocate (the state pool is ~6 MiB) and touch every page now, not on the audio thread.
     pub fn create(gpa: std.mem.Allocator, sample_rate: f64) !*Renderer {
@@ -192,6 +195,8 @@ pub const Renderer = struct {
         @memset(std.mem.sliceAsBytes(&r.bus), 0); // touch the pages now, not on the audio thread
         @memset(std.mem.sliceAsBytes(&r.sbuf), 0);
         @memset(std.mem.sliceAsBytes(&r.dry), 0);
+        @memset(std.mem.sliceAsBytes(&r.taps), 0);
+        @memset(std.mem.sliceAsBytes(&r.kbuf), 0);
         dsp.stretch.ensure();
         r.seg_no = 0;
         r.pv_overflow = 0;
@@ -305,12 +310,14 @@ pub const Renderer = struct {
             }
             // Shapers run only while playing (their clocks follow the transport).
             if (r.playing) for (t.lanes) |*l| runShaper(g, l, @floatFromInt(r.pos), bl, br);
+            // M5 FX: a late sidechain key delays this chain's input (PDC)
+            if (t.pre_delay) |d| d.process(t.pre, bl, br);
 
             var chain_targets = false;
             var gain_targets = false;
             for (t.targets) |*tg| switch (tg.kind) {
                 .track_gain, .track_pan => gain_targets = true,
-                .eq, .shaper, .plugin => chain_targets = true,
+                .eq, .shaper, .plugin, .fx => chain_targets = true,
             };
             if (!chain_targets) {
                 r.runChain(g, t, st, bl, br, r.pos, null);
@@ -325,6 +332,11 @@ pub const Renderer = struct {
                     r.runChain(g, t, st, bl[o..][0..m], br[o..][0..m], x, st);
                     o += m;
                 }
+            }
+            // M5 FX: this track keys a compressor (post-chain, pre-fader)
+            if (t.sc_tap) |k| {
+                @memcpy(r.taps[k][0][0..n], bl);
+                @memcpy(r.taps[k][1][0..n], br);
             }
             // M4: sends, tapped after the chain (gain resolved at compile), each delayed to its
             // return's other inputs
@@ -429,7 +441,27 @@ pub const Renderer = struct {
                     @memcpy(br, or_);
                 }
             },
+            .fx => |i| r.runFx(g, t, i, bl, br, x0, ovr != null),
         };
+    }
+
+    /// M5 FX device `i` over one chunk; `x0` = song sample of bl[0] (the key tap is indexed by
+    /// its offset in the segment). `automated` = use the box's per-chunk overrides.
+    fn runFx(r: *Renderer, g: *const Graph, t: *const graph.Track, i: u16, bl: []f32, br: []f32, x0: i64, automated: bool) void {
+        const f = &t.fxs[i];
+        if (f.bypass) return;
+        const n = bl.len;
+        var key: ?[2][]const f32 = null;
+        if (f.key) |k| {
+            const off: usize = @intCast(x0 - r.pos);
+            const kl = r.kbuf[0][0..n];
+            const kr = r.kbuf[1][0..n];
+            @memcpy(kl, r.taps[k][0][off..][0..n]);
+            @memcpy(kr, r.taps[k][1][off..][0..n]);
+            if (f.key_delay) |d| d.process(f.key_pdc, kl, kr);
+            key = .{ kl, kr };
+        }
+        graph.fx.process(f, if (automated) &f.box.ovr else &f.params, g.bpm, g.beats_per_bar, bl, br, key);
     }
 
     /// Automation (param events) and modulation (mod events) for plugin `idx` at the start of a
@@ -531,6 +563,7 @@ pub const Renderer = struct {
     fn refreshOverrides(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, x: i64) void {
         for (t.eqs, 0..) |e, i| st.eq_ovr[i] = e.bands;
         for (t.shapers[0..@min(t.shapers.len, max_shaper_ovr)], 0..) |sh, i| st.sh_ovr[i] = .{ sh.shape.depth, sh.shape.phase };
+        for (t.fxs) |*f| f.box.ovr = f.params;
         for (t.targets) |*tg| {
             const v = r.valueAt(tg, x);
             switch (tg.kind) {
@@ -547,6 +580,7 @@ pub const Renderer = struct {
                 .shaper => |sh| if (sh.idx < max_shaper_ovr) {
                     st.sh_ovr[sh.idx][if (sh.field == .shaper_phase) 1 else 0] = auto.toReal(sh.field, v);
                 },
+                .fx => |fk| t.fxs[fk.idx].box.ovr[fk.param] = core.fx.fromNorm(fk.spec, v),
                 else => {},
             }
         }

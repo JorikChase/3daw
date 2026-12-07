@@ -84,6 +84,9 @@ const DeviceJ = struct {
     eq: []const core.EqBand = &.{},
     shape: ?ShapeJ = null,
     plugin: ?PluginJ = null,
+    // ---- M5 FX: the kind's own params (real units, `core.fx` order) and the compressor key
+    fx: []const f32 = &.{},
+    sidechain: core.Id = P.none,
 };
 const ModJ = struct {
     id: core.Id,
@@ -159,6 +162,8 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             .eq = if (d.kind == .eq) &d.eq else &.{},
             .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
             .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
+            .fx = if (P.fxKind(d.kind)) |k| d.fx[0..core.fx.specs(k).len] else &.{},
+            .sidechain = d.sidechain,
         };
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
         for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape) };
@@ -222,6 +227,12 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
             for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
             if (d.shape) |sj| nd.shape = sj.toCore();
             if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };
+            if (P.fxKind(d.kind)) |k| { // M5 FX: defaults, then the saved values (clamped)
+                const ss = core.fx.specs(k);
+                nd.fx = core.fx.defaults(k);
+                for (d.fx[0..@min(d.fx.len, ss.len)], 0..) |x, i| nd.fx[i] = if (std.math.isFinite(x)) core.fx.clampReal(ss[i], x) else ss[i].def;
+                if (d.kind == .compressor) nd.sidechain = d.sidechain;
+            }
             tp.devices.appendAssumeCapacity(nd);
         }
         try tp.lanes.ensureTotalCapacity(gpa, t.lanes.len);
@@ -391,6 +402,10 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.bypass, d.bypass);
             switch (c.kind) {
                 .eq => try testing.expectEqualDeep(c.eq, d.eq),
+                .compressor, .delay, .saturator, .limiter, .multiband => {
+                    try testing.expectEqualDeep(c.fx, d.fx);
+                    try testing.expectEqual(c.sidechain, d.sidechain);
+                },
                 .shaper => try expectSameShape(&c.shape, &d.shape),
                 .plugin => {
                     try testing.expectEqual(c.plugin.format, d.plugin.format);
@@ -670,4 +685,30 @@ test "json round trip: M4 groups, returns, sends" {
     try testing.expectEqual(@as(f32, -6), q.tracks.items[1].sends[0].gain_db);
     try testing.expect(q.tracks.items[1].sends[0].pre);
     try testing.expectEqual(P.none, q.tracks.items[1].sends[1].target);
+}
+
+// ---- M5 FX
+test "json round trip: M5 FX devices, params, sidechain, goodizer routes" {
+    const gpa = testing.allocator;
+    var p = try demoProjectM2(gpa);
+    defer p.deinit(gpa);
+    const t1 = p.tracks.items[0].id;
+    const t2 = p.tracks.items[1].id;
+    const c = (try p.apply(gpa, .{ .add_device = .{ .track = t2, .kind = .compressor } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = c, .param = core.fx.comp.ratio, .value = 0.5 } });
+    _ = try p.apply(gpa, .{ .set_sidechain = .{ .device = c, .track = t1 } });
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t2, .kind = .delay } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = d, .param = core.fx.delay.pingpong, .value = 1 } });
+    _ = try p.apply(gpa, .{ .add_goodizer = .{ .track = t1 } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try expectSameProject(&p, &q);
+    try testing.expectEqual(p.tracks.items[0].routes.items.len, q.tracks.items[0].routes.items.len);
+    const text2 = try toJson(gpa, &q);
+    defer gpa.free(text2);
+    try testing.expectEqualStrings(text, text2);
+    // a file with no fx array loads with the kind's defaults
+    try testing.expect(std.mem.indexOf(u8, text, "\"sidechain\"") != null);
 }

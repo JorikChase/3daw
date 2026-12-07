@@ -1,0 +1,243 @@
+//! M5 saturator (D16): drive → waveshaper → output, 4× oversampled so the shaper's harmonics
+//! above the base Nyquist are filtered instead of folding back as aliases.
+//!
+//! Oversampler: linear-phase FIR, 129 taps at 4× (Kaiser β = 8, cutoff at the base Nyquist,
+//! transition ≈ 20–28 kHz at 48 kHz), polyphase both ways. Up and down each delay 16 base samples,
+//! so the device reports `latency` = 32 and the dry path for `mix` is delayed to match.
+//! Curves: soft (tanh), hard (clip at ±1), tube (asymmetric tanh, DC-blocked), fold (sine folder).
+const std = @import("std");
+
+pub const Curve = enum(u8) { soft, hard, tube, fold };
+
+pub const Params = struct {
+    drive_db: f32 = 6,
+    curve: Curve = .soft,
+    output_db: f32 = 0,
+    mix: f32 = 1,
+    /// Tests compare against no oversampling; devices always oversample.
+    oversample: bool = true,
+};
+
+pub const os = 4;
+pub const taps = 129;
+const half = (taps - 1) / 2; // 64 at 4×
+pub const latency = 2 * half / os; // 32 base samples
+const per_phase = (taps + os - 1) / os; // 33
+/// decimator history: the filter window for 4n plus the 3 newer 4× samples
+const zlen = taps + os - 1;
+const smooth_ms: f64 = 5;
+
+fn bessel0(x: f64) f64 {
+    var sum: f64 = 1;
+    var term: f64 = 1;
+    var k: f64 = 1;
+    while (k < 40) : (k += 1) {
+        term *= (x / (2 * k)) * (x / (2 * k));
+        sum += term;
+    }
+    return sum;
+}
+
+/// h[k], k ∈ 0..taps, unity DC gain at the 4× rate.
+pub const fir: [taps]f32 = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var h: [taps]f64 = undefined;
+    const beta = 8.0;
+    const fc = 0.5 / @as(f64, os); // base Nyquist, normalised to the 4× rate
+    var sum: f64 = 0;
+    for (0..taps) |k| {
+        const n = @as(f64, @floatFromInt(k)) - half;
+        const sinc = if (n == 0) 2 * fc else @sin(2 * std.math.pi * fc * n) / (std.math.pi * n);
+        const r = n / half;
+        h[k] = sinc * bessel0(beta * @sqrt(@max(0, 1 - r * r))) / bessel0(beta);
+        sum += h[k];
+    }
+    var o: [taps]f32 = undefined;
+    for (0..taps) |k| o[k] = @floatCast(h[k] / sum);
+    break :blk o;
+};
+
+pub inline fn shape(c: Curve, x: f64) f64 {
+    return switch (c) {
+        .soft => std.math.tanh(x),
+        .hard => std.math.clamp(x, -1, 1),
+        .tube => std.math.tanh(x + 0.3 * x * x / (1 + @abs(x))),
+        .fold => @sin(0.5 * std.math.pi * x),
+    };
+}
+
+/// One channel.
+const Chan = struct {
+    /// base-rate input history (newest at `ip`), doubled so a window is contiguous
+    xin: [2 * per_phase]f32 = @splat(0),
+    ip: usize = 0,
+    /// 4×-rate shaped history for the decimator, doubled
+    z: [2 * zlen]f32 = @splat(0),
+    zp: usize = 0,
+    dry: [latency + 1]f32 = @splat(0),
+    dp: usize = 0,
+    dc_x: f64 = 0,
+    dc_y: f64 = 0,
+};
+
+pub const Saturator = struct {
+    fs: f64,
+    ch: [2]Chan = .{ .{}, .{} },
+    drive: f64 = 1,
+    out: f64 = 1,
+    mx: f64 = 1,
+    a_sm: f64,
+    a_dc: f64,
+    primed: bool = false,
+
+    pub fn init(fs: f64) Saturator {
+        return .{ .fs = fs, .a_sm = @exp(-1.0 / (smooth_ms * 0.001 * fs)), .a_dc = @exp(-2 * std.math.pi * 8.0 / fs) };
+    }
+
+    fn dbl(db: f64) f64 {
+        return std.math.pow(f64, 10, db / 20);
+    }
+
+    pub fn process(s: *Saturator, p: *const Params, l: []f32, r: []f32) void {
+        const dt = dbl(p.drive_db);
+        const ot = dbl(p.output_db);
+        if (!s.primed) {
+            s.drive = dt;
+            s.out = ot;
+            s.mx = p.mix;
+            s.primed = true;
+        }
+        for (l, r) |*x, *y| {
+            s.drive = s.a_sm * s.drive + (1 - s.a_sm) * dt;
+            s.out = s.a_sm * s.out + (1 - s.a_sm) * ot;
+            s.mx = s.a_sm * s.mx + (1 - s.a_sm) * p.mix;
+            x.* = s.tick(&s.ch[0], p, x.*);
+            y.* = s.tick(&s.ch[1], p, y.*);
+        }
+    }
+
+    inline fn tick(s: *Saturator, c: *Chan, p: *const Params, x: f32) f32 {
+        var wet: f64 = undefined;
+        var dry: f64 = x;
+        if (p.oversample) {
+            // push the input
+            c.ip = if (c.ip == 0) per_phase - 1 else c.ip - 1;
+            c.xin[c.ip] = x;
+            c.xin[c.ip + per_phase] = x;
+            const w = c.xin[c.ip..][0..per_phase]; // w[j] = x[n − j]
+            // 4 shaped samples at 4×: u[4n + q] = 4·Σ_j h[q + 4j]·x[n − j]
+            inline for (0..os) |q| {
+                var acc: f32 = 0;
+                comptime var j = 0;
+                inline while (j < per_phase) : (j += 1) {
+                    if (q + os * j < taps) acc += fir[q + os * j] * w[j];
+                }
+                const v: f32 = @floatCast(shape(p.curve, s.drive * @as(f64, acc) * os));
+                c.zp = if (c.zp == 0) zlen - 1 else c.zp - 1;
+                c.z[c.zp] = v;
+                c.z[c.zp + zlen] = v;
+            }
+            // decimate: output aligned with the 4× sample 4n (the newest 3 are for the next one)
+            // decimate: output aligned with the 4× sample 4n (zw[0] = u[4n + 3], zw[3] = u[4n])
+            const zw = c.z[c.zp..][0..zlen];
+            var acc: f32 = 0;
+            for (0..taps) |k| acc += fir[k] * zw[k + os - 1];
+            wet = acc;
+            // dry delayed by the same latency
+            c.dry[c.dp] = x;
+            c.dp = (c.dp + 1) % (latency + 1);
+            dry = c.dry[c.dp];
+        } else wet = shape(p.curve, s.drive * @as(f64, x));
+        if (p.curve == .tube) {
+            // DC blocker (the asymmetric curve adds an offset)
+            const yv = wet - c.dc_x + s.a_dc * c.dc_y;
+            c.dc_x = wet;
+            c.dc_y = yv;
+            wet = yv;
+        }
+        return @floatCast(dry + s.mx * (wet * s.out - dry));
+    }
+};
+
+// ---------------------------------------------------------------- tests
+
+const testing = std.testing;
+const fft = @import("fft.zig");
+
+/// Harmonic-to-alias ratio (dB) of `x` for a tone at bin `k0` (Hann window, n = x.len). Aliases
+/// are counted below `audible` bins (20 kHz): the FIR transition (20–28 kHz) is allowed to fold
+/// into 20–24 kHz, as in any half-band-style oversampler.
+fn aliasRejection(x: []const f32, k0: usize, audible: usize) f64 {
+    var buf: [8192]f32 = undefined;
+    var xr: [4097]f32 = undefined;
+    var xi: [4097]f32 = undefined;
+    var zr: [4096]f32 = undefined;
+    var zi: [4096]f32 = undefined;
+    const n = x.len;
+    for (x, 0..) |v, i| buf[i] = v * @as(f32, @floatCast(0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n)))));
+    fft.forward(buf[0..n], &xr, &xi, &zr, &zi);
+    var harm: f64 = 0;
+    var alias: f64 = 0;
+    for (1..n / 2) |k| {
+        const e = @as(f64, xr[k]) * xr[k] + @as(f64, xi[k]) * xi[k];
+        // near a harmonic?
+        var near = false;
+        var h: usize = k0;
+        while (h < n / 2 + 4) : (h += k0) {
+            if (k + 4 >= h and k <= h + 4) near = true;
+        }
+        if (near) harm += e else if (k < audible) alias += e;
+    }
+    return 10 * std.math.log10(harm / @max(alias, 1e-30));
+}
+
+test "saturator: oversampling rejects aliases (measured), latency exact, mix 0 = delayed dry" {
+    fft.ensure();
+    const fs = 48000.0;
+    const n = 8192;
+    const k0 = 851; // ≈ 4986 Hz: its harmonics above 24 kHz fold onto non-harmonic bins
+    // [curve][1×, 4×]
+    var res: [2][2]f64 = undefined;
+    for ([_]Curve{ .soft, .hard }, 0..) |cv, ci| for ([_]bool{ false, true }, 0..) |ovs, oi| {
+        var s = Saturator.init(fs);
+        const p: Params = .{ .drive_db = 12, .curve = cv, .oversample = ovs };
+        var l: [n + 256]f32 = undefined;
+        var r: [n + 256]f32 = undefined;
+        for (&l, 0..) |*v, i| v.* = @floatCast(0.5 * @sin(2 * std.math.pi * @as(f64, k0) * @as(f64, @floatFromInt(i)) / n));
+        r = l;
+        s.process(&p, &l, &r);
+        res[ci][oi] = aliasRejection(l[256..][0..n], k0, 20000 * n / 48000);
+    };
+    std.debug.print("saturator alias rejection (+12 dB drive, 4986 Hz, harmonics : aliases below 20 kHz): soft 1× {d:.1} dB → 4× {d:.1} dB; hard 1× {d:.1} dB → 4× {d:.1} dB\n", .{ res[0][0], res[0][1], res[1][0], res[1][1] });
+    try testing.expect(res[0][1] > res[0][0] + 25);
+    try testing.expect(res[0][1] > 60);
+    try testing.expect(res[1][1] > res[1][0] + 10); // a hard clip's 1/k harmonics alias even at 4×
+    // latency: a small impulse through soft (≈ linear at low level) comes out 32 later
+    var s = Saturator.init(fs);
+    const p: Params = .{ .drive_db = 0, .curve = .soft };
+    var l: [128]f32 = @splat(0);
+    var r: [128]f32 = @splat(0);
+    l[10] = 0.001;
+    s.process(&p, &l, &r);
+    var bi: usize = 0;
+    for (l, 0..) |v, i| if (@abs(v) > @abs(l[bi])) {
+        bi = i;
+    };
+    try testing.expectEqual(@as(usize, 10 + latency), bi);
+    try testing.expectApproxEqAbs(@as(f32, 0.001), l[bi], 5e-5); // a band-limited impulse
+    var s2 = Saturator.init(fs);
+    const p2: Params = .{ .drive_db = 24, .curve = .fold, .mix = 0 };
+    var a: [100]f32 = @splat(0);
+    var b: [100]f32 = @splat(0);
+    a[5] = 0.7;
+    s2.process(&p2, &a, &b);
+    try testing.expectEqual(@as(f32, 0.7), a[5 + latency]);
+}
+
+test "saturator: curves are odd/bounded as designed" {
+    try testing.expectApproxEqAbs(@as(f64, 1), shape(.hard, 3), 0);
+    try testing.expectApproxEqAbs(-shape(.soft, 0.4), shape(.soft, -0.4), 1e-12);
+    try testing.expect(shape(.tube, 0.5) != -shape(.tube, -0.5)); // asymmetric → even harmonics
+    try testing.expectApproxEqAbs(@as(f64, 1), shape(.fold, 1), 1e-12);
+    try testing.expect(shape(.fold, 2) < 0.01); // folds back
+}

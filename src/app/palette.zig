@@ -102,7 +102,17 @@ pub const Action = enum(u32) {
     const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe };
 };
 
-pub const Device = enum(u32) { eq = 1, shaper = 2 };
+pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8 };
+
+/// M5 FX entries for ⌘K: tag, title, detail, haystack.
+const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
+    .{ .compressor, "Compressor", "dynamics with sidechain, upward expansion", "Compressor device dynamics sidechain ducking expander glue" },
+    .{ .delay, "Delay", "tempo-synced or ms, ping-pong, filtered feedback", "Delay device echo ping pong tempo sync" },
+    .{ .saturator, "Saturator", "drive, 4 curves, 4x oversampled", "Saturator device drive distortion tube clip fold warm" },
+    .{ .limiter, "Limiter", "brickwall, lookahead, true-peak-ish ceiling", "Limiter device brickwall ceiling loud master true peak" },
+    .{ .multiband, "Multiband", "3-band compressor (Linkwitz-Riley)", "Multiband device compressor 3 band crossover" },
+    .{ .goodizer, "Sound-goodizer", "one knob: multiband + saturation + air + limiter", "Sound-goodizer goodizer device one knob loud macro master" },
+};
 
 /// Every typed word appears in `hay` (case-insensitive). Empty text matches everything.
 pub fn matches(text: []const u8, hay: []const u8) bool {
@@ -203,7 +213,7 @@ pub const Palette = struct {
             for ([_]struct { Device, []const u8, []const u8, []const u8 }{
                 .{ .eq, "EQ", "8-band equalizer", "EQ equalizer device" },
                 .{ .shaper, "Shaper", "volume / pan / filter / time shapes", "Shaper device lfo volume pan filter time" },
-            }) |d| {
+            } ++ fx_devices) |d| {
                 if (!matches(text, d[3])) continue;
                 sink.add(.{ .section = .device, .key = @intFromEnum(d[0]), .title = d[1], .detail = d[2], .score = @max(score(text, d[1]), 0.3) });
             }
@@ -333,6 +343,7 @@ pub const Palette = struct {
         // devices
         if (matches(text, "EQ equalizer device")) sink.add(.{ .section = .device, .key = @intFromEnum(Device.eq), .title = "EQ", .detail = "8-band equalizer" });
         if (matches(text, "Shaper device lfo volume pan filter time")) sink.add(.{ .section = .device, .key = @intFromEnum(Device.shaper), .title = "Shaper", .detail = "volume / pan / filter / time shapes" });
+        for (fx_devices) |d| if (matches(text, d[3])) sink.add(.{ .section = .device, .key = @intFromEnum(d[0]), .title = d[1], .detail = d[2] });
         // tracks
         for (app.project.tracks.items) |*t| {
             if (text.len > 0 and !matches(text, t.name.slice())) continue;
@@ -364,6 +375,15 @@ pub const Palette = struct {
             const kind: core.project.DeviceKind = switch (@as(Device, @enumFromInt(@as(u32, @intCast(key))))) {
                 .eq => .eq,
                 .shaper => .shaper,
+                .compressor => .compressor,
+                .delay => .delay,
+                .saturator => .saturator,
+                .limiter => .limiter,
+                .multiband => .multiband,
+                .goodizer => {
+                    _ = try app.applyCommand(.{ .add_goodizer = .{ .track = t } });
+                    return;
+                },
             };
             _ = try app.applyCommand(.{ .add_device = .{ .track = t, .kind = kind } });
         } else if (is(tag, "track")) {

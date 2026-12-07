@@ -10,6 +10,8 @@ pub const plugins = @import("plugins");
 const src = @import("src.zig");
 pub const automation = @import("automation.zig");
 pub const midi = @import("midi.zig");
+/// M5 FX devices (compressor, delay, saturator, limiter, multiband).
+pub const fx = @import("fx.zig");
 
 pub const max_tracks = 256;
 /// EQ devices per track that get processed (more are compiled out and counted in `dropped_devices`).
@@ -81,7 +83,7 @@ pub const ShaperRef = struct {
 
 /// Device chain order: EQs (index into `Track.eqs`), shaper devices (`Track.shapers`) and
 /// plugin instances (`Track.plugins`).
-pub const Link = union(enum) { eq: u8, shaper: u16, plugin: u16 };
+pub const Link = union(enum) { eq: u8, shaper: u16, plugin: u16, fx: u16 };
 
 /// A plugin device in a graph: the live instance (owned by the `PluginPool`).
 pub const PluginRef = struct { box: *PluginBox, bypass: bool };
@@ -316,6 +318,13 @@ pub const Track = struct {
     /// Output bus (the parent group's); null = the master.
     dest: ?u16 = null,
     sends: []const SendC = &.{},
+    // ---- M5 FX
+    fxs: []const fx.FxRef = &.{},
+    /// This track keys a compressor: its post-chain signal goes to renderer tap `sc_tap`.
+    sc_tap: ?u16 = null,
+    /// Delay at the chain input so a late-arriving key lines up (sidechain PDC).
+    pre: u32 = 0,
+    pre_delay: ?*DelayBox = null,
 };
 
 /// M4: one send, resolved. `gain` includes the send level, mute/solo and (post-fader) the fader.
@@ -439,11 +448,17 @@ pub const Graph = struct {
     /// non-return before the returns. Empty = `tracks` in order.
     order: []const u16 = &.{},
     n_buses: u16 = 0,
+    // ---- M5 FX
+    fx_boxes: []const *fx.FxBox = &.{},
+    /// Sidechain key taps in use, and keys ignored (cycle, missing track, too many taps).
+    n_taps: u16 = 0,
+    sc_dropped: u32 = 0,
 
     pub fn destroy(g: *Graph, gpa: std.mem.Allocator) void {
         for (g.boxes) |b| b.unref(gpa);
         for (g.plugin_boxes) |b| b.unref(gpa);
         for (g.delay_boxes) |b| b.unref(gpa);
+        for (g.fx_boxes) |b| b.unref(gpa);
         g.arena.deinit();
         gpa.destroy(g);
     }
@@ -470,6 +485,7 @@ pub const SlotMap = struct {
     plugins: PluginPool = .{},
     delays: DelayPool = .{},
     onsets: OnsetCache = .{},
+    fxs: fx.FxPool = .{},
 
     /// Frees the shaper/plugin/delay states; every graph compiled with this map must be destroyed first.
     pub fn deinit(m: *SlotMap, gpa: std.mem.Allocator) void {
@@ -477,6 +493,7 @@ pub const SlotMap = struct {
         m.plugins.deinit(gpa);
         m.delays.deinit(gpa);
         m.onsets.deinit(gpa);
+        m.fxs.deinit(gpa);
     }
 
     fn assign(m: *SlotMap, id: core.Id, used: *std.StaticBitSet(max_tracks)) ?u16 {
@@ -606,6 +623,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     slots.shapers.compiles += 1;
     var boxes: std.ArrayList(*ShaperBox) = .empty;
     var pboxes: std.ArrayList(*PluginBox) = .empty;
+    var fboxes: std.ArrayList(*fx.FxBox) = .empty;
     // `g.boxes` always lists exactly the boxes referenced so far, so errdefer destroy unrefs them.
     const Ctx = struct {
         gpa: std.mem.Allocator,
@@ -735,6 +753,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         var eqs: std.ArrayList(Eq) = .empty;
         var shapers: std.ArrayList(ShaperRef) = .empty;
         var plugs: std.ArrayList(PluginRef) = .empty;
+        var fxs: std.ArrayList(fx.FxRef) = .empty;
         var chain: std.ArrayList(Link) = .empty;
         var instrument: ?u16 = null;
         var inst_clap = false;
@@ -764,6 +783,24 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 try chain.append(a, .{ .plugin = @intCast(plugs.items.len) });
                 try plugs.append(a, .{ .box = b, .bypass = d.bypass });
             },
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband => {
+                const k = core.project.fxKind(d.kind).?;
+                try fboxes.ensureUnusedCapacity(a, 1);
+                const b = try slots.fxs.get(gpa, slots.shapers.compiles, d.id, d.kind, sample_rate);
+                b.refs += 1;
+                fboxes.appendAssumeCapacity(b);
+                g.fx_boxes = fboxes.items;
+                try chain.append(a, .{ .fx = @intCast(fxs.items.len) });
+                try fxs.append(a, .{
+                    .box = b,
+                    .kind = k,
+                    .bypass = d.bypass,
+                    .params = d.fx,
+                    .key_track = if (d.kind == .compressor and !d.bypass) d.sidechain else core.project.none,
+                    .latency = if (d.bypass) 0 else fx.latencyOf(k, &d.fx, sample_rate),
+                });
+            },
         };
         var tlanes: std.ArrayList(ShaperRef) = .empty;
         for (t.lanes.items) |l| if (l.on and l.clip == core.project.none) try tlanes.append(a, try sc.ref(l.id, l.shape, false));
@@ -780,6 +817,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .shapers = shapers.items,
             .plugins = plugs.items,
             .chain = chain.items,
+            .fxs = fxs.items,
             .audible = if (audible) 1 else 0,
             .gain_db = t.gain_db,
             .pan = t.pan,
@@ -793,6 +831,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     g.tracks = tracks;
     try compileTargets(a, g, p, tracks, sample_rate);
     try compileMixer(a, g, p, tracks, soloed, any_solo);
+    try fx.orderSidechains(a, g, p, tracks);
 
     // PDC per edge. A track's output latency O = (its bus's input latency) + its own plugin
     // latency; every input of a bus (children, sends) and of the master is delayed to the slowest
@@ -803,10 +842,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     var master_lat: u32 = 0;
     for (g.order) |oi| {
         const gt = &tracks[oi];
-        var l: u32 = if (gt.bus) |b| in_lat[b] else 0;
-        for (gt.plugins) |pr| if (!pr.bypass) {
-            l += pr.box.inst.latency();
-        };
+        // plugins and M5 FX in chain order, with sidechain alignment (`fx.chainLatency`)
+        const l = fx.chainLatency(gt, if (gt.bus) |b| in_lat[b] else 0, out_lat, p);
         out_lat[oi] = l;
         if (gt.dest) |d| in_lat[d] = @max(in_lat[d], l) else master_lat = @max(master_lat, l);
         for (gt.sends) |sd| in_lat[sd.bus] = @max(in_lat[sd.bus], l);
@@ -828,6 +865,11 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         const want = if (gt.dest) |d| in_lat[d] else master_lat;
         gt.pdc = want - out_lat[i];
         gt.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id, gt.pdc);
+        // M5 FX: sidechain alignment delays (chain input, and each early key)
+        gt.pre_delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, 0xFE) << 56), gt.pre);
+        for (@constCast(gt.fxs)) |*f| if (f.key != null) {
+            f.key_delay = try Del.box(gpa, a, slots, &dboxes, g, f.box.id ^ (@as(core.Id, 0xFD) << 56), f.key_pdc);
+        };
         for (@constCast(gt.sends), 0..) |*sd, k| {
             sd.pdc = in_lat[sd.bus] - out_lat[i];
             sd.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, k + 1) << 56), sd.pdc);
@@ -836,6 +878,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     slots.shapers.sweep(gpa); // only after success: a failed compile keeps the live states
     slots.plugins.sweep(gpa, slots.shapers.compiles);
     slots.delays.sweep(gpa, slots.shapers.compiles);
+    slots.fxs.sweep(gpa, slots.shapers.compiles);
     return g;
 }
 
@@ -999,10 +1042,12 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
             const d = &t.devices.items[loc.device];
             var eqi: usize = 0;
             var shi: usize = 0;
+            var fxi: usize = 0;
             for (t.devices.items[0..loc.device]) |o| switch (o.kind) {
                 .eq => eqi += 1,
                 .shaper => shi += 1,
                 .plugin => {},
+                .compressor, .delay, .saturator, .limiter, .multiband => fxi += 1,
             };
             switch (d.kind) {
                 .eq => {
@@ -1027,6 +1072,12 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                     // only loaded instances are in the graph chain
                     for (gts[loc.track].plugins, 0..) |pr, i| if (pr.box.id == d.id) return .{ loc.track, .{ .plugin = .{ .idx = @intCast(i), .id = addr.param } }, 0 };
                     return null;
+                },
+                // ---- M5 FX
+                .compressor, .delay, .saturator, .limiter, .multiband => {
+                    const ss = core.fx.specs(core.project.fxKind(d.kind).?);
+                    if (addr.param >= ss.len or !ss[addr.param].automatable) return null;
+                    return .{ loc.track, .{ .fx = .{ .idx = @intCast(fxi), .param = @intCast(addr.param), .spec = ss[addr.param] } }, core.fx.toNorm(ss[addr.param], d.fx[addr.param]) };
                 },
             }
         }

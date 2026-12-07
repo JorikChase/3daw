@@ -33,7 +33,11 @@ pub const Status = struct {
     mod_values: []const ModValue = &.{},
     /// Automation record armed (transport AUTO toggle; the app writes touch/latch from gestures).
     auto_record: bool = false,
+    /// M5 FX: gain reduction (dB) of compressors / limiters / multiband bands, by device.
+    fx_gr: []const FxGr = &.{},
 };
+
+pub const FxGr = struct { dev: core.Id, gr: [3]f32 };
 
 pub const ParamValue = struct { addr: core.project.ParamAddr, base: f32, value: f32 };
 pub const ModValue = struct { modulator: core.Id, value: f32 };

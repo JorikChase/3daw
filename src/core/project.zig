@@ -7,6 +7,7 @@
 const std = @import("std");
 const time = @import("time.zig");
 const Tick = time.Tick;
+pub const fx = @import("fx.zig");
 
 pub const Id = u64;
 pub const MediaId = u32;
@@ -50,7 +51,29 @@ pub const EqBand = struct {
 
 pub const eq_bands = 8; // M1 UI shows 8; R7's DSP supports 24.
 
-pub const DeviceKind = enum { eq, shaper, plugin };
+/// M5 FX: the param table kind of a native FX device, or null for eq / shaper / plugin.
+pub fn fxKind(k: DeviceKind) ?fx.Kind {
+    return switch (k) {
+        .compressor => .compressor,
+        .delay => .delay,
+        .saturator => .saturator,
+        .limiter => .limiter,
+        .multiband => .multiband,
+        .eq, .shaper, .plugin => null,
+    };
+}
+
+pub const DeviceKind = enum {
+    eq,
+    shaper,
+    plugin,
+    // ---- M5 FX (D16): native devices, params in `fx` (see core/fx.zig)
+    compressor,
+    delay,
+    saturator,
+    limiter,
+    multiband,
+};
 
 // ---- Shaper (D17): one curve engine used by timeline lanes and by the rack device (R7 §7.5).
 
@@ -124,6 +147,11 @@ pub const Device = struct {
     plugin: PluginRef = .{},
     /// M4: the track's instrument (receives the MIDI clips' notes); always chain index 0.
     instrument: bool = false,
+    // ---- M5 FX
+    /// Real parameter values of an M5 FX kind (index = `ParamAddr.param`, see `fx.specs`).
+    fx: [fx.max_params]f32 = @splat(0),
+    /// Compressor: the track whose signal keys the detector (`none` = its own input).
+    sidechain: Id = none,
 };
 
 pub const FadeShape = enum { linear, equal_power, s_curve };
@@ -438,6 +466,14 @@ pub const Command = union(enum) {
     /// Create or change the send from `track` to return `target`.
     set_send: struct { track: Id, target: Id, db: f32, pre: bool = false },
     remove_send: struct { track: Id, target: Id },
+    // ---- M5 FX
+    /// Real value (units of `fx.specs`), clamped into range; choices/toggles round.
+    set_fx_param: fx_cmd.SetFxParam,
+    /// Key a compressor from another track's post-chain signal (`none` = its own input).
+    set_sidechain: fx_cmd.SetSidechain,
+    /// D19 sound-goodizer: Multiband → Saturator → EQ (air) → Limiter + an "Amount" macro routed
+    /// to them, one undo step. `created` = the macro modulator.
+    add_goodizer: fx_cmd.AddGoodizer,
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -550,7 +586,57 @@ pub const Project = struct {
             .eq => addr.param / 8 < eq_bands and addr.param % 8 <= params.eq_q,
             .shaper => addr.param <= params.shaper_phase,
             .plugin => true, // the plugin's own ids; checked by the host at runtime
+            else => addr.param < fx.specs(fxKind(d.kind).?).len,
         };
+    }
+
+    // ---- M5 FX
+    /// D19: the goodizer chain (see `Command.add_goodizer`). At Amount = 0 every device sits at a
+    /// transparent setting (thresholds 0 dB, drive 0 dB / mix 0, shelf 0 dB, limiter +0 dB at
+    /// −1 dBFS); the macro's routes are offsets on the normalised values (M3), so turning Amount up
+    /// lowers the band thresholds to −24 dB, drives the saturator +12 dB at 60 % mix, lifts the
+    /// air shelf +3 dB and pushes the limiter +8 dB.
+    fn addGoodizer(p: *Project, gpa: std.mem.Allocator, track: Id, index: ?u32) ApplyError!Id {
+        const t = p.findTrack(track) orelse return error.NotFound;
+        var at: u32 = @intCast(if (index) |i| @min(i, t.devices.items.len) else t.devices.items.len);
+        const kinds = [_]DeviceKind{ .multiband, .saturator, .eq, .limiter };
+        var ids: [kinds.len]Id = undefined;
+        for (kinds, &ids) |k, *id| {
+            id.* = (try p.apply(gpa, .{ .add_device = .{ .track = track, .kind = k, .index = at } })).created;
+            at += 1;
+        }
+        const mbd = ids[0];
+        const sat = ids[1];
+        const eq = ids[2];
+        const lim = ids[3];
+        const set = struct {
+            fn f(pp: *Project, g: std.mem.Allocator, dev: Id, param: u32, v: f32) ApplyError!void {
+                _ = try pp.apply(g, .{ .set_fx_param = .{ .device = dev, .param = param, .value = v } });
+            }
+        }.f;
+        const ratios = [3]f32{ 2, 3, 2.5 };
+        for (0..3) |b| {
+            try set(p, gpa, mbd, fx.mb.band(@intCast(b), fx.mb.threshold), 0);
+            try set(p, gpa, mbd, fx.mb.band(@intCast(b), fx.mb.ratio), ratios[b]);
+        }
+        try set(p, gpa, sat, fx.sat.drive, 0);
+        try set(p, gpa, sat, fx.sat.mix, 0);
+        try set(p, gpa, lim, fx.lim.input, 0);
+        try set(p, gpa, lim, fx.lim.ceiling, -1);
+        _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 7, .value = .{ .on = true, .kind = .high_shelf, .freq_hz = 10_000, .gain_db = 0, .q = 0.707 } } });
+        const mac = (try p.apply(gpa, .{ .add_modulator = .{ .track = track, .kind = .macro, .name = Name.from("Goodizer Amount") } })).created;
+        const R = struct { dev: Id, param: u32, depth: f32 };
+        const routes = [_]R{
+            .{ .dev = mbd, .param = fx.mb.band(0, fx.mb.threshold), .depth = -0.4 },
+            .{ .dev = mbd, .param = fx.mb.band(1, fx.mb.threshold), .depth = -0.4 },
+            .{ .dev = mbd, .param = fx.mb.band(2, fx.mb.threshold), .depth = -0.4 },
+            .{ .dev = sat, .param = fx.sat.drive, .depth = 12.0 / 36.0 },
+            .{ .dev = sat, .param = fx.sat.mix, .depth = 0.6 },
+            .{ .dev = eq, .param = params.eq(7, params.eq_gain), .depth = 3.0 / 60.0 },
+            .{ .dev = lim, .param = fx.lim.input, .depth = 8.0 / 24.0 },
+        };
+        for (routes) |r| _ = try p.apply(gpa, .{ .add_route = .{ .modulator = mac, .addr = .{ .owner = r.dev, .param = r.param }, .depth = r.depth, .bipolar = false } });
+        return mac;
     }
 
     // ---- M4 mixer
@@ -627,6 +713,10 @@ pub const Project = struct {
                 var t = p.tracks.orderedRemove(i);
                 p.detachMixer(t.id, t.parent);
                 p.purgeTargets(t.id);
+                // M5 FX: compressors keyed by this track go back to their own input
+                for (p.tracks.items) |*o| for (o.devices.items) |*d| {
+                    if (d.sidechain == t.id) d.sidechain = none;
+                };
                 for (t.devices.items) |d| p.purgeTargets(d.id);
                 t.deinitLists(gpa);
             },
@@ -736,7 +826,8 @@ pub const Project = struct {
 
             .add_device => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
-                const d: Device = .{ .id = p.next_id, .kind = a.kind };
+                var d: Device = .{ .id = p.next_id, .kind = a.kind };
+                if (fxKind(a.kind)) |k| d.fx = fx.defaults(k);
                 const at = if (a.index) |i| @min(i, t.devices.items.len) else t.devices.items.len;
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
@@ -984,6 +1075,27 @@ pub const Project = struct {
                     sd.* = .{};
                 };
             },
+            // ---- M5 FX
+            .set_fx_param => |a| {
+                const loc = p.findDevice(a.device) orelse return error.NotFound;
+                const d = &p.tracks.items[loc.track].devices.items[loc.device];
+                const k = fxKind(d.kind) orelse return error.BadValue;
+                const ss = fx.specs(k);
+                if (a.param >= ss.len or !std.math.isFinite(a.value)) return error.BadValue;
+                d.fx[a.param] = fx.clampReal(ss[a.param], a.value);
+            },
+            .set_sidechain => |a| {
+                const loc = p.findDevice(a.device) orelse return error.NotFound;
+                const t = &p.tracks.items[loc.track];
+                const d = &t.devices.items[loc.device];
+                if (d.kind != .compressor) return error.BadValue;
+                if (a.track != none) {
+                    if (p.trackIndex(a.track) == null) return error.NotFound;
+                    if (a.track == t.id) return error.BadValue;
+                }
+                d.sidechain = a.track;
+            },
+            .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -1099,6 +1211,26 @@ pub const Note = struct {
     pub fn hasExpression(n: *const Note) bool {
         return n.bend != 0 or n.pressure != 0 or n.timbre != 0.5 or n.pan != 0;
     }
+};
+
+// ---- M5 FX: command payloads (MCP reads `docs`)
+pub const fx_cmd = struct {
+    pub const SetFxParam = struct {
+        device: Id,
+        param: u32,
+        value: f32,
+        pub const docs = .{ .device = "Device id (compressor, delay, saturator, limiter or multiband).", .param = fx.mcp_doc, .value = "Real value in the param's unit; clamped to its range. Choices: index; toggles: 0/1." };
+    };
+    pub const SetSidechain = struct {
+        device: Id,
+        track: Id = none,
+        pub const docs = .{ .device = "Compressor device id.", .track = "Track whose post-chain (pre-fader) signal keys the detector; 0 = the compressor's own input." };
+    };
+    pub const AddGoodizer = struct {
+        track: Id,
+        index: ?u32 = null,
+        pub const docs = .{ .track = "Track id.", .index = "Chain position (default: end). Adds Multiband, Saturator, EQ (air shelf), Limiter and a macro modulator 'Goodizer Amount' (set it with set_macro_value 0..1)." };
+    };
 };
 
 pub const midi_cmd = struct {
@@ -1754,4 +1886,39 @@ test "main track: one per project, kept last, cannot be removed, grouped or send
     _ = try p.apply(gpa, .{ .add_device = .{ .track = m, .kind = .eq } });
     _ = try p.apply(gpa, .{ .set_track_gain = .{ .track = m, .db = -3 } });
     try std.testing.expectEqual(@as(usize, 1), p.tracks.items[2].devices.items.len);
+}
+
+// ---- M5 FX
+test "M5 FX: add with defaults, set params (clamped), sidechain, goodizer is one undo step" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t1 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Bass") } }, 0)).created;
+    const t2 = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Kick") } }, 0)).created;
+    const c = (try h.do(gpa, &p, .{ .add_device = .{ .track = t1, .kind = .compressor } }, 0)).created;
+    const d = p.tracks.items[0].devices.items[0];
+    try testing.expectEqual(@as(f32, -18), d.fx[fx.comp.threshold]);
+    _ = try h.do(gpa, &p, .{ .set_fx_param = .{ .device = c, .param = fx.comp.ratio, .value = 1000 } }, 0);
+    try testing.expectEqual(@as(f32, 100), p.tracks.items[0].devices.items[0].fx[fx.comp.ratio]);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_fx_param = .{ .device = c, .param = 9, .value = 0 } }));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_fx_param = .{ .device = c, .param = 0, .value = std.math.nan(f32) } }));
+    try testing.expect(p.paramExists(.{ .owner = c, .param = fx.comp.mix }));
+    try testing.expect(!p.paramExists(.{ .owner = c, .param = 9 }));
+    _ = try h.do(gpa, &p, .{ .set_sidechain = .{ .device = c, .track = t2 } }, 0);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_sidechain = .{ .device = c, .track = t1 } }));
+    _ = try h.do(gpa, &p, .{ .remove_track = .{ .track = t2 } }, 0);
+    try testing.expectEqual(none, p.tracks.items[0].devices.items[0].sidechain);
+    const n_undo = h.undo_stack.items.len;
+    const mac = (try h.do(gpa, &p, .{ .add_goodizer = .{ .track = t1 } }, 0)).created;
+    try testing.expectEqual(n_undo + 1, h.undo_stack.items.len);
+    const t = &p.tracks.items[0];
+    try testing.expectEqual(@as(usize, 5), t.devices.items.len);
+    try testing.expectEqual(DeviceKind.multiband, t.devices.items[1].kind);
+    try testing.expectEqual(DeviceKind.limiter, t.devices.items[4].kind);
+    try testing.expectEqual(@as(usize, 7), t.routes.items.len);
+    try testing.expectEqual(mac, t.modulators.items[0].id);
+    try testing.expect(try h.undo(gpa, &p));
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].devices.items.len);
 }

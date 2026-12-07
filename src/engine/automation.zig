@@ -81,6 +81,8 @@ pub const Kind = union(enum) {
     eq: struct { eq: u8, band: u8, field: Field },
     shaper: struct { idx: u16, field: Field },
     plugin: struct { idx: u16, id: u32 },
+    /// M5 FX: index into Track.fxs, param index, its spec (normalised → real).
+    fx: struct { idx: u16, param: u16, spec: core.fx.Spec },
 };
 
 pub const Target = struct {
