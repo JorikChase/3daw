@@ -94,7 +94,7 @@ fn hasPanel(v: *const View, d: *const core.Device) bool {
 /// Width a device starts from (its share of a wide rack is proportional to this).
 pub fn defaultWidth(v: *const View, d: *const core.Device) f32 {
     return switch (d.kind) {
-        .eq => 680,
+        .eq => @floatFromInt(d.eq_cfg.width), // EQ v2: wide (D61), "expand" fills the rack
         .shaper => 540, // D62/D63 Lane Stack: chips, curve / input, depth, phase
         .plugin => if (hasPanel(v, d)) 560 else 520,
         .compressor, .delay, .saturator, .limiter, .multiband, .tune => 24 + 2 * fxui.col_w,
@@ -105,7 +105,7 @@ pub fn defaultWidth(v: *const View, d: *const core.Device) f32 {
 /// Smallest usable width: every control of the body still fits.
 pub fn minWidth(d: *const core.Device) f32 {
     return switch (d.kind) {
-        .eq => 430,
+        .eq => 560,
         .shaper => 440,
         .plugin => 360,
         .compressor, .delay, .saturator, .limiter, .multiband, .tune => 260,
@@ -393,124 +393,12 @@ fn deviceBox(v: *View, tr: *const core.Track, d: *const core.Device, col: LK.Opt
     return did;
 }
 
-// ------------------------------------------------------------------ EQ
-
-const EqCtx = struct { v: *View, dev: *const core.Device, sample_rate: f64 };
-
-fn drawEq(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, clip: Rect) void {
-    const c: *const EqCtx = @ptrCast(@alignCast(ctx));
-    const v = c.v;
-    const t = &v.tok;
-    e.rect(g, t.surface_inset, t.radius_sm, clip);
-    var buf: [16]u8 = undefined;
-    const freqs = [_]f64{ 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
-    const labels = [_][]const u8{ "50", "100", "200", "500", "1k", "2k", "5k", "10k" };
-    for (freqs, labels) |f, lab| {
-        const x = vw.graphX(g, f);
-        e.rect(.{ .x = x, .y = g.y, .w = 1 / v.scale, .h = g.h }, t.line_grid, 0, g);
-        e.text(.micro, lab, x + 2, g.y + g.h + 12, t.text_dim, clip);
-    }
-    var db: f32 = -12;
-    while (db <= 12) : (db += 6) {
-        const y = vw.graphY(g, db);
-        e.rect(.{ .x = g.x, .y = y, .w = g.w, .h = 1 / v.scale }, if (db == 0) t.line_grid_bar else t.line_grid, 0, g);
-        e.text(.micro, std.fmt.bufPrint(&buf, "{d:.0}", .{db}) catch "", g.x - 20, y + 3, t.text_dim, clip);
-    }
-    v.curveFor(c.dev, c.sample_rate, g);
-    const n = v.curve_db.len;
-    if (n > 1) {
-        const cw = g.w / @as(f32, @floatFromInt(n - 1));
-        const y0 = vw.graphY(g, 0);
-        const line = if (c.dev.bypass) t.text_dim else t.accent;
-        var prev = vw.graphY(g, @floatCast(v.curve_db[0]));
-        for (0..n) |i| {
-            const x = g.x + @as(f32, @floatFromInt(i)) * cw;
-            const y = vw.graphY(g, @floatCast(std.math.clamp(v.curve_db[i], -vw.eq_db_range * 1.5, vw.eq_db_range * 1.5)));
-            e.rect(.{ .x = x, .y = @min(y, y0), .w = cw + 0.5, .h = @abs(y - y0) }, tk.withAlpha(line, 40), 0, g);
-            e.rect(.{ .x = x - 0.75, .y = @min(prev, y) - 0.75, .w = @max(1.5, cw), .h = @abs(prev - y) + 1.5 }, line, 0, g);
-            prev = y;
-        }
-    }
-}
-
-fn bandHasGain(kd: core.project.EqBandKind) bool {
-    return kd == .bell or kd == .low_shelf or kd == .high_shelf;
-}
+// ------------------------------------------------------------------ EQ (v2: eq_ui.zig)
 
 fn eqBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, column_opts: LK.Opts) void {
-    const t = &v.tok;
-    const k = &v.lk;
-    const body_h = L.panel.h - Layout.panel_title_h;
-    // geometry == view.deviceParts: graph at (+44, +10), list 300 wide at the right, 12 apart
-    const did = deviceBox(v, tr, dev, column_opts, .{ .pad = .{ .l = 44, .r = 8, .t = 8 }, .gap = 12 });
-    defer k.end();
-    {
-        k.box(.{ .w = .grow, .min_w = 60, .h = .grow, .dir = .column, .pad = .{ .t = 2 } });
-        defer k.end();
-        k.box(.{
-            .id = k.fmt("{s}.curve", .{did}),
-            .tag = .{ .eq_curve = dev.id },
-            .role = "curve",
-            .name = "Response",
-            .actions = "[\"double_click\"]",
-            .w = .grow,
-            .h = .fixed,
-            .hv = @max(20, body_h - 30),
-            .custom = drawEq,
-            .custom_ctx = k.keep(EqCtx, .{ .v = v, .dev = dev, .sample_rate = p.sample_rate }),
-        });
-        defer k.end();
-        for (dev.eq, 0..) |b, i| {
-            const gain = if (bandHasGain(b.kind)) std.math.clamp(b.gain_db, -vw.eq_db_range, vw.eq_db_range) else 0;
-            const fx: f32 = @floatCast(@log(@max(@as(f64, b.freq_hz), 1) / 20.0) / @log(1000.0));
-            const fy = 0.5 - gain / (2 * vw.eq_db_range);
-            const sel = v.sel_band != null and v.sel_band.? == i;
-            k.leaf(.{
-                .id = k.fmt("{s}.band.{d}", .{ did, i }),
-                .tag = .{ .eq_band = .{ .dev = dev.id, .band = @intCast(i) } },
-                .role = "handle",
-                .name = k.fmt("Band {d}", .{i + 1}),
-                .states = k.fmt(",\"checked\":{},\"selected\":{}", .{ b.on, sel }),
-                .value = k.fmt("{{\"kind\":\"{s}\",\"freq_hz\":{d:.2},\"gain_db\":{d:.2},\"q\":{d:.3},\"slope_db\":{d}}}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q, b.slope_db }),
-                .actions = "[\"drag\",\"scroll\"]",
-                .w = .fixed,
-                .wv = 14,
-                .h = .fixed,
-                .hv = 14,
-                .hidden = !b.on,
-                .floating = .{ .parent_anchor = .{ fx, fy }, .self_anchor = .{ 0.5, 0.5 }, .z = 2 },
-                .custom = wg.drawHandle,
-                .custom_ctx = k.keep(wg.HandleCtx, .{ .t = t, .color = t.clip_colors[(i * 2 + 1) % 16], .size = 14, .label = k.fmt("{d}", .{i + 1}), .selected = sel }),
-            });
-        }
-    }
-    {
-        k.box(.{ .w = .fixed, .wv = 300, .h = .fixed, .hv = body_h - 12, .dir = .column, .gap = 2 });
-        defer k.end();
-        for (dev.eq, 0..) |b, i| {
-            const col = t.clip_colors[(i * 2 + 1) % 16];
-            const sel = v.sel_band != null and v.sel_band.? == i;
-            k.box(.{ .w = .grow, .h = .fixed, .hv = 17, .gap = 8, .cross = .center });
-            defer k.end();
-            wg.button(k, t, LK.Opts{
-                .id = k.fmt("{s}.band.{d}.toggle", .{ did, i }),
-                .tag = .{ .eq_band_toggle = .{ .dev = dev.id, .band = @intCast(i) } },
-                .role = "toggle",
-                .name = k.fmt("Band {d} on", .{i + 1}),
-                .states = k.fmt(",\"checked\":{}", .{b.on}),
-                .actions = "[\"click\"]",
-                .w = .fixed,
-                .wv = 18,
-                .h = .fixed,
-                .hv = 17,
-            }, k.fmt("{d}", .{i + 1}), b.on, col);
-            const desc = if (!b.on) "off" else if (bandHasGain(b.kind))
-                k.fmt("{s:<10} {d:>7.0} Hz  {d:>5.1} dB  Q {d:.2}", .{ @tagName(b.kind), b.freq_hz, b.gain_db, b.q })
-            else
-                k.fmt("{s:<10} {d:>7.0} Hz  {d} dB/oct", .{ @tagName(b.kind), b.freq_hz, b.slope_db });
-            k.text(desc, .{ .face = .micro, .color = if (sel) t.text_primary else if (b.on) t.text_secondary else t.text_dim });
-        }
-    }
+    const did = deviceBox(v, tr, dev, column_opts, .{ .dir = .column, .pad = .{ .l = 6, .r = 6, .t = 4 }, .gap = 4 });
+    defer v.lk.end();
+    vw.eq.body(v, L, p, tr, dev, did);
 }
 
 // ------------------------------------------------------------------ shaper (D62 Lane Stack)

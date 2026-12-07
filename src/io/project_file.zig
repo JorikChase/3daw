@@ -15,6 +15,8 @@
 //! `warp_markers`; older files load with warp off and no markers.
 //! Version 5 (D62 shaper modules) adds the module params `Shape.p`, `Lane.host` (a module of a
 //! shaper device) and `Device.shape_on`; older files load with default params, no hosted modules.
+//! Version 5 (EQ v2, D61) has 24 EQ bands with placement and dynamics, and `eq_cfg` per EQ device;
+//! older files load their 8 bands into bands 0..7 with v2 defaults for everything new.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -89,6 +91,8 @@ const DeviceJ = struct {
     bypass: bool = false,
     instrument: bool = false,
     eq: []const core.EqBand = &.{},
+    /// EQ v2 (version 5): device settings; absent = defaults.
+    eq_cfg: ?P.EqConfig = null,
     shape: ?ShapeJ = null,
     shape_on: bool = true,
     plugin: ?PluginJ = null,
@@ -171,6 +175,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             .instrument = d.instrument,
             // Each kind saves only its own payload.
             .eq = if (d.kind == .eq) &d.eq else &.{},
+            .eq_cfg = if (d.kind == .eq) d.eq_cfg else null,
             .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
             .shape_on = d.shape_on,
             .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
@@ -236,6 +241,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.devices) |d| {
             var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and d.kind == .plugin };
             for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
+            if (d.eq_cfg) |cfg| nd.eq_cfg = cfg;
             if (d.shape) |sj| nd.shape = sj.toCore();
             nd.shape_on = d.shape_on;
             if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };

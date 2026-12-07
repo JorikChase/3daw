@@ -29,8 +29,8 @@ pub const Kind = enum { none, button, value, grab, resize_ew, resize_ns };
 /// What a target does under the pointer.
 pub fn kind(t: Target) Kind {
     return switch (t) {
-        .rv_set, .play, .stop, .record, .loop_toggle, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .fx_key, .palette_item, .palette_chip, .share_button, .join_button, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input => .button,
-        .gain, .pan, .send, .tempo, .plugin_param, .panel_param, .panel_xy, .fx_param, .rv_knob, .shape_depth, .shape_phase, .mod_macro, .piano_vel, .shaper_param => .value,
+        .rv_set, .play, .stop, .record, .loop_toggle, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .fx_key, .palette_item, .palette_chip, .share_button, .join_button, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input, .eq_cfg, .eq_menu => .button,
+        .gain, .pan, .send, .tempo, .plugin_param, .panel_param, .panel_xy, .fx_param, .rv_knob, .shape_depth, .shape_phase, .mod_macro, .piano_vel, .shaper_param, .eq_ctl => .value,
         .clip, .midi_clip, .piano_note, .loop_body, .eq_band, .shape_point, .auto_point, .mod_handle, .rv_handle => .grab,
         .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
         .track_resize => .resize_ns,
@@ -101,8 +101,8 @@ fn ring(e: *draw.Emitter, n: vw.Node, c: tk.Rgba, w: f32) void {
 pub fn emit(v: *View, e: *draw.Emitter) void {
     const t = &v.tok;
     const pressed_on = v.pressed != .none and std.meta.eql(v.pressed, v.hover);
-    // reverb knobs and handles light up themselves (round, Pro-R style): no square overlay
-    const self_lit = v.hover == .rv_knob or v.hover == .rv_handle;
+    // reverb knobs/handles and EQ v2 nodes/knobs draw their own round hover/pressed look
+    const self_lit = v.hover == .rv_knob or v.hover == .rv_handle or v.hover == .eq_band or v.hover == .eq_ctl;
     if (!self_lit and (v.drag == .none or pressed_on)) switch (kind(v.hover)) {
         .button, .value, .grab => if (topNode(v, v.hover)) |n| overlay(e, n, if (pressed_on) t.state_pressed else t.state_hover, t.radius_sm),
         else => {},

@@ -403,10 +403,10 @@ fn fieldDescription(comptime name: []const u8) ?[]const u8 {
         .{ "pan", "Pan, -1 (left) .. 1 (right)." },
         .{ "color", "0xRRGGBB as an integer." },
         .{ "index", "Position in the list; omitted = append." },
-        .{ "band", "EQ band index, 0..7." },
+        .{ "band", "EQ band index, 0..23." },
         .{ "bpm", "Tempo, 20..999 BPM." },
         .{ "on", "true / false." },
-        .{ "value", "Partial band update: only the fields you send change; the others keep their current values." },
+        .{ "value", "Partial update (EQ band / EQ config): only the fields you send change; the others keep their current values." },
         .{ "freq_hz", "10..30000 Hz." },
         .{ "gain_db", "-30..30 dB." },
         .{ "q", "0.01..40." },
@@ -826,7 +826,7 @@ test "schema for every command is valid JSON with matching required fields" {
     const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw.written(), .{});
     const value = v.object.get("properties").?.object.get("value").?.object;
     const kind = value.get("properties").?.object.get("kind").?.object;
-    try testing.expectEqual(@as(usize, 6), kind.get("enum").?.array.items.len);
+    try testing.expectEqual(@as(usize, 9), kind.get("enum").?.array.items.len);
     try testing.expectEqualStrings("number", value.get("properties").?.object.get("q").?.object.get("type").?.string);
 
     var aw2: std.Io.Writer.Allocating = .init(arena);

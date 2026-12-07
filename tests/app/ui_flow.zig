@@ -196,14 +196,14 @@ const Scenario = struct {
         const devs = trackObj(try c.call("project_get", .{}), t1).get("devices").?.array.items;
         try testing.expectEqual(@as(usize, 1), devs.len);
         const dev = devs[0].object.get("id").?.integer;
-        const tog = try std.fmt.allocPrint(a, "device_panel.device.{d}.band.3.toggle", .{dev});
-        _ = try c.call("ui_click", .{ .id = tog });
-        const band = trackObj(try c.call("project_get", .{}), t1).get("devices").?.array.items[0].object.get("eq").?.array.items[3].object;
+        // EQ v2: double-click the display adds a band where you click (band slot 0)
+        _ = try c.call("ui_double_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.device.{d}.curve", .{dev}) });
+        const band = trackObj(try c.call("project_get", .{}), t1).get("devices").?.array.items[0].object.get("eq").?.array.items[0].object;
         try testing.expect(band.get("on").?.bool);
         // shape it over MCP (partial update) so the curve shows a clear bell
-        _ = try c.call("eq_set_band", .{ .device = dev, .band = 3, .value = .{ .gain_db = 9, .q = 1.2 } });
+        _ = try c.call("eq_set_band", .{ .device = dev, .band = 0, .value = .{ .gain_db = 9, .q = 1.2 } });
         t = try c.tree();
-        const bn = node(t, try std.fmt.allocPrint(a, "device_panel.device.{d}.band.3", .{dev})).?;
+        const bn = node(t, try std.fmt.allocPrint(a, "device_panel.device.{d}.band.0", .{dev})).?;
         try testing.expect(state(bn, "checked").bool);
         try c.shot("04-eq-panel.png");
 
@@ -634,6 +634,127 @@ test "app-ui M5: FX devices over MCP (compressor + sidechain, delay, goodizer; s
         app.frame(&mailbox);
         app.uiStep();
         if (Io.Timestamp.now(io, .awake).nanoseconds - t0 > 60 * std.time.ns_per_s) break;
+        io.sleep(.fromMilliseconds(4), .awake) catch {};
+    }
+    var stopped: std.atomic.Value(bool) = .init(false);
+    const st = try std.Thread.spawn(.{}, struct {
+        fn f(s: *mcp.Server, d: *std.atomic.Value(bool)) void {
+            s.stop();
+            d.store(true, .release);
+        }
+    }.f, .{ srv, &stopped });
+    while (!stopped.load(.acquire)) {
+        app.frame(&mailbox);
+        io.sleep(.fromMilliseconds(2), .awake) catch {};
+    }
+    st.join();
+    th.join();
+    try sc.result;
+}
+
+// ------------------------------------------------------------------ EQ v2 (D61)
+
+const EqScenario = struct {
+    c: Client,
+    base: []const u8,
+    done: std.atomic.Value(bool) = .init(false),
+    result: anyerror!void = {},
+    const dir = "docs/eq2/shots";
+
+    fn run(s: *EqScenario) void {
+        s.result = s.steps();
+        if (s.result) |_| {} else |e| std.debug.print("[app-ui eq2] scenario failed: {t}\n", .{e});
+        s.done.store(true, .release);
+    }
+
+    fn wait(s: *EqScenario, ms: i64) void {
+        s.c.io.sleep(.fromMilliseconds(ms), .awake) catch {};
+    }
+
+    fn steps(s: *EqScenario) !void {
+        const c = &s.c;
+        const a = c.arena;
+        _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "app-ui-eq2", .version = "0" } });
+        const m_saw = int(try c.call("media_import", .{ .path = try std.fmt.allocPrint(a, "{s}/saw.wav", .{s.base}) }), "media");
+        const m_noise = int(try c.call("media_import", .{ .path = try std.fmt.allocPrint(a, "{s}/noise.wav", .{s.base}) }), "media");
+        const t = int(try c.call("track_add", .{ .name = "Saw", .color = 0xffb21a }), "created");
+        const t2 = int(try c.call("track_add", .{ .name = "Pad", .color = 0x5b7cff }), "created");
+        for (0..4) |k| _ = try c.call("clip_add", .{ .track = t, .media = m_saw, .start = @as(i64, @intCast(k * 8 * q)), .length = 8 * q });
+        for (0..8) |k| _ = try c.call("clip_add", .{ .track = t2, .media = m_noise, .start = @as(i64, @intCast(k * 4 * q)), .length = 4 * q });
+        const eq = int(try c.call("device_add", .{ .track = t, .kind = "eq" }), "created");
+        _ = try c.call("eq_add_band", .{ .device = eq, .kind = "low_cut", .freq_hz = 70, .slope_db = 24 });
+        _ = try c.call("eq_add_band", .{ .device = eq, .kind = "bell", .freq_hz = 320, .gain_db = -4.5, .q = 1.4 });
+        _ = try c.call("eq_add_band", .{ .device = eq, .kind = "bell", .freq_hz = 2400, .gain_db = 5, .q = 1.8, .dyn = true, .dyn_thresh_db = -40, .dyn_range_db = -6 });
+        _ = try c.call("eq_add_band", .{ .device = eq, .kind = "notch", .freq_hz = 5200, .q = 6 });
+        _ = try c.call("eq_add_band", .{ .device = eq, .kind = "high_shelf", .freq_hz = 9000, .gain_db = 3.5, .q = 0.8, .place = "side" });
+        _ = try c.call("eq_add_band", .{ .device = eq, .kind = "high_cut", .freq_hz = 18_000, .slope_db = 12 });
+        _ = try c.call("eq_set_config", .{ .device = eq, .value = .{ .collide = t2 } });
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "arrangement.track.{d}.header", .{t}) });
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.tab.{d}", .{eq}) });
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.device.{d}.bar.expand", .{eq}) });
+        _ = try c.call("transport_play", .{});
+        s.wait(900); // the analyzer fills (the UI loop feeds the engine)
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.device.{d}.band.2", .{eq}) });
+        s.wait(300);
+        var t_ = try c.tree();
+        try testing.expect(node(t_, try std.fmt.allocPrint(a, "device_panel.device.{d}.band_panel.freq", .{eq})) != null);
+        for ([_][]const u8{ "curve", "meter", "bar", "band_panel" }) |part| {
+            if (node(t_, try std.fmt.allocPrint(a, "device_panel.device.{d}.{s}", .{ eq, part }))) |nd| std.debug.print("[app-ui eq2] {s} bounds {f}\n", .{ part, std.json.fmt(nd.get("bounds").?, .{}) });
+        }
+        try c.shotIn(dir, "01-eq-band-panel-spectrum.png");
+        // ctrl-click a node: the band menu
+        const nid = try std.fmt.allocPrint(a, "device_panel.device.{d}.band.1", .{eq});
+        _ = try c.call("ui_drag", .{ .from = .{ .id = nid }, .to = .{ .id = nid }, .modifiers = .{ .ctrl = true }, .steps = 1 });
+        s.wait(200);
+        t_ = try c.tree();
+        try testing.expect(node(t_, try std.fmt.allocPrint(a, "device_panel.device.{d}.menu", .{eq})) != null);
+        try c.shotIn(dir, "02-eq-band-menu.png");
+        // natural phase, ±30 dB display
+        _ = try c.call("ui_key", .{ .key = "escape" });
+        _ = try c.call("eq_set_config", .{ .device = eq, .value = .{ .phase = "natural", .display_db = 30 } });
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "device_panel.device.{d}.band.4", .{eq}) });
+        s.wait(400);
+        try c.shotIn(dir, "03-eq-natural-30db.png");
+        const an = try c.call("eq_analyzer", .{ .device = eq, .cols = 64 });
+        try testing.expect(an.get("post_db").? != .null);
+        std.debug.print("\n[app-ui eq2] screenshots in {s}; analyzer live={}\n", .{ dir, an.get("live").?.bool });
+        _ = try c.call("transport_stop", .{});
+    }
+};
+
+test "app-ui EQ v2: Pro-Q-style editor with live spectrum, band panel, menu (screenshots)" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try writeSaw(gpa, io, tmp.dir);
+    try writeNoise(gpa, io, tmp.dir);
+    try Io.Dir.cwd().createDirPath(io, EqScenario.dir);
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.bufPrint(&fb, "{s}/Eq.3daw", .{base}), .device = .none, .sample_rate = 48_000, .sound_sources = &.{}, .plugins = .{ .scan = false, .marker_path = "" } });
+    defer app.destroy();
+    app.openWindow(.{ .float_panel = true, .width = 1440, .height = 900 }) catch |e| {
+        std.debug.print("[app-ui eq2] skipped: no window ({t})\n", .{e});
+        return error.SkipZigTest;
+    };
+    var mailbox: mcp.Mailbox = .{};
+    const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+    var ub: [64]u8 = undefined;
+    var sc: EqScenario = .{ .c = .{ .io = io, .gpa = gpa, .arena = arena_state.allocator(), .url = srv.url(&ub) }, .base = base };
+    const th = try std.Thread.spawn(.{}, EqScenario.run, .{&sc});
+    const t0 = Io.Timestamp.now(io, .awake).nanoseconds;
+    var l: [800]f32 = undefined;
+    var r: [800]f32 = undefined;
+    while (!sc.done.load(.acquire)) {
+        app.frame(&mailbox);
+        // no audio device here: run the engine from this loop (~ real time at 4 ms + work)
+        app.engine.processCycle(&.{}, &l, &r);
+        app.uiStep();
+        if (Io.Timestamp.now(io, .awake).nanoseconds - t0 > 90 * std.time.ns_per_s) break;
         io.sleep(.fromMilliseconds(4), .awake) catch {};
     }
     var stopped: std.atomic.Value(bool) = .init(false);

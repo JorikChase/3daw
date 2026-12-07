@@ -128,8 +128,8 @@ fn reference(f: *const Fixture, frames: usize) ![2][]f32 {
         }
         for (t.devices.items) |d| {
             var eq = dsp.TrackEq.init(sr);
-            eq.configure(&d.eq);
-            if (!d.bypass) eq.process(l, r);
+            eq.configure(&d.eq, d.eq_cfg.gain_scale);
+            if (!d.bypass) eq.process(l, r, null);
         }
         const pg = dsp.panGain(t.pan);
         const fg = dsp.dbToLin(t.gain_db);
@@ -204,6 +204,7 @@ test "(b) realtime path == offline render, bit-exact, across graph swaps" {
 
     // offline: same graphs, 4096 blocks, swap at the same sample
     var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
     const g1 = try graph.compile(gpa, &f.p, &f.store, 48_000, &slots);
     defer g1.destroy(gpa);
     const g2 = try graph.compile(gpa, &p2, &f.store, 48_000, &slots);
@@ -561,9 +562,9 @@ fn renderUnsmoothed(x: []const f32, bands: []const [core.project.eq_bands]core.E
     @memcpy(dummy, x);
     var eq = dsp.TrackEq.init(48_000);
     for (bands, 0..) |b, k| {
-        eq.configure(&b);
+        eq.configure(&b, 1);
         const end = if (k + 1 < at.len) at[k + 1] else x.len;
-        eq.process(out[at[k]..end], dummy[at[k]..end]);
+        eq.process(out[at[k]..end], dummy[at[k]..end], null);
     }
     return out;
 }
@@ -602,12 +603,13 @@ test "EQ smoothing: band edits glide/crossfade without clicks; block-size indepe
         try at.append(gpa, 32_000 + 64 * k);
     }
 
+    var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
     var graphs: std.ArrayList(*graph.Graph) = .empty;
     defer {
         for (graphs.items) |g| g.destroy(gpa);
         graphs.deinit(gpa);
     }
-    var slots: graph.SlotMap = .{};
     for (states.items) |b| {
         for (b, 0..) |band, i| _ = try s.p.apply(gpa, .{ .set_eq_band = .{ .device = dev, .band = @intCast(i), .value = band } });
         try graphs.append(gpa, try graph.compile(gpa, &s.p, &s.store, 48_000, &slots));

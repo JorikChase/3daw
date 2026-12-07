@@ -20,6 +20,8 @@ pub const sat = @import("sat.zig");
 pub const xover = @import("xover.zig");
 // ---- Reverb
 pub const reverb = @import("reverb.zig");
+// ---- EQ v2
+pub const analyzer = @import("analyzer.zig");
 
 pub const Eq = eq.Eq;
 pub const TrackEq = eq.TrackEq;
@@ -47,5 +49,6 @@ test {
     _ = sat;
     _ = xover;
     _ = reverb;
+    _ = analyzer;
     _ = @import("fx_bench.zig");
 }

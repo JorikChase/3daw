@@ -25,6 +25,7 @@ const sounds = @import("sounds");
 pub const collab = @import("collab");
 pub const sanitize = @import("sanitize.zig");
 pub const plugin_ctl = @import("plugin_ctl.zig");
+const eq_ctl = @import("eq_ctl.zig");
 pub const log = @import("log.zig");
 pub const netdiag = @import("netdiag.zig");
 pub const panels = @import("panels.zig");
@@ -155,6 +156,8 @@ pub const App = struct {
     ui_peers: std.ArrayList(ui.types.Peer) = .empty,
     // ---- plugins (WS-P)
     plugs: plugin_ctl.PluginCtl = undefined,
+    /// EQ v2: analyzer frames, curves, solo, MCP eq_* tools.
+    eqc: eq_ctl.EqCtl = undefined,
     live_loader: plugin_ctl.PluginCtl.Loader = undefined,
     off_loader: plugin_ctl.PluginCtl.Loader = undefined,
     /// Status-line message (also in MCP status_get) and its severity for the UI.
@@ -202,6 +205,7 @@ pub const App = struct {
         app.plugs = try plugin_ctl.PluginCtl.init(gpa, io, opt.plugins);
         app.plugs.folder = app.folder;
         app.plugs.engine = e;
+        app.eqc = .{ .gpa = gpa, .eng = e, .io = io };
         app.live_loader = .{ .ctl = &app.plugs, .offline = false };
         app.off_loader = .{ .ctl = &app.plugs, .offline = true };
         e.setPluginLoader(app.live_loader.loader());
@@ -265,6 +269,7 @@ pub const App = struct {
         app.engine.destroy(); // before any MediaStore (and frees plugin instances)
         if (app.midi_in) |m| m.destroy(); // after the engine: the audio thread reads its ring
         app.plugs.deinit(); // clean exit: crash markers cleared
+        app.eqc.deinit();
         app.history.deinit(gpa);
         app.drag_store.deinit(gpa);
         app.project.deinit(gpa);
@@ -1363,6 +1368,99 @@ pub const App = struct {
         if (app.rec.latched) for (app.rec.live[0..app.rec.n_live]) |*l| app.writePoint(l, false);
     }
 
+    // ------------------------------------------------------------ EQ v2 (D61)
+
+    /// mcp.Host `eq_add_band` / `eq_remove_band` / `eq_solo` / `eq_analyzer`.
+    pub fn eq(app: *App, r: mcp.EqRequest, a: std.mem.Allocator, s: *Stringify) !void {
+        const P = core.project;
+        switch (r) {
+            .add => |x| {
+                const loc = app.project.findDevice(x.device) orelse return error.NotFound;
+                const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+                if (d.kind != .eq) return error.BadValue;
+                const free = for (d.eq, 0..) |b, i| {
+                    if (!b.on) break i;
+                } else return error.NoFreeBand;
+                const v: P.EqBand = .{
+                    .on = true,
+                    .kind = x.kind,
+                    .freq_hz = x.freq_hz,
+                    .gain_db = if (P.eqHasGain(x.kind)) x.gain_db else 0,
+                    .q = x.q orelse if (P.eqIsCut(x.kind)) 0.7071 else 1,
+                    .slope_db = x.slope_db,
+                    .place = x.place,
+                    .dyn = x.dyn,
+                    .dyn_thresh_db = x.dyn_thresh_db,
+                    .dyn_range_db = x.dyn_range_db,
+                };
+                _ = try app.applyCommand(.{ .set_eq_band = .{ .device = x.device, .band = @intCast(free), .value = v } });
+                try s.write(.{ .ok = true, .band = free });
+            },
+            .config_patch => |x| {
+                const loc = app.project.findDevice(x.device) orelse return error.NotFound;
+                var cfg = app.project.tracks.items[loc.track].devices.items[loc.device].eq_cfg;
+                var diag: mcp.codec.Diag = .{};
+                try mcp.codec.mergeValue(P.EqConfig, &cfg, x.value, &diag);
+                const cmd: core.Command = .{ .set_eq_config = .{ .device = x.device, .value = cfg } };
+                _ = try app.applyCommand(cmd);
+                try s.write(.{ .ok = true, .command = mcp.codec.commandName(cmd) });
+            },
+            .remove => |x| {
+                if (x.band >= P.eq_bands) return error.BadValue;
+                _ = try app.applyCommand(.{ .set_eq_band = .{ .device = x.device, .band = x.band, .value = .{} } });
+                try s.write(.{ .ok = true, .band = x.band });
+            },
+            .solo => |x| {
+                if (x.band) |b| if (b >= P.eq_bands) return error.BadValue;
+                if (!app.eqc.solo(x.device, x.band)) return error.NotFound;
+                try s.write(.{ .ok = true, .solo = x.band });
+            },
+            .analyzer => |x| {
+                const loc = app.project.findDevice(x.device) orelse return error.NotFound;
+                const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+                if (d.kind != .eq) return error.BadValue;
+                const cols: u16 = std.math.clamp(x.cols, 8, ui.types.eq_max_cols);
+                const fr = try a.create(ui.types.EqFrame);
+                fr.* = .{};
+                const live = app.eqc.frame(x.device, &d.eq_cfg, cols, false, fr);
+                const n: usize = cols;
+                const freqs = try a.alloc(f64, n);
+                const curve = try a.alloc(f64, n);
+                for (freqs, 0..) |*f, i| f.* = @sqrt(dsp.analyzer.colFreq(@floatFromInt(i), n) * dsp.analyzer.colFreq(@as(f32, @floatFromInt(i)) + 1, n));
+                dsp.eq.curveDb(&d.eq, d.eq_cfg.gain_scale, app.project.sample_rate, freqs, curve);
+                const round = struct {
+                    fn r1(al: std.mem.Allocator, xs: []const f32) ![]f32 {
+                        const o = try al.alloc(f32, xs.len);
+                        for (o, xs) |*y, v| y.* = @round(v * 10) / 10;
+                        return o;
+                    }
+                };
+                const curve32 = try a.alloc(f32, n);
+                for (curve32, curve) |*y, v| y.* = @floatCast(@round(v * 100) / 100);
+                const fq = try a.alloc(f32, n);
+                for (fq, freqs) |*y, v| y.* = @floatCast(@round(v));
+                const box = app.engine.slots.eqs.find(x.device);
+                const lat: u32 = if (box) |b| engine.graph.eq2.EqBox.latencyOf(&d.eq_cfg, d.bypass, b.kern) else 0;
+                const pk = fr.out_peak;
+                try s.write(.{
+                    .device = x.device,
+                    .live = live,
+                    .phase = @tagName(d.eq_cfg.phase),
+                    .latency = lat,
+                    .freq_hz = fq,
+                    .curve_db = curve32,
+                    .pre_db = if (fr.has_pre) try round.r1(a, fr.pre[0..n]) else null,
+                    .post_db = if (fr.has_post) try round.r1(a, fr.post[0..n]) else null,
+                    .peak_db = if (fr.has_post) try round.r1(a, fr.peak[0..n]) else null,
+                    .other_db = if (fr.has_other) try round.r1(a, fr.other[0..n]) else null,
+                    .collide = if (fr.has_other) try round.r1(a, fr.collide[0..n]) else null,
+                    .dyn_db = try round.r1(a, &fr.dyn_db),
+                    .out_peak_db = [2]f32{ if (pk[0] > 0) @round(200 * std.math.log10(pk[0])) / 10 else -150, if (pk[1] > 0) @round(200 * std.math.log10(pk[1])) / 10 else -150 },
+                });
+            },
+        }
+    }
+
     // ------------------------------------------------------------ panels (D53)
 
     /// mcp.Host `panel_get` / `panel_set` / `panel_suggest`.
@@ -1808,6 +1906,7 @@ pub const App = struct {
             .assets_dir = wo.assets_dir,
             .summaries = app.summaries.provider(),
             .response = .{ .call = eqResponse },
+            .eq_provider = app.eqc.provider(),
             .palette = app.pal.provider(),
             .plugin_params = app.plugs.provider(),
             .param_info = .{ .ctx = app, .describe = describeParam, .format = formatParam },
@@ -1868,7 +1967,7 @@ pub const App = struct {
     }
 
     fn eqResponse(_: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand, sample_rate: f64, freqs: []const f64, out_db: []f64) void {
-        dsp.eq.curveDb(bands, sample_rate, freqs, out_db);
+        dsp.eq.curveDb(bands, 1, sample_rate, freqs, out_db);
     }
 
     /// One window frame: OS + injected input → requests → applied here (edits through History
@@ -1960,6 +2059,7 @@ pub const App = struct {
             }),
             .group_track => |x| try app.groupTrack(x.track),
             .add_return => try app.addReturn(),
+            .eq_solo => |x| _ = app.eqc.solo(x.device, x.band),
             .automation_record => |x| try app.autoRecord(x.on, if (app.rec.mode == .latch) .latch else .touch),
             .save_panel => |x| {
                 var arena = std.heap.ArenaAllocator.init(app.gpa);

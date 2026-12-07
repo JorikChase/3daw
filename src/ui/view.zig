@@ -19,9 +19,10 @@ const palette = @import("palette.zig");
 pub const panels = @import("layout/panels.zig");
 const automation = @import("automation_ui.zig");
 const mixer = @import("mixer_ui.zig");
-const pui = @import("params_ui.zig");
+pub const pui = @import("params_ui.zig");
 const presence = @import("presence_ui.zig");
-const devices = @import("devices_ui.zig");
+pub const devices = @import("devices_ui.zig");
+pub const eq = @import("eq_ui.zig");
 const fxui = @import("fx_ui.zig");
 const reverb = @import("reverb_ui.zig");
 pub const piano = @import("piano_ui.zig");
@@ -98,6 +99,10 @@ pub const Target = union(enum) {
     eq_curve: Id, // device
     eq_band: BandRef,
     eq_band_toggle: BandRef,
+    // ---- EQ v2 (eq_ui.zig): band panel control, bottom-bar control, band menu item
+    eq_ctl: struct { dev: Id, band: u8, ctl: u8 },
+    eq_cfg: struct { dev: Id, ctl: u8 },
+    eq_menu: struct { dev: Id, band: u8, item: u8 },
     // M2
     fade_in: Id, // clip
     fade_out: Id,
@@ -296,51 +301,48 @@ pub fn headerParts(row: Rect, hw: f32) HeaderParts {
     };
 }
 
-pub const DeviceParts = struct { title: Rect, bypass: Rect, add_eq: Rect, graph: Rect, list: Rect };
+pub const DeviceParts = struct { title: Rect, bypass: Rect, add_eq: Rect, graph: Rect, bar: Rect };
 
+/// EQ device geometry (EQ v2: the display is `graph`, see eq_ui.parts).
 pub fn deviceParts(L: Layout) DeviceParts {
     const p = L.panel;
     const body_y = p.y + Layout.panel_title_h;
-    const body_h = p.h - Layout.panel_title_h;
-    const list_w: f32 = 300;
+    const ep = eq.parts(L);
     return .{
         .title = .{ .x = p.x, .y = p.y, .w = p.w, .h = Layout.panel_title_h },
         .bypass = .{ .x = p.x + 10, .y = p.y + 4, .w = 30, .h = 14 },
         .add_eq = .{ .x = p.x + 12, .y = body_y + 12, .w = 96, .h = 24 },
-        .graph = .{ .x = p.x + 44, .y = body_y + 10, .w = @max(60, p.w - list_w - 64), .h = @max(20, body_h - 30) },
-        .list = .{ .x = p.x + p.w - list_w - 8, .y = body_y + 8, .w = list_w, .h = body_h - 12 },
+        .graph = ep.display,
+        .bar = ep.bar,
     };
 }
 
-pub fn bandRow(list: Rect, i: usize) Rect {
-    return .{ .x = list.x, .y = list.y + @as(f32, @floatFromInt(i)) * 19, .w = list.w, .h = 17 };
-}
-
-pub const eq_db_range: f32 = 18; // graph shows ±18 dB
+/// Display range of a default EQ (±12 dB); a device's own is `eq.displayRange(&cfg)`.
+pub const eq_db_range: f32 = 12;
 pub fn graphX(g: Rect, f: f64) f32 {
-    return g.x + g.w * @as(f32, @floatCast(@log(@max(f, 1) / 20.0) / @log(1000.0)));
+    return eq.xOf(g, f);
 }
 pub fn graphFreq(g: Rect, x: f32) f64 {
-    return 20.0 * std.math.pow(f64, 1000.0, @as(f64, (x - g.x) / g.w));
+    return eq.freqAt(g, x);
 }
 pub fn graphY(g: Rect, db: f32) f32 {
-    return g.y + g.h * (0.5 - db / (2 * eq_db_range));
+    return eq.yOf(g, db, eq_db_range);
 }
 pub fn graphDb(g: Rect, y: f32) f32 {
-    return (0.5 - (y - g.y) / g.h) * 2 * eq_db_range;
-}
-
-fn bandHasGain(k: core.project.EqBandKind) bool {
-    return k == .bell or k == .low_shelf or k == .high_shelf;
+    return eq.dbAt(g, y, eq_db_range);
 }
 
 pub fn bandHandle(g: Rect, b: core.EqBand) Rect {
-    const x = graphX(g, b.freq_hz);
-    const y = graphY(g, if (bandHasGain(b.kind)) std.math.clamp(b.gain_db, -eq_db_range, eq_db_range) else 0);
-    return .{ .x = x - 7, .y = y - 7, .w = 14, .h = 14 };
+    return eq.nodeRect(g, b, eq_db_range);
 }
 
-const default_band_hz = [n_bands]f32{ 40, 100, 250, 600, 1500, 3500, 8000, 15000 };
+/// Where a new band lands when it is added without a position: 24 slots, log-spaced 30 Hz–16 kHz.
+const default_band_hz: [n_bands]f32 = blk: {
+    @setEvalBranchQuota(100_000);
+    var o: [n_bands]f32 = undefined;
+    for (0..n_bands) |i| o[i] = 30 * std.math.pow(f32, 16000.0 / 30.0, @as(f32, @floatFromInt(i)) / (n_bands - 1));
+    break :blk o;
+};
 
 /// Fader law: −60..+6 dB linear in dB across the fader.
 pub const gain_min: f32 = -60;
@@ -390,6 +392,8 @@ const Drag = union(enum) {
     trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, max_len: Tick, last: Tick },
     loop: struct { part: enum { body, l, r }, x0: f32, s0: Tick, e0: Tick },
     band: struct { dev: Id, band: u8, value0: core.EqBand },
+    eq_ctl: struct { dev: Id, band: u8, ctl: u8, y0: f32, u0: f32, value0: core.EqBand },
+    eq_cfg: struct { dev: Id, ctl: u8, y0: f32, x0: f32, cfg0: core.project.EqConfig },
     fade: struct { clip: Id, out: bool, x0: f32, f0: Tick, other: Tick, len: Tick, shape: core.project.FadeShape },
     shape_point: struct { target: Id, idx: u8, rect: Rect, shape0: core.project.Shape, bend: bool, y0: f32 },
     shape_param: struct { target: Id, phase: bool, x0: f32, v0: f32, w: f32, shape0: core.project.Shape },
@@ -430,6 +434,9 @@ pub const View = struct {
     glyphs: ?draw.Glyphs = null,
     media: ?MediaLookup = null,
     response: ?T.ResponseFn = null,
+    /// EQ v2: per-band curves and analyzer frames from the app (eq_ui.zig).
+    eq_provider: ?T.EqProvider = null,
+    eq_states: std.AutoHashMapUnmanaged(Id, *eq.State) = .empty,
 
     // viewport (points) and scroll/zoom
     w: f32 = 1440,
@@ -491,6 +498,8 @@ pub const View = struct {
     lk: LK,
     drag: Drag = .none,
     drag_serial: u32 = 1,
+    /// The pointer went down with the right button (EQ band menu).
+    right_down: bool = false,
     pointer: [2]f32 = .{ -1, -1 },
 
     events: std.ArrayList(T.Event) = .empty,
@@ -574,6 +583,7 @@ pub const View = struct {
         v.gpa.free(v.instances);
         v.gpa.free(v.curve_freqs);
         v.gpa.free(v.curve_db);
+        eq.deinitStates(v);
         v.peers.deinit(v.gpa);
         v.presence_arena.deinit();
         v.pal.deinit();
@@ -840,7 +850,7 @@ pub const View = struct {
         return model;
     }
 
-    fn pendingBand(v: *const View, dev: Id, band: u8, model: core.EqBand) core.EqBand {
+    pub fn pendingBand(v: *const View, dev: Id, band: u8, model: core.EqBand) core.EqBand {
         var i = v.requests.items.len;
         while (i > 0) {
             i -= 1;
@@ -942,6 +952,7 @@ pub const View = struct {
         switch (ev) {
             .text => {},
             .pointer_down => |e| {
+                v.right_down = e.button == .right;
                 v.pointer = .{ e.x, e.y };
                 v.pressed = v.hitTest(e.x, e.y);
                 v.focus_visible = false;
@@ -1048,35 +1059,17 @@ pub const View = struct {
                 const d = p.tracks.items[loc.track].devices.items[loc.device];
                 v.edit(.{ .set_device_bypass = .{ .device = dev, .on = !v.pendingBool(.set_device_bypass, dev, d.bypass) } }, 0);
             },
-            .eq_band, .eq_band_toggle => |b| if (p.findDevice(b.dev)) |loc| {
+            .eq_band_toggle => |b| if (p.findDevice(b.dev)) |loc| {
+                // legacy toggle (MCP, tests): switch a band slot on/off
                 const d = p.tracks.items[loc.track].devices.items[loc.device];
                 v.sel_band = b.band;
                 const cur = v.pendingBand(b.dev, b.band, d.eq[b.band]);
-                var val = cur;
-                if (target == .eq_band_toggle or !val.on) {
-                    val = enableBand(val, b.band);
-                    if (target == .eq_band_toggle and cur.on) val.on = false;
-                    v.edit(.{ .set_eq_band = .{ .device = b.dev, .band = b.band, .value = val } }, 0);
-                }
-                if (target == .eq_band) {
-                    v.drag = .{ .band = .{ .dev = b.dev, .band = b.band, .value0 = val } };
-                    v.gestureBegin(.{ .owner = b.dev, .param = core.project.params.eq(b.band, core.project.params.eq_gain) }, pui.fromReal(.eq_gain, val.gain_db));
-                }
+                var val = if (cur.on) cur else enableBand(cur, b.band);
+                if (cur.on) val.on = false;
+                v.edit(.{ .set_eq_band = .{ .device = b.dev, .band = b.band, .value = val } }, 0);
+                if (eq.state(v, b.dev)) |st| st.sel = if (val.on) b.band else null;
             },
-            .eq_curve => |dev| if (clicks >= 2) if (p.findDevice(dev)) |loc| {
-                // double-click on the curve: switch on the first free band there
-                const d = p.tracks.items[loc.track].devices.items[loc.device];
-                const g = deviceParts(devices.devLayout(v, L, p, dev)).graph;
-                for (d.eq, 0..) |b, i| if (!b.on) {
-                    var val = enableBand(b, @intCast(i));
-                    val.kind = .bell;
-                    val.freq_hz = @floatCast(std.math.clamp(graphFreq(g, x), 20, 20_000));
-                    val.gain_db = std.math.clamp(graphDb(g, y), -eq_db_range, eq_db_range);
-                    v.sel_band = @intCast(i);
-                    v.edit(.{ .set_eq_band = .{ .device = dev, .band = @intCast(i), .value = val } }, 0);
-                    break;
-                };
-            },
+            .eq_band, .eq_curve, .eq_ctl, .eq_cfg, .eq_menu => _ = eq.pointerDown(v, L, p, target, x, y, mods, clicks, v.right_down),
             .arrangement => {
                 v.sel_clip = null;
             },
@@ -1120,6 +1113,7 @@ pub const View = struct {
             else => {},
         }
         piano.releaseAudition(v);
+        eq.pointerUp(v);
     }
 
     fn enableBand(b: core.EqBand, i: u8) core.EqBand {
@@ -1244,14 +1238,7 @@ pub const View = struct {
             .divider, .track_resize, .dev_resize, .rack_pan => areas.pointerDrag(v, L, p, x, y),
             .ruler_zoom => zoom.rulerDrag(v, L, x, y),
             .pr_ruler_zoom => zoom.prRulerDrag(v, L, x, y),
-            .band => |d| {
-                const g = deviceParts(devices.devLayout(v, L, p, d.dev)).graph;
-                var val = d.value0;
-                val.freq_hz = @floatCast(std.math.clamp(graphFreq(g, x), 20, 20_000));
-                if (bandHasGain(val.kind)) val.gain_db = @round(std.math.clamp(graphDb(g, y), -eq_db_range, eq_db_range) * 10) / 10;
-                v.edit(.{ .set_eq_band = .{ .device = d.dev, .band = d.band, .value = val } }, v.dragKey(7, d.dev *% 31 + d.band));
-                v.gestureChange(pui.fromReal(.eq_gain, val.gain_db));
-            },
+            .band, .eq_ctl, .eq_cfg => eq.pointerDrag(v, L, p, x, y, mods),
         }
     }
 
@@ -1259,7 +1246,7 @@ pub const View = struct {
         if (v.pal.open) return palette.scroll(v, dy);
         if (v.dialog != .none) return;
         if (piano.scrolled(v, L, x, y, dx, dy, mods)) return;
-        // Q on an EQ band handle
+        // Q on an EQ band handle, value controls of the band panel
         switch (v.hitTest(x, y)) {
             .plugin_param => {
                 if (dy > 0) v.param_scroll += 1 else if (dy < 0) v.param_scroll -|= 1;
@@ -1277,12 +1264,7 @@ pub const View = struct {
                 v.req(.{ .plugin_param = .{ .device = pp.dev, .param = pp.param, .value = nv, .gesture = .end } });
                 return;
             },
-            .eq_band => |b| if (p.findDevice(b.dev)) |loc| {
-                var val = p.tracks.items[loc.track].devices.items[loc.device].eq[b.band];
-                val.q = std.math.clamp(val.q * @exp(-dy * 0.01), 0.1, 18);
-                v.edit(.{ .set_eq_band = .{ .device = b.dev, .band = b.band, .value = val } }, (b.dev *% 0x51ED27) ^ (@as(u64, b.band) << 56) ^ 0xC0FFEE);
-                return;
-            },
+            .eq_band, .eq_ctl => if (eq.scrolled(v, p, v.hitTest(x, y), dy, mods)) return,
             else => {},
         }
         if (areas.scrolled(v, L, p, x, y, dx, dy, mods)) return; // M5: rack scroll, track heights
@@ -1778,6 +1760,16 @@ pub const View = struct {
             e.rect(.{ .x = x - 0.5, .y = body.y, .w = 1, .h = body.h }, tk.withAlpha(t.text_primary, 140), 0, lc);
             e.rect(.{ .x = x - 2.5, .y = body.y, .w = 5, .h = 3 }, t.text_primary, 1, lc);
         }
+    }
+
+    /// EQ v2: keep `curve_db` (the selected EQ's summed curve) for tests and tools.
+    pub fn curveMirror(v: *View, total: []const f64) void {
+        if (v.curve_db.len != total.len) {
+            v.gpa.free(v.curve_db);
+            v.curve_db = v.gpa.alloc(f64, total.len) catch &.{};
+            if (v.curve_db.len != total.len) return;
+        }
+        @memcpy(v.curve_db, total);
     }
 
     pub fn curveFor(v: *View, dev: *const core.Device, sample_rate: f64, g: Rect) void {
