@@ -202,12 +202,48 @@ def demo(m):
             m.call("clip_add", track=t, media=med, start=k * 8 * Q, length=6 * Q)
     for k in ("eq", "compressor", "limiter", "multiband", "delay", "saturator", "reverb", "tune", "shaper"):
         m.call("device_add", track=ids[2], kind=k)
+    # analysis devices (D79), an automation lane on Bass, loop-recorded takes on Pad (lanes shown)
+    for k in ("scope", "correlation", "spectrum", "loudness", "width"):
+        try:
+            m.call("device_add", track=ids[0], kind=k)
+        except RuntimeError as e:
+            print(f"[looks] demo: {k}: {e}", file=sys.stderr)
+    for fn, kw in (("auto_lane_add", dict(track=ids[1], addr={"owner": ids[1], "param": 0})),
+                   ("takes_add_loop", dict(track=ids[3], media=med, start=0, length=8 * Q, loop_start=0, loop_end=4 * Q, name="Take")),
+                   ("track_set_lanes_shown", dict(track=ids[3], on=True))):
+        try:
+            m.call(fn, **kw)
+        except RuntimeError as e:
+            print(f"[looks] demo: {fn}: {e}", file=sys.stderr)
     mt = m.call("track_add", name="Keys", color=0xffd23f)["created"]
     m.call("track_set_kind", track=mt, kind="midi")
     c = m.call("midi_clip_add", track=mt, start=0, length=8 * Q)["created"]
     for i in range(16):
         m.call("note_add", clip=c, key=60 + (i * 5) % 12, tick=i * Q // 2, length=Q // 2, velocity=0.7)
     m.call("ui_click", id=f"arrangement.track.{ids[2]}.header")
+
+
+def scene(m, sc, t):
+    """Open one extra state: the palette (with the 3die orb launcher), a right-click menu as a
+    list or radial on an empty part of the first lane."""
+    if sc == "cmdk":
+        m.call("ui_key", key="k", cmd=True)
+        return
+    if sc in ("ctx_list", "ctx_radial"):
+        m.call("ui_menu_style", style="list" if sc == "ctx_list" else "radial")
+        lanes = [n for n in t["nodes"] if n.get("role") == "track" and n["states"].get("visible")]
+        if not lanes:
+            raise RuntimeError("no visible track row")
+        x, y, w, h = lanes[0]["bounds"]
+        m.call("ui_right_click", x=x + w - 80, y=y + h / 2)
+        return
+    if sc == "analysis":  # the Drums track carries the analysis devices (D79)
+        h = [n for n in t["nodes"] if n.get("role") == "track_header" and n.get("name") == "Drums"]
+        if not h:
+            raise RuntimeError("no Drums header")
+        m.call("ui_click", id=h[0]["id"])
+        return
+    raise RuntimeError("unknown scene " + sc)
 
 
 def main():
@@ -219,6 +255,7 @@ def main():
     ap.add_argument("--layouts", help="comma list (default: every preset)")
     ap.add_argument("--project-als")
     ap.add_argument("--no-sheets", action="store_true")
+    ap.add_argument("--scenes", default="", help="comma list of extra scenes per combination: cmdk, ctx_list, ctx_radial, analysis")
     a = ap.parse_args()
     m = Mcp(a.port)
     os.makedirs(a.out, exist_ok=True)
@@ -257,6 +294,22 @@ def main():
                 cols = g.get("colors_all") or {}
                 report["themes"][look] = {"chain": g.get("chain"), "variant": g.get("variant")}
             print(f"[looks] {lay} × {look}: outside {len(c['outside'])}, overlap {len(c['overlap'])}, tiny {len(c['tiny'])}", file=sys.stderr)
+            for sc in [x for x in a.scenes.split(",") if x]:
+                try:
+                    scene(m, sc, t)
+                except RuntimeError as e:
+                    report["combos"].append({"layout": lay, "look": look, "scene": sc, "error": str(e)[:200], "outside": [], "overlap": [], "tiny": [], "zero": [], "warnings": []})
+                    continue
+                time.sleep(0.2)
+                ts = m.call("ui_get_tree")
+                sp = os.path.join(a.out, lay, f"{look}-{sc}.png")
+                open(sp, "wb").write(m.png())
+                subprocess.run(["/usr/bin/sips", "-Z", "1440", sp], capture_output=True)
+                cs = checks(ts)
+                report["combos"].append({"layout": lay, "look": look, "scene": sc, "warnings": [], "error": "", **cs})
+                for _ in range(2):
+                    m.call("ui_key", key="escape")
+                time.sleep(0.1)
         if tiles:
             W, H, rows = sheet(tiles, 4)
             open(os.path.join(a.out, f"{lay}-sheet.png"), "wb").write(png_encode(W, H, rows))
@@ -271,7 +324,7 @@ def main():
     md = [f"# looks × layouts at {report['window']['w']:.0f}×{report['window']['h']:.0f}", "",
           "| layout | look | switch s | outside | overlap | tiny | zero | theme warnings |", "|---|---|---|---|---|---|---|---|"]
     for c in report["combos"]:
-        md.append(f"| {c['layout']} | {c['look']} | {c['switch_s']} | {len(c['outside'])} | {len(c['overlap'])} | {len(c['tiny'])} | {len(c['zero'])} | {'; '.join(c['warnings'])}{' ERROR ' + c['error'] if c['error'] else ''} |")
+        md.append(f"| {c['layout']} | {c['look']}{' · ' + c['scene'] if c.get('scene') else ''} | {c.get('switch_s', '')} | {len(c['outside'])} | {len(c['overlap'])} | {len(c['tiny'])} | {len(c['zero'])} | {'; '.join(c['warnings'])}{' ERROR ' + c['error'] if c['error'] else ''} |")
     md += ["", f"## Stale after switching back to {lay} × {look}: {len(stale)}", ""] + [f"- `{s}`" for s in stale[:40]]
     open(os.path.join(a.out, "report.md"), "w").write("\n".join(md) + "\n")
     print("\n".join(md))
