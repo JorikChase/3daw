@@ -1334,7 +1334,7 @@ export fn web_desktop_only() [*]const u8 {
 export fn web_desktop_only_len() usize {
     return desktop_only_text.len;
 }
-const desktop_only_text = "Desktop-only in this build: VST3 / AU / CLAP plugins and the plugin sandbox, the MCP port (Claude control), MIDI hardware (Web MIDI later), CoreAudio devices and recording, collaboration.";
+const desktop_only_text = "Desktop-only in this build: VST3 / AU / CLAP plugins and the plugin sandbox, the MCP port (Claude control), collaboration, online sounds. Recording uses the browser's audio input; MIDI uses Web MIDI.";
 
 /// Debug: engine snapshot as "playing,playhead_tick,revision,swaps".
 var dbg_buf: [128]u8 = undefined;

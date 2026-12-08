@@ -21,6 +21,7 @@ class TdawProcessor extends AudioWorkletProcessor {
       } });
       this.ex = inst.exports;
       this.ex.web_thread_init(block);
+      this.port.postMessage({ ready: true });
       this.out0 = out0;
       this.out1 = out1;
       this.in0 = in0;

@@ -15,13 +15,43 @@ function fatal(msg) {
   $('err').style.display = 'flex';
 }
 
-if (!self.crossOriginIsolated) {
-  fatal('<b>3DAW needs cross-origin isolation</b><br>The page must be served with<br><code>Cross-Origin-Opener-Policy: same-origin</code><br><code>Cross-Origin-Embedder-Policy: require-corp</code><br>(see docs/web/README.md; locally: <code>python3 scripts/web-serve.py</code>).');
-  throw new Error('not cross-origin isolated');
+// ------------------------------------------------------------------ browser check
+// What 3DAW needs, tested before anything loads, with a message per browser where it can't run.
+// Chrome/Edge 113+ have everything. Safari 26: WebGPU on by default. Firefox: WebGPU on by default
+// on Windows (141+); on macOS/Linux it may still need dom.webgpu.enabled in about:config.
+const ua = navigator.userAgent;
+const browser = /Firefox\//.test(ua) ? 'firefox' : /Edg\//.test(ua) ? 'edge' : /Chrome\//.test(ua) ? 'chrome' : /Safari\//.test(ua) ? 'safari' : 'other';
+function compat() {
+  const miss = [];
+  if (!self.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')
+    miss.push(['Cross-origin isolation (shared memory for wasm threads)', 'The server must send <code>Cross-Origin-Opener-Policy: same-origin</code> and <code>Cross-Origin-Embedder-Policy: require-corp</code> (docs/web/README.md; locally <code>python3 scripts/web-serve.py</code>).']);
+  try { new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }); } catch (_) { miss.push(['WebAssembly threads (shared memory)', 'Update the browser.']); }
+  // a one-function module using a v128 constant: wasm SIMD (the build uses simd128)
+  const simd = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 22, 1, 20, 0, 253, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11]);
+  if (!WebAssembly.validate(simd)) miss.push(['WebAssembly SIMD', 'Update the browser (Safari 16.4+, Firefox 89+, Chrome 91+).']);
+  if (typeof AudioWorkletNode === 'undefined') miss.push(['AudioWorklet', 'Needs a secure context (https or localhost) and a current browser.']);
+  if (!navigator.gpu) miss.push(['WebGPU', browser === 'firefox'
+    ? 'Firefox has WebGPU on by default on Windows (141+); on macOS and Linux turn on <code>dom.webgpu.enabled</code> in about:config, or use Chrome / Safari 26.'
+    : browser === 'safari' ? 'Safari 26 has WebGPU on by default (macOS 26 / iOS 26). On older Safari use Chrome.' : 'Use Chrome or Edge 113+, Safari 26+, or Firefox with WebGPU.']);
+  return miss;
 }
-if (!navigator.gpu) {
-  fatal('<b>3DAW needs WebGPU</b><br>Use a current Chrome, Edge or Safari 26+.');
-  throw new Error('no WebGPU');
+// dev: `?report` sends a status line (and a screenshot) to scripts/web-serve.py --report/--shots,
+// so other browsers can be checked without automation access.
+const reportOn = new URLSearchParams(location.search).has('report');
+const errors = [];
+self.addEventListener('error', (e) => errors.push(String(e.message || e)));
+self.addEventListener('unhandledrejection', (e) => errors.push('rejection: ' + String(e.reason?.message || e.reason)));
+function report(extra) {
+  if (!reportOn) return;
+  const body = JSON.stringify({ ua: navigator.userAgent, browser, isolated: self.crossOriginIsolated, gpu: !!navigator.gpu, errors, err: $('errmsg')?.innerText.slice(0, 400) || '', ...extra });
+  fetch('__report', { method: 'PUT', body }).catch(() => {});
+}
+const missing = compat();
+if (missing.length) report({ missing: missing.map((m) => m[0]) });
+if (missing.length) {
+  fatal('<b>3DAW can\'t run in this browser yet</b><br><br>' + missing.map(([what, how]) => '<b>' + what + '</b>: ' + how).join('<br><br>') +
+    '<br><br><span style="color:#8a8a90">Works in Chrome and Edge 113+ and Safari 26. The desktop app runs everything.</span>');
+  throw new Error('browser check: ' + missing.map((m) => m[0]).join(', '));
 }
 
 // ------------------------------------------------------------------ memory + strings
@@ -151,6 +181,24 @@ function envImports() {
 // Mirrors src/ui/gpu.zig: one pipeline, one instanced triangle-strip draw; R8 glyph atlas;
 // 256×N ramp texture; summary/spectrum/plot storage buffers (grown on demand).
 
+/** queue.writeBuffer / writeTexture from wasm memory; browsers that refuse a
+ *  SharedArrayBuffer-backed source get a copy (one-time detection). */
+let sabOk = true;
+function gpuWrite(q, buffer, off, ptr, len) {
+  if (sabOk) {
+    try { q.writeBuffer(buffer, off, memory.buffer, ptr, len); return; } catch (e) { sabOk = false; console.warn('WebGPU: copying uploads (no shared sources):', e.message); }
+  }
+  const c = new Uint8Array(len);
+  c.set(new Uint8Array(memory.buffer, ptr, len));
+  q.writeBuffer(buffer, off, c);
+}
+function gpuTex(q, dst, ptr, len, layout, size) {
+  try { if (sabOk) { q.writeTexture(dst, new Uint8Array(memory.buffer, ptr, len), layout, size); return; } } catch (e) { sabOk = false; }
+  const c = new Uint8Array(len);
+  c.set(new Uint8Array(memory.buffer, ptr, len));
+  q.writeTexture(dst, c, layout, size);
+}
+
 class Gpu {
   async init() {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -167,7 +215,7 @@ class Gpu {
     this.ubo = d.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const aw = ex.web_atlas_w(), ah = ex.web_atlas_h();
     this.atlas = d.createTexture({ size: [aw, ah], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-    d.queue.writeTexture({ texture: this.atlas }, new Uint8Array(memory.buffer, ex.web_atlas_ptr(), aw * ah), { bytesPerRow: aw, rowsPerImage: ah }, [aw, ah]);
+    gpuTex(d.queue, { texture: this.atlas }, ex.web_atlas_ptr(), aw * ah, { bytesPerRow: aw, rowsPerImage: ah }, [aw, ah]);
     this.uploadRamps();
     this.sampler = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
     const st = (binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } });
@@ -202,7 +250,7 @@ class Gpu {
       this.rampRows = rows;
       this.bind = null;
     }
-    this.device.queue.writeTexture({ texture: this.ramp }, new Uint8Array(memory.buffer, ex.web_ramps_ptr(), 256 * rows * 4), { bytesPerRow: 256 * 4, rowsPerImage: rows }, [256, rows]);
+    gpuTex(this.device.queue, { texture: this.ramp }, ex.web_ramps_ptr(), 256 * rows * 4, { bytesPerRow: 256 * 4, rowsPerImage: rows }, [256, rows]);
   }
   storage(words) { return this.device.createBuffer({ size: words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }); }
   /** Grows the summary / spectrum / plot buffers (copying old contents) and rebinds. */
@@ -248,8 +296,8 @@ class Gpu {
     const q = this.device.queue;
     for (let i = 0; i < n; i++) {
       const [sat, sptr, slen, pat, pptr, plen] = v.subarray(i * 6, i * 6 + 6);
-      if (slen) q.writeBuffer(this.summ, sat * 4, memory.buffer, sptr, slen * 4);
-      if (plen) q.writeBuffer(this.spec, pat * 4, memory.buffer, pptr, plen * 4);
+      if (slen) gpuWrite(q, this.summ, sat * 4, sptr, slen * 4);
+      if (plen) gpuWrite(q, this.spec, pat * 4, pptr, plen * 4);
     }
     ex.web_uploads_done();
   }
@@ -262,10 +310,10 @@ class Gpu {
     n = Math.min(n, this.ibufCap);
     const plotLen = ex.web_plot_len();
     if (plotLen > this.plotCap) this.ensure(0, 0, plotLen);
-    if (plotLen) q.writeBuffer(this.plot, 0, memory.buffer, ex.web_plot_ptr(), plotLen * 4);
+    if (plotLen) gpuWrite(q, this.plot, 0, ex.web_plot_ptr(), plotLen * 4);
     const rr = new Float32Array(memory.buffer, ex.web_ramp_rows_ptr(), 2);
     q.writeBuffer(this.ubo, 0, new Float32Array([w, h, rr[0], rr[1], 0, 0, 1, 0]));
-    if (n) q.writeBuffer(this.ibuf, 0, memory.buffer, ex.web_instances(), n * this.isize);
+    if (n) gpuWrite(q, this.ibuf, 0, ex.web_instances(), n * this.isize);
     const c = new Float32Array(memory.buffer, ex.web_clear_ptr(), 4);
     const enc = d.createCommandEncoder();
     const view = target || this.ctx.getCurrentTexture().createView();
@@ -364,6 +412,11 @@ async function boot() {
     await restoreLast();
   }
   setInterval(() => autosave().catch((e) => console.warn('autosave:', e)), 3000);
+  if (reportOn) setTimeout(async () => {
+    let shot = 0;
+    try { shot = await fetch('__shots/browser-' + browser + '.png', { method: 'PUT', body: await snapshot() }).then((r) => r.status); } catch (e) { errors.push('snapshot: ' + e.message); }
+    report({ loaded: true, frames, audio: audio ? { state: audio.ac.state, rate: audio.ac.sampleRate, worklet: !!audio.ready, cycles: audio.cycles || 0 } : null, shot, sab: sabOk, tracks: JSON.parse(str(ex.web_tree(), ex.web_tree_len())).nodes.filter((n) => n.role === 'track').length });
+  }, 6000);
   window.addEventListener('pagehide', () => { autosave().catch(() => {}); });
 }
 
@@ -509,7 +562,9 @@ function measure() {
 const cursors = ['default', 'ew-resize', 'ns-resize', 'pointer', 'grab', 'grabbing'];
 let lastCursor = -1;
 
+let frames = 0;
 function frame() {
+  frames++;
   if (measure()) ex.web_resize(size.w, size.h, size.s);
   const n = ex.web_frame();
   gpu.uploads();
@@ -557,7 +612,7 @@ async function startAudio(ac, module) {
     numberOfInputs: 1, channelCount: 2, channelCountMode: 'explicit',
     processorOptions: { module, memory, block, out0: ex.web_audio_out(0), out1: ex.web_audio_out(1), in0: ex.web_audio_in(0), in1: ex.web_audio_in(1) },
   });
-  node.port.onmessage = (e) => { if (e.data?.error) { console.error('3DAW audio:', e.data.error); say(2, 'Audio: ' + e.data.error); } if (e.data?.cycles) audio.cycles = e.data.cycles; };
+  node.port.onmessage = (e) => { if (e.data?.error) { console.error('3DAW audio:', e.data.error); say(2, 'Audio: ' + e.data.error); } if (e.data?.cycles) audio.cycles = e.data.cycles; if (e.data?.ready) audio.ready = true; };
   node.connect(ac.destination);
   audio = { ac, node };
   const btn = $('audio');
@@ -784,4 +839,4 @@ function encodeWav(buf) {
 function doSave() { if (ready && ex.web_save()) takeDownload(); }
 function doExport() { if (ready && ex.web_export_wav()) takeDownload(); }
 
-boot().catch((e) => { console.error(e); fatal('3DAW failed to start: ' + String(e.message || e).replace(/</g, '&lt;')); });
+boot().catch((e) => { console.error(e); errors.push(String(e.message || e)); setTimeout(() => report({ loaded: false }), 100); fatal('3DAW failed to start: ' + String(e.message || e).replace(/</g, '&lt;')); });
