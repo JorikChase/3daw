@@ -176,8 +176,12 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *Emitter, r: Rect, clip: Rect) void {
         else => {},
     }
     if (c.av == null or !c.av.?.live) {
-        const s = "no signal · play audio through this track";
-        e.text(.micro, s, in.x + 4, in.y + 12, W.label, cl);
+        // at the foot of the well (empty without signal), short when the long hint does not
+        // fit: at the top it overprinted the scope's L/M/S letters and the correlation number,
+        // and was cut mid-word in narrow devices (polish-2)
+        const long = "no signal · play audio through this track";
+        const s = if (e.measure(.micro, long) + 8 <= in.w) long else "no signal";
+        vw.textFit(e, .micro, s, in.x + 4, in.y + in.h - 6, W.label, in.w - 8, cl);
     }
 }
 
@@ -301,7 +305,7 @@ fn correlation(c: *const Ctx, e: *Emitter, r: Rect, W: skin.Well, clip: Rect) vo
     const s = std.fmt.bufPrint(&b, "{d:.2}", .{v}) catch "";
     const rh = @min(34, r.h * 0.3);
     _ = bigNumber(t, e, r.x, r.y, rh, s, if (v < 0) t.state_warn else c.neon, clip);
-    e.text(.micro, "PHASE CORRELATION", r.x + 2, r.y + rh + 12, W.label, clip);
+    vw.textFit(e, .micro, "PHASE CORRELATION", r.x + 2, r.y + rh + 12, W.label, r.w - 4, clip);
     const bar: Rect = .{ .x = r.x, .y = r.y + rh + 22, .w = r.w, .h = 10 };
     corrBar(t, e, bar, v, W, c.neon, clip);
     // history: newest at the right, centred on 0
