@@ -26,7 +26,22 @@ pub fn copyIn(v: *View, pres: T.Presence) void {
         q.selected_clips = a.dupe(core.Id, pr.selected_clips) catch &.{};
         v.peers.append(v.gpa, q) catch {};
     }
-    v.presence = .{ .peers = v.peers.items, .sharing = pres.sharing, .ticket = if (pres.ticket) |tk_| a.dupe(u8, tk_) catch null else null };
+    var chat: []T.ChatLine = &.{};
+    if (a.alloc(T.ChatLine, pres.chat.len)) |c| chat = c else |_| {}
+    for (chat, pres.chat[0..chat.len]) |*d, c| d.* = .{ .name = a.dupe(u8, c.name) catch "", .color = c.color, .mine = c.mine, .ts_ms = c.ts_ms, .text = a.dupe(u8, c.text) catch "" };
+    var q = pres;
+    q.peers = v.peers.items;
+    q.ticket = if (pres.ticket) |tk_| a.dupe(u8, tk_) catch null else null;
+    q.media = a.dupe(T.MediaWait, pres.media) catch &.{};
+    q.chat = chat;
+    q.notes = a.dupe(u8, pres.notes) catch "";
+    q.notes_by = a.dupe(u8, pres.notes_by) catch "";
+    v.presence = q;
+    if (v.follow) |f| {
+        var still = false;
+        for (v.peers.items) |pr| still = still or pr.id == f;
+        if (!still) v.follow = null; // the followed peer left
+    }
 }
 
 pub fn peerColor(v: *const View, pr: *const T.Peer) tk.Rgba {
@@ -38,10 +53,29 @@ pub fn local(v: *View) T.LocalPresence {
     const p = v.project orelse return .{};
     const L = v.layout();
     var out: T.LocalPresence = .{ .selected_track = v.sel_track };
+    var n: usize = 0;
     if (v.sel_clip) |c| {
-        v.local_sel[0] = c;
-        out.selected_clips = v.local_sel[0..1];
+        v.local_sel[n] = c;
+        n += 1;
     }
+    if (v.sess.sel != 0 and n < v.local_sel.len) {
+        v.local_sel[n] = v.sess.sel; // the selected session slot's clip
+        n += 1;
+    }
+    for (v.pr.sel.keys()) |nid| { // selected notes in the piano roll
+        if (n == v.local_sel.len) break;
+        v.local_sel[n] = nid;
+        n += 1;
+    }
+    out.selected_clips = v.local_sel[0..n];
+    out.focus_clip = if (v.bottom == .piano) v.pr.sel_clip else null;
+    out.editor = @import("collab_ui.zig").localEditor(v);
+    if (L.lanes.w > 0) out.view = .{
+        .start = @max(0, v.xToTick(L, L.lanes.x)),
+        .end = @max(0, v.xToTick(L, L.lanes.x + L.lanes.w)),
+        .track = if (v.trackAtY(L, p, L.arr.y + 1)) |ti| p.tracks.items[ti].id else null,
+        .ppq = v.ppq,
+    };
     const x = v.pointer[0];
     const y = v.pointer[1];
     if (L.lanes.contains(x, y)) if (v.trackAtY(L, p, y)) |ti| {
@@ -51,7 +85,7 @@ pub fn local(v: *View) T.LocalPresence {
     return out;
 }
 
-fn outline(e: *draw.Emitter, r: Rect, th: f32, color: tk.Rgba, clip: Rect) void {
+pub fn outline(e: *draw.Emitter, r: Rect, th: f32, color: tk.Rgba, clip: Rect) void {
     e.rect(.{ .x = r.x - th, .y = r.y - th, .w = r.w + 2 * th, .h = th }, color, 0, clip);
     e.rect(.{ .x = r.x - th, .y = r.y + r.h, .w = r.w + 2 * th, .h = th }, color, 0, clip);
     e.rect(.{ .x = r.x - th, .y = r.y, .w = th, .h = r.h }, color, 0, clip);
@@ -63,8 +97,7 @@ pub fn emitOutlines(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Projec
     for (v.presence.peers) |*pr| {
         const col = peerColor(v, pr);
         for (pr.selected_clips) |cid| {
-            const loc = p.findClip(cid) orelse continue;
-            const r = v.clipRect(L, loc.track, &p.tracks.items[loc.track].clips.items[loc.clip]);
+            const r = @import("collab_ui.zig").anyClipRect(v, L, p, cid) orelse continue;
             if (r.y + r.h < L.arr.y or r.y > L.arr.y + L.arr.h) continue;
             outline(e, r, th, col, L.lanes);
         }
@@ -110,7 +143,7 @@ pub fn shareRect(L: Layout) Rect {
 pub fn joinRect(L: Layout) Rect {
     return .{ .x = L.top.x + L.top.w - 330, .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
 }
-fn avatarRect(L: Layout, k: usize) Rect {
+pub fn avatarRect(L: Layout, k: usize) Rect {
     return .{ .x = L.top.x + L.top.w - 416 - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
 }
 
@@ -124,11 +157,13 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     for (v.presence.peers, 0..) |*pr, k| {
         if (k >= 8) break;
         const r = avatarRect(L, k);
+        if (v.follow == pr.id) e.rect(.{ .x = r.x - 2, .y = r.y - 2, .w = r.w + 4, .h = r.h + 4 }, t.text_primary, 10, full);
         e.rect(r, peerColor(v, pr), 8, full);
         const ini = if (pr.name.len > 0) pr.name[0..1] else "?";
         e.text(.micro, ini, r.x + 5, r.y + 11.5, tk.rgba(0, 0, 0, 255), r);
         v.node(.{ .peer = pr.id }, r, full);
     }
+    @import("collab_ui.zig").emitTopBar(v, e, L);
 }
 
 const wg = @import("layout/widgets.zig");
@@ -174,7 +209,7 @@ fn drawGlass(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, _: Rect) void {
 /// Share / Join on the D55 kit: backdrop root, a floating glass box (480 wide, 90 from the top),
 /// title, field, and a bottom row (peers | secondary, primary). Ids as before (MCP).
 pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
-    if (v.dialog == .none) return;
+    if (v.dialog != .share and v.dialog != .join) return; // .chat: collab_ui.emitChat
     const t = &v.tok;
     const k = &v.lk;
     const full = Rect{ .w = L.w, .h = L.h };
@@ -281,19 +316,12 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
             v.req(.{ .copy_text = .{ .text = a.dupe(u8, t) catch return } });
         },
         .dialog_join => doJoin(v),
-        .peer => |id| { // reveal that peer's cursor
-            const p = v.project orelse return;
-            for (v.presence.peers) |pr| if (pr.id == id) if (pr.cursor) |c| if (p.trackIndex(c.track)) |ti| {
-                const L = v.layout();
-                v.scroll_y = @max(0, v.rowTop(L, ti) - L.arr.h / 2);
-                v.scroll_x = @max(0, @as(f32, @floatCast(@as(f64, @floatFromInt(c.tick)) / @as(f64, @floatFromInt(core.time.ticks_per_quarter)))) * v.ppq - L.lanes.w / 3);
-            };
-        },
         else => {},
     }
 }
 
 pub fn dialogKey(v: *View, k: T.Key, mods: T.Mods) void {
+    if (v.dialog == .chat) return @import("collab_ui.zig").key(v, k, mods);
     switch (k) {
         .escape => v.dialog = .none,
         .enter => if (v.dialog == .join) doJoin(v),
@@ -317,12 +345,13 @@ pub fn joinText(v: *View, s: []const u8) void {
 
 pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, L: Layout, p: *const core.Project) !void {
     var b1: [256]u8 = undefined;
-    var b2: [1024]u8 = undefined;
+    var b2: [2048]u8 = undefined;
     var idb: [64]u8 = undefined;
     const F = std.fmt.bufPrint;
     const put = View.put;
     try put(w, first, filter, .{ .id = "transport.share", .parent = "transport", .role = "button", .name = "Share", .rect = shareRect(L), .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{v.presence.sharing}), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.join", .parent = "transport", .role = "button", .name = "Join", .rect = joinRect(L), .visible = true, .actions = "[\"click\"]" });
+    try @import("collab_ui.zig").writeTree(v, w, first, filter, L);
     const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
     for (v.presence.peers) |*pr| {
         var r = Rect{};
@@ -336,7 +365,13 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         if (pr.cursor) |c| try vb.print(",\"cursor\":{{\"track\":\"arrangement.track.{d}\",\"tick\":{d}}}", .{ c.track, c.tick });
         try vb.writeAll(",\"selected_clips\":[");
         for (pr.selected_clips, 0..) |cid, i| try vb.print("{s}{d}", .{ if (i == 0) "" else ",", cid });
-        try vb.writeAll("]}");
+        try vb.writeAll("]");
+        if (pr.selected_track) |st| try vb.print(",\"selected_track\":{d}", .{st});
+        if (pr.playhead) |ph| try vb.print(",\"playhead\":{d},\"playing\":{}", .{ ph, pr.playing });
+        if (pr.view) |pv| try vb.print(",\"view\":{{\"start\":{d},\"end\":{d},\"ppq\":{d:.3}}}", .{ pv.start, pv.end, pv.ppq });
+        try vb.print(",\"editor\":\"{s}\",\"following\":{}", .{ @tagName(pr.editor), v.follow == pr.id });
+        if (pr.focus_clip) |fc| try vb.print(",\"focus_clip\":{d}", .{fc});
+        try vb.writeAll("}");
         try put(w, first, filter, .{ .id = try F(&idb, "presence.peer.{d}", .{pr.id}), .parent = "app", .role = "presence", .name = pr.name, .rect = r, .visible = shown, .extra = try F(&b1, ",\"idle\":{}", .{pr.idle}), .value = vb.buffered(), .actions = "[\"click\"]" });
     }
 }

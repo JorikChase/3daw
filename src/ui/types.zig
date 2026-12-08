@@ -197,6 +197,12 @@ pub const Request = union(enum) {
     share,
     join: struct { ticket: []const u8 },
     leave_session,
+    /// Collab polish: post to the session chat, replace the shared notes, mark chat as read,
+    /// work offline / reconnect.
+    chat_send: struct { text: []const u8 },
+    notes_set: struct { text: []const u8 },
+    chat_seen,
+    go_offline: struct { on: bool },
     copy_text: struct { text: []const u8 },
     /// D77: the top-bar look toggle — Classic (Live-style default) ⇄ Console.
     toggle_theme,
@@ -352,6 +358,13 @@ pub const PluginParams = struct {
 /// A position in model terms (peers scroll and zoom differently).
 pub const PeerCursor = struct { track: core.Id, tick: core.Tick, y_frac: f32 = 0.5 };
 
+/// The arrangement range a peer is looking at (collab polish: drawn as a band on the ruler,
+/// and what "follow" copies).
+pub const PeerView = struct { start: core.Tick, end: core.Tick, track: ?core.Id = null, ppq: f32 = 0 };
+
+/// Which editor has a peer's focus (same order as collab.Presence.Editor).
+pub const PeerEditor = enum(u8) { arrangement, session, mixer, piano, device, other };
+
 pub const Peer = struct {
     /// Stable per user identity.
     id: u64,
@@ -359,17 +372,50 @@ pub const Peer = struct {
     /// 1..8 → tokens presence.1..8 (A5: hash of identity, re-picked on collision by collab).
     color: u8,
     cursor: ?PeerCursor = null,
+    /// Selected entities: clips, MIDI clips, notes, scenes (ids are unique project-wide).
     selected_clips: []const core.Id = &.{},
     selected_track: ?core.Id = null,
     /// No input for presence.idle.fade → drawn at 40 % (instant, D36).
     idle: bool = false,
+    /// The peer's own transport position (drawn as a playhead line in their colour).
+    playhead: ?core.Tick = null,
+    playing: bool = false,
+    view: ?PeerView = null,
+    editor: PeerEditor = .arrangement,
+    /// MIDI clip open in the peer's piano roll.
+    focus_clip: ?core.Id = null,
 };
+
+/// Link to the session host as this peer sees it.
+pub const LinkState = enum { none, up, reconnecting, offline };
+
+/// A media file referenced by the project that is not playable here yet.
+pub const MediaWait = struct {
+    id: core.MediaId,
+    state: enum { fetching, failed, missing },
+    done: u64 = 0,
+    total: u64 = 0,
+    /// Next automatic retry (ms), 0 = none scheduled.
+    retry_ms: u32 = 0,
+};
+
+pub const ChatLine = struct { name: []const u8, color: u8 = 0, mine: bool = false, ts_ms: i64 = 0, text: []const u8 };
 
 pub const Presence = struct {
     peers: []const Peer = &.{},
     sharing: bool = false,
     /// Ticket for the Share dialog once the app created it.
     ticket: ?[]const u8 = null,
+    // ---- collab polish
+    link: LinkState = .none,
+    /// Own changes not yet confirmed by any peer (shown while the link is down).
+    pending: u64 = 0,
+    media: []const MediaWait = &.{},
+    chat: []const ChatLine = &.{},
+    notes: []const u8 = "",
+    notes_by: []const u8 = "",
+    /// Chat messages from others not seen since the chat panel was last open.
+    unread: u32 = 0,
 };
 
 /// What this user shows to peers (the app sends it through collab each frame it changes).
@@ -377,6 +423,9 @@ pub const LocalPresence = struct {
     cursor: ?PeerCursor = null,
     selected_clips: []const core.Id = &.{},
     selected_track: ?core.Id = null,
+    editor: PeerEditor = .arrangement,
+    view: PeerView = .{ .start = 0, .end = 0 },
+    focus_clip: ?core.Id = null,
 };
 
 /// Shape evaluation for drawing (`dsp.shaper` should pass its own so UI and audio match;

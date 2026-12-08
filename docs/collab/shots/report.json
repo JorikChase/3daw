@@ -1,0 +1,197 @@
+[
+ {
+  "step": "A shares the project",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "B joins with the ticket",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "both see one connected peer",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "B shows media state while it arrives",
+  "ok": true,
+  "detail": "states ['fetching']"
+ },
+ {
+  "step": "B receives the 40 MB take (verified by hash) and loads it",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "B sees A's playhead and viewed range",
+  "ok": true,
+  "detail": "{\"playhead\": 4233600, \"view_start\": 0, \"view_end\": 43041600, \"editor\": \"arrangement\", \"selection\": [4]}"
+ },
+ {
+  "step": "B sees A's clip selection",
+  "ok": true,
+  "detail": "clip node arrangement.track.3.clip.4"
+ },
+ {
+  "step": "B's UI tree has A's presence with playhead + view",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look 3die-amber",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look 3die",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look 3die-mono",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look 3die-paper",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look 3die-specimen",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look 3die-phosphor",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look alien-studio",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look alien-studio-abyss",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look alien-studio-daylight",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look classic",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look console",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look field",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look minimal",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look studio-dark",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look studio-light",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "presence in look terminal",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "B follows A (avatar click)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "Esc stops following",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "A's undo reverts only A's gain; B's rename stays (both peers)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "chat reaches B",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "B has an unread message",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "the chat panel opens alone (no other dialog)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "opening the chat panel marks it read",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "notes reach A",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "B offline: link offline with queued changes",
+  "ok": true,
+  "detail": "{\"state\": \"offline\", \"pending\": 10, \"reconnects\": 0}"
+ },
+ {
+  "step": "nothing leaks while offline",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "B reconnects",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "queued edits arrive at A",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "queue drains (pending 0)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "A and B converge (project_get equal)",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "step": "no rejected updates",
+  "ok": true,
+  "detail": ""
+ }
+]

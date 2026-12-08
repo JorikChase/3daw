@@ -365,6 +365,10 @@ fn floorT(v: *const View, t: Tick, mods: T.Mods) Tick {
     return @divFloor(t, v.pr.grid) * v.pr.grid;
 }
 
+pub fn tickXPub(v: *const View, P: Parts, t: Tick) f32 {
+    return tickX(v, P, t);
+}
+
 pub fn noteRect(v: *const View, P: Parts, n: *const M.Note) Rect {
     const x0 = tickX(v, P, n.tick);
     const x1 = tickX(v, P, n.tick + n.length);
@@ -647,6 +651,8 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         const ew = @min(6, r.w / 3);
         v.node(.{ .piano_note_r = n.id }, .{ .x = r.x + r.w - ew, .y = r.y, .w = ew + 1, .h = r.h }, G);
     }
+    // collab polish: peers' selected notes and playheads in this clip
+    @import("collab_ui.zig").emitPiano(v, e, P, cl, G);
     // playhead inside this clip
     const ph = v.status.playhead;
     if (ph >= cl.clip.start and ph < cl.clip.start + cl.clip.length) {

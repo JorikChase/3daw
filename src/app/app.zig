@@ -149,6 +149,17 @@ pub const App = struct {
     sanitized: u64 = 0,
     peers_raw: []collab.Presence = &.{},
     ui_peers: std.ArrayList(ui.types.Peer) = .empty,
+    // ---- collab polish (docs/collab/polish.md)
+    /// Chat + notes as of `extra_rev` (refreshed when the document changes).
+    extra: ?collab.Extra = null,
+    extra_rev: u64 = std.math.maxInt(u64),
+    ui_chat: std.ArrayList(ui.types.ChatLine) = .empty,
+    ui_media: std.ArrayList(ui.types.MediaWait) = .empty,
+    /// Chat messages already seen (panel opened) and the count of others' messages at that time.
+    chat_seen: usize = 0,
+    /// Open per-user undo group while shared (`applyGrouped` / `applyStep` key), closed per frame.
+    shared_group: ?u64 = null,
+    last_link: @FieldType(collab.Link, "state") = .none,
     // ---- plugins (WS-P)
     plugs: plugin_ctl.PluginCtl = undefined,
     live_loader: plugin_ctl.PluginCtl.Loader = undefined,
@@ -243,6 +254,9 @@ pub const App = struct {
         app.ui_jobs.deinit(gpa);
         app.closeSession();
         app.ui_peers.deinit(gpa);
+        app.ui_chat.deinit(gpa);
+        app.ui_media.deinit(gpa);
+        if (app.extra) |*x| x.deinit();
         app.media_logged.deinit(gpa);
         app.gestures.deinit(gpa);
         app.applied_states.deinit(gpa);
@@ -339,6 +353,7 @@ pub const App = struct {
     pub fn applyGrouped(app: *App, c: core.Command, group: u64, sync: bool) !core.project.Applied {
         if (app.session) |s| {
             app.releaseDrag();
+            try app.sharedGroup(s, group);
             const r = try s.apply(c, app.userId());
             try app.refreshShared(sync);
             return r;
@@ -348,11 +363,31 @@ pub const App = struct {
         return r;
     }
 
+    /// Shared: commands with the same non-zero key are one undo step for this user (R6 U2).
+    /// A different key (or a plain command, undo, the end of the frame) closes the open group.
+    fn sharedGroup(app: *App, s: *collab.Session, group_key: u64) !void {
+        if (app.shared_group) |g| {
+            if (g == group_key and group_key != 0) return;
+            s.endGroup(app.userId());
+            app.shared_group = null;
+        }
+        if (group_key == 0) return;
+        try s.beginGroup(app.userId());
+        app.shared_group = group_key;
+    }
+
+    fn closeSharedGroup(app: *App) void {
+        const s = app.session orelse return;
+        if (app.shared_group != null) s.endGroup(app.userId());
+        app.shared_group = null;
+    }
+
     // ------------------------------------------------------------ mcp.Host methods
 
     pub fn applyCommand(app: *App, c: core.Command) !core.project.Applied {
         log.crumb("command {t}", .{c});
         if (app.session) |s| {
+            app.closeSharedGroup();
             app.releaseDrag();
             const r = try s.apply(c, app.userId());
             try app.refreshShared(true);
@@ -367,7 +402,13 @@ pub const App = struct {
     /// One command of a multi-command edit: solo, `key` merges them into one undo step; shared,
     /// each is its own per-user step.
     fn applyStep(app: *App, c: core.Command, step_key: u64) !core.project.Applied {
-        if (app.session != null) return app.applyCommand(c);
+        if (app.session) |s| {
+            try app.sharedGroup(s, step_key);
+            app.releaseDrag();
+            const r = try s.apply(c, app.userId());
+            try app.refreshShared(true);
+            return r;
+        }
         const r = try app.history.do(app.gpa, &app.project, c, step_key);
         try app.syncEngine();
         return r;
@@ -414,6 +455,7 @@ pub const App = struct {
 
     fn historyStep(app: *App, dir: enum { undo, redo }) !bool {
         if (app.session) |s| {
+            app.closeSharedGroup();
             app.releaseDrag();
             const ok = switch (dir) {
                 .undo => try s.undo(app.userId()),
@@ -1135,6 +1177,59 @@ pub const App = struct {
         return arena.dupe(u8, app.ticket orelse "");
     }
 
+    /// UI / MCP: post to the session chat (stored in the shared document).
+    pub fn chatSend(app: *App, text: []const u8) !core.Id {
+        const s = app.session orelse return error.NotShared;
+        const id = try s.postChat(text);
+        app.refreshExtra(s);
+        return id;
+    }
+
+    /// UI / MCP: replace the shared project notes.
+    pub fn notesSet(app: *App, text: []const u8) !void {
+        const s = app.session orelse return error.NotShared;
+        try s.setNotes(text);
+        app.refreshExtra(s);
+    }
+
+    /// UI / MCP: work offline (edits queue in the document) or reconnect.
+    pub fn sessionOffline(app: *App, on: bool) !void {
+        const s = app.session orelse return error.NotShared;
+        s.setOffline(on);
+    }
+
+    /// mcp.Host `session_collab`.
+    pub fn sessionCollab(app: *App, r: mcp.CollabRequest, js: *Stringify) !void {
+        switch (r) {
+            .chat => try app.sessionChat(js),
+            .chat_send => |t| try js.write(.{ .ok = true, .id = try app.chatSend(t) }),
+            .notes_set => |t| {
+                try app.notesSet(t);
+                try js.write(.{ .ok = true });
+            },
+            .offline => |on| {
+                try app.sessionOffline(on);
+                try js.write(.{ .ok = true, .offline = on });
+            },
+        }
+    }
+
+    /// MCP `session_chat`: messages (oldest first) and notes as one JSON value.
+    pub fn sessionChat(app: *App, js: *Stringify) !void {
+        const s = app.session orelse return error.NotShared;
+        app.refreshExtra(s);
+        try js.beginObject();
+        try js.objectField("messages");
+        try js.beginArray();
+        if (app.extra) |x| for (x.chat) |m| try js.write(.{ .id = m.id, .user_id = m.user_id, .name = m.name, .ts_ms = m.ts_ms, .text = m.text, .mine = std.mem.eql(u8, m.user_id, app.userId()) });
+        try js.endArray();
+        try js.objectField("notes");
+        if (app.extra) |x| try js.write(.{ .text = x.notes.text, .by = x.notes.by, .ts_ms = x.notes.ts_ms }) else try js.write(.{ .text = "", .by = "", .ts_ms = 0 });
+        try js.objectField("unread");
+        try js.write(app.othersChat() -| app.chat_seen);
+        try js.endObject();
+    }
+
     /// mcp.Host / UI `leave_session`: keep the current project locally, fresh local history.
     pub fn sessionLeave(app: *App) !void {
         if (app.session == null) return error.NotShared;
@@ -1167,6 +1262,12 @@ pub const App = struct {
         if (app.peers_raw.len > 0) app.gpa.free(app.peers_raw);
         app.peers_raw = &.{};
         app.ui_peers.clearRetainingCapacity();
+        if (app.extra) |*x| x.deinit();
+        app.extra = null;
+        app.extra_rev = std.math.maxInt(u64);
+        app.chat_seen = 0;
+        app.shared_group = null;
+        app.last_link = .none;
     }
 
     /// Register a local media entry (already in `app.project` + store under `local_id`) with the
@@ -1233,6 +1334,20 @@ pub const App = struct {
     /// Per frame while shared: network + presence housekeeping, remote changes, drag release.
     fn pollShared(app: *App) void {
         const s = app.session orelse return;
+        app.closeSharedGroup();
+        {
+            const lk = s.link();
+            if (lk.state != app.last_link) {
+                switch (lk.state) {
+                    .reconnecting => app.sayWarn("Connection to the host lost: reconnecting (your edits are kept)", .{}),
+                    .offline => app.say("Working offline: edits sync when you reconnect", .{}),
+                    .up => if (app.last_link != .none) app.say("Reconnected: {d} queued change(s) syncing", .{lk.pending}),
+                    .none => {},
+                }
+                std.log.info("session: link {s} (pending {d}, reconnects {d})", .{ @tagName(lk.state), lk.pending, lk.reconnects });
+                app.last_link = lk.state;
+            }
+        }
         if (app.shared_drag) |d| if (Io.Timestamp.now(app.io, .awake).nanoseconds - d.last_ns > drag_release_ns) {
             app.releaseDrag();
             app.refreshShared(true) catch |e| std.log.err("shared refresh: {t}", .{e});
@@ -1365,21 +1480,89 @@ pub const App = struct {
             .playhead = st.playhead,
             .playing = st.playing,
             .selection = lp.selected_clips,
+            .editor = @enumFromInt(@intFromEnum(lp.editor)),
+            .view_start = lp.view.start,
+            .view_end = lp.view.end,
+            .view_track = lp.view.track orelse core.project.none,
+            .sel_track = lp.selected_track orelse core.project.none,
+            .focus_clip = lp.focus_clip orelse core.project.none,
+            .ppq = lp.view.ppq,
         }); // collab throttles to 30 Hz
         if (app.peers_raw.len > 0) app.gpa.free(app.peers_raw);
         app.peers_raw = s.peers(app.gpa) catch &.{};
         app.ui_peers.clearRetainingCapacity();
         for (app.peers_raw) |*p| {
             if (std.mem.eql(u8, p.user_id.slice(), app.userId())) continue;
+            const none = core.project.none;
             app.ui_peers.append(app.gpa, .{
                 .id = std.hash.Wyhash.hash(0, p.user_id.slice()),
                 .name = p.name.slice(),
                 .color = p.colour + 1,
-                .cursor = if (p.cursor_track != core.project.none) .{ .track = p.cursor_track, .tick = p.cursor_tick } else null,
+                .cursor = if (p.cursor_track != none) .{ .track = p.cursor_track, .tick = p.cursor_tick } else null,
                 .selected_clips = p.selected(),
+                .selected_track = if (p.sel_track != none) p.sel_track else null,
+                .playhead = p.playhead,
+                .playing = p.playing,
+                .view = if (p.view_end > p.view_start) .{ .start = p.view_start, .end = p.view_end, .track = if (p.view_track != none) p.view_track else null, .ppq = p.ppq } else null,
+                .editor = @enumFromInt(@intFromEnum(p.editor)),
+                .focus_clip = if (p.focus_clip != none) p.focus_clip else null,
             }) catch break;
         }
-        return .{ .peers = app.ui_peers.items, .sharing = true, .ticket = app.ticket };
+        const lk = s.link();
+        app.refreshExtra(s);
+        var others: usize = 0;
+        app.ui_chat.clearRetainingCapacity();
+        if (app.extra) |x| for (x.chat) |m| {
+            const mine = std.mem.eql(u8, m.user_id, app.userId());
+            others += @intFromBool(!mine);
+            app.ui_chat.append(app.gpa, .{ .name = m.name, .color = collab.colourOf(m.user_id) + 1, .mine = mine, .ts_ms = m.ts_ms, .text = m.text }) catch break;
+        };
+        app.ui_media.clearRetainingCapacity();
+        for (app.project.media.items) |m| {
+            if (app.media.get(m.id) != null) continue;
+            const ms = s.mediaStatus(m.id);
+            if (ms.state == .local) continue; // on disk, loading
+            app.ui_media.append(app.gpa, .{ .id = m.id, .state = switch (ms.state) {
+                .fetching => .fetching,
+                .failed => .failed,
+                else => .missing,
+            }, .done = ms.done, .total = ms.total, .retry_ms = ms.retry_ms }) catch break;
+        }
+        return .{
+            .peers = app.ui_peers.items,
+            .sharing = true,
+            .ticket = app.ticket,
+            .link = switch (lk.state) {
+                .none => .none,
+                .up => .up,
+                .reconnecting => .reconnecting,
+                .offline => .offline,
+            },
+            .pending = if (lk.state == .up or lk.state == .none) 0 else lk.pending,
+            .media = app.ui_media.items,
+            .chat = app.ui_chat.items,
+            .notes = if (app.extra) |x| x.notes.text else "",
+            .notes_by = if (app.extra) |x| x.notes.by else "",
+            .unread = @intCast(others -| app.chat_seen),
+        };
+    }
+
+    /// Chat + notes from the document, re-read only when it changed.
+    fn refreshExtra(app: *App, s: *collab.Session) void {
+        const rev = s.revision();
+        if (rev == app.extra_rev and app.extra != null) return;
+        const x = s.extra(app.gpa) catch return;
+        if (app.extra) |*old| old.deinit();
+        app.extra = x;
+        app.extra_rev = rev;
+    }
+
+    fn othersChat(app: *App) usize {
+        var n: usize = 0;
+        if (app.extra) |x| for (x.chat) |m| {
+            n += @intFromBool(!std.mem.eql(u8, m.user_id, app.userId()));
+        };
+        return n;
     }
 
     pub fn sessionStatus(app: *App, s: *Stringify) !void {
@@ -1399,6 +1582,11 @@ pub const App = struct {
         try s.objectField("connection");
         const bc = app.bestConn();
         try s.write(.{ .path = if (bc) |c| @tagName(c.path) else "unknown", .rtt_ms = if (bc) |c| @as(?f64, c.rtt_ms) else null, .summary = app.connSummary() });
+        try s.objectField("link");
+        {
+            const lk = sess.link();
+            try s.write(.{ .state = @tagName(lk.state), .pending = lk.pending, .reconnects = lk.reconnects });
+        }
         try s.objectField("rejected");
         try s.write(sess.rejectedCount());
         try s.objectField("revision");
@@ -1415,14 +1603,14 @@ pub const App = struct {
             const dg = app.diag.find(p.user_id.slice());
             const me = std.mem.eql(u8, p.user_id.slice(), app.userId());
             const ci = if (me) collab.ConnInfo{ .path = .unknown } else sess.connInfo(p.endpoint);
-            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = me, .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .path = @tagName(ci.path), .rtt_ms = if (ci.path == .direct or ci.path == .relay) @as(?f64, ci.rtt_ms) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected() });
+            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = me, .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .path = @tagName(ci.path), .rtt_ms = if (ci.path == .direct or ci.path == .relay) @as(?f64, ci.rtt_ms) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected(), .selected_track = p.sel_track, .editor = @tagName(p.editor), .view_start = p.view_start, .view_end = p.view_end, .view_track = p.view_track, .focus_clip = p.focus_clip, .ppq = p.ppq });
         }
         try s.endArray();
         try s.objectField("media");
         try s.beginArray();
         for (app.project.media.items) |*m| {
             const ms = sess.mediaStatus(m.id);
-            try s.write(.{ .id = m.id, .path = m.path.slice(), .state = @tagName(ms.state), .done = ms.done, .total = ms.total, .loaded = app.media.get(m.id) != null });
+            try s.write(.{ .id = m.id, .path = m.path.slice(), .state = @tagName(ms.state), .done = ms.done, .total = ms.total, .retry_ms = ms.retry_ms, .loaded = app.media.get(m.id) != null });
         }
         try s.endArray();
         try s.endObject();
@@ -1699,6 +1887,13 @@ pub const App = struct {
             },
             .join => |j| try app.startUiLong(.{ .session_join = .{ .ticket = j.ticket } }),
             .leave_session => try app.sessionLeave(),
+            .chat_send => |c| _ = try app.chatSend(c.text),
+            .notes_set => |n| try app.notesSet(n.text),
+            .chat_seen => {
+                if (app.session) |s| app.refreshExtra(s);
+                app.chat_seen = app.othersChat();
+            },
+            .go_offline => |o| try app.sessionOffline(o.on),
             else => unreachable,
         }
     }

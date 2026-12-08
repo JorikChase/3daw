@@ -890,6 +890,71 @@ test "presence: peer cursors, selection outlines, chips in the tree; share and j
     try testing.expectEqual(view.Dialog.none, f.v.dialog);
 }
 
+test "collab polish: playheads, view bands, media waits, follow, chat panel, link chip" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 4);
+    defer f.deinit();
+    const c0 = f.p.tracks.items[1].clips.items[0];
+    const peers = [_]T.Peer{
+        .{ .id = 7, .name = "Ana", .color = 2, .playhead = 8 * tpq, .playing = true, .view = .{ .start = 16 * tpq, .end = 48 * tpq, .track = f.p.tracks.items[2].id, .ppq = 30 }, .selected_track = f.p.tracks.items[0].id },
+    };
+    const waits = [_]T.MediaWait{.{ .id = c0.media, .state = .fetching, .done = 30, .total = 100 }};
+    const chat = [_]T.ChatLine{.{ .name = "Ana", .color = 2, .ts_ms = 1_700_000_000_000, .text = "hi" }};
+    gpa.free(try f.frame(.{}));
+    const before = f.v.n_instances;
+    f.pres = .{ .peers = &peers, .sharing = true, .media = &waits, .chat = &chat, .unread = 1, .link = .reconnecting, .pending = 3 };
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.n_instances > before + 6); // playhead + flag, band, stripes, chat button, badge, link chip
+    try testing.expect(f.v.findNode(.chat_button) != null);
+    try testing.expect(f.v.findNode(.link_chip) != null);
+    // the tree tells what is drawn
+    {
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try f.v.writeTree(&aw.writer, &f.p, .{});
+        const t = aw.written();
+        try testing.expect(std.mem.indexOf(u8, t, "\"playhead\":5644800") != null);
+        try testing.expect(std.mem.indexOf(u8, t, "Reconnecting… · 3 changes queued") != null);
+        try testing.expect(std.mem.indexOf(u8, t, "\"transport.peer.7\"") != null);
+    }
+    // follow: click the avatar → the view takes Ana's zoom and range; scrolling ends it
+    try f.click(.{ .peer = 7 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(?u64, 7), f.v.follow);
+    try testing.expectEqual(@as(f32, 30), f.v.ppq);
+    try testing.expectApproxEqAbs(@as(f32, 16 * 30), f.v.scroll_x, 0.01);
+    try testing.expect(f.v.findNode(.follow_chip) != null);
+    try f.ev(.{ .key = .{ .key = .escape } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(?u64, null), f.v.follow);
+    try f.click(.{ .peer = 7 }, .{});
+    gpa.free(try f.frame(.{}));
+    const L = f.v.layout();
+    try f.ev(.{ .scroll = .{ .x = L.lanes.x + 50, .y = L.arr.y + 20, .dx = 40, .dy = 0 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(?u64, null), f.v.follow);
+    // chat panel: opens alone (not the Join dialog), marks read, Enter sends, Tab → notes
+    try f.click(.chat_button, .{});
+    var r = try f.frame(.{});
+    try testing.expectEqual(view.Dialog.chat, f.v.dialog);
+    try testing.expect(findReq(r, .chat_seen) != null);
+    gpa.free(r);
+    try testing.expect(f.v.findNode(.dialog_join) == null);
+    try f.ev(.{ .text = .{ .text = "Ž-pad next?" } });
+    try f.ev(.{ .key = .{ .key = .enter } });
+    r = try f.frame(.{});
+    try testing.expectEqualStrings("Ž-pad next?", findReq(r, .chat_send).?.chat_send.text);
+    gpa.free(r);
+    try f.ev(.{ .key = .{ .key = .tab } });
+    try f.ev(.{ .text = .{ .text = "Key F" } });
+    try f.ev(.{ .key = .{ .key = .backspace } });
+    try f.ev(.{ .key = .{ .key = .escape } }); // closing saves dirty notes
+    r = try f.frame(.{});
+    defer gpa.free(r);
+    try testing.expectEqualStrings("Key ", findReq(r, .notes_set).?.notes_set.text);
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+}
+
 test "layout at several window sizes: transport at y=0, header column at x=0, panel at the bottom (tree bounds)" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 3);
