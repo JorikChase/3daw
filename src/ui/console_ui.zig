@@ -196,10 +196,15 @@ pub fn clipChrome(v: *const View, e: *draw.Emitter, r: Rect, col: tk.Rgba, sel: 
                 e.rect(.{ .x = r.x, .y = r.y, .w = tw, .h = strip_h - 1 }, tk.withAlpha(col, 40), 0, lc);
             },
         }
+        // the title sits on the clip fill (clip colour into the display well, plus the 3die tag
+        // tint): measured there, at 4.5:1 for micro text. It was checked against surface.inset at
+        // 3:1, so 3die Paper Data's pale clips on white got near-invisible titles (polish-2)
+        const fill = tk.mix(col, l.display_well, 1 - l.clip_tint);
+        const under = if (style == .tag) tk.mix(fill, col, 40.0 / 255.0) else fill;
         const ink = switch (style) {
             .notch, .pill => skin.onColor(col),
-            .inset, .text => tk.mix(col, t.text_primary, 0.35),
-            .tag => skin.legible(t, col, t.surface_inset),
+            .inset, .text => skin.legibleAt(t, tk.mix(col, t.text_primary, 0.35), under, 4.5),
+            .tag => skin.legibleAt(t, col, under, 4.5),
         };
         e.text(.micro, nm, @max(r.x, lc.x) + (if (style == .pill) @as(f32, 6) else 4), r.y + 8.5, ink, nc.intersect(lc));
     }
