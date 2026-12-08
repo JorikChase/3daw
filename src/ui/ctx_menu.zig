@@ -534,7 +534,7 @@ pub fn slotAt(v: *const View, x: f32, y: f32, n: usize) ?usize {
 pub fn pillRect(v: *const View, label: []const u8, k: usize, n: usize) Rect {
     const c = centre(v);
     const a = slotAngle(k, n);
-    const w = @round(v.emitter(&.{}).measure(.xs_medium, label)) + 26;
+    const w = @round(v.emitter(&.{}).measure(.xs_medium, label)) + 38; // check dot + text + arrow
     const r: f32 = if (n > 6) ring_r + 16 else ring_r;
     const px = c[0] + r * @cos(a);
     const py = c[1] + r * @sin(a);
@@ -706,8 +706,9 @@ fn emitRadial(v: *View, e: *draw.Emitter) void {
         const pr = pillRect(v, it.text(), j, n);
         const hot = k == s.hot;
         e.rect(.{ .x = pr.x + 1, .y = pr.y + 2, .w = pr.w, .h = pr.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), pill_h / 2, full);
+        // a 1 pt rounded border under the pill (accent on the hot wedge)
+        e.rect(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, if (hot) t.accent else tk.mix(t.line_divider, t.text_dim, 0.5), pill_h / 2 + 1, full);
         e.rect(pr, if (hot) t.surface_hover else t.surface_raised, pill_h / 2, full);
-        if (hot) e.rect(.{ .x = pr.x + 8, .y = pr.y + pr.h - 2, .w = pr.w - 16, .h = 2 }, t.accent, 1, full);
         if (it.checked) |ch| if (ch) e.rect(.{ .x = pr.x + 8, .y = pr.y + 8, .w = 6, .h = 6 }, t.accent, 3, pr);
         const empty = it.isSub() and countChildren(s, k) == 0;
         e.text(.xs_medium, it.text(), pr.x + 17, pr.y + 15, if (empty) t.text_dim else t.text_primary, pr);
