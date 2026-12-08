@@ -401,3 +401,56 @@ test "areas: dragging a detached window's header back over the main window docks
     var d: [4]av.Detached = undefined;
     try testing.expectEqual(@as(usize, 0), av.detached(&f.v, &d).len);
 }
+
+test "polish: an area's corner handle takes the press at its centre (split by drag)" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    try f.frame();
+    var seen: usize = 0;
+    for (f.v.nodes.items) |n| if (n.target == .area_corner) {
+        seen += 1;
+        const c = [2]f32{ n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2 };
+        const hit = f.v.hitTest(c[0], c[1]);
+        if (hit != .area_corner) std.debug.print("[corner] {any} at {any}: hit {any}\n", .{ n.rect, c, hit });
+        try testing.expect(hit == .area_corner);
+    };
+    try testing.expect(seen >= 2);
+}
+
+test "polish: on a narrow window the workspace tabs shrink instead of covering the transport" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    f.presets();
+    _ = try av.openPreset(&f.v, "arrange_session");
+    _ = try av.openPreset(&f.v, "alien_studio");
+    av.switchTo(&f.v, 0);
+    f.v.resize(1024, 640, 2);
+    try f.frame();
+    const L = f.v.layout();
+    const R = view.transportRects(L);
+    const tabs = av.tabsRect(&f.v, L);
+    try testing.expect(tabs.x >= R.auto.x + R.auto.w);
+    if (L.theme_toggle) try testing.expect(R.theme.x >= R.auto.x + R.auto.w);
+    var shown: usize = 0;
+    for (f.v.nodes.items) |n| if (n.target == .ws_tab) {
+        shown += 1;
+        try testing.expect(n.rect.x >= tabs.x - 0.01 and n.rect.x + n.rect.w <= tabs.x + tabs.w + 0.01);
+    };
+    try testing.expect(shown >= 1);
+    // 1024 pt: the rest sit behind the "+N" chip (fl-pt), whose menu reaches every tab
+    var shown_b: [32]bool = undefined;
+    if (av.shownTabs(&f.v, &shown_b) > 0) {
+        var chip = false;
+        for (f.v.nodes.items) |n| if (n.target == .ws_more) {
+            chip = true;
+            try testing.expect(n.rect.x >= tabs.x - 0.01 and n.rect.x + n.rect.w <= tabs.x + tabs.w + 0.01);
+        };
+        try testing.expect(chip);
+    }
+    // at 1440 every open tab shows (full or shrunk labels), none behind the chip
+    f.v.resize(1440, 900, 2);
+    try f.frame();
+    const m = av.tabsMode(&f.v, f.v.layout());
+    try testing.expect(m == .full or m == .shrink);
+    try testing.expectEqual(@as(usize, 0), av.shownTabs(&f.v, &shown_b));
+}

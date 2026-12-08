@@ -1,6 +1,6 @@
 //! 3DAW entry point (docs/M1_PLAN.md step 3; notes in docs/m1/APP.md).
 //!
-//!   3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats] [--theme ID]
+//!   3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats] [--theme ID] [--size WxH] [--prefs DIR]
 //!   3daw mcp [--url URL]                                stdio bridge to a running instance
 //!
 //! Threads: this (main) thread is the UI thread (Cocoa needs it). It owns the App and runs one
@@ -27,9 +27,11 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
 }
 
 const usage =
-    \\usage: 3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats] [--theme ID]
+    \\usage: 3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats] [--theme ID] [--size WxH] [--prefs DIR]
     \\       --root DIR: where design/tokens.json and fonts live (default: the .app's Resources, else cwd)
     \\       --theme ID: design/themes/<ID>.json (default classic, D77; console, studio-dark, studio-light, …)
+    \\       --size WxH: window size in points (default 1440x900)
+    \\       --prefs DIR: workspaces/prefs folder (default ~/Library/Application Support/3DAW)
     \\       3daw mcp [--url http://127.0.0.1:7480/mcp]
     \\
 ;
@@ -65,6 +67,17 @@ pub fn main(init: std.process.Init) !void {
             opt.headless = true;
         } else if (std.mem.eql(u8, a, "--stats")) {
             opt.stats = true;
+        } else if (std.mem.eql(u8, a, "--prefs") and i + 1 < args.len) {
+            // workspaces / prefs folder (default ~/Library/Application Support/3DAW); test runs
+            // point it elsewhere so they never rewrite the user's saved workspaces
+            i += 1;
+            opt.prefs = args[i];
+        } else if (std.mem.eql(u8, a, "--size") and i + 1 < args.len) {
+            // window size in points, e.g. --size 1024x640 (small/large window checks over MCP)
+            i += 1;
+            var it = std.mem.splitScalar(u8, args[i], 'x');
+            opt.width = std.fmt.parseFloat(f32, it.next() orelse "") catch return error.BadArguments;
+            opt.height = std.fmt.parseFloat(f32, it.next() orelse "") catch return error.BadArguments;
         } else if (std.mem.eql(u8, a, "--theme") and i + 1 < args.len) {
             i += 1;
             opt.theme = args[i];
@@ -92,7 +105,7 @@ fn defaultSession(io: Io, arena: std.mem.Allocator, env: *std.process.Environ.Ma
 
 const session_max_age_s: i64 = 7 * 24 * 3600;
 
-const RunOptions = struct { headless: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "classic" };
+const RunOptions = struct { headless: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "classic", width: f32 = 1440, height: f32 = 900, prefs: ?[]const u8 = null };
 
 fn exists(io: Io, path: []const u8) bool {
     Io.Dir.cwd().access(io, path, .{}) catch return false;
@@ -138,8 +151,8 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
         // D27 workspaces: shipped presets next to tokens.json; tabs/areas saved per user
         const presets = try std.fmt.allocPrint(arena, "{s}/design/presets", .{root});
         const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
-        const prefs: ?[]const u8 = if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Application Support/3DAW", .{h}) else null;
-        if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets, .title = title, .presets_dir = presets, .prefs_dir = prefs, .look = opt.theme })) {
+        const prefs: ?[]const u8 = if (opt.prefs) |pp| pp else if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Application Support/3DAW", .{h}) else null;
+        if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets, .title = title, .presets_dir = presets, .prefs_dir = prefs, .look = opt.theme, .width = opt.width, .height = opt.height })) {
             std.debug.print("3DAW: window open\n", .{});
         } else |e| {
             std.debug.print("3DAW: no window ({t}; run src/ui/fetch-deps.sh?); continuing headless\n", .{e});

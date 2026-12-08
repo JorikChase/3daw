@@ -284,6 +284,8 @@ pub const Layout = struct {
     tabs_w: f32 = 0,
     /// D77: left edge of the workspace tabs (the look toggle sits just left of them); 0 = unknown.
     tabs_x: f32 = 0,
+    /// D77 look toggle shown in the control bar (a very narrow window drops it; ⌘K/MCP keep it).
+    theme_toggle: bool = true,
 
     pub const top_h: f32 = 40;
     pub const ruler_h: f32 = 22;
@@ -406,6 +408,20 @@ pub fn fitPrefix(e: *const draw.Emitter, face: draw.Face, s: []const u8, max_w: 
 /// tempo was vertical only; now either gesture works on each.
 pub fn dragDelta(x0: f32, y0: f32, x: f32, y: f32) f32 {
     return (x - x0) + (y0 - y);
+}
+
+/// Text colour that reads on `bg`: text.primary on dark fills, text.on.accent (else near
+/// black) on light ones. WCAG relative luminance 0.18 is where black and white text tie.
+pub fn inkOn(t: *const tk.Tokens, bg: tk.Rgba) tk.Rgba {
+    const lin = struct {
+        fn f(c: tk.Rgba, sh: u5) f32 {
+            const v = @as(f32, @floatFromInt((c >> sh) & 0xff)) / 255;
+            return if (v <= 0.03928) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
+        }
+    }.f;
+    const y = 0.2126 * lin(bg, 0) + 0.7152 * lin(bg, 8) + 0.0722 * lin(bg, 16);
+    if (y <= 0.18) return t.text_primary;
+    return if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(14, 14, 14, 255);
 }
 
 pub const HeaderParts = struct { row: Rect, name: Rect, mute: Rect, solo: Rect, arm: Rect, gain: Rect, pan: Rect, meter: Rect };
@@ -788,9 +804,22 @@ pub const View = struct {
     }
 
     pub fn resize(v: *View, w: f32, h: f32, scale: f32) void {
+        const shrank = h < v.h;
         v.w = w;
         v.h = h;
         v.scale = scale;
+        if (shrank) v.fitSizes();
+    }
+
+    /// Bottom-area heights that came from elsewhere (a workspace restored from workspaces.zon,
+    /// a tab switch, a taller window) are fitted to this window: the main area keeps at least
+    /// 120 pt or 22 % of the height. A live drag may still go up to the ruler (M5). Polish
+    /// pass: a 570 pt device area saved in a tall window left 29 pt of arrangement at 640.
+    pub fn fitSizes(v: *View) void {
+        const most = @max(Layout.panel_title_h, v.h - Layout.top_h - Layout.ruler_h - @max(120, @round(v.h * 0.22)));
+        for (&v.bottom_h) |*b| if (b.*) |x| if (x > most) {
+            b.* = most;
+        };
     }
 
     /// Queue an input event (OS or MCP). File-drop paths are copied.
@@ -1861,8 +1890,10 @@ pub const View = struct {
         v.node(.loop_toggle, R.loop, full);
         v.button(e, R.auto, "AUTO", s.auto_record, t.state_record, full); // M3: automation record
         v.node(.auto_record, R.auto, full);
-        v.button(e, R.theme, "Console", false, t.accent, full); // D77: switch to the Console look
-        v.node(.theme_toggle, R.theme, full);
+        if (L.theme_toggle) {
+            v.button(e, R.theme, "Console", false, t.accent, full); // D77: switch to the Console look
+            v.node(.theme_toggle, R.theme, full);
+        }
         // position + tempo
         var buf: [48]u8 = undefined;
         const b = core.time.toBbs(s.playhead, p.beats_per_bar);
@@ -1880,9 +1911,9 @@ pub const View = struct {
             // UX audit F10: on a narrow window the label ran under Share/Join; it now stops
             // before them (and before the status message when one shows)
             const vx = R.auto.x + R.auto.w + 12;
-            var end = presence.shareRect(L).x - 8;
+            var end = @min(presence.shareRect(L).x, R.theme.x) - 8; // and before the look toggle (polish)
             if (s.message.len > 0 and statusRect(L).w > 40) end = @min(end, statusRect(L).x - 8);
-            textFit(e, .xs_medium, vm, vx, 25, t.text_secondary, end - vx, full);
+            if (end - vx >= 24) textFit(e, .xs_medium, vm, vx, 25, t.text_secondary, end - vx, full);
         }
         if (s.message.len > 0 and !v.statusInBar()) {
             const mr = statusRect(L);
@@ -2045,10 +2076,14 @@ pub const View = struct {
             // gain fader
             const gu = std.math.clamp((tr.gain_db - gain_min) / (gain_max - gain_min), 0, 1);
             e.rect(H.gain, t.surface_inset, t.radius_sm, clip);
-            e.rect(.{ .x = H.gain.x, .y = H.gain.y, .w = H.gain.w * gu, .h = H.gain.h }, tk.withAlpha(t.text_dim, 200), t.radius_sm, clip);
+            const fill = tk.withAlpha(t.text_dim, 200);
+            e.rect(.{ .x = H.gain.x, .y = H.gain.y, .w = H.gain.w * gu, .h = H.gain.h }, fill, t.radius_sm, clip);
             var buf: [24]u8 = undefined;
             const gs = std.fmt.bufPrint(&buf, "{d:.1} dB", .{tr.gain_db}) catch "";
-            e.text(.micro, gs, H.gain.x + 4, H.gain.y + 10.5, t.text_primary, H.gain.intersect(clip));
+            // the readout sits on the fill once the fill passes it: then it needs the ink that
+            // reads on the fill (a light text.dim, as in Alien Studio, made white text vanish)
+            const on_fill = H.gain.w * gu >= 4 + e.measure(.micro, gs);
+            e.text(.micro, gs, H.gain.x + 4, H.gain.y + 10.5, if (on_fill) inkOn(t, tk.mix(t.surface_inset, t.text_dim, 200.0 / 255.0)) else t.text_primary, H.gain.intersect(clip));
             v.node(.{ .gain = tr.id }, H.gain, clip);
             // pan
             e.rect(H.pan, t.surface_inset, t.radius_sm, clip);
@@ -2327,7 +2362,7 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "transport.record", .parent = "transport", .role = "toggle", .name = "Record", .rect = R.record, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.recording}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.auto_record", .parent = "transport", .role = "toggle", .name = "Automation record", .rect = R.auto, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.auto_record}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.loop", .parent = "transport", .role = "toggle", .name = "Loop", .rect = R.loop, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.loop_on}), .actions = "[\"click\"]" });
-        try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = true, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.isConsole(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = L.theme_toggle, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.isConsole(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
         const bbs = core.time.toBbs(s.playhead, p.beats_per_bar);
         try put(w, &first, filter, .{ .id = "transport.position", .parent = "transport", .role = "textfield", .name = "Position", .rect = R.position, .visible = true, .value = try F(&b2, "{{\"current\":{d},\"unit\":\"tick\",\"display\":\"{d}.{d}.{d}\"}}", .{ s.playhead, bbs.bar, bbs.beat, bbs.six }) });
         try put(w, &first, filter, .{ .id = "transport.tempo", .parent = "transport", .role = "slider", .name = "Tempo", .rect = R.tempo, .visible = true, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":20,\"max\":999,\"unit\":\"bpm\"}}", .{p.tempo_bpm}), .actions = "[\"drag\"]" });

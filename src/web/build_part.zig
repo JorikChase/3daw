@@ -62,6 +62,37 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("design/themes"), .install_dir = .{ .custom = "web" }, .install_subdir = "design/themes" }).step);
     step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("design/presets"), .install_dir = .{ .custom = "web" }, .install_subdir = "design/presets" }).step);
     step.dependOn(&b.addInstallFileWithDir(b.path("design/tokens.json"), .{ .custom = "web/design" }, "tokens.json").step);
+    // The browser has no directory listing: a `.index` file (one name per line) lets the theme
+    // picker and the workspace library find the shipped files (theme.Store.list, areas_view).
+    const wf = b.addWriteFiles();
+    for ([_][]const u8{ "design/themes", "design/presets" }) |d| {
+        const idx = wf.add(b.fmt("{s}/.index", .{d}), listing(b, d));
+        step.dependOn(&b.addInstallFileWithDir(idx, .{ .custom = b.fmt("web/{s}", .{d}) }, ".index").step);
+    }
     for ([_][]const u8{ "Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-LICENSE.txt" }) |f|
         step.dependOn(&b.addInstallFileWithDir(b.path(b.fmt("src/ui/deps/fonts/{s}", .{f})), .{ .custom = "web/fonts" }, f).step);
+}
+
+/// File names in `rel` (not starting with '.'), sorted, one per line.
+fn listing(b: *std.Build, rel: []const u8) []const u8 {
+    const io = b.graph.io;
+    var names: std.ArrayList([]const u8) = .empty;
+    var dir = std.Io.Dir.cwd().openDir(io, b.pathFromRoot(rel), .{ .iterate = true }) catch return "";
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| {
+        if (e.kind != .file or e.name.len == 0 or e.name[0] == '.') continue;
+        names.append(b.allocator, b.dupe(e.name)) catch return "";
+    }
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.lt);
+    var out: std.ArrayList(u8) = .empty;
+    for (names.items) |n| {
+        out.appendSlice(b.allocator, n) catch {};
+        out.append(b.allocator, '\n') catch {};
+    }
+    return out.items;
 }

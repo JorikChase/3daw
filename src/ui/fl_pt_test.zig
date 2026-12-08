@@ -324,9 +324,13 @@ test "workspace tabs that do not fit sit behind a +N chip; its menu switches tab
     av.openShipped(&f.v);
     try f.frame();
     try testing.expect(f.v.ws.list.items.len >= 4);
+    // 1440 pt fits every shipped preset with shrunk labels (polish pass: shrink first);
+    // at 1024 pt the rest go behind the chip
+    f.v.resize(1024, 640, 2);
+    try f.frame();
     var shown: [32]bool = undefined;
     const hidden = av.shownTabs(&f.v, &shown);
-    try testing.expect(hidden > 0); // 1440 pt is too narrow for every shipped preset
+    try testing.expect(hidden > 0);
     try testing.expect(shown[f.v.ws.active]);
     try f.click(.ws_more, .{});
     try testing.expect(f.v.ws.menu.open);

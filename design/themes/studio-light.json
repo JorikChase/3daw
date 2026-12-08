@@ -5,6 +5,9 @@
     "extends": "base",
     "variant": "light",
     "version": 1,
-    "about": "design/tokens.json light on the theme system (D29)."
+    "about": "design/tokens.json light on the theme system (D29). Display wells (spectra, curves, meters) stay dark: every tool neon is drawn on them, and on a light well they fell to 1.0-2.8:1 (polish pass)."
+  },
+  "color": {
+    "display.well": "#1c1d20"
   }
 }

@@ -353,7 +353,9 @@ pub fn drawEditTools(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16,
         v.node(.{ .edit_mode_chip = @intCast(k) }, br, r);
         x += 62;
     }
-    if (sel_name.len > 0) e.text(.micro, sel_name, x + 2, y + 12.5, t.text_secondary, r);
+    // the selected track's name gets the 110 pt slot before the grid label; a long one ran into
+    // "Grid 1/4" (polish pass)
+    if (sel_name.len > 0) vw.textFit(e, .micro, sel_name, x + 2, y + 12.5, t.text_secondary, 100, r);
     x += 110;
     var gb: [32]u8 = undefined;
     const gt = zoom.gridTicks(v.ppq, @max(1, p.beats_per_bar));

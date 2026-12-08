@@ -258,8 +258,9 @@ pub fn layoutFrom(v: *const View, s: *const at.Solution) Layout {
     const main: Rect = if (st.arr != nil and s.shown[st.arr]) content(v, s, st.arr) else .{};
     const panel: Rect = if (st.detail != nil and s.shown[st.detail]) content(v, s, st.detail) else .{};
     var L = Layout.fromAreas(v.w, v.h, top, main, panel, v.header_w, v.trackHDefault());
-    L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidth(v) + 8 else 0;
+    L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidthIn(v, L) + 8 else 0;
     if (top.h > 0) L.tabs_x = tabsRect(v, L).x; // D77: the look toggle goes left of the tabs
+    L.theme_toggle = top.h > 0 and tabsMode(v, L) != .no_toggle;
     return L;
 }
 
@@ -414,6 +415,7 @@ pub fn restoreSizes(v: *View, w: *Ws) void {
     v.bottom = w.sizes.bottom;
     v.ws.last_bottom = v.bottom;
     v.edit_default = w.sizes.edit_default;
+    v.fitSizes();
 }
 
 /// First time a preset's tab shows: its sizes (detail height, track height …) become the view's.
@@ -571,7 +573,14 @@ extern fn readdir(d: *DIR) ?*Dirent;
 fn listZon(a: std.mem.Allocator, dir: []const u8) !std.ArrayList([]const u8) {
     var out: std.ArrayList([]const u8) = .empty;
     const dz = try a.dupeZ(u8, dir);
-    const d = opendir(dz.ptr) orelse return error.FileNotFound;
+    const d = opendir(dz.ptr) orelse {
+        // no directory listing (the web build): `<dir>/.index`, one file name per line
+        const idx = try std.fmt.allocPrint(a, "{s}/.index", .{dir});
+        const src = readFileZ(a, idx) catch return error.FileNotFound;
+        var lines = std.mem.tokenizeAny(u8, src, "\r\n");
+        while (lines.next()) |name| if (std.mem.endsWith(u8, name, ".zon") and name[0] != '.') try out.append(a, name);
+        return out;
+    };
     defer _ = closedir(d);
     while (readdir(d)) |e| {
         const name = e.d_name[0..e.d_namlen];
@@ -745,6 +754,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.detail = nil;
     v.ws.arr = nil;
     v.ws.bar = nil;
+    v.fitSizes(); // saved in another window size (polish pass)
     sync(v);
     return true;
 }
@@ -1238,47 +1248,115 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
 
 /// Workspace tabs in the control bar (Blender: tabs on top), left of Share/Join.
 pub fn tabsRect(v: *const View, L: Layout) Rect {
-    const w = tabsWidth(v);
-    const right = L.top.x + L.top.w - 392 - 12 - 70 + 40;
-    return .{ .x = right - w, .y = L.top.y + @round((L.top.h - 20) / 2), .w = w, .h = 20 };
+    const pl = plan(v, tabsRoom(L.top));
+    const w = planWidth(&pl);
+    return .{ .x = tabsRight(L.top) - w, .y = L.top.y + @round((L.top.h - 20) / 2), .w = w, .h = 20 };
 }
 
-fn tabW(v: *const View, label: []const u8) f32 {
+fn tabsRight(top: Rect) f32 {
+    return top.x + top.w - 392 - 12 - 70 + 40;
+}
+
+/// How the control bar holds the workspace tabs and the D77 look toggle when room runs out
+/// (polish pass; below ~1300 pt the tabs used to slide over the position and tempo fields):
+/// full labels → every tab shrunk (labels cut with "…") → the active tab plus the others that
+/// still fit, the rest behind a "+N" chip that opens the workspace menu (fl-pt) → also the
+/// look toggle gives way (it stays in ⌘K and MCP, D77).
+pub const TabsMode = enum { full, shrink, overflow, no_toggle };
+const tab_min: f32 = 56;
+pub const more_w: f32 = 30;
+/// The "+" (save as user preset) button and its gap.
+const add_w: f32 = 20;
+const max_tabs = 32;
+
+pub const Plan = struct {
+    mode: TabsMode = .full,
+    /// Width per tab (index = tab), 0 = behind the "+N" chip.
+    w: [max_tabs]f32 = @splat(0),
+    n: usize = 0,
+    hidden: usize = 0,
+    /// The "+" save button shows (the last stage drops it: the "+N" menu has the same item).
+    add: bool = true,
+};
+
+/// Room between the transport cluster and the tabs' right edge (look toggle + tabs + chips).
+fn tabsRoom(top: Rect) f32 {
+    return tabsRight(top) - (top.x + 464 + 46 + 8); // right of AUTO (view.transportRects)
+}
+
+fn tabNatural(v: *const View, label: []const u8) f32 {
     return @round(v.emitter(&.{}).measure(.xs_medium, label)) + 16;
 }
 
-pub const more_w: f32 = 30;
-
-/// Which tabs fit in the control bar (the active one always; the rest in order while there is
-/// room left of Share/Join and right of the view label + look toggle). The others sit behind a
-/// "+N" chip that opens the workspace menu.
-pub fn shownTabs(v: *const View, out: []bool) usize {
-    const n = @min(out.len, v.ws.list.items.len);
-    const avail = @max(120, (v.w - 434) - 708 - 22);
-    var used: f32 = tabW(v, cur(v).label.slice()) + 2;
-    var hidden: usize = 0;
-    for (0..n) |k| {
-        out[k] = k == v.ws.active;
-        if (k == v.ws.active) continue;
-        const tw = tabW(v, v.ws.list.items[k].label.slice()) + 2;
-        const need = used + tw + (if (hidden > 0 or k + 1 < n) more_w + 2 else 0);
-        if (hidden == 0 and need <= avail) {
-            out[k] = true;
-            used += tw;
-        } else hidden += 1;
+pub fn plan(v: *const View, room: f32) Plan {
+    var p: Plan = .{ .n = @min(v.ws.list.items.len, max_tabs) };
+    if (p.n == 0) return p;
+    const n: f32 = @floatFromInt(p.n);
+    const tog = vw.theme_toggle_w + 6;
+    var nat: [max_tabs]f32 = undefined;
+    var sum: f32 = 0;
+    for (0..p.n) |k| {
+        nat[k] = tabNatural(v, v.ws.list.items[k].label.slice());
+        sum += nat[k];
     }
-    return hidden;
+    if (sum + 2 * n + add_w + tog <= room) {
+        p.mode = .full;
+        for (0..p.n) |k| p.w[k] = nat[k];
+        return p;
+    }
+    if (n * (tab_min + 2) + add_w + tog <= room) {
+        p.mode = .shrink;
+        const avail = room - tog - add_w - 2 * n;
+        for (0..p.n) |k| p.w[k] = @max(tab_min, @floor(nat[k] * avail / sum));
+        return p;
+    }
+    // overflow: the active tab first, then the others in order while they fit
+    p.mode = .overflow;
+    var budget = room - tog - add_w - (more_w + 2);
+    if (budget < tab_min + 2) {
+        p.mode = .no_toggle;
+        p.add = false;
+        budget += tog + add_w;
+    }
+    const act = @min(v.ws.active, p.n - 1);
+    p.w[act] = std.math.clamp(budget - 2, 36, nat[act]);
+    var used = p.w[act] + 2;
+    for (0..p.n) |k| {
+        if (k == act) continue;
+        const wk = @min(nat[k], @max(tab_min, budget - used - 2));
+        if (p.hidden == 0 and wk >= tab_min and used + wk + 2 <= budget) {
+            p.w[k] = wk;
+            used += wk + 2;
+        } else p.hidden += 1;
+    }
+    return p;
 }
 
-pub fn tabsWidth(v: *const View) f32 {
-    var shown: [32]bool = undefined;
-    const hidden = shownTabs(v, &shown);
+fn planWidth(p: *const Plan) f32 {
     var w: f32 = 0;
-    for (v.ws.list.items, 0..) |ws, k| if (k < shown.len and shown[k]) {
-        w += tabW(v, ws.label.slice()) + 2;
+    for (p.w[0..p.n]) |x| if (x > 0) {
+        w += x + 2;
     };
-    if (hidden > 0) w += more_w + 2;
-    return w + 20;
+    if (p.hidden > 0) w += more_w + 2;
+    return w + (if (p.add) add_w else 0);
+}
+
+pub fn tabsMode(v: *const View, L: Layout) TabsMode {
+    return plan(v, tabsRoom(L.top)).mode;
+}
+
+/// Which tabs show in a control bar as wide as the window (`out[k]`); returns how many sit
+/// behind the "+N" chip.
+pub fn shownTabs(v: *const View, out: []bool) usize {
+    const p = plan(v, tabsRoom(.{ .w = v.w }));
+    for (out, 0..) |*o, k| o.* = k < p.n and p.w[k] > 0;
+    return p.hidden;
+}
+
+/// Width of the tab strip in this layout.
+pub fn tabsWidthIn(v: *const View, L: Layout) f32 {
+    const p = plan(v, tabsRoom(L.top));
+    return planWidth(&p);
 }
 
 /// The workspace menu (the "+N" chip): every open tab, then save/reset.
@@ -1295,11 +1373,11 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
     const tok = &v.tok;
     const r = tabsRect(v, L);
     var x = r.x;
-    var shown: [32]bool = undefined;
-    const hidden = shownTabs(v, &shown);
+    const pl = plan(v, tabsRoom(L.top));
+    const hidden = pl.hidden;
     for (v.ws.list.items, 0..) |w, k| {
-        if (k >= shown.len or !shown[k]) continue;
-        const tw = tabW(v, w.label.slice());
+        const tw = if (k < pl.n) pl.w[k] else 0;
+        if (tw <= 0) continue;
         const tr = Rect{ .x = x, .y = r.y, .w = tw, .h = r.h };
         const on = k == v.ws.active;
         if (tok.look.skinned()) { // D76 Console: workspace tabs as notch tabs, active one lit
@@ -1312,11 +1390,11 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
                 st.stroke = 1;
                 prim.shape(e, tr, tk.withAlpha(c, 110), st, tr);
             }
-            e.text(.xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) @import("skin.zig").onColor(c) else tok.text_secondary, tr);
+            vw.textFit(e, .xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) @import("skin.zig").onColor(c) else tok.text_secondary, tr.w - 12, tr);
         } else {
             e.rect(tr, if (on) tok.surface_hover else tok.surface_inset, tok.radius_sm, tr);
             if (on) e.rect(.{ .x = tr.x + 4, .y = tr.y + tr.h - 2, .w = tr.w - 8, .h = 2 }, tok.accent, 0, tr);
-            e.text(.xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) tok.text_primary else tok.text_secondary, tr);
+            vw.textFit(e, .xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) tok.text_primary else tok.text_secondary, tr.w - 12, tr);
         }
         v.node(.{ .ws_tab = @intCast(k) }, tr, tr);
         x += tw + 2;
@@ -1328,9 +1406,11 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
         v.node(.ws_more, mr, mr);
         x += more_w + 2;
     }
-    const ar = Rect{ .x = x, .y = r.y, .w = 18, .h = r.h };
-    v.button(e, ar, "+", false, tok.accent, ar);
-    v.node(.ws_add, ar, ar);
+    if (pl.add) {
+        const ar = Rect{ .x = x, .y = r.y, .w = 18, .h = r.h };
+        v.button(e, ar, "+", false, tok.accent, ar);
+        v.node(.ws_add, ar, ar);
+    }
 }
 
 /// The area / workspace menu (an overlay list; Esc or a click outside closes it).
@@ -2030,11 +2110,11 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var xb: [160]u8 = undefined;
     try put(w, first, filter, .{ .id = "workspace", .parent = "app", .role = "tablist", .name = "Workspaces", .rect = if (L.top.h > 0) tabsRect(v, L) else .{}, .visible = L.top.h > 0, .value = try F(&vb, "{{\"active\":\"{s}\",\"label\":\"{s}\"}}", .{ cur(v).id.slice(), cur(v).label.slice() }) });
     var x = tabsRect(v, L).x;
-    var shown: [32]bool = undefined;
-    const hidden = shownTabs(v, &shown);
+    const pl = plan(v, tabsRoom(L.top));
+    const hidden = pl.hidden;
     for (v.ws.list.items, 0..) |ws, k| {
-        const vis = k < shown.len and shown[k];
-        const tw = tabW(v, ws.label.slice());
+        const tw = if (k < pl.n) pl.w[k] else 0; // 0 = behind the "+N" chip
+        const vis = tw > 0;
         try put(w, first, filter, .{ .id = try F(&idb, "workspace.tab.{s}", .{ws.id.slice()}), .parent = "workspace", .role = "tab", .name = ws.label.slice(), .rect = if (vis) .{ .x = x, .y = tabsRect(v, L).y, .w = tw, .h = 20 } else .{}, .visible = L.top.h > 0 and vis, .extra = try F(&xb, ",\"selected\":{},\"user\":{}", .{ k == v.ws.active, ws.user }), .actions = "[\"click\"]" });
         if (vis) x += tw + 2;
     }
@@ -2042,7 +2122,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         try put(w, first, filter, .{ .id = "workspace.more", .parent = "workspace", .role = "button", .name = "More workspaces", .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = more_w, .h = 20 }, .visible = L.top.h > 0, .value = try F(&vb, "{{\"hidden\":{d}}}", .{hidden}), .actions = "[\"click\"]" });
         x += more_w + 2;
     }
-    try put(w, first, filter, .{ .id = "workspace.add", .parent = "workspace", .role = "button", .name = "Save workspace as user preset", .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = 18, .h = 20 }, .visible = L.top.h > 0, .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = "workspace.add", .parent = "workspace", .role = "button", .name = "Save workspace as user preset", .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = 18, .h = 20 }, .visible = L.top.h > 0 and pl.add, .actions = "[\"click\"]" });
     for (t.nodes[0..t.n_nodes], 0..) |*n, ii| {
         const i: u16 = @intCast(ii);
         if (!n.live) continue;

@@ -51,8 +51,10 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     v.node(.loop_toggle, R.loop, full);
     skin.key(e, t, R.auto, "Auto", s.auto_record, t.state_record, full);
     v.node(.auto_record, R.auto, full);
-    skin.key(e, t, R.theme, "Console", l.isConsole(), cyan, full); // D77: lit = Console; click → Classic
-    v.node(.theme_toggle, R.theme, full);
+    if (L.theme_toggle) {
+        skin.key(e, t, R.theme, "Console", l.isConsole(), cyan, full); // D77: lit = Console; click → Classic
+        v.node(.theme_toggle, R.theme, full);
+    }
     // 7-segment position and tempo (labels above in micro caps)
     var buf: [48]u8 = undefined;
     const b = core.time.toBbs(s.playhead, p.beats_per_bar);
@@ -67,6 +69,10 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     v.node(.tempo, R.tempo, full);
     // view mode, status line
     var vb: [48]u8 = undefined;
+    // view label / 3die status line: both stop before the look toggle and workspace tabs (polish
+    // pass: on a narrow window they ran under them)
+    const vx = R.auto.x + R.auto.w + 12;
+    const vend = @min(@import("presence_ui.zig").shareRect(L).x, R.theme.x) - 8;
     if (l.isDie() and l.die.status) { // D79 3die: a status line of live counters (iori.me HUD)
         var clips: usize = 0;
         for (p.tracks.items) |tr| clips += tr.clips.items.len;
@@ -79,11 +85,10 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
             .{ .key = "CLIPS", .val = std.fmt.bufPrint(&b2, "{d:0>3}", .{clips}) catch "" },
             .{ .key = "CPU", .val = std.fmt.bufPrint(&b3, "{d:0>2}%", .{@as(u32, @intFromFloat(std.math.clamp(s.cpu * 100, 0, 999)))}) catch "" },
         };
-        const sx = R.auto.x + R.auto.w + 12;
-        _ = @import("die.zig").statusLine(e, t, sx, R.auto.y + 16, &stats, cyan, .{ .x = sx, .y = top.y, .w = @max(0, R.theme.x - 10 - sx), .h = top.h });
+        if (vend - vx >= 24) _ = @import("die.zig").statusLine(e, t, vx, R.auto.y + 16, &stats, cyan, .{ .x = vx, .y = top.y, .w = @max(0, vend - vx), .h = top.h });
     } else {
         const vm = std.fmt.bufPrint(&buf, "VIEW {s} (V)", .{skin.caps(t, &vb, vw.modeLabelPub(p.view_mode))}) catch "";
-        e.text(.micro, vm, R.auto.x + R.auto.w + 12, R.auto.y + 16, t.text_secondary, full);
+        if (vend - vx >= 24) vw.textFit(e, .micro, vm, vx, R.auto.y + 16, t.text_secondary, vend - vx, full);
     }
     if (s.message.len > 0 and !v.statusInBar()) {
         const mr = vw.statusRect(L);
@@ -123,7 +128,10 @@ pub fn header(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: u
     v.node(.{ .track_header = tr.id }, hr, clip);
     prim.shape(e, .{ .x = plate.x, .y = plate.y, .w = 4, .h = plate.h }, col, .{ .glow = if (sel) l.glowOf(3) else 0 }, clip);
     var nb: [64]u8 = undefined;
-    e.text(.sm, skin.caps(t, &nb, tr.name.slice()), H.name.x, H.name.y + 12, skin.legible(t, col, l.track_plate), H.name.intersect(clip));
+    // the skinned plate (Console, Field, Terminal, …) keeps the Classic rule: the name ends with
+    // an ellipsis before the first title-row chip instead of running under it (polish pass)
+    const name_w = @max(0, @import("mixer_ui.zig").nameRight(tr.role, row, L.headers.w) - H.name.x);
+    vw.textFit(e, .sm, skin.caps(t, &nb, tr.name.slice()), H.name.x, H.name.y + 12, skin.legible(t, col, l.track_plate), name_w, H.name.intersect(clip));
     v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
     v.node(.{ .mute = tr.id }, H.mute, clip);
     v.button(e, H.solo, "S", tr.solo, t.modulation, clip);

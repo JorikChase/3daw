@@ -2987,3 +2987,20 @@ test "UX audit F13: a press on an FX bar never changes the value; a vertical dra
     gpa.free(try f.frame(.{}));
     try testing.expect(f.p.tracks.items[0].devices.items[0].fx[core.fx.comp.threshold] > -18);
 }
+
+test "polish: a device-area height saved in a tall window is fitted to a smaller one" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    f.v.bottom_h[0] = 570; // as workspaces.zon restores it
+    f.v.resize(1024, 640, 2);
+    gpa.free(try f.frame(.{}));
+    const L = f.v.layout();
+    try testing.expect(L.arr.h >= 120);
+    try testing.expect(L.panel.h >= 194); // still a usable device area
+    // a live drag may still take the area up to the ruler (M5)
+    const c = f.centre(.{ .divider = .bottom });
+    try drag(&f, .{ 600, c[1] }, .{ 600, 0 }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 0), f.v.layout().arr.h);
+}

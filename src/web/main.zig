@@ -210,6 +210,10 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
     app.view.shape_eval = .{ .call = shapeEval };
     app.view.shaper_scope = .{ .read = shaperScope };
     app.view.palette_provider = .{ .query_scoped = palQuery, .revision = palRevision };
+    // D27 workspaces: the shipped presets (design/presets, found through its .index) become
+    // tabs, and tabs/sizes saved under prefs/ live in localStorage. Before this only the
+    // built-in 3DAW Default existed on the web (polish pass).
+    ui.view.av.startup(&app.view, "design/presets", "prefs");
     setClear();
     try app.eng.transport(.{ .set_loop = app.loop });
     try publish(true);
@@ -304,6 +308,9 @@ export fn web_frame() u32 {
 fn frame() !void {
     freeRetired();
     syncSummaries();
+    // tabs, active workspace and sizes to prefs/workspaces.zon (localStorage), at most once a
+    // second, as the desktop does: a reload used to fall back to 3DAW Default (polish pass)
+    ui.view.av.autosave(&app.view, false);
     if (app.themes.poll(false)) |t| app.view.setTokens(t);
     if (app.view.theme_gen != app.theme_gen) setClear();
     const status = uiStatus();
@@ -923,6 +930,10 @@ const pal_devices = [_]struct { core.project.DeviceKind, []const u8, []const u8 
     .{ .width, "Stereo Width", "stereo field and balance" },
 };
 const track_key_base: u64 = 1 << 32;
+/// ⌘K "Look: <name>" rows (every theme in design/themes, as on the desktop).
+const look_key_base: u64 = 1 << 40;
+var pal_looks: [32]ui.look.Name = undefined;
+var n_pal_looks: usize = 0;
 
 fn palScore(q: []const u8, title: []const u8) ?f32 {
     if (q.len == 0) return 0.1;
@@ -939,6 +950,20 @@ fn palQuery(_: ?*anyopaque, text: []const u8, scope: T.PaletteScope, sink: *cons
         const words = if (a[0] == .set_tempo and std.ascii.startsWithIgnoreCase(text, "tempo")) "tempo" else text;
         if (palScore(words, a[1])) |sc| sink.add(.{ .section = .action, .key = @intFromEnum(a[0]), .title = a[1], .detail = a[2], .score = sc });
     };
+    if (scope == .all or scope == .actions) {
+        var buf: [32]ui.theme.Store.Entry = undefined;
+        var tb: [80]u8 = undefined;
+        n_pal_looks = 0;
+        for (app.themes.list(&buf)) |e| {
+            const title = std.fmt.bufPrint(&tb, "Look: {s}", .{e.name.slice()}) catch continue;
+            const sc = palScore(text, title) orelse continue;
+            pal_looks[n_pal_looks] = e.id;
+            const current = std.mem.eql(u8, e.id.slice(), app.view.tok.look.id.slice());
+            sink.add(.{ .section = .action, .key = look_key_base + n_pal_looks, .title = title, .detail = if (current) "current look" else "switch the whole UI", .score = sc });
+            n_pal_looks += 1;
+            if (n_pal_looks == pal_looks.len) break;
+        }
+    }
     if (scope == .all or scope == .devices) for (pal_devices) |d| {
         if (palScore(text, d[1])) |sc| sink.add(.{ .section = .device, .key = @intFromEnum(d[0]) + 1, .title = d[1], .detail = d[2], .score = sc + 0.5 });
     };
@@ -970,7 +995,9 @@ fn palRun(sec: T.PaletteSection, key: u64, track: ?core.Id) anyerror!void {
             app.view.sel_track = t;
         },
         .track => _ = app.view.revealTrack(&app.project, @intCast(key - track_key_base)),
-        .action => switch (@as(PalAction, @enumFromInt(key))) {
+        .action => if (key >= look_key_base and key < look_key_base + n_pal_looks) {
+            try handle(.{ .set_look = .{ .id = pal_looks[@intCast(key - look_key_base)].slice() } });
+        } else switch (@as(PalAction, @enumFromInt(key))) {
             .play => try app.eng.transport(.play),
             .stop => try app.eng.transport(.stop),
             .toggle_loop => try transport(.toggle_loop),

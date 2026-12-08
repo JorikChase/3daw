@@ -251,7 +251,10 @@ fn browser(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16
                 const dw = e.measure(.micro, it.detail);
                 const dx = @max(tend, rr.x + rr.w - dw - 10);
                 const dclip = Rect{ .x = tend, .y = rr.y, .w = @max(0, rr.x + rr.w - 10 - tend), .h = rr.h };
-                if (dclip.w > 24) e.text(.micro, it.detail, dx, rr.y + rh / 2 + 3, t.text_dim, dclip.intersect(body));
+                // a detail longer than the room is cut with an ellipsis (it was cut mid-word)
+                if (dclip.w > 24) {
+                    if (dw <= dclip.w) e.text(.micro, it.detail, dx, rr.y + rh / 2 + 3, t.text_dim, dclip.intersect(body)) else vw.textFit(e, .micro, it.detail, tend, rr.y + rh / 2 + 3, t.text_dim, dclip.w, dclip.intersect(body));
+                }
             }
             v.node(.{ .browser_row = k }, rr, body);
         } else {
@@ -492,7 +495,7 @@ fn session(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) 
         if (x > body.x + body.w - session_scene) break;
         const col = Rect{ .x = x, .y = top, .w = sw, .h = body.h - 8 };
         e.rect(.{ .x = x, .y = top, .w = sw, .h = 18 }, tk.mix(tk.fromRgb24(tr.color), t.surface_raised, 0.6), 0, col);
-        e.text(.micro, tr.name.slice(), x + 6, top + 12.5, t.text_primary, .{ .x = x, .y = top, .w = sw - 4, .h = 18 });
+        vw.textFit(e, .micro, tr.name.slice(), x + 6, top + 12.5, t.text_primary, sw - 10, .{ .x = x, .y = top, .w = sw - 4, .h = 18 });
         var y = top + 22;
         var sl: u32 = 0;
         while (y + sh < body.y + body.h - 4 and sl < 64) : (sl += 1) {
@@ -538,7 +541,7 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         }
         e.rect(col, t.surface_raised, 0, body);
         e.rect(.{ .x = x, .y = col.y, .w = sw, .h = 3 }, tk.fromRgb24(tr.color), 0, col);
-        e.text(.micro, tr.name.slice(), x + 6, col.y + 16, t.text_primary, .{ .x = x, .y = col.y, .w = sw - 4, .h = 20 });
+        vw.textFit(e, .micro, tr.name.slice(), x + 6, col.y + 16, t.text_primary, sw - 10, .{ .x = x, .y = col.y, .w = sw - 4, .h = 20 });
         // mute / solo
         const mr = Rect{ .x = x + 6, .y = col.y + 24, .w = 20, .h = 15 };
         const sr = Rect{ .x = x + 30, .y = col.y + 24, .w = 20, .h = 15 };
