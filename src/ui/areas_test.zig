@@ -402,6 +402,21 @@ test "areas: dragging a detached window's header back over the main window docks
     try testing.expectEqual(@as(usize, 0), av.detached(&f.v, &d).len);
 }
 
+test "polish: an area's corner handle takes the press at its centre (split by drag)" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    try f.frame();
+    var seen: usize = 0;
+    for (f.v.nodes.items) |n| if (n.target == .area_corner) {
+        seen += 1;
+        const c = [2]f32{ n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2 };
+        const hit = f.v.hitTest(c[0], c[1]);
+        if (hit != .area_corner) std.debug.print("[corner] {any} at {any}: hit {any}\n", .{ n.rect, c, hit });
+        try testing.expect(hit == .area_corner);
+    };
+    try testing.expect(seen >= 2);
+}
+
 test "polish: on a narrow window the workspace tabs shrink instead of covering the transport" {
     var f = try F.init(testing.allocator, 2);
     defer f.deinit();
