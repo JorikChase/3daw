@@ -303,6 +303,8 @@ pub fn parseChord(s: []const u8) ?struct { key: T.Key, mods: T.Mods } {
             return .{ .key = std.meta.stringToEnum(T.Key, n) orelse return null, .mods = mods };
         }
         if (c == '/') return .{ .key = .slash, .mods = mods };
+        if (c == '=') return .{ .key = .equal, .mods = mods };
+        if (c == '-') return .{ .key = .minus, .mods = mods };
         const k = std.meta.stringToEnum(T.Key, &.{c}) orelse return null;
         return .{ .key = k, .mods = mods };
     }

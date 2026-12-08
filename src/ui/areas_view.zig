@@ -42,6 +42,8 @@ pub const Sizes = struct {
     ppq: f32 = 20,
     pr_ppq: f32 = 0,
     bottom: vw.Bottom = .devices,
+    /// R20: the workspace's default edit mode (Edit + Mix starts in Slip).
+    edit_default: @import("edit_ui.zig").EditMode = .grid,
 };
 
 pub const Ws = struct {
@@ -57,6 +59,8 @@ pub const Ws = struct {
     sizes: Sizes = .{},
     /// Preset sections (track height …) applied once when the tab is first shown.
     fresh: bool = true,
+    /// Window configurations 1–9 (Pro Tools-style snapshots of this tab's layout, edit_ui.zig).
+    configs: [9]?*@import("edit_ui.zig").Config = @splat(null),
 };
 
 pub const Ref = struct { id: []const u8, label: []const u8, path: []const u8, user: bool };
@@ -83,6 +87,7 @@ pub const MenuOp = union(enum) {
     swap,
     ws_reset,
     ws_save,
+    ws_switch: u8,
 };
 
 pub const Menu = struct {
@@ -155,6 +160,7 @@ pub const State = struct {
 };
 
 fn freeWs(gpa: std.mem.Allocator, w: *Ws) void {
+    for (w.configs) |c| if (c) |x| gpa.destroy(x);
     gpa.free(w.keys);
     w.arena.deinit();
     gpa.destroy(w);
@@ -384,6 +390,7 @@ pub fn saveSizes(v: *const View, w: *Ws) void {
         .ppq = v.ppq,
         .pr_ppq = v.pr.ppq,
         .bottom = v.bottom,
+        .edit_default = v.edit_default,
     };
 }
 
@@ -393,6 +400,11 @@ fn loadSizes(v: *View, w: *Ws) void {
         applySections(v, w);
         return;
     }
+    restoreSizes(v, w);
+}
+
+/// The view takes the tab's stored sizes (tab switch, window configuration recall).
+pub fn restoreSizes(v: *View, w: *Ws) void {
     v.header_w = w.sizes.header_w;
     v.track_scale = w.sizes.track_scale;
     v.bottom_h = w.sizes.bottom_h;
@@ -401,6 +413,7 @@ fn loadSizes(v: *View, w: *Ws) void {
     if (w.sizes.pr_ppq > 0) v.pr.ppq = w.sizes.pr_ppq;
     v.bottom = w.sizes.bottom;
     v.ws.last_bottom = v.bottom;
+    v.edit_default = w.sizes.edit_default;
 }
 
 /// First time a preset's tab shows: its sizes (detail height, track height …) become the view's.
@@ -409,6 +422,13 @@ fn applySections(v: *View, w: *Ws) void {
     v.bottom_collapsed = false;
     v.bottom_h = w.sizes.bottom_h;
     // the bottom area's own size is the devices height (piano roll keeps its 45 % default)
+    // a bottom area that starts collapsed: the view's collapse flag owns it (Shift+Tab restores)
+    for (t.nodes[0..t.n_nodes]) |*n| if (n.live and (n.editor == .device_chain or n.editor == .clip) and n.collapsed) {
+        n.collapsed = false;
+        v.bottom_collapsed = true;
+        v.bottom = if (n.editor == .clip) .piano else .devices;
+        break;
+    };
     for (t.nodes[0..t.n_nodes]) |*n| if (n.live and (n.editor == .device_chain or n.editor == .clip) and n.size > 0) {
         if (v.bottom_h[0] == null) v.bottom_h[0] = n.size;
         // Live-style presets keep one detail height for devices and clip (the 3DAW Default
@@ -418,9 +438,15 @@ fn applySections(v: *View, w: *Ws) void {
     };
     v.header_w = w.sizes.header_w;
     v.track_scale = w.sizes.track_scale;
+    v.edit_default = .grid;
     for (w.base.sections) |sec| {
         if (std.mem.eql(u8, sec.editor, "arrangement") and std.mem.eql(u8, sec.id, "track_height") and sec.size > 0)
             v.track_scale = sec.size / v.tok.track_h;
+        // R20: `.{ .editor = "arrangement", .id = "edit_mode", .toggle = "slip" }`
+        if (std.mem.eql(u8, sec.editor, "arrangement") and std.mem.eql(u8, sec.id, "edit_mode"))
+            if (std.meta.stringToEnum(@import("edit_ui.zig").EditMode, sec.toggle)) |m| {
+                v.edit_default = m;
+            };
     }
     if (w.base.view) |vs| if (vs.track_h > 0) {
         v.track_scale = vs.track_h / v.tok.track_h;
@@ -990,7 +1016,8 @@ fn runBinding(v: *View, b: wsp.Binding) bool {
         },
         .mode => {
             if (std.mem.eql(u8, action, "area.maximize")) {
-                const i = areaUnderPointer(v) orelse return false;
+                // the target area (FL: Enter maximises the playlist), else the one under the pointer
+                const i = target orelse areaUnderPointer(v) orelse return false;
                 _ = apply(v, i, .maximize) catch return false;
                 return true;
             }
@@ -999,6 +1026,18 @@ fn runBinding(v: *View, b: wsp.Binding) bool {
             // stop never rewinds, so continuing is the plain play toggle.
             if (std.mem.eql(u8, action, "transport.continue")) {
                 v.req(.{ .transport = .toggle_play });
+                return true;
+            }
+            // R20 edit modes (per track, A54) and window configurations
+            const edit = @import("edit_ui.zig");
+            if (std.mem.startsWith(u8, action, "edit.")) {
+                const m = std.meta.stringToEnum(edit.EditMode, action["edit.".len..]) orelse return false;
+                edit.setMode(v, null, m);
+                return true;
+            }
+            if (std.mem.startsWith(u8, action, "config.") and action.len >= "config.store.1".len - 2) {
+                const n = std.fmt.parseInt(u8, action[std.mem.lastIndexOfScalar(u8, action, '.').? + 1 ..], 10) catch return false;
+                if (std.mem.startsWith(u8, action, "config.store.")) edit.storeConfig(v, n) else edit.recallConfig(v, n) catch |e| say(v, "Window configuration {d}: {s}", .{ n, @errorName(e) });
                 return true;
             }
             return false;
@@ -1208,10 +1247,47 @@ fn tabW(v: *const View, label: []const u8) f32 {
     return @round(v.emitter(&.{}).measure(.xs_medium, label)) + 16;
 }
 
+pub const more_w: f32 = 30;
+
+/// Which tabs fit in the control bar (the active one always; the rest in order while there is
+/// room left of Share/Join and right of the view label + look toggle). The others sit behind a
+/// "+N" chip that opens the workspace menu.
+pub fn shownTabs(v: *const View, out: []bool) usize {
+    const n = @min(out.len, v.ws.list.items.len);
+    const avail = @max(120, (v.w - 434) - 708 - 22);
+    var used: f32 = tabW(v, cur(v).label.slice()) + 2;
+    var hidden: usize = 0;
+    for (0..n) |k| {
+        out[k] = k == v.ws.active;
+        if (k == v.ws.active) continue;
+        const tw = tabW(v, v.ws.list.items[k].label.slice()) + 2;
+        const need = used + tw + (if (hidden > 0 or k + 1 < n) more_w + 2 else 0);
+        if (hidden == 0 and need <= avail) {
+            out[k] = true;
+            used += tw;
+        } else hidden += 1;
+    }
+    return hidden;
+}
+
 pub fn tabsWidth(v: *const View) f32 {
+    var shown: [32]bool = undefined;
+    const hidden = shownTabs(v, &shown);
     var w: f32 = 0;
-    for (v.ws.list.items) |ws| w += tabW(v, ws.label.slice()) + 2;
+    for (v.ws.list.items, 0..) |ws, k| if (k < shown.len and shown[k]) {
+        w += tabW(v, ws.label.slice()) + 2;
+    };
+    if (hidden > 0) w += more_w + 2;
     return w + 20;
+}
+
+/// The workspace menu (the "+N" chip): every open tab, then save/reset.
+pub fn openWsMenu(v: *View, x: f32, y: f32) void {
+    const m = &v.ws.menu;
+    m.* = .{ .open = true, .area = firstArea(v), .x = x, .y = y };
+    for (v.ws.list.items, 0..) |w, k| addItem(m, w.label.slice(), .{ .ws_switch = @intCast(k) }, k == v.ws.active, false);
+    addItem(m, "Save workspace as user preset", .ws_save, false, true);
+    addItem(m, "Reset workspace to its preset", .ws_reset, false, false);
 }
 
 pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
@@ -1219,7 +1295,10 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
     const tok = &v.tok;
     const r = tabsRect(v, L);
     var x = r.x;
+    var shown: [32]bool = undefined;
+    const hidden = shownTabs(v, &shown);
     for (v.ws.list.items, 0..) |w, k| {
+        if (k >= shown.len or !shown[k]) continue;
         const tw = tabW(v, w.label.slice());
         const tr = Rect{ .x = x, .y = r.y, .w = tw, .h = r.h };
         const on = k == v.ws.active;
@@ -1241,6 +1320,13 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
         }
         v.node(.{ .ws_tab = @intCast(k) }, tr, tr);
         x += tw + 2;
+    }
+    if (hidden > 0) {
+        const mr = Rect{ .x = x, .y = r.y, .w = more_w, .h = r.h };
+        var mb: [8]u8 = undefined;
+        v.button(e, mr, std.fmt.bufPrint(&mb, "+{d}", .{hidden}) catch "+", false, tok.accent, mr);
+        v.node(.ws_more, mr, mr);
+        x += more_w + 2;
     }
     const ar = Rect{ .x = x, .y = r.y, .w = 18, .h = r.h };
     v.button(e, ar, "+", false, tok.accent, ar);
@@ -1360,6 +1446,10 @@ fn runMenu(v: *View, k: usize) void {
             resetActive(v) catch |e| break :blk e;
             break :blk i;
         },
+        .ws_switch => |tab| blk: {
+            switchTo(v, tab);
+            break :blk i;
+        },
     };
     _ = r catch |e| say(v, "Area: {s}", .{@errorName(e)});
 }
@@ -1458,6 +1548,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods, cl
             }
             switchTo(v, k);
         },
+        .ws_more => openWsMenu(v, x - 120, y + 14),
         .ws_add => {
             _ = saveUser(v, "") catch |e| say(v, "Workspace: {s}", .{@errorName(e)});
         },
@@ -1939,10 +2030,17 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var xb: [160]u8 = undefined;
     try put(w, first, filter, .{ .id = "workspace", .parent = "app", .role = "tablist", .name = "Workspaces", .rect = if (L.top.h > 0) tabsRect(v, L) else .{}, .visible = L.top.h > 0, .value = try F(&vb, "{{\"active\":\"{s}\",\"label\":\"{s}\"}}", .{ cur(v).id.slice(), cur(v).label.slice() }) });
     var x = tabsRect(v, L).x;
+    var shown: [32]bool = undefined;
+    const hidden = shownTabs(v, &shown);
     for (v.ws.list.items, 0..) |ws, k| {
+        const vis = k < shown.len and shown[k];
         const tw = tabW(v, ws.label.slice());
-        try put(w, first, filter, .{ .id = try F(&idb, "workspace.tab.{s}", .{ws.id.slice()}), .parent = "workspace", .role = "tab", .name = ws.label.slice(), .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = tw, .h = 20 }, .visible = L.top.h > 0, .extra = try F(&xb, ",\"selected\":{},\"user\":{}", .{ k == v.ws.active, ws.user }), .actions = "[\"click\"]" });
-        x += tw + 2;
+        try put(w, first, filter, .{ .id = try F(&idb, "workspace.tab.{s}", .{ws.id.slice()}), .parent = "workspace", .role = "tab", .name = ws.label.slice(), .rect = if (vis) .{ .x = x, .y = tabsRect(v, L).y, .w = tw, .h = 20 } else .{}, .visible = L.top.h > 0 and vis, .extra = try F(&xb, ",\"selected\":{},\"user\":{}", .{ k == v.ws.active, ws.user }), .actions = "[\"click\"]" });
+        if (vis) x += tw + 2;
+    }
+    if (hidden > 0) {
+        try put(w, first, filter, .{ .id = "workspace.more", .parent = "workspace", .role = "button", .name = "More workspaces", .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = more_w, .h = 20 }, .visible = L.top.h > 0, .value = try F(&vb, "{{\"hidden\":{d}}}", .{hidden}), .actions = "[\"click\"]" });
+        x += more_w + 2;
     }
     try put(w, first, filter, .{ .id = "workspace.add", .parent = "workspace", .role = "button", .name = "Save workspace as user preset", .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = 18, .h = 20 }, .visible = L.top.h > 0, .actions = "[\"click\"]" });
     for (t.nodes[0..t.n_nodes], 0..) |*n, ii| {
@@ -2016,6 +2114,7 @@ pub fn treeId(v: *const View, t: vw.Target, buf: []u8) []const u8 {
         .float_header => |i| F(buf, "area.{s}.float_header", .{tr.nodes[i].name.slice()}) catch "",
         .ws_tab => |k| if (k < v.ws.list.items.len) F(buf, "workspace.tab.{s}", .{v.ws.list.items[k].id.slice()}) catch "" else "",
         .ws_add => "workspace.add",
+        .ws_more => "workspace.more",
         .area_menu_item => |k| F(buf, "area_menu.item.{d}", .{k}) catch "",
         else => "",
     };
