@@ -3101,7 +3101,7 @@ test "MIDI depth: lanes — release velocity, an MPE pitch curve point added/dra
     try testing.expectEqual(@as(u8, 1), nt.*[0].pitch_curve.n);
     const pt = nt.*[0].pitch_curve.point(.pitch, 0);
     try testing.expectApproxEqAbs(@as(f32, 0.5), pt.t, 0.01);
-    try testing.expectApproxEqAbs(@as(f32, 24), pt.v, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 2), pt.v, 0.01); // the lane fits ±2 st until bends get larger
     gpa.free(try f.frame(.{}));
     const c = f.centre(.{ .pr_curve_pt = .{ .note = m.n1, .idx = 0 } });
     try f.ev(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });

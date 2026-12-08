@@ -115,6 +115,10 @@ pub const State = struct {
     },
     n_rows: u8 = 128,
     lane: LaneKind = .velocity,
+    /// Pitch lane range ± semitones, fitted to the clip's curves each frame (2, 5, 12, 24, 48).
+    pitch_span: f32 = 2,
+    /// Fold state the view was last centred for (toggling fold recentres).
+    centred_fold: bool = false,
     cc: u7 = 1,
     /// Swing for the tools-strip / ⇧⌘U quantise, 0..1.
     swing: f32 = 0,
@@ -376,8 +380,10 @@ fn velStem(v: *const View, P: Parts, n: *const M.Note) Rect {
 /// Scroll so the clip's notes (or C3..C5) are in view, once per opened clip.
 fn centre(v: *View, P: Parts, p: *const core.Project) void {
     const id = v.pr.clip orelse return;
-    if (v.pr.centred_for != null and v.pr.centred_for.? == id) return;
+    if (v.pr.centred_for != null and v.pr.centred_for.? == id and v.pr.centred_fold == v.pr.fold) return;
+    const only_rows = v.pr.centred_for != null and v.pr.centred_for.? == id; // fold toggled: keys only
     v.pr.centred_for = id;
+    v.pr.centred_fold = v.pr.fold;
     const c = clipOf(p, id) orelse return;
     var lo: u8 = 127;
     var hi: u8 = 0;
@@ -391,6 +397,7 @@ fn centre(v: *View, P: Parts, p: *const core.Project) void {
     }
     const mid: f32 = (@as(f32, @floatFromInt(lo)) + @as(f32, @floatFromInt(hi))) / 2;
     v.pr.scroll_y = @max(0, @as(f32, @floatFromInt(rowOf(&v.pr, @intFromFloat(@round(mid))))) * v.pr.key_h - P.grid.h / 2);
+    if (only_rows) return;
     // fit the clip window horizontally
     const quarters = @as(f32, @floatFromInt(c.clip.length)) / @as(f32, @floatFromInt(tpq));
     if (quarters > 0 and P.grid.w > 40) v.pr.ppq = std.math.clamp((P.grid.w - 24) / quarters, 6, 400);
@@ -492,8 +499,7 @@ fn toolbar(v: *View, L: Layout, c: ?ClipLoc) void {
         chip(v, "piano_roll.tool.draw", .{ .pr_tool = .draw }, "Draw", "Draw", s.tool == .draw, 40);
         chip(v, "piano_roll.tool.select", .{ .pr_tool = .select }, "Select", "Select", s.tool == .select, 44);
         k.leaf(.{ .w = .fixed, .wv = 8 });
-        var rb: [8]u8 = undefined;
-        chip(v, "piano_roll.scale_root", .pr_root, "Scale root", std.fmt.bufPrint(&rb, "{s}", .{note_names[s.root % 12]}) catch "C", s.mode != .off, 26);
+        chip(v, "piano_roll.scale_root", .pr_root, "Scale root", note_names[s.root % 12], s.mode != .off, 26);
         chip(v, "piano_roll.scale_mode", .pr_mode, "Scale", modeLabel(s.mode), s.mode != .off, 76);
         chip(v, "piano_roll.chord", .pr_chord, "Chord stamp", chordLabel(s.chord), s.chord != .off, 70);
         k.leaf(.{ .w = .fixed, .wv = 8 });
@@ -527,6 +533,8 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     if (v.bottom_collapsed) return; // header strip only
     const cl = c orelse return;
     flushCcPending(v, p);
+    if (v.drag != .pr_curve) fitPitchSpan(&v.pr, cl); // not mid-drag: the lane would rescale under the pointer
+    pitch_span = v.pr.pitch_span;
     emitRuler(v, e, P, p, cl);
     centre(v, P, p);
     adoptPending(v, cl);
@@ -734,8 +742,8 @@ fn toolsStrip(v: *View, L: Layout) void {
         chip(v, "piano_roll.fold", .pr_fold, "Fold", "Fold", s.fold, 34);
         k.leaf(.{ .w = .fixed, .wv = 6 });
         chip(v, "piano_roll.act.quantize", .{ .pr_act = .quantize }, "Quantize", "Quantize", false, 54);
-        var sb: [16]u8 = undefined;
-        chip(v, "piano_roll.act.swing", .{ .pr_act = .swing }, "Swing", std.fmt.bufPrint(&sb, "Swing {d:.0}%", .{s.swing * 100}) catch "Swing", s.swing > 0, 62);
+        // labels live until the kit emits: format them in its frame arena, not on the stack
+        chip(v, "piano_roll.act.swing", .{ .pr_act = .swing }, "Swing", k.fmt("Swing {d:.0}%", .{s.swing * 100}), s.swing > 0, 62);
         chip(v, "piano_roll.act.humanize", .{ .pr_act = .humanize }, "Humanize", "Humanize", false, 58);
         chip(v, "piano_roll.act.legato", .{ .pr_act = .legato }, "Legato", "Legato", false, 44);
         chip(v, "piano_roll.act.glue", .{ .pr_act = .glue }, "Glue", "Glue", false, 34);
@@ -745,17 +753,30 @@ fn toolsStrip(v: *View, L: Layout) void {
         chip(v, "piano_roll.act.arp_style", .{ .pr_act = .arp_style }, "Arpeggio order", arpLabel(s.arp), false, 70);
         k.leaf(.{ .w = .fixed, .wv = 6 });
         var lb: [16]u8 = undefined;
-        chip(v, "piano_roll.lane", .{ .pr_act = .lane }, "Lane", laneLabel(s, &lb), s.lane != .velocity, 50);
+        chip(v, "piano_roll.lane", .{ .pr_act = .lane }, "Lane", k.fmt("{s}", .{laneLabel(s, &lb)}), s.lane != .velocity, 50);
         k.leaf(.{ .w = .grow });
         chip(v, "piano_roll.steps", .{ .pr_act = .steps }, "Step sequencer", "Steps", false, 40);
     }
     k.finish();
 }
 
-/// y of an expression value in the lane (pitch shows ±24 st, pressure/slide 0..1).
+/// y of an expression value in the lane (pitch: ±pitch_span st, pressure/slide 0..1).
+var pitch_span: f32 = 2; // set by emit from State.pitch_span (lane drawing + input, UI thread)
+
+fn fitPitchSpan(s: *State, cl: ClipLoc) void {
+    var m: f32 = 0;
+    for (cl.nt.notes.items) |*n| if (n.clip == cl.key) {
+        for (0..n.pitch_curve.n) |i| m = @max(m, @abs(n.pitch_curve.point(.pitch, i).v));
+        m = @max(m, @abs(n.bend));
+    };
+    s.pitch_span = for ([_]f32{ 2, 5, 12, 24, 48 }) |sp| {
+        if (m <= sp) break sp;
+    } else 48;
+}
+
 fn curveY(lane: Rect, kind: M.CurveKind, val: f32) f32 {
     const u = switch (kind) {
-        .pitch => std.math.clamp((val + 24) / 48, 0, 1),
+        .pitch => std.math.clamp((val + pitch_span) / (2 * pitch_span), 0, 1),
         else => std.math.clamp(val, 0, 1),
     };
     return lane.y + 4 + (1 - u) * (lane.h - 8);
@@ -763,7 +784,7 @@ fn curveY(lane: Rect, kind: M.CurveKind, val: f32) f32 {
 fn curveVal(lane: Rect, kind: M.CurveKind, y: f32) f32 {
     const u = std.math.clamp(1 - (y - lane.y - 4) / @max(1, lane.h - 8), 0, 1);
     return switch (kind) {
-        .pitch => @round((u * 48 - 24) * 4) / 4, // quarter-tone steps
+        .pitch => @round((u * 2 * pitch_span - pitch_span) * 4) / 4, // quarter-tone steps
         else => @round(u * 100) / 100,
     };
 }
