@@ -2290,21 +2290,27 @@ test "rt tripwire: catches a malloc in a cycle; a heavy song through processCycl
         }
         _ = d;
     }
-    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
-    defer e.destroy();
-    try e.publish(&p, &store);
-    try e.transport(.play);
-    var l: [128]f32 = undefined;
-    var r: [128]f32 = undefined;
-    const before = core.rt.tripwire.read().?;
-    for (0..1500) |k| { // 4 s at 128
-        if (k % 100 == 50) try e.transport(.{ .session = .{ .scene = 0 } });
-        if (k % 150 == 0) try e.publish(&p, &store);
-        e.processCycle(&.{}, &l, &r);
+    _ = try core.project.ensureMain(&p, gpa);
+    // single thread, then 4 workers (par.zig: workers mark themselves realtime while they run nodes)
+    for ([_]u32{ 0, 4 }) |nw| {
+        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = nw });
+        defer e.destroy();
+        try e.publish(&p, &store);
+        try e.transport(.play);
+        var l: [128]f32 = undefined;
+        var r: [128]f32 = undefined;
+        const before = core.rt.tripwire.read().?;
+        for (0..1500) |k| { // 4 s at 128
+            if (k % 100 == 50) try e.transport(.{ .session = .{ .scene = 0 } });
+            if (k % 150 == 0) try e.publish(&p, &store);
+            e.processCycle(&.{}, &l, &r);
+        }
+        const after = core.rt.tripwire.read().?;
+        const st = e.snapshot();
+        std.debug.print("[rt] {d} workers ({d} parallel segments, {d} nodes on workers): 14 tracks × every device, automation, LFO, launches, republish: alloc {d} lock {d} wait {d} syscall {d}\n", .{ nw, st.par.parallel_segments, st.par.worker_nodes, after.alloc - before.alloc, after.lock - before.lock, after.wait - before.wait, after.syscall - before.syscall });
+        try testing.expectEqual(total(before), total(after));
+        if (nw > 0 and @import("par.zig").supported) try testing.expect(st.par.worker_nodes > 0);
     }
-    const after = core.rt.tripwire.read().?;
-    std.debug.print("[rt] 14 tracks × every device, automation, LFO, launches, republish: alloc {d} lock {d} wait {d} syscall {d}\n", .{ after.alloc - before.alloc, after.lock - before.lock, after.wait - before.wait, after.syscall - before.syscall });
-    try testing.expectEqual(total(before), total(after));
 }
 
 test "MIDI depth: a CC 7 lane (automation of params.midiCc(7)) reaches the instrument as MIDI CC; offline == realtime" {
