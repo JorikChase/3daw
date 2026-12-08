@@ -60,6 +60,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     step.dependOn(&inst.step);
     step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("src/web/static"), .install_dir = .{ .custom = "web" }, .install_subdir = "" }).step);
     step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("design/themes"), .install_dir = .{ .custom = "web" }, .install_subdir = "design/themes" }).step);
+    step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("design/presets"), .install_dir = .{ .custom = "web" }, .install_subdir = "design/presets" }).step);
     step.dependOn(&b.addInstallFileWithDir(b.path("design/tokens.json"), .{ .custom = "web/design" }, "tokens.json").step);
     for ([_][]const u8{ "Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-LICENSE.txt" }) |f|
         step.dependOn(&b.addInstallFileWithDir(b.path(b.fmt("src/ui/deps/fonts/{s}", .{f})), .{ .custom = "web/fonts" }, f).step);
