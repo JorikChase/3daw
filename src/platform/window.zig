@@ -38,6 +38,8 @@ pub const Options = struct {
     title: [:0]const u8 = "3DAW",
     /// Clear colour (0xRRGGBB) until a GPU surface draws.
     background: u32 = 0x1e1f22,
+    /// A GPU surface presents into this window: Wayland then attaches no wl_shm buffer of its own.
+    gpu_surface: bool = false,
 };
 
 /// Only this OS's backends are compiled in.

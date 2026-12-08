@@ -179,6 +179,7 @@ pub const Window = struct {
     h: i32,
     scale: f32 = 1,
     background: u32,
+    gpu_surface: bool,
     px: f32 = 0,
     py: f32 = 0,
     mods: W.Mods = .{},
@@ -194,7 +195,7 @@ pub const Window = struct {
         errdefer l.wl_display_disconnect(d);
         const self = try gpa.create(Window);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa, .l = l, .xkb = if (xkb_once) |*x| x else null, .display = d, .w = @intCast(opts.width), .h = @intCast(opts.height), .background = opts.background };
+        self.* = .{ .gpa = gpa, .l = l, .xkb = if (xkb_once) |*x| x else null, .display = d, .w = @intCast(opts.width), .h = @intCast(opts.height), .background = opts.background, .gpu_surface = opts.gpu_surface };
         if (self.xkb) |x| self.xkb_ctx = x.xkb_context_new(0);
         self.registry = marshal(l, d, 1, l.wl_registry_interface, 0, .{@as(?*anyopaque, null)}) orelse return error.NoRegistry;
         _ = l.wl_proxy_add_listener(self.registry, &registry_listener, self);
@@ -335,7 +336,7 @@ pub const Window = struct {
     fn onSurfaceConfigure(data: ?*anyopaque, xs: *Proxy, serial: u32) callconv(.c) void {
         const s = self_(data);
         _ = marshal(s.l, xs, 4, null, 0, .{serial}); // ack_configure
-        s.present();
+        if (!s.gpu_surface) s.present(); // with a GPU surface, its next present commits
     }
     const xdg_surface_listener = [_]*const anyopaque{@ptrCast(&onSurfaceConfigure)};
 

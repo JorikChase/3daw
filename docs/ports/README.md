@@ -2,18 +2,19 @@
 
 This is the groundwork for 3DAW on Linux and Windows. macOS stays the reference platform: its
 code paths are unchanged (CoreAudio, CoreMIDI, Cocoa, Metal via Dawn). The other platforms sit
-behind interfaces of the same shape, the way the web build does.
+behind interfaces of the same shape, the way the web build does. Linux and Windows render the
+UI with **wgpu-native** (chosen by Jorik on 2026-12-08, option B below); macOS keeps Dawn.
 
 ## Status
 
 | | macOS (reference) | Linux x86_64 / aarch64 | Windows x86_64 |
 |---|---|---|---|
 | Libraries | builds, tested | **all build** (the app links every module) | **core, dsp, io, platform, engine, mcp, sounds, ui (headless part)** build as test binaries; the full ui, appcore and collab are only reached through the app, which is not built |
-| App `3daw` | window + headless | **builds**; runs headless (no GPU SDK: no-GPU window) | not built: the app shell is POSIX (see below) |
+| App `3daw` | window + headless | **builds with the GPU window** (wgpu-native: Vulkan, else GL); glibc ≥ 2.30 | not built: the app shell is POSIX (see below) |
 | Plugin helper `3daw-plughost` | yes | **builds** (CLAP; VST3 needs the shim, below) | not built |
 | Audio device | CoreAudio | **PipeWire, then ALSA** (dlopen) | WASAPI **stub** (no device) |
 | MIDI input | CoreMIDI | **ALSA sequencer** (dlopen) | none yet |
-| Window + input | Cocoa | **Wayland, X11** backends (`src/platform`), not yet wired to a GPU surface | Win32 **stub** |
+| Window + input | Cocoa | **Wayland, X11** (`src/platform`), drawn by `GpuWindow` through `src/ui/os_platform.zig`; no detached area windows, cursors or decorations yet | Win32 **stub** |
 | Clipboard | NSPasteboard | X11 selection; Wayland via `wl-copy` | stub |
 | File dialogs / reveal | `open -R` | zenity / kdialog; `xdg-open` | `explorer /select,` |
 | Plugin hosting | CLAP, VST3 + AU (JUCE shim), sandbox | **CLAP** (native, `.so`), sandbox; VST3 via the shim once built for Linux; editors as X11 windows | none (stub) |
@@ -29,7 +30,8 @@ The constants written from headers are listed under "Check on a Linux box" below
 ## Building
 
 ```sh
-zig build -Dtarget=x86_64-linux-gnu        # app + plugin helper for Linux (no GPU)
+src/ui/fetch-deps-ports.sh                 # wgpu-native for the three targets (pinned, sha256-checked)
+zig build -Dtarget=x86_64-linux-gnu        # app (GPU window) + plugin helper for Linux
 zig build -Dtarget=aarch64-linux-gnu
 zig build -Dtarget=x86_64-windows-gnu      # nothing to install yet (app shell not ported)
 zig build ports                            # headless test binaries (core, dsp, io, platform,
@@ -37,7 +39,8 @@ zig build ports                            # headless test binaries (core, dsp, 
 zig build test-linux                       # the Linux ones; run natively on Linux or with -fqemu
 ```
 
-You need nothing besides Zig on the build machine. Every Linux system library is opened with
+Besides Zig, the build needs only wgpu-native in `src/ui/deps/wgpu/` (without it, Linux builds
+the no-GPU window and runs headless). Every other Linux system library is opened with
 `dlopen` at run time (`src/platform/dl.zig`), so a missing one degrades instead of failing to
 start:
 
@@ -48,6 +51,7 @@ start:
 | `libwayland-client.so.0` | window on Wayland | X11 (XWayland) is tried |
 | `libxkbcommon.so.0` | key text / layouts on Wayland | US-layout keysyms for the basic keys |
 | `libX11.so.6` | window on X11, plugin editors | no editors |
+| `libvulkan.so.1` (wgpu-native loads it; GL/EGL otherwise) | the GPU window | wgpu falls back to OpenGL ES; with neither, the window fails and the app runs headless |
 | `libsndfile.so.1` | MP3 / FLAC / Ogg / AIFF import and previews | WAV only (the built-in reader) |
 | `zenity` or `kdialog`, `xdg-open`, `wl-copy` | dialogs, reveal, Wayland clipboard | the feature is unavailable |
 
@@ -93,14 +97,24 @@ Other OS-specific changes:
 * **Clock**: `core.rt.clockNs` replaces the direct calls to `clock_gettime_nsec_np` in ui and dsp.
 * **Collaboration**: `src/collab/unavailable.zig` exports libcollab's C ABI, with `c3d_open`
   returning null. Cargo builds libcollab only for the native macOS target.
-* **Build**: macOS frameworks are linked only for macOS targets. The ui uses Dawn only on macOS
-  (`have_gpu`). `buildcfg/ports.zig` adds `ports` and `test-linux`.
+* **UI**: `gpu.zig` makes surfaces from a `SurfaceSource` (CAMetalLayer, Xlib, Wayland, HWND)
+  and lets the implementation pick the backend off macOS. `window.zig`'s `GpuWindow` takes its OS
+  layer from `objc.zig` on macOS and `os_platform.zig` elsewhere: the same calls, with keysyms
+  mapped to `ui.Key`, **Ctrl acting as ⌘ and Super as Ctrl**, Ctrl+V through
+  `wl-paste` / `xclip` / `xsel`, and a timer for frame pacing (`vsync_timer.zig`). Docked plugin
+  editors work on X11 (child windows of the app window); on Wayland `contentView` is null and
+  docking reports Unsupported.
+* **Build**: macOS frameworks are linked only for macOS targets. `have_gpu` means Dawn on macOS
+  and wgpu-native (static, plus Zig's libc++/libunwind for Rust's unwinder) on Linux.
+  `buildcfg/ports.zig` adds `ports` and `test-linux`.
 
-## GPU: the files to ask Jorik about
+## GPU: wgpu-native (decided)
 
-The UI renders through WebGPU (Dawn on macOS, D40). Without a WebGPU implementation for the
-target, Linux runs the no-GPU window, which in practice means headless + MCP. **Nothing has been
-downloaded.** Two options, metadata read from the GitHub releases API on 2026-12-08:
+The UI renders through WebGPU (Dawn on macOS, D40). For Linux and Windows Jorik chose option B,
+wgpu-native, on 2026-12-08. `src/ui/fetch-deps-ports.sh` downloads the three archives below,
+pinned to the tag and checked against the release's SHA-256 digests, into
+`src/ui/deps/wgpu/<target>/` (git-ignored). The options as they were compared, with metadata
+read from the GitHub releases API on 2026-12-08:
 
 **A. Dawn, same tag as macOS (`v20261204.172925`, google/dawn, BSD-3-Clause)**, from
 `https://github.com/google/dawn/releases/download/v20261204.172925/`:
@@ -125,11 +139,14 @@ same `webgpu.h` C API, from `https://github.com/gfx-rs/wgpu-native/releases/down
 | `wgpu-linux-aarch64-release.zip` | 15,755,874 B (15.0 MiB) | Linux aarch64 |
 | `wgpu-windows-x86_64-gnu-release.zip` | 15,532,029 B (14.8 MiB) | Windows x64, **MinGW ABI** (matches `x86_64-windows-gnu`) |
 
-**Recommendation:** use B for Linux and Windows. It covers all three targets with prebuilts,
+**Recommendation (taken):** use B for Linux and Windows. It covers all three targets with prebuilts,
 including aarch64, it cross-links from this Mac, and it totals about 45 MiB. macOS keeps Dawn.
 Both speak `webgpu.h`. The differences (Dawn-specific extensions in `src/ui/gpu.zig`, WGSL
-feature checks) are to be handled in the GPU-surface step below. A is closer to the reference
-but leaves aarch64 to a source build and Windows to an MSVC toolchain.
+feature checks) turned out to be none: `gpu.zig` compiles and links against wgpu-native's
+`webgpu.h` unchanged except for the surface source. A is closer to the reference but leaves
+aarch64 to a source build and Windows to an MSVC toolchain.
+
+The Windows archive is fetched too, but not linked yet: the Windows app shell is not ported.
 
 The fonts (Inter) are already in `src/ui/deps/fonts` and are platform-independent.
 
@@ -139,11 +156,12 @@ plus a C cross-linker for cargo. That is not approved either. Until then the stu
 
 ## Next steps
 
-1. **GPU surface on Linux.** Once a WebGPU implementation is approved:
-   * `src/ui/window.zig` gets a Linux `GpuWindow` that builds its surface from
-     `platform.window.Native` (Dawn/wgpu `SurfaceSourceXlibWindow` / `SurfaceSourceWaylandSurface`)
-     and maps `platform.window.Event` keysyms to `ui.Key`;
-   * the ui build links the library for the target.
+1. **GPU window on Linux: run it.** It builds and links; it has not been shown on a screen. Then:
+   * detached area windows (D68) as more `platform.window` windows;
+   * cursors (X11 cursor font, `wp_cursor_shape_v1`);
+   * the refresh rate from XRandR / `wl_output` (now `TDAW_HZ`, default 60);
+   * Reduce motion from the desktop's animation setting;
+   * window resize from the app (`setContentSize`).
 2. **Wayland polish**:
    * decorations (zxdg_decoration_manager_v1 on KDE/wlroots, libdecor on GNOME);
    * key repeat (`wl_keyboard.repeat_info`);
@@ -171,6 +189,8 @@ small to fix:
 * The Xlib event offsets for LP64 (`x11.zig`).
 * The `snd_seq_event_t` layout (28 bytes, checked by a test).
 * glibc `posix_spawn_file_actions_t` = 80 bytes and `struct passwd` without the BSD fields (`src/plugins`).
+* The scroll direction and size on X11 and Wayland against the macOS feel (`x11.zig`, `wayland.zig`).
 
 The first run should be `zig build test-linux` on a Linux machine, then
-`3daw --headless --port 7878` with `TDAW_AUDIO` set to each backend in turn.
+`3daw --headless --port 7878` with `TDAW_AUDIO` set to each backend in turn, then `3daw` with
+the window, under Wayland and with `TDAW_WINDOW=x11`.

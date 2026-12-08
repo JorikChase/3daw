@@ -972,16 +972,16 @@ pub const App = struct {
                 app.say("{s} runs sandboxed: its editor opens in its own window", .{inst.name});
                 return;
             }
-            const host = plugins.editor.View.create(w.contentView(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h });
+            const host = plugins.editor.View.create(w.contentView() orelse return error.Unsupported, .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h });
             errdefer host.destroy();
-            try inst.openEditorInView(host.nsView().?, .{ .w = rect.w, .h = rect.h });
+            try inst.openEditorInView(host.nsView() orelse return error.Unsupported, .{ .w = rect.w, .h = rect.h });
             app.dock_host = host;
             app.docked = device;
         } else {
             _ = inst.setEditorRect(.{ .w = rect.w, .h = rect.h });
         }
         app.dock_rect = rect;
-        w.dockView(app.dock_host.?.nsView().?, rect);
+        w.dockView(app.dock_host.?.nsView() orelse return error.Unsupported, rect);
     }
 
     /// Plugin-initiated resize (per frame): the host view follows, keeping its top-left corner.
