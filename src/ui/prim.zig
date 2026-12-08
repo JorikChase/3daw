@@ -541,7 +541,9 @@ fn rgbF(c: tk.Rgba) [4]f32 {
 
 /// Aux float count of an orb in the plot buffer.
 pub fn orbAuxLen(st: OrbStyle) usize {
-    return 12 + @min(st.wave.len, 64) + 4 * @min(st.strata.len, 8);
+    const nw: usize = @min(st.wave.len, 64);
+    const ns: usize = @min(st.strata.len, 8);
+    return 12 + nw + 4 * ns;
 }
 
 /// A liquid orb centred at (cx, cy), radius `r` points (one instance; aux data rides in the
@@ -550,8 +552,8 @@ pub fn orbAuxLen(st: OrbStyle) usize {
 pub fn orb(e: *Emitter, cx: f32, cy: f32, r: f32, color: tk.Rgba, st: OrbStyle, clip: Rect) void {
     if (r <= 0) return;
     const g = glowPx(e, st.glow);
-    const nw = @min(st.wave.len, 64);
-    const ns = @min(st.strata.len, 8);
+    const nw: usize = @min(st.wave.len, 64);
+    const ns: usize = @min(st.strata.len, 8);
     var off: f32 = 0;
     if (e.plot_data) |pd| if (pd.alloc(orbAuxLen(st))) |a| {
         const b = a.s;

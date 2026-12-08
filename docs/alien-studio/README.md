@@ -1,9 +1,9 @@
 # Alien Studio — Frutiger Aero × alien terminal spaceship (D65, D78)
 
-Status: **phase 1 (research + design) done**, 2026-12-07, branch `claude/alien-studio-3eaeef`.
-Phase 2 (build) waits for the theme system (`claude/theme-console-98ba3f`) to land on `main`
-(not merged on `origin/main` at the time of writing). Nothing here is decided by Jorik yet;
-calls made in the spirit of D78 are listed as proposals, questions are in §8.
+Status: **phase 1 (research + design) done** 2026-12-07; **phase 2 (first build in the app)
+done** 2026-12-08 on branch `claude/alien-studio-3eaeef` (theme system merged from `origin/main`
+089e5ca) — see §9. Nothing here is decided by Jorik yet; calls made in the spirit of D78 are
+listed as proposals, questions are in §8.
 
 Binding: D6 (principles only, never another product's art, layouts-as-trade-dress or names),
 D27 (area model), D29/D59 (everything is a token, deep theming), D36 (instant everywhere else),
@@ -238,3 +238,56 @@ perform) are editors with their own layout; the theme only restyles.
     view vs rising-bubble lineage), macro knobs — or only as an opt-in view?
 13. Name: keep "Alien Studio" for the workspace and the theme, or name the theme separately
     (e.g. "Lagoon")?
+
+## 9. Phase 2: what is built (2026-12-08)
+
+Screenshots (over MCP, `ui_screenshot`, 1440 × 900 pt at 2×; `python3 -I scripts/alien_shots.py
+--port <port>` against `HOME=<scratch> zig-out/bin/3daw --no-audio`) in [`shots/`](shots/):
+
+| file | what |
+|---|---|
+| `01-alien-studio-lagoon.png` | the Alien Studio workspace tab, Lagoon mood: backdrop, glass areas, organism seeded from **Surge XT** (CLAP, open source), sample orbs, Tune area |
+| `02-organism-grown.png` | after Grow 6 → pick a child → Grow 6 → Set B: two generations, lineage colours, genome strip (real Surge XT parameters) |
+| `03-organism-morph.png` | morph slider dragged to 45 % (A → B blend sent to the plug-in) |
+| `04-voice-tune-and-orbs.png` | vocal selected: Tune as the voice (tool) area, sample orbs |
+| `05-mood-abyss.png`, `06-mood-daylight.png` | the two other moods (alien specimen-jar orbs in Abyss) |
+| `07-motion-off.png` | Motion chip → Off (life frozen, springs instant) |
+| `08-left-workspace-theme-restored.png` | switching to 3DAW Default restores the theme that was on before (Classic) |
+| `09-theme-on-default-workspace.png` | the Alien Studio theme on an ordinary workspace (layout unchanged) |
+
+Renderer board + checks: `docs/alien-studio/orb-primitives.png` (`zig build golden-ui`: 13 new
+pixel checks, all 47 pass; cost: 40 sample orbs 0.17 ms, 30 garden orbs at 60 pt 0.29 ms per
+frame at 1800 × 1200 px).
+
+| piece | where |
+|---|---|
+| `Kind.orb` (liquid orb: level, tilt, swell, live waveform on the surface, ≤ 8 spectral strata, hashed rising bubbles, swirl, two-liquid marbling, core glow; aero / alien / flat looks) | `src/ui/ui.wgsl` `orbFrag`, `src/ui/prim.zig` `orb` (aux floats in the plot buffer) |
+| Shape materials `glass`, `gel`, `bubble`, `shadow` (soft drop shadow) | `ui.wgsl` `aeroMaterial`, `prim.Material` |
+| Animation clock, closed-form springs (snappy / bouncy / smooth / jelly), Motion On / Calm / Off following macOS Reduce motion (re-read every 2 s); headless t = 0 | `src/ui/anim.zig`, `window.zig`, `objc.reduceMotion` |
+| Theme keys `backdrop`, `glass`, `orb`, `motion` (`Look.aero`) | `src/ui/look.zig`, `theme.zig`; themes `design/themes/alien-studio{,-abyss,-daylight}.json` |
+| Backdrop (sky gradient, shafts / aurora, rising floaters), glass panels under every area, gel keys | `src/ui/aero_ui.zig` |
+| **Organism** editor: seeds from the instrument plug-in (selected device, else the selected track's, else the project's first); ≤ 64 genes, sound-shaping first, levels/routing/structure locked (`geneClass`); Grow 6, Keep, Set B, Prune, Replant (double-click), morph slider, Motion chip; only changed genes are sent (one `plugin_param` each); demo colony when no plug-in | `aero_ui.zig`, editor `organism` |
+| **Sample orbs** editor: one orb per project audio file — fill = loudness, strata = 8 log bands, bubbles = transients, tick ring = seconds, core = centroid colour | `aero_ui.zig` `drawOrbs`, stats from summaries in `window.syncMedia` |
+| Workspace preset **Alien Studio** with `look = "alien-studio"` (theme follows the tab, restores on leave) | `design/presets/alien-studio.zon`, `Workspace.look`, `Request.set_look`, `aero.syncLook` |
+| MCP ids | `organism` (value: device, specimens, genes, NOW, B, morph, motion), `organism.specimen.NN`, `organism.act.0–6`, `orbs.sample.N` |
+
+Tests: `zig build test-ui` 118/118 (organism grow/prune/replant/morph, gene classes, specimen
+colours, media stats, springs, clock); `zig build golden-ui` 47/47.
+
+### Gaps (next)
+
+- The colony lives in the view (per user, per session), not in the project yet (README §3 says
+  project + CRDT); specimens do not store the plug-in state chunk yet (hidden state is not bred).
+- No fingerprints yet, so the **Space** (2.5D) and **Genome** editors of board 3 are not built;
+  the genome is a strip inside the organism. Orb garden view (board 7) not built; the organism
+  uses the rising-bubble lineage with orbs.
+- Voice → mod / Notes → MIDI / Voice → seed (board 4) not built.
+- Orbs do not yet react to hover with a slosh, nor drag-to-fill / tilt / shake-to-mutate / pour
+  (board 7 §3); the selected orb's level follows the track meter, bubbles follow its activity.
+- No real blur-behind (glass is gradient glass over the backdrop, P7); theme fonts (Nunito /
+  JetBrains Mono) wait for runtime atlas faces.
+- Shipped presets are only opened when there are no saved workspace prefs: users with an
+  existing `workspaces.zon` will not see the Alien Studio tab until they reset or add it.
+- `ui_motion_set` MCP tool not added (the Motion chip is clickable: `organism.act.6`).
+- With `--no-audio` the plug-in parameter queue is never drained, so many genome sends end in
+  "plugin parameter: QueueFull"; with audio running it drains every block.

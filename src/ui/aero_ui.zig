@@ -69,6 +69,8 @@ pub const Organism = struct {
     seed: u64 = 0x5eed_a11e,
     /// Morph slider drag in progress.
     dragging_morph: bool = false,
+    /// Last genome sent to the plug-in (only changed genes are sent again).
+    sent: [max_genes]f32 = @splat(-1),
 
     fn rand(o: *Organism) f32 {
         o.seed = o.seed *% 6364136223846793005 +% 1442695040888963407;
@@ -321,6 +323,23 @@ fn instrument(v: *const View, p: *const core.Project) ?Id {
     return null;
 }
 
+/// At most this many genes per organism (sound-shaping ones first).
+pub const gene_budget = 64;
+
+pub const GeneClass = enum { sound, other, locked };
+
+/// Which plug-in parameters may mutate (README §3: musical ranges, default locks). Locked:
+/// level/bypass/routing/voice-management/scene switches and unassigned macros — a mutation there
+/// is loud, silent or structural, never a new timbre.
+pub fn geneClass(name: []const u8) GeneClass {
+    const locked = [_][]const u8{ "volume", "bypass", "disable", "polyphon", "voices", "scene", "split", "active", "send", "return", "midi", "channel", "tuning", "master", "output", "global", "mute", "solo", "program", "preset", "octave", "bend", "play mode", "velocity", "keytrack", "panic", "transpose" };
+    for (locked) |w| if (std.ascii.indexOfIgnoreCase(name, w) != null) return .locked;
+    if (std.mem.endsWith(u8, name, ": -") or std.mem.endsWith(u8, name, ":-")) return .locked;
+    const sound = [_][]const u8{ "osc", "wave", "shape", "filter", "cutoff", "freq", "reso", "env", "attack", "decay", "sustain", "release", "lfo", "rate", "depth", "amount", "detune", "pitch", "drive", "noise", "fm", "unison", "width", "feedback", "morph", "timbre", "tone", "warp", "sync", "ring", "mod", "spread", "harmon", "formant", "grain", "position" };
+    for (sound) |w| if (std.ascii.indexOfIgnoreCase(name, w) != null) return .sound;
+    return .other;
+}
+
 fn seedFrom(v: *View, p: *const core.Project) void {
     const o = &v.aero.org;
     const dev = instrument(v, p);
@@ -328,19 +347,23 @@ fn seedFrom(v: *View, p: *const core.Project) void {
     if (o.n > 0 and o.dev == want and (dev != null) != o.demo) return;
     o.* = .{ .dev = want, .seed = o.seed };
     if (dev) |d| if (v.plugin_params) |pp| {
-        const n = @min(pp.count(pp.ctx, d), max_genes);
+        const n = pp.count(pp.ctx, d);
         var spec: Specimen = .{};
         var g: u16 = 0;
-        for (0..n) |i| {
+        // two passes: sound-shaping parameters first, then anything else that is safe to mutate
+        for (0..2) |pass| for (0..n) |i| {
+            if (g >= gene_budget) break;
             const prm = pp.get(pp.ctx, d, @intCast(i)) orelse continue;
-            if (std.ascii.indexOfIgnoreCase(prm.name, "bypass") != null or std.ascii.indexOfIgnoreCase(prm.name, "master vol") != null) continue; // locked by default
+            const cls = geneClass(prm.name);
+            if (cls == .locked or (pass == 0) != (cls == .sound)) continue;
             var gene: Gene = .{ .id = prm.id, .steps = prm.steps };
             gene.name_len = @intCast(@min(prm.name.len, gene.name.len));
             @memcpy(gene.name[0..gene.name_len], prm.name[0..gene.name_len]);
             o.genes[g] = gene;
             spec.genome[g] = prm.value;
+            o.sent[g] = prm.value;
             g += 1;
-        }
+        };
         if (g > 0) {
             o.n_genes = g;
             o.specs[0] = spec;
@@ -374,34 +397,42 @@ fn seedFrom(v: *View, p: *const core.Project) void {
     o.morph = 0.38;
 }
 
-/// Send the sounding genome to the plug-in (D51: every plug-in parameter is a target).
+/// Send the sounding genome to the plug-in (D51: every plug-in parameter is a target). Only
+/// genes that changed since the last send go out (one parameter change each), so a morph drag
+/// stays well inside the host's parameter queue.
 fn applyGenome(v: *View) void {
     const o = &v.aero.org;
     if (o.demo or o.dev == 0) return;
     var g: [max_genes]f32 = undefined;
     o.current(&g);
     for (0..o.n_genes) |i| {
-        const id = o.genes[i].id;
-        v.req(.{ .plugin_param = .{ .device = o.dev, .param = id, .value = g[i], .gesture = .begin } });
-        v.req(.{ .plugin_param = .{ .device = o.dev, .param = id, .value = g[i], .gesture = .change } });
-        v.req(.{ .plugin_param = .{ .device = o.dev, .param = id, .value = g[i], .gesture = .end } });
+        if (@abs(g[i] - o.sent[i]) < 1e-4) continue;
+        o.sent[i] = g[i];
+        v.req(.{ .plugin_param = .{ .device = o.dev, .param = o.genes[i].id, .value = g[i], .gesture = .change } });
     }
 }
 
-/// Specimen colour (timbre): the genome's first third picks the hue, the rest the shade.
-fn specColor(o: *const Organism, i: usize) Rgba {
-    const s = &o.specs[i];
-    if (o.n_genes == 0) return hue(0);
-    var a: f32 = 0;
-    var b: f32 = 0;
-    const third = @max(1, o.n_genes / 3);
+/// Specimen colour: the direction it mutated away from the seed (two fixed projections of the
+/// genome difference → an angle on the liquid hue wheel). Siblings differ, lineages keep a hue,
+/// the seed is aqua; a bigger jump mixes in white.
+pub fn specColor(o: *const Organism, i: usize) Rgba {
+    if (i == 0 or o.n_genes == 0) return hue(0);
+    var x: f32 = 0;
+    var y: f32 = 0;
+    var mag: f32 = 0;
     for (0..o.n_genes) |g| {
-        if (g < third) a += s.genome[g] else b += s.genome[g];
+        const d = o.specs[i].genome[g] - o.specs[0].genome[g];
+        const gf: f32 = @floatFromInt(g);
+        x += d * @sin(gf * 12.9898 + 1.3);
+        y += d * @sin(gf * 78.233 + 4.1);
+        mag += @abs(d);
     }
-    a /= @floatFromInt(third);
-    b /= @floatFromInt(@max(1, o.n_genes - third));
-    const h = @as(usize, @intFromFloat(@floor(std.math.clamp(a, 0, 0.999) * 6.999 + @as(f32, @floatFromInt(s.gen)) * 0.0)));
-    return tk.mix(hue(h), hex("#ffffff"), std.math.clamp((b - 0.5) * 0.5, 0, 0.3));
+    if (@abs(x) + @abs(y) < 1e-6) return hue(0);
+    const ang = std.math.atan2(y, x); // −π..π
+    const f = (ang / std.math.tau + 0.5) * @as(f32, @floatFromInt(hues.len));
+    const k: usize = @intFromFloat(@floor(f));
+    const c = tk.mix(hue(k), hue(k + 1), f - @floor(f));
+    return tk.mix(c, hex("#ffffff"), std.math.clamp(mag / @as(f32, @floatFromInt(o.n_genes)) * 1.5 - 0.1, 0, 0.35));
 }
 
 fn specLevel(o: *const Organism, i: usize) f32 {
@@ -831,6 +862,66 @@ pub fn syncLook(v: *View) void {
     } else if (v.aero.restore_set and !first) {
         v.aero.restore_set = false;
         v.req(.{ .set_look = .{ .id = v.aero.restore.slice() } });
+    }
+}
+
+test "geneClass: locks levels/routing/structure, prefers timbre" {
+    try std.testing.expectEqual(GeneClass.locked, geneClass("Global Volume"));
+    try std.testing.expectEqual(GeneClass.locked, geneClass("FX Chain Bypass"));
+    try std.testing.expectEqual(GeneClass.locked, geneClass("Polyphony Limit"));
+    try std.testing.expectEqual(GeneClass.locked, geneClass("Scene Mode"));
+    try std.testing.expectEqual(GeneClass.locked, geneClass("M3: -"));
+    try std.testing.expectEqual(GeneClass.sound, geneClass("A Filter 1 Cutoff"));
+    try std.testing.expectEqual(GeneClass.sound, geneClass("A Osc 2 Detune"));
+    try std.testing.expectEqual(GeneClass.other, geneClass("FX A1 Param 3"));
+}
+
+test "specColor: seed aqua, siblings differ, a child keeps its parent's direction" {
+    var o: Organism = .{};
+    o.n_genes = 8;
+    o.specs[0] = .{};
+    for (0..8) |g| o.specs[0].genome[g] = 0.5;
+    o.n = 1;
+    o.grow(4, 0);
+    try std.testing.expectEqual(hue(0), specColor(&o, 0));
+    var distinct: usize = 0;
+    for (2..5) |k| if (specColor(&o, k) != specColor(&o, 1)) {
+        distinct += 1;
+    };
+    try std.testing.expect(distinct >= 2);
+}
+
+// ------------------------------------------------------------------ MCP tree (D13)
+
+pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, area_id: []const u8, r: Rect, organism: bool) !void {
+    const put = View.put;
+    const F = std.fmt.bufPrint;
+    var idb: [64]u8 = undefined;
+    var vb: [160]u8 = undefined;
+    if (organism) {
+        const o = &v.aero.org;
+        const L = orgLayout(v, r);
+        try put(w, first, filter, .{ .id = "organism", .parent = area_id, .role = "group", .name = "Organism", .rect = r, .visible = true, .value = try F(&vb, "{{\"device\":{d},\"demo\":{},\"specimens\":{d},\"genes\":{d},\"now\":{d},\"b\":{d},\"morph\":{d:.2},\"motion\":\"{s}\"}}", .{ o.dev, o.demo, o.n, o.n_genes, o.sel, if (o.b) |b| @as(i32, b) else -1, o.morph, @tagName(v.anim.motion()) }) });
+        for (0..o.n) |k| {
+            const rad = L.rad[k];
+            const rr = Rect{ .x = L.pos[k][0] - rad, .y = L.pos[k][1] - rad, .w = 2 * rad, .h = 2 * rad };
+            try put(w, first, filter, .{ .id = try F(&idb, "organism.specimen.{d:0>2}", .{k}), .parent = "organism", .role = "button", .name = if (k == o.sel) "NOW" else "specimen", .rect = rr, .visible = View.vis(rr, L.pond), .value = try F(&vb, "{{\"gen\":{d},\"parent\":{d},\"keep\":{}}}", .{ o.specs[k].gen, o.specs[k].parent, o.specs[k].keep }), .actions = "[\"click\",\"double_click\"]" });
+        }
+        var br: [actions.len + 2]Rect = undefined;
+        barRects(&L, &br);
+        const names = actions ++ [_][]const u8{ "Morph A-B", "Motion" };
+        for (br, 0..) |b, k| try put(w, first, filter, .{ .id = try F(&idb, "organism.act.{d}", .{k}), .parent = "organism", .role = if (k == actions.len) "slider" else "button", .name = names[k], .rect = b, .visible = true, .actions = if (k == actions.len) "[\"click\",\"drag\"]" else "[\"click\"]" });
+    } else {
+        const p = v.project orelse return;
+        const cell: f32 = 112;
+        const cols = @max(1, @as(usize, @intFromFloat(@floor((r.w - 8) / cell))));
+        for (p.media.items, 0..) |m, k| {
+            const cx = r.x + 4 + (@as(f32, @floatFromInt(k % cols)) + 0.5) * cell;
+            const cy = r.y + 8 + (@as(f32, @floatFromInt(k / cols)) + 0.5) * (cell + 8) - 8;
+            const st = v.aero.media.get(m.id) orelse MediaStats{};
+            const rr = Rect{ .x = cx - 34, .y = cy - 34, .w = 68, .h = 68 };
+            try put(w, first, filter, .{ .id = try F(&idb, "orbs.sample.{d}", .{k}), .parent = area_id, .role = "button", .name = std.fs.path.basename(m.path.slice()), .rect = rr, .visible = View.vis(rr, r), .value = try F(&vb, "{{\"media\":{d},\"rms\":{d:.3},\"centroid\":{d:.3},\"transients\":{d},\"seconds\":{d:.2}}}", .{ m.id, st.rms, st.centroid, st.transients, st.seconds }), .actions = "[\"click\"]" });
+        }
     }
 }
 
