@@ -141,6 +141,10 @@ are 720 px screenshots, golden diffs, and the exported `.als`/`.aaf` and rendere
   again, even when stopped. The suite judges signal by the readings instead, and lists this under
   Known issues. When it is fixed, the check turns into a normal pass.
 
+- **`project_new` / `project_open` keep the previous playhead.** A new project starts wherever
+  the last one stopped, so playback can start past every clip. Every case's setup locates to 0;
+  the first case that inherits a non-zero playhead records it under Known issues.
+
 ## Adding a case
 
 ```python

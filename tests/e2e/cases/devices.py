@@ -57,6 +57,7 @@ def analysis_devices(ctx):
             ctx.check(not has_signal(kind, v), f"{kind}: no signal readings while stopped", v)
             ctx.known_issue(v.get("live") is False, f"{kind}: 'no signal' hint while stopped", HINT_ISSUE, v)
             ctx.needs_audio()
+            m.call("transport_locate", tick=0)  # the clips and the loop are at 0..8 beats
             ctx.play(settle=0.4)
             try:
                 v = H.wait_until(ctx.run, lambda: (lambda v: v if has_signal(kind, v) else None)(_display(ctx, dev)[1]), f"{kind} shows signal", cap=8)

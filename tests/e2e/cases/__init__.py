@@ -54,6 +54,12 @@ class Ctx:
         except H.ToolError:
             pass
         m.call("project_new", path=path)
+        ph = m.call("status_get").get("playhead", 0)
+        if ph != 0 and not getattr(self, "_playhead_noted", False):
+            self._playhead_noted = True  # once per run, on the first case it shows up in
+            self.run.known_issue(False, "project_new starts the new project at tick 0",
+                                 "project_new / project_open keep the previous project's playhead", {"playhead": ph})
+        m.call("transport_locate", tick=0)
         m.call("ui_key", key="escape")  # close any palette/menu/dialog left open
         if m.call("ui_theme_list").get("current") != "classic":
             m.call("ui_theme_set", id="classic")
