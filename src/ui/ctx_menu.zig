@@ -101,6 +101,7 @@ pub const Act = union(enum) {
     show_area: u16,
     show_ghosts,
     show_others,
+    show_gain,
     split: at.Split,
     maximize,
     float,
@@ -308,6 +309,7 @@ fn addShow(v: *View, show: u8) void {
         _ = add(s, show, "Ghost notes", .show_ghosts, v.pr.ghosts);
         _ = add(s, show, "Other tracks", .show_others, v.pr.others);
     }
+    if (s.panel == .arrangement) _ = add(s, show, "Clip gain lines", .show_gain, @import("edit_ui.zig").gainLineOn(v));
     const t = av.tree(v);
     const wanted = [_]struct { at.Editor, []const u8 }{
         .{ .overview, "Overview" },
@@ -444,6 +446,7 @@ fn run(v: *View, a: Act) void {
         },
         .show_ghosts => v.pr.ghosts = !v.pr.ghosts,
         .show_others => v.pr.others = !v.pr.others,
+        .show_gain => v.clip_gain_line = !@import("edit_ui.zig").gainLineOn(v),
         .split => |d| areaOp(v, .{ .split = .{ .dir = d } }),
         .maximize => areaOp(v, .maximize),
         .float => areaOp(v, .{ .float = null }),

@@ -133,6 +133,14 @@ fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
 const M5Slot = struct { new: [4]P.NewNote = undefined, edits: [4]P.NoteEdit = undefined, ids: [4]core.Id = undefined };
 var m5_slots: [8]M5Slot = @splat(.{});
 var m5_next: usize = 0;
+const AutoSlot = struct { new: [5]P.auto_takes.NewAutoPoint = undefined, edits: [5]P.auto_takes.AutoEdit = undefined, ids: [5]core.Id = undefined };
+var auto_slots: [16]AutoSlot = @splat(.{});
+var auto_next: usize = 0;
+fn autoSlot() *AutoSlot {
+    auto_next = (auto_next + 1) % auto_slots.len;
+    return &auto_slots[auto_next];
+}
+
 fn m5Slot() *M5Slot {
     m5_next = (m5_next + 1) % m5_slots.len;
     return &m5_slots[m5_next];
@@ -350,6 +358,32 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .move_gain_point => .{ .move_gain_point = .{ .point = anyOf(r, p, "gain_points"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .db = r.float(f32) * 60 - 40 } },
         .remove_gain_point => .{ .remove_gain_point = .{ .point = anyOf(r, p, "gain_points") } },
         .clear_gain_points => .{ .clear_gain_points = .{ .clip = anyOf(r, p, "clips") } },
+        // ---- takes + automation polish
+        .add_auto_points => blk: {
+            const b = autoSlot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.new[0..n]) |*x| x.* = .{ .tick = r.intRangeAtMost(i64, -1, 64) * 176_400, .value = r.float(f32) * 1.1, .bend = r.float(f32) * 2.2 - 1.1, .shape = r.enumValue(P.auto_takes.AutoShape) };
+            const f0 = r.intRangeAtMost(i64, 0, 32) * 176_400;
+            break :blk .{ .add_auto_points = .{ .lane = anyOf(r, p, "auto_lanes"), .points = b.new[0..n], .replace_from = f0, .replace_to = if (r.boolean()) f0 + 705_600 else 0 } };
+        },
+        .edit_auto_points => blk: {
+            const b = autoSlot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.edits[0..n]) |*x| x.* = .{ .point = anyOf(r, p, "auto_points"), .tick = r.intRangeAtMost(i64, -1, 64) * 176_400, .value = r.float(f32) * 1.1 };
+            break :blk .{ .edit_auto_points = .{ .edits = b.edits[0..n] } };
+        },
+        .remove_auto_points => blk: {
+            const b = autoSlot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.ids[0..n]) |*x| x.* = anyOf(r, p, "auto_points");
+            break :blk .{ .remove_auto_points = .{ .points = b.ids[0..n] } };
+        },
+        .set_auto_shape => .{ .set_auto_shape = .{ .point = anyOf(r, p, "auto_points"), .shape = r.enumValue(P.auto_takes.AutoShape) } },
+        .add_loop_takes => blk: {
+            const ls = r.intRangeAtMost(i64, 0, 8) * 705_600;
+            break :blk .{ .add_loop_takes = .{ .track = anyTrack(r, p), .media = if (p.media.items.len > 0) p.media.items[r.uintLessThan(usize, p.media.items.len)].id else 1, .start = ls, .length = r.intRangeAtMost(i64, -1, 40) * 705_600, .loop_start = ls, .loop_end = ls + r.intRangeAtMost(i64, -1, 16) * 705_600 } };
+        },
+        .flatten_takes => .{ .flatten_takes = .{ .track = anyTrack(r, p) } },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
             1 => .{ .set_view_mode = .{ .target = .track, .id = anyTrack(r, p), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },

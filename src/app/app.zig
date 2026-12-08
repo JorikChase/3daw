@@ -402,9 +402,17 @@ pub const App = struct {
                 app.take_errors += 1;
                 continue;
             };
+            // Loop recording (D69/D75): a take that ran past the loop end becomes one clip per
+            // pass, earlier passes on take lanes, the last on the main playlist.
+            if (app.loop.on and app.loop.end > app.loop.start) {
+                const ac = cmd.add_clip;
+                if (ac.start < app.loop.end and ac.start + ac.length > app.loop.end)
+                    cmd = .{ .add_loop_takes = .{ .track = ac.track, .media = ac.media, .start = ac.start, .length = ac.length, .loop_start = app.loop.start, .loop_end = app.loop.end, .name = ac.name } };
+            }
             if (app.session != null) {
                 // peers get the take by hash
-                cmd.add_clip.media = app.shareMedia(cmd.add_clip.media) catch |e| {
+                const mref = if (cmd == .add_loop_takes) &cmd.add_loop_takes.media else &cmd.add_clip.media;
+                mref.* = app.shareMedia(mref.*) catch |e| {
                     std.log.err("recorded take not shared: {t}", .{e});
                     app.take_errors += 1;
                     continue;

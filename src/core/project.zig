@@ -8,6 +8,8 @@ const std = @import("std");
 const time = @import("time.zig");
 const Tick = time.Tick;
 pub const fx = @import("fx.zig");
+/// Loop-recorded takes, flatten, automation batches and segment shapes (D31, D69).
+pub const auto_takes = @import("auto_takes.zig");
 
 pub const Id = u64;
 pub const MediaId = u32;
@@ -344,6 +346,8 @@ pub const AutoPoint = struct {
     value: f32,
     /// Curve of the segment that ends at this point (-1..1), same maths as shapes.
     bend: f32 = 0,
+    /// D31: shape of that segment (curve uses `bend` as its tension).
+    shape: auto_takes.AutoShape = .curve,
 };
 
 pub const ModulatorKind = enum { lfo, envelope_follower, random, macro };
@@ -656,6 +660,13 @@ pub const Command = union(enum) {
     move_gain_point: link_cmd.MoveGainPoint,
     remove_gain_point: link_cmd.RemoveGainPoint,
     clear_gain_points: link_cmd.ClearGainPoints,
+    // ---- takes + automation polish (auto_takes.zig)
+    add_auto_points: auto_takes.cmd.AddAutoPoints,
+    edit_auto_points: auto_takes.cmd.EditAutoPoints,
+    remove_auto_points: auto_takes.cmd.RemoveAutoPoints,
+    set_auto_shape: auto_takes.cmd.SetAutoShape,
+    add_loop_takes: auto_takes.cmd.AddLoopTakes,
+    flatten_takes: auto_takes.cmd.FlattenTakes,
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -1339,6 +1350,7 @@ pub const Project = struct {
                 d.sidechain = a.track;
             },
             .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
+            .add_auto_points, .edit_auto_points, .remove_auto_points, .set_auto_shape, .add_loop_takes, .flatten_takes => out = try auto_takes.apply(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points => out = try applyLinks(p, gpa, cmd),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
@@ -1683,6 +1695,8 @@ pub const m5_cmd = struct {
 /// Owns copies of batch payloads so a command can outlive its caller's buffers (App drags).
 pub const CommandStore = struct {
     new: std.ArrayList(NewNote) = .empty,
+    auto_new: std.ArrayList(auto_takes.NewAutoPoint) = .empty,
+    auto_edits: std.ArrayList(auto_takes.AutoEdit) = .empty,
     edits: std.ArrayList(NoteEdit) = .empty,
     ids: std.ArrayList(Id) = .empty,
 
@@ -1690,6 +1704,8 @@ pub const CommandStore = struct {
         s.new.deinit(gpa);
         s.edits.deinit(gpa);
         s.ids.deinit(gpa);
+        s.auto_new.deinit(gpa);
+        s.auto_edits.deinit(gpa);
     }
 
     /// `c` with its slices copied into the store (replacing what it held before).
@@ -1701,6 +1717,9 @@ pub const CommandStore = struct {
             .remove_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
             .quantize_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
             .legato_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .add_auto_points => |*a| a.points = try copyInto(auto_takes.NewAutoPoint, &s.auto_new, gpa, a.points),
+            .edit_auto_points => |*a| a.edits = try copyInto(auto_takes.AutoEdit, &s.auto_edits, gpa, a.edits),
+            .remove_auto_points => |*a| a.points = try copyInto(Id, &s.ids, gpa, a.points),
             else => {},
         }
         return out;

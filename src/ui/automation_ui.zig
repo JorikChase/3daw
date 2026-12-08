@@ -178,8 +178,10 @@ fn pendingPoint(v: *const View, pt: M.AutoPoint) M.AutoPoint {
     return out;
 }
 
-fn bendCurve(t: f32, bend: f32) f32 {
-    return if (bend >= 0) std.math.pow(f32, t, 1 + 3 * bend) else 1 - std.math.pow(f32, 1 - t, 1 - 3 * bend);
+/// The engine's segment maths (core.project.auto_takes.segment: bend curve, S, step, hold), so
+/// the lane draws what plays.
+fn segmentAt(a: M.AutoPoint, b: M.AutoPoint, u: f32) f32 {
+    return M.auto_takes.segment(a.value, b.value, u, b.bend, b.shape);
 }
 
 /// Automation value at `tick` (before the first / after the last point: that point's value).
@@ -201,7 +203,7 @@ pub fn evalLaneFrom(pts: []const M.AutoPoint, tick: f64, hint: *usize) f32 {
             const at: f64 = @floatFromInt(a.tick);
             if (bt - at < 1) return b.value;
             const u: f32 = @floatCast((tick - at) / (bt - at));
-            return a.value + (b.value - a.value) * bendCurve(u, b.bend);
+            return segmentAt(a, b, u);
         }
     }
     return pts[pts.len - 1].value;
@@ -256,6 +258,10 @@ fn emitStrip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: 
         const r = addModRect(s, k);
         v.button(e, r, lab, false, t.modulation, L.headers);
         v.node(.{ .add_mod = .{ .track = tr.id, .kind = kd } }, r, L.headers);
+    }
+    { // D31: + Lane (any parameter), Draw tool, follow clips, clip gain lines (autoedit_ui)
+        const ae = @import("autoedit_ui.zig");
+        ae.emitStripRow(v, e, L, tr, s);
     }
     const body = Rect{ .x = L.lanes.x, .y = s.y, .w = L.lanes.w, .h = s.h };
     e.rect(body, tk.mix(t.surface_inset, t.surface_panel, 0.5), 0, L.lanes);
@@ -329,7 +335,7 @@ fn pendingMacro(v: *const View, id: Id, model: f32) f32 {
 fn laneHeaderParts(lr: Rect, hw: f32) struct { name: Rect, on: Rect, remove: Rect, value: Rect } {
     return .{
         .on = .{ .x = lr.x + 12, .y = lr.y + 6, .w = 12, .h = 12 },
-        .name = .{ .x = lr.x + 30, .y = lr.y + 4, .w = hw - 70, .h = 16 },
+        .name = .{ .x = lr.x + 30, .y = lr.y + 4, .w = hw - 88, .h = 16 },
         .remove = .{ .x = lr.x + hw - 34, .y = lr.y + 4, .w = 16, .h = 16 },
         .value = .{ .x = lr.x + 30, .y = lr.y + 21, .w = hw - 70, .h = 14 },
     };
@@ -351,6 +357,7 @@ fn emitLane(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *
     e.text(.micro, prm.format(v, p, lane.addr, cur, &vb), hp.value.x, hp.value.y + 10, t.text_secondary, hp.value.intersect(L.headers));
     v.button(e, hp.remove, "x", false, t.accent, L.headers);
     v.node(.{ .auto_lane_remove = lane.id }, hp.remove, L.headers);
+    @import("autoedit_ui.zig").emitShapeChip(v, e, L, p, tr, lane, lr);
     // body
     const lane_bg = Rect{ .x = L.lanes.x, .y = lr.y, .w = L.lanes.w, .h = lr.h };
     e.rect(lane_bg, tk.mix(t.surface_inset, t.bg_app, 0.5), 0, L.lanes);
@@ -382,11 +389,12 @@ fn emitLane(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *
     for (pts) |pt| {
         const hr = pointRect(v, L, body, pt);
         if (hr.x > clip.x + clip.w or hr.x + hr.w < clip.x) continue;
-        const psel = v.sel_auto_point != null and v.sel_auto_point.? == pt.id;
+        const psel = (v.sel_auto_point != null and v.sel_auto_point.? == pt.id) or v.ae.sel.contains(pt.id);
         if (psel) e.rect(hr.inset(-2), t.focus_ring, 7, L.lanes);
         e.rect(hr.inset(1), color, 4, L.lanes);
         v.node(.{ .auto_point = pt.id }, hr, L.lanes);
     }
+    @import("autoedit_ui.zig").emitSelection(v, e, L, tr, lane, body);
 }
 
 /// Modulation rings on every visible control with routes (after the panels, before overlays),
@@ -535,6 +543,11 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         },
         else => {},
     }
+}
+
+/// Body rect of a lane (by id) in the current layout (autoedit_ui).
+pub fn laneBodyOf(v: *const View, L: Layout, p: *const core.Project, lane: Id) ?Rect {
+    return laneRect(v, L, p, lane);
 }
 
 /// Body rect of a lane (by id) in the current layout.

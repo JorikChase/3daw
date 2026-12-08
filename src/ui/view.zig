@@ -43,6 +43,7 @@ pub const ctx_menu = @import("ctx_menu.zig");
 /// R20 Edit + Mix (edit modes, clip gain line, clip list …) and R19 Patterns + Playlist.
 pub const edit_ui = @import("edit_ui.zig");
 pub const pattern_ui = @import("pattern_ui.zig");
+pub const autoedit = @import("autoedit_ui.zig");
 pub const aero = @import("aero_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
@@ -223,6 +224,7 @@ pub const Target = union(enum) {
     takes_toggle: Id, // track: show/hide take lanes
     take_lane: Id, // playlist: drag to comp a range
     link_badge: Id, // clip: make unique
+    take_btn: struct { playlist: Id, btn: takes.LaneBtn }, // lane header: rate, promote, remove, flatten, add
     // D27/D68 areas (areas_view.zig, editors_ui.zig); u16 = area node index
     area_corner: u32, // node << 2 | corner (0 top-left, 1 top-right)
     area_split: u32, // horiz << 31 | a << 16 | b: divider between two sibling areas
@@ -257,6 +259,12 @@ pub const Target = union(enum) {
     mix_fader: Id, // track
     mix_insert: Id, // device
     mix_insert_add: Id, // track
+    // D31 automation editing (autoedit_ui.zig)
+    ae_backdrop,
+    ae_pick: u16,
+    ae_button: u32, // button << 24 | track id low bits
+    ae_shape: Id, // lane
+    ae_stretch: struct { lane: Id, right: bool },
     // D78 Alien Studio (aero_ui.zig)
     orb_spec: u16, // organism: specimen index
     orb_act: u8, // organism toolbar: 0 grow, 1 keep, 2 set B, 3 prune, 4 replant, 5 morph slider, 6 motion
@@ -588,6 +596,10 @@ const Drag = union(enum) {
     clip_gain: struct { clip: Id, y0: f32, db0: f32, h: f32 },
     gain_point: struct { point: Id },
     mix_fader: struct { track: Id, y0: f32, db0: f32, h: f32 },
+    ae_draw: struct { lane: Id, last_x: f32 },
+    ae_box: struct { lane: Id, x0: f32, y0: f32, x1: f32, y1: f32 },
+    ae_group: struct { x0: f32, y0: f32 },
+    ae_stretch: struct { lane: Id, right: bool, lo: Tick, hi: Tick },
 };
 
 pub const Dialog = enum { none, share, join };
@@ -742,6 +754,8 @@ pub const View = struct {
     edit_default: edit_ui.EditMode = .grid,
     /// Clip gain line on audio clips: null = what the workspace's sections say.
     clip_gain_line: ?bool = null,
+    /// D31 automation editing: tool, point selection, clipboard, follow clips, picker.
+    ae: autoedit.State = .{},
 
     pub const max_instances = 400_000;
     pub const max_plot = 1 << 18;
@@ -767,6 +781,7 @@ pub const View = struct {
     pub fn deinit(v: *View) void {
         v.events.deinit(v.gpa);
         v.edit_modes.deinit(v.gpa);
+        v.ae.deinit(v.gpa);
         v.arenas[0].deinit();
         v.arenas[1].deinit();
         v.batch.deinit();
@@ -1315,6 +1330,7 @@ pub const View = struct {
         if (v.right_down and !mods.ctrl and ctx_menu.openAt(v, target, x, y, true)) return;
         if (av.pointerDown(v, target, x, y, mods, clicks, v.right_down)) return;
         if (edit_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // R20
+        if (autoedit.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D31
         if (editors.mixPointerDown(v, p, target, y, clicks)) return;
         switch (target) {
             .step_cell, .pattern_row => return pattern_ui.pointerDown(v, p, target, x, y, clicks), // R19
@@ -1455,7 +1471,14 @@ pub const View = struct {
             .clip_list_drag => edit_ui.pointerUp(v, L, p, x, y),
             // R20 Shuffle: trims move the later clips, moves butt against a neighbour
             .trim_r => |d| edit_ui.rippleTrim(v, p, d.clip, d.start0 + d.len0, d.start0 + d.last),
-            .clip_move => |d| edit_ui.butt(v, p, d.clip, d.last_track, d.last_start),
+            .clip_move => |d| {
+                edit_ui.butt(v, p, d.clip, d.last_track, d.last_start);
+                // D31: the clip's automation follows it on its own track (unless locked)
+                if (d.last_track == d.track0) if (p.findClip(d.clip)) |l| {
+                    autoedit.followClip(v, p, d.track0, d.start0, p.tracks.items[l.track].clips.items[l.clip].length, d.last_start - d.start0);
+                };
+            },
+            .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
             .orb_morph => aero.pointerUp(v),
             else => {},
         }
@@ -1592,6 +1615,7 @@ pub const View = struct {
             .pattern_drag => pattern_ui.pointerDrag(v, x, y),
             .clip_gain, .gain_point, .clip_list_drag => edit_ui.pointerDrag(v, L, p, x, y, mods),
             .mix_fader => editors.mixDrag(v, y, mods),
+            .ae_draw, .ae_box, .ae_group, .ae_stretch => autoedit.pointerDrag(v, L, p, x, y, mods),
             .browser_item, .overview_seek => editors.pointerDrag(v, x, y),
             .orb_morph => aero.pointerDrag(v, x),
         }
@@ -1635,6 +1659,7 @@ pub const View = struct {
 
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
         if (av.keyDown(v, key, mods)) return; // workspace keymap (⌥0–⌥8, show/hide, view swaps)
+        if (autoedit.keyDown(v, p, key, mods)) return; // D31: ⌘C/⌘V, Delete, B draw, S shape
         if (piano.keyDown(v, p, key, mods)) return;
         if (zoom.keyDown(v, p, key, mods)) return;
         switch (key) {
@@ -1787,6 +1812,7 @@ pub const View = struct {
             v.node(.arrangement, L.arr, L.arr);
             v.emitArrangement(&e, L, p);
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
+            autoedit.emitBox(v, &e, L);
             v.emitRuler(&e, L, p);
         }
         if (L.top.h > 0) {
@@ -1804,6 +1830,7 @@ pub const View = struct {
         av.emitFloats(v, &e, L, p); // floating + detached areas (D68)
         av.emitMenu(v, &e);
         ctx_menu.emit(v, &e); // D81 panel context menu
+        if (v.project) |pp| autoedit.emitPicker(v, &e, pp); // D31 parameter picker
         palette.emit(v, &e, L);
         presence.emitDialog(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
@@ -2379,6 +2406,8 @@ pub const View = struct {
         try av.writeTree(v, w, &first, filter, L); // workspace tabs, areas, dividers, corners (D27)
         try ctx_menu.writeTree(v, w, &first, filter); // D81
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
+        try autoedit.writeTree(v, w, &first, filter); // D31
+        try takes.writeTree(v, w, &first, filter); // D69 take lanes
         try put(w, &first, filter, .{ .id = "arrangement", .parent = "app", .role = "panel", .name = "Arrangement", .rect = L.arr, .visible = L.arr.w > 0 and L.arr.h > 0, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}), .value = try F(&b2, "{{\"tracks\":{d}}}", .{p.tracks.items.len}) });
         try put(w, &first, filter, .{ .id = "arrangement.ruler", .parent = "arrangement", .role = "ruler", .name = "Ruler", .rect = L.ruler, .visible = true, .actions = "[\"click\"]" });
         if (s.loop_end > s.loop_start) {

@@ -33,6 +33,7 @@ test {
     _ = @import("areas_test.zig");
     _ = @import("ctx_menu_test.zig");
     _ = @import("fl_pt_test.zig");
+    _ = @import("takes_auto_test.zig");
     _ = anim;
     _ = aero;
 }

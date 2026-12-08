@@ -71,7 +71,7 @@ pub fn eqField(param: u32) Field {
 
 // ---------------------------------------------------------------- compiled data
 
-pub const Point = struct { x: i64, v: f32, bend: f32 };
+pub const Point = struct { x: i64, v: f32, bend: f32, shape: core.project.auto_takes.AutoShape = .curve };
 
 pub const RouteC = struct { mod: u16, depth: f32, bipolar: bool };
 
@@ -118,7 +118,8 @@ pub inline fn segValue(a: Point, b: Point, x: i64) f32 {
     const w = b.x - a.x;
     if (w <= 0) return b.v;
     const u: f64 = @as(f64, @floatFromInt(x - a.x)) / @as(f64, @floatFromInt(w));
-    return @floatCast(@as(f64, a.v) + (@as(f64, b.v) - a.v) * dsp.shaper.bendCurve(u, b.bend));
+    if (b.shape == .curve) return @floatCast(@as(f64, a.v) + (@as(f64, b.v) - a.v) * dsp.shaper.bendCurve(u, b.bend));
+    return core.project.auto_takes.segment(a.v, b.v, @floatCast(u), b.bend, b.shape); // D31 S / step / hold
 }
 
 pub const ModC = struct {
@@ -141,7 +142,7 @@ pub fn compilePoints(a: std.mem.Allocator, pts: []const P.AutoPoint, lane: core.
         }
     }.lt);
     const res = try a.alloc(Point, out.items.len);
-    for (out.items, res) |p, *r| r.* = .{ .x = @intFromFloat(@round(core.time.tickToSample(p.tick, bpm, sr))), .v = std.math.clamp(p.value, 0, 1), .bend = std.math.clamp(p.bend, -1, 1) };
+    for (out.items, res) |p, *r| r.* = .{ .x = @intFromFloat(@round(core.time.tickToSample(p.tick, bpm, sr))), .v = std.math.clamp(p.value, 0, 1), .bend = std.math.clamp(p.bend, -1, 1), .shape = p.shape };
     return res;
 }
 
@@ -316,7 +317,7 @@ pub fn liveValue(p: *const P.Project, addr: P.ParamAddr, base_now: f32, x: i64, 
             if (pt.tick > xt and (next == null or pt.tick < next.?.tick)) next = pt;
         }
         if (prev) |a| {
-            base = if (next) |b| segValue(.{ .x = a.tick, .v = a.value, .bend = a.bend }, .{ .x = b.tick, .v = b.value, .bend = b.bend }, xt) else a.value;
+            base = if (next) |b| segValue(.{ .x = a.tick, .v = a.value, .bend = a.bend }, .{ .x = b.tick, .v = b.value, .bend = b.bend, .shape = b.shape }, xt) else a.value;
         } else if (next) |b| base = b.value;
     };
     var sum: f32 = 0;
