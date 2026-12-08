@@ -1939,3 +1939,99 @@ test "app MIDI depth over MCP: strum, arpeggiate, humanise, glue, split, mute, p
     try testing.expectEqual(@as(u8, 2), tr.notes.items[0].pitch_curve.n);
     try testing.expect(tr.notes.items[2].mute);
 }
+
+test "app instruments over MCP: sampler / drum rack / specimen, sample once per project, factory + user presets, notes render, undo, save/open" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    const saw = try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base});
+    const folder = try std.fmt.allocPrint(arena, "{s}/Inst.3daw", .{base});
+    const pdir = try std.fmt.allocPrint(arena, "{s}/prefs/panels", .{base});
+    var media_after: usize = 0;
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .panels_dir = pdir, .plugins = .{ .scan = false, .marker_path = "" } });
+        defer app.destroy();
+        var mailbox: mcp.Mailbox = .{};
+        var ui: UiThread = .{ .app = app, .mailbox = &mailbox };
+        const th = try std.Thread.spawn(.{}, UiThread.run, .{&ui});
+        const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+        var ub: [64]u8 = undefined;
+        var c: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = srv.url(&ub) };
+        _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "i", .version = "0" } });
+        const keys = int(try c.call("track_add", .{ .name = "Keys", .kind = "midi" }), "created");
+        const drums = int(try c.call("track_add", .{ .name = "Drums", .kind = "midi" }), "created");
+        const alien = int(try c.call("track_add", .{ .name = "Alien", .kind = "midi" }), "created");
+        const ret = int(try c.call("track_add", .{ .name = "Verb" }), "created");
+        _ = try c.call("track_set_role", .{ .track = ret, .role = "ret" });
+        const smp = int(try c.call("instrument_set", .{ .track = keys, .kind = "sampler" }), "created");
+        const drm = int(try c.call("instrument_set", .{ .track = drums, .kind = "drums" }), "created");
+        const spc = int(try c.call("instrument_set", .{ .track = alien, .kind = "specimen" }), "created");
+        // the same file twice: one media
+        const z1 = try c.call("instrument_sample_add", .{ .device = smp, .path = saw, .root = 45, .hi_key = 59 });
+        const z2 = try c.call("instrument_sample_add", .{ .device = smp, .path = saw, .root = 57, .lo_key = 60, .loop = true, .xfade_ms = 50 });
+        try testing.expectEqual(int(z1, "media"), int(z2, "media"));
+        const z3 = try c.call("instrument_sample_add", .{ .device = drm, .path = saw });
+        try testing.expectEqual(int(z1, "media"), int(z3, "media"));
+        try testing.expectEqual(@as(i64, 0), int(z3, "pad"));
+        // factory presets
+        const lr = try c.rpc("tools/call", .{ .name = "instrument_preset_list", .arguments = .{ .kind = "drums" } });
+        const list = try std.json.parseFromSliceLeaky(std.json.Value, arena, lr.get("content").?.array.items[0].object.get("text").?.string, .{});
+        try testing.expect(list.array.items.len >= 2);
+        const kit = try c.call("instrument_preset_load", .{ .device = drm, .name = "Alien Kit" });
+        try testing.expectEqual(@as(i64, 8), int(kit, "zones"));
+        _ = try c.call("instrument_preset_load", .{ .device = spc, .name = "Bloom" });
+        _ = try c.call("instrument_preset_load", .{ .device = smp, .name = "Sub Pluck" });
+        _ = try c.call("project_undo", .{}); // one undo step: the sampler is back to its two saw zones
+        var pj = try c.call("project_get", .{});
+        var nz: usize = 0;
+        for (pj.get("tracks").?.array.items) |t| if (t.object.get("zones")) |zs| {
+            for (zs.array.items) |z| nz += @intFromBool(z.object.get("device").?.integer == smp);
+        };
+        try testing.expectEqual(@as(usize, 2), nz);
+        try testing.expectEqualStrings("BadValue", try c.callErr("instrument_preset_load", .{ .device = smp, .name = "Alien Kit" }));
+        // user preset round trip (samples referenced, not copied)
+        _ = try c.call("fx_set_param", .{ .device = spc, .param = 1, .value = 0.77 });
+        const sv = try c.call("instrument_preset_save", .{ .device = spc, .name = "My Bloom" });
+        try testing.expect(std.mem.endsWith(u8, sv.get("path").?.string, "specimen/My Bloom.json"));
+        _ = try c.call("fx_set_param", .{ .device = spc, .param = 1, .value = 0 });
+        _ = try c.call("instrument_preset_load", .{ .device = spc, .name = "My Bloom" });
+        // notes everywhere, a pad send to the return, render
+        for ([_]i64{ keys, drums, alien }, [_]u8{ 45, 36, 60 }) |t, k| {
+            const cl = int(try c.call("midi_clip_add", .{ .track = t, .start = 0, .length = 4 * q }), "created");
+            _ = try c.call("notes_add", .{ .clip = cl, .notes = .{ .{ .tick = 0, .length = q, .key = k }, .{ .tick = q, .length = q, .key = k + 2 }, .{ .tick = 2 * q, .length = q, .key = k + 6 } } });
+        }
+        const out = try std.fmt.allocPrint(arena, "{s}/inst.wav", .{base});
+        _ = try c.call("render_offline", .{ .start = 0, .end = 4 * q, .path = out });
+        const ro = try c.call("instrument_readout", .{ .device = spc });
+        try testing.expectEqualStrings("specimen", ro.get("kind").?.string);
+        _ = try c.call("project_save", .{ .path = folder });
+        pj = try c.call("project_get", .{});
+        media_after = pj.get("media").?.array.items.len;
+        srv.stop();
+        ui.stop.store(true, .release);
+        th.join();
+        try testing.expectEqual(@as(f32, 0.77), app.project.tracks.items[2].devices.items[0].fx[1]);
+        var w = try io_mod.wav.readFile(gpa, io, tmp.dir, "inst.wav");
+        defer w.deinit(gpa);
+        const pk = dsp.meter.peak(w.channels[0]);
+        std.debug.print("\n[instruments] MCP: sampler + Alien Kit + Bloom render peak {d:.3}; {d} media (1 file, 8 kit, 1 pluck)\n", .{ pk, media_after });
+        try testing.expect(pk > 0.05);
+    }
+    // 1 imported file + 8 generated kit samples + the pluck of the undone Sub Pluck (media is
+    // append-only, not undoable); reopened, zones and pads survive
+    try testing.expectEqual(@as(usize, 10), media_after);
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .plugins = .{ .scan = false, .marker_path = "" } });
+        defer app.destroy();
+        try testing.expectEqual(@as(usize, 16), app.project.tracks.items[1].pads.items.len);
+        try testing.expectEqual(@as(usize, 8), app.project.tracks.items[1].zones.items.len);
+        try testing.expectEqualStrings("Kick", app.project.tracks.items[1].pads.items[0].name.slice());
+    }
+}

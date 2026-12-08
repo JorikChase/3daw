@@ -550,7 +550,8 @@ pub const Core = struct {
         c.fx_gr.clearRetainingCapacity();
         for (c.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
             // M5 pitch: a tune device's three slots carry detected Hz, corrected Hz, target note
-            .compressor, .limiter, .multiband, .tune, .reverb => if (c.eng.slots.fxs.find(d.id)) |b| {
+            // native instruments: level + per-kind values (engine.fx.processInst)
+            .compressor, .limiter, .multiband, .tune, .reverb, .sampler, .drums, .specimen => if (c.eng.slots.fxs.find(d.id)) |b| {
                 c.fx_gr.append(c.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
             },
             else => {},

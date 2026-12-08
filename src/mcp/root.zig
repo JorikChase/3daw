@@ -38,6 +38,7 @@ pub const completeLongJson = host.completeLongJson;
 pub const JobStatus = host.JobStatus;
 pub const DragRequest = host.DragRequest;
 pub const PanelRequest = host.PanelRequest;
+pub const InstRequest = host.InstRequest;
 pub const ThemeRequest = host.ThemeRequest;
 pub const AreaRequest = host.AreaRequest;
 pub const RecordMode = host.RecordMode;
