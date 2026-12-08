@@ -178,7 +178,9 @@ fn hasFeature(d: *const k.PluginDescriptor, f: []const u8) bool {
 
 /// Every plugin class in a .clap bundle. Creates each plugin briefly to read its audio ports,
 /// so call it in the scanner child. Strings are allocated in `arena`.
-pub fn list(arena: std.mem.Allocator, path: []const u8, out: *std.ArrayList(T.Info)) Error!void {
+/// Plugins in a CLAP bundle. `instantiate` = also create each plugin once for its port counts
+/// (the scanner passes false: the descriptor needs only the entry point, D quiet scan).
+pub fn list(arena: std.mem.Allocator, path: []const u8, out: *std.ArrayList(T.Info), instantiate: bool) Error!void {
     const bi = try openBundle(path);
     defer closeBundle(bi);
     const fac = try factory(bi);
@@ -195,7 +197,13 @@ pub fn list(arena: std.mem.Allocator, path: []const u8, out: *std.ArrayList(T.In
             .is_instrument = hasFeature(d, "instrument"),
             .path = try arena.dupe(u8, path),
             .mtime = sys.mtime(path),
+            .probed = instantiate,
         };
+        if (!instantiate) {
+            if (info.is_instrument) info.n_in = 0;
+            try out.append(arena, info);
+            continue;
+        }
         var tmp: Inst = undefined;
         tmp.initHost();
         if (fac.create_plugin(fac, &tmp.host, d.id)) |p| {
