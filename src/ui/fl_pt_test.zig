@@ -316,3 +316,29 @@ test "Edit + Mix: mixer fader and inserts, clip list selects and duplicates" {
     try f.drag(row.rect.x + 30, row.rect.y + 8, f.v.tickToX(L, 24 * tpq), ry, .{});
     try testing.expectEqual(n0 + 1, f.p.tracks.items[1].clips.items.len);
 }
+
+test "workspace tabs that do not fit sit behind a +N chip; its menu switches tabs" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    av.setDirs(&f.v, presetsDir(), null);
+    av.openShipped(&f.v);
+    try f.frame();
+    try testing.expect(f.v.ws.list.items.len >= 4);
+    var shown: [32]bool = undefined;
+    const hidden = av.shownTabs(&f.v, &shown);
+    try testing.expect(hidden > 0); // 1440 pt is too narrow for every shipped preset
+    try testing.expect(shown[f.v.ws.active]);
+    try f.click(.ws_more, .{});
+    try testing.expect(f.v.ws.menu.open);
+    // the last tab is hidden: pick it from the menu, it becomes active and shown
+    const last = f.v.ws.list.items.len - 1;
+    try testing.expect(!shown[last]);
+    try f.click(.{ .area_menu_item = @intCast(last) }, .{});
+    try testing.expectEqual(last, f.v.ws.active);
+    _ = av.shownTabs(&f.v, &shown);
+    try testing.expect(shown[last]);
+    // a wide window shows them all
+    f.v.resize(2400, 1000, 2);
+    try f.frame();
+    try testing.expectEqual(@as(usize, 0), av.shownTabs(&f.v, &shown));
+}

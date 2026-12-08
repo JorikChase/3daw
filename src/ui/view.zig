@@ -233,6 +233,7 @@ pub const Target = union(enum) {
     float_button: u32, // node << 4 | 0 dock, 1 window/float, 2 close
     ws_tab: u16,
     ws_add,
+    ws_more,
     browser_row: u32,
     browser_folder: u8,
     overview,
