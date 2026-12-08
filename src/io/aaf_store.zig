@@ -501,8 +501,12 @@ const Reader = struct {
                         };
                         try list.append(a, try rd.readObj(child, depth + 1));
                     }
+                    // OperationGroup Parameters: a set keyed as 0x1B01 by each Parameter's
+                    // Definition (0x4C01), as Avid tools and pyaaf2 store it
+                    var key_src: u16 = 0;
+                    if (list.items.len > 0 and list.items[0].data(key_pid) == null and list.items[0].data(0x4C01) != null) key_src = 0x4C01;
                     break :blk if (form == SF.strong_set)
-                        .{ .set = .{ .key_pid = key_pid, .key_size = key_size, .items = list.items } }
+                        .{ .set = .{ .key_pid = key_pid, .key_size = key_size, .items = list.items, .key_src = key_src } }
                     else
                         .{ .vector = list.items };
                 },
