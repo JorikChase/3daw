@@ -123,7 +123,7 @@ pub fn header(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: u
     v.node(.{ .track_header = tr.id }, hr, clip);
     prim.shape(e, .{ .x = plate.x, .y = plate.y, .w = 4, .h = plate.h }, col, .{ .glow = if (sel) l.glowOf(3) else 0 }, clip);
     var nb: [64]u8 = undefined;
-    e.text(.sm, skin.caps(t, &nb, tr.name.slice()), H.name.x, H.name.y + 12, col, H.name.intersect(clip));
+    e.text(.sm, skin.caps(t, &nb, tr.name.slice()), H.name.x, H.name.y + 12, skin.legible(t, col, l.track_plate), H.name.intersect(clip));
     v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
     v.node(.{ .mute = tr.id }, H.mute, clip);
     v.button(e, H.solo, "S", tr.solo, t.modulation, clip);
@@ -191,7 +191,7 @@ pub fn clipChrome(v: *const View, e: *draw.Emitter, r: Rect, col: tk.Rgba, sel: 
         const ink = switch (style) {
             .notch, .pill => skin.onColor(col),
             .inset, .text => tk.mix(col, t.text_primary, 0.35),
-            .tag => col,
+            .tag => skin.legible(t, col, t.surface_inset),
         };
         e.text(.micro, nm, @max(r.x, lc.x) + (if (style == .pill) @as(f32, 6) else 4), r.y + 8.5, ink, nc.intersect(lc));
     }

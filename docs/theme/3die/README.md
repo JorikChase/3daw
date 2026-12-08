@@ -115,8 +115,16 @@ Five native devices are available from ⌘K and over MCP `device_add` with kind 
 - `.als` export writes an analysis device as a neutral Utility ("3DAW Meter (not exported)").
 - The web build lists the devices in its palette, but does not fill `Status.analysis` yet, so its panels show "no signal".
 
+## Orb launcher: input
+
+- **Mouse:** hold the hub (`palette.orb.hub`), drag toward a dot. The dot nearest the drag direction and the list selection light up live; release runs it. Drags inside 14 pt run nothing.
+- **Keyboard:** ← / → walk round the ring (the top 8 results, wrapping); ⏎ runs the lit dot. ↑ / ↓ still move through the list.
+- **MCP:** `ui_drag {"from":"palette.orb.hub","to":"palette.orb.<i>"}`, or `ui_click` a dot.
+
+## Web build
+
+The analysis devices show live data in the browser build too. The engine taps fill on the AudioWorklet thread, and `web/main.zig` analyses them per frame with the same `dsp.analysis` code as the desktop app. Checked with `zig build web`, `python3 scripts/web-serve.py` and `?demo`.
+
 ## Known gaps
 
-- Orb launcher: clicking a dot works. The hold-and-drag gesture (`die.orbPick` is ready and tested) is not wired to pointer input yet.
-- Paper variant: very light clip colours (yellow, lime) give low-contrast track names on paper.
-- The modulator chips on automation lanes (`+LFO`, …) are still drawn in the Studio style in every instrument look.
+- Paper Data: track names and tags are now darkened to at least 3:1 against their background. Clip-title text on very pale clip tints is still light.

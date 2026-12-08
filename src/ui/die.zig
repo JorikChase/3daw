@@ -162,7 +162,7 @@ pub fn tag(e: *Emitter, t: *const Tokens, x: f32, y: f32, h: f32, name: []const 
     e.rect(r, tk.withAlpha(color, if (selected) 56 else 22), 0, clip);
     prim.shape(e, r, color, .{ .stroke = 1 }, clip);
     e.rect(.{ .x = x, .y = y, .w = 2, .h = h }, color, 0, clip);
-    e.text(.micro, label, x + 7, y + h / 2 + 3.2, if (selected) t.text_primary else color, clip);
+    e.text(.micro, label, x + 7, y + h / 2 + 3.2, if (selected) t.text_primary else @import("skin.zig").legible(t, color, t.surface_panel), clip);
     return w;
 }
 

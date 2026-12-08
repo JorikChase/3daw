@@ -296,6 +296,72 @@ pub fn analyze(tap: *const Tap, kind: Kind, fs: f32, p: Params, dt: f32, st: *St
     }
 }
 
+/// The analysis kind of a device kind (null for every other device).
+pub fn kindOf(k: @import("core").project.DeviceKind) ?Kind {
+    return switch (k) {
+        .scope => .scope,
+        .correlation => .correlation,
+        .spectrum => .spectrum,
+        .loudness => .loudness,
+        .width => .width,
+        else => null,
+    };
+}
+
+/// Display params from a device's fx values (core.fx tables).
+pub fn paramsOf(kind: Kind, fx: []const f32) Params {
+    const F = @import("core").fx;
+    var p: Params = .{};
+    switch (kind) {
+        .scope => {
+            p.gain_db = fx[F.scope.gain];
+            p.auto_gain = fx[F.scope.auto_gain] >= 0.5;
+        },
+        .correlation => p.window_ms = fx[F.correlation.window],
+        .width => p.window_ms = fx[F.width.window],
+        .spectrum => {
+            p.channel = @intFromFloat(std.math.clamp(fx[F.spectrum.channel], 0, 3));
+            p.slope = fx[F.spectrum.slope];
+            p.range_db = fx[F.spectrum.range];
+            p.speed = @intFromFloat(std.math.clamp(fx[F.spectrum.speed], 0, 2));
+        },
+        .loudness => {},
+    }
+    return p;
+}
+
+/// Copies a frame (and the histories in `st`, by reference) into a UI view type with the
+/// field names of `ui.types.AnalysisView` (generic so dsp does not depend on ui). Shared by the
+/// desktop app and the web build.
+pub fn fill(comptime V: type, av: *V, fr: *const Frame, st: *const State) void {
+    av.live = fr.live;
+    av.n_pts = fr.n_pts;
+    av.pts_l = fr.pts_l;
+    av.pts_r = fr.pts_r;
+    av.scope_gain = fr.scope_gain;
+    av.corr = fr.corr;
+    av.width = fr.width;
+    av.balance = fr.balance;
+    av.corr_now = fr.stats.correlation;
+    av.mid_rms = fr.stats.mid_rms;
+    av.side_rms = fr.stats.side_rms;
+    av.band_width = fr.band_width;
+    av.spec_db = fr.spec_db;
+    av.peak_db = fr.peak_db;
+    av.spectro = &st.spectro;
+    av.spectro_head = st.spectro_head;
+    av.corr_hist = &st.corr_hist;
+    av.short_hist = &st.short_hist;
+    av.hist_head = st.hist_head;
+    av.momentary = fr.loud.momentary;
+    av.short_term = fr.loud.short_term;
+    av.integrated = fr.loud.integrated;
+    av.range = fr.loud.range;
+    av.true_peak = fr.loud.true_peak;
+    av.max_momentary = fr.loud.max_momentary;
+    av.max_short_term = fr.loud.max_short_term;
+}
+
 test "analysis: a full-scale 1 kHz sine reads ~0 dB in its bin, silence elsewhere" {
     var x: [fft_n]f32 = undefined;
     for (&x, 0..) |*v, i| v.* = @sin(2 * std.math.pi * 1000 * @as(f32, @floatFromInt(i)) / 48000);
