@@ -72,6 +72,12 @@ fn anyTrack(r: std.Random, p: *const P.Project) core.Id {
     return if (pick(r, P.Track, p.tracks.items)) |t| t.id else 0xdead;
 }
 
+/// A Tune device when the project has one (most random devices are not).
+fn anyTuneDevice(r: std.Random, p: *const P.Project) core.Id {
+    for (p.tracks.items) |t| for (t.devices.items) |d| if (d.kind == .tune and r.uintLessThan(u8, 4) != 0) return d.id;
+    return anyOf(r, p, "devices");
+}
+
 fn anyOf(r: std.Random, p: *const P.Project, comptime field: []const u8) core.Id {
     if (r.uintLessThan(u8, 20) == 0) return 0xbeef;
     var n: usize = 0;
@@ -214,7 +220,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .rename_clip => .{ .rename_clip = .{ .clip = anyOf(r, p, "clips"), .name = nm } },
         .remove_clip => .{ .remove_clip = .{ .clip = anyOf(r, p, "clips") } },
         .set_clip_fades => .{ .set_clip_fades = .{ .clip = anyOf(r, p, "clips"), .fade_in = r.intRangeAtMost(i64, 0, 4) * 176_400, .fade_out = r.intRangeAtMost(i64, 0, 4) * 176_400, .shape = r.enumValue(P.FadeShape) } },
-        .add_device => .{ .add_device = .{ .track = anyTrack(r, p), .kind = r.enumValue(P.DeviceKind), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
+        .add_device => .{ .add_device = .{ .track = anyTrack(r, p), .kind = if (r.uintLessThan(u8, 6) == 0) .tune else r.enumValue(P.DeviceKind), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
         .add_plugin => .{ .add_plugin = .{ .track = anyTrack(r, p), .format = r.enumValue(P.PluginFormat), .uid = Name.from("org.example.fx"), .name = nm, .index = if (r.boolean()) 0 else null, .sandbox = r.boolean() } },
         .set_plugin_state => .{ .set_plugin_state = .{ .device = anyOf(r, p, "devices"), .state_path = Name.from(if (r.boolean()) "plugins/ab12.bin" else "plugins/cd34.bin") } },
         .set_plugin_sandbox => .{ .set_plugin_sandbox = .{ .device = anyOf(r, p, "devices"), .on = r.boolean() } },
@@ -404,6 +410,26 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .move_gain_point => .{ .move_gain_point = .{ .point = anyOf(r, p, "gain_points"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .db = r.float(f32) * 60 - 40 } },
         .remove_gain_point => .{ .remove_gain_point = .{ .point = anyOf(r, p, "gain_points") } },
         .clear_gain_points => .{ .clear_gain_points = .{ .clip = anyOf(r, p, "clips") } },
+        // ---- Tune graph notes (D82)
+        .add_tune_note => blk: {
+            const s0 = r.intRangeAtMost(i64, 0, 40) * 2000;
+            break :blk .{ .add_tune_note = .{ .device = anyTuneDevice(r, p), .clip = anyOf(r, p, "clips"), .start = s0, .end = s0 + r.intRangeAtMost(i64, 1, 20) * 1000, .centre = 40 + r.float(f32) * 40, .target = if (r.boolean()) -1 else 50 + r.float(f32) * 20, .amount = r.float(f32) } };
+        },
+        .set_tune_note => blk: {
+            const s0 = r.intRangeAtMost(i64, 0, 40) * 2000;
+            break :blk .{ .set_tune_note = .{ .note = anyOf(r, p, "tune_notes"), .start = s0, .end = s0 + r.intRangeAtMost(i64, 1, 20) * 1000, .target = if (r.boolean()) -1 else 50 + r.float(f32) * 20, .amount = r.float(f32), .speed_ms = if (r.boolean()) -1 else r.float(f32) * 200, .keep = if (r.boolean()) -1 else r.float(f32) } };
+        },
+        .remove_tune_note => .{ .remove_tune_note = .{ .note = anyOf(r, p, "tune_notes") } },
+        .split_tune_note => blk: {
+            const nid = anyOf(r, p, "tune_notes");
+            var at: i64 = r.intRangeAtMost(i64, 0, 60) * 1000;
+            if (P.findTuneNote(p, nid)) |l| {
+                const n = p.tracks.items[l.track].tune_notes.items[l.index];
+                if (n.end - n.start > 1) at = n.start + @divTrunc(n.end - n.start, 2);
+            }
+            break :blk .{ .split_tune_note = .{ .note = nid, .at = at } };
+        },
+        .clear_tune_notes => .{ .clear_tune_notes = .{ .device = anyTuneDevice(r, p) } },
         // ---- takes + automation polish
         .add_auto_points => blk: {
             const b = autoSlot();
@@ -1057,6 +1083,44 @@ fn exportOf(gpa: std.mem.Allocator, h: *ffi.Handle) ![]u8 {
     if (ffi.c3d_export(h, 1, &ptr, &len) < 0) return error.Doc;
     defer ffi.c3d_free(ptr, len);
     return gpa.dupe(u8, ptr[0..len]);
+}
+
+test "Tune (D87): a learned voicing curve and graph notes reach the other peer; concurrent note edits converge" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    try sync(gpa, a, b);
+    const q = core.time.ticks_per_quarter;
+    const t = (try a.apply(.{ .add_track = .{ .name = Name.from("Vox") } }, "ana")).created;
+    const c = (try a.apply(.{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 4 * q } }, "ana")).created;
+    const d = (try a.apply(.{ .add_device = .{ .track = t, .kind = .tune } }, "ana")).created;
+    // ana learned a curve for this singer (D87)
+    _ = try a.apply(.{ .set_fx_param = .{ .device = d, .param = core.fx.tune.cal_learned, .value = 1 } }, "ana");
+    for (0..16) |i| _ = try a.apply(.{ .set_fx_param = .{ .device = d, .param = @intCast(core.fx.tune.cal0 + i), .value = @min(1, @as(f32, @floatFromInt(i)) / 10) } }, "ana");
+    const n1 = (try a.apply(.{ .add_tune_note = .{ .device = d, .clip = c, .start = 0, .end = 24_000, .centre = 57.2 } }, "ana")).created;
+    try sync(gpa, a, b);
+    _ = try b.refresh();
+    const bt = &b.cur.tracks.items[b.cur.trackIndex(t).?];
+    try testing.expectEqual(@as(f32, 1), bt.devices.items[0].fx[core.fx.tune.cal_learned]);
+    for (0..16) |i| try testing.expectEqual(@min(1, @as(f32, @floatFromInt(i)) / 10), bt.devices.items[0].fx[core.fx.tune.cal0 + i]);
+    try testing.expectEqual(@as(usize, 1), bt.tune_notes.items.len);
+    // concurrently: ana drags the note to C4, ben splits it
+    _ = try a.apply(.{ .set_tune_note = .{ .note = n1, .start = 0, .end = 24_000, .target = 60 } }, "ana");
+    _ = try b.apply(.{ .split_tune_note = .{ .note = n1, .at = 12_000 } }, "ben");
+    try sync(gpa, a, b);
+    _ = try a.refresh();
+    _ = try b.refresh();
+    const ca = try canon(gpa, a);
+    defer gpa.free(ca);
+    const cb = try canon(gpa, b);
+    defer gpa.free(cb);
+    try testing.expectEqualStrings(ca, cb);
+    try testing.expectEqual(@as(usize, 2), a.cur.tracks.items[a.cur.trackIndex(t).?].tune_notes.items.len);
 }
 
 test "D69: concurrent edits of shared content through different linked instances converge" {

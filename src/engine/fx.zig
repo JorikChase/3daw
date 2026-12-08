@@ -61,7 +61,7 @@ pub const FxBox = struct {
             .limiter => .{ .lim = try dsp.dyn.Limiter.init(gpa, fs) },
             .multiband => .{ .mb = dsp.xover.Multiband.init(fs) },
             .tune => blk: {
-                dsp.fft.ensure();
+                dsp.swiftf0.ensure();
                 const z = try gpa.create(dsp.tune.Tune);
                 z.* = .{};
                 z.init(fs);
@@ -181,16 +181,25 @@ pub const FxRef = struct {
     key_pdc: u32 = 0,
     key_delay: ?*graph.DelayBox = null,
     latency: u32 = 0,
+    /// Tune (D84): the track is armed, so Mode = Auto resolves to Live.
+    armed: bool = false,
+    /// Tune graph edits (D82 graph path) on this device, song samples, sorted (compile-owned).
+    edits: []const dsp.tune.NoteEdit = &.{},
 };
 
-/// Latency of a device with these params (0 when bypassed).
+/// Latency of a device with these params (0 when bypassed), on an unarmed track.
 pub fn latencyOf(kind: F.Kind, p: *const [F.max_params]f32, fs: f64) u32 {
+    return latencyOfArmed(kind, p, fs, false);
+}
+
+/// Latency of a device on a track that is (not) armed: Tune's Auto mode is Live when armed.
+pub fn latencyOfArmed(kind: F.Kind, p: *const [F.max_params]f32, fs: f64, armed: bool) u32 {
     return switch (kind) {
         .compressor => @intFromFloat(@round(std.math.clamp(p[F.comp.lookahead], 0, dsp.dyn.max_lookahead_ms) * 0.001 * fs)),
         .saturator => dsp.sat.latency,
         .limiter => @intCast(dsp.dyn.Limiter.latency(fs, &limParams(p))),
         .delay, .multiband => 0,
-        .tune => @intCast(dsp.tune.Tune.latencyFor(fs)),
+        .tune => @intCast(dsp.tune.Tune.latencyFor(fs, dsp.tune.modeOf(p, armed))),
         .reverb => dsp.reverb.Reverb.latency,
         .scope, .correlation, .spectrum, .loudness, .width => 0,
     };
@@ -269,6 +278,11 @@ pub fn mbParams(p: *const [F.max_params]f32) dsp.xover.Params {
 
 /// Process one chunk. `key` = the key signal for this chunk (already aligned), or null.
 pub fn process(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, bpb: u8, l: []f32, r: []f32, key: ?[2][]const f32) void {
+    processAt(ref, params, bpm, bpb, l, r, key, null);
+}
+
+/// `song0` = song sample of l[0] at the device's input (Tune graph edits), or null.
+pub fn processAt(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, bpb: u8, l: []f32, r: []f32, key: ?[2][]const f32, song0: ?i64) void {
     const b = ref.box;
     var gr: [3]f32 = .{ 0, 0, 0 };
     switch (b.st) {
@@ -296,7 +310,10 @@ pub fn process(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, bp
             gr = m.gr_db;
         },
         .tune => |z| {
-            z.process(dsp.tune.paramsOf(params), l, r);
+            var tp = dsp.tune.paramsOfArmed(params, ref.armed);
+            tp.edits = ref.edits;
+            tp.song0 = song0;
+            z.process(tp, l, r);
             gr = .{ z.detected_hz, z.corrected_hz, @floatFromInt(z.target_note) };
         },
         // ---- Reverb: meters = wet level (dB), ducking and gate gain (dB)

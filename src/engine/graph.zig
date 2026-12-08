@@ -786,6 +786,43 @@ fn compileEnv(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proje
 /// Compile `p` for an engine running at `sample_rate`.
 /// One audio clip, compiled at its timeline position (`c.start`; 0 for a D75 session clip, which
 /// the renderer plays at its own loop position). `pinned`: run its clip-pinned shaper lanes.
+/// Tune graph notes of device `dev` (on `t`) as song-sample edits, sorted by start. A note is
+/// placed through its clip (start + offset, media rate → engine rate) and clamped to the clip;
+/// warped clips map by the clip's unwarped timing (docs/tune.md, limits).
+fn tuneEdits(a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, dev: core.Id, sample_rate: f64) ![]const dsp.tune.NoteEdit {
+    var out: std.ArrayList(dsp.tune.NoteEdit) = .empty;
+    for (t.tune_notes.items) |n| {
+        if (n.device != dev) continue;
+        const loc = p.findClip(n.clip) orelse continue;
+        const c = &p.tracks.items[loc.track].clips.items[loc.clip];
+        var mrate = sample_rate;
+        for (p.media.items) |m| if (m.id == c.media) {
+            mrate = m.sample_rate;
+        };
+        const start: f64 = core.time.tickToSample(c.start, p.tempo_bpm, sample_rate);
+        const end: f64 = core.time.tickToSample(c.start + c.length, p.tempo_bpm, sample_rate);
+        const k = sample_rate / mrate;
+        const off: f64 = @floatFromInt(c.offset);
+        const s0 = std.math.clamp(start + (@as(f64, @floatFromInt(n.start)) - off) * k, start, end);
+        const s1 = std.math.clamp(start + (@as(f64, @floatFromInt(n.end)) - off) * k, start, end);
+        if (s1 <= s0) continue;
+        try out.append(a, .{
+            .start = @intFromFloat(@round(s0)),
+            .end = @intFromFloat(@round(s1)),
+            .target = if (n.target < 0) std.math.nan(f32) else n.target,
+            .amount = n.amount,
+            .speed_ms = n.speed_ms,
+            .keep = n.keep,
+        });
+    }
+    std.mem.sort(dsp.tune.NoteEdit, out.items, {}, struct {
+        fn lt(_: void, x: dsp.tune.NoteEdit, y: dsp.tune.NoteEdit) bool {
+            return x.start < y.start;
+        }
+    }.lt);
+    return out.items;
+}
+
 fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, cp: *const core.Clip, store: ?*const io.MediaStore, sample_rate: f64, sc: anytype, slots: *SlotMap, pinned: bool) CompileError!?Clip {
     const c = cp.*;
     const buf = if (store) |s| s.get(c.media) else null;
@@ -1052,7 +1089,9 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                     .bypass = d.bypass,
                     .params = d.fx,
                     .key_track = if (d.kind == .compressor and !d.bypass) d.sidechain else core.project.none,
-                    .latency = if (d.bypass) 0 else fx.latencyOf(k, &d.fx, sample_rate),
+                    .latency = if (d.bypass) 0 else fx.latencyOfArmed(k, &d.fx, sample_rate, t.arm and t.kind == .audio),
+                    .armed = t.arm and t.kind == .audio,
+                    .edits = if (d.kind == .tune) try tuneEdits(a, p, t, d.id, sample_rate) else &.{},
                 });
             },
         };

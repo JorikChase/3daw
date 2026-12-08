@@ -188,7 +188,7 @@ fn fxDefs(comptime k: F.Kind) []const Def {
             };
             // a non-zero-based choice would break i/(n-1) = toNorm; none exists today
             if (s.scale == .choice and s.min != 0) @compileError("choice params must start at 0");
-            const lat = std.mem.eql(u8, s.name, "Lookahead");
+            const lat = std.mem.eql(u8, s.name, "Lookahead") or (k == .tune and std.mem.eql(u8, s.name, "Mode"));
             d = d ++ [_]Def{.{ .id = i, .name = s.name, .unit = s.unit, .tag = .{ .fx = i }, .map = map, .automatable = s.automatable, .restart = lat }};
         }
         if (k == .compressor) d = d ++ [_]Def{.{ .id = id_sidechain, .name = "Sidechain", .tag = .sidechain, .map = .{ .steps = .{ .n = 2, .names = &off_on } }, .automatable = false }};

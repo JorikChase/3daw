@@ -2006,7 +2006,7 @@ test "M5 pitch: tune device in the FX panel: six param rows, live readout row, s
     f.v.sel_device = d;
     // readout through the FX meter slots: detected Hz, corrected Hz, target note
     gpa.free(try f.frame(.{ .fx_gr = &.{.{ .dev = d, .gr = .{ 223.85, 220, 57 } }} }));
-    for (0..core.fx.specs(.tune).len) |i| try testing.expect(f.v.findNode(.{ .fx_param = .{ .dev = d, .param = @intCast(i) } }) != null);
+    for (0..core.fx.visibleCount(.tune)) |i| try testing.expect(f.v.findNode(.{ .fx_param = .{ .dev = d, .param = @intCast(i) } }) != null);
     var idb: [64]u8 = undefined;
     for ([_][]const u8{ "detected", "corrected", "pitch_meter" }) |w|
         try testing.expect(f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.{s}", .{ d, w }), null) != null);
@@ -2824,7 +2824,7 @@ test "UX audit F2: a crowded rack scrolls instead of cutting an FX device's para
         if (k == .reverb) continue;
         const c = devices_ui.column(&f.v, L, &f.p, id).?;
         // every parameter bar lies fully inside its device column, at its full width
-        for (0..core.fx.specs(fk).len) |pi| {
+        for (0..core.fx.visibleCount(fk)) |pi| {
             const n = f.v.findNode(.{ .fx_param = .{ .dev = id, .param = @intCast(pi) } }) orelse return error.MissingParam;
             try testing.expect(n.rect.x >= c.x - 0.01 and n.rect.x + n.rect.w <= c.x + c.w + 0.01);
             try testing.expect(n.rect.w >= 40);

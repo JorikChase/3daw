@@ -22,6 +22,9 @@
 //! (`Track.gain_points`); older files load with no links, no playlists, no envelopes.
 //! Version 7 (D75 Session view) adds scenes, the global launch quantisation and `launch` on clips
 //! (a session clip is a clip whose `lane` is a scene id); older files load with no scenes.
+//! Version 8 (Tune, D82/D87) adds per-track `tune_notes` (graph-editor notes); the per-singer
+//! voicing curve lives in the Tune device's (hidden) fx params. Older files load with no notes and
+//! the default curve.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -29,7 +32,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 7;
+pub const format_version: u32 = 8;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -155,6 +158,8 @@ const TrackJ = struct {
     playlists: []const PlaylistJ = &.{},
     show_lanes: bool = false,
     gain_points: []const P.GainPoint = &.{},
+    // v8 (Tune graph notes)
+    tune_notes: []const P.TuneNote = &.{},
 };
 const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none, launch: P.session.Launch = .{} };
 const SceneJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0 };
@@ -332,7 +337,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const pj = try a.alloc(PlaylistJ, t.playlists.items.len);
             for (t.playlists.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .name = x.name.slice(), .rating = x.rating };
             break :pl_ pj;
-        }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items };
+        }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items, .tune_notes = t.tune_notes.items };
     }
     const ss = try a.alloc(SourceJ, p.sources.items.len);
     for (p.sources.items, ss) |*x, *o| o.* = .{ .id = x.id, .kind = x.kind, .name = x.name.slice(), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp };
@@ -394,6 +399,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.playlists) |x| tp.playlists.appendAssumeCapacity(.{ .id = x.id, .name = core.Name.from(x.name), .rating = @min(x.rating, 5) });
         tp.show_lanes = t.show_lanes;
         try tp.gain_points.appendSlice(gpa, t.gain_points);
+        try tp.tune_notes.appendSlice(gpa, t.tune_notes);
         nt = undefined;
     }
     // Keep ids unique even if the file's counter is stale.
@@ -412,6 +418,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.warp_markers.items) |x| max_id = @max(max_id, x.id);
         for (t.playlists.items) |x| max_id = @max(max_id, x.id);
         for (t.gain_points.items) |x| max_id = @max(max_id, x.id);
+        for (t.tune_notes.items) |x| max_id = @max(max_id, x.id);
         for (t.clips.items) |x| max_id = @max(max_id, x.link);
         for (t.midi_clips.items) |x| max_id = @max(max_id, x.link);
     }
@@ -798,7 +805,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":8}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":9}"));
 }
 
 test "json round trip" {
@@ -953,6 +960,27 @@ test "json round trip v6: linked clips, sources, playlists, lanes, gain points" 
         try testing.expectEqualSlices(P.Note, x.notes.items, y.notes.items);
     }
     try testing.expectEqual(@as(usize, 4), P.linkCount(&r, a));
+}
+
+test "json round trip v8: Tune graph notes and the learned voicing curve (D87)" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-v.wav", 48_000, 1, 96_000);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Vox") } })).created;
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 4 * core.time.ticks_per_quarter } })).created;
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .tune } })).created;
+    _ = try p.apply(gpa, .{ .add_tune_note = .{ .device = d, .clip = c, .start = 100, .end = 9000, .centre = 59.6, .target = 60.25, .amount = 0.7, .speed_ms = 30, .keep = 0.4 } });
+    _ = try p.apply(gpa, .{ .add_tune_note = .{ .device = d, .clip = c, .start = 9000, .end = 20000, .centre = 62.1 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = d, .param = core.fx.tune.cal_learned, .value = 1 } });
+    for (0..16) |i| _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = d, .param = @intCast(core.fx.tune.cal0 + i), .value = @as(f32, @floatFromInt(i)) / 15 } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var r = try fromJson(gpa, text);
+    defer r.deinit(gpa);
+    try testing.expectEqualSlices(P.TuneNote, p.tracks.items[0].tune_notes.items, r.tracks.items[0].tune_notes.items);
+    try testing.expectEqualSlices(f32, &p.tracks.items[0].devices.items[0].fx, &r.tracks.items[0].devices.items[0].fx);
+    try testing.expect(r.next_id > r.tracks.items[0].tune_notes.items[1].id);
 }
 
 test "json round trip v7: scenes, session clips, launch settings" {

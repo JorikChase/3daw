@@ -99,7 +99,7 @@ pub fn params(v: *const View, p: *const core.Project, track: Id, out: []Pick) []
                 };
             },
             else => if (M.fxKind(d.kind)) |fk| {
-                for (core.fx.specs(fk), 0..) |sp, k| put(out, &n, .{ .owner = d.id, .param = @intCast(k) }, sp.name, false);
+                for (core.fx.specs(fk), 0..) |sp, k| if (!sp.hidden) put(out, &n, .{ .owner = d.id, .param = @intCast(k) }, sp.name, false);
             },
         }
     }

@@ -32,7 +32,7 @@ pub fn gridH(panel_h: f32) f32 {
 
 /// Parameter columns a device of `kind` needs at this height.
 pub fn columns(kind: core.fx.Kind, panel_h: f32) usize {
-    const n = F.specs(kind).len;
+    const n = F.visibleCount(kind);
     const rows: usize = @max(1, @as(usize, @intFromFloat(gridH(panel_h) / row_h)));
     return (n + rows - 1) / rows;
 }
@@ -85,7 +85,8 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     // ---- D79 analysis devices: their own displays (scope, correlation, spectrum, loudness, width)
     if (core.project.fxKind(dev.kind)) |fk| if (F.isAnalysis(fk)) return @import("analysis_ui.zig").body(v, L, p, tr, dev, did);
     const kind = core.project.fxKind(dev.kind) orelse return;
-    const ss = F.specs(kind);
+    // hidden state params (Tune's voicing curve) trail the visible ones
+    const ss = F.specs(kind)[0..F.visibleCount(kind)];
     const framed = skin.framed(t);
     const neon = t.look.neon(skin.toolNamed(@tagName(dev.kind)));
     // header row: name, sidechain key (compressor), gain reduction

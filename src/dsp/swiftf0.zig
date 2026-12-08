@@ -247,6 +247,12 @@ const Resampler = struct {
     }
 };
 
+/// Input samples from a frame's centre until its result exists, at host rate `fs`.
+pub fn latencyFor(fs: f64) usize {
+    const half: usize = if (fs == SR) 0 else @min(128, @as(usize, @intFromFloat(@ceil(16 * fs / SR)))) + 1;
+    return @as(usize, @intFromFloat(@ceil(@as(f64, lookahead16) * fs / SR))) + half + 1;
+}
+
 // ---------------------------------------------------------------- the streaming detector
 
 pub const Frame = struct {
@@ -328,7 +334,7 @@ pub const Stream = struct {
 
     /// Input samples from a frame's centre until its result exists (host rate).
     pub fn latency(s: *const Stream) usize {
-        return @as(usize, @intFromFloat(@ceil(@as(f64, lookahead16) * s.fs / SR))) + s.rs.delay() + 1;
+        return latencyFor(s.fs);
     }
 
     /// Feed one host-rate sample; true when a new final frame is in `last`.
