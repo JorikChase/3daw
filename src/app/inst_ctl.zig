@@ -297,6 +297,20 @@ pub fn handle(app: *App, r: mcp.InstRequest, a: std.mem.Allocator, s: *Stringify
             const path = try presetSave(app, a, r.device, r.name);
             try s.write(.{ .ok = true, .path = path });
         },
+        .advance => {
+            if (app.audio_running) return error.Unsupported;
+            try app.syncEngine();
+            const n = @min(r.samples, 480_000);
+            var l: [512]f32 = undefined;
+            var rr: [512]f32 = undefined;
+            var done: u32 = 0;
+            while (done < n) {
+                const m = @min(512, n - done);
+                app.engine.processCycle(&.{}, l[0..m], rr[0..m]);
+                done += m;
+            }
+            try s.write(.{ .ok = true, .samples = done, .playhead = app.engine.snapshot().playhead });
+        },
         .readout => {
             const loc = app.project.findDevice(r.device) orelse return error.NotFound;
             const d = app.project.tracks.items[loc.track].devices.items[loc.device];

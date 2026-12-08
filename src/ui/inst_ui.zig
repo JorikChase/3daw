@@ -240,11 +240,21 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
     }
     // the selected pad's chain
     const pd = sel orelse return;
-    k.box(.{ .w = .grow, .h = .grow, .dir = .column, .clip = true });
+    k.box(.{ .w = .grow, .h = .grow, .dir = .column, .clip = true, .gap = 2 });
     defer k.end();
     var nb: [8]u8 = undefined;
-    k.text(k.fmt("Pad {d} · {s} · {s}", .{ pd.index + 1, if (pd.name.len > 0) pd.name.slice() else "—", noteName(pd.note, &nb) }), .{ .face = .micro, .color = t.text_secondary });
-    for (F.pad_specs, 0..) |s, i| {
+    {
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 14, .cross = .center });
+        defer k.end();
+        k.text(k.fmt("Pad {d} · {s} · {s}", .{ pd.index + 1, if (pd.name.len > 0) pd.name.slice() else "—", noteName(pd.note, &nb) }), .{ .face = .micro, .color = t.text_secondary });
+    }
+    // two columns of eight
+    k.box(.{ .w = .grow, .h = .grow, .gap = 10 });
+    defer k.end();
+    for (0..2) |col| {
+    k.box(.{ .w = .grow, .h = .grow, .dir = .column });
+    defer k.end();
+    for (F.pad_specs[col * 8 ..][0..8], col * 8..) |s, i| {
         const x = pd.p[i];
         const u = F.toNorm(s, x);
         var buf: [32]u8 = undefined;
@@ -269,6 +279,7 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
             .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u, .color = neon }),
         });
         k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
+    }
     }
 }
 

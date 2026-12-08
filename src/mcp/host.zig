@@ -147,7 +147,9 @@ pub const PanelScope = enum { user, project };
 
 /// Native instruments (docs/instruments.md): samples, presets, live readouts.
 pub const InstRequest = struct {
-    op: enum { sample_add, preset_list, preset_load, preset_save, readout },
+    op: enum { sample_add, preset_list, preset_load, preset_save, readout, advance },
+    /// advance: engine samples to run (headless only).
+    samples: u32 = 0,
     device: core.Id = 0,
     path: []const u8 = "",
     name: []const u8 = "",

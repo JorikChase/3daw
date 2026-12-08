@@ -228,6 +228,14 @@ const hand_tools = [_]Hand{
             return .{ .instrument = .{ .op = .preset_save, .device = a.device, .name = a.name } };
         }
     }.f),
+    hand("engine_advance", "Advance the engine (headless)", "Without an audio device (--no-audio): run the engine for `samples` samples, silently, as if the device had pulled them — the playhead, meters and instrument readouts move. Unsupported while an audio device runs.", struct {
+        samples: u32,
+        pub const docs = .{ .samples = "Samples to run (≤ 10 s at the project rate)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .advance, .samples = a.samples } };
+        }
+    }.f),
     hand("instrument_readout", "Instrument readout", "Live engine values of a native instrument: sampler {level, voices, last_key}, drums {level, last_pad}, specimen {level, centroid_hz, lfo} (what the Alien Studio orbs draw).", struct {
         device: core.Id,
     }, .{ .ro = true }, struct {

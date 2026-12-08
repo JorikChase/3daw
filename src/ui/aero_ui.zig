@@ -679,7 +679,7 @@ pub fn drawOrganism(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, 
     // labels
     {
         var lb: [96]u8 = undefined;
-        const src = if (o.demo) "demo colony: no instrument plug-in on the selected track (nothing is sent)" else "seed: the selected instrument plug-in";
+        const src = if (o.demo) "demo colony: no instrument plug-in on the selected track (nothing is sent)" else "seed: the selected instrument";
         const s = std.fmt.bufPrint(&lb, "{s}  ·  {d} specimens  ·  {d} genes", .{ src, o.n, o.n_genes }) catch "";
         e.text(.micro, s, L.pond.x + 10, L.pond.y + L.pond.h - 10, tk.withAlpha(hex("#e8fbff"), 220), L.pond);
     }
