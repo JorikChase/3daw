@@ -1,0 +1,557 @@
+<MultibandDynamics Id="{{ID}}">
+	<LomId Value="0" />
+	<LomIdView Value="0" />
+	<IsExpanded Value="false" />
+	<BreakoutIsExpanded Value="false" />
+	<On>
+		<LomId Value="0" />
+		<Manual Value="{{ON}}" />
+		<AutomationTarget Id="{{@26170}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<MidiCCOnOffThresholds>
+			<Min Value="64" />
+			<Max Value="127" />
+		</MidiCCOnOffThresholds>
+	</On>
+	<ModulationSourceCount Value="0" />
+	<ParametersListWrapper LomId="0" />
+	<Pointee Id="{{@26171}}" />
+	<LastSelectedTimeableIndex Value="6" />
+	<LastSelectedClipEnvelopeIndex Value="5" />
+	<LastPresetRef>
+		<Value />
+	</LastPresetRef>
+	<LockedScripts />
+	<IsFolded Value="false" />
+	<ShouldShowPresetName Value="true" />
+	<UserName Value="{{USER_NAME}}" />
+	<Annotation Value="" />
+	<SourceContext>
+		<Value />
+	</SourceContext>
+	<MpePitchBendUsesTuning Value="true" />
+	<OverwriteProtectionNumber Value="3074" />
+	<SplitLowMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.SplitLowMid=120}}" />
+		<MidiControllerRange>
+			<Min Value="30" />
+			<Max Value="3000" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26172}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26173}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</SplitLowMid>
+	<SplitMidHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.SplitMidHigh=2500}}" />
+		<MidiControllerRange>
+			<Min Value="300.000061" />
+			<Max Value="14999.998" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26174}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26175}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</SplitMidHigh>
+	<SplitLowMidOn Value="true" />
+	<SplitMidHighOn Value="true" />
+	<SoftKnee>
+		<LomId Value="0" />
+		<Manual Value="{{P.SoftKnee=true}}" />
+		<AutomationTarget Id="{{@26176}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<MidiCCOnOffThresholds>
+			<Min Value="64" />
+			<Max Value="127" />
+		</MidiCCOnOffThresholds>
+	</SoftKnee>
+	<EnvelopeIsPeak>
+		<LomId Value="0" />
+		<Manual Value="{{P.EnvelopeIsPeak=false}}" />
+		<AutomationTarget Id="{{@26177}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<MidiCCOnOffThresholds>
+			<Min Value="64" />
+			<Max Value="127" />
+		</MidiCCOnOffThresholds>
+	</EnvelopeIsPeak>
+	<OutputGain>
+		<LomId Value="0" />
+		<Manual Value="{{P.OutputGain=0}}" />
+		<MidiControllerRange>
+			<Min Value="-24" />
+			<Max Value="24" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26178}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26179}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</OutputGain>
+	<GlobalAmount>
+		<LomId Value="0" />
+		<Manual Value="{{P.GlobalAmount=1}}" />
+		<MidiControllerRange>
+			<Min Value="0" />
+			<Max Value="1" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26180}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26181}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</GlobalAmount>
+	<GlobalTime>
+		<LomId Value="0" />
+		<Manual Value="{{P.GlobalTime=1}}" />
+		<MidiControllerRange>
+			<Min Value="0.1000000015" />
+			<Max Value="10" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26182}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26183}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</GlobalTime>
+	<GainLow>
+		<LomId Value="0" />
+		<Manual Value="{{P.GainLow=0}}" />
+		<MidiControllerRange>
+			<Min Value="-24" />
+			<Max Value="24" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26184}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26185}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</GainLow>
+	<GainMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.GainMid=0}}" />
+		<MidiControllerRange>
+			<Min Value="-24" />
+			<Max Value="24" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26186}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26187}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</GainMid>
+	<GainHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.GainHigh=0}}" />
+		<MidiControllerRange>
+			<Min Value="-24" />
+			<Max Value="24" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26188}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26189}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</GainHigh>
+	<InputGainLow>
+		<LomId Value="0" />
+		<Manual Value="{{P.InputGainLow=0}}" />
+		<MidiControllerRange>
+			<Min Value="-24" />
+			<Max Value="24" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26190}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26191}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</InputGainLow>
+	<InputGainMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.InputGainMid=0}}" />
+		<MidiControllerRange>
+			<Min Value="-24" />
+			<Max Value="24" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26192}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26193}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</InputGainMid>
+	<InputGainHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.InputGainHigh=0}}" />
+		<MidiControllerRange>
+			<Min Value="-24" />
+			<Max Value="24" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26194}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26195}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</InputGainHigh>
+	<SoloLow Value="false" />
+	<SoloMid Value="false" />
+	<SoloHigh Value="false" />
+	<ActiveLow>
+		<LomId Value="0" />
+		<Manual Value="{{P.ActiveLow=true}}" />
+		<AutomationTarget Id="{{@26196}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<MidiCCOnOffThresholds>
+			<Min Value="64" />
+			<Max Value="127" />
+		</MidiCCOnOffThresholds>
+	</ActiveLow>
+	<ActiveMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.ActiveMid=true}}" />
+		<AutomationTarget Id="{{@26197}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<MidiCCOnOffThresholds>
+			<Min Value="64" />
+			<Max Value="127" />
+		</MidiCCOnOffThresholds>
+	</ActiveMid>
+	<ActiveHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.ActiveHigh=true}}" />
+		<AutomationTarget Id="{{@26198}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<MidiCCOnOffThresholds>
+			<Min Value="64" />
+			<Max Value="127" />
+		</MidiCCOnOffThresholds>
+	</ActiveHigh>
+	<AboveThresholdLow>
+		<LomId Value="0" />
+		<Manual Value="{{P.AboveThresholdLow=-20}}" />
+		<MidiControllerRange>
+			<Min Value="-80" />
+			<Max Value="0" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26199}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26200}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</AboveThresholdLow>
+	<AboveThresholdMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.AboveThresholdMid=-20}}" />
+		<MidiControllerRange>
+			<Min Value="-80" />
+			<Max Value="0" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26201}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26202}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</AboveThresholdMid>
+	<AboveThresholdHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.AboveThresholdHigh=-20}}" />
+		<MidiControllerRange>
+			<Min Value="-80" />
+			<Max Value="0" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26203}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26204}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</AboveThresholdHigh>
+	<BelowThresholdLow>
+		<LomId Value="0" />
+		<Manual Value="{{P.BelowThresholdLow=-60}}" />
+		<MidiControllerRange>
+			<Min Value="-80" />
+			<Max Value="0" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26205}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26206}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</BelowThresholdLow>
+	<BelowThresholdMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.BelowThresholdMid=-60}}" />
+		<MidiControllerRange>
+			<Min Value="-80" />
+			<Max Value="0" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26207}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26208}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</BelowThresholdMid>
+	<BelowThresholdHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.BelowThresholdHigh=-60}}" />
+		<MidiControllerRange>
+			<Min Value="-80" />
+			<Max Value="0" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26209}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26210}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</BelowThresholdHigh>
+	<AboveRatioLow>
+		<LomId Value="0" />
+		<Manual Value="{{P.AboveRatioLow=0}}" />
+		<MidiControllerRange>
+			<Min Value="-1" />
+			<Max Value="1" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26211}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26212}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</AboveRatioLow>
+	<AboveRatioMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.AboveRatioMid=0}}" />
+		<MidiControllerRange>
+			<Min Value="-1" />
+			<Max Value="1" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26213}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26214}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</AboveRatioMid>
+	<AboveRatioHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.AboveRatioHigh=0}}" />
+		<MidiControllerRange>
+			<Min Value="-1" />
+			<Max Value="1" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26215}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26216}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</AboveRatioHigh>
+	<BelowRatioLow>
+		<LomId Value="0" />
+		<Manual Value="{{P.BelowRatioLow=0}}" />
+		<MidiControllerRange>
+			<Min Value="-3" />
+			<Max Value="1" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26217}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26218}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</BelowRatioLow>
+	<BelowRatioMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.BelowRatioMid=0}}" />
+		<MidiControllerRange>
+			<Min Value="-3" />
+			<Max Value="1" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26219}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26220}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</BelowRatioMid>
+	<BelowRatioHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.BelowRatioHigh=0}}" />
+		<MidiControllerRange>
+			<Min Value="-3" />
+			<Max Value="1" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26221}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26222}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</BelowRatioHigh>
+	<AttackLow>
+		<LomId Value="0" />
+		<Manual Value="{{P.AttackLow=50}}" />
+		<MidiControllerRange>
+			<Min Value="0.1000000015" />
+			<Max Value="5000" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26223}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26224}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</AttackLow>
+	<AttackMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.AttackMid=10}}" />
+		<MidiControllerRange>
+			<Min Value="0.1000000015" />
+			<Max Value="5000" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26225}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26226}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</AttackMid>
+	<AttackHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.AttackHigh=5}}" />
+		<MidiControllerRange>
+			<Min Value="0.1000000015" />
+			<Max Value="5000" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26227}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26228}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</AttackHigh>
+	<ReleaseLow>
+		<LomId Value="0" />
+		<Manual Value="{{P.ReleaseLow=300}}" />
+		<MidiControllerRange>
+			<Min Value="0.1000000015" />
+			<Max Value="5000" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26229}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26230}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</ReleaseLow>
+	<ReleaseMid>
+		<LomId Value="0" />
+		<Manual Value="{{P.ReleaseMid=200}}" />
+		<MidiControllerRange>
+			<Min Value="0.1000000015" />
+			<Max Value="5000" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26231}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26232}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</ReleaseMid>
+	<ReleaseHigh>
+		<LomId Value="0" />
+		<Manual Value="{{P.ReleaseHigh=100}}" />
+		<MidiControllerRange>
+			<Min Value="0.1000000015" />
+			<Max Value="5000" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@26233}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@26234}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</ReleaseHigh>
+	<SideListen Value="false" />
+	<SideChain>
+		<OnOff>
+			<LomId Value="0" />
+			<Manual Value="{{P.SideChain.OnOff=false}}" />
+			<AutomationTarget Id="{{@26235}}">
+				<LockEnvelope Value="0" />
+			</AutomationTarget>
+			<MidiCCOnOffThresholds>
+				<Min Value="64" />
+				<Max Value="127" />
+			</MidiCCOnOffThresholds>
+		</OnOff>
+		<RoutedInput>
+			<Routable>
+				<Target Value="AudioIn/None" />
+				<UpperDisplayString Value="No Output" />
+				<LowerDisplayString Value="" />
+				<MpeSettings>
+					<ZoneType Value="0" />
+					<FirstNoteChannel Value="1" />
+					<LastNoteChannel Value="15" />
+				</MpeSettings>
+				<MpePitchBendUsesTuning Value="true" />
+			</Routable>
+			<Volume>
+				<LomId Value="0" />
+				<Manual Value="{{P.SideChain.RoutedInput.Volume=1}}" />
+				<MidiControllerRange>
+					<Min Value="0.0003162277571" />
+					<Max Value="15.8489332" />
+				</MidiControllerRange>
+				<AutomationTarget Id="{{@26236}}">
+					<LockEnvelope Value="0" />
+				</AutomationTarget>
+				<ModulationTarget Id="{{@26237}}">
+					<LockEnvelope Value="0" />
+				</ModulationTarget>
+			</Volume>
+		</RoutedInput>
+		<DryWet>
+			<LomId Value="0" />
+			<Manual Value="{{P.SideChain.DryWet=1}}" />
+			<MidiControllerRange>
+				<Min Value="0" />
+				<Max Value="1" />
+			</MidiControllerRange>
+			<AutomationTarget Id="{{@26238}}">
+				<LockEnvelope Value="0" />
+			</AutomationTarget>
+			<ModulationTarget Id="{{@26239}}">
+				<LockEnvelope Value="0" />
+			</ModulationTarget>
+		</DryWet>
+	</SideChain>
+	<ActiveEditMode Value="0" />
+</MultibandDynamics>

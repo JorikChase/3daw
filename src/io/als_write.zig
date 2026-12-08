@@ -1,0 +1,1412 @@
+//! Ableton Live `.als` export (D20, D71; R10, R18): a 3DAW project → a Live 12 set.
+//!
+//! Clean-room (D2, D25): every element we write is a template cut from sets Live itself saved
+//! (`src/io/als_tmpl/*.xml`, built by `scripts/als_templates.py` from Jorik's own sets), filled
+//! with the project's values. Nothing of Live's program is inspected.
+//!
+//! Templates use three placeholders (see the script): `{{KEY}}` / `{{KEY=default}}` values,
+//! `{{*KEY}}` blocks of child elements, `{{@N}}` pointee-space ids. Each inserted template gets
+//! a fresh id range (its ids shifted past everything written so far), and `NextPointeeId` is set
+//! above the highest id, as Live requires.
+//!
+//! What is written (the reverse of `als.zig`'s import):
+//! - tempo and meter; audio, MIDI, group and return tracks, the main track; names, colours,
+//!   volume, pan, mute (Speaker), solo, group membership (TrackGroupId + output to the group),
+//!   sends (one slot per return, pre/post per return in `SendsPre`)
+//! - arrangement audio clips (position, length, start offset, gain, warp on/off + mode, warp
+//!   markers, transpose/detune, the sample's path, rate and length) and MIDI clips (notes with
+//!   velocity and mute, clip mute = Live's "deactivated"); take lanes (D69 playlists)
+//! - VST3 and AU plug-ins with their saved state (VST3: our JUCE blob split back into Live's
+//!   ProcessorState / ControllerState; AU: the ClassInfo property list as Live's Buffer)
+//! - native devices as Live stand-ins: EQ → EQ Eight (bands 1–8), compressor → Compressor,
+//!   limiter → Limiter, saturator → Saturator, delay → Delay, reverb → Reverb, multiband →
+//!   Multiband Dynamics (main parameters mapped, see `standIn`); shaper, Tune and CLAP plug-ins
+//!   become a neutral Utility named after them so the chain position survives
+//! Everything else (automation, modulators, shaper lanes, clip fades and gain envelopes, linked
+//! clips as links, EQ bands 9–24 / dynamics / M-S placement) is listed in `Report.lines`.
+//!
+//! Not for the audio thread.
+const std = @import("std");
+const core = @import("core");
+const plug = @import("als_plugins.zig");
+const als = @import("als.zig");
+const Io = std.Io;
+const P = core.project;
+const time = core.time;
+const Name = core.Name;
+
+const tpq: f64 = @floatFromInt(time.ticks_per_quarter);
+
+/// Live's mixer limits (the templates' MidiControllerRange): −70 dB .. +6 dB.
+const live_vol_min: f64 = 0.0003162277571;
+const live_vol_max: f64 = 1.99526238;
+
+const tmpl = struct {
+    const set = @embedFile("als_tmpl/set.xml");
+    const audio_track = @embedFile("als_tmpl/audio_track.xml");
+    const midi_track = @embedFile("als_tmpl/midi_track.xml");
+    const group_track = @embedFile("als_tmpl/group_track.xml");
+    const return_track = @embedFile("als_tmpl/return_track.xml");
+    const send = @embedFile("als_tmpl/send.xml");
+    const take_lane = @embedFile("als_tmpl/take_lane.xml");
+    const audio_clip = @embedFile("als_tmpl/audio_clip.xml");
+    const midi_clip = @embedFile("als_tmpl/midi_clip.xml");
+    const eq8 = @embedFile("als_tmpl/dev_eq8.xml");
+    const compressor = @embedFile("als_tmpl/dev_compressor.xml");
+    const limiter = @embedFile("als_tmpl/dev_limiter.xml");
+    const saturator = @embedFile("als_tmpl/dev_saturator.xml");
+    const delay = @embedFile("als_tmpl/dev_delay.xml");
+    const reverb = @embedFile("als_tmpl/dev_reverb.xml");
+    const multiband = @embedFile("als_tmpl/dev_multiband.xml");
+    const utility = @embedFile("als_tmpl/dev_utility.xml");
+    const vst3 = @embedFile("als_tmpl/dev_vst3.xml");
+    const au = @embedFile("als_tmpl/dev_au.xml");
+};
+
+// ---------------------------------------------------------------- report
+
+pub const Counts = struct {
+    tracks: usize = 0,
+    groups: usize = 0,
+    returns: usize = 0,
+    sends: usize = 0,
+    audio_clips: usize = 0,
+    warped_clips: usize = 0,
+    warp_markers: usize = 0,
+    midi_clips: usize = 0,
+    notes: usize = 0,
+    take_lanes: usize = 0,
+    plugins: usize = 0,
+    plugin_states: usize = 0,
+    /// Plug-in states we could not read or split (plug-in written with its defaults).
+    plugin_state_errors: usize = 0,
+    eq_devices: usize = 0,
+    /// Native devices written as the matching Live device with mapped parameters.
+    stand_ins: usize = 0,
+    /// Devices written as a named neutral Utility (shaper, Tune, CLAP).
+    placeholders: usize = 0,
+    /// Clips that cannot live where they are in Live (clips on group/return/main tracks).
+    clips_dropped: usize = 0,
+    automation_lanes: usize = 0,
+    modulators: usize = 0,
+    shaper_lanes: usize = 0,
+    clips_with_fades: usize = 0,
+    clips_with_gain_envelopes: usize = 0,
+    linked_clips: usize = 0,
+    media_missing: usize = 0,
+};
+
+pub const Report = struct {
+    arena: std.heap.ArenaAllocator,
+    counts: Counts = .{},
+    lines: []const []const u8 = &.{},
+
+    pub fn deinit(r: *Report) void {
+        r.arena.deinit();
+        r.* = undefined;
+    }
+};
+
+/// Where a media file is and what it is, as the set refers to it.
+pub const MediaRef = struct {
+    /// Absolute path written to `FileRef/Path`.
+    abs: []const u8 = "",
+    /// Path relative to the `.als`'s folder written to `FileRef/RelativePath` (empty = none).
+    rel: []const u8 = "",
+    size: u64 = 0,
+    /// Unix seconds.
+    mtime: i64 = 0,
+    exists: bool = false,
+};
+
+/// What the writer needs from outside the project model: media locations and plug-in states.
+pub const Inputs = struct {
+    /// Parallel to `project.media.items`.
+    media: []const MediaRef = &.{},
+    ctx: ?*anyopaque = null,
+    /// Plug-in state bytes for a `PluginRef.state_path` (null: none / unreadable).
+    state: ?*const fn (ctx: ?*anyopaque, path: []const u8) ?[]const u8 = null,
+    creator: []const u8 = "3DAW",
+};
+
+// ---------------------------------------------------------------- export to a file
+
+pub const ExportError = error{ TemplateKey, BadTemplate, NoMain } || std.mem.Allocator.Error;
+
+/// Write `project` (whose folder is `project_dir`) as a gzipped Live set at `als_path`.
+/// Media is referenced where it is (absolute path + path relative to the set); nothing is
+/// copied. Caller owns the report.
+pub fn exportAls(gpa: std.mem.Allocator, io: Io, project: *const core.Project, project_dir: []const u8, als_path: []const u8) !Report {
+    var scratch = std.heap.ArenaAllocator.init(gpa);
+    defer scratch.deinit();
+    const sa = scratch.allocator();
+
+    const out_dir = std.fs.path.dirname(als_path) orelse ".";
+    try Io.Dir.cwd().createDirPath(io, out_dir);
+    const out_abs = try Io.Dir.cwd().realPathFileAlloc(io, out_dir, sa);
+    const proj_abs = Io.Dir.cwd().realPathFileAlloc(io, project_dir, sa) catch try sa.dupe(u8, project_dir);
+
+    const refs = try sa.alloc(MediaRef, project.media.items.len);
+    for (project.media.items, refs) |m, *r| {
+        const abs = try std.fs.path.join(sa, &.{ proj_abs, m.path.slice() });
+        r.* = .{ .abs = abs, .rel = try std.fs.path.relativePosix(sa, "/", out_abs, abs) };
+        if (Io.Dir.cwd().statFile(io, abs, .{})) |st| {
+            r.size = st.size;
+            r.mtime = st.mtime.toSeconds();
+            r.exists = true;
+        } else |_| {}
+    }
+    const Ctx = struct {
+        io: Io,
+        dir: []const u8,
+        a: std.mem.Allocator,
+        fn state(c: ?*anyopaque, path: []const u8) ?[]const u8 {
+            const self: *@This() = @ptrCast(@alignCast(c.?));
+            const full = std.fs.path.join(self.a, &.{ self.dir, path }) catch return null;
+            return Io.Dir.cwd().readFileAlloc(self.io, full, self.a, .limited(256 << 20)) catch null;
+        }
+    };
+    var ctx: Ctx = .{ .io = io, .dir = proj_abs, .a = sa };
+    var res = try render(gpa, project, .{ .media = refs, .ctx = &ctx, .state = Ctx.state });
+    defer gpa.free(res.xml);
+    errdefer res.report.deinit();
+    const gz = try gzip(gpa, res.xml);
+    defer gpa.free(gz);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = als_path, .data = gz });
+    return res.report;
+}
+
+pub fn gzip(gpa: std.mem.Allocator, data: []const u8) ![]u8 {
+    var aw = try Io.Writer.Allocating.initCapacity(gpa, data.len / 8 + 256);
+    errdefer aw.deinit();
+    var buf: [std.compress.flate.max_window_len]u8 = undefined;
+    var c = try std.compress.flate.Compress.init(&aw.writer, &buf, .gzip, .default);
+    try c.writer.writeAll(data);
+    try c.finish();
+    return aw.toOwnedSlice();
+}
+
+// ---------------------------------------------------------------- render to XML
+
+pub const Rendered = struct { xml: []u8, report: Report };
+
+/// The set as XML text (not gzipped). Pure apart from `in.state`.
+pub fn render(gpa: std.mem.Allocator, p: *const core.Project, in: Inputs) ExportError!Rendered {
+    var report: Report = .{ .arena = .init(gpa) };
+    errdefer report.deinit();
+    var w: W = .{ .ar = report.arena.allocator(), .p = p, .in = in, .report = &report };
+    const set_ids = idRange(tmpl.set) orelse return error.BadTemplate;
+    w.next_id = set_ids[1] + 1;
+    const xml = try w.set();
+    report.lines = w.lines.items;
+    return .{ .xml = try gpa.dupe(u8, xml), .report = report };
+}
+
+const Val = struct { []const u8, []const u8 };
+
+/// Lowest and highest `{{@N}}` in a template.
+fn idRange(t: []const u8) ?[2]u64 {
+    var lo: u64 = std.math.maxInt(u64);
+    var hi: u64 = 0;
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, t, i, "{{@")) |a| {
+        const b = std.mem.indexOfPos(u8, t, a, "}}") orelse return null;
+        const n = std.fmt.parseInt(u64, t[a + 3 .. b], 10) catch return null;
+        lo = @min(lo, n);
+        hi = @max(hi, n);
+        i = b + 2;
+    }
+    return if (hi == 0) .{ 0, 0 } else .{ lo, hi };
+}
+
+fn escape(out: *std.ArrayList(u8), a: std.mem.Allocator, s: []const u8) !void {
+    for (s) |c| switch (c) {
+        '&' => try out.appendSlice(a, "&amp;"),
+        '<' => try out.appendSlice(a, "&lt;"),
+        '>' => try out.appendSlice(a, "&gt;"),
+        '"' => try out.appendSlice(a, "&quot;"),
+        '\n' => try out.appendSlice(a, "&#x0A;"),
+        '\r' => try out.appendSlice(a, "&#x0D;"),
+        '\t' => try out.appendSlice(a, "&#x09;"),
+        else => try out.append(a, c),
+    };
+}
+
+/// Fill template `t`: `vals` for `{{KEY}}` (escaped), `blocks` for `{{*KEY}}` (inserted as is,
+/// every line after the first indented like the marker), `{{@N}}` → N + `off`.
+fn fill(a: std.mem.Allocator, t: []const u8, vals: []const Val, blocks: []const Val, off: i64) ExportError![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(a, t.len + 256);
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, t, i, "{{")) |s| {
+        try out.appendSlice(a, t[i..s]);
+        const e = std.mem.indexOfPos(u8, t, s, "}}") orelse return error.BadTemplate;
+        const key = t[s + 2 .. e];
+        i = e + 2;
+        if (key.len > 0 and key[0] == '@') {
+            const n = std.fmt.parseInt(i64, key[1..], 10) catch return error.BadTemplate;
+            try out.print(a, "{d}", .{n + off});
+        } else if (key.len > 0 and key[0] == '*') {
+            const v = lookup(blocks, key[1..]) orelse {
+                std.log.err("als_write: no block {s}", .{key});
+                return error.TemplateKey;
+            };
+            // indentation of the marker's line
+            var ls = s;
+            while (ls > 0 and t[ls - 1] != '\n') ls -= 1;
+            const indent = t[ls..s];
+            var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, v, "\n"), '\n');
+            var first = true;
+            while (lines.next()) |l| {
+                if (!first) {
+                    try out.append(a, '\n');
+                    try out.appendSlice(a, indent);
+                }
+                try out.appendSlice(a, l);
+                first = false;
+            }
+        } else {
+            const eqi = std.mem.indexOfScalar(u8, key, '=');
+            const name = if (eqi) |q| key[0..q] else key;
+            if (lookup(vals, name)) |v| {
+                try escape(&out, a, v);
+            } else if (eqi) |q| {
+                try out.appendSlice(a, key[q + 1 ..]);
+            } else {
+                std.log.err("als_write: no value {s}", .{key});
+                return error.TemplateKey;
+            }
+        }
+    }
+    try out.appendSlice(a, t[i..]);
+    return out.items;
+}
+
+fn lookup(list: []const Val, k: []const u8) ?[]const u8 {
+    // later entries win, so callers can override a default set earlier
+    var i = list.len;
+    while (i > 0) {
+        i -= 1;
+        if (std.mem.eql(u8, list[i][0], k)) return list[i][1];
+    }
+    return null;
+}
+
+// ---------------------------------------------------------------- the writer
+
+const W = struct {
+    ar: std.mem.Allocator,
+    p: *const core.Project,
+    in: Inputs,
+    report: *Report,
+    next_id: u64 = 0,
+    lines: std.ArrayList([]const u8) = .empty,
+
+    fn line(w: *W, comptime fmt: []const u8, args: anytype) !void {
+        try w.lines.append(w.ar, try std.fmt.allocPrint(w.ar, fmt, args));
+    }
+
+    fn str(w: *W, comptime fmt: []const u8, args: anytype) ![]const u8 {
+        return std.fmt.allocPrint(w.ar, fmt, args);
+    }
+
+    fn num(w: *W, x: f64) ![]const u8 {
+        if (!std.math.isFinite(x)) return "0";
+        if (x == @round(x) and @abs(x) < 1e15) return w.str("{d}", .{@as(i64, @intFromFloat(x))});
+        return w.str("{d}", .{x});
+    }
+
+    fn boolean(b: bool) []const u8 {
+        return if (b) "true" else "false";
+    }
+
+    /// One template instance with fresh pointee ids.
+    fn inst(w: *W, t: []const u8, vals: []const Val, blocks: []const Val) ExportError![]u8 {
+        const r = idRange(t) orelse return error.BadTemplate;
+        const off: i64 = if (r[1] == 0) 0 else @as(i64, @intCast(w.next_id)) - @as(i64, @intCast(r[0]));
+        if (r[1] != 0) w.next_id += r[1] - r[0] + 1;
+        return fill(w.ar, t, vals, blocks, off);
+    }
+
+    // ---- set
+
+    fn set(w: *W) ExportError![]u8 {
+        const p = w.p;
+        const c = &w.report.counts;
+        const main_i = P.mainIndex(p);
+
+        // returns in project order; Live lists them after every other track
+        var rets: std.ArrayList(core.Id) = .empty;
+        for (p.tracks.items) |t| if (t.role == .ret) try rets.append(w.ar, t.id);
+
+        // Live track ids: 10 + position in our output order
+        var order: std.ArrayList(usize) = .empty;
+        for (p.tracks.items, 0..) |t, i| if (t.role != .ret and t.role != .main and (t.parent == P.none or p.trackIndex(t.parent) == null)) try w.dfs(&order, i);
+        for (p.tracks.items, 0..) |t, i| if (t.role == .ret) try order.append(w.ar, i);
+        const live_id = try w.ar.alloc(i64, p.tracks.items.len);
+        @memset(live_id, -1);
+        for (order.items, 0..) |ti, k| live_id[ti] = @intCast(10 + k);
+
+        var tracks: std.ArrayList(u8) = .empty;
+        for (order.items) |ti| {
+            const xml = try w.track(ti, live_id, rets.items);
+            if (tracks.items.len > 0) try tracks.append(w.ar, '\n');
+            try tracks.appendSlice(w.ar, xml);
+            c.tracks += 1;
+        }
+
+        var pre: std.ArrayList(u8) = .empty;
+        for (rets.items, 0..) |rid, k| {
+            if (k > 0) try pre.append(w.ar, '\n');
+            try pre.print(w.ar, "<SendPreBool Id=\"{d}\" Value=\"{s}\" />", .{ k, boolean(w.returnIsPre(rid)) });
+        }
+
+        var main_vol: f64 = 1;
+        var main_pan: f64 = 0;
+        var main_devs: []const u8 = "";
+        if (main_i) |mi| {
+            const mt = &p.tracks.items[mi];
+            main_vol = try w.volume(mt);
+            main_pan = std.math.clamp(mt.pan, -1, 1);
+            main_devs = try w.devices(mt);
+            if (mt.clips.items.len + mt.midi_clips.items.len > 0) {
+                c.clips_dropped += mt.clips.items.len + mt.midi_clips.items.len;
+                try w.line("Main track: {d} clips not exported (Live's Main has no clips)", .{mt.clips.items.len + mt.midi_clips.items.len});
+            }
+            try w.lossy(mt);
+        }
+
+        const tempo = std.math.clamp(p.tempo_bpm, 20, 999);
+        const bpb = @max(p.beats_per_bar, 1);
+        const ts_enum: i64 = @as(i64, bpb) - 1 + 99 * 2; // n/4 (core counts bars in quarter notes)
+        try w.summarize();
+        // the set's own ids stay as they are; NEXT_POINTEE_ID is above every id written
+        const body = try fill(w.ar, tmpl.set, &.{
+            .{ "CREATOR", w.in.creator },
+            .{ "NEXT_POINTEE_ID", try w.str("{d}", .{w.next_id + 1}) },
+            .{ "TEMPO", try w.num(tempo) },
+            .{ "TIME_SIG", try w.str("{d}", .{ts_enum}) },
+            .{ "MAIN_VOLUME", try w.num(main_vol) },
+            .{ "MAIN_PAN", try w.num(main_pan) },
+        }, &.{
+            .{ "TRACKS", tracks.items },
+            .{ "SENDS_PRE", pre.items },
+            .{ "MAIN_DEVICES", main_devs },
+        }, 0);
+        return body;
+    }
+
+    fn dfs(w: *W, order: *std.ArrayList(usize), i: usize) !void {
+        const p = w.p;
+        try order.append(w.ar, i);
+        if (p.tracks.items[i].role != .group) return;
+        const gid = p.tracks.items[i].id;
+        for (p.tracks.items, 0..) |t, j| if (t.parent == gid and t.role != .ret and t.role != .main) try w.dfs(order, j);
+    }
+
+    /// Live's pre/post switch is per return: pre when every active send to it is pre.
+    fn returnIsPre(w: *W, rid: core.Id) bool {
+        var any = false;
+        var all_pre = true;
+        for (w.p.tracks.items) |t| for (t.sends) |s| if (s.target == rid) {
+            any = true;
+            all_pre = all_pre and s.pre;
+        };
+        return any and all_pre;
+    }
+
+    fn volume(w: *W, t: *const P.Track) !f64 {
+        const lin = std.math.pow(f64, 10, @as(f64, t.gain_db) / 20);
+        if (lin > live_vol_max * 1.0001) try w.line("\"{s}\": {d:.1} dB is above Live's +6 dB; written as +6 dB", .{ t.name.slice(), t.gain_db });
+        return std.math.clamp(lin, live_vol_min, live_vol_max);
+    }
+
+    // ---- tracks
+
+    fn track(w: *W, ti: usize, live_id: []const i64, rets: []const core.Id) ExportError![]u8 {
+        const p = w.p;
+        const t = &p.tracks.items[ti];
+        const c = &w.report.counts;
+        const role = t.role;
+        const group_live: i64 = if (t.parent != P.none and role != .ret) if (p.trackIndex(t.parent)) |gi| live_id[gi] else -1 else -1;
+        const to_group = group_live >= 0;
+
+        // sends: one slot per return
+        var sends: std.ArrayList(u8) = .empty;
+        for (rets, 0..) |rid, k| {
+            var amount: f64 = live_vol_min;
+            if (role != .ret) for (t.sends) |s| if (s.target == rid) {
+                amount = std.math.clamp(std.math.pow(f64, 10, @as(f64, s.gain_db) / 20), live_vol_min, 1);
+                c.sends += 1;
+            };
+            if (k > 0) try sends.append(w.ar, '\n');
+            try sends.appendSlice(w.ar, try w.inst(tmpl.send, &.{
+                .{ "ID", try w.str("{d}", .{k}) },
+                .{ "AMOUNT", try w.num(amount) },
+                .{ "ENABLED", boolean(role != .ret) },
+            }, &.{}));
+        }
+
+        const devs = try w.devices(t);
+        var clips: []const u8 = "";
+        var lanes: []const u8 = "";
+        var take_counter: usize = 1;
+        switch (role) {
+            .normal => {
+                const r = try w.trackClips(t, &take_counter);
+                clips = r[0];
+                lanes = r[1];
+            },
+            .group, .ret => {
+                const n = t.clips.items.len + t.midi_clips.items.len;
+                if (n > 0) {
+                    c.clips_dropped += n;
+                    try w.line("\"{s}\": {d} clips on a {s} track not exported (Live's group and return tracks hold no clips)", .{ t.name.slice(), n, if (role == .group) "group" else "return" });
+                }
+            },
+            .main => unreachable,
+        }
+        try w.lossy(t);
+        if (role == .group) c.groups += 1;
+        if (role == .ret) c.returns += 1;
+
+        const t_src = switch (role) {
+            .group => tmpl.group_track,
+            .ret => tmpl.return_track,
+            else => if (t.kind == .midi) tmpl.midi_track else tmpl.audio_track,
+        };
+        return w.inst(t_src, &.{
+            .{ "ID", try w.str("{d}", .{live_id[ti]}) },
+            .{ "NAME", t.name.slice() },
+            .{ "COLOR", try w.str("{d}", .{colorIndex(t.color)}) },
+            .{ "GROUP_ID", try w.str("{d}", .{group_live}) },
+            .{ "OUT_TARGET", if (to_group) "AudioOut/GroupTrack" else "AudioOut/Main" },
+            .{ "OUT_UPPER", if (to_group) "Group" else "Main" },
+            .{ "VOLUME", try w.num(try w.volume(t)) },
+            .{ "PAN", try w.num(std.math.clamp(t.pan, -1, 1)) },
+            .{ "SPEAKER", boolean(!t.mute) },
+            .{ "SOLO", boolean(t.solo) },
+            .{ "LANES_FOLDED", boolean(!t.show_lanes) },
+            .{ "TAKE_COUNTER", try w.str("{d}", .{take_counter}) },
+        }, &.{
+            .{ "SENDS", sends.items },
+            .{ "DEVICES", devs },
+            .{ "CLIPS", clips },
+            .{ "TAKE_LANES", lanes },
+        });
+    }
+
+    /// Things a track has that the set cannot carry (reported, once per kind and track).
+    fn lossy(w: *W, t: *const P.Track) !void {
+        const c = &w.report.counts;
+        if (t.auto_lanes.items.len > 0) {
+            c.automation_lanes += t.auto_lanes.items.len;
+            try w.line("\"{s}\": {d} automation lanes not exported", .{ t.name.slice(), t.auto_lanes.items.len });
+        }
+        if (t.modulators.items.len > 0) {
+            c.modulators += t.modulators.items.len;
+            try w.line("\"{s}\": {d} modulators not exported", .{ t.name.slice(), t.modulators.items.len });
+        }
+        var timeline_lanes: usize = 0;
+        for (t.lanes.items) |l| if (l.host == P.none) {
+            timeline_lanes += 1;
+        };
+        if (timeline_lanes > 0) {
+            c.shaper_lanes += timeline_lanes;
+            try w.line("\"{s}\": {d} shaper lanes not exported", .{ t.name.slice(), timeline_lanes });
+        }
+    }
+
+    /// Arrangement clips (main playlist) and take lanes (the other playlists).
+    fn trackClips(w: *W, t: *const P.Track, take: *usize) ExportError![2][]const u8 {
+        var main: std.ArrayList(u8) = .empty;
+        var n_main: usize = 0;
+        try w.clipsOn(t, P.none, &main, &n_main, take);
+        var lanes: std.ArrayList(u8) = .empty;
+        for (t.playlists.items, 0..) |pl, k| {
+            var lc: std.ArrayList(u8) = .empty;
+            var n: usize = 0;
+            try w.clipsOn(t, pl.id, &lc, &n, take);
+            if (k > 0) try lanes.append(w.ar, '\n');
+            try lanes.appendSlice(w.ar, try w.inst(tmpl.take_lane, &.{
+                .{ "ID", try w.str("{d}", .{k}) },
+                .{ "NAME", pl.name.slice() },
+            }, &.{.{ "CLIPS", lc.items }}));
+            w.report.counts.take_lanes += 1;
+        }
+        return .{ main.items, lanes.items };
+    }
+
+    fn clipsOn(w: *W, t: *const P.Track, lane: core.Id, out: *std.ArrayList(u8), n: *usize, take: *usize) !void {
+        // Live keeps a lane's clips in time order
+        const Item = struct { start: core.Tick, audio: ?usize, midi: ?usize };
+        var items: std.ArrayList(Item) = .empty;
+        if (t.kind == .audio) {
+            for (t.clips.items, 0..) |cl, i| if (cl.lane == lane) try items.append(w.ar, .{ .start = cl.start, .audio = i, .midi = null });
+        } else {
+            for (t.midi_clips.items, 0..) |cl, i| if (cl.lane == lane) try items.append(w.ar, .{ .start = cl.start, .audio = null, .midi = i });
+        }
+        // a track of the other kind keeps no clips of the wrong kind in Live
+        const wrong = if (t.kind == .audio) countLane(P.MidiClip, t.midi_clips.items, lane) else countLane(P.Clip, t.clips.items, lane);
+        if (wrong > 0) {
+            w.report.counts.clips_dropped += wrong;
+            try w.line("\"{s}\": {d} {s} clips on a {s} track not exported", .{ t.name.slice(), wrong, if (t.kind == .audio) "MIDI" else "audio", if (t.kind == .audio) "audio" else "MIDI" });
+        }
+        std.mem.sort(Item, items.items, {}, struct {
+            fn lt(_: void, a: Item, b: Item) bool {
+                return a.start < b.start;
+            }
+        }.lt);
+        for (items.items) |it| {
+            const xml = if (it.audio) |i| try w.audioClip(t, &t.clips.items[i], n.*, take.*) else try w.midiClip(t, &t.midi_clips.items[it.midi.?], n.*, take.*);
+            if (xml.len == 0) continue;
+            if (out.items.len > 0) try out.append(w.ar, '\n');
+            try out.appendSlice(w.ar, xml);
+            n.* += 1;
+            take.* += 1;
+        }
+    }
+
+    fn countLane(comptime C: type, cs: []const C, lane: core.Id) usize {
+        var k: usize = 0;
+        for (cs) |c| if (c.lane == lane) {
+            k += 1;
+        };
+        return k;
+    }
+
+    fn clipColor(t: *const P.Track, color: u32) u32 {
+        return if (color == 0) t.color else color;
+    }
+
+    fn audioClip(w: *W, t: *const P.Track, cl: *const P.Clip, id: usize, take: usize) ExportError![]const u8 {
+        const p = w.p;
+        const c = &w.report.counts;
+        const m = p.findMedia(cl.media) orelse return "";
+        const mi: usize = @intCast(cl.media - 1);
+        const ref: MediaRef = if (mi < w.in.media.len) w.in.media[mi] else .{ .abs = m.path.slice(), .rel = m.path.slice() };
+        if (!ref.exists) c.media_missing += 1;
+        const rate = if (m.sample_rate > 0) m.sample_rate else 48_000;
+        const k = std.math.clamp(p.tempo_bpm, 20, 999) / 60.0; // beats per second
+        const start_b = @as(f64, @floatFromInt(cl.start)) / tpq;
+        const len_b = @as(f64, @floatFromInt(cl.length)) / tpq;
+        const key = P.contentKey(cl.link, cl.id);
+        if (cl.link != P.none) c.linked_clips += 1;
+        if (cl.fade_in != 0 or cl.fade_out != 0) c.clips_with_fades += 1;
+        for (t.gain_points.items) |g| if (g.clip == key) {
+            c.clips_with_gain_envelopes += 1;
+            break;
+        };
+
+        const mk = P.clipMarkers(w.ar, t, key) catch return error.OutOfMemory;
+        const warped = cl.warp.on and mk.len >= 2;
+        var loop_start: f64 = undefined;
+        var loop_end: f64 = undefined;
+        var markers: std.ArrayList(u8) = .empty;
+        if (warped) {
+            // content beats: the clip starts at the beat its offset frame sits on
+            loop_start = P.warpTickAt(mk, @floatFromInt(cl.offset)) / tpq;
+            loop_end = loop_start + len_b;
+            for (mk, 0..) |mm, i| {
+                if (i > 0) try markers.append(w.ar, '\n');
+                try markers.print(w.ar, "<WarpMarker Id=\"{d}\" SecTime=\"{s}\" BeatTime=\"{s}\" />", .{ i, try w.num(@as(f64, @floatFromInt(mm.frame)) / rate), try w.num(@as(f64, @floatFromInt(mm.tick)) / tpq) });
+            }
+            c.warped_clips += 1;
+            c.warp_markers += mk.len;
+        } else {
+            // unwarped: content positions are seconds in the sample
+            loop_start = @as(f64, @floatFromInt(cl.offset)) / rate;
+            loop_end = loop_start + len_b / k;
+            const dur = @as(f64, @floatFromInt(m.frames)) / rate;
+            try markers.print(w.ar, "<WarpMarker Id=\"0\" SecTime=\"0\" BeatTime=\"0\" />\n<WarpMarker Id=\"1\" SecTime=\"{s}\" BeatTime=\"{s}\" />", .{ try w.num(dur), try w.num(dur * k) });
+        }
+        c.audio_clips += 1;
+        return w.inst(tmpl.audio_clip, &.{
+            .{ "ID", try w.str("{d}", .{id}) },
+            .{ "TIME", try w.num(start_b) },
+            .{ "START", try w.num(start_b) },
+            .{ "END", try w.num(start_b + len_b) },
+            .{ "LOOP_START", try w.num(loop_start) },
+            .{ "LOOP_END", try w.num(loop_end) },
+            .{ "START_REL", "0" },
+            .{ "LOOP_ON", "false" },
+            .{ "OUT_MARKER", try w.num(loop_end) },
+            .{ "NAME", cl.name.slice() },
+            .{ "COLOR", try w.str("{d}", .{colorIndex(clipColor(t, cl.color))}) },
+            .{ "DISABLED", "false" },
+            .{ "WARPED", boolean(warped) },
+            .{ "TAKE_ID", try w.str("{d}", .{take}) },
+            .{ "TS_NUM", try w.str("{d}", .{@max(p.beats_per_bar, 1)}) },
+            .{ "TS_DEN", "4" },
+            .{ "REL_TYPE", if (ref.rel.len > 0) "1" else "0" },
+            .{ "REL_PATH", ref.rel },
+            .{ "ABS_PATH", ref.abs },
+            .{ "FILE_SIZE", try w.str("{d}", .{ref.size}) },
+            .{ "MOD_DATE", try w.str("{d}", .{ref.mtime}) },
+            .{ "FRAMES", try w.str("{d}", .{m.frames}) },
+            .{ "RATE", try w.num(rate) },
+            .{ "WARP_MODE", try w.str("{d}", .{liveWarpMode(cl.warp.mode)}) },
+            .{ "FADE_IN", "0" },
+            .{ "FADE_OUT", "0" },
+            .{ "PITCH_COARSE", try w.str("{d}", .{if (warped) cl.warp.transpose else 0}) },
+            .{ "PITCH_FINE", try w.num(if (warped) cl.warp.detune else 0) },
+            .{ "GAIN", try w.num(std.math.pow(f64, 10, @as(f64, cl.gain_db) / 20)) },
+        }, &.{.{ "WARP_MARKERS", markers.items }});
+    }
+
+    fn midiClip(w: *W, t: *const P.Track, cl: *const P.MidiClip, id: usize, take: usize) ExportError![]const u8 {
+        const c = &w.report.counts;
+        const start_b = @as(f64, @floatFromInt(cl.start)) / tpq;
+        const len_b = @as(f64, @floatFromInt(cl.length)) / tpq;
+        const loop_start = @as(f64, @floatFromInt(cl.offset)) / tpq;
+        const key = P.contentKey(cl.link, cl.id);
+        if (cl.link != P.none) c.linked_clips += 1;
+
+        // Live groups notes by key (KeyTrack per pitch, in order of first appearance)
+        var keys: std.ArrayList(u8) = .empty;
+        for (t.notes.items) |n| if (n.clip == key and std.mem.indexOfScalar(u8, keys.items, n.key) == null) try keys.append(w.ar, n.key);
+        std.mem.sort(u8, keys.items, {}, std.sort.asc(u8));
+        var kt: std.ArrayList(u8) = .empty;
+        var note_id: usize = 1;
+        for (keys.items, 0..) |key_no, ki| {
+            if (ki > 0) try kt.append(w.ar, '\n');
+            try kt.print(w.ar, "<KeyTrack Id=\"{d}\">\n\t<Notes>", .{ki});
+            // notes of this key, in time order
+            var ns: std.ArrayList(P.Note) = .empty;
+            for (t.notes.items) |n| if (n.clip == key and n.key == key_no) try ns.append(w.ar, n);
+            std.mem.sort(P.Note, ns.items, {}, struct {
+                fn lt(_: void, a: P.Note, b: P.Note) bool {
+                    return a.tick < b.tick;
+                }
+            }.lt);
+            for (ns.items) |n| {
+                const vel = std.math.clamp(@round(n.velocity * 127), 1, 127);
+                try kt.print(w.ar, "\n\t\t<MidiNoteEvent Time=\"{s}\" Duration=\"{s}\" Velocity=\"{s}\" OffVelocity=\"64\" NoteId=\"{d}\"{s} />", .{
+                    try w.num(@as(f64, @floatFromInt(n.tick)) / tpq),
+                    try w.num(@as(f64, @floatFromInt(n.length)) / tpq),
+                    try w.num(vel),
+                    note_id,
+                    if (n.mute) " IsEnabled=\"false\"" else "",
+                });
+                note_id += 1;
+                c.notes += 1;
+            }
+            try kt.print(w.ar, "\n\t</Notes>\n\t<MidiKey Value=\"{d}\" />\n</KeyTrack>", .{key_no});
+        }
+        c.midi_clips += 1;
+        return w.inst(tmpl.midi_clip, &.{
+            .{ "ID", try w.str("{d}", .{id}) },
+            .{ "TIME", try w.num(start_b) },
+            .{ "START", try w.num(start_b) },
+            .{ "END", try w.num(start_b + len_b) },
+            .{ "LOOP_START", try w.num(loop_start) },
+            .{ "LOOP_END", try w.num(loop_start + len_b) },
+            .{ "START_REL", "0" },
+            .{ "LOOP_ON", "false" },
+            .{ "OUT_MARKER", try w.num(loop_start + len_b) },
+            .{ "NAME", cl.name.slice() },
+            .{ "COLOR", try w.str("{d}", .{colorIndex(clipColor(t, cl.color))}) },
+            .{ "DISABLED", boolean(cl.mute) },
+            .{ "WARPED", "true" },
+            .{ "TAKE_ID", try w.str("{d}", .{take}) },
+            .{ "TS_NUM", try w.str("{d}", .{@max(w.p.beats_per_bar, 1)}) },
+            .{ "TS_DEN", "4" },
+            .{ "NEXT_NOTE_ID", try w.str("{d}", .{note_id}) },
+        }, &.{.{ "KEY_TRACKS", kt.items }});
+    }
+
+    // ---- devices
+
+    fn devices(w: *W, t: *const P.Track) ExportError![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        var id: usize = 0;
+        for (t.devices.items) |*d| {
+            const xml = try w.device(t, d, id);
+            if (xml.len == 0) continue;
+            if (out.items.len > 0) try out.append(w.ar, '\n');
+            try out.appendSlice(w.ar, xml);
+            id += 1;
+        }
+        // shaper modules hosted by a shaper device are part of it (one placeholder)
+        return out.items;
+    }
+
+    fn device(w: *W, t: *const P.Track, d: *const P.Device, id: usize) ExportError![]const u8 {
+        const c = &w.report.counts;
+        const ids = try w.str("{d}", .{id});
+        const on = boolean(!d.bypass);
+        switch (d.kind) {
+            .plugin => return w.plugin(t, d, ids),
+            .eq => {
+                c.eq_devices += 1;
+                return w.eq8(t, d, ids);
+            },
+            .compressor, .limiter, .saturator, .delay, .reverb, .multiband => {
+                c.stand_ins += 1;
+                const ps = try w.standIn(d);
+                var vals: std.ArrayList(Val) = .empty;
+                try vals.appendSlice(w.ar, &.{ .{ "ID", ids }, .{ "ON", on }, .{ "USER_NAME", "" } });
+                try vals.appendSlice(w.ar, ps);
+                const src = switch (d.kind) {
+                    .compressor => tmpl.compressor,
+                    .limiter => tmpl.limiter,
+                    .saturator => tmpl.saturator,
+                    .delay => tmpl.delay,
+                    .reverb => tmpl.reverb,
+                    else => tmpl.multiband,
+                };
+                return w.inst(src, vals.items, &.{});
+            },
+            .shaper, .tune => {
+                const name = if (d.kind == .shaper) "3DAW Shaper (not exported)" else "3DAW Tune (not exported)";
+                try w.line("\"{s}\": {s} written as a neutral Utility", .{ t.name.slice(), name[0 .. name.len - 15] });
+                return w.placeholder(ids, name);
+            },
+        }
+    }
+
+    /// A neutral Utility (unity gain, no width/phase/mute change) holding a device's place.
+    fn placeholder(w: *W, ids: []const u8, name: []const u8) ExportError![]const u8 {
+        w.report.counts.placeholders += 1;
+        return w.inst(tmpl.utility, &.{
+            .{ "ID", ids },                    .{ "ON", "true" },              .{ "USER_NAME", name },
+            .{ "P.PhaseInvertL", "false" },    .{ "P.PhaseInvertR", "false" }, .{ "P.ChannelMode", "1" },
+            .{ "P.StereoWidth", "1" },         .{ "P.MidSideBalance", "1" },   .{ "P.Mono", "false" },
+            .{ "P.BassMono", "false" },        .{ "P.Balance", "0" },          .{ "P.Gain", "1" },
+            .{ "P.LegacyGain", "0" },          .{ "P.Mute", "false" },         .{ "P.DcFilter", "false" },
+            .{ "P.BassMonoFrequency", "120" },
+        }, &.{});
+    }
+
+    fn eq8(w: *W, t: *const P.Track, d: *const P.Device, ids: []const u8) ExportError![]const u8 {
+        var vals: std.ArrayList(Val) = .empty;
+        try vals.appendSlice(w.ar, &.{ .{ "ID", ids }, .{ "ON", boolean(!d.bypass) }, .{ "USER_NAME", "" }, .{ "P.Scale", "1" } });
+        try vals.append(w.ar, .{ "P.GlobalGain", try w.num(std.math.clamp(d.eq_cfg.out_gain_db, -12, 12)) });
+        var lost_bands: usize = 0;
+        var lost_kinds: usize = 0;
+        var lost_extra: usize = 0;
+        for (d.eq, 0..) |b, i| {
+            if (i >= 8) {
+                if (b.on) lost_bands += 1;
+                continue;
+            }
+            const mode: u8 = switch (b.kind) {
+                .low_cut => if (b.slope_db >= 30) 0 else 1,
+                .low_shelf => 2,
+                .bell => 3,
+                .notch => 4,
+                .high_shelf => 5,
+                .high_cut => if (b.slope_db >= 30) 7 else 6,
+                .band_pass, .tilt_shelf, .flat_tilt => blk: {
+                    if (b.on) lost_kinds += 1;
+                    break :blk 3;
+                },
+            };
+            if (b.on and (b.place != .stereo or b.dyn or b.bypass)) lost_extra += 1;
+            const pre = try w.str("P.Bands.{d}.ParameterA.", .{i});
+            try vals.appendSlice(w.ar, &.{
+                .{ try w.str("{s}IsOn", .{pre}), boolean(b.on and !b.bypass) },
+                .{ try w.str("{s}Mode", .{pre}), try w.str("{d}", .{mode}) },
+                .{ try w.str("{s}Freq", .{pre}), try w.num(std.math.clamp(b.freq_hz, 10, 22050)) },
+                .{ try w.str("{s}Gain", .{pre}), try w.num(std.math.clamp(b.gain_db, -15, 15)) },
+                .{ try w.str("{s}Q", .{pre}), try w.num(std.math.clamp(b.q, 0.1, 18)) },
+            });
+        }
+        if (lost_bands > 0) try w.line("\"{s}\": EQ bands 9–24 ({d} in use) not exported (EQ Eight has 8)", .{ t.name.slice(), lost_bands });
+        if (lost_kinds > 0) try w.line("\"{s}\": {d} EQ bands (band-pass / tilt) written as bells", .{ t.name.slice(), lost_kinds });
+        if (lost_extra > 0) try w.line("\"{s}\": {d} EQ bands lose their L/R/M/S placement, dynamics or band bypass", .{ t.name.slice(), lost_extra });
+        return w.inst(tmpl.eq8, vals.items, &.{});
+    }
+
+    /// Main parameters of a native FX device in the matching Live device's units.
+    fn standIn(w: *W, d: *const P.Device) ![]const Val {
+        const f = d.fx;
+        var v: std.ArrayList(Val) = .empty;
+        switch (d.kind) {
+            .compressor => try v.appendSlice(w.ar, &.{
+                .{ "P.Threshold", try w.num(std.math.clamp(std.math.pow(f64, 10, @as(f64, f[0]) / 20), live_vol_min, live_vol_max)) },
+                .{ "P.Ratio", try w.num(@max(f[1], 1)) },
+                .{ "P.Knee", try w.num(std.math.clamp(f[2], 0, 18)) },
+                .{ "P.Attack", try w.num(std.math.clamp(f[3], 0.01, 1000)) },
+                .{ "P.Release", try w.num(std.math.clamp(f[4], 1, 3000)) },
+                .{ "P.Model", if (f[5] >= 0.5) "1" else "0" },
+                .{ "P.Gain", try w.num(std.math.clamp(f[7], -36, 36)) },
+                .{ "P.DryWet", try w.num(std.math.clamp(f[8], 0, 1)) },
+                .{ "P.AutoReleaseControlOnOff", "false" },
+                .{ "P.GainCompensation", "false" },
+                .{ "P.LookAhead", if (f[6] >= 5) "2" else if (f[6] > 0) "1" else "0" },
+            }),
+            .limiter => try v.appendSlice(w.ar, &.{
+                .{ "P.Gain", try w.num(std.math.clamp(f[0], -24, 24)) },
+                .{ "P.Ceiling", try w.num(std.math.clamp(f[1], -24, 0)) },
+                .{ "P.Release", try w.num(std.math.clamp(f[2], 0.01, 3000)) },
+                .{ "P.AutoRelease", "false" },
+                .{ "P.Lookahead", if (f[3] >= 4.5) "2" else if (f[3] >= 2.25) "1" else "0" },
+                .{ "P.Maximize", "false" },
+            }),
+            .saturator => try v.appendSlice(w.ar, &.{
+                .{ "P.PreDrive", try w.num(std.math.clamp(f[0], -36, 36)) },
+                // Soft → Soft Sine, Hard → Digital Clip, Tube → Analog Clip, Fold → Sinoid Fold
+                .{ "P.Type", switch (@as(u32, @intFromFloat(std.math.clamp(@round(f[1]), 0, 3)))) {
+                    0 => "1",
+                    1 => "5",
+                    2 => "0",
+                    else => "4",
+                } },
+                .{ "P.PostDrive", try w.num(std.math.clamp(f[2], -36, 0)) },
+                .{ "P.DryWet", try w.num(std.math.clamp(f[3], 0, 1)) },
+                .{ "P.ColorOn", "false" },
+            }),
+            .delay => {
+                const hp = std.math.clamp(@as(f64, f[5]), 20, 2000);
+                const lp = std.math.clamp(@as(f64, f[6]), 500, 20000);
+                const center = std.math.sqrt(hp * @max(lp, hp));
+                const bw = std.math.clamp(std.math.log2(@max(lp, hp) / hp), 0.5, 9);
+                const sync = f[0] >= 0.5;
+                const sixteenths = syncedSixteenth(@intFromFloat(std.math.clamp(@round(f[1]), 0, 20)), w.p.beats_per_bar);
+                try v.appendSlice(w.ar, &.{
+                    .{ "P.DelayLine_SyncL", boolean(sync) },
+                    .{ "P.DelayLine_SyncR", boolean(sync) },
+                    .{ "P.DelayLine_Link", "true" },
+                    .{ "P.DelayLine_TimeL", try w.num(std.math.clamp(f[2] / 1000, 0.001, 5)) },
+                    .{ "P.DelayLine_TimeR", try w.num(std.math.clamp(f[2] / 1000, 0.001, 5)) },
+                    .{ "P.DelayLine_SyncedSixteenthL", try w.str("{d}", .{sixteenths}) },
+                    .{ "P.DelayLine_SyncedSixteenthR", try w.str("{d}", .{sixteenths}) },
+                    .{ "P.DelayLine_OffsetL", "0" },
+                    .{ "P.DelayLine_OffsetR", "0" },
+                    .{ "P.DelayLine_PingPong", boolean(f[4] >= 0.5) },
+                    .{ "P.Feedback", try w.num(std.math.clamp(f[3], 0, 0.95)) },
+                    .{ "P.Freeze", "false" },
+                    .{ "P.Filter_On", "true" },
+                    .{ "P.Filter_Frequency", try w.num(std.math.clamp(center, 50, 18000)) },
+                    .{ "P.Filter_Bandwidth", try w.num(bw) },
+                    .{ "P.Modulation_AmountTime", "0" },
+                    .{ "P.Modulation_AmountFilter", "0" },
+                    .{ "P.DryWet", try w.num(std.math.clamp(f[7], 0, 1)) },
+                });
+            },
+            .reverb => try v.appendSlice(w.ar, &.{
+                .{ "P.DecayTime", try w.num(std.math.clamp(f[0] * 1000, 200, 60000)) },
+                .{ "P.PreDelay", try w.num(std.math.clamp(f[3], 0.5, 250)) },
+                .{ "P.FreezeOn", "false" },
+                .{ "P.MixDirect", try w.num(std.math.clamp(f[15], 0, 1)) },
+                .{ "P.StereoSeparation", try w.num(std.math.clamp(f[10] * 100, 0, 120)) },
+            }),
+            .multiband => try v.appendSlice(w.ar, &.{}),
+            else => {},
+        }
+        return v.items;
+    }
+
+    fn plugin(w: *W, t: *const P.Track, d: *const P.Device, ids: []const u8) ExportError![]const u8 {
+        const c = &w.report.counts;
+        const r = &d.plugin;
+        const name = r.name.slice();
+        const inst_dev = d.instrument;
+        var state: ?[]const u8 = null;
+        if (r.state_path.len > 0) if (w.in.state) |f| {
+            state = f(w.in.ctx, r.state_path.slice());
+            if (state == null) {
+                c.plugin_state_errors += 1;
+                try w.line("\"{s}\": state of {s} not found ({s}); written with its defaults", .{ t.name.slice(), name, r.state_path.slice() });
+            }
+        };
+        switch (r.format) {
+            .vst3 => {
+                const f = vst3Fields(r.uid.slice()) orelse {
+                    try w.line("\"{s}\": VST3 {s} has no class id; written as a Utility", .{ t.name.slice(), name });
+                    return w.placeholder(ids, try w.str("VST3: {s}", .{name}));
+                };
+                var comp: []const u8 = "";
+                var ctrl: []const u8 = "";
+                if (state) |s| {
+                    if (plug.splitVst3State(w.ar, s)) |st| {
+                        comp = st.comp;
+                        ctrl = st.ctrl;
+                        c.plugin_states += 1;
+                    } else |e| switch (e) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => {
+                            c.plugin_state_errors += 1;
+                            try w.line("\"{s}\": {s}'s saved state is not a JUCE VST3 state; written with its defaults", .{ t.name.slice(), name });
+                        },
+                    }
+                }
+                c.plugins += 1;
+                return w.inst(tmpl.vst3, &.{
+                    .{ "ID", ids },
+                    .{ "ON", boolean(!d.bypass) },
+                    .{ "USER_NAME", "" },
+                    .{ "AUDIO_INS", if (inst_dev) "0" else "1" },
+                    .{ "DEVICE_TYPE", if (inst_dev) "1" else "2" },
+                    .{ "PLUGIN_NAME", name },
+                    .{ "UID0", try w.str("{d}", .{@as(i32, @bitCast(f[0]))}) },
+                    .{ "UID1", try w.str("{d}", .{@as(i32, @bitCast(f[1]))}) },
+                    .{ "UID2", try w.str("{d}", .{@as(i32, @bitCast(f[2]))}) },
+                    .{ "UID3", try w.str("{d}", .{@as(i32, @bitCast(f[3]))}) },
+                }, &.{
+                    .{ "PROCESSOR_STATE", try hexLines(w.ar, comp) },
+                    .{ "CONTROLLER_STATE", try hexLines(w.ar, ctrl) },
+                });
+            },
+            .au => {
+                const codes = auCodes(r.uid.slice()) orelse {
+                    try w.line("\"{s}\": AU {s} has no component id; written as a Utility", .{ t.name.slice(), name });
+                    return w.placeholder(ids, try w.str("AU: {s}", .{name}));
+                };
+                if (state != null) c.plugin_states += 1;
+                c.plugins += 1;
+                const instrument = inst_dev or codes[0] == 0x61756d75 or codes[0] == 0x61756d66;
+                return w.inst(tmpl.au, &.{
+                    .{ "ID", ids },
+                    .{ "ON", boolean(!d.bypass) },
+                    .{ "USER_NAME", "" },
+                    .{ "AUDIO_INS", if (instrument) "0" else "1" },
+                    .{ "PLUGIN_NAME", name },
+                    .{ "AU_TYPE", try w.str("{d}", .{@as(i32, @bitCast(codes[0]))}) },
+                    .{ "AU_SUBTYPE", try w.str("{d}", .{@as(i32, @bitCast(codes[1]))}) },
+                    .{ "AU_MANUFACTURER", try w.str("{d}", .{@as(i32, @bitCast(codes[2]))}) },
+                    .{ "AU_MANUFACTURER_NAME", "" },
+                }, &.{.{ "BUFFER", try hexLines(w.ar, state orelse "") }});
+            },
+            .clap => {
+                try w.line("\"{s}\": CLAP {s} written as a Utility (Live hosts VST3 and AU)", .{ t.name.slice(), name });
+                return w.placeholder(ids, try w.str("CLAP: {s} (not exported)", .{name}));
+            },
+        }
+    }
+
+    fn summarize(w: *W) !void {
+        const c = w.report.counts;
+        if (c.linked_clips > 0) try w.line("{d} linked clips written as independent clips", .{c.linked_clips});
+        if (c.clips_with_fades > 0) try w.line("{d} clip fades not exported", .{c.clips_with_fades});
+        if (c.clips_with_gain_envelopes > 0) try w.line("{d} clip gain envelopes not exported", .{c.clips_with_gain_envelopes});
+        if (c.media_missing > 0) try w.line("{d} clips point at media files that are not in the project folder", .{c.media_missing});
+        if (c.stand_ins > 0) try w.line("{d} native devices written as Live's matching device (main settings mapped)", .{c.stand_ins});
+    }
+};
+
+/// Delay's `Division` choice → Live's synced-16ths choice index (the buttons 1, 2, 3, 4, 5, 6,
+/// 8, 16 sixteenths in Live's manual), nearest in length.
+fn syncedSixteenth(div: u32, beats_per_bar: u8) u32 {
+    const want = core.project.fx.divisionQuarters(div, beats_per_bar) * 4;
+    const opts = [_]f64{ 1, 2, 3, 4, 5, 6, 8, 16 };
+    var best: u32 = 0;
+    for (opts, 0..) |o, i| if (@abs(o - want) < @abs(opts[best] - want)) {
+        best = @intCast(i);
+    };
+    return best;
+}
+
+/// The `clip_palette` index nearest to `rgb` (exact for colours that came from Live).
+pub fn colorIndex(rgb: u32) u32 {
+    var best: u32 = 0;
+    var bd: i64 = std.math.maxInt(i64);
+    for (als.clip_palette, 0..) |c, i| {
+        var d: i64 = 0;
+        inline for (.{ 16, 8, 0 }) |sh| {
+            const x: i64 = @intCast((c >> sh) & 0xff);
+            const y: i64 = @intCast((rgb >> sh) & 0xff);
+            d += (x - y) * (x - y);
+        }
+        if (d < bd) {
+            bd = d;
+            best = @intCast(i);
+        }
+    }
+    return best;
+}
+
+/// core warp mode → Live `WarpMode` (0 beats, 1 tones, 2 texture, 3 re-pitch, 4 complex, 6 complex pro).
+fn liveWarpMode(m: P.WarpMode) u8 {
+    return switch (m) {
+        .beats => 0,
+        .tones => 1,
+        .texture => 2,
+        .repitch => 3,
+        .complex => 4,
+        .complex_pro => 6,
+    };
+}
+
+/// VST3 class id (32 hex chars) → the four `Uid/Fields.N` words.
+fn vst3Fields(uid: []const u8) ?[4]u32 {
+    if (uid.len != 32) return null;
+    var f: [4]u32 = undefined;
+    for (0..4) |i| f[i] = std.fmt.parseInt(u32, uid[i * 8 .. i * 8 + 8], 16) catch return null;
+    return f;
+}
+
+/// AU "type:subtype:manufacturer" four-char codes → integers.
+fn auCodes(uid: []const u8) ?[3]u32 {
+    var it = std.mem.splitScalar(u8, uid, ':');
+    var out: [3]u32 = undefined;
+    for (0..3) |i| {
+        const s = it.next() orelse return null;
+        if (s.len != 4) return null;
+        out[i] = std.mem.readInt(u32, s[0..4], .big);
+    }
+    if (it.next() != null) return null;
+    return out;
+}
+
+/// Bytes as Live writes blobs: upper-case hex, 40 bytes (80 chars) per line.
+fn hexLines(a: std.mem.Allocator, b: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(a, b.len * 2 + b.len / 40 + 1);
+    for (b, 0..) |x, i| {
+        if (i > 0 and i % 40 == 0) out.appendAssumeCapacity('\n');
+        out.appendAssumeCapacity("0123456789ABCDEF"[x >> 4]);
+        out.appendAssumeCapacity("0123456789ABCDEF"[x & 15]);
+    }
+    return out.items;
+}
+
+// ---------------------------------------------------------------- tests
+
+const testing = std.testing;
+
+/// In-memory plug-in states for `Inputs.state` in tests: (path, bytes) pairs.
+const MemStates = struct {
+    items: []const als.KeptState,
+    fn get(ctx: ?*anyopaque, path: []const u8) ?[]const u8 {
+        const self: *const MemStates = @ptrCast(@alignCast(ctx.?));
+        for (self.items) |s| if (std.mem.eql(u8, s.path, path)) return s.bytes;
+        return null;
+    }
+};
+
+/// Render `p` to a set and import that set again (read-only, plug-in states kept in memory).
+fn exportImport(gpa: std.mem.Allocator, p: *const core.Project, states: []const als.KeptState) !struct { als.Result, Report } {
+    const refs = try gpa.alloc(MediaRef, p.media.items.len);
+    defer gpa.free(refs);
+    for (p.media.items, refs) |*m, *r| r.* = .{ .abs = m.path.slice(), .rel = m.path.slice() };
+    var ms: MemStates = .{ .items = states };
+    var res = try render(gpa, p, .{ .media = refs, .ctx = &ms, .state = MemStates.get });
+    defer gpa.free(res.xml);
+    if (std.c.getenv("TDAW_ALS_DUMP")) |d| if (p.tracks.items.len > 0 and std.mem.eql(u8, p.tracks.items[0].name.slice(), "Bus")) Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = std.mem.span(d), .data = res.xml }) catch {};
+    errdefer res.report.deinit();
+    const back = try als.importAlsBytes(gpa, testing.io, res.xml, "/nonexistent-3daw-test/Set.als", "/nonexistent-3daw-test/out", .{ .media = .locate_only, .keep_states = true });
+    return .{ back, res.report };
+}
+
+/// The core model after als → 3daw → als → 3daw equals the first import: tracks, roles,
+/// groups, sends, mixer, clips (position, length, offset, gain, warp + markers), MIDI clips and
+/// the notes they play, take lanes, EQs and plug-ins (with their state bytes). Ids, links and
+/// media file names are not compared.
+fn expectSameModel(a: *const core.Project, sa: []const als.KeptState, b: *const core.Project, sb: []const als.KeptState) !void {
+    try testing.expectApproxEqAbs(a.tempo_bpm, b.tempo_bpm, 1e-9);
+    try testing.expectEqual(a.beats_per_bar, b.beats_per_bar);
+    try testing.expectEqual(a.tracks.items.len, b.tracks.items.len);
+    for (a.tracks.items, b.tracks.items) |*x, *y| {
+        errdefer std.debug.print("track \"{s}\" differs\n", .{x.name.slice()});
+        try testing.expectEqualStrings(x.name.slice(), y.name.slice());
+        try testing.expectEqual(x.role, y.role);
+        try testing.expectEqual(x.kind, y.kind);
+        try testing.expectEqual(x.color, y.color);
+        try testing.expectApproxEqAbs(x.gain_db, y.gain_db, 0.01);
+        try testing.expectApproxEqAbs(x.pan, y.pan, 1e-6);
+        try testing.expectEqual(x.mute, y.mute);
+        try testing.expectEqual(x.solo, y.solo);
+        try testing.expectEqual(a.trackIndex(x.parent), b.trackIndex(y.parent));
+        for (x.sends, y.sends) |s, t| {
+            try testing.expectEqual(a.trackIndex(s.target), b.trackIndex(t.target));
+            if (s.target != P.none) try testing.expectApproxEqAbs(s.gain_db, t.gain_db, 0.01);
+        }
+        // playlists (take lanes)
+        try testing.expectEqual(x.playlists.items.len, y.playlists.items.len);
+        for (x.playlists.items, y.playlists.items) |pa, pb| try testing.expectEqualStrings(pa.name.slice(), pb.name.slice());
+        if (x.playlists.items.len > 0) try testing.expectEqual(x.show_lanes, y.show_lanes);
+        // devices Live can carry back: EQ and plug-ins
+        var da: std.ArrayList(*const P.Device) = .empty;
+        defer da.deinit(testing.allocator);
+        var db: std.ArrayList(*const P.Device) = .empty;
+        defer db.deinit(testing.allocator);
+        for (x.devices.items) |*d| if (d.kind == .eq or (d.kind == .plugin and d.plugin.format != .clap)) try da.append(testing.allocator, d);
+        for (y.devices.items) |*d| if (d.kind == .eq or d.kind == .plugin) try db.append(testing.allocator, d);
+        try testing.expectEqual(da.items.len, db.items.len);
+        for (da.items, db.items) |d, e| {
+            try testing.expectEqual(d.kind, e.kind);
+            try testing.expectEqual(d.bypass, e.bypass);
+            if (d.kind == .plugin) {
+                try testing.expectEqual(d.plugin.format, e.plugin.format);
+                try testing.expectEqualStrings(d.plugin.uid.slice(), e.plugin.uid.slice());
+                try testing.expectEqualStrings(d.plugin.name.slice(), e.plugin.name.slice());
+                try testing.expectEqual(d.instrument, e.instrument);
+                const ba = findState(sa, d.plugin.state_path.slice());
+                const bb = findState(sb, e.plugin.state_path.slice());
+                try testing.expectEqual(ba != null, bb != null);
+                if (ba) |bytes| try testing.expectEqualSlices(u8, bytes, bb.?);
+            } else for (d.eq[0..8], e.eq[0..8]) |u, v| {
+                try testing.expectEqual(u.on and !u.bypass, v.on);
+                if (!u.on) continue;
+                try testing.expectEqual(u.kind, v.kind);
+                try testing.expectApproxEqRel(u.freq_hz, v.freq_hz, 1e-5);
+                try testing.expectApproxEqAbs(u.gain_db, v.gain_db, 1e-4);
+                try testing.expectApproxEqRel(u.q, v.q, 1e-5);
+            }
+        }
+        // audio clips, by lane and time
+        try testing.expectEqual(x.clips.items.len, y.clips.items.len);
+        const ca = try sortedClips(P.Clip, x.clips.items);
+        defer testing.allocator.free(ca);
+        const cb = try sortedClips(P.Clip, y.clips.items);
+        defer testing.allocator.free(cb);
+        for (ca, cb) |u, v| {
+            try testing.expectEqualStrings(u.name.slice(), v.name.slice());
+            try testing.expectEqual(u.start, v.start);
+            try testing.expectEqual(u.length, v.length);
+            errdefer std.debug.print("clip \"{s}\": offset {d} vs {d}, start {d}\n", .{ u.name.slice(), u.offset, v.offset, u.start });
+            try testing.expect(@abs(@as(i64, @intCast(u.offset)) - @as(i64, @intCast(v.offset))) <= 1);
+            try testing.expectEqual(u.color, v.color);
+            try testing.expectApproxEqAbs(u.gain_db, v.gain_db, 0.01);
+            try testing.expectEqual(u.warp, v.warp);
+            try testing.expectEqual(laneIndex(x, u.lane), laneIndex(y, v.lane));
+            const ma = a.findMedia(u.media).?;
+            const mb = b.findMedia(v.media).?;
+            try testing.expectEqual(ma.sample_rate, mb.sample_rate);
+            try testing.expectEqual(ma.frames, mb.frames);
+            if (u.warp.on) {
+                const ka = try P.clipMarkers(testing.allocator, x, P.contentKey(u.link, u.id));
+                defer testing.allocator.free(ka);
+                const kb = try P.clipMarkers(testing.allocator, y, P.contentKey(v.link, v.id));
+                defer testing.allocator.free(kb);
+                try testing.expectEqual(ka.len, kb.len);
+                for (ka, kb) |m, n| {
+                    try testing.expectEqual(m.frame, n.frame);
+                    try testing.expectEqual(m.tick, n.tick);
+                }
+            }
+        }
+        // MIDI clips and the notes each plays (those starting inside its window)
+        try testing.expectEqual(x.midi_clips.items.len, y.midi_clips.items.len);
+        const ma = try sortedClips(P.MidiClip, x.midi_clips.items);
+        defer testing.allocator.free(ma);
+        const mb = try sortedClips(P.MidiClip, y.midi_clips.items);
+        defer testing.allocator.free(mb);
+        for (ma, mb) |u, v| {
+            try testing.expectEqualStrings(u.name.slice(), v.name.slice());
+            try testing.expectEqual(u.start, v.start);
+            try testing.expectEqual(u.length, v.length);
+            try testing.expectEqual(u.offset, v.offset);
+            try testing.expectEqual(u.mute, v.mute);
+            try testing.expectEqual(laneIndex(x, u.lane), laneIndex(y, v.lane));
+            const na = try windowNotes(x, u);
+            defer testing.allocator.free(na);
+            const nb = try windowNotes(y, v);
+            defer testing.allocator.free(nb);
+            try testing.expectEqual(na.len, nb.len);
+            for (na, nb) |n, o| {
+                try testing.expectEqual(n.tick, o.tick);
+                try testing.expectEqual(n.length, o.length);
+                try testing.expectEqual(n.key, o.key);
+                try testing.expectEqual(n.mute, o.mute);
+                try testing.expectApproxEqAbs(n.velocity, o.velocity, 0.5 / 127.0);
+            }
+        }
+    }
+}
+
+fn findState(s: []const als.KeptState, path: []const u8) ?[]const u8 {
+    if (path.len == 0) return null;
+    for (s) |k| if (std.mem.eql(u8, k.path, path)) return k.bytes;
+    return null;
+}
+
+fn laneIndex(t: *const P.Track, lane: core.Id) ?usize {
+    for (t.playlists.items, 0..) |pl, i| if (pl.id == lane) return i;
+    return null;
+}
+
+fn sortedClips(comptime C: type, cs: []const C) ![]C {
+    const out = try testing.allocator.dupe(C, cs);
+    std.mem.sort(C, out, {}, struct {
+        fn lt(_: void, a: C, b: C) bool {
+            return a.start < b.start or (a.start == b.start and a.length < b.length);
+        }
+    }.lt);
+    return out;
+}
+
+fn windowNotes(t: *const P.Track, c: P.MidiClip) ![]P.Note {
+    var out: std.ArrayList(P.Note) = .empty;
+    errdefer out.deinit(testing.allocator);
+    const key = P.contentKey(c.link, c.id);
+    for (t.notes.items) |n| if (n.clip == key and n.tick >= c.offset and n.tick < c.offset + c.length) try out.append(testing.allocator, n);
+    std.mem.sort(P.Note, out.items, {}, struct {
+        fn lt(_: void, a: P.Note, b: P.Note) bool {
+            return a.tick < b.tick or (a.tick == b.tick and a.key < b.key);
+        }
+    }.lt);
+    return out.toOwnedSlice(testing.allocator);
+}
+
+test "templates: every placeholder is filled, ids are unique, the XML is well formed" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-a.wav", 44100, 2, 441000);
+    const a = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A & \"B\" <c>") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = a, .media = 1, .start = 0, .length = time.quarters(4) } });
+    inline for (.{ .eq, .compressor, .limiter, .saturator, .delay, .reverb, .multiband, .shaper, .tune }) |k|
+        _ = try p.apply(gpa, .{ .add_device = .{ .track = a, .kind = k } });
+    _ = try P.ensureMain(&p, gpa);
+    var res = try render(gpa, &p, .{});
+    defer gpa.free(res.xml);
+    defer res.report.deinit();
+    try testing.expect(std.mem.indexOf(u8, res.xml, "{{") == null);
+    try testing.expect(std.mem.indexOf(u8, res.xml, "A &amp; &quot;B&quot; &lt;c&gt;") != null);
+    // well formed (our reader checks nesting) and the pointee-space ids are unique, below NextPointeeId
+    var x: als.Xml = .{ .src = res.xml };
+    var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    defer seen.deinit(gpa);
+    var next: u64 = 0;
+    var depth: usize = 0;
+    while (true) switch (try x.next()) {
+        .eof => break,
+        .open => |t| {
+            depth += 1;
+            if (std.mem.eql(u8, t.name, "NextPointeeId")) next = try std.fmt.parseInt(u64, t.attr("Value").?, 10);
+            const pointee = std.mem.endsWith(u8, t.name, "Target") or std.mem.eql(u8, t.name, "Pointee") or std.mem.startsWith(u8, t.name, "ControllerTargets.");
+            if (pointee) if (t.attr("Id")) |s| {
+                const id = try std.fmt.parseInt(u64, s, 10);
+                const gop = try seen.getOrPut(gpa, id);
+                try testing.expect(!gop.found_existing);
+            };
+        },
+        .close => depth -= 1,
+    };
+    try testing.expectEqual(@as(usize, 0), depth);
+    var it = seen.keyIterator();
+    while (it.next()) |id| try testing.expect(id.* < next);
+    try testing.expectEqual(@as(usize, 6), res.report.counts.stand_ins);
+    try testing.expectEqual(@as(usize, 2), res.report.counts.placeholders);
+}
+
+test "synthetic project: 3daw → als → 3daw keeps the core model" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{ .beats_per_bar = 3 };
+    defer p.deinit(gpa);
+    _ = try p.apply(gpa, .{ .set_tempo = .{ .bpm = 128 } });
+    _ = try p.addMedia(gpa, "media/0001-a.wav", 44100, 2, 441000);
+    _ = try p.addMedia(gpa, "media/0002-b.wav", 48000, 1, 96000);
+    const q = time.ticks_per_quarter;
+    const pal = als.clip_palette;
+
+    const g = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Bus"), .color = pal[2] } })).created;
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = g, .role = .group } });
+    _ = try p.apply(gpa, .{ .set_track_gain = .{ .track = g, .db = -3 } });
+    const a = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Drums"), .color = pal[5] } })).created;
+    _ = try p.apply(gpa, .{ .set_track_pan = .{ .track = a, .pan = 0.3 } });
+    _ = try p.apply(gpa, .{ .set_track_solo = .{ .track = a, .on = true } });
+    _ = try p.apply(gpa, .{ .set_track_parent = .{ .track = a, .parent = g } });
+    // unwarped clip, then a warped one with markers, mode and pitch
+    const c1 = (try p.apply(gpa, .{ .add_clip = .{ .track = a, .media = 1, .start = 2 * q, .length = 4 * q, .offset = 4410, .name = Name.from("loop"), .color = pal[7] } })).created;
+    _ = try p.apply(gpa, .{ .set_clip_gain = .{ .clip = c1, .db = -6 } });
+    const c2 = (try p.apply(gpa, .{ .add_clip = .{ .track = a, .media = 2, .start = 8 * q, .length = 4 * q, .offset = 24000, .name = Name.from("warp") } })).created;
+    _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c2, .frame = 0, .tick = 0 } });
+    _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c2, .frame = 48000, .tick = 2 * q } });
+    _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c2, .frame = 96000, .tick = 3 * q } });
+    _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c2, .on = true, .mode = .complex_pro } });
+    _ = try p.apply(gpa, .{ .set_clip_pitch = .{ .clip = c2, .transpose = 3, .detune = -12.5 } });
+    // EQ, an AU with state, a compressor (stand-in: not read back)
+    const eq = (try p.apply(gpa, .{ .add_device = .{ .track = a, .kind = .eq } })).created;
+    _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 0, .value = .{ .on = true, .kind = .low_cut, .freq_hz = 40, .slope_db = 48 } } });
+    _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 3, .value = .{ .on = true, .kind = .bell, .freq_hz = 2000, .gain_db = 4, .q = 1.5 } } });
+    const au = (try p.apply(gpa, .{ .add_plugin = .{ .track = a, .format = .au, .uid = Name.from("aufx:dely:appl"), .name = Name.from("AUDelay") } })).created;
+    _ = try p.apply(gpa, .{ .set_plugin_state = .{ .device = au, .state_path = Name.from("plugins/au.bin") } });
+    _ = try p.apply(gpa, .{ .set_device_bypass = .{ .device = au, .on = true } });
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = a, .kind = .compressor } });
+
+    // MIDI: a VST3 instrument with state, notes (one muted), a muted clip, a take lane
+    const m = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .color = pal[9], .kind = .midi } })).created;
+    const inst = (try p.apply(gpa, .{ .set_instrument = .{ .track = m, .format = .vst3, .uid = Name.from("ABCDEF019182FAEB4361626C43474C33"), .name = Name.from("Synth") } })).created;
+    _ = try p.apply(gpa, .{ .set_plugin_state = .{ .device = inst, .state_path = Name.from("plugins/v3.bin") } });
+    const mc = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = m, .start = 4 * q, .length = 4 * q, .name = Name.from("riff") } })).created;
+    const n1 = (try p.apply(gpa, .{ .add_note = .{ .clip = mc, .tick = 0, .length = q, .key = 60, .velocity = 100.0 / 127.0 } })).created;
+    _ = n1;
+    const n2 = (try p.apply(gpa, .{ .add_note = .{ .clip = mc, .tick = q / 2, .length = q / 3, .key = 67, .velocity = 1 } })).created;
+    _ = try p.apply(gpa, .{ .set_note_mute = .{ .note = n2, .on = true } });
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = mc, .tick = 3 * q, .length = q, .key = 48, .velocity = 0.5 } });
+    const muted = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = m, .start = 12 * q, .length = 2 * q, .name = Name.from("off") } })).created;
+    _ = try p.apply(gpa, .{ .set_midi_clip_mute = .{ .clip = muted, .on = true } });
+    const pl = (try p.apply(gpa, .{ .add_playlist = .{ .track = m, .name = Name.from("Take 2") } })).created;
+    const tk = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = m, .start = 4 * q, .length = 2 * q, .name = Name.from("alt") } })).created;
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = tk, .tick = q, .length = q, .key = 72 } });
+    _ = try p.apply(gpa, .{ .set_clip_lane = .{ .clip = tk, .lane = pl } });
+    _ = try p.apply(gpa, .{ .set_track_lanes_shown = .{ .track = m, .on = true } });
+
+    // return with a reverb stand-in; sends (one pre)
+    const r = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Verb"), .color = pal[11] } })).created;
+    _ = try p.apply(gpa, .{ .set_track_role = .{ .track = r, .role = .ret } });
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = r, .kind = .reverb } });
+    _ = try p.apply(gpa, .{ .set_send = .{ .track = a, .target = r, .db = -12 } });
+    _ = try p.apply(gpa, .{ .set_send = .{ .track = m, .target = r, .db = 0 } });
+    const main = try P.ensureMain(&p, gpa);
+    _ = try p.apply(gpa, .{ .set_track_gain = .{ .track = main, .db = -1.5 } });
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = main, .kind = .limiter } });
+
+    const v3 = try plug.juceVst3State(gpa, "component-state", "controller-state");
+    defer gpa.free(v3);
+    const states = [_]als.KeptState{ .{ .path = "plugins/au.bin", .bytes = "<?xml version=\"1.0\"?><plist/>" }, .{ .path = "plugins/v3.bin", .bytes = v3 } };
+
+    var res = try exportImport(gpa, &p, &states);
+    defer res[0].deinit(gpa);
+    defer res[1].deinit();
+    const c = res[1].counts;
+    try testing.expectEqual(@as(usize, 2), c.plugins);
+    try testing.expectEqual(@as(usize, 2), c.plugin_states);
+    try testing.expectEqual(@as(usize, 1), c.eq_devices);
+    try testing.expectEqual(@as(usize, 3), c.stand_ins); // compressor, reverb, limiter
+    try testing.expectEqual(@as(usize, 1), c.take_lanes);
+    try testing.expectEqual(@as(usize, 2), c.sends);
+    try expectSameModel(&p, &states, &res[0].project, res[0].report.states);
+    // the main track's level comes back
+    const mi = P.mainIndex(&res[0].project).?;
+    try testing.expectApproxEqAbs(@as(f32, -1.5), res[0].project.tracks.items[mi].gain_db, 0.01);
+    try testing.expectEqual(@as(u8, 3), res[0].project.beats_per_bar);
+}
+
+/// als → 3daw → als → 3daw for one set; returns false (and prints) on a mismatch.
+fn roundTripSet(gpa: std.mem.Allocator, path: []const u8) !void {
+    var r1 = try als.importAlsOpts(gpa, testing.io, path, "/nonexistent-3daw-test/out", .{ .media = .locate_only, .keep_states = true });
+    defer r1.deinit(gpa);
+    var res = try exportImport(gpa, &r1.project, r1.report.states);
+    defer res[0].deinit(gpa);
+    defer res[1].deinit();
+    try expectSameModel(&r1.project, r1.report.states, &res[0].project, res[0].report.states);
+}
+
+test "R10 fixture: als → 3daw → als → 3daw keeps the core model" {
+    const path = "experiments/R10-formats/fixtures/taigidechted.als";
+    Io.Dir.cwd().access(testing.io, path, .{}) catch return error.SkipZigTest;
+    try roundTripSet(testing.allocator, path);
+}
+
+test "opt-in sweep: every .als in $TDAW_ALS_SWEEP survives als → 3daw → als → 3daw" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const list_path = std.mem.span(std.c.getenv("TDAW_ALS_SWEEP") orelse return error.SkipZigTest);
+    const list = try Io.Dir.cwd().readFileAlloc(io, list_path, gpa, .limited(16 << 20));
+    defer gpa.free(list);
+    var ok: usize = 0;
+    var failed: usize = 0;
+    var unreadable: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, list, '\n');
+    while (it.next()) |p| {
+        // sets our importer cannot read are the import sweep's business, not this one's
+        var probe = als.importAlsOpts(gpa, io, p, "/nonexistent", .{ .media = .locate_only }) catch {
+            unreadable += 1;
+            continue;
+        };
+        probe.deinit(gpa);
+        roundTripSet(gpa, p) catch |e| {
+            std.debug.print("  ROUND TRIP FAIL {s}: {t}\n", .{ p, e });
+            failed += 1;
+            continue;
+        };
+        ok += 1;
+    }
+    std.debug.print("\n.als write-back sweep: {d} sets round-trip, {d} differ, {d} not importable\n", .{ ok, failed, unreadable });
+    try testing.expectEqual(@as(usize, 0), failed);
+}

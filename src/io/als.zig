@@ -76,7 +76,10 @@ pub const Counts = struct {
     take_lane_clips_created: usize = 0,
     /// Loop passes created as linked instances of their clip's first pass.
     linked_passes: usize = 0,
+    /// Deactivated audio clips (skipped: core audio clips have no mute).
     disabled_clips: usize = 0,
+    /// Deactivated MIDI clips, imported muted.
+    muted_midi_clips: usize = 0,
     /// Warped clips whose markers are not a straight line at the set tempo (M4 stretch: imported
     /// warped and stretched like every warped clip; counted for comparison with older reports).
     warp_beyond_straight: usize = 0,
@@ -170,6 +173,14 @@ pub const Report = struct {
     plugins: []const PluginNote = &.{},
     /// M4: Live built-ins not mapped, by device tag, with how many.
     skipped_builtins: []const struct { []const u8, usize } = &.{},
+    /// `Options.keep_states`: the plug-in states, by `state_path`.
+    states: []const KeptState = &.{},
+
+    /// The kept state saved under `path`, if any.
+    pub fn state(r: *const Report, path: []const u8) ?[]const u8 {
+        for (r.states) |s| if (std.mem.eql(u8, s.path, path)) return s.bytes;
+        return null;
+    }
 
     pub fn deinit(r: *Report) void {
         r.arena.deinit();
@@ -199,7 +210,16 @@ pub const MediaMode = enum {
 /// same plug-in's VST3 or AU (3DAW does not host VST2).
 pub const Installed = struct { format: core.project.PluginFormat, uid: []const u8, name: []const u8 };
 
-pub const Options = struct { media: MediaMode = .copy, installed: []const Installed = &.{} };
+pub const Options = struct {
+    media: MediaMode = .copy,
+    installed: []const Installed = &.{},
+    /// Keep every plug-in state blob in `Report.states` (also with `locate_only`, which writes
+    /// no files): lets a read-only sweep export the project again (`als_write`).
+    keep_states: bool = false,
+};
+
+/// A plug-in state blob kept by `Options.keep_states`, under the `state_path` its device got.
+pub const KeptState = struct { path: []const u8, bytes: []const u8 };
 
 /// Import `als_path` into a new project whose folder is `project_dir` (created if needed;
 /// relative paths are against the cwd). Caller owns the result (`Result.deinit`).
@@ -837,6 +857,7 @@ const Builder = struct {
     missing: std.ArrayList(Missing) = .empty,
     lines: std.ArrayList([]const u8) = .empty,
     plugins: std.ArrayList(PluginNote) = .empty,
+    states: std.ArrayList(KeptState) = .empty,
     made_media_dir: bool = false,
     /// M4: Live built-ins with no mapping, by device tag → count.
     skipped: std.StringArrayHashMapUnmanaged(usize) = .empty,
@@ -893,6 +914,7 @@ const Builder = struct {
         try b.mainTrack(&set.main);
         b.report.missing = b.missing.items;
         b.report.plugins = b.plugins.items;
+        b.report.states = b.states.items;
         const sk = try b.ar.alloc(struct { []const u8, usize }, b.skipped.count());
         for (b.skipped.keys(), b.skipped.values(), sk) |k, v, *o| o.* = .{ k, v };
         b.report.skipped_builtins = sk;
@@ -940,7 +962,8 @@ const Builder = struct {
         if (c.session_clips > 0) try b.line("{d} session clips skipped", .{c.session_clips});
         if (c.take_lanes > 0) try b.line("{d} take lanes imported as playlists ({d} clips in the set → {d} clips on lanes)", .{ c.take_lanes, c.take_lane_clips, c.take_lane_clips_created });
         if (c.linked_passes > 0) try b.line("{d} loop passes imported as linked clips of their first pass", .{c.linked_passes});
-        if (c.disabled_clips > 0) try b.line("{d} deactivated clips skipped", .{c.disabled_clips});
+        if (c.disabled_clips > 0) try b.line("{d} deactivated audio clips skipped", .{c.disabled_clips});
+        if (c.muted_midi_clips > 0) try b.line("{d} deactivated MIDI clips imported muted", .{c.muted_midi_clips});
         if (c.looped_clips > 0) try b.line("{d} looped clips unrolled into one clip per pass", .{c.looped_clips});
         if (c.warped_clips > 0) try b.line("{d} warped clips stretched to the set's tempo ({d} warp markers; {d} with bent warps)", .{ c.warped_clips, c.warp_markers, c.warp_beyond_straight });
         if (c.pitched_unwarped > 0) try b.line("{d} unwarped clips imported without their transpose/detune", .{c.pitched_unwarped});
@@ -1198,10 +1221,8 @@ const Builder = struct {
     fn midiClip(b: *Builder, tid: core.Id, c: *const ClipX) !void {
         const counts = &b.report.counts;
         {
-            if (c.disabled) {
-                counts.disabled_clips += 1;
-                return;
-            }
+            // a deactivated MIDI clip is a muted one (audio clips have no mute: those are skipped)
+            if (c.disabled) counts.muted_midi_clips += 1;
             if (c.note_expr > 0) counts.midi_expression_clips += 1;
             for (c.notes.items) |n| {
                 if (n.prob < 1) counts.notes_probability += 1;
@@ -1227,6 +1248,7 @@ const Builder = struct {
                     if (length > 0 and start >= 0) {
                         const id = try b.cmd(.{ .duplicate_clip = .{ .clip = f, .start = start, .linked = true } });
                         _ = try b.cmd(.{ .trim_midi_clip = .{ .clip = id, .start = start, .length = length, .offset = time.quarters(from - base) } });
+                        if (c.disabled) _ = try b.cmd(.{ .set_midi_clip_mute = .{ .clip = id, .on = true } });
                         counts.midi_clips_created += 1;
                         counts.linked_passes += 1;
                     }
@@ -1254,6 +1276,7 @@ const Builder = struct {
         const id = try b.cmd(.{ .add_midi_clip = .{ .track = tid, .start = start, .length = length, .name = Name.from(c.name), .color = color } });
         const off = time.quarters(from - base);
         if (off != 0) _ = try b.cmd(.{ .trim_midi_clip = .{ .clip = id, .start = start, .length = length, .offset = off } });
+        if (c.disabled) _ = try b.cmd(.{ .set_midi_clip_mute = .{ .clip = id, .on = true } });
         counts.midi_clips_created += 1;
         const eps = 1e-9;
         for (c.notes.items) |n| {
@@ -1336,6 +1359,7 @@ const Builder = struct {
                 try pd.writeFile(b.io, .{ .sub_path = rel, .data = bl });
             }
             _ = try b.cmd(.{ .set_plugin_state = .{ .device = dev, .state_path = Name.from(rel) } });
+            if (b.opts.keep_states) try b.states.append(b.ar, .{ .path = try b.ar.dupe(u8, rel), .bytes = try b.ar.dupe(u8, bl) });
             counts.plugin_states += 1;
             if (instrument) counts.instrument_states += 1;
             has_state = true;
@@ -2121,7 +2145,11 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     try testing.expectEqual(p.tracks.items[3].id, lead.sends[0].target);
     // loop 0..4 from beat 1, 6 beats long: pass 1 = beats 8..11 (content 1..4), pass 2 = 11..14 (0..3)
     const q = time.quarters(1);
-    try testing.expectEqual(@as(usize, 2), lead.midi_clips.items.len);
+    // + the deactivated clip at beat 20, imported muted
+    try testing.expectEqual(@as(usize, 3), lead.midi_clips.items.len);
+    try testing.expect(lead.midi_clips.items[2].mute);
+    try testing.expectEqual(20 * q, lead.midi_clips.items[2].start);
+    try testing.expect(!lead.midi_clips.items[0].mute);
     const c1 = lead.midi_clips.items[0];
     const c2 = lead.midi_clips.items[1];
     try testing.expectEqual(8 * q, c1.start);
@@ -2155,14 +2183,15 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     const c = r.report.counts;
     try testing.expectEqual(@as(usize, 3), c.midi_tracks);
     try testing.expectEqual(@as(usize, 2), c.arrangement_midi_clips);
-    try testing.expectEqual(@as(usize, 2), c.midi_clips_created);
+    try testing.expectEqual(@as(usize, 3), c.midi_clips_created);
     try testing.expectEqual(@as(usize, 3), c.notes_imported);
     try testing.expectEqual(@as(usize, 1), c.linked_passes);
     try testing.expectEqual(@as(usize, 1), c.notes_disabled); // shared by both passes
     try testing.expectEqual(@as(usize, 1), c.notes_probability);
     try testing.expectEqual(@as(usize, 1), c.notes_velocity_deviation);
     try testing.expectEqual(@as(usize, 1), c.midi_expression_clips);
-    try testing.expectEqual(@as(usize, 1), c.disabled_clips);
+    try testing.expectEqual(@as(usize, 0), c.disabled_clips);
+    try testing.expectEqual(@as(usize, 1), c.muted_midi_clips);
     try testing.expectEqual(@as(usize, 1), c.looped_clips);
     try testing.expectEqual(@as(usize, 1), c.instruments_imported);
     try testing.expectEqual(@as(usize, 2), c.plugins_imported);
@@ -2170,7 +2199,7 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     try testing.expectEqual(@as(usize, 1), c.midi_tracks_no_instrument);
     try testing.expectEqual(@as(usize, 1), c.sends_imported);
     var saw = false;
-    for (r.report.lines) |l| saw = saw or std.mem.indexOf(u8, l, "3 MIDI tracks imported: 2 arrangement MIDI clips → 2 clips, 3 notes") != null;
+    for (r.report.lines) |l| saw = saw or std.mem.indexOf(u8, l, "3 MIDI tracks imported: 2 arrangement MIDI clips → 3 clips, 3 notes") != null;
     try testing.expect(saw);
 }
 

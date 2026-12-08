@@ -1,0 +1,145 @@
+<AuPluginDevice Id="{{ID}}">
+	<LomId Value="0" />
+	<LomIdView Value="0" />
+	<IsExpanded Value="false" />
+	<BreakoutIsExpanded Value="false" />
+	<On>
+		<LomId Value="0" />
+		<Manual Value="{{ON}}" />
+		<AutomationTarget Id="{{@25260}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<MidiCCOnOffThresholds>
+			<Min Value="64" />
+			<Max Value="127" />
+		</MidiCCOnOffThresholds>
+	</On>
+	<ModulationSourceCount Value="0" />
+	<ParametersListWrapper LomId="0" />
+	<Pointee Id="{{@25261}}" />
+	<LastSelectedTimeableIndex Value="0" />
+	<LastSelectedClipEnvelopeIndex Value="0" />
+	<LastPresetRef>
+		<Value />
+	</LastPresetRef>
+	<LockedScripts />
+	<IsFolded Value="false" />
+	<ShouldShowPresetName Value="true" />
+	<UserName Value="{{USER_NAME}}" />
+	<Annotation Value="" />
+	<SourceContext>
+		<Value />
+	</SourceContext>
+	<MpePitchBendUsesTuning Value="true" />
+	<PluginDesc>
+		<AuPluginInfo Id="0">
+			<WinPosX Value="0" />
+			<WinPosY Value="0" />
+			<NumAudioInputs Value="{{AUDIO_INS}}" />
+			<NumAudioOutputs Value="1" />
+			<IsPlaceholderDevice Value="false" />
+			<ComponentType Value="{{AU_TYPE}}" />
+			<ComponentSubType Value="{{AU_SUBTYPE}}" />
+			<ComponentManufacturer Value="{{AU_MANUFACTURER}}" />
+			<ComponentFlags Value="0" />
+			<Name Value="{{PLUGIN_NAME}}" />
+			<Manufacturer Value="{{AU_MANUFACTURER_NAME}}" />
+			<Preset>
+				<AuPreset Id="0">
+					<OverwriteProtectionNumber Value="3074" />
+					<MpeEnabled Value="0" />
+					<MpeSettings>
+						<ZoneType Value="0" />
+						<FirstNoteChannel Value="1" />
+						<LastNoteChannel Value="15" />
+					</MpeSettings>
+					<ParameterSettings />
+					<IsOn Value="true" />
+					<PowerMacroControlIndex Value="-1" />
+					<PowerMacroMappingRange>
+						<Min Value="64" />
+						<Max Value="127" />
+					</PowerMacroMappingRange>
+					<IsFolded Value="false" />
+					<StoredAllParameters Value="true" />
+					<DeviceLomId Value="0" />
+					<DeviceViewLomId Value="0" />
+					<IsOnLomId Value="0" />
+					<ParametersListWrapperLomId Value="0" />
+					<Buffer>
+						{{*BUFFER}}
+					</Buffer>
+					<PresetRef />
+					<Name Value="" />
+					<Manufacturer Value="{{AU_MANUFACTURER}}" />
+					<SubType Value="{{AU_SUBTYPE}}" />
+					<Type Value="{{AU_TYPE}}" />
+				</AuPreset>
+			</Preset>
+			<IsUnusable Value="false" />
+		</AuPluginInfo>
+	</PluginDesc>
+	<MpeEnabled Value="false" />
+	<MpeSettings>
+		<ZoneType Value="0" />
+		<FirstNoteChannel Value="1" />
+		<LastNoteChannel Value="15" />
+	</MpeSettings>
+	<ParameterList />
+	<AxisX Value="0" />
+	<AxisY Value="0" />
+	<SideChain>
+		<OnOff>
+			<LomId Value="0" />
+			<Manual Value="true" />
+			<AutomationTarget Id="{{@25646}}">
+				<LockEnvelope Value="0" />
+			</AutomationTarget>
+			<MidiCCOnOffThresholds>
+				<Min Value="64" />
+				<Max Value="127" />
+			</MidiCCOnOffThresholds>
+		</OnOff>
+		<RoutedInput>
+			<Routable>
+				<Target Value="AudioIn/None" />
+				<UpperDisplayString Value="No Output" />
+				<LowerDisplayString Value="" />
+				<MpeSettings>
+					<ZoneType Value="0" />
+					<FirstNoteChannel Value="1" />
+					<LastNoteChannel Value="15" />
+				</MpeSettings>
+				<MpePitchBendUsesTuning Value="true" />
+			</Routable>
+			<Volume>
+				<LomId Value="0" />
+				<Manual Value="1" />
+				<MidiControllerRange>
+					<Min Value="0.0003162277571" />
+					<Max Value="15.8489332" />
+				</MidiControllerRange>
+				<AutomationTarget Id="{{@25647}}">
+					<LockEnvelope Value="0" />
+				</AutomationTarget>
+				<ModulationTarget Id="{{@25648}}">
+					<LockEnvelope Value="0" />
+				</ModulationTarget>
+			</Volume>
+		</RoutedInput>
+		<DryWet>
+			<LomId Value="0" />
+			<Manual Value="1" />
+			<MidiControllerRange>
+				<Min Value="0" />
+				<Max Value="1" />
+			</MidiControllerRange>
+			<AutomationTarget Id="{{@25649}}">
+				<LockEnvelope Value="0" />
+			</AutomationTarget>
+			<ModulationTarget Id="{{@25650}}">
+				<LockEnvelope Value="0" />
+			</ModulationTarget>
+		</DryWet>
+	</SideChain>
+</AuPluginDevice>

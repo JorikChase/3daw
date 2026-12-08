@@ -386,6 +386,14 @@ const hand_tools = [_]Hand{
             return .{ .midi_export = .{ .path = a.path, .clip = a.clip } };
         }
     }.f),
+    hand("project_export_als", "Export Ableton set", "Write the project as an Ableton Live 12 set (.als, gzipped XML; D71): audio/MIDI/group/return tracks and the main track, mixer (volume, pan, mute, solo, sends, groups), tempo and meter, arrangement audio clips (warp markers, mode, pitch, gain) and MIDI clips with notes, take lanes, VST3/AU plug-ins with their saved settings; native devices as Live's matching devices (EQ Eight, Compressor, Limiter, Saturator, Delay, Reverb, Multiband Dynamics) or a named Utility. Media is referenced in place (absolute + relative path), nothing is copied. Returns counts and `not_exported` (one line per thing the set cannot carry: automation, modulators, fades, …).", struct {
+        path: []const u8,
+        pub const docs = .{ .path = "Absolute output .als path (its folder is created)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .als_export = a.path };
+        }
+    }.f),
     hand("render_offline", "Render offline", "Render ticks [start, end) of the project (as it is when the call arrives) to a 32-bit float WAV. Runs on a worker: the window stays live, status_get shows progress; returns when the file is written. When the song uses library sounds, writes CREDITS.txt next to the WAV and returns `credits` with licence warnings (NC/SA/ND/unknown/preview quality).", struct {
         start: core.Tick,
         end: core.Tick,

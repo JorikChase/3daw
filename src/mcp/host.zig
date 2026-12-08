@@ -33,6 +33,19 @@ pub const Transport = union(enum) {
 pub const Range = struct { start: Tick, end: Tick };
 /// M5 MIDI: what `midi_import` created.
 pub const MidiImported = struct { tracks: usize = 0, clips: usize = 0, notes: usize = 0, first_clip: core.Id = 0 };
+/// `.als` export (D71): what went into the set and what it could not carry.
+pub const AlsExported = struct {
+    tracks: usize = 0,
+    audio_clips: usize = 0,
+    midi_clips: usize = 0,
+    notes: usize = 0,
+    plugins: usize = 0,
+    plugin_states: usize = 0,
+    stand_ins: usize = 0,
+    placeholders: usize = 0,
+    /// One line per thing not exported or changed (allocated in the job arena).
+    lines: []const []const u8 = &.{},
+};
 
 pub const Meter = struct { track: core.Id, peak_db: [2]f32 };
 
@@ -176,6 +189,8 @@ pub const Host = struct {
         /// M5 MIDI: import a Standard MIDI File as clips (one undo step); export a clip or the song.
         midiImport: *const fn (*anyopaque, path: []const u8, track: ?core.Id, at: core.Tick) anyerror!MidiImported,
         midiExport: *const fn (*anyopaque, path: []const u8, clip: ?core.Id) anyerror!usize,
+        /// D71: write the project as an Ableton Live set (`.als`); `arena` holds the report lines.
+        alsExport: *const fn (*anyopaque, path: []const u8, arena: std.mem.Allocator) anyerror!AlsExported,
         /// Render `range` of the current project to a WAV at `out_path` (blocking; used when the
         /// host has no `beginLong`).
         renderOffline: *const fn (*anyopaque, Range, out_path: []const u8) anyerror!void,
@@ -269,6 +284,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "exportMidi")) return error.Unsupported;
                 return self(p).exportMidi(path, clip);
             }
+            fn alsExport(p: *anyopaque, path: []const u8, arena: std.mem.Allocator) anyerror!AlsExported {
+                if (!@hasDecl(T, "exportAls")) return error.Unsupported;
+                return self(p).exportAls(path, arena);
+            }
             fn renderOffline(p: *anyopaque, r: Range, out: []const u8) anyerror!void {
                 if (!@hasDecl(T, "renderOffline")) return error.Unsupported;
                 return self(p).renderOffline(r, out);
@@ -360,6 +379,7 @@ pub const Host = struct {
                 .importAudio = importAudio,
                 .midiImport = midiImport,
                 .midiExport = midiExport,
+                .alsExport = alsExport,
                 .renderOffline = renderOffline,
                 .saveProject = saveProject,
                 .openProject = openProject,
@@ -402,6 +422,7 @@ pub const Request = union(enum) {
     import_audio: []const u8,
     midi_import: struct { path: []const u8, track: ?core.Id = null, at: core.Tick = 0 },
     midi_export: struct { path: []const u8, clip: ?core.Id = null },
+    als_export: []const u8,
     render_offline: struct { range: Range, path: []const u8 },
     save: []const u8,
     open: []const u8,
@@ -634,6 +655,10 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try s.write(.{ .tracks = r.tracks, .clips = r.clips, .notes = r.notes, .clip = r.first_clip });
         },
         .midi_export => |a| try s.write(.{ .ok = true, .path = a.path, .notes = try h.midiExport(p, a.path, a.clip) }),
+        .als_export => |path| {
+            const r = try h.alsExport(p, path, job.arena);
+            try s.write(.{ .ok = true, .path = path, .tracks = r.tracks, .audio_clips = r.audio_clips, .midi_clips = r.midi_clips, .notes = r.notes, .plugins = r.plugins, .plugin_states = r.plugin_states, .stand_ins = r.stand_ins, .placeholders = r.placeholders, .not_exported = r.lines });
+        },
         .render_offline => |r| {
             try h.renderOffline(p, r.range, r.path);
             try s.write(.{ .ok = true, .path = r.path, .start = r.range.start, .end = r.range.end });

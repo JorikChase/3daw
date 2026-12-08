@@ -260,19 +260,22 @@ fn writeVst3State(gpa: std.mem.Allocator, comp: []const u8, ctrl: []const u8) ![
     return out;
 }
 
-// ---------------------------------------------------------------- tests
+// ---------------------------------------------------------------- write-back (.als export)
 
-const testing = std.testing;
+pub const DecodeError = error{BadState} || std.mem.Allocator.Error;
 
-/// Reference decoder: JUCE `MemoryBlock::fromBase64Encoding` (setBitRange, LSB first).
-fn juceUnbase64(gpa: std.mem.Allocator, s: []const u8) ![]u8 {
-    const dot = std.mem.indexOfScalar(u8, s, '.').?;
-    const n = try std.fmt.parseInt(usize, s[0..dot], 10);
-    const out = try gpa.alloc(u8, n);
-    @memset(out, 0);
+/// JUCE `MemoryBlock::fromBase64Encoding`: "<size>." + 6-bit groups, least significant bits
+/// first (the inverse of `juceBase64`).
+pub fn juceUnbase64(gpa: std.mem.Allocator, s: []const u8) DecodeError![]u8 {
     const table = ".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
+    const dot = std.mem.indexOfScalar(u8, s, '.') orelse return error.BadState;
+    const n = std.fmt.parseInt(usize, s[0..dot], 10) catch return error.BadState;
+    if (n > (s.len - dot) * 6 / 8 + 8) return error.BadState;
+    const out = try gpa.alloc(u8, n);
+    errdefer gpa.free(out);
+    @memset(out, 0);
     for (s[dot + 1 ..], 0..) |c, i| {
-        const v: u16 = @intCast(std.mem.indexOfScalar(u8, table, c).?);
+        const v: u16 = @intCast(std.mem.indexOfScalar(u8, table, c) orelse return error.BadState);
         const bit = i * 6;
         const byte = bit >> 3;
         const off: u4 = @intCast(bit & 7);
@@ -282,6 +285,33 @@ fn juceUnbase64(gpa: std.mem.Allocator, s: []const u8) ![]u8 {
     }
     return out;
 }
+
+/// The IComponent and IEditController states inside a JUCE "VST3PluginState" blob (what our
+/// host saves for a VST3, and what `juceVst3State` builds on import). Caller frees both.
+pub const Vst3State = struct { comp: []u8, ctrl: []u8 };
+
+pub fn splitVst3State(gpa: std.mem.Allocator, blob: []const u8) DecodeError!Vst3State {
+    if (blob.len < 9 or std.mem.readInt(u32, blob[0..4], .little) != 0x21324356) return error.BadState;
+    const len = std.mem.readInt(u32, blob[4..8], .little);
+    if (8 + @as(usize, len) > blob.len) return error.BadState;
+    const xml = blob[8 .. 8 + len];
+    if (std.mem.indexOf(u8, xml, "<VST3PluginState") == null) return error.BadState;
+    const comp = try section(gpa, xml, "IComponent");
+    errdefer gpa.free(comp);
+    const ctrl = try section(gpa, xml, "IEditController");
+    return .{ .comp = comp, .ctrl = ctrl };
+}
+
+fn section(gpa: std.mem.Allocator, xml: []const u8, comptime tag: []const u8) DecodeError![]u8 {
+    const open = "<" ++ tag ++ ">";
+    const a = std.mem.indexOf(u8, xml, open) orelse return gpa.alloc(u8, 0);
+    const b = std.mem.indexOfPos(u8, xml, a, "</" ++ tag ++ ">") orelse return error.BadState;
+    return juceUnbase64(gpa, std.mem.trim(u8, xml[a + open.len .. b], " \t\r\n"));
+}
+
+// ---------------------------------------------------------------- tests
+
+const testing = std.testing;
 
 test "JUCE base64 round trip" {
     const gpa = testing.allocator;
@@ -302,6 +332,24 @@ test "JUCE base64 round trip" {
     defer aw.deinit();
     try juceBase64(&aw.writer, "abc");
     try testing.expectEqualStrings("3.gI1X", aw.written());
+}
+
+test "VST3 state blob splits back into its two states" {
+    const gpa = testing.allocator;
+    const b = try juceVst3State(gpa, "component bytes", "ctrl");
+    defer gpa.free(b);
+    const st = try splitVst3State(gpa, b);
+    defer gpa.free(st.comp);
+    defer gpa.free(st.ctrl);
+    try testing.expectEqualStrings("component bytes", st.comp);
+    try testing.expectEqualStrings("ctrl", st.ctrl);
+    const only = try juceVst3State(gpa, "x", "");
+    defer gpa.free(only);
+    const st2 = try splitVst3State(gpa, only);
+    defer gpa.free(st2.comp);
+    defer gpa.free(st2.ctrl);
+    try testing.expectEqual(@as(usize, 0), st2.ctrl.len);
+    try testing.expectError(error.BadState, splitVst3State(gpa, "not a juce blob"));
 }
 
 test "VST3 state blob header and uid" {

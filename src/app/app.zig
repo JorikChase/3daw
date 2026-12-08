@@ -2180,6 +2180,26 @@ pub const App = struct {
     }
     // ---- end M5 MIDI
 
+    /// D71: write the project as an Ableton Live set at `path` (`.als`). Running plug-ins' current
+    /// settings are saved into the project folder first (as a save does), so the set gets them.
+    /// The report's lines are allocated in `arena`.
+    pub fn exportAls(app: *App, path: []const u8, arena: std.mem.Allocator) !mcp.host.AlsExported {
+        const gpa = app.gpa;
+        if (app.session == null) {
+            var changes: std.ArrayList(plugin_ctl.PluginCtl.StateChange) = .empty;
+            defer changes.deinit(gpa);
+            app.plugs.saveStates(app.engine, &app.project, app.folder, &changes) catch |e| std.log.warn("plugin states not saved: {t}", .{e});
+            for (changes.items) |c| _ = app.applyCommand(.{ .set_plugin_state = .{ .device = c.device, .state_path = c.path } }) catch {};
+        }
+        var r = try io_mod.als_write.exportAls(gpa, app.io, &app.project, app.folder, path);
+        defer r.deinit();
+        const c = r.counts;
+        const lines = try arena.alloc([]const u8, r.lines.len);
+        for (r.lines, lines) |l, *o| o.* = try arena.dupe(u8, l);
+        for (r.lines) |l| std.log.info(".als export {s}: {s}", .{ std.fs.path.basename(path), l });
+        return .{ .tracks = c.tracks, .audio_clips = c.audio_clips, .midi_clips = c.midi_clips, .notes = c.notes, .plugins = c.plugins, .plugin_states = c.plugin_states, .stand_ins = c.stand_ins, .placeholders = c.placeholders, .lines = lines };
+    }
+
     /// Bounds (window points) of a UI-tree node from the last frame.
     fn nodeBounds(app: *App, id: []const u8) !?ui.draw.Rect {
         const n = (try app.nodeInfo(id)) orelse return null;
