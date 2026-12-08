@@ -80,5 +80,15 @@ foreach(dev ${TDAW_DEVICES})
         AUV2_MANUFACTURER_CODE "TDaw"
         AUV2_SUBTYPE_CODE "${sub}"
         AUV2_INSTRUMENT_TYPE "aufx")
+    # Export ONLY each format's entry points. Every 3DAW bundle carries the same clap-wrapper and
+    # SDK code (e.g. the weak APFactory<…, wrapAsAUV2_inst0>::Construct); exported weak symbols
+    # are coalesced by dyld across images, so a host loading two of our AUs would build the
+    # first one twice. Measured: tests_bundles loaded the EQ when asked for the compressor.
+    target_link_options(tdaw-fx-${kind}_clap PRIVATE "LINKER:-exported_symbol,_clap_entry")
+    # (the VST3/AU wrappers find their CLAP with CFBundleGetDataPointerForName("clap_entry"): a
+    # strong data symbol looked up per bundle, so it stays exported)
+    target_link_options(tdaw-fx-${kind}_vst3 PRIVATE "LINKER:-exported_symbol,_GetPluginFactory"
+        "LINKER:-exported_symbol,_bundleEntry" "LINKER:-exported_symbol,_bundleExit" "LINKER:-exported_symbol,_clap_entry")
+    target_link_options(tdaw-fx-${kind}_auv2 PRIVATE "LINKER:-exported_symbol,_wrapAsAUV2_inst0Factory" "LINKER:-exported_symbol,_clap_entry")
     add_dependencies(tdaw-fx-all tdaw-fx-${kind}_all)
 endforeach()

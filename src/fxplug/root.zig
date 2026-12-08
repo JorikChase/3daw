@@ -6,4 +6,5 @@ pub const plugin = @import("plugin.zig");
 test {
     _ = params;
     _ = @import("tests.zig");
+    _ = @import("tests_bundles.zig");
 }

@@ -44,6 +44,8 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const tmod = b.createModule(.{ .root_source_file = b.path("src/fxplug/root.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
     addDeps(tmod, c);
     tmod.addImport("plugins", c.plugins);
+    opts.addOption([]const u8, "bundles", b.pathFromRoot("src/fxplug/build/bundles"));
     tmod.addOptions("fxplug_test", opts);
+    tmod.linkFramework("AudioToolbox", .{}); // tests_bundles: AudioComponentRegister (no install)
     c.addTests(b, "fxplug", tmod);
 }
