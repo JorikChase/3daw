@@ -53,3 +53,15 @@ pub extern fn c3d_conn_info(s: *Handle, peer: *const [32]u8, out_rtt_ms: *f64) i
 pub extern fn c3d_conn_peers(s: *Handle, out: [*]u8, cap: usize) i64;
 pub extern fn c3d_endpoint_bytes(s: *Handle, out: *[32]u8) i64;
 pub extern fn c3d_write_file(path: [*:0]const u8, p: [*]const u8, len: usize) i64;
+
+// collab polish (docs/collab/polish.md)
+pub const LINK_NONE: i64 = 0;
+pub const LINK_UP: i64 = 1;
+pub const LINK_RECONNECTING: i64 = 2;
+pub const LINK_OFFLINE: i64 = 3;
+pub extern fn c3d_undo_group(s: *Handle, user: [*:0]const u8, begin: u32) i64;
+pub extern fn c3d_set_offline(s: *Handle, on: u32) i64;
+pub extern fn c3d_link_state(s: *Handle, out_reconnects: ?*u64) i64;
+pub extern fn c3d_pending_ops(s: *Handle) i64;
+pub extern fn c3d_blob_local(s: *Handle, hash: *const [32]u8, out: *[2]u64) i64;
+pub extern fn c3d_dump_extra(s: *Handle, out: *[*]u8, out_len: *usize) i64;

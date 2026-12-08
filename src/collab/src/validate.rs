@@ -142,9 +142,15 @@ fn classify_map<'a>(rules: &Rules, name: &'a str) -> Option<(&'a str, &'a str)> 
     if name == "project" {
         return Some(("project", ""));
     }
+    if name == "notes" {
+        return Some(("notes", ""));
+    }
     let (a, b) = name.split_once(':')?;
     if a == "idx" {
-        return rules.kinds.contains_key(b).then_some(("idx", b));
+        return (rules.kinds.contains_key(b) || b == "chat").then_some(("idx", b));
+    }
+    if a == "chat" {
+        return digits(b).then_some(("chat", b));
     }
     if !rules.kinds.contains_key(a) || a == "project" {
         return None;
@@ -250,13 +256,28 @@ pub fn map_value_ok(rules: &Rules, seen: &Seen, name: &str, key: &str, value: &L
     if kind == "idx" {
         return matches!(value, LoroValue::Bool(true));
     }
-    if kind != "project" && key == "del" {
+    if kind != "project" && kind != "notes" && key == "del" {
         return matches!(value, LoroValue::Bool(_));
+    }
+    if let Some(r) = side_rule(kind, key) {
+        return check(&r, value, seen);
     }
     match rules.kinds[kind].get(pattern(key).as_str()) {
         Some(r) => check(r, value, seen),
         None => false,
     }
+}
+
+/// Chat messages and project notes (polish §5): not core entities, fixed rules.
+fn side_rule(kind: &str, key: &str) -> Option<Rule> {
+    Some(match (kind, key) {
+        ("chat", "user" | "name") | ("notes", "by") => Rule::Str(64),
+        ("chat", "text") => Rule::Str(4000),
+        ("chat", "ts") | ("notes", "ts") => Rule::Int(0, i64::MAX),
+        ("notes", "text") => Rule::Str(16_000),
+        ("chat" | "notes", _) => return Some(Rule::Bytes(usize::MAX)), // never matches a value
+        _ => return None,
+    })
 }
 
 /// Entity kind of a root map (`track:12` → "track"), None for project, idx and unknown maps.

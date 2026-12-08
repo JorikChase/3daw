@@ -37,13 +37,13 @@ mod validate;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use iroh_blobs::api::blobs::{AddPathOptions, ImportMode};
 use iroh_blobs::api::downloader::{DownloadProgressItem, Downloader};
 use iroh_blobs::store::fs::FsStore;
@@ -59,6 +59,8 @@ const K_HELLO: u8 = 1;
 const K_UPDATE: u8 = 2;
 const K_EPH: u8 = 3;
 const K_RESYNC: u8 = 4;
+/// Receiver -> sender after an import: the receiver's version vector (offline queue, polish §4).
+const K_ACK: u8 = 5;
 const K_AUTH: u8 = 0x10;
 const K_AUTH_OK: u8 = 0x11;
 const K_AUTH_FAIL: u8 = 0x12;
@@ -112,7 +114,24 @@ struct Shared {
     rejected: AtomicU64,
     last_reject: Mutex<String>,
     conns: Mutex<HashMap<EndpointId, Connection>>,
+    /// Latest version vector each live connection confirmed (HELLO or ACK), by connection id.
+    acked: Mutex<HashMap<u64, VersionVector>>,
+    /// A guest's host: redialled by the link supervisor after a drop.
+    target: Mutex<Option<(EndpointAddr, Auth)>>,
+    /// LINK_* below.
+    link: AtomicI64,
+    reconnects: AtomicU64,
+    /// Working offline on purpose: no dialling, incoming links refused, live links closed.
+    offline: AtomicBool,
+    supervising: AtomicBool,
+    /// Live media-serving connections (closed when going offline, like a dropped network).
+    blob_conns: Mutex<Vec<Connection>>,
 }
+
+pub const LINK_NONE: i64 = 0;
+pub const LINK_UP: i64 = 1;
+pub const LINK_RECONNECTING: i64 = 2;
+pub const LINK_OFFLINE: i64 = 3;
 
 impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -158,6 +177,10 @@ impl ProtocolHandler for Handler {
         let (mut send, mut recv) = conn.accept_bi().await?;
         let remote = conn.remote_id();
         let sh = self.0.clone();
+        if sh.offline.load(Ordering::Acquire) {
+            conn.close(3u32.into(), b"offline");
+            return Ok(());
+        }
         // Acceptor side of the join-secret handshake.
         let ok = match read_frame(&mut recv).await {
             Ok((K_AUTH, payload)) => {
@@ -194,11 +217,15 @@ struct GatedBlobs(Arc<Shared>, BlobsProtocol);
 
 impl ProtocolHandler for GatedBlobs {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
-        if !self.0.authed.lock().unwrap().contains(&conn.remote_id()) {
+        if self.0.offline.load(Ordering::Acquire) || !self.0.authed.lock().unwrap().contains(&conn.remote_id()) {
             conn.close(2u32.into(), b"not authenticated");
             return Ok(());
         }
-        self.1.accept(conn).await
+        self.0.blob_conns.lock().unwrap().push(conn.clone());
+        let id = conn.stable_id();
+        let r = self.1.accept(conn).await;
+        self.0.blob_conns.lock().unwrap().retain(|c| c.stable_id() != id);
+        r
     }
     async fn shutdown(&self) {
         self.1.shutdown().await
@@ -417,6 +444,14 @@ async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {
                     if let Ok(bytes) = sh.doc.export(ExportMode::updates(&vv)) {
                         let _ = out_tx.send((K_UPDATE, Arc::new(bytes)));
                     }
+                    sh.acked.lock().unwrap().insert(id, vv);
+                }
+            }
+            K_ACK => {
+                if let Ok(vv) = VersionVector::decode(&payload) {
+                    let mut a = sh.acked.lock().unwrap();
+                    let e = a.entry(id).or_default();
+                    e.merge(&vv);
                 }
             }
             K_RESYNC => {
@@ -426,6 +461,7 @@ async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {
                 if import_remote(&sh, &payload, false) {
                     sh.updates_in.fetch_add(1, Ordering::Release);
                     let _ = sh.tx.send((id, K_UPDATE, Arc::new(payload)));
+                    let _ = out_tx.send((K_ACK, Arc::new(sh.doc.oplog_vv().encode())));
                 }
             }
             K_EPH => {
@@ -439,7 +475,62 @@ async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {
     }
     fwd.abort();
     writer.abort();
+    sh.acked.lock().unwrap().remove(&id);
     sh.peers.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// Dial `addr`, pass the join-secret handshake and start syncing (guest side).
+async fn dial(sh: &Arc<Shared>, ep: &Endpoint, addr: EndpointAddr, auth: Auth) -> Result<(), i64> {
+    let conn = ep.connect(addr, ALPN).await.map_err(|_| E_CONNECT)?;
+    let remote = conn.remote_id();
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|_| E_CONNECT)?;
+    write_frame(&mut send, K_AUTH, &mac(&auth, &ep.id(), &remote)).await.map_err(|_| E_CONNECT)?;
+    match tokio::time::timeout(Duration::from_secs(10), read_frame(&mut recv)).await {
+        Ok(Ok((K_AUTH_OK, p))) if ct_eq(&p, &mac(&auth, &remote, &ep.id())) => {}
+        Ok(Ok(_)) | Ok(Err(_)) => return Err(E_REJECTED),
+        Err(_) => return Err(E_TIMEOUT),
+    }
+    sh.authed.lock().unwrap().insert(remote);
+    sh.conns.lock().unwrap().insert(remote, conn.clone());
+    let sh2 = sh.clone();
+    tokio::spawn(async move {
+        run_conn(sh2.clone(), send, recv).await;
+        forget_conn(&sh2, &remote);
+        drop(conn);
+    });
+    Ok(())
+}
+
+/// Guest link supervisor: while a host is known and we are not offline, redial it after a drop
+/// with backoff 0.5 s, 1 s, 2 s … 15 s. Local edits keep landing in the document meanwhile and
+/// reach the host through the HELLO exchange on reconnect (the offline queue).
+async fn supervise(sh: Arc<Shared>, ep: Endpoint) {
+    let mut backoff = Duration::from_millis(500);
+    loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if sh.offline.load(Ordering::Acquire) {
+            sh.link.store(LINK_OFFLINE, Ordering::Release);
+            continue;
+        }
+        let Some((addr, auth)) = sh.target.lock().unwrap().clone() else { continue };
+        if sh.conns.lock().unwrap().contains_key(&addr.id) {
+            sh.link.store(LINK_UP, Ordering::Release);
+            backoff = Duration::from_millis(500);
+            continue;
+        }
+        sh.link.store(LINK_RECONNECTING, Ordering::Release);
+        match tokio::time::timeout(Duration::from_secs(10), dial(&sh, &ep, addr, auth)).await {
+            Ok(Ok(())) => {
+                sh.reconnects.fetch_add(1, Ordering::Release);
+                sh.link.store(LINK_UP, Ordering::Release);
+                backoff = Duration::from_millis(500);
+            }
+            _ => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(15));
+            }
+        }
+    }
 }
 
 fn forget_conn(sh: &Shared, remote: &EndpointId) {
@@ -796,6 +887,13 @@ pub extern "C" fn c3d_open(mode: u32, secret_key: *const u8, blob_dir: *const c_
         rejected: AtomicU64::new(0),
         last_reject: Mutex::new(String::new()),
         conns: Mutex::new(HashMap::new()),
+        acked: Mutex::new(HashMap::new()),
+        target: Mutex::new(None),
+        link: AtomicI64::new(LINK_NONE),
+        reconnects: AtomicU64::new(0),
+        offline: AtomicBool::new(false),
+        supervising: AtomicBool::new(false),
+        blob_conns: Mutex::new(Vec::new()),
     });
     let tx1 = sh.tx.clone();
     let shw = Arc::downgrade(&sh);
@@ -951,25 +1049,15 @@ pub extern "C" fn c3d_join(s: *mut Session, ticket: *const c_char, timeout_ms: u
     *s.sh.auth.lock().unwrap() = Some(auth);
     let Some(ep) = s.ep().cloned() else { return E_ARG };
     let sh = s.sh.clone();
+    let addr = et.endpoint_addr().clone();
     let res: Result<(), i64> = s.rt.block_on(async move {
-        let conn = ep.connect(et.endpoint_addr().clone(), ALPN).await.map_err(|_| E_CONNECT)?;
-        let remote = conn.remote_id();
-        let (mut send, mut recv) = conn.open_bi().await.map_err(|_| E_CONNECT)?;
-        write_frame(&mut send, K_AUTH, &mac(&auth, &ep.id(), &remote)).await.map_err(|_| E_CONNECT)?;
-        match tokio::time::timeout(Duration::from_secs(10), read_frame(&mut recv)).await {
-            Ok(Ok((K_AUTH_OK, p))) if ct_eq(&p, &mac(&auth, &remote, &ep.id())) => {}
-            Ok(Ok(_)) | Ok(Err(_)) => return Err(E_REJECTED),
-            Err(_) => return Err(E_TIMEOUT),
-        }
-        sh.authed.lock().unwrap().insert(remote);
-        sh.conns.lock().unwrap().insert(remote, conn.clone());
         let before = sh.updates_in.load(Ordering::Acquire);
-        let sh2 = sh.clone();
-        tokio::spawn(async move {
-            run_conn(sh2.clone(), send, recv).await;
-            forget_conn(&sh2, &remote);
-            drop(conn);
-        });
+        dial(&sh, &ep, addr.clone(), auth).await?;
+        *sh.target.lock().unwrap() = Some((addr, auth));
+        sh.link.store(LINK_UP, Ordering::Release);
+        if !sh.supervising.swap(true, Ordering::AcqRel) {
+            tokio::spawn(supervise(sh.clone(), ep.clone()));
+        }
         // initial sync: the host answers our HELLO with one UPDATE
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms as u64);
         while sh.updates_in.load(Ordering::Acquire) == before {
@@ -1465,4 +1553,112 @@ pub extern "C" fn c3d_sleep_ms(ms: u32) {
 pub extern "C" fn c3d_blake3(p: *const u8, len: usize, out: *mut u8) {
     let h = blake3::hash(unsafe { bytes(p, len) });
     unsafe { std::ptr::copy_nonoverlapping(h.as_bytes().as_ptr(), out, 32) };
+}
+
+// ---------------------------------------------------------------- collab polish (docs/collab/polish.md)
+
+/// One user gesture = one undo step (R6 U2): `begin` 1 starts a group on `user`'s stack, 0 ends
+/// it. Loro closes a group early when a conflicting remote change lands inside it.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_undo_group(s: *mut Session, user: *const c_char, begin: u32) -> i64 {
+    let s = sess!(s);
+    let Some(u) = (unsafe { cstr(user) }) else { return E_ARG };
+    let _g = s.sh.edit.lock().unwrap();
+    s.sh.doc.commit();
+    with_undo(s, u, |um| {
+        if begin != 0 {
+            if um.group_start().is_err() {
+                return E_LORO;
+            }
+        } else {
+            um.group_end();
+        }
+        0
+    })
+}
+
+/// Work offline (1) or go back online (0). Offline closes every live link and refuses new ones;
+/// edits keep going into the document and sync when the link comes back.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_set_offline(s: *mut Session, on: u32) -> i64 {
+    let s = sess!(s);
+    s.sh.offline.store(on != 0, Ordering::Release);
+    if on != 0 {
+        let mut conns: Vec<Connection> = s.sh.conns.lock().unwrap().drain().map(|(_, c)| c).collect();
+        conns.extend(s.sh.blob_conns.lock().unwrap().drain(..));
+        for c in conns {
+            c.close(3u32.into(), b"offline");
+        }
+        s.sh.link.store(LINK_OFFLINE, Ordering::Release);
+    } else if s.sh.target.lock().unwrap().is_none() {
+        s.sh.link.store(LINK_NONE, Ordering::Release);
+    }
+    0
+}
+
+/// Link state: LINK_NONE (host / not joined), LINK_UP, LINK_RECONNECTING, LINK_OFFLINE.
+/// out (may be null): successful reconnects so far.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_link_state(s: *mut Session, out_reconnects: *mut u64) -> i64 {
+    let s = sess!(s);
+    if !out_reconnects.is_null() {
+        unsafe { *out_reconnects = s.sh.reconnects.load(Ordering::Acquire) };
+    }
+    if s.sh.offline.load(Ordering::Acquire) {
+        return LINK_OFFLINE;
+    }
+    s.sh.link.load(Ordering::Acquire)
+}
+
+/// Offline queue: this peer's own ops that no live connection has confirmed yet (0 when every
+/// local change has reached at least one peer). -1 when no peer has ever confirmed anything.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_pending_ops(s: *mut Session) -> i64 {
+    let s = sess!(s);
+    let me = s.sh.doc.peer_id();
+    let mine = s.sh.doc.oplog_vv().get(&me).copied().unwrap_or(0) as i64;
+    let acked = s.sh.acked.lock().unwrap();
+    let best = acked.values().filter_map(|vv| vv.get(&me).copied()).max().map(|c| c as i64);
+    match best {
+        Some(b) => (mine - b).max(0),
+        None if acked.is_empty() => mine,
+        None => mine,
+    }
+}
+
+/// Bytes of a blob already in the local store (a partial transfer resumes from here).
+/// out[0] = local bytes, out[1] = 1 if complete. Returns 0, or E_IO.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_blob_local(s: *mut Session, hash: *const u8, out: *mut u64) -> i64 {
+    let s = sess!(s);
+    let mut h = [0u8; 32];
+    h.copy_from_slice(unsafe { bytes(hash, 32) });
+    let store = s.store.clone();
+    let r = s.rt.block_on(async move { store.remote().local(Hash::from_bytes(h)).await });
+    let Ok(info) = r else { return E_IO };
+    if !out.is_null() {
+        unsafe {
+            *out = info.local_bytes();
+            *out.add(1) = info.is_complete() as u64;
+        }
+    }
+    0
+}
+
+/// Dump of the chat and notes maps (`notes`, `chat:<id>` sorted by id), same format as `c3d_dump`.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_dump_extra(s: *mut Session, out: *mut *mut u8, out_len: *mut usize) -> i64 {
+    let s = sess!(s);
+    let _g = s.sh.edit.lock().unwrap();
+    let doc = &s.sh.doc;
+    let mut o = Vec::with_capacity(1024);
+    dump_map(&mut o, "notes", &doc.get_map("notes"));
+    let idx = doc.get_map("idx:chat");
+    let mut keys: Vec<u64> = idx.keys().filter_map(|k| k.parse().ok()).collect();
+    keys.sort();
+    for k in keys {
+        let name = format!("chat:{k}");
+        dump_map(&mut o, &name, &doc.get_map(name.as_str()));
+    }
+    unsafe { out_vec(o, out, out_len) }
 }
