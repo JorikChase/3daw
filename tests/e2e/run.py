@@ -55,6 +55,8 @@ def main():
         return 0
     only = {x for x in a.only.split(",") if x}
     skip = {x for x in a.skip.split(",") if x}
+    if not only:
+        skip.add("selftest")  # harness self-test runs only when asked for
     sel = [c for c in all_cases if (not only or c["name"] in only or only & set(c["tags"])) and not (c["name"] in skip or skip & set(c["tags"]))]
     if not sel:
         print("no cases selected", file=sys.stderr)
