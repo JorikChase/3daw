@@ -159,6 +159,16 @@ pub fn trackColor(t: *const Tokens, rgb24: u32) Rgba {
     return tk.rgba(y, y, y, 255);
 }
 
+/// `fg` as text on `bg`: mixed toward the theme's text colour until it reaches 3:1 (light themes
+/// such as 3die Paper Data use pale clip colours that vanish on paper).
+pub fn legible(t: *const Tokens, fg: Rgba, bg: Rgba) Rgba {
+    const th = @import("theme.zig");
+    var c = fg;
+    var k: f32 = 0.25;
+    while (th.contrast(c, bg) < 3 and k <= 1) : (k += 0.25) c = tk.mix(fg, t.text_primary, k);
+    return c;
+}
+
 /// Black or white ink for text on `c` (R14 `tool.*.on`).
 pub fn onColor(c: Rgba) Rgba {
     const r: f32 = @floatFromInt(c & 0xff);
