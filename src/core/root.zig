@@ -31,4 +31,5 @@ test {
     _ = rt;
     _ = project;
     _ = fx;
+    _ = project.auto_takes;
 }

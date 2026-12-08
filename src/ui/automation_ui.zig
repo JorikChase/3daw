@@ -178,8 +178,10 @@ fn pendingPoint(v: *const View, pt: M.AutoPoint) M.AutoPoint {
     return out;
 }
 
-fn bendCurve(t: f32, bend: f32) f32 {
-    return if (bend >= 0) std.math.pow(f32, t, 1 + 3 * bend) else 1 - std.math.pow(f32, 1 - t, 1 - 3 * bend);
+/// The engine's segment maths (core.project.auto_takes.segment: bend curve, S, step, hold), so
+/// the lane draws what plays.
+fn segmentAt(a: M.AutoPoint, b: M.AutoPoint, u: f32) f32 {
+    return M.auto_takes.segment(a.value, b.value, u, b.bend, b.shape);
 }
 
 /// Automation value at `tick` (before the first / after the last point: that point's value).
@@ -201,7 +203,7 @@ pub fn evalLaneFrom(pts: []const M.AutoPoint, tick: f64, hint: *usize) f32 {
             const at: f64 = @floatFromInt(a.tick);
             if (bt - at < 1) return b.value;
             const u: f32 = @floatCast((tick - at) / (bt - at));
-            return a.value + (b.value - a.value) * bendCurve(u, b.bend);
+            return segmentAt(a, b, u);
         }
     }
     return pts[pts.len - 1].value;
