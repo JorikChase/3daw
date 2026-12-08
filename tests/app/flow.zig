@@ -1767,3 +1767,111 @@ test "app EQ v2: eq tools over MCP (add/set/config/solo/analyzer/remove), save/o
         try testing.expectEqual(core.project.EqPhase.zero_latency, d.eq_cfg.phase);
     }
 }
+
+test "app D75: session over the App - launch, status, capture to the arrangement, record into a slot" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    const folder = try std.fmt.bufPrint(&fb, "{s}/Sess.3daw", .{base});
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    const saw = try std.fmt.bufPrint(&sb, "{s}/saw.wav", .{base});
+
+    const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Loops") } })).created;
+    const m = try app.importAudio(saw);
+    const s1 = (try app.applyCommand(.{ .add_scene = .{} })).created;
+    const s2 = (try app.applyCommand(.{ .add_scene = .{} })).created;
+    const c = (try app.applyCommand(.{ .add_session_clip = .{ .track = t, .scene = s1, .media = m, .length = 2 * q } })).created;
+    app.frame(&mailbox);
+
+    var out_l: [512]f32 = undefined;
+    var out_r: [512]f32 = undefined;
+    const run = struct {
+        fn f(a: *App, mb: *mcp.Mailbox, frames: usize, l: []f32, r: []f32) void {
+            var done: usize = 0;
+            while (done < frames) : (done += l.len) {
+                a.engine.processCycle(&.{}, l, r);
+                a.frame(mb);
+            }
+        }
+    }.f;
+
+    // launch from a stopped transport: plays at once; status reports it
+    try app.transport(.{ .session_capture = true });
+    try app.transport(.{ .clip_launch = .{ .clip = c } });
+    run(app, &mailbox, 48_000, &out_l, &out_r); // 1 s = 2 quarters
+    var st = app.status();
+    try testing.expect(st.playing and st.back_to_arrangement and st.session_capture);
+    try testing.expectEqual(@as(usize, 1), st.session.len);
+    try testing.expectEqual(t, st.session[0].track);
+    try testing.expectEqual(c, st.session[0].playing.?);
+    try testing.expect(st.session[0].on_session);
+
+    // stop button: waits for the bar line (4 quarters = 2 s), then the capture is written
+    try app.transport(.{ .track_stop = t });
+    run(app, &mailbox, 512, &out_l, &out_r); // the engine takes it on its next cycle
+    st = app.status();
+    try testing.expect(st.session[0].queued_stop);
+    run(app, &mailbox, 96_000 + 4096, &out_l, &out_r);
+    st = app.status();
+    try testing.expect(st.session[0].playing == null and st.session[0].on_session);
+    var arr: usize = 0;
+    var arr_len: core.Tick = 0;
+    for (app.project.tracks.items[0].clips.items) |x| if (x.lane == core.project.none) {
+        arr += 1;
+        arr_len += x.length;
+    };
+    try testing.expectEqual(@as(usize, 2), arr); // two loop passes, bar 1
+    try testing.expectEqual(4 * q, arr_len);
+    try testing.expect(try app.undo()); // the capture is one undo step
+    for (app.project.tracks.items[0].clips.items) |x| try testing.expect(x.lane != core.project.none);
+    try app.transport(.{ .session_capture = false });
+
+    // back to the arrangement
+    try app.transport(.back_to_arrangement);
+    run(app, &mailbox, 512, &out_l, &out_r);
+    st = app.status();
+    try testing.expect(!st.back_to_arrangement and st.session.len == 0);
+
+    // record into slot 2: arms the track, records from the next bar line, ends on the line after
+    // the second press; the take becomes the slot's clip and launches
+    try app.transport(.{ .slot_record = .{ .track = t, .scene = s2 } });
+    try testing.expect(app.project.tracks.items[0].arm);
+    try testing.expect(app.status().slot_recording != null);
+    const in = try gpa.alloc(f32, 512);
+    defer gpa.free(in);
+    @memset(in, 0.1);
+    var done: usize = 0;
+    var pressed = false;
+    while (done < 48_000 * 8 and app.status().slot_recording != null) : (done += 512) {
+        app.engine.processCycle(&.{in}, &out_l, &out_r);
+        app.frame(&mailbox);
+        if (!pressed and done > 96_000 * 2) {
+            try app.transport(.{ .slot_record = .{ .track = t, .scene = s2 } });
+            pressed = true;
+        }
+        try io.sleep(.fromMicroseconds(200), .awake);
+    }
+    var waited: usize = 0;
+    while (core.project.session.slotClipId(&app.project, 0, s2) == core.project.none and waited < 2000) : (waited += 5) {
+        app.engine.processCycle(&.{in}, &out_l, &out_r);
+        app.frame(&mailbox);
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    const rc = core.project.session.slotClipId(&app.project, 0, s2);
+    try testing.expect(rc != core.project.none);
+    const loc = app.project.findClip(rc).?;
+    const rclip = app.project.tracks.items[loc.track].clips.items[loc.clip];
+    try testing.expectEqual(@as(core.Tick, 0), @mod(rclip.length, 4 * q)); // whole bars
+    try testing.expect(rclip.length >= 4 * q);
+    run(app, &mailbox, 96_000 + 1024, &out_l, &out_r);
+    st = app.status();
+    try testing.expectEqual(rc, st.session[0].playing.?);
+}

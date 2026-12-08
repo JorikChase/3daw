@@ -34,6 +34,27 @@ pub const TransportCmd = union(enum) {
     /// Start recording armed tracks at the playhead (starts playback too).
     record,
     set_loop: render.Loop,
+    /// D75: launch / stop session clips, scenes, back to arrangement (sample-accurate, quantised).
+    session: render.SessionCmd,
+    /// D75: end recording (finish the takes) and keep playing (recording into a session slot).
+    rec_off,
+};
+
+pub const SessionCmd = render.SessionCmd;
+pub const SessEvent = render.SessEvent;
+pub const Timed = render.Timed;
+
+/// D75: a track's session state as the audio thread last saw it.
+pub const SessMeter = struct {
+    /// Playing session clip (0 = none).
+    clip: core.Id = 0,
+    /// Queued change: a clip, or a stop (`queued_stop`); 0 and false = nothing queued.
+    queued: core.Id = 0,
+    queued_stop: bool = false,
+    /// Loop position of the playing clip, 0..1.
+    phase: f32 = 0,
+    /// The track plays the session, not the arrangement.
+    override: bool = false,
 };
 
 pub const Config = struct {
@@ -46,7 +67,7 @@ pub const Config = struct {
     output_ceiling_db: f32 = 0,
 };
 
-pub const TrackMeter = struct { id: core.Id, peak: [2]f32 };
+pub const TrackMeter = struct { id: core.Id, peak: [2]f32, sess: SessMeter = .{} };
 /// A modulator's value (0..1) as the audio thread last evaluated it (envelope followers have no
 /// other source: their value depends on the rendered signal).
 pub const ModMeter = struct { id: core.Id, value: f32 };
@@ -120,6 +141,11 @@ const Rt = struct {
     slot: core.rt.Slot(Graph) = .{},
     graph: *Graph,
     cmds: core.rt.Spsc(TransportCmd, 256) = .{},
+    /// D75: started / stopped session clips (audio thread → control thread, capture).
+    sess_events: render.SessRing = .{},
+    /// D75: each track's session state (track id, clip, queued, flags | phase << 32), by graph
+    /// track index, written every cycle.
+    sess_state: [max_tracks][4]core.rt.Atomic(u64) = @splat(@splat(.init(0))),
     meters: core.rt.Spsc(MeterMsg, meter_ring) = .{},
     rec_ring: *record.Ring,
     /// M5 MIDI: piano-roll audition notes (UI thread → audio thread).
@@ -212,6 +238,7 @@ pub const Engine = struct {
         e.rt.ceiling = @min(1, dsp.dbToLin(cfg.output_ceiling_db));
         renderer.graphChanged(g0);
         renderer.midi_rec = &e.rt.midi_rec;
+        renderer.sess_out = &e.rt.sess_events;
 
         e.recorder = try gpa.create(record.Recorder);
         errdefer gpa.destroy(e.recorder);
@@ -383,11 +410,30 @@ pub const Engine = struct {
         }
         e.last_meter = acc;
         s.n_tracks = acc.n;
-        for (0..acc.n) |i| s.tracks[i] = .{ .id = acc.ids[i], .peak = acc.peaks[i] };
+        for (0..acc.n) |i| {
+            s.tracks[i] = .{ .id = acc.ids[i], .peak = acc.peaks[i] };
+            const ss = &e.rt.sess_state[i];
+            const flags = ss[3].load(.acquire);
+            if (ss[0].load(.monotonic) != acc.ids[i]) continue;
+            s.tracks[i].sess = .{
+                .clip = ss[1].load(.monotonic),
+                .queued = ss[2].load(.monotonic),
+                .queued_stop = flags & 1 != 0,
+                .override = flags & 2 != 0,
+                .phase = @bitCast(@as(u32, @truncate(flags >> 32))),
+            };
+        }
         s.master_peak = acc.master;
         s.n_mods = acc.n_mods; // values persist across snapshots (latest message wins)
         @memcpy(s.mods[0..acc.n_mods], acc.mods[0..acc.n_mods]);
         return s;
+    }
+
+    /// D75: session clips started / stopped since the last call (capture to the arrangement).
+    pub fn drainSession(e: *Engine, out: []SessEvent) usize {
+        var n: usize = 0;
+        while (n < out.len) : (n += 1) out[n] = e.rt.sess_events.pop() orelse break;
+        return n;
     }
 
     /// M4: finished MIDI takes (caller owns the slice and each take). Control thread.
@@ -555,6 +601,7 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         .play => r.playing = true,
         .stop => {
             if (rt.recording) stopRec(rt);
+            r.sessionStop(g);
             r.playing = false;
         },
         .locate => |t| if (!rt.recording) {
@@ -565,6 +612,8 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
             startRec(rt, g);
         },
         .set_loop => |l| r.loop = l,
+        .session => |c| r.session(g, c),
+        .rec_off => if (rt.recording) stopRec(rt),
     };
 
     if (rt.recording) pushRec(rt, inputs, out_l.len);
@@ -604,11 +653,34 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         for (g.mods[0..nm], 0..) |c, k| m.mods[k] = .{ .id = c.id, .value = r.mod_now[k] };
         _ = rt.meters.push(m.*);
     }
+    // D75: session state every cycle (the meter message above can wait for the UI; this must not)
+    for (g.tracks[0..@min(g.tracks.len, max_tracks)], 0..) |*t, i| {
+        const m = sessMeter(t, &r.states[t.slot]);
+        const flags: u64 = @as(u64, @intFromBool(m.queued_stop)) | (@as(u64, @intFromBool(m.override)) << 1) | (@as(u64, @as(u32, @bitCast(m.phase))) << 32);
+        rt.sess_state[i][0].store(t.id, .monotonic);
+        rt.sess_state[i][1].store(m.clip, .monotonic);
+        rt.sess_state[i][2].store(m.queued, .monotonic);
+        rt.sess_state[i][3].store(flags, .release);
+    }
     rt.playhead_sample.store(r.pos, .release);
     rt.playhead_tick.store(g.sampleToTick(r.pos), .release);
     rt.playing.store(r.playing, .release);
     rt.recording_a.store(rt.recording, .release);
     rt.revision.store(g.revision, .release);
+}
+
+fn sessMeter(t: *const graph.Track, st: *const render.TrackState) SessMeter {
+    if (st.owner != t.id) return .{};
+    const s = &st.sess;
+    var m: SessMeter = .{ .clip = s.clip, .override = s.override };
+    if (s.q_at >= 0) {
+        m.queued = s.q_clip;
+        m.queued_stop = s.q_clip == 0;
+    }
+    for (t.session) |*c| if (c.id == s.clip and c.len > 0) {
+        m.phase = @floatCast(@as(f64, @floatFromInt(@mod(s.lpos, c.len))) / @as(f64, @floatFromInt(c.len)));
+    };
+    return m;
 }
 
 fn startRec(rt: *Rt, g: *const Graph) void {
@@ -741,6 +813,8 @@ pub const Range = struct {
     start: core.Tick = 0,
     /// null: end of the last clip.
     end: ?core.Tick = null,
+    /// D75: session actions at song samples (ascending `at`), applied exactly there.
+    session: []const Timed = &.{},
 };
 
 pub const RenderStats = struct { frames: u64, sample_rate: f64, seconds_audio: f64, seconds_wall: f64 };
@@ -830,8 +904,11 @@ pub const Offline = struct {
         r.playing = true;
         if (progress) |pr| pr.total.store(frames + lat, .release);
         var i: usize = 0;
+        var next: usize = 0;
         while (i < frames + lat) {
-            const n = @min(offline_block, frames + lat - i);
+            while (next < range.session.len and range.session[next].at <= r.pos) : (next += 1) r.session(g, range.session[next].cmd);
+            var n = @min(offline_block, frames + lat - i);
+            if (next < range.session.len) n = @min(n, @as(usize, @intCast(range.session[next].at - r.pos)));
             r.process(g, l[i..][0..n], rr[i..][0..n]);
             i += n;
             if (progress) |pr| {

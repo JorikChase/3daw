@@ -357,6 +357,46 @@ const hand_tools = [_]Hand{
             return .{ .transport = .{ .loop = .{ .on = a.on, .start = a.start, .end = a.end } } };
         }
     }.f),
+    // ---- D75 Session view (launching is a transport action, not an undo step)
+    hand("session_clip_launch", "Launch session clip", "Press a session clip's launch button (release: let go of it, for gate/repeat clips). Its launch mode and quantisation apply: it starts on the next grid line of song time, sample-accurate; a stopped transport starts at once.", struct {
+        clip: core.Id,
+        release: bool = false,
+        pub const docs = .{ .clip = "Session clip id (a clip in a scene's slot).", .release = "true: release the button (gate stops, repeat ends)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .clip_launch = .{ .clip = a.clip, .release = a.release } } };
+        }
+    }.f),
+    hand("session_track_stop", "Stop track clip", "A track's clip stop button: its session clip stops at the next global quantisation line. The track stays on the session until back-to-arrangement.", struct { track: core.Id }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .track_stop = a.track } };
+        }
+    }.f),
+    hand("session_scene_launch", "Launch scene", "Launch every clip in a scene's row; tracks whose slot there is empty stop.", struct { scene: core.Id }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .scene_launch = a.scene } };
+        }
+    }.f),
+    hand("session_stop_all", "Stop all clips", "Stop every session clip at the next global quantisation line.", NoArgs, .{}, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .transport = .session_stop_all };
+        }
+    }.f),
+    hand("session_back_to_arrangement", "Back to arrangement", "Every track that follows the session plays the arrangement again, at once.", NoArgs, .{}, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .transport = .back_to_arrangement };
+        }
+    }.f),
+    hand("session_capture", "Capture session to arrangement", "on: everything the session plays from now on is written into the arrangement (one clip per loop pass, at the song position it played) when each clip stops; off: stop capturing (open clips are written).", struct { on: bool }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .session_capture = a.on } };
+        }
+    }.f),
+    hand("session_slot_record", "Record into slot", "Record into an empty session slot: arms the track, starts recording (and the transport). Call again with the same slot to finish at the next quantisation line; the new clip then launches.", struct { track: core.Id, scene: core.Id }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .slot_record = .{ .track = a.track, .scene = a.scene } } };
+        }
+    }.f),
     hand("status_get", "Status", "Playhead (ticks), playing, recording, loop, per-track peak meters (dBFS) and `job` {kind, progress 0..1, queued} while a render/save/open runs.", NoArgs, .{ .ro = true }, struct {
         fn f(_: NoArgs) Request {
             return .status;

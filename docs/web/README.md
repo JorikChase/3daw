@@ -2,7 +2,7 @@
 
 Status: live at https://3die.fr/3daw/ (deployed from origin/main by `scripts/deploy-web.sh`). Web parity
 pass 2026-12-08 (branch `claude/web-parity`): recording, Web MIDI, MIDI files, the requests that were
-stubbed, autosave + Recent, browser checks. Verified in Chrome; loads and renders in Safari 26.
+stubbed, the Session view, autosave + Recent, browser checks. Verified in Chrome; loads and renders in Safari 26.
 
 ![Ableton set opened in the browser, playing, Reverb panel](shots/02-ableton-set.png)
 
@@ -51,6 +51,8 @@ browser WebGPU through the same pipeline as `src/ui/gpu.zig`, compiling `ui.wgsl
   - context menus (D81): right-click on an empty arrangement shows Add audio/MIDI track, Fit song, Customize;
   - the 3die orb launcher (D79): ring of results next to ⌘K at ≥ 1,130 pt wide (`shots/06-orb-launcher.png`);
   - analysis meters (D79) and all 14 native device kinds in ⌘K, plus Look rows.
+- **Session view** (D75, parity): the `.session` requests run as on the desktop (`src/app/session_ctl.zig`, ported to the web entry). Launch / stop / scene / Stop All / Back to Arrangement go to the worklet engine, which starts them on the song-time grid (launch quantisation, sample-accurate). Capture writes launches into the arrangement; recording into a slot (armed track) trims the take to the quantisation lines, makes it the slot's clip (audio or MIDI) and launches it. Per-track session state reaches the UI through the meters.
+  - Verified in Chrome (Arrange + Session, Tab): 2 scenes added; a 330 Hz test input recorded into slot 1 became `rec-0001-t1` and launched on the next bar; master meter 0.354 while it played. The track's Stop button silenced it at the next line; scene launch, Stop All and Back to Arrangement worked; Capture wrote the scene launch into the arrangement at its song position (`shots/08-session-view.png`).
 - **Autosave and Recent** (parity): 3 s after a change, and on page hide, the project (project.json + media, the same files as Save) goes to IndexedDB. Media are written once. **Recent ▾** lists the projects kept in this browser (open, remove), and a reload reopens the last one (`?fresh` skips that). Verified: the demo restored after a reload with 4 tracks and 8 clips (`shots/07-restored.png`).
 - **Browser check at load**: shared memory / cross-origin isolation, wasm threads, wasm SIMD, AudioWorklet and WebGPU are tested before anything loads, with a message per browser (Safari, Firefox, others) naming what is missing and how to get it. WebGPU uploads fall back to copies if a browser refuses SharedArrayBuffer sources.
 - `?demo` builds a small Ableton set in the browser (synthesised drums, bass and pad) and opens it. Nothing is downloaded.

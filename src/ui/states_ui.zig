@@ -35,7 +35,8 @@ pub fn kind(t: Target) Kind {
         .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
         .track_resize => .resize_ns,
         .divider => |d| if (d == .headers) .resize_ew else .resize_ns,
-        .area_chip, .area_here, .area_menu_item, .float_button, .ws_tab, .ws_add, .ws_more, .browser_folder, .browser_row, .tool_pick, .ctx_item, .step_cell, .pattern_row, .edit_mode_chip, .gain_line_toggle, .win_config, .clip_list_row, .mix_insert, .mix_insert_add, .ae_pick, .ae_button, .ae_shape, .takes_toggle, .take_btn, .link_badge => .button,
+        .area_chip, .area_here, .area_menu_item, .float_button, .ws_tab, .ws_add, .ws_more, .browser_folder, .browser_row, .tool_pick, .ctx_item, .step_cell, .pattern_row, .edit_mode_chip, .gain_line_toggle, .win_config, .clip_list_row, .mix_insert, .mix_insert_add, .ae_pick, .ae_button, .ae_shape, .takes_toggle, .take_btn, .link_badge, .sess_launch, .sess_stop, .sess_scene, .sess_ctl => .button,
+        .sess_slot => .grab,
         .ae_stretch => .resize_ew,
         .mix_fader => .value,
         .clip_gain => .resize_ns,
@@ -226,6 +227,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .fade_in, .fade_out => |id| if (p.findClip(id)) |loc| F(buf, "arrangement.track.{d}.clip.{d}.{s}", .{ p.tracks.items[loc.track].id, id, if (t == .fade_in) "fade_in" else "fade_out" }) catch "" else "",
         .ctx_item, .ctx_backdrop => vw.ctx_menu.treeId(t, buf),
         .ae_button, .ae_shape, .ae_stretch, .ae_pick => vw.autoedit.treeId(v, t, buf),
+        .sess_slot, .sess_launch, .sess_stop, .sess_scene, .sess_ctl => vw.session_ui.treeId(v, t, buf),
         .takes_toggle, .take_lane, .take_btn, .link_badge => @import("takes_ui.zig").treeId(v, t, buf),
         else => vw.av.treeId(v, t, buf),
     };

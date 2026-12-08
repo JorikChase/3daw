@@ -357,6 +357,7 @@ fn uiStatus() T.Status {
         m.* = .{};
         for (s.trackMeters()) |tm| if (tm.id == tracks[i].id) {
             m.peak = tm.peak;
+            m.sess = .{ .clip = tm.sess.clip, .queued = tm.sess.queued, .queued_stop = tm.sess.queued_stop, .phase = tm.sess.phase, .on = tm.sess.override };
             break;
         };
     }
@@ -376,6 +377,9 @@ fn uiStatus() T.Status {
         .fx_gr = fxGr(),
         .reverb = reverbViews(),
         .auto_record = app.rec.armed,
+        .session_capture = sess.capture,
+        .slot_rec_track = if (sess.rec) |r| r.track else 0,
+        .slot_rec_scene = if (sess.rec) |r| r.scene else 0,
         .analysis = analysisViews(),
         .message = app.msg[0..app.msg_len],
         .severity = app.msg_sev,
@@ -458,6 +462,7 @@ fn handle(r: T.Request) !void {
             app.rec.armed = x.on;
             app.say(.info, "Automation record {s}", .{if (x.on) "on (touch)" else "off"});
         },
+        .session => |x| try sessionRequest(x),
         .plugin_param, .open_plugin_editor, .save_panel, .dock_editor => app.say(.warn, "Plugins (VST3, AU, CLAP) and the sandbox {s}", .{desktop_only}),
         .share, .join, .leave_session => app.say(.warn, "Collaboration {s}", .{desktop_only}),
         .palette_run => |x| try palRun(x.section, x.key, x.track),
@@ -545,6 +550,7 @@ fn background() void {
     pollRecorded();
     pollMidiRecorded();
     pollRecord();
+    sessionPoll();
 }
 
 export fn web_tick() void {
@@ -571,18 +577,20 @@ fn pollRecorded() void {
             app.take_errors += 1;
             continue;
         };
+        // D75: a take recorded into a session slot becomes that slot's clip
+        const to_slot = slotTake(&cmd);
         // loop recording (D69/D75): one clip per pass, earlier passes on take lanes
-        if (app.loop.on and app.loop.end > app.loop.start) {
+        if (!to_slot and app.loop.on and app.loop.end > app.loop.start) {
             const ac = cmd.add_clip;
             if (ac.start < app.loop.end and ac.start + ac.length > app.loop.end)
                 cmd = .{ .add_loop_takes = .{ .track = ac.track, .media = ac.media, .start = ac.start, .length = ac.length, .loop_start = app.loop.start, .loop_end = app.loop.end, .name = ac.name } };
         }
-        _ = app.history.do(gpa, &app.project, cmd, 0) catch |e| {
+        const r = app.history.do(gpa, &app.project, cmd, 0) catch |e| {
             std.log.err("recorded take clip not added: {t}", .{e});
             app.take_errors += 1;
             continue;
         };
-        app.say(.info, "Recorded a take", .{});
+        if (to_slot) launchRecorded(cmd.add_session_clip.track, r.created) else app.say(.info, "Recorded a take", .{});
     }
     if (takes.len > 0) publish(true) catch |e| std.log.err("engine publish failed: {t}", .{e});
 }
@@ -594,6 +602,7 @@ fn pollMidiRecorded() void {
         gpa.free(takes);
     }
     for (takes) |t| {
+        if (slotMidiTake(t)) continue;
         app.midi_takes +%= 1;
         const group = 0x4D49_4449_0000_0000 | @as(u64, app.midi_takes);
         const c = app.history.do(gpa, &app.project, .{ .add_midi_clip = .{ .track = t.track, .start = t.start, .length = t.end - t.start, .name = core.Name.from("Recorded") } }, group) catch |e| {
@@ -1535,4 +1544,188 @@ export fn web_folder_len() usize {
 }
 export fn web_revision() u64 {
     return if (ready) app.project.revision else 0;
+}
+
+// ------------------------------------------------------------------ Session view (D75)
+// The desktop's src/app/session_ctl.zig, minus MCP/collab: launching is a transport action the
+// worklet engine runs on the song-time grid (quantised, sample-accurate); captures and recorded
+// slot clips are commands, so they undo like any edit.
+
+const SS = P.session;
+const SessOpen = struct { track: core.Id, clip: core.Id, pos: i64, lpos: i64 };
+const SlotRec = struct { track: core.Id, scene: core.Id, start: core.Tick, stop: ?core.Tick = null, ended: bool = false };
+var sess: struct {
+    capture: bool = false,
+    open: std.ArrayList(SessOpen) = .empty,
+    spans: std.ArrayList(SS.cmd.Span) = .empty,
+    rec: ?SlotRec = null,
+} = .{};
+
+fn sessCmd(c: engine.SessionCmd) !void {
+    try app.eng.transport(.{ .session = c });
+}
+
+fn nextLine(t: core.Tick) core.Tick {
+    const p = &app.project;
+    return SS.quantStart(t, SS.quantTicks(SS.resolve(.global, p.launch_quant), p.beats_per_bar));
+}
+
+fn sessionRequest(r: T.SessionReq) !void {
+    const p = &app.project;
+    try publish(false); // a slot clip added this frame must be in the playing graph first
+    switch (r) {
+        .launch => |l| {
+            const slot = SS.slotOf(p, l.clip) orelse return error.NotFound;
+            const track = p.tracks.items[slot.track].id;
+            if (sess.rec) |x| if (x.track == track and !l.release) try finishSlotRecording();
+            try sessCmd(.{ .launch = .{ .track = track, .clip = l.clip, .release = l.release } });
+        },
+        .stop_track => |track| {
+            _ = p.trackIndex(track) orelse return error.NotFound;
+            try sessCmd(.{ .launch = .{ .track = track, .clip = 0 } });
+        },
+        .scene => |scene| {
+            const si = SS.sceneIndex(p, scene) orelse return error.NotFound;
+            try sessCmd(.{ .scene = @intCast(si) });
+        },
+        .stop_all => try sessCmd(.stop_all),
+        .back_to_arrangement => try sessCmd(.back_to_arrangement),
+        .capture => |on| {
+            if (!on and sess.capture) {
+                const st = app.eng.snapshot();
+                for (sess.open.items) |o| try closeSpan(o, st.playhead_sample);
+                sess.open.clearRetainingCapacity();
+                try flushSpans();
+            }
+            sess.capture = on;
+            app.say(.info, "Session capture {s}", .{if (on) "on: launches are written into the arrangement" else "off"});
+        },
+        .slot_record => |x| try slotRecord(x.track, x.scene),
+    }
+}
+
+fn slotRecord(track: core.Id, scene: core.Id) !void {
+    const p = &app.project;
+    if (sess.rec) |r| {
+        if (r.track == track and r.scene == scene) return finishSlotRecording();
+        return error.BadValue; // one slot at a time
+    }
+    const ti = p.trackIndex(track) orelse return error.NotFound;
+    _ = SS.sceneIndex(p, scene) orelse return error.NotFound;
+    if (p.tracks.items[ti].role != .normal) return error.BadValue;
+    if (SS.slotClip(p, ti, scene) != null) return error.BadValue; // slot taken
+    if (!p.tracks.items[ti].arm) _ = try app.history.do(gpa, &app.project, .{ .set_track_arm = .{ .track = track, .on = true } }, 0);
+    try publish(false);
+    page_action = 3; // connect the input (microphone permission) if it is not yet
+    const st = app.eng.snapshot();
+    const start = if (st.playing) nextLine(st.playhead) else st.playhead;
+    if (!st.recording) try app.eng.transport(.record);
+    sess.rec = .{ .track = track, .scene = scene, .start = start };
+    app.say(.info, "Recording into the slot", .{});
+}
+
+fn finishSlotRecording() !void {
+    const r = &(sess.rec orelse return);
+    if (r.stop != null) return;
+    const st = app.eng.snapshot();
+    r.stop = @max(nextLine(st.playhead + 1), r.start + 1);
+}
+
+fn sessionPoll() void {
+    var evs: [128]engine.SessEvent = undefined;
+    while (true) {
+        const n = app.eng.drainSession(&evs);
+        for (evs[0..n]) |ev| sessEvent(ev) catch |e| std.log.err("session capture: {t}", .{e});
+        if (n < evs.len) break;
+    }
+    flushSpans() catch |e| std.log.err("session capture not written: {t}", .{e});
+    if (sess.rec) |*r| if (r.stop) |stop| if (!r.ended) {
+        const st = app.eng.snapshot();
+        if (!st.recording) {
+            r.ended = true;
+        } else if (st.playhead >= stop) {
+            app.eng.transport(.rec_off) catch return;
+            r.ended = true;
+        }
+    };
+}
+
+fn sessEvent(ev: engine.SessEvent) !void {
+    if (!sess.capture) return;
+    var i: usize = 0;
+    while (i < sess.open.items.len) {
+        if (sess.open.items[i].track == ev.track) {
+            try closeSpan(sess.open.items[i], ev.pos);
+            _ = sess.open.swapRemove(i);
+        } else i += 1;
+    }
+    if (ev.clip != 0) try sess.open.append(gpa, .{ .track = ev.track, .clip = ev.clip, .pos = ev.pos, .lpos = ev.lpos });
+}
+
+fn sampleTick(x: i64) core.Tick {
+    return core.time.sampleToTick(@floatFromInt(x), app.project.tempo_bpm, app.sample_rate);
+}
+
+fn closeSpan(o: SessOpen, end_pos: i64) !void {
+    const start = sampleTick(o.pos);
+    const len = sampleTick(end_pos) - start;
+    if (len <= 0 or SS.slotOf(&app.project, o.clip) == null) return;
+    try sess.spans.append(gpa, .{ .clip = o.clip, .start = start, .length = len, .phase = sampleTick(o.lpos) });
+}
+
+fn flushSpans() !void {
+    if (sess.spans.items.len == 0) return;
+    defer sess.spans.clearRetainingCapacity();
+    _ = try app.history.do(gpa, &app.project, .{ .capture_session = .{ .spans = sess.spans.items } }, 0);
+    app.say(.info, "Captured {d} session clip(s) into the arrangement", .{sess.spans.items.len});
+}
+
+/// A finished audio take on the recording slot's track → that slot's clip, trimmed to the lines.
+fn slotTake(cmd: *P.Command) bool {
+    const r = sess.rec orelse return false;
+    if (cmd.* != .add_clip or cmd.add_clip.track != r.track) return false;
+    const ac = cmd.add_clip;
+    const p = &app.project;
+    const m = p.findMedia(ac.media) orelse return false;
+    const stop = r.stop orelse ac.start + ac.length;
+    const len = @min(stop, ac.start + ac.length) - r.start;
+    if (len <= 0 or r.start < ac.start) {
+        sess.rec = null;
+        return false; // too short: keep it as an arrangement clip
+    }
+    const frames: u64 = @intFromFloat(@round(core.time.tickToSample(r.start - ac.start, p.tempo_bpm, m.sample_rate)));
+    cmd.* = .{ .add_session_clip = .{ .track = r.track, .scene = r.scene, .media = ac.media, .offset = frames, .length = len, .name = ac.name } };
+    return true;
+}
+
+fn slotMidiTake(t: anytype) bool {
+    const r = sess.rec orelse return false;
+    if (t.track != r.track) return false;
+    sess.rec = null;
+    const stop = r.stop orelse t.end;
+    const len = @min(stop, t.end) - r.start;
+    if (len <= 0) return false;
+    const group = 0x534c_4f54_0000_0000 | (app.project.revision & 0xffff_ffff);
+    const c = app.history.do(gpa, &app.project, .{ .add_session_clip = .{ .track = r.track, .scene = r.scene, .length = len, .name = core.Name.from("Recorded") } }, group) catch |e| {
+        std.log.err("recorded slot clip not added: {t}", .{e});
+        return false;
+    };
+    var notes: usize = 0;
+    for (t.notes) |n| {
+        const tick = n.tick + (t.start - r.start);
+        if (tick < 0 or tick >= len) continue;
+        _ = app.history.do(gpa, &app.project, .{ .add_note = .{ .clip = c.created, .tick = tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group) catch continue;
+        notes += 1;
+    }
+    launchRecorded(r.track, c.created);
+    app.say(.info, "Recorded {d} note(s) into the slot", .{notes});
+    return true;
+}
+
+/// The slot clip just recorded plays on (at its quantisation).
+fn launchRecorded(track: core.Id, clip: core.Id) void {
+    sess.rec = null;
+    publish(true) catch {};
+    sessCmd(.{ .launch = .{ .track = track, .clip = clip } }) catch {};
+    app.say(.info, "Recorded into the slot", .{});
 }

@@ -36,13 +36,31 @@ fn lessNote(_: void, a: NoteC, b: NoteC) bool {
 /// clips in alternate playlists (take lanes) do not play.
 pub fn compileNotes(a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, bpm: f64, sr: f64) ![]const NoteC {
     var out: std.ArrayList(NoteC) = .empty;
+    for (t.midi_clips.items) |*c| {
+        if (c.mute or c.lane != core.project.none) continue;
+        try appendClipNotes(a, &out, p, t, c, bpm, sr);
+    }
+    std.mem.sort(NoteC, out.items, {}, lessNote);
+    return out.toOwnedSlice(a);
+}
+
+/// D75: one session clip's notes, in samples from the clip's first sample, cut to its length.
+pub fn compileClipNotes(a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, c: *const core.MidiClip, bpm: f64, sr: f64) ![]const NoteC {
+    var out: std.ArrayList(NoteC) = .empty;
+    var z = c.*;
+    z.start = 0;
+    if (!c.mute) try appendClipNotes(a, &out, p, t, &z, bpm, sr);
+    std.mem.sort(NoteC, out.items, {}, lessNote);
+    return out.toOwnedSlice(a);
+}
+
+fn appendClipNotes(a: std.mem.Allocator, out: *std.ArrayList(NoteC), p: *const core.Project, t: *const core.Track, c: *const core.MidiClip, bpm: f64, sr: f64) !void {
     const smp = struct {
         fn f(tk: core.Tick, b: f64, s: f64) i64 {
             return @intFromFloat(@round(core.time.tickToSample(tk, b, s)));
         }
     }.f;
-    for (t.midi_clips.items) |c| {
-        if (c.mute or c.lane != core.project.none) continue;
+    {
         const ce = c.start + c.length;
         const key = core.project.contentKey(c.link, c.id);
         const nt = if (c.link == core.project.none) t else if (core.project.homeTrack(p, key)) |hi| &p.tracks.items[hi] else t;
@@ -68,8 +86,6 @@ pub fn compileNotes(a: std.mem.Allocator, p: *const core.Project, t: *const core
             });
         }
     }
-    std.mem.sort(NoteC, out.items, {}, lessNote);
-    return out.toOwnedSlice(a);
 }
 
 pub const max_active = 128;

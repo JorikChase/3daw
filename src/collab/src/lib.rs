@@ -14,6 +14,7 @@
 //! - `idx:<kind>`           map: entity id -> true   (kind = track | clip | device | lane | media)
 //! - `<kind>:<id>`          map: one entity, flat LWW fields (`eq3.gain_db`, `shape.pts`, …), `del`
 //! - `order:tracks`         movable list of track ids
+//! - `order:scenes`         movable list of scene ids (Session view, D75)
 //! - `order:<kind>s:<tid>`  movable list of clip / device / lane ids inside track `tid`
 //!
 //! ## Op batch (Zig -> Rust), applied as one commit = one undo step
@@ -62,7 +63,7 @@ const K_AUTH: u8 = 0x10;
 const K_AUTH_OK: u8 = 0x11;
 const K_AUTH_FAIL: u8 = 0x12;
 const MAX_FRAME: usize = 256 << 20;
-const KINDS: [&str; 16] = ["track", "clip", "device", "lane", "media", "auto_lane", "auto_point", "modulator", "route", "warp_marker", "blob", "midi_clip", "note", "source", "playlist", "gain_point"];
+const KINDS: [&str; 17] = ["track", "clip", "device", "lane", "media", "auto_lane", "auto_point", "modulator", "route", "warp_marker", "blob", "midi_clip", "note", "source", "playlist", "gain_point", "scene"];
 const SUBS: [&str; 12] = ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points"];
 
 pub const E_ARG: i64 = -2;
@@ -1032,6 +1033,9 @@ pub extern "C" fn c3d_dump(s: *mut Session, out: *mut *mut u8, out_len: *mut usi
         for k in &keys {
             let name = format!("{kind}:{k}");
             dump_map(&mut o, &name, &doc.get_map(name.as_str()));
+        }
+        if kind == "scene" {
+            dump_list(&mut o, "order:scenes", &doc.get_movable_list("order:scenes"));
         }
         if kind == "track" {
             dump_list(&mut o, "order:tracks", &doc.get_movable_list("order:tracks"));

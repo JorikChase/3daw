@@ -141,6 +141,22 @@ fn autoSlot() *AutoSlot {
     return &auto_slots[auto_next];
 }
 
+var span_slots: [16][4]P.session.cmd.Span = undefined;
+var span_next: usize = 0;
+
+fn anyScene(r: std.Random, p: *const P.Project) core.Id {
+    if (p.scenes.items.len == 0 or r.uintLessThan(u8, 20) == 0) return 0xcafe;
+    return p.scenes.items[r.uintLessThan(usize, p.scenes.items.len)].id;
+}
+
+fn anyClipId(r: std.Random, p: *const P.Project) core.Id {
+    return if (r.boolean()) anyOf(r, p, "clips") else anyOf(r, p, "midi_clips");
+}
+
+fn randLaunch(r: std.Random) P.session.Launch {
+    return .{ .mode = r.enumValue(P.session.LaunchMode), .quant = r.enumValue(P.session.Quant), .legato = r.boolean(), .loop = r.boolean(), .follow = .{ .on = r.boolean(), .linked = r.boolean(), .count = r.intRangeAtMost(u16, 0, 4), .time = r.intRangeAtMost(i64, 0, 8) * 705_600, .a = r.enumValue(P.session.FollowAct), .b = r.enumValue(P.session.FollowAct), .chance_a = r.intRangeAtMost(u8, 0, 110), .jump_a = r.uintLessThan(u16, 6), .jump_b = r.uintLessThan(u16, 6) } };
+}
+
 fn m5Slot() *M5Slot {
     m5_next = (m5_next + 1) % m5_slots.len;
     return &m5_slots[m5_next];
@@ -384,6 +400,22 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             break :blk .{ .add_loop_takes = .{ .track = anyTrack(r, p), .media = if (p.media.items.len > 0) p.media.items[r.uintLessThan(usize, p.media.items.len)].id else 1, .start = ls, .length = r.intRangeAtMost(i64, -1, 40) * 705_600, .loop_start = ls, .loop_end = ls + r.intRangeAtMost(i64, -1, 16) * 705_600 } };
         },
         .flatten_takes => .{ .flatten_takes = .{ .track = anyTrack(r, p) } },
+        // ---- Session view (D75)
+        .add_scene => .{ .add_scene = .{ .index = if (r.boolean()) r.uintLessThan(u32, 6) else null, .name = P.Name.from(if (r.boolean()) "Verse" else "") } },
+        .remove_scene => .{ .remove_scene = .{ .scene = anyScene(r, p) } },
+        .set_scene => .{ .set_scene = .{ .scene = anyScene(r, p), .name = if (r.boolean()) P.Name.from("Drop") else null, .color = if (r.boolean()) r.int(u32) & 0xffffff else null, .index = if (r.boolean()) r.uintLessThan(u32, 6) else null } },
+        .duplicate_scene => .{ .duplicate_scene = .{ .scene = anyScene(r, p) } },
+        .add_session_clip => .{ .add_session_clip = .{ .track = anyTrack(r, p), .scene = anyScene(r, p), .length = r.intRangeAtMost(i64, -1, 16) * 705_600, .media = if (r.boolean() and p.media.items.len > 0) p.media.items[r.uintLessThan(usize, p.media.items.len)].id else 0, .offset = r.uintLessThan(u64, 1000) } },
+        .set_clip_slot => .{ .set_clip_slot = .{ .clip = anyClipId(r, p), .track = if (r.boolean()) anyTrack(r, p) else 0, .scene = if (r.boolean()) anyScene(r, p) else 0, .start = r.intRangeAtMost(i64, -1, 32) * 705_600, .copy = r.boolean() } },
+        .set_clip_launch => .{ .set_clip_launch = .{ .clip = anyClipId(r, p), .launch = randLaunch(r) } },
+        .set_launch_quant => .{ .set_launch_quant = .{ .quant = r.enumValue(P.session.Quant) } },
+        .capture_session => blk: {
+            span_next = (span_next + 1) % span_slots.len;
+            const b = &span_slots[span_next];
+            const n = r.uintLessThan(usize, 4);
+            for (b[0..n]) |*x| x.* = .{ .clip = anyClipId(r, p), .start = r.intRangeAtMost(i64, -1, 32) * 705_600, .length = r.intRangeAtMost(i64, -1, 16) * 352_800, .phase = r.intRangeAtMost(i64, -1, 8) * 352_800 };
+            break :blk .{ .capture_session = .{ .spans = b[0..n] } };
+        },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
             1 => .{ .set_view_mode = .{ .target = .track, .id = anyTrack(r, p), .mode = if (r.boolean()) r.enumValue(P.ViewMode) else null } },

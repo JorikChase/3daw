@@ -1,0 +1,8 @@
+<ClipSlot Id="{{ID}}">
+	<LomId Value="0" />
+	<ClipSlot>
+		{{*VALUE}}
+	</ClipSlot>
+	<HasStop Value="true" />
+	<NeedRefreeze Value="true" />
+</ClipSlot>

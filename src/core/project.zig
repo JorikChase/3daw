@@ -10,6 +10,7 @@ const Tick = time.Tick;
 pub const fx = @import("fx.zig");
 /// Loop-recorded takes, flatten, automation batches and segment shapes (D31, D69).
 pub const auto_takes = @import("auto_takes.zig");
+pub const session = @import("session.zig");
 
 pub const Id = u64;
 pub const MediaId = u32;
@@ -295,7 +296,10 @@ pub const Clip = struct {
     /// is shared by every clip carrying it (see the Linked clips + playlists block).
     link: Id = none,
     /// Playlists (D69): the alternate playlist (take lane) holding the clip; `none` = main.
+    /// Session view (D75): a scene id = the clip sits in that scene's slot (`session.zig`).
     lane: Id = none,
+    /// Session view (D75): how the clip launches from its slot.
+    launch: session.Launch = .{},
 };
 
 // ---- M3 (D51, D52): parameters as first-class targets, automation, modulators.
@@ -667,6 +671,16 @@ pub const Command = union(enum) {
     set_auto_shape: auto_takes.cmd.SetAutoShape,
     add_loop_takes: auto_takes.cmd.AddLoopTakes,
     flatten_takes: auto_takes.cmd.FlattenTakes,
+    // ---- Session view (D75, session.zig)
+    add_scene: session.cmd.AddScene,
+    remove_scene: session.cmd.RemoveScene,
+    set_scene: session.cmd.SetScene,
+    duplicate_scene: session.cmd.DuplicateScene,
+    add_session_clip: session.cmd.AddSessionClip,
+    set_clip_slot: session.cmd.SetClipSlot,
+    set_clip_launch: session.cmd.SetClipLaunch,
+    set_launch_quant: session.cmd.SetLaunchQuant,
+    capture_session: session.cmd.CaptureSession,
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -684,6 +698,9 @@ pub const Project = struct {
     media: std.ArrayList(Media) = .empty,
     /// Linked clips (D69): the pool of shared clip content (one entry per link group).
     sources: std.ArrayList(ClipSource) = .empty,
+    /// Session view (D75): scene rows, top to bottom, and the global launch quantisation.
+    scenes: std.ArrayList(session.Scene) = .empty,
+    launch_quant: session.Quant = .bar_1,
     next_id: Id = 1,
     /// Bumped on every successful apply; the engine and UI use it to see staleness.
     revision: u64 = 0,
@@ -693,6 +710,7 @@ pub const Project = struct {
         p.tracks.deinit(gpa);
         p.media.deinit(gpa);
         p.sources.deinit(gpa);
+        p.scenes.deinit(gpa);
         p.* = undefined;
     }
 
@@ -701,9 +719,11 @@ pub const Project = struct {
         c.tracks = .empty;
         c.media = .empty;
         c.sources = .empty;
+        c.scenes = .empty;
         errdefer c.deinit(gpa);
         c.media = try p.media.clone(gpa);
         c.sources = try p.sources.clone(gpa);
+        c.scenes = try p.scenes.clone(gpa);
         try c.tracks.ensureTotalCapacity(gpa, p.tracks.items.len);
         for (p.tracks.items) |*t| c.tracks.appendAssumeCapacity(try t.cloneLists(gpa));
         return c;
@@ -1351,6 +1371,7 @@ pub const Project = struct {
             },
             .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
             .add_auto_points, .edit_auto_points, .remove_auto_points, .set_auto_shape, .add_loop_takes, .flatten_takes => out = try auto_takes.apply(p, gpa, cmd),
+            .add_scene, .remove_scene, .set_scene, .duplicate_scene, .add_session_clip, .set_clip_slot, .set_clip_launch, .set_launch_quant, .capture_session => out = try session.apply(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points => out = try applyLinks(p, gpa, cmd),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
@@ -1444,7 +1465,10 @@ pub const MidiClip = struct {
     /// Linked clips (D69): content key for `Note.clip` (`none` = the clip's own id).
     link: Id = none,
     /// Playlists (D69): alternate playlist (take lane) holding the clip; `none` = main.
+    /// Session view (D75): a scene id = the clip sits in that scene's slot (`session.zig`).
     lane: Id = none,
+    /// Session view (D75): how the clip launches from its slot.
+    launch: session.Launch = .{},
 };
 
 pub const max_bend_st: f32 = 48;
@@ -1697,6 +1721,7 @@ pub const CommandStore = struct {
     new: std.ArrayList(NewNote) = .empty,
     auto_new: std.ArrayList(auto_takes.NewAutoPoint) = .empty,
     auto_edits: std.ArrayList(auto_takes.AutoEdit) = .empty,
+    spans: std.ArrayList(session.cmd.Span) = .empty,
     edits: std.ArrayList(NoteEdit) = .empty,
     ids: std.ArrayList(Id) = .empty,
 
@@ -1706,6 +1731,7 @@ pub const CommandStore = struct {
         s.ids.deinit(gpa);
         s.auto_new.deinit(gpa);
         s.auto_edits.deinit(gpa);
+        s.spans.deinit(gpa);
     }
 
     /// `c` with its slices copied into the store (replacing what it held before).
@@ -1719,6 +1745,7 @@ pub const CommandStore = struct {
             .legato_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
             .add_auto_points => |*a| a.points = try copyInto(auto_takes.NewAutoPoint, &s.auto_new, gpa, a.points),
             .edit_auto_points => |*a| a.edits = try copyInto(auto_takes.AutoEdit, &s.auto_edits, gpa, a.edits),
+            .capture_session => |*a| a.spans = try copyInto(session.cmd.Span, &s.spans, gpa, a.spans),
             .remove_auto_points => |*a| a.points = try copyInto(Id, &s.ids, gpa, a.points),
             else => {},
         }

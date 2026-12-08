@@ -41,10 +41,10 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
-pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "next_id", "revision" };
+pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "scenes", "next_id", "revision" };
 pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
@@ -502,6 +502,7 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
     }
     try materializeM3(gpa, a, d, &p, &tracks, side);
     try materializeM4(gpa, a, d, &p, &tracks);
+    try materializeScenes(gpa, a, d, &p);
     try materializeLinks(gpa, a, d, &p, &tracks);
     if (side) |sd| for (d.ents[@intFromEnum(Kind.blob)].items) |*e| {
         if (!alive(&e.f) or e.key.len != 32) continue;
@@ -540,6 +541,27 @@ fn materializeM4(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project, tr
             decode(P.MidiClip, &c, "", entity_skip, clips.get(id).?.f);
             tr.midi_clips.appendAssumeCapacity(c);
         }
+    }
+}
+
+/// Session view (D75): scene rows in their movable order. Runs before `materializeLinks`, whose
+/// lane check keeps clips sitting in a scene's slot.
+fn materializeScenes(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project) !void {
+    var fs: std.AutoHashMapUnmanaged(Id, *const Lookup) = .empty;
+    var ids: std.ArrayList(Id) = .empty;
+    for (d.ents[@intFromEnum(Kind.scene)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        try fs.put(a, id, &e.f);
+        try ids.append(a, id);
+    }
+    const order = try ordered(a, d.lists.get("order:scenes"), ids.items);
+    const n = @min(order.len, P.session.max_scenes);
+    try p.scenes.ensureTotalCapacity(gpa, n);
+    for (order[0..n]) |id| {
+        var x: P.session.Scene = .{ .id = id };
+        decode(P.session.Scene, &x, "", entity_skip, fs.get(id).?);
+        p.scenes.appendAssumeCapacity(x);
     }
 }
 
@@ -633,11 +655,11 @@ fn materializeLinks(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project,
             decode(P.GainPoint, &x, "", entity_skip, items[2].get(id).?.f);
             tr.gain_points.appendAssumeCapacity(x);
         }
-        // a clip whose lane (playlist) was removed concurrently plays in the main playlist
-        for (tr.clips.items) |*c| if (c.lane != P.none and !hasPlaylist(tr, c.lane)) {
+        // a clip whose lane (playlist or scene) was removed concurrently plays in the main playlist
+        for (tr.clips.items) |*c| if (c.lane != P.none and !hasPlaylist(tr, c.lane) and !P.session.isScene(p, c.lane)) {
             c.lane = P.none;
         };
-        for (tr.midi_clips.items) |*c| if (c.lane != P.none and !hasPlaylist(tr, c.lane)) {
+        for (tr.midi_clips.items) |*c| if (c.lane != P.none and !hasPlaylist(tr, c.lane) and !P.session.isScene(p, c.lane)) {
             c.lane = P.none;
         };
     }
@@ -882,6 +904,14 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
         try diffEntity(a, o, .source, x.id, fb, try fieldsOf(a, P.ClipSource, x, entity_skip, null));
     }
     for (before.sources.items) |x| if (P.findSource(after, x.id) == null) try diffEntity(a, o, .source, x.id, null, null);
+    // ---- Session view (D75)
+    for (after.scenes.items) |*x| {
+        const fb = if (P.session.sceneIndex(before, x.id)) |i| try fieldsOf(a, P.session.Scene, &before.scenes.items[i], entity_skip, null) else null;
+        try diffEntity(a, o, .scene, x.id, fb, try fieldsOf(a, P.session.Scene, x, entity_skip, null));
+    }
+    for (before.scenes.items) |x| if (P.session.sceneIndex(after, x.id) == null) try diffEntity(a, o, .scene, x.id, null, null);
+    const sa = try idsOf(a, P.session.Scene, after.scenes.items);
+    if (!try sameOrder(a, sa, try idsOf(a, P.session.Scene, before.scenes.items))) try o.order("order:scenes", sa);
 }
 
 /// Every project-level field, for seeding a fresh document.
@@ -939,6 +969,7 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
                 .playlist => if (P.findPlaylist(p, id)) |l| decode(P.Playlist, &p.tracks.items[l.track].playlists.items[l.index], "", entity_skip, &one),
                 .gain_point => if (P.findGainPoint(p, id)) |l| decode(P.GainPoint, &p.tracks.items[l.track].gain_points.items[l.index], "", entity_skip, &one),
                 .source => if (P.findSource(p, id)) |i| decode(P.ClipSource, &p.sources.items[i], "", entity_skip, &one),
+                .scene => if (P.session.sceneIndex(p, id)) |i| decode(P.session.Scene, &p.scenes.items[i], "", entity_skip, &one),
                 .media, .blob => {},
             }
         },
@@ -986,6 +1017,7 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         }.f);
         for (ss) |*x| try canonFields(a, &out, "source", x.id, try fieldsOf(a, P.ClipSource, x, entity_skip, null));
     }
+    for (p.scenes.items) |*x| try canonFields(a, &out, "scene", x.id, try fieldsOf(a, P.session.Scene, x, entity_skip, null));
     for (p.tracks.items) |*t| {
         try canonFields(a, &out, "track", t.id, try fieldsOf(a, P.Track, t, track_skip, null));
         for (t.clips.items) |*c| try canonFields(a, &out, " clip", c.id, try fieldsOf(a, P.Clip, c, entity_skip, null));
@@ -1091,9 +1123,9 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "warp_marker", "clip", Limit{ .ref = .{ false, &.{ "clip", "source" } } } },
         // ---- Linked clips + playlists
         .{ "clip", "link", Limit{ .ref = .{ true, &.{ "clip", "source" } } } },
-        .{ "clip", "lane", Limit{ .ref = .{ true, &.{"playlist"} } } },
+        .{ "clip", "lane", Limit{ .ref = .{ true, &.{ "playlist", "scene" } } } },
         .{ "midi_clip", "link", Limit{ .ref = .{ true, &.{ "midi_clip", "source" } } } },
-        .{ "midi_clip", "lane", Limit{ .ref = .{ true, &.{"playlist"} } } },
+        .{ "midi_clip", "lane", Limit{ .ref = .{ true, &.{ "playlist", "scene" } } } },
         .{ "source", "media", Limit{ .ref = .{ true, &.{"media_id"} } } },
         .{ "source", "gain_db", Limit{ .float = .{ -150, 24, 0 } } },
         .{ "source", "fade_in", Limit{ .int = .{ 0, max_i64 } } },
@@ -1206,6 +1238,7 @@ pub fn rules(gpa: Allocator) ![]u8 {
         Spec{ "source", P.ClipSource, entity_skip, false },
         Spec{ "playlist", P.Playlist, entity_skip, true },
         Spec{ "gain_point", P.GainPoint, entity_skip, true },
+        Spec{ "scene", P.session.Scene, entity_skip, false },
     };
     inline for (specs) |sp| {
         try w.begin(sp[0]);
