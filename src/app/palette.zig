@@ -711,11 +711,11 @@ pub const Palette = struct {
             .stop => try app.transport(.stop),
             .record => try app.transport(.{ .record = true }),
             .toggle_loop => {
-                if (!app.loop.on and app.loop.end <= app.loop.start) {
-                    app.loop.start = 0;
-                    app.loop.end = core.time.bars(4, app.project.beats_per_bar);
+                if (!app.core.loop.on and app.core.loop.end <= app.core.loop.start) {
+                    app.core.loop.start = 0;
+                    app.core.loop.end = core.time.bars(4, app.project.beats_per_bar);
                 }
-                try app.transport(.{ .loop = .{ .on = !app.loop.on } });
+                try app.transport(.{ .loop = .{ .on = !app.core.loop.on } });
             },
             .undo => _ = try app.undo(),
             .redo => _ = try app.redo(),
@@ -743,7 +743,7 @@ pub const Palette = struct {
                 try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = @import("engine").engine.projectEnd(&app.project) }, .path = out } });
             },
             .reveal_logs => try app.revealLogs(),
-            .auto_record => try app.autoRecord(!app.rec.armed, if (app.rec.mode == .latch) .latch else .touch),
+            .auto_record => try app.autoRecord(!app.core.rec.armed, if (app.core.rec.mode == .latch) .latch else .touch),
             .open_path => try app.startUiLong(.{ .open = try p.needPath(text) }),
             .open_als => try app.startUiLong(.{ .open_als = .{ .path = try p.needPath(text) } }),
             .export_als => {

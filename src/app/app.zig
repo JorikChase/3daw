@@ -25,11 +25,12 @@ const sounds = @import("sounds");
 pub const collab = @import("collab");
 pub const sanitize = @import("sanitize.zig");
 pub const plugin_ctl = @import("plugin_ctl.zig");
-const eq_ctl = @import("eq_ctl.zig");
+pub const appcore = @import("appcore");
+const eq_ctl = appcore.eq_ctl;
 pub const log = @import("log.zig");
 pub const netdiag = @import("netdiag.zig");
 pub const panels = @import("panels.zig");
-pub const autorec = @import("autorec.zig");
+pub const autorec = appcore.autorec;
 pub const build_id: []const u8 = @import("app_build").build_id;
 pub const plugins = @import("plugins");
 pub const ui = @import("ui");
@@ -114,19 +115,8 @@ pub const App = struct {
     sample_n: usize = 0,
     samples_folder: ?[]const u8 = null,
     panels_dir: ?[]const u8 = null,
-    /// M3 automation recording (touch/latch).
-    rec: autorec.Recorder = .{},
-    live_params: std.ArrayList(ui.types.ParamValue) = .empty,
-    live_mods: std.ArrayList(ui.types.ModValue) = .empty,
-    /// M5 FX: gain-reduction meters for the device panel.
-    fx_gr: std.ArrayList(ui.types.FxGr) = .empty,
     // ---- Reverb: panel data and per-device analysis state
-    reverb_views: std.ArrayList(ui.types.ReverbView) = .empty,
-    reverb_state: std.ArrayList(struct { dev: core.Id, st: dsp.reverb.ViewState }) = .empty,
     // ---- D79 analysis devices: panel data, per-device analysis state (heap), last frame time
-    analysis_views: std.ArrayList(ui.types.AnalysisView) = .empty,
-    analysis_state: std.ArrayList(struct { dev: core.Id, st: *dsp.analysis.State }) = .empty,
-    analysis_ns: i96 = 0,
     /// Plugin editor gestures in progress (begin seen, no end yet).
     gestures: std.ArrayList(core.project.ParamAddr) = .empty,
     /// Device whose editor is docked in the UI's editor area (D54), its host view and rect.
@@ -161,8 +151,6 @@ pub const App = struct {
     ui_peers: std.ArrayList(ui.types.Peer) = .empty,
     // ---- plugins (WS-P)
     plugs: plugin_ctl.PluginCtl = undefined,
-    /// EQ v2: analyzer frames, curves, solo, MCP eq_* tools.
-    eqc: eq_ctl.EqCtl = undefined,
     live_loader: plugin_ctl.PluginCtl.Loader = undefined,
     off_loader: plugin_ctl.PluginCtl.Loader = undefined,
     /// Status-line message (also in MCP status_get) and its severity for the UI.
@@ -180,17 +168,15 @@ pub const App = struct {
     /// M4: CoreMIDI input (opened with the audio device), polled for new sources now and then.
     midi_in: ?*engine.coremidi.Input = null,
     midi_refresh_frame: u32 = 0,
-    midi_takes: u32 = 0,
-    loop: engine.render.Loop = .{},
     meters: [engine.engine.max_tracks]mcp.Meter = undefined,
-    /// D75 Session view: capture to the arrangement, recording into a slot.
-    sess: session_ctl.State = .{},
     /// Takes that failed to commit (reported in the log; counted for tests).
     take_errors: u64 = 0,
+    /// The shared app core (src/appcore): request handling, status, automation recording,
+    /// takes, session, EQ controller. Points at this App's project, history, media and engine.
+    core: appcore.Core = undefined,
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
     win: ?*ui.Window = null,
     summaries: Summaries,
-    ui_meters: std.ArrayList(ui.Meter) = .empty,
     /// Every media of the project has its summary (set each uiStep; readable from any thread).
     summaries_ready: std.atomic.Value(bool) = .init(false),
 
@@ -212,7 +198,7 @@ pub const App = struct {
         app.plugs = try plugin_ctl.PluginCtl.init(gpa, io, opt.plugins);
         app.plugs.folder = app.folder;
         app.plugs.engine = e;
-        app.eqc = .{ .gpa = gpa, .eng = e, .io = io };
+        app.core = appcore.Core.init(gpa, io, &app.project, &app.history, &app.media, e, app.coreHost());
         app.live_loader = .{ .ctl = &app.plugs, .offline = false };
         app.off_loader = .{ .ctl = &app.plugs, .offline = true };
         e.setPluginLoader(app.live_loader.loader());
@@ -259,14 +245,6 @@ pub const App = struct {
         app.ui_peers.deinit(gpa);
         app.media_logged.deinit(gpa);
         app.gestures.deinit(gpa);
-        app.live_params.deinit(gpa);
-        app.live_mods.deinit(gpa);
-        app.fx_gr.deinit(gpa);
-        app.reverb_views.deinit(gpa);
-        app.reverb_state.deinit(gpa);
-        app.analysis_views.deinit(gpa);
-        for (app.analysis_state.items) |x| gpa.destroy(x.st);
-        app.analysis_state.deinit(gpa);
         app.applied_states.deinit(gpa);
         app.sounds.deinit();
         app.closeSampleSources();
@@ -274,13 +252,11 @@ pub const App = struct {
         app.pal.deinit();
         app.undockEditor();
         if (app.win) |w| w.deinit();
-        app.ui_meters.deinit(gpa);
-        app.sess.deinit(gpa);
         app.summaries.deinit(); // joins builds reading MediaStore buffers
         app.engine.destroy(); // before any MediaStore (and frees plugin instances)
         if (app.midi_in) |m| m.destroy(); // after the engine: the audio thread reads its ring
         app.plugs.deinit(); // clean exit: crash markers cleared
-        app.eqc.deinit();
+        app.core.deinit(); // after the engine: the EQ controller reads its boxes
         app.history.deinit(gpa);
         app.drag_store.deinit(gpa);
         app.project.deinit(gpa);
@@ -325,10 +301,8 @@ pub const App = struct {
         app.pollSounds();
         app.pollShared();
         app.pollPlugins();
-        app.pollRecord();
-        app.pollRecorded();
-        app.pollMidiRecorded();
-        session_ctl.poll(app);
+        app.pollMidiIn();
+        app.core.poll();
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
     }
@@ -360,29 +334,6 @@ pub const App = struct {
         try app.syncEngine();
     }
 
-    /// M4: finished MIDI takes → one MIDI clip with its notes per take, one undo step each.
-    pub fn pollMidiRecorded(app: *App) void {
-        app.midi_refresh_frame +%= 1;
-        if (app.midi_refresh_frame % 240 == 0) if (app.midi_in) |m| m.refresh(); // ~2 s
-        const takes = app.engine.drainMidiTakes(app.gpa) catch return;
-        defer {
-            for (takes) |*t| t.deinit(app.gpa);
-            app.gpa.free(takes);
-        }
-        for (takes) |t| {
-            if (session_ctl.slotMidiTake(app, t)) continue;
-            app.midi_takes +%= 1;
-            const group = 0x4D49_4449_0000_0000 | @as(u64, app.midi_takes); // "MIDI" + take number
-            const c = app.applyGrouped(.{ .add_midi_clip = .{ .track = t.track, .start = t.start, .length = t.end - t.start, .name = core.Name.from("Recorded") } }, group, false) catch |e| {
-                std.log.err("recorded MIDI take not added: {t}", .{e});
-                continue;
-            };
-            for (t.notes) |n| _ = app.applyGrouped(.{ .add_note = .{ .clip = c.created, .tick = n.tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group, false) catch {};
-            app.syncEngine() catch {};
-            app.say("Recorded {d} note(s)", .{t.notes.len});
-        }
-    }
-
     /// Several commands as one undo step (same `key`); in a shared session each is its own op.
     /// `sync` false defers the engine publish (call `syncEngine` after the last one).
     pub fn applyGrouped(app: *App, c: core.Command, group: u64, sync: bool) !core.project.Applied {
@@ -395,57 +346,6 @@ pub const App = struct {
         const r = try app.history.do(app.gpa, &app.project, c, group);
         if (sync) try app.syncEngine();
         return r;
-    }
-
-    /// Finished takes → media table + store → `add_clip` through History (undoable).
-    pub fn pollRecorded(app: *App) void {
-        const takes = app.engine.drainRecorded(app.gpa) catch return;
-        defer app.gpa.free(takes);
-        for (takes) |*t| {
-            var cmd = t.commit(app.gpa, &app.project, app.media) catch |e| {
-                std.log.err("recorded take for track {d} could not be registered: {t}", .{ t.track, e });
-                t.deinit(app.gpa);
-                app.take_errors += 1;
-                continue;
-            };
-            // D75: a take recorded into a session slot becomes that slot's clip
-            const to_slot = session_ctl.slotTake(app, &cmd);
-            // Loop recording (D69/D75): a take that ran past the loop end becomes one clip per
-            // pass, earlier passes on take lanes, the last on the main playlist.
-            if (!to_slot and app.loop.on and app.loop.end > app.loop.start) {
-                const ac = cmd.add_clip;
-                if (ac.start < app.loop.end and ac.start + ac.length > app.loop.end)
-                    cmd = .{ .add_loop_takes = .{ .track = ac.track, .media = ac.media, .start = ac.start, .length = ac.length, .loop_start = app.loop.start, .loop_end = app.loop.end, .name = ac.name } };
-            }
-            if (app.session != null) {
-                // peers get the take by hash
-                const mref = switch (cmd) {
-                    .add_loop_takes => &cmd.add_loop_takes.media,
-                    .add_session_clip => &cmd.add_session_clip.media,
-                    else => &cmd.add_clip.media,
-                };
-                mref.* = app.shareMedia(mref.*) catch |e| {
-                    std.log.err("recorded take not shared: {t}", .{e});
-                    app.take_errors += 1;
-                    continue;
-                };
-                const r = app.applyCommand(cmd) catch |e| {
-                    std.log.err("recorded take clip not added: {t}", .{e});
-                    app.take_errors += 1;
-                    continue;
-                };
-                if (to_slot) session_ctl.launchRecorded(app, cmd.add_session_clip.track, r.created);
-                continue;
-            }
-            const r = app.history.do(app.gpa, &app.project, cmd, 0) catch |e| {
-                // e.g. the track was removed while recording: media stays registered.
-                std.log.err("recorded take clip not added: {t}", .{e});
-                app.take_errors += 1;
-                continue;
-            };
-            if (to_slot) session_ctl.launchRecorded(app, cmd.add_session_clip.track, r.created);
-        }
-        if (takes.len > 0) app.forcePublish() catch |e| std.log.err("engine publish failed: {t}", .{e});
     }
 
     // ------------------------------------------------------------ mcp.Host methods
@@ -473,33 +373,16 @@ pub const App = struct {
         return r;
     }
 
-    /// ⌘G: a new group track where `track` is (same parent), with `track` inside it.
-    pub fn groupTrack(app: *App, track: core.Id) !void {
-        const i = app.project.trackIndex(track) orelse return error.NotFound;
-        const t = app.project.tracks.items[i];
-        if (t.role == .ret) return error.BadValue;
-        const mk: u64 = 0x4d34_0000_0000_0000 | (app.project.revision & 0xffff_ffff);
-        const g = (try app.applyStep(.{ .add_track = .{ .name = core.Name.from("Group"), .color = t.color, .index = @intCast(i) } }, mk)).created;
-        _ = try app.applyStep(.{ .set_track_role = .{ .track = g, .role = .group } }, mk);
-        if (t.parent != core.project.none) _ = try app.applyStep(.{ .set_track_parent = .{ .track = g, .parent = t.parent } }, mk);
-        _ = try app.applyStep(.{ .set_track_parent = .{ .track = track, .parent = g } }, mk);
-    }
-
-    /// A new return track ("A Return", "B Return", …) at the bottom.
-    pub fn addReturn(app: *App) !void {
-        var n: u8 = 0;
-        for (app.project.tracks.items) |t| n += @intFromBool(t.role == .ret);
-        var nb: [16]u8 = undefined;
-        const name = std.fmt.bufPrint(&nb, "{c} Return", .{@as(u8, 'A') + @min(n, 25)}) catch "Return";
-        const mk: u64 = 0x4d35_0000_0000_0000 | (app.project.revision & 0xffff_ffff);
-        const r = (try app.applyStep(.{ .add_track = .{ .name = core.Name.from(name), .color = 0x6f7f8f } }, mk)).created;
-        _ = try app.applyStep(.{ .set_track_role = .{ .track = r, .role = .ret } }, mk);
-    }
     // ---- end M4 mixer
 
     /// Apply a command from the UI with a coalesce key (one undo step per drag).
     pub fn applyCoalesced(app: *App, c: core.Command, coalesce: u64) !core.project.Applied {
-        if (app.rec.armed and coalesce != 0) app.recordEdit(c, coalesce);
+        if (app.core.rec.armed and coalesce != 0) app.core.recordEdit(c, coalesce);
+        return app.applyEdit(c, coalesce);
+    }
+
+    /// `applyCoalesced` without automation recording (the core records UI edits itself).
+    fn applyEdit(app: *App, c: core.Command, coalesce: u64) !core.project.Applied {
         if (app.session) |s| {
             if (coalesce == 0) return app.applyCommand(c);
             if (app.shared_drag) |d| if (d.key != coalesce) app.releaseDrag();
@@ -539,39 +422,11 @@ pub const App = struct {
             try app.refreshShared(true);
             return ok;
         }
-        // Media is append-only and outside undo: carry entries the snapshot lacks forward.
-        var media = try app.project.media.clone(app.gpa);
-        defer media.deinit(app.gpa);
-        const ok = switch (dir) {
-            .undo => try app.history.undo(app.gpa, &app.project),
-            .redo => try app.history.redo(app.gpa, &app.project),
-        };
-        if (ok and app.project.media.items.len < media.items.len)
-            try app.project.media.appendSlice(app.gpa, media.items[app.project.media.items.len..]);
-        try app.syncEngine();
-        return ok;
+        return app.core.localHistoryStep(dir == .redo);
     }
 
     pub fn projectJson(app: *App, s: *Stringify) !void {
         try mcp.writeProjectJson(s, &app.project);
-    }
-
-    pub fn transport(app: *App, t: mcp.Transport) !void {
-        const e = app.engine;
-        switch (t) {
-            .play => try e.transport(.play),
-            .stop => try e.transport(.stop),
-            .locate => |tick| try e.transport(.{ .locate = tick }),
-            .record => |on| try e.transport(if (on) .record else .stop),
-            .loop => |l| {
-                app.loop.on = l.on;
-                if (l.start) |s| app.loop.start = s;
-                if (l.end) |x| app.loop.end = x;
-                if (app.loop.on and app.loop.end <= app.loop.start) return error.BadValue;
-                try e.transport(.{ .set_loop = app.loop });
-            },
-            .clip_launch, .track_stop, .scene_launch, .session_stop_all, .back_to_arrangement, .session_capture, .slot_record => try session_ctl.transport(app, t),
-        }
     }
 
     pub fn status(app: *App) mcp.Status {
@@ -582,11 +437,11 @@ pub const App = struct {
             .playhead = s.playhead,
             .playing = s.playing,
             .recording = s.recording,
-            .loop_on = app.loop.on,
-            .loop_start = app.loop.start,
-            .loop_end = app.loop.end,
+            .loop_on = app.core.loop.on,
+            .loop_start = app.core.loop.start,
+            .loop_end = app.core.loop.end,
             .meters = app.meters[0..tm.len],
-            .auto_record = app.rec.armed,
+            .auto_record = app.core.rec.armed,
             .job = if (app.long) |l| .{ .kind = l.job.kindName(), .progress = l.fraction(), .queued = @intCast(app.long_queue.items.len) } else null,
             .message = if (app.msg_len > 0) app.msg_buf[0..app.msg_len] else null,
             .build_id = build_id,
@@ -660,14 +515,14 @@ pub const App = struct {
         app.project = p;
         app.history.deinit(gpa);
         app.history = .{};
-        app.loop = .{};
+        app.core.loop = .{};
         // MediaIds restart in the new project: drop summaries keyed by the old ids (joins
         // builds still reading the old store).
         app.summaries.reset();
         if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity();
         // ids restart in the new project: drop view state keyed by the old ones (UX audit F11)
         if (app.win) |w| if (@hasField(ui.Window, "view")) w.view.forgetProject();
-        app.engine.transport(.{ .set_loop = app.loop }) catch {};
+        app.engine.transport(.{ .set_loop = app.core.loop }) catch {};
         app.syncPanels();
         // From here the swap is done and must not fail. If the publish fails, the old graph keeps
         // playing, so the old store is kept until exit.
@@ -1032,38 +887,6 @@ pub const App = struct {
 
     // ------------------------------------------------------------ automation recording (M3)
 
-    /// mcp.Host `automation_record`.
-    pub fn autoRecord(app: *App, on: bool, mode: mcp.RecordMode) !void {
-        app.finishGesture();
-        app.rec.reset();
-        app.rec.armed = on;
-        app.rec.mode = if (mode == .latch) .latch else .touch;
-        if (on) app.say("Automation record on ({s})", .{@tagName(mode)}) else app.say("Automation record off", .{});
-    }
-
-    /// A UI drag edit while recording: points for the parameters it changes.
-    fn recordEdit(app: *App, c: core.Command, gkey: u64) void {
-        var buf: [8]autorec.Touch = undefined;
-        const ts = autorec.touches(&app.project, c, &buf);
-        if (ts.len == 0) return;
-        for (ts) |t| app.touchParam(t.addr, t.value, gkey);
-    }
-
-    /// One touched value (UI drag or a plugin editor's ParamTouch): writes a thinned point while
-    /// playing; a new `gkey` starts a new gesture (and ends the previous one).
-    pub fn touchParam(app: *App, addr: core.project.ParamAddr, value: f32, gkey: u64) void {
-        if (!app.rec.armed) return;
-        if (app.rec.key != gkey) {
-            app.finishGesture();
-            app.rec.n_live = 0;
-            app.rec.latched = false;
-            app.rec.key = gkey;
-        }
-        app.rec.last_ns = Io.Timestamp.now(app.io, .awake).nanoseconds;
-        const live = app.rec.track(addr, value) orelse return;
-        app.writePoint(live, false);
-    }
-
     /// An edit from a plugin's own editor (WS-P `drainTouches`): a begin…end gesture records
     /// (touch/latch) like a knob drag; a change outside a gesture is the plugin changing itself
     /// (preset, linked params): the panel shows it on the next query, nothing is recorded.
@@ -1087,244 +910,6 @@ pub const App = struct {
     }
 
     // ---- M3 display: live values, parameter names/text
-
-    /// Normalised current project value of a built-in param (plugins: their own value).
-    fn baseOf(app: *App, addr: core.project.ParamAddr) ?f32 {
-        const A = engine.automation;
-        const P = core.project;
-        if (app.project.findTrack(addr.owner)) |t| return switch (addr.param) {
-            P.params.track_gain => A.fromReal(.gain_db, t.gain_db),
-            P.params.track_pan => A.fromReal(.pan, t.pan),
-            else => null,
-        };
-        const loc = app.project.findDevice(addr.owner) orelse return null;
-        const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
-        return switch (d.kind) {
-            .eq => blk: {
-                const b = d.eq[@min(addr.param / 8, P.eq_bands - 1)];
-                const f = A.eqField(addr.param);
-                break :blk A.fromReal(f, switch (f) {
-                    .eq_on => @as(f32, if (b.on) 1 else 0),
-                    .eq_freq => b.freq_hz,
-                    .eq_gain => b.gain_db,
-                    else => b.q,
-                });
-            },
-            .shaper => if (addr.param == P.params.shaper_phase) d.shape.phase else d.shape.depth,
-            .plugin => blk: {
-                const inst = app.engine.pluginInstance(d.id) orelse break :blk null;
-                var arena = std.heap.ArenaAllocator.init(app.gpa);
-                defer arena.deinit();
-                const ps = inst.params(arena.allocator()) catch break :blk null;
-                for (ps) |pp| if (pp.id == addr.param) break :blk @floatCast(pp.value);
-                break :blk null;
-            },
-            // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
-                const ss = core.fx.specs(P.fxKind(d.kind).?);
-                if (addr.param >= ss.len) break :blk null;
-                break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
-            },
-        };
-    }
-
-    /// `ui.Status.param_values`: every automated or modulated param at the playhead.
-    fn liveParams(app: *App) []const ui.types.ParamValue {
-        app.live_params.clearRetainingCapacity();
-        const x = app.engine.snapshot().playhead_sample;
-        for (app.project.tracks.items) |t| {
-            for (t.auto_lanes.items) |l| app.addLive(l.addr, x);
-            for (t.routes.items) |r| app.addLive(r.addr, x);
-        }
-        return app.live_params.items;
-    }
-
-    fn addLive(app: *App, addr: core.project.ParamAddr, x: i64) void {
-        for (app.live_params.items) |v| if (v.addr.eql(addr)) return;
-        const base = app.baseOf(addr) orelse return;
-        const lv = engine.automation.liveValue(&app.project, addr, base, x, app.engine.sample_rate);
-        app.live_params.append(app.gpa, .{ .addr = addr, .base = lv.base, .value = lv.value }) catch {};
-    }
-
-    fn liveMods(app: *App) []const ui.types.ModValue {
-        app.live_mods.clearRetainingCapacity();
-        const s = app.engine.snapshot();
-        const x = s.playhead_sample;
-        for (app.project.tracks.items) |t| for (t.modulators.items) |*m| {
-            // Envelope followers depend on the rendered signal: only the audio thread knows them.
-            const v = if (m.kind == .envelope_follower)
-                (if (m.on) s.modValue(m.id) orelse 0 else 0)
-            else
-                engine.automation.modulatorAt(m, x, app.project.tempo_bpm, app.engine.sample_rate, app.project.beats_per_bar);
-            app.live_mods.append(app.gpa, .{ .modulator = m.id, .value = v }) catch {};
-        };
-        return app.live_mods.items;
-    }
-
-    /// M5 FX: gain reduction of every dynamics device (boxes live in the engine's pool on this
-    /// thread; the audio thread writes the meters atomically).
-    fn fxGr(app: *App) []const ui.types.FxGr {
-        app.fx_gr.clearRetainingCapacity();
-        for (app.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
-            // M5 pitch: a tune device's three slots carry detected Hz, corrected Hz, target note
-            .compressor, .limiter, .multiband, .tune, .reverb => if (app.engine.slots.fxs.find(d.id)) |b| {
-                app.fx_gr.append(app.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
-            },
-            else => {},
-        };
-        return app.fx_gr.items;
-    }
-
-    /// ---- Reverb: curves and the live wet spectrum of every reverb device (UI thread; the audio
-    /// thread fills the scope lock-free).
-    fn reverbViews(app: *App) []const ui.types.ReverbView {
-        comptime std.debug.assert(ui.types.reverb_bins == dsp.reverb.view_bins);
-        app.reverb_views.clearRetainingCapacity();
-        const fs = app.engine.sample_rate;
-        for (app.project.tracks.items) |t| for (t.devices.items) |d| {
-            if (d.kind != .reverb) continue;
-            const prm = dsp.reverb.paramsOf(&d.fx, app.project.tempo_bpm, app.project.beats_per_bar, fs);
-            var rv: ui.types.ReverbView = .{ .dev = d.id };
-            dsp.reverb.viewCurves(&prm, fs, &rv.decay_eq, &rv.decay_eff, &rv.post_db);
-            rv.t60_1k = @floatCast(dsp.reverb.decayTime(&prm, 1000));
-            if (app.engine.slots.fxs.find(d.id)) |b| switch (b.st) {
-                .reverb => |z| {
-                    const st = blk: {
-                        for (app.reverb_state.items) |*x| if (x.dev == d.id) break :blk &x.st;
-                        app.reverb_state.append(app.gpa, .{ .dev = d.id, .st = .{} }) catch break :blk null;
-                        break :blk &app.reverb_state.items[app.reverb_state.items.len - 1].st;
-                    };
-                    if (st) |s| {
-                        dsp.reverb.analyze(&z.scope, fs, &prm, s);
-                        rv.spec_db = s.spec_db;
-                        rv.trail_db = s.trail_db;
-                        rv.live = true;
-                    }
-                },
-                else => {},
-            };
-            app.reverb_views.append(app.gpa, rv) catch {};
-        };
-        return app.reverb_views.items;
-    }
-
-    /// D79: scope points, correlation, spectrum (+ spectrogram rows), loudness and width of every
-    /// analysis device, from each device's pass-through tap (UI thread; the audio thread only
-    /// writes the tap). Histories live in `analysis_state`; views point into them.
-    pub fn analysisViews(app: *App) []const ui.types.AnalysisView {
-        comptime {
-            std.debug.assert(ui.types.analysis_bins == dsp.analysis.bins);
-            std.debug.assert(ui.types.analysis_pts == dsp.analysis.scope_pts);
-            std.debug.assert(ui.types.analysis_rows == dsp.analysis.spectro_rows);
-            std.debug.assert(ui.types.analysis_hist == dsp.analysis.hist_len);
-        }
-        app.analysis_views.clearRetainingCapacity();
-        const now = Io.Timestamp.now(app.io, .awake).nanoseconds;
-        const dt: f32 = if (app.analysis_ns == 0) 1.0 / 60.0 else std.math.clamp(@as(f32, @floatFromInt(now - app.analysis_ns)) * 1e-9, 0.001, 0.5);
-        app.analysis_ns = now;
-        const fs: f32 = @floatCast(app.engine.sample_rate);
-        for (app.project.tracks.items) |t| for (t.devices.items) |d| {
-            const kind = dsp.analysis.kindOf(d.kind) orelse continue;
-            var av: ui.types.AnalysisView = .{ .dev = d.id };
-            const box = app.engine.slots.fxs.find(d.id) orelse {
-                app.analysis_views.append(app.gpa, av) catch {};
-                continue;
-            };
-            const tap: *const dsp.analysis.Tap = switch (box.st) {
-                .tap => |z| z,
-                else => continue,
-            };
-            const st = blk: {
-                for (app.analysis_state.items) |x| if (x.dev == d.id) break :blk x.st;
-                const z = app.gpa.create(dsp.analysis.State) catch continue;
-                z.* = .{};
-                app.analysis_state.append(app.gpa, .{ .dev = d.id, .st = z }) catch {
-                    app.gpa.destroy(z);
-                    continue;
-                };
-                break :blk z;
-            };
-            var fr: dsp.analysis.Frame = undefined;
-            fr = .{};
-            dsp.analysis.analyze(tap, kind, fs, dsp.analysis.paramsOf(kind, &d.fx), dt, st, &fr);
-            dsp.analysis.fill(ui.types.AnalysisView, &av, &fr, st);
-            app.analysis_views.append(app.gpa, av) catch {};
-        };
-        return app.analysis_views.items;
-    }
-
-    fn describeParam(ctx: ?*anyopaque, addr: core.project.ParamAddr) ?ui.types.ParamDesc {
-        const app: *App = @ptrCast(@alignCast(ctx.?));
-        const P = core.project;
-        if (app.project.findTrack(addr.owner) != null) return switch (addr.param) {
-            P.params.track_gain => .{ .name = "Gain", .unit = "dB", .default = engine.automation.fromReal(.gain_db, 0) },
-            P.params.track_pan => .{ .name = "Pan", .default = 0.5 },
-            else => null,
-        };
-        const loc = app.project.findDevice(addr.owner) orelse return null;
-        const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
-        return switch (d.kind) {
-            .eq => switch (addr.param % 8) {
-                P.params.eq_on => .{ .name = "Band on", .steps = 1 },
-                P.params.eq_freq => .{ .name = "Frequency", .unit = "Hz" },
-                P.params.eq_gain => .{ .name = "Gain", .unit = "dB", .default = 0.5 },
-                else => .{ .name = "Q" },
-            },
-            .shaper => .{ .name = if (addr.param == P.params.shaper_phase) "Phase" else "Depth", .default = if (addr.param == P.params.shaper_phase) 0 else 1 },
-            .plugin => blk: {
-                const inst = app.engine.pluginInstance(d.id) orelse break :blk null;
-                const ps = inst.params(app.plugs.params_arena.allocator()) catch break :blk null;
-                for (ps) |pp| if (pp.id == addr.param) break :blk .{ .name = pp.name, .steps = pp.steps, .default = @floatCast(pp.default) };
-                break :blk null;
-            },
-            // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
-                const ss = core.fx.specs(P.fxKind(d.kind).?);
-                if (addr.param >= ss.len) break :blk null;
-                const sp = ss[addr.param];
-                const steps: u32 = switch (sp.scale) {
-                    .choice => @intCast(sp.choices.len - 1),
-                    .toggle => 1,
-                    else => 0,
-                };
-                break :blk .{ .name = sp.name, .unit = sp.unit, .steps = steps, .default = core.fx.toNorm(sp, sp.def) };
-            },
-        };
-    }
-
-    fn formatParam(ctx: ?*anyopaque, addr: core.project.ParamAddr, value: f32, buf: []u8) []const u8 {
-        const app: *App = @ptrCast(@alignCast(ctx.?));
-        const A = engine.automation;
-        const P = core.project;
-        if (app.project.findTrack(addr.owner) != null) {
-            return switch (addr.param) {
-                P.params.track_gain => if (value <= 0) "-inf dB" else std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.gain_db, value)}) catch "",
-                else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.pan, value)}) catch "",
-            };
-        }
-        const loc = app.project.findDevice(addr.owner) orelse return "";
-        const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
-        return switch (d.kind) {
-            .eq => switch (A.eqField(addr.param)) {
-                .eq_on => if (value >= 0.5) "on" else "off",
-                .eq_freq => std.fmt.bufPrint(buf, "{d:.0} Hz", .{A.toReal(.eq_freq, value)}) catch "",
-                .eq_gain => std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.eq_gain, value)}) catch "",
-                else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.eq_q, value)}) catch "",
-            },
-            .shaper => std.fmt.bufPrint(buf, "{d:.0} %", .{value * 100}) catch "",
-            .plugin => blk: {
-                const inst = app.engine.pluginInstance(d.id) orelse break :blk "";
-                break :blk inst.valueToText(addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "");
-            },
-            // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
-                const k = P.fxKind(d.kind).?;
-                const ss = core.fx.specs(k);
-                if (addr.param >= ss.len) break :blk "";
-                break :blk core.fx.format(k, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
-            },
-        };
-    }
 
     // ---- docked plugin editors (D54)
     //
@@ -1387,69 +972,6 @@ pub const App = struct {
         app.docked = null;
     }
 
-    /// WS-P ParamTouch (plugin editors): begin/change/end with the plugin's normalised value.
-    pub fn paramTouch(app: *App, addr: core.project.ParamAddr, value: f32, gesture: enum { begin, change, end }) void {
-        const gkey = std.hash.Wyhash.hash(0xA070, std.mem.asBytes(&addr)) | 1;
-        switch (gesture) {
-            .begin, .change => app.touchParam(addr, value, gkey),
-            .end => {
-                app.touchParam(addr, value, gkey);
-                app.finishGesture();
-                if (app.rec.mode == .touch) app.rec.reset();
-            },
-        }
-    }
-
-    fn writePoint(app: *App, live: *autorec.Recorder.Live, force: bool) void {
-        const st = app.engine.snapshot();
-        if (!st.playing) return;
-        const min_gap: i64 = @intFromFloat(app.engine.sample_rate * 0.01); // ≤ 1 point / 10 ms
-        if (!force and live.last_x != std.math.minInt(i64) and st.playhead_sample - live.last_x < min_gap) return;
-        if (force and live.written == live.value) return;
-        const gkey = app.rec.key;
-        const lane = autorec.laneOf(&app.project, live.addr) orelse blk: {
-            const tr = autorec.ownerTrack(&app.project, live.addr) orelse return;
-            const r = app.applyKeyed(.{ .add_auto_lane = .{ .track = tr, .addr = live.addr } }, gkey) catch return;
-            break :blk r.created;
-        };
-        _ = app.applyKeyed(.{ .add_auto_point = .{ .lane = lane, .tick = @max(st.playhead, 0), .value = std.math.clamp(live.value, 0, 1) } }, gkey) catch return;
-        live.last_x = st.playhead_sample;
-        live.written = live.value;
-    }
-
-    /// Recording writes: one undo step per gesture gkey (local History); shared: committed per point.
-    fn applyKeyed(app: *App, c: core.Command, gkey: u64) !core.project.Applied {
-        if (app.session) |sess| {
-            const r = try sess.apply(c, app.userId());
-            try app.refreshShared(true);
-            return r;
-        }
-        const r = try app.history.do(app.gpa, &app.project, c, gkey);
-        try app.syncEngine();
-        return r;
-    }
-
-    /// Gesture over: the final value always lands (unless it was just written).
-    fn finishGesture(app: *App) void {
-        for (app.rec.live[0..app.rec.n_live]) |*l| app.writePoint(l, true);
-    }
-
-    /// Per frame: end gestures after 150 ms of silence; latch keeps writing while playing.
-    fn pollRecord(app: *App) void {
-        if (!app.rec.armed or app.rec.n_live == 0) return;
-        const playing = app.engine.snapshot().playing;
-        if (!playing) {
-            app.rec.reset();
-            return;
-        }
-        const now = Io.Timestamp.now(app.io, .awake).nanoseconds;
-        if (!app.rec.latched and now - app.rec.last_ns > 150 * std.time.ns_per_ms) {
-            app.finishGesture();
-            if (app.rec.mode == .latch) app.rec.latched = true else app.rec.reset();
-        }
-        if (app.rec.latched) for (app.rec.live[0..app.rec.n_live]) |*l| app.writePoint(l, false);
-    }
-
     // ------------------------------------------------------------ EQ v2 (D61)
 
     /// mcp.Host `eq_add_band` / `eq_remove_band` / `eq_solo` / `eq_analyzer`.
@@ -1494,7 +1016,7 @@ pub const App = struct {
             },
             .solo => |x| {
                 if (x.band) |b| if (b >= P.eq_bands) return error.BadValue;
-                if (!app.eqc.solo(x.device, x.band)) return error.NotFound;
+                if (!app.core.eqc.solo(x.device, x.band)) return error.NotFound;
                 try s.write(.{ .ok = true, .solo = x.band });
             },
             .analyzer => |x| {
@@ -1504,7 +1026,7 @@ pub const App = struct {
                 const cols: u16 = std.math.clamp(x.cols, 8, ui.types.eq_max_cols);
                 const fr = try a.create(ui.types.EqFrame);
                 fr.* = .{};
-                const live = app.eqc.frame(x.device, &d.eq_cfg, cols, false, fr);
+                const live = app.core.eqc.frame(x.device, &d.eq_cfg, cols, false, fr);
                 const n: usize = cols;
                 const freqs = try a.alloc(f64, n);
                 const curve = try a.alloc(f64, n);
@@ -1995,13 +1517,13 @@ pub const App = struct {
             .look = wo.look,
             .assets_dir = wo.assets_dir,
             .summaries = app.summaries.provider(),
-            .response = .{ .call = eqResponse },
-            .eq_provider = app.eqc.provider(),
+            .response = .{ .call = appcore.Core.eqResponse },
+            .eq_provider = app.core.eqc.provider(),
             .palette = app.pal.provider(),
             .plugin_params = app.plugs.provider(),
-            .param_info = .{ .ctx = app, .describe = describeParam, .format = formatParam },
-            .shape_eval = .{ .call = shapeEval },
-            .shaper_scope = .{ .ctx = app, .read = shaperScope },
+            .param_info = app.core.paramInfo(),
+            .shape_eval = .{ .call = appcore.Core.shapeEval },
+            .shaper_scope = .{ .ctx = &app.core, .read = appcore.Core.shaperScope },
         });
         app.win.?.workspaces(wo.presets_dir, wo.prefs_dir);
         app.syncPanels();
@@ -2047,130 +1569,104 @@ pub const App = struct {
         }
     }
 
-    fn shaperScope(ctx: ?*anyopaque, id: core.Id, out: *[2][ui.types.shaper_scope_bins]f32) bool {
-        const app: *App = @ptrCast(@alignCast(ctx.?));
-        comptime std.debug.assert(ui.types.shaper_scope_bins == dsp.shaper.scope_bins);
-        return app.engine.shaperScope(id, out);
-    }
-
-    fn shapeEval(_: ?*anyopaque, shape: *const core.project.Shape, u: f32) f32 {
-        return @floatCast(dsp.shaper.evalCurve(shape, u));
-    }
-
-    fn eqResponse(_: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand, sample_rate: f64, freqs: []const f64, out_db: []f64) void {
-        dsp.eq.curveDb(bands, 1, sample_rate, freqs, out_db);
-    }
-
     /// One window frame: OS + injected input → requests → applied here (edits through History
     /// with the UI's coalesce keys) → engine publish. No-op without a window.
-    pub fn uiStep(app: *App) void {
-        const w = app.win orelse return;
-        app.summaries.sync(&app.project, app.media);
-        app.summaries_ready.store(app.summaries.allReady(&app.project), .release);
-        const reqs = w.frameWith(&app.project, app.uiStatus(), app.uiPresence(w));
-        for (reqs) |r| app.handleRequest(r) catch |e| {
-            // e.g. a drag clamped past a core limit: the model keeps its last valid value
-            std.log.debug("ui request {t} rejected: {t}", .{ r, e });
-        };
-        app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
-        w.saveWorkspaces(false);
+    // ------------------------------------------------------------ shared app core (src/appcore)
+    // The request switch, UI status, automation recording, takes and the Session view live in
+    // `appcore.Core`; this is the desktop side of its `Host` (collab-aware edits, plugins, the
+    // window, files, MCP) and thin wrappers kept for MCP / palette / tests.
+
+    pub fn coreHost(app: *App) appcore.Host {
+        return .{ .ctx = app, .vt = &host_vt };
     }
 
-    fn uiStatus(app: *App) ui.Status {
-        const s = app.engine.snapshot();
-        const tracks = app.project.tracks.items;
-        app.ui_meters.resize(app.gpa, tracks.len) catch app.ui_meters.clearRetainingCapacity();
-        for (app.ui_meters.items, 0..) |*m, i| {
-            m.* = .{};
-            for (s.trackMeters()) |tm| if (tm.id == tracks[i].id) {
-                m.peak = tm.peak;
-                m.sess = .{ .clip = tm.sess.clip, .queued = tm.sess.queued, .queued_stop = tm.sess.queued_stop, .phase = tm.sess.phase, .on = tm.sess.override };
-                break;
-            };
-        }
-        return .{
-            .playhead = s.playhead,
-            .playing = s.playing,
-            .recording = s.recording,
-            .loop_on = app.loop.on,
-            .loop_start = app.loop.start,
-            .loop_end = app.loop.end,
-            .meters = app.ui_meters.items,
-            .master = .{ .peak = s.master_peak },
-            .param_values = app.liveParams(),
-            .mod_values = app.liveMods(),
-            .fx_gr = app.fxGr(),
-            .reverb = app.reverbViews(),
-            .analysis = app.analysisViews(),
-            .auto_record = app.rec.armed,
-            .session_capture = app.sess.capture,
-            .slot_rec_track = if (app.sess.rec) |r| r.track else 0,
-            .slot_rec_scene = if (app.sess.rec) |r| r.scene else 0,
-            .message = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) app.connSummary() else app.message(),
-            .severity = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) .info else app.msg_severity,
-        };
-    }
+    const host_vt: appcore.Host.VTable = .{
+        .apply = hostApply,
+        .applyGrouped = hostApplyGrouped,
+        .history = hostHistory,
+        .publish = hostPublish,
+        .say = hostSay,
+        .now = hostNow,
+        .takeMedia = hostTakeMedia,
+        .takeError = hostTakeError,
+        .pluginDesc = hostPluginDesc,
+        .pluginText = hostPluginText,
+        .pluginValue = hostPluginValue,
+        .import = hostImport,
+        .paletteRun = hostPaletteRun,
+        .preview = hostPreview,
+        .plugin = hostPlugin,
+        .collab = hostCollab,
+        .copyText = hostCopyText,
+        .look = hostLook,
+        .record = hostRecord,
+    };
 
-    /// Apply one UI request (what `uiStep` does with each request; tests call it directly).
-    pub fn applyUiRequest(app: *App, r: ui.Request) !void {
-        return app.handleRequest(r);
+    fn of(ctx: *anyopaque) *App {
+        return @ptrCast(@alignCast(ctx));
     }
-
-    fn handleRequest(app: *App, r: ui.Request) !void {
-        log.crumb("ui request {t}", .{r});
+    fn hostApply(ctx: *anyopaque, c: core.Command, coalesce: u64) anyerror!core.project.Applied {
+        return of(ctx).applyEdit(c, coalesce);
+    }
+    fn hostApplyGrouped(ctx: *anyopaque, c: core.Command, group: u64, sync: bool) anyerror!core.project.Applied {
+        return of(ctx).applyGrouped(c, group, sync);
+    }
+    fn hostHistory(ctx: *anyopaque, forward: bool) anyerror!bool {
+        return of(ctx).historyStep(if (forward) .redo else .undo);
+    }
+    fn hostPublish(ctx: *anyopaque, force: bool) void {
+        const app = of(ctx);
+        (if (force) app.forcePublish() else app.syncEngine()) catch |e| std.log.err("engine publish failed: {t}", .{e});
+    }
+    fn hostSay(ctx: *anyopaque, sev: ui.types.Severity, msg: []const u8) void {
+        of(ctx).sayLevel(sev, "{s}", .{msg});
+    }
+    fn hostNow(ctx: *anyopaque) i96 {
+        return Io.Timestamp.now(of(ctx).io, .awake).nanoseconds;
+    }
+    /// Peers get a recorded take by hash.
+    fn hostTakeMedia(ctx: *anyopaque, media: *core.MediaId) anyerror!void {
+        const app = of(ctx);
+        if (app.session != null) media.* = try app.shareMedia(media.*);
+    }
+    fn hostTakeError(ctx: *anyopaque) void {
+        of(ctx).take_errors += 1;
+    }
+    fn hostPluginDesc(ctx: *anyopaque, device: core.Id, param: u32) ?ui.types.ParamDesc {
+        const app = of(ctx);
+        const inst = app.engine.pluginInstance(device) orelse return null;
+        const ps = inst.params(app.plugs.params_arena.allocator()) catch return null;
+        for (ps) |pp| if (pp.id == param) return .{ .name = pp.name, .steps = pp.steps, .default = @floatCast(pp.default) };
+        return null;
+    }
+    fn hostPluginText(ctx: *anyopaque, device: core.Id, param: u32, value: f32, buf: []u8) ?[]const u8 {
+        const inst = of(ctx).engine.pluginInstance(device) orelse return "";
+        return inst.valueToText(param, value, buf);
+    }
+    fn hostPluginValue(ctx: *anyopaque, device: core.Id, param: u32) ?f32 {
+        const app = of(ctx);
+        const inst = app.engine.pluginInstance(device) orelse return null;
+        var arena = std.heap.ArenaAllocator.init(app.gpa);
+        defer arena.deinit();
+        const ps = inst.params(arena.allocator()) catch return null;
+        for (ps) |pp| if (pp.id == param) return @floatCast(pp.value);
+        return null;
+    }
+    fn hostImport(ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void {
+        for (paths) |p| try of(ctx).importAt(p, track, at);
+    }
+    fn hostPaletteRun(ctx: *anyopaque, section: ui.types.PaletteSection, item: u64, track: ?core.Id, at: ?core.Tick) anyerror!void {
+        try of(ctx).pal.run(section, item, track, at);
+    }
+    fn hostPreview(ctx: *anyopaque, sound: ?u64) anyerror!void {
+        const app = of(ctx);
+        if (sound) |k| return app.sounds.startPreview(k, app.engine.sample_rate);
+        app.sounds.stopPreview();
+        try app.engine.previewStop();
+    }
+    fn hostPlugin(ctx: *anyopaque, r: ui.Request) anyerror!void {
+        const app = of(ctx);
         switch (r) {
-            .edit => |e| _ = try app.applyCoalesced(e.cmd, e.coalesce),
-            .audition => |a| _ = app.engine.audition(a.track, a.key, a.velocity, a.on), // M5 MIDI
-            .undo => _ = try app.undo(),
-            .redo => _ = try app.redo(),
-            .import => |i| for (i.paths) |p| try app.importAt(p, i.track, i.at),
-            .session => |sr| try session_ctl.transport(app, switch (sr) {
-                .launch => |l| .{ .clip_launch = .{ .clip = l.clip, .release = l.release } },
-                .stop_track => |t| .{ .track_stop = t },
-                .scene => |sc| .{ .scene_launch = sc },
-                .stop_all => .session_stop_all,
-                .back_to_arrangement => .back_to_arrangement,
-                .capture => |on| .{ .session_capture = on },
-                .slot_record => |x| .{ .slot_record = .{ .track = x.track, .scene = x.scene } },
-            }),
-            .transport => |t| switch (t) {
-                .play => try app.transport(.play),
-                .stop => try app.transport(.stop),
-                .record => try app.transport(.{ .record = true }),
-                .locate => |tick| try app.transport(.{ .locate = tick }),
-                .toggle_play => try app.transport(if (app.engine.snapshot().playing) .stop else .play),
-                .toggle_loop => {
-                    if (!app.loop.on and app.loop.end <= app.loop.start) {
-                        app.loop.start = 0;
-                        app.loop.end = core.time.bars(4, app.project.beats_per_bar);
-                    }
-                    try app.transport(.{ .loop = .{ .on = !app.loop.on } });
-                },
-                .set_loop => |l| try app.transport(.{ .loop = .{ .on = app.loop.on, .start = l.start, .end = l.end } }),
-            },
-            .palette_run => |x| try app.pal.run(x.section, x.key, x.track, null),
-            .palette_drop => |x| try app.pal.run(x.section, x.key, x.track, x.at),
-            .preview => |x| try app.sounds.startPreview(x.key, app.engine.sample_rate),
-
-            .preview_stop => {
-                app.sounds.stopPreview();
-                try app.engine.previewStop();
-            },
-            .copy_text => |x| if (app.win) |w| w.copyToClipboard(x.text),
-            .toggle_theme => app.toggleLook(),
-            .set_look => |x| if (app.win) |w| {
-                w.setTheme(x.id) catch |e| app.say("Theme {s}: {s}", .{ x.id, @errorName(e) });
-            },
-            // Plugins and collaboration arrive in phase B part 2.
-            .param_gesture => |x| app.paramTouch(x.addr, x.value, switch (x.gesture) {
-                .begin => .begin,
-                .change => .change,
-                .end => .end,
-            }),
-            .group_track => |x| try app.groupTrack(x.track),
-            .add_return => try app.addReturn(),
-            .eq_solo => |x| _ = app.eqc.solo(x.device, x.band),
-            .automation_record => |x| try app.autoRecord(x.on, if (app.rec.mode == .latch) .latch else .touch),
             .save_panel => |x| {
                 var arena = std.heap.ArenaAllocator.init(app.gpa);
                 defer arena.deinit();
@@ -2190,6 +1686,12 @@ pub const App = struct {
                 const inst = app.engine.pluginInstance(x.device) orelse return app.sayWarn("That plugin is not loaded", .{});
                 inst.openEditor() catch |e| app.sayWarn("{s}: no editor ({t})", .{ inst.name, e });
             },
+            else => unreachable,
+        }
+    }
+    fn hostCollab(ctx: *anyopaque, r: ui.Request) anyerror!void {
+        const app = of(ctx);
+        switch (r) {
             .share => {
                 var arena = std.heap.ArenaAllocator.init(app.gpa);
                 defer arena.deinit();
@@ -2197,7 +1699,96 @@ pub const App = struct {
             },
             .join => |j| try app.startUiLong(.{ .session_join = .{ .ticket = j.ticket } }),
             .leave_session => try app.sessionLeave(),
+            else => unreachable,
         }
+    }
+    fn hostCopyText(ctx: *anyopaque, text: []const u8) void {
+        if (of(ctx).win) |w| w.copyToClipboard(text);
+    }
+    fn hostLook(ctx: *anyopaque, id: ?[]const u8) anyerror!void {
+        const app = of(ctx);
+        const look_id = id orelse return app.toggleLook();
+        if (app.win) |w| w.setTheme(look_id) catch |e| app.say("Theme {s}: {s}", .{ look_id, @errorName(e) });
+    }
+    fn hostRecord(ctx: *anyopaque) anyerror!void {
+        try of(ctx).engine.transport(.record);
+    }
+
+    /// mcp.Host transport: play/stop/locate/record/loop here, session actions in the core.
+    pub fn transport(app: *App, t: mcp.Transport) !void {
+        const e = app.engine;
+        switch (t) {
+            .play => try e.transport(.play),
+            .stop => try e.transport(.stop),
+            .locate => |tick| try e.transport(.{ .locate = tick }),
+            .record => |on| try e.transport(if (on) .record else .stop),
+            .loop => |l| try app.core.setLoop(l.on, l.start, l.end),
+            .clip_launch, .track_stop, .scene_launch, .session_stop_all, .back_to_arrangement, .session_capture, .slot_record => try session_ctl.transport(app, t),
+        }
+    }
+
+    /// mcp.Host `automation_record`.
+    pub fn autoRecord(app: *App, on: bool, mode: mcp.RecordMode) !void {
+        app.core.autoRecord(on, if (mode == .latch) .latch else .touch);
+    }
+
+    /// WS-P ParamTouch (plugin editors): begin/change/end with the plugin's normalised value.
+    pub fn paramTouch(app: *App, addr: core.project.ParamAddr, value: f32, gesture: enum { begin, change, end }) void {
+        app.core.paramTouch(addr, value, switch (gesture) {
+            .begin => .begin,
+            .change => .change,
+            .end => .end,
+        });
+    }
+
+    pub fn groupTrack(app: *App, track: core.Id) !void {
+        return app.core.groupTrack(track);
+    }
+    pub fn addReturn(app: *App) !void {
+        return app.core.addReturn();
+    }
+
+    pub const MidiImported = appcore.Core.MidiImported;
+    pub fn importMidi(app: *App, path: []const u8, track: ?core.Id, at: core.Tick) !MidiImported {
+        return app.core.importMidi(path, track, at);
+    }
+
+    /// M4: CoreMIDI sources come and go: look for new ones now and then (~2 s).
+    fn pollMidiIn(app: *App) void {
+        app.midi_refresh_frame +%= 1;
+        if (app.midi_refresh_frame % 240 == 0) if (app.midi_in) |m| m.refresh();
+    }
+
+    pub fn analysisViews(app: *App) []const ui.types.AnalysisView {
+        return app.core.analysisViews();
+    }
+
+    fn uiStatus(app: *App) ui.Status {
+        const shared = app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s;
+        return app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
+    }
+
+    fn handleRequest(app: *App, r: ui.Request) !void {
+        log.crumb("ui request {t}", .{r});
+        return app.core.handle(r);
+    }
+
+    pub fn uiStep(app: *App) void {
+        const w = app.win orelse return;
+        app.summaries.sync(&app.project, app.media);
+        app.summaries_ready.store(app.summaries.allReady(&app.project), .release);
+        const reqs = w.frameWith(&app.project, app.uiStatus(), app.uiPresence(w));
+        for (reqs) |r| app.handleRequest(r) catch |e| {
+            // e.g. a drag clamped past a core limit: the model keeps its last valid value
+            std.log.debug("ui request {t} rejected: {t}", .{ r, e });
+        };
+        app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
+        w.saveWorkspaces(false);
+    }
+
+    /// Apply one UI request (what `uiStep` does with each request; tests call it directly).
+    pub fn applyUiRequest(app: *App, r: ui.Request) !void {
+        return app.handleRequest(r);
     }
 
     /// File drop: import, then a clip at `at` on `track` (null = a new track named after the file).
@@ -2220,11 +1811,7 @@ pub const App = struct {
     }
 
     // ---- M5 MIDI
-    pub fn isMidiPath(path: []const u8) bool {
-        return std.ascii.endsWithIgnoreCase(path, ".mid") or std.ascii.endsWithIgnoreCase(path, ".midi") or std.ascii.endsWithIgnoreCase(path, ".smf");
-    }
-
-    pub const MidiImported = io_mod.smf.Imported;
+    pub const isMidiPath = appcore.Core.isMidiPath;
 
     /// Connected CoreMIDI source names (for ⌘K / MCP), into `a`.
     pub fn midiSources(app: *App, a: std.mem.Allocator) ![]const []const u8 {
@@ -2233,36 +1820,6 @@ pub const App = struct {
         var buf: [128]u8 = undefined;
         for (out, 0..) |*o, i| o.* = try a.dupe(u8, m.sourceName(i, &buf));
         return out;
-    }
-
-    /// A Standard MIDI File → MIDI clips at `at`, one undo step. Dropped on a MIDI track with a
-    /// one-track file: a clip on that track; otherwise a new MIDI track per file track (after
-    /// `track` when given). Tempo/time signature are reported, not applied (the song keeps its own).
-    pub fn importMidi(app: *App, path: []const u8, track: ?core.Id, at: core.Tick) !MidiImported {
-        const bytes = try Io.Dir.cwd().readFileAlloc(app.io, path, app.gpa, .limited(64 << 20));
-        defer app.gpa.free(bytes);
-        var song = try io_mod.smf.parse(app.gpa, bytes);
-        defer song.deinit();
-        if (song.tracks.len == 0) return error.NoNotes;
-        const stem = std.fs.path.stem(path);
-        var target: io_mod.smf.Target = .{ .at = @max(at, 0), .name = stem };
-        if (track) |id| if (app.project.trackIndex(id)) |i| {
-            if (app.project.tracks.items[i].kind == .midi and song.tracks.len == 1) target.track = id else target.index = @intCast(i + 1);
-        };
-        app.midi_takes +%= 1;
-        const Applier = struct {
-            app: *App,
-            group: u64,
-            pub fn apply(s: @This(), c: core.Command) !core.project.Applied {
-                return s.app.applyGrouped(c, s.group, false);
-            }
-        };
-        const group = 0x4D35_4D49_0000_0000 | @as(u64, app.midi_takes); // "M5MI" + counter
-        const r = try io_mod.smf.importSong(&song, Applier{ .app = app, .group = group }, target, app.project.beats_per_bar, &io_mod.als.clip_palette);
-        try app.syncEngine();
-        if (song.tempo_changes > 0 or @abs(song.tempo_bpm - app.project.tempo_bpm) > 1e-6)
-            std.log.info("MIDI file {s}: tempo {d:.2} BPM ({d} changes) not applied; song stays at {d:.2}", .{ stem, song.tempo_bpm, song.tempo_changes, app.project.tempo_bpm });
-        return r;
     }
 
     /// The whole song's MIDI tracks (`clip` null) or one MIDI clip → a type-1 MIDI file.

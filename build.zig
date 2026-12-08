@@ -20,6 +20,7 @@ pub fn build(b: *std.Build) void {
     @import("src/fxplug/build_part.zig").add(b, &c); // D71: our devices as VST3/AU/CLAP
     @import("src/mcp/build_part.zig").add(b, &c);
     @import("src/ui/build_part.zig").add(b, &c);
+    @import("src/appcore/build_part.zig").add(b, &c); // shared desktop/web app core
     @import("src/app/build_part.zig").add(b, &c);
     @import("src/web/build_part.zig").add(b, &c);
 }
