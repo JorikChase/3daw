@@ -82,4 +82,15 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const urun = b.addRunArtifact(ut);
     urun.has_side_effects = true;
     b.step("test-app-ui", "Windowed app driven over MCP; writes docs/m1/shots/*.png (opt-in)").dependOn(&urun.step);
+
+    // Opt-in end-to-end MCP regression suite (tests/e2e, docs/testing/e2e.md): launches this
+    // build of the app in a window, drives it over MCP, writes zig-out/e2e/<stamp>/report.md.
+    // Extra arguments pass through: `zig build e2e -- --only palette,session`.
+    const e2e = b.addSystemCommand(&.{ "python3", "-I" });
+    e2e.addFileArg(b.path("tests/e2e/run.py"));
+    e2e.addArg("--exe");
+    e2e.addArtifactArg(exe);
+    if (b.args) |args| e2e.addArgs(args);
+    e2e.has_side_effects = true;
+    b.step("e2e", "End-to-end MCP suite against the real app (opt-in; needs a GUI session)").dependOn(&e2e.step);
 }
