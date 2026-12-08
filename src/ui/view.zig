@@ -177,6 +177,8 @@ pub const Target = union(enum) {
     palette,
     palette_field,
     palette_item: u32,
+    /// D79 3die orb launcher hub: hold, drag toward a ring dot, release to run it
+    palette_orb,
     palette_chip: T.PaletteScope,
     share_button,
     join_button,
@@ -524,6 +526,7 @@ const Drag = union(enum) {
     macro: struct { modulator: Id, x0: f32, v0: f32, w: f32 },
     mod_route: struct { modulator: Id, from: [2]f32 },
     palette_item: struct { idx: u32, x0: f32, y0: f32, dragging: bool },
+    palette_orb: struct { cx: f32, cy: f32, pick: ?u32 },
     // M4 (piano_ui.zig)
     midi_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
     midi_trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: Tick, last: Tick },
@@ -1359,7 +1362,7 @@ pub const View = struct {
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
             .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y, clicks),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
-            .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip => palette.pointerDown(v, target, x, y),
+            .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
@@ -1379,6 +1382,7 @@ pub const View = struct {
                 v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.py, .value = d.last[1], .gesture = .end } });
             },
             .palette_item => |d| palette.release(v, L, p, d.idx, d.dragging, x, y),
+            .palette_orb => |d| if (d.pick) |i| palette.run(v, i),
             .pr_box => piano.pointerUp(v, L, p),
             .comp => takes.pointerUp(v),
             .ruler_zoom => zoom.rulerUp(v, L, mods),
@@ -1511,6 +1515,7 @@ pub const View = struct {
             .palette_item => |*d| {
                 if (@abs(x - d.x0) + @abs(y - d.y0) > 4) d.dragging = true;
             },
+            .palette_orb => |*d| palette.orbDrag(v, d, x, y),
             .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box => piano.pointerDrag(v, L, p, x, y, mods),
             .divider, .track_resize, .dev_resize, .rack_pan => areas.pointerDrag(v, L, p, x, y),
             .ruler_zoom => zoom.rulerDrag(v, L, x, y),

@@ -171,7 +171,7 @@ fn applyPrefix(v: *View) void {
     };
 }
 
-fn run(v: *View, idx: u32) void {
+pub fn run(v: *View, idx: u32) void {
     if (idx >= v.pal.items.items.len) return;
     const it = v.pal.items.items[idx];
     if (it.section == .action and it.key >= vw.av.pal_base) { // a view-local area/workspace action
@@ -200,6 +200,12 @@ pub fn key(v: *View, p: *const core.Project, k: T.Key, mods: T.Mods) void {
             v.pal.sel = @min(n - 1, v.pal.sel + 1);
         },
         .up => v.pal.sel -|= 1,
+        // D79 3die orb launcher: ← / → walk round the ring (the top results), ⏎ runs the lit dot
+        .left, .right => if (orbShown(v) and n > 0) {
+            const ring: u32 = @min(orb_n, n);
+            const s = if (v.pal.sel < ring) v.pal.sel else 0;
+            v.pal.sel = if (k == .right) (s + 1) % ring else (s + ring - 1) % ring;
+        },
         .backspace, .delete => {
             if (v.pal.len == 0 and v.pal.scope != .all) return setScope(v, .all); // empty field: back to All
             if (mods.cmd or mods.alt) v.pal.len = 0 else {
@@ -389,7 +395,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
     {
         k.box(.{ .tag = .overlay_backdrop, .w = .grow, .h = .grow });
         defer k.end();
-        if (t.look.isDie() and t.look.die.orb and v.pal.items.items.len > 0 and L.w > t.palette_w + 2 * (orb_w + 24)) orbLauncher(v, @min(t.palette_w, L.w - 40));
+        if (orbShown(v)) orbLauncher(v, @min(t.palette_w, L.w - 40));
         k.box(.{
             .id = "palette",
             .tag = .palette,
@@ -498,6 +504,11 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
 // keyboard, MCP and drag paths are unchanged). Decoration + nodes only; the list stays primary.
 const orb_w: f32 = 220;
 const orb_n = 8;
+/// The orb launcher is drawn (3die look, results, room beside the palette).
+pub fn orbShown(v: *const View) bool {
+    const t = &v.tok;
+    return v.pal.open and t.look.isDie() and t.look.die.orb and v.pal.items.items.len > 0 and v.w > t.palette_w + 2 * (orb_w + 24);
+}
 const OrbCtx = struct { t: *const tk.Tokens, n: usize, sel: usize, labels: [orb_n][]const u8 };
 fn orbLauncher(v: *View, pal_w: f32) void {
     const t = &v.tok;
@@ -519,6 +530,19 @@ fn orbLauncher(v: *View, pal_w: f32) void {
     });
     defer k.end();
     const die = @import("die.zig");
+    // the hub: hold and drag toward a dot (MCP: ui_drag from palette.orb.hub to palette.orb.<i>)
+    k.leaf(.{
+        .id = "palette.orb.hub",
+        .tag = .palette_orb,
+        .role = "button",
+        .name = "Orb: hold and drag toward a result",
+        .actions = "[\"drag\"]",
+        .w = .fixed,
+        .wv = orb_w * 0.44,
+        .h = .fixed,
+        .hv = orb_w * 0.44,
+        .floating = .{ .offset = .{ orb_w * 0.28, orb_w * 0.28 }, .z = 22 },
+    });
     for (0..n) |i| {
         const p = die.orbDot(orb_w / 2, orb_w / 2, orb_w * 0.4, i, n);
         k.leaf(.{
@@ -565,7 +589,7 @@ fn drawOrb(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
         const ly = if (p[1] < cy - 4 and @abs(p[0] - cx) < 4) p[1] - 8 else if (p[1] > cy + 4 and @abs(p[0] - cx) < 4) p[1] + 16 else p[1] + 3;
         e.text(.micro, nb[0..lab.len], lx, ly, if (sel) t.accent else t.text_secondary, clip);
     }
-    e.text(.micro, "CLICK A DOT · ⏎ RUNS THE LIT ONE", r.x + 18, r.y + orb_w + 14, t.text_dim, clip);
+    e.text(.micro, "HOLD + DRAG TO A DOT · ←/→ · ⏎", r.x + 18, r.y + orb_w + 14, t.text_dim, clip);
 }
 
 fn itemRow(v: *View, idx: u32, off: bool) void {
@@ -633,6 +657,9 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32) void {
             v.pal.chips_visible = true;
             setScope(v, sc);
         },
+        .palette_orb => if (v.findNode(.palette_orb)) |n| { // hold the orb: drag toward a dot
+            v.drag = .{ .palette_orb = .{ .cx = n.rect.x + n.rect.w / 2, .cy = n.rect.y + n.rect.h / 2, .pick = null } };
+        },
         .palette_item => |idx| {
             v.pal.chips_visible = true;
             v.pal.sel = idx;
@@ -640,6 +667,13 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32) void {
         },
         else => {},
     }
+}
+
+/// Orb drag: the dot nearest the drag direction lights (the list selection follows), release runs it.
+pub fn orbDrag(v: *View, d: anytype, x: f32, y: f32) void {
+    const n = @min(orb_n, v.pal.items.items.len);
+    d.pick = if (@import("die.zig").orbPick(d.cx, d.cy, x, y, n, 14)) |i| @intCast(i) else null;
+    if (d.pick) |i| v.pal.sel = i;
 }
 
 /// Click = run; drag released over the arrangement = drop there (null track = new track).
