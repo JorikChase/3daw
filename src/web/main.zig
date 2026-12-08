@@ -304,6 +304,9 @@ export fn web_frame() u32 {
 fn frame() !void {
     freeRetired();
     syncSummaries();
+    // tabs, active workspace and sizes to prefs/workspaces.zon (localStorage), at most once a
+    // second, as the desktop does: a reload used to fall back to 3DAW Default (polish pass)
+    ui.view.av.autosave(&app.view, false);
     if (app.themes.poll(false)) |t| app.view.setTokens(t);
     if (app.view.theme_gen != app.theme_gen) setClear();
     const status = uiStatus();
