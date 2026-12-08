@@ -47,6 +47,20 @@ pub const AlsExported = struct {
     lines: []const []const u8 = &.{},
 };
 
+/// AAF export (A55): what went into the file and what it could not carry.
+pub const AafExported = struct {
+    tracks: usize = 0,
+    clips: usize = 0,
+    media: usize = 0,
+    fades: usize = 0,
+    clip_gain: usize = 0,
+    gain_envelopes: usize = 0,
+    markers: usize = 0,
+    missing_media: usize = 0,
+    /// One line per thing not exported or changed (allocated in the job arena).
+    lines: []const []const u8 = &.{},
+};
+
 pub const Meter = struct { track: core.Id, peak_db: [2]f32 };
 
 pub const Status = struct {
@@ -191,6 +205,8 @@ pub const Host = struct {
         midiExport: *const fn (*anyopaque, path: []const u8, clip: ?core.Id) anyerror!usize,
         /// D71: write the project as an Ableton Live set (`.als`); `arena` holds the report lines.
         alsExport: *const fn (*anyopaque, path: []const u8, arena: std.mem.Allocator) anyerror!AlsExported,
+        /// A55: write the project as an AAF (Pro Tools and other editors); `embed` = media inside.
+        aafExport: *const fn (*anyopaque, path: []const u8, embed: bool, arena: std.mem.Allocator) anyerror!AafExported,
         /// Render `range` of the current project to a WAV at `out_path` (blocking; used when the
         /// host has no `beginLong`).
         renderOffline: *const fn (*anyopaque, Range, out_path: []const u8) anyerror!void,
@@ -290,6 +306,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "exportAls")) return error.Unsupported;
                 return self(p).exportAls(path, arena);
             }
+            fn aafExport(p: *anyopaque, path: []const u8, embed: bool, arena: std.mem.Allocator) anyerror!AafExported {
+                if (!@hasDecl(T, "exportAaf")) return error.Unsupported;
+                return self(p).exportAaf(path, embed, arena);
+            }
             fn renderOffline(p: *anyopaque, r: Range, out: []const u8) anyerror!void {
                 if (!@hasDecl(T, "renderOffline")) return error.Unsupported;
                 return self(p).renderOffline(r, out);
@@ -386,6 +406,7 @@ pub const Host = struct {
                 .midiImport = midiImport,
                 .midiExport = midiExport,
                 .alsExport = alsExport,
+                .aafExport = aafExport,
                 .renderOffline = renderOffline,
                 .saveProject = saveProject,
                 .openProject = openProject,
@@ -430,6 +451,7 @@ pub const Request = union(enum) {
     midi_import: struct { path: []const u8, track: ?core.Id = null, at: core.Tick = 0 },
     midi_export: struct { path: []const u8, clip: ?core.Id = null },
     als_export: []const u8,
+    aaf_export: struct { path: []const u8, embed: bool = true },
     render_offline: struct { range: Range, path: []const u8 },
     save: []const u8,
     open: []const u8,
@@ -438,6 +460,8 @@ pub const Request = union(enum) {
     /// Import an Ableton Live set into a new project folder (`folder` null = next to the
     /// current project, named after the set) and open it. Long job.
     open_als: struct { path: []const u8, folder: ?[]const u8 = null },
+    /// Import an AAF (Pro Tools and other editors) into a new project folder and open it. Long job.
+    open_aaf: struct { path: []const u8, folder: ?[]const u8 = null },
     panel: PanelRequest,
     area: AreaRequest,
     eq: EqRequest,
@@ -473,7 +497,7 @@ pub const Job = struct {
 
     pub fn isLong(j: *const Job) bool {
         return switch (j.req) {
-            .render_offline, .save, .open, .open_als, .session_join => true,
+            .render_offline, .save, .open, .open_als, .open_aaf, .session_join => true,
             else => false,
         };
     }
@@ -485,6 +509,7 @@ pub const Job = struct {
             .save => "project_save",
             .open => "project_open",
             .open_als => "project_open_als",
+            .open_aaf => "project_open_aaf",
             .session_join => "session_join",
             else => @tagName(j.req),
         };
@@ -519,6 +544,7 @@ fn writeLongOk(job: *const Job, s: *Stringify) !void {
         .render_offline => |r| try s.write(.{ .ok = true, .path = r.path, .start = r.range.start, .end = r.range.end }),
         .save, .open => |path| try s.write(.{ .ok = true, .path = path }),
         .open_als => |a| try s.write(.{ .ok = true, .path = a.path }),
+        .open_aaf => |a| try s.write(.{ .ok = true, .path = a.path }),
         .session_join => try s.write(.{ .ok = true }),
         else => unreachable,
     }
@@ -667,6 +693,10 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             const r = try h.alsExport(p, path, job.arena);
             try s.write(.{ .ok = true, .path = path, .tracks = r.tracks, .audio_clips = r.audio_clips, .midi_clips = r.midi_clips, .notes = r.notes, .plugins = r.plugins, .plugin_states = r.plugin_states, .stand_ins = r.stand_ins, .placeholders = r.placeholders, .not_exported = r.lines });
         },
+        .aaf_export => |a| {
+            const r = try h.aafExport(p, a.path, a.embed, job.arena);
+            try s.write(.{ .ok = true, .path = a.path, .media = if (a.embed) "embedded" else "linked", .tracks = r.tracks, .clips = r.clips, .media_files = r.media, .fades = r.fades, .clip_gain = r.clip_gain, .gain_envelopes = r.gain_envelopes, .markers = r.markers, .missing_media = r.missing_media, .not_exported = r.lines });
+        },
         .render_offline => |r| {
             try h.renderOffline(p, r.range, r.path);
             try s.write(.{ .ok = true, .path = r.path, .start = r.range.start, .end = r.range.end });
@@ -679,7 +709,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try h.openProject(p, path);
             try s.write(.{ .ok = true, .path = path });
         },
-        .open_als, .session_join => return error.Unsupported, // needs a host with beginLong
+        .open_als, .open_aaf, .session_join => return error.Unsupported, // needs a host with beginLong
         .panel => |r| try h.panel(p, r, job.arena, s),
         .area => |r| try h.area(p, r, job.arena, s),
         .eq => |r| try h.eq(p, r, job.arena, s),
