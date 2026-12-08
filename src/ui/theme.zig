@@ -436,10 +436,25 @@ pub fn deltaE(a: Rgba, b: Rgba) f32 {
     return @sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]));
 }
 
+/// `fg` (with its alpha) composited over an opaque `bg`.
+pub fn over(fg: Rgba, bg: Rgba) Rgba {
+    const a: f32 = @as(f32, @floatFromInt(fg >> 24)) / 255;
+    return tk.withAlpha(tk.mix(bg, fg, a), 255);
+}
+
 /// R14 §5.4 checks. A failing theme still loads; the warnings go to MCP (`ui_theme_get`).
 pub fn check(t: *const Tokens, w: *Warnings) void {
     const l = &t.look;
-    for ([_]struct { []const u8, Rgba }{ .{ "bg.app", t.bg_app }, .{ "surface.panel", t.surface_panel }, .{ "device.body", l.device_body } }) |bgc| {
+    // Translucent surfaces are measured where they are drawn: over the window ground (bg.app),
+    // and in an Aero look over the glass tint that sits under every area. Measuring the raw
+    // colour read an Alien Studio #ffffff1a body as white (a false 1.0:1) and missed the real
+    // problem, light glass under white text (polish pass).
+    const aero = l.aeroOn() and l.aero.glass > 0;
+    const app = over(t.bg_app, tk.rgba(0, 0, 0, 255));
+    const ground = if (aero) over(l.aero.glass_tint, app) else app;
+    const bgs = [_]struct { []const u8, Rgba }{ .{ "bg.app", app }, .{ "surface.panel", over(t.surface_panel, ground) }, .{ "surface.raised", over(t.surface_raised, ground) }, .{ "device.body", over(l.device_body, ground) } };
+    for (bgs, 0..) |bgc, i| {
+        if (aero and i == 0) continue; // in Aero bg.app is only the gutters between glass areas
         const cr = contrast(t.text_primary, bgc[1]);
         if (cr < 4.5) w.add("text.primary on {s}: {d:.1}:1 < 4.5", .{ bgc[0], cr });
     }
@@ -750,15 +765,20 @@ pub const Store = struct {
                 for (out[0..n]) |e| dup = dup or std.mem.eql(u8, e.id.slice(), id);
                 if (dup or n == out.len) continue;
                 var name = lk.Name.from(id);
+                var is_theme = true;
                 if (readerFn(s, s.gpa, id)) |b| {
                     defer s.gpa.free(b);
                     if (std.json.parseFromSlice(Value, s.gpa, b, .{})) |p| {
                         defer p.deinit();
+                        // a JSON file without a "$theme" header is not a theme (e.g. the
+                        // classic-tuning.json proposal): keep it out of the picker (polish pass)
+                        is_theme = p.value == .object and obj(p.value.object.get("$theme")) != null;
                         if (p.value == .object) if (obj(p.value.object.get("$theme"))) |m| if (str(m.get("name"))) |x| {
                             name = lk.Name.from(x);
                         };
                     } else |_| {}
                 }
+                if (!is_theme) continue;
                 out[n] = .{ .id = lk.Name.from(id), .name = name };
                 n += 1;
             }
@@ -1036,4 +1056,49 @@ test "shipped themes resolve and Console is framed" {
 
 fn theme_contrastOk(t: *const Tokens) bool {
     return contrast(t.text_primary, t.bg_app) >= 4.5;
+}
+
+fn hasWarning(w: *const Warnings, needle: []const u8) bool {
+    for (0..w.n) |i| if (std.mem.indexOf(u8, w.get(i), needle) != null) return true;
+    return false;
+}
+
+test "polish: guard measures translucent surfaces over the ground and the Aero glass" {
+    var t = tk.defaults();
+    // a faint white panel over a dark ground reads dark: no warning from its raw colour
+    t.surface_panel = tk.parseHex("#ffffff10");
+    var w: Warnings = .{};
+    check(&t, &w);
+    try std.testing.expect(!hasWarning(&w, "surface.panel"));
+    // white text on light Aero glass is flagged where it sits
+    t.look.aero.backdrop = .lagoon;
+    t.look.aero.glass = 1;
+    t.look.aero.glass_tint = tk.parseHex("#c4f2ffe0");
+    t.surface_raised = tk.parseHex("#ffffff26");
+    t.text_primary = tk.parseHex("#f2fbff");
+    var w2: Warnings = .{};
+    check(&t, &w2);
+    try std.testing.expect(hasWarning(&w2, "text.primary on surface.raised"));
+    const g = over(tk.parseHex("#ffffff80"), tk.parseHex("#000000"));
+    try std.testing.expect(((g & 0xff) >= 0x7f and (g & 0xff) <= 0x81) and (g >> 24) == 0xff);
+}
+
+test "polish: shipped Alien Studio moods keep text.primary readable on their glass" {
+    var s = Store.init(std.testing.allocator, "design/tokens.json", "design/themes");
+    for ([_][]const u8{ "alien-studio", "alien-studio-daylight", "alien-studio-abyss" }) |id| {
+        _ = s.load(id) catch |e| {
+            if (e == error.ThemeNotFound) return error.SkipZigTest;
+            return e;
+        };
+        for (0..s.warnings.n) |i| if (std.mem.startsWith(u8, s.warnings.get(i), "text.primary on")) {
+            std.debug.print("{s}: {s}\n", .{ id, s.warnings.get(i) });
+            return error.LowContrast;
+        };
+    }
+}
+
+test "polish: the theme list skips JSON files that are not themes" {
+    var s = Store.init(std.testing.allocator, "design/tokens.json", "design/themes");
+    var buf: [64]Store.Entry = undefined;
+    for (s.list(&buf)) |e| try std.testing.expect(!std.mem.eql(u8, e.id.slice(), "classic-tuning"));
 }
