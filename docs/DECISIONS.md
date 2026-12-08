@@ -121,6 +121,7 @@ D86 MIT-licensed weights are enough to ship (SwiftF0), with the training-data ca
 D87 Tune learns per-singer voicing calibration, stored in the project and shared in collab.   — Jorik, 2026-12-08
 D88 Our own neural detector (R21 path C) comes later, after B ships and is in use.   — Jorik, 2026-12-08
 D89 Panel right-click menus (D81) default to the radial style; the list stays as a setting.   — Jorik, 2026-12-08, "Radial"
+D90 The repo goes public now with the D61 visuals as they are (D61 revisited and kept).   — Jorik, 2026-12-08, "kirchoff eq is completely the same and its even paid and nobody is doing anything"
 
 ## Assumed (default, say if not)
 
