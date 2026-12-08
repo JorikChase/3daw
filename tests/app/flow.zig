@@ -1392,7 +1392,7 @@ test "installed: .als plug-ins load with the settings saved in Live (VST3 + AU)"
         Io.Dir.cwd().access(io, als, .{}) catch continue;
         var fb: [std.fs.max_path_bytes]u8 = undefined;
         const folder = try std.fmt.bufPrint(&fb, "{s}/S{d}.3daw", .{ base, si });
-        var r2 = try io_mod.als.importAlsOpts(gpa, io, als, folder, .{ .installed = installed, .media = .locate_only });
+        var r2 = try io_mod.als.importAlsOpts(gpa, io, als, folder, .{ .installed = installed });
         defer r2.deinit(gpa);
         for (r2.report.plugins) |pn| {
             if (h.find(pn.format, pn.uid) == null) continue;
@@ -1405,15 +1405,7 @@ test "installed: .als plug-ins load with the settings saved in Live (VST3 + AU)"
             }
             var sb: [std.fs.max_path_bytes]u8 = undefined;
             const sp = try std.fmt.bufPrint(&sb, "{s}/{s}", .{ folder, ref.state_path.slice() });
-            // media = .locate_only (the sets' audio may be online-only): state files may not be
-            // written next to the project; skip those plug-ins rather than block or fail.
-            const blob = Io.Dir.cwd().readFileAlloc(io, sp, gpa, .limited(256 << 20)) catch |e| switch (e) {
-                error.FileNotFound => {
-                    std.debug.print("  {s}: {s} [{t}] state not written (locate_only import), skipped\n", .{ std.fs.path.basename(als), pn.name, pn.format });
-                    continue;
-                },
-                else => return e,
-            };
+            const blob = try Io.Dir.cwd().readFileAlloc(io, sp, gpa, .limited(256 << 20));
             defer gpa.free(blob);
 
             var fresh = try h.load(gpa, ref, 48_000, 512);
