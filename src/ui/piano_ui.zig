@@ -45,6 +45,13 @@ pub const vel_h: f32 = 56;
 /// M5: the piano roll's own ruler (drag = zoom/scroll, double-click = fit the clip).
 pub const ruler_h: f32 = 16;
 pub const title_h: f32 = Layout.panel_title_h;
+/// MIDI depth: the tools strip under the title (fold, note tools, lane picker, steps).
+pub const tools_h: f32 = 20;
+
+/// MIDI depth: what the lane under the grid shows and edits.
+pub const LaneKind = enum { velocity, release, pitch, pressure, slide, cc };
+/// The CC lanes the lane chip cycles through (any 0..127 via ⌘K "piano lane cc N" / MCP).
+pub const cc_cycle = [_]u7{ 1, 11, 64, 74 };
 const min_len: Tick = @divTrunc(tpq, 16);
 
 pub const ScaleMode = enum { off, major, minor, dorian, mixolydian, harmonic_minor, pentatonic_major, pentatonic_minor, blues };
@@ -97,6 +104,23 @@ pub const State = struct {
     audition: ?struct { track: Id, key: u8 } = null,
     /// ⌘U quantise strength 0..1.
     q_strength: f32 = 1,
+    // MIDI depth (docs/ux/midi-depth.md)
+    /// Fold: rows show only in-scale keys (scale set) or only the clip's keys (no scale).
+    fold: bool = false,
+    /// Row table, top to bottom (`n_rows` used); identity 127..0 when not folded.
+    rows: [128]u8 = blk: {
+        var r: [128]u8 = undefined;
+        for (&r, 0..) |*x, i| x.* = 127 - @as(u8, @intCast(i));
+        break :blk r;
+    },
+    n_rows: u8 = 128,
+    lane: LaneKind = .velocity,
+    cc: u7 = 1,
+    /// Swing for the tools-strip / ⇧⌘U quantise, 0..1.
+    swing: f32 = 0,
+    arp: M.ArpStyle = .up,
+    /// A CC point waiting for its lane to exist (the lane is created by the first click).
+    cc_pending: ?struct { track: Id, tick: Tick, value: f32 } = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.sel.deinit(gpa);
@@ -260,17 +284,19 @@ pub fn open(v: *View, p: *const core.Project, clip: Id) void {
 
 // ------------------------------------------------------------------ geometry
 
-pub const Parts = struct { title: Rect, ruler: Rect, keys: Rect, grid: Rect, vel_keys: Rect, vel: Rect };
+pub const Parts = struct { title: Rect, tools: Rect, ruler: Rect, keys: Rect, grid: Rect, vel_keys: Rect, vel: Rect };
 
 pub fn parts(L: Layout) Parts {
     const a = L.panel;
-    const r_y = a.y + title_h;
-    const rh = std.math.clamp(a.h - title_h, 0, ruler_h);
+    const th = std.math.clamp(a.h - title_h, 0, tools_h);
+    const r_y = a.y + title_h + th;
+    const rh = std.math.clamp(a.h - title_h - th, 0, ruler_h);
     const top = r_y + rh;
-    const vh = std.math.clamp((a.h - title_h - rh) / 3, 0, vel_h); // small areas: smaller lane
+    const vh = std.math.clamp((a.h - title_h - th - rh) / 3, 0, vel_h); // small areas: smaller lane
     const vel_y = a.y + a.h - vh;
     return .{
         .title = .{ .x = a.x, .y = a.y, .w = a.w, .h = title_h },
+        .tools = .{ .x = a.x, .y = a.y + title_h, .w = a.w, .h = th },
         .ruler = .{ .x = a.x + key_w, .y = r_y, .w = @max(0, a.w - key_w), .h = rh },
         .keys = .{ .x = a.x, .y = top, .w = key_w, .h = @max(0, vel_y - top) },
         .grid = .{ .x = a.x + key_w, .y = top, .w = @max(0, a.w - key_w), .h = @max(0, vel_y - top) },
@@ -286,11 +312,49 @@ pub fn tickX(v: *const View, P: Parts, t: Tick) f32 {
 pub fn xTick(v: *const View, P: Parts, x: f32) Tick {
     return core.time.quarters(@as(f64, (x - P.grid.x + v.pr.scroll_x) / v.pr.ppq));
 }
+/// Row of `key` in the (possibly folded) row table: a key that is folded away sits on the row
+/// of the nearest shown key below it.
+pub fn rowOf(s: *const State, key: u8) usize {
+    if (!s.fold) return 127 - @as(usize, key);
+    for (s.rows[0..s.n_rows], 0..) |k, i| if (k <= key) return i;
+    return @as(usize, s.n_rows) -| 1;
+}
 pub fn keyY(v: *const View, P: Parts, key: u8) f32 {
-    return P.grid.y + @as(f32, @floatFromInt(127 - @as(i32, key))) * v.pr.key_h - v.pr.scroll_y;
+    return P.grid.y + @as(f32, @floatFromInt(rowOf(&v.pr, key))) * v.pr.key_h - v.pr.scroll_y;
 }
 pub fn yKey(v: *const View, P: Parts, y: f32) i32 {
-    return 127 - @as(i32, @intFromFloat(@floor((y - P.grid.y + v.pr.scroll_y) / v.pr.key_h)));
+    const row = @as(i32, @intFromFloat(@floor((y - P.grid.y + v.pr.scroll_y) / v.pr.key_h)));
+    if (!v.pr.fold) return 127 - row;
+    if (row < 0) return @as(i32, v.pr.rows[0]) + 1;
+    if (row >= v.pr.n_rows) return -1;
+    return v.pr.rows[@intCast(row)];
+}
+
+/// Rebuild the row table for the open clip (fold on: in-scale keys, else the clip's keys).
+pub fn updateRows(s: *State, cl: ?ClipLoc) void {
+    var n: u8 = 0;
+    if (s.fold) {
+        var used: [128]bool = @splat(false);
+        var any = false;
+        if (cl) |c| for (c.nt.notes.items) |nt| if (nt.clip == c.key) {
+            used[nt.key] = true;
+            any = true;
+        };
+        var k: i32 = 127;
+        while (k >= 0) : (k -= 1) {
+            const kk: u8 = @intCast(k);
+            const show = if (s.mode != .off) inScale(s, kk) or used[kk] else (!any or used[kk]);
+            if (show) {
+                s.rows[n] = kk;
+                n += 1;
+            }
+        }
+    }
+    if (n == 0) {
+        for (&s.rows, 0..) |*x, i| x.* = 127 - @as(u8, @intCast(i));
+        n = 128;
+    }
+    s.n_rows = n;
 }
 fn floorT(v: *const View, t: Tick, mods: T.Mods) Tick {
     if (mods.cmd) return t;
@@ -305,7 +369,7 @@ pub fn noteRect(v: *const View, P: Parts, n: *const M.Note) Rect {
 
 fn velStem(v: *const View, P: Parts, n: *const M.Note) Rect {
     const x = tickX(v, P, n.tick);
-    const h = (P.vel.h - 8) * n.velocity;
+    const h = (P.vel.h - 8) * (if (v.pr.lane == .release) n.release else n.velocity);
     return .{ .x = x - 3, .y = P.vel.y + P.vel.h - 4 - h, .w = 7, .h = @max(3, h) };
 }
 
@@ -326,7 +390,7 @@ fn centre(v: *View, P: Parts, p: *const core.Project) void {
         hi = 72;
     }
     const mid: f32 = (@as(f32, @floatFromInt(lo)) + @as(f32, @floatFromInt(hi))) / 2;
-    v.pr.scroll_y = @max(0, (127 - mid) * v.pr.key_h - P.grid.h / 2);
+    v.pr.scroll_y = @max(0, @as(f32, @floatFromInt(rowOf(&v.pr, @intFromFloat(@round(mid))))) * v.pr.key_h - P.grid.h / 2);
     // fit the clip window horizontally
     const quarters = @as(f32, @floatFromInt(c.clip.length)) / @as(f32, @floatFromInt(tpq));
     if (quarters > 0 and P.grid.w > 40) v.pr.ppq = std.math.clamp((P.grid.w - 24) / quarters, 6, 400);
@@ -455,10 +519,14 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     };
     const c = if (v.pr.clip) |id| clipOf(p, id) else null;
     v.node(.piano_area, L.panel, L.panel);
+    updateRows(&v.pr, c);
     toolbar(v, L, c);
+    v.lk.emit(e, v.kitSink());
+    toolsStrip(v, L);
     v.lk.emit(e, v.kitSink());
     if (v.bottom_collapsed) return; // header strip only
     const cl = c orelse return;
+    flushCcPending(v, p);
     emitRuler(v, e, P, p, cl);
     centre(v, P, p);
     adoptPending(v, cl);
@@ -466,12 +534,11 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     const G = P.grid;
     // rows
     e.rect(G, t.surface_inset, 0, G);
-    const k_top: i32 = std.math.clamp(yKey(v, P, G.y), 0, 127);
-    const k_bot: i32 = std.math.clamp(yKey(v, P, G.y + G.h), 0, 127);
-    var key: i32 = k_bot;
-    while (key <= k_top) : (key += 1) {
-        const kk: u8 = @intCast(key);
-        const y = keyY(v, P, kk);
+    const r0: usize = @intFromFloat(@max(0, @floor(s.scroll_y / s.key_h)));
+    const r1: usize = @min(@as(usize, s.n_rows), @as(usize, @intFromFloat(@max(0, @ceil((s.scroll_y + G.h) / s.key_h)))) + 1);
+    for (r0..@max(r0, r1)) |row| {
+        const kk: u8 = s.rows[row];
+        const y = G.y + @as(f32, @floatFromInt(row)) * s.key_h - s.scroll_y;
         const black = isBlack(kk);
         var col: tk.Rgba = if (black) t.surface_inset else tk.mix(t.surface_inset, t.surface_panel, 0.45);
         if (s.mode != .off) {
@@ -487,7 +554,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
             if (kk % 12 == 0) e.rect(.{ .x = kr.x, .y = y, .w = 2, .h = s.key_h }, t.accent, 0, P.keys);
         } else e.rect(kr, if (black) tk.mix(t.surface_inset, 0xff000000, 0.4) else tk.mix(t.text_primary, t.surface_panel, 0.35), 0, P.keys);
         e.rect(.{ .x = kr.x, .y = y + s.key_h - 1 / v.scale, .w = kr.w, .h = 1 / v.scale }, t.line_divider, 0, P.keys);
-        if (kk % 12 == 0 and s.key_h >= 8) {
+        if ((kk % 12 == 0 or (s.fold and s.n_rows < 128)) and s.key_h >= 8) { // folded: every row is named
             var nb: [8]u8 = undefined;
             e.text(.micro, keyName(kk, &nb), kr.x + 3 + (if (t.look.skinned()) @as(f32, 2) else 0), y + s.key_h - 1.5, if (t.look.skinned()) t.text_secondary else t.surface_inset, P.keys);
         }
@@ -578,13 +645,19 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         const x = tickX(v, P, ph - cl.clip.start + cl.clip.offset);
         e.rect(.{ .x = x, .y = G.y, .w = 1, .h = G.h + P.vel.h }, if (v.status.recording) t.state_record else t.accent, 0, .{ .x = G.x, .y = G.y, .w = G.w, .h = G.h + P.vel.h });
     }
-    // velocity lane
+    // the lane (velocity, release, MPE curves or a CC automation lane)
     e.rect(P.vel_keys, t.area_header, 0, P.vel_keys);
-    e.text(.micro, "Vel", P.vel_keys.x + 6, P.vel_keys.y + 14, t.text_dim, P.vel_keys);
+    var lb: [16]u8 = undefined;
+    e.text(.micro, laneLabel(s, &lb), P.vel_keys.x + 6, P.vel_keys.y + 14, t.text_dim, P.vel_keys);
     e.rect(P.vel, t.surface_inset, 0, P.vel);
     e.rect(.{ .x = P.vel.x, .y = P.vel.y, .w = P.vel.w, .h = 1 / v.scale }, t.line_divider, 0, P.vel);
     v.node(.piano_vel_lane, P.vel, P.vel);
-    for (cl.nt.notes.items) |*n| {
+    switch (s.lane) {
+        .velocity, .release => {},
+        .pitch, .pressure, .slide => emitCurves(v, e, P, cl, ccol),
+        .cc => emitCc(v, e, P, p, cl),
+    }
+    if (s.lane == .velocity or s.lane == .release) for (cl.nt.notes.items) |*n| {
         if (n.clip != cl.key) continue;
         const r = velStem(v, P, n);
         if (r.x > P.vel.x + P.vel.w or r.x + r.w < P.vel.x) continue;
@@ -596,13 +669,298 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
             e.rect(.{ .x = r.x + 1, .y = r.y, .w = 5, .h = 3 }, if (sel) t.accent else ccol, 1, P.vel);
         }
         v.node(.{ .piano_vel = n.id }, r, P.vel);
-    }
+    };
     // box selection
     if (v.drag == .pr_box) {
         const b = v.drag.pr_box;
         const r = Rect{ .x = @min(b.x0, b.x1), .y = @min(b.y0, b.y1), .w = @abs(b.x1 - b.x0), .h = @abs(b.y1 - b.y0) };
         e.rect(r, tk.withAlpha(t.accent, 40), 0, G);
     }
+}
+
+// ------------------------------------------------------------------ MIDI depth: tools strip + lanes
+
+fn arpLabel(a: M.ArpStyle) []const u8 {
+    return switch (a) {
+        .up => "Arp up",
+        .down => "Arp down",
+        .up_down => "Arp up-down",
+        .played => "Arp played",
+    };
+}
+
+pub fn laneLabel(s: *const State, buf: []u8) []const u8 {
+    return switch (s.lane) {
+        .velocity => "Vel",
+        .release => "Rel",
+        .pitch => "Pitch",
+        .pressure => "Press",
+        .slide => "Slide",
+        .cc => std.fmt.bufPrint(buf, "CC {d}", .{s.cc}) catch "CC",
+    };
+}
+
+/// Next lane in the chip's cycle: velocity, release, pitch, pressure, slide, CC 1/11/64/74.
+pub fn nextLane(s: *State) void {
+    switch (s.lane) {
+        .velocity => s.lane = .release,
+        .release => s.lane = .pitch,
+        .pitch => s.lane = .pressure,
+        .pressure => s.lane = .slide,
+        .slide => {
+            s.lane = .cc;
+            s.cc = cc_cycle[0];
+        },
+        .cc => {
+            for (cc_cycle, 0..) |c, i| if (c == s.cc and i + 1 < cc_cycle.len) {
+                s.cc = cc_cycle[i + 1];
+                return;
+            };
+            s.lane = .velocity;
+        },
+    }
+}
+
+fn toolsStrip(v: *View, L: Layout) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const s = &v.pr;
+    const P = parts(L);
+    if (P.tools.h <= 0) return;
+    _ = k.begin(P.tools, L.panel);
+    {
+        k.box(.{ .id = "piano_roll.tools", .role = "toolbar", .name = "Note tools", .w = .grow, .h = .grow, .bg = t.surface_panel, .pad = .{ .l = 8, .r = 12 }, .gap = 3, .cross = .center });
+        defer k.end();
+        chip(v, "piano_roll.fold", .pr_fold, "Fold", "Fold", s.fold, 34);
+        k.leaf(.{ .w = .fixed, .wv = 6 });
+        chip(v, "piano_roll.act.quantize", .{ .pr_act = .quantize }, "Quantize", "Quantize", false, 54);
+        var sb: [16]u8 = undefined;
+        chip(v, "piano_roll.act.swing", .{ .pr_act = .swing }, "Swing", std.fmt.bufPrint(&sb, "Swing {d:.0}%", .{s.swing * 100}) catch "Swing", s.swing > 0, 62);
+        chip(v, "piano_roll.act.humanize", .{ .pr_act = .humanize }, "Humanize", "Humanize", false, 58);
+        chip(v, "piano_roll.act.legato", .{ .pr_act = .legato }, "Legato", "Legato", false, 44);
+        chip(v, "piano_roll.act.glue", .{ .pr_act = .glue }, "Glue", "Glue", false, 34);
+        chip(v, "piano_roll.act.split", .{ .pr_act = .split }, "Split", "Split", false, 34);
+        chip(v, "piano_roll.act.strum", .{ .pr_act = .strum }, "Strum", "Strum", false, 40);
+        chip(v, "piano_roll.act.arp", .{ .pr_act = .arp }, "Arpeggiate", "Arp", false, 30);
+        chip(v, "piano_roll.act.arp_style", .{ .pr_act = .arp_style }, "Arpeggio order", arpLabel(s.arp), false, 70);
+        k.leaf(.{ .w = .fixed, .wv = 6 });
+        var lb: [16]u8 = undefined;
+        chip(v, "piano_roll.lane", .{ .pr_act = .lane }, "Lane", laneLabel(s, &lb), s.lane != .velocity, 50);
+        k.leaf(.{ .w = .grow });
+        chip(v, "piano_roll.steps", .{ .pr_act = .steps }, "Step sequencer", "Steps", false, 40);
+    }
+    k.finish();
+}
+
+/// y of an expression value in the lane (pitch shows ±24 st, pressure/slide 0..1).
+fn curveY(lane: Rect, kind: M.CurveKind, val: f32) f32 {
+    const u = switch (kind) {
+        .pitch => std.math.clamp((val + 24) / 48, 0, 1),
+        else => std.math.clamp(val, 0, 1),
+    };
+    return lane.y + 4 + (1 - u) * (lane.h - 8);
+}
+fn curveVal(lane: Rect, kind: M.CurveKind, y: f32) f32 {
+    const u = std.math.clamp(1 - (y - lane.y - 4) / @max(1, lane.h - 8), 0, 1);
+    return switch (kind) {
+        .pitch => @round((u * 48 - 24) * 4) / 4, // quarter-tone steps
+        else => @round(u * 100) / 100,
+    };
+}
+
+fn laneCurveKind(s: *const State) ?M.CurveKind {
+    return switch (s.lane) {
+        .pitch => .pitch,
+        .pressure => .pressure,
+        .slide => .slide,
+        else => null,
+    };
+}
+
+pub fn curvePointRect(v: *const View, P: Parts, n: *const M.Note, kind: M.CurveKind, i: usize) Rect {
+    const pt = n.curve(kind).point(kind, i);
+    const x = tickX(v, P, n.tick) + pt.t * (tickX(v, P, n.tick + n.length) - tickX(v, P, n.tick));
+    const y = curveY(P.vel, kind, pt.v);
+    return .{ .x = x - 3.5, .y = y - 3.5, .w = 7, .h = 7 };
+}
+
+fn emitCurves(v: *View, e: *draw.Emitter, P: Parts, cl: ClipLoc, ccol: tk.Rgba) void {
+    const t = &v.tok;
+    const s = &v.pr;
+    const kind = laneCurveKind(s) orelse return;
+    const lane = P.vel;
+    // centre line (0 st / rest)
+    const rest: f32 = switch (kind) {
+        .pitch => 0,
+        .pressure => 0,
+        .slide => 0.5,
+    };
+    e.rect(.{ .x = lane.x, .y = curveY(lane, kind, rest), .w = lane.w, .h = 1 / v.scale }, t.line_grid, 0, lane);
+    for (cl.nt.notes.items) |*n| {
+        if (n.clip != cl.key) continue;
+        const x0 = tickX(v, P, n.tick);
+        const x1 = tickX(v, P, n.tick + n.length);
+        if (x1 < lane.x or x0 > lane.x + lane.w) continue;
+        const sel = s.sel.contains(n.id);
+        const col = if (sel) t.modulation else tk.withAlpha(ccol, 150);
+        const c = n.curve(kind);
+        // the curve (or the static value) across the note
+        const steps: usize = 24;
+        var px = x0;
+        var py = curveY(lane, kind, n.exprAt(kind, 0));
+        for (1..steps + 1) |i| {
+            const u = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
+            const nx = x0 + u * (x1 - x0);
+            const ny = curveY(lane, kind, n.exprAt(kind, u));
+            e.segment(px, py, nx, ny, if (sel) 1.5 else 1, col, lane);
+            px = nx;
+            py = ny;
+        }
+        e.rect(.{ .x = x0, .y = lane.y + 2, .w = 1, .h = lane.h - 4 }, tk.withAlpha(col, 90), 0, lane);
+        for (0..c.n) |i| {
+            const r = curvePointRect(v, P, n, kind, i);
+            e.rect(r, if (sel) t.modulation else ccol, if (t.look.skinned()) 0 else 3.5, lane);
+            v.node(.{ .pr_curve_pt = .{ .note = n.id, .idx = @intCast(i) } }, r, lane);
+        }
+    }
+}
+
+/// The automation lane behind the CC lane (on any track: lanes are per parameter).
+pub fn ccLane(p: *const core.Project, track: Id, cc: u7) ?*const M.AutoLane {
+    const addr: M.ParamAddr = .{ .owner = track, .param = M.params.midiCc(cc) };
+    for (p.tracks.items) |*tr| for (tr.auto_lanes.items) |*l| if (l.addr.eql(addr)) return l;
+    return null;
+}
+
+fn ccPointRect(v: *const View, P: Parts, cl: ClipLoc, pt: *const M.AutoPoint) Rect {
+    const x = tickX(v, P, pt.tick - cl.clip.start + cl.clip.offset);
+    const y = P.vel.y + 4 + (1 - pt.value) * (P.vel.h - 8);
+    return .{ .x = x - 3.5, .y = y - 3.5, .w = 7, .h = 7 };
+}
+
+fn emitCc(v: *View, e: *draw.Emitter, P: Parts, p: *const core.Project, cl: ClipLoc) void {
+    const t = &v.tok;
+    const s = &v.pr;
+    const lane = P.vel;
+    const al = ccLane(p, cl.tr.id, s.cc) orelse {
+        e.text(.micro, "click to draw (adds the CC automation lane)", lane.x + 8, lane.y + lane.h / 2 + 3, t.text_dim, lane);
+        return;
+    };
+    // the lane's points, in time order (song ticks → this clip's content ticks)
+    var buf: [512]*const M.AutoPoint = undefined;
+    var n: usize = 0;
+    for (p.tracks.items) |*tr| for (tr.auto_points.items) |*pt| if (pt.lane == al.id and n < buf.len) {
+        buf[n] = pt;
+        n += 1;
+    };
+    std.mem.sort(*const M.AutoPoint, buf[0..n], {}, struct {
+        fn lt(_: void, a: *const M.AutoPoint, b: *const M.AutoPoint) bool {
+            return a.tick < b.tick;
+        }
+    }.lt);
+    var prev: ?Rect = null;
+    for (buf[0..n]) |pt| {
+        const r = ccPointRect(v, P, cl, pt);
+        if (prev) |q| e.segment(q.x + 3.5, q.y + 3.5, r.x + 3.5, r.y + 3.5, 1.5, t.automation, lane);
+        prev = r;
+        e.rect(r, t.automation, if (t.look.skinned()) 0 else 3.5, lane);
+        v.node(.{ .pr_cc_pt = pt.id }, r, lane);
+    }
+}
+
+/// The note whose span covers content tick `tick` (a selected one first).
+fn noteAtTick(v: *const View, cl: ClipLoc, tick: Tick) ?*const M.Note {
+    var any: ?*const M.Note = null;
+    for (cl.nt.notes.items) |*n| {
+        if (n.clip != cl.key or tick < n.tick or tick >= n.tick + n.length) continue;
+        if (v.pr.sel.contains(n.id)) return n;
+        if (any == null) any = n;
+    }
+    return any;
+}
+
+/// `n`'s curve of `kind` as command points, with point `skip` left out (none = keep all).
+fn curvePoints(v: *View, n: *const M.Note, kind: M.CurveKind, extra: usize) ?[]M.CurvePoint {
+    const c = n.curve(kind);
+    const out = batch(v, M.CurvePoint, @as(usize, c.n) + extra) orelse return null;
+    for (0..c.n) |i| out[i] = c.point(kind, i);
+    return out;
+}
+
+fn laneDown(v: *View, P: Parts, p: *const core.Project, x: f32, y: f32) void {
+    const s = &v.pr;
+    const cl = clipOf(p, s.clip orelse return) orelse return;
+    if (laneCurveKind(s)) |kind| {
+        const n = noteAtTick(v, cl, xTick(v, P, x)) orelse return;
+        if (n.curve(kind).n >= M.max_curve_points) return;
+        const u = std.math.clamp(@as(f32, @floatFromInt(xTick(v, P, x) - n.tick)) / @as(f32, @floatFromInt(n.length)), 0, 1);
+        const pts = curvePoints(v, n, kind, 1) orelse return;
+        // insert in t order
+        var at = pts.len - 1;
+        while (at > 0 and pts[at - 1].t > u) : (at -= 1) pts[at] = pts[at - 1];
+        pts[at] = .{ .t = u, .v = curveVal(P.vel, kind, y) };
+        v.edit(.{ .set_note_curve = .{ .note = n.id, .kind = kind, .points = pts } }, 0);
+        v.drag = .{ .pr_curve = .{ .note = n.id, .idx = @intCast(at), .lane = P.vel } };
+        v.drag_serial +%= 1;
+        return;
+    }
+    if (s.lane == .cc) {
+        const tick = cl.clip.start + @max(0, floorT(v, xTick(v, P, x), .{})) - cl.clip.offset;
+        const val = std.math.clamp(1 - (y - P.vel.y - 4) / @max(1, P.vel.h - 8), 0, 1);
+        if (ccLane(p, cl.tr.id, s.cc)) |l| {
+            v.edit(.{ .add_auto_point = .{ .lane = l.id, .tick = @max(0, tick), .value = @round(val * 127) / 127 } }, 0);
+        } else {
+            v.edit(.{ .add_auto_lane = .{ .track = cl.tr.id, .addr = .{ .owner = cl.tr.id, .param = M.params.midiCc(s.cc) } } }, 0);
+            s.cc_pending = .{ .track = cl.tr.id, .tick = @max(0, tick), .value = @round(val * 127) / 127 };
+        }
+    }
+}
+
+/// A CC point clicked before its lane existed lands once the lane is there.
+fn flushCcPending(v: *View, p: *const core.Project) void {
+    const pend = v.pr.cc_pending orelse return;
+    if (ccLane(p, pend.track, v.pr.cc)) |l| {
+        v.edit(.{ .add_auto_point = .{ .lane = l.id, .tick = pend.tick, .value = pend.value } }, 0);
+        v.pr.cc_pending = null;
+    }
+}
+
+fn act(v: *View, L: Layout, p: *const core.Project, a: vw.PrAct, mods: T.Mods) void {
+    const s = &v.pr;
+    const al = v.batch.allocator();
+    switch (a) {
+        .swing => s.swing = if (s.swing >= 0.75) 0 else s.swing + 0.25,
+        .arp_style => s.arp = @enumFromInt((@intFromEnum(s.arp) + 1) % @typeInfo(M.ArpStyle).@"enum".fields.len),
+        .lane => nextLane(s),
+        .steps => {
+            const avw = @import("areas_view.zig");
+            if (v.ws.detail != @import("area_tree.zig").nil) _ = avw.apply(v, v.ws.detail, .{ .set_editor = .step_seq }) catch {};
+        },
+        else => if (toolCmd(v, p, al, a, mods)) |c| v.edit(c, 0),
+    }
+    _ = L;
+}
+
+/// The command a note tool makes for the selection (or the whole clip).
+pub fn toolCmd(v: *View, p: *const core.Project, a: std.mem.Allocator, which: vw.PrAct, mods: T.Mods) ?core.Command {
+    const s = &v.pr;
+    const ids = targetIds(v, p, a) orelse return null;
+    return switch (which) {
+        .quantize => .{ .quantize_notes = .{ .notes = ids, .grid = s.grid, .strength = std.math.clamp(s.q_strength, 0, 1), .swing = if (mods.shift or s.swing > 0) s.swing else 0 } },
+        .humanize => .{ .humanize_notes = .{ .notes = ids, .timing = @divTrunc(s.grid, 4), .velocity = 0.08, .seed = (@as(u64, v.drag_serial) << 20) ^ ids[0] } },
+        .legato => .{ .legato_notes = .{ .notes = ids } },
+        .glue => .{ .glue_notes = .{ .notes = ids } },
+        .split => blk: {
+            // at the playhead when it crosses a target note, else chop at the grid
+            const cl = clipOf(p, s.clip orelse return null) orelse return null;
+            const ph = v.status.playhead - cl.clip.start + cl.clip.offset;
+            for (ids) |id| if (noteOf(p, id)) |n| if (ph > n.tick and ph < n.tick + n.length) break :blk .{ .split_notes = .{ .notes = ids, .at = ph } };
+            break :blk .{ .split_notes = .{ .notes = ids, .every = s.grid } };
+        },
+        .strum => .{ .strum_notes = .{ .notes = ids, .step = @divTrunc(tpq, 8), .down = mods.shift } },
+        .arp => .{ .arpeggiate_notes = .{ .notes = ids, .rate = s.grid, .style = s.arp, .gate = 0.9 } },
+        else => null,
+    };
 }
 
 /// Bar numbers of the clip's content (bar 1 = content tick 0), beat ticks when zoomed in.
@@ -743,6 +1101,29 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
                 v.drag = .{ .pr_resize = .{ .x0 = x, .last = 0, .anchor = id } };
             } else v.drag = .{ .pr_move = .{ .x0 = x, .y0 = y, .last_dt = 0, .last_dk = 0, .anchor = id } };
         },
+        .pr_fold => s.fold = !s.fold,
+        .pr_act => |a| act(v, L, p, a, mods),
+        .piano_vel_lane => laneDown(v, P, p, x, y),
+        .pr_curve_pt => |cp| {
+            const n = noteOf(p, cp.note) orelse return;
+            const kind = laneCurveKind(s) orelse return;
+            if (clicks >= 2) { // double-click removes the point
+                const c = n.curve(kind);
+                const pts = batch(v, M.CurvePoint, @max(1, c.n)) orelse return;
+                var m: usize = 0;
+                for (0..c.n) |i| if (i != cp.idx) {
+                    pts[m] = c.point(kind, i);
+                    m += 1;
+                };
+                v.edit(.{ .set_note_curve = .{ .note = n.id, .kind = kind, .points = pts[0..m] } }, 0);
+                return;
+            }
+            v.drag = .{ .pr_curve = .{ .note = n.id, .idx = cp.idx, .lane = P.vel } };
+        },
+        .pr_cc_pt => |id| {
+            if (clicks >= 2) return v.edit(.{ .remove_auto_point = .{ .point = id } }, 0);
+            v.drag = .{ .pr_cc = .{ .point = id, .lane = P.vel } };
+        },
         .piano_vel => |id| {
             if (!s.sel.contains(id)) {
                 s.sel.clearRetainingCapacity();
@@ -828,8 +1209,27 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
             d.last = q;
             const key = v.dragKey(55, d.anchor);
             const ed = liveOrig(v, p) orelse return;
-            for (ed) |*e| e.velocity = q;
+            for (ed) |*e| {
+                if (s.lane == .release) e.release = @round(vel * 127) / 127 else e.velocity = q;
+            }
             v.edit(.{ .edit_notes = .{ .edits = ed } }, key);
+        },
+        .pr_curve => |d| {
+            const n = noteOf(p, d.note) orelse return;
+            const kind = laneCurveKind(s) orelse return;
+            const pts = curvePoints(v, n, kind, 0) orelse return;
+            if (d.idx >= pts.len) return;
+            const lo: f32 = if (d.idx > 0) pts[d.idx - 1].t else 0;
+            const hi: f32 = if (d.idx + 1 < pts.len) pts[d.idx + 1].t else 1;
+            const u = @as(f32, @floatFromInt(xTick(v, P, x) - n.tick)) / @as(f32, @floatFromInt(n.length));
+            pts[d.idx] = .{ .t = std.math.clamp(u, lo, hi), .v = curveVal(d.lane, kind, y) };
+            v.edit(.{ .set_note_curve = .{ .note = n.id, .kind = kind, .points = pts } }, v.dragKey(58, d.note));
+        },
+        .pr_cc => |d| {
+            const cl = clipOf(p, s.clip orelse return) orelse return;
+            const tick = cl.clip.start + @max(0, floorT(v, xTick(v, P, x), mods)) - cl.clip.offset;
+            const val = std.math.clamp(1 - (y - d.lane.y - 4) / @max(1, d.lane.h - 8), 0, 1);
+            v.edit(.{ .move_auto_point = .{ .point = d.point, .tick = @max(0, tick), .value = @round(val * 127) / 127 } }, v.dragKey(59, d.point));
         },
         .pr_box => |*d| {
             d.x1 = x;
@@ -837,7 +1237,6 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
         },
         else => {},
     }
-    _ = P;
 }
 
 fn dxTicks(v: *const View, dx: f32) Tick {
@@ -1036,8 +1435,53 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
                 if (legatoCmd(v, p, a)) |c| v.edit(c, 0);
                 return true;
             },
+            // MIDI depth: ⌘E split, ⌘G glue, ⌘H humanise, ⌘R strum, ⇧⌘U quantise with swing,
+            // ⌘1 / ⌘2 grid finer / coarser (focused piano roll only: ⌘G groups tracks elsewhere)
+            .e, .g, .h, .r => if (focused(v)) {
+                const which: vw.PrAct = switch (key) {
+                    .e => .split,
+                    .g => .glue,
+                    .h => .humanize,
+                    else => .strum,
+                };
+                if (toolCmd(v, p, a, which, mods)) |c| v.edit(c, 0);
+                return true;
+            },
+            .digit1 => if (focused(v)) {
+                s.grid = @max(@divTrunc(tpq, 32), @divTrunc(s.grid, 2));
+                return true;
+            },
+            .digit2 => if (focused(v)) {
+                s.grid = @min(tpq * 4, s.grid * 2);
+                return true;
+            },
             else => {},
         }
+    };
+    if (focused(v) and !mods.cmd) switch (key) {
+        .b => {
+            s.tool = if (s.tool == .draw) .select else .draw;
+            return true;
+        },
+        .f => {
+            s.fold = !s.fold;
+            return true;
+        },
+        .digit0 => if (s.sel.count() > 0) {
+            const ids = batch(v, Id, s.sel.count()) orelse return true;
+            var all_muted = true;
+            for (s.sel.keys(), ids) |id, *o| {
+                o.* = id;
+                if (noteOf(p, id)) |n| all_muted = all_muted and n.mute;
+            }
+            v.edit(.{ .set_notes_mute = .{ .notes = ids, .on = !all_muted } }, 0);
+            return true;
+        },
+        .tab => if (s.clip) |cid| if (clipOf(p, cid)) |cl| {
+            selectNext(v, cl, mods.shift);
+            return true;
+        },
+        else => {},
     };
     if (v.bottom == .piano and s.sel.count() > 0) {
         switch (key) {
@@ -1050,13 +1494,20 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
                 const k = v.dragKey(57, s.sel.keys()[0]);
                 snapshot(v, p);
                 const ed = liveOrig(v, p) orelse return true;
+                const fine = @max(1, @divTrunc(s.grid, 4));
                 for (ed) |*e| {
                     var nk: i32 = e.key;
-                    switch (key) {
-                        .up => nk += if (mods.shift) 12 else 1,
-                        .down => nk -= if (mods.shift) 12 else 1,
-                        .left => e.tick = @max(0, e.tick - s.grid),
-                        .right => e.tick += s.grid,
+                    if (mods.alt) switch (key) { // ⌥: length and velocity
+                        .left => e.length = @max(min_len, e.length - s.grid),
+                        .right => e.length += s.grid,
+                        .up => e.velocity = @min(1, e.velocity + 8.0 / 127.0),
+                        .down => e.velocity = @max(1.0 / 127.0, e.velocity - 8.0 / 127.0),
+                        else => {},
+                    } else switch (key) {
+                        .up => nk = if (mods.shift) nk + 12 else if (s.mode != .off) stepScale(s, e.key, 1) else nk + 1,
+                        .down => nk = if (mods.shift) nk - 12 else if (s.mode != .off) stepScale(s, e.key, -1) else nk - 1,
+                        .left => e.tick = @max(0, e.tick - (if (mods.shift) fine else s.grid)),
+                        .right => e.tick += if (mods.shift) fine else s.grid,
                         else => {},
                     }
                     e.key = @intCast(std.math.clamp(nk, 0, 127));
@@ -1084,6 +1535,51 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
     return false;
 }
 
+/// The piano roll has the keyboard: notes selected, or the pointer over it.
+fn focused(v: *const View) bool {
+    if (v.bottom != .piano or v.pr.clip == null) return false;
+    if (v.pr.sel.count() > 0) return true;
+    return v.layout().panel.contains(v.pointer[0], v.pointer[1]);
+}
+
+/// The next in-scale key above (dir 1) or below (-1) `key`.
+fn stepScale(s: *const State, key: u8, dir: i32) i32 {
+    var k: i32 = key;
+    while (true) {
+        k += dir;
+        if (k < 0 or k > 127) return std.math.clamp(k, 0, 127);
+        if (inScale(s, @intCast(k))) return k;
+    }
+}
+
+/// Tab / ⇧Tab: select the note after (before) the current one in time (ties by key).
+fn selectNext(v: *View, cl: ClipLoc, back: bool) void {
+    const s = &v.pr;
+    const cur: ?*const M.Note = blk: {
+        if (s.sel.count() == 0) break :blk null;
+        for (cl.nt.notes.items) |*n| if (n.id == s.sel.keys()[s.sel.count() - 1]) break :blk n;
+        break :blk null;
+    };
+    const before = struct {
+        fn f(a: *const M.Note, b: *const M.Note) bool {
+            return if (a.tick != b.tick) a.tick < b.tick else if (a.key != b.key) a.key < b.key else a.id < b.id;
+        }
+    }.f;
+    var best: ?*const M.Note = null;
+    for (cl.nt.notes.items) |*n| {
+        if (n.clip != cl.key) continue;
+        if (cur) |c| {
+            if (n.id == c.id) continue;
+            if (back and !before(n, c)) continue;
+            if (!back and !before(c, n)) continue;
+        }
+        if (best == null or (if (back) before(best.?, n) else before(n, best.?))) best = n;
+    }
+    const b = best orelse return;
+    s.sel.clearRetainingCapacity();
+    s.sel.put(v.gpa, b.id, {}) catch {};
+}
+
 /// Wheel over the piano roll (true = handled).
 pub fn scrolled(v: *View, L: Layout, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
     if (v.bottom != .piano or !L.panel.contains(x, y)) return false;
@@ -1098,7 +1594,7 @@ pub fn scrolled(v: *View, L: Layout, x: f32, y: f32, dx: f32, dy: f32, mods: T.M
         return true;
     }
     s.scroll_x = @max(0, s.scroll_x + dx);
-    s.scroll_y = std.math.clamp(s.scroll_y + dy, 0, @max(0, 128 * s.key_h - P.grid.h));
+    s.scroll_y = std.math.clamp(s.scroll_y + dy, 0, @max(0, @as(f32, @floatFromInt(s.n_rows)) * s.key_h - P.grid.h));
     return true;
 }
 
@@ -1107,7 +1603,7 @@ pub fn scrolled(v: *View, L: Layout, x: f32, y: f32, dx: f32, dy: f32, mods: T.M
 pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, L: Layout, p: *const core.Project) !void {
     const F = std.fmt.bufPrint;
     var b1: [256]u8 = undefined;
-    var b2: [320]u8 = undefined;
+    var b2: [640]u8 = undefined;
     var idb: [128]u8 = undefined;
     var pid: [96]u8 = undefined;
     for (p.tracks.items, 0..) |*tr, i| {
@@ -1145,15 +1641,30 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         .name = "Piano roll",
         .rect = L.panel,
         .visible = true,
-        .value = try F(&b2, "{{\"clip\":{d},\"tool\":\"{s}\",\"root\":\"{s}\",\"scale\":\"{s}\",\"chord\":\"{s}\",\"ghosts\":{},\"others\":{},\"selected\":{d},\"ppq\":{d:.2},\"key_h\":{d:.2},\"x_of_tick0\":{d:.1},\"y_of_key127\":{d:.1}}}", .{
-            if (s.clip) |id| id else 0, @tagName(s.tool), note_names[s.root % 12], @tagName(s.mode), @tagName(s.chord), s.ghosts, s.others, s.sel.count(), s.ppq, s.key_h, tickX(v, P, 0), keyY(v, P, 127),
+        .value = try F(&b2, "{{\"clip\":{d},\"tool\":\"{s}\",\"root\":\"{s}\",\"scale\":\"{s}\",\"chord\":\"{s}\",\"ghosts\":{},\"others\":{},\"selected\":{d},\"ppq\":{d:.2},\"key_h\":{d:.2},\"x_of_tick0\":{d:.1},\"y_of_key127\":{d:.1},\"fold\":{},\"rows\":{d},\"top_key\":{d},\"lane\":\"{s}\",\"cc\":{d},\"swing\":{d:.2},\"arp\":\"{s}\",\"grid\":{d}}}", .{
+            if (s.clip) |id| id else 0, @tagName(s.tool), note_names[s.root % 12], @tagName(s.mode), @tagName(s.chord), s.ghosts, s.others, s.sel.count(), s.ppq, s.key_h, tickX(v, P, 0), keyY(v, P, 127), s.fold, s.n_rows, s.rows[0], @tagName(s.lane), s.cc, s.swing, @tagName(s.arp), s.grid,
         }),
     });
     const cl = c orelse return;
     try View.put(w, first, filter, .{ .id = "piano_roll.ruler", .parent = "piano_roll", .role = "ruler", .name = "Ruler", .rect = P.ruler, .visible = !v.bottom_collapsed and P.ruler.h > 0, .value = try F(&b2, "{{\"ppq\":{d:.4},\"scroll_x\":{d:.1}}}", .{ s.ppq, s.scroll_x }), .actions = "[\"drag\",\"double_click\"]" });
     try View.put(w, first, filter, .{ .id = "piano_roll.grid", .parent = "piano_roll", .role = "grid", .name = "Notes", .rect = P.grid, .visible = true, .actions = "[\"click\",\"drag\"]" });
     try View.put(w, first, filter, .{ .id = "piano_roll.keys", .parent = "piano_roll", .role = "keyboard", .name = "Keys", .rect = P.keys, .visible = true });
-    try View.put(w, first, filter, .{ .id = "piano_roll.velocity", .parent = "piano_roll", .role = "lane", .name = "Velocity", .rect = P.vel, .visible = true, .actions = "[\"drag\"]" });
+    var lnb: [16]u8 = undefined;
+    try View.put(w, first, filter, .{ .id = "piano_roll.velocity", .parent = "piano_roll", .role = "lane", .name = laneLabel(s, &lnb), .rect = P.vel, .visible = true, .value = try F(&b2, "{{\"kind\":\"{s}\",\"cc\":{d}}}", .{ @tagName(s.lane), s.cc }), .actions = "[\"click\",\"drag\"]" });
+    if (laneCurveKind(s)) |kind| for (cl.nt.notes.items) |*n| {
+        if (n.clip != cl.key) continue;
+        for (0..n.curve(kind).n) |i| {
+            const r = curvePointRect(v, P, n, kind, i);
+            const pt = n.curve(kind).point(kind, i);
+            var cb: [96]u8 = undefined;
+            try View.put(w, first, filter, .{ .id = try F(&cb, "piano_roll.curve.{d}.{d}", .{ n.id, i }), .parent = "piano_roll.velocity", .role = "handle", .name = @tagName(kind), .rect = r, .visible = View.vis(r, P.vel), .value = try F(&b2, "{{\"t\":{d:.4},\"v\":{d:.3}}}", .{ pt.t, pt.v }), .actions = "[\"drag\",\"double_click\"]" });
+        }
+    };
+    if (s.lane == .cc) if (ccLane(p, cl.tr.id, s.cc)) |al| for (p.tracks.items) |*tr| for (tr.auto_points.items) |*pt| if (pt.lane == al.id) {
+        const r = ccPointRect(v, P, cl, pt);
+        var cb: [96]u8 = undefined;
+        try View.put(w, first, filter, .{ .id = try F(&cb, "piano_roll.cc.{d}", .{pt.id}), .parent = "piano_roll.velocity", .role = "handle", .name = "CC point", .rect = r, .visible = View.vis(r, P.vel), .value = try F(&b2, "{{\"tick\":{d},\"value\":{d:.3}}}", .{ pt.tick, pt.value }), .actions = "[\"drag\",\"double_click\"]" });
+    };
     for (cl.nt.notes.items) |*n| {
         if (n.clip != cl.key) continue;
         const r = noteRect(v, P, n);
@@ -1167,7 +1678,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             .rect = r,
             .visible = View.vis(r, P.grid),
             .extra = try F(&b1, ",\"selected\":{},\"muted\":{}", .{ s.sel.contains(n.id), n.mute }),
-            .value = try F(&b2, "{{\"tick\":{d},\"length\":{d},\"key\":{d},\"velocity\":{d:.3},\"bend\":{d:.2},\"pressure\":{d:.2},\"timbre\":{d:.2},\"pan\":{d:.2},\"unit\":\"tick\"}}", .{ n.tick, n.length, n.key, n.velocity, n.bend, n.pressure, n.timbre, n.pan }),
+            .value = try F(&b2, "{{\"tick\":{d},\"length\":{d},\"key\":{d},\"velocity\":{d:.3},\"bend\":{d:.2},\"pressure\":{d:.2},\"timbre\":{d:.2},\"pan\":{d:.2},\"release\":{d:.3},\"curves\":[{d},{d},{d}],\"unit\":\"tick\"}}", .{ n.tick, n.length, n.key, n.velocity, n.bend, n.pressure, n.timbre, n.pan, n.release, n.pitch_curve.n, n.pressure_curve.n, n.slide_curve.n }),
             .actions = "[\"click\",\"double_click\",\"drag\"]",
         });
         var eb: [128]u8 = undefined;

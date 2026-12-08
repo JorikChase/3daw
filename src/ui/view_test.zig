@@ -3024,3 +3024,164 @@ test "polish-2: the tree stays valid JSON with analysis devices reading silence 
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
     defer parsed.deinit();
 }
+
+// ------------------------------------------------------------------ MIDI depth
+
+test "MIDI depth: fold rows, tools strip (quantise+swing, glue, split, strum, arp, humanise, legato), every tool one command" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    // fold without a scale: only the clip's two keys are rows; with C major: the 75 in-scale keys
+    try f.click(.pr_fold, .{});
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pr.fold);
+    try testing.expectEqual(@as(u8, 2), f.v.pr.n_rows);
+    const P = piano.parts(f.v.layout());
+    try testing.expectEqual(piano.keyY(&f.v, P, 64) + f.v.pr.key_h, piano.keyY(&f.v, P, 60)); // adjacent rows
+    try testing.expectEqual(@as(i32, 60), piano.yKey(&f.v, P, piano.keyY(&f.v, P, 60) + 1));
+    f.v.pr.mode = .major;
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 75), f.v.pr.n_rows);
+    f.v.pr.mode = .off;
+    try f.click(.pr_fold, .{});
+    gpa.free(try f.frame(.{}));
+    // every tools-strip action emits exactly one batch command over the whole clip (no selection)
+    const Case = struct { view.PrAct, std.meta.Tag(core.Command) };
+    inline for ([_]Case{ .{ .quantize, .quantize_notes }, .{ .humanize, .humanize_notes }, .{ .legato, .legato_notes }, .{ .glue, .glue_notes }, .{ .split, .split_notes }, .{ .strum, .strum_notes }, .{ .arp, .arpeggiate_notes } }) |cs| {
+        gpa.free(try f.frame(.{}));
+        try f.click(.{ .pr_act = cs[0] }, .{});
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        if (edits(r, cs[1]) != 1) std.debug.print("tool {s}: {d} commands\n", .{ @tagName(cs[0]), edits(r, cs[1]) });
+        try testing.expectEqual(@as(usize, 1), edits(r, cs[1]));
+    }
+    // swing chip cycles 0 → 25 % and quantise then carries it
+    try f.click(.{ .pr_act = .swing }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 0.25), f.v.pr.swing);
+    try f.click(.{ .pr_act = .quantize }, .{});
+    const r = try f.frame(.{});
+    defer gpa.free(r);
+    for (r) |q| if (q == .edit and q.edit.cmd == .quantize_notes) try testing.expectEqual(@as(f32, 0.25), q.edit.cmd.quantize_notes.swing);
+}
+
+test "MIDI depth: lanes — release velocity, an MPE pitch curve point added/dragged/removed, a CC lane drawn as automation" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const P = piano.parts(f.v.layout());
+    const nt = &f.p.tracks.items[2].notes.items;
+    // release lane: dragging the stem to the bottom sets note-off velocity, not velocity
+    try f.click(.{ .pr_act = .lane }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(piano.LaneKind.release, f.v.pr.lane);
+    const vs = f.centre(.{ .piano_vel = m.n1 });
+    try f.ev(.{ .pointer_down = .{ .x = vs[0], .y = vs[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = vs[0], .y = P.vel.y + P.vel.h } });
+    try f.ev(.{ .pointer_up = .{ .x = vs[0], .y = P.vel.y + P.vel.h } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(nt.*[0].release < 0.02);
+    try testing.expectApproxEqAbs(@as(f32, 0.8), nt.*[0].velocity, 1e-6);
+    // pitch lane: click in the middle of note 1 at the top adds a point (+24 st max shown)
+    f.v.pr.lane = .pitch;
+    gpa.free(try f.frame(.{}));
+    const x = piano.tickX(&f.v, P, @divTrunc(tpq, 2));
+    try f.ev(.{ .pointer_down = .{ .x = x, .y = P.vel.y + 4 } });
+    try f.ev(.{ .pointer_up = .{ .x = x, .y = P.vel.y + 4 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 1), nt.*[0].pitch_curve.n);
+    const pt = nt.*[0].pitch_curve.point(.pitch, 0);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), pt.t, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 24), pt.v, 0.01);
+    gpa.free(try f.frame(.{}));
+    const c = f.centre(.{ .pr_curve_pt = .{ .note = m.n1, .idx = 0 } });
+    try f.ev(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = c[0], .y = P.vel.y + P.vel.h / 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = c[0], .y = P.vel.y + P.vel.h / 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@as(f32, 0), nt.*[0].pitch_curve.point(.pitch, 0).v, 0.3);
+    gpa.free(try f.frame(.{}));
+    const c2 = f.centre(.{ .pr_curve_pt = .{ .note = m.n1, .idx = 0 } });
+    try f.ev(.{ .pointer_down = .{ .x = c2[0], .y = c2[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = c2[0], .y = c2[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 0), nt.*[0].pitch_curve.n);
+    // CC 1 lane: the first click creates the automation lane, the point lands next frame
+    f.v.pr.lane = .cc;
+    f.v.pr.cc = 1;
+    gpa.free(try f.frame(.{}));
+    try f.ev(.{ .pointer_down = .{ .x = x, .y = P.vel.y + 4 } });
+    try f.ev(.{ .pointer_up = .{ .x = x, .y = P.vel.y + 4 } });
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const al = piano.ccLane(&f.p, m.track, 1) orelse return error.NoLane;
+    var pts: usize = 0;
+    for (f.p.tracks.items) |tr| for (tr.auto_points.items) |q| if (q.lane == al.id) {
+        pts += 1;
+        try testing.expectEqual(4 * tpq + @divTrunc(tpq, 2), q.tick); // song time (clip starts at bar 2)
+        try testing.expectEqual(@as(f32, 1), q.value);
+    };
+    try testing.expectEqual(@as(usize, 1), pts);
+}
+
+test "MIDI depth: keyboard — ⌥ arrows length/velocity, scale steps, Tab walks notes, 0 mutes, B tool, ⌘1/⌘2 grid, ⌘E/⌘G" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const nt = &f.p.tracks.items[2].notes.items;
+    const G = piano.parts(f.v.layout()).grid;
+    try f.ev(.{ .pointer_move = .{ .x = G.x + G.w - 4, .y = G.y + 4 } }); // the roll has the keyboard
+    try f.ev(.{ .key = .{ .key = .tab } }); // nothing selected → first note
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pr.sel.contains(m.n1));
+    try f.ev(.{ .key = .{ .key = .tab } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pr.sel.contains(m.n2) and !f.v.pr.sel.contains(m.n1));
+    try f.ev(.{ .key = .{ .key = .tab, .mods = .{ .shift = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pr.sel.contains(m.n1));
+    try f.ev(.{ .key = .{ .key = .right, .mods = .{ .alt = true } } }); // longer by the grid (1/16)
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(tpq + @divTrunc(tpq, 4), nt.*[0].length);
+    try f.ev(.{ .key = .{ .key = .down, .mods = .{ .alt = true } } }); // velocity − 8
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@as(f32, 0.8 - 8.0 / 127.0), nt.*[0].velocity, 1e-4);
+    f.v.pr.mode = .major; // C → D in C major
+    try f.ev(.{ .key = .{ .key = .up } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 62), nt.*[0].key);
+    try f.ev(.{ .key = .{ .key = .digit0 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(nt.*[0].mute);
+    try f.ev(.{ .key = .{ .key = .b } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(view.PrTool.select, f.v.pr.tool);
+    try f.ev(.{ .key = .{ .key = .digit1, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@divTrunc(tpq, 8), f.v.pr.grid);
+    // ⌘E chops the selected note at the (now 1/32) grid; ⌘G glues the pieces back
+    try f.ev(.{ .key = .{ .key = .e, .mods = .{ .cmd = true } } });
+    var r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 1), edits(r, .split_notes));
+    gpa.free(r);
+    try testing.expect(nt.len > 3);
+    try f.ev(.{ .key = .{ .key = .a, .mods = .{ .cmd = true } } });
+    try f.ev(.{ .key = .{ .key = .g, .mods = .{ .cmd = true } } });
+    r = try f.frame(.{});
+    try testing.expectEqual(@as(usize, 1), edits(r, .glue_notes));
+    gpa.free(r);
+    try testing.expectEqual(@as(usize, 2), nt.len);
+}
