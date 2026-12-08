@@ -6,6 +6,7 @@ FX suite, and a built-in MCP server for modding and automated UI/UX testing.
 Status: **spec phase** (2026-12-05).
 
 - Live palette page: https://claude.ai/artifact/RNPdJkBqvnnrPXV1dfAN8D (private)
+- [docs/guide/](docs/guide/README.md) — **user guide for testers** (desktop + https://3die.fr/3daw/)
 - [docs/DECISIONS.md](docs/DECISIONS.md) — binding decision log
 - [docs/SPEC.md](docs/SPEC.md) — specification skeleton, filled by research threads
 - [docs/RESEARCH.md](docs/RESEARCH.md) — research & experiment threads R1–R10
