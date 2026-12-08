@@ -147,6 +147,15 @@ const hand_tools = [_]Hand{
             return .{ .open_als = .{ .path = a.path, .folder = a.folder } };
         }
     }.f),
+    hand("project_open_aaf", "Open AAF", "Import an AAF file (Pro Tools: File > Export > Selected Tracks as AAF; also Media Composer, Premiere, Resolve, Logic) into a new project folder and open it: the top-level sequence's audio tracks, clips with their source offsets, fades (crossfades become a cut with a fade each side), clip gain (constant and envelopes), track volume/pan, tempo/meter written by 3DAW; embedded media written to WAV, linked WAV/AIFF copied. Markers are listed in the report (3DAW has no markers yet). Returns counts, `skipped` lines and `missing` media. Runs on a worker (progress in status_get).", struct {
+        path: []const u8,
+        folder: ?[]const u8 = null,
+        pub const docs = .{ .path = "Absolute path of the .aaf file.", .folder = "New `name.3daw` project folder; omitted = next to the current project, named after the file." };
+    }, .{ .destructive = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .open_aaf = .{ .path = a.path, .folder = a.folder } };
+        }
+    }.f),
     hand("panel_get", "Get panel", "The D53 panel (ZON text) for a plugin uid: the project's override if any, else the user's file. {found:false} when there is none (the generic grid is shown).", struct {
         uid: []const u8,
         pub const docs = .{ .uid = "Plugin uid: CLAP id, VST3 class id (32 hex), AU type:subtype:manufacturer." };
@@ -432,6 +441,15 @@ const hand_tools = [_]Hand{
     }, .{}, struct {
         fn f(a: anytype) Request {
             return .{ .als_export = a.path };
+        }
+    }.f),
+    hand("project_export_aaf", "Export AAF", "Write the project as an AAF for Pro Tools and other editors (A55): one sequence at the project sample rate, a track per audio track (main playlist), clips with source offsets, fades as dissolve transitions, clip gain and gain envelopes, track volume/pan, tempo/meter as tags; media embedded (24-bit PCM, one self-contained file) or linked (file:// URLs to the project's media). In Pro Tools: File > Import > Session Data (enable clip gain and volume automation). Returns counts and `not_exported` (one line per thing AAF cannot carry: plug-ins, sends, groups, MIDI, alternate playlists, automation, warping).", struct {
+        path: []const u8,
+        embed: bool = true,
+        pub const docs = .{ .path = "Absolute output .aaf path (its folder is created).", .embed = "true: audio inside the .aaf (default); false: link to the project's media files." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .aaf_export = .{ .path = a.path, .embed = a.embed } };
         }
     }.f),
     hand("render_offline", "Render offline", "Render ticks [start, end) of the project (as it is when the call arrives) to a 32-bit float WAV. Runs on a worker: the window stays live, status_get shows progress; returns when the file is written. When the song uses library sounds, writes CREDITS.txt next to the WAV and returns `credits` with licence warnings (NC/SA/ND/unknown/preview quality).", struct {

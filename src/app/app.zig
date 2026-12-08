@@ -789,7 +789,7 @@ pub const App = struct {
                 };
                 if (app.session) |sess| if (l.same_folder) sess.save() catch {}; // project.loro with history
             },
-            .open => if (blk: {
+            .open, .aaf => if (blk: {
                 _ = core.project.ensureMain(&l.project, app.gpa) catch |e| break :blk e;
                 break :blk app.install(l.project, l.store, l.path);
             }) {
@@ -836,6 +836,7 @@ pub const App = struct {
             .open => |x| .{ .open = try a.dupe(u8, x) },
             .render_offline => |r| .{ .render_offline = .{ .range = r.range, .path = try a.dupe(u8, r.path) } },
             .open_als => |o| .{ .open_als = .{ .path = try a.dupe(u8, o.path), .folder = if (o.folder) |f| try a.dupe(u8, f) else null } },
+            .open_aaf => |o| .{ .open_aaf = .{ .path = try a.dupe(u8, o.path), .folder = if (o.folder) |f| try a.dupe(u8, f) else null } },
             .session_join => |o| .{ .session_join = .{ .ticket = try a.dupe(u8, std.mem.trim(u8, o.ticket, " \t\r\n")), .folder = if (o.folder) |f| try a.dupe(u8, f) else null } },
             else => return error.BadValue,
         }, .arena = a };
@@ -2202,6 +2203,7 @@ pub const App = struct {
     /// File drop: import, then a clip at `at` on `track` (null = a new track named after the file).
     pub fn importAt(app: *App, path: []const u8, track: ?core.Id, at: core.Tick) !void {
         if (std.ascii.endsWithIgnoreCase(path, ".als")) return app.startUiLong(.{ .open_als = .{ .path = path } });
+        if (std.ascii.endsWithIgnoreCase(path, ".aaf")) return app.startUiLong(.{ .open_aaf = .{ .path = path } });
         if (isMidiPath(path)) { // M5 MIDI
             const r = try app.importMidi(path, track, at);
             return app.say("Imported {d} note(s) on {d} track(s)", .{ r.notes, @max(r.tracks, 1) });
@@ -2294,6 +2296,18 @@ pub const App = struct {
         for (r.lines, lines) |l, *o| o.* = try arena.dupe(u8, l);
         for (r.lines) |l| std.log.info(".als export {s}: {s}", .{ std.fs.path.basename(path), l });
         return .{ .tracks = c.tracks, .audio_clips = c.audio_clips, .midi_clips = c.midi_clips, .notes = c.notes, .plugins = c.plugins, .plugin_states = c.plugin_states, .stand_ins = c.stand_ins, .placeholders = c.placeholders, .lines = lines };
+    }
+
+    /// A55: write the project as an AAF at `path` (Pro Tools and other editors). Report lines
+    /// are allocated in `arena`.
+    pub fn exportAaf(app: *App, path: []const u8, embed: bool, arena: std.mem.Allocator) !mcp.host.AafExported {
+        var r = try io_mod.aaf.exportAaf(app.gpa, app.io, &app.project, app.folder, path, .{ .media = if (embed) .embed else .link });
+        defer r.deinit();
+        const c = r.counts;
+        const lines = try arena.alloc([]const u8, r.lines.items.len);
+        for (r.lines.items, lines) |l, *o| o.* = try arena.dupe(u8, l);
+        for (r.lines.items) |l| std.log.info(".aaf export {s}: {s}", .{ std.fs.path.basename(path), l });
+        return .{ .tracks = c.tracks, .clips = c.clips, .media = c.media, .fades = c.fades, .clip_gain = c.clip_gain, .gain_envelopes = c.gain_envelopes, .markers = c.markers, .missing_media = c.missing_media, .lines = lines };
     }
 
     /// Bounds (window points) of a UI-tree node from the last frame.
@@ -2513,7 +2527,7 @@ const Retiring = struct { store: *io_mod.MediaStore, seq: u64 };
 /// the app's MediaStore, which is append-only with immutable buffers and is not replaced while
 /// a long job runs: opens are long jobs too, and run one at a time).
 const Long = struct {
-    const Kind = enum { render, save, open, als, join };
+    const Kind = enum { render, save, open, als, aaf, join };
 
     kind: Kind,
     job: *mcp.Job,
@@ -2556,6 +2570,7 @@ const Long = struct {
             .save => .save,
             .open => .open,
             .open_als => .als,
+            .open_aaf => .aaf,
             .session_join => .join,
             else => unreachable,
         }, .job = job, .io = app.io, .gpa = gpa };
@@ -2593,6 +2608,11 @@ const Long = struct {
                 if (hasProjectAt(app.io, l.path)) return error.AlreadyExists;
                 l.ident = app.identity(); // borrowed from the App (outlives the job)
                 l.network = app.collab_network;
+            },
+            .open_aaf => |o| {
+                l.old_folder = try gpa.dupe(u8, o.path); // the .aaf
+                l.path = if (o.folder) |f| try gpa.dupe(u8, f) else try alsFolder(gpa, app.io, app.folder, o.path);
+                if (hasProjectAt(app.io, l.path)) return error.AlreadyExists;
             },
             .open_als => |o| {
                 l.old_folder = try gpa.dupe(u8, o.path); // the .als
@@ -2652,6 +2672,7 @@ const Long = struct {
                 try l.credits();
             },
             .als => try l.importAls(),
+            .aaf => try l.importAaf(),
             .join => {
                 try cwd.createDirPath(l.io, l.path);
                 const s = try collab.Session.joinWith(l.gpa, l.path, l.ident, l.old_folder, .{ .network = l.network });
@@ -2787,6 +2808,39 @@ const Long = struct {
             .plugins = rep.plugins,
         }, .{});
         l.message = try std.fmt.allocPrint(gpa, "Imported {s}: {d} tracks, {d} clips; {d} note(s), {d} sample(s) missing", .{ std.fs.path.basename(l.old_folder), r.project.tracks.items.len, clips, rep.lines.len, rep.missing.len });
+        l.project = r.project;
+        l.store = store;
+        l.store_owned = true;
+    }
+
+    /// `.aaf` → new project folder (media written/copied, project.json saved) → loaded store.
+    fn importAaf(l: *Long) !void {
+        const gpa = l.gpa;
+        var r = try io_mod.aaf.importAaf(gpa, l.io, l.old_folder, l.path, .{});
+        defer r.report.deinit();
+        errdefer r.project.deinit(gpa);
+        try io_mod.project_file.save(gpa, l.io, Io.Dir.cwd(), l.path, &r.project);
+        l.steps = @intCast(@max(1, r.project.media.items.len));
+        const store = try gpa.create(io_mod.MediaStore);
+        errdefer gpa.destroy(store);
+        store.* = io_mod.MediaStore.init(gpa, l.io);
+        errdefer store.deinit();
+        _ = try io_mod.project_file.loadMediaProgress(gpa, l.io, Io.Dir.cwd(), l.path, &r.project, store, &l.done_steps);
+        const rep = &r.report;
+        l.result_json = try std.json.Stringify.valueAlloc(gpa, .{
+            .ok = true,
+            .path = l.path,
+            .aaf = l.old_folder,
+            .creator = rep.creator,
+            .sequence = rep.sequence_name,
+            .sample_rate = rep.sample_rate,
+            .tempo_bpm = rep.tempo_bpm,
+            .counts = rep.counts,
+            .markers = rep.markers.items,
+            .skipped = rep.lines.items,
+            .missing = rep.missing.items,
+        }, .{});
+        l.message = try std.fmt.allocPrint(gpa, "Imported {s}: {d} tracks, {d} clips; {d} note(s), {d} file(s) missing", .{ std.fs.path.basename(l.old_folder), rep.counts.tracks, rep.counts.clips, rep.lines.items.len, rep.missing.items.len });
         l.project = r.project;
         l.store = store;
         l.store_owned = true;

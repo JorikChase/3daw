@@ -10,6 +10,9 @@ pub const summary = @import("summary.zig");
 pub const als = @import("als.zig");
 pub const smf = @import("smf.zig");
 pub const als_write = @import("als_write.zig");
+pub const cfb = @import("cfb.zig");
+pub const aaf_store = @import("aaf_store.zig");
+pub const aaf = @import("aaf.zig");
 
 pub const MediaStore = media.MediaStore;
 pub const Buffer = media.Buffer;
@@ -24,4 +27,7 @@ test {
     _ = als.plug.builtin;
     _ = smf;
     _ = als_write;
+    _ = cfb;
+    _ = aaf_store;
+    _ = aaf;
 }
