@@ -183,7 +183,7 @@ fn run(v: *View, idx: u32) void {
 }
 
 pub fn key(v: *View, p: *const core.Project, k: T.Key, mods: T.Mods) void {
-    _ = p;
+    // p: refresh before Return (below)
     const n: u32 = @intCast(v.pal.items.items.len);
     if (mods.cmd) switch (k) {
         .digit0 => return setScope(v, .all),
@@ -195,7 +195,13 @@ pub fn key(v: *View, p: *const core.Project, k: T.Key, mods: T.Mods) void {
     };
     switch (k) {
         .escape => if (v.pal.scope != .all) setScope(v, .all) else close(v),
-        .enter => run(v, v.pal.sel),
+        .enter => {
+            // typed text not queried yet (keys and Return in one frame: fast typing, paste,
+            // automation): query first, so Return runs the top result for what is in the field,
+            // not a stale one from a shorter prefix (polish pass: "field" + Return added a Limiter)
+            if (v.pal.dirty) refresh(v, p);
+            run(v, v.pal.sel);
+        },
         .down => if (n > 0) {
             v.pal.sel = @min(n - 1, v.pal.sel + 1);
         },
