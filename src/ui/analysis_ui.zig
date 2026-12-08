@@ -176,12 +176,18 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *Emitter, r: Rect, clip: Rect) void {
         else => {},
     }
     if (c.av == null or !c.av.?.live) {
-        // at the foot of the well (empty without signal), short when the long hint does not
-        // fit: at the top it overprinted the scope's L/M/S letters and the correlation number,
-        // and was cut mid-word in narrow devices (polish-2)
-        const long = "no signal · play audio through this track";
-        const s = if (e.measure(.micro, long) + 8 <= in.w) long else "no signal";
-        vw.textFit(e, .micro, s, in.x + 4, in.y + in.h - 6, W.label, in.w - 8, cl);
+        // centred on a plate of the well colour in the visible part of the well, short when
+        // the long hint does not fit: at the top-left it overprinted the scope's L/M/S letters
+        // and the correlation number, and was cut mid-word in narrow devices (polish-2)
+        const vis = in.intersect(cl);
+        if (vis.w > 24 and vis.h > 16) {
+            const long = "no signal · play audio through this track";
+            const s = if (e.measure(.micro, long) + 12 <= vis.w) long else "no signal";
+            const tw = @min(e.measure(.micro, s), vis.w - 12);
+            const plate = Rect{ .x = vis.x + (vis.w - tw) / 2 - 4, .y = vis.y + vis.h / 2 - 8, .w = tw + 8, .h = 14 };
+            e.rect(plate, tk.withAlpha(W.bg, 230), 2, cl);
+            vw.textFit(e, .micro, s, plate.x + 4, plate.y + 10, W.label, tw, cl);
+        }
     }
 }
 
