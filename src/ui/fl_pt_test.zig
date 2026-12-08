@@ -268,8 +268,8 @@ test "Edit + Mix: clip gain line — drag sets clip gain, Cmd-click adds a break
     try f.v.inject(.{ .pointer_down = .{ .x = 0, .y = 0 } }); // (reset click count)
     try f.v.inject(.{ .pointer_up = .{ .x = 0, .y = 0 } });
     const h = f.v.findNode(.{ .gain_point = gp }).?;
-    try f.v.inject(.{ .pointer_down = .{ .x = h.rect.x + 4, .y = h.rect.y + 4, .clicks = 2 } });
-    try f.v.inject(.{ .pointer_up = .{ .x = h.rect.x + 4, .y = h.rect.y + 4 } });
+    try f.v.inject(.{ .pointer_down = .{ .x = h.rect.x + h.rect.w / 2, .y = h.rect.y + h.rect.h / 2, .clicks = 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = h.rect.x + h.rect.w / 2, .y = h.rect.y + h.rect.h / 2 } });
     try f.frame();
     try testing.expectEqual(@as(usize, 0), f.p.tracks.items[0].gain_points.items.len);
 }
