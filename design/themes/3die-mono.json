@@ -1,0 +1,119 @@
+{
+  "$theme": {
+    "id": "3die-mono",
+    "name": "3die \u00b7 Mono Field",
+    "extends": "3die",
+    "variant": "dark",
+    "version": 1,
+    "about": "R17 Mono Field: black and white pure data, red for danger, yellow only for live values."
+  },
+  "color": {
+    "bg.app": "#000000",
+    "surface.inset": "#000000",
+    "surface.panel": "#050505",
+    "surface.raised": "#0c0c0c",
+    "surface.hover": "#1c1c1c",
+    "state.hover": "#ffffff14",
+    "state.pressed": "#ffffff30",
+    "line.divider": "#262626",
+    "line.grid": "#101010",
+    "line.grid.bar": "#262626",
+    "area.header": "#050505",
+    "waveform.body": "#000000",
+    "text.primary": "#ffffff",
+    "text.secondary": "#bdbdbd",
+    "text.dim": "#6a6a6a",
+    "accent": "#ffffff",
+    "accent.soft": "#262626",
+    "selection.inactive": "#141414",
+    "focus.ring": "#ffffff",
+    "automation": "#ff2a2a",
+    "modulation": "#f2ee3a",
+    "state.play": "#ffffff",
+    "state.record": "#ff3b3b",
+    "state.warn": "#f2ee3a",
+    "overlay.glass": "#050505f4",
+    "overlay.border": "#262626",
+    "overlay.shadow": "#00000000",
+    "device.body": "#050505",
+    "display.well": "#000000",
+    "device.line": "#262626",
+    "device.rim": "#262626",
+    "screw": "#262626",
+    "ghost": "#ffffff10",
+    "track.plate": "#050505",
+    "clip.tint": 0.1
+  },
+  "clipColors": [
+    "#ffffff",
+    "#bdbdbd",
+    "#9a9a9a",
+    "#e0e0e0",
+    "#8a8a8a",
+    "#cfcfcf",
+    "#ffffff",
+    "#bdbdbd",
+    "#9a9a9a",
+    "#e0e0e0",
+    "#8a8a8a",
+    "#cfcfcf",
+    "#ffffff",
+    "#bdbdbd",
+    "#9a9a9a",
+    "#e0e0e0",
+    "#8a8a8a",
+    "#cfcfcf"
+  ],
+  "tool": {
+    "eq": {
+      "a": "#ffffff"
+    },
+    "compressor": {
+      "a": "#bdbdbd"
+    },
+    "limiter": {
+      "a": "#bdbdbd"
+    },
+    "multiband": {
+      "a": "#bdbdbd"
+    },
+    "saturator": {
+      "a": "#bdbdbd"
+    },
+    "goodizer": {
+      "a": "#ffffff"
+    },
+    "delay": {
+      "a": "#f2ee3a"
+    },
+    "reverb": {
+      "a": "#e0e0e0"
+    },
+    "shaper": {
+      "a": "#ffffff"
+    },
+    "tune": {
+      "a": "#bdbdbd"
+    },
+    "plugin": {
+      "a": "#ffffff"
+    },
+    "analyzer": {
+      "a": "#f2ee3a"
+    }
+  },
+  "die": {
+    "chevrons": [
+      "#ffffff",
+      "#bdbdbd",
+      "#6a6a6a"
+    ],
+    "hot": "#ff2a2a",
+    "watermark": "3DAW",
+    "watermark.alpha": 0.1,
+    "status": true,
+    "specimen": true,
+    "orb": true,
+    "round": true
+  }
+}

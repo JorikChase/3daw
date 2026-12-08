@@ -164,10 +164,15 @@ pub fn clipChrome(v: *const View, e: *draw.Emitter, r: Rect, col: tk.Rgba, sel: 
             .notch => prim.tab(e, .{ .x = r.x, .y = r.y, .w = tw, .h = strip_h - 2 }, col, lc),
             .pill => e.rect(.{ .x = r.x + 2, .y = r.y + 2, .w = tw - 6, .h = strip_h - 4 }, col, (strip_h - 4) / 2, lc),
             .inset, .text => {},
+            .tag => { // D79 3die: colour spine + "> NAME" (the clip's own outline is the tag box)
+                e.rect(.{ .x = r.x, .y = r.y, .w = 2, .h = strip_h - 1 }, col, 0, lc);
+                e.rect(.{ .x = r.x, .y = r.y, .w = tw, .h = strip_h - 1 }, tk.withAlpha(col, 40), 0, lc);
+            },
         }
         const ink = switch (style) {
             .notch, .pill => skin.onColor(col),
             .inset, .text => tk.mix(col, t.text_primary, 0.35),
+            .tag => col,
         };
         e.text(.micro, nm, @max(r.x, lc.x) + (if (style == .pill) @as(f32, 6) else 4), r.y + 8.5, ink, nc.intersect(lc));
     }

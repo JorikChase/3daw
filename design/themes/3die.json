@@ -1,0 +1,255 @@
+{
+  "$theme": {
+    "id": "3die",
+    "name": "3die \u00b7 Lemon Signal",
+    "extends": "studio-dark",
+    "variant": "dark",
+    "version": 1,
+    "about": "D79 3die (R17): yellow dot type on black, specimen tags, chevron accents, LED cells, outlined dot watermark."
+  },
+  "color": {
+    "bg.app": "#050505",
+    "surface.inset": "#000000",
+    "surface.panel": "#0b0b0a",
+    "surface.raised": "#121210",
+    "surface.hover": "#1d1d18",
+    "state.hover": "#f2ee3a14",
+    "state.pressed": "#f2ee3a30",
+    "line.divider": "#2a2a22",
+    "line.grid": "#121210",
+    "line.grid.bar": "#2a2a22",
+    "area.header": "#0b0b0a",
+    "waveform.body": "#000000",
+    "text.primary": "#f4f1e6",
+    "text.secondary": "#b8b5a8",
+    "text.dim": "#77756a",
+    "accent": "#f2ee3a",
+    "accent.soft": "#2e2d0c",
+    "selection.inactive": "#1a1a14",
+    "focus.ring": "#ffffff",
+    "automation": "#ff3fd0",
+    "modulation": "#6ab7f0",
+    "state.play": "#a8e03a",
+    "state.record": "#ff3b3b",
+    "state.warn": "#ffb000",
+    "overlay.glass": "#0b0b0af4",
+    "overlay.border": "#2a2a22",
+    "overlay.shadow": "#00000000",
+    "device.body": "#0b0b0a",
+    "display.well": "#000000",
+    "device.line": "#2a2a22",
+    "device.rim": "#2a2a22",
+    "screw": "#2a2a22",
+    "ghost": "#ffffff10",
+    "track.plate": "#0b0b0a",
+    "clip.tint": 0.1
+  },
+  "clipColors": [
+    "#f2ee3a",
+    "#ff3fd0",
+    "#a8e03a",
+    "#5fd38a",
+    "#6ab7f0",
+    "#f5b84a",
+    "#c9b8ff",
+    "#ff8a5c",
+    "#f2ee3a",
+    "#ff3fd0",
+    "#a8e03a",
+    "#5fd38a",
+    "#6ab7f0",
+    "#f5b84a",
+    "#c9b8ff",
+    "#ff8a5c"
+  ],
+  "tool": {
+    "eq": {
+      "a": "#6ab7f0"
+    },
+    "compressor": {
+      "a": "#f5b84a"
+    },
+    "limiter": {
+      "a": "#ff3fd0"
+    },
+    "multiband": {
+      "a": "#f5b84a"
+    },
+    "saturator": {
+      "a": "#f5b84a"
+    },
+    "goodizer": {
+      "a": "#f2ee3a"
+    },
+    "delay": {
+      "a": "#5fd38a"
+    },
+    "reverb": {
+      "a": "#a8e03a"
+    },
+    "shaper": {
+      "a": "#f2ee3a"
+    },
+    "tune": {
+      "a": "#ff3fd0"
+    },
+    "plugin": {
+      "a": "#f2ee3a"
+    },
+    "analyzer": {
+      "a": "#5fd38a"
+    }
+  },
+  "die": {
+    "chevrons": [
+      "#5fd38a",
+      "#6ab7f0",
+      "#f5b84a"
+    ],
+    "hot": "#ff3fd0",
+    "watermark": "3DAW",
+    "watermark.alpha": 0.1,
+    "status": true,
+    "specimen": true,
+    "orb": true,
+    "round": true
+  },
+  "skin": "die",
+  "shape": {
+    "panel": {
+      "corner": "square",
+      "size": 0
+    },
+    "device": {
+      "corner": [
+        "chamfer",
+        "square",
+        "chamfer",
+        "square"
+      ],
+      "size": [
+        12,
+        0,
+        12,
+        0
+      ],
+      "frame": "line",
+      "stroke": 1,
+      "brackets": 9,
+      "tab": true,
+      "material": "dots",
+      "mat": 0.05
+    },
+    "display": {
+      "corner": "square",
+      "size": 0,
+      "frame": "line",
+      "stroke": 1,
+      "material": "dots",
+      "mat": 0.06
+    },
+    "control": {
+      "corner": "square",
+      "size": 0
+    },
+    "chip": {
+      "corner": "square",
+      "size": 0,
+      "frame": "line",
+      "stroke": 1
+    },
+    "button": {
+      "corner": "square",
+      "size": 0,
+      "frame": "line",
+      "stroke": 1
+    },
+    "header": {
+      "corner": "square",
+      "size": 0,
+      "tab": true
+    },
+    "area.header": {
+      "corner": "square",
+      "size": 0
+    },
+    "track.header": {
+      "corner": "square",
+      "size": 0,
+      "frame": "none"
+    },
+    "clip": {
+      "corner": "square",
+      "size": 0,
+      "frame": "line",
+      "stroke": 1
+    },
+    "transport": {
+      "corner": "square",
+      "size": 0,
+      "frame": "line",
+      "stroke": 1
+    },
+    "readout": {
+      "corner": "square",
+      "size": 0,
+      "frame": "none"
+    },
+    "overlay": {
+      "corner": [
+        "chamfer",
+        "square",
+        "chamfer",
+        "square"
+      ],
+      "size": [
+        16,
+        0,
+        16,
+        0
+      ],
+      "frame": "line",
+      "stroke": 1,
+      "brackets": 10
+    }
+  },
+  "control": {
+    "knob": "ring",
+    "ticks": 16,
+    "bar": "outline",
+    "meter": "led",
+    "handle": "diamond",
+    "segment": 2,
+    "gap": 1,
+    "tab": "tag"
+  },
+  "type": {
+    "case": "upper",
+    "numerals": "dots",
+    "readout": 21
+  },
+  "viz": {
+    "spectrum": "cells",
+    "waveform": "dots",
+    "gr": "cells",
+    "pitch": "dots",
+    "curve": "line",
+    "curve.width": 1.6,
+    "cell": [
+      4,
+      4
+    ],
+    "dataColour": "tool",
+    "well": "dark",
+    "data": "tool",
+    "curveInk": "text",
+    "monochrome": false
+  },
+  "density": {
+    "unit": 4,
+    "row": 18,
+    "gutter": 4,
+    "margin": 6
+  },
+  "glow": 0.8
+}
