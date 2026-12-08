@@ -28,6 +28,22 @@
   #recent .empty { padding: 10px; color: #8a8a90; }
   #drop { position: fixed; inset: 29px 0 0 0; display: none; border: 2px dashed #5a8dee; background: rgba(90,141,238,.08); pointer-events: none; }
   input[type=file] { display: none; }
+  /* first-run tour (tour.js): non-modal card + ring, no animation (D36) */
+  .tour-ring { position: fixed; z-index: 9; pointer-events: none; border: 2px solid #f2a33a; border-radius: 6px; box-shadow: 0 0 0 4px rgba(242,163,58,.18); }
+  .tour { position: fixed; z-index: 10; width: 300px; padding: 12px 14px 10px; background: rgba(38,39,42,.96); border: 1px solid rgba(255,255,255,.12); border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.5); color: #e6e6e3; }
+  @supports (backdrop-filter: blur(1px)) { .tour { background: rgba(38,39,42,.82); backdrop-filter: blur(24px) saturate(1.4); } }
+  @media (prefers-reduced-transparency: reduce) { .tour { background: #26272a; backdrop-filter: none; } }
+  .tour h2 { margin: 2px 0 6px; font: 600 13px/1.3 inherit; font-family: inherit; }
+  .tour p { margin: 0 0 10px; font-size: 12px; line-height: 1.45; color: #c9c9cc; }
+  .tour b { color: #e6e6e3; font-weight: 600; }
+  .tour .t-step { font-size: 10px; color: #8a8a90; letter-spacing: .04em; }
+  .tour .t-row { display: flex; gap: 6px; align-items: center; }
+  .tour .t-sp { flex: 1; }
+  .tour button { font: inherit; color: inherit; background: #2a2a2e; border: 1px solid #38383d; border-radius: 4px; padding: 4px 10px; cursor: pointer; }
+  .tour button:hover { background: #34343a; }
+  .tour button.t-next { background: #4a3a24; border-color: #f2a33a; }
+  .tour button.t-skip { background: none; border-color: transparent; color: #8a8a90; padding-left: 0; }
+  .tour button:focus-visible { outline: 2px solid #ffffff; outline-offset: 1px; }
 </style>
 </head>
 <body>
@@ -42,6 +58,8 @@
   <button id="monitor" title="Hear the input of armed audio tracks (use headphones)">Monitor off</button>
   <button id="midi" title="Connect MIDI keyboards and controllers (Web MIDI)">MIDI</button>
   <span class="sp"></span>
+  <button id="help" title="Keyboard shortcuts for the panel under the pointer (⌘? / Ctrl+?)">?</button>
+  <button id="tourBtn" title="Replay the short tour">Tour</button>
   <span class="dim" id="info" title="">Desktop-only: plugins, MCP, collaboration</span>
 </div>
 <div id="stage"><canvas id="c" tabindex="0"></canvas></div>
