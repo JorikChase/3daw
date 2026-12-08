@@ -92,6 +92,36 @@ events (the browser tool's `type`) type nothing; real keys work.
 The `before-*` shots use a synthetic demo (tone clips draw as ▶ rows in Field's terrain style, which is
 the look working as designed, not a bug).
 
+## 4b. After merging main (fl-pt layouts df5612b, 3die look 8617b6d)
+
+**One tab-overflow design** (merge e280029): `claude/fl-pt-layouts` had added a "+N" chip for tabs
+that do not fit, this branch a shrink-first plan. Merged into one plan (`areas_view.plan`), used by
+the layout, the drawing and the MCP tree:
+
+1. full labels;
+2. every tab shrunk (≥ 56 pt, labels cut with "…"): with all five shipped presets open, 1440 pt
+   shows every tab this way;
+3. the active tab plus the others that still fit, the rest behind the **"+N" chip**
+   (`workspace.more`), whose menu reaches every tab and has "Save workspace as user preset";
+4. last, the D77 look toggle and the "+" button give way (both stay reachable: ⌘K/MCP, the chip's
+   menu). At 1024 pt this is the "Arra… +4" state.
+
+The click-to-cycle on the active tab is gone; the chip replaces it. MCP ids `workspace.tab.*` and
+`workspace.more` are unchanged. The 3die status line is kept and, like the view label, stops before
+the look toggle and the tabs. `fl_pt_test` now checks the chip at 1024 pt (1440 pt shrinks instead).
+
+**Size matrix again**, now 5 layouts × 16 looks (the six 3die looks included) × 1024 / 1440 / 1800 pt:
+nothing stale after switching anywhere; no interactive node under 12 pt except below.
+
+| finding | status |
+|---|---|
+| Edit + Mix: the edit bar's track name ran into "Grid 1/4" (every look, every size) | **fixed** (edit_ui) |
+| Edit + Mix: clip-gain lines are 120×8 pt targets (`arrangement.clip.N.gain`) | left: a thin line by design (Pro Tools-style); a hit-slop like F9 would help, for the fl-pt owner |
+| Patterns + Playlist at 1024 pt: the floating step sequencer (preset size) covers ~⅔ of the window | left: floats could scale with the window; for the fl-pt owner |
+| Edit + Mix / Patterns + Playlist: `time_ruler` / `step_seq` listed visible with size 0 | left: tree honesty, for the fl-pt owner |
+| 1024 pt, Arrange + Session / Alien Studio: `device_panel` tree bounds run ~84 pt past their area (drawing is clipped correctly) | left: tree bounds only |
+| 3die-paper: tool colours on its light display wells 2.3–2.9:1 (guard) | left for the 3die thread (same cause as Studio Light, P7) |
+
 ## 5. Rerun
 
 ```bash
@@ -117,4 +147,4 @@ zig build web && python3 scripts/web-serve.py 8093
   darker neons.
 - On a 1024 pt window the D77 look toggle leaves the bar; it stays in ⌘K ("Toggle look"/"Look: …")
   and MCP, which D77 also names as ways to switch.
-- `zig build test`: 454 passed, 11 skipped (green), run with `perl -e 'alarm 1500; exec @ARGV'`.
+- `zig build test`: 454 passed, 11 skipped before the merge; 491 passed, 11 skipped after it (green), run with `perl -e 'alarm 1500; exec @ARGV'`.
