@@ -1008,50 +1008,28 @@ test "palette score: tiers stay ordered; within a tier the closer title wins (UX
 }
 
 
-/// docs/export.md: options typed between "export mix" / "stems" and the path: `16`, `24`, `32f`; a rate (`44.1k`,
-/// `48000`); `-14 lufs`; `norm -1` (peak dBFS); `tail` (until silence) or `tail 4` (seconds);
-/// stems also `dry` (no devices), `prefader`, `mix` (also the mix).
+/// docs/export.md: options typed between "export mix" / "stems" and the path (the parser is
+/// shared with the web build: `engine.export_.parseOptions`).
 pub fn exportOpts(text: []const u8) struct { opts: mcp.ExportOpts, dry: bool = false, prefader: bool = false, mix: bool = false } {
-    var r: @TypeOf(exportOpts("")) = .{ .opts = .{} };
-    var it = std.mem.tokenizeAny(u8, text, " \t,");
-    var prev: []const u8 = "";
-    while (it.next()) |w| : (prev = w) {
-        const num = std.fmt.parseFloat(f64, std.mem.trimEnd(u8, w, "kK")) catch null;
-        if (std.ascii.eqlIgnoreCase(w, "16") or std.ascii.eqlIgnoreCase(w, "16-bit")) r.opts.format = .wav16
-        else if (std.ascii.eqlIgnoreCase(w, "24") or std.ascii.eqlIgnoreCase(w, "24-bit")) r.opts.format = .wav24
-        else if (std.ascii.eqlIgnoreCase(w, "32f") or std.ascii.eqlIgnoreCase(w, "32") or std.ascii.eqlIgnoreCase(w, "float")) r.opts.format = .wav32f
-        else if (std.ascii.eqlIgnoreCase(w, "lufs")) {
-            if (std.fmt.parseFloat(f32, prev) catch null) |v| r.opts.loudness_lufs = v;
-        } else if (std.ascii.eqlIgnoreCase(prev, "norm") or std.ascii.eqlIgnoreCase(prev, "peak")) {
-            if (std.fmt.parseFloat(f32, w) catch null) |v| r.opts.normalize_db = v;
-        } else if (std.ascii.eqlIgnoreCase(w, "tail")) {
-            r.opts.tail_auto = true;
-        } else if (std.ascii.eqlIgnoreCase(prev, "tail") and num != null) {
-            r.opts.tail_auto = false;
-            r.opts.tail_s = num;
-        } else if (std.ascii.eqlIgnoreCase(w, "dry")) r.dry = true
-        else if (std.ascii.eqlIgnoreCase(w, "prefader")) r.prefader = true
-        else if (std.ascii.eqlIgnoreCase(w, "mix")) r.mix = true
-        else if (std.ascii.eqlIgnoreCase(w, "nodither")) r.opts.dither = false
-        else if (num) |x| {
-            // a rate: 44.1k / 48k / 44100 / 96000
-            const hz = if (std.ascii.endsWithIgnoreCase(w, "k")) x * 1000 else x;
-            if (hz >= 8000 and hz <= 384_000) r.opts.sample_rate = @intFromFloat(@round(hz));
-        }
-    }
-    return r;
+    const o = @import("engine").export_.parseOptions(text);
+    return .{ .opts = .{
+        .format = switch (o.format) {
+            .pcm16 => .wav16,
+            .pcm24 => .wav24,
+            .f32 => .wav32f,
+        },
+        .sample_rate = o.sample_rate,
+        .dither = o.dither,
+        .normalize_db = o.normalize_db,
+        .loudness_lufs = o.loudness_lufs,
+        .tail_s = o.tail_s,
+        .tail_auto = o.tail_auto,
+    }, .dry = o.dry, .prefader = o.prefader, .mix = o.mix };
 }
 
 test "export options from palette text" {
     const o = exportOpts("export mix 16 44.1k -14 lufs norm -1 tail");
     try std.testing.expectEqual(mcp.ExportFormat.wav16, o.opts.format);
     try std.testing.expectEqual(@as(?u32, 44_100), o.opts.sample_rate);
-    try std.testing.expectEqual(@as(?f32, -14), o.opts.loudness_lufs);
-    try std.testing.expectEqual(@as(?f32, -1), o.opts.normalize_db);
     try std.testing.expect(o.opts.tail_auto);
-    const s = exportOpts("stems 32f 96000 dry mix tail 3");
-    try std.testing.expectEqual(mcp.ExportFormat.wav32f, s.opts.format);
-    try std.testing.expectEqual(@as(?u32, 96_000), s.opts.sample_rate);
-    try std.testing.expect(s.dry and s.mix and !s.opts.tail_auto);
-    try std.testing.expectEqual(@as(?f64, 3), s.opts.tail_s);
 }

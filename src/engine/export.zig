@@ -514,3 +514,77 @@ pub fn trackStart(re: *const Render, range_start: core.Tick, bpm: f64) core.Tick
     const s0 = core.time.tickToSample(range_start, bpm, re.sampleRate());
     return core.time.sampleToTick(s0 - @as(f64, @floatFromInt(lead)), bpm, re.sampleRate());
 }
+
+// ---------------------------------------------------------------- typed options (⌘K)
+
+/// Options typed in a palette (both shells): `16` / `24` / `32f`; a rate (`44.1k`, `48000`);
+/// `-14 lufs`; `norm -1` (peak dBFS); `tail` (until silence, ≤ 10 s) or `tail 4` (seconds);
+/// `nodither`; stems also `dry` (no devices), `prefader`, `mix` (the mix too).
+pub const TextOptions = struct {
+    format: io_mod.wav.Format = .pcm24,
+    sample_rate: ?u32 = null,
+    dither: bool = true,
+    loudness_lufs: ?f32 = null,
+    normalize_db: ?f32 = null,
+    tail_auto: bool = false,
+    tail_s: ?f64 = null,
+    dry: bool = false,
+    prefader: bool = false,
+    mix: bool = false,
+
+    pub fn encode(o: TextOptions) Encode {
+        return .{ .format = o.format, .sample_rate = o.sample_rate, .dither = if (o.dither) .tpdf else .none, .loudness_lufs = o.loudness_lufs, .normalize_db = o.normalize_db };
+    }
+
+    pub fn tail(o: TextOptions) Tail {
+        if (o.tail_auto) return .{ .auto = o.tail_s orelse max_auto_tail_s };
+        if (o.tail_s) |t| if (t > 0) return .{ .seconds = t };
+        return .none;
+    }
+};
+
+pub fn parseOptions(text: []const u8) TextOptions {
+    var r: TextOptions = .{};
+    var it = std.mem.tokenizeAny(u8, text, " \t,");
+    var prev: []const u8 = "";
+    while (it.next()) |w| : (prev = w) {
+        const eq = std.ascii.eqlIgnoreCase;
+        const num = std.fmt.parseFloat(f64, std.mem.trimEnd(u8, w, "kK")) catch null;
+        if (eq(w, "16") or eq(w, "16-bit")) r.format = .pcm16
+        else if (eq(w, "24") or eq(w, "24-bit")) r.format = .pcm24
+        else if (eq(w, "32f") or eq(w, "32") or eq(w, "float")) r.format = .f32
+        else if (eq(w, "lufs")) {
+            if (std.fmt.parseFloat(f32, prev) catch null) |v| r.loudness_lufs = v;
+        } else if (eq(prev, "norm") or eq(prev, "peak")) {
+            if (std.fmt.parseFloat(f32, w) catch null) |v| r.normalize_db = v;
+        } else if (eq(w, "tail")) {
+            r.tail_auto = true;
+        } else if (eq(prev, "tail") and num != null) {
+            r.tail_auto = false;
+            r.tail_s = num;
+        } else if (eq(w, "dry")) r.dry = true
+        else if (eq(w, "prefader")) r.prefader = true
+        else if (eq(w, "mix")) r.mix = true
+        else if (eq(w, "nodither")) r.dither = false
+        else if (num) |x| {
+            if (std.mem.indexOfScalar(u8, w, '-') != null) continue; // a level, not a rate
+            const hz = if (std.ascii.endsWithIgnoreCase(w, "k")) x * 1000 else x;
+            if (hz >= 8000 and hz <= 384_000) r.sample_rate = @intFromFloat(@round(hz));
+        }
+    }
+    return r;
+}
+
+test "typed export options" {
+    const o = parseOptions("export mix 16 44.1k -14 lufs norm -1 tail");
+    try std.testing.expectEqual(io_mod.wav.Format.pcm16, o.format);
+    try std.testing.expectEqual(@as(?u32, 44_100), o.sample_rate);
+    try std.testing.expectEqual(@as(?f32, -14), o.loudness_lufs);
+    try std.testing.expectEqual(@as(?f32, -1), o.normalize_db);
+    try std.testing.expect(o.tail_auto);
+    const s = parseOptions("stems 32f 96000 dry mix tail 3");
+    try std.testing.expectEqual(io_mod.wav.Format.f32, s.format);
+    try std.testing.expectEqual(@as(?u32, 96_000), s.sample_rate);
+    try std.testing.expect(s.dry and s.mix and !s.tail_auto);
+    try std.testing.expectEqual(@as(?f64, 3), s.tail_s);
+}
