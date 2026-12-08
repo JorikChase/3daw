@@ -122,6 +122,7 @@ D87 Tune learns per-singer voicing calibration, stored in the project and shared
 D88 Our own neural detector (R21 path C) comes later, after B ships and is in use.   — Jorik, 2026-12-08
 D89 Panel right-click menus (D81) default to the radial style; the list stays as a setting.   — Jorik, 2026-12-08, "Radial"
 D90 The repo goes public now with the D61 visuals as they are (D61 revisited and kept).   — Jorik, 2026-12-08, "kirchoff eq is completely the same and its even paid and nobody is doing anything"
+D91 Linux (and later Windows) render through wgpu-native v29.0.1.1 (same webgpu.h API, MIT/Apache-2.0), fetched pinned and checksummed by src/ui/fetch-deps-ports.sh; macOS keeps Dawn.   — Jorik, 2026-12-08, "Go with option B, wgpu-native"
 
 ## Assumed (default, say if not)
 
