@@ -116,6 +116,10 @@ const App = struct {
     uploads: std.ArrayList(Upload) = .empty,
     meters: std.ArrayList(T.Meter) = .empty,
     mod_vals: std.ArrayList(T.ModValue) = .empty,
+    // D79 analysis devices: the same taps fill on the audio worklet thread; analysed here per frame
+    analysis_views: std.ArrayList(T.AnalysisView) = .empty,
+    analysis_state: std.ArrayList(struct { dev: core.Id, st: *dsp.analysis.State }) = .empty,
+    analysis_ns: i96 = 0,
     msg: [256]u8 = undefined,
     msg_len: usize = 0,
     msg_sev: T.Severity = .info,
@@ -345,9 +349,48 @@ fn uiStatus() T.Status {
         .meters = app.meters.items,
         .master = .{ .peak = s.master_peak },
         .mod_values = app.mod_vals.items,
+        .analysis = analysisViews(),
         .message = app.msg[0..app.msg_len],
         .severity = app.msg_sev,
     };
+}
+
+/// D79: scope / correlation / spectrum / loudness / width data for the panels (same path as the
+/// desktop app: the engine's pass-through tap, analysed on this thread).
+fn analysisViews() []const T.AnalysisView {
+    app.analysis_views.clearRetainingCapacity();
+    const now = nowNs();
+    const dt: f32 = if (app.analysis_ns == 0) 1.0 / 60.0 else std.math.clamp(@as(f32, @floatFromInt(now - app.analysis_ns)) * 1e-9, 0.001, 0.5);
+    app.analysis_ns = now;
+    const fs: f32 = @floatCast(app.sample_rate);
+    for (app.project.tracks.items) |t| for (t.devices.items) |d| {
+        const kind = dsp.analysis.kindOf(d.kind) orelse continue;
+        var av: T.AnalysisView = .{ .dev = d.id };
+        const box = app.eng.slots.fxs.find(d.id) orelse {
+            app.analysis_views.append(gpa, av) catch {};
+            continue;
+        };
+        const tap: *const dsp.analysis.Tap = switch (box.st) {
+            .tap => |z| z,
+            else => continue,
+        };
+        const st = blk: {
+            for (app.analysis_state.items) |x| if (x.dev == d.id) break :blk x.st;
+            const z = gpa.create(dsp.analysis.State) catch continue;
+            z.* = .{};
+            app.analysis_state.append(gpa, .{ .dev = d.id, .st = z }) catch {
+                gpa.destroy(z);
+                continue;
+            };
+            break :blk z;
+        };
+        var fr: dsp.analysis.Frame = undefined;
+        fr = .{};
+        dsp.analysis.analyze(tap, kind, fs, dsp.analysis.paramsOf(kind, &d.fx), dt, st, &fr);
+        dsp.analysis.fill(T.AnalysisView, &av, &fr, st);
+        app.analysis_views.append(gpa, av) catch {};
+    };
+    return app.analysis_views.items;
 }
 
 const desktop_only = "is desktop-only: get the 3DAW app for plugins, sharing and the MCP port";
@@ -880,6 +923,11 @@ const pal_devices = [_]struct { core.project.DeviceKind, []const u8, []const u8 
     .{ .multiband, "Multiband", "3-band compressor" },
     .{ .tune, "Tune", "hard-tune pitch correction" },
     .{ .reverb, "Reverb", "algorithmic: space, decay EQ, distance, freeze" },
+    .{ .scope, "Vectorscope", "goniometer: dots, polar, phosphor" },
+    .{ .correlation, "Correlation", "phase correlation meter" },
+    .{ .spectrum, "Spectrum", "analyzer + spectrogram" },
+    .{ .loudness, "Loudness", "LUFS M/S/I, LRA, true peak" },
+    .{ .width, "Stereo Width", "stereo field and balance" },
 };
 const track_key_base: u64 = 1 << 32;
 /// ⌘K "Look: <name>" rows (every theme in design/themes, as on the desktop).

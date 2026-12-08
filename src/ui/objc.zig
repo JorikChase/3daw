@@ -306,6 +306,15 @@ fn mapKey(code: u16) T.Key {
         7 => .x,
         44 => .slash,
         111 => .f12,
+        122 => .f1,
+        120 => .f2,
+        99 => .f3,
+        118 => .f4,
+        96 => .f5,
+        97 => .f6,
+        98 => .f7,
+        100 => .f8,
+        101 => .f9,
         24, 69 => .equal, // =/+ and keypad +
         27, 78 => .minus, // - and keypad -
         48 => .tab,
@@ -427,6 +436,8 @@ fn registerClasses() void {
     }.m;
     add(v, "mouseDown:", @ptrCast(&onMouseDown), "v@:@");
     add(v, "rightMouseDown:", @ptrCast(&onRightMouseDown), "v@:@");
+    add(v, "rightMouseDragged:", @ptrCast(&onMouseDragged), "v@:@"); // D81 press-drag-release menus
+    add(v, "rightMouseUp:", @ptrCast(&onMouseUp), "v@:@");
     add(v, "mouseDragged:", @ptrCast(&onMouseDragged), "v@:@");
     add(v, "mouseUp:", @ptrCast(&onMouseUp), "v@:@");
     add(v, "mouseMoved:", @ptrCast(&onMouseMoved), "v@:@"); // hover (⌘K chips reveal, presence)

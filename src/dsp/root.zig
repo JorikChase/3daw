@@ -22,6 +22,9 @@ pub const xover = @import("xover.zig");
 pub const reverb = @import("reverb.zig");
 // ---- EQ v2
 pub const analyzer = @import("analyzer.zig");
+pub const loudness = @import("loudness.zig");
+pub const stereo = @import("stereo.zig");
+pub const analysis = @import("analysis.zig");
 
 pub const Eq = eq.Eq;
 pub const TrackEq = eq.TrackEq;
@@ -34,6 +37,9 @@ pub const cycleLength = shaper.cycleLength;
 pub const Fades = fade.Fades;
 
 test {
+    _ = loudness;
+    _ = stereo;
+    _ = analysis;
     _ = eq;
     _ = gain;
     _ = meter;

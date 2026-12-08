@@ -71,7 +71,8 @@ pub const Shape = struct {
 };
 
 /// Built-in tools with their own neon (A44). Order = `Tool` index in theme files.
-pub const Tool = enum { eq, compressor, limiter, multiband, delay, saturator, reverb, tune, shaper, goodizer, plugin };
+/// `analyzer` (D79) is shared by the analysis devices (scope, correlation, spectrum, loudness, width).
+pub const Tool = enum { eq, compressor, limiter, multiband, delay, saturator, reverb, tune, shaper, goodizer, plugin, analyzer };
 pub const n_tool = @typeInfo(Tool).@"enum".fields.len;
 pub const Family = enum { spectral, dynamics, time, pitch, other };
 
@@ -85,7 +86,8 @@ pub const ToolColor = struct {
 /// Which drawing family the panels use (R14 rev 3 looks, D64 Minimal). `studio` keeps the
 /// pre-theme drawing in every panel; the others share the instrument drawing (skin.zig and the
 /// console_* files), which reads every other look option (frames, knob, bar, viz, tabs, wells).
-pub const Skin = enum { studio, console, terminal, field, minimal };
+/// `die` = D79 3die (R17): the instrument drawing plus the 3die extras (`Die`).
+pub const Skin = enum { studio, console, terminal, field, minimal, die };
 
 /// How a title sits on a module / header / clip.
 pub const TabStyle = enum {
@@ -97,6 +99,8 @@ pub const TabStyle = enum {
     pill,
     /// Minimal: plain text, no plate
     text,
+    /// 3die: `> NAME` outlined specimen tag with a colour spine (R17 §4.5)
+    tag,
 };
 
 /// What a display well is (R14 §4.5 `surface.tool`).
@@ -131,7 +135,8 @@ pub const BarStyle = enum { fill, outline, rule };
 pub const MeterStyle = enum { bar, led };
 pub const HandleStyle = enum { disc, ring, square, diamond };
 pub const VizStyle = enum { line, terrain, cells, dots };
-pub const Numerals = enum { font, seg7 };
+/// `dots`: the 3DAW Dot 5×7 face (D79/R17, die.zig).
+pub const Numerals = enum { font, seg7, dots };
 pub const Case = enum { asis, upper };
 pub const DataColour = enum { tool, frequency };
 
@@ -225,6 +230,26 @@ pub const Aero = struct {
     motion: bool = false,
 };
 
+/// D79 3die (R17) extras, read only by the `die` skin.
+pub const Die = struct {
+    /// Top-bar status line of live counters (CPU · PEERS · MCP · SR) and the tri-chevron mark.
+    status: bool = true,
+    /// Giant outlined dot letters behind the arrangement ("" = none).
+    watermark: Name = Name.from("3DAW"),
+    /// Watermark strength 0..1.
+    watermark_alpha: f32 = 0.10,
+    /// Browser shows the specimen map (tags with counts, glowing nodes, scale bar).
+    specimen: bool = true,
+    /// ⌘K shows the radial orb launcher next to the result list.
+    orb: bool = true,
+    /// Dot style of readouts: round dots (true) or square cells.
+    round: bool = true,
+    /// Tri-chevron colours (top, middle, bottom).
+    chevrons: [3]Rgba = .{ hex("#5fd38a"), hex("#6ab7f0"), hex("#f5b84a") },
+    /// Second ink (R17 "hot"): danger, gain reduction, the selected band's tag.
+    hot: Rgba = hex("#ff3fd0"),
+};
+
 pub const Look = struct {
     id: Name = Name.from("studio-dark"),
     name: Name = Name.from("Studio Dark"),
@@ -237,7 +262,7 @@ pub const Look = struct {
     /// `device[<tool>]` overrides (null = use `shape[.device]`).
     tool_shape: [n_tool]?Shape = @splat(null),
     tool: [n_tool]ToolColor = defaultTools(),
-    family: [n_tool]Family = .{ .spectral, .dynamics, .dynamics, .dynamics, .time, .dynamics, .time, .pitch, .time, .dynamics, .other },
+    family: [n_tool]Family = .{ .spectral, .dynamics, .dynamics, .dynamics, .time, .dynamics, .time, .pitch, .time, .dynamics, .other, .other },
     control: Control = .{},
     type: Type = .{},
     viz: Viz = .{},
@@ -247,6 +272,8 @@ pub const Look = struct {
     glow: f32 = 0,
     /// D78: backdrop, glass, shadows, orbs, motion permission (off in every other theme).
     aero: Aero = .{},
+    /// D79: 3die extras (die skin only).
+    die: Die = .{},
 
     // colours the base tokens lack (theme `color` keys in parentheses)
     /// (device.body) module plate
@@ -295,6 +322,10 @@ pub const Look = struct {
         return std.mem.eql(u8, l.id.slice(), "console");
     }
     /// Is this an Aero (Alien Studio-class) look: a backdrop behind glass areas?
+    /// D79: the 3die skin is in effect.
+    pub fn isDie(l: *const Look) bool {
+        return l.skin == .die;
+    }
     pub fn aeroOn(l: *const Look) bool {
         return l.aero.backdrop != .none;
     }
@@ -328,7 +359,7 @@ fn defaultShapes() [n_class]Shape {
 
 fn defaultTools() [n_tool]ToolColor {
     // Studio: the R16/R14-provisional tool hues, used for data only.
-    const a = [n_tool][]const u8{ "#3cc8e6", "#f2a33a", "#ff5a36", "#e8d23a", "#4fd67a", "#ff7a2e", "#9a7bff", "#e04fd0", "#c6ff3b", "#ffffff", "#8a9bb0" };
+    const a = [n_tool][]const u8{ "#3cc8e6", "#f2a33a", "#ff5a36", "#e8d23a", "#4fd67a", "#ff7a2e", "#9a7bff", "#e04fd0", "#c6ff3b", "#ffffff", "#8a9bb0", "#7af0c8" };
     var out: [n_tool]ToolColor = undefined;
     for (a, &out) |h, *o| o.* = .{ .a = hex(h), .b = tk.mix(hex(h), hex("#161719"), 0.78) };
     return out;

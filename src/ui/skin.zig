@@ -7,6 +7,7 @@ const std = @import("std");
 const tk = @import("tokens.zig");
 const draw = @import("draw.zig");
 const prim = @import("prim.zig");
+const die = @import("die.zig");
 const lk = @import("look.zig");
 
 const Rect = draw.Rect;
@@ -22,7 +23,10 @@ pub fn framed(t: *const Tokens) bool {
 /// The tool a device kind maps to (A44 neon per tool). Takes the tag name so this file does
 /// not depend on core.
 pub fn toolNamed(kind: []const u8) lk.Tool {
-    return std.meta.stringToEnum(lk.Tool, kind) orelse .plugin;
+    if (std.meta.stringToEnum(lk.Tool, kind)) |t| return t;
+    // D79 analysis devices share one neon
+    for ([_][]const u8{ "scope", "correlation", "spectrum", "loudness", "width" }) |a| if (std.mem.eql(u8, a, kind)) return .analyzer;
+    return .plugin;
 }
 
 pub fn neon(t: *const Tokens, tool: lk.Tool) Rgba {
@@ -114,6 +118,7 @@ pub fn tab(e: *Emitter, t: *const Tokens, x: f32, y: f32, h: f32, title: []const
         .pill => tw + 4 + h,
         .inset => tw + 8,
         .text => tw + 2,
+        .tag => tw + 20,
     };
     const ty = y + h / 2 + 3.2;
     switch (style) {
@@ -131,6 +136,7 @@ pub fn tab(e: *Emitter, t: *const Tokens, x: f32, y: f32, h: f32, title: []const
             e.text(.micro, ttl, x + 4, ty, color, clip);
         },
         .text => e.text(.micro, ttl, x + 1, ty, color, clip),
+        .tag => _ = @import("die.zig").tag(e, t, x, y, h, title, 0, color, false, clip),
     }
     var right = x + w;
     if (code.len > 0) {
@@ -151,6 +157,16 @@ pub fn trackColor(t: *const Tokens, rgb24: u32) Rgba {
     const b: f32 = @floatFromInt((c >> 16) & 0xff);
     const y: u8 = @intFromFloat(std.math.clamp(0.299 * r + 0.587 * g + 0.114 * b, 0, 255));
     return tk.rgba(y, y, y, 255);
+}
+
+/// `fg` as text on `bg`: mixed toward the theme's text colour until it reaches 3:1 (light themes
+/// such as 3die Paper Data use pale clip colours that vanish on paper).
+pub fn legible(t: *const Tokens, fg: Rgba, bg: Rgba) Rgba {
+    const th = @import("theme.zig");
+    var c = fg;
+    var k: f32 = 0.25;
+    while (th.contrast(c, bg) < 3 and k <= 1) : (k += 0.25) c = tk.mix(fg, t.text_primary, k);
+    return c;
 }
 
 /// Black or white ink for text on `c` (R14 `tool.*.on`).
@@ -463,6 +479,9 @@ pub fn grLed(e: *Emitter, t: *const Tokens, r: Rect, db: f32, range_db: f32, col
 /// A number in the theme's numerals: 7-segment (with ghost 8s) when the theme says so and the
 /// text has only 7-segment characters, else the font. `h` = digit height. Returns the width.
 pub fn readout(e: *Emitter, t: *const Tokens, x: f32, y: f32, h: f32, s: []const u8, color: Rgba, clip: Rect) f32 {
+    if (t.look.type.numerals == .dots and die.dotable(s)) { // D79 3die: 3DAW Dot, LED off-dots
+        return die.dots(e, x, y, h, s, color, .{ .round = t.look.die.round, .off = tk.withAlpha(color, 18), .glow = glow(t, 2) }, clip);
+    }
     if (t.look.type.numerals == .seg7 and seg7able(s)) {
         // ghost 8s behind the digits (hardware look), then the digits with glow
         var gb: [32]u8 = undefined;
@@ -485,6 +504,7 @@ pub fn seg7able(s: []const u8) bool {
 
 pub fn readoutWidth(t: *const Tokens, e: *const Emitter, h: f32, s: []const u8) f32 {
     if (t.look.type.numerals == .seg7 and seg7able(s)) return prim.seg7Width(s, h, .{});
+    if (t.look.type.numerals == .dots and die.dotable(s)) return die.dotWidth(s, h);
     const face: draw.Face = if (h >= 16) .xl else if (h >= 10) .sm else .micro;
     return e.measure(face, s);
 }

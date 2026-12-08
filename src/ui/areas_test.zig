@@ -437,20 +437,20 @@ test "polish: on a narrow window the workspace tabs shrink instead of covering t
         try testing.expect(n.rect.x >= tabs.x - 0.01 and n.rect.x + n.rect.w <= tabs.x + tabs.w + 0.01);
     };
     try testing.expect(shown >= 1);
-    // 1024 pt: only the active tab; a click on it goes to the next workspace
-    if (shown == 1) {
-        const k0 = f.v.ws.active;
-        for (f.v.nodes.items) |n| if (n.target == .ws_tab) {
-            const c = [2]f32{ n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2 };
-            try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
-            try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
-            break;
+    // 1024 pt: the rest sit behind the "+N" chip (fl-pt), whose menu reaches every tab
+    var shown_b: [32]bool = undefined;
+    if (av.shownTabs(&f.v, &shown_b) > 0) {
+        var chip = false;
+        for (f.v.nodes.items) |n| if (n.target == .ws_more) {
+            chip = true;
+            try testing.expect(n.rect.x >= tabs.x - 0.01 and n.rect.x + n.rect.w <= tabs.x + tabs.w + 0.01);
         };
-        try f.frame();
-        try testing.expect(f.v.ws.active != k0);
+        try testing.expect(chip);
     }
-    // at 1440 every tab shows in full
+    // at 1440 every open tab shows (full or shrunk labels), none behind the chip
     f.v.resize(1440, 900, 2);
     try f.frame();
-    try testing.expectEqual(av.TabsMode.full, av.tabsMode(&f.v, f.v.layout()));
+    const m = av.tabsMode(&f.v, f.v.layout());
+    try testing.expect(m == .full or m == .shrink);
+    try testing.expectEqual(@as(usize, 0), av.shownTabs(&f.v, &shown_b));
 }

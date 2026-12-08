@@ -154,7 +154,7 @@ pub const Action = enum(u32) {
     const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look };
 };
 
-pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10 };
+pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15 };
 
 /// M5 FX entries for ⌘K: tag, title, detail, haystack.
 const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
@@ -166,6 +166,12 @@ const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
     .{ .tune, "Tune", "hard-tune pitch correction: key, scale, retune speed, formant", "Tune device pitch correction autotune hard-tune tuner vocal key scale" },
     // ---- Reverb (D61)
     .{ .reverb, "Reverb", "algorithmic reverb: space, decay-rate EQ, distance, character, freeze", "Reverb device room hall plate vintage space decay ambience freeze tail send return verb" },
+    // ---- D79 analysis devices (pass-through meters; full editor areas)
+    .{ .scope, "Vectorscope", "goniometer: Lissajous dots, polar, phosphor trail", "Vectorscope goniometer scope lissajous polar phosphor stereo image analysis meter" },
+    .{ .correlation, "Correlation", "phase correlation meter with history", "Correlation phase meter mono compatibility stereo analysis" },
+    .{ .spectrum, "Spectrum", "spectrum analyzer + spectrogram (mid, side, L, R)", "Spectrum analyzer spectrogram FFT frequency waterfall analysis meter" },
+    .{ .loudness, "Loudness", "LUFS momentary / short-term / integrated, LRA, true peak", "Loudness meter LUFS LKFS EBU R128 BS.1770 integrated short term momentary LRA true peak streaming analysis" },
+    .{ .width, "Stereo Width", "stereo field: width, balance, mid/side per band", "Stereo width field image balance mid side analysis meter" },
     .{ .goodizer, "Sound-goodizer", "one knob: multiband + saturation + air + limiter", "Sound-goodizer goodizer device one knob loud macro master" },
 };
 
@@ -566,6 +572,11 @@ pub const Palette = struct {
                 .multiband => .multiband,
                 .tune => .tune,
                 .reverb => .reverb,
+                .scope => .scope,
+                .correlation => .correlation,
+                .spectrum => .spectrum,
+                .loudness => .loudness,
+                .width => .width,
                 .goodizer => {
                     _ = try app.applyCommand(.{ .add_goodizer = .{ .track = t } });
                     return;

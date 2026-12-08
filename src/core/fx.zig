@@ -31,6 +31,12 @@ pub const Kind = enum {
     tune,
     // ---- Reverb
     reverb,
+    // ---- D79 analysis devices (audio passes through; meters only)
+    scope,
+    correlation,
+    spectrum,
+    loudness,
+    width,
 };
 
 // ---- compressor
@@ -253,6 +259,64 @@ const reverb_specs = [_]Spec{
     .{ .name = "Post High", .unit = "dB", .min = -18, .max = 18, .def = 0 },
 };
 
+// ---- D79 analysis devices. Audio passes through unchanged; params only shape the display.
+pub const scope = struct {
+    pub const style = 0;
+    pub const gain = 1;
+    pub const auto_gain = 2;
+    pub const persistence = 3;
+};
+pub const scope_styles = [_][]const u8{ "Lissajous", "Polar", "Phosphor" };
+const scope_specs = [_]Spec{
+    .{ .name = "Style", .min = 0, .max = scope_styles.len - 1, .def = 0, .scale = .choice, .choices = &scope_styles },
+    .{ .name = "Gain", .unit = "dB", .min = -12, .max = 24, .def = 0 },
+    .{ .name = "Auto Gain", .min = 0, .max = 1, .def = 1, .scale = .choice, .choices = &.{ "Off", "On" } },
+    .{ .name = "Persistence", .unit = "ms", .min = 20, .max = 2000, .def = 250, .scale = .log },
+};
+pub const correlation = struct {
+    pub const window = 0;
+    pub const hold = 1;
+};
+const correlation_specs = [_]Spec{
+    .{ .name = "Window", .unit = "ms", .min = 50, .max = 2000, .def = 300, .scale = .log },
+    .{ .name = "History", .unit = "s", .min = 2, .max = 30, .def = 8 },
+};
+pub const spectrum = struct {
+    pub const view = 0;
+    pub const channel = 1;
+    pub const slope = 2;
+    pub const range = 3;
+    pub const speed = 4;
+};
+pub const spectrum_views = [_][]const u8{ "Spectrum", "Spectrogram", "Both" };
+pub const spectrum_channels = [_][]const u8{ "Mid", "Side", "Left", "Right" };
+const spectrum_specs = [_]Spec{
+    .{ .name = "View", .min = 0, .max = spectrum_views.len - 1, .def = 2, .scale = .choice, .choices = &spectrum_views },
+    .{ .name = "Channel", .min = 0, .max = spectrum_channels.len - 1, .def = 0, .scale = .choice, .choices = &spectrum_channels },
+    .{ .name = "Slope", .unit = "dB/oct", .min = 0, .max = 6, .def = 4.5 },
+    .{ .name = "Range", .unit = "dB", .min = 30, .max = 120, .def = 90 },
+    .{ .name = "Speed", .min = 0, .max = 2, .def = 1, .scale = .choice, .choices = &.{ "Slow", "Normal", "Fast" } },
+};
+pub const loud = struct {
+    pub const target = 0;
+    pub const scale = 1;
+    pub const reset = 2;
+};
+const loudness_specs = [_]Spec{
+    .{ .name = "Target", .unit = "LUFS", .min = -36, .max = 0, .def = -14 },
+    .{ .name = "Scale", .min = 0, .max = 1, .def = 0, .scale = .choice, .choices = &.{ "EBU +9", "EBU +18" } },
+    // any change clears integrated, LRA and peaks (set 1, then 0 to reset again)
+    .{ .name = "Reset", .min = 0, .max = 1, .def = 0, .scale = .choice, .choices = &.{ "Off", "On" }, .automatable = false },
+};
+pub const width = struct {
+    pub const window = 0;
+    pub const bands = 1;
+};
+const width_specs = [_]Spec{
+    .{ .name = "Window", .unit = "ms", .min = 50, .max = 2000, .def = 300, .scale = .log },
+    .{ .name = "Bands", .min = 0, .max = 1, .def = 1, .scale = .choice, .choices = &.{ "Off", "On" } },
+};
+
 pub fn specs(k: Kind) []const Spec {
     return switch (k) {
         .compressor => &comp_specs,
@@ -262,6 +326,19 @@ pub fn specs(k: Kind) []const Spec {
         .multiband => &mb_specs,
         .tune => &tune_specs,
         .reverb => &reverb_specs,
+        .scope => &scope_specs,
+        .correlation => &correlation_specs,
+        .spectrum => &spectrum_specs,
+        .loudness => &loudness_specs,
+        .width => &width_specs,
+    };
+}
+
+/// D79: the analysis devices (pass-through meters).
+pub fn isAnalysis(k: Kind) bool {
+    return switch (k) {
+        .scope, .correlation, .spectrum, .loudness, .width => true,
+        else => false,
     };
 }
 

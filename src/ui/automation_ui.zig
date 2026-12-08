@@ -267,7 +267,10 @@ fn emitStrip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: 
         if (c.x > L.lanes.x + L.lanes.w) break;
         const C = cardParts(c);
         const sel = v.sel_mod != null and v.sel_mod.? == m.id;
-        e.rect(c, if (sel) t.surface_hover else t.surface_raised, t.radius_md, L.lanes);
+        if (t.look.skinned()) { // instrument looks: a framed module in the modulation colour
+            const sk = @import("skin.zig");
+            sk.frame(e, t, c, .chip, .{ .color = if (sel) t.modulation else tk.withAlpha(t.modulation, 120) }, L.lanes);
+        } else e.rect(c, if (sel) t.surface_hover else t.surface_raised, t.radius_md, L.lanes);
         if (sel) e.rect(.{ .x = c.x, .y = c.y, .w = 2, .h = c.h }, t.modulation, 1, L.lanes);
         v.node(.{ .mod_card = m.id }, c, L.lanes);
         e.rect(C.on, t.surface_inset, 6, L.lanes);

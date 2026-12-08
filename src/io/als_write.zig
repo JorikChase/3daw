@@ -768,8 +768,12 @@ const W = struct {
                 };
                 return w.inst(src, vals.items, &.{});
             },
-            .shaper, .tune => {
-                const name = if (d.kind == .shaper) "3DAW Shaper (not exported)" else "3DAW Tune (not exported)";
+            .shaper, .tune, .scope, .correlation, .spectrum, .loudness, .width => {
+                const name = switch (d.kind) {
+                    .shaper => "3DAW Shaper (not exported)",
+                    .tune => "3DAW Tune (not exported)",
+                    else => "3DAW Meter (not exported)", // D79 analysis devices: pass-through
+                };
                 try w.line("\"{s}\": {s} written as a neutral Utility", .{ t.name.slice(), name[0 .. name.len - 15] });
                 return w.placeholder(ids, name);
             },

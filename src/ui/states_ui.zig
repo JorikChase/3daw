@@ -29,13 +29,16 @@ pub const Kind = enum { none, button, value, grab, resize_ew, resize_ns };
 /// What a target does under the pointer.
 pub fn kind(t: Target) Kind {
     return switch (t) {
-        .rv_set, .play, .stop, .record, .loop_toggle, .theme_toggle, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .fx_key, .palette_item, .palette_chip, .share_button, .join_button, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input, .eq_cfg, .eq_menu => .button,
+        .rv_set, .play, .stop, .record, .loop_toggle, .theme_toggle, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .fx_key, .palette_item, .palette_orb, .palette_chip, .share_button, .join_button, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input, .eq_cfg, .eq_menu => .button,
         .gain, .pan, .send, .tempo, .plugin_param, .panel_param, .panel_xy, .fx_param, .rv_knob, .shape_depth, .shape_phase, .mod_macro, .piano_vel, .shaper_param, .eq_ctl => .value,
         .clip, .midi_clip, .piano_note, .loop_body, .eq_band, .shape_point, .auto_point, .mod_handle, .rv_handle => .grab,
         .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
         .track_resize => .resize_ns,
         .divider => |d| if (d == .headers) .resize_ew else .resize_ns,
-        .area_chip, .area_here, .area_menu_item, .float_button, .ws_tab, .ws_add, .browser_folder, .browser_row, .tool_pick => .button,
+        .area_chip, .area_here, .area_menu_item, .float_button, .ws_tab, .ws_add, .ws_more, .browser_folder, .browser_row, .tool_pick, .ctx_item, .step_cell, .pattern_row, .edit_mode_chip, .gain_line_toggle, .win_config, .clip_list_row, .mix_insert, .mix_insert_add => .button,
+        .mix_fader => .value,
+        .clip_gain => .resize_ns,
+        .gain_point => .grab,
         .area_corner, .float_header => .grab,
         .area_split => |id| if (id >> 31 == 1) .resize_ew else .resize_ns,
         else => .none,
@@ -54,7 +57,7 @@ pub fn cursor(v: *const View) T.Cursor {
         .divider => |d| if (d.which == .headers) .resize_ew else .resize_ns,
         .dev_resize, .trim_l, .trim_r, .midi_trim_l, .midi_trim_r, .pr_resize, .fade => .resize_ew,
         .track_resize => .resize_ns,
-        .clip_move, .midi_move, .pr_move, .band, .shape_point, .auto_point, .mod_route, .rack_pan, .palette_item, .rv_handle => .closed_hand,
+        .clip_move, .midi_move, .pr_move, .band, .shape_point, .auto_point, .mod_route, .rack_pan, .palette_item, .palette_orb, .rv_handle => .closed_hand,
         .loop => |d| if (d.part == .body) .closed_hand else .resize_ew,
         .ruler_zoom, .pr_ruler_zoom => .arrow,
         .area_corner, .area_tear, .float_move, .browser_item => .closed_hand,
@@ -220,6 +223,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .fold => |id| F(buf, "arrangement.track.{d}.header.fold", .{id}) catch "",
         .send => |sr| F(buf, "arrangement.track.{d}.header.send.{d}", .{ sr.track, sr.ret }) catch "",
         .fade_in, .fade_out => |id| if (p.findClip(id)) |loc| F(buf, "arrangement.track.{d}.clip.{d}.{s}", .{ p.tracks.items[loc.track].id, id, if (t == .fade_in) "fade_in" else "fade_out" }) catch "" else "",
+        .ctx_item, .ctx_backdrop => vw.ctx_menu.treeId(t, buf),
         else => vw.av.treeId(v, t, buf),
     };
 }

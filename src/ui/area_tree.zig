@@ -42,6 +42,16 @@ pub const Editor = enum(u8) {
     organism,
     /// D78 Alien Studio: the project's samples as liquid orbs.
     orbs,
+    /// R19/A53: step sequencer on any MIDI clip (the Patterns + Playlist channel rack).
+    step_seq,
+    /// R19: the pattern list (MIDI contents / link groups, D69).
+    patterns,
+    /// R20: every clip in the project (Pro Tools' Clip List).
+    clip_list,
+    /// R20: edit-mode chips, clip-gain toggle, window configurations (a bar).
+    edit_tools,
+    /// R20: a Min:Sec ruler aligned with the arrangement (a bar).
+    time_ruler,
 
     pub fn label(e: Editor) []const u8 {
         return switch (e) {
@@ -60,6 +70,11 @@ pub const Editor = enum(u8) {
             .tool => "Tool editor",
             .organism => "Organism",
             .orbs => "Sample orbs",
+            .step_seq => "Step sequencer",
+            .patterns => "Patterns",
+            .clip_list => "Clip list",
+            .edit_tools => "Edit tools",
+            .time_ruler => "Min:Sec ruler",
         };
     }
 
@@ -67,6 +82,8 @@ pub const Editor = enum(u8) {
     pub fn parse(s: []const u8) ?Editor {
         if (std.meta.stringToEnum(Editor, s)) |e| return e;
         const aliases = [_]struct { []const u8, Editor }{
+            .{ "channel_rack", .step_seq }, .{ "step_sequencer", .step_seq }, .{ "pattern_list", .patterns },
+            .{ "clips", .clip_list },       .{ "toolbar", .edit_tools },    .{ "min_sec", .time_ruler },
             .{ "devices", .device_chain },  .{ "device", .device_chain },   .{ "rack", .device_chain },
             .{ "piano", .clip },            .{ "piano_roll", .clip },       .{ "transport", .control_bar },
             .{ "arrange", .arrangement },   .{ "playlist", .arrangement },  .{ "edit", .arrangement },
@@ -79,7 +96,7 @@ pub const Editor = enum(u8) {
     }
 
     /// Shown in the "change editor" menu and accepted by `area_set_editor`.
-    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .organism, .orbs, .status_bar, .control_bar, .empty };
+    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .orbs, .edit_tools, .time_ruler, .status_bar, .control_bar, .empty };
 };
 
 pub const Kind = enum(u8) { row, column, area, bar };

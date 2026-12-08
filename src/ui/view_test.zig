@@ -700,6 +700,60 @@ const FakePalette = struct {
     }
 };
 
+test "3die orb launcher: hold the hub, drag toward a dot, release runs it; ←/→ walk the ring (D79)" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 3);
+    defer f.deinit();
+    FakePalette.rev = 1;
+    f.v.palette_provider = .{ .query = FakePalette.query, .revision = FakePalette.revision };
+    f.v.tok.look.skin = .die;
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .track_header = f.p.tracks.items[1].id }, .{});
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expect(@import("palette.zig").orbShown(&f.v));
+    try testing.expect(f.v.pal.items.items.len >= 8); // empty query: actions + results, ring of 8
+    // keys: → / ← walk the ring and wrap
+    try f.ev(.{ .key = .{ .key = .left } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u32, 7), f.v.pal.sel);
+    try f.ev(.{ .key = .{ .key = .right } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u32, 0), f.v.pal.sel);
+    try f.ev(.{ .key = .{ .key = .right } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u32, 1), f.v.pal.sel);
+    // hold the hub, drag down (dot 4 of 8 sits at 6 o'clock), release: runs that result
+    const want = f.v.pal.items.items[4];
+    const hub = f.centre(.palette_orb);
+    try f.ev(.{ .pointer_down = .{ .x = hub[0], .y = hub[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = hub[0] + 2, .y = hub[1] + 30 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u32, 4), f.v.pal.sel); // the pick lights while dragging
+    try f.ev(.{ .pointer_up = .{ .x = hub[0] + 2, .y = hub[1] + 30 } });
+    var r = try f.frame(.{});
+    // UI-local actions run in the view; the rest become a palette_run request. Either way it closes.
+    if (findReq(r, .palette_run)) |q| {
+        try testing.expectEqual(want.key, q.palette_run.key);
+        try testing.expectEqual(want.section, q.palette_run.section);
+    }
+    try testing.expect(!f.v.pal.open);
+    gpa.free(r);
+    // a tiny drag (inside the dead zone) runs nothing
+    try f.ev(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const hub2 = f.centre(.palette_orb);
+    try f.ev(.{ .pointer_down = .{ .x = hub2[0], .y = hub2[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = hub2[0] + 4, .y = hub2[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = hub2[0] + 4, .y = hub2[1] } });
+    r = try f.frame(.{});
+    defer gpa.free(r);
+    try testing.expect(findReq(r, .palette_run) == null);
+    try testing.expect(f.v.pal.open);
+}
+
 test "cmd-K palette: type, navigate, preview sounds (online scope), run, async refresh, drag onto a track" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 3);
