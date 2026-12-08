@@ -97,7 +97,10 @@ def masks_for(tree, img_w, extra=()):
     rects = []
     for n in tree.get("nodes", []):
         nid = n.get("id", "")
-        if (nid.startswith(DYNAMIC_NODES + tuple(extra)) or nid.endswith(DYNAMIC_SUFFIXES)) and H.visible(n):
+        val = n.get("value") if isinstance(n.get("value"), dict) else {}
+        # installed plug-ins (scanned from /Library/Audio/Plug-Ins, asynchronously): per machine
+        machine = val.get("section") == "plugin"
+        if (machine or nid.startswith(DYNAMIC_NODES + tuple(extra)) or nid.endswith(DYNAMIC_SUFFIXES)) and H.visible(n):
             x, y, w, h = n["bounds"]
             rects.append((int(x * s) - 2, int(y * s) - 2, int(w * s) + 4, int(h * s) + 4))
     # the CPU readout has no node: right edge - 260 pt, 56 x 24, in the transport bar (view.zig)
