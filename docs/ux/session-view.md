@@ -18,6 +18,22 @@ Tests:
 - `src/io/als_write.zig`, `D75: …`: `.als` round trip.
 - `src/io/project_file.zig`, `json round trip v7`: project file.
 
+## Screenshots
+
+The demo has five tracks (Drums, Perc and Pad on audio; Bass and Lead on MIDI) and seven scenes.
+In each shot:
+- the Chorus scene is playing, with green triangles and loop progress under the playing slots;
+- the Drums clip in Drop has been launched and waits for the next bar;
+- Pad's Chords clip is selected, so the inspector shows its legato, loop and follow (next / other,
+  A 75 %, after 2 loops) settings;
+- Back to Arrangement is lit.
+
+| Look | Session view |
+|---|---|
+| Classic | ![](session-view/classic-session.png) |
+| Console | ![](session-view/console-session.png) |
+| 3die | ![](session-view/3die-session.png) |
+
 ## Where it lives
 
 In the **Arrange + Session** preset, **Tab** swaps the main area between the arrangement and the
@@ -193,8 +209,6 @@ no differences; one of them has 65 slot clips.
 
 ## Gaps
 
-- **Screenshots** (Classic and another look) are not in `docs/ux/session-view/` yet: the app
-  window was closed during the shoot. Retake them with the session demo.
 - **Mixer:** no mixer strips, sends or returns under the grid. Group and return tracks have no
   column, and there is no crossfader.
 - **Scenes** have no own tempo or time signature (Live's scene tempo), no scene follow actions,
