@@ -15,7 +15,7 @@ const steps = [
   {
     target: '#audio',
     title: 'Welcome to 3DAW',
-    body: 'Browsers start sound only after a click, so press <b>Audio off</b> first; it turns green when sound is on. ' +
+    body: 'Browsers start sound only after a click: if this button says <b>Audio off</b>, click it (green = sound on). ' +
       'Space plays and stops.',
   },
   {
