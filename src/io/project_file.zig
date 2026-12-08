@@ -179,6 +179,114 @@ const FileJ = struct {
     sources: []const SourceJ = &.{},
 };
 
+/// One device as stored in a project (each kind saves only its own payload).
+fn deviceJ(d: *const core.Device) DeviceJ {
+    return .{
+        .id = d.id,
+        .kind = d.kind,
+        .bypass = d.bypass,
+        .instrument = d.instrument,
+        .eq = if (d.kind == .eq) &d.eq else &.{},
+        .eq_cfg = if (d.kind == .eq) d.eq_cfg else null,
+        .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
+        .shape_on = d.shape_on,
+        .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
+        .fx = if (P.fxKind(d.kind)) |k| d.fx[0..core.fx.specs(k).len] else &.{},
+        .sidechain = d.sidechain,
+    };
+}
+
+/// A stored device back to a core device (malformed values fall back to defaults).
+fn deviceCore(d: DeviceJ) core.Device {
+    var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and d.kind == .plugin };
+    for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
+    if (d.eq_cfg) |cfg| nd.eq_cfg = cfg;
+    if (d.shape) |sj| nd.shape = sj.toCore();
+    nd.shape_on = d.shape_on;
+    if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };
+    if (P.fxKind(d.kind)) |k| { // M5 FX: defaults, then the saved values (clamped)
+        const ss = core.fx.specs(k);
+        nd.fx = core.fx.defaults(k);
+        for (d.fx[0..@min(d.fx.len, ss.len)], 0..) |x, i| nd.fx[i] = if (std.math.isFinite(x)) core.fx.clampReal(ss[i], x) else ss[i].def;
+        if (d.kind == .compressor) nd.sidechain = d.sidechain;
+    }
+    return nd;
+}
+
+// ---- D71: one device as a standalone preset ("3daw-device"). The `device` object is exactly what
+// a project stores for that device, so a preset moves between 3DAW and the VST3/AU/CLAP builds of
+// our devices (src/fxplug) in both directions. Shaper devices carry their hosted modules (D62).
+
+pub const device_format_name = "3daw-device";
+const DeviceFileJ = struct {
+    format: []const u8 = device_format_name,
+    version: u32 = format_version,
+    device: DeviceJ,
+    /// kind == .shaper: the modules hosted by the device (`Lane.host` = device id), in order.
+    modules: []const LaneJ = &.{},
+};
+
+/// A preset: one device (+ its hosted shaper modules). Caller frees.
+pub fn deviceToJson(gpa: std.mem.Allocator, d: *const core.Device, modules: []const P.Lane) ![]u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const ls = try arena_state.allocator().alloc(LaneJ, modules.len);
+    for (modules, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape), .host = l.host };
+    const f: DeviceFileJ = .{ .device = deviceJ(d), .modules = ls };
+    return std.json.Stringify.valueAlloc(gpa, f, .{ .emit_null_optional_fields = false });
+}
+
+pub const DevicePreset = struct {
+    device: core.Device,
+    /// Up to `max_preset_modules` hosted shaper modules (the rest are dropped).
+    modules: [max_preset_modules]P.Lane = undefined,
+    n_modules: usize = 0,
+};
+pub const max_preset_modules = 16;
+
+/// Parse a preset written by `deviceToJson` (a newer version is refused, unknown fields ignored).
+pub fn deviceFromJson(gpa: std.mem.Allocator, text: []const u8) !DevicePreset {
+    const parsed = std.json.parseFromSlice(DeviceFileJ, gpa, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return error.BadProject;
+    defer parsed.deinit();
+    const f = parsed.value;
+    if (!std.mem.eql(u8, f.format, device_format_name)) return error.NotA3dawProject;
+    if (f.version > format_version) return error.UnsupportedVersion;
+    var o: DevicePreset = .{ .device = deviceCore(f.device) };
+    for (f.modules[0..@min(f.modules.len, max_preset_modules)]) |l| {
+        o.modules[o.n_modules] = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore(), .host = l.host };
+        o.n_modules += 1;
+    }
+    return o;
+}
+
+test "device preset round-trips (fx, eq, shaper + modules)" {
+    const gpa = testing.allocator;
+    var d: core.Device = .{ .id = 7, .kind = .reverb, .fx = core.fx.defaults(.reverb) };
+    d.fx[core.fx.reverb.space] = 3.5;
+    const t1 = try deviceToJson(gpa, &d, &.{});
+    defer gpa.free(t1);
+    const r1 = try deviceFromJson(gpa, t1);
+    try testing.expectEqual(P.DeviceKind.reverb, r1.device.kind);
+    try testing.expectEqual(@as(f32, 3.5), r1.device.fx[core.fx.reverb.space]);
+    var e: core.Device = .{ .id = 8, .kind = .eq };
+    e.eq[3] = .{ .on = true, .kind = .high_shelf, .freq_hz = 6000, .gain_db = -4, .dyn = true };
+    e.eq_cfg.phase = .natural;
+    const t2 = try deviceToJson(gpa, &e, &.{});
+    defer gpa.free(t2);
+    const r2 = try deviceFromJson(gpa, t2);
+    try testing.expectEqual(e.eq[3], r2.device.eq[3]);
+    try testing.expectEqual(P.EqPhase.natural, r2.device.eq_cfg.phase);
+    var s: core.Device = .{ .id = 9, .kind = .shaper, .shape = P.Shape.forTarget(.pan) };
+    const m = [_]P.Lane{.{ .id = 10, .host = 9, .shape = P.Shape.forTarget(.crush) }};
+    const t3 = try deviceToJson(gpa, &s, &m);
+    defer gpa.free(t3);
+    const r3 = try deviceFromJson(gpa, t3);
+    try testing.expectEqual(P.ShapeTarget.pan, r3.device.shape.target);
+    try testing.expectEqual(@as(usize, 1), r3.n_modules);
+    try testing.expectEqual(P.ShapeTarget.crush, r3.modules[0].shape.target);
+    try testing.expectError(error.NotA3dawProject, deviceFromJson(gpa, "{\"format\":\"x\",\"device\":{\"id\":1,\"kind\":\"eq\"}}"));
+}
+
 /// Serialize a project to JSON text (caller frees).
 pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -191,20 +299,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
         const cs = try a.alloc(ClipJ, t.clips.items.len);
         for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane };
         const ds = try a.alloc(DeviceJ, t.devices.items.len);
-        for (t.devices.items, ds) |*d, *od| od.* = .{
-            .id = d.id,
-            .kind = d.kind,
-            .bypass = d.bypass,
-            .instrument = d.instrument,
-            // Each kind saves only its own payload.
-            .eq = if (d.kind == .eq) &d.eq else &.{},
-            .eq_cfg = if (d.kind == .eq) d.eq_cfg else null,
-            .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
-            .shape_on = d.shape_on,
-            .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
-            .fx = if (P.fxKind(d.kind)) |k| d.fx[0..core.fx.specs(k).len] else &.{},
-            .sidechain = d.sidechain,
-        };
+        for (t.devices.items, ds) |*d, *od| od.* = deviceJ(d);
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
         for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape), .host = l.host };
         o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
@@ -268,19 +363,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane });
         try tp.devices.ensureTotalCapacity(gpa, t.devices.len);
         for (t.devices) |d| {
-            var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and d.kind == .plugin };
-            for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
-            if (d.eq_cfg) |cfg| nd.eq_cfg = cfg;
-            if (d.shape) |sj| nd.shape = sj.toCore();
-            nd.shape_on = d.shape_on;
-            if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };
-            if (P.fxKind(d.kind)) |k| { // M5 FX: defaults, then the saved values (clamped)
-                const ss = core.fx.specs(k);
-                nd.fx = core.fx.defaults(k);
-                for (d.fx[0..@min(d.fx.len, ss.len)], 0..) |x, i| nd.fx[i] = if (std.math.isFinite(x)) core.fx.clampReal(ss[i], x) else ss[i].def;
-                if (d.kind == .compressor) nd.sidechain = d.sidechain;
-            }
-            tp.devices.appendAssumeCapacity(nd);
+            tp.devices.appendAssumeCapacity(deviceCore(d));
         }
         try tp.lanes.ensureTotalCapacity(gpa, t.lanes.len);
         for (t.lanes) |l| tp.lanes.appendAssumeCapacity(.{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore(), .host = l.host });
