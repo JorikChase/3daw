@@ -213,7 +213,7 @@ test "e2e: MCP client builds a song through the server and a fake host" {
 
     // tool-level errors reach the model as isError results
     try testing.expectEqualStrings("NotFound", try c.callErr("clip_move", .{ .clip = 999, .track = drums, .start = 0 }));
-    try testing.expectEqualStrings("BadValue", try c.callErr("eq_set_band", .{ .device = eq, .band = 9, .value = .{ .on = true } }));
+    try testing.expectEqualStrings("BadValue", try c.callErr("eq_set_band", .{ .device = eq, .band = 30, .value = .{ .on = true } }));
     const bad = try c.callErr("track_set_gain", .{ .track = drums });
     try testing.expect(std.mem.indexOf(u8, bad, "MissingField") != null and std.mem.indexOf(u8, bad, "db") != null);
 

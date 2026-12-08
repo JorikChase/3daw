@@ -75,6 +75,17 @@ fn encodeOne(a: Allocator, comptime F: type, p: *const F, comptime key: []const 
         std.mem.writeInt(u32, buf[8..12], p.param, .little);
         return out.append(a, .{ .key = key, .val = .{ .bytes = buf } });
     }
+    if (F == P.ExprCurve) {
+        // MIDI depth: one immutable value per curve (n, then 8 × (t u16, v u16)), like shape.pts
+        const buf = try a.alloc(u8, curve_bytes);
+        @memset(buf, 0);
+        buf[0] = @min(p.n, P.max_curve_points);
+        for (p.pts, 0..) |pt, i| {
+            std.mem.writeInt(u16, buf[1 + i * 4 ..][0..2], pt.t, .little);
+            std.mem.writeInt(u16, buf[3 + i * 4 ..][0..2], pt.v, .little);
+        }
+        return out.append(a, .{ .key = key, .val = .{ .bytes = buf } });
+    }
     if (F == P.Shape) {
         try encode(a, P.Shape, p, key ++ ".", &.{ "n", "points" }, out);
         const n = @min(p.n, P.max_shape_points);
@@ -119,7 +130,22 @@ pub fn decode(comptime T: type, out: *T, comptime prefix: []const u8, comptime s
     }
 }
 
+const curve_bytes = 1 + P.max_curve_points * 4;
+
 fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Lookup) void {
+    if (F == P.ExprCurve) {
+        if (get.get(key)) |v| if (v == .bytes and v.bytes.len == curve_bytes) {
+            var c: P.ExprCurve = .{ .n = @min(v.bytes[0], P.max_curve_points) };
+            var last: u16 = 0;
+            for (&c.pts, 0..) |*pt, i| {
+                const t = std.mem.readInt(u16, v.bytes[1 + i * 4 ..][0..2], .little);
+                pt.* = .{ .t = if (i < c.n) @max(last, t) else t, .v = std.mem.readInt(u16, v.bytes[3 + i * 4 ..][0..2], .little) };
+                if (i < c.n) last = pt.t;
+            }
+            p.* = c;
+        };
+        return;
+    }
     if (F == P.ParamAddr) {
         if (get.get(key)) |v| if (v == .bytes and v.bytes.len == 12) {
             p.* = .{ .owner = std.mem.readInt(u64, v.bytes[0..8], .little), .param = std.mem.readInt(u32, v.bytes[8..12], .little) };
@@ -1164,6 +1190,7 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "note", "pressure", Limit{ .float = .{ 0, 1, 0 } } },
         .{ "note", "timbre", Limit{ .float = .{ 0, 1, 0 } } },
         .{ "note", "pan", Limit{ .float = .{ -1, 1, 0 } } },
+        .{ "note", "release", Limit{ .float = .{ 0, 1, 0 } } },
     };
     inline for (table) |e| if (comptime std.mem.eql(u8, e[0], kind) and std.mem.eql(u8, e[1], k)) return e[2];
     inline for (shape_limits) |e| if (comptime std.mem.eql(u8, e[0], k)) return e[1];
@@ -1188,6 +1215,10 @@ fn ruleOne(w: *RuleWriter, comptime kind: []const u8, comptime F: type, comptime
         return w.int(u32, @sizeOf(@FieldType(P.Name, "buf")));
     }
     if (F == P.ParamAddr) return w.key(k, 8);
+    if (F == P.ExprCurve) {
+        try w.key(k, 9);
+        return w.int(u32, curve_bytes);
+    }
     if (F == P.Shape) {
         try ruleFields(w, kind, P.Shape, k ++ ".", &.{ "n", "points" });
         return w.key(k ++ ".pts", 7);

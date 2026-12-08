@@ -342,9 +342,39 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             const ids = b.ids[0..n];
             break :blk switch (tag) {
                 .remove_notes => .{ .remove_notes = .{ .notes = ids } },
-                .quantize_notes => .{ .quantize_notes = .{ .notes = ids, .grid = r.intRangeAtMost(i64, -1, 4) * 176_400, .strength = r.float(f32) * 1.1, .ends = r.boolean() } },
+                .quantize_notes => .{ .quantize_notes = .{ .notes = ids, .grid = r.intRangeAtMost(i64, -1, 4) * 176_400, .strength = r.float(f32) * 1.1, .ends = r.boolean(), .swing = r.float(f32) * 1.1 } },
                 else => .{ .legato_notes = .{ .notes = ids } },
             };
+        },
+        // MIDI depth
+        .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_notes_mute => blk: {
+            const b = m5Slot();
+            const n = r.uintLessThan(usize, 5);
+            for (b.ids[0..n]) |*x| x.* = anyOf(r, p, "notes");
+            const ids = b.ids[0..n];
+            break :blk switch (tag) {
+                .humanize_notes => .{ .humanize_notes = .{ .notes = ids, .timing = r.intRangeAtMost(i64, -1, 4) * 22_050, .velocity = r.float(f32) * 1.1, .seed = r.int(u64) } },
+                .glue_notes => .{ .glue_notes = .{ .notes = ids } },
+                .split_notes => .{ .split_notes = .{ .notes = ids, .at = if (r.boolean()) r.intRangeAtMost(i64, -1, 32) * 88_200 else -1, .every = if (r.boolean()) r.intRangeAtMost(i64, -1, 4) * 88_200 else 0 } },
+                .strum_notes => .{ .strum_notes = .{ .notes = ids, .step = r.intRangeAtMost(i64, -1, 4) * 22_050, .down = r.boolean() } },
+                .arpeggiate_notes => .{ .arpeggiate_notes = .{ .notes = ids, .rate = r.intRangeAtMost(i64, -1, 4) * 88_200, .style = r.enumValue(P.ArpStyle), .gate = r.float(f32) * 1.2 } },
+                else => .{ .set_notes_mute = .{ .notes = ids, .on = r.boolean() } },
+            };
+        },
+        .set_note_curve => blk: {
+            const S = struct {
+                var ring: [8][P.max_curve_points + 1]P.CurvePoint = undefined;
+                var at: usize = 0;
+            };
+            S.at = (S.at + 1) % S.ring.len;
+            const buf = &S.ring[S.at];
+            const n = r.uintLessThan(usize, P.max_curve_points + 2);
+            var t: f32 = 0;
+            for (buf[0..n]) |*x| {
+                t = @min(1.05, t + r.float(f32) * 0.3);
+                x.* = .{ .t = t, .v = r.float(f32) * 2 - 0.5 };
+            }
+            break :blk .{ .set_note_curve = .{ .note = anyOf(r, p, "notes"), .kind = r.enumValue(P.CurveKind), .points = buf[0..n] } };
         },
         // M4 stretch
         .set_clip_warp => .{ .set_clip_warp = .{ .clip = anyOf(r, p, "clips"), .on = r.boolean(), .mode = r.enumValue(P.WarpMode) } },
@@ -493,7 +523,7 @@ fn fuzzOnce(seed: u64, seen: *std.EnumArray(std.meta.Tag(Command), usize)) !void
     var rejected: usize = 0;
     var undos: usize = 0;
     var rounds: usize = 0;
-    while (rounds < 175) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) + M5 MIDI (6) variants
+    while (rounds < 205) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) + M5 MIDI (6) + MIDI depth (7) variants
         for ([_]*Session{ a, b }, [_][]const u8{ "ana", "ben" }) |s, user| {
             for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
                 if (r.uintLessThan(u8, 12) == 0) {

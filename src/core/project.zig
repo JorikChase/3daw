@@ -334,6 +334,15 @@ pub const params = struct {
     pub fn shaperParam(i: u32) u32 {
         return 2 + i;
     }
+    /// MIDI depth: MIDI CC `n` (0..127) of a MIDI track, owner = the track. Its automation lane
+    /// is the piano roll's CC lane; the engine sends the value to the instrument as MIDI CC.
+    pub const midi_cc_base: u32 = 0x4D00;
+    pub fn midiCc(n: u7) u32 {
+        return midi_cc_base + n;
+    }
+    pub fn isMidiCc(param: u32) ?u7 {
+        return if (param >= midi_cc_base and param < midi_cc_base + 128) @intCast(param - midi_cc_base) else null;
+    }
 };
 
 pub const AutoLane = struct {
@@ -621,6 +630,14 @@ pub const Command = union(enum) {
     quantize_notes: m5_cmd.QuantizeNotes,
     legato_notes: m5_cmd.LegatoNotes,
     set_track_midi_input: m5_cmd.SetTrackMidiInput,
+    // MIDI depth (payloads in the MIDI depth block below; docs/ux/midi-depth.md)
+    humanize_notes: depth_cmd.HumanizeNotes,
+    glue_notes: depth_cmd.GlueNotes,
+    split_notes: depth_cmd.SplitNotes,
+    strum_notes: depth_cmd.StrumNotes,
+    arpeggiate_notes: depth_cmd.ArpeggiateNotes,
+    set_note_curve: depth_cmd.SetNoteCurve,
+    set_notes_mute: depth_cmd.SetNotesMute,
     // ---- M4 stretch
     /// Warp on/off + mode. Turning warp on for a clip with fewer than 2 markers first adds two
     /// markers that keep it sounding as it does now (source at its own speed at the set tempo).
@@ -816,7 +833,9 @@ pub const Project = struct {
 
     /// True if `addr` names something that exists: a track param or a param on an existing device.
     pub fn paramExists(p: *const Project, addr: ParamAddr) bool {
-        if (p.trackIndex(addr.owner) != null) return addr.param == params.track_gain or addr.param == params.track_pan;
+        // MIDI CC lanes are valid on any track (the engine only sends them to an instrument), so a
+        // track switching kind never orphans a lane differently in core and in collab.
+        if (p.trackIndex(addr.owner) != null) return addr.param == params.track_gain or addr.param == params.track_pan or params.isMidiCc(addr.param) != null;
         if (p.findLane(addr.owner)) |ll| { // D62: only device-hosted modules are param owners
             const l = &p.tracks.items[ll.track].lanes.items[ll.lane];
             return l.host != none and shaperParamExists(&l.shape, addr.param);
@@ -1288,6 +1307,7 @@ pub const Project = struct {
             },
             .set_track_kind, .set_track_mpe, .set_instrument, .add_midi_clip, .move_midi_clip, .trim_midi_clip, .rename_midi_clip, .set_midi_clip_mute, .remove_midi_clip, .add_note, .move_note, .resize_note, .set_note_velocity, .set_note_expression, .set_note_mute, .remove_note => out = try applyMidi(p, gpa, cmd),
             .add_notes, .edit_notes, .remove_notes, .quantize_notes, .legato_notes, .set_track_midi_input => out = try applyM5Midi(p, gpa, cmd),
+            .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_note_curve, .set_notes_mute => out = try applyDepth(p, gpa, cmd),
             .set_clip_warp, .set_clip_pitch, .add_warp_marker, .move_warp_marker, .remove_warp_marker => out = try applyStretch(p, gpa, cmd),
             .set_track_role => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
@@ -1492,9 +1512,36 @@ pub const Note = struct {
     /// -1..1 (CC10 on the member channel, CLAP pan).
     pan: f32 = 0,
     mute: bool = false,
+    /// MIDI depth: note-off velocity 0..1 (MIDI 0..127, CLAP note-off velocity).
+    release: f32 = 0.5,
+    /// MIDI depth: per-note MPE curves over the note's length; a curve with points replaces the
+    /// static `bend` / `pressure` / `timbre` value (docs/ux/midi-depth.md).
+    pitch_curve: ExprCurve = .{},
+    pressure_curve: ExprCurve = .{},
+    slide_curve: ExprCurve = .{},
 
     pub fn hasExpression(n: *const Note) bool {
-        return n.bend != 0 or n.pressure != 0 or n.timbre != 0.5 or n.pan != 0;
+        return n.bend != 0 or n.pressure != 0 or n.timbre != 0.5 or n.pan != 0 or n.pitch_curve.n > 0 or n.pressure_curve.n > 0 or n.slide_curve.n > 0;
+    }
+
+    pub fn curve(n: *const Note, k: CurveKind) *const ExprCurve {
+        return switch (k) {
+            .pitch => &n.pitch_curve,
+            .pressure => &n.pressure_curve,
+            .slide => &n.slide_curve,
+        };
+    }
+
+    /// The expression of kind `k` at fraction `u` (0..1) of the note: the curve if it has
+    /// points, else the static value.
+    pub fn exprAt(n: *const Note, k: CurveKind, u: f32) f32 {
+        const c = n.curve(k);
+        if (c.n > 0) return c.at(k, u);
+        return switch (k) {
+            .pitch => n.bend,
+            .pressure => n.pressure,
+            .slide => n.timbre,
+        };
     }
 };
 
@@ -1697,7 +1744,18 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
 pub const max_batch_notes = 1 << 16;
 
 pub const NewNote = struct { tick: Tick, length: Tick, key: u8, velocity: f32 = 0.8 };
-pub const NoteEdit = struct { note: Id, tick: Tick, length: Tick, key: u8, velocity: f32 };
+pub const NoteEdit = struct {
+    note: Id,
+    tick: Tick,
+    length: Tick,
+    key: u8,
+    velocity: f32,
+    /// MIDI depth: optional per-note fields (null = unchanged).
+    release: ?f32 = null,
+    bend: ?f32 = null,
+    pressure: ?f32 = null,
+    timbre: ?f32 = null,
+};
 
 pub const m5_cmd = struct {
     /// New notes in `clip`; ids are consecutive, `created` = the first.
@@ -1707,7 +1765,7 @@ pub const m5_cmd = struct {
     pub const RemoveNotes = struct { notes: []const Id };
     /// Move note starts (and with `ends` also note ends) toward the song-time grid by
     /// `strength` (0..1).
-    pub const QuantizeNotes = struct { notes: []const Id, grid: Tick, strength: f32 = 1, ends: bool = false };
+    pub const QuantizeNotes = struct { notes: []const Id, grid: Tick, strength: f32 = 1, ends: bool = false, swing: f32 = 0 };
     /// Each note lasts until the next later start among the given notes of its clip (the last
     /// keeps its length).
     pub const LegatoNotes = struct { notes: []const Id };
@@ -1724,8 +1782,10 @@ pub const CommandStore = struct {
     spans: std.ArrayList(session.cmd.Span) = .empty,
     edits: std.ArrayList(NoteEdit) = .empty,
     ids: std.ArrayList(Id) = .empty,
+    curve: std.ArrayList(CurvePoint) = .empty,
 
     pub fn deinit(s: *CommandStore, gpa: std.mem.Allocator) void {
+        s.curve.deinit(gpa);
         s.new.deinit(gpa);
         s.edits.deinit(gpa);
         s.ids.deinit(gpa);
@@ -1743,6 +1803,13 @@ pub const CommandStore = struct {
             .remove_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
             .quantize_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
             .legato_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .humanize_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .glue_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .split_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .strum_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .arpeggiate_notes => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .set_notes_mute => |*a| a.notes = try copyInto(Id, &s.ids, gpa, a.notes),
+            .set_note_curve => |*a| a.points = try copyInto(CurvePoint, &s.curve, gpa, a.points),
             .add_auto_points => |*a| a.points = try copyInto(auto_takes.NewAutoPoint, &s.auto_new, gpa, a.points),
             .edit_auto_points => |*a| a.edits = try copyInto(auto_takes.AutoEdit, &s.auto_edits, gpa, a.edits),
             .capture_session => |*a| a.spans = try copyInto(session.cmd.Span, &s.spans, gpa, a.spans),
@@ -1763,6 +1830,16 @@ pub const CommandStore = struct {
 fn quantizeTick(t: Tick, origin: Tick, grid: Tick, strength: f32) Tick {
     const abs = t + origin;
     const q = @divFloor(abs + @divFloor(grid, 2), grid) * grid;
+    const moved: Tick = @intFromFloat(@round(@as(f64, @floatFromInt(q - abs)) * @as(f64, strength)));
+    return abs + moved - origin;
+}
+
+/// Like `quantizeTick`, with every second grid step pushed late by `swing` × half a step.
+fn quantizeSwing(t: Tick, origin: Tick, grid: Tick, strength: f32, swing: f32) Tick {
+    const abs = t + origin;
+    const step = @divFloor(abs + @divFloor(grid, 2), grid);
+    var q = step * grid;
+    if (@mod(step, 2) == 1) q += @intFromFloat(@round(@as(f64, @floatFromInt(grid)) * 0.5 * @as(f64, swing)));
     const moved: Tick = @intFromFloat(@round(@as(f64, @floatFromInt(q - abs)) * @as(f64, strength)));
     return abs + moved - origin;
 }
@@ -1789,6 +1866,10 @@ fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!App
             for (a.edits) |e| {
                 _ = findNote(p, e.note) orelse return error.NotFound;
                 if (e.tick < 0 or e.length <= 0 or !validKey(e.key) or !(e.velocity > 0 and e.velocity <= 1)) return error.BadValue;
+                if (e.release) |r| if (!Project.unit(r)) return error.BadValue;
+                if (e.bend) |b| if (!(b >= -max_bend_st and b <= max_bend_st)) return error.BadValue;
+                if (e.pressure) |x| if (!Project.unit(x)) return error.BadValue;
+                if (e.timbre) |x| if (!Project.unit(x)) return error.BadValue;
             }
             for (a.edits) |e| {
                 const loc = findNote(p, e.note).?;
@@ -1797,6 +1878,10 @@ fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!App
                 n.length = e.length;
                 n.key = e.key;
                 n.velocity = e.velocity;
+                if (e.release) |r| n.release = r;
+                if (e.bend) |b| n.bend = b;
+                if (e.pressure) |x| n.pressure = x;
+                if (e.timbre) |x| n.timbre = x;
             }
         },
         .remove_notes => |a| {
@@ -1807,7 +1892,7 @@ fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!App
             };
         },
         .quantize_notes => |a| {
-            if (a.notes.len == 0 or a.notes.len > max_batch_notes or a.grid <= 0 or !(a.strength >= 0 and a.strength <= 1)) return error.BadValue;
+            if (a.notes.len == 0 or a.notes.len > max_batch_notes or a.grid <= 0 or !(a.strength >= 0 and a.strength <= 1) or !(a.swing >= 0 and a.swing <= 1)) return error.BadValue;
             for (a.notes) |id| _ = findNote(p, id) orelse return error.NotFound;
             for (a.notes) |id| {
                 const loc = findNote(p, id).?;
@@ -1817,7 +1902,7 @@ fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!App
                 const c = p.tracks.items[cl.track].midi_clips.items[cl.index];
                 const origin = c.start - c.offset; // song tick of content tick 0
                 const end = n.tick + n.length;
-                const start = @max(0, quantizeTick(n.tick, origin, a.grid, a.strength));
+                const start = @max(0, quantizeSwing(n.tick, origin, a.grid, a.strength, a.swing));
                 const new_end = if (a.ends) quantizeTick(end, origin, a.grid, a.strength) else end + (start - n.tick);
                 n.tick = start;
                 n.length = @max(1, new_end - start);
@@ -1847,6 +1932,459 @@ fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!App
         else => unreachable,
     }
     return out;
+}
+
+// ---- MIDI depth ---------------------------------------------------------------------------
+// docs/ux/midi-depth.md: per-note MPE curves, release velocity, humanise / glue / split / strum /
+// arpeggiate, multi-note mute. Batch payloads borrow like the M5 ones (CommandStore copies).
+
+pub const CurveKind = enum { pitch, pressure, slide };
+pub const max_curve_points = 8;
+
+/// A point as commands carry it: `t` = fraction of the note (0..1), `v` in the kind's unit
+/// (pitch semitones −48..48, pressure and slide 0..1).
+pub const CurvePoint = struct { t: f32, v: f32 };
+
+/// Per-note expression curve, packed (4 bytes a point) so notes stay small for undo snapshots;
+/// linear between points, flat before the first and after the last.
+pub const ExprCurve = struct {
+    n: u8 = 0,
+    pts: [max_curve_points]Packed = @splat(.{}),
+
+    pub const Packed = struct { t: u16 = 0, v: u16 = 0 };
+
+    fn range(k: CurveKind) [2]f32 {
+        return switch (k) {
+            .pitch => .{ -max_bend_st, max_bend_st },
+            .pressure, .slide => .{ 0, 1 },
+        };
+    }
+    pub fn pack(k: CurveKind, pts: []const CurvePoint) ExprCurve {
+        var c: ExprCurve = .{ .n = @intCast(@min(pts.len, max_curve_points)) };
+        const r = range(k);
+        for (pts[0..c.n], 0..) |pt, i| c.pts[i] = .{
+            .t = @intFromFloat(@round(std.math.clamp(pt.t, 0, 1) * 65535)),
+            .v = @intFromFloat(@round((std.math.clamp(pt.v, r[0], r[1]) - r[0]) / (r[1] - r[0]) * 65535)),
+        };
+        return c;
+    }
+    pub fn point(c: *const ExprCurve, k: CurveKind, i: usize) CurvePoint {
+        const r = range(k);
+        return .{ .t = @as(f32, @floatFromInt(c.pts[i].t)) / 65535, .v = r[0] + (r[1] - r[0]) * @as(f32, @floatFromInt(c.pts[i].v)) / 65535 };
+    }
+    pub fn at(c: *const ExprCurve, k: CurveKind, u: f32) f32 {
+        if (c.n == 0) return 0;
+        var prev = c.point(k, 0);
+        if (u <= prev.t) return prev.v;
+        for (1..c.n) |i| {
+            const q = c.point(k, i);
+            if (u <= q.t) {
+                const span = q.t - prev.t;
+                return if (span <= 0) q.v else prev.v + (q.v - prev.v) * (u - prev.t) / span;
+            }
+            prev = q;
+        }
+        return prev.v;
+    }
+
+    // project file: only the used points, as [[t, v], …] (raw u16)
+    pub fn jsonStringify(c: ExprCurve, jws: anytype) !void {
+        try jws.beginArray();
+        for (c.pts[0..c.n]) |pt| try jws.write([2]u16{ pt.t, pt.v });
+        try jws.endArray();
+    }
+    pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !ExprCurve {
+        const raw = try std.json.innerParse([]const [2]u16, allocator, source, options);
+        return fromRaw(raw);
+    }
+    pub fn jsonParseFromValue(allocator: std.mem.Allocator, source: std.json.Value, options: std.json.ParseOptions) !ExprCurve {
+        const raw = try std.json.innerParseFromValue([]const [2]u16, allocator, source, options);
+        return fromRaw(raw);
+    }
+    fn fromRaw(raw: []const [2]u16) ExprCurve {
+        var c: ExprCurve = .{ .n = @intCast(@min(raw.len, max_curve_points)) };
+        var last: u16 = 0;
+        for (raw[0..c.n], 0..) |x, i| {
+            const t = @max(last, x[0]); // keep t non-decreasing
+            c.pts[i] = .{ .t = t, .v = x[1] };
+            last = t;
+        }
+        return c;
+    }
+};
+
+pub const ArpStyle = enum { up, down, up_down, played };
+
+pub const depth_cmd = struct {
+    /// Random timing (± `timing` ticks) and velocity (± `velocity`) offsets, seeded per note id so
+    /// every peer and every replay gets the same result.
+    pub const HumanizeNotes = struct {
+        notes: []const Id,
+        timing: Tick = 0,
+        velocity: f32 = 0,
+        seed: u64 = 1,
+        pub const docs = .{ .timing = "Max timing offset in ticks (705600 per quarter), >= 0.", .velocity = "Max velocity offset 0..1.", .seed = "Same seed + same notes = same result." };
+    };
+    /// Same-key notes of the same clip that touch or overlap become one note (the earliest keeps
+    /// its id and fields).
+    pub const GlueNotes = struct { notes: []const Id };
+    /// Split notes at content tick `at` (the notes it crosses), or chop every note into pieces of
+    /// `every` ticks from its start. Exactly one of the two.
+    pub const SplitNotes = struct {
+        notes: []const Id,
+        at: Tick = -1,
+        every: Tick = 0,
+        pub const docs = .{ .at = "Content tick to split at (notes crossing it), or -1.", .every = "Chop each note into pieces of this many ticks, or 0." };
+    };
+    /// Chords (notes of a clip starting together) spread: the i-th key (low to high, or high to
+    /// low with `down`) starts i × `step` later; ends stay.
+    pub const StrumNotes = struct { notes: []const Id, step: Tick, down: bool = false };
+    /// Each chord becomes a run over its length: one note every `rate` ticks, keys in `style`
+    /// order, lasting `gate` × rate. The chord notes are replaced (`created` = first new id).
+    pub const ArpeggiateNotes = struct { notes: []const Id, rate: Tick, style: ArpStyle = .up, gate: f32 = 1 };
+    /// Replace a note's MPE curve (≤ 8 points, t ascending 0..1; no points clears it).
+    pub const SetNoteCurve = struct { note: Id, kind: CurveKind, points: []const CurvePoint = &.{} };
+    pub const SetNotesMute = struct { notes: []const Id, on: bool };
+};
+
+fn checkIds(p: *const Project, ids: []const Id) ApplyError!void {
+    if (ids.len == 0 or ids.len > max_batch_notes) return error.BadValue;
+    for (ids) |id| _ = findNote(p, id) orelse return error.NotFound;
+}
+
+fn noteRef(p: *Project, id: Id) *Note {
+    const loc = findNote(p, id).?;
+    return &p.tracks.items[loc.track].notes.items[loc.index];
+}
+
+fn removeNoteId(p: *Project, id: Id) void {
+    if (findNote(p, id)) |loc| _ = p.tracks.items[loc.track].notes.orderedRemove(loc.index);
+}
+
+/// A copy of `src` as a new note (new id) on the track that holds `src`.
+fn addLike(p: *Project, gpa: std.mem.Allocator, src_id: Id, n: Note) ApplyError!Id {
+    const loc = findNote(p, src_id) orelse return error.NotFound;
+    var c = n;
+    c.id = p.next_id;
+    try p.tracks.items[loc.track].notes.append(gpa, c);
+    p.next_id += 1;
+    return c.id;
+}
+
+/// The given notes grouped into chords: same clip content and same start (ids sorted by key).
+fn chords(gpa: std.mem.Allocator, p: *const Project, ids: []const Id) ApplyError![]std.ArrayList(Id) {
+    var out: std.ArrayList(std.ArrayList(Id)) = .empty;
+    errdefer {
+        for (out.items) |*g| g.deinit(gpa);
+        out.deinit(gpa);
+    }
+    for (ids) |id| {
+        const loc = findNote(p, id).?;
+        const n = p.tracks.items[loc.track].notes.items[loc.index];
+        var found: ?*std.ArrayList(Id) = null;
+        for (out.items) |*g| {
+            const fl = findNote(p, g.items[0]).?;
+            const f = p.tracks.items[fl.track].notes.items[fl.index];
+            if (f.clip == n.clip and f.tick == n.tick) found = g;
+        }
+        var already = false;
+        if (found) |g| {
+            for (g.items) |x| already = already or x == id;
+            if (!already) try g.append(gpa, id);
+        } else {
+            var g: std.ArrayList(Id) = .empty;
+            try g.append(gpa, id);
+            try out.append(gpa, g);
+        }
+    }
+    for (out.items) |*g| std.mem.sort(Id, g.items, p, struct {
+        fn lt(pp: *const Project, a: Id, b: Id) bool {
+            const na = findNote(pp, a).?;
+            const nb = findNote(pp, b).?;
+            const ka = pp.tracks.items[na.track].notes.items[na.index].key;
+            const kb = pp.tracks.items[nb.track].notes.items[nb.index].key;
+            return if (ka != kb) ka < kb else a < b;
+        }
+    }.lt);
+    return out.toOwnedSlice(gpa);
+}
+
+fn freeChords(gpa: std.mem.Allocator, cs: []std.ArrayList(Id)) void {
+    for (cs) |*g| g.deinit(gpa);
+    gpa.free(cs);
+}
+
+fn applyDepth(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+    var out: Applied = .{};
+    switch (cmd) {
+        .humanize_notes => |a| {
+            try checkIds(p, a.notes);
+            if (a.timing < 0 or !(a.velocity >= 0 and a.velocity <= 1)) return error.BadValue;
+            for (a.notes) |id| {
+                const n = noteRef(p, id);
+                var prng = std.Random.DefaultPrng.init(a.seed ^ (id *% 0x9E3779B97F4A7C15));
+                const r = prng.random();
+                const dt: Tick = @intFromFloat(@round((r.float(f64) * 2 - 1) * @as(f64, @floatFromInt(a.timing))));
+                const dv = (r.float(f32) * 2 - 1) * a.velocity;
+                n.tick = @max(0, n.tick + dt);
+                n.velocity = std.math.clamp(@round((n.velocity + dv) * 127) / 127, 1.0 / 127.0, 1);
+            }
+        },
+        .glue_notes => |a| {
+            try checkIds(p, a.notes);
+            // repeatedly merge the earliest pair that touches
+            var ids: std.ArrayList(Id) = .empty;
+            defer ids.deinit(gpa);
+            for (a.notes) |id| {
+                var dup = false;
+                for (ids.items) |x| dup = dup or x == id;
+                if (!dup) try ids.append(gpa, id);
+            }
+            std.mem.sort(Id, ids.items, p, struct {
+                fn lt(pp: *const Project, x: Id, y: Id) bool {
+                    const a_ = findNote(pp, x).?;
+                    const b_ = findNote(pp, y).?;
+                    const na = pp.tracks.items[a_.track].notes.items[a_.index];
+                    const nb = pp.tracks.items[b_.track].notes.items[b_.index];
+                    return if (na.tick != nb.tick) na.tick < nb.tick else x < y;
+                }
+            }.lt);
+            var i: usize = 0;
+            while (i < ids.items.len) : (i += 1) {
+                const keep = findNote(p, ids.items[i]) orelse continue;
+                var j = i + 1;
+                while (j < ids.items.len) {
+                    const kn = p.tracks.items[keep.track].notes.items[(findNote(p, ids.items[i]).?).index];
+                    const ol = findNote(p, ids.items[j]) orelse {
+                        j += 1;
+                        continue;
+                    };
+                    const o = p.tracks.items[ol.track].notes.items[ol.index];
+                    if (o.clip == kn.clip and o.key == kn.key and o.tick <= kn.tick + kn.length) {
+                        const k = noteRef(p, ids.items[i]);
+                        k.length = @max(k.tick + k.length, o.tick + o.length) - k.tick;
+                        removeNoteId(p, ids.items[j]);
+                        _ = ids.orderedRemove(j);
+                    } else j += 1;
+                }
+            }
+        },
+        .split_notes => |a| {
+            try checkIds(p, a.notes);
+            if ((a.at >= 0) == (a.every > 0)) return error.BadValue;
+            for (a.notes) |id| {
+                const n = (noteRef(p, id)).*;
+                if (a.every > 0) {
+                    if (n.length <= a.every) continue;
+                    noteRef(p, id).length = a.every;
+                    var t = n.tick + a.every;
+                    while (t < n.tick + n.length) : (t += a.every) {
+                        var piece = n;
+                        piece.tick = t;
+                        piece.length = @min(a.every, n.tick + n.length - t);
+                        const nid = try addLike(p, gpa, id, piece);
+                        if (out.created == none) out.created = nid;
+                    }
+                } else if (a.at > n.tick and a.at < n.tick + n.length) {
+                    noteRef(p, id).length = a.at - n.tick;
+                    var tail = n;
+                    tail.tick = a.at;
+                    tail.length = n.tick + n.length - a.at;
+                    const nid = try addLike(p, gpa, id, tail);
+                    if (out.created == none) out.created = nid;
+                }
+            }
+        },
+        .strum_notes => |a| {
+            try checkIds(p, a.notes);
+            if (a.step < 0) return error.BadValue;
+            const cs = try chords(gpa, p, a.notes);
+            defer freeChords(gpa, cs);
+            for (cs) |g| for (g.items, 0..) |id, i| {
+                const k = if (a.down) g.items.len - 1 - i else i;
+                const n = noteRef(p, id);
+                const d = @min(@as(Tick, @intCast(k)) * a.step, n.length - 1);
+                n.tick += d;
+                n.length -= d;
+            };
+        },
+        .arpeggiate_notes => |a| {
+            try checkIds(p, a.notes);
+            if (a.rate <= 0 or !(a.gate > 0 and a.gate <= 1)) return error.BadValue;
+            const cs = try chords(gpa, p, a.notes);
+            defer freeChords(gpa, cs);
+            for (cs) |g| {
+                if (g.items.len < 2) continue;
+                // the chord's span and its notes (low to high), then the order to play them in
+                var notes: [128]Note = undefined;
+                const m = @min(g.items.len, notes.len);
+                var end: Tick = 0;
+                for (g.items[0..m], 0..) |id, i| {
+                    notes[i] = noteRef(p, id).*;
+                    end = @max(end, notes[i].tick + notes[i].length);
+                }
+                if (a.style == .played) std.mem.sort(Note, notes[0..m], {}, struct {
+                    fn lt(_: void, x: Note, y: Note) bool {
+                        return x.id < y.id;
+                    }
+                }.lt);
+                var order: [256]u8 = undefined;
+                var olen: usize = 0;
+                switch (a.style) {
+                    .up, .played => for (0..m) |i| {
+                        order[olen] = @intCast(i);
+                        olen += 1;
+                    },
+                    .down => for (0..m) |i| {
+                        order[olen] = @intCast(m - 1 - i);
+                        olen += 1;
+                    },
+                    .up_down => {
+                        for (0..m) |i| {
+                            order[olen] = @intCast(i);
+                            olen += 1;
+                        }
+                        var i: usize = m - 1;
+                        while (i > 1) {
+                            i -= 1;
+                            order[olen] = @intCast(i);
+                            olen += 1;
+                        }
+                    },
+                }
+                const start = notes[0].tick;
+                const anchor = g.items[0];
+                const gl: Tick = @max(1, @as(Tick, @intFromFloat(@round(@as(f64, @floatFromInt(a.rate)) * a.gate))));
+                var t = start;
+                var step: usize = 0;
+                var first_new: Id = none;
+                while (t < end) : ({
+                    t += a.rate;
+                    step += 1;
+                }) {
+                    var nn = notes[order[step % olen]];
+                    nn.tick = t;
+                    nn.length = @min(gl, end - t);
+                    const nid = try addLike(p, gpa, anchor, nn);
+                    if (first_new == none) first_new = nid;
+                }
+                for (g.items) |id| removeNoteId(p, id);
+                if (out.created == none) out.created = first_new;
+            }
+        },
+        .set_note_curve => |a| {
+            _ = findNote(p, a.note) orelse return error.NotFound;
+            if (a.points.len > max_curve_points) return error.BadValue;
+            const r = ExprCurve.range(a.kind);
+            var last: f32 = 0;
+            for (a.points) |pt| {
+                if (!(pt.t >= last and pt.t <= 1 and pt.v >= r[0] and pt.v <= r[1])) return error.BadValue;
+                last = pt.t;
+            }
+            const n = noteRef(p, a.note);
+            const c = ExprCurve.pack(a.kind, a.points);
+            switch (a.kind) {
+                .pitch => n.pitch_curve = c,
+                .pressure => n.pressure_curve = c,
+                .slide => n.slide_curve = c,
+            }
+        },
+        .set_notes_mute => |a| {
+            try checkIds(p, a.notes);
+            for (a.notes) |id| noteRef(p, id).mute = a.on;
+        },
+        else => unreachable,
+    }
+    return out;
+}
+
+test "MIDI depth: humanise is seeded, glue, split + chop, strum, arpeggiate, curves, swing, mute, undo" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    const t = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("K"), .kind = .midi } }, 0)).created;
+    const c = (try h.do(gpa, &p, .{ .add_midi_clip = .{ .track = t, .start = 0, .length = 8 * q } }, 0)).created;
+    const first = (try h.do(gpa, &p, .{ .add_notes = .{ .clip = c, .notes = &.{
+        .{ .tick = 0, .length = 2 * q, .key = 60 },
+        .{ .tick = 0, .length = 2 * q, .key = 64 },
+        .{ .tick = 0, .length = 2 * q, .key = 67 },
+        .{ .tick = 4 * q, .length = q, .key = 72 },
+        .{ .tick = 5 * q, .length = q, .key = 72 },
+    } } }, 0)).created;
+    const ids = [_]Id{ first, first + 1, first + 2, first + 3, first + 4 };
+    const tr = &p.tracks.items[0];
+    // humanise twice from the same state with the same seed: same result
+    _ = try h.do(gpa, &p, .{ .humanize_notes = .{ .notes = &ids, .timing = q / 16, .velocity = 0.2, .seed = 7 } }, 0);
+    const after = try gpa.dupe(Note, tr.notes.items);
+    defer gpa.free(after);
+    _ = try h.undo(gpa, &p);
+    _ = try h.do(gpa, &p, .{ .humanize_notes = .{ .notes = &ids, .timing = q / 16, .velocity = 0.2, .seed = 7 } }, 0);
+    try testing.expectEqualSlices(Note, after, p.tracks.items[0].notes.items);
+    var moved = false;
+    const orig_ticks = [_]Tick{ 0, 0, 0, 4 * q, 5 * q };
+    for (after, orig_ticks) |n, ot| moved = moved or n.tick != ot;
+    try testing.expect(moved);
+    _ = try h.undo(gpa, &p);
+    // glue the two touching 72s
+    _ = try h.do(gpa, &p, .{ .glue_notes = .{ .notes = &.{ ids[3], ids[4] } } }, 0);
+    try testing.expectEqual(@as(usize, 4), p.tracks.items[0].notes.items.len);
+    try testing.expectEqual(2 * q, p.tracks.items[0].notes.items[3].length);
+    // split it at 5q again, then chop the C into quarters
+    const tail = (try h.do(gpa, &p, .{ .split_notes = .{ .notes = &.{ids[3]}, .at = 5 * q } }, 0)).created;
+    try testing.expectEqual(5 * q, p.tracks.items[0].notes.items[findNote(&p, tail).?.index].tick);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .split_notes = .{ .notes = &.{ids[0]} } }));
+    _ = try h.do(gpa, &p, .{ .split_notes = .{ .notes = &.{ids[0]}, .every = q / 2 } }, 0);
+    try testing.expectEqual(@as(usize, 8), p.tracks.items[0].notes.items.len);
+    _ = try h.undo(gpa, &p);
+    // strum up by 1/16: E starts a 16th late, G two
+    _ = try h.do(gpa, &p, .{ .strum_notes = .{ .notes = ids[0..3], .step = q / 4 } }, 0);
+    try testing.expectEqual(q / 4, p.tracks.items[0].notes.items[1].tick);
+    try testing.expectEqual(q / 2, p.tracks.items[0].notes.items[2].tick);
+    try testing.expectEqual(2 * q - q / 2, p.tracks.items[0].notes.items[2].length);
+    _ = try h.undo(gpa, &p);
+    // arpeggiate the chord up-down at 1/8: C E G E C E G E over two quarters... = 4 notes per q
+    const arp = (try h.do(gpa, &p, .{ .arpeggiate_notes = .{ .notes = ids[0..3], .rate = q / 2, .style = .up_down, .gate = 0.5 } }, 0)).created;
+    var keys: [4]u8 = undefined;
+    var k: usize = 0;
+    for (p.tracks.items[0].notes.items) |n| if (n.id >= arp and k < 4) {
+        keys[k] = n.key;
+        try testing.expectEqual(q / 4, n.length);
+        k += 1;
+    };
+    try testing.expectEqualSlices(u8, &.{ 60, 64, 67, 64 }, &keys);
+    try testing.expect(findNote(&p, ids[0]) == null);
+    _ = try h.undo(gpa, &p);
+    // curves: packed, read back within 1/65535 of the range; release velocity via edit_notes
+    _ = try h.do(gpa, &p, .{ .set_note_curve = .{ .note = ids[0], .kind = .pitch, .points = &.{ .{ .t = 0, .v = 0 }, .{ .t = 1, .v = 12 } } } }, 0);
+    const n0 = p.tracks.items[0].notes.items[0];
+    try testing.expectApproxEqAbs(@as(f32, 6), n0.exprAt(.pitch, 0.5), 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), n0.exprAt(.slide, 0.5), 1e-6); // static timbre
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_note_curve = .{ .note = ids[0], .kind = .pressure, .points = &.{.{ .t = 0, .v = 2 }} } }));
+    _ = try h.do(gpa, &p, .{ .edit_notes = .{ .edits = &.{.{ .note = ids[0], .tick = 0, .length = 2 * q, .key = 60, .velocity = 0.8, .release = 0.25 }} } }, 0);
+    try testing.expectEqual(@as(f32, 0.25), p.tracks.items[0].notes.items[0].release);
+    // swing: the second 8th of a beat moves late by half a swing step
+    _ = try h.do(gpa, &p, .{ .edit_notes = .{ .edits = &.{.{ .note = tail, .tick = 5 * q + q / 2 + 100, .length = q / 4, .key = 72, .velocity = 0.8 }} } }, 0);
+    _ = try h.do(gpa, &p, .{ .quantize_notes = .{ .notes = &.{tail}, .grid = q / 2, .swing = 0.5 } }, 0);
+    try testing.expectEqual(5 * q + q / 2 + q / 8, p.tracks.items[0].notes.items[findNote(&p, tail).?.index].tick);
+    _ = try h.do(gpa, &p, .{ .set_notes_mute = .{ .notes = ids[0..2], .on = true } }, 0);
+    try testing.expect(p.tracks.items[0].notes.items[0].mute and p.tracks.items[0].notes.items[1].mute);
+    // MIDI CC params are automatable on the track
+    _ = try h.do(gpa, &p, .{ .add_auto_lane = .{ .track = t, .addr = .{ .owner = t, .param = params.midiCc(1) } } }, 0);
+    while (try h.undo(gpa, &p)) {}
+    try testing.expectEqual(@as(usize, 0), p.tracks.items.len);
+}
+
+test "MIDI depth: ExprCurve JSON keeps only used points" {
+    const c = ExprCurve.pack(.slide, &.{ .{ .t = 0, .v = 0.25 }, .{ .t = 0.5, .v = 1 } });
+    const s = try std.json.Stringify.valueAlloc(testing.allocator, c, .{});
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("[[0,16384],[32768,65535]]", s);
+    const back = try std.json.parseFromSlice(ExprCurve, testing.allocator, s, .{});
+    defer back.deinit();
+    try testing.expectEqualDeep(c, back.value);
 }
 
 // ---------------------------------------------------------------- M4 stretch
