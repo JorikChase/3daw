@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every look × every layout over MCP (docs/ux/polish-all-looks.md). Opt-in, stdlib only.
 
-    ./zig-out/bin/3daw --no-audio --port 7610 --size 1440x900 &
+    ./zig-out/bin/3daw --no-audio --no-plugin-scan --port 7610 --size 1440x900 &
     python3 -I scripts/looks_pass.py --port 7610 --out /tmp/looks/1440 [--project-als SET.als]
 
 Builds a small demo (tracks, clips, every built-in tool on one track, a MIDI track) unless the

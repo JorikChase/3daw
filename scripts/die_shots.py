@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """D79 3die screenshots over MCP: every panel in every 3die variant -> docs/theme/3die/<variant>/.
 
-Drives a running 3DAW (`zig-out/bin/3daw --theme 3die --port 7491`). Builds one demo song (the
+Drives a running 3DAW (`zig-out/bin/3daw --theme 3die --no-plugin-scan --port 7491`). Builds one demo song (the
 theme_shots.py song, a MIDI track for the piano roll, a volume automation lane, every tool and
 analysis device on its own track), plays it with the master muted (meters and scopes need the
 engine), then for each variant saves:

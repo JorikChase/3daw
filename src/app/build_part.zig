@@ -38,6 +38,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     });
     mod.addImport("app", app);
     mod.addImport("mcp", c.mcp);
+    mod.addImport("plugins", c.plugins); // --no-plugin-scan default (paths.realHome)
     const exe = b.addExecutable(.{ .name = "3daw", .root_module = mod });
     b.installArtifact(exe);
     const run = b.addRunArtifact(exe);

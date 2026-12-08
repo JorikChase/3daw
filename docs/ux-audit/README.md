@@ -220,7 +220,7 @@ loading, area/window code or core.
 
 ```bash
 zig build test-ui                                   # headless, includes the tree/focus/hit checks
-zig build -Doptimize=ReleaseSafe && ./zig-out/bin/3daw --no-audio --port 7599 &
+zig build -Doptimize=ReleaseSafe && ./zig-out/bin/3daw --no-audio --no-plugin-scan --port 7599 &
 python3 scripts/ux_pass.py --url http://127.0.0.1:7599/mcp \
     --als "$HOME/Desktop/sound/fhgj Project/shard.als" --select-track 3 --per-kind 3 --out /tmp/ux-pass
 python3 docs/ux-audit/measure.py                    # contrast tables; --write regenerates the greys

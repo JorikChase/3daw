@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Alien Studio screenshots over MCP (D65/D78, docs/alien-studio/README.md).
 
-Drives a running 3DAW (`HOME=<scratch> zig-out/bin/3daw --no-audio --port 7493`), builds a
+Drives a running 3DAW (`HOME=<scratch> zig-out/bin/3daw --no-audio --no-plugin-scan --port 7493`), builds a
 small demo song (synthesised audio as sample orbs, Tune on the vocal, an instrument plug-in as
 the organism's seed when one is installed), switches to the Alien Studio workspace and saves
 `ui_screenshot` PNGs into OUT (default docs/alien-studio/shots/):

@@ -26,6 +26,8 @@ zig-out/bin/3daw --headless                 # no window (ui_* tools answer Unsup
 zig-out/bin/3daw --stats                    # print fps / frame-interval p50/p99 on exit
 zig-out/bin/3daw --project ~/Music/Song.3daw   # opens it if project.json exists, else new project there
 zig-out/bin/3daw --port 7481 --no-audio     # other port; offline-only engine
+zig-out/bin/3daw --no-plugin-scan           # skip the startup plugin scan (default in test runs:
+                                            #   --prefs, TDAW_NO_PLUGIN_SCAN=1 or a HOME override)
 zig-out/bin/3daw mcp [--url http://127.0.0.1:7480/mcp]   # stdio bridge (finds a running instance)
 zig build test-app                          # app end-to-end tests (headless, part of `test`)
 zig build test-app-ui                       # windowed MCP test + docs/m1/shots/*.png (opt-in)
