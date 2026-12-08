@@ -246,7 +246,7 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, _: Rect) void 
     const range = displayRange(cfg);
     ensureCurves(v, s, dev, c.fs, g);
     if (s.n < 2) return;
-    if (v.tok.look.framed()) { // D76 Console: same display, instrument drawing
+    if (v.tok.look.skinned()) { // D76 Console: same display, instrument drawing
         const hb: ?usize = switch (v.hover) {
             .eq_band => |b| if (b.dev == dev.id) b.band else null,
             else => null,
@@ -354,7 +354,7 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, _: Rect) void 
 /// Values next to the hovered / dragged / selected node (+ "FROZEN").
 fn drawReadout(v: *View, e: *draw.Emitter, g: Rect, dev: *const core.Device, s: *const State, hot_band: ?usize, range: f32) void {
     var buf: [32]u8 = undefined;
-    const framed = v.tok.look.framed();
+    const framed = v.tok.look.skinned();
     const txt_c = if (framed) v.tok.text_primary else col.text;
     const dim_c = if (framed) v.tok.text_dim else col.text_dim;
     // readout next to the hovered / dragged / selected node
@@ -486,7 +486,7 @@ const NodeCtx = struct { color: tk.Rgba, sel: bool, hot: bool, off: bool, dyn: b
 
 fn drawNode(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const NodeCtx = @ptrCast(@alignCast(ctx));
-    if (c.t) |t| if (t.look.framed()) return @import("console_eq.zig").node(t, e, r, t.look.neon(.eq), c.sel, c.hot, c.off, c.index, clip);
+    if (c.t) |t| if (t.look.skinned()) return @import("console_eq.zig").node(t, e, r, t.look.neon(.eq), c.sel, c.hot, c.off, c.index, clip);
     const d: f32 = if (c.hot or c.sel) node_d + 2 else node_d;
     const cx = r.x + r.w / 2;
     const cy = r.y + r.h / 2;

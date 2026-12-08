@@ -73,7 +73,7 @@ fn header(v: *View, e: *draw.Emitter, i: u16, r: Rect, title: []const u8) Rect {
     const label = n.editor.label();
     const cw = @round(e.measure(.xs_medium, label)) + 22;
     const chip = Rect{ .x = r.x + 12, .y = r.y + 3, .w = cw, .h = 16 };
-    if (t.look.framed()) { // D76 Console: the editor chip as a neon header tab
+    if (t.look.skinned()) { // D76 Console: the editor chip as a neon header tab
         const prim = @import("prim.zig");
         const c = t.look.neon(.eq);
         prim.shape(e, chip, c, t.look.shapeOf(.header).style(), hr);

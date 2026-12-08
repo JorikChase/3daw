@@ -1,5 +1,6 @@
 //! D59 rule "a theme cannot change layout, ids or hit sizes", tested: the same project and
-//! UI state drawn with Studio Dark and with Console (the D76 default) must give the same MCP
+//! UI state drawn with Studio Dark and with each instrument look (Console, Terminal, Field,
+//! Minimal) must give the same MCP
 //! tree (ids, roles, bounds, states, values) and the same hit nodes, for the workspace and for
 //! every tool editor. Also: every Console frame draws (no instance overflow) and the new
 //! primitives appear where the look says.
@@ -53,6 +54,16 @@ fn consoleTokens(gpa: std.mem.Allocator) !tk.Tokens {
     return (try theme.resolve(gpa, "", .{ .read = Files.read }, "console")).tokens;
 }
 
+/// The R14 instrument looks that ship as files (null when the test runs away from the repo).
+const skinned_looks = [_][]const u8{ "console", "terminal", "field", "minimal" };
+
+fn shippedTokens(gpa: std.mem.Allocator, id: []const u8) !?tk.Tokens {
+    if (std.mem.eql(u8, id, "console")) return try consoleTokens(gpa);
+    var s = theme.Store.init(gpa, "design/tokens.json", "design/themes");
+    defer s.deinit();
+    return s.load(id) catch null;
+}
+
 const Frame = struct { tree: []u8, nodes: []view.Node, n_instances: usize, kinds_seen: [16]usize };
 
 fn render(gpa: std.mem.Allocator, p: *core.Project, tok: tk.Tokens, select: ?struct { track: core.Id, device: core.Id }, bottom_h: ?f32) !Frame {
@@ -98,38 +109,40 @@ fn expectSameLayout(a: Frame, b: Frame) !void {
     }
 }
 
-test "themes cannot change layout, ids or hit sizes: Studio vs Console, workspace and every editor" {
+test "themes cannot change layout, ids or hit sizes: Studio vs every instrument look, workspace and every editor" {
     const gpa = testing.allocator;
     var p = try project(gpa);
     defer p.deinit(gpa);
     const studio = tk.defaults();
-    const console = try consoleTokens(gpa);
-    try testing.expect(console.look.framed());
     const t0 = p.tracks.items[0].id;
     // workspace (default bottom height) and each tool editor in a tall area (D67)
     var cases: [kinds.len + 1]?struct { track: core.Id, device: core.Id } = undefined;
     cases[0] = null;
     for (p.tracks.items[0].devices.items, 0..) |d, i| cases[i + 1] = .{ .track = t0, .device = d.id };
-    for (cases, 0..) |sel, ci| {
-        const bh: ?f32 = if (ci == 0) null else 520;
-        const a = try render(gpa, &p, studio, if (sel) |s| .{ .track = s.track, .device = s.device } else null, bh);
-        defer {
-            gpa.free(a.tree);
-            gpa.free(a.nodes);
+    for (skinned_looks) |id| {
+        const look = (try shippedTokens(gpa, id)) orelse continue;
+        try testing.expect(look.look.skinned());
+        for (cases, 0..) |sel, ci| {
+            const bh: ?f32 = if (ci == 0) null else 520;
+            const a = try render(gpa, &p, studio, if (sel) |s| .{ .track = s.track, .device = s.device } else null, bh);
+            defer {
+                gpa.free(a.tree);
+                gpa.free(a.nodes);
+            }
+            const b = try render(gpa, &p, look, if (sel) |s| .{ .track = s.track, .device = s.device } else null, bh);
+            defer {
+                gpa.free(b.tree);
+                gpa.free(b.nodes);
+            }
+            expectSameLayout(a, b) catch |e| {
+                std.debug.print("layout differs: look {s}, case {d}\n", .{ id, ci });
+                return e;
+            };
+            try testing.expect(b.n_instances < View.max_instances);
+            // the instrument looks draw with the R14 primitives; Studio never does
+            try testing.expectEqual(@as(usize, 0), a.kinds_seen[@intFromEnum(draw.Kind.shape)] + a.kinds_seen[@intFromEnum(draw.Kind.arc)]);
+            try testing.expect(b.kinds_seen[@intFromEnum(draw.Kind.shape)] > 0);
         }
-        const b = try render(gpa, &p, console, if (sel) |s| .{ .track = s.track, .device = s.device } else null, bh);
-        defer {
-            gpa.free(b.tree);
-            gpa.free(b.nodes);
-        }
-        expectSameLayout(a, b) catch |e| {
-            std.debug.print("layout differs in case {d}\n", .{ci});
-            return e;
-        };
-        try testing.expect(b.n_instances < View.max_instances);
-        // Console draws with the R14 primitives; Studio never does
-        try testing.expectEqual(@as(usize, 0), a.kinds_seen[@intFromEnum(draw.Kind.shape)] + a.kinds_seen[@intFromEnum(draw.Kind.arc)]);
-        try testing.expect(b.kinds_seen[@intFromEnum(draw.Kind.shape)] > 0);
     }
 }
 
@@ -163,7 +176,15 @@ test "D77 look toggle: a top-bar key in every look, clicking it asks the app to 
     const gpa = testing.allocator;
     var p = try project(gpa);
     defer p.deinit(gpa);
-    for ([_]tk.Tokens{ tk.defaults(), try consoleTokens(gpa) }) |tok| {
+    var looks: [skinned_looks.len + 1]tk.Tokens = undefined;
+    var nl: usize = 0;
+    looks[nl] = tk.defaults();
+    nl += 1;
+    for (skinned_looks) |id| if (try shippedTokens(gpa, id)) |t| {
+        looks[nl] = t;
+        nl += 1;
+    };
+    for (looks[0..nl]) |tok| {
         var v = try View.init(gpa, tok);
         defer v.deinit();
         v.resize(1440, 900, 2);

@@ -152,7 +152,11 @@ pub fn draw_(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void
 
 /// Static transfer curve: cells under the curve, the curve dotted on top. x: input −60..0 dB.
 fn transfer(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col: tk.Rgba, clip: Rect) void {
-    skin.cellGrid(e, t, r, clip);
+    const W = skin.well(t, col);
+    skin.wellRect(e, t, r, W, clip);
+    // unity diagonal
+    const dg = r.inset(3);
+    e.segment(dg.x, dg.y + dg.h, dg.x + dg.w, dg.y, 1, W.grid, clip);
     var ys: [64]f32 = undefined;
     for (&ys, 0..) |*y, i| {
         const in = -60 + 60 * @as(f32, @floatFromInt(i)) / 63;
@@ -176,25 +180,34 @@ fn transfer(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col: 
         y.* = std.math.clamp(-out / 60, 0, 1);
     }
     const inner = r.inset(3);
-    prim.plot(e, inner, &ys, col, .{ .mode = .cells, .cell = .{ inner.w / 24, inner.h / 24 }, .fill = 0.05 }, clip);
-    skin.curve(e, t, inner, &ys, t.text_primary, .dots, clip);
+    const l = &t.look;
+    skin.data(e, t, inner, &ys, if (W.field) tk.withAlpha(W.data, 200) else (if (l.viz.gr == .line) tk.withAlpha(W.data, 60) else W.data), if (l.viz.gr == .line) .terrain else l.viz.gr, .{ inner.w / 24, inner.h / 24 }, clip);
+    if (W.field) {
+        prim.plot(e, inner, &ys, W.curve, .{ .width = @max(3, l.viz.curve_width) }, clip);
+    } else skin.curve(e, t, inner, &ys, W.curve, l.viz.curve, clip);
 }
 
 /// GR history: cells hanging from the top (newest at the right), band `b`.
 fn grHistory(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col: tk.Rgba, b: usize, clip: Rect) void {
-    skin.cellGrid(e, t, r, clip);
+    const W = skin.well(t, col);
+    skin.wellRect(e, t, r, W, clip);
     if (c.n_hist < 2) return;
     var ys: [History.len]f32 = undefined;
     const n = c.n_hist;
     for (0..n) |i| ys[i] = std.math.clamp(@abs(c.hist[i][b]) / 24, 0, 1);
     const inner = r.inset(3);
     const cols: f32 = @floatFromInt(@min(n, 48));
-    prim.plot(e, inner, ys[n - @as(usize, @intFromFloat(cols)) .. n], col, .{ .mode = .cells_top, .cell = .{ inner.w / cols, @max(3, inner.h / 24) }, .fill = 0.05 }, clip);
+    // Field: GR as a white mass hanging from the top (R14 §4.2); the others in the data colour
+    const gc = if (W.field) W.curve else W.data;
+    skin.dataTop(e, t, inner, ys[n - @as(usize, @intFromFloat(cols)) .. n], gc, t.look.viz.gr, .{ inner.w / cols, @max(3, inner.h / 24) }, clip);
 }
 
 /// Echo taps: decaying dots at multiples of the delay time across two bars' worth.
-fn taps(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col: tk.Rgba, clip: Rect) void {
-    skin.cellGrid(e, t, r, clip);
+fn taps(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col_in: tk.Rgba, clip: Rect) void {
+    const W = skin.well(t, col_in);
+    const col = W.data;
+    const cells = t.look.viz.gr == .cells;
+    skin.wellRect(e, t, r, W, clip);
     const fb = std.math.clamp(param(c, "Feedback"), 0, 1.1);
     const inner = r.inset(4);
     const n: usize = 16;
@@ -203,7 +216,15 @@ fn taps(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col: tk.R
         const x = inner.x + inner.w * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(n - 1));
         const h = inner.h * std.math.clamp(lvl, 0, 1);
         const bw = @max(4, inner.w / @as(f32, @floatFromInt(n)) * 0.45);
-        prim.ledBar(e, .{ .x = @min(x, inner.x + inner.w - bw), .y = inner.y, .w = bw, .h = inner.h }, h / inner.h, if (k == 0) t.text_primary else col, .{ .cell = 4, .gap = 1.5, .off = tk.withAlpha(col, 20) }, clip, null);
+        const br = Rect{ .x = @min(x, inner.x + inner.w - bw), .y = inner.y, .w = bw, .h = inner.h };
+        const tc = if (k == 0) W.curve else col;
+        if (cells) {
+            prim.ledBar(e, br, h / inner.h, tc, .{ .cell = 4, .gap = 1.5, .off = tk.withAlpha(col, 20) }, clip, null);
+        } else if (t.look.viz.gr == .line) {
+            // a 1 px stem with a cap
+            e.rect(.{ .x = br.x + br.w / 2 - 0.5, .y = br.y + br.h - h, .w = 1, .h = h }, tc, 0, clip);
+            e.rect(.{ .x = br.x, .y = br.y + br.h - h, .w = br.w, .h = 1 }, tc, 0, clip);
+        } else e.rect(.{ .x = br.x, .y = br.y + br.h - h, .w = br.w, .h = h }, tc, if (W.field) @min(br.w / 2, 6) else 0, clip);
         lvl *= fb;
     }
 }
@@ -211,9 +232,11 @@ fn taps(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col: tk.R
 /// Tune: a semitone grid around the recent pitch (R14 Console Tune): target-note cells lit in
 /// Tune's neon, detected pitch as faint dots, corrected pitch as glowing dots (history columns,
 /// newest at the right; unvoiced columns stay dark).
-fn pitchGrid(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col: tk.Rgba, clip: Rect) void {
+fn pitchGrid(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col_in: tk.Rgba, clip: Rect) void {
     const l = &t.look;
-    prim.shape(e, r, l.display_well, l.shapeOf(.display).style(), clip);
+    const W = skin.well(t, col_in);
+    const col = W.data;
+    skin.wellRect(e, t, r, W, clip);
     const n = c.n_hist;
     var centre: f32 = 69;
     var i = n;
@@ -234,7 +257,7 @@ fn pitchGrid(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col:
         const black = pc == 1 or pc == 3 or pc == 6 or pc == 8 or pc == 10;
         e.rect(.{ .x = inner.x, .y = inner.y + @as(f32, @floatFromInt(k)) * rh + 0.5, .w = inner.w, .h = rh - 1 }, if (black) tk.withAlpha(col, 8) else tk.withAlpha(col, 18), 0, clip);
         const names = [12][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-        if (rh >= 9) e.text(.micro, names[@intCast(pc)], inner.x + 2, inner.y + @as(f32, @floatFromInt(k)) * rh + rh / 2 + 3, t.text_dim, clip);
+        if (rh >= 9) e.text(.micro, names[@intCast(pc)], inner.x + 2, inner.y + @as(f32, @floatFromInt(k)) * rh + rh / 2 + 3, W.label, clip);
     }
     if (n == 0) return;
     const cw = inner.w / @as(f32, @floatFromInt(History.len));
@@ -254,10 +277,10 @@ fn pitchGrid(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, c: *const Ctx, col:
             e.rect(.{ .x = x + 0.5, .y = ty + 1, .w = @max(1, cw - 1), .h = rh - 2 }, if (c.bypass) tk.withAlpha(col, 80) else col, 0, clip);
         }
         const dy = yOf(inner, rh, top_note, midi(h[0]));
-        if (dy > inner.y and dy < inner.y + inner.h) e.rect(.{ .x = x + cw / 2 - 1, .y = dy - 1, .w = 2, .h = 2 }, tk.withAlpha(t.text_secondary, 150), 1, clip);
+        if (dy > inner.y and dy < inner.y + inner.h) e.rect(.{ .x = x + cw / 2 - 1, .y = dy - 1, .w = 2, .h = 2 }, W.ghost, 1, clip);
         if (h[1] > 0) {
             const cy = yOf(inner, rh, top_note, midi(h[1]));
-            if (cy > inner.y and cy < inner.y + inner.h) prim.shape(e, .{ .x = x + cw / 2 - 1.5, .y = cy - 1.5, .w = 3, .h = 3 }, l.neon(.shaper), .{ .corner = @splat(.round), .size = @splat(1.5), .glow = l.glowOf(3) }, clip);
+            if (cy > inner.y and cy < inner.y + inner.h) prim.shape(e, .{ .x = x + cw / 2 - 1.5, .y = cy - 1.5, .w = 3, .h = 3 }, if (W.field) W.curve else l.neon(.shaper), .{ .corner = @splat(.round), .size = @splat(1.5), .glow = l.glowOf(3) }, clip);
         }
     }
 }

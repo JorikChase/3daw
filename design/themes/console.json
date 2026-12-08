@@ -80,6 +80,7 @@
   "type": { "case": "upper", "numerals": "seg7", "readout": 26 },
   "viz": { "spectrum": "cells", "waveform": "dots", "gr": "cells", "pitch": "dots", "curve": "dots", "curve.width": 2.5, "fill.top": 0.28, "cell": [6, 5], "dataColour": "tool" },
   "density": { "unit": 4, "row": 22, "gutter": 8, "margin": 10 },
+  "skin": "console",
   "glow": 1,
   "transform": { "hue": 0, "saturation": 1, "lightness": 0, "contrast": 1 }
 }

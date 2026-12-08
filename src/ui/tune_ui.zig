@@ -80,7 +80,7 @@ const MeterCtx = struct { t: *const tk.Tokens, ro: Readout, bypass: bool };
 fn drawMeter(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const MeterCtx = @ptrCast(@alignCast(ctx));
     const t = c.t;
-    if (t.look.framed()) return drawMeterConsole(c, e, r, clip);
+    if (t.look.skinned()) return drawMeterConsole(c, e, r, clip);
     e.rect(r, t.surface_inset, t.radius_sm, clip);
     const mid = r.x + r.w / 2;
     e.rect(.{ .x = mid - 0.5, .y = r.y + 1, .w = 1, .h = r.h - 2 }, t.line_divider, 0, clip);
