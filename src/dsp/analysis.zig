@@ -15,7 +15,7 @@ pub const Tap = struct {
     l: [ring_len]A = @splat(.init(0)),
     r: [ring_len]A = @splat(.init(0)),
     /// Samples written so far (release after the samples).
-    pos: std.atomic.Value(u64) = .init(0),
+    pos: @import("core").rt.Atomic(u64) = .init(0),
     /// Loudness (audio thread only).
     meter: loudness.Meter = .{},
     meter_on: bool = false,
