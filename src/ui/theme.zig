@@ -1011,7 +1011,7 @@ fn writeTestFile(path: [:0]const u8, bytes: []const u8) !void {
 
 test "Store: loads from a folder, lists, hot-reloads on change, keeps the last good version" {
     var db: [128]u8 = undefined;
-    const dir = try std.fmt.bufPrintZ(&db, "/tmp/3daw-theme-test-{d}", .{std.c.getpid()});
+    const dir = try std.fmt.bufPrintZ(&db, "/tmp/3daw-theme-test-{d}", .{core.rt.pid()});
     _ = std.c.mkdir(dir.ptr, 0o755);
     var pb: [256]u8 = undefined;
     const tj = try std.fmt.bufPrintZ(&pb, "{s}/tokens.json", .{dir});

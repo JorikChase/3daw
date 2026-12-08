@@ -296,3 +296,13 @@ pub fn clockNs(clock: c_int) u64 {
         else => return clock_gettime_nsec_np(clock),
     }
 }
+
+extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
+
+/// This process's id (std.c.getpid is a HANDLE on Windows).
+pub fn pid() i32 {
+    return switch (@import("builtin").os.tag) {
+        .windows => @bitCast(GetCurrentProcessId()),
+        else => std.c.getpid(),
+    };
+}

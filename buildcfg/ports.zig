@@ -1,7 +1,8 @@
 //! Cross-target builds for the Linux / Windows ports (D66, docs/ports/README.md).
 //!
 //!   zig build ports        — compile the headless test binaries (core, dsp, io, platform,
-//!                            engine with no audio device) for x86_64-linux-gnu,
+//!                            engine with no audio device, mcp, sounds, ui without a window)
+//!                            for x86_64-linux-gnu,
 //!                            aarch64-linux-gnu and x86_64-windows-gnu into zig-out/ports/<triple>/
 //!   zig build test-linux   — the same for the two Linux targets, and run them where this machine
 //!                            can: natively on Linux, under qemu with `-fqemu`, else compile only
@@ -36,7 +37,7 @@ const Built = struct { name: []const u8, exe: *std.Build.Step.Compile };
 
 /// The module graph of core → dsp → io → platform → plugins → engine for `t`, without the app,
 /// the UI or the plugin helper, and a test binary per module.
-fn headless(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) [5]Built {
+fn headless(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) [8]Built {
     const M = struct {
         fn mod(bb: *std.Build, path: []const u8, tt: std.Build.ResolvedTarget, o: std.builtin.OptimizeMode) *std.Build.Module {
             return bb.createModule(.{ .root_source_file = bb.path(path), .target = tt, .optimize = o, .link_libc = true });
@@ -69,8 +70,17 @@ fn headless(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.Op
     engine.addImport("plugins", plugins);
     engine.addImport("platform", platform);
     engine.addOptions("engine_test", eopts);
-    var out: [5]Built = undefined;
-    for ([_][]const u8{ "core", "dsp", "io", "platform", "engine" }, [_]*std.Build.Module{ core, dsp, io, platform, engine }, 0..) |n, m, i| {
+    const mcp = M.mod(b, "src/mcp/root.zig", t, optimize);
+    mcp.addImport("core", core);
+    const sounds = M.mod(b, "src/sounds/root.zig", t, optimize);
+    sounds.addImport("core", core);
+    sounds.addImport("io", io);
+    sounds.addCSourceFile(.{ .file = b.path("src/sounds/vendor/stb_vorbis.c"), .flags = &.{ "-O2", "-DSTB_VORBIS_NO_STDIO", "-w" } });
+    // the UI without a window: layout, hit-testing, input → requests (src/ui/headless.zig)
+    const ui = M.mod(b, "src/ui/headless.zig", t, optimize);
+    ui.addImport("core", core);
+    var out: [8]Built = undefined;
+    for ([_][]const u8{ "core", "dsp", "io", "platform", "engine", "mcp", "sounds", "ui" }, [_]*std.Build.Module{ core, dsp, io, platform, engine, mcp, sounds, ui }, 0..) |n, m, i| {
         out[i] = .{ .name = n, .exe = b.addTest(.{ .root_module = m, .name = b.fmt("test-{s}", .{n}) }) };
     }
     return out;
