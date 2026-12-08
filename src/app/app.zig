@@ -2083,6 +2083,7 @@ pub const App = struct {
             m.* = .{};
             for (s.trackMeters()) |tm| if (tm.id == tracks[i].id) {
                 m.peak = tm.peak;
+                m.sess = .{ .clip = tm.sess.clip, .queued = tm.sess.queued, .queued_stop = tm.sess.queued_stop, .phase = tm.sess.phase, .on = tm.sess.override };
                 break;
             };
         }
@@ -2101,6 +2102,9 @@ pub const App = struct {
             .reverb = app.reverbViews(),
             .analysis = app.analysisViews(),
             .auto_record = app.rec.armed,
+            .session_capture = app.sess.capture,
+            .slot_rec_track = if (app.sess.rec) |r| r.track else 0,
+            .slot_rec_scene = if (app.sess.rec) |r| r.scene else 0,
             .message = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) app.connSummary() else app.message(),
             .severity = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) .info else app.msg_severity,
         };
@@ -2119,6 +2123,15 @@ pub const App = struct {
             .undo => _ = try app.undo(),
             .redo => _ = try app.redo(),
             .import => |i| for (i.paths) |p| try app.importAt(p, i.track, i.at),
+            .session => |sr| try session_ctl.transport(app, switch (sr) {
+                .launch => |l| .{ .clip_launch = .{ .clip = l.clip, .release = l.release } },
+                .stop_track => |t| .{ .track_stop = t },
+                .scene => |sc| .{ .scene_launch = sc },
+                .stop_all => .session_stop_all,
+                .back_to_arrangement => .back_to_arrangement,
+                .capture => |on| .{ .session_capture = on },
+                .slot_record => |x| .{ .slot_record = .{ .track = x.track, .scene = x.scene } },
+            }),
             .transport => |t| switch (t) {
                 .play => try app.transport(.play),
                 .stop => try app.transport(.stop),

@@ -6,7 +6,7 @@
 //!   info        hover help: the MCP label, role and actions of the control under the pointer
 //!   overview    the whole song in one strip; click/drag scrolls the arrangement
 //!   status_bar  status message, area and workspace
-//!   session     placeholder (D75: Session view comes later) — track columns and empty slots
+//!   session     D75 Session view: clip slots, scenes, launching (session_ui.zig)
 //!   mixer       one strip per track: meter, gain, pan, mute/solo (the header controls)
 //!   tool        D67: one device's full editor (the selected one, or the one it was pinned to)
 //!   groove_pool placeholder (no groove model yet)
@@ -120,7 +120,7 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
     switch (ed) {
         .browser => browser(v, e, L, p, i, r),
         .info => info(v, e, p, i, r),
-        .session => session(v, e, p, i, r),
+        .session => @import("session_ui.zig").draw_(v, e, p, i, r),
         .mixer => mixer(v, e, p, i, r),
         .tool => tool(v, e, L, p, i, r),
         .step_seq => @import("pattern_ui.zig").drawStepSeq(v, e, p, i, r),
@@ -476,52 +476,7 @@ fn statusBar(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect
     e.text(.micro, right, r.x + r.w - rw - 12, r.y + r.h / 2 + 3.5, t.text_dim, r);
 }
 
-// ------------------------------------------------------------------ session (D75 placeholder)
-
-pub const session_strip: f32 = 93; // R18: measured strip width
-pub const session_scene: f32 = 103;
-pub const session_slot: f32 = 20;
-
-fn session(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) void {
-    const t = &v.tok;
-    const body = header(v, e, i, r, "placeholder · Session view comes later (D75)");
-    bodyBg(v, e, i, body);
-    const sw = zoomed(v, i, session_strip);
-    const sh = zoomed(v, i, session_slot);
-    const top = body.y + 4;
-    // track titles + empty clip slots
-    for (p.tracks.items, 0..) |*tr, k| {
-        const x = body.x + 4 + @as(f32, @floatFromInt(k)) * (sw + 1);
-        if (x > body.x + body.w - session_scene) break;
-        const col = Rect{ .x = x, .y = top, .w = sw, .h = body.h - 8 };
-        e.rect(.{ .x = x, .y = top, .w = sw, .h = 18 }, tk.mix(tk.fromRgb24(tr.color), t.surface_raised, 0.6), 0, col);
-        vw.textFit(e, .micro, tr.name.slice(), x + 6, top + 12.5, t.text_primary, sw - 10, .{ .x = x, .y = top, .w = sw - 4, .h = 18 });
-        var y = top + 22;
-        var sl: u32 = 0;
-        while (y + sh < body.y + body.h - 4 and sl < 64) : (sl += 1) {
-            const sr = Rect{ .x = x, .y = y, .w = sw, .h = sh - 1 };
-            e.rect(sr, t.surface_inset, 0, col);
-            e.rect(.{ .x = x + 6, .y = y + sh / 2 - 3, .w = 6, .h = 6 }, t.surface_raised, 0, col);
-            y += sh;
-        }
-    }
-    // scene column (right)
-    const sx = body.x + body.w - session_scene - 4;
-    if (sx > body.x) {
-        e.rect(.{ .x = sx, .y = top, .w = session_scene, .h = 18 }, t.surface_raised, 0, body);
-        e.text(.micro, "Main", sx + 6, top + 12.5, t.text_secondary, body);
-        var y = top + 22;
-        var k: u32 = 1;
-        while (y + sh < body.y + body.h - 4 and k <= 64) : (k += 1) {
-            var nb: [16]u8 = undefined;
-            e.rect(.{ .x = sx, .y = y, .w = session_scene, .h = sh - 1 }, t.surface_inset, 0, body);
-            e.triangle(.{ .x = sx + 6, .y = y + sh / 2 - 4, .w = 7, .h = 8 }, t.text_dim, body);
-            e.text(.micro, std.fmt.bufPrint(&nb, "{d}", .{k}) catch "", sx + 20, y + sh / 2 + 3.5, t.text_dim, body);
-            y += sh;
-        }
-    }
-    v.node(.{ .session_slot = i }, body, body);
-}
+// ------------------------------------------------------------------ session: session_ui.zig (D75)
 
 // ------------------------------------------------------------------ mixer (simple strips)
 
@@ -807,6 +762,10 @@ pub fn scrolled(v: *View, i: u16, ed: at.Editor, dy: f32) bool {
             v.ws.browser.scroll = @max(0, v.ws.browser.scroll + dy);
             return true;
         },
+        .session => {
+            @import("session_ui.zig").scrolled(v, dy);
+            return true;
+        },
         else => return false,
     }
 }
@@ -847,7 +806,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             try put(w, first, filter, .{ .id = "info", .parent = area_id, .role = "status", .name = inf.title[0..inf.title_len], .rect = r, .visible = true });
         },
         .overview => try put(w, first, filter, .{ .id = "overview", .parent = area_id, .role = "scrollbar", .name = "Song overview", .rect = r, .visible = true, .actions = "[\"click\",\"drag\"]" }),
-        .session => try put(w, first, filter, .{ .id = "session", .parent = area_id, .role = "grid", .name = "Session view (placeholder, D75)", .rect = r, .visible = true }),
+        .session => try @import("session_ui.zig").writeTree(v, w, first, filter, area_id, r),
         .mixer => {
             const p = v.project orelse return;
             const sw = zoomed(v, i, 78);
