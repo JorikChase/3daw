@@ -5,7 +5,8 @@ const std = @import("std");
 const sys = @import("sys.zig");
 const opts = @import("plugins_build");
 
-pub const shim_name = "libtdaw_pluginhost.dylib";
+const linux = @import("builtin").os.tag == .linux;
+pub const shim_name = if (linux) "libtdaw_pluginhost.so" else "libtdaw_pluginhost.dylib";
 pub const helper_name = "3daw-plughost";
 
 fn find(buf: []u8, env: [*:0]const u8, baked: []const u8, name: []const u8) ?[:0]const u8 {
@@ -34,7 +35,11 @@ pub fn helperExe(buf: []u8) ?[:0]const u8 {
     return find(buf, "TDAW_PLUGHOST", opts.plughost, helper_name);
 }
 
-const Passwd = extern struct { name: ?[*:0]u8, passwd: ?[*:0]u8, uid: u32, gid: u32, change: c_long, class: ?[*:0]u8, gecos: ?[*:0]u8, dir: ?[*:0]u8, shell: ?[*:0]u8, expire: c_long };
+/// struct passwd: BSD/macOS layout, or glibc's (no change/class/expire).
+const Passwd = if (linux)
+    extern struct { name: ?[*:0]u8, passwd: ?[*:0]u8, uid: u32, gid: u32, gecos: ?[*:0]u8, dir: ?[*:0]u8, shell: ?[*:0]u8 }
+else
+    extern struct { name: ?[*:0]u8, passwd: ?[*:0]u8, uid: u32, gid: u32, change: c_long, class: ?[*:0]u8, gecos: ?[*:0]u8, dir: ?[*:0]u8, shell: ?[*:0]u8, expire: c_long };
 extern "c" fn getpwuid(uid: u32) ?*Passwd;
 extern "c" fn getuid() u32;
 
@@ -57,5 +62,7 @@ pub fn defaultCachePath(buf: []u8) ?[]const u8 {
     }
     var hb: [1024]u8 = undefined;
     const home = realHome(&hb) orelse return null;
+    // Linux: the XDG cache folder (~/.cache), as other hosts there
+    if (linux) return std.fmt.bufPrint(buf, "{s}/.cache/3DAW/plugins/catalog.json", .{home}) catch null;
     return std.fmt.bufPrint(buf, "{s}/Library/Caches/3DAW/plugins/catalog.json", .{home}) catch null;
 }

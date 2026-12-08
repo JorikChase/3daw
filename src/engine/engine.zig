@@ -1,5 +1,6 @@
 //! 3DAW engine (M1): CoreAudio I/O (R3), graph publishing, transport, meters, recording,
-//! offline render. Threads (docs/M1_PLAN.md):
+//! offline render. Linux / Windows devices come from src/platform (PipeWire, ALSA, WASAPI;
+//! docs/ports/README.md) through `startPlatform`, into the same audio cycle. Threads (docs/M1_PLAN.md):
 //!  - control/UI thread: `create`, `publish`, `transport`, `snapshot`, `drainRecorded`,
 //!    `renderOffline`, `start`/`stop`. Compiles graphs and frees retired ones.
 //!  - audio thread: CoreAudio IOProc → `processCycle`. Never allocates, locks or makes syscalls.
@@ -18,6 +19,9 @@ const automation = @import("automation.zig");
 const Io = std.Io;
 /// Web build (src/web): no CoreAudio, no recorder thread; the AudioWorklet calls `processCycle`.
 const is_wasm = @import("builtin").cpu.arch.isWasm();
+/// macOS: CoreAudio (the reference device path). Elsewhere: `platform.audio`.
+const is_mac = @import("builtin").os.tag == .macos;
+const platform = @import("platform");
 const par_mod = @import("par.zig");
 
 /// Worker threads `Config.workers = null` gives with a device: performance cores − 1.
@@ -70,6 +74,8 @@ pub const Config = struct {
     /// null: the default output device's nominal rate (48 kHz when `device == .none`).
     sample_rate: ?f64 = null,
     buffer_frames: u32 = 128,
+    /// `.coreaudio`: the system's default device — CoreAudio on macOS, PipeWire (else ALSA) on
+    /// Linux, WASAPI on Windows. (Named after the first backend; kept for the many callers.)
     device: enum { coreaudio, none } = .coreaudio,
     /// Hard clamp on what reaches the device (tests use −30). Offline render is never clamped.
     output_ceiling_db: f32 = 0,
@@ -197,6 +203,8 @@ const Rt = struct {
 const Device = struct {
     /// The IO thread's audio workgroup (os_workgroup_t, released on stop), for the workers.
     workgroup: ?*anyopaque = null,
+    /// Linux / Windows: the platform stream (its own realtime thread).
+    stream: ?platform.audio.Stream = null,
     dev: ca.AudioObjectID = 0,
     aggregate: ?ca.AudioObjectID = null,
     proc_id: ca.AudioDeviceIOProcID = null,
@@ -225,7 +233,7 @@ pub const Engine = struct {
     pub fn create(gpa: std.mem.Allocator, cfg: Config) !*Engine {
         const sr: f64 = cfg.sample_rate orelse switch (cfg.device) {
             .none => 48_000,
-            .coreaudio => if (comptime is_wasm) 48_000 else blk: {
+            .coreaudio => if (comptime is_wasm or !is_mac) 48_000 else blk: {
                 const out = ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_output, ca.scope_global) catch break :blk 48_000;
                 break :blk ca.get(f64, out, ca.prop.nominal_sample_rate, ca.scope_global) catch 48_000;
             },
@@ -491,6 +499,7 @@ pub const Engine = struct {
         if (comptime is_wasm) return error.NoAudioDevice; // the AudioWorklet drives processCycle
         if (e.device != null) return;
         if (e.cfg.device == .none) return error.NoDevice;
+        if (comptime !is_mac) return e.startPlatform();
         var d: Device = .{};
         const out = try ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_output, ca.scope_global);
         d.dev = out;
@@ -547,9 +556,27 @@ pub const Engine = struct {
         e.device = d;
     }
 
+    /// Linux / Windows: open the platform's default device (src/platform/audio.zig). Single
+    /// threaded render for now: the parallel pool needs the IO workgroup only CoreAudio has.
+    fn startPlatform(e: *Engine) !void {
+        const sr: u32 = @intFromFloat(e.sample_rate);
+        const cb: platform.audio.Callback = .{ .ctx = e.rt, .process = platformProcess, .xrun = platformXrun };
+        const s = platform.audio.open(e.gpa, .{ .sample_rate = sr, .buffer_frames = e.cfg.buffer_frames, .input = e.published_armed }, cb) catch |err| {
+            std.log.warn("audio device: {t}", .{err});
+            return error.NoAudioDevice;
+        };
+        e.rt.expected_out_time = -1;
+        e.device = .{ .stream = s, .has_input = e.published_armed };
+    }
+
     pub fn stop(e: *Engine) void {
         if (comptime is_wasm) return;
         const d = e.device orelse return;
+        if (comptime !is_mac) {
+            if (d.stream) |st| st.close(); // joins its thread: no cycle in flight after this
+            e.device = null;
+            return;
+        }
         _ = ca.AudioDeviceStop(d.dev, d.proc_id);
         const over = ca.AudioObjectPropertyAddress{ .mSelector = ca.prop.processor_overload, .mScope = ca.scope_global };
         _ = ca.AudioObjectRemovePropertyListener(d.dev, &over, overloadListener, e.rt);
@@ -580,11 +607,13 @@ pub const Engine = struct {
     /// Name of the output device in use ("none" offline). For logs.
     pub fn deviceName(e: *Engine, buf: []u8) []const u8 {
         const d = e.device orelse return "none";
+        if (comptime !is_mac) return if (d.stream) |st| st.name() else "none";
         return ca.getString(d.dev, ca.prop.name, buf) catch "?";
     }
 
     pub fn deviceBuffer(e: *Engine) ?u32 {
         const d = e.device orelse return null;
+        if (comptime !is_mac) return if (d.stream) |st| st.bufferFrames() else null;
         return ca.get(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global) catch null;
     }
 
@@ -629,7 +658,7 @@ extern "c" fn mach_timebase_info(info: *MachTimebase) c_int;
 
 /// M5 MIDI: mach_absolute_time units per sample.
 fn hostPerSample(sr: f64) f64 {
-    if (comptime is_wasm) return 1e9 / sr; // host time in ns
+    if (comptime is_wasm or !is_mac) return 1e9 / sr; // host time in ns (CLOCK_MONOTONIC on Linux)
     var tb: MachTimebase = .{ .numer = 1, .denom = 1 };
     if (mach_timebase_info(&tb) != 0 or tb.numer == 0) return 1e9 / sr;
     return 1e9 / sr * @as(f64, @floatFromInt(tb.denom)) / @as(f64, @floatFromInt(tb.numer));
@@ -863,6 +892,27 @@ fn ioProc(
     }
     _ = rt.callbacks.fetchAdd(1, .monotonic);
     return 0;
+}
+
+// ---------------------------------------------------------------- platform devices (Linux / Windows)
+
+/// A platform stream's period (its realtime thread): the same cycle the IOProc runs, written
+/// straight into the stream's stereo block, then clamped to the ceiling.
+fn platformProcess(ctx: *anyopaque, b: *const platform.audio.Block) void {
+    const rt: *Rt = @ptrCast(@alignCast(ctx));
+    rt.renderer.block_host = b.host_ns;
+    cycle(rt, b.inputs, b.out_l, b.out_r);
+    const ceil = rt.ceiling;
+    for (b.out_l, b.out_r) |*l, *r| {
+        l.* = if (std.math.isNan(l.*)) 0 else std.math.clamp(l.*, -ceil, ceil);
+        r.* = if (std.math.isNan(r.*)) 0 else std.math.clamp(r.*, -ceil, ceil);
+    }
+    _ = rt.callbacks.fetchAdd(1, .monotonic);
+}
+
+fn platformXrun(ctx: *anyopaque) void {
+    const rt: *Rt = @ptrCast(@alignCast(ctx));
+    _ = rt.overloads.fetchAdd(1, .monotonic);
 }
 
 fn overloadListener(_: ca.AudioObjectID, _: u32, _: [*]const ca.AudioObjectPropertyAddress, client: ?*anyopaque) callconv(.c) ca.OSStatus {

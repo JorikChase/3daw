@@ -28,14 +28,16 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     hmod.addImport("core", c.core);
     c.addTests(b, "ui", hmod);
 
-    const have_gpu = exists(b, dawn_lib);
-    c.ui = fullModule(b, c.core, c.target, c.optimize, have_gpu);
+    // The Dawn SDK in src/ui/deps is a macOS build; Linux / Windows need their own
+    // (docs/ports/README.md), so other targets build the no-GPU window.
+    const have_gpu = gpuAvailable(b, c.target);
+    c.ui = fullModule(b, c.core, c.platform, c.target, c.optimize, have_gpu);
 
     // 200-track benchmark (D49 modes, synthesised media, summaries from src/io/summary.zig).
     // Its own ReleaseFast copies of core/ui/summary: a separate compilation, so no file is in two
     // modules of one build.
     const rcore = b.createModule(.{ .root_source_file = b.path("src/core/root.zig"), .target = c.target, .optimize = .ReleaseFast });
-    const rui = fullModule(b, rcore, c.target, .ReleaseFast, have_gpu);
+    const rui = fullModule(b, rcore, c.platform, c.target, .ReleaseFast, have_gpu);
     const smod = b.createModule(.{ .root_source_file = b.path("src/io/summary.zig"), .target = c.target, .optimize = .ReleaseFast });
     const bmod = b.createModule(.{
         .root_source_file = b.path("src/ui/bench.zig"),
@@ -60,7 +62,22 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     b.step("golden-ui", "GPU pixel tests of the renderer primitives (needs Dawn + a GUI session)").dependOn(&grun.step);
 }
 
-fn fullModule(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, have_gpu: bool) *std.Build.Module {
+/// The WebGPU library per target: Dawn on macOS (src/ui/fetch-deps.sh), wgpu-native on Linux
+/// (src/ui/fetch-deps-ports.sh, docs/ports/README.md). Windows waits for its app shell.
+fn wgpuDir(b: *std.Build, target: std.Build.ResolvedTarget) []const u8 {
+    const t = target.result;
+    return b.fmt("src/ui/deps/wgpu/{s}-{s}-{s}", .{ @tagName(t.cpu.arch), @tagName(t.os.tag), @tagName(t.abi) });
+}
+
+fn gpuAvailable(b: *std.Build, target: std.Build.ResolvedTarget) bool {
+    return switch (target.result.os.tag) {
+        .macos => exists(b, dawn_lib),
+        .linux => exists(b, b.fmt("{s}/lib/libwgpu_native.a", .{wgpuDir(b, target)})),
+        else => false,
+    };
+}
+
+fn fullModule(b: *std.Build, core: *std.Build.Module, platform: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, have_gpu: bool) *std.Build.Module {
     const opts = b.addOptions();
     opts.addOption(bool, "have_gpu", have_gpu);
     const mod = b.createModule(.{
@@ -70,10 +87,18 @@ fn fullModule(b: *std.Build, core: *std.Build.Module, target: std.Build.Resolved
         .link_libc = true,
     });
     mod.addImport("core", core);
+    mod.addImport("platform", platform); // os_platform.zig (Linux / Windows window)
     mod.addOptions("ui_build", opts);
     mod.addIncludePath(b.path("src/ui/vendor"));
     mod.addCSourceFile(.{ .file = b.path("src/ui/vendor/stb_impl.c"), .flags = &.{"-O2"} });
-    if (have_gpu) {
+    if (have_gpu and target.result.os.tag == .linux) {
+        const dir = wgpuDir(b, target);
+        mod.addIncludePath(b.path(b.fmt("{s}/include", .{dir})));
+        mod.addObjectFile(b.path(b.fmt("{s}/lib/libwgpu_native.a", .{dir})));
+        for ([_][]const u8{ "dl", "pthread", "m" }) |l| mod.linkSystemLibrary(l, .{});
+        // Rust's panic machinery needs an unwinder (_Unwind_*): Zig's libunwind comes with libc++.
+        mod.link_libcpp = true;
+    } else if (have_gpu) {
         mod.addIncludePath(b.path("src/ui/deps/dawn/sdk/include"));
         mod.addObjectFile(b.path(dawn_lib));
         mod.linkSystemLibrary("c++", .{});

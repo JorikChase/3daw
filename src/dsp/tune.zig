@@ -630,8 +630,6 @@ test "formant: preserved at formant 1, moved with the pitch at formant 0" {
 
 // ---------------------------------------------------------------- shifter comparison (opt-in)
 
-extern fn clock_gettime_nsec_np(clock: c_int) u64;
-
 // PSOLA (this file) vs the M4 phase vocoder's re-pitch (`stretch.Pv`) for this job. Run with
 // `TDAW_BENCH=1 zig build test-dsp -Doptimize=ReleaseFast`; numbers go to docs/m5/pitch.md.
 test "bench: PSOLA vs stretch.Pv re-pitch (opt-in, TDAW_BENCH=1)" {
@@ -659,10 +657,10 @@ test "bench: PSOLA vs stretch.Pv re-pitch (opt-in, TDAW_BENCH=1)" {
         defer gpa.destroy(z);
         @memcpy(y, vow);
         @memcpy(yr, vow);
-        const t0 = clock_gettime_nsec_np(8);
+        const t0 = core.rt.clockNs(8);
         var i: usize = 0;
         while (i < len) : (i += 256) z.process(.{ .scale = .major }, y[i..][0..256], yr[i..][0..256]);
-        const ns: f64 = @floatFromInt(clock_gettime_nsec_np(8) - t0);
+        const ns: f64 = @floatFromInt(core.rt.clockNs(8) - t0);
         std.debug.print("\n[cmp] PSOLA+pYIN: latency {d} smp ({d:.1} ms), CPU {d:.2} % of one core (stereo, 10 s in {d:.1} ms)\n", .{ z.latency(), @as(f64, @floatFromInt(z.latency())) / fs * 1000, ns / 1e9 / 10 * 100, ns / 1e6 });
     }
     // PV: constant oracle ratio (it cannot change ratio per frame without a reset)
@@ -679,11 +677,11 @@ test "bench: PSOLA vs stretch.Pv re-pitch (opt-in, TDAW_BENCH=1)" {
         };
         v.init();
         var s = mk.src(vow, 1, n, len);
-        const t0 = clock_gettime_nsec_np(8);
+        const t0 = core.rt.clockNs(8);
         var t: usize = 0;
         s.pitch = std.math.pow(f64, 2, 3.0 / 12.0);
         while (t < len) : (t += 256) v.render(&s, 1, @intCast(t), y[t..][0..256], yr[t..][0..256]);
-        const ns: f64 = @floatFromInt(clock_gettime_nsec_np(8) - t0);
+        const ns: f64 = @floatFromInt(core.rt.clockNs(8) - t0);
         const cshift = 1200 * @log2(centroid(y[20_000..], fs) / centroid(vow[20_000..], fs));
         // accuracy on the sine with the oracle ratio
         v.init();

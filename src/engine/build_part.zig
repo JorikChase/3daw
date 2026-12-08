@@ -13,15 +13,19 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     mod.addImport("dsp", c.dsp);
     mod.addImport("io", c.io);
     mod.addImport("plugins", c.plugins);
+    mod.addImport("platform", c.platform); // Linux / Windows audio + MIDI devices
     // WS-P's CLAP test plugin (64-sample delay × gain) for the PDC golden test
     const tp_mod = b.createModule(.{ .root_source_file = b.path("src/plugins/testplug.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
     const tp = b.addLibrary(.{ .name = "tdaw_testplug_engine", .linkage = .dynamic, .root_module = tp_mod });
     const opts = b.addOptions();
     opts.addOptionPath("testplug", tp.getEmittedBin());
     mod.addOptions("engine_test", opts);
-    mod.linkFramework("CoreAudio", .{});
-    mod.linkFramework("CoreMIDI", .{}); // M4: MIDI input
-    mod.linkFramework("CoreFoundation", .{});
+    if (c.target.result.os.tag == .macos) {
+        mod.linkFramework("CoreAudio", .{});
+        mod.linkFramework("CoreMIDI", .{}); // M4: MIDI input
+        mod.linkFramework("CoreFoundation", .{});
+    }
+    // Linux / Windows devices are dlopen'd or system DLLs (docs/ports/README.md): no SDK here.
     c.engine = mod;
     c.addTests(b, "engine", mod);
     addPerf(b, c, mod);

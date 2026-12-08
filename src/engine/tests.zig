@@ -951,6 +951,7 @@ const TestLoader = struct {
 };
 
 test "plugins: PDC aligns a 64-sample plugin track with a dry track; realtime == offline; offline aligned to song time" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     const n = 48_000;
     const x = try gpa.alloc(f32, n);
     for (x, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2 * std.math.pi * 440 * @as(f64, @floatFromInt(i)) / 48_000));
@@ -1139,6 +1140,7 @@ fn pluginModSong(sandbox: bool) !struct { p: core.Project, store: io.MediaStore 
 }
 
 test "M3 plugins: automation + LFO mod on the CLAP test plugin's Level; offline == realtime, in-process == sandboxed" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     const n = 48_000;
     var outs: [2][2][]f32 = undefined;
     for ([_]bool{ false, true }, 0..) |sandbox, mi| {
@@ -1335,6 +1337,7 @@ fn midiReference(n: usize) [2][]f32 {
 }
 
 test "M4 MIDI golden: clip notes reach the CLAP test synth sample-accurately; offline == realtime == reference; sandbox == in-process" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     const n = 144_000; // 3 s = 6 quarters at 120 bpm
     const ref = midiReference(n);
     defer for (ref) |c| gpa.free(c);
@@ -1385,6 +1388,7 @@ test "M4 MIDI golden: clip notes reach the CLAP test synth sample-accurately; of
 }
 
 test "M4 MIDI: stop and loop wrap end sounding notes; live input plays on an armed MIDI track while stopped" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     var store = io.MediaStore.init(gpa, testing.io);
@@ -1426,6 +1430,7 @@ test "M4 MIDI: stop and loop wrap end sounding notes; live input plays on an arm
 }
 
 test "M4 MIDI record: live input on an armed MIDI track becomes a take (clip + notes) when recording stops" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     const tid = p.tracks.items[0].id;
@@ -1469,6 +1474,7 @@ test "M4 MIDI record: live input on an armed MIDI track becomes a take (clip + n
 }
 
 test "M5 MIDI: audition plays one track unarmed; timestamped live input lands on its sample; per-track source/channel filter" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     const tid = p.tracks.items[0].id;
@@ -1804,6 +1810,7 @@ test "M4: group gain, mute and solo apply to its children (nested groups too)" {
 }
 
 test "M4: PDC aligns a plugin inside a group with a dry track and a send to a return" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     const n = 24_000;
     const x = try sine(n);
     var s = try oneTrack(x);
@@ -2218,6 +2225,7 @@ test "D75 session: scenes, follow actions, legato, gate, toggle, repeat — offl
 }
 
 test "D75 session: a MIDI session clip plays the test synth from its slot, looped == reference" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     const t = p.tracks.items[0].id;
@@ -2314,6 +2322,7 @@ test "rt tripwire: catches a malloc in a cycle; a heavy song through processCycl
 }
 
 test "MIDI depth: a CC 7 lane (automation of params.midiCc(7)) reaches the instrument as MIDI CC; offline == realtime" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     const tid = p.tracks.items[0].id;
