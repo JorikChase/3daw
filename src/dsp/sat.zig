@@ -6,6 +6,7 @@
 //! so the device reports `latency` = 32 and the dry path for `mix` is delayed to match.
 //! Curves: soft (tanh), hard (clip at ±1), tube (asymmetric tanh, DC-blocked), fold (sine folder).
 const std = @import("std");
+const fastm = @import("fastm.zig");
 
 pub const Curve = enum(u8) { soft, hard, tube, fold };
 
@@ -57,6 +58,79 @@ pub const fir: [taps]f32 = blk: {
     break :blk o;
 };
 
+// ---- perf pass (docs/perf/2026-12.md): SIMD oversampler + vector waveshaper
+
+const V8 = @Vector(8, f32);
+const V4 = @Vector(4, f32);
+/// Polyphase phases padded to a multiple of 8: phase[q][j] = h[q + 4j] (0 past the filter).
+const pp = 40;
+const phase: [os][pp]f32 = blk: {
+    var t: [os][pp]f32 = @splat(@splat(0));
+    for (0..os) |q| for (0..per_phase) |j| {
+        if (q + os * j < taps) t[q][j] = fir[q + os * j];
+    };
+    break :blk t;
+};
+/// Decimator taps aligned with the history window: dec[i] = h[i − 3] (zw[k + 3] · h[k]), padded.
+const dlen = 136;
+const dec: [dlen]f32 = blk: {
+    var t: [dlen]f32 = @splat(0);
+    for (0..taps) |k| t[k + os - 1] = fir[k];
+    break :blk t;
+};
+
+inline fn dot(comptime n: usize, a: *const [n]f32, b: *const [n]f32) f32 {
+    var acc: V8 = @splat(0);
+    comptime var i = 0;
+    inline while (i < n) : (i += 8) acc += @as(V8, a[i..][0..8].*) * @as(V8, b[i..][0..8].*);
+    return @reduce(.Add, acc);
+}
+
+/// e^x per lane, Cephes expf polynomial on [−ln2/2, ln2/2] + exponent bits (≈ 1 ulp).
+inline fn expV(x_in: V4) V4 {
+    const x = @min(@max(x_in, @as(V4, @splat(-87.0))), @as(V4, @splat(88.0)));
+    const n = @round(x * @as(V4, @splat(1.44269504088896341)));
+    var r = x - n * @as(V4, @splat(0.693359375));
+    r -= n * @as(V4, @splat(-2.12194440e-4));
+    const r2 = r * r;
+    var y: V4 = @splat(1.9875691500e-4);
+    y = y * r + @as(V4, @splat(1.3981999507e-3));
+    y = y * r + @as(V4, @splat(8.3334519073e-3));
+    y = y * r + @as(V4, @splat(4.1665795894e-2));
+    y = y * r + @as(V4, @splat(1.6666665459e-1));
+    y = y * r + @as(V4, @splat(5.0000001201e-1));
+    y = y * r2 + r + @as(V4, @splat(1.0));
+    const ni: @Vector(4, i32) = @intFromFloat(n);
+    const bits: @Vector(4, i32) = (ni + @as(@Vector(4, i32), @splat(127))) << @splat(23);
+    return y * @as(V4, @bitCast(bits));
+}
+
+/// tanh per lane (Cephes tanhf: odd polynomial below 0.625, 1 − 2/(e^{2|x|} + 1) above; ≈ 2 ulp).
+pub inline fn tanhV(x: V4) V4 {
+    const a = @abs(x);
+    const z = x * x;
+    var p: V4 = @splat(-5.70498872745e-3);
+    p = p * z + @as(V4, @splat(2.06390887954e-2));
+    p = p * z + @as(V4, @splat(-5.37397155531e-2));
+    p = p * z + @as(V4, @splat(1.33314422036e-1));
+    p = p * z + @as(V4, @splat(-3.33332819422e-1));
+    const small = p * z * x + x;
+    const e = expV(@min(a, @as(V4, @splat(10.0))) * @as(V4, @splat(2.0)));
+    const big_abs = @as(V4, @splat(1.0)) - @as(V4, @splat(2.0)) / (e + @as(V4, @splat(1.0)));
+    const big = @select(f32, x < @as(V4, @splat(0.0)), -big_abs, big_abs);
+    return @select(f32, a < @as(V4, @splat(0.625)), small, big);
+}
+
+/// `shape` on 4 lanes in f32 (the oversampled path).
+inline fn shapeV(c: Curve, x: V4) V4 {
+    return switch (c) {
+        .soft => tanhV(x),
+        .hard => @min(@max(x, @as(V4, @splat(-1.0))), @as(V4, @splat(1.0))),
+        .tube => tanhV(x + @as(V4, @splat(0.3)) * x * x / (@as(V4, @splat(1.0)) + @abs(x))),
+        .fold => @sin(@as(V4, @splat(0.5 * std.math.pi)) * x),
+    };
+}
+
 pub inline fn shape(c: Curve, x: f64) f64 {
     return switch (c) {
         .soft => std.math.tanh(x),
@@ -68,11 +142,12 @@ pub inline fn shape(c: Curve, x: f64) f64 {
 
 /// One channel.
 const Chan = struct {
-    /// base-rate input history (newest at `ip`), doubled so a window is contiguous
-    xin: [2 * per_phase]f32 = @splat(0),
+    /// base-rate input history (newest at `ip`), doubled so a window is contiguous, plus
+    /// zero padding so an 8-wide read of `pp` never leaves the array
+    xin: [per_phase + pp]f32 = @splat(0),
     ip: usize = 0,
-    /// 4×-rate shaped history for the decimator, doubled
-    z: [2 * zlen]f32 = @splat(0),
+    /// 4×-rate shaped history for the decimator, doubled, plus padding for `dlen`
+    z: [zlen + dlen]f32 = @splat(0),
     zp: usize = 0,
     dry: [latency + 1]f32 = @splat(0),
     dp: usize = 0,
@@ -95,7 +170,7 @@ pub const Saturator = struct {
     }
 
     fn dbl(db: f64) f64 {
-        return std.math.pow(f64, 10, db / 20);
+        return fastm.pow(f64, 10, db / 20);
     }
 
     pub fn process(s: *Saturator, p: *const Params, l: []f32, r: []f32) void {
@@ -124,28 +199,21 @@ pub const Saturator = struct {
             c.ip = if (c.ip == 0) per_phase - 1 else c.ip - 1;
             c.xin[c.ip] = x;
             c.xin[c.ip + per_phase] = x;
-            const w = c.xin[c.ip..][0..per_phase]; // w[j] = x[n − j]
-            // 4 shaped samples at 4×: u[4n + q] = 4·Σ_j h[q + 4j]·x[n − j]
+            const w = c.xin[c.ip..][0..pp]; // w[j] = x[n − j] (j < 33; the rest × 0)
+            // 4 shaped samples at 4×: u[4n + q] = 4·Σ_j h[q + 4j]·x[n − j] (8-wide dot products)
+            var u: V4 = undefined;
+            inline for (0..os) |q| u[q] = dot(pp, &phase[q], w);
+            const v = shapeV(p.curve, u * @as(V4, @splat(@as(f32, @floatCast(s.drive * os)))));
             inline for (0..os) |q| {
-                var acc: f32 = 0;
-                comptime var j = 0;
-                inline while (j < per_phase) : (j += 1) {
-                    if (q + os * j < taps) acc += fir[q + os * j] * w[j];
-                }
-                const v: f32 = @floatCast(shape(p.curve, s.drive * @as(f64, acc) * os));
                 c.zp = if (c.zp == 0) zlen - 1 else c.zp - 1;
-                c.z[c.zp] = v;
-                c.z[c.zp + zlen] = v;
+                c.z[c.zp] = v[q];
+                c.z[c.zp + zlen] = v[q];
             }
-            // decimate: output aligned with the 4× sample 4n (the newest 3 are for the next one)
             // decimate: output aligned with the 4× sample 4n (zw[0] = u[4n + 3], zw[3] = u[4n])
-            const zw = c.z[c.zp..][0..zlen];
-            var acc: f32 = 0;
-            for (0..taps) |k| acc += fir[k] * zw[k + os - 1];
-            wet = acc;
+            wet = dot(dlen, &dec, c.z[c.zp..][0..dlen]);
             // dry delayed by the same latency
             c.dry[c.dp] = x;
-            c.dp = (c.dp + 1) % (latency + 1);
+            c.dp = if (c.dp == latency) 0 else c.dp + 1;
             dry = c.dry[c.dp];
         } else wet = shape(p.curve, s.drive * @as(f64, x));
         if (p.curve == .tube) {
@@ -232,6 +300,16 @@ test "saturator: oversampling rejects aliases (measured), latency exact, mix 0 =
     a[5] = 0.7;
     s2.process(&p2, &a, &b);
     try testing.expectEqual(@as(f32, 0.7), a[5 + latency]);
+}
+
+test "saturator: vector tanh matches std.math.tanh within 3e-7" {
+    var worst: f32 = 0;
+    var x: f32 = -12;
+    while (x < 12) : (x += 0.00137) {
+        const v = tanhV(@splat(x));
+        worst = @max(worst, @abs(v[0] - @as(f32, @floatCast(std.math.tanh(@as(f64, x))))));
+    }
+    try testing.expect(worst < 3e-7);
 }
 
 test "saturator: curves are odd/bounded as designed" {
