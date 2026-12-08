@@ -11,9 +11,10 @@ const Ctx = @import("../../buildcfg/ctx.zig").Ctx;
 
 pub const kinds = [_][]const u8{ "eq", "shaper", "compressor", "delay", "saturator", "limiter", "multiband", "tune", "reverb", "scope", "correlation", "spectrum", "loudness", "width" };
 
-fn pluginModule(b: *std.Build, c: *Ctx, kind: []const u8, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+fn pluginModule(b: *std.Build, c: *Ctx, kind: []const u8, optimize: std.builtin.OptimizeMode, export_entry: bool) *std.Build.Module {
     const opts = b.addOptions();
     opts.addOption([]const u8, "kind", kind);
+    opts.addOption(bool, "export_entry", export_entry);
     const m = b.createModule(.{ .root_source_file = b.path("src/fxplug/entry.zig"), .target = c.target, .optimize = optimize, .link_libc = true });
     m.addOptions("fxplug_build", opts);
     addDeps(m, c);
@@ -33,11 +34,11 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const step = b.step("fxplug", "Static libraries of the 3DAW devices as CLAP plugins (for clap-wrapper)");
     const opts = b.addOptions();
     for (kinds) |kind| {
-        const lib = b.addLibrary(.{ .name = b.fmt("tdaw_fx_{s}", .{kind}), .linkage = .static, .root_module = pluginModule(b, c, kind, rel) });
+        const lib = b.addLibrary(.{ .name = b.fmt("tdaw_fx_{s}", .{kind}), .linkage = .static, .root_module = pluginModule(b, c, kind, rel, false) });
         lib.bundle_compiler_rt = true;
         step.dependOn(&b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "fxplug" } } }).step);
         // a dylib of each device for the round-trip tests (3DAW's host loads CLAP dylibs directly)
-        const dyn = b.addLibrary(.{ .name = b.fmt("tdaw_fx_{s}", .{kind}), .linkage = .dynamic, .root_module = pluginModule(b, c, kind, rel) });
+        const dyn = b.addLibrary(.{ .name = b.fmt("tdaw_fx_{s}", .{kind}), .linkage = .dynamic, .root_module = pluginModule(b, c, kind, rel, true) });
         opts.addOptionPath(kind, dyn.getEmittedBin());
     }
     const tmod = b.createModule(.{ .root_source_file = b.path("src/fxplug/root.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
