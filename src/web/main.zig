@@ -363,6 +363,11 @@ fn handle(r: T.Request) !void {
             app.view.setTokens(t);
             app.say(.info, "Look: {s}", .{app.view.tok.look.name.slice()});
         },
+        .set_look => |x| {
+            const t = try app.themes.load(x.id);
+            app.view.setTokens(t);
+            app.say(.info, "Look: {s}", .{app.view.tok.look.name.slice()});
+        },
         .param_gesture, .automation_record, .group_track, .add_return, .eq_solo => app.say(.info, "Not in the web build yet", .{}),
         .plugin_param, .open_plugin_editor, .save_panel, .dock_editor => app.say(.warn, "Plugins (VST3, AU, CLAP) and the sandbox {s}", .{desktop_only}),
         .share, .join, .leave_session => app.say(.warn, "Collaboration {s}", .{desktop_only}),
