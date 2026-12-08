@@ -17,6 +17,8 @@ Standard library only; PNGs are scaled to 1600 px wide with macOS `sips`.
 """
 import argparse, importlib.util, os, subprocess, sys, tempfile, time
 
+sys.dont_write_bytecode = True  # importing theme_shots must not leave __pycache__ in scripts/
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("theme_shots", os.path.join(HERE, "theme_shots.py"))
 ts = importlib.util.module_from_spec(spec)
