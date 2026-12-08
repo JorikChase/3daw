@@ -59,20 +59,26 @@ fn fmtDb(buf: []u8, x: f32, prec: u8) []const u8 {
 fn displayValue(k: anytype, kind: core.project.DeviceKind, av: ?*const AV) []const u8 {
     const a = av orelse return "{\"live\":false}";
     return switch (kind) {
-        .loudness => k.fmt("{{\"live\":{},\"momentary\":{d:.2},\"short_term\":{d:.2},\"integrated\":{d:.2},\"range\":{d:.2},\"true_peak_l\":{d:.2},\"true_peak_r\":{d:.2}}}", .{ a.live, nz(a.momentary), nz(a.short_term), nz(a.integrated), a.range, nz(a.true_peak[0]), nz(a.true_peak[1]) }),
+        .loudness => k.fmt("{{\"live\":{},\"momentary\":{d:.2},\"short_term\":{d:.2},\"integrated\":{d:.2},\"range\":{d:.2},\"true_peak_l\":{d:.2},\"true_peak_r\":{d:.2}}}", .{ a.live, nz(a.momentary), nz(a.short_term), nz(a.integrated), fin(a.range), nz(a.true_peak[0]), nz(a.true_peak[1]) }),
         .spectrum => blk: {
             var pk: usize = 0;
             for (a.spec_db, 0..) |x, i| if (x > a.spec_db[pk]) {
                 pk = i;
             };
             const hz = 20 * std.math.pow(f32, 1000, (@as(f32, @floatFromInt(pk)) + 0.5) / types.analysis_bins);
-            break :blk k.fmt("{{\"live\":{},\"peak_hz\":{d:.0},\"peak_db\":{d:.1},\"width_bands\":[{d:.3},{d:.3},{d:.3}]}}", .{ a.live, hz, a.spec_db[pk], a.band_width[0], a.band_width[1], a.band_width[2] });
+            break :blk k.fmt("{{\"live\":{},\"peak_hz\":{d:.0},\"peak_db\":{d:.1},\"width_bands\":[{d:.3},{d:.3},{d:.3}]}}", .{ a.live, hz, nz(a.spec_db[pk]), fin(a.band_width[0]), fin(a.band_width[1]), fin(a.band_width[2]) });
         },
-        else => k.fmt("{{\"live\":{},\"correlation\":{d:.3},\"width\":{d:.3},\"balance\":{d:.3},\"points\":{d},\"width_bands\":[{d:.3},{d:.3},{d:.3}]}}", .{ a.live, a.corr, a.width, a.balance, a.n_pts, a.band_width[0], a.band_width[1], a.band_width[2] }),
+        else => k.fmt("{{\"live\":{},\"correlation\":{d:.3},\"width\":{d:.3},\"balance\":{d:.3},\"points\":{d},\"width_bands\":[{d:.3},{d:.3},{d:.3}]}}", .{ a.live, fin(a.corr), fin(a.width), fin(a.balance), a.n_pts, fin(a.band_width[0]), fin(a.band_width[1]), fin(a.band_width[2]) }),
     };
 }
 fn nz(x: f32) f32 {
     return if (finite(x)) x else -200;
+}
+
+/// 0 for a non-finite reading. JSON has no inf/NaN: a silent input made Loudness write
+/// "range":-inf and ui_get_tree stopped parsing for the whole window (polish-2).
+fn fin(x: f32) f32 {
+    return if (finite(x)) x else 0;
 }
 
 pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, did: []const u8) void {
