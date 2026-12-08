@@ -1,7 +1,8 @@
 // First-run tour for the web build: 4 short steps, skippable, remembered in localStorage.
 //
 // - Shows once per browser (key `3daw:tour`, "done" or "skipped"); `?tour` shows it again,
-//   the Tour button in the bar replays it, and `?notour` (or an automated browser) never shows it.
+//   the Tour button in the bar replays it, and `?notour` never shows it. Automated browsers and
+//   `?report` skip the first-visit tour (but `?tour` still shows it, for screenshots).
 // - Non-modal (D26 overlays): a small card next to the thing it explains and a ring round that
 //   thing. No scrim, so the app stays usable while the card is up.
 // - D36: no animation at all, so "reduce motion" needs nothing extra; the card just appears.
@@ -123,7 +124,8 @@ export function startTour() {
 /** Called once the app is up: shows the tour on a first visit. */
 export function maybeStartTour() {
   const q = new URLSearchParams(location.search);
-  if (q.has('notour') || q.has('report') || navigator.webdriver) return;
-  if (!q.has('tour') && remembered()) return;
+  if (q.has('notour')) return;
+  if (q.has('tour')) return startTour(); // asked for explicitly: always, even in an automated browser
+  if (q.has('report') || navigator.webdriver || remembered()) return;
   startTour();
 }
