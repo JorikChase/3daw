@@ -260,7 +260,9 @@ pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     const rack = rackRect(v, L, p);
     var chain: ?*const core.Track = null;
     {
-        k.box(.{ .id = "device_panel", .tag = .device_panel, .role = "panel", .name = "Devices", .dir = .column, .w = .grow, .h = .grow, .bg = t.surface_panel });
+        // pinned to the area: a title row of many device tabs used to stretch the panel (and its
+        // MCP bounds) past the area's right edge on narrow windows (polish-2)
+        k.box(.{ .id = "device_panel", .tag = .device_panel, .role = "panel", .name = "Devices", .dir = .column, .w = .fixed, .wv = L.panel.w, .h = .grow, .bg = t.surface_panel, .clip = true });
         defer k.end();
         if (rackTrack(v, p)) |tr| {
             title(v, tr);
@@ -414,7 +416,7 @@ fn title(v: *View, tr: *const core.Track) void {
     const k = &v.lk;
     const p = v.project.?;
     const sel = v.selectedDevice(p);
-    k.box(.{ .w = .grow, .h = .fixed, .hv = Layout.panel_title_h, .bg = t.area_header, .pad = .{ .l = 8, .r = 12 }, .gap = 4, .cross = .center });
+    k.box(.{ .w = .grow, .h = .fixed, .hv = Layout.panel_title_h, .bg = t.area_header, .pad = .{ .l = 8, .r = 12 }, .gap = 4, .cross = .center, .clip = true });
     defer k.end();
     if (tr.kind == .midi) { // M4: this area can show the piano roll instead (D27)
         vw.piano.editorChips(v, true);

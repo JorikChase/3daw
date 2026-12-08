@@ -77,6 +77,20 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     }
     for ([_][]const u8{ "Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-LICENSE.txt" }) |f|
         step.dependOn(&b.addInstallFileWithDir(b.path(b.fmt("src/ui/deps/fonts/{s}", .{f})), .{ .custom = "web/fonts" }, f).step);
+
+    // `zig build test` covers the web build: the wasm always compiles, and with Node installed a
+    // headless smoke boots it (scripts/web-smoke.mjs: imports vs. the page's JS, web_init, frames,
+    // ⌘K look switch, a workspace switch). Two merges had broken the web build unnoticed.
+    c.test_all.dependOn(&exe.step);
+    const smoke_step = b.step("test-web-smoke", "Web build + headless smoke in Node (scripts/web-smoke.mjs)");
+    if (b.findProgram(&.{"node"}, &.{}) catch null) |node| {
+        const smoke = b.addSystemCommand(&.{ node, "scripts/web-smoke.mjs" });
+        smoke.addArg(b.getInstallPath(.{ .custom = "web" }, ""));
+        smoke.has_side_effects = true;
+        smoke.step.dependOn(step);
+        smoke_step.dependOn(&smoke.step);
+        c.test_all.dependOn(&smoke.step);
+    } else smoke_step.dependOn(step);
 }
 
 /// File names in `rel` (not starting with '.'), sorted, one per line.

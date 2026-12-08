@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shaper — Focus Canvas</title>
+<!-- R16 concept board B for shaper v2 (docs/research/R16-tune-shaper.md §B). One large drawing canvas for the selected module,
+     a colourful module rail with live thumbnails, drawing tools (pen, stamps, steps, random), a rhythm layer, a time-remap view,
+     and an audio-trigger panel. Static, deterministic, no animation (D36). Module colours provisional until R14. -->
+<style>
+:root{--bg:#1c1d1f;--inset:#161719;--panel:#26272a;--raised:#303135;--hover:#3a3b40;--div:#0f1011;--grid:#2b2c30;--bar:#3a3c41;--t1:#e6e6e3;--t2:#a4a5a8;--t3:#6b6c71;--accent:#f2a33a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t1);font:11px/1.45 Inter,system-ui,-apple-system,sans-serif}
+.page{max-width:1320px;margin:0 auto;padding:20px 16px 48px}h1{font-size:18px;margin:0 0 4px;font-weight:600}h2{font-size:13px;margin:28px 0 8px;font-weight:600}
+p,li{color:var(--t2);max-width:82ch}.lead{font-size:12px;margin:0 0 16px}.tag{display:inline-block;padding:1px 6px;border-radius:3px;background:var(--raised);color:var(--t2);margin-right:4px;font-size:10px}
+.box{background:var(--panel);border:1px solid var(--div);border-radius:3px;overflow:hidden}
+.title{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;background:var(--raised);border-bottom:1px solid var(--div)}
+.pill{padding:1px 7px;border-radius:9px;background:var(--inset);color:var(--t2);white-space:nowrap}.pill.on{background:#4a3a24;color:var(--accent)}
+.main{display:grid;grid-template-columns:132px 34px 1fr 210px}
+.rail{display:flex;flex-direction:column;gap:4px;padding:6px;background:var(--panel);border-right:1px solid var(--div)}
+.mod{border-radius:3px;padding:4px 6px;background:var(--inset);border:1px solid transparent}
+.mod.on{border-color:currentColor}.mod .n{display:flex;justify-content:space-between;color:var(--t1)}
+.mod.off{opacity:.45}
+.tools{display:flex;flex-direction:column;gap:2px;padding:6px 3px;background:var(--raised);border-right:1px solid var(--div)}
+.tool{width:28px;height:28px;border-radius:3px;display:grid;place-items:center;color:var(--t2);font-size:13px}.tool.on{background:#4a3a24;color:var(--accent)}.tool.hov{background:#ffffff14}
+.side{padding:8px;border-left:1px solid var(--div);display:flex;flex-direction:column;gap:8px}
+.sec{color:var(--t3);text-transform:uppercase;letter-spacing:.06em;font-size:9px}
+.kv{display:flex;justify-content:space-between;background:var(--inset);padding:3px 6px;border-radius:2px;color:var(--t2)}.kv b{color:var(--t1);font-weight:500}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px}
+.card{background:var(--panel);border:1px solid var(--div);border-radius:3px;padding:10px 12px}.card h3{margin:0 0 6px;font-size:12px}.card ul{margin:0;padding-left:16px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+svg text{font-family:Inter,system-ui,sans-serif}
+@media (max-width:1000px){.main{grid-template-columns:110px 34px 1fr}.side{display:none}.two{grid-template-columns:1fr}}
+</style>
+<link rel="stylesheet" href="r16-base.css">
+</head>
+<body>
+<div class="page">
+<h1>Shaper v2 · Alternative B — “Focus Canvas”</h1>
+<p class="lead">One large canvas edits the selected module. The other modules sit in a colourful rail as live thumbnails, so the device keeps its full height for drawing. Drawing is the main gesture: pen, stamps, a step brush, a random brush. A <b>rhythm layer</b> below the canvas decides <i>where</i> the drawn cycle plays. Time gets its own canvas semantics, and the audio trigger gets its own panel with a listenable detector.
+<br><span class="tag">D58 base</span><span class="tag">D59 themes</span><span class="tag">D6</span><span class="tag">D17</span><span class="tag">D31 stamps</span><span class="tag">D36</span><span class="tag">D52</span><span class="tag">D57</span></p>
+
+<div class="box">
+  <div class="title"><b>Shaper</b><span class="pill on">Volume</span><span class="pill">1/2 bar ▾</span><span class="pill">Grid 1/16 ▾</span><span class="pill">Swing 12 %</span><span class="pill on">In / Out scope</span><span class="pill">Pattern 3 / 12</span><span style="flex:1"></span><span class="pill">Trigger: Audio ▾</span><span class="pill">⏻</span></div>
+  <div class="main">
+    <div class="rail" id="rail"></div>
+    <div class="tools">
+      <div class="tool">↖</div><div class="tool on" title="Pen">✎</div><div class="tool hov" title="Stamp">⌓</div><div class="tool" title="Step brush">▥</div>
+      <div class="tool" title="Random brush">⁂</div><div class="tool" title="Erase">⌫</div><div class="tool" title="Mirror">⇋</div><div class="tool" title="Invert">⇅</div><div class="tool" title="×2 / ÷2">×2</div>
+    </div>
+    <div style="background:var(--inset)"><svg id="cv" viewBox="0 0 860 380" width="100%" style="display:block"></svg>
+      <div class="telemetry"><span>MODULE <b>VOLUME</b></span><span>X <b>0.535</b></span><span>Y <b>1.000</b></span><span>BEND <b>+0.45</b></span><span>OUT <b>−0.9 DB</b></span><span>HITS <b>8 / BAR</b></span><span>OFFSET <b>−2.0 MS</b></span></div><svg id="rh" viewBox="0 0 860 54" width="100%" style="display:block;border-top:1px solid #0f1011"></svg></div>
+    <div class="side">
+      <div class="sec">Segment (selected)</div>
+      <svg id="seg" viewBox="0 0 194 104" width="194" height="104"></svg>
+      <div class="kv"><span>Type</span><b>Curve ▾</b></div><div class="kv"><span>Bend</span><b>+0.45</b></div><div class="kv"><span>Point</span><b>soft corner ▾</b></div>
+      <div class="sec">Output</div>
+      <div class="kv"><span>Depth</span><b>90 %</b></div><div class="kv"><span>Smooth</span><b>1.5 ms</b></div><div class="kv"><span>Offset</span><b>−2.0 ms (lookahead)</b></div><div class="kv"><span>Band</span><b>Full ▾</b></div>
+      <div class="sec">Stamps</div>
+      <svg id="stamps" viewBox="0 0 194 64" width="194" height="64"></svg>
+    </div>
+  </div>
+</div>
+
+<div class="two" style="margin-top:12px">
+  <div class="box"><div class="title"><b>Time</b> module · <span style="color:var(--t2)">y = how far back in the buffer</span></div><svg id="time" viewBox="0 0 640 220" width="100%" style="display:block;background:var(--inset)"></svg></div>
+  <div class="box"><div class="title"><b>Audio trigger</b><span class="pill on">🎧 Listen detector</span><span class="pill">Emit MIDI</span></div><svg id="trig" viewBox="0 0 640 220" width="100%" style="display:block;background:var(--inset)"></svg></div>
+</div>
+
+<h2>How it reads</h2>
+<div class="notes">
+  <div class="card"><h3>Canvas</h3><ul>
+    <li>Behind the curve are a grey <b>input scope</b> and a coloured <b>output scope</b>, sample-accurate over one cycle and folded over the last 8 cycles, so a stable loop draws a stable picture.</li>
+    <li>The white trace is the effective value after smoothing and offset. Hovering a point shows the cursor and outline states (D57); dragging a segment bends it.</li>
+    <li>Points have three corner kinds (hard, soft, smooth), so a step can be declicked locally without a global smooth knob.</li>
+    <li>Stamps (D31): each click places the selected shape after the previous one. Drag sets length and height. Any selection can be saved as a stamp.</li>
+  </ul></div>
+  <div class="card"><h3>Rhythm layer</h3><ul>
+    <li>A 16-step row below the canvas places whole cycles of the drawn shape: filled = play, empty = rest, a tie = stretch. Step lengths and probability are per step.</li>
+    <li>Shapes and rhythms are saved and browsed separately in ⌘K / the browser, so “sidechain pump” × “3-3-2” is a combination, not a preset.</li>
+  </ul></div>
+  <div class="card"><h3>Time and trigger</h3><ul>
+    <li>Time: dashed diagonals mark reverse at normal speed. The red wedge is where the buffer is not filled yet in the device, so the curve cannot read there (realtime rule from shaper.zig). Clip lanes have no wedge because they render from the file (R7 §7.5).</li>
+    <li>Trigger: the detector sees a band-limited copy of the sidechain. Its threshold line and detected hits (ticks) are drawn on that copy, and <b>Listen</b> routes it to the cue output. Hits can be emitted as MIDI and recorded.</li>
+  </ul></div>
+  <div class="card"><h3>Why this alternative</h3><ul>
+    <li>Best for drawing precision and sound design; the canvas is 5× taller than a stacked lane.</li>
+    <li>The colourful rail with live thumbnails keeps the overview.</li>
+    <li><b>Cost:</b> module interplay is less visible than in the Lane Stack. Clip lanes in the arrangement still use the stacked look, so the two places look less alike.</li>
+  </ul></div>
+  <div class="card"><h3>D58 base · D59 themeable</h3><ul><li>Base: dark, hard edges, hairline frames with corner brackets, neon data lines, mono data readouts. Use the theme bar on top to switch to Phosphor or Alien desk (instant, D36).</li><li>Module rail: tile shape, thumbnail stroke, per-module colour tokens</li><li>Canvas: scope style, curve stroke/glow, fill under curve on/off</li><li>Rhythm steps: block, LED dot, or tick</li><li>Segment-type and stamp tiles: frame and glyph style</li><li>Time view warning wedge colour (keeps meaning: danger token)</li><li>Not themeable: corner-kind glyph shapes, grid, axes, values</li></ul></div>
+</div>
+</div>
+<script>
+const NS="http://www.w3.org/2000/svg";function el(t,a,p){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e}
+let seed=9;function rnd(){seed=(seed*1103515245+12345)%2147483648;return seed/2147483648}
+const M={Volume:'#f2a33a',Pan:'#3ad6a8',Filter:'#8a7bff',Time:'#ff7bd0',Drive:'#ff6b4a',Width:'#5fe06a',Crush:'#ffd23a',Noise:'#8fa3b8'};
+const thumbs={Volume:x=>x<.03?x/.03:Math.max(0.15,1-Math.pow((x%.5)*2,.4))*(x%.5<.02?(x%.5)/.02:1),Pan:x=>.5+.5*Math.sin(x*2*Math.PI),Filter:x=>.2+.75*Math.sin(x*Math.PI),Time:x=>x>.75?((x-.75)*16)%1:0,Drive:x=>x>.5&&x<.6?.9:.1,Width:x=>.5+.3*Math.cos(x*4*Math.PI),Crush:x=>Math.floor(x*4)/4,Noise:x=>x>.7?1-(x-.7)/.3:0};
+// rail
+const rail=document.getElementById('rail');Object.keys(M).forEach((k,i)=>{const d=document.createElement('div');d.className='mod'+(i===0?' on':'')+(i>=6?' off':'');d.style.color=M[k];
+  d.innerHTML=`<div class="n"><span>${k}</span><span style="color:var(--t3)">${i>=6?'off':['90%','60%','100%','100%','50%','40%'][i]}</span></div>`;const s=el('svg',{viewBox:'0 0 116 26',width:'100%',height:26},d);
+  let p='';for(let j=0;j<=58;j++){const v=thumbs[k](j/58);p+=(j?'L':'M')+(j*2).toFixed(1)+' '+(24-v*22).toFixed(1)}el('path',{d:p,fill:'none',stroke:M[k],'stroke-width':1.4},s);rail.appendChild(d)});
+// main canvas: volume, 1/2 bar cycle, pump shape with soft corners
+const cv=document.getElementById('cv');const W=860,H=380,P=14;const X=x=>P+x*(W-2*P),Y=v=>H-P-v*(H-2*P);
+for(let s=0;s<=8;s++)el('line',{x1:X(s/8),x2:X(s/8),y1:0,y2:H,stroke:s%4===0?'#3a3c41':'#2b2c30'},cv);
+for(let s=0;s<=4;s++)el('line',{x1:0,x2:W,y1:Y(s/4),y2:Y(s/4),stroke:'#2b2c30'},cv);
+const shape=[[0,0,0,'hard'],[.035,1,0,'soft'],[.46,.2,.55,'smooth'],[.5,0,0,'hard'],[.535,1,0,'soft'],[.72,.55,.3,'smooth'],[.75,.15,0,'soft'],[.78,.9,0,'soft'],[.96,.2,.5,'smooth'],[1,0,0,'hard']];
+function sv(x){for(let i=1;i<shape.length;i++)if(x<=shape[i][0]){const w=shape[i][0]-shape[i-1][0];let u=w>0?(x-shape[i-1][0])/w:1;const k=shape[i][2]*6;if(Math.abs(k)>1e-6)u=(Math.exp(k*u)-1)/(Math.exp(k)-1);return shape[i-1][1]+(shape[i][1]-shape[i-1][1])*u}return 0}
+// scopes: input (grey) / output (orange)
+let din='',dout='';for(let i=0;i<W-2*P;i+=1.5){const x=i/(W-2*P);const a=(0.35+0.6*Math.exp(-((x*2)%1)*7))*(0.75+0.25*rnd())*(H/2-20);const g=1-.9*(1-sv(x));
+  din+=`M${(P+i).toFixed(1)} ${(H/2-a).toFixed(1)}V${(H/2+a).toFixed(1)}`;dout+=`M${(P+i).toFixed(1)} ${(H/2-a*g).toFixed(1)}V${(H/2+a*g).toFixed(1)}`}
+el('path',{d:din,stroke:'#ffffff1c','stroke-width':1.2},cv);el('path',{d:dout,stroke:'#f2a33a40','stroke-width':1.2},cv);
+let d='',e='';for(let i=0;i<=600;i++){const x=i/600;d+=(i?'L':'M')+X(x).toFixed(1)+' '+Y(sv(x)).toFixed(1);const xe=Math.max(0,x-.004);e+=(i?'L':'M')+X(x).toFixed(1)+' '+Y(.1+.9*sv(Math.min(1,x+.004))).toFixed(1)}
+el('path',{d,fill:'#f2a33a18',stroke:'none'},cv);el('path',{d,fill:'none',stroke:'#f2a33a','stroke-width':2.4},cv);el('path',{d:e,fill:'none',stroke:'#ffffffb0','stroke-width':1},cv);
+shape.forEach((p,i)=>{const cx=X(p[0]),cy=Y(p[1]);if(p[3]==='hard')el('rect',{x:cx-4,y:cy-4,width:8,height:8,fill:'#1c1d1f',stroke:'#f2a33a','stroke-width':1.5},cv);
+  else if(p[3]==='soft')el('path',{d:`M${cx} ${cy-5}l5 5l-5 5l-5-5z`,fill:'#1c1d1f',stroke:'#f2a33a','stroke-width':1.5},cv);else el('circle',{cx,cy,r:4.5,fill:'#1c1d1f',stroke:'#f2a33a','stroke-width':1.5},cv);
+  if(i===5){el('circle',{cx,cy,r:9,fill:'none',stroke:'#ffffff55'},cv)}});
+// selected segment highlight (5->6) and ghost stamp preview
+let sd='';for(let i=0;i<=40;i++){const x=.535+(.72-.535)*i/40;sd+=(i?'L':'M')+X(x).toFixed(1)+' '+Y(sv(x)).toFixed(1)}el('path',{d:sd,fill:'none',stroke:'#ffffff','stroke-width':3,opacity:.35},cv);
+let gd='';for(let i=0;i<=40;i++){const u=i/40;gd+=(i?'L':'M')+X(.78+u*.18).toFixed(1)+' '+Y(.9-.75*Math.sin(u*Math.PI/2)).toFixed(1)}el('path',{d:gd,fill:'none',stroke:'#e6e6e3','stroke-dasharray':'4 3'},cv);
+const tt=el('text',{x:X(.79),y:Y(.98),'font-size':10,fill:'#e6e6e3'},cv);tt.textContent='stamp preview: quarter-sine';
+const ph=X(.31);el('line',{x1:ph,x2:ph,y1:0,y2:H,stroke:'#e6e6e3'},cv);
+const lg=el('text',{x:X(0)+4,y:14,'font-size':10,fill:'#a4a5a8'},cv);lg.textContent='□ hard  ◇ soft  ○ smooth corner   — white: effective output after smoothing and offset';
+// rhythm layer
+const rh=document.getElementById('rh');const steps=[1,1,0,1,1,0,1,0,1,1,1,0,1,0,2,2];for(let i=0;i<16;i++){const x=P+i*(W-2*P)/16;const w=(W-2*P)/16-3;
+  el('rect',{x:x+1,y:12,width:w,height:30,rx:2,fill:steps[i]===1?'#f2a33a':steps[i]===2?'#f2a33a88':'#26272a',stroke:'#0f1011'},rh);
+  if(steps[i]===1){let p='';for(let j=0;j<=12;j++){p+=(j?'L':'M')+(x+1+j/12*w).toFixed(1)+' '+(40-sv(j/12)*26).toFixed(1)}el('path',{d:p,fill:'none',stroke:'#1c1d1f','stroke-width':1.2},rh)}}
+const rt=el('text',{x:P,y:9,'font-size':9,fill:'#6b6c71'},rh);rt.textContent='RHYTHM · where the cycle plays (tie = stretched over 2 steps)';
+// segment editor
+const sg=document.getElementById('seg');const types=['Curve','Hold','Stairs','Pulse','S-curve','Half-sine'];types.forEach((t,i)=>{const x=(i%3)*65,y=Math.floor(i/3)*52;
+  el('rect',{x:x+1,y:y+1,width:62,height:48,rx:3,fill:i===0?'#4a3a24':'#161719',stroke:i===0?'#f2a33a':'#0f1011'},sg);
+  let p='';for(let j=0;j<=30;j++){const u=j/30;let v;switch(i){case 0:v=(Math.exp(2.7*u)-1)/(Math.exp(2.7)-1);break;case 1:v=u<1?0:1;break;case 2:v=Math.floor(u*4)/4;break;case 3:v=(Math.floor(u*6)%2);break;case 4:v=u*u*(3-2*u);break;default:v=Math.sin(u*Math.PI/2)}
+  p+=(j?'L':'M')+(x+6+u*52).toFixed(1)+' '+(y+38-v*28).toFixed(1)}el('path',{d:p,fill:'none',stroke:i===0?'#f2a33a':'#a4a5a8','stroke-width':1.4},sg);
+  const tx=el('text',{x:x+6,y:y+47,'font-size':8,fill:'#a4a5a8'},sg);tx.textContent=t});
+// stamps palette
+const st=document.getElementById('stamps');const fs=[u=>u,u=>1-u,u=>Math.sin(u*Math.PI),u=>u*u*(3-2*u),u=>Math.exp(-u*5),u=>Math.sin(u*Math.PI/2)];
+fs.forEach((f,i)=>{const x=(i%6)*32;el('rect',{x:x+1,y:1,width:30,height:30,rx:3,fill:i===5?'#4a3a24':'#161719',stroke:i===5?'#f2a33a':'#0f1011'},st);let p='';for(let j=0;j<=16;j++){const u=j/16;p+=(j?'L':'M')+(x+4+u*24).toFixed(1)+' '+(27-f(u)*22).toFixed(1)}el('path',{d:p,fill:'none',stroke:'#e6e6e3','stroke-width':1.2},st)});
+const sn=el('text',{x:2,y:46,'font-size':9,fill:'#6b6c71'},st);sn.textContent='+ save selection as stamp';
+// time view
+const tv=document.getElementById('time');const TW=640,TH=220;const tx=x=>20+x*(TW-30),ty=v=>TH-14-v*(TH-28);
+for(let b=0;b<=8;b++)el('line',{x1:tx(b/8),x2:tx(b/8),y1:0,y2:TH,stroke:b%4?'#2b2c30':'#3a3c41'},tv);
+el('path',{d:`M${tx(0)} ${ty(0)} L${tx(.5)} ${ty(1)} L${tx(0)} ${ty(1)}Z`,fill:'#e5484d26'},tv);
+const wt=el('text',{x:tx(0)+4,y:ty(.9),'font-size':9,fill:'#e5484d'},tv);wt.textContent='not yet in buffer';
+for(let q=0;q<4;q++)el('line',{x1:tx(q/4),y1:ty(0),x2:tx(q/4+.5),y2:ty(1),stroke:'#ffffff20','stroke-dasharray':'3 3'},tv);
+let td=`M${tx(0)} ${ty(0)} L${tx(.5)} ${ty(0)}`;for(let r=0;r<4;r++){const x0=.5+r*.0625;td+=` L${tx(x0)} ${ty(0)} L${tx(x0)} ${ty(.125*(r+1)*.5+0.06)} L${tx(x0+.0625)} ${ty(.06+.125*(r+1)*.5-0.125)}`}
+td+=` L${tx(.75)} ${ty(0)} L${tx(.75)} ${ty(.5)} L${tx(1)} ${ty(0)}`;el('path',{d:td,fill:'none',stroke:'#ff7bd0','stroke-width':2.2},tv);
+const t1=el('text',{x:tx(.5)+2,y:ty(.45),'font-size':10,fill:'#e6e6e3'},tv);t1.textContent='stutter ×4';
+const t2=el('text',{x:tx(.76),y:ty(.55),'font-size':10,fill:'#e6e6e3'},tv);t2.textContent='reverse at 1× (on the diagonal)';
+// trigger view
+const tg=document.getElementById('trig');const GW=640,GH=220;let gp='';const hits=[];let last=-99;
+for(let i=0;i<GW-20;i++){const x=i/(GW-20);const beat=(x*8)%1;const a=(Math.exp(-beat*12)*(x*8%2<1?1:.7)+0.08*rnd())*80;gp+=`M${10+i} ${110-a}V${110+a}`;if(a>48&&i-last>30){hits.push(10+i);last=i}}
+el('path',{d:gp,stroke:'#4cc2d666','stroke-width':1},tg);el('line',{x1:0,x2:GW,y1:110-48,y2:110-48,stroke:'#f2a33a','stroke-dasharray':'4 3'},tg);el('line',{x1:0,x2:GW,y1:110+48,y2:110+48,stroke:'#f2a33a','stroke-dasharray':'4 3'},tg);
+hits.forEach(h=>{el('line',{x1:h,x2:h,y1:186,y2:206,stroke:'#f2a33a','stroke-width':2},tg)});
+const l1=el('text',{x:12,y:16,'font-size':10,fill:'#a4a5a8'},tg);l1.textContent='sidechain: Kick · band 40–160 Hz · threshold −9 dB · hold 60 ms · nudge −2 ms';
+const l2=el('text',{x:12,y:214,'font-size':9,fill:'#6b6c71'},tg);l2.textContent='detected hits restart the cycle (and can be emitted as MIDI notes)';
+</script>
+<script>
+// R16 boards: D58 base skin helpers. Adds the glow filter used by `.neon` data curves, tags thick
+// data strokes as neon, and inserts an instant theme switcher (D59 demo; nothing animates, D36).
+(function(){
+  const NS="http://www.w3.org/2000/svg";
+  const defs=document.createElementNS(NS,"svg");defs.setAttribute("width","0");defs.setAttribute("height","0");defs.style.position="absolute";
+  defs.innerHTML='<filter id="r16-glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>';
+  document.body.prepend(defs);
+  // data curves = strokes ≥ 1.8 px with no fill
+  document.querySelectorAll("svg path, svg line").forEach(p=>{
+    const w=parseFloat(p.getAttribute("stroke-width")||"0");
+    if(w>=1.8&&(!p.getAttribute("fill")||p.getAttribute("fill")==="none"))p.classList.add("neon");
+  });
+  const bar=document.createElement("div");bar.className="r16-themes";
+  bar.innerHTML='Theme (D59 demo) <button data-t="base" aria-pressed="true">Base · brutal</button><button data-t="phosphor">Phosphor</button><button data-t="alien">Alien desk</button><span style="margin-left:10px">Glow</span><button data-g="1" aria-pressed="true">on</button><button data-g="0">off</button>';
+  document.body.prepend(bar);
+  const root=document.documentElement;root.dataset.theme="base";root.dataset.glow="1";
+  bar.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+    if(b.dataset.t){root.dataset.theme=b.dataset.t;bar.querySelectorAll("[data-t]").forEach(x=>x.setAttribute("aria-pressed",x===b))}
+    if(b.dataset.g){root.dataset.glow=b.dataset.g;bar.querySelectorAll("[data-g]").forEach(x=>x.setAttribute("aria-pressed",x===b))}});
+})();
+</script>
+</body>
+</html>

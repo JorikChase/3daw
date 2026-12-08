@@ -185,7 +185,8 @@ pub fn emitGainLines(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Proje
             if (pts.len == 0) {
                 const y = dbY(b, c.gain_db);
                 e.rect(.{ .x = b.x, .y = y - 0.5, .w = b.w, .h = 1.5 }, col, 0, clip);
-                v.node(.{ .clip_gain = c.id }, .{ .x = b.x, .y = y - 4, .w = b.w, .h = 8 }, clip);
+                // a 12 pt grab zone round the 1.5 pt line (it was 8: under the 12 pt floor; polish-2)
+                v.node(.{ .clip_gain = c.id }, .{ .x = b.x, .y = y - 6, .w = b.w, .h = 12 }, clip);
                 continue;
             }
             var px = b.x;
@@ -201,8 +202,8 @@ pub fn emitGainLines(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Proje
             for (pts) |g| {
                 const gx = frameX(v, L, p, c, g.frame);
                 const gy = dbY(b, c.gain_db + g.db);
-                const hr = Rect{ .x = gx - 4, .y = gy - 4, .w = 8, .h = 8 };
-                e.rect(hr.inset(1), t.accent, 0, clip);
+                const hr = Rect{ .x = gx - 6, .y = gy - 6, .w = 12, .h = 12 }; // 12 pt target, 6 pt square drawn
+                e.rect(hr.inset(3), t.accent, 0, clip);
                 v.node(.{ .gain_point = g.id }, hr, clip);
             }
         }
@@ -471,7 +472,8 @@ pub fn drawClipList(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, 
 
 // ------------------------------------------------------------------ MCP tree
 
-pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, ed: at.Editor, area_id: []const u8) !void {
+/// `body`: the area below its header (bounds for the editor's own node; polish-2).
+pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, ed: at.Editor, area_id: []const u8, body: Rect) !void {
     const put = View.put;
     const F = std.fmt.bufPrint;
     const p = v.project orelse return;
@@ -497,7 +499,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                 try put(w, first, filter, .{ .id = try F(&idb, "clip_list.item.{d}", .{c.id}), .parent = area_id, .role = "option", .name = clipName(p, c), .rect = n.rect, .visible = true, .value = try F(&vb, "{{\"clip\":{d},\"track\":{d},\"start\":{d},\"length\":{d},\"midi\":{}}}", .{ c.id, c.track, c.start, c.length, c.midi }), .actions = "[\"click\",\"double_click\",\"drag\"]" });
             }
         },
-        .time_ruler => try put(w, first, filter, .{ .id = "time_ruler", .parent = area_id, .role = "ruler", .name = "Min:Sec", .rect = .{}, .visible = true }),
+        .time_ruler => try put(w, first, filter, .{ .id = "time_ruler", .parent = area_id, .role = "ruler", .name = "Min:Sec", .rect = body, .visible = body.w > 0 and body.h > 0 }),
         else => {},
     }
 }

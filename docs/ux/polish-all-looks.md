@@ -122,6 +122,44 @@ nothing stale after switching anywhere; no interactive node under 12 pt except b
 | 1024 pt, Arrange + Session / Alien Studio: `device_panel` tree bounds run ~84 pt past their area (drawing is clipped correctly) | left: tree bounds only |
 | 3die-paper: tool colours on its light display wells 2.3–2.9:1 (guard) | left for the 3die thread (same cause as Studio Light, P7) |
 
+## 4c. Polish-2 (branch `claude/polish-2` from 00c2057)
+
+**The web build is in `zig build test`.** The wasm always compiles; with Node on PATH,
+`scripts/web-smoke.mjs` (also `zig build test-web-smoke`) checks every wasm import against the
+page's `3daw.js` (envImports + libc: a new `extern fn` without a JS twin breaks the page at load),
+then boots the module headless with file-backed libc stubs: `web_init`, frames draw instances,
+every shipped preset is a tab, ⌘K "field" + Return switches the look, a workspace switch, no
+panic, no error logged.
+
+**The findings left for their owners, fixed:**
+
+| finding | fix |
+|---|---|
+| Edit + Mix clip-gain line 120×8 pt, gain points 8×8 | 12 pt grab zones (drawing unchanged) |
+| Patterns + Playlist floating step sequencer covered ⅔ of a 1024 window | preset floats fit the window (`areas_view.fitFloats`, with `View.fitSizes`) |
+| `time_ruler` / `step_seq` listed visible with size 0 | they carry the area body's bounds |
+| `device_panel` 84 pt past its area at 1024 (nine device tabs stretched the panel) | panel pinned to the area, title row clips |
+| 3die Paper Data: tool orange/yellow 2.9 / 2.3:1 on its white wells | #d05600 / #a08600 (4.2 / 3.6:1) |
+| 3die Paper Data: clip titles too light on very pale clips | title ink measured on the real clip fill at 4.5:1 (`skin.legibleAt`) |
+
+**New since the first pass, checked:** the six 3die looks (incl. the ⌘K orb launcher), the analysis
+devices (vectorscope, correlation, spectrum, loudness, stereo width), Patterns + Playlist and Edit +
+Mix, take lanes and automation lanes, and the right-click menus as list and radial: 5 layouts × 16
+looks × 5 states (base, ⌘K, list menu, radial menu, analysis track selected) × 1024 / 1440 / 1800 pt
+(`looks_pass.py --scenes cmdk,ctx_list,ctx_radial,analysis`). Found and fixed, by impact:
+
+| # | impact | finding | fix |
+|---|---|---|---|
+| Q1 | **High** | **`ui_get_tree` returned invalid JSON** whenever a Loudness device read silence (`"range":-inf`); every MCP client and the looks pass failed on the whole tree | non-finite analysis readings written as 0 / -200 dB; test feeds inf/NaN to every analysis device |
+| Q2 | **High** | **Radial menu ran off the window** near an edge: "Add MIDI track" cut at the right edge | the ring's centre keeps its widest pill inside the window; test at three edges |
+| Q3 | Medium | Analysis devices at narrow widths: "no signal…" overprinted the scope's L/M/S letters and the correlation readout, cut mid-word in the spectrum; "PHASE CORRELATION" clipped | hint centred on a plate in the visible well, short form when narrow; label ellipsis |
+| Q4 | Low | 3die looks at 1024: the look name under the 3DAW tag ran under Play | ellipsis before Play |
+
+Matrix result after the fixes: 1 200 states per size × 3 sizes, no node outside the window (other than the rack's scrolled devices), none under 12 pt, none of size 0, no MCP error, no theme guard warning for text or tools, nothing stale after switching back (the analysis scene restores the selection it changes). Checked and fine: list menus at every size (they open inside the window), take lanes (Promote,
+Flatten, +, ×) and the automation lane in every look, the orb launcher (it shows when there is room
+beside the palette and hides at 1024 pt, as designed), theme guard warnings (none left for text or
+tools in any look).
+
 ## 5. Rerun
 
 ```bash
@@ -148,3 +186,4 @@ zig build web && python3 scripts/web-serve.py 8093
 - On a 1024 pt window the D77 look toggle leaves the bar; it stays in ⌘K ("Toggle look"/"Look: …")
   and MCP, which D77 also names as ways to switch.
 - `zig build test`: 454 passed, 11 skipped before the merge; 491 passed, 11 skipped after it (green), run with `perl -e 'alarm 1500; exec @ARGV'`.
+- Polish-2: `zig build test` 512 passed, 12 skipped, web smoke included (green).

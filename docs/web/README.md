@@ -80,6 +80,7 @@ the console); that endpoint is for local development only.
 Other build commands:
 - `zig build web -Dweb-debug=true` makes a Debug wasm.
 - `zig build test-web` runs MemFs, the zip round trip, project save/load/import and `.als` import natively, as part of `zig build test`.
+- `zig build test-web-smoke` builds the wasm and boots it headless in Node (`scripts/web-smoke.mjs`): every wasm import must exist in `3daw.js`, then `web_init`, frames, ⌘K → "Look: Field", a workspace switch, no panic. Also part of `zig build test` (the wasm compile always; the smoke when `node` is on PATH).
 
 ## Hosting headers (3daw.3die.fr)
 

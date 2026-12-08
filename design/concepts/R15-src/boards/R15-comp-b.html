@@ -1,0 +1,77 @@
+<!-- title: R15 Compressor · B Spread -->
+<!-- theme: <b>Histograms</b>: bar vs stepped outline vs dot matrix; <b>Gain curve</b>: line weight, glow, dot shape of the threshold handles; <b>Untouched zone</b>: fill or hatch; <b>GR barcode</b>: column width, colour intensity curve; <b>Numbers column</b>: slider form under each value (bar, ticks, none) -->
+<header class="board"><h1>Compressor v2 <span class="alt">B · Spread</span></h1><span class="meta">set the compressor against where your signal actually lives: a level histogram, in vs out</span>
+<div class="tags"><span class="tag ok">D6 original</span><span class="tag ok">D36 static UI</span><span class="tag">D16 sidechain</span><span class="tag">A7 upward</span></div></header>
+<p class="lede">Most compressor displays show <i>time</i>. This one shows <i>distribution</i>. Over the last few seconds, how often was the signal at each level? Input is drawn above the axis and output mirrored below it. Compression shows as the lower shape getting narrower and shifted. The gain curve lies over the input histogram (gain change vs input level), so you put the threshold where the bulk of the signal is instead of guessing. The time view does not go away: it becomes a thin <b>GR barcode</b> along the bottom, one pixel column per 20 ms.</p>
+<div class="stage"><canvas id="c"></canvas></div>
+<div class="caption">Synthetic lead vocal, 8 s window. 3:1, threshold −20 dB, plus a gentle upward stage (1:1.5 below −42 dB) that lifts quiet tails. Upward gain is drawn in its own colour.</div>
+<ol class="legend">
+<li><b>Input histogram</b> (above the axis): the share of time spent at each detector level, in 0.5 dB bins over 2/8/30 s. The peak and the 10/90 % percentiles are marked. Brighter bins = more recent.</li>
+<li><b>Output histogram</b> (mirrored below), on the same x scale (output level). When it is narrower than the input, the dynamics were reduced. Its spread readouts: <i>range 10–90 %</i> in and out.</li>
+<li><b>Gain curve</b>: gain applied (dB, 0 at the axis) vs input level. Downward compression above the threshold dips in the reduction colour. The upward stage below the lower threshold rises in the upward colour. Drag the knee points: the x position sets the threshold and the slope beyond it sets the ratio.</li>
+<li><b>Two thresholds</b> (upper = downward, lower = upward/expander). The space between them is the "untouched" zone, shaded neutral. Dragging inside it moves both thresholds together.</li>
+<li><b>Live marker</b>: a vertical tick at the current detector level on the axis. It is a meter (D36).</li>
+<li><b>GR barcode</b>: gain change over time, one column per 20 ms, with colour intensity = amount (reduction in pink-red, upward in teal). It is aligned to the timeline's bars when the transport runs, so you can spot which phrases get squashed.</li>
+<li><b>Numbers column</b>: every parameter as a typed field with a slider underneath (drag, wheel, double-click to type, A4). It is dense like Live's own devices and doubles as the MCP view of the device.</li>
+<li><b>Dynamics readout</b>: crest factor and loudness range in vs out ("14.1 → 9.6 dB"), so you know the compressor's net effect in one number.</li>
+</ol>
+<div class="cols">
+<div class="card"><h3>What B gives that A does not</h3><ul>
+<li>A threshold that you can set from evidence: "put the knee at the 70th percentile" is visible, and it is also a one-click <b>Auto threshold</b> (a target GR at the median level).</li>
+<li>Upward and downward together are readable. Upward compression is otherwise hard to show on a time trace.</li>
+<li>One consistent "spread" language for the multiband and the limiter (loudness histogram).</li>
+<li>Weakness: attack and release are less visible. The barcode only hints at timing, so a hover on the barcode shows a 400 ms zoomed trace popover (the A-style trace) for detail.</li>
+</ul></div>
+<div class="card"><h3>Graphics &amp; simulation</h3><ul>
+<li>Histogram binning runs <b>on the UI thread from the meter stream</b> (the same SPSC ring as A: per 64-sample slice {in, key, out, gain}). There are 120 bins of 0.5 dB, −60…0, kept as an exponentially aged count (time constant = window/3), so no ring of past values is needed. Cost: 750 increments/s.</li>
+<li>Percentiles: a prefix sum over 120 bins, once per frame.</li>
+<li>Barcode: a 1-D r8 texture ring (e.g. 1500 columns for 30 s at 20 ms). Each column is the min gain (downward) and max gain (upward) of its slice, packed in two channels.</li>
+<li>Draws: 2 histogram strips (instanced quads, 120 each), 1 gain-curve polyline (128 pts), 1 barcode quad. Under 0.03 ms GPU.</li>
+</ul></div>
+<div class="card"><h3>DSP implied</h3><ul>
+<li>A two-stage static curve: an upper threshold/ratio (downward, including ∞ and negative "over" ratios) and a lower threshold/ratio (upward compression or downward expansion). That is one gain computer with two knees. It generalises today's single-knee <span class="k">gainComputer</span> and keeps A7.</li>
+<li>Range limits for both directions (max cut / max lift) so upward never boosts the noise floor without bound. The gate floor stays below the lower threshold.</li>
+</ul></div>
+</div>
+<script>
+(function () {
+  const W = 1200, H = 360, g = canvas('c', W, H);
+  g.fillStyle = T.bg; g.fillRect(0, 0, W, H);
+  panelFrame(g, 0, 0, W, H, 'Compressor', 'Lead vox · Spread view · own input');
+  const env = programEnv(1600, 9, 'vocal'); const tu = -20, ru = 3, tl = -42, rl = 1.5, kn = 6;
+  const gain = x => { let gc = gainComputer(x, tu, ru, kn); if (x < tl) gc += Math.min((tl - x) * (1 - 1 / rl), 8); return gc; };
+  const ax = 30, aw = 860, axisY = 168, lo = -60, hi = 0, X = d => ax + aw * (d - lo) / (hi - lo);
+  fillRR(g, ax, 30, aw, 276, 2, T.inset);
+  for (let d = -60; d <= 0; d += 6) line(g, X(d), 30, X(d), 306, d % 12 === 0 ? T.gridBar : T.grid);
+  // untouched zone
+  g.fillStyle = 'rgba(255,255,255,0.035)'; g.fillRect(X(tl), 30, X(tu) - X(tl), 276);
+  // histograms
+  const bins = 120, hin = new Float32Array(bins), hout = new Float32Array(bins); let gs = 0;
+  const out = env.map(x => { const gc = gain(x); const a = Math.abs(gc) > Math.abs(gs) ? 0.4 : 0.96; gs = a * gs + (1 - a) * gc; return x + gs; });
+  env.forEach((x, i) => { const w = 0.4 + 0.6 * i / env.length; if (x > lo) hin[Math.min(bins - 1, Math.floor((x - lo) * 2))] += w; if (out[i] > lo) hout[Math.min(bins - 1, Math.floor((out[i] - lo) * 2))] += w; });
+  const sm = a => a.map((v, i) => (a[i - 1] || 0) * 0.25 + v * 0.5 + (a[i + 1] || 0) * 0.25); const HI = sm(hin), HO = sm(hout); const mx = Math.max(...HI, ...HO);
+  for (let i = 0; i < bins; i++) { const x = X(lo + i / 2); const hI = HI[i] / mx * 120, hO = HO[i] / mx * 120; g.fillStyle = rgba(T.text2, 0.55); g.fillRect(x, axisY - hI, aw / bins - 0.6, hI); g.fillStyle = rgba(T.out, 0.85); g.fillRect(x, axisY + 1, aw / bins - 0.6, hO); }
+  line(g, ax, axisY, ax + aw, axisY, T.gridBar);
+  // percentiles
+  const pct = (h, p) => { const tot = h.reduce((a, b) => a + b, 0); let s = 0; for (let i = 0; i < bins; i++) { s += h[i]; if (s >= tot * p) return lo + i / 2; } return 0; };
+  for (const [h, sgn, c] of [[hin, -1, T.text2], [hout, 1, T.out]]) { const a = pct(h, 0.1), b = pct(h, 0.9); const y = axisY + sgn * 132; line(g, X(a), y, X(b), y, c, 1); line(g, X(a), y - 4, X(a), y + 4, c); line(g, X(b), y - 4, X(b), y + 4, c); text(g, `${sgn < 0 ? 'in' : 'out'} 10–90 %: ${(b - a).toFixed(1)} dB`, X(a) - 6, y, c, 9, 'right', 500, true); }
+  // gain curve (0 at axis, 1 dB = 4 px)
+  const Gy = d => axisY - d * 4;
+  g.lineWidth = 2.2; for (let i = 0; i < 300; i++) { const x0 = lo + (hi - lo) * i / 300, x1 = lo + (hi - lo) * (i + 1) / 300; const g0 = gain(x0), g1 = gain(x1); g.strokeStyle = (g0 + g1) / 2 < -0.05 ? T.gr : (g0 + g1) / 2 > 0.05 ? T.up : T.text; g.beginPath(); g.moveTo(X(x0), Gy(g0)); g.lineTo(X(x1), Gy(g1)); g.stroke(); }
+  for (const [t, c] of [[tu, T.gr], [tl, T.up]]) { line(g, X(t), 34, X(t), 302, c, 1, [5, 3]); g.fillStyle = c; g.beginPath(); g.arc(X(t), Gy(gain(t)), 5.5, 0, 7); g.fill(); g.strokeStyle = '#111'; g.lineWidth = 1.5; g.stroke(); }
+  text(g, 'down 3:1 @ −20', X(tu) + 6, 42, T.gr, 9.5, 'left', 600, true); text(g, 'up 1:1.5 @ −42', X(tl) - 6, 42, T.up, 9.5, 'right', 600, true);
+  // live marker
+  const now = env[1540]; line(g, X(now), axisY - 8, X(now), axisY + 8, T.accent, 3);
+  for (let d = -60; d <= 0; d += 12) text(g, String(d), X(d) + 2, 296, T.dim, 8.5); text(g, 'dB in / out', ax + aw - 4, 296, T.dim, 8.5, 'right');
+  for (const d of [-12, -6, 6]) text(g, (d > 0 ? '+' : '') + d, ax + 4, Gy(d), d < 0 ? T.gr : T.up, 8.5);
+  // barcode
+  const by = 316, bh = 22; fillRR(g, ax, by, aw, bh, 2, T.inset); const cols = 430; for (let c = 0; c < cols; c++) { const i = Math.floor(c / cols * out.length); const gv = out[i] - env[i]; const u = clamp(Math.abs(gv) / 10, 0, 1); g.fillStyle = rgba(gv < 0 ? T.gr : T.up, 0.08 + 0.9 * u); g.fillRect(ax + c * aw / cols, by + 2, aw / cols, bh - 4); }
+  for (let b = 0; b <= 4; b++) { line(g, ax + b / 4 * aw, by, ax + b / 4 * aw, by + bh, T.gridBar); text(g, String(9 + b), ax + b / 4 * aw + 3, by + bh + 8, T.dim, 8.5); }
+  // numbers column
+  const nx = ax + aw + 16, nw = W - nx - 12; fillRR(g, nx, 30, nw, 276, 2, T.raised);
+  const rows = [['Upper thr', '−20.0 dB', 0.66, T.gr], ['Upper ratio', '3.0 : 1', 0.4, T.gr], ['Lower thr', '−42.0 dB', 0.3, T.up], ['Lower ratio', '1 : 1.5', 0.3, T.up], ['Knee', '6.0 dB', 0.25], ['Attack', '4.0 ms', 0.4], ['Release', 'Auto 90–400', 0.5], ['Range ↓ / ↑', '−18 / +8 dB', 0.7], ['Makeup', 'Auto (LUFS)', 0.5], ['Mix', '100 %', 1]];
+  rows.forEach(([l, v, u, c], i) => { const y = 44 + i * 25; text(g, l, nx + 8, y, T.text2, 9.5); text(g, v, nx + nw - 8, y, T.text, 10, 'right', 500, true); fillRR(g, nx + 8, y + 8, nw - 16, 4, 2, T.inset); fillRR(g, nx + 8, y + 8, (nw - 16) * u, 4, 2, c || T.accent); });
+  fillRR(g, nx, by - 4, nw, 30, 2, T.raised); text(g, 'crest 14.1 → 9.6 dB', nx + 8, by + 5, T.text, 10, 'left', 500, true); text(g, 'LRA 7.8 → 4.9 LU', nx + 8, by + 18, T.text2, 9.5, 'left', 400, true);
+  marker(g, X(-16) + 10, axisY - 105, 1); marker(g, X(-12), axisY + 100, 2); marker(g, X(-8), Gy(gain(-8)) - 14, 3); marker(g, X(-31), 58, 4); marker(g, X(now) + 12, axisY - 16, 5); marker(g, ax + 14, by + 11, 6); marker(g, nx + nw - 4, 34, 7); marker(g, nx + nw - 6, by + 11, 8);
+})();
+</script>

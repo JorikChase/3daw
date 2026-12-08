@@ -835,6 +835,7 @@ pub const View = struct {
         for (&v.bottom_h) |*b| if (b.*) |x| if (x > most) {
             b.* = most;
         };
+        av.fitFloats(v); // preset floats sized for a bigger window (polish-2)
     }
 
     /// Queue an input event (OS or MCP). File-drop paths are copied.
