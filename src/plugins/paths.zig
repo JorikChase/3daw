@@ -34,8 +34,28 @@ pub fn helperExe(buf: []u8) ?[:0]const u8 {
     return find(buf, "TDAW_PLUGHOST", opts.plughost, helper_name);
 }
 
-/// ~/Library/Application Support/3DAW/plugins.json
-pub fn defaultCachePath(buf: []u8) ?[]const u8 {
+const Passwd = extern struct { name: ?[*:0]u8, passwd: ?[*:0]u8, uid: u32, gid: u32, change: c_long, class: ?[*:0]u8, gecos: ?[*:0]u8, dir: ?[*:0]u8, shell: ?[*:0]u8, expire: c_long };
+extern "c" fn getpwuid(uid: u32) ?*Passwd;
+extern "c" fn getuid() u32;
+
+/// The user's real home folder from the user database, NOT $HOME: test runs and screenshot
+/// scripts start the app with HOME=<scratch>, and the plugin cache must still be the machine's.
+pub fn realHome(buf: []u8) ?[]const u8 {
+    if (getpwuid(getuid())) |pw| if (pw.dir) |d| return std.fmt.bufPrint(buf, "{s}", .{std.mem.span(d)}) catch null;
     const home = sys.getenv("HOME") orelse return null;
-    return std.fmt.bufPrint(buf, "{s}/Library/Application Support/3DAW/plugins.json", .{std.mem.span(home)}) catch null;
+    return std.fmt.bufPrint(buf, "{s}", .{std.mem.span(home)}) catch null;
+}
+
+/// Machine-wide scan cache + blocklist: TDAW_PLUGIN_CACHE (a file path; tests and e2e point it at
+/// a temp dir), else <real home>/Library/Caches/3DAW/plugins/catalog.json. Shared by every
+/// prefs folder and every HOME override, so a fresh-prefs run never rescans (and never reopens
+/// a plugin that shows a dialog).
+pub fn defaultCachePath(buf: []u8) ?[]const u8 {
+    if (sys.getenv("TDAW_PLUGIN_CACHE")) |e| {
+        const s = std.mem.span(e);
+        if (s.len > 0) return std.fmt.bufPrint(buf, "{s}", .{s}) catch null;
+    }
+    var hb: [1024]u8 = undefined;
+    const home = realHome(&hb) orelse return null;
+    return std.fmt.bufPrint(buf, "{s}/Library/Caches/3DAW/plugins/catalog.json", .{home}) catch null;
 }

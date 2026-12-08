@@ -200,7 +200,8 @@ pub const Inst = struct {
             const fmt = if (info.format == .vst3) FORMAT_VST3 else FORMAT_AU;
             const n = a.tdaw_scan(h, fmt, @ptrCast(&pz), &descs, descs.len);
             if (n <= 0) return error.NotFound;
-            var pick: ?usize = if (info.format == .au) 0 else null;
+            // AU, or a VST3 listed from Info.plist only ("bundle:<id>", quiet scan): the first class
+            var pick: ?usize = if (info.format == .au or std.mem.startsWith(u8, info.uid, "bundle:")) 0 else null;
             for (descs[0..@intCast(n)], 0..) |*d, i| if (std.mem.eql(u8, zstr(&d.format_uid), info.uid)) {
                 pick = i;
             };

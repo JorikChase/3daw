@@ -1,8 +1,17 @@
-//! Plugin scanner (R5 §2.5, SPEC §8): every plugin is opened in a `3daw-plughost --scan` child
-//! process, never in the app. A child that crashes or hangs (timeout) blocklists the item it was
-//! on, and the scan continues in a fresh child with the rest. Results are cached as JSON
-//! (default ~/Library/Application Support/3DAW/plugins.json); unchanged bundles (same mtime)
-//! are not reopened.
+//! Plugin scanner (R5 §2.5, SPEC §8). Quiet by design (2026-12-08, after Melodyne popped a modal
+//! dialog per scan child):
+//!   1. Metadata first, nothing instantiated: VST3 `moduleinfo.json`; AU from the system registry
+//!      (AudioComponentFindNext, in the helper child); CLAP descriptors (entry point only).
+//!      Only a VST3 without moduleinfo.json is probed by instantiating it, in a
+//!      `3daw-plughost --scan` child, never in the app; plugins on `meta.no_instantiate`
+//!      (Melodyne & co.) are never probed: they are listed from Info.plist and instantiated
+//!      when the user adds them.
+//!   2. The cache + blocklist is machine-wide (`paths.defaultCachePath`:
+//!      <real home>/Library/Caches/3DAW/plugins/catalog.json, or TDAW_PLUGIN_CACHE), keyed by
+//!      bundle path + mtime + size (`meta.bundleKey`), so fresh prefs / HOME overrides reuse it.
+//!   3. A child that opens a window (a dialog; polled every 250 ms) or hangs until the timeout is
+//!      killed, and that bundle is blocklisted permanently until it changes. A crash blocklists
+//!      too (retried with `retry_blocked`).
 //!
 //! Child protocol (fd 3, one line each): `B\t<i>` begin item i · `I\t<json Info>` one plugin ·
 //! `E\t<i>\t<msg>` item failed cleanly · `A\t<au identifier>` (--list-au). Items arrive on stdin
@@ -11,16 +20,21 @@ const std = @import("std");
 const T = @import("types.zig");
 const sys = @import("sys.zig");
 const paths = @import("paths.zig");
+const meta = @import("meta.zig");
 
 pub const Blocked = struct {
     format: T.Format,
     path: []const u8,
     reason: []const u8,
     mtime: i64 = 0,
+    size: u64 = 0,
+    /// Showed a dialog or hung: never reopened (not even with `retry_blocked`) until the bundle
+    /// changes (path + mtime + size).
+    permanent: bool = false,
 };
 
 const CacheFile = struct {
-    version: u32 = 1,
+    version: u32 = 2,
     plugins: []const T.Info = &.{},
     blocked: []const Blocked = &.{},
 };
@@ -40,6 +54,7 @@ pub const Catalog = struct {
         const a = c.arena.allocator();
         const bytes = sys.readFile(a, path) orelse return c;
         const parsed = std.json.parseFromSliceLeaky(CacheFile, a, bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return c;
+        if (parsed.version < 2) return c; // v1 had no size key: rescan
         c.plugins.appendSlice(a, parsed.plugins) catch {};
         c.blocked.appendSlice(a, parsed.blocked) catch {};
         return c;
@@ -61,20 +76,20 @@ pub const Catalog = struct {
         return null;
     }
 
-    fn hasPath(c: *const Catalog, format: T.Format, path: []const u8, mtime: i64) bool {
-        for (c.plugins.items) |p| if (p.format == format and p.mtime == mtime and std.mem.eql(u8, p.path, path)) return true;
+    fn hasPath(c: *const Catalog, format: T.Format, path: []const u8, key: meta.Key) bool {
+        for (c.plugins.items) |p| if (p.format == format and p.mtime == key.mtime and p.size == key.size and std.mem.eql(u8, p.path, path)) return true;
         return false;
     }
-    fn blockedAt(c: *const Catalog, format: T.Format, path: []const u8, mtime: i64) bool {
-        for (c.blocked.items) |b| if (b.format == format and b.mtime == mtime and std.mem.eql(u8, b.path, path)) return true;
-        return false;
+    pub fn blockedAt(c: *const Catalog, format: T.Format, path: []const u8, key: meta.Key) ?Blocked {
+        for (c.blocked.items) |b| if (b.format == format and b.mtime == key.mtime and b.size == key.size and std.mem.eql(u8, b.path, path)) return b;
+        return null;
     }
 };
 
 pub const Extra = struct { format: T.Format, path: []const u8 };
 
 pub const Options = struct {
-    /// Cache file; null = ~/Library/Application Support/3DAW/plugins.json. "" = don't persist.
+    /// Cache file; null = paths.defaultCachePath (machine-wide). "" = don't persist.
     cache_path: ?[]const u8 = null,
     /// Folders to search per format (null = the standard macOS locations).
     vst3_dirs: ?[]const []const u8 = null,
@@ -87,8 +102,11 @@ pub const Options = struct {
     extra: []const Extra = &.{},
     /// Per-item timeout; a hung plugin is killed and blocklisted.
     timeout_ms: u32 = 30_000,
-    /// Re-open blocklisted items whose bundle did not change.
+    /// Re-open blocklisted items whose bundle did not change (not the permanent ones: dialogs, hangs).
     retry_blocked: bool = false,
+    /// Kill a scan child as soon as it shows a window (a plugin dialog) instead of waiting for the
+    /// timeout.
+    dialog_check: bool = true,
     /// Re-open everything, ignoring the cache.
     full: bool = false,
 };
@@ -96,7 +114,7 @@ pub const Options = struct {
 pub const standard_vst3 = [_][]const u8{ "/Library/Audio/Plug-Ins/VST3", "~/Library/Audio/Plug-Ins/VST3" };
 pub const standard_clap = [_][]const u8{ "/Library/Audio/Plug-Ins/CLAP", "~/Library/Audio/Plug-Ins/CLAP" };
 
-const Item = struct { format: T.Format, path: []const u8, mtime: i64 };
+const Item = struct { format: T.Format, path: []const u8, key: meta.Key };
 
 pub const Scanner = struct {
     /// Scans (crash-safe, in child processes) and returns the updated catalog, also written to
@@ -113,46 +131,54 @@ pub const Scanner = struct {
         var hb: [2048]u8 = undefined;
         const helper = paths.helperExe(&hb) orelse return error.HelperMissing;
 
-        // 1. collect items
+        // 1. collect items (bundles + extras); AUs come from the registry, nothing to probe
         var items: std.ArrayList(Item) = .empty;
         for (o.vst3_dirs orelse &standard_vst3) |d| try walk(a, d, ".vst3", .vst3, &items);
         for (o.clap_dirs orelse &standard_clap) |d| try walk(a, d, ".clap", .clap, &items);
+        for (o.extra) |x| try items.append(a, .{ .format = x.format, .path = try a.dupe(u8, x.path), .key = meta.bundleKey(x.path) });
         if (o.au) {
-            var ids: std.ArrayList([]const u8) = .empty;
-            listAu(a, helper, o.timeout_ms, &ids) catch |e| std.log.scoped(.plugins).warn("AU listing failed: {s}", .{@errorName(e)});
-            for (ids.items) |id| {
+            var aus: std.ArrayList(T.Info) = .empty;
+            listAu(a, helper, o.timeout_ms, &aus) catch |e| std.log.scoped(.plugins).warn("AU listing failed: {s}", .{@errorName(e)});
+            for (aus.items) |info| {
                 if (o.au_filter) |f| {
-                    var ub: [64]u8 = undefined;
-                    const uid = auUid(id, &ub);
                     const keep = for (f) |x| {
-                        if (std.mem.eql(u8, x, uid) or std.mem.eql(u8, x, id)) break true;
+                        if (std.mem.eql(u8, x, info.uid) or std.mem.eql(u8, x, info.path)) break true;
                     } else false;
                     if (!keep) continue;
                 }
-                try items.append(a, .{ .format = .au, .path = id, .mtime = 0 });
+                try cat.plugins.append(a, info);
             }
         }
-        for (o.extra) |x| try items.append(a, .{ .format = x.format, .path = try a.dupe(u8, x.path), .mtime = sys.mtime(x.path) });
 
-        // 2. keep what the cache already knows, queue the rest
+        // 2. cache hits, blocklist, then metadata; only what is left gets probed
         var todo: std.ArrayList(Item) = .empty;
         for (items.items) |it| {
-            if (old.hasPath(it.format, it.path, it.mtime)) {
+            if (old.hasPath(it.format, it.path, it.key)) {
                 for (old.plugins.items) |p| if (p.format == it.format and std.mem.eql(u8, p.path, it.path))
                     try cat.plugins.append(a, try dupeInfo(a, p));
                 continue;
             }
-            if (!o.retry_blocked and old.blockedAt(it.format, it.path, it.mtime)) {
-                for (old.blocked.items) |b| if (b.format == it.format and std.mem.eql(u8, b.path, it.path))
-                    try cat.blocked.append(a, .{ .format = b.format, .path = try a.dupe(u8, b.path), .reason = try a.dupe(u8, b.reason), .mtime = b.mtime });
+            if (old.blockedAt(it.format, it.path, it.key)) |b| if (b.permanent or !o.retry_blocked) {
+                try cat.blocked.append(a, .{ .format = b.format, .path = try a.dupe(u8, b.path), .reason = try a.dupe(u8, b.reason), .mtime = b.mtime, .size = b.size, .permanent = b.permanent });
                 continue;
+            };
+            if (it.format == .vst3) {
+                if (meta.vst3ModuleInfo(a, it.path, it.key)) |infos| {
+                    try cat.plugins.appendSlice(a, infos);
+                    continue;
+                }
+                const pl = meta.plist(a, it.path);
+                if (meta.noInstantiate(if (pl) |x| x.id else "", it.path)) |rule| {
+                    try cat.plugins.append(a, meta.plistInfo(a, .vst3, it.path, it.key, rule.vendor));
+                    continue;
+                }
             }
             try todo.append(a, it);
         }
 
         // 3. scan in children; restart after each crash
         var next: usize = 0;
-        while (next < todo.items.len) next = try runChild(&cat, helper, todo.items, next, o.timeout_ms);
+        while (next < todo.items.len) next = try runChild(&cat, helper, todo.items, next, o.timeout_ms, o.dialog_check);
 
         if (cache_path.len > 0) cat.save(cache_path) catch |e| std.log.scoped(.plugins).warn("plugin cache not saved: {s}", .{@errorName(e)});
         return cat;
@@ -197,7 +223,7 @@ fn walk(a: std.mem.Allocator, dir_in: []const u8, ext: []const u8, format: T.For
         if (name.len == 0 or name[0] == '.') continue;
         const full = try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, name });
         if (std.mem.endsWith(u8, name, ext)) {
-            try out.append(a, .{ .format = format, .path = full, .mtime = sys.mtime(full) });
+            try out.append(a, .{ .format = format, .path = full, .key = meta.bundleKey(full) });
         } else if (ent.d_type == sys.DT_DIR) {
             try walk(a, full, ext, format, out);
         }
@@ -242,8 +268,10 @@ const Child = struct {
         return .{ .pid = pid, .out_fd = out_p[0] };
     }
 
-    /// Next line (without '\n'), null at EOF, error.Timeout after `ms` of silence.
-    fn line(c: *Child, buf: *std.ArrayList(u8), a: std.mem.Allocator, pending: *std.ArrayList(u8), ms: u32) !?[]const u8 {
+    /// Next line (without '\n'), null at EOF, error.Timeout after `ms` of silence, error.Dialog
+    /// as soon as the child shows a window (`dialog_check`).
+    fn line(c: *Child, buf: *std.ArrayList(u8), a: std.mem.Allocator, pending: *std.ArrayList(u8), ms: u32, dialog_check: bool) !?[]const u8 {
+        var waited: u32 = 0;
         while (true) {
             if (std.mem.indexOfScalar(u8, pending.items, '\n')) |i| {
                 buf.clearRetainingCapacity();
@@ -252,7 +280,14 @@ const Child = struct {
                 return buf.items;
             }
             var pfd = [1]sys.pollfd{.{ .fd = c.out_fd, .events = sys.POLLIN, .revents = 0 }};
-            if (sys.poll(&pfd, 1, @intCast(ms)) <= 0) return error.Timeout;
+            const slice: u32 = @min(250, ms -| waited);
+            if (sys.poll(&pfd, 1, @intCast(slice)) <= 0) {
+                waited += slice;
+                if (dialog_check and meta.hasWindow(c.pid)) return error.Dialog;
+                if (waited >= ms) return error.Timeout;
+                continue;
+            }
+            waited = 0;
             var chunk: [8192]u8 = undefined;
             const n = sys.read(c.out_fd, &chunk, chunk.len);
             if (n <= 0) return null;
@@ -271,17 +306,20 @@ const Child = struct {
 };
 extern "c" fn posix_spawn_file_actions_addopen(fa: *sys.posix_spawn_file_actions_t, fd: c_int, path: [*:0]const u8, oflag: c_int, mode: c_uint) c_int;
 
-fn listAu(a: std.mem.Allocator, helper: [:0]const u8, timeout_ms: u32, out: *std.ArrayList([]const u8)) !void {
+fn listAu(a: std.mem.Allocator, helper: [:0]const u8, timeout_ms: u32, out: *std.ArrayList(T.Info)) !void {
     var c = try Child.spawn(helper, "--list-au", "");
     var buf: std.ArrayList(u8) = .empty;
     var pending: std.ArrayList(u8) = .empty;
     var timed_out = false;
     while (true) {
-        const l = c.line(&buf, a, &pending, timeout_ms) catch {
+        const l = c.line(&buf, a, &pending, timeout_ms, false) catch {
             timed_out = true;
             break;
         } orelse break;
-        if (l.len > 2 and l[0] == 'A') try out.append(a, try a.dupe(u8, l[2..]));
+        if (l.len > 2 and l[0] == 'I') {
+            const info = std.json.parseFromSliceLeaky(T.Info, a, l[2..], .{ .allocate = .alloc_always }) catch continue;
+            try out.append(a, info);
+        }
     }
     const sig = c.finish(timed_out);
     if (timed_out) return error.Timeout;
@@ -289,21 +327,23 @@ fn listAu(a: std.mem.Allocator, helper: [:0]const u8, timeout_ms: u32, out: *std
 }
 
 /// Scans items[start..] in one child. Returns the index to continue from.
-fn runChild(cat: *Catalog, helper: [:0]const u8, items: []const Item, start: usize, timeout_ms: u32) !usize {
+fn runChild(cat: *Catalog, helper: [:0]const u8, items: []const Item, start: usize, timeout_ms: u32, dialog_check: bool) !usize {
     const a = cat.arena.allocator();
     var stdin_data: std.ArrayList(u8) = .empty;
     for (items[start..]) |it| try stdin_data.print(a, "{s}\t{s}\n", .{ @tagName(it.format), it.path });
     var c = Child.spawn(helper, "--scan", stdin_data.items) catch {
-        for (items[start..]) |it| try cat.blocked.append(a, .{ .format = it.format, .path = it.path, .reason = "scanner failed to start", .mtime = it.mtime });
+        for (items[start..]) |it| try cat.blocked.append(a, .{ .format = it.format, .path = it.path, .reason = "scanner failed to start", .mtime = it.key.mtime, .size = it.key.size });
         return items.len;
     };
     var buf: std.ArrayList(u8) = .empty;
     var pending: std.ArrayList(u8) = .empty;
     var current: ?usize = null; // absolute index of the item being scanned
     var timed_out = false;
+    var dialog = false;
     while (true) {
-        const l = c.line(&buf, a, &pending, timeout_ms) catch {
+        const l = c.line(&buf, a, &pending, timeout_ms, dialog_check) catch |e| {
             timed_out = true;
+            dialog = e == error.Dialog;
             break;
         } orelse break;
         if (l.len < 2) continue;
@@ -314,7 +354,10 @@ fn runChild(cat: *Catalog, helper: [:0]const u8, items: []const Item, start: usi
             },
             'I' => {
                 var info = std.json.parseFromSliceLeaky(T.Info, a, l[2..], .{ .allocate = .alloc_always }) catch continue;
-                if (current) |i| info.mtime = items[i].mtime;
+                if (current) |i| {
+                    info.mtime = items[i].key.mtime;
+                    info.size = items[i].key.size;
+                }
                 try cat.plugins.append(a, info);
             },
             'E' => {
@@ -322,7 +365,7 @@ fn runChild(cat: *Catalog, helper: [:0]const u8, items: []const Item, start: usi
                 const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
                 const i = start + (std.fmt.parseInt(usize, rest[0..tab], 10) catch continue);
                 const msg = if (tab < rest.len) rest[tab + 1 ..] else "error";
-                try cat.blocked.append(a, .{ .format = items[i].format, .path = items[i].path, .reason = try a.dupe(u8, msg), .mtime = items[i].mtime });
+                try cat.blocked.append(a, .{ .format = items[i].format, .path = items[i].path, .reason = try a.dupe(u8, msg), .mtime = items[i].key.mtime, .size = items[i].key.size });
             },
             else => {},
         }
@@ -330,16 +373,19 @@ fn runChild(cat: *Catalog, helper: [:0]const u8, items: []const Item, start: usi
     const sig = c.finish(timed_out);
     if (current) |i| {
         if (timed_out or sig != 0) {
-            const reason = if (timed_out)
-                try std.fmt.allocPrint(a, "timed out after {d} ms", .{timeout_ms})
+            const reason = if (dialog)
+                "showed a dialog while being scanned (killed); not reopened until the bundle changes"
+            else if (timed_out)
+                try std.fmt.allocPrint(a, "hung for {d} ms (likely a modal dialog); not reopened until the bundle changes", .{timeout_ms})
             else
                 try std.fmt.allocPrint(a, "crashed the scanner (signal {d})", .{sig});
-            try cat.blocked.append(a, .{ .format = items[i].format, .path = items[i].path, .reason = reason, .mtime = items[i].mtime });
+            std.log.scoped(.plugins).warn("scan: {s}: {s}", .{ items[i].path, reason });
+            try cat.blocked.append(a, .{ .format = items[i].format, .path = items[i].path, .reason = reason, .mtime = items[i].key.mtime, .size = items[i].key.size, .permanent = timed_out });
             return i + 1;
         }
     } else if (timed_out or sig != 0) {
         // died before its first item (helper broken): don't loop forever
-        try cat.blocked.append(a, .{ .format = items[start].format, .path = items[start].path, .reason = "scanner died before scanning", .mtime = items[start].mtime });
+        try cat.blocked.append(a, .{ .format = items[start].format, .path = items[start].path, .reason = "scanner died before scanning", .mtime = items[start].key.mtime, .size = items[start].key.size });
         return start + 1;
     }
     return items.len;
@@ -361,16 +407,16 @@ fn emitInfo(gpa: std.mem.Allocator, fd: c_int, info: T.Info) void {
     emit(fd, "I\t{s}\n", .{js});
 }
 
-/// `3daw-plughost --list-au`
+/// `3daw-plughost --list-au`: every registered AU from the registry, as `I\t<json Info>` lines.
+/// Nothing is instantiated (meta.listAu); it runs in the child anyway so that a broken AU
+/// registration can never take the app down.
 pub fn childListAu(fd: c_int) void {
-    const a = juce.api() orelse return;
-    const h = juce.host() orelse return;
-    const need = a.tdaw_list(h, juce.FORMAT_AU, null, 0);
-    if (need <= 0) return;
-    const buf = std.heap.c_allocator.alloc(u8, @intCast(need)) catch return;
-    _ = a.tdaw_list(h, juce.FORMAT_AU, buf.ptr, need);
-    var it = std.mem.splitScalar(u8, std.mem.sliceTo(buf, 0), '\n');
-    while (it.next()) |id| if (id.len > 0) emit(fd, "A\t{s}\n", .{id});
+    const gpa = std.heap.c_allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var l: std.ArrayList(T.Info) = .empty;
+    meta.listAu(arena.allocator(), &l) catch return;
+    for (l.items) |info| emitInfo(gpa, fd, info);
 }
 
 /// `3daw-plughost --scan`: items on stdin, results on fd 3.
@@ -395,6 +441,9 @@ pub fn childScan(fd: c_int) void {
             const bad: *allowzero volatile u8 = @ptrFromInt(0);
             bad.* = 1; // test hook: simulate a plugin that segfaults while being scanned
         };
+        if (sys.getenv("TDAW_TEST_SCAN_HANG")) |needle| if (std.mem.indexOf(u8, path, std.mem.span(needle)) != null) {
+            while (true) _ = sys.poll(@constCast(&[_]sys.pollfd{}), 0, 1000); // test hook: a modal dialog never returns
+        };
         scanOne(gpa, fd, i, format, path);
     }
 }
@@ -406,11 +455,15 @@ fn scanOne(gpa: std.mem.Allocator, fd: c_int, i: usize, format: T.Format, path: 
     switch (format) {
         .clap => {
             var list: std.ArrayList(T.Info) = .empty;
-            clap.list(arena, path, &list) catch |e| return emit(fd, "E\t{d}\t{s}\n", .{ i, @errorName(e) });
+            clap.list(arena, path, &list, false) catch |e| return emit(fd, "E\t{d}\t{s}\n", .{ i, @errorName(e) });
             if (list.items.len == 0) return emit(fd, "E\t{d}\tno plugins in bundle\n", .{i});
             for (list.items) |info| emitInfo(gpa, fd, info);
         },
         .vst3, .au => {
+            // belt and braces: the parent never sends these, but a hand-made item list might
+            if (format == .vst3) if (meta.noInstantiate(if (meta.plist(arena, path)) |p| p.id else "", path)) |rule| {
+                return emitInfo(gpa, fd, meta.plistInfo(arena, .vst3, path, meta.bundleKey(path), rule.vendor));
+            };
             const a = juce.api() orelse return emit(fd, "E\t{d}\tVST3/AU shim missing\n", .{i});
             const h = juce.host() orelse return emit(fd, "E\t{d}\tVST3/AU shim failed\n", .{i});
             var descs: [32]juce.Desc = undefined;

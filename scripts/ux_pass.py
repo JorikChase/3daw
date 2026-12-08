@@ -3,7 +3,7 @@
 interactive node in `ui_get_tree`, recording what happened. Opt-in, stdlib only.
 
     zig build -Doptimize=ReleaseSafe
-    ./zig-out/bin/3daw --no-audio --port 7599 &
+    ./zig-out/bin/3daw --no-audio --no-plugin-scan --port 7599 &
     python3 scripts/ux_pass.py --url http://127.0.0.1:7599/mcp \
         --als "$HOME/Desktop/sound/fhgj Project/shard.als" --out docs/ux-audit/pass
 
