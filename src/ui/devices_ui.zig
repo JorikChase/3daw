@@ -394,6 +394,8 @@ pub fn emitTool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, r
     var DL = L;
     DL.panel = .{ .x = r.x, .y = r.y - Layout.panel_title_h, .w = r.w, .h = r.h + Layout.panel_title_h };
     const k = &v.lk;
+    v.tool_emit = true;
+    defer v.tool_emit = false;
     _ = k.begin(r, r);
     {
         k.box(.{ .w = .grow, .h = .grow, .bg = v.tok.surface_panel });
@@ -856,7 +858,8 @@ fn fxBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, de
     const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 12 });
     defer v.lk.end();
     // the device's own column, so the parameter grid splits its width, not the whole rack's
-    fxui.body(v, devLayout(v, L, p, dev.id), p, tr, dev, did);
+    // in a D67 tool area the area itself is the panel (not the device's rack column)
+    fxui.body(v, if (v.tool_emit) L else devLayout(v, L, p, dev.id), p, tr, dev, did);
 }
 
 // ------------------------------------------------------------------ M4 stretch: clip warp bar

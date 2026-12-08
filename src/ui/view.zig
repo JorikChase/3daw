@@ -27,6 +27,7 @@ pub const devices = @import("devices_ui.zig");
 pub const eq = @import("eq_ui.zig");
 const fxui = @import("fx_ui.zig");
 const reverb = @import("reverb_ui.zig");
+const tune_ui = @import("tune_ui.zig");
 pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
@@ -162,6 +163,10 @@ pub const Target = union(enum) {
     rv_set: struct { dev: Id, param: u32, value: f32 }, // style segment, toggles
     rv_handle: struct { dev: Id, which: u8 }, // decay-rate / post-EQ handle on the display
     rv_display: Id,
+    // ---- Tune graph editor (tune_ui.zig)
+    tune_btn: struct { dev: Id, op: u8 }, // 0 analyse, 1 learn voicing, 2 default voicing
+    tune_note: struct { dev: Id, note: Id, part: u8 }, // part 0 body, 1 start edge, 2 end edge
+    tune_grid: struct { dev: Id, clip: Id }, // empty graph space (draw a note)
     // M3 (automation_ui.zig)
     auto_toggle: Id, // track: show automation lanes + modulator strip
     auto_record,
@@ -589,6 +594,9 @@ const Drag = union(enum) {
     // ---- Reverb
     rv_knob: struct { dev: Id, param: u32, y0: f32, v0: f32, key: u64 },
     rv_handle: struct { dev: Id, which: u8, rect: Rect, key: u64 },
+    // ---- Tune graph editor
+    tune_note: struct { dev: Id, part: u8, x0: f32, y0: f32, n0: core.project.TuneNote, key: u64 },
+    tune_draw: struct { dev: Id, clip: Id, x0: f32, y0: f32, x: f32 },
     auto_point: struct { point: Id, body: Rect, tick0: Tick, v0: f32, b0: f32, x0: f32, y0: f32, bend: bool },
     route_depth: struct { route: Id, y0: f32, d0: f32, bipolar: bool },
     macro: struct { modulator: Id, x0: f32, v0: f32, w: f32 },
@@ -645,6 +653,13 @@ pub const View = struct {
     response: ?T.ResponseFn = null,
     /// EQ v2: per-band curves and analyzer frames from the app (eq_ui.zig).
     eq_provider: ?T.EqProvider = null,
+    tune_provider: ?T.TuneProvider = null,
+    /// Tune graph editor: the last drawn graph's mapping and the selected note.
+    tune_geo: ?tune_ui.Geo = null,
+    tune_geo_pending: bool = false,
+    tune_sel: ?Id = null,
+    /// True while `devices_ui.emitTool` lays out a device in a D67 tool area.
+    tool_emit: bool = false,
     eq_states: std.AutoHashMapUnmanaged(Id, *eq.State) = .empty,
 
     // viewport (points) and scroll/zoom
@@ -1509,6 +1524,7 @@ pub const View = struct {
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
             .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y, clicks),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
+            .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
@@ -1524,6 +1540,7 @@ pub const View = struct {
         }
         switch (v.drag) {
             .mod_route => automation.pointerUp(v, p, x, y),
+            .tune_draw => tune_ui.pointerUp(v, x, y),
             .plugin_param => |d| v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.param, .value = d.last, .gesture = .end } }),
             .panel_xy => |d| {
                 v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.px, .value = d.last[0], .gesture = .end } });
@@ -1658,6 +1675,7 @@ pub const View = struct {
             .mod_route => {},
             .fx_param => fxui.pointerDrag(v, p, x, y, mods.shift),
             .rv_knob, .rv_handle => reverb.pointerDrag(v, p, x, y, mods.shift),
+            .tune_note, .tune_draw => tune_ui.pointerDrag(v, p, x, y, mods.shift),
             .plugin_param => |*d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
                 const val = std.math.clamp(d.v0 + (x - d.x0) / d.w * k, 0, 1);
@@ -1709,6 +1727,7 @@ pub const View = struct {
                 _ = reverb.wheel(v, p, v.hitTest(x, y), dy, mods.shift);
                 return;
             },
+            .tune_note => if (tune_ui.wheel(v, p, v.hitTest(x, y), dy, mods.shift)) return,
             .panel_param => |pp| if (pp.kind == .knob or pp.kind == .slider) {
                 const cur = panels.paramValue(v.plugin_params, pp.dev, pp.param) orelse return;
                 const nv = std.math.clamp(cur - dy * (if (mods.shift) @as(f32, 0.001) else 0.005), 0, 1);
@@ -1760,7 +1779,7 @@ pub const View = struct {
             .g => mixer.groupKey(v, p, mods),
             .tab => if (mods.shift and !mods.cmd) v.toggleBottom() else if (!mods.cmd) states.focusNext(v), // Shift+Tab: collapse / restore the bottom area; Tab: next control
             .delete, .backspace => {
-                if (automation.deleteSelected(v, p)) {} else if (v.sel_shape != null and v.sel_point != null) {
+                if (automation.deleteSelected(v, p)) {} else if (tune_ui.deleteSelected(v, p)) {} else if (v.sel_shape != null and v.sel_point != null) {
                     shaper.deleteSelectedPoint(v, p);
                 } else if (v.sel_clip) |id| {
                     v.edit(.{ .remove_clip = .{ .clip = id } }, 0);

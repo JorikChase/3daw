@@ -86,6 +86,12 @@ const name_overrides = .{
     .{ "move_gain_point", "gain_point_move" },
     .{ "remove_gain_point", "gain_point_remove" },
     .{ "clear_gain_points", "gain_points_clear" },
+    // ---- Tune graph notes (D82)
+    .{ "add_tune_note", "tune_note_add" },
+    .{ "set_tune_note", "tune_note_set" },
+    .{ "remove_tune_note", "tune_note_remove" },
+    .{ "split_tune_note", "tune_note_split" },
+    .{ "clear_tune_notes", "tune_notes_clear" },
 };
 
 /// M5 MIDI: a slice payload other than a string (batch note commands).

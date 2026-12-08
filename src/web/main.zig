@@ -207,6 +207,7 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
     app.view.shaper_scope = .{ .ctx = &app.core, .read = appcore.Core.shaperScope };
     app.view.palette_provider = .{ .query_scoped = palQuery, .revision = palRevision };
     app.view.eq_provider = app.core.eqc.provider();
+    app.view.tune_provider = app.core.tunec.provider();
     app.view.param_info = app.core.paramInfo();
     app.eng.setMidiInput(&app.midi_ring);
     app.eng.setProjectDir(std.Io.Dir.cwd(), app.folderPath()) catch |e| std.log.warn("recording folder: {t}", .{e});

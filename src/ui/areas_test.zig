@@ -454,3 +454,78 @@ test "polish: on a narrow window the workspace tabs shrink instead of covering t
     try testing.expect(m == .full or m == .shrink);
     try testing.expectEqual(@as(usize, 0), av.shownTabs(&f.v, &shown_b));
 }
+
+test "Tune graph editor (D82/D67): notes as blobs; drag = target, edge = span, double-click = split, scroll = amount, Delete; draw a note; buttons ask the app" {
+    var f = try F.init(testing.allocator, 1);
+    defer f.deinit();
+    f.v.resize(1440, 900, 2);
+    const tr = f.p.tracks.items[0].id;
+    const clip = f.p.tracks.items[0].clips.items[0].id;
+    const dev = (try f.p.apply(f.gpa, .{ .add_device = .{ .track = tr, .kind = .tune } })).created;
+    // two analysed notes: A3 (57.3) for 0.2–0.6 s, C4 (60.1) for 0.7–1.2 s (source frames, 48 kHz)
+    const n1 = (try f.p.apply(f.gpa, .{ .add_tune_note = .{ .device = dev, .clip = clip, .start = 9_600, .end = 28_800, .centre = 57.3 } })).created;
+    _ = try f.p.apply(f.gpa, .{ .add_tune_note = .{ .device = dev, .clip = clip, .start = 33_600, .end = 57_600, .centre = 60.1 } });
+    f.v.sel_track = tr;
+    f.v.sel_device = dev;
+    try f.frame();
+    const t = av.tree(&f.v);
+    _ = try av.apply(&f.v, t.find("main").?, .{ .split = .{ .dir = .vertical, .frac = 0.35, .editor = .tool } });
+    try f.frame();
+    try f.frame();
+    const g = f.v.findNode(.{ .tune_grid = .{ .dev = dev, .clip = clip } }) orelse return error.NoGraph;
+    try testing.expect(g.rect.w > 300 and g.rect.h > 120);
+    const body = f.v.findNode(.{ .device_body = dev }).?.rect;
+    try testing.expect(g.rect.y + g.rect.h <= body.y + body.h + 0.5); // the graph fits its area
+    try testing.expect(g.rect.x + g.rect.w <= body.x + body.w + 0.5);
+    const nn = f.v.findNode(.{ .tune_note = .{ .dev = dev, .note = n1, .part = 0 } }) orelse return error.NoNote;
+    try testing.expect(nn.rect.x >= g.rect.x and nn.rect.x + nn.rect.w <= g.rect.x + g.rect.w + 0.5);
+    const tr0 = &f.p.tracks.items[0];
+    // drag the first note up by two semitones → target 59 (from its key/scale snap, 57)
+    const geo = f.v.tune_geo.?;
+    const st = g.rect.h / (geo.hi - geo.lo);
+    const cx = nn.rect.x + nn.rect.w / 2;
+    const cy = nn.rect.y + nn.rect.h / 2;
+    try f.drag(cx, cy, cx, cy - 2 * st, .{});
+    try testing.expectEqual(@as(f32, 59), tr0.tune_notes.items[0].target);
+    // scroll on it: amount 100 % → 90 %
+    try f.v.inject(.{ .scroll = .{ .x = cx, .y = cy, .dx = 0, .dy = 1 } });
+    try f.frame();
+    try f.v.inject(.{ .scroll = .{ .x = cx, .y = cy, .dx = 0, .dy = 1 } });
+    try f.frame();
+    try testing.expectApproxEqAbs(@as(f32, 0.9), tr0.tune_notes.items[0].amount, 1e-4);
+    // drag its end edge right: the span grows
+    const ne = f.v.findNode(.{ .tune_note = .{ .dev = dev, .note = n1, .part = 2 } }).?;
+    try f.drag(ne.rect.x + 3, ne.rect.y + ne.rect.h / 2, ne.rect.x + 3 + 40, ne.rect.y + ne.rect.h / 2, .{});
+    try testing.expect(tr0.tune_notes.items[0].end > 28_800);
+    // double-click in the middle: split in two
+    const nb = f.v.findNode(.{ .tune_note = .{ .dev = dev, .note = n1, .part = 0 } }).?;
+    const mx = nb.rect.x + nb.rect.w / 2;
+    const my = nb.rect.y + nb.rect.h / 2;
+    try f.v.inject(.{ .pointer_down = .{ .x = mx, .y = my } });
+    try f.v.inject(.{ .pointer_up = .{ .x = mx, .y = my } });
+    try f.v.inject(.{ .pointer_down = .{ .x = mx, .y = my, .clicks = 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = mx, .y = my } });
+    try f.frame();
+    try testing.expectEqual(@as(usize, 3), tr0.tune_notes.items.len);
+    // Delete removes the selected note
+    try f.key(.delete, .{});
+    try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].tune_notes.items.len);
+    // draw a new note in empty space (right part of the graph, low)
+    try f.frame();
+    const g2 = f.v.findNode(.{ .tune_grid = .{ .dev = dev, .clip = clip } }).?;
+    const y_low = g2.rect.y + g2.rect.h - 6;
+    try f.drag(g2.rect.x + g2.rect.w * 0.8, y_low, g2.rect.x + g2.rect.w * 0.95, y_low, .{});
+    try testing.expectEqual(@as(usize, 3), f.p.tracks.items[0].tune_notes.items.len);
+    // the buttons become app requests
+    const ab = f.v.findNode(.{ .tune_btn = .{ .dev = dev, .op = 0 } }) orelse return error.NoButton;
+    try f.v.inject(.{ .pointer_down = .{ .x = ab.rect.x + 4, .y = ab.rect.y + 4 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = ab.rect.x + 4, .y = ab.rect.y + 4 } });
+    const reqs = f.v.update(&f.p, .{}, .{});
+    var asked = false;
+    for (reqs) |r| switch (r) {
+        .tune_analyse => |a| asked = a.device == dev,
+        else => {},
+    };
+    try testing.expect(asked);
+    try testing.expectEqual(@as(u32, 0), f.v.lk.duplicates);
+}
