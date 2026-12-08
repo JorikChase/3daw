@@ -43,6 +43,7 @@ pub const ctx_menu = @import("ctx_menu.zig");
 /// R20 Edit + Mix (edit modes, clip gain line, clip list …) and R19 Patterns + Playlist.
 pub const edit_ui = @import("edit_ui.zig");
 pub const pattern_ui = @import("pattern_ui.zig");
+pub const session_ui = @import("session_ui.zig");
 pub const autoedit = @import("autoedit_ui.zig");
 pub const aero = @import("aero_ui.zig");
 
@@ -244,6 +245,13 @@ pub const Target = union(enum) {
     info_body,
     session_slot: u16,
     tool_pick: u16,
+    // D75 Session view (session_ui.zig): slots and their launch buttons (track index << 16 |
+    // scene index), track stop buttons (track index), scene launchers (scene index), controls
+    sess_slot: u32,
+    sess_launch: u32,
+    sess_stop: u16,
+    sess_scene: u16,
+    sess_ctl: u8,
     // D81 context menu (ctx_menu.zig)
     ctx_item: u8,
     ctx_backdrop,
@@ -592,6 +600,9 @@ const Drag = union(enum) {
     orb_morph,
     overview_seek,
     pattern_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
+    /// D75: a session clip pressed (`held`: its launch button, released on pointer up) or
+    /// dragged to another slot.
+    sess_clip: struct { clip: Id, x0: f32, y0: f32, held: bool, dragging: bool = false, copy: bool = false },
     clip_list_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
     clip_gain: struct { clip: Id, y0: f32, db0: f32, h: f32 },
     gain_point: struct { point: Id },
@@ -756,6 +767,8 @@ pub const View = struct {
     clip_gain_line: ?bool = null,
     /// D31 automation editing: tool, point selection, clipboard, follow clips, picker.
     ae: autoedit.State = .{},
+    /// D75 Session view.
+    sess: session_ui.State = .{},
 
     pub const max_instances = 400_000;
     pub const max_plot = 1 << 18;
@@ -1337,6 +1350,10 @@ pub const View = struct {
             .step_cell, .pattern_row => return pattern_ui.pointerDown(v, p, target, x, y, clicks), // R19
             else => {},
         }
+        if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
+        switch (target) {
+            else => {},
+        }
         if (automation.intercept(v, L, p, target, x, y, mods)) return;
         if (takes.intercept(v, L, p, target, x, mods)) return;
         if (piano.intercept(v, L, p, target, x, y, mods, clicks)) return;
@@ -1469,6 +1486,7 @@ pub const View = struct {
             .area_corner, .float_move, .area_split, .area_tear => av.pointerUp(v, x, y),
             .browser_item => editors.pointerUp(v, L, p, x, y),
             .pattern_drag => pattern_ui.pointerUp(v, L, p, x, y),
+            .sess_clip => session_ui.pointerUp(v, p, x, y, mods),
             .clip_list_drag => edit_ui.pointerUp(v, L, p, x, y),
             // R20 Shuffle: trims move the later clips, moves butt against a neighbour
             .trim_r => |d| edit_ui.rippleTrim(v, p, d.clip, d.start0 + d.len0, d.start0 + d.last),
@@ -1614,6 +1632,7 @@ pub const View = struct {
             .band, .eq_ctl, .eq_cfg => eq.pointerDrag(v, L, p, x, y, mods),
             .area_split, .area_corner, .area_tear, .float_move => av.pointerDrag(v, x, y),
             .pattern_drag => pattern_ui.pointerDrag(v, x, y),
+            .sess_clip => session_ui.pointerDrag(v, x, y),
             .clip_gain, .gain_point, .clip_list_drag => edit_ui.pointerDrag(v, L, p, x, y, mods),
             .mix_fader => editors.mixDrag(v, y, mods),
             .ae_draw, .ae_box, .ae_group, .ae_stretch => autoedit.pointerDrag(v, L, p, x, y, mods),
@@ -1660,6 +1679,7 @@ pub const View = struct {
 
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
         if (av.keyDown(v, key, mods)) return; // workspace keymap (⌥0–⌥8, show/hide, view swaps)
+        if (session_ui.keyDown(v, p, key, mods)) return; // D75: ⏎ launch, ⌫ delete, ⌘D scene
         if (autoedit.keyDown(v, p, key, mods)) return; // D31: ⌘C/⌘V, Delete, B draw, S shape
         if (piano.keyDown(v, p, key, mods)) return;
         if (zoom.keyDown(v, p, key, mods)) return;

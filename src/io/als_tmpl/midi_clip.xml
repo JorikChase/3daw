@@ -15,8 +15,8 @@
 	<Name Value="{{NAME}}" />
 	<Annotation Value="" />
 	<Color Value="{{COLOR}}" />
-	<LaunchMode Value="0" />
-	<LaunchQuantisation Value="0" />
+	<LaunchMode Value="{{LAUNCH_MODE=0}}" />
+	<LaunchQuantisation Value="{{LAUNCH_QUANT=0}}" />
 	<TimeSignature>
 		<TimeSignatures>
 			<RemoteableTimeSignature Id="0">
@@ -37,7 +37,7 @@
 		<AnchorTime Value="0" />
 		<OtherTime Value="0" />
 	</TimeSelection>
-	<Legato Value="false" />
+	<Legato Value="{{LEGATO=false}}" />
 	<Ram Value="false" />
 	<GrooveSettings>
 		<GrooveId Value="-1" />
@@ -45,16 +45,16 @@
 	<Disabled Value="{{DISABLED}}" />
 	<VelocityAmount Value="0" />
 	<FollowAction>
-		<FollowTime Value="4" />
-		<IsLinked Value="true" />
-		<LoopIterations Value="1" />
-		<FollowActionA Value="4" />
-		<FollowActionB Value="0" />
-		<FollowChanceA Value="100" />
-		<FollowChanceB Value="0" />
-		<JumpIndexA Value="1" />
-		<JumpIndexB Value="1" />
-		<FollowActionEnabled Value="false" />
+		<FollowTime Value="{{FOLLOW_TIME=4}}" />
+		<IsLinked Value="{{FOLLOW_LINKED=true}}" />
+		<LoopIterations Value="{{FOLLOW_COUNT=1}}" />
+		<FollowActionA Value="{{FOLLOW_A=4}}" />
+		<FollowActionB Value="{{FOLLOW_B=0}}" />
+		<FollowChanceA Value="{{CHANCE_A=100}}" />
+		<FollowChanceB Value="{{CHANCE_B=0}}" />
+		<JumpIndexA Value="{{JUMP_A=1}}" />
+		<JumpIndexB Value="{{JUMP_B=1}}" />
+		<FollowActionEnabled Value="{{FOLLOW_ON=false}}" />
 	</FollowAction>
 	<Grid>
 		<FixedNumerator Value="1" />

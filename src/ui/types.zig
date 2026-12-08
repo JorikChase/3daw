@@ -6,6 +6,31 @@ const core = @import("core");
 pub const Meter = struct {
     /// Linear peak per channel, 0..1+ (values above 1 show as clipping).
     peak: [2]f32 = .{ 0, 0 },
+    /// D75: the track's session state.
+    sess: SessView = .{},
+};
+
+/// D75: one track's session state as the engine last reported it.
+pub const SessView = struct {
+    /// Playing session clip (0 = none), queued clip (0 = none) or a queued stop.
+    clip: core.Id = 0,
+    queued: core.Id = 0,
+    queued_stop: bool = false,
+    /// Loop position of the playing clip, 0..1.
+    phase: f32 = 0,
+    /// The track follows the session (not the arrangement).
+    on: bool = false,
+};
+
+/// D75: Session view actions (transport, not undo steps).
+pub const SessionReq = union(enum) {
+    launch: struct { clip: core.Id, release: bool = false },
+    stop_track: core.Id,
+    scene: core.Id,
+    stop_all,
+    back_to_arrangement,
+    capture: bool,
+    slot_record: struct { track: core.Id, scene: core.Id },
 };
 
 pub const Status = struct {
@@ -40,6 +65,10 @@ pub const Status = struct {
     reverb: []const ReverbView = &.{},
     /// D79: display data of each analysis device (scope, correlation, spectrum, loudness, width).
     analysis: []const AnalysisView = &.{},
+    /// D75: session → arrangement capture on; the slot being recorded into (0 = none).
+    session_capture: bool = false,
+    slot_rec_track: core.Id = 0,
+    slot_rec_scene: core.Id = 0,
 };
 
 // ---- D79 analysis devices: what the panels draw, computed by the app (dsp.analysis.analyze)
@@ -142,6 +171,8 @@ pub const Request = union(enum) {
     /// M5 MIDI: play (`on`) / release a note on a track's instrument now (piano-roll audition).
     audition: struct { track: core.Id, key: u8, velocity: f32 = 0.8, on: bool },
     transport: Transport,
+    /// D75: Session view launching (the app forwards it to the engine).
+    session: SessionReq,
     undo,
     redo,
     /// Files dropped on the window (or injected). `paths` stay valid until the next frame.

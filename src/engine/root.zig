@@ -14,6 +14,12 @@ pub const Config = engine.Config;
 pub const TransportCmd = engine.TransportCmd;
 pub const Status = engine.Status;
 pub const TrackMeter = engine.TrackMeter;
+/// D75 Session view
+pub const SessionCmd = engine.SessionCmd;
+pub const SessEvent = engine.SessEvent;
+pub const SessMeter = engine.SessMeter;
+pub const Timed = engine.Timed;
+pub const max_tracks = engine.max_tracks;
 pub const Range = engine.Range;
 pub const RenderStats = engine.RenderStats;
 pub const Take = engine.Take;

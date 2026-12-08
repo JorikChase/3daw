@@ -20,6 +20,8 @@
 //! Version 6 (D69, A54) adds linked clips (`link` on clips, the `sources` pool), playlists / take
 //! lanes (`Track.playlists`, `show_lanes`, `lane` on clips) and clip gain envelopes
 //! (`Track.gain_points`); older files load with no links, no playlists, no envelopes.
+//! Version 7 (D75 Session view) adds scenes, the global launch quantisation and `launch` on clips
+//! (a session clip is a clip whose `lane` is a scene id); older files load with no scenes.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -27,7 +29,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 6;
+pub const format_version: u32 = 7;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -53,6 +55,8 @@ const ClipJ = struct {
     // v6 (D69)
     link: core.Id = P.none,
     lane: core.Id = P.none,
+    // v7 (D75)
+    launch: P.session.Launch = .{},
 };
 /// `Shape` with only its `n` used points (the in-memory array is fixed at 32).
 const ShapeJ = struct {
@@ -152,7 +156,8 @@ const TrackJ = struct {
     show_lanes: bool = false,
     gain_points: []const P.GainPoint = &.{},
 };
-const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none };
+const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none, launch: P.session.Launch = .{} };
+const SceneJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0 };
 const PlaylistJ = struct { id: core.Id, name: []const u8 = "", rating: u8 = 0 };
 const SourceJ = struct {
     id: core.Id,
@@ -177,6 +182,9 @@ const FileJ = struct {
     media: []const MediaJ = &.{},
     tracks: []const TrackJ = &.{},
     sources: []const SourceJ = &.{},
+    // v7 (D75)
+    scenes: []const SceneJ = &.{},
+    launch_quant: P.session.Quant = .bar_1,
 };
 
 /// One device as stored in a project (each kind saves only its own payload).
@@ -297,7 +305,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     const ts = try a.alloc(TrackJ, p.tracks.items.len);
     for (p.tracks.items, ts) |*t, *o| {
         const cs = try a.alloc(ClipJ, t.clips.items.len);
-        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane };
+        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch };
         const ds = try a.alloc(DeviceJ, t.devices.items.len);
         for (t.devices.items, ds) |*d, *od| od.* = deviceJ(d);
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
@@ -308,7 +316,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             break :ms_ mj;
         }, .routes = t.routes.items, .kind = t.kind, .mpe = t.mpe, .midi_in_device = t.midi_in_device.slice(), .midi_in_channel = t.midi_in_channel, .notes = t.notes.items, .midi_clips = mc_: {
             const mj = try a.alloc(MidiClipJ, t.midi_clips.items.len);
-            for (t.midi_clips.items, mj) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane };
+            for (t.midi_clips.items, mj) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane, .launch = c.launch };
             break :mc_ mj;
         }, .warp_markers = t.warp_markers.items, .role = t.role, .parent = t.parent, .sends = sends_: {
             var n: usize = 0;
@@ -328,7 +336,9 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     }
     const ss = try a.alloc(SourceJ, p.sources.items.len);
     for (p.sources.items, ss) |*x, *o| o.* = .{ .id = x.id, .kind = x.kind, .name = x.name.slice(), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp };
-    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss };
+    const sc = try a.alloc(SceneJ, p.scenes.items.len);
+    for (p.scenes.items, sc) |*x, *o| o.* = .{ .id = x.id, .name = x.name.slice(), .color = x.color };
+    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss, .scenes = sc, .launch_quant = p.launch_quant };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
 }
 
@@ -360,7 +370,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         p.tracks.appendAssumeCapacity(nt); // owned by p from here (errdefer frees lists)
         const tp = &p.tracks.items[p.tracks.items.len - 1];
         try tp.clips.ensureTotalCapacity(gpa, t.clips.len);
-        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane });
+        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch });
         try tp.devices.ensureTotalCapacity(gpa, t.devices.len);
         for (t.devices) |d| {
             tp.devices.appendAssumeCapacity(deviceCore(d));
@@ -377,7 +387,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         tp.midi_in_device = core.Name.from(t.midi_in_device);
         tp.midi_in_channel = @min(t.midi_in_channel, 16);
         try tp.midi_clips.ensureTotalCapacity(gpa, t.midi_clips.len);
-        for (t.midi_clips) |c| tp.midi_clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane });
+        for (t.midi_clips) |c| tp.midi_clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane, .launch = c.launch });
         try tp.notes.appendSlice(gpa, t.notes);
         try tp.warp_markers.appendSlice(gpa, t.warp_markers);
         try tp.playlists.ensureTotalCapacity(gpa, t.playlists.len);
@@ -410,13 +420,20 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         p.sources.appendAssumeCapacity(.{ .id = x.id, .kind = x.kind, .name = core.Name.from(x.name), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp });
         max_id = @max(max_id, x.id);
     }
+    try p.scenes.ensureTotalCapacity(gpa, @min(f.scenes.len, P.session.max_scenes));
+    for (f.scenes[0..@min(f.scenes.len, P.session.max_scenes)]) |x| {
+        p.scenes.appendAssumeCapacity(.{ .id = x.id, .name = core.Name.from(x.name), .color = x.color });
+        max_id = @max(max_id, x.id);
+    }
+    p.launch_quant = if (f.launch_quant == .global) .bar_1 else f.launch_quant;
     p.next_id = @max(p.next_id, max_id + 1);
-    // a clip in a playlist that is not on its track plays in the main playlist
+    // a clip in a playlist that is not on its track (nor in a scene) plays in the main playlist;
+    // a second clip in one slot goes to the arrangement too
     for (p.tracks.items) |*t| {
-        for (t.clips.items) |*c| if (c.lane != P.none and !hasPlaylist(t, c.lane)) {
+        for (t.clips.items) |*c| if (c.lane != P.none and !hasPlaylist(t, c.lane) and !P.session.isScene(&p, c.lane)) {
             c.lane = P.none;
         };
-        for (t.midi_clips.items) |*c| if (c.lane != P.none and !hasPlaylist(t, c.lane)) {
+        for (t.midi_clips.items) |*c| if (c.lane != P.none and !hasPlaylist(t, c.lane) and !P.session.isScene(&p, c.lane)) {
             c.lane = P.none;
         };
     }
@@ -781,7 +798,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":7}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":8}"));
 }
 
 test "json round trip" {
@@ -936,4 +953,37 @@ test "json round trip v6: linked clips, sources, playlists, lanes, gain points" 
         try testing.expectEqualSlices(P.Note, x.notes.items, y.notes.items);
     }
     try testing.expectEqual(@as(usize, 4), P.linkCount(&r, a));
+}
+
+test "json round trip v7: scenes, session clips, launch settings" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-a.wav", 48_000, 1, 960_000);
+    const q = core.time.ticks_per_quarter;
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Vox") } })).created;
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Keys"), .kind = .midi } })).created;
+    const s1 = (try p.apply(gpa, .{ .add_scene = .{ .name = core.Name.from("Intro") } })).created;
+    const s2 = (try p.apply(gpa, .{ .add_scene = .{} })).created;
+    _ = try p.apply(gpa, .{ .set_scene = .{ .scene = s2, .color = 0x336699 } });
+    const a = (try p.apply(gpa, .{ .add_session_clip = .{ .track = t1, .scene = s1, .media = 1, .length = 8 * q } })).created;
+    const m = (try p.apply(gpa, .{ .add_session_clip = .{ .track = t2, .scene = s2 } })).created;
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = m, .tick = 0, .length = q, .key = 64 } });
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = m, .launch = .{ .mode = .toggle, .quant = .half, .legato = true, .loop = false, .follow = .{ .on = true, .a = .other, .b = .stop, .chance_a = 70 } } } });
+    _ = try p.apply(gpa, .{ .set_launch_quant = .{ .quant = .bars_2 } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var r = try fromJson(gpa, text);
+    defer r.deinit(gpa);
+    try expectSameProject(&p, &r);
+    try testing.expectEqual(@as(usize, 2), r.scenes.items.len);
+    try testing.expectEqualStrings("Intro", r.scenes.items[0].name.slice());
+    try testing.expectEqual(@as(u32, 0x336699), r.scenes.items[1].color);
+    try testing.expectEqual(P.session.Quant.bars_2, r.launch_quant);
+    try testing.expectEqual(P.session.Slot{ .track = 0, .scene = 0 }, P.session.slotOf(&r, a).?);
+    try testing.expectEqual(P.session.Slot{ .track = 1, .scene = 1 }, P.session.slotOf(&r, m).?);
+    try testing.expectEqual(P.session.launchOf(&p, m).?, P.session.launchOf(&r, m).?);
+    const text2 = try toJson(gpa, &r);
+    defer gpa.free(text2);
+    try testing.expectEqualStrings(text, text2);
 }

@@ -27,6 +27,34 @@ pub const Transport = union(enum) {
     /// Arm/disarm global record (record-armed tracks record while playing).
     record: bool,
     loop: struct { on: bool, start: ?Tick = null, end: ?Tick = null },
+    // ---- D75 Session view
+    /// Press (or release) a session clip's launch button; its launch mode and quantisation apply.
+    clip_launch: struct { clip: core.Id, release: bool = false },
+    /// A track's clip stop button (global quantisation).
+    track_stop: core.Id,
+    /// Launch every clip of a scene (tracks with an empty slot there stop).
+    scene_launch: core.Id,
+    session_stop_all,
+    /// Every track follows the arrangement again.
+    back_to_arrangement,
+    /// Record what the session plays into the arrangement (on/off).
+    session_capture: bool,
+    /// Record into a slot (arms the track); called again on the same slot: stop at the next step.
+    slot_record: struct { track: core.Id, scene: core.Id },
+};
+
+/// D75: one track's session state.
+pub const SessionTrack = struct {
+    track: core.Id,
+    /// Playing session clip (null = none).
+    playing: ?core.Id = null,
+    /// Queued clip launch (null = none); `queued_stop` = a stop is queued.
+    queued: ?core.Id = null,
+    queued_stop: bool = false,
+    /// Loop position 0..1 of the playing clip.
+    phase: f32 = 0,
+    /// The track plays the session (not the arrangement).
+    on_session: bool = false,
 };
 
 /// Timeline range in ticks, `end` exclusive.
@@ -66,6 +94,13 @@ pub const Status = struct {
     build_id: ?[]const u8 = null,
     /// Automation recording armed (null = unknown host).
     auto_record: ?bool = null,
+    /// D75: per-track session state (tracks that play or queue something, or follow the session).
+    session: []const SessionTrack = &.{},
+    /// Some track follows the session: "back to arrangement" would change something.
+    back_to_arrangement: bool = false,
+    /// Session → arrangement capture is on; a slot is recording.
+    session_capture: bool = false,
+    slot_recording: ?struct { track: core.Id, scene: core.Id } = null,
 };
 
 pub const JobStatus = struct {
@@ -655,6 +690,10 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .message = st.message,
                 .build_id = st.build_id,
                 .auto_record = st.auto_record,
+                .session = st.session,
+                .back_to_arrangement = st.back_to_arrangement,
+                .session_capture = st.session_capture,
+                .slot_recording = st.slot_recording,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),

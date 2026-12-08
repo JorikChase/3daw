@@ -35,6 +35,52 @@ pub const clip_palette = [16]u32{
     0x7b7bff, 0xb072ff, 0xe66bd8, 0xff7aa8, 0xb8a07a, 0x8f9aa3, 0xd9d9d9, 0x5c6570,
 };
 
+/// D75: Live's clip launch quantisation (0 Global, 1 None, 2 8 bars … 14 1/32); triplet steps go
+/// to the straight step below them.
+pub fn quantOf(v: i64) core.project.session.Quant {
+    return switch (v) {
+        0 => .global,
+        1 => .none,
+        2 => .bars_8,
+        3 => .bars_4,
+        4 => .bars_2,
+        5 => .bar_1,
+        6, 7 => .half,
+        8, 9 => .quarter,
+        10, 11 => .eighth,
+        12, 13 => .sixteenth,
+        14 => .thirtysecond,
+        else => .global,
+    };
+}
+
+fn launchOf(c: *const ClipX) core.project.session.Launch {
+    const S = core.project.session;
+    const act = struct {
+        fn f(v: i64) S.FollowAct {
+            return if (v >= 0 and v <= 9) @enumFromInt(@as(u8, @intCast(v))) else .none;
+        }
+    }.f;
+    const total = c.chance_a + c.chance_b;
+    return .{
+        .mode = if (c.launch_mode >= 0 and c.launch_mode <= 3) @enumFromInt(@as(u8, @intCast(c.launch_mode))) else .trigger,
+        .quant = quantOf(c.launch_quant),
+        .legato = c.legato,
+        .loop = c.loop_on,
+        .follow = .{
+            .on = c.follow_on,
+            .linked = c.follow_linked,
+            .count = @intCast(std.math.clamp(c.follow_count, 1, 1024)),
+            .time = @max(1, time.quarters(c.follow_time)),
+            .a = act(c.follow_a),
+            .b = act(c.follow_b),
+            .chance_a = if (total > 0) @intFromFloat(@round(std.math.clamp(c.chance_a / total * 100, 0, 100))) else 100,
+            .jump_a = @intCast(std.math.clamp(c.jump_a - 1, 0, 1023)),
+            .jump_b = @intCast(std.math.clamp(c.jump_b - 1, 0, 1023)),
+        },
+    };
+}
+
 pub fn liveColor(index: i64) u32 {
     return clip_palette[@intCast(@mod(index, clip_palette.len))];
 }
@@ -68,6 +114,9 @@ pub const Counts = struct {
     /// Core clips created (a looped Live clip becomes one core clip per loop pass).
     clips_created: usize = 0,
     looped_clips: usize = 0,
+    // D75 Session view
+    session_clips_imported: usize = 0,
+    scenes_imported: usize = 0,
     midi_clips: usize = 0,
     session_clips: usize = 0,
     take_lane_clips: usize = 0,
@@ -449,7 +498,25 @@ const ClipX = struct {
     note_expr: usize = 0,
     /// D69: 0 = the arrangement (main lane), k = take lane k-1 of its track.
     lane: usize = 0,
+    // ---- D75 Session view: the slot (scene index) of a session clip, and its launch settings
+    slot: ?usize = null,
+    launch_mode: i64 = 0,
+    launch_quant: i64 = 0,
+    legato: bool = false,
+    follow_on: bool = false,
+    follow_time: f64 = 4,
+    follow_linked: bool = true,
+    follow_count: i64 = 1,
+    follow_a: i64 = 4,
+    follow_b: i64 = 0,
+    chance_a: f64 = 100,
+    chance_b: f64 = 0,
+    jump_a: i64 = 1,
+    jump_b: i64 = 1,
 };
+
+/// D75: a Live scene.
+const SceneX = struct { name: []const u8 = "", color: i64 = -1 };
 
 /// D69: a Live 12 take lane.
 const LaneX = struct {
@@ -493,6 +560,9 @@ const TrackX = struct {
     // D69: take lanes (`TakeLanes/TakeLanes/TakeLane`) and whether Live showed them
     lanes: std.ArrayList(LaneX) = .empty,
     lanes_folded: bool = true,
+    // D75: session clips (each knows its slot) and the slot being read
+    session: std.ArrayList(ClipX) = .empty,
+    n_slots: usize = 0,
 };
 
 const SetX = struct {
@@ -507,6 +577,9 @@ const SetX = struct {
     main_envs: std.ArrayList(struct { []const u8, usize }) = .empty,
     /// Live's Main (master) track: volume, pan and its device chain.
     main: TrackX = .{ .kind = .other },
+    // D75
+    scenes: std.ArrayList(SceneX) = .empty,
+    global_quant: i64 = 4,
 };
 
 fn eqPath(s: []const []const u8, base: usize, comptime path: []const []const u8) bool {
@@ -614,9 +687,16 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         counts.midi_clips += 1;
                         clip = .{ .time = fnum(t.attr("Time")), .midi = true }; // M5 MIDI
                         clip_depth = L;
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "MainSequencer", "ClipSlotList", "ClipSlot" })) {
+                        tr.n_slots += 1; // D75: slot k = scene k
                     } else if (L == 11 and eqPath(s[0..10], 4, &.{ "DeviceChain", "MainSequencer", "ClipSlotList", "ClipSlot", "ClipSlot", "Value" })) {
                         counts.session_clips += 1;
-                        if (std.mem.eql(u8, t.name, "MidiClip")) counts.midi_clips += 1;
+                        const midi = std.mem.eql(u8, t.name, "MidiClip");
+                        if (midi) counts.midi_clips += 1;
+                        if (midi or std.mem.eql(u8, t.name, "AudioClip")) {
+                            clip = .{ .midi = midi, .slot = tr.n_slots -| 1 };
+                            clip_depth = L;
+                        }
                     } else if (eqPath(s, 4, &.{ "TakeLanes", "TakeLanes", "TakeLane" })) {
                         try tr.lanes.append(ar, .{}); // D69
                     } else if (eqPath(s, 4, &.{ "TakeLanes", "TakeLanes", "TakeLane", "Name" })) {
@@ -634,6 +714,21 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         env_points = 0;
                         env_target = "";
                     }
+                    continue;
+                }
+
+                // D75: scenes and the global launch quantisation
+                if (std.mem.eql(u8, s[2], "Scenes")) {
+                    if (L == 4 and std.mem.eql(u8, t.name, "Scene")) try set.scenes.append(ar, .{});
+                    if (set.scenes.items.len > 0 and L == 5) {
+                        const sc = &set.scenes.items[set.scenes.items.len - 1];
+                        if (std.mem.eql(u8, t.name, "Name")) sc.name = try decode(ar, val orelse "");
+                        if (std.mem.eql(u8, t.name, "Color")) sc.color = inum(val);
+                    }
+                    continue;
+                }
+                if (L == 3 and std.mem.eql(u8, t.name, "GlobalQuantisation")) {
+                    set.global_quant = inum(val);
                     continue;
                 }
 
@@ -693,7 +788,9 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                 if (clip != null and L == clip_depth) {
                     if (track) |*tr| {
                         const c = clip.?;
-                        if (c.lane > 0) try tr.lanes.items[c.lane - 1].clips.append(ar, c) else try tr.clips.append(ar, c);
+                        if (c.slot != null) {
+                            try tr.session.append(ar, c);
+                        } else if (c.lane > 0) try tr.lanes.items[c.lane - 1].clips.append(ar, c) else try tr.clips.append(ar, c);
                     }
                     clip = null;
                     clip_depth = 0;
@@ -759,6 +856,24 @@ fn clipField(ar: std.mem.Allocator, c: *ClipX, s: []const []const u8, d: usize, 
         try c.markers.append(ar, .{ fnum(t.attr("SecTime")), fnum(t.attr("BeatTime")) });
     } else if (eqPath(s, d, &.{ "Envelopes", "Envelopes", "ClipEnvelope" })) {
         counts.clip_envelopes += 1;
+    } else if (eqPath(s, d, &.{"LaunchMode"})) {
+        c.launch_mode = inum(val);
+    } else if (eqPath(s, d, &.{"LaunchQuantisation"})) {
+        c.launch_quant = inum(val);
+    } else if (eqPath(s, d, &.{"Legato"})) {
+        c.legato = isTrue(val);
+    } else if (s.len == d + 2 and std.mem.eql(u8, s[d], "FollowAction")) {
+        const k = s[d + 1];
+        if (std.mem.eql(u8, k, "FollowTime")) c.follow_time = fnum(val);
+        if (std.mem.eql(u8, k, "IsLinked")) c.follow_linked = isTrue(val);
+        if (std.mem.eql(u8, k, "LoopIterations")) c.follow_count = inum(val);
+        if (std.mem.eql(u8, k, "FollowActionA")) c.follow_a = inum(val);
+        if (std.mem.eql(u8, k, "FollowActionB")) c.follow_b = inum(val);
+        if (std.mem.eql(u8, k, "FollowChanceA")) c.chance_a = fnum(val);
+        if (std.mem.eql(u8, k, "FollowChanceB")) c.chance_b = fnum(val);
+        if (std.mem.eql(u8, k, "JumpIndexA")) c.jump_a = inum(val);
+        if (std.mem.eql(u8, k, "JumpIndexB")) c.jump_b = inum(val);
+        if (std.mem.eql(u8, k, "FollowActionEnabled")) c.follow_on = isTrue(val);
     } else if (c.midi) {
         // ---- M5 MIDI: Notes/KeyTracks/KeyTrack/{Notes/MidiNoteEvent…, MidiKey}
         if (eqPath(s, d, &.{ "Notes", "KeyTracks", "KeyTrack" })) {
@@ -857,6 +972,8 @@ const Builder = struct {
     media: std.StringHashMapUnmanaged(MediaKey) = .empty,
     missing: std.ArrayList(Missing) = .empty,
     lines: std.ArrayList([]const u8) = .empty,
+    /// D75: the scenes made for the set, by Live scene index.
+    scenes: std.ArrayList(core.Id) = .empty,
     plugins: std.ArrayList(PluginNote) = .empty,
     states: std.ArrayList(KeptState) = .empty,
     made_media_dir: bool = false,
@@ -887,6 +1004,26 @@ const Builder = struct {
             try b.line("time signature {d}/{d} has no quarter-note bar; kept 4/4", .{ ts[0], ts[1] });
         }
 
+        // D75: scenes (only when the set has session clips: an arrangement-only set gets none)
+        var max_slot: usize = 0;
+        var any_session = false;
+        for (set.tracks.items) |*tr| for (tr.session.items) |c| {
+            if (!(c.loop_end > c.loop_start)) continue; // nothing to play
+            any_session = true;
+            max_slot = @max(max_slot, c.slot.? + 1);
+        };
+        if (any_session) {
+            const n = @min(@max(set.scenes.items.len, max_slot), core.project.session.max_scenes);
+            for (0..n) |si| {
+                const sc: SceneX = if (si < set.scenes.items.len) set.scenes.items[si] else .{};
+                const sid = try b.cmd(.{ .add_scene = .{ .name = Name.from(sc.name) } });
+                if (sc.color >= 0) _ = try b.cmd(.{ .set_scene = .{ .scene = sid, .color = liveColor(sc.color) } });
+                try b.scenes.append(b.ar, sid);
+            }
+            counts.scenes_imported = n;
+            _ = try b.cmd(.{ .set_launch_quant = .{ .quant = quantOf(set.global_quant + 1) } });
+        }
+
         const ids = try b.ar.alloc(?core.Id, set.tracks.items.len);
         for (set.tracks.items, ids) |*tr, *id| {
             id.* = null;
@@ -895,10 +1032,12 @@ const Builder = struct {
                     counts.audio_tracks += 1;
                     try b.audioTrack(tr, tempo);
                     id.* = b.p.tracks.items[b.p.tracks.items.len - 1].id;
+                    try b.sessionClips(id.*.?, tr, tempo / 60.0);
                 },
                 .midi => {
                     counts.midi_tracks += 1;
                     id.* = try b.midiTrack(tr); // M5 MIDI
+                    try b.sessionClips(id.*.?, tr, 1);
                 },
                 .group => {
                     counts.group_tracks += 1;
@@ -960,7 +1099,8 @@ const Builder = struct {
         if (c.devices > handled) try b.line("{d} other devices skipped (on the main track, or plug-ins without an id)", .{c.devices - handled});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
         if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
-        if (c.session_clips > 0) try b.line("{d} session clips skipped", .{c.session_clips});
+        if (c.session_clips > c.session_clips_imported) try b.line("{d} session clips skipped", .{c.session_clips - c.session_clips_imported});
+        if (c.session_clips_imported > 0) try b.line("{d} session clips imported into {d} scenes", .{ c.session_clips_imported, c.scenes_imported });
         if (c.take_lanes > 0) try b.line("{d} take lanes imported as playlists ({d} clips in the set → {d} clips on lanes)", .{ c.take_lanes, c.take_lane_clips, c.take_lane_clips_created });
         if (c.linked_passes > 0) try b.line("{d} loop passes imported as linked clips of their first pass", .{c.linked_passes});
         if (c.disabled_clips > 0) try b.line("{d} deactivated audio clips skipped", .{c.disabled_clips});
@@ -993,6 +1133,35 @@ const Builder = struct {
             try b.audioClip(tid, c, k);
         }
         try b.takeLanes(tid, tr, k);
+    }
+
+    /// D75: Live's session clips → clips in their scene's slot, with their launch settings. Each
+    /// is built like an arrangement clip at 0 covering its loop region (one pass), then moved
+    /// into the slot.
+    fn sessionClips(b: *Builder, tid: core.Id, tr: *TrackX, k: f64) !void {
+        const counts = &b.report.counts;
+        for (tr.session.items) |*c| {
+            const si = c.slot.?;
+            if (si >= b.scenes.items.len) continue;
+            const ti = b.p.trackIndex(tid).?;
+            if (core.project.session.slotClip(b.p, ti, b.scenes.items[si]) != null) continue;
+            var one = c.*;
+            const unit: f64 = if (c.midi or c.warped) 1 else k; // loop units → beats
+            one.time = 0;
+            one.loop_on = false;
+            one.start_rel = 0;
+            one.cur_start = 0;
+            one.cur_end = (c.loop_end - c.loop_start) * unit;
+            if (!(one.cur_end > 1e-9)) continue;
+            const na = b.p.tracks.items[ti].clips.items.len;
+            const nm = b.p.tracks.items[ti].midi_clips.items.len;
+            if (c.midi) try b.midiClip(tid, &one) else try b.audioClip(tid, &one, k);
+            const t = &b.p.tracks.items[ti];
+            const id = if (t.clips.items.len > na) t.clips.items[na].id else if (t.midi_clips.items.len > nm) t.midi_clips.items[nm].id else continue;
+            _ = try b.cmd(.{ .set_clip_slot = .{ .clip = id, .scene = b.scenes.items[si] } });
+            _ = try b.cmd(.{ .set_clip_launch = .{ .clip = id, .launch = launchOf(c) } });
+            counts.session_clips_imported += 1;
+        }
     }
 
     /// D69: Live's take lanes → the track's playlists, their clips on them.
