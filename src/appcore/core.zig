@@ -151,13 +151,6 @@ pub const Core = struct {
         return c.eng.sample_rate;
     }
 
-    /// A new project replaced the old one (open, new, join): state keyed by its ids goes.
-    pub fn projectReplaced(c: *Core) void {
-        c.loop = .{};
-        c.rec.reset();
-        c.sess.reset(c.gpa);
-    }
-
     // ------------------------------------------------------------------ requests
 
     /// Apply one UI request. Exhaustive: every `ui.Request` variant is decided here.
