@@ -241,8 +241,9 @@ def scene(m, sc, t):
         h = [n for n in t["nodes"] if n.get("role") == "track_header" and n.get("name") == "Drums"]
         if not h:
             raise RuntimeError("no Drums header")
+        sel = [n for n in t["nodes"] if n.get("role") == "track" and n["states"].get("selected")]
         m.call("ui_click", id=h[0]["id"])
-        return
+        return sel[0]["id"] + ".header" if sel else None  # put the selection back afterwards
     raise RuntimeError("unknown scene " + sc)
 
 
@@ -296,7 +297,7 @@ def main():
             print(f"[looks] {lay} × {look}: outside {len(c['outside'])}, overlap {len(c['overlap'])}, tiny {len(c['tiny'])}", file=sys.stderr)
             for sc in [x for x in a.scenes.split(",") if x]:
                 try:
-                    scene(m, sc, t)
+                    restore = scene(m, sc, t)
                 except RuntimeError as e:
                     report["combos"].append({"layout": lay, "look": look, "scene": sc, "error": str(e)[:200], "outside": [], "overlap": [], "tiny": [], "zero": [], "warnings": []})
                     continue
@@ -309,6 +310,8 @@ def main():
                 report["combos"].append({"layout": lay, "look": look, "scene": sc, "warnings": [], "error": "", **cs})
                 for _ in range(2):
                     m.call("ui_key", key="escape")
+                if restore:
+                    m.call("ui_click", id=restore)
                 time.sleep(0.1)
         if tiles:
             W, H, rows = sheet(tiles, 4)
