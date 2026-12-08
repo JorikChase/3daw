@@ -35,7 +35,8 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
         @import("die.zig").chevrons(e, tab_r.x, tab_r.y, 11, l.die.chevrons, t.bg_app, full);
         _ = skin.tab(e, t, tab_r.x + 15, tab_r.y, tab_r.h, "3daw", "", cyan, full);
     } else _ = skin.tab(e, t, tab_r.x, tab_r.y, tab_r.h, "3daw", "", cyan, full);
-    if (tall) e.text(.micro, skin.caps(t, &nb, l.name.slice()), tab_r.x + 5, tab_r.y + 22, tk.withAlpha(cyan, 200), full);
+    // the look's name stops before Play ("3DIE · AMBER RECO" ran under it; polish-2)
+    if (tall) vw.textFit(e, .micro, skin.caps(t, &nb, l.name.slice()), tab_r.x + 5, tab_r.y + 22, tk.withAlpha(cyan, 200), vw.transportRects(L).play.x - 6 - (tab_r.x + 5), full);
     // keys
     const play_c = t.state_play;
     skin.key(e, t, R.play, "", s.playing, play_c, full);
