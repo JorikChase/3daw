@@ -101,6 +101,8 @@ pub const Workspace = struct {
     provenance: []const u8 = "",
     reference_window: [2]f32 = .{ 1440, 900 },
     theme: ?Theme = null,
+    /// D78: a theme id this workspace switches to while it is the active tab ("" = keep).
+    look: []const u8 = "",
     root: Node,
     sections: []const Section = &.{},
     toggles: []const Toggle = &.{},

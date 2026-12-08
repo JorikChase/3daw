@@ -38,6 +38,10 @@ pub const Editor = enum(u8) {
     status_bar,
     /// D67: one device's full editor (EQ, compressor, reverb, Tune, shaper …) as its own area.
     tool,
+    /// D78 Alien Studio: a synth editor you grow (instrument plug-in as the seed).
+    organism,
+    /// D78 Alien Studio: the project's samples as liquid orbs.
+    orbs,
 
     pub fn label(e: Editor) []const u8 {
         return switch (e) {
@@ -54,6 +58,8 @@ pub const Editor = enum(u8) {
             .overview => "Overview",
             .status_bar => "Status bar",
             .tool => "Tool editor",
+            .organism => "Organism",
+            .orbs => "Sample orbs",
         };
     }
 
@@ -65,6 +71,7 @@ pub const Editor = enum(u8) {
             .{ "piano", .clip },            .{ "piano_roll", .clip },       .{ "transport", .control_bar },
             .{ "arrange", .arrangement },   .{ "playlist", .arrangement },  .{ "edit", .arrangement },
             .{ "status", .status_bar },     .{ "tool_editor", .tool },      .{ "help", .info },
+            .{ "synth", .organism },        .{ "sound_organism", .organism }, .{ "sample_orbs", .orbs },
             .{ "", .empty },
         };
         for (aliases) |a| if (std.mem.eql(u8, a[0], s)) return a[1];
@@ -72,7 +79,7 @@ pub const Editor = enum(u8) {
     }
 
     /// Shown in the "change editor" menu and accepted by `area_set_editor`.
-    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .status_bar, .control_bar, .empty };
+    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .organism, .orbs, .status_bar, .control_bar, .empty };
 };
 
 pub const Kind = enum(u8) { row, column, area, bar };

@@ -11,6 +11,9 @@ pub const prim = @import("prim.zig");
 pub const look = @import("look.zig");
 pub const theme = @import("theme.zig");
 pub const skin = @import("skin.zig");
+/// D65/D78 Alien Studio: animation clock + springs, backdrop/glass/orb editors.
+pub const anim = @import("anim.zig");
+pub const aero = @import("aero_ui.zig");
 
 test {
     _ = tokens;
@@ -26,4 +29,6 @@ test {
     _ = @import("area_tree.zig");
     _ = @import("workspace.zig");
     _ = @import("areas_test.zig");
+    _ = anim;
+    _ = aero;
 }

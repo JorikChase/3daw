@@ -38,6 +38,7 @@ pub const area_tree = @import("area_tree.zig");
 pub const workspace = @import("workspace.zig");
 pub const av = @import("areas_view.zig");
 pub const editors = @import("editors_ui.zig");
+pub const aero = @import("aero_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
 /// switches between the device panel and the piano roll.
@@ -233,6 +234,11 @@ pub const Target = union(enum) {
     info_body,
     session_slot: u16,
     tool_pick: u16,
+    // D78 Alien Studio (aero_ui.zig)
+    orb_spec: u16, // organism: specimen index
+    orb_act: u8, // organism toolbar: 0 grow, 1 keep, 2 set B, 3 prune, 4 replant, 5 morph slider, 6 motion
+    orb_pond: u8,
+    sample_orb: u32, // sample orbs: media index
 };
 
 pub const Node = struct { target: Target, rect: Rect, clip: Rect };
@@ -534,6 +540,8 @@ const Drag = union(enum) {
     area_tear: struct { node: u16, x0: f32, y0: f32 },
     float_move: struct { node: u16, dx: f32, dy: f32, moved: bool, detached: bool = false, x0: f32 = 0, y0: f32 = 0, px: f32 = 0, py: f32 = 0 },
     browser_item: struct { idx: u32, x0: f32, y0: f32, dragging: bool },
+    /// D78 organism morph slider.
+    orb_morph,
     overview_seek,
 };
 
@@ -670,6 +678,12 @@ pub const View = struct {
     focus_visible: bool = false,
     /// Bumped by `setTokens` (the window re-derives its clear colour).
     theme_gen: u32 = 0,
+    /// D65 animation clock (window.zig ticks it; headless stays at t = 0).
+    anim: @import("anim.zig").Clock = .{},
+    /// D78 Alien Studio state: organism colony, sample-orb stats, workspace look.
+    aero: aero.State = .{},
+    /// Last organism morph slider rect (pointer mapping).
+    aero_morph_rect: Rect = .{},
     /// D76 Console FX displays: per-device gain-reduction history (UI state).
     console_hist: @import("console_fx.zig").History = .{},
     /// D27/D68: workspace tabs, the area tree, floating/detached areas (areas_view.zig).
@@ -724,6 +738,7 @@ pub const View = struct {
         v.mod_vals.deinit(v.gpa);
         v.pr.deinit(v.gpa);
         v.ws.deinit();
+        v.aero.deinit(v.gpa);
         v.* = undefined;
     }
 
@@ -1103,6 +1118,7 @@ pub const View = struct {
         v.mod_vals.appendSlice(v.gpa, status.mod_values) catch {};
         v.status.mod_values = v.mod_vals.items;
         automation.computeRows(v, p);
+        aero.syncLook(v); // D78: a workspace may bring its own look
 
         // selection may point at deleted things (undo, MCP)
         if (v.sel_clip) |c| if (p.findClip(c) == null) {
@@ -1330,6 +1346,7 @@ pub const View = struct {
             .divider => areas.pointerUp(v),
             .area_corner, .float_move, .area_split, .area_tear => av.pointerUp(v, x, y),
             .browser_item => editors.pointerUp(v, L, p, x, y),
+            .orb_morph => aero.pointerUp(v),
             else => {},
         }
         piano.releaseAudition(v);
@@ -1462,6 +1479,7 @@ pub const View = struct {
             .band, .eq_ctl, .eq_cfg => eq.pointerDrag(v, L, p, x, y, mods),
             .area_split, .area_corner, .area_tear, .float_move => av.pointerDrag(v, x, y),
             .browser_item, .overview_seek => editors.pointerDrag(v, x, y),
+            .orb_morph => aero.pointerDrag(v, x),
         }
     }
 
@@ -1631,6 +1649,8 @@ pub const View = struct {
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
         e.rect(full, t.bg_app, 0, full);
+        aero.emitBackdrop(v, &e, full); // D78: sky-to-sea backdrop + floaters (Alien Studio look only)
+        aero.emitGlass(v, &e); // D78: glass panels under the areas
         av.emitAreas(v, &e, L, p); // browser, info, mixer, session … (D27)
         if (L.arr.w > 0 and L.ruler.h > 0) {
             v.node(.arrangement, L.arr, L.arr);
@@ -1705,6 +1725,7 @@ pub const View = struct {
 
     pub fn button(v: *View, e: *draw.Emitter, r: Rect, label: []const u8, on: bool, on_color: tk.Rgba, clip: Rect) void {
         const t = &v.tok;
+        if (t.look.aeroOn()) return aero.gelKey(v, e, r, label, on, on_color, clip); // D78 gel keys
         if (skin.framed(t)) return skin.key(e, t, r, label, on, on_color, clip);
         e.rect(r, if (on) on_color else t.surface_hover, t.radius_sm, clip);
         const lw = e.measure(.micro, label);

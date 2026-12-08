@@ -261,8 +261,30 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
         setNum(&l.transform.lightness, x.get("lightness"));
         setNum(&l.transform.contrast, x.get("contrast"));
     }
+    if (obj(root.get("backdrop"))) |b| {
+        setEnum(lk.Backdrop, &l.aero.backdrop, b.get("kind"));
+        if (b.get("sky")) |sv| if (sv == .array) for (sv.array.items, 0..) |it, i| if (i < 3) {
+            if (colorOf(it)) |c| l.aero.sky[i] = c;
+        };
+        setNum(&l.aero.floaters, b.get("floaters"));
+        setNum(&l.aero.shafts, b.get("shafts"));
+    } else if (str(root.get("backdrop"))) |k| {
+        if (std.meta.stringToEnum(lk.Backdrop, k)) |e| l.aero.backdrop = e;
+    }
+    if (obj(root.get("glass"))) |g| {
+        setNum(&l.aero.glass, g.get("strength"));
+        if (colorOf(g.get("tint"))) |c| l.aero.glass_tint = c;
+        setNum(&l.aero.gutter, g.get("gutter"));
+        setNum(&l.aero.radius, g.get("radius"));
+        if (colorOf(g.get("shadow"))) |c| l.aero.shadow = c;
+        setNum(&l.aero.shadow_blur, g.get("shadow.blur"));
+    }
+    if (obj(root.get("orb"))) |o| setEnum(prim.OrbLook, &l.aero.orb, o.get("look")) else setEnum(prim.OrbLook, &l.aero.orb, root.get("orb"));
+    if (obj(root.get("motion"))) |m| {
+        if (boolOf(m.get("enabled"))) |b| l.aero.motion = b;
+    }
     if (warn) |w| {
-        const known = [_][]const u8{ "$theme", "$meta", "color", "clipColors", "radius", "tool", "family", "shape", "frame", "material", "control", "type", "viz", "glow", "skin", "density", "transform", "glyphs", "backdrop" };
+        const known = [_][]const u8{ "$theme", "$meta", "color", "clipColors", "radius", "tool", "family", "shape", "frame", "material", "control", "type", "viz", "glow", "skin", "density", "transform", "glyphs", "backdrop", "glass", "orb", "motion" };
         var it = root.iterator();
         outer: while (it.next()) |kv| {
             for (known) |k| if (std.mem.eql(u8, k, kv.key_ptr.*)) continue :outer;

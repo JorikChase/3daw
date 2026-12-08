@@ -21,7 +21,7 @@ struct VIn {
   @location(2) clip: vec4f,   // x0, y0, x1, y1 in px
   @location(3) color: vec4f,  // unorm8x4, straight alpha
   @location(4) kind: u32,     // low 8 bits: 0 rect, 1 glyph, 2..5 audio body (clip colour, rainbow, 3-band, spectrogram), 6 triangle, 7 segment, 8 vertical fade,
-                              // 9 shape (rect SDF v2), 10 plot, 11 arc; high bits: per-kind flags (src/ui/prim.zig)
+                              // 9 shape (rect SDF v2), 10 plot, 11 arc, 12 orb (D78); high bits: per-kind flags (src/ui/prim.zig)
   @location(5) radius: f32,
   @location(6) extra: f32,    // audio: waveform alpha
 };
@@ -171,6 +171,180 @@ fn plotYAt(off: u32, n: u32, x: f32, stepx: f32, h: f32) -> f32 {
   return mix(plotd[off + i], plotd[off + i + 1u], fi - f32(i)) * h;
 }
 
+// ---- D78 Alien Studio: Aero materials and the liquid orb -------------------------------------
+
+fn hash21(q: vec2f) -> f32 {
+  return fract(sin(dot(q, vec2f(127.1, 311.7))) * 43758.5453);
+}
+
+// glass (5): translucent, brighter top, sheen band over the top 42 %, white rim light.
+// gel (6): glossy capsule: strong top-to-bottom gradient, highlight capsule, bottom inner light.
+// bubble (7): sphere shading inside the shape (specular spot, bright rim, clear centre).
+// `m` = strength 0..1, `d` = SDF distance (px, < 0 inside).
+fn aeroMaterial(in: VOut, mat: u32, m: f32, d: f32, hs: vec2f, base: vec3f, alpha0: f32) -> vec4f {
+  let q = clamp(in.local.y / (hs.y * 2.0) + 0.5, 0.0, 1.0); // 0 top .. 1 bottom
+  var col = base;
+  var alpha = alpha0;
+  let white = vec3f(1.0);
+  let inside = clamp(-d, 0.0, 1e4);
+  if (mat == 5u) {
+    col = mix(col, white, (1.0 - q) * 0.35 * m);
+    let sheen = (1.0 - smoothstep(0.30, 0.46, q)) * 0.55 * m;
+    col = mix(col, white, sheen);
+    alpha = min(1.0, alpha + sheen * 0.35 * (alpha0 / max(in.color.a, 1e-3)));
+    let rim = exp(-inside / 1.6) * 0.75 * m;
+    col = mix(col, white, rim);
+    let low = smoothstep(0.80, 1.0, q) * 0.25 * m; // sky inner glow at the bottom
+    col = mix(col, vec3f(0.62, 0.86, 1.0), low);
+  } else if (mat == 6u) {
+    col = mix(col * (1.0 - 0.28 * m), min(col * 1.25 + vec3f(0.25), white), (1.0 - q) * m);
+    let hx = abs(in.local.x) / max(hs.x - hs.y * 0.35, 1.0);
+    let hl = (1.0 - smoothstep(0.30, 0.48, q)) * smoothstep(0.02, 0.10, q) * (1.0 - smoothstep(0.92, 1.0, hx)) * 0.75 * m;
+    col = mix(col, white, hl);
+    col = mix(col, min(col * 1.3 + vec3f(0.15), white), smoothstep(0.75, 1.0, q) * 0.45 * m);
+    col = mix(col, col * 0.75, exp(-inside / 1.2) * 0.5);
+  } else {
+    let p = in.local / max(hs, vec2f(1.0));
+    let rr = length(p);
+    let spec = exp(-dot(p - vec2f(-0.36, -0.42), p - vec2f(-0.36, -0.42)) * 14.0) * 0.95 * m;
+    let rim = smoothstep(0.62, 1.0, rr);
+    alpha = alpha0 * mix(0.28, 1.0, rim);
+    col = mix(col, white, rim * rim * 0.55 * m);
+    col = mix(col, white, spec);
+    alpha = min(1.0, alpha + spec * 0.6 * (alpha0 / max(in.color.a, 1e-3)));
+    let caus = exp(-pow((p.y - 0.68) / 0.08, 2.0)) * (1.0 - smoothstep(0.25, 0.45, abs(p.x))) * 0.35 * m;
+    col = mix(col, white, caus);
+  }
+  return vec4f(col * alpha, alpha);
+}
+
+fn orbFrag(in: VOut) -> vec4f {
+  let glow = f32((in.kind >> 16u) & 255u);
+  let R = max(in.halfsz.x - glow, 1.0);
+  let p = in.local / R;                 // unit disc, y down
+  let rr = length(p);
+  let style = (in.kind >> 8u) & 3u;    // 0 aero, 1 alien, 2 flat
+  let strata = ((in.kind >> 10u) & 1u) == 1u;
+  let wave = ((in.kind >> 11u) & 1u) == 1u;
+  let level = in.prm.x;
+  let tilt = in.prm.y;
+  let time = in.prm.z;
+  let swirl = in.prm.w;
+  let off = u32(in.radius);
+  let col = in.color.rgb;
+  let white = vec3f(1.0);
+  let disc = clamp((1.0 - rr) * R + 0.5, 0.0, 1.0);
+  // outer rim glow (alien) / nothing outside
+  if (disc <= 0.0) {
+    if (style == 1u && glow > 0.0) { return glowAdd(col, (rr - 1.0) * R, glow, 0.7 * in.color.a); }
+    return vec4f(0.0);
+  }
+  var core = vec4f(0.0);
+  var col2 = col;
+  var mixv = 0.0;
+  var amp = 0.035;
+  var nw = 0u;
+  var ns = 0u;
+  if (off >= 12u) {
+    core = vec4f(plotd[off], plotd[off + 1u], plotd[off + 2u], plotd[off + 3u]);
+    col2 = vec3f(plotd[off + 4u], plotd[off + 5u], plotd[off + 6u]);
+    mixv = plotd[off + 7u];
+    amp = plotd[off + 8u];
+    nw = u32(plotd[off + 9u]);
+    ns = u32(plotd[off + 10u]);
+  }
+  // empty glass interior
+  var acc: vec4f;
+  if (style == 0u) { acc = vec4f(mix(vec3f(0.86, 0.95, 1.0), vec3f(0.55, 0.80, 0.94), clamp(rr, 0.0, 1.0)) * 0.30, 0.30); }
+  else if (style == 1u) { let c = mix(vec3f(0.04, 0.11, 0.16), vec3f(0.008, 0.027, 0.047), rr); acc = vec4f(c * 0.94, 0.94); }
+  else { acc = vec4f(vec3f(0.075, 0.125, 0.17), 1.0); }
+  // liquid surface: tilted line + idle swell + the live waveform
+  let surf0 = 1.0 - 2.0 * clamp(level, 0.0, 1.0);
+  var h = tan(clamp(tilt, -1.2, 1.2)) * p.x;
+  if (style != 2u) { h = h + amp * sin(p.x * 6.2832 * 1.2 + time * 2.1) + amp * 0.4 * sin(p.x * 17.0 - time * 3.3); }
+  if (wave && nw >= 2u && off >= 12u) {
+    let fx = clamp((p.x * 0.5 + 0.5), 0.0, 1.0) * f32(nw - 1u);
+    let i = min(u32(fx), nw - 2u);
+    let sv = mix(plotd[off + 12u + i], plotd[off + 13u + i], fx - f32(i));
+    h = h + sv * amp * 2.2;
+  }
+  let dist = (p.y - surf0 - h) * R; // > 0 under the surface (px)
+  let liq = clamp(dist + 0.5, 0.0, 1.0);
+  if (liq > 0.0) {
+    let depth = clamp((p.y - surf0) / max(1.0 - surf0, 0.05), 0.0, 1.0);
+    var lc = col;
+    if (mixv > 0.0) { // two liquids marbling (A <-> B morph)
+      let ang = atan2(p.y - 0.25, p.x);
+      let mm = sin(ang * 3.0 + rr * 9.0 * (0.3 + swirl) - time * (0.5 + swirl * 2.0)) * 0.5 + 0.5;
+      lc = mix(col, col2, clamp(mixv + (mm - 0.5) * (1.0 - abs(mixv * 2.0 - 1.0)) * 1.4, 0.0, 1.0));
+    }
+    if (strata && off >= 12u && ns > 0u) {
+      let yb = (1.0 - p.y) * 0.5; // 0 bottom .. 1 top
+      var cum = 0.0;
+      let so = off + 12u + nw;
+      for (var k = 0u; k < min(ns, 8u); k = k + 1u) {
+        let fr = plotd[so + k * 4u + 3u];
+        if (yb >= cum) { lc = vec3f(plotd[so + k * 4u], plotd[so + k * 4u + 1u], plotd[so + k * 4u + 2u]); }
+        cum = cum + fr;
+      }
+    }
+    if (style != 2u) {
+      lc = mix(mix(lc, white, 0.35 * (1.0 - depth)), lc * 0.45, depth * 0.55);
+      let ang2 = atan2(p.y - 0.35, p.x * 1.6);
+      let streak = smoothstep(0.86, 1.0, sin(ang2 * 2.0 + rr * 10.0 - time * 1.5 * swirl)) * 0.16 * swirl;
+      lc = mix(lc, white, streak);
+      // bubbles rising through the liquid (hashed cells)
+      let dens = in.extra;
+      if (dens > 0.0) {
+        let cs = 0.22;
+        let qb = vec2f(p.x, p.y + time * 0.22) / cs;
+        let id = floor(qb);
+        let f = fract(qb) - 0.5;
+        let h1 = hash21(id);
+        if (h1 < dens) {
+          let o2 = vec2f(hash21(id + 7.3), hash21(id + 1.9)) - 0.5;
+          let br = 0.10 + 0.16 * hash21(id + 3.1);
+          let bd = (length(f - o2 * 0.5) - br) * cs * R;
+          let ring = clamp(1.2 - abs(bd + 0.6), 0.0, 1.0) * 0.75;
+          let fill = clamp(-bd, 0.0, 1.0) * 0.18;
+          lc = mix(lc, white, max(ring, fill));
+        }
+      }
+      if (style == 1u && u32(in.pos.y) % 3u == 0u) { lc = lc * 0.86; }
+    }
+    acc = over(acc, lc, liq);
+    // surface highlight line
+    let sl = clamp(1.4 - abs(dist), 0.0, 1.0) * select(0.85, 0.55, style == 2u);
+    acc = over(acc, white, sl);
+  }
+  // core glow (pitch / key)
+  if (core.a > 0.0 && style != 2u) {
+    let cd = p - vec2f(0.0, 0.2);
+    let g = exp(-dot(cd, cd) * 7.0) * core.a;
+    acc = vec4f(acc.rgb + core.rgb * g, acc.a);
+  }
+  if (style == 2u) {
+    let ring = clamp(1.6 - abs((rr - 1.0) * R + 1.0), 0.0, 1.0);
+    acc = over(acc, col, ring);
+    return acc * disc;
+  }
+  // glass: specular, highlight, rim, bottom refraction glow, caustic rings
+  let sp = p - vec2f(-0.38, -0.45);
+  acc = over(acc, white, exp(-dot(sp, sp) * 9.0) * 0.55);
+  let hp = (p - vec2f(-0.32, -0.58)) / vec2f(0.32, 0.13);
+  acc = over(acc, white, clamp((1.0 - length(hp)) * 3.0, 0.0, 1.0) * 0.6);
+  let rimc = select(white, col, style == 1u);
+  acc = over(acc, rimc, smoothstep(0.80, 1.0, rr) * select(0.55, 0.7, style == 1u));
+  acc = over(acc, rimc, clamp(1.4 - abs((rr - 1.0) * R + 0.8), 0.0, 1.0) * 0.9);
+  let bg = (p - vec2f(0.0, 0.78)) / vec2f(0.45, 0.12);
+  acc = vec4f(acc.rgb + col * 0.30 * clamp(1.0 - length(bg), 0.0, 1.0), acc.a);
+  if (style == 0u) {
+    let cp = (p - vec2f(0.0, 0.55)) / vec2f(0.22, 0.06);
+    acc = over(acc, white, clamp(1.0 - abs(length(cp) - 1.0) * 6.0, 0.0, 1.0) * 0.25);
+  }
+  return acc * disc * in.color.a;
+}
+
 fn shapeFrag(in: VOut) -> vec4f {
   let glow = f32((in.kind >> 16u) & 255u);
   let hs = max(in.halfsz - vec2f(glow), vec2f(0.5));
@@ -191,8 +365,12 @@ fn shapeFrag(in: VOut) -> vec4f {
     if (u32(in.pos.x) % 4u == 0u && u32(in.pos.y) % 4u == 0u) { col = min(col + vec3f(m), vec3f(1.0)); }
   } else if (mat == 4u) { // line grid every 16 px
     if (u32(in.pos.x) % 16u == 0u || u32(in.pos.y) % 16u == 0u) { col = min(col + vec3f(m), vec3f(1.0)); }
+  } else if (mat == 8u) { // D78 soft drop shadow: Gaussian falloff over the glow radius, no rim
+    let sa = in.color.a * select(exp(-pow(max(d, 0.0) / max(glow, 1.0), 2.0) * 2.5), 1.0, d <= 0.0);
+    return vec4f(in.color.rgb * sa, sa);
   }
-  let alpha = in.color.a * a;
+  var alpha = in.color.a * a;
+  if (mat >= 5u && mat <= 7u) { return aeroMaterial(in, mat, m, d, hs, col, alpha); }
   var o = vec4f(col * alpha, alpha);
   if (glow > 0.0) { o = o + glowAdd(in.color.rgb, dd, glow, 0.55 * in.color.a * (1.0 - a)); }
   return o;
@@ -322,6 +500,7 @@ fn arcFrag(in: VOut) -> vec4f {
   if (kd == 9u) { return shapeFrag(in); }
   if (kd == 10u) { return plotFrag(in); }
   if (kd == 11u) { return arcFrag(in); }
+  if (kd == 12u) { return orbFrag(in); }
   if (in.kind == 6u) { // right-pointing triangle filling the rect (play icon)
     let q = in.local / (in.halfsz * 2.0) + vec2f(0.5); // 0..1
     let edge = 0.5 - abs(q.y - 0.5);                   // half-height at this x

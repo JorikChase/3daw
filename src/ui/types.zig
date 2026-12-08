@@ -122,6 +122,8 @@ pub const Request = union(enum) {
     copy_text: struct { text: []const u8 },
     /// D77: the top-bar look toggle — Classic (Live-style default) ⇄ Console.
     toggle_theme,
+    /// D78: switch the whole UI to a theme by id (a workspace that brings its own look).
+    set_look: struct { id: []const u8 },
 
     // ---- M3
     /// A control bound to `addr` is being dragged (built-ins: alongside their edits; plugin params

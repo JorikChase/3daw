@@ -1,0 +1,22 @@
+{
+  "$theme": {
+    "id": "alien-studio-abyss",
+    "name": "Alien Studio · Abyss",
+    "extends": "alien-studio",
+    "variant": "dark",
+    "version": 1,
+    "about": "D78 Alien Studio, mood Abyss (Dark Aero): deep-sea / space navy, aurora shafts, bioluminescent neon, smoked glass, alien specimen-jar orbs. For night sessions."
+  },
+  "color": {
+    "bg.app": "#04122a",
+    "surface.panel": "#00000020",
+    "overlay.glass": "#071a3af0",
+    "text.secondary": "#a9cfe4",
+    "accent": "#b4ff39",
+    "arrangement.lane": "#02081470"
+  },
+  "backdrop": { "kind": "abyss", "sky": ["#0b2a55", "#05142e", "#020a18"], "floaters": 45, "shafts": 1 },
+  "glass": { "strength": 0.7, "tint": "#0a2240b8", "shadow": "#00000090", "shadow.blur": 14 },
+  "orb": { "look": "alien" },
+  "glow": 1
+}

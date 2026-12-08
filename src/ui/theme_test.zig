@@ -201,3 +201,36 @@ test "D77 look toggle: a top-bar key in every look, clicking it asks the app to 
         try testing.expect(saw);
     }
 }
+
+test "D78 Alien Studio theme: same layout as Studio, backdrop + glass drawn, life frozen headless" {
+    const gpa = testing.allocator;
+    var s = theme.Store.init(gpa, "design/tokens.json", "design/themes");
+    defer s.deinit();
+    const alien = s.load("alien-studio") catch return error.SkipZigTest; // runs from the repo root
+    try testing.expect(alien.look.aeroOn());
+    try testing.expect(alien.look.aero.motion);
+    var p = try project(gpa);
+    defer p.deinit(gpa);
+    const t0 = p.tracks.items[0].id;
+    const sels = [_]?struct { track: core.Id, device: core.Id }{ null, .{ .track = t0, .device = p.tracks.items[0].devices.items[7].id } };
+    for (sels) |sel| {
+        const a = try render(gpa, &p, tk.defaults(), if (sel) |x| .{ .track = x.track, .device = x.device } else null, if (sel == null) null else 520);
+        defer {
+            gpa.free(a.tree);
+            gpa.free(a.nodes);
+        }
+        const b = try render(gpa, &p, alien, if (sel) |x| .{ .track = x.track, .device = x.device } else null, if (sel == null) null else 520);
+        defer {
+            gpa.free(b.tree);
+            gpa.free(b.nodes);
+        }
+        try expectSameLayout(a, b);
+        try testing.expect(b.n_instances < View.max_instances);
+        try testing.expect(b.kinds_seen[@intFromEnum(draw.Kind.shape)] > 10); // glass panels, floaters, gel keys
+    }
+    // the moods resolve and keep their kind of backdrop / orb
+    const abyss = try s.load("alien-studio-abyss");
+    try testing.expectEqual(@import("look.zig").Backdrop.abyss, abyss.look.aero.backdrop);
+    try testing.expectEqual(@import("prim.zig").OrbLook.alien, abyss.look.aero.orb);
+    _ = try s.load("alien-studio-daylight");
+}

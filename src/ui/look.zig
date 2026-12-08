@@ -198,6 +198,33 @@ pub const Transform = struct {
     }
 };
 
+/// D78 Alien Studio: the Frutiger Aero half of a theme — a living backdrop behind translucent
+/// glass areas, soft shadows, the orb look, and whether this theme may animate (D65).
+pub const Backdrop = enum { none, lagoon, daylight, abyss };
+pub const Aero = struct {
+    backdrop: Backdrop = .none,
+    /// Backdrop gradient top / middle / bottom.
+    sky: [3]Rgba = .{ hex("#bdf0ff"), hex("#139fd0"), hex("#064a7c") },
+    /// Rising bubbles in the backdrop (count per 1000 × 1000 pt).
+    floaters: f32 = 0,
+    /// Light shafts / aurora strength 0..1.
+    shafts: f32 = 0,
+    /// Glass panels under every area (material strength 0..1; 0 = off).
+    glass: f32 = 0,
+    /// Glass tint and its alpha (the area body is drawn over it).
+    glass_tint: Rgba = hex("#ffffff8c"),
+    /// Gutter between glass panels, corner radius (points).
+    gutter: f32 = 4,
+    radius: f32 = 10,
+    /// Soft drop shadow under glass panels and floats: colour (alpha = strength), blur (points).
+    shadow: Rgba = hex("#06325a40"),
+    shadow_blur: f32 = 10,
+    /// Liquid orb look.
+    orb: prim.OrbLook = .aero,
+    /// The theme may animate (D65: Alien Studio only; the motion switch still decides).
+    motion: bool = false,
+};
+
 pub const Look = struct {
     id: Name = Name.from("studio-dark"),
     name: Name = Name.from("Studio Dark"),
@@ -218,6 +245,8 @@ pub const Look = struct {
     transform: Transform = .{},
     /// Global glow amount (A40: off in the base look); multiplies every glow radius.
     glow: f32 = 0,
+    /// D78: backdrop, glass, shadows, orbs, motion permission (off in every other theme).
+    aero: Aero = .{},
 
     // colours the base tokens lack (theme `color` keys in parentheses)
     /// (device.body) module plate
@@ -264,6 +293,10 @@ pub const Look = struct {
     /// The D77 toggle's lit state: the Console theme itself is current.
     pub fn isConsole(l: *const Look) bool {
         return std.mem.eql(u8, l.id.slice(), "console");
+    }
+    /// Is this an Aero (Alien Studio-class) look: a backdrop behind glass areas?
+    pub fn aeroOn(l: *const Look) bool {
+        return l.aero.backdrop != .none;
     }
 };
 

@@ -111,6 +111,16 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
         .session => session(v, e, p, i, r),
         .mixer => mixer(v, e, p, i, r),
         .tool => tool(v, e, L, p, i, r),
+        .organism => {
+            const b = header(v, e, i, r, "grow a sound");
+            bodyBg(v, e, i, b);
+            @import("aero_ui.zig").drawOrganism(v, e, p, i, b);
+        },
+        .orbs => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            @import("aero_ui.zig").drawOrbs(v, e, p, i, b);
+        },
         .groove_pool => {
             const b = header(v, e, i, r, "");
             bodyBg(v, e, i, b);
@@ -666,6 +676,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                 x += sw + 2;
             }
         },
+        .organism, .orbs => try @import("aero_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }, ed == .organism),
         .tool => {
             var vb: [64]u8 = undefined;
             try put(w, first, filter, .{ .id = try F(&idb, "{s}.tool", .{area_id}), .parent = area_id, .role = "group", .name = "Tool editor", .rect = r, .visible = true, .value = try F(&vb, "{{\"device\":{d},\"pinned\":{}}}", .{ toolDevice(v, i) orelse 0, t.nodes[i].tool_dev != 0 }) });

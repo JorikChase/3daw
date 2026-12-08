@@ -1,0 +1,124 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alien Studio · orbs</title>
+<!--@css-->
+<style>.cv{display:block;margin:0 auto}.dk{background:linear-gradient(180deg,#071a3a,#020a18);border-radius:18px}</style>
+</head><body><div class="page">
+<div class="kicker">3DAW · Alien Studio · board 7 / 7 · orbs · D6 · D65 · D78</div>
+<h1>Orbs: sound as glowing liquid in glass</h1>
+<p class="lede">A glass sphere filled with glowing liquid whose <b>level and motion show a value</b> — a generic game-UI idea (health/mana orbs) remade for sound. Here the liquid <i>is</i> the sound: colour = timbre, level = loudness or envelope, surface = the live waveform, bubbles = notes and transients, swirl = modulation. All drawing is original; no game art, shapes or names (D6). The orb fits both halves of the concept: an Aero bubble, and an alien specimen jar.</p>
+<div class="scene lagoon"><canvas id="hero" class="cv" width="1488" height="360"></canvas></div>
+<p class="cap">Left to right: Aero gel orb (default), sample orb with spectral strata, A/B twin mid-morph (marbled), alien plasma orb in an octagonal metal socket, minimal flat orb (performance mode).</p>
+
+<h2>1 · Synth voice orb</h2>
+<div class="grid" style="grid-template-columns:1fr 1fr;gap:22px">
+<div class="glass sheen pad"><h3>Anatomy</h3><canvas id="voice" class="cv" width="640" height="420"></canvas></div>
+<div class="glass sheen pad"><h3>Twin orbs: oscillators, or A ↔ B morph</h3><canvas id="twin" class="cv" width="640" height="280"></canvas>
+<p>Two orbs = two sources (osc 1/2, or specimens A and B from the organism). Morphing pours: as the morph goes 0 → 100 %, B's liquid flows through a tendril into A's glass and the colours <b>marble</b> before they settle into one mixed colour. The centre orb is the result you hear. Same control as the morph macro (board 3).</p>
+<table class="spec"><tr><th>visual</th><th>bound to</th></tr>
+<tr><td>liquid colour</td><td>spectral centroid through the theme's data ramp (dull red-amber = dark, aqua = mid, white-lime = bright)</td></tr>
+<tr><td>fill level</td><td>output RMS (voice orb) or a chosen envelope; macro orbs: the macro value</td></tr>
+<tr><td>surface waves</td><td>the live waveform's low-passed shape (one cycle across the surface) + LFOs as slow swell</td></tr>
+<tr><td>rising bubbles</td><td>note-ons and detected transients (one bubble each, size = velocity)</td></tr>
+<tr><td>swirl speed</td><td>summed modulation depth on this voice</td></tr>
+<tr><td>core glow</td><td>pitch / key (pitch-class colour, A42)</td></tr></table></div>
+</div>
+
+<h2>2 · Sample detail orb</h2>
+<div class="grid" style="grid-template-columns:1fr 1fr;gap:22px">
+<div class="glass sheen pad"><canvas id="sample" class="cv" width="640" height="380"></canvas></div>
+<div class="glass sheen pad"><h3>A sample as a sphere</h3>
+<ul><li><b>Strata</b>: the long-term spectrum stacked bottom-up as coloured layers (low → high bands, layer thickness = band energy) — a "core sample" of the sound.</li>
+<li><b>Fill level</b> = integrated loudness (LUFS mapped −36…−6).</li><li><b>Bubbles</b> = transients (count and size from onset detection).</li>
+<li><b>Tick ring</b> = length: one tick per beat at the project tempo (or per 100 ms when unsynced); a lit arc = the loop region.</li>
+<li><b>Core glow</b> = detected key / root pitch class; no core = unpitched.</li>
+<li><b>Hover</b>: the orb expands and the liquid unrolls into the waveform ribbon beside it (in the browser, Seed Bank and ⌘K sample rows); <b>drag</b> the orb to the timeline as usual.</li></ul>
+<p class="note">All of it comes from the analysis already computed at import (D49 spectral summaries, R11 metadata), so a browser full of orbs is as cheap as a list of waveforms.</p></div>
+</div>
+
+<h2>3 · Orb as a control</h2>
+<div class="glass sheen pad"><canvas id="ctl" class="cv" width="1468" height="300"></canvas>
+<p class="cap">Drag up/down = fill (macro value, spring settle) · tilt left/right = slosh = pan or a second macro (surface tilts, liquid climbs one side) · <b>shake</b> (fast side-to-side drag, or ⌘-click) = mutate: droplets jump out and land as new specimens (Grow, board 3) · drag one orb's spout onto another = <b>pour</b>: blend / morph into it · double-click = reset level. Hit target is the circle; keyboard: ↑/↓ fill, ←/→ tilt, M mutate (D57 states: hover = rim brightens, pressed = glass dents, focus = xeno ring).</p></div>
+
+<h2>4 · Orb garden: the colony as floating orbs</h2>
+<div class="scene lagoon"><canvas id="garden" class="cv" width="1488" height="520"></canvas></div>
+<p class="cap">An alternative view for the organism area (a mode next to the rising-bubble lineage): the seed orb at the root, offspring orbs connected by living tendrils (veins), each orb showing its own sound's liquid. The selected orb grows (spring) and plays; B pulses magenta; kept orbs carry a star. Good for small colonies (≤ 40); the lineage view stays the default for big ones.</p>
+
+<h2>5 · Glass and liquid variants</h2>
+<div class="grid g3">
+<div class="scene lagoon" style="padding:12px"><canvas id="va" class="cv" width="440" height="260"></canvas></div>
+<div class="dk" style="padding:12px"><canvas id="vb" class="cv" width="440" height="260"></canvas></div>
+<div style="padding:12px;background:#0d1720;border-radius:18px"><canvas id="vc" class="cv" width="440" height="260"></canvas></div>
+</div>
+<div class="grid g3"><p><b>Aero gel</b> (Lagoon/Daylight): clear glass, white specular, caustic rings, aqua/green liquid, soft shadow.</p>
+<p><b>Alien specimen jar</b> (Abyss): octagonal dark-metal socket with rivets, neon plasma liquid, scanline glass, neon rim glow.</p>
+<p><b>Flat</b> (performance / Motion Off): circle + flat fill + level line; no shading, no bubbles, still readable at 16 pt.</p></div>
+
+<h2>6 · Motion and render cost</h2>
+<table class="spec">
+<tr><th>motion</th><th>driven by</th><th>reduced motion / Calm</th></tr>
+<tr><td>Slosh (surface tilt + wave decays after a change)</td><td>a damped spring on surface angle and level (<code>spring.jelly</code>)</td><td>level jumps; surface flat</td></tr>
+<tr><td>Surface waveform</td><td>audio data (real-time, like a meter: allowed even with motion off, A45)</td><td>kept (data)</td></tr>
+<tr><td>Rising bubbles</td><td>note-ons / transients</td><td>static dots that fade (120 ms)</td></tr>
+<tr><td>Swirl, caustic light, breathing core</td><td>idle clock (30 fps)</td><td>frozen</td></tr>
+<tr><td>Pour / mutate droplets</td><td><code>spring.bouncy</code> arcs, ≤ 600 ms</td><td>crossfade</td></tr></table>
+<div class="grid g2" style="margin-top:18px">
+<div class="glass sheen pad"><h3>Renderer (WebGPU, one instance per orb)</h3>
+<p>New <code>Kind.orb</code> in <code>ui.wgsl</code>: a circle SDF quad; the fragment computes a fake sphere normal from the SDF (n = (p, √(1−|p|²))) for <b>specular + rim + fake refraction</b> (offset the interior lookup by n.xy × η); the <b>liquid</b> is a half-plane under a surface curve: tilt + level from the instance, the waveform from a 64-sample row in the plot storage buffer, plus 2 octaves of value noise (time-driven) for idle ripple; <b>strata</b> from up to 8 band energies packed in the instance; <b>bubbles</b> as a hashed cell field (deterministic, scrolling up with time) or explicit small bubble instances for note events; <b>swirl</b> = domain-warp of the colour lookup by angle × depth. Frame/socket and tick ring are ordinary shape/arc instances.</p></div>
+<div class="glass sheen pad"><h3>Cost</h3>
+<p>≈ 60–80 ALU ops per covered pixel (normal, noise ×2, surface, strata, specular). A 96 pt orb at 2× ≈ 29 k px ≈ 2 M ops ≈ <b>0.01 ms</b> on M1; a browser page of 40 small (32 pt) orbs ≈ 0.04 ms; a garden of 30 orbs at 60 pt ≈ 0.1 ms. Fits the 1.0 ms Alien Studio GPU allowance (motion board). Orbs off-screen or in collapsed areas cost nothing; with Motion Off the time input is constant, so unchanged orbs are not redrawn.</p>
+<p class="note">No textures, no extra pipeline; the same premultiplied blend as everything else.</p></div>
+</div>
+<p class="footer">Board 7 (added at Jorik's request: "maybe like diablo orbs for the synths and sample details") · the liquid-orb idea is generic game UI; everything drawn here is original.</p>
+</div>
+<!--@js-->
+<script>
+(function(){const c=AS.setup(document.getElementById('hero'));AS.floaters(c,1488,360,60,8,.5,14);
+ AS.orb(c,170,170,95,{level:.62,col:'#2fe6d6',bubbles:8,swirl:.5,core:'#c9f75f',wave:{amp:6,freq:2,phase:.5,amp2:2},label:'voice · tidal shimmer',labelCol:'#ffffff',valueCol:'#e8fbff',value:'−9 dB · bright'});
+ AS.orb(c,460,170,95,{level:.72,strata:[['#ff6b7a',.12],['#ffb23a',.18],['#86e05a',.2],['#2fe6d6',.18],['#9ff3ff',.08]],bubbles:10,core:'#ff4fd8',ticks:32,tickOn:.6,wave:{amp:3,freq:4,phase:1},label:'sample · kalimba.wav',labelCol:'#ffffff',valueCol:'#e8fbff',value:'−14 LUFS · A'});
+ AS.orb(c,750,170,95,{level:.55,col:'#2fe6d6',col2:'#ff4fd8',mix:.45,marble:true,swirl:.7,wave:{amp:9,freq:1.5,phase:2},tilt:-.12,label:'morph A ↔ B 45 %',labelCol:'#ffffff',valueCol:'#e8fbff'});
+ AS.orb(c,1040,170,90,{style:'alien',level:.66,col:'#b4ff39',core:'#ff4fd8',bubbles:9,swirl:.4,wave:{amp:5,freq:3,phase:.2,amp2:2},label:'alien jar · Abyss',labelCol:'#ffffff'});
+ AS.orb(c,1320,170,80,{style:'flat',level:.48,col:'#2fe6d6',bubbles:0,wave:{amp:0,freq:1,phase:0},label:'flat · performance',labelCol:'#ffffff'});})();
+(function(){const c=AS.setup(document.getElementById('voice'));const x=230,y=210,r=150;
+ AS.orb(c,x,y,r,{level:.58,col:'#2fe6d6',bubbles:12,swirl:.6,core:'#c9f75f',wave:{amp:9,freq:2.5,phase:.8,amp2:3},ticks:0});
+ const call=(px,py,tx,ty,t)=>{c.strokeStyle='#0b5aa6';c.lineWidth=1;c.beginPath();c.moveTo(px,py);c.lineTo(tx-6,ty-4);c.stroke();AS.bubble(c,px,py,4,'#ff4fd8',{glow:6,core:.8});AS.label(c,t,tx,ty,'#0b3a5e',12,'left','600');};
+ call(x+40,y-2,420,70,'surface = live waveform + LFO swell');call(x+r*.6,y+40,420,130,'level = output RMS (−9 dB)');call(x-20,y+90,420,190,'bubbles = notes / transients');
+ call(x,y+60,420,250,'core glow = pitch class (E)');call(x+60,y+110,420,310,'swirl = modulation depth');call(x-r*.4,y-r*.6,420,370,'colour = spectral centroid');})();
+(function(){const c=AS.setup(document.getElementById('twin'));
+ AS.orb(c,100,130,70,{level:.6,col:'#2fe6d6',bubbles:5,label:'A · NOW',wave:{amp:4,freq:2,phase:0}});
+ AS.orb(c,540,130,70,{level:.5,col:'#ff4fd8',bubbles:5,label:'B · g4-b',wave:{amp:4,freq:3,phase:1}});
+ AS.vein(c,470,110,390,110,'#ff4fd8',{bend:-.3,phase:.4,pulses:3});AS.vein(c,170,110,250,110,'#2fe6d6',{bend:-.3,phase:.7,pulses:3});
+ AS.orb(c,320,140,92,{level:.62,col:'#2fe6d6',col2:'#ff4fd8',mix:.38,marble:true,swirl:.8,tilt:.1,bubbles:7,wave:{amp:8,freq:1.5,phase:2},label:'result · morph 38 %'});})();
+(function(){const c=AS.setup(document.getElementById('sample'));
+ AS.orb(c,150,180,115,{level:.7,strata:[['#ff6b7a',.1],['#ffb23a',.16],['#86e05a',.22],['#2fe6d6',.16],['#9ff3ff',.06]],bubbles:12,core:'#ff4fd8',ticks:32,tickOn:.5,wave:{amp:3,freq:4,phase:1},label:'kalimba.wav',value:'4 beats · −14 LUFS · A'});
+ // hover expansion: waveform ribbon unrolling
+ c.save();const x0=300,y0=110,w=320,h=140;c.fillStyle='#4aa7d8';c.beginPath();c.roundRect(x0-3,y0-3,w+6,h+6,12);c.fill();c.beginPath();c.roundRect(x0,y0,w,h,10);c.clip();c.translate(x0,y0);
+ const wc=document.createElement('canvas');wc.width=w;wc.height=h;AS.wave(wc,{rainbow:true,beats:4,seed:5});c.drawImage(wc,0,0,w,h);c.restore();
+ c.strokeStyle='rgba(11,90,166,.5)';c.setLineDash([4,4]);c.beginPath();c.moveTo(265,180);c.lineTo(300,180);c.stroke();c.setLineDash([]);
+ AS.label(c,'HOVER → the liquid unrolls into the waveform',x0,y0-14,'#0b3a5e',12,'left','600');
+ ['LOW','LO-MID','MID','HIGH','AIR'].forEach((t,i)=>AS.label(c,t,40-30,290-i*42,'#0b5aa6',9,'left'));})();
+(function(){const c=AS.setup(document.getElementById('ctl'));const Y=130,r=58;
+ const steps=[[110,{level:.3},'drag ↑ fill'],[300,{level:.75},'… settles at 75 %'],[490,{level:.55,tilt:-.35,wave:{amp:6,freq:1,phase:0}},'tilt ← = pan L'],[680,{level:.55,tilt:.3,wave:{amp:6,freq:1,phase:1}},'tilt → = pan R'],[900,{level:.6,wave:{amp:12,freq:3,phase:0,amp2:4},bubbles:14,swirl:1},'shake = mutate'],[1220,{level:.65,col:'#ff4fd8'},'pour into = morph']];
+ steps.forEach(([x,o,t])=>AS.orb(c,x,Y,r,Object.assign({col:'#2fe6d6',bubbles:5},o,{label:t})));
+ // shake marks + droplets
+ c.strokeStyle='#0b5aa6';c.lineWidth=2;[-1,1].forEach(s=>{c.beginPath();c.arc(900+s*74,Y,10,-.8,.8);c.stroke();});
+ for(let i=0;i<4;i++){const a=-Math.PI*.8+i*.5;AS.bubble(c,900+Math.cos(a)*100,Y-40+Math.sin(a)*60,7,AS.HUES[i+1],{glow:8,core:.6});}
+ // pour arc from a second orb
+ AS.orb(c,1060,60,36,{col:'#ff4fd8',level:.4,bubbles:2});
+ c.save();c.strokeStyle='#ff4fd8';c.shadowColor='#ff4fd8';c.shadowBlur=10;c.lineWidth=5;c.lineCap='round';c.beginPath();c.moveTo(1090,52);c.quadraticCurveTo(1180,10,1210,78);c.stroke();c.restore();
+ for(let i=0;i<4;i++)AS.bubble(c,1200+i*3,82+i*10,3,'#ff4fd8',{glow:6,core:.8});})();
+(function(){const c=AS.setup(document.getElementById('garden')),W=1488,H=520;AS.floaters(c,W,H,80,12,.5,12);AS.caustics(c,W,H,5,.12);
+ const R=AS.rng(17);const nodes=[[744,430,52,'#b4ff39','seed',-1]];
+ const ring=(pi,n,dist,ang0,spread)=>{const p=nodes[pi];for(let i=0;i<n;i++){const a=ang0+(i-(n-1)/2)*spread;nodes.push([p[0]+Math.cos(a)*dist,p[1]+Math.sin(a)*dist*.8,20+R()*14,AS.HUES[(nodes.length*3)%8],'',pi]);}};
+ ring(0,5,230,-Math.PI/2,.62);ring(1,2,150,-Math.PI*.85,.5);ring(3,3,160,-Math.PI/2,.55);ring(5,2,140,-Math.PI*.2,.6);ring(8,2,110,-Math.PI*.6,.7);
+ nodes.forEach(n=>{if(n[5]<0)return;const p=nodes[n[5]];AS.vein(c,p[0],p[1]-p[2]*.6,n[0],n[1]+n[2]*.7,n[3],{bend:.15,phase:R(),w0:5,w1:1.5,pulses:2});});
+ const sel=9,b=6;nodes.forEach((n,i)=>{const big=i===sel;AS.orb(c,n[0],n[1],big?n[2]*1.6:n[2],{level:.4+R()*.45,col:n[3],bubbles:big?10:3,swirl:R(),core:i===0?'#ffffff':null,wave:{amp:big?5:2,freq:2,phase:R()*6},label:i===0?'seed':big?'NOW · tidal shimmer':i===b?'B':'',labelCol:'#ffffff'});
+  if(i===b){c.strokeStyle='#ff4fd8';c.lineWidth=2.5;c.shadowColor='#ff4fd8';c.shadowBlur=14;c.beginPath();c.arc(n[0],n[1],n[2]+8,0,7);c.stroke();c.shadowBlur=0;}
+  if(i===sel){c.strokeStyle='#ffffff';c.lineWidth=2.5;c.beginPath();c.arc(n[0],n[1],n[2]*1.6+9,0,7);c.stroke();}
+  if(i%4===2){c.fillStyle='#fff';c.font='700 14px Avenir Next';c.fillText('★',n[0]+n[2]*.6,n[1]-n[2]*.7);}});})();
+(function(){const o={level:.6,col:'#2fe6d6',bubbles:7,swirl:.5,core:'#c9f75f',wave:{amp:5,freq:2.5,phase:.6,amp2:2},ticks:24,tickOn:.6};
+ [['va','aero'],['vb','alien'],['vc','flat']].forEach(([id,st])=>{const c=AS.setup(document.getElementById(id));
+  AS.orb(c,130,125,80,Object.assign({},o,{style:st,col:st==='alien'?'#b4ff39':'#2fe6d6'}));
+  AS.orb(c,330,140,52,Object.assign({},o,{style:st,ticks:0,level:.35,col:st==='alien'?'#ff4fd8':'#86e05a'}));
+  AS.label(c,st==='aero'?'AERO GEL':st==='alien'?'ALIEN SPECIMEN JAR':'FLAT',330,230,st==='aero'?'#ffffff':'#7dffd4',11,'center');});})();
+</script>
+<!--@measure-->
+</body></html>

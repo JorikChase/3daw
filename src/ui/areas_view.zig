@@ -1453,6 +1453,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods, cl
             _ = saveUser(v, "") catch |e| say(v, "Workspace: {s}", .{@errorName(e)});
         },
         .browser_row, .browser_folder, .overview, .info_body, .session_slot, .tool_pick => eds.pointerDown(v, target, x, y, clicks),
+        .orb_spec, .orb_act, .orb_pond, .sample_orb => @import("aero_ui.zig").pointerDown(v, target, x, clicks),
         else => return false,
     }
     return true;

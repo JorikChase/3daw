@@ -1,0 +1,15 @@
+{
+  "$theme": {
+    "id": "alien-studio-daylight",
+    "name": "Alien Studio · Daylight",
+    "extends": "alien-studio",
+    "variant": "dark",
+    "version": 1,
+    "about": "D78 Alien Studio, mood Daylight (classic Frutiger Aero / Eco): bright sky, the lightest glass the legacy editors stay readable on (white text keeps its contrast on the sky-blue glass)."
+  },
+  "color": {
+    "bg.app": "#6cc4fb"
+  },
+  "backdrop": { "kind": "daylight", "sky": ["#2a8fe6", "#8fd3fb", "#bfe9a0"], "floaters": 40, "shafts": 0.6 },
+  "glass": { "strength": 1, "tint": "#3a9ad8a0", "shadow": "#06325a50" }
+}

@@ -119,6 +119,8 @@ const GpuWindow = struct {
     last: gpu_mod.FrameTimes = .{},
     /// CPU ms of the last frame: events + layout/draw list + upload/encode/submit (excl. vsync wait).
     last_cpu_ms: f64 = 0,
+    /// D65: last time Reduce motion was read (ns).
+    reduce_checked: u64 = 0,
     /// D59 theme files (hot reload, ui_theme_set, ⌘K "Theme: …").
     themes: theme.Store,
     theme_gen: u32 = 0,
@@ -281,12 +283,19 @@ const GpuWindow = struct {
             const info = prov.info(prov.ctx, m.id) orelse continue;
             var mg: view_mod.MediaGpu = .{ .sample_rate = info.sample_rate, .hop = info.hop, .levels = @min(info.levels, 32) };
             var ok = true;
+            var stats_done = false;
             for (0..mg.levels) |k| {
                 const lv = prov.level(prov.ctx, m.id, @intCast(k)) orelse {
                     ok = false;
                     break;
                 };
                 const n = lv.words.len / 2;
+                // D78 sample orbs: stats from the first level with ≤ 512 slices
+                if (!stats_done and n <= 512 and n > 0) {
+                    stats_done = true;
+                    const st = @import("aero_ui.zig").statsFromLevel(lv.words, lv.spectrum, m.frames, m.sample_rate);
+                    w.view.aero.media.put(w.gpa, m.id, st) catch {};
+                }
                 mg.base[k] = @intCast(w.next_slice);
                 mg.len[k] = @intCast(n);
                 w.gpu.writeSummary(w.next_slice * 2, lv.words, w.next_slice * 16, lv.spectrum[0..@min(lv.spectrum.len, n * 16)]);
@@ -318,6 +327,12 @@ const GpuWindow = struct {
         if (w.opts.look.len > 0) if (w.themes.poll(false)) |t| w.view.setTokens(t); // hot reload
         if (w.view.theme_gen != w.theme_gen) w.setClear();
         w.auxBefore();
+        // D65 animation clock + macOS Reduce motion (re-read every ~2 s)
+        w.view.anim.tick(t0);
+        if (t0 -% w.reduce_checked > 2_000_000_000) {
+            w.reduce_checked = t0;
+            w.view.anim.os_reduce = objc.reduceMotion();
+        }
         const reqs = w.view.update(p, status, presence);
         objc.setCursor(w.view.cursor());
         w.auxAfter();
@@ -415,7 +430,7 @@ const GpuWindow = struct {
                 var o = in;
                 o.rect = .{ (in.rect[0] - x0) * k, in.rect[1] * k, in.rect[2] * k, in.rect[3] * k };
                 o.clip = .{ (in.clip[0] - x0) * k, in.clip[1] * k, (in.clip[2] - x0) * k, in.clip[3] * k };
-                o.radius = in.radius * k;
+                o.radius = if (draw.kindOf(in.kind) == .orb) in.radius else in.radius * k; // orb: plot offset
                 switch (draw.kindOf(in.kind)) { // R14 primitives keep sizes in uv/extra (px)
                     .shape => o.uv = .{ in.uv[0] * k, in.uv[1] * k, in.uv[2] * k, in.uv[3] * k },
                     .arc => {
