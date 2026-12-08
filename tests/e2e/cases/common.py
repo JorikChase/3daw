@@ -54,7 +54,8 @@ def track_by_id(p, tid):
 # ------------------------------------------------------------------ pixel goldens
 
 # Nodes whose pixels change on their own (clock, meters, CPU/status line): masked in goldens.
-DYNAMIC_NODES = ("transport.position", "transport.status", "transport.meter", "status_line", "transport.cpu")
+DYNAMIC_NODES = ("transport.position", "transport.status", "transport.meter", "status_line", "arrangement.playhead")
+DYNAMIC_SUFFIXES = (".header.meter", ".display")  # track meters, analysis displays
 GOLDEN_WIDTH = 720  # goldens are stored at 720 px wide: small in git, robust to text AA
 
 
@@ -71,14 +72,36 @@ def _resize(png_path, width, out_path):
     return H.downscale(img, k)
 
 
+def small_shot(ctx, name, node=None, width=GOLDEN_WIDTH):
+    """Screenshot, attach a `width`-px copy only (full frames are ~20 MB); returns the image."""
+    png = ctx.m.screenshot(node)
+    full = os.path.join(ctx.root, "shot-full.png")
+    with open(full, "wb") as f:
+        f.write(png)
+    small_path = os.path.join(ctx.root, "shot-small.png")
+    img = _resize(full, width, small_path)
+    ctx.run.attach(name, H.png_encode(*img))
+    return img
+
+
+def not_blank(img, min_levels=6):
+    """More than a handful of distinct grey levels: the frame has content (not a cleared window)."""
+    w, h, px = img
+    levels = {px[i] // 8 for i in range(0, len(px), 4 * 97)}
+    return len(levels) >= min_levels
+
+
 def masks_for(tree, img_w, extra=()):
     win_w = tree["window"]["w"]
     s = img_w / win_w
     rects = []
     for n in tree.get("nodes", []):
-        if n.get("id", "").startswith(DYNAMIC_NODES + tuple(extra)) and H.visible(n):
+        nid = n.get("id", "")
+        if (nid.startswith(DYNAMIC_NODES + tuple(extra)) or nid.endswith(DYNAMIC_SUFFIXES)) and H.visible(n):
             x, y, w, h = n["bounds"]
             rects.append((int(x * s) - 2, int(y * s) - 2, int(w * s) + 4, int(h * s) + 4))
+    # the CPU readout has no node: right edge - 260 pt, 56 x 24, in the transport bar (view.zig)
+    rects.append((int((win_w - 262) * s), 0, int(60 * s), int(40 * s)))
     return rects
 
 
@@ -89,9 +112,12 @@ def golden(ctx, look, screen, threshold=24, max_fraction=0.006, extra_masks=()):
     when at most `max_fraction` of the unmasked pixels differ. --update-goldens writes the
     golden instead. A missing golden is a failed check (with the candidate attached)."""
     tree = ctx.tree()
-    png, full = ctx.shot(f"{look}-{screen}.png")
-    small_path = full[:-4] + f"-{GOLDEN_WIDTH}.png"
-    cur = _resize(full, GOLDEN_WIDTH, small_path)
+    png = ctx.m.screenshot()
+    full = os.path.join(ctx.root, "golden-full.png")
+    with open(full, "wb") as f:
+        f.write(png)
+    cur = _resize(full, GOLDEN_WIDTH, os.path.join(ctx.root, "golden-small.png"))
+    small_path = ctx.run.attach(f"{look}-{screen}.png", H.png_encode(*cur))
     masks = masks_for(tree, cur[0], extra_masks)
     gpath = os.path.join(GOLDEN_DIR, look, f"{screen}.png")
     if ctx.update_goldens:

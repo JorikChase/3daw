@@ -60,6 +60,28 @@ class Ctx:
         m.call("workspace_switch", name="3daw_default")
         m.call("ui_menu_style", style="list")
         self.project_path = path
+        self.silence_main()
+
+    def silence_main(self):
+        """Main track muted at -60 dB: playback runs the engine (meters, analysis, recording)
+        but nothing reaches the speakers. Needed again after project_open_* replaces the project."""
+        for t in self.m.call("project_get").get("tracks", []):
+            if t.get("role") == "main":
+                self.m.call("track_set_gain", track=t["id"], db=-60)
+                self.m.call("track_set_mute", track=t["id"], on=True)
+
+    def needs_audio(self):
+        if not self.app.audio:
+            raise H.Skip("needs the audio engine (run without --no-audio)")
+
+    def play(self, settle=0.0):
+        """Start the transport and wait until the playhead moves."""
+        self.needs_audio()
+        self.m.call("transport_play")
+        p0 = self.m.call("status_get")["playhead"]
+        H.wait_until(self.run, lambda: self.m.call("status_get")["playhead"] != p0, "playhead moves", cap=3)
+        if settle:
+            time.sleep(settle)
 
     def step(self, name, cap=30):
         return self.run.step(name, cap * self.cap_scale)

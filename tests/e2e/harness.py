@@ -36,6 +36,10 @@ class ToolError(RuntimeError):
     pass
 
 
+class Skip(Exception):
+    """The case cannot run in this configuration (e.g. needs the audio engine under --no-audio)."""
+
+
 # ------------------------------------------------------------------ files
 
 
@@ -133,7 +137,7 @@ def free_port():
 class App:
     """One 3DAW process with its own HOME/prefs/TMPDIR under `root`."""
 
-    def __init__(self, exe, root, port, size="1440x900", theme="classic", audio=False, launch_cap=60):
+    def __init__(self, exe, root, port, size="1440x900", theme="classic", audio=True, launch_cap=60):
         self.exe, self.root, self.port, self.size, self.theme = exe, root, port, size, theme
         self.audio, self.launch_cap = audio, launch_cap
         self.proc, self.launches, self.log_path = None, 0, None
@@ -159,13 +163,29 @@ class App:
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 raise AppDied(f"3daw exited during launch (code {self.proc.returncode}); see {self.log_path}")
-            try:
-                socket.create_connection(("127.0.0.1", self.port), timeout=0.3).close()
-                return
-            except OSError:
-                time.sleep(0.1)
+            # The app prints "MCP server at http://127.0.0.1:<port>/mcp"; it falls back to another
+            # port when the asked one is still taken (e.g. by the process we just killed).
+            printed = self.printed_port()
+            if printed:
+                try:
+                    socket.create_connection(("127.0.0.1", printed), timeout=0.3).close()
+                    self.port = printed
+                    return
+                except OSError:
+                    pass
+            time.sleep(0.1)
         self.kill()
-        raise StepTimeout(f"3daw did not open port {self.port} within {self.launch_cap} s")
+        raise StepTimeout(f"3daw did not print an open MCP port within {self.launch_cap} s; see {self.log_path}")
+
+    def printed_port(self):
+        import re
+        try:
+            with open(self.log_path, "rb") as f:
+                text = f.read().decode("utf-8", "replace")
+        except OSError:
+            return None
+        hits = re.findall(r"MCP server at http://127\.0\.0\.1:(\d+)/mcp", text)
+        return int(hits[-1]) if hits else None
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
@@ -250,7 +270,8 @@ class Run:
     # ---- report
     def write_report(self, meta):
         passed = sum(1 for c in self.cases if c["status"] == "pass")
-        rep = {"meta": meta, "summary": {"cases": len(self.cases), "passed": passed, "failed": len(self.cases) - passed,
+        skipped = sum(1 for c in self.cases if c["status"] == "skipped")
+        rep = {"meta": meta, "summary": {"cases": len(self.cases), "passed": passed, "skipped": skipped, "failed": len(self.cases) - passed - skipped,
                                           "checks": sum(len(c["checks"]) for c in self.cases),
                                           "failed_checks": sum(c["failed_checks"] for c in self.cases)},
                "cases": self.cases,
@@ -258,12 +279,12 @@ class Run:
         with open(os.path.join(self.out, "report.json"), "w") as f:
             json.dump(rep, f, indent=1)
         L = [f"# 3DAW e2e report", "", f"- build: `{meta.get('build')}`  commit: `{meta.get('commit')}`  started: {meta.get('started')}",
-             f"- **{passed}/{len(self.cases)} cases passed**, {rep['summary']['checks'] - rep['summary']['failed_checks']}/{rep['summary']['checks']} checks; app launches: {meta.get('launches')}", "",
+             f"- **{passed}/{len(self.cases)} cases passed**, {skipped} skipped, {rep['summary']['checks'] - rep['summary']['failed_checks']}/{rep['summary']['checks']} checks; app launches: {meta.get('launches')}", "",
              "| case | status | checks | time | note |", "|---|---|---|---|---|"]
         for c in self.cases:
             ok = len(c["checks"]) - c["failed_checks"]
             note = (c.get("error") or "").replace("|", "\\|").replace("\n", " ")[:160]
-            L.append(f"| {c['name']} | {'✅ pass' if c['status'] == 'pass' else '❌ ' + c['status']} | {ok}/{len(c['checks'])} | {c['seconds']:.1f} s | {note} |")
+            L.append(f"| {c['name']} | {'✅ pass' if c['status'] == 'pass' else '⏭ skipped' if c['status'] == 'skipped' else '❌ ' + c['status']} | {ok}/{len(c['checks'])} | {c['seconds']:.1f} s | {note} |")
         L += ["", "## Failed checks", ""]
         any_failed = False
         for c in self.cases:
