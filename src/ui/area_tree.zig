@@ -83,11 +83,11 @@ pub const Editor = enum(u8) {
         if (std.meta.stringToEnum(Editor, s)) |e| return e;
         const aliases = [_]struct { []const u8, Editor }{
             .{ "channel_rack", .step_seq }, .{ "step_sequencer", .step_seq }, .{ "pattern_list", .patterns },
-            .{ "clips", .clip_list },       .{ "toolbar", .edit_tools },      .{ "min_sec", .time_ruler },
-            .{ "devices", .device_chain },  .{ "device", .device_chain },     .{ "rack", .device_chain },
-            .{ "piano", .clip },            .{ "piano_roll", .clip },         .{ "transport", .control_bar },
-            .{ "arrange", .arrangement },   .{ "playlist", .arrangement },    .{ "edit", .arrangement },
-            .{ "status", .status_bar },     .{ "tool_editor", .tool },        .{ "help", .info },
+            .{ "clips", .clip_list },       .{ "toolbar", .edit_tools },    .{ "min_sec", .time_ruler },
+            .{ "devices", .device_chain },  .{ "device", .device_chain },   .{ "rack", .device_chain },
+            .{ "piano", .clip },            .{ "piano_roll", .clip },       .{ "transport", .control_bar },
+            .{ "arrange", .arrangement },   .{ "playlist", .arrangement },  .{ "edit", .arrangement },
+            .{ "status", .status_bar },     .{ "tool_editor", .tool },      .{ "help", .info },
             .{ "synth", .organism },        .{ "sound_organism", .organism }, .{ "sample_orbs", .orbs },
             .{ "", .empty },
         };

@@ -122,15 +122,12 @@ fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
     if (r.boolean()) return .{ .owner = anyTrack(r, p), .param = r.uintLessThan(u32, 3) }; // 2 = invalid
     const d = anyOf(r, p, "devices");
     const loc = p.findDevice(d) orelse return .{ .owner = d, .param = 0 };
-    return .{
-        .owner = d,
-        .param = switch (p.tracks.items[loc.track].devices.items[loc.device].kind) {
-            .eq => P.params.eq(r.uintLessThan(u32, 8), r.uintLessThan(u32, 5)),
-            .shaper => r.uintLessThan(u32, 3),
-            .plugin => r.uintLessThan(u32, 4),
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => r.uintLessThan(u32, 20), // some invalid
-        },
-    };
+    return .{ .owner = d, .param = switch (p.tracks.items[loc.track].devices.items[loc.device].kind) {
+        .eq => P.params.eq(r.uintLessThan(u32, 8), r.uintLessThan(u32, 5)),
+        .shaper => r.uintLessThan(u32, 3),
+        .plugin => r.uintLessThan(u32, 4),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => r.uintLessThan(u32, 20), // some invalid
+    } };
 }
 
 const M5Slot = struct { new: [4]P.NewNote = undefined, edits: [4]P.NoteEdit = undefined, ids: [4]core.Id = undefined };
@@ -232,18 +229,13 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         },
         // ---- Shaper modules (D62)
         .add_shaper_module => .{ .add_shaper_module = .{ .device = anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget), .index = if (r.boolean()) r.uintLessThan(u32, 3) else null } },
-        .move_shaper_module => .{
-            .move_shaper_module = .{
-                .lane = blk: {
-                    var found: ?core.Id = null; // a hosted module, else add one so later rounds can move it
-                    for (p.tracks.items) |t| for (t.lanes.items) |l| if (l.host != P.none and (found == null or r.boolean())) {
-                        found = l.id;
-                    };
-                    break :blk found orelse return .{ .add_shaper_module = .{ .device = anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget) } };
-                },
-                .index = r.uintLessThan(u32, 4),
-            },
-        },
+        .move_shaper_module => .{ .move_shaper_module = .{ .lane = blk: {
+            var found: ?core.Id = null; // a hosted module, else add one so later rounds can move it
+            for (p.tracks.items) |t| for (t.lanes.items) |l| if (l.host != P.none and (found == null or r.boolean())) {
+                found = l.id;
+            };
+            break :blk found orelse return .{ .add_shaper_module = .{ .device = anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget) } };
+        }, .index = r.uintLessThan(u32, 4) } },
         .set_shaper_param => .{ .set_shaper_param = .{ .target = if (r.boolean()) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .param = r.uintLessThan(u8, 5), .value = r.float(f32) * 40 - 10 } },
         .set_shape_preset => .{ .set_shape_preset = .{ .target = if (r.boolean()) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .preset = r.uintLessThan(u16, P.curve_presets.len + 1) } },
         .set_shape_input => .{ .set_shape_input = .{ .target = if (r.boolean()) anyOf(r, p, "devices") else anyOf(r, p, "lanes"), .input = if (r.boolean()) P.none else if (r.boolean()) anyOf(r, p, "lanes") else anyOf(r, p, "auto_lanes") } },
@@ -300,16 +292,11 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_route => .{ .set_route = .{ .route = anyOf(r, p, "routes"), .depth = r.float(f32) * 2.2 - 1.1, .bipolar = r.boolean() } },
         .remove_route => .{ .remove_route = .{ .route = anyOf(r, p, "routes") } },
         // M4 mixer
-        .set_track_role => .{
-            .set_track_role = .{
-                .track = anyTrack(r, p),
-                .role = blk: {
-                    // .main succeeds once per project: keep it rare so returns (for sends) still appear
-                    const role = r.enumValue(P.TrackRole);
-                    break :blk if (role == .main and r.uintLessThan(u8, 4) != 0) .ret else role;
-                },
-            },
-        },
+        .set_track_role => .{ .set_track_role = .{ .track = anyTrack(r, p), .role = blk: {
+            // .main succeeds once per project: keep it rare so returns (for sends) still appear
+            const role = r.enumValue(P.TrackRole);
+            break :blk if (role == .main and r.uintLessThan(u8, 4) != 0) .ret else role;
+        } } },
         .set_track_parent => .{ .set_track_parent = .{ .track = anyTrack(r, p), .parent = if (r.uintLessThan(u8, 4) == 0) P.none else anyTrack(r, p) } },
         .set_send => .{ .set_send = .{ .track = anyTrack(r, p), .target = blk: {
             for (p.tracks.items) |t| if (t.role == .ret and r.boolean()) break :blk t.id;

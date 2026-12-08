@@ -537,3 +537,4 @@ test "limiter: sample peak never above the ceiling, true peak close, latency exa
     m2.process(&p2, &a, &b);
     try testing.expectApproxEqAbs(@as(f32, 0.25), a[3 + Limiter.latency(fs, &p2)], 1e-6);
 }
+

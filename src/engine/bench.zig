@@ -277,14 +277,18 @@ pub fn main(init: std.process.Init) !void {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (std.mem.eql(u8, a, "--device")) o.device = true else if (std.mem.eql(u8, a, "--breakdown")) o.breakdown = true else if (std.mem.eql(u8, a, "--workers") and i + 1 < args.len) {
+        if (std.mem.eql(u8, a, "--device")) o.device = true
+        else if (std.mem.eql(u8, a, "--breakdown")) o.breakdown = true
+        else if (std.mem.eql(u8, a, "--workers") and i + 1 < args.len) {
             i += 1;
             o.workers = try std.fmt.parseInt(u32, args[i], 10);
-        } else if (std.mem.eql(u8, a, "--row") and i + 1 < args.len) {
+        }
+        else if (std.mem.eql(u8, a, "--row") and i + 1 < args.len) {
             i += 1;
             o.row = args[i];
             o.breakdown = true;
-        } else if (std.mem.eql(u8, a, "--tracks") and i + 1 < args.len) {
+        }
+        else if (std.mem.eql(u8, a, "--tracks") and i + 1 < args.len) {
             i += 1;
             o.tracks = try std.fmt.parseInt(usize, args[i], 10);
         } else if (std.mem.eql(u8, a, "--seconds") and i + 1 < args.len) {

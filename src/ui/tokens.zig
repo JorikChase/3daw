@@ -258,6 +258,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, theme: []const u8) !Toke
     return t;
 }
 
+
 /// Colour keys of `themes.<variant>.color` (and of a theme file's `color` map) onto `t`.
 /// Values are "#rrggbb[aa]" strings or {"value": "..."}; unknown keys are ignored here.
 pub fn applyColors(t: *Tokens, c: std.json.ObjectMap) void {
@@ -268,45 +269,45 @@ pub fn applyColors(t: *Tokens, c: std.json.ObjectMap) void {
             if (s == .string) dst.* = parseHex(s.string);
         }
     };
-    J.color(c, "bg.app", &t.bg_app);
-    J.color(c, "surface.inset", &t.surface_inset);
-    J.color(c, "surface.panel", &t.surface_panel);
-    J.color(c, "surface.raised", &t.surface_raised);
-    J.color(c, "surface.hover", &t.surface_hover);
-    J.color(c, "line.divider", &t.line_divider);
-    J.color(c, "line.grid", &t.line_grid);
-    J.color(c, "line.grid.bar", &t.line_grid_bar);
-    J.color(c, "area.header", &t.area_header);
-    J.color(c, "waveform.body", &t.waveform_body);
-    J.color(c, "text.primary", &t.text_primary);
-    J.color(c, "text.secondary", &t.text_secondary);
-    J.color(c, "text.dim", &t.text_dim);
-    J.color(c, "accent", &t.accent);
-    J.color(c, "accent.soft", &t.accent_soft);
-    J.color(c, "selection.inactive", &t.selection_inactive);
-    J.color(c, "focus.ring", &t.focus_ring);
-    J.color(c, "state.hover", &t.state_hover);
-    J.color(c, "state.pressed", &t.state_pressed);
-    J.color(c, "automation", &t.automation);
-    J.color(c, "modulation", &t.modulation);
-    inline for (.{ "volume", "pan", "filter_cutoff", "time", "width", "drive", "crush", "liquid", "pitch", "noise" }, 0..) |kn, i| J.color(c, "shaper." ++ kn, &t.shaper_module[i]);
-    J.color(c, "state.play", &t.state_play);
-    J.color(c, "state.record", &t.state_record);
-    J.color(c, "state.warn", &t.state_warn);
-    J.color(c, "overlay.glass", &t.overlay_glass);
-    J.color(c, "overlay.border", &t.overlay_border);
-    J.color(c, "overlay.shadow", &t.overlay_shadow);
-    J.color(c, "control.fill", &t.control_fill);
-    J.color(c, "control.well", &t.control_well);
-    J.color(c, "arrangement.lane", &t.arrangement_lane);
-    J.color(c, "text.on.accent", &t.text_on_accent);
-    J.color(c, "control.text", &t.control_text);
-    J.color(c, "loop.bar", &t.loop_bar);
-    for (0..8) |i| {
-        var kb: [16]u8 = undefined;
-        J.color(c, std.fmt.bufPrint(&kb, "presence.{d}", .{i + 1}) catch continue, &t.presence[i]);
+        J.color(c, "bg.app", &t.bg_app);
+        J.color(c, "surface.inset", &t.surface_inset);
+        J.color(c, "surface.panel", &t.surface_panel);
+        J.color(c, "surface.raised", &t.surface_raised);
+        J.color(c, "surface.hover", &t.surface_hover);
+        J.color(c, "line.divider", &t.line_divider);
+        J.color(c, "line.grid", &t.line_grid);
+        J.color(c, "line.grid.bar", &t.line_grid_bar);
+        J.color(c, "area.header", &t.area_header);
+        J.color(c, "waveform.body", &t.waveform_body);
+        J.color(c, "text.primary", &t.text_primary);
+        J.color(c, "text.secondary", &t.text_secondary);
+        J.color(c, "text.dim", &t.text_dim);
+        J.color(c, "accent", &t.accent);
+        J.color(c, "accent.soft", &t.accent_soft);
+        J.color(c, "selection.inactive", &t.selection_inactive);
+        J.color(c, "focus.ring", &t.focus_ring);
+        J.color(c, "state.hover", &t.state_hover);
+        J.color(c, "state.pressed", &t.state_pressed);
+        J.color(c, "automation", &t.automation);
+        J.color(c, "modulation", &t.modulation);
+        inline for (.{ "volume", "pan", "filter_cutoff", "time", "width", "drive", "crush", "liquid", "pitch", "noise" }, 0..) |kn, i| J.color(c, "shaper." ++ kn, &t.shaper_module[i]);
+        J.color(c, "state.play", &t.state_play);
+        J.color(c, "state.record", &t.state_record);
+        J.color(c, "state.warn", &t.state_warn);
+        J.color(c, "overlay.glass", &t.overlay_glass);
+        J.color(c, "overlay.border", &t.overlay_border);
+        J.color(c, "overlay.shadow", &t.overlay_shadow);
+        J.color(c, "control.fill", &t.control_fill);
+        J.color(c, "control.well", &t.control_well);
+        J.color(c, "arrangement.lane", &t.arrangement_lane);
+        J.color(c, "text.on.accent", &t.text_on_accent);
+        J.color(c, "control.text", &t.control_text);
+        J.color(c, "loop.bar", &t.loop_bar);
+        for (0..8) |i| {
+            var kb: [16]u8 = undefined;
+            J.color(c, std.fmt.bufPrint(&kb, "presence.{d}", .{i + 1}) catch continue, &t.presence[i]);
+        }
     }
-}
 
 test "parse overrides defaults, keeps the rest" {
     const js =
