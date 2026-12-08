@@ -723,7 +723,7 @@ pub fn drawOrbs(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: R
     const cell: f32 = 112;
     const cols = @max(1, @as(usize, @intFromFloat(@floor((r.w - 8) / cell))));
     if (p.media.items.len == 0) {
-        e.text(.xs_medium, "No audio in the project yet: import a sample and it appears here as an orb.", r.x + 14, r.y + 22, v.tok.text_dim, r);
+        vw.textFit(e, .xs_medium, "No audio in the project yet: import a sample and it appears here as an orb.", r.x + 14, r.y + 22, v.tok.text_dim, r.w - 28, r);
         return;
     }
     for (p.media.items, 0..) |m, k| {

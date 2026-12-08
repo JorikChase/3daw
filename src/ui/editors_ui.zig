@@ -236,7 +236,10 @@ fn browser(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16
                 const dw = e.measure(.micro, it.detail);
                 const dx = @max(tend, rr.x + rr.w - dw - 10);
                 const dclip = Rect{ .x = tend, .y = rr.y, .w = @max(0, rr.x + rr.w - 10 - tend), .h = rr.h };
-                if (dclip.w > 24) e.text(.micro, it.detail, dx, rr.y + rh / 2 + 3, t.text_dim, dclip.intersect(body));
+                // a detail longer than the room is cut with an ellipsis (it was cut mid-word)
+                if (dclip.w > 24) {
+                    if (dw <= dclip.w) e.text(.micro, it.detail, dx, rr.y + rh / 2 + 3, t.text_dim, dclip.intersect(body)) else vw.textFit(e, .micro, it.detail, tend, rr.y + rh / 2 + 3, t.text_dim, dclip.w, dclip.intersect(body));
+                }
             }
             v.node(.{ .browser_row = k }, rr, body);
         } else {
