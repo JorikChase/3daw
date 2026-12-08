@@ -155,7 +155,11 @@ const TrackJ = struct {
     playlists: []const PlaylistJ = &.{},
     show_lanes: bool = false,
     gain_points: []const P.GainPoint = &.{},
+    // native instruments (docs/instruments.md; absent in older files)
+    zones: []const P.Zone = &.{},
+    pads: []const PadJ = &.{},
 };
+const PadJ = struct { id: core.Id, device: core.Id = P.none, index: u8 = 0, note: u8 = 36, name: []const u8 = "", choke: u8 = 0, mute: bool = false, solo: bool = false, p: [core.fx.max_pad_params]f32 = core.fx.padDefaults() };
 const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none, launch: P.session.Launch = .{} };
 const SceneJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0 };
 const PlaylistJ = struct { id: core.Id, name: []const u8 = "", rating: u8 = 0 };
@@ -206,7 +210,7 @@ fn deviceJ(d: *const core.Device) DeviceJ {
 
 /// A stored device back to a core device (malformed values fall back to defaults).
 fn deviceCore(d: DeviceJ) core.Device {
-    var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and d.kind == .plugin };
+    var nd: core.Device = .{ .id = d.id, .kind = d.kind, .bypass = d.bypass, .instrument = d.instrument and (d.kind == .plugin or core.project.isInstrumentKind(d.kind)) };
     for (d.eq[0..@min(d.eq.len, P.eq_bands)], 0..) |b, i| nd.eq[i] = b;
     if (d.eq_cfg) |cfg| nd.eq_cfg = cfg;
     if (d.shape) |sj| nd.shape = sj.toCore();
@@ -332,7 +336,11 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const pj = try a.alloc(PlaylistJ, t.playlists.items.len);
             for (t.playlists.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .name = x.name.slice(), .rating = x.rating };
             break :pl_ pj;
-        }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items };
+        }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items, .zones = t.zones.items, .pads = pads_: {
+            const pj = try a.alloc(PadJ, t.pads.items.len);
+            for (t.pads.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .device = x.device, .index = x.index, .note = x.note, .name = x.name.slice(), .choke = x.choke, .mute = x.mute, .solo = x.solo, .p = x.p };
+            break :pads_ pj;
+        } };
     }
     const ss = try a.alloc(SourceJ, p.sources.items.len);
     for (p.sources.items, ss) |*x, *o| o.* = .{ .id = x.id, .kind = x.kind, .name = x.name.slice(), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp };
@@ -394,6 +402,13 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.playlists) |x| tp.playlists.appendAssumeCapacity(.{ .id = x.id, .name = core.Name.from(x.name), .rating = @min(x.rating, 5) });
         tp.show_lanes = t.show_lanes;
         try tp.gain_points.appendSlice(gpa, t.gain_points);
+        try tp.zones.appendSlice(gpa, t.zones);
+        try tp.pads.ensureTotalCapacity(gpa, t.pads.len);
+        for (t.pads) |x| {
+            var pp: P.Pad = .{ .id = x.id, .device = x.device, .index = x.index, .note = @min(x.note, 127), .name = core.Name.from(x.name), .choke = @min(x.choke, 16), .mute = x.mute, .solo = x.solo };
+            for (&pp.p, x.p, core.fx.pad_specs) |*d, v, sp| d.* = if (std.math.isFinite(v)) core.fx.clampReal(sp, v) else sp.def;
+            tp.pads.appendAssumeCapacity(pp);
+        }
         nt = undefined;
     }
     // Keep ids unique even if the file's counter is stale.
@@ -412,6 +427,8 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.warp_markers.items) |x| max_id = @max(max_id, x.id);
         for (t.playlists.items) |x| max_id = @max(max_id, x.id);
         for (t.gain_points.items) |x| max_id = @max(max_id, x.id);
+        for (t.zones.items) |x| max_id = @max(max_id, x.id);
+        for (t.pads.items) |x| max_id = @max(max_id, x.id);
         for (t.clips.items) |x| max_id = @max(max_id, x.link);
         for (t.midi_clips.items) |x| max_id = @max(max_id, x.link);
     }
@@ -579,7 +596,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.bypass, d.bypass);
             switch (c.kind) {
                 .eq => try testing.expectEqualDeep(c.eq, d.eq),
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => {
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => {
                     try testing.expectEqualDeep(c.fx, d.fx);
                     try testing.expectEqual(c.sidechain, d.sidechain);
                 },
@@ -953,6 +970,46 @@ test "json round trip v6: linked clips, sources, playlists, lanes, gain points" 
         try testing.expectEqualSlices(P.Note, x.notes.items, y.notes.items);
     }
     try testing.expectEqual(@as(usize, 4), P.linkCount(&r, a));
+}
+
+test "json round trip: native instruments (sampler zones, drum pads, specimen params)" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-a.wav", 48_000, 1, 96_000);
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Keys"), .kind = .midi } })).created;
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Drums"), .kind = .midi } })).created;
+    const t3 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Alien"), .kind = .midi } })).created;
+    const s = (try p.apply(gpa, .{ .set_instrument = .{ .track = t1, .kind = .sampler } })).created;
+    _ = try p.apply(gpa, .{ .add_zone = .{ .device = s, .media = 1, .root = 57, .lo_key = 40, .hi_key = 70, .loop = true, .loop_start = 1000, .loop_end = 50_000, .xfade = 800, .rr = 1 } });
+    const d = (try p.apply(gpa, .{ .set_instrument = .{ .track = t2, .kind = .drums } })).created;
+    const pad = p.tracks.items[1].pads.items[3].id;
+    _ = try p.apply(gpa, .{ .set_pad = .{ .pad = pad, .choke = 2, .name = core.Name.from("Hat") } });
+    _ = try p.apply(gpa, .{ .set_pad_param = .{ .pad = pad, .param = core.fx.pad.cutoff, .value = 3000 } });
+    _ = try p.apply(gpa, .{ .add_zone = .{ .device = d, .media = 1, .pad = 3 } });
+    const sp = (try p.apply(gpa, .{ .set_instrument = .{ .track = t3, .kind = .specimen } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = sp, .param = core.fx.specimen.morph, .value = 0.4 } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var r = try fromJson(gpa, text);
+    defer r.deinit(gpa);
+    for (p.tracks.items, r.tracks.items) |x, y| {
+        try testing.expectEqualSlices(P.Zone, x.zones.items, y.zones.items);
+        try testing.expectEqual(x.pads.items.len, y.pads.items.len);
+        for (x.pads.items, y.pads.items) |u, v| {
+            try testing.expectEqualDeep(u.p, v.p);
+            try testing.expectEqual(u.choke, v.choke);
+            try testing.expectEqualStrings(u.name.slice(), v.name.slice());
+        }
+        try testing.expectEqual(x.devices.items.len, y.devices.items.len);
+        for (x.devices.items, y.devices.items) |u, v| {
+            try testing.expectEqual(u.kind, v.kind);
+            try testing.expectEqual(u.instrument, v.instrument);
+            try testing.expectEqualDeep(u.fx, v.fx);
+        }
+    }
+    try testing.expectEqual(@as(usize, 16), r.tracks.items[1].pads.items.len);
+    try testing.expectEqual(@as(f32, 0.4), r.tracks.items[2].devices.items[0].fx[core.fx.specimen.morph]);
 }
 
 test "json round trip v7: scenes, session clips, launch settings" {

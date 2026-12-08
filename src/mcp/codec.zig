@@ -86,6 +86,14 @@ const name_overrides = .{
     .{ "move_gain_point", "gain_point_move" },
     .{ "remove_gain_point", "gain_point_remove" },
     .{ "clear_gain_points", "gain_points_clear" },
+    // ---- Native instruments (docs/instruments.md)
+    .{ "add_zone", "zone_add" },
+    .{ "edit_zone", "zone_edit" },
+    .{ "remove_zone", "zone_remove" },
+    .{ "add_pad", "pad_add" },
+    .{ "set_pad", "pad_set" },
+    .{ "set_pad_param", "pad_param_set" },
+    .{ "remove_pad", "pad_remove" },
 };
 
 /// M5 MIDI: a slice payload other than a string (batch note commands).

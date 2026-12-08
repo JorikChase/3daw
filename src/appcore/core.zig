@@ -506,7 +506,7 @@ pub const Core = struct {
             .shaper => if (addr.param == P.params.shaper_phase) d.shape.phase else d.shape.depth,
             .plugin => c.host.vt.pluginValue(c.host.ctx, d.id, addr.param),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
@@ -659,7 +659,7 @@ pub const Core = struct {
             .shaper => .{ .name = if (addr.param == P.params.shaper_phase) "Phase" else "Depth", .default = if (addr.param == P.params.shaper_phase) 0 else 1 },
             .plugin => c.host.vt.pluginDesc(c.host.ctx, d.id, addr.param),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 const sp = ss[addr.param];
@@ -694,7 +694,7 @@ pub const Core = struct {
             .shaper => std.fmt.bufPrint(buf, "{d:.0} %", .{value * 100}) catch "",
             .plugin => c.host.vt.pluginText(c.host.ctx, d.id, addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch ""),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
                 const k = P.fxKind(d.kind).?;
                 const ss = core.fx.specs(k);
                 if (addr.param >= ss.len) break :blk "";

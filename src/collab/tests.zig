@@ -117,6 +117,12 @@ fn anyCompressor(r: std.Random, p: *const P.Project) core.Id {
     unreachable;
 }
 
+/// The first device of `kind` (more DeviceKinds make a random pick of the right kind rarer).
+fn kindDevice(p: *const P.Project, kind: P.DeviceKind) ?core.Id {
+    for (p.tracks.items) |t| for (t.devices.items) |d| if (d.kind == kind) return d.id;
+    return null;
+}
+
 fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
     if (r.uintLessThan(u8, 15) == 0) return .{ .owner = 0xdead, .param = 0 };
     if (r.boolean()) return .{ .owner = anyTrack(r, p), .param = r.uintLessThan(u32, 3) }; // 2 = invalid
@@ -126,7 +132,7 @@ fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
         .eq => P.params.eq(r.uintLessThan(u32, 8), r.uintLessThan(u32, 5)),
         .shaper => r.uintLessThan(u32, 3),
         .plugin => r.uintLessThan(u32, 4),
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => r.uintLessThan(u32, 20), // some invalid
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => r.uintLessThan(u32, 20), // some invalid
     } };
 }
 
@@ -228,7 +234,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             break :blk .{ .add_shaper_lane = .{ .track = t, .clip = clip, .target = r.enumValue(P.ShapeTarget) } };
         },
         // ---- Shaper modules (D62)
-        .add_shaper_module => .{ .add_shaper_module = .{ .device = anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget), .index = if (r.boolean()) r.uintLessThan(u32, 3) else null } },
+        .add_shaper_module => .{ .add_shaper_module = .{ .device = if (r.boolean()) kindDevice(p, .shaper) orelse anyOf(r, p, "devices") else anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget), .index = if (r.boolean()) r.uintLessThan(u32, 3) else null } },
         .move_shaper_module => .{ .move_shaper_module = .{ .lane = blk: {
             var found: ?core.Id = null; // a hosted module, else add one so later rounds can move it
             for (p.tracks.items) |t| for (t.lanes.items) |l| if (l.host != P.none and (found == null or r.boolean())) {
@@ -307,7 +313,13 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         // M4 MIDI
         .set_track_kind => .{ .set_track_kind = .{ .track = anyTrack(r, p), .kind = r.enumValue(P.TrackKind) } },
         .set_track_mpe => .{ .set_track_mpe = .{ .track = anyTrack(r, p), .on = r.boolean() } },
-        .set_instrument => .{ .set_instrument = .{ .track = anyTrack(r, p), .format = r.enumValue(P.PluginFormat), .uid = Name.from(if (r.uintLessThan(u8, 5) == 0) "" else "org.example.synth"), .name = nm } },
+        .set_instrument => .{ .set_instrument = .{ .track = anyTrack(r, p), .format = r.enumValue(P.PluginFormat), .uid = Name.from(if (r.uintLessThan(u8, 5) == 0) "" else "org.example.synth"), .name = nm, .kind = switch (r.uintLessThan(u8, 5)) {
+            0 => .sampler,
+            1 => .drums,
+            2 => .specimen,
+            3 => .eq, // invalid
+            else => .plugin,
+        } } },
         .add_midi_clip => .{ .add_midi_clip = .{ .track = anyTrack(r, p), .start = r.intRangeAtMost(i64, -1, 64) * 705_600, .length = r.intRangeAtMost(i64, 0, 16) * 705_600, .name = nm, .color = if (r.boolean()) r.int(u32) & 0xffffff else null } },
         .move_midi_clip => .{ .move_midi_clip = .{ .clip = anyOf(r, p, "midi_clips"), .track = anyTrack(r, p), .start = r.intRangeAtMost(i64, 0, 64) * 705_600 } },
         .trim_midi_clip => .{ .trim_midi_clip = .{ .clip = anyOf(r, p, "midi_clips"), .start = r.intRangeAtMost(i64, 0, 64) * 705_600, .length = r.intRangeAtMost(i64, 0, 16) * 705_600, .offset = r.intRangeAtMost(i64, 0, 4) * 176_400 } },
@@ -404,6 +416,21 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .move_gain_point => .{ .move_gain_point = .{ .point = anyOf(r, p, "gain_points"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .db = r.float(f32) * 60 - 40 } },
         .remove_gain_point => .{ .remove_gain_point = .{ .point = anyOf(r, p, "gain_points") } },
         .clear_gain_points => .{ .clear_gain_points = .{ .clip = anyOf(r, p, "clips") } },
+        // ---- Native instruments
+        .add_zone => blk: {
+            const lo = r.uintLessThan(u8, 130);
+            break :blk .{ .add_zone = .{ .device = switch (r.uintLessThan(u8, 3)) {
+                0 => kindDevice(p, .sampler) orelse anyOf(r, p, "devices"),
+                1 => kindDevice(p, .drums) orelse anyOf(r, p, "devices"),
+                else => anyOf(r, p, "devices"),
+            }, .media = if (p.media.items.len > 0 and r.uintLessThan(u8, 8) != 0) p.media.items[r.uintLessThan(usize, p.media.items.len)].id else 99, .pad = if (r.boolean()) r.uintLessThan(u8, 18) else null, .root = r.uintLessThan(u8, 128), .lo_key = lo, .hi_key = lo +| r.uintLessThan(u8, 40), .rr = r.uintLessThan(u8, 3), .loop = r.boolean(), .loop_start = r.uintLessThan(u64, 4) * 10_000, .loop_end = r.uintLessThan(u64, 8) * 10_000, .xfade = r.uintLessThan(u32, 3) * 2000, .gain_db = r.float(f32) * 40 - 30 } };
+        },
+        .edit_zone => .{ .edit_zone = .{ .zone = anyOf(r, p, "zones"), .root = if (r.boolean()) r.uintLessThan(u8, 130) else null, .hi_key = if (r.boolean()) r.uintLessThan(u8, 128) else null, .tune = if (r.boolean()) r.float(f32) * 3000 - 1500 else null, .loop = if (r.boolean()) r.boolean() else null, .loop_end = if (r.boolean()) r.uintLessThan(u64, 8) * 10_000 else null } },
+        .remove_zone => .{ .remove_zone = .{ .zone = anyOf(r, p, "zones") } },
+        .add_pad => .{ .add_pad = .{ .device = if (r.boolean()) kindDevice(p, .drums) orelse anyOf(r, p, "devices") else anyOf(r, p, "devices"), .note = if (r.boolean()) r.uintLessThan(u8, 130) else null } },
+        .set_pad => .{ .set_pad = .{ .pad = anyOf(r, p, "pads"), .note = if (r.boolean()) r.uintLessThan(u8, 130) else null, .choke = if (r.boolean()) r.uintLessThan(u8, 18) else null, .mute = if (r.boolean()) r.boolean() else null, .name = if (r.boolean()) nm else null } },
+        .set_pad_param => .{ .set_pad_param = .{ .pad = anyOf(r, p, "pads"), .param = r.uintLessThan(u32, 18), .value = r.float(f32) * 30000 - 100 } },
+        .remove_pad => .{ .remove_pad = .{ .pad = anyOf(r, p, "pads") } },
         // ---- takes + automation polish
         .add_auto_points => blk: {
             const b = autoSlot();
@@ -523,7 +550,7 @@ fn fuzzOnce(seed: u64, seen: *std.EnumArray(std.meta.Tag(Command), usize)) !void
     var rejected: usize = 0;
     var undos: usize = 0;
     var rounds: usize = 0;
-    while (rounds < 205) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) + M5 MIDI (6) + MIDI depth (7) variants
+    while (rounds < 245) : (rounds += 1) { // M4 MIDI (16) + stretch (5) + mixer (4) + M5 MIDI (6) + MIDI depth (7) + instruments (7) variants
         for ([_]*Session{ a, b }, [_][]const u8{ "ana", "ben" }) |s, user| {
             for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
                 if (r.uintLessThan(u8, 12) == 0) {

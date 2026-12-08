@@ -73,7 +73,7 @@ pub const FxBox = struct {
                 z.* = try dsp.reverb.Reverb.init(gpa, fs);
                 break :blk .{ .reverb = z };
             },
-            .scope, .correlation, .spectrum, .loudness, .width => blk: {
+            .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
                 const z = try gpa.create(dsp.analysis.Tap);
                 z.init(fs, kind == .loudness);
                 break :blk .{ .tap = z };
@@ -192,7 +192,7 @@ pub fn latencyOf(kind: F.Kind, p: *const [F.max_params]f32, fs: f64) u32 {
         .delay, .multiband => 0,
         .tune => @intCast(dsp.tune.Tune.latencyFor(fs)),
         .reverb => dsp.reverb.Reverb.latency,
-        .scope, .correlation, .spectrum, .loudness, .width => 0,
+        .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => 0,
     };
 }
 
