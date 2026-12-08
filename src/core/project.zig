@@ -137,6 +137,11 @@ pub fn fxKind(k: DeviceKind) ?fx.Kind {
         .multiband => .multiband,
         .tune => .tune,
         .reverb => .reverb,
+        .scope => .scope,
+        .correlation => .correlation,
+        .spectrum => .spectrum,
+        .loudness => .loudness,
+        .width => .width,
         .eq, .shaper, .plugin => null,
     };
 }
@@ -155,6 +160,13 @@ pub const DeviceKind = enum {
     tune,
     // ---- Reverb (D61): params in `fx` (`fx.reverb`)
     reverb,
+    // ---- D79 analysis devices (vectorscope, phase correlation, spectrum + spectrogram,
+    // loudness, stereo width): audio passes through, params in `fx`
+    scope,
+    correlation,
+    spectrum,
+    loudness,
+    width,
 };
 
 // ---- Shaper (D17): one curve engine used by timeline lanes and by the rack device (R7 §7.5).

@@ -482,11 +482,14 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         if (kk % 12 == 0) e.rect(.{ .x = G.x, .y = y + s.key_h - 1 / v.scale, .w = G.w, .h = 1 / v.scale }, t.line_grid_bar, 0, G);
         // keys column
         const kr = Rect{ .x = P.keys.x, .y = y, .w = P.keys.w - 1, .h = s.key_h };
-        e.rect(kr, if (black) tk.mix(t.surface_inset, 0xff000000, 0.4) else tk.mix(t.text_primary, t.surface_panel, 0.35), 0, P.keys);
+        if (t.look.skinned()) { // instrument looks: plate keys, black keys as wells, C keys get a neon spine
+            e.rect(kr, if (black) t.look.display_well else t.look.track_plate, 0, P.keys);
+            if (kk % 12 == 0) e.rect(.{ .x = kr.x, .y = y, .w = 2, .h = s.key_h }, t.accent, 0, P.keys);
+        } else e.rect(kr, if (black) tk.mix(t.surface_inset, 0xff000000, 0.4) else tk.mix(t.text_primary, t.surface_panel, 0.35), 0, P.keys);
         e.rect(.{ .x = kr.x, .y = y + s.key_h - 1 / v.scale, .w = kr.w, .h = 1 / v.scale }, t.line_divider, 0, P.keys);
         if (kk % 12 == 0 and s.key_h >= 8) {
             var nb: [8]u8 = undefined;
-            e.text(.micro, keyName(kk, &nb), kr.x + 3, y + s.key_h - 1.5, t.surface_inset, P.keys);
+            e.text(.micro, keyName(kk, &nb), kr.x + 3 + (if (t.look.skinned()) @as(f32, 2) else 0), y + s.key_h - 1.5, if (t.look.skinned()) t.text_secondary else t.surface_inset, P.keys);
         }
     }
     // beat / grid lines
@@ -547,8 +550,23 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         const a: u8 = @intFromFloat(110 + 145 * std.math.clamp(n.velocity, 0, 1));
         var col = tk.withAlpha(tk.mix(ccol, 0xffffffff, 0.15), a);
         if (n.mute) col = tk.withAlpha(t.text_dim, 120);
-        if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, 2, G);
-        e.rect(r, if (sel) tk.mix(col, 0xffffffff, 0.35) else col, 1.5, G);
+        if (t.look.skinned()) { // instrument looks: velocity-weighted fill + a hairline in the clip colour
+            const sk = @import("skin.zig");
+            const nc = if (n.mute) t.text_dim else sk.trackColor(t, cl.clip.color);
+            const fa: u8 = @intFromFloat(50 + 120 * std.math.clamp(n.velocity, 0, 1));
+            const prim = @import("prim.zig");
+            prim.shape(e, r, tk.withAlpha(nc, if (sel) 220 else fa), t.look.shapeOf(.clip).style(), G);
+            var st = t.look.shapeOf(.clip).style();
+            st.stroke = if (sel) 1.5 else 1;
+            prim.shape(e, r, if (sel) t.focus_ring else nc, st, G);
+            if (t.look.isDie() and r.w > 26 and s.key_h >= 9) {
+                var nb: [8]u8 = undefined;
+                e.text(.micro, keyName(n.key, &nb), r.x + 3, r.y + r.h - 1.5, if (sel) sk.onColor(nc) else t.text_primary, r.intersect(G));
+            }
+        } else {
+            if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, 2, G);
+            e.rect(r, if (sel) tk.mix(col, 0xffffffff, 0.35) else col, 1.5, G);
+        }
         if (n.hasExpression()) e.rect(.{ .x = r.x + 1, .y = r.y + r.h / 2 - 0.5, .w = @min(6, r.w - 2), .h = 1 }, t.modulation, 0, G);
         v.node(.{ .piano_note = n.id }, r, G);
         const ew = @min(6, r.w / 3);
@@ -571,8 +589,12 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         const r = velStem(v, P, n);
         if (r.x > P.vel.x + P.vel.w or r.x + r.w < P.vel.x) continue;
         const sel = s.sel.contains(n.id);
-        e.rect(.{ .x = r.x + 3, .y = r.y, .w = 1, .h = r.h }, if (sel) t.accent else ccol, 0, P.vel);
-        e.rect(.{ .x = r.x + 1, .y = r.y, .w = 5, .h = 3 }, if (sel) t.accent else ccol, 1, P.vel);
+        if (t.look.skinned() and t.look.control.meter == .led) { // LED cell stems
+            @import("prim.zig").ledBar(e, .{ .x = r.x + 1, .y = r.y, .w = 5, .h = r.h }, 1, if (sel) t.accent else ccol, .{ .cell = @max(1.5, t.look.control.segment), .gap = t.look.control.gap, .vertical = true }, P.vel, null);
+        } else {
+            e.rect(.{ .x = r.x + 3, .y = r.y, .w = 1, .h = r.h }, if (sel) t.accent else ccol, 0, P.vel);
+            e.rect(.{ .x = r.x + 1, .y = r.y, .w = 5, .h = 3 }, if (sel) t.accent else ccol, 1, P.vel);
+        }
         v.node(.{ .piano_vel = n.id }, r, P.vel);
     }
     // box selection

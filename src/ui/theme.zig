@@ -280,11 +280,23 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
         setNum(&l.aero.shadow_blur, g.get("shadow.blur"));
     }
     if (obj(root.get("orb"))) |o| setEnum(prim.OrbLook, &l.aero.orb, o.get("look")) else setEnum(prim.OrbLook, &l.aero.orb, root.get("orb"));
+    if (obj(root.get("die"))) |d| { // D79 3die extras
+        if (boolOf(d.get("status"))) |b| l.die.status = b;
+        if (str(d.get("watermark"))) |x| l.die.watermark = lk.Name.from(x);
+        setNum(&l.die.watermark_alpha, d.get("watermark.alpha"));
+        if (boolOf(d.get("specimen"))) |b| l.die.specimen = b;
+        if (boolOf(d.get("orb"))) |b| l.die.orb = b;
+        if (boolOf(d.get("round"))) |b| l.die.round = b;
+        if (d.get("chevrons")) |cv| if (cv == .array) for (cv.array.items, 0..) |it, i| if (i < 3) {
+            if (colorOf(it)) |c| l.die.chevrons[i] = c;
+        };
+        if (colorOf(d.get("hot"))) |c| l.die.hot = c;
+    }
     if (obj(root.get("motion"))) |m| {
         if (boolOf(m.get("enabled"))) |b| l.aero.motion = b;
     }
     if (warn) |w| {
-        const known = [_][]const u8{ "$theme", "$meta", "color", "clipColors", "radius", "tool", "family", "shape", "frame", "material", "control", "type", "viz", "glow", "skin", "density", "transform", "glyphs", "backdrop", "glass", "orb", "motion" };
+        const known = [_][]const u8{ "$theme", "$meta", "color", "clipColors", "radius", "tool", "family", "shape", "frame", "material", "control", "type", "viz", "glow", "skin", "density", "transform", "glyphs", "backdrop", "glass", "orb", "motion", "die" };
         var it = root.iterator();
         outer: while (it.next()) |kv| {
             for (known) |k| if (std.mem.eql(u8, k, kv.key_ptr.*)) continue :outer;

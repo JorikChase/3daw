@@ -1900,6 +1900,14 @@ pub const View = struct {
     fn emitArrangement(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
         const t = &v.tok;
         e.rect(L.lanes, if (t.arrangement_lane != 0) t.arrangement_lane else t.surface_inset, 0, L.lanes);
+        // D79 3die: giant outlined dot letters behind the lanes (decoration, fixed to the view)
+        if (t.look.isDie() and t.look.die.watermark.len > 0 and t.look.die.watermark_alpha > 0) {
+            const wm = t.look.die.watermark.slice();
+            const die = @import("die.zig");
+            const h = @min(L.lanes.h * 0.55, L.lanes.w / (@as(f32, @floatFromInt(wm.len)) * 6 / 7) * 0.8);
+            const w = die.dotWidth(wm, h);
+            die.dotsOutline(e, L.lanes.x + L.lanes.w - w - 24, L.lanes.y + L.lanes.h - h - 24, h, wm, tk.withAlpha(t.accent, @intFromFloat(std.math.clamp(t.look.die.watermark_alpha, 0, 1) * 255)), L.lanes);
+        }
         // grid
         const grid_ticks: Tick = zoom.gridTicks(v.ppq, p.beats_per_bar);
         var g: i64 = @divFloor(v.xToTick(L, L.lanes.x), grid_ticks);

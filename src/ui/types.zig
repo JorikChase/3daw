@@ -38,6 +38,53 @@ pub const Status = struct {
     // ---- Reverb
     /// Display data of each reverb device (curves, live wet spectrum, decay trails).
     reverb: []const ReverbView = &.{},
+    /// D79: display data of each analysis device (scope, correlation, spectrum, loudness, width).
+    analysis: []const AnalysisView = &.{},
+};
+
+// ---- D79 analysis devices: what the panels draw, computed by the app (dsp.analysis.analyze)
+// from each device's pass-through tap. Sizes match dsp.analysis (asserted in the app).
+pub const analysis_bins = 128;
+pub const analysis_pts = 512;
+pub const analysis_rows = 160;
+pub const analysis_hist = 480;
+pub const AnalysisView = struct {
+    dev: core.Id = 0,
+    live: bool = false,
+    /// gain-applied L/R samples (oldest first)
+    n_pts: u16 = 0,
+    pts_l: [analysis_pts]f32 = @splat(0),
+    pts_r: [analysis_pts]f32 = @splat(0),
+    scope_gain: f32 = 1,
+    /// smoothed correlation −1..1, width (0 mono, 1 uncorrelated), balance −1..1
+    corr: f32 = 0,
+    width: f32 = 0,
+    balance: f32 = 0,
+    /// raw window values (MCP / tests)
+    corr_now: f32 = 0,
+    mid_rms: f32 = 0,
+    side_rms: f32 = 0,
+    /// width per band: lows < 250 Hz, mids, highs > 4 kHz
+    band_width: [3]f32 = @splat(0),
+    /// dB per log bin 20 Hz … 20 kHz (tilted), peak hold
+    spec_db: [analysis_bins]f32 = @splat(-140),
+    peak_db: [analysis_bins]f32 = @splat(-140),
+    /// spectrogram rows (u8 0..255 over the device's range), `rows` × analysis_bins, newest
+    /// written just before `spectro_head`
+    spectro: []const u8 = &.{},
+    spectro_head: usize = 0,
+    /// correlation and short-term loudness history (frames), newest just before `hist_head`
+    corr_hist: []const f32 = &.{},
+    short_hist: []const f32 = &.{},
+    hist_head: usize = 0,
+    /// loudness (LUFS / LU / dBTP); -inf until enough audio
+    momentary: f32 = -std.math.inf(f32),
+    short_term: f32 = -std.math.inf(f32),
+    integrated: f32 = -std.math.inf(f32),
+    range: f32 = 0,
+    true_peak: [2]f32 = @splat(-std.math.inf(f32)),
+    max_momentary: f32 = -std.math.inf(f32),
+    max_short_term: f32 = -std.math.inf(f32),
 };
 
 pub const FxGr = struct { dev: core.Id, gr: [3]f32 };

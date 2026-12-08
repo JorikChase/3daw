@@ -31,7 +31,10 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     var nb: [48]u8 = undefined;
     const tall = top.h >= 36;
     const tab_r = Rect{ .x = top.x + 8, .y = top.y + (if (tall) @as(f32, 8) else @round((top.h - 12) / 2)), .w = 66, .h = 12 };
-    _ = skin.tab(e, t, tab_r.x, tab_r.y, tab_r.h, "3daw", "", cyan, full);
+    if (l.isDie() and l.die.status) { // D79 3die: the tri-chevron mark before the ident tag
+        @import("die.zig").chevrons(e, tab_r.x, tab_r.y, 11, l.die.chevrons, t.bg_app, full);
+        _ = skin.tab(e, t, tab_r.x + 15, tab_r.y, tab_r.h, "3daw", "", cyan, full);
+    } else _ = skin.tab(e, t, tab_r.x, tab_r.y, tab_r.h, "3daw", "", cyan, full);
     if (tall) e.text(.micro, skin.caps(t, &nb, l.name.slice()), tab_r.x + 5, tab_r.y + 22, tk.withAlpha(cyan, 200), full);
     // keys
     const play_c = t.state_play;
@@ -64,8 +67,24 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     v.node(.tempo, R.tempo, full);
     // view mode, status line
     var vb: [48]u8 = undefined;
-    const vm = std.fmt.bufPrint(&buf, "VIEW {s} (V)", .{skin.caps(t, &vb, vw.modeLabelPub(p.view_mode))}) catch "";
-    e.text(.micro, vm, R.auto.x + R.auto.w + 12, R.auto.y + 16, t.text_secondary, full);
+    if (l.isDie() and l.die.status) { // D79 3die: a status line of live counters (iori.me HUD)
+        var clips: usize = 0;
+        for (p.tracks.items) |tr| clips += tr.clips.items.len;
+        var b1: [8]u8 = undefined;
+        var b2: [8]u8 = undefined;
+        var b3: [8]u8 = undefined;
+        const stats = [_]@import("die.zig").Stat{
+            .{ .key = "VIEW", .val = skin.caps(t, &vb, vw.modeLabelPub(p.view_mode)) },
+            .{ .key = "TRK", .val = std.fmt.bufPrint(&b1, "{d:0>2}", .{p.tracks.items.len}) catch "" },
+            .{ .key = "CLIPS", .val = std.fmt.bufPrint(&b2, "{d:0>3}", .{clips}) catch "" },
+            .{ .key = "CPU", .val = std.fmt.bufPrint(&b3, "{d:0>2}%", .{@as(u32, @intFromFloat(std.math.clamp(s.cpu * 100, 0, 999)))}) catch "" },
+        };
+        const sx = R.auto.x + R.auto.w + 12;
+        _ = @import("die.zig").statusLine(e, t, sx, R.auto.y + 16, &stats, cyan, .{ .x = sx, .y = top.y, .w = @max(0, R.theme.x - 10 - sx), .h = top.h });
+    } else {
+        const vm = std.fmt.bufPrint(&buf, "VIEW {s} (V)", .{skin.caps(t, &vb, vw.modeLabelPub(p.view_mode))}) catch "";
+        e.text(.micro, vm, R.auto.x + R.auto.w + 12, R.auto.y + 16, t.text_secondary, full);
+    }
     if (s.message.len > 0 and !v.statusInBar()) {
         const mr = vw.statusRect(L);
         const col = switch (s.severity) {
@@ -164,10 +183,15 @@ pub fn clipChrome(v: *const View, e: *draw.Emitter, r: Rect, col: tk.Rgba, sel: 
             .notch => prim.tab(e, .{ .x = r.x, .y = r.y, .w = tw, .h = strip_h - 2 }, col, lc),
             .pill => e.rect(.{ .x = r.x + 2, .y = r.y + 2, .w = tw - 6, .h = strip_h - 4 }, col, (strip_h - 4) / 2, lc),
             .inset, .text => {},
+            .tag => { // D79 3die: colour spine + "> NAME" (the clip's own outline is the tag box)
+                e.rect(.{ .x = r.x, .y = r.y, .w = 2, .h = strip_h - 1 }, col, 0, lc);
+                e.rect(.{ .x = r.x, .y = r.y, .w = tw, .h = strip_h - 1 }, tk.withAlpha(col, 40), 0, lc);
+            },
         }
         const ink = switch (style) {
             .notch, .pill => skin.onColor(col),
             .inset, .text => tk.mix(col, t.text_primary, 0.35),
+            .tag => col,
         };
         e.text(.micro, nm, @max(r.x, lc.x) + (if (style == .pill) @as(f32, 6) else 4), r.y + 8.5, ink, nc.intersect(lc));
     }

@@ -32,6 +32,8 @@ pub const State = union(enum) {
     tune: *dsp.tune.Tune,
     // ---- Reverb: large (16 lines + scope), heap
     reverb: *dsp.reverb.Reverb,
+    // ---- D79 analysis devices: a pass-through tap (stereo ring + loudness meter), heap
+    tap: *dsp.analysis.Tap,
 };
 
 pub const FxBox = struct {
@@ -71,6 +73,11 @@ pub const FxBox = struct {
                 z.* = try dsp.reverb.Reverb.init(gpa, fs);
                 break :blk .{ .reverb = z };
             },
+            .scope, .correlation, .spectrum, .loudness, .width => blk: {
+                const z = try gpa.create(dsp.analysis.Tap);
+                z.init(fs, kind == .loudness);
+                break :blk .{ .tap = z };
+            },
             else => unreachable,
         } };
         return b;
@@ -83,6 +90,7 @@ pub const FxBox = struct {
             .lim => |*m| m.deinit(gpa),
             .sat, .mb => {},
             .tune => |z| gpa.destroy(z),
+            .tap => |z| gpa.destroy(z),
             .reverb => |z| {
                 z.deinit(gpa);
                 gpa.destroy(z);
@@ -184,11 +192,20 @@ pub fn latencyOf(kind: F.Kind, p: *const [F.max_params]f32, fs: f64) u32 {
         .delay, .multiband => 0,
         .tune => @intCast(dsp.tune.Tune.latencyFor(fs)),
         .reverb => dsp.reverb.Reverb.latency,
+        .scope, .correlation, .spectrum, .loudness, .width => 0,
     };
 }
 
 fn dbOf(g: f64) f32 {
     return @floatCast(if (g > 1e-6) 20 * std.math.log10(g) else -120);
+}
+
+/// ---- D79: the analysis tap of an analysis device (any thread).
+pub fn analysisTap(b: *const FxBox) ?*const dsp.analysis.Tap {
+    return switch (b.st) {
+        .tap => |z| z,
+        else => null,
+    };
 }
 
 /// ---- Reverb: the live scope (input / wet) of a reverb box, for the UI spectrum (any thread).
@@ -287,6 +304,8 @@ pub fn process(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, bp
             z.process(&dsp.reverb.paramsOf(params, bpm, bpb, b.fs), l, r);
             gr = .{ z.wet_level, dbOf(z.duck_gain), dbOf(z.gate_gain) };
         },
+        // ---- D79 analysis: audio untouched, samples to the tap (loudness meters there)
+        .tap => |z| z.put(l, r, if (b.kind == .loudness) params[F.loud.reset] else 0),
     }
     for (&b.gr, gr) |*a, v| a.store(@bitCast(v), .monotonic);
 }

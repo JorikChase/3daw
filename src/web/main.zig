@@ -873,6 +873,11 @@ const pal_devices = [_]struct { core.project.DeviceKind, []const u8, []const u8 
     .{ .multiband, "Multiband", "3-band compressor" },
     .{ .tune, "Tune", "hard-tune pitch correction" },
     .{ .reverb, "Reverb", "algorithmic: space, decay EQ, distance, freeze" },
+    .{ .scope, "Vectorscope", "goniometer: dots, polar, phosphor" },
+    .{ .correlation, "Correlation", "phase correlation meter" },
+    .{ .spectrum, "Spectrum", "analyzer + spectrogram" },
+    .{ .loudness, "Loudness", "LUFS M/S/I, LRA, true peak" },
+    .{ .width, "Stereo Width", "stereo field and balance" },
 };
 const track_key_base: u64 = 1 << 32;
 
