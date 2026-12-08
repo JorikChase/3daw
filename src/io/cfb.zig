@@ -108,6 +108,8 @@ pub const Reader = struct {
     ministream: []u8,
     entries: []DirEntry,
     names: std.heap.ArenaAllocator,
+    /// CLSID field of the header (AAF puts its file-kind signature there).
+    header_clsid: [16]u8 = @splat(0),
 
     pub fn init(gpa: std.mem.Allocator, bytes: []const u8) Error!Reader {
         if (bytes.len < 512 or !std.mem.eql(u8, bytes[0..8], &signature)) return error.NotCompoundFile;
@@ -129,6 +131,7 @@ pub const Reader = struct {
             .names = std.heap.ArenaAllocator.init(gpa),
         };
         errdefer r.deinit();
+        r.header_clsid = bytes[8..24].*;
         const n_fat = rd32(bytes, 0x2C);
         const dir_start = rd32(bytes, 0x30);
         const minifat_start = rd32(bytes, 0x3C);
@@ -317,6 +320,7 @@ pub const Reader = struct {
 pub const Builder = struct {
     arena: std.heap.ArenaAllocator,
     nodes: std.ArrayList(Node) = .empty,
+    header_clsid: [16]u8 = @splat(0),
 
     const Node = struct {
         name: []u16,
@@ -333,6 +337,13 @@ pub const Builder = struct {
         errdefer b.arena.deinit();
         const a = b.arena.allocator();
         try b.nodes.append(a, .{ .name = try toUtf16(a, "Root Entry"), .kind = .root, .clsid = root_clsid });
+        return b;
+    }
+
+    /// With a header CLSID ([MS-CFB] says zero; AAF stores its file-kind signature there).
+    pub fn initKind(gpa: std.mem.Allocator, root_clsid: [16]u8, header_clsid: [16]u8) Error!Builder {
+        var b = try init(gpa, root_clsid);
+        b.header_clsid = header_clsid;
         return b;
     }
 
@@ -460,6 +471,7 @@ pub const Builder = struct {
         @memset(out, 0);
         // header ([MS-CFB] 2.2)
         @memcpy(out[0..8], &signature);
+        @memcpy(out[8..24], &b.header_clsid);
         w16(out, 0x18, 0x003E);
         w16(out, 0x1A, version);
         w16(out, 0x1C, 0xFFFE);
