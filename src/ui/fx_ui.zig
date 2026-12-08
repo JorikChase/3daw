@@ -52,6 +52,11 @@ pub fn kindName(k: core.project.DeviceKind) []const u8 {
         .multiband => "Multiband",
         .tune => "Tune",
         .reverb => "Reverb",
+        .scope => "Vectorscope",
+        .correlation => "Correlation",
+        .spectrum => "Spectrum",
+        .loudness => "Loudness",
+        .width => "Stereo Width",
         else => "?",
     };
 }
@@ -77,6 +82,8 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     const k = &v.lk;
     // ---- Reverb: its own Pro-R-style panel (D61)
     if (dev.kind == .reverb) return @import("reverb_ui.zig").body(v, L, p, tr, dev, did);
+    // ---- D79 analysis devices: their own displays (scope, correlation, spectrum, loudness, width)
+    if (core.project.fxKind(dev.kind)) |fk| if (F.isAnalysis(fk)) return @import("analysis_ui.zig").body(v, L, p, tr, dev, did);
     const kind = core.project.fxKind(dev.kind) orelse return;
     const ss = F.specs(kind);
     const framed = skin.framed(t);

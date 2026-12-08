@@ -389,6 +389,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
     {
         k.box(.{ .tag = .overlay_backdrop, .w = .grow, .h = .grow });
         defer k.end();
+        if (t.look.isDie() and t.look.die.orb and v.pal.items.items.len > 0 and L.w > t.palette_w + 2 * (orb_w + 24)) orbLauncher(v, @min(t.palette_w, L.w - 40));
         k.box(.{
             .id = "palette",
             .tag = .palette,
@@ -490,6 +491,81 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
         },
         else => {},
     }
+}
+
+// ---- D79 3die: the orb launcher next to ⌘K (after 3die.fr/audio): the top results sit on a
+// ring around a contour orb; clicking a dot runs that result (same tag as its row, so the
+// keyboard, MCP and drag paths are unchanged). Decoration + nodes only; the list stays primary.
+const orb_w: f32 = 220;
+const orb_n = 8;
+const OrbCtx = struct { t: *const tk.Tokens, n: usize, sel: usize, labels: [orb_n][]const u8 };
+fn orbLauncher(v: *View, pal_w: f32) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const n = @min(orb_n, v.pal.items.items.len);
+    var c: OrbCtx = .{ .t = t, .n = n, .sel = v.pal.sel, .labels = @splat("") };
+    for (0..n) |i| c.labels[i] = v.pal.items.items[i].title;
+    k.box(.{
+        .id = "palette.orb",
+        .role = "group",
+        .name = "Orb launcher",
+        .w = .fixed,
+        .wv = orb_w,
+        .h = .fixed,
+        .hv = orb_w + 20,
+        .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0, 0 }, .offset = .{ pal_w / 2 + 18, 64 }, .z = 20 },
+        .custom = drawOrb,
+        .custom_ctx = k.keep(OrbCtx, c),
+    });
+    defer k.end();
+    const die = @import("die.zig");
+    for (0..n) |i| {
+        const p = die.orbDot(orb_w / 2, orb_w / 2, orb_w * 0.4, i, n);
+        k.leaf(.{
+            .id = k.fmt("palette.orb.{d}", .{i}),
+            .tag = .{ .palette_item = @intCast(i) },
+            .role = "button",
+            .name = v.pal.items.items[i].title,
+            .actions = "[\"click\"]",
+            .w = .fixed,
+            .wv = 22,
+            .h = .fixed,
+            .hv = 22,
+            .floating = .{ .offset = .{ p[0] - 11, p[1] - 11 }, .z = 22 },
+        });
+    }
+}
+fn drawOrb(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const c: *const OrbCtx = @ptrCast(@alignCast(ctx));
+    const t = c.t;
+    const prim = @import("prim.zig");
+    const die = @import("die.zig");
+    const cx = r.x + orb_w / 2;
+    const cy = r.y + orb_w / 2;
+    const ro = orb_w * 0.22;
+    @import("skin.zig").frame(e, t, r, .overlay, .{ .color = t.accent }, clip); // opaque module behind the ring
+    // the orb: dark disc, contour rings, an ink mass and a highlight cap, hairline rim
+    prim.shape(e, .{ .x = cx - ro, .y = cy - ro, .w = ro * 2, .h = ro * 2 }, t.look.display_well, .{ .corner = @splat(.round), .size = @splat(ro), .glow = t.look.glowOf(6) }, clip);
+    var k: f32 = 1;
+    while (k <= 6) : (k += 1) prim.arc(e, cx + ro * 0.18, cy + ro * 0.1, ro * (0.14 * k), 0, 2 * std.math.pi, tk.withAlpha(t.text_secondary, 70), .{ .thickness = 0.8 }, clip);
+    prim.shape(e, .{ .x = cx - ro, .y = cy - ro * 0.2, .w = ro * 1.05, .h = ro * 1.2 }, t.accent, .{ .corner = .{ .round, .round, .round, .round }, .size = .{ ro * 0.6, ro * 0.6, ro * 0.6, ro }, .glow = 0 }, .{ .x = cx - ro, .y = cy - ro, .w = ro * 2, .h = ro * 2 });
+    prim.shape(e, .{ .x = cx - ro * 0.45, .y = cy - ro * 0.85, .w = ro * 0.9, .h = ro * 0.4 }, t.text_primary, .{ .corner = @splat(.round), .size = @splat(ro * 0.2) }, clip);
+    prim.arc(e, cx, cy, ro, 0, 2 * std.math.pi, tk.withAlpha(t.text_primary, 160), .{ .thickness = 1 }, clip);
+    // the ring of results
+    for (0..c.n) |i| {
+        const p = die.orbDot(cx, cy, orb_w * 0.4, i, c.n);
+        const sel = i == c.sel;
+        const d: f32 = if (sel) 9 else 5;
+        prim.shape(e, .{ .x = p[0] - d / 2, .y = p[1] - d / 2, .w = d, .h = d }, if (sel) t.accent else t.text_primary, .{ .corner = @splat(.round), .size = @splat(d / 2), .glow = if (sel) t.look.glowOf(5) else 0 }, clip);
+        var nb: [14]u8 = undefined;
+        const lab = c.labels[i][0..@min(c.labels[i].len, nb.len)];
+        for (lab, 0..) |ch, j| nb[j] = std.ascii.toUpper(ch);
+        const w = e.measure(.micro, nb[0..lab.len]);
+        const lx = if (p[0] < cx - 4) p[0] - w - 8 else if (p[0] > cx + 4) p[0] + 8 else p[0] - w / 2;
+        const ly = if (p[1] < cy - 4 and @abs(p[0] - cx) < 4) p[1] - 8 else if (p[1] > cy + 4 and @abs(p[0] - cx) < 4) p[1] + 16 else p[1] + 3;
+        e.text(.micro, nb[0..lab.len], lx, ly, if (sel) t.accent else t.text_secondary, clip);
+    }
+    e.text(.micro, "CLICK A DOT · ⏎ RUNS THE LIT ONE", r.x + 18, r.y + orb_w + 14, t.text_dim, clip);
 }
 
 fn itemRow(v: *View, idx: u32, off: bool) void {

@@ -57,11 +57,16 @@ class Mcp:
 
 
 def write_wav(path, frames, sr=48000):
+    """Mono list of floats, or a list of (l, r) pairs for stereo."""
+    stereo = len(frames) > 0 and isinstance(frames[0], tuple)
     with wave.open(path, "wb") as w:
-        w.setnchannels(1)
+        w.setnchannels(2 if stereo else 1)
         w.setsampwidth(2)
         w.setframerate(sr)
-        w.writeframes(b"".join(struct.pack("<h", int(max(-1, min(1, x)) * 30000)) for x in frames))
+        if stereo:
+            w.writeframes(b"".join(struct.pack("<hh", int(max(-1, min(1, l)) * 30000), int(max(-1, min(1, r)) * 30000)) for l, r in frames))
+        else:
+            w.writeframes(b"".join(struct.pack("<h", int(max(-1, min(1, x)) * 30000)) for x in frames))
 
 
 def synth(kind, seconds=8.0, sr=48000, bpm=124):
@@ -82,8 +87,12 @@ def synth(kind, seconds=8.0, sr=48000, bpm=124):
             env = 0.5 + 0.5 * math.sin(2 * math.pi * t / (beat * 2)) ** 2
             x = env * sum(math.sin(2 * math.pi * f * k * t) / k ** 1.3 for k in range(1, 7)) * 0.4
         elif kind == "pad":
-            x = 0.18 * sum(math.sin(2 * math.pi * f * t + k) for k, f in enumerate([174.6, 220, 261.6, 329.6]))
-            x *= 0.6 + 0.4 * math.sin(2 * math.pi * 0.25 * t)
+            # stereo: detuned voices per side, so scopes and width meters have an image (D79)
+            amp = 0.6 + 0.4 * math.sin(2 * math.pi * 0.25 * t)
+            xl = 0.18 * amp * sum(math.sin(2 * math.pi * f * t + k) for k, f in enumerate([174.6, 220, 261.6, 329.6]))
+            xr = 0.18 * amp * sum(math.sin(2 * math.pi * f * 1.004 * t + 2 * k) for k, f in enumerate([174.6, 220, 261.6, 329.6]))
+            out.append((xl, xr))
+            continue
         else:  # hats
             hb = t % (beat / 2)
             x = (rnd.random() * 2 - 1) * math.exp(-hb * 60) * 0.7
@@ -136,11 +145,15 @@ def main():
             shape_eq(m, dev)
     # one track per tool, so each editor gets the whole device area (D67 full editor area)
     tools = ["eq", "compressor", "limiter", "multiband", "saturator", "delay", "reverb", "tune", "shaper"]
+    # D79 analysis devices (on a stereo pad clip so scopes and width meters show an image)
+    tools += ["scope", "correlation", "spectrum", "loudness", "width"]
+    analysis = {"scope", "correlation", "spectrum", "loudness", "width"}
     tool_tracks = {}
     for kind in tools:
         tid = m.call("track_add", name=kind.upper(), color=0x5D7187)["created"]
-        if vox_media is not None:
-            m.call("clip_add", track=tid, media=vox_media, start=2 * 4 * Q, length=8 * 4 * Q // 2, name="vox")
+        src_media = medias["Pad"] if kind in analysis else vox_media
+        if src_media is not None:
+            m.call("clip_add", track=tid, media=src_media, start=(0 if kind in analysis else 2) * 4 * Q, length=(16 * 4 * Q) if kind in analysis else 8 * 4 * Q // 2, name="pad" if kind in analysis else "vox")
         dev = m.call("device_add", track=tid, kind=kind)["created"]
         if kind == "eq":
             shape_eq(m, dev)

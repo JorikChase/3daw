@@ -174,6 +174,8 @@ pub const Stat = struct { key: []const u8, val: []const u8 };
 pub fn statusLine(e: *Emitter, t: *const Tokens, x: f32, baseline: f32, stats: []const Stat, ink: Rgba, clip: Rect) f32 {
     var cx = x;
     for (stats) |s| {
+        // only whole items: stop before one would cross the clip's right edge
+        if (cx + e.measure(.micro, s.key) + 4 + e.measure(.micro, s.val) > clip.x + clip.w) break;
         e.text(.micro, s.key, cx, baseline, t.text_dim, clip);
         cx += e.measure(.micro, s.key) + 4;
         e.text(.micro, s.val, cx, baseline, ink, clip);

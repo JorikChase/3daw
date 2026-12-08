@@ -240,6 +240,14 @@ fn browser(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16
             }
             v.node(.{ .browser_row = k }, rr, body);
         } else {
+            if (t.look.isDie() and t.look.die.specimen) { // D79 3die: folders as specimen tags
+                var cnt: u32 = 0;
+                for (b.items.items) |it| cnt += @intFromBool(it.folder == row.folder);
+                const pal = [_]tk.Rgba{ t.look.die.chevrons[0], t.look.die.chevrons[1], t.look.die.chevrons[2], t.accent, t.look.die.hot };
+                _ = @import("die.zig").tag(e, t, rr.x + 8, rr.y + 2, rh - 4, folder_labels[row.folder], cnt, pal[row.folder % pal.len], b.open[row.folder], rr.intersect(body));
+                v.node(.{ .browser_folder = row.folder }, rr, body);
+                continue;
+            }
             const open = b.open[row.folder];
             const tri = Rect{ .x = rr.x + 10, .y = rr.y + rh / 2 - 3, .w = 7, .h = 6 };
             if (open) e.triangle(tri, t.text_dim, body) else e.triangle(.{ .x = tri.x + 1, .y = tri.y - 1, .w = 6, .h = 7 }, t.text_dim, body);
@@ -251,6 +259,42 @@ fn browser(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16
             v.node(.{ .browser_folder = row.folder }, rr, body);
         }
     }
+    if (t.look.isDie() and t.look.die.specimen) specimenMap(v, e, body, rows[0..browserRows(v, i, body, &rows).len]);
+}
+
+/// D79 3die: the browser's empty space shows the library as a specimen map (iori.me language):
+/// one glowing node per folder, sized by its item count, linked to the centre, with a scale bar.
+/// Decoration only (no nodes): every action stays on the rows above.
+fn specimenMap(v: *View, e: *draw.Emitter, body: Rect, rows: []const Row) void {
+    const t = &v.tok;
+    const b = &v.ws.browser;
+    var bottom = body.y;
+    for (rows) |r| bottom = @max(bottom, r.y + 22);
+    const area = Rect{ .x = body.x + 8, .y = bottom + 10, .w = body.w - 16, .h = body.y + body.h - bottom - 18 };
+    if (area.h < 90 or area.w < 120) return;
+    const prim = @import("prim.zig");
+    const cx = area.x + area.w / 2;
+    const cy = area.y + area.h / 2;
+    const pal = [_]tk.Rgba{ t.look.die.chevrons[0], t.look.die.chevrons[1], t.look.die.chevrons[2], t.accent, t.look.die.hot };
+    var counts: [n_folders]u32 = @splat(0);
+    for (b.items.items) |it| counts[it.folder] += 1;
+    for (0..n_folders) |f| {
+        const a = @as(f32, @floatFromInt(f)) / @as(f32, n_folders) * 2 * std.math.pi + 0.6;
+        const rad = @min(area.w, area.h) * 0.36;
+        const x = cx + @cos(a) * rad;
+        const y = cy + @sin(a) * rad * 0.8;
+        const c = pal[f % pal.len];
+        // link, then the glowing node (size by count)
+        var k: f32 = 0;
+        while (k < 1) : (k += 0.06) prim.shape(e, .{ .x = cx + (x - cx) * k, .y = cy + (y - cy) * k, .w = 1, .h = 1 }, tk.withAlpha(t.text_dim, 120), .{}, area);
+        const d = 4 + @min(14, @sqrt(@as(f32, @floatFromInt(counts[f]))) * 2.5);
+        prim.shape(e, .{ .x = x - d / 2, .y = y - d / 2, .w = d, .h = d }, tk.withAlpha(c, 200), .{ .corner = @splat(.round), .size = @splat(d / 2), .glow = t.look.glowOf(10) }, area);
+    }
+    prim.shape(e, .{ .x = cx - 4, .y = cy - 4, .w = 8, .h = 8 }, t.text_primary, .{ .corner = @splat(.round), .size = @splat(4), .glow = t.look.glowOf(6) }, area);
+    var sb: [24]u8 = undefined;
+    var total: u32 = 0;
+    for (counts) |c| total += c;
+    @import("die.zig").scaleBar(e, area.x + 4, area.y + area.h - 4, 40, std.fmt.bufPrint(&sb, "{d} ITEMS", .{total}) catch "", t.text_dim, area);
 }
 
 // ------------------------------------------------------------------ info (hover help)
@@ -472,6 +516,11 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
     for (p.tracks.items, 0..) |*tr, ti| {
         if (x + sw > body.x + body.w) break;
         const col = Rect{ .x = x, .y = body.y + 4, .w = sw, .h = body.h - 8 };
+        if (t.look.skinned()) { // instrument looks (Console, Terminal, Field, Minimal, 3die): same rects and nodes
+            mixerStripSkinned(v, e, tr, ti, col, sw, body);
+            x += sw + 2;
+            continue;
+        }
         e.rect(col, t.surface_raised, 0, body);
         e.rect(.{ .x = x, .y = col.y, .w = sw, .h = 3 }, tk.fromRgb24(tr.color), 0, col);
         e.text(.micro, tr.name.slice(), x + 6, col.y + 16, t.text_primary, .{ .x = x, .y = col.y, .w = sw - 4, .h = 20 });
@@ -502,6 +551,44 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         View.meterPub(e, t, meter_r, m, col);
         x += sw + 2;
     }
+}
+
+/// One mixer strip in the instrument drawing: framed module in the track colour, title in the
+/// theme's tab style, themed keys, bars and LED meter, readout in the theme's numerals.
+fn mixerStripSkinned(v: *View, e: *draw.Emitter, tr: *const core.Track, ti: usize, col: Rect, sw: f32, body: Rect) void {
+    const t = &v.tok;
+    const skin = @import("skin.zig");
+    const c = skin.trackColor(t, tr.color);
+    skin.frame(e, t, col, .track_header, .{ .color = c }, body);
+    skin.frame(e, t, col.inset(1), .device, .{ .color = tk.withAlpha(c, 200), .fill = false }, body);
+    _ = skin.tab(e, t, col.x + 4, col.y + 4, 12, tr.name.slice(), "", c, .{ .x = col.x, .y = col.y, .w = sw - 2, .h = 20 });
+    const mr = Rect{ .x = col.x + 6, .y = col.y + 24, .w = 20, .h = 15 };
+    const sr = Rect{ .x = col.x + 30, .y = col.y + 24, .w = 20, .h = 15 };
+    skin.key(e, t, mr, "M", tr.mute, t.state_warn, col);
+    v.node(.{ .mute = tr.id }, mr, col);
+    skin.key(e, t, sr, "S", tr.solo, t.modulation, col);
+    v.node(.{ .solo = tr.id }, sr, col);
+    // pan: bipolar from the centre
+    const pr = Rect{ .x = col.x + 6, .y = col.y + 46, .w = sw - 12, .h = 8 };
+    e.rect(pr, t.look.display_well, 0, col);
+    const pc = pr.x + pr.w / 2;
+    const px = pc + tr.pan * pr.w / 2;
+    e.rect(.{ .x = @min(pc, px), .y = pr.y + 1, .w = @max(1.5, @abs(px - pc)), .h = pr.h - 2 }, c, 0, col);
+    e.rect(.{ .x = pc - 0.5, .y = pr.y - 1, .w = 1, .h = pr.h + 2 }, t.text_dim, 0, col);
+    v.node(.{ .pan = tr.id }, pr, col);
+    var gb: [16]u8 = undefined;
+    _ = skin.readout(e, t, col.x + 6, col.y + 60, 8, std.fmt.bufPrint(&gb, "{d:.1}", .{tr.gain_db}) catch "", t.text_primary, col);
+    const gr = Rect{ .x = col.x + 6, .y = col.y + 76, .w = sw - 12, .h = 8 };
+    const u = std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1);
+    skin.bar(e, t, gr, u, c, col);
+    v.node(.{ .gain = tr.id }, gr, col);
+    const meter_r = Rect{ .x = col.x + sw / 2 - 5, .y = col.y + 92, .w = 10, .h = @max(8, col.h - 100) };
+    const m: T.Meter = if (ti < v.status.meters.len) v.status.meters[ti] else .{};
+    if (t.look.control.meter == .led) {
+        var db: [2]f32 = undefined;
+        for (&db, m.peak) |*d, pk| d.* = if (pk > 1e-6) 20 * std.math.log10(pk) else -120;
+        skin.meterLed(e, t, meter_r, db, 2, col);
+    } else View.meterPub(e, t, meter_r, m, col);
 }
 
 // ------------------------------------------------------------------ tool editor (D67)

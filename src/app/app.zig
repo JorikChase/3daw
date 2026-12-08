@@ -122,6 +122,10 @@ pub const App = struct {
     // ---- Reverb: panel data and per-device analysis state
     reverb_views: std.ArrayList(ui.types.ReverbView) = .empty,
     reverb_state: std.ArrayList(struct { dev: core.Id, st: dsp.reverb.ViewState }) = .empty,
+    // ---- D79 analysis devices: panel data, per-device analysis state (heap), last frame time
+    analysis_views: std.ArrayList(ui.types.AnalysisView) = .empty,
+    analysis_state: std.ArrayList(struct { dev: core.Id, st: *dsp.analysis.State }) = .empty,
+    analysis_ns: i96 = 0,
     /// Plugin editor gestures in progress (begin seen, no end yet).
     gestures: std.ArrayList(core.project.ParamAddr) = .empty,
     /// Device whose editor is docked in the UI's editor area (D54), its host view and rect.
@@ -257,6 +261,9 @@ pub const App = struct {
         app.fx_gr.deinit(gpa);
         app.reverb_views.deinit(gpa);
         app.reverb_state.deinit(gpa);
+        app.analysis_views.deinit(gpa);
+        for (app.analysis_state.items) |x| gpa.destroy(x.st);
+        app.analysis_state.deinit(gpa);
         app.applied_states.deinit(gpa);
         app.sounds.deinit();
         app.closeSampleSources();
@@ -1085,7 +1092,7 @@ pub const App = struct {
                 break :blk null;
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
@@ -1173,6 +1180,100 @@ pub const App = struct {
         return app.reverb_views.items;
     }
 
+    /// D79: scope points, correlation, spectrum (+ spectrogram rows), loudness and width of every
+    /// analysis device, from each device's pass-through tap (UI thread; the audio thread only
+    /// writes the tap). Histories live in `analysis_state`; views point into them.
+    pub fn analysisViews(app: *App) []const ui.types.AnalysisView {
+        comptime {
+            std.debug.assert(ui.types.analysis_bins == dsp.analysis.bins);
+            std.debug.assert(ui.types.analysis_pts == dsp.analysis.scope_pts);
+            std.debug.assert(ui.types.analysis_rows == dsp.analysis.spectro_rows);
+            std.debug.assert(ui.types.analysis_hist == dsp.analysis.hist_len);
+        }
+        app.analysis_views.clearRetainingCapacity();
+        const now = Io.Timestamp.now(app.io, .awake).nanoseconds;
+        const dt: f32 = if (app.analysis_ns == 0) 1.0 / 60.0 else std.math.clamp(@as(f32, @floatFromInt(now - app.analysis_ns)) * 1e-9, 0.001, 0.5);
+        app.analysis_ns = now;
+        const fs: f32 = @floatCast(app.engine.sample_rate);
+        const F = core.fx;
+        for (app.project.tracks.items) |t| for (t.devices.items) |d| {
+            const kind: dsp.analysis.Kind = switch (d.kind) {
+                .scope => .scope,
+                .correlation => .correlation,
+                .spectrum => .spectrum,
+                .loudness => .loudness,
+                .width => .width,
+                else => continue,
+            };
+            var av: ui.types.AnalysisView = .{ .dev = d.id };
+            const box = app.engine.slots.fxs.find(d.id) orelse {
+                app.analysis_views.append(app.gpa, av) catch {};
+                continue;
+            };
+            const tap: *const dsp.analysis.Tap = switch (box.st) {
+                .tap => |z| z,
+                else => continue,
+            };
+            const st = blk: {
+                for (app.analysis_state.items) |x| if (x.dev == d.id) break :blk x.st;
+                const z = app.gpa.create(dsp.analysis.State) catch continue;
+                z.* = .{};
+                app.analysis_state.append(app.gpa, .{ .dev = d.id, .st = z }) catch {
+                    app.gpa.destroy(z);
+                    continue;
+                };
+                break :blk z;
+            };
+            var prm: dsp.analysis.Params = .{};
+            switch (kind) {
+                .scope => {
+                    prm.gain_db = d.fx[F.scope.gain];
+                    prm.auto_gain = d.fx[F.scope.auto_gain] >= 0.5;
+                },
+                .correlation => prm.window_ms = d.fx[F.correlation.window],
+                .width => prm.window_ms = d.fx[F.width.window],
+                .spectrum => {
+                    prm.channel = @intFromFloat(std.math.clamp(d.fx[F.spectrum.channel], 0, 3));
+                    prm.slope = d.fx[F.spectrum.slope];
+                    prm.range_db = d.fx[F.spectrum.range];
+                    prm.speed = @intFromFloat(std.math.clamp(d.fx[F.spectrum.speed], 0, 2));
+                },
+                .loudness => {},
+            }
+            var fr: dsp.analysis.Frame = undefined;
+            fr = .{};
+            dsp.analysis.analyze(tap, kind, fs, prm, dt, st, &fr);
+            av.live = fr.live;
+            av.n_pts = fr.n_pts;
+            av.pts_l = fr.pts_l;
+            av.pts_r = fr.pts_r;
+            av.scope_gain = fr.scope_gain;
+            av.corr = fr.corr;
+            av.width = fr.width;
+            av.balance = fr.balance;
+            av.corr_now = fr.stats.correlation;
+            av.mid_rms = fr.stats.mid_rms;
+            av.side_rms = fr.stats.side_rms;
+            av.band_width = fr.band_width;
+            av.spec_db = fr.spec_db;
+            av.peak_db = fr.peak_db;
+            av.spectro = &st.spectro;
+            av.spectro_head = st.spectro_head;
+            av.corr_hist = &st.corr_hist;
+            av.short_hist = &st.short_hist;
+            av.hist_head = st.hist_head;
+            av.momentary = fr.loud.momentary;
+            av.short_term = fr.loud.short_term;
+            av.integrated = fr.loud.integrated;
+            av.range = fr.loud.range;
+            av.true_peak = fr.loud.true_peak;
+            av.max_momentary = fr.loud.max_momentary;
+            av.max_short_term = fr.loud.max_short_term;
+            app.analysis_views.append(app.gpa, av) catch {};
+        };
+        return app.analysis_views.items;
+    }
+
     fn describeParam(ctx: ?*anyopaque, addr: core.project.ParamAddr) ?ui.types.ParamDesc {
         const app: *App = @ptrCast(@alignCast(ctx.?));
         const P = core.project;
@@ -1198,7 +1299,7 @@ pub const App = struct {
                 break :blk null;
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 const sp = ss[addr.param];
@@ -1237,7 +1338,7 @@ pub const App = struct {
                 break :blk inst.valueToText(addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "");
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
                 const k = P.fxKind(d.kind).?;
                 const ss = core.fx.specs(k);
                 if (addr.param >= ss.len) break :blk "";
@@ -2020,6 +2121,7 @@ pub const App = struct {
             .mod_values = app.liveMods(),
             .fx_gr = app.fxGr(),
             .reverb = app.reverbViews(),
+            .analysis = app.analysisViews(),
             .auto_record = app.rec.armed,
             .message = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) app.connSummary() else app.message(),
             .severity = if (app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s) .info else app.msg_severity,
