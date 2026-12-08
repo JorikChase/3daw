@@ -60,6 +60,7 @@ keys in the core model; the templates here are what patch mode also needs for ne
 | reverb | Reverb: decay, pre-delay, width, mix (→ `MixDirect`, see open questions) |
 | multiband | Multiband Dynamics with the template's settings (no mapping yet) |
 | shaper, Tune, CLAP plug-ins | a neutral Utility named `3DAW Shaper (not exported)` etc. so the chain position survives |
+| MIDI track without an instrument | a neutral Utility (`3DAW: no instrument`) first in the chain, so Live (and our import) do not take the first effect plug-in for the instrument |
 
 Before writing, the app saves running plug-ins' current state into the project folder, as a
 save does, so the set gets what you hear.
@@ -100,6 +101,8 @@ skipped (core audio clips have no mute).
   - R10 fixture: `.als` → project → `.als` → project equal;
   - opt-in sweep: `TDAW_ALS_SWEEP=list.txt zig build test-io` runs the same round trip on every
     set in the list (one absolute path per line).
+- Sweep result (2026-12-08): **353 of 353** of Jorik's local Live 12.0–12.2 sets round-trip
+  (1 607 plug-ins, every state byte-identical after the trip).
 - "Equal" compares: tempo, meter, track order, names, roles, kinds, colours, gain (±0.01 dB),
   pan, mute, solo, parents, sends, playlists, EQ bands 1–8, plug-in format / uid / name /
   instrument / bypass / **state bytes**, audio clips (position, length, offset ±1 frame, gain,

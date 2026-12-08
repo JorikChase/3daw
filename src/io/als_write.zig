@@ -720,6 +720,17 @@ const W = struct {
     fn devices(w: *W, t: *const P.Track) ExportError![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         var id: usize = 0;
+        // A MIDI track without an instrument: Live (and our import) treat the first device that is
+        // not a MIDI effect as the instrument, so an effect plug-in there would become one. A
+        // neutral Utility in front keeps the chain meaning what it means here.
+        if (t.kind == .midi and t.role == .normal and t.devices.items.len > 0) {
+            var has_inst = false;
+            for (t.devices.items) |d| has_inst = has_inst or d.instrument;
+            if (!has_inst) {
+                try out.appendSlice(w.ar, try w.placeholder("0", "3DAW: no instrument"));
+                id += 1;
+            }
+        }
         for (t.devices.items) |*d| {
             const xml = try w.device(t, d, id);
             if (xml.len == 0) continue;
@@ -1126,6 +1137,7 @@ fn expectSameModel(a: *const core.Project, sa: []const als.KeptState, b: *const 
         for (y.devices.items) |*d| if (d.kind == .eq or d.kind == .plugin) try db.append(testing.allocator, d);
         try testing.expectEqual(da.items.len, db.items.len);
         for (da.items, db.items) |d, e| {
+            errdefer std.debug.print("device {t} \"{s}\" bypass {} {} inst {} {} state \"{s}\" \"{s}\"\n", .{ d.kind, d.plugin.name.slice(), d.bypass, e.bypass, d.instrument, e.instrument, d.plugin.state_path.slice(), e.plugin.state_path.slice() });
             try testing.expectEqual(d.kind, e.kind);
             try testing.expectEqual(d.bypass, e.bypass);
             if (d.kind == .plugin) {
@@ -1185,6 +1197,7 @@ fn expectSameModel(a: *const core.Project, sa: []const als.KeptState, b: *const 
         const mb = try sortedClips(P.MidiClip, y.midi_clips.items);
         defer testing.allocator.free(mb);
         for (ma, mb) |u, v| {
+            errdefer std.debug.print("MIDI clip \"{s}\" at {d}: mute {} vs {}\n", .{ u.name.slice(), u.start, u.mute, v.mute });
             try testing.expectEqualStrings(u.name.slice(), v.name.slice());
             try testing.expectEqual(u.start, v.start);
             try testing.expectEqual(u.length, v.length);
