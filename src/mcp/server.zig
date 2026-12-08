@@ -431,6 +431,25 @@ const hand_tools = [_]Hand{
             return .{ .double_click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
         }
     }.f),
+    hand("ui_right_click", "Right click", "Right-button press + release through the OS input queue (source mcp). On an empty part of a panel it opens that panel's context menu (D81: a few actions + Customize); the menu's items are ctx_menu.item.<k> in ui_get_tree, clicked with ui_click. Target a node id or x/y.", struct {
+        id: ?[]const u8 = null,
+        x: ?f32 = null,
+        y: ?f32 = null,
+        pub const docs = .{ .id = "UI-tree node id.", .x = "Window x in logical px.", .y = "Window y in logical px." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            if (a.id) |id| return .{ .right_click = .{ .id = id } };
+            return .{ .right_click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
+        }
+    }.f),
+    hand("ui_menu_style", "Context menu style", "D81 setting: context menus as a cascading list or a radial (pie) menu. Saved with the workspace prefs.", struct {
+        style: []const u8,
+        pub const docs = .{ .style = "list | radial" };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "menu_style", .name = a.style } };
+        }
+    }.f),
     hand("ui_drag", "Drag", "Pointer down at `from`, moves in `steps`, up at `to`, through the OS input queue (source mcp), with optional modifiers held. Each end is a UI-tree node id (string, or {id}) or a point {x,y}; node targets are scrolled into view first.", DragArgs, .{}, struct {
         fn f(_: DragArgs) Request {
             unreachable; // parsed by hand in parseToolCall (string-or-object endpoints)

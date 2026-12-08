@@ -2315,6 +2315,17 @@ pub const App = struct {
         return res;
     }
 
+    /// ui_right_click (D81): a right-button press and release.
+    pub fn rightClick(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        const res = try app.targetPoint(t);
+        try w.inject(.{ .pointer_down = .{ .x = res.x, .y = res.y, .button = .right } });
+        try w.inject(.{ .pointer_up = .{ .x = res.x, .y = res.y } });
+        app.uiStep();
+        return res;
+    }
+
     /// ui_double_click (M4): the second press carries clicks = 2.
     pub fn doubleClick(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
         const w = app.win orelse return error.Unsupported;

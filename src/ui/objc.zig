@@ -427,6 +427,8 @@ fn registerClasses() void {
     }.m;
     add(v, "mouseDown:", @ptrCast(&onMouseDown), "v@:@");
     add(v, "rightMouseDown:", @ptrCast(&onRightMouseDown), "v@:@");
+    add(v, "rightMouseDragged:", @ptrCast(&onMouseDragged), "v@:@"); // D81 press-drag-release menus
+    add(v, "rightMouseUp:", @ptrCast(&onMouseUp), "v@:@");
     add(v, "mouseDragged:", @ptrCast(&onMouseDragged), "v@:@");
     add(v, "mouseUp:", @ptrCast(&onMouseUp), "v@:@");
     add(v, "mouseMoved:", @ptrCast(&onMouseMoved), "v@:@"); // hover (⌘K chips reveal, presence)

@@ -147,6 +147,11 @@
         .{ .action = "view.plugin_windows", .mac = "Cmd+Opt+P", .win = "Ctrl+Alt+P" },
         .{ .action = "view.video", .mac = "Cmd+Opt+V", .win = "Ctrl+Alt+V" },
         .{ .action = "view.second_window", .mac = "Cmd+Shift+W", .win = "Ctrl+Shift+W" },
+        // D80: Shift+Space opens the command palette in every workspace (Cmd+K stays). Live's
+        // Shift+Space "continue play from stop point" moves to Opt+Space; 3DAW's Stop never
+        // rewinds, so Space already continues. Rebind either here.
+        .{ .action = "palette.open", .mac = "Shift+Space", .win = "Shift+Space", .kind = .mode },
+        .{ .action = "transport.continue", .mac = "Opt+Space", .win = "Alt+Space", .kind = .mode },
         .{ .action = "view.full_screen", .mac = "Ctrl+Cmd+F", .win = "F11" },
         .{ .action = "mode.automation", .mac = "A", .win = "A", .kind = .mode },
         .{ .action = "mode.draw", .mac = "B", .win = "B", .kind = .mode },

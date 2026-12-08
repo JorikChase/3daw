@@ -38,6 +38,8 @@ pub const area_tree = @import("area_tree.zig");
 pub const workspace = @import("workspace.zig");
 pub const av = @import("areas_view.zig");
 pub const editors = @import("editors_ui.zig");
+/// D81 panel context menus (list / radial).
+pub const ctx_menu = @import("ctx_menu.zig");
 pub const aero = @import("aero_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
@@ -234,6 +236,9 @@ pub const Target = union(enum) {
     info_body,
     session_slot: u16,
     tool_pick: u16,
+    // D81 context menu (ctx_menu.zig)
+    ctx_item: u8,
+    ctx_backdrop,
     // D78 Alien Studio (aero_ui.zig)
     orb_spec: u16, // organism: specimen index
     orb_act: u8, // organism toolbar: 0 grow, 1 keep, 2 set B, 3 prune, 4 replant, 5 morph slider, 6 motion
@@ -688,6 +693,10 @@ pub const View = struct {
     console_hist: @import("console_fx.zig").History = .{},
     /// D27/D68: workspace tabs, the area tree, floating/detached areas (areas_view.zig).
     ws: av.State,
+    /// D81: the open context menu (style = the list/radial setting).
+    ctx: ctx_menu.State = .{},
+    /// D80: Shift+Space opened ⌘K; the space it also typed is dropped.
+    pal_eat_space: bool = false,
 
     pub const max_instances = 400_000;
     pub const max_plot = 1 << 18;
@@ -1168,11 +1177,23 @@ pub const View = struct {
         // overlays (⌘K, dialogs) take keys and text first
         switch (ev) {
             .key => |e| {
-                if (e.key == .k and e.mods.cmd) return palette.toggle(v);
+                v.pal_eat_space = false;
+                if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
+                // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
+                if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
+                    const was = v.pal.open;
+                    palette.toggle(v);
+                    v.pal_eat_space = !was and e.key == .space;
+                    return;
+                }
                 if (v.pal.open) return palette.key(v, p, e.key, e.mods);
                 if (v.dialog != .none) return presence.dialogKey(v, e.key, e.mods);
             },
             .text => |e| {
+                if (v.pal_eat_space) {
+                    v.pal_eat_space = false;
+                    if (std.mem.eql(u8, e.text, " ")) return;
+                }
                 if (v.pal.open) return palette.text(v, e.text);
                 if (v.dialog == .join) return presence.joinText(v, e.text);
                 return;
@@ -1184,17 +1205,33 @@ pub const View = struct {
             .pointer_down => |e| {
                 v.right_down = e.button == .right;
                 v.pointer = .{ e.x, e.y };
+                if (v.ctx.open) { // D81: the open menu takes the pointer
+                    ctx_menu.pointerDown(v, e.x, e.y, e.button == .right);
+                    return;
+                }
                 v.pressed = v.hitTest(e.x, e.y);
                 v.focus_visible = false;
                 v.pointerDown(L, p, e.x, e.y, e.mods, e.clicks);
             },
             .pointer_move => |e| {
                 v.pointer = .{ e.x, e.y };
+                if (v.ctx.open) {
+                    ctx_menu.pointerMove(v, e.x, e.y);
+                    states.setHover(v, v.hitTest(e.x, e.y));
+                    return;
+                }
                 if (v.drag == .none) states.setHover(v, v.hitTest(e.x, e.y));
                 if (v.pal.open) palette.hover(v, L, e.x, e.y);
                 v.pointerDrag(L, p, e.x, e.y, e.mods);
             },
             .pointer_up => |e| {
+                if (v.ctx.open or v.ctx.pressed) {
+                    if (v.ctx.open) ctx_menu.pointerUp(v, e.x, e.y);
+                    v.ctx.pressed = false;
+                    v.drag = .none;
+                    v.pressed = .none;
+                    return;
+                }
                 v.pointerDrag(L, p, e.x, e.y, e.mods);
                 v.pointerUp(L, p, e.x, e.y, e.mods);
                 if (v.drag != .none) v.drag_serial +%= 1;
@@ -1215,6 +1252,8 @@ pub const View = struct {
     fn pointerDown(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods, clicks: u8) void {
         const target = v.hitTest(x, y);
         v.drag = .none;
+        // D81: right-click on an empty part of a panel opens its context menu
+        if (v.right_down and !mods.ctrl and ctx_menu.openAt(v, target, x, y, true)) return;
         if (av.pointerDown(v, target, x, y, mods, clicks, v.right_down)) return;
         if (automation.intercept(v, L, p, target, x, y, mods)) return;
         if (takes.intercept(v, L, p, target, x, mods)) return;
@@ -1234,7 +1273,7 @@ pub const View = struct {
             .loop_body => v.drag = .{ .loop = .{ .part = .body, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .loop_l => v.drag = .{ .loop = .{ .part = .l, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .loop_r => v.drag = .{ .loop = .{ .part = .r, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
-            .add_track => v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
+            .add_track => v.addAudioTrack(p),
             .track_header, .lane, .track_meter => |id| {
                 v.sel_track = id;
                 v.sel_clip = null;
@@ -1570,6 +1609,19 @@ pub const View = struct {
         }
     }
 
+    pub fn addAudioTrack(v: *View, p: *const core.Project) void {
+        v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0);
+    }
+
+    /// D80: the keys that open the command palette — Shift+Space (unless the workspace binds
+    /// it to something else), ⌘K (alias), and any workspace binding of `palette.open`.
+    pub fn paletteChord(v: *const View, key: T.Key, mods: T.Mods) bool {
+        if (key == .k and mods.cmd and !mods.alt and !mods.ctrl) return true;
+        const w = av.cur(v);
+        for (w.keys) |b| if (b.key == key and workspace.modsEql(b.mods, mods)) return b.action.eql("palette.open");
+        return key == .space and mods.shift and !mods.cmd and !mods.alt and !mods.ctrl;
+    }
+
     fn trackName(n: usize) core.Name {
         var b: [24]u8 = undefined;
         return core.Name.from(std.fmt.bufPrint(&b, "Track {d}", .{n}) catch "Track");
@@ -1671,6 +1723,7 @@ pub const View = struct {
         av.emitChrome(v, &e, L); // area dividers, corners, focus outline, drag previews
         av.emitFloats(v, &e, L, p); // floating + detached areas (D68)
         av.emitMenu(v, &e);
+        ctx_menu.emit(v, &e); // D81 panel context menu
         palette.emit(v, &e, L);
         presence.emitDialog(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
@@ -2230,6 +2283,7 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "transport.meter", .parent = "transport", .role = "meter", .name = "Master", .rect = R.meter, .visible = true, .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ s.master.peak[0], s.master.peak[1] }) });
 
         try av.writeTree(v, w, &first, filter, L); // workspace tabs, areas, dividers, corners (D27)
+        try ctx_menu.writeTree(v, w, &first, filter); // D81
         try put(w, &first, filter, .{ .id = "arrangement", .parent = "app", .role = "panel", .name = "Arrangement", .rect = L.arr, .visible = L.arr.w > 0 and L.arr.h > 0, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}), .value = try F(&b2, "{{\"tracks\":{d}}}", .{p.tracks.items.len}) });
         try put(w, &first, filter, .{ .id = "arrangement.ruler", .parent = "arrangement", .role = "ruler", .name = "Ruler", .rect = L.ruler, .visible = true, .actions = "[\"click\"]" });
         if (s.loop_end > s.loop_start) {
