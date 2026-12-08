@@ -75,7 +75,7 @@ const PORT_IS_MAIN: u32 = 1 << 0;
 const RESCAN_VALUES: u32 = 1 << 0;
 const RESCAN_TEXT: u32 = 1 << 1;
 
-const Transport = extern struct {
+pub const Transport = extern struct {
     header: k.EventHeader,
     flags: u32,
     song_pos_beats: i64,
@@ -91,11 +91,11 @@ const Transport = extern struct {
     tsig_num: u16,
     tsig_denom: u16,
 };
-const T_HAS_TEMPO: u32 = 1 << 0;
-const T_HAS_BEATS: u32 = 1 << 1;
-const T_HAS_TSIG: u32 = 1 << 3;
-const T_PLAYING: u32 = 1 << 4;
-const beattime: f64 = 2147483648.0;
+pub const T_HAS_TEMPO: u32 = 1 << 0;
+pub const T_HAS_BEATS: u32 = 1 << 1;
+pub const T_HAS_TSIG: u32 = 1 << 3;
+pub const T_PLAYING: u32 = 1 << 4;
+pub const beattime: f64 = 2147483648.0;
 
 /// The host-facing time info for one block.
 pub const Clock = struct {
@@ -511,7 +511,8 @@ pub fn Fx(comptime kind: Kind) type {
                     e.box.run(1, &e.set, &s.dev.eq, wl, wr, if (dyn_key) key else null, e.ramp, chunk, G.gain_ramp);
                 },
                 .shaper => |*sh| if (clock.playing) {
-                    const x0 = clock.beats * 60.0 / clock.bpm * s.fs + @as(f64, @floatFromInt(pos));
+                    // whole song samples, like the engine's renderer (the beat time is fixed point)
+                    const x0 = @round(clock.beats * 60.0 / clock.bpm * s.fs) + @as(f64, @floatFromInt(pos));
                     if (s.dev.shape_on) runShape(&sh.sh[0], &s.dev.shape, clock, x0, wl, wr);
                     for (s.amods[0..@min(s.n_amods, sh.n - 1)], sh.sh[1..sh.n][0..@min(s.n_amods, sh.n - 1)]) |*m, *x|
                         if (m.on) runShape(x, &m.shape, clock, x0, wl, wr);

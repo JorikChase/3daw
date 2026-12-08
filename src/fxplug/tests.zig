@@ -265,3 +265,111 @@ test "automation: a host param change reaches the DSP (CLAP value = 3DAW normali
     var tb: [64]u8 = undefined;
     try testing.expectEqualStrings("-24.0 dB", inst.valueToText(F.sat.output, F.toNorm(spec, -24), &tb).?);
 }
+
+// ---------------------------------------------------------------- shaper (needs a transport)
+
+/// In-process CLAP harness with a playing transport (3DAW's own host passes none offline).
+const Harness = struct {
+    const k = engine.plugins.clap_abi;
+    fn hostExt(_: *const k.Host, _: [*:0]const u8) callconv(.c) ?*const anyopaque {
+        return null;
+    }
+    fn hostNop(_: *const k.Host) callconv(.c) void {}
+    const host: k.Host = .{ .host_data = null, .name = "test", .vendor = "3DAW", .url = "", .version = "0", .get_extension = hostExt, .request_restart = hostNop, .request_process = hostNop, .request_callback = hostNop };
+    fn inSize(_: *const k.InputEvents) callconv(.c) u32 {
+        return 0;
+    }
+    fn inGet(_: *const k.InputEvents, _: u32) callconv(.c) ?*const k.EventHeader {
+        return null;
+    }
+    fn outPush(_: *const k.OutputEvents, _: *const k.EventHeader) callconv(.c) bool {
+        return true;
+    }
+    const in_ev: k.InputEvents = .{ .ctx = null, .size = inSize, .get = inGet };
+    const out_ev: k.OutputEvents = .{ .ctx = null, .try_push = outPush };
+
+    /// Render `x` through a shaper preset at 120 BPM, 4/4, playing from song position 0.
+    fn render(text: []const u8, x: []const f32) ![2][]f32 {
+        const p = plugin.Fx(.shaper).create(&host).?;
+        defer p.destroy(p);
+        if (!p.init(p)) return error.InitFailed;
+        const st: *const k.PluginState = @ptrCast(@alignCast(p.get_extension(p, k.EXT_STATE).?));
+        const Src = struct {
+            data: []const u8,
+            pos: usize = 0,
+            fn read(is: *const k.IStream, buf: ?*anyopaque, size: u64) callconv(.c) i64 {
+                const self: *@This() = @ptrCast(@alignCast(is.ctx.?));
+                const n = @min(size, self.data.len - self.pos);
+                const dst: [*]u8 = @ptrCast(buf.?);
+                @memcpy(dst[0..n], self.data[self.pos..][0..n]);
+                self.pos += n;
+                return @intCast(n);
+            }
+        };
+        var src: Src = .{ .data = text };
+        const is: k.IStream = .{ .ctx = &src, .read = Src.read };
+        if (!st.load(p, &is)) return error.StateFailed;
+        if (!p.activate(p, SR, 1, BLOCK)) return error.ActivateFailed;
+        defer p.deactivate(p);
+        _ = p.start_processing(p);
+        const out = [2][]f32{ try gpa.alloc(f32, x.len), try gpa.alloc(f32, x.len) };
+        var pos: usize = 0;
+        while (pos < x.len) {
+            const n = @min(BLOCK, x.len - pos);
+            const tr: plugin.Transport = .{
+                .header = .{ .size = @sizeOf(plugin.Transport), .time = 0, .type = 9 },
+                .flags = plugin.T_HAS_TEMPO | plugin.T_HAS_BEATS | plugin.T_HAS_TSIG | plugin.T_PLAYING,
+                .song_pos_beats = @intFromFloat(@round(@as(f64, @floatFromInt(pos)) / SR * 2.0 * plugin.beattime)),
+                .song_pos_seconds = 0,
+                .tempo = 120,
+                .tempo_inc = 0,
+                .loop_start_beats = 0,
+                .loop_end_beats = 0,
+                .loop_start_seconds = 0,
+                .loop_end_seconds = 0,
+                .bar_start = 0,
+                .bar_number = 0,
+                .tsig_num = 4,
+                .tsig_denom = 4,
+            };
+            const ins = [2][*]f32{ @constCast(x[pos..].ptr), @constCast(x[pos..].ptr) };
+            const outs = [2][*]f32{ out[0][pos..].ptr, out[1][pos..].ptr };
+            const ib: k.AudioBuffer = .{ .data32 = &ins, .channel_count = 2 };
+            var ob: k.AudioBuffer = .{ .data32 = &outs, .channel_count = 2 };
+            const pr: k.Process = .{ .steady_time = @intCast(pos), .frames_count = @intCast(n), .transport = &tr, .audio_inputs = &ib, .audio_outputs = &ob, .audio_inputs_count = 1, .audio_outputs_count = 1, .in_events = &in_ev, .out_events = &out_ev };
+            _ = p.process(p, &pr);
+            pos += n;
+        }
+        p.stop_processing(p);
+        return out;
+    }
+};
+
+test "golden: shaper (tempo-synced, host transport) == 3DAW engine" {
+    const x = try input();
+    defer gpa.free(x);
+    const g = try trackGain(x);
+    inline for ([_]P.ShapeTarget{ .volume, .pan, .filter_cutoff, .drive }) |target| {
+        var dev = params.defaultDevice(.shaper);
+        dev.shape = P.Shape.forTarget(target);
+        dev.shape.rate = .eighth;
+        dev.shape.n = 3;
+        dev.shape.points[0] = .{ .x = 0, .y = 1 };
+        dev.shape.points[1] = .{ .x = 0.5, .y = 0.1, .bend = 0.4 };
+        dev.shape.points[2] = .{ .x = 1, .y = 1 };
+        const text = try io.project_file.deviceToJson(gpa, &dev, &.{});
+        defer gpa.free(text);
+        const pl = try Harness.render(text, x);
+        defer free2(pl);
+        const en = try renderEngine(dev, x);
+        defer free2(en);
+        scale(en, g);
+        const db = nullDb(pl, en, @min(N, en[0].len));
+        if (db > -120) std.debug.print("  shaper {s}: null {d:.1} dBFS\n", .{ @tagName(target), db });
+        try testing.expect(db <= -120);
+        // and it really shapes (not a pass-through)
+        var diff: f32 = 0;
+        for (pl[0], x) |a, b| diff = @max(diff, @abs(a - b));
+        try testing.expect(diff > 0.01);
+    }
+}
