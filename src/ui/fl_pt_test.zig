@@ -347,6 +347,22 @@ test "workspace tabs that do not fit sit behind a +N chip; its menu switches tab
     try testing.expectEqual(@as(usize, 0), av.shownTabs(&f.v, &shown));
 }
 
+test "polish-2: the device panel stays inside its area on a narrow window" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try f.open("arrange_session");
+    f.v.resize(1024, 640, 2);
+    for ([_]core.project.DeviceKind{ .eq, .compressor, .limiter, .multiband, .delay, .saturator, .reverb, .tune, .shaper }) |kd|
+        _ = try f.p.apply(testing.allocator, .{ .add_device = .{ .track = f.p.tracks.items[0].id, .kind = kd } });
+    f.v.sel_track = f.p.tracks.items[0].id;
+    try f.frame();
+    const L = f.v.layout();
+    // with many device tabs the panel's kit box stays inside its area (it grew past it)
+    for (f.v.lk.elems.items) |*el| if (el.o.tag) |tg| if (tg == .device_panel) {
+        try testing.expect(el.x + el.w <= L.panel.x + L.panel.w + 0.01);
+    };
+}
+
 test "polish-2: a preset's floating area fits a smaller window" {
     var f = try F.init(testing.allocator);
     defer f.deinit();
