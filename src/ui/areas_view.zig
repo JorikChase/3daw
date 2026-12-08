@@ -42,6 +42,8 @@ pub const Sizes = struct {
     ppq: f32 = 20,
     pr_ppq: f32 = 0,
     bottom: vw.Bottom = .devices,
+    /// R20: the workspace's default edit mode (Edit + Mix starts in Slip).
+    edit_default: @import("edit_ui.zig").EditMode = .grid,
 };
 
 pub const Ws = struct {
@@ -57,6 +59,8 @@ pub const Ws = struct {
     sizes: Sizes = .{},
     /// Preset sections (track height …) applied once when the tab is first shown.
     fresh: bool = true,
+    /// Window configurations 1–9 (Pro Tools-style snapshots of this tab's layout, edit_ui.zig).
+    configs: [9]?*@import("edit_ui.zig").Config = @splat(null),
 };
 
 pub const Ref = struct { id: []const u8, label: []const u8, path: []const u8, user: bool };
@@ -155,6 +159,7 @@ pub const State = struct {
 };
 
 fn freeWs(gpa: std.mem.Allocator, w: *Ws) void {
+    for (w.configs) |c| if (c) |x| gpa.destroy(x);
     gpa.free(w.keys);
     w.arena.deinit();
     gpa.destroy(w);
@@ -384,6 +389,7 @@ pub fn saveSizes(v: *const View, w: *Ws) void {
         .ppq = v.ppq,
         .pr_ppq = v.pr.ppq,
         .bottom = v.bottom,
+        .edit_default = v.edit_default,
     };
 }
 
@@ -393,6 +399,11 @@ fn loadSizes(v: *View, w: *Ws) void {
         applySections(v, w);
         return;
     }
+    restoreSizes(v, w);
+}
+
+/// The view takes the tab's stored sizes (tab switch, window configuration recall).
+pub fn restoreSizes(v: *View, w: *Ws) void {
     v.header_w = w.sizes.header_w;
     v.track_scale = w.sizes.track_scale;
     v.bottom_h = w.sizes.bottom_h;
@@ -401,6 +412,7 @@ fn loadSizes(v: *View, w: *Ws) void {
     if (w.sizes.pr_ppq > 0) v.pr.ppq = w.sizes.pr_ppq;
     v.bottom = w.sizes.bottom;
     v.ws.last_bottom = v.bottom;
+    v.edit_default = w.sizes.edit_default;
 }
 
 /// First time a preset's tab shows: its sizes (detail height, track height …) become the view's.
@@ -409,6 +421,13 @@ fn applySections(v: *View, w: *Ws) void {
     v.bottom_collapsed = false;
     v.bottom_h = w.sizes.bottom_h;
     // the bottom area's own size is the devices height (piano roll keeps its 45 % default)
+    // a bottom area that starts collapsed: the view's collapse flag owns it (Shift+Tab restores)
+    for (t.nodes[0..t.n_nodes]) |*n| if (n.live and (n.editor == .device_chain or n.editor == .clip) and n.collapsed) {
+        n.collapsed = false;
+        v.bottom_collapsed = true;
+        v.bottom = if (n.editor == .clip) .piano else .devices;
+        break;
+    };
     for (t.nodes[0..t.n_nodes]) |*n| if (n.live and (n.editor == .device_chain or n.editor == .clip) and n.size > 0) {
         if (v.bottom_h[0] == null) v.bottom_h[0] = n.size;
         // Live-style presets keep one detail height for devices and clip (the 3DAW Default
@@ -418,9 +437,15 @@ fn applySections(v: *View, w: *Ws) void {
     };
     v.header_w = w.sizes.header_w;
     v.track_scale = w.sizes.track_scale;
+    v.edit_default = .grid;
     for (w.base.sections) |sec| {
         if (std.mem.eql(u8, sec.editor, "arrangement") and std.mem.eql(u8, sec.id, "track_height") and sec.size > 0)
             v.track_scale = sec.size / v.tok.track_h;
+        // R20: `.{ .editor = "arrangement", .id = "edit_mode", .toggle = "slip" }`
+        if (std.mem.eql(u8, sec.editor, "arrangement") and std.mem.eql(u8, sec.id, "edit_mode"))
+            if (std.meta.stringToEnum(@import("edit_ui.zig").EditMode, sec.toggle)) |m| {
+                v.edit_default = m;
+            };
     }
     if (w.base.view) |vs| if (vs.track_h > 0) {
         v.track_scale = vs.track_h / v.tok.track_h;
@@ -990,7 +1015,8 @@ fn runBinding(v: *View, b: wsp.Binding) bool {
         },
         .mode => {
             if (std.mem.eql(u8, action, "area.maximize")) {
-                const i = areaUnderPointer(v) orelse return false;
+                // the target area (FL: Enter maximises the playlist), else the one under the pointer
+                const i = target orelse areaUnderPointer(v) orelse return false;
                 _ = apply(v, i, .maximize) catch return false;
                 return true;
             }
@@ -999,6 +1025,18 @@ fn runBinding(v: *View, b: wsp.Binding) bool {
             // stop never rewinds, so continuing is the plain play toggle.
             if (std.mem.eql(u8, action, "transport.continue")) {
                 v.req(.{ .transport = .toggle_play });
+                return true;
+            }
+            // R20 edit modes (per track, A54) and window configurations
+            const edit = @import("edit_ui.zig");
+            if (std.mem.startsWith(u8, action, "edit.")) {
+                const m = std.meta.stringToEnum(edit.EditMode, action["edit.".len..]) orelse return false;
+                edit.setMode(v, null, m);
+                return true;
+            }
+            if (std.mem.startsWith(u8, action, "config.") and action.len >= "config.store.1".len - 2) {
+                const n = std.fmt.parseInt(u8, action[std.mem.lastIndexOfScalar(u8, action, '.').? + 1 ..], 10) catch return false;
+                if (std.mem.startsWith(u8, action, "config.store.")) edit.storeConfig(v, n) else edit.recallConfig(v, n) catch |e| say(v, "Window configuration {d}: {s}", .{ n, @errorName(e) });
                 return true;
             }
             return false;

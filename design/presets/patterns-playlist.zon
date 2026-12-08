@@ -1,0 +1,46 @@
+// 3DAW workspace preset: "Patterns + Playlist" (D70 neutral name; in docs: the FL-style
+// workspace). Topology and workflow after R19 (docs/research/R19-fl-studio.md on
+// claude/r19-fl-studio-ed8eed) and A53; our own drawing, no FL artwork or names (D2/D6/D60).
+// FL is a desktop of overlapping windows: the browser docked left, the playlist filling the
+// rest, the channel rack floating over the playlist's upper left, the mixer opening floating
+// over the lower half, the piano roll on demand. Here: areas + floating areas (D68).
+// Sizes are R19's commonly seen 1920×1080 layout scaled to 1440×900 (UNVERIFIED, R19 §2.2).
+.{
+    .schema = "3daw.workspace/1",
+    .id = "patterns_playlist",
+    .label = "Patterns + Playlist",
+    .provenance = "R19 (FL Studio study, clean-room) + A53: step sequencer on any MIDI clip, patterns = linked MIDI clips (D69).",
+    .reference_window = .{ 1440, 900 },
+    .root = .{ .id = "window", .kind = .column, .children = .{
+        .{ .id = "control_bar", .kind = .bar, .size = 40, .editor = "control_bar", .source = "ours" },
+        .{ .id = "body", .kind = .row, .children = .{
+            .{ .id = "left", .kind = .column, .size = 220, .min = 140, .collapse = .hide, .toggle = "view.browser", .source = "estimate", .children = .{
+                .{ .id = "browser", .kind = .area, .editor = "browser", .toggle = "view.browser" },
+                .{ .id = "patterns", .kind = .area, .size = 200, .editor = "patterns", .toggle = "view.patterns", .source = "ours" },
+            } },
+            .{ .id = "right", .kind = .column, .children = .{
+                // the playlist: free lanes, pattern clips = linked instances
+                .{ .id = "main", .kind = .area, .min = 48, .editor = "arrangement" },
+                .{ .id = "detail", .kind = .area, .size = 300, .min = 72, .collapse = .strip, .collapsed = true, .editor = "clip", .alt_editors = .{ "clip", "device_chain" }, .toggle = "view.piano", .source = "ours" },
+            } },
+        } },
+    } },
+    // the channel rack floats over the playlist; the mixer opens floating (F9)
+    .floating = .{
+        .{ .node = .{ .id = "channel_rack", .kind = .area, .editor = "step_seq", .toggle = "view.rack" }, .rect = .{ 250, 78, 680, 290 } },
+        .{ .node = .{ .id = "mixer", .kind = .area, .editor = "mixer", .visible = false, .toggle = "view.mixer" }, .rect = .{ 240, 420, 1060, 440 } },
+    },
+    .sections = .{
+        .{ .editor = "arrangement", .id = "edit_mode", .visible = true, .toggle = "grid" },
+    },
+    .toggles = .{
+        .{ .action = "palette.open", .mac = "Shift+Space", .kind = .mode },
+        .{ .action = "focus.arrangement", .mac = "F5", .win = "F5", .kind = .focus, .target = "main" },
+        .{ .action = "view.rack", .mac = "F6", .win = "F6", .target = "channel_rack" },
+        .{ .action = "focus.clip", .mac = "F7", .win = "F7", .kind = .focus, .target = "detail" },
+        .{ .action = "view.mixer", .mac = "F9", .win = "F9", .target = "mixer" },
+        .{ .action = "view.browser", .mac = "Opt+F8", .win = "Alt+F8", .target = "left" },
+        .{ .action = "area.maximize", .mac = "Cmd+Shift+M", .kind = .mode, .target = "main" },
+    },
+    .focus_order = .{ "control_bar", "main", "channel_rack", "detail", "browser", "patterns" },
+}

@@ -1,0 +1,44 @@
+// 3DAW workspace preset: "Edit + Mix" (D70 neutral name; in docs: the Pro Tools-style workspace).
+// Topology and workflow after R20 (docs/research/R20-pro-tools.md on claude/r20-pro-tools-b238ff,
+// design/presets/pro-tools.zon there) and A54; our own drawing, no Avid artwork or names (D2/D6).
+// Edit window: toolbar (edit modes, grid, clip gain, window configurations), a Min:Sec ruler over
+// the tracks, the Clip List on the right, MIDI/devices docked below (collapsed). The Mix window is
+// the same main area swapped to the mixer (Cmd+=), as Pro Tools swaps its two windows.
+.{
+    .schema = "3daw.workspace/1",
+    .id = "edit_mix",
+    .label = "Edit + Mix",
+    .provenance = "R20 (Pro Tools study, clean-room) + A54: edit modes per track, clip gain envelope line, window configurations.",
+    .reference_window = .{ 1440, 900 },
+    .root = .{ .id = "window", .kind = .column, .children = .{
+        .{ .id = "control_bar", .kind = .bar, .size = 40, .editor = "control_bar", .source = "ours" },
+        .{ .id = "edit_tools", .kind = .bar, .size = 28, .editor = "edit_tools", .source = "ours" },
+        .{ .id = "body", .kind = .row, .children = .{
+            .{ .id = "edit", .kind = .column, .children = .{
+                .{ .id = "time_ruler", .kind = .bar, .size = 18, .editor = "time_ruler", .toggle = "view.min_sec" },
+                .{ .id = "main", .kind = .area, .min = 48, .editor = "arrangement", .alt_editors = .{ "arrangement", "mixer" }, .toggle = "view.edit_mix" },
+                .{ .id = "detail", .kind = .area, .size = 260, .min = 72, .collapse = .strip, .collapsed = true, .editor = "clip", .alt_editors = .{ "clip", "device_chain" }, .source = "ours" },
+            } },
+            .{ .id = "clip_list", .kind = .area, .size = 220, .min = 140, .collapse = .hide, .editor = "clip_list", .toggle = "view.clip_list", .source = "estimate" },
+        } },
+    } },
+    .sections = .{
+        .{ .editor = "arrangement", .id = "edit_mode", .visible = true, .toggle = "slip" },
+        .{ .editor = "arrangement", .id = "clip_gain_line", .visible = true },
+    },
+    .toggles = .{
+        .{ .action = "palette.open", .mac = "Shift+Space", .kind = .mode },
+        .{ .action = "view.edit_mix", .mac = "Cmd+=", .win = "Ctrl+=", .kind = .swap, .target = "main" },
+        .{ .action = "edit.shuffle", .mac = "F1", .win = "F1", .kind = .mode },
+        .{ .action = "edit.slip", .mac = "F2", .win = "F2", .kind = .mode },
+        .{ .action = "edit.grid", .mac = "F4", .win = "F4", .kind = .mode },
+        .{ .action = "view.clip_list", .mac = "Cmd+Opt+L", .win = "Ctrl+Alt+L", .target = "clip_list" },
+        .{ .action = "config.recall.1", .mac = "Ctrl+1", .kind = .mode },
+        .{ .action = "config.recall.2", .mac = "Ctrl+2", .kind = .mode },
+        .{ .action = "config.recall.3", .mac = "Ctrl+3", .kind = .mode },
+        .{ .action = "config.store.1", .mac = "Ctrl+Shift+1", .kind = .mode },
+        .{ .action = "config.store.2", .mac = "Ctrl+Shift+2", .kind = .mode },
+        .{ .action = "config.store.3", .mac = "Ctrl+Shift+3", .kind = .mode },
+    },
+    .focus_order = .{ "control_bar", "main", "detail", "clip_list" },
+}
