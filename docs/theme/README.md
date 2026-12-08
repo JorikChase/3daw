@@ -15,15 +15,16 @@ Shipped themes:
 | `terminal` | Terminal (R14 look A, built-in) | black, 1 px hairline boxes with titles inset into the top edge, dot-grid displays, monochrome greys (track colours drawn as greys) plus one acid neon; numeric drag fields with a 1 px value rule instead of dials, rule bars, square handles, 1 px line data, no glow |
 | `field` | Field (R14 look B, built-in) | borderless: every display is the tool's solid neon field with ink terrain data and a fat white curve; rounded dark cards with neon pill tabs, pill keys, fat sliders, disc handles, solid GR bars, no glow |
 | `minimal` | Minimal (D64 "3DAW Minimal", D58 Raw skeleton) | near-black, no module frames, hairline display wells only, square corners, per-tool neon on data and set values only, thin value arcs, plain-text titles, line data, no glow |
+| `3die`, `3die-specimen`, `3die-amber`, `3die-phosphor`, `3die-mono`, `3die-paper` | **3die** (D79, R17, experimental) | yellow-led dot-matrix data look in six variants: 3DAW Dot readouts, `> NAME` tags, status line, specimen-map browser, orb launcher next to ⌘K, outlined dot watermark. See `docs/theme/3die/README.md` |
 | `studio-dark` | Studio Dark | the original look: `tokens.json` dark, flat grey panels, no frames, line data |
 | `studio-light` | Studio Light | `tokens.json` light |
 
-3die and the workspace presets are built in their own threads (D76); they are theme files on
-this same format.
+The workspace presets are built in their own threads (D76); they are theme files on this same
+format. 3die (D79) adds the `die` skin and keys below.
 
 ### Skins: one instrument drawing, many looks
 
-`skin` (`studio` / `console` / `terminal` / `field` / `minimal`) picks the drawing family.
+`skin` (`studio` / `console` / `terminal` / `field` / `minimal` / `die`) picks the drawing family.
 `studio` (Classic, Studio Dark/Light) keeps the original panel drawing. Every other value uses
 the one instrument drawing (`skin.zig`, `console_ui.zig`, `console_eq.zig`, `console_fx.zig`
 and the instrument paths in the tool panels), and that drawing reads the rest of the look:
@@ -66,12 +67,13 @@ without `skin` whose devices have `rim` frames is treated as `console`.
 | `color` | any `tokens.json` colour key (`bg.app`, `surface.panel`, `text.primary`, `accent`, `focus.ring`, `state.record`, …) plus the look's own: `device.body`, `display.well`, `device.line`, `device.rim`, `screw`, `ghost`, `track.plate`, and `clip.tint` (0..1) |
 | `clipColors` | the 16 clip colours |
 | `radius` | `sm`, `md` |
-| `tool` | per tool neon `a` and dim `b` (b defaults to `a` mixed 80 % into `display.well`): `eq`, `compressor`, `limiter`, `multiband`, `delay`, `saturator`, `reverb`, `tune`, `shaper`, `goodizer`, `plugin` (A44) |
+| `tool` | per tool neon `a` and dim `b` (b defaults to `a` mixed 80 % into `display.well`): `eq`, `compressor`, `limiter`, `multiband`, `delay`, `saturator`, `reverb`, `tune`, `shaper`, `goodizer`, `plugin` (A44), `analyzer` (D79: the analysis devices) |
 | `family` | `of: {tool: family}` with families `spectral`, `dynamics`, `time`, `pitch`, `other`; `colors: {family: ["#…", …]}` assigns a family's tool neons in tool order ("bundles") |
 | `shape` | per element class (below): `corner` (`square` / `round` / `chamfer`, or `[TL, TR, BR, BL]`), `size` (pt, or per corner), `frame` (`none` / `line` / `rim`), `stroke`, `inset`, `inner`, `brackets`, `screws`, `tab`, `material` (`flat` / `gradient` / `scan` / `dots` / `grid`), `mat` (strength), `glow`. Qualified: `device[limiter]` narrows to one tool |
-| `skin` | drawing family: `studio`, `console`, `terminal`, `field`, `minimal` (above) |
-| `control` | `knob` (`dial` Console tick ring; `field` Terminal drag field with a 1 px value rule; `slider` Field fat slider; `ring` / `wedge` / `disc` a thin value arc), `ticks`, `bar` (`fill` / `outline` LED cells / `rule` hairline + 1 px rule), `meter` (`bar` / `led`), `handle` (`disc` / `ring` / `square` / `diamond`), `segment`, `gap` (LED cell length and gap, pt), `tab` (`notch` / `inset` / `pill` / `text`: how module, editor and clip titles sit) |
-| `type` | `case` (`asis` / `upper`, for hand-placed labels), `numerals` (`font` / `seg7`), `readout` (7-segment digit height, pt) |
+| `skin` | drawing family: `studio`, `console`, `terminal`, `field`, `minimal`, `die` (3die: instrument drawing + the `die` extras) |
+| `die` | D79 3die extras (skin `die` only): `status`, `specimen`, `orb`, `round` (bools), `watermark` (text), `watermark.alpha`, `chevrons` (3 colours), `hot` (colour) — see `docs/theme/3die/README.md` |
+| `control` | `knob` (`dial` Console tick ring; `field` Terminal drag field with a 1 px value rule; `slider` Field fat slider; `ring` / `wedge` / `disc` a thin value arc), `ticks`, `bar` (`fill` / `outline` LED cells / `rule` hairline + 1 px rule), `meter` (`bar` / `led`), `handle` (`disc` / `ring` / `square` / `diamond`), `segment`, `gap` (LED cell length and gap, pt), `tab` (`notch` / `inset` / `pill` / `text` / `tag`: how module, editor and clip titles sit; `tag` = 3die `> NAME` specimen tag) |
+| `type` | `case` (`asis` / `upper`, for hand-placed labels), `numerals` (`font` / `seg7` / `dots`: 3DAW Dot 5×7), `readout` (7-segment digit height, pt) |
 | `viz` | `spectrum`, `waveform`, `gr`, `pitch`, `curve` — each `line` / `terrain` / `cells` / `dots`; `curve.width`, `fill.top`, `cell` `[w, h]` pt, `dataColour` (`tool` / `frequency`); `well` (`dark` near-black well / `tool` the tool's neon field with ink data, R14 `surface.tool`), `data` (`tool` / `text`: colour of data masses on a dark well), `curveInk` (`text` / `tool`: colour of the main curve), `monochrome` (draw track and clip colours as greys; the project keeps its colours) |
 | `density` | `unit`, `row`, `gutter`, `margin` (see "What a theme cannot change") |
 | `glow` | global glow amount (A40: 0 in Studio; Console 1). Multiplies every glow radius |

@@ -13,7 +13,7 @@ engine), then for each variant saves:
 
     python3 -I scripts/die_shots.py --port 7491 [--variants 3die,3die-amber] [--only eq,palette]
 
-Standard library only; PNGs are scaled to 1600 px wide with macOS `sips`.
+Standard library only; shots are stored as 1280 px JPEGs (macOS `sips`).
 """
 import argparse, importlib.util, os, subprocess, sys, tempfile, time
 
@@ -31,8 +31,11 @@ ANALYSIS = {"scope", "correlation", "spectrum", "loudness", "width"}
 
 
 def shot(m, path):
+    """PNG from the app, stored as JPEG (1280 px, q76) to keep docs/theme/3die small."""
     m.shot(path)
-    subprocess.run(["/usr/bin/sips", "-Z", "1600", path, "--out", path], capture_output=True)
+    jpg = path[:-4] + ".jpg"
+    subprocess.run(["/usr/bin/sips", "-Z", "1280", "-s", "format", "jpeg", "-s", "formatOptions", "76", path, "--out", jpg], capture_output=True)
+    os.remove(path)
 
 
 def area_with(m, editor):
