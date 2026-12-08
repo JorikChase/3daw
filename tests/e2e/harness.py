@@ -253,6 +253,17 @@ class Run:
             self.case["failed_checks"] += 1
         return bool(cond)
 
+    def known_issue(self, cond, what, issue, detail=None):
+        """A check for behaviour we expect but that is known not to hold yet: recorded (and
+        listed under Known issues in the report) without failing the case. Turns into a normal
+        pass once it holds."""
+        rec = {"check": what, "ok": bool(cond), "known_issue": issue}
+        if detail is not None:
+            rec["detail"] = detail
+        self.case["checks"].append(rec)
+        print(f"      {'ok  ' if cond else 'KNOWN'} {what}" + ("" if cond else f"  [{issue}]"), flush=True)
+        return bool(cond)
+
     def require(self, cond, what, detail=None):
         """A check whose failure makes the rest of the case meaningless."""
         if not self.check(cond, what, detail):
@@ -273,7 +284,8 @@ class Run:
         skipped = sum(1 for c in self.cases if c["status"] == "skipped")
         rep = {"meta": meta, "summary": {"cases": len(self.cases), "passed": passed, "skipped": skipped, "failed": len(self.cases) - passed - skipped,
                                           "checks": sum(len(c["checks"]) for c in self.cases),
-                                          "failed_checks": sum(c["failed_checks"] for c in self.cases)},
+                                          "failed_checks": sum(c["failed_checks"] for c in self.cases),
+                                          "known_issues": sum(1 for c in self.cases for k in c["checks"] if k.get("known_issue") and not k["ok"])},
                "cases": self.cases,
                "calls": {k: {"n": v[0], "mean_ms": round(v[1] / v[0], 1), "max_ms": round(v[2], 1)} for k, v in sorted(self.calls.items())}}
         with open(os.path.join(self.out, "report.json"), "w") as f:
@@ -285,11 +297,14 @@ class Run:
             ok = len(c["checks"]) - c["failed_checks"]
             note = (c.get("error") or "").replace("|", "\\|").replace("\n", " ")[:160]
             L.append(f"| {c['name']} | {'✅ pass' if c['status'] == 'pass' else '⏭ skipped' if c['status'] == 'skipped' else '❌ ' + c['status']} | {ok}/{len(c['checks'])} | {c['seconds']:.1f} s | {note} |")
+        L += ["", "## Known issues (recorded, not failing)", ""]
+        known = [(c["name"], k) for c in self.cases for k in c["checks"] if k.get("known_issue") and not k["ok"]]
+        L += [f"- **{n}** — {k['check']}: {k['known_issue']}" + (f" — `{json.dumps(k['detail'], default=repr)[:200]}`" if "detail" in k else "") for n, k in known] or ["none"]
         L += ["", "## Failed checks", ""]
         any_failed = False
         for c in self.cases:
             for k in c["checks"]:
-                if not k["ok"]:
+                if not k["ok"] and not k.get("known_issue"):
                     any_failed = True
                     L.append(f"- **{c['name']}** — {k['check']}" + (f" — `{json.dumps(k['detail'], default=repr)[:300]}`" if "detail" in k else ""))
         if not any_failed:

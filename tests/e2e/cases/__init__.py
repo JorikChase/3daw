@@ -110,6 +110,9 @@ class Ctx:
     def check(self, *a, **k):
         return self.run.check(*a, **k)
 
+    def known_issue(self, *a, **k):
+        return self.run.known_issue(*a, **k)
+
     def require(self, *a, **k):
         return self.run.require(*a, **k)
 
