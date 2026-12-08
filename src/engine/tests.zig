@@ -2290,21 +2290,27 @@ test "rt tripwire: catches a malloc in a cycle; a heavy song through processCycl
         }
         _ = d;
     }
-    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
-    defer e.destroy();
-    try e.publish(&p, &store);
-    try e.transport(.play);
-    var l: [128]f32 = undefined;
-    var r: [128]f32 = undefined;
-    const before = core.rt.tripwire.read().?;
-    for (0..1500) |k| { // 4 s at 128
-        if (k % 100 == 50) try e.transport(.{ .session = .{ .scene = 0 } });
-        if (k % 150 == 0) try e.publish(&p, &store);
-        e.processCycle(&.{}, &l, &r);
+    _ = try core.project.ensureMain(&p, gpa);
+    // single thread, then 4 workers (par.zig: workers mark themselves realtime while they run nodes)
+    for ([_]u32{ 0, 4 }) |nw| {
+        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = nw });
+        defer e.destroy();
+        try e.publish(&p, &store);
+        try e.transport(.play);
+        var l: [128]f32 = undefined;
+        var r: [128]f32 = undefined;
+        const before = core.rt.tripwire.read().?;
+        for (0..1500) |k| { // 4 s at 128
+            if (k % 100 == 50) try e.transport(.{ .session = .{ .scene = 0 } });
+            if (k % 150 == 0) try e.publish(&p, &store);
+            e.processCycle(&.{}, &l, &r);
+        }
+        const after = core.rt.tripwire.read().?;
+        const st = e.snapshot();
+        std.debug.print("[rt] {d} workers ({d} parallel segments, {d} nodes on workers): 14 tracks × every device, automation, LFO, launches, republish: alloc {d} lock {d} wait {d} syscall {d}\n", .{ nw, st.par.parallel_segments, st.par.worker_nodes, after.alloc - before.alloc, after.lock - before.lock, after.wait - before.wait, after.syscall - before.syscall });
+        try testing.expectEqual(total(before), total(after));
+        if (nw > 0 and @import("par.zig").supported) try testing.expect(st.par.worker_nodes > 0);
     }
-    const after = core.rt.tripwire.read().?;
-    std.debug.print("[rt] 14 tracks × every device, automation, LFO, launches, republish: alloc {d} lock {d} wait {d} syscall {d}\n", .{ after.alloc - before.alloc, after.lock - before.lock, after.wait - before.wait, after.syscall - before.syscall });
-    try testing.expectEqual(total(before), total(after));
 }
 
 test "MIDI depth: a CC 7 lane (automation of params.midiCc(7)) reaches the instrument as MIDI CC; offline == realtime" {
@@ -2347,4 +2353,159 @@ test "MIDI depth: a CC 7 lane (automation of params.midiCc(7)) reaches the instr
     }
     try testing.expectEqualSlices(f32, got[0], rl);
     std.debug.print("\n[midi depth] CC 7 lane → test synth: loud {d:.3} then silent; realtime == offline\n", .{dsp.meter.peak(got[0][24_000..29_900])});
+}
+
+// ---------------------------------------------------------------- parallel render (par.zig)
+
+fn parSong(store: *io.MediaStore) !core.Project {
+    var p: core.Project = .{ .tempo_bpm = 123, .sample_rate = 48_000 };
+    errdefer p.deinit(gpa);
+    const n = 96_000;
+    {
+        const ch = try gpa.alloc([]f32, 2);
+        ch[0] = try signal(n, 48_000, 110, 2500, 11);
+        ch[1] = try signal(n, 48_000, 165, 3300, 12);
+        _ = try store.put(1, 48_000, ch);
+        _ = try p.addMedia(gpa, "media/par-a.wav", 48_000, 2, n);
+        const cm = try gpa.alloc([]f32, 1);
+        cm[0] = try signal(n, 48_000, 440, 880, 13);
+        _ = try store.put(2, 48_000, cm);
+        _ = try p.addMedia(gpa, "media/par-b.wav", 48_000, 1, n);
+    }
+    _ = try core.project.ensureMain(&p, gpa);
+    const P = core.project;
+    var ret: [2]core.Id = undefined;
+    for (&ret, [_]P.DeviceKind{ .reverb, .delay }) |*r, k| {
+        r.* = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("R") } })).created;
+        _ = try p.apply(gpa, .{ .set_track_role = .{ .track = r.*, .role = .ret } });
+        _ = try p.apply(gpa, .{ .add_device = .{ .track = r.*, .kind = k } });
+    }
+    var grp: [3]core.Id = undefined;
+    for (&grp) |*g| {
+        g.* = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("G") } })).created;
+        _ = try p.apply(gpa, .{ .set_track_role = .{ .track = g.*, .role = .group } });
+        _ = try p.apply(gpa, .{ .add_device = .{ .track = g.*, .kind = .compressor } });
+    }
+    _ = try p.apply(gpa, .{ .set_track_parent = .{ .track = grp[1], .parent = grp[0] } }); // nested
+    const sc = (try p.apply(gpa, .{ .add_scene = .{} })).created;
+    _ = try p.apply(gpa, .{ .set_launch_quant = .{ .quant = .quarter } });
+    var tr: [30]core.Id = undefined;
+    var comp: [30]core.Id = undefined;
+    const rot = [_]P.DeviceKind{ .delay, .saturator, .limiter, .multiband, .shaper, .loudness, .scope };
+    for (&tr, 0..) |*t, i| {
+        t.* = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("T") } })).created;
+        if (i < 8) _ = try p.apply(gpa, .{ .set_track_parent = .{ .track = t.*, .parent = grp[0] } }) else if (i < 14) _ = try p.apply(gpa, .{ .set_track_parent = .{ .track = t.*, .parent = grp[1] } }) else if (i < 20) _ = try p.apply(gpa, .{ .set_track_parent = .{ .track = t.*, .parent = grp[2] } });
+        const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t.*, .media = @intCast(1 + i % 2), .start = q(@as(f64, @floatFromInt(i % 4)) * 0.25), .length = q(6), .offset = i * 311 } })).created;
+        if (i == 25 or i == 26) _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .complex } });
+        const eq = (try p.apply(gpa, .{ .add_device = .{ .track = t.*, .kind = .eq } })).created;
+        _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 1, .value = .{ .on = true, .kind = .bell, .freq_hz = 300 + 50 * @as(f32, @floatFromInt(i)), .gain_db = 4, .q = 1 } } });
+        comp[i] = (try p.apply(gpa, .{ .add_device = .{ .track = t.*, .kind = .compressor } })).created;
+        _ = try p.apply(gpa, .{ .add_device = .{ .track = t.*, .kind = rot[i % rot.len] } });
+        _ = try p.apply(gpa, .{ .set_send = .{ .track = t.*, .target = ret[i % 2], .db = -9, .pre = i % 3 == 0 } });
+        if (i % 4 == 0) _ = try p.apply(gpa, .{ .set_send = .{ .track = t.*, .target = ret[1 - i % 2], .db = -15 } });
+        if (i % 2 == 0) {
+            const lane = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = t.*, .addr = .{ .owner = t.*, .param = P.params.track_gain } } })).created;
+            for (0..24) |j| _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(@as(f64, @floatFromInt(j)) * 0.25), .value = if (j % 2 == 0) 0.6 else 0.85, .bend = 0.3 } });
+        }
+        if (i % 5 == 0) {
+            const lfo = (try p.apply(gpa, .{ .add_modulator = .{ .track = t.*, .kind = .lfo } })).created;
+            _ = try p.apply(gpa, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = eq, .param = P.params.eq(1, P.params.eq_gain) }, .depth = 0.3 } });
+        }
+        if (i >= 15 and i < 20) _ = try p.apply(gpa, .{ .add_session_clip = .{ .track = t.*, .scene = sc, .media = 1, .length = q(1), .offset = i * 1000 } });
+    }
+    // sidechains: keyed by an earlier track and by a later one (reads the previous segment's key)
+    _ = try p.apply(gpa, .{ .set_sidechain = .{ .device = comp[3], .track = tr[0] } });
+    _ = try p.apply(gpa, .{ .set_sidechain = .{ .device = comp[22], .track = tr[27] } });
+    // an envelope follower on track 2 moves track 10's pan
+    const env = (try p.apply(gpa, .{ .add_modulator = .{ .track = tr[10], .kind = .envelope_follower } })).created;
+    _ = try p.apply(gpa, .{ .set_modulator_source = .{ .modulator = env, .source = tr[2], .smooth_ms = 5 } });
+    _ = try p.apply(gpa, .{ .add_route = .{ .modulator = env, .addr = .{ .owner = tr[10], .param = P.params.track_pan } } });
+    return p;
+}
+
+fn rtRender(p: *const core.Project, store: *const io.MediaStore, workers: u32, total: usize, script: []const engine.Timed) !struct { out: [2][]f32, st: engine.Status, latency: u32 } {
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = workers });
+    defer e.destroy();
+    try e.publish(p, store);
+    try e.transport(.play);
+    const l = try gpa.alloc(f32, total);
+    const r = try gpa.alloc(f32, total);
+    try runRealtime(e, l, r, script);
+    return .{ .out = .{ l, r }, .st = e.snapshot(), .latency = e.latency() };
+}
+
+fn sameBits(a: [2][]const f32, b: [2][]const f32) bool {
+    return std.mem.eql(u8, std.mem.sliceAsBytes(a[0]), std.mem.sliceAsBytes(b[0])) and std.mem.eql(u8, std.mem.sliceAsBytes(a[1]), std.mem.sliceAsBytes(b[1]));
+}
+
+test "parallel render: groups, returns, sends, sidechains, warp, automation, envelope follower, launches — bit-identical to single thread and offline" {
+    if (!@import("par.zig").supported) return error.SkipZigTest;
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    var p = try parSong(&store);
+    defer p.deinit(gpa);
+    const total = 3 * 48_000; // < 8 beats at 123 BPM (the offline range)
+    // (A) no session commands: realtime single == realtime parallel; offline == realtime with the
+    // envelope follower off (it lags one block by design, so it depends on the block size)
+    var po = try p.clone(gpa);
+    defer po.deinit(gpa);
+    for (po.tracks.items) |t| for (t.modulators.items) |m| if (m.kind == .envelope_follower) {
+        _ = try po.apply(gpa, .{ .set_modulator_on = .{ .modulator = m.id, .on = false } });
+    };
+    const off = try engine.renderToBuffers(gpa, &po, &store, .{ .start = 0, .end = q(8) });
+    defer for (off) |c| gpa.free(c);
+    const one_po = try rtRender(&po, &store, 0, total, &.{});
+    defer for (one_po.out) |c| gpa.free(c);
+    const par_po = try rtRender(&po, &store, 5, total, &.{});
+    defer for (par_po.out) |c| gpa.free(c);
+    // offline is aligned to song time (graph latency removed); realtime plays it `latency` later
+    const lat = one_po.latency;
+    const m = total - lat;
+    const off_ok = sameBits(.{ off[0][0..m], off[1][0..m] }, .{ one_po.out[0][lat..], one_po.out[1][lat..] });
+    const off_par_ok = sameBits(.{ off[0][0..m], off[1][0..m] }, .{ par_po.out[0][lat..], par_po.out[1][lat..] });
+    std.debug.print("\n[par] graph latency {d}: offline == realtime single: {}, offline == realtime parallel: {}\n", .{ lat, off_ok, off_par_ok });
+    try testing.expect(off_ok and off_par_ok);
+    const one = try rtRender(&p, &store, 0, total, &.{});
+    defer for (one.out) |c| gpa.free(c);
+    for ([_]u32{ 1, 3, 7 }) |nw| {
+        const par = try rtRender(&p, &store, nw, total, &.{});
+        defer for (par.out) |c| gpa.free(c);
+        std.debug.print("\n[par] {d} workers: {d} parallel segments, {d}/{d} nodes on workers, fallbacks {d}\n", .{ nw, par.st.par.parallel_segments, par.st.par.worker_nodes, par.st.par.total_nodes, par.st.par.fallbacks });
+        try testing.expect(par.st.par.parallel_segments > 100);
+        const ok = sameBits(.{ one.out[0], one.out[1] }, .{ par.out[0], par.out[1] });
+        if (!ok) std.debug.print("[par] {d} workers: NOT bit-identical (peak diff {e})\n", .{ nw, peakDiff(.{ one.out[0], one.out[1] }, .{ par.out[0], par.out[1] }) });
+        try testing.expect(ok);
+    }
+    try testing.expect(dsp.meter.peak(one.out[0]) > 0.01);
+    // (B) session launches mid-play: single == parallel
+    const script = [_]engine.Timed{ .{ .at = 30_000, .cmd = .{ .scene = 0 } }, .{ .at = 120_000, .cmd = .stop_all } };
+    const s1 = try rtRender(&p, &store, 0, total, &script);
+    defer for (s1.out) |c| gpa.free(c);
+    const s4 = try rtRender(&p, &store, 4, total, &script);
+    defer for (s4.out) |c| gpa.free(c);
+    try testing.expect(sameBits(.{ s1.out[0], s1.out[1] }, .{ s4.out[0], s4.out[1] }));
+    try testing.expect(!sameBits(.{ s1.out[0], s1.out[1] }, .{ one.out[0], one.out[1] })); // the launches did something
+}
+
+test "parallel render: the schedule keeps every edge forward and buses wait for their inputs" {
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    var p = try parSong(&store);
+    defer p.deinit(gpa);
+    var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
+    const g = try graph.compile(gpa, &p, &store, 48_000, &slots);
+    defer g.destroy(gpa);
+    const s = &g.sched;
+    try testing.expectEqual(@as(usize, g.order.len), s.n);
+    var deps_total: usize = 0;
+    for (0..s.n) |i| {
+        for (s.succOf(i)) |x| try testing.expect(x > i);
+        deps_total += s.ndeps[i];
+    }
+    try testing.expectEqual(s.succ.len, deps_total);
+    // the main track (last) waits for everything that outputs into it
+    try testing.expect(s.ndeps[s.n - 1] > 0);
+    try testing.expectEqual(@as(usize, 1), s.master.len);
+    std.debug.print("\n[sched] {d} nodes, {d} edges, depth {d}, {d} send slots\n", .{ s.n, s.succ.len, s.depth, s.n_send_slots });
 }

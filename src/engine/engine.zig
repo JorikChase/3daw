@@ -18,6 +18,14 @@ const automation = @import("automation.zig");
 const Io = std.Io;
 /// Web build (src/web): no CoreAudio, no recorder thread; the AudioWorklet calls `processCycle`.
 const is_wasm = @import("builtin").cpu.arch.isWasm();
+const par_mod = @import("par.zig");
+
+/// Worker threads `Config.workers = null` gives with a device: performance cores − 1.
+pub fn parWorkersAuto() u32 {
+    return if (par_mod.supported) par_mod.perfCores() -| 1 else 0;
+}
+extern "c" fn os_release(obj: *anyopaque) void;
+extern "c" fn os_workgroup_max_parallel_threads(wg: *anyopaque, attr: ?*anyopaque) c_int;
 
 pub const Graph = graph.Graph;
 pub const Renderer = render.Renderer;
@@ -65,6 +73,9 @@ pub const Config = struct {
     device: enum { coreaudio, none } = .coreaudio,
     /// Hard clamp on what reaches the device (tests use −30). Offline render is never clamped.
     output_ceiling_db: f32 = 0,
+    /// Parallel render (par.zig): worker threads besides the audio thread. null = performance
+    /// cores − 1 with a CoreAudio device, none without one (tests opt in); 0 = single thread.
+    workers: ?u32 = null,
 };
 
 pub const TrackMeter = struct { id: core.Id, peak: [2]f32, sess: SessMeter = .{} };
@@ -90,6 +101,9 @@ pub const Status = struct {
     rec_dropped_frames: u64 = 0,
     rec_errors: u64 = 0,
     graph_swaps: u64 = 0,
+    /// Parallel render: worker threads and their counters (par.zig).
+    workers: u32 = 0,
+    par: par_mod.Stats = .{},
     n_mods: usize = 0,
     mods: [max_mod_meters]ModMeter = undefined,
 
@@ -181,6 +195,8 @@ const Rt = struct {
 };
 
 const Device = struct {
+    /// The IO thread's audio workgroup (os_workgroup_t, released on stop), for the workers.
+    workgroup: ?*anyopaque = null,
     dev: ca.AudioObjectID = 0,
     aggregate: ?ca.AudioObjectID = null,
     proc_id: ca.AudioDeviceIOProcID = null,
@@ -203,6 +219,8 @@ pub const Engine = struct {
     published_armed: bool = false,
     last_meter: MeterMsg = .{},
     midi_recorder: graph.midi.Recorder = .{},
+    /// Parallel render pool (par.zig), owned here; the renderer points at it while it renders.
+    par: ?*par_mod.Par = null,
 
     pub fn create(gpa: std.mem.Allocator, cfg: Config) !*Engine {
         const sr: f64 = cfg.sample_rate orelse switch (cfg.device) {
@@ -245,11 +263,13 @@ pub const Engine = struct {
         errdefer gpa.destroy(e.recorder);
         e.recorder.* = .{ .gpa = gpa, .io = cfg.io, .ring = e.rec_ring };
         if (!is_wasm) e.rec_thread = try std.Thread.spawn(.{}, record.Recorder.threadMain, .{e.recorder});
+        if (cfg.device == .none) if (cfg.workers) |w| if (w > 0) try e.setWorkers(w);
         return e;
     }
 
     pub fn destroy(e: *Engine) void {
         e.stop();
+        e.setWorkers(0) catch {};
         e.recorder.running.store(false, .release);
         if (!is_wasm) if (e.rec_thread) |t| t.join();
         e.recorder.deinit();
@@ -386,6 +406,8 @@ pub const Engine = struct {
             .rec_dropped_frames = e.rt.rec_dropped.load(.monotonic),
             .rec_errors = e.recorder.errors.load(.monotonic),
             .graph_swaps = e.rt.slot.swaps.load(.monotonic),
+            .workers = if (e.par) |p| @intCast(p.workers.len) else 0,
+            .par = if (e.par) |p| p.stats() else .{},
         };
         // Merge every meter message since the last snapshot (max per track id).
         var got = false;
@@ -501,6 +523,26 @@ pub const Engine = struct {
         errdefer _ = ca.AudioDeviceDestroyIOProcID(d.dev, d.proc_id);
         const over = ca.AudioObjectPropertyAddress{ .mSelector = ca.prop.processor_overload, .mScope = ca.scope_global };
         _ = ca.AudioObjectAddPropertyListener(d.dev, &over, overloadListener, e.rt);
+        // parallel render: workers join the IO thread's audio workgroup (realtime, same deadline)
+        const want = e.cfg.workers orelse parWorkersAuto();
+        if (want > 0 and par_mod.supported) {
+            d.workgroup = ca.get(?*anyopaque, d.dev, ca.fourcc("oswg"), ca.scope_global) catch null;
+            var nw = want;
+            if (d.workgroup) |wg| {
+                const m = os_workgroup_max_parallel_threads(wg, null);
+                if (m > 1) nw = @min(nw, @as(u32, @intCast(m - 1)));
+            }
+            e.rt.renderer.par = null;
+            if (e.par) |p| p.destroy();
+            e.par = par_mod.Par.create(e.gpa, .{ .workers = nw, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames, .workgroup = d.workgroup }) catch null;
+            e.rt.renderer.par = e.par;
+        }
+        errdefer {
+            e.rt.renderer.par = null;
+            if (e.par) |p| p.destroy();
+            e.par = null;
+            if (d.workgroup) |wg| os_release(wg);
+        }
         try ca.check(ca.AudioDeviceStart(d.dev, d.proc_id), "AudioDeviceStart");
         e.device = d;
     }
@@ -512,8 +554,26 @@ pub const Engine = struct {
         const over = ca.AudioObjectPropertyAddress{ .mSelector = ca.prop.processor_overload, .mScope = ca.scope_global };
         _ = ca.AudioObjectRemovePropertyListener(d.dev, &over, overloadListener, e.rt);
         _ = ca.AudioDeviceDestroyIOProcID(d.dev, d.proc_id);
+        // the IOProc is gone: no segment in flight, the pool can go
+        e.rt.renderer.par = null;
+        if (e.par) |p| p.destroy();
+        e.par = null;
+        if (d.workgroup) |wg| os_release(wg);
         if (d.aggregate) |a| _ = ca.AudioHardwareDestroyAggregateDevice(a);
         e.device = null;
+    }
+
+    /// Parallel render without a device (tests, benchmarks): `n` worker threads (0 = single
+    /// thread). Control thread, never while `processCycle` runs. With a device, `start` makes the
+    /// pool (Config.workers) and this is refused.
+    pub fn setWorkers(e: *Engine, n: u32) !void {
+        if (e.device != null) return error.DeviceRunning;
+        e.rt.renderer.par = null;
+        if (e.par) |p| p.destroy();
+        e.par = null;
+        if (n == 0 or !par_mod.supported) return;
+        e.par = try par_mod.Par.create(e.gpa, .{ .workers = n, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames });
+        e.rt.renderer.par = e.par;
     }
 
     /// Actual device buffer size (frames), when running.

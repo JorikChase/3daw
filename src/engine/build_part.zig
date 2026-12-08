@@ -62,5 +62,6 @@ fn addPerf(b: *std.Build, c: *Ctx, mod: *std.Build.Module) void {
     const trun = b.addRunArtifact(t);
     trun.setEnvironmentVariable("DYLD_INSERT_LIBRARIES", rt_path);
     trun.setEnvironmentVariable("TDAW_RT_STRICT", "1");
+    trun.step.dependOn(&install_rt.step); // the dylib must exist before the test process starts
     b.step("test-rt", "Engine tests under the realtime tripwire (no alloc/lock/syscall in a cycle)").dependOn(&trun.step);
 }

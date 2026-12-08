@@ -9,6 +9,7 @@ const io = @import("io");
 pub const plugins = @import("plugins");
 const src = @import("src.zig");
 pub const automation = @import("automation.zig");
+pub const sched = @import("sched.zig");
 pub const midi = @import("midi.zig");
 /// M5 FX devices (compressor, delay, saturator, limiter, multiband).
 pub const fx = @import("fx.zig");
@@ -546,6 +547,8 @@ pub const Graph = struct {
     /// Perf pass: content keys that have clip gain points (sorted; compile-time only). Clips
     /// without one skip `contentGainPoints`, whose home-track search scans every clip.
     env_keys: []const core.Id = &.{},
+    /// Parallel render schedule (sched.zig), built at compile.
+    sched: sched.Sched = .{},
     /// Shaper boxes this graph references (released in `destroy`).
     boxes: []const *ShaperBox = &.{},
     plugin_boxes: []const *PluginBox = &.{},
@@ -1145,6 +1148,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             sd.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, k + 1) << 56), sd.pdc);
         }
     }
+    g.sched = try sched.build(a, g); // parallel render schedule (before the sweeps: may fail)
     slots.shapers.sweep(gpa); // only after success: a failed compile keeps the live states
     slots.plugins.sweep(gpa, slots.shapers.compiles);
     slots.delays.sweep(gpa, slots.shapers.compiles);

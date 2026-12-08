@@ -10,6 +10,7 @@ const dsp = @import("dsp");
 const graph = @import("graph.zig");
 const src = @import("src.zig");
 const auto = @import("automation.zig");
+const par_mod = @import("par.zig");
 const max_shaper_ovr = 32;
 /// Per shaper override slot: depth, phase, then the D62 module params.
 const sh_fields = 2 + core.project.module_params;
@@ -126,10 +127,49 @@ pub const max_pv_voices = 48;
 
 pub const Loop = struct { on: bool = false, start: core.Tick = 0, end: core.Tick = 0 };
 
+/// Per-thread scratch for rendering one track (parallel render: one per worker; the single-thread
+/// path uses `Renderer.sc`). Nothing here outlives one track of one segment.
+pub const Scratch = struct {
+    buf: [2][max_block]f32,
+    /// EQ crossfade / plugin output / clip-lane scratch.
+    alt: [2][max_block]f32,
+    /// Send scratch.
+    sbuf: [2][max_block]f32,
+    /// Aligned sidechain key of one chunk.
+    kbuf: [2][max_block]f32,
+    /// One warped clip.
+    wbuf: [2][max_block]f32,
+    /// This segment's note events for the track being rendered (offsets from the segment start)
+    /// and the slice for the current chain chunk.
+    nseg: [max_note_events]NoteEvent,
+    nseg_n: usize,
+    nchunk: [max_note_events]NoteEvent,
+    pev: [64]graph.plugins.types.ParamEvent,
+    mev: [64]graph.plugins.types.ModEvent,
+
+    /// Touch every page (control thread), so the audio thread never faults one in.
+    pub fn init(w: *Scratch) void {
+        @memset(std.mem.asBytes(w), 0);
+        w.nseg_n = 0;
+    }
+};
+
+/// Where a track's post-fader output and its sends go.
+pub const Sink = struct {
+    /// Post-fader destination slices. `assign`: store (a private per-track buffer, parallel
+    /// render), else add (the bus / master directly, single thread).
+    out: [2][]f32,
+    assign: bool,
+    /// Sends: null = add into the renderer's buses (single thread); else store each send's
+    /// signal into its slices (parallel: mixed into the bus later, in track order).
+    sends: ?[]const [2][]f32 = null,
+};
+
 pub const Renderer = struct {
     sample_rate: f64,
     states: [graph.max_tracks]TrackState,
-    buf: [2][max_block]f32,
+    /// Scratch of the single-thread path (workers have their own, see par.zig).
+    sc: Scratch,
     /// Transport. `pos` is the timeline position (engine samples) of the next sample rendered.
     pos: i64 = 0,
     playing: bool = false,
@@ -141,9 +181,6 @@ pub const Renderer = struct {
     master_peak: [2]f32 = .{ 0, 0 },
     /// EQ glide / crossfade length in samples (~20 ms, a multiple of `eq_sub`).
     eq_ramp: u32 = 960,
-    /// Scratch for the EQ crossfade (old branch) and bypass (dry copy).
-    alt: [2][max_block]f32,
-    dry: [2][max_block]f32,
     /// M3 modulators: persistent state and the current segment's grid values.
     mods: auto.Mods = .{},
     mod_vals: [auto.max_mods][max_block / auto.grid + 3]f32 = undefined,
@@ -152,17 +189,9 @@ pub const Renderer = struct {
     mod_now: [auto.max_mods]f32 = @splat(0),
     mods_graph: ?*const Graph = null,
     env: [graph.max_tracks]f32 = @splat(0),
-    gbuf: [2][max_block]f32 = undefined,
     /// M4 mixer: group/return input buses (index = `graph.Track.bus`) and a send scratch buffer.
     bus: [graph.max_buses][2][max_block]f32 = undefined,
-    sbuf: [2][max_block]f32 = undefined,
-    pev: [64]graph.plugins.types.ParamEvent = undefined,
-    mev: [64]graph.plugins.types.ModEvent = undefined,
-    /// M4: this segment's note events for the track being rendered (offsets from the segment
-    /// start), the slice for the current chain chunk, and live input drained once per `process`.
-    nseg: [max_note_events]NoteEvent = undefined,
-    nseg_n: usize = 0,
-    nchunk: [max_note_events]NoteEvent = undefined,
+    /// M4: live input drained once per `process`.
     live: [256]NoteEvent = undefined,
     live_raw: [256]graph.midi.Msg = undefined,
     live_n: usize = 0,
@@ -184,7 +213,6 @@ pub const Renderer = struct {
     /// warped clips found no free voice (they stay silent; diagnostics).
     pv: []dsp.stretch.Pv = &.{},
     seg_no: u64 = 0,
-    wbuf: [2][max_block]f32 = undefined,
     pv_overflow: u32 = 0,
     // ---- D75 Session view: the session clock (samples played; launches are scheduled on it)
     // and where started / stopped clips are reported (capture to the arrangement)
@@ -192,7 +220,8 @@ pub const Renderer = struct {
     sess_out: ?*SessRing = null,
     // ---- M5 FX: sidechain key taps (post-chain, pre-fader) and the aligned key of one chunk
     taps: [graph.fx.max_taps][2][max_block]f32 = undefined,
-    kbuf: [2][max_block]f32 = undefined,
+    /// Parallel render (par.zig): set by the engine for its realtime renderer; null = one thread.
+    par: ?*par_mod.Par = null,
 
     /// Heap-allocate (the state pool is ~6 MiB) and touch every page now, not on the audio thread.
     pub fn create(gpa: std.mem.Allocator, sample_rate: f64) !*Renderer {
@@ -200,7 +229,8 @@ pub const Renderer = struct {
         const r = try gpa.create(Renderer);
         r.sample_rate = sample_rate;
         for (&r.states) |*s| s.* = .{};
-        @memset(std.mem.sliceAsBytes(&r.buf), 0);
+        r.sc.init();
+        r.par = null;
         r.pos = 0;
         r.playing = false;
         r.loop = .{};
@@ -213,7 +243,6 @@ pub const Renderer = struct {
         r.mod_g0 = 0;
         r.env = @splat(0);
         r.mod_now = @splat(0);
-        r.nseg_n = 0;
         r.live_n = 0;
         r.midi_in = null;
         r.midi_rec = null;
@@ -221,12 +250,8 @@ pub const Renderer = struct {
         r.block_host = 0;
         r.host_per_sample = 0;
         r.seg_off = 0;
-        @memset(std.mem.sliceAsBytes(&r.alt), 0);
         @memset(std.mem.sliceAsBytes(&r.bus), 0); // touch the pages now, not on the audio thread
-        @memset(std.mem.sliceAsBytes(&r.sbuf), 0);
-        @memset(std.mem.sliceAsBytes(&r.dry), 0);
         @memset(std.mem.sliceAsBytes(&r.taps), 0);
-        @memset(std.mem.sliceAsBytes(&r.kbuf), 0);
         dsp.stretch.ensure();
         r.seg_no = 0;
         r.pv_overflow = 0;
@@ -484,7 +509,7 @@ pub const Renderer = struct {
     }
 
     /// The playing session clip's audio (looped), into bl/br; advances the loop position.
-    fn sessionAudio(r: *Renderer, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32) void {
+    fn sessionAudio(r: *Renderer, w: *Scratch, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32) void {
         const c = sessClip(t, st.sess.clip) orelse return;
         if (!r.playing) return;
         const n = bl.len;
@@ -496,7 +521,7 @@ pub const Renderer = struct {
                 lp = @mod(lp, c.len);
             }
             const m: usize = @intCast(@min(@as(i64, @intCast(n - o)), c.len - lp));
-            if (c.audio) |*au| r.clipInto(au, lp, bl[o..][0..m], br[o..][0..m]);
+            if (c.audio) |*au| r.clipInto(w, au, lp, bl[o..][0..m], br[o..][0..m]);
             o += m;
             lp += @intCast(m);
         }
@@ -505,13 +530,13 @@ pub const Renderer = struct {
 
     /// The playing session clip's notes (looped), appended to this segment's events; advances the
     /// loop position for MIDI tracks. Ends the session's notes when it stops or the transport does.
-    fn sessionNotes(r: *Renderer, t: *const graph.Track, st: *TrackState, n: usize) void {
+    fn sessionNotes(r: *Renderer, w: *Scratch, t: *const graph.Track, st: *TrackState, n: usize) void {
         const tr: graph.midi.Track = .{ .notes = &.{}, .mpe = t.mpe, .expr = t.expr };
-        const before = r.nseg_n;
+        const before = w.nseg_n;
         const c = if (st.sess.override and r.playing) sessClip(t, st.sess.clip) else null;
         if (c == null) {
             if (st.sess.midi.n > 0 or st.sess.midi.expect != -1)
-                r.nseg_n += graph.midi.schedule(&st.sess.midi, tr, false, 0, n, r.nseg[r.nseg_n..]);
+                w.nseg_n += graph.midi.schedule(&st.sess.midi, tr, false, 0, n, w.nseg[w.nseg_n..]);
         } else {
             const sc = c.?;
             var o: usize = 0;
@@ -522,15 +547,15 @@ pub const Renderer = struct {
                     lp = @mod(lp, sc.len);
                 }
                 const m: usize = @intCast(@min(@as(i64, @intCast(n - o)), sc.len - lp));
-                const k0 = r.nseg_n;
-                r.nseg_n += graph.midi.schedule(&st.sess.midi, .{ .notes = sc.notes, .mpe = t.mpe, .expr = t.expr }, true, lp, m, r.nseg[r.nseg_n..]);
-                for (r.nseg[k0..r.nseg_n]) |*e| e.offset += @intCast(o);
+                const k0 = w.nseg_n;
+                w.nseg_n += graph.midi.schedule(&st.sess.midi, .{ .notes = sc.notes, .mpe = t.mpe, .expr = t.expr }, true, lp, m, w.nseg[w.nseg_n..]);
+                for (w.nseg[k0..w.nseg_n]) |*e| e.offset += @intCast(o);
                 o += m;
                 lp += @intCast(m);
             }
             if (sc.audio == null) st.sess.lpos = lp;
         }
-        if (r.nseg_n != before) graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
+        if (w.nseg_n != before) graph.midi.sortEvents(w.nseg[0..w.nseg_n]);
     }
 
     fn segment(r: *Renderer, g: *const Graph, out_l: []f32, out_r: []f32) void {
@@ -539,161 +564,154 @@ pub const Renderer = struct {
         @memset(out_l, 0);
         @memset(out_r, 0);
         if (n == 0) return;
-        const bl = r.buf[0][0..n];
-        const br = r.buf[1][0..n];
         r.evalMods(g, n);
         for (r.bus[0..g.n_buses]) |*b| {
             @memset(b[0][0..n], 0);
             @memset(b[1][0..n], 0);
         }
+        if (r.par) |pp| if (pp.segment(r, g, out_l, out_r)) {
+            r.master_peak = .{ @max(r.master_peak[0], dsp.meter.peak(out_l)), @max(r.master_peak[1], dsp.meter.peak(out_r)) };
+            return;
+        };
         const nt: usize = if (g.order.len > 0) g.order.len else g.tracks.len;
-        for (0..nt) |oi| {
-            const t = &g.tracks[if (g.order.len > 0) g.order[oi] else oi];
-            const st = &r.states[t.slot];
-            if (st.owner != t.id) {
-                // New track in this slot: fresh state, gain starts at its target (no ramp).
-                st.owner = t.id;
-                st.gain_cur = t.gain;
-                st.gain_tgt = t.gain;
-                st.ramp_left = 0;
-                st.psent = @splat(.{});
-                st.midi = .{};
-                st.cc_last = @splat(.{});
-                st.sess = .{};
-                st.hint = @splat(0);
-            }
-            // M5 MIDI: live input at its sample (this segment's share), filtered per track;
-            // auditions go to their track only and are never recorded
-            if (t.midi_armed and r.live_n > 0 and r.record_lock) if (r.midi_rec) |q| {
-                for (r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |m, o| {
-                    if (m.track != 0 or o < r.seg_off or o >= r.seg_off + n or !graph.midi.accepts(m, t.midi_src, t.midi_ch)) continue;
-                    _ = q.push(.{ .kind = .msg, .track = t.id, .tick = g.sampleToTick(r.pos + @as(i64, @intCast(o - r.seg_off))), .msg = m });
-                }
-            };
-            r.nseg_n = 0;
-            if (t.instrument != null) {
-                r.nseg_n = graph.midi.schedule(&st.midi, .{ .notes = t.notes, .mpe = t.mpe, .expr = t.expr }, r.playing and !st.sess.override, r.pos, n, &r.nseg);
-                r.sessionNotes(t, st, n);
-                if (r.live_n > 0) {
-                    const before = r.nseg_n;
-                    for (r.live[0..r.live_n], r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |e, m, o| {
-                        if (o < r.seg_off or o >= r.seg_off + n or r.nseg_n >= r.nseg.len) continue;
-                        const mine = if (m.track != 0) m.track == t.id else t.midi_armed and graph.midi.accepts(m, t.midi_src, t.midi_ch);
-                        if (!mine) continue;
-                        var ev = e;
-                        ev.offset = @intCast(o - r.seg_off);
-                        r.nseg[r.nseg_n] = ev;
-                        r.nseg_n += 1;
-                    }
-                    if (r.nseg_n != before) graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
-                }
-                r.ccEvents(t, st, n);
-            }
-            @memset(bl, 0);
-            @memset(br, 0);
-            if (r.playing and !st.sess.override) for (t.clips) |*c| {
-                if (c.lanes.len == 0) r.clipInto(c, r.pos, bl, br) else r.renderClipLanes(g, c, bl, br);
-            };
-            if (st.sess.override) r.sessionAudio(t, st, bl, br);
-            // M4: a bus track's input (its children / the sends to it), with its own clips
-            if (t.bus) |b| {
-                for (bl, r.bus[b][0][0..n]) |*x, y| x.* += y;
-                for (br, r.bus[b][1][0..n]) |*x, y| x.* += y;
-            }
-            // Shapers run only while playing (their clocks follow the transport).
-            if (r.playing) for (t.lanes) |*l| runShaper(g, l, @floatFromInt(r.pos), bl, br);
-            // M5 FX: a late sidechain key delays this chain's input (PDC)
-            if (t.pre_delay) |d| d.process(t.pre, bl, br);
-
-            var chain_targets = false;
-            var gain_targets = false;
-            for (t.targets) |*tg| switch (tg.kind) {
-                .track_gain, .track_pan => gain_targets = true,
-                .eq, .shaper, .plugin, .fx => chain_targets = true,
-                .midi_cc => {},
-            };
-            if (!chain_targets) {
-                r.runChain(g, t, st, bl, br, r.pos, null);
-            } else {
-                // grid-aligned chunks: overrides change only at absolute 32-sample grid starts
-                var o: usize = 0;
-                while (o < n) {
-                    const x = r.pos + @as(i64, @intCast(o));
-                    const to_grid: usize = @intCast(auto.grid - @mod(x, auto.grid));
-                    const m = @min(n - o, to_grid);
-                    if (@mod(x, auto.grid) == 0 or st.ovr_g == no_grid or st.ovr_graph != g) r.refreshOverrides(g, t, st, x);
-                    r.runChain(g, t, st, bl[o..][0..m], br[o..][0..m], x, st);
-                    o += m;
-                }
-            }
-            // EQ v2: collision view rings (post-chain, pre-fader)
-            for (t.ana_taps) |ring| ring.write(bl, br);
-            // M5 FX: this track keys a compressor (post-chain, pre-fader)
-            if (t.sc_tap) |k| {
-                @memcpy(r.taps[k][0][0..n], bl);
-                @memcpy(r.taps[k][1][0..n], br);
-            }
-            // M4: sends, tapped after the chain (gain resolved at compile), each delayed to its
-            // return's other inputs
-            for (t.sends) |*sd| {
-                const sl = r.sbuf[0][0..n];
-                const sr = r.sbuf[1][0..n];
-                for (sl, sr, bl, br) |*o, *q, x, y| {
-                    o.* = x * sd.gain;
-                    q.* = y * sd.gain;
-                }
-                if (sd.delay) |d| d.process(sd.pdc, sl, sr);
-                for (r.bus[sd.bus][0][0..n], sl) |*o, x| o.* += x;
-                for (r.bus[sd.bus][1][0..n], sr) |*o, x| o.* += x;
-            }
-            if (t.delay) |d| d.process(t.pdc, bl, br);
-            // M4: output to the parent group's bus, else the master
-            const dl = if (t.dest) |b| r.bus[b][0][0..n] else out_l;
-            const dr = if (t.dest) |b| r.bus[b][1][0..n] else out_r;
-
-            if (gain_targets) {
-                r.automatedGain(t, st, bl, br, dl, dr);
-                continue;
-            }
-
-            if (t.gain[0] != st.gain_tgt[0] or t.gain[1] != st.gain_tgt[1]) {
-                st.gain_tgt = t.gain;
-                st.ramp_left = graph.gain_ramp;
-                const k: f32 = @floatFromInt(graph.gain_ramp);
-                st.gain_step = .{ (t.gain[0] - st.gain_cur[0]) / k, (t.gain[1] - st.gain_cur[1]) / k };
-            }
-            var pl = st.peak[0];
-            var pr = st.peak[1];
-            for (bl, br, dl, dr) |x, y, *ol, *or_| {
-                if (st.ramp_left > 0) {
-                    st.ramp_left -= 1;
-                    if (st.ramp_left == 0) {
-                        st.gain_cur = st.gain_tgt;
-                    } else {
-                        st.gain_cur[0] += st.gain_step[0];
-                        st.gain_cur[1] += st.gain_step[1];
-                    }
-                }
-                const vl = x * st.gain_cur[0];
-                const vr = y * st.gain_cur[1];
-                pl = @max(pl, @abs(vl));
-                pr = @max(pr, @abs(vr));
-                ol.* += vl;
-                or_.* += vr;
-            }
-            st.peak = .{ pl, pr };
-            r.env[t.slot] = rmsOf(bl, br, st.gain_cur);
-        }
+        for (0..nt) |oi| r.renderTrack(&r.sc, g, &g.tracks[if (g.order.len > 0) g.order[oi] else oi], n, out_l, out_r, null);
         r.master_peak = .{ @max(r.master_peak[0], dsp.meter.peak(out_l)), @max(r.master_peak[1], dsp.meter.peak(out_r)) };
     }
 
+    /// One track of the current segment with scratch `w`. `sink` null: add the output into its
+    /// bus / `out_l`/`out_r` and the sends into their buses (single thread); else as `sink` says
+    /// (parallel: private buffers, mixed in track order by par.zig, so the sums are bit-identical).
+    pub fn renderTrack(r: *Renderer, w: *Scratch, g: *const Graph, t: *const graph.Track, n: usize, out_l: []f32, out_r: []f32, sink: ?Sink) void {
+        const bl = w.buf[0][0..n];
+        const br = w.buf[1][0..n];
+        const st = &r.states[t.slot];
+        if (st.owner != t.id) {
+            // New track in this slot: fresh state, gain starts at its target (no ramp).
+            st.owner = t.id;
+            st.gain_cur = t.gain;
+            st.gain_tgt = t.gain;
+            st.ramp_left = 0;
+            st.psent = @splat(.{});
+            st.midi = .{};
+            st.cc_last = @splat(.{});
+            st.sess = .{};
+            st.hint = @splat(0);
+        }
+        // M5 MIDI: live input at its sample (this segment's share), filtered per track;
+        // auditions go to their track only and are never recorded
+        if (t.midi_armed and r.live_n > 0 and r.record_lock) if (r.midi_rec) |q| {
+            for (r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |m, o| {
+                if (m.track != 0 or o < r.seg_off or o >= r.seg_off + n or !graph.midi.accepts(m, t.midi_src, t.midi_ch)) continue;
+                _ = q.push(.{ .kind = .msg, .track = t.id, .tick = g.sampleToTick(r.pos + @as(i64, @intCast(o - r.seg_off))), .msg = m });
+            }
+        };
+        w.nseg_n = 0;
+        if (t.instrument != null) {
+            w.nseg_n = graph.midi.schedule(&st.midi, .{ .notes = t.notes, .mpe = t.mpe, .expr = t.expr }, r.playing and !st.sess.override, r.pos, n, &w.nseg);
+            r.sessionNotes(w, t, st, n);
+            if (r.live_n > 0) {
+                const before = w.nseg_n;
+                for (r.live[0..r.live_n], r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |e, m, o| {
+                    if (o < r.seg_off or o >= r.seg_off + n or w.nseg_n >= w.nseg.len) continue;
+                    const mine = if (m.track != 0) m.track == t.id else t.midi_armed and graph.midi.accepts(m, t.midi_src, t.midi_ch);
+                    if (!mine) continue;
+                    var ev = e;
+                    ev.offset = @intCast(o - r.seg_off);
+                    w.nseg[w.nseg_n] = ev;
+                    w.nseg_n += 1;
+                }
+                if (w.nseg_n != before) graph.midi.sortEvents(w.nseg[0..w.nseg_n]);
+            }
+            r.ccEvents(w, t, st, n);
+        }
+        @memset(bl, 0);
+        @memset(br, 0);
+        if (r.playing and !st.sess.override) for (t.clips) |*c| {
+            if (c.lanes.len == 0) r.clipInto(w, c, r.pos, bl, br) else r.renderClipLanes(w, g, c, bl, br);
+        };
+        if (st.sess.override) r.sessionAudio(w, t, st, bl, br);
+        // M4: a bus track's input (its children / the sends to it), with its own clips
+        if (t.bus) |b| {
+            for (bl, r.bus[b][0][0..n]) |*x, y| x.* += y;
+            for (br, r.bus[b][1][0..n]) |*x, y| x.* += y;
+        }
+        // Shapers run only while playing (their clocks follow the transport).
+        if (r.playing) for (t.lanes) |*l| runShaper(g, l, @floatFromInt(r.pos), bl, br);
+        // M5 FX: a late sidechain key delays this chain's input (PDC)
+        if (t.pre_delay) |d| d.process(t.pre, bl, br);
+
+        var chain_targets = false;
+        var gain_targets = false;
+        for (t.targets) |*tg| switch (tg.kind) {
+            .track_gain, .track_pan => gain_targets = true,
+            .eq, .shaper, .plugin, .fx => chain_targets = true,
+            .midi_cc => {},
+        };
+        if (!chain_targets) {
+            r.runChain(w, g, t, st, bl, br, r.pos, null);
+        } else {
+            // grid-aligned chunks: overrides change only at absolute 32-sample grid starts
+            var o: usize = 0;
+            while (o < n) {
+                const x = r.pos + @as(i64, @intCast(o));
+                const to_grid: usize = @intCast(auto.grid - @mod(x, auto.grid));
+                const m = @min(n - o, to_grid);
+                if (@mod(x, auto.grid) == 0 or st.ovr_g == no_grid or st.ovr_graph != g) r.refreshOverrides(g, t, st, x);
+                r.runChain(w, g, t, st, bl[o..][0..m], br[o..][0..m], x, st);
+                o += m;
+            }
+        }
+        // EQ v2: collision view rings (post-chain, pre-fader)
+        for (t.ana_taps) |ring| ring.write(bl, br);
+        // M5 FX: this track keys a compressor (post-chain, pre-fader)
+        if (t.sc_tap) |k| {
+            @memcpy(r.taps[k][0][0..n], bl);
+            @memcpy(r.taps[k][1][0..n], br);
+        }
+        // M4: sends, tapped after the chain (gain resolved at compile), each delayed to its
+        // return's other inputs. Parallel: stored per send, mixed into the bus in track order.
+        for (t.sends, 0..) |*sd, si| {
+            const priv = if (sink) |k| k.sends else null;
+            const sl = if (priv) |ps| ps[si][0] else w.sbuf[0][0..n];
+            const sr = if (priv) |ps| ps[si][1] else w.sbuf[1][0..n];
+            for (sl, sr, bl, br) |*o, *q, x, y| {
+                o.* = x * sd.gain;
+                q.* = y * sd.gain;
+            }
+            if (sd.delay) |d| d.process(sd.pdc, sl, sr);
+            if (priv == null) {
+                for (r.bus[sd.bus][0][0..n], sl) |*o, x| o.* += x;
+                for (r.bus[sd.bus][1][0..n], sr) |*o, x| o.* += x;
+            }
+        }
+        if (t.delay) |d| d.process(t.pdc, bl, br);
+        // M4: output to the parent group's bus, else the master (parallel: a private buffer)
+        const assign = if (sink) |k| k.assign else false;
+        const dl = if (sink) |k| k.out[0] else if (t.dest) |b| r.bus[b][0][0..n] else out_l;
+        const dr = if (sink) |k| k.out[1] else if (t.dest) |b| r.bus[b][1][0..n] else out_r;
+
+        if (gain_targets) {
+            if (assign) r.automatedGain(t, st, bl, br, dl, dr, true) else r.automatedGain(t, st, bl, br, dl, dr, false);
+            return;
+        }
+
+        if (t.gain[0] != st.gain_tgt[0] or t.gain[1] != st.gain_tgt[1]) {
+            st.gain_tgt = t.gain;
+            st.ramp_left = graph.gain_ramp;
+            const k: f32 = @floatFromInt(graph.gain_ramp);
+            st.gain_step = .{ (t.gain[0] - st.gain_cur[0]) / k, (t.gain[1] - st.gain_cur[1]) / k };
+        }
+        if (assign) faderLoop(st, bl, br, dl, dr, true) else faderLoop(st, bl, br, dl, dr, false);
+        r.env[t.slot] = rmsOf(bl, br, st.gain_cur);
+        }
+
     /// The device chain over bl/br (one chunk); `x0` = song sample of bl[0]. `ovr` = use the
     /// track state's modulated EQ bands / shaper fields.
-    fn runChain(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32, x0: i64, ovr: ?*TrackState) void {
+    fn runChain(r: *Renderer, w: *Scratch, g: *const Graph, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32, x0: i64, ovr: ?*TrackState) void {
         const n = bl.len;
         var sh_i: usize = 0;
         for (t.chain) |link| switch (link) {
-            .eq => |i| r.runEq(t, i, bl, br, x0, ovr != null),
+            .eq => |i| r.runEq(w, t, i, bl, br, x0, ovr != null),
             .shaper => |i| {
                 const sh = &t.shapers[i];
                 if (r.playing and !sh.bypass) {
@@ -710,12 +728,12 @@ pub const Renderer = struct {
             .plugin => |i| {
                 const pr = &t.plugins[i];
                 if (!pr.bypass) {
-                    const ol = r.alt[0][0..n];
-                    const or_ = r.alt[1][0..n];
+                    const ol = w.alt[0][0..n];
+                    const or_ = w.alt[1][0..n];
                     const ins = [2][]const f32{ bl, br };
                     const outs = [2][]f32{ ol, or_ };
-                    var ev = if (ovr != null) r.pluginEvents(t, st, i, pr.box, x0) else graph.plugins.types.Events{};
-                    if (t.instrument == i and r.nseg_n > 0) ev.notes = r.chunkNotes(x0 - r.pos, n);
+                    var ev = if (ovr != null) r.pluginEvents(w, t, st, i, pr.box, x0) else graph.plugins.types.Events{};
+                    if (t.instrument == i and w.nseg_n > 0) ev.notes = r.chunkNotes(w, x0 - r.pos, n);
                     if (ev.params.len + ev.mods.len + ev.notes.len > 0)
                         pr.box.inst.processEvents(&ins, &outs, @intCast(n), ev)
                     else
@@ -724,15 +742,15 @@ pub const Renderer = struct {
                     @memcpy(br, or_);
                 }
             },
-            .fx => |i| r.runFx(g, t, i, bl, br, x0, ovr != null),
+            .fx => |i| r.runFx(w, g, t, i, bl, br, x0, ovr != null),
         };
     }
 
     /// The aligned key of one chunk from tap `k` (`x0` = song sample of the chunk start).
-    fn keyChunk(r: *Renderer, k: u16, delay: ?*graph.DelayBox, pdc: u32, x0: i64, n: usize) [2][]const f32 {
+    fn keyChunk(r: *Renderer, w: *Scratch, k: u16, delay: ?*graph.DelayBox, pdc: u32, x0: i64, n: usize) [2][]const f32 {
         const off: usize = @intCast(x0 - r.pos);
-        const kl = r.kbuf[0][0..n];
-        const kr = r.kbuf[1][0..n];
+        const kl = w.kbuf[0][0..n];
+        const kr = w.kbuf[1][0..n];
         @memcpy(kl, r.taps[k][0][off..][0..n]);
         @memcpy(kr, r.taps[k][1][off..][0..n]);
         if (delay) |d| d.process(pdc, kl, kr);
@@ -740,19 +758,19 @@ pub const Renderer = struct {
     }
 
     /// EQ v2 device `i` over one chunk (`graph.eq2.EqBox.run`).
-    fn runEq(r: *Renderer, t: *const graph.Track, i: u8, bl: []f32, br: []f32, x0: i64, automated: bool) void {
+    fn runEq(r: *Renderer, w: *Scratch, t: *const graph.Track, i: u8, bl: []f32, br: []f32, x0: i64, automated: bool) void {
         const e = &t.eqs[i];
-        const key: ?[2][]const f32 = if (e.key) |k| r.keyChunk(k, e.key_delay, e.key_pdc, x0, bl.len) else null;
+        const key: ?[2][]const f32 = if (e.key) |k| r.keyChunk(w, k, e.key_delay, e.key_pdc, x0, bl.len) else null;
         e.box.run(@intFromPtr(r), &e.set, if (automated) &e.box.ovr else &e.bands, bl, br, key, r.eq_ramp, eq_sub, graph.gain_ramp);
     }
 
     /// M5 FX device `i` over one chunk; `x0` = song sample of bl[0] (the key tap is indexed by
     /// its offset in the segment). `automated` = use the box's per-chunk overrides.
-    fn runFx(r: *Renderer, g: *const Graph, t: *const graph.Track, i: u16, bl: []f32, br: []f32, x0: i64, automated: bool) void {
+    fn runFx(r: *Renderer, w: *Scratch, g: *const Graph, t: *const graph.Track, i: u16, bl: []f32, br: []f32, x0: i64, automated: bool) void {
         const f = &t.fxs[i];
         if (f.bypass) return;
         const n = bl.len;
-        const key: ?[2][]const f32 = if (f.key) |k| r.keyChunk(k, f.key_delay, f.key_pdc, x0, n) else null;
+        const key: ?[2][]const f32 = if (f.key) |k| r.keyChunk(w, k, f.key_delay, f.key_pdc, x0, n) else null;
         graph.fx.process(f, if (automated) &f.box.ovr else &f.params, g.bpm, g.beats_per_bar, bl, br, key);
     }
 
@@ -760,7 +778,7 @@ pub const Renderer = struct {
     /// grid chunk (offset 0): at most one event per param per grid point, and only when the value
     /// moved by more than `plugin_resolution`. Values are normalised (D51); mods are
     /// non-destructive offsets (CLAP PARAM_MOD, shim base + amount).
-    fn pluginEvents(r: *Renderer, t: *const graph.Track, st: *TrackState, idx: u16, box: *const graph.PluginBox, x0: i64) graph.plugins.types.Events {
+    fn pluginEvents(r: *Renderer, w: *Scratch, t: *const graph.Track, st: *TrackState, idx: u16, box: *const graph.PluginBox, x0: i64) graph.plugins.types.Events {
         var np: usize = 0;
         var nm: usize = 0;
         if (@mod(x0, auto.grid) != 0) return .{}; // only on grid points: same events for any block size
@@ -771,30 +789,30 @@ pub const Renderer = struct {
             };
             if (pk.idx != idx) continue;
             const ps = psentFor(st, box, pk.id) orelse continue;
-            if (tg.points.len > 0 and np < r.pev.len) {
+            if (tg.points.len > 0 and np < w.pev.len) {
                 const v = tg.auto(x0);
                 if (@abs(v - ps.value) > plugin_resolution) {
-                    r.pev[np] = .{ .offset = 0, .param = pk.id, .value = v };
+                    w.pev[np] = .{ .offset = 0, .param = pk.id, .value = v };
                     np += 1;
                     ps.value = v;
                 }
             }
-            if (tg.routes.len > 0 and nm < r.mev.len) {
+            if (tg.routes.len > 0 and nm < w.mev.len) {
                 const m = std.math.clamp(r.modAt(tg, x0), -1, 1);
                 if (@abs(m - ps.amount) > plugin_resolution) {
-                    r.mev[nm] = .{ .offset = 0, .param = pk.id, .amount = m };
+                    w.mev[nm] = .{ .offset = 0, .param = pk.id, .amount = m };
                     nm += 1;
                     ps.amount = m;
                 }
             }
         }
-        return .{ .params = r.pev[0..np], .mods = r.mev[0..nm] };
+        return .{ .params = w.pev[0..np], .mods = w.mev[0..nm] };
     }
 
     /// MIDI depth: CC lanes (automation of `params.midiCc(n)`) as MIDI CC to the instrument, on the
     /// automation grid, only when the 7-bit value changes (same events for any block size).
-    fn ccEvents(r: *Renderer, t: *const graph.Track, st: *TrackState, n: usize) void {
-        const before = r.nseg_n;
+    fn ccEvents(r: *Renderer, w: *Scratch, t: *const graph.Track, st: *TrackState, n: usize) void {
+        const before = w.nseg_n;
         var slot: usize = 0;
         for (t.targets) |*tg| {
             const cc = switch (tg.kind) {
@@ -809,25 +827,25 @@ pub const Renderer = struct {
                 const v7: i16 = @intFromFloat(@round(std.math.clamp(r.valueAt(tg, g), 0, 1) * 127));
                 if (st.cc_last[slot].cc == cc and st.cc_last[slot].v == v7) continue;
                 st.cc_last[slot] = .{ .cc = cc, .v = v7 };
-                if (r.nseg_n >= r.nseg.len) break;
-                r.nseg[r.nseg_n] = .{ .offset = @intCast(g - r.pos), .kind = .midi, .channel = 0xB0, .key = cc, .expr = @intCast(v7) };
-                r.nseg_n += 1;
+                if (w.nseg_n >= w.nseg.len) break;
+                w.nseg[w.nseg_n] = .{ .offset = @intCast(g - r.pos), .kind = .midi, .channel = 0xB0, .key = cc, .expr = @intCast(v7) };
+                w.nseg_n += 1;
             }
         }
-        if (r.nseg_n != before) graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
+        if (w.nseg_n != before) graph.midi.sortEvents(w.nseg[0..w.nseg_n]);
     }
 
     /// The segment's note events inside [seg_off, seg_off + n), re-based to the chunk.
-    fn chunkNotes(r: *Renderer, seg_off: i64, n: usize) []const NoteEvent {
+    fn chunkNotes(_: *Renderer, w: *Scratch, seg_off: i64, n: usize) []const NoteEvent {
         var k: usize = 0;
         const lo: i64 = @max(0, seg_off);
         const hi = lo + @as(i64, @intCast(n));
-        for (r.nseg[0..r.nseg_n]) |e| if (e.offset >= lo and e.offset < hi) {
-            r.nchunk[k] = e;
-            r.nchunk[k].offset = @intCast(e.offset - lo);
+        for (w.nseg[0..w.nseg_n]) |e| if (e.offset >= lo and e.offset < hi) {
+            w.nchunk[k] = e;
+            w.nchunk[k].offset = @intCast(e.offset - lo);
             k += 1;
         };
-        return r.nchunk[0..k];
+        return w.nchunk[0..k];
     }
 
     fn psentFor(st: *TrackState, box: *const graph.PluginBox, param: u32) ?*PSent {
@@ -917,7 +935,7 @@ pub const Renderer = struct {
 
     /// Track gain/pan automated or modulated: per-sample gain from the normalised values (exact at
     /// automation points), then summed into the master.
-    fn automatedGain(r: *Renderer, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32, out_l: []f32, out_r: []f32) void {
+    fn automatedGain(r: *Renderer, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32, out_l: []f32, out_r: []f32, comptime assign: bool) void {
         var gt: ?*const auto.Target = null;
         var pt: ?*const auto.Target = null;
         for (t.targets) |*tg| switch (tg.kind) {
@@ -955,8 +973,13 @@ pub const Renderer = struct {
             const vr = y * gr;
             pl = @max(pl, @abs(vl));
             pr = @max(pr, @abs(vr));
-            ol.* += vl;
-            or_.* += vr;
+            if (assign) {
+                ol.* = vl;
+                or_.* = vr;
+            } else {
+                ol.* += vl;
+                or_.* += vr;
+            }
         }
         st.peak = .{ pl, pr };
         // when the automation goes away, the M1 ramp starts from where it ended
@@ -969,23 +992,23 @@ pub const Renderer = struct {
     // ---- M4 stretch
 
     /// Add clip `c` for timeline samples [pos, pos + bl.len) into bl/br (warped or not).
-    fn clipInto(r: *Renderer, c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
-        const w = c.warp orelse return renderClip(c, pos, bl, br);
+    fn clipInto(r: *Renderer, w: *Scratch, c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
+        const wp = c.warp orelse return renderClip(c, pos, bl, br);
         const n: i64 = @intCast(bl.len);
         const a = @max(c.start, pos);
         const b = @min(c.end, pos + n);
         if (a >= b) return;
         const o0: usize = @intCast(a - pos);
         const o1: usize = @intCast(b - pos);
-        const wl = r.wbuf[0][0 .. o1 - o0];
-        const wr = r.wbuf[1][0 .. o1 - o0];
-        if (w.algo == .pv) {
+        const wl = w.wbuf[0][0 .. o1 - o0];
+        const wr = w.wbuf[1][0 .. o1 - o0];
+        if (wp.algo == .pv) {
             const v = r.voiceFor(c.warp_key) orelse {
                 r.pv_overflow += 1;
                 return;
             };
-            v.render(w, c.warp_key, a, wl, wr);
-        } else dsp.stretch.renderStateless(w, a, wl, wr);
+            v.render(wp, c.warp_key, a, wl, wr);
+        } else dsp.stretch.renderStateless(wp, a, wl, wr);
         const faded = c.fade_in > 0 or c.fade_out > 0 or c.env.len > 0; // A54: envelope too
         var t = a;
         for (bl[o0..o1], br[o0..o1], wl, wr) |*x, *y, u, q| {
@@ -1015,18 +1038,18 @@ pub const Renderer = struct {
 
     /// A clip with clip-pinned lanes: render it alone (into `alt`), run its lanes on a clock
     /// starting at the clip's first sample, then add it to the track.
-    fn renderClipLanes(r: *Renderer, g: *const Graph, c: *const graph.Clip, bl: []f32, br: []f32) void {
+    fn renderClipLanes(r: *Renderer, w: *Scratch, g: *const Graph, c: *const graph.Clip, bl: []f32, br: []f32) void {
         const n: i64 = @intCast(bl.len);
         const a = @max(c.start, r.pos);
         const b = @min(c.end, r.pos + n);
         if (a >= b) return;
         const o0: usize = @intCast(a - r.pos);
         const o1: usize = @intCast(b - r.pos);
-        const cl = r.alt[0][0..bl.len];
-        const cr = r.alt[1][0..bl.len];
+        const cl = w.alt[0][0..bl.len];
+        const cr = w.alt[1][0..bl.len];
         @memset(cl[o0..o1], 0);
         @memset(cr[o0..o1], 0);
-        r.clipInto(c, r.pos, cl, cr);
+        r.clipInto(w, c, r.pos, cl, cr);
         for (c.lanes) |*l| runShaper(g, l, @floatFromInt(a - c.start), cl[o0..o1], cr[o0..o1]);
         for (bl[o0..o1], br[o0..o1], cl[o0..o1], cr[o0..o1]) |*x, *y, u, v| {
             x.* += u;
@@ -1034,6 +1057,35 @@ pub const Renderer = struct {
         }
     }
 };
+
+/// The static fader (M1 ramp on change) into dl/dr: add, or store when `assign`.
+fn faderLoop(st: *TrackState, bl: []const f32, br: []const f32, dl: []f32, dr: []f32, comptime assign: bool) void {
+    var pl = st.peak[0];
+    var pr = st.peak[1];
+    for (bl, br, dl, dr) |x, y, *ol, *or_| {
+        if (st.ramp_left > 0) {
+            st.ramp_left -= 1;
+            if (st.ramp_left == 0) {
+                st.gain_cur = st.gain_tgt;
+            } else {
+                st.gain_cur[0] += st.gain_step[0];
+                st.gain_cur[1] += st.gain_step[1];
+            }
+        }
+        const vl = x * st.gain_cur[0];
+        const vr = y * st.gain_cur[1];
+        pl = @max(pl, @abs(vl));
+        pr = @max(pr, @abs(vr));
+        if (assign) {
+            ol.* = vl;
+            or_.* = vr;
+        } else {
+            ol.* += vl;
+            or_.* += vr;
+        }
+    }
+    st.peak = .{ pl, pr };
+}
 
 /// Post-fader RMS (mono sum) of a segment for envelope followers.
 fn rmsOf(bl: []const f32, br: []const f32, g: [2]f32) f32 {
