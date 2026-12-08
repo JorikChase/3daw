@@ -118,8 +118,8 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
     if (obj(root.get("color"))) |c| {
         tk.applyColors(t, c);
         inline for (.{
-            .{ "device.body", "device_body" },   .{ "display.well", "display_well" }, .{ "device.line", "device_line" },
-            .{ "device.rim", "device_rim" },     .{ "screw", "screw" },               .{ "ghost", "ghost" },
+            .{ "device.body", "device_body" }, .{ "display.well", "display_well" }, .{ "device.line", "device_line" },
+            .{ "device.rim", "device_rim" },   .{ "screw", "screw" },               .{ "ghost", "ghost" },
             .{ "track.plate", "track_plate" },
         }) |kv| if (colorOf(c.get(kv[0]))) |x| {
             @field(l, kv[1]) = x;
@@ -573,7 +573,13 @@ fn builtin(id: []const u8) ?[]u8 {
 
 // ------------------------------------------------------------------ store: files, hot reload
 
-extern fn readdir(dir: *std.c.DIR) ?*std.c.dirent;
+// directory listing through plain externs too (macOS dirent layout, as in areas_view); the web
+// page's opendir returns null, and `list` then reads `<dir>/.index`
+const Dir = opaque {};
+const Dirent = extern struct { d_ino: u64, d_seekoff: u64, d_reclen: u16, d_namlen: u16, d_type: u8, d_name: [1024]u8 };
+extern fn opendir(path: [*:0]const u8) ?*Dir;
+extern fn closedir(d: *Dir) c_int;
+extern fn readdir(d: *Dir) ?*Dirent;
 // plain externs (not std.c): the web build (src/web) has no libc; its page implements these
 extern fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
 extern fn fclose(f: *anyopaque) c_int;
@@ -746,6 +752,34 @@ pub const Store = struct {
 
     pub const Entry = struct { id: lk.Name, name: lk.Name };
 
+    /// One listed file name: a theme (`<id>.json` with a "$theme" header) joins `out`.
+    fn addListed(s: *const Store, nm: []const u8, out: []Entry, n_: *usize) void {
+        var n = n_.*;
+        defer n_.* = n;
+        if (!std.mem.endsWith(u8, nm, ".json") or nm.len == 0 or nm[0] == '.') return;
+        const id = nm[0 .. nm.len - 5];
+        var dup = false;
+        for (out[0..n]) |e| dup = dup or std.mem.eql(u8, e.id.slice(), id);
+        if (dup or n == out.len) return;
+        var name = lk.Name.from(id);
+        var is_theme = true;
+        if (readerFn(s, s.gpa, id)) |b| {
+            defer s.gpa.free(b);
+            if (std.json.parseFromSlice(Value, s.gpa, b, .{})) |p| {
+                defer p.deinit();
+                // a JSON file without a "$theme" header is not a theme (e.g. the
+                // classic-tuning.json proposal): keep it out of the picker (polish pass)
+                is_theme = p.value == .object and obj(p.value.object.get("$theme")) != null;
+                if (p.value == .object) if (obj(p.value.object.get("$theme"))) |m| if (str(m.get("name"))) |x| {
+                    name = lk.Name.from(x);
+                };
+            } else |_| {}
+        }
+        if (!is_theme) return;
+        out[n] = .{ .id = lk.Name.from(id), .name = name };
+        n += 1;
+    }
+
     /// Theme ids in the folder (plus the built-in Studio pair), sorted, deduplicated.
     pub fn list(s: *const Store, out: []Entry) []Entry {
         var n: usize = 0;
@@ -755,32 +789,17 @@ pub const Store = struct {
         };
         var pb: [520]u8 = undefined;
         const dz = std.fmt.bufPrintZ(&pb, "{s}", .{s.dir[0..s.dir_len]}) catch return out[0..n];
-        if (std.c.opendir(dz.ptr)) |d| {
-            defer _ = std.c.closedir(d);
-            while (readdir(d)) |de| {
-                const nm = std.mem.sliceTo(&de.name, 0);
-                if (!std.mem.endsWith(u8, nm, ".json") or nm[0] == '.') continue;
-                const id = nm[0 .. nm.len - 5];
-                var dup = false;
-                for (out[0..n]) |e| dup = dup or std.mem.eql(u8, e.id.slice(), id);
-                if (dup or n == out.len) continue;
-                var name = lk.Name.from(id);
-                var is_theme = true;
-                if (readerFn(s, s.gpa, id)) |b| {
-                    defer s.gpa.free(b);
-                    if (std.json.parseFromSlice(Value, s.gpa, b, .{})) |p| {
-                        defer p.deinit();
-                        // a JSON file without a "$theme" header is not a theme (e.g. the
-                        // classic-tuning.json proposal): keep it out of the picker (polish pass)
-                        is_theme = p.value == .object and obj(p.value.object.get("$theme")) != null;
-                        if (p.value == .object) if (obj(p.value.object.get("$theme"))) |m| if (str(m.get("name"))) |x| {
-                            name = lk.Name.from(x);
-                        };
-                    } else |_| {}
-                }
-                if (!is_theme) continue;
-                out[n] = .{ .id = lk.Name.from(id), .name = name };
-                n += 1;
+        if (opendir(dz.ptr)) |d| {
+            defer _ = closedir(d);
+            while (readdir(d)) |de| s.addListed(de.d_name[0..de.d_namlen], out, &n);
+        } else {
+            // no directory listing (the web build): `<dir>/.index`, one file name per line
+            var ib: [700]u8 = undefined;
+            const ip = std.fmt.bufPrint(&ib, "{s}/.index", .{s.dir[0..s.dir_len]}) catch return out[0..n];
+            if (readPath(s.gpa, ip)) |b| {
+                defer s.gpa.free(b);
+                var lines = std.mem.tokenizeAny(u8, b, "\r\n");
+                while (lines.next()) |nm| s.addListed(nm, out, &n);
             }
         }
         std.sort.insertion(Entry, out[0..n], {}, struct {
@@ -884,19 +903,21 @@ const TestFiles = struct {
 
 test "resolve: extends stack, per-key inheritance, layout lock, qualifiers" {
     const files = TestFiles{ .files = &.{
-        .{ "parent",
-        \\{"$theme":{"name":"Parent","extends":"studio-dark"},
-        \\ "color":{"bg.app":"#010203","device.body":"#0b1420"},
-        \\ "tool":{"eq":"#22e4ff"},
-        \\ "shape":{"device":{"corner":"chamfer","size":12,"frame":"rim","stroke":3,"screws":true}},
-        \\ "control":{"knob":"dial","ticks":30},"viz":{"spectrum":"cells","cell":[7,6]},"glow":1}
+        .{
+            "parent",
+            \\{"$theme":{"name":"Parent","extends":"studio-dark"},
+            \\ "color":{"bg.app":"#010203","device.body":"#0b1420"},
+            \\ "tool":{"eq":"#22e4ff"},
+            \\ "shape":{"device":{"corner":"chamfer","size":12,"frame":"rim","stroke":3,"screws":true}},
+            \\ "control":{"knob":"dial","ticks":30},"viz":{"spectrum":"cells","cell":[7,6]},"glow":1}
         },
-        .{ "child",
-        \\{"$theme":{"name":"Child","extends":"parent"},
-        \\ "color":{"accent":"#ff0000"},
-        \\ "shape":{"device[limiter]":{"corner":["chamfer","square","chamfer","square"],"size":[12,0,12,0]}},
-        \\ "type":{"numerals":"seg7","size":{"sm":30}},
-        \\ "bogus":1}
+        .{
+            "child",
+            \\{"$theme":{"name":"Child","extends":"parent"},
+            \\ "color":{"accent":"#ff0000"},
+            \\ "shape":{"device[limiter]":{"corner":["chamfer","square","chamfer","square"],"size":[12,0,12,0]}},
+            \\ "type":{"numerals":"seg7","size":{"sm":30}},
+            \\ "bogus":1}
         },
     } };
     const r = try resolve(std.testing.allocator, "", .{ .ctx = &files, .read = TestFiles.read }, "child");

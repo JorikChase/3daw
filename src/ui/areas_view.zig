@@ -547,7 +547,14 @@ extern fn readdir(d: *DIR) ?*Dirent;
 fn listZon(a: std.mem.Allocator, dir: []const u8) !std.ArrayList([]const u8) {
     var out: std.ArrayList([]const u8) = .empty;
     const dz = try a.dupeZ(u8, dir);
-    const d = opendir(dz.ptr) orelse return error.FileNotFound;
+    const d = opendir(dz.ptr) orelse {
+        // no directory listing (the web build): `<dir>/.index`, one file name per line
+        const idx = try std.fmt.allocPrint(a, "{s}/.index", .{dir});
+        const src = readFileZ(a, idx) catch return error.FileNotFound;
+        var lines = std.mem.tokenizeAny(u8, src, "\r\n");
+        while (lines.next()) |name| if (std.mem.endsWith(u8, name, ".zon") and name[0] != '.') try out.append(a, name);
+        return out;
+    };
     defer _ = closedir(d);
     while (readdir(d)) |e| {
         const name = e.d_name[0..e.d_namlen];
