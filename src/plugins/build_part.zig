@@ -42,12 +42,14 @@ fn module(b: *std.Build, c: anytype, paths: Paths) *std.Build.Module {
     });
     mod.addImport("core", c.core);
     mod.addOptions("plugins_build", opts);
-    mod.linkFramework("AppKit", .{});
-    mod.linkFramework("Foundation", .{});
-    mod.linkFramework("CoreFoundation", .{});
-    mod.linkFramework("AudioToolbox", .{}); // meta.zig: AU registry listing (no instances)
-    mod.linkFramework("CoreGraphics", .{}); // meta.zig: scan child stuck in a dialog
-    mod.linkSystemLibrary("objc", .{});
+    if (c.target.result.os.tag == .macos) {
+        mod.linkFramework("AppKit", .{});
+        mod.linkFramework("Foundation", .{});
+        mod.linkFramework("CoreFoundation", .{});
+        mod.linkFramework("AudioToolbox", .{}); // meta.zig: AU registry listing (no instances)
+        mod.linkFramework("CoreGraphics", .{}); // meta.zig: scan child stuck in a dialog
+        mod.linkSystemLibrary("objc", .{});
+    }
     return mod;
 }
 

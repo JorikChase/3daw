@@ -204,6 +204,7 @@ pub const Client = struct {
         var sv: [2]c_int = undefined;
         if (sys.socketpair(sys.AF_UNIX, sys.SOCK_STREAM, 0, &sv) != 0) return error.SpawnFailed;
         const one: c_int = 1;
+        sys.ignoreSigpipe();
         _ = sys.setsockopt(sv[0], sys.SOL_SOCKET, sys.SO_NOSIGPIPE, &one, @sizeOf(c_int));
         _ = sys.setsockopt(sv[1], sys.SOL_SOCKET, sys.SO_NOSIGPIPE, &one, @sizeOf(c_int));
         var size_b: [24]u8 = undefined;

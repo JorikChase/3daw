@@ -6,6 +6,7 @@ pub const Ctx = struct {
     optimize: std.builtin.OptimizeMode,
     test_all: *std.Build.Step,
     core: *std.Build.Module = undefined,
+    platform: *std.Build.Module = undefined,
     dsp: *std.Build.Module = undefined,
     io: *std.Build.Module = undefined,
     sounds: *std.Build.Module = undefined,

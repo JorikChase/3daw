@@ -15,8 +15,10 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     });
     for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "ui", "sounds", "collab", "plugins", "appcore" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, c.ui, c.sounds, c.collab, c.plugins, c.appcore }) |n, m| app.addImport(n, m);
     // AudioToolbox: ExtAudioFile decodes previews / downloads (src/app/audiofile.zig).
-    app.linkFramework("AudioToolbox", .{});
-    app.linkFramework("CoreFoundation", .{});
+    if (c.target.result.os.tag == .macos) {
+        app.linkFramework("AudioToolbox", .{});
+        app.linkFramework("CoreFoundation", .{});
+    }
 
     // build id for the window title, status_get and the collab hello: -Dbuild_id=…, else
     // "<git short hash>-<yyyymmdd>" (or "dev" without git)

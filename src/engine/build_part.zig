@@ -19,9 +19,12 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const opts = b.addOptions();
     opts.addOptionPath("testplug", tp.getEmittedBin());
     mod.addOptions("engine_test", opts);
-    mod.linkFramework("CoreAudio", .{});
-    mod.linkFramework("CoreMIDI", .{}); // M4: MIDI input
-    mod.linkFramework("CoreFoundation", .{});
+    if (c.target.result.os.tag == .macos) {
+        mod.linkFramework("CoreAudio", .{});
+        mod.linkFramework("CoreMIDI", .{}); // M4: MIDI input
+        mod.linkFramework("CoreFoundation", .{});
+    }
+    // Linux / Windows devices are dlopen'd or system DLLs (docs/ports/README.md): no SDK here.
     c.engine = mod;
     c.addTests(b, "engine", mod);
     addPerf(b, c, mod);

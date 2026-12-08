@@ -28,7 +28,9 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     hmod.addImport("core", c.core);
     c.addTests(b, "ui", hmod);
 
-    const have_gpu = exists(b, dawn_lib);
+    // The Dawn SDK in src/ui/deps is a macOS build; Linux / Windows need their own
+    // (docs/ports/README.md), so other targets build the no-GPU window.
+    const have_gpu = c.target.result.os.tag == .macos and exists(b, dawn_lib);
     c.ui = fullModule(b, c.core, c.target, c.optimize, have_gpu);
 
     // 200-track benchmark (D49 modes, synthesised media, summaries from src/io/summary.zig).
