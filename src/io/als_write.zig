@@ -32,6 +32,7 @@ const plug = @import("als_plugins.zig");
 const als = @import("als.zig");
 const Io = std.Io;
 const P = core.project;
+const S = core.project.session;
 const time = core.time;
 const Name = core.Name;
 
@@ -49,6 +50,10 @@ const tmpl = struct {
     const return_track = @embedFile("als_tmpl/return_track.xml");
     const send = @embedFile("als_tmpl/send.xml");
     const take_lane = @embedFile("als_tmpl/take_lane.xml");
+    // D75 Session view
+    const clip_slot = @embedFile("als_tmpl/clip_slot.xml");
+    const group_slot = @embedFile("als_tmpl/group_slot.xml");
+    const scene = @embedFile("als_tmpl/scene.xml");
     const audio_clip = @embedFile("als_tmpl/audio_clip.xml");
     const midi_clip = @embedFile("als_tmpl/midi_clip.xml");
     const eq8 = @embedFile("als_tmpl/dev_eq8.xml");
@@ -94,6 +99,9 @@ pub const Counts = struct {
     clips_with_gain_envelopes: usize = 0,
     linked_clips: usize = 0,
     media_missing: usize = 0,
+    // D75 Session view
+    scenes: usize = 0,
+    session_clips: usize = 0,
 };
 
 pub const Report = struct {
@@ -301,6 +309,8 @@ const W = struct {
     report: *Report,
     next_id: u64 = 0,
     lines: std.ArrayList([]const u8) = .empty,
+    /// D75: the clip being written sits in a session slot with these launch settings.
+    sess: ?S.Launch = null,
 
     fn line(w: *W, comptime fmt: []const u8, args: anytype) !void {
         try w.lines.append(w.ar, try std.fmt.allocPrint(w.ar, fmt, args));
@@ -388,7 +398,9 @@ const W = struct {
             .{ "TIME_SIG", try w.str("{d}", .{ts_enum}) },
             .{ "MAIN_VOLUME", try w.num(main_vol) },
             .{ "MAIN_PAN", try w.num(main_pan) },
+            .{ "GLOBAL_QUANT", try w.str("{d}", .{liveLaunchQuant(p.launch_quant) - 1}) },
         }, &.{
+            .{ "SCENES", try w.sceneList() },
             .{ "TRACKS", tracks.items },
             .{ "SENDS_PRE", pre.items },
             .{ "MAIN_DEVICES", main_devs },
@@ -475,6 +487,18 @@ const W = struct {
             .ret => tmpl.return_track,
             else => if (t.kind == .midi) tmpl.midi_track else tmpl.audio_track,
         };
+        // D75: one slot per scene (Live needs the same count on every track)
+        var slots: []const u8 = "";
+        var freeze: []const u8 = "";
+        var gslots: []const u8 = "";
+        switch (role) {
+            .normal => {
+                slots = try w.slotList(ti, true);
+                freeze = try w.slotList(ti, false);
+            },
+            .group => gslots = try w.groupSlots(),
+            else => {},
+        }
         return w.inst(t_src, &.{
             .{ "ID", try w.str("{d}", .{live_id[ti]}) },
             .{ "NAME", t.name.slice() },
@@ -493,7 +517,98 @@ const W = struct {
             .{ "DEVICES", devs },
             .{ "CLIPS", clips },
             .{ "TAKE_LANES", lanes },
+            .{ "SLOTS", slots },
+            .{ "FREEZE_SLOTS", freeze },
+            .{ "GROUP_SLOTS", gslots },
         });
+    }
+
+    // ---- D75 Session view: scenes, clip slots, launch settings
+
+    fn nScenes(w: *const W) usize {
+        return if (w.p.scenes.items.len > 0) w.p.scenes.items.len else 8; // Live's empty set has 8
+    }
+
+    /// The track's clip slots (`clips`: with the session clips; the freeze sequencer's are empty).
+    fn slotList(w: *W, ti: usize, clips: bool) ExportError![]const u8 {
+        const p = w.p;
+        const t = &p.tracks.items[ti];
+        var out: std.ArrayList(u8) = .empty;
+        for (0..w.nScenes()) |si| {
+            var value: []const u8 = "<Value />";
+            if (clips and si < p.scenes.items.len) if (S.slotClip(p, ti, p.scenes.items[si].id)) |any| {
+                const xml = switch (any) {
+                    .audio => |l| if (t.kind == .audio) try w.sessionClip(t, &p.tracks.items[l.track].clips.items[l.clip], null) else "",
+                    .midi => |l| if (t.kind == .midi) try w.sessionClip(t, null, &p.tracks.items[l.track].midi_clips.items[l.index]) else "",
+                };
+                if (xml.len > 0) {
+                    var v: std.ArrayList(u8) = .empty;
+                    try v.appendSlice(w.ar, "<Value>");
+                    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, xml, "\n"), '\n');
+                    while (it.next()) |ln| try v.print(w.ar, "\n\t{s}", .{ln});
+                    try v.appendSlice(w.ar, "\n</Value>");
+                    value = v.items;
+                    w.report.counts.session_clips += 1;
+                } else {
+                    w.report.counts.clips_dropped += 1;
+                    try w.line("\"{s}\": a session clip of the other kind not exported", .{t.name.slice()});
+                }
+            };
+            if (si > 0) try out.append(w.ar, '\n');
+            try out.appendSlice(w.ar, try w.inst(tmpl.clip_slot, &.{.{ "ID", try w.str("{d}", .{si}) }}, &.{.{ "VALUE", value }}));
+        }
+        return out.items;
+    }
+
+    fn sessionClip(w: *W, t: *const P.Track, a: ?*const P.Clip, m: ?*const P.MidiClip) ExportError![]const u8 {
+        w.sess = if (a) |x| x.launch else m.?.launch;
+        defer w.sess = null;
+        return if (a) |x| w.audioClip(t, x, 0, 0) else w.midiClip(t, m.?, 0, 0);
+    }
+
+    fn groupSlots(w: *W) ExportError![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (0..w.nScenes()) |si| {
+            if (si > 0) try out.append(w.ar, '\n');
+            try out.appendSlice(w.ar, try w.inst(tmpl.group_slot, &.{.{ "ID", try w.str("{d}", .{si}) }}, &.{}));
+        }
+        return out.items;
+    }
+
+    fn sceneList(w: *W) ExportError![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (0..w.nScenes()) |si| {
+            const sc: S.Scene = if (si < w.p.scenes.items.len) w.p.scenes.items[si] else .{ .id = 0 };
+            if (si > 0) try out.append(w.ar, '\n');
+            try out.appendSlice(w.ar, try w.inst(tmpl.scene, &.{
+                .{ "ID", try w.str("{d}", .{si}) },
+                .{ "NAME", sc.name.slice() },
+                .{ "COLOR", if (sc.color == 0) "-1" else try w.str("{d}", .{colorIndex(sc.color)}) },
+            }, &.{}));
+        }
+        if (w.p.scenes.items.len > 0) w.report.counts.scenes = w.p.scenes.items.len;
+        return out.items;
+    }
+
+    /// The launch fields of a clip's XML (Live's defaults for an arrangement clip).
+    fn launchVals(w: *W) ExportError![13]Val {
+        const l = w.sess orelse S.Launch{};
+        const f = l.follow;
+        return .{
+            .{ "LAUNCH_MODE", try w.str("{d}", .{@intFromEnum(l.mode)}) },
+            .{ "LAUNCH_QUANT", try w.str("{d}", .{liveLaunchQuant(l.quant)}) },
+            .{ "LEGATO", boolean(l.legato) },
+            .{ "FOLLOW_TIME", try w.num(@as(f64, @floatFromInt(f.time)) / tpq) },
+            .{ "FOLLOW_LINKED", boolean(f.linked) },
+            .{ "FOLLOW_COUNT", try w.str("{d}", .{f.count}) },
+            .{ "FOLLOW_A", try w.str("{d}", .{@intFromEnum(f.a)}) },
+            .{ "FOLLOW_B", try w.str("{d}", .{@intFromEnum(f.b)}) },
+            .{ "CHANCE_A", try w.str("{d}", .{f.chance_a}) },
+            .{ "CHANCE_B", try w.str("{d}", .{100 - @as(u32, @min(f.chance_a, 100))}) },
+            .{ "JUMP_A", try w.str("{d}", .{@as(u32, f.jump_a) + 1}) },
+            .{ "JUMP_B", try w.str("{d}", .{@as(u32, f.jump_b) + 1}) },
+            .{ "FOLLOW_ON", boolean(f.on) },
+        };
     }
 
     /// Things a track has that the set cannot carry (reported, once per kind and track).
@@ -621,15 +736,17 @@ const W = struct {
             try markers.print(w.ar, "<WarpMarker Id=\"0\" SecTime=\"0\" BeatTime=\"0\" />\n<WarpMarker Id=\"1\" SecTime=\"{s}\" BeatTime=\"{s}\" />", .{ try w.num(dur), try w.num(dur * k) });
         }
         c.audio_clips += 1;
-        return w.inst(tmpl.audio_clip, &.{
+        const sl = w.sess;
+        const lv = try w.launchVals();
+        return w.inst(tmpl.audio_clip, &(lv ++ [_]Val{
             .{ "ID", try w.str("{d}", .{id}) },
-            .{ "TIME", try w.num(start_b) },
-            .{ "START", try w.num(start_b) },
-            .{ "END", try w.num(start_b + len_b) },
+            .{ "TIME", if (sl != null) "0" else try w.num(start_b) },
+            .{ "START", try w.num(if (sl != null) (if (warped) loop_start else 0) else start_b) },
+            .{ "END", try w.num(if (sl != null) (if (warped) loop_end else len_b) else start_b + len_b) },
             .{ "LOOP_START", try w.num(loop_start) },
             .{ "LOOP_END", try w.num(loop_end) },
             .{ "START_REL", "0" },
-            .{ "LOOP_ON", "false" },
+            .{ "LOOP_ON", if (sl) |l| boolean(l.loop) else "false" },
             .{ "OUT_MARKER", try w.num(loop_end) },
             .{ "NAME", cl.name.slice() },
             .{ "COLOR", try w.str("{d}", .{colorIndex(clipColor(t, cl.color))}) },
@@ -651,7 +768,7 @@ const W = struct {
             .{ "PITCH_COARSE", try w.str("{d}", .{if (warped) cl.warp.transpose else 0}) },
             .{ "PITCH_FINE", try w.num(if (warped) cl.warp.detune else 0) },
             .{ "GAIN", try w.num(std.math.pow(f64, 10, @as(f64, cl.gain_db) / 20)) },
-        }, &.{.{ "WARP_MARKERS", markers.items }});
+        }), &.{.{ "WARP_MARKERS", markers.items }});
     }
 
     fn midiClip(w: *W, t: *const P.Track, cl: *const P.MidiClip, id: usize, take: usize) ExportError![]const u8 {
@@ -694,15 +811,17 @@ const W = struct {
             try kt.print(w.ar, "\n\t</Notes>\n\t<MidiKey Value=\"{d}\" />\n</KeyTrack>", .{key_no});
         }
         c.midi_clips += 1;
-        return w.inst(tmpl.midi_clip, &.{
+        const sl = w.sess;
+        const lv = try w.launchVals();
+        return w.inst(tmpl.midi_clip, &(lv ++ [_]Val{
             .{ "ID", try w.str("{d}", .{id}) },
-            .{ "TIME", try w.num(start_b) },
-            .{ "START", try w.num(start_b) },
-            .{ "END", try w.num(start_b + len_b) },
+            .{ "TIME", if (sl != null) "0" else try w.num(start_b) },
+            .{ "START", try w.num(if (sl != null) loop_start else start_b) },
+            .{ "END", try w.num(if (sl != null) loop_start + len_b else start_b + len_b) },
             .{ "LOOP_START", try w.num(loop_start) },
             .{ "LOOP_END", try w.num(loop_start + len_b) },
             .{ "START_REL", "0" },
-            .{ "LOOP_ON", "false" },
+            .{ "LOOP_ON", if (sl) |l| boolean(l.loop) else "false" },
             .{ "OUT_MARKER", try w.num(loop_start + len_b) },
             .{ "NAME", cl.name.slice() },
             .{ "COLOR", try w.str("{d}", .{colorIndex(clipColor(t, cl.color))}) },
@@ -712,7 +831,7 @@ const W = struct {
             .{ "TS_NUM", try w.str("{d}", .{@max(w.p.beats_per_bar, 1)}) },
             .{ "TS_DEN", "4" },
             .{ "NEXT_NOTE_ID", try w.str("{d}", .{note_id}) },
-        }, &.{.{ "KEY_TRACKS", kt.items }});
+        }), &.{.{ "KEY_TRACKS", kt.items }});
     }
 
     // ---- devices
@@ -1014,6 +1133,24 @@ fn syncedSixteenth(div: u32, beats_per_bar: u8) u32 {
 }
 
 /// The `clip_palette` index nearest to `rgb` (exact for colours that came from Live).
+/// D75: Live's clip launch quantisation (0 = Global, 1 = None, 2 = 8 bars … 14 = 1/32; the
+/// triplet steps in between are not used). The set's global value is this minus one.
+pub fn liveLaunchQuant(q: S.Quant) u32 {
+    return switch (q) {
+        .global => 0,
+        .none => 1,
+        .bars_8 => 2,
+        .bars_4 => 3,
+        .bars_2 => 4,
+        .bar_1 => 5,
+        .half => 6,
+        .quarter => 8,
+        .eighth => 10,
+        .sixteenth => 12,
+        .thirtysecond => 14,
+    };
+}
+
 pub fn colorIndex(rgb: u32) u32 {
     var best: u32 = 0;
     var bd: i64 = std.math.maxInt(i64);
@@ -1426,4 +1563,72 @@ test "opt-in sweep: every .als in $TDAW_ALS_SWEEP survives als → 3daw → als 
     }
     std.debug.print("\n.als write-back sweep: {d} sets round-trip, {d} differ, {d} not importable\n", .{ ok, failed, unreadable });
     try testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "D75: scenes, session clips and their launch settings survive 3daw → als → 3daw → als → 3daw" {
+    const gpa = testing.allocator;
+    const S_ = core.project.session;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-loop.wav", 48000, 1, 480000);
+    const q = time.ticks_per_quarter;
+    const au = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Loops") } })).created;
+    const mi = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .kind = .midi } })).created;
+    const s0 = (try p.apply(gpa, .{ .add_scene = .{ .name = Name.from("Intro") } })).created;
+    _ = try p.apply(gpa, .{ .add_scene = .{ .name = Name.from("Verse") } });
+    const s2 = (try p.apply(gpa, .{ .add_scene = .{ .name = Name.from("Drop") } })).created;
+    _ = try p.apply(gpa, .{ .set_scene = .{ .scene = s2, .color = als.clip_palette[3] } });
+    const a = (try p.apply(gpa, .{ .add_session_clip = .{ .track = au, .scene = s0, .media = 1, .length = 4 * q, .offset = 24000, .name = Name.from("beat") } })).created;
+    const m = (try p.apply(gpa, .{ .add_session_clip = .{ .track = mi, .scene = s2, .length = 8 * q, .name = Name.from("pad") } })).created;
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = m, .tick = q, .length = 2 * q, .key = 60 } });
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = m, .tick = 5 * q, .length = q, .key = 67 } });
+    const la: S_.Launch = .{ .mode = .gate, .quant = .quarter, .legato = true, .loop = false, .follow = .{ .on = true, .linked = false, .time = 6 * q, .a = .other, .b = .stop, .chance_a = 70, .jump_a = 2 } };
+    const lb: S_.Launch = .{ .mode = .toggle, .quant = .bars_2, .follow = .{ .on = true, .count = 3, .a = .next } };
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = a, .launch = la } });
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = m, .launch = lb } });
+    _ = try p.apply(gpa, .{ .set_launch_quant = .{ .quant = .half } });
+
+    var r1 = try exportImport(gpa, &p, &.{});
+    defer r1[0].deinit(gpa);
+    defer r1[1].deinit();
+    try testing.expectEqual(@as(usize, 3), r1[1].counts.scenes);
+    try testing.expectEqual(@as(usize, 2), r1[1].counts.session_clips);
+    var r2 = try exportImport(gpa, &r1[0].project, &.{});
+    defer r2[0].deinit(gpa);
+    defer r2[1].deinit();
+    for ([_]*const core.Project{ &r1[0].project, &r2[0].project }) |b| {
+        try testing.expectEqual(S_.Quant.half, b.launch_quant);
+        try testing.expectEqual(@as(usize, 3), b.scenes.items.len);
+        for (p.scenes.items, b.scenes.items) |x, y| {
+            try testing.expectEqualStrings(x.name.slice(), y.name.slice());
+            try testing.expectEqual(x.color, y.color);
+        }
+        // the audio clip: slot, loop length, start in the sample, launch settings
+        const ba = S_.slotClipId(b, 0, b.scenes.items[0].id);
+        try testing.expect(ba != P.none);
+        const ca = b.tracks.items[0].clips.items[b.findClip(ba).?.clip];
+        try testing.expectEqual(4 * q, ca.length);
+        try testing.expectEqual(@as(u64, 24000), ca.offset);
+        try testing.expectEqualStrings("beat", ca.name.slice());
+        try testing.expectEqual(la, ca.launch);
+        // the MIDI clip and its notes
+        const bm = S_.slotClipId(b, 1, b.scenes.items[2].id);
+        try testing.expect(bm != P.none);
+        const cm = b.tracks.items[1].midi_clips.items[P.findMidiClip(b, bm).?.index];
+        try testing.expectEqual(8 * q, cm.length);
+        try testing.expectEqual(lb, cm.launch);
+        var ticks: [4]core.Tick = undefined;
+        var n: usize = 0;
+        for (b.tracks.items[1].notes.items) |nt| if (nt.clip == P.contentKey(cm.link, cm.id)) {
+            ticks[n] = nt.tick - cm.offset;
+            n += 1;
+        };
+        std.mem.sort(core.Tick, ticks[0..n], {}, std.sort.asc(core.Tick));
+        try testing.expectEqualSlices(core.Tick, &.{ q, 5 * q }, ticks[0..n]);
+        // nothing leaked into the arrangement
+        for (b.tracks.items) |t| {
+            for (t.clips.items) |c| try testing.expect(c.lane != P.none);
+            for (t.midi_clips.items) |c| try testing.expect(c.lane != P.none);
+        }
+    }
 }
