@@ -80,7 +80,7 @@ pub const Recorder = struct {
     media_dir: ?Io.Dir = null,
     media_rel: []const u8 = "media",
     done: std.ArrayList(Take) = .empty,
-    errors: std.atomic.Value(u64) = .init(0),
+    errors: core.rt.Atomic(u64) = .init(0),
     writers: [max_rec_tracks]?Writer = @splat(null),
 
     pub fn deinit(r: *Recorder) void {

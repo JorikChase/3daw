@@ -1527,7 +1527,7 @@ const Builder = struct {
         // An online-only cloud file (Google Drive, iCloud, Dropbox) would block the read until the
         // provider downloads it, possibly forever when offline: report it as missing instead.
         if (isDataless(path)) return null;
-        const bytes = Io.Dir.cwd().readFileAlloc(b.io, path, gpa, .limited(4 << 30)) catch return null;
+        const bytes = Io.Dir.cwd().readFileAlloc(b.io, path, gpa, .limited(@min(4 << 30, std.math.maxInt(usize)))) catch return null;
         defer gpa.free(bytes);
         var out: []const u8 = bytes;
         var owned: ?[]u8 = null;

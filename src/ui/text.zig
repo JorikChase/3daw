@@ -4,8 +4,9 @@
 //! shaping/kerning (R4: HarfBuzz + FreeType is the production plan).
 const std = @import("std");
 const draw = @import("draw.zig");
+const is_wasm = @import("builtin").cpu.arch.isWasm();
 pub const c = @cImport({
-    @cInclude("stdio.h");
+    if (is_wasm) @cInclude("stddef.h") else @cInclude("stdio.h"); // web build (src/web): no libc, fonts arrive as bytes
     @cInclude("stb_truetype.h");
 });
 
@@ -46,6 +47,11 @@ pub const Atlas = struct {
         defer gpa.free(reg);
         const med = try readFile(gpa, try std.fmt.bufPrintZ(&pb, "{s}/fonts/Inter-Medium.ttf", .{assets_dir}));
         defer gpa.free(med);
+        return initBytes(gpa, reg, med, sizes, scale);
+    }
+
+    /// Same, from font bytes (Inter Regular, Inter Medium).
+    pub fn initBytes(gpa: std.mem.Allocator, reg: []const u8, med: []const u8, sizes: [n_faces]f32, scale: f32) !Atlas {
         const pixels = try gpa.alloc(u8, atlas_w * atlas_h);
         @memset(pixels, 0);
         var a = Atlas{ .pixels = pixels, .size_pt = sizes };

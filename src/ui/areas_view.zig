@@ -463,13 +463,13 @@ fn loadFile(gpa: std.mem.Allocator, path: []const u8, user: bool) !*Ws {
     return newWs(gpa, &ws, user);
 }
 
-extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
-extern "c" fn fclose(f: *anyopaque) c_int;
-extern "c" fn fread(ptr: [*]u8, size: usize, n: usize, f: *anyopaque) usize;
-extern "c" fn fwrite(ptr: [*]const u8, size: usize, n: usize, f: *anyopaque) usize;
-extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
-extern "c" fn rename(a: [*:0]const u8, b: [*:0]const u8) c_int;
-extern "c" fn remove(path: [*:0]const u8) c_int;
+extern fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
+extern fn fclose(f: *anyopaque) c_int;
+extern fn fread(ptr: [*]u8, size: usize, n: usize, f: *anyopaque) usize;
+extern fn fwrite(ptr: [*]const u8, size: usize, n: usize, f: *anyopaque) usize;
+extern fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
+extern fn rename(a: [*:0]const u8, b: [*:0]const u8) c_int;
+extern fn remove(path: [*:0]const u8) c_int;
 
 /// Small files via libc (the view has no Io instance; files are a few KB).
 pub fn readFileZ(a: std.mem.Allocator, path: []const u8) ![:0]u8 {
@@ -538,9 +538,9 @@ pub fn rescan(v: *View) void {
 
 const DIR = opaque {};
 const Dirent = extern struct { d_ino: u64, d_seekoff: u64, d_reclen: u16, d_namlen: u16, d_type: u8, d_name: [1024]u8 };
-extern "c" fn opendir(path: [*:0]const u8) ?*DIR;
-extern "c" fn closedir(d: *DIR) c_int;
-extern "c" fn readdir(d: *DIR) ?*Dirent;
+extern fn opendir(path: [*:0]const u8) ?*DIR;
+extern fn closedir(d: *DIR) c_int;
+extern fn readdir(d: *DIR) ?*Dirent;
 
 fn listZon(a: std.mem.Allocator, dir: []const u8) !std.ArrayList([]const u8) {
     var out: std.ArrayList([]const u8) = .empty;
@@ -721,7 +721,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     return true;
 }
 
-extern "c" fn clock_gettime_nsec_np(clock: u32) u64;
+extern fn clock_gettime_nsec_np(clock: u32) u64;
 
 /// App start: preset folders, then the saved tabs from prefs (else the shipped presets open as
 /// tabs, the 3DAW Default first). `prefs_dir` null = nothing is read or written (tests, CI).
@@ -1747,14 +1747,14 @@ pub fn paletteRun(v: *View, key: u64) void {
             resetActive(v) catch |e| break :blk e;
             break :blk i;
         },
-        0x100...0x1ff => if (k - 0x100 < at.Editor.choosable.len) apply(v, i, .{ .set_editor = at.Editor.choosable[k - 0x100] }) else i,
+        0x100...0x1ff => if (k - 0x100 < at.Editor.choosable.len) apply(v, i, .{ .set_editor = at.Editor.choosable[@intCast(k - 0x100)] }) else i,
         0x200...0x2ff => blk: {
             if (k - 0x200 >= v.ws.library.items.len) break :blk i;
-            _ = openPreset(v, v.ws.library.items[k - 0x200].id) catch |e| break :blk e;
+            _ = openPreset(v, v.ws.library.items[@intCast(k - 0x200)].id) catch |e| break :blk e;
             break :blk i;
         },
         0x300...0x3ff => blk: {
-            switchTo(v, k - 0x300);
+            switchTo(v, @intCast(k - 0x300));
             break :blk i;
         },
         else => i,

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3DAW</title>
+<link rel="preload" href="3daw.wasm" as="fetch" crossorigin>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #1c1c1e; overflow: hidden; font: 12px/1.2 -apple-system, BlinkMacSystemFont, "Inter", sans-serif; color: #d6d6da; }
+  #bar { position: fixed; left: 0; right: 0; top: 0; height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: #141416; border-bottom: 1px solid #2a2a2e; user-select: none; }
+  #bar b { font-weight: 600; margin-right: 6px; letter-spacing: .02em; }
+  #bar button { font: inherit; color: inherit; background: #2a2a2e; border: 1px solid #38383d; border-radius: 4px; padding: 3px 9px; cursor: pointer; }
+  #bar button:hover { background: #34343a; }
+  #bar .sp { flex: 1; }
+  #bar .dim { color: #8a8a90; }
+  #audio.on { background: #2f5d3a; border-color: #3f7a4d; }
+  #stage { position: fixed; left: 0; right: 0; top: 29px; bottom: 0; }
+  canvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+  #err { position: fixed; inset: 29px 0 0 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 40px; color: #e0e0e4; background: #1c1c1e; }
+  #err div { max-width: 560px; line-height: 1.5; }
+  #drop { position: fixed; inset: 29px 0 0 0; display: none; border: 2px dashed #5a8dee; background: rgba(90,141,238,.08); pointer-events: none; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <b>3DAW</b><span class="dim">web</span>
+  <button id="open" title="Open a .3daw project (zipped), an Ableton .als, or audio files (⌘O)">Open…</button>
+  <button id="openDir" title="Open a .3daw project folder, or an Ableton set's folder (with its Samples)">Open folder…</button>
+  <button id="save" title="Download the project as Song.3daw.zip (⌘S); unzip to open it in the desktop app">Save</button>
+  <button id="export" title="Render the arrangement to a WAV download (⌘⇧E)">Export WAV</button>
+  <button id="audio" title="Browsers start audio only after a click">Audio off</button>
+  <span class="sp"></span>
+  <span class="dim" id="info" title="">Desktop-only: plugins, MCP, MIDI hardware, collaboration</span>
+</div>
+<div id="stage"><canvas id="c" tabindex="0"></canvas></div>
+<div id="drop"></div>
+<div id="err"><div id="errmsg"></div></div>
+<input type="file" id="fileOpen" accept=".zip,.als,.wav,.wave,.mp3,.m4a,.aac,.ogg,.oga,.flac,.aif,.aiff,.mid,.midi" multiple>
+<input type="file" id="dirOpen" webkitdirectory>
+<script type="module" src="3daw.js"></script>
+</body>
+</html>

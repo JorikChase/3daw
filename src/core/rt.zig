@@ -4,6 +4,88 @@ const std = @import("std");
 
 const cache_line = 128; // Apple Silicon L1 line is 128 bytes; avoids false sharing.
 
+/// `std.atomic.Value(T)`, except on wasm32 (the web build, src/web) where Zig only allows atomics up
+/// to 32 bits: there 64-bit values use `Wide`, a spin-locked cell with the same methods.
+pub fn Atomic(comptime T: type) type {
+    if (@import("builtin").cpu.arch == .wasm32 and @bitSizeOf(T) > 32) return Wide(T);
+    return std.atomic.Value(T);
+}
+
+/// 64-bit atomic on wasm32: a 32-bit lock word guards the value (held for a few instructions).
+pub fn Wide(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        raw: T,
+        lock: std.atomic.Value(u32) = .init(0),
+
+        pub fn init(v: T) Self {
+            return .{ .raw = v };
+        }
+        inline fn acquireLock(s: *Self) void {
+            while (s.lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+        }
+        inline fn releaseLock(s: *Self) void {
+            s.lock.store(0, .release);
+        }
+        pub fn load(s: *const Self, comptime _: std.builtin.AtomicOrder) T {
+            const m: *Self = @constCast(s);
+            m.acquireLock();
+            defer m.releaseLock();
+            return m.raw;
+        }
+        pub fn store(s: *Self, v: T, comptime _: std.builtin.AtomicOrder) void {
+            s.acquireLock();
+            defer s.releaseLock();
+            s.raw = v;
+        }
+        pub fn swap(s: *Self, v: T, comptime _: std.builtin.AtomicOrder) T {
+            s.acquireLock();
+            defer s.releaseLock();
+            const old = s.raw;
+            s.raw = v;
+            return old;
+        }
+        pub fn fetchAdd(s: *Self, v: T, comptime _: std.builtin.AtomicOrder) T {
+            s.acquireLock();
+            defer s.releaseLock();
+            const old = s.raw;
+            s.raw +%= v;
+            return old;
+        }
+        pub fn fetchSub(s: *Self, v: T, comptime _: std.builtin.AtomicOrder) T {
+            s.acquireLock();
+            defer s.releaseLock();
+            const old = s.raw;
+            s.raw -%= v;
+            return old;
+        }
+        pub fn fetchMax(s: *Self, v: T, comptime _: std.builtin.AtomicOrder) T {
+            s.acquireLock();
+            defer s.releaseLock();
+            const old = s.raw;
+            s.raw = @max(old, v);
+            return old;
+        }
+        pub fn fetchMin(s: *Self, v: T, comptime _: std.builtin.AtomicOrder) T {
+            s.acquireLock();
+            defer s.releaseLock();
+            const old = s.raw;
+            s.raw = @min(old, v);
+            return old;
+        }
+        pub fn cmpxchgStrong(s: *Self, expected: T, new: T, comptime _: std.builtin.AtomicOrder, comptime _: std.builtin.AtomicOrder) ?T {
+            s.acquireLock();
+            defer s.releaseLock();
+            if (s.raw != expected) return s.raw;
+            s.raw = new;
+            return null;
+        }
+        pub fn cmpxchgWeak(s: *Self, expected: T, new: T, comptime a: std.builtin.AtomicOrder, comptime b: std.builtin.AtomicOrder) ?T {
+            return s.cmpxchgStrong(expected, new, a, b);
+        }
+    };
+}
+
 /// Bounded wait-free SPSC queue. `capacity` must be a power of two.
 /// Producer and consumer each own one index; the other side only reads it (acquire/release).
 pub fn Spsc(comptime T: type, comptime capacity: usize) type {
@@ -54,7 +136,7 @@ pub fn Slot(comptime T: type) type {
         const Self = @This();
         pending: std.atomic.Value(?*T) = .init(null),
         retired: Spsc(*T, 64) = .{},
-        swaps: std.atomic.Value(u64) = .init(0),
+        swaps: Atomic(u64) = .init(0),
 
         pub fn publish(self: *Self, new: *T) ?*T {
             return self.pending.swap(new, .acq_rel);
