@@ -212,6 +212,7 @@ pub const Engine = struct {
                 break :blk ca.get(f64, out, ca.prop.nominal_sample_rate, ca.scope_global) catch 48_000;
             },
         };
+        _ = core.rt.tripwire.init();
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         e.* = .{ .gpa = gpa, .io = cfg.io, .cfg = cfg, .sample_rate = sr, .rt = undefined, .rec_ring = undefined, .recorder = undefined };
@@ -575,6 +576,9 @@ fn hostPerSample(sr: f64) f64 {
 }
 
 fn cycle(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
+    // Realtime tripwire (docs/perf/2026-12.md): no-op unless the rtcheck interposer is loaded.
+    core.rt.tripwire.enter();
+    defer core.rt.tripwire.leave();
     var off: usize = 0;
     const host0 = rt.renderer.block_host; // M5 MIDI: each chunk's own start time
     defer rt.renderer.block_host = host0;

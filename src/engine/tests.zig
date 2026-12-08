@@ -2250,3 +2250,59 @@ test "D75 session: a MIDI session clip plays the test synth from its slot, loope
     try testing.expect(l[0] != 0); // note A on the first sample of the slot clip
     try testing.expect(peakDiff(.{ l[0..96_000], r[0..96_000] }, .{ l[96_000..], r[96_000..] }) < 1e-6); // second pass
 }
+
+// Perf pass (docs/perf/2026-12.md): realtime tripwire. Runs only under `zig build test-rt` (the
+// rtcheck interposer is loaded); elsewhere it skips.
+test "rt tripwire: catches a malloc in a cycle; a heavy song through processCycle makes none" {
+    if (!core.rt.tripwire.init()) return error.SkipZigTest;
+    const total = core.rt.tripwire.total;
+    // self-test: a deliberate allocation inside enter/leave is counted
+    const c0 = core.rt.tripwire.read().?;
+    core.rt.tripwire.enter();
+    const m = std.c.malloc(64);
+    core.rt.tripwire.leave();
+    std.c.free(m);
+    const c1 = core.rt.tripwire.read().?;
+    try testing.expect(c1.alloc >= c0.alloc + 1);
+    // every engine test before this one (cumulative, all threads marked realtime)
+    std.debug.print("\n[rt] before this test: {d} violations (first: {s})\n", .{ total(c0), std.mem.sliceTo(&c0.first, 0) });
+    if (std.c.getenv("TDAW_RT_STRICT") != null) try testing.expectEqual(@as(u64, 0), total(c0));
+
+    // a mixed song: every device kind, automation, LFO, session launches, republish while playing
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    try sessionMedia(&store, &p, 1, false, 96_000);
+    _ = try p.apply(gpa, .{ .set_launch_quant = .{ .quant = .quarter } });
+    const sc = (try p.apply(gpa, .{ .add_scene = .{} })).created;
+    const kinds = [_]core.project.DeviceKind{ .eq, .shaper, .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width };
+    for (kinds, 0..) |k, i| {
+        const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("T") } })).created;
+        _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = q(8) } });
+        _ = try p.apply(gpa, .{ .add_session_clip = .{ .track = t, .scene = sc, .media = 1, .length = q(1) } });
+        const d = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = k } })).created;
+        const lane = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = t, .addr = .{ .owner = t, .param = core.project.params.track_gain } } })).created;
+        for (0..32) |j| _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(@as(f64, @floatFromInt(j)) * 0.25), .value = if (j % 2 == 0) 0.5 else 0.9, .bend = 0.4 } });
+        if (i % 3 == 0) {
+            const lfo = (try p.apply(gpa, .{ .add_modulator = .{ .track = t, .kind = .lfo } })).created;
+            _ = try p.apply(gpa, .{ .add_route = .{ .modulator = lfo, .addr = .{ .owner = t, .param = core.project.params.track_pan } } });
+        }
+        _ = d;
+    }
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&p, &store);
+    try e.transport(.play);
+    var l: [128]f32 = undefined;
+    var r: [128]f32 = undefined;
+    const before = core.rt.tripwire.read().?;
+    for (0..1500) |k| { // 4 s at 128
+        if (k % 100 == 50) try e.transport(.{ .session = .{ .scene = 0 } });
+        if (k % 150 == 0) try e.publish(&p, &store);
+        e.processCycle(&.{}, &l, &r);
+    }
+    const after = core.rt.tripwire.read().?;
+    std.debug.print("[rt] 14 tracks × every device, automation, LFO, launches, republish: alloc {d} lock {d} wait {d} syscall {d}\n", .{ after.alloc - before.alloc, after.lock - before.lock, after.wait - before.wait, after.syscall - before.syscall });
+    try testing.expectEqual(total(before), total(after));
+}

@@ -26,6 +26,7 @@
 //! during a ramp is queued (latest wins) and starts when the ramp ends.
 //! Realtime: `processAt`, `setShape`, `reset` never allocate, lock or make syscalls.
 const std = @import("std");
+const fastm = @import("fastm.zig");
 const core = @import("core");
 const smooth = @import("smooth.zig");
 const sat = @import("sat.zig");
@@ -149,7 +150,7 @@ pub inline fn cutoffPos(y: f64, depth: f64) f64 {
 }
 
 pub inline fn cutoffHz(v: f64) f64 {
-    return cutoff_min_hz * std.math.pow(f64, cutoff_max_hz / cutoff_min_hz, v);
+    return cutoff_min_hz * fastm.pow(f64, cutoff_max_hz / cutoff_min_hz, v);
 }
 
 /// Time-remap lookback in samples for window position p (0..1) and window length `w`.
@@ -187,7 +188,7 @@ pub const phaser_stages = 6;
 
 pub inline fn liquidValue(mode: usize, v: f64) f64 {
     const r = liquid_range[@min(mode, 2)];
-    return r[0] * std.math.pow(f64, r[1] / r[0], v);
+    return r[0] * fastm.pow(f64, r[1] / r[0], v);
 }
 
 /// Pitch module transposition in semitones: y 0.5 = none, 1 = +range, 0 = −range.
@@ -201,17 +202,17 @@ pub inline fn crushBits(a: f64, bits: f64) f64 {
     return 24 - a * (24 - bits);
 }
 pub inline fn crushFactor(a: f64, down: f64) f64 {
-    return std.math.pow(f64, @max(down, 1), a);
+    return fastm.pow(f64, @max(down, 1), a);
 }
 
 pub inline fn quantize(x: f64, bits: f64) f64 {
     if (bits >= 23.99) return x;
-    const q = std.math.pow(f64, 2, bits - 1);
+    const q = fastm.pow(f64, 2, bits - 1);
     return @round(x * q) / q;
 }
 
 inline fn dbLin(db: f64) f64 {
-    return std.math.pow(f64, 10, db / 20);
+    return fastm.pow(f64, 10, db / 20);
 }
 
 /// Song-position noise: uniform −1..1 from the sample index and channel (splitmix64), so a
@@ -813,7 +814,7 @@ pub const Shaper = struct {
         self.pt_n = n + 1;
         const e = @min(1, @abs(st) * 2) * c.p[3];
         if (e <= 0) return in;
-        const ratio = std.math.pow(f64, 2, st / 12);
+        const ratio = fastm.pow(f64, 2, st / 12);
         const grain = std.math.clamp(c.p[2], 20, 100) * 0.001 * self.fs;
         self.pt_phase += (1 - ratio) / grain;
         self.pt_phase -= @floor(self.pt_phase);

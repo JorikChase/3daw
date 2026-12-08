@@ -25,6 +25,7 @@
 //! decay filters are redesigned at most every `redesign_every` samples, so the output depends
 //! only on the per-sample input and parameters: offline == realtime for any block size.
 const std = @import("std");
+const fastm = @import("fastm.zig");
 const core = @import("core");
 const eqm = @import("eq.zig");
 
@@ -173,7 +174,7 @@ pub fn decayEqRatio(p: *const Params, f: f64) f64 {
     if (p.eq_low != 1) db += eqm.rbj(.ls, p.eq_low_hz, ratioDb(p.eq_low), 0.7071, curve_fs).magDb(f, curve_fs);
     if (p.eq_mid != 1) db += eqm.rbj(.bell, p.eq_mid_hz, ratioDb(p.eq_mid), std.math.clamp(p.eq_mid_q, 0.1, 10), curve_fs).magDb(f, curve_fs);
     if (p.eq_high != 1) db += eqm.rbj(.hs, p.eq_high_hz, ratioDb(p.eq_high), 0.7071, curve_fs).magDb(f, curve_fs);
-    return std.math.pow(f64, 10, db / 20);
+    return fastm.pow(f64, 10, db / 20);
 }
 
 /// The room's natural HF decay ratio after Brightness (−1 → ¼ of it … 0 → as voiced … 1 → 1).
@@ -191,14 +192,14 @@ pub fn decayTime(p: *const Params, f: f64) f64 {
     var db: f64 = 20 * std.math.log10(decayEqRatio(p, f));
     db += eqm.rbj(.hs, v.hf_hz, 20 * std.math.log10(brightRatio(v, p.brightness)), 0.6, curve_fs).magDb(f, curve_fs);
     if (v.lf_ratio != 1) db += eqm.rbj(.ls, 150, 20 * std.math.log10(v.lf_ratio), 0.6, curve_fs).magDb(f, curve_fs);
-    return std.math.clamp(base * std.math.pow(f64, 10, db / 20), 0.05, 100);
+    return std.math.clamp(base * fastm.pow(f64, 10, db / 20), 0.05, 100);
 }
 
 /// Mean line length (seconds) for a decay time and style: bigger spaces ring longer.
 pub fn sizeOf(p: *const Params) f64 {
     const v = voiceOf(p.space_s, p.style);
     const t: f64 = std.math.clamp(p.space_s, 0.05, 30);
-    return std.math.clamp(0.045 * std.math.pow(f64, t / 1.0, 0.55) * v.size, min_size_s, max_size_s);
+    return std.math.clamp(0.045 * fastm.pow(f64, t / 1.0, 0.55) * v.size, min_size_s, max_size_s);
 }
 
 /// Post-EQ magnitude (dB) at f, for the UI curve.
@@ -304,10 +305,10 @@ const Geq = struct {
         g.fs = fs;
         const nyq = 0.45 * fs;
         g.fc[0] = 31.25; // low shelf corner
-        for (1..n_bands - 1) |k| g.fc[k] = @min(44.19 * std.math.pow(f64, 2, @as(f64, @floatFromInt(k - 1)) / 2), 0.8 * nyq);
+        for (1..n_bands - 1) |k| g.fc[k] = @min(44.19 * fastm.pow(f64, 2, @as(f64, @floatFromInt(k - 1)) / 2), 0.8 * nyq);
         g.fc[n_bands - 1] = @min(16000, 0.6 * nyq); // high shelf corner
         for (0..n_fit) |j| {
-            const f = @min(31.25 * std.math.pow(f64, 2, @as(f64, @floatFromInt(j)) / 4), 0.95 * nyq);
+            const f = @min(31.25 * fastm.pow(f64, 2, @as(f64, @floatFromInt(j)) / 4), 0.95 * nyq);
             g.fit_hz[j] = f;
             const w = 2 * std.math.pi * f / fs;
             g.trig[j] = .{ @cos(w), @sin(w), @cos(2 * w), @sin(2 * w) };
@@ -729,7 +730,7 @@ pub const Reverb = struct {
             var peak: f64 = -1e9;
             for (0..n_fit) |j| peak = @max(peak, t[j] - resid[j] + loss[j]);
             const total = mean - @max(0, peak - ceiling);
-            lg[i] = std.math.pow(f64, 10, total / 20);
+            lg[i] = fastm.pow(f64, 10, total / 20);
             for (cs, 0..) |c, k| {
                 b0[k][i] = c.b0;
                 b1[k][i] = c.b1;
@@ -791,7 +792,7 @@ pub const Reverb = struct {
         const ch: f64 = std.math.clamp(p.character, 0, 1);
         // Freeze holds the tank exactly: the lines stop moving (a moving read loses HF), so the
         // loop is lossless; the chorus resumes on release.
-        r.mod_depth_target = if (p.freeze) 0 else std.math.pow(f64, ch, 1.6) * max_mod_s * r.fs * @min(v.mod, 1.5);
+        r.mod_depth_target = if (p.freeze) 0 else fastm.pow(f64, ch, 1.6) * max_mod_s * r.fs * @min(v.mod, 1.5);
         const rate_key: f32 = @floatCast(ch * v.mod);
         if (rate_key != r.last_character) {
             r.last_character = rate_key;
@@ -811,7 +812,7 @@ pub const Reverb = struct {
         r.drive = @floatCast(@max(0, th - 0.5) * 2);
         // ER spread follows size and the room; Distance pulls the reflections together
         r.er_scale = (0.35 + 0.65 * r.size_target / 0.045) * v.er_spread * (1 - 0.45 * dist);
-        const er_hz = 16000 * std.math.pow(f64, 3500.0 / 16000.0, dist);
+        const er_hz = 16000 * fastm.pow(f64, 3500.0 / 16000.0, dist);
         r.er_lp_a = @exp(-2 * std.math.pi * @min(er_hz, 0.45 * r.fs) / r.fs);
         // a far source: the tail builds up later
         r.late_onset_target = dist * 0.04 * @min(r.size_target / 0.045, 2.5) * r.fs;
@@ -826,10 +827,10 @@ pub const Reverb = struct {
         r.t_in = if (p.freeze) 0 else 1;
         // the tail's energy grows with the decay time, partly normalised (∝ √T)
         const t1k = decayTime(p, 1000);
-        r.t_late = late_norm * std.math.pow(f64, @max(t1k, 0.1), -0.25) * (0.8 + 0.4 * dist);
+        r.t_late = late_norm * fastm.pow(f64, @max(t1k, 0.1), -0.25) * (0.8 + 0.4 * dist);
         // Distance and Character set the early reflections (Pro-R has no separate ER level)
         r.t_er = 0.9 * v.er * (1.15 - 0.85 * dist) * (0.75 + 0.5 * @min(ch / 0.5, 1));
-        r.t_out = std.math.pow(f64, 10, std.math.clamp(p.output_db, -60, 24) / 20);
+        r.t_out = fastm.pow(f64, 10, std.math.clamp(p.output_db, -60, 24) / 20);
         r.t_pre = std.math.clamp(p.predelay, 0, max_predelay_s * r.fs);
         if (!r.primed) {
             r.size = r.size_target;
@@ -1038,7 +1039,7 @@ pub const Reverb = struct {
             var dg: f64 = 1;
             if (duck_db > 0 and r.env > thr) {
                 const over = 20 * std.math.log10(r.env / thr);
-                dg = std.math.pow(f64, 10, -duck_db * (1 - @exp(-over / 6)) / 20);
+                dg = fastm.pow(f64, 10, -duck_db * (1 - @exp(-over / 6)) / 20);
             }
             r.duck_gain = dg + (if (dg < r.duck_gain) r.env_atk else r.env_rel) * (r.duck_gain - dg);
             if (p.gate) {
@@ -1067,7 +1068,7 @@ pub const Reverb = struct {
 /// Points of the display curves, log-spaced 20 Hz … 20 kHz (the UI's graph mapping).
 pub const view_bins = 96;
 pub fn viewFreq(i: usize) f64 {
-    return 20.0 * std.math.pow(f64, 1000.0, @as(f64, @floatFromInt(i)) / @as(f64, view_bins - 1));
+    return 20.0 * fastm.pow(f64, 1000.0, @as(f64, @floatFromInt(i)) / @as(f64, view_bins - 1));
 }
 
 /// Curves the panel draws: the user's decay-rate EQ (ratio), the effective decay
@@ -1108,15 +1109,15 @@ pub fn analyze(scope: *const Scope, fs: f64, p: *const Params, st: *ViewState) v
     var zr: [view_fft / 2]f32 = undefined;
     var zi: [view_fft / 2]f32 = undefined;
     fft.forward(&x, &xr, &xi, &zr, &zi);
-    const norm = std.math.pow(f64, 4.0 / @as(f64, view_fft), 2);
+    const norm = fastm.pow(f64, 4.0 / @as(f64, view_fft), 2);
     const hz_per_bin = fs / view_fft;
     const elapsed: f64 = if (st.primed) @as(f64, @floatFromInt(pos -% st.pos)) / fs else 0;
     st.pos = pos;
     st.primed = true;
     for (0..view_bins) |b| {
         const f = viewFreq(b);
-        const lo = f / std.math.pow(f64, 1000.0, 0.5 / @as(f64, view_bins - 1));
-        const hi = f * std.math.pow(f64, 1000.0, 0.5 / @as(f64, view_bins - 1));
+        const lo = f / fastm.pow(f64, 1000.0, 0.5 / @as(f64, view_bins - 1));
+        const hi = f * fastm.pow(f64, 1000.0, 0.5 / @as(f64, view_bins - 1));
         var k0: usize = @intFromFloat(@max(1, @floor(lo / hz_per_bin)));
         var k1: usize = @intFromFloat(@max(1, @ceil(hi / hz_per_bin)));
         k0 = @min(k0, view_fft / 2);

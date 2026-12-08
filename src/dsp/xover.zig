@@ -6,6 +6,7 @@
 //!   low  = AP(f2)·LP4(f1)·x,  mid = LP4(f2)·HP4(f1)·x,  high = HP4(f2)·HP4(f1)·x
 //! so low + mid + high = AP(f2)·AP(f1)·x: flat magnitude, zero latency.
 const std = @import("std");
+const fastm = @import("fastm.zig");
 const Svf = @import("delay.zig").Svf;
 const dyn = @import("dyn.zig");
 
@@ -70,7 +71,7 @@ pub const Multiband = struct {
             m.last_lo = xl;
             m.last_hi = xh;
         }
-        const ot = std.math.pow(f64, 10, p.output_db / 20);
+        const ot = fastm.pow(f64, 10, p.output_db / 20);
         if (!m.primed) {
             for (&m.mk, p.bands) |*k, b| k.* = b.makeup_db;
             m.out = ot;
@@ -90,7 +91,7 @@ pub const Multiband = struct {
                 const g = m.comp[b].detect(bp, @floatCast(sl[b]), @floatCast(sr[b]));
                 if (@abs(g) > @abs(deep[b])) deep[b] = g;
                 m.mk[b] = m.a_sm * m.mk[b] + (1 - m.a_sm) * bp.makeup_db;
-                const f = std.math.pow(f64, 10, (g + m.mk[b]) / 20);
+                const f = fastm.pow(f64, 10, (g + m.mk[b]) / 20);
                 wl += sl[b] * f;
                 wr += sr[b] * f;
             }

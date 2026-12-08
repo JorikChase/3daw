@@ -15,6 +15,7 @@
 //!  4. the analyzer rings get the pre and post signal while somebody watches.
 //! The UI reads `dynDb`, `peakTake` and the rings; it writes `solo`.
 const std = @import("std");
+const fastm = @import("dsp").fastm;
 const core = @import("core");
 const dsp = @import("dsp");
 
@@ -70,8 +71,8 @@ pub fn continuous(a: P.EqBand, b: P.EqBand) bool {
 
 pub fn lerpBand(a: P.EqBand, b: P.EqBand, t: f32) P.EqBand {
     var o = b;
-    o.freq_hz = a.freq_hz * std.math.pow(f32, b.freq_hz / a.freq_hz, t);
-    o.q = a.q * std.math.pow(f32, b.q / a.q, t);
+    o.freq_hz = a.freq_hz * fastm.pow(f32, b.freq_hz / a.freq_hz, t);
+    o.q = a.q * fastm.pow(f32, b.q / a.q, t);
     o.gain_db = a.gain_db + (b.gain_db - a.gain_db) * t;
     return o;
 }

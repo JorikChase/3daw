@@ -214,3 +214,58 @@ test "slot publish/acquire/retire" {
     try std.testing.expectEqual(@as(?*u32, &a), s.drainRetired());
     try std.testing.expectEqual(@as(?*u32, null), s.drainRetired());
 }
+
+// ---------------------------------------------------------------- realtime tripwire hook
+
+/// Realtime tripwire (docs/perf/2026-12.md). When the process runs with the `rtcheck` interposer
+/// (`DYLD_INSERT_LIBRARIES=zig-out/lib/librtcheck.dylib`, done by `zig build bench` and
+/// `zig build test-rt`), `tripwire.enter()` / `leave()` mark the calling thread as an audio
+/// thread, and the interposer counts every malloc/free, lock, wait and blocking syscall made on it.
+/// Without the interposer both are a single load and an untaken branch.
+pub const tripwire = struct {
+    pub const Counts = extern struct {
+        alloc: u64 = 0,
+        lock: u64 = 0,
+        wait: u64 = 0,
+        syscall: u64 = 0,
+        /// Name of the first offending function (NUL-terminated).
+        first: [48]u8 = @splat(0),
+    };
+    const SetFn = *const fn (on: bool) callconv(.c) void;
+    const ReadFn = *const fn (out: *Counts) callconv(.c) void;
+
+    var set_fn: ?SetFn = null;
+    var read_fn: ?ReadFn = null;
+    var resolved = std.atomic.Value(bool).init(false);
+
+    /// Look the interposer up (control thread, once). True when it is loaded.
+    pub fn init() bool {
+        if (comptime @import("builtin").target.os.tag != .macos) return false else if (!resolved.load(.acquire)) {
+            const rtld_default: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2)))); // macOS RTLD_DEFAULT
+            set_fn = @ptrCast(@alignCast(std.c.dlsym(rtld_default, "tdaw_rt_set")));
+            read_fn = @ptrCast(@alignCast(std.c.dlsym(rtld_default, "tdaw_rt_read")));
+            resolved.store(true, .release);
+        }
+        return set_fn != null;
+    }
+
+    pub inline fn enter() void {
+        if (set_fn) |f| f(true);
+    }
+
+    pub inline fn leave() void {
+        if (set_fn) |f| f(false);
+    }
+
+    /// Violations so far (all threads), or null without the interposer.
+    pub fn read() ?Counts {
+        const f = read_fn orelse return null;
+        var c: Counts = .{};
+        f(&c);
+        return c;
+    }
+
+    pub fn total(c: Counts) u64 {
+        return c.alloc + c.lock + c.wait + c.syscall;
+    }
+};
