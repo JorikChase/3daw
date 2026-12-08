@@ -401,6 +401,7 @@ fn loadSizes(v: *View, w: *Ws) void {
     if (w.sizes.pr_ppq > 0) v.pr.ppq = w.sizes.pr_ppq;
     v.bottom = w.sizes.bottom;
     v.ws.last_bottom = v.bottom;
+    v.fitSizes();
 }
 
 /// First time a preset's tab shows: its sizes (detail height, track height …) become the view's.
@@ -717,6 +718,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.detail = nil;
     v.ws.arr = nil;
     v.ws.bar = nil;
+    v.fitSizes(); // saved in another window size (polish pass)
     sync(v);
     return true;
 }

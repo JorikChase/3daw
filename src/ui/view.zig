@@ -763,9 +763,22 @@ pub const View = struct {
     }
 
     pub fn resize(v: *View, w: f32, h: f32, scale: f32) void {
+        const shrank = h < v.h;
         v.w = w;
         v.h = h;
         v.scale = scale;
+        if (shrank) v.fitSizes();
+    }
+
+    /// Bottom-area heights that came from elsewhere (a workspace restored from workspaces.zon,
+    /// a tab switch, a taller window) are fitted to this window: the main area keeps at least
+    /// 120 pt or 22 % of the height. A live drag may still go up to the ruler (M5). Polish
+    /// pass: a 570 pt device area saved in a tall window left 29 pt of arrangement at 640.
+    pub fn fitSizes(v: *View) void {
+        const most = @max(Layout.panel_title_h, v.h - Layout.top_h - Layout.ruler_h - @max(120, @round(v.h * 0.22)));
+        for (&v.bottom_h) |*b| if (b.*) |x| if (x > most) {
+            b.* = most;
+        };
     }
 
     /// Queue an input event (OS or MCP). File-drop paths are copied.
