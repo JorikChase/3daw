@@ -543,6 +543,9 @@ pub const Graph = struct {
     dropped_devices: u32 = 0,
     missing_media: u32 = 0,
     beats_per_bar: u8 = 4,
+    /// Perf pass: content keys that have clip gain points (sorted; compile-time only). Clips
+    /// without one skip `contentGainPoints`, whose home-track search scans every clip.
+    env_keys: []const core.Id = &.{},
     /// Shaper boxes this graph references (released in `destroy`).
     boxes: []const *ShaperBox = &.{},
     plugin_boxes: []const *PluginBox = &.{},
@@ -738,7 +741,13 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
 
 /// A54: a clip's gain breakpoints (source frames) as timeline samples, through the clip's warp
 /// map when warped (≥ 2 usable markers) else at the media's own speed.
-fn compileEnv(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, c: *const core.Clip, b: *const io.media.Buffer, start: i64, sr: f64) ![]const EnvPt {
+fn compileEnv(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, c: *const core.Clip, b: *const io.media.Buffer, start: i64, sr: f64, env_keys: []const core.Id) ![]const EnvPt {
+    const key = core.project.contentKey(c.link, c.id);
+    if (std.sort.binarySearch(core.Id, env_keys, key, struct {
+        fn order(k: core.Id, x: core.Id) std.math.Order {
+            return std.math.order(k, x);
+        }
+    }.order) == null) return &.{};
     const pts = try core.project.contentGainPoints(gpa, p, c);
     defer gpa.free(pts);
     if (pts.len == 0) return &.{};
@@ -806,7 +815,7 @@ fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: 
             if (w.src == null) g.warp_natural += 1;
         } else g.warp_fallbacks += 1;
     }
-    const env = try compileEnv(gpa, a, p, &c, b, start, sample_rate);
+    const env = try compileEnv(gpa, a, p, &c, b, start, sample_rate, g.env_keys);
     return .{
         .env = env,
         .warp = warp,
@@ -833,6 +842,12 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     g.* = .{ .arena = .init(gpa), .sample_rate = sample_rate, .bpm = p.tempo_bpm, .revision = p.revision, .tracks = &.{}, .beats_per_bar = p.beats_per_bar };
     errdefer g.destroy(gpa);
     const a = g.arena.allocator();
+    {
+        var keys: std.ArrayList(core.Id) = .empty;
+        for (p.tracks.items) |t| for (t.gain_points.items) |gp| try keys.append(a, gp.clip);
+        std.mem.sort(core.Id, keys.items, {}, std.sort.asc(core.Id));
+        g.env_keys = keys.items;
+    }
     slots.shapers.compiles += 1;
     var boxes: std.ArrayList(*ShaperBox) = .empty;
     var pboxes: std.ArrayList(*PluginBox) = .empty;
