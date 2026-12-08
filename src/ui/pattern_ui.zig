@@ -254,7 +254,9 @@ pub fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) vo
 
 // ------------------------------------------------------------------ MCP tree
 
-pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, ed: at.Editor, area_id: []const u8) !void {
+/// `body`: the area below its header (the editor's own node gets these bounds; polish-2: it was
+/// listed visible with size 0).
+pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, ed: at.Editor, area_id: []const u8, body: Rect) !void {
     const put = View.put;
     const F = std.fmt.bufPrint;
     const p = v.project orelse return;
@@ -264,7 +266,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         .step_seq => {
             const c = currentClip(v, p);
             const g = if (c) |cc| grid(p, cc) else null;
-            try put(w, first, filter, .{ .id = "step_seq", .parent = area_id, .role = "grid", .name = "Step sequencer", .rect = .{}, .visible = true, .value = try F(&vb, "{{\"clip\":{d},\"rows\":{d},\"steps\":{d}}}", .{ c orelse 0, if (g) |gg| gg.n_rows else 0, if (g) |gg| gg.steps else 0 }) });
+            try put(w, first, filter, .{ .id = "step_seq", .parent = area_id, .role = "grid", .name = "Step sequencer", .rect = body, .visible = body.w > 0 and body.h > 0, .value = try F(&vb, "{{\"clip\":{d},\"rows\":{d},\"steps\":{d}}}", .{ c orelse 0, if (g) |gg| gg.n_rows else 0, if (g) |gg| gg.steps else 0 }) });
             const gg = g orelse return;
             for (gg.rows[0..gg.n_rows], 0..) |key, row| for (0..gg.steps) |s| {
                 const n = v.findNode(.{ .step_cell = cellId(row, s) }) orelse continue;

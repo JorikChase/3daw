@@ -824,8 +824,8 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         try put(w, first, filter, .{ .id = try F(&idb, "{s}.editor", .{area_id}), .parent = area_id, .role = "button", .name = ed.label(), .rect = .{ .x = r.x + 12, .y = r.y + 3, .w = 80, .h = 16 }, .visible = true, .value = "", .actions = "[\"click\"]" });
     }
     switch (ed) {
-        .step_seq, .patterns => try @import("pattern_ui.zig").writeTree(v, w, first, filter, ed, area_id),
-        .edit_tools, .clip_list, .time_ruler => try @import("edit_ui.zig").writeTree(v, w, first, filter, ed, area_id),
+        .step_seq, .patterns => try @import("pattern_ui.zig").writeTree(v, w, first, filter, ed, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
+        .edit_tools, .clip_list, .time_ruler => try @import("edit_ui.zig").writeTree(v, w, first, filter, ed, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
         .browser => {
             const b = &v.ws.browser;
             const body = Rect{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) };

@@ -221,6 +221,32 @@ pub fn initDefault(v: *View) void {
 pub fn cur(v: *const View) *Ws {
     return v.ws.list.items[v.ws.active];
 }
+
+/// Floating areas a preset sized for its reference window keep that size in a smaller one: at
+/// 1024x640 Patterns + Playlist's channel rack (680x290 for 1440x900) covered two thirds of the
+/// window (polish-2). A float larger than its preset size scaled to this window is shrunk to it
+/// (not below 200x120) and kept on screen. Idempotent; runs with `View.fitSizes`.
+pub fn fitFloats(v: *View) void {
+    if (v.ws.list.items.len == 0) return;
+    const w = cur(v);
+    const ref = w.base.reference_window;
+    const sx = @min(1, v.w / @max(1, ref[0]));
+    const sy = @min(1, v.h / @max(1, ref[1]));
+    const t = &w.tree;
+    for (t.floats[0..t.n_floats]) |*f| {
+        if (f.detached) continue;
+        var bw = f.rect.w;
+        var bh = f.rect.h;
+        for (w.base.floating) |bf| if (std.mem.eql(u8, bf.node.id, t.nodes[f.node].name.slice())) {
+            bw = bf.rect[2];
+            bh = bf.rect[3];
+        };
+        f.rect.w = @min(f.rect.w, @max(200, @round(bw * sx)));
+        f.rect.h = @min(f.rect.h, @max(120, @round(bh * sy)));
+        f.rect.x = std.math.clamp(f.rect.x, 0, @max(0, v.w - f.rect.w));
+        f.rect.y = std.math.clamp(f.rect.y, 0, @max(0, v.h - f.rect.h));
+    }
+}
 pub fn tree(v: *const View) *at.Tree {
     return &cur(v).tree;
 }

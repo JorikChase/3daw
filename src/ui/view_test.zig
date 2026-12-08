@@ -3004,3 +3004,23 @@ test "polish: a device-area height saved in a tall window is fitted to a smaller
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(f32, 0), f.v.layout().arr.h);
 }
+
+test "polish-2: the tree stays valid JSON with analysis devices reading silence (no inf/NaN)" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = f.p.tracks.items[0].id;
+    var views: [5]T.AnalysisView = undefined;
+    for ([_]core.project.DeviceKind{ .scope, .correlation, .spectrum, .loudness, .width }, 0..) |k, i| {
+        const id = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = k } })).created;
+        views[i] = .{ .dev = id, .live = true, .corr = std.math.nan(f32), .width = std.math.nan(f32), .balance = std.math.nan(f32), .range = -std.math.inf(f32), .spec_db = @splat(-std.math.inf(f32)), .band_width = @splat(std.math.nan(f32)) };
+    }
+    f.v.sel_track = tr;
+    gpa.free(try f.frame(.{ .analysis = &views }));
+    gpa.free(try f.frame(.{ .analysis = &views }));
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, aw.written(), .{});
+    defer parsed.deinit();
+}

@@ -1130,6 +1130,22 @@ test "polish: shipped Alien Studio moods keep text.primary readable on their gla
     }
 }
 
+test "polish-2: 3die Paper Data: tool colours read on its white wells, clip titles on pale clips" {
+    var s = Store.init(std.testing.allocator, "design/tokens.json", "design/themes");
+    const t = s.load("3die-paper") catch |e| {
+        if (e == error.ThemeNotFound) return error.SkipZigTest;
+        return e;
+    };
+    for (0..s.warnings.n) |i| try std.testing.expect(!std.mem.startsWith(u8, s.warnings.get(i), "tool "));
+    const skin = @import("skin.zig");
+    const l = &t.look;
+    for (t.clip_colors) |col| {
+        const fill = tk.mix(col, l.display_well, 1 - l.clip_tint);
+        const under = tk.mix(fill, col, 40.0 / 255.0);
+        try std.testing.expect(contrast(skin.legibleAt(&t, col, under, 4.5), under) >= 4.5);
+    }
+}
+
 test "polish: the theme list skips JSON files that are not themes" {
     var s = Store.init(std.testing.allocator, "design/tokens.json", "design/themes");
     var buf: [64]Store.Entry = undefined;

@@ -268,8 +268,8 @@ test "Edit + Mix: clip gain line — drag sets clip gain, Cmd-click adds a break
     try f.v.inject(.{ .pointer_down = .{ .x = 0, .y = 0 } }); // (reset click count)
     try f.v.inject(.{ .pointer_up = .{ .x = 0, .y = 0 } });
     const h = f.v.findNode(.{ .gain_point = gp }).?;
-    try f.v.inject(.{ .pointer_down = .{ .x = h.rect.x + 4, .y = h.rect.y + 4, .clicks = 2 } });
-    try f.v.inject(.{ .pointer_up = .{ .x = h.rect.x + 4, .y = h.rect.y + 4 } });
+    try f.v.inject(.{ .pointer_down = .{ .x = h.rect.x + h.rect.w / 2, .y = h.rect.y + h.rect.h / 2, .clicks = 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = h.rect.x + h.rect.w / 2, .y = h.rect.y + h.rect.h / 2 } });
     try f.frame();
     try testing.expectEqual(@as(usize, 0), f.p.tracks.items[0].gain_points.items.len);
 }
@@ -345,4 +345,38 @@ test "workspace tabs that do not fit sit behind a +N chip; its menu switches tab
     f.v.resize(2400, 1000, 2);
     try f.frame();
     try testing.expectEqual(@as(usize, 0), av.shownTabs(&f.v, &shown));
+}
+
+test "polish-2: the device panel stays inside its area on a narrow window" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try f.open("arrange_session");
+    f.v.resize(1024, 640, 2);
+    for ([_]core.project.DeviceKind{ .eq, .compressor, .limiter, .multiband, .delay, .saturator, .reverb, .tune, .shaper }) |kd|
+        _ = try f.p.apply(testing.allocator, .{ .add_device = .{ .track = f.p.tracks.items[0].id, .kind = kd } });
+    f.v.sel_track = f.p.tracks.items[0].id;
+    try f.frame();
+    const L = f.v.layout();
+    // with many device tabs the panel's kit box stays inside its area (it grew past it)
+    for (f.v.lk.elems.items) |*el| if (el.o.tag) |tg| if (tg == .device_panel) {
+        try testing.expect(el.x + el.w <= L.panel.x + L.panel.w + 0.01);
+    };
+}
+
+test "polish-2: a preset's floating area fits a smaller window" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try f.open("patterns_playlist");
+    f.v.resize(1024, 640, 2);
+    try f.frame();
+    const t = av.tree(&f.v);
+    var seen = false;
+    for (t.floats[0..t.n_floats]) |fl| {
+        if (fl.detached) continue;
+        seen = true;
+        try testing.expect(fl.rect.w <= 1024 * 0.75 and fl.rect.h <= 640 * 0.75);
+        try testing.expect(fl.rect.x >= 0 and fl.rect.x + fl.rect.w <= 1024 + 0.01);
+        try testing.expect(fl.rect.y >= 0 and fl.rect.y + fl.rect.h <= 640 + 0.01);
+    }
+    try testing.expect(seen);
 }

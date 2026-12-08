@@ -509,8 +509,16 @@ pub fn itemRect(v: *const View, d: u8, idx: usize) Rect {
 
 /// Radial: the centre, kept inside the window so the whole ring is reachable.
 pub fn centre(v: *const View) [2]f32 {
-    const mx = ring_r + 80;
-    const my = ring_r + 30;
+    // the margin is the ring plus its widest pill: side pills grow outwards from the ring, so a
+    // fixed ring + 80 let a long label ("Add MIDI track") run past the window edge (polish-2)
+    const s = &v.ctx;
+    var buf: [max_items]u8 = undefined;
+    const kids = children(s, currentParent(s), &buf);
+    var wmax: f32 = 0;
+    for (kids) |k| wmax = @max(wmax, @round(v.emitter(&.{}).measure(.xs_medium, s.items[k].text())) + 38);
+    const r: f32 = if (kids.len > 6) ring_r + 16 else ring_r;
+    const mx = @max(ring_r + 80, r - 12 + wmax + 6);
+    const my = @max(ring_r + 30, r + pill_h / 2 + 6);
     return .{ std.math.clamp(v.ctx.x, mx, @max(mx, v.w - mx)), std.math.clamp(v.ctx.y, my, @max(my, v.h - my)) };
 }
 

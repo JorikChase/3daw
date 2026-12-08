@@ -162,10 +162,15 @@ pub fn trackColor(t: *const Tokens, rgb24: u32) Rgba {
 /// `fg` as text on `bg`: mixed toward the theme's text colour until it reaches 3:1 (light themes
 /// such as 3die Paper Data use pale clip colours that vanish on paper).
 pub fn legible(t: *const Tokens, fg: Rgba, bg: Rgba) Rgba {
+    return legibleAt(t, fg, bg, 3);
+}
+
+/// `fg` moved toward text.primary until it reaches `min`:1 on `bg` (4.5 for small text).
+pub fn legibleAt(t: *const Tokens, fg: Rgba, bg: Rgba, min: f32) Rgba {
     const th = @import("theme.zig");
     var c = fg;
-    var k: f32 = 0.25;
-    while (th.contrast(c, bg) < 3 and k <= 1) : (k += 0.25) c = tk.mix(fg, t.text_primary, k);
+    var k: f32 = 0.125;
+    while (th.contrast(c, bg) < min and k <= 1) : (k += 0.125) c = tk.mix(fg, t.text_primary, k);
     return c;
 }
 
