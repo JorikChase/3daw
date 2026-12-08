@@ -194,6 +194,26 @@ test "D80: Arrange + Session moves Live's Shift+Space continue-play to Opt+Space
     try testing.expect(play);
 }
 
+test "polish-2: a radial menu opened at a window edge keeps every pill inside the window" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    cm.setStyle(&f.v, .radial);
+    try f.frame();
+    const L = f.v.layout();
+    const y = L.arr.y + L.arr.h - 40;
+    for ([_][2]f32{ .{ L.lanes.x + L.lanes.w - 20, y }, .{ L.lanes.x + 300, y }, .{ L.lanes.x + L.lanes.w - 20, L.arr.y + 30 } }) |pt| {
+        try f.rightClick(pt[0], pt[1]);
+        try testing.expect(f.v.ctx.open);
+        var buf: [cm.max_items]u8 = undefined;
+        const kids = cm.children(&f.v.ctx, cm.currentParent(&f.v.ctx), &buf);
+        for (kids, 0..) |k, j| {
+            const r = cm.pillRect(&f.v, f.v.ctx.items[k].text(), j, kids.len);
+            try testing.expect(r.x >= 0 and r.x + r.w <= f.v.w and r.y >= 0 and r.y + r.h <= f.v.h);
+        }
+        try f.key(.escape, .{});
+    }
+}
+
 // ------------------------------------------------------------------ D81 list
 
 test "D81: right-click on an empty lane opens the arrangement menu; on a clip it does not" {
