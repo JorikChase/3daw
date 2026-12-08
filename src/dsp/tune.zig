@@ -1069,3 +1069,22 @@ test "bench: PSOLA vs stretch.Pv re-pitch (opt-in, TDAW_BENCH=1)" {
         std.debug.print("[cmp] stretch.Pv n={d}: lookahead {d:.0} smp ({d:.1} ms), CPU {d:.2} % (mono, 10 s in {d:.1} ms), oracle-ratio sine error {d:.3} c, +3 st vowel centroid moves {d:.0} c\n", .{ n, look, look / fs * 1000, ns / 1e9 / 10 * 100, ns / 1e6, err, cshift });
     }
 }
+
+test "cpu: Tune per voice in Live and Mix (printed; 10 s mono, 128-sample blocks)" {
+    const fs = 48_000.0;
+    const s = try singer.synth(&singer.phrase, .{ .seed = 11 });
+    const n: usize = 480_000;
+    const x = try testing.allocator.alloc(f32, n);
+    defer testing.allocator.free(x);
+    for (x, 0..) |*v, i| v.* = s.x[i % s.x.len];
+    for ([_]Mode{ .live, .mix }) |mode| {
+        const z = try newTune(fs);
+        defer testing.allocator.destroy(z);
+        const y = try testing.allocator.dupe(f32, x);
+        defer testing.allocator.free(y);
+        const t0 = std.Io.Clock.awake.now(testing.io);
+        runBlocks(z, .{ .mode = mode, .scale = .minor, .key = 9 }, y, 128);
+        const ns: f64 = @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(testing.io)).nanoseconds);
+        std.debug.print("[tune cpu] {s}: {d:.2} % of one core per mono voice (latency {d} smp)\n", .{ @tagName(mode), ns / 1e9 / 10 * 100, z.latency() });
+    }
+}

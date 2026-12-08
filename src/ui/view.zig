@@ -660,6 +660,7 @@ pub const View = struct {
     tune_sel: ?Id = null,
     /// True while `devices_ui.emitTool` lays out a device in a D67 tool area.
     tool_emit: bool = false,
+    tune_preset_n: u64 = 0,
     eq_states: std.AutoHashMapUnmanaged(Id, *eq.State) = .empty,
 
     // viewport (points) and scroll/zoom

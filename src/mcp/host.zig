@@ -213,6 +213,8 @@ pub const TuneRequest = union(enum) {
     forget: struct { device: core.Id },
     /// The analysed pitch curve of a clip (run analyse first): frames, MIDI pitch, confidence.
     curve: struct { device: core.Id, clip: core.Id, max_points: u32 = 400 },
+    /// Apply a factory preset (core.fx.tune_presets) by name.
+    preset: struct { device: core.Id, name: []const u8 },
 };
 
 pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8 };

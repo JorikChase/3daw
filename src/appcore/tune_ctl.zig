@@ -98,7 +98,7 @@ pub fn analyse(c: *TuneCtl, p: *const P.Project, store: *const io_mod.MediaStore
         try c.put(.{ .dev = dev, .clip = cl.id }, pts, au.rate);
         const notes = try dsp.segment.segment(c.gpa, fr, au.rate, .{});
         defer c.gpa.free(notes);
-        try ctx.apply(.{ .clear_tune_notes = .{ .device = dev, .clip = cl.id } });
+        _ = try ctx.apply(.{ .clear_tune_notes = .{ .device = dev, .clip = cl.id } });
         for (notes) |n| {
             _ = try ctx.apply(.{ .add_tune_note = .{
                 .device = dev,

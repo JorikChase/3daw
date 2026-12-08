@@ -42,6 +42,7 @@ pub const ThemeRequest = host.ThemeRequest;
 pub const AreaRequest = host.AreaRequest;
 pub const RecordMode = host.RecordMode;
 pub const EqRequest = host.EqRequest;
+pub const TuneRequest = host.TuneRequest;
 pub const DragResult = host.DragResult;
 
 pub const Server = server.Server;

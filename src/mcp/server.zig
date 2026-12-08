@@ -317,6 +317,11 @@ const hand_tools = [_]Hand{
             return .{ .tune = .{ .curve = a } };
         }
     }.f),
+    hand("tune_preset", "Tune preset", "Apply a Tune factory preset by name (one undo step): Hard tune, Natural, Gentle, Robot, Vibrato voice, Chipmunk. Key, scale, mode and the voicing curve stay.", @FieldType(hostmod.TuneRequest, "preset"), .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .tune = .{ .preset = a } };
+        }
+    }.f),
     hand("automation_record", "Automation record", "Arm/disarm automation recording: while playing, knob/fader drags (and plugin editor touches) write points into the parameter's automation lane, ≤ 1 point per 10 ms, one undo step per gesture. touch = only while touching; latch = keeps writing the last value until stop.", struct {
         on: bool,
         mode: hostmod.RecordMode = .touch,

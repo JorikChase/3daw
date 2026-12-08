@@ -1031,6 +1031,14 @@ pub const App = struct {
                 try app.core.tuneForget(x.device);
                 try s.write(.{ .ok = true });
             },
+            .preset => |x| {
+                const pr = core.fx.tunePreset(x.name) orelse return error.UnknownPreset;
+                const loc = app.project.findDevice(x.device) orelse return error.NotFound;
+                if (app.project.tracks.items[loc.track].devices.items[loc.device].kind != .tune) return error.BadValue;
+                const group = 0x5450_5245_0000_0000 | @as(u64, @intFromPtr(pr)) & 0xffff_ffff; // "TPRE"
+                for (pr.set) |kv| _ = try app.core.applyGrouped(.{ .set_fx_param = .{ .device = x.device, .param = kv[0], .value = kv[1] } }, group, false);
+                try s.write(.{ .ok = true, .preset = pr.name });
+            },
             .curve => |x| {
                 const pts = app.core.tunec.curve(x.device, x.clip) orelse return error.NotAnalysed;
                 const step = @max(1, pts.len / @max(1, x.max_points));

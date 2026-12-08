@@ -233,14 +233,27 @@ pub fn graph(v: *View, p: *const core.Project, tr: *const core.Track, dev: *cons
         const lat_ms: f64 = if (live) 12 else @as(f64, @floatFromInt(dspLatencyMix(p.sample_rate))) / p.sample_rate * 1000;
         k.text(k.fmt("{s} · {s} detector · {d:.0} ms", .{ core.fx.tune_mode_names[mode], if (live) "Live" else "Mix", lat_ms }), .{ .face = .micro, .color = t.text_secondary });
         const learned = dev.fx[F.cal_learned] >= 0.5;
-        k.text(if (learned) "voicing: learned for this singer" else "voicing: default", .{ .face = .micro, .color = if (learned) neon else t.text_dim });
+        const narrow = w < 640;
+        if (!narrow) k.text(if (learned) "voicing: learned for this singer" else "voicing: default", .{ .face = .micro, .color = if (learned) neon else t.text_dim });
         k.leaf(.{ .w = .grow });
-        if (clip) |c| k.text(k.fmt("{s}", .{if (c.name.slice().len > 0) c.name.slice() else "clip"}), .{ .face = .micro, .color = t.text_dim });
+        if (clip != null and !narrow) if (clip) |c| k.text(k.fmt("{s}", .{if (c.name.slice().len > 0) c.name.slice() else "clip"}), .{ .face = .micro, .color = t.text_dim });
         const btns = [_]struct { op: u8, label: []const u8, id: []const u8 }{
             .{ .op = 0, .label = "Analyse", .id = "analyse" },
-            .{ .op = 1, .label = "Learn voicing", .id = "learn" },
-            .{ .op = 2, .label = "Default voicing", .id = "forget" },
+            .{ .op = 1, .label = if (narrow) "Learn" else "Learn voicing", .id = "learn" },
+            .{ .op = 2, .label = if (narrow) "Default" else "Default voicing", .id = "forget" },
         };
+        // factory presets (one undo step each)
+        if (!narrow) for (core.fx.tune_presets, 0..) |pr, pi| wg.button(k, t, LK.Opts{
+            .id = k.fmt("{s}.tune.preset.{d}", .{ did, pi }),
+            .tag = .{ .tune_btn = .{ .dev = dev.id, .op = @intCast(10 + pi) } },
+            .role = "button",
+            .name = pr.name,
+            .actions = "[\"click\"]",
+            .w = .fixed,
+            .wv = @as(f32, @floatFromInt(pr.name.len)) * 6 + 14,
+            .h = .fixed,
+            .hv = 16,
+        }, pr.name, false, neon);
         for (btns) |b| wg.button(k, t, LK.Opts{
             .id = k.fmt("{s}.tune.{s}", .{ did, b.id }),
             .tag = .{ .tune_btn = .{ .dev = dev.id, .op = b.op } },
@@ -248,7 +261,7 @@ pub fn graph(v: *View, p: *const core.Project, tr: *const core.Track, dev: *cons
             .name = b.label,
             .actions = "[\"click\"]",
             .w = .fixed,
-            .wv = if (b.op == 0) 64 else 100,
+            .wv = if (b.op == 0) 64 else if (narrow) 56 else 100,
             .h = .fixed,
             .hv = 16,
         }, b.label, b.op == 1 and learned, neon);
@@ -471,11 +484,21 @@ fn liveGeo(v: *const View, dev: Id) ?Geo {
 
 pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, y: f32, mods: anytype, clicks: u32) void {
     switch (target) {
-        .tune_btn => |b| v.req(switch (b.op) {
-            0 => .{ .tune_analyse = .{ .device = b.dev } },
-            1 => .{ .tune_learn = .{ .device = b.dev } },
-            else => .{ .tune_forget = .{ .device = b.dev } },
-        }),
+        .tune_btn => |b| {
+            if (b.op >= 10) {
+                const pi = b.op - 10;
+                if (pi >= core.fx.tune_presets.len) return;
+                const key = v.dragKey(43, b.dev ^ (@as(u64, pi) << 40) ^ v.tune_preset_n);
+                v.tune_preset_n +%= 1;
+                for (core.fx.tune_presets[pi].set) |kv| v.edit(.{ .set_fx_param = .{ .device = b.dev, .param = kv[0], .value = kv[1] } }, key);
+                return;
+            }
+            v.req(switch (b.op) {
+                0 => .{ .tune_analyse = .{ .device = b.dev } },
+                1 => .{ .tune_learn = .{ .device = b.dev } },
+                else => .{ .tune_forget = .{ .device = b.dev } },
+            });
+        },
         .tune_note => |tn| {
             const n = noteOf(p, tn.note) orelse return;
             const g = liveGeo(v, tn.dev) orelse return;
