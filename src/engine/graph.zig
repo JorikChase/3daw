@@ -373,6 +373,17 @@ pub const Track = struct {
     /// Linear L/R gain = fader × pan law × audible (mute/solo resolved).
     gain: [2]f32,
     clips: []const Clip,
+    /// Latency (samples behind song time) of the signal at the chain input (`in_align`: a bus
+    /// track's summed input; 0 for a normal track) and after the chain + its compensation delay
+    /// (`out_align`: at the fader, = its destination's input latency). Automation is evaluated
+    /// that much earlier so it lands on the audio it belongs to; export taps are shifted by it.
+    in_align: u32 = 0,
+    out_align: u32 = 0,
+    /// Freeze: the frozen audio plays this late (the chain latency it replaces).
+    frozen_delay: u32 = 0,
+    /// Freeze (docs/export.md): this rendered audio plays instead of the clips, session clips,
+    /// notes, lanes and device chain (devices stay compiled, so plug-ins stay loaded).
+    frozen: ?Clip = null,
     eqs: []const Eq,
     armed: bool,
     input: u8,
@@ -943,6 +954,14 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             if (c.lane != core.project.none) continue; // D69: alternate playlists don't play
             if (try compileAudioClip(g, gpa, a, p, t, c, store, sample_rate, sc, slots, true)) |cc| try clips.append(a, cc);
         }
+        // freeze: the rendered audio as one clip from `freeze.start`
+        var frozen: ?Clip = null;
+        if (t.freeze.media != 0 and t.role == .normal) if (p.findMedia(t.freeze.media)) |m| {
+            const secs = @as(f64, @floatFromInt(m.frames)) / m.sample_rate;
+            const len = core.time.sampleToTick(secs * sample_rate, p.tempo_bpm, sample_rate) + 1; // + 1: never short of the last frame
+            var z: core.Clip = .{ .id = t.id ^ (@as(core.Id, 0xF2) << 56), .media = t.freeze.media, .start = t.freeze.start, .length = len };
+            frozen = try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, false);
+        };
         // D75: session clips (lane = a scene), looped from their own first sample
         var sess: std.ArrayList(SClip) = .empty;
         const slot_ix = try a.alloc(i16, p.scenes.items.len);
@@ -1064,6 +1083,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .slot = slot_of[ti].?,
             .gain = .{ gl, gr },
             .clips = clips.items,
+            .frozen = frozen,
             .eqs = eqs.items,
             .armed = t.arm and t.kind == .audio, // M4: armed MIDI tracks record notes, not audio
             .input = t.input,
@@ -1113,7 +1133,11 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     for (g.order) |oi| {
         const gt = &tracks[oi];
         // plugins and M5 FX in chain order, with sidechain alignment (`fx.chainLatency`)
+        // a frozen track keeps its chain's latency: its audio (which starts that much early,
+        // export.zig `Stem.lead`) is played that much late, so sends, keys, compensation and the
+        // graph latency stay exactly as unfrozen
         const l = fx.chainLatency(gt, if (gt.bus) |b| in_lat[b] else 0, out_lat, p);
+        if (gt.frozen != null) gt.frozen_delay = l;
         out_lat[oi] = l;
         if (gt.dest) |d| in_lat[d] = @max(in_lat[d], l) else master_lat = @max(master_lat, l);
         for (gt.sends) |sd| in_lat[sd.bus] = @max(in_lat[sd.bus], l);
@@ -1134,6 +1158,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     for (tracks, 0..) |*gt, i| {
         const want = if (gt.dest) |d| in_lat[d] else master_lat;
         gt.pdc = want - out_lat[i];
+        gt.out_align = want;
+        gt.in_align = if (gt.bus) |b| in_lat[b] else 0;
         gt.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id, gt.pdc);
         // M5 FX: sidechain alignment delays (chain input, and each early key)
         gt.pre_delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, 0xFE) << 56), gt.pre);

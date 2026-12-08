@@ -67,6 +67,9 @@ pub const Config = struct {
     buffer_frames: u32 = 128,
     /// The device IO thread's workgroup (`kAudioDevicePropertyIOThreadOSWorkgroup`), or null.
     workgroup: ?*anyopaque = null,
+    /// Time-constraint (realtime) policy for the workers. Off for offline renders (export.zig):
+    /// they must never compete with the device's realtime threads.
+    realtime: bool = true,
 };
 
 pub const Stats = struct {
@@ -275,7 +278,7 @@ const ParImpl = struct {
         const wait_ns: u64 = @intFromFloat(@as(f64, @floatFromInt(waited)) * p.ticks_ns);
         const seg_ns: u64 = @intFromFloat(@as(f64, @floatFromInt(n)) / p.cfg.sample_rate * 1e9);
         if (wait_ns > p.st_max_wait.load(.monotonic)) p.st_max_wait.store(wait_ns, .monotonic);
-        if (wait_ns * 4 > seg_ns) {
+        if (p.cfg.realtime and wait_ns * 4 > seg_ns) { // offline renders have no deadline
             p.strikes += 1;
             if (p.strikes >= 3) {
                 p.strikes = 0;
@@ -341,7 +344,7 @@ const ParImpl = struct {
 
 fn workerMain(w: *Worker) void {
     const p = w.par;
-    if (supported) {
+    if (supported and p.cfg.realtime) {
         // realtime policy (period = buffer), then the device workgroup (realtime threads only)
         const period_ns = @as(f64, @floatFromInt(p.cfg.buffer_frames)) / p.cfg.sample_rate * 1e9;
         const per: u32 = @intFromFloat(period_ns / p.ticks_ns);

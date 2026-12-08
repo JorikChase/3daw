@@ -24,6 +24,9 @@ pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "sha
 /// Variant tag -> tool name where the noun rule reads badly (every lane is a shaper lane).
 const name_overrides = .{
     .{ "add_shaper_lane", "lane_add" },
+    // docs/export.md: the low-level command (the media is rendered first); `bounce_in_place`
+    // is the tool that renders and applies it
+    .{ "apply_bounce", "bounce_apply" },
     // M4 mixer
     .{ "set_send", "send_set" },
     .{ "remove_send", "send_remove" },
@@ -796,6 +799,11 @@ test "M2 command tool names" {
         .{ "set_fx_param", "fx_set_param" },
         .{ "set_sidechain", "fx_set_sidechain" },
         .{ "add_goodizer", "goodizer_add" },
+        // freeze / bounce (docs/export.md)
+        .{ "set_track_freeze", "track_set_freeze" },
+        .{ "unfreeze_track", "track_unfreeze" },
+        .{ "flatten_track", "track_flatten" },
+        .{ "apply_bounce", "bounce_apply" },
     };
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones

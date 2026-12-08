@@ -6,6 +6,7 @@
 //! "tempo 128". Everything else is a fixed list filtered by the words typed.
 const std = @import("std");
 const core = @import("core");
+const mcp = @import("mcp");
 const ui = @import("ui");
 const App = @import("app.zig").App;
 const SoundCtl = @import("sounds_ctl.zig").SoundCtl;
@@ -80,6 +81,15 @@ pub const Action = enum(u32) {
     toggle_take_lanes,
     new_playlist,
     duplicate_playlist,
+    // ---- docs/export.md: rendering workflows
+    export_mixdown,
+    export_stems,
+    freeze_track,
+    unfreeze_track,
+    flatten_track,
+    bounce_track,
+    bounce_clip,
+    cancel_job,
 
     pub fn title(a: Action) []const u8 {
         return switch (a) {
@@ -98,6 +108,14 @@ pub const Action = enum(u32) {
             .save => "Save project",
             .new_project => "New project",
             .render => "Render song to render.wav",
+            .export_mixdown => "Export mixdown",
+            .export_stems => "Export stems",
+            .freeze_track => "Freeze selected track",
+            .unfreeze_track => "Unfreeze selected track",
+            .flatten_track => "Flatten selected track (frozen audio for good)",
+            .bounce_track => "Bounce selected track in place",
+            .bounce_clip => "Bounce selected clip in place",
+            .cancel_job => "Cancel the running render / export",
             .reveal_logs => "Reveal logs in Finder",
             .auto_record => "Automation record on/off",
             .open_path => "Open project",
@@ -164,6 +182,8 @@ pub const Action = enum(u32) {
             .import_audio => "type: import /path/file.wav",
             .save_as => "type: save as /path/New.3daw",
             .render_to => "type: render /path/mix.wav",
+            .export_mixdown => "type: export mix [16|24|32f] [44.1k] [-14 lufs] [norm -1] [tail] /path/song.wav",
+            .export_stems => "type: stems [16|24|32f] [44.1k] [dry|prefader] [mix] [tail] /path/folder",
             .set_tempo => "type: tempo 128",
             .set_scale => "type: scale D dorian",
             .open_piano_roll => "double-click a MIDI clip",
@@ -182,7 +202,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15 };
@@ -330,7 +350,7 @@ pub const Palette = struct {
             for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text, .score = 0.9 });
             if (args.len == 0) p.themeRows(text, sink);
             if (args.len == 0) for (Action.fixed) |act| {
-                const arg_only = act == .open_path or act == .open_als or act == .export_als or act == .open_aaf or act == .export_aaf or act == .export_aaf_linked or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel;
+                const arg_only = act == .open_path or act == .open_als or act == .export_als or act == .open_aaf or act == .export_aaf or act == .export_aaf_linked or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel or act == .export_mixdown or act == .export_stems;
                 if (arg_only and text.len == 0) continue;
                 const sc = score(text, act.title());
                 if (sc == 0) continue;
@@ -431,6 +451,13 @@ pub const Palette = struct {
             } else if (hasExt(path, &.{".3daw"})) {
                 buf[n] = .open_path;
                 buf[n + 1] = .save_as;
+                n += 2;
+            } else if (std.ascii.startsWithIgnoreCase(std.mem.trimStart(u8, text, " \t"), "stems")) {
+                buf[n] = .export_stems;
+                n += 1;
+            } else if (hasExt(path, &.{".wav"}) and std.ascii.startsWithIgnoreCase(std.mem.trimStart(u8, text, " \t"), "export")) {
+                buf[n] = .export_mixdown;
+                buf[n + 1] = .render_to;
                 n += 2;
             } else if (hasExt(path, &audio_exts)) {
                 buf[n] = .import_audio;
@@ -716,6 +743,33 @@ pub const Palette = struct {
         const text = p.text.items;
         switch (act) {
             .toggle_look => app.toggleLook(),
+            // ---- docs/export.md
+            .export_mixdown, .export_stems => {
+                const path = try p.needPath(text);
+                const arg_len = if (pathArg(text)) |pa| pa.len else 0;
+                const o = exportOpts(text[0 .. text.len - arg_len]);
+                const range: mcp.Range = .{ .start = 0, .end = 0 };
+                if (act == .export_mixdown)
+                    try app.startUiLong(.{ .export_mixdown = .{ .range = range, .path = path, .opts = o.opts } })
+                else
+                    try app.startUiLong(.{ .export_stems = .{ .range = range, .dir = path, .fx = !o.dry, .post_fader = !o.prefader, .include_mix = o.mix, .opts = o.opts } });
+            },
+            .freeze_track, .bounce_track => {
+                const t = track orelse return app.say("Select a track first", .{});
+                try app.startUiLong(.{ .render_track = .{ .track = t, .op = if (act == .freeze_track) .freeze else .bounce } });
+            },
+            .bounce_clip => {
+                const c = p.selClip() orelse return app.say("Select an audio clip first", .{});
+                const loc = app.project.findClip(c) orelse return app.say("Bounce works on audio clips", .{});
+                const tid = app.project.tracks.items[loc.track].id;
+                const one = [_]core.Id{c};
+                try app.startUiLong(.{ .render_track = .{ .track = tid, .op = .bounce, .with_fx = false, .clips = &one } });
+            },
+            .unfreeze_track, .flatten_track => {
+                const t = track orelse return app.say("Select a track first", .{});
+                _ = try app.applyCommand(if (act == .unfreeze_track) .{ .unfreeze_track = .{ .track = t } } else .{ .flatten_track = .{ .track = t } });
+            },
+            .cancel_job => if (!try app.cancelLong()) app.say("No render running", .{}),
             // ---- Linked clips + playlists (D69)
             .make_clip_unique => {
                 const c = p.selClip() orelse return app.say("Select a clip first", .{});
@@ -951,4 +1005,31 @@ test "palette score: tiers stay ordered; within a tier the closer title wins (UX
     try std.testing.expect(s("eq", "EQ") == 1);
     try std.testing.expect(s("eq", "EQ Eight") < 1);
     try std.testing.expect(s("time", "Shaper: Time") < s("time", "Time stretch"));
+}
+
+
+/// docs/export.md: options typed between "export mix" / "stems" and the path (the parser is
+/// shared with the web build: `engine.export_.parseOptions`).
+pub fn exportOpts(text: []const u8) struct { opts: mcp.ExportOpts, dry: bool = false, prefader: bool = false, mix: bool = false } {
+    const o = @import("engine").export_.parseOptions(text);
+    return .{ .opts = .{
+        .format = switch (o.format) {
+            .pcm16 => .wav16,
+            .pcm24 => .wav24,
+            .f32 => .wav32f,
+        },
+        .sample_rate = o.sample_rate,
+        .dither = o.dither,
+        .normalize_db = o.normalize_db,
+        .loudness_lufs = o.loudness_lufs,
+        .tail_s = o.tail_s,
+        .tail_auto = o.tail_auto,
+    }, .dry = o.dry, .prefader = o.prefader, .mix = o.mix };
+}
+
+test "export options from palette text" {
+    const o = exportOpts("export mix 16 44.1k -14 lufs norm -1 tail");
+    try std.testing.expectEqual(mcp.ExportFormat.wav16, o.opts.format);
+    try std.testing.expectEqual(@as(?u32, 44_100), o.opts.sample_rate);
+    try std.testing.expect(o.opts.tail_auto);
 }

@@ -490,6 +490,68 @@ const hand_tools = [_]Hand{
             return .{ .render_offline = .{ .range = .{ .start = a.start, .end = a.end }, .path = a.path } };
         }
     }.f),
+    // ---- docs/export.md: rendering workflows (Long jobs; status_get shows progress, job_cancel stops)
+    hand("export_mixdown", "Export mixdown", "Render the song (or ticks [start, end)) to one stereo WAV: 16/24-bit (TPDF dither) or 32-bit float, any sample rate (high-quality SRC), optional loudness target (integrated LUFS, BS.1770) and/or peak normalisation (dBFS; with a loudness target it is a ceiling), optional tail (fixed seconds, or `tail_auto` until silence). Uses the parallel render workers. Returns the measured peak/LUFS before and after the gain.", struct {
+        path: []const u8,
+        start: core.Tick = 0,
+        end: core.Tick = 0,
+        format: hostmod.ExportFormat = .wav24,
+        sample_rate: ?u32 = null,
+        dither: bool = true,
+        normalize_db: ?f32 = null,
+        loudness_lufs: ?f32 = null,
+        tail_s: ?f64 = null,
+        tail_auto: bool = false,
+        pub const docs = .{ .path = "Absolute output .wav path.", .start = "Range start (ticks).", .end = "Range end (ticks, exclusive); 0 = the end of the song.", .format = "wav16 | wav24 | wav32f.", .sample_rate = "Output rate (Hz); default the project rate.", .dither = "TPDF dither for 16/24-bit.", .normalize_db = "Peak target in dBFS (e.g. -1).", .loudness_lufs = "Integrated loudness target in LUFS (e.g. -14).", .tail_s = "Tail after the range in seconds (with tail_auto: the most).", .tail_auto = "Render on until silence (−90 dBFS)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .export_mixdown = .{ .range = .{ .start = a.start, .end = a.end }, .path = a.path, .opts = .{ .format = a.format, .sample_rate = a.sample_rate, .dither = a.dither, .normalize_db = a.normalize_db, .loudness_lufs = a.loudness_lufs, .tail_s = a.tail_s, .tail_auto = a.tail_auto } } };
+        }
+    }.f),
+    hand("export_stems", "Export stems", "Render one WAV per track (tracks, groups, returns; default every track but the main) in one pass, named `NN Track.wav` in `dir`: post-fader (default), post-devices pre-fader, or the raw clips (`fx` false). Same format / rate / dither / loudness / tail options as export_mixdown, applied per stem; `include_mix` also writes `00 Mix.wav`.", struct {
+        dir: []const u8,
+        tracks: []const core.Id = &.{},
+        fx: bool = true,
+        post_fader: bool = true,
+        include_mix: bool = false,
+        start: core.Tick = 0,
+        end: core.Tick = 0,
+        format: hostmod.ExportFormat = .wav24,
+        sample_rate: ?u32 = null,
+        dither: bool = true,
+        normalize_db: ?f32 = null,
+        loudness_lufs: ?f32 = null,
+        tail_s: ?f64 = null,
+        tail_auto: bool = false,
+        pub const docs = .{ .dir = "Absolute output folder (created).", .tracks = "Track ids (empty = all but the main track).", .fx = "With the track's devices (false: the clips / bus input only).", .post_fader = "After the fader and pan (false: after the devices, before the fader).", .include_mix = "Also write the mix as 00 Mix.wav.", .start = "Range start (ticks).", .end = "Range end (ticks); 0 = the end of the song.", .format = "wav16 | wav24 | wav32f.", .sample_rate = "Output rate (Hz).", .dither = "TPDF dither for 16/24-bit.", .normalize_db = "Peak target per stem (dBFS).", .loudness_lufs = "Loudness target per stem (LUFS).", .tail_s = "Tail (s).", .tail_auto = "Until silence." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .export_stems = .{ .range = .{ .start = a.start, .end = a.end }, .dir = a.dir, .tracks = a.tracks, .fx = a.fx, .post_fader = a.post_fader, .include_mix = a.include_mix, .opts = .{ .format = a.format, .sample_rate = a.sample_rate, .dither = a.dither, .normalize_db = a.normalize_db, .loudness_lufs = a.loudness_lufs, .tail_s = a.tail_s, .tail_auto = a.tail_auto } } };
+        }
+    }.f),
+    hand("track_freeze", "Freeze track", "Render a track (devices included, pre-fader, until its tail is silent) and play that instead of its clips and devices: CPU drops, the plug-ins stay loaded (bypassed), fader/pan/sends stay live, the sound is bit-identical. One undo step. track_unfreeze goes back; track_flatten makes it permanent audio.", struct {
+        track: core.Id,
+        pub const docs = .{ .track = "Track id (a normal audio or MIDI track, not frozen)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .render_track = .{ .track = a.track, .op = .freeze } };
+        }
+    }.f),
+    hand("bounce_in_place", "Bounce in place", "Replace audio with its render, keeping the original hidden in the track's 'Bounced' playlist (undo, or comp it back). Whole track (`clips` empty): with its devices and track lanes (`with_fx`, then bypassed), from its first clip to the silent end of its tail. Given `clips`: those clips (and any clip touching their span) as they sound before the devices, as one clip. Audio tracks only (freeze a MIDI track). One undo step.", struct {
+        track: core.Id,
+        clips: []const core.Id = &.{},
+        with_fx: bool = true,
+        pub const docs = .{ .track = "Audio track id.", .clips = "Clip ids on that track (empty = the whole track).", .with_fx = "Whole track: include the devices and bypass them (ignored for clips: always before the devices)." };
+    }, .{ .destructive = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .render_track = .{ .track = a.track, .op = .bounce, .with_fx = a.with_fx and a.clips.len == 0, .clips = a.clips } };
+        }
+    }.f),
+    hand("job_cancel", "Cancel job", "Cancel the running long job (render, export, freeze, bounce, save, open). Its call returns `canceled`; nothing is applied.", NoArgs, .{}, struct {
+        fn f(_: NoArgs) Request {
+            return .job_cancel;
+        }
+    }.f),
     hand("ui_get_tree", "Get UI tree", "Live widget tree (schema 3daw.ui-tree/1): stable dotted ids, roles, names, bounds in logical px, states, actions.", NoArgs, .{ .ro = true }, struct {
         fn f(_: NoArgs) Request {
             return .ui_tree;

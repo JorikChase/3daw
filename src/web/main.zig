@@ -323,6 +323,7 @@ fn frame() !void {
         std.log.debug("request {t}", .{r});
         app.core.handle(r) catch |e| std.log.warn("request {t} rejected: {t}", .{ r, e });
     }
+    stepJob();
     publish(false) catch |e| std.log.err("engine publish failed: {t}", .{e});
     app.eng.collect();
 }
@@ -954,7 +955,7 @@ export fn web_debug() [*]const u8 {
 // The desktop's provider (src/app/palette.zig) is tied to the desktop app (sounds, plugins,
 // paths). This one offers what the web build has: native devices, actions, tracks.
 
-const PalAction = enum(u32) { play = 1, stop, toggle_loop, undo, redo, add_track, save, export_wav, open, open_folder, toggle_look, set_tempo };
+const PalAction = enum(u32) { play = 1, stop, toggle_loop, undo, redo, add_track, save, export_wav, open, open_folder, toggle_look, set_tempo, export_mix, export_stems, freeze, unfreeze, flatten, bounce, cancel };
 const pal_actions = [_]struct { PalAction, []const u8, []const u8 }{
     .{ .play, "Play", "Space" },
     .{ .stop, "Stop", "" },
@@ -968,6 +969,14 @@ const pal_actions = [_]struct { PalAction, []const u8, []const u8 }{
     .{ .open_folder, "Open folder… (.3daw or Ableton set)", "" },
     .{ .toggle_look, "Toggle look (Classic / Console)", "" },
     .{ .set_tempo, "Tempo <bpm>", "e.g. tempo 128" },
+    // docs/export.md
+    .{ .export_mix, "Export mixdown (download)", "options: 16 | 24 | 32f, 44.1k, -14 lufs, norm -1, tail" },
+    .{ .export_stems, "Export stems (zip download)", "options: dry, prefader, mix, 16 | 24 | 32f, tail" },
+    .{ .freeze, "Freeze selected track", "plays its rendered audio; devices kept" },
+    .{ .unfreeze, "Unfreeze selected track", "" },
+    .{ .flatten, "Flatten selected track", "the frozen audio for good" },
+    .{ .bounce, "Bounce selected track in place", "original kept in the Bounced playlist" },
+    .{ .cancel, "Cancel the running export", "" },
 };
 const pal_devices = [_]struct { core.project.DeviceKind, []const u8, []const u8 }{
     .{ .eq, "EQ", "8-band parametric" },
@@ -1003,7 +1012,9 @@ fn palScore(q: []const u8, title: []const u8) ?f32 {
 
 fn palQuery(_: ?*anyopaque, text: []const u8, scope: T.PaletteScope, sink: *const T.PaletteSink) void {
     if (scope == .all or scope == .actions) for (pal_actions) |a| {
-        const words = if (a[0] == .set_tempo and std.ascii.startsWithIgnoreCase(text, "tempo")) "tempo" else text;
+        // the export rows match on their first word; the rest of the text is their options
+        const first = std.mem.sliceTo(std.mem.trim(u8, text, " \t"), ' ');
+        const words = if (a[0] == .set_tempo and std.ascii.startsWithIgnoreCase(text, "tempo")) "tempo" else if ((a[0] == .export_mix or a[0] == .export_stems) and first.len > 0 and palScore(first, a[1]) != null) first else text;
         if (palScore(words, a[1])) |sc| sink.add(.{ .section = .action, .key = @intFromEnum(a[0]), .title = a[1], .detail = a[2], .score = sc });
     };
     if (scope == .all or scope == .actions) {
@@ -1069,6 +1080,16 @@ fn palRun(sec: T.PaletteSection, key: u64, track: ?core.Id) anyerror!void {
             .open => page_action = 1,
             .open_folder => page_action = 2,
             .toggle_look => try app.core.handle(.toggle_theme),
+            .export_mix => try startJob(.mixdown, app.view.pal.query()),
+            .export_stems => try startJob(.stems, app.view.pal.query()),
+            .freeze, .bounce => try startJob(if (@as(PalAction, @enumFromInt(key)) == .freeze) .freeze else .bounce, ""),
+            .unfreeze, .flatten => {
+                const t = track orelse app.view.sel_track orelse return app.say(.info, "Select a track first", .{});
+                _ = try app.history.do(gpa, &app.project, if (@as(PalAction, @enumFromInt(key)) == .unfreeze) .{ .unfreeze_track = .{ .track = t } } else .{ .flatten_track = .{ .track = t } }, 0);
+            },
+            .cancel => if (job) |j| {
+                finishJob(j, true);
+            } else app.say(.info, "No export running", .{}),
             .set_tempo => {
                 const q = app.view.pal.query();
                 var it = std.mem.tokenizeAny(u8, q, " \t");
@@ -1140,4 +1161,139 @@ export fn web_folder_len() usize {
 }
 export fn web_revision() u64 {
     return if (ready) app.project.revision else 0;
+}
+
+
+// ------------------------------------------------------------------ rendering workflows (docs/export.md)
+// The same engine renders as the desktop (engine/export.zig), single-threaded here: a few blocks
+// per frame so the page stays live. Exports are downloads (a WAV, or a zip of stems); freeze and
+// bounce add the rendered audio to the project folder (MemFs) and apply the same commands.
+
+const X = engine.export_;
+const JobKind = enum { mixdown, stems, freeze, bounce };
+const WebJob = struct {
+    kind: JobKind,
+    /// The project as it was when the export started (the render reads it).
+    project: core.Project,
+    re: *X.Render,
+    sink: X.MemSink,
+    opts: X.TextOptions,
+    names: [][]u8 = &.{},
+    track: core.Id = 0,
+    range_start: core.Tick = 0,
+    with_fx: bool = true,
+    last_pct: u32 = 101,
+};
+var job: ?*WebJob = null;
+const blocks_per_frame = 6;
+
+fn startJob(kind: JobKind, text: []const u8) !void {
+    if (job != null) return app.say(.info, "An export is running (Cancel to stop it)", .{});
+    const j = try gpa.create(WebJob);
+    errdefer gpa.destroy(j);
+    j.* = .{ .kind = kind, .project = try app.project.clone(gpa), .re = undefined, .sink = undefined, .opts = X.parseOptions(text) };
+    errdefer j.project.deinit(gpa);
+    const end = engine.engine.projectEnd(&j.project);
+    switch (kind) {
+        .mixdown => j.re = try X.Render.prepare(gpa, &j.project, app.media, null, .{ .start = 0, .end = end, .tail = j.opts.tail(), .workers = 0 }),
+        .stems => {
+            var stems: std.ArrayList(X.Stem) = .empty;
+            defer stems.deinit(gpa);
+            var names: std.ArrayList([]u8) = .empty;
+            errdefer {
+                for (names.items) |n| gpa.free(n);
+                names.deinit(gpa);
+            }
+            if (j.opts.mix) try names.append(gpa, try gpa.dupe(u8, "00 Mix.wav"));
+            const point: X.CapPoint = if (j.opts.dry) .pre_fx else if (j.opts.prefader) .post_fx else .post_fader;
+            for (j.project.tracks.items) |t| if (t.role != .main) {
+                try stems.append(gpa, .{ .track = t.id, .point = point });
+                try names.append(gpa, try std.fmt.allocPrint(gpa, "{d:0>2} {s}.wav", .{ stems.items.len, t.name.slice() }));
+            };
+            j.names = try names.toOwnedSlice(gpa);
+            j.re = try X.Render.prepare(gpa, &j.project, app.media, null, .{ .start = 0, .end = end, .tail = j.opts.tail(), .mix = j.opts.mix, .stems = stems.items, .workers = 0 });
+        },
+        .freeze, .bounce => {
+            const t = app.view.sel_track orelse return error.NoTrackSelected;
+            j.track = t;
+            j.range_start = (X.trackExtent(&j.project, t) orelse return error.EmptyTrack).start;
+            j.re = try X.prepareTrack(gpa, &j.project, app.media, null, t, if (kind == .freeze) .freeze else .bounce_fx, null, 0);
+        },
+    }
+    j.sink = try X.MemSink.init(gpa, j.re.n_streams);
+    job = j;
+    app.say(.info, "{s}…", .{@tagName(kind)});
+}
+
+fn stepJob() void {
+    const j = job orelse return;
+    const done = j.re.step(j.sink.sink(), blocks_per_frame * X.block) catch |e| {
+        app.say(.err, "{s} failed: {t}", .{ @tagName(j.kind), e });
+        return finishJob(j, true);
+    };
+    if (!done) {
+        const pct: u32 = @intFromFloat(100 * @as(f64, @floatFromInt(j.re.rendered)) / @as(f64, @floatFromInt(@max(1, j.re.totalFrames()))));
+        if (pct != j.last_pct) app.say(.info, "{s}: {d}%", .{ @tagName(j.kind), pct });
+        j.last_pct = pct;
+        return;
+    }
+    finish(j) catch |e| app.say(.err, "{s} failed: {t}", .{ @tagName(j.kind), e });
+    finishJob(j, false);
+}
+
+fn finishJob(j: *WebJob, canceled: bool) void {
+    if (canceled) app.say(.info, "{s} canceled", .{@tagName(j.kind)});
+    j.sink.deinit();
+    j.re.destroy();
+    j.project.deinit(gpa);
+    for (j.names) |n| gpa.free(n);
+    gpa.free(j.names);
+    gpa.destroy(j);
+    job = null;
+}
+
+fn finish(j: *WebJob) !void {
+    const re = j.re;
+    const song = std.fs.path.stem(app.folderPath());
+    var nb: [160]u8 = undefined;
+    switch (j.kind) {
+        .mixdown => {
+            const data = try X.encode(gpa, j.sink.get(0, re.frames), re.sampleRate(), j.opts.encode(), null);
+            setDownload(try std.fmt.bufPrint(&nb, "{s} mix.wav", .{song}), "audio/wav", data);
+            app.say(.info, "Exported {s} mix.wav", .{song});
+        },
+        .stems => {
+            // into a MemFs folder, zipped, downloaded
+            const fio = app.fs.io();
+            const cwd = std.Io.Dir.cwd();
+            const folder = try std.fmt.bufPrint(&nb, "/{s} stems", .{song});
+            try cwd.createDirPath(fio, folder);
+            for (j.names, 0..) |name, i| {
+                const bytes = try X.encode(gpa, j.sink.get(i, re.streamFrames(i)), re.sampleRate(), j.opts.encode(), null);
+                defer gpa.free(bytes);
+                var pb: [256]u8 = undefined;
+                try cwd.writeFile(fio, .{ .sub_path = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ folder, name }), .data = bytes });
+            }
+            const data = try zip.write(gpa, &app.fs, folder[1..]);
+            for (j.names) |name| {
+                var pb: [256]u8 = undefined;
+                cwd.deleteFile(fio, std.fmt.bufPrint(&pb, "{s}/{s}", .{ folder, name }) catch continue) catch {};
+            }
+            var zb: [160]u8 = undefined;
+            setDownload(try std.fmt.bufPrint(&zb, "{s} stems.zip", .{song}), "application/zip", data);
+            app.say(.info, "Exported {d} stem(s)", .{j.names.len});
+        },
+        .freeze, .bounce => {
+            const wav = try X.trackWav(gpa, re, &j.sink);
+            defer gpa.free(wav);
+            const t = app.project.findTrack(j.track) orelse return error.NotFound;
+            const name = try std.fmt.bufPrint(&nb, "{s} {s}.wav", .{ t.name.slice()[0..@min(t.name.slice().len, 24)], @tagName(j.kind) });
+            const id = try io_mod.project_file.addMediaWav(gpa, app.fs.io(), std.Io.Dir.cwd(), app.folderPath(), &app.project, app.media, name, wav);
+            const start = X.trackStart(re, j.range_start, app.project.tempo_bpm);
+            const m = app.project.findMedia(id).?;
+            const length = core.time.sampleToTick(@as(f64, @floatFromInt(m.frames)) / m.sample_rate * app.project.sample_rate, app.project.tempo_bpm, app.project.sample_rate) + 1;
+            _ = try app.history.do(gpa, &app.project, if (j.kind == .freeze) .{ .set_track_freeze = .{ .track = j.track, .media = id, .start = start } } else .{ .apply_bounce = .{ .track = j.track, .media = id, .start = start, .length = length, .with_fx = true } }, 0);
+            app.say(.info, "{s} {s}", .{ if (j.kind == .freeze) "Froze" else "Bounced", t.name.slice() });
+        },
+    }
 }

@@ -149,6 +149,21 @@ fn anyScene(r: std.Random, p: *const P.Project) core.Id {
     return p.scenes.items[r.uintLessThan(usize, p.scenes.items.len)].id;
 }
 
+/// A main-lane audio clip: its track and extent (for bounces that apply).
+fn anyClipLoc(r: std.Random, p: *const P.Project) ?struct { track: core.Id, start: core.Tick, length: core.Tick } {
+    var n: usize = 0;
+    for (p.tracks.items) |t| for (t.clips.items) |c| {
+        if (c.lane == P.none) n += 1;
+    };
+    if (n == 0) return null;
+    var k = r.uintLessThan(usize, n);
+    for (p.tracks.items) |t| for (t.clips.items) |c| if (c.lane == P.none) {
+        if (k == 0) return .{ .track = t.id, .start = c.start, .length = c.length };
+        k -= 1;
+    };
+    return null;
+}
+
 fn anyClipId(r: std.Random, p: *const P.Project) core.Id {
     return if (r.boolean()) anyOf(r, p, "clips") else anyOf(r, p, "midi_clips");
 }
@@ -185,6 +200,9 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     if (tag == .legato_notes and r.boolean()) tag = .set_track_role;
     // D62/D63: six shaper variants; the move needs a hosted module first
     if ((tag == .set_shape_preset or tag == .set_shape_input) and r.boolean()) tag = .move_shaper_module;
+    // freeze/bounce: four variants; flatten needs a frozen track first
+    if (tag == .unfreeze_track and r.boolean()) tag = .set_track_freeze;
+    if (tag == .flatten_track and r.uintLessThan(u8, 3) == 0) tag = .set_track_freeze;
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {
@@ -448,6 +466,16 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             const n = if (valid) 1 + r.uintLessThan(usize, 2) else r.uintLessThan(usize, 4);
             for (b[0..n]) |*x| x.* = if (valid) .{ .clip = slottedClip(r, p) orelse anyClipId(r, p), .start = r.intRangeAtMost(i64, 0, 32) * 705_600, .length = r.intRangeAtMost(i64, 1, 16) * 352_800, .phase = r.intRangeAtMost(i64, 0, 8) * 352_800 } else .{ .clip = anyClipId(r, p), .start = r.intRangeAtMost(i64, -1, 32) * 705_600, .length = r.intRangeAtMost(i64, -1, 16) * 352_800, .phase = r.intRangeAtMost(i64, -1, 8) * 352_800 };
             break :blk .{ .capture_session = .{ .spans = b[0..n] } };
+        },
+        // freeze / flatten / bounce (docs/export.md): mostly a real clip's extent on its track so
+        // bounces apply; some edge values (missing ids, cut clips) are rejected
+        .set_track_freeze => .{ .set_track_freeze = .{ .track = anyTrack(r, p), .media = media, .start = r.intRangeAtMost(i64, -1, 16) * 705_600 } },
+        .unfreeze_track => .{ .unfreeze_track = .{ .track = anyTrack(r, p) } },
+        .flatten_track => .{ .flatten_track = .{ .track = anyTrack(r, p) } },
+        .apply_bounce => blk: {
+            if (anyClipLoc(r, p)) |c| if (r.uintLessThan(u8, 5) != 0)
+                break :blk .{ .apply_bounce = .{ .track = c.track, .media = media, .start = c.start, .length = c.length, .with_fx = r.boolean() } };
+            break :blk .{ .apply_bounce = .{ .track = anyTrack(r, p), .media = media, .start = r.intRangeAtMost(i64, -1, 16) * 705_600, .length = r.intRangeAtMost(i64, -1, 8) * 705_600, .with_fx = r.boolean() } };
         },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
