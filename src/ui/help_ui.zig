@@ -1,4 +1,4 @@
-//! "?" help overlay (docs/guide): the keyboard shortcuts and gestures for the panel under the
+//! "?" help overlay (glyphs limited to text.zig `symbols`: ⌘⇧⌥⌃ and arrows; no ⌫ ⏎ ▶) (docs/guide): the keyboard shortcuts and gestures for the panel under the
 //! pointer, the keys every panel shares, and the keys the active workspace preset binds.
 //!
 //! Open / close: ⌘? (⌘⇧/; Ctrl+? in a browser on Windows/Linux), also ⌘/ for keyboards where "?"
@@ -50,8 +50,8 @@ const global_rows = [_]Row{
     .{ .keys = "⌘Z  ⇧⌘Z", .what = "Undo / redo" },
     .{ .keys = "⌘T", .what = "New audio track" },
     .{ .keys = "⌘L", .what = "Loop on / off" },
-    .{ .keys = "Home  ⏎", .what = "Go to the start" },
-    .{ .keys = "⌫", .what = "Delete the selected clip (⌘⌫: track)" },
+    .{ .keys = "Home  Return", .what = "Go to the start" },
+    .{ .keys = "Delete", .what = "Delete the selected clip (⌘Delete: track)" },
     .{ .keys = "Esc", .what = "Clear the selection" },
     .{ .keys = "V", .what = "Cycle waveform view (⇧V clip, ⌥V track)" },
     .{ .keys = "⌘⌥←  ⌘⌥→", .what = "Previous / next workspace" },
@@ -62,7 +62,7 @@ const global_rows = [_]Row{
 
 /// Tab and Shift+Tab: only when the workspace does not bind them (Arrange + Session does).
 const tab_rows = [_]struct { key: T.Key, mods: T.Mods, row: Row }{
-    .{ .key = .tab, .mods = .{}, .row = .{ .keys = "Tab", .what = "Next control (⏎ presses it)" } },
+    .{ .key = .tab, .mods = .{}, .row = .{ .keys = "Tab", .what = "Next control (Return presses it)" } },
     .{ .key = .tab, .mods = .{ .shift = true }, .row = .{ .keys = "⇧Tab", .what = "Hide / show the bottom area" } },
 };
 
@@ -84,7 +84,7 @@ fn panelRows(p: Panel) []const Row {
             .{ .keys = "A", .what = "Button: open the track's automation" },
             .{ .keys = "T", .what = "Button: show take lanes" },
             .{ .keys = "⌘G  ⇧⌘G", .what = "Group / ungroup tracks" },
-            .{ .keys = "⌘⌫", .what = "Delete the selected track" },
+            .{ .keys = "⌘Delete", .what = "Delete the selected track" },
             .{ .keys = "Right-click", .what = "Add audio / MIDI track, return" },
         },
         .piano => &.{
@@ -94,16 +94,16 @@ fn panelRows(p: Panel) []const Row {
             .{ .keys = "⌘J", .what = "Legato" },
             .{ .keys = "↑  ↓", .what = "Move a semitone (⇧: an octave)" },
             .{ .keys = "←  →", .what = "Move by one grid step" },
-            .{ .keys = "⌫", .what = "Delete notes" },
+            .{ .keys = "Delete", .what = "Delete notes" },
             .{ .keys = "Esc", .what = "Deselect" },
             .{ .keys = "=  -  Z", .what = "Zoom in / out / to the selection" },
         },
         .session => &.{
-            .{ .keys = "▶ on a slot", .what = "Launch the clip on the next line" },
-            .{ .keys = "■ on an empty slot", .what = "Stop the track" },
-            .{ .keys = "● on an armed track", .what = "Record into the slot" },
-            .{ .keys = "⏎", .what = "Launch the selected slot or scene" },
-            .{ .keys = "⌫", .what = "Delete the selected clip" },
+            .{ .keys = "Slot play button", .what = "Launch the clip on the next line" },
+            .{ .keys = "Empty slot stop button", .what = "Stop the track" },
+            .{ .keys = "Slot record button", .what = "Record into the slot" },
+            .{ .keys = "Return", .what = "Launch the selected slot or scene" },
+            .{ .keys = "Delete", .what = "Delete the selected clip" },
             .{ .keys = "⌘D", .what = "Duplicate the scene" },
             .{ .keys = "⌥-drag", .what = "Copy a clip" },
             .{ .keys = "Double-click", .what = "New MIDI clip / open it in the piano roll" },
@@ -129,7 +129,7 @@ fn panelRows(p: Panel) []const Row {
         },
         .control_bar => &.{
             .{ .keys = "AUTO", .what = "Record automation while playing" },
-            .{ .keys = "Console", .what = "Switch look: Classic ↔ Console" },
+            .{ .keys = "Console", .what = "Switch look: Classic / Console" },
             .{ .keys = "Share  Join", .what = "Work together on one session" },
             .{ .keys = "Workspace tabs", .what = "Switch layout; + saves yours" },
         },
@@ -210,9 +210,9 @@ pub fn chordText(buf: []u8, key: T.Key, mods: T.Mods) []const u8 {
     const name: []const u8 = switch (key) {
         .space => "Space",
         .tab => "Tab",
-        .enter => "⏎",
+        .enter => "Return",
         .escape => "Esc",
-        .delete, .backspace => "⌫",
+        .delete, .backspace => "Delete",
         .left => "←",
         .right => "→",
         .up => "↑",

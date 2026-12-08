@@ -146,7 +146,7 @@ test "help: lists only workspace keys that work; Tab rows give way to the preset
     try testing.expect(has(es, "Maximise / restore the area"));
     try testing.expect(!has(es, "mode.automation")); // falls through in runBinding: not listed
     try testing.expect(!has(es, "view.video")); // no target: not listed
-    try testing.expect(!has(es, "Next control (⏎ presses it)")); // Tab belongs to the preset here
+    try testing.expect(!has(es, "Next control (Return presses it)")); // Tab belongs to the preset here
     try testing.expect(has(es, "Hide / show the bottom area")); // Shift+Tab does not
     var titled = false;
     for (es) |e| if (e.title) |ti| if (std.mem.eql(u8, ti, "Test WS")) {
