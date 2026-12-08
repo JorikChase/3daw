@@ -346,3 +346,21 @@ test "workspace tabs that do not fit sit behind a +N chip; its menu switches tab
     try f.frame();
     try testing.expectEqual(@as(usize, 0), av.shownTabs(&f.v, &shown));
 }
+
+test "polish-2: a preset's floating area fits a smaller window" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try f.open("patterns_playlist");
+    f.v.resize(1024, 640, 2);
+    try f.frame();
+    const t = av.tree(&f.v);
+    var seen = false;
+    for (t.floats[0..t.n_floats]) |fl| {
+        if (fl.detached) continue;
+        seen = true;
+        try testing.expect(fl.rect.w <= 1024 * 0.75 and fl.rect.h <= 640 * 0.75);
+        try testing.expect(fl.rect.x >= 0 and fl.rect.x + fl.rect.w <= 1024 + 0.01);
+        try testing.expect(fl.rect.y >= 0 and fl.rect.y + fl.rect.h <= 640 + 0.01);
+    }
+    try testing.expect(seen);
+}
