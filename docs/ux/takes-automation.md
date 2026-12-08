@@ -42,12 +42,12 @@ Builds on the playlists already on main: a take lane is a `Track.playlists` entr
   lists Volume, Pan, EQ bands that are on, shaper, fx parameters and plugin parameters. Mixer,
   our devices and plugin params all go through the same lane model.
 - **Breakpoints.** In the Edit tool, a click on a lane adds a point; dragging a point moves it;
-  Delete removes the selection.
-- **Curves.** Each point has a bend (tension, −1..1, B or Alt+drag) and a segment shape:
+  a double-click or Delete removes points.
+- **Curves.** Each point has a bend (tension, set by Alt+dragging a point) and a segment shape:
   curve, S-curve, step, hold. The shape chip on the lane and the `S` key cycle it. The engine
   and the UI now use the same segment function (`auto_takes.segment`), so what you see is what
   plays (before, the UI drew a pow curve the engine didn't use).
-- **Draw/pencil.** The `Draw` button toggles the pencil: a stroke writes a point every 8 pt and
+- **Draw/pencil.** The `Draw` button or the `B` key toggles the pencil: a stroke writes a point every 8 pt and
   replaces the points under its range, as one undo step (`add_auto_points` with a replace range).
 - **Select / copy / paste / stretch.** Drag on an empty part of a lane to rubber-band select;
   Shift-click toggles a point. Dragging a selected point moves the whole group. The grips at the
