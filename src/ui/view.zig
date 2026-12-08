@@ -385,6 +385,20 @@ pub fn dragDelta(x0: f32, y0: f32, x: f32, y: f32) f32 {
     return (x - x0) + (y0 - y);
 }
 
+/// Text colour that reads on `bg`: text.primary on dark fills, text.on.accent (else near
+/// black) on light ones. WCAG relative luminance 0.18 is where black and white text tie.
+pub fn inkOn(t: *const tk.Tokens, bg: tk.Rgba) tk.Rgba {
+    const lin = struct {
+        fn f(c: tk.Rgba, sh: u5) f32 {
+            const v = @as(f32, @floatFromInt((c >> sh) & 0xff)) / 255;
+            return if (v <= 0.03928) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
+        }
+    }.f;
+    const y = 0.2126 * lin(bg, 0) + 0.7152 * lin(bg, 8) + 0.0722 * lin(bg, 16);
+    if (y <= 0.18) return t.text_primary;
+    return if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(14, 14, 14, 255);
+}
+
 pub const HeaderParts = struct { row: Rect, name: Rect, mute: Rect, solo: Rect, arm: Rect, gain: Rect, pan: Rect, meter: Rect };
 
 /// Parts of a track header `hw` wide (the user can drag the column, D27).
@@ -1933,10 +1947,14 @@ pub const View = struct {
             // gain fader
             const gu = std.math.clamp((tr.gain_db - gain_min) / (gain_max - gain_min), 0, 1);
             e.rect(H.gain, t.surface_inset, t.radius_sm, clip);
-            e.rect(.{ .x = H.gain.x, .y = H.gain.y, .w = H.gain.w * gu, .h = H.gain.h }, tk.withAlpha(t.text_dim, 200), t.radius_sm, clip);
+            const fill = tk.withAlpha(t.text_dim, 200);
+            e.rect(.{ .x = H.gain.x, .y = H.gain.y, .w = H.gain.w * gu, .h = H.gain.h }, fill, t.radius_sm, clip);
             var buf: [24]u8 = undefined;
             const gs = std.fmt.bufPrint(&buf, "{d:.1} dB", .{tr.gain_db}) catch "";
-            e.text(.micro, gs, H.gain.x + 4, H.gain.y + 10.5, t.text_primary, H.gain.intersect(clip));
+            // the readout sits on the fill once the fill passes it: then it needs the ink that
+            // reads on the fill (a light text.dim, as in Alien Studio, made white text vanish)
+            const on_fill = H.gain.w * gu >= 4 + e.measure(.micro, gs);
+            e.text(.micro, gs, H.gain.x + 4, H.gain.y + 10.5, if (on_fill) inkOn(t, tk.mix(t.surface_inset, t.text_dim, 200.0 / 255.0)) else t.text_primary, H.gain.intersect(clip));
             v.node(.{ .gain = tr.id }, H.gain, clip);
             // pan
             e.rect(H.pan, t.surface_inset, t.radius_sm, clip);

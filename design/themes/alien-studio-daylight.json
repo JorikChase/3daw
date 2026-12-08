@@ -11,5 +11,5 @@
     "bg.app": "#6cc4fb"
   },
   "backdrop": { "kind": "daylight", "sky": ["#2a8fe6", "#8fd3fb", "#bfe9a0"], "floaters": 40, "shafts": 0.6 },
-  "glass": { "strength": 1, "tint": "#3a9ad8a0", "shadow": "#06325a50" }
+  "glass": { "strength": 0.4, "tint": "#155f98c8", "shadow": "#06325a50" }
 }
