@@ -40,57 +40,78 @@ pub const Options = struct {
     background: u32 = 0x1e1f22,
 };
 
-pub const Window = union(enum) {
-    x11: *x11.Window,
-    wayland: *wayland.Window,
-    win32: *win32.Window,
+/// Only this OS's backends are compiled in.
+pub const Window = switch (builtin.os.tag) {
+    .linux => union(enum) {
+        x11: *x11.Window,
+        wayland: *wayland.Window,
+        pub const create = createWindow;
+        pub const destroy = Methods.destroy;
+        pub const poll = Methods.poll;
+        pub const wait = Methods.wait;
+        pub const native = Methods.native;
+        pub const setTitle = Methods.setTitle;
+        pub const copyToClipboard = Methods.copyToClipboard;
+    },
+    else => union(enum) {
+        win32: *win32.Window,
+        pub const create = createWindow;
+        pub const destroy = Methods.destroy;
+        pub const poll = Methods.poll;
+        pub const wait = Methods.wait;
+        pub const native = Methods.native;
+        pub const setTitle = Methods.setTitle;
+        pub const copyToClipboard = Methods.copyToClipboard;
+    },
+};
 
-    /// Linux: Wayland when WAYLAND_DISPLAY is set (unless TDAW_WINDOW=x11), else X11.
-    pub fn create(gpa: std.mem.Allocator, opts: Options) !Window {
-        switch (builtin.os.tag) {
-            .linux => {
-                const force: ?[]const u8 = if (std.c.getenv("TDAW_WINDOW")) |f| std.mem.span(f) else null;
-                const want_x11 = force != null and std.mem.eql(u8, force.?, "x11");
-                if (!want_x11 and std.c.getenv("WAYLAND_DISPLAY") != null) {
-                    if (wayland.Window.create(gpa, opts)) |w| return .{ .wayland = w } else |e| {
-                        std.log.info("window: Wayland failed ({t}), trying X11 (XWayland)", .{e});
-                    }
+/// Linux: Wayland when WAYLAND_DISPLAY is set (unless TDAW_WINDOW=x11), else X11.
+fn createWindow(gpa: std.mem.Allocator, opts: Options) !Window {
+    switch (builtin.os.tag) {
+        .linux => {
+            const force: ?[]const u8 = if (std.c.getenv("TDAW_WINDOW")) |f| std.mem.span(f) else null;
+            const want_x11 = force != null and std.mem.eql(u8, force.?, "x11");
+            if (!want_x11 and std.c.getenv("WAYLAND_DISPLAY") != null) {
+                if (wayland.Window.create(gpa, opts)) |w| return .{ .wayland = w } else |e| {
+                    std.log.info("window: Wayland failed ({t}), trying X11 (XWayland)", .{e});
                 }
-                return .{ .x11 = try x11.Window.create(gpa, opts) };
-            },
-            .windows => return .{ .win32 = try win32.Window.create(gpa, opts) },
-            else => return error.Unsupported,
-        }
+            }
+            return .{ .x11 = try x11.Window.create(gpa, opts) };
+        },
+        .windows => return .{ .win32 = try win32.Window.create(gpa, opts) },
+        else => return error.Unsupported,
     }
+}
 
-    pub fn destroy(w: Window) void {
+const Methods = struct {
+    fn destroy(w: Window) void {
         switch (w) {
             inline else => |x| x.destroy(),
         }
     }
     /// Reads pending OS events into `out` (never blocks).
-    pub fn poll(w: Window, out: *std.ArrayList(Event), gpa: std.mem.Allocator) void {
+    fn poll(w: Window, out: *std.ArrayList(Event), gpa: std.mem.Allocator) void {
         switch (w) {
             inline else => |x| x.poll(out, gpa),
         }
     }
     /// Blocks until an event arrives or `timeout_ms` passes (frame pacing without a GPU).
-    pub fn wait(w: Window, timeout_ms: i32) void {
+    fn wait(w: Window, timeout_ms: i32) void {
         switch (w) {
             inline else => |x| x.wait(timeout_ms),
         }
     }
-    pub fn native(w: Window) Native {
+    fn native(w: Window) Native {
         return switch (w) {
             inline else => |x| x.native(),
         };
     }
-    pub fn setTitle(w: Window, title: [:0]const u8) void {
+    fn setTitle(w: Window, title: [:0]const u8) void {
         switch (w) {
             inline else => |x| x.setTitle(title),
         }
     }
-    pub fn copyToClipboard(w: Window, text: []const u8) void {
+    fn copyToClipboard(w: Window, text: []const u8) void {
         switch (w) {
             inline else => |x| x.copyToClipboard(text),
         }

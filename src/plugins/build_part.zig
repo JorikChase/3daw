@@ -58,7 +58,8 @@ pub fn add(b: *std.Build, c: anytype) void {
     // Windows: the scanner / sandbox helper is POSIX (posix_spawn, shm, named semaphores) and
     // plugin hosting there is not ported yet (docs/ports/README.md): no helper, no tests.
     if (c.target.result.os.tag == .windows) {
-        const mod = module(b, c, .{});
+        const mod = b.createModule(.{ .root_source_file = p(b, "web_stub.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
+        mod.addImport("core", c.core);
         if (@hasField(@TypeOf(c.*), "plugins")) c.plugins = mod;
         return;
     }

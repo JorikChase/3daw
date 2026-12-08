@@ -785,7 +785,6 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     return true;
 }
 
-
 /// App start: preset folders, then the saved tabs from prefs (else the shipped presets open as
 /// tabs, the 3DAW Default first). `prefs_dir` null = nothing is read or written (tests, CI).
 pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void {

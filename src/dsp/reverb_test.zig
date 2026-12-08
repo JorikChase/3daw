@@ -371,7 +371,7 @@ test "reverb: absorption filters realise the target attenuation per line" {
                 const read = r.geq.hermLossAt(f, len - @floor(len));
                 // decay-time error this attenuation error means
                 const err = want / (db + read) - 1;
-                        worst = @max(worst, @abs(err));
+                worst = @max(worst, @abs(err));
             }
         }
         std.debug.print("[reverb absorption] case {d}: worst T60 error from the filters, 40 Hz–16 kHz in 1/6 oct: {d:.1}%\n", .{ ci, worst * 100 });

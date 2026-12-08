@@ -214,20 +214,20 @@ test "chat and notes: in the document, merge offline, never undone, oversize rem
 
 const focus = [_]Tag{
     // session view
-    .add_scene,          .remove_scene,     .set_scene,         .duplicate_scene,  .add_session_clip,
-    .set_clip_slot,      .set_clip_launch,  .set_launch_quant,  .capture_session,
+    .add_scene,         .remove_scene,       .set_scene,        .duplicate_scene,       .add_session_clip,
+    .set_clip_slot,     .set_clip_launch,    .set_launch_quant, .capture_session,
     // takes / playlists
-       .add_loop_takes,
-    .flatten_takes,      .add_playlist,     .remove_playlist,   .rename_playlist,  .rate_playlist,
-    .swap_playlist,      .comp_playlist,    .set_clip_lane,     .set_track_lanes_shown,
+          .add_loop_takes,
+    .flatten_takes,     .add_playlist,       .remove_playlist,  .rename_playlist,       .rate_playlist,
+    .swap_playlist,     .comp_playlist,      .set_clip_lane,    .set_track_lanes_shown,
     // automation
     .add_auto_points,
-    .edit_auto_points,   .remove_auto_points, .set_auto_shape,  .add_auto_point,   .move_auto_point,
+    .edit_auto_points,  .remove_auto_points, .set_auto_shape,   .add_auto_point,        .move_auto_point,
     .remove_auto_point,
     // MIDI depth
-     .add_notes,        .edit_notes,        .remove_notes,     .quantize_notes,
-    .legato_notes,       .humanize_notes,   .glue_notes,        .split_notes,      .strum_notes,
-    .arpeggiate_notes,   .set_note_curve,   .set_notes_mute,    .set_note_expression, .move_note,
+    .add_notes,          .edit_notes,       .remove_notes,          .quantize_notes,
+    .legato_notes,      .humanize_notes,     .glue_notes,       .split_notes,           .strum_notes,
+    .arpeggiate_notes,  .set_note_curve,     .set_notes_mute,   .set_note_expression,   .move_note,
     .resize_note,
 };
 // what the focused commands need to exist first

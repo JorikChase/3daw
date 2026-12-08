@@ -617,7 +617,6 @@ fn readPath(gpa: std.mem.Allocator, path: []const u8) ?[]u8 {
     return list.toOwnedSlice(gpa) catch null;
 }
 
-
 /// Theme files in `<dir>/<id>.json` over `tokens_path`. Polls the chain + tokens.json every
 /// `poll_ns` and reloads when their bytes change (hot reload, like D53 panels). A broken edit keeps
 /// the previous tokens and records the error.

@@ -374,10 +374,9 @@ pub fn main() !void {
     }
     var jb: [1024]u8 = undefined;
     const js = try std.fmt.bufPrint(&jb, "{{\"theme\":\"{s}\",\"mode\":\"{s}\",\"hz\":{d:.0},\"display_hz\":{d},\"tracks\":{d},\"clips\":{d},\"frames\":{d},\"fps\":{d:.2},\"missed\":{d},\"interval_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"cpu_ms\":{{\"p50\":{d:.3},\"p99\":{d:.3},\"max\":{d:.3}}},\"gpu_ms_offscreen\":{d:.3},\"instances\":{{\"mean\":{d},\"max\":{d}}},\"media\":{d},\"summary_ms\":{d:.1},\"synth_ms\":{d:.1},\"summary_bytes\":{d},\"selftest\":\"{d}/{d}\",\"lanes\":{d},\"palette\":{}}}\n", .{
-        o.theme, o.mode,                    o.hz,                       win.displayHz(),                       p.tracks.items.len,                      n_clips,               ns,          1000.0 / (sum / @as(f64, @floatFromInt(ns))), missed,
-        pct(interval[0..ns], 0.5), pct(interval[0..ns], 0.99), interval[ns - 1],                      pct(cpu[0..ns], 0.5),                    pct(cpu[0..ns], 0.99), cpu[ns - 1], gpu_ms,                                       inst_sum / ns,
-        max_inst,                  n_media,                    @as(f64, @floatFromInt(sum_ns)) / 1e6, @as(f64, @floatFromInt(synth_ns)) / 1e6, bytes,                 st_pass,     st_total,                                     n_lanes,
-        o.palette,
+        o.theme,                   o.mode,                                o.hz,                                    win.displayHz(),      p.tracks.items.len,    n_clips,     ns,      1000.0 / (sum / @as(f64, @floatFromInt(ns))), missed,
+        pct(interval[0..ns], 0.5), pct(interval[0..ns], 0.99),            interval[ns - 1],                        pct(cpu[0..ns], 0.5), pct(cpu[0..ns], 0.99), cpu[ns - 1], gpu_ms,  inst_sum / ns,                                max_inst,
+        n_media,                   @as(f64, @floatFromInt(sum_ns)) / 1e6, @as(f64, @floatFromInt(synth_ns)) / 1e6, bytes,                st_pass,               st_total,    n_lanes, o.palette,
     });
     std.debug.print("{s}", .{js});
     if (o.out) |path| writeFile(path, js);

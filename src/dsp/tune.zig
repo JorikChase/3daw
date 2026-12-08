@@ -630,7 +630,6 @@ test "formant: preserved at formant 1, moved with the pitch at formant 0" {
 
 // ---------------------------------------------------------------- shifter comparison (opt-in)
 
-
 // PSOLA (this file) vs the M4 phase vocoder's re-pitch (`stretch.Pv`) for this job. Run with
 // `TDAW_BENCH=1 zig build test-dsp -Doptimize=ReleaseFast`; numbers go to docs/m5/pitch.md.
 test "bench: PSOLA vs stretch.Pv re-pitch (opt-in, TDAW_BENCH=1)" {

@@ -42,31 +42,40 @@ pub const Config = struct {
     client_name: [*:0]const u8 = "3DAW",
 };
 
-pub const Backend = enum { pipewire, alsa, wasapi };
-
-pub const Stream = union(Backend) {
-    pipewire: *pipewire.Stream,
-    alsa: *alsa.Stream,
-    wasapi: *wasapi.Stream,
-
-    pub fn close(s: Stream) void {
-        switch (s) {
-            inline else => |x| x.close(),
-        }
-    }
-    /// Device / server name for logs.
-    pub fn name(s: Stream) []const u8 {
-        return switch (s) {
-            inline else => |x| x.name(),
-        };
-    }
-    /// Period actually granted (frames).
-    pub fn bufferFrames(s: Stream) u32 {
-        return switch (s) {
-            inline else => |x| x.bufferFrames(),
-        };
-    }
+/// Only this OS's backends are compiled in (a Linux backend does not build for Windows).
+pub const Stream = switch (builtin.os.tag) {
+    .linux => union(enum) {
+        pipewire: *pipewire.Stream,
+        alsa: *alsa.Stream,
+        pub const close = streamClose;
+        pub const name = streamName;
+        pub const bufferFrames = streamBufferFrames;
+    },
+    else => union(enum) {
+        wasapi: *wasapi.Stream,
+        pub const close = streamClose;
+        pub const name = streamName;
+        pub const bufferFrames = streamBufferFrames;
+    },
 };
+
+fn streamClose(s: Stream) void {
+    switch (s) {
+        inline else => |x| x.close(),
+    }
+}
+/// Device / server name for logs.
+fn streamName(s: Stream) []const u8 {
+    return switch (s) {
+        inline else => |x| x.name(),
+    };
+}
+/// Period actually granted (frames).
+fn streamBufferFrames(s: Stream) u32 {
+    return switch (s) {
+        inline else => |x| x.bufferFrames(),
+    };
+}
 
 pub const Error = error{ NoAudioDevice, Unsupported, OutOfMemory, DeviceFailed };
 

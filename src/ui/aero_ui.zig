@@ -89,7 +89,7 @@ pub const Organism = struct {
                 const st = o.genes[g].steps;
                 var x = p.genome[g];
                 if (st >= 2) {
-                    if (o.rand() < o.spread * 0.5) x = @as(f32, @floatFromInt(@as(u32, @intFromFloat(o.rand() * @as(f32, @floatFromInt(st))))) ) / @as(f32, @floatFromInt(st - 1));
+                    if (o.rand() < o.spread * 0.5) x = @as(f32, @floatFromInt(@as(u32, @intFromFloat(o.rand() * @as(f32, @floatFromInt(st)))))) / @as(f32, @floatFromInt(st - 1));
                 } else x += (o.rand() * 2 - 1) * o.spread * (0.4 + o.rand() * 0.6);
                 c.genome[g] = std.math.clamp(x, 0, 1);
             }

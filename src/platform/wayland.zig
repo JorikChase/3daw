@@ -87,11 +87,11 @@ pub const xdg_toplevel_interface: Interface = .{
     .version = 1,
     .method_count = 14,
     .methods = &[_]Message{
-        msg("destroy", "", &.{}),              msg("set_parent", "?o", &n1),     msg("set_title", "s", &n1),
-        msg("set_app_id", "s", &n1),           msg("show_window_menu", "ouii", &n4), msg("move", "ou", &n2),
-        msg("resize", "ouu", &n4),             msg("set_max_size", "ii", &n2),  msg("set_min_size", "ii", &n2),
-        msg("set_maximized", "", &.{}),        msg("unset_maximized", "", &.{}), msg("set_fullscreen", "?o", &n1),
-        msg("unset_fullscreen", "", &.{}),     msg("set_minimized", "", &.{}),
+        msg("destroy", "", &.{}),          msg("set_parent", "?o", &n1),         msg("set_title", "s", &n1),
+        msg("set_app_id", "s", &n1),       msg("show_window_menu", "ouii", &n4), msg("move", "ou", &n2),
+        msg("resize", "ouu", &n4),         msg("set_max_size", "ii", &n2),       msg("set_min_size", "ii", &n2),
+        msg("set_maximized", "", &.{}),    msg("unset_maximized", "", &.{}),     msg("set_fullscreen", "?o", &n1),
+        msg("unset_fullscreen", "", &.{}), msg("set_minimized", "", &.{}),
     },
     .event_count = 2,
     .events = &[_]Message{ msg("configure", "iia", &n4), msg("close", "", &.{}) },
@@ -319,10 +319,7 @@ pub const Window = struct {
         const s = self_(data);
         const l = s.l;
         const n = std.mem.span(iface);
-        if (std.mem.eql(u8, n, "wl_compositor")) s.compositor = bind(l, reg, name, l.wl_compositor_interface, @min(version, 4))
-        else if (std.mem.eql(u8, n, "xdg_wm_base")) s.wm_base = bind(l, reg, name, &xdg_wm_base_interface, 1)
-        else if (std.mem.eql(u8, n, "wl_shm")) s.shm = bind(l, reg, name, l.wl_shm_interface, 1)
-        else if (std.mem.eql(u8, n, "wl_seat") and s.seat == null) {
+        if (std.mem.eql(u8, n, "wl_compositor")) s.compositor = bind(l, reg, name, l.wl_compositor_interface, @min(version, 4)) else if (std.mem.eql(u8, n, "xdg_wm_base")) s.wm_base = bind(l, reg, name, &xdg_wm_base_interface, 1) else if (std.mem.eql(u8, n, "wl_shm")) s.shm = bind(l, reg, name, l.wl_shm_interface, 1) else if (std.mem.eql(u8, n, "wl_seat") and s.seat == null) {
             s.seat = bind(l, reg, name, l.wl_seat_interface, @min(version, 5));
             if (s.seat) |seat| _ = l.wl_proxy_add_listener(seat, &seat_listener, s);
         }

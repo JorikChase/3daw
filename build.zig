@@ -24,4 +24,5 @@ pub fn build(b: *std.Build) void {
     @import("src/appcore/build_part.zig").add(b, &c); // shared desktop/web app core
     @import("src/app/build_part.zig").add(b, &c);
     @import("src/web/build_part.zig").add(b, &c);
+    @import("buildcfg/ports.zig").add(b, c.optimize); // Linux / Windows cross builds (D66)
 }

@@ -703,7 +703,7 @@ pub const Renderer = struct {
         }
         if (assign) faderLoop(st, bl, br, dl, dr, true) else faderLoop(st, bl, br, dl, dr, false);
         r.env[t.slot] = rmsOf(bl, br, st.gain_cur);
-        }
+    }
 
     /// The device chain over bl/br (one chunk); `x0` = song sample of bl[0]. `ovr` = use the
     /// track state's modulated EQ bands / shaper fields.

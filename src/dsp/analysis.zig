@@ -81,7 +81,6 @@ pub const Tap = struct {
     }
 };
 
-
 // ================================================================== UI-thread analysis
 
 /// Log-spaced display bins 20 Hz … 20 kHz.
