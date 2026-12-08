@@ -1,0 +1,68 @@
+<!-- title: R15 Multiband · B Strata -->
+<!-- theme: <b>Lanes</b>: header plate form, lane gap, lane background; <b>Crossover ruler</b>: bar style, splitter plates; <b>Macros</b>: knob form and size; <b>Lane detail</b>: table vs fields -->
+<header class="board"><h1>Multiband v2 <span class="alt">B · Strata</span></h1><span class="meta">one lane per band, stacked by pitch; the frequency split stands vertically on the left</span>
+<div class="tags"><span class="tag ok">D6 original</span><span class="tag ok">D36 static UI</span><span class="tag">D19 goodizer core</span><span class="tag">matches EQ B axis</span></div></header>
+<p class="lede">Each band is a <b>lane</b>, like a track in the arrangement: low band at the bottom, high band on top, matching the vertical frequency axis of EQ B · Roll and the piano roll. The left column is the crossover: a vertical frequency ruler where the splitters are horizontal handles, with the live spectrum as horizontal bars. Every lane is a small Compressor A: input body, output line, reduction hanging from the lane's top, upward gain rising from its baseline, and its own threshold lines. Big global macros sit on the right. The lanes read like a mixer of the frequency ranges.</p>
+<div class="stage"><canvas id="c"></canvas></div>
+<div class="caption">Same 4-band settings as Terrain. Lanes show 4 s. The low lane ducks on every kick, and the high lane lifts the quiet tails (upward).</div>
+<ol class="legend">
+<li><b>Crossover ruler</b> (log frequency, vertical): drag a splitter up or down. The live spectrum is shown as horizontal bars, so you see what energy falls into which band. Click between splitters to select a lane.</li>
+<li><b>Lane</b>: one band's level history. Input is a grey body, output a white line, and the down/up thresholds are dashed lines in their colours, draggable right on the lane.</li>
+<li><b>Reduction / lift</b> inside the lane: reduction hangs from the top in pink-red, upward gain rises from the bottom in teal. The same colours are used in every dynamics view.</li>
+<li><b>Lane header</b>: name, range, solo / mute / bypass, and the current gain in dB. Height is resizable per lane, like arrangement tracks (D27 habits carry over).</li>
+<li><b>Macros</b>: Amount, Time, Down, Up as big knobs. These are the four controls the goodizer (D19) maps its single "Amount" macro onto.</li>
+<li><b>Lane detail</b> (selected lane): ratios, knee, attack/release, range and key in a compact grid. The other lanes stay collapsed to their history.</li>
+</ol>
+<div class="cols">
+<div class="card"><h3>Terrain vs Strata</h3><ul>
+<li><b>Terrain</b> answers <i>which frequencies are being moved right now</i> (spectral, the EQ's sibling).</li>
+<li><b>Strata</b> answers <i>how each band behaves over time</i> (temporal, the compressor's sibling). It is better for tuning attack/release per band and for spotting pumping.</li>
+<li>Both read the same meter stream and edit the same params. One could be a view toggle of the other, the way EQ A/B and the rack's chain/node views are.</li>
+</ul></div>
+<div class="card"><h3>Graphics &amp; simulation</h3><ul>
+<li>Lanes: per band, the same history ring as the compressor (2048 slices). That is 4 strips + 2 polylines per lane, batched as one draw per kind across lanes (instancing by lane offset).</li>
+<li>Crossover ruler: the latest analyzer frame max-pooled into 96 horizontal bars (the same data as EQ B's "now" column).</li>
+<li>Total for 6 lanes: about 10 draws, under 0.08 ms GPU at 1440p.</li>
+</ul></div>
+<div class="card"><h3>Open</h3><ul>
+<li>Should lanes snap to the arrangement's time grid (bars) when the transport runs, like Limiter B? It is cheap and keeps "where did it pump" readable.</li>
+<li>Vertical frequency in a device could feel unusual next to EQ A (horizontal). If Jorik picks EQ A, Terrain is the matching multiband. If he picks EQ B, Strata is.</li>
+</ul></div>
+</div>
+<script>
+(function () {
+  const W = 1200, H = 372, g = canvas('c', W, H);
+  g.fillStyle = T.bg; g.fillRect(0, 0, W, H);
+  panelFrame(g, 0, 0, W, H, 'Multiband', 'Mix bus · Strata view · 4 bands · Zero latency');
+  const top = 30, bot = H - 12, hh = bot - top; const fLo = 20, fHi = 20000; const Y = f => bot - Math.log(f / fLo) / Math.log(fHi / fLo) * hh;
+  const xs = [20, 120, 900, 5000, 20000]; const names = ['Low', 'Low-mid', 'High-mid', 'High'];
+  // ruler
+  const rx = 12, rw = 110; fillRR(g, rx, top, rw, hh, 2, T.inset); const r = rng(5);
+  for (let y = top; y < bot; y += 3) { const f = fLo * Math.pow(fHi / fLo, (bot - y) / hh); const v = progSpec(f, 'mix') + 4.5 * Math.log2(f / 1000) + (r() - 0.5) * 4; const L = clamp((v + 80) / 86, 0, 1) * (rw - 30); g.fillStyle = rgba(rampAt(f), 0.55); g.fillRect(rx + 26, y, L, 2); }
+  for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) text(g, f >= 1000 ? f / 1000 + 'k' : String(f), rx + 3, Y(f), T.dim, 8.5);
+  for (let b = 1; b < 4; b++) { const y = Y(xs[b]); line(g, rx, y, rx + rw + 14, y, T.text, 1.5); fillRR(g, rx + rw - 24, y - 5, 30, 10, 3, T.hover); text(g, xs[b] >= 1000 ? xs[b] / 1000 + 'k' : String(xs[b]), rx + rw - 9, y, T.text, 8.5, 'center', 600, true); }
+  // lanes (stacked: high on top)
+  const lx = rx + rw + 18, lw = 760, gap = 6; const lh = (hh - 3 * gap) / 4; const env = programEnv(800, 17, 'drums');
+  const P = [{ td: -18, rd: 4, tu: -60, ru: 1, off: 0, a: 20, rl: 180 }, { td: -16, rd: 2.5, tu: -46, ru: 1.3, off: -8, a: 10, rl: 120 }, { td: -14, rd: 2, tu: -46, ru: 1.3, off: -10, a: 5, rl: 90 }, { td: -14, rd: 3, tu: -46, ru: 1.5, off: -10, a: 2, rl: 60 }];
+  for (let b = 3; b >= 0; b--) { const i = 3 - b; const y0 = top + i * (lh + gap), c = rampAt(Math.sqrt(xs[b] * xs[b + 1])); const sel = b === 0;
+    fillRR(g, lx, y0, 120, lh, 2, sel ? T.accentSoft : T.raised); g.fillStyle = rgba(c, 1); g.fillRect(lx, y0, 3, lh);
+    text(g, names[b], lx + 10, y0 + 12, T.text, 10.5, 'left', 600); text(g, `${xs[b]}–${xs[b + 1] >= 1000 ? xs[b + 1] / 1000 + 'k' : xs[b + 1]}`, lx + 10, y0 + 26, T.dim, 9, 'left', 400, true);
+    ['S', 'M', 'B'].forEach((s, k) => chip(g, lx + 10 + k * 22, y0 + lh - 20, 20, s, false, T.accent, 14));
+    const vx = lx + 126, vw = lw - 126; fillRR(g, vx, y0, vw, lh, 2, T.inset); const lo = -60, Yd = d => y0 + lh * (1 - (d - lo) / 60);
+    const p = P[b]; const e = env.map((v, k) => v + p.off + (b === 3 ? Math.sin(k / 13) * 4 : 0));
+    g.beginPath(); g.moveTo(vx, y0 + lh); e.forEach((v, k) => g.lineTo(vx + k / 799 * vw, Yd(clamp(v, lo, 0)))); g.lineTo(vx + vw, y0 + lh); g.closePath(); g.fillStyle = T.inFill; g.fill();
+    const ca = Math.exp(-5 / p.a), cr = Math.exp(-5 / p.rl); let gs = 0; const gr = e.map(x => { let gc = gainComputer(x, p.td, p.rd, 4); if (x < p.tu) gc += Math.min((p.tu - x) * (1 - 1 / p.ru), 4); const a = Math.abs(gc) > Math.abs(gs) ? ca : cr; gs = a * gs + (1 - a) * gc; return gs; });
+    g.strokeStyle = T.out; g.lineWidth = 1.1; g.beginPath(); e.forEach((v, k) => { const yy = Yd(clamp(v + gr[k], lo, 0)); k ? g.lineTo(vx + k / 799 * vw, yy) : g.moveTo(vx, yy); }); g.stroke();
+    g.beginPath(); g.moveTo(vx, y0); gr.forEach((d, k) => g.lineTo(vx + k / 799 * vw, y0 + Math.min(Math.max(-d, 0), 8) / 8 * lh * 0.45)); g.lineTo(vx + vw, y0); g.closePath(); g.fillStyle = rgba(T.gr, 0.75); g.fill();
+    g.beginPath(); g.moveTo(vx, y0 + lh); gr.forEach((d, k) => g.lineTo(vx + k / 799 * vw, y0 + lh - Math.min(Math.max(d, 0), 8) / 8 * lh * 0.45)); g.lineTo(vx + vw, y0 + lh); g.closePath(); g.fillStyle = rgba(T.up, 0.7); g.fill();
+    line(g, vx, Yd(p.td), vx + vw, Yd(p.td), T.gr, 1, [6, 3]); if (p.ru > 1) line(g, vx, Yd(p.tu), vx + vw, Yd(p.tu), T.up, 1, [6, 3]);
+    const cur = gr[799]; text(g, (cur > 0 ? '+' : '') + cur.toFixed(1), lx + 114, y0 + 12, cur < -0.05 ? T.gr : cur > 0.05 ? T.up : T.dim, 10, 'right', 600, true);
+  }
+  // macros + detail
+  const mx = lx + lw + 16, mw = W - mx - 12; fillRR(g, mx, top, mw, hh, 3, T.raised);
+  [['Amount', 0.62, '62 %'], ['Time', 0.5, '100 %'], ['Down', 1, '100 %'], ['Up', 0.4, '40 %']].forEach(([l, u, v], i) => knob(g, mx + 38 + (i % 2) * 96, top + 40 + Math.floor(i / 2) * 82, 22, u, l, v, i === 3 ? T.up : i === 2 ? T.gr : T.accent));
+  const dy = top + 196; text(g, 'LOW · DETAIL', mx + 10, dy, T.dim, 8.5, 'left', 600);
+  [['↓ thr / ratio', '−18 / 4:1'], ['↑ thr / ratio', 'off'], ['Knee', '4 dB'], ['Attack / Rel', '20 / 180 ms'], ['Range ↓/↑', '−12 / +6'], ['Key', 'band · stereo']].forEach(([k, v], i) => { text(g, k, mx + 10, dy + 18 + i * 17, T.text2, 9.5); text(g, v, mx + mw - 10, dy + 18 + i * 17, T.text, 9.5, 'right', 500, true); });
+  marker(g, rx + rw - 4, Y(900) + 14, 1); marker(g, lx + 126 + 300, top + 14, 2); marker(g, lx + 126 + 520, top + 3 * (lh + gap) + 18, 3); marker(g, lx + 100, top + 3 * (lh + gap) + lh - 12, 4); marker(g, mx + mw - 8, top + 10, 5); marker(g, mx + mw - 8, dy, 6);
+})();
+</script>

@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R19 FL-style Workspace</title>
+<style>
+:root { color-scheme: dark; --bg:#121416; --panel:#1b1e21; --text:#e6e6e3; --text2:#a4a5a8; --line:#2e3236; --have:#62d26f; --part:#f5c542; --miss:#ff6b6b; --float:#7c8cff; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:13px/1.5 Inter, 'SF Pro Text', system-ui, sans-serif; }
+main { max-width:1280px; margin:0 auto; padding:24px 16px 64px; }
+h1 { margin:0; font-size:24px; font-weight:650; } h1 small { font-size:13px; font-weight:400; color:var(--text2); margin-left:8px; }
+h2 { font-size:13px; font-weight:650; margin:32px 0 8px; text-transform:uppercase; letter-spacing:.08em; color:var(--text2); }
+p, ul { max-width:920px; } .cap { font-size:12px; color:var(--text2); }
+.scroll { overflow-x:auto; }
+table { border-collapse:collapse; font-size:12px; min-width:760px; } td, th { border-bottom:1px solid var(--line); padding:5px 8px; text-align:left; vertical-align:top; }
+th { color:var(--text2); font-weight:600; }
+.tag { display:inline-block; padding:0 6px; border-radius:2px; font-size:11px; font-weight:600; color:#111; }
+.have { background:var(--have); } .partial { background:var(--part); } .missing { background:var(--miss); }
+/* --- workspace mock, drawn with the preset's estimated tokens --- */
+.ws { position:relative; width:1200px; height:675px; background:var(--t-bg-app); border:1px solid #000; font:11px/1.2 Inter, system-ui, sans-serif; color:var(--t-text-primary); overflow:hidden; }
+.ws * { position:absolute; }
+.ws .lbl { position:static; }
+.box { background:var(--t-surface-panel); border:1px solid var(--t-line-divider); }
+.hdr { left:0; right:0; top:0; height:18px; background:var(--t-area-header); border-bottom:1px solid var(--t-line-divider); padding:3px 6px; white-space:nowrap; }
+.hdr b { position:static; font-weight:600; } .hdr i { position:static; font-style:normal; color:var(--t-text-secondary); margin-left:8px; }
+.badge { position:static; margin-left:6px; padding:0 4px; border-radius:2px; font-size:9px; font-weight:700; color:#111; }
+.floating { box-shadow:0 8px 24px rgba(0,0,0,.55); border:1px solid var(--float); }
+.hidden { background:transparent; border:1px dashed var(--t-text-dim); box-shadow:none; }
+.hidden .hdr { background:transparent; border-bottom:1px dashed var(--t-text-dim); color:var(--t-text-dim); }
+.grid { background-color:var(--t-surface-inset); background-image:linear-gradient(90deg, var(--t-line-grid-bar) 1px, transparent 1px), linear-gradient(90deg, var(--t-line-grid) 1px, transparent 1px); background-size:96px 100%, 24px 100%; }
+.clip { height:30px; border-radius:2px; padding:2px 4px; font-size:10px; color:#111; overflow:hidden; white-space:nowrap; }
+.lane-h { left:0; width:140px; height:40px; background:var(--t-surface-raised); border-bottom:1px solid var(--t-line-divider); padding:4px 6px; }
+.led { width:8px; height:8px; border-radius:50%; background:var(--t-led-on); }
+.step { width:18px; height:22px; border-radius:2px; }
+.knob { width:16px; height:16px; border-radius:50%; border:2px solid var(--t-text-secondary); }
+.knob::after { content:''; position:absolute; left:6px; top:-1px; width:2px; height:7px; background:var(--t-highlight); }
+.lcd { background:var(--t-lcd-bg); color:var(--t-lcd-fg); font:500 15px/22px 'JetBrains Mono', ui-monospace, monospace; padding:0 6px; border-radius:2px; height:22px; }
+.legend span { display:inline-block; margin-right:14px; }
+.sw { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px; }
+.sw div { border:1px solid var(--line); border-radius:3px; overflow:hidden; font-size:11px; background:var(--panel); }
+.sw div i { display:block; height:34px; } .sw div span { display:block; padding:3px 6px; } .sw div em { display:block; padding:0 6px 4px; color:var(--text2); font-style:normal; }
+.strip-row { display:flex; gap:4px; flex-wrap:wrap; } .strip-row i { width:28px; height:28px; border-radius:2px; display:inline-block; }
+svg text { font-family:Inter, system-ui, sans-serif; }
+</style></head><body><main>
+<h1>FL-style workspace<small>R19 · D60 · D64 · D66 · proposal, nothing decided</small></h1>
+<p>FL Studio's window topology and workflow, mapped onto 3DAW's area model (D27). Only topology, roles and our own estimated values are shown here, not FL artwork (D6/D60). Colours are <b>estimates</b> until they are measured from a running FL (R19 §3.4). The working name is "Pattern Studio (FL-style)". Full text: <code>docs/research/R19-fl-studio.md</code>. Preset: <code>design/presets/fl-studio.json</code>.</p>
+<p class="legend cap"><span><span class="tag have">HAVE</span> editor exists</span><span><span class="tag partial">PARTIAL</span> exists, needs FL behaviour</span><span><span class="tag missing">MISSING</span> new editor or model</span><span style="color:var(--float)">▭ blue outline = floating area (needs the D27 extension)</span><span>▭ dashed = hidden at start</span></p>
+
+<h2>1 · Preset, floating variant (1200 × 675 ≈ 1920 × 1080 at 62.5 %)</h2>
+<div class="scroll"><div class="ws" id="ws"></div></div>
+<p class="cap">Split tree: browser (17 %) | playlist. Floating: channel rack (visible), mixer and piano roll (hidden, F9 / F7), plug-in editors (D54). The top bar holds the menu, hint line, transport, tempo LCD, PAT/SONG and pattern selector.</p>
+
+<h2>2 · Fallback, tiled (works before floating areas exist)</h2>
+<div class="scroll"><svg id="tiled" width="760" height="300" viewBox="0 0 760 300"></svg></div>
+
+<h2>3 · Area mapping</h2>
+<div class="scroll"><table id="map"><tr><th>FL window</th><th>Key</th><th>3DAW editor</th><th>Status</th><th>What the preset needs</th></tr></table></div>
+
+<h2>4 · Document model: FL's three objects vs 3DAW's one track</h2>
+<div class="scroll"><svg id="model" width="1180" height="370" viewBox="0 -6 1180 370"></svg></div>
+<p class="cap">Left: FL. A channel (sound source) plays notes from <i>patterns</i>. Patterns are placed as <i>pattern clips</i> on any of 500 free playlist tracks. Each channel picks a mixer insert, and inserts route to inserts. Right: 3DAW today. A track is source, lane and strip at once, and every clip owns its content. Options A/B/C are in R19 §5. The recommendation for discussion is B (shared patterns = linked clips) first, with C (split channel / lane / strip) as the D66 target.</p>
+
+<h2>5 · Palette roles (FL role → 3DAW token, estimated values)</h2>
+<div class="sw" id="swatches"></div>
+<h3 class="cap" style="margin-top:14px">16 note colour groups · six meter bands · six-stop wave ramp</h3>
+<div class="strip-row" id="notes"></div><div class="strip-row" id="meter" style="margin-top:6px"></div>
+<div id="wave" style="height:20px; margin-top:6px; border-radius:2px; max-width:600px"></div>
+
+<h2>6 · Control vocabulary (new widget types: step, led, lcd, insert_box, send_switch)</h2>
+<div class="scroll"><div class="ws" id="ctl" style="height:220px; width:900px"></div></div>
+
+<h2>7 · Open questions for Jorik</h2>
+<ol>
+<li>Floating and detached areas as first-class D27 area kinds (FL desktop, Pro Tools windows)? Or tiled only?</li>
+<li>Pattern model: A flatten · B shared patterns / linked clips · C channel/lane/strip split · or B → C?</li>
+<li>Preset name: "Pattern Studio (FL-style)"? Keep FL's tool letters and F-keys as a workflow keymap?</li>
+<li>Add a global hue/saturation/lightness/contrast transform to the R14 theme format?</li>
+<li>Round-trip: stems + MIDI + manifest now, with patch-in-place <code>.flp</code> later?</li>
+<li>A test corpus (5–10 throwaway projects from FL 20 → 2026) plus one measurement session (theme Reset, 1920×1080)?</li>
+<li>FL-native generators: silent placeholder + rendered stand-in, or decode the simplest natives?</li>
+<li>Mixer: 500 inserts, 25 slots, insert→insert routing with levels as first-class features?</li>
+<li>Step-sequencer view for any MIDI clip, in every preset?</li>
+</ol>
+<script id="preset" type="application/json">{"$preset": {"id": "fl-style", "name": "Pattern Studio (FL-style)", "status": "PROPOSAL (R19, 2026-12-07). Not loaded by the app. Name, floating areas, pattern model and theme transform are open questions in docs/research/R19-fl-studio.md \u00a79.", "decisions": ["D6", "D27", "D53", "D57", "D60", "D64", "D66"], "basis": "FL Studio 2024-2026.2 window topology and workflow from Image-Line's public manual (see R19 \u00a72). Topology and workflow only: no FL artwork, icons, fonts or trademarks in the UI (D6/D60).", "format_note": "JSON so it sits beside design/tokens.json (D23) and the R14 \u00a75.2 theme format; could become ZON with the D53 panel loader. 'measured: false' marks every value that is our estimate and must be replaced by a black-box measurement of a running FL (R19 \u00a73.4)."}, "workspace": {"unit": "fractions of the window below the top bar unless 'px'", "topbar": {"editor": "control_bar", "mode": "fl", "height.px": 64, "measured": false, "rows": [["main_menu", "hint_line"], ["transport", "tempo_lcd", "pattern_mode_switch", "pattern_selector", "time_lcd", "shortcut_icons", "cpu_meter", "workspace_tabs"]], "notes": "hint_line = status text of the hovered UI node (labels already exist for the MCP tree, D13). pattern_mode_switch = PAT/SONG (needs a 'pattern_mode' transport flag)."}, "split": {"dir": "row", "children": [{"id": "browser", "editor": "browser", "size": 0.17, "min.px": 180, "measured": false, "options": {"tabs": ["all", "current_project", "plugins", "online_sounds", "starred"]}}, {"id": "playlist", "editor": "arrangement", "size": "grow", "options": {"lanes": "free", "clip_kinds": ["pattern", "audio", "automation"], "tool_keys": "fl", "header_side": "left", "picker_panel": false}}]}, "floating": [{"id": "channel_rack", "editor": "channel_rack", "requires": "new editor + floating areas (R19 \u00a72.4)", "rect": {"x": 0.2, "y": 0.04, "w.px": 640, "h.px": 360}, "visible": true, "measured": false, "options": {"steps": 16, "show_insert_box": true, "graph_editor": false, "filter_group": "all"}}, {"id": "mixer", "editor": "mixer", "requires": "floating areas; insert-grid mixer mode (R19 \u00a76.3)", "rect": {"x": 0.0, "y": 0.55, "w": 1.0, "h": 0.45}, "visible": false, "measured": false, "options": {"mode": "inserts", "inspector_side": "right", "fx_slots": 10, "docks": ["left", "middle", "right"], "strip_width": "compact"}}, {"id": "piano_roll", "editor": "piano", "requires": "floating areas", "rect": {"x": 0.12, "y": 0.1, "w": 0.75, "h": 0.6}, "visible": false, "measured": false, "opens_on": ["channel_rack.double_click_steps", "playlist.double_click_pattern_clip"], "options": {"ghosts": "pattern_channels", "event_lane": "velocity", "tool_keys": "fl", "note_color": "group"}}, {"id": "plugin", "editor": "plugin_editor", "multiple": true, "rect": "plugin_size", "visible": false, "notes": "D54: docked when in-process, floating window when sandboxed; in this preset every editor opens floating."}], "fallback_tiled": {"notes": "Until floating areas exist (D27 extension), the same preset as a pure split tree.", "split": {"dir": "row", "children": [{"id": "browser", "editor": "browser", "size": 0.17}, {"dir": "column", "size": "grow", "children": [{"id": "playlist", "editor": "arrangement", "size": 0.55}, {"dir": "row", "size": 0.45, "children": [{"id": "channel_rack", "editor": "channel_rack", "size": 0.4}, {"id": "bottom", "editor": "piano", "size": 0.6, "switch": ["piano", "mixer", "devices"]}]}]}]}}, "layouts": {"realign": "reset this workspace to the preset (FL: View > Arrange windows > Realign, Ctrl+Shift+H)", "custom": "per-user saved layouts; user-local view state, never in the shared project (SPEC \u00a75.0, D14)"}}, "keymap": {"extends": "3daw.default", "scope_note": "Active only in this workspace. \u2318K (D32/D50) and MCP stay identical in every preset.", "global": {"F5": "area.toggle playlist", "F6": "area.toggle channel_rack", "F7": "area.toggle piano_roll", "F8": "palette.open scope=devices", "Shift+F8": "palette.open scope=devices view=database", "Alt+F8": "area.toggle browser", "F9": "area.toggle mixer", "F10": "prefs.open page=midi", "F12": "area.close_floating all", "Ctrl+F12": "area.close_floating unfocused", "Alt+F12": "plugin.close_all_editors", "Ctrl+Shift+H": "workspace.reset", "Tab": "area.focus_next", "Esc": "area.close_floating focused", "Enter": "area.maximize_toggle playlist", "Space": "transport.play_toggle", "R": "transport.record_toggle", "L": "transport.pattern_mode_toggle", "F4": "pattern.next_empty", "F2": "item.rename"}, "arrangement": {"P": "tool.draw", "B": "tool.paint", "D": "tool.delete", "T": "tool.mute", "S": "tool.slip", "C": "tool.slice", "E": "tool.select", "Z": "tool.zoom", "Y": "tool.play", "Ctrl+B": "clip.duplicate", "Ctrl+P": "view.performance_toggle", "Alt+P": "panel.clip_picker", "Alt+T": "marker.add", "Backspace": "snap.toggle"}, "piano": {"P": "tool.draw", "B": "tool.paint", "N": "tool.paint_drum", "D": "tool.delete", "T": "tool.mute", "C": "tool.slice", "E": "tool.select", "Z": "tool.zoom", "Y": "tool.play", "I": "tool.interpolate", "Alt+V": "piano.ghosts_toggle", "Ctrl+Alt+V": "piano.ghosts_editable_toggle", "Shift+F": "piano.event_lane_next", "Ctrl+L": "notes.legato", "Ctrl+Q": "notes.quantize_quick", "Alt+Q": "notes.quantize"}, "channel_rack": {"1..0": "channel.mute n", "Ctrl+1..0": "channel.solo n", "Alt+M": "rack.insert_boxes_toggle", "Ctrl+K": "rack.graph_editor_toggle", "Ctrl+L": "channel.route_to_free_insert", "Alt+C": "channel.clone", "Alt+Del": "channel.delete", "Alt+G": "channel.group"}, "missing_commands": ["transport.pattern_mode_toggle", "pattern.next_empty", "view.performance_toggle", "panel.clip_picker", "marker.add (with actions)", "channel.route_to_free_insert", "rack.*", "area.toggle/close_floating (floating areas)"]}, "theme": {"$theme": {"name": "Pattern Studio Slate", "extends": "base:studio-dark", "version": 1, "variants": ["dark"], "note": "R14 \u00a75.2 format. FL themes are transforms of one base palette plus a few role colours; we mirror that with 'transform' + role tokens. Every hex is an ESTIMATE of the character described in R19 \u00a73.3 (measured: false), not sampled from FL."}, "measured": false, "transform": {"proposal": "New theme key (R19 \u00a79 Q4): hue/sat/light/contrast/text applied at load time to every non-data colour (surfaces, lines, text), like FL's global theme sliders. Data colours (clip, note, meter, wave) are left alone.", "hue": 0, "saturation": 0, "lightness": 0, "contrast": 0, "text": 0}, "color": {"bg.app": {"value": "#2e353b", "use": "Workspace behind floating areas (FL: desktop)"}, "surface.inset": {"value": "#252b30", "use": "Playlist / piano-roll grid wells"}, "surface.panel": {"value": "#3a4248", "use": "Window bodies: channel rack, mixer, browser"}, "surface.raised": {"value": "#465058", "use": "Track headers, strip bodies, channel buttons"}, "surface.hover": {"value": "#515b63", "use": "Hovered row (D57 keeps hover states even though FL 2024 tool buttons dropped them)"}, "area.header": {"value": "#343c42", "use": "Window/area title strip with the window-menu glyph"}, "area.header.active": {"value": "#404950", "use": "Focused floating area title"}, "line.divider": {"value": "#1d2226", "use": "Area and window edges"}, "line.grid": {"value": "#30373d", "use": "Beat lines (FL: View > Grid color per editor)"}, "line.grid.bar": {"value": "#40484f", "use": "Bar lines"}, "text.primary": {"value": "#d9dee2", "use": "Labels"}, "text.secondary": {"value": "#9aa4ab", "use": "Secondary labels, units"}, "text.dim": {"value": "#66717a", "use": "Disabled"}, "accent": {"value": "#9ccc4a", "use": "FL role Selection: selected tracks, strips, selected fader (manual: fader turns green when selected)"}, "accent.soft": {"value": "#3d4a32", "use": "Selected region fill"}, "selection.inactive": {"value": "#3a4237", "use": "Selection in an unfocused area"}, "highlight": {"value": "#f0a742", "use": "FL role Highlight: active toolbar buttons, tool icons, LCD digits"}, "led.on": {"value": "#8fd14f", "use": "FL role Mute: LED lit = channel/track playing"}, "led.off": {"value": "#2a3035", "use": "LED dark = muted"}, "led.option": {"value": "#f0a742", "use": "FL role Option: option LEDs"}, "step.odd": {"value": "#4a535b", "use": "FL role Steps odd: groups 1 and 3 of four steps"}, "step.even": {"value": "#5a4a52", "use": "FL role Steps even: groups 2 and 4 (reddish grey)"}, "step.on": {"value": "#e3e7ea", "use": "Lit step"}, "lcd.bg": {"value": "#1b2024", "use": "Tempo/time readouts"}, "lcd.fg": {"value": "#f0a742", "use": "LCD digits"}, "state.record": {"value": "#e5484d", "use": "Arm (mixer arm turns red/orange when armed)"}, "state.missing": {"value": "#d8453f", "use": "Channel button of a missing sample/plug-in (manual: turns red)"}, "state.locked": {"value": "#f0a742", "use": "Channel locked to a controller (manual: orange)"}, "pdc.auto": {"value": "#f0a742", "use": "Automatic delay compensation"}, "pdc.manual": {"value": "#5aa2e6", "use": "Manual delay compensation"}, "automation": {"value": "#e07ab4", "use": "Event/automation data (manual: event data defaults to pink)"}}, "noteGroups": {"use": "FL's 16 note colour groups (piano-roll colours, pattern-clip colours); mid saturation, like FL's 'lock to safe colours'. Our 16 clipColors stay for the Live preset.", "values": ["#76c35a", "#5ab2c3", "#5a7ec3", "#8a6ac9", "#c36ab5", "#c35a6e", "#c3825a", "#c3b05a", "#9cc35a", "#5ac38e", "#4f97b8", "#6f74c9", "#b57ac9", "#c9707f", "#a8916a", "#8d989f"], "measured": false}, "meter": {"stops": [{"db": -60, "color": "#3c8f4d"}, {"db": -24, "color": "#6fcf5a"}, {"db": -12, "color": "#c9d94a"}, {"db": -6, "color": "#f0c040"}, {"db": -3, "color": "#f08a3a"}, {"db": 0, "color": "#e5484d"}], "note": "Six bands like FL's Meter0..5 role; values ESTIMATE."}, "waveform": {"presets": {"fl-style": {"label": "Pattern Studio", "stops": [0, 0.15, 0.3, 0.48, 0.88, 1.0], "colors": ["#e5484d", "#f08a3a", "#f0d040", "#6fcf5a", "#4fb0e0", "#9a7ae6"]}}, "note": "Six-stop frequency ramp like FL's Waves role (stop positions from community theme files); D28/D49 ramp. Colours ESTIMATE."}, "type": {"ui": "Inter", "ui.size": 11, "value": "JetBrains Mono", "lcd": {"family": "JetBrains Mono", "size": 15, "weight": 500}, "note": "FL uses the OS UI font (Segoe UI on Windows, UNVERIFIED); we keep Inter 11 px (D35) and only restyle readouts."}, "density": {"default": "compact", "note": "FL is denser than Live: rack rows ~22 px, steps ~18\u00d722 px, strips ~44 px wide (ESTIMATES)"}, "size": {"rack.row.height": 22, "rack.step.w": 18, "rack.step.gap": 2, "rack.step.group.gap": 4, "rack.name.w": 110, "mixer.strip.w": 44, "mixer.strip.w.wide": 64, "mixer.slots.w": 220, "playlist.header.w": 140, "playlist.track.h": 40, "measured": false}, "shape": {"panel": {"corner": "round", "size": 3}, "control": {"corner": "round", "size": 2}, "step": {"corner": "round", "size": 2}, "area.header": {"shape": "rect"}}, "control": {"knob": {"style": "dial", "indicator": "line", "arc": true, "size": 18}, "fader": {"style": "cap", "track": "slot"}, "meter": {"style": "bar"}, "led": {"shape": "circle", "size": 8}, "step": {"style": "fill", "groups": 4}, "lcd": {"style": "digits"}, "behaviour_note": "Interaction stays 3DAW's (A4, D57): vertical drag, double-click to type, Alt/middle click resets, Ctrl-drag fine (FL's own conventions coincide)."}}, "model_requirements": {"note": "What the preset needs from core/ beyond today (R19 \u00a74.4\u2013\u00a75). None of it is decided.", "items": ["Pattern = shared multi-channel note container + pattern clips (instances) \u2014 option B", "Free playlist lanes not bound to a sound source \u2014 view-level first, option C later", "Channel \u2192 mixer insert N:1, insert \u2192 insert routes with per-link level", "Automation clips as movable clip objects (D31 clip automation)", "Multiple arrangements sharing channels + mixer", "Step notes (length 0 / step flag) and per-channel swing", "Time markers with actions (loop, skip, pause, time signature)", "Performance mode (shared launch engine with the Live Session view)", "Transport pattern_mode (PAT/SONG)"]}}</script>
+<script>
+const P = JSON.parse(document.getElementById('preset').textContent), T = P.theme;
+for (const [k, v] of Object.entries(T.color)) document.documentElement.style.setProperty('--t-' + k.replace(/\./g, '-'), v.value);
+const el = (parent, cls, css, html) => { const d = document.createElement('div'); if (cls) d.className = cls; Object.assign(d.style, css || {}); if (html) d.innerHTML = html; parent.appendChild(d); return d; };
+const badge = s => `<span class="badge ${s}" style="background:var(--${s==='have'?'have':s==='partial'?'part':'miss'})">${s.toUpperCase()}</span>`;
+const hdr = (box, name, sub, s) => el(box, 'hdr', {}, `<b>${name}</b>${s ? badge(s) : ''}<i>${sub}</i>`);
+// --- workspace mock
+const ws = document.getElementById('ws'), W = 1200, H = 675, TOP = 40;
+const top = el(ws, 'box', { left:'0', top:'0', width:W+'px', height:TOP+'px', background:'var(--t-surface-raised)' });
+el(top, '', { left:'8px', top:'3px', color:'var(--t-text-secondary)' }, 'FILE EDIT ADD PATTERNS VIEW OPTIONS TOOLS HELP &nbsp;·&nbsp; hint line: explains the hovered control');
+el(top, 'lcd', { left:'8px', top:'16px', height:'20px', lineHeight:'20px', fontSize:'13px' }, '▶ ■ ●');
+el(top, 'lcd', { left:'80px', top:'16px', height:'20px', lineHeight:'20px', fontSize:'13px' }, '128.000');
+el(top, '', { left:'160px', top:'18px', padding:'1px 6px', background:'var(--t-highlight)', color:'#111', borderRadius:'2px', fontWeight:'700' }, 'PAT');
+el(top, '', { left:'194px', top:'18px', padding:'1px 6px', border:'1px solid var(--t-text-dim)', borderRadius:'2px' }, 'SONG');
+el(top, '', { left:'240px', top:'18px', padding:'1px 8px', background:'var(--t-surface-inset)', borderRadius:'2px' }, 'Pattern 3 ▾');
+el(top, 'lcd', { left:'330px', top:'16px', height:'20px', lineHeight:'20px', fontSize:'13px' }, '5:02:000');
+el(top, '', { left:'430px', top:'19px', color:'var(--t-text-secondary)' }, 'control bar, FL mode ' + '<span class="badge" style="background:var(--part)">PARTIAL</span>');
+el(top, '', { right:'8px', top:'19px', color:'var(--t-text-secondary)' }, 'workspaces: Live · <b style="color:var(--t-accent);position:static">FL-style</b> · Pro Tools');
+const bw = Math.round(W * 0.17);
+const br = el(ws, 'box', { left:'0', top:TOP+'px', width:bw+'px', height:(H-TOP)+'px' }); hdr(br, 'Browser', 'Alt+F8', 'have');
+['All', 'Current project', '  Channels', '  Patterns', '  Automation', '  Samples', 'Plugin database', 'Online sounds', 'Starred'].forEach((t, i) => el(br, '', { left:(t.startsWith('  ')?20:8)+'px', top:(26+i*18)+'px', color: i===1?'var(--t-accent)':'var(--t-text-primary)' }, t.trim()));
+const pl = el(ws, 'box', { left:bw+'px', top:TOP+'px', width:(W-bw)+'px', height:(H-TOP)+'px' }); hdr(pl, 'Playlist', 'F5 · arrangement editor in "free lanes" mode · Arrangement 1 ▾ · tools P B D T S C E Z Y', 'partial');
+const lanes = 15, LH = 40;
+for (let i = 0; i < lanes; i++) {
+  el(pl, 'lane-h', { top:(19+i*LH)+'px' }, `<span class="led" style="left:6px;top:6px"></span><span class="lbl" style="margin-left:14px">Track ${i+1}</span>`);
+}
+const g = el(pl, 'grid', { left:'140px', top:'19px', right:'0', bottom:'0' });
+const NG = T.noteGroups.values;
+[[0,0,8,'Pattern 1 · drums',0],[0,8,8,'Pattern 1',0],[0,16,16,'Pattern 1',0],[1,8,16,'Pattern 2 · bass',2],[2,16,8,'Pattern 3 · chords',4],[2,24,8,'Pattern 3',4],[4,0,32,'vocal.wav (audio clip)',-1],[6,8,24,'Filter cutoff (automation clip)',-2]]
+.forEach(([lane, b, len, name, c]) => {
+  const col = c === -1 ? '#8d989f' : c === -2 ? 'var(--t-automation)' : NG[c];
+  el(g, 'clip', { left:(b*24)+'px', top:(lane*LH+5)+'px', width:(len*24-2)+'px', background:col }, name);
+});
+el(g, '', { left:'2px', top:(9*LH)+'px', color:'var(--t-text-dim)', width:'700px' }, 'Clips of any kind on any track · a pattern clip plays every channel in its pattern · lanes are not bound to a sound source');
+const cr = el(ws, 'box floating', { left:(bw+160)+'px', top:(TOP+130)+'px', width:'640px', height:'250px' }); hdr(cr, 'Channel rack', 'F6 · floating · pattern 3 · swing ◔ · All ▾', 'missing');
+['Kick', 'Clap', 'Hat', 'Bass', 'Chords', 'vocal.wav', 'Cutoff auto'].forEach((n, r) => {
+  const y = 26 + r * 30;
+  el(cr, 'led', { left:'8px', top:(y+7)+'px', background: r===2?'var(--t-led-off)':'var(--t-led-on)' });
+  el(cr, 'knob', { left:'22px', top:(y+3)+'px' }); el(cr, 'knob', { left:'44px', top:(y+3)+'px' });
+  el(cr, '', { left:'66px', top:(y+2)+'px', width:'26px', height:'20px', background:'var(--t-surface-inset)', textAlign:'center', lineHeight:'20px', color:'var(--t-text-secondary)' }, r < 5 ? String(r+1) : '---');
+  el(cr, '', { left:'96px', top:y+'px', width:'110px', height:'24px', background: r===4?'var(--t-accent-soft)':'var(--t-surface-raised)', borderRadius:'2px', padding:'5px 6px', overflow:'hidden', whiteSpace:'nowrap' }, n);
+  if (r < 3) for (let s = 0; s < 16; s++) {
+    const on = (r===0 && s%4===0) || (r===1 && s%8===4) || (r===2 && s%2===0);
+    el(cr, 'step', { left:(214+s*20+Math.floor(s/4)*4)+'px', top:(y+1)+'px', background: on ? 'var(--t-step-on)' : (Math.floor(s/4)%2 ? 'var(--t-step-even)' : 'var(--t-step-odd)') });
+  } else {
+    const pr = el(cr, '', { left:'214px', top:(y+1)+'px', width:'336px', height:'22px', background:'var(--t-surface-inset)', borderRadius:'2px' });
+    if (r < 5) for (let k = 0; k < 6; k++) el(pr, '', { left:(8+k*54)+'px', top:((k*5)%14+3)+'px', width:'30px', height:'4px', background:NG[r===3?2:4] });
+    else el(pr, '', { left:'6px', top:'6px', color:'var(--t-text-dim)', fontSize:'10px' }, r===5 ? 'audio clip channel (sampler settings shared by every instance)' : 'automation clip channel');
+  }
+});
+const pr = el(ws, 'box hidden', { left:(bw+90)+'px', top:(TOP+60)+'px', width:Math.round((W-bw)*0.75)+'px', height:Math.round((H-TOP)*0.6)+'px' }); hdr(pr, 'Piano roll', 'F7 · hidden · opens on a pattern clip or channel · ghosts = other channels in the pattern (D30)', 'have');
+const mx = el(ws, 'box hidden', { left:'0', top:Math.round(TOP+(H-TOP)*0.55)+'px', width:W+'px', height:Math.round((H-TOP)*0.45)+'px' }); hdr(mx, 'Mixer', 'F9 · hidden · insert grid (up to 500) · 3-band EQ · routing between inserts · inspector + FX slots on the right', 'partial');
+// --- tiled fallback (svg)
+const svg = (id, s) => document.getElementById(id).innerHTML = s;
+const R = (x, y, w, h, fill, label, sub, stroke) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" stroke="${stroke||'#000'}"/><text x="${x+8}" y="${y+18}" fill="#e6e6e3" font-size="12" font-weight="600">${label}</text><text x="${x+8}" y="${y+34}" fill="#a4a5a8" font-size="11">${sub||''}</text>`;
+const C = n => T.color[n].value;
+svg('tiled', R(0,0,760,24,C('surface.raised'),'control bar (FL mode)','') + R(0,24,130,276,C('surface.panel'),'browser','17 %') +
+  R(130,24,630,150,C('surface.inset'),'playlist','arrangement · free lanes · 55 %') + R(130,174,252,126,C('surface.panel'),'channel rack','40 %') +
+  R(382,174,378,126,C('surface.panel'),'piano | mixer | devices','bottom area switches (A17 today)'));
+// --- mapping table
+const MAP = [
+ ['Toolbar + hint bar','—','control bar','partial','PAT/SONG, pattern selector, LCD readouts, hint line = hovered node label'],
+ ['Browser','Alt+F8','browser','have','tabs (current project tree, starred), dock left/right'],
+ ['Playlist','F5','arrangement','partial','free lanes, pattern clips (instances), automation clips, clip picker, several arrangements, marker actions, FL tool keys'],
+ ['Channel rack','F6','channel_rack (new)','missing','rows = channels, step grid = length-0 notes of the current pattern, graph editor lanes, filter groups, insert box'],
+ ['Piano roll','F7','piano','have','edits channel × pattern; ghosts from other channels / clips (D30 has them); 16 colour groups; slide/porta flags'],
+ ['Mixer','F9','mixer','partial','insert grid decoupled from tracks, N:1 channel→insert, insert→insert routes with levels, 3-band EQ, left/middle/right docks'],
+ ['Plugin picker','F8','⌘K # scope (D50)','have','optional grid view of results'],
+ ['Plugin windows','—','D54 editors','have','float by default in this preset'],
+ ['Performance mode','Ctrl+P','—','missing','launch grid over playlist tracks; share the engine with the Live Session view'],
+ ['Detached / floating windows','—','—','missing','floating + detached area kinds (D27 extension)'],
+ ['Arrange windows (Realign)','Ctrl+Shift+H','workspace tabs','partial','reset to preset; per-user saved layouts (user-local)'],
+];
+const tb = document.getElementById('map');
+MAP.forEach(r => { const tr = document.createElement('tr'); tr.innerHTML = `<td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td><span class="tag ${r[3]}">${r[3].toUpperCase()}</span></td><td>${r[4]}</td>`; tb.appendChild(tr); });
+// --- model diagram
+const B = (x, y, w, h, t, s, col) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="#1b1e21" stroke="${col}" stroke-width="1.5"/><text x="${x+10}" y="${y+20}" fill="#e6e6e3" font-size="13" font-weight="650">${t}</text>` + s.split('|').map((l, i) => `<text x="${x+10}" y="${y+38+i*15}" fill="#a4a5a8" font-size="11">${l}</text>`).join('');
+const A = (x1, y1, x2, y2, t) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#6b6c71" stroke-width="1.5" marker-end="url(#ah)"/>` + (t ? `<text x="${(x1+x2)/2+4}" y="${(y1+y2)/2-4}" fill="#a4a5a8" font-size="10">${t}</text>` : '');
+svg('model', `<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#6b6c71"/></marker></defs>
+<text x="0" y="12" fill="#e6e6e3" font-size="13" font-weight="700">FL (.flp)</text>
+${B(0,30,190,90,'Channel ×n','generator / sampler / audio clip|automation clip / layer|plug-in state (often opaque)','#f5c542')}
+${B(250,30,200,90,'Pattern ×999','notes of ANY channels (24 B)|steps = notes with length 0|controllers (automation)','#f5c542')}
+${B(250,170,200,90,'Pattern clip','instance → pattern|start, length, offsets|on playlist track n','#f5c542')}
+${B(0,170,190,90,'Playlist track ×500','free lane, any clip kind|not bound to a sound|optional Track Mode binding','#f5c542')}
+${B(0,290,190,64,'Arrangement ×n','own playlist + markers|shares channels + mixer','#f5c542')}
+${B(510,30,190,90,'Mixer insert ×127/500','10 / 25 FX slots, 3-band EQ|routes → many inserts|per-link level','#f5c542')}
+${A(190,60,250,60,'')}${A(350,120,350,170,'instanced')}${A(250,215,190,215,'')}<text x="196" y="232" fill="#a4a5a8" font-size="10">placed on</text>${A(95,260,95,290,'')}<path d="M95,30 V22 H605 V28" fill="none" stroke="#6b6c71" stroke-width="1.5" marker-end="url(#ah)"/><text x="470" y="18" fill="#a4a5a8" font-size="10">channel → insert (N:1)</text>${A(605,120,605,150,'')}<text x="560" y="165" fill="#a4a5a8" font-size="11">insert → insert (DAG)</text>
+<line x1="745" y1="0" x2="745" y2="360" stroke="#2e3236"/>
+<text x="770" y="14" fill="#e6e6e3" font-size="13" font-weight="700">3DAW today (core/project.zig)</text>
+${B(770,30,400,110,'Track','source (instrument plug-in device) + lane (clips)|+ strip (devices, gain, pan, sends ×12, parent)|role: normal / group / return / main','#62d26f')}
+${B(770,170,190,80,'MidiClip / Clip','owns its notes / media ref|unique content, one track','#62d26f')}
+${B(980,170,190,80,'AutoLane','bound to track + param|points with bend','#62d26f')}
+${B(770,280,400,70,'Gap → options (R19 §5)','A flatten on import · B shared patterns = linked clips|C split channel / lane / strip (FL + Pro Tools) · discuss: B then C','#ff6b6b')}
+${A(870,140,870,170,'')}${A(1075,140,1075,170,'')}`);
+// --- swatches
+const sw = document.getElementById('swatches');
+Object.entries(T.color).forEach(([k, v]) => el(sw, '', {}, `<i style="background:${v.value}"></i><span>${k} <b style="float:right">${v.value}</b></span><em>${v.use}</em>`));
+const ns = document.getElementById('notes'); NG.forEach((c, i) => { const s = document.createElement('i'); s.style.background = c; s.title = 'noteGroups[' + i + '] ' + c; ns.appendChild(s); });
+const ms = document.getElementById('meter'); T.meter.stops.forEach(s => { const e = document.createElement('i'); e.style.background = s.color; e.title = s.db + ' dB'; ms.appendChild(e); });
+const wv = T.waveform.presets['fl-style']; document.getElementById('wave').style.background = 'linear-gradient(90deg,' + wv.colors.map((c, i) => c + ' ' + (wv.stops[i]*100) + '%').join(',') + ')';
+// --- controls
+const ct = document.getElementById('ctl');
+const strip = (x, name, sel) => { const s = el(ct, 'box', { left:x+'px', top:'10px', width:'46px', height:'200px', background: sel?'var(--t-accent-soft)':'var(--t-surface-raised)' });
+  el(s, '', { left:'4px', top:'4px', width:'6px', height:'60px', background:'linear-gradient(0deg,' + T.meter.stops.map(m => m.color).join(',') + ')' });
+  el(s, '', { left:'12px', top:'4px', width:'6px', height:'44px', marginTop:'16px', background:'var(--t-surface-inset)' });
+  el(s, '', { left:'4px', top:'68px', fontSize:'10px' }, name); el(s, 'led', { left:'20px', top:'86px' });
+  el(s, 'knob', { left:'14px', top:'100px' }); el(s, 'knob', { left:'14px', top:'122px', borderColor:'var(--t-text-dim)' });
+  el(s, '', { left:'21px', top:'144px', width:'4px', height:'40px', background:'var(--t-surface-inset)' });
+  el(s, '', { left:'12px', top:'160px', width:'22px', height:'8px', background: sel ? 'var(--t-accent)' : 'var(--t-text-secondary)', borderRadius:'1px' });
+  el(s, '', { left:'17px', top:'188px', color:'var(--t-text-secondary)', fontSize:'10px' }, '▲'); };
+strip(10, 'Master'); strip(60, 'Insert 1', true); strip(110, 'Insert 2');
+el(ct, '', { left:'170px', top:'14px', width:'300px', color:'var(--t-text-secondary)', lineHeight:'1.5' }, 'Mixer strip, top to bottom: meter → name → mute LED → pan → stereo separation → fader (green = selected) → send switch ▲ (becomes a level knob on the destination). All built from our knob/bar/meter (R14 control.*) plus the new <b style="position:static">led</b> and <b style="position:static">send_switch</b> widgets.');
+for (let s = 0; s < 16; s++) el(ct, 'step', { left:(500+s*22+Math.floor(s/4)*5)+'px', top:'20px', background: s%4===0 ? 'var(--t-step-on)' : (Math.floor(s/4)%2 ? 'var(--t-step-even)' : 'var(--t-step-odd)') });
+el(ct, '', { left:'500px', top:'48px', color:'var(--t-text-secondary)' }, 'step: groups of 4 alternate step.odd / step.even; drag paints');
+el(ct, 'led', { left:'500px', top:'80px' }); el(ct, 'led', { left:'516px', top:'80px', background:'var(--t-led-off)' }); el(ct, 'led', { left:'532px', top:'80px', background:'var(--t-led-option)' });
+el(ct, '', { left:'552px', top:'76px', color:'var(--t-text-secondary)' }, 'led: on · off (muted) · option');
+el(ct, 'lcd', { left:'500px', top:'104px' }, '128.000'); el(ct, '', { left:'590px', top:'108px', color:'var(--t-text-secondary)' }, 'lcd: drag to change, click edges to step');
+el(ct, '', { left:'500px', top:'140px', width:'30px', height:'20px', background:'var(--t-surface-inset)', textAlign:'center', lineHeight:'20px' }, '12');
+el(ct, '', { left:'540px', top:'142px', color:'var(--t-text-secondary)' }, 'insert_box: drag through insert numbers, "---" = main');
+el(ct, 'knob', { left:'500px', top:'176px' }); el(ct, '', { left:'524px', top:'178px', color:'var(--t-text-secondary)' }, 'knob: dial with indicator line + value arc (A4 behaviour)');
+</script>
+</main></body></html>

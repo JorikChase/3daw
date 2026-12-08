@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R20 Edit + Mix</title>
+<!-- R20 board. Schematic only: our own drawing of Pro Tools' TOPOLOGY on the D27 area model.
+     Colours are the hand-chosen role values from design/presets/pro-tools.zon (palette.color);
+     nothing here is a screenshot, sampled colour, icon or artwork of Pro Tools (D6/D60). -->
+<style>
+:root{
+  --bg:#202225; --inset:#1a1c1f; --panel:#2b2e32; --raised:#363a3f; --hover:#41454b; --div:#121315;
+  --grid:#2a2d31; --gridbar:#3b4046; --gridon:#4a5f7a;
+  --t1:#e4e6e8; --t2:#a7abb0; --t3:#6e7378; --accent:#5a8dee; --accentsoft:#2a3a55;
+  --solo:#f0c94a; --mute:#f08a3c; --rec:#e5484d; --punch:#4f86f7; --input:#5fc46a; --bypass:#4f86f7;
+  --read:#5fc46a; --write:#e5484d; --trim:#f0c94a; --marker:#f2b233; --offline:#7fb5d6; --partial:#9a6cf0;
+  --gap:#e5484d; --part:#f0c94a; --have:#5fc46a;
+  color-scheme:dark;
+}
+:root[data-theme="light"]{ /* board-only light variant (?light); the preset palette is dark-only */ --bg:#eceef0; --inset:#f6f7f8; --panel:#e2e4e7; --raised:#d5d8dc; --hover:#c9cdd2; --div:#b3b8be;
+  --grid:#dfe2e5; --gridbar:#c8ccd1; --t1:#16181a; --t2:#4a4f55; --t3:#7b8086; --accentsoft:#cfdcf5; color-scheme:light;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--t1);font:12px/1.45 Inter,system-ui,sans-serif}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+header.top{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid var(--div)}
+h1{margin:0;font-size:16px;font-weight:650} h2{font-size:13px;margin:0 0 8px;font-weight:650}
+.sub{color:var(--t2)}
+nav.tabs{display:flex;gap:1px;background:var(--div);padding:0 16px;border-bottom:1px solid var(--div)}
+nav.tabs button{background:var(--bg);color:var(--t2);border:0;padding:6px 14px;font:inherit;cursor:pointer}
+nav.tabs button[aria-selected="true"]{background:var(--raised);color:var(--t1)}
+nav.tabs button:hover{background:var(--hover)} nav.tabs button:focus-visible{outline:2px solid var(--solo);outline-offset:-2px}
+main{padding:16px;display:grid;gap:20px;max-width:1500px}
+section.card{background:var(--panel);border:1px solid var(--div);padding:12px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--t2);font-size:11px;margin-bottom:8px}
+.dot{display:inline-block;width:8px;height:8px;margin-right:4px;vertical-align:middle}
+/* ---------- workspace mock (areas) */
+.ws{display:grid;border:1px solid var(--div);background:var(--div);gap:1px;min-height:560px;overflow:hidden}
+.area{background:var(--panel);position:relative;display:flex;flex-direction:column;min-width:0;min-height:0}
+.ahead{height:22px;flex:none;background:var(--raised);display:flex;align-items:center;gap:6px;padding:0 6px;font-size:10px;color:var(--t2);border-bottom:1px solid var(--div);white-space:nowrap;overflow:hidden}
+.ahead b{color:var(--t1);font-weight:600}
+.tag{font-size:9px;padding:0 4px;border:1px solid currentColor;line-height:13px}
+.tag.gap{color:var(--gap)} .tag.part{color:var(--part)} .tag.have{color:var(--have)}
+.body{flex:1;min-height:0;overflow:hidden;position:relative}
+/* edit layout */
+#edit .ws{grid-template-columns:150px 1fr 170px;grid-template-rows:52px 28px 1fr 120px}
+#edit .tb{grid-column:1/4} #edit .uni{grid-column:1/4} #edit .dock{grid-column:1/4}
+.toolbar{display:flex;gap:10px;align-items:center;padding:6px 8px;height:100%;flex-wrap:nowrap;overflow:hidden}
+.seg{display:flex;gap:1px;background:var(--div);border:1px solid var(--div)}
+.seg span{background:var(--raised);padding:2px 6px;font-size:10px;color:var(--t2)}
+.seg span.on{background:var(--accentsoft);color:var(--t1);box-shadow:inset 0 -2px 0 var(--accent)}
+.counter{background:var(--inset);padding:2px 8px;font-size:18px;color:var(--t1);border:1px solid var(--div)}
+.small{font-size:10px;color:var(--t2)}
+.uni-strip{height:100%;padding:3px 8px;position:relative;background:var(--inset)}
+.uni-strip i{position:absolute;height:2px}
+.uni-frame{position:absolute;top:2px;bottom:2px;left:22%;width:30%;border:1px solid var(--t2)}
+.list{padding:4px 0;font-size:11px}
+.list div{padding:1px 8px;display:flex;gap:6px;align-items:center;white-space:nowrap}
+.list div:hover{background:var(--hover)}
+.cbar{width:3px;height:12px;flex:none}
+.trackarea{display:grid;grid-template-columns:auto 1fr;height:100%}
+.rulers{grid-column:1/3;display:grid;grid-template-columns:var(--hw) minmax(520px,1fr);border-bottom:1px solid var(--div)}
+.rl{height:15px;display:flex;align-items:center;font-size:9px;color:var(--t3);border-bottom:1px solid var(--div);background:var(--raised);padding-left:6px}
+.rr{height:15px;border-bottom:1px solid var(--div);background:var(--inset);position:relative}
+.trk{display:contents}
+.th{display:flex;border-bottom:1px solid var(--div);background:var(--raised)}
+.th .col{border-right:1px solid var(--div);padding:3px 4px;font-size:9px;color:var(--t2);overflow:hidden}
+.th .ctl{width:118px}
+.th .cname{font-size:11px;color:var(--t1);display:flex;gap:4px;align-items:center}
+.btns{display:flex;gap:2px;margin-top:2px}
+.btn{width:15px;height:14px;font-size:8px;display:grid;place-items:center;background:var(--hover);color:var(--t2);border:1px solid var(--div)}
+.btn.rec{color:var(--rec)} .btn.solo.on{background:var(--solo);color:#111} .btn.mute.on{background:var(--mute);color:#111} .btn.in.on{background:var(--input);color:#111}
+.sel{font-size:9px;color:var(--t2);background:var(--panel);border:1px solid var(--div);padding:0 3px;margin-top:2px;display:inline-block}
+.sel.read{color:var(--read)} .sel.write{color:var(--write)} .sel.trim{outline:1px solid var(--trim)}
+.sel.pl{color:var(--punch)}
+.plate{height:13px;line-height:12px;font-size:8.5px;background:var(--panel);border:1px solid var(--div);margin-bottom:1px;padding:0 3px;white-space:nowrap;overflow:hidden;color:var(--t2)}
+.plate.byp{color:var(--bypass)} .plate.pre{color:var(--punch)} .plate.empty{color:var(--t3)}
+.lane{border-bottom:1px solid var(--div);background:var(--inset);position:relative;
+  background-image:repeating-linear-gradient(90deg,var(--grid) 0 1px,transparent 1px 30px),repeating-linear-gradient(90deg,var(--gridbar) 0 1px,transparent 1px 120px)}
+.lane.gridon{background-image:repeating-linear-gradient(90deg,var(--gridon) 0 1px,transparent 1px 30px),repeating-linear-gradient(90deg,var(--gridbar) 0 1px,transparent 1px 120px)}
+.clip{position:absolute;top:3px;bottom:3px;border-radius:2px;overflow:hidden}
+.clip .nm{position:absolute;left:3px;top:1px;font-size:9px;color:#111;font-weight:600;white-space:nowrap}
+.clip svg{position:absolute;inset:12px 0 0 0;width:100%;height:calc(100% - 12px)}
+.fade{position:absolute;top:0;bottom:0}
+.cg{position:absolute;left:3px;bottom:2px;font-size:8.5px;background:#0009;color:#fff;padding:0 3px}
+.cgline{position:absolute;left:0;right:0;height:1px;background:#fff}
+.sel-range{position:absolute;top:0;bottom:0;background:#9ec2ff33;border-left:1px solid var(--accent);border-right:1px solid var(--accent);pointer-events:none}
+.playhead{position:absolute;top:0;bottom:0;width:1px;background:#7fb0ff;pointer-events:none}
+.mk{position:absolute;top:0;font-size:8px;color:var(--marker)}
+.mkline{position:absolute;top:0;bottom:0;width:1px;background:#f2b23366}
+.sublane{background:color-mix(in srgb,var(--inset) 80%,var(--panel));}
+.rating{position:absolute;right:3px;bottom:2px;font-size:8px;color:#111}
+.dockbody{display:flex;height:100%}
+.dockbody .chips{display:flex;gap:4px;padding:4px}
+/* mix layout */
+#mix .ws{grid-template-columns:150px 1fr;min-height:620px}
+.console{display:flex;gap:1px;background:var(--div);height:100%;overflow-x:auto}
+.strip{width:76px;flex:none;background:var(--panel);display:flex;flex-direction:column;padding:3px;gap:3px}
+.strip.narrow{width:46px}
+.strip .sec{font-size:8px;color:var(--t3);text-transform:uppercase;letter-spacing:.06em;margin-top:2px}
+.knob{width:26px;height:26px;border-radius:50%;border:2px solid var(--hover);margin:0 auto;position:relative}
+.knob::after{content:"";position:absolute;left:50%;top:2px;width:2px;height:9px;background:var(--t1);transform-origin:50% 9px;transform:translateX(-50%) rotate(var(--r,0deg))}
+.fader{flex:1;min-height:120px;display:flex;gap:3px;justify-content:center;background:var(--inset);padding:4px 0;position:relative}
+.ftrack{width:4px;background:var(--div);position:relative}
+.fcap{position:absolute;left:-7px;width:18px;height:10px;background:var(--hover);border:1px solid var(--t3)}
+.meter{width:6px;background:var(--div);position:relative}
+.meter i{position:absolute;bottom:0;left:0;right:0;background:linear-gradient(to top,#2f8f4e 0%,#5fc46a 55%,#f0c94a 82%,#e5484d 100%)}
+.name{font-size:10px;text-align:center;background:var(--raised);padding:1px 0;white-space:nowrap;overflow:hidden}
+.band{height:4px}
+.strip.vca .fader{background:color-mix(in srgb,var(--inset) 70%,var(--accentsoft))}
+.strip.folder .plate{color:var(--t3)}
+/* palette */
+.swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px}
+.sw{display:flex;gap:8px;align-items:center;background:var(--inset);border:1px solid var(--div);padding:6px}
+.sw i{width:28px;height:28px;flex:none;border:1px solid #0006}
+.sw b{display:block;font-weight:600;font-size:11px} .sw span{color:var(--t2);font-size:10px}
+.pal96{display:grid;grid-template-columns:repeat(16,1fr);gap:2px;max-width:560px}
+.pal96 i{aspect-ratio:1;display:block}
+table{border-collapse:collapse;width:100%;font-size:11px}
+th,td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--div);vertical-align:top}
+th{color:var(--t2);font-weight:600}
+.st{font-size:10px;padding:0 5px;border:1px solid currentColor;white-space:nowrap}
+.cols2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:900px){ .cols2{grid-template-columns:1fr} #edit .ws{grid-template-columns:1fr;grid-template-rows:auto} #edit .tb,#edit .uni,#edit .dock{grid-column:1} #mix .ws{grid-template-columns:1fr} .hide-sm{display:none} }
+.note{color:var(--t2);font-size:11px;margin:8px 0 0}
+kbd{font-family:"JetBrains Mono",monospace;font-size:10px;border:1px solid var(--div);background:var(--raised);padding:0 4px}
+</style></head>
+<body>
+<header class="top">
+  <h1>R20 · “Edit + Mix” workspace preset</h1>
+  <span class="sub">Pro Tools-style topology on the D27 area model. Schematic, our drawing, role-faithful colours with our own values (D6/D60). Press <kbd>⌘=</kbd> or <kbd>Ctrl+=</kbd> to flip Edit ⇄ Mix, as the preset proposes.</span>
+</header>
+<nav class="tabs" role="tablist">
+  <button role="tab" aria-selected="true" data-t="edit">Edit</button>
+  <button role="tab" aria-selected="false" data-t="mix">Mix</button>
+  <button role="tab" aria-selected="false" data-t="palette">Palette</button>
+  <button role="tab" aria-selected="false" data-t="gaps">Gap map</button>
+  <button role="tab" aria-selected="false" data-t="interchange">Interchange</button>
+</nav>
+<main>
+
+<!-- =============================================================== EDIT -->
+<div id="edit" class="pane">
+  <div class="legend">
+    <span><span class="tag have">have</span> exists in 3DAW</span><span><span class="tag part">part</span> partly</span><span><span class="tag gap">gap</span> missing</span>
+    <span>Each box is a D27 area: header strip = editor type. Sizes are the preset’s defaults.</span>
+  </div>
+  <div class="ws">
+    <div class="area tb"><div class="ahead"><b>toolbar</b><span class="tag gap">gap</span> edit modes · tools · counters · grid/nudge · status</div>
+      <div class="body"><div class="toolbar">
+        <div class="seg" title="Edit modes F1–F4"><span>Shuffle</span><span class="on">Slip</span><span>Spot</span><span>Grid</span></div>
+        <div class="seg" title="Tools F5–F10, Smart Tool"><span>zoom</span><span class="on">trim</span><span class="on">select</span><span class="on">grab</span><span>scrub</span><span>pencil</span></div>
+        <div class="counter mono">17| 3| 240</div>
+        <div class="small mono">sub 0:32.512<br>start 17|1|000 · len 2|0|000</div>
+        <div class="small hide-sm">grid <b class="mono">1/16</b><br>nudge <b class="mono">1 frame</b></div>
+        <div class="small hide-sm">solo <span class="dot" style="background:var(--solo)"></span> mute <span class="dot" style="background:var(--mute)"></span></div>
+      </div></div></div>
+    <div class="area uni"><div class="ahead"><b>universe</b><span class="tag gap">gap</span> overview, hidden by default (Opt+7)</div>
+      <div class="body"><div class="uni-strip" id="uni"><div class="uni-frame"></div></div></div></div>
+    <div class="area"><div class="ahead"><b>track_list</b><span class="tag gap">gap</span></div>
+      <div class="body list" id="tlist"></div>
+      <div class="ahead"><b>group_list</b><span class="tag gap">gap</span> a–z</div>
+      <div class="body list"><div><b class="mono">a</b> Drums <span class="small">edit+mix</span></div><div><b class="mono">b</b> Vox <span class="small">edit+mix</span></div><div><b class="mono">c</b> BV <span class="small">mix</span></div></div>
+    </div>
+    <div class="area"><div class="ahead"><b>arrangement</b><span class="tag part">part</span> rulers · header columns · playlists view</div>
+      <div class="body" id="arr"></div></div>
+    <div class="area"><div class="ahead"><b>clip_list</b><span class="tag part">part</span> (browser exists)</div>
+      <div class="body list" id="clist"></div></div>
+    <div class="area dock"><div class="ahead"><b>dock</b><span class="tag have">have</span> bottom area · <span>piano_roll</span> · <span>clip_fx <span class="tag gap">gap</span></span> · <span>pitch (Tune)</span></div>
+      <div class="body"><div class="dockbody small" style="padding:8px">One editor at a time, like 3DAW’s bottom area today. Collapsed by default in this preset.</div></div></div>
+  </div>
+  <p class="note">Shown: the Kick/Snare/Vox/BV tracks at Medium height. Vox is in <b>Playlists view</b> (alternates as lanes with ratings; ✓ = promoted to main). Snare is in <b>clip gain view</b> (line + badge). The lane grid is brighter because Grid mode is on (Avid has two grid brightnesses). Header columns: I/O, Inserts A–E, Sends A–E, Comments.</p>
+</div>
+
+<!-- =============================================================== MIX -->
+<div id="mix" class="pane" hidden>
+  <div class="ws">
+    <div class="area"><div class="ahead"><b>track_list</b></div><div class="body list" id="tlist2"></div>
+      <div class="ahead"><b>group_list</b></div><div class="body list"><div><b class="mono">a</b> Drums</div><div><b class="mono">b</b> Vox</div><div><b class="mono">c</b> BV</div></div></div>
+    <div class="area"><div class="ahead"><b>mixer</b><span class="tag part">part</span> strips exist; inserts/sends plates, I/O, auto mode, VCA, folder: <span class="tag gap">gap</span></div>
+      <div class="body"><div class="console" id="console"></div></div></div>
+  </div>
+  <p class="note">Strip order top → bottom (our proposal; Avid does not list it in text): inserts A–E · sends A–E · I/O · automation mode · group · pan · rec/input/solo/mute · fader + meter · name · colour band. Blue insert = bypassed, blue send = pre-fader, purple = partly bypassed. VCA strips have no I/O or inserts. The routing folder strip is an aux that holds tracks. The last strip shows narrow mode.</p>
+</div>
+
+<!-- =============================================================== PALETTE -->
+<div id="palette" class="pane" hidden>
+  <section class="card"><h2>State roles (Avid names the role; the values are ours)</h2><div class="swatches" id="sw"></div></section>
+  <section class="card"><h2>Surfaces and text</h2><div class="swatches" id="sw2"></div></section>
+  <section class="card cols2">
+    <div><h2>96-swatch track palette (proposal: 16 clipColors hues × 6 tints)</h2><div class="pal96" id="p96"></div>
+      <p class="note">Pro Tools’ palette has 96 colours. We derive ours from 3DAW’s 16 <code>clipColors</code>. Clip colour follows track colour by default, and the user may still pick Rainbow (D28/D49).</p></div>
+    <div><h2>Meter (Digital VU default; colour breaks move per meter type)</h2>
+      <div style="display:flex;gap:12px;align-items:flex-end;height:160px">
+        <div class="meter" style="width:14px;height:150px"><i style="height:100%"></i></div>
+        <div class="small mono" style="display:flex;flex-direction:column;justify-content:space-between;height:150px"><span>0 · output clip = red</span><span>−6 · break high</span><span>−20 · break low</span><span>−60</span></div>
+        <div class="small"><span class="dot" style="background:var(--solo)"></span>internal &gt; 0 dBFS (float bus) = warning<br><span class="dot" style="background:var(--rec)"></span>converter / fixed-point clip<br><span class="dot" style="background:var(--input)"></span>0 dBFS mark</div>
+      </div></div>
+  </section>
+  <section class="card"><h2>Type, density, controls</h2>
+    <table><tr><th>Role</th><th>Proposal</th><th>Why</th></tr>
+      <tr><td>UI / values</td><td>Inter 11 / JetBrains Mono (D35)</td><td>Avid does not name its face; we keep ours.</td></tr>
+      <tr><td>Main counter / Big Counter</td><td class="mono">20 pt / 64 pt mono</td><td>Flat light-on-dark counters in Dark (Classic had LCD green)</td></tr>
+      <tr><td>Mode selectors</td><td>lower-case words: <span class="sel read">read</span> <span class="sel">waveform</span> <span class="sel write">latch</span> <span class="sel trim">trim</span></td><td>Pro Tools convention</td></tr>
+      <tr><td>Track buttons</td><td><span class="btn rec" style="display:inline-grid">●</span> <span class="btn in on" style="display:inline-grid">I</span> <span class="btn solo on" style="display:inline-grid">S</span> <span class="btn mute on" style="display:inline-grid">M</span> 16 pt</td><td>single glyphs</td></tr>
+      <tr><td>Insert / send / I/O plates</td><td>18 pt high, square plates</td><td>10 + 10 slots must fit in header columns and strips</td></tr>
+      <tr><td>Track heights</td><td class="mono">micro 16 · mini 22 · small 34 · medium 56 · large 88 · jumbo 140 · extreme 280 · fit</td><td>Avid publishes names only; these are our values</td></tr>
+      <tr><td>Strip width</td><td class="mono">76 / narrow 46</td><td>ours</td></tr>
+      <tr><td>Motion</td><td>none: arm/write states are static, not flashing (D36)</td><td>Pro Tools flashes rec-arm and the edit cursor</td></tr>
+    </table></section>
+</div>
+
+<!-- =============================================================== GAPS -->
+<div id="gaps" class="pane" hidden>
+  <section class="card"><h2>What a Pro Tools-level editor needs, against core.Project @ e9621cf</h2>
+  <table id="gt"><tr><th>#</th><th>Gap</th><th>Where</th><th>Size</th><th>Status</th><th>Also needed by</th></tr></table>
+  <p class="note">Full detail: docs/research/R20-pro-tools.md §6–7. G1 (time selection + range commands) is the foundation; G2 (tempo map + markers) blocks every importer.</p></section>
+</div>
+
+<!-- =============================================================== INTERCHANGE -->
+<div id="interchange" class="pane" hidden>
+  <section class="card"><h2>What crosses between Pro Tools and 3DAW</h2>
+  <table id="it"></table>
+  <p class="note">Route: Pro Tools → 3DAW = AAF + Session Info as Text + MIDI, merged by clip name and position. 3DAW → Pro Tools = AAF (linked BWF + handles, static clip gain, vol/pan automation, markers) + SMF + BWF stems with bext TimeReference (+ ADM BWF for Atmos). <b>.ptx is encrypted: never parsed.</b> We only sniff its signature and tell the user what to export.</p></section>
+</div>
+</main>
+<script>
+(function(){
+const $=s=>document.querySelector(s);
+if(location.search.includes('light'))document.documentElement.dataset.theme='light';
+// tabs
+const tabs=[...document.querySelectorAll('nav.tabs button')];
+function show(t){tabs.forEach(b=>b.setAttribute('aria-selected',b.dataset.t===t));document.querySelectorAll('.pane').forEach(p=>p.hidden=p.id!==t);}
+tabs.forEach(b=>b.onclick=()=>show(b.dataset.t));
+addEventListener('keydown',e=>{ if((e.metaKey||e.ctrlKey)&&(e.key==='='||e.key==='+')){e.preventDefault();show($('#edit').hidden?'edit':'mix');}});
+
+const tracks=[
+ {n:'Kick',c:'#ff6b6b',io:['In 1','Drums'],ins:['EQ','Comp'],snd:[],auto:'read',grp:'a'},
+ {n:'Snare',c:'#ff9f43',io:['In 2','Drums'],ins:['EQ','Gate','*Sat'],snd:['Room'],auto:'read',grp:'a',view:'clip gain'},
+ {n:'Vox',c:'#4c9bff',io:['In 5','Vox Bus'],ins:['EQ','Comp','De-ess'],snd:['^Plate','Delay'],auto:'latch',grp:'b',pl:true,solo:true},
+ {n:'BV',c:'#b072ff',io:['In 6','Vox Bus'],ins:['EQ','~Comp'],snd:['Plate'],auto:'trim',grp:'c',mute:true},
+];
+// lists
+const tl=t=>`<div><i class="cbar" style="background:${t.c}"></i>${t.n}</div>`;
+$('#tlist').innerHTML=tracks.map(tl).join('')+'<div style="color:var(--t3)"><i class="cbar" style="background:#8f9aa3"></i>Vox Bus (aux)</div><div style="color:var(--t3)"><i class="cbar" style="background:#d9d9d9"></i>VCA Drums</div>';
+$('#tlist2').innerHTML=$('#tlist').innerHTML;
+$('#clist').innerHTML=['Kick_01','Snare_01','Vox.01-03','Vox.02-01','Vox.03-02','BV_L','BV_R','<span style="color:var(--offline);font-style:italic">Guitar_DI (offline)</span>'].map(x=>`<div>${x}</div>`).join('');
+// universe
+const uni=$('#uni');tracks.forEach((t,i)=>{for(let k=0;k<5;k++){const x=document.createElement('i');x.style.cssText=`left:${8+k*18+i*2}%;width:${8+((i*7+k*3)%9)}%;top:${4+i*5}px;background:${t.c}`;uni.appendChild(x);}});
+
+// waveform svg
+function wave(seed,h){let d='';for(let x=0;x<=200;x+=2){const a=Math.abs(Math.sin(x*0.13+seed)*Math.sin(x*0.031+seed*2))*0.9+0.05;d+=`${x},${(50-a*45).toFixed(1)} `;}
+ let b='';for(let x=200;x>=0;x-=2){const a=Math.abs(Math.sin(x*0.13+seed)*Math.sin(x*0.031+seed*2))*0.9+0.05;b+=`${x},${(50+a*45).toFixed(1)} `;}
+ return `<svg viewBox="0 0 200 100" preserveAspectRatio="none"><polygon points="${d}${b}" fill="#0008"/></svg>`;}
+function clip(l,w,col,name,opt={}){
+ let s=`<div class="clip" style="left:${l}%;width:${w}%;background:${col}"><span class="nm">${name}</span>${wave(l+w,1)}`;
+ if(opt.fi) s+=`<svg class="fade" style="left:0;width:${opt.fi}%" viewBox="0 0 10 10" preserveAspectRatio="none"><path d="M0 10 Q2 0 10 0 L0 0Z" fill="#0006"/></svg>`;
+ if(opt.cg){s+=`<div class="cgline" style="top:45%"></div><div class="cg mono">◧ ${opt.cg}</div>`;}
+ if(opt.r) s+=`<span class="rating">${'★'.repeat(opt.r)}${opt.ok?' ✓':''}</span>`;
+ return s+'</div>';}
+
+// arrangement
+const HW='118px 110px 120px 92px 70px';
+let a=`<div class="trackarea" style="--hw:${HW.split(' ').reduce((s,x)=>s+parseInt(x),0)+5}px;grid-template-columns:${HW.split(' ').reduce((s,x)=>s+parseInt(x),0)+5}px minmax(520px,1fr)">`;
+a+=`<div class="rulers">`;
+const rulers=[['Markers',r=>`<span class="mk" style="left:2%">◆ Intro</span><span class="mk" style="left:34%">◆ Verse</span><span class="mk" style="left:72%">◆ Chorus</span>`],['Bars|Beats',r=>Array.from({length:9},(_,i)=>`<span class="mk mono" style="left:${i*12}%;color:var(--t3)">${i*2+1}</span>`).join('')],['Min:Sec',r=>''],['Tempo',r=>`<span class="mk" style="left:0;color:var(--read)">▲ 96</span>`],['Meter',r=>`<span class="mk" style="left:0;color:var(--solo)">▲ 4/4</span>`]];
+rulers.forEach(([n,f])=>{a+=`<div class="rl">${n}</div><div class="rr">${f()}</div>`;});
+a+='</div>';
+const hdrCols=t=>`<div class="th">
+ <div class="col ctl"><div class="cname"><i class="cbar" style="background:${t.c}"></i>${t.n}</div>
+  <div class="btns"><span class="btn rec">●</span><span class="btn in${t.n==='Vox'?' on':''}">I</span><span class="btn solo${t.solo?' on':''}">S</span><span class="btn mute${t.mute?' on':''}">M</span></div>
+  <span class="sel${t.pl?' pl':''}">${t.pl?'playlists':(t.view||'waveform')}</span> <span class="sel ${t.auto==='read'?'read':t.auto==='trim'?'trim':'write'}">${t.auto}</span></div>
+ <div class="col" style="width:110px">${t.io.map(x=>`<div class="plate">${x}</div>`).join('')}<div class="plate mono">vol −3.2  pan &lt;12</div></div>
+ <div class="col" style="width:120px">${[0,1,2,3,4].map(i=>{const x=t.ins[i];if(!x)return '<div class="plate empty">–</div>';return `<div class="plate${x[0]==='*'?' byp':x[0]==='~'?'" style="color:var(--partial)':''}">${x.replace(/^[*~]/,'')}</div>`}).join('')}</div>
+ <div class="col" style="width:92px">${[0,1,2,3,4].map(i=>{const x=t.snd[i];if(!x)return '<div class="plate empty">–</div>';return `<div class="plate${x[0]==='^'?' pre':''}">${x.replace('^','')}</div>`}).join('')}</div>
+ <div class="col" style="width:70px;color:var(--t3)">${t.n==='Vox'?'lead, take 3 best':''}</div></div>`;
+const H=82;
+tracks.forEach((t,i)=>{
+ const rows=t.pl?4:1;
+ a+=`<div style="display:grid;grid-template-rows:${H}px ${t.pl?`repeat(3,${H*0.6}px)`:''}">${hdrCols(t)}${t.pl?['Vox.01','Vox.02','Vox.03'].map(n=>`<div class="th" style="padding-left:12px;font-size:10px;color:var(--t2);align-items:center">${n} <span class="small" style="margin-left:6px">solo · ◎ target</span></div>`).join(''):''}</div>`;
+ a+=`<div style="display:grid;grid-template-rows:${H}px ${t.pl?`repeat(3,${H*0.6}px)`:''}">`;
+ if(t.n==='Kick') a+=`<div class="lane gridon">${clip(0,30,t.c,'Kick_01',{fi:6})}${clip(32,30,t.c,'Kick_01')}${clip(64,34,t.c,'Kick_01')}</div>`;
+ if(t.n==='Snare') a+=`<div class="lane gridon">${clip(4,40,t.c,'Snare_01',{cg:'+2.5 dB'})}${clip(46,50,t.c,'Snare_01',{cg:'dyn'})}</div>`;
+ if(t.n==='Vox'){a+=`<div class="lane gridon">${clip(8,12,t.c,'Vox.01-03')}${clip(20,10,t.c,'Vox.03-02')}${clip(30,26,t.c,'Vox.02-01')}</div>`;
+   a+=`<div class="lane sublane">${clip(8,48,t.c+'aa','Vox.01',{r:3})}</div><div class="lane sublane">${clip(8,48,t.c+'aa','Vox.02',{r:5,ok:1})}</div><div class="lane sublane">${clip(8,48,t.c+'aa','Vox.03',{r:4})}</div>`;}
+ if(t.n==='BV') a+=`<div class="lane gridon">${clip(30,40,t.c,'BV_L')}</div>`;
+ a+='</div>';
+});
+a+='</div>';
+const arr=$('#arr');arr.innerHTML=a;arr.style.overflow='auto';
+// overlay selection + playhead over lanes column
+const lanesX=()=>{};
+
+// mixer
+const strip=(t,extra={})=>`<div class="strip ${extra.cls||''}">
+ <div class="sec">inserts</div>${[0,1,2,3,4].map(i=>{const x=(t.ins||[])[i];return x?`<div class="plate${x[0]==='*'?' byp':''}"${x[0]==='~'?' style="color:var(--partial)"':''}>${x.replace(/^[*~]/,'')}</div>`:'<div class="plate empty">–</div>'}).join('')}
+ <div class="sec">sends</div>${[0,1,2,3,4].map(i=>{const x=(t.snd||[])[i];return x?`<div class="plate${x[0]==='^'?' pre':''}">${x.replace('^','')}</div>`:'<div class="plate empty">–</div>'}).join('')}
+ <div class="sec">i/o</div>${(t.io||['–','–']).map(x=>`<div class="plate">${x}</div>`).join('')}
+ <span class="sel ${t.auto==='read'?'read':t.auto==='trim'?'trim':t.auto?'write':''}">${t.auto||'off'}</span><span class="small">grp ${t.grp||'–'}</span>
+ <div class="knob" style="--r:${(t.pan||0)}deg"></div><div class="small mono" style="text-align:center">${t.pan?'&lt;'+Math.abs(t.pan/1.35|0):'0'}</div>
+ <div class="btns" style="justify-content:center"><span class="btn rec">●</span><span class="btn in">I</span><span class="btn solo${t.solo?' on':''}">S</span><span class="btn mute${t.mute?' on':''}">M</span></div>
+ <div class="fader"><div class="ftrack"><div class="fcap" style="top:${extra.f||40}%"></div></div><div class="meter"><i style="height:${extra.m||60}%"></i></div><div class="meter"><i style="height:${(extra.m||60)-6}%"></i></div></div>
+ <div class="small mono" style="text-align:center">${extra.db||'−3.2'}</div>
+ <div class="name">${t.n}</div><div class="band" style="background:${t.c}"></div></div>`;
+let c=tracks.map((t,i)=>strip({...t,pan:[-30,20,0,45][i]},{m:[70,62,78,40][i],f:[38,42,35,50][i]})).join('');
+c+=strip({n:'Vox Bus',c:'#8f9aa3',ins:['Comp','EQ'],snd:['Plate'],io:['Vox Bus','Main'],auto:'read'},{cls:'folder',m:74});
+c+=strip({n:'Plate',c:'#3dd9a5',ins:['Reverb'],io:['Plate','Main'],auto:'read'},{m:30});
+c+=`<div class="strip vca"><div class="sec">vca</div><div class="small" style="color:var(--t3)">no I/O, no inserts</div><span class="sel read">read</span><span class="small">grp a</span><div style="flex:1"></div><div class="btns" style="justify-content:center"><span class="btn solo">S</span><span class="btn mute">M</span></div><div class="fader" style="flex:none;height:150px"><div class="ftrack"><div class="fcap" style="top:44%"></div></div></div><div class="small mono" style="text-align:center">0.0</div><div class="name">VCA Drums</div><div class="band" style="background:#d9d9d9"></div></div>`;
+c+=strip({n:'Main',c:'#d9d9d9',ins:['Limit'],io:['–','Out 1-2'],auto:'read'},{m:82,db:'0.0'});
+c+=`<div class="strip narrow"><div class="sec">narrow</div>${[0,1,2,3,4].map(()=>'<div class="plate empty">–</div>').join('')}<div class="knob" style="width:20px;height:20px"></div><div class="fader"><div class="ftrack"><div class="fcap" style="top:40%"></div></div><div class="meter"><i style="height:50%"></i></div></div><div class="name">Kick</div><div class="band" style="background:#ff6b6b"></div></div>`;
+$('#console').innerHTML=c;
+
+// palette swatches
+const roles=[['state.solo','--solo','Solo button, session solo indicator'],['state.mute','--mute','Mute'],['state.record','--rec','Rec arm / recording (static, D36)'],['state.record.punch','--punch','TrackPunch'],['state.input','--input','Input monitoring on'],['auto.read','--read','Automation read'],['auto.write','--write','Touch/Latch/Write'],['auto.trim','--trim','Trim (yellow faders)'],['state.bypass','--bypass','Bypassed insert, pre-fader send'],['state.bypass.partial','--partial','Multi-mono partly bypassed'],['marker.default','--marker','Markers (amber)'],['selection.timeline','--accent','Timeline selection markers'],['clip.offline','--offline','Offline clip (italic)'],['line.grid.active','--gridon','Grid lines while Grid mode is on']];
+const sw=(k,v,u)=>`<div class="sw"><i style="background:var(${v})"></i><div><b>${k}</b><span class="mono">${getComputedStyle(document.documentElement).getPropertyValue(v).trim()}</span><br><span>${u}</span></div></div>`;
+$('#sw').innerHTML=roles.map(r=>sw(...r)).join('');
+$('#sw2').innerHTML=[['bg.app','--bg','Window'],['surface.inset','--inset','Track lanes'],['surface.panel','--panel','Lists, mixer body'],['surface.raised','--raised','Track headers, strip sections'],['line.divider','--div','Area borders'],['text.primary','--t1','Text'],['text.secondary','--t2','Labels'],['text.dim','--t3','Empty slots']].map(r=>sw(...r)).join('');
+const hues=['#ff6b6b','#ff9f43','#ffd23f','#c9e265','#6bd66b','#3dd9a5','#3cc8e6','#4c9bff','#7b7bff','#b072ff','#e66bd8','#ff7aa8','#b8a07a','#8f9aa3','#d9d9d9','#5c6570'];
+const mix=(h,t)=>{const n=parseInt(h.slice(1),16);let r=n>>16,g=n>>8&255,b=n&255;const to=t<0?0:255,k=Math.abs(t);r=Math.round(r+(to-r)*k);g=Math.round(g+(to-g)*k);b=Math.round(b+(to-b)*k);return `rgb(${r},${g},${b})`};
+let p='';[-.55,-.35,-.15,0,.2,.4].forEach(t=>hues.forEach(h=>p+=`<i style="background:${mix(h,t)}"></i>`));$('#p96').innerHTML=p;
+
+// gaps
+const G=[['G1','Time selection + separate / heal / trim / consolidate','core + arrangement','L','gap','R18, R19'],['G2','Tempo / meter map, markers, 5 marker rulers, track markers','core + ruler','L','gap','every importer'],['G3','Playlists, comp lanes, ratings, target playlist','core + arrangement','L','gap','R18 take lanes'],['G4','Edit modes Shuffle/Slip/Spot/Grid + nudge','arrangement','M','gap',''],['G5','Clip gain envelope (pre-insert, −144…+36 dB)','core + engine','M','part','AAF'],['G6','Crossfades, fade curves, slopes','core + dsp/fade','M','part','AAF'],['G7','Automation modes Off/Read/Touch/Latch/T-L/Write/Trim','engine + UI','M','part','D51'],['G8','Buses/paths, aux, VCA, folders, inactive/hidden, groups a–z','core + mixer','L','part','Mix'],['G9','D27 workspace tabs, toggle group, floating areas, window configs','UI shell','M','part','R18/R19'],['G10','Arrangement header columns (I/O, inserts, sends, comments)','arrangement','M','gap',''],['G11','Toolbar, rulers stack, Universe, track/group/clip/memory lists','UI editors','M','gap',''],['G12','Per-preset key map + keyboard focus modes','input','S–M','gap',''],['G13','AAF reader / writer','io','L','gap','R18/R19 post'],['G14','Session Info as Text reader (port ptinfo.py)','io','S','part',''],['G15','Session timecode start + frame rate','core','S','gap','']];
+$('#gt').innerHTML+=G.map(g=>`<tr><td class="mono">${g[0]}</td><td>${g[1]}</td><td>${g[2]}</td><td>${g[3]}</td><td><span class="st" style="color:var(--${g[4]==='gap'?'gap':g[4]==='part'?'part':'have'})">${g[4]}</span></td><td>${g[5]}</td></tr>`).join('');
+
+// interchange
+const Y='<span style="color:var(--have)">✓</span>',N='<span style="color:var(--gap)">✗</span>',P='<span style="color:var(--part)">◐</span>';
+const I=[['','AAF','OMF','Session text','MIDI','BWF stems','ADM BWF'],['Media',Y,Y,'names',' ',Y+' baked',Y],['Clip positions / lengths',Y,Y,Y,' ','timestamp',' '],['Clip source offsets',Y,Y,N,' ',' ',' '],['Fades',P+' rendered',P+' rendered',P+' spans',' ','baked','baked'],['Clip gain',P+' static, EAC on',N,N,' ','baked','baked'],['Volume / pan automation',P+' EAC + quantize off',P,N,' ','baked',Y+' object pan'],['Markers',N+' (import ✓)',N,Y+' rulers + track',Y,' ',' '],['Tempo / meter',N,N,N,Y,' ',' '],['MIDI notes',N,N,N,Y,' ',' '],['Comments, inactive, hidden',N,N,Y,' ',' ',' '],['Plug-ins',N,N,P+' names',' ','baked','baked'],['Sends, buses, VCAs, groups',N,N,N,' ','baked',P+' beds/objects'],['Alternate playlists',N,N,N,' ',' ',' ']];
+$('#it').innerHTML=I.map((r,i)=>`<tr>${r.map(x=>i?`<td>${x}</td>`:`<th>${x}</th>`).join('')}</tr>`).join('');
+})();
+</script>
+</body></html>

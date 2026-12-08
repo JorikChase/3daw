@@ -1,0 +1,78 @@
+<!-- title: R15 Multiband · A Terrain -->
+<!-- theme: <b>Band regions</b>: tint source and alpha, splitter handle form; <b>Live gain curve</b>: line, fill under/over 0 dB; <b>Band cards</b>: frame, colour bar, mini-curve and sparkline styles; <b>Global row</b>: field plates vs knobs -->
+<header class="board"><h1>Multiband v2 <span class="alt">A · Terrain</span></h1><span class="meta">bands as coloured regions of the spectrum; what they are doing right now is drawn as a live gain curve</span>
+<div class="tags"><span class="tag ok">D6 original</span><span class="tag ok">D36 static UI</span><span class="tag">D19 goodizer core</span><span class="tag">A7 upward</span></div></header>
+<p class="lede">A multiband compressor acts like an EQ whose bands move by themselves. This view draws it that way. The spectrum is split into regions by draggable crossovers, and each region is tinted with the frequency colour of its centre. Over the spectrum lies the <b>effective gain curve right now</b>: flat where nothing happens, dipped (reduction colour) or lifted (upward colour) where a band acts. It is the same visual grammar as the EQ (A · Spectrum), so the two devices feel like siblings. Under each region sits a band card with a two-threshold mini curve (down + up) and a GR sparkline.</p>
+<div class="stage"><canvas id="c"></canvas></div>
+<div class="caption">4 bands (crossovers 120 Hz, 900 Hz, 5 kHz) on a synthetic mix bus. Low band compressing −3.1 dB, high band lifting +1.6 dB (upward), mid bands idle. Crossover type: Linear phase (5.3 ms).</div>
+<ol class="legend">
+<li><b>Crossover splitters</b>: drag to move. Double-click a region to split it there (up to 6 bands). Drag one splitter onto another to merge. The slope (12/24/48 dB/oct) is in the splitter's context menu.</li>
+<li><b>Band regions</b> tinted by their centre frequency (ramp). Hover a region: solo and mute buttons appear on its top edge. Alt-hold = momentary solo, ⌘-click = exclusive solo.</li>
+<li><b>Live gain curve</b>: the sum of band gains through the crossover shapes, which is the exact current magnitude response. Reduction is pink-red, upward is teal, with a 0 dB reference line.</li>
+<li><b>Band card</b>: a mini two-threshold gain curve (the same model as Compressor B). Drag the dots for down/up threshold and the slope for ratio. Current detector level is a tick.</li>
+<li><b>GR sparkline</b> per band (last 4 s), in the band's own colour with reduction underneath. It shows timing per band without a big history.</li>
+<li><b>Global row</b>: Amount (scales every band's ratios toward 1:1, used by the goodizer macro), Time (scales attacks and releases), Up / Down depth, crossover type, oversampling and output.</li>
+<li><b>Crossover type</b>: <i>Zero latency</i> (LR4 + all-pass compensation, today's), <i>Linear phase</i> (FIR, PDC), or <i>Transparent at rest</i>: bands are summed by subtraction (band = x − others), so with no gain change the output is the input bit-for-bit, and phase shift only appears where a band acts. This is our own take on the idea some vendors call "dynamic phase". It is an open question.</li>
+<li><b>Sidechain per band</b>: own band, own full-range, or external key filtered to the band's range. Listen per band.</li>
+</ol>
+<div class="cols">
+<div class="card"><h3>Feature set v2</h3><ul>
+<li>2–6 bands, crossovers 20 Hz–20 kHz, slope 12/24/48 dB/oct (LR2/LR4/LR8).</li>
+<li>Per band: down threshold/ratio, up threshold/ratio, knee, attack, release (or auto), range ↓/↑, makeup, mix, solo/mute/bypass, M/S or L/R or stereo, external key.</li>
+<li>Global: Amount, Time, Up/Down depth macros, output, mix, oversampling 1/2/4×, lookahead 0–10 ms.</li>
+<li>Presets cover the classic "all three bands up and down" density sound as a starting point, built from these controls (not a clone of any preset or product).</li>
+</ul></div>
+<div class="card"><h3>Graphics &amp; simulation</h3><ul>
+<li>Analyzer: the same tap and FFT pipeline as the EQ (8192/2048 multi-res, 512 log columns). One analyzer service is shared by both devices.</li>
+<li>Live gain curve: per frame, read each band's latest gain from the meter stream, then evaluate Σ gainᵢ·|Hᵢ(f)|² of the crossover magnitudes at 512 points. The crossover magnitudes are precomputed per crossover change, so a frame costs 6 × 512 MACs.</li>
+<li>Meter stream: per band {in, out, gain} per 64-sample slice, ring per instance (6 bands × 3 f16 = 36 B/slice ≈ 27 kB/s).</li>
+<li>Cards: 6 × (mini curve 64 pts + sparkline 256 pts). All polylines in one storage buffer, 1 draw.</li>
+</ul></div>
+<div class="card"><h3>Gap vs today</h3><ul>
+<li>Today: fixed 3 bands, downward only, no solo, no display beyond 3 GR bars, no per-band key, crossovers only as two numbers.</li>
+<li>Keep: the LR4 all-pass-compensated split (flat to 2·10⁻⁶ dB, already tested) as the zero-latency mode.</li>
+</ul></div>
+</div>
+<script>
+(function () {
+  const W = 1200, H = 384, g = canvas('c', W, H);
+  g.fillStyle = T.bg; g.fillRect(0, 0, W, H);
+  panelFrame(g, 0, 0, W, H, 'Multiband', 'Mix bus · 4 bands · Linear phase 5.3 ms');
+  const gx = 30, gy = 30, gw = 1140, gh = 150, X = f => gx + fToU(f) * gw; fillRR(g, gx, gy, gw, gh, 2, T.inset);
+  const xs = [20, 120, 900, 5000, 20000]; const gains = [-3.1, -0.4, 0, 1.6];
+  for (let b = 0; b < 4; b++) { const c = rampAt(Math.sqrt(xs[b] * xs[b + 1])); g.fillStyle = rgba(c, 0.09); g.fillRect(X(xs[b]), gy, X(xs[b + 1]) - X(xs[b]), gh); }
+  freqGrid(g, gx, gy, gw, gh, { labels: true });
+  const N = 400, spec = specArray(N, 'mix', 31); spectrumFill(g, gx, gy, gw, gh, spec.map((v, i) => v + 4.5 * Math.log2(uToF(i / (N - 1)) / 1000)), -90, 6, 0.45);
+  const lr = (f, fc, hp) => { const w = f / fc; const m = 1 / (1 + Math.pow(hp ? 1 / w : w, 4)); return m; };
+  const bandMag = (b, f) => (b > 0 ? lr(f, xs[b], true) : 1) * (b < 3 ? lr(f, xs[b + 1], false) : 1);
+  const Yd = d => gy + gh / 2 - d / 8 * (gh / 2 - 10); line(g, gx, Yd(0), gx + gw, Yd(0), T.gridBar, 1, [3, 3]);
+  // live gain curve
+  let prev = null; for (let i = 0; i <= 600; i++) { const f = uToF(i / 600); let s = 0, wsum = 0; for (let b = 0; b < 4; b++) { const m = bandMag(b, f); s += m * gains[b]; wsum += m; } const d = s / wsum; const x = gx + i / 600 * gw, y = Yd(d); if (prev) { g.strokeStyle = d < -0.05 ? T.gr : d > 0.05 ? T.up : T.text; g.lineWidth = 2.5; g.beginPath(); g.moveTo(prev[0], prev[1]); g.lineTo(x, y); g.stroke(); g.fillStyle = rgba(d < 0 ? T.gr : T.up, 0.18); g.fillRect(x, Math.min(y, Yd(0)), gx + gw / 600, Math.abs(y - Yd(0))); } prev = [x, y]; }
+  for (let b = 1; b < 4; b++) { const x = X(xs[b]); line(g, x, gy, x, gy + gh, T.text, 1.5); fillRR(g, x - 5, gy + gh / 2 - 14, 10, 28, 3, T.hover); text(g, xs[b] >= 1000 ? xs[b] / 1000 + 'k' : String(xs[b]), x, gy + 10, T.text, 9.5, 'center', 600, true); }
+  // hover solo on band 2
+  chip(g, X(330) - 32, gy + 4, 30, 'S', false); chip(g, X(330) + 2, gy + 4, 30, 'M', false);
+  // band cards
+  const cy = gy + gh + 10, ch = 150, cw = (gw - 30) / 4; const env = programEnv(400, 13, 'drums');
+  const P = [{ td: -18, rd: 4, tu: -50, ru: 1, gr: -3.1 }, { td: -16, rd: 2.5, tu: -45, ru: 1.3, gr: -0.4 }, { td: -14, rd: 2, tu: -45, ru: 1.3, gr: 0 }, { td: -10, rd: 3, tu: -38, ru: 1.8, gr: 1.6 }];
+  ['Low', 'Low-mid', 'High-mid', 'High'].forEach((nm, b) => { const x = gx + b * (cw + 10), c = rampAt(Math.sqrt(xs[b] * xs[b + 1])); fillRR(g, x, cy, cw, ch, 3, T.raised); g.fillStyle = rgba(c, 1); g.fillRect(x, cy, cw, 3);
+    text(g, nm, x + 8, cy + 14, T.text, 10.5, 'left', 600); text(g, `${xs[b]}–${xs[b + 1] >= 1000 ? xs[b + 1] / 1000 + 'k' : xs[b + 1]} Hz`, x + 8, cy + 27, T.dim, 9, 'left', 400, true);
+    const p = P[b]; const ga = p.gr; text(g, (ga > 0 ? '+' : '') + ga.toFixed(1) + ' dB', x + cw - 8, cy + 14, ga < 0 ? T.gr : ga > 0 ? T.up : T.dim, 11, 'right', 600, true);
+    // mini gain curve
+    const mx = x + 8, my = cy + 36, mw = 120, mh = 64; fillRR(g, mx, my, mw, mh, 2, T.inset); const Gy = d => my + mh / 2 - d * 2.4;
+    line(g, mx, Gy(0), mx + mw, Gy(0), T.gridBar);
+    const gf = v => { let gc = gainComputer(v, p.td, p.rd, 4); if (v < p.tu) gc += Math.min((p.tu - v) * (1 - 1 / p.ru), 10); return gc; };
+    g.lineWidth = 1.8; for (let i = 0; i < 60; i++) { const a = -60 + i, bb = a + 1; const ga2 = gf(a), gb = gf(bb); g.strokeStyle = (ga2 + gb) / 2 < -0.05 ? T.gr : (ga2 + gb) / 2 > 0.05 ? T.up : T.text2; g.beginPath(); g.moveTo(mx + i / 60 * mw, Gy(ga2)); g.lineTo(mx + (i + 1) / 60 * mw, Gy(gb)); g.stroke(); }
+    for (const [t, cc] of [[p.td, T.gr], [p.tu, T.up]]) { if (p.ru === 1 && cc === T.up) continue; g.fillStyle = cc; g.beginPath(); g.arc(mx + (t + 60) / 60 * mw, Gy(gf(t)), 3.5, 0, 7); g.fill(); }
+    const lv = [-14, -24, -30, -42][b]; line(g, mx + (lv + 60) / 60 * mw, Gy(0) - 6, mx + (lv + 60) / 60 * mw, Gy(0) + 6, T.accent, 2);
+    // params
+    const px = mx + mw + 10; [['↓', `${p.td} · ${p.rd}:1`], ['↑', p.ru === 1 ? 'off' : `${p.tu} · 1:${p.ru}`], ['A/R', ['20/180', '10/120', '5/90', '2/60'][b]], ['Key', 'band']].forEach(([k, v], i) => { text(g, k, px, my + 6 + i * 16, T.dim, 9); text(g, v, x + cw - 8, my + 6 + i * 16, T.text, 9.5, 'right', 500, true); });
+    // sparkline
+    const sy = my + mh + 8, sh = 30; fillRR(g, mx, sy, cw - 16, sh, 2, T.inset); const sim = compSim(env.map(v => v + [0, -8, -10, -12][b]), { t: p.td, r: p.rd, k: 4, att: [20, 10, 5, 2][b], rel: [180, 120, 90, 60][b] });
+    g.beginPath(); g.moveTo(mx, sy); sim.gr.forEach((d, i) => { const gv = b === 3 ? Math.max(0, 2.2 + d * 0.6 + Math.sin(i / 9) * 0.5) : d; g.lineTo(mx + i / 399 * (cw - 16), b === 3 ? sy + sh - gv * 6 : sy + Math.min(-gv, 8) / 8 * sh); }); g.lineTo(mx + cw - 16, b === 3 ? sy + sh : sy); g.closePath(); g.fillStyle = rgba(b === 3 ? T.up : T.gr, 0.7); g.fill();
+    ['S', 'M', 'B'].forEach((s, i) => chip(g, x + cw - 130 + i * 21, cy + 7, 19, s, false, T.accent, 14));
+  });
+  // global row
+  const ry = cy + ch + 18; [['Amount', '62 %'], ['Time', '100 %'], ['Down', '100 %'], ['Up', '40 %'], ['Crossover', 'Linear ▾'], ['Oversample', '2×'], ['Lookahead', '1 ms'], ['Output', '+0.0 dB'], ['Mix', '100 %']].forEach(([k, v], i) => { const x = gx + i * 127; fillRR(g, x, ry - 10, 120, 22, 3, T.raised); text(g, k, x + 8, ry + 1, T.dim, 9); text(g, v, x + 112, ry + 1, T.text, 10, 'right', 500, true); });
+  marker(g, X(900) + 14, gy + gh / 2 + 22, 1); marker(g, X(330) + 44, gy + 12, 2); marker(g, X(60), Yd(-3.1) + 16, 3); marker(g, gx + 136, cy + 44, 4); marker(g, gx + cw - 10, cy + ch - 22, 5); marker(g, gx + 4, ry - 12, 6); marker(g, gx + 4 * 127 + 116, ry - 12, 7); marker(g, gx + 3 * (cw + 10) + cw - 140, cy + 14, 8);
+})();
+</script>

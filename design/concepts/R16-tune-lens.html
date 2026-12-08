@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tune — Pitch Lens</title>
+<!-- R16 concept board A for the pitch-correction device (docs/research/R16-tune-shaper.md §A6).
+     Static mock: every curve is generated from a deterministic synthetic phrase, nothing animates (D36).
+     Colours: Studio Dark tokens from design/tokens.json + a proposed 12-hue pitch-class ring (provisional until R14). -->
+<style>
+:root{
+  --bg:#1c1d1f;--inset:#161719;--panel:#26272a;--raised:#303135;--hover:#3a3b40;--div:#0f1011;
+  --grid:#2b2c30;--bar:#3a3c41;--t1:#e6e6e3;--t2:#a4a5a8;--t3:#6b6c71;--accent:#f2a33a;
+  --mod:#4cc2d6;--auto:#e5484d;--play:#62d26f;--warn:#f5c542;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--t1);font:11px/1.45 Inter,system-ui,-apple-system,sans-serif}
+.page{max-width:1320px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:18px;margin:0 0 4px;font-weight:600}
+h2{font-size:13px;margin:28px 0 8px;font-weight:600;color:var(--t1)}
+p,li{color:var(--t2);max-width:82ch}
+.lead{font-size:12px;color:var(--t2);margin:0 0 16px}
+.tag{display:inline-block;padding:1px 6px;border-radius:3px;background:var(--raised);color:var(--t2);margin-right:4px;font-size:10px}
+.device{background:var(--panel);border:1px solid var(--div);border-radius:3px;overflow:hidden}
+.title{display:flex;align-items:center;gap:8px;height:24px;padding:0 8px;background:var(--raised);border-bottom:1px solid var(--div)}
+.title b{font-weight:600}
+.pill{padding:1px 7px;border-radius:9px;background:var(--inset);color:var(--t2)}
+.pill.on{background:#4a3a24;color:var(--accent)}
+.body{display:grid;grid-template-columns:1fr 252px;min-height:520px}
+.canvas{position:relative;background:var(--inset);border-right:1px solid var(--div)}
+.side{padding:10px;display:flex;flex-direction:column;gap:12px}
+.row{display:flex;gap:8px;align-items:center}
+.knob{display:flex;flex-direction:column;align-items:center;gap:2px;width:52px;color:var(--t2)}
+.knob span{color:var(--t1);font-variant-numeric:tabular-nums}
+.sec{color:var(--t3);text-transform:uppercase;letter-spacing:.06em;font-size:9px;margin-bottom:4px}
+.inspector{display:grid;grid-template-columns:repeat(8,1fr);gap:1px;background:var(--div);border-top:1px solid var(--div)}
+.inspector div{background:var(--panel);padding:6px 8px}
+.inspector .k{color:var(--t3);font-size:9px;text-transform:uppercase;letter-spacing:.05em}
+.inspector .v{color:var(--t1);font-size:12px;font-variant-numeric:tabular-nums}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px}
+.card{background:var(--panel);border:1px solid var(--div);border-radius:3px;padding:10px 12px}
+.card h3{margin:0 0 6px;font-size:12px}
+.card ul{margin:0;padding-left:16px}
+.legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;color:var(--t2)}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;vertical-align:-1px;margin-right:4px}
+svg text{font-family:Inter,system-ui,sans-serif}
+.callout{fill:var(--t1);font-size:10px}
+@media (max-width:900px){.body{grid-template-columns:1fr}.canvas{border-right:0}.inspector{grid-template-columns:repeat(4,1fr)}}
+</style>
+<link rel="stylesheet" href="r16-base.css">
+</head>
+<body>
+<div class="page">
+  <h1>Tune · Alternative A — “Pitch Lens”</h1>
+  <p class="lead">One canvas for both workflows. Live, it is a scrolling pitch view: what was sung (thin line) and what comes out (thick line), with the correction drawn as the gap between them. Capture a take and the same canvas turns into an editor: notes become blobs with handles for centre, drift, vibrato and transitions. No mode switch, no second window.
+  <br><span class="tag">D58 base</span><span class="tag">D59 themes</span><span class="tag">D6 own look</span><span class="tag">D36 static UI, live curves are data</span><span class="tag">D56 one tool, two paths</span><span class="tag">D57 reactive states</span></p>
+
+  <div class="device">
+    <div class="title"><b>Tune</b><span class="pill on">Live</span><span class="pill">Capture ●</span><span class="pill">Edit</span>
+      <span style="flex:1"></span><span class="pill">Detector: pYIN-RT ▾</span><span class="pill">Shifter: PSOLA ▾</span><span class="pill">33 ms</span></div>
+    <div class="body">
+      <div class="canvas"><svg id="lens" viewBox="0 0 1060 470" width="100%" style="display:block"></svg><div class="telemetry"><span>DET <b>174.61 HZ</b></span><span>P(V) <b>0.98</b></span><span>NOTE <b>F3 −15 C</b></span><span>OUT <b>174.61→174.61 HZ</b></span><span>SHIFT <b>+15.0 C</b></span><span>LAT <b>33.0 MS</b></span><span>CPU <b>0.7 %</b></span></div>
+        <div class="inspector">
+          <div><div class="k">Note</div><div class="v">A3 · 220.0 Hz</div></div>
+          <div><div class="k">Sung centre</div><div class="v">+8 c</div></div>
+          <div><div class="k">Pitch centre</div><div class="v">100 %</div></div>
+          <div><div class="k">Drift kept</div><div class="v">35 %</div></div>
+          <div><div class="k">Vibrato depth</div><div class="v">±45 c → ±30 c</div></div>
+          <div><div class="k">Vibrato rate</div><div class="v">5.6 Hz</div></div>
+          <div><div class="k">Transition in</div><div class="v">60 ms</div></div>
+          <div><div class="k">Formant</div><div class="v">0 st</div></div>
+        </div>
+      </div>
+      <div class="side">
+        <div><div class="sec">Key &amp; scale</div><svg id="wheel" viewBox="0 0 232 232" width="232" height="232"></svg>
+          <div class="row" style="justify-content:space-between"><span class="pill">A minor ▾</span><span class="pill">Detect key</span><span class="pill">MIDI ▸ target</span></div></div>
+        <div><div class="sec">Correction</div>
+          <div class="row"><svg id="k1" width="52" height="40"></svg><svg id="k2" width="52" height="40"></svg><svg id="k3" width="52" height="40"></svg><svg id="k4" width="52" height="40"></svg></div>
+          <div class="row" style="color:var(--t2)"><div class="knob">Speed<span>0 ms</span></div><div class="knob">Humanize<span>40 %</span></div><div class="knob">Flex<span>0 c</span></div><div class="knob">Vibrato<span>70 %</span></div></div></div>
+        <div><div class="sec">Voice</div>
+          <div class="row"><svg id="k5" width="52" height="40"></svg><svg id="k6" width="52" height="40"></svg><svg id="k7" width="52" height="40"></svg><svg id="k8" width="52" height="40"></svg></div>
+          <div class="row" style="color:var(--t2)"><div class="knob">Formant<span>0 st</span></div><div class="knob">Preserve<span>100 %</span></div><div class="knob">Range<span>Low ▾</span></div><div class="knob">Mix<span>100 %</span></div></div></div>
+      </div>
+    </div>
+  </div>
+  <div class="legend">
+    <span><i class="sw" style="background:#8a8b90"></i>detected (sung) pitch</span>
+    <span><i class="sw" style="background:linear-gradient(90deg,#ff6b6b,#ffd23a,#5fe06a,#3cc8ff,#a07bff)"></i>corrected pitch, hue = pitch class (12-hue ring)</span>
+    <span><i class="sw" style="background:#f2a33a55"></i>correction amount (gap fill)</span>
+    <span><i class="sw" style="background:#ffffff22;border:1px solid #ffffff55"></i>note blob (captured take)</span>
+    <span><i class="sw" style="background:var(--t3)"></i>out-of-scale rows dimmed</span>
+  </div>
+
+  <h2>How it reads</h2>
+  <div class="notes">
+    <div class="card"><h3>Live (the realtime path)</h3><ul>
+      <li>Time runs right to left into a fixed “now” line at 80 % width, as an oscilloscope does. The view scrolls with the data, the chrome never moves (D36).</li>
+      <li>The keyboard on the left is the pitch axis. In-scale rows are tinted with their pitch-class hue. Out-of-scale rows are dimmed and hatched.</li>
+      <li>The <b>gap fill</b> between the sung and corrected lines is the correction. A big fill means heavy correction, so a singer or engineer sees the effort at a glance.</li>
+      <li>The note being corrected lights its key and its sector of the scale ring. The readout gives its cents.</li>
+    </ul></div>
+    <div class="card"><h3>Capture → Edit (the graphical path)</h3><ul>
+      <li><b>Capture</b> records what was played through the device, or analyses a selected clip offline with Viterbi pYIN. The take then freezes as blobs on the same grid.</li>
+      <li>Each blob has handles:
+        <ul>
+          <li>body drag = move pitch (snaps to the scale; ⌥ for free)</li>
+          <li>top-edge bar = drift kept 0–100 %</li>
+          <li>right wave handle = vibrato depth</li>
+          <li>end diamonds = transition time in and out</li>
+          <li>split / glue at the cursor</li>
+        </ul></li>
+      <li>Edits are core.Commands on a <code>PitchEdit</code> layer, so they are non-destructive, collaborative and undoable. Rendering runs offline at the highest quality the active shifter offers.</li>
+    </ul></div>
+    <div class="card"><h3>Why this alternative</h3><ul>
+      <li>One mental model. The live view and the editor share axes, colours and gestures, so learning one teaches the other.</li>
+      <li>Fits the rack. The device panel <i>is</i> the editor, so no extra area type is needed.</li>
+      <li><b>Cost:</b> a larger device panel (≥ 700 px wide to be useful). Multi-track pitch editing needs a separate area anyway (see Alternative B).</li>
+    </ul></div>
+    <div class="card"><h3>Extension points shown</h3><ul>
+      <li><b>Detector ▾ / Shifter ▾</b> list built-ins and SDK plug-ins (<code>com.3daw.pitch-detector</code>, <code>com.3daw.pitch-shifter</code>). Each shows its latency, CPU, and whether it is realtime or offline-only.</li>
+      <li>Blob handles are generic “note property” handles. A plug-in shifter that exports extra per-note properties (breath, growl…) gets more handles in the inspector without UI code.</li>
+    </ul></div>
+    <div class="card"><h3>D58 base · D59 themeable</h3><ul><li>Base: dark, hard edges, hairline frames with corner brackets, neon data lines, mono data readouts. Use the theme bar on top to switch to Phosphor or Alien desk (instant, D36).</li><li>Panel frame: chamfer, outline weight, corner brackets (per-panel shape tokens)</li><li>Pitch-class ring: the 12 hues as a palette token set (one ring for Tune, piano roll, scale tools)</li><li>Data line styles: sung/corrected stroke width, glow on/off, gap-fill opacity</li><li>Keyboard axis: key shape (bar / slab / tick) and out-of-scale treatment (dim / hatch / hide)</li><li>Scale ring: sector geometry (ring / polygon / bar strip) — same data, different instrument face</li><li>Knobs: arc vs bar vs numeric-only readouts; label case and data font</li><li>Not themeable: axes, units, the data itself, hit targets (sizes stay for D57 states)</li></ul></div>
+</div>
+</div>
+<script>
+// ---- deterministic synthetic phrase (same shape as experiments/R16-autotune)
+const PC=["#ff6b6b","#ff8f4a","#ffb547","#ffd23a","#c9e04a","#5fe06a","#3ad6a8","#3cc8ff","#5f9bff","#8a7bff","#c07bff","#ff7bd0"]; // C..B
+const scale=[0,2,3,5,7,8,10].map(x=>(x+9)%12); // A minor
+const NS="http://www.w3.org/2000/svg";
+function el(t,a,p){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e}
+let seed=7;function rnd(){seed=(seed*1103515245+12345)%2147483648;return seed/2147483648}
+const notes=[[57,.45,-25,0],[60,.30,18,0],[59,.30,-12,0],[57,.90,8,45],[55,.40,-30,0],[52,.35,20,0],[53,.6,-15,30]];
+const gaps=[.0,0,0,0,.14,0,.22];
+const pts=[];let t=0;let prev=null;
+notes.forEach((n,i)=>{t+=gaps[i];const [m,d,det,vib]=n;const leg=gaps[i]===0&&prev!==null;
+  for(let s=0;s<d;s+=0.005){let c=det;c+= leg?(prev-m)*100*Math.exp(-s/.035):-70*Math.exp(-s/.05);
+    c+= vib*Math.min(1,Math.max(0,(s-.25)/.3))*Math.sin(2*Math.PI*5.6*s); c+=(rnd()-.5)*6;
+    pts.push({t:t+s,m:m+c/100,note:m,start:s<.005,legato:leg});}
+  t+=d;prev=m;pts.push(null);});
+const T=t;
+// ---- lens
+const svg=document.getElementById('lens');const W=1060,H=470,KX=46,lo=50,hi=63.5;
+const y=m=>H-18-(m-lo)/(hi-lo)*(H-30), x=tt=>KX+8+tt/T*(W-KX-30);
+for(let m=Math.ceil(lo);m<=hi;m++){const pc=m%12,ins=scale.includes(pc),black=[1,3,6,8,10].includes(pc);
+  el('rect',{x:KX,y:y(m+.5),width:W-KX,height:y(m-.5)-y(m+.5),fill:ins?PC[pc]+'12':'#00000033'},svg);
+  if(!ins)el('line',{x1:KX,x2:W,y1:y(m),y2:y(m),stroke:'#ffffff08','stroke-dasharray':'2 6'},svg);
+  el('rect',{x:0,y:y(m+.5)+.5,width:KX-2,height:y(m-.5)-y(m+.5)-1,fill:black?'#0b0d0f':'#1d2329',opacity:ins?1:.45},svg);
+  if(ins)el('rect',{x:KX-6,y:y(m+.5)+.5,width:4,height:y(m-.5)-y(m+.5)-1,fill:PC[pc]},svg);
+  if(pc===9||pc===0){const tx=el('text',{x:4,y:y(m)+3,fill:'#8b979c','font-size':9},svg);tx.textContent=(pc===9?'A':'C')+(Math.floor(m/12)-1)}}
+for(let b=0;b<=T;b+=0.25){el('line',{x1:x(b),x2:x(b),y1:0,y2:H,stroke:b%1===0?'#3a3c41':'#2b2c30'},svg)}
+// blobs for the first part (captured), live curve for all
+const capEnd=2.2;
+let seg=[];const segs=[];pts.forEach(p=>{if(p===null){if(seg.length)segs.push(seg);seg=[]}else seg.push(p)});
+segs.forEach(s=>{const n=s[0].note;const t0=s[0].t,t1=s[s.length-1].t;if(t0>capEnd)return;
+  const pc=n%12;const bh=y(n-.42)-y(n+.42);
+  el('rect',{x:x(t0),y:y(n+.42),width:x(Math.min(t1,capEnd))-x(t0),height:bh,rx:bh/2,fill:'#ffffff14',stroke:PC[pc]+'aa','stroke-width':1},svg);
+  // drift bar
+  el('rect',{x:x(t0)+8,y:y(n+.42)-5,width:(x(Math.min(t1,capEnd))-x(t0)-16)*0.35,height:3,fill:PC[pc]},svg);
+  el('rect',{x:x(t0)+8,y:y(n+.42)-5,width:(x(Math.min(t1,capEnd))-x(t0)-16),height:3,fill:'none',stroke:'#ffffff30'},svg);
+  [t0,Math.min(t1,capEnd)].forEach(tt=>el('path',{d:`M${x(tt)} ${y(n)-5}l5 5l-5 5l-5-5z`,fill:'#1c1d1f',stroke:PC[pc]},svg));});
+// correction fill + curves
+segs.forEach(s=>{let d1='',d2='',fill='';
+  s.forEach((p,i)=>{const yy=y(p.m),yc=y(p.note);d1+=(i?'L':'M')+x(p.t).toFixed(1)+' '+yy.toFixed(1);d2+=(i?'L':'M')+x(p.t).toFixed(1)+' '+(p.start?yy:yc).toFixed(1);});
+  let poly='M'+s.map(p=>x(p.t).toFixed(1)+' '+y(p.m).toFixed(1)).join('L')+'L'+s.slice().reverse().map(p=>x(p.t).toFixed(1)+' '+y(p.note).toFixed(1)).join('L')+'Z';
+  el('path',{d:poly,fill:'#f2a33a',opacity:.22},svg);
+  el('path',{d:d1,fill:'none',stroke:'#8a8b90','stroke-width':1.2},svg);
+  el('path',{d:d2,fill:'none',stroke:PC[s[0].note%12],'stroke-width':3,'stroke-linecap':'round'},svg);});
+// now line + capture boundary
+const nowX=x(T*0.8);el('line',{x1:nowX,x2:nowX,y1:0,y2:H,stroke:'#e6e6e3','stroke-width':1},svg);
+el('rect',{x:nowX,y:0,width:W-nowX,height:H,fill:'#16171999'},svg);
+const nt=el('text',{x:nowX+6,y:14,fill:'#e6e6e3','font-size':10},svg);nt.textContent='now · F3 −15 c → F3';
+el('line',{x1:x(capEnd),x2:x(capEnd),y1:0,y2:H,stroke:'#f2a33a','stroke-dasharray':'3 3'},svg);
+const ct=el('text',{x:x(capEnd)-150,y:14,fill:'#f2a33a','font-size':10},svg);ct.textContent='◀ captured: editable blobs';
+// callouts
+function call(px,py,tx,ty,txt){el('line',{x1:px,y1:py,x2:tx,y2:ty,stroke:'#e6e6e388'},svg);el('circle',{cx:px,cy:py,r:2.5,fill:'#e6e6e3'},svg);const k=el('text',{x:tx+(tx>px?4:-4),y:ty+3,class:'callout','text-anchor':tx>px?'start':'end'},svg);k.textContent=txt}
+call(x(1.5),y(57.45)-5,x(1.6),y(62),'drift bar: 35 % of slow drift kept');
+call(x(1.3),y(57.4),x(0.9),y(61.5),'vibrato kept at 70 % (handle on blob)');
+call(x(0.47),y(57),x(0.7),y(52.3),'diamond: transition-in time');
+call(x(2.9),y(54.7),x(3.0),y(61.2),'gap fill = correction applied');
+// ---- wheel
+const wv=document.getElementById('wheel');const cx=116,cy=116;const names=['C','C♯','D','E♭','E','F','F♯','G','A♭','A','B♭','B'];
+for(let i=0;i<12;i++){const a0=(i-0.5)/12*2*Math.PI-Math.PI/2,a1=(i+0.5)/12*2*Math.PI-Math.PI/2;const ins=scale.includes(i);
+  const r0=ins?58:66,r1=ins?104:92;const P=(r,a)=>[cx+r*Math.cos(a),cy+r*Math.sin(a)];
+  const [a,b]=[P(r0,a0),P(r1,a0)],[c,d]=[P(r1,a1),P(r0,a1)];
+  el('path',{d:`M${a}L${b}A${r1} ${r1} 0 0 1 ${c}L${d}A${r0} ${r0} 0 0 0 ${a}Z`,fill:ins?PC[i]+(i===5?'ff':'88'):'#2b2c30',stroke:'#1c1d1f','stroke-width':2},wv);
+  const [tx,ty]=P((r0+r1)/2,(a0+a1)/2);const tt=el('text',{x:tx,y:ty+4,'text-anchor':'middle','font-size':11,fill:ins?'#111':'#6b6c71','font-weight':i===9?700:400},wv);tt.textContent=names[i];}
+el('circle',{cx,cy,r:50,fill:'#161719'},wv);
+const c1=el('text',{x:cx,y:cy-4,'text-anchor':'middle','font-size':16,fill:'#e6e6e3','font-weight':600},wv);c1.textContent='F3';
+const c2=el('text',{x:cx,y:cy+14,'text-anchor':'middle','font-size':10,fill:'#a4a5a8'},wv);c2.textContent='−15 c → 0 c';
+// ---- knobs
+function knob(id,v,col){const s=document.getElementById(id);const a0=-225,a1=45;const A=a=>a*Math.PI/180;const r=14,c=[26,20];
+  const arc=(f,t)=>{const p0=[c[0]+r*Math.cos(A(f)),c[1]+r*Math.sin(A(f))],p1=[c[0]+r*Math.cos(A(t)),c[1]+r*Math.sin(A(t))];return `M${p0}A${r} ${r} 0 ${t-f>180?1:0} 1 ${p1}`};
+  el('path',{d:arc(a0,a1),stroke:'#3a3b40','stroke-width':3,fill:'none'},s);const e=a0+(a1-a0)*v;el('path',{d:arc(a0,e+0.01),stroke:col,'stroke-width':3,fill:'none'},s);
+  el('line',{x1:c[0],y1:c[1],x2:c[0]+(r-4)*Math.cos(A(e)),y2:c[1]+(r-4)*Math.sin(A(e)),stroke:'#e6e6e3','stroke-width':1.5},s)}
+knob('k1',0,'#f2a33a');knob('k2',.4,'#f2a33a');knob('k3',0,'#f2a33a');knob('k4',.7,'#f2a33a');knob('k5',.5,'#4cc2d6');knob('k6',1,'#4cc2d6');knob('k7',.2,'#4cc2d6');knob('k8',1,'#4cc2d6');
+</script>
+<script>
+// R16 boards: D58 base skin helpers. Adds the glow filter used by `.neon` data curves, tags thick
+// data strokes as neon, and inserts an instant theme switcher (D59 demo; nothing animates, D36).
+(function(){
+  const NS="http://www.w3.org/2000/svg";
+  const defs=document.createElementNS(NS,"svg");defs.setAttribute("width","0");defs.setAttribute("height","0");defs.style.position="absolute";
+  defs.innerHTML='<filter id="r16-glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>';
+  document.body.prepend(defs);
+  // data curves = strokes ≥ 1.8 px with no fill
+  document.querySelectorAll("svg path, svg line").forEach(p=>{
+    const w=parseFloat(p.getAttribute("stroke-width")||"0");
+    if(w>=1.8&&(!p.getAttribute("fill")||p.getAttribute("fill")==="none"))p.classList.add("neon");
+  });
+  const bar=document.createElement("div");bar.className="r16-themes";
+  bar.innerHTML='Theme (D59 demo) <button data-t="base" aria-pressed="true">Base · brutal</button><button data-t="phosphor">Phosphor</button><button data-t="alien">Alien desk</button><span style="margin-left:10px">Glow</span><button data-g="1" aria-pressed="true">on</button><button data-g="0">off</button>';
+  document.body.prepend(bar);
+  const root=document.documentElement;root.dataset.theme="base";root.dataset.glow="1";
+  bar.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+    if(b.dataset.t){root.dataset.theme=b.dataset.t;bar.querySelectorAll("[data-t]").forEach(x=>x.setAttribute("aria-pressed",x===b))}
+    if(b.dataset.g){root.dataset.glow=b.dataset.g;bar.querySelectorAll("[data-g]").forEach(x=>x.setAttribute("aria-pressed",x===b))}});
+})();
+</script>
+</body>
+</html>
