@@ -31,6 +31,8 @@ pub const Action = enum(u32) {
     // with an argument from the text
     open_path,
     open_als,
+    /// D71: write the project as an Ableton Live set.
+    export_als,
     import_audio,
     save_as,
     render_to,
@@ -85,6 +87,7 @@ pub const Action = enum(u32) {
             .auto_record => "Automation record on/off",
             .open_path => "Open project",
             .open_als => "Import Ableton set (.als)",
+            .export_als => "Export Ableton set (.als)",
             .import_audio => "Import audio",
             .save_as => "Save project as",
             .render_to => "Render song to",
@@ -126,6 +129,7 @@ pub const Action = enum(u32) {
             .add_track => "⌘T",
             .open_path => "type: open /path/Song.3daw",
             .open_als => "type: als /path/Set.als",
+            .export_als => "type: export /path/Set.als",
             .import_audio => "type: import /path/file.wav",
             .save_as => "type: save as /path/New.3daw",
             .render_to => "type: render /path/mix.wav",
@@ -147,7 +151,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10 };
@@ -289,7 +293,7 @@ pub const Palette = struct {
             for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text, .score = 0.9 });
             if (args.len == 0) p.themeRows(text, sink);
             if (args.len == 0) for (Action.fixed) |act| {
-                const arg_only = act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel;
+                const arg_only = act == .open_path or act == .open_als or act == .export_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel;
                 if (arg_only and text.len == 0) continue;
                 const sc = score(text, act.title());
                 if (sc == 0) continue;
@@ -363,8 +367,11 @@ pub const Palette = struct {
         var n: usize = 0;
         if (pathArg(text)) |path| {
             if (hasExt(path, &.{".als"})) {
-                buf[n] = .open_als;
-                n += 1;
+                // the verb picks the order: "export …/Set.als" writes, anything else opens
+                const exp = std.ascii.startsWithIgnoreCase(std.mem.trimStart(u8, text, " \t"), "export");
+                buf[n] = if (exp) .export_als else .open_als;
+                buf[n + 1] = if (exp) .open_als else .export_als;
+                n += 2;
             } else if (hasExt(path, &midi_exts)) { // M5 MIDI: the verb picks the order
                 const t = std.mem.trimStart(u8, text, " \t");
                 const exp = std.ascii.startsWithIgnoreCase(t, "export");
@@ -457,7 +464,7 @@ pub const Palette = struct {
         const args = argActions(text, &abuf);
         for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text });
         if (args.len == 0) for (Action.fixed) |act| {
-            if (act == .open_path or act == .open_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel) {
+            if (act == .open_path or act == .open_als or act == .export_als or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel) {
                 if (text.len == 0 or !matches(text, act.title())) continue;
             } else if (!matches(text, act.title())) continue;
             sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = act.hint() });
@@ -708,6 +715,13 @@ pub const Palette = struct {
             .auto_record => try app.autoRecord(!app.rec.armed, if (app.rec.mode == .latch) .latch else .touch),
             .open_path => try app.startUiLong(.{ .open = try p.needPath(text) }),
             .open_als => try app.startUiLong(.{ .open_als = .{ .path = try p.needPath(text) } }),
+            .export_als => {
+                const path = try p.needPath(text);
+                var ar = std.heap.ArenaAllocator.init(app.gpa);
+                defer ar.deinit();
+                const r = try app.exportAls(path, ar.allocator());
+                app.say("Wrote {s}: {d} tracks, {d} clips, {d} plug-ins; {d} things not exported (see log)", .{ std.fs.path.basename(path), r.tracks, r.audio_clips + r.midi_clips, r.plugins, r.lines.len });
+            },
             .save_as => try app.startUiLong(.{ .save = try p.needPath(text) }),
             .render_to => try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = @import("engine").engine.projectEnd(&app.project) }, .path = try p.needPath(text) } }),
             .import_audio => try app.importAt(try p.needPath(text), track, app.engine.snapshot().playhead),

@@ -9,6 +9,7 @@ pub const project_file = @import("project_file.zig");
 pub const summary = @import("summary.zig");
 pub const als = @import("als.zig");
 pub const smf = @import("smf.zig");
+pub const als_write = @import("als_write.zig");
 
 pub const MediaStore = media.MediaStore;
 pub const Buffer = media.Buffer;
@@ -22,4 +23,5 @@ test {
     _ = als.plug;
     _ = als.plug.builtin;
     _ = smf;
+    _ = als_write;
 }

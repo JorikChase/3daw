@@ -1,0 +1,17 @@
+<TrackSendHolder Id="{{ID}}">
+	<Send>
+		<LomId Value="0" />
+		<Manual Value="{{AMOUNT}}" />
+		<MidiControllerRange>
+			<Min Value="0.0003162277571" />
+			<Max Value="1" />
+		</MidiControllerRange>
+		<AutomationTarget Id="{{@8631}}">
+			<LockEnvelope Value="0" />
+		</AutomationTarget>
+		<ModulationTarget Id="{{@8632}}">
+			<LockEnvelope Value="0" />
+		</ModulationTarget>
+	</Send>
+	<EnabledByUser Value="{{ENABLED}}" />
+</TrackSendHolder>

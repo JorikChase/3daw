@@ -1,0 +1,18 @@
+<TakeLane Id="{{ID}}">
+	<LomId Value="0" />
+	<Height Value="51" />
+	<IsContentSelectedInDocument Value="false" />
+	<ClipAutomation>
+		<Events>
+			{{*CLIPS}}
+		</Events>
+		<AutomationTransformViewState>
+			<IsTransformPending Value="false" />
+			<TimeAndValueTransforms />
+		</AutomationTransformViewState>
+	</ClipAutomation>
+	<Name Value="{{NAME}}" />
+	<Annotation Value="" />
+	<Audition Value="false" />
+	<ArrangementClipsListWrapper LomId="0" />
+</TakeLane>
