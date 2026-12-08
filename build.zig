@@ -17,6 +17,7 @@ pub fn build(b: *std.Build) void {
     @import("src/io/build_part.zig").add(b, &c);
     @import("src/sounds/build_part.zig").add(b, &c);
     @import("src/engine/build_part.zig").add(b, &c);
+    @import("src/fxplug/build_part.zig").add(b, &c); // D71: our devices as VST3/AU/CLAP
     @import("src/mcp/build_part.zig").add(b, &c);
     @import("src/ui/build_part.zig").add(b, &c);
     @import("src/app/build_part.zig").add(b, &c);

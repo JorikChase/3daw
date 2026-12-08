@@ -11,6 +11,8 @@ pub const host = @import("host.zig");
 pub const scanner = @import("scanner.zig");
 pub const sandbox = @import("sandbox.zig");
 pub const clap = @import("clap.zig");
+/// The CLAP ABI as Zig types (also used by src/fxplug, our devices as CLAP plugins, D71).
+pub const clap_abi = @import("clap_abi.zig");
 pub const juce = @import("juce.zig");
 pub const editor = @import("editor.zig");
 pub const paths = @import("paths.zig");
