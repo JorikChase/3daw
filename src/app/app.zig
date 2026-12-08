@@ -37,6 +37,7 @@ pub const Summaries = @import("summaries.zig").Summaries;
 pub const audiofile = @import("audiofile.zig");
 pub const sounds_ctl = @import("sounds_ctl.zig");
 pub const palette = @import("palette.zig");
+pub const session_ctl = @import("session_ctl.zig");
 
 test {
     _ = audiofile;
@@ -182,6 +183,8 @@ pub const App = struct {
     midi_takes: u32 = 0,
     loop: engine.render.Loop = .{},
     meters: [engine.engine.max_tracks]mcp.Meter = undefined,
+    /// D75 Session view: capture to the arrangement, recording into a slot.
+    sess: session_ctl.State = .{},
     /// Takes that failed to commit (reported in the log; counted for tests).
     take_errors: u64 = 0,
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
@@ -272,6 +275,7 @@ pub const App = struct {
         app.undockEditor();
         if (app.win) |w| w.deinit();
         app.ui_meters.deinit(gpa);
+        app.sess.deinit(gpa);
         app.summaries.deinit(); // joins builds reading MediaStore buffers
         app.engine.destroy(); // before any MediaStore (and frees plugin instances)
         if (app.midi_in) |m| m.destroy(); // after the engine: the audio thread reads its ring
@@ -324,6 +328,7 @@ pub const App = struct {
         app.pollRecord();
         app.pollRecorded();
         app.pollMidiRecorded();
+        session_ctl.poll(app);
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
     }
@@ -365,6 +370,7 @@ pub const App = struct {
             app.gpa.free(takes);
         }
         for (takes) |t| {
+            if (session_ctl.slotMidiTake(app, t)) continue;
             app.midi_takes +%= 1;
             const group = 0x4D49_4449_0000_0000 | @as(u64, app.midi_takes); // "MIDI" + take number
             const c = app.applyGrouped(.{ .add_midi_clip = .{ .track = t.track, .start = t.start, .length = t.end - t.start, .name = core.Name.from("Recorded") } }, group, false) catch |e| {
@@ -402,32 +408,42 @@ pub const App = struct {
                 app.take_errors += 1;
                 continue;
             };
+            // D75: a take recorded into a session slot becomes that slot's clip
+            const to_slot = session_ctl.slotTake(app, &cmd);
             // Loop recording (D69/D75): a take that ran past the loop end becomes one clip per
             // pass, earlier passes on take lanes, the last on the main playlist.
-            if (app.loop.on and app.loop.end > app.loop.start) {
+            if (!to_slot and app.loop.on and app.loop.end > app.loop.start) {
                 const ac = cmd.add_clip;
                 if (ac.start < app.loop.end and ac.start + ac.length > app.loop.end)
                     cmd = .{ .add_loop_takes = .{ .track = ac.track, .media = ac.media, .start = ac.start, .length = ac.length, .loop_start = app.loop.start, .loop_end = app.loop.end, .name = ac.name } };
             }
             if (app.session != null) {
                 // peers get the take by hash
-                const mref = if (cmd == .add_loop_takes) &cmd.add_loop_takes.media else &cmd.add_clip.media;
+                const mref = switch (cmd) {
+                    .add_loop_takes => &cmd.add_loop_takes.media,
+                    .add_session_clip => &cmd.add_session_clip.media,
+                    else => &cmd.add_clip.media,
+                };
                 mref.* = app.shareMedia(mref.*) catch |e| {
                     std.log.err("recorded take not shared: {t}", .{e});
                     app.take_errors += 1;
                     continue;
                 };
-                _ = app.applyCommand(cmd) catch |e| {
+                const r = app.applyCommand(cmd) catch |e| {
                     std.log.err("recorded take clip not added: {t}", .{e});
                     app.take_errors += 1;
+                    continue;
                 };
+                if (to_slot) session_ctl.launchRecorded(app, cmd.add_session_clip.track, r.created);
                 continue;
             }
-            _ = app.history.do(app.gpa, &app.project, cmd, 0) catch |e| {
+            const r = app.history.do(app.gpa, &app.project, cmd, 0) catch |e| {
                 // e.g. the track was removed while recording: media stays registered.
                 std.log.err("recorded take clip not added: {t}", .{e});
                 app.take_errors += 1;
+                continue;
             };
+            if (to_slot) session_ctl.launchRecorded(app, cmd.add_session_clip.track, r.created);
         }
         if (takes.len > 0) app.forcePublish() catch |e| std.log.err("engine publish failed: {t}", .{e});
     }
@@ -554,6 +570,7 @@ pub const App = struct {
                 if (app.loop.on and app.loop.end <= app.loop.start) return error.BadValue;
                 try e.transport(.{ .set_loop = app.loop });
             },
+            .clip_launch, .track_stop, .scene_launch, .session_stop_all, .back_to_arrangement, .session_capture, .slot_record => try session_ctl.transport(app, t),
         }
     }
 
@@ -561,7 +578,7 @@ pub const App = struct {
         const s = app.engine.snapshot();
         const tm = s.trackMeters();
         for (tm, 0..) |m, i| app.meters[i] = .{ .track = m.id, .peak_db = .{ dsp.linToDb(m.peak[0]), dsp.linToDb(m.peak[1]) } };
-        return .{
+        var out: mcp.Status = .{
             .playhead = s.playhead,
             .playing = s.playing,
             .recording = s.recording,
@@ -574,6 +591,8 @@ pub const App = struct {
             .message = if (app.msg_len > 0) app.msg_buf[0..app.msg_len] else null,
             .build_id = build_id,
         };
+        session_ctl.status(app, &s, &out);
+        return out;
     }
 
     pub fn importAudio(app: *App, path: []const u8) !core.MediaId {

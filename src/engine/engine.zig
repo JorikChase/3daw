@@ -36,6 +36,8 @@ pub const TransportCmd = union(enum) {
     set_loop: render.Loop,
     /// D75: launch / stop session clips, scenes, back to arrangement (sample-accurate, quantised).
     session: render.SessionCmd,
+    /// D75: end recording (finish the takes) and keep playing (recording into a session slot).
+    rec_off,
 };
 
 pub const SessionCmd = render.SessionCmd;
@@ -106,7 +108,6 @@ const MeterMsg = struct {
     n: u16 = 0,
     ids: [max_tracks]core.Id = undefined,
     peaks: [max_tracks][2]f32 = undefined,
-    sess: [max_tracks]SessMeter = undefined,
     master: [2]f32 = .{ 0, 0 },
     n_mods: u16 = 0,
     mods: [max_mod_meters]ModMeter = undefined,
@@ -142,6 +143,9 @@ const Rt = struct {
     cmds: core.rt.Spsc(TransportCmd, 256) = .{},
     /// D75: started / stopped session clips (audio thread → control thread, capture).
     sess_events: render.SessRing = .{},
+    /// D75: each track's session state (track id, clip, queued, flags | phase << 32), by graph
+    /// track index, written every cycle.
+    sess_state: [max_tracks][4]core.rt.Atomic(u64) = @splat(@splat(.init(0))),
     meters: core.rt.Spsc(MeterMsg, meter_ring) = .{},
     rec_ring: *record.Ring,
     /// M5 MIDI: piano-roll audition notes (UI thread → audio thread).
@@ -406,7 +410,19 @@ pub const Engine = struct {
         }
         e.last_meter = acc;
         s.n_tracks = acc.n;
-        for (0..acc.n) |i| s.tracks[i] = .{ .id = acc.ids[i], .peak = acc.peaks[i], .sess = acc.sess[i] };
+        for (0..acc.n) |i| {
+            s.tracks[i] = .{ .id = acc.ids[i], .peak = acc.peaks[i] };
+            const ss = &e.rt.sess_state[i];
+            const flags = ss[3].load(.acquire);
+            if (ss[0].load(.monotonic) != acc.ids[i]) continue;
+            s.tracks[i].sess = .{
+                .clip = ss[1].load(.monotonic),
+                .queued = ss[2].load(.monotonic),
+                .queued_stop = flags & 1 != 0,
+                .override = flags & 2 != 0,
+                .phase = @bitCast(@as(u32, @truncate(flags >> 32))),
+            };
+        }
         s.master_peak = acc.master;
         s.n_mods = acc.n_mods; // values persist across snapshots (latest message wins)
         @memcpy(s.mods[0..acc.n_mods], acc.mods[0..acc.n_mods]);
@@ -597,6 +613,7 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         },
         .set_loop => |l| r.loop = l,
         .session => |c| r.session(g, c),
+        .rec_off => if (rt.recording) stopRec(rt),
     };
 
     if (rt.recording) pushRec(rt, inputs, out_l.len);
@@ -627,7 +644,6 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
             const st = &r.states[t.slot];
             m.ids[i] = t.id;
             m.peaks[i] = st.peak;
-            m.sess[i] = sessMeter(&t, st);
             st.peak = .{ 0, 0 };
         }
         m.master = r.master_peak;
@@ -636,6 +652,15 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         m.n_mods = @intCast(nm);
         for (g.mods[0..nm], 0..) |c, k| m.mods[k] = .{ .id = c.id, .value = r.mod_now[k] };
         _ = rt.meters.push(m.*);
+    }
+    // D75: session state every cycle (the meter message above can wait for the UI; this must not)
+    for (g.tracks[0..@min(g.tracks.len, max_tracks)], 0..) |*t, i| {
+        const m = sessMeter(t, &r.states[t.slot]);
+        const flags: u64 = @as(u64, @intFromBool(m.queued_stop)) | (@as(u64, @intFromBool(m.override)) << 1) | (@as(u64, @as(u32, @bitCast(m.phase))) << 32);
+        rt.sess_state[i][0].store(t.id, .monotonic);
+        rt.sess_state[i][1].store(m.clip, .monotonic);
+        rt.sess_state[i][2].store(m.queued, .monotonic);
+        rt.sess_state[i][3].store(flags, .release);
     }
     rt.playhead_sample.store(r.pos, .release);
     rt.playhead_tick.store(g.sampleToTick(r.pos), .release);

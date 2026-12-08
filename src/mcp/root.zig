@@ -22,6 +22,7 @@ pub const Transport = host.Transport;
 pub const Range = host.Range;
 pub const Status = host.Status;
 pub const Meter = host.Meter;
+pub const SessionTrack = host.SessionTrack;
 pub const ClickTarget = host.ClickTarget;
 pub const ClickResult = host.ClickResult;
 pub const KeyEvent = host.KeyEvent;

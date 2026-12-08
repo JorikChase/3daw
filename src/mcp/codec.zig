@@ -19,7 +19,7 @@ const Command = core.Command;
 const Name = core.Name;
 const Stringify = std.json.Stringify;
 
-pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane", "modulator", "route", "note", "instrument", "playlist" };
+pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane", "modulator", "route", "note", "instrument", "playlist", "scene" };
 
 /// Variant tag -> tool name where the noun rule reads badly (every lane is a shaper lane).
 const name_overrides = .{
@@ -41,6 +41,10 @@ const name_overrides = .{
     .{ "set_auto_shape", "auto_point_set_shape" },
     .{ "add_loop_takes", "takes_add_loop" },
     .{ "flatten_takes", "takes_flatten" },
+    // D75 Session view
+    .{ "add_session_clip", "session_clip_add" },
+    .{ "set_launch_quant", "session_set_quant" },
+    .{ "capture_session", "session_capture_spans" },
     .{ "set_macro_value", "macro_set" },
     // M4 MIDI: MIDI clips are their own noun (not audio clips)
     .{ "add_midi_clip", "midi_clip_add" },
@@ -812,6 +816,7 @@ test "shape_set: short point lists, n implied, bad input rejected" {
 }
 
 test "schema for every command is valid JSON with matching required fields" {
+    @setEvalBranchQuota(4000);
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
