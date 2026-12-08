@@ -1,0 +1,93 @@
+"""Case registry and the per-case context. Each module in this package registers cases with
+`@case(...)`; run.py imports them all. A case is `fn(ctx)`; it checks with ctx.run.check /
+require and wraps slow parts in `with ctx.step(name, cap)`."""
+import os, shutil, subprocess, time
+
+import harness as H
+
+REGISTRY = []
+
+
+def case(name, cap=60, tags=(), order=50):
+    def deco(fn):
+        REGISTRY.append({"name": name, "fn": fn, "cap": float(cap), "tags": list(tags), "order": order, "doc": (fn.__doc__ or "").strip().splitlines()[0] if fn.__doc__ else ""})
+        return fn
+    return deco
+
+
+GOLDEN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "goldens")
+
+
+class Ctx:
+    def __init__(self, run, app, root, out, update_goldens=False, cap_scale=1.0):
+        self.run, self.app, self.root, self.out = run, app, root, out
+        self.update_goldens, self.cap_scale = update_goldens, cap_scale
+        self.m = None
+        self.media_dir = os.path.join(root, "media")
+        self.files_dir = os.path.join(root, "files")
+        os.makedirs(self.media_dir, exist_ok=True)
+        os.makedirs(self.files_dir, exist_ok=True)
+        self._project_n = 0
+
+    # ---- lifecycle
+    def ensure_app(self):
+        """Start the app if it is not running; relaunch it if it does not answer within 10 s."""
+        if self.app.alive() and self.m is not None:
+            try:
+                self.m.rpc("tools/call", {"name": "status_get", "arguments": {}}, timeout=10)
+                return
+            except (H.StepTimeout, H.AppDied, H.ToolError):
+                self.app.kill()
+        self.app.kill()
+        self.app.start()
+        self.m = H.Mcp(self.app.port, self.run)
+        self.m.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "3daw-e2e", "version": "1"}})
+
+    def fresh_project(self, c):
+        """Every case starts from an empty project in its own folder, Classic look, default layout."""
+        m = self.m
+        self._project_n += 1
+        path = os.path.join(self.root, "projects", f"{self._project_n:02d}-{c['name']}", "Case.3daw")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            m.call("transport_stop")
+        except H.ToolError:
+            pass
+        m.call("project_new", path=path)
+        m.call("ui_key", key="escape")  # close any palette/menu/dialog left open
+        if m.call("ui_theme_list").get("current") != "classic":
+            m.call("ui_theme_set", id="classic")
+        m.call("workspace_switch", name="3daw_default")
+        m.call("ui_menu_style", style="list")
+        self.project_path = path
+
+    def step(self, name, cap=30):
+        return self.run.step(name, cap * self.cap_scale)
+
+    # ---- shortcuts
+    def check(self, *a, **k):
+        return self.run.check(*a, **k)
+
+    def require(self, *a, **k):
+        return self.run.require(*a, **k)
+
+    def tree(self):
+        return self.m.call("ui_get_tree")
+
+    def wait_tree(self, pred, what, cap=5.0):
+        """Poll the UI tree until pred(tree) is truthy (frames land asynchronously)."""
+        holder = {}
+
+        def p():
+            holder["t"] = self.tree()
+            return pred(holder["t"])
+        H.wait_until(self.run, p, what, interval=0.05, cap=cap)
+        return holder["t"]
+
+    def file(self, name):
+        """A path inside the run folder (exports, renders); guarded against cloud placeholders."""
+        return H.guard_path(os.path.join(self.files_dir, name), [self.root])
+
+    def shot(self, name, node=None):
+        png = self.m.screenshot(node)
+        return png, self.run.attach(name, png)
