@@ -19,6 +19,7 @@
 //! Normalised ↔ real mapping per built-in parameter is `toReal` (`fromReal` inverts it); the UI
 //! and MCP use the same functions.
 const std = @import("std");
+const fastm = @import("dsp").fastm;
 const core = @import("core");
 const dsp = @import("dsp");
 
@@ -37,9 +38,9 @@ pub fn toReal(f: Field, v_in: f32) f32 {
         .gain_db => if (v <= 0) -150 else -60 + 66 * v,
         .pan => -1 + 2 * v,
         .eq_on => if (v >= 0.5) 1 else 0,
-        .eq_freq => 10 * std.math.pow(f32, 3000, v),
+        .eq_freq => 10 * fastm.pow(f32, 3000, v),
         .eq_gain => -30 + 60 * v,
-        .eq_q => 0.1 * std.math.pow(f32, 400, v),
+        .eq_q => 0.1 * fastm.pow(f32, 400, v),
         .shaper_depth => v,
         .shaper_phase => @min(v, 0.9999),
         .plugin => v,
@@ -71,7 +72,14 @@ pub fn eqField(param: u32) Field {
 
 // ---------------------------------------------------------------- compiled data
 
-pub const Point = struct { x: i64, v: f32, bend: f32, shape: core.project.auto_takes.AutoShape = .curve };
+pub const Point = struct {
+    x: i64,
+    v: f32,
+    bend: f32,
+    shape: core.project.auto_takes.AutoShape = .curve,
+    /// Perf pass: e^(6·bend) − 1 of the segment ending here, set by `compilePoints` (0 = compute).
+    den: f64 = 0,
+};
 
 pub const RouteC = struct { mod: u16, depth: f32, bipolar: bool };
 
@@ -103,22 +111,74 @@ pub const Target = struct {
         if (pts.len == 0) return t.base;
         if (x <= pts[0].x) return pts[0].v;
         if (x >= pts[pts.len - 1].x) return pts[pts.len - 1].v;
-        // binary search for the segment [i, i+1] containing x
-        var lo: usize = 0;
-        var hi: usize = pts.len - 1;
-        while (hi - lo > 1) {
-            const mid = (lo + hi) / 2;
-            if (pts[mid].x <= x) lo = mid else hi = mid;
+        const lo = search(pts, x);
+        return segValue(pts[lo], pts[lo + 1], x);
+    }
+
+    /// `auto` with a cursor (perf pass): `hint` is the segment found last time for this target;
+    /// playback moves forward, so the segment is usually the same or a few points on. Finds the
+    /// same (unique) segment as the binary search, so the value is bit-identical.
+    pub fn autoHint(t: *const Target, x: i64, hint: *u32) f32 {
+        const pts = t.points;
+        if (pts.len == 0) return t.base;
+        if (x <= pts[0].x) return pts[0].v;
+        if (x >= pts[pts.len - 1].x) return pts[pts.len - 1].v;
+        var lo: usize = hint.*;
+        if (lo + 1 >= pts.len or pts[lo].x > x) {
+            lo = search(pts, x);
+        } else {
+            var k: u32 = 0;
+            while (pts[lo + 1].x <= x) : (k += 1) {
+                if (k == 8) {
+                    lo = search(pts, x);
+                    break;
+                }
+                lo += 1;
+            }
         }
-        return segValue(pts[lo], pts[hi], x);
+        hint.* = @intCast(lo);
+        return segValue(pts[lo], pts[lo + 1], x);
     }
 };
+
+/// The segment [i, i+1] with pts[i].x ≤ x < pts[i+1].x (pts[0].x < x < pts[last].x).
+fn search(pts: []const Point, x: i64) usize {
+    var lo: usize = 0;
+    var hi: usize = pts.len - 1;
+    while (hi - lo > 1) {
+        const mid = (lo + hi) / 2;
+        if (pts[mid].x <= x) lo = mid else hi = mid;
+    }
+    return lo;
+}
+
+test "autoHint == auto for any access pattern" {
+    var pts: [64]Point = undefined;
+    var x: i64 = 0;
+    var seed: u32 = 7;
+    for (&pts, 0..) |*p, i| {
+        seed = seed *% 1664525 +% 1013904223;
+        x += @intCast(seed % 50); // includes equal x (steps)
+        p.* = .{ .x = x, .v = @floatFromInt(i % 7), .bend = 0.3 };
+    }
+    const t: Target = .{ .addr = .{ .owner = 1, .param = 0 }, .kind = .track_gain, .base = 0, .points = &pts };
+    var hint: u32 = 0;
+    var q: i64 = -10;
+    while (q < x + 10) : (q += 1) try std.testing.expectEqual(t.auto(q), t.autoHint(q, &hint));
+    // jumps backwards and far forwards (locate, loop wrap)
+    for ([_]i64{ 500, 3, 1200, 0, 1199, 40, x - 1 }) |j| try std.testing.expectEqual(t.auto(j), t.autoHint(j, &hint));
+}
 
 pub inline fn segValue(a: Point, b: Point, x: i64) f32 {
     const w = b.x - a.x;
     if (w <= 0) return b.v;
     const u: f64 = @as(f64, @floatFromInt(x - a.x)) / @as(f64, @floatFromInt(w));
-    if (b.shape == .curve) return @floatCast(@as(f64, a.v) + (@as(f64, b.v) - a.v) * dsp.shaper.bendCurve(u, b.bend));
+    if (b.shape == .curve) {
+        // = dsp.shaper.bendCurve(u, b.bend), with its per-segment denominator precomputed
+        const bend: f64 = b.bend;
+        const c = if (@abs(bend) < 1e-6) u else if (b.den != 0) (@exp(bend * 6.0 * u) - 1.0) / b.den else dsp.shaper.bendCurve(u, bend);
+        return @floatCast(@as(f64, a.v) + (@as(f64, b.v) - a.v) * c);
+    }
     return core.project.auto_takes.segment(a.v, b.v, @floatCast(u), b.bend, b.shape); // D31 S / step / hold
 }
 
@@ -142,7 +202,10 @@ pub fn compilePoints(a: std.mem.Allocator, pts: []const P.AutoPoint, lane: core.
         }
     }.lt);
     const res = try a.alloc(Point, out.items.len);
-    for (out.items, res) |p, *r| r.* = .{ .x = @intFromFloat(@round(core.time.tickToSample(p.tick, bpm, sr))), .v = std.math.clamp(p.value, 0, 1), .bend = std.math.clamp(p.bend, -1, 1), .shape = p.shape };
+    for (out.items, res) |p, *r| {
+        const bend = std.math.clamp(p.bend, -1, 1);
+        r.* = .{ .x = @intFromFloat(@round(core.time.tickToSample(p.tick, bpm, sr))), .v = std.math.clamp(p.value, 0, 1), .bend = bend, .shape = p.shape, .den = @exp(@as(f64, bend) * 6.0) - 1.0 };
+    }
     return res;
 }
 

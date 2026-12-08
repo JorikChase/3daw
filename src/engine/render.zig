@@ -45,7 +45,18 @@ pub const TrackState = struct {
     midi: graph.midi.State = .{},
     /// D75: the track's session clip player.
     sess: Sess = .{},
+    /// Perf pass: automation cursor per target (index in Track.targets; `Target.autoHint`).
+    hint: [max_hints]u32 = @splat(0),
 };
+
+/// Targets per track with an automation cursor; more use the binary search.
+const max_hints = 32;
+
+/// The cursor of target `tg` of track `t`, or `spare` (a caller's local) past `max_hints`.
+fn hintOf(st: *TrackState, t: *const graph.Track, tg: *const auto.Target, spare: *u32) *u32 {
+    const i = (@intFromPtr(tg) - @intFromPtr(t.targets.ptr)) / @sizeOf(auto.Target);
+    return if (i < max_hints) &st.hint[i] else spare;
+}
 
 // ---------------------------------------------------------------- D75 Session view
 
@@ -546,6 +557,7 @@ pub const Renderer = struct {
                 st.psent = @splat(.{});
                 st.midi = .{};
                 st.sess = .{};
+                st.hint = @splat(0);
             }
             // M5 MIDI: live input at its sample (this segment's share), filtered per track;
             // auditions go to their track only and are never recorded
@@ -835,12 +847,18 @@ pub const Renderer = struct {
         return std.math.clamp(tg.auto(x) + r.modAt(tg, x), 0, 1);
     }
 
+    /// `valueAt` with the target's automation cursor (same value).
+    inline fn valueAtHint(r: *const Renderer, tg: *const auto.Target, x: i64, hint: *u32) f32 {
+        return std.math.clamp(tg.autoHint(x, hint) + r.modAt(tg, x), 0, 1);
+    }
+
     fn refreshOverrides(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, x: i64) void {
         for (t.eqs) |*e| e.box.ovr = e.bands;
         for (t.shapers[0..@min(t.shapers.len, max_shaper_ovr)], 0..) |sh, i| st.sh_ovr[i] = .{ sh.shape.depth, sh.shape.phase } ++ sh.shape.p;
         for (t.fxs) |*f| f.box.ovr = f.params;
         for (t.targets) |*tg| {
-            const v = r.valueAt(tg, x);
+            var spare: u32 = 0;
+            const v = r.valueAtHint(tg, x, hintOf(st, t, tg, &spare));
             switch (tg.kind) {
                 .eq => |e| {
                     const b = &t.eqs[e.eq].box.ovr[e.band];
@@ -880,12 +898,26 @@ pub const Renderer = struct {
         var pr = st.peak[1];
         var gl: f32 = 0;
         var gr: f32 = 0;
+        var spare: [2]u32 = .{ 0, 0 };
+        const gh = if (gt) |tg| hintOf(st, t, tg, &spare[0]) else &spare[0];
+        const ph = if (pt) |tg| hintOf(st, t, tg, &spare[1]) else &spare[1];
+        // perf pass: dB → gain and the pan law only when their input changes (same maths)
+        var last_db = std.math.nan(f32);
+        var last_pan = std.math.nan(f32);
+        var f: f32 = 0;
+        var pg: [2]f32 = .{ 0, 0 };
         for (bl, br, out_l, out_r, 0..) |x, y, *ol, *or_, i| {
             const s = r.pos + @as(i64, @intCast(i));
-            const db = if (gt) |tg| auto.toReal(.gain_db, r.valueAt(tg, s)) else t.gain_db;
-            const pan = if (pt) |tg| auto.toReal(.pan, r.valueAt(tg, s)) else t.pan;
-            const pg = graph.panLaw(t.balance, pan);
-            const f = dsp.dbToLin(db) * t.audible;
+            const db = if (gt) |tg| auto.toReal(.gain_db, r.valueAtHint(tg, s, gh)) else t.gain_db;
+            const pan = if (pt) |tg| auto.toReal(.pan, r.valueAtHint(tg, s, ph)) else t.pan;
+            if (pan != last_pan) {
+                pg = graph.panLaw(t.balance, pan);
+                last_pan = pan;
+            }
+            if (db != last_db) {
+                f = dsp.dbToLin(db) * t.audible;
+                last_db = db;
+            }
             gl = f * pg[0];
             gr = f * pg[1];
             const vl = x * gl;
