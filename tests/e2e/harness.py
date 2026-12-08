@@ -277,7 +277,7 @@ class Run:
                "cases": self.cases,
                "calls": {k: {"n": v[0], "mean_ms": round(v[1] / v[0], 1), "max_ms": round(v[2], 1)} for k, v in sorted(self.calls.items())}}
         with open(os.path.join(self.out, "report.json"), "w") as f:
-            json.dump(rep, f, indent=1)
+            json.dump(rep, f, indent=1, default=lambda o: o.decode("utf-8", "replace") if isinstance(o, bytes) else repr(o))
         L = [f"# 3DAW e2e report", "", f"- build: `{meta.get('build')}`  commit: `{meta.get('commit')}`  started: {meta.get('started')}",
              f"- **{passed}/{len(self.cases)} cases passed**, {skipped} skipped, {rep['summary']['checks'] - rep['summary']['failed_checks']}/{rep['summary']['checks']} checks; app launches: {meta.get('launches')}", "",
              "| case | status | checks | time | note |", "|---|---|---|---|---|"]
@@ -291,7 +291,7 @@ class Run:
             for k in c["checks"]:
                 if not k["ok"]:
                     any_failed = True
-                    L.append(f"- **{c['name']}** — {k['check']}" + (f" — `{json.dumps(k['detail'])[:300]}`" if "detail" in k else ""))
+                    L.append(f"- **{c['name']}** — {k['check']}" + (f" — `{json.dumps(k['detail'], default=repr)[:300]}`" if "detail" in k else ""))
         if not any_failed:
             L.append("none")
         L += ["", "## Steps over half their cap", ""]
