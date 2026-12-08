@@ -158,7 +158,7 @@ fn classify_map<'a>(rules: &Rules, name: &'a str) -> Option<(&'a str, &'a str)> 
 }
 
 fn order_list_ok(name: &str) -> bool {
-    if name == "order:tracks" {
+    if name == "order:tracks" || name == "order:scenes" {
         return true;
     }
     let mut it = name.splitn(3, ':');

@@ -32,4 +32,5 @@ test {
     _ = project;
     _ = fx;
     _ = project.auto_takes;
+    _ = project.session;
 }
