@@ -70,6 +70,26 @@ class Ctx:
                 self.m.call("track_set_gain", track=t["id"], db=-60)
                 self.m.call("track_set_mute", track=t["id"], on=True)
 
+    def main_id(self):
+        return next(t["id"] for t in self.m.call("project_get").get("tracks", []) if t.get("role") == "main")
+
+    def render(self, start, end, name):
+        """render_offline through an audible Main (offline: nothing reaches the speakers; the
+        transport is stopped first), then silence Main again. Returns (sr, ch, samples, result)."""
+        m = self.m
+        m.call("transport_stop")
+        main = self.main_id()
+        m.call("track_set_mute", track=main, on=False)
+        m.call("track_set_gain", track=main, db=0)
+        try:
+            path = self.file(name)
+            r = m.call("render_offline", start=start, end=end, path=path)
+        finally:
+            self.silence_main()
+        sr, ch, s = H.read_wav(H.guard_path(path, [self.root]))
+        self.run.case["artifacts"].append(path)
+        return sr, ch, s, r
+
     def needs_audio(self):
         if not self.app.audio:
             raise H.Skip("needs the audio engine (run without --no-audio)")
