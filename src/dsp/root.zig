@@ -5,6 +5,7 @@ pub const core = @import("core");
 
 pub const eq = @import("eq.zig");
 pub const gain = @import("gain.zig");
+pub const fastm = @import("fastm.zig"); // perf pass: libm pow/exp for hot paths
 pub const meter = @import("meter.zig");
 pub const shaper = @import("shaper.zig");
 pub const fade = @import("fade.zig");
@@ -37,6 +38,7 @@ pub const cycleLength = shaper.cycleLength;
 pub const Fades = fade.Fades;
 
 test {
+    _ = fastm;
     _ = loudness;
     _ = stereo;
     _ = analysis;

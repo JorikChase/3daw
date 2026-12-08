@@ -17,6 +17,7 @@
 //! output sample every gain in the averaging window is ≤ the gain the peak being output needs:
 //! the sample peak can never pass the ceiling and the gain has no step.
 const std = @import("std");
+const fastm = @import("fastm.zig");
 
 pub const ratio_inf: f32 = 100;
 pub const max_up_db: f32 = 24;
@@ -28,7 +29,7 @@ inline fn toDb(x: f64) f64 {
     return 20 * std.math.log10(@max(x, 1e-10));
 }
 inline fn fromDb(db: f64) f64 {
-    return std.math.pow(f64, 10, db / 20);
+    return fastm.pow(f64, 10, db / 20);
 }
 fn coef(ms: f64, fs: f64) f64 {
     if (ms <= 0) return 0;

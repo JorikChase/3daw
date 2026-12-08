@@ -1,12 +1,13 @@
 //! Gain, pan law and dB helpers.
 const std = @import("std");
+const fastm = @import("fastm.zig");
 
 /// dB → linear amplitude. Anything at or below `silence_db` is exactly 0.
 pub const silence_db: f32 = -150;
 
 pub fn dbToLin(db: f32) f32 {
     if (db <= silence_db) return 0;
-    return std.math.pow(f32, 10, db / 20);
+    return fastm.pow(f32, 10, db / 20);
 }
 
 /// Linear amplitude → dB. 0 (or below `dbToLin(silence_db)`) returns `silence_db`.

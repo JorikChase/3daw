@@ -24,6 +24,7 @@
 //!
 //! RT rules (R3): `process`, `setBand` never allocate, lock or make syscalls. State in f64.
 const std = @import("std");
+const fastm = @import("fastm.zig");
 const core = @import("core");
 
 pub const lin = @import("eq_lin.zig");
@@ -123,7 +124,7 @@ pub fn analog(b: Band) Sections {
         .low_shelf, .high_shelf, .tilt_shelf => std.math.clamp(b.q, 0.1, 2),
         else => @max(b.q, 0.01),
     };
-    const A = std.math.pow(f64, 10, b.gain_db / 40);
+    const A = fastm.pow(f64, 10, b.gain_db / 40);
     const sA = @sqrt(A);
     switch (b.type) {
         .bell => o.add(.{ .f0 = f0, .n = .{ 1, A / q, 1 }, .d = .{ 1, 1 / (A * q), 1 } }),
@@ -153,7 +154,7 @@ pub fn analog(b: Band) Sections {
             var p: f64 = 2.5;
             var i: usize = 0;
             while (i < 16) : (i += 1) {
-                const z = p / std.math.pow(f64, 2, r);
+                const z = p / fastm.pow(f64, 2, r);
                 // (s + z)/(s + p) normalised to f0 = p: s' = s/p → (s' + z/p)/(s' + 1); DC z/p, ∞ 1
                 o.add(.{ .f0 = p, .n = .{ z / p, 1, 0 }, .d = .{ 1, 1, 0 } });
                 p *= 2;
@@ -161,7 +162,7 @@ pub fn analog(b: Band) Sections {
             // 0 dB at f0
             var db: f64 = 0;
             for (o.s[0..o.n]) |s| db += 10 * std.math.log10(s.mag2(f0));
-            o.s[0].gainMul(std.math.pow(f64, 10, -db / 20));
+            o.s[0].gainMul(fastm.pow(f64, 10, -db / 20));
         },
     }
     return o;
@@ -216,7 +217,7 @@ const ls_points = 24;
 
 /// Least-squares grid: log-spaced 10 Hz .. just under Nyquist.
 inline fn lsFreq(i: usize, nyq: f64) f64 {
-    return 10 * std.math.pow(f64, nyq * 0.999 / 10, @as(f64, @floatFromInt(i)) / (ls_points - 1));
+    return 10 * fastm.pow(f64, nyq * 0.999 / 10, @as(f64, @floatFromInt(i)) / (ls_points - 1));
 }
 
 /// Matched design of one analog section at sample rate fs (see the file comment).
@@ -318,7 +319,7 @@ pub fn matched(a: Analog, fs: f64) Coefs {
 const Rbj = enum { bell, notch, lp2, hp2, ls, hs };
 
 pub fn rbj(kind: Rbj, f: f64, gain_db: f64, q: f64, fs: f64) Coefs {
-    const A = std.math.pow(f64, 10, gain_db / 40);
+    const A = fastm.pow(f64, 10, gain_db / 40);
     const w = 2 * std.math.pi * f / fs;
     const cw = @cos(w);
     const al = @sin(w) / (2 * q);
@@ -865,7 +866,7 @@ pub const Solo = struct {
 const ag_freqs: [31]f64 = blk: {
     @setEvalBranchQuota(100_000);
     var f: [31]f64 = undefined;
-    for (0..31) |i| f[i] = 1000 * std.math.pow(f64, 2, (@as(f64, @floatFromInt(i)) - 17) / 3);
+    for (0..31) |i| f[i] = 1000 * fastm.pow(f64, 2, (@as(f64, @floatFromInt(i)) - 17) / 3);
     break :blk f;
 };
 
@@ -889,7 +890,7 @@ pub fn autoGainDb(bands: []const Band) f64 {
                 .side => {}, // side content is usually small; Pro-Q measures on the mid
             }
         }
-        p += 0.5 * (std.math.pow(f64, 10, dl / 10) + std.math.pow(f64, 10, dr / 10));
+        p += 0.5 * (fastm.pow(f64, 10, dl / 10) + fastm.pow(f64, 10, dr / 10));
     }
     return std.math.clamp(-10 * std.math.log10(p / ag_freqs.len), -24, 24);
 }

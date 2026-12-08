@@ -20,6 +20,7 @@
 //! output does not depend on block size, so offline == realtime bit-exact.
 //! RT-safe after `init`: no allocation, no locks, no syscalls.
 const std = @import("std");
+const fastm = @import("fastm.zig");
 const pyin = @import("pyin.zig");
 const core = @import("core");
 
@@ -139,7 +140,7 @@ pub const Corrector = struct {
         }
         c.active = true;
         const cs = std.math.clamp(c.c_s, -max_shift, max_shift);
-        return .{ .ratio = std.math.pow(f64, 2, cs / 12), .note = target };
+        return .{ .ratio = fastm.pow(f64, 2, cs / 12), .note = target };
     }
 
     fn allowed(msk: u12, key: u4, note: i16) bool {
@@ -298,7 +299,7 @@ pub const Tune = struct {
             period = r.period;
             z.period_hold = period;
         };
-        const q: f64 = if (voiced) std.math.pow(f64, ratio, 1 - std.math.clamp(@as(f64, p.formant), 0, 1)) else 1;
+        const q: f64 = if (voiced) fastm.pow(f64, ratio, 1 - std.math.clamp(@as(f64, p.formant), 0, 1)) else 1;
         const hg = period / q; // output half-length
         var a: f64 = s;
         if (voiced and z.prev_voiced_grain) {
