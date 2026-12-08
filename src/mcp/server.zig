@@ -296,6 +296,32 @@ const hand_tools = [_]Hand{
             return .{ .eq = .{ .analyzer = a } };
         }
     }.f),
+    // ---- Tune (D82, D87; docs/tune.md)
+    hand("tune_analyse", "Tune analyse clips", "Analyse a Tune device's clips (clip 0 = every clip on its track) with SwiftF0: caches the pitch curve for the graph editor and replaces those clips' graph notes with the segmenter's notes (one undo step). Returns {clips, notes}. Edit notes with tune_note_set / tune_note_split / tune_note_remove / tune_note_add.", @FieldType(hostmod.TuneRequest, "analyse"), .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .tune = .{ .analyse = a } };
+        }
+    }.f),
+    hand("tune_learn", "Tune learn voicing", "Learn this singer's voicing calibration (D87) from the Tune device's clips: SwiftF0 teaches the live detector which frames are voice. Stored in the device (hidden params), saved with the project and shared in collab; used by Live mode. Returns {learned, curve}.", @FieldType(hostmod.TuneRequest, "learn"), .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .tune = .{ .learn = a } };
+        }
+    }.f),
+    hand("tune_forget", "Tune default voicing", "Put a Tune device back on the default voicing calibration.", @FieldType(hostmod.TuneRequest, "forget"), .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .tune = .{ .forget = a } };
+        }
+    }.f),
+    hand("tune_curve", "Tune pitch curve", "The analysed pitch curve of one clip (run tune_analyse first): source frames, MIDI pitch (0 = none), voicing confidence 0..1, decimated to max_points; plus the clip's graph notes.", @FieldType(hostmod.TuneRequest, "curve"), .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .tune = .{ .curve = a } };
+        }
+    }.f),
+    hand("tune_preset", "Tune preset", "Apply a Tune factory preset by name (one undo step): Hard tune, Natural, Gentle, Robot, Vibrato voice, Chipmunk. Key, scale, mode and the voicing curve stay.", @FieldType(hostmod.TuneRequest, "preset"), .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .tune = .{ .preset = a } };
+        }
+    }.f),
     hand("automation_record", "Automation record", "Arm/disarm automation recording: while playing, knob/fader drags (and plugin editor touches) write points into the parameter's automation lane, ≤ 1 point per 10 ms, one undo step per gesture. touch = only while touching; latch = keeps writing the last value until stop.", struct {
         on: bool,
         mode: hostmod.RecordMode = .touch,

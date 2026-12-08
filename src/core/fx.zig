@@ -20,6 +20,9 @@ pub const Spec = struct {
     /// Lookahead-type params change the device latency: edits recompile (PDC), so they are not
     /// automation / modulation targets.
     automatable: bool = true,
+    /// Stored state rather than a control (e.g. Tune's learned voicing curve): saved, undone and
+    /// synced like any param, but not shown in generic panels, MCP param docs or plugin exports.
+    hidden: bool = false,
 };
 
 pub const Kind = enum {
@@ -168,7 +171,39 @@ pub const tune = struct {
     pub const humanize = 3;
     pub const mix = 4;
     pub const formant = 5;
+    // ---- Tune v2 (D82–D87, docs/tune.md)
+    /// Auto / Live / Mix: changes the latency, so it is not automatable.
+    pub const mode = 6;
+    pub const formant_shift = 7;
+    pub const vib_keep = 8;
+    pub const vib_depth = 9;
+    pub const vib_rate = 10;
+    pub const sensitivity = 11;
+    /// Hidden: 1 = the voicing curve below was learned for this singer (D87), 0 = default.
+    pub const cal_learned = 15;
+    /// Hidden: the 16 points of the voicing calibration curve (`dsp.calib`).
+    pub const cal0 = 16;
 };
+pub const tune_mode_names = [_][]const u8{ "Auto", "Live", "Mix" };
+
+/// Factory presets of the Tune device: param overrides (key, scale, mode and the voicing curve
+/// are left as they are). Applied by the editor's preset chips and MCP `tune_preset`.
+pub const TunePreset = struct { name: []const u8, set: []const struct { u32, f32 } };
+pub const tune_presets = [_]TunePreset{
+    .{ .name = "Hard tune", .set = &.{ .{ tune.speed, 0 }, .{ tune.humanize, 0 }, .{ tune.vib_keep, 0 }, .{ tune.vib_depth, 0 }, .{ tune.formant, 1 }, .{ tune.formant_shift, 0 }, .{ tune.mix, 1 } } },
+    .{ .name = "Natural", .set = &.{ .{ tune.speed, 60 }, .{ tune.humanize, 0.5 }, .{ tune.vib_keep, 0.8 }, .{ tune.vib_depth, 0 }, .{ tune.formant, 1 }, .{ tune.formant_shift, 0 }, .{ tune.mix, 1 } } },
+    .{ .name = "Gentle", .set = &.{ .{ tune.speed, 140 }, .{ tune.humanize, 0.8 }, .{ tune.vib_keep, 1 }, .{ tune.vib_depth, 0 }, .{ tune.formant, 1 }, .{ tune.formant_shift, 0 }, .{ tune.mix, 0.8 } } },
+    .{ .name = "Robot", .set = &.{ .{ tune.speed, 0 }, .{ tune.humanize, 0 }, .{ tune.vib_keep, 0 }, .{ tune.vib_depth, 0 }, .{ tune.formant, 1 }, .{ tune.formant_shift, -2 }, .{ tune.mix, 1 } } },
+    .{ .name = "Vibrato voice", .set = &.{ .{ tune.speed, 20 }, .{ tune.humanize, 0.3 }, .{ tune.vib_keep, 0 }, .{ tune.vib_depth, 35 }, .{ tune.vib_rate, 5.8 }, .{ tune.formant, 1 }, .{ tune.formant_shift, 0 }, .{ tune.mix, 1 } } },
+    .{ .name = "Chipmunk", .set = &.{ .{ tune.speed, 0 }, .{ tune.humanize, 0 }, .{ tune.vib_keep, 0.5 }, .{ tune.formant, 0 }, .{ tune.formant_shift, 3 }, .{ tune.mix, 1 } } },
+};
+
+pub fn tunePreset(name: []const u8) ?*const TunePreset {
+    for (&tune_presets) |*pr| if (std.ascii.eqlIgnoreCase(pr.name, name)) return pr;
+    return null;
+}
+/// `dsp.calib.default` (checked at compile time in dsp/tune.zig).
+pub const tune_cal_default = [16]f32{ 0.01416, 0.01416, 0.01416, 0.01416, 0.01416, 0.13826, 0.96737, 0.96737, 0.96737, 0.96737, 1, 1, 1, 1, 1, 1 };
 pub const key_names = [_][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 /// Same order as `dsp.tune.Scale` (checked in engine/fx.zig).
 pub const scale_names = [_][]const u8{ "Chromatic", "Major", "Minor", "Harmonic minor", "Dorian", "Mixolydian", "Major pentatonic", "Minor pentatonic", "Blues" };
@@ -180,7 +215,34 @@ const tune_specs = [_]Spec{
     .{ .name = "Humanize", .unit = "%", .min = 0, .max = 1, .def = 0 },
     .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
     .{ .name = "Formant", .unit = "%", .min = 0, .max = 1, .def = 1 },
-};
+    // Auto = Live while the track is armed or monitored, Mix otherwise (D84)
+    .{ .name = "Mode", .min = 0, .max = 2, .def = 0, .scale = .choice, .choices = &tune_mode_names, .automatable = false },
+    .{ .name = "Formant shift", .unit = "st", .min = -12, .max = 12, .def = 0 },
+    .{ .name = "Vibrato keep", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Vibrato depth", .unit = "c", .min = 0, .max = 100, .def = 0 },
+    .{ .name = "Vibrato rate", .unit = "Hz", .min = 3, .max = 9, .def = 5.5 },
+    // calibrated voicing probability below which a frame stays dry (D85)
+    .{ .name = "Sensitivity", .unit = "%", .min = 0.05, .max = 0.95, .def = 0.5 },
+    .{ .name = "Reserved 12", .min = 0, .max = 1, .def = 0, .automatable = false, .hidden = true },
+    .{ .name = "Reserved 13", .min = 0, .max = 1, .def = 0, .automatable = false, .hidden = true },
+    .{ .name = "Reserved 14", .min = 0, .max = 1, .def = 0, .automatable = false, .hidden = true },
+    .{ .name = "Voicing curve learned", .min = 0, .max = 1, .def = 0, .scale = .toggle, .automatable = false, .hidden = true },
+} ++ calSpecs();
+
+fn calSpecs() [16]Spec {
+    var o: [16]Spec = undefined;
+    for (&o, 0..) |*sp, i| sp.* = .{ .name = std.fmt.comptimePrint("Voicing curve {d}", .{i + 1}), .min = 0, .max = 1, .def = tune_cal_default[i], .automatable = false, .hidden = true };
+    return o;
+}
+
+/// Visible params of a kind (the generic panels and MCP docs skip hidden state params).
+pub fn visibleCount(k: Kind) usize {
+    var n: usize = 0;
+    for (specs(k)) |s| {
+        if (!s.hidden) n += 1;
+    }
+    return n;
+}
 
 // ---- Reverb (D61: the flagship reverb, Pro-R 2 class; dsp/reverb.zig, docs/reverb.md)
 pub const reverb = struct {
@@ -406,6 +468,7 @@ pub const mcp_doc: []const u8 = blk: {
     for (std.meta.fields(Kind)) |f| {
         s = s ++ f.name ++ ": ";
         for (specs(@enumFromInt(f.value)), 0..) |sp, i| {
+            if (sp.hidden) continue;
             s = s ++ std.fmt.comptimePrint("{d} {s}", .{ i, sp.name });
             if (sp.scale == .choice) {
                 s = s ++ " [";
@@ -432,9 +495,17 @@ test "fx specs: defaults in range, norm round-trips, names unique per kind" {
             try testing.expect(s.scale != .log or s.min > 0);
             try testing.expectApproxEqRel(clampReal(s, s.def), fromNorm(s, toNorm(s, s.def)), 1e-4);
             for (ss[i + 1 ..]) |o| try testing.expect(!std.mem.eql(u8, s.name, o.name));
+            // hidden state params trail the visible ones (panels slice [0..visibleCount])
+            if (i >= visibleCount(k)) try testing.expect(s.hidden) else try testing.expect(!s.hidden);
         }
     }
     try testing.expectEqual(@as(f32, 2), fromNorm(specs(.saturator)[sat.curve], 0.62));
+    // Tune presets stay inside the params' ranges
+    for (tune_presets) |pr| for (pr.set) |kv| {
+        const s = specs(.tune)[kv[0]];
+        try testing.expect(!s.hidden and kv[1] >= s.min and kv[1] <= s.max);
+    };
+    try testing.expect(tunePreset("natural") != null);
     try testing.expectEqual(@as(f64, 1.5), divisionQuarters(9, 4));
     try testing.expectEqual(@as(f64, 3), divisionQuarters(11, 3));
     var b: [32]u8 = undefined;

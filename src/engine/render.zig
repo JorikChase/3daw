@@ -821,7 +821,7 @@ pub const Renderer = struct {
         if (f.bypass) return;
         const n = bl.len;
         const key: ?[2][]const f32 = if (f.key) |k| r.keyChunk(w, k, f.key_delay, f.key_pdc, x0, n) else null;
-        graph.fx.process(f, if (automated) &f.box.ovr else &f.params, g.bpm, g.beats_per_bar, bl, br, key);
+        graph.fx.processAt(f, if (automated) &f.box.ovr else &f.params, g.bpm, g.beats_per_bar, bl, br, key, x0);
     }
 
     /// Automation (param events) and modulation (mod events) for plugin `idx` at the start of a

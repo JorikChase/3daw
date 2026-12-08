@@ -228,6 +228,20 @@ pub const EqRequest = union(enum) {
     config_patch: struct { device: core.Id, value: std.json.Value },
 };
 
+/// Tune (D82/D87): clip analysis, voicing calibration, the analysed pitch curve.
+pub const TuneRequest = union(enum) {
+    /// Analyse the device's clips (clip 0 = all) into graph notes (replaces those clips' notes).
+    analyse: struct { device: core.Id, clip: core.Id = 0 },
+    /// Learn the singer's voicing curve from the device's clips (stored in the device, D87).
+    learn: struct { device: core.Id },
+    /// Back to the default voicing curve.
+    forget: struct { device: core.Id },
+    /// The analysed pitch curve of a clip (run analyse first): frames, MIDI pitch, confidence.
+    curve: struct { device: core.Id, clip: core.Id, max_points: u32 = 400 },
+    /// Apply a factory preset (core.fx.tune_presets) by name.
+    preset: struct { device: core.Id, name: []const u8 },
+};
+
 pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8 };
 
 pub const DragResult = struct { from: ClickResult, to: ClickResult };
@@ -295,6 +309,8 @@ pub const Host = struct {
         area: *const fn (*anyopaque, AreaRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// EQ v2: add/remove a band, solo, analyzer snapshot; writes one JSON value.
         eq: *const fn (*anyopaque, EqRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        /// Tune: analyse / learn / forget / curve; writes one JSON value.
+        tune: *const fn (*anyopaque, TuneRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Arm/disarm automation recording (touch or latch).
         autoRecord: *const fn (*anyopaque, on: bool, mode: RecordMode) anyerror!void,
         /// Co-editing (D14/D15): start sharing and return the ticket (allocated in `arena`).
@@ -410,6 +426,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "eq")) return error.Unsupported;
                 return self(p).eq(r, a, s);
             }
+            fn tune(p: *anyopaque, r: TuneRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "tune")) return error.Unsupported;
+                return self(p).tune(r, a, s);
+            }
             fn autoRecord(p: *anyopaque, on: bool, m: RecordMode) anyerror!void {
                 if (!@hasDecl(T, "autoRecord")) return error.Unsupported;
                 return self(p).autoRecord(on, m);
@@ -489,6 +509,7 @@ pub const Host = struct {
                 .panel = panel,
                 .area = area,
                 .eq = eq,
+                .tune = tune,
                 .autoRecord = autoRecord,
                 .sessionShare = sessionShare,
                 .sessionLeave = sessionLeave,
@@ -545,6 +566,7 @@ pub const Request = union(enum) {
     panel: PanelRequest,
     area: AreaRequest,
     eq: EqRequest,
+    tune: TuneRequest,
     auto_record: struct { on: bool, mode: RecordMode = .touch },
     session_share,
     /// Join a shared project into a new folder (`folder` null = next to the current project). Long job.
@@ -805,6 +827,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .panel => |r| try h.panel(p, r, job.arena, s),
         .area => |r| try h.area(p, r, job.arena, s),
         .eq => |r| try h.eq(p, r, job.arena, s),
+        .tune => |r| try h.tune(p, r, job.arena, s),
         .auto_record => |r| {
             try h.autoRecord(p, r.on, r.mode);
             try s.write(.{ .ok = true, .recording_automation = r.on, .mode = @tagName(r.mode) });

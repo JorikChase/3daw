@@ -1053,6 +1053,51 @@ pub const App = struct {
         app.docked = null;
     }
 
+    // ------------------------------------------------------------ Tune (D82, D87)
+
+    /// mcp.Host `tune_analyse` / `tune_learn` / `tune_forget` / `tune_curve`.
+    pub fn tune(app: *App, r: mcp.TuneRequest, a: std.mem.Allocator, s: *Stringify) !void {
+        switch (r) {
+            .analyse => |x| {
+                const res = try app.core.tuneAnalyse(x.device, x.clip);
+                try s.write(.{ .ok = true, .clips = res.clips, .notes = res.notes });
+            },
+            .learn => |x| {
+                const c = try app.core.tuneLearn(x.device);
+                try s.write(.{ .ok = true, .learned = c != null, .curve = if (c) |cc| @as([]const f32, &cc) else &[_]f32{} });
+            },
+            .forget => |x| {
+                try app.core.tuneForget(x.device);
+                try s.write(.{ .ok = true });
+            },
+            .preset => |x| {
+                const pr = core.fx.tunePreset(x.name) orelse return error.UnknownPreset;
+                const loc = app.project.findDevice(x.device) orelse return error.NotFound;
+                if (app.project.tracks.items[loc.track].devices.items[loc.device].kind != .tune) return error.BadValue;
+                const group = 0x5450_5245_0000_0000 | @as(u64, @intFromPtr(pr)) & 0xffff_ffff; // "TPRE"
+                for (pr.set) |kv| _ = try app.core.applyGrouped(.{ .set_fx_param = .{ .device = x.device, .param = kv[0], .value = kv[1] } }, group, false);
+                try s.write(.{ .ok = true, .preset = pr.name });
+            },
+            .curve => |x| {
+                const pts = app.core.tunec.curve(x.device, x.clip) orelse return error.NotAnalysed;
+                const step = @max(1, pts.len / @max(1, x.max_points));
+                const n = (pts.len + step - 1) / step;
+                const fr = try a.alloc(i64, n);
+                const mi = try a.alloc(f32, n);
+                const cf = try a.alloc(f32, n);
+                for (0..n) |i| {
+                    fr[i] = pts[i * step].frame;
+                    mi[i] = pts[i * step].midi;
+                    cf[i] = pts[i * step].conf;
+                }
+                const loc = app.project.findDevice(x.device) orelse return error.NotFound;
+                var notes: std.ArrayList(core.project.TuneNote) = .empty;
+                for (app.project.tracks.items[loc.track].tune_notes.items) |nt| if (nt.device == x.device and nt.clip == x.clip) try notes.append(a, nt);
+                try s.write(.{ .ok = true, .frames = fr, .midi = mi, .conf = cf, .notes = notes.items });
+            },
+        }
+    }
+
     // ------------------------------------------------------------ EQ v2 (D61)
 
     /// mcp.Host `eq_add_band` / `eq_remove_band` / `eq_solo` / `eq_analyzer`.
@@ -1746,6 +1791,7 @@ pub const App = struct {
             .summaries = app.summaries.provider(),
             .response = .{ .call = appcore.Core.eqResponse },
             .eq_provider = app.core.eqc.provider(),
+            .tune_provider = app.core.tunec.provider(),
             .palette = app.pal.provider(),
             .plugin_params = app.plugs.provider(),
             .param_info = app.core.paramInfo(),

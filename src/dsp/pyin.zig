@@ -54,6 +54,9 @@ pub const Frame = struct {
     p_voiced: f32 = 0,
     /// Candidate mass this frame (sum of threshold probabilities, 0..1).
     p_cands: f32 = 0,
+    /// The most probable voiced pitch this frame even when `voiced` is false (0 = none seen):
+    /// lets a calibrated voicing decision (Tune, `calib.zig`) use frames the HMM called unvoiced.
+    cand_f0: f32 = 0,
 };
 
 pub const Detector = struct {
@@ -315,7 +318,7 @@ pub const Detector = struct {
         }
         var fr: Frame = .{ .p_voiced = pv, .p_cands = mass, .f0 = d.last.f0 };
         fr.voiced = pv > 0.5;
-        if (fr.voiced) {
+        if (d.n_cands > 0) {
             // the candidate nearest the best bin (within a semitone); else the bin centre
             const hz = d.binHz(best);
             var bestc: ?Candidate = null;
@@ -327,8 +330,9 @@ pub const Detector = struct {
                     bestc = c;
                 }
             }
-            fr.f0 = if (bestc) |c| c.f0 else @floatCast(hz);
-        }
+            fr.cand_f0 = if (bestc) |c| c.f0 else @floatCast(hz);
+        } else fr.cand_f0 = 0;
+        if (fr.voiced) fr.f0 = if (fr.cand_f0 > 0) fr.cand_f0 else @floatCast(d.binHz(best));
         const tau = if (fr.f0 > 0) d.fs / fr.f0 else @as(f64, @floatFromInt(d.tau_max));
         fr.center = d.count - @as(i64, @intFromFloat(@round(d.centerLag(tau))));
         d.last = fr;

@@ -26,13 +26,16 @@ pub const row_h: f32 = 18;
 pub const col_min: f32 = 160;
 
 /// Height of the parameter grid in a device column `panel_h` tall (title row included).
+/// Height from which a Tune device shows its graph editor (the D67 tool area).
+pub const tune_graph_min_h: f32 = 300;
+
 pub fn gridH(panel_h: f32) f32 {
     return @max(0, panel_h - Layout.panel_title_h - 44);
 }
 
 /// Parameter columns a device of `kind` needs at this height.
 pub fn columns(kind: core.fx.Kind, panel_h: f32) usize {
-    const n = F.specs(kind).len;
+    const n = F.visibleCount(kind);
     const rows: usize = @max(1, @as(usize, @intFromFloat(gridH(panel_h) / row_h)));
     return (n + rows - 1) / rows;
 }
@@ -85,7 +88,8 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     // ---- D79 analysis devices: their own displays (scope, correlation, spectrum, loudness, width)
     if (core.project.fxKind(dev.kind)) |fk| if (F.isAnalysis(fk)) return @import("analysis_ui.zig").body(v, L, p, tr, dev, did);
     const kind = core.project.fxKind(dev.kind) orelse return;
-    const ss = F.specs(kind);
+    // hidden state params (Tune's voicing curve) trail the visible ones
+    const ss = F.specs(kind)[0..F.visibleCount(kind)];
     const framed = skin.framed(t);
     const neon = t.look.neon(skin.toolNamed(@tagName(dev.kind)));
     // header row: name, sidechain key (compressor), gain reduction
@@ -134,7 +138,9 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             k.text(k.fmt("{d:.1} dB", .{gr[0]}), .{ .face = .micro, .color = t.text_dim });
         }
     }
-    const grid_h = gridH(L.panel.h);
+    // Tune in a tall area (the D67 editor): four rows of params, the graph editor below
+    const tune_graph = dev.kind == .tune and L.panel.h >= tune_graph_min_h;
+    const grid_h = if (tune_graph) 4 * row_h + 2 else gridH(L.panel.h);
     const rows: usize = @max(1, @as(usize, @intFromFloat(grid_h / row_h)));
     const cols = (ss.len + rows - 1) / rows;
     // M5 layout: columns share the device's width (at most col_w each). The rack keeps a device
@@ -144,7 +150,8 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     const name_w = @round(cw * 96 / col_w);
     const bar_w = @round(cw * 70 / col_w);
     k.box(.{ .w = .grow, .h = .fixed, .hv = grid_h, .clip = true });
-    defer k.end();
+    var grid_open = true;
+    defer if (grid_open) k.end();
     var i: usize = 0;
     for (0..cols) |_| {
         k.box(.{ .w = .fixed, .wv = cw, .h = .grow, .dir = .column });
@@ -181,6 +188,14 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             });
             k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
         }
+    }
+    if (tune_graph) {
+        k.end();
+        grid_open = false;
+        // header 18 + two 12 px gaps + the device box padding and its 12 px inset in the area
+        const gh = L.panel.h - Layout.panel_title_h - 18 - grid_h - 56;
+        @import("tune_ui.zig").graph(v, p, tr, dev, did, L.panel.w - 24, gh);
+        return;
     }
     // D76 Console: an instrument display in the width the columns leave (display only)
     if (framed) {
