@@ -257,6 +257,7 @@ fn column(v: *View, e: *draw.Emitter, p: *const core.Project, tr: *const core.Tr
                 e.rect(.{ .x = btn.x + 3, .y = btn.y + 3, .w = 8, .h = 8 }, c, 4, clip);
             } else e.rect(.{ .x = btn.x + 4, .y = btn.y + 4, .w = 6, .h = 6 }, t.surface_raised, 0, clip);
         }
+        @import("collab_ui.zig").emitSlot(v, e, p, ti, scene.id, cid, sr, clip);
         if (selected) e.rect(.{ .x = sr.x, .y = sr.y, .w = sr.w, .h = 1 }, t.accent, 0, clip);
         if (selected) e.rect(.{ .x = sr.x, .y = sr.y + sr.h - 1, .w = sr.w, .h = 1 }, t.accent, 0, clip);
         v.node(.{ .sess_slot = pack(ti, si) }, sr, clip);

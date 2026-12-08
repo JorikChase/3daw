@@ -165,7 +165,13 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
 
     const scan = pluginScan(opt);
     if (!scan) std.log.info("plugin scan skipped (test run or --no-plugin-scan); using the cached catalog", .{});
-    const app = try App.create(gpa, io, .{ .project_folder = folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan } });
+    // Co-editing test hooks: TDAW_COLLAB_NETWORK=local keeps iroh on direct addresses only (two
+    // instances on one machine, no relay or DNS traffic); TDAW_USER / TDAW_USER_NAME fix the identity.
+    const env_net = if (std.c.getenv("TDAW_COLLAB_NETWORK")) |v| std.mem.span(v) else "";
+    const net: @FieldType(app_mod.Options, "collab_network") = if (std.mem.eql(u8, env_net, "local")) .local else .n0;
+    const env_user: ?[]const u8 = if (std.c.getenv("TDAW_USER")) |v| std.mem.span(v) else null;
+    const env_name: ?[]const u8 = if (std.c.getenv("TDAW_USER_NAME")) |v| std.mem.span(v) else null;
+    const app = try App.create(gpa, io, .{ .project_folder = folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan }, .collab_network = net, .user_id = env_user, .user_name = env_name });
     defer app.destroy();
 
     if (!opt.headless) {

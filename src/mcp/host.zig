@@ -276,6 +276,8 @@ pub const Host = struct {
         sessionLeave: *const fn (*anyopaque) anyerror!void,
         /// Role, ticket, peers and media progress as one JSON value.
         sessionStatus: *const fn (*anyopaque, *Stringify) anyerror!void,
+        /// Collab polish: chat / notes / offline; writes one JSON value.
+        sessionCollab: *const fn (*anyopaque, CollabRequest, *Stringify) anyerror!void,
         /// Pointer down at `from`, moves, up at `to` (with modifiers) through the OS input queue.
         drag: *const fn (*anyopaque, DragRequest) anyerror!DragResult,
         /// Inject a key press through the OS input queue.
@@ -393,6 +395,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "sessionStatus")) return error.Unsupported;
                 return self(p).sessionStatus(s);
             }
+            fn sessionCollab(p: *anyopaque, r: CollabRequest, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "sessionCollab")) return error.Unsupported;
+                return self(p).sessionCollab(r, s);
+            }
             fn drag(p: *anyopaque, d: DragRequest) anyerror!DragResult {
                 if (!@hasDecl(T, "drag")) return error.Unsupported;
                 return self(p).drag(d);
@@ -455,6 +461,7 @@ pub const Host = struct {
                 .sessionShare = sessionShare,
                 .sessionLeave = sessionLeave,
                 .sessionStatus = sessionStatus,
+                .sessionCollab = sessionCollab,
                 .uiTree = uiTree,
                 .click = click,
                 .doubleClick = doubleClick,
@@ -506,6 +513,7 @@ pub const Request = union(enum) {
     session_join: struct { ticket: []const u8, folder: ?[]const u8 = null },
     session_leave,
     session_status,
+    session_collab: CollabRequest,
     ui_tree,
     click: ClickTarget,
     double_click: ClickTarget,
@@ -762,6 +770,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try s.write(.{ .ok = true });
         },
         .session_status => try h.sessionStatus(p, s),
+        .session_collab => |r| try h.sessionCollab(p, r, s),
         .new_project => |path| try s.write(.{ .ok = true, .path = try h.newProject(p, path, job.arena) }),
         .ui_tree => try h.uiTree(p, s),
         .click => |t| try s.write(try h.click(p, t)),
@@ -848,3 +857,12 @@ test "service respects job budget and Host.of defaults" {
     try testing.expect(jobs[4].done.isSet());
     try testing.expectEqualStrings("Unsupported", jobs[0].result.err);
 }
+
+/// Collab polish (docs/collab/polish.md): MCP `session_chat`, `session_chat_send`,
+/// `session_notes_set`, `session_offline`.
+pub const CollabRequest = union(enum) {
+    chat,
+    chat_send: []const u8,
+    notes_set: []const u8,
+    offline: bool,
+};

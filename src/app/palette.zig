@@ -679,7 +679,7 @@ pub const Palette = struct {
     fn themeRows(p: *Palette, text: []const u8, sink: *const ui.types.PaletteSink) void {
         p.n_themes = 0;
         const w = p.app.win orelse return;
-        const store = w.themeStore();
+        const store: *ui.theme.Store = if (@typeInfo(@TypeOf(w.themeStore())) == .optional) (w.themeStore() orelse return) else w.themeStore();
         var buf: [32]ui.theme.Store.Entry = undefined;
         const a = p.scratch.allocator();
         for (store.list(&buf)) |e| {

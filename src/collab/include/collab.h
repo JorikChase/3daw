@@ -51,6 +51,14 @@ int64_t c3d_conn_peers(c3d_session *s, uint8_t *out, size_t cap);
 int64_t c3d_endpoint_bytes(c3d_session *s, uint8_t out[32]);
 int64_t c3d_write_file(const char *path, const uint8_t *p, size_t len);
 
+/* collab polish (docs/collab/polish.md) */
+int64_t c3d_undo_group(c3d_session *s, const char *user, uint32_t begin); /* 1 start, 0 end: one undo step */
+int64_t c3d_set_offline(c3d_session *s, uint32_t on);  /* close links, refuse/stop dialling */
+int64_t c3d_link_state(c3d_session *s, uint64_t *out_reconnects); /* 0 none, 1 up, 2 reconnecting, 3 offline */
+int64_t c3d_pending_ops(c3d_session *s);               /* own ops not yet confirmed by any peer */
+int64_t c3d_blob_local(c3d_session *s, const uint8_t hash[32], uint64_t out[2]); /* local bytes, complete */
+int64_t c3d_dump_extra(c3d_session *s, uint8_t **out, size_t *out_len); /* notes + chat maps */
+
 int64_t c3d_now_ns(void);
 void    c3d_sleep_ms(uint32_t ms);
 void    c3d_blake3(const uint8_t *p, size_t len, uint8_t out[32]);

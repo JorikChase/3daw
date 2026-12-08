@@ -22,6 +22,14 @@ pub const Error = error{ OpenFailed, BadTicket, ConnectFailed, Rejected, Timeout
 pub const presence_colours = 8;
 
 /// Stable presence colour for a user id (A5): hash mod 8. `peers()` bumps collisions.
+/// Longest prefix of `s` no longer than `max` bytes that does not split a UTF-8 sequence.
+pub fn utf8Prefix(s: []const u8, max: usize) usize {
+    if (s.len <= max) return s.len;
+    var n = max;
+    while (n > 0 and (s[n] & 0xc0) == 0x80) n -= 1;
+    return n;
+}
+
 pub fn colourOf(user_id: []const u8) u8 {
     return @intCast(std.hash.Fnv1a_32.hash(user_id) % presence_colours);
 }
@@ -65,15 +73,29 @@ pub const Presence = struct {
     /// Per-user view state (A9: chain vs node view etc.); opaque to collab.
     view: u8 = 0,
     sel_len: u8 = 0,
+    /// Selected entities (clips, MIDI clips, notes, scenes, devices: ids are unique project-wide).
     selection: [max_selection]core.Id = @splat(P.none),
+    // ---- v3 (collab polish): what the peer is looking at, for drawing and "follow peer"
+    /// Which editor has the peer's focus (`Editor`).
+    editor: Editor = .arrangement,
+    /// Visible arrangement range in ticks, and the track at the top of the peer's arrangement.
+    view_start: core.Tick = 0,
+    view_end: core.Tick = 0,
+    view_track: core.Id = P.none,
+    /// Selected track (header) and the clip open in the peer's piano roll / clip editor.
+    sel_track: core.Id = P.none,
+    focus_clip: core.Id = P.none,
+    /// Arrangement zoom (points per quarter note) so a follower can match it exactly.
+    ppq: f32 = 0,
 
     pub const max_selection = 32;
+    pub const Editor = enum(u8) { arrangement, session, mixer, piano, device, other };
 
     pub fn selected(p: *const Presence) []const core.Id {
         return p.selection[0..p.sel_len];
     }
 
-    fn encode(p: *const Presence, buf: *[512]u8) []const u8 {
+    pub fn encode(p: *const Presence, buf: *[512]u8) []const u8 {
         var w: usize = 0;
         const put = struct {
             fn f(b: *[512]u8, at: *usize, bytes: []const u8) void {
@@ -81,7 +103,7 @@ pub const Presence = struct {
                 at.* += bytes.len;
             }
         }.f;
-        buf[0] = 2; // version
+        buf[0] = 3; // version (2 = no view fields; still decoded)
         w = 1;
         put(buf, &w, &p.endpoint);
         put(buf, &w, &[_]u8{p.user_id.len});
@@ -99,16 +121,26 @@ pub const Presence = struct {
             std.mem.writeInt(u64, &b, id, .little);
             put(buf, &w, &b);
         }
+        put(buf, &w, &[_]u8{@intFromEnum(p.editor)});
+        inline for (.{ p.view_start, p.view_end, @as(i64, @bitCast(p.view_track)), @as(i64, @bitCast(p.sel_track)), @as(i64, @bitCast(p.focus_clip)) }) |v| {
+            var b: [8]u8 = undefined;
+            std.mem.writeInt(i64, &b, v, .little);
+            put(buf, &w, &b);
+        }
+        var fb: [4]u8 = undefined;
+        std.mem.writeInt(u32, &fb, @bitCast(p.ppq), .little);
+        put(buf, &w, &fb);
         return buf[0..w];
     }
 
-    fn decode(bytes: []const u8) ?Presence {
+    pub fn decode(bytes: []const u8) ?Presence {
         var r: schema.Reader = .{ .b = bytes };
         return decodeR(&r) catch null;
     }
 
     fn decodeR(r: *schema.Reader) !Presence {
-        if (try r.byte() != 2) return error.Corrupt;
+        const ver = try r.byte();
+        if (ver != 2 and ver != 3) return error.Corrupt;
         var p: Presence = .{};
         p.endpoint = (try r.take(32))[0..32].*;
         p.user_id = P.Name.from(try r.take(try r.byte()));
@@ -121,6 +153,16 @@ pub const Presence = struct {
         p.cursor_track = @bitCast(try r.int(i64));
         p.playhead = try r.int(i64);
         for (0..p.sel_len) |i| p.selection[i] = try r.int(u64);
+        if (ver >= 3) {
+            p.editor = std.enums.fromInt(Editor, try r.byte()) orelse .other;
+            p.view_start = try r.int(i64);
+            p.view_end = try r.int(i64);
+            p.view_track = @bitCast(try r.int(i64));
+            p.sel_track = @bitCast(try r.int(i64));
+            p.focus_clip = @bitCast(try r.int(i64));
+            p.ppq = @bitCast(try r.int(u32));
+            if (!std.math.isFinite(p.ppq) or p.ppq < 0) p.ppq = 0;
+        }
         return p;
     }
 };
@@ -133,6 +175,38 @@ pub const PresenceUpdate = struct {
     playing: bool = false,
     view: u8 = 0,
     selection: []const core.Id = &.{},
+    editor: Presence.Editor = .arrangement,
+    view_start: core.Tick = 0,
+    view_end: core.Tick = 0,
+    view_track: core.Id = P.none,
+    sel_track: core.Id = P.none,
+    focus_clip: core.Id = P.none,
+    ppq: f32 = 0,
+};
+
+/// One chat message (stored in the document: reaches peers that were offline, saved with the
+/// project, never undoable).
+pub const ChatMsg = struct { id: core.Id, user_id: []const u8, name: []const u8, ts_ms: i64, text: []const u8 };
+pub const Notes = struct { text: []const u8, by: []const u8, ts_ms: i64 };
+/// Chat + notes, owned by `arena`.
+pub const Extra = struct {
+    arena: std.heap.ArenaAllocator,
+    chat: []ChatMsg,
+    notes: Notes,
+    pub fn deinit(x: *Extra) void {
+        x.arena.deinit();
+    }
+};
+
+pub const max_chat_len = 4000;
+pub const max_notes_len = 16_000;
+
+/// Link to the host as a guest sees it (polish §4). A host reports `.none`.
+pub const Link = struct {
+    state: enum { none, up, reconnecting, offline } = .none,
+    reconnects: u64 = 0,
+    /// This peer's own changes no connected peer has confirmed yet (the offline queue).
+    pending: u64 = 0,
 };
 
 /// A knob/fader drag in progress by another user (R6 P1). `ops` is overlay-able onto a Project.
@@ -144,7 +218,14 @@ pub const Blob = struct { hash: [32]u8, path: P.Name, size: u64 };
 pub const ConnInfo = struct { path: enum { direct, relay, via_host, unknown }, rtt_ms: f64 = 0 };
 
 pub const MediaState = enum { local, fetching, failed, missing };
-pub const MediaStatus = struct { state: MediaState, done: u64 = 0, total: u64 = 0 };
+/// `done` counts bytes already verified locally, so a resumed transfer starts where it stopped.
+/// `retry_ms`: a failed or missing blob is fetched again in this many ms (0 = not scheduled).
+pub const MediaStatus = struct { state: MediaState, done: u64 = 0, total: u64 = 0, retry_ms: u32 = 0 };
+
+/// Media retry backoff: 1 s, 2 s, 4 s … 30 s while peers are connected.
+const retry_min_ns: i64 = std.time.ns_per_s;
+const retry_max_ns: i64 = 30 * std.time.ns_per_s;
+const Retry = struct { at_ns: i64, wait_ns: i64 };
 
 pub const Session = struct {
     gpa: Allocator,
@@ -168,6 +249,11 @@ pub const Session = struct {
     last_eph: i64 = 0,
     /// Joined someone else's session (a guest): peers we have no link to are reached via the host.
     joined: bool = false,
+    /// Next fetch attempt per blob hash that failed or found no peer.
+    retries: std.AutoHashMapUnmanaged([32]u8, Retry) = .empty,
+    last_media_ns: i64 = 0,
+    /// Open undo groups per user (`beginGroup` nests).
+    group_depth: u32 = 0,
 
     /// Open a session for the project in `project_dir`, loading `project_dir/project.loro` if
     /// present. Use `seed` to put an existing solo Project into a fresh document, then `share`.
@@ -248,6 +334,7 @@ pub const Session = struct {
         var it = s.users.keyIterator();
         while (it.next()) |k| gpa.free(k.*);
         s.users.deinit(gpa);
+        s.retries.deinit(gpa);
         gpa.free(s.dir);
         gpa.free(s.me.user_id);
         gpa.free(s.me.name);
@@ -520,6 +607,13 @@ pub const Session = struct {
         s.presence.playhead = u.playhead;
         s.presence.playing = u.playing;
         s.presence.view = u.view;
+        s.presence.editor = u.editor;
+        s.presence.view_start = u.view_start;
+        s.presence.view_end = u.view_end;
+        s.presence.view_track = u.view_track;
+        s.presence.sel_track = u.sel_track;
+        s.presence.focus_clip = u.focus_clip;
+        s.presence.ppq = u.ppq;
         const n = @min(u.selection.len, Presence.max_selection);
         @memcpy(s.presence.selection[0..n], u.selection[0..n]);
         s.presence.sel_len = @intCast(n);
@@ -576,7 +670,11 @@ pub const Session = struct {
         const now = ffi.c3d_now_ns();
         if (now - s.presence_ns > 10 * std.time.ns_per_s) s.publishPresence(now);
         const changed = try s.refresh();
-        if (changed) s.syncMedia();
+        // also retry on a timer: a peer that had the media may only now be (re)connected
+        if (changed or now - s.last_media_ns > 250 * std.time.ns_per_ms) {
+            s.last_media_ns = now;
+            s.syncMedia();
+        }
         const ev = ffi.c3d_eph_version(s.h);
         defer s.last_eph = ev;
         return changed or ev != s.last_eph;
@@ -632,7 +730,7 @@ pub const Session = struct {
         for (s.cur.media.items) |m| {
             const info = s.mediaInfo(m.id) orelse continue;
             const h = info.hash orelse continue;
-            if (ffi.c3d_blob_has(s.h, &h) == 1) continue; // ours, or already fetched
+            if (!s.fetchDue(&h)) continue;
             const dest = s.pathZ(m.path.slice()) catch continue;
             defer s.gpa.free(dest);
             _ = ffi.c3d_blob_fetch(s.h, &h, info.size, dest);
@@ -641,11 +739,49 @@ pub const Session = struct {
         for (s.cur.tracks.items) |t| for (t.devices.items) |d| {
             if (d.kind != .plugin) continue;
             const info = s.blobInfo(d.plugin.state_path.slice()) orelse continue;
-            if (ffi.c3d_blob_has(s.h, &info.hash) == 1) continue;
+            if (!s.fetchDue(&info.hash)) continue;
             const dest = s.pathZ(d.plugin.state_path.slice()) catch continue;
             defer s.gpa.free(dest);
             _ = ffi.c3d_blob_fetch(s.h, &info.hash, info.size, dest);
         };
+    }
+
+    /// Should a fetch of `h` start now? False when we have it, it is running, or a retry after a
+    /// failure is not due yet. A failure (no peer, link dropped mid-transfer) schedules the next
+    /// try with backoff; the transfer resumes from the bytes already verified (iroh-blobs asks
+    /// only for the missing ranges).
+    fn fetchDue(s: *Session, h: *const [32]u8) bool {
+        if (ffi.c3d_blob_has(s.h, h) == 1) {
+            _ = s.retries.remove(h.*);
+            return false;
+        }
+        var st: [2]u64 = .{ 0, 0 };
+        const state = ffi.c3d_blob_status(s.h, h, &st);
+        if (state == 1 or state == 2) return false;
+        const now = ffi.c3d_now_ns();
+        const gop = s.retries.getOrPut(s.gpa, h.*) catch return false;
+        if (!gop.found_existing) {
+            gop.value_ptr.* = .{ .at_ns = now, .wait_ns = retry_min_ns };
+            return s.peerCount() > 0 or state == 0;
+        }
+        if (state == 0 and gop.value_ptr.at_ns == now) return true;
+        if (now < gop.value_ptr.at_ns) return false;
+        if (s.peerCount() == 0) return false; // nobody to fetch from; try once a link is up
+        gop.value_ptr.at_ns = now + gop.value_ptr.wait_ns;
+        gop.value_ptr.wait_ns = @min(gop.value_ptr.wait_ns * 2, retry_max_ns);
+        return true;
+    }
+
+    fn retryIn(s: *Session, h: *const [32]u8) u32 {
+        const r = s.retries.get(h.*) orelse return 0;
+        const d = r.at_ns - ffi.c3d_now_ns();
+        return if (d <= 0) 0 else @intCast(@min(@divTrunc(d, std.time.ns_per_ms), std.math.maxInt(u32)));
+    }
+
+    /// Bytes of `hash` already stored locally (a partial transfer resumes from here).
+    pub fn blobLocalBytes(s: *Session, h: *const [32]u8) u64 {
+        var o: [2]u64 = .{ 0, 0 };
+        return if (ffi.c3d_blob_local(s.h, h, &o) == 0) o[0] else 0;
     }
 
     /// Store `bytes` (a plugin's saved state, R5) as a content-addressed blob: written to
@@ -716,11 +852,150 @@ pub const Session = struct {
         return switch (ffi.c3d_blob_status(s.h, &h, &st)) {
             1 => .{ .state = .fetching, .done = st[0], .total = st[1] },
             2 => .{ .state = .local, .done = st[1], .total = st[1] },
-            -1 => .{ .state = .failed, .done = st[0], .total = st[1] },
-            else => if (ffi.c3d_blob_has(s.h, &h) == 1) .{ .state = .local, .done = info.size, .total = info.size } else .{ .state = .missing, .total = info.size },
+            -1 => .{ .state = .failed, .done = s.blobLocalBytes(&h), .total = st[1], .retry_ms = s.retryIn(&h) },
+            else => if (ffi.c3d_blob_has(s.h, &h) == 1) .{ .state = .local, .done = info.size, .total = info.size } else .{ .state = .missing, .done = s.blobLocalBytes(&h), .total = info.size, .retry_ms = s.retryIn(&h) },
         };
     }
+
+    // ------------------------------------------------------------ collab polish
+
+    /// Start one undo step for `user` that spans several `apply` calls (a multi-object edit,
+    /// R6 U2). Nests; the step closes at the matching `endGroup`.
+    pub fn beginGroup(s: *Session, user: []const u8) Error!void {
+        var obuf: [80]u8 = undefined;
+        _ = try s.originFor(user, &obuf);
+        s.group_depth += 1;
+        if (s.group_depth > 1) return;
+        const z = try s.gpa.dupeZ(u8, user);
+        defer s.gpa.free(z);
+        if (ffi.c3d_undo_group(s.h, z, 1) != 0) return error.Doc;
+    }
+
+    pub fn endGroup(s: *Session, user: []const u8) void {
+        if (s.group_depth == 0) return;
+        s.group_depth -= 1;
+        if (s.group_depth > 0) return;
+        const z = s.gpa.dupeZ(u8, user) catch return;
+        defer s.gpa.free(z);
+        _ = ffi.c3d_undo_group(s.h, z, 0);
+    }
+
+    /// Work offline (close links, stop dialling) or reconnect. Edits keep going into the
+    /// document and sync on reconnect.
+    pub fn setOffline(s: *Session, on: bool) void {
+        _ = ffi.c3d_set_offline(s.h, @intFromBool(on));
+    }
+
+    pub fn link(s: *Session) Link {
+        var rc: u64 = 0;
+        const st = ffi.c3d_link_state(s.h, &rc);
+        return .{
+            .state = switch (st) {
+                ffi.LINK_UP => .up,
+                ffi.LINK_RECONNECTING => .reconnecting,
+                ffi.LINK_OFFLINE => .offline,
+                else => .none,
+            },
+            .reconnects = rc,
+            .pending = @intCast(@max(ffi.c3d_pending_ops(s.h), 0)),
+        };
+    }
+
+    /// Post a chat message as the local user (stored in the document, not undoable).
+    pub fn postChat(s: *Session, text: []const u8) Error!core.Id {
+        const t = std.mem.trim(u8, text, " \t\r\n");
+        if (t.len == 0) return error.BadValue;
+        const clipped = t[0..utf8Prefix(t, max_chat_len)];
+        const id = s.id_base | s.counter;
+        s.counter += 1;
+        var nb: [40]u8 = undefined;
+        const name = std.fmt.bufPrint(&nb, "chat:{d}", .{id}) catch unreachable;
+        var ib: [24]u8 = undefined;
+        var o: schema.Ops = .{ .gpa = s.gpa };
+        defer o.deinit();
+        try o.set(name, "user", .{ .str = s.me.user_id[0..@min(s.me.user_id.len, 64)] });
+        try o.set(name, "name", .{ .str = s.me.name[0..utf8Prefix(s.me.name, 64)] });
+        try o.set(name, "ts", .{ .int = @divTrunc(ffi.c3d_now_ns(), std.time.ns_per_ms) });
+        try o.set(name, "text", .{ .str = clipped });
+        try o.set("idx:chat", std.fmt.bufPrint(&ib, "{d}", .{id}) catch unreachable, .{ .boolean = true });
+        try s.commit(&o, "sys:chat");
+        return id;
+    }
+
+    /// Replace the shared project notes (last writer wins as a whole; not undoable).
+    pub fn setNotes(s: *Session, text: []const u8) Error!void {
+        var o: schema.Ops = .{ .gpa = s.gpa };
+        defer o.deinit();
+        try o.set("notes", "text", .{ .str = text[0..utf8Prefix(text, max_notes_len)] });
+        try o.set("notes", "by", .{ .str = s.me.name[0..utf8Prefix(s.me.name, 64)] });
+        try o.set("notes", "ts", .{ .int = @divTrunc(ffi.c3d_now_ns(), std.time.ns_per_ms) });
+        try s.commit(&o, "sys:notes");
+    }
+
+    /// Chat (oldest first, by time then id) and notes. Free with `Extra.deinit`.
+    pub fn extra(s: *Session, gpa: Allocator) Error!Extra {
+        var ptr: [*]u8 = undefined;
+        var len: usize = 0;
+        if (ffi.c3d_dump_extra(s.h, &ptr, &len) < 0) return error.Doc;
+        defer ffi.c3d_free(ptr, len);
+        var x: Extra = .{ .arena = .init(gpa), .chat = &.{}, .notes = .{ .text = "", .by = "", .ts_ms = 0 } };
+        errdefer x.deinit();
+        const a = x.arena.allocator();
+        var msgs: std.ArrayList(ChatMsg) = .empty;
+        var r: schema.Reader = .{ .b = ptr[0..len] };
+        while (!r.done()) {
+            if (try r.byte() != 'M') return error.Corrupt;
+            const name = try r.str();
+            const n = try r.int(u32);
+            var m: ChatMsg = .{ .id = 0, .user_id = "", .name = "", .ts_ms = 0, .text = "" };
+            var nt: Notes = .{ .text = "", .by = "", .ts_ms = 0 };
+            var del = false;
+            for (0..n) |_| {
+                const k = try r.str();
+                const v = try r.value();
+                const sv: []const u8 = if (v == .str) try a.dupe(u8, v.str) else "";
+                const iv: i64 = if (v == .int) v.int else 0;
+                if (std.mem.eql(u8, k, "del")) del = v == .boolean and v.boolean;
+                if (std.mem.eql(u8, k, "user")) m.user_id = sv;
+                if (std.mem.eql(u8, k, "name")) m.name = sv;
+                if (std.mem.eql(u8, k, "text")) {
+                    m.text = sv;
+                    nt.text = sv;
+                }
+                if (std.mem.eql(u8, k, "ts")) {
+                    m.ts_ms = iv;
+                    nt.ts_ms = iv;
+                }
+                if (std.mem.eql(u8, k, "by")) nt.by = sv;
+            }
+            if (std.mem.eql(u8, name, "notes")) {
+                x.notes = nt;
+            } else if (std.mem.startsWith(u8, name, "chat:")) {
+                m.id = std.fmt.parseInt(u64, name["chat:".len..], 10) catch continue;
+                if (!del and m.text.len > 0) try msgs.append(a, m);
+            }
+        }
+        std.mem.sort(ChatMsg, msgs.items, {}, struct {
+            fn lt(_: void, p: ChatMsg, q: ChatMsg) bool {
+                return if (p.ts_ms != q.ts_ms) p.ts_ms < q.ts_ms else p.id < q.id;
+            }
+        }.lt);
+        x.chat = msgs.items;
+        return x;
+    }
 };
+
+/// Clips in session slot (track index, scene id). Core keeps one clip per slot, but two peers
+/// filling the same empty slot at once leave two: `core.session.slotClip` (the first in the
+/// track's lists) plays, the other waits hidden until moved. The UI marks such slots (polish §3).
+pub fn slotOccupants(p: *const P.Project, ti: usize, scene: core.Id) usize {
+    if (ti >= p.tracks.items.len or scene == P.none) return 0;
+    const t = &p.tracks.items[ti];
+    var n: usize = 0;
+    for (t.clips.items) |c| n += @intFromBool(c.lane == scene);
+    for (t.midi_clips.items) |c| n += @intFromBool(c.lane == scene);
+    return n;
+}
 
 /// Test helpers (random commands, temp dirs, canonical compare) shared with tools/peer.zig.
 pub const testkit = @import("tests.zig");
@@ -728,4 +1003,5 @@ pub const testkit = @import("tests.zig");
 test {
     _ = schema;
     _ = testkit;
+    _ = @import("tests_polish.zig");
 }

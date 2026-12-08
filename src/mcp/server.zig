@@ -328,6 +328,34 @@ const hand_tools = [_]Hand{
             return .session_status;
         }
     }.f),
+    hand("session_chat", "Session chat", "Chat messages (oldest first) and the shared project notes of the co-editing session; `unread` = others' messages not yet seen in the Chat panel.", NoArgs, .{ .ro = true }, struct {
+        fn f(_: NoArgs) Request {
+            return .{ .session_collab = .chat };
+        }
+    }.f),
+    hand("session_chat_send", "Send chat message", "Post a message to the session chat as this user (stored in the shared document, reaches peers that are offline later, never undone).", struct {
+        text: []const u8,
+        pub const docs = .{ .text = "Message, up to 4000 bytes (longer is clipped)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .session_collab = .{ .chat_send = a.text } };
+        }
+    }.f),
+    hand("session_notes_set", "Set session notes", "Replace the shared project notes (key, tempo ideas, to-dos); last writer wins, not undoable.", struct {
+        text: []const u8,
+        pub const docs = .{ .text = "Notes text, up to 16000 bytes." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .session_collab = .{ .notes_set = a.text } };
+        }
+    }.f),
+    hand("session_offline", "Work offline", "Close the session's links and stop reconnecting (on = true), or reconnect (on = false). Edits made offline queue in the document and sync on reconnect; session_status shows link.pending.", struct {
+        on: bool,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .session_collab = .{ .offline = a.on } };
+        }
+    }.f),
     hand("project_save", "Save project", "Save the project to a `name.3daw` folder (project_json + media/). Runs on a worker: the window stays live, status_get shows progress, the call returns when saved.", PathArgs, .{}, struct {
         fn f(a: PathArgs) Request {
             return .{ .save = a.path };

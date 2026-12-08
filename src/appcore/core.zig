@@ -177,7 +177,7 @@ pub const Core = struct {
             .eq_solo => |x| _ = c.eqc.solo(x.device, x.band),
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
             .save_panel, .dock_editor, .plugin_param, .open_plugin_editor => try h.vt.plugin(h.ctx, r),
-            .share, .join, .leave_session => try h.vt.collab(h.ctx, r),
+            .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
         }
     }
 

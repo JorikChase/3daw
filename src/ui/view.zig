@@ -22,6 +22,7 @@ const takes = @import("takes_ui.zig");
 const mixer = @import("mixer_ui.zig");
 pub const pui = @import("params_ui.zig");
 const presence = @import("presence_ui.zig");
+const collab_ui = @import("collab_ui.zig");
 pub const devices = @import("devices_ui.zig");
 pub const eq = @import("eq_ui.zig");
 const fxui = @import("fx_ui.zig");
@@ -198,6 +199,15 @@ pub const Target = union(enum) {
     dialog_join,
     dialog_close,
     peer: u64,
+    // collab polish (collab_ui.zig)
+    chat_button,
+    chat_tab: u8,
+    chat_send,
+    chat_field,
+    notes_field,
+    notes_save,
+    link_chip,
+    follow_chip,
     // M4 (piano_ui.zig)
     midi_clip: Id,
     midi_clip_l: Id,
@@ -625,7 +635,7 @@ const Drag = union(enum) {
     ae_stretch: struct { lane: Id, right: bool, lo: Tick, hi: Tick },
 };
 
-pub const Dialog = enum { none, share, join };
+pub const Dialog = enum { none, share, join, chat };
 
 pub const View = struct {
     gpa: std.mem.Allocator,
@@ -691,7 +701,16 @@ pub const View = struct {
     presence: T.Presence = .{},
     peers: std.ArrayList(T.Peer) = .empty,
     presence_arena: std.heap.ArenaAllocator = undefined,
-    local_sel: [1]Id = .{0},
+    local_sel: [32]Id = @splat(0),
+    /// Collab polish: the peer whose view this one follows (their scroll, zoom, open clip).
+    follow: ?u64 = null,
+    chat_tab: u8 = 0, // 0 chat, 1 notes
+    chat_text: [1024]u8 = undefined,
+    chat_len: usize = 0,
+    notes_text: [4096]u8 = undefined,
+    notes_len: usize = 0,
+    /// The notes field holds unsaved edits (else it mirrors the shared notes).
+    notes_dirty: bool = false,
     message_buf: [512]u8 = undefined,
     /// D55 layout kit: device panel, ⌘K and dialogs are laid out with it each frame.
     lk: LK,
@@ -1268,6 +1287,7 @@ pub const View = struct {
         _ = v.arenas[v.arena_in].reset(.retain_capacity);
 
         automation.computeRows(v, p); // lanes added/removed by this frame's events show next frame
+        collab_ui.applyFollow(v, p); // collab polish: mirror the followed peer's view
         av.sync(v); // an event may have changed the area tree or the bottom area's editor
         const L2 = v.layout(); // M4: an event may have switched the bottom area's editor (size)
         v.clampScroll(L2, p);
@@ -1294,6 +1314,10 @@ pub const View = struct {
                 }
                 if (v.pal.open) return palette.key(v, p, e.key, e.mods);
                 if (v.dialog != .none) return presence.dialogKey(v, e.key, e.mods);
+                if (e.key == .escape and v.follow != null) { // Esc stops "follow" first
+                    v.follow = null;
+                    return;
+                }
             },
             .text => |e| {
                 if (v.pal_eat_space) {
@@ -1302,6 +1326,7 @@ pub const View = struct {
                 }
                 if (v.pal.open) return palette.text(v, e.text);
                 if (v.dialog == .join) return presence.joinText(v, e.text);
+                if (v.dialog == .chat) return collab_ui.text(v, e.text);
                 return;
             },
             else => {},
@@ -1318,6 +1343,7 @@ pub const View = struct {
                 }
                 v.pressed = v.hitTest(e.x, e.y);
                 v.focus_visible = false;
+                if (v.follow != null and v.dialog == .none and collab_ui.endsFollow(v.pressed)) v.follow = null;
                 v.pointerDown(L, p, e.x, e.y, e.mods, e.clicks);
             },
             .pointer_move => |e| {
@@ -1345,8 +1371,14 @@ pub const View = struct {
                 v.drag = .none;
                 v.pressed = .none;
             },
-            .scroll => |e| v.scrolled(L, p, e.x, e.y, e.dx, e.dy, e.mods),
-            .magnify => |e| if (!v.pal.open and v.dialog == .none) zoom.magnify(v, v.layout(), e.x, e.y, e.amount),
+            .scroll => |e| {
+                if (v.dialog == .none) v.follow = null; // own navigation ends "follow"
+                v.scrolled(L, p, e.x, e.y, e.dx, e.dy, e.mods);
+            },
+            .magnify => |e| if (!v.pal.open and v.dialog != .share and v.dialog != .join) {
+                v.follow = null;
+                zoom.magnify(v, v.layout(), e.x, e.y, e.amount);
+            },
             .key => |e| v.keyDown(p, e.key, e.mods),
             .file_drop => |e| {
                 const ti = v.trackAtY(L, p, e.y);
@@ -1478,7 +1510,8 @@ pub const View = struct {
             .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y, clicks),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
-            .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
+            .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
+            .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
         }
@@ -1662,7 +1695,7 @@ pub const View = struct {
 
     fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) void {
         if (v.pal.open) return palette.scroll(v, dy);
-        if (v.dialog != .none) return;
+        if (v.dialog == .share or v.dialog == .join) return; // the chat panel is not modal
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
         if (piano.scrolled(v, L, x, y, dx, dy, mods)) return;
         // Q on an EQ band handle, value controls of the band panel
@@ -1854,6 +1887,7 @@ pub const View = struct {
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);
             v.emitRuler(&e, L, p);
+            collab_ui.emitArrangement(v, &e, L, p); // peers' playheads, view bands, media waits
         }
         if (L.top.h > 0) {
             v.emitTransport(&e, L, p);
@@ -1874,6 +1908,7 @@ pub const View = struct {
         palette.emit(v, &e, L);
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
+        collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
         v.n_instances = e.n;

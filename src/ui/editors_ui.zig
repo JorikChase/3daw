@@ -491,6 +491,7 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         const col = Rect{ .x = x, .y = body.y + 4, .w = sw, .h = body.h - 8 };
         if (t.look.skinned()) { // instrument looks (Console, Terminal, Field, Minimal, 3die): same rects and nodes
             mixerStripSkinned(v, e, tr, ti, col, sw, body);
+            @import("collab_ui.zig").emitStrip(v, e, tr, col, body);
             x += sw + 2;
             continue;
         }
@@ -522,6 +523,7 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         const lower = mixLower(v, e, tr, col, false);
         const m: T.Meter = if (ti < v.status.meters.len) v.status.meters[ti] else .{};
         View.meterPub(e, t, lower.meter, m, col);
+        @import("collab_ui.zig").emitStrip(v, e, tr, col, body);
         x += sw + 2;
     }
 }

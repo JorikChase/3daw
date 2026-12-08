@@ -26,6 +26,7 @@ pub const SessionTrack = host.SessionTrack;
 pub const ClickTarget = host.ClickTarget;
 pub const ClickResult = host.ClickResult;
 pub const KeyEvent = host.KeyEvent;
+pub const CollabRequest = host.CollabRequest;
 pub const Mods = host.Mods;
 pub const Request = host.Request;
 pub const Job = host.Job;

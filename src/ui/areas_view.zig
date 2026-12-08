@@ -1274,13 +1274,14 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
 
 /// Workspace tabs in the control bar (Blender: tabs on top), left of Share/Join.
 pub fn tabsRect(v: *const View, L: Layout) Rect {
-    const pl = plan(v, tabsRoom(L.top));
+    const pl = plan(v, tabsRoom(v, L.top));
     const w = planWidth(&pl);
-    return .{ .x = tabsRight(L.top) - w, .y = L.top.y + @round((L.top.h - 20) / 2), .w = w, .h = 20 };
+    return .{ .x = tabsRight(v, L.top) - w, .y = L.top.y + @round((L.top.h - 20) / 2), .w = w, .h = 20 };
 }
 
-fn tabsRight(top: Rect) f32 {
-    return top.x + top.w - 392 - 12 - 70 + 40;
+fn tabsRight(v: *const View, top: Rect) f32 {
+    // while shared, the Chat button and extra avatars sit between the tabs and Share
+    return top.x + top.w - 392 - 12 - 70 + 40 - @import("collab_ui.zig").topReserve(v);
 }
 
 /// How the control bar holds the workspace tabs and the D77 look toggle when room runs out
@@ -1306,8 +1307,8 @@ pub const Plan = struct {
 };
 
 /// Room between the transport cluster and the tabs' right edge (look toggle + tabs + chips).
-fn tabsRoom(top: Rect) f32 {
-    return tabsRight(top) - (top.x + 464 + 46 + 8); // right of AUTO (view.transportRects)
+fn tabsRoom(v: *const View, top: Rect) f32 {
+    return tabsRight(v, top) - (top.x + 464 + 46 + 8); // right of AUTO (view.transportRects)
 }
 
 fn tabNatural(v: *const View, label: []const u8) f32 {
@@ -1368,20 +1369,20 @@ fn planWidth(p: *const Plan) f32 {
 }
 
 pub fn tabsMode(v: *const View, L: Layout) TabsMode {
-    return plan(v, tabsRoom(L.top)).mode;
+    return plan(v, tabsRoom(v, L.top)).mode;
 }
 
 /// Which tabs show in a control bar as wide as the window (`out[k]`); returns how many sit
 /// behind the "+N" chip.
 pub fn shownTabs(v: *const View, out: []bool) usize {
-    const p = plan(v, tabsRoom(.{ .w = v.w }));
+    const p = plan(v, tabsRoom(v, .{ .w = v.w }));
     for (out, 0..) |*o, k| o.* = k < p.n and p.w[k] > 0;
     return p.hidden;
 }
 
 /// Width of the tab strip in this layout.
 pub fn tabsWidthIn(v: *const View, L: Layout) f32 {
-    const p = plan(v, tabsRoom(L.top));
+    const p = plan(v, tabsRoom(v, L.top));
     return planWidth(&p);
 }
 
@@ -1399,7 +1400,7 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
     const tok = &v.tok;
     const r = tabsRect(v, L);
     var x = r.x;
-    const pl = plan(v, tabsRoom(L.top));
+    const pl = plan(v, tabsRoom(v, L.top));
     const hidden = pl.hidden;
     for (v.ws.list.items, 0..) |w, k| {
         const tw = if (k < pl.n) pl.w[k] else 0;
@@ -2136,7 +2137,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var xb: [160]u8 = undefined;
     try put(w, first, filter, .{ .id = "workspace", .parent = "app", .role = "tablist", .name = "Workspaces", .rect = if (L.top.h > 0) tabsRect(v, L) else .{}, .visible = L.top.h > 0, .value = try F(&vb, "{{\"active\":\"{s}\",\"label\":\"{s}\"}}", .{ cur(v).id.slice(), cur(v).label.slice() }) });
     var x = tabsRect(v, L).x;
-    const pl = plan(v, tabsRoom(L.top));
+    const pl = plan(v, tabsRoom(v, L.top));
     const hidden = pl.hidden;
     for (v.ws.list.items, 0..) |ws, k| {
         const tw = if (k < pl.n) pl.w[k] else 0; // 0 = behind the "+N" chip
