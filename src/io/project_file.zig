@@ -22,6 +22,8 @@
 //! (`Track.gain_points`); older files load with no links, no playlists, no envelopes.
 //! Version 7 (D75 Session view) adds scenes, the global launch quantisation and `launch` on clips
 //! (a session clip is a clip whose `lane` is a scene id); older files load with no scenes.
+//! Still version 7: `Track.freeze` (docs/export.md) is optional, so older files load unfrozen and
+//! older readers ignore it (the frozen track then plays its clips and devices, as unfrozen).
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -155,6 +157,8 @@ const TrackJ = struct {
     playlists: []const PlaylistJ = &.{},
     show_lanes: bool = false,
     gain_points: []const P.GainPoint = &.{},
+    // freeze (docs/export.md; absent in older files: not frozen)
+    freeze: P.render_cmd.Freeze = .{},
 };
 const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none, launch: P.session.Launch = .{} };
 const SceneJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0 };
@@ -332,7 +336,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const pj = try a.alloc(PlaylistJ, t.playlists.items.len);
             for (t.playlists.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .name = x.name.slice(), .rating = x.rating };
             break :pl_ pj;
-        }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items };
+        }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items, .freeze = t.freeze };
     }
     const ss = try a.alloc(SourceJ, p.sources.items.len);
     for (p.sources.items, ss) |*x, *o| o.* = .{ .id = x.id, .kind = x.kind, .name = x.name.slice(), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp };
@@ -393,6 +397,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         try tp.playlists.ensureTotalCapacity(gpa, t.playlists.len);
         for (t.playlists) |x| tp.playlists.appendAssumeCapacity(.{ .id = x.id, .name = core.Name.from(x.name), .rating = @min(x.rating, 5) });
         tp.show_lanes = t.show_lanes;
+        tp.freeze = t.freeze;
         try tp.gain_points.appendSlice(gpa, t.gain_points);
         nt = undefined;
     }
@@ -501,6 +506,14 @@ pub fn loadMediaProgress(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, folder: []
 pub fn importWav(gpa: std.mem.Allocator, io: Io, src_dir: Io.Dir, src_path: []const u8, dir: Io.Dir, folder: []const u8, p: *core.Project, store: *media.MediaStore) !core.MediaId {
     const bytes = try src_dir.readFileAlloc(io, src_path, gpa, .limited(@min(4 << 30, std.math.maxInt(usize))));
     defer gpa.free(bytes);
+    return addMediaWav(gpa, io, dir, folder, p, store, std.fs.path.basename(src_path), bytes);
+}
+
+/// Add WAV `bytes` (any format `wav.read` takes; f32 keeps the samples exactly) as project media:
+/// written to `<folder>/media/NNNN-<name>`, registered in `p`, decoded into `store`
+/// (docs/export.md: freeze / bounce audio).
+pub fn addMediaWav(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, folder: []const u8, p: *core.Project, store: *media.MediaStore, name: []const u8, bytes: []const u8) !core.MediaId {
+    const src_path = name;
     var a = try wav.read(gpa, bytes);
     errdefer a.deinit(gpa);
 
@@ -941,6 +954,7 @@ test "json round trip v6: linked clips, sources, playlists, lanes, gain points" 
     try testing.expectEqualSlices(P.ClipSource, p.sources.items, r.sources.items);
     for (p.tracks.items, r.tracks.items) |x, y| {
         try testing.expectEqual(x.show_lanes, y.show_lanes);
+        try testing.expectEqual(x.freeze, y.freeze);
         try testing.expectEqual(x.playlists.items.len, y.playlists.items.len);
         for (x.playlists.items, y.playlists.items) |u, v| {
             try testing.expectEqual(u.id, v.id);

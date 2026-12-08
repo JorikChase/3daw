@@ -229,6 +229,8 @@ const focus = [_]Tag{
     .legato_notes,       .humanize_notes,   .glue_notes,        .split_notes,      .strum_notes,
     .arpeggiate_notes,   .set_note_curve,   .set_notes_mute,    .set_note_expression, .move_note,
     .resize_note,
+    // freeze / flatten / bounce in place
+    .set_track_freeze,   .unfreeze_track,   .flatten_track,     .apply_bounce,
 };
 // what the focused commands need to exist first
 const builders = [_]Tag{ .add_track, .add_clip, .add_midi_clip, .add_note, .add_auto_lane, .add_scene, .add_session_clip, .add_playlist, .duplicate_clip };

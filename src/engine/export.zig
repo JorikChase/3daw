@@ -1,0 +1,516 @@
+//! Rendering workflows (docs/export.md): mixdown, stems, freeze and bounce audio.
+//!
+//! `Render` is an offline render in steps, so the desktop runs it on a Long-job worker and the
+//! web build runs a slice of it per frame. It renders the project once and delivers *streams*
+//! block by block to a `Sink`: the mix (the master output) and/or captured tracks (renderer
+//! `Capture`: pre-FX, post-FX or post-fader). Each stream is aligned to song time: post-FX and
+//! post-fader taps and the mix carry the graph's plugin latency, which is rendered ahead and
+//! dropped (as in `Offline.render`); a pre-FX tap has none.
+//!
+//! Blocks are always `par.max_block` frames, single-thread or parallel, so an export is the same
+//! whether or not workers help (and the same as the realtime engine at that buffer size).
+//!
+//! `encode` is the post stage for one stream at the project rate: sample-rate conversion
+//! (src.zig, Kaiser sinc), loudness target (BS.1770 integrated) and/or peak normalisation,
+//! TPDF dither for integer formats, then WAV bytes.
+const std = @import("std");
+const core = @import("core");
+const dsp = @import("dsp");
+const io_mod = @import("io");
+const engine = @import("engine.zig");
+const graph = @import("graph.zig");
+const render = @import("render.zig");
+const par_mod = @import("par.zig");
+const src = @import("src.zig");
+
+pub const CapPoint = render.CapPoint;
+pub const block = par_mod.max_block;
+
+pub const Tail = union(enum) {
+    none,
+    /// A fixed tail after the range (seconds).
+    seconds: f64,
+    /// Until every stream is below −90 dBFS for 0.25 s, at most this many seconds.
+    auto: f64,
+    /// Until every stream is exactly 0 for 0.25 s, at most this many seconds (freeze / bounce:
+    /// nothing audible or not is cut, so the result plays back bit-exactly).
+    exact: f64,
+};
+
+pub const Stem = struct {
+    track: core.Id,
+    point: CapPoint = .post_fader,
+    /// Start the stream the track's own device latency early: a linear-phase device rings
+    /// *before* the aligned onset, and freeze / bounce must keep that too (`Render.leadOf`).
+    lead: bool = false,
+};
+
+pub const Spec = struct {
+    start: core.Tick,
+    end: core.Tick,
+    /// Render from here (≤ start) without delivering, so devices, sidechain keys and returns
+    /// carry their history into the range (freeze / bounce render from the song start).
+    render_from: ?core.Tick = null,
+    tail: Tail = .none,
+    /// Stream 0 is the mix when set; the stems follow in order.
+    mix: bool = true,
+    stems: []const Stem = &.{},
+    /// Worker threads (null: performance cores − 1; 0: one thread).
+    workers: ?u32 = null,
+};
+
+/// Receives the streams' audio in order, block by block (song-time aligned, from frame 0).
+pub const Sink = struct {
+    ctx: *anyopaque,
+    put: *const fn (ctx: *anyopaque, stream: usize, l: []const f32, r: []const f32) anyerror!void,
+};
+
+const silence: f32 = 3.1622776e-5; // −90 dBFS
+const hold_s = 0.25;
+
+pub const Render = struct {
+    gpa: std.mem.Allocator,
+    off: *engine.Offline,
+    r: *render.Renderer,
+    pool: ?*par_mod.Par = null,
+    cap: render.Capture,
+    points: []CapPoint,
+    bufs: [][2][]f32,
+    n_streams: usize,
+    mix: bool,
+    /// Frames delivered per stream (song time).
+    sent: []usize,
+    skip: []usize,
+    /// Frames each stream starts before the range (its `Stem.lead`).
+    lead: []usize,
+    lat: usize,
+    /// Frames rendered before the range starts (pre-roll; never delivered).
+    pre: usize,
+    /// Song frames of the range, the most a tail may add, and what was rendered so far
+    /// (renderer frames, latency included).
+    range_frames: usize,
+    tail_max: usize,
+    tail: Tail,
+    rendered: usize = 0,
+    /// Last song frame above −90 dBFS in any stream (auto tail).
+    last_loud: usize = 0,
+    /// Final length (song frames), known when `step` returns true.
+    frames: usize = 0,
+    done: bool = false,
+    mix_l: []f32,
+    mix_r: []f32,
+
+    /// Main thread (plugin instances load here). `loader` = the app's offline plugin loader.
+    pub fn prepare(gpa: std.mem.Allocator, project: *const core.Project, media: *const io_mod.MediaStore, loader: ?graph.PluginLoader, spec: Spec) !*Render {
+        if (spec.end <= spec.start) return error.BadValue;
+        const off = try engine.Offline.prepare(gpa, project, media, loader);
+        errdefer off.destroy();
+        const g = off.g;
+        const re = try gpa.create(Render);
+        errdefer gpa.destroy(re);
+        const ns = spec.stems.len + @intFromBool(spec.mix);
+        if (ns == 0) return error.BadValue;
+        re.* = .{
+            .gpa = gpa,
+            .off = off,
+            .r = undefined,
+            .cap = .{ .point = &.{}, .bufs = &.{} },
+            .points = try gpa.alloc(CapPoint, spec.stems.len),
+            .bufs = &.{},
+            .n_streams = ns,
+            .mix = spec.mix,
+            .sent = try gpa.alloc(usize, ns),
+            .skip = try gpa.alloc(usize, ns),
+            .lead = try gpa.alloc(usize, ns),
+            .lat = g.latency,
+            .pre = @intCast(@max(0, g.tickToSample(spec.start) - g.tickToSample(@min(spec.render_from orelse spec.start, spec.start)))),
+            .range_frames = @intCast(@max(0, g.tickToSample(spec.end) - g.tickToSample(spec.start))),
+            .tail_max = switch (spec.tail) {
+                .none => 0,
+                .seconds => |s| @intFromFloat(@max(0, s) * project.sample_rate),
+                .auto, .exact => |s| @intFromFloat(@max(0, s) * project.sample_rate),
+            },
+            .tail = spec.tail,
+            .mix_l = try gpa.alloc(f32, block),
+            .mix_r = try gpa.alloc(f32, block),
+        };
+        @memset(re.sent, 0);
+        @memset(re.lead, 0);
+        re.bufs = try gpa.alloc([2][]f32, spec.stems.len);
+        for (re.bufs) |*b| b.* = .{ try gpa.alloc(f32, block), try gpa.alloc(f32, block) };
+        // map the stems' tracks to renderer slots
+        for (spec.stems, 0..) |st, k| {
+            const t = for (g.tracks) |*x| {
+                if (x.id == st.track) break x;
+            } else return error.NotFound;
+            if (re.cap.of_slot[t.slot] != 0) return error.BadValue; // one tap per track
+            re.cap.of_slot[t.slot] = @intCast(k + 1);
+            re.points[k] = st.point;
+        }
+        re.cap.point = re.points;
+        re.cap.bufs = re.bufs;
+        // each stream's latency behind song time: the mix the graph's, a track tap its own
+        // alignment at that point (graph.Track.in_align / out_align)
+        for (0..ns) |i| {
+            if (spec.mix and i == 0) {
+                re.skip[i] = re.lat;
+                continue;
+            }
+            const k = i - @intFromBool(spec.mix);
+            const t = for (g.tracks) |*x| {
+                if (x.id == spec.stems[k].track) break x;
+            } else unreachable;
+            re.skip[i] = switch (re.points[k]) {
+                .pre_fx => t.in_align,
+                .post_fx, .post_fader => t.out_align,
+            };
+            // the chain's own latency (+ its sidechain pre-delay): out − compensation − input
+            if (spec.stems[k].lead and re.points[k] != .pre_fx) re.lead[i] = t.out_align - t.pdc - t.in_align;
+        }
+        // pre-roll at least as long as the longest lead (the render may start before song 0)
+        var max_lead: usize = 0;
+        for (re.lead) |x| max_lead = @max(max_lead, x);
+        re.pre = @max(re.pre, max_lead);
+        var max_skip: usize = 0;
+        for (re.skip) |x| max_skip = @max(max_skip, x);
+        re.lat = max_skip; // the render runs this far past the range end
+        re.r = try render.Renderer.create(gpa, project.sample_rate);
+        errdefer re.r.destroy(gpa);
+        re.r.graphChanged(g);
+        re.r.pos = g.tickToSample(spec.start) - @as(i64, @intCast(re.pre));
+        re.r.playing = true;
+        re.r.capture = &re.cap;
+        const nw = spec.workers orelse engine.parWorkersAuto();
+        if (nw > 0 and par_mod.supported) {
+            re.pool = par_mod.Par.create(gpa, .{ .workers = nw, .sample_rate = project.sample_rate, .buffer_frames = block, .realtime = false }) catch null;
+            re.r.par = re.pool;
+        }
+        return re;
+    }
+
+    /// Main thread.
+    pub fn destroy(re: *Render) void {
+        const gpa = re.gpa;
+        re.r.par = null;
+        if (re.pool) |p| p.destroy();
+        re.r.destroy(gpa);
+        for (re.bufs) |b| {
+            gpa.free(b[0]);
+            gpa.free(b[1]);
+        }
+        gpa.free(re.bufs);
+        gpa.free(re.points);
+        gpa.free(re.sent);
+        gpa.free(re.skip);
+        gpa.free(re.lead);
+        gpa.free(re.mix_l);
+        gpa.free(re.mix_r);
+        re.off.destroy();
+        gpa.destroy(re);
+    }
+
+    /// Frames the render will cover at most (for progress).
+    pub fn totalFrames(re: *const Render) usize {
+        return re.pre + re.range_frames + re.tail_max + re.lat;
+    }
+
+    /// Render up to `max_frames` (≥ 1 block) and deliver them. True when finished; `frames`
+    /// is then the final length of every stream (the sink may have received a little more:
+    /// trim to `frames`).
+    pub fn step(re: *Render, sink: Sink, max_frames: usize) !bool {
+        if (re.done) return true;
+        const g = re.off.g;
+        var left = @max(max_frames, block);
+        while (left > 0) {
+            const need = re.target();
+            if (re.rendered >= need) {
+                re.done = true;
+                re.frames = re.finalFrames();
+                return true;
+            }
+            const n = @min(block, need - re.rendered);
+            re.r.process(g, re.mix_l[0..n], re.mix_r[0..n]);
+            for (0..re.n_streams) |i| {
+                const is_mix = re.mix and i == 0;
+                const ch: [2][]const f32 = if (is_mix) .{ re.mix_l[0..n], re.mix_r[0..n] } else blk: {
+                    const b = re.bufs[i - @intFromBool(re.mix)];
+                    break :blk .{ b[0][0..n], b[1][0..n] };
+                };
+                // stream frame of ch[0] = rendered − pre-roll − skip + lead; deliver the part at ≥ 0
+                const first: isize = @as(isize, @intCast(re.rendered + re.lead[i])) - @as(isize, @intCast(re.pre + re.skip[i]));
+                const from: usize = if (first < 0) @intCast(@min(@as(isize, @intCast(n)), -first)) else 0;
+                if (from >= n) continue;
+                const pos0: usize = @intCast(first + @as(isize, @intCast(from))); // stream frame
+                const song0 = pos0 -| re.lead[i]; // range frame
+                const floor: ?f32 = switch (re.tail) {
+                    .auto => silence,
+                    .exact => 0,
+                    else => null,
+                };
+                if (floor) |fl| if (song0 + (n - from) > re.range_frames) {
+                    for (ch[0][from..n], ch[1][from..n], 0..) |a, b, k| if (@abs(a) > fl or @abs(b) > fl) {
+                        re.last_loud = @max(re.last_loud, song0 + k);
+                    };
+                };
+                try sink.put(sink.ctx, i, ch[0][from..n], ch[1][from..n]);
+                re.sent[i] += n - from;
+            }
+            re.rendered += n;
+            left -|= n;
+        }
+        return false;
+    }
+
+    /// Renderer frames needed: the range plus the tail so far plus the latency.
+    fn target(re: *const Render) usize {
+        const song: usize = switch (re.tail) {
+            .none => re.range_frames,
+            .seconds => re.range_frames + re.tail_max,
+            .auto, .exact => blk: {
+                const hold: usize = @intFromFloat(hold_s * re.off.sample_rate);
+                const quiet_until = @max(re.range_frames, re.last_loud + 1) + hold;
+                break :blk @min(re.range_frames + re.tail_max, quiet_until);
+            },
+        };
+        return re.pre + song + re.lat;
+    }
+
+    fn finalFrames(re: *const Render) usize {
+        return switch (re.tail) {
+            .none => re.range_frames,
+            .seconds => re.range_frames + re.tail_max,
+            .auto, .exact => @min(re.range_frames + re.tail_max, @max(re.range_frames, re.last_loud + 1)),
+        };
+    }
+
+    /// Whole render (a worker): steps until done, reporting into `progress`, which cancels it.
+    pub fn run(re: *Render, sink: Sink, progress: ?*engine.Progress) !void {
+        if (progress) |p| p.total.store(re.totalFrames(), .release);
+        while (!try re.step(sink, 16 * block)) {
+            if (progress) |p| {
+                p.done.store(re.rendered, .release);
+                if (p.cancel.load(.acquire)) return error.Canceled;
+            }
+        }
+        if (progress) |p| p.done.store(p.total.load(.acquire), .release);
+    }
+
+    pub fn sampleRate(re: *const Render) f64 {
+        return re.off.sample_rate;
+    }
+
+    /// Frames stream `i` starts before the range (its lead).
+    pub fn leadOf(re: *const Render, i: usize) usize {
+        return re.lead[i];
+    }
+
+    /// Final length of stream `i` (the range + tail, plus its lead).
+    pub fn streamFrames(re: *const Render, i: usize) usize {
+        return re.frames + re.lead[i];
+    }
+};
+
+/// A sink that keeps every stream in memory (mixdown, freeze, bounce; the web build's stems).
+pub const MemSink = struct {
+    gpa: std.mem.Allocator,
+    ch: [][2]std.ArrayList(f32),
+
+    pub fn init(gpa: std.mem.Allocator, streams: usize) !MemSink {
+        const ch = try gpa.alloc([2]std.ArrayList(f32), streams);
+        for (ch) |*c| c.* = .{ .empty, .empty };
+        return .{ .gpa = gpa, .ch = ch };
+    }
+
+    pub fn deinit(m: *MemSink) void {
+        for (m.ch) |*c| {
+            c[0].deinit(m.gpa);
+            c[1].deinit(m.gpa);
+        }
+        m.gpa.free(m.ch);
+    }
+
+    pub fn sink(m: *MemSink) Sink {
+        return .{ .ctx = m, .put = put };
+    }
+
+    fn put(ctx: *anyopaque, stream: usize, l: []const f32, r: []const f32) anyerror!void {
+        const m: *MemSink = @ptrCast(@alignCast(ctx));
+        try m.ch[stream][0].appendSlice(m.gpa, l);
+        try m.ch[stream][1].appendSlice(m.gpa, r);
+    }
+
+    /// Stream `i` trimmed to `frames` (borrowed).
+    pub fn get(m: *const MemSink, i: usize, frames: usize) [2][]const f32 {
+        const n = @min(frames, m.ch[i][0].items.len);
+        return .{ m.ch[i][0].items[0..n], m.ch[i][1].items[0..n] };
+    }
+};
+
+// ---------------------------------------------------------------- encode
+
+pub const Dither = enum { none, tpdf };
+
+pub const Encode = struct {
+    /// Output rate (null: the project rate).
+    sample_rate: ?u32 = null,
+    format: io_mod.wav.Format = .pcm24,
+    /// Integer formats only (f32 is never dithered).
+    dither: Dither = .tpdf,
+    /// Integrated loudness target (LUFS, BS.1770), applied as one gain.
+    loudness_lufs: ?f32 = null,
+    /// Peak normalisation target (dBFS sample peak). With a loudness target it is a ceiling:
+    /// the gain is lowered so the peak stays at or below it.
+    normalize_db: ?f32 = null,
+    /// Dither noise seed (exports are reproducible).
+    seed: u64 = 0x3DA3,
+};
+
+pub const Report = struct {
+    frames: usize,
+    sample_rate: u32,
+    /// Measured on the output before the gain (dBFS / LUFS).
+    peak_db: f32,
+    lufs: f32,
+    gain_db: f32,
+    /// After the gain.
+    out_peak_db: f32,
+    out_lufs: f32,
+};
+
+/// Resample `x` (rate `from`) to rate `to`. Owned result.
+pub fn resample(gpa: std.mem.Allocator, x: []const f32, from: f64, to: f64) ![]f32 {
+    src.ensureTable();
+    const ratio = from / to;
+    const n: usize = @intFromFloat(@floor(@as(f64, @floatFromInt(x.len)) / ratio));
+    const out = try gpa.alloc(f32, n);
+    const c = src.cutoffFor(ratio);
+    for (out, 0..) |*o, i| o.* = src.interp(x, @as(f64, @floatFromInt(i)) * ratio, c);
+    return out;
+}
+
+fn peakOf(ch: [2][]const f32) f32 {
+    return @max(dsp.meter.peak(ch[0]), dsp.meter.peak(ch[1]));
+}
+
+fn lufsOf(ch: [2][]const f32, fs: f64) f32 {
+    var m = dsp.loudness.Meter.init(@floatCast(fs), 2);
+    var i: usize = 0;
+    while (i < ch[0].len) : (i += 4096) {
+        const n = @min(4096, ch[0].len - i);
+        m.process(&.{ ch[0][i..][0..n], ch[1][i..][0..n] });
+    }
+    return m.out.integrated;
+}
+
+/// WAV bytes of one stream (`ch` at `rate`), processed as `e` says. Owned bytes.
+pub fn encode(gpa: std.mem.Allocator, ch_in: [2][]const f32, rate: f64, e: Encode, report: ?*Report) ![]u8 {
+    const out_rate: u32 = e.sample_rate orelse @intFromFloat(rate);
+    var owned: [2]?[]f32 = .{ null, null };
+    defer for (owned) |o| if (o) |b| gpa.free(b);
+    var ch: [2][]f32 = undefined;
+    for (0..2) |c| {
+        owned[c] = if (out_rate != @as(u32, @intFromFloat(rate))) try resample(gpa, ch_in[c], rate, @floatFromInt(out_rate)) else try gpa.dupe(f32, ch_in[c]);
+        ch[c] = owned[c].?;
+    }
+    const peak0 = peakOf(.{ ch[0], ch[1] });
+    const lufs0 = if (e.loudness_lufs != null) lufsOf(.{ ch[0], ch[1] }, @floatFromInt(out_rate)) else -std.math.inf(f32);
+    var gain_db: f32 = 0;
+    if (e.loudness_lufs) |t| if (std.math.isFinite(lufs0)) {
+        gain_db = t - lufs0;
+    };
+    if (e.normalize_db) |t| if (peak0 > 0) {
+        const to_peak = t - dsp.linToDb(peak0);
+        gain_db = if (e.loudness_lufs != null) @min(gain_db, to_peak) else to_peak;
+    };
+    if (gain_db != 0) {
+        const g = dsp.dbToLin(gain_db);
+        for (ch) |c| for (c) |*v| {
+            v.* *= g;
+        };
+    }
+    if (report) |rp| rp.* = .{
+        .frames = ch[0].len,
+        .sample_rate = out_rate,
+        .peak_db = dsp.linToDb(peak0),
+        .lufs = lufs0,
+        .gain_db = gain_db,
+        .out_peak_db = dsp.linToDb(peakOf(.{ ch[0], ch[1] })),
+        .out_lufs = if (e.loudness_lufs != null) lufsOf(.{ ch[0], ch[1] }, @floatFromInt(out_rate)) else -std.math.inf(f32),
+    };
+    // TPDF dither: ±1 LSB triangular noise before rounding (integer formats)
+    if (e.dither == .tpdf and e.format != .f32) {
+        const lsb: f32 = if (e.format == .pcm16) 1.0 / 32768.0 else 1.0 / 8388608.0;
+        var prng = std.Random.DefaultPrng.init(e.seed);
+        const rnd = prng.random();
+        for (0..ch[0].len) |i| for (ch) |c| {
+            c[i] += (rnd.float(f32) - rnd.float(f32)) * lsb;
+        };
+    }
+    return io_mod.wav.write(gpa, &.{ ch[0], ch[1] }, out_rate, e.format);
+}
+
+// ---------------------------------------------------------------- one-track renders
+
+/// Song extent of a track's main-lane content (audio and MIDI clips), or null when empty.
+pub fn trackExtent(p: *const core.Project, track: core.Id) ?struct { start: core.Tick, end: core.Tick } {
+    const t = &p.tracks.items[p.trackIndex(track) orelse return null];
+    var a: core.Tick = std.math.maxInt(core.Tick);
+    var b: core.Tick = 0;
+    for (t.clips.items) |c| if (c.lane == core.project.none) {
+        a = @min(a, c.start);
+        b = @max(b, c.start + c.length);
+    };
+    for (t.midi_clips.items) |c| if (c.lane == core.project.none) {
+        a = @min(a, c.start);
+        b = @max(b, c.start + c.length);
+    };
+    if (b <= a) return null;
+    return .{ .start = a, .end = b };
+}
+
+/// What `prepareTrack` renders for freeze / bounce.
+pub const TrackJob = enum {
+    /// Post-devices, pre-fader, from the first clip to the last + the tail until exact silence
+    /// (≤ 10 s).
+    freeze,
+    /// Like freeze (devices and track lanes in the audio): `apply_bounce` with `with_fx`.
+    bounce_fx,
+    /// Clips only (pre-devices) over [start, end): `apply_bounce` without FX.
+    bounce_clips,
+};
+
+pub const max_auto_tail_s = 10.0;
+
+/// A one-stream render of track `track` for freeze / bounce (main thread). `range` null: the
+/// track's extent. The result starts at `range.start` (song ticks).
+pub fn prepareTrack(gpa: std.mem.Allocator, project: *const core.Project, media: *const io_mod.MediaStore, loader: ?graph.PluginLoader, track: core.Id, job: TrackJob, range: ?[2]core.Tick, workers: ?u32) !*Render {
+    const t = &project.tracks.items[project.trackIndex(track) orelse return error.NotFound];
+    if (t.role != .normal) return error.BadValue;
+    if (t.freeze.media != 0) return error.BadValue; // unfreeze first
+    if (job != .freeze and t.kind != .audio) return error.BadValue;
+    const ext = trackExtent(project, track) orelse return error.BadValue;
+    const r = range orelse .{ ext.start, ext.end };
+    return Render.prepare(gpa, project, media, loader, .{
+        .start = r[0],
+        .end = r[1],
+        .tail = if (job == .bounce_clips) .none else .{ .exact = max_auto_tail_s },
+        .mix = false,
+        .stems = &.{.{ .track = track, .point = if (job == .bounce_clips) .pre_fx else .post_fx, .lead = true }},
+        .render_from = 0,
+        .workers = workers,
+    });
+}
+
+/// The rendered track as a 32-bit float WAV (exact samples), from a finished one-stream render.
+pub fn trackWav(gpa: std.mem.Allocator, re: *const Render, m: *const MemSink) ![]u8 {
+    const ch = m.get(0, re.streamFrames(0));
+    return io_mod.wav.write(gpa, &.{ ch[0], ch[1] }, @intFromFloat(re.sampleRate()), .f32);
+}
+
+/// Where a one-track render's media goes (song ticks): the range start minus its lead.
+pub fn trackStart(re: *const Render, range_start: core.Tick, bpm: f64) core.Tick {
+    const lead = re.leadOf(0);
+    if (lead == 0) return range_start;
+    const s0 = core.time.tickToSample(range_start, bpm, re.sampleRate());
+    return core.time.sampleToTick(s0 - @as(f64, @floatFromInt(lead)), bpm, re.sampleRate());
+}

@@ -1,9 +1,22 @@
 //! WAV read/write. Read: PCM 8/16/24/32-bit int, IEEE float 32/64, WAVE_FORMAT_EXTENSIBLE,
-//! any channel count, any rate. Write: 24-bit PCM or 32-bit float. Not for the audio thread.
+//! any channel count, any rate. Write: 16- or 24-bit PCM or 32-bit float. Not for the audio thread.
 const std = @import("std");
 const Io = std.Io;
 
-pub const Format = enum { pcm24, f32 };
+pub const Format = enum {
+    pcm24,
+    f32,
+    /// docs/export.md: 16-bit PCM (dither is the exporter's job; this rounds and clips).
+    pcm16,
+
+    pub fn bytes(f: Format) usize {
+        return switch (f) {
+            .pcm16 => 2,
+            .pcm24 => 3,
+            .f32 => 4,
+        };
+    }
+};
 
 /// Decoded audio: deinterleaved f32 channels, owned.
 pub const Audio = struct {
@@ -119,10 +132,7 @@ pub const header_len = 44;
 /// 44-byte canonical header for `frames` frames. Used by `write` and by streaming writers
 /// (record thread) that patch the sizes when the take ends.
 pub fn header(fmt: Format, channels: u16, rate: u32, frames: u64) [header_len]u8 {
-    const bps: u32 = switch (fmt) {
-        .pcm24 => 3,
-        .f32 => 4,
-    };
+    const bps: u32 = @intCast(fmt.bytes());
     const data_len64 = frames * channels * bps;
     const data_len: u32 = @intCast(@min(data_len64, std.math.maxInt(u32) - 36));
     var h: [header_len]u8 = undefined;
@@ -149,12 +159,20 @@ pub inline fn put24(dst: *[3]u8, v: f32) void {
     dst.* = .{ @truncate(u), @truncate(u >> 8), @truncate(u >> 16) };
 }
 
+/// f32 → 16-bit little-endian, rounded, clipped to full scale.
+pub inline fn put16(dst: *[2]u8, v: f32) void {
+    const x = std.math.clamp(@as(f64, v) * 32768.0, -32768.0, 32767.0);
+    const i: i16 = @intFromFloat(@round(x));
+    std.mem.writeInt(i16, dst, i, .little);
+}
+
 /// Encode interleaved frames of `chans` into `out` (len = frames * channels * bps).
 pub fn encodeFrames(fmt: Format, chans: []const []const f32, start: usize, n: usize, out: []u8) void {
     const nch = chans.len;
     switch (fmt) {
         .pcm24 => for (0..n) |i| for (chans, 0..) |c, k| put24(out[(i * nch + k) * 3 ..][0..3], c[start + i]),
         .f32 => for (0..n) |i| for (chans, 0..) |c, k| std.mem.writeInt(u32, out[(i * nch + k) * 4 ..][0..4], @bitCast(c[start + i]), .little),
+        .pcm16 => for (0..n) |i| for (chans, 0..) |c, k| put16(out[(i * nch + k) * 2 ..][0..2], c[start + i]),
     }
 }
 
@@ -162,7 +180,7 @@ pub fn encodeFrames(fmt: Format, chans: []const []const f32, start: usize, n: us
 pub fn write(gpa: std.mem.Allocator, chans: []const []const f32, rate: u32, fmt: Format) ![]u8 {
     const frames = if (chans.len == 0) 0 else chans[0].len;
     for (chans) |c| std.debug.assert(c.len == frames);
-    const bps: usize = if (fmt == .f32) 4 else 3;
+    const bps: usize = fmt.bytes();
     const buf = try gpa.alloc(u8, header_len + frames * chans.len * bps);
     buf[0..header_len].* = header(fmt, @intCast(chans.len), rate, frames);
     encodeFrames(fmt, chans, 0, frames, buf[header_len..]);

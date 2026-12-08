@@ -11,6 +11,7 @@ pub const fx = @import("fx.zig");
 /// Loop-recorded takes, flatten, automation batches and segment shapes (D31, D69).
 pub const auto_takes = @import("auto_takes.zig");
 pub const session = @import("session.zig");
+pub const render_cmd = @import("render_cmd.zig");
 
 pub const Id = u64;
 pub const MediaId = u32;
@@ -474,6 +475,8 @@ pub const Track = struct {
     show_lanes: bool = false,
     /// Clip gain envelope breakpoints (A54), keyed by clip content key.
     gain_points: std.ArrayList(GainPoint) = .empty,
+    /// Freeze (docs/export.md): plays this rendered audio instead of the clips and devices.
+    freeze: render_cmd.Freeze = .{},
 
     pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
         t.clips.deinit(gpa);
@@ -698,6 +701,11 @@ pub const Command = union(enum) {
     set_clip_launch: session.cmd.SetClipLaunch,
     set_launch_quant: session.cmd.SetLaunchQuant,
     capture_session: session.cmd.CaptureSession,
+    // ---- Freeze / flatten / bounce in place (render_cmd.zig, docs/export.md)
+    set_track_freeze: render_cmd.cmd.SetTrackFreeze,
+    unfreeze_track: render_cmd.cmd.UnfreezeTrack,
+    flatten_track: render_cmd.cmd.FlattenTrack,
+    apply_bounce: render_cmd.cmd.ApplyBounce,
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -1392,6 +1400,7 @@ pub const Project = struct {
             .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
             .add_auto_points, .edit_auto_points, .remove_auto_points, .set_auto_shape, .add_loop_takes, .flatten_takes => out = try auto_takes.apply(p, gpa, cmd),
             .add_scene, .remove_scene, .set_scene, .duplicate_scene, .add_session_clip, .set_clip_slot, .set_clip_launch, .set_launch_quant, .capture_session => out = try session.apply(p, gpa, cmd),
+            .set_track_freeze, .unfreeze_track, .flatten_track, .apply_bounce => out = try render_cmd.apply(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points => out = try applyLinks(p, gpa, cmd),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
