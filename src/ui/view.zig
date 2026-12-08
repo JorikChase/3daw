@@ -40,6 +40,7 @@ pub const av = @import("areas_view.zig");
 pub const editors = @import("editors_ui.zig");
 /// D81 panel context menus (list / radial).
 pub const ctx_menu = @import("ctx_menu.zig");
+pub const help_ui = @import("help_ui.zig");
 /// R20 Edit + Mix (edit modes, clip gain line, clip list …) and R19 Patterns + Playlist.
 pub const edit_ui = @import("edit_ui.zig");
 pub const pattern_ui = @import("pattern_ui.zig");
@@ -262,6 +263,8 @@ pub const Target = union(enum) {
     // D81 context menu (ctx_menu.zig)
     ctx_item: u8,
     ctx_backdrop,
+    // "?" shortcuts overlay (help_ui.zig)
+    help_backdrop,
     // R19/R20 workspaces (pattern_ui.zig, edit_ui.zig, editors_ui mixer)
     step_cell: u32, // row << 8 | step
     pattern_row: u16,
@@ -767,6 +770,8 @@ pub const View = struct {
     ws: av.State,
     /// D81: the open context menu (style = the list/radial setting).
     ctx: ctx_menu.State = .{},
+    /// ⌘? shortcuts overlay (help_ui.zig)
+    help: help_ui.State = .{},
     /// D80: Shift+Space opened ⌘K; the space it also typed is dropped.
     pal_eat_space: bool = false,
     /// R20/A54 edit modes per track (view state per user) and the default for the others.
@@ -1275,6 +1280,10 @@ pub const View = struct {
         switch (ev) {
             .key => |e| {
                 v.pal_eat_space = false;
+                // ⌘? shortcuts overlay: Esc / ⌘? close it; any other key closes it and goes on
+                if (v.help.open) {
+                    if (help_ui.keyDown(v, e.key, e.mods)) return;
+                } else if (help_ui.isChord(e.key, e.mods)) return help_ui.open(v);
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
                 if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
@@ -1302,6 +1311,7 @@ pub const View = struct {
             .pointer_down => |e| {
                 v.right_down = e.button == .right;
                 v.pointer = .{ e.x, e.y };
+                if (v.help.open) return help_ui.close(v); // the click that closes it does nothing else
                 if (v.ctx.open) { // D81: the open menu takes the pointer
                     ctx_menu.pointerDown(v, e.x, e.y, e.button == .right);
                     return;
@@ -1862,6 +1872,7 @@ pub const View = struct {
         ctx_menu.emit(v, &e); // D81 panel context menu
         if (v.project) |pp| autoedit.emitPicker(v, &e, pp); // D31 parameter picker
         palette.emit(v, &e, L);
+        help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
@@ -2435,6 +2446,7 @@ pub const View = struct {
 
         try av.writeTree(v, w, &first, filter, L); // workspace tabs, areas, dividers, corners (D27)
         try ctx_menu.writeTree(v, w, &first, filter); // D81
+        try help_ui.writeTree(v, w, &first, filter);
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
         try autoedit.writeTree(v, w, &first, filter); // D31
         try takes.writeTree(v, w, &first, filter); // D69 take lanes

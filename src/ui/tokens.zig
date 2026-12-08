@@ -95,6 +95,8 @@ pub const Tokens = struct {
     palette_w: f32 = 640,
     palette_row: f32 = 28,
     presence_outline: f32 = 1.5,
+    /// motion.duration.fast (ms): the ⌘? overlay fade-in. 0 under D36 / A10 (instant).
+    motion_fast_ms: f32 = 0,
     clip_colors: [16]Rgba = .{
         parseHex("#ff6b6b"), parseHex("#ff9f43"), parseHex("#ffd23f"), parseHex("#c9e265"),
         parseHex("#6bd66b"), parseHex("#3dd9a5"), parseHex("#3cc8e6"), parseHex("#4c9bff"),
@@ -220,6 +222,9 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, theme: []const u8) !Toke
         if (J.num(o.get("palette.width"))) |v| t.palette_w = v;
         if (J.num(o.get("palette.row"))) |v| t.palette_row = v;
     }
+    if (J.obj(root.get("motion"))) |m| if (J.obj(m.get("duration"))) |d| {
+        if (J.num(d.get("fast"))) |v| t.motion_fast_ms = @max(0, v);
+    };
     if (J.obj(root.get("radius"))) |r| {
         if (J.num(r.get("sm"))) |v| t.radius_sm = v;
         if (J.num(r.get("md"))) |v| t.radius_md = v;

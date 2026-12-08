@@ -412,6 +412,7 @@ async function boot() {
     await restoreLast();
   }
   setInterval(() => autosave().catch((e) => console.warn('autosave:', e)), 3000);
+  import('./tour.js').then((t) => t.maybeStartTour()).catch((e) => console.warn('tour:', e));
   if (reportOn) setTimeout(async () => {
     let shot = 0;
     try { shot = await fetch('__shots/browser-' + browser + '.png', { method: 'PUT', body: await snapshot() }).then((r) => r.status); } catch (e) { errors.push('snapshot: ' + e.message); }
@@ -768,6 +769,9 @@ function installInput() {
   $('export').onclick = doExport;
   $('fileOpen').onchange = async (e) => { await ingest([...e.target.files].map((f) => ({ file: f, rel: f.name }))); e.target.value = ''; };
   $('dirOpen').onchange = async (e) => { await ingest([...e.target.files].map((f) => ({ file: f, rel: f.webkitRelativePath || f.name }))); e.target.value = ''; };
+  // "?" = the in-app shortcuts overlay (same as ⌘? / Ctrl+?: Shift + cmd + slash); Tour replays the tour
+  $('help').onclick = () => { ex.web_key(keyIndex.get('slash'), 1 | 8); canvas.focus(); };
+  $('tourBtn').onclick = () => import('./tour.js').then((t) => t.startTour());
   const info = $('info');
   info.title = str(ex.web_desktop_only(), ex.web_desktop_only_len());
   info.onclick = () => say(0, info.title);
