@@ -20,11 +20,13 @@ def has_signal(kind, v):
     """Readings off the silence floor (the display value, analysis_ui.zig displayValue)."""
     if not v.get("live"):
         return False
+    # Thresholds sit well clear of the floor: stopped, the tap carries silence plus decay tails
+    # (spectrum peaks near -97 dB measured); the test chord plays around -20 dB.
     if kind == "loudness":
-        return v.get("momentary", -200) > -70
+        return v.get("momentary", -200) > -50
     if kind == "spectrum":
-        return v.get("peak_db", -200) > -100
-    return abs(v.get("correlation", 0)) > 0.05 or abs(v.get("width", 0)) > 0.01
+        return v.get("peak_db", -200) > -60
+    return abs(v.get("correlation", 0)) > 0.2 or abs(v.get("width", 0)) > 0.05
 
 
 @case("analysis_devices", cap=150, tags=("devices", "audio"), order=50)
@@ -40,17 +42,31 @@ def analysis_devices(ctx):
     m.call("transport_loop", on=True, start=0, end=8 * Q)
     for kind, (t, dev) in devs.items():
         with ctx.step(kind, cap=25):
-            m.call("ui_click", id=f"arrangement.track.{t}.header")
-            node = H.wait_until(ctx.run, lambda: _display(ctx, dev)[0], f"{kind} display in the device panel", cap=4)
+            # select the track on the header's name strip: its centre sits on the gain slider
+            hx, hy, hw, hh = H.find(ctx.tree(), f"arrangement.track.{t}.header")["bounds"]
+            m.call("ui_click", x=hx + 30, y=hy + 10)
+            node = H.wait_until(ctx.run, lambda: _display(ctx, dev)[0], f"{kind} display in the device panel", cap=6)
             ctx.check(H.visible(node), f"{kind}: display visible")
+            # all tracks play together in earlier steps: let this meter's window (loudness
+            # momentary 400 ms) decay before judging the stopped state
+            try:
+                H.wait_until(ctx.run, lambda: not has_signal(kind, _display(ctx, dev)[1]), f"{kind} silent while stopped", cap=6)
+            except H.StepTimeout:
+                pass
             _, v = _display(ctx, dev)
             ctx.check(not has_signal(kind, v), f"{kind}: no signal readings while stopped", v)
             ctx.known_issue(v.get("live") is False, f"{kind}: 'no signal' hint while stopped", HINT_ISSUE, v)
             ctx.needs_audio()
             ctx.play(settle=0.4)
-            v = H.wait_until(ctx.run, lambda: (lambda v: v if has_signal(kind, v) else None)(_display(ctx, dev)[1]), f"{kind} shows signal", cap=5)
-            ctx.check(True, f"{kind}: signal while playing", v)
+            try:
+                v = H.wait_until(ctx.run, lambda: (lambda v: v if has_signal(kind, v) else None)(_display(ctx, dev)[1]), f"{kind} shows signal", cap=8)
+                ctx.check(True, f"{kind}: signal while playing", v)
+            except H.StepTimeout:
+                st = m.call("status_get")
+                ctx.check(False, f"{kind}: signal while playing", {"display": _display(ctx, dev)[1], "playing": st.get("playing"), "playhead": st.get("playhead"), "meters": st.get("meters")})
+                m.call("transport_stop")
+                continue
             C.small_shot(ctx, f"analysis-{kind}.png")
             m.call("transport_stop")
-            H.wait_until(ctx.run, lambda: not has_signal(kind, _display(ctx, dev)[1]), f"{kind} back to silence", cap=5)
+            H.wait_until(ctx.run, lambda: not has_signal(kind, _display(ctx, dev)[1]), f"{kind} back to silence", cap=8)
             ctx.check(True, f"{kind}: readings fall back to silence after stop")
