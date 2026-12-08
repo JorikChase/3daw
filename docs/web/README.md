@@ -1,7 +1,8 @@
 # 3DAW for the web (WebAssembly)
 
-Status: works locally in Chrome, 2026-12-08 (branch `claude/wasm-web`). Not deployed. The target host is
-`3daw.3die.fr`; nothing has been published and DNS is untouched.
+Status: live at https://3die.fr/3daw/ (deployed from origin/main by `scripts/deploy-web.sh`). Web parity
+pass 2026-12-08 (branch `claude/web-parity`): recording, Web MIDI, MIDI files, the requests that were
+stubbed, the Session view, autosave + Recent, browser checks. Verified in Chrome; loads and renders in Safari 26.
 
 ![Ableton set opened in the browser, playing, Reverb panel](shots/02-ableton-set.png)
 
@@ -40,6 +41,20 @@ browser WebGPU through the same pipeline as `src/ui/gpu.zig`, compiling `ui.wgsl
   - audio files: WAV directly; mp3/m4a/ogg/flac decoded by the browser to WAV first. Dropped files land on the track and at the time under the pointer.
 - **Save** (⌘S): downloads `<name>.3daw.zip`, which unzips to a desktop project folder (`project.json` + `media/`). Reopening that zip in the browser round-trips.
 - **Export WAV** (⌘⇧E): the offline renderer (the desktop's `render_offline`) writes a 24-bit stereo WAV download.
+- **Recording** (web parity): arm an audio track and the page connects the browser's audio input (getUserMedia, raw: no echo cancellation, noise suppression or AGC). Record writes takes into the project's `media/` in MemFs through the engine's own recorder, drained on the page's thread instead of a disk thread. Loop recording splits passes onto take lanes (D69/D75). **Monitor** in the bar mixes the input of armed audio tracks into the output (use headphones).
+  - Verified with a 440 Hz test source: the take `rec-0001-t1` exports at 439 Hz zero crossings; loop record makes a take lane; no ring drops or recorder errors.
+- **Web MIDI** (parity): arm a MIDI track (or click MIDI) and every input port feeds the engine's live MIDI ring, parsed like CoreMIDI (running status; SysEx and realtime skipped), with port names as per-track device filters. Recording on armed MIDI tracks makes clips; armed MIDI tracks monitor through their instrument. Verified: 4 notes recorded from injected bytes.
+- **MIDI files**: `.mid` import (open, drop) through `src/io/smf.zig`, like the desktop. Verified: a 2-note file became a track.
+- **Every request** the UI sends is handled like the desktop app. The desktop's own `src/app/eq_ctl.zig` (EQ v2 analyzer) and `src/app/autorec.zig` are compiled into the web build unchanged. Status gets live parameter values (rings), modulator values, gain reduction and reverb views, as `App.uiStatus` does.
+  - group track (⌘G), add return, EQ band solo;
+  - automation record (AUTO, touch, with gestures from built-in controls): a gain drag while playing wrote a 25-point Gain lane;
+  - context menus (D81): right-click on an empty arrangement shows Add audio/MIDI track, Fit song, Customize;
+  - the 3die orb launcher (D79): ring of results next to ⌘K at ≥ 1,130 pt wide (`shots/06-orb-launcher.png`);
+  - analysis meters (D79) and all 14 native device kinds in ⌘K, plus Look rows.
+- **Session view** (D75, parity): the `.session` requests run as on the desktop (`src/app/session_ctl.zig`, ported to the web entry). Launch / stop / scene / Stop All / Back to Arrangement go to the worklet engine, which starts them on the song-time grid (launch quantisation, sample-accurate). Capture writes launches into the arrangement; recording into a slot (armed track) trims the take to the quantisation lines, makes it the slot's clip (audio or MIDI) and launches it. Per-track session state reaches the UI through the meters.
+  - Verified in Chrome (Arrange + Session, Tab): 2 scenes added; a 330 Hz test input recorded into slot 1 became `rec-0001-t1` and launched on the next bar; master meter 0.354 while it played. The track's Stop button silenced it at the next line; scene launch, Stop All and Back to Arrangement worked; Capture wrote the scene launch into the arrangement at its song position (`shots/08-session-view.png`).
+- **Autosave and Recent** (parity): 3 s after a change, and on page hide, the project (project.json + media, the same files as Save) goes to IndexedDB. Media are written once. **Recent ▾** lists the projects kept in this browser (open, remove), and a reload reopens the last one (`?fresh` skips that). Verified: the demo restored after a reload with 4 tracks and 8 clips (`shots/07-restored.png`).
+- **Browser check at load**: shared memory / cross-origin isolation, wasm threads, wasm SIMD, AudioWorklet and WebGPU are tested before anything loads, with a message per browser (Safari, Firefox, others) naming what is missing and how to get it. WebGPU uploads fall back to copies if a browser refuses SharedArrayBuffer sources.
 - `?demo` builds a small Ableton set in the browser (synthesised drums, bass and pad) and opens it. Nothing is downloaded.
 - `window.tdaw.tree()` returns the R8 MCP tree, handy for tests in the browser console.
 
@@ -47,9 +62,8 @@ browser WebGPU through the same pipeline as `src/ui/gpu.zig`, compiling `ui.wgsl
 
 - VST3 / AU / CLAP plugins and the plugin sandbox (`src/plugins/web_stub.zig`: same types, no instances). Save as panel and docked editors also say so.
 - The MCP port (Claude control). The tree is available in the page as `window.tdaw.tree()`.
-- MIDI hardware (CoreMIDI). Web MIDI later.
-- CoreAudio devices and recording: no microphone input yet. Record says so.
 - Collaboration (Share/Join) and online sounds / previews in ⌘K.
+- Audio device choice: the browser's default output and input are used (pick them in the OS or browser).
 
 ## Build and serve
 
@@ -86,7 +100,12 @@ Also:
 
 Any third-party resource (none today) would need CORP/CORS headers. Size: `3daw.wasm` is 11.4 MB (ReleaseSafe), 3.2 MB gzipped. Enable gzip or brotli for `.wasm`.
 
-Browsers: Chrome/Edge 113+ (WebGPU). Safari 26+ should work but is untested. Firefox has WebGPU in recent versions, also untested.
+Browsers:
+- **Chrome / Edge 113+**: everything verified.
+- **Safari 26** (26.6.2, macOS 26): loads and renders with WebGPU (60 fps), the demo set opens, and the AudioWorklet instance starts on shared memory (`shots/05-safari-26.png`). Checked through `?report` (below), not by hand. Audio output, recording and Web MIDI there were not exercised: Safari needs a click to start audio, and it has no Web MIDI (the MIDI button says so).
+- **Firefox**: not installed on this machine, so not tried (installing it is a download). The load check tells Firefox users when WebGPU is off (on by default on Windows 141+; `dom.webgpu.enabled` elsewhere).
+
+`?report` (dev): the page PUTs a JSON status line and a screenshot to `scripts/web-serve.py --report FILE --shots DIR`. That way browsers without automation access (Safari, Firefox) can be checked: `open -a Safari "http://localhost:8090/?report&demo"`.
 
 ## Changes outside src/web (all gated, desktop unchanged)
 
@@ -121,18 +140,12 @@ Browsers: Chrome/Edge 113+ (WebGPU). Safari 26+ should work but is untested. Fir
 
 ## Remaining gaps (ranked)
 
-1. **Recording and live input**: getUserMedia into a worklet input ring. The engine's record path is in place; it needs the disk thread replaced by a main-thread drain into MemFs.
-2. **Persistence**: the project lives in memory, and a reload loses unsaved work (workspaces persist via localStorage). Next steps:
-   - OPFS-backed MemFs, or IndexedDB autosave;
-   - the File System Access API, for "save in place" in Chrome.
-3. **EQ analyzer and spectra**: `ui.EqProvider` is not wired (needs `app/eq_ctl.zig`'s engine taps), so the EQ shows its curve but no spectrum.
-4. **Collaboration**: the `collab-web` crate above, relay-only.
-5. **⌘K parity**: online sounds (Freesound/Openverse need CORS-friendly endpoints or a proxy), local sample library, plugin list (desktop only), MIDI import.
-6. **MIDI**: Web MIDI for hardware input; `.mid` import is not wired (`src/io/smf.zig` is ready).
-7. **Missing `.als` samples** in formats the importer cannot read (flac/mp3 inside a set) are reported missing. Decoding them in the browser before import would fix that.
-8. **Memory and size**:
-   - one 2 GB maximum shared memory;
-   - media stays in RAM (it does on the desktop too);
-   - ReleaseSmall + `wasm-opt` would shrink the 11 MB module.
-9. **Clipboard paste of files**, multi-window (D68 detached areas) and the `Cmd+W`/`Cmd+T` shortcuts, which browsers keep for themselves.
-10. **Safari and Firefox testing**; worklet underrun reporting on the status line.
+1. **Collaboration**: the `collab-web` crate above, relay-only. It needs the wasm Rust target download (not approved).
+2. **Safari by hand**: audio out, recording and the gesture-started worklet with a real click; Firefox on a machine that has it.
+3. **⌘K parity**: online sounds (Freesound/Openverse need CORS-friendly endpoints or a proxy) and the local sample library (the File System Access API could map a folder in Chrome).
+4. **Device choice and latency**: output/input device pickers (`setSinkId`, getUserMedia `deviceId`), and recording latency compensation (`AudioContext.outputLatency` + input latency are not subtracted from takes yet).
+5. **Persistence beyond IndexedDB**: "save in place" to a real folder (File System Access API, Chrome); storage quota warnings; IndexedDB has no OPFS-style streaming, so large media are copied whole.
+6. **Missing `.als` samples** in formats the importer cannot read (flac/mp3 inside a set) are reported missing. Decoding them in the browser first would fix that.
+7. **Shared app core**: the web entry mirrors `App` helpers (group/return, autorec glue, live values, param text) instead of sharing them. Moving those into a module both use would stop drift.
+8. **Memory and size**: one 2 GB maximum shared memory; media in RAM; ReleaseSmall + `wasm-opt` would shrink the module.
+9. **Shortcuts browsers keep** (⌘W, ⌘T, ⌘N), file paste, multi-window (D68 detached areas).

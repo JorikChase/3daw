@@ -15,13 +15,43 @@ function fatal(msg) {
   $('err').style.display = 'flex';
 }
 
-if (!self.crossOriginIsolated) {
-  fatal('<b>3DAW needs cross-origin isolation</b><br>The page must be served with<br><code>Cross-Origin-Opener-Policy: same-origin</code><br><code>Cross-Origin-Embedder-Policy: require-corp</code><br>(see docs/web/README.md; locally: <code>python3 scripts/web-serve.py</code>).');
-  throw new Error('not cross-origin isolated');
+// ------------------------------------------------------------------ browser check
+// What 3DAW needs, tested before anything loads, with a message per browser where it can't run.
+// Chrome/Edge 113+ have everything. Safari 26: WebGPU on by default. Firefox: WebGPU on by default
+// on Windows (141+); on macOS/Linux it may still need dom.webgpu.enabled in about:config.
+const ua = navigator.userAgent;
+const browser = /Firefox\//.test(ua) ? 'firefox' : /Edg\//.test(ua) ? 'edge' : /Chrome\//.test(ua) ? 'chrome' : /Safari\//.test(ua) ? 'safari' : 'other';
+function compat() {
+  const miss = [];
+  if (!self.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')
+    miss.push(['Cross-origin isolation (shared memory for wasm threads)', 'The server must send <code>Cross-Origin-Opener-Policy: same-origin</code> and <code>Cross-Origin-Embedder-Policy: require-corp</code> (docs/web/README.md; locally <code>python3 scripts/web-serve.py</code>).']);
+  try { new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }); } catch (_) { miss.push(['WebAssembly threads (shared memory)', 'Update the browser.']); }
+  // a one-function module using a v128 constant: wasm SIMD (the build uses simd128)
+  const simd = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 22, 1, 20, 0, 253, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11]);
+  if (!WebAssembly.validate(simd)) miss.push(['WebAssembly SIMD', 'Update the browser (Safari 16.4+, Firefox 89+, Chrome 91+).']);
+  if (typeof AudioWorkletNode === 'undefined') miss.push(['AudioWorklet', 'Needs a secure context (https or localhost) and a current browser.']);
+  if (!navigator.gpu) miss.push(['WebGPU', browser === 'firefox'
+    ? 'Firefox has WebGPU on by default on Windows (141+); on macOS and Linux turn on <code>dom.webgpu.enabled</code> in about:config, or use Chrome / Safari 26.'
+    : browser === 'safari' ? 'Safari 26 has WebGPU on by default (macOS 26 / iOS 26). On older Safari use Chrome.' : 'Use Chrome or Edge 113+, Safari 26+, or Firefox with WebGPU.']);
+  return miss;
 }
-if (!navigator.gpu) {
-  fatal('<b>3DAW needs WebGPU</b><br>Use a current Chrome, Edge or Safari 26+.');
-  throw new Error('no WebGPU');
+// dev: `?report` sends a status line (and a screenshot) to scripts/web-serve.py --report/--shots,
+// so other browsers can be checked without automation access.
+const reportOn = new URLSearchParams(location.search).has('report');
+const errors = [];
+self.addEventListener('error', (e) => errors.push(String(e.message || e)));
+self.addEventListener('unhandledrejection', (e) => errors.push('rejection: ' + String(e.reason?.message || e.reason)));
+function report(extra) {
+  if (!reportOn) return;
+  const body = JSON.stringify({ ua: navigator.userAgent, browser, isolated: self.crossOriginIsolated, gpu: !!navigator.gpu, errors, err: $('errmsg')?.innerText.slice(0, 400) || '', ...extra });
+  fetch('__report', { method: 'PUT', body }).catch(() => {});
+}
+const missing = compat();
+if (missing.length) report({ missing: missing.map((m) => m[0]) });
+if (missing.length) {
+  fatal('<b>3DAW can\'t run in this browser yet</b><br><br>' + missing.map(([what, how]) => '<b>' + what + '</b>: ' + how).join('<br><br>') +
+    '<br><br><span style="color:#8a8a90">Works in Chrome and Edge 113+ and Safari 26. The desktop app runs everything.</span>');
+  throw new Error('browser check: ' + missing.map((m) => m[0]).join(', '));
 }
 
 // ------------------------------------------------------------------ memory + strings
@@ -151,6 +181,24 @@ function envImports() {
 // Mirrors src/ui/gpu.zig: one pipeline, one instanced triangle-strip draw; R8 glyph atlas;
 // 256×N ramp texture; summary/spectrum/plot storage buffers (grown on demand).
 
+/** queue.writeBuffer / writeTexture from wasm memory; browsers that refuse a
+ *  SharedArrayBuffer-backed source get a copy (one-time detection). */
+let sabOk = true;
+function gpuWrite(q, buffer, off, ptr, len) {
+  if (sabOk) {
+    try { q.writeBuffer(buffer, off, memory.buffer, ptr, len); return; } catch (e) { sabOk = false; console.warn('WebGPU: copying uploads (no shared sources):', e.message); }
+  }
+  const c = new Uint8Array(len);
+  c.set(new Uint8Array(memory.buffer, ptr, len));
+  q.writeBuffer(buffer, off, c);
+}
+function gpuTex(q, dst, ptr, len, layout, size) {
+  try { if (sabOk) { q.writeTexture(dst, new Uint8Array(memory.buffer, ptr, len), layout, size); return; } } catch (e) { sabOk = false; }
+  const c = new Uint8Array(len);
+  c.set(new Uint8Array(memory.buffer, ptr, len));
+  q.writeTexture(dst, c, layout, size);
+}
+
 class Gpu {
   async init() {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -167,7 +215,7 @@ class Gpu {
     this.ubo = d.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const aw = ex.web_atlas_w(), ah = ex.web_atlas_h();
     this.atlas = d.createTexture({ size: [aw, ah], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-    d.queue.writeTexture({ texture: this.atlas }, new Uint8Array(memory.buffer, ex.web_atlas_ptr(), aw * ah), { bytesPerRow: aw, rowsPerImage: ah }, [aw, ah]);
+    gpuTex(d.queue, { texture: this.atlas }, ex.web_atlas_ptr(), aw * ah, { bytesPerRow: aw, rowsPerImage: ah }, [aw, ah]);
     this.uploadRamps();
     this.sampler = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
     const st = (binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } });
@@ -202,7 +250,7 @@ class Gpu {
       this.rampRows = rows;
       this.bind = null;
     }
-    this.device.queue.writeTexture({ texture: this.ramp }, new Uint8Array(memory.buffer, ex.web_ramps_ptr(), 256 * rows * 4), { bytesPerRow: 256 * 4, rowsPerImage: rows }, [256, rows]);
+    gpuTex(this.device.queue, { texture: this.ramp }, ex.web_ramps_ptr(), 256 * rows * 4, { bytesPerRow: 256 * 4, rowsPerImage: rows }, [256, rows]);
   }
   storage(words) { return this.device.createBuffer({ size: words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }); }
   /** Grows the summary / spectrum / plot buffers (copying old contents) and rebinds. */
@@ -248,8 +296,8 @@ class Gpu {
     const q = this.device.queue;
     for (let i = 0; i < n; i++) {
       const [sat, sptr, slen, pat, pptr, plen] = v.subarray(i * 6, i * 6 + 6);
-      if (slen) q.writeBuffer(this.summ, sat * 4, memory.buffer, sptr, slen * 4);
-      if (plen) q.writeBuffer(this.spec, pat * 4, memory.buffer, pptr, plen * 4);
+      if (slen) gpuWrite(q, this.summ, sat * 4, sptr, slen * 4);
+      if (plen) gpuWrite(q, this.spec, pat * 4, pptr, plen * 4);
     }
     ex.web_uploads_done();
   }
@@ -262,10 +310,10 @@ class Gpu {
     n = Math.min(n, this.ibufCap);
     const plotLen = ex.web_plot_len();
     if (plotLen > this.plotCap) this.ensure(0, 0, plotLen);
-    if (plotLen) q.writeBuffer(this.plot, 0, memory.buffer, ex.web_plot_ptr(), plotLen * 4);
+    if (plotLen) gpuWrite(q, this.plot, 0, ex.web_plot_ptr(), plotLen * 4);
     const rr = new Float32Array(memory.buffer, ex.web_ramp_rows_ptr(), 2);
     q.writeBuffer(this.ubo, 0, new Float32Array([w, h, rr[0], rr[1], 0, 0, 1, 0]));
-    if (n) q.writeBuffer(this.ibuf, 0, memory.buffer, ex.web_instances(), n * this.isize);
+    if (n) gpuWrite(q, this.ibuf, 0, ex.web_instances(), n * this.isize);
     const c = new Float32Array(memory.buffer, ex.web_clear_ptr(), 4);
     const enc = d.createCommandEncoder();
     const view = target || this.ctx.getCurrentTexture().createView();
@@ -334,6 +382,11 @@ async function boot() {
     /** Dev only: PUT the frame to the local server's --shots folder (scripts/web-serve.py). */
     shot: async (name) => { const b = await snapshot(); const r = await fetch('__shots/' + name, { method: 'PUT', body: b }); return r.status; },
     keyNames: () => str(ex.web_key_names(), ex.web_key_names_len()).split(','),
+    autosave: () => autosave(), listProjects: () => listProjects(), restore: (id) => restore(id),
+    /** Tests: a test tone as the audio input (instead of the microphone). */
+    testInput: (freq = 440) => { const o = audio.ac.createOscillator(); o.frequency.value = freq; const g = audio.ac.createGain(); g.gain.value = 0.5; o.connect(g); o.start(); return connectInput(g); },
+    /** Tests: MIDI bytes as if from input port 0 ("Test Keys"). */
+    midiIn: (bytes, port = 0) => { withStr('Test Keys', (p, n) => ex.web_midi_port(port, p, n)); withBytes(new Uint8Array(bytes), (p, n) => ex.web_midi_in(port, p, n)); },
   };
 
   const ac = new AudioContext({ latencyHint: 'interactive' });
@@ -351,10 +404,148 @@ async function boot() {
   installInput();
   startAudio(ac, module).catch((e) => console.error('audio:', e));
   requestAnimationFrame(frame);
-  if (new URLSearchParams(location.search).has('demo')) {
+  const q = new URLSearchParams(location.search);
+  if (q.has('demo')) {
     const { demoFiles } = await import('./demo.js');
     await ingest(await demoFiles());
+  } else if (!q.has('fresh')) {
+    await restoreLast();
   }
+  setInterval(() => autosave().catch((e) => console.warn('autosave:', e)), 3000);
+  if (reportOn) setTimeout(async () => {
+    let shot = 0;
+    try { shot = await fetch('__shots/browser-' + browser + '.png', { method: 'PUT', body: await snapshot() }).then((r) => r.status); } catch (e) { errors.push('snapshot: ' + e.message); }
+    report({ loaded: true, frames, audio: audio ? { state: audio.ac.state, rate: audio.ac.sampleRate, worklet: !!audio.ready, cycles: audio.cycles || 0 } : null, shot, sab: sabOk, tracks: JSON.parse(str(ex.web_tree(), ex.web_tree_len())).nodes.filter((n) => n.role === 'track').length });
+  }, 6000);
+  window.addEventListener('pagehide', () => { autosave().catch(() => {}); });
+}
+
+// ------------------------------------------------------------------ persistence (IndexedDB)
+// Every project is autosaved (3 s after a change) into IndexedDB: its project.json and media,
+// media written once (they never change under the same name). "Recent" lists them; a reload
+// reopens the last one. Same files as Save, so a restored project is the saved project.
+
+let db = null;
+let current = null; // { id, folder }
+function idb() {
+  if (db) return Promise.resolve(db);
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('3daw', 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('projects', { keyPath: 'id' });
+      r.result.createObjectStore('files');
+    };
+    r.onsuccess = () => { db = r.result; res(db); };
+    r.onerror = () => rej(r.error);
+  });
+}
+function tx(stores, mode, f) {
+  return idb().then((d) => new Promise((res, rej) => {
+    const t = d.transaction(stores, mode);
+    const out = f(t);
+    t.oncomplete = () => res(out instanceof IDBRequest ? out.result : out);
+    t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error);
+  }));
+}
+const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+
+function folderNow() { return str(ex.web_folder(), ex.web_folder_len()); }
+function displayName(folder) { return folder.split('/').pop().replace(/\.3daw$/, ''); }
+
+let saving = false;
+async function autosave() {
+  if (!ready || saving) return;
+  const folder = folderNow();
+  if (!current || current.folder !== folder) current = { id: crypto.randomUUID(), folder };
+  if (!ex.web_autosave()) return;
+  saving = true;
+  try {
+    const list = str(ex.web_autosave_files(), ex.web_autosave_files_len()).split('\n').filter(Boolean).map((l) => l.split('\t'));
+    const base = folder.replace(/^\//, '');
+    const rec = (await tx(['projects'], 'readonly', (t) => t.objectStore('projects').get(current.id))) || { id: current.id, files: {} };
+    const files = {};
+    const writes = [];
+    for (const [path, size] of list) {
+      const rel = path.slice(base.length + 1);
+      files[rel] = Number(size);
+      const media = rel.startsWith('media/');
+      if (media && rec.files[rel] === Number(size)) continue; // already stored
+      const n = Number(size);
+      const p = withStr(path, (pp, pn) => ex.web_fs_get(pp, pn));
+      const bytes = new Uint8Array(n);
+      if (p) bytes.set(new Uint8Array(memory.buffer, p, n));
+      writes.push([current.id + '/' + rel, bytes]);
+    }
+    await tx(['projects', 'files'], 'readwrite', (t) => {
+      const fs = t.objectStore('files');
+      for (const [k, v] of writes) fs.put(v, k);
+      for (const rel of Object.keys(rec.files)) if (!(rel in files)) fs.delete(current.id + '/' + rel);
+      t.objectStore('projects').put({ id: current.id, name: displayName(folder), folder, updated: Date.now(), files });
+    });
+    localStorage.setItem('3daw:last', current.id);
+  } finally { saving = false; }
+}
+
+async function listProjects() {
+  const all = await tx(['projects'], 'readonly', (t) => t.objectStore('projects').getAll());
+  return (all || []).sort((a, b) => b.updated - a.updated);
+}
+
+async function restore(id) {
+  const rec = await tx(['projects'], 'readonly', (t) => t.objectStore('projects').get(id));
+  if (!rec) return false;
+  const folder = 'restored/' + id.slice(0, 8) + '/' + rec.folder.split('/').pop();
+  const store = (await idb()).transaction(['files'], 'readonly').objectStore('files');
+  const entries = await Promise.all(Object.keys(rec.files).map(async (rel) => [rel, await reqP(store.get(id + '/' + rel))]));
+  for (const [rel, bytes] of entries) if (bytes) withStr(folder + '/' + rel, (pp, pn) => withBytes(bytes, (dp, dn) => ex.web_fs_put(pp, pn, dp, dn)));
+  if (!withStr(folder, (p, n) => ex.web_open(p, n))) return false;
+  current = { id, folder: folderNow() };
+  localStorage.setItem('3daw:last', id);
+  say(0, 'Restored ' + rec.name + ' (autosaved ' + new Date(rec.updated).toLocaleString() + ')');
+  return true;
+}
+
+async function restoreLast() {
+  const id = localStorage.getItem('3daw:last');
+  if (!id) return;
+  try { await restore(id); } catch (e) { console.warn('restore:', e); }
+}
+
+async function removeProject(id) {
+  const rec = await tx(['projects'], 'readonly', (t) => t.objectStore('projects').get(id));
+  await tx(['projects', 'files'], 'readwrite', (t) => {
+    for (const rel of Object.keys(rec?.files || {})) t.objectStore('files').delete(id + '/' + rel);
+    t.objectStore('projects').delete(id);
+  });
+  if (localStorage.getItem('3daw:last') === id) localStorage.removeItem('3daw:last');
+}
+
+async function showRecent() {
+  const el = $('recent');
+  if (el.style.display === 'block') { el.style.display = 'none'; return; }
+  const list = await listProjects();
+  el.innerHTML = '';
+  if (!list.length) el.innerHTML = '<div class="empty">No projects yet: they are kept here automatically as you work.</div>';
+  for (const p of list) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = p.name + (current?.id === p.id ? '  (open)' : '');
+    const when = document.createElement('span');
+    when.className = 'dim';
+    when.textContent = new Date(p.updated).toLocaleString();
+    const x = document.createElement('span');
+    x.className = 'x';
+    x.textContent = '×';
+    x.title = 'Remove from this browser';
+    x.onclick = async (e) => { e.stopPropagation(); await removeProject(p.id); el.style.display = 'none'; showRecent(); };
+    row.onclick = async () => { el.style.display = 'none'; await autosave().catch(() => {}); await restore(p.id); };
+    row.append(name, when, x);
+    el.append(row);
+  }
+  el.style.display = 'block';
 }
 
 function measure() {
@@ -371,7 +562,9 @@ function measure() {
 const cursors = ['default', 'ew-resize', 'ns-resize', 'pointer', 'grab', 'grabbing'];
 let lastCursor = -1;
 
+let frames = 0;
 function frame() {
+  frames++;
   if (measure()) ex.web_resize(size.w, size.h, size.s);
   const n = ex.web_frame();
   gpu.uploads();
@@ -387,6 +580,8 @@ function outputs() {
   if (ex.web_download_len()) takeDownload();
   const act = ex.web_take_page_action();
   if (act === 1) $('fileOpen').click(); else if (act === 2) $('dirOpen').click();
+  if (act === 3 || ex.web_wants_input()) connectInput();
+  if (ex.web_wants_midi()) connectMidi();
   const cl = ex.web_clipboard_len();
   if (cl) { const t = str(ex.web_clipboard_ptr(), cl); ex.web_clipboard_done(); navigator.clipboard?.writeText(t).catch(() => {}); }
 }
@@ -413,10 +608,11 @@ async function startAudio(ac, module) {
   await ac.audioWorklet.addModule('worklet.js');
   const block = ex.web_thread_alloc();
   const node = new AudioWorkletNode(ac, 'tdaw', {
-    numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
-    processorOptions: { module, memory, block, out0: ex.web_audio_out(0), out1: ex.web_audio_out(1) },
+    numberOfOutputs: 1, outputChannelCount: [2],
+    numberOfInputs: 1, channelCount: 2, channelCountMode: 'explicit',
+    processorOptions: { module, memory, block, out0: ex.web_audio_out(0), out1: ex.web_audio_out(1), in0: ex.web_audio_in(0), in1: ex.web_audio_in(1) },
   });
-  node.port.onmessage = (e) => { if (e.data?.error) { console.error('3DAW audio:', e.data.error); say(2, 'Audio: ' + e.data.error); } if (e.data?.cycles) audio.cycles = e.data.cycles; };
+  node.port.onmessage = (e) => { if (e.data?.error) { console.error('3DAW audio:', e.data.error); say(2, 'Audio: ' + e.data.error); } if (e.data?.cycles) audio.cycles = e.data.cycles; if (e.data?.ready) audio.ready = true; };
   node.connect(ac.destination);
   audio = { ac, node };
   const btn = $('audio');
@@ -424,12 +620,69 @@ async function startAudio(ac, module) {
   ac.onstatechange = sync;
   sync();
   btn.onclick = () => (ac.state === 'running' ? ac.suspend() : ac.resume());
+  const mon = $('monitor');
+  mon.onclick = () => { const on = !mon.classList.contains('on'); mon.classList.toggle('on', on); mon.textContent = on ? 'Monitor on' : 'Monitor off'; ex.web_set_monitor(on ? 1 : 0); };
+  $('midi').onclick = () => connectMidi(true);
+  // the recorder's disk work and take polling also run while the tab is hidden (rAF stops)
+  setInterval(() => { if (document.hidden) ex.web_tick(); }, 100);
   const resume = () => { if (ac.state !== 'running') ac.resume(); };
   canvas.addEventListener('pointerdown', resume, { once: true });
   window.addEventListener('keydown', resume, { once: true });
 }
 
 function say(sev, text) { withStr(text, (p, n) => ex.web_say(sev, p, n)); }
+
+// ------------------------------------------------------------------ live input (recording)
+// Connected when a track is armed (or Record is pressed): the browser asks for the microphone
+// once. Raw signal: no echo cancellation, noise suppression or auto gain.
+let input = null;
+async function connectInput(source) {
+  if (!audio || (input && !source)) return;
+  if (input === 'pending') return;
+  try {
+    let node = source;
+    if (!node) {
+      input = 'pending';
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 } });
+      node = audio.ac.createMediaStreamSource(stream);
+      const t = stream.getAudioTracks()[0];
+      say(0, 'Input: ' + (t?.label || 'microphone') + ' (armed audio tracks record it)');
+    }
+    if (input && input.disconnect) input.disconnect();
+    node.connect(audio.node);
+    input = node;
+  } catch (e) {
+    input = null;
+    say(2, 'No audio input: ' + (e.message || e) + ' (allow the microphone for this site to record)');
+  }
+}
+
+// ------------------------------------------------------------------ Web MIDI
+let midi = null;
+async function connectMidi(user) {
+  if (midi) { if (user) say(0, 'MIDI inputs: ' + ([...midi.inputs.values()].map((i) => i.name).join(', ') || 'none')); return; }
+  if (!navigator.requestMIDIAccess) { if (user) say(1, 'This browser has no Web MIDI (Chrome, Edge and Firefox do; Safari does not)'); midi = 'none'; return; }
+  midi = 'pending';
+  try {
+    const access = await navigator.requestMIDIAccess({ sysex: false });
+    const ports = [];
+    const wire = () => {
+      for (const inp of access.inputs.values()) {
+        let i = ports.indexOf(inp.id);
+        if (i < 0) { if (ports.length >= 16) continue; ports.push(inp.id); i = ports.length - 1; }
+        withStr(inp.name || ('MIDI ' + (i + 1)), (p, n) => ex.web_midi_port(i, p, n));
+        inp.onmidimessage = (ev) => withBytes(ev.data, (p, n) => ex.web_midi_in(i, p, n));
+      }
+    };
+    wire();
+    access.onstatechange = wire;
+    midi = access;
+    say(0, 'MIDI inputs: ' + ([...access.inputs.values()].map((i) => i.name).join(', ') || 'none connected'));
+  } catch (e) {
+    midi = null;
+    say(2, 'Web MIDI not available: ' + (e.message || e));
+  }
+}
 
 // ------------------------------------------------------------------ input
 
@@ -508,6 +761,8 @@ function installInput() {
   });
 
   $('open').onclick = () => $('fileOpen').click();
+  $('recentBtn').onclick = showRecent;
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#recent') && e.target.id !== 'recentBtn') $('recent').style.display = 'none'; });
   $('openDir').onclick = () => $('dirOpen').click();
   $('save').onclick = doSave;
   $('export').onclick = doExport;
@@ -584,4 +839,4 @@ function encodeWav(buf) {
 function doSave() { if (ready && ex.web_save()) takeDownload(); }
 function doExport() { if (ready && ex.web_export_wav()) takeDownload(); }
 
-boot().catch((e) => { console.error(e); fatal('3DAW failed to start: ' + String(e.message || e).replace(/</g, '&lt;')); });
+boot().catch((e) => { console.error(e); errors.push(String(e.message || e)); setTimeout(() => report({ loaded: false }), 100); fatal('3DAW failed to start: ' + String(e.message || e).replace(/</g, '&lt;')); });

@@ -4,6 +4,7 @@ cross-origin isolation (COOP + COEP) for SharedArrayBuffer / wasm threads, and t
 
     zig build web && python3 scripts/web-serve.py [port]     # http://localhost:8090
     … --shots docs/web/shots    # dev only: accept PUT /__shots/<name>.png (README screenshots)
+    … --report /tmp/report.jsonl  # dev only: pages opened with ?report append a status line
 """
 import http.server, os, sys
 
@@ -25,6 +26,13 @@ class H(http.server.SimpleHTTPRequestHandler):
     def do_PUT(self):
         shots = SHOTS
         name = os.path.basename(self.path)
+        if self.path.startswith("/__report") and REPORT:
+            n = int(self.headers.get("Content-Length", "0"))
+            with open(REPORT, "ab") as f:
+                f.write(self.rfile.read(n) + b"\n")
+            self.send_response(201)
+            self.end_headers()
+            return
         if not shots or not self.path.startswith("/__shots/") or not name.endswith(".png"):
             self.send_error(403)
             return
@@ -40,6 +48,8 @@ class H(http.server.SimpleHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 SHOTS = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv else None
+# dev only: pages opened with ?report PUT a JSON status line here (browser checks without automation)
+REPORT = sys.argv[sys.argv.index("--report") + 1] if "--report" in sys.argv else None
 
 if __name__ == "__main__":
     port = int(next((a for a in sys.argv[1:] if a.isdigit()), "8090"))
