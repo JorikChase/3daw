@@ -1,0 +1,189 @@
+{
+  "$preset": {
+    "id": "fl-style",
+    "name": "Pattern Studio (FL-style)",
+    "status": "PROPOSAL (R19, 2026-12-07). Not loaded by the app. Name, floating areas, pattern model and theme transform are open questions in docs/research/R19-fl-studio.md §9.",
+    "decisions": ["D6", "D27", "D53", "D57", "D60", "D64", "D66"],
+    "basis": "FL Studio 2024-2026.2 window topology and workflow from Image-Line's public manual (see R19 §2). Topology and workflow only: no FL artwork, icons, fonts or trademarks in the UI (D6/D60).",
+    "format_note": "JSON so it sits beside design/tokens.json (D23) and the R14 §5.2 theme format; could become ZON with the D53 panel loader. 'measured: false' marks every value that is our estimate and must be replaced by a black-box measurement of a running FL (R19 §3.4)."
+  },
+
+  "workspace": {
+    "unit": "fractions of the window below the top bar unless 'px'",
+    "topbar": {
+      "editor": "control_bar",
+      "mode": "fl",
+      "height.px": 64,
+      "measured": false,
+      "rows": [
+        ["main_menu", "hint_line"],
+        ["transport", "tempo_lcd", "pattern_mode_switch", "pattern_selector", "time_lcd", "shortcut_icons", "cpu_meter", "workspace_tabs"]
+      ],
+      "notes": "hint_line = status text of the hovered UI node (labels already exist for the MCP tree, D13). pattern_mode_switch = PAT/SONG (needs a 'pattern_mode' transport flag)."
+    },
+    "split": {
+      "dir": "row",
+      "children": [
+        { "id": "browser",  "editor": "browser", "size": 0.17, "min.px": 180, "measured": false,
+          "options": { "tabs": ["all", "current_project", "plugins", "online_sounds", "starred"] } },
+        { "id": "playlist", "editor": "arrangement", "size": "grow",
+          "options": { "lanes": "free", "clip_kinds": ["pattern", "audio", "automation"], "tool_keys": "fl", "header_side": "left", "picker_panel": false } }
+      ]
+    },
+    "floating": [
+      { "id": "channel_rack", "editor": "channel_rack", "requires": "new editor + floating areas (R19 §2.4)",
+        "rect": { "x": 0.20, "y": 0.04, "w.px": 640, "h.px": 360 }, "visible": true, "measured": false,
+        "options": { "steps": 16, "show_insert_box": true, "graph_editor": false, "filter_group": "all" } },
+      { "id": "mixer", "editor": "mixer", "requires": "floating areas; insert-grid mixer mode (R19 §6.3)",
+        "rect": { "x": 0.0, "y": 0.55, "w": 1.0, "h": 0.45 }, "visible": false, "measured": false,
+        "options": { "mode": "inserts", "inspector_side": "right", "fx_slots": 10, "docks": ["left", "middle", "right"], "strip_width": "compact" } },
+      { "id": "piano_roll", "editor": "piano", "requires": "floating areas",
+        "rect": { "x": 0.12, "y": 0.10, "w": 0.75, "h": 0.60 }, "visible": false, "measured": false,
+        "opens_on": ["channel_rack.double_click_steps", "playlist.double_click_pattern_clip"],
+        "options": { "ghosts": "pattern_channels", "event_lane": "velocity", "tool_keys": "fl", "note_color": "group" } },
+      { "id": "plugin", "editor": "plugin_editor", "multiple": true, "rect": "plugin_size", "visible": false,
+        "notes": "D54: docked when in-process, floating window when sandboxed; in this preset every editor opens floating." }
+    ],
+    "fallback_tiled": {
+      "notes": "Until floating areas exist (D27 extension), the same preset as a pure split tree.",
+      "split": { "dir": "row", "children": [
+        { "id": "browser", "editor": "browser", "size": 0.17 },
+        { "dir": "column", "size": "grow", "children": [
+          { "id": "playlist", "editor": "arrangement", "size": 0.55 },
+          { "dir": "row", "size": 0.45, "children": [
+            { "id": "channel_rack", "editor": "channel_rack", "size": 0.40 },
+            { "id": "bottom", "editor": "piano", "size": 0.60, "switch": ["piano", "mixer", "devices"] }
+          ]}
+        ]}
+      ]}
+    },
+    "layouts": {
+      "realign": "reset this workspace to the preset (FL: View > Arrange windows > Realign, Ctrl+Shift+H)",
+      "custom": "per-user saved layouts; user-local view state, never in the shared project (SPEC §5.0, D14)"
+    }
+  },
+
+  "keymap": {
+    "extends": "3daw.default",
+    "scope_note": "Active only in this workspace. ⌘K (D32/D50) and MCP stay identical in every preset.",
+    "global": {
+      "F5": "area.toggle playlist", "F6": "area.toggle channel_rack", "F7": "area.toggle piano_roll",
+      "F8": "palette.open scope=devices", "Shift+F8": "palette.open scope=devices view=database",
+      "Alt+F8": "area.toggle browser", "F9": "area.toggle mixer", "F10": "prefs.open page=midi",
+      "F12": "area.close_floating all", "Ctrl+F12": "area.close_floating unfocused", "Alt+F12": "plugin.close_all_editors",
+      "Ctrl+Shift+H": "workspace.reset", "Tab": "area.focus_next", "Esc": "area.close_floating focused",
+      "Enter": "area.maximize_toggle playlist", "Space": "transport.play_toggle", "R": "transport.record_toggle",
+      "L": "transport.pattern_mode_toggle", "F4": "pattern.next_empty", "F2": "item.rename"
+    },
+    "arrangement": {
+      "P": "tool.draw", "B": "tool.paint", "D": "tool.delete", "T": "tool.mute", "S": "tool.slip", "C": "tool.slice",
+      "E": "tool.select", "Z": "tool.zoom", "Y": "tool.play", "Ctrl+B": "clip.duplicate", "Ctrl+P": "view.performance_toggle",
+      "Alt+P": "panel.clip_picker", "Alt+T": "marker.add", "Backspace": "snap.toggle"
+    },
+    "piano": {
+      "P": "tool.draw", "B": "tool.paint", "N": "tool.paint_drum", "D": "tool.delete", "T": "tool.mute", "C": "tool.slice",
+      "E": "tool.select", "Z": "tool.zoom", "Y": "tool.play", "I": "tool.interpolate",
+      "Alt+V": "piano.ghosts_toggle", "Ctrl+Alt+V": "piano.ghosts_editable_toggle", "Shift+F": "piano.event_lane_next",
+      "Ctrl+L": "notes.legato", "Ctrl+Q": "notes.quantize_quick", "Alt+Q": "notes.quantize"
+    },
+    "channel_rack": {
+      "1..0": "channel.mute n", "Ctrl+1..0": "channel.solo n", "Alt+M": "rack.insert_boxes_toggle", "Ctrl+K": "rack.graph_editor_toggle",
+      "Ctrl+L": "channel.route_to_free_insert", "Alt+C": "channel.clone", "Alt+Del": "channel.delete", "Alt+G": "channel.group"
+    },
+    "missing_commands": ["transport.pattern_mode_toggle", "pattern.next_empty", "view.performance_toggle", "panel.clip_picker",
+      "marker.add (with actions)", "channel.route_to_free_insert", "rack.*", "area.toggle/close_floating (floating areas)"]
+  },
+
+  "theme": {
+    "$theme": { "name": "Pattern Studio Slate", "extends": "base:studio-dark", "version": 1, "variants": ["dark"],
+      "note": "R14 §5.2 format. FL themes are transforms of one base palette plus a few role colours; we mirror that with 'transform' + role tokens. Every hex is an ESTIMATE of the character described in R19 §3.3 (measured: false), not sampled from FL." },
+    "measured": false,
+    "transform": {
+      "proposal": "New theme key (R19 §9 Q4): hue/sat/light/contrast/text applied at load time to every non-data colour (surfaces, lines, text), like FL's global theme sliders. Data colours (clip, note, meter, wave) are left alone.",
+      "hue": 0, "saturation": 0, "lightness": 0, "contrast": 0, "text": 0
+    },
+    "color": {
+      "bg.app":            { "value": "#2e353b", "use": "Workspace behind floating areas (FL: desktop)" },
+      "surface.inset":     { "value": "#252b30", "use": "Playlist / piano-roll grid wells" },
+      "surface.panel":     { "value": "#3a4248", "use": "Window bodies: channel rack, mixer, browser" },
+      "surface.raised":    { "value": "#465058", "use": "Track headers, strip bodies, channel buttons" },
+      "surface.hover":     { "value": "#515b63", "use": "Hovered row (D57 keeps hover states even though FL 2024 tool buttons dropped them)" },
+      "area.header":       { "value": "#343c42", "use": "Window/area title strip with the window-menu glyph" },
+      "area.header.active":{ "value": "#404950", "use": "Focused floating area title" },
+      "line.divider":      { "value": "#1d2226", "use": "Area and window edges" },
+      "line.grid":         { "value": "#30373d", "use": "Beat lines (FL: View > Grid color per editor)" },
+      "line.grid.bar":     { "value": "#40484f", "use": "Bar lines" },
+      "text.primary":      { "value": "#d9dee2", "use": "Labels" },
+      "text.secondary":    { "value": "#9aa4ab", "use": "Secondary labels, units" },
+      "text.dim":          { "value": "#66717a", "use": "Disabled" },
+      "accent":            { "value": "#9ccc4a", "use": "FL role Selection: selected tracks, strips, selected fader (manual: fader turns green when selected)" },
+      "accent.soft":       { "value": "#3d4a32", "use": "Selected region fill" },
+      "selection.inactive":{ "value": "#3a4237", "use": "Selection in an unfocused area" },
+      "highlight":         { "value": "#f0a742", "use": "FL role Highlight: active toolbar buttons, tool icons, LCD digits" },
+      "led.on":            { "value": "#8fd14f", "use": "FL role Mute: LED lit = channel/track playing" },
+      "led.off":           { "value": "#2a3035", "use": "LED dark = muted" },
+      "led.option":        { "value": "#f0a742", "use": "FL role Option: option LEDs" },
+      "step.odd":          { "value": "#4a535b", "use": "FL role Steps odd: groups 1 and 3 of four steps" },
+      "step.even":         { "value": "#5a4a52", "use": "FL role Steps even: groups 2 and 4 (reddish grey)" },
+      "step.on":           { "value": "#e3e7ea", "use": "Lit step" },
+      "lcd.bg":            { "value": "#1b2024", "use": "Tempo/time readouts" },
+      "lcd.fg":            { "value": "#f0a742", "use": "LCD digits" },
+      "state.record":      { "value": "#e5484d", "use": "Arm (mixer arm turns red/orange when armed)" },
+      "state.missing":     { "value": "#d8453f", "use": "Channel button of a missing sample/plug-in (manual: turns red)" },
+      "state.locked":      { "value": "#f0a742", "use": "Channel locked to a controller (manual: orange)" },
+      "pdc.auto":          { "value": "#f0a742", "use": "Automatic delay compensation" },
+      "pdc.manual":        { "value": "#5aa2e6", "use": "Manual delay compensation" },
+      "automation":        { "value": "#e07ab4", "use": "Event/automation data (manual: event data defaults to pink)" }
+    },
+    "noteGroups": {
+      "use": "FL's 16 note colour groups (piano-roll colours, pattern-clip colours); mid saturation, like FL's 'lock to safe colours'. Our 16 clipColors stay for the Live preset.",
+      "values": ["#76c35a", "#5ab2c3", "#5a7ec3", "#8a6ac9", "#c36ab5", "#c35a6e", "#c3825a", "#c3b05a",
+                 "#9cc35a", "#5ac38e", "#4f97b8", "#6f74c9", "#b57ac9", "#c9707f", "#a8916a", "#8d989f"],
+      "measured": false
+    },
+    "meter": { "stops": [ {"db": -60, "color": "#3c8f4d"}, {"db": -24, "color": "#6fcf5a"}, {"db": -12, "color": "#c9d94a"},
+                          {"db": -6, "color": "#f0c040"}, {"db": -3, "color": "#f08a3a"}, {"db": 0, "color": "#e5484d"} ],
+               "note": "Six bands like FL's Meter0..5 role; values ESTIMATE." },
+    "waveform": { "presets": { "fl-style": { "label": "Pattern Studio", "stops": [0, 0.15, 0.30, 0.48, 0.88, 1.0],
+                  "colors": ["#e5484d", "#f08a3a", "#f0d040", "#6fcf5a", "#4fb0e0", "#9a7ae6"] } },
+                  "note": "Six-stop frequency ramp like FL's Waves role (stop positions from community theme files); D28/D49 ramp. Colours ESTIMATE." },
+    "type": { "ui": "Inter", "ui.size": 11, "value": "JetBrains Mono", "lcd": { "family": "JetBrains Mono", "size": 15, "weight": 500 },
+              "note": "FL uses the OS UI font (Segoe UI on Windows, UNVERIFIED); we keep Inter 11 px (D35) and only restyle readouts." },
+    "density": { "default": "compact", "note": "FL is denser than Live: rack rows ~22 px, steps ~18×22 px, strips ~44 px wide (ESTIMATES)" },
+    "size": {
+      "rack.row.height": 22, "rack.step.w": 18, "rack.step.gap": 2, "rack.step.group.gap": 4, "rack.name.w": 110,
+      "mixer.strip.w": 44, "mixer.strip.w.wide": 64, "mixer.slots.w": 220, "playlist.header.w": 140, "playlist.track.h": 40,
+      "measured": false
+    },
+    "shape": {
+      "panel":   { "corner": "round", "size": 3 },
+      "control": { "corner": "round", "size": 2 },
+      "step":    { "corner": "round", "size": 2 },
+      "area.header": { "shape": "rect" }
+    },
+    "control": {
+      "knob": { "style": "dial", "indicator": "line", "arc": true, "size": 18 },
+      "fader": { "style": "cap", "track": "slot" },
+      "meter": { "style": "bar" },
+      "led": { "shape": "circle", "size": 8 },
+      "step": { "style": "fill", "groups": 4 },
+      "lcd": { "style": "digits" },
+      "behaviour_note": "Interaction stays 3DAW's (A4, D57): vertical drag, double-click to type, Alt/middle click resets, Ctrl-drag fine (FL's own conventions coincide)."
+    }
+  },
+
+  "model_requirements": {
+    "note": "What the preset needs from core/ beyond today (R19 §4.4–§5). None of it is decided.",
+    "items": [
+      "Pattern = shared multi-channel note container + pattern clips (instances) — option B",
+      "Free playlist lanes not bound to a sound source — view-level first, option C later",
+      "Channel → mixer insert N:1, insert → insert routes with per-link level",
+      "Automation clips as movable clip objects (D31 clip automation)",
+      "Multiple arrangements sharing channels + mixer",
+      "Step notes (length 0 / step flag) and per-channel swing",
+      "Time markers with actions (loop, skip, pause, time signature)",
+      "Performance mode (shared launch engine with the Live Session view)",
+      "Transport pattern_mode (PAT/SONG)"
+    ]
+  }
+}
