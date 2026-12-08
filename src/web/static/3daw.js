@@ -334,6 +334,10 @@ async function boot() {
     /** Dev only: PUT the frame to the local server's --shots folder (scripts/web-serve.py). */
     shot: async (name) => { const b = await snapshot(); const r = await fetch('__shots/' + name, { method: 'PUT', body: b }); return r.status; },
     keyNames: () => str(ex.web_key_names(), ex.web_key_names_len()).split(','),
+    /** Tests: a test tone as the audio input (instead of the microphone). */
+    testInput: (freq = 440) => { const o = audio.ac.createOscillator(); o.frequency.value = freq; const g = audio.ac.createGain(); g.gain.value = 0.5; o.connect(g); o.start(); return connectInput(g); },
+    /** Tests: MIDI bytes as if from input port 0 ("Test Keys"). */
+    midiIn: (bytes, port = 0) => { withStr('Test Keys', (p, n) => ex.web_midi_port(port, p, n)); withBytes(new Uint8Array(bytes), (p, n) => ex.web_midi_in(port, p, n)); },
   };
 
   const ac = new AudioContext({ latencyHint: 'interactive' });
@@ -387,6 +391,8 @@ function outputs() {
   if (ex.web_download_len()) takeDownload();
   const act = ex.web_take_page_action();
   if (act === 1) $('fileOpen').click(); else if (act === 2) $('dirOpen').click();
+  if (act === 3 || ex.web_wants_input()) connectInput();
+  if (ex.web_wants_midi()) connectMidi();
   const cl = ex.web_clipboard_len();
   if (cl) { const t = str(ex.web_clipboard_ptr(), cl); ex.web_clipboard_done(); navigator.clipboard?.writeText(t).catch(() => {}); }
 }
@@ -413,8 +419,9 @@ async function startAudio(ac, module) {
   await ac.audioWorklet.addModule('worklet.js');
   const block = ex.web_thread_alloc();
   const node = new AudioWorkletNode(ac, 'tdaw', {
-    numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
-    processorOptions: { module, memory, block, out0: ex.web_audio_out(0), out1: ex.web_audio_out(1) },
+    numberOfOutputs: 1, outputChannelCount: [2],
+    numberOfInputs: 1, channelCount: 2, channelCountMode: 'explicit',
+    processorOptions: { module, memory, block, out0: ex.web_audio_out(0), out1: ex.web_audio_out(1), in0: ex.web_audio_in(0), in1: ex.web_audio_in(1) },
   });
   node.port.onmessage = (e) => { if (e.data?.error) { console.error('3DAW audio:', e.data.error); say(2, 'Audio: ' + e.data.error); } if (e.data?.cycles) audio.cycles = e.data.cycles; };
   node.connect(ac.destination);
@@ -424,12 +431,69 @@ async function startAudio(ac, module) {
   ac.onstatechange = sync;
   sync();
   btn.onclick = () => (ac.state === 'running' ? ac.suspend() : ac.resume());
+  const mon = $('monitor');
+  mon.onclick = () => { const on = !mon.classList.contains('on'); mon.classList.toggle('on', on); mon.textContent = on ? 'Monitor on' : 'Monitor off'; ex.web_set_monitor(on ? 1 : 0); };
+  $('midi').onclick = () => connectMidi(true);
+  // the recorder's disk work and take polling also run while the tab is hidden (rAF stops)
+  setInterval(() => { if (document.hidden) ex.web_tick(); }, 100);
   const resume = () => { if (ac.state !== 'running') ac.resume(); };
   canvas.addEventListener('pointerdown', resume, { once: true });
   window.addEventListener('keydown', resume, { once: true });
 }
 
 function say(sev, text) { withStr(text, (p, n) => ex.web_say(sev, p, n)); }
+
+// ------------------------------------------------------------------ live input (recording)
+// Connected when a track is armed (or Record is pressed): the browser asks for the microphone
+// once. Raw signal: no echo cancellation, noise suppression or auto gain.
+let input = null;
+async function connectInput(source) {
+  if (!audio || (input && !source)) return;
+  if (input === 'pending') return;
+  try {
+    let node = source;
+    if (!node) {
+      input = 'pending';
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 } });
+      node = audio.ac.createMediaStreamSource(stream);
+      const t = stream.getAudioTracks()[0];
+      say(0, 'Input: ' + (t?.label || 'microphone') + ' (armed audio tracks record it)');
+    }
+    if (input && input.disconnect) input.disconnect();
+    node.connect(audio.node);
+    input = node;
+  } catch (e) {
+    input = null;
+    say(2, 'No audio input: ' + (e.message || e) + ' (allow the microphone for this site to record)');
+  }
+}
+
+// ------------------------------------------------------------------ Web MIDI
+let midi = null;
+async function connectMidi(user) {
+  if (midi) { if (user) say(0, 'MIDI inputs: ' + ([...midi.inputs.values()].map((i) => i.name).join(', ') || 'none')); return; }
+  if (!navigator.requestMIDIAccess) { if (user) say(1, 'This browser has no Web MIDI (Chrome, Edge and Firefox do; Safari does not)'); midi = 'none'; return; }
+  midi = 'pending';
+  try {
+    const access = await navigator.requestMIDIAccess({ sysex: false });
+    const ports = [];
+    const wire = () => {
+      for (const inp of access.inputs.values()) {
+        let i = ports.indexOf(inp.id);
+        if (i < 0) { if (ports.length >= 16) continue; ports.push(inp.id); i = ports.length - 1; }
+        withStr(inp.name || ('MIDI ' + (i + 1)), (p, n) => ex.web_midi_port(i, p, n));
+        inp.onmidimessage = (ev) => withBytes(ev.data, (p, n) => ex.web_midi_in(i, p, n));
+      }
+    };
+    wire();
+    access.onstatechange = wire;
+    midi = access;
+    say(0, 'MIDI inputs: ' + ([...access.inputs.values()].map((i) => i.name).join(', ') || 'none connected'));
+  } catch (e) {
+    midi = null;
+    say(2, 'Web MIDI not available: ' + (e.message || e));
+  }
+}
 
 // ------------------------------------------------------------------ input
 

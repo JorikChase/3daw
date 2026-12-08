@@ -5,7 +5,7 @@
 class TdawProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
-    const { module, memory, block, out0, out1 } = options.processorOptions;
+    const { module, memory, block, out0, out1, in0, in1 } = options.processorOptions;
     this.memory = memory;
     const now = () => currentTime * 1000;
     const nop = () => 0;
@@ -23,17 +23,28 @@ class TdawProcessor extends AudioWorkletProcessor {
       this.ex.web_thread_init(block);
       this.out0 = out0;
       this.out1 = out1;
+      this.in0 = in0;
+      this.in1 = in1;
     } catch (e) {
       this.port.postMessage({ error: String(e) });
       this.ex = null;
     }
   }
-  process(_inputs, outputs) {
+  process(inputs, outputs) {
     const out = outputs[0];
     if (!this.ex || !out || !out.length) return true;
     const n = out[0].length;
+    // live input (microphone / interface via getUserMedia), when connected
+    const inp = inputs[0];
+    let nin = 0;
+    if (inp && inp.length) {
+      const buf = this.memory.buffer;
+      new Float32Array(buf, this.in0, n).set(inp[0].subarray(0, n));
+      if (inp.length > 1) new Float32Array(buf, this.in1, n).set(inp[1].subarray(0, n));
+      nin = Math.min(inp.length, 2);
+    }
     try {
-      this.ex.web_audio_process(n);
+      this.ex.web_audio_process(n, nin);
     } catch (e) {
       this.port.postMessage({ error: 'audio thread stopped: ' + e });
       this.ex = null;

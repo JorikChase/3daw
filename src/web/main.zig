@@ -15,6 +15,8 @@ const io_mod = @import("io");
 const ui = @import("ui");
 const MemFs = @import("memfs.zig").MemFs;
 const zip = @import("zip.zig");
+const eq_ctl = @import("eq_ctl");
+const autorec = @import("autorec");
 
 const gpa = @import("alloc.zig").allocator;
 const T = ui.types;
@@ -129,6 +131,21 @@ const App = struct {
     theme_gen: u32 = 0,
     open_seq: u32 = 0,
     reqs_buf: std.ArrayList(T.Request) = .empty,
+    // ---- parity with the desktop app (src/app/app.zig): same helpers, same behaviour
+    eqc: eq_ctl.EqCtl = undefined,
+    rec: autorec.Recorder = .{},
+    live_params: std.ArrayList(T.ParamValue) = .empty,
+    fx_gr: std.ArrayList(T.FxGr) = .empty,
+    reverb_views: std.ArrayList(T.ReverbView) = .empty,
+    reverb_state: std.ArrayList(struct { dev: core.Id, st: dsp.reverb.ViewState }) = .empty,
+    midi_ring: engine.midi.Ring = .{},
+    midi_parsers: [16]engine.coremidi.Parser = @splat(.{}),
+    midi_ids: [16]u16 = @splat(0),
+    midi_takes: u64 = 0,
+    take_errors: u32 = 0,
+    /// Monitoring: the worklet mixes live input into the output while this is set (an armed
+    /// audio track and the page's Monitor switch), read on the audio thread.
+    page_monitor: bool = false,
 
     fn folderPath(a: *const App) []const u8 {
         return a.folder[0..a.folder_len];
@@ -210,6 +227,11 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
     app.view.shape_eval = .{ .call = shapeEval };
     app.view.shaper_scope = .{ .read = shaperScope };
     app.view.palette_provider = .{ .query_scoped = palQuery, .revision = palRevision };
+    app.eqc = .{ .gpa = gpa, .eng = app.eng, .io = fio };
+    app.view.eq_provider = app.eqc.provider();
+    app.view.param_info = .{ .describe = describeParam, .format = formatParam };
+    app.eng.setMidiInput(&app.midi_ring);
+    app.eng.setProjectDir(std.Io.Dir.cwd(), app.folderPath()) catch |e| std.log.warn("recording folder: {t}", .{e});
     // D27 workspaces: the shipped presets (design/presets, found through its .index) become
     // tabs, and tabs/sizes saved under prefs/ live in localStorage. Before this only the
     // built-in 3DAW Default existed on the web (polish pass).
@@ -307,6 +329,7 @@ export fn web_frame() u32 {
 
 fn frame() !void {
     freeRetired();
+    background();
     syncSummaries();
     // tabs, active workspace and sizes to prefs/workspaces.zon (localStorage), at most once a
     // second, as the desktop does: a reload used to fall back to 3DAW Default (polish pass)
@@ -348,7 +371,11 @@ fn uiStatus() T.Status {
         .loop_end = app.loop.end,
         .meters = app.meters.items,
         .master = .{ .peak = s.master_peak },
-        .mod_values = app.mod_vals.items,
+        .mod_values = liveMods(),
+        .param_values = liveParams(),
+        .fx_gr = fxGr(),
+        .reverb = reverbViews(),
+        .auto_record = app.rec.armed,
         .analysis = analysisViews(),
         .message = app.msg[0..app.msg_len],
         .severity = app.msg_sev,
@@ -397,7 +424,10 @@ const desktop_only = "is desktop-only: get the 3DAW app for plugins, sharing and
 
 fn handle(r: T.Request) !void {
     switch (r) {
-        .edit => |e| _ = try app.history.do(gpa, &app.project, e.cmd, e.coalesce),
+        .edit => |e| {
+            if (app.rec.armed and e.coalesce != 0) recordEdit(e.cmd, e.coalesce);
+            _ = try app.history.do(gpa, &app.project, e.cmd, e.coalesce);
+        },
         .undo => _ = try app.history.undo(gpa, &app.project),
         .redo => _ = try app.history.redo(gpa, &app.project),
         .audition => |a| _ = app.eng.audition(a.track, a.key, a.velocity, a.on),
@@ -418,7 +448,16 @@ fn handle(r: T.Request) !void {
             app.view.setTokens(t);
             app.say(.info, "Look: {s}", .{app.view.tok.look.name.slice()});
         },
-        .param_gesture, .automation_record, .group_track, .add_return, .eq_solo => app.say(.info, "Not in the web build yet", .{}),
+        .param_gesture => |x| paramTouch(x.addr, x.value, x.gesture),
+        .group_track => |x| try groupTrack(x.track),
+        .add_return => try addReturn(),
+        .eq_solo => |x| _ = app.eqc.solo(x.device, x.band),
+        .automation_record => |x| {
+            finishGesture();
+            app.rec.reset();
+            app.rec.armed = x.on;
+            app.say(.info, "Automation record {s}", .{if (x.on) "on (touch)" else "off"});
+        },
         .plugin_param, .open_plugin_editor, .save_panel, .dock_editor => app.say(.warn, "Plugins (VST3, AU, CLAP) and the sandbox {s}", .{desktop_only}),
         .share, .join, .leave_session => app.say(.warn, "Collaboration {s}", .{desktop_only}),
         .palette_run => |x| try palRun(x.section, x.key, x.track),
@@ -432,7 +471,7 @@ fn transport(t: T.Transport) !void {
     switch (t) {
         .play => try e.transport(.play),
         .stop => try e.transport(.stop),
-        .record => app.say(.warn, "Recording needs the desktop app (no microphone input in the web build yet)", .{}),
+        .record => try startRecording(),
         .locate => |tick| try e.transport(.{ .locate = tick }),
         .toggle_play => try e.transport(if (e.snapshot().playing) .stop else .play),
         .toggle_loop => {
@@ -468,11 +507,403 @@ fn importAt(path: []const u8, track: ?core.Id, at: core.Tick) !void {
     app.say(.info, "Imported {s}", .{std.fs.path.basename(path)});
 }
 
+/// MIDI file import (src/io/smf.zig), as the desktop's `App.importMidi`: one undo step.
 fn importMidi(path: []const u8, track: ?core.Id, at: core.Tick) !void {
-    const bytes = try app.fs.io().vtable.dirOpenFile(app.fs.io().userdata, std.Io.Dir.cwd(), path, .{}); // existence check
-    app.fs.io().vtable.fileClose(app.fs.io().userdata, &.{bytes});
-    _ = .{ track, at };
-    app.say(.warn, "MIDI file import is not wired in the web build yet", .{});
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(app.fs.io(), path, gpa, .limited(64 << 20));
+    defer gpa.free(bytes);
+    var song = try io_mod.smf.parse(gpa, bytes);
+    defer song.deinit();
+    if (song.tracks.len == 0) return error.NoNotes;
+    const stem = std.fs.path.stem(path);
+    var target: io_mod.smf.Target = .{ .at = @max(at, 0), .name = stem };
+    if (track) |id| if (app.project.trackIndex(id)) |i| {
+        if (app.project.tracks.items[i].kind == .midi and song.tracks.len == 1) target.track = id else target.index = @intCast(i + 1);
+    };
+    app.midi_takes +%= 1;
+    const Applier = struct {
+        group: u64,
+        pub fn apply(s: @This(), c: core.Command) !core.project.Applied {
+            return app.history.do(gpa, &app.project, c, s.group);
+        }
+    };
+    const group = 0x4D35_4D49_0000_0000 | @as(u64, app.midi_takes);
+    const r = try io_mod.smf.importSong(&song, Applier{ .group = group }, target, app.project.beats_per_bar, &io_mod.als.clip_palette);
+    try publish(true);
+    app.say(.info, "Imported {s}: {d} note(s) on {d} track(s)", .{ std.fs.path.basename(path), r.notes, @max(r.tracks, 1) });
+}
+
+// ------------------------------------------------------------------ desktop parity (src/app/app.zig)
+
+const P = core.project;
+
+/// Background work the desktop does on its own threads, run from the page: the recorder's disk
+/// writes (into MemFs), finished audio/MIDI takes, automation latch. Called every frame and from
+/// a timer while the tab is hidden (rAF stops then), so the record ring never fills.
+fn background() void {
+    syncMonitor();
+    _ = app.eng.recorder.drain();
+    pollRecorded();
+    pollMidiRecorded();
+    pollRecord();
+}
+
+export fn web_tick() void {
+    if (!ready) return;
+    background();
+    publish(false) catch {};
+}
+
+fn startRecording() !void {
+    var armed = false;
+    for (app.project.tracks.items) |t| armed = armed or t.arm;
+    if (!armed) return app.say(.warn, "Arm a track (R) to record: audio from the browser's input, MIDI from Web MIDI", .{});
+    page_action = 3; // the page makes sure the microphone stream is connected first
+    try app.eng.transport(.record);
+}
+
+fn pollRecorded() void {
+    const takes = app.eng.drainRecorded(gpa) catch return;
+    defer gpa.free(takes);
+    for (takes) |*t| {
+        var cmd = t.commit(gpa, &app.project, app.media) catch |e| {
+            std.log.err("recorded take for track {d} could not be registered: {t}", .{ t.track, e });
+            t.deinit(gpa);
+            app.take_errors += 1;
+            continue;
+        };
+        // loop recording (D69/D75): one clip per pass, earlier passes on take lanes
+        if (app.loop.on and app.loop.end > app.loop.start) {
+            const ac = cmd.add_clip;
+            if (ac.start < app.loop.end and ac.start + ac.length > app.loop.end)
+                cmd = .{ .add_loop_takes = .{ .track = ac.track, .media = ac.media, .start = ac.start, .length = ac.length, .loop_start = app.loop.start, .loop_end = app.loop.end, .name = ac.name } };
+        }
+        _ = app.history.do(gpa, &app.project, cmd, 0) catch |e| {
+            std.log.err("recorded take clip not added: {t}", .{e});
+            app.take_errors += 1;
+            continue;
+        };
+        app.say(.info, "Recorded a take", .{});
+    }
+    if (takes.len > 0) publish(true) catch |e| std.log.err("engine publish failed: {t}", .{e});
+}
+
+fn pollMidiRecorded() void {
+    const takes = app.eng.drainMidiTakes(gpa) catch return;
+    defer {
+        for (takes) |*t| t.deinit(gpa);
+        gpa.free(takes);
+    }
+    for (takes) |t| {
+        app.midi_takes +%= 1;
+        const group = 0x4D49_4449_0000_0000 | @as(u64, app.midi_takes);
+        const c = app.history.do(gpa, &app.project, .{ .add_midi_clip = .{ .track = t.track, .start = t.start, .length = t.end - t.start, .name = core.Name.from("Recorded") } }, group) catch |e| {
+            std.log.err("recorded MIDI take not added: {t}", .{e});
+            continue;
+        };
+        for (t.notes) |n| _ = app.history.do(gpa, &app.project, .{ .add_note = .{ .clip = c.created, .tick = n.tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group) catch {};
+        publish(false) catch {};
+        app.say(.info, "Recorded {d} note(s)", .{t.notes.len});
+    }
+}
+
+// ---- Web MIDI: the page forwards each input port's bytes; parsed like CoreMIDI's (running
+// status, SysEx/realtime skipped) into the engine's live MIDI ring (monitoring + recording).
+
+/// Port `port` (0..15) is named `name` (per-track device filters match `midi.sourceId(name)`).
+export fn web_midi_port(port: u32, name: [*]const u8, len: usize) void {
+    if (!ready or port >= 16) return;
+    app.midi_ids[port] = engine.midi.sourceId(name[0..len]);
+    app.midi_parsers[port] = .{};
+}
+
+export fn web_midi_in(port: u32, bytes: [*]const u8, len: usize) void {
+    if (!ready or port >= 16) return;
+    const E = struct {
+        src: u16,
+        pub fn emit(e: @This(), m: engine.midi.Msg) void {
+            var x = m;
+            x.src = e.src;
+            _ = app.midi_ring.push(x);
+        }
+    };
+    for (bytes[0..len]) |b| app.midi_parsers[port].feed(b, E{ .src = app.midi_ids[port] });
+}
+
+/// Monitoring switch from the page: input is mixed to the output while a track is armed.
+export fn web_set_monitor(on: u32) void {
+    if (!ready) return;
+    app.page_monitor = on != 0;
+}
+/// The page connects the browser's audio input once a track is armed for audio (and asks for
+/// Web MIDI once one is armed for MIDI), so nothing prompts for permissions before that.
+export fn web_wants_input() u32 {
+    if (!ready) return 0;
+    for (app.project.tracks.items) |t| if (t.arm and t.kind == .audio) return 1;
+    return 0;
+}
+export fn web_wants_midi() u32 {
+    if (!ready) return 0;
+    for (app.project.tracks.items) |t| if (t.arm and t.kind == .midi) return 1;
+    return 0;
+}
+
+fn syncMonitor() void {
+    var armed = false;
+    for (app.project.tracks.items) |t| armed = armed or (t.arm and t.kind == .audio);
+    const g: f32 = if (armed and app.page_monitor) 1 else 0;
+    monitor_gain.store(@bitCast(g), .monotonic);
+}
+
+// ---- groups and returns
+
+fn groupTrack(track: core.Id) !void {
+    const i = app.project.trackIndex(track) orelse return error.NotFound;
+    const t = app.project.tracks.items[i];
+    if (t.role == .ret) return error.BadValue;
+    const mk: u64 = 0x4d34_0000_0000_0000 | (app.project.revision & 0xffff_ffff);
+    const g = (try app.history.do(gpa, &app.project, .{ .add_track = .{ .name = core.Name.from("Group"), .color = t.color, .index = @intCast(i) } }, mk)).created;
+    _ = try app.history.do(gpa, &app.project, .{ .set_track_role = .{ .track = g, .role = .group } }, mk);
+    if (t.parent != P.none) _ = try app.history.do(gpa, &app.project, .{ .set_track_parent = .{ .track = g, .parent = t.parent } }, mk);
+    _ = try app.history.do(gpa, &app.project, .{ .set_track_parent = .{ .track = track, .parent = g } }, mk);
+}
+
+fn addReturn() !void {
+    var n: u8 = 0;
+    for (app.project.tracks.items) |t| n += @intFromBool(t.role == .ret);
+    var nb: [16]u8 = undefined;
+    const name = std.fmt.bufPrint(&nb, "{c} Return", .{@as(u8, 'A') + @min(n, 25)}) catch "Return";
+    const mk: u64 = 0x4d35_0000_0000_0000 | (app.project.revision & 0xffff_ffff);
+    const r = (try app.history.do(gpa, &app.project, .{ .add_track = .{ .name = core.Name.from(name), .color = 0x6f7f8f } }, mk)).created;
+    _ = try app.history.do(gpa, &app.project, .{ .set_track_role = .{ .track = r, .role = .ret } }, mk);
+}
+
+// ---- automation recording (M3 touch/latch, src/app/autorec.zig)
+
+fn paramTouch(addr: P.ParamAddr, value: f32, gesture: T.Gesture) void {
+    const gkey = std.hash.Wyhash.hash(0xA070, std.mem.asBytes(&addr)) | 1;
+    touchParam(addr, value, gkey);
+    if (gesture == .end) {
+        finishGesture();
+        if (app.rec.mode == .touch) app.rec.reset();
+    }
+}
+
+fn recordEdit(c: core.Command, gkey: u64) void {
+    var buf: [8]autorec.Touch = undefined;
+    for (autorec.touches(&app.project, c, &buf)) |t| touchParam(t.addr, t.value, gkey);
+}
+
+fn touchParam(addr: P.ParamAddr, value: f32, gkey: u64) void {
+    if (!app.rec.armed) return;
+    if (app.rec.key != gkey) {
+        finishGesture();
+        app.rec.n_live = 0;
+        app.rec.latched = false;
+        app.rec.key = gkey;
+    }
+    app.rec.last_ns = nowNs();
+    const live = app.rec.track(addr, value) orelse return;
+    writePoint(live, false);
+}
+
+fn pollRecord() void {
+    if (!app.rec.armed or app.rec.n_live == 0) return;
+    if (!app.eng.snapshot().playing) return app.rec.reset();
+    if (!app.rec.latched and nowNs() - app.rec.last_ns > 150 * std.time.ns_per_ms) {
+        finishGesture();
+        if (app.rec.mode == .latch) app.rec.latched = true else app.rec.reset();
+    }
+    if (app.rec.latched) for (app.rec.live[0..app.rec.n_live]) |*l| writePoint(l, false);
+}
+
+fn finishGesture() void {
+    for (app.rec.live[0..app.rec.n_live]) |*l| writePoint(l, true);
+}
+
+fn writePoint(live: *autorec.Recorder.Live, force: bool) void {
+    const st = app.eng.snapshot();
+    if (!st.playing) return;
+    const min_gap: i64 = @intFromFloat(app.sample_rate * 0.01); // ≤ 1 point / 10 ms
+    if (!force and live.last_x != std.math.minInt(i64) and st.playhead_sample - live.last_x < min_gap) return;
+    if (force and live.written == live.value) return;
+    const gkey = app.rec.key;
+    const lane = autorec.laneOf(&app.project, live.addr) orelse blk: {
+        const tr = autorec.ownerTrack(&app.project, live.addr) orelse return;
+        const r = app.history.do(gpa, &app.project, .{ .add_auto_lane = .{ .track = tr, .addr = live.addr } }, gkey) catch return;
+        break :blk r.created;
+    };
+    _ = app.history.do(gpa, &app.project, .{ .add_auto_point = .{ .lane = lane, .tick = @max(st.playhead, 0), .value = std.math.clamp(live.value, 0, 1) } }, gkey) catch return;
+    publish(false) catch {};
+    live.last_x = st.playhead_sample;
+    live.written = live.value;
+}
+
+// ---- live values for rings, meters and device views (Status)
+
+fn baseOf(addr: P.ParamAddr) ?f32 {
+    const A = engine.automation;
+    if (app.project.trackIndex(addr.owner)) |ti| {
+        const t = &app.project.tracks.items[ti];
+        return switch (addr.param) {
+            P.params.track_gain => A.fromReal(.gain_db, t.gain_db),
+            P.params.track_pan => A.fromReal(.pan, t.pan),
+            else => null,
+        };
+    }
+    const loc = app.project.findDevice(addr.owner) orelse return null;
+    const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+    return switch (d.kind) {
+        .eq => blk: {
+            const b = d.eq[@min(addr.param / 8, P.eq_bands - 1)];
+            const f = A.eqField(addr.param);
+            break :blk A.fromReal(f, switch (f) {
+                .eq_on => @as(f32, if (b.on) 1 else 0),
+                .eq_freq => b.freq_hz,
+                .eq_gain => b.gain_db,
+                else => b.q,
+            });
+        },
+        .shaper => if (addr.param == P.params.shaper_phase) d.shape.phase else d.shape.depth,
+        .plugin => null,
+        else => blk: {
+            const k = P.fxKind(d.kind) orelse break :blk null;
+            const ss = core.fx.specs(k);
+            if (addr.param >= ss.len) break :blk null;
+            break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
+        },
+    };
+}
+
+fn liveParams() []const T.ParamValue {
+    app.live_params.clearRetainingCapacity();
+    const x = app.eng.snapshot().playhead_sample;
+    for (app.project.tracks.items) |t| {
+        for (t.auto_lanes.items) |l| addLive(l.addr, x);
+        for (t.routes.items) |r| addLive(r.addr, x);
+    }
+    return app.live_params.items;
+}
+
+fn addLive(addr: P.ParamAddr, x: i64) void {
+    for (app.live_params.items) |v| if (v.addr.eql(addr)) return;
+    const base = baseOf(addr) orelse return;
+    const lv = engine.automation.liveValue(&app.project, addr, base, x, app.sample_rate);
+    app.live_params.append(gpa, .{ .addr = addr, .base = lv.base, .value = lv.value }) catch {};
+}
+
+fn liveMods() []const T.ModValue {
+    app.mod_vals.clearRetainingCapacity();
+    const s = app.eng.snapshot();
+    const x = s.playhead_sample;
+    for (app.project.tracks.items) |t| for (t.modulators.items) |*m| {
+        const v = if (m.kind == .envelope_follower)
+            (if (m.on) s.modValue(m.id) orelse 0 else 0)
+        else
+            engine.automation.modulatorAt(m, x, app.project.tempo_bpm, app.sample_rate, app.project.beats_per_bar);
+        app.mod_vals.append(gpa, .{ .modulator = m.id, .value = v }) catch {};
+    };
+    return app.mod_vals.items;
+}
+
+fn fxGr() []const T.FxGr {
+    app.fx_gr.clearRetainingCapacity();
+    for (app.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
+        .compressor, .limiter, .multiband, .tune, .reverb => if (app.eng.slots.fxs.find(d.id)) |b| {
+            app.fx_gr.append(gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
+        },
+        else => {},
+    };
+    return app.fx_gr.items;
+}
+
+fn reverbViews() []const T.ReverbView {
+    app.reverb_views.clearRetainingCapacity();
+    const fs = app.sample_rate;
+    for (app.project.tracks.items) |t| for (t.devices.items) |d| {
+        if (d.kind != .reverb) continue;
+        const prm = dsp.reverb.paramsOf(&d.fx, app.project.tempo_bpm, app.project.beats_per_bar, fs);
+        var rv: T.ReverbView = .{ .dev = d.id };
+        dsp.reverb.viewCurves(&prm, fs, &rv.decay_eq, &rv.decay_eff, &rv.post_db);
+        rv.t60_1k = @floatCast(dsp.reverb.decayTime(&prm, 1000));
+        if (app.eng.slots.fxs.find(d.id)) |b| switch (b.st) {
+            .reverb => |z| {
+                const st = blk: {
+                    for (app.reverb_state.items) |*x| if (x.dev == d.id) break :blk &x.st;
+                    app.reverb_state.append(gpa, .{ .dev = d.id, .st = .{} }) catch break :blk null;
+                    break :blk &app.reverb_state.items[app.reverb_state.items.len - 1].st;
+                };
+                if (st) |sv| {
+                    dsp.reverb.analyze(&z.scope, fs, &prm, sv);
+                    rv.spec_db = sv.spec_db;
+                    rv.trail_db = sv.trail_db;
+                    rv.live = true;
+                }
+            },
+            else => {},
+        };
+        app.reverb_views.append(gpa, rv) catch {};
+    };
+    return app.reverb_views.items;
+}
+
+// ---- parameter names and value text (ui.ParamInfo), as the desktop app
+
+fn describeParam(_: ?*anyopaque, addr: P.ParamAddr) ?T.ParamDesc {
+    if (app.project.trackIndex(addr.owner) != null) return switch (addr.param) {
+        P.params.track_gain => .{ .name = "Gain", .unit = "dB", .default = engine.automation.fromReal(.gain_db, 0) },
+        P.params.track_pan => .{ .name = "Pan", .default = 0.5 },
+        else => null,
+    };
+    const loc = app.project.findDevice(addr.owner) orelse return null;
+    const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+    return switch (d.kind) {
+        .eq => switch (addr.param % 8) {
+            P.params.eq_on => .{ .name = "Band on", .steps = 1 },
+            P.params.eq_freq => .{ .name = "Frequency", .unit = "Hz" },
+            P.params.eq_gain => .{ .name = "Gain", .unit = "dB", .default = 0.5 },
+            else => .{ .name = "Q" },
+        },
+        .shaper => .{ .name = if (addr.param == P.params.shaper_phase) "Phase" else "Depth", .default = if (addr.param == P.params.shaper_phase) 0 else 1 },
+        .plugin => null,
+        else => blk: {
+            const k = P.fxKind(d.kind) orelse break :blk null;
+            const ss = core.fx.specs(k);
+            if (addr.param >= ss.len) break :blk null;
+            const sp = ss[addr.param];
+            const steps: u32 = switch (sp.scale) {
+                .choice => @intCast(sp.choices.len - 1),
+                .toggle => 1,
+                else => 0,
+            };
+            break :blk .{ .name = sp.name, .unit = sp.unit, .steps = steps, .default = core.fx.toNorm(sp, sp.def) };
+        },
+    };
+}
+
+fn formatParam(_: ?*anyopaque, addr: P.ParamAddr, value: f32, buf: []u8) []const u8 {
+    const A = engine.automation;
+    if (app.project.trackIndex(addr.owner) != null) return switch (addr.param) {
+        P.params.track_gain => if (value <= 0) "-inf dB" else std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.gain_db, value)}) catch "",
+        else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.pan, value)}) catch "",
+    };
+    const loc = app.project.findDevice(addr.owner) orelse return "";
+    const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+    return switch (d.kind) {
+        .eq => switch (A.eqField(addr.param)) {
+            .eq_on => if (value >= 0.5) "on" else "off",
+            .eq_freq => std.fmt.bufPrint(buf, "{d:.0} Hz", .{A.toReal(.eq_freq, value)}) catch "",
+            .eq_gain => std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.eq_gain, value)}) catch "",
+            else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.eq_q, value)}) catch "",
+        },
+        .shaper => std.fmt.bufPrint(buf, "{d:.0} %", .{value * 100}) catch "",
+        .plugin => std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "",
+        else => blk: {
+            const k = P.fxKind(d.kind) orelse break :blk "";
+            const ss = core.fx.specs(k);
+            if (addr.param >= ss.len) break :blk "";
+            break :blk core.fx.format(k, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
+        },
+    };
 }
 
 /// Summaries for media the GPU has not seen (built here, synchronously: no worker threads on the
@@ -537,6 +968,8 @@ fn install(p: core.Project, store: *io_mod.MediaStore, folder: []const u8) !void
     app.uploads.clearRetainingCapacity();
     app.next_slice = 0;
     app.view.forgetProject();
+    app.rec.reset();
+    app.eng.setProjectDir(std.Io.Dir.cwd(), folder) catch |e| std.log.warn("recording folder: {t}", .{e});
     app.eng.transport(.{ .set_loop = app.loop }) catch {};
     publish(true) catch |e| {
         std.log.err("engine publish after open failed: {t}", .{e});
@@ -861,15 +1294,32 @@ export fn web_audio_out(ch: u32) [*]f32 {
     return &audio_out[@min(ch, 1)];
 }
 
-/// AudioWorkletProcessor.process: one render quantum (128 frames) into `web_audio_out`.
-export fn web_audio_process(frames: u32) void {
+/// Live input (getUserMedia → the worklet's input): the worklet copies each quantum here.
+var audio_in: [2][engine.engine.max_block]f32 align(16) = @splat(@splat(0));
+export fn web_audio_in(ch: u32) [*]f32 {
+    return &audio_in[@min(ch, 1)];
+}
+/// Monitoring gain, set by the page's thread each frame (an armed audio track and the page's
+/// Monitor switch); the audio thread only reads it.
+var monitor_gain: std.atomic.Value(u32) = .init(0);
+
+/// AudioWorkletProcessor.process: one render quantum (128 frames) into `web_audio_out`, with
+/// `nin` live input channels in `web_audio_in` (track inputs 0, 1; recorded by armed tracks).
+export fn web_audio_process(frames: u32, nin: u32) void {
     if (!ready) {
         @memset(&audio_out[0], 0);
         @memset(&audio_out[1], 0);
         return;
     }
     const n = @min(frames, engine.engine.max_block);
-    app.eng.processCycle(&.{}, audio_out[0][0..n], audio_out[1][0..n]);
+    var ins: [2][]const f32 = .{ audio_in[0][0..n], audio_in[1][0..n] };
+    if (nin == 1) ins[1] = audio_in[0][0..n];
+    app.eng.processCycle(ins[0..@min(nin, 2)], audio_out[0][0..n], audio_out[1][0..n]);
+    const g: f32 = @bitCast(monitor_gain.load(.monotonic));
+    if (g > 0 and nin > 0) for (0..n) |i| {
+        audio_out[0][i] += ins[0][i] * g;
+        audio_out[1][i] += ins[1][i] * g;
+    };
 }
 
 export fn web_sample_rate() f64 {
@@ -889,7 +1339,7 @@ const desktop_only_text = "Desktop-only in this build: VST3 / AU / CLAP plugins 
 var dbg_buf: [128]u8 = undefined;
 export fn web_debug() [*]const u8 {
     const st = app.eng.snapshot();
-    const t = std.fmt.bufPrint(&dbg_buf, "{},{d},{d},{d}\x00", .{ st.playing, st.playhead, st.revision, st.graph_swaps }) catch "";
+    const t = std.fmt.bufPrint(&dbg_buf, "{},{d},{d},{d},rec={},rec_err={d},rec_drop={d},take_err={d}\x00", .{ st.playing, st.playhead, st.revision, st.graph_swaps, st.recording, st.rec_errors, st.rec_dropped_frames, app.take_errors }) catch "";
     _ = t;
     return &dbg_buf;
 }
