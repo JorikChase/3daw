@@ -1875,3 +1875,67 @@ test "app D75: session over the App - launch, status, capture to the arrangement
     st = app.status();
     try testing.expectEqual(rc, st.session[0].playing.?);
 }
+
+test "app MIDI depth over MCP: strum, arpeggiate, humanise, glue, split, mute, per-note curve, a CC lane that renders; undo" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const extra = [_]plugins.Info{synthInfo()};
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Depth.3daw", .{base}), .device = .none, .sample_rate = 48_000, .plugins = .{ .scan = false, .marker_path = "", .extra = &extra } });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    var ui: UiThread = .{ .app = app, .mailbox = &mailbox };
+    const th = try std.Thread.spawn(.{}, UiThread.run, .{&ui});
+    const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+    var ub: [64]u8 = undefined;
+    var c: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = srv.url(&ub) };
+    _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "d", .version = "0" } });
+    const t = int(try c.call("track_add", .{ .name = "Keys", .kind = "midi" }), "created");
+    _ = try c.call("instrument_set", .{ .track = t, .format = "clap", .uid = "com.3daw.test.synth", .name = "Synth" });
+    const clip = int(try c.call("midi_clip_add", .{ .track = t, .start = 0, .length = 8 * q }), "created");
+    const first = int(try c.call("notes_add", .{ .clip = clip, .notes = .{ .{ .tick = 0, .length = 2 * q, .key = 60 }, .{ .tick = 0, .length = 2 * q, .key = 64 }, .{ .tick = 0, .length = 2 * q, .key = 67 }, .{ .tick = 4 * q, .length = q, .key = 72 }, .{ .tick = 5 * q, .length = q, .key = 72 } } }), "created");
+    const chord = .{ first, first + 1, first + 2 };
+    _ = try c.call("notes_strum", .{ .notes = chord, .step = q / 4 });
+    _ = try c.call("project_undo", .{});
+    _ = try c.call("notes_arpeggiate", .{ .notes = chord, .rate = q / 2, .style = "up_down", .gate = 0.5 });
+    var pj = try c.call("project_get", .{});
+    try testing.expectEqual(@as(usize, 2 + 4), pj.get("tracks").?.array.items[0].object.get("notes").?.array.items.len);
+    _ = try c.call("project_undo", .{});
+    _ = try c.call("notes_glue", .{ .notes = .{ first + 3, first + 4 } });
+    _ = try c.call("notes_split", .{ .notes = .{first + 3}, .at = 5 * q });
+    _ = try c.call("notes_humanize", .{ .notes = chord, .timing = q / 32, .velocity = 0.1, .seed = 3 });
+    _ = try c.call("notes_set_mute", .{ .notes = .{first + 2}, .on = true });
+    _ = try c.call("note_set_curve", .{ .note = first, .kind = "pitch", .points = .{ .{ .t = 0, .v = 0 }, .{ .t = 1, .v = 7 } } });
+    try testing.expectEqualStrings("BadValue", try c.callErr("note_set_curve", .{ .note = first, .kind = "slide", .points = .{.{ .t = 0, .v = 3 }} }));
+    _ = try c.call("notes_edit", .{ .edits = .{.{ .note = first + 1, .tick = 0, .length = q, .key = 64, .velocity = 0.5, .release = 0.1 }} });
+    // CC 7 lane (params.midiCc(7) = 0x4D07) silences the synth from beat 1
+    const cc7: i64 = 0x4D00 + 7;
+    const lane = int(try c.call("auto_lane_add", .{ .track = t, .addr = .{ .owner = t, .param = cc7 } }), "created");
+    _ = try c.call("auto_point_add", .{ .lane = lane, .tick = 0, .value = 1.0 });
+    _ = try c.call("auto_point_add", .{ .lane = lane, .tick = q, .value = 1.0 });
+    _ = try c.call("auto_point_add", .{ .lane = lane, .tick = q + 1, .value = 0.0 });
+    const out = try std.fmt.allocPrint(arena, "{s}/depth.wav", .{base});
+    _ = try c.call("render_offline", .{ .start = 0, .end = 2 * q, .path = out });
+    pj = try c.call("project_get", .{});
+    srv.stop();
+    ui.stop.store(true, .release);
+    th.join();
+
+    const notes = pj.get("tracks").?.array.items[0].object.get("notes").?.array.items;
+    try testing.expectEqual(@as(usize, 5), notes.len); // chord (3) + the glued 72 split back in two
+    var w = try io_mod.wav.readFile(gpa, io, tmp.dir, "depth.wav");
+    defer w.deinit(gpa);
+    const loud = dsp.meter.peak(w.channels[0][0..23_000]);
+    const after = dsp.meter.peak(w.channels[0][24_200..48_000]);
+    std.debug.print("\n[midi depth] MCP: chord through CC 7 lane: {d:.3} before beat 1, {d:.4} after\n", .{ loud, after });
+    try testing.expect(loud > 0.05 and after == 0);
+    const tr = &app.project.tracks.items[0];
+    try testing.expectEqual(@as(u8, 2), tr.notes.items[0].pitch_curve.n);
+    try testing.expect(tr.notes.items[2].mute);
+}

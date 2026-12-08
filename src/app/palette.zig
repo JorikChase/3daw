@@ -58,6 +58,17 @@ pub const Action = enum(u32) {
     legato_notes,
     duplicate_notes,
     select_all_notes,
+    // MIDI depth (docs/ux/midi-depth.md)
+    humanize_notes,
+    glue_notes,
+    split_notes,
+    strum_notes,
+    arpeggiate_notes,
+    quantize_swing,
+    fold_rows,
+    next_lane,
+    step_seq,
+    set_lane,
     set_midi_input,
     set_midi_channel,
     // D77
@@ -114,6 +125,16 @@ pub const Action = enum(u32) {
             .legato_notes => "Piano roll: legato notes",
             .duplicate_notes => "Piano roll: duplicate selected notes",
             .select_all_notes => "Piano roll: select all notes",
+            .humanize_notes => "Piano roll: humanise notes",
+            .glue_notes => "Piano roll: glue notes",
+            .split_notes => "Piano roll: split notes (playhead, else the grid)",
+            .strum_notes => "Piano roll: strum chords",
+            .arpeggiate_notes => "Piano roll: arpeggiate chords",
+            .quantize_swing => "Piano roll: quantise with swing",
+            .fold_rows => "Piano roll: fold to scale / used keys",
+            .next_lane => "Piano roll: next lane (velocity, release, MPE, CC)",
+            .step_seq => "Piano roll: open the step sequencer",
+            .set_lane => "Piano roll: show lane",
             .set_midi_input => "MIDI input device for selected track",
             .set_midi_channel => "MIDI input channel for selected track",
             .toggle_look => "Toggle look: Classic / Console",
@@ -161,7 +182,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15 };
@@ -425,6 +446,9 @@ pub const Palette = struct {
         } else if (scaleArg(text) != null) {
             buf[n] = .set_scale;
             n += 1;
+        } else if (laneArg(text) != null) {
+            buf[n] = .set_lane;
+            n += 1;
         } else if (midiArg(text, "in") != null) {
             buf[n] = .set_midi_input;
             n += 1;
@@ -462,6 +486,22 @@ pub const Palette = struct {
         const pre = "midi " ++ word ++ " ";
         if (t.len <= pre.len or !std.ascii.startsWithIgnoreCase(t, pre)) return null;
         return std.mem.trim(u8, t[pre.len..], " \t");
+    }
+
+    /// "lane velocity|release|pitch|pressure|slide", "lane cc 21" → the piano roll's lane.
+    pub fn laneArg(text: []const u8) ?struct { kind: ui.view.piano.LaneKind, cc: u7 = 1 } {
+        var it = std.mem.tokenizeAny(u8, text, " \t");
+        const first = it.next() orelse return null;
+        if (!std.ascii.eqlIgnoreCase(first, "lane")) return null;
+        const w = it.next() orelse return null;
+        if (std.ascii.eqlIgnoreCase(w, "cc")) {
+            const n = std.fmt.parseInt(u8, it.next() orelse return null, 10) catch return null;
+            return if (n <= 127) .{ .kind = .cc, .cc = @intCast(n) } else null;
+        }
+        inline for (@typeInfo(ui.view.piano.LaneKind).@"enum".fields) |fd| {
+            if (std.ascii.eqlIgnoreCase(w, fd.name)) return .{ .kind = @enumFromInt(fd.value) };
+        }
+        return null;
     }
 
     pub fn tempoArg(text: []const u8) ?f64 {
@@ -811,6 +851,33 @@ pub const Palette = struct {
                 _ = try app.applyCommand(.{ .set_track_mpe = .{ .track = id, .on = !t.mpe } });
             },
             // M5 MIDI
+            .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .set_lane => {
+                const w = app.win orelse return app.say("No window", .{});
+                const v = &w.view;
+                const pr = ui.view.piano;
+                switch (act) {
+                    .fold_rows => v.pr.fold = !v.pr.fold,
+                    .next_lane => pr.nextLane(&v.pr),
+                    .set_lane => {
+                        const l = laneArg(text) orelse return error.BadValue;
+                        v.pr.lane = l.kind;
+                        if (l.kind == .cc) v.pr.cc = l.cc;
+                    },
+                    .step_seq => pr.openSteps(v),
+                    else => {
+                        const which: ui.view.PrAct = switch (act) {
+                            .humanize_notes => .humanize,
+                            .glue_notes => .glue,
+                            .split_notes => .split,
+                            .strum_notes => .strum,
+                            .arpeggiate_notes => .arp,
+                            else => .quantize,
+                        };
+                        if (act == .quantize_swing and v.pr.swing == 0) v.pr.swing = 0.5;
+                        _ = try app.applyCommand(pr.toolCmd(v, &app.project, p.scratch.allocator(), which, .{}) orelse return app.say("Open a MIDI clip first", .{}));
+                    },
+                }
+            },
             .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes => {
                 const w = app.win orelse return app.say("No window", .{});
                 const v = &w.view;

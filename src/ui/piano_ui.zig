@@ -932,13 +932,16 @@ fn act(v: *View, L: Layout, p: *const core.Project, a: vw.PrAct, mods: T.Mods) v
         .swing => s.swing = if (s.swing >= 0.75) 0 else s.swing + 0.25,
         .arp_style => s.arp = @enumFromInt((@intFromEnum(s.arp) + 1) % @typeInfo(M.ArpStyle).@"enum".fields.len),
         .lane => nextLane(s),
-        .steps => {
-            const avw = @import("areas_view.zig");
-            if (v.ws.detail != @import("area_tree.zig").nil) _ = avw.apply(v, v.ws.detail, .{ .set_editor = .step_seq }) catch {};
-        },
+        .steps => openSteps(v),
         else => if (toolCmd(v, p, al, a, mods)) |c| v.edit(c, 0),
     }
     _ = L;
+}
+
+/// "Steps": the area showing the piano roll switches to the step sequencer (same clip, A53).
+pub fn openSteps(v: *View) void {
+    const avw = @import("areas_view.zig");
+    if (v.ws.detail != @import("area_tree.zig").nil) _ = avw.apply(v, v.ws.detail, .{ .set_editor = .step_seq }) catch {};
 }
 
 /// The command a note tool makes for the selection (or the whole clip).
