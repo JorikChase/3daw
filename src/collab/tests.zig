@@ -126,6 +126,7 @@ fn kindDevice(p: *const P.Project, kind: P.DeviceKind) ?core.Id {
 fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
     if (r.uintLessThan(u8, 15) == 0) return .{ .owner = 0xdead, .param = 0 };
     if (r.boolean()) return .{ .owner = anyTrack(r, p), .param = r.uintLessThan(u32, 3) }; // 2 = invalid
+    if (r.uintLessThan(u8, 6) == 0) return .{ .owner = anyOf(r, p, "pads"), .param = r.uintLessThan(u32, 18) }; // drum pad params (16, 17 invalid)
     const d = anyOf(r, p, "devices");
     const loc = p.findDevice(d) orelse return .{ .owner = d, .param = 0 };
     return .{ .owner = d, .param = switch (p.tracks.items[loc.track].devices.items[loc.device].kind) {
@@ -234,7 +235,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             break :blk .{ .add_shaper_lane = .{ .track = t, .clip = clip, .target = r.enumValue(P.ShapeTarget) } };
         },
         // ---- Shaper modules (D62)
-        .add_shaper_module => .{ .add_shaper_module = .{ .device = if (r.boolean()) kindDevice(p, .shaper) orelse anyOf(r, p, "devices") else anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget), .index = if (r.boolean()) r.uintLessThan(u32, 3) else null } },
+        .add_shaper_module => .{ .add_shaper_module = .{ .device = if (r.uintLessThan(u8, 4) != 0) kindDevice(p, .shaper) orelse return .{ .add_device = .{ .track = anyTrack(r, p), .kind = .shaper } } else anyOf(r, p, "devices"), .target = r.enumValue(P.ShapeTarget), .index = if (r.boolean()) r.uintLessThan(u32, 3) else null } },
         .move_shaper_module => .{ .move_shaper_module = .{ .lane = blk: {
             var found: ?core.Id = null; // a hosted module, else add one so later rounds can move it
             for (p.tracks.items) |t| for (t.lanes.items) |l| if (l.host != P.none and (found == null or r.boolean())) {

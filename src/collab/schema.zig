@@ -526,11 +526,11 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
             tr.lanes.appendAssumeCapacity(l);
         }
     }
+    try materializeInst(gpa, a, d, &p); // before M3: lanes may aim at drum pad params
     try materializeM3(gpa, a, d, &p, &tracks, side);
     try materializeM4(gpa, a, d, &p, &tracks);
     try materializeScenes(gpa, a, d, &p);
     try materializeLinks(gpa, a, d, &p, &tracks);
-    try materializeInst(gpa, a, d, &p);
     if (side) |sd| for (d.ents[@intFromEnum(Kind.blob)].items) |*e| {
         if (!alive(&e.f) or e.key.len != 32) continue;
         var key: [16]u8 = undefined;

@@ -209,7 +209,7 @@ fn check(rule: &Rule, v: &LoroValue, seen: &Seen) -> bool {
         (Rule::Addr, LoroValue::Binary(b)) => {
             b.len() == 12 && {
                 let owner = u64::from_le_bytes(b[0..8].try_into().unwrap());
-                seen.has("track", owner) || seen.has("device", owner)
+                seen.has("track", owner) || seen.has("device", owner) || seen.has("pad", owner)
             }
         }
         (Rule::Bytes(n), LoroValue::Binary(b)) => b.len() == *n,

@@ -867,6 +867,7 @@ pub const Project = struct {
         // MIDI CC lanes are valid on any track (the engine only sends them to an instrument), so a
         // track switching kind never orphans a lane differently in core and in collab.
         if (p.trackIndex(addr.owner) != null) return addr.param == params.track_gain or addr.param == params.track_pan or params.isMidiCc(addr.param) != null;
+        if (findPad(p, addr.owner) != null) return addr.param < fx.pad_specs.len; // drum pad params
         if (p.findLane(addr.owner)) |ll| { // D62: only device-hosted modules are param owners
             const l = &p.tracks.items[ll.track].lanes.items[ll.lane];
             return l.host != none and shaperParamExists(&l.shape, addr.param);

@@ -146,6 +146,8 @@ pub const Scratch = struct {
     nchunk: [max_note_events]NoteEvent,
     pev: [64]graph.plugins.types.ParamEvent,
     mev: [64]graph.plugins.types.ModEvent,
+    /// Native drum rack: pad sends A/B of this segment (stereo), mixed into the returns.
+    padsend: [2][2][max_block]f32,
 
     /// Touch every page (control thread), so the audio thread never faults one in.
     pub fn init(w: *Scratch) void {
@@ -606,7 +608,7 @@ pub const Renderer = struct {
             }
         };
         w.nseg_n = 0;
-        if (t.instrument != null) {
+        if (t.instrument != null or t.inst_fx != null) {
             w.nseg_n = graph.midi.schedule(&st.midi, .{ .notes = t.notes, .mpe = t.mpe, .expr = t.expr }, r.playing and !st.sess.override, r.pos, n, &w.nseg);
             r.sessionNotes(w, t, st, n);
             if (r.live_n > 0) {
@@ -640,11 +642,14 @@ pub const Renderer = struct {
         // M5 FX: a late sidechain key delays this chain's input (PDC)
         if (t.pre_delay) |d| d.process(t.pre, bl, br);
 
+        if (t.inst_fx) |fi| if (t.fxs[fi].inst.sends) {
+            for (&w.padsend) |*sd| for (sd) |*c| @memset(c[0..n], 0);
+        };
         var chain_targets = false;
         var gain_targets = false;
         for (t.targets) |*tg| switch (tg.kind) {
             .track_gain, .track_pan => gain_targets = true,
-            .eq, .shaper, .plugin, .fx => chain_targets = true,
+            .eq, .shaper, .plugin, .fx, .pad => chain_targets = true,
             .midi_cc => {},
         };
         if (!chain_targets) {
@@ -674,7 +679,9 @@ pub const Renderer = struct {
             const priv = if (sink) |k| k.sends else null;
             const sl = if (priv) |ps| ps[si][0] else w.sbuf[0][0..n];
             const sr = if (priv) |ps| ps[si][1] else w.sbuf[1][0..n];
-            for (sl, sr, bl, br) |*o, *q, x, y| {
+            const src_l: []const f32 = if (sd.pad) |pw| w.padsend[pw][0][0..n] else bl;
+            const src_r: []const f32 = if (sd.pad) |pw| w.padsend[pw][1][0..n] else br;
+            for (sl, sr, src_l, src_r) |*o, *q, x, y| {
                 o.* = x * sd.gain;
                 q.* = y * sd.gain;
             }
@@ -770,6 +777,15 @@ pub const Renderer = struct {
         const f = &t.fxs[i];
         if (f.bypass) return;
         const n = bl.len;
+        // native instruments: this chunk's notes in, the instrument's sound out (pad sends to
+        // the per-segment pad-send buffers, mixed into the returns by the sends below)
+        if (core.fx.isInstrument(f.kind)) {
+            const notes = if (t.inst_fx == i and w.nseg_n > 0) r.chunkNotes(w, x0 - r.pos, n) else &.{};
+            const off: usize = @intCast(x0 - r.pos);
+            const send = [2][2][]f32{ .{ w.padsend[0][0][off..][0..n], w.padsend[0][1][off..][0..n] }, .{ w.padsend[1][0][off..][0..n], w.padsend[1][1][off..][0..n] } };
+            graph.fx.processInst(f, if (automated) &f.box.ovr else &f.params, notes, x0, bl, br, &send, automated);
+            return;
+        }
         const key: ?[2][]const f32 = if (f.key) |k| r.keyChunk(w, k, f.key_delay, f.key_pdc, x0, n) else null;
         graph.fx.process(f, if (automated) &f.box.ovr else &f.params, g.bpm, g.beats_per_bar, bl, br, key);
     }
@@ -904,7 +920,10 @@ pub const Renderer = struct {
     fn refreshOverrides(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, x: i64) void {
         for (t.eqs) |*e| e.box.ovr = e.bands;
         for (t.shapers[0..@min(t.shapers.len, max_shaper_ovr)], 0..) |sh, i| st.sh_ovr[i] = .{ sh.shape.depth, sh.shape.phase } ++ sh.shape.p;
-        for (t.fxs) |*f| f.box.ovr = f.params;
+        for (t.fxs) |*f| {
+            f.box.ovr = f.params;
+            if (f.pad_targets) @memcpy(f.box.pads_ovr[0..f.inst.pads.len], f.inst.pads);
+        }
         for (t.targets) |*tg| {
             var spare: u32 = 0;
             const v = r.valueAtHint(tg, x, hintOf(st, t, tg, &spare));
@@ -926,6 +945,7 @@ pub const Renderer = struct {
                     }
                 },
                 .fx => |fk| t.fxs[fk.idx].box.ovr[fk.param] = core.fx.fromNorm(fk.spec, v),
+                .pad => |pk| t.fxs[pk.idx].box.pads_ovr[pk.pad].p[pk.param] = core.fx.fromNorm(pk.spec, v),
                 else => {},
             }
         }
