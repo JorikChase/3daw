@@ -17,6 +17,7 @@
 //!
 //! Everything here is RT-safe after `ensure()` (tables) except `detectOnsets` (control thread).
 const std = @import("std");
+const core = @import("core");
 const fft = @import("fft.zig");
 
 pub const max_n = 4096;
@@ -964,7 +965,6 @@ test "repitch: speed and pitch follow the map" {
     try testing.expectApproxEqRel(@as(f64, 660), zcFreq(l[1000..39_000], 48_000), 0.001);
 }
 
-extern fn clock_gettime_nsec_np(clock: c_int) u64;
 
 test "bench: CPU per voice (opt-in, TDAW_BENCH=1)" {
     if (std.c.getenv("TDAW_BENCH") == null) return error.SkipZigTest;
@@ -1003,12 +1003,12 @@ test "bench: CPU per voice (opt-in, TDAW_BENCH=1)" {
     for (cases) |cs| {
         const s: Source = .{ .ch = .{ xl, xr }, .mono = false, .algo = cs.algo, .pv = cs.pv, .pitch = if (cs.pitch == 0) 1 else cs.pitch, .rate = if (cs.pitch == 0) 1 else 44_100.0 / 48_000.0, .onsets = on, .map = .{ .t = &.{ 0, 480_000 }, .s = &.{ 0, 396_900 } }, .origin = 0 };
         v.key = 0;
-        const t_start = clock_gettime_nsec_np(8);
+        const t_start = core.rt.clockNs(8);
         var t: i64 = 0;
         while (t < out_len) : (t += 512) {
             if (cs.algo == .pv) v.render(&s, 1, t, l, r) else renderStateless(&s, t, l, r);
         }
-        const ns: f64 = @floatFromInt(clock_gettime_nsec_np(8) - t_start);
+        const ns: f64 = @floatFromInt(core.rt.clockNs(8) - t_start);
         std.debug.print("  {s}: {d:.2} % of one core per stereo voice (10 s in {d:.1} ms)\n", .{ cs.name, ns / 1e9 / 10 * 100, ns / 1e6 });
     }
 }
@@ -1021,9 +1021,9 @@ test "bench: pieces (opt-in)" {
     defer gpa.destroy(v);
     v.setup(.{});
     for (0..4096) |i| v.frame[i] = @sin(@as(f32, @floatFromInt(i)));
-    var t0 = clock_gettime_nsec_np(8);
+    var t0 = core.rt.clockNs(8);
     for (0..1000) |_| fft.forward(v.frame[0..4096], &v.xr[0], &v.xi[0], &v.zr, &v.zi);
-    std.debug.print("  fft fwd 4096: {d:.1} us\n", .{@as(f64, @floatFromInt(clock_gettime_nsec_np(8) - t0)) / 1000 / 1000});
+    std.debug.print("  fft fwd 4096: {d:.1} us\n", .{@as(f64, @floatFromInt(core.rt.clockNs(8) - t0)) / 1000 / 1000});
     var prng = std.Random.DefaultPrng.init(1);
     for (0..2049) |b| {
         v.mag[b] = prng.random().float(f32);
@@ -1033,7 +1033,7 @@ test "bench: pieces (opt-in)" {
         v.if_prev[b] = 0.1;
         v.phs_prev[b] = 0;
     }
-    t0 = clock_gettime_nsec_np(8);
+    t0 = core.rt.clockNs(8);
     for (0..1000) |_| v.integrate(2049, 1024, 1e-6);
-    std.debug.print("  heap integrate: {d:.1} us\n", .{@as(f64, @floatFromInt(clock_gettime_nsec_np(8) - t0)) / 1000 / 1000});
+    std.debug.print("  heap integrate: {d:.1} us\n", .{@as(f64, @floatFromInt(core.rt.clockNs(8) - t0)) / 1000 / 1000});
 }

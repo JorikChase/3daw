@@ -177,7 +177,7 @@ pub const App = struct {
     published_rev: ?u64 = null,
     audio_running: bool = false,
     /// M4: CoreMIDI input (opened with the audio device), polled for new sources now and then.
-    midi_in: ?*engine.coremidi.Input = null,
+    midi_in: ?*engine.midi_in.Input = null,
     midi_refresh_frame: u32 = 0,
     meters: [engine.engine.max_tracks]mcp.Meter = undefined,
     /// Takes that failed to commit (reported in the log; counted for tests).
@@ -295,7 +295,7 @@ pub const App = struct {
     /// Opens the default audio device. On failure the app keeps running offline-only.
     pub fn startAudio(app: *App) !void {
         if (app.midi_in == null) {
-            app.midi_in = engine.coremidi.Input.create(app.gpa) catch |e| blk: {
+            app.midi_in = engine.midi_in.Input.create(app.gpa) catch |e| blk: {
                 std.log.warn("MIDI input unavailable: {t}", .{e});
                 break :blk null;
             };

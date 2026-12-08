@@ -36,6 +36,8 @@ pub const plugins = graph.plugins;
 pub const automation = @import("automation.zig");
 pub const midi = graph.midi;
 pub const coremidi = @import("coremidi.zig");
+/// Live MIDI input for this OS (CoreMIDI / ALSA sequencer), docs/ports/README.md.
+pub const midi_in = @import("midi_in.zig");
 
 test {
     _ = graph;

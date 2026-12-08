@@ -32,9 +32,8 @@ const Opts = struct {
     theme: []const u8 = "classic",
 };
 
-extern fn clock_gettime_nsec_np(clock: c_int) u64;
 fn now() u64 {
-    return clock_gettime_nsec_np(8);
+    return core.rt.clockNs(8);
 }
 const cstd = @cImport(@cInclude("stdio.h"));
 fn writeFile(path: []const u8, data: []const u8) void {

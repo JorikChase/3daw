@@ -200,6 +200,7 @@ test "parser: running status, sysex and realtime bytes skipped, 2-byte messages"
 }
 
 test "CoreMIDI client opens (sources: however many are attached)" {
+    if (comptime @import("builtin").os.tag != .macos) return error.SkipZigTest;
     const in = Input.create(std.testing.allocator) catch return error.SkipZigTest;
     defer in.destroy();
     var buf: [128]u8 = undefined;

@@ -269,3 +269,30 @@ pub const tripwire = struct {
         return c.alloc + c.lock + c.wait + c.syscall;
     }
 };
+
+// ---- clock (ports, docs/ports/README.md)
+
+extern fn clock_gettime_nsec_np(clock: c_int) u64;
+extern "kernel32" fn QueryPerformanceCounter(out: *i64) callconv(.winapi) c_int;
+extern "kernel32" fn QueryPerformanceFrequency(out: *i64) callconv(.winapi) c_int;
+
+/// Monotonic nanoseconds. macOS (and the web build, where the page implements the import):
+/// `clock_gettime_nsec_np(clock)`; Linux: CLOCK_MONOTONIC; Windows: QueryPerformanceCounter.
+/// For timing and pacing on the UI / control threads.
+pub fn clockNs(clock: c_int) u64 {
+    switch (@import("builtin").os.tag) {
+        .linux => {
+            var ts: std.c.timespec = undefined;
+            _ = std.c.clock_gettime(.MONOTONIC, &ts);
+            return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+        },
+        .windows => {
+            var c: i64 = 0;
+            var f: i64 = 1;
+            _ = QueryPerformanceCounter(&c);
+            _ = QueryPerformanceFrequency(&f);
+            return @intCast(@divTrunc(@as(i128, c) * std.time.ns_per_s, @max(f, 1)));
+        },
+        else => return clock_gettime_nsec_np(clock),
+    }
+}

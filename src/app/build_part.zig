@@ -13,7 +13,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         .optimize = c.optimize,
         .link_libc = true,
     });
-    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "ui", "sounds", "collab", "plugins", "appcore" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, c.ui, c.sounds, c.collab, c.plugins, c.appcore }) |n, m| app.addImport(n, m);
+    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "ui", "sounds", "collab", "plugins", "appcore", "platform" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, c.ui, c.sounds, c.collab, c.plugins, c.appcore, c.platform }) |n, m| app.addImport(n, m);
     // AudioToolbox: ExtAudioFile decodes previews / downloads (src/app/audiofile.zig).
     if (c.target.result.os.tag == .macos) {
         app.linkFramework("AudioToolbox", .{});
@@ -31,6 +31,11 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const bopts = b.addOptions();
     bopts.addOption([]const u8, "build_id", build_id);
     app.addOptions("app_build", bopts);
+
+    // Windows: the app shell (log files, pids, signals, the MCP discovery file, the plugin
+    // sandbox) is POSIX; its Win32 port is the next step (docs/ports/README.md). The libraries
+    // and the headless engine tests build for Windows (`zig build ports`); the app does not yet.
+    if (c.target.result.os.tag == .windows) return;
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/app/main.zig"),

@@ -184,9 +184,8 @@ pub const Store = struct {
     }
 };
 
-extern fn clock_gettime_nsec_np(clock: u32) u64;
 fn monoNs() u64 {
-    return clock_gettime_nsec_np(8); // CLOCK_UPTIME_RAW
+    return core.rt.clockNs(8); // CLOCK_UPTIME_RAW
 }
 
 // ------------------------------------------------------------------ parameters

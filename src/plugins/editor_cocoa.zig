@@ -1,4 +1,4 @@
-//! Plugin editor windows: one plain NSWindow per open editor, created from Zig through the ObjC
+//! macOS plugin editor windows (editor.zig picks this backend): one plain NSWindow per open editor, created from Zig through the ObjC
 //! runtime (main thread only). The plugin's view becomes a child of the window's contentView
 //! (VST3/AU through the JUCE shim, CLAP through clap.gui set_parent). Never inside the app's
 //! layer-hosting Metal view (R5 §2.4).
@@ -173,3 +173,6 @@ pub fn windowContentSize(w: Window) [2]f64 {
     const f = msg(CGRect, cv, "frame", .{});
     return .{ f.size.width, f.size.height };
 }
+
+/// CLAP gui API on this platform.
+pub const clap_api = @import("clap_abi.zig").WINDOW_API_COCOA;

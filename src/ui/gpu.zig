@@ -2,6 +2,7 @@
 //! builds, R4). One pipeline, one instanced draw. D49 summaries live in two growable read-only
 //! storage buffers; colour ramps in a 256×4 RGBA texture; glyphs in an R8 atlas.
 const std = @import("std");
+const core = @import("core");
 const draw = @import("draw.zig");
 pub const c = @cImport({
     @cInclude("webgpu/webgpu.h");
@@ -20,9 +21,8 @@ fn svSlice(s: c.WGPUStringView) []const u8 {
 
 pub const FrameTimes = struct { acquire_ns: u64 = 0, encode_ns: u64 = 0, submit_ns: u64 = 0, present_ns: u64 = 0, ok: bool = false };
 
-extern fn clock_gettime_nsec_np(clock: c_int) u64;
 pub fn nowNs() u64 {
-    return clock_gettime_nsec_np(8); // CLOCK_UPTIME_RAW
+    return core.rt.clockNs(8); // CLOCK_UPTIME_RAW
 }
 
 pub const Gpu = struct {

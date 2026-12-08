@@ -222,6 +222,9 @@ pub const PluginAudioPorts = extern struct {
 
 pub const EXT_GUI = "clap.gui";
 pub const WINDOW_API_COCOA = "cocoa";
+pub const WINDOW_API_X11 = "x11";
+pub const WINDOW_API_WIN32 = "win32";
+pub const WINDOW_API_WAYLAND = "wayland";
 pub const Window = extern struct { api: [*:0]const u8, handle: ?*anyopaque };
 pub const PluginGui = extern struct {
     is_api_supported: *const fn (p: *const Plugin, api: [*:0]const u8, floating: bool) callconv(.c) bool,

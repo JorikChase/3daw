@@ -4,6 +4,10 @@
 //! `collab.Session.open` fails with `error.OpenFailed` and the app runs without sharing.
 //! Generated from ffi.zig by hand-checked rules: i64 → E_IO, handle → null, void → nothing.
 const std = @import("std");
+const windows = @import("builtin").os.tag == .windows;
+extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
+extern "kernel32" fn QueryPerformanceCounter(out: *i64) callconv(.winapi) c_int;
+extern "kernel32" fn QueryPerformanceFrequency(out: *i64) callconv(.winapi) c_int;
 const Handle = opaque {};
 const E_IO: i64 = -12;
 
@@ -88,11 +92,19 @@ export fn c3d_blob_status(_: *Handle, _: *const [32]u8, _: *[2]u64) i64 {
     return E_IO;
 }
 export fn c3d_now_ns() i64 {
+    if (windows) {
+        var c: i64 = 0;
+        var f: i64 = 1;
+        _ = QueryPerformanceCounter(&c);
+        _ = QueryPerformanceFrequency(&f);
+        return @intCast(@divTrunc(@as(i128, c) * std.time.ns_per_s, @max(f, 1)));
+    }
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.MONOTONIC, &ts);
     return @as(i64, ts.sec) * std.time.ns_per_s + ts.nsec;
 }
 export fn c3d_sleep_ms(ms: u32) void {
+    if (windows) return Sleep(ms);
     var ts: std.c.timespec = .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * std.time.ns_per_ms) };
     _ = std.c.nanosleep(&ts, null);
 }

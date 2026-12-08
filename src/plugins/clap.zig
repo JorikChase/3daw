@@ -638,12 +638,13 @@ pub const Inst = struct {
 
     pub fn hasEditor(self: *Inst) bool {
         const g = self.gui_ext orelse return false;
-        return g.is_api_supported(self.plugin, k.WINDOW_API_COCOA, false);
+        return g.is_api_supported(self.plugin, editor.clap_api, false);
     }
 
     fn attach(self: *Inst, parent: ?*anyopaque) !void {
         const g = self.gui_ext orelse return error.NoEditor;
-        const cw = k.Window{ .api = k.WINDOW_API_COCOA, .handle = parent };
+        if (parent == null) return error.NoEditor; // no window system (headless / no X11)
+        const cw = k.Window{ .api = editor.clap_api, .handle = parent };
         if (!g.set_parent(self.plugin, &cw)) return error.NoEditor;
         _ = g.show(self.plugin);
     }
@@ -658,7 +659,7 @@ pub const Inst = struct {
     pub fn openEditor(self: *Inst, title: []const u8) !void {
         if (self.window != null or self.dock != null) return;
         const g = self.gui_ext orelse return error.NoEditor;
-        if (!g.create(self.plugin, k.WINDOW_API_COCOA, false)) return error.NoEditor;
+        if (!g.create(self.plugin, editor.clap_api, false)) return error.NoEditor;
         self.gui_created = true;
         const sz = self.pluginSize();
         const win = editor.Window.create(title, sz[0], sz[1]);
@@ -675,7 +676,7 @@ pub const Inst = struct {
     pub fn openEditorInView(self: *Inst, parent: *anyopaque, r: T.Rect) !void {
         if (self.window != null or self.dock != null) return error.AlreadyOpen;
         const g = self.gui_ext orelse return error.NoEditor;
-        if (!g.create(self.plugin, k.WINDOW_API_COCOA, false)) return error.NoEditor;
+        if (!g.create(self.plugin, editor.clap_api, false)) return error.NoEditor;
         self.gui_created = true;
         const v = editor.View.create(parent, r);
         self.dock = v;

@@ -13,6 +13,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     mod.addImport("dsp", c.dsp);
     mod.addImport("io", c.io);
     mod.addImport("plugins", c.plugins);
+    mod.addImport("platform", c.platform); // Linux / Windows audio + MIDI devices
     // WS-P's CLAP test plugin (64-sample delay × gain) for the PDC golden test
     const tp_mod = b.createModule(.{ .root_source_file = b.path("src/plugins/testplug.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
     const tp = b.addLibrary(.{ .name = "tdaw_testplug_engine", .linkage = .dynamic, .root_module = tp_mod });

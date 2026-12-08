@@ -14,7 +14,6 @@ const Rect = @import("draw.zig").Rect;
 const draw = @import("draw.zig");
 const mixer_ui = @import("mixer_ui.zig");
 const states_ui = @import("states_ui.zig");
-extern fn clock_gettime_nsec_np(clock: c_int) u64;
 
 const Fixture = struct {
     gpa: std.mem.Allocator,
@@ -466,13 +465,13 @@ test "200-track frame: headless layout + draw-list cost" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 200);
     defer f.deinit();
-    const t0 = clock_gettime_nsec_np(8); // CLOCK_UPTIME_RAW
+    const t0 = core.rt.clockNs(8); // CLOCK_UPTIME_RAW
     for (0..50) |i| {
         f.v.scroll_y = @as(f32, @floatFromInt(i)) * 150;
         f.v.scroll_x = @as(f32, @floatFromInt(i)) * 10;
         gpa.free(try f.frame(.{ .playing = true }));
     }
-    const per_frame_ms = @as(f64, @floatFromInt(clock_gettime_nsec_np(8) - t0)) / 1e6 / 50;
+    const per_frame_ms = @as(f64, @floatFromInt(core.rt.clockNs(8) - t0)) / 1e6 / 50;
     try testing.expect(per_frame_ms < 5); // Debug build; ReleaseFast numbers come from bench-ui
     try testing.expect(f.v.n_instances > 100);
 }
