@@ -122,10 +122,19 @@ pub fn quantStart(t: Tick, step: ?Tick) Tick {
     return k * s;
 }
 
+/// What a follow action does when it fires.
+pub const Pick = union(enum) {
+    /// Nothing (the clip keeps playing, no further follow action).
+    keep,
+    stop,
+    /// Launch the clip in this scene index (the playing one = restart).
+    play: usize,
+};
+
 /// Deterministic choice for a follow action: the same clip, launch count and column always give
-/// the same answer (offline render == realtime). Returns the scene index to launch next, null =
-/// stop. `filled[i]` = scene i holds a clip on this track; `cur` = this clip's scene index.
-pub fn followPick(f: Follow, clip: Id, launches: u32, cur: usize, filled: []const bool) ?usize {
+/// the same answer (offline render == realtime). `filled[i]` = scene i holds a clip on this
+/// track; `cur` = this clip's scene index.
+pub fn followPick(f: Follow, clip: Id, launches: u32, cur: usize, filled: []const bool) Pick {
     var h: u64 = clip *% 0x9E3779B97F4A7C15 ^ (@as(u64, launches) *% 0xBF58476D1CE4E5B9);
     h ^= h >> 31;
     h *%= 0x94D049BB133111EB;
@@ -136,50 +145,51 @@ pub fn followPick(f: Follow, clip: Id, launches: u32, cur: usize, filled: []cons
     const jump = if (use_a) f.jump_a else f.jump_b;
     const n = filled.len;
     const r2 = h >> 8;
+    const same: Pick = .{ .play = cur };
     return switch (act) {
-        .none => cur, // keep playing (the caller does nothing)
-        .stop => null,
-        .again => cur,
+        .none => .keep,
+        .stop => .stop,
+        .again => same,
         .previous => blk: {
             var i = cur;
             for (0..n) |_| {
                 i = if (i == 0) n - 1 else i - 1;
-                if (filled[i]) break :blk i;
+                if (filled[i]) break :blk .{ .play = i };
             }
-            break :blk cur;
+            break :blk same;
         },
         .next => blk: {
             var i = cur;
             for (0..n) |_| {
                 i = (i + 1) % n;
-                if (filled[i]) break :blk i;
+                if (filled[i]) break :blk .{ .play = i };
             }
-            break :blk cur;
+            break :blk same;
         },
         .first => blk: {
-            for (filled, 0..) |x, i| if (x) break :blk i;
-            break :blk cur;
+            for (filled, 0..) |x, i| if (x) break :blk .{ .play = i };
+            break :blk same;
         },
         .last => blk: {
             var i = n;
             while (i > 0) {
                 i -= 1;
-                if (filled[i]) break :blk i;
+                if (filled[i]) break :blk .{ .play = i };
             }
-            break :blk cur;
+            break :blk same;
         },
         .any, .other => blk: {
             var k: usize = 0;
             for (filled, 0..) |x, i| k += @intFromBool(x and !(act == .other and i == cur));
-            if (k == 0) break :blk cur;
+            if (k == 0) break :blk same;
             var pick = r2 % k;
             for (filled, 0..) |x, i| if (x and !(act == .other and i == cur)) {
-                if (pick == 0) break :blk i;
+                if (pick == 0) break :blk .{ .play = i };
                 pick -= 1;
             };
-            break :blk cur;
+            break :blk same;
         },
-        .jump => if (jump < n and filled[jump]) jump else cur,
+        .jump => if (jump < n and filled[jump]) .{ .play = jump } else same,
     };
 }
 
@@ -588,21 +598,23 @@ test "session: quantised start and follow picks" {
 
     const filled = [_]bool{ true, false, true, true };
     const f: Follow = .{ .on = true, .a = .next };
-    try testing.expectEqual(@as(?usize, 2), followPick(f, 5, 0, 0, &filled));
-    try testing.expectEqual(@as(?usize, 0), followPick(f, 5, 0, 3, &filled)); // wraps
-    try testing.expectEqual(@as(?usize, 3), followPick(.{ .a = .previous }, 5, 0, 0, &filled));
-    try testing.expectEqual(@as(?usize, null), followPick(.{ .a = .stop }, 5, 0, 0, &filled));
-    try testing.expectEqual(@as(?usize, 3), followPick(.{ .a = .last }, 5, 0, 0, &filled));
-    try testing.expectEqual(@as(?usize, 2), followPick(.{ .a = .jump, .jump_a = 2 }, 5, 0, 0, &filled));
+    const P_ = Pick;
+    try testing.expectEqual(P_{ .play = 2 }, followPick(f, 5, 0, 0, &filled));
+    try testing.expectEqual(P_{ .play = 0 }, followPick(f, 5, 0, 3, &filled)); // wraps
+    try testing.expectEqual(P_{ .play = 3 }, followPick(.{ .a = .previous }, 5, 0, 0, &filled));
+    try testing.expectEqual(P_.stop, followPick(.{ .a = .stop }, 5, 0, 0, &filled));
+    try testing.expectEqual(P_.keep, followPick(.{ .a = .none }, 5, 0, 0, &filled));
+    try testing.expectEqual(P_{ .play = 3 }, followPick(.{ .a = .last }, 5, 0, 0, &filled));
+    try testing.expectEqual(P_{ .play = 2 }, followPick(.{ .a = .jump, .jump_a = 2 }, 5, 0, 0, &filled));
     // "other" never repeats; same inputs, same answer
     for (0..50) |k| {
-        const x = followPick(.{ .a = .other }, 9, @intCast(k), 2, &filled).?;
+        const x = followPick(.{ .a = .other }, 9, @intCast(k), 2, &filled).play;
         try testing.expect(x != 2 and filled[x]);
-        try testing.expectEqual(x, followPick(.{ .a = .other }, 9, @intCast(k), 2, &filled).?);
+        try testing.expectEqual(x, followPick(.{ .a = .other }, 9, @intCast(k), 2, &filled).play);
     }
     // chance: B when the roll misses A
     var b_seen = false;
-    for (0..50) |k| b_seen = b_seen or followPick(.{ .a = .next, .b = .stop, .chance_a = 50 }, 9, @intCast(k), 0, &filled) == null;
+    for (0..50) |k| b_seen = b_seen or followPick(.{ .a = .next, .b = .stop, .chance_a = 50 }, 9, @intCast(k), 0, &filled) == .stop;
     try testing.expect(b_seen);
 }
 

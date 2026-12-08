@@ -418,6 +418,25 @@ pub const Track = struct {
     /// Delay at the chain input so a late-arriving key lines up (sidechain PDC).
     pre: u32 = 0,
     pre_delay: ?*DelayBox = null,
+    // ---- D75 Session view
+    /// Session clips of this track (one per filled slot).
+    session: []const SClip = &.{},
+    /// Scene index → index into `session` (-1 = empty slot); length = the project's scenes.
+    slots: []const i16 = &.{},
+};
+
+/// D75: one session clip, ready to loop. Audio: `audio` is compiled at timeline 0, so sample
+/// `k` of the loop is the clip at timeline sample `k`. MIDI: `notes` in samples from 0.
+pub const SClip = struct {
+    id: core.Id,
+    scene: u16,
+    /// Loop length (samples, > 0).
+    len: i64,
+    audio: ?Clip = null,
+    notes: []const midi.NoteC = &.{},
+    launch: core.project.session.Launch,
+    /// Launch quantisation step (ticks; null = launch at once).
+    quant: ?core.Tick,
 };
 
 /// M4: one send, resolved. `gain` includes the send level, mute/solo and (post-fader) the fader.
@@ -549,6 +568,10 @@ pub const Graph = struct {
     /// Sidechain key taps in use, and keys ignored (cycle, missing track, too many taps).
     n_taps: u16 = 0,
     sc_dropped: u32 = 0,
+    // ---- D75 Session view
+    n_scenes: u16 = 0,
+    /// Global launch quantisation step (ticks; null = none): track stop buttons, scenes.
+    launch_quant: ?core.Tick = null,
 
     pub fn destroy(g: *Graph, gpa: std.mem.Allocator) void {
         for (g.boxes) |b| b.unref(gpa);
@@ -749,6 +772,60 @@ fn compileEnv(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proje
 }
 
 /// Compile `p` for an engine running at `sample_rate`.
+/// One audio clip, compiled at its timeline position (`c.start`; 0 for a D75 session clip, which
+/// the renderer plays at its own loop position). `pinned`: run its clip-pinned shaper lanes.
+fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, cp: *const core.Clip, store: ?*const io.MediaStore, sample_rate: f64, sc: anytype, slots: *SlotMap, pinned: bool) CompileError!?Clip {
+    const c = cp.*;
+    const buf = if (store) |s| s.get(c.media) else null;
+    const b = buf orelse {
+        g.missing_media += 1;
+        return null;
+    };
+    if (b.channels.len == 0 or b.frames() == 0) return null;
+    const start: i64 = @intFromFloat(@round(core.time.tickToSample(c.start, p.tempo_bpm, sample_rate)));
+    const end: i64 = @intFromFloat(@round(core.time.tickToSample(c.start + c.length, p.tempo_bpm, sample_rate)));
+    if (end <= start) return null;
+    const ratio = b.sample_rate / sample_rate;
+    const len = end - start;
+    var fi: i64 = 0;
+    var fo: i64 = 0;
+    if (c.fade_in > 0) fi = std.math.clamp(@as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.fade_in, p.tempo_bpm, sample_rate)))) - start, 0, len);
+    if (c.fade_out > 0) fo = std.math.clamp(end - @as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.length - c.fade_out, p.tempo_bpm, sample_rate)))), 0, len - fi);
+    var clanes: std.ArrayList(ShaperRef) = .empty;
+    if (pinned) for (t.lanes.items) |l| if (l.on and l.clip == c.id) {
+        var cr = try sc.ref(l.id, l.shape, false);
+        cr.origin = @floatFromInt(start);
+        try clanes.append(a, cr);
+    };
+    var warp: ?*const dsp.stretch.Source = null;
+    var warp_key: u64 = 0;
+    if (c.warp.on) {
+        if (try compileWarp(gpa, a, p, t, &c, b, start, sample_rate, &slots.onsets)) |w| {
+            warp = w.src; // null: natural speed, no pitch → the plain (bit-exact) path
+            warp_key = w.key;
+            if (w.src == null) g.warp_natural += 1;
+        } else g.warp_fallbacks += 1;
+    }
+    const env = try compileEnv(gpa, a, p, &c, b, start, sample_rate);
+    return .{
+        .env = env,
+        .warp = warp,
+        .warp_key = warp_key,
+        .lanes = clanes.items,
+        .fade_in = fi,
+        .fade_out = fo,
+        .fade_shape = c.fade_shape,
+        .start = start,
+        .end = end,
+        .offset = c.offset,
+        .ch = .{ b.channels[0], b.channels[if (b.channels.len > 1) 1 else 0] },
+        .mono = b.channels.len == 1,
+        .ratio = ratio,
+        .cutoff = src.cutoffFor(ratio),
+        .gain = dsp.dbToLin(c.gain_db),
+    };
+}
+
 pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io.MediaStore, sample_rate: f64, slots: *SlotMap) CompileError!*Graph {
     if (p.tracks.items.len > max_tracks) return error.TooManyTracks;
     src.ensureTable();
@@ -844,56 +921,32 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         const gr: f32 = if (audible) fader * pg[1] else 0;
 
         var clips: std.ArrayList(Clip) = .empty;
-        for (t.clips.items) |c| {
+        for (t.clips.items) |*c| {
             if (c.lane != core.project.none) continue; // D69: alternate playlists don't play
-            const buf = if (store) |s| s.get(c.media) else null;
-            const b = buf orelse {
-                g.missing_media += 1;
-                continue;
-            };
-            if (b.channels.len == 0 or b.frames() == 0) continue;
-            const start: i64 = @intFromFloat(@round(core.time.tickToSample(c.start, p.tempo_bpm, sample_rate)));
-            const end: i64 = @intFromFloat(@round(core.time.tickToSample(c.start + c.length, p.tempo_bpm, sample_rate)));
-            if (end <= start) continue;
-            const ratio = b.sample_rate / sample_rate;
-            const len = end - start;
-            var fi: i64 = 0;
-            var fo: i64 = 0;
-            if (c.fade_in > 0) fi = std.math.clamp(@as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.fade_in, p.tempo_bpm, sample_rate)))) - start, 0, len);
-            if (c.fade_out > 0) fo = std.math.clamp(end - @as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.length - c.fade_out, p.tempo_bpm, sample_rate)))), 0, len - fi);
-            var clanes: std.ArrayList(ShaperRef) = .empty;
-            for (t.lanes.items) |l| if (l.on and l.clip == c.id) {
-                var cr = try sc.ref(l.id, l.shape, false);
-                cr.origin = @floatFromInt(start);
-                try clanes.append(a, cr);
-            };
-            var warp: ?*const dsp.stretch.Source = null;
-            var warp_key: u64 = 0;
-            if (c.warp.on) {
-                if (try compileWarp(gpa, a, p, t, &c, b, start, sample_rate, &slots.onsets)) |w| {
-                    warp = w.src; // null: natural speed, no pitch → the plain (bit-exact) path
-                    warp_key = w.key;
-                    if (w.src == null) g.warp_natural += 1;
-                } else g.warp_fallbacks += 1;
+            if (try compileAudioClip(g, gpa, a, p, t, c, store, sample_rate, sc, slots, true)) |cc| try clips.append(a, cc);
+        }
+        // D75: session clips (lane = a scene), looped from their own first sample
+        var sess: std.ArrayList(SClip) = .empty;
+        const slot_ix = try a.alloc(i16, p.scenes.items.len);
+        @memset(slot_ix, -1);
+        if (t.role == .normal) {
+            for (t.clips.items) |*c| {
+                const si = core.project.session.sceneIndex(p, c.lane) orelse continue;
+                if (slot_ix[si] >= 0 or t.kind != .audio) continue;
+                var z = c.*;
+                z.start = 0;
+                const cc = (try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, false)) orelse continue;
+                slot_ix[si] = @intCast(sess.items.len);
+                try sess.append(a, .{ .id = c.id, .scene = @intCast(si), .len = cc.end, .audio = cc, .launch = c.launch, .quant = core.project.session.quantTicks(core.project.session.resolve(c.launch.quant, p.launch_quant), p.beats_per_bar) });
             }
-            const env = try compileEnv(gpa, a, p, &c, b, start, sample_rate);
-            try clips.append(a, .{
-                .env = env,
-                .warp = warp,
-                .warp_key = warp_key,
-                .lanes = clanes.items,
-                .fade_in = fi,
-                .fade_out = fo,
-                .fade_shape = c.fade_shape,
-                .start = start,
-                .end = end,
-                .offset = c.offset,
-                .ch = .{ b.channels[0], b.channels[if (b.channels.len > 1) 1 else 0] },
-                .mono = b.channels.len == 1,
-                .ratio = ratio,
-                .cutoff = src.cutoffFor(ratio),
-                .gain = dsp.dbToLin(c.gain_db),
-            });
+            for (t.midi_clips.items) |*c| {
+                const si = core.project.session.sceneIndex(p, c.lane) orelse continue;
+                if (slot_ix[si] >= 0 or t.kind != .midi) continue;
+                const len: i64 = @intFromFloat(@round(core.time.tickToSample(c.length, p.tempo_bpm, sample_rate)));
+                if (len <= 0) continue;
+                slot_ix[si] = @intCast(sess.items.len);
+                try sess.append(a, .{ .id = c.id, .scene = @intCast(si), .len = len, .notes = try midi.compileClipNotes(a, p, t, c, p.tempo_bpm, sample_rate), .launch = c.launch, .quant = core.project.session.quantTicks(core.project.session.resolve(c.launch.quant, p.launch_quant), p.beats_per_bar) });
+            }
         }
 
         var eqs: std.ArrayList(Eq) = .empty;
@@ -1011,9 +1064,13 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .midi_armed = t.kind == .midi and t.arm,
             .midi_src = midi.sourceId(t.midi_in_device.slice()),
             .midi_ch = t.midi_in_channel,
+            .session = sess.items,
+            .slots = slot_ix,
         };
     }
     g.tracks = tracks;
+    g.n_scenes = @intCast(p.scenes.items.len);
+    g.launch_quant = core.project.session.quantTicks(core.project.session.resolve(.global, p.launch_quant), p.beats_per_bar);
     // EQ v2 collision view: the chosen track writes its output into the EQ's `other` ring
     for (tracks) |*gt| for (gt.eqs) |*e| {
         if (e.set.cfg.collide == core.project.none) continue;

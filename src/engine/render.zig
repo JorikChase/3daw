@@ -43,7 +43,58 @@ pub const TrackState = struct {
     psent: [max_psent]PSent = @splat(.{}),
     /// M4: notes sounding on this track's instrument.
     midi: graph.midi.State = .{},
+    /// D75: the track's session clip player.
+    sess: Sess = .{},
 };
+
+// ---------------------------------------------------------------- D75 Session view
+
+/// One session action, applied at the renderer's current position: realtime at a block start,
+/// offline at the sample its script gives. The same action at the same position gives the same
+/// samples in both (quantised starts are computed from the song position, follow actions from
+/// `session.followPick`).
+pub const SessionCmd = union(enum) {
+    /// A clip's launch button pressed (or released: `release`). `clip` = 0: the track's stop
+    /// button (stops at the global quantisation).
+    launch: struct { track: core.Id, clip: core.Id, release: bool = false },
+    /// Launch every clip of a scene (by index); tracks with an empty slot there stop.
+    scene: u16,
+    /// Stop every session clip (global quantisation).
+    stop_all,
+    /// Every track follows the arrangement again, now.
+    back_to_arrangement,
+};
+
+pub const Timed = struct { at: i64, cmd: SessionCmd };
+
+/// What the session did, for capture to the arrangement: a clip started (`clip` ≠ 0) or the
+/// track's session clip stopped (`clip` = 0) at song sample `pos`, at loop position `lpos`.
+pub const SessEvent = struct { track: core.Id, clip: core.Id, pos: i64, lpos: i64 };
+pub const SessRing = graph.midi.Spsc(SessEvent, 512);
+
+pub const Sess = struct {
+    /// Playing session clip (0 = none) and the loop position of the next sample rendered.
+    clip: core.Id = 0,
+    lpos: i64 = 0,
+    /// Queued change on the session clock: `q_clip` (0 = stop) at `q_at` (-1 = none queued).
+    q_clip: core.Id = 0,
+    q_at: i64 = -1,
+    /// The track plays its session clip, not the arrangement (until back-to-arrangement).
+    override: bool = false,
+    /// Launch counter (follow-action dice) and when the follow action / one-shot end fires.
+    launches: u32 = 0,
+    follow_at: i64 = -1,
+    end_at: i64 = -1,
+    /// Gate / repeat: the button of `held` is still down.
+    held: core.Id = 0,
+    midi: graph.midi.State = .{},
+};
+
+fn sessClip(t: *const graph.Track, id: core.Id) ?*const graph.SClip {
+    if (id == 0) return null;
+    for (t.session) |*c| if (c.id == id) return c;
+    return null;
+}
 
 const max_psent = 32;
 const PSent = struct {
@@ -122,6 +173,10 @@ pub const Renderer = struct {
     seg_no: u64 = 0,
     wbuf: [2][max_block]f32 = undefined,
     pv_overflow: u32 = 0,
+    // ---- D75 Session view: the session clock (samples played; launches are scheduled on it)
+    // and where started / stopped clips are reported (capture to the arrangement)
+    clock: i64 = 0,
+    sess_out: ?*SessRing = null,
     // ---- M5 FX: sidechain key taps (post-chain, pre-fader) and the aligned key of one chunk
     taps: [graph.fx.max_taps][2][max_block]f32 = undefined,
     kbuf: [2][max_block]f32 = undefined,
@@ -162,6 +217,8 @@ pub const Renderer = struct {
         dsp.stretch.ensure();
         r.seg_no = 0;
         r.pv_overflow = 0;
+        r.clock = 0;
+        r.sess_out = null;
         r.pv = &.{};
         errdefer gpa.destroy(r);
         r.pv = try gpa.alloc(dsp.stretch.Pv, max_pv_voices);
@@ -211,12 +268,256 @@ pub const Renderer = struct {
                     wrap_to = ls;
                 }
             }
+            if (r.playing) {
+                r.sessionDue(g);
+                const due = r.sessionNext(g);
+                if (due > r.clock and due - r.clock < seg) {
+                    seg = @intCast(due - r.clock);
+                    wrap_to = null;
+                }
+            }
             r.seg_off = off;
             r.segment(g, out_l[off..][0..seg], out_r[off..][0..seg]);
-            if (r.playing) r.pos += @intCast(seg);
+            if (r.playing) {
+                r.pos += @intCast(seg);
+                r.clock += @intCast(seg);
+            }
             if (wrap_to) |w| r.pos = w;
             off += seg;
         }
+    }
+
+    // ------------------------------------------------------------ D75 Session view
+
+    /// Apply a session action now (at `pos` / `clock`). Starts the transport when stopped (a
+    /// launch from a stopped transport plays at once).
+    pub fn session(r: *Renderer, g: *const Graph, cmd: SessionCmd) void {
+        switch (cmd) {
+            .launch => |l| {
+                const ti = trackOf(g, l.track) orelse return;
+                const t = &g.tracks[ti];
+                const st = &r.states[t.slot];
+                if (st.owner != t.id) st.* = .{ .owner = t.id, .gain_cur = t.gain, .gain_tgt = t.gain };
+                if (l.clip == 0) {
+                    if (!l.release) r.queue(g, st, 0, g.launch_quant);
+                    return;
+                }
+                const c = sessClip(t, l.clip) orelse return;
+                const playing_it = st.sess.clip == c.id and st.sess.q_at < 0;
+                const queued_it = st.sess.q_at >= 0 and st.sess.q_clip == c.id;
+                if (l.release) {
+                    if (st.sess.held != c.id) return;
+                    st.sess.held = 0;
+                    switch (c.launch.mode) {
+                        .gate, .repeat => if (playing_it or queued_it) r.queue(g, st, 0, c.quant),
+                        .trigger, .toggle => {},
+                    }
+                    return;
+                }
+                if (c.launch.mode == .toggle and (playing_it or queued_it)) {
+                    r.queue(g, st, 0, c.quant);
+                    return;
+                }
+                st.sess.held = if (c.launch.mode == .gate or c.launch.mode == .repeat) c.id else 0;
+                r.queue(g, st, c.id, c.quant);
+            },
+            .scene => |si| for (g.tracks) |*t| {
+                if (t.slots.len == 0) continue;
+                const st = &r.states[t.slot];
+                if (st.owner != t.id) st.* = .{ .owner = t.id, .gain_cur = t.gain, .gain_tgt = t.gain };
+                const k = if (si < t.slots.len) t.slots[si] else -1;
+                if (k < 0) {
+                    if (st.sess.clip != 0 or st.sess.q_at >= 0) r.queue(g, st, 0, g.launch_quant);
+                } else {
+                    const c = &t.session[@intCast(k)];
+                    st.sess.held = 0;
+                    r.queue(g, st, c.id, c.quant);
+                }
+            },
+            .stop_all => for (g.tracks) |*t| {
+                const st = &r.states[t.slot];
+                if (st.owner == t.id and (st.sess.clip != 0 or st.sess.q_at >= 0)) r.queue(g, st, 0, g.launch_quant);
+            },
+            .back_to_arrangement => for (g.tracks) |*t| {
+                const st = &r.states[t.slot];
+                if (st.owner != t.id) continue;
+                if (st.sess.clip != 0) r.report(t.id, 0, st.sess.lpos);
+                st.sess.override = false;
+                st.sess.clip = 0;
+                st.sess.q_at = -1;
+                st.sess.follow_at = -1;
+                st.sess.end_at = -1;
+                st.sess.held = 0;
+            },
+        }
+    }
+
+    /// Transport stop: every session clip stops (the tracks stay on the session).
+    pub fn sessionStop(r: *Renderer, g: *const Graph) void {
+        for (g.tracks) |*t| {
+            const st = &r.states[t.slot];
+            if (st.owner != t.id) continue;
+            if (st.sess.clip != 0) r.report(t.id, 0, st.sess.lpos);
+            st.sess.clip = 0;
+            st.sess.q_at = -1;
+            st.sess.follow_at = -1;
+            st.sess.end_at = -1;
+            st.sess.held = 0;
+        }
+    }
+
+    fn trackOf(g: *const Graph, id: core.Id) ?usize {
+        for (g.tracks, 0..) |t, i| if (t.id == id) return i;
+        return null;
+    }
+
+    /// Queue `clip` (0 = stop) on the track at the next step of `quant` (ticks of song time;
+    /// null = now). A stopped transport starts and the change happens now.
+    fn queue(r: *Renderer, g: *const Graph, st: *TrackState, clip: core.Id, quant: ?core.Tick) void {
+        if (!r.playing) {
+            r.playing = true;
+            st.sess.q_clip = clip;
+            st.sess.q_at = r.clock;
+            return;
+        }
+        st.sess.q_clip = clip;
+        st.sess.q_at = r.clock + r.untilGrid(g, quant);
+    }
+
+    /// Samples from `pos` to the first song-time grid line of step `quant` at or after it.
+    fn untilGrid(r: *const Renderer, g: *const Graph, quant: ?core.Tick) i64 {
+        const q = quant orelse return 0;
+        if (q <= 0) return 0;
+        var k = @divFloor(g.sampleToTick(r.pos), q);
+        while (k > 0 and g.tickToSample((k - 1) * q) >= r.pos) k -= 1;
+        while (g.tickToSample(k * q) < r.pos) k += 1;
+        return g.tickToSample(k * q) - r.pos;
+    }
+
+    fn report(r: *Renderer, track: core.Id, clip: core.Id, lpos: i64) void {
+        if (r.sess_out) |q| _ = q.push(.{ .track = track, .clip = clip, .pos = r.pos, .lpos = lpos });
+    }
+
+    /// Fire every session change due now (queued launches/stops, follow actions, one-shot ends).
+    fn sessionDue(r: *Renderer, g: *const Graph) void {
+        for (g.tracks) |*t| {
+            const st = &r.states[t.slot];
+            if (st.owner != t.id) continue;
+            const s = &st.sess;
+            if (s.q_at >= 0 and s.q_at <= r.clock) {
+                const id = s.q_clip;
+                s.q_at = -1;
+                if (sessClip(t, id)) |c| r.start(g, t, st, c) else r.stopClip(t, st);
+            } else if (s.follow_at >= 0 and s.follow_at <= r.clock) {
+                s.follow_at = -1;
+                const c = sessClip(t, s.clip) orelse continue;
+                var filled: [256]bool = undefined;
+                const n = @min(t.slots.len, filled.len);
+                for (t.slots[0..n], filled[0..n]) |k, *f| f.* = k >= 0;
+                switch (core.project.session.followPick(c.launch.follow, c.id, s.launches, c.scene, filled[0..n])) {
+                    .keep => {},
+                    .stop => r.stopClip(t, st),
+                    .play => |si| r.start(g, t, st, &t.session[@intCast(t.slots[si])]),
+                }
+            } else if (s.end_at >= 0 and s.end_at <= r.clock) {
+                s.end_at = -1;
+                r.stopClip(t, st);
+            }
+        }
+    }
+
+    /// Session clock time of the next due session change (maxInt: none).
+    fn sessionNext(r: *const Renderer, g: *const Graph) i64 {
+        var m: i64 = std.math.maxInt(i64);
+        for (g.tracks) |*t| {
+            const st = &r.states[t.slot];
+            if (st.owner != t.id) continue;
+            const s = &st.sess;
+            for ([_]i64{ s.q_at, s.follow_at, s.end_at }) |x| if (x > r.clock) {
+                m = @min(m, x);
+            };
+        }
+        return m;
+    }
+
+    fn start(r: *Renderer, g: *const Graph, t: *const graph.Track, st: *TrackState, c: *const graph.SClip) void {
+        const s = &st.sess;
+        const prev = sessClip(t, s.clip);
+        s.lpos = if (c.launch.legato and prev != null) @mod(s.lpos, c.len) else 0;
+        s.clip = c.id;
+        s.override = true;
+        s.launches +%= 1;
+        s.midi.expect = -2; // a jump: the scheduler ends what the old clip had sounding
+        const f = c.launch.follow;
+        s.follow_at = if (f.on) r.clock + (if (f.linked) c.len * @as(i64, f.count) else @max(1, g.tickToSample(f.time))) else -1;
+        s.end_at = if (c.launch.loop) -1 else r.clock + (c.len - s.lpos);
+        if (c.launch.mode == .repeat and s.held == c.id) {
+            if (c.quant) |q| {
+                s.q_clip = c.id;
+                s.q_at = r.clock + @max(1, g.tickToSample(q));
+            }
+        }
+        r.report(t.id, c.id, s.lpos);
+    }
+
+    fn stopClip(r: *Renderer, t: *const graph.Track, st: *TrackState) void {
+        const s = &st.sess;
+        if (s.clip != 0) r.report(t.id, 0, s.lpos);
+        s.clip = 0;
+        s.override = true;
+        s.follow_at = -1;
+        s.end_at = -1;
+        s.midi.expect = -2;
+    }
+
+    /// The playing session clip's audio (looped), into bl/br; advances the loop position.
+    fn sessionAudio(r: *Renderer, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32) void {
+        const c = sessClip(t, st.sess.clip) orelse return;
+        if (!r.playing) return;
+        const n = bl.len;
+        var o: usize = 0;
+        var lp = st.sess.lpos;
+        while (o < n) {
+            if (lp >= c.len) {
+                if (!c.launch.loop) break;
+                lp = @mod(lp, c.len);
+            }
+            const m: usize = @intCast(@min(@as(i64, @intCast(n - o)), c.len - lp));
+            if (c.audio) |*au| r.clipInto(au, lp, bl[o..][0..m], br[o..][0..m]);
+            o += m;
+            lp += @intCast(m);
+        }
+        if (c.audio != null) st.sess.lpos = lp;
+    }
+
+    /// The playing session clip's notes (looped), appended to this segment's events; advances the
+    /// loop position for MIDI tracks. Ends the session's notes when it stops or the transport does.
+    fn sessionNotes(r: *Renderer, t: *const graph.Track, st: *TrackState, n: usize) void {
+        const tr: graph.midi.Track = .{ .notes = &.{}, .mpe = t.mpe, .expr = t.expr };
+        const before = r.nseg_n;
+        const c = if (st.sess.override and r.playing) sessClip(t, st.sess.clip) else null;
+        if (c == null) {
+            if (st.sess.midi.n > 0 or st.sess.midi.expect != -1)
+                r.nseg_n += graph.midi.schedule(&st.sess.midi, tr, false, 0, n, r.nseg[r.nseg_n..]);
+        } else {
+            const sc = c.?;
+            var o: usize = 0;
+            var lp = st.sess.lpos;
+            while (o < n) {
+                if (lp >= sc.len) {
+                    if (!sc.launch.loop) break;
+                    lp = @mod(lp, sc.len);
+                }
+                const m: usize = @intCast(@min(@as(i64, @intCast(n - o)), sc.len - lp));
+                const k0 = r.nseg_n;
+                r.nseg_n += graph.midi.schedule(&st.sess.midi, .{ .notes = sc.notes, .mpe = t.mpe, .expr = t.expr }, true, lp, m, r.nseg[r.nseg_n..]);
+                for (r.nseg[k0..r.nseg_n]) |*e| e.offset += @intCast(o);
+                o += m;
+                lp += @intCast(m);
+            }
+            if (sc.audio == null) st.sess.lpos = lp;
+        }
+        if (r.nseg_n != before) graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
     }
 
     fn segment(r: *Renderer, g: *const Graph, out_l: []f32, out_r: []f32) void {
@@ -244,6 +545,7 @@ pub const Renderer = struct {
                 st.ramp_left = 0;
                 st.psent = @splat(.{});
                 st.midi = .{};
+                st.sess = .{};
             }
             // M5 MIDI: live input at its sample (this segment's share), filtered per track;
             // auditions go to their track only and are never recorded
@@ -255,7 +557,8 @@ pub const Renderer = struct {
             };
             r.nseg_n = 0;
             if (t.instrument != null) {
-                r.nseg_n = graph.midi.schedule(&st.midi, .{ .notes = t.notes, .mpe = t.mpe, .expr = t.expr }, r.playing, r.pos, n, &r.nseg);
+                r.nseg_n = graph.midi.schedule(&st.midi, .{ .notes = t.notes, .mpe = t.mpe, .expr = t.expr }, r.playing and !st.sess.override, r.pos, n, &r.nseg);
+                r.sessionNotes(t, st, n);
                 if (r.live_n > 0) {
                     const before = r.nseg_n;
                     for (r.live[0..r.live_n], r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |e, m, o| {
@@ -272,9 +575,10 @@ pub const Renderer = struct {
             }
             @memset(bl, 0);
             @memset(br, 0);
-            if (r.playing) for (t.clips) |*c| {
+            if (r.playing and !st.sess.override) for (t.clips) |*c| {
                 if (c.lanes.len == 0) r.clipInto(c, r.pos, bl, br) else r.renderClipLanes(g, c, bl, br);
             };
+            if (st.sess.override) r.sessionAudio(t, st, bl, br);
             // M4: a bus track's input (its children / the sends to it), with its own clips
             if (t.bus) |b| {
                 for (bl, r.bus[b][0][0..n]) |*x, y| x.* += y;

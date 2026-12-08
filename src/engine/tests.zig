@@ -2085,3 +2085,168 @@ test "D69: a linked instance plays the shared content; take-lane clips are silen
     defer for (out3) |c| gpa.free(c);
     try testing.expectEqualSlices(f32, out[0], out3[0]);
 }
+
+// ---------------------------------------------------------------- D75 Session view
+
+/// One mono media: `ramp` = (i + 1) · 1e-5 (every sample distinct), else a constant 0.25.
+fn sessionMedia(store: *io.MediaStore, p: *core.Project, id: core.MediaId, ramp: bool, n: usize) !void {
+    const ch = try gpa.alloc([]f32, 1);
+    ch[0] = try gpa.alloc(f32, n);
+    for (ch[0], 0..) |*v, i| v.* = if (ramp) @as(f32, @floatFromInt(i + 1)) * 1e-5 else 0.25;
+    _ = try store.put(id, 48_000, ch);
+    _ = try p.addMedia(gpa, if (ramp) "media/ramp.wav" else "media/dc.wav", 48_000, 1, n);
+}
+
+fn runRealtime(e: *engine.Engine, l: []f32, r: []f32, script: []const engine.Timed) !void {
+    const sizes = [_]usize{ 128, 61, 256, 1, 512, 97, 64, 1024 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    var next: usize = 0;
+    while (pos < l.len) : (k += 1) {
+        while (next < script.len and script[next].at <= pos) : (next += 1) try e.transport(.{ .session = script[next].cmd });
+        var n = @min(sizes[k % sizes.len], l.len - pos);
+        if (next < script.len) n = @min(n, @as(usize, @intCast(script[next].at)) - pos);
+        e.processCycle(&.{}, l[pos..][0..n], r[pos..][0..n]);
+        pos += n;
+    }
+}
+
+test "D75 session: launch lands on the bar, loops, stop button waits for the bar, back to arrangement" {
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    try sessionMedia(&store, &p, 1, true, 48_000);
+    try sessionMedia(&store, &p, 2, false, 48_000 * 10);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 2, .start = 0, .length = q(16) } });
+    const s = (try p.apply(gpa, .{ .add_scene = .{} })).created;
+    const c = (try p.apply(gpa, .{ .add_session_clip = .{ .track = t, .scene = s, .media = 1, .length = q(1) } })).created;
+
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&p, &store);
+    try e.transport(.play);
+    const total = 210_000;
+    const l = try gpa.alloc(f32, total);
+    defer gpa.free(l);
+    const r = try gpa.alloc(f32, total);
+    defer gpa.free(r);
+    const bar = 96_000; // 4 quarters at 120 bpm
+    try runRealtime(e, l, r, &.{
+        .{ .at = 1280, .cmd = .{ .launch = .{ .track = t, .clip = c } } }, // mid-bar: waits for bar 2
+        .{ .at = 150_016, .cmd = .{ .launch = .{ .track = t, .clip = 0 } } }, // stop button: bar 3
+        .{ .at = 200_064, .cmd = .back_to_arrangement },
+    });
+    const gain = l[0] / 0.25; // track gain × pan law (centre)
+    try testing.expect(gain > 0.5);
+    try testing.expectEqual(l[0], l[bar - 1]); // the arrangement until the bar
+    for (0..100) |k| try testing.expectApproxEqRel(gain * @as(f32, @floatFromInt(k + 1)) * 1e-5, l[bar + k], 1e-6);
+    try testing.expectEqual(l[bar + 5], l[bar + 24_000 + 5]); // loop wrap: the same source sample
+    try testing.expect(l[2 * bar - 1] != 0);
+    for (l[2 * bar .. 200_064]) |x| try testing.expectEqual(@as(f32, 0), x); // stopped: silent, still off the arrangement
+    try testing.expectEqual(l[0], l[200_064]); // back to the arrangement at once
+    const st = e.snapshot();
+    try testing.expect(!st.tracks[0].sess.override and st.tracks[0].sess.clip == 0);
+}
+
+test "D75 session: scenes, follow actions, legato, gate, toggle, repeat — offline == realtime, bit-exact" {
+    var p: core.Project = .{ .tempo_bpm = 123, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    try sessionMedia(&store, &p, 1, true, 96_000);
+    const a = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const b = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("B") } })).created;
+    var scenes: [3]core.Id = undefined;
+    for (&scenes) |*x| x.* = (try p.apply(gpa, .{ .add_scene = .{} })).created;
+    var ca: [3]core.Id = undefined;
+    var cb: [3]core.Id = undefined;
+    for (0..3) |i| {
+        ca[i] = (try p.apply(gpa, .{ .add_session_clip = .{ .track = a, .scene = scenes[i], .media = 1, .length = q(1 + @as(f64, @floatFromInt(i))), .offset = 1000 * i } })).created;
+        cb[i] = (try p.apply(gpa, .{ .add_session_clip = .{ .track = b, .scene = scenes[i], .media = 1, .length = q(0.75), .offset = 5000 + 300 * i } })).created;
+    }
+    _ = try p.apply(gpa, .{ .set_launch_quant = .{ .quant = .half } });
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = ca[0], .launch = .{ .follow = .{ .on = true, .count = 2, .a = .next, .b = .any, .chance_a = 60 } } } });
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = ca[1], .launch = .{ .legato = true, .quant = .sixteenth, .follow = .{ .on = true, .linked = false, .time = q(1.5), .a = .other } } } });
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = ca[2], .launch = .{ .loop = false, .quant = .none } } });
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = cb[0], .launch = .{ .mode = .gate, .quant = .eighth } } });
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = cb[1], .launch = .{ .mode = .toggle } } });
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = cb[2], .launch = .{ .mode = .repeat, .quant = .quarter } } });
+
+    const script = [_]engine.Timed{
+        .{ .at = 333, .cmd = .{ .scene = 0 } },
+        .{ .at = 30_001, .cmd = .{ .launch = .{ .track = b, .clip = cb[0], .release = true } } }, // gate (scene-launched: not held)
+        .{ .at = 40_000, .cmd = .{ .launch = .{ .track = b, .clip = cb[0] } } },
+        .{ .at = 52_000, .cmd = .{ .launch = .{ .track = b, .clip = cb[0], .release = true } } },
+        .{ .at = 70_000, .cmd = .{ .launch = .{ .track = a, .clip = ca[1] } } }, // legato
+        .{ .at = 90_000, .cmd = .{ .launch = .{ .track = b, .clip = cb[1] } } }, // toggle on
+        .{ .at = 120_000, .cmd = .{ .launch = .{ .track = b, .clip = cb[1] } } }, // toggle off
+        .{ .at = 140_000, .cmd = .{ .launch = .{ .track = b, .clip = cb[2] } } }, // repeat while held
+        .{ .at = 200_000, .cmd = .{ .launch = .{ .track = b, .clip = cb[2], .release = true } } },
+        .{ .at = 230_000, .cmd = .{ .launch = .{ .track = a, .clip = ca[2] } } }, // one-shot, now
+        .{ .at = 330_000, .cmd = .{ .scene = 2 } },
+        .{ .at = 360_000, .cmd = .stop_all }, // at the next half-note line: 8 × 46829.3 → 374634
+    };
+    const total = 420_000;
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&p, &store);
+    try e.transport(.play);
+    const l = try gpa.alloc(f32, total);
+    defer gpa.free(l);
+    const r = try gpa.alloc(f32, total);
+    defer gpa.free(r);
+    try runRealtime(e, l, r, &script);
+    var events: [256]engine.SessEvent = undefined;
+    const ne = e.drainSession(&events);
+    try testing.expect(ne >= 10); // starts and stops, follow actions included
+
+    const off = try engine.Offline.prepare(gpa, &p, &store, null);
+    defer off.destroy();
+    const got = try off.render(.{ .end = core.time.sampleToTick(total, 123, 48_000) + 1, .session = &script }, null);
+    defer for (got) |x| gpa.free(x);
+    try testing.expectEqualSlices(f32, got[0][0..total], l);
+    try testing.expectEqualSlices(f32, got[1][0..total], r);
+    // the session really played: sound after the first half-note line, silence after stop-all
+    try testing.expect(dsp.meter.peak(l[24_000..96_000]) > 0);
+    try testing.expectEqual(@as(f32, 0), l[0]);
+    var silent = true;
+    for (l[374_635..]) |x| silent = silent and x == 0;
+    try testing.expect(silent);
+    try testing.expect(dsp.meter.peak(l[360_000..374_634]) > 0); // until the line
+}
+
+test "D75 session: a MIDI session clip plays the test synth from its slot, looped == reference" {
+    var p = try midiSong(false);
+    defer p.deinit(gpa);
+    const t = p.tracks.items[0].id;
+    const arr = p.tracks.items[0].midi_clips.items[0].id;
+    const s = (try p.apply(gpa, .{ .add_scene = .{} })).created;
+    const c = (try p.apply(gpa, .{ .set_clip_slot = .{ .clip = arr, .scene = s, .copy = true } })).created;
+    _ = try p.apply(gpa, .{ .set_clip_launch = .{ .clip = c, .launch = .{ .quant = .none } } });
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var tl: TestLoader = .{};
+    e.setPluginLoader(tl.loader());
+    try e.publish(&p, &store);
+    const n = 2 * 96_000;
+    const l = try gpa.alloc(f32, n);
+    defer gpa.free(l);
+    const r = try gpa.alloc(f32, n);
+    defer gpa.free(r);
+    // launching from a stopped transport plays at once
+    try runRealtime(e, l, r, &.{.{ .at = 0, .cmd = .{ .launch = .{ .track = t, .clip = c } } }});
+    const ref = midiReference(96_000 + 24_000);
+    defer for (ref) |x| gpa.free(x);
+    var worst: f64 = 0;
+    for (0..96_000) |k| {
+        worst = @max(worst, @abs(@as(f64, l[k]) - ref[0][k + 24_000]));
+        worst = @max(worst, @abs(@as(f64, r[k]) - ref[1][k + 24_000]));
+    }
+    try testing.expect(dbfs(worst) <= -120);
+    try testing.expect(l[0] != 0); // note A on the first sample of the slot clip
+    try testing.expect(peakDiff(.{ l[0..96_000], r[0..96_000] }, .{ l[96_000..], r[96_000..] }) < 1e-6); // second pass
+}
