@@ -2611,11 +2611,11 @@ const Long = struct {
             var nb: [32]u8 = undefined;
             const f = try tmp.createFile(l.io, try std.fmt.bufPrint(&nb, "{d}.f32", .{i}), .{});
             const buf = try gpa.alloc(u8, 1 << 16);
-            o.* = .{ .file = f, .buf = buf, .w = f.writer(l.io, buf) };
+            o.* = .{ .file = f, .buf = buf };
             made += 1;
         }
         try re.run(fs.sink(), &l.render_progress);
-        for (fs.files) |*o| try o.w.interface.flush();
+        for (fs.files) |*o| try o.flush(l.io);
         var reports: std.ArrayList(struct { file: []const u8, peak_db: ?f32, lufs: ?f32, gain_db: f32 }) = .empty;
         defer reports.deinit(gpa);
         for (l.stem_names, 0..) |name, i| {
@@ -2833,7 +2833,20 @@ fn alsFolder(gpa: std.mem.Allocator, io: Io, current: []const u8, als_path: []co
 
 /// Streams to raw interleaved f32 files (stems: encoded one at a time afterwards).
 const FileSink = struct {
-    const Out = struct { file: Io.File, buf: []u8, w: Io.File.Writer };
+    /// Own buffering + positional writes (one file per stream).
+    const Out = struct {
+        file: Io.File,
+        buf: []u8,
+        used: usize = 0,
+        off: u64 = 0,
+
+        fn flush(o: *Out, io: Io) !void {
+            if (o.used == 0) return;
+            try o.file.writePositionalAll(io, o.buf[0..o.used], o.off);
+            o.off += o.used;
+            o.used = 0;
+        }
+    };
     gpa: std.mem.Allocator,
     io: Io,
     files: []Out,
@@ -2844,16 +2857,12 @@ const FileSink = struct {
 
     fn put(ctx: *anyopaque, stream: usize, l: []const f32, r: []const f32) anyerror!void {
         const f: *FileSink = @ptrCast(@alignCast(ctx));
-        var tmp: [2 * 1024]f32 = undefined;
-        var i: usize = 0;
-        while (i < l.len) {
-            const n = @min(1024, l.len - i);
-            for (0..n) |k| {
-                tmp[2 * k] = l[i + k];
-                tmp[2 * k + 1] = r[i + k];
-            }
-            try f.files[stream].w.interface.writeAll(std.mem.sliceAsBytes(tmp[0 .. 2 * n]));
-            i += n;
+        const o = &f.files[stream];
+        for (l, r) |a, b| {
+            if (o.used + 8 > o.buf.len) try o.flush(f.io);
+            o.buf[o.used..][0..4].* = @bitCast(a);
+            o.buf[o.used + 4 ..][0..4].* = @bitCast(b);
+            o.used += 8;
         }
     }
 };
