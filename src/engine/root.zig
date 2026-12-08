@@ -43,6 +43,7 @@ test {
     _ = record;
     _ = src;
     _ = automation;
+    _ = graph.sched;
     _ = midi;
     _ = coremidi;
     _ = engine;
