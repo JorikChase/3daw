@@ -48,8 +48,10 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     v.node(.loop_toggle, R.loop, full);
     skin.key(e, t, R.auto, "Auto", s.auto_record, t.state_record, full);
     v.node(.auto_record, R.auto, full);
-    skin.key(e, t, R.theme, "Console", l.isConsole(), cyan, full); // D77: lit = Console; click → Classic
-    v.node(.theme_toggle, R.theme, full);
+    if (L.theme_toggle) {
+        skin.key(e, t, R.theme, "Console", l.isConsole(), cyan, full); // D77: lit = Console; click → Classic
+        v.node(.theme_toggle, R.theme, full);
+    }
     // 7-segment position and tempo (labels above in micro caps)
     var buf: [48]u8 = undefined;
     const b = core.time.toBbs(s.playhead, p.beats_per_bar);
@@ -65,7 +67,12 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     // view mode, status line
     var vb: [48]u8 = undefined;
     const vm = std.fmt.bufPrint(&buf, "VIEW {s} (V)", .{skin.caps(t, &vb, vw.modeLabelPub(p.view_mode))}) catch "";
-    e.text(.micro, vm, R.auto.x + R.auto.w + 12, R.auto.y + 16, t.text_secondary, full);
+    {
+        // stops before the look toggle / workspace tabs on a narrow window (polish pass)
+        const vx = R.auto.x + R.auto.w + 12;
+        const end = @min(@import("presence_ui.zig").shareRect(L).x, R.theme.x) - 8;
+        if (end - vx >= 24) vw.textFit(e, .micro, vm, vx, R.auto.y + 16, t.text_secondary, end - vx, full);
+    }
     if (s.message.len > 0 and !v.statusInBar()) {
         const mr = vw.statusRect(L);
         const col = switch (s.severity) {

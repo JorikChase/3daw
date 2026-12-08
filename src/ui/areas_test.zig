@@ -401,3 +401,41 @@ test "areas: dragging a detached window's header back over the main window docks
     var d: [4]av.Detached = undefined;
     try testing.expectEqual(@as(usize, 0), av.detached(&f.v, &d).len);
 }
+
+test "polish: on a narrow window the workspace tabs shrink instead of covering the transport" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    f.presets();
+    _ = try av.openPreset(&f.v, "arrange_session");
+    _ = try av.openPreset(&f.v, "alien_studio");
+    av.switchTo(&f.v, 0);
+    f.v.resize(1024, 640, 2);
+    try f.frame();
+    const L = f.v.layout();
+    const R = view.transportRects(L);
+    const tabs = av.tabsRect(&f.v, L);
+    try testing.expect(tabs.x >= R.auto.x + R.auto.w);
+    if (L.theme_toggle) try testing.expect(R.theme.x >= R.auto.x + R.auto.w);
+    var shown: usize = 0;
+    for (f.v.nodes.items) |n| if (n.target == .ws_tab) {
+        shown += 1;
+        try testing.expect(n.rect.x >= tabs.x - 0.01 and n.rect.x + n.rect.w <= tabs.x + tabs.w + 0.01);
+    };
+    try testing.expect(shown >= 1);
+    // 1024 pt: only the active tab; a click on it goes to the next workspace
+    if (shown == 1) {
+        const k0 = f.v.ws.active;
+        for (f.v.nodes.items) |n| if (n.target == .ws_tab) {
+            const c = [2]f32{ n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2 };
+            try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+            try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+            break;
+        };
+        try f.frame();
+        try testing.expect(f.v.ws.active != k0);
+    }
+    // at 1440 every tab shows in full
+    f.v.resize(1440, 900, 2);
+    try f.frame();
+    try testing.expectEqual(av.TabsMode.full, av.tabsMode(&f.v, f.v.layout()));
+}

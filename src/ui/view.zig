@@ -261,6 +261,8 @@ pub const Layout = struct {
     tabs_w: f32 = 0,
     /// D77: left edge of the workspace tabs (the look toggle sits just left of them); 0 = unknown.
     tabs_x: f32 = 0,
+    /// D77 look toggle shown in the control bar (a very narrow window drops it; ⌘K/MCP keep it).
+    theme_toggle: bool = true,
 
     pub const top_h: f32 = 40;
     pub const ruler_h: f32 = 22;
@@ -1784,8 +1786,10 @@ pub const View = struct {
         v.node(.loop_toggle, R.loop, full);
         v.button(e, R.auto, "AUTO", s.auto_record, t.state_record, full); // M3: automation record
         v.node(.auto_record, R.auto, full);
-        v.button(e, R.theme, "Console", false, t.accent, full); // D77: switch to the Console look
-        v.node(.theme_toggle, R.theme, full);
+        if (L.theme_toggle) {
+            v.button(e, R.theme, "Console", false, t.accent, full); // D77: switch to the Console look
+            v.node(.theme_toggle, R.theme, full);
+        }
         // position + tempo
         var buf: [48]u8 = undefined;
         const b = core.time.toBbs(s.playhead, p.beats_per_bar);
@@ -1803,9 +1807,9 @@ pub const View = struct {
             // UX audit F10: on a narrow window the label ran under Share/Join; it now stops
             // before them (and before the status message when one shows)
             const vx = R.auto.x + R.auto.w + 12;
-            var end = presence.shareRect(L).x - 8;
+            var end = @min(presence.shareRect(L).x, R.theme.x) - 8; // and before the look toggle (polish)
             if (s.message.len > 0 and statusRect(L).w > 40) end = @min(end, statusRect(L).x - 8);
-            textFit(e, .xs_medium, vm, vx, 25, t.text_secondary, end - vx, full);
+            if (end - vx >= 24) textFit(e, .xs_medium, vm, vx, 25, t.text_secondary, end - vx, full);
         }
         if (s.message.len > 0 and !v.statusInBar()) {
             const mr = statusRect(L);
@@ -2246,7 +2250,7 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "transport.record", .parent = "transport", .role = "toggle", .name = "Record", .rect = R.record, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.recording}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.auto_record", .parent = "transport", .role = "toggle", .name = "Automation record", .rect = R.auto, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.auto_record}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.loop", .parent = "transport", .role = "toggle", .name = "Loop", .rect = R.loop, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.loop_on}), .actions = "[\"click\"]" });
-        try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = true, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.isConsole(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = L.theme_toggle, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.isConsole(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
         const bbs = core.time.toBbs(s.playhead, p.beats_per_bar);
         try put(w, &first, filter, .{ .id = "transport.position", .parent = "transport", .role = "textfield", .name = "Position", .rect = R.position, .visible = true, .value = try F(&b2, "{{\"current\":{d},\"unit\":\"tick\",\"display\":\"{d}.{d}.{d}\"}}", .{ s.playhead, bbs.bar, bbs.beat, bbs.six }) });
         try put(w, &first, filter, .{ .id = "transport.tempo", .parent = "transport", .role = "slider", .name = "Tempo", .rect = R.tempo, .visible = true, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":20,\"max\":999,\"unit\":\"bpm\"}}", .{p.tempo_bpm}), .actions = "[\"drag\"]" });

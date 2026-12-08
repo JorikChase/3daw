@@ -252,8 +252,9 @@ pub fn layoutFrom(v: *const View, s: *const at.Solution) Layout {
     const main: Rect = if (st.arr != nil and s.shown[st.arr]) content(v, s, st.arr) else .{};
     const panel: Rect = if (st.detail != nil and s.shown[st.detail]) content(v, s, st.detail) else .{};
     var L = Layout.fromAreas(v.w, v.h, top, main, panel, v.header_w, v.trackHDefault());
-    L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidth(v) + 8 else 0;
+    L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidthIn(v, L) + 8 else 0;
     if (top.h > 0) L.tabs_x = tabsRect(v, L).x; // D77: the look toggle goes left of the tabs
+    L.theme_toggle = top.h > 0 and tabsMode(v, L) != .no_toggle;
     return L;
 }
 
@@ -1192,18 +1193,75 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
 
 /// Workspace tabs in the control bar (Blender: tabs on top), left of Share/Join.
 pub fn tabsRect(v: *const View, L: Layout) Rect {
-    const w = tabsWidth(v);
-    const right = L.top.x + L.top.w - 392 - 12 - 70 + 40;
-    return .{ .x = right - w, .y = L.top.y + @round((L.top.h - 20) / 2), .w = w, .h = 20 };
+    const w = tabsWidthIn(v, L);
+    return .{ .x = tabsRight(L) - w, .y = L.top.y + @round((L.top.h - 20) / 2), .w = w, .h = 20 };
 }
 
-fn tabW(v: *const View, label: []const u8) f32 {
+fn tabsRight(L: Layout) f32 {
+    return L.top.x + L.top.w - 392 - 12 - 70 + 40;
+}
+
+/// How the control bar holds the workspace tabs and the D77 look toggle. Below ~1300 pt of
+/// window the tabs used to slide over the position and tempo fields (polish pass); now they
+/// shrink, then only the active tab shows (a click on it goes to the next tab; ⌘⌥←/→, ⌘K and
+/// MCP still reach all), and last the look toggle gives way (it stays in ⌘K and MCP, D77).
+pub const TabsMode = enum { full, shrink, active_only, no_toggle };
+const tab_min: f32 = 56;
+
+/// Room between the transport cluster and the tabs' right edge (toggle + tabs + "+").
+fn tabsRoom(L: Layout) f32 {
+    const R = vw.transportRects(L);
+    return tabsRight(L) - (R.auto.x + R.auto.w + 8);
+}
+
+fn tabNatural(v: *const View, label: []const u8) f32 {
     return @round(v.emitter(&.{}).measure(.xs_medium, label)) + 16;
 }
 
+pub fn tabsMode(v: *const View, L: Layout) TabsMode {
+    const room = tabsRoom(L);
+    const tog = vw.theme_toggle_w + 6;
+    const n: f32 = @floatFromInt(v.ws.list.items.len);
+    if (tabsWidth(v) + tog <= room) return .full;
+    if (n * (tab_min + 2) + 20 + tog <= room) return .shrink;
+    if (tab_min + 2 + 20 + tog <= room) return .active_only;
+    return .no_toggle;
+}
+
+/// Width of tab `k` in this layout (0 = not shown).
+fn tabW(v: *const View, L: Layout, k: usize) f32 {
+    const nat = tabNatural(v, v.ws.list.items[k].label.slice());
+    const n: f32 = @floatFromInt(v.ws.list.items.len);
+    const tog = vw.theme_toggle_w + 6;
+    switch (tabsMode(v, L)) {
+        .full => return nat,
+        .shrink => {
+            const fixed = 20 + 2 * n;
+            const avail = tabsRoom(L) - tog - fixed;
+            return @max(tab_min, @floor(nat * avail / (tabsWidth(v) - fixed)));
+        },
+        .active_only, .no_toggle => |m| {
+            if (k != v.ws.active) return 0;
+            const avail = tabsRoom(L) - 22 - (if (m == .active_only) tog else 0);
+            return std.math.clamp(avail, 36, nat);
+        },
+    }
+}
+
+/// Natural width of the tab strip (labels in full).
 pub fn tabsWidth(v: *const View) f32 {
     var w: f32 = 0;
-    for (v.ws.list.items) |ws| w += tabW(v, ws.label.slice()) + 2;
+    for (v.ws.list.items) |ws| w += tabNatural(v, ws.label.slice()) + 2;
+    return w + 20;
+}
+
+/// Width of the tab strip in this layout.
+pub fn tabsWidthIn(v: *const View, L: Layout) f32 {
+    var w: f32 = 0;
+    for (0..v.ws.list.items.len) |k| {
+        const tw = tabW(v, L, k);
+        if (tw > 0) w += tw + 2;
+    }
     return w + 20;
 }
 
@@ -1213,7 +1271,8 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
     const r = tabsRect(v, L);
     var x = r.x;
     for (v.ws.list.items, 0..) |w, k| {
-        const tw = tabW(v, w.label.slice());
+        const tw = tabW(v, L, k);
+        if (tw <= 0) continue;
         const tr = Rect{ .x = x, .y = r.y, .w = tw, .h = r.h };
         const on = k == v.ws.active;
         if (tok.look.skinned()) { // D76 Console: workspace tabs as notch tabs, active one lit
@@ -1226,11 +1285,11 @@ pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
                 st.stroke = 1;
                 prim.shape(e, tr, tk.withAlpha(c, 110), st, tr);
             }
-            e.text(.xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) @import("skin.zig").onColor(c) else tok.text_secondary, tr);
+            vw.textFit(e, .xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) @import("skin.zig").onColor(c) else tok.text_secondary, tr.w - 12, tr);
         } else {
             e.rect(tr, if (on) tok.surface_hover else tok.surface_inset, tok.radius_sm, tr);
             if (on) e.rect(.{ .x = tr.x + 4, .y = tr.y + tr.h - 2, .w = tr.w - 8, .h = 2 }, tok.accent, 0, tr);
-            e.text(.xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) tok.text_primary else tok.text_secondary, tr);
+            vw.textFit(e, .xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) tok.text_primary else tok.text_secondary, tr.w - 12, tr);
         }
         v.node(.{ .ws_tab = @intCast(k) }, tr, tr);
         x += tw + 2;
@@ -1447,6 +1506,12 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods, cl
             if (right or clicks >= 2) {
                 switchTo(v, k);
                 openMenu(v, firstArea(v), x, y + 12);
+                return true;
+            }
+            // narrow window: only the active tab shows; a click on it goes to the next one
+            const m = tabsMode(v, v.layout());
+            if ((m == .active_only or m == .no_toggle) and k == v.ws.active and v.ws.list.items.len > 1) {
+                switchTo(v, (k + 1) % v.ws.list.items.len);
                 return true;
             }
             switchTo(v, k);
@@ -1928,9 +1993,9 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     try put(w, first, filter, .{ .id = "workspace", .parent = "app", .role = "tablist", .name = "Workspaces", .rect = if (L.top.h > 0) tabsRect(v, L) else .{}, .visible = L.top.h > 0, .value = try F(&vb, "{{\"active\":\"{s}\",\"label\":\"{s}\"}}", .{ cur(v).id.slice(), cur(v).label.slice() }) });
     var x = tabsRect(v, L).x;
     for (v.ws.list.items, 0..) |ws, k| {
-        const tw = tabW(v, ws.label.slice());
-        try put(w, first, filter, .{ .id = try F(&idb, "workspace.tab.{s}", .{ws.id.slice()}), .parent = "workspace", .role = "tab", .name = ws.label.slice(), .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = tw, .h = 20 }, .visible = L.top.h > 0, .extra = try F(&xb, ",\"selected\":{},\"user\":{}", .{ k == v.ws.active, ws.user }), .actions = "[\"click\"]" });
-        x += tw + 2;
+        const tw = tabW(v, L, k); // 0 = folded into the active tab on a narrow window
+        try put(w, first, filter, .{ .id = try F(&idb, "workspace.tab.{s}", .{ws.id.slice()}), .parent = "workspace", .role = "tab", .name = ws.label.slice(), .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = tw, .h = 20 }, .visible = L.top.h > 0 and tw > 0, .extra = try F(&xb, ",\"selected\":{},\"user\":{}", .{ k == v.ws.active, ws.user }), .actions = "[\"click\"]" });
+        if (tw > 0) x += tw + 2;
     }
     try put(w, first, filter, .{ .id = "workspace.add", .parent = "workspace", .role = "button", .name = "Save workspace as user preset", .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = 18, .h = 20 }, .visible = L.top.h > 0, .actions = "[\"click\"]" });
     for (t.nodes[0..t.n_nodes], 0..) |*n, ii| {
