@@ -19,6 +19,11 @@ const Io = std.Io;
 /// Web build (src/web): no CoreAudio, no recorder thread; the AudioWorklet calls `processCycle`.
 const is_wasm = @import("builtin").cpu.arch.isWasm();
 const par_mod = @import("par.zig");
+
+/// Worker threads `Config.workers = null` gives with a device: performance cores − 1.
+pub fn parWorkersAuto() u32 {
+    return if (par_mod.supported) par_mod.perfCores() -| 1 else 0;
+}
 extern "c" fn os_release(obj: *anyopaque) void;
 extern "c" fn os_workgroup_max_parallel_threads(wg: *anyopaque, attr: ?*anyopaque) c_int;
 
@@ -519,7 +524,7 @@ pub const Engine = struct {
         const over = ca.AudioObjectPropertyAddress{ .mSelector = ca.prop.processor_overload, .mScope = ca.scope_global };
         _ = ca.AudioObjectAddPropertyListener(d.dev, &over, overloadListener, e.rt);
         // parallel render: workers join the IO thread's audio workgroup (realtime, same deadline)
-        const want = e.cfg.workers orelse (par_mod.perfCores() -| 1);
+        const want = e.cfg.workers orelse parWorkersAuto();
         if (want > 0 and par_mod.supported) {
             d.workgroup = ca.get(?*anyopaque, d.dev, ca.fourcc("oswg"), ca.scope_global) catch null;
             var nw = want;

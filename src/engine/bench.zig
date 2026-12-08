@@ -19,6 +19,7 @@
 //!   zig build bench -- --seconds 10         shorter
 //!   zig build bench -- --tracks 100         smaller project
 //!   zig build bench -- --device             also run on CoreAudio for real xruns (≤ −30 dBFS)
+//!   zig build bench -- --workers 3          one worker count only (0 = single thread)
 const std = @import("std");
 const core = @import("core");
 const io = @import("io");
@@ -37,6 +38,8 @@ const Opts = struct {
     seconds: f64 = 30,
     device: bool = false,
     breakdown: bool = false,
+    /// Only this worker count (default: single thread and the automatic count).
+    workers: ?u32 = null,
     /// Only this breakdown row (for profiling one feature).
     row: ?[]const u8 = null,
     bars: u32 = 64,
@@ -94,6 +97,7 @@ fn buildSong(gpa: std.mem.Allocator, sio: std.Io, o: Opts, f: Features) !Song {
         _ = try s.store.put(@intCast(m + 1), sr, ch);
         _ = try p.addMedia(gpa, "media/bench.wav", sr, 2, media_frames);
     }
+    _ = try core.project.ensureMain(p, gpa); // every track sums into the main track, as in the app
     _ = try p.apply(gpa, .{ .set_launch_quant = .{ .quant = .quarter } });
     var scenes: [4]core.Id = undefined;
     for (&scenes) |*sc| sc.* = (try p.apply(gpa, .{ .add_scene = .{} })).created;
@@ -179,8 +183,8 @@ fn pct(sorted: []const f64, p: f64) f64 {
     return sorted[i];
 }
 
-fn runSim(gpa: std.mem.Allocator, sio: std.Io, song: *Song, buffer: u32, seconds: f64, ticks_ns: f64) !Stats {
-    const e = try eng.Engine.create(gpa, .{ .io = sio, .device = .none, .sample_rate = sr });
+fn runSim(gpa: std.mem.Allocator, sio: std.Io, song: *Song, buffer: u32, seconds: f64, ticks_ns: f64, workers: u32) !Stats {
+    const e = try eng.Engine.create(gpa, .{ .io = sio, .device = .none, .sample_rate = sr, .buffer_frames = buffer, .workers = workers });
     defer e.destroy();
     try e.publish(&song.p, &song.store);
     try e.transport(.play);
@@ -217,7 +221,9 @@ fn runSim(gpa: std.mem.Allocator, sio: std.Io, song: *Song, buffer: u32, seconds
         if (k >= warm) times[k - warm] = dt;
         frames += buffer;
     }
-    const swaps = e.snapshot().graph_swaps;
+    const snap = e.snapshot();
+    const swaps = snap.graph_swaps;
+    if (workers > 0) print("  parallel: {d} workers, {d} parallel / {d} single segments, {d}/{d} nodes on workers, fallbacks {d}, max idle wait {d:.0} µs\n", .{ snap.workers, snap.par.parallel_segments, snap.par.single_segments, snap.par.worker_nodes, snap.par.total_nodes, snap.par.fallbacks, @as(f64, @floatFromInt(snap.par.max_wait_ns)) / 1000 });
     var sum: f64 = 0;
     for (times) |t| sum += t;
     const period_us = @as(f64, @floatFromInt(buffer)) / sr * 1e6;
@@ -229,8 +235,8 @@ fn runSim(gpa: std.mem.Allocator, sio: std.Io, song: *Song, buffer: u32, seconds
     return .{ .buffer = buffer, .cycles = n, .mean_us = sum / @as(f64, @floatFromInt(n)), .p99_us = pct(times, 0.99), .p999_us = pct(times, 0.999), .max_us = times[n - 1], .period_us = period_us, .misses = misses, .swaps = swaps };
 }
 
-fn runDevice(gpa: std.mem.Allocator, sio: std.Io, song: *Song, buffer: u32, seconds: f64) !void {
-    const e = try eng.Engine.create(gpa, .{ .io = sio, .buffer_frames = buffer, .output_ceiling_db = -30 });
+fn runDevice(gpa: std.mem.Allocator, sio: std.Io, song: *Song, buffer: u32, seconds: f64, workers: u32) !void {
+    const e = try eng.Engine.create(gpa, .{ .io = sio, .buffer_frames = buffer, .output_ceiling_db = -30, .workers = workers });
     defer e.destroy();
     try e.publish(&song.p, &song.store);
     try e.start();
@@ -253,8 +259,9 @@ fn runDevice(gpa: std.mem.Allocator, sio: std.Io, song: *Song, buffer: u32, seco
         _ = e.snapshot();
     }
     const s = e.snapshot();
+    const dev_buf = e.deviceBuffer();
     e.stop();
-    print("RESULT device buffer={d} (device {?d}) seconds={d} xruns={d} graph_swaps={d}\n", .{ buffer, e.deviceBuffer(), seconds, s.xruns, s.graph_swaps });
+    print("RESULT device workers={d} buffer={d} (device {?d}) seconds={d} xruns={d} graph_swaps={d} parallel_segments={d} worker_nodes={d}/{d} fallbacks={d} workgroup_joined={d} rt_policy={d}\n", .{ workers, buffer, dev_buf, seconds, s.xruns, s.graph_swaps, s.par.parallel_segments, s.par.worker_nodes, s.par.total_nodes, s.par.fallbacks, s.par.workgroup_joined, s.par.rt_policy_ok });
 }
 
 fn maxRssMb() f64 {
@@ -272,6 +279,10 @@ pub fn main(init: std.process.Init) !void {
         const a = args[i];
         if (std.mem.eql(u8, a, "--device")) o.device = true
         else if (std.mem.eql(u8, a, "--breakdown")) o.breakdown = true
+        else if (std.mem.eql(u8, a, "--workers") and i + 1 < args.len) {
+            i += 1;
+            o.workers = try std.fmt.parseInt(u32, args[i], 10);
+        }
         else if (std.mem.eql(u8, a, "--row") and i + 1 < args.len) {
             i += 1;
             o.row = args[i];
@@ -322,17 +333,22 @@ pub fn main(init: std.process.Init) !void {
 
     print("rt audit: {s}\n", .{if (audit) "rtcheck interposer loaded" else "OFF (run through `zig build bench` to load librtcheck)"});
     const before = core.rt.tripwire.read();
-    for ([_]u32{ 64, 128 }) |b| {
-        const s = try runSim(gpa, sio, &song, b, o.seconds, ticks_ns);
-        print("RESULT sim buffer={d} cycles={d} mean_us={d:.1} p99_us={d:.1} p999_us={d:.1} max_us={d:.1} period_us={d:.1} cpu_mean={d:.1}% cpu_worst={d:.1}% misses={d} swaps={d}\n", .{ s.buffer, s.cycles, s.mean_us, s.p99_us, s.p999_us, s.max_us, s.period_us, 100 * s.mean_us / s.period_us, 100 * s.max_us / s.period_us, s.misses, s.swaps });
-    }
+    const auto_w = o.workers orelse eng.engine.parWorkersAuto();
+    for ([_]u32{ 64, 128 }) |b| for ([_]u32{ 0, auto_w }) |nw| {
+        if (o.workers) |want| if (want != nw) continue;
+        const s = try runSim(gpa, sio, &song, b, o.seconds, ticks_ns, nw);
+        print("RESULT sim workers={d} buffer={d} cycles={d} mean_us={d:.1} p99_us={d:.1} p999_us={d:.1} max_us={d:.1} period_us={d:.1} cpu_mean={d:.1}% cpu_worst={d:.1}% misses={d} swaps={d}\n", .{ nw, s.buffer, s.cycles, s.mean_us, s.p99_us, s.p999_us, s.max_us, s.period_us, 100 * s.mean_us / s.period_us, 100 * s.max_us / s.period_us, s.misses, s.swaps });
+    };
     if (core.rt.tripwire.read()) |after| {
         const b0 = before.?;
         const d = core.rt.tripwire.Counts{ .alloc = after.alloc - b0.alloc, .lock = after.lock - b0.lock, .wait = after.wait - b0.wait, .syscall = after.syscall - b0.syscall, .first = after.first };
         print("RESULT rt alloc={d} lock={d} wait={d} syscall={d} first={s}\n", .{ d.alloc, d.lock, d.wait, d.syscall, std.mem.sliceTo(&d.first, 0) });
     }
     print("RESULT memory peak_rss_mb={d:.0}\n", .{maxRssMb()});
-    if (o.device) for ([_]u32{ 64, 128 }) |b| try runDevice(gpa, sio, &song, b, @min(o.seconds, 20));
+    if (o.device) for ([_]u32{ 64, 128 }) |b| for ([_]u32{ 0, auto_w }) |nw| {
+        if (o.workers) |want| if (want != nw) continue;
+        try runDevice(gpa, sio, &song, b, @min(o.seconds, 20), nw);
+    };
 }
 
 fn p_isScene(p: *const core.Project, id: core.Id) bool {
@@ -384,7 +400,7 @@ fn breakdown(gpa: std.mem.Allocator, sio: std.Io, o: Opts, ticks_ns: f64) !void 
         defer song.store.deinit();
         var v: [2]f64 = undefined;
         for ([_]u32{ 64, 128 }, 0..) |b, bi| {
-            const s = try runSim(gpa, sio, &song, b, o.seconds, ticks_ns);
+            const s = try runSim(gpa, sio, &song, b, o.seconds, ticks_ns, 0);
             v[bi] = s.mean_us;
         }
         if (ri == 0) base = v;
