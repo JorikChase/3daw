@@ -1,0 +1,719 @@
+//! The 3DAW app core shared by the desktop app (src/app) and the browser build (src/web)
+//! (docs/arch/app-core.md). It holds the glue between the UI and the model/engine that does not
+//! depend on the platform:
+//!
+//!   * the one exhaustive switch over `ui.Request` (`handle`): a new request variant fails to
+//!     compile here, once, instead of compiling on one shell and breaking the other;
+//!   * the UI status (`status`): meters with session state, live parameter values (rings),
+//!     modulator values, gain reduction, reverb and analysis views, automation-record state;
+//!   * transport + loop, groups / returns, automation recording (M3 touch/latch), recorded audio
+//!     and MIDI takes, MIDI file import, parameter names / value text, the Session view (D75);
+//!   * the EQ v2 analyzer controller (`eq_ctl.zig`) and automation recorder (`autorec.zig`).
+//!
+//! The shell (desktop `App`, web entry) owns the project, history, media store and engine and
+//! gives the core pointers to them plus a `Host`: how an edit is applied (the desktop's is
+//! collab-aware), how the engine is republished, messages, the clock, and every request only a
+//! platform can answer (file import, ⌘K, sound previews, plugins, collaboration, clipboard,
+//! looks, starting a recording). Each is a field of `Host.VTable`, so both shells must provide
+//! all of them: a missing one is a compile error in that shell.
+const std = @import("std");
+const core = @import("core");
+const dsp = @import("dsp");
+const io_mod = @import("io");
+const engine = @import("engine");
+const ui = @import("ui");
+
+pub const autorec = @import("autorec.zig");
+pub const eq_ctl = @import("eq_ctl.zig");
+pub const session = @import("session.zig");
+
+const T = ui.types;
+const P = core.project;
+const Io = std.Io;
+
+test {
+    _ = autorec;
+    _ = session;
+}
+
+pub const Host = struct {
+    ctx: *anyopaque,
+    vt: *const VTable,
+
+    pub const VTable = struct {
+        // ---- model + engine
+        /// One command as an undo step (`coalesce` 0 = new step, same key = merged), engine
+        /// synced. The desktop's is collab-aware (shared session ops, drags streamed to peers).
+        apply: *const fn (ctx: *anyopaque, cmd: core.Command, coalesce: u64) anyerror!P.Applied,
+        /// A command in a group (one undo step per `group`); `sync` publishes to the engine now.
+        applyGrouped: *const fn (ctx: *anyopaque, cmd: core.Command, group: u64, sync: bool) anyerror!P.Applied,
+        /// Undo (`redo` false) or redo. Local shells use `Core.localHistoryStep`; the desktop's
+        /// shared session undoes its own ops instead.
+        history: *const fn (ctx: *anyopaque, redo: bool) anyerror!bool,
+        /// Publish the project to the engine (`force`: even if the revision did not change).
+        publish: *const fn (ctx: *anyopaque, force: bool) void,
+        /// Status line (and log).
+        say: *const fn (ctx: *anyopaque, sev: T.Severity, msg: []const u8) void,
+        /// Monotonic clock, ns.
+        now: *const fn (ctx: *anyopaque) i96,
+        /// A recorded take's media, before its clip is added (desktop: shared with peers).
+        takeMedia: *const fn (ctx: *anyopaque, media: *core.MediaId) anyerror!void,
+        /// A take could not be committed (counted by the shell for tests / status).
+        takeError: *const fn (ctx: *anyopaque) void,
+        // ---- plugin parameters (desktop: the hosted instance; web: none)
+        pluginDesc: *const fn (ctx: *anyopaque, device: core.Id, param: u32) ?T.ParamDesc,
+        pluginText: *const fn (ctx: *anyopaque, device: core.Id, param: u32, value: f32, buf: []u8) ?[]const u8,
+        pluginValue: *const fn (ctx: *anyopaque, device: core.Id, param: u32) ?f32,
+        // ---- requests only the platform can answer
+        /// Files dropped / injected (`ui.Request.import`).
+        import: *const fn (ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void,
+        /// ⌘K run (at = null) or drop onto the timeline.
+        paletteRun: *const fn (ctx: *anyopaque, section: T.PaletteSection, key: u64, track: ?core.Id, at: ?core.Tick) anyerror!void,
+        preview: *const fn (ctx: *anyopaque, key: ?u64) anyerror!void,
+        /// plugin_param, open_plugin_editor, save_panel, dock_editor.
+        plugin: *const fn (ctx: *anyopaque, req: T.Request) anyerror!void,
+        /// share, join, leave_session.
+        collab: *const fn (ctx: *anyopaque, req: T.Request) anyerror!void,
+        copyText: *const fn (ctx: *anyopaque, text: []const u8) void,
+        /// toggle_theme (id = null) or set_look.
+        look: *const fn (ctx: *anyopaque, id: ?[]const u8) anyerror!void,
+        /// Transport Record: the desktop starts the device recording, the web connects the input.
+        record: *const fn (ctx: *anyopaque) anyerror!void,
+    };
+};
+
+pub const Core = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    project: *core.Project,
+    history: *core.History,
+    /// The current media store (the shell swaps it on open).
+    media: **io_mod.MediaStore,
+    eng: *engine.Engine,
+    host: Host,
+
+    loop: engine.render.Loop = .{},
+    /// M3 automation recording (touch/latch).
+    rec: autorec.Recorder = .{},
+    /// EQ v2: analyzer frames, curves, solo (the UI's `EqProvider`).
+    eqc: eq_ctl.EqCtl,
+    /// D75 Session view: capture to the arrangement, recording into a slot.
+    sess: session.State = .{},
+    midi_takes: u32 = 0,
+    // status buffers
+    ui_meters: std.ArrayList(T.Meter) = .empty,
+    live_params: std.ArrayList(T.ParamValue) = .empty,
+    live_mods: std.ArrayList(T.ModValue) = .empty,
+    fx_gr: std.ArrayList(T.FxGr) = .empty,
+    reverb_views: std.ArrayList(T.ReverbView) = .empty,
+    reverb_state: std.ArrayList(struct { dev: core.Id, st: dsp.reverb.ViewState }) = .empty,
+    analysis_views: std.ArrayList(T.AnalysisView) = .empty,
+    analysis_state: std.ArrayList(struct { dev: core.Id, st: *dsp.analysis.State }) = .empty,
+    analysis_ns: i96 = 0,
+
+    pub fn init(gpa: std.mem.Allocator, io: Io, project: *core.Project, history: *core.History, media: **io_mod.MediaStore, eng: *engine.Engine, host: Host) Core {
+        return .{ .gpa = gpa, .io = io, .project = project, .history = history, .media = media, .eng = eng, .host = host, .eqc = .{ .gpa = gpa, .eng = eng, .io = io } };
+    }
+
+    pub fn deinit(c: *Core) void {
+        const gpa = c.gpa;
+        c.eqc.deinit();
+        c.sess.deinit(gpa);
+        c.ui_meters.deinit(gpa);
+        c.live_params.deinit(gpa);
+        c.live_mods.deinit(gpa);
+        c.fx_gr.deinit(gpa);
+        c.reverb_views.deinit(gpa);
+        c.reverb_state.deinit(gpa);
+        c.analysis_views.deinit(gpa);
+        for (c.analysis_state.items) |x| gpa.destroy(x.st);
+        c.analysis_state.deinit(gpa);
+    }
+
+    pub fn say(c: *Core, sev: T.Severity, comptime fmt: []const u8, args: anytype) void {
+        var buf: [240]u8 = undefined;
+        const m = std.fmt.bufPrint(&buf, fmt, args) catch buf[0..];
+        c.host.vt.say(c.host.ctx, sev, m);
+    }
+    pub fn apply(c: *Core, cmd: core.Command, coalesce: u64) !P.Applied {
+        return c.host.vt.apply(c.host.ctx, cmd, coalesce);
+    }
+    pub fn applyGrouped(c: *Core, cmd: core.Command, group: u64, sync: bool) !P.Applied {
+        return c.host.vt.applyGrouped(c.host.ctx, cmd, group, sync);
+    }
+    fn publish(c: *Core, force: bool) void {
+        c.host.vt.publish(c.host.ctx, force);
+    }
+    pub fn now(c: *Core) i96 {
+        return c.host.vt.now(c.host.ctx);
+    }
+    pub fn sampleRate(c: *const Core) f64 {
+        return c.eng.sample_rate;
+    }
+
+    // ------------------------------------------------------------------ requests
+
+    /// Apply one UI request. Exhaustive: every `ui.Request` variant is decided here.
+    pub fn handle(c: *Core, r: T.Request) !void {
+        const h = c.host;
+        switch (r) {
+            .edit => |e| _ = try c.edit(e.cmd, e.coalesce),
+            .audition => |a| _ = c.eng.audition(a.track, a.key, a.velocity, a.on), // M5 MIDI
+            .undo => _ = try h.vt.history(h.ctx, false),
+            .redo => _ = try h.vt.history(h.ctx, true),
+            .import => |i| try h.vt.import(h.ctx, i.paths, i.track, i.at),
+            .session => |sr| try c.sessionRequest(sr),
+            .transport => |t| try c.transport(t),
+            .palette_run => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, null),
+            .palette_drop => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, x.at),
+            .preview => |x| try h.vt.preview(h.ctx, x.key),
+            .preview_stop => try h.vt.preview(h.ctx, null),
+            .copy_text => |x| h.vt.copyText(h.ctx, x.text),
+            .toggle_theme => try h.vt.look(h.ctx, null),
+            .set_look => |x| try h.vt.look(h.ctx, x.id),
+            .param_gesture => |x| c.paramTouch(x.addr, x.value, x.gesture),
+            .group_track => |x| try c.groupTrack(x.track),
+            .add_return => try c.addReturn(),
+            .eq_solo => |x| _ = c.eqc.solo(x.device, x.band),
+            .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
+            .save_panel, .dock_editor, .plugin_param, .open_plugin_editor => try h.vt.plugin(h.ctx, r),
+            .share, .join, .leave_session => try h.vt.collab(h.ctx, r),
+        }
+    }
+
+    /// A UI edit: automation-record it (touched params), then apply it.
+    pub fn edit(c: *Core, cmd: core.Command, coalesce: u64) !P.Applied {
+        if (c.rec.armed and coalesce != 0) c.recordEdit(cmd, coalesce);
+        return c.apply(cmd, coalesce);
+    }
+
+    /// Undo / redo on the local history. Media is append-only and outside undo: entries the
+    /// snapshot lacks are carried forward.
+    pub fn localHistoryStep(c: *Core, redo: bool) !bool {
+        var media = try c.project.media.clone(c.gpa);
+        defer media.deinit(c.gpa);
+        const ok = if (redo) try c.history.redo(c.gpa, c.project) else try c.history.undo(c.gpa, c.project);
+        if (ok and c.project.media.items.len < media.items.len)
+            try c.project.media.appendSlice(c.gpa, media.items[c.project.media.items.len..]);
+        c.publish(false);
+        return ok;
+    }
+
+    pub fn transport(c: *Core, t: T.Transport) !void {
+        const e = c.eng;
+        switch (t) {
+            .play => try e.transport(.play),
+            .stop => try e.transport(.stop),
+            .record => try c.host.vt.record(c.host.ctx),
+            .locate => |tick| try e.transport(.{ .locate = tick }),
+            .toggle_play => try e.transport(if (e.snapshot().playing) .stop else .play),
+            .toggle_loop => {
+                if (!c.loop.on and c.loop.end <= c.loop.start) {
+                    c.loop.start = 0;
+                    c.loop.end = core.time.bars(4, c.project.beats_per_bar);
+                }
+                try c.setLoop(!c.loop.on, null, null);
+            },
+            .set_loop => |l| try c.setLoop(c.loop.on, l.start, l.end),
+        }
+    }
+
+    pub fn setLoop(c: *Core, on: bool, start: ?core.Tick, end: ?core.Tick) !void {
+        c.loop.on = on;
+        if (start) |s| c.loop.start = s;
+        if (end) |x| c.loop.end = x;
+        if (c.loop.on and c.loop.end <= c.loop.start) return error.BadValue;
+        try c.eng.transport(.{ .set_loop = c.loop });
+    }
+
+    fn sessionRequest(c: *Core, sr: T.SessionReq) !void {
+        switch (sr) {
+            .launch => |l| try session.launch(c, l.clip, l.release),
+            .stop_track => |t| try session.stopTrack(c, t),
+            .scene => |sc| try session.sceneLaunch(c, sc),
+            .stop_all => try session.cmd(c, .stop_all),
+            .back_to_arrangement => try session.cmd(c, .back_to_arrangement),
+            .capture => |on| try session.setCapture(c, on),
+            .slot_record => |x| try session.slotRecord(c, x.track, x.scene),
+        }
+    }
+
+    // ------------------------------------------------------------------ groups and returns
+
+    pub fn groupTrack(c: *Core, track: core.Id) !void {
+        const i = c.project.trackIndex(track) orelse return error.NotFound;
+        const t = c.project.tracks.items[i];
+        if (t.role == .ret) return error.BadValue;
+        const mk: u64 = 0x4d34_0000_0000_0000 | (c.project.revision & 0xffff_ffff);
+        const g = (try c.applyGrouped(.{ .add_track = .{ .name = core.Name.from("Group"), .color = t.color, .index = @intCast(i) } }, mk, true)).created;
+        _ = try c.applyGrouped(.{ .set_track_role = .{ .track = g, .role = .group } }, mk, true);
+        if (t.parent != P.none) _ = try c.applyGrouped(.{ .set_track_parent = .{ .track = g, .parent = t.parent } }, mk, true);
+        _ = try c.applyGrouped(.{ .set_track_parent = .{ .track = track, .parent = g } }, mk, true);
+    }
+
+    pub fn addReturn(c: *Core) !void {
+        var n: u8 = 0;
+        for (c.project.tracks.items) |t| n += @intFromBool(t.role == .ret);
+        var nb: [16]u8 = undefined;
+        const name = std.fmt.bufPrint(&nb, "{c} Return", .{@as(u8, 'A') + @min(n, 25)}) catch "Return";
+        const mk: u64 = 0x4d35_0000_0000_0000 | (c.project.revision & 0xffff_ffff);
+        const r = (try c.applyGrouped(.{ .add_track = .{ .name = core.Name.from(name), .color = 0x6f7f8f } }, mk, true)).created;
+        _ = try c.applyGrouped(.{ .set_track_role = .{ .track = r, .role = .ret } }, mk, true);
+    }
+
+    // ------------------------------------------------------------------ automation recording (M3)
+
+    pub fn autoRecord(c: *Core, on: bool, mode: autorec.Mode) void {
+        c.finishGesture();
+        c.rec.reset();
+        c.rec.armed = on;
+        c.rec.mode = mode;
+        if (on) c.say(.info, "Automation record on ({s})", .{@tagName(mode)}) else c.say(.info, "Automation record off", .{});
+    }
+
+    /// A control gesture on `addr` (UI drags of built-ins, plugin editor touches).
+    pub fn paramTouch(c: *Core, addr: P.ParamAddr, value: f32, gesture: T.Gesture) void {
+        const gkey = std.hash.Wyhash.hash(0xA070, std.mem.asBytes(&addr)) | 1;
+        switch (gesture) {
+            .begin, .change => c.touchParam(addr, value, gkey),
+            .end => {
+                c.touchParam(addr, value, gkey);
+                c.finishGesture();
+                if (c.rec.mode == .touch) c.rec.reset();
+            },
+        }
+    }
+
+    pub fn recordEdit(c: *Core, cmd: core.Command, gkey: u64) void {
+        var buf: [8]autorec.Touch = undefined;
+        for (autorec.touches(c.project, cmd, &buf)) |t| c.touchParam(t.addr, t.value, gkey);
+    }
+
+    pub fn touchParam(c: *Core, addr: P.ParamAddr, value: f32, gkey: u64) void {
+        if (!c.rec.armed) return;
+        if (c.rec.key != gkey) {
+            c.finishGesture();
+            c.rec.n_live = 0;
+            c.rec.latched = false;
+            c.rec.key = gkey;
+        }
+        c.rec.last_ns = c.now();
+        const live = c.rec.track(addr, value) orelse return;
+        c.writePoint(live, false);
+    }
+
+    fn pollRecord(c: *Core) void {
+        if (!c.rec.armed or c.rec.n_live == 0) return;
+        if (!c.eng.snapshot().playing) return c.rec.reset();
+        if (!c.rec.latched and c.now() - c.rec.last_ns > 150 * std.time.ns_per_ms) {
+            c.finishGesture();
+            if (c.rec.mode == .latch) c.rec.latched = true else c.rec.reset();
+        }
+        if (c.rec.latched) for (c.rec.live[0..c.rec.n_live]) |*l| c.writePoint(l, false);
+    }
+
+    pub fn finishGesture(c: *Core) void {
+        for (c.rec.live[0..c.rec.n_live]) |*l| c.writePoint(l, true);
+    }
+
+    fn writePoint(c: *Core, live: *autorec.Recorder.Live, force: bool) void {
+        const st = c.eng.snapshot();
+        if (!st.playing) return;
+        const min_gap: i64 = @intFromFloat(c.sampleRate() * 0.01); // ≤ 1 point / 10 ms
+        if (!force and live.last_x != std.math.minInt(i64) and st.playhead_sample - live.last_x < min_gap) return;
+        if (force and live.written == live.value) return;
+        const gkey = c.rec.key;
+        const lane = autorec.laneOf(c.project, live.addr) orelse blk: {
+            const tr = autorec.ownerTrack(c.project, live.addr) orelse return;
+            const r = c.applyGrouped(.{ .add_auto_lane = .{ .track = tr, .addr = live.addr } }, gkey, true) catch return;
+            break :blk r.created;
+        };
+        _ = c.applyGrouped(.{ .add_auto_point = .{ .lane = lane, .tick = @max(st.playhead, 0), .value = std.math.clamp(live.value, 0, 1) } }, gkey, true) catch return;
+        live.last_x = st.playhead_sample;
+        live.written = live.value;
+    }
+
+    // ------------------------------------------------------------------ background work
+
+    /// Every frame: automation latch, finished audio/MIDI takes, session capture and slot
+    /// recordings. (The shell drains its own recorder thread / ring first.)
+    pub fn poll(c: *Core) void {
+        c.pollRecord();
+        c.pollRecorded();
+        c.pollMidiRecorded();
+        session.poll(c);
+    }
+
+    /// Finished audio takes → media table + store → a clip (or a slot clip / loop takes).
+    pub fn pollRecorded(c: *Core) void {
+        const takes = c.eng.drainRecorded(c.gpa) catch return;
+        defer c.gpa.free(takes);
+        for (takes) |*t| {
+            var cmd = t.commit(c.gpa, c.project, c.media.*) catch |e| {
+                std.log.err("recorded take for track {d} could not be registered: {t}", .{ t.track, e });
+                t.deinit(c.gpa);
+                c.host.vt.takeError(c.host.ctx);
+                continue;
+            };
+            // D75: a take recorded into a session slot becomes that slot's clip
+            const to_slot = session.slotTake(c, &cmd);
+            // Loop recording (D69/D75): a take that ran past the loop end becomes one clip per
+            // pass, earlier passes on take lanes, the last on the main playlist.
+            if (!to_slot and c.loop.on and c.loop.end > c.loop.start) {
+                const ac = cmd.add_clip;
+                if (ac.start < c.loop.end and ac.start + ac.length > c.loop.end)
+                    cmd = .{ .add_loop_takes = .{ .track = ac.track, .media = ac.media, .start = ac.start, .length = ac.length, .loop_start = c.loop.start, .loop_end = c.loop.end, .name = ac.name } };
+            }
+            const mref = switch (cmd) {
+                .add_loop_takes => &cmd.add_loop_takes.media,
+                .add_session_clip => &cmd.add_session_clip.media,
+                else => &cmd.add_clip.media,
+            };
+            c.host.vt.takeMedia(c.host.ctx, mref) catch |e| {
+                std.log.err("recorded take not shared: {t}", .{e});
+                c.host.vt.takeError(c.host.ctx);
+                continue;
+            };
+            const r = c.apply(cmd, 0) catch |e| {
+                // e.g. the track was removed while recording: media stays registered.
+                std.log.err("recorded take clip not added: {t}", .{e});
+                c.host.vt.takeError(c.host.ctx);
+                continue;
+            };
+            if (to_slot) session.launchRecorded(c, cmd.add_session_clip.track, r.created);
+        }
+        if (takes.len > 0) c.publish(true);
+    }
+
+    fn pollMidiRecorded(c: *Core) void {
+        const takes = c.eng.drainMidiTakes(c.gpa) catch return;
+        defer {
+            for (takes) |*t| t.deinit(c.gpa);
+            c.gpa.free(takes);
+        }
+        for (takes) |t| {
+            if (session.slotMidiTake(c, t)) continue;
+            c.midi_takes +%= 1;
+            const group = 0x4D49_4449_0000_0000 | @as(u64, c.midi_takes); // "MIDI" + take number
+            const r = c.applyGrouped(.{ .add_midi_clip = .{ .track = t.track, .start = t.start, .length = t.end - t.start, .name = core.Name.from("Recorded") } }, group, false) catch |e| {
+                std.log.err("recorded MIDI take not added: {t}", .{e});
+                continue;
+            };
+            for (t.notes) |n| _ = c.applyGrouped(.{ .add_note = .{ .clip = r.created, .tick = n.tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group, false) catch {};
+            c.publish(false);
+            c.say(.info, "Recorded {d} note(s)", .{t.notes.len});
+        }
+    }
+
+    // ------------------------------------------------------------------ MIDI files (M5)
+
+    pub fn isMidiPath(path: []const u8) bool {
+        return std.ascii.endsWithIgnoreCase(path, ".mid") or std.ascii.endsWithIgnoreCase(path, ".midi") or std.ascii.endsWithIgnoreCase(path, ".smf");
+    }
+
+    pub const MidiImported = io_mod.smf.Imported;
+
+    /// A MIDI file (`path` in the shell's Io) as clips: one undo step.
+    pub fn importMidi(c: *Core, path: []const u8, track: ?core.Id, at: core.Tick) !MidiImported {
+        const bytes = try Io.Dir.cwd().readFileAlloc(c.io, path, c.gpa, .limited(64 << 20));
+        defer c.gpa.free(bytes);
+        var song = try io_mod.smf.parse(c.gpa, bytes);
+        defer song.deinit();
+        if (song.tracks.len == 0) return error.NoNotes;
+        const stem = std.fs.path.stem(path);
+        var target: io_mod.smf.Target = .{ .at = @max(at, 0), .name = stem };
+        if (track) |id| if (c.project.trackIndex(id)) |i| {
+            if (c.project.tracks.items[i].kind == .midi and song.tracks.len == 1) target.track = id else target.index = @intCast(i + 1);
+        };
+        c.midi_takes +%= 1;
+        const Applier = struct {
+            c: *Core,
+            group: u64,
+            pub fn apply(s: @This(), cmd: core.Command) !P.Applied {
+                return s.c.applyGrouped(cmd, s.group, false);
+            }
+        };
+        const group = 0x4D35_4D49_0000_0000 | @as(u64, c.midi_takes); // "M5MI" + counter
+        const r = try io_mod.smf.importSong(&song, Applier{ .c = c, .group = group }, target, c.project.beats_per_bar, &io_mod.als.clip_palette);
+        c.publish(false);
+        if (song.tempo_changes > 0 or @abs(song.tempo_bpm - c.project.tempo_bpm) > 1e-6)
+            std.log.info("MIDI file {s}: tempo {d:.2} BPM ({d} changes) not applied; song stays at {d:.2}", .{ stem, song.tempo_bpm, song.tempo_changes, c.project.tempo_bpm });
+        return r;
+    }
+
+    // ------------------------------------------------------------------ UI status
+
+    /// The UI status for this frame; `message` / `severity` are the shell's status line.
+    pub fn status(c: *Core, message: []const u8, severity: T.Severity) T.Status {
+        const s = c.eng.snapshot();
+        const tracks = c.project.tracks.items;
+        c.ui_meters.resize(c.gpa, tracks.len) catch c.ui_meters.clearRetainingCapacity();
+        for (c.ui_meters.items, 0..) |*m, i| {
+            m.* = .{};
+            for (s.trackMeters()) |tm| if (tm.id == tracks[i].id) {
+                m.peak = tm.peak;
+                m.sess = .{ .clip = tm.sess.clip, .queued = tm.sess.queued, .queued_stop = tm.sess.queued_stop, .phase = tm.sess.phase, .on = tm.sess.override };
+                break;
+            };
+        }
+        return .{
+            .playhead = s.playhead,
+            .playing = s.playing,
+            .recording = s.recording,
+            .loop_on = c.loop.on,
+            .loop_start = c.loop.start,
+            .loop_end = c.loop.end,
+            .meters = c.ui_meters.items,
+            .master = .{ .peak = s.master_peak },
+            .param_values = c.liveParams(),
+            .mod_values = c.liveMods(),
+            .fx_gr = c.fxGr(),
+            .reverb = c.reverbViews(),
+            .analysis = c.analysisViews(),
+            .auto_record = c.rec.armed,
+            .session_capture = c.sess.capture,
+            .slot_rec_track = if (c.sess.rec) |r| r.track else 0,
+            .slot_rec_scene = if (c.sess.rec) |r| r.scene else 0,
+            .message = message,
+            .severity = severity,
+        };
+    }
+
+    /// Normalised current value of a parameter (automation base).
+    pub fn baseOf(c: *Core, addr: P.ParamAddr) ?f32 {
+        const A = engine.automation;
+        if (c.project.trackIndex(addr.owner)) |ti| {
+            const t = &c.project.tracks.items[ti];
+            return switch (addr.param) {
+                P.params.track_gain => A.fromReal(.gain_db, t.gain_db),
+                P.params.track_pan => A.fromReal(.pan, t.pan),
+                else => null,
+            };
+        }
+        const loc = c.project.findDevice(addr.owner) orelse return null;
+        const d = &c.project.tracks.items[loc.track].devices.items[loc.device];
+        return switch (d.kind) {
+            .eq => blk: {
+                const b = d.eq[@min(addr.param / 8, P.eq_bands - 1)];
+                const f = A.eqField(addr.param);
+                break :blk A.fromReal(f, switch (f) {
+                    .eq_on => @as(f32, if (b.on) 1 else 0),
+                    .eq_freq => b.freq_hz,
+                    .eq_gain => b.gain_db,
+                    else => b.q,
+                });
+            },
+            .shaper => if (addr.param == P.params.shaper_phase) d.shape.phase else d.shape.depth,
+            .plugin => c.host.vt.pluginValue(c.host.ctx, d.id, addr.param),
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+                const ss = core.fx.specs(P.fxKind(d.kind).?);
+                if (addr.param >= ss.len) break :blk null;
+                break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
+            },
+        };
+    }
+
+    fn liveParams(c: *Core) []const T.ParamValue {
+        c.live_params.clearRetainingCapacity();
+        const x = c.eng.snapshot().playhead_sample;
+        for (c.project.tracks.items) |t| {
+            for (t.auto_lanes.items) |l| c.addLive(l.addr, x);
+            for (t.routes.items) |r| c.addLive(r.addr, x);
+        }
+        return c.live_params.items;
+    }
+
+    fn addLive(c: *Core, addr: P.ParamAddr, x: i64) void {
+        for (c.live_params.items) |v| if (v.addr.eql(addr)) return;
+        const base = c.baseOf(addr) orelse return;
+        const lv = engine.automation.liveValue(c.project, addr, base, x, c.sampleRate());
+        c.live_params.append(c.gpa, .{ .addr = addr, .base = lv.base, .value = lv.value }) catch {};
+    }
+
+    fn liveMods(c: *Core) []const T.ModValue {
+        c.live_mods.clearRetainingCapacity();
+        const s = c.eng.snapshot();
+        const x = s.playhead_sample;
+        for (c.project.tracks.items) |t| for (t.modulators.items) |*m| {
+            // Envelope followers depend on the rendered signal: only the audio thread knows them.
+            const v = if (m.kind == .envelope_follower)
+                (if (m.on) s.modValue(m.id) orelse 0 else 0)
+            else
+                engine.automation.modulatorAt(m, x, c.project.tempo_bpm, c.sampleRate(), c.project.beats_per_bar);
+            c.live_mods.append(c.gpa, .{ .modulator = m.id, .value = v }) catch {};
+        };
+        return c.live_mods.items;
+    }
+
+    fn fxGr(c: *Core) []const T.FxGr {
+        c.fx_gr.clearRetainingCapacity();
+        for (c.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
+            // M5 pitch: a tune device's three slots carry detected Hz, corrected Hz, target note
+            .compressor, .limiter, .multiband, .tune, .reverb => if (c.eng.slots.fxs.find(d.id)) |b| {
+                c.fx_gr.append(c.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
+            },
+            else => {},
+        };
+        return c.fx_gr.items;
+    }
+
+    fn reverbViews(c: *Core) []const T.ReverbView {
+        comptime std.debug.assert(T.reverb_bins == dsp.reverb.view_bins);
+        c.reverb_views.clearRetainingCapacity();
+        const fs = c.sampleRate();
+        for (c.project.tracks.items) |t| for (t.devices.items) |d| {
+            if (d.kind != .reverb) continue;
+            const prm = dsp.reverb.paramsOf(&d.fx, c.project.tempo_bpm, c.project.beats_per_bar, fs);
+            var rv: T.ReverbView = .{ .dev = d.id };
+            dsp.reverb.viewCurves(&prm, fs, &rv.decay_eq, &rv.decay_eff, &rv.post_db);
+            rv.t60_1k = @floatCast(dsp.reverb.decayTime(&prm, 1000));
+            if (c.eng.slots.fxs.find(d.id)) |b| switch (b.st) {
+                .reverb => |z| {
+                    const st = blk: {
+                        for (c.reverb_state.items) |*x| if (x.dev == d.id) break :blk &x.st;
+                        c.reverb_state.append(c.gpa, .{ .dev = d.id, .st = .{} }) catch break :blk null;
+                        break :blk &c.reverb_state.items[c.reverb_state.items.len - 1].st;
+                    };
+                    if (st) |sv| {
+                        dsp.reverb.analyze(&z.scope, fs, &prm, sv);
+                        rv.spec_db = sv.spec_db;
+                        rv.trail_db = sv.trail_db;
+                        rv.live = true;
+                    }
+                },
+                else => {},
+            };
+            c.reverb_views.append(c.gpa, rv) catch {};
+        };
+        return c.reverb_views.items;
+    }
+
+    /// D79: scope / correlation / spectrum / loudness / width data for the panels: the engine's
+    /// pass-through taps, analysed on this thread.
+    pub fn analysisViews(c: *Core) []const T.AnalysisView {
+        comptime {
+            std.debug.assert(T.analysis_bins == dsp.analysis.bins);
+            std.debug.assert(T.analysis_pts == dsp.analysis.scope_pts);
+            std.debug.assert(T.analysis_rows == dsp.analysis.spectro_rows);
+            std.debug.assert(T.analysis_hist == dsp.analysis.hist_len);
+        }
+        c.analysis_views.clearRetainingCapacity();
+        const now_ns = c.now();
+        const dt: f32 = if (c.analysis_ns == 0) 1.0 / 60.0 else std.math.clamp(@as(f32, @floatFromInt(now_ns - c.analysis_ns)) * 1e-9, 0.001, 0.5);
+        c.analysis_ns = now_ns;
+        const fs: f32 = @floatCast(c.sampleRate());
+        for (c.project.tracks.items) |t| for (t.devices.items) |d| {
+            const kind = dsp.analysis.kindOf(d.kind) orelse continue;
+            var av: T.AnalysisView = .{ .dev = d.id };
+            const box = c.eng.slots.fxs.find(d.id) orelse {
+                c.analysis_views.append(c.gpa, av) catch {};
+                continue;
+            };
+            const tap: *const dsp.analysis.Tap = switch (box.st) {
+                .tap => |z| z,
+                else => continue,
+            };
+            const st = blk: {
+                for (c.analysis_state.items) |x| if (x.dev == d.id) break :blk x.st;
+                const z = c.gpa.create(dsp.analysis.State) catch continue;
+                z.* = .{};
+                c.analysis_state.append(c.gpa, .{ .dev = d.id, .st = z }) catch {
+                    c.gpa.destroy(z);
+                    continue;
+                };
+                break :blk z;
+            };
+            var fr: dsp.analysis.Frame = undefined;
+            fr = .{};
+            dsp.analysis.analyze(tap, kind, fs, dsp.analysis.paramsOf(kind, &d.fx), dt, st, &fr);
+            dsp.analysis.fill(T.AnalysisView, &av, &fr, st);
+            c.analysis_views.append(c.gpa, av) catch {};
+        };
+        return c.analysis_views.items;
+    }
+
+    // ------------------------------------------------------------------ parameter names / text
+
+    /// `ui.ParamInfo` for the view (rings, lanes, tooltips).
+    pub fn paramInfo(c: *Core) T.ParamInfo {
+        return .{ .ctx = c, .describe = describeParam, .format = formatParam };
+    }
+
+    fn describeParam(ctx: ?*anyopaque, addr: P.ParamAddr) ?T.ParamDesc {
+        const c: *Core = @ptrCast(@alignCast(ctx.?));
+        if (c.project.trackIndex(addr.owner) != null) return switch (addr.param) {
+            P.params.track_gain => .{ .name = "Gain", .unit = "dB", .default = engine.automation.fromReal(.gain_db, 0) },
+            P.params.track_pan => .{ .name = "Pan", .default = 0.5 },
+            else => null,
+        };
+        const loc = c.project.findDevice(addr.owner) orelse return null;
+        const d = &c.project.tracks.items[loc.track].devices.items[loc.device];
+        return switch (d.kind) {
+            .eq => switch (addr.param % 8) {
+                P.params.eq_on => .{ .name = "Band on", .steps = 1 },
+                P.params.eq_freq => .{ .name = "Frequency", .unit = "Hz" },
+                P.params.eq_gain => .{ .name = "Gain", .unit = "dB", .default = 0.5 },
+                else => .{ .name = "Q" },
+            },
+            .shaper => .{ .name = if (addr.param == P.params.shaper_phase) "Phase" else "Depth", .default = if (addr.param == P.params.shaper_phase) 0 else 1 },
+            .plugin => c.host.vt.pluginDesc(c.host.ctx, d.id, addr.param),
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+                const ss = core.fx.specs(P.fxKind(d.kind).?);
+                if (addr.param >= ss.len) break :blk null;
+                const sp = ss[addr.param];
+                const steps: u32 = switch (sp.scale) {
+                    .choice => @intCast(sp.choices.len - 1),
+                    .toggle => 1,
+                    else => 0,
+                };
+                break :blk .{ .name = sp.name, .unit = sp.unit, .steps = steps, .default = core.fx.toNorm(sp, sp.def) };
+            },
+        };
+    }
+
+    fn formatParam(ctx: ?*anyopaque, addr: P.ParamAddr, value: f32, buf: []u8) []const u8 {
+        const c: *Core = @ptrCast(@alignCast(ctx.?));
+        const A = engine.automation;
+        if (c.project.trackIndex(addr.owner) != null) {
+            return switch (addr.param) {
+                P.params.track_gain => if (value <= 0) "-inf dB" else std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.gain_db, value)}) catch "",
+                else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.pan, value)}) catch "",
+            };
+        }
+        const loc = c.project.findDevice(addr.owner) orelse return "";
+        const d = &c.project.tracks.items[loc.track].devices.items[loc.device];
+        return switch (d.kind) {
+            .eq => switch (A.eqField(addr.param)) {
+                .eq_on => if (value >= 0.5) "on" else "off",
+                .eq_freq => std.fmt.bufPrint(buf, "{d:.0} Hz", .{A.toReal(.eq_freq, value)}) catch "",
+                .eq_gain => std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.eq_gain, value)}) catch "",
+                else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.eq_q, value)}) catch "",
+            },
+            .shaper => std.fmt.bufPrint(buf, "{d:.0} %", .{value * 100}) catch "",
+            .plugin => c.host.vt.pluginText(c.host.ctx, d.id, addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch ""),
+            // ---- M5 FX
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+                const k = P.fxKind(d.kind).?;
+                const ss = core.fx.specs(k);
+                if (addr.param >= ss.len) break :blk "";
+                break :blk core.fx.format(k, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
+            },
+        };
+    }
+
+    // ------------------------------------------------------------------ UI callbacks without state
+
+    pub fn eqResponse(_: ?*anyopaque, bands: *const [P.eq_bands]core.EqBand, sample_rate: f64, freqs: []const f64, out_db: []f64) void {
+        dsp.eq.curveDb(bands, 1, sample_rate, freqs, out_db);
+    }
+    pub fn shapeEval(_: ?*anyopaque, shape: *const P.Shape, u: f32) f32 {
+        return @floatCast(dsp.shaper.evalCurve(shape, u));
+    }
+    pub fn shaperScope(ctx: ?*anyopaque, id: core.Id, out: *[2][T.shaper_scope_bins]f32) bool {
+        const c: *Core = @ptrCast(@alignCast(ctx.?));
+        comptime std.debug.assert(T.shaper_scope_bins == dsp.shaper.scope_bins);
+        return c.eng.shaperScope(id, out);
+    }
+};

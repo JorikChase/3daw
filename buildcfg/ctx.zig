@@ -14,6 +14,7 @@ pub const Ctx = struct {
     engine: *std.Build.Module = undefined,
     mcp: *std.Build.Module = undefined,
     ui: *std.Build.Module = undefined,
+    appcore: *std.Build.Module = undefined,
 
     /// Registers `test-<name>` for a module and adds it to `zig build test`.
     pub fn addTests(c: *Ctx, b: *std.Build, name: []const u8, mod: *std.Build.Module) void {

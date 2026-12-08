@@ -13,7 +13,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         .optimize = c.optimize,
         .link_libc = true,
     });
-    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "ui", "sounds", "collab", "plugins" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, c.ui, c.sounds, c.collab, c.plugins }) |n, m| app.addImport(n, m);
+    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "ui", "sounds", "collab", "plugins", "appcore" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, c.ui, c.sounds, c.collab, c.plugins, c.appcore }) |n, m| app.addImport(n, m);
     // AudioToolbox: ExtAudioFile decodes previews / downloads (src/app/audiofile.zig).
     app.linkFramework("AudioToolbox", .{});
     app.linkFramework("CoreFoundation", .{});
@@ -51,7 +51,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         .optimize = c.optimize,
         .link_libc = true,
     });
-    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "app", "sounds", "collab", "plugins" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, app, c.sounds, c.collab, c.plugins }) |n, m| tmod.addImport(n, m);
+    for ([_][]const u8{ "core", "dsp", "io", "engine", "mcp", "app", "sounds", "collab", "plugins", "appcore" }, [_]*std.Build.Module{ c.core, c.dsp, c.io, c.engine, c.mcp, app, c.sounds, c.collab, c.plugins, c.appcore }) |n, m| tmod.addImport(n, m);
     // WS-P's CLAP test plugin for the plugin flow test
     const tp_mod = b.createModule(.{ .root_source_file = b.path("src/plugins/testplug.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
     const tp = b.addLibrary(.{ .name = "tdaw_testplug_app", .linkage = .dynamic, .root_module = tp_mod });
