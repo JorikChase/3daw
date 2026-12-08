@@ -101,7 +101,25 @@ const Worker = struct {
     scratch: *render.Scratch,
 };
 
-pub const Par = struct {
+/// The pool on macOS; elsewhere (wasm: the AudioWorklet is single-threaded) a stub that never
+/// renders in parallel.
+pub const Par = if (supported) ParImpl else ParStub;
+
+const ParStub = struct {
+    workers: []const u8 = &.{},
+    pub fn create(_: std.mem.Allocator, _: Config) !*Par {
+        return error.Unsupported;
+    }
+    pub fn destroy(_: *Par) void {}
+    pub fn stats(_: *const Par) Stats {
+        return .{};
+    }
+    pub fn segment(_: *Par, _: *render.Renderer, _: *const graph.Graph, _: []f32, _: []f32) bool {
+        return false;
+    }
+};
+
+const ParImpl = struct {
     gpa: std.mem.Allocator,
     cfg: Config,
     workers: []Worker,
