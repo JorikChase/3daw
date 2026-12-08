@@ -717,8 +717,8 @@ fn renderClip(c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
             const g = if (faded) c.gainAt(t) else c.gain;
             t += 1;
             if (idx >= len) break;
-            bl[i] += c.ch[0][idx] * g;
-            br[i] += c.ch[1][idx] * g;
+            bl[i] += c.ch[0][@intCast(idx)] * g;
+            br[i] += c.ch[1][@intCast(idx)] * g;
         }
     } else {
         const off: f64 = @floatFromInt(c.offset);

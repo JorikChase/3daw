@@ -20,4 +20,5 @@ pub fn build(b: *std.Build) void {
     @import("src/mcp/build_part.zig").add(b, &c);
     @import("src/ui/build_part.zig").add(b, &c);
     @import("src/app/build_part.zig").add(b, &c);
+    @import("src/web/build_part.zig").add(b, &c);
 }

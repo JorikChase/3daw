@@ -399,7 +399,7 @@ pub fn loadMediaProgress(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, folder: []
 /// `folder/media/NNNN-<basename>`, decode it, register it with `Project.addMedia` and put the
 /// samples into `store`. Returns the new MediaId. Media registration is not a Command (core).
 pub fn importWav(gpa: std.mem.Allocator, io: Io, src_dir: Io.Dir, src_path: []const u8, dir: Io.Dir, folder: []const u8, p: *core.Project, store: *media.MediaStore) !core.MediaId {
-    const bytes = try src_dir.readFileAlloc(io, src_path, gpa, .limited(4 << 30));
+    const bytes = try src_dir.readFileAlloc(io, src_path, gpa, .limited(@min(4 << 30, std.math.maxInt(usize))));
     defer gpa.free(bytes);
     var a = try wav.read(gpa, bytes);
     errdefer a.deinit(gpa);

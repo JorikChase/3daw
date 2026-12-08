@@ -526,17 +526,21 @@ fn builtin(id: []const u8) ?[]u8 {
 
 // ------------------------------------------------------------------ store: files, hot reload
 
-extern "c" fn readdir(dir: *std.c.DIR) ?*std.c.dirent;
+extern fn readdir(dir: *std.c.DIR) ?*std.c.dirent;
+// plain externs (not std.c): the web build (src/web) has no libc; its page implements these
+extern fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
+extern fn fclose(f: *anyopaque) c_int;
+extern fn fread(ptr: [*]u8, size: usize, n: usize, f: *anyopaque) usize;
 
 fn readPath(gpa: std.mem.Allocator, path: []const u8) ?[]u8 {
     var pb: [1024]u8 = undefined;
     const z = std.fmt.bufPrintZ(&pb, "{s}", .{path}) catch return null;
-    const f = std.c.fopen(z.ptr, "rb") orelse return null;
-    defer _ = std.c.fclose(f);
+    const f = fopen(z.ptr, "rb") orelse return null;
+    defer _ = fclose(f);
     var list: std.ArrayList(u8) = .empty;
     var chunk: [4096]u8 = undefined;
     while (true) {
-        const got = std.c.fread(&chunk, 1, chunk.len, f);
+        const got = fread(&chunk, 1, chunk.len, f);
         if (got == 0) break;
         list.appendSlice(gpa, chunk[0..got]) catch {
             list.deinit(gpa);
@@ -547,7 +551,7 @@ fn readPath(gpa: std.mem.Allocator, path: []const u8) ?[]u8 {
     return list.toOwnedSlice(gpa) catch null;
 }
 
-extern "c" fn clock_gettime_nsec_np(clock: u32) u64;
+extern fn clock_gettime_nsec_np(clock: u32) u64;
 
 /// Theme files in `<dir>/<id>.json` over `tokens_path`. Polls the chain + tokens.json every
 /// `poll_ns` and reloads when their bytes change (hot reload, like D53 panels). A broken edit keeps

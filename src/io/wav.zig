@@ -109,7 +109,7 @@ pub fn read(gpa: std.mem.Allocator, bytes: []const u8) ReadError!Audio {
 
 /// Read a WAV file from disk.
 pub fn readFile(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, path: []const u8) !Audio {
-    const bytes = try dir.readFileAlloc(io, path, gpa, .limited(4 << 30));
+    const bytes = try dir.readFileAlloc(io, path, gpa, .limited(@min(4 << 30, std.math.maxInt(usize))));
     defer gpa.free(bytes);
     return read(gpa, bytes);
 }

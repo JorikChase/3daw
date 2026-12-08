@@ -13,7 +13,7 @@
 //! ("palette.item" + 3 → "palette.item.3"). Duplicate ids in one frame are a debug assertion.
 //! D36: nothing animates; scroll offsets are plain values the caller owns (no momentum).
 const std = @import("std");
-extern "c" fn clock_gettime_nsec_np(clock: u32) u64;
+extern fn clock_gettime_nsec_np(clock: u32) u64;
 const draw = @import("../draw.zig");
 const tk = @import("../tokens.zig");
 

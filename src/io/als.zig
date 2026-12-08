@@ -1499,7 +1499,7 @@ const Builder = struct {
     /// Returns null for formats we do not read.
     fn copyAudio(b: *Builder, id: core.MediaId, path: []const u8) !?MediaKey {
         const gpa = b.gpa;
-        const bytes = Io.Dir.cwd().readFileAlloc(b.io, path, gpa, .limited(4 << 30)) catch return null;
+        const bytes = Io.Dir.cwd().readFileAlloc(b.io, path, gpa, .limited(@min(4 << 30, std.math.maxInt(usize)))) catch return null;
         defer gpa.free(bytes);
         var out: []const u8 = bytes;
         var owned: ?[]u8 = null;

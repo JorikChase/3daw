@@ -16,6 +16,8 @@ const render = @import("render.zig");
 const record = @import("record.zig");
 const automation = @import("automation.zig");
 const Io = std.Io;
+/// Web build (src/web): no CoreAudio, no recorder thread; the AudioWorklet calls `processCycle`.
+const is_wasm = @import("builtin").cpu.arch.isWasm();
 
 pub const Graph = graph.Graph;
 pub const Renderer = render.Renderer;
@@ -114,7 +116,7 @@ const Rt = struct {
     renderer: *Renderer,
     preview_slot: core.rt.Slot(Preview) = .{},
     preview: *Preview,
-    preview_left: std.atomic.Value(u64) = .init(0),
+    preview_left: core.rt.Atomic(u64) = .init(0),
     slot: core.rt.Slot(Graph) = .{},
     graph: *Graph,
     cmds: core.rt.Spsc(TransportCmd, 256) = .{},
@@ -132,17 +134,17 @@ const Rt = struct {
     midi_rec_tracks: [32]core.Id = undefined,
     n_midi_rec: usize = 0,
     // published to other threads
-    playhead_sample: std.atomic.Value(i64) = .init(0),
-    playhead_tick: std.atomic.Value(i64) = .init(0),
+    playhead_sample: core.rt.Atomic(i64) = .init(0),
+    playhead_tick: core.rt.Atomic(i64) = .init(0),
     playing: std.atomic.Value(bool) = .init(false),
     recording_a: std.atomic.Value(bool) = .init(false),
-    revision: std.atomic.Value(u64) = .init(0),
+    revision: core.rt.Atomic(u64) = .init(0),
     /// `Graph.seq` of the graph the audio thread is using (stored right after acquiring it).
-    active_seq: std.atomic.Value(u64) = .init(0),
-    rec_dropped: std.atomic.Value(u64) = .init(0),
-    overloads: std.atomic.Value(u64) = .init(0),
-    discontinuities: std.atomic.Value(u64) = .init(0),
-    callbacks: std.atomic.Value(u64) = .init(0),
+    active_seq: core.rt.Atomic(u64) = .init(0),
+    rec_dropped: core.rt.Atomic(u64) = .init(0),
+    overloads: core.rt.Atomic(u64) = .init(0),
+    discontinuities: core.rt.Atomic(u64) = .init(0),
+    callbacks: core.rt.Atomic(u64) = .init(0),
     // device side
     ceiling: f32 = 1,
     expected_out_time: f64 = -1,
@@ -179,7 +181,7 @@ pub const Engine = struct {
     pub fn create(gpa: std.mem.Allocator, cfg: Config) !*Engine {
         const sr: f64 = cfg.sample_rate orelse switch (cfg.device) {
             .none => 48_000,
-            .coreaudio => blk: {
+            .coreaudio => if (comptime is_wasm) 48_000 else blk: {
                 const out = ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_output, ca.scope_global) catch break :blk 48_000;
                 break :blk ca.get(f64, out, ca.prop.nominal_sample_rate, ca.scope_global) catch 48_000;
             },
@@ -214,14 +216,14 @@ pub const Engine = struct {
         e.recorder = try gpa.create(record.Recorder);
         errdefer gpa.destroy(e.recorder);
         e.recorder.* = .{ .gpa = gpa, .io = cfg.io, .ring = e.rec_ring };
-        e.rec_thread = try std.Thread.spawn(.{}, record.Recorder.threadMain, .{e.recorder});
+        if (!is_wasm) e.rec_thread = try std.Thread.spawn(.{}, record.Recorder.threadMain, .{e.recorder});
         return e;
     }
 
     pub fn destroy(e: *Engine) void {
         e.stop();
         e.recorder.running.store(false, .release);
-        if (e.rec_thread) |t| t.join();
+        if (!is_wasm) if (e.rec_thread) |t| t.join();
         e.recorder.deinit();
         e.midi_recorder.deinit(e.gpa);
         e.gpa.destroy(e.recorder);
@@ -417,6 +419,7 @@ pub const Engine = struct {
     // ------------------------------------------------------------ device
 
     pub fn start(e: *Engine) !void {
+        if (comptime is_wasm) return error.NoAudioDevice; // the AudioWorklet drives processCycle
         if (e.device != null) return;
         if (e.cfg.device == .none) return error.NoDevice;
         var d: Device = .{};
@@ -456,6 +459,7 @@ pub const Engine = struct {
     }
 
     pub fn stop(e: *Engine) void {
+        if (comptime is_wasm) return;
         const d = e.device orelse return;
         _ = ca.AudioDeviceStop(d.dev, d.proc_id);
         const over = ca.AudioObjectPropertyAddress{ .mSelector = ca.prop.processor_overload, .mScope = ca.scope_global };
@@ -518,6 +522,7 @@ extern "c" fn mach_timebase_info(info: *MachTimebase) c_int;
 
 /// M5 MIDI: mach_absolute_time units per sample.
 fn hostPerSample(sr: f64) f64 {
+    if (comptime is_wasm) return 1e9 / sr; // host time in ns
     var tb: MachTimebase = .{ .numer = 1, .denom = 1 };
     if (mach_timebase_info(&tb) != 0 or tb.numer == 0) return 1e9 / sr;
     return 1e9 / sr * @as(f64, @floatFromInt(tb.denom)) / @as(f64, @floatFromInt(tb.numer));
@@ -757,8 +762,8 @@ pub fn projectEnd(p: *const core.Project) core.Tick {
 
 /// Progress of an offline render, readable from any thread. `cancel` stops it (error.Canceled).
 pub const Progress = struct {
-    done: std.atomic.Value(u64) = .init(0),
-    total: std.atomic.Value(u64) = .init(0),
+    done: core.rt.Atomic(u64) = .init(0),
+    total: core.rt.Atomic(u64) = .init(0),
     cancel: std.atomic.Value(bool) = .init(false),
 
     pub fn fraction(p: *const Progress) f32 {

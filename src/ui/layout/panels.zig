@@ -159,6 +159,11 @@ pub const Store = struct {
 
     /// Pick up new and changed files (D53 hot reload: edits apply on the next frame).
     pub fn poll(s: *Store, force: bool) void {
+        if (comptime @import("builtin").cpu.arch.isWasm()) return; // web: panels come from `set` (no folder to watch)
+        s.pollDir(force);
+    }
+
+    fn pollDir(s: *Store, force: bool) void {
         const io = s.io orelse return;
         const dir = s.dir orelse return;
         const now = monoNs();
@@ -179,7 +184,7 @@ pub const Store = struct {
     }
 };
 
-extern "c" fn clock_gettime_nsec_np(clock: u32) u64;
+extern fn clock_gettime_nsec_np(clock: u32) u64;
 fn monoNs() u64 {
     return clock_gettime_nsec_np(8); // CLOCK_UPTIME_RAW
 }

@@ -1392,7 +1392,7 @@ test "installed: .als plug-ins load with the settings saved in Live (VST3 + AU)"
         Io.Dir.cwd().access(io, als, .{}) catch continue;
         var fb: [std.fs.max_path_bytes]u8 = undefined;
         const folder = try std.fmt.bufPrint(&fb, "{s}/S{d}.3daw", .{ base, si });
-        var r2 = try io_mod.als.importAlsOpts(gpa, io, als, folder, .{ .installed = installed });
+        var r2 = try io_mod.als.importAlsOpts(gpa, io, als, folder, .{ .installed = installed, .media = .locate_only });
         defer r2.deinit(gpa);
         for (r2.report.plugins) |pn| {
             if (h.find(pn.format, pn.uid) == null) continue;

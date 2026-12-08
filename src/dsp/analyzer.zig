@@ -9,6 +9,7 @@
 //!    log-spaced columns with ballistics (instant rise, speed-dependent fall), tilt, peak hold and
 //!    freeze. The FFT never runs on the audio thread.
 const std = @import("std");
+const core = @import("core");
 const lin = @import("eq_lin.zig");
 
 pub const ring_len = 1 << 15;
@@ -20,9 +21,9 @@ pub const f_hi: f32 = 30_000;
 pub const Ring = struct {
     buf: [ring_len]f32 = @splat(0),
     /// Samples written so far (release-stored after the samples).
-    w: std.atomic.Value(u64) = .init(0),
+    w: core.rt.Atomic(u64) = .init(0),
     /// Reader's request: keep writing until the writer's own count passes this (0 = idle).
-    watch: std.atomic.Value(u64) = .init(0),
+    watch: core.rt.Atomic(u64) = .init(0),
 
     /// Audio thread. `x` and `y` are summed to mono (pass the same slice twice for mono).
     pub fn write(r: *Ring, x: []const f32, y: []const f32) void {
