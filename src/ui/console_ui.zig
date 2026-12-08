@@ -104,7 +104,10 @@ pub fn header(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: u
     v.node(.{ .track_header = tr.id }, hr, clip);
     prim.shape(e, .{ .x = plate.x, .y = plate.y, .w = 4, .h = plate.h }, col, .{ .glow = if (sel) l.glowOf(3) else 0 }, clip);
     var nb: [64]u8 = undefined;
-    e.text(.sm, skin.caps(t, &nb, tr.name.slice()), H.name.x, H.name.y + 12, col, H.name.intersect(clip));
+    // the skinned plate (Console, Field, Terminal, …) keeps the Classic rule: the name ends with
+    // an ellipsis before the first title-row chip instead of running under it (polish pass)
+    const name_w = @max(0, @import("mixer_ui.zig").nameRight(tr.role, row, L.headers.w) - H.name.x);
+    vw.textFit(e, .sm, skin.caps(t, &nb, tr.name.slice()), H.name.x, H.name.y + 12, col, name_w, H.name.intersect(clip));
     v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
     v.node(.{ .mute = tr.id }, H.mute, clip);
     v.button(e, H.solo, "S", tr.solo, t.modulation, clip);

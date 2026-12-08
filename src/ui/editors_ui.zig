@@ -433,7 +433,7 @@ fn session(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) 
         if (x > body.x + body.w - session_scene) break;
         const col = Rect{ .x = x, .y = top, .w = sw, .h = body.h - 8 };
         e.rect(.{ .x = x, .y = top, .w = sw, .h = 18 }, tk.mix(tk.fromRgb24(tr.color), t.surface_raised, 0.6), 0, col);
-        e.text(.micro, tr.name.slice(), x + 6, top + 12.5, t.text_primary, .{ .x = x, .y = top, .w = sw - 4, .h = 18 });
+        vw.textFit(e, .micro, tr.name.slice(), x + 6, top + 12.5, t.text_primary, sw - 10, .{ .x = x, .y = top, .w = sw - 4, .h = 18 });
         var y = top + 22;
         var sl: u32 = 0;
         while (y + sh < body.y + body.h - 4 and sl < 64) : (sl += 1) {
@@ -474,7 +474,7 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         const col = Rect{ .x = x, .y = body.y + 4, .w = sw, .h = body.h - 8 };
         e.rect(col, t.surface_raised, 0, body);
         e.rect(.{ .x = x, .y = col.y, .w = sw, .h = 3 }, tk.fromRgb24(tr.color), 0, col);
-        e.text(.micro, tr.name.slice(), x + 6, col.y + 16, t.text_primary, .{ .x = x, .y = col.y, .w = sw - 4, .h = 20 });
+        vw.textFit(e, .micro, tr.name.slice(), x + 6, col.y + 16, t.text_primary, sw - 10, .{ .x = x, .y = col.y, .w = sw - 4, .h = 20 });
         // mute / solo
         const mr = Rect{ .x = x + 6, .y = col.y + 24, .w = 20, .h = 15 };
         const sr = Rect{ .x = x + 30, .y = col.y + 24, .w = 20, .h = 15 };
