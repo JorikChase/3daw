@@ -8,7 +8,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO"
 command -v brew >/dev/null || { echo "Install Homebrew first: https://brew.sh"; exit 1; }
 xcode-select -p >/dev/null 2>&1 || { echo "Run: xcode-select --install  (Command Line Tools), then re-run"; exit 1; }
-for f in zig cmake gh rustup; do command -v $f >/dev/null || brew install $f; done
+for f in zig cmake rustup; do command -v $f >/dev/null || brew install $f; done
 export PATH="$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PATH"
 command -v cargo >/dev/null || rustup default stable
 zig version | grep -q '^0\.16' || { echo "Need Zig 0.16 (found $(zig version)); try: brew upgrade zig"; exit 1; }
