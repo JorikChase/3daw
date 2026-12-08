@@ -15,8 +15,7 @@ const io_mod = @import("io");
 const ui = @import("ui");
 const MemFs = @import("memfs.zig").MemFs;
 const zip = @import("zip.zig");
-const eq_ctl = @import("eq_ctl");
-const autorec = @import("autorec");
+const appcore = @import("appcore");
 
 const gpa = @import("alloc.zig").allocator;
 const T = ui.types;
@@ -109,19 +108,12 @@ const App = struct {
     folder: [256]u8 = undefined,
     folder_len: usize = 0,
     published_rev: ?u64 = null,
-    loop: engine.render.Loop = .{},
     retiring: std.ArrayList(Retired) = .empty,
     // summaries → GPU (the page owns the GPU buffers; it copies these each frame)
     sums: std.AutoHashMapUnmanaged(core.MediaId, io_mod.summary.Summary) = .empty,
     media_gpu: std.AutoHashMapUnmanaged(core.MediaId, ui.view.MediaGpu) = .empty,
     next_slice: usize = 0,
     uploads: std.ArrayList(Upload) = .empty,
-    meters: std.ArrayList(T.Meter) = .empty,
-    mod_vals: std.ArrayList(T.ModValue) = .empty,
-    // D79 analysis devices: the same taps fill on the audio worklet thread; analysed here per frame
-    analysis_views: std.ArrayList(T.AnalysisView) = .empty,
-    analysis_state: std.ArrayList(struct { dev: core.Id, st: *dsp.analysis.State }) = .empty,
-    analysis_ns: i96 = 0,
     msg: [256]u8 = undefined,
     msg_len: usize = 0,
     msg_sev: T.Severity = .info,
@@ -131,17 +123,12 @@ const App = struct {
     theme_gen: u32 = 0,
     open_seq: u32 = 0,
     reqs_buf: std.ArrayList(T.Request) = .empty,
-    // ---- parity with the desktop app (src/app/app.zig): same helpers, same behaviour
-    eqc: eq_ctl.EqCtl = undefined,
-    rec: autorec.Recorder = .{},
-    live_params: std.ArrayList(T.ParamValue) = .empty,
-    fx_gr: std.ArrayList(T.FxGr) = .empty,
-    reverb_views: std.ArrayList(T.ReverbView) = .empty,
-    reverb_state: std.ArrayList(struct { dev: core.Id, st: dsp.reverb.ViewState }) = .empty,
+    /// The shared app core (src/appcore): request switch, status, automation recording, takes,
+    /// Session view, EQ controller. This file is the browser shell around it.
+    core: appcore.Core = undefined,
     midi_ring: engine.midi.Ring = .{},
     midi_parsers: [16]engine.coremidi.Parser = @splat(.{}),
     midi_ids: [16]u16 = @splat(0),
-    midi_takes: u64 = 0,
     take_errors: u32 = 0,
     /// Monitoring: the worklet mixes live input into the output while this is set (an armed
     /// audio track and the page's Monitor switch), read on the audio thread.
@@ -172,15 +159,6 @@ fn nowNs() i96 {
 
 /// `clock_gettime_nsec_np` (src/ui uses it for hot reload and timing): JS implements it with
 /// performance.now in both instances.
-fn eqResponse(_: ?*anyopaque, bands: *const [core.project.eq_bands]core.EqBand, sample_rate: f64, freqs: []const f64, out_db: []f64) void {
-    dsp.eq.curveDb(bands, 1, sample_rate, freqs, out_db);
-}
-fn shapeEval(_: ?*anyopaque, shape: *const core.project.Shape, u: f32) f32 {
-    return @floatCast(dsp.shaper.evalCurve(shape, u));
-}
-fn shaperScope(_: ?*anyopaque, id: core.Id, out: *[2][T.shaper_scope_bins]f32) bool {
-    return app.eng.shaperScope(id, out);
-}
 fn lookup(_: *anyopaque, id: core.MediaId) ?*const ui.view.MediaGpu {
     return app.media_gpu.getPtr(id);
 }
@@ -223,13 +201,13 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
     app.view.resize(w, h, scale);
     app.view.glyphs = app.atlas.glyphs();
     app.view.media = .{ .ctx = app, .get = lookup };
-    app.view.response = .{ .call = eqResponse };
-    app.view.shape_eval = .{ .call = shapeEval };
-    app.view.shaper_scope = .{ .read = shaperScope };
+    app.core = appcore.Core.init(gpa, fio, &app.project, &app.history, &app.media, app.eng, .{ .ctx = app, .vt = &web_vt });
+    app.view.response = .{ .call = appcore.Core.eqResponse };
+    app.view.shape_eval = .{ .call = appcore.Core.shapeEval };
+    app.view.shaper_scope = .{ .ctx = &app.core, .read = appcore.Core.shaperScope };
     app.view.palette_provider = .{ .query_scoped = palQuery, .revision = palRevision };
-    app.eqc = .{ .gpa = gpa, .eng = app.eng, .io = fio };
-    app.view.eq_provider = app.eqc.provider();
-    app.view.param_info = .{ .describe = describeParam, .format = formatParam };
+    app.view.eq_provider = app.core.eqc.provider();
+    app.view.param_info = app.core.paramInfo();
     app.eng.setMidiInput(&app.midi_ring);
     app.eng.setProjectDir(std.Io.Dir.cwd(), app.folderPath()) catch |e| std.log.warn("recording folder: {t}", .{e});
     // D27 workspaces: the shipped presets (design/presets, found through its .index) become
@@ -237,7 +215,7 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
     // built-in 3DAW Default existed on the web (polish pass).
     ui.view.av.startup(&app.view, "design/presets", "prefs");
     setClear();
-    try app.eng.transport(.{ .set_loop = app.loop });
+    try app.eng.transport(.{ .set_loop = app.core.loop });
     try publish(true);
     app.say(.info, "3DAW for the web: open a .3daw / .als, or drop audio files", .{});
 }
@@ -336,170 +314,118 @@ fn frame() !void {
     ui.view.av.autosave(&app.view, false);
     if (app.themes.poll(false)) |t| app.view.setTokens(t);
     if (app.view.theme_gen != app.theme_gen) setClear();
-    const status = uiStatus();
+    const status = app.core.status(app.msg[0..app.msg_len], app.msg_sev);
     const reqs = app.view.update(&app.project, status, .{});
     // copy: handling may re-enter the view (theme switch, open)
     app.reqs_buf.clearRetainingCapacity();
     try app.reqs_buf.appendSlice(gpa, reqs);
     for (app.reqs_buf.items) |r| {
         std.log.debug("request {t}", .{r});
-        handle(r) catch |e| std.log.warn("request {t} rejected: {t}", .{ r, e });
+        app.core.handle(r) catch |e| std.log.warn("request {t} rejected: {t}", .{ r, e });
     }
     publish(false) catch |e| std.log.err("engine publish failed: {t}", .{e});
     app.eng.collect();
 }
 
-fn uiStatus() T.Status {
-    const s = app.eng.snapshot();
-    const tracks = app.project.tracks.items;
-    app.meters.resize(gpa, tracks.len) catch app.meters.clearRetainingCapacity();
-    for (app.meters.items, 0..) |*m, i| {
-        m.* = .{};
-        for (s.trackMeters()) |tm| if (tm.id == tracks[i].id) {
-            m.peak = tm.peak;
-            m.sess = .{ .clip = tm.sess.clip, .queued = tm.sess.queued, .queued_stop = tm.sess.queued_stop, .phase = tm.sess.phase, .on = tm.sess.override };
-            break;
-        };
-    }
-    app.mod_vals.clearRetainingCapacity();
-    for (s.mods[0..s.n_mods]) |m| app.mod_vals.append(gpa, .{ .modulator = m.id, .value = m.value }) catch {};
-    return .{
-        .playhead = s.playhead,
-        .playing = s.playing,
-        .recording = s.recording,
-        .loop_on = app.loop.on,
-        .loop_start = app.loop.start,
-        .loop_end = app.loop.end,
-        .meters = app.meters.items,
-        .master = .{ .peak = s.master_peak },
-        .mod_values = liveMods(),
-        .param_values = liveParams(),
-        .fx_gr = fxGr(),
-        .reverb = reverbViews(),
-        .auto_record = app.rec.armed,
-        .session_capture = sess.capture,
-        .slot_rec_track = if (sess.rec) |r| r.track else 0,
-        .slot_rec_scene = if (sess.rec) |r| r.scene else 0,
-        .analysis = analysisViews(),
-        .message = app.msg[0..app.msg_len],
-        .severity = app.msg_sev,
-    };
-}
-
-/// D79: scope / correlation / spectrum / loudness / width data for the panels (same path as the
-/// desktop app: the engine's pass-through tap, analysed on this thread).
-fn analysisViews() []const T.AnalysisView {
-    app.analysis_views.clearRetainingCapacity();
-    const now = nowNs();
-    const dt: f32 = if (app.analysis_ns == 0) 1.0 / 60.0 else std.math.clamp(@as(f32, @floatFromInt(now - app.analysis_ns)) * 1e-9, 0.001, 0.5);
-    app.analysis_ns = now;
-    const fs: f32 = @floatCast(app.sample_rate);
-    for (app.project.tracks.items) |t| for (t.devices.items) |d| {
-        const kind = dsp.analysis.kindOf(d.kind) orelse continue;
-        var av: T.AnalysisView = .{ .dev = d.id };
-        const box = app.eng.slots.fxs.find(d.id) orelse {
-            app.analysis_views.append(gpa, av) catch {};
-            continue;
-        };
-        const tap: *const dsp.analysis.Tap = switch (box.st) {
-            .tap => |z| z,
-            else => continue,
-        };
-        const st = blk: {
-            for (app.analysis_state.items) |x| if (x.dev == d.id) break :blk x.st;
-            const z = gpa.create(dsp.analysis.State) catch continue;
-            z.* = .{};
-            app.analysis_state.append(gpa, .{ .dev = d.id, .st = z }) catch {
-                gpa.destroy(z);
-                continue;
-            };
-            break :blk z;
-        };
-        var fr: dsp.analysis.Frame = undefined;
-        fr = .{};
-        dsp.analysis.analyze(tap, kind, fs, dsp.analysis.paramsOf(kind, &d.fx), dt, st, &fr);
-        dsp.analysis.fill(T.AnalysisView, &av, &fr, st);
-        app.analysis_views.append(gpa, av) catch {};
-    };
-    return app.analysis_views.items;
-}
+// ------------------------------------------------------------------ app core host (src/appcore)
+// The browser side of `appcore.Host`: local undo history, the page's status line, files in the
+// MemFs, the web ⌘K, and "desktop-only" answers for plugins, collaboration and previews.
 
 const desktop_only = "is desktop-only: get the 3DAW app for plugins, sharing and the MCP port";
 
-fn handle(r: T.Request) !void {
-    switch (r) {
-        .edit => |e| {
-            if (app.rec.armed and e.coalesce != 0) recordEdit(e.cmd, e.coalesce);
-            _ = try app.history.do(gpa, &app.project, e.cmd, e.coalesce);
-        },
-        .undo => _ = try app.history.undo(gpa, &app.project),
-        .redo => _ = try app.history.redo(gpa, &app.project),
-        .audition => |a| _ = app.eng.audition(a.track, a.key, a.velocity, a.on),
-        .transport => |t| try transport(t),
-        .import => |i| for (i.paths) |p| importAt(p, i.track, i.at) catch |e| app.say(.err, "Import failed: {s} ({t})", .{ std.fs.path.basename(p), e }),
-        .copy_text => |x| {
-            app.clipboard.clearRetainingCapacity();
-            try app.clipboard.appendSlice(gpa, x.text);
-        },
-        .toggle_theme => {
-            const to: []const u8 = if (app.view.tok.look.framed()) "classic" else "console";
-            const t = try app.themes.load(to);
-            app.view.setTokens(t);
-            app.say(.info, "Look: {s}", .{app.view.tok.look.name.slice()});
-        },
-        .set_look => |x| {
-            const t = try app.themes.load(x.id);
-            app.view.setTokens(t);
-            app.say(.info, "Look: {s}", .{app.view.tok.look.name.slice()});
-        },
-        .param_gesture => |x| paramTouch(x.addr, x.value, x.gesture),
-        .group_track => |x| try groupTrack(x.track),
-        .add_return => try addReturn(),
-        .eq_solo => |x| _ = app.eqc.solo(x.device, x.band),
-        .automation_record => |x| {
-            finishGesture();
-            app.rec.reset();
-            app.rec.armed = x.on;
-            app.say(.info, "Automation record {s}", .{if (x.on) "on (touch)" else "off"});
-        },
-        .session => |x| try sessionRequest(x),
-        .plugin_param, .open_plugin_editor, .save_panel, .dock_editor => app.say(.warn, "Plugins (VST3, AU, CLAP) and the sandbox {s}", .{desktop_only}),
-        .share, .join, .leave_session => app.say(.warn, "Collaboration {s}", .{desktop_only}),
-        .palette_run => |x| try palRun(x.section, x.key, x.track),
-        .palette_drop => |x| try palRun(x.section, x.key, x.track),
-        .preview, .preview_stop => app.say(.info, "Sound previews and online sounds are desktop-only for now", .{}),
-    }
-}
+const web_vt: appcore.Host.VTable = .{
+    .apply = hostApply,
+    .applyGrouped = hostApplyGrouped,
+    .history = hostHistory,
+    .publish = hostPublish,
+    .say = hostSay,
+    .now = hostNow,
+    .takeMedia = hostTakeMedia,
+    .takeError = hostTakeError,
+    .pluginDesc = hostPluginDesc,
+    .pluginText = hostPluginText,
+    .pluginValue = hostPluginValue,
+    .import = hostImport,
+    .paletteRun = hostPaletteRun,
+    .preview = hostPreview,
+    .plugin = hostPlugin,
+    .collab = hostCollab,
+    .copyText = hostCopyText,
+    .look = hostLook,
+    .record = hostRecord,
+};
 
-fn transport(t: T.Transport) !void {
-    const e = app.eng;
-    switch (t) {
-        .play => try e.transport(.play),
-        .stop => try e.transport(.stop),
-        .record => try startRecording(),
-        .locate => |tick| try e.transport(.{ .locate = tick }),
-        .toggle_play => try e.transport(if (e.snapshot().playing) .stop else .play),
-        .toggle_loop => {
-            if (!app.loop.on and app.loop.end <= app.loop.start) {
-                app.loop.start = 0;
-                app.loop.end = core.time.bars(4, app.project.beats_per_bar);
-            }
-            app.loop.on = !app.loop.on;
-            try e.transport(.{ .set_loop = app.loop });
-        },
-        .set_loop => |l| {
-            app.loop.start = l.start;
-            app.loop.end = l.end;
-            try e.transport(.{ .set_loop = app.loop });
-        },
-    }
+fn hostApply(_: *anyopaque, c: core.Command, coalesce: u64) anyerror!core.project.Applied {
+    return app.history.do(gpa, &app.project, c, coalesce);
+}
+fn hostApplyGrouped(_: *anyopaque, c: core.Command, group: u64, sync: bool) anyerror!core.project.Applied {
+    const r = try app.history.do(gpa, &app.project, c, group);
+    if (sync) try publish(false);
+    return r;
+}
+fn hostHistory(_: *anyopaque, forward: bool) anyerror!bool {
+    return app.core.localHistoryStep(forward);
+}
+fn hostPublish(_: *anyopaque, force: bool) void {
+    publish(force) catch |e| std.log.err("engine publish failed: {t}", .{e});
+}
+fn hostSay(_: *anyopaque, sev: T.Severity, msg: []const u8) void {
+    app.say(sev, "{s}", .{msg});
+}
+fn hostNow(_: *anyopaque) i96 {
+    return nowNs();
+}
+fn hostTakeMedia(_: *anyopaque, _: *core.MediaId) anyerror!void {}
+fn hostTakeError(_: *anyopaque) void {
+    app.take_errors += 1;
+}
+fn hostPluginDesc(_: *anyopaque, _: core.Id, _: u32) ?T.ParamDesc {
+    return null;
+}
+fn hostPluginText(_: *anyopaque, _: core.Id, _: u32, _: f32, _: []u8) ?[]const u8 {
+    return null;
+}
+fn hostPluginValue(_: *anyopaque, _: core.Id, _: u32) ?f32 {
+    return null;
+}
+fn hostImport(_: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void {
+    for (paths) |p| importAt(p, track, at) catch |e| app.say(.err, "Import failed: {s} ({t})", .{ std.fs.path.basename(p), e });
+}
+fn hostPaletteRun(_: *anyopaque, section: T.PaletteSection, item: u64, track: ?core.Id, _: ?core.Tick) anyerror!void {
+    return palRun(section, item, track);
+}
+fn hostPreview(_: *anyopaque, _: ?u64) anyerror!void {
+    app.say(.info, "Sound previews and online sounds are desktop-only for now", .{});
+}
+fn hostPlugin(_: *anyopaque, _: T.Request) anyerror!void {
+    app.say(.warn, "Plugins (VST3, AU, CLAP) and the sandbox {s}", .{desktop_only});
+}
+fn hostCollab(_: *anyopaque, _: T.Request) anyerror!void {
+    app.say(.warn, "Collaboration {s}", .{desktop_only});
+}
+fn hostCopyText(_: *anyopaque, text: []const u8) void {
+    app.clipboard.clearRetainingCapacity();
+    app.clipboard.appendSlice(gpa, text) catch {};
+}
+fn hostLook(_: *anyopaque, id: ?[]const u8) anyerror!void {
+    const to: []const u8 = id orelse if (app.view.tok.look.framed()) "classic" else "console";
+    const t = try app.themes.load(to);
+    app.view.setTokens(t);
+    app.say(.info, "Look: {s}", .{app.view.tok.look.name.slice()});
+}
+fn hostRecord(_: *anyopaque) anyerror!void {
+    return startRecording();
 }
 
 // ------------------------------------------------------------------ media + summaries
 
 fn importAt(path: []const u8, track: ?core.Id, at: core.Tick) !void {
     if (std.ascii.endsWithIgnoreCase(path, ".als")) return openAls(path);
-    if (std.ascii.endsWithIgnoreCase(path, ".mid") or std.ascii.endsWithIgnoreCase(path, ".midi")) return importMidi(path, track, at);
+    if (std.ascii.endsWithIgnoreCase(path, ".mid") or std.ascii.endsWithIgnoreCase(path, ".midi")) {
+        const r = try app.core.importMidi(path, track, at);
+        try publish(true);
+        return app.say(.info, "Imported {s}: {d} note(s) on {d} track(s)", .{ std.fs.path.basename(path), r.notes, @max(r.tracks, 1) });
+    }
     const cwd = std.Io.Dir.cwd();
     const fio = app.fs.io();
     const id = try io_mod.project_file.importWav(gpa, fio, cwd, path, cwd, app.folderPath(), &app.project, app.media);
@@ -512,31 +438,6 @@ fn importAt(path: []const u8, track: ?core.Id, at: core.Tick) !void {
     app.say(.info, "Imported {s}", .{std.fs.path.basename(path)});
 }
 
-/// MIDI file import (src/io/smf.zig), as the desktop's `App.importMidi`: one undo step.
-fn importMidi(path: []const u8, track: ?core.Id, at: core.Tick) !void {
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(app.fs.io(), path, gpa, .limited(64 << 20));
-    defer gpa.free(bytes);
-    var song = try io_mod.smf.parse(gpa, bytes);
-    defer song.deinit();
-    if (song.tracks.len == 0) return error.NoNotes;
-    const stem = std.fs.path.stem(path);
-    var target: io_mod.smf.Target = .{ .at = @max(at, 0), .name = stem };
-    if (track) |id| if (app.project.trackIndex(id)) |i| {
-        if (app.project.tracks.items[i].kind == .midi and song.tracks.len == 1) target.track = id else target.index = @intCast(i + 1);
-    };
-    app.midi_takes +%= 1;
-    const Applier = struct {
-        group: u64,
-        pub fn apply(s: @This(), c: core.Command) !core.project.Applied {
-            return app.history.do(gpa, &app.project, c, s.group);
-        }
-    };
-    const group = 0x4D35_4D49_0000_0000 | @as(u64, app.midi_takes);
-    const r = try io_mod.smf.importSong(&song, Applier{ .group = group }, target, app.project.beats_per_bar, &io_mod.als.clip_palette);
-    try publish(true);
-    app.say(.info, "Imported {s}: {d} note(s) on {d} track(s)", .{ std.fs.path.basename(path), r.notes, @max(r.tracks, 1) });
-}
-
 // ------------------------------------------------------------------ desktop parity (src/app/app.zig)
 
 const P = core.project;
@@ -547,10 +448,7 @@ const P = core.project;
 fn background() void {
     syncMonitor();
     _ = app.eng.recorder.drain();
-    pollRecorded();
-    pollMidiRecorded();
-    pollRecord();
-    sessionPoll();
+    app.core.poll();
 }
 
 export fn web_tick() void {
@@ -565,54 +463,6 @@ fn startRecording() !void {
     if (!armed) return app.say(.warn, "Arm a track (R) to record: audio from the browser's input, MIDI from Web MIDI", .{});
     page_action = 3; // the page makes sure the microphone stream is connected first
     try app.eng.transport(.record);
-}
-
-fn pollRecorded() void {
-    const takes = app.eng.drainRecorded(gpa) catch return;
-    defer gpa.free(takes);
-    for (takes) |*t| {
-        var cmd = t.commit(gpa, &app.project, app.media) catch |e| {
-            std.log.err("recorded take for track {d} could not be registered: {t}", .{ t.track, e });
-            t.deinit(gpa);
-            app.take_errors += 1;
-            continue;
-        };
-        // D75: a take recorded into a session slot becomes that slot's clip
-        const to_slot = slotTake(&cmd);
-        // loop recording (D69/D75): one clip per pass, earlier passes on take lanes
-        if (!to_slot and app.loop.on and app.loop.end > app.loop.start) {
-            const ac = cmd.add_clip;
-            if (ac.start < app.loop.end and ac.start + ac.length > app.loop.end)
-                cmd = .{ .add_loop_takes = .{ .track = ac.track, .media = ac.media, .start = ac.start, .length = ac.length, .loop_start = app.loop.start, .loop_end = app.loop.end, .name = ac.name } };
-        }
-        const r = app.history.do(gpa, &app.project, cmd, 0) catch |e| {
-            std.log.err("recorded take clip not added: {t}", .{e});
-            app.take_errors += 1;
-            continue;
-        };
-        if (to_slot) launchRecorded(cmd.add_session_clip.track, r.created) else app.say(.info, "Recorded a take", .{});
-    }
-    if (takes.len > 0) publish(true) catch |e| std.log.err("engine publish failed: {t}", .{e});
-}
-
-fn pollMidiRecorded() void {
-    const takes = app.eng.drainMidiTakes(gpa) catch return;
-    defer {
-        for (takes) |*t| t.deinit(gpa);
-        gpa.free(takes);
-    }
-    for (takes) |t| {
-        if (slotMidiTake(t)) continue;
-        app.midi_takes +%= 1;
-        const group = 0x4D49_4449_0000_0000 | @as(u64, app.midi_takes);
-        const c = app.history.do(gpa, &app.project, .{ .add_midi_clip = .{ .track = t.track, .start = t.start, .length = t.end - t.start, .name = core.Name.from("Recorded") } }, group) catch |e| {
-            std.log.err("recorded MIDI take not added: {t}", .{e});
-            continue;
-        };
-        for (t.notes) |n| _ = app.history.do(gpa, &app.project, .{ .add_note = .{ .clip = c.created, .tick = n.tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group) catch {};
-        publish(false) catch {};
-        app.say(.info, "Recorded {d} note(s)", .{t.notes.len});
-    }
 }
 
 // ---- Web MIDI: the page forwards each input port's bytes; parsed like CoreMIDI's (running
@@ -663,260 +513,6 @@ fn syncMonitor() void {
     monitor_gain.store(@bitCast(g), .monotonic);
 }
 
-// ---- groups and returns
-
-fn groupTrack(track: core.Id) !void {
-    const i = app.project.trackIndex(track) orelse return error.NotFound;
-    const t = app.project.tracks.items[i];
-    if (t.role == .ret) return error.BadValue;
-    const mk: u64 = 0x4d34_0000_0000_0000 | (app.project.revision & 0xffff_ffff);
-    const g = (try app.history.do(gpa, &app.project, .{ .add_track = .{ .name = core.Name.from("Group"), .color = t.color, .index = @intCast(i) } }, mk)).created;
-    _ = try app.history.do(gpa, &app.project, .{ .set_track_role = .{ .track = g, .role = .group } }, mk);
-    if (t.parent != P.none) _ = try app.history.do(gpa, &app.project, .{ .set_track_parent = .{ .track = g, .parent = t.parent } }, mk);
-    _ = try app.history.do(gpa, &app.project, .{ .set_track_parent = .{ .track = track, .parent = g } }, mk);
-}
-
-fn addReturn() !void {
-    var n: u8 = 0;
-    for (app.project.tracks.items) |t| n += @intFromBool(t.role == .ret);
-    var nb: [16]u8 = undefined;
-    const name = std.fmt.bufPrint(&nb, "{c} Return", .{@as(u8, 'A') + @min(n, 25)}) catch "Return";
-    const mk: u64 = 0x4d35_0000_0000_0000 | (app.project.revision & 0xffff_ffff);
-    const r = (try app.history.do(gpa, &app.project, .{ .add_track = .{ .name = core.Name.from(name), .color = 0x6f7f8f } }, mk)).created;
-    _ = try app.history.do(gpa, &app.project, .{ .set_track_role = .{ .track = r, .role = .ret } }, mk);
-}
-
-// ---- automation recording (M3 touch/latch, src/app/autorec.zig)
-
-fn paramTouch(addr: P.ParamAddr, value: f32, gesture: T.Gesture) void {
-    const gkey = std.hash.Wyhash.hash(0xA070, std.mem.asBytes(&addr)) | 1;
-    touchParam(addr, value, gkey);
-    if (gesture == .end) {
-        finishGesture();
-        if (app.rec.mode == .touch) app.rec.reset();
-    }
-}
-
-fn recordEdit(c: core.Command, gkey: u64) void {
-    var buf: [8]autorec.Touch = undefined;
-    for (autorec.touches(&app.project, c, &buf)) |t| touchParam(t.addr, t.value, gkey);
-}
-
-fn touchParam(addr: P.ParamAddr, value: f32, gkey: u64) void {
-    if (!app.rec.armed) return;
-    if (app.rec.key != gkey) {
-        finishGesture();
-        app.rec.n_live = 0;
-        app.rec.latched = false;
-        app.rec.key = gkey;
-    }
-    app.rec.last_ns = nowNs();
-    const live = app.rec.track(addr, value) orelse return;
-    writePoint(live, false);
-}
-
-fn pollRecord() void {
-    if (!app.rec.armed or app.rec.n_live == 0) return;
-    if (!app.eng.snapshot().playing) return app.rec.reset();
-    if (!app.rec.latched and nowNs() - app.rec.last_ns > 150 * std.time.ns_per_ms) {
-        finishGesture();
-        if (app.rec.mode == .latch) app.rec.latched = true else app.rec.reset();
-    }
-    if (app.rec.latched) for (app.rec.live[0..app.rec.n_live]) |*l| writePoint(l, false);
-}
-
-fn finishGesture() void {
-    for (app.rec.live[0..app.rec.n_live]) |*l| writePoint(l, true);
-}
-
-fn writePoint(live: *autorec.Recorder.Live, force: bool) void {
-    const st = app.eng.snapshot();
-    if (!st.playing) return;
-    const min_gap: i64 = @intFromFloat(app.sample_rate * 0.01); // ≤ 1 point / 10 ms
-    if (!force and live.last_x != std.math.minInt(i64) and st.playhead_sample - live.last_x < min_gap) return;
-    if (force and live.written == live.value) return;
-    const gkey = app.rec.key;
-    const lane = autorec.laneOf(&app.project, live.addr) orelse blk: {
-        const tr = autorec.ownerTrack(&app.project, live.addr) orelse return;
-        const r = app.history.do(gpa, &app.project, .{ .add_auto_lane = .{ .track = tr, .addr = live.addr } }, gkey) catch return;
-        break :blk r.created;
-    };
-    _ = app.history.do(gpa, &app.project, .{ .add_auto_point = .{ .lane = lane, .tick = @max(st.playhead, 0), .value = std.math.clamp(live.value, 0, 1) } }, gkey) catch return;
-    publish(false) catch {};
-    live.last_x = st.playhead_sample;
-    live.written = live.value;
-}
-
-// ---- live values for rings, meters and device views (Status)
-
-fn baseOf(addr: P.ParamAddr) ?f32 {
-    const A = engine.automation;
-    if (app.project.trackIndex(addr.owner)) |ti| {
-        const t = &app.project.tracks.items[ti];
-        return switch (addr.param) {
-            P.params.track_gain => A.fromReal(.gain_db, t.gain_db),
-            P.params.track_pan => A.fromReal(.pan, t.pan),
-            else => null,
-        };
-    }
-    const loc = app.project.findDevice(addr.owner) orelse return null;
-    const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
-    return switch (d.kind) {
-        .eq => blk: {
-            const b = d.eq[@min(addr.param / 8, P.eq_bands - 1)];
-            const f = A.eqField(addr.param);
-            break :blk A.fromReal(f, switch (f) {
-                .eq_on => @as(f32, if (b.on) 1 else 0),
-                .eq_freq => b.freq_hz,
-                .eq_gain => b.gain_db,
-                else => b.q,
-            });
-        },
-        .shaper => if (addr.param == P.params.shaper_phase) d.shape.phase else d.shape.depth,
-        .plugin => null,
-        else => blk: {
-            const k = P.fxKind(d.kind) orelse break :blk null;
-            const ss = core.fx.specs(k);
-            if (addr.param >= ss.len) break :blk null;
-            break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
-        },
-    };
-}
-
-fn liveParams() []const T.ParamValue {
-    app.live_params.clearRetainingCapacity();
-    const x = app.eng.snapshot().playhead_sample;
-    for (app.project.tracks.items) |t| {
-        for (t.auto_lanes.items) |l| addLive(l.addr, x);
-        for (t.routes.items) |r| addLive(r.addr, x);
-    }
-    return app.live_params.items;
-}
-
-fn addLive(addr: P.ParamAddr, x: i64) void {
-    for (app.live_params.items) |v| if (v.addr.eql(addr)) return;
-    const base = baseOf(addr) orelse return;
-    const lv = engine.automation.liveValue(&app.project, addr, base, x, app.sample_rate);
-    app.live_params.append(gpa, .{ .addr = addr, .base = lv.base, .value = lv.value }) catch {};
-}
-
-fn liveMods() []const T.ModValue {
-    app.mod_vals.clearRetainingCapacity();
-    const s = app.eng.snapshot();
-    const x = s.playhead_sample;
-    for (app.project.tracks.items) |t| for (t.modulators.items) |*m| {
-        const v = if (m.kind == .envelope_follower)
-            (if (m.on) s.modValue(m.id) orelse 0 else 0)
-        else
-            engine.automation.modulatorAt(m, x, app.project.tempo_bpm, app.sample_rate, app.project.beats_per_bar);
-        app.mod_vals.append(gpa, .{ .modulator = m.id, .value = v }) catch {};
-    };
-    return app.mod_vals.items;
-}
-
-fn fxGr() []const T.FxGr {
-    app.fx_gr.clearRetainingCapacity();
-    for (app.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
-        .compressor, .limiter, .multiband, .tune, .reverb => if (app.eng.slots.fxs.find(d.id)) |b| {
-            app.fx_gr.append(gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
-        },
-        else => {},
-    };
-    return app.fx_gr.items;
-}
-
-fn reverbViews() []const T.ReverbView {
-    app.reverb_views.clearRetainingCapacity();
-    const fs = app.sample_rate;
-    for (app.project.tracks.items) |t| for (t.devices.items) |d| {
-        if (d.kind != .reverb) continue;
-        const prm = dsp.reverb.paramsOf(&d.fx, app.project.tempo_bpm, app.project.beats_per_bar, fs);
-        var rv: T.ReverbView = .{ .dev = d.id };
-        dsp.reverb.viewCurves(&prm, fs, &rv.decay_eq, &rv.decay_eff, &rv.post_db);
-        rv.t60_1k = @floatCast(dsp.reverb.decayTime(&prm, 1000));
-        if (app.eng.slots.fxs.find(d.id)) |b| switch (b.st) {
-            .reverb => |z| {
-                const st = blk: {
-                    for (app.reverb_state.items) |*x| if (x.dev == d.id) break :blk &x.st;
-                    app.reverb_state.append(gpa, .{ .dev = d.id, .st = .{} }) catch break :blk null;
-                    break :blk &app.reverb_state.items[app.reverb_state.items.len - 1].st;
-                };
-                if (st) |sv| {
-                    dsp.reverb.analyze(&z.scope, fs, &prm, sv);
-                    rv.spec_db = sv.spec_db;
-                    rv.trail_db = sv.trail_db;
-                    rv.live = true;
-                }
-            },
-            else => {},
-        };
-        app.reverb_views.append(gpa, rv) catch {};
-    };
-    return app.reverb_views.items;
-}
-
-// ---- parameter names and value text (ui.ParamInfo), as the desktop app
-
-fn describeParam(_: ?*anyopaque, addr: P.ParamAddr) ?T.ParamDesc {
-    if (app.project.trackIndex(addr.owner) != null) return switch (addr.param) {
-        P.params.track_gain => .{ .name = "Gain", .unit = "dB", .default = engine.automation.fromReal(.gain_db, 0) },
-        P.params.track_pan => .{ .name = "Pan", .default = 0.5 },
-        else => null,
-    };
-    const loc = app.project.findDevice(addr.owner) orelse return null;
-    const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
-    return switch (d.kind) {
-        .eq => switch (addr.param % 8) {
-            P.params.eq_on => .{ .name = "Band on", .steps = 1 },
-            P.params.eq_freq => .{ .name = "Frequency", .unit = "Hz" },
-            P.params.eq_gain => .{ .name = "Gain", .unit = "dB", .default = 0.5 },
-            else => .{ .name = "Q" },
-        },
-        .shaper => .{ .name = if (addr.param == P.params.shaper_phase) "Phase" else "Depth", .default = if (addr.param == P.params.shaper_phase) 0 else 1 },
-        .plugin => null,
-        else => blk: {
-            const k = P.fxKind(d.kind) orelse break :blk null;
-            const ss = core.fx.specs(k);
-            if (addr.param >= ss.len) break :blk null;
-            const sp = ss[addr.param];
-            const steps: u32 = switch (sp.scale) {
-                .choice => @intCast(sp.choices.len - 1),
-                .toggle => 1,
-                else => 0,
-            };
-            break :blk .{ .name = sp.name, .unit = sp.unit, .steps = steps, .default = core.fx.toNorm(sp, sp.def) };
-        },
-    };
-}
-
-fn formatParam(_: ?*anyopaque, addr: P.ParamAddr, value: f32, buf: []u8) []const u8 {
-    const A = engine.automation;
-    if (app.project.trackIndex(addr.owner) != null) return switch (addr.param) {
-        P.params.track_gain => if (value <= 0) "-inf dB" else std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.gain_db, value)}) catch "",
-        else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.pan, value)}) catch "",
-    };
-    const loc = app.project.findDevice(addr.owner) orelse return "";
-    const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
-    return switch (d.kind) {
-        .eq => switch (A.eqField(addr.param)) {
-            .eq_on => if (value >= 0.5) "on" else "off",
-            .eq_freq => std.fmt.bufPrint(buf, "{d:.0} Hz", .{A.toReal(.eq_freq, value)}) catch "",
-            .eq_gain => std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.eq_gain, value)}) catch "",
-            else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.eq_q, value)}) catch "",
-        },
-        .shaper => std.fmt.bufPrint(buf, "{d:.0} %", .{value * 100}) catch "",
-        .plugin => std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch "",
-        else => blk: {
-            const k = P.fxKind(d.kind) orelse break :blk "";
-            const ss = core.fx.specs(k);
-            if (addr.param >= ss.len) break :blk "";
-            break :blk core.fx.format(k, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
-        },
-    };
-}
-
-/// Summaries for media the GPU has not seen (built here, synchronously: no worker threads on the
-/// page instance), queued for the page to copy into its storage buffers.
 fn syncSummaries() void {
     for (app.project.media.items) |m| {
         if (app.media_gpu.contains(m.id)) continue;
@@ -968,7 +564,7 @@ fn install(p: core.Project, store: *io_mod.MediaStore, folder: []const u8) !void
     app.project = p;
     app.history.deinit(gpa);
     app.history = .{};
-    app.loop = .{};
+    app.core.loop = .{};
     app.setFolder(folder);
     saved_rev = null; // a newly opened / imported project is kept once right away
     var it = app.sums.valueIterator();
@@ -978,9 +574,9 @@ fn install(p: core.Project, store: *io_mod.MediaStore, folder: []const u8) !void
     app.uploads.clearRetainingCapacity();
     app.next_slice = 0;
     app.view.forgetProject();
-    app.rec.reset();
+    app.core.rec.reset();
     app.eng.setProjectDir(std.Io.Dir.cwd(), folder) catch |e| std.log.warn("recording folder: {t}", .{e});
-    app.eng.transport(.{ .set_loop = app.loop }) catch {};
+    app.eng.transport(.{ .set_loop = app.core.loop }) catch {};
     publish(true) catch |e| {
         std.log.err("engine publish after open failed: {t}", .{e});
         app.retiring.appendAssumeCapacity(.{ .store = old, .seq = std.math.maxInt(u64) });
@@ -1456,13 +1052,13 @@ fn palRun(sec: T.PaletteSection, key: u64, track: ?core.Id) anyerror!void {
         },
         .track => _ = app.view.revealTrack(&app.project, @intCast(key - track_key_base)),
         .action => if (key >= look_key_base and key < look_key_base + n_pal_looks) {
-            try handle(.{ .set_look = .{ .id = pal_looks[@intCast(key - look_key_base)].slice() } });
+            try app.core.handle(.{ .set_look = .{ .id = pal_looks[@intCast(key - look_key_base)].slice() } });
         } else switch (@as(PalAction, @enumFromInt(key))) {
             .play => try app.eng.transport(.play),
             .stop => try app.eng.transport(.stop),
-            .toggle_loop => try transport(.toggle_loop),
-            .undo => _ = try app.history.undo(gpa, &app.project),
-            .redo => _ = try app.history.redo(gpa, &app.project),
+            .toggle_loop => try app.core.transport(.toggle_loop),
+            .undo => _ = try app.core.localHistoryStep(false),
+            .redo => _ = try app.core.localHistoryStep(true),
             .add_track => {
                 var nb: [32]u8 = undefined;
                 const name = std.fmt.bufPrint(&nb, "Track {d}", .{app.project.tracks.items.len + 1}) catch "Track";
@@ -1472,7 +1068,7 @@ fn palRun(sec: T.PaletteSection, key: u64, track: ?core.Id) anyerror!void {
             .export_wav => _ = web_export_wav(),
             .open => page_action = 1,
             .open_folder => page_action = 2,
-            .toggle_look => try handle(.toggle_theme),
+            .toggle_look => try app.core.handle(.toggle_theme),
             .set_tempo => {
                 const q = app.view.pal.query();
                 var it = std.mem.tokenizeAny(u8, q, " \t");
@@ -1544,188 +1140,4 @@ export fn web_folder_len() usize {
 }
 export fn web_revision() u64 {
     return if (ready) app.project.revision else 0;
-}
-
-// ------------------------------------------------------------------ Session view (D75)
-// The desktop's src/app/session_ctl.zig, minus MCP/collab: launching is a transport action the
-// worklet engine runs on the song-time grid (quantised, sample-accurate); captures and recorded
-// slot clips are commands, so they undo like any edit.
-
-const SS = P.session;
-const SessOpen = struct { track: core.Id, clip: core.Id, pos: i64, lpos: i64 };
-const SlotRec = struct { track: core.Id, scene: core.Id, start: core.Tick, stop: ?core.Tick = null, ended: bool = false };
-var sess: struct {
-    capture: bool = false,
-    open: std.ArrayList(SessOpen) = .empty,
-    spans: std.ArrayList(SS.cmd.Span) = .empty,
-    rec: ?SlotRec = null,
-} = .{};
-
-fn sessCmd(c: engine.SessionCmd) !void {
-    try app.eng.transport(.{ .session = c });
-}
-
-fn nextLine(t: core.Tick) core.Tick {
-    const p = &app.project;
-    return SS.quantStart(t, SS.quantTicks(SS.resolve(.global, p.launch_quant), p.beats_per_bar));
-}
-
-fn sessionRequest(r: T.SessionReq) !void {
-    const p = &app.project;
-    try publish(false); // a slot clip added this frame must be in the playing graph first
-    switch (r) {
-        .launch => |l| {
-            const slot = SS.slotOf(p, l.clip) orelse return error.NotFound;
-            const track = p.tracks.items[slot.track].id;
-            if (sess.rec) |x| if (x.track == track and !l.release) try finishSlotRecording();
-            try sessCmd(.{ .launch = .{ .track = track, .clip = l.clip, .release = l.release } });
-        },
-        .stop_track => |track| {
-            _ = p.trackIndex(track) orelse return error.NotFound;
-            try sessCmd(.{ .launch = .{ .track = track, .clip = 0 } });
-        },
-        .scene => |scene| {
-            const si = SS.sceneIndex(p, scene) orelse return error.NotFound;
-            try sessCmd(.{ .scene = @intCast(si) });
-        },
-        .stop_all => try sessCmd(.stop_all),
-        .back_to_arrangement => try sessCmd(.back_to_arrangement),
-        .capture => |on| {
-            if (!on and sess.capture) {
-                const st = app.eng.snapshot();
-                for (sess.open.items) |o| try closeSpan(o, st.playhead_sample);
-                sess.open.clearRetainingCapacity();
-                try flushSpans();
-            }
-            sess.capture = on;
-            app.say(.info, "Session capture {s}", .{if (on) "on: launches are written into the arrangement" else "off"});
-        },
-        .slot_record => |x| try slotRecord(x.track, x.scene),
-    }
-}
-
-fn slotRecord(track: core.Id, scene: core.Id) !void {
-    const p = &app.project;
-    if (sess.rec) |r| {
-        if (r.track == track and r.scene == scene) return finishSlotRecording();
-        return error.BadValue; // one slot at a time
-    }
-    const ti = p.trackIndex(track) orelse return error.NotFound;
-    _ = SS.sceneIndex(p, scene) orelse return error.NotFound;
-    if (p.tracks.items[ti].role != .normal) return error.BadValue;
-    if (SS.slotClip(p, ti, scene) != null) return error.BadValue; // slot taken
-    if (!p.tracks.items[ti].arm) _ = try app.history.do(gpa, &app.project, .{ .set_track_arm = .{ .track = track, .on = true } }, 0);
-    try publish(false);
-    page_action = 3; // connect the input (microphone permission) if it is not yet
-    const st = app.eng.snapshot();
-    const start = if (st.playing) nextLine(st.playhead) else st.playhead;
-    if (!st.recording) try app.eng.transport(.record);
-    sess.rec = .{ .track = track, .scene = scene, .start = start };
-    app.say(.info, "Recording into the slot", .{});
-}
-
-fn finishSlotRecording() !void {
-    const r = &(sess.rec orelse return);
-    if (r.stop != null) return;
-    const st = app.eng.snapshot();
-    r.stop = @max(nextLine(st.playhead + 1), r.start + 1);
-}
-
-fn sessionPoll() void {
-    var evs: [128]engine.SessEvent = undefined;
-    while (true) {
-        const n = app.eng.drainSession(&evs);
-        for (evs[0..n]) |ev| sessEvent(ev) catch |e| std.log.err("session capture: {t}", .{e});
-        if (n < evs.len) break;
-    }
-    flushSpans() catch |e| std.log.err("session capture not written: {t}", .{e});
-    if (sess.rec) |*r| if (r.stop) |stop| if (!r.ended) {
-        const st = app.eng.snapshot();
-        if (!st.recording) {
-            r.ended = true;
-        } else if (st.playhead >= stop) {
-            app.eng.transport(.rec_off) catch return;
-            r.ended = true;
-        }
-    };
-}
-
-fn sessEvent(ev: engine.SessEvent) !void {
-    if (!sess.capture) return;
-    var i: usize = 0;
-    while (i < sess.open.items.len) {
-        if (sess.open.items[i].track == ev.track) {
-            try closeSpan(sess.open.items[i], ev.pos);
-            _ = sess.open.swapRemove(i);
-        } else i += 1;
-    }
-    if (ev.clip != 0) try sess.open.append(gpa, .{ .track = ev.track, .clip = ev.clip, .pos = ev.pos, .lpos = ev.lpos });
-}
-
-fn sampleTick(x: i64) core.Tick {
-    return core.time.sampleToTick(@floatFromInt(x), app.project.tempo_bpm, app.sample_rate);
-}
-
-fn closeSpan(o: SessOpen, end_pos: i64) !void {
-    const start = sampleTick(o.pos);
-    const len = sampleTick(end_pos) - start;
-    if (len <= 0 or SS.slotOf(&app.project, o.clip) == null) return;
-    try sess.spans.append(gpa, .{ .clip = o.clip, .start = start, .length = len, .phase = sampleTick(o.lpos) });
-}
-
-fn flushSpans() !void {
-    if (sess.spans.items.len == 0) return;
-    defer sess.spans.clearRetainingCapacity();
-    _ = try app.history.do(gpa, &app.project, .{ .capture_session = .{ .spans = sess.spans.items } }, 0);
-    app.say(.info, "Captured {d} session clip(s) into the arrangement", .{sess.spans.items.len});
-}
-
-/// A finished audio take on the recording slot's track → that slot's clip, trimmed to the lines.
-fn slotTake(cmd: *P.Command) bool {
-    const r = sess.rec orelse return false;
-    if (cmd.* != .add_clip or cmd.add_clip.track != r.track) return false;
-    const ac = cmd.add_clip;
-    const p = &app.project;
-    const m = p.findMedia(ac.media) orelse return false;
-    const stop = r.stop orelse ac.start + ac.length;
-    const len = @min(stop, ac.start + ac.length) - r.start;
-    if (len <= 0 or r.start < ac.start) {
-        sess.rec = null;
-        return false; // too short: keep it as an arrangement clip
-    }
-    const frames: u64 = @intFromFloat(@round(core.time.tickToSample(r.start - ac.start, p.tempo_bpm, m.sample_rate)));
-    cmd.* = .{ .add_session_clip = .{ .track = r.track, .scene = r.scene, .media = ac.media, .offset = frames, .length = len, .name = ac.name } };
-    return true;
-}
-
-fn slotMidiTake(t: anytype) bool {
-    const r = sess.rec orelse return false;
-    if (t.track != r.track) return false;
-    sess.rec = null;
-    const stop = r.stop orelse t.end;
-    const len = @min(stop, t.end) - r.start;
-    if (len <= 0) return false;
-    const group = 0x534c_4f54_0000_0000 | (app.project.revision & 0xffff_ffff);
-    const c = app.history.do(gpa, &app.project, .{ .add_session_clip = .{ .track = r.track, .scene = r.scene, .length = len, .name = core.Name.from("Recorded") } }, group) catch |e| {
-        std.log.err("recorded slot clip not added: {t}", .{e});
-        return false;
-    };
-    var notes: usize = 0;
-    for (t.notes) |n| {
-        const tick = n.tick + (t.start - r.start);
-        if (tick < 0 or tick >= len) continue;
-        _ = app.history.do(gpa, &app.project, .{ .add_note = .{ .clip = c.created, .tick = tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group) catch continue;
-        notes += 1;
-    }
-    launchRecorded(r.track, c.created);
-    app.say(.info, "Recorded {d} note(s) into the slot", .{notes});
-    return true;
-}
-
-/// The slot clip just recorded plays on (at its quantisation).
-fn launchRecorded(track: core.Id, clip: core.Id) void {
-    sess.rec = null;
-    publish(true) catch {};
-    sessCmd(.{ .launch = .{ .track = track, .clip = clip } }) catch {};
-    app.say(.info, "Recorded into the slot", .{});
 }

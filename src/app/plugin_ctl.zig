@@ -15,9 +15,10 @@ const ui = @import("ui");
 const Io = std.Io;
 
 pub const Options = struct {
-    /// Scan in the background at startup (`Scanner.scan`, child processes, cached).
+    /// Scan in the background at startup (`Scanner.scan`: metadata first, child processes for
+    /// probes, machine-wide cache). `3daw --no-plugin-scan` and test runs turn it off.
     scan: bool = true,
-    /// Catalog cache; null = ~/Library/Application Support/3DAW/plugins.json.
+    /// Catalog cache; null = machine-wide (plugins.paths.defaultCachePath).
     cache_path: ?[]const u8 = null,
     /// Crash-marker file; null = ~/Library/Application Support/3DAW/crashed-plugins.json.
     marker_path: ?[]const u8 = null,

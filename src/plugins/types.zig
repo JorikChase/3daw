@@ -20,8 +20,13 @@ pub const Info = struct {
     n_out: u32 = 2,
     /// VST3/CLAP bundle path; AU: JUCE identifier ("AudioUnit:Effects/aufx,dely,appl").
     path: []const u8 = "",
-    /// Bundle mtime (s) at scan time; rescans skip unchanged bundles.
+    /// Bundle key at scan time (meta.bundleKey: newest mtime + size of binaries and Info.plist);
+    /// rescans skip bundles whose path, mtime and size are unchanged.
     mtime: i64 = 0,
+    size: u64 = 0,
+    /// false = listed from metadata only (moduleinfo.json, Info.plist, AU registry, CLAP
+    /// descriptor): nothing was instantiated, so channel counts are defaults until first load.
+    probed: bool = true,
 };
 
 /// A plugin parameter, normalised like every value in 3DAW (core.ParamAddr, D51).

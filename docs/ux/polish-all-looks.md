@@ -164,7 +164,7 @@ tools in any look).
 
 ```bash
 zig build -Doptimize=ReleaseSafe
-./zig-out/bin/3daw --no-audio --port 7610 --size 1024x640 --prefs /tmp/3daw-prefs &
+./zig-out/bin/3daw --no-audio --no-plugin-scan --port 7610 --size 1024x640 --prefs /tmp/3daw-prefs &
 python3 -I scripts/looks_pass.py --port 7610 --out /tmp/looks/1024     # report.md + sheets
 python3 -I scripts/ux_pass.py --url http://127.0.0.1:7610/mcp --per-kind 1 --out /tmp/ux
 zig build bench-ui -- --seconds 4 --theme field

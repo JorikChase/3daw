@@ -43,14 +43,11 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     ui.addImport("core", core);
     ui.addIncludePath(b.path("src/ui/vendor"));
     ui.addCSourceFile(.{ .file = b.path("src/web/stb_web.c"), .flags = &.{ "-O2", "-ffreestanding" } });
-    // the desktop app's own glue, shared as-is: EQ v2 provider/analyzer, automation recording
-    const eq_ctl = M.mod(b, "src/app/eq_ctl.zig", target, optimize);
-    for ([_]struct { []const u8, *std.Build.Module }{ .{ "core", core }, .{ "dsp", dsp }, .{ "engine", engine }, .{ "ui", ui } }) |imp| eq_ctl.addImport(imp[0], imp[1]);
-    const autorec = M.mod(b, "src/app/autorec.zig", target, optimize);
-    autorec.addImport("core", core);
-    autorec.addImport("engine", engine);
+    // the app core shared with the desktop (src/appcore): request switch, status, automation
+    // recording, takes, Session view, EQ controller
+    const appcore = @import("../appcore/build_part.zig").module(b, target, optimize, false, .{ .core = core, .dsp = dsp, .io = io, .engine = engine, .ui = ui });
     const main = M.mod(b, "src/web/main.zig", target, optimize);
-    for ([_]struct { []const u8, *std.Build.Module }{ .{ "core", core }, .{ "dsp", dsp }, .{ "io", io }, .{ "engine", engine }, .{ "ui", ui }, .{ "eq_ctl", eq_ctl }, .{ "autorec", autorec } }) |imp| main.addImport(imp[0], imp[1]);
+    for ([_]struct { []const u8, *std.Build.Module }{ .{ "core", core }, .{ "dsp", dsp }, .{ "io", io }, .{ "engine", engine }, .{ "ui", ui }, .{ "appcore", appcore } }) |imp| main.addImport(imp[0], imp[1]);
 
     const exe = b.addExecutable(.{ .name = "3daw", .root_module = main });
     exe.entry = .disabled;

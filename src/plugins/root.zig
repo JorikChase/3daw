@@ -9,6 +9,7 @@
 pub const types = @import("types.zig");
 pub const host = @import("host.zig");
 pub const scanner = @import("scanner.zig");
+pub const meta = @import("meta.zig");
 pub const sandbox = @import("sandbox.zig");
 pub const clap = @import("clap.zig");
 /// The CLAP ABI as Zig types (also used by src/fxplug, our devices as CLAP plugins, D71).
@@ -45,5 +46,7 @@ pub fn pump() void {
 
 test {
     _ = types;
+    _ = @import("meta.zig");
     _ = @import("tests.zig");
+    _ = @import("scanner_tests.zig");
 }

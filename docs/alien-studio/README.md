@@ -242,7 +242,7 @@ perform) are editors with their own layout; the theme only restyles.
 ## 9. Phase 2: what is built (2026-12-08)
 
 Screenshots (over MCP, `ui_screenshot`, 1440 × 900 pt at 2×; `python3 -I scripts/alien_shots.py
---port <port>` against `HOME=<scratch> zig-out/bin/3daw --no-audio`) in [`shots/`](shots/):
+--port <port>` against `HOME=<scratch> zig-out/bin/3daw --no-audio --no-plugin-scan`) in [`shots/`](shots/):
 
 | file | what |
 |---|---|
