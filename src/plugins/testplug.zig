@@ -264,6 +264,8 @@ const Synth = struct {
     plugin: k.Plugin,
     sr: f64 = 48_000,
     voices: [max_voices]Voice = @splat(.{}),
+    /// MIDI depth: CC 7 (volume) scales the output, for CC-lane tests.
+    vol: f64 = 1,
     next: usize = 0,
 };
 
@@ -337,6 +339,7 @@ fn sApply(s: *Synth, h: *const k.EventHeader) void {
             const ch: i16 = e.data[0] & 0x0F;
             if (st == 0x90 and e.data[2] > 0) noteOn(s, e.data[1], ch, -1, @as(f64, @floatFromInt(e.data[2])) / 127);
             if (st == 0x80 or (st == 0x90 and e.data[2] == 0)) noteOff(s, e.data[1], ch, -1);
+            if (st == 0xB0 and e.data[1] == 7) s.vol = @as(f64, @floatFromInt(e.data[2])) / 127;
         },
         else => {},
     }
@@ -364,8 +367,8 @@ fn sProcess(p: *const k.Plugin, pr: *const k.Process) callconv(.c) k.ProcessStat
             const hz = 440 * std.math.pow(f64, 2, (@as(f64, @floatFromInt(v.key)) - 69 + v.tuning) / 12);
             v.phase = @mod(v.phase + hz / s.sr, 1);
         };
-        oc[0][f] = @floatCast(l);
-        oc[1][f] = @floatCast(r);
+        oc[0][f] = @floatCast(l * s.vol);
+        oc[1][f] = @floatCast(r * s.vol);
     }
     while (ei < nev) : (ei += 1) if (evs.get(evs, ei)) |h| sApply(s, h);
     return 1;

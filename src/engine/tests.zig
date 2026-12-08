@@ -2306,3 +2306,45 @@ test "rt tripwire: catches a malloc in a cycle; a heavy song through processCycl
     std.debug.print("[rt] 14 tracks × every device, automation, LFO, launches, republish: alloc {d} lock {d} wait {d} syscall {d}\n", .{ after.alloc - before.alloc, after.lock - before.lock, after.wait - before.wait, after.syscall - before.syscall });
     try testing.expectEqual(total(before), total(after));
 }
+
+test "MIDI depth: a CC 7 lane (automation of params.midiCc(7)) reaches the instrument as MIDI CC; offline == realtime" {
+    var p = try midiSong(false);
+    defer p.deinit(gpa);
+    const tid = p.tracks.items[0].id;
+    const P = core.project;
+    const lane = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = tid, .addr = .{ .owner = tid, .param = P.params.midiCc(7) } } })).created;
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = 1 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(1.25), .value = 1 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(1.25) + 1, .value = 0 } });
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    var tl: TestLoader = .{};
+    const off = try engine.Offline.prepare(gpa, &p, &store, tl.loader());
+    const got = try off.render(.{ .end = q(3) }, null);
+    off.destroy();
+    defer for (got) |c| gpa.free(c);
+    // note A sounds from 24000; the CC drops the volume to 0 at beat 1.25 (30000)
+    try testing.expect(dsp.meter.peak(got[0][24_000..29_900]) > 0.1);
+    try testing.expectEqual(@as(f32, 0), dsp.meter.peak(got[0][30_100..36_000]));
+
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var tl2: TestLoader = .{};
+    e.setPluginLoader(tl2.loader());
+    try e.publish(&p, &store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, got[0].len);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, got[0].len);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 61, 1, 97, 128, 1024, 333, 7 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < rl.len) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], rl.len - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, got[0], rl);
+    std.debug.print("\n[midi depth] CC 7 lane → test synth: loud {d:.3} then silent; realtime == offline\n", .{dsp.meter.peak(got[0][24_000..29_900])});
+}

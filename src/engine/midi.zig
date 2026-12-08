@@ -24,7 +24,24 @@ pub const NoteC = struct {
     pressure: f32 = 0,
     timbre: f32 = 0.5,
     pan: f32 = 0,
+    /// MIDI depth: note-off velocity and per-note MPE curves (pitch, pressure, slide).
+    rel: f32 = 0.5,
+    curves: [3]core.project.ExprCurve = @splat(.{}),
+    has_curve: bool = false,
+
+    pub fn exprAt(n: *const NoteC, k: core.project.CurveKind, u: f32) f32 {
+        const c = &n.curves[@intFromEnum(k)];
+        if (c.n > 0) return c.at(k, u);
+        return switch (k) {
+            .pitch => n.bend,
+            .pressure => n.pressure,
+            .slide => n.timbre,
+        };
+    }
 };
+
+/// Curves are sampled on this song-sample grid (any block size sends the same events).
+pub const curve_grid = 64;
 
 fn lessNote(_: void, a: NoteC, b: NoteC) bool {
     if (a.start != b.start) return a.start < b.start;
@@ -83,13 +100,31 @@ fn appendClipNotes(a: std.mem.Allocator, out: *std.ArrayList(NoteC), p: *const c
                 .pressure = n.pressure,
                 .timbre = n.timbre,
                 .pan = n.pan,
+                .rel = n.release,
+                .curves = .{ n.pitch_curve, n.pressure_curve, n.slide_curve },
+                .has_curve = n.pitch_curve.n > 0 or n.pressure_curve.n > 0 or n.slide_curve.n > 0,
             });
         }
     }
 }
 
 pub const max_active = 128;
-const Active = struct { id: i32, key: u8, ch: u8, end: i64 };
+const Active = struct {
+    id: i32,
+    key: u8,
+    ch: u8,
+    end: i64,
+    rel: f32 = 0.5,
+    /// MIDI depth: index into Track.notes (curves) and the last values sent per curve kind.
+    start: i64 = 0,
+    idx: u32 = 0,
+    curve: bool = false,
+    last: [3]f32 = .{ 0, 0, 0 },
+};
+
+const curve_expr = [3]NoteExpr{ .tuning, .pressure, .brightness };
+/// Smallest change worth an event per kind (pitch in semitones, others 0..1).
+const curve_res = [3]f32{ 1.0 / 256.0, 1.0 / 512.0, 1.0 / 512.0 };
 
 /// Per-track scheduler state (lives in the renderer's track state, reset with the slot).
 pub const State = struct {
@@ -151,7 +186,7 @@ const Out = struct {
 };
 
 fn offAll(st: *State, o: *Out) void {
-    for (st.active[0..st.n]) |a| o.put(.{ .offset = 0, .kind = .off, .key = a.key, .channel = a.ch, .note_id = a.id });
+    for (st.active[0..st.n]) |a| o.put(.{ .offset = 0, .kind = .off, .key = a.key, .channel = a.ch, .note_id = a.id, .value = a.rel });
     st.n = 0;
 }
 
@@ -172,7 +207,7 @@ pub fn schedule(st: *State, t: Track, playing: bool, x0: i64, n: usize, buf: []N
         const off: u32 = @intCast(nt.start - x0);
         if (st.n == max_active) { // out of voices: end the oldest now
             const a = st.active[0];
-            o.put(.{ .offset = off, .kind = .off, .key = a.key, .channel = a.ch, .note_id = a.id });
+            o.put(.{ .offset = off, .kind = .off, .key = a.key, .channel = a.ch, .note_id = a.id, .value = a.rel });
             std.mem.copyForwards(Active, st.active[0 .. st.n - 1], st.active[1..st.n]);
             st.n -= 1;
         }
@@ -182,19 +217,38 @@ pub fn schedule(st: *State, t: Track, playing: bool, x0: i64, n: usize, buf: []N
             st.rr = (st.rr + 1) % 15;
         }
         o.put(.{ .offset = off, .kind = .on, .key = nt.key, .channel = ch, .note_id = nt.id, .value = nt.vel });
+        var last: [3]f32 = .{ nt.bend, nt.pressure, nt.timbre };
         if (t.expr and nt.expr) {
-            const ex = [_]struct { NoteExpr, f32 }{ .{ .tuning, nt.bend }, .{ .pressure, nt.pressure }, .{ .brightness, nt.timbre }, .{ .pan, (nt.pan + 1) / 2 } };
+            last = .{ nt.exprAt(.pitch, 0), nt.exprAt(.pressure, 0), nt.exprAt(.slide, 0) };
+            const ex = [_]struct { NoteExpr, f32 }{ .{ .tuning, last[0] }, .{ .pressure, last[1] }, .{ .brightness, last[2] }, .{ .pan, (nt.pan + 1) / 2 } };
             for (ex) |e| o.put(.{ .offset = off, .kind = .expr, .key = nt.key, .channel = ch, .note_id = nt.id, .expr = @intFromEnum(e[0]), .value = e[1] });
         }
-        st.active[st.n] = .{ .id = nt.id, .key = nt.key, .ch = ch, .end = nt.end };
+        st.active[st.n] = .{ .id = nt.id, .key = nt.key, .ch = ch, .end = nt.end, .rel = nt.rel, .start = nt.start, .idx = @intCast(i), .curve = t.expr and nt.has_curve, .last = last };
         st.n += 1;
+    }
+    // MIDI depth: curves of sounding notes, sampled on the absolute curve grid
+    for (st.active[0..st.n]) |*a| {
+        if (!a.curve or a.idx >= t.notes.len or t.notes[a.idx].id != a.id) continue; // graph swapped: keep last values
+        const nt = &t.notes[a.idx];
+        var g = @divFloor(x0 + curve_grid - 1, curve_grid) * curve_grid;
+        while (g < x1 and g < a.end) : (g += curve_grid) {
+            if (g <= a.start) continue;
+            const u: f32 = @floatCast(@as(f64, @floatFromInt(g - a.start)) / @as(f64, @floatFromInt(@max(1, a.end - a.start))));
+            for (0..3) |k| {
+                if (nt.curves[k].n == 0) continue;
+                const val = nt.curves[k].at(@enumFromInt(k), u);
+                if (@abs(val - a.last[k]) < curve_res[k]) continue;
+                a.last[k] = val;
+                o.put(.{ .offset = @intCast(g - x0), .kind = .expr, .key = a.key, .channel = a.ch, .note_id = a.id, .expr = @intFromEnum(curve_expr[k]), .value = val });
+            }
+        }
     }
     // notes that end inside this chunk (including ones that just started)
     var k: usize = 0;
     while (k < st.n) {
         const a = st.active[k];
         if (a.end < x1) {
-            o.put(.{ .offset = @intCast(@max(0, a.end - x0)), .kind = .off, .key = a.key, .channel = a.ch, .note_id = a.id });
+            o.put(.{ .offset = @intCast(@max(0, a.end - x0)), .kind = .off, .key = a.key, .channel = a.ch, .note_id = a.id, .value = a.rel });
             std.mem.copyForwards(Active, st.active[k .. st.n - 1], st.active[k + 1 .. st.n]);
             st.n -= 1;
         } else k += 1;
@@ -513,4 +567,34 @@ test "recorder: note pairs become a take relative to its start; open notes end w
     try testing.expectEqual(@as(usize, 2), takes[0].notes.len);
     try testing.expectEqual(RecNote{ .tick = 100, .length = 400, .key = 60, .velocity = 1 }, takes[0].notes[0]);
     try testing.expectEqual(@as(core.Tick, 800), takes[0].notes[1].length); // held to the end
+}
+
+test "MIDI depth: per-note curves on the song grid are chunking-independent; note-offs carry release velocity" {
+    var n0: NoteC = .{ .start = 100, .end = 2100, .key = 60, .vel = 1, .id = 1, .expr = true, .rel = 0.25, .has_curve = true };
+    n0.curves[0] = core.project.ExprCurve.pack(.pitch, &.{ .{ .t = 0, .v = 0 }, .{ .t = 1, .v = 12 } });
+    const notes = [_]NoteC{n0};
+    var runs: [2][256][3]i64 = undefined;
+    var counts: [2]usize = .{ 0, 0 };
+    var last_off_vel: f32 = 0;
+    for ([_]usize{ 37, 512 }, 0..) |chunk, r| {
+        var st: State = .{};
+        var x: i64 = 0;
+        var buf: [128]NoteEvent = undefined;
+        while (x < 2600) : (x += @intCast(chunk)) {
+            const k = schedule(&st, trk(&notes), true, x, chunk, &buf);
+            for (buf[0..k]) |e| {
+                runs[r][counts[r]] = .{ x + e.offset, @intFromEnum(e.kind), @intFromFloat(@round(e.value * 1000)) };
+                counts[r] += 1;
+                if (e.kind == .off) last_off_vel = e.value;
+            }
+        }
+    }
+    try testing.expectEqual(counts[0], counts[1]);
+    try testing.expectEqualSlices([3]i64, runs[0][0..counts[0]], runs[1][0..counts[1]]);
+    try testing.expect(counts[0] > 20); // pitch glides in steps over the note
+    try testing.expectEqual(@as(f32, 0.25), last_off_vel);
+    // the glide ends near +12 st just before the off
+    const lastp = runs[0][counts[0] - 2];
+    try testing.expectEqual(@as(i64, @intFromEnum(plugins.types.NoteKind.expr)), lastp[1]);
+    try testing.expect(lastp[2] > 11_500); // last grid sample at 97 % of the note
 }

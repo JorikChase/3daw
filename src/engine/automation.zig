@@ -94,6 +94,8 @@ pub const Kind = union(enum) {
     plugin: struct { idx: u16, id: u32 },
     /// M5 FX: index into Track.fxs, param index, its spec (normalised → real).
     fx: struct { idx: u16, param: u16, spec: core.fx.Spec },
+    /// MIDI depth: MIDI CC n of the track, sent to its instrument (piano-roll CC lanes).
+    midi_cc: u7,
 };
 
 pub const Target = struct {

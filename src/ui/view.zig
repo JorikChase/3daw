@@ -51,6 +51,8 @@ pub const aero = @import("aero_ui.zig");
 /// switches between the device panel and the piano roll.
 pub const Bottom = enum { devices, piano };
 pub const PrTool = enum { draw, select };
+/// MIDI depth: the piano roll's tools-strip actions (docs/ux/midi-depth.md).
+pub const PrAct = enum { quantize, swing, humanize, legato, glue, split, strum, arp, arp_style, lane, steps };
 pub const lay = @import("layout/kit.zig");
 
 const Rect = draw.Rect;
@@ -214,6 +216,11 @@ pub const Target = union(enum) {
     piano_note_r: Id,
     piano_vel: Id,
     piano_vel_lane,
+    // MIDI depth
+    pr_fold,
+    pr_act: PrAct,
+    pr_curve_pt: struct { note: Id, idx: u8 },
+    pr_cc_pt: Id,
     // M5 layout (areas_ui.zig, zoom_ui.zig)
     divider: areas.Divider,
     track_resize: Id,
@@ -583,6 +590,8 @@ const Drag = union(enum) {
     pr_resize: struct { x0: f32, last: Tick, anchor: Id },
     pr_vel: struct { lane: Rect, anchor: Id, last: f32 },
     pr_box: struct { x0: f32, y0: f32, x1: f32, y1: f32 },
+    pr_curve: struct { note: Id, idx: u8, lane: Rect },
+    pr_cc: struct { point: Id, lane: Rect },
     // M5 layout
     divider: struct { which: areas.Divider, p0: f32, size0: f32, moved: bool, was_collapsed: bool, h_before: ?f32 },
     track_resize: struct { track: Id, y0: f32, h0: f32 },
@@ -1460,7 +1469,7 @@ pub const View = struct {
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer => presence.pointerDown(v, target),
-            .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
+            .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
         }
     }
@@ -1625,7 +1634,7 @@ pub const View = struct {
                 if (@abs(x - d.x0) + @abs(y - d.y0) > 4) d.dragging = true;
             },
             .palette_orb => |*d| palette.orbDrag(v, d, x, y),
-            .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box => piano.pointerDrag(v, L, p, x, y, mods),
+            .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box, .pr_curve, .pr_cc => piano.pointerDrag(v, L, p, x, y, mods),
             .divider, .track_resize, .dev_resize, .rack_pan => areas.pointerDrag(v, L, p, x, y),
             .ruler_zoom => zoom.rulerDrag(v, L, x, y),
             .pr_ruler_zoom => zoom.prRulerDrag(v, L, x, y),
