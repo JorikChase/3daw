@@ -21,6 +21,7 @@
 //! Every project edit goes through `core.Command`; media registration uses `Project.addMedia`
 //! (not a command, as in `project_file.importWav`). Not for the audio thread.
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("core");
 const wav = @import("wav.zig");
 pub const plug = @import("als_plugins.zig");
@@ -1499,6 +1500,9 @@ const Builder = struct {
     /// Returns null for formats we do not read.
     fn copyAudio(b: *Builder, id: core.MediaId, path: []const u8) !?MediaKey {
         const gpa = b.gpa;
+        // An online-only cloud file (Google Drive, iCloud, Dropbox) would block the read until the
+        // provider downloads it, possibly forever when offline: report it as missing instead.
+        if (isDataless(path)) return null;
         const bytes = Io.Dir.cwd().readFileAlloc(b.io, path, gpa, .limited(4 << 30)) catch return null;
         defer gpa.free(bytes);
         var out: []const u8 = bytes;
@@ -2303,4 +2307,21 @@ test "opt-in sweep: every .als listed in $TDAW_ALS_SWEEP imports (locate_only), 
     skipped.sort(Ctx{ .vals = skipped.values() });
     for (skipped.keys()[0..@min(25, skipped.count())], skipped.values()[0..@min(25, skipped.count())]) |k, v| std.debug.print("    {s} ×{d}\n", .{ k, v });
     try std.testing.expectEqual(@as(usize, 0), total.plugin_state_errors);
+}
+
+// arm64 macOS: `stat` is the 64-bit-inode variant (x86_64 would need `stat$INODE64`).
+extern "c" fn stat(path: [*:0]const u8, buf: *std.c.Stat) c_int;
+const c_stat = stat;
+
+/// macOS marks File Provider placeholders whose bytes are not on disk with SF_DATALESS.
+fn isDataless(path: []const u8) bool {
+    if (builtin.os.tag != .macos or !builtin.link_libc) return false;
+    var zb: [std.fs.max_path_bytes + 1]u8 = undefined;
+    if (path.len >= zb.len) return false;
+    @memcpy(zb[0..path.len], path);
+    zb[path.len] = 0;
+    var st: std.c.Stat = undefined;
+    if (c_stat(zb[0..path.len :0], &st) != 0) return false;
+    const SF_DATALESS: u32 = 0x40000000;
+    return st.flags & SF_DATALESS != 0;
 }
