@@ -241,6 +241,21 @@ test "app flow: MCP builds a song, undo/redo, save/open round trip, render_offli
     try testing.expect(!(try c.call("project_undo", .{})).get("undone").?.bool); // history reset
     try testing.expectEqualStrings("FileNotFound", try c.callErr("project_open", .{ .path = try path(arena, base, "Missing.3daw") }));
 
+    // --- D71: export as an Ableton set over MCP; the set imports back with the same tracks/clips
+    {
+        const set_path = try path(arena, base, "Live Set/Song.als");
+        const ex = try c.call("project_export_als", .{ .path = set_path });
+        try testing.expectEqual(@as(i64, 2), int(ex, "tracks")); // + Live's Main
+        try testing.expectEqual(@as(i64, 3), int(ex, "audio_clips"));
+        var back = try io_mod.als.importAlsOpts(gpa, io, set_path, try path(arena, base, "unused.3daw"), .{ .media = .locate_only });
+        defer back.deinit(gpa);
+        try testing.expectEqual(@as(usize, 3), back.project.tracks.items.len); // Saw, Noise, Main
+        try testing.expectEqualStrings("Saw", back.project.tracks.items[0].name.slice());
+        try testing.expectEqual(@as(usize, 2), back.project.tracks.items[0].clips.items.len);
+        try testing.expectEqual(@as(usize, 1), back.report.counts.eq8_imported);
+        try testing.expectEqual(@as(usize, 0), back.report.counts.media_missing); // found via the relative/absolute path
+    }
+
     // --- render over MCP
     const end = 8 * q;
     const out_path = try path(arena, base, "render.wav");
