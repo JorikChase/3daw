@@ -1311,7 +1311,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                 return switch (addr.param) {
                     core.project.params.track_gain => .{ ti, .track_gain, A.fromReal(.gain_db, t.gain_db) },
                     core.project.params.track_pan => .{ ti, .track_pan, A.fromReal(.pan, t.pan) },
-                    else => null,
+                    else => if (core.project.params.isMidiCc(addr.param)) |cc| .{ ti, .{ .midi_cc = cc }, 0 } else null,
                 };
             }
             const loc = pp.findDevice(addr.owner) orelse return null;

@@ -41,6 +41,8 @@ pub const TrackState = struct {
     env: f32 = 0,
     /// M3 plugin targets: the last value / mod amount sent per (plugin, param), for thinning.
     psent: [max_psent]PSent = @splat(.{}),
+    /// MIDI depth: last CC value sent per CC lane (slot order = target order).
+    cc_last: [8]struct { cc: u8 = 255, v: i16 = -1 } = @splat(.{}),
     /// M4: notes sounding on this track's instrument.
     midi: graph.midi.State = .{},
     /// D75: the track's session clip player.
@@ -545,6 +547,7 @@ pub const Renderer = struct {
                 st.ramp_left = 0;
                 st.psent = @splat(.{});
                 st.midi = .{};
+                st.cc_last = @splat(.{});
                 st.sess = .{};
             }
             // M5 MIDI: live input at its sample (this segment's share), filtered per track;
@@ -572,6 +575,7 @@ pub const Renderer = struct {
                     }
                     if (r.nseg_n != before) graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
                 }
+                r.ccEvents(t, st, n);
             }
             @memset(bl, 0);
             @memset(br, 0);
@@ -594,6 +598,7 @@ pub const Renderer = struct {
             for (t.targets) |*tg| switch (tg.kind) {
                 .track_gain, .track_pan => gain_targets = true,
                 .eq, .shaper, .plugin, .fx => chain_targets = true,
+                .midi_cc => {},
             };
             if (!chain_targets) {
                 r.runChain(g, t, st, bl, br, r.pos, null);
@@ -772,6 +777,32 @@ pub const Renderer = struct {
             }
         }
         return .{ .params = r.pev[0..np], .mods = r.mev[0..nm] };
+    }
+
+    /// MIDI depth: CC lanes (automation of `params.midiCc(n)`) as MIDI CC to the instrument, on the
+    /// automation grid, only when the 7-bit value changes (same events for any block size).
+    fn ccEvents(r: *Renderer, t: *const graph.Track, st: *TrackState, n: usize) void {
+        const before = r.nseg_n;
+        var slot: usize = 0;
+        for (t.targets) |*tg| {
+            const cc = switch (tg.kind) {
+                .midi_cc => |c| c,
+                else => continue,
+            };
+            if (slot >= st.cc_last.len) break;
+            defer slot += 1;
+            const x1 = r.pos + @as(i64, @intCast(n));
+            var g = @divFloor(r.pos + auto.grid - 1, auto.grid) * auto.grid;
+            while (g < x1) : (g += auto.grid) {
+                const v7: i16 = @intFromFloat(@round(std.math.clamp(r.valueAt(tg, g), 0, 1) * 127));
+                if (st.cc_last[slot].cc == cc and st.cc_last[slot].v == v7) continue;
+                st.cc_last[slot] = .{ .cc = cc, .v = v7 };
+                if (r.nseg_n >= r.nseg.len) break;
+                r.nseg[r.nseg_n] = .{ .offset = @intCast(g - r.pos), .kind = .midi, .channel = 0xB0, .key = cc, .expr = @intCast(v7) };
+                r.nseg_n += 1;
+            }
+        }
+        if (r.nseg_n != before) graph.midi.sortEvents(r.nseg[0..r.nseg_n]);
     }
 
     /// The segment's note events inside [seg_off, seg_off + n), re-based to the chunk.
