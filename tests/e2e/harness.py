@@ -152,7 +152,10 @@ class App:
         proj = os.path.join(self.root, "projects", f"launch{self.launches}", "Untitled.3daw")
         os.makedirs(os.path.dirname(proj), exist_ok=True)
         env = dict(os.environ, HOME=home, TMPDIR=tmp + "/", CFFIXED_USER_HOME=home)
-        args = [self.exe, "--port", str(self.port), "--size", self.size, "--theme", self.theme, "--prefs", prefs, "--project", proj]
+        # --no-plugin-scan: never scan (= load) the machine's installed plug-ins at launch; a case
+        # that needs a plug-in loads that one explicitly (our own CLAP/VST3 builds or Surge, never
+        # Celemony/ARA). A scan child loads every plug-in, and some pop modal dialogs.
+        args = [self.exe, "--no-plugin-scan", "--port", str(self.port), "--size", self.size, "--theme", self.theme, "--prefs", prefs, "--project", proj]
         if not self.audio:
             args.insert(1, "--no-audio")
         self.log_path = os.path.join(self.root, f"app-{self.launches}.log")

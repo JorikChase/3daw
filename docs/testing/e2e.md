@@ -79,6 +79,10 @@ Each case starts from a new empty project in its own folder, with the Classic lo
   - A case whose app died is reported as `app died`, with the tail of the app's log.
   - A step over its cap is reported as `timeout`, and the app is relaunched for the next case.
   - The suite always continues.
+- **No plug-in scan.** Every app is launched with `--no-plugin-scan`. A scan child loads every
+  installed plug-in, and some (Melodyne) pop modal dialogs on the user's screen. No case loads a
+  plug-in today. A case that needs one must load it explicitly: use our own CLAP/VST3 builds
+  (`zig build fxplug`) or Surge XT, **never Melodyne or any Celemony/ARA plug-in**.
 - **Isolation.** The app runs with `HOME`, `--prefs`, `TMPDIR` and the project folder all in a
   temp folder. It never reads or writes the user's workspaces, plug-in cache, sessions or
   libraries.
@@ -104,8 +108,8 @@ keeps them small in git and tolerant of sub-pixel text anti-aliasing.
   - the position clock, transport status, meters (transport and track) and the playhead;
   - analysis displays;
   - the CPU readout, which has no node (right edge − 260 pt);
-  - **installed plug-in rows** in the browser (`value.section == "plugin"`). They come from
-    `/Library/Audio/Plug-Ins`, are scanned asynchronously, and differ per machine.
+  - **installed plug-in rows** in the browser (`value.section == "plugin"`). They come from the
+    machine-wide scan cache and differ per machine.
 - A failing screen attaches the 720 px candidate and a diff image to the report (differing
   pixels in pink, masks in blue).
 - **Measured:** 0.00 % on every screen across fresh launches. Classic vs Console of the same
