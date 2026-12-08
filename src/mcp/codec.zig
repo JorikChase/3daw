@@ -35,6 +35,12 @@ const name_overrides = .{
     .{ "move_auto_point", "auto_point_move" },
     .{ "remove_auto_point", "auto_point_remove" },
     .{ "set_auto_bend", "auto_set_bend" },
+    .{ "add_auto_points", "auto_points_add" },
+    .{ "edit_auto_points", "auto_points_edit" },
+    .{ "remove_auto_points", "auto_points_remove" },
+    .{ "set_auto_shape", "auto_point_set_shape" },
+    .{ "add_loop_takes", "takes_add_loop" },
+    .{ "flatten_takes", "takes_flatten" },
     .{ "set_macro_value", "macro_set" },
     // M4 MIDI: MIDI clips are their own noun (not audio clips)
     .{ "add_midi_clip", "midi_clip_add" },

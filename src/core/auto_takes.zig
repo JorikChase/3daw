@@ -175,8 +175,13 @@ pub fn apply(p: *Project, gpa: std.mem.Allocator, c: P.Command) P.ApplyError!P.A
             if (a.length <= 0) return error.BadValue;
             _ = p.findTrack(a.track) orelse return error.NotFound;
             const m = p.findMedia(a.media) orelse return error.NotFound;
+            // everything is checked before anything changes (no half-made takes on error)
+            if (a.start < 0) return error.BadValue;
+            const need = time.tickToSample(a.length, p.tempo_bpm, m.sample_rate);
+            if (need > @as(f64, @floatFromInt(m.frames)) + 1) return error.BadValue;
             var buf: [256]Pass = undefined;
             const ps = passes(a.start, a.length, a.loop_start, a.loop_end, &buf);
+            if (ps.len > 1 and (p.findTrack(a.track).?.playlists.items.len + ps.len - 1) > 64) return error.BadValue;
             for (ps, 0..) |ps_, k| {
                 const frames: u64 = @intFromFloat(@max(0, @round(time.tickToSample(ps_.file_offset, p.tempo_bpm, m.sample_rate))));
                 var nb: [48]u8 = undefined;
@@ -253,6 +258,10 @@ test "add_loop_takes: earlier passes on take lanes, the last on the main playlis
     try testing.expectEqual(@as(Tick, 2 * bar), main_clip.?.start);
     // the third pass reads 8 bars into the file (2 s per bar at 120 BPM, 48 kHz)
     try testing.expectEqual(@as(u64, 8 * 2 * 48_000), main_clip.?.offset);
+    // a take longer than its file is refused without leaving lanes behind
+    const lanes0 = p.findTrack(t).?.playlists.items.len;
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_loop_takes = .{ .track = t, .media = m, .start = 0, .length = 40 * bar, .loop_start = 0, .loop_end = 4 * bar } }));
+    try testing.expectEqual(lanes0, p.findTrack(t).?.playlists.items.len);
     // comp the first take's second bar into the main playlist, then flatten
     _ = try p.apply(gpa, .{ .comp_playlist = .{ .playlist = tr.playlists.items[0].id, .start = 3 * bar, .end = 4 * bar } });
     _ = try p.apply(gpa, .{ .flatten_takes = .{ .track = t } });
