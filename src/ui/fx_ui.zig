@@ -182,6 +182,11 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
         }
     }
+    // native instruments: zone map / pads / specimen orbs in the width the columns leave
+    if (F.isInstrument(kind)) {
+        @import("inst_ui.zig").display(v, p, tr, dev, did);
+        return;
+    }
     // D76 Console: an instrument display in the width the columns leave (display only)
     if (framed) {
         var c: cfx.Ctx = .{ .t = t, .kind = dev.kind, .fx = undefined, .n_fx = @min(dev.fx.len, 32), .gr = grOf(v, dev.id), .hist = undefined, .n_hist = 0, .color = neon, .bypass = dev.bypass };

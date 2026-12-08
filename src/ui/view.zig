@@ -157,6 +157,11 @@ pub const Target = union(enum) {
     // M5 FX (fx_ui.zig)
     fx_param: struct { dev: Id, param: u32 },
     fx_key: Id, // compressor: cycle the sidechain
+    // ---- native instruments (inst_ui.zig)
+    inst_pad: struct { dev: Id, index: u8 },
+    pad_param: struct { pad: Id, param: u8 },
+    inst_orb: Id,
+    inst_zones: Id,
     // ---- Reverb (reverb_ui.zig)
     rv_knob: struct { dev: Id, param: u32 },
     rv_set: struct { dev: Id, param: u32, value: f32 }, // style segment, toggles
@@ -586,6 +591,8 @@ const Drag = union(enum) {
     plugin_param: struct { dev: Id, param: u32, x0: f32, v0: f32, w: f32, last: f32 },
     panel_xy: struct { dev: Id, px: u32, py: u32, rect: Rect, last: [2]f32 },
     fx_param: struct { dev: Id, param: u32, x0: f32, y0: f32 = 0, v0: f32, w: f32, key: u64 },
+    pad_param: struct { pad: Id, param: u8, x0: f32, y0: f32, v0: f32, key: u64 },
+    inst_orb: struct { dev: Id, x0: f32, y0: f32, morph: f32, grow: f32, mutate: f32, shift: bool, key: u64 },
     // ---- Reverb
     rv_knob: struct { dev: Id, param: u32, y0: f32, v0: f32, key: u64 },
     rv_handle: struct { dev: Id, which: u8, rect: Rect, key: u64 },
@@ -660,6 +667,10 @@ pub const View = struct {
     sel_clip: ?Id = null,
     sel_band: ?u8 = null,
     sel_device: ?Id = null,
+    /// Native drum rack: the selected pad (its chain shows beside the pads) and the pad note
+    /// sounding while the pointer is down.
+    inst_pad_sel: ?Id = null,
+    inst_audition: ?struct { track: Id, key: u8 } = null,
     /// Active shaper (lane id or shaper device id): its points are editable.
     sel_shape: ?Id = null,
     sel_point: ?u8 = null,
@@ -1381,6 +1392,11 @@ pub const View = struct {
             },
             .key => |e| v.keyDown(p, e.key, e.mods),
             .file_drop => |e| {
+                // native instruments: onto a drum pad / a sampler's zone map = its samples
+                if (@import("inst_ui.zig").dropTarget(v.hitTest(e.x, e.y))) |dt| {
+                    v.req(.{ .inst_sample = .{ .device = dt.dev, .pad = dt.pad, .paths = e.paths } });
+                    return;
+                }
                 const ti = v.trackAtY(L, p, e.y);
                 const at = if (e.x >= L.lanes.x) @max(0, v.snap(v.xToTick(L, e.x), .{})) else 0;
                 v.req(.{ .import = .{ .paths = e.paths, .track = if (ti) |i| p.tracks.items[i].id else null, .at = at } });
@@ -1508,6 +1524,7 @@ pub const View = struct {
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
             .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y, clicks),
+            .inst_pad, .pad_param, .inst_orb, .inst_zones => @import("inst_ui.zig").pointerDown(v, p, target, x, y, mods, clicks),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
@@ -1518,6 +1535,7 @@ pub const View = struct {
     }
 
     fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
+        @import("inst_ui.zig").pointerUp(v); // drum pad audition note-off
         if (v.gest) |g| {
             v.req(.{ .param_gesture = .{ .addr = g.addr, .value = g.last, .gesture = .end } });
             v.gest = null;
@@ -1657,6 +1675,7 @@ pub const View = struct {
             .auto_point, .route_depth, .macro => automation.pointerDrag(v, L, x, y, mods),
             .mod_route => {},
             .fx_param => fxui.pointerDrag(v, p, x, y, mods.shift),
+            .pad_param, .inst_orb => @import("inst_ui.zig").pointerDrag(v, x, y, mods.shift),
             .rv_knob, .rv_handle => reverb.pointerDrag(v, p, x, y, mods.shift),
             .plugin_param => |*d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
@@ -1705,6 +1724,7 @@ pub const View = struct {
                 return;
             },
             .fx_param => |fp| return fxui.wheel(v, p, fp, dy, mods.shift),
+            .pad_param => |pp| return @import("inst_ui.zig").wheel(v, p, pp, dy, mods.shift),
             .rv_knob, .rv_handle => {
                 _ = reverb.wheel(v, p, v.hitTest(x, y), dy, mods.shift);
                 return;

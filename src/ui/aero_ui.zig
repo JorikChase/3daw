@@ -204,6 +204,10 @@ pub fn statsFromLevel(words: []const u32, spectrum: []const u32, frames: u64, sa
 
 pub const State = struct {
     org: Organism = .{},
+    /// The organism grows a native instrument (genes = its params) — null: a plug-in or demo.
+    native_kind: ?core.fx.Kind = null,
+    /// Organism gestures (one undo step each for native edits).
+    gesture: u64 = 0,
     /// Sample orb selected (media index in the project), hover spring per index.
     orb_sel: ?u32 = null,
     /// Theme restore when leaving a workspace that set its own look.
@@ -312,15 +316,27 @@ pub fn gelKey(v: *View, e: *draw.Emitter, r: Rect, label: []const u8, on: bool, 
 
 /// The instrument the organism grows: the selected device if it is a plug-in, else the first
 /// plug-in on the selected track, else the first plug-in in the project.
+/// A plug-in or a native instrument (docs/instruments.md: the specimen synth is the native seed).
+fn growable(k: core.project.DeviceKind) bool {
+    return k == .plugin or core.project.isInstrumentKind(k);
+}
+
 fn instrument(v: *const View, p: *const core.Project) ?Id {
     if (v.sel_device) |d| if (p.findDevice(d)) |loc| {
-        if (p.tracks.items[loc.track].devices.items[loc.device].kind == .plugin) return d;
+        if (growable(p.tracks.items[loc.track].devices.items[loc.device].kind)) return d;
     };
     if (v.sel_track) |tid| if (p.trackIndex(tid)) |ti| {
-        for (p.tracks.items[ti].devices.items) |*d| if (d.kind == .plugin) return d.id;
+        for (p.tracks.items[ti].devices.items) |*d| if (growable(d.kind)) return d.id;
     };
-    for (p.tracks.items) |*tr| for (tr.devices.items) |*d| if (d.kind == .plugin) return d.id;
+    for (p.tracks.items) |*tr| for (tr.devices.items) |*d| if (growable(d.kind)) return d.id;
     return null;
+}
+
+/// The native instrument device `id`, if it is one.
+fn nativeDev(p: *const core.Project, id: Id) ?*const core.Device {
+    const loc = p.findDevice(id) orelse return null;
+    const d = &p.tracks.items[loc.track].devices.items[loc.device];
+    return if (core.project.isInstrumentKind(d.kind)) d else null;
 }
 
 /// At most this many genes per organism (sound-shaping ones first).
@@ -346,6 +362,35 @@ fn seedFrom(v: *View, p: *const core.Project) void {
     const want: Id = dev orelse 0;
     if (o.n > 0 and o.dev == want and (dev != null) != o.demo) return;
     o.* = .{ .dev = want, .seed = o.seed };
+    v.aero.native_kind = null;
+    // a native instrument: its params are the genome (normalised), seeds and choices stepped
+    if (dev) |d| if (nativeDev(p, d)) |nd| {
+        const ss = core.fx.specs(core.project.fxKind(nd.kind).?);
+        var spec: Specimen = .{};
+        var g: u16 = 0;
+        for (ss, 0..) |sp, i| {
+            if (g >= gene_budget) break;
+            const vol = std.mem.eql(u8, sp.name, "Volume") or std.mem.eql(u8, sp.name, "Voices");
+            if (vol) continue; // mutating the level or the voice count is not a sound change
+            var gene: Gene = .{ .id = @intCast(i), .steps = switch (sp.scale) {
+                .choice => @intCast(sp.choices.len),
+                .toggle => 2,
+                else => if (std.mem.startsWith(u8, sp.name, "Seed")) 64 else 0,
+            } };
+            gene.name_len = @intCast(@min(sp.name.len, gene.name.len));
+            @memcpy(gene.name[0..gene.name_len], sp.name[0..gene.name_len]);
+            o.genes[g] = gene;
+            // seeds: 64 steps over 0..63 (a new step = a new specimen)
+            spec.genome[g] = if (gene.steps == 64) std.math.clamp(nd.fx[i] / 63, 0, 1) else core.fx.toNorm(sp, nd.fx[i]);
+            o.sent[g] = spec.genome[g];
+            g += 1;
+        }
+        o.n_genes = g;
+        o.specs[0] = spec;
+        o.n = 1;
+        v.aero.native_kind = core.project.fxKind(nd.kind);
+        return;
+    };
     if (dev) |d| if (v.plugin_params) |pp| {
         const n = pp.count(pp.ctx, d);
         var spec: Specimen = .{};
@@ -405,10 +450,17 @@ fn applyGenome(v: *View) void {
     if (o.demo or o.dev == 0) return;
     var g: [max_genes]f32 = undefined;
     o.current(&g);
+    const native = v.aero.native_kind;
     for (0..o.n_genes) |i| {
         if (@abs(g[i] - o.sent[i]) < 1e-4) continue;
         o.sent[i] = g[i];
-        v.req(.{ .plugin_param = .{ .device = o.dev, .param = o.genes[i].id, .value = g[i], .gesture = .change } });
+        if (native) |nk| {
+            // native instrument: one set_fx_param per changed gene, one undo step per gesture
+            const ss = core.fx.specs(nk);
+            const sp = ss[o.genes[i].id];
+            const real = if (o.genes[i].steps == 64) @round(g[i] * 63) else core.fx.fromNorm(sp, g[i]);
+            v.edit(.{ .set_fx_param = .{ .device = o.dev, .param = o.genes[i].id, .value = real } }, v.dragKey(78, o.dev ^ v.aero.gesture));
+        } else v.req(.{ .plugin_param = .{ .device = o.dev, .param = o.genes[i].id, .value = g[i], .gesture = .change } });
     }
 }
 
@@ -538,6 +590,7 @@ pub fn drawOrganism(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, 
         e.rect(.{ .x = L.pond.x + 6, .y = L.pond.y + 14 + @sin(life) * 1.5, .w = L.pond.w - 12, .h = 1.5 }, tk.withAlpha(hex("#ffffff"), 170), 0, L.pond);
     } else e.rect(L.pond, l.display_well, t.radius_sm, r);
     v.node(.{ .orb_pond = 0 }, L.pond, r);
+    liveOrb(v, e, p, &L, life);
     // generation rulers (terminal data: mono, never animated)
     var max_gen: u8 = 0;
     for (o.specs[0..o.n]) |s| max_gen = @max(max_gen, s.gen);
@@ -664,6 +717,45 @@ pub fn drawOrganism(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, 
     v.node(.{ .orb_act = actions.len + 1 }, mc, r);
 }
 
+/// The sounding instrument's live orb (top right of the pond): engine readouts only — size =
+/// output level, core colour = spectral centroid, swirl / tilt = LFO (specimen); the sampler and
+/// drum rack show level only. Nothing to draw without a native instrument.
+pub fn liveValues(v: *const View, p: *const core.Project) ?struct { dev: Id, level: f32, centroid: f32, lfo: f32, specimen: bool } {
+    const o = &v.aero.org;
+    if (o.demo or o.dev == 0) return null;
+    const d = nativeDev(p, o.dev) orelse return null;
+    var g: [3]f32 = .{ 0, 0, 0 };
+    for (v.status.fx_gr) |x| if (x.dev == d.id) {
+        g = x.gr;
+    };
+    const sp = d.kind == .specimen;
+    return .{ .dev = d.id, .level = g[0], .centroid = if (sp) g[1] else 0, .lfo = if (sp) g[2] else 0, .specimen = sp };
+}
+
+fn liveOrb(v: *View, e: *draw.Emitter, p: *const core.Project, L: *const OrgLayout, life: f32) void {
+    const lv = liveValues(v, p) orelse return;
+    const l = &v.tok.look;
+    const db = if (lv.level > 1e-5) 20 * std.math.log10(lv.level) else -100;
+    const u = std.math.clamp((db + 60) / 60, 0, 1);
+    const rad: f32 = 16 + 14 * u;
+    const cx = L.pond.x + L.pond.w - 44;
+    const cy = L.pond.y + 46;
+    const ramp = [_][]const u8{ "#ff6b7a", "#ffb23a", "#86e05a", "#2fe6d6", "#4fb8ff", "#9ff3ff" };
+    const cu: f32 = if (lv.centroid > 0) std.math.clamp(@log(lv.centroid / 60) / @log(@as(f32, 200)), 0, 1) else 0;
+    prim.orb(e, cx, cy, rad, hue(4), .{
+        .look = if (l.aeroOn()) l.aero.orb else .flat,
+        .level = 0.2 + 0.75 * u,
+        .time = life,
+        .swirl = 0.5 + 0.5 * lv.lfo,
+        .tilt = lv.lfo * 0.3,
+        .core = tk.withAlpha(hex(ramp[@min(ramp.len - 1, @as(usize, @intFromFloat(cu * @as(f32, @floatFromInt(ramp.len)))))]), @intFromFloat(60 + 190 * u)),
+        .glow = if (l.aero.orb == .alien) 5 else 0,
+    }, L.pond);
+    var b: [48]u8 = undefined;
+    const txt = if (lv.specimen) std.fmt.bufPrint(&b, "LIVE {d:.0} dB {d:.0} Hz", .{ @max(-99, db), lv.centroid }) catch "" else std.fmt.bufPrint(&b, "LIVE {d:.0} dB", .{@max(-99, db)}) catch "";
+    e.text(.micro, txt, cx - 58, cy + rad + 14, tk.withAlpha(hex("#e8fbff"), 220), L.pond);
+}
+
 fn cubic(a: f32, b: f32, c: f32, d: f32, u: f32) f32 {
     const m = 1 - u;
     return m * m * m * a + 3 * m * m * u * b + 3 * m * u * u * c + u * u * u * d;
@@ -771,6 +863,7 @@ pub fn drawOrbs(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: R
 // ------------------------------------------------------------------ input
 
 pub fn pointerDown(v: *View, target: vw.Target, x: f32, clicks: u8) void {
+    v.aero.gesture +%= 1;
     const o = &v.aero.org;
     const now = lifeOrClock(v);
     switch (target) {
@@ -911,6 +1004,16 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         barRects(&L, &br);
         const names = actions ++ [_][]const u8{ "Morph A-B", "Motion" };
         for (br, 0..) |b, k| try put(w, first, filter, .{ .id = try F(&idb, "organism.act.{d}", .{k}), .parent = "organism", .role = if (k == actions.len) "slider" else "button", .name = names[k], .rect = b, .visible = true, .actions = if (k == actions.len) "[\"click\",\"drag\"]" else "[\"click\"]" });
+        // the live orb: engine readouts of the native instrument the organism grows
+        if (v.aero.native_kind) |nk| if (!o.demo and o.dev != 0) {
+            var g: [3]f32 = .{ 0, 0, 0 };
+            for (v.status.fx_gr) |x| if (x.dev == o.dev) {
+                g = x.gr;
+            };
+            const sp = nk == .specimen;
+            const lr = Rect{ .x = L.pond.x + L.pond.w - 74, .y = L.pond.y + 16, .w = 60, .h = 60 };
+            try put(w, first, filter, .{ .id = "organism.live", .parent = "organism", .role = "meter", .name = "Live orb", .rect = lr, .visible = true, .value = try F(&vb, "{{\"level\":{d:.5},\"centroid_hz\":{d:.1},\"lfo\":{d:.3}}}", .{ g[0], if (sp) g[1] else 0, if (sp) g[2] else 0 }) });
+        };
     } else {
         const p = v.project orelse return;
         const cell: f32 = 112;

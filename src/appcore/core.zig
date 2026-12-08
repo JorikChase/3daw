@@ -67,6 +67,8 @@ pub const Host = struct {
         // ---- requests only the platform can answer
         /// Files dropped / injected (`ui.Request.import`).
         import: *const fn (ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void,
+        /// Native instruments: files dropped on a zone map / drum pad (`ui.Request.inst_sample`).
+        instSample: *const fn (ctx: *anyopaque, device: core.Id, pad: ?u8, paths: []const []const u8) anyerror!void,
         /// ⌘K run (at = null) or drop onto the timeline.
         paletteRun: *const fn (ctx: *anyopaque, section: T.PaletteSection, key: u64, track: ?core.Id, at: ?core.Tick) anyerror!void,
         preview: *const fn (ctx: *anyopaque, key: ?u64) anyerror!void,
@@ -162,6 +164,7 @@ pub const Core = struct {
             .undo => _ = try h.vt.history(h.ctx, false),
             .redo => _ = try h.vt.history(h.ctx, true),
             .import => |i| try h.vt.import(h.ctx, i.paths, i.track, i.at),
+            .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.paths),
             .session => |sr| try c.sessionRequest(sr),
             .transport => |t| try c.transport(t),
             .palette_run => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, null),

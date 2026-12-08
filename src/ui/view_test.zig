@@ -3250,3 +3250,99 @@ test "MIDI depth: keyboard — ⌥ arrows length/velocity, scale steps, Tab walk
     gpa.free(r);
     try testing.expectEqual(@as(usize, 2), nt.len);
 }
+
+// ------------------------------------------------------------------ native instruments
+
+test "instruments: drum rack pads (select, audition, pad chain drag, drop files), sampler zone map, specimen orb drag, step rows = pad names" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const P = core.project;
+    const F = core.fx;
+    const tr = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Drums"), .kind = .midi } })).created;
+    const d = (try f.p.apply(gpa, .{ .set_instrument = .{ .track = tr, .kind = .drums } })).created;
+    const ti = f.p.trackIndex(tr).?;
+    _ = try f.p.apply(gpa, .{ .add_zone = .{ .device = d, .media = 1, .pad = 2 } });
+    _ = try f.p.apply(gpa, .{ .set_pad = .{ .pad = f.p.tracks.items[ti].pads.items[2].id, .name = Name.from("Snare") } });
+    f.v.sel_track = tr;
+    f.v.sel_device = d;
+    gpa.free(try f.frame(.{ .fx_gr = &.{.{ .dev = d, .gr = .{ 0.3, 2, 100 } }} }));
+    // 16 pads; pad 2 is lit (the readout says it was hit) and has its sample
+    for (0..16) |i| try testing.expect(f.v.findNode(.{ .inst_pad = .{ .dev = d, .index = @intCast(i) } }) != null);
+    var idb: [64]u8 = undefined;
+    const p2 = f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.pad.2", .{d}), null).?;
+    try testing.expect(std.mem.indexOf(u8, p2.o.value, "\"sample\":true") != null and std.mem.indexOf(u8, p2.o.value, "\"lit\":true") != null);
+    // click pad 5: selected, auditions its note, note-off on release
+    try f.click(.{ .inst_pad = .{ .dev = d, .index = 5 } }, .{});
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        var on = false;
+        var off = false;
+        for (r) |q| if (q == .audition) {
+            if (q.audition.on and q.audition.key == 41) on = true;
+            if (!q.audition.on and q.audition.key == 41) off = true;
+        };
+        try testing.expect(on and off);
+    }
+    const pad5 = f.p.tracks.items[ti].pads.items[5].id;
+    try testing.expectEqual(pad5, f.v.inst_pad_sel.?);
+    // the selected pad's chain: drag its gain down (one coalesced edit), double-click resets
+    const gn = f.v.findNode(.{ .pad_param = .{ .pad = pad5, .param = F.pad.gain } }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = gn.x + gn.w / 2, .y = gn.y + 4 } });
+    try f.ev(.{ .pointer_move = .{ .x = gn.x + gn.w / 2, .y = gn.y + 40 } });
+    try f.ev(.{ .pointer_up = .{ .x = gn.x + gn.w / 2, .y = gn.y + 40 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[ti].pads.items[5].p[F.pad.gain] < -1);
+    // filter is a choice: a click cycles
+    try f.click(.{ .pad_param = .{ .pad = pad5, .param = F.pad.filter } }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 1), f.p.tracks.items[ti].pads.items[5].p[F.pad.filter]);
+    // files dropped on pad 7: an inst_sample request for that device and pad
+    const c7 = f.centre(.{ .inst_pad = .{ .dev = d, .index = 7 } });
+    const paths = [_][]const u8{ "/tmp/a.wav", "/tmp/b.wav" };
+    try f.ev(.{ .file_drop = .{ .x = c7[0], .y = c7[1], .paths = &paths } });
+    {
+        const r = try f.frame(.{});
+        defer gpa.free(r);
+        var hit = false;
+        for (r) |q| if (q == .inst_sample) {
+            hit = q.inst_sample.device == d and q.inst_sample.pad.? == 7 and q.inst_sample.paths.len == 2;
+        };
+        try testing.expect(hit);
+    }
+    // step sequencer rows on a drum-rack clip are the pads, named
+    const clip = (try f.p.apply(gpa, .{ .add_midi_clip = .{ .track = tr, .start = 0, .length = 4 * tpq } })).created;
+    const g = @import("pattern_ui.zig").grid(&f.p, clip).?;
+    try testing.expectEqual(@as(usize, 16), g.n_rows);
+    try testing.expectEqualStrings("Snare", @import("pattern_ui.zig").padName(&f.p.tracks.items[ti], 38).?);
+
+    // sampler: zone map lists its zones
+    const t2 = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .kind = .midi } })).created;
+    const s = (try f.p.apply(gpa, .{ .set_instrument = .{ .track = t2, .kind = .sampler } })).created;
+    _ = try f.p.apply(gpa, .{ .add_zone = .{ .device = s, .media = 1, .lo_key = 40, .hi_key = 70, .root = 57 } });
+    f.v.sel_track = t2;
+    f.v.sel_device = s;
+    gpa.free(try f.frame(.{}));
+    const zm = f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.zones", .{s}), null).?;
+    try testing.expect(std.mem.indexOf(u8, zm.o.value, "\"keys\":[40,70]") != null);
+    try testing.expect(f.v.findNode(.{ .fx_param = .{ .dev = s, .param = F.sampler.cutoff } }) != null);
+
+    // specimen: the orb shows the engine readouts; dragging it moves morph (x) and grow (y)
+    const t3 = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Alien"), .kind = .midi } })).created;
+    const sp = (try f.p.apply(gpa, .{ .set_instrument = .{ .track = t3, .kind = .specimen } })).created;
+    f.v.sel_track = t3;
+    f.v.sel_device = sp;
+    gpa.free(try f.frame(.{ .fx_gr = &.{.{ .dev = sp, .gr = .{ 0.12, 1834.5, -0.4 } }} }));
+    const ob = f.v.lk.byId(try std.fmt.bufPrint(&idb, "device_panel.device.{d}.orb", .{sp}), null).?;
+    try testing.expect(std.mem.indexOf(u8, ob.o.value, "\"centroid_hz\":1834.5") != null);
+    const oc = f.centre(.{ .inst_orb = sp });
+    try f.ev(.{ .pointer_down = .{ .x = oc[0], .y = oc[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = oc[0] + 110, .y = oc[1] - 40 } });
+    try f.ev(.{ .pointer_up = .{ .x = oc[0] + 110, .y = oc[1] - 40 } });
+    gpa.free(try f.frame(.{}));
+    const sd = f.p.tracks.items[f.p.trackIndex(t3).?].devices.items[0];
+    try testing.expectApproxEqAbs(@as(f32, 0.5), sd.fx[F.specimen.morph], 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 0.3 + 0.25), sd.fx[F.specimen.grow], 0.01);
+    _ = P;
+}

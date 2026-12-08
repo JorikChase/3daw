@@ -1841,6 +1841,7 @@ pub const App = struct {
         .pluginText = hostPluginText,
         .pluginValue = hostPluginValue,
         .import = hostImport,
+        .instSample = hostInstSample,
         .paletteRun = hostPaletteRun,
         .preview = hostPreview,
         .plugin = hostPlugin,
@@ -1899,6 +1900,17 @@ pub const App = struct {
         const ps = inst.params(arena.allocator()) catch return null;
         for (ps) |pp| if (pp.id == param) return @floatCast(pp.value);
         return null;
+    }
+    fn hostInstSample(ctx: *anyopaque, device: core.Id, pad: ?u8, paths: []const []const u8) anyerror!void {
+        const app = of(ctx);
+        var next = pad;
+        for (paths) |pth| {
+            const r = @import("inst_ctl.zig").sampleAdd(app, .{ .op = .sample_add, .device = device, .path = pth, .pad = next }) catch |e| {
+                app.say("Sample not added: {s} ({t})", .{ std.fs.path.basename(pth), e });
+                continue;
+            };
+            if (r.pad) |pd| next = pd +| 1;
+        }
     }
     fn hostImport(ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void {
         for (paths) |p| try of(ctx).importAt(p, track, at);
