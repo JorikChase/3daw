@@ -655,6 +655,7 @@ pub fn prefsKey(v: *const View) u64 {
     h.update(std.mem.asBytes(&v.bottom_collapsed));
     h.update(std.mem.asBytes(&v.track_scale));
     h.update(std.mem.asBytes(&v.ws.list.items.len));
+    h.update(std.mem.asBytes(&v.ctx.style));
     return h.final();
 }
 
@@ -677,7 +678,7 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
         };
         list[k] = try wsp.fromTree(a, &w.tree, &w.base, sz);
     }
-    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list });
+    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.style) });
 }
 
 /// Restore tabs from a prefs document (replaces the open tabs). False if it did not parse.
@@ -703,6 +704,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.list.deinit(v.gpa);
     v.ws.list = fresh;
     v.ws.active = 0;
+    if (std.meta.stringToEnum(vw.ctx_menu.Style, prefs.menu_style)) |st| v.ctx.style = st;
     for (v.ws.list.items, 0..) |w, k| if (w.id.eql(prefs.active)) {
         v.ws.active = k;
     };
@@ -990,6 +992,13 @@ fn runBinding(v: *View, b: wsp.Binding) bool {
             if (std.mem.eql(u8, action, "area.maximize")) {
                 const i = areaUnderPointer(v) orelse return false;
                 _ = apply(v, i, .maximize) catch return false;
+                return true;
+            }
+            // D80: the palette key is rebindable per preset (handled by View.paletteChord);
+            // Live's Shift+Space "continue from stop point" moves to its own binding. 3DAW's
+            // stop never rewinds, so continuing is the plain play toggle.
+            if (std.mem.eql(u8, action, "transport.continue")) {
+                v.req(.{ .transport = .toggle_play });
                 return true;
             }
             return false;
@@ -1810,6 +1819,11 @@ pub fn mcp(v: *View, c: Call, w: *std.Io.Writer) !void {
         return w.print("{{\"ok\":true,\"active\":\"{s}\"}}", .{cur(v).id.slice()});
     }
     if (std.mem.eql(u8, op, "area_list")) return writeAreas(v, w);
+    if (std.mem.eql(u8, op, "menu_style")) { // D81 setting
+        const st = std.meta.stringToEnum(vw.ctx_menu.Style, c.name) orelse return error.BadStyle;
+        vw.ctx_menu.setStyle(v, st);
+        return w.print("{{\"ok\":true,\"style\":\"{s}\"}}", .{@tagName(st)});
+    }
     const i = areaArg(v, c.area) orelse return error.NotFound;
     const t = tree(v);
     var res: u16 = i;

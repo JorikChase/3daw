@@ -35,7 +35,7 @@ pub fn kind(t: Target) Kind {
         .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
         .track_resize => .resize_ns,
         .divider => |d| if (d == .headers) .resize_ew else .resize_ns,
-        .area_chip, .area_here, .area_menu_item, .float_button, .ws_tab, .ws_add, .browser_folder, .browser_row, .tool_pick => .button,
+        .area_chip, .area_here, .area_menu_item, .float_button, .ws_tab, .ws_add, .browser_folder, .browser_row, .tool_pick, .ctx_item => .button,
         .area_corner, .float_header => .grab,
         .area_split => |id| if (id >> 31 == 1) .resize_ew else .resize_ns,
         else => .none,
@@ -220,6 +220,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .fold => |id| F(buf, "arrangement.track.{d}.header.fold", .{id}) catch "",
         .send => |sr| F(buf, "arrangement.track.{d}.header.send.{d}", .{ sr.track, sr.ret }) catch "",
         .fade_in, .fade_out => |id| if (p.findClip(id)) |loc| F(buf, "arrangement.track.{d}.clip.{d}.{s}", .{ p.tracks.items[loc.track].id, id, if (t == .fade_in) "fade_in" else "fade_out" }) catch "" else "",
+        .ctx_item, .ctx_backdrop => vw.ctx_menu.treeId(t, buf),
         else => vw.av.treeId(v, t, buf),
     };
 }

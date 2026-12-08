@@ -116,6 +116,8 @@ pub const Prefs = struct {
     schema: []const u8 = "3daw.workspaces/1",
     active: []const u8 = "",
     workspaces: []const Workspace = &.{},
+    /// D81: context menu style, "list" or "radial".
+    menu_style: []const u8 = "",
 };
 
 // ------------------------------------------------------------------ parse / write

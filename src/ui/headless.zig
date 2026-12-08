@@ -29,6 +29,7 @@ test {
     _ = @import("area_tree.zig");
     _ = @import("workspace.zig");
     _ = @import("areas_test.zig");
+    _ = @import("ctx_menu_test.zig");
     _ = anim;
     _ = aero;
 }
