@@ -334,6 +334,7 @@ async function boot() {
     /** Dev only: PUT the frame to the local server's --shots folder (scripts/web-serve.py). */
     shot: async (name) => { const b = await snapshot(); const r = await fetch('__shots/' + name, { method: 'PUT', body: b }); return r.status; },
     keyNames: () => str(ex.web_key_names(), ex.web_key_names_len()).split(','),
+    autosave: () => autosave(), listProjects: () => listProjects(), restore: (id) => restore(id),
     /** Tests: a test tone as the audio input (instead of the microphone). */
     testInput: (freq = 440) => { const o = audio.ac.createOscillator(); o.frequency.value = freq; const g = audio.ac.createGain(); g.gain.value = 0.5; o.connect(g); o.start(); return connectInput(g); },
     /** Tests: MIDI bytes as if from input port 0 ("Test Keys"). */
@@ -355,10 +356,143 @@ async function boot() {
   installInput();
   startAudio(ac, module).catch((e) => console.error('audio:', e));
   requestAnimationFrame(frame);
-  if (new URLSearchParams(location.search).has('demo')) {
+  const q = new URLSearchParams(location.search);
+  if (q.has('demo')) {
     const { demoFiles } = await import('./demo.js');
     await ingest(await demoFiles());
+  } else if (!q.has('fresh')) {
+    await restoreLast();
   }
+  setInterval(() => autosave().catch((e) => console.warn('autosave:', e)), 3000);
+  window.addEventListener('pagehide', () => { autosave().catch(() => {}); });
+}
+
+// ------------------------------------------------------------------ persistence (IndexedDB)
+// Every project is autosaved (3 s after a change) into IndexedDB: its project.json and media,
+// media written once (they never change under the same name). "Recent" lists them; a reload
+// reopens the last one. Same files as Save, so a restored project is the saved project.
+
+let db = null;
+let current = null; // { id, folder }
+function idb() {
+  if (db) return Promise.resolve(db);
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('3daw', 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('projects', { keyPath: 'id' });
+      r.result.createObjectStore('files');
+    };
+    r.onsuccess = () => { db = r.result; res(db); };
+    r.onerror = () => rej(r.error);
+  });
+}
+function tx(stores, mode, f) {
+  return idb().then((d) => new Promise((res, rej) => {
+    const t = d.transaction(stores, mode);
+    const out = f(t);
+    t.oncomplete = () => res(out instanceof IDBRequest ? out.result : out);
+    t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error);
+  }));
+}
+const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+
+function folderNow() { return str(ex.web_folder(), ex.web_folder_len()); }
+function displayName(folder) { return folder.split('/').pop().replace(/\.3daw$/, ''); }
+
+let saving = false;
+async function autosave() {
+  if (!ready || saving) return;
+  const folder = folderNow();
+  if (!current || current.folder !== folder) current = { id: crypto.randomUUID(), folder };
+  if (!ex.web_autosave()) return;
+  saving = true;
+  try {
+    const list = str(ex.web_autosave_files(), ex.web_autosave_files_len()).split('\n').filter(Boolean).map((l) => l.split('\t'));
+    const base = folder.replace(/^\//, '');
+    const rec = (await tx(['projects'], 'readonly', (t) => t.objectStore('projects').get(current.id))) || { id: current.id, files: {} };
+    const files = {};
+    const writes = [];
+    for (const [path, size] of list) {
+      const rel = path.slice(base.length + 1);
+      files[rel] = Number(size);
+      const media = rel.startsWith('media/');
+      if (media && rec.files[rel] === Number(size)) continue; // already stored
+      const n = Number(size);
+      const p = withStr(path, (pp, pn) => ex.web_fs_get(pp, pn));
+      const bytes = new Uint8Array(n);
+      if (p) bytes.set(new Uint8Array(memory.buffer, p, n));
+      writes.push([current.id + '/' + rel, bytes]);
+    }
+    await tx(['projects', 'files'], 'readwrite', (t) => {
+      const fs = t.objectStore('files');
+      for (const [k, v] of writes) fs.put(v, k);
+      for (const rel of Object.keys(rec.files)) if (!(rel in files)) fs.delete(current.id + '/' + rel);
+      t.objectStore('projects').put({ id: current.id, name: displayName(folder), folder, updated: Date.now(), files });
+    });
+    localStorage.setItem('3daw:last', current.id);
+  } finally { saving = false; }
+}
+
+async function listProjects() {
+  const all = await tx(['projects'], 'readonly', (t) => t.objectStore('projects').getAll());
+  return (all || []).sort((a, b) => b.updated - a.updated);
+}
+
+async function restore(id) {
+  const rec = await tx(['projects'], 'readonly', (t) => t.objectStore('projects').get(id));
+  if (!rec) return false;
+  const folder = 'restored/' + id.slice(0, 8) + '/' + rec.folder.split('/').pop();
+  const store = (await idb()).transaction(['files'], 'readonly').objectStore('files');
+  const entries = await Promise.all(Object.keys(rec.files).map(async (rel) => [rel, await reqP(store.get(id + '/' + rel))]));
+  for (const [rel, bytes] of entries) if (bytes) withStr(folder + '/' + rel, (pp, pn) => withBytes(bytes, (dp, dn) => ex.web_fs_put(pp, pn, dp, dn)));
+  if (!withStr(folder, (p, n) => ex.web_open(p, n))) return false;
+  current = { id, folder: folderNow() };
+  localStorage.setItem('3daw:last', id);
+  say(0, 'Restored ' + rec.name + ' (autosaved ' + new Date(rec.updated).toLocaleString() + ')');
+  return true;
+}
+
+async function restoreLast() {
+  const id = localStorage.getItem('3daw:last');
+  if (!id) return;
+  try { await restore(id); } catch (e) { console.warn('restore:', e); }
+}
+
+async function removeProject(id) {
+  const rec = await tx(['projects'], 'readonly', (t) => t.objectStore('projects').get(id));
+  await tx(['projects', 'files'], 'readwrite', (t) => {
+    for (const rel of Object.keys(rec?.files || {})) t.objectStore('files').delete(id + '/' + rel);
+    t.objectStore('projects').delete(id);
+  });
+  if (localStorage.getItem('3daw:last') === id) localStorage.removeItem('3daw:last');
+}
+
+async function showRecent() {
+  const el = $('recent');
+  if (el.style.display === 'block') { el.style.display = 'none'; return; }
+  const list = await listProjects();
+  el.innerHTML = '';
+  if (!list.length) el.innerHTML = '<div class="empty">No projects yet: they are kept here automatically as you work.</div>';
+  for (const p of list) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = p.name + (current?.id === p.id ? '  (open)' : '');
+    const when = document.createElement('span');
+    when.className = 'dim';
+    when.textContent = new Date(p.updated).toLocaleString();
+    const x = document.createElement('span');
+    x.className = 'x';
+    x.textContent = '×';
+    x.title = 'Remove from this browser';
+    x.onclick = async (e) => { e.stopPropagation(); await removeProject(p.id); el.style.display = 'none'; showRecent(); };
+    row.onclick = async () => { el.style.display = 'none'; await autosave().catch(() => {}); await restore(p.id); };
+    row.append(name, when, x);
+    el.append(row);
+  }
+  el.style.display = 'block';
 }
 
 function measure() {
@@ -572,6 +706,8 @@ function installInput() {
   });
 
   $('open').onclick = () => $('fileOpen').click();
+  $('recentBtn').onclick = showRecent;
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#recent') && e.target.id !== 'recentBtn') $('recent').style.display = 'none'; });
   $('openDir').onclick = () => $('dirOpen').click();
   $('save').onclick = doSave;
   $('export').onclick = doExport;

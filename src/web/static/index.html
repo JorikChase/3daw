@@ -19,6 +19,13 @@
   canvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
   #err { position: fixed; inset: 29px 0 0 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 40px; color: #e0e0e4; background: #1c1c1e; }
   #err div { max-width: 560px; line-height: 1.5; }
+  #recent { position: fixed; top: 29px; left: 10px; min-width: 320px; max-height: 60vh; overflow: auto; display: none; background: #1f1f22; border: 1px solid #38383d; border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.5); z-index: 5; }
+  #recent div.row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; }
+  #recent div.row:hover { background: #2c2c31; }
+  #recent .name { flex: 1; }
+  #recent .x { color: #8a8a90; padding: 0 4px; }
+  #recent .x:hover { color: #e66; }
+  #recent .empty { padding: 10px; color: #8a8a90; }
   #drop { position: fixed; inset: 29px 0 0 0; display: none; border: 2px dashed #5a8dee; background: rgba(90,141,238,.08); pointer-events: none; }
   input[type=file] { display: none; }
 </style>
@@ -26,6 +33,7 @@
 <body>
 <div id="bar">
   <b>3DAW</b><span class="dim">web</span>
+  <button id="recentBtn" title="Projects kept in this browser (autosaved)">Recent ▾</button>
   <button id="open" title="Open a .3daw project (zipped), an Ableton .als, or audio files (⌘O)">Open…</button>
   <button id="openDir" title="Open a .3daw project folder, or an Ableton set's folder (with its Samples)">Open folder…</button>
   <button id="save" title="Download the project as Song.3daw.zip (⌘S); unzip to open it in the desktop app">Save</button>
@@ -38,6 +46,7 @@
 </div>
 <div id="stage"><canvas id="c" tabindex="0"></canvas></div>
 <div id="drop"></div>
+<div id="recent"></div>
 <div id="err"><div id="errmsg"></div></div>
 <input type="file" id="fileOpen" accept=".zip,.als,.wav,.wave,.mp3,.m4a,.aac,.ogg,.oga,.flac,.aif,.aiff,.mid,.midi" multiple>
 <input type="file" id="dirOpen" webkitdirectory>

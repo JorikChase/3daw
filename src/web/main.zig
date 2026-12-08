@@ -961,6 +961,7 @@ fn install(p: core.Project, store: *io_mod.MediaStore, folder: []const u8) !void
     app.history = .{};
     app.loop = .{};
     app.setFolder(folder);
+    saved_rev = null; // a newly opened / imported project is kept once right away
     var it = app.sums.valueIterator();
     while (it.next()) |s| s.deinit(gpa);
     app.sums.clearRetainingCapacity();
@@ -1476,4 +1477,62 @@ fn palRun(sec: T.PaletteSection, key: u64, track: ?core.Id) anyerror!void {
         .plugin => app.say(.warn, "Plugins (VST3, AU, CLAP) {s}", .{desktop_only}),
         else => {},
     }
+}
+
+// ------------------------------------------------------------------ autosave (IndexedDB, page)
+// The page asks every few seconds; when the project changed, it is saved into its MemFs folder
+// (the same project.json + media/ as Save) and the page copies the changed files to IndexedDB.
+
+var saved_rev: ?u64 = null;
+var autosave_list: std.ArrayList(u8) = .empty;
+
+/// 1 when the project was written to its folder now (then `web_autosave_files` lists it).
+export fn web_autosave() u32 {
+    if (!ready) return 0;
+    if (saved_rev) |r| if (r == app.project.revision) return 0;
+    if (app.project.tracks.items.len == 0 and app.project.media.items.len == 0) return 0; // nothing worth keeping
+    io_mod.project_file.save(gpa, app.fs.io(), std.Io.Dir.cwd(), app.folderPath(), &app.project) catch |e| {
+        std.log.warn("autosave: {t}", .{e});
+        return 0;
+    };
+    saved_rev = app.project.revision;
+    return 1;
+}
+
+/// "path\tsize\n" for every file of the project folder (paths without the leading '/').
+export fn web_autosave_files() [*]const u8 {
+    autosave_list.clearRetainingCapacity();
+    const f = app.folderPath();
+    const folder = if (f.len > 0 and f[0] == '/') f[1..] else f;
+    var it = app.fs.files.iterator();
+    while (it.next()) |e| {
+        const k = e.key_ptr.*;
+        if (!(std.mem.startsWith(u8, k, folder) and k.len > folder.len and k[folder.len] == '/')) continue;
+        autosave_list.print(gpa, "{s}\t{d}\n", .{ k, e.value_ptr.items.len }) catch {};
+    }
+    return autosave_list.items.ptr;
+}
+export fn web_autosave_files_len() usize {
+    return autosave_list.items.len;
+}
+
+/// A file of the MemFs, for the page to copy out (null when missing).
+export fn web_fs_get(path: [*]const u8, len: usize) ?[*]const u8 {
+    const d = app.fs.get(path[0..len]) orelse return null;
+    return d.ptr;
+}
+export fn web_fs_size(path: [*]const u8, len: usize) usize {
+    const d = app.fs.get(path[0..len]) orelse return 0;
+    return d.len;
+}
+
+/// The project folder (MemFs path) and display name, for the Recent list.
+export fn web_folder() [*]const u8 {
+    return app.folderPath().ptr;
+}
+export fn web_folder_len() usize {
+    return app.folder_len;
+}
+export fn web_revision() u64 {
+    return if (ready) app.project.revision else 0;
 }
