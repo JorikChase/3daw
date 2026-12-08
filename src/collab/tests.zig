@@ -412,8 +412,11 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .capture_session => blk: {
             span_next = (span_next + 1) % span_slots.len;
             const b = &span_slots[span_next];
-            const n = r.uintLessThan(usize, 4);
-            for (b[0..n]) |*x| x.* = .{ .clip = anyClipId(r, p), .start = r.intRangeAtMost(i64, -1, 32) * 705_600, .length = r.intRangeAtMost(i64, -1, 16) * 352_800, .phase = r.intRangeAtMost(i64, -1, 8) * 352_800 };
+            // Mostly valid spans over slotted (session) clips so the variant really applies in
+            // some seed; one in five keeps the edge values (empty, negative, unslotted).
+            const valid = r.uintLessThan(u8, 5) != 0;
+            const n = if (valid) 1 + r.uintLessThan(usize, 2) else r.uintLessThan(usize, 4);
+            for (b[0..n]) |*x| x.* = if (valid) .{ .clip = slottedClip(r, p) orelse anyClipId(r, p), .start = r.intRangeAtMost(i64, 0, 32) * 705_600, .length = r.intRangeAtMost(i64, 1, 16) * 352_800, .phase = r.intRangeAtMost(i64, 0, 8) * 352_800 } else .{ .clip = anyClipId(r, p), .start = r.intRangeAtMost(i64, -1, 32) * 705_600, .length = r.intRangeAtMost(i64, -1, 16) * 352_800, .phase = r.intRangeAtMost(i64, -1, 8) * 352_800 };
             break :blk .{ .capture_session = .{ .spans = b[0..n] } };
         },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
@@ -1078,4 +1081,21 @@ test "D69: concurrent edits of shared content through different linked instances
     try sync(gpa, a, b);
     _ = try a.refresh();
     try testing.expectEqual(@as(usize, 2), P.linkCount(&a.cur, c2));
+}
+
+/// A clip that sits in a session slot, if any (capture_session only accepts those).
+fn slottedClip(r: std.Random, p: *const P.Project) ?P.Id {
+    var ids: [64]P.Id = undefined;
+    var n: usize = 0;
+    for (p.tracks.items) |t| {
+        for (t.clips.items) |c| if (n < ids.len and P.session.slotOf(p, c.id) != null) {
+            ids[n] = c.id;
+            n += 1;
+        };
+        for (t.midi_clips.items) |c| if (n < ids.len and P.session.slotOf(p, c.id) != null) {
+            ids[n] = c.id;
+            n += 1;
+        };
+    }
+    return if (n == 0) null else ids[r.uintLessThan(usize, n)];
 }
