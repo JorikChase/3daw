@@ -1,0 +1,60 @@
+// 3DAW pattern library (D94): reggaeton / dembow. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Reggaeton",
+    .about = "Four kicks per bar under the 3+3+2 dembow snare; 88-100 BPM.",
+    .patterns = .{
+        .{
+            .name = "Dembow",
+            .group = "Dembow",
+            .variation = .a,
+            .tempo = .{ 88, 100 },
+            .tags = .{ "dembow", "latin" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .snare, .steps = "...x|..x.|...x|..x." },
+                .{ .role = .hat, .steps = "x.x.|x.x.|x.x.|x.x." },
+            },
+            .bass = .{ .steps = "x..x|..x.|x..x|..x.", .notes = .{ .{0}, .{0}, .{0}, .{-4}, .{-4}, .{-4} }, .root = 36 },
+        },
+        .{
+            .name = "Dembow B",
+            .group = "Dembow",
+            .variation = .b,
+            .tempo = .{ 88, 100 },
+            .tags = .{ "dembow" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .snare, .steps = "...x|..x.|...x|.xx." },
+                .{ .role = .rim, .steps = ".g..|.g..|.g..|...." },
+                .{ .role = .hat, .steps = "x.xo|x.xo|x.xo|x.xo" },
+                .{ .role = .shaker, .steps = "..g.|..g.|..g.|..g." },
+            },
+        },
+        .{
+            .name = "Dembow fill",
+            .group = "Dembow",
+            .variation = .fill,
+            .tempo = .{ 88, 100 },
+            .tags = .{ "fill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|...." },
+                .{ .role = .snare, .steps = "...x|..x.|...x|xxxX" },
+                .{ .role = .tom_low, .steps = "....|....|....|..o." },
+                .{ .role = .hat, .steps = "x.x.|x.x.|x.x.|...." },
+            },
+        },
+        .{
+            .name = "Perreo",
+            .tempo = .{ 90, 98 },
+            .tags = .{ "dembow", "sparse" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .clap, .steps = "...x|..x.|...x|..x." },
+                .{ .role = .open_hat, .steps = "..o.|....|..o.|...." },
+                .{ .role = .conga, .steps = ".o..|o..o|.o..|o..." },
+            },
+        },
+    },
+}

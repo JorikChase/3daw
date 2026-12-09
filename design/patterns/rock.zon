@@ -1,0 +1,71 @@
+// 3DAW pattern library (D94): rock / pop. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Rock & pop",
+    .about = "Backbeats: kick on 1 and 3, snare on 2 and 4, 8th hats; plus disco, half-time and a tom fill.",
+    .patterns = .{
+        .{
+            .name = "Backbeat",
+            .group = "Backbeat",
+            .variation = .a,
+            .tempo = .{ 90, 140 },
+            .tags = .{ "rock", "pop", "basic" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|x.x.|...." },
+                .{ .role = .snare, .steps = "....|X...|....|X..." },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x.o.|x.o." },
+            },
+        },
+        .{
+            .name = "Backbeat B",
+            .group = "Backbeat",
+            .variation = .b,
+            .tempo = .{ 90, 140 },
+            .tags = .{ "rock", "pop" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|...x|x.x.|...." },
+                .{ .role = .snare, .steps = "....|X...|....|X..." },
+                .{ .role = .ride, .steps = "x.o.|x.o.|x.o.|x.o." },
+                .{ .role = .crash, .steps = "x...|....|....|...." },
+            },
+        },
+        .{
+            .name = "Tom fill",
+            .group = "Backbeat",
+            .variation = .fill,
+            .tempo = .{ 90, 140 },
+            .tags = .{ "fill", "toms" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|x...|x..." },
+                .{ .role = .snare, .steps = "....|X...|xxxx|...." },
+                .{ .role = .tom_high, .steps = "....|....|....|xx.." },
+                .{ .role = .tom_mid, .steps = "....|....|....|..x." },
+                .{ .role = .tom_low, .steps = "....|....|....|...x" },
+                .{ .role = .hat, .steps = "x.o.|x.o.|....|...." },
+            },
+        },
+        .{
+            .name = "Disco",
+            .tempo = .{ 110, 125 },
+            .tags = .{ "disco", "dance" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .snare, .steps = "....|x...|....|x..." },
+                .{ .role = .hat, .steps = "x...|x...|x...|x..." },
+                .{ .role = .open_hat, .steps = "..x.|..x.|..x.|..x." },
+            },
+            .bass = .{ .steps = "x.x.|x.x.|x.x.|x.x.", .notes = .{ .{0}, .{12} }, .root = 33 },
+        },
+        .{
+            .name = "Half-time",
+            .tempo = .{ 120, 160 },
+            .tags = .{ "half-time", "ballad" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|....|..x." },
+                .{ .role = .snare, .steps = "....|....|X...|...." },
+                .{ .role = .hat, .steps = "x.x.|x.x.|x.x.|x.x." },
+            },
+        },
+    },
+}

@@ -1,0 +1,69 @@
+// 3DAW pattern library (D94): trap. Generic rhythms written for 3DAW; no copied content.
+// 32nd grid (steps_per_beat = 8) for hat rolls; half-time feel with the snare on beat 3.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Trap",
+    .about = "Half-time snare on 3, sparse kicks doubled by an 808, 8th hats with 16th/32nd rolls; 130-150 BPM.",
+    .patterns = .{
+        .{
+            .name = "Trap",
+            .group = "Trap",
+            .variation = .a,
+            .tempo = .{ 130, 150 },
+            .steps_per_beat = 8,
+            .length = 32,
+            .tags = .{ "808", "half-time" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.......|......x.|........|....x..." },
+                .{ .role = .clap, .steps = "........|........|X.......|........" },
+                .{ .role = .hat, .steps = "x...o...|x...o...|x...o...|x.o.xxxx" },
+            },
+            .bass = .{ .steps = "x-------|------x-|--------|....x---", .notes = .{ .{0}, .{0}, .{-2} }, .root = 36 },
+        },
+        .{
+            .name = "Trap B",
+            .group = "Trap",
+            .variation = .b,
+            .tempo = .{ 130, 150 },
+            .steps_per_beat = 8,
+            .length = 32,
+            .tags = .{ "808", "rolls" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.......|..x.....|........|x...x..." },
+                .{ .role = .clap, .steps = "........|........|X.......|........" },
+                .{ .role = .hat, .steps = "x.x.x.x.|x...xxxx|x...o...|xxxxx.x." },
+                .{ .role = .open_hat, .steps = "........|........|....x...|........" },
+            },
+        },
+        .{
+            .name = "Trap fill",
+            .group = "Trap",
+            .variation = .fill,
+            .tempo = .{ 130, 150 },
+            .steps_per_beat = 8,
+            .length = 32,
+            .tags = .{ "fill", "rolls" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.......|......x.|........|........" },
+                .{ .role = .clap, .steps = "........|........|X.......|..x.x.xx" },
+                .{ .role = .hat, .steps = "x...o...|xxxxxxxx|x...x...|gogogxgX" },
+                .{ .role = .tom_low, .steps = "........|........|........|x...x..." },
+            },
+        },
+        .{
+            .name = "Drill bounce",
+            .tempo = .{ 138, 146 },
+            .steps_per_beat = 8,
+            .length = 32,
+            .tags = .{ "drill", "sliding" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.......|........|....x...|........" },
+                .{ .role = .snare, .steps = "........|........|X.......|......x." },
+                .{ .role = .hat, .steps = "x...x.x.|..x.x...|x...x.x.|..x.x.x." },
+                .{ .role = .perc, .steps = "........|....o...|........|o......." },
+            },
+            .bass = .{ .steps = "x-------|--------|....x---|----x---", .notes = .{ .{0}, .{3}, .{-2} }, .root = 36 },
+        },
+    },
+}

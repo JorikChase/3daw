@@ -1,0 +1,71 @@
+// 3DAW pattern library (D94): breakbeat. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Breakbeat",
+    .about = "Funky, syncopated breaks with ghost snares; 120-140 BPM (also big beat, nu-skool breaks).",
+    .patterns = .{
+        .{
+            .name = "Funky break",
+            .group = "Funky",
+            .variation = .a,
+            .tempo = .{ 100, 135 },
+            .swing = 0.15,
+            .tags = .{ "funk", "ghosts" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.x.|....|..x.|.x.." },
+                .{ .role = .snare, .steps = "....|X..g|.g..|X..g" },
+                .{ .role = .hat, .steps = "x.x.|x.x.|x.x.|x.o." },
+            },
+        },
+        .{
+            .name = "Funky break B",
+            .group = "Funky",
+            .variation = .b,
+            .tempo = .{ 100, 135 },
+            .swing = 0.15,
+            .tags = .{ "funk" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.x.|...x|..x.|...." },
+                .{ .role = .snare, .steps = "....|X..g|.g.g|X..." },
+                .{ .role = .hat, .steps = "x.x.|x.x.|x.x.|x..." },
+            },
+        },
+        .{
+            .name = "Funky break fill",
+            .group = "Funky",
+            .variation = .fill,
+            .tempo = .{ 100, 135 },
+            .swing = 0.15,
+            .tags = .{ "fill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.x.|....|..x.|...." },
+                .{ .role = .snare, .steps = "....|X..g|.gx.|xgxX" },
+                .{ .role = .tom_mid, .steps = "....|....|...x|...." },
+                .{ .role = .hat, .steps = "x.x.|x.x.|....|...." },
+            },
+        },
+        .{
+            .name = "Big beat",
+            .tempo = .{ 120, 135 },
+            .tags = .{ "big beat", "heavy" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|..x.|x.x.|...." },
+                .{ .role = .snare, .steps = "....|X...|....|X..." },
+                .{ .role = .hat, .steps = "xxxx|xxxx|xxxx|xxxx" },
+                .{ .role = .crash, .steps = "x...|....|....|...." },
+            },
+        },
+        .{
+            .name = "Nu-skool",
+            .tempo = .{ 128, 138 },
+            .tags = .{ "breaks", "electro" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|...x|..x.|...." },
+                .{ .role = .snare, .steps = "....|X...|....|X.g." },
+                .{ .role = .hat, .steps = "..x.|..x.|..x.|..x." },
+                .{ .role = .perc, .steps = ".o..|....|.o..|o..." },
+            },
+        },
+    },
+}

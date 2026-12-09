@@ -1,0 +1,75 @@
+// 3DAW pattern library (D94): house. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "House",
+    .about = "Four-on-the-floor kick, claps on 2 and 4, off-beat open hats; 118-128 BPM.",
+    .patterns = .{
+        .{
+            .name = "Four on the floor",
+            .group = "Classic",
+            .variation = .a,
+            .tempo = .{ 118, 128 },
+            .tags = .{ "club", "classic" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .clap, .steps = "....|x...|....|x..." },
+                .{ .role = .open_hat, .steps = "..x.|..x.|..x.|..x." },
+                .{ .role = .hat, .steps = ".g.g|.g.g|.g.g|.g.g" },
+            },
+            .bass = .{ .steps = "..x.|..x.|..x.|..o.", .notes = .{ .{0}, .{0}, .{0}, .{12} }, .root = 36 },
+        },
+        .{
+            .name = "Four on the floor B",
+            .group = "Classic",
+            .variation = .b,
+            .tempo = .{ 118, 128 },
+            .tags = .{ "club", "classic" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .clap, .steps = "....|x...|....|x..g" },
+                .{ .role = .open_hat, .steps = "..x.|..x.|..x.|..x." },
+                .{ .role = .shaker, .steps = "gogo|gogo|gogo|gogo" },
+                .{ .role = .perc, .steps = "...o|....|.o..|...." },
+            },
+        },
+        .{
+            .name = "Four on the floor fill",
+            .group = "Classic",
+            .variation = .fill,
+            .tempo = .{ 118, 128 },
+            .tags = .{ "club", "fill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x.x." },
+                .{ .role = .clap, .steps = "....|x...|....|x.xx" },
+                .{ .role = .snare, .steps = "....|....|..g.|gogx" },
+                .{ .role = .open_hat, .steps = "..x.|..x.|..x.|...." },
+            },
+        },
+        .{
+            .name = "Deep shuffle",
+            .tempo = .{ 115, 124 },
+            .swing = 0.45,
+            .tags = .{ "deep", "swung" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .rim, .steps = "...o|..o.|...o|.o.." },
+                .{ .role = .clap, .steps = "....|x...|....|x..." },
+                .{ .role = .hat, .steps = "gogo|gogo|gogo|gogo" },
+            },
+            .chords = .{ .steps = "...x|-...|...x|-...", .notes = .{ .{ 0, 3, 7, 10 }, .{ -2, 2, 5, 9 } }, .root = 60 },
+        },
+        .{
+            .name = "Jack",
+            .tempo = .{ 120, 128 },
+            .tags = .{ "chicago", "raw" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .snare, .steps = "....|x...|....|x..." },
+                .{ .role = .hat, .steps = "x.x.|x.x.|x.x.|x.xx" },
+                .{ .role = .shaker, .steps = "..x.|..x.|..x.|..x." },
+                .{ .role = .cowbell, .steps = "....|..o.|....|o..." },
+            },
+        },
+    },
+}

@@ -1,0 +1,70 @@
+// 3DAW pattern library (D94): drum & bass. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Drum & bass",
+    .about = "Two-step kick on 1 and the 'and' of 3, snares on 2 and 4, busy ghosted breaks; 170-178 BPM.",
+    .patterns = .{
+        .{
+            .name = "Two-step",
+            .group = "Two-step",
+            .variation = .a,
+            .tempo = .{ 170, 178 },
+            .tags = .{ "liquid", "rolling" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|..x.|...." },
+                .{ .role = .snare, .steps = "....|X...|....|X..." },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x.o.|x.o." },
+                .{ .role = .shaker, .steps = "gggg|gggg|gggg|gggg" },
+            },
+            .bass = .{ .steps = "x---|---.|..x-|--..", .notes = .{ .{0}, .{-5} }, .root = 31 },
+        },
+        .{
+            .name = "Two-step B",
+            .group = "Two-step",
+            .variation = .b,
+            .tempo = .{ 170, 178 },
+            .tags = .{ "rolling" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|..x.|.x.." },
+                .{ .role = .snare, .steps = "....|X..g|.g..|X..." },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x.o.|x.oo" },
+                .{ .role = .ride, .steps = "..x.|..x.|..x.|..x." },
+            },
+        },
+        .{
+            .name = "Two-step fill",
+            .group = "Two-step",
+            .variation = .fill,
+            .tempo = .{ 170, 178 },
+            .tags = .{ "fill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|..x.|...." },
+                .{ .role = .snare, .steps = "....|X..g|..xg|xxXX" },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x...|...." },
+                .{ .role = .tom_high, .steps = "....|....|....|o.o." },
+            },
+        },
+        .{
+            .name = "Chopped break",
+            .tempo = .{ 168, 176 },
+            .tags = .{ "jungle", "breakbeat" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.x.|....|..xx|...." },
+                .{ .role = .snare, .steps = "....|X..g|.g.x|..gX" },
+                .{ .role = .hat, .steps = "xoxo|xoxo|xoxo|xoxo" },
+                .{ .role = .ride, .steps = "x...|x...|x...|x..." },
+            },
+        },
+        .{
+            .name = "Halftime",
+            .tempo = .{ 170, 176 },
+            .tags = .{ "halftime", "heavy" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|....|..x." },
+                .{ .role = .snare, .steps = "....|....|X...|...." },
+                .{ .role = .hat, .steps = "x.x.|x.x.|x.x.|x.xx" },
+            },
+        },
+    },
+}

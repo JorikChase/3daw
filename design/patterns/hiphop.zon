@@ -1,0 +1,73 @@
+// 3DAW pattern library (D94): hip-hop / boom-bap. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Hip-hop",
+    .about = "Boom-bap: syncopated kick, heavy snare on 2 and 4, swung 8th or 16th hats; 84-96 BPM.",
+    .patterns = .{
+        .{
+            .name = "Boom bap",
+            .group = "Boom bap",
+            .variation = .a,
+            .tempo = .{ 84, 96 },
+            .swing = 0.5,
+            .tags = .{ "boom-bap", "classic" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|...x|..x.|...." },
+                .{ .role = .snare, .steps = "....|X...|....|X..." },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x.o.|x.o." },
+            },
+        },
+        .{
+            .name = "Boom bap B",
+            .group = "Boom bap",
+            .variation = .b,
+            .tempo = .{ 84, 96 },
+            .swing = 0.5,
+            .tags = .{ "boom-bap" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X..x|....|x.x.|..x." },
+                .{ .role = .snare, .steps = "....|X..g|....|X..." },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x.o.|x.xo" },
+            },
+        },
+        .{
+            .name = "Boom bap fill",
+            .group = "Boom bap",
+            .variation = .fill,
+            .tempo = .{ 84, 96 },
+            .swing = 0.5,
+            .tags = .{ "fill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|...x|..x.|x..." },
+                .{ .role = .snare, .steps = "....|X...|..g.|XgXX" },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x.o.|...." },
+            },
+        },
+        .{
+            .name = "Laid back",
+            .tempo = .{ 82, 92 },
+            .swing = 0.6,
+            .tags = .{ "lazy", "jazzy" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|x.x.|...x" },
+                .{ .role = .snare, .steps = "....|x...|....|x...", .nudge = 0.1 },
+                .{ .role = .rim, .steps = "....|...g|....|.g.." },
+                .{ .role = .hat, .steps = "o.g.|o.g.|o.g.|o.g." },
+            },
+            .chords = .{ .steps = "x---|----|x---|----", .notes = .{ .{ 2, 5, 9, 12 }, .{ 0, 4, 7, 11 } }, .root = 60 },
+        },
+        .{
+            .name = "Head nod",
+            .tempo = .{ 88, 98 },
+            .swing = 0.35,
+            .tags = .{ "straight-ish" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.x.|....|..x.|.x.." },
+                .{ .role = .snare, .steps = "....|X...|....|X..." },
+                .{ .role = .hat, .steps = "xoxo|xoxo|xoxo|xoxo" },
+                .{ .role = .shaker, .steps = "....|..g.|....|..g." },
+            },
+        },
+    },
+}

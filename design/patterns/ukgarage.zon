@@ -1,0 +1,64 @@
+// 3DAW pattern library (D94): UK garage / 2-step. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "UK garage",
+    .about = "Skippy 2-step kicks that avoid beat 3, rimshots and claps on 2 and 4, heavily swung hats; 128-136 BPM.",
+    .patterns = .{
+        .{
+            .name = "2-step",
+            .group = "2-step",
+            .variation = .a,
+            .tempo = .{ 128, 136 },
+            .swing = 0.55,
+            .tags = .{ "2-step", "shuffle" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|..x.|...x" },
+                .{ .role = .snare, .steps = "....|x...|....|x..." },
+                .{ .role = .rim, .steps = "....|...o|....|.o.." },
+                .{ .role = .hat, .steps = "..x.|.gx.|..x.|.gx." },
+            },
+            .bass = .{ .steps = "x-..|..x.|..x-|....", .notes = .{ .{0}, .{10}, .{7} }, .root = 36 },
+        },
+        .{
+            .name = "2-step B",
+            .group = "2-step",
+            .variation = .b,
+            .tempo = .{ 128, 136 },
+            .swing = 0.55,
+            .tags = .{ "2-step" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|.x..|..x." },
+                .{ .role = .snare, .steps = "....|x...|....|x..g" },
+                .{ .role = .hat, .steps = "..x.|.gx.|..x.|ggx." },
+                .{ .role = .shaker, .steps = "gogo|gogo|gogo|gogo" },
+            },
+        },
+        .{
+            .name = "2-step fill",
+            .group = "2-step",
+            .variation = .fill,
+            .tempo = .{ 128, 136 },
+            .swing = 0.55,
+            .tags = .{ "fill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|..x.|...." },
+                .{ .role = .snare, .steps = "....|x...|..g.|xgxx" },
+                .{ .role = .hat, .steps = "..x.|.gx.|..x.|...." },
+            },
+        },
+        .{
+            .name = "Speed garage",
+            .tempo = .{ 130, 136 },
+            .swing = 0.3,
+            .tags = .{ "4x4", "bassline" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .snare, .steps = "....|x...|....|x..." },
+                .{ .role = .open_hat, .steps = "..x.|..x.|..x.|..x." },
+                .{ .role = .hat, .steps = ".g.g|.g.g|.g.g|.ggg" },
+            },
+            .bass = .{ .steps = "..x.|.xx.|..x.|x.x.", .notes = .{ .{0}, .{12}, .{0}, .{0}, .{12}, .{10} }, .root = 31 },
+        },
+    },
+}

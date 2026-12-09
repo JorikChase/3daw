@@ -29,6 +29,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const io = M.mod(b, "src/io/root.zig", target, optimize);
     io.addImport("core", core);
     io.addImport("dsp", dsp);
+    io.addAnonymousImport("pattern_lib", .{ .root_source_file = b.path("design/patterns/lib.zig") });
     const plugins = M.mod(b, "src/plugins/web_stub.zig", target, optimize);
     plugins.addImport("core", core);
     const engine = M.mod(b, "src/engine/root.zig", target, optimize);

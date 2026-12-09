@@ -49,6 +49,7 @@ fn headless(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.Op
     const io = M.mod(b, "src/io/root.zig", t, optimize);
     io.addImport("core", core);
     io.addImport("dsp", dsp);
+    io.addAnonymousImport("pattern_lib", .{ .root_source_file = b.path("design/patterns/lib.zig") }); // D94
     const platform = M.mod(b, "src/platform/root.zig", t, optimize);
     const popts = b.addOptions();
     popts.addOption([]const u8, "shim", "");
