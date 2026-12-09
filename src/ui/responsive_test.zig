@@ -1,6 +1,7 @@
 //! D96 size and resize tests: every shipped workspace preset (its panels and tools) laid out
 //! headless at a ladder of window sizes, and through a live-resize drag, checked on the MCP tree:
 //!   - no visible node of size 0, none outside the window;
+//!   - no two interactive nodes of one panel covering each other;
 //!   - no interactive node under 12 pt (the hit-target floor used since the UX audit; how many
 //!     are under 24 pt is printed as a metric);
 //!   - text ellipsizes instead of spilling (the kit clips; nodes outside the window catch spills);
@@ -117,8 +118,9 @@ pub const Report = struct {
     outside: usize = 0,
     tiny: usize = 0,
     under24: usize = 0,
-    first: [3][160]u8 = undefined,
-    first_len: [3]usize = .{ 0, 0, 0 },
+    overlap: usize = 0,
+    first: [4][160]u8 = undefined,
+    first_len: [4]usize = .{ 0, 0, 0, 0 },
 
     fn note(r: *Report, which: usize, comptime fmt: []const u8, args: anytype) void {
         if (r.first_len[which] > 0) return;
@@ -139,6 +141,8 @@ pub fn check(gpa: std.mem.Allocator, tree_json: []const u8) !Report {
     const W = num(win.get("w").?);
     const H = num(win.get("h").?);
     var r: Report = .{};
+    var acts_buf: [4096]struct { id: []const u8, b: [4]f32 } = undefined;
+    var n_acts: usize = 0;
     for (root.get("nodes").?.array.items) |nv| {
         const n = nv.object;
         const st = n.get("states") orelse continue;
@@ -165,11 +169,32 @@ pub fn check(gpa: std.mem.Allocator, tree_json: []const u8) !Report {
         const role = if (n.get("role")) |rv| rv.string else "";
         const acts = n.get("actions") orelse continue;
         if (acts != .array or acts.array.items.len == 0 or isAny(role, &CONTAINERS) or isAny(role, &SMALL_OK)) continue;
+        if (n_acts < acts_buf.len and !in_rack) {
+            acts_buf[n_acts] = .{ .id = id, .b = .{ x, y, w, h } };
+            n_acts += 1;
+        }
         if (@min(w, h) < 12) {
             r.tiny += 1;
             r.note(2, "{s} {d:.0}x{d:.0}", .{ id, w, h });
         } else if (@min(w, h) < 24) r.under24 += 1;
     }
+        // interactive nodes covering each other (more than 4 pt², not parent / child)
+        for (acts_buf[0..n_acts], 0..) |a, i| for (acts_buf[i + 1 .. n_acts]) |c| {
+            if (std.mem.startsWith(u8, a.id, c.id) or std.mem.startsWith(u8, c.id, a.id)) continue;
+            // within one panel only (same first id segment): across panels it is layering (⌘K,
+            // dialogs, menus and floats over the panels below), not a layout fault
+            const pa = a.id[0 .. std.mem.indexOfScalar(u8, a.id, '.') orelse a.id.len];
+            const pc = c.id[0 .. std.mem.indexOfScalar(u8, c.id, '.') orelse c.id.len];
+            if (!std.mem.eql(u8, pa, pc)) continue;
+            // the clip-gain line lies on its clip by design (Edit + Mix)
+            if (std.mem.endsWith(u8, a.id, ".gain") or std.mem.endsWith(u8, c.id, ".gain")) continue;
+            const ix = @max(0, @min(a.b[0] + a.b[2], c.b[0] + c.b[2]) - @max(a.b[0], c.b[0]));
+            const iy = @max(0, @min(a.b[1] + a.b[3], c.b[1] + c.b[3]) - @max(a.b[1], c.b[1]));
+            if (ix * iy > 4) {
+                r.overlap += 1;
+                r.note(3, "{s} x {s}", .{ a.id, c.id });
+            }
+        };
     return r;
 }
 
@@ -235,8 +260,8 @@ test "D96 every shipped preset at every ladder size: nothing outside, nothing of
             const tr = try f.tree();
             defer testing.allocator.free(tr);
             const r = try check(testing.allocator, tr);
-            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) {s} {s} {s}\n", .{ pname, s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.msg(0), r.msg(1), r.msg(2) });
-            if (r.zero + r.outside + r.tiny > 0) fails += 1;
+            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} {s} {s} {s} {s}\n", .{ pname, s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
+            if (r.zero + r.outside + r.tiny + r.overlap > 0) fails += 1;
             if (gdir) |gd| if (std.mem.indexOfScalar(usize, &golden_sizes, si) != null) {
                 const sum = try summary(testing.allocator, tr);
                 defer testing.allocator.free(sum);
@@ -299,4 +324,60 @@ test "D96 live resize: dragging the window 1440 → 800 → 1440 in steps leaves
             return error.TestUnexpectedResult;
         }
     }
+}
+
+/// Panels and tools that are not a preset's default state, each opened in the default
+/// workspace (and the instruments on their own tracks), checked at every ladder size.
+const State = enum { piano, palette, collab, settings, session, mixer, drums, sampler, specimen };
+
+fn openState(f: *F, st: State, midi: core.Id, mclip: core.Id, inst: core.Id) !void {
+    switch (st) {
+        .piano => @import("piano_ui.zig").open(&f.v, &f.p, mclip),
+        .palette => try f.v.inject(.{ .key = .{ .key = .k, .mods = .{ .cmd = true } } }),
+        .collab => f.v.dialog = .collab,
+        .settings => @import("presence_ui.zig").pointerDown(&f.v, .settings_button),
+        .session, .mixer => {
+            const t = av.tree(&f.v);
+            const main = t.find("main") orelse return error.SkipZigTest;
+            _ = try av.apply(&f.v, main, .{ .set_editor = if (st == .session) .session else .mixer });
+        },
+        .drums, .sampler, .specimen => f.v.sel_track = inst,
+    }
+    _ = midi;
+}
+
+test "D96 panels and tools at every ladder size: piano roll, ⌘K, Collab, Settings, Session, Mixer, instruments" {
+    const pd = presetsDir() orelse return error.SkipZigTest;
+    var fails: usize = 0;
+    for (std.enums.values(State)) |st| {
+        var f = try F.init(testing.allocator);
+        defer f.deinit();
+        av.setDirs(&f.v, pd, null);
+        av.openShipped(&f.v);
+        try f.frame();
+        av.switchTo(&f.v, 0);
+        f.v.sel_track = f.track;
+        const midi = (try f.p.apply(f.gpa, .{ .add_track = .{ .name = core.Name.from("Inst"), .color = 0xff9f43, .kind = .midi } })).created;
+        const mclip = (try f.p.apply(f.gpa, .{ .add_midi_clip = .{ .track = midi, .start = 0, .length = 8 * tpq, .name = core.Name.from("Inst 1") } })).created;
+        switch (st) {
+            .drums, .sampler, .specimen => _ = try f.p.apply(f.gpa, .{ .add_device = .{ .track = midi, .kind = switch (st) {
+                .drums => .drums,
+                .sampler => .sampler,
+                else => .specimen,
+            } } }),
+            else => {},
+        }
+        try f.settle();
+        try openState(&f, st, midi, mclip, midi);
+        for (ladder) |s| {
+            f.v.resize(s.w, s.h, 2);
+            try f.settle();
+            const tr = try f.tree();
+            defer testing.allocator.free(tr);
+            const r = try check(testing.allocator, tr);
+            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} {s} {s} {s} {s}\n", .{ @tagName(st), s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
+            if (r.zero + r.outside + r.tiny + r.overlap > 0) fails += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), fails);
 }
