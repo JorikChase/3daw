@@ -586,6 +586,9 @@ pub fn Inst(comptime kind: Kind) type {
             const v = s.snapshot();
             var pv: std.ArrayList(ip.Pv) = .empty;
             for (F.specs(fxk), 0..) |sp, i| try pv.append(a, .{ .name = sp.name, .value = v.dev.fx[i] });
+            // the host's bypass (VST3 requires it to persist); 3DAW's preset loader ignores names
+            // it has no param for
+            if (v.dev.bypass) try pv.append(a, .{ .name = "Bypass", .value = 1 });
             var pads: std.ArrayList(ip.PadP) = .empty;
             var outs: std.ArrayList(ip.OutP) = .empty;
             for (s.pre.pads) |pp| {
@@ -648,6 +651,7 @@ pub fn Inst(comptime kind: Kind) type {
             // values: every param from the preset or its default (as 3DAW's presetLoad does)
             var v: Vals = .{ .dev = params.defaultDevice(kind) };
             for (F.specs(fxk), 0..) |sp, i| v.dev.fx[i] = F.clampReal(sp, ip.valueOf(pr.params, sp.name) orelse sp.def);
+            v.dev.bypass = (ip.valueOf(pr.params, "Bypass") orelse 0) >= 0.5;
             for (pr.pads) |pp| if (pp.index < slots) {
                 for (F.pad_specs, 0..) |sp, i| v.pad_p[pp.index][i] = F.clampReal(sp, ip.valueOf(pp.params, sp.name) orelse sp.def);
             };

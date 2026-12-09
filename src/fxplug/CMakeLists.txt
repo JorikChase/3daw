@@ -22,7 +22,7 @@ set(TDAW_ZIG_OUT "${CMAKE_CURRENT_SOURCE_DIR}/../../zig-out/fxplug" CACHE PATH "
 add_subdirectory(${DEPS}/clap ${CMAKE_BINARY_DIR}/clap EXCLUDE_FROM_ALL)
 add_subdirectory(${DEPS}/clap-wrapper ${CMAKE_BINARY_DIR}/clap-wrapper EXCLUDE_FROM_ALL)
 
-# kind | output name | AU subtype (manufacturer is "TDaw" = 3DAW)
+# kind | output name | AU subtype [| AU type, default aufx] (manufacturer is "TDaw" = 3DAW)
 set(TDAW_DEVICES
     "eq|3DAW EQ|tEQ2"
     "shaper|3DAW Shaper|tShp"
@@ -37,7 +37,10 @@ set(TDAW_DEVICES
     "correlation|3DAW Correlation|tCor"
     "spectrum|3DAW Spectrum|tSpc"
     "loudness|3DAW Loudness|tLuf"
-    "width|3DAW Width|tWid")
+    "width|3DAW Width|tWid"
+    "sampler|3DAW Sampler|tSmp|aumu"
+    "drums|3DAW Drum Rack|tDrm|aumu"
+    "specimen|3DAW Specimen|tSpm|aumu")
 
 add_custom_target(tdaw-fx-all)
 foreach(dev ${TDAW_DEVICES})
@@ -45,6 +48,11 @@ foreach(dev ${TDAW_DEVICES})
     list(GET f 0 kind)
     list(GET f 1 out)
     list(GET f 2 sub)
+    set(autype aufx)
+    list(LENGTH f nf)
+    if(nf GREATER 3)
+        list(GET f 3 autype)
+    endif()
     set(lib ${TDAW_ZIG_OUT}/libtdaw_fx_${kind}.a)
     if(NOT EXISTS ${lib})
         message(WARNING "missing ${lib}: run `zig build fxplug` first")
@@ -65,7 +73,7 @@ foreach(dev ${TDAW_DEVICES})
     add_library(tdaw-fx-${kind}-impl INTERFACE)
     target_link_libraries(tdaw-fx-${kind}-impl INTERFACE tdaw-fx-${kind}-zig clap
         "-framework CoreAudio" "-framework CoreMIDI" "-framework CoreFoundation"
-        "-framework AppKit" "-framework Foundation" "-framework Accelerate" objc)
+        "-framework AppKit" "-framework Foundation" "-framework Accelerate" "-framework AudioToolbox" "-framework CoreGraphics" objc)
     make_clapfirst_plugins(
         TARGET_NAME tdaw-fx-${kind}
         IMPL_TARGET tdaw-fx-${kind}-impl
@@ -79,7 +87,7 @@ foreach(dev ${TDAW_DEVICES})
         AUV2_MANUFACTURER_NAME "3DAW"
         AUV2_MANUFACTURER_CODE "TDaw"
         AUV2_SUBTYPE_CODE "${sub}"
-        AUV2_INSTRUMENT_TYPE "aufx")
+        AUV2_INSTRUMENT_TYPE "${autype}")
     # Export ONLY each format's entry points. Every 3DAW bundle carries the same clap-wrapper and
     # SDK code (e.g. the weak APFactory<…, wrapAsAUV2_inst0>::Construct); exported weak symbols
     # are coalesced by dyld across images, so a host loading two of our AUs would build the

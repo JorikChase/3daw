@@ -68,7 +68,7 @@ fn registerAu(comptime kind: Kind) !void {
     const exe = try std.fmt.bufPrintZ(&b, "{s}/{s}.component/Contents/MacOS/{s}", .{ opts.bundles, m.name, m.name });
     const h = dlopen(exe.ptr, 2) orelse return error.DlopenFailed;
     const f = dlsym(h, "wrapAsAUV2_inst0Factory") orelse return error.NoFactory;
-    const desc: AudioComponentDescription = .{ .type = fourcc("aufx"), .subtype = fourcc(m.au_subtype), .manufacturer = fourcc("TDaw") };
+    const desc: AudioComponentDescription = .{ .type = fourcc(if (kind.isInstrument()) "aumu" else "aufx"), .subtype = fourcc(m.au_subtype), .manufacturer = fourcc("TDaw") };
     const name = CFStringCreateWithCString(null, "3DAW: " ++ m.name, 0x08000100);
     _ = AudioComponentRegister(&desc, name, 0x00010000, @ptrCast(@alignCast(f))) orelse return error.RegisterFailed;
 }
@@ -92,14 +92,29 @@ fn signal(i: usize) f32 {
 
 const N = 24_000;
 
+/// The test signal plus a few notes (instruments play them, effects ignore them), at block starts
+/// so every format gets them at the same sample.
 fn render(inst: *plugins.Instance) ![2][]f32 {
     var x: [N]f32 = undefined;
     for (&x, 0..) |*s, i| s.* = signal(i);
     const out = [2][]f32{ try gpa.alloc(f32, N), try gpa.alloc(f32, N) };
     var pos: usize = 0;
-    while (pos < N) {
+    var bi: usize = 0;
+    while (pos < N) : (bi += 1) {
         const n = @min(BLOCK, N - pos);
-        inst.process(&.{ x[pos..][0..n], x[pos..][0..n] }, &.{ out[0][pos..][0..n], out[1][pos..][0..n] }, @intCast(n));
+        var ev: [2]plugins.types.NoteEvent = undefined;
+        var ne: usize = 0;
+        if (bi == 2 or bi == 20) {
+            // 7-bit velocities: VST3/AU reach the plugin through JUCE's MIDI path (n/127 exactly)
+            ev[0] = .{ .offset = 0, .kind = .on, .key = 36, .value = 114.0 / 127.0 };
+            ev[1] = .{ .offset = 0, .kind = .on, .key = 57, .value = 89.0 / 127.0 };
+            ne = 2;
+        } else if (bi == 15 or bi == 40) {
+            ev[0] = .{ .offset = 0, .kind = .off, .key = 36, .value = 64.0 / 127.0 };
+            ev[1] = .{ .offset = 0, .kind = .off, .key = 57, .value = 64.0 / 127.0 };
+            ne = 2;
+        }
+        inst.processEvents(&.{ x[pos..][0..n], x[pos..][0..n] }, &.{ out[0][pos..][0..n], out[1][pos..][0..n] }, @intCast(n), .{ .notes = ev[0..ne] });
         pos += n;
     }
     return out;
@@ -113,7 +128,7 @@ fn nullDb(a: [2][]f32, b: [2][]f32) f64 {
     return if (m == 0) -300 else 20 * std.math.log10(m);
 }
 
-const kinds = [_]Kind{ .eq, .shaper, .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width };
+const kinds = [_]Kind{ .eq, .shaper, .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen };
 
 test "bundles: every device loads as CLAP, VST3 and AU in 3DAW's host; VST3 = AU = CLAP" {
     var b0: [1024]u8 = undefined;
@@ -136,7 +151,7 @@ test "bundles: every device loads as CLAP, VST3 and AU in 3DAW's host; VST3 = AU
         var v = try plugins.host.loadInfo(gpa, .{ .format = .vst3, .uid = uid, .name = m.name, .path = vst3_p }, SR, BLOCK, .{ .offline = true });
         defer v.deinit();
         try registerAu(kind);
-        var a = try plugins.host.loadInfo(gpa, .{ .format = .au, .uid = "aufx:" ++ m.au_subtype ++ ":TDaw", .name = m.name, .path = "" }, SR, BLOCK, .{ .offline = true });
+        var a = try plugins.host.loadInfo(gpa, .{ .format = .au, .uid = (if (kind.isInstrument()) "aumu:" else "aufx:") ++ m.au_subtype ++ ":TDaw", .name = m.name, .path = "" }, SR, BLOCK, .{ .offline = true });
         defer a.deinit();
 
         try testing.expectEqual(c.latency(), v.latency());
@@ -199,5 +214,5 @@ test "bundles: every device loads as CLAP, VST3 and AU in 3DAW's host; VST3 = AU
             return error.TestUnexpectedResult;
         };
     }
-    std.debug.print("  bundles: 14 devices × CLAP/VST3/AU loaded in 3DAW's host; worst VST3/AU vs CLAP null {d:.0} dBFS\n", .{std.mem.max(f64, &report)});
+    std.debug.print("  bundles: {d} devices × CLAP/VST3/AU loaded in 3DAW's host; worst VST3/AU vs CLAP null {d:.0} dBFS\n", .{ kinds.len, std.mem.max(f64, &report) });
 }
