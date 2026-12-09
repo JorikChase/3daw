@@ -1,0 +1,8 @@
+# built tools and the harness binary (build.sh rebuilds them)
+/gt
+/tools/sheet
+/tools/sharpness
+/tools/cropper
+/tools/fieldtool
+/tools/profiler
+/tools/*.dSYM
