@@ -287,7 +287,8 @@ and the Classic look. Keep Live open next to it if you want to compare.
 
 28. Drag a send bar toward the return, put a device on the return, and listen.
 29. Arm a track (C), press F9, play a few bars, press F9 again. A take lands as one undo step.
-30. Press ⌘?. The help overlay lists these keys. Anything that felt different from Live, report with the Report action (D97), naming the step number.
+30. Press O and play: the metronome clicks (Settings ▸ Metronome sets the level). Right-click a clip: try Colour, Split here, Reverse (R) and Warp. Click the loop brace and press ↑, ⌘↑ and ⌘↓. Press Z on a selection, then X, then W and H.
+31. Press ⌘?. The help overlay lists these keys. Anything that felt different from Live, report with the Report action (D97), naming the step number.
 
 Known not there yet (pressing them says so, or nothing happens):
 
