@@ -391,6 +391,21 @@ const hand_tools = [_]Hand{
             return .{ .auto_record = .{ .on = a.on, .mode = a.mode } };
         }
     }.f),
+    hand("arrange_edit", "Arrangement edit", "Live-style arrangement edit on the main playlist of `tracks`, one undo step (docs/live-workflow.md). Ops: split (at the range edges, or at `start` when end = start), crop, clear, delete_time, insert_silence, duplicate_time, duplicate (range → copy after it; or `clips` → copies after them), paste_range (copy the range of `tracks` — or `clips` — to `track` at `at`, replacing what is there), nudge (`clips` by `delta`), fades / delete_fades (range or `clips`), consolidate (MIDI clips in the range → one clip). Returns {count, start, end} (the range to select next).", struct {
+        op: core.arrange.Op,
+        tracks: []const core.Id = &.{},
+        start: core.Tick = 0,
+        end: core.Tick = 0,
+        clips: []const core.Id = &.{},
+        delta: core.Tick = 0,
+        track: core.Id = 0,
+        at: core.Tick = 0,
+        pub const docs = .{ .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / fades / paste_range without a range).", .delta = "Nudge distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time (ticks)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .arrange = .{ .op = a.op, .tracks = a.tracks, .range = .{ .start = a.start, .end = a.end }, .clips = a.clips, .delta = a.delta, .track = a.track, .at = a.at } };
+        }
+    }.f),
     hand("session_share", "Share project", "Start co-editing (D14): returns a ticket (`3daw1.…`) another 3DAW joins with session_join. While shared, every edit goes through the shared document; undo/redo are per user.", NoArgs, .{}, struct {
         fn f(_: NoArgs) Request {
             return .session_share;

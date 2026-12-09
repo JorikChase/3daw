@@ -2080,6 +2080,11 @@ pub const App = struct {
     }
 
     /// mcp.Host `automation_record`.
+    /// MCP arrange_edit / tests: a Live-style arrangement edit (core.arrange), one undo step.
+    pub fn arrange(app: *App, r: core.arrange.Request) !core.arrange.Outcome {
+        return app.core.arrange(r);
+    }
+
     pub fn autoRecord(app: *App, on: bool, mode: mcp.RecordMode) !void {
         app.core.autoRecord(on, if (mode == .latch) .latch else .touch);
     }

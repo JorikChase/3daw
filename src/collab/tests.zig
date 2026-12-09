@@ -1269,3 +1269,74 @@ fn leastApplied(seen: *const std.EnumArray(std.meta.Tag(Command), usize), applie
     }
     return best;
 }
+
+/// docs/live-workflow.md: a Live-style arrangement edit (core.arrange) runs as several plain
+/// commands inside one per-user undo group, reading the shared model back between them.
+const ArrangeOnSession = struct {
+    s: *Session,
+    user: []const u8,
+    pub fn apply(x: ArrangeOnSession, cmd: core.Command) !P.Applied {
+        const r = try x.s.apply(cmd, x.user);
+        _ = try x.s.refresh();
+        return r;
+    }
+    pub fn project(x: ArrangeOnSession) *const P.Project {
+        return &x.s.cur;
+    }
+};
+
+fn arrangeAs(s: *Session, user: []const u8, req: core.arrange.Request) !core.arrange.Outcome {
+    try s.beginGroup(user);
+    defer s.endGroup(user);
+    _ = try s.refresh();
+    return core.arrange.run(ArrangeOnSession{ .s = s, .user = user }, testing.allocator, req);
+}
+
+test "live workflow: concurrent arrange edits (split, delete time, duplicate, paste) converge; undo is one step per user" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    try sync(gpa, a, b);
+    const q = core.time.ticks_per_quarter;
+    const t1 = (try a.apply(.{ .add_track = .{ .name = Name.from("Drums") } }, "ana")).created;
+    const t2 = (try a.apply(.{ .add_track = .{ .name = Name.from("Bass") } }, "ana")).created;
+    _ = try a.apply(.{ .add_clip = .{ .track = t1, .media = 1, .start = 0, .length = 8 * q } }, "ana");
+    _ = try a.apply(.{ .add_clip = .{ .track = t2, .media = 1, .start = 0, .length = 8 * q } }, "ana");
+    try sync(gpa, a, b);
+    // concurrently: ana splits + duplicates on Drums, ben deletes time and pastes on Bass
+    _ = try arrangeAs(a, "ana", .{ .op = .split, .tracks = &.{t1}, .range = .{ .start = 2 * q, .end = 6 * q } });
+    _ = try arrangeAs(a, "ana", .{ .op = .duplicate, .tracks = &.{t1}, .range = .{ .start = 2 * q, .end = 6 * q } });
+    _ = try arrangeAs(b, "ben", .{ .op = .delete_time, .tracks = &.{t2}, .range = .{ .start = 0, .end = 2 * q } });
+    _ = try arrangeAs(b, "ben", .{ .op = .paste_range, .tracks = &.{t2}, .range = .{ .start = 0, .end = 2 * q }, .track = t2, .at = 10 * q });
+    try sync(gpa, a, b);
+    const ca = try canon(gpa, a);
+    defer gpa.free(ca);
+    const cb = try canon(gpa, b);
+    defer gpa.free(cb);
+    try testing.expectEqualStrings(ca, cb);
+    _ = try a.refresh();
+    const ti1 = a.cur.trackIndex(t1).?;
+    const ti2 = a.cur.trackIndex(t2).?;
+    try testing.expectEqual(@as(usize, 3), a.cur.tracks.items[ti1].clips.items.len); // 0..2 2..6 6..10 (the copy replaced 6..8)
+    try testing.expectEqual(10 * q, endOf(&a.cur.tracks.items[ti1]));
+    try testing.expectEqual(@as(usize, 2), a.cur.tracks.items[ti2].clips.items.len); // 0..6 + 10..12
+    // ana's undo takes back her duplicate only (one step), ben's edits stay
+    try testing.expect(try a.undo("ana"));
+    try sync(gpa, a, b);
+    _ = try a.refresh();
+    _ = try b.refresh();
+    try testing.expectEqual(@as(usize, 3), a.cur.tracks.items[ti1].clips.items.len); // split pieces 0..2 2..6 6..8
+    try testing.expectEqual(8 * q, endOf(&a.cur.tracks.items[ti1]));
+    try testing.expectEqual(@as(usize, 2), b.cur.tracks.items[ti2].clips.items.len);
+}
+
+fn endOf(t: *const P.Track) core.Tick {
+    var e: core.Tick = 0;
+    for (t.clips.items) |c| e = @max(e, c.start + c.length);
+    return e;
+}

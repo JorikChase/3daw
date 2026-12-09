@@ -861,10 +861,21 @@ test "presence: peer cursors, selection outlines, chips in the tree; share and j
     const lp = f.v.localPresence();
     try testing.expectEqual(f.p.tracks.items[2].id, lp.cursor.?.track);
     try testing.expectEqual(@as(core.Tick, 2 * tpq), lp.cursor.?.tick);
-    // share dialog: start → request; with a ticket → copy
-    try f.click(.share_button, .{});
+    // D103 Collaborate dialog: join a project by code (paste with a newline), Enter → join request
+    try f.click(.collab_button, .{});
     gpa.free(try f.frame(.{}));
-    try testing.expectEqual(view.Dialog.share, f.v.dialog);
+    try testing.expectEqual(view.Dialog.collab, f.v.dialog);
+    try f.ev(.{ .text = .{ .text = "3daw:xyz\n" } });
+    try f.ev(.{ .key = .{ .key = .enter } });
+    var r0 = try f.frame(.{});
+    try testing.expectEqualStrings("3daw:xyz", findReq(r0, .join).?.join.ticket);
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+    gpa.free(r0);
+    // … or share this project: start → request; with a ticket → copy
+    try f.click(.collab_button, .{});
+    gpa.free(try f.frame(.{}));
+    r0 = try f.frame(.{});
+    gpa.free(r0);
     try f.click(.dialog_start, .{});
     var r = try f.frame(.{});
     try testing.expect(findReq(r, .share) != null);
@@ -876,16 +887,13 @@ test "presence: peer cursors, selection outlines, chips in the tree; share and j
     r = try f.frame(.{});
     try testing.expectEqualStrings("3daw:abc123", findReq(r, .copy_text).?.copy_text.text);
     gpa.free(r);
-    try f.ev(.{ .key = .{ .key = .escape } });
-    // join dialog: paste (with a newline), Enter → join request
-    gpa.free(try f.frame(.{}));
-    try f.click(.join_button, .{});
-    gpa.free(try f.frame(.{}));
-    try f.ev(.{ .text = .{ .text = "3daw:xyz\n" } });
-    try f.ev(.{ .key = .{ .key = .enter } });
+    // connected: the Collab button shows the peers; the dialog offers Chat and Leave
+    try testing.expectEqual(view.Dialog.collab, f.v.dialog);
+    try testing.expect(f.v.findNode(.chat_button) != null);
+    try f.click(.dialog_stop, .{});
     r = try f.frame(.{});
     defer gpa.free(r);
-    try testing.expectEqualStrings("3daw:xyz", findReq(r, .join).?.join.ticket);
+    try testing.expect(findReq(r, .leave_session) != null);
     try testing.expectEqual(view.Dialog.none, f.v.dialog);
 }
 

@@ -246,7 +246,7 @@ test "D81: right-click on an empty lane opens the arrangement menu; on a clip it
 test "D81: list menu — Add audio track, Customize ▸ Look ▸ Console, Density, Escape walks back" {
     var f = try F.init(testing.allocator, 1);
     defer f.deinit();
-    f.v.ctx.style = .list; // radial is the default (D89)
+    cm.setStyle(&f.v, .list); // radial is the default (D89)
     try f.frame();
     const pt = f.emptyLane();
     const n0 = f.p.tracks.items.len;
@@ -382,11 +382,16 @@ test "D81: radial — wedges select, sub-levels drill in, the centre goes back, 
     try f.frame();
     try testing.expect(!f.v.ctx.open);
     try testing.expectEqual(n0 + 1, f.p.tracks.items.len);
-    // the sub-level works in radial too: Customize ▸ Look ▸ List menus switches the style back
+    // D106: the style moved to the top bar's Settings dropdown (a list even while radial is set)
+    const sb = f.v.findNode(.settings_button).?.rect;
+    try f.v.inject(.{ .pointer_down = .{ .x = sb.x + 5, .y = sb.y + 5 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = sb.x + 5, .y = sb.y + 5 } });
+    try f.frame();
+    try testing.expectEqual(cm.Style.list, f.v.ctx.style);
+    try f.clickItem("Right-click menus");
+    try f.clickItem("List");
+    try testing.expectEqual(cm.Style.list, f.v.ctx.pref);
     try f.rightClick(pt[0], pt[1]);
-    try f.clickItem("Customize");
-    try f.clickItem("Look");
-    try f.clickItem("List menus");
     try testing.expectEqual(cm.Style.list, f.v.ctx.style);
 }
 
