@@ -1,0 +1,23 @@
+// 3DAW workspace preset: "3MAGIC" (D107/D108): the alchemy grid — a tile map you build on
+// (modules, waterways, cables, dams, terraces), drawn as isometric pixel art.
+// Design: design/concepts/alchemy/ (3magic-pixel, 3magic-layout); model: src/ui/magic/tilemap.zig.
+.{
+    .schema = "3daw.workspace/1",
+    .id = "3magic",
+    .label = "3MAGIC",
+    .provenance = "Ours (D107/D108): first in-app version of the 3MAGIC grid; arrangement and devices stay available below.",
+    .reference_window = .{ 1440, 900 },
+    .root = .{ .id = "window", .kind = .column, .children = .{
+        .{ .id = "control_bar", .kind = .bar, .size = 40, .editor = "control_bar", .source = "ours" },
+        .{ .id = "grid", .kind = .area, .min = 240, .editor = "magic", .source = "ours" },
+        .{ .id = "main", .kind = .area, .size = 150, .min = 48, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .toggle = "view.main.swap" },
+        .{ .id = "detail", .kind = .area, .size = 160, .min = 72, .collapse = .strip, .editor = "device_chain", .alt_editors = .{ "device_chain", "clip" }, .toggle = "view.detail.swap", .source = "ours" },
+        .{ .id = "status_bar", .kind = .bar, .size = 22, .editor = "status_bar", .source = "ours" },
+    } },
+    .toggles = .{
+        .{ .action = "view.main.swap", .mac = "Tab", .win = "Tab", .kind = .swap, .target = "main" },
+        .{ .action = "view.detail.swap", .mac = "Shift+Tab", .win = "Shift+Tab", .kind = .swap, .target = "detail" },
+        .{ .action = "area.maximize", .mac = "Cmd+Shift+M", .kind = .mode },
+    },
+    .focus_order = .{ "control_bar", "grid", "main", "detail", "status_bar" },
+}

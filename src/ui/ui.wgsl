@@ -345,6 +345,89 @@ fn orbFrag(in: VOut) -> vec4f {
   return acc * disc * in.color.a;
 }
 
+// ---- D107/D108 3MAGIC: isometric pixel-art prism per tile element ---------------------------
+// uv = (hw px: half width of the top diamond, side px: height of the side faces, art px size,
+// edge mask 0..15); color = body; extra = accent rgb24 (water, copper, light stripe);
+// kind bits 8-11 shape (0 slab, 1 channel, 2 cable, 3 module box, 4 dam), 12 ghost, 13 invalid,
+// 14 moss. Everything is quantised to the art-pixel grid and shaded by ordered dithering.
+fn bayer4(p: vec2f) -> f32 {
+  let i = (u32(p.x) & 3u) + (u32(p.y) & 3u) * 4u;
+  var m = array<f32, 16>(0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
+  return (m[i] + 0.5) / 16.0;
+}
+fn isoFrag(in: VOut) -> vec4f {
+  let hw = in.prm.x;
+  let side = in.prm.y;
+  let ap = max(in.prm.z, 1.0);
+  let mask = u32(in.prm.w);
+  let shape = (in.kind >> 8u) & 15u;
+  let ghost = ((in.kind >> 12u) & 1u) == 1u;
+  let bad = ((in.kind >> 13u) & 1u) == 1u;
+  let moss = ((in.kind >> 14u) & 1u) == 1u;
+  let cell = floor((in.local + in.halfsz) / ap);
+  let q = (cell + 0.5) * ap;
+  let sx = q.x - hw;
+  let sy = q.y;
+  let acc_u = u32(in.extra);
+  let acc = vec3f(f32((acc_u >> 16u) & 255u), f32((acc_u >> 8u) & 255u), f32(acc_u & 255u)) / 255.0;
+  let n = hash21(floor(in.pos.xy / ap));
+  var col = in.color.rgb;
+  var a = 1.0;
+  var lvl = 1.0;
+  let dtop = abs(sx) / hw + abs(sy - hw * 0.5) / (hw * 0.5);
+  let ye = hw - abs(sx) * 0.5;
+  let edge_px = ap * 1.2;
+  if (dtop <= 1.0) {
+    let u = (sy / (hw * 0.5) + sx / hw) * 0.5;
+    let v = (sy / (hw * 0.5) - sx / hw) * 0.5;
+    lvl = 1.0 - 0.10 * (u + v);
+    let g = ap / (hw * 1.0);
+    if (shape == 0u || shape == 1u) { if (u < g || v < g) { lvl = lvl * 0.78; } }
+    if (moss && n < 0.12) { col = mix(col, vec3f(0.29, 0.48, 0.22), 0.8); }
+    if (shape == 1u) {
+      let w = 0.27;
+      var wet = abs(u - 0.5) < w && abs(v - 0.5) < w;
+      if ((mask & 1u) != 0u && abs(u - 0.5) < w && v < 0.5) { wet = true; }
+      if ((mask & 2u) != 0u && abs(v - 0.5) < w && u > 0.5) { wet = true; }
+      if ((mask & 4u) != 0u && abs(u - 0.5) < w && v > 0.5) { wet = true; }
+      if ((mask & 8u) != 0u && abs(v - 0.5) < w && u < 0.5) { wet = true; }
+      if (wet) { col = acc; lvl = 0.9 + select(0.0, 0.35, n > 0.93); }
+    } else if (shape == 2u) {
+      let w = 0.075;
+      var on = abs(u - 0.5) < w * 1.6 && abs(v - 0.5) < w * 1.6;
+      if ((mask & 1u) != 0u && abs(u - 0.5) < w && v < 0.5) { on = true; }
+      if ((mask & 2u) != 0u && abs(v - 0.5) < w && u > 0.5) { on = true; }
+      if ((mask & 4u) != 0u && abs(u - 0.5) < w && v > 0.5) { on = true; }
+      if ((mask & 8u) != 0u && abs(v - 0.5) < w && u < 0.5) { on = true; }
+      if (!on) { return vec4f(0.0); }
+      col = acc;
+      lvl = select(0.8, 1.15, (abs(u - 0.5) + abs(v - 0.5)) < 0.12 || n > 0.8);
+    } else if (shape == 3u) {
+      if (abs(u - 0.5) < 0.2 && abs(v - 0.5) < 0.2) { col = acc; lvl = 1.2; }
+    } else if (shape == 4u) {
+      if (fract(u * 3.0) < 0.12 || fract(v * 3.0) < 0.12) { lvl = 0.7; }
+    }
+    if (1.0 - dtop < edge_px / hw) { lvl = lvl * 0.6; }
+  } else if (sy >= ye && sy <= ye + side && abs(sx) <= hw) {
+    if (shape == 2u) { return vec4f(0.0); }
+    lvl = select(0.55, 0.74, sx < 0.0);
+    if (sy > ye + side - edge_px || abs(sx) < ap * 0.6) { lvl = lvl * 0.62; }
+    if (shape == 4u && fract((sy - ye) / (ap * 3.0)) < 0.34) { lvl = lvl * 0.8; }
+    if (shape == 3u && sx > 0.0 && sy - ye < ap * 3.0 && sy - ye > ap) { col = acc; lvl = 1.25; }
+    if (moss && n < 0.08 && sy - ye < ap * 4.0) { col = mix(col, vec3f(0.24, 0.40, 0.20), 0.8); }
+  } else {
+    return vec4f(0.0);
+  }
+  // ordered-dither the light into 5 levels, plus a little per-pixel grain
+  let l5 = (lvl + (n - 0.5) * 0.06) * 4.0;
+  let lq = (floor(l5) + select(0.0, 1.0, fract(l5) > bayer4(cell))) / 4.0;
+  col = col * lq;
+  if (ghost) { a = 0.55; col = mix(col, vec3f(0.55, 0.95, 0.75), 0.35); }
+  if (bad) { col = mix(col, vec3f(1.0, 0.25, 0.2), 0.6); }
+  a = a * in.color.a;
+  return vec4f(col * a, a);
+}
+
 fn shapeFrag(in: VOut) -> vec4f {
   let glow = f32((in.kind >> 16u) & 255u);
   let hs = max(in.halfsz - vec2f(glow), vec2f(0.5));
@@ -501,6 +584,7 @@ fn arcFrag(in: VOut) -> vec4f {
   if (kd == 10u) { return plotFrag(in); }
   if (kd == 11u) { return arcFrag(in); }
   if (kd == 12u) { return orbFrag(in); }
+  if (kd == 13u) { return isoFrag(in); }
   if (in.kind == 6u) { // right-pointing triangle filling the rect (play icon)
     let q = in.local / (in.halfsz * 2.0) + vec2f(0.5); // 0..1
     let edge = 0.5 - abs(q.y - 0.5);                   // half-height at this x

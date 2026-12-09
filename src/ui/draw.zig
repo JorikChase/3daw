@@ -17,6 +17,7 @@ pub const Kind = enum(u32) {
     shape = 9, // rect SDF v2: per-corner square/round/chamfer, stroke-only, materials, glow
     plot = 10, // AA polyline / fill / cells / dots from per-frame plot data (one quad per curve)
     arc = 11, // ring/arc segment or tick ring (dials), round caps, glow
+    iso = 13, // D107/D108: 3MAGIC isometric pixel prism per tile element (magic_ui.zig)
     orb = 12, // D78: glass sphere filled with glowing liquid (level, tilt, waveform, strata, bubbles)
 };
 

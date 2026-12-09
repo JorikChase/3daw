@@ -309,6 +309,8 @@ fn mapKey(code: u16) T.Key {
         13 => .w,
         7 => .x,
         44 => .slash,
+        33 => .bracket_left,
+        30 => .bracket_right,
         111 => .f12,
         122 => .f1,
         120 => .f2,

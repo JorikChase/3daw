@@ -39,4 +39,6 @@ test {
     _ = @import("live_workflow_test.zig");
     _ = anim;
     _ = aero;
+    _ = @import("magic_ui.zig");
+    _ = @import("magic/tilemap.zig");
 }

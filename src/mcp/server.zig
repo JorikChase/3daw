@@ -271,6 +271,24 @@ const hand_tools = [_]Hand{
             return .{ .area = .{ .op = "area_join", .area = a.area, .other = a.other } };
         }
     }.f),
+    hand("magic", "3MAGIC grid", "D107/D108 3MAGIC workspace (the alchemy grid; open it with workspace_switch \"3MAGIC\" or an area with editor \"magic\"). op: state | tool (name = module, waterway, cable, dam, raise, lower, erase, or a module type: cauldron, mortar, heat sink, filter, vial) | place (module at x,y) | route (name = waterway|cable, from x,y to x2,y2: an L path, auto-joining) | dam (toggle on the channel at x,y; name = n|e|s|w edge) | land (raise at x,y..x2,y2; name = lower to lower) | erase (top element at x,y) | flip | rotate | step (advance the essence balls n seconds) | preview (ghost of the current tool at x,y; with x2,y2 a ghost route from x,y; name = clear). Tiles are map coordinates (20 x 16). Returns the map state: tool, flip, status, element counts, balls.", struct {
+        op: []const u8,
+        name: []const u8 = "",
+        x: i32 = 0,
+        y: i32 = 0,
+        x2: i32 = 0,
+        y2: i32 = 0,
+        n: f32 = 0,
+        pub const docs = .{ .op = "state | tool | place | route | dam | land | erase | flip | rotate | step | preview", .name = "Tool / module type, route kind, dam edge, or lower.", .x = "Tile x.", .y = "Tile y.", .x2 = "Route / land end x.", .y2 = "Route / land end y.", .n = "Seconds to step." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            var op_buf: []const u8 = "magic_state";
+            inline for (.{ "state", "tool", "place", "route", "dam", "land", "erase", "flip", "rotate", "step", "preview" }) |o| {
+                if (std.mem.eql(u8, a.op, o)) op_buf = "magic_" ++ o;
+            }
+            return .{ .area = .{ .op = op_buf, .name = a.name, .rect = .{ @floatFromInt(a.x), @floatFromInt(a.y), @floatFromInt(a.x2), @floatFromInt(a.y2) }, .size = a.n } };
+        }
+    }.f),
     hand("area_set", "Set area", "Change one area: its editor, show/hide (also splits such as area.left), size in pt, per-area zoom (0.75..2), the device a tool area shows, or an action: focus, maximize (toggle), swap (alt editors), toggle (show/hide or collapse to its strip).", struct {
         area: []const u8,
         editor: []const u8 = "",

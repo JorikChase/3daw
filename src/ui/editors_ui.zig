@@ -131,6 +131,11 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
             bodyBg(v, e, i, b);
             @import("aero_ui.zig").drawOrganism(v, e, p, i, b);
         },
+        .magic => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            @import("magic_ui.zig").draw_(v, e, i, b);
+        },
         .orbs => {
             const b = header(v, e, i, r, "");
             bodyBg(v, e, i, b);
@@ -820,6 +825,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                 x += sw + 2;
             }
         },
+        .magic => try @import("magic_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
         .organism, .orbs => try @import("aero_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }, ed == .organism),
         .tool => {
             var vb: [64]u8 = undefined;

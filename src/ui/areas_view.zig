@@ -1663,6 +1663,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods, cl
         },
         .browser_row, .browser_folder, .overview, .info_body, .session_slot, .tool_pick => eds.pointerDown(v, target, x, y, clicks),
         .orb_spec, .orb_act, .orb_pond, .sample_orb => @import("aero_ui.zig").pointerDown(v, target, x, clicks),
+        .magic_tool, .magic_map => @import("magic_ui.zig").pointerDown(v, target, x, y, mods),
         else => return false,
     }
     return true;
@@ -2005,6 +2006,11 @@ fn areaArg(v: *const View, s: []const u8) ?u16 {
 /// `area_*` / `workspace_*` MCP tools. Writes one JSON value.
 pub fn mcp(v: *View, c: Call, w: *std.Io.Writer) !void {
     const op = c.op;
+    if (std.mem.startsWith(u8, op, "magic_")) { // D108 3MAGIC tools
+        var s: std.json.Stringify = .{ .writer = w };
+        const r = c.rect orelse [4]f32{ 0, 0, 0, 0 };
+        return @import("magic_ui.zig").mcp(v, op, .{ .name = c.name, .x = @intFromFloat(r[0]), .y = @intFromFloat(r[1]), .x2 = @intFromFloat(r[2]), .y2 = @intFromFloat(r[3]), .n = c.size }, &s);
+    }
     if (std.mem.eql(u8, op, "workspace_list")) return writeWorkspaces(v, w);
     if (std.mem.eql(u8, op, "workspace_switch")) {
         const k = try openPreset(v, c.name);

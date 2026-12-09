@@ -440,6 +440,7 @@ const GpuWindow = struct {
                 o.radius = if (draw.kindOf(in.kind) == .orb) in.radius else in.radius * k; // orb: plot offset
                 switch (draw.kindOf(in.kind)) { // R14 primitives keep sizes in uv/extra (px)
                     .shape => o.uv = .{ in.uv[0] * k, in.uv[1] * k, in.uv[2] * k, in.uv[3] * k },
+                    .iso => o.uv = .{ in.uv[0] * k, in.uv[1] * k, in.uv[2] * k, in.uv[3] },
                     .arc => {
                         o.uv[2] = in.uv[2] * k;
                         o.extra = in.extra * k;
