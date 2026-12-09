@@ -25,14 +25,26 @@ pub fn glassInstance(profile: u32, cx: f32, cy: f32, w: f32, h: f32, radius: f32
     };
 }
 
+var io_global: std.Io = undefined;
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
+    io_global = io;
     var args = try init.minimal.args.iterateAllocator(gpa);
     defer args.deinit();
     _ = args.next();
     const first = args.next() orelse return error.Usage;
-    const win = try ui.Window.create(gpa, "design/tokens.json", .{ .width = W, .height = H, .title = "R22 glass" });
+    const is_bench = std.mem.eql(u8, first, "--bench");
+    var bn: u32 = 200;
+    var ww: f32 = W;
+    var wh: f32 = H;
+    if (is_bench) {
+        bn = try std.fmt.parseInt(u32, args.next() orelse "200", 10);
+        if (args.next()) |t| ww = try std.fmt.parseFloat(f32, t);
+        if (args.next()) |t| wh = try std.fmt.parseFloat(f32, t);
+    }
+    const win = try ui.Window.create(gpa, "design/tokens.json", .{ .width = ww, .height = wh, .title = "R22 glass" });
     defer win.deinit();
     const geo = win.geometry();
     const s = geo.scale;
@@ -40,9 +52,8 @@ pub fn main(init: std.process.Init) !void {
     const fw = geo.drawable[0];
     const fh = geo.drawable[1];
 
-    if (std.mem.eql(u8, first, "--bench")) {
-        const n = try std.fmt.parseInt(u32, args.next() orelse "200", 10);
-        try bench(gpa, win, s, n);
+    if (is_bench) {
+        try bench(gpa, win, s, bn, ww, wh);
         return;
     }
     const cases = try std.Io.Dir.cwd().readFileAlloc(io, first, gpa, .limited(1 << 20));
@@ -76,13 +87,15 @@ pub fn main(init: std.process.Init) !void {
 
 /// A typical screen with glass: 300 UI rects + text-sized glyph quads behind, then a toggle, a
 /// slider bubble, a panel-sized glass and a button row. GPU ms per frame (offscreen, R4 method).
-fn bench(gpa: std.mem.Allocator, win: *ui.Window, s: f32, n: u32) !void {
+fn bench(gpa: std.mem.Allocator, win: *ui.Window, s: f32, n: u32, ww: f32, wh: f32) !void {
     var list: std.ArrayList(draw.Instance) = .empty;
     defer list.deinit(gpa);
     var k: u32 = 0;
-    while (k < 300) : (k += 1) {
-        const x: f32 = @floatFromInt((k * 37) % 380);
-        const y: f32 = @floatFromInt((k * 53) % 220);
+    const cols: u32 = @intFromFloat(@max(20, ww - 20));
+    const rows: u32 = @intFromFloat(@max(20, wh - 20));
+    while (k < 3000) : (k += 1) {
+        const x: f32 = @floatFromInt((k * 37) % cols);
+        const y: f32 = @floatFromInt((k * 53) % rows);
         try list.append(gpa, .{ .rect = .{ x * s, y * s, 18 * s, 10 * s }, .uv = .{ 0, 0, 0, 0 }, .clip = .{ 0, 0, 1e9, 1e9 }, .color = 0xff000000 | (k *% 0x9e3779b9 & 0xffffff), .kind = 0, .radius = 3 * s });
     }
     const base = list.items.len;
@@ -91,6 +104,12 @@ fn bench(gpa: std.mem.Allocator, win: *ui.Window, s: f32, n: u32) !void {
     try list.append(gpa, glassInstance(3, 140, 200, 30, 25, 12.5, 1, s, true)); // slider bubble
     for (0..4) |i| try list.append(gpa, glassInstance(1, 70 + @as(f32, @floatFromInt(i)) * 70, 215, 60, 28, 14, 1, s, true));
     const with = win.benchList(list.items, &.{}, n);
+    // the live path (backdrop drawn from the instances before the first glass), as a picture
+    const img = try win.renderList(gpa, list.items, &.{}, .{ 0.12, 0.12, 0.14, 1 });
+    defer gpa.free(img.rgba);
+    const png = try ui.png.encodeRgba(gpa, img.w, img.h, img.rgba);
+    defer gpa.free(png);
+    try std.Io.Dir.cwd().writeFile(io_global, .{ .sub_path = "zig-out/r22_bench.png", .data = png });
     const without = win.benchList(list.items[0..base], &.{}, n);
-    std.debug.print("r22 bench: {d} instances, {d} glass; GPU {d:.3} ms/frame with glass, {d:.3} without (glass cost {d:.0} µs)\n", .{ list.items.len, list.items.len - base, with, without, (with - without) * 1000 });
+    std.debug.print("r22 bench {d}x{d} px: {d} instances, {d} glass; GPU {d:.3} ms/frame with glass, {d:.3} without (glass cost {d:.0} µs)\n", .{ @as(u32, @intFromFloat(ww * s)), @as(u32, @intFromFloat(wh * s)), list.items.len, list.items.len - base, with, without, (with - without) * 1000 });
 }
