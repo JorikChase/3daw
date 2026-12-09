@@ -706,7 +706,17 @@ pub const View = struct {
     /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
     arr: arrsel.State = .{},
     /// D96 dwell tooltip: the control under a still pointer and for how many frames.
-    dwell: struct { target: Target = .none, frames: u32 = 0, x: f32 = -1, y: f32 = -1 } = .{},
+    dwell: struct {
+        target: Target = .none,
+        frames: u32 = 0,
+        x: f32 = -1,
+        y: f32 = -1,
+        /// The shown tip (MCP lists it as node "tooltip"): its text, looked up once, and rect.
+        text: [96]u8 = undefined,
+        len: usize = 0,
+        rect: Rect = .{},
+        keyboard: bool = false,
+    } = .{},
     sel_band: ?u8 = null,
     sel_device: ?Id = null,
     /// Native drum rack: the selected pad (its chain shows beside the pads) and the pad note
@@ -1987,7 +1997,7 @@ pub const View = struct {
         palette.emit(v, &e, L);
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
-        presence.emitDwell(v, &e, L); // D96 dwell tooltips (Collab, Settings)
+        presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
@@ -2628,6 +2638,8 @@ pub const View = struct {
         try areas.writeTree(v, w, &first, filter, L, p);
         try v.writeKitTree(w, &first, filter);
         try presence.writeTree(v, w, &first, filter, L, p);
+        // D96: the dwell tooltip while it shows
+        if (v.dwell.rect.w > 0 and v.dwell.len > 0) try put(w, &first, filter, .{ .id = "tooltip", .parent = "app", .role = "tooltip", .name = v.dwell.text[0..v.dwell.len], .rect = v.dwell.rect, .visible = true, .extra = if (v.dwell.keyboard) ",\"keyboard\":true" else "" });
         try w.writeAll("]}\n");
     }
 };

@@ -381,3 +381,43 @@ test "D96 panels and tools at every ladder size: piano roll, ⌘K, Collab, Setti
     }
     try testing.expectEqual(@as(usize, 0), fails);
 }
+
+test "D96 dwell tooltip: a still pointer shows the control's name (MCP node \"tooltip\"); moving hides it; keyboard focus shows it too" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    f.v.project = &f.p;
+    try f.frame();
+    const play = f.v.findNode(.play) orelse return error.NotDrawn;
+    const x = play.rect.x + play.rect.w / 2;
+    const y = play.rect.y + play.rect.h / 2;
+    try f.v.inject(.{ .pointer_move = .{ .x = x, .y = y } });
+    for (0..10) |_| try f.frame();
+    var tr = try f.tree();
+    try testing.expect(std.mem.indexOf(u8, tr, "\"id\":\"tooltip\"") == null); // not yet
+    testing.allocator.free(tr);
+    for (0..20) |_| try f.frame();
+    tr = try f.tree();
+    try testing.expect(std.mem.indexOf(u8, tr, "\"id\":\"tooltip\",\"parent\":\"app\",\"role\":\"tooltip\",\"name\":\"Play\"") != null);
+    testing.allocator.free(tr);
+    // a move hides it
+    try f.v.inject(.{ .pointer_move = .{ .x = x + 3, .y = y } });
+    try f.frame();
+    tr = try f.tree();
+    try testing.expect(std.mem.indexOf(u8, tr, "\"id\":\"tooltip\"") == null);
+    testing.allocator.free(tr);
+    // keyboard: Tab walks the focus; on a control the tip follows it
+    var shown = false;
+    for (0..12) |_| {
+        try f.v.inject(.{ .key = .{ .key = .tab, .mods = .{} } });
+        for (0..30) |_| try f.frame();
+        if (f.v.dwell.len > 0 and f.v.dwell.rect.w > 0) {
+            shown = true;
+            break;
+        }
+    }
+    try testing.expect(shown);
+    tr = try f.tree();
+    defer testing.allocator.free(tr);
+    try testing.expect(std.mem.indexOf(u8, tr, "\"role\":\"tooltip\"") != null);
+    try testing.expect(std.mem.indexOf(u8, tr, "\"keyboard\":true") != null);
+}
