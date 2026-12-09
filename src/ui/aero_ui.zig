@@ -555,15 +555,28 @@ fn parentX(L: *const OrgLayout, o: *const Organism, i: u16) f32 {
 const actions = [_][]const u8{ "Grow 6", "Keep", "Set B", "Prune", "Replant" };
 
 pub fn barRects(L: *const OrgLayout, out: *[actions.len + 2]Rect) void {
-    var x = L.bar.x;
+    // polish-3: in a narrow Organism area (Alien Studio at 1024 pt: 412 pt) the row overflowed and
+    // the motion chip covered Replant and the morph slider. Narrow: the chip compacts, then the
+    // buttons shrink (to 75 %), and below that the chip gives way (motion still follows the look).
     const widths = [_]f32{ 76, 54, 56, 58, 66 };
-    for (widths, 0..) |w, k| {
-        out[k] = .{ .x = x, .y = L.bar.y + 3, .w = w, .h = 22 };
-        x += w + 6;
+    var sum: f32 = 0;
+    for (widths) |w| sum += w;
+    const gaps: f32 = 6 * @as(f32, @floatFromInt(widths.len));
+    const slider_min: f32 = 60 + 10;
+    var chip_w: f32 = if (L.bar.w >= sum + gaps + slider_min + 8 + 100) 100 else 76;
+    var f = @min(1, (L.bar.w - chip_w - 8 - slider_min - gaps) / sum);
+    if (f < 0.75) {
+        chip_w = 0;
+        f = std.math.clamp((L.bar.w - slider_min - gaps) / sum, 0.5, 1);
     }
-    // morph slider, motion chip
-    out[actions.len] = .{ .x = x + 10, .y = L.bar.y + 8, .w = @max(60, L.bar.x + L.bar.w - x - 130), .h = 12 };
-    out[actions.len + 1] = .{ .x = L.bar.x + L.bar.w - 100, .y = L.bar.y + 3, .w = 100, .h = 22 };
+    var x = L.bar.x;
+    for (widths, 0..) |w, k| {
+        out[k] = .{ .x = x, .y = L.bar.y + 3, .w = @round(w * f), .h = 22 };
+        x += out[k].w + 6;
+    }
+    const chip_gap: f32 = if (chip_w > 0) 8 else 0;
+    out[actions.len] = .{ .x = x + 10, .y = L.bar.y + 8, .w = @max(60, L.bar.x + L.bar.w - x - 10 - chip_w - chip_gap), .h = 12 };
+    out[actions.len + 1] = .{ .x = L.bar.x + L.bar.w - chip_w, .y = L.bar.y + 3, .w = chip_w, .h = if (chip_w > 0) 22 else 0 };
 }
 
 pub fn drawOrganism(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) void {
@@ -708,10 +721,11 @@ pub fn drawOrganism(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, 
     prim.shape(e, ms, tk.withAlpha(hex("#ffffff"), if (aero) 140 else 40), .{ .corner = @splat(.round), .size = @splat(ms.h / 2), .material = if (aero) .glass else .flat, .mat = 1 }, r);
     if (o.morph > 0) prim.shape(e, .{ .x = ms.x, .y = ms.y, .w = @max(ms.h, ms.w * o.morph), .h = ms.h }, hex("#ff4fd8"), .{ .corner = @splat(.round), .size = @splat(ms.h / 2), .material = if (aero) .gel else .flat, .mat = 1 }, r);
     var mb: [32]u8 = undefined;
-    e.text(.micro, std.fmt.bufPrint(&mb, "Morph A→B {d:.0}%", .{o.morph * 100}) catch "", ms.x + 6, ms.y + ms.h + 9, t.text_secondary, r);
+    vw.textFit(e, .micro, std.fmt.bufPrint(&mb, "Morph A→B {d:.0}%", .{o.morph * 100}) catch "", ms.x + 6, ms.y + ms.h + 9, t.text_secondary, ms.w - 6, r);
     v.node(.{ .orb_act = actions.len }, .{ .x = ms.x, .y = ms.y - 5, .w = ms.w, .h = ms.h + 10 }, r);
     // motion chip
     const mc = br[actions.len + 1];
+    if (mc.w <= 0) return;
     const mo = v.anim.motion();
     if (aero) gelKey(v, e, mc, mo.label(), mo == .on, hex("#b4ff39"), r) else v.button(e, mc, mo.label(), mo == .on, t.accent, r);
     v.node(.{ .orb_act = actions.len + 1 }, mc, r);

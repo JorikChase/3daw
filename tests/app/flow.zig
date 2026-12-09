@@ -1529,6 +1529,15 @@ test "app M4: MIDI over MCP — instrument, clip, notes, expression; render play
         try testing.expectEqual(core.TrackKind.midi, tr2.kind);
         try testing.expect(tr2.devices.items[0].instrument);
 
+        // ⌘K "Export stems" with no path: the user is told what is missing (polish-3; it closed silently)
+        {
+            var nsink = Sink.init(gpa);
+            defer nsink.deinit();
+            app.pal.queryScoped("stems", .all, &.{ .ctx = &nsink, .addFn = Sink.add });
+            try app.pal.run(.action, @intFromEnum(app_mod.palette.Action.export_stems), t2, null);
+            try testing.expect(std.mem.indexOf(u8, app.message(), "needs a path") != null);
+        }
+
         var job: mcp.Job = .{ .req = .{ .save = folder }, .arena = arena };
         try mailbox.post(io, &job);
         try pumpJob(app, &mailbox, &job);

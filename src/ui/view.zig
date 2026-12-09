@@ -2450,6 +2450,10 @@ pub const View = struct {
     pub fn put(w: *std.Io.Writer, first: *bool, f: TreeFilter, n_in: NodeOut) !void {
         var n = n_in;
         if (n.visible and inHiddenTrack(f.hidden_tracks, n.id)) n.visible = false;
+        // a node with no area cannot be seen or hit: the status line with no message, and the
+        // ruler / header divider while the Session view replaces the arrangement, were listed
+        // visible at size 0 (polish-3). Lines 1 pt thin (playhead) keep their area.
+        if (n.visible and (n.rect.w <= 0 or n.rect.h <= 0)) n.visible = false;
         if (!keep(f, n)) return;
         if (!first.*) try w.writeByte(',');
         first.* = false;

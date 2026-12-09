@@ -237,7 +237,13 @@ fn polyline(e: *draw.Emitter, g: Rect, s: *const State, ys: []const f32, width: 
     }
 }
 
-fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, _: Rect) void {
+fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, clip: Rect) void {
+    // everything below clips to `g`; the area's clip bounds it too (at 1024 pt in Alien Studio the
+    // display ran 125 pt into the next area; polish-3)
+    const prev_bound = e.bound;
+    const cb = e.px(clip);
+    e.bound = if (prev_bound) |b| .{ @max(b[0], cb[0]), @max(b[1], cb[1]), @min(b[2], cb[2]), @min(b[3], cb[3]) } else cb;
+    defer e.bound = prev_bound;
     const c: *const DispCtx = @ptrCast(@alignCast(ctx));
     const v = c.v;
     const s = c.s;
