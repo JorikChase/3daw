@@ -163,12 +163,17 @@ fn drawPad(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const PadCtx = @ptrCast(@alignCast(ctx));
     const t = c.t;
     const base = if (c.sample) tk.mix(t.surface_inset, c.color, 0.22) else t.surface_inset;
-    e.rect(r, if (c.lit) tk.mix(base, c.color, 0.65) else base, t.radius_sm + 1, clip);
+    // pads take the look's chip shape (chamfers, outlines, materials) like every other key in
+    // a framed look; in Studio/Classic that is the same rounded cell as before (polish-3)
+    var st = t.look.shapeOf(.chip).style();
+    prim.shape(e, r, if (c.lit) tk.mix(base, c.color, 0.65) else base, st, clip);
+    if (t.look.skinned() and !c.sel) {
+        st.stroke = 1;
+        prim.shape(e, r, tk.withAlpha(c.color, if (c.sample) 150 else 70), st, clip);
+    }
     if (c.sel) {
-        e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1.5 }, t.focus_ring, 0, clip);
-        e.rect(.{ .x = r.x, .y = r.y + r.h - 1.5, .w = r.w, .h = 1.5 }, t.focus_ring, 0, clip);
-        e.rect(.{ .x = r.x, .y = r.y, .w = 1.5, .h = r.h }, t.focus_ring, 0, clip);
-        e.rect(.{ .x = r.x + r.w - 1.5, .y = r.y, .w = 1.5, .h = r.h }, t.focus_ring, 0, clip);
+        st.stroke = 1.5;
+        prim.shape(e, r, t.focus_ring, st, clip);
     }
     const nm = if (c.name_len > 0) c.name[0..c.name_len] else (if (c.sample) "Sample" else "Empty");
     e.text(.micro, nm, r.x + 5, r.y + 12, if (c.sample) t.text_primary else t.text_dim, r.intersect(clip));
@@ -259,7 +264,7 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
         const u = F.toNorm(s, x);
         var buf: [32]u8 = undefined;
         const disp = F.formatSpec(s, x, &buf);
-        k.box(.{ .w = .grow, .h = .fixed, .hv = 14, .gap = 4, .cross = .center });
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 16, .gap = 4, .cross = .center });
         defer k.end();
         k.box(.{ .w = .fixed, .wv = 62, .h = .fixed, .hv = 12, .clip = true, .cross = .center });
         k.text(s.name, .{ .face = .micro, .color = t.text_secondary });
@@ -274,7 +279,7 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
             .w = .grow,
             .max_w = 90,
             .h = .fixed,
-            .hv = 9,
+            .hv = 12, // 12 pt target like the FX bars (was 9; polish-3)
             .custom = wg.drawBar,
             .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u, .color = neon }),
         });
