@@ -20,7 +20,9 @@ done
 (cd "$REPO" && zig build r22-glass -- "$CASES" 2>&1 | grep "r22:" || true)
 # Lens: one frame at the same place (its state format: centre, half size, radius in points)
 printf '{"version":2,"mode":"GLASS","lenses":[[200,120,%s,%s,%s]],"strokes":[]}' "$(echo "$SW/2" | bc -l)" "$(echo "$SH/2" | bc -l)" "$RAD" > "$WORK/lens_state.json"
-printf "%-28s %22s   %22s\n" "backdrop" "3DAW  dE mean/p95  SSIM" "Lens  dE mean/p95  SSIM"
+PATCH="$(pwd)/lens-patch/Shaders.metal"
+SETS="--set thickness=51 --set bevel=20 --set magnify=0 --set saturation=1 --set tint=0 --set shadow=0 --set dispersion=0 --set frost=0.6 --set rim=1"
+printf "%-14s %22s   %22s   %22s\n" "backdrop" "3DAW  dE mean/p95  SSIM" "Lens  dE mean/p95  SSIM" "Lens+R22 dE mean/p95 SSIM"
 for spec in "$@"; do
   ./tools/rawtool --png "$WORK/ours_${SUBJ}_$spec.rgba" 800 480 "$WORK/ours_${SUBJ}_$spec.png"
   o=$(./tools/metricstool "$ROOT/$SUBJ/$spec.png" "$WORK/ours_${SUBJ}_$spec.png" "$SW" "$SH" "$RAD" "$WORK/heat_ours_${SUBJ}_$spec.png")
@@ -29,5 +31,11 @@ for spec in "$@"; do
     (cd "$LENS" && ./Lens --still "$ROOT/$BGD/$spec.png" --out "$WORK/lens_${SUBJ}_$spec.png" --mode glass --state "$WORK/lens_state.json" --shaders "$LENS/Shaders.metal" >/dev/null 2>&1) && \
       l=$(./tools/metricstool "$ROOT/$SUBJ/$spec.png" "$WORK/lens_${SUBJ}_$spec.png" "$SW" "$SH" "$RAD" "$WORK/heat_lens_${SUBJ}_$spec.png")
   fi
-  printf "%-28s %22s   %22s\n" "$spec" "$(echo $o | awk '{printf "%5.2f %6.2f  %.3f", $1, $2, $4}')" "$(echo $l | awk '{if (NF>1) printf "%5.2f %6.2f  %.3f", $1, $2, $4; else print "-"}')"
+  p="-"
+  if [ -x "$LENS/Lens" ]; then
+    (cd "$LENS" && ./Lens --still "$ROOT/$BGD/$spec.png" --out "$WORK/lensp_${SUBJ}_$spec.png" --mode glass --state "$WORK/lens_state.json" --shaders "$PATCH" $SETS >/dev/null 2>&1) && \
+      p=$(./tools/metricstool "$ROOT/$SUBJ/$spec.png" "$WORK/lensp_${SUBJ}_$spec.png" "$SW" "$SH" "$RAD")
+  fi
+  f() { echo $1 | awk '{if (NF>1) printf "%5.2f %6.2f  %.3f", $1, $2, $4; else print "-"}'; }
+  printf "%-14s %22s   %22s   %22s\n" "$spec" "$(f "$o")" "$(f "$l")" "$(f "$p")"
 done

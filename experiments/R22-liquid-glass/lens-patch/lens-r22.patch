@@ -1,0 +1,66 @@
+--- a/Shaders.metal	2026-12-09 20:49:22
++++ b/Shaders.metal	2026-12-09 20:49:22
+@@ -1,4 +1,9 @@
+-// Lens — glass v2.
++// Lens — glass v2, with the R22 measurements of macOS 26 Liquid Glass (3DAW
++// docs/research/R22-liquid-glass.md): the clear glass samples the backdrop from further INSIDE along
++// the normal, d(s) = THICK·exp(−s / (0.4·BEVEL))·(1 − s/BEVEL) points at depth s (fit: THICK 51,
++// BEVEL 20, rms 0.65 pt), no plateau magnification, a linear tone (0.0745 + 1.043·c), a thin white
++// double rim line in the outer 1 pt (mix ≈ 0.35), no shadow. Settings that used to tune the
++// physical slab (IOR, SLOPE, MIN/MAX) are unused by GLASS here; LIQUID keeps the old path.
+ //
+ // Geometry is in points, y down, origin top-left: the same space as the view and the lenses.
+ // The glass is a slab whose height comes from a signed distance field (the smooth union of rounded
+@@ -171,9 +176,24 @@
+     // WARP adds the non-physical push along the slope that made the original painted look; it
+     // scales with dispersion so the colour fringes stay proportional.
+     float2 w = -grad * u.warp;
+-    float2 oR = refractOffset(n, z, u.ior - u.dispersion) + w * (1.0 + u.dispersion * 4.0);
+-    float2 oG = refractOffset(n, z, u.ior) + w;
+-    float2 oB = refractOffset(n, z, u.ior + u.dispersion) + w * (1.0 - u.dispersion * 4.0);
++    float2 oR, oG, oB;
++    if (u.warp > 0.0) {
++        oR = refractOffset(n, z, u.ior - u.dispersion) + w * (1.0 + u.dispersion * 4.0);
++        oG = refractOffset(n, z, u.ior) + w;
++        oB = refractOffset(n, z, u.ior + u.dispersion) + w * (1.0 - u.dispersion * 4.0);
++    } else {
++        // R22: measured inward pull along the outward normal of the shape's distance field
++        int t3;
++        float dX = sceneSDF(p + float2(0.5, 0), lenses, u.lensCount, u.merge, t3) - sceneSDF(p - float2(0.5, 0), lenses, u.lensCount, u.merge, t3);
++        float dY = sceneSDF(p + float2(0, 0.5), lenses, u.lensCount, u.merge, t3) - sceneSDF(p - float2(0, 0.5), lenses, u.lensCount, u.merge, t3);
++        float2 outward = normalize(float2(dX, dY) + 1e-6);
++        float s = max(-d, 0.0);
++        float B = max(u.bevel, 1.0);
++        float pull = u.thickness * exp(-s / (0.4 * B)) * max(0.0, 1.0 - s / B);
++        oG = -outward * pull;
++        oR = oG * (1.0 - u.dispersion);
++        oB = oG * (1.0 + u.dispersion);
++    }
+     float3 col;
+     col.r = backdrop(screen, (p + mag + oR) / u.viewSize, lod).r;
+     col.g = backdrop(screen, (p + mag + oG) / u.viewSize, lod).g;
+@@ -182,6 +202,8 @@
+     // Saturation.
+     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+     col = max(mix(float3(lum), col, u.saturation), 0.0);
++    // R22: the clear glass's measured tone (sRGB-encoded): blacks lifted to 0.0745, slope 1.043
++    if (u.warp <= 0.0) col = 0.0745 + 1.043 * col;
+ 
+     // Adaptive tint: lighten over dark backdrops, darken a touch over bright ones.
+     float bgL = dot(screen.sample(sLin, uv, level(max(u.backdropLevels - 4.0, 0.0))).rgb,
+@@ -199,7 +221,14 @@
+     float fill = pow(max(dot(dir, -Lk), 0.0), 2.0) * 0.5;
+     float band = smoothstep(0.05, 0.7, s2) * (key + fill);
+     float edgeLine = smoothstep(1.6 * px + 0.6, 0.0, abs(d + 0.6)) * covLens * (0.35 + key + fill);
+-    col += u.rim * (fres * 0.25 + band * 0.45 + edgeLine * 0.35);
++    if (u.warp > 0.0) {
++        col += u.rim * (fres * 0.25 + band * 0.45 + edgeLine * 0.35);
++    } else {
++        // R22: a thin white double line inside the edge (outer 1 pt), no lights
++        float sd = max(-d, 0.0);
++        float a = sd < 0.25 ? 0.40 : sd < 0.5 ? 0.29 : sd < 0.75 ? 0.32 : sd < 1.0 ? 0.18 : 0.0;
++        col = mix(col, float3(1.0), a * u.rim * covLens);
++    }
+ 
+     col = clamp(col, 0.0, 1.0);
+     // Premultiplied out: glass over its own shadow.

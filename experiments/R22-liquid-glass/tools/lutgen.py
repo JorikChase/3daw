@@ -82,7 +82,7 @@ def table(row0, row1, hdr, cub):
     assert len(r2) == N
     return row0 + row1 + r2
 
-clear = profile("cap", sigma_const=1.5)
+clear = profile("cap", sigma_const=1.2)
 regular = profile("capRegular", sigma_const=float(__import__("os").environ.get("R22_REG_SIGMA", "4.8")))
 rim_c = rim("flats_cap_f.csv")
 rim_r = rim("flats_reg_f.csv")

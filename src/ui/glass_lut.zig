@@ -54,7 +54,9 @@ pub const data: [profiles * rows * n][4]f32 = blk: {
     break :blk all;
 };
 
-/// Backdrop blur σ (pt) the frame needs: the strongest frost of any profile.
+/// Backdrop blur levels (pt), both made at half resolution each frame: the clear glass's frost and
+/// the strongest (regular) frost. ui.wgsl blends between sharp, small and large (GLASS_SIGMA_*).
+pub const backdrop_sigma_small_pt: f32 = 1.2;
 pub const backdrop_sigma_pt: f32 = 4.8;
 
 test "lut layout" {

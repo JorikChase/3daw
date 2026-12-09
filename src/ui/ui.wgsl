@@ -18,6 +18,7 @@ struct Uniforms { viewport: vec2f, ramp_rows: vec2f, plot_xf: vec4f }; // plot_x
 @group(0) @binding(7) var bdrop: texture_2d<f32>;
 @group(0) @binding(8) var bdropBlur: texture_2d<f32>;
 @group(0) @binding(9) var<storage, read> glut: array<vec4f>;
+@group(0) @binding(10) var bdropSmall: texture_2d<f32>; // blurred at the clear glass's σ (half res)
 
 struct VIn {
   @builtin(vertex_index) vi: u32,
@@ -512,16 +513,24 @@ fn glutAt(prof: u32, row: u32, depth: f32) -> vec4f {
 }
 fn glutHdr(prof: u32, k: u32) -> vec4f { return glut[(prof * GLUT_ROWS + 2u) * GLUT_N + k]; }
 
-// The backdrop at frame px `p`, blurred by about σ px: a mix of the sharp scene and its
-// half-resolution blur (whose σ in px is `blur_px`), clamped to the frame.
-fn backdropAt(p: vec2f, sigma: f32, blur_px: f32) -> vec3f {
+// Backdrop blur levels in points (glass_lut.zig backdrop_sigma_small_pt / backdrop_sigma_pt).
+const GLASS_SIGMA_SMALL_PT: f32 = 1.2;
+const GLASS_SIGMA_LARGE_PT: f32 = 4.8;
+
+// The backdrop at frame px `p`, blurred by about σ px: sharp scene, small-σ and large-σ
+// half-resolution blurs, blended between the two nearest levels (σ² interpolation).
+fn backdropAt(p: vec2f, sigma: f32, ppt: f32) -> vec3f {
   let sz = vec2f(textureDimensions(bdrop));
   let uv = clamp(p, vec2f(0.5), sz - vec2f(0.5)) / sz;
-  let sharp = textureSampleLevel(bdrop, samp, uv, 0.0).rgb;
-  let soft = textureSampleLevel(bdropBlur, samp, uv, 0.0).rgb;
-  // Gaussian σ add in quadrature: the share of the blurred layer that gives σ² ≈ t·blur²
-  let t = clamp(sigma * sigma / max(blur_px * blur_px, 1e-3), 0.0, 1.0);
-  return mix(sharp, soft, t);
+  let ss = GLASS_SIGMA_SMALL_PT * ppt;
+  let sl = GLASS_SIGMA_LARGE_PT * ppt;
+  let small = textureSampleLevel(bdropSmall, samp, uv, 0.0).rgb;
+  if (sigma <= ss) {
+    let sharp = textureSampleLevel(bdrop, samp, uv, 0.0).rgb;
+    return mix(sharp, small, clamp(sigma * sigma / max(ss * ss, 1e-3), 0.0, 1.0));
+  }
+  let large = textureSampleLevel(bdropBlur, samp, uv, 0.0).rgb;
+  return mix(small, large, clamp((sigma * sigma - ss * ss) / max(sl * sl - ss * ss, 1e-3), 0.0, 1.0));
 }
 
 // The glass's measured colour response: a 5×5×5 cube (sRGB-encoded in → out), trilinear.
@@ -584,9 +593,9 @@ fn glassFrag(in: VOut) -> vec4f {
   let fp = in.pos.xy;
   let s = ppt * k;
   let sig = r0.w * ppt;
-  var col = vec3f(backdropAt(fp + nrm * r0.x * s, sig, u_blur_px()).r,
-                  backdropAt(fp + nrm * r0.y * s, sig, u_blur_px()).g,
-                  backdropAt(fp + nrm * r0.z * s, sig, u_blur_px()).b);
+  var col = vec3f(backdropAt(fp + nrm * r0.x * s, sig, ppt).r,
+                  backdropAt(fp + nrm * r0.y * s, sig, ppt).g,
+                  backdropAt(fp + nrm * r0.z * s, sig, ppt).b);
   _ = blur_px;
   col = glassCube(prof, col);
   col = mix(col, r1.xyz, r1.w);

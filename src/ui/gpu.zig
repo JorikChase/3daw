@@ -106,6 +106,10 @@ pub const Gpu = struct {
     glass: Glass = .{},
     /// The draw list being encoded (encodeGlass reads the glass rects from it).
     encoding: []const Instance = &.{},
+    /// The texture behind the view being encoded, when it can be copied from (glass backdrop).
+    encoding_tex: c.WGPUTexture = null,
+    /// Surface textures allow CopySrc (R22: then the backdrop is copied, not redrawn).
+    surface_copy: bool = false,
 
     pub const Glass = struct {
         blit_pipe: c.WGPURenderPipeline = null,
@@ -125,15 +129,19 @@ pub const Gpu = struct {
         half_a_view: c.WGPUTextureView = null,
         half_b: c.WGPUTexture = null,
         half_b_view: c.WGPUTextureView = null,
-        blur_ubo: [2]c.WGPUBuffer = .{ null, null },
-        blur_groups: [2]c.WGPUBindGroup = .{ null, null },
+        half_c: c.WGPUTexture = null,
+        half_c_view: c.WGPUTextureView = null,
+        /// H/V uniforms for the large blur (→ half_b) and the small one (→ half_c)
+        blur_ubo: [4]c.WGPUBuffer = .{ null, null, null, null },
+        blur_groups: [4]c.WGPUBindGroup = .{ null, null, null, null },
         blit_group: c.WGPUBindGroup = null,
         group: c.WGPUBindGroup = null, // ui bind group with the real backdrop views
         /// Test / evaluation hook: the scene texture holds an uploaded image instead of the
         /// instances before the first glass (tools/r22, docs/research/R22-liquid-glass.md).
         fixed_backdrop: bool = false,
-        /// Blur tap spread (destination texels at half resolution).
+        /// Blur tap spread (destination texels at half resolution): large and small level.
         spread: f32 = 1.0,
+        spread_small: f32 = 0.5,
     };
 
     fn pumpWait(g: *Gpu) void {
@@ -153,6 +161,8 @@ pub const Gpu = struct {
         g.plot_xform = .{ 0, 0, 1 };
         g.glass = .{};
         g.encoding = &.{};
+        g.encoding_tex = null;
+        g.surface_copy = false;
         g.instance = c.wgpuCreateInstance(null) orelse return error.NoInstance;
         g.surface = makeSurface(g.instance, src_) orelse return error.NoSurface;
 
@@ -213,6 +223,8 @@ pub const Gpu = struct {
             g.format = f;
         };
         g.alpha_mode = c.WGPUCompositeAlphaMode_Opaque;
+        // R22: the glass copies the frame's pixels behind it into its backdrop when it can
+        g.surface_copy = caps.usages & c.WGPUTextureUsage_CopySrc != 0;
         if (transparent) for (caps.alphaModes[0..caps.alphaModeCount]) |m| if (m == c.WGPUCompositeAlphaMode_Premultiplied) {
             g.alpha_mode = m;
         };
@@ -243,7 +255,7 @@ pub const Gpu = struct {
         smp.maxAnisotropy = 1;
         g.sampler = c.wgpuDeviceCreateSampler(g.device, &smp);
 
-        var ents = std.mem.zeroes([10]c.WGPUBindGroupLayoutEntry);
+        var ents = std.mem.zeroes([11]c.WGPUBindGroupLayoutEntry);
         ents[0].binding = 0;
         ents[0].visibility = c.WGPUShaderStage_Vertex | c.WGPUShaderStage_Fragment;
         ents[0].buffer.type = c.WGPUBufferBindingType_Uniform;
@@ -267,8 +279,8 @@ pub const Gpu = struct {
         ents[6].binding = 6;
         ents[6].visibility = c.WGPUShaderStage_Fragment;
         ents[6].buffer.type = c.WGPUBufferBindingType_ReadOnlyStorage;
-        // R22 glass: 7 backdrop, 8 backdrop blurred (half res), 9 glass LUT
-        for (7..9) |k| {
+        // R22 glass: 7 backdrop, 8 blurred (large σ, half res), 9 glass LUT, 10 blurred (small σ)
+        for ([_]usize{ 7, 8, 10 }) |k| {
             ents[k].binding = @intCast(k);
             ents[k].visibility = c.WGPUShaderStage_Fragment;
             ents[k].texture.sampleType = c.WGPUTextureSampleType_Float;
@@ -278,7 +290,7 @@ pub const Gpu = struct {
         ents[9].visibility = c.WGPUShaderStage_Fragment;
         ents[9].buffer.type = c.WGPUBufferBindingType_ReadOnlyStorage;
         var bgld = std.mem.zeroes(c.WGPUBindGroupLayoutDescriptor);
-        bgld.entryCount = 10;
+        bgld.entryCount = 11;
         bgld.entries = &ents;
         g.bgl = c.wgpuDeviceCreateBindGroupLayout(g.device, &bgld);
         g.plot_buf = g.storage(1 << 16);
@@ -394,16 +406,16 @@ pub const Gpu = struct {
     }
 
     fn rebind(g: *Gpu) void {
-        g.bind_group = g.uiGroup(g.glass.dummy_view, g.glass.dummy_view);
-        if (g.glass.scene_view != null) g.glass.group = g.uiGroup(g.glass.scene_view, g.glass.half_b_view);
+        g.bind_group = g.uiGroup(g.glass.dummy_view, g.glass.dummy_view, g.glass.dummy_view);
+        if (g.glass.scene_view != null) g.glass.group = g.uiGroup(g.glass.scene_view, g.glass.half_b_view, g.glass.half_c_view);
     }
 
     fn lastInstances(g: *const Gpu) []const Instance {
         return g.encoding;
     }
 
-    fn uiGroup(g: *Gpu, backdrop: c.WGPUTextureView, blurred: c.WGPUTextureView) c.WGPUBindGroup {
-        var bge = std.mem.zeroes([10]c.WGPUBindGroupEntry);
+    fn uiGroup(g: *Gpu, backdrop: c.WGPUTextureView, blurred: c.WGPUTextureView, blurred_small: c.WGPUTextureView) c.WGPUBindGroup {
+        var bge = std.mem.zeroes([11]c.WGPUBindGroupEntry);
         for (&bge, 0..) |*e, i| e.binding = @intCast(i);
         bge[0].buffer = g.ubo;
         bge[0].size = 32;
@@ -420,9 +432,10 @@ pub const Gpu = struct {
         bge[8].textureView = blurred;
         bge[9].buffer = g.glass.lut_buf;
         bge[9].size = g.glass.lut_cap * 16;
+        bge[10].textureView = blurred_small;
         var bgd = std.mem.zeroes(c.WGPUBindGroupDescriptor);
         bgd.layout = g.bgl;
-        bgd.entryCount = 10;
+        bgd.entryCount = 11;
         bgd.entries = &bge;
         return c.wgpuDeviceCreateBindGroup(g.device, &bgd);
     }
@@ -450,7 +463,7 @@ pub const Gpu = struct {
         var cfg = std.mem.zeroes(c.WGPUSurfaceConfiguration);
         cfg.device = g.device;
         cfg.format = g.format;
-        cfg.usage = c.WGPUTextureUsage_RenderAttachment;
+        cfg.usage = c.WGPUTextureUsage_RenderAttachment | (if (g.surface_copy) c.WGPUTextureUsage_CopySrc else 0);
         cfg.width = w;
         cfg.height = h;
         cfg.alphaMode = g.alpha_mode;
@@ -606,8 +619,8 @@ pub const Gpu = struct {
         const gl = &g.glass;
         if (gl.w == w and gl.h == h and gl.scene != null) return;
         if (gl.scene != null) {
-            for ([_]c.WGPUTextureView{ gl.scene_view, gl.half_a_view, gl.half_b_view }) |v| c.wgpuTextureViewRelease(v);
-            for ([_]c.WGPUTexture{ gl.scene, gl.half_a, gl.half_b }) |t| c.wgpuTextureRelease(t);
+            for ([_]c.WGPUTextureView{ gl.scene_view, gl.half_a_view, gl.half_b_view, gl.half_c_view }) |v| c.wgpuTextureViewRelease(v);
+            for ([_]c.WGPUTexture{ gl.scene, gl.half_a, gl.half_b, gl.half_c }) |t| c.wgpuTextureRelease(t);
             for (gl.blur_groups) |b| c.wgpuBindGroupRelease(b);
             c.wgpuBindGroupRelease(gl.blit_group);
             if (gl.group != null) c.wgpuBindGroupRelease(gl.group);
@@ -615,6 +628,7 @@ pub const Gpu = struct {
         const s = g.glassTexture(w, h, true);
         const a = g.glassTexture((w + 1) / 2, (h + 1) / 2, false);
         const b = g.glassTexture((w + 1) / 2, (h + 1) / 2, false);
+        const cc = g.glassTexture((w + 1) / 2, (h + 1) / 2, false);
         gl.* = .{
             .blit_pipe = gl.blit_pipe,
             .blur_pipe = gl.blur_pipe,
@@ -626,6 +640,7 @@ pub const Gpu = struct {
             .blur_ubo = gl.blur_ubo,
             .fixed_backdrop = gl.fixed_backdrop,
             .spread = gl.spread,
+            .spread_small = gl.spread_small,
             .w = w,
             .h = h,
             .scene = s.tex,
@@ -634,10 +649,12 @@ pub const Gpu = struct {
             .half_a_view = a.view,
             .half_b = b.tex,
             .half_b_view = b.view,
+            .half_c = cc.tex,
+            .half_c_view = cc.view,
         };
-        gl.blur_groups = .{ g.passGroup(gl.scene_view, gl.blur_ubo[0]), g.passGroup(gl.half_a_view, gl.blur_ubo[1]) };
+        gl.blur_groups = .{ g.passGroup(gl.scene_view, gl.blur_ubo[0]), g.passGroup(gl.half_a_view, gl.blur_ubo[1]), g.passGroup(gl.scene_view, gl.blur_ubo[2]), g.passGroup(gl.half_a_view, gl.blur_ubo[3]) };
         gl.blit_group = g.passGroup(gl.scene_view, gl.blur_ubo[0]);
-        gl.group = g.uiGroup(gl.scene_view, gl.half_b_view);
+        gl.group = g.uiGroup(gl.scene_view, gl.half_b_view, gl.half_c_view);
     }
 
     /// Scissor rect in px (x0, y0, x1, y1), clamped to a w×h target.
@@ -681,6 +698,77 @@ pub const Gpu = struct {
         };
         if (sc.x1 <= sc.x0 or sc.y1 <= sc.y0) return null;
         return sc;
+    }
+
+    /// One reach rect per glass instance (up to `max_regions`; more → their union), so the scene
+    /// redraw and the blurs cost in proportion to the glass's area, not its spread.
+    const max_regions = 16;
+    const Regions = struct { r: [max_regions]Scissor = undefined, n: usize = 0 };
+    fn glassRegions(instances: []const Instance, first: usize, w: u32, h: u32, grow_extra_px: f32) Regions {
+        var out: Regions = .{};
+        var count: usize = 0;
+        for (instances[first..]) |in| {
+            if (draw.kindOf(in.kind) == .glass) count += 1;
+        }
+        if (count > max_regions) {
+            if (glassReach(instances, first, w, h, grow_extra_px)) |u| {
+                out.r[0] = u;
+                out.n = 1;
+            }
+            return out;
+        }
+        for (instances[first..], first..) |in, i| {
+            if (draw.kindOf(in.kind) != .glass) continue;
+            if (glassReach(instances[i .. i + 1], 0, w, h, grow_extra_px)) |r| {
+                out.r[out.n] = r;
+                out.n += 1;
+            }
+        }
+        return out;
+    }
+
+    fn regionPass(enc: c.WGPUCommandEncoder, target: c.WGPUTextureView, pipe: c.WGPURenderPipeline, group: c.WGPUBindGroup, regs: Regions, halve: ?[2]u32) void {
+        var ca = std.mem.zeroes(c.WGPURenderPassColorAttachment);
+        ca.view = target;
+        ca.depthSlice = std.math.maxInt(u32);
+        ca.loadOp = c.WGPULoadOp_Clear;
+        ca.storeOp = c.WGPUStoreOp_Store;
+        var rp = std.mem.zeroes(c.WGPURenderPassDescriptor);
+        rp.colorAttachmentCount = 1;
+        rp.colorAttachments = &ca;
+        const pass = c.wgpuCommandEncoderBeginRenderPass(enc, &rp);
+        c.wgpuRenderPassEncoderSetPipeline(pass, pipe);
+        c.wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, null);
+        for (regs.r[0..regs.n]) |r| {
+            (if (halve) |hv| r.half(hv[0], hv[1]) else r).apply(pass);
+            c.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+        }
+        c.wgpuRenderPassEncoderEnd(pass);
+        c.wgpuRenderPassEncoderRelease(pass);
+    }
+
+    fn sceneRegionsPass(g: *Gpu, enc: c.WGPUCommandEncoder, target: c.WGPUTextureView, clear: [4]f64, count: usize, regs: Regions) void {
+        var ca = std.mem.zeroes(c.WGPURenderPassColorAttachment);
+        ca.view = target;
+        ca.depthSlice = std.math.maxInt(u32);
+        ca.loadOp = c.WGPULoadOp_Clear;
+        ca.storeOp = c.WGPUStoreOp_Store;
+        ca.clearValue = .{ .r = clear[0], .g = clear[1], .b = clear[2], .a = clear[3] };
+        var rp = std.mem.zeroes(c.WGPURenderPassDescriptor);
+        rp.colorAttachmentCount = 1;
+        rp.colorAttachments = &ca;
+        const pass = c.wgpuCommandEncoderBeginRenderPass(enc, &rp);
+        c.wgpuRenderPassEncoderSetPipeline(pass, g.pipeline);
+        c.wgpuRenderPassEncoderSetBindGroup(pass, 0, g.bind_group, 0, null);
+        if (count > 0) {
+            c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, g.ibuf, 0, count * @sizeOf(Instance));
+            for (regs.r[0..regs.n]) |r| {
+                r.apply(pass);
+                c.wgpuRenderPassEncoderDraw(pass, 4, @intCast(count), 0, 0);
+            }
+        }
+        c.wgpuRenderPassEncoderEnd(pass);
+        c.wgpuRenderPassEncoderRelease(pass);
     }
 
     fn fullscreenPass(enc: c.WGPUCommandEncoder, target: c.WGPUTextureView, pipe: c.WGPURenderPipeline, group: c.WGPUBindGroup) void {
@@ -744,22 +832,44 @@ pub const Gpu = struct {
         // blur taps reach 3.23·spread half-res texels each way, twice (h then v)
         const blur_reach: f32 = 2 * 3.3 * gl.spread * 2;
         const instances = g.lastInstances();
-        const reach = glassReach(instances, gi, width, height, 0) orelse Scissor{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
-        const scene_reach = glassReach(instances, gi, width, height, blur_reach) orelse reach;
+        const regs = glassRegions(instances, gi, width, height, 0);
+        const scene_regs = glassRegions(instances, gi, width, height, blur_reach);
         if (gl.fixed_backdrop) {
             fullscreenPass(enc, view, gl.blit_pipe, gl.blit_group);
-        } else {
+        } else if (g.encoding_tex) |frame_tex| {
+            // the scene goes into the frame as usual; the pixels the glass samples are copied
             g.uiPass(enc, view, false, clear, g.bind_group, 0, gi);
-            g.uiPassScissored(enc, gl.scene_view, false, clear, g.bind_group, 0, gi, scene_reach);
+            for (scene_regs.r[0..scene_regs.n]) |r| {
+                var src = std.mem.zeroes(c.WGPUTexelCopyTextureInfo);
+                src.texture = frame_tex;
+                src.aspect = c.WGPUTextureAspect_All;
+                src.origin = .{ .x = r.x0, .y = r.y0, .z = 0 };
+                var dst = src;
+                dst.texture = gl.scene;
+                const ext = c.WGPUExtent3D{ .width = r.x1 - r.x0, .height = r.y1 - r.y0, .depthOrArrayLayers = 1 };
+                c.wgpuCommandEncoderCopyTextureToTexture(enc, &src, &dst, &ext);
+            }
+        } else {
+            // not copyable: draw the scene once more, into the backdrop, inside the glass's reach
+            g.uiPass(enc, view, false, clear, g.bind_group, 0, gi);
+            const u = glassReach(instances, gi, width, height, blur_reach) orelse Scissor{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
+            g.uiPassScissored(enc, gl.scene_view, false, clear, g.bind_group, 0, gi, u);
         }
         const hw: f32 = @floatFromInt(hwu);
         const hh: f32 = @floatFromInt(hhu);
-        const uh = [8]f32{ 1, 0, hw, hh, gl.spread, 0, 0, 0 };
-        const uv = [8]f32{ 0, 1, hw, hh, gl.spread, 0, 0, 0 };
-        c.wgpuQueueWriteBuffer(g.queue, gl.blur_ubo[0], 0, &uh, 32);
-        c.wgpuQueueWriteBuffer(g.queue, gl.blur_ubo[1], 0, &uv, 32);
-        scissoredPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[0], scene_reach.half(hwu, hhu));
-        scissoredPass(enc, gl.half_b_view, gl.blur_pipe, gl.blur_groups[1], reach.half(hwu, hhu));
+        const us = [4][8]f32{
+            .{ 1, 0, hw, hh, gl.spread, 0, 0, 0 },
+            .{ 0, 1, hw, hh, gl.spread, 0, 0, 0 },
+            .{ 1, 0, hw, hh, gl.spread_small, 0, 0, 0 },
+            .{ 0, 1, hw, hh, gl.spread_small, 0, 0, 0 },
+        };
+        for (gl.blur_ubo, 0..) |b, k| c.wgpuQueueWriteBuffer(g.queue, b, 0, &us[k], 32);
+        // large σ: scene → A → B, then small σ: scene → A → C (A reused; passes run in order)
+        const hv = [2]u32{ hwu, hhu };
+        regionPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[0], scene_regs, hv);
+        regionPass(enc, gl.half_b_view, gl.blur_pipe, gl.blur_groups[1], regs, hv);
+        regionPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[2], scene_regs, hv);
+        regionPass(enc, gl.half_c_view, gl.blur_pipe, gl.blur_groups[3], regs, hv);
         g.uiPass(enc, view, true, clear, gl.group, gi, n - gi);
         const cmd = c.wgpuCommandEncoderFinish(enc, null);
         c.wgpuCommandEncoderRelease(enc);
@@ -793,6 +903,7 @@ pub const Gpu = struct {
     /// Sizes the backdrop blur for `px_per_pt` (the frost of the frostiest glass profile).
     pub fn setGlassScale(g: *Gpu, px_per_pt: f32) void {
         g.glass.spread = glass_lut.backdrop_sigma_pt * px_per_pt / 2.83;
+        g.glass.spread_small = glass_lut.backdrop_sigma_small_pt * px_per_pt / 2.83;
     }
 
     /// Replaces the glass LUT (profiles measured by R22; `glass.zig` builds them).
@@ -868,6 +979,8 @@ pub const Gpu = struct {
             return t;
         }
         const view = c.wgpuTextureCreateView(st.texture, null);
+        g.encoding_tex = if (g.surface_copy) st.texture else null;
+        defer g.encoding_tex = null;
         const cmd = g.encode(view, instances, clear);
         const t2 = nowNs();
         t.encode_ns = t2 - t1;
@@ -932,7 +1045,9 @@ pub const Gpu = struct {
         bd.usage = c.WGPUBufferUsage_CopyDst | c.WGPUBufferUsage_MapRead;
         const buf = c.wgpuDeviceCreateBuffer(g.device, &bd);
         defer c.wgpuBufferRelease(buf);
+        g.encoding_tex = tgt.tex;
         const cmd = g.encode(tgt.view, instances, clear);
+        g.encoding_tex = null;
         const enc = c.wgpuDeviceCreateCommandEncoder(g.device, null);
         var src = std.mem.zeroes(c.WGPUTexelCopyTextureInfo);
         src.texture = tgt.tex;
@@ -981,7 +1096,9 @@ pub const Gpu = struct {
 
     /// GPU cost without the compositor: the same frame `n` times offscreen (R4 method).
     pub fn offscreenBench(g: *Gpu, instances: []const Instance, n: u32) f64 {
-        const tgt = g.offscreenTarget(false);
+        const tgt = g.offscreenTarget(true);
+        g.encoding_tex = tgt.tex;
+        defer g.encoding_tex = null;
         defer {
             c.wgpuTextureViewRelease(tgt.view);
             c.wgpuTextureRelease(tgt.tex);
