@@ -70,6 +70,8 @@ pub const State = struct {
     /// and end marker (⌘F12). Per user, view state.
     start_marker: ?Tick = null,
     end_marker: ?Tick = null,
+    /// `X`: the view before the last `Z` (zoom back).
+    zoom_back: ?struct { ppq: f32, sx: f32, sy: f32 } = null,
     /// ⌘R: inline rename of a track or clip (Enter commits, Esc cancels, Tab = next track).
     rename: ?Rename = null,
     /// Drag in progress started on a lane.
@@ -442,6 +444,9 @@ pub const defaults = [_]Default{
     .{ .action = "transport.metronome", .chord = "O" },
     .{ .action = "arr.rename", .chord = "Cmd+R" },
     .{ .action = "transport.play_from_start", .chord = "Space" },
+    .{ .action = "arr.zoom_back", .chord = "X" },
+    .{ .action = "arr.fit_height", .chord = "H" },
+    .{ .action = "arr.fit_width", .chord = "W" },
     .{ .action = "transport.start_marker", .chord = "Cmd+F9" },
     .{ .action = "transport.end_marker", .chord = "Cmd+F12" },
     .{ .action = "arr.loop_start_here", .chord = "Cmd+F10" },
@@ -803,6 +808,29 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         return false;
     }
     if (eq(u8, op, "rename")) return startRename(v, p);
+    if (eq(u8, op, "zoom_back")) { // X: back to the view before Z
+        const z = v.arr.zoom_back orelse return false;
+        v.ppq = z.ppq;
+        v.scroll_x = z.sx;
+        v.scroll_y = z.sy;
+        v.arr.zoom_back = null;
+        return true;
+    }
+    if (eq(u8, op, "fit_width")) { // W: the whole song across the view
+        @import("zoom_ui.zig").fitSong(v, v.layout(), p);
+        return true;
+    }
+    if (eq(u8, op, "fit_height")) { // H: every track's lanes fit the view height
+        const L = v.layout();
+        var shown: f32 = 0;
+        for (p.tracks.items, 0..) |_, i| if (!isHidden(v, p, i)) {
+            shown += v.trackRow(L, i).h;
+        };
+        if (shown <= 0) return false;
+        @import("areas_ui.zig").scaleTracks(v, (L.arr.h - 30) / shown);
+        v.scroll_y = 0;
+        return true;
+    }
     if (eq(u8, op, "automation")) { // Live's Automation Mode: every track's lanes on / off
         const auto = @import("automation_ui.zig");
         var any = false;

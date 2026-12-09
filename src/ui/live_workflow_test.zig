@@ -501,3 +501,36 @@ test "loop brace: click it, then ←/→ nudge, ↑/↓ move by its length, ⌘�
     try testing.expectEqual(@as(?Tick, 28 * tpq), located);
     try testing.expect(played);
 }
+
+test "zoom: Z to the time selection, X back; W fits the song, H fits the tracks; track colour from the header menu" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    const ppq0 = f.v.ppq;
+    try f.dragSel(0, 5 * tpq, 0, 7 * tpq, .{});
+    try f.key(.z, .{});
+    try testing.expect(f.v.ppq > ppq0 * 3); // 2 beats now fill the lanes
+    try f.key(.x, .{});
+    try testing.expectEqual(ppq0, f.v.ppq);
+    try f.key(.w, .{});
+    const L = f.v.layout();
+    try testing.expect(f.v.tickToX(L, 16 * tpq) <= L.lanes.x + L.lanes.w + 1); // the song end is in view
+    try f.key(.h, .{});
+    var total: f32 = 0;
+    for (f.p.tracks.items, 0..) |_, i| total += f.v.trackRow(L, i).h;
+    try testing.expect(total <= L.arr.h);
+    // right-click T1's header: Track colour ▸ Green
+    const ctx = @import("ctx_menu.zig");
+    try f.frame();
+    const hn = f.v.findNode(.{ .track_header = f.p.tracks.items[1].id }).?;
+    try f.v.inject(.{ .pointer_down = .{ .x = hn.rect.x + 4, .y = hn.rect.y + 4, .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = hn.rect.x + 4, .y = hn.rect.y + 4 } });
+    _ = f.v.update(&f.p, f.status, .{});
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .headers);
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "Track colour")) ctx.choose(&f.v, @intCast(k));
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "Green")) ctx.choose(&f.v, @intCast(k));
+    try f.flush();
+    try testing.expectEqual(ctx.colourRgb(&f.v, 4), f.p.tracks.items[1].color);
+}

@@ -118,6 +118,8 @@ pub const Act = union(enum) {
     clip_consolidate,
     clip_warp: bool,
     clip_delete,
+    /// Track headers: the selected track's colour.
+    track_color: u8,
     density: u8,
     show_area: u16,
     show_ghosts,
@@ -301,6 +303,10 @@ fn build(v: *View) void {
             _ = add(s, top, "Add audio track", .add_track, null);
             _ = add(s, top, "Add MIDI track", .add_midi_track, null);
             _ = add(s, top, "Add return", .add_return, null);
+            if (v.sel_track) |tid| if (v.project) |p| if (p.trackIndex(tid)) |ti| {
+                const col = add(s, top, "Track colour", .sub, null);
+                for (colour_names, 0..) |nm, k| _ = add(s, col, nm, .{ .track_color = @intCast(k) }, colourRgb(v, k) == p.tracks.items[ti].color);
+            };
         },
         .control_bar => _ = add(s, top, "Command palette", .palette, null),
         .devices => {
@@ -500,6 +506,7 @@ fn run(v: *View, a: Act) void {
         .browser_fold => |on| v.ws.browser.open = @splat(on),
         .look => |k| v.req(.{ .set_look = .{ .id = looks[k].id } }),
         .menu_style => |st| setStyle(v, st),
+        .track_color => |k| if (v.sel_track) |tid| v.edit(.{ .set_track_color = .{ .track = tid, .color = colourRgb(v, k) } }, 0),
         .clip_rename, .clip_color, .clip_duplicate, .clip_split, .clip_reverse, .clip_consolidate, .clip_warp, .clip_delete => clipAct(v, p, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),

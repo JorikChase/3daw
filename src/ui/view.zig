@@ -1454,6 +1454,13 @@ pub const View = struct {
                 v.ctx.pressed = true;
                 return;
             },
+            // a track header: the tracks menu for that track (add tracks, track colour)
+            .track_header => |id| {
+                v.sel_track = id;
+                ctx_menu.open(v, .headers, @import("area_tree.zig").nil, x, y);
+                v.ctx.pressed = true;
+                return;
+            },
             else => {},
         };
         if (v.right_down and !mods.ctrl and ctx_menu.openAt(v, target, x, y, true)) return;

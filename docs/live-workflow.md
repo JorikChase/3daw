@@ -133,8 +133,8 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Fixed / zoom-adaptive grid | ⌘5 | works | |
 | Zoom | + / − / ⌘-scroll / pinch / ruler drag | works | |
 | Zoom to selection | Z | works | |
-| Zoom back | X | missing | |
-| Optimise height / width | H / W | missing | |
+| Zoom back | X | works | Back to the view before the last Z. Z zooms to the time selection first (Live), else the selected clip, else the loop. |
+| Optimise height / width | H / W | works | H: every visible track fits the view height. W: the whole song across the view. |
 | Follow | ⌥⇧F | works | Pages when the playhead leaves the view. A manual scroll pauses it until stop (Live). |
 
 ### Draw and automation
@@ -160,7 +160,7 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | New audio / MIDI / return track | ⌘T / ⇧⌘T / ⌥⌘T | works | |
 | Delete track | ⌫ on its title bar | differs | ⌘⌫ with the track selected. |
 | Freeze / unfreeze | ⌥⇧⌘F | partial | ⌘K "Freeze selected track" and MCP `track_freeze`. No key yet. |
-| Colours | colour chooser | missing | MCP `track_set_color` only. |
+| Colours | colour chooser | works | Right-click a track header ▸ Track colour (16), or a clip ▸ Colour. |
 
 ### Mixer
 
@@ -291,7 +291,6 @@ and the Classic look. Keep Live open next to it if you want to compare.
 
 Known not there yet (pressing them says so, or nothing happens):
 
-- X / H / W;
 - punch;
 - tap tempo;
 - capture MIDI;
