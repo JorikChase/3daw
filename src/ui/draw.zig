@@ -118,6 +118,9 @@ pub const Emitter = struct {
     face_pt: [4]f32 = .{ 11, 10, 9, 18 },
     /// Per-frame plot samples (Kind.plot reads them from GPU storage); null = plots are skipped.
     plot_data: ?*PlotData = null,
+    /// An outer clip (px) every primitive is also cut to: for a custom painter that clips to its
+    /// own rect and would otherwise ignore the area's (the EQ display; polish-3). null = none.
+    bound: ?[4]f32 = null,
 
     pub fn px(e: *const Emitter, r: Rect) [4]f32 {
         return .{ r.x * e.s, r.y * e.s, (r.x + r.w) * e.s, (r.y + r.h) * e.s };
@@ -126,6 +129,10 @@ pub const Emitter = struct {
     pub fn push(e: *Emitter, inst: Instance) void {
         if (e.n >= e.out.len) return;
         e.out[e.n] = inst;
+        if (e.bound) |b| {
+            const c = &e.out[e.n].clip;
+            c.* = .{ @max(c[0], b[0]), @max(c[1], b[1]), @min(c[2], b[2]), @min(c[3], b[3]) };
+        }
         e.n += 1;
     }
 
@@ -190,4 +197,15 @@ test "nextCp: UTF-8 code points, invalid bytes pass through one at a time" {
     try std.testing.expectEqual(@as(u21, 0x010D), nextCp(s, &i));
     try std.testing.expectEqual(@as(u21, 0xff), nextCp(s, &i));
     try std.testing.expectEqual(s.len, i);
+}
+
+test "Emitter.bound cuts every primitive's clip to the outer bound (polish-3)" {
+    var buf: [4]Instance = undefined;
+    var e: Emitter = .{ .out = &buf, .s = 2 };
+    e.bound = e.px(.{ .x = 0, .y = 0, .w = 50, .h = 50 });
+    e.rect(.{ .x = 10, .y = 10, .w = 80, .h = 80 }, 0xffffffff, 0, .{ .x = 0, .y = 0, .w = 100, .h = 100 });
+    e.bound = null;
+    e.rect(.{ .x = 10, .y = 10, .w = 80, .h = 80 }, 0xffffffff, 0, .{ .x = 0, .y = 0, .w = 100, .h = 100 });
+    try std.testing.expectEqual([4]f32{ 0, 0, 100, 100 }, buf[0].clip);
+    try std.testing.expectEqual([4]f32{ 0, 0, 200, 200 }, buf[1].clip);
 }
