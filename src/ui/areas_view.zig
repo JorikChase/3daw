@@ -1074,7 +1074,8 @@ fn runBinding(v: *View, b: wsp.Binding) bool {
                 if (std.mem.startsWith(u8, action, "config.store.")) edit.storeConfig(v, n) else edit.recallConfig(v, n) catch |e| say(v, "Window configuration {d}: {s}", .{ n, @errorName(e) });
                 return true;
             }
-            return false;
+            // Live workflow: arr.* / grid.* / track.* / transport.record … (arrsel_ui)
+            return @import("arrsel_ui.zig").run(v, action);
         },
         .stack => return false,
     }

@@ -36,6 +36,7 @@ test {
     _ = @import("fl_pt_test.zig");
     _ = @import("takes_auto_test.zig");
     _ = @import("session_test.zig");
+    _ = @import("live_workflow_test.zig");
     _ = anim;
     _ = aero;
 }

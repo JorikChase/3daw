@@ -31,6 +31,7 @@ const tune_ui = @import("tune_ui.zig");
 pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
+pub const arrsel = @import("arrsel_ui.zig");
 pub const states = @import("states_ui.zig");
 /// D59 / D76: theme-driven drawing (Console look) of shared pieces and of the main view.
 pub const skin = @import("skin.zig");
@@ -583,6 +584,7 @@ const Drag = union(enum) {
     send: struct { track: Id, ret: Id, x0: f32, db0: f32, w: f32, pre: bool },
     pan: struct { track: Id, x0: f32, y0: f32 = 0, p0: f32, w: f32 },
     clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
+    tsel: struct {}, // arrsel_ui: time selection on the lanes
     trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: u64, sr: f64, last: Tick },
     trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, max_len: Tick, last: Tick },
     loop: struct { part: enum { body, l, r }, x0: f32, s0: Tick, e0: Tick },
@@ -681,6 +683,8 @@ pub const View = struct {
     // UI-only state (not in the project)
     sel_track: ?Id = null,
     sel_clip: ?Id = null,
+    /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
+    arr: arrsel.State = .{},
     sel_band: ?u8 = null,
     sel_device: ?Id = null,
     /// Native drum rack: the selected pad (its chain shows beside the pads) and the pad note
@@ -852,6 +856,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        v.arr.deinit(v.gpa);
         v.events.deinit(v.gpa);
         v.edit_modes.deinit(v.gpa);
         v.ae.deinit(v.gpa);
@@ -1066,8 +1071,8 @@ pub const View = struct {
         return core.time.quarters(@as(f64, dx / v.ppq));
     }
     pub fn snap(v: *const View, t: Tick, mods: T.Mods) Tick {
-        if (mods.cmd) return t;
-        const grid = zoom.gridTicks(v.ppq, v.beatsPerBar());
+        if (mods.cmd or arrsel.snapOff(v)) return t; // Live: Cmd bypasses snapping, ⌘4 turns it off
+        const grid = arrsel.gridTicks(v, v.beatsPerBar());
         return @divFloor(t + @divFloor(grid, 2), grid) * grid;
     }
     fn beatsPerBar(v: *const View) u32 {
@@ -1262,6 +1267,7 @@ pub const View = struct {
         const L = v.layout();
         v.project = p;
         v.status = status;
+        arrsel.followPlayhead(v);
         v.meters.clearRetainingCapacity();
         v.meters.appendSlice(v.gpa, status.meters) catch {};
         v.status.meters = v.meters.items;
@@ -1434,6 +1440,7 @@ pub const View = struct {
             else => {},
         }
         if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
+        if (!v.right_down and arrsel.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // Live selection
         switch (target) {
             else => {},
         }
@@ -1586,6 +1593,7 @@ pub const View = struct {
                 };
             },
             .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
+            .tsel => arrsel.up(v),
             .orb_morph => aero.pointerUp(v),
             else => {},
         }
@@ -1627,6 +1635,7 @@ pub const View = struct {
                 v.edit(.{ .set_track_pan = .{ .track = d.track, .pan = @round(pan * 100) / 100 } }, v.dragKey(3, d.track));
                 v.gestureChange(pui.fromReal(.pan, @round(pan * 100) / 100));
             },
+            .tsel => arrsel.drag(v, L, p, x, y, mods),
             .clip_move => |*d| {
                 const start = @max(0, edit_ui.snapOn(v, d.track0, d.start0 + v.dxToTicks(x - d.x0), mods));
                 const track = if (v.trackAtY(L, p, y)) |i| p.tracks.items[i].id else d.last_track;
@@ -1732,6 +1741,7 @@ pub const View = struct {
     }
 
     fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) void {
+        if (v.status.playing and dx != 0) v.arr.follow_hold = true; // Live: a manual scroll pauses Follow
         if (v.pal.open) return palette.scroll(v, dy);
         if (v.dialog == .share or v.dialog == .join) return; // the chat panel is not modal
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
@@ -1774,6 +1784,7 @@ pub const View = struct {
         if (session_ui.keyDown(v, p, key, mods)) return; // D75: ⏎ launch, ⌫ delete, ⌘D scene
         if (autoedit.keyDown(v, p, key, mods)) return; // D31: ⌘C/⌘V, Delete, B draw, S shape
         if (piano.keyDown(v, p, key, mods)) return;
+        if (arrsel.keyDown(v, key, mods)) return; // Live's arrangement keys (rebindable per preset)
         if (zoom.keyDown(v, p, key, mods)) return;
         switch (key) {
             .v => if (mods.cmd) {} else if (mods.shift) {
@@ -1815,6 +1826,7 @@ pub const View = struct {
                 };
             },
             .escape => {
+                arrsel.clearSel(v);
                 v.focus = .none;
                 v.focus_visible = false;
                 v.sel_clip = null;
@@ -1924,6 +1936,7 @@ pub const View = struct {
         if (L.arr.w > 0 and L.ruler.h > 0) {
             v.node(.arrangement, L.arr, L.arr);
             v.emitArrangement(&e, L, p);
+            arrsel.emit(v, &e, L, p); // time selection, insert marker, multi-selection
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);
             v.emitRuler(&e, L, p);
@@ -2134,7 +2147,7 @@ pub const View = struct {
             die.dotsOutline(e, L.lanes.x + L.lanes.w - w - 24, L.lanes.y + L.lanes.h - h - 24, h, wm, tk.withAlpha(t.accent, @intFromFloat(std.math.clamp(t.look.die.watermark_alpha, 0, 1) * 255)), L.lanes);
         }
         // grid
-        const grid_ticks: Tick = zoom.gridTicks(v.ppq, p.beats_per_bar);
+        const grid_ticks: Tick = arrsel.gridTicks(v, p.beats_per_bar); // ⌘1/⌘2/⌘3/⌘5
         var g: i64 = @divFloor(v.xToTick(L, L.lanes.x), grid_ticks);
         const bar_ticks: Tick = tpq * @as(Tick, p.beats_per_bar);
         while (true) : (g += 1) {
@@ -2529,6 +2542,7 @@ pub const View = struct {
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
         try autoedit.writeTree(v, w, &first, filter); // D31
         try takes.writeTree(v, w, &first, filter); // D69 take lanes
+        try arrsel.writeTree(v, w, &first, filter, L);
         try put(w, &first, filter, .{ .id = "arrangement", .parent = "app", .role = "panel", .name = "Arrangement", .rect = L.arr, .visible = L.arr.w > 0 and L.arr.h > 0, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}), .value = try F(&b2, "{{\"tracks\":{d}}}", .{p.tracks.items.len}) });
         try put(w, &first, filter, .{ .id = "arrangement.ruler", .parent = "arrangement", .role = "ruler", .name = "Ruler", .rect = L.ruler, .visible = true, .actions = "[\"click\"]" });
         if (s.loop_end > s.loop_start) {
