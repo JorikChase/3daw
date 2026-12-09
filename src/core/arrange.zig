@@ -579,6 +579,108 @@ pub fn restore(a: anytype, gpa: std.mem.Allocator, d: ClipData, track: Id, start
     return id;
 }
 
+// ------------------------------------------------------------------ one entry point
+
+pub const Op = enum {
+    /// ⌘E: split at the range edges (or at `range.start` when the range is empty).
+    split,
+    /// ⌘⇧J: keep only the parts inside the range.
+    crop,
+    /// ⌫ on a time selection: remove the material inside the range (the gap stays).
+    clear,
+    /// ⌘⇧⌫: remove the range and close the gap.
+    delete_time,
+    /// ⌘I: open a gap of the range's length at its start.
+    insert_silence,
+    /// ⌘⇧D: copy the range after itself, pushing later material right.
+    duplicate_time,
+    /// ⌘D: a time range → its copy after it (overwrites); else `clips` → copies after them.
+    duplicate,
+    /// ⌘V of `data` (copied clips) at `track` / `at`; `span` = time length to clear.
+    paste,
+    /// MCP copy+paste in one call: the range of `tracks` → `track` / `at`.
+    paste_range,
+    /// ←/→: move `clips` by `delta`.
+    nudge,
+    /// ⌘⌥F / ⌘⌥⌫.
+    fades,
+    delete_fades,
+    /// ⌘J (MIDI clips; audio needs a render).
+    consolidate,
+};
+
+pub const Request = struct {
+    op: Op,
+    tracks: []const Id = &.{},
+    range: Range = .{ .start = 0, .end = 0 },
+    clips: []const Id = &.{},
+    delta: Tick = 0,
+    track: Id = none,
+    at: Tick = 0,
+    span: Tick = 0,
+    data: []const ClipData = &.{},
+};
+
+pub const Outcome = struct {
+    /// Splits made, clips created, fades changed … (op-dependent count).
+    count: usize = 0,
+    /// The range to select afterwards (Live moves the selection onto a duplicate).
+    range: ?Range = null,
+};
+
+pub fn run(a: anytype, gpa: std.mem.Allocator, r: Request) !Outcome {
+    switch (r.op) {
+        .split => return .{ .count = try split(a, gpa, r.tracks, r.range) },
+        .crop => {
+            try crop(a, gpa, r.tracks, r.range);
+            return .{ .range = r.range };
+        },
+        .clear => {
+            if (r.range.valid()) {
+                try clear(a, gpa, r.tracks, r.range);
+                for (r.tracks) |tid| try clearAuto(a, gpa, tid, r.range);
+            }
+            for (r.clips) |id| if (spanOf(a.project(), id)) |sp| try remove(a, sp);
+            return .{};
+        },
+        .delete_time => {
+            try deleteTime(a, gpa, r.tracks, r.range);
+            return .{ .range = .{ .start = r.range.start, .end = r.range.start } };
+        },
+        .insert_silence => {
+            try insertSilence(a, gpa, r.tracks, r.range);
+            return .{ .range = r.range };
+        },
+        .duplicate_time => return .{ .range = try duplicateTime(a, gpa, r.tracks, r.range) },
+        .duplicate => {
+            if (r.range.valid()) return .{ .range = try duplicateRange(a, gpa, r.tracks, r.range) };
+            const ids = try duplicateClips(a, gpa, r.clips);
+            defer gpa.free(ids);
+            return .{ .count = ids.len };
+        },
+        .paste => {
+            const ids = try pasteData(a, gpa, r.data, r.track, r.at, r.span);
+            defer gpa.free(ids);
+            return .{ .count = ids.len, .range = .{ .start = r.at, .end = r.at + @max(r.span, extent(r.data)) } };
+        },
+        .paste_range => {
+            const data = try capture(gpa, a.project(), r.tracks, r.range, r.clips);
+            defer freeClips(gpa, data);
+            const span = if (r.range.valid()) r.range.len() else extent(data);
+            const ids = try pasteData(a, gpa, data, r.track, r.at, span);
+            defer gpa.free(ids);
+            return .{ .count = ids.len, .range = .{ .start = r.at, .end = r.at + span } };
+        },
+        .nudge => {
+            try nudge(a, r.clips, r.delta);
+            return .{ .count = r.clips.len };
+        },
+        .fades => return .{ .count = try makeFades(a, gpa, r.tracks, r.range, r.clips) },
+        .delete_fades => return .{ .count = try deleteFades(a, gpa, r.tracks, r.range, r.clips) },
+        .consolidate => return .{ .count = try consolidateMidi(a, gpa, r.tracks, r.range), .range = r.range },
+    }
+}
+
 // ------------------------------------------------------------------ tests
 
 const testing = std.testing;
