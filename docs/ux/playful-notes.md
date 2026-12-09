@@ -110,3 +110,67 @@ Rules:
   - The tools strip and the lane fold away below set sizes.
   - Step cells keep a 24 pt hit size and page by bar instead of shrinking.
   - Nothing is clipped.
+
+## 4. Built (2026-12-09)
+
+- **Painter.** `src/ui/note_btn.zig` draws notes, step cells and Drum Rack pads. Colour modes are
+  pitch class (default), velocity and track. The colour chip in the tools strip or the note menu
+  cycles them.
+- **Motion.** The landing pop and press squash only run when the animation clock allows. With
+  Motion off, macOS Reduce motion, or a headless view they are instant.
+- **Rows.** Notes default to 16 pt rows (was 10).
+- **Piano roll:**
+  - Draw-and-stretch makes one undo step with the placement, and the stretched length becomes
+    the next click's length.
+  - Alt-drag duplicates, with ghost copies shown while dragging.
+  - The wheel over a note sets velocity (⇧ = fine).
+  - Right-click a note for the radial note menu (D89). It holds 14 actions; the default panel
+    menu gains a "Note actions" level and the colour mode.
+- **Keys (Live where Live has a key, for `claude/live-workflow`):**
+  - ⌘D duplicate, ⌘E split/chop, ⌘J join (legato moved to ⌥J), B draw/select toggle.
+  - Arrows nudge; ⇧/⌘ + ↑/↓ move an octave; ⌘1/⌘2 grid finer/coarser; ⌘4 snap toggle.
+  - ⌥= double, ⌥- halve, ⌥R reverse, ⌥I invert, ⌥V random velocity.
+  - ⌘L stays the global loop toggle.
+  - These live in the piano roll's own key handler, which only takes keys while it has focus. The
+    workspace keymap in `workspace.zig` is unchanged, so nothing clashes with the arrangement
+    keys.
+- **Commands** (MCP `notes_transform`, `pattern_edit`; both in the two-peer collab fuzz):
+  - `transform_notes`: reverse, double, halve, rand_velocity, invert.
+  - `pattern_edit`: rotate, shift_row, fill_row, variation, clear_row.
+  - Each is one undo step, seeded where random.
+- **Step sequencer:**
+  - Cells, chips and row labels are at least 24 pt; past what fits, the grid pages by beat and
+    scrolls rows (Prev/Next, Up/Down).
+  - Drag to paint. Clicking a row label selects the row that the row actions act on.
+  - Pattern chips: Rotate «/», Row </>, fill 1/2 1/4 1/8, Clear, Variation.
+  - The step under the playhead lights its hit.
+  - On a drum-rack track the rows are the pads, first pad first, labelled with the pad names.
+- **Pattern library hook (D94):** the "Patterns" chip opens a side list, filled by
+  `pattern_ui.library()` and applied by `pattern_ui.applyPreset(v, p, clip, k)`. Both are empty
+  stubs for `claude/pattern-library`, which loads `design/patterns/*.zon`.
+- **Responsive piano roll:**
+  - The title-row chips step down at 900 and 620 pt wide.
+  - The tools strip keeps Fold, Quantize, Colour and Lane below 560 pt; the other tools move to
+  the radial menu and ⌥ keys.
+  - The tools strip folds away below 220 pt high and the lane below 260 pt.
+  - Tested at 400 × 200 and 400 × 300.
+- **Glass looks:** the step grid gets a calm, near-opaque ground in Alien Studio, so a floating
+  channel rack stays legible.
+- **Screenshots:** `docs/ux/shots/playful-notes/` (960×600, 1440×900, 1920×1200 × Classic,
+  Alien Studio; piano roll and step sequencer).
+
+### Assumptions (to confirm)
+
+- **A-P1** D93 is the decision that allows the press squash and the landing pop in the piano roll
+  and drum machine (D36 exception, like D65). They follow the existing Motion setting.
+- **A-P2** ⌘J follows Live (join). Legato is ⌥J, and the old ⌘J legato is gone.
+- **A-P3** The title-row chips keep the shared panel title height. Only the tools strip and the
+  step sequencer guarantee 24 pt targets.
+
+### Gaps
+
+- Notes have no 24 pt minimum: their hit height is the row height (zoom). The 16 pt default
+  helps, and ⌘+wheel zooms.
+- No commit particles (dropped on purpose, §2).
+- 3die, Console and the other looks are not in this screenshot set (only Classic and Alien
+  Studio, as asked). The painter takes each look's corner shape.

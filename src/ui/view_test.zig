@@ -1776,6 +1776,7 @@ test "M5 piano roll: Cmd+A/C/V/D/U, Alt+J — select all, copy, paste at the pla
     var m = try midiFixture(gpa);
     defer m.f.deinit();
     const f = &m.f;
+    f.v.pr.key_h = 10; // this test is not about zoom (D93 made 16 pt the default)
     piano.open(&f.v, &f.p, m.clip);
     gpa.free(try f.frame(.{}));
     gpa.free(try f.frame(.{}));
@@ -3353,6 +3354,7 @@ test "D93 piano roll: draw-and-stretch, alt-drag duplicate, wheel velocity, ⌥ 
     var m = try midiFixture(gpa);
     defer m.f.deinit();
     const f = &m.f;
+    f.v.pr.key_h = 10; // this test is not about zoom (D93 made 16 pt the default)
     piano.open(&f.v, &f.p, m.clip);
     gpa.free(try f.frame(.{}));
     gpa.free(try f.frame(.{}));

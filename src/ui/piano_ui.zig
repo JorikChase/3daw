@@ -80,7 +80,8 @@ pub const State = struct {
     ppq: f32 = 72,
     scroll_x: f32 = 0,
     scroll_y: f32 = 0,
-    key_h: f32 = 10,
+    /// D93: 16 pt rows by default, so notes read (and hit) as buttons.
+    key_h: f32 = 16,
     root: u8 = 0,
     mode: ScaleMode = .off,
     chord: Chord = .off,

@@ -71,6 +71,14 @@ pub fn grid(p: *const core.Project, id: Id) ?Grid {
     for (no.nt.notes.items) |n| if (n.clip == no.key) {
         used[n.key] = true;
     };
+    if (pads) {
+        // D93: a drum rack lists its pads first-pad-first (kick on top, like a channel rack)
+        for (0..128) |kk| if (used[kk] and g.n_rows < max_rows) {
+            g.rows[g.n_rows] = @intCast(kk);
+            g.n_rows += 1;
+        };
+        return g;
+    }
     var k: usize = 128;
     while (k > 0 and g.n_rows < max_rows) {
         k -= 1;
@@ -129,18 +137,18 @@ fn actLabel(a: StepAct, compact: bool) []const u8 {
     return switch (a) {
         .rot_l => if (compact) "«" else "« Rotate",
         .rot_r => if (compact) "»" else "Rotate »",
-        .row_l => if (compact) "‹" else "‹ Row",
-        .row_r => if (compact) "›" else "Row ›",
+        .row_l => if (compact) "<" else "< Row",
+        .row_r => if (compact) ">" else "Row >",
         .fill2 => "1/2",
         .fill4 => "1/4",
         .fill8 => "1/8",
         .clear_row => if (compact) "Clr" else "Clear",
         .variation => if (compact) "Var" else "Variation",
         .patterns => if (compact) "Lib" else "Patterns",
-        .page_prev => "◀",
-        .page_next => "▶",
-        .rows_up => "▲",
-        .rows_down => "▼",
+        .page_prev => "Prev",
+        .page_next => "Next",
+        .rows_up => "Up",
+        .rows_down => "Down",
     };
 }
 
@@ -209,6 +217,9 @@ pub fn drawStepSeq(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r
     } else "select a MIDI clip (any clip works, A53)";
     const body = eds.headerPub(v, e, i, r, title);
     eds.bodyBgPub(v, e, i, body);
+    // D93: glass looks (Alien Studio) show what is behind a floating area; the cells and chips
+    // need a calm, near-opaque ground to stay legible
+    if (t.look.aeroOn()) e.rect(body, tk.withAlpha(tk.mix(t.surface_panel, 0xff000000, 0.35), 235), t.radius_sm, body);
     const c = id orelse return;
     const g = grid(p, c) orelse return;
     const z = av.tree(v).nodes[i].zoom;
