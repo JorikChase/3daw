@@ -234,6 +234,27 @@ const Scenario = struct {
         std.debug.print("[ui m2] ui_click off-screen mute: scrolled by {d:.0} px, muted\n", .{num(rc.get("scrolled").?.array.items[1])});
         try c.shot("05-m2-scrolled.png");
 
+        // 7b. (polish-3) a header cut by the arrangement's bottom edge counts as visible, but its
+        // centre is under the panel below: ui_click scrolls it in instead of clicking the panel
+        _ = try c.call("ui_click", .{ .id = try std.fmt.allocPrint(a, "arrangement.track.{d}.header", .{t2}) }); // back to the top
+        t = try c.tree();
+        const ab = node(t, "arrangement").?.get("bounds").?.array.items;
+        const a_bot = num(ab[1]) + num(ab[3]);
+        var cut: ?[]const u8 = null;
+        for (t.get("nodes").?.array.items) |n| {
+            const o = n.object;
+            if (!std.mem.eql(u8, o.get("role").?.string, "track_header") or !state(o, "visible").bool) continue;
+            const hb = o.get("bounds").?.array.items;
+            if (num(hb[1]) < a_bot and num(hb[1]) + num(hb[3]) / 2 >= a_bot) cut = o.get("id").?.string;
+        }
+        if (cut) |hid| {
+            const rc2 = try c.call("ui_click", .{ .id = hid });
+            try testing.expect(rc2.get("scrolled").? != .null);
+            t = try c.tree();
+            const tid = hid[0 .. hid.len - ".header".len];
+            try testing.expect(state(node(t, tid).?, "selected").bool);
+        } else std.debug.print("[ui polish-3] no header straddles the arrangement edge at this size; skipped\n", .{});
+
         // 8. (M2 D50) ⌘K: Cmd+K opens it, `o:` scopes to online sounds, Esc goes back to All
         _ = try c.call("ui_key", .{ .key = "k", .cmd = true });
         t = try c.tree();
