@@ -64,6 +64,12 @@ pub const State = struct {
     follow: bool = true,
     /// A manual horizontal scroll while playing pauses Follow until the transport stops.
     follow_hold: bool = false,
+    /// The loop brace is selected (clicked): arrows edit the loop instead of clips (Live).
+    loop_sel: bool = false,
+    /// Live's start marker (Space plays from it; a click in the arrangement sets it, ⌘F9 too)
+    /// and end marker (⌘F12). Per user, view state.
+    start_marker: ?Tick = null,
+    end_marker: ?Tick = null,
     /// ⌘R: inline rename of a track or clip (Enter commits, Esc cancels, Tab = next track).
     rename: ?Rename = null,
     /// Drag in progress started on a lane.
@@ -220,6 +226,10 @@ fn startTimeSel(v: *View, L: Layout, tid: Id, x: f32, y: f32, mods: T.Mods) void
 /// Before the generic arrangement handling: lane drags make time selections; Cmd/Shift clicks
 /// on clips build a multi-selection. True if consumed.
 pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Target, x: f32, y: f32, mods: T.Mods, clicks: u8) bool {
+    v.arr.loop_sel = switch (target) {
+        .loop_body, .loop_l, .loop_r => true, // the loop brace: arrows edit it now
+        else => false,
+    };
     if (clicks >= 2) return false; // double-clicks keep their meaning (new MIDI clip, open clip)
     switch (target) {
         .lane => |tid| {
@@ -287,7 +297,18 @@ pub fn drag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T
 
 /// Release: a click without a drag set the insert marker; while stopped it also locates.
 pub fn up(v: *View) void {
+    if (!v.arr.moved) v.arr.start_marker = v.arr.t0; // Live: a click sets the start marker
     if (!v.arr.moved and !v.status.playing) v.req(.{ .transport = .{ .locate = v.arr.t0 } });
+}
+
+/// Start / end markers in the ruler: a small triangle each (start: text colour, end: dim).
+pub fn emitMarkers(v: *View, e: *draw.Emitter, L: Layout) void {
+    const t = &v.tok;
+    for ([_]?Tick{ v.arr.start_marker, v.arr.end_marker }, 0..) |m, k| if (m) |tick| {
+        const x = v.tickToX(L, tick);
+        if (x < L.ruler.x or x > L.ruler.x + L.ruler.w) continue;
+        e.triangle(.{ .x = x - @as(f32, if (k == 0) 0 else 7), .y = L.ruler.y + L.ruler.h - 8, .w = 7, .h = 8 }, if (k == 0) t.text_primary else t.text_dim, L.ruler);
+    };
 }
 
 /// Follow (⌥⇧F): while playing, page the arrangement when the playhead leaves the view.
@@ -420,6 +441,17 @@ pub const defaults = [_]Default{
     .{ .action = "transport.follow", .chord = "Opt+Shift+F" },
     .{ .action = "transport.metronome", .chord = "O" },
     .{ .action = "arr.rename", .chord = "Cmd+R" },
+    .{ .action = "transport.play_from_start", .chord = "Space" },
+    .{ .action = "transport.start_marker", .chord = "Cmd+F9" },
+    .{ .action = "transport.end_marker", .chord = "Cmd+F12" },
+    .{ .action = "arr.loop_start_here", .chord = "Cmd+F10" },
+    .{ .action = "arr.loop_end_here", .chord = "Cmd+F11" },
+    .{ .action = "arr.loop_up", .chord = "Up" },
+    .{ .action = "arr.loop_down", .chord = "Down" },
+    .{ .action = "arr.loop_double", .chord = "Cmd+Up" },
+    .{ .action = "arr.loop_halve", .chord = "Cmd+Down" },
+    .{ .action = "arr.loop_shorten", .chord = "Cmd+Left" },
+    .{ .action = "arr.loop_lengthen", .chord = "Cmd+Right" },
     .{ .action = "arr.automation", .chord = "A" },
 };
 
@@ -579,6 +611,16 @@ pub fn run(v: *View, action: []const u8) bool {
     if (eq(u8, action, "transport.follow")) {
         v.arr.follow = !v.arr.follow;
         av.say(v, "Follow {s}", .{if (v.arr.follow) "on" else "off"});
+        return true;
+    }
+    if (eq(u8, action, "transport.play_from_start")) { // Live: Space plays from the start marker
+        if (!v.status.playing) if (v.arr.start_marker) |s| v.req(.{ .transport = .{ .locate = s } });
+        v.req(.{ .transport = .toggle_play });
+        return true;
+    }
+    if (eq(u8, action, "transport.start_marker") or eq(u8, action, "transport.end_marker")) {
+        const at_t = if (v.arr.on) range(v).start else v.status.playhead;
+        if (eq(u8, action, "transport.start_marker")) v.arr.start_marker = at_t else v.arr.end_marker = at_t;
         return true;
     }
     if (eq(u8, action, "transport.metronome")) {
@@ -743,6 +785,8 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         send(v, .{ .op = if (eq(u8, op, "fades")) .fades else .delete_fades, .tracks = trs, .range = if (has_range) r else .{ .start = 0, .end = 0 }, .clips = if (has_range) &.{} else cls });
         return true;
     }
+    if (std.mem.startsWith(u8, op, "loop_")) return loopAction(v, p, op["loop_".len..]);
+    if (v.arr.loop_sel and (eq(u8, op, "nudge_left") or eq(u8, op, "nudge_right"))) return loopAction(v, p, if (eq(u8, op, "nudge_left")) "left" else "right");
     if (eq(u8, op, "nudge_left") or eq(u8, op, "nudge_right")) {
         const g = gridTicks(v, p.beats_per_bar);
         const d: Tick = if (eq(u8, op, "nudge_left")) -g else g;
@@ -781,6 +825,46 @@ pub fn reverse(v: *View, p: *const core.Project, clips: []const Id) bool {
     for (clips) |id| if (p.findClip(id) != null) audio.append(v.batch.allocator(), id) catch {};
     if (audio.items.len == 0) return false;
     v.req(.{ .reverse = .{ .clips = audio.items } });
+    return true;
+}
+
+/// Loop brace edits (Live §42.8): with the brace selected ←/→ nudge it by the grid, ↑/↓ move it
+/// by its length, ⌘↑/⌘↓ double / halve it, ⌘←/⌘→ shorten / lengthen it by the grid;
+/// ⌘F10 / ⌘F11 put its start / end at the insert marker (no brace selection needed).
+fn loopAction(v: *View, p: *const core.Project, what: []const u8) bool {
+    const eq = std.mem.eql;
+    var s = v.status.loop_start;
+    var e = v.status.loop_end;
+    const g = gridTicks(v, p.beats_per_bar);
+    const here = if (v.arr.on) range(v).start else v.status.playhead;
+    if (eq(u8, what, "start_here")) {
+        s = here;
+        if (e <= s) e = s + core.time.bars(1, p.beats_per_bar);
+    } else if (eq(u8, what, "end_here")) {
+        e = here;
+        if (e <= s) s = @max(0, e - core.time.bars(1, p.beats_per_bar));
+    } else {
+        if (!v.arr.loop_sel or e <= s) return false;
+        const len = e - s;
+        if (eq(u8, what, "left") or eq(u8, what, "right")) {
+            const d: Tick = if (eq(u8, what, "left")) -@min(g, s) else g;
+            s += d;
+            e += d;
+        } else if (eq(u8, what, "up") or eq(u8, what, "down")) {
+            const d: Tick = if (eq(u8, what, "up")) len else -@min(len, s);
+            s += d;
+            e += d;
+        } else if (eq(u8, what, "double")) {
+            e = s + len * 2;
+        } else if (eq(u8, what, "halve")) {
+            e = s + @max(g, @divTrunc(len, 2));
+        } else if (eq(u8, what, "shorten")) {
+            e = @max(s + g, e - g);
+        } else if (eq(u8, what, "lengthen")) {
+            e += g;
+        } else return false;
+    }
+    v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = e } } });
     return true;
 }
 

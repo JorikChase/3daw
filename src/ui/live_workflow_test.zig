@@ -445,3 +445,59 @@ test "clip context menu: right-click a clip → colour, split here, warp, rename
     try pick(&f, "Rename");
     try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .clip);
 }
+
+test "loop brace: click it, then ←/→ nudge, ↑/↓ move by its length, ⌘↑/⌘↓ double/halve, ⌘←/⌘→; ⌘F10/⌘F11; start marker + Space" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    f.status.loop_on = true;
+    f.status.loop_start = 4 * tpq;
+    f.status.loop_end = 8 * tpq;
+    try f.frame();
+    try f.frame();
+    const g = arrsel.gridTicks(&f.v, 4);
+    const lb = f.v.findNode(.loop_body) orelse return error.SkipZigTest;
+    try f.v.inject(.{ .pointer_down = .{ .x = lb.rect.x + lb.rect.w / 2, .y = lb.rect.y + 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = lb.rect.x + lb.rect.w / 2, .y = lb.rect.y + 2 } });
+    try f.frame();
+    f.status.loop_start = 4 * tpq; // the click on the brace may have dragged it by 0
+    f.status.loop_end = 8 * tpq;
+    try testing.expect(f.v.arr.loop_sel);
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.key(.right, .{});
+    try testing.expectEqual(4 * tpq + g, f.status.loop_start);
+    try f.key(.left, .{});
+    try f.key(.up, .{});
+    try testing.expectEqual(@as(Tick, 8 * tpq), f.status.loop_start);
+    try testing.expectEqual(@as(Tick, 12 * tpq), f.status.loop_end);
+    try f.key(.up, cmd); // double
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.status.loop_end);
+    try f.key(.down, cmd); // halve
+    try testing.expectEqual(@as(Tick, 12 * tpq), f.status.loop_end);
+    try f.key(.right, cmd); // lengthen by the grid
+    try testing.expectEqual(12 * tpq + g, f.status.loop_end);
+    try f.key(.left, cmd);
+    try testing.expectEqual(@as(Tick, 12 * tpq), f.status.loop_end);
+    // a click elsewhere: arrows go back to clips / the insert marker
+    try f.clickAt(2, 20 * tpq, .{});
+    try testing.expect(!f.v.arr.loop_sel);
+    try testing.expectEqual(@as(?Tick, 20 * tpq), f.v.arr.start_marker); // the click set the start marker
+    try f.key(.f10, cmd); // loop start at the insert marker
+    try testing.expectEqual(@as(Tick, 20 * tpq), f.status.loop_start);
+    try f.clickAt(2, 28 * tpq, .{});
+    try f.key(.f11, cmd);
+    try testing.expectEqual(@as(Tick, 28 * tpq), f.status.loop_end);
+    // Space plays from the start marker (locate first)
+    f.status.playhead = 0;
+    try f.v.inject(.{ .key = .{ .key = .space } });
+    const reqs = f.v.update(&f.p, f.status, .{});
+    var located: ?Tick = null;
+    var played = false;
+    for (reqs) |r| if (r == .transport) switch (r.transport) {
+        .locate => |t| located = t,
+        .toggle_play => played = true,
+        else => {},
+    };
+    try testing.expectEqual(@as(?Tick, 28 * tpq), located);
+    try testing.expect(played);
+}

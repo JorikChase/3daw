@@ -79,8 +79,8 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Loop the selection | ⌘L | works | Sets the loop to the selection and switches it on. Without a selection, ⌘L toggles the loop. |
 | Loop on/off | Loop switch | works | LOOP in the control bar. |
 | Drag the loop brace | ruler | works | Body, left and right edges. |
-| Start / loop start / loop end / end markers | ⌘F9 / ⌘F10 / ⌘F11 / ⌘F12 | missing | F10 and F11 are not in the key enum yet. No start/end markers. |
-| Nudge the loop / halve or double it | arrows, ⌘↑↓ | missing | ←/→ nudge clips or the insert marker. |
+| Start / loop start / loop end / end markers | ⌘F9 / ⌘F10 / ⌘F11 / ⌘F12 | works | At the insert marker (or the playhead). A click in the arrangement also sets the start marker, and Space plays from it, as in Live. Both markers show as triangles in the ruler. The end marker is drawn but does not limit exports yet. |
+| Nudge the loop / halve or double it | click the brace, then ← → / ↑ ↓ / ⌘↑ ⌘↓ / ⌘← ⌘→ | works | With the loop brace selected: nudge by the grid, move by its own length, double / halve, lengthen / shorten by the grid. A click elsewhere gives the arrows back to clips. |
 | Punch in / out | switches | missing | |
 
 ### Editing
@@ -292,7 +292,6 @@ and the Classic look. Keep Live open next to it if you want to compare.
 Known not there yet (pressing them says so, or nothing happens):
 
 - X / H / W;
-- ⌘F9–⌘F12 markers;
 - punch;
 - tap tempo;
 - capture MIDI;

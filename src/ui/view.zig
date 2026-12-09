@@ -1967,6 +1967,7 @@ pub const View = struct {
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);
             v.emitRuler(&e, L, p);
+            arrsel.emitMarkers(v, &e, L); // start / end markers (⌘F9, ⌘F12)
             collab_ui.emitArrangement(v, &e, L, p); // peers' playheads, view bands, media waits
         }
         if (L.top.h > 0) {
