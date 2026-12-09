@@ -285,6 +285,22 @@ func appearRun() {
     sequence("seq_appear", duration: 5.0, script: [])
 }
 
+/// Alternates the line grid with measurement backdrops under one glass, to tell a global
+/// fallback from adaptivity to the backdrop.
+func altRun() {
+    bgView.subviews.forEach { $0.removeFromSuperview() }
+    if let v = makeSubject(.capClear) { bgView.addSubview(v) }
+    let dir = "\(out)/alt"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let specs = ["lines10", "phase:x:g:sin:24", "lines10", "phase:x:g:sin:48", "lines10", "ramp:x:g", "lines10", "flat:0.5:0.5:0.5", "lines10", "photo", "lines10", "phase:x:r:cos:24", "lines10"]
+    for (i, sp) in specs.enumerated() {
+        if sp == "lines10" || sp == "photo" { bgView.image = nil; bgView.bg = Bg(rawValue: sp)! } else { bgView.image = measureImage(sp) }
+        bgView.needsDisplay = true
+        pump(0.4)
+        _ = capture(String(format: "%@/%02d_%@.png", dir, i, sp.replacingOccurrences(of: ":", with: "_")), nominal: false)
+    }
+}
+
 func dragRuns() {
     bgView.bg = .lines10
     bgView.needsDisplay = true
@@ -333,7 +349,19 @@ func dragRuns() {
 
 // ------------------------------------------------------------------ measurement captures
 
+/// 5×5×5 flat colours for the 3-D colour LUT (`--cube`).
+var cubeSpecs: [String] {
+    var l: [String] = []
+    let v = [0.0, 0.25, 0.5, 0.75, 1.0]
+    for r in v { for g in v { for b in v { l.append("flat:\(r):\(g):\(b)") } } }
+    return l
+}
+var useCube = false
+var useEval = false
+
 var measureSpecs: [String] {
+    if useCube { return cubeSpecs }
+    if useEval { return Bg.allCases.map(\.rawValue) }
     var l: [String] = []
     for g in [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0] { l.append("flat:\(g):\(g):\(g)") }
     for r in [0.0, 0.5, 1.0] { for g in [0.0, 0.5, 1.0] { for b in [0.0, 0.5, 1.0] where !(r == g && g == b) { l.append("flat:\(r):\(g):\(b)") } } }
@@ -345,15 +373,29 @@ var measureSpecs: [String] {
 }
 
 /// Every measurement backdrop under the current subject: <out>/<name>/<spec>.png (2x).
-func measureRun(_ name: String) {
+func measureRun(_ name: String, keepAlive: NSPoint? = nil) {
     let dir = "\(out)/\(name)"
     try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-    for spec in measureSpecs {
-        bgView.image = measureImage(spec)
+    func probe(_ k: Int) {
+        // validity probe: the line grid under the same glass (R22: the window server sometimes
+        // falls back to a frosted slab; tools/sharpness rejects such runs)
+        bgView.image = nil; bgView.bg = .lines10; bgView.needsDisplay = true
+        pump(0.2)
+        _ = capture(String(format: "%@/_probe_%03d.png", dir, k), nominal: false)
+    }
+    for (k, spec) in measureSpecs.enumerated() {
+        if k % 25 == 0 { probe(k) }
+        if let b = Bg(rawValue: spec) { bgView.image = nil; bgView.bg = b } else { bgView.image = measureImage(spec) }
         bgView.needsDisplay = true
-        pump(0.15)
+        if let p = keepAlive {
+            // the pressed control drops its glass state shortly after motion stops: nudge the drag
+            // 1 pt away and back, so every capture sees the same geometry
+            post(.leftMouseDragged, NSPoint(x: p.x + 1, y: p.y)); pump(0.04)
+            post(.leftMouseDragged, p); pump(0.16)
+        } else { pump(0.15) }
         _ = capture("\(dir)/\(spec.replacingOccurrences(of: ":", with: "_")).png", nominal: false)
     }
+    probe(measureSpecs.count)
     bgView.image = nil
 }
 
@@ -383,8 +425,8 @@ func measureAll(_ which: [String]) {
             let v = NSHostingView(rootView: LiveControls(kind: name == "bubble" ? 0 : 1)); v.frame = bgView.bounds; bgView.addSubview(v)
             pump(0.6)
             let p = name == "bubble" ? NSPoint(x: 50 + 0.3 * 300, y: H / 2) : NSPoint(x: W / 2, y: H / 2)
-            post(.leftMouseDown, p); pump(0.8)
-            measureRun(name)
+            post(.leftMouseDown, p); pump(0.5)
+            measureRun(name, keepAlive: name == "bubble" ? p : nil)
             post(.leftMouseUp, p); pump(0.8)
         default:
             if let v = makeSubject(Subject(rawValue: name)!) { bgView.addSubview(v) }
@@ -397,6 +439,15 @@ func measureAll(_ which: [String]) {
 DispatchQueue.main.async {
     if CommandLine.arguments.contains("--drag") { dragRuns(); print("done: \(out)"); exit(0) }
     if CommandLine.arguments.contains("--appear") { appearRun(); print("done: \(out)"); exit(0) }
+    if CommandLine.arguments.contains("--alt") { altRun(); print("done: \(out)"); exit(0) }
+    if let i = CommandLine.arguments.firstIndex(of: "--eval") {
+        useEval = true
+        measureAll(CommandLine.arguments[i + 1].split(separator: ",").map(String.init)); print("done: \(out)"); exit(0)
+    }
+    if let i = CommandLine.arguments.firstIndex(of: "--cube") {
+        useCube = true
+        measureAll(CommandLine.arguments[i + 1].split(separator: ",").map(String.init)); print("done: \(out)"); exit(0)
+    }
     if let i = CommandLine.arguments.firstIndex(of: "--measure") {
         measureAll(CommandLine.arguments[i + 1].split(separator: ",").map(String.init)); print("done: \(out)"); exit(0)
     }

@@ -18,6 +18,10 @@ pub const Kind = enum(u32) {
     plot = 10, // AA polyline / fill / cells / dots from per-frame plot data (one quad per curve)
     arc = 11, // ring/arc segment or tick ring (dials), round caps, glow
     orb = 12, // D78: glass sphere filled with glowing liquid (level, tilt, waveform, strata, bubbles)
+    /// R22: Liquid Glass shape refracting what was drawn before it (glass.zig packs the fields:
+    /// uv = (shape half w, half h, px per pt, morph), radius = corner px, color = tint,
+    /// extra = profile + 16·shadow flag). See docs/research/R22-liquid-glass.md.
+    glass = 13,
 };
 
 /// Low 8 bits of `Instance.kind` are the `Kind`; the rest are per-kind flags (prim.zig).

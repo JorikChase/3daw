@@ -12,7 +12,7 @@ let data = try! Data(contentsOf: URL(fileURLWithPath: "\(fdir)/field.bin"))
 let f: [Float] = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
 let W = Int(f[0]), H = Int(f[1])
 let cx = a.count > 7 ? Float(a[6])! : Float(W) / 4, cy = a.count > 7 ? Float(a[7])! : Float(H) / 4
-let rec = 17
+let rec = 14 // floats per pixel in field.bin: valid, dx[3], dy[3], σ, gain[3], offset[3]
 
 /// Rounded box SDF (circular corners) and its gradient.
 func sdf(_ px: Float, _ py: Float) -> (Float, Float, Float) {
@@ -64,12 +64,12 @@ let pw: CGFloat = 900, ph: CGFloat = 500
 let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(pw), pixelsHigh: Int(ph), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 NSColor.white.setFill(); NSRect(x: 0, y: 0, width: pw, height: ph).fill()
-let xmax: Float = 30, ymin: Float = -10, ymax: Float = 40
+let xmax: Float = 30, ymin: Float = -40, ymax: Float = 10
 func P(_ x: Float, _ y: Float) -> NSPoint { NSPoint(x: 50 + CGFloat(x / xmax) * (pw - 70), y: 40 + CGFloat((y - ymin) / (ymax - ymin)) * (ph - 60)) }
 NSColor(white: 0.85, alpha: 1).setStroke()
 for gx in stride(from: 0, through: 30, by: 5) { let p = NSBezierPath(); p.move(to: P(Float(gx), ymin)); p.line(to: P(Float(gx), ymax)); p.stroke()
     ("\(gx)" as NSString).draw(at: NSPoint(x: P(Float(gx), ymin).x - 5, y: 20), withAttributes: [:]) }
-for gy in stride(from: -10, through: 40, by: 10) { let p = NSBezierPath(); p.move(to: P(0, Float(gy))); p.line(to: P(xmax, Float(gy))); p.stroke()
+for gy in stride(from: -40, through: 10, by: 10) { let p = NSBezierPath(); p.move(to: P(0, Float(gy))); p.line(to: P(xmax, Float(gy))); p.stroke()
     ("\(gy)" as NSString).draw(at: NSPoint(x: 15, y: P(0, Float(gy)).y - 7), withAttributes: [:]) }
 ("depth inside the edge (pt) →   d_n: displacement toward the outside (pt)   σ: blur (pt, dashed)" as NSString).draw(at: NSPoint(x: 60, y: ph - 18), withAttributes: [:])
 for (ci, col) in [NSColor.red, NSColor(red: 0, green: 0.6, blue: 0, alpha: 1), NSColor.blue].enumerated() {

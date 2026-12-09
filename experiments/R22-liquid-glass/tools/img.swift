@@ -41,8 +41,9 @@ func stddev(_ im: Img, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ c: Int = 1)
     return Float((s2 / n - m * m).squareRoot())
 }
 
-/// Sharpness of the glass interior over a busy backdrop: std of the central 40 % of the 2x
-/// capture (the capsule's plateau). Real glass ≈ 0.15+ over lines10; the frosted fallback < 0.03.
+/// Sharpness of the glass interior over a busy backdrop: std of the central 80×40 pt of the 2x
+/// capture (inside the glass). Real glass ≈ 0.15+ over lines10; the frosted fallback < 0.03.
 func interiorSharpness(_ im: Img) -> Float {
-    stddev(im, im.w * 3 / 10, im.h * 4 / 10, im.w * 7 / 10, im.h * 6 / 10)
+    // central 80×40 pt (inside every R22 subject, the 140 pt circle included)
+    stddev(im, im.w / 2 - 80, im.h / 2 - 40, im.w / 2 + 80, im.h / 2 + 40)
 }

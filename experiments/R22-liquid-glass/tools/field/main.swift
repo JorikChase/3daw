@@ -31,6 +31,9 @@ for c in 0..<3 {
 
 struct Px { var valid = false; var dx: [Float] = [0, 0, 0]; var dy: [Float] = [0, 0, 0]; var sigma: Float = 0 }
 var res = [Px](repeating: Px(), count: W * H)
+// wrapped positions (points, within one period) per axis/channel, unwrapped afterwards
+var wrapped48 = [[Float]](repeating: [Float](repeating: .nan, count: W * H), count: 6)
+var wrapped24 = [[Float]](repeating: [Float](repeating: .nan, count: W * H), count: 6)
 
 for (axi, ax) in ["x", "y"].enumerated() {
     for c in 0..<3 {
@@ -57,10 +60,9 @@ for (axi, ax) in ["x", "y"].enumerated() {
                 let n = ((near - base) / per).rounded()
                 return base + n * per
             }
-            let pos48 = unwrap(p48, 48, near: coarse)
-            let pos = a24 > 0.12 ? unwrap(p24, 24, near: pos48) : pos48
-            let here = (Float(axi == 0 ? x : y) + 0.5) / ppt
-            if axi == 0 { res[i].dx[c] = pos - here } else { res[i].dy[c] = pos - here }
+            _ = coarse
+            wrapped48[axi * 3 + c][i] = p48 / (2 * .pi) * 48
+            if a24 > 0.12 { wrapped24[axi * 3 + c][i] = p24 / (2 * .pi) * 24 }
             res[i].valid = true
             // blur: ratio_P = exp(-2π²σ²/P²) (both periods; prefer the longer when the short one is gone)
             if axi == 0 && c == 1 {
@@ -71,6 +73,35 @@ for (axi, ax) in ["x", "y"].enumerated() {
         } }
     }
 }
+
+// Unwrap by continuity: along each row (x) / column (y), start where the glass is thinnest in
+// displacement (outside the shape, or its centre line, |d| < 24 pt) and walk outward choosing the
+// period nearest to the neighbour's position. Each channel separately.
+func near(_ w: Float, _ per: Float, _ target: Float) -> Float { w + ((target - w) / per).rounded() * per }
+for axi in 0..<2 { for c in 0..<3 {
+    let k = axi * 3 + c
+    let lines = axi == 0 ? H : W, len = axi == 0 ? W : H
+    for l in 0..<lines {
+        func idx(_ t: Int) -> Int { axi == 0 ? l * W + t : t * W + l }
+        let mid = len / 2
+        for dir in [1, -1] {
+            var prev = (Float(mid) + 0.5) / ppt
+            var t = mid
+            while t >= 0 && t < len {
+                let i = idx(t)
+                let here = (Float(t) + 0.5) / ppt
+                let w48 = wrapped48[k][i]
+                if w48.isNaN { prev = here; t += dir; continue }
+                var pos = near(w48, 48, t == mid ? here : prev)
+                let w24 = wrapped24[k][i]
+                if !w24.isNaN { pos = near(w24, 24, pos) }
+                if axi == 0 { res[i].dx[c] = pos - here } else { res[i].dy[c] = pos - here }
+                prev = pos
+                t += dir
+            }
+        }
+    }
+} }
 
 // binary dump: header W H, then per pixel 11 floats + gain/offs 6
 var bin = Data()

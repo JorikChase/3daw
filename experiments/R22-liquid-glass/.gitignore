@@ -6,3 +6,8 @@
 /tools/fieldtool
 /tools/profiler
 /tools/*.dSYM
+/tools/knobtrack
+/tools/flatstool
+/tools/lsftool
+/tools/rawtool
+/tools/metricstool
