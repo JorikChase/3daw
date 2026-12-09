@@ -2188,3 +2188,48 @@ test "app instruments over MCP: sampler / drum rack / specimen, sample once per 
         try testing.expectEqualStrings("Kick", app.project.tracks.items[1].pads.items[0].name.slice());
     }
 }
+
+test "app live workflow: reverse a clip (background render, swap in, one undo step), reverse back reuses the original; metronome on/off" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // a ramp so the direction is visible: sample k = k / n
+    const n = 48_000;
+    const ramp = try arena.alloc(f32, n);
+    for (ramp, 0..) |*x, k| x.* = @as(f32, @floatFromInt(k)) / n;
+    try io_mod.wav.writeFile(gpa, io, tmp.dir, "ramp.wav", &.{ ramp, ramp }, 48_000, .f32);
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Rev.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
+    defer app.destroy();
+    const media = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/ramp.wav", .{base}));
+    const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Rev") } })).created;
+    const qn = core.time.ticks_per_quarter;
+    const c = (try app.applyCommand(.{ .add_clip = .{ .track = t, .media = media, .start = 0, .length = qn, .offset = 12_000 } })).created; // plays 0.25 s .. 0.75 s
+    try testing.expectEqual(@as(usize, 1), try app.reverseClips(&.{c}, true));
+    const ti = app.project.trackIndex(t).?;
+    const rc = app.project.tracks.items[ti].clips.items[0];
+    try testing.expect(rc.media != media);
+    try testing.expectEqual(@as(u64, 12_000), rc.offset); // mirrored window: 48 000 - 36 000
+    const buf = app.media.get(rc.media).?;
+    try testing.expectApproxEqAbs(@as(f32, 35_999.0 / 48_000.0), buf.channels[0][rc.offset], 1e-6); // starts where the original ended
+    try testing.expectEqual(@as(usize, 2), app.project.media.items.len);
+    // reverse back: the original sample again, no new media
+    const rc_id = rc.id;
+    try testing.expectEqual(@as(usize, 1), try app.reverseClips(&.{rc_id}, true));
+    try testing.expectEqual(media, app.project.tracks.items[ti].clips.items[0].media);
+    try testing.expectEqual(@as(usize, 2), app.project.media.items.len);
+    // undo: one step back to the reversed clip
+    try testing.expect(try app.undo());
+    try testing.expect(app.project.tracks.items[ti].clips.items[0].media != media);
+    // metronome over the MCP transport path
+    try app.transport(.{ .metronome = .{ .on = true, .level_db = -12 } });
+    try testing.expect(app.core.metro_on);
+    try testing.expectEqual(@as(f32, -12), app.core.metro_db);
+    try app.transport(.{ .metronome = .{ .on = false } });
+    try testing.expect(!app.core.metro_on);
+}

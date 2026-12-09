@@ -777,9 +777,10 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
 /// R: reverse the selected audio clips (a reversed copy of the sample is rendered in a
 /// background job, then swapped in as one undo step).
 pub fn reverse(v: *View, p: *const core.Project, clips: []const Id) bool {
-    _ = p;
-    if (clips.len == 0) return false;
-    av.say(v, "Reverse: not built yet (docs/live-workflow.md)", .{});
+    var audio: std.ArrayList(Id) = .empty;
+    for (clips) |id| if (p.findClip(id) != null) audio.append(v.batch.allocator(), id) catch {};
+    if (audio.items.len == 0) return false;
+    v.req(.{ .reverse = .{ .clips = audio.items } });
     return true;
 }
 

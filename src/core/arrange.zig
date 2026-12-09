@@ -579,6 +579,42 @@ pub fn restore(a: anytype, gpa: std.mem.Allocator, d: ClipData, track: Id, start
     return id;
 }
 
+// ------------------------------------------------------------------ reverse (R)
+
+/// R: replace audio clip `id` by the same window of `media`, the clip's sample reversed
+/// (`frames` long; rendered by the shell). Position, length, lane, gain and pitch stay; fades
+/// swap ends; warp markers and gain points are mirrored. Returns the new clip.
+pub fn reverseClip(a: anytype, gpa: std.mem.Allocator, id: Id, media: P.MediaId, frames: u64) !Id {
+    const p = a.project();
+    const loc = p.findClip(id) orelse return error.NotFound;
+    const c = p.tracks.items[loc.track].clips.items[loc.clip];
+    const tid = p.tracks.items[loc.track].id;
+    const F: i64 = @intCast(frames);
+    const end_f: i64 = @intCast(frameAt(gpa, p, loc.track, &c, c.start + c.length));
+    const off: u64 = @intCast(std.math.clamp(F - end_f, 0, F));
+    const key = P.contentKey(c.link, c.id);
+    const home = &p.tracks.items[if (c.link == none) loc.track else P.homeTrack(p, key) orelse loc.track];
+    const markers = try P.clipMarkers(gpa, home, key);
+    defer gpa.free(markers);
+    var gps: std.ArrayList(P.GainPoint) = .empty;
+    defer gps.deinit(gpa);
+    for (home.gain_points.items) |g| if (g.clip == key) try gps.append(gpa, g);
+
+    const n = (try a.apply(.{ .add_clip = .{ .track = tid, .media = media, .start = c.start, .length = c.length, .offset = off, .name = c.name, .color = c.color } })).created;
+    if (c.gain_db != 0) _ = try a.apply(.{ .set_clip_gain = .{ .clip = n, .db = c.gain_db } });
+    if (c.fade_in != 0 or c.fade_out != 0) _ = try a.apply(.{ .set_clip_fades = .{ .clip = n, .fade_in = c.fade_out, .fade_out = c.fade_in, .shape = c.fade_shape } });
+    if (c.warp.on and markers.len >= 2) {
+        const t_end = P.warpTickAt(markers, @floatFromInt(F)); // the mirror axis in content ticks
+        for (markers) |m| _ = try a.apply(.{ .add_warp_marker = .{ .clip = n, .frame = F - m.frame, .tick = @intFromFloat(@round(t_end - @as(f64, @floatFromInt(m.tick)))) } });
+        _ = try a.apply(.{ .set_clip_warp = .{ .clip = n, .on = true, .mode = c.warp.mode } });
+    }
+    if (c.warp.transpose != 0 or c.warp.detune != 0) _ = try a.apply(.{ .set_clip_pitch = .{ .clip = n, .transpose = c.warp.transpose, .detune = c.warp.detune } });
+    for (gps.items) |g| _ = try a.apply(.{ .add_gain_point = .{ .clip = n, .frame = F - g.frame, .db = g.db } });
+    if (c.lane != none) _ = try a.apply(.{ .set_clip_lane = .{ .clip = n, .lane = c.lane } });
+    _ = try a.apply(.{ .remove_clip = .{ .clip = id } });
+    return n;
+}
+
 // ------------------------------------------------------------------ one entry point
 
 pub const Op = enum {
@@ -823,6 +859,29 @@ test "clipboard: cut a time range, paste it back elsewhere (the source is gone b
     var n: usize = 0;
     for (p.tracks.items[1].notes.items) |nt| n += @intFromBool(nt.clip == ids[1]);
     try testing.expectEqual(@as(usize, 2), n);
+}
+
+test "reverse: the clip plays the mirrored window of the reversed sample; fades swap; one undo step" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const f = try fixture(gpa, &p); // clip 0..8 q at offset 0 of a 60 s / 48 kHz file, fades ½ q
+    _ = try p.apply(gpa, .{ .trim_clip = .{ .clip = f.c, .start = 0, .length = 8 * q, .offset = 48_000 } }); // plays 1 s .. 5 s
+    _ = try p.apply(gpa, .{ .set_clip_fades = .{ .clip = f.c, .fade_in = q, .fade_out = q / 2 } });
+    const rev = try p.addMedia(gpa, "x-R.wav", 48_000, 2, 48_000 * 60);
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    const n = try reverseClip(a, gpa, f.c, rev, 48_000 * 60);
+    try testing.expect(p.findClip(f.c) == null);
+    const c = p.tracks.items[0].clips.items[p.findClip(n).?.clip];
+    try testing.expectEqual(rev, c.media);
+    try testing.expectEqual(@as(u64, 48_000 * 55), c.offset); // the reversed file's 55 s .. 59 s = source 5 s .. 1 s
+    try testing.expectEqual(@as(Tick, 8 * q), c.length);
+    try testing.expectEqual(@as(Tick, q / 2), c.fade_in);
+    try testing.expectEqual(@as(Tick, q), c.fade_out);
+    try testing.expect(try h.undo(gpa, &p));
+    try testing.expect(p.findClip(f.c) != null);
 }
 
 test "crop, paste over, nudge, fades, MIDI consolidate" {

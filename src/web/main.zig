@@ -356,6 +356,7 @@ const web_vt: appcore.Host.VTable = .{
     .copyText = hostCopyText,
     .look = hostLook,
     .record = hostRecord,
+    .reverse = hostReverse,
 };
 
 fn hostApply(_: *anyopaque, c: core.Command, coalesce: u64) anyerror!core.project.Applied {
@@ -419,6 +420,10 @@ fn hostLook(_: *anyopaque, id: ?[]const u8) anyerror!void {
     app.view.setTokens(t);
     app.say(.info, "Look: {s}", .{app.view.tok.look.name.slice()});
 }
+fn hostReverse(_: *anyopaque, _: []const core.Id) anyerror!void {
+    return error.Unsupported; // needs the desktop's media folder (reverse renders a new sample)
+}
+
 fn hostRecord(_: *anyopaque) anyerror!void {
     return startRecording();
 }

@@ -99,7 +99,7 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Cut / copy / paste / duplicate time | ⇧⌘X / ⇧⌘C / ⇧⌘V / ⇧⌘D | works | Paste time opens a gap on every track first. |
 | Nudge | ← / → | works | By the current grid: selected clips move, else the insert marker moves. |
 | Ignore the grid while dragging | ⌘ | works | |
-| Reverse | R | missing | It needs a rendered reversed sample. Pressing R says so in the status line. |
+| Reverse | R | works | Selected audio clips (or the clip menu). A reversed copy of the sample (`<name>-R.wav`) is rendered off the UI thread, then swapped in, one undo step per clip. The window is mirrored, fades swap ends, warp markers and gain points mirror. Reversing again reuses the original sample. MCP `clip_reverse`. Web build: not available (needs the media folder). |
 
 ### Fades, clip gain, volume
 
@@ -291,7 +291,6 @@ and the Classic look. Keep Live open next to it if you want to compare.
 
 Known not there yet (pressing them says so, or nothing happens):
 
-- R (reverse);
 - X / H / W;
 - ⌘F9–⌘F12 markers;
 - punch;

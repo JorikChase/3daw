@@ -338,6 +338,8 @@ pub const Host = struct {
         tune: *const fn (*anyopaque, TuneRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Arm/disarm automation recording (touch or latch).
         autoRecord: *const fn (*anyopaque, on: bool, mode: RecordMode) anyerror!void,
+        /// R: reverse audio clips (render the reversed sample, swap it in); `wait` blocks.
+        reverse: *const fn (*anyopaque, clips: []const core.Id, wait: bool) anyerror!usize,
         /// Live-style arrangement edit (core.arrange): one undo step.
         arrange: *const fn (*anyopaque, core.arrange.Request) anyerror!core.arrange.Outcome,
         /// Co-editing (D14/D15): start sharing and return the ticket (allocated in `arena`).
@@ -465,6 +467,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "autoRecord")) return error.Unsupported;
                 return self(p).autoRecord(on, m);
             }
+            fn reverse(p: *anyopaque, clips: []const core.Id, wait: bool) anyerror!usize {
+                if (!@hasDecl(T, "reverseClips")) return error.Unsupported;
+                return self(p).reverseClips(clips, wait);
+            }
             fn arrange(p: *anyopaque, r: core.arrange.Request) anyerror!core.arrange.Outcome {
                 if (!@hasDecl(T, "arrange")) return error.Unsupported;
                 return self(p).arrange(r);
@@ -548,6 +554,7 @@ pub const Host = struct {
                 .tune = tune,
                 .autoRecord = autoRecord,
                 .arrange = arrange,
+                .reverse = reverse,
                 .sessionShare = sessionShare,
                 .sessionLeave = sessionLeave,
                 .sessionStatus = sessionStatus,
@@ -607,6 +614,7 @@ pub const Request = union(enum) {
     tune: TuneRequest,
     auto_record: struct { on: bool, mode: RecordMode = .touch },
     arrange: core.arrange.Request,
+    clip_reverse: struct { clips: []const core.Id, wait: bool = true },
     session_share,
     /// Join a shared project into a new folder (`folder` null = next to the current project). Long job.
     session_join: struct { ticket: []const u8, folder: ?[]const u8 = null },
@@ -869,6 +877,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .area => |r| try h.area(p, r, job.arena, s),
         .eq => |r| try h.eq(p, r, job.arena, s),
         .tune => |r| try h.tune(p, r, job.arena, s),
+        .clip_reverse => |r| try s.write(.{ .ok = true, .clips = try h.reverse(p, r.clips, r.wait) }),
         .arrange => |r| {
             const o = try h.arrange(p, r);
             if (o.range) |rg| try s.write(.{ .ok = true, .op = @tagName(r.op), .count = o.count, .start = rg.start, .end = rg.end }) else try s.write(.{ .ok = true, .op = @tagName(r.op), .count = o.count });

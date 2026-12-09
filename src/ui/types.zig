@@ -182,6 +182,8 @@ pub const Request = union(enum) {
     /// Live-style arrangement edit (docs/live-workflow.md): one undo step. Slices point into
     /// View-owned memory and stay valid until the next frame.
     arrange: core.arrange.Request,
+    /// R: reverse these audio clips (the shell renders the reversed sample, then swaps it in).
+    reverse: struct { clips: []const core.Id },
     undo,
     redo,
     /// Files dropped on the window (or injected). `paths` stay valid until the next frame.
