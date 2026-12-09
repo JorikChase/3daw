@@ -1,0 +1,39 @@
+/* Alchemy table boards (D99) — shared styles; inlined by build.py. Render stand-in fonts only
+   (system: Didot / Copperplate / Avenir Next / Menlo); shipping candidates in the README. */
+:root{--bg:#07060b;--ink:#ece6ff;--ink2:#a9a2c4;--ink3:#6f6890;--line:#2a2540;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#100e18;--card2:#181427;
+  --disp:"Didot","Bodoni 72","Copperplate",serif;--ui:"Avenir Next","Helvetica Neue",sans-serif;--mono:"Menlo","SF Mono",monospace}
+body.reliquary{--bg:#120818;--ink:#fff4e0;--ink2:#e0c9b0;--ink3:#a08a7a;--line:#3a2236;--a1:#e8323c;--a2:#2a5bd7;--a3:#ffb347;--a4:#c6f000;--card:#1c0d22;--card2:#26122e;--disp:"Copperplate","Didot",serif}
+body.lab{--bg:#0d0a07;--ink:#f1e6cc;--ink2:#c8b48e;--ink3:#8c7a5c;--line:#3a2c1c;--a1:#9dff6b;--a2:#9b6bff;--a3:#d9a55a;--a4:#3fa58f;--card:#16110b;--card2:#1f1810;--disp:"Didot","Big Caslon",serif}
+body.layout{--bg:#0b0b10;--ink:#e8e8f2;--ink2:#a4a4bb;--ink3:#6d6d85;--line:#2b2b3a;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#13131b;--card2:#1b1b26}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--ui);min-width:1600px}
+.page{width:1600px;margin:0 auto;padding:46px 56px 60px}
+.kicker{font:500 12px var(--mono);letter-spacing:2.5px;text-transform:uppercase;color:var(--a1)}
+h1{font:400 64px var(--disp);letter-spacing:1px;margin:6px 0 4px;color:var(--ink)}
+h1 em{font-style:normal;color:var(--a3)}
+h2{font:400 30px var(--disp);margin:46px 0 14px;letter-spacing:.5px;color:var(--ink)}
+h3{font:600 15px var(--ui);margin:0 0 8px;color:var(--a3);letter-spacing:.4px}
+p,li{font-size:14.5px;line-height:1.55;color:var(--ink2)}
+.lede{font-size:18px;max-width:1150px;color:var(--ink)}
+.grid{display:grid;gap:20px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}.g6{grid-template-columns:repeat(6,1fr)}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:18px 20px;position:relative}
+.card ul{margin:0;padding-left:18px}
+.hero{border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 30px 80px -30px #000}
+canvas{display:block}
+.sw{height:110px;border-radius:12px;position:relative;overflow:hidden;border:1px solid rgba(255,255,255,.08)}
+.sw b{position:absolute;left:10px;bottom:26px;font:600 13px var(--ui);color:#fff;text-shadow:0 1px 2px #000}
+.sw i{position:absolute;left:10px;bottom:9px;font:11px var(--mono);font-style:normal;color:rgba(255,255,255,.85);text-shadow:0 1px 2px #000}
+.mat{height:150px;border-radius:12px;position:relative;border:1px solid rgba(255,255,255,.08);overflow:hidden}
+.mat span{position:absolute;left:12px;bottom:10px;font:600 12.5px var(--ui);color:#fff;text-shadow:0 1px 3px #000}
+.type{border-bottom:1px solid var(--line);padding:10px 0;display:flex;align-items:baseline;gap:18px}
+.type small{width:150px;font:11px var(--mono);color:var(--ink3);flex:none}
+.cap{font-size:12.5px;color:var(--ink3);margin-top:8px}
+code,.mono{font-family:var(--mono);font-size:12px}
+pre.code{background:#05050a;border:1px solid var(--line);border-radius:12px;padding:16px 18px;font:12px/1.55 var(--mono);color:#cfd7ff;white-space:pre;overflow:hidden;margin:0}
+pre.code .k{color:var(--a3)}pre.code .s{color:var(--a4)}pre.code .c{color:var(--ink3)}
+table.t{border-collapse:collapse;width:100%;font-size:13px}
+table.t th{text-align:left;color:var(--a3);font-weight:600;border-bottom:1px solid var(--line);padding:8px}
+table.t td{border-bottom:1px solid var(--line);padding:8px;color:var(--ink2);vertical-align:top}
+table.t tr.pick td{background:rgba(255,210,122,.06);color:var(--ink)}
+.footer{margin-top:40px;font-size:12px;color:var(--ink3)}
+.tag{display:inline-block;font:11px var(--mono);padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--ink2);margin:0 4px 4px 0}

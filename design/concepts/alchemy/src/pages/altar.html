@@ -1,0 +1,102 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alchemy · Cybergod Altar</title>
+<!--@css--></head><body class="altar"><div class="page">
+<div class="kicker">3DAW · Alchemy table laboratory · moodboard A / 3 · D99 · D6</div>
+<h1>Cybergod <em>Altar</em></h1>
+<p class="lede">A sanctum where sounds are offered and transmuted. Obsidian and chrome, a haloed holographic map hovering above the table like an icon, twin presences flanking it — the <b>cybergod</b> (light, order, haloed visor) and the <b>cyberdemon</b> (heat, distortion, horned crown). Every brew is a small ritual: offer, grind, pour, stir, seal.</p>
+<div class="hero"><canvas id="hero" width="1488" height="640"></canvas></div>
+<p class="cap">Original procedural sketch. Map = the brewing map (targets: PAD, PLUCK, BASS…; hazards: CLIP, MUD); the vessel marker sits where the current brew has travelled. Left presence = cybergod (order: clean, bright, tonal), right = cyberdemon (chaos: drive, noise, grit) — the two poles of the map's colour.</p>
+
+<h2>Palette</h2>
+<div class="grid g6" style="grid-template-columns:repeat(8,1fr)">
+<div class="sw" style="background:#07060b"><b>obsidian</b><i>#07060b</i></div>
+<div class="sw" style="background:#1a1822"><b>graphite</b><i>#1a1822</i></div>
+<div class="sw" style="background:linear-gradient(135deg,#f4f6fa,#8c93a3,#e9edf3,#5e6472)"><b>chrome</b><i>gradient</i></div>
+<div class="sw" style="background:#ffd27a"><b>halo gold</b><i>#ffd27a</i></div>
+<div class="sw" style="background:#3ff0ff"><b>god-light cyan</b><i>#3ff0ff</i></div>
+<div class="sw" style="background:#ff2a7a"><b>demon magenta</b><i>#ff2a7a</i></div>
+<div class="sw" style="background:#ff4b2b"><b>votive red</b><i>#ff4b2b</i></div>
+<div class="sw" style="background:#7dff6a"><b>ichor green</b><i>#7dff6a</i></div>
+</div>
+<p class="cap">Rule: gold = ritual chrome (frames, sigils, the halo); cyan pole = clean/tonal results, magenta pole = driven/noisy results; red only for hazards and record; green = success (a target reached).</p>
+
+<h2>Materials · lighting · type</h2>
+<div class="grid g4">
+<div class="mat" style="background:radial-gradient(120% 90% at 30% 20%,#2a2735,#07060b 60%),#07060b"><span>polished obsidian (table, panels)</span></div>
+<div class="mat" style="background:linear-gradient(160deg,#fafcff 0,#9aa2b2 18%,#f2f5f9 30%,#5c6270 52%,#d9dee6 70%,#7a8090 100%)"><span>liquid chrome (rails, frames, the cauldron)</span></div>
+<div class="mat" style="background:repeating-linear-gradient(90deg,rgba(63,240,255,.08) 0 1px,transparent 1px 9px),repeating-linear-gradient(0deg,rgba(63,240,255,.06) 0 1px,transparent 1px 9px),#0a0f1a"><span>holo glass (the map, scanned)</span></div>
+<div class="mat" style="background:radial-gradient(circle at 50% 110%,#ffd27a55,transparent 60%),repeating-radial-gradient(circle at 50% 50%,#ffd27a22 0 2px,transparent 2px 14px),#120f08"><span>gilded sigil plate (ornament)</span></div>
+</div>
+<div class="grid g3" style="margin-top:20px">
+<div class="card"><h3>Lighting</h3><ul><li>Low-key: the room is black; light comes from the map (cool holo from above), the cauldron (the brew's colour, from below) and votive points.</li><li>Rim light on chrome only; no ambient fill.</li><li>The map's halo brightens as the brew nears a target ("blessing"), dims in hazards.</li></ul></div>
+<div class="card"><h3>Type</h3>
+<div class="type"><small>display · high-contrast serif</small><span style="font:400 32px var(--disp)">Transmute</span></div>
+<div class="type"><small>labels · humanist sans</small><span style="font:600 14px var(--ui)">Grind 60% · Stir · Seal</span></div>
+<div class="type" style="border:0"><small>data · mono caps</small><span style="font:12px var(--mono);letter-spacing:2px;color:var(--a1)">PATH 0.62 · TIER II · −0.4 dB</span></div>
+<p class="cap">Shipping candidates (OFL): Cinzel / Cormorant (display), Nunito Sans (UI), JetBrains Mono (data).</p></div>
+<div class="card"><h3>Ornament</h3><canvas id="orn" width="420" height="150"></canvas><p class="cap">Generated sigils (one per ingredient/target, from its id: no hand-drawn occult symbols), circuit tracery in the arches, halo rings with tick marks.</p></div>
+</div>
+
+<h2>Motion · sound-feel</h2>
+<div class="grid g2">
+<div class="card"><h3>Motion (D65-style: allowed in this workspace, Motion switch + Reduce motion)</h3><ul>
+<li><b>Offer:</b> an ingredient lifts off its shelf on a snappy spring, its sigil flares, it drops into the mortar.</li>
+<li><b>Grind:</b> drag the pestle in circles; the ingredient's map vector visibly lengthens with each turn.</li>
+<li><b>Pour / stir:</b> the vessel marker glides along the path at stir speed; incense-like particles rise from the cauldron in the brew colour.</li>
+<li><b>Blessing:</b> reaching a target → halo ring closes, gold flash ≤ 2 Hz, the presence on that side "opens its eyes".</li>
+<li><b>Hazard:</b> the map flickers red at the edge (no strobe), the cauldron boils over.</li>
+<li>Reduced motion: no particles or halo pulses; state changes as 120 ms fades.</li></ul></div>
+<div class="card"><h3>Sound-feel (UI sounds, optional, off by default)</h3><ul>
+<li>Choir-pad swells for blessings (short, quiet), tuned to the project key.</li>
+<li>Glass and metal clinks for offering and sealing; a low sub "thoom" when a brew is sealed (bounced).</li>
+<li>Hazard: filtered noise hiss, not an alarm.</li>
+<li>Everything ≤ −24 dBFS, routed to a private UI bus that never reaches renders.</li></ul></div>
+</div>
+
+<p class="footer">Moodboard A · original procedural drawing; mechanics and principles from the references only (README §1), no game names, art or assets in the product (D6).</p>
+</div>
+<!--@js-->
+<script>
+const S={bg:'#05080f',bg2:'#0d2a3a',grid:'rgba(63,240,255,.10)',contours:true,round:true,glow:true,ess:['#3ff0ff','#ffd27a','#ff2a7a','#7dff6a','#b9a6ff','#ff4b2b','#ffffff'],hazard:'#ff4b2b',label:'#cfe9ff',vesselCol:'#ffd27a',frame:'#ffd27a',readout:'PATH 0.62 · NEAREST: PAD · TIER II'};
+function presence(c,x,y,s,kind){const col=kind==='god'?'#3ff0ff':'#ff2a7a';
+  // abstract bust: shoulders, head, visor; halo (god) or horned crown (demon)
+  let g=c.createLinearGradient(x-s,0,x+s,0);g.addColorStop(0,'#2a2c35');g.addColorStop(.5,'#9aa2b2');g.addColorStop(1,'#1b1c22');
+  c.fillStyle=g;c.beginPath();c.moveTo(x-s*1.1,y+s*1.6);c.quadraticCurveTo(x-s,y+s*.6,x-s*.35,y+s*.5);c.lineTo(x+s*.35,y+s*.5);c.quadraticCurveTo(x+s,y+s*.6,x+s*1.1,y+s*1.6);c.fill();
+  c.beginPath();c.ellipse(x,y,s*.42,s*.55,0,0,7);c.fill();
+  c.fillStyle=col;c.fillRect(x-s*.3,y-s*.05,s*.6,s*.08);AL.glow(c,x,y,s*.9,col,.6);
+  if(kind==='god'){c.strokeStyle='#ffd27a';c.lineWidth=2.5;c.beginPath();c.arc(x,y-s*.15,s*.85,0,7);c.stroke();for(let i=0;i<24;i++){const a=i*Math.PI/12;c.beginPath();c.moveTo(x+Math.cos(a)*s*.85,y-s*.15+Math.sin(a)*s*.85);c.lineTo(x+Math.cos(a)*s*.98,y-s*.15+Math.sin(a)*s*.98);c.stroke();}AL.glow(c,x,y-s*.15,s*1.2,'#ffd27a',.25);}
+  else{c.fillStyle='#c9ced8';[[-1],[1]].forEach(([d])=>{c.beginPath();c.moveTo(x+d*s*.25,y-s*.45);c.quadraticCurveTo(x+d*s*.7,y-s*1.1,x+d*s*.45,y-s*1.45);c.quadraticCurveTo(x+d*s*.5,y-s*.9,x+d*s*.1,y-s*.5);c.fill();});AL.glow(c,x,y-s*.6,s*1.1,'#ff2a7a',.25);}
+  AL.circuit(c,x-s*.9,y+s*.7,s*1.8,s*.8,AL.rgba(col,.4),kind==='god'?3:4,10);}
+function scene(cv,mini){const c=AL.setup(cv),W=c.w,H=c.h;
+  let g=c.createLinearGradient(0,0,0,H);g.addColorStop(0,'#0a0912');g.addColorStop(1,'#020205');c.fillStyle=g;c.fillRect(0,0,W,H);
+  // data rain
+  const R=AL.rng(5);for(let i=0;i<110;i++){const x=R()*W,y=R()*H*.7,l=20+R()*80;c.strokeStyle=AL.rgba(R()<.5?'#3ff0ff':'#ffd27a',.06+R()*.08);c.beginPath();c.moveTo(x,y);c.lineTo(x,y+l);c.stroke();}
+  // arches with circuitry
+  for(let k=0;k<3;k++){const w=W*(.62-k*.12),x=(W-w)/2,y=18+k*26,h=H*.72;AL.arch(c,x,y,w,h,AL.rgba('#ffd27a',.55-k*.12),2-k*.4);}
+  AL.circuit(c,W*.2,30,W*.6,H*.25,AL.rgba('#ffd27a',.12),9,40);
+  // map (icon of the altar)
+  const mw=mini?520:560,mh=mini?250:300;AL.brewMap(c,(W-mw)/2,mini?36:40,mw,mh,S);
+  AL.glow(c,W/2,(mini?36:40)+mh/2,mw*.62,'#3ff0ff',.12);
+  // presences
+  presence(c,W*.17,H*.32,mini?70:86,'god');presence(c,W*.83,H*.32,mini?70:86,'demon');
+  // table
+  AL.table(c,W*.08,W*.92,H*.66,H,90,'#0c0b12','#9aa2b2');
+  g=c.createLinearGradient(0,H*.66,0,H);g.addColorStop(0,'rgba(255,255,255,.07)');g.addColorStop(1,'rgba(255,255,255,0)');c.fillStyle=g;c.fillRect(W*.08,H*.66,W*.84,H*.34);
+  AL.cauldron(c,W/2,H*.8,mini?62:74,{metal:['#3a3d48','#c9ced8','#2a2c35'],liquid:'#3ff0ff',glow:true,runes:'#ffd27a'});
+  // mortar left, salts right
+  AL.cauldron(c,W*.33,H*.84,30,{metal:['#2a2c35','#8c93a3','#1a1c22'],liquid:'#ff2a7a',glow:true});AL.txt(c,'GRIND',W*.33,H*.97,'#a9a2c4',10,'center');
+  [['#ffd27a','ROTATE'],['#b9a6ff','REVERSE'],['#7dff6a','FIX']].forEach(([col,t],i)=>{const x=W*.62+i*52;AL.crystal(c,x,H*.9,26,col);AL.txt(c,t,x,H*.97,'#a9a2c4',9,'center');});
+  // shelves
+  const cols=['#3ff0ff','#ff2a7a','#ffd27a','#7dff6a','#b9a6ff','#ff4b2b'];
+  for(let s=0;s<2;s++)for(let i=0;i<6;i++){const x=W*.035+i*30+s*0,y=H*(.58+s*.12);AL.vial(c,x+16,y,40,cols[(i+s*2)%6],{glow:true,level:.2+(i%3)*.15,cork:'#c9ced8'});}
+  c.strokeStyle='#9aa2b2';c.lineWidth=2;[H*.585,H*.705].forEach(y=>{c.beginPath();c.moveTo(W*.02,y+2);c.lineTo(W*.17,y+2);c.stroke();});
+  // recipe book + sealed vessels right
+  c.fillStyle='#1a1822';c.strokeStyle='#ffd27a';c.beginPath();c.roundRect(W*.82,H*.6,W*.14,H*.12,4);c.fill();c.stroke();AL.sigil(c,W*.89,H*.66,16,77,'#ffd27a',1);
+  for(let i=0;i<4;i++)AL.vial(c,W*.83+i*28,H*.86,46,cols[i+1],{glow:true,level:.45,cork:'#ffd27a'});
+  // candles
+  [W*.22,W*.27,W*.73,W*.78].forEach((x,i)=>AL.candle(c,x,H*.7,30+i%2*14,i<2?'#3ff0ff':'#ff2a7a'));
+}
+scene(document.getElementById('hero'),false);
+(function(){const c=AL.setup(document.getElementById('orn'));c.fillStyle='#07060b';c.fillRect(0,0,420,150);for(let i=0;i<6;i++)AL.sigil(c,40+i*68,75,26,11+i*13,i%2?'#ffd27a':'#3ff0ff',1.2);})();
+</script>
+<!--@measure-->
+</body></html>
