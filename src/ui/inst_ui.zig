@@ -90,7 +90,12 @@ fn drawZones(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void
         const rx = r.x + (@as(f32, @floatFromInt(c.root[i])) + 0.5) * kw;
         e.rect(.{ .x = rx - 0.75, .y = zr.y, .w = 1.5, .h = zr.h }, tk.withAlpha(zc, 200), 0, clip);
     }
-    if (c.n == 0) e.text(.xs_medium, "Drop audio here: each file becomes a zone", r.x + 10, map.y + map.h / 2 + 4, t.text_dim, clip);
+    if (c.n == 0) { // polish-3: the long hint, else the short one, cut with an ellipsis in a narrow map
+        const long = "Drop audio here: each file becomes a zone";
+        const fit_w = r.w - 20;
+        const hint = if (e.measure(.xs_medium, long) <= fit_w) long else "Drop audio";
+        vw.textFit(e, .xs_medium, hint, r.x + 10, map.y + map.h / 2 + 4, t.text_dim, fit_w, clip);
+    }
     // keyboard
     const ky = r.y + r.h - kb_h;
     for (0..128) |k| {
@@ -257,7 +262,7 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
     k.box(.{ .w = .grow, .h = .grow, .gap = 10 });
     defer k.end();
     for (0..2) |col| {
-    k.box(.{ .w = .grow, .h = .grow, .dir = .column });
+    k.box(.{ .w = .grow, .h = .grow, .dir = .column, .clip = true });
     defer k.end();
     for (F.pad_specs[col * 8 ..][0..8], col * 8..) |s, i| {
         const x = pd.p[i];
@@ -277,6 +282,7 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
             .value = k.fmt("{{\"current\":{d:.4},\"real\":{d:.4},\"min\":{d},\"max\":{d},\"display\":\"{s}\"}}", .{ u, x, s.min, s.max, disp }),
             .actions = "[\"click\",\"drag\",\"scroll\",\"double_click\"]",
             .w = .grow,
+            .min_w = 36, // a narrow panel clips the column instead of squeezing the bar to 2 pt (polish-3)
             .max_w = 90,
             .h = .fixed,
             .hv = 12, // 12 pt target like the FX bars (was 9; polish-3)
