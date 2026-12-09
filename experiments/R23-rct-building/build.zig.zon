@@ -1,0 +1,7 @@
+.{
+    .name = .r23_rct_building,
+    .version = "0.0.0",
+    .fingerprint = 0xfe52b4ee74675bde,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}
