@@ -130,7 +130,7 @@ pub const max_depth = 3;
 
 pub const State = struct {
     open: bool = false,
-    style: Style = .list,
+    style: Style = .radial, // D89
     panel: Panel = .area,
     area: u16 = at.nil,
     x: f32 = 0,

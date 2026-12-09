@@ -113,6 +113,15 @@ D78 **Alien Studio look = Frutiger Aero × alien terminal spaceship**: a full la
 D79 The 3die look (R17) is built as a full theme: every panel gets a 3die version, plus extra analysis tools (vectorscopes/goniometer, phase correlation, spectrogram, loudness, stereo field); they must feel as native as the default.   — Jorik, 2026-12-08
 D80 The command palette opens with Shift+Space (⌘K stays as an alias).   — Jorik, 2026-12-08, "could we change it to shift + space?"
 D81 Right-click on any empty (inactive) part of a panel opens a context menu with a "Customize" sub-level; it stays uncluttered. A radial menu replacing the list is explored in its own thread, with Jorik to pick.   — Jorik, 2026-12-08
+D82 Tune = R21 architecture B: two detectors by mode. Live/Track uses calibrated pYIN; Mix (recorded tracks) uses SwiftF0 in Zig; the graph path uses full SwiftF0 + Segmenter. TD-PSOLA stays the shifter.   — Jorik, 2026-12-08, "B: two detectors"
+D83 Tune live latency target under 15 ms; Tune is used mostly for mixing, not live tracking.   — Jorik, 2026-12-08, "under 15 but we dont use it much for live as much as mixing and such"
+D84 Recorded tracks default to Mix quality (65–180 ms compensated latency); armed or monitored tracks switch to the fast detector automatically.   — Jorik, 2026-12-08
+D85 In noise, Tune prefers leaving uncertain frames (breaths) dry over tuning them.   — Jorik, 2026-12-08
+D86 MIT-licensed weights are enough to ship (SwiftF0), with the training-data caveat noted in credits.   — Jorik, 2026-12-08
+D87 Tune learns per-singer voicing calibration, stored in the project and shared in collab.   — Jorik, 2026-12-08
+D88 Our own neural detector (R21 path C) comes later, after B ships and is in use.   — Jorik, 2026-12-08
+D89 Panel right-click menus (D81) default to the radial style; the list stays as a setting.   — Jorik, 2026-12-08, "Radial"
+D90 The repo goes public now with the D61 visuals as they are (D61 revisited and kept).   — Jorik, 2026-12-08, "kirchoff eq is completely the same and its even paid and nobody is doing anything"
 
 ## Assumed (default, say if not)
 
