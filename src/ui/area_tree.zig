@@ -174,6 +174,10 @@ pub const Float = struct {
     /// Where it came from, to dock back when its window closes.
     home: Name = .{},
     home_side: Side = .right,
+    /// D96: the size the preset or the user gave it (0 = not yet known) and the size the last
+    /// window fit left, so a float shrunk for a small window grows back when the window does.
+    want: [2]f32 = .{ 0, 0 },
+    fitted: [2]f32 = .{ 0, 0 },
 };
 
 /// Rects of every node for one window size (and the detached windows' virtual rects).

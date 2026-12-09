@@ -913,10 +913,11 @@ pub const View = struct {
 
     pub fn resize(v: *View, w: f32, h: f32, scale: f32) void {
         const shrank = h < v.h;
+        const changed = w != v.w or h != v.h;
         v.w = w;
         v.h = h;
         v.scale = scale;
-        if (shrank) v.fitSizes();
+        if (shrank) v.fitSizes() else if (changed) av.fitFloats(v); // D96: floats grow back too
     }
 
     /// Bottom-area heights that came from elsewhere (a workspace restored from workspaces.zon,
