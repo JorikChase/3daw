@@ -45,6 +45,8 @@ pub const Panel = enum {
     tool,
     groove_pool,
     area,
+    /// D106: the top bar's Settings dropdown (app-wide toggles; always a list).
+    settings,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -62,6 +64,7 @@ pub const Panel = enum {
             .tool => "Tool editor",
             .groove_pool => "Groove pool",
             .area => "Area",
+            .settings => "Settings",
         };
     }
 };
@@ -130,7 +133,10 @@ pub const max_depth = 3;
 
 pub const State = struct {
     open: bool = false,
-    style: Style = .radial, // D89
+    /// How the open menu is drawn: `pref`, except the Settings dropdown, which is always a list.
+    style: Style = .radial,
+    /// D89/D106: the user's right-click menu style (saved with the workspace prefs).
+    pref: Style = .radial,
     panel: Panel = .area,
     area: u16 = at.nil,
     x: f32 = 0,
@@ -233,8 +239,8 @@ pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
 }
 
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
-    const style = v.ctx.style;
-    v.ctx = .{ .open = true, .style = style, .panel = panel, .area = area, .x = x, .y = y };
+    const pref = v.ctx.pref;
+    v.ctx = .{ .open = true, .style = if (panel == .settings) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -248,6 +254,7 @@ pub fn close(v: *View) void {
 fn build(v: *View) void {
     const s = &v.ctx;
     const top = nil;
+    if (s.panel == .settings) return buildSettings(v);
     // a few actions for this panel
     switch (s.panel) {
         .arrangement => {
@@ -282,8 +289,6 @@ fn build(v: *View) void {
     const cz = add(s, top, "Customize", .sub, null);
     const look = add(s, cz, "Look", .sub, null);
     for (looks, 0..) |l, k| _ = add(s, look, l.label, .{ .look = @intCast(k) }, std.mem.eql(u8, v.tok.look.id.slice(), l.id));
-    _ = add(s, look, "List menus", .{ .menu_style = .list }, s.style == .list);
-    _ = add(s, look, "Radial menus", .{ .menu_style = .radial }, s.style == .radial);
     const den = add(s, cz, "Density", .sub, null);
     const cur_d = currentDensity(v);
     for (densities, 0..) |d, k| _ = add(s, den, d.label, .{ .density = @intCast(k) }, cur_d == k);
@@ -459,10 +464,19 @@ fn run(v: *View, a: Act) void {
     }
 }
 
+/// D106 Settings dropdown: app-wide toggles, one sub-level per setting (add new settings here).
+fn buildSettings(v: *View) void {
+    const s = &v.ctx;
+    const menus = add(s, nil, "Right-click menus", .sub, null);
+    _ = add(s, menus, "List", .{ .menu_style = .list }, s.pref == .list);
+    _ = add(s, menus, "Radial", .{ .menu_style = .radial }, s.pref == .radial);
+}
+
 /// The menu style setting (saved with the workspace prefs).
 pub fn setStyle(v: *View, st: Style) void {
-    if (v.ctx.style == st) return;
-    v.ctx.style = st;
+    if (v.ctx.pref == st) return;
+    v.ctx.pref = st;
+    if (v.ctx.panel != .settings) v.ctx.style = st;
     av.tree(v).touch();
 }
 

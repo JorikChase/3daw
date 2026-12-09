@@ -138,7 +138,8 @@ fn panelRows(p: Panel) []const Row {
         .control_bar => &.{
             .{ .keys = "AUTO", .what = "Record automation while playing" },
             .{ .keys = "Console", .what = "Switch look: Classic / Console" },
-            .{ .keys = "Share  Join", .what = "Work together on one session" },
+            .{ .keys = "Collab button", .what = "Share this project or join one (D103)" },
+            .{ .keys = "Gear button", .what = "Settings: right-click menu style … (D106)" },
             .{ .keys = "Workspace tabs", .what = "Switch layout; + saves yours" },
         },
         else => &.{

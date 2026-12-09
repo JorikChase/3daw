@@ -40,11 +40,21 @@ whole clip moves, solo and arm toggle per track.
 group. The CRDT schema and the existing collab fuzzers are unchanged. A dedicated collab test
 checks that concurrent arrange edits converge and that undo removes one edit per user.
 
-**Share/Join duplicate.** I could not reproduce it on 2d1d477. I checked 5 layouts × 7 looks at
-1024, 1440 and the default size, plus a copy of Jorik's own `workspaces.zon`. Every UI tree and
-screenshot has exactly one Share and one Join. A guard test now enforces "one Share, one Join" in
-every look × layout, shared and not (`live_workflow_test.zig`). Where Jorik saw it is asked back
-to the integrator.
+**Top bar: Collab and Settings (D103, D106).** Share and Join were two buttons next to each other.
+They are now **one Collab button** (`transport.collab`). It shows a two-people icon; once
+connected, it shows the peers' colours. It opens **one Collaborate dialog**:
+
+- **not connected:** *Share this project* (Start sharing) and *Join a project* (paste a code, Join);
+- **connected:** the code with Copy, who is here, Chat and Leave.
+
+Next to it is a **Settings** gear (`transport.settings`). It is a dropdown that is always drawn as
+a list, and it holds app-wide toggles. The first is *Right-click menus: List / Radial*, moved out of
+Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
+
+- Both are icon-only, with a D96 dwell tooltip (`presence_ui.emitDwell`).
+- The MCP ops (`session_share`, `session_join`, `session_leave`) and the MCP ids `dialog.share.*` / `dialog.join.*` are unchanged.
+- ⌘K has *Collaborate: share this project* and *Collaborate: join a project by code*.
+- The guard test checks every shipped look × layout, connected or not: exactly one Collab control and one Settings control, and no `transport.share` / `transport.join` left (`live_workflow_test.zig`).
 
 ## Inventory
 

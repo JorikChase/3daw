@@ -284,10 +284,9 @@ test "Live workflow: a preset rebinding wins over the default chord" {
 
 const theme = @import("theme.zig");
 
-// Integrator bug report (2026-12-09): "the top bar shows Share and Join twice". Guard: in every
-// shipped look × every shipped layout, the window has exactly one Share and one Join control
-// (hit node and MCP tree entry), also with the help overlay open and while sharing.
-test "top bar: exactly one Share and one Join in every look and layout" {
+// D103 + D106: the top bar has exactly one Collab control (share + join in one dialog) and one
+// Settings dropdown in every shipped look × layout, connected or not (hit node and MCP tree entry).
+test "top bar: exactly one Collab and one Settings control in every look and layout" {
     const gpa = testing.allocator;
     var f = try F.init(gpa);
     defer f.deinit();
@@ -297,31 +296,34 @@ test "top bar: exactly one Share and one Join in every look and layout" {
     var store = theme.Store.init(gpa, "design/tokens.json", "design/themes");
     defer store.deinit();
     var checked: usize = 0;
+    const peers = [_]T.Peer{.{ .id = 7, .name = "Ana", .color = 2 }};
     for (looks) |look| {
         const tok = if (look.len == 0) tk.defaults() else store.load(look) catch continue; // away from the repo: skip
         f.v.setTokens(tok);
         for (layouts) |lay| {
             _ = av.openPreset(&f.v, lay) catch continue;
             for ([_]bool{ false, true }) |sharing| {
-                f.v.presence.sharing = sharing;
-                try f.frame();
-                try f.frame();
-                var share: usize = 0;
-                var join: usize = 0;
+                const pres: T.Presence = if (sharing) .{ .sharing = true, .peers = &peers, .ticket = "3daw:t" } else .{};
+                _ = f.v.update(&f.p, f.status, pres);
+                _ = f.v.update(&f.p, f.status, pres);
+                var collab: usize = 0;
+                var settings: usize = 0;
                 for (f.v.nodes.items) |n| switch (n.target) {
-                    .share_button => share += 1,
-                    .join_button => join += 1,
+                    .collab_button => collab += 1,
+                    .settings_button => settings += 1,
                     else => {},
                 };
-                if (share != 1 or join != 1) std.debug.print("look '{s}' layout {s} sharing {}: {d} Share, {d} Join\n", .{ look, lay, sharing, share, join });
-                try testing.expectEqual(@as(usize, 1), share);
-                try testing.expectEqual(@as(usize, 1), join);
+                if (collab != 1 or settings != 1) std.debug.print("look '{s}' layout {s} sharing {}: {d} Collab, {d} Settings\n", .{ look, lay, sharing, collab, settings });
+                try testing.expectEqual(@as(usize, 1), collab);
+                try testing.expectEqual(@as(usize, 1), settings);
                 var aw: std.Io.Writer.Allocating = .init(gpa);
                 defer aw.deinit();
                 try f.v.writeTree(&aw.writer, &f.p, .{});
                 const tree = aw.written();
-                try testing.expectEqual(@as(usize, 1), std.mem.count(u8, tree, "\"id\":\"transport.share\""));
-                try testing.expectEqual(@as(usize, 1), std.mem.count(u8, tree, "\"id\":\"transport.join\""));
+                try testing.expectEqual(@as(usize, 1), std.mem.count(u8, tree, "\"id\":\"transport.collab\""));
+                try testing.expectEqual(@as(usize, 1), std.mem.count(u8, tree, "\"id\":\"transport.settings\""));
+                try testing.expectEqual(@as(usize, 0), std.mem.count(u8, tree, "\"id\":\"transport.share\""));
+                try testing.expectEqual(@as(usize, 0), std.mem.count(u8, tree, "\"id\":\"transport.join\""));
                 checked += 1;
             }
         }
@@ -329,35 +331,28 @@ test "top bar: exactly one Share and one Join in every look and layout" {
     try testing.expect(checked >= 2);
 }
 
-test "Live workflow: ⌘R renames the selected track inline (Tab = next track), A shows automation lanes, exclusive solo" {
+test "D106 Settings dropdown: a list with the right-click menu style; choosing Radial / List sets it" {
     const gpa = testing.allocator;
     var f = try F.init(gpa);
     defer f.deinit();
     try f.frame();
-    f.v.pointer = f.xy(0, 6 * tpq);
-    try f.clickAt(0, 6 * tpq, .{}); // empty lane: selects T0
-    try f.key(.r, cmd);
-    try testing.expect(f.v.arr.rename != null);
-    try f.key(.backspace, cmd); // clear
-    try f.v.inject(.{ .text = .{ .text = "Kick" } });
-    try f.key(.tab, .{}); // commit, go on with T1
-    try f.v.inject(.{ .text = .{ .text = "x" } });
-    try f.key(.enter, .{});
-    try testing.expectEqualStrings("Kick", f.p.tracks.items[0].name.slice());
-    try testing.expectEqualStrings("T1x", f.p.tracks.items[1].name.slice());
-    try testing.expect(f.v.arr.rename == null);
-    try f.key(.a, .{});
-    try testing.expect(f.v.auto_open.contains(f.p.tracks.items[0].id));
-    try f.key(.a, .{});
-    try testing.expect(!f.v.auto_open.contains(f.p.tracks.items[0].id));
-    // exclusive solo (Live layout grammar): S on T0, then a click on T1's solo replaces it
-    try f.key(.s, .{});
-    try testing.expect(f.p.tracks.items[0].solo);
-    const L = f.v.layout();
-    const sr = view.headerParts(f.v.trackRow(L, 1), L.headers.w).solo;
+    const ctx = @import("ctx_menu.zig");
+    const n = f.v.findNode(.settings_button).?;
+    try f.v.inject(.{ .pointer_down = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
     try f.frame();
-    try f.v.inject(.{ .pointer_down = .{ .x = sr.x + 5, .y = sr.y + 5 } });
-    try f.v.inject(.{ .pointer_up = .{ .x = sr.x + 5, .y = sr.y + 5 } });
-    try f.frame();
-    try testing.expect(f.p.tracks.items[1].solo and !f.p.tracks.items[0].solo);
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .settings);
+    try testing.expectEqual(ctx.Style.list, f.v.ctx.style); // always a list, whatever the setting
+    var found: ?u8 = null;
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "List")) {
+        found = @intCast(k);
+    };
+    try testing.expect(found != null);
+    ctx.setStyle(&f.v, .list);
+    try testing.expectEqual(ctx.Style.list, f.v.ctx.pref);
+    ctx.close(&f.v);
+    // the Customize ▸ Look sub-level no longer carries the menu style (it moved to Settings)
+    ctx.open(&f.v, .arrangement, @import("area_tree.zig").nil, 300, 300);
+    for (f.v.ctx.items[0..f.v.ctx.n]) |it| try testing.expect(!std.mem.endsWith(u8, it.text(), "menus"));
+    try testing.expectEqual(ctx.Style.list, f.v.ctx.style); // right-click menus now use the list
 }

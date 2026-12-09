@@ -739,7 +739,7 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
         };
         list[k] = try wsp.fromTree(a, &w.tree, &w.base, sz);
     }
-    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.style) });
+    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref) });
 }
 
 /// Restore tabs from a prefs document (replaces the open tabs). False if it did not parse.
@@ -765,7 +765,10 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.list.deinit(v.gpa);
     v.ws.list = fresh;
     v.ws.active = 0;
-    if (std.meta.stringToEnum(vw.ctx_menu.Style, prefs.menu_style)) |st| v.ctx.style = st;
+    if (std.meta.stringToEnum(vw.ctx_menu.Style, prefs.menu_style)) |st| {
+        v.ctx.pref = st;
+        v.ctx.style = st;
+    }
     for (v.ws.list.items, 0..) |w, k| if (w.id.eql(prefs.active)) {
         v.ws.active = k;
     };

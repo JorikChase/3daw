@@ -21,7 +21,7 @@ const automation = @import("automation_ui.zig");
 const takes = @import("takes_ui.zig");
 const mixer = @import("mixer_ui.zig");
 pub const pui = @import("params_ui.zig");
-const presence = @import("presence_ui.zig");
+pub const presence = @import("presence_ui.zig");
 const collab_ui = @import("collab_ui.zig");
 pub const devices = @import("devices_ui.zig");
 pub const eq = @import("eq_ui.zig");
@@ -200,8 +200,9 @@ pub const Target = union(enum) {
     /// D79 3die orb launcher hub: hold, drag toward a ring dot, release to run it
     palette_orb,
     palette_chip: T.PaletteScope,
-    share_button,
-    join_button,
+    /// D103 one collaboration button (share + join); D106 Settings dropdown.
+    collab_button,
+    settings_button,
     dialog,
     dialog_field,
     dialog_copy,
@@ -652,7 +653,8 @@ const Drag = union(enum) {
     ae_stretch: struct { lane: Id, right: bool, lo: Tick, hi: Tick },
 };
 
-pub const Dialog = enum { none, share, join, chat };
+/// D103: `collab` is the one Share + Join dialog.
+pub const Dialog = enum { none, collab, chat };
 
 pub const View = struct {
     gpa: std.mem.Allocator,
@@ -685,6 +687,8 @@ pub const View = struct {
     sel_clip: ?Id = null,
     /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
     arr: arrsel.State = .{},
+    /// D96 dwell tooltip: the control under a still pointer and for how many frames.
+    dwell: struct { target: Target = .none, frames: u32 = 0, x: f32 = -1, y: f32 = -1 } = .{},
     sel_band: ?u8 = null,
     sel_device: ?Id = null,
     /// Native drum rack: the selected pad (its chain shows beside the pads) and the pad note
@@ -1360,7 +1364,7 @@ pub const View = struct {
                 }
                 if (v.pal.open) return palette.text(v, e.text);
                 if (v.arr.rename != null) return arrsel.renameText(v, e.text);
-                if (v.dialog == .join) return presence.joinText(v, e.text);
+                if (v.dialog == .collab and !v.presence.sharing) return presence.joinText(v, e.text);
                 if (v.dialog == .chat) return collab_ui.text(v, e.text);
                 return;
             },
@@ -1410,7 +1414,7 @@ pub const View = struct {
                 if (v.dialog == .none) v.follow = null; // own navigation ends "follow"
                 v.scrolled(L, p, e.x, e.y, e.dx, e.dy, e.mods);
             },
-            .magnify => |e| if (!v.pal.open and v.dialog != .share and v.dialog != .join) {
+            .magnify => |e| if (!v.pal.open and v.dialog != .collab) {
                 v.follow = null;
                 zoom.magnify(v, v.layout(), e.x, e.y, e.amount);
             },
@@ -1553,7 +1557,7 @@ pub const View = struct {
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
-            .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
+            .collab_button, .settings_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
@@ -1745,7 +1749,7 @@ pub const View = struct {
     fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) void {
         if (v.status.playing and dx != 0) v.arr.follow_hold = true; // Live: a manual scroll pauses Follow
         if (v.pal.open) return palette.scroll(v, dy);
-        if (v.dialog == .share or v.dialog == .join) return; // the chat panel is not modal
+        if (v.dialog == .collab) return; // the chat panel is not modal
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
         if (piano.scrolled(v, L, x, y, dx, dy, mods)) return;
         // Q on an EQ band handle, value controls of the band panel
@@ -1964,6 +1968,7 @@ pub const View = struct {
         palette.emit(v, &e, L);
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
+        presence.emitDwell(v, &e, L); // D96 dwell tooltips (Collab, Settings)
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
