@@ -340,7 +340,9 @@ fn drawOrbs(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
     const t = c.t;
     if (!c.aero) e.rect(r, t.surface_inset, t.radius_sm, clip);
     const cy = r.y + r.h * 0.5;
-    const small = @min(r.h * 0.22, 30);
+    // radii follow the width too: at 1024 pt the display the columns leave is ~80 pt wide and A,
+    // B and the live orb piled up (polish-3)
+    const small = @min(@min(r.h * 0.22, 30), r.w * 0.12);
     const ax = r.x + small + 10;
     const bx = r.x + r.w - small - 10;
     const hues = [_]tk.Rgba{ tk.parseHex("#2fe6d6"), tk.parseHex("#ff4fd8") };
@@ -357,7 +359,7 @@ fn drawOrbs(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
     // the live orb (engine values): size = level, core = centroid, swirl = LFO
     const lvl_db = if (c.level > 1e-5) 20 * std.math.log10(c.level) else -100;
     const lu = std.math.clamp((lvl_db + 60) / 60, 0, 1);
-    const big = @min(r.h * 0.36, 52) * (0.75 + 0.25 * lu);
+    const big = @min(@min(r.h * 0.36, 52), r.w * 0.2) * (0.75 + 0.25 * lu);
     const ramp = [_][]const u8{ "#ff6b7a", "#ffb23a", "#86e05a", "#2fe6d6", "#4fb8ff", "#9ff3ff" };
     const cu = centroidU(c.centroid);
     const core_c = tk.parseHex(ramp[@min(ramp.len - 1, @as(usize, @intFromFloat(cu * @as(f32, @floatFromInt(ramp.len)))))]);
@@ -379,7 +381,7 @@ fn drawOrbs(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
     // grow ring: how far the sound starts small
     prim.arc(e, mx, cy, big + 7, 0, std.math.tau * @max(0.02, c.grow), if (c.aero) tk.parseHex("#86e05a") else t.accent, .{ .thickness = 3 }, clip);
     var lb: [64]u8 = undefined;
-    e.text(.micro, std.fmt.bufPrint(&lb, "{d:.0} dB · {d:.0} Hz · LFO {d:.2}", .{ @max(-99, lvl_db), c.centroid, c.lfo }) catch "", r.x + 8, r.y + 12, t.text_secondary, clip);
+    vw.textFit(e, .micro, std.fmt.bufPrint(&lb, "{d:.0} dB · {d:.0} Hz · LFO {d:.2}", .{ @max(-99, lvl_db), c.centroid, c.lfo }) catch "", r.x + 8, r.y + 12, t.text_secondary, r.w - 16, clip);
 }
 
 fn specimen(v: *View, dev: *const core.Device, did: []const u8) void {
