@@ -123,6 +123,7 @@ D88 Our own neural detector (R21 path C) comes later, after B ships and is in us
 D89 Panel right-click menus (D81) default to the radial style; the list stays as a setting.   — Jorik, 2026-12-08, "Radial"
 D90 The repo goes public now with the D61 visuals as they are (D61 revisited and kept).   — Jorik, 2026-12-08, "kirchoff eq is completely the same and its even paid and nobody is doing anything"
 D91 Linux (and later Windows) render through wgpu-native v29.0.1.1 (same webgpu.h API, MIT/Apache-2.0), fetched pinned and checksummed by src/ui/fetch-deps-ports.sh; macOS keeps Dawn.   — Jorik, 2026-12-08, "Go with option B, wgpu-native"
+D92 Tune Mix quality may use 210 ms of compensated latency (refines D84's 65–180 ms) for the best detection.   — Jorik, 2026-12-09, "Accept 210 ms"
 
 ## Assumed (default, say if not)
 

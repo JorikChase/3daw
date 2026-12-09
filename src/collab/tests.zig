@@ -183,6 +183,10 @@ fn m5Slot() *M5Slot {
     return &m5_slots[m5_next];
 }
 
+/// Set by the fuzz test to steer some commands toward variants that have not been applied yet, so
+/// coverage of every Command variant does not depend on luck as variants are added.
+var force_tag: ?std.meta.Tag(Command) = null;
+
 pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     const Tag = std.meta.Tag(Command);
     const tags = comptime std.enums.values(Tag);
@@ -196,6 +200,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     if (tag == .set_tempo and r.boolean()) tag = .remove_auto_point;
     if (tag == .set_track_kind and r.boolean()) tag = .add_note;
     if ((tag == .remove_midi_clip or tag == .remove_note) and r.boolean()) tag = .add_midi_clip;
+    if (force_tag) |f| tag = f; // coverage steering (fuzz test): the least-applied variant
     // M4 added four variants; keep the rarer route edits covered on every seed
     if (tag == .remove_send and r.boolean()) tag = .set_route;
     if (tag == .set_view_mode and r.boolean()) tag = .set_send; // a send needs a return track: give it more tries
@@ -585,6 +590,8 @@ fn fuzzOnce(seed: u64, seen: *std.EnumArray(std.meta.Tag(Command), usize)) !void
                     continue;
                 }
                 _ = try s.refresh();
+                force_tag = if (r.uintLessThan(u8, 3) == 0) leastApplied(seen, &applied) else null;
+                defer force_tag = null;
                 const cmd = randomCommand(r, &s.cur);
                 // local fidelity: the doc after the edit materializes to exactly core's result
                 var expect = try s.cur.clone(gpa);
@@ -1220,4 +1227,17 @@ fn slottedClip(r: std.Random, p: *const P.Project) ?P.Id {
         };
     }
     return if (n == 0) null else ids[r.uintLessThan(usize, n)];
+}
+
+fn leastApplied(seen: *const std.EnumArray(std.meta.Tag(Command), usize), applied: *const std.EnumArray(std.meta.Tag(Command), usize)) std.meta.Tag(Command) {
+    var best = std.enums.values(std.meta.Tag(Command))[0];
+    var best_n: usize = std.math.maxInt(usize);
+    for (std.enums.values(std.meta.Tag(Command))) |t| {
+        const n = seen.get(t) + applied.get(t);
+        if (n < best_n) {
+            best = t;
+            best_n = n;
+        }
+    }
+    return best;
 }
