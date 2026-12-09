@@ -38,6 +38,9 @@ pub const Status = struct {
     playing: bool = false,
     recording: bool = false,
     loop_on: bool = false,
+    /// Metronome (O): on, and its level in dB.
+    metronome: bool = false,
+    metronome_db: f32 = -6,
     loop_start: core.Tick = 0,
     loop_end: core.Tick = 0,
     /// One meter per track, in `project.tracks` order. Shorter slices are allowed (rest = silent).
@@ -161,6 +164,9 @@ pub const Transport = union(enum) {
     toggle_loop,
     locate: core.Tick,
     set_loop: struct { start: core.Tick, end: core.Tick },
+    /// Live's O: metronome on/off (null = toggle); level in dB (Settings ▸ Metronome).
+    metronome: ?bool,
+    metronome_level: f32,
 };
 
 /// What `Window.frame` / `View.update` returns. The UI never edits the model: every edit is an
@@ -176,6 +182,8 @@ pub const Request = union(enum) {
     /// Live-style arrangement edit (docs/live-workflow.md): one undo step. Slices point into
     /// View-owned memory and stay valid until the next frame.
     arrange: core.arrange.Request,
+    /// R: reverse these audio clips (the shell renders the reversed sample, then swaps it in).
+    reverse: struct { clips: []const core.Id },
     undo,
     redo,
     /// Files dropped on the window (or injected). `paths` stay valid until the next frame.
@@ -256,7 +264,7 @@ pub const Mods = packed struct(u8) {
 
 /// M5 layout: `equal` is the =/+ key (zoom in), `minus` zooms out, `tab` (Shift+Tab collapses
 /// the bottom area).
-pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other, b, e, h, i, m, n, o, p, r, s, w, x, digit7, digit8, digit9, slash, f12, f1, f2, f3, f4, f5, f6, f7, f8, f9 };
+pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other, b, e, h, i, m, n, o, p, r, s, w, x, digit7, digit8, digit9, slash, f12, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11 };
 
 /// Mouse cursor the window shows (M5: resize over dividers/edges, hand over controls).
 pub const Cursor = enum { arrow, resize_ew, resize_ns, pointing_hand, open_hand, closed_hand };

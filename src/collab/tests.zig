@@ -248,6 +248,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .trim_clip => .{ .trim_clip = .{ .clip = anyOf(r, p, "clips"), .start = r.intRangeAtMost(i64, 0, 64) * 705_600, .length = r.intRangeAtMost(i64, 0, 16) * 705_600, .offset = r.uintLessThan(u64, 90_000) } },
         .set_clip_gain => .{ .set_clip_gain = .{ .clip = anyOf(r, p, "clips"), .db = r.float(f32) * 40 - 30 } },
         .rename_clip => .{ .rename_clip = .{ .clip = anyOf(r, p, "clips"), .name = nm } },
+        .set_clip_color => .{ .set_clip_color = .{ .clip = if (r.boolean()) anyOf(r, p, "clips") else anyOf(r, p, "midi_clips"), .color = if (r.uintLessThan(u8, 10) == 0) 0x1000000 else r.int(u32) & 0xffffff } },
         .remove_clip => .{ .remove_clip = .{ .clip = anyOf(r, p, "clips") } },
         .set_clip_fades => .{ .set_clip_fades = .{ .clip = anyOf(r, p, "clips"), .fade_in = r.intRangeAtMost(i64, 0, 4) * 176_400, .fade_out = r.intRangeAtMost(i64, 0, 4) * 176_400, .shape = r.enumValue(P.FadeShape) } },
         .add_device => .{ .add_device = .{ .track = anyTrack(r, p), .kind = if (r.uintLessThan(u8, 6) == 0) .tune else r.enumValue(P.DeviceKind), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },

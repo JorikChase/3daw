@@ -391,6 +391,14 @@ const hand_tools = [_]Hand{
             return .{ .auto_record = .{ .on = a.on, .mode = a.mode } };
         }
     }.f),
+    hand("clip_reverse", "Reverse clips", "Live's R: each audio clip plays its window backwards. A reversed copy of the sample is rendered off the UI thread (`<name>-R.wav`, shared with peers), then swapped in as one undo step per clip; fades swap ends, warp markers and gain points mirror. Reversing again uses the original sample. wait=false returns at once (status shows progress).", struct {
+        clips: []const core.Id,
+        wait: bool = true,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .clip_reverse = .{ .clips = a.clips, .wait = a.wait } };
+        }
+    }.f),
     hand("arrange_edit", "Arrangement edit", "Live-style arrangement edit on the main playlist of `tracks`, one undo step (docs/live-workflow.md). Ops: split (at the range edges, or at `start` when end = start), crop, clear, delete_time, insert_silence, duplicate_time, duplicate (range → copy after it; or `clips` → copies after them), paste_range (copy the range of `tracks` — or `clips` — to `track` at `at`, replacing what is there), nudge (`clips` by `delta`), fades / delete_fades (range or `clips`), consolidate (MIDI clips in the range → one clip). Returns {count, start, end} (the range to select next).", struct {
         op: core.arrange.Op,
         tracks: []const core.Id = &.{},
@@ -494,6 +502,11 @@ const hand_tools = [_]Hand{
     hand("transport_loop", "Loop", "Turn the loop on/off and optionally set its range (ticks).", struct { on: bool, start: ?core.Tick = null, end: ?core.Tick = null }, .{}, struct {
         fn f(a: anytype) Request {
             return .{ .transport = .{ .loop = .{ .on = a.on, .start = a.start, .end = a.end } } };
+        }
+    }.f),
+    hand("transport_metronome", "Metronome", "Metronome (Live's O) on/off and optionally its level in dB (-60..6). It clicks on every beat while playing, the bar's first beat higher; renders and exports never include it.", struct { on: bool, level_db: ?f32 = null }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .metronome = .{ .on = a.on, .level_db = a.level_db } } };
         }
     }.f),
     // ---- D75 Session view (launching is a transport action, not an undo step)

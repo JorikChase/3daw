@@ -79,8 +79,8 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Loop the selection | ⌘L | works | Sets the loop to the selection and switches it on. Without a selection, ⌘L toggles the loop. |
 | Loop on/off | Loop switch | works | LOOP in the control bar. |
 | Drag the loop brace | ruler | works | Body, left and right edges. |
-| Start / loop start / loop end / end markers | ⌘F9 / ⌘F10 / ⌘F11 / ⌘F12 | missing | F10 and F11 are not in the key enum yet. No start/end markers. |
-| Nudge the loop / halve or double it | arrows, ⌘↑↓ | missing | ←/→ nudge clips or the insert marker. |
+| Start / loop start / loop end / end markers | ⌘F9 / ⌘F10 / ⌘F11 / ⌘F12 | works | At the insert marker (or the playhead). A click in the arrangement also sets the start marker, and Space plays from it, as in Live. Both markers show as triangles in the ruler. The end marker is drawn but does not limit exports yet. |
+| Nudge the loop / halve or double it | click the brace, then ← → / ↑ ↓ / ⌘↑ ⌘↓ / ⌘← ⌘→ | works | With the loop brace selected: nudge by the grid, move by its own length, double / halve, lengthen / shorten by the grid. A click elsewhere gives the arrows back to clips. |
 | Punch in / out | switches | missing | |
 
 ### Editing
@@ -99,7 +99,7 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Cut / copy / paste / duplicate time | ⇧⌘X / ⇧⌘C / ⇧⌘V / ⇧⌘D | works | Paste time opens a gap on every track first. |
 | Nudge | ← / → | works | By the current grid: selected clips move, else the insert marker moves. |
 | Ignore the grid while dragging | ⌘ | works | |
-| Reverse | R | missing | It needs a rendered reversed sample. Pressing R says so in the status line. |
+| Reverse | R | works | Selected audio clips (or the clip menu). A reversed copy of the sample (`<name>-R.wav`) is rendered off the UI thread, then swapped in, one undo step per clip. The window is mirrored, fades swap ends, warp markers and gain points mirror. Reversing again reuses the original sample. MCP `clip_reverse`. Web build: not available (needs the media folder). |
 
 ### Fades, clip gain, volume
 
@@ -133,8 +133,8 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Fixed / zoom-adaptive grid | ⌘5 | works | |
 | Zoom | + / − / ⌘-scroll / pinch / ruler drag | works | |
 | Zoom to selection | Z | works | |
-| Zoom back | X | missing | |
-| Optimise height / width | H / W | missing | |
+| Zoom back | X | works | Back to the view before the last Z. Z zooms to the time selection first (Live), else the selected clip, else the loop. |
+| Optimise height / width | H / W | works | H: every visible track fits the view height. W: the whole song across the view. |
 | Follow | ⌥⇧F | works | Pages when the playhead leaves the view. A manual scroll pauses it until stop (Live). |
 
 ### Draw and automation
@@ -160,7 +160,7 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | New audio / MIDI / return track | ⌘T / ⇧⌘T / ⌥⌘T | works | |
 | Delete track | ⌫ on its title bar | differs | ⌘⌫ with the track selected. |
 | Freeze / unfreeze | ⌥⇧⌘F | partial | ⌘K "Freeze selected track" and MCP `track_freeze`. No key yet. |
-| Colours | colour chooser | missing | MCP `track_set_color` only. |
+| Colours | colour chooser | works | Right-click a track header ▸ Track colour (16), or a clip ▸ Colour. |
 
 ### Mixer
 
@@ -177,13 +177,13 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 
 | Action | Live (macOS) | 3DAW | Note |
 |---|---|---|---|
-| Clip context menu | right-click a clip | missing | Right-click on empty space opens the D81 panel menu. A clip right-click only selects. |
+| Clip context menu | right-click a clip | works | Radial by default (D89), a list via Settings ▸ Right-click menus. It holds Rename, Colour (16), Duplicate, Split here, Reverse (audio), Warp on/off (audio), Consolidate (MIDI) and Delete, and selects the clip. New command `set_clip_color` (MCP `clip_set_color`, collab fuzz generator). |
 | Record | F9 | works | Global record; armed tracks record. |
 | Arm Arrangement recording | ⇧F9 | missing | |
 | MIDI overdub | switch | missing | |
 | Capture MIDI | button | missing | Session capture exists (Session → Arrangement). |
 | Tap tempo | Tap button | missing | Drag the tempo field instead. |
-| Metronome | O | missing | The engine has no click yet. O says so in the status line. |
+| Metronome | O | works | A click on every beat while playing; the bar's first beat is higher. It is beat-accurate across loop wraps and never in renders or exports. On/off and level (−18 / −12 / −6 / 0 dB) are in Settings ▸ Metronome; MCP has `transport_metronome`. |
 | Back to Arrangement | F10 | partial | The Session button works. F10 is not in the key enum. |
 
 ### Session view (D75: after devices, fades, takes, automation)
@@ -287,17 +287,13 @@ and the Classic look. Keep Live open next to it if you want to compare.
 
 28. Drag a send bar toward the return, put a device on the return, and listen.
 29. Arm a track (C), press F9, play a few bars, press F9 again. A take lands as one undo step.
-30. Press ⌘?. The help overlay lists these keys. Anything that felt different from Live, report with the Report action (D97), naming the step number.
+30. Press O and play: the metronome clicks (Settings ▸ Metronome sets the level). Right-click a clip: try Colour, Split here, Reverse (R) and Warp. Click the loop brace and press ↑, ⌘↑ and ⌘↓. Press Z on a selection, then X, then W and H.
+31. Press ⌘?. The help overlay lists these keys. Anything that felt different from Live, report with the Report action (D97), naming the step number.
 
 Known not there yet (pressing them says so, or nothing happens):
 
-- R (reverse);
-- O (metronome);
-- X / H / W;
-- ⌘F9–⌘F12 markers;
 - punch;
 - tap tempo;
 - capture MIDI;
-- the clip context menu;
 - the crossfader;
 - warp-marker editing in a sample editor.

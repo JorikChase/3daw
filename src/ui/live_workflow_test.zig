@@ -58,8 +58,15 @@ const F = struct {
         f.p.deinit(f.gpa);
     }
     fn frame(f: *F) !void {
-        const reqs = f.v.update(&f.p, f.status, .{});
+        return f.apply(f.v.update(&f.p, f.status, .{}));
+    }
+    /// Apply the requests queued outside a frame (e.g. a menu item chosen directly).
+    fn flush(f: *F) !void {
+        return f.apply(f.v.requests.items);
+    }
+    fn apply(f: *F, reqs: []const T.Request) !void {
         const out = try f.gpa.dupe(T.Request, reqs);
+        f.v.requests.clearRetainingCapacity();
         defer f.gpa.free(out);
         for (out) |r| switch (r) {
             .edit => |e| {
@@ -355,4 +362,175 @@ test "D106 Settings dropdown: a list with the right-click menu style; choosing R
     ctx.open(&f.v, .arrangement, @import("area_tree.zig").nil, 300, 300);
     for (f.v.ctx.items[0..f.v.ctx.n]) |it| try testing.expect(!std.mem.endsWith(u8, it.text(), "menus"));
     try testing.expectEqual(ctx.Style.list, f.v.ctx.style); // right-click menus now use the list
+}
+
+test "metronome: O toggles it (a transport request), Settings ▸ Metronome sets on/off and the level" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.v.inject(.{ .key = .{ .key = .o } });
+    const reqs = f.v.update(&f.p, f.status, .{});
+    var seen = false;
+    for (reqs) |r| if (r == .transport and r.transport == .metronome) {
+        seen = r.transport.metronome == null; // toggle
+    };
+    try testing.expect(seen);
+    const ctx = @import("ctx_menu.zig");
+    f.status.metronome = true;
+    f.status.metronome_db = -12;
+    try f.frame();
+    ctx.open(&f.v, .settings, @import("area_tree.zig").nil, 100, 40);
+    var on_checked = false;
+    var lvl_checked = false;
+    for (f.v.ctx.items[0..f.v.ctx.n]) |it| {
+        if (std.mem.eql(u8, it.text(), "On (O)")) on_checked = it.checked == true;
+        if (std.mem.eql(u8, it.text(), "Level -12 dB")) lvl_checked = it.checked == true;
+    }
+    try testing.expect(on_checked and lvl_checked);
+}
+
+test "clip context menu: right-click a clip → colour, split here, warp, rename, duplicate, delete" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const ctx = @import("ctx_menu.zig");
+    const c0 = f.p.tracks.items[0].clips.items[1].id; // 8..16 q
+    const pick = struct {
+        fn go(ff: *F, label: []const u8) !void {
+            for (ff.v.ctx.items[0..ff.v.ctx.n], 0..) |it, k| if (std.mem.startsWith(u8, it.text(), label)) {
+                ctx.choose(&ff.v, @intCast(k));
+                try ff.flush();
+                return;
+            };
+            return error.NoSuchItem;
+        }
+    }.go;
+    const rclick = struct {
+        fn go(ff: *F, t: Tick) !void {
+            try ff.frame();
+            const c = ff.xy(0, t);
+            try ff.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1], .button = .right } });
+            try ff.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+            _ = ff.v.update(&ff.p, ff.status, .{});
+        }
+    }.go;
+    try rclick(&f, 12 * tpq);
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .clip and f.v.ctx.clip == c0);
+    try testing.expectEqual(ctx.Style.radial, f.v.ctx.style); // D89 default
+    try pick(&f, "Colour");
+    try pick(&f, "Blue");
+    try f.frame();
+    const blue = ctx.colourRgb(&f.v, 7);
+    try testing.expectEqual(blue, f.p.tracks.items[0].clips.items[1].color);
+    try rclick(&f, 12 * tpq);
+    try pick(&f, "Warp");
+    try f.frame();
+    try testing.expect(f.p.tracks.items[0].clips.items[1].warp.on);
+    try rclick(&f, 12 * tpq);
+    try pick(&f, "Split here");
+    try f.frame();
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(0));
+    try rclick(&f, 14 * tpq); // the right piece (12..16)
+    try pick(&f, "Duplicate");
+    try f.frame();
+    try testing.expectEqual(@as(Tick, 20 * tpq), f.endOf(0));
+    try rclick(&f, 18 * tpq);
+    try pick(&f, "Delete");
+    try f.frame();
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.endOf(0));
+    try rclick(&f, 2 * tpq);
+    try pick(&f, "Rename");
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .clip);
+}
+
+test "loop brace: click it, then ←/→ nudge, ↑/↓ move by its length, ⌘↑/⌘↓ double/halve, ⌘←/⌘→; ⌘F10/⌘F11; start marker + Space" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    f.status.loop_on = true;
+    f.status.loop_start = 4 * tpq;
+    f.status.loop_end = 8 * tpq;
+    try f.frame();
+    try f.frame();
+    const g = arrsel.gridTicks(&f.v, 4);
+    const lb = f.v.findNode(.loop_body) orelse return error.SkipZigTest;
+    try f.v.inject(.{ .pointer_down = .{ .x = lb.rect.x + lb.rect.w / 2, .y = lb.rect.y + 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = lb.rect.x + lb.rect.w / 2, .y = lb.rect.y + 2 } });
+    try f.frame();
+    f.status.loop_start = 4 * tpq; // the click on the brace may have dragged it by 0
+    f.status.loop_end = 8 * tpq;
+    try testing.expect(f.v.arr.loop_sel);
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.key(.right, .{});
+    try testing.expectEqual(4 * tpq + g, f.status.loop_start);
+    try f.key(.left, .{});
+    try f.key(.up, .{});
+    try testing.expectEqual(@as(Tick, 8 * tpq), f.status.loop_start);
+    try testing.expectEqual(@as(Tick, 12 * tpq), f.status.loop_end);
+    try f.key(.up, cmd); // double
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.status.loop_end);
+    try f.key(.down, cmd); // halve
+    try testing.expectEqual(@as(Tick, 12 * tpq), f.status.loop_end);
+    try f.key(.right, cmd); // lengthen by the grid
+    try testing.expectEqual(12 * tpq + g, f.status.loop_end);
+    try f.key(.left, cmd);
+    try testing.expectEqual(@as(Tick, 12 * tpq), f.status.loop_end);
+    // a click elsewhere: arrows go back to clips / the insert marker
+    try f.clickAt(2, 20 * tpq, .{});
+    try testing.expect(!f.v.arr.loop_sel);
+    try testing.expectEqual(@as(?Tick, 20 * tpq), f.v.arr.start_marker); // the click set the start marker
+    try f.key(.f10, cmd); // loop start at the insert marker
+    try testing.expectEqual(@as(Tick, 20 * tpq), f.status.loop_start);
+    try f.clickAt(2, 28 * tpq, .{});
+    try f.key(.f11, cmd);
+    try testing.expectEqual(@as(Tick, 28 * tpq), f.status.loop_end);
+    // Space plays from the start marker (locate first)
+    f.status.playhead = 0;
+    try f.v.inject(.{ .key = .{ .key = .space } });
+    const reqs = f.v.update(&f.p, f.status, .{});
+    var located: ?Tick = null;
+    var played = false;
+    for (reqs) |r| if (r == .transport) switch (r.transport) {
+        .locate => |t| located = t,
+        .toggle_play => played = true,
+        else => {},
+    };
+    try testing.expectEqual(@as(?Tick, 28 * tpq), located);
+    try testing.expect(played);
+}
+
+test "zoom: Z to the time selection, X back; W fits the song, H fits the tracks; track colour from the header menu" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    const ppq0 = f.v.ppq;
+    try f.dragSel(0, 5 * tpq, 0, 7 * tpq, .{});
+    try f.key(.z, .{});
+    try testing.expect(f.v.ppq > ppq0 * 3); // 2 beats now fill the lanes
+    try f.key(.x, .{});
+    try testing.expectEqual(ppq0, f.v.ppq);
+    try f.key(.w, .{});
+    const L = f.v.layout();
+    try testing.expect(f.v.tickToX(L, 16 * tpq) <= L.lanes.x + L.lanes.w + 1); // the song end is in view
+    try f.key(.h, .{});
+    var total: f32 = 0;
+    for (f.p.tracks.items, 0..) |_, i| total += f.v.trackRow(L, i).h;
+    try testing.expect(total <= L.arr.h);
+    // right-click T1's header: Track colour ▸ Green
+    const ctx = @import("ctx_menu.zig");
+    try f.frame();
+    const hn = f.v.findNode(.{ .track_header = f.p.tracks.items[1].id }).?;
+    try f.v.inject(.{ .pointer_down = .{ .x = hn.rect.x + 4, .y = hn.rect.y + 4, .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = hn.rect.x + 4, .y = hn.rect.y + 4 } });
+    _ = f.v.update(&f.p, f.status, .{});
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .headers);
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "Track colour")) ctx.choose(&f.v, @intCast(k));
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "Green")) ctx.choose(&f.v, @intCast(k));
+    try f.flush();
+    try testing.expectEqual(ctx.colourRgb(&f.v, 4), f.p.tracks.items[1].color);
 }

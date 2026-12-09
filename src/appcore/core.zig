@@ -66,6 +66,8 @@ pub const Host = struct {
         pluginText: *const fn (ctx: *anyopaque, device: core.Id, param: u32, value: f32, buf: []u8) ?[]const u8,
         pluginValue: *const fn (ctx: *anyopaque, device: core.Id, param: u32) ?f32,
         // ---- requests only the platform can answer
+        /// R: reverse audio clips (desktop: a background render, then `Core.reverseClip`).
+        reverse: *const fn (ctx: *anyopaque, clips: []const core.Id) anyerror!void,
         /// Files dropped / injected (`ui.Request.import`).
         import: *const fn (ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void,
         /// Native instruments: files dropped on a zone map / drum pad (`ui.Request.inst_sample`).
@@ -104,6 +106,9 @@ pub const Core = struct {
     tunec: tune_ctl.TuneCtl,
     tune_ops: u32 = 0,
     arrange_ops: u32 = 0,
+    /// Metronome (Live's O), view-independent app state.
+    metro_on: bool = false,
+    metro_db: f32 = -6,
     /// D75 Session view: capture to the arrangement, recording into a slot.
     sess: session.State = .{},
     midi_takes: u32 = 0,
@@ -173,6 +178,7 @@ pub const Core = struct {
             .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.paths),
             .session => |sr| try c.sessionRequest(sr),
             .arrange => |a| _ = try c.arrange(a),
+            .reverse => |x| try h.vt.reverse(h.ctx, x.clips),
             .transport => |t| try c.transport(t),
             .palette_run => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, null),
             .palette_drop => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, x.at),
@@ -242,6 +248,14 @@ pub const Core = struct {
             return s.c.project;
         }
     };
+    /// R: swap clip `id` to `media` (its sample reversed, `frames` long); one undo step.
+    pub fn reverseClip(c: *Core, id: core.Id, media: core.MediaId, frames: u64) !core.Id {
+        c.arrange_ops += 1;
+        const a: ArrangeApplier = .{ .c = c, .group = 0x5245_5600_0000_0000 | @as(u64, c.arrange_ops) }; // "REV"
+        defer c.publish(true);
+        return core.arrange.reverseClip(a, c.gpa, id, media, frames);
+    }
+
     pub fn arrange(c: *Core, r: core.arrange.Request) !core.arrange.Outcome {
         c.arrange_ops += 1;
         const a: ArrangeApplier = .{ .c = c, .group = 0x4152_5200_0000_0000 | @as(u64, c.arrange_ops) }; // "ARR" + counter
@@ -283,7 +297,17 @@ pub const Core = struct {
                 try c.setLoop(!c.loop.on, null, null);
             },
             .set_loop => |l| try c.setLoop(c.loop.on, l.start, l.end),
+            .metronome => |on| c.setMetronome(on orelse !c.metro_on, null),
+            .metronome_level => |db| c.setMetronome(c.metro_on, db),
         }
+    }
+
+    /// Metronome on/off and level (dB, −60…+6).
+    pub fn setMetronome(c: *Core, on: bool, level_db: ?f32) void {
+        c.metro_on = on;
+        if (level_db) |db| c.metro_db = std.math.clamp(db, -60, 6);
+        c.eng.setMetronome(on, @floatCast(std.math.pow(f64, 10, c.metro_db / 20)));
+        c.say(.info, "Metronome {s} ({d:.0} dB)", .{ if (on) "on" else "off", c.metro_db });
     }
 
     pub fn setLoop(c: *Core, on: bool, start: ?core.Tick, end: ?core.Tick) !void {
@@ -529,6 +553,8 @@ pub const Core = struct {
             .playing = s.playing,
             .recording = s.recording,
             .loop_on = c.loop.on,
+            .metronome = c.metro_on,
+            .metronome_db = c.metro_db,
             .loop_start = c.loop.start,
             .loop_end = c.loop.end,
             .meters = c.ui_meters.items,

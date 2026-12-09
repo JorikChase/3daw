@@ -37,6 +37,7 @@ pub const ui = @import("ui");
 pub const Summaries = @import("summaries.zig").Summaries;
 pub const audiofile = @import("audiofile.zig");
 pub const sounds_ctl = @import("sounds_ctl.zig");
+pub const reverse_ctl = @import("reverse_ctl.zig");
 pub const palette = @import("palette.zig");
 pub const session_ctl = @import("session_ctl.zig");
 
@@ -48,6 +49,7 @@ test {
     _ = panels;
     _ = autorec;
     _ = @import("inst_ctl.zig");
+    _ = reverse_ctl;
 }
 
 const Io = std.Io;
@@ -189,6 +191,8 @@ pub const App = struct {
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
     win: ?*ui.Window = null,
     summaries: Summaries,
+    /// R: background renders of reversed samples (reverse_ctl.zig).
+    reverser: reverse_ctl.Reverse,
     /// Every media of the project has its summary (set each uiStep; readable from any thread).
     summaries_ready: std.atomic.Value(bool) = .init(false),
 
@@ -203,7 +207,7 @@ pub const App = struct {
         errdefer e.destroy();
         const folder = try gpa.dupe(u8, opt.project_folder);
         errdefer gpa.free(folder);
-        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
+        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .reverser = .{ .gpa = gpa }, .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
         app.samples_folder = opt.samples_folder;
         app.panels_dir = opt.panels_dir;
         app.pal = palette.Palette.init(app);
@@ -243,6 +247,7 @@ pub const App = struct {
 
     pub fn destroy(app: *App) void {
         const gpa = app.gpa;
+        app.reverser.deinit(); // joins reverse renders reading the media store
         // Finish (cancel) long jobs first: their workers may read the media store.
         if (app.long) |l| {
             l.cancel();
@@ -481,6 +486,7 @@ pub const App = struct {
             .playing = s.playing,
             .recording = s.recording,
             .loop_on = app.core.loop.on,
+            .metronome = app.core.metro_on,
             .loop_start = app.core.loop.start,
             .loop_end = app.core.loop.end,
             .meters = app.meters[0..tm.len],
@@ -1417,6 +1423,12 @@ pub const App = struct {
     /// Register a local media entry (already in `app.project` + store under `local_id`) with the
     /// session: the file is renamed to a peer-unique name, hashed (BLAKE3) and announced; the
     /// samples are stored again under the shared id. Returns the shared id.
+    pub fn shareMediaPub(app: *App, local_id: core.MediaId) !core.MediaId {
+        const id = try app.shareMedia(local_id);
+        try app.refreshShared(true);
+        return id;
+    }
+
     fn shareMedia(app: *App, local_id: core.MediaId) !core.MediaId {
         const s = app.session orelse return local_id;
         const m = (app.project.findMedia(local_id) orelse return error.NotFound).*;
@@ -1934,6 +1946,7 @@ pub const App = struct {
         .copyText = hostCopyText,
         .look = hostLook,
         .record = hostRecord,
+        .reverse = hostReverse,
     };
 
     fn of(ctx: *anyopaque) *App {
@@ -2062,6 +2075,17 @@ pub const App = struct {
         const look_id = id orelse return app.toggleLook();
         if (app.win) |w| w.setTheme(look_id) catch |e| app.say("Theme {s}: {s}", .{ look_id, @errorName(e) });
     }
+    fn hostReverse(ctx: *anyopaque, clips: []const core.Id) anyerror!void {
+        _ = try of(ctx).reverser.start(of(ctx), clips);
+    }
+
+    /// MCP `clip_reverse` and tests: reverse `clips`; `wait` = block until swapped in.
+    pub fn reverseClips(app: *App, clips: []const core.Id, wait: bool) !usize {
+        const n = try app.reverser.start(app, clips);
+        if (wait) app.reverser.wait(app);
+        return n;
+    }
+
     fn hostRecord(ctx: *anyopaque) anyerror!void {
         try of(ctx).engine.transport(.record);
     }
@@ -2075,6 +2099,7 @@ pub const App = struct {
             .locate => |tick| try e.transport(.{ .locate = tick }),
             .record => |on| try e.transport(if (on) .record else .stop),
             .loop => |l| try app.core.setLoop(l.on, l.start, l.end),
+            .metronome => |m| app.core.setMetronome(m.on, m.level_db),
             .clip_launch, .track_stop, .scene_launch, .session_stop_all, .back_to_arrangement, .session_capture, .slot_record => try session_ctl.transport(app, t),
         }
     }
@@ -2131,6 +2156,7 @@ pub const App = struct {
     }
 
     pub fn uiStep(app: *App) void {
+        app.reverser.poll(app);
         const w = app.win orelse return;
         app.summaries.sync(&app.project, app.media);
         app.summaries_ready.store(app.summaries.allReady(&app.project), .release);

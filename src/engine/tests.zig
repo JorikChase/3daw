@@ -2603,3 +2603,47 @@ test "parallel render: the schedule keeps every edge forward and buses wait for 
     try testing.expectEqual(@as(usize, 1), s.master.len);
     std.debug.print("\n[sched] {d} nodes, {d} edges, depth {d}, {d} send slots\n", .{ s.n, s.succ.len, s.depth, s.n_send_slots });
 }
+
+test "metronome: the live engine clicks on the beats while playing, across a loop wrap; silent when stopped or off" {
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    try e.publish(&p, &store);
+    e.setMetronome(true, 1);
+    const n = 48_000 * 2;
+    const l = try gpa.alloc(f32, n);
+    defer gpa.free(l);
+    const r = try gpa.alloc(f32, n);
+    defer gpa.free(r);
+    const none: []const []const f32 = &.{};
+    // stopped: no click
+    e.processCycle(none, l[0..4800], r[0..4800]);
+    for (l[0..4800]) |x| try testing.expectEqual(@as(f32, 0), x);
+    // loop beats 0..3 (1.5 s at 120 BPM), play 2 s: clicks at 0, 0.5, 1.0, then the wrap at 1.5 s
+    try e.transport(.{ .set_loop = .{ .on = true, .start = 0, .end = q(3) } });
+    try e.transport(.play);
+    var pos: usize = 0;
+    while (pos < n) : (pos += 333) {
+        const k = @min(333, n - pos);
+        e.processCycle(none, l[pos..][0..k], r[pos..][0..k]);
+    }
+    const peak = struct {
+        fn f(x: []const f32) f32 {
+            var m: f32 = 0;
+            for (x) |v| m = @max(m, @abs(v));
+            return m;
+        }
+    }.f;
+    for ([_]usize{ 0, 24_000, 48_000, 72_000 }) |at| try testing.expect(peak(l[at..][0..480]) > 0.3);
+    try testing.expect(peak(l[2400..23_900]) < 1e-6);
+    try testing.expect(peak(l[74_400..95_900]) < 1e-6);
+    // off: silence again
+    e.setMetronome(false, 1);
+    e.processCycle(none, l[0..4800], r[0..4800]);
+    @memset(l[0..4800], 0);
+    e.processCycle(none, l[0..48_000], r[0..48_000]);
+    try testing.expect(peak(l[0..48_000]) < 1e-6);
+}

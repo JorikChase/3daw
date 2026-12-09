@@ -1447,6 +1447,22 @@ pub const View = struct {
         const target = v.hitTest(x, y);
         v.drag = .none;
         // D81: right-click on an empty part of a panel opens its context menu
+        if (v.right_down and !mods.ctrl) switch (target) {
+            // Live workflow: right-click on a clip opens its menu (rename, colour, split …)
+            .clip, .midi_clip, .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .fade_in, .fade_out => |id| {
+                ctx_menu.openClip(v, id, x, y);
+                v.ctx.pressed = true;
+                return;
+            },
+            // a track header: the tracks menu for that track (add tracks, track colour)
+            .track_header => |id| {
+                v.sel_track = id;
+                ctx_menu.open(v, .headers, @import("area_tree.zig").nil, x, y);
+                v.ctx.pressed = true;
+                return;
+            },
+            else => {},
+        };
         if (v.right_down and !mods.ctrl and ctx_menu.openAt(v, target, x, y, true)) return;
         if (av.pointerDown(v, target, x, y, mods, clicks, v.right_down)) return;
         if (edit_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // R20
@@ -1958,6 +1974,7 @@ pub const View = struct {
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);
             v.emitRuler(&e, L, p);
+            arrsel.emitMarkers(v, &e, L); // start / end markers (⌘F9, ⌘F12)
             collab_ui.emitArrangement(v, &e, L, p); // peers' playheads, view bands, media waits
         }
         if (L.top.h > 0) {

@@ -699,7 +699,7 @@ function mods(e) {
 let keyIndex = null;
 const named = { Space: 'space', Delete: 'delete', Backspace: 'backspace', Escape: 'escape', Enter: 'enter', NumpadEnter: 'enter', Home: 'home',
   ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Equal: 'equal', NumpadAdd: 'equal', Minus: 'minus', NumpadSubtract: 'minus',
-  Tab: 'tab', Slash: 'slash', F12: 'f12' };
+  Tab: 'tab', Slash: 'slash', F10: 'f10', F11: 'f11', F12: 'f12' };
 function keyOf(code) {
   let n = named[code];
   if (!n && code.startsWith('Key')) n = code.slice(3).toLowerCase();
