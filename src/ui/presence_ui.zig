@@ -139,16 +139,16 @@ pub fn emitCursors(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project
 
 /// D103: the one collaboration button (where Share and Join sat).
 pub fn collabRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - 392, .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 194 else 392), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
 }
 /// Left edge of the top bar's right-hand controls (views stop their labels before it).
 pub const shareRect = collabRect;
 /// D106: the Settings dropdown button, right of Collab.
 pub fn settingsRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - 330, .y = L.top.y + @round((L.top.h - 24) / 2), .w = 30, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 132 else 330), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 30, .h = 24 };
 }
 pub fn avatarRect(L: Layout, k: usize) Rect {
-    return .{ .x = L.top.x + L.top.w - 416 - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 218 else 416) - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
 }
 
 pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {

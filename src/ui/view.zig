@@ -412,6 +412,11 @@ pub fn statusRect(L: Layout) Rect {
 /// D77 look toggle width (the status line gives up the same width).
 pub const theme_toggle_w: f32 = 62;
 
+/// D96: the top bar's right-hand cluster is compact below this width.
+pub fn compactTop(L: Layout) bool {
+    return L.top.w < 920;
+}
+
 pub fn transportRects(L: Layout) TransportRects {
     // centred in the control bar (40 pt by default, 30 in the Live-style preset)
     const y = L.top.y + @round((L.top.h - 24) / 2);
@@ -425,8 +430,10 @@ pub fn transportRects(L: Layout) TransportRects {
         .position = .{ .x = x + 248, .y = y, .w = 104, .h = 24 },
         .tempo = .{ .x = x + 360, .y = y, .w = 96, .h = 24 },
         .auto = .{ .x = x + 464, .y = y, .w = 46, .h = 24 },
-        .meter = .{ .x = r - 196, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 180, .h = 14 },
-        .cpu = .{ .x = r - 260, .y = y, .w = 56, .h = 24 },
+        // D96: below 920 pt the right cluster compacts (meter 80 pt, no CPU readout) so Collab
+        // and Settings stop running into Auto / tempo (they overlapped at 800 pt)
+        .meter = if (compactTop(L)) .{ .x = r - 96, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 80, .h = 14 } else .{ .x = r - 196, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 180, .h = 14 },
+        .cpu = if (compactTop(L)) .{ .x = r - 96, .y = y, .w = 0, .h = 0 } else .{ .x = r - 260, .y = y, .w = 56, .h = 24 },
         // D77: Classic ⇄ Console look toggle (top bar)
         .theme = .{ .x = (if (L.tabs_x > 0) L.tabs_x else r - 434) - theme_toggle_w - 6, .y = y, .w = theme_toggle_w, .h = 24 },
     };
@@ -2103,7 +2110,7 @@ pub const View = struct {
             // stays in the tree (transport.status value)
             textFit(e, .xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr.w - 12, mr);
         }
-        if (s.cpu > 0) {
+        if (s.cpu > 0 and R.cpu.w > 0) {
             const cpu = std.fmt.bufPrint(&buf, "CPU {d:.0}%", .{s.cpu * 100}) catch "";
             e.text(.micro, cpu, R.cpu.x, R.cpu.y + 15, if (s.cpu > 0.8) t.state_warn else t.text_dim, full);
         }
