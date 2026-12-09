@@ -312,3 +312,19 @@ zig build r22-glass -- --bench 600 1440 900
 Run one harness at a time: two harness windows occlude each other, and the occluded one gets
 frosted fallback glass. During a run the harness window appears at the screen's lower left for
 up to about a minute; it never takes focus.
+
+## 9. Left to do (paused 2026-12-09, one-thread limit)
+
+- **Jorik's reference captures** on the SSD (`/Volumes/IORI/Desktop/projects/lens/`: 5 screen
+  recordings, 64 MB–2.8 GB, and 36 screenshots from Feb and Nov 2026) are not used yet. Plan:
+  extract only the frames needed with ffmpeg into the scratchpad, crop small, use them as a second
+  check of the rim and the dispersion; never copy or commit the large files.
+- **D109:** the Liquid Glass switch ships in the Aero look and in the 3die look (tinted yellow).
+  Still to do:
+  - wire `glass.Toggle` into both looks;
+  - screenshots of the toggle on/off in light and dark, next to the native captures;
+  - ΔE/SSIM for each.
+- **Sliders and the rest of the glass UX are not decided** (D109): bring 2–3 slider proposals
+  with screenshots for discussion instead of wiring one in.
+- The bubble/knob profiles are still provisional (§4): phase-measure them once a held press can
+  be kept for a full capture set.
