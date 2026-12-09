@@ -1771,7 +1771,7 @@ test "M4 piano roll: draw a note, a scale chord in one command; move, resize, ve
     try testing.expectEqual(@as(usize, 6) - visible, f.p.tracks.items[2].notes.items.len);
 }
 
-test "M5 piano roll: Cmd+A/C/V/D/U/J — select all, copy, paste at the playhead, duplicate, quantise, legato; audition on a key" {
+test "M5 piano roll: Cmd+A/C/V/D/U, Alt+J — select all, copy, paste at the playhead, duplicate, quantise, legato; audition on a key" {
     const gpa = testing.allocator;
     var m = try midiFixture(gpa);
     defer m.f.deinit();
@@ -1810,9 +1810,9 @@ test "M5 piano roll: Cmd+A/C/V/D/U/J — select all, copy, paste at the playhead
     try testing.expectEqual(@as(usize, 1), edits(r, .quantize_notes));
     gpa.free(r);
     try testing.expectEqual(3 * tpq + @divTrunc(tpq, 2), notes.items[4].tick);
-    // Cmd+J with nothing selected: legato over the whole clip, one command
+    // ⌥J with nothing selected: legato over the whole clip, one command (D93: ⌘J = join, as Live)
     try f.ev(.{ .key = .{ .key = .escape } });
-    try f.ev(.{ .key = .{ .key = .j, .mods = cmd } });
+    try f.ev(.{ .key = .{ .key = .j, .mods = .{ .alt = true } } });
     r = try f.frame(.{});
     try testing.expectEqual(@as(usize, 1), edits(r, .legato_notes));
     gpa.free(r);

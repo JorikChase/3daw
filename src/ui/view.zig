@@ -287,6 +287,11 @@ pub const Target = union(enum) {
     help_backdrop,
     // R19/R20 workspaces (pattern_ui.zig, edit_ui.zig, editors_ui mixer)
     step_cell: u32, // row << 8 | step
+    /// D93: step-sequencer chips (pattern actions, pages, the pattern library) and row labels.
+    step_act: u8,
+    step_row: u8,
+    /// D94 hook: a pattern-library preset (index into the library list).
+    pattern_preset: u16,
     pattern_row: u16,
     clip_gain: Id, // audio clip: its gain line
     gain_point: Id,
@@ -616,6 +621,10 @@ const Drag = union(enum) {
     midi_trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: Tick, last: Tick },
     pr_move: struct { x0: f32, y0: f32, last_dt: Tick, last_dk: i32, anchor: Id },
     pr_resize: struct { x0: f32, last: Tick, anchor: Id },
+    /// D93: a note just placed; dragging right stretches it (same undo step as the placement).
+    pr_place: struct { clip: Id, tick: core.Tick, x0: f32, len0: core.Tick, keys: [4]u8, n_keys: u8, last: core.Tick },
+    /// D93: alt-drag duplicates the selection (copies land on release; ghosts while dragging).
+    pr_dup: struct { x0: f32, y0: f32, dt: core.Tick = 0, dk: i32 = 0 },
     pr_vel: struct { lane: Rect, anchor: Id, last: f32 },
     pr_box: struct { x0: f32, y0: f32, x1: f32, y1: f32 },
     pr_curve: struct { note: Id, idx: u8, lane: Rect },
@@ -637,6 +646,8 @@ const Drag = union(enum) {
     orb_morph,
     overview_seek,
     pattern_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
+    /// D93: painting step cells (the first cell decided on / off).
+    step_paint: struct { on: bool, last: u32 },
     /// D75: a session clip pressed (`held`: its launch button, released on pointer up) or
     /// dragged to another slot.
     sess_clip: struct { clip: Id, x0: f32, y0: f32, held: bool, dragging: bool = false, copy: bool = false },
@@ -1430,7 +1441,7 @@ pub const View = struct {
         if (autoedit.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D31
         if (editors.mixPointerDown(v, p, target, y, clicks)) return;
         switch (target) {
-            .step_cell, .pattern_row => return pattern_ui.pointerDown(v, p, target, x, y, clicks), // R19
+            .step_cell, .pattern_row, .step_act, .step_row, .pattern_preset => return pattern_ui.pointerDown(v, p, target, x, y, clicks), // R19, D93
             else => {},
         }
         if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
@@ -1567,7 +1578,7 @@ pub const View = struct {
             },
             .palette_item => |d| palette.release(v, L, p, d.idx, d.dragging, x, y),
             .palette_orb => |d| if (d.pick) |i| palette.run(v, i),
-            .pr_box => piano.pointerUp(v, L, p),
+            .pr_box, .pr_dup => piano.pointerUp(v, L, p),
             .comp => takes.pointerUp(v),
             .ruler_zoom => zoom.rulerUp(v, L, mods),
             .divider => areas.pointerUp(v),
@@ -1715,13 +1726,13 @@ pub const View = struct {
                 if (@abs(x - d.x0) + @abs(y - d.y0) > 4) d.dragging = true;
             },
             .palette_orb => |*d| palette.orbDrag(v, d, x, y),
-            .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box, .pr_curve, .pr_cc => piano.pointerDrag(v, L, p, x, y, mods),
+            .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box, .pr_curve, .pr_cc, .pr_place, .pr_dup => piano.pointerDrag(v, L, p, x, y, mods),
             .divider, .track_resize, .dev_resize, .rack_pan => areas.pointerDrag(v, L, p, x, y),
             .ruler_zoom => zoom.rulerDrag(v, L, x, y),
             .pr_ruler_zoom => zoom.prRulerDrag(v, L, x, y),
             .band, .eq_ctl, .eq_cfg => eq.pointerDrag(v, L, p, x, y, mods),
             .area_split, .area_corner, .area_tear, .float_move => av.pointerDrag(v, x, y),
-            .pattern_drag => pattern_ui.pointerDrag(v, x, y),
+            .pattern_drag, .step_paint => pattern_ui.pointerDrag(v, p, x, y),
             .sess_clip => session_ui.pointerDrag(v, x, y),
             .clip_gain, .gain_point, .clip_list_drag => edit_ui.pointerDrag(v, L, p, x, y, mods),
             .mix_fader => editors.mixDrag(v, y, mods),
@@ -1735,7 +1746,7 @@ pub const View = struct {
         if (v.pal.open) return palette.scroll(v, dy);
         if (v.dialog == .share or v.dialog == .join) return; // the chat panel is not modal
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
-        if (piano.scrolled(v, L, x, y, dx, dy, mods)) return;
+        if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;
         // Q on an EQ band handle, value controls of the band panel
         switch (v.hitTest(x, y)) {
             .plugin_param => {

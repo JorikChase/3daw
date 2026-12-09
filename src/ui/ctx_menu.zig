@@ -94,6 +94,9 @@ pub const Act = union(enum) {
     pr_draw,
     pr_select,
     pr_fit,
+    /// D93: a quick action on the selected notes (or the clip).
+    note: piano.NoteAct,
+    pr_color,
     browser_fold: bool,
     look: u8,
     menu_style: Style,
@@ -132,6 +135,8 @@ pub const State = struct {
     open: bool = false,
     style: Style = .radial, // D89
     panel: Panel = .area,
+    /// D93: opened on a note — the quick note actions are the top level.
+    on_notes: bool = false,
     area: u16 = at.nil,
     x: f32 = 0,
     y: f32 = 0,
@@ -193,7 +198,7 @@ pub fn panelAt(v: *const View, target: vw.Target, x: f32, y: f32) ?struct { pane
         .arrangement, .lane => if (x < L.lanes.x) .headers else .arrangement,
         .transport_bar => .control_bar,
         .device_panel, .rack => .devices,
-        .piano_grid, .piano_area, .piano_vel_lane => .piano,
+        .piano_grid, .piano_area, .piano_vel_lane, .piano_note, .piano_note_r => .piano,
         .area_header, .area_body => |i| fromEditor(v, i),
         .overview => .overview,
         .session_slot => .session,
@@ -227,6 +232,16 @@ fn fromEditor(v: *const View, i: u16) Panel {
 /// empty part (the caller keeps its normal handling).
 pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
     const pa = panelAt(v, target, x, y) orelse return false;
+    // D93: on a note, that note joins (or is) the selection and the note actions open
+    const on_note: ?core.Id = switch (target) {
+        .piano_note, .piano_note_r => |id| id,
+        else => null,
+    };
+    if (on_note) |id| if (!v.pr.sel.contains(id)) {
+        v.pr.sel.clearRetainingCapacity();
+        v.pr.sel.put(v.gpa, id, {}) catch {};
+    };
+    v.ctx.on_notes = on_note != null;
     open(v, pa.panel, pa.area, x, y);
     v.ctx.pressed = pressed;
     return true;
@@ -234,7 +249,8 @@ pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
 
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
     const style = v.ctx.style;
-    v.ctx = .{ .open = true, .style = style, .panel = panel, .area = area, .x = x, .y = y };
+    const on_notes = v.ctx.on_notes and panel == .piano;
+    v.ctx = .{ .open = true, .style = style, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -267,6 +283,11 @@ fn build(v: *View) void {
             _ = add(s, top, "Find a device", .find_device, null);
         },
         .piano => {
+            // D93: right-click on notes = the radial of quick note actions (selection, else clip)
+            const notes = if (s.on_notes) top else add(s, top, "Note actions", .sub, null);
+            for (std.enums.values(piano.NoteAct)) |na| _ = add(s, notes, piano.noteActLabel(na), .{ .note = na }, null);
+            if (s.on_notes) return;
+            _ = add(s, top, v.pr.color_mode.label(), .pr_color, null);
             _ = add(s, top, "Draw tool", .pr_draw, v.pr.tool == .draw);
             _ = add(s, top, "Select tool", .pr_select, v.pr.tool == .select);
             _ = add(s, top, "Fit clip", .pr_fit, null);
@@ -418,6 +439,8 @@ fn run(v: *View, a: Act) void {
             palette.setScope(v, .devices);
         },
         .palette => palette.toggle(v),
+        .note => |na| piano.noteAction(v, p, na),
+        .pr_color => v.pr.color_mode = v.pr.color_mode.next(),
         .pr_draw => v.pr.tool = .draw,
         .pr_select => v.pr.tool = .select,
         .pr_fit => if (L.panel.w > 0 and v.bottom == .piano) zoom.prFitClip(v, piano.parts(L), p),

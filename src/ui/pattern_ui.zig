@@ -121,6 +121,84 @@ pub fn cellId(row: usize, step: usize) u32 {
 
 // ------------------------------------------------------------------ step sequencer
 
+/// D93 step-sequencer chips: pattern actions (the row ones act on the selected row), pages and
+/// row scrolling when cells would drop below 24 pt, and the pattern library (D94 hook).
+pub const StepAct = enum(u8) { rot_l, rot_r, row_l, row_r, fill2, fill4, fill8, clear_row, variation, patterns, page_prev, page_next, rows_up, rows_down };
+
+fn actLabel(a: StepAct, compact: bool) []const u8 {
+    return switch (a) {
+        .rot_l => if (compact) "«" else "« Rotate",
+        .rot_r => if (compact) "»" else "Rotate »",
+        .row_l => if (compact) "‹" else "‹ Row",
+        .row_r => if (compact) "›" else "Row ›",
+        .fill2 => "1/2",
+        .fill4 => "1/4",
+        .fill8 => "1/8",
+        .clear_row => if (compact) "Clr" else "Clear",
+        .variation => if (compact) "Var" else "Variation",
+        .patterns => if (compact) "Lib" else "Patterns",
+        .page_prev => "◀",
+        .page_next => "▶",
+        .rows_up => "▲",
+        .rows_down => "▼",
+    };
+}
+
+/// Minimum hit size of a cell, chip and row label (D93: at least 24 pt at any window size).
+pub const min_hit: f32 = 24;
+
+pub const StepLayout = struct {
+    bar: Rect,
+    grid: Rect,
+    label_w: f32,
+    sw: f32,
+    rh: f32,
+    /// Steps shown per page, the page's first step, rows shown, first row.
+    per_page: usize,
+    s0: usize,
+    rows: usize,
+    r0: usize,
+    compact: bool,
+    lib: ?Rect,
+};
+
+pub fn stepLayout(v: *const View, body: Rect, g: *const Grid, z: f32) StepLayout {
+    const compact = body.w < 560;
+    const bar_h: f32 = min_hit + 4;
+    const lib_w: f32 = if (v.pr.pat_lib) @min(220, body.w * 0.35) else 0;
+    const label_w: f32 = @round(@max(min_hit * 2, (if (compact) @as(f32, 52) else 72) * z));
+    const gw = body.w - label_w - 12 - lib_w;
+    const gh = body.h - bar_h - 6;
+    const sw = @max(min_hit, @min(@round(30 * z), @floor(gw / @as(f32, @floatFromInt(g.steps)))));
+    var per: usize = @intFromFloat(@max(1, @floor(gw / sw)));
+    per = @min(g.steps, per);
+    if (per < g.steps and per >= 4) per -= per % 4; // pages by whole beats
+    const rh = @max(min_hit, @min(@round(30 * z), @floor(gh / @as(f32, @floatFromInt(@max(g.n_rows, 1))))));
+    const rows: usize = @min(g.n_rows, @as(usize, @intFromFloat(@max(1, @floor(gh / rh)))));
+    const pages = (g.steps + per - 1) / per;
+    const page = @min(v.pr.step_page, @as(u8, @intCast(pages - 1)));
+    const r0 = @min(@as(usize, v.pr.step_row0), g.n_rows - rows);
+    return .{
+        .bar = .{ .x = body.x, .y = body.y, .w = body.w, .h = bar_h },
+        .grid = .{ .x = body.x + label_w + 6, .y = body.y + bar_h + 2, .w = @floor(gw), .h = gh },
+        .label_w = label_w,
+        .sw = sw,
+        .rh = rh,
+        .per_page = per,
+        .s0 = @as(usize, page) * per,
+        .rows = rows,
+        .r0 = r0,
+        .compact = compact,
+        .lib = if (lib_w > 0) .{ .x = body.x + body.w - lib_w, .y = body.y + bar_h + 2, .w = lib_w - 4, .h = gh } else null,
+    };
+}
+
+fn chipRect(x: *f32, y: f32, w: f32) Rect {
+    const r = Rect{ .x = x.*, .y = y + 2, .w = w, .h = min_hit };
+    x.* += w + 3;
+    return r;
+}
+
 pub fn drawStepSeq(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) void {
     const t = &v.tok;
     const id = currentClip(v, p);
@@ -134,36 +212,145 @@ pub fn drawStepSeq(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r
     const c = id orelse return;
     const g = grid(p, c) orelse return;
     const z = av.tree(v).nodes[i].zoom;
-    const label_w: f32 = @round(64 * z);
-    const rh: f32 = @round(@max(14, @min(26, (body.h - 12) / @as(f32, @floatFromInt(@max(g.n_rows, 1))))) * z);
-    const avail = body.w - label_w - 16;
-    const sw: f32 = @max(8, @min(@round(26 * z), @floor(avail / @as(f32, @floatFromInt(g.steps)))));
+    const SL = stepLayout(v, body, &g, z);
     const cl = piano.clipOf(p, c).?;
     const tcol = tk.fromRgb24(if (cl.clip.color != 0) cl.clip.color else cl.tr.color);
-    for (g.rows[0..g.n_rows], 0..) |key, row| {
-        const y = body.y + 6 + @as(f32, @floatFromInt(row)) * rh;
-        if (y + rh > body.y + body.h) break;
-        var nb: [8]u8 = undefined;
-        e.rect(.{ .x = body.x + 6, .y = y + 1, .w = label_w - 8, .h = rh - 2 }, t.surface_raised, t.radius_sm, body);
-        const pn = padName(cl.tr, key);
-        e.text(.micro, pn orelse piano.keyName(key, &nb), body.x + 12, y + rh / 2 + 3.5, t.text_secondary, .{ .x = body.x, .y = y, .w = label_w - 4, .h = rh });
-        for (0..g.steps) |s| {
-            const x = body.x + label_w + @as(f32, @floatFromInt(s)) * sw;
-            const cr = Rect{ .x = x + 1, .y = y + 1, .w = sw - 2, .h = rh - 2 };
-            const on = noteAt(p, c, key, s) != null;
-            // groups of four steps alternate (R19 §3.5 step.odd / step.even)
-            const base = if ((s / 4) % 2 == 0) t.surface_raised else tk.mix(t.surface_raised, t.surface_panel, 0.5);
-            e.rect(cr, if (on) tcol else base, t.radius_sm, body);
-            if (on) e.rect(.{ .x = cr.x + 2, .y = cr.y + 2, .w = cr.w - 4, .h = 2 }, tk.withAlpha(tk.rgba(255, 255, 255, 255), 90), 1, cr);
-            v.node(.{ .step_cell = cellId(row, s) }, cr, body);
+    const nb_ = @import("note_btn.zig");
+    // chips: pattern actions, then pages / row scrolling when needed
+    {
+        var x = SL.bar.x + 4;
+        const pages = (g.steps + SL.per_page - 1) / SL.per_page;
+        for (std.enums.values(StepAct)) |a| {
+            switch (a) {
+                .page_prev, .page_next => if (pages <= 1) continue,
+                .rows_up, .rows_down => if (SL.rows >= g.n_rows) continue,
+                else => {},
+            }
+            const lab = actLabel(a, SL.compact);
+            const w = @max(min_hit, e.measure(.micro, lab) + 12);
+            if (x + w > SL.bar.x + SL.bar.w - 2) break;
+            const cr = chipRect(&x, SL.bar.y, w);
+            const on = (a == .patterns and v.pr.pat_lib);
+            const hov = v.hover == .step_act and v.hover.step_act == @intFromEnum(a);
+            const row_act = switch (a) {
+                .row_l, .row_r, .fill2, .fill4, .fill8, .clear_row => true,
+                else => false,
+            };
+            const dim = row_act and v.pr.step_row == null;
+            e.rect(cr, if (on) t.accent else if (hov) t.surface_hover else t.surface_raised, @min(6, cr.h / 3), body);
+            e.text(.micro, lab, cr.x + (cr.w - e.measure(.micro, lab)) / 2, cr.y + cr.h / 2 + 3.5, if (dim) t.text_dim else if (on) t.text_on_accent else t.text_primary, cr);
+            v.node(.{ .step_act = @intFromEnum(a) }, cr, body);
+        }
+        if (pages > 1) {
+            var pb: [16]u8 = undefined;
+            const s = std.fmt.bufPrint(&pb, "{d}/{d}", .{ SL.s0 / SL.per_page + 1, pages }) catch "";
+            if (x + 30 < SL.bar.x + SL.bar.w) e.text(.micro, s, x + 4, SL.bar.y + SL.bar.h / 2 + 3.5, t.text_secondary, body);
         }
     }
-    // playhead step
     const rel = v.status.playhead - cl.clip.start;
-    if (v.status.playing and rel >= 0 and rel < cl.clip.length) {
-        const s: usize = @intCast(@divTrunc(rel, step_ticks));
-        if (s < g.steps) e.rect(.{ .x = body.x + label_w + @as(f32, @floatFromInt(s)) * sw, .y = body.y + 2, .w = sw, .h = 2 }, t.accent, 0, body);
+    const play_step: ?usize = if (v.status.playing and rel >= 0 and rel < cl.clip.length) @intCast(@divTrunc(rel, step_ticks)) else null;
+    for (g.rows[SL.r0..][0..SL.rows], SL.r0..) |key, row| {
+        const y = SL.grid.y + @as(f32, @floatFromInt(row - SL.r0)) * SL.rh;
+        var nb: [8]u8 = undefined;
+        const lr = Rect{ .x = body.x + 6, .y = y + 1, .w = SL.label_w - 4, .h = SL.rh - 2 };
+        const rsel = v.pr.step_row != null and v.pr.step_row.? == key;
+        e.rect(lr, if (rsel) tk.mix(t.surface_raised, t.accent, 0.35) else t.surface_raised, @min(6, lr.h / 3), body);
+        const pn = padName(cl.tr, key);
+        e.text(.micro, pn orelse piano.keyName(key, &nb), lr.x + 6, y + SL.rh / 2 + 3.5, if (rsel) t.text_primary else t.text_secondary, lr);
+        v.node(.{ .step_row = @intCast(row) }, lr, body);
+        for (SL.s0..@min(g.steps, SL.s0 + SL.per_page)) |s| {
+            const x = SL.grid.x + @as(f32, @floatFromInt(s - SL.s0)) * SL.sw;
+            const cr = Rect{ .x = x + 1.5, .y = y + 1.5, .w = SL.sw - 3, .h = SL.rh - 3 };
+            const nid = noteAt(p, c, key, s);
+            const vel: f32 = if (nid) |n| (if (M.findNote(p, n)) |l| p.tracks.items[l.track].notes.items[l.index].velocity else 0.8) else 0.8;
+            const cid = cellId(row, s);
+            const beat_shade = (s / 4) % 2 == 1;
+            nb_.draw_(e, cr, .{
+                .color = if (beat_shade and nid == null) tk.mix(nb_.colorOf(v.pr.color_mode, key, vel, tcol), 0xff000000, 0.25) else nb_.colorOf(v.pr.color_mode, key, vel, tcol),
+                .velocity = vel,
+                .on = nid != null,
+                .hover = v.hover == .step_cell and v.hover.step_cell == cid,
+                .pressed = v.pressed == .step_cell and v.pressed.step_cell == cid,
+                .lit = if (play_step) |ps| (if (ps == s and nid != null) @as(f32, 1) else 0) else 0,
+                .focus = t.focus_ring,
+                .fill = false,
+            }, body);
+            v.node(.{ .step_cell = cid }, cr, body);
+        }
     }
+    // playhead step marker
+    if (play_step) |ps| if (ps >= SL.s0 and ps < SL.s0 + SL.per_page) {
+        e.rect(.{ .x = SL.grid.x + @as(f32, @floatFromInt(ps - SL.s0)) * SL.sw, .y = SL.grid.y - 3, .w = SL.sw, .h = 2 }, t.accent, 0, body);
+    };
+    // D94 hook: the genre pattern library list (filled by claude/pattern-library from
+    // design/patterns/*.zon; empty until then)
+    if (SL.lib) |lr| {
+        e.rect(lr, t.surface_inset, t.radius_sm, body);
+        e.text(.micro, "Pattern library", lr.x + 8, lr.y + 14, t.text_secondary, lr);
+        const lib = library();
+        if (lib.len == 0) {
+            e.text(.micro, "Genre patterns (D94) appear here", lr.x + 8, lr.y + 32, t.text_dim, lr);
+        } else for (lib, 0..) |pr, k| {
+            const ir = Rect{ .x = lr.x + 4, .y = lr.y + 22 + @as(f32, @floatFromInt(k)) * (min_hit + 2), .w = lr.w - 8, .h = min_hit };
+            if (ir.y + ir.h > lr.y + lr.h) break;
+            e.rect(ir, if (v.hover == .pattern_preset and v.hover.pattern_preset == k) t.surface_hover else t.surface_raised, t.radius_sm, lr);
+            e.text(.micro, pr.name, ir.x + 6, ir.y + ir.h / 2 + 3.5, t.text_primary, ir);
+            v.node(.{ .pattern_preset = @intCast(k) }, ir, lr);
+        }
+    }
+}
+
+/// D94 hook: one entry of the genre pattern library (claude/pattern-library fills this from
+/// `design/patterns/*.zon`: name, genre, steps per row by drum role).
+pub const LibEntry = struct { name: []const u8, genre: []const u8 = "" };
+
+/// The pattern library list shown by the "Patterns" toggle. Empty until D94 lands; the library
+/// thread replaces this with its loader (and `applyPreset`).
+pub fn library() []const LibEntry {
+    return &.{};
+}
+
+/// D94 hook: apply library preset `k` to clip `c` (no-op until the library exists).
+pub fn applyPreset(v: *View, p: *const core.Project, c: Id, k: usize) void {
+    _ = v;
+    _ = p;
+    _ = c;
+    _ = k;
+}
+
+/// Run a step action on the current clip (one command each).
+pub fn stepAction(v: *View, p: *const core.Project, a: StepAct) void {
+    const c = currentClip(v, p) orelse return;
+    const g = grid(p, c) orelse return;
+    switch (a) {
+        .patterns => v.pr.pat_lib = !v.pr.pat_lib,
+        .page_prev => v.pr.step_page -|= 1,
+        .page_next => v.pr.step_page +|= 1,
+        .rows_up => v.pr.step_row0 -|= 1,
+        .rows_down => v.pr.step_row0 = @min(v.pr.step_row0 +| 1, @as(u8, @intCast(g.n_rows -| 1))),
+        .rot_l, .rot_r => v.edit(.{ .pattern_edit = .{ .clip = c, .op = .rotate, .step = step_ticks, .steps = if (a == .rot_l) -1 else 1 } }, 0),
+        .variation => {
+            v.drag_serial +%= 1;
+            v.edit(.{ .pattern_edit = .{ .clip = c, .op = .variation, .step = step_ticks, .amount = 0.35, .seed = (@as(u64, v.drag_serial) << 16) ^ c } }, 0);
+        },
+        .row_l, .row_r, .fill2, .fill4, .fill8, .clear_row => {
+            const key = v.pr.step_row orelse return;
+            v.edit(.{ .pattern_edit = switch (a) {
+                .row_l => .{ .clip = c, .op = .shift_row, .step = step_ticks, .key = key, .steps = -1 },
+                .row_r => .{ .clip = c, .op = .shift_row, .step = step_ticks, .key = key, .steps = 1 },
+                .fill2 => .{ .clip = c, .op = .fill_row, .step = step_ticks, .key = key, .every = 2 },
+                .fill4 => .{ .clip = c, .op = .fill_row, .step = step_ticks, .key = key, .every = 4 },
+                .fill8 => .{ .clip = c, .op = .fill_row, .step = step_ticks, .key = key, .every = 8 },
+                else => .{ .clip = c, .op = .clear_row, .step = step_ticks, .key = key },
+            } }, 0);
+        },
+    }
+}
+
+/// Set one cell on or off (no-op if it already is).
+fn setCell(v: *View, p: *const core.Project, c: Id, key: u8, s: usize, on: bool) void {
+    if ((noteAt(p, c, key, s) != null) == on) return;
+    toggle(v, p, c, key, s);
 }
 
 // ------------------------------------------------------------------ pattern list
@@ -231,8 +418,24 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
             const row: usize = cid >> 8;
             const s: usize = cid & 0xff;
             if (row >= g.n_rows or s >= g.steps) return;
+            const on = noteAt(p, c, g.rows[row], s) == null;
             toggle(v, p, c, g.rows[row], s);
+            v.pr.step_row = g.rows[row];
+            // D93: keep dragging to paint the same state along the row (and across rows)
+            v.drag = .{ .step_paint = .{ .on = on, .last = cid } };
+            // sound preview of the hit (pad / key on the clip's track)
+            if (on) if (piano.clipOf(p, c)) |cl| {
+                v.req(.{ .audition = .{ .track = cl.tr.id, .key = g.rows[row], .velocity = 0.8, .on = true } });
+                v.req(.{ .audition = .{ .track = cl.tr.id, .key = g.rows[row], .on = false } });
+            };
         },
+        .step_act => |a| stepAction(v, p, @enumFromInt(a)),
+        .step_row => |row| {
+            const c = currentClip(v, p) orelse return;
+            const g = grid(p, c) orelse return;
+            if (row < g.n_rows) v.pr.step_row = g.rows[row];
+        },
+        .pattern_preset => |k| if (currentClip(v, p)) |c| applyPreset(v, p, c, k),
         .pattern_row => |k| {
             var buf: [256]Pattern = undefined;
             const list = patterns(p, &buf);
@@ -251,8 +454,19 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
     }
 }
 
-pub fn pointerDrag(v: *View, x: f32, y: f32) void {
+pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, y: f32) void {
     switch (v.drag) {
+        .step_paint => |*d| switch (v.hitTest(x, y)) {
+            .step_cell => |cid| if (cid != d.last) {
+                d.last = cid;
+                const c = currentClip(v, p) orelse return;
+                const g = grid(p, c) orelse return;
+                const row: usize = cid >> 8;
+                const s: usize = cid & 0xff;
+                if (row < g.n_rows and s < g.steps) setCell(v, p, c, g.rows[row], s, d.on);
+            },
+            else => {},
+        },
         .pattern_drag => |*d| if (@abs(x - d.x0) + @abs(y - d.y0) > 4) {
             d.dragging = true;
         },
@@ -290,6 +504,14 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             const g = if (c) |cc| grid(p, cc) else null;
             try put(w, first, filter, .{ .id = "step_seq", .parent = area_id, .role = "grid", .name = "Step sequencer", .rect = body, .visible = body.w > 0 and body.h > 0, .value = try F(&vb, "{{\"clip\":{d},\"rows\":{d},\"steps\":{d}}}", .{ c orelse 0, if (g) |gg| gg.n_rows else 0, if (g) |gg| gg.steps else 0 }) });
             const gg = g orelse return;
+            for (std.enums.values(StepAct)) |sa| {
+                const n = v.findNode(.{ .step_act = @intFromEnum(sa) }) orelse continue;
+                try put(w, first, filter, .{ .id = try F(&idb, "step_seq.act.{s}", .{@tagName(sa)}), .parent = "step_seq", .role = "button", .name = actLabel(sa, false), .rect = n.rect, .visible = true, .actions = "[\"click\"]" });
+            }
+            for (gg.rows[0..gg.n_rows], 0..) |row_key, row| if (v.findNode(.{ .step_row = @intCast(row) })) |n| {
+                var rb: [8]u8 = undefined;
+                try put(w, first, filter, .{ .id = try F(&idb, "step_seq.row.{d}", .{row_key}), .parent = "step_seq", .role = "button", .name = (if (piano.clipOf(p, gg.clip)) |ccl| padName(ccl.tr, row_key) else null) orelse piano.keyName(row_key, &rb), .rect = n.rect, .visible = true, .extra = if (v.pr.step_row != null and v.pr.step_row.? == row_key) ",\"selected\":true" else "", .actions = "[\"click\"]" });
+            };
             for (gg.rows[0..gg.n_rows], 0..) |key, row| for (0..gg.steps) |s| {
                 const n = v.findNode(.{ .step_cell = cellId(row, s) }) orelse continue;
                 var nb: [8]u8 = undefined;
