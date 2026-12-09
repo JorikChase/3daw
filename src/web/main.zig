@@ -906,9 +906,6 @@ export fn web_glass_lut_ptr() [*]const f32 {
 export fn web_glass_lut_len() usize {
     return ui.glass_lut.data.len; // vec4f entries
 }
-export fn web_glass_sigma_small_pt() f32 {
-    return ui.glass_lut.backdrop_sigma_small_pt;
-}
 export fn web_glass_sigma_pt() f32 {
     return ui.glass_lut.backdrop_sigma_pt;
 }

@@ -18,7 +18,6 @@ struct Uniforms { viewport: vec2f, ramp_rows: vec2f, plot_xf: vec4f }; // plot_x
 @group(0) @binding(7) var bdrop: texture_2d<f32>;
 @group(0) @binding(8) var bdropBlur: texture_2d<f32>;
 @group(0) @binding(9) var<storage, read> glut: array<vec4f>;
-@group(0) @binding(10) var bdropSmall: texture_2d<f32>; // blurred at the clear glass's σ (half res)
 
 struct VIn {
   @builtin(vertex_index) vi: u32,
@@ -513,24 +512,41 @@ fn glutAt(prof: u32, row: u32, depth: f32) -> vec4f {
 }
 fn glutHdr(prof: u32, k: u32) -> vec4f { return glut[(prof * GLUT_ROWS + 2u) * GLUT_N + k]; }
 
-// Backdrop blur levels in points (glass_lut.zig backdrop_sigma_small_pt / backdrop_sigma_pt).
-const GLASS_SIGMA_SMALL_PT: f32 = 1.2;
+// The half-resolution backdrop blur, in points (glass_lut.zig backdrop_sigma_pt).
 const GLASS_SIGMA_LARGE_PT: f32 = 4.8;
 
-// The backdrop at frame px `p`, blurred by about σ px: sharp scene, small-σ and large-σ
-// half-resolution blurs, blended between the two nearest levels (σ² interpolation).
-fn backdropAt(p: vec2f, sigma: f32, ppt: f32) -> vec3f {
+// Full-resolution Gaussian of the sharp backdrop: 3×3 taps with [1 2 1]/4 weights at spacing
+// σ·√2 (that kernel's variance is σ²), each tap bilinear. Exact for the clear glass's small frost.
+fn sharpGauss(p: vec2f, sigma: f32, sz: vec2f) -> vec3f {
+  let h = sigma * 1.41421356;
+  var acc = vec3f(0.0);
+  for (var j = -1; j <= 1; j++) {
+    for (var i = -1; i <= 1; i++) {
+      let w = select(0.5, 0.25, i != 0) * select(0.5, 0.25, j != 0);
+      let q = clamp(p + vec2f(f32(i), f32(j)) * h, vec2f(0.5), sz - vec2f(0.5)) / sz;
+      acc += textureSampleLevel(bdrop, samp, q, 0.0).rgb * w;
+    }
+  }
+  return acc;
+}
+
+// The backdrop at frame px `p`, blurred by about σ px: an in-shader Gaussian of the sharp scene up
+// to half the large level, then blended (σ² interpolation) into the half-resolution large blur.
+// `tail`: share of the wide (large-σ) blur mixed into a narrow core — the measured clear frost is a
+// narrow Gaussian with a wide skirt, not one Gaussian (R22 §Frost).
+fn backdropAt(p: vec2f, sigma: f32, ppt: f32, tail: f32) -> vec3f {
   let sz = vec2f(textureDimensions(bdrop));
   let uv = clamp(p, vec2f(0.5), sz - vec2f(0.5)) / sz;
-  let ss = GLASS_SIGMA_SMALL_PT * ppt;
   let sl = GLASS_SIGMA_LARGE_PT * ppt;
-  let small = textureSampleLevel(bdropSmall, samp, uv, 0.0).rgb;
-  if (sigma <= ss) {
-    let sharp = textureSampleLevel(bdrop, samp, uv, 0.0).rgb;
-    return mix(sharp, small, clamp(sigma * sigma / max(ss * ss, 1e-3), 0.0, 1.0));
+  let sm = 0.5 * sl;
+  if (tail > 0.0) {
+    let core = select(sharpGauss(p, sigma, sz), textureSampleLevel(bdrop, samp, uv, 0.0).rgb, sigma < 0.3);
+    return mix(core, textureSampleLevel(bdropBlur, samp, uv, 0.0).rgb, tail);
   }
+  if (sigma < 0.3) { return textureSampleLevel(bdrop, samp, uv, 0.0).rgb; }
+  if (sigma <= sm) { return sharpGauss(p, sigma, sz); }
   let large = textureSampleLevel(bdropBlur, samp, uv, 0.0).rgb;
-  return mix(small, large, clamp((sigma * sigma - ss * ss) / max(sl * sl - ss * ss, 1e-3), 0.0, 1.0));
+  return mix(sharpGauss(p, sm, sz), large, clamp((sigma * sigma - sm * sm) / max(sl * sl - sm * sm, 1e-3), 0.0, 1.0));
 }
 
 // The glass's measured colour response: a 5×5×5 cube (sRGB-encoded in → out), trilinear.
@@ -593,9 +609,15 @@ fn glassFrag(in: VOut) -> vec4f {
   let fp = in.pos.xy;
   let s = ppt * k;
   let sig = r0.w * ppt;
-  var col = vec3f(backdropAt(fp + nrm * r0.x * s, sig, ppt).r,
-                  backdropAt(fp + nrm * r0.y * s, sig, ppt).g,
-                  backdropAt(fp + nrm * r0.z * s, sig, ppt).b);
+  let tail = glutHdr(prof, 1u).y;
+  var col: vec3f;
+  if (r0.x == r0.y && r0.y == r0.z) {
+    col = backdropAt(fp + nrm * r0.y * s, sig, ppt, tail); // no dispersion: one lookup
+  } else {
+    col = vec3f(backdropAt(fp + nrm * r0.x * s, sig, ppt, tail).r,
+                backdropAt(fp + nrm * r0.y * s, sig, ppt, tail).g,
+                backdropAt(fp + nrm * r0.z * s, sig, ppt, tail).b);
+  }
   _ = blur_px;
   col = glassCube(prof, col);
   col = mix(col, r1.xyz, r1.w);

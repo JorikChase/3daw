@@ -129,19 +129,16 @@ pub const Gpu = struct {
         half_a_view: c.WGPUTextureView = null,
         half_b: c.WGPUTexture = null,
         half_b_view: c.WGPUTextureView = null,
-        half_c: c.WGPUTexture = null,
-        half_c_view: c.WGPUTextureView = null,
-        /// H/V uniforms for the large blur (→ half_b) and the small one (→ half_c)
-        blur_ubo: [4]c.WGPUBuffer = .{ null, null, null, null },
-        blur_groups: [4]c.WGPUBindGroup = .{ null, null, null, null },
+        /// H/V uniforms of the blur (scene → half_a → half_b)
+        blur_ubo: [2]c.WGPUBuffer = .{ null, null },
+        blur_groups: [2]c.WGPUBindGroup = .{ null, null },
         blit_group: c.WGPUBindGroup = null,
         group: c.WGPUBindGroup = null, // ui bind group with the real backdrop views
         /// Test / evaluation hook: the scene texture holds an uploaded image instead of the
         /// instances before the first glass (tools/r22, docs/research/R22-liquid-glass.md).
         fixed_backdrop: bool = false,
-        /// Blur tap spread (destination texels at half resolution): large and small level.
+        /// Blur tap spread (destination texels at half resolution).
         spread: f32 = 1.0,
-        spread_small: f32 = 0.5,
     };
 
     fn pumpWait(g: *Gpu) void {
@@ -255,7 +252,7 @@ pub const Gpu = struct {
         smp.maxAnisotropy = 1;
         g.sampler = c.wgpuDeviceCreateSampler(g.device, &smp);
 
-        var ents = std.mem.zeroes([11]c.WGPUBindGroupLayoutEntry);
+        var ents = std.mem.zeroes([10]c.WGPUBindGroupLayoutEntry);
         ents[0].binding = 0;
         ents[0].visibility = c.WGPUShaderStage_Vertex | c.WGPUShaderStage_Fragment;
         ents[0].buffer.type = c.WGPUBufferBindingType_Uniform;
@@ -279,8 +276,8 @@ pub const Gpu = struct {
         ents[6].binding = 6;
         ents[6].visibility = c.WGPUShaderStage_Fragment;
         ents[6].buffer.type = c.WGPUBufferBindingType_ReadOnlyStorage;
-        // R22 glass: 7 backdrop, 8 blurred (large σ, half res), 9 glass LUT, 10 blurred (small σ)
-        for ([_]usize{ 7, 8, 10 }) |k| {
+        // R22 glass: 7 backdrop, 8 backdrop blurred (half res), 9 glass LUT
+        for ([_]usize{ 7, 8 }) |k| {
             ents[k].binding = @intCast(k);
             ents[k].visibility = c.WGPUShaderStage_Fragment;
             ents[k].texture.sampleType = c.WGPUTextureSampleType_Float;
@@ -290,7 +287,7 @@ pub const Gpu = struct {
         ents[9].visibility = c.WGPUShaderStage_Fragment;
         ents[9].buffer.type = c.WGPUBufferBindingType_ReadOnlyStorage;
         var bgld = std.mem.zeroes(c.WGPUBindGroupLayoutDescriptor);
-        bgld.entryCount = 11;
+        bgld.entryCount = 10;
         bgld.entries = &ents;
         g.bgl = c.wgpuDeviceCreateBindGroupLayout(g.device, &bgld);
         g.plot_buf = g.storage(1 << 16);
@@ -406,16 +403,16 @@ pub const Gpu = struct {
     }
 
     fn rebind(g: *Gpu) void {
-        g.bind_group = g.uiGroup(g.glass.dummy_view, g.glass.dummy_view, g.glass.dummy_view);
-        if (g.glass.scene_view != null) g.glass.group = g.uiGroup(g.glass.scene_view, g.glass.half_b_view, g.glass.half_c_view);
+        g.bind_group = g.uiGroup(g.glass.dummy_view, g.glass.dummy_view);
+        if (g.glass.scene_view != null) g.glass.group = g.uiGroup(g.glass.scene_view, g.glass.half_b_view);
     }
 
     fn lastInstances(g: *const Gpu) []const Instance {
         return g.encoding;
     }
 
-    fn uiGroup(g: *Gpu, backdrop: c.WGPUTextureView, blurred: c.WGPUTextureView, blurred_small: c.WGPUTextureView) c.WGPUBindGroup {
-        var bge = std.mem.zeroes([11]c.WGPUBindGroupEntry);
+    fn uiGroup(g: *Gpu, backdrop: c.WGPUTextureView, blurred: c.WGPUTextureView) c.WGPUBindGroup {
+        var bge = std.mem.zeroes([10]c.WGPUBindGroupEntry);
         for (&bge, 0..) |*e, i| e.binding = @intCast(i);
         bge[0].buffer = g.ubo;
         bge[0].size = 32;
@@ -432,10 +429,9 @@ pub const Gpu = struct {
         bge[8].textureView = blurred;
         bge[9].buffer = g.glass.lut_buf;
         bge[9].size = g.glass.lut_cap * 16;
-        bge[10].textureView = blurred_small;
         var bgd = std.mem.zeroes(c.WGPUBindGroupDescriptor);
         bgd.layout = g.bgl;
-        bgd.entryCount = 11;
+        bgd.entryCount = 10;
         bgd.entries = &bge;
         return c.wgpuDeviceCreateBindGroup(g.device, &bgd);
     }
@@ -619,8 +615,8 @@ pub const Gpu = struct {
         const gl = &g.glass;
         if (gl.w == w and gl.h == h and gl.scene != null) return;
         if (gl.scene != null) {
-            for ([_]c.WGPUTextureView{ gl.scene_view, gl.half_a_view, gl.half_b_view, gl.half_c_view }) |v| c.wgpuTextureViewRelease(v);
-            for ([_]c.WGPUTexture{ gl.scene, gl.half_a, gl.half_b, gl.half_c }) |t| c.wgpuTextureRelease(t);
+            for ([_]c.WGPUTextureView{ gl.scene_view, gl.half_a_view, gl.half_b_view }) |v| c.wgpuTextureViewRelease(v);
+            for ([_]c.WGPUTexture{ gl.scene, gl.half_a, gl.half_b }) |t| c.wgpuTextureRelease(t);
             for (gl.blur_groups) |b| c.wgpuBindGroupRelease(b);
             c.wgpuBindGroupRelease(gl.blit_group);
             if (gl.group != null) c.wgpuBindGroupRelease(gl.group);
@@ -628,7 +624,6 @@ pub const Gpu = struct {
         const s = g.glassTexture(w, h, true);
         const a = g.glassTexture((w + 1) / 2, (h + 1) / 2, false);
         const b = g.glassTexture((w + 1) / 2, (h + 1) / 2, false);
-        const cc = g.glassTexture((w + 1) / 2, (h + 1) / 2, false);
         gl.* = .{
             .blit_pipe = gl.blit_pipe,
             .blur_pipe = gl.blur_pipe,
@@ -640,7 +635,6 @@ pub const Gpu = struct {
             .blur_ubo = gl.blur_ubo,
             .fixed_backdrop = gl.fixed_backdrop,
             .spread = gl.spread,
-            .spread_small = gl.spread_small,
             .w = w,
             .h = h,
             .scene = s.tex,
@@ -649,12 +643,10 @@ pub const Gpu = struct {
             .half_a_view = a.view,
             .half_b = b.tex,
             .half_b_view = b.view,
-            .half_c = cc.tex,
-            .half_c_view = cc.view,
         };
-        gl.blur_groups = .{ g.passGroup(gl.scene_view, gl.blur_ubo[0]), g.passGroup(gl.half_a_view, gl.blur_ubo[1]), g.passGroup(gl.scene_view, gl.blur_ubo[2]), g.passGroup(gl.half_a_view, gl.blur_ubo[3]) };
+        gl.blur_groups = .{ g.passGroup(gl.scene_view, gl.blur_ubo[0]), g.passGroup(gl.half_a_view, gl.blur_ubo[1]) };
         gl.blit_group = g.passGroup(gl.scene_view, gl.blur_ubo[0]);
-        gl.group = g.uiGroup(gl.scene_view, gl.half_b_view, gl.half_c_view);
+        gl.group = g.uiGroup(gl.scene_view, gl.half_b_view);
     }
 
     /// Scissor rect in px (x0, y0, x1, y1), clamped to a w×h target.
@@ -857,19 +849,15 @@ pub const Gpu = struct {
         }
         const hw: f32 = @floatFromInt(hwu);
         const hh: f32 = @floatFromInt(hhu);
-        const us = [4][8]f32{
+        const us = [2][8]f32{
             .{ 1, 0, hw, hh, gl.spread, 0, 0, 0 },
             .{ 0, 1, hw, hh, gl.spread, 0, 0, 0 },
-            .{ 1, 0, hw, hh, gl.spread_small, 0, 0, 0 },
-            .{ 0, 1, hw, hh, gl.spread_small, 0, 0, 0 },
         };
         for (gl.blur_ubo, 0..) |b, k| c.wgpuQueueWriteBuffer(g.queue, b, 0, &us[k], 32);
-        // large σ: scene → A → B, then small σ: scene → A → C (A reused; passes run in order)
+        // scene → A (horizontal, half res) → B (vertical), inside the glass regions
         const hv = [2]u32{ hwu, hhu };
         regionPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[0], scene_regs, hv);
         regionPass(enc, gl.half_b_view, gl.blur_pipe, gl.blur_groups[1], regs, hv);
-        regionPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[2], scene_regs, hv);
-        regionPass(enc, gl.half_c_view, gl.blur_pipe, gl.blur_groups[3], regs, hv);
         g.uiPass(enc, view, true, clear, gl.group, gi, n - gi);
         const cmd = c.wgpuCommandEncoderFinish(enc, null);
         c.wgpuCommandEncoderRelease(enc);
@@ -903,7 +891,6 @@ pub const Gpu = struct {
     /// Sizes the backdrop blur for `px_per_pt` (the frost of the frostiest glass profile).
     pub fn setGlassScale(g: *Gpu, px_per_pt: f32) void {
         g.glass.spread = glass_lut.backdrop_sigma_pt * px_per_pt / 2.83;
-        g.glass.spread_small = glass_lut.backdrop_sigma_small_pt * px_per_pt / 2.83;
     }
 
     /// Replaces the glass LUT (profiles measured by R22; `glass.zig` builds them).

@@ -17,6 +17,20 @@ N, STEP, ROWS = 128, 0.25, 3
 d = sys.argv[1]
 out = sys.argv[2]
 
+def smooth_profile(t, keep=4, win=2):
+    """One displacement for all channels (the large-shape glass shows no dispersion: R, G, B agree
+    within the ±0.5 pt measurement noise, which the ~5:1 compression near the edge would turn into
+    smear) and a moving average over ±win bins past the outer `keep` bins."""
+    g = [(v[0] + v[1] + v[2]) / 3 for v in t]
+    out = []
+    for i, v in enumerate(t):
+        if i < keep: m = g[i]
+        else:
+            lo, hi = max(0, i - win), min(len(g), i + win + 1)
+            m = sum(g[lo:hi]) / (hi - lo)
+        out.append((m, m, m, v[3]))
+    return out
+
 def profile(name, sigma_const=None):
     rows = {round(float(r['depth_pt']), 3): r for r in csv.DictReader(open(f"{d}/P_{name}.csv"))}
     # the plateau's frost: median σ between 15 and 40 pt deep (the band and its edge excluded)
@@ -82,12 +96,12 @@ def table(row0, row1, hdr, cub):
     assert len(r2) == N
     return row0 + row1 + r2
 
-clear = profile("cap", sigma_const=1.2)
-regular = profile("capRegular", sigma_const=float(__import__("os").environ.get("R22_REG_SIGMA", "4.8")))
+clear = smooth_profile(profile("cap", sigma_const=0.9))
+regular = smooth_profile(profile("capRegular", sigma_const=float(__import__("os").environ.get("R22_REG_SIGMA", "4.8"))))
 rim_c = rim("flats_cap_f.csv")
 rim_r = rim("flats_reg_f.csv")
 tables = [
-    ("clear", table(clear, rim_c, [(0, 0, 0, 0), (1.5, 0, 0, 0)], cube("cubeflat_light_capClear.csv"))),
+    ("clear", table(clear, rim_c, [(0, 0, 0, 0), (0.9, float(__import__("os").environ.get("R22_TAIL", "0.15")), 0, 0)], cube("cubeflat_light_capClear.csv"))),
     ("regular_light", table(regular, rim_r, [(0, 0.031, 11.0, 0), (4.8, 0, 0, 0)], cube("cubeflat_light_capRegular.csv"))),
     ("regular_dark", table(regular, rim_r, [(0, 0.031, 11.0, 0), (4.8, 0, 0, 0)], cube("cubeflat_dark_capRegular.csv"))),
     # provisional (R22 §Open): the slider bubble / toggle knob were not phase-measured; the clear

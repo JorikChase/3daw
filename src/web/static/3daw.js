@@ -231,7 +231,6 @@ class Gpu {
       { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       st(9),
-      { binding: 10, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ] });
     this.initGlass();
     const code = str(ex.web_wgsl_ptr(), ex.web_wgsl_len());
@@ -268,26 +267,25 @@ class Gpu {
       fragment: { module, entryPoint: entry, targets: [{ format: this.format }] }, primitive: { topology: 'triangle-list' } });
     this.blitPipe = pipe('blit');
     this.blurPipe = pipe('blur');
-    this.blurUbo = [0, 1, 2, 3].map(() => d.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
+    this.blurUbo = [0, 1].map(() => d.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
     this.glassW = 0; this.glassH = 0;
   }
   /** Scene + half-res blur targets for a w×h frame (and the bind groups that use them). */
   glassTargets(w, h) {
     if (this.glassW === w && this.glassH === h && this.scene) return;
     const d = this.device;
-    for (const t of [this.scene, this.halfA, this.halfB, this.halfC]) if (t) t.destroy();
+    for (const t of [this.scene, this.halfA, this.halfB]) if (t) t.destroy();
     const tex = (tw, th) => d.createTexture({ size: [Math.max(1, tw), Math.max(1, th)], format: this.format,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     this.scene = d.createTexture({ size: [Math.max(1, w), Math.max(1, h)], format: this.format,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }); this.halfA = tex((w + 1) >> 1, (h + 1) >> 1); this.halfB = tex((w + 1) >> 1, (h + 1) >> 1);
-    this.halfC = tex((w + 1) >> 1, (h + 1) >> 1);
     const pg = (src, ubo) => d.createBindGroup({ layout: this.passBgl, entries: [
       { binding: 0, resource: src.createView() }, { binding: 1, resource: this.sampler }, { binding: 2, resource: { buffer: ubo } }] });
-    this.blurGroups = [pg(this.scene, this.blurUbo[0]), pg(this.halfA, this.blurUbo[1]), pg(this.scene, this.blurUbo[2]), pg(this.halfA, this.blurUbo[3])];
+    this.blurGroups = [pg(this.scene, this.blurUbo[0]), pg(this.halfA, this.blurUbo[1])];
     this.glassW = w; this.glassH = h;
     this.glassBind = null; // rebuilt with the new views
   }
-  uiGroup(backdrop, blurred, small) {
+  uiGroup(backdrop, blurred) {
     return this.device.createBindGroup({ layout: this.bgl, entries: [
       { binding: 0, resource: { buffer: this.ubo } },
       { binding: 1, resource: this.atlas.createView() },
@@ -299,7 +297,6 @@ class Gpu {
       { binding: 7, resource: backdrop.createView() },
       { binding: 8, resource: blurred.createView() },
       { binding: 9, resource: { buffer: this.glassLut } },
-      { binding: 10, resource: (small || blurred).createView() },
     ] });
   }
   uploadRamps() {
@@ -333,7 +330,7 @@ class Gpu {
     }
     d.queue.submit([enc.finish()]);
     if (changed) {
-      this.bind = this.uiGroup(this.glassDummy, this.glassDummy, this.glassDummy);
+      this.bind = this.uiGroup(this.glassDummy, this.glassDummy);
       this.glassBind = null;
     }
   }
@@ -389,7 +386,7 @@ class Gpu {
       uiPass(view, false, this.bind, 0, n, null);
     } else {
       this.glassTargets(w, h);
-      if (!this.glassBind) this.glassBind = this.uiGroup(this.scene, this.halfB, this.halfC);
+      if (!this.glassBind) this.glassBind = this.uiGroup(this.scene, this.halfB);
       const inst = new Float32Array(memory.buffer, ex.web_instances(), n * (this.isize / 4));
       // one reach rect per glass instance (≤ 16, else their union), as src/ui/gpu.zig glassRegions
       const reachOf = (i0, i1, extra) => {
@@ -422,9 +419,6 @@ class Gpu {
       }
       q.writeBuffer(this.blurUbo[0], 0, new Float32Array([1, 0, hw, hh, spread, 0, 0, 0]));
       q.writeBuffer(this.blurUbo[1], 0, new Float32Array([0, 1, hw, hh, spread, 0, 0, 0]));
-      const spreadS = ex.web_glass_sigma_small_pt() * (window.devicePixelRatio || 1) / 2.83;
-      q.writeBuffer(this.blurUbo[2], 0, new Float32Array([1, 0, hw, hh, spreadS, 0, 0, 0]));
-      q.writeBuffer(this.blurUbo[3], 0, new Float32Array([0, 1, hw, hh, spreadS, 0, 0, 0]));
       const blur = (tex, group, rs) => {
         const p = enc.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', storeOp: 'store' }] });
         p.setPipeline(this.blurPipe); p.setBindGroup(0, group);
@@ -433,8 +427,6 @@ class Gpu {
       };
       blur(this.halfA, this.blurGroups[0], scs);
       blur(this.halfB, this.blurGroups[1], sc);
-      blur(this.halfA, this.blurGroups[2], scs);
-      blur(this.halfC, this.blurGroups[3], sc);
       uiPass(view, true, this.glassBind, gi, n - gi, null);
     }
     q.submit([enc.finish()]);
