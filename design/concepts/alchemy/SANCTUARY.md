@@ -182,7 +182,7 @@ plate; objects stay the same.
 
 ---
 
-# Pass 3 — D101 (2026-12-09): hand-drawn realism, no background, simulations
+# Pass 3 — D105 (2026-12-09): hand-drawn realism, no background, simulations
 
 Boards: [`style-vial-slide.html`](style-vial-slide.html) → `renders/style-vial-slide.png` (vial +
 cellular automaton, four strains, growth over time, waterslide carrying essences) and
@@ -191,9 +191,9 @@ cellular automaton, four strains, growth over time, waterslide carrying essences
 All drawn procedurally, with the automaton, the slide physics and a particle liquid simulated in
 the boards themselves.
 
-Note: `docs/DECISIONS.md` on main has **two entries numbered D101** (the Blender-to-raster plates
-+ 4-channel material masks, and this hand-drawn sanctuary direction). Both are read as binding
-here; renumbering is the integrator's call.
+Numbering (renumbered on main 9b1ead3): D101 = Blender-to-raster plates + 4-channel material
+masks; D102 = the unified living sound engine (Alchemy ↔ Alien Studio); D105 = this hand-drawn
+sanctuary direction; D107 = 3MAGIC (pass 4 below).
 
 **Style in our words:** hand-painted realism in the manner of classic point-and-click adventure
 art. Solid shapes built from visible brush dabs, a confident inked outline, warm bounce light,
@@ -211,11 +211,11 @@ glass edges. To confirm with Jorik (question 9).
 
 | # | question | status |
 |---|---|---|
-| 1 | isometric everywhere vs navigate + flat panels | **answered in part**: no background, only panels and controls at a 12–18° orthographic tilt (D101). The diorama scenery is gone; the room/grid *layout* stays. Still open: precise editing on flat glass sheets (I still recommend it) |
+| 1 | isometric everywhere vs navigate + flat panels | **answered in part**: no background, only panels and controls at a 12–18° orthographic tilt (D101, D105). The diorama scenery is gone; the room/grid *layout* stays. Still open: precise editing on flat glass sheets (I still recommend it) |
 | 2 | one-key plain-view swap | open |
-| 3 | marbles = live voices, the four wells | **answered in part**: essences ride waterslides in sequence through the whole layout, and are synthesized from objects, modules, vial mixtures or the Aero growth (one data type, style board 2). The wells are still open |
+| 3 | marbles = live voices, the four wells | **answered in part**: essences ride waterslides in sequence through the whole layout, and are synthesized from objects, modules, vial mixtures or the Aero growth (one data type, style board 2; D105). The wells are still open |
 | 4 | grid adjacency = signal flow vs cables | open (the slides now give a visible order; adjacency can follow the slide order) |
-| 5 | art source | **answered**: concept sketch → Blender (orthographic tilt) → pre-rendered plates + sprite atlases with 4-channel masks (D101a), painted in the hand-drawn style (D101b). Tension to resolve: Blender renders look 3-D-rendered unless shaded and overpainted to look painted, see question 10 |
+| 5 | art source | **answered**: concept sketch → Blender (orthographic tilt) → pre-rendered plates + sprite atlases with 4-channel masks (D101), painted in the hand-drawn style (D105). Tension to resolve: Blender renders look 3-D-rendered unless shaded and overpainted to look painted, see question 10 |
 | 6 | flat bench below ~900 × 560 | open, but simpler now: no background to drop, only the objects to re-pack |
 | 7 | seal default | open |
 | 8 | name | open |
@@ -231,7 +231,7 @@ New questions:
 **Frame budget for the workspace:** ≤ 2 ms GPU and ≤ 0.5 ms CPU per frame at 2× on M1. Simulations
 tick at 30 Hz, decoupled from the 120 Hz render. They pause when the workspace is hidden, the
 window is unfocused or the audio CPU is high. Reduced motion freezes them (state changes still
-show). D101a also holds: the atlases and sim buffers load only while the workspace is active, so
+show). D101 also holds: the atlases and sim buffers load only while the workspace is active, so
 the other workspaces pay 0 ms and 0 MB.
 
 | system | where it runs | data | cost |
@@ -240,7 +240,7 @@ the other workspaces pay 0 ms and 0 MB.
 | **Waterslide** | **CPU**: essences are 1-D bodies on a precomputed arc-length spline (v ← v + (g·slope + push)·dt − drag·v·dt, min spacing, gates as holds); ≤ 64 essences | positions → instances (Kind.orb with a rainbow core); water = a scrolling flow-noise texture in the slide sprite's liquid mask; 6–10 splash particles at drops | CPU < 0.02 ms; GPU ≈ 0.05 ms |
 | **Liquid (growth)** | **GPU compute** (position-based fluid, 1–4 k particles, uniform-grid neighbour search, 2 solver iterations) at 30 Hz; **CPU fallback** with ~200 particles | particles → a 256² density splat texture → shaded in a fragment pass: metaball edge, refraction offset, rainbow by depth, specular from a fake sphere normal (as Kind.orb) | GPU ≈ 0.2–0.4 ms; CPU fallback ≈ 0.2 ms |
 | **Growth (stems, buds)** | CPU: a small branching skeleton (≤ 200 segments) grown by the organism model; springs on buds | segments → AA lines (Kind.plot / segment) + bud orbs | negligible |
-| **Painted objects** | GPU: sprites from the atlas with 4-channel masks (emissive, heat, liquid interior, bevel) per D101a | one `Kind.sprite` instance per object state | ≈ 0.1–0.2 ms total |
+| **Painted objects** | GPU: sprites from the atlas with 4-channel masks (emissive, heat, liquid interior, bevel) per D101 | one `Kind.sprite` instance per object state | ≈ 0.1–0.2 ms total |
 
 Renderer additions: `Kind.sprite` (texture array + uv + tint + mask channels); a **compute
 pipeline** (Dawn supports it; first compute use in 3DAW) for the liquid, optional for the
@@ -271,3 +271,45 @@ growth/
   the type every Alchemy station accepts (style board 2).
 - **Budget-aware:** `view.draw` picks the CPU or GPU liquid and the particle count from the
   workspace's budget, and freezes under Reduced motion.
+
+
+---
+
+# Pass 4 — D107: 3MAGIC (2026-12-09)
+
+D107 settles: the name **3MAGIC**; **isometric everywhere**, editing on the drawn objects (no flat
+panels — supersedes my flat-sheet recommendation); **free module placement + cables**, with the grid
+filling all unused area in the centre; a **waterway that is not square**, outlines the grid and is
+steered (dams/gates, or drag input → output); the **whole scene pixelated**, at the reference
+top-down action game's pixel size or finer; the closest visual match is a moody, layered, finely
+pixelated environment style (described here in our own words); art = Blender-baked plates until
+hand-made sprites exist, after an in-house style test.
+
+Boards:
+- [`3magic-pixel.html`](3magic-pixel.html) → `renders/3magic-pixel.png`: the in-house pixel style
+  test — a vignette (vial + automaton, waterway bend + gate, a freely placed module + cable,
+  essence marbles) at 1×, 3× and a 4× crop, six animation frames, the material ramps, and the
+  light/depth-layer approach. Drawn by a small procedural pixel renderer (`src/pixel.js`): material
+  + light level per pixel → shade from the material's ramp, Bayer-dithered, point lights graded
+  toward their hue, emissive pixels for automaton cells and marble cores, a fog bank and hazy
+  pilings for depth.
+- [`3magic-layout.html`](3magic-layout.html) → `renders/3magic-layout.png`: the island plan
+  (free modules, the grid filling the rest, the waterway hugging it, inputs/outputs, gates), the
+  four steering gestures, cables in isometric, editing on objects (direct, close-up zoom,
+  readouts), the Blender → pixel plate pipeline and the in-renderer composition.
+
+**Style in our own words:** finely pixelated, moody and layered. Industrial stone and iron,
+reclaimed by moss and rust. A limited palette per material, graded by coloured light from the
+things that live in the scene (automata, embers, water). Atmosphere comes from fog and haze
+between depth layers, and small living details (drips, dust, vines, creatures) animate at a slow
+cadence.
+
+**Pixel scale:** the whole scene composes at ≈ 640 × 400 art pixels for 1440 × 900 pt, integer
+upscaled (≈ 2.25 pt per art pixel on a 2× display), at or finer than the reference; option: ≈ 960
+× 600 for finer pixels at higher art cost (layout board, question 2).
+
+**Tension to confirm:** D105 says no background; D107 asks for heavy atmosphere and depth layers.
+The style test makes atmosphere only from the objects' own layers and fog (no scenery behind).
+
+Open questions (layout board): atmosphere vs no background; pixel density; close-up zoom for
+secondary controls; the list of waterway outputs; split gates; cable types.
