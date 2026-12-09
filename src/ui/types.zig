@@ -232,6 +232,11 @@ pub const Request = union(enum) {
     // ---- EQ v2
     /// Band solo (listen) on an EQ device: the band index, or null to stop. Not an edit.
     eq_solo: struct { device: core.Id, band: ?u8 },
+    /// Tune (D82/D87): analyse the device's clips into graph notes (`clip` = none: every clip),
+    /// learn the singer's voicing curve from them, or go back to the default curve.
+    tune_analyse: struct { device: core.Id, clip: core.Id = core.project.none },
+    tune_learn: struct { device: core.Id },
+    tune_forget: struct { device: core.Id },
 };
 
 pub const Rect4 = struct { x: f32, y: f32, w: f32, h: f32 };
@@ -491,6 +496,15 @@ pub const EqFrame = struct {
     out_peak: [2]f32 = .{ 0, 0 },
 };
 
+/// Tune graph editor: one analysed pitch frame of a clip (source frame, MIDI pitch, voicing).
+pub const TunePt = struct { frame: i64, midi: f32, conf: f32 };
+
+/// Tune graph editor data (appcore `tune_ctl`): the analysed pitch curve of a clip.
+pub const TuneProvider = struct {
+    ctx: *anyopaque,
+    curve: *const fn (ctx: *anyopaque, device: core.Id, clip: core.Id) ?[]const TunePt,
+};
+
 pub const EqProvider = struct {
     ctx: ?*anyopaque = null,
     /// Summed response (stereo + mid + left bands) and each band's own response; `per_band` is
@@ -519,6 +533,7 @@ pub const Options = struct {
     summaries: ?SummaryProvider = null,
     response: ?ResponseFn = null,
     eq_provider: ?EqProvider = null,
+    tune_provider: ?TuneProvider = null,
     palette: ?PaletteProvider = null,
     plugin_params: ?PluginParams = null,
     shape_eval: ?ShapeEval = null,

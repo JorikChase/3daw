@@ -243,6 +243,16 @@ pub fn redactTicket(t: []const u8, buf: []u8) []const u8 {
 
 /// macOS product version ("15.6.1") via sysctl.
 pub fn macosVersion(buf: []u8) []const u8 {
+    // ports: the kernel release elsewhere (Linux "6.8.0-…"); "?" on Windows
+    if (comptime @import("builtin").os.tag == .linux) {
+        var u: std.c.utsname = undefined;
+        if (std.c.uname(&u) != 0) return "?";
+        const r = std.mem.sliceTo(&u.release, 0);
+        const n = @min(r.len, buf.len);
+        @memcpy(buf[0..n], r[0..n]);
+        return buf[0..n];
+    }
+    if (comptime @import("builtin").os.tag != .macos) return "?";
     var len: usize = buf.len;
     if (std.c.sysctlbyname("kern.osproductversion", buf.ptr, &len, null, 0) != 0) return "?";
     return std.mem.sliceTo(buf[0..len], 0);

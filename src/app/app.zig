@@ -178,7 +178,7 @@ pub const App = struct {
     published_rev: ?u64 = null,
     audio_running: bool = false,
     /// M4: CoreMIDI input (opened with the audio device), polled for new sources now and then.
-    midi_in: ?*engine.coremidi.Input = null,
+    midi_in: ?*engine.midi_in.Input = null,
     midi_refresh_frame: u32 = 0,
     meters: [engine.engine.max_tracks]mcp.Meter = undefined,
     /// Takes that failed to commit (reported in the log; counted for tests).
@@ -296,7 +296,7 @@ pub const App = struct {
     /// Opens the default audio device. On failure the app keeps running offline-only.
     pub fn startAudio(app: *App) !void {
         if (app.midi_in == null) {
-            app.midi_in = engine.coremidi.Input.create(app.gpa) catch |e| blk: {
+            app.midi_in = engine.midi_in.Input.create(app.gpa) catch |e| blk: {
                 std.log.warn("MIDI input unavailable: {t}", .{e});
                 break :blk null;
             };
@@ -724,10 +724,42 @@ pub const App = struct {
         l.message = m;
     }
 
+    /// mcp.Host (job_cancel) and the palette: cancel the running long job.
+    pub fn cancelLong(app: *App) !bool {
+        const l = app.long orelse return false;
+        l.cancel();
+        app.say("Canceling {s}…", .{l.job.kindName()});
+        return true;
+    }
+
+    /// Freeze / bounce done (main thread): the rendered audio becomes project media (shared with
+    /// peers in a session), then one command applies it.
+    fn finishTrack(app: *App, l: *Long) !void {
+        const re = l.xr.?;
+        const x = l.track_req;
+        const t = app.project.findTrack(x.track) orelse return error.NotFound;
+        var nb: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&nb, "{s} {s}.wav", .{ t.name.slice()[0..@min(t.name.slice().len, 24)], if (x.op == .freeze) "freeze" else "bounce" });
+        var id = try io_mod.project_file.addMediaWav(app.gpa, app.io, Io.Dir.cwd(), app.folder, &app.project, app.media, name, l.track_wav);
+        if (app.session != null) id = try app.shareMedia(id);
+        const start = engine.export_.trackStart(re, l.track_range_start, app.project.tempo_bpm);
+        const m = app.project.findMedia(id) orelse return error.NotFound;
+        const length = core.time.sampleToTick(@as(f64, @floatFromInt(m.frames)) / m.sample_rate * app.project.sample_rate, app.project.tempo_bpm, app.project.sample_rate) + 1;
+        _ = try app.applyCommand(switch (x.op) {
+            .freeze => .{ .set_track_freeze = .{ .track = x.track, .media = id, .start = start } },
+            .bounce => .{ .apply_bounce = .{ .track = x.track, .media = id, .start = start, .length = length, .with_fx = x.with_fx } },
+        });
+        l.result_json = try std.json.Stringify.valueAlloc(app.gpa, .{ .ok = true, .track = x.track, .media = id, .start = start, .frames = m.frames, .op = @tagName(x.op) }, .{});
+        l.message = try std.fmt.allocPrint(app.gpa, "{s} {s}", .{ if (x.op == .freeze) "Froze" else "Bounced", t.name.slice() });
+    }
+
     fn finishLong(app: *App, l: *Long, err_in: ?anyerror) void {
         var err = err_in;
         if (err == null) switch (l.kind) {
-            .render => {},
+            .render, .mixdown, .stems => {},
+            .track => app.finishTrack(l) catch |e| {
+                err = e;
+            },
             .als => if (blk: {
                 app.notePlugins(l);
                 // our own project (imported, opened): it gets a main track if it has none; a
@@ -795,6 +827,13 @@ pub const App = struct {
             .open_als => |o| .{ .open_als = .{ .path = try a.dupe(u8, o.path), .folder = if (o.folder) |f| try a.dupe(u8, f) else null } },
             .open_aaf => |o| .{ .open_aaf = .{ .path = try a.dupe(u8, o.path), .folder = if (o.folder) |f| try a.dupe(u8, f) else null } },
             .session_join => |o| .{ .session_join = .{ .ticket = try a.dupe(u8, std.mem.trim(u8, o.ticket, " \t\r\n")), .folder = if (o.folder) |f| try a.dupe(u8, f) else null } },
+            .export_mixdown => |x| .{ .export_mixdown = .{ .range = x.range, .path = try a.dupe(u8, x.path), .opts = x.opts } },
+            .export_stems => |x| .{ .export_stems = .{ .range = x.range, .dir = try a.dupe(u8, x.dir), .tracks = try a.dupe(core.Id, x.tracks), .fx = x.fx, .post_fader = x.post_fader, .include_mix = x.include_mix, .opts = x.opts } },
+            .render_track => |x| blk: {
+                var y = x;
+                y.clips = try a.dupe(core.Id, x.clips);
+                break :blk .{ .render_track = y };
+            },
             else => return error.BadValue,
         }, .arena = a };
         try app.ui_jobs.ensureUnusedCapacity(app.gpa, 1);
@@ -1032,16 +1071,16 @@ pub const App = struct {
                 app.say("{s} runs sandboxed: its editor opens in its own window", .{inst.name});
                 return;
             }
-            const host = plugins.editor.View.create(w.contentView(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h });
+            const host = plugins.editor.View.create(w.contentView() orelse return error.Unsupported, .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h });
             errdefer host.destroy();
-            try inst.openEditorInView(host.nsView().?, .{ .w = rect.w, .h = rect.h });
+            try inst.openEditorInView(host.nsView() orelse return error.Unsupported, .{ .w = rect.w, .h = rect.h });
             app.dock_host = host;
             app.docked = device;
         } else {
             _ = inst.setEditorRect(.{ .w = rect.w, .h = rect.h });
         }
         app.dock_rect = rect;
-        w.dockView(app.dock_host.?.nsView().?, rect);
+        w.dockView(app.dock_host.?.nsView() orelse return error.Unsupported, rect);
     }
 
     /// Plugin-initiated resize (per frame): the host view follows, keeping its top-left corner.
@@ -1072,6 +1111,51 @@ pub const App = struct {
         app.dock_host = null;
         app.dock_rect = null;
         app.docked = null;
+    }
+
+    // ------------------------------------------------------------ Tune (D82, D87)
+
+    /// mcp.Host `tune_analyse` / `tune_learn` / `tune_forget` / `tune_curve`.
+    pub fn tune(app: *App, r: mcp.TuneRequest, a: std.mem.Allocator, s: *Stringify) !void {
+        switch (r) {
+            .analyse => |x| {
+                const res = try app.core.tuneAnalyse(x.device, x.clip);
+                try s.write(.{ .ok = true, .clips = res.clips, .notes = res.notes });
+            },
+            .learn => |x| {
+                const c = try app.core.tuneLearn(x.device);
+                try s.write(.{ .ok = true, .learned = c != null, .curve = if (c) |cc| @as([]const f32, &cc) else &[_]f32{} });
+            },
+            .forget => |x| {
+                try app.core.tuneForget(x.device);
+                try s.write(.{ .ok = true });
+            },
+            .preset => |x| {
+                const pr = core.fx.tunePreset(x.name) orelse return error.UnknownPreset;
+                const loc = app.project.findDevice(x.device) orelse return error.NotFound;
+                if (app.project.tracks.items[loc.track].devices.items[loc.device].kind != .tune) return error.BadValue;
+                const group = 0x5450_5245_0000_0000 | @as(u64, @intFromPtr(pr)) & 0xffff_ffff; // "TPRE"
+                for (pr.set) |kv| _ = try app.core.applyGrouped(.{ .set_fx_param = .{ .device = x.device, .param = kv[0], .value = kv[1] } }, group, false);
+                try s.write(.{ .ok = true, .preset = pr.name });
+            },
+            .curve => |x| {
+                const pts = app.core.tunec.curve(x.device, x.clip) orelse return error.NotAnalysed;
+                const step = @max(1, pts.len / @max(1, x.max_points));
+                const n = (pts.len + step - 1) / step;
+                const fr = try a.alloc(i64, n);
+                const mi = try a.alloc(f32, n);
+                const cf = try a.alloc(f32, n);
+                for (0..n) |i| {
+                    fr[i] = pts[i * step].frame;
+                    mi[i] = pts[i * step].midi;
+                    cf[i] = pts[i * step].conf;
+                }
+                const loc = app.project.findDevice(x.device) orelse return error.NotFound;
+                var notes: std.ArrayList(core.project.TuneNote) = .empty;
+                for (app.project.tracks.items[loc.track].tune_notes.items) |nt| if (nt.device == x.device and nt.clip == x.clip) try notes.append(a, nt);
+                try s.write(.{ .ok = true, .frames = fr, .midi = mi, .conf = cf, .notes = notes.items });
+            },
+        }
     }
 
     // ------------------------------------------------------------ EQ v2 (D61)
@@ -1767,6 +1851,7 @@ pub const App = struct {
             .summaries = app.summaries.provider(),
             .response = .{ .call = appcore.Core.eqResponse },
             .eq_provider = app.core.eqc.provider(),
+            .tune_provider = app.core.tunec.provider(),
             .palette = app.pal.provider(),
             .plugin_params = app.plugs.provider(),
             .param_info = app.core.paramInfo(),
@@ -2351,7 +2436,8 @@ const Retiring = struct { store: *io_mod.MediaStore, seq: u64 };
 /// the app's MediaStore, which is append-only with immutable buffers and is not replaced while
 /// a long job runs: opens are long jobs too, and run one at a time).
 const Long = struct {
-    const Kind = enum { render, save, open, als, aaf, join };
+    const Kind = enum { render, save, open, als, aaf, join, mixdown, stems, track };
+    const X = engine.export_;
 
     kind: Kind,
     job: *mcp.Job,
@@ -2381,6 +2467,16 @@ const Long = struct {
     message: []u8 = &.{},
     /// render: graph + plugin instances prepared on the main thread (destroyed there too).
     offline: ?*engine.Offline = null,
+    /// docs/export.md: mixdown / stems / freeze / bounce (prepared and destroyed on the main
+    /// thread, rendered on the worker).
+    xr: ?*X.Render = null,
+    enc: X.Encode = .{},
+    /// stems: output names (one per stream, owned).
+    stem_names: [][]u8 = &.{},
+    /// freeze / bounce: the request, where the media goes, and the rendered WAV (owned).
+    track_req: mcp.TrackRender = .{ .track = 0, .op = .freeze },
+    track_range_start: core.Tick = 0,
+    track_wav: []u8 = &.{},
     /// join: the new session (owned until handed to the App), identity and network.
     session: ?*collab.Session = null,
     ident: collab.Identity = .{ .user_id = "", .name = "" },
@@ -2396,6 +2492,9 @@ const Long = struct {
             .open_als => .als,
             .open_aaf => .aaf,
             .session_join => .join,
+            .export_mixdown => .mixdown,
+            .export_stems => .stems,
+            .render_track => .track,
             else => unreachable,
         }, .job = job, .io = app.io, .gpa = gpa };
         errdefer l.destroy(gpa);
@@ -2426,6 +2525,49 @@ const Long = struct {
                 l.steps = @intCast(1 + (if (l.same_folder) 0 else app.project.media.items.len));
             },
             .open => |path| l.path = try gpa.dupe(u8, path),
+            .export_mixdown => |x| {
+                l.path = try gpa.dupe(u8, x.path);
+                l.project = try app.project.clone(gpa);
+                l.store = app.media;
+                l.enc = encodeOf(x.opts);
+                l.xr = try X.Render.prepare(gpa, &l.project, l.store, app.off_loader.loader(), .{ .start = x.range.start, .end = endOf(&l.project, x.range.end), .tail = tailOf(x.opts) });
+            },
+            .export_stems => |x| {
+                l.path = try gpa.dupe(u8, x.dir);
+                l.project = try app.project.clone(gpa);
+                l.store = app.media;
+                l.enc = encodeOf(x.opts);
+                var stems: std.ArrayList(X.Stem) = .empty;
+                defer stems.deinit(gpa);
+                var names: std.ArrayList([]u8) = .empty;
+                errdefer {
+                    for (names.items) |n| gpa.free(n);
+                    names.deinit(gpa);
+                }
+                if (x.include_mix) try names.append(gpa, try gpa.dupe(u8, "00 Mix.wav"));
+                const point: X.CapPoint = if (!x.fx) .pre_fx else if (x.post_fader) .post_fader else .post_fx;
+                for (l.project.tracks.items) |t| {
+                    if (x.tracks.len > 0) {
+                        if (std.mem.indexOfScalar(core.Id, x.tracks, t.id) == null) continue;
+                    } else if (t.role == .main) continue;
+                    try stems.append(gpa, .{ .track = t.id, .point = point });
+                    try names.append(gpa, try stemName(gpa, stems.items.len, t.name.slice()));
+                }
+                if (stems.items.len == 0 and !x.include_mix) return error.BadValue;
+                l.stem_names = try names.toOwnedSlice(gpa);
+                l.xr = try X.Render.prepare(gpa, &l.project, l.store, app.off_loader.loader(), .{ .start = x.range.start, .end = endOf(&l.project, x.range.end), .tail = tailOf(x.opts), .mix = x.include_mix, .stems = stems.items });
+            },
+            .render_track => |x| {
+                l.track_req = x;
+                l.track_req.clips = &.{}; // not needed after prepare (the job arena owns them)
+                l.project = try app.project.clone(gpa);
+                l.store = app.media;
+                const job_kind: X.TrackJob = if (x.op == .freeze) .freeze else if (x.clips.len > 0 or !x.with_fx) .bounce_clips else .bounce_fx;
+                var range: ?[2]core.Tick = null;
+                if (x.clips.len > 0) range = try clipSpan(&l.project, x.track, x.clips);
+                l.track_range_start = if (range) |r| r[0] else (X.trackExtent(&l.project, x.track) orelse return error.BadValue).start;
+                l.xr = try X.prepareTrack(gpa, &l.project, l.store, app.off_loader.loader(), x.track, job_kind, range, null);
+            },
             .session_join => |o| {
                 l.old_folder = try gpa.dupe(u8, o.ticket); // the ticket
                 l.path = if (o.folder) |f| try gpa.dupe(u8, f) else try freeFolder(gpa, app.io, app.folder, "Shared");
@@ -2469,6 +2611,10 @@ const Long = struct {
         gpa.free(l.message);
         if (l.session) |s| s.close();
         if (l.offline) |o| o.destroy();
+        if (l.xr) |x| x.destroy();
+        for (l.stem_names) |n| gpa.free(n);
+        gpa.free(l.stem_names);
+        gpa.free(l.track_wav);
         gpa.destroy(l);
     }
 
@@ -2477,7 +2623,7 @@ const Long = struct {
     }
 
     fn fraction(l: *Long) f32 {
-        if (l.kind == .render) return l.render_progress.fraction();
+        if (l.kind == .render or l.kind == .mixdown or l.kind == .stems or l.kind == .track) return l.render_progress.fraction();
         return @min(1, @as(f32, @floatFromInt(l.done_steps.load(.acquire))) / @as(f32, @floatFromInt(@max(1, l.steps))));
     }
 
@@ -2494,6 +2640,14 @@ const Long = struct {
             .render => {
                 _ = try l.offline.?.renderTo(l.io, l.range, cwd, l.path, &l.render_progress);
                 try l.credits();
+            },
+            .mixdown => try l.exportMixdown(),
+            .stems => try l.exportStems(),
+            .track => {
+                var m = try X.MemSink.init(l.gpa, 1);
+                defer m.deinit();
+                try l.xr.?.run(m.sink(), &l.render_progress);
+                l.track_wav = try X.trackWav(l.gpa, l.xr.?, &m);
             },
             .als => try l.importAls(),
             .aaf => try l.importAaf(),
@@ -2533,6 +2687,77 @@ const Long = struct {
                 l.store_owned = true;
             },
         }
+    }
+
+    /// docs/export.md: render the mix, encode it, write it; the result reports levels.
+    fn exportMixdown(l: *Long) !void {
+        const re = l.xr.?;
+        var m = try X.MemSink.init(l.gpa, 1);
+        defer m.deinit();
+        try re.run(m.sink(), &l.render_progress);
+        var rep: X.Report = undefined;
+        const bytes = try X.encode(l.gpa, m.get(0, re.frames), re.sampleRate(), l.enc, &rep);
+        defer l.gpa.free(bytes);
+        try Io.Dir.cwd().writeFile(l.io, .{ .sub_path = l.path, .data = bytes });
+        l.result_json = try std.json.Stringify.valueAlloc(l.gpa, .{ .ok = true, .path = l.path, .frames = rep.frames, .sample_rate = rep.sample_rate, .peak_db = finite(rep.peak_db), .lufs = finite(rep.lufs), .gain_db = rep.gain_db, .out_peak_db = finite(rep.out_peak_db), .out_lufs = finite(rep.out_lufs) }, .{});
+        l.message = try std.fmt.allocPrint(l.gpa, "Exported {s}", .{std.fs.path.basename(l.path)});
+    }
+
+    /// docs/export.md: one pass, every stream to a raw temp file, then encode them one at a time
+    /// (memory: one stem, not all of them).
+    fn exportStems(l: *Long) !void {
+        const gpa = l.gpa;
+        const re = l.xr.?;
+        const cwd = Io.Dir.cwd();
+        try cwd.createDirPath(l.io, l.path);
+        var dir = try cwd.openDir(l.io, l.path, .{});
+        defer dir.close(l.io);
+        const tmp_name = ".3daw-stems-tmp";
+        dir.deleteTree(l.io, tmp_name) catch {};
+        try dir.createDirPath(l.io, tmp_name);
+        defer dir.deleteTree(l.io, tmp_name) catch {};
+        var tmp = try dir.openDir(l.io, tmp_name, .{});
+        defer tmp.close(l.io);
+        var fs = FileSink{ .gpa = gpa, .io = l.io, .files = try gpa.alloc(FileSink.Out, l.stem_names.len) };
+        defer gpa.free(fs.files);
+        var made: usize = 0;
+        defer for (fs.files[0..made]) |*o| {
+            gpa.free(o.buf);
+            o.file.close(l.io);
+        };
+        for (fs.files, 0..) |*o, i| {
+            var nb: [32]u8 = undefined;
+            const f = try tmp.createFile(l.io, try std.fmt.bufPrint(&nb, "{d}.f32", .{i}), .{});
+            const buf = try gpa.alloc(u8, 1 << 16);
+            o.* = .{ .file = f, .buf = buf };
+            made += 1;
+        }
+        try re.run(fs.sink(), &l.render_progress);
+        for (fs.files) |*o| try o.flush(l.io);
+        var reports: std.ArrayList(struct { file: []const u8, peak_db: ?f32, lufs: ?f32, gain_db: f32 }) = .empty;
+        defer reports.deinit(gpa);
+        for (l.stem_names, 0..) |name, i| {
+            var nb: [32]u8 = undefined;
+            const raw = try tmp.readFileAlloc(l.io, try std.fmt.bufPrint(&nb, "{d}.f32", .{i}), gpa, .unlimited);
+            defer gpa.free(raw);
+            const n = @min(raw.len / 8, re.streamFrames(i));
+            const lch = try gpa.alloc(f32, n);
+            defer gpa.free(lch);
+            const rch = try gpa.alloc(f32, n);
+            defer gpa.free(rch);
+            const fl = std.mem.bytesAsSlice(f32, raw[0 .. n * 8]);
+            for (0..n) |k| {
+                lch[k] = fl[2 * k];
+                rch[k] = fl[2 * k + 1];
+            }
+            var rep: X.Report = undefined;
+            const bytes = try X.encode(gpa, .{ lch, rch }, re.sampleRate(), l.enc, &rep);
+            defer gpa.free(bytes);
+            try dir.writeFile(l.io, .{ .sub_path = name, .data = bytes });
+            try reports.append(gpa, .{ .file = name, .peak_db = finite(rep.out_peak_db), .lufs = finite(rep.out_lufs), .gain_db = rep.gain_db });
+        }
+        l.result_json = try std.json.Stringify.valueAlloc(gpa, .{ .ok = true, .dir = l.path, .frames = re.frames, .stems = reports.items }, .{});
+        l.message = try std.fmt.allocPrint(gpa, "Exported {d} stem(s) to {s}", .{ l.stem_names.len, l.path });
     }
 
     /// After a render: CREDITS.txt next to the output when the song uses library sounds (media
@@ -2719,4 +2944,108 @@ fn alsFolder(gpa: std.mem.Allocator, io: Io, current: []const u8, als_path: []co
         gpa.free(f);
     }
     return error.AlreadyExists;
+}
+
+
+// ---------------------------------------------------------------- docs/export.md helpers
+
+/// Streams to raw interleaved f32 files (stems: encoded one at a time afterwards).
+const FileSink = struct {
+    /// Own buffering + positional writes (one file per stream).
+    const Out = struct {
+        file: Io.File,
+        buf: []u8,
+        used: usize = 0,
+        off: u64 = 0,
+
+        fn flush(o: *Out, io: Io) !void {
+            if (o.used == 0) return;
+            try o.file.writePositionalAll(io, o.buf[0..o.used], o.off);
+            o.off += o.used;
+            o.used = 0;
+        }
+    };
+    gpa: std.mem.Allocator,
+    io: Io,
+    files: []Out,
+
+    fn sink(f: *FileSink) engine.export_.Sink {
+        return .{ .ctx = f, .put = put };
+    }
+
+    fn put(ctx: *anyopaque, stream: usize, l: []const f32, r: []const f32) anyerror!void {
+        const f: *FileSink = @ptrCast(@alignCast(ctx));
+        const o = &f.files[stream];
+        for (l, r) |a, b| {
+            if (o.used + 8 > o.buf.len) try o.flush(f.io);
+            o.buf[o.used..][0..4].* = @bitCast(a);
+            o.buf[o.used + 4 ..][0..4].* = @bitCast(b);
+            o.used += 8;
+        }
+    }
+};
+
+fn encodeOf(o: mcp.ExportOpts) engine.export_.Encode {
+    return .{
+        .format = switch (o.format) {
+            .wav16 => .pcm16,
+            .wav24 => .pcm24,
+            .wav32f => .f32,
+        },
+        .sample_rate = o.sample_rate,
+        .dither = if (o.dither) .tpdf else .none,
+        .normalize_db = o.normalize_db,
+        .loudness_lufs = o.loudness_lufs,
+    };
+}
+
+fn tailOf(o: mcp.ExportOpts) engine.export_.Tail {
+    if (o.tail_auto) return .{ .auto = o.tail_s orelse engine.export_.max_auto_tail_s };
+    if (o.tail_s) |s| if (s > 0) return .{ .seconds = s };
+    return .none;
+}
+
+fn endOf(p: *const core.Project, end: core.Tick) core.Tick {
+    return if (end > 0) end else engine.engine.projectEnd(p);
+}
+
+/// JSON-friendly: −inf (silence, no loudness) as null.
+fn finite(x: f32) ?f32 {
+    return if (std.math.isFinite(x)) x else null;
+}
+
+fn stemName(gpa: std.mem.Allocator, n: usize, track: []const u8) ![]u8 {
+    var clean: [48]u8 = undefined;
+    var k: usize = 0;
+    for (track) |c| {
+        if (k == clean.len) break;
+        clean[k] = if (c == '/' or c == '\\' or c == ':' or c < 0x20) '_' else c;
+        k += 1;
+    }
+    return std.fmt.allocPrint(gpa, "{d:0>2} {s}.wav", .{ n, if (k == 0) "Track" else clean[0..k] });
+}
+
+/// The span of `clips` on `track`, grown until no main-lane clip is cut by it (bounce in place
+/// never splits a clip).
+fn clipSpan(p: *const core.Project, track: core.Id, clips: []const core.Id) ![2]core.Tick {
+    const t = &p.tracks.items[p.trackIndex(track) orelse return error.NotFound];
+    var a: core.Tick = std.math.maxInt(core.Tick);
+    var b: core.Tick = std.math.minInt(core.Tick);
+    for (clips) |id| {
+        const c = for (t.clips.items) |*x| {
+            if (x.id == id and x.lane == core.project.none) break x;
+        } else return error.NotFound;
+        a = @min(a, c.start);
+        b = @max(b, c.start + c.length);
+    }
+    var grew = true;
+    while (grew) {
+        grew = false;
+        for (t.clips.items) |c| if (c.lane == core.project.none and c.start < b and c.start + c.length > a and (c.start < a or c.start + c.length > b)) {
+            a = @min(a, c.start);
+            b = @max(b, c.start + c.length);
+            grew = true;
+        };
+    }
+    return .{ a, b };
 }

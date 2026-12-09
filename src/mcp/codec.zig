@@ -24,6 +24,9 @@ pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "sha
 /// Variant tag -> tool name where the noun rule reads badly (every lane is a shaper lane).
 const name_overrides = .{
     .{ "add_shaper_lane", "lane_add" },
+    // docs/export.md: the low-level command (the media is rendered first); `bounce_in_place`
+    // is the tool that renders and applies it
+    .{ "apply_bounce", "bounce_apply" },
     // M4 mixer
     .{ "set_send", "send_set" },
     .{ "remove_send", "send_remove" },
@@ -94,6 +97,12 @@ const name_overrides = .{
     .{ "set_pad", "pad_set" },
     .{ "set_pad_param", "pad_param_set" },
     .{ "remove_pad", "pad_remove" },
+    // ---- Tune graph notes (D82)
+    .{ "add_tune_note", "tune_note_add" },
+    .{ "set_tune_note", "tune_note_set" },
+    .{ "remove_tune_note", "tune_note_remove" },
+    .{ "split_tune_note", "tune_note_split" },
+    .{ "clear_tune_notes", "tune_notes_clear" },
 };
 
 /// M5 MIDI: a slice payload other than a string (batch note commands).
@@ -103,7 +112,7 @@ fn isListSlice(comptime T: type) bool {
 
 pub fn commandToolName(comptime field: []const u8) []const u8 {
     return comptime blk: {
-        @setEvalBranchQuota(20_000);
+        @setEvalBranchQuota(100_000);
         for (name_overrides) |o| if (std.mem.eql(u8, o[0], field)) break :blk o[1];
         var words: [16][]const u8 = undefined;
         var n: usize = 0;
@@ -804,6 +813,11 @@ test "M2 command tool names" {
         .{ "set_fx_param", "fx_set_param" },
         .{ "set_sidechain", "fx_set_sidechain" },
         .{ "add_goodizer", "goodizer_add" },
+        // freeze / bounce (docs/export.md)
+        .{ "set_track_freeze", "track_set_freeze" },
+        .{ "unfreeze_track", "track_unfreeze" },
+        .{ "flatten_track", "track_flatten" },
+        .{ "apply_bounce", "bounce_apply" },
     };
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones

@@ -31,6 +31,8 @@ pub const Rect = types.Rect;
 pub const Marker = host.Marker;
 pub const lastPluginOnThread = host.lastPluginOnThread;
 pub const Host = host.Host;
+/// Plugin hosting is real here (web_stub.zig says false).
+pub const available = true;
 pub const Instance = host.Instance;
 pub const LoadOptions = host.LoadOptions;
 pub const loadInfo = host.loadInfo;

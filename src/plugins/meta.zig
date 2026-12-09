@@ -7,6 +7,7 @@
 //!   * which on-screen windows a process owns (a scan child stuck in a modal dialog);
 //!   * the built-in "don't instantiate during scan" list.
 const std = @import("std");
+const is_mac = @import("builtin").os.tag == .macos;
 const T = @import("types.zig");
 const sys = @import("sys.zig");
 
@@ -55,6 +56,7 @@ pub const Plist = struct {
 
 /// `<bundle>/Contents/Info.plist`, or null if missing / not a dictionary.
 pub fn plist(a: std.mem.Allocator, bundle: []const u8) ?Plist {
+    if (comptime !is_mac) return null; // macOS bundles only (CoreFoundation)
     var pb: [2048]u8 = undefined;
     const p = std.fmt.bufPrint(&pb, "{s}/Contents/Info.plist", .{bundle}) catch return null;
     const bytes = sys.readFile(a, p) orelse return null;
@@ -186,7 +188,7 @@ fn statOf(path: []const u8) ?sys.Stat {
     var b: [2048]u8 = undefined;
     const z = std.fmt.bufPrintZ(&b, "{s}", .{path}) catch return null;
     var st: sys.Stat = undefined;
-    if (sys.stat(z.ptr, &st) != 0) return null;
+    if (sys.statPath(z.ptr, &st) != 0) return null;
     return st;
 }
 
@@ -283,6 +285,7 @@ pub fn auIdentifier(a: std.mem.Allocator, d: AudioComponentDescription) ![]const
 
 /// Every registered AU, from the registry only (name, vendor, version, codes). Never instantiates.
 pub fn listAu(a: std.mem.Allocator, out: *std.ArrayList(T.Info)) !void {
+    if (comptime !is_mac) return; // Audio Units are macOS-only
     for (au_types) |ty| {
         const want: AudioComponentDescription = .{ .type = std.mem.readInt(u32, ty, .big) };
         var comp: ?*anyopaque = null;
@@ -328,6 +331,7 @@ pub fn listAu(a: std.mem.Allocator, out: *std.ArrayList(T.Info)) !void {
 /// have one: when it does, a plugin opened a dialog (usually modal, so the child is stuck).
 /// Window owner pids are readable without screen-recording permission.
 pub fn hasWindow(pid: c_int) bool {
+    if (comptime !is_mac) return false; // TODO(ports): X11 _NET_WM_PID / no check on Wayland
     const list = CGWindowListCopyWindowInfo(1 << 0, 0) orelse return false; // on-screen only
     defer CFRelease(list);
     const n = CFArrayGetCount(list);

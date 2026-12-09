@@ -2,7 +2,11 @@
 //! ExtAudioFile, converted to float at a chosen sample rate. Used for ⌘K sound previews and for
 //! importing downloaded sounds that are not WAV. Plain C ABI bindings, no Objective-C.
 //! Never call from the audio thread (it allocates and does file I/O).
+//! Linux / Windows: libsndfile, dlopen'd (WAV, AIFF, FLAC, Ogg/Opus, MP3 from 1.1), see
+//! `decodeSndfile`; docs/ports/README.md.
 const std = @import("std");
+const builtin = @import("builtin");
+const platform = @import("platform");
 
 const OSStatus = i32;
 const ExtAudioFileRef = *opaque {};
@@ -63,6 +67,7 @@ pub const Decoded = struct {
 /// Decode `path` (absolute, or relative to the cwd). `sample_rate` null keeps the file's rate;
 /// otherwise AudioToolbox converts. More than 2 channels are mixed down to stereo by AudioToolbox.
 pub fn decode(gpa: std.mem.Allocator, path: []const u8, sample_rate: ?f64) Error!Decoded {
+    if (comptime builtin.os.tag != .macos) return decodeSndfile(gpa, path, sample_rate);
     const url = CFURLCreateFromFileSystemRepresentation(null, path.ptr, @intCast(path.len), 0) orelse return error.CannotOpen;
     defer CFRelease(url);
     var f: ?ExtAudioFileRef = null;
@@ -121,11 +126,75 @@ pub fn decode(gpa: std.mem.Allocator, path: []const u8, sample_rate: ?f64) Error
     return .{ .channels = chans, .sample_rate = rate };
 }
 
+// ---------------------------------------------------------------- libsndfile (Linux / Windows)
+
+const SfInfo = extern struct { frames: i64, samplerate: c_int, channels: c_int, format: c_int, sections: c_int, seekable: c_int };
+const Sndfile = struct {
+    sf_open: *const fn ([*:0]const u8, c_int, *SfInfo) callconv(.c) ?*anyopaque,
+    sf_readf_float: *const fn (*anyopaque, [*]f32, i64) callconv(.c) i64,
+    sf_close: *const fn (*anyopaque) callconv(.c) c_int,
+};
+var sndfile: ?Sndfile = null;
+var sndfile_tried = false;
+
+fn decodeSndfile(gpa: std.mem.Allocator, path: []const u8, sample_rate: ?f64) Error!Decoded {
+    if (!sndfile_tried) {
+        sndfile_tried = true;
+        sndfile = platform.dl.load(Sndfile, &.{ "libsndfile.so.1", "libsndfile.so", "libsndfile-1.dll", "sndfile.dll" });
+    }
+    const sf = sndfile orelse return error.CannotOpen;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const pz = std.fmt.bufPrintZ(&pb, "{s}", .{path}) catch return error.PathTooLong;
+    var info: SfInfo = std.mem.zeroes(SfInfo);
+    const h = sf.sf_open(pz.ptr, 0x10, &info) orelse return error.CannotOpen; // SFM_READ
+    defer _ = sf.sf_close(h);
+    if (info.channels <= 0 or info.samplerate <= 0) return error.BadFormat;
+    const fch: usize = @intCast(info.channels);
+    const nch: usize = if (fch == 1) 1 else 2;
+    var inter: std.ArrayList(f32) = .empty;
+    defer inter.deinit(gpa);
+    var chunk: [8192]f32 = undefined;
+    const per = chunk.len / fch;
+    while (true) {
+        const got = sf.sf_readf_float(h, &chunk, @intCast(per));
+        if (got <= 0) break;
+        const n: usize = @intCast(got);
+        // >2 channels: keep the first two (AudioToolbox mixes down; good enough for previews)
+        for (0..n) |i| for (0..nch) |c| try inter.append(gpa, chunk[i * fch + c]);
+    }
+    const file_rate: f64 = @floatFromInt(info.samplerate);
+    const rate = sample_rate orelse file_rate;
+    const n_in = inter.items.len / nch;
+    const n_out: usize = if (rate == file_rate) n_in else @intFromFloat(@floor(@as(f64, @floatFromInt(n_in)) * rate / file_rate));
+    const chans = try gpa.alloc([]f32, nch);
+    var made: usize = 0;
+    errdefer {
+        for (chans[0..made]) |c| gpa.free(c);
+        gpa.free(chans);
+    }
+    for (chans, 0..) |*c, ci| {
+        c.* = try gpa.alloc(f32, n_out);
+        made += 1;
+        if (n_out == n_in) {
+            for (c.*, 0..) |*v, i| v.* = inter.items[i * nch + ci];
+        } else for (c.*, 0..) |*v, i| { // linear interpolation (TODO: the engine's sinc resampler)
+            const pos = @as(f64, @floatFromInt(i)) * file_rate / rate;
+            const j: usize = @intFromFloat(@floor(pos));
+            const t: f32 = @floatCast(pos - @floor(pos));
+            const a = inter.items[@min(j, n_in - 1) * nch + ci];
+            const b = inter.items[@min(j + 1, n_in - 1) * nch + ci];
+            v.* = a + (b - a) * t;
+        }
+    }
+    return .{ .channels = chans, .sample_rate = rate };
+}
+
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
 
 test "decode: WAV through AudioToolbox, with and without rate conversion" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
     const io_mod = @import("io");
     const gpa = testing.allocator;
     const io = testing.io;
@@ -156,6 +225,7 @@ test "decode: WAV through AudioToolbox, with and without rate conversion" {
 }
 
 test "decode: compressed (AAC via afconvert, when available) at the engine rate" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
     const io_mod = @import("io");
     const gpa = testing.allocator;
     const io = testing.io;

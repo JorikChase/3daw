@@ -97,3 +97,34 @@ test "web: .als import with its Samples folder from MemFs" {
     var pb: [256]u8 = undefined;
     try testing.expect(fs.get(try std.fmt.bufPrint(&pb, "Song.3daw/{s}", .{r.project.media.items[0].path.slice()})) != null);
 }
+
+test "web export (docs/export.md): rendered audio becomes media through MemFs exactly; a stems folder zips" {
+    const gpa = testing.allocator;
+    var fs = MemFs.init(gpa);
+    defer fs.deinit();
+    const io = fs.io();
+    const cwd = std.Io.Dir.cwd();
+    var pcm: [4800]f32 = undefined;
+    sine(&pcm);
+    // freeze / bounce: a 32-bit float WAV added as media keeps every sample
+    const wav = try io_mod.wav.write(gpa, &.{ &pcm, &pcm }, 48000, .f32);
+    defer gpa.free(wav);
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    var store = io_mod.MediaStore.init(gpa, io);
+    defer store.deinit();
+    const id = try io_mod.project_file.addMediaWav(gpa, io, cwd, "/Song.3daw", &p, &store, "Bass freeze.wav", wav);
+    try testing.expectEqualSlices(f32, &pcm, store.get(id).?.channels[0]);
+    try testing.expectEqualStrings("media/0001-Bass freeze.wav", p.findMedia(id).?.path.slice());
+    // stems: WAVs in a folder → one zip that unzips to that folder
+    try cwd.createDirPath(io, "/Song stems");
+    for ([_][]const u8{ "/Song stems/01 Bass.wav", "/Song stems/02 Drums.wav" }) |f| try cwd.writeFile(io, .{ .sub_path = f, .data = wav });
+    const z = try zip.write(gpa, &fs, "Song stems");
+    defer gpa.free(z);
+    var fs2 = MemFs.init(gpa);
+    defer fs2.deinit();
+    _ = try zip.read(gpa, &fs2, z, "out");
+    const back = try cwd.readFileAlloc(fs2.io(), "out/Song stems/02 Drums.wav", gpa, .unlimited);
+    defer gpa.free(back);
+    try testing.expectEqualSlices(u8, wav, back);
+}

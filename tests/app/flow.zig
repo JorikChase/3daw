@@ -1940,6 +1940,145 @@ test "app MIDI depth over MCP: strum, arpeggiate, humanise, glue, split, mute, p
     try testing.expect(tr.notes.items[2].mute);
 }
 
+// ---------------------------------------------------------------- docs/export.md
+
+fn readWav(gpa: std.mem.Allocator, io: Io, p: []const u8) !io_mod.wav.Audio {
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, p, gpa, .unlimited);
+    defer gpa.free(bytes);
+    return io_mod.wav.read(gpa, bytes);
+}
+
+test "app export: mixdown / stems / freeze / bounce over MCP — exact renders, undo, save/open keeps freeze" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const path = struct {
+        fn f(a: std.mem.Allocator, b: []const u8, name: []const u8) ![]const u8 {
+            return std.fmt.allocPrint(a, "{s}/{s}", .{ b, name });
+        }
+    }.f;
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    try writeNoise(gpa, io, tmp.dir, "noise.wav");
+    const app = try App.create(gpa, io, .{ .project_folder = try path(arena, base, "Export.3daw"), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
+    defer app.destroy();
+    var mailbox: mcp.Mailbox = .{};
+    var ui: CountingUi = .{ .app = app, .mailbox = &mailbox };
+    const ui_thread = try std.Thread.spawn(.{}, CountingUi.run, .{&ui});
+    defer {
+        ui.stop.store(true, .release);
+        ui_thread.join();
+    }
+    const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+    defer srv.stop();
+    var ub: [64]u8 = undefined;
+    var c: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = srv.url(&ub) };
+    _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "app-export", .version = "0" } });
+
+    // a song: T1 saw (EQ + saturator: latency), T2 noise (delay)
+    const saw = int(try c.call("media_import", .{ .path = try path(arena, base, "saw.wav") }), "media");
+    const noise = int(try c.call("media_import", .{ .path = try path(arena, base, "noise.wav") }), "media");
+    const t1 = int(try c.call("track_add", .{ .name = "Saw" }), "created");
+    const t2 = int(try c.call("track_add", .{ .name = "Noise" }), "created");
+    _ = try c.call("clip_add", .{ .track = t1, .media = saw, .start = 0, .length = 4 * q });
+    _ = try c.call("clip_add", .{ .track = t2, .media = noise, .start = 2 * q, .length = q });
+    const eq = int(try c.call("device_add", .{ .track = t1, .kind = "eq" }), "created");
+    _ = try c.call("eq_set_band", .{ .device = eq, .band = 0, .value = .{ .on = true, .kind = "bell", .freq_hz = 700, .gain_db = 4 } });
+    _ = try c.call("device_add", .{ .track = t1, .kind = "saturator" });
+    _ = try c.call("device_add", .{ .track = t2, .kind = "delay" });
+    _ = try c.call("track_set_gain", .{ .track = t1, .db = -6 });
+    const end: i64 = 8 * q;
+
+    const ref_path = try path(arena, base, "ref.wav");
+    _ = try c.call("render_offline", .{ .start = 0, .end = end, .path = ref_path });
+    var ref = try readWav(gpa, io, ref_path);
+    defer ref.deinit(gpa);
+    try testing.expect(peak(ref.channels[0]) > 0.05);
+
+    // mixdown, 32-bit float: the same samples as render_offline
+    const mix_path = try path(arena, base, "mix.wav");
+    _ = try c.call("export_mixdown", .{ .path = mix_path, .end = end, .format = "wav32f" });
+    {
+        var w = try readWav(gpa, io, mix_path);
+        defer w.deinit(gpa);
+        try testing.expectEqualSlices(f32, ref.channels[0], w.channels[0]);
+        try testing.expectEqualSlices(f32, ref.channels[1], w.channels[1]);
+    }
+    // 16-bit at 44.1 kHz to −16 LUFS
+    {
+        const r = try c.call("export_mixdown", .{ .path = try path(arena, base, "mix16.wav"), .end = end, .format = "wav16", .sample_rate = 44_100, .loudness_lufs = -16 });
+        try testing.expect(@abs(num(r.get("out_lufs").?) + 16) < 0.15);
+        var w = try readWav(gpa, io, try path(arena, base, "mix16.wav"));
+        defer w.deinit(gpa);
+        try testing.expectEqual(@as(u32, 44_100), w.sample_rate);
+        try testing.expectEqual(@as(u16, 16), w.src_bits);
+    }
+    // stems + the mix, one pass
+    {
+        const dir = try path(arena, base, "stems");
+        const r = try c.call("export_stems", .{ .dir = dir, .end = end, .include_mix = true, .format = "wav24" });
+        try testing.expectEqual(@as(usize, 3), r.get("stems").?.array.items.len); // mix + 2 tracks (main excluded)
+        for ([_][]const u8{ "00 Mix.wav", "01 Saw.wav", "02 Noise.wav" }) |f| {
+            var w = try readWav(gpa, io, try path(arena, dir, f));
+            defer w.deinit(gpa);
+            try testing.expectEqual(ref.channels[0].len, w.channels[0].len);
+        }
+    }
+
+    // freeze T1: same render; undo / redo; unfreeze
+    const fz = try c.call("track_freeze", .{ .track = t1 });
+    try testing.expect(int(fz, "media") > 0);
+    const frozen_media = int(fz, "media");
+    const freezeOf = struct {
+        fn f(cc: *Client, t: i64) !i64 {
+            const p = try cc.call("project_get", .{});
+            for (p.get("tracks").?.array.items) |tr| if (int(tr.object, "id") == t) return int(tr.object.get("freeze").?.object, "media");
+            return error.NotFound;
+        }
+    }.f;
+    try testing.expectEqual(frozen_media, try freezeOf(&c, t1));
+    {
+        const p2 = try path(arena, base, "frozen.wav");
+        _ = try c.call("render_offline", .{ .start = 0, .end = end, .path = p2 });
+        var w = try readWav(gpa, io, p2);
+        defer w.deinit(gpa);
+        try testing.expectEqualSlices(f32, ref.channels[0], w.channels[0]);
+    }
+    _ = try c.call("project_undo", .{});
+    try testing.expectEqual(@as(i64, 0), try freezeOf(&c, t1));
+    _ = try c.call("project_redo", .{});
+    try testing.expectEqual(frozen_media, try freezeOf(&c, t1));
+    // save / open keeps it
+    const proj = try path(arena, base, "Saved.3daw");
+    _ = try c.call("project_save", .{ .path = proj });
+    _ = try c.call("project_open", .{ .path = proj });
+    try testing.expectEqual(frozen_media, try freezeOf(&c, t1));
+    _ = try c.call("track_unfreeze", .{ .track = t1 });
+    try testing.expectEqual(@as(i64, 0), try freezeOf(&c, t1));
+
+    // bounce T2 in place with its delay: same render; the original sits in "Bounced"
+    _ = try c.call("bounce_in_place", .{ .track = t2 });
+    {
+        const p2 = try path(arena, base, "bounced.wav");
+        _ = try c.call("render_offline", .{ .start = 0, .end = end, .path = p2 });
+        var w = try readWav(gpa, io, p2);
+        defer w.deinit(gpa);
+        try testing.expectEqualSlices(f32, ref.channels[0], w.channels[0]);
+        const p = try c.call("project_get", .{});
+        for (p.get("tracks").?.array.items) |tr| if (int(tr.object, "id") == t2) {
+            try testing.expectEqualStrings("Bounced", tr.object.get("playlists").?.array.items[0].object.get("name").?.string);
+            try testing.expect(tr.object.get("devices").?.array.items[0].object.get("bypass").?.bool);
+        };
+    }
+    // nothing running: job_cancel says so
+    try testing.expect(!(try c.call("job_cancel", .{})).get("canceled").?.bool);
+}
+
 test "app instruments over MCP: sampler / drum rack / specimen, sample once per project, factory + user presets, notes render, undo, save/open" {
     const io = testing.io;
     const gpa = testing.allocator;

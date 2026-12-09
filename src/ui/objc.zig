@@ -139,6 +139,10 @@ pub const AuxWindow = struct {
 
     /// A titled, resizable window (another monitor is fine) with a Metal layer, events offset by
     /// `offset`. `screen`: content top-left on screen (top-left origin), else cascaded.
+    pub fn surfaceSource(self: *const AuxWindow) @import("gpu.zig").SurfaceSource {
+        return .{ .metal = self.layer };
+    }
+
     pub fn create(w: f64, h: f64, screen: ?[2]f32, title: [*:0]const u8, offset: [2]f32) ?AuxWindow {
         registerClasses();
         var slot: ?usize = null;
@@ -527,6 +531,11 @@ pub const Window = struct {
 
     /// The window's content view: a plain container whose first subview is the Metal view.
     /// Plugin editor NSViews (D54) are added to it as later subviews, so they draw above Metal.
+    /// The CAMetalLayer the GPU surface is made from.
+    pub fn surfaceSource(self: *const Window) @import("gpu.zig").SurfaceSource {
+        return .{ .metal = self.layer };
+    }
+
     pub fn contentView(self: *const Window) id {
         return msg(id, self.window, "contentView", .{});
     }

@@ -22,6 +22,13 @@
 //! (`Track.gain_points`); older files load with no links, no playlists, no envelopes.
 //! Version 7 (D75 Session view) adds scenes, the global launch quantisation and `launch` on clips
 //! (a session clip is a clip whose `lane` is a scene id); older files load with no scenes.
+//! Version 8 (Tune, D82/D87) adds per-track `tune_notes` (graph-editor notes); the per-singer
+//! voicing curve lives in the Tune device's (hidden) fx params. Older files load with no notes and
+//! the default curve.
+//! Version 9 (native instruments, docs/instruments.md) adds per-track `zones` and `pads` and the
+//! sampler / drums / specimen device kinds; older files load with none.
+//! `Track.freeze` (docs/export.md) is optional, so older files load unfrozen and older readers
+//! ignore it.
 const std = @import("std");
 const core = @import("core");
 const wav = @import("wav.zig");
@@ -29,7 +36,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 7;
+pub const format_version: u32 = 9;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -158,6 +165,10 @@ const TrackJ = struct {
     // native instruments (docs/instruments.md; absent in older files)
     zones: []const P.Zone = &.{},
     pads: []const PadJ = &.{},
+    // freeze (docs/export.md; absent in older files: not frozen)
+    freeze: P.render_cmd.Freeze = .{},
+    // v8 (Tune graph notes)
+    tune_notes: []const P.TuneNote = &.{},
 };
 const PadJ = struct { id: core.Id, device: core.Id = P.none, index: u8 = 0, note: u8 = 36, name: []const u8 = "", choke: u8 = 0, mute: bool = false, solo: bool = false, p: [core.fx.max_pad_params]f32 = core.fx.padDefaults() };
 const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none, launch: P.session.Launch = .{} };
@@ -340,7 +351,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const pj = try a.alloc(PadJ, t.pads.items.len);
             for (t.pads.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .device = x.device, .index = x.index, .note = x.note, .name = x.name.slice(), .choke = x.choke, .mute = x.mute, .solo = x.solo, .p = x.p };
             break :pads_ pj;
-        } };
+        }, .freeze = t.freeze, .tune_notes = t.tune_notes.items };
     }
     const ss = try a.alloc(SourceJ, p.sources.items.len);
     for (p.sources.items, ss) |*x, *o| o.* = .{ .id = x.id, .kind = x.kind, .name = x.name.slice(), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp };
@@ -401,6 +412,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         try tp.playlists.ensureTotalCapacity(gpa, t.playlists.len);
         for (t.playlists) |x| tp.playlists.appendAssumeCapacity(.{ .id = x.id, .name = core.Name.from(x.name), .rating = @min(x.rating, 5) });
         tp.show_lanes = t.show_lanes;
+        tp.freeze = t.freeze;
         try tp.gain_points.appendSlice(gpa, t.gain_points);
         try tp.zones.appendSlice(gpa, t.zones);
         try tp.pads.ensureTotalCapacity(gpa, t.pads.len);
@@ -409,6 +421,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
             for (&pp.p, x.p, core.fx.pad_specs) |*d, v, sp| d.* = if (std.math.isFinite(v)) core.fx.clampReal(sp, v) else sp.def;
             tp.pads.appendAssumeCapacity(pp);
         }
+        try tp.tune_notes.appendSlice(gpa, t.tune_notes);
         nt = undefined;
     }
     // Keep ids unique even if the file's counter is stale.
@@ -429,6 +442,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.gain_points.items) |x| max_id = @max(max_id, x.id);
         for (t.zones.items) |x| max_id = @max(max_id, x.id);
         for (t.pads.items) |x| max_id = @max(max_id, x.id);
+        for (t.tune_notes.items) |x| max_id = @max(max_id, x.id);
         for (t.clips.items) |x| max_id = @max(max_id, x.link);
         for (t.midi_clips.items) |x| max_id = @max(max_id, x.link);
     }
@@ -518,6 +532,14 @@ pub fn loadMediaProgress(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, folder: []
 pub fn importWav(gpa: std.mem.Allocator, io: Io, src_dir: Io.Dir, src_path: []const u8, dir: Io.Dir, folder: []const u8, p: *core.Project, store: *media.MediaStore) !core.MediaId {
     const bytes = try src_dir.readFileAlloc(io, src_path, gpa, .limited(@min(4 << 30, std.math.maxInt(usize))));
     defer gpa.free(bytes);
+    return addMediaWav(gpa, io, dir, folder, p, store, std.fs.path.basename(src_path), bytes);
+}
+
+/// Add WAV `bytes` (any format `wav.read` takes; f32 keeps the samples exactly) as project media:
+/// written to `<folder>/media/NNNN-<name>`, registered in `p`, decoded into `store`
+/// (docs/export.md: freeze / bounce audio).
+pub fn addMediaWav(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, folder: []const u8, p: *core.Project, store: *media.MediaStore, name: []const u8, bytes: []const u8) !core.MediaId {
+    const src_path = name;
     var a = try wav.read(gpa, bytes);
     errdefer a.deinit(gpa);
 
@@ -815,7 +837,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":8}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":10}"));
 }
 
 test "json round trip" {
@@ -958,6 +980,7 @@ test "json round trip v6: linked clips, sources, playlists, lanes, gain points" 
     try testing.expectEqualSlices(P.ClipSource, p.sources.items, r.sources.items);
     for (p.tracks.items, r.tracks.items) |x, y| {
         try testing.expectEqual(x.show_lanes, y.show_lanes);
+        try testing.expectEqual(x.freeze, y.freeze);
         try testing.expectEqual(x.playlists.items.len, y.playlists.items.len);
         for (x.playlists.items, y.playlists.items) |u, v| {
             try testing.expectEqual(u.id, v.id);
@@ -1010,6 +1033,27 @@ test "json round trip: native instruments (sampler zones, drum pads, specimen pa
     }
     try testing.expectEqual(@as(usize, 16), r.tracks.items[1].pads.items.len);
     try testing.expectEqual(@as(f32, 0.4), r.tracks.items[2].devices.items[0].fx[core.fx.specimen.morph]);
+}
+
+test "json round trip v8: Tune graph notes and the learned voicing curve (D87)" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-v.wav", 48_000, 1, 96_000);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Vox") } })).created;
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 4 * core.time.ticks_per_quarter } })).created;
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .tune } })).created;
+    _ = try p.apply(gpa, .{ .add_tune_note = .{ .device = d, .clip = c, .start = 100, .end = 9000, .centre = 59.6, .target = 60.25, .amount = 0.7, .speed_ms = 30, .keep = 0.4 } });
+    _ = try p.apply(gpa, .{ .add_tune_note = .{ .device = d, .clip = c, .start = 9000, .end = 20000, .centre = 62.1 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = d, .param = core.fx.tune.cal_learned, .value = 1 } });
+    for (0..16) |i| _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = d, .param = @intCast(core.fx.tune.cal0 + i), .value = @as(f32, @floatFromInt(i)) / 15 } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var r = try fromJson(gpa, text);
+    defer r.deinit(gpa);
+    try testing.expectEqualSlices(P.TuneNote, p.tracks.items[0].tune_notes.items, r.tracks.items[0].tune_notes.items);
+    try testing.expectEqualSlices(f32, &p.tracks.items[0].devices.items[0].fx, &r.tracks.items[0].devices.items[0].fx);
+    try testing.expect(r.next_id > r.tracks.items[0].tune_notes.items[1].id);
 }
 
 test "json round trip v7: scenes, session clips, launch settings" {

@@ -36,6 +36,8 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     engine.addImport("dsp", dsp);
     engine.addImport("io", io);
     engine.addImport("plugins", plugins);
+    // the OS layer is only reached on Linux / Windows; the engine imports it everywhere
+    engine.addImport("platform", M.mod(b, "src/platform/root.zig", target, optimize));
     const eopts = b.addOptions();
     eopts.addOption([]const u8, "testplug", "");
     engine.addOptions("engine_test", eopts);

@@ -1,7 +1,8 @@
 //! WebGPU renderer (Dawn, D40; written against the standard webgpu.h so wgpu-native still
-//! builds, R4). One pipeline, one instanced draw. D49 summaries live in two growable read-only
+//! builds, R4 — and wgpu-native is what Linux uses, docs/ports/README.md). One pipeline, one instanced draw. D49 summaries live in two growable read-only
 //! storage buffers; colour ramps in a 256×4 RGBA texture; glyphs in an R8 atlas.
 const std = @import("std");
+const core = @import("core");
 const draw = @import("draw.zig");
 pub const c = @cImport({
     @cInclude("webgpu/webgpu.h");
@@ -18,11 +19,56 @@ fn svSlice(s: c.WGPUStringView) []const u8 {
     return @as([*]const u8, @ptrCast(s.data))[0..len];
 }
 
+/// Where a surface comes from: the window's native handle per OS (macOS CAMetalLayer, the
+/// reference; Linux Xlib or Wayland; Windows HWND), docs/ports/README.md.
+pub const SurfaceSource = union(enum) {
+    metal: ?*anyopaque,
+    xlib: struct { display: ?*anyopaque, window: u64 },
+    wayland: struct { display: ?*anyopaque, surface: ?*anyopaque },
+    hwnd: struct { hinstance: ?*anyopaque, hwnd: ?*anyopaque },
+};
+
+fn makeSurface(instance: c.WGPUInstance, src: SurfaceSource) c.WGPUSurface {
+    var sd = std.mem.zeroes(c.WGPUSurfaceDescriptor);
+    switch (src) {
+        .metal => |layer| {
+            var x = std.mem.zeroes(c.WGPUSurfaceSourceMetalLayer);
+            x.chain.sType = c.WGPUSType_SurfaceSourceMetalLayer;
+            x.layer = layer;
+            sd.nextInChain = @ptrCast(&x.chain);
+            return c.wgpuInstanceCreateSurface(instance, &sd);
+        },
+        .xlib => |v| {
+            var x = std.mem.zeroes(c.WGPUSurfaceSourceXlibWindow);
+            x.chain.sType = c.WGPUSType_SurfaceSourceXlibWindow;
+            x.display = v.display;
+            x.window = v.window;
+            sd.nextInChain = @ptrCast(&x.chain);
+            return c.wgpuInstanceCreateSurface(instance, &sd);
+        },
+        .wayland => |v| {
+            var x = std.mem.zeroes(c.WGPUSurfaceSourceWaylandSurface);
+            x.chain.sType = c.WGPUSType_SurfaceSourceWaylandSurface;
+            x.display = v.display;
+            x.surface = v.surface;
+            sd.nextInChain = @ptrCast(&x.chain);
+            return c.wgpuInstanceCreateSurface(instance, &sd);
+        },
+        .hwnd => |v| {
+            var x = std.mem.zeroes(c.WGPUSurfaceSourceWindowsHWND);
+            x.chain.sType = c.WGPUSType_SurfaceSourceWindowsHWND;
+            x.hinstance = v.hinstance;
+            x.hwnd = v.hwnd;
+            sd.nextInChain = @ptrCast(&x.chain);
+            return c.wgpuInstanceCreateSurface(instance, &sd);
+        },
+    }
+}
+
 pub const FrameTimes = struct { acquire_ns: u64 = 0, encode_ns: u64 = 0, submit_ns: u64 = 0, present_ns: u64 = 0, ok: bool = false };
 
-extern fn clock_gettime_nsec_np(clock: c_int) u64;
 pub fn nowNs() u64 {
-    return clock_gettime_nsec_np(8); // CLOCK_UPTIME_RAW
+    return core.rt.clockNs(8); // CLOCK_UPTIME_RAW
 }
 
 pub const Gpu = struct {
@@ -60,7 +106,7 @@ pub const Gpu = struct {
         c.wgpuInstanceProcessEvents(g.instance);
     }
 
-    pub fn init(layer: ?*anyopaque, width: u32, height: u32, transparent: bool, atlas_px: []const u8, atlas_w: u32, atlas_h: u32, ramps: []const u32, ramp_rows: u32, max_instances: usize) !Gpu {
+    pub fn init(src_: SurfaceSource, width: u32, height: u32, transparent: bool, atlas_px: []const u8, atlas_w: u32, atlas_h: u32, ramps: []const u32, ramp_rows: u32, max_instances: usize) !Gpu {
         var g: Gpu = undefined;
         g.ramp_rows = .{ 0, 1 };
         g.summ_buf = null;
@@ -72,12 +118,7 @@ pub const Gpu = struct {
         g.plot_cap = 0;
         g.plot_xform = .{ 0, 0, 1 };
         g.instance = c.wgpuCreateInstance(null) orelse return error.NoInstance;
-        var src = std.mem.zeroes(c.WGPUSurfaceSourceMetalLayer);
-        src.chain.sType = c.WGPUSType_SurfaceSourceMetalLayer;
-        src.layer = layer;
-        var sd = std.mem.zeroes(c.WGPUSurfaceDescriptor);
-        sd.nextInChain = @ptrCast(&src.chain);
-        g.surface = c.wgpuInstanceCreateSurface(g.instance, &sd) orelse return error.NoSurface;
+        g.surface = makeSurface(g.instance, src_) orelse return error.NoSurface;
 
         const A = struct {
             adapter: c.WGPUAdapter = null,
@@ -94,7 +135,8 @@ pub const Gpu = struct {
         aopts.featureLevel = c.WGPUFeatureLevel_Core;
         aopts.powerPreference = c.WGPUPowerPreference_HighPerformance;
         aopts.compatibleSurface = g.surface;
-        aopts.backendType = c.WGPUBackendType_Metal;
+        // macOS: Metal. Elsewhere the implementation picks (wgpu-native: Vulkan, else GL; D3D12 on Windows).
+        aopts.backendType = if (src_ == .metal) c.WGPUBackendType_Metal else c.WGPUBackendType_Undefined;
         var acb = std.mem.zeroes(c.WGPURequestAdapterCallbackInfo);
         acb.mode = c.WGPUCallbackMode_AllowProcessEvents;
         acb.callback = A.cb;
@@ -390,13 +432,8 @@ pub const Gpu = struct {
     // atlas and waveform buffers; each has its own swap chain).
     pub const Surface = struct { surface: c.WGPUSurface, width: u32 = 0, height: u32 = 0 };
 
-    pub fn createSurface(g: *Gpu, layer: ?*anyopaque, width: u32, height: u32) !Surface {
-        var src = std.mem.zeroes(c.WGPUSurfaceSourceMetalLayer);
-        src.chain.sType = c.WGPUSType_SurfaceSourceMetalLayer;
-        src.layer = layer;
-        var sd = std.mem.zeroes(c.WGPUSurfaceDescriptor);
-        sd.nextInChain = @ptrCast(&src.chain);
-        var s = Surface{ .surface = c.wgpuInstanceCreateSurface(g.instance, &sd) orelse return error.NoSurface };
+    pub fn createSurface(g: *Gpu, src: SurfaceSource, width: u32, height: u32) !Surface {
+        var s = Surface{ .surface = makeSurface(g.instance, src) orelse return error.NoSurface };
         g.configureSurface(&s, width, height);
         return s;
     }

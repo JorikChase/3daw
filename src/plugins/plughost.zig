@@ -42,7 +42,7 @@ const Server = struct {
     busy: std.atomic.Value(u32) = .init(0),
 
     fn audioMain(s: *Server) void {
-        _ = sys.pthread_set_qos_class_self_np(sys.QOS_CLASS_USER_INTERACTIVE, 0);
+        sys.setQos(sys.QOS_CLASS_USER_INTERACTIVE);
         const h = s.shm.hdr();
         const inst = s.inst.?;
         var ins: [sandbox.max_ch][]const f32 = undefined;

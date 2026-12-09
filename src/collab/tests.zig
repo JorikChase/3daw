@@ -72,6 +72,12 @@ fn anyTrack(r: std.Random, p: *const P.Project) core.Id {
     return if (pick(r, P.Track, p.tracks.items)) |t| t.id else 0xdead;
 }
 
+/// A Tune device when the project has one (most random devices are not).
+fn anyTuneDevice(r: std.Random, p: *const P.Project) core.Id {
+    for (p.tracks.items) |t| for (t.devices.items) |d| if (d.kind == .tune and r.uintLessThan(u8, 4) != 0) return d.id;
+    return anyOf(r, p, "devices");
+}
+
 fn anyOf(r: std.Random, p: *const P.Project, comptime field: []const u8) core.Id {
     if (r.uintLessThan(u8, 20) == 0) return 0xbeef;
     var n: usize = 0;
@@ -156,6 +162,21 @@ fn anyScene(r: std.Random, p: *const P.Project) core.Id {
     return p.scenes.items[r.uintLessThan(usize, p.scenes.items.len)].id;
 }
 
+/// A main-lane audio clip: its track and extent (for bounces that apply).
+fn anyClipLoc(r: std.Random, p: *const P.Project) ?struct { track: core.Id, start: core.Tick, length: core.Tick } {
+    var n: usize = 0;
+    for (p.tracks.items) |t| for (t.clips.items) |c| {
+        if (c.lane == P.none) n += 1;
+    };
+    if (n == 0) return null;
+    var k = r.uintLessThan(usize, n);
+    for (p.tracks.items) |t| for (t.clips.items) |c| if (c.lane == P.none) {
+        if (k == 0) return .{ .track = t.id, .start = c.start, .length = c.length };
+        k -= 1;
+    };
+    return null;
+}
+
 fn anyClipId(r: std.Random, p: *const P.Project) core.Id {
     return if (r.boolean()) anyOf(r, p, "clips") else anyOf(r, p, "midi_clips");
 }
@@ -168,6 +189,10 @@ fn m5Slot() *M5Slot {
     m5_next = (m5_next + 1) % m5_slots.len;
     return &m5_slots[m5_next];
 }
+
+/// Set by the fuzz test to steer some commands toward variants that have not been applied yet, so
+/// coverage of every Command variant does not depend on luck as variants are added.
+var force_tag: ?std.meta.Tag(Command) = null;
 
 pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     const Tag = std.meta.Tag(Command);
@@ -182,6 +207,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     if (tag == .set_tempo and r.boolean()) tag = .remove_auto_point;
     if (tag == .set_track_kind and r.boolean()) tag = .add_note;
     if ((tag == .remove_midi_clip or tag == .remove_note) and r.boolean()) tag = .add_midi_clip;
+    if (force_tag) |f| tag = f; // coverage steering (fuzz test): the least-applied variant
     // M4 added four variants; keep the rarer route edits covered on every seed
     if (tag == .remove_send and r.boolean()) tag = .set_route;
     if (tag == .set_view_mode and r.boolean()) tag = .set_send; // a send needs a return track: give it more tries
@@ -192,6 +218,9 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     if (tag == .legato_notes and r.boolean()) tag = .set_track_role;
     // D62/D63: six shaper variants; the move needs a hosted module first
     if ((tag == .set_shape_preset or tag == .set_shape_input) and r.boolean()) tag = .move_shaper_module;
+    // freeze/bounce: four variants; flatten needs a frozen track first
+    if (tag == .unfreeze_track and r.boolean()) tag = .set_track_freeze;
+    if (tag == .flatten_track and r.uintLessThan(u8, 3) == 0) tag = .set_track_freeze;
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {
@@ -221,7 +250,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .rename_clip => .{ .rename_clip = .{ .clip = anyOf(r, p, "clips"), .name = nm } },
         .remove_clip => .{ .remove_clip = .{ .clip = anyOf(r, p, "clips") } },
         .set_clip_fades => .{ .set_clip_fades = .{ .clip = anyOf(r, p, "clips"), .fade_in = r.intRangeAtMost(i64, 0, 4) * 176_400, .fade_out = r.intRangeAtMost(i64, 0, 4) * 176_400, .shape = r.enumValue(P.FadeShape) } },
-        .add_device => .{ .add_device = .{ .track = anyTrack(r, p), .kind = r.enumValue(P.DeviceKind), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
+        .add_device => .{ .add_device = .{ .track = anyTrack(r, p), .kind = if (r.uintLessThan(u8, 6) == 0) .tune else r.enumValue(P.DeviceKind), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
         .add_plugin => .{ .add_plugin = .{ .track = anyTrack(r, p), .format = r.enumValue(P.PluginFormat), .uid = Name.from("org.example.fx"), .name = nm, .index = if (r.boolean()) 0 else null, .sandbox = r.boolean() } },
         .set_plugin_state => .{ .set_plugin_state = .{ .device = anyOf(r, p, "devices"), .state_path = Name.from(if (r.boolean()) "plugins/ab12.bin" else "plugins/cd34.bin") } },
         .set_plugin_sandbox => .{ .set_plugin_sandbox = .{ .device = anyOf(r, p, "devices"), .on = r.boolean() } },
@@ -432,6 +461,26 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_pad => .{ .set_pad = .{ .pad = anyOf(r, p, "pads"), .note = if (r.boolean()) r.uintLessThan(u8, 130) else null, .choke = if (r.boolean()) r.uintLessThan(u8, 18) else null, .mute = if (r.boolean()) r.boolean() else null, .name = if (r.boolean()) nm else null } },
         .set_pad_param => .{ .set_pad_param = .{ .pad = anyOf(r, p, "pads"), .param = r.uintLessThan(u32, 18), .value = r.float(f32) * 30000 - 100 } },
         .remove_pad => .{ .remove_pad = .{ .pad = anyOf(r, p, "pads") } },
+        // ---- Tune graph notes (D82)
+        .add_tune_note => blk: {
+            const s0 = r.intRangeAtMost(i64, 0, 40) * 2000;
+            break :blk .{ .add_tune_note = .{ .device = anyTuneDevice(r, p), .clip = anyOf(r, p, "clips"), .start = s0, .end = s0 + r.intRangeAtMost(i64, 1, 20) * 1000, .centre = 40 + r.float(f32) * 40, .target = if (r.boolean()) -1 else 50 + r.float(f32) * 20, .amount = r.float(f32) } };
+        },
+        .set_tune_note => blk: {
+            const s0 = r.intRangeAtMost(i64, 0, 40) * 2000;
+            break :blk .{ .set_tune_note = .{ .note = anyOf(r, p, "tune_notes"), .start = s0, .end = s0 + r.intRangeAtMost(i64, 1, 20) * 1000, .target = if (r.boolean()) -1 else 50 + r.float(f32) * 20, .amount = r.float(f32), .speed_ms = if (r.boolean()) -1 else r.float(f32) * 200, .keep = if (r.boolean()) -1 else r.float(f32) } };
+        },
+        .remove_tune_note => .{ .remove_tune_note = .{ .note = anyOf(r, p, "tune_notes") } },
+        .split_tune_note => blk: {
+            const nid = anyOf(r, p, "tune_notes");
+            var at: i64 = r.intRangeAtMost(i64, 0, 60) * 1000;
+            if (P.findTuneNote(p, nid)) |l| {
+                const n = p.tracks.items[l.track].tune_notes.items[l.index];
+                if (n.end - n.start > 1) at = n.start + @divTrunc(n.end - n.start, 2);
+            }
+            break :blk .{ .split_tune_note = .{ .note = nid, .at = at } };
+        },
+        .clear_tune_notes => .{ .clear_tune_notes = .{ .device = anyTuneDevice(r, p) } },
         // ---- takes + automation polish
         .add_auto_points => blk: {
             const b = autoSlot();
@@ -476,6 +525,16 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             const n = if (valid) 1 + r.uintLessThan(usize, 2) else r.uintLessThan(usize, 4);
             for (b[0..n]) |*x| x.* = if (valid) .{ .clip = slottedClip(r, p) orelse anyClipId(r, p), .start = r.intRangeAtMost(i64, 0, 32) * 705_600, .length = r.intRangeAtMost(i64, 1, 16) * 352_800, .phase = r.intRangeAtMost(i64, 0, 8) * 352_800 } else .{ .clip = anyClipId(r, p), .start = r.intRangeAtMost(i64, -1, 32) * 705_600, .length = r.intRangeAtMost(i64, -1, 16) * 352_800, .phase = r.intRangeAtMost(i64, -1, 8) * 352_800 };
             break :blk .{ .capture_session = .{ .spans = b[0..n] } };
+        },
+        // freeze / flatten / bounce (docs/export.md): mostly a real clip's extent on its track so
+        // bounces apply; some edge values (missing ids, cut clips) are rejected
+        .set_track_freeze => .{ .set_track_freeze = .{ .track = anyTrack(r, p), .media = media, .start = r.intRangeAtMost(i64, -1, 16) * 705_600 } },
+        .unfreeze_track => .{ .unfreeze_track = .{ .track = anyTrack(r, p) } },
+        .flatten_track => .{ .flatten_track = .{ .track = anyTrack(r, p) } },
+        .apply_bounce => blk: {
+            if (anyClipLoc(r, p)) |c| if (r.uintLessThan(u8, 5) != 0)
+                break :blk .{ .apply_bounce = .{ .track = c.track, .media = media, .start = c.start, .length = c.length, .with_fx = r.boolean() } };
+            break :blk .{ .apply_bounce = .{ .track = anyTrack(r, p), .media = media, .start = r.intRangeAtMost(i64, -1, 16) * 705_600, .length = r.intRangeAtMost(i64, -1, 8) * 705_600, .with_fx = r.boolean() } };
         },
         .set_view_mode => switch (r.uintLessThan(u8, 3)) {
             0 => .{ .set_view_mode = .{ .target = .global, .mode = r.enumValue(P.ViewMode) } },
@@ -559,6 +618,8 @@ fn fuzzOnce(seed: u64, seen: *std.EnumArray(std.meta.Tag(Command), usize)) !void
                     continue;
                 }
                 _ = try s.refresh();
+                force_tag = if (r.uintLessThan(u8, 3) == 0) leastApplied(seen, &applied) else null;
+                defer force_tag = null;
                 const cmd = randomCommand(r, &s.cur);
                 // local fidelity: the doc after the edit materializes to exactly core's result
                 var expect = try s.cur.clone(gpa);
@@ -1087,6 +1148,44 @@ fn exportOf(gpa: std.mem.Allocator, h: *ffi.Handle) ![]u8 {
     return gpa.dupe(u8, ptr[0..len]);
 }
 
+test "Tune (D87): a learned voicing curve and graph notes reach the other peer; concurrent note edits converge" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    try sync(gpa, a, b);
+    const q = core.time.ticks_per_quarter;
+    const t = (try a.apply(.{ .add_track = .{ .name = Name.from("Vox") } }, "ana")).created;
+    const c = (try a.apply(.{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 4 * q } }, "ana")).created;
+    const d = (try a.apply(.{ .add_device = .{ .track = t, .kind = .tune } }, "ana")).created;
+    // ana learned a curve for this singer (D87)
+    _ = try a.apply(.{ .set_fx_param = .{ .device = d, .param = core.fx.tune.cal_learned, .value = 1 } }, "ana");
+    for (0..16) |i| _ = try a.apply(.{ .set_fx_param = .{ .device = d, .param = @intCast(core.fx.tune.cal0 + i), .value = @min(1, @as(f32, @floatFromInt(i)) / 10) } }, "ana");
+    const n1 = (try a.apply(.{ .add_tune_note = .{ .device = d, .clip = c, .start = 0, .end = 24_000, .centre = 57.2 } }, "ana")).created;
+    try sync(gpa, a, b);
+    _ = try b.refresh();
+    const bt = &b.cur.tracks.items[b.cur.trackIndex(t).?];
+    try testing.expectEqual(@as(f32, 1), bt.devices.items[0].fx[core.fx.tune.cal_learned]);
+    for (0..16) |i| try testing.expectEqual(@min(1, @as(f32, @floatFromInt(i)) / 10), bt.devices.items[0].fx[core.fx.tune.cal0 + i]);
+    try testing.expectEqual(@as(usize, 1), bt.tune_notes.items.len);
+    // concurrently: ana drags the note to C4, ben splits it
+    _ = try a.apply(.{ .set_tune_note = .{ .note = n1, .start = 0, .end = 24_000, .target = 60 } }, "ana");
+    _ = try b.apply(.{ .split_tune_note = .{ .note = n1, .at = 12_000 } }, "ben");
+    try sync(gpa, a, b);
+    _ = try a.refresh();
+    _ = try b.refresh();
+    const ca = try canon(gpa, a);
+    defer gpa.free(ca);
+    const cb = try canon(gpa, b);
+    defer gpa.free(cb);
+    try testing.expectEqualStrings(ca, cb);
+    try testing.expectEqual(@as(usize, 2), a.cur.tracks.items[a.cur.trackIndex(t).?].tune_notes.items.len);
+}
+
 test "D69: concurrent edits of shared content through different linked instances converge" {
     const gpa = testing.allocator;
     const a = try openOffline(gpa, "ana");
@@ -1156,4 +1255,17 @@ fn slottedClip(r: std.Random, p: *const P.Project) ?P.Id {
         };
     }
     return if (n == 0) null else ids[r.uintLessThan(usize, n)];
+}
+
+fn leastApplied(seen: *const std.EnumArray(std.meta.Tag(Command), usize), applied: *const std.EnumArray(std.meta.Tag(Command), usize)) std.meta.Tag(Command) {
+    var best = std.enums.values(std.meta.Tag(Command))[0];
+    var best_n: usize = std.math.maxInt(usize);
+    for (std.enums.values(std.meta.Tag(Command))) |t| {
+        const n = seen.get(t) + applied.get(t);
+        if (n < best_n) {
+            best = t;
+            best_n = n;
+        }
+    }
+    return best;
 }

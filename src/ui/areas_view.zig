@@ -785,8 +785,6 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     return true;
 }
 
-extern fn clock_gettime_nsec_np(clock: u32) u64;
-
 /// App start: preset folders, then the saved tabs from prefs (else the shipped presets open as
 /// tabs, the 3DAW Default first). `prefs_dir` null = nothing is read or written (tests, CI).
 pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void {
@@ -816,7 +814,7 @@ pub fn autosave(v: *View, force: bool) void {
     const path = v.ws.prefs_path orelse return;
     const key = prefsKey(v);
     if (key == v.ws.saved_key) return;
-    const now = clock_gettime_nsec_np(8);
+    const now = core.rt.clockNs(8);
     if (!force and now -% v.ws.saved_ns < std.time.ns_per_s) return;
     v.ws.saved_ns = now;
     var arena = std.heap.ArenaAllocator.init(v.gpa);

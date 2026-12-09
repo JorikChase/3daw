@@ -59,6 +59,31 @@ pub const SessionTrack = struct {
 
 /// Timeline range in ticks, `end` exclusive.
 pub const Range = struct { start: Tick, end: Tick };
+
+// ---- docs/export.md: rendering workflows
+pub const ExportFormat = enum { wav16, wav24, wav32f };
+pub const ExportOpts = struct {
+    format: ExportFormat = .wav24,
+    /// null = the project rate.
+    sample_rate: ?u32 = null,
+    /// TPDF dither for 16/24-bit.
+    dither: bool = true,
+    /// Peak normalisation target (dBFS); with `loudness_lufs` a ceiling.
+    normalize_db: ?f32 = null,
+    /// Integrated loudness target (LUFS).
+    loudness_lufs: ?f32 = null,
+    /// Tail after the range: `tail_auto` until silence (≤ `tail_s`, default 10 s), else `tail_s`.
+    tail_s: ?f64 = null,
+    tail_auto: bool = false,
+};
+/// Freeze a track, or bounce it (`clips` empty: the whole track with its devices when `with_fx`;
+/// else just those clips, before the devices).
+pub const TrackRender = struct {
+    track: core.Id,
+    op: enum { freeze, bounce },
+    with_fx: bool = true,
+    clips: []const core.Id = &.{},
+};
 /// M5 MIDI: what `midi_import` created.
 pub const MidiImported = struct { tracks: usize = 0, clips: usize = 0, notes: usize = 0, first_clip: core.Id = 0 };
 /// `.als` export (D71): what went into the set and what it could not carry.
@@ -223,6 +248,20 @@ pub const EqRequest = union(enum) {
     config_patch: struct { device: core.Id, value: std.json.Value },
 };
 
+/// Tune (D82/D87): clip analysis, voicing calibration, the analysed pitch curve.
+pub const TuneRequest = union(enum) {
+    /// Analyse the device's clips (clip 0 = all) into graph notes (replaces those clips' notes).
+    analyse: struct { device: core.Id, clip: core.Id = 0 },
+    /// Learn the singer's voicing curve from the device's clips (stored in the device, D87).
+    learn: struct { device: core.Id },
+    /// Back to the default voicing curve.
+    forget: struct { device: core.Id },
+    /// The analysed pitch curve of a clip (run analyse first): frames, MIDI pitch, confidence.
+    curve: struct { device: core.Id, clip: core.Id, max_points: u32 = 400 },
+    /// Apply a factory preset (core.fx.tune_presets) by name.
+    preset: struct { device: core.Id, name: []const u8 },
+};
+
 pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8 };
 
 pub const DragResult = struct { from: ClickResult, to: ClickResult };
@@ -274,6 +313,8 @@ pub const Host = struct {
         /// Take over a long job (render/save/open): return true and later call `completeLong`
         /// (UI thread), or false to have it run inline (blocking).
         beginLong: *const fn (*anyopaque, *Job) anyerror!bool,
+        /// Cancel the running long job (docs/export.md); false when none runs.
+        cancelLong: *const fn (*anyopaque) anyerror!bool,
         /// Write the live UI tree (schema 3daw.ui-tree/1) as one JSON value.
         uiTree: *const fn (*anyopaque, *Stringify) anyerror!void,
         /// Inject pointer down+up through the OS input queue (source = mcp).
@@ -290,6 +331,8 @@ pub const Host = struct {
         area: *const fn (*anyopaque, AreaRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// EQ v2: add/remove a band, solo, analyzer snapshot; writes one JSON value.
         eq: *const fn (*anyopaque, EqRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        /// Tune: analyse / learn / forget / curve; writes one JSON value.
+        tune: *const fn (*anyopaque, TuneRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Arm/disarm automation recording (touch or latch).
         autoRecord: *const fn (*anyopaque, on: bool, mode: RecordMode) anyerror!void,
         /// Co-editing (D14/D15): start sharing and return the ticket (allocated in `arena`).
@@ -389,6 +432,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "beginLong")) return false;
                 return self(p).beginLong(j);
             }
+            fn cancelLong(p: *anyopaque) anyerror!bool {
+                if (!@hasDecl(T, "cancelLong")) return false;
+                return self(p).cancelLong();
+            }
             fn panel(p: *anyopaque, r: PanelRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
                 if (!@hasDecl(T, "panel")) return error.Unsupported;
                 return self(p).panel(r, a, s);
@@ -404,6 +451,10 @@ pub const Host = struct {
             fn eq(p: *anyopaque, r: EqRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
                 if (!@hasDecl(T, "eq")) return error.Unsupported;
                 return self(p).eq(r, a, s);
+            }
+            fn tune(p: *anyopaque, r: TuneRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "tune")) return error.Unsupported;
+                return self(p).tune(r, a, s);
             }
             fn autoRecord(p: *anyopaque, on: bool, m: RecordMode) anyerror!void {
                 if (!@hasDecl(T, "autoRecord")) return error.Unsupported;
@@ -479,11 +530,13 @@ pub const Host = struct {
                 .openProject = openProject,
                 .newProject = newProject,
                 .beginLong = beginLong,
+                .cancelLong = cancelLong,
                 .drag = drag,
                 .panel = panel,
                 .instrument = instrument,
                 .area = area,
                 .eq = eq,
+                .tune = tune,
                 .autoRecord = autoRecord,
                 .sessionShare = sessionShare,
                 .sessionLeave = sessionLeave,
@@ -522,6 +575,12 @@ pub const Request = union(enum) {
     als_export: []const u8,
     aaf_export: struct { path: []const u8, embed: bool = true },
     render_offline: struct { range: Range, path: []const u8 },
+    /// docs/export.md (Long jobs). `range.end` 0 = the end of the song.
+    export_mixdown: struct { range: Range, path: []const u8, opts: ExportOpts = .{} },
+    export_stems: struct { range: Range, dir: []const u8, tracks: []const core.Id = &.{}, fx: bool = true, post_fader: bool = true, include_mix: bool = false, opts: ExportOpts = .{} },
+    render_track: TrackRender,
+    /// Cancel the running long job (render / export / freeze / bounce). Not a long job itself.
+    job_cancel,
     save: []const u8,
     open: []const u8,
     /// null = a fresh session folder.
@@ -535,6 +594,7 @@ pub const Request = union(enum) {
     instrument: InstRequest,
     area: AreaRequest,
     eq: EqRequest,
+    tune: TuneRequest,
     auto_record: struct { on: bool, mode: RecordMode = .touch },
     session_share,
     /// Join a shared project into a new folder (`folder` null = next to the current project). Long job.
@@ -568,7 +628,7 @@ pub const Job = struct {
 
     pub fn isLong(j: *const Job) bool {
         return switch (j.req) {
-            .render_offline, .save, .open, .open_als, .open_aaf, .session_join => true,
+            .render_offline, .export_mixdown, .export_stems, .render_track, .save, .open, .open_als, .open_aaf, .session_join => true,
             else => false,
         };
     }
@@ -577,6 +637,9 @@ pub const Job = struct {
     pub fn kindName(j: *const Job) []const u8 {
         return switch (j.req) {
             .render_offline => "render_offline",
+            .export_mixdown => "export_mixdown",
+            .export_stems => "export_stems",
+            .render_track => |r| if (r.op == .freeze) "track_freeze" else "bounce_in_place",
             .save => "project_save",
             .open => "project_open",
             .open_als => "project_open_als",
@@ -617,6 +680,9 @@ fn writeLongOk(job: *const Job, s: *Stringify) !void {
         .open_als => |a| try s.write(.{ .ok = true, .path = a.path }),
         .open_aaf => |a| try s.write(.{ .ok = true, .path = a.path }),
         .session_join => try s.write(.{ .ok = true }),
+        .export_mixdown => |a| try s.write(.{ .ok = true, .path = a.path }),
+        .export_stems => |a| try s.write(.{ .ok = true, .dir = a.dir }),
+        .render_track => |a| try s.write(.{ .ok = true, .track = a.track }),
         else => unreachable,
     }
 }
@@ -784,11 +850,13 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try h.openProject(p, path);
             try s.write(.{ .ok = true, .path = path });
         },
-        .open_als, .open_aaf, .session_join => return error.Unsupported, // needs a host with beginLong
+        .open_als, .open_aaf, .session_join, .export_mixdown, .export_stems, .render_track => return error.Unsupported, // needs a host with beginLong
+        .job_cancel => try s.write(.{ .ok = true, .canceled = try h.cancelLong(p) }),
         .panel => |r| try h.panel(p, r, job.arena, s),
         .instrument => |r| try h.instrument(p, r, job.arena, s),
         .area => |r| try h.area(p, r, job.arena, s),
         .eq => |r| try h.eq(p, r, job.arena, s),
+        .tune => |r| try h.tune(p, r, job.arena, s),
         .auto_record => |r| {
             try h.autoRecord(p, r.on, r.mode);
             try s.write(.{ .ok = true, .recording_automation = r.on, .mode = @tagName(r.mode) });

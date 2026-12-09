@@ -18,6 +18,7 @@
 //! a theme cannot change layout, ids or hit sizes — and the A52 transform runs over every colour.
 //! A theme that fails a guard rail (§5.4) still loads; `check` lists the warnings.
 const std = @import("std");
+const core = @import("core");
 const tk = @import("tokens.zig");
 const lk = @import("look.zig");
 const prim = @import("prim.zig");
@@ -616,8 +617,6 @@ fn readPath(gpa: std.mem.Allocator, path: []const u8) ?[]u8 {
     return list.toOwnedSlice(gpa) catch null;
 }
 
-extern fn clock_gettime_nsec_np(clock: u32) u64;
-
 /// Theme files in `<dir>/<id>.json` over `tokens_path`. Polls the chain + tokens.json every
 /// `poll_ns` and reloads when their bytes change (hot reload, like D53 panels). A broken edit keeps
 /// the previous tokens and records the error.
@@ -731,7 +730,7 @@ pub const Store = struct {
 
     /// New tokens when a file of the current stack changed since the last load (hot reload).
     pub fn poll(s: *Store, force: bool) ?Tokens {
-        const now = clock_gettime_nsec_np(8);
+        const now = core.rt.clockNs(8);
         if (!force and now -% s.last_poll < s.poll_ns) return null;
         s.last_poll = now;
         if (s.chain_len == 0) return null; // nothing loaded from disk yet
@@ -1012,7 +1011,7 @@ fn writeTestFile(path: [:0]const u8, bytes: []const u8) !void {
 
 test "Store: loads from a folder, lists, hot-reloads on change, keeps the last good version" {
     var db: [128]u8 = undefined;
-    const dir = try std.fmt.bufPrintZ(&db, "/tmp/3daw-theme-test-{d}", .{std.c.getpid()});
+    const dir = try std.fmt.bufPrintZ(&db, "/tmp/3daw-theme-test-{d}", .{core.rt.pid()});
     _ = std.c.mkdir(dir.ptr, 0o755);
     var pb: [256]u8 = undefined;
     const tj = try std.fmt.bufPrintZ(&pb, "{s}/tokens.json", .{dir});

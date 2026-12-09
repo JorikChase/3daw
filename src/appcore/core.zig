@@ -25,6 +25,7 @@ const ui = @import("ui");
 
 pub const autorec = @import("autorec.zig");
 pub const eq_ctl = @import("eq_ctl.zig");
+pub const tune_ctl = @import("tune_ctl.zig");
 pub const session = @import("session.zig");
 
 const T = ui.types;
@@ -99,6 +100,9 @@ pub const Core = struct {
     rec: autorec.Recorder = .{},
     /// EQ v2: analyzer frames, curves, solo (the UI's `EqProvider`).
     eqc: eq_ctl.EqCtl,
+    /// Tune (D82/D87): clip analysis (graph notes, pitch curves) and voicing calibration.
+    tunec: tune_ctl.TuneCtl,
+    tune_ops: u32 = 0,
     /// D75 Session view: capture to the arrangement, recording into a slot.
     sess: session.State = .{},
     midi_takes: u32 = 0,
@@ -114,12 +118,13 @@ pub const Core = struct {
     analysis_ns: i96 = 0,
 
     pub fn init(gpa: std.mem.Allocator, io: Io, project: *core.Project, history: *core.History, media: **io_mod.MediaStore, eng: *engine.Engine, host: Host) Core {
-        return .{ .gpa = gpa, .io = io, .project = project, .history = history, .media = media, .eng = eng, .host = host, .eqc = .{ .gpa = gpa, .eng = eng, .io = io } };
+        return .{ .gpa = gpa, .io = io, .project = project, .history = history, .media = media, .eng = eng, .host = host, .eqc = .{ .gpa = gpa, .eng = eng, .io = io }, .tunec = .{ .gpa = gpa } };
     }
 
     pub fn deinit(c: *Core) void {
         const gpa = c.gpa;
         c.eqc.deinit();
+        c.tunec.deinit();
         c.sess.deinit(gpa);
         c.ui_meters.deinit(gpa);
         c.live_params.deinit(gpa);
@@ -178,10 +183,49 @@ pub const Core = struct {
             .group_track => |x| try c.groupTrack(x.track),
             .add_return => try c.addReturn(),
             .eq_solo => |x| _ = c.eqc.solo(x.device, x.band),
+            .tune_analyse => |x| _ = try c.tuneAnalyse(x.device, x.clip),
+            .tune_learn => |x| _ = try c.tuneLearn(x.device),
+            .tune_forget => |x| try c.tuneForget(x.device),
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
             .save_panel, .dock_editor, .plugin_param, .open_plugin_editor => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
         }
+    }
+
+    // ------------------------------------------------------------------ Tune (D82, D87)
+
+    /// Applies Tune's batch edits as one undo step.
+    const TuneApplier = struct {
+        c: *Core,
+        group: u64,
+        pub fn apply(s: @This(), cmd: core.Command) !P.Applied {
+            return s.c.applyGrouped(cmd, s.group, false);
+        }
+    };
+    fn tuneGroup(c: *Core) TuneApplier {
+        c.tune_ops += 1;
+        return .{ .c = c, .group = 0x54_554E_0000_0000 | @as(u64, c.tune_ops) }; // "TUN" + counter
+    }
+
+    /// Analyse a Tune device's clips (or one) into graph notes; one undo step.
+    pub fn tuneAnalyse(c: *Core, dev: core.Id, clip: core.Id) !tune_ctl.AnalyseResult {
+        const r = try tune_ctl.analyse(&c.tunec, c.project, c.media.*, dev, clip, c.tuneGroup());
+        c.publish(true);
+        c.say(.info, "Tune: {d} notes from {d} clip(s)", .{ r.notes, r.clips });
+        return r;
+    }
+
+    /// Learn the singer's voicing curve from the device's clips (D87); one undo step.
+    pub fn tuneLearn(c: *Core, dev: core.Id) !?dsp.calib.Curve {
+        const r = try tune_ctl.learn(&c.tunec, c.project, c.media.*, dev, c.tuneGroup());
+        c.publish(true);
+        if (r == null) c.say(.warn, "Tune: not enough voiced and unvoiced audio on this track to learn from", .{}) else c.say(.info, "Tune: voicing learned for this singer", .{});
+        return r;
+    }
+
+    pub fn tuneForget(c: *Core, dev: core.Id) !void {
+        try tune_ctl.forget(dev, c.tuneGroup());
+        c.publish(true);
     }
 
     /// A UI edit: automation-record it (touched params), then apply it.

@@ -2,6 +2,7 @@
 //! protocolVersions}, mode 0600, deleted on exit. No token (D43). `3daw mcp` and test runners
 //! read it to find a running instance.
 const std = @import("std");
+const core = @import("core");
 const server = @import("server.zig");
 
 const Io = std.Io;
@@ -26,7 +27,7 @@ pub const Discovery = struct {
             d.dir = try Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
         }
         errdefer if (d.owns_dir) d.dir.close(io);
-        const pid = std.c.getpid();
+        const pid = core.rt.pid();
         d.name_len = (try std.fmt.bufPrint(&d.name_buf, "{d}.json", .{pid})).len;
         var body: [512]u8 = undefined;
         const data = try std.fmt.bufPrint(&body,
@@ -70,7 +71,7 @@ pub fn findInstance(io: Io, gpa: std.mem.Allocator, dir: ?Io.Dir) !?[]u8 {
         defer gpa.free(bytes);
         const parsed = std.json.parseFromSlice(struct { url: []const u8, pid: i32 }, gpa, bytes, .{ .ignore_unknown_fields = true }) catch continue;
         defer parsed.deinit();
-        if (std.c.kill(parsed.value.pid, @enumFromInt(0)) != 0) continue; // stale
+        if (!alive(parsed.value.pid)) continue; // stale
         return try gpa.dupe(u8, parsed.value.url);
     }
     return null;
@@ -88,4 +89,10 @@ test "discovery file: written 0600, found, removed" {
     try std.testing.expectEqualStrings("http://127.0.0.1:4242/mcp", url);
     d.remove(io);
     try std.testing.expectEqual(@as(?[]u8, null), try findInstance(io, std.testing.allocator, tmp.dir));
+}
+
+/// Is process `pid` still running? (POSIX: kill 0. Windows: not checked yet, assumed alive.)
+fn alive(pid: i32) bool {
+    if (comptime @import("builtin").os.tag == .windows) return true;
+    return std.c.kill(pid, @enumFromInt(0)) == 0;
 }

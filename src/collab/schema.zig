@@ -41,14 +41,15 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, zone, pad };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note, zone, pad };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
 pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "scenes", "next_id", "revision" };
-pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "zones", "pads" };
+pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
 fn inList(comptime list: []const []const u8, comptime name: []const u8) bool {
+    @setEvalBranchQuota(10_000);
     for (list) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
 }
@@ -639,8 +640,17 @@ fn materializeLinks(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project,
         }
     }
     const Content = struct { f: *const Lookup };
-    var items: [3]std.AutoHashMapUnmanaged(Id, Content) = @splat(.empty);
-    var groups: [3]Group = @splat(.empty);
+    var items: [4]std.AutoHashMapUnmanaged(Id, Content) = @splat(.empty);
+    var groups: [4]Group = @splat(.empty);
+    // Tune graph notes live on their device's track
+    for (d.ents[@intFromEnum(Kind.tune_note)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        const dl = p.findDevice(getId(&e.f, "device")) orelse continue;
+        try items[3].put(a, id, .{ .f = &e.f });
+        const g = try groups[3].getOrPutValue(a, p.tracks.items[dl.track].id, .empty);
+        try g.value_ptr.append(a, id);
+    }
     inline for (.{ Kind.note, Kind.warp_marker, Kind.gain_point }, 0..) |kind, k| {
         for (d.ents[@intFromEnum(kind)].items) |*e| {
             if (!alive(&e.f)) continue;
@@ -681,6 +691,14 @@ fn materializeLinks(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project,
             var x: P.GainPoint = .{ .id = id, .clip = P.none, .frame = 0, .db = 0 };
             decode(P.GainPoint, &x, "", entity_skip, items[2].get(id).?.f);
             tr.gain_points.appendAssumeCapacity(x);
+        }
+        // Tune graph notes (D82): on their device's track
+        const tno = try ordered(a, d.lists.get(try listName(a, "tune_notes", tid)), if (groups[3].get(tid)) |g| g.items else &.{});
+        try tr.tune_notes.ensureTotalCapacity(gpa, tno.len);
+        for (tno) |id| {
+            var x: P.TuneNote = .{ .id = id, .device = P.none, .clip = P.none, .start = 0, .end = 1, .centre = 60 };
+            decode(P.TuneNote, &x, "", entity_skip, items[3].get(id).?.f);
+            tr.tune_notes.appendAssumeCapacity(x);
         }
         // a clip whose lane (playlist or scene) was removed concurrently plays in the main playlist
         for (tr.clips.items) |*c| if (c.lane != P.none and !hasPlaylist(tr, c.lane) and !P.session.isScene(p, c.lane)) {
@@ -979,6 +997,7 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
     try childDiff(a, o, P.GainPoint, "gain_points", .gain_point, before, after);
     try childDiff(a, o, P.Zone, "zones", .zone, before, after);
     try childDiff(a, o, P.Pad, "pads", .pad, before, after);
+    try childDiff(a, o, P.TuneNote, "tune_notes", .tune_note, before, after);
     var bs: std.AutoHashMapUnmanaged(Id, *const P.ClipSource) = .empty;
     for (before.sources.items) |*x| try bs.put(a, x.id, x);
     for (after.sources.items) |*x| {
@@ -1050,6 +1069,7 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
                 .warp_marker => if (P.findWarpMarker(p, id)) |l| decode(P.WarpMarker, &p.tracks.items[l.track].warp_markers.items[l.index], "", entity_skip, &one),
                 .playlist => if (P.findPlaylist(p, id)) |l| decode(P.Playlist, &p.tracks.items[l.track].playlists.items[l.index], "", entity_skip, &one),
                 .gain_point => if (P.findGainPoint(p, id)) |l| decode(P.GainPoint, &p.tracks.items[l.track].gain_points.items[l.index], "", entity_skip, &one),
+                .tune_note => if (P.findTuneNote(p, id)) |l| decode(P.TuneNote, &p.tracks.items[l.track].tune_notes.items[l.index], "", entity_skip, &one),
                 .source => if (P.findSource(p, id)) |i| decode(P.ClipSource, &p.sources.items[i], "", entity_skip, &one),
                 .scene => if (P.session.sceneIndex(p, id)) |i| decode(P.session.Scene, &p.scenes.items[i], "", entity_skip, &one),
                 .zone => if (P.findZone(p, id)) |l| decode(P.Zone, &p.tracks.items[l.track].zones.items[l.index], "", entity_skip, &one),
@@ -1118,6 +1138,7 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (t.gain_points.items) |*x| try canonFields(a, &out, " gain_point", x.id, try fieldsOf(a, P.GainPoint, x, entity_skip, null));
         for (t.zones.items) |*x| try canonFields(a, &out, " zone", x.id, try fieldsOf(a, P.Zone, x, entity_skip, null));
         for (t.pads.items) |*x| try canonFields(a, &out, " pad", x.id, try fieldsOf(a, P.Pad, x, entity_skip, null));
+        for (t.tune_notes.items) |*x| try canonFields(a, &out, " tune_note", x.id, try fieldsOf(a, P.TuneNote, x, entity_skip, null));
     }
     return gpa.dupe(u8, out.items);
 }
@@ -1235,6 +1256,13 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "pad", "note", Limit{ .int = .{ 0, 127 } } },
         .{ "pad", "choke", Limit{ .int = .{ 0, 16 } } },
         .{ "pad", "index", Limit{ .int = .{ 0, 127 } } },
+        .{ "tune_note", "device", Limit{ .ref = .{ false, &.{"device"} } } },
+        .{ "tune_note", "clip", Limit{ .ref = .{ false, &.{"clip"} } } },
+        .{ "tune_note", "centre", Limit{ .float = .{ 0, 127, 0 } } },
+        .{ "tune_note", "target", Limit{ .float = .{ -1, 127, 0 } } },
+        .{ "tune_note", "amount", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "tune_note", "speed_ms", Limit{ .float = .{ -1, 400, 0 } } },
+        .{ "tune_note", "keep", Limit{ .float = .{ -1, 1, 0 } } },
         .{ "device", "eq#.freq_hz", Limit{ .float = .{ 10, 30_000, 0 } } },
         .{ "device", "eq#.gain_db", Limit{ .float = .{ -30, 30, 0 } } },
         .{ "device", "eq#.q", Limit{ .float = .{ 0.01, 40, 1 } } },
@@ -1343,6 +1371,7 @@ pub fn rules(gpa: Allocator) ![]u8 {
         Spec{ "source", P.ClipSource, entity_skip, false },
         Spec{ "playlist", P.Playlist, entity_skip, true },
         Spec{ "gain_point", P.GainPoint, entity_skip, true },
+        Spec{ "tune_note", P.TuneNote, entity_skip, true },
         Spec{ "scene", P.session.Scene, entity_skip, false },
         Spec{ "zone", P.Zone, entity_skip, true },
         Spec{ "pad", P.Pad, entity_skip, true },

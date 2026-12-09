@@ -35,7 +35,7 @@ pub const NoGpuWindow = struct {
     pub fn setRampRows(_: *NoGpuWindow, _: tk.RampId, _: tk.RampId) void {}
     var no_view: u8 = 0;
     /// No window without the GPU build: a dummy pointer (never an NSView).
-    pub fn contentView(_: *NoGpuWindow) *anyopaque {
+    pub fn contentView(_: *NoGpuWindow) ?*anyopaque {
         return &no_view;
     }
     pub fn dockView(_: *NoGpuWindow, _: *anyopaque, _: ?T.Rect4) void {}
@@ -100,10 +100,11 @@ const av = @import("areas_view.zig");
 const at = @import("area_tree.zig");
 
 const GpuWindow = struct {
-    const objc = @import("objc.zig");
+    /// The OS window layer: Cocoa on macOS (the reference), src/platform elsewhere.
+    const objc = if (@import("builtin").os.tag == .macos) @import("objc.zig") else @import("os_platform.zig");
     const gpu_mod = @import("gpu.zig");
     const text = @import("text.zig");
-    const vsync_mod = @import("vsync.zig");
+    const vsync_mod = if (@import("builtin").os.tag == .macos) @import("vsync.zig") else @import("vsync_timer.zig");
     const png = @import("png.zig");
 
     gpa: std.mem.Allocator,
@@ -159,17 +160,18 @@ const GpuWindow = struct {
         w.theme_gen = 0;
         w.aux = @splat(null);
         w.aux_buf = &.{};
-        w.os = objc.Window.create(gpa, opts.width, opts.height, opts.title.ptr, opts.transparent, opts.float_panel);
+        w.os = try osWindow(gpa, opts);
         const sz = w.os.sizePoints();
         w.atlas = try text.Atlas.init(gpa, opts.assets_dir, .{ tok.font_sm, tok.font_xs, tok.font_micro, tok.font_xl }, sz.scale);
         errdefer w.atlas.deinit(gpa);
-        w.gpu = try gpu_mod.Gpu.init(w.os.layer, @intFromFloat(sz.w * sz.scale), @intFromFloat(sz.h * sz.scale), opts.transparent, w.atlas.pixels, text.atlas_w, text.atlas_h, @as([*]const u32, @ptrCast(&tok.ramps))[0 .. tk.ramp_rows * 256], tk.ramp_rows, view_mod.View.max_instances);
+        w.gpu = try gpu_mod.Gpu.init(w.os.surfaceSource(), @intFromFloat(sz.w * sz.scale), @intFromFloat(sz.h * sz.scale), opts.transparent, w.atlas.pixels, text.atlas_w, text.atlas_h, @as([*]const u32, @ptrCast(&tok.ramps))[0 .. tk.ramp_rows * 256], tk.ramp_rows, view_mod.View.max_instances);
         w.view = try view_mod.View.init(gpa, tok);
         w.view.resize(sz.w, sz.h, sz.scale);
         w.view.glyphs = w.atlas.glyphs();
         w.view.media = .{ .ctx = w, .get = lookup };
         w.view.response = opts.response;
         w.view.eq_provider = opts.eq_provider;
+        w.view.tune_provider = opts.tune_provider;
         w.view.palette_provider = opts.palette;
         w.view.plugin_params = opts.plugin_params;
         w.view.shape_eval = opts.shape_eval;
@@ -177,6 +179,11 @@ const GpuWindow = struct {
         w.view.param_info = opts.param_info;
         w.setClear();
         return w;
+    }
+
+    /// Cocoa's create cannot fail; Linux's can (no display): an error union either way.
+    fn osWindow(gpa: std.mem.Allocator, opts: T.Options) !objc.Window {
+        return objc.Window.create(gpa, opts.width, opts.height, opts.title.ptr, opts.transparent, opts.float_panel);
     }
 
     fn setClear(w: *GpuWindow) void {
@@ -401,7 +408,7 @@ const GpuWindow = struct {
             const title = std.fmt.bufPrintZ(&tb, "3DAW — {s}", .{d.title}) catch "3DAW";
             const os = objc.AuxWindow.create(@max(200, d.w), @max(120, d.h), d.screen, title.ptr, .{ d.x, 0 }) orelse continue;
             const sz = os.sizePoints();
-            const surf = w.gpu.createSurface(os.layer, @intFromFloat(@max(1, sz.w * sz.scale)), @intFromFloat(@max(1, sz.h * sz.scale))) catch {
+            const surf = w.gpu.createSurface(os.surfaceSource(), @intFromFloat(@max(1, sz.w * sz.scale)), @intFromFloat(@max(1, sz.h * sz.scale))) catch {
                 var o = os;
                 o.close();
                 continue;
@@ -547,8 +554,9 @@ const GpuWindow = struct {
     pub const Image = struct { rgba: []u8, w: u32, h: u32 };
 
     /// D54: the NSView docked plugin editors are added to (subviews above the Metal view).
-    pub fn contentView(w: *GpuWindow) *anyopaque {
-        return w.os.contentView().?;
+    /// null where editors cannot be docked (Wayland, until a subsurface host exists).
+    pub fn contentView(w: *GpuWindow) ?*anyopaque {
+        return w.os.contentView();
     }
     /// D54: put a plugin editor NSView where `dock_editor` says (window points, top-left origin;
     /// the y-flip is done here), or remove it with `rect == null`. Call on every `dock_editor`.

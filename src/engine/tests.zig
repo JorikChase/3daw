@@ -951,6 +951,7 @@ const TestLoader = struct {
 };
 
 test "plugins: PDC aligns a 64-sample plugin track with a dry track; realtime == offline; offline aligned to song time" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     const n = 48_000;
     const x = try gpa.alloc(f32, n);
     for (x, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2 * std.math.pi * 440 * @as(f64, @floatFromInt(i)) / 48_000));
@@ -1139,6 +1140,7 @@ fn pluginModSong(sandbox: bool) !struct { p: core.Project, store: io.MediaStore 
 }
 
 test "M3 plugins: automation + LFO mod on the CLAP test plugin's Level; offline == realtime, in-process == sandboxed" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     const n = 48_000;
     var outs: [2][2][]f32 = undefined;
     for ([_]bool{ false, true }, 0..) |sandbox, mi| {
@@ -1335,6 +1337,7 @@ fn midiReference(n: usize) [2][]f32 {
 }
 
 test "M4 MIDI golden: clip notes reach the CLAP test synth sample-accurately; offline == realtime == reference; sandbox == in-process" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     const n = 144_000; // 3 s = 6 quarters at 120 bpm
     const ref = midiReference(n);
     defer for (ref) |c| gpa.free(c);
@@ -1385,6 +1388,7 @@ test "M4 MIDI golden: clip notes reach the CLAP test synth sample-accurately; of
 }
 
 test "M4 MIDI: stop and loop wrap end sounding notes; live input plays on an armed MIDI track while stopped" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     var store = io.MediaStore.init(gpa, testing.io);
@@ -1426,6 +1430,7 @@ test "M4 MIDI: stop and loop wrap end sounding notes; live input plays on an arm
 }
 
 test "M4 MIDI record: live input on an armed MIDI track becomes a take (clip + notes) when recording stops" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     const tid = p.tracks.items[0].id;
@@ -1469,6 +1474,7 @@ test "M4 MIDI record: live input on an armed MIDI track becomes a take (clip + n
 }
 
 test "M5 MIDI: audition plays one track unarmed; timestamped live input lands on its sample; per-track source/channel filter" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     const tid = p.tracks.items[0].id;
@@ -1804,6 +1810,7 @@ test "M4: group gain, mute and solo apply to its children (nested groups too)" {
 }
 
 test "M4: PDC aligns a plugin inside a group with a dry track and a send to a return" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     const n = 24_000;
     const x = try sine(n);
     var s = try oneTrack(x);
@@ -1888,7 +1895,7 @@ test "M5 pitch: tune FX device — PDC latency, automated mix, on pitch offline 
     _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(2), .value = 0 } });
     _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(2), .value = 1 } });
 
-    const lat = dsp.tune.Tune.latencyFor(48_000);
+    const lat = dsp.tune.Tune.latencyFor(48_000, .mix);
     const off = try engine.Offline.prepare(gpa, &s.p, &s.store, null);
     try testing.expectEqual(@as(u32, @intCast(lat)), off.latency());
     const got = try off.render(.{}, null);
@@ -1956,6 +1963,89 @@ test "M5 pitch: a dry track and a tune track line up (PDC)" {
     for (got[0], x) |v, xi| worst = @max(worst, @abs(@as(f64, v) - 2 * xi * pg));
     std.debug.print("[tune] noise through tune + dry track vs aligned reference: {d:.1} dBFS\n", .{dbfs(worst)});
     try testing.expect(dbfs(worst) <= -120);
+}
+
+test "Tune (D84): Auto = Live on an armed track, Mix otherwise; reported latency = PDC; manual override" {
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2 * std.math.pi * 233.0 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .tune } })).created;
+    const live: u32 = @intCast(dsp.tune.Tune.latencyFor(48_000, .live));
+    const mix: u32 = @intCast(dsp.tune.Tune.latencyFor(48_000, .mix));
+    try testing.expect(live * 1000 < 15 * 48_000); // D83: < 15 ms
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    const Case = struct { arm: bool, mode: f32, want: u32 };
+    for ([_]Case{
+        .{ .arm = false, .mode = 0, .want = mix }, // Auto, recorded track → Mix (D84)
+        .{ .arm = true, .mode = 0, .want = live }, // Auto, armed → Live
+        .{ .arm = true, .mode = 2, .want = mix }, // override: Mix while armed
+        .{ .arm = false, .mode = 1, .want = live }, // override: Live on a recorded track
+    }) |c| {
+        _ = try s.p.apply(gpa, .{ .set_track_arm = .{ .track = s.track, .on = c.arm } });
+        _ = try s.p.apply(gpa, .{ .set_fx_param = .{ .device = dev, .param = core.fx.tune.mode, .value = c.mode } });
+        try e.publish(&s.p, &s.store);
+        try testing.expectEqual(c.want, e.latency());
+        const off = try engine.Offline.prepare(gpa, &s.p, &s.store, null);
+        try testing.expectEqual(c.want, off.latency());
+        off.destroy();
+    }
+}
+
+test "Tune: a graph note edit on the timeline lands at its song time through the engine (PDC)" {
+    const n = 96_000;
+    const x = try gpa.alloc(f32, n);
+    const f_in = 220 * std.math.pow(f64, 2, 30.0 / 1200.0);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2 * std.math.pi * f_in * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .tune } })).created;
+    // a note from 0.5 s to 1.5 s (media frames) retuned to C4 (+2.7 st from A3 + 30 c)
+    _ = try s.p.apply(gpa, .{ .add_tune_note = .{ .device = dev, .clip = s.clip, .start = 24_000, .end = 72_000, .centre = 57.3, .target = 60 } });
+    const got = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (got) |c| gpa.free(c);
+    const before = tuneHz(got[0][10_000..20_000], 48_000);
+    const inside = tuneHz(got[0][30_000..66_000], 48_000);
+    const after = tuneHz(got[0][76_000..86_000], 48_000);
+    std.debug.print("[tune] engine graph edit: before {d:.1} c, inside {d:.1} c, after {d:.1} c re A3\n", .{ 1200 * @log2(before / 220), 1200 * @log2(inside / 220), 1200 * @log2(after / 220) });
+    try testing.expect(@abs(1200 * @log2(before / 220)) < 2);
+    try testing.expect(@abs(1200 * @log2(inside / 220) - 300) < 3);
+    try testing.expect(@abs(1200 * @log2(after / 220)) < 2);
+}
+
+test "rt tripwire: Tune in Live and Mix, with graph edits and a mode switch while playing, is clean" {
+    if (!core.rt.tripwire.init()) return error.SkipZigTest;
+    const total = core.rt.tripwire.total;
+    const n = 96_000;
+    const x = try gpa.alloc(f32, n);
+    var prng = std.Random.DefaultPrng.init(6);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2 * std.math.pi * 180.0 * @as(f64, @floatFromInt(i)) / 48_000) + 0.02 * prng.random().floatNorm(f64));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .tune } })).created;
+    _ = try s.p.apply(gpa, .{ .add_tune_note = .{ .device = dev, .clip = s.clip, .start = 10_000, .end = 50_000, .centre = 54, .target = 55 } });
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    var l: [128]f32 = undefined;
+    var r: [128]f32 = undefined;
+    const before = core.rt.tripwire.read().?;
+    for (0..1200) |k| {
+        if (k == 400 or k == 800) {
+            _ = try s.p.apply(gpa, .{ .set_track_arm = .{ .track = s.track, .on = k == 400 } });
+            try e.publish(&s.p, &s.store);
+        }
+        e.processCycle(&.{}, &l, &r);
+    }
+    const after = core.rt.tripwire.read().?;
+    std.debug.print("[rt] tune live/mix + edits + mode switch: alloc {d} lock {d} wait {d} syscall {d}\n", .{ after.alloc - before.alloc, after.lock - before.lock, after.wait - before.wait, after.syscall - before.syscall });
+    try testing.expectEqual(total(before), total(after));
 }
 
 // ---- Reverb (D61)
@@ -2218,6 +2308,7 @@ test "D75 session: scenes, follow actions, legato, gate, toggle, repeat — offl
 }
 
 test "D75 session: a MIDI session clip plays the test synth from its slot, looped == reference" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     const t = p.tracks.items[0].id;
@@ -2314,6 +2405,7 @@ test "rt tripwire: catches a malloc in a cycle; a heavy song through processCycl
 }
 
 test "MIDI depth: a CC 7 lane (automation of params.midiCc(7)) reaches the instrument as MIDI CC; offline == realtime" {
+    if (comptime !plugins.available) return error.SkipZigTest; // no plugin hosting on this target
     var p = try midiSong(false);
     defer p.deinit(gpa);
     const tid = p.tracks.items[0].id;

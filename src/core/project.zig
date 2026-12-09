@@ -11,6 +11,7 @@ pub const fx = @import("fx.zig");
 /// Loop-recorded takes, flatten, automation batches and segment shapes (D31, D69).
 pub const auto_takes = @import("auto_takes.zig");
 pub const session = @import("session.zig");
+pub const render_cmd = @import("render_cmd.zig");
 
 pub const Id = u64;
 pub const MediaId = u32;
@@ -491,6 +492,10 @@ pub const Track = struct {
     zones: std.ArrayList(Zone) = .empty,
     /// Drum pads of this track's drum rack devices (`Pad.device`).
     pads: std.ArrayList(Pad) = .empty,
+    /// Freeze (docs/export.md): plays this rendered audio instead of the clips and devices.
+    freeze: render_cmd.Freeze = .{},
+    /// Tune graph notes (D82 graph path): per-note edits of this track's Tune devices.
+    tune_notes: std.ArrayList(TuneNote) = .empty,
 
     pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
         t.clips.deinit(gpa);
@@ -507,6 +512,7 @@ pub const Track = struct {
         t.gain_points.deinit(gpa);
         t.zones.deinit(gpa);
         t.pads.deinit(gpa);
+        t.tune_notes.deinit(gpa);
     }
 
     /// Deep copy of every list.
@@ -526,6 +532,7 @@ pub const Track = struct {
         n.gain_points = .empty;
         n.zones = .empty;
         n.pads = .empty;
+        n.tune_notes = .empty;
         errdefer n.deinitLists(gpa);
         n.clips = try t.clips.clone(gpa);
         n.devices = try t.devices.clone(gpa);
@@ -541,6 +548,7 @@ pub const Track = struct {
         n.gain_points = try t.gain_points.clone(gpa);
         n.zones = try t.zones.clone(gpa);
         n.pads = try t.pads.clone(gpa);
+        n.tune_notes = try t.tune_notes.clone(gpa);
         return n;
     }
 };
@@ -700,6 +708,12 @@ pub const Command = union(enum) {
     comp_playlist: link_cmd.CompPlaylist,
     set_clip_lane: link_cmd.SetClipLane,
     set_track_lanes_shown: link_cmd.SetTrackLanesShown,
+    // ---- Tune graph notes (D82; docs/tune.md)
+    add_tune_note: tune_cmd.Add,
+    set_tune_note: tune_cmd.Set,
+    remove_tune_note: tune_cmd.Remove,
+    split_tune_note: tune_cmd.Split,
+    clear_tune_notes: tune_cmd.Clear,
     add_gain_point: link_cmd.AddGainPoint,
     move_gain_point: link_cmd.MoveGainPoint,
     remove_gain_point: link_cmd.RemoveGainPoint,
@@ -729,6 +743,11 @@ pub const Command = union(enum) {
     set_clip_launch: session.cmd.SetClipLaunch,
     set_launch_quant: session.cmd.SetLaunchQuant,
     capture_session: session.cmd.CaptureSession,
+    // ---- Freeze / flatten / bounce in place (render_cmd.zig, docs/export.md)
+    set_track_freeze: render_cmd.cmd.SetTrackFreeze,
+    unfreeze_track: render_cmd.cmd.UnfreezeTrack,
+    flatten_track: render_cmd.cmd.FlattenTrack,
+    apply_bounce: render_cmd.cmd.ApplyBounce,
 };
 
 pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
@@ -1220,6 +1239,11 @@ pub const Project = struct {
                 _ = t.devices.orderedRemove(loc.device);
                 p.purgeTargets(a.device);
                 p.removeInstData(t, a.device);
+                // Tune: its graph notes go with it
+                var ti_: usize = 0;
+                while (ti_ < t.tune_notes.items.len) {
+                    if (t.tune_notes.items[ti_].device == a.device) _ = t.tune_notes.orderedRemove(ti_) else ti_ += 1;
+                }
                 // D62: its hosted modules go with it
                 var li: usize = 0;
                 while (li < t.lanes.items.len) {
@@ -1443,6 +1467,8 @@ pub const Project = struct {
             .add_auto_points, .edit_auto_points, .remove_auto_points, .set_auto_shape, .add_loop_takes, .flatten_takes => out = try auto_takes.apply(p, gpa, cmd),
             .add_scene, .remove_scene, .set_scene, .duplicate_scene, .add_session_clip, .set_clip_slot, .set_clip_launch, .set_launch_quant, .capture_session => out = try session.apply(p, gpa, cmd),
             .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad => out = try applyInst(p, gpa, cmd),
+            .set_track_freeze, .unfreeze_track, .flatten_track, .apply_bounce => out = try render_cmd.apply(p, gpa, cmd),
+            .add_tune_note, .set_tune_note, .remove_tune_note, .split_tune_note, .clear_tune_notes => out = try applyTune(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points => out = try applyLinks(p, gpa, cmd),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
@@ -4617,4 +4643,140 @@ fn applyInst(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
         else => unreachable,
     }
     return out;
+}
+
+
+// ---------------------------------------------------------------- Tune graph notes (D82)
+
+/// One note ("blob") of Tune's graph editor: a span of a clip's media (source frames, so the note
+/// moves with the clip) with the pitch the segmenter found and the user's edit. Lives on the
+/// track of its Tune `device`.
+pub const TuneNote = struct {
+    id: Id,
+    /// The Tune device that applies it.
+    device: Id,
+    clip: Id,
+    /// Source frames [start, end) of the clip's media.
+    start: i64,
+    end: i64,
+    /// Detected pitch centre, MIDI (analysis; the editor draws the blob here).
+    centre: f32,
+    /// Target pitch, MIDI (cents allowed); −1 = the device's key/scale decides.
+    target: f32 = -1,
+    /// How far the note moves toward its target: 0 = as sung, 1 = all the way.
+    amount: f32 = 1,
+    /// Per-note retune speed (ms); −1 = the device's.
+    speed_ms: f32 = -1,
+    /// Per-note drift/vibrato keep (0..1); −1 = the device's.
+    keep: f32 = -1,
+};
+
+pub const max_tune_notes = 8192;
+
+pub const tune_cmd = struct {
+    pub const Add = struct { device: Id, clip: Id, start: i64, end: i64, centre: f32, target: f32 = -1, amount: f32 = 1, speed_ms: f32 = -1, keep: f32 = -1 };
+    /// Replace a note's span and edit (move: start/end; drag: target; per-note retune: amount …).
+    pub const Set = struct { note: Id, start: i64, end: i64, target: f32 = -1, amount: f32 = 1, speed_ms: f32 = -1, keep: f32 = -1 };
+    pub const Remove = struct { note: Id };
+    /// Split at source frame `at`: the note keeps [start, at), a new one (returned) gets [at, end).
+    pub const Split = struct { note: Id, at: i64 };
+    /// Remove every note of a device (optionally only those of one clip; `none` = all clips).
+    pub const Clear = struct { device: Id, clip: Id = none };
+};
+
+pub fn findTuneNote(p: *const Project, id: Id) ?Project.ItemLoc {
+    return p.findIn("tune_notes", id);
+}
+
+fn tuneEditOk(target: f32, amount: f32, speed_ms: f32, keep: f32) bool {
+    if (!(target == -1 or (target >= 0 and target <= 127))) return false;
+    if (!(amount >= 0 and amount <= 1)) return false;
+    if (!(speed_ms == -1 or (speed_ms >= 0 and speed_ms <= 400))) return false;
+    if (!(keep == -1 or (keep >= 0 and keep <= 1))) return false;
+    return true;
+}
+
+fn applyTune(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+    switch (cmd) {
+        .add_tune_note => |a| {
+            const dl = p.findDevice(a.device) orelse return error.NotFound;
+            if (p.tracks.items[dl.track].devices.items[dl.device].kind != .tune) return error.BadValue;
+            if (p.findClip(a.clip) == null) return error.NotFound;
+            if (a.end <= a.start or !(a.centre >= 0 and a.centre <= 127)) return error.BadValue;
+            if (!tuneEditOk(a.target, a.amount, a.speed_ms, a.keep)) return error.BadValue;
+            const t = &p.tracks.items[dl.track];
+            if (t.tune_notes.items.len >= max_tune_notes) return error.BadValue;
+            const id = p.newId();
+            try t.tune_notes.append(gpa, .{ .id = id, .device = a.device, .clip = a.clip, .start = a.start, .end = a.end, .centre = a.centre, .target = a.target, .amount = a.amount, .speed_ms = a.speed_ms, .keep = a.keep });
+            return .{ .created = id };
+        },
+        .set_tune_note => |a| {
+            const l = findTuneNote(p, a.note) orelse return error.NotFound;
+            if (a.end <= a.start or !tuneEditOk(a.target, a.amount, a.speed_ms, a.keep)) return error.BadValue;
+            const n = &p.tracks.items[l.track].tune_notes.items[l.index];
+            n.start = a.start;
+            n.end = a.end;
+            n.target = a.target;
+            n.amount = a.amount;
+            n.speed_ms = a.speed_ms;
+            n.keep = a.keep;
+        },
+        .remove_tune_note => |a| {
+            const l = findTuneNote(p, a.note) orelse return error.NotFound;
+            _ = p.tracks.items[l.track].tune_notes.orderedRemove(l.index);
+        },
+        .split_tune_note => |a| {
+            const l = findTuneNote(p, a.note) orelse return error.NotFound;
+            const t = &p.tracks.items[l.track];
+            const n = t.tune_notes.items[l.index];
+            if (a.at <= n.start or a.at >= n.end) return error.BadValue;
+            if (t.tune_notes.items.len >= max_tune_notes) return error.BadValue;
+            t.tune_notes.items[l.index].end = a.at;
+            var m = n;
+            m.id = p.newId();
+            m.start = a.at;
+            try t.tune_notes.insert(gpa, l.index + 1, m);
+            return .{ .created = m.id };
+        },
+        .clear_tune_notes => |a| {
+            const dl = p.findDevice(a.device) orelse return error.NotFound;
+            const t = &p.tracks.items[dl.track];
+            var i: usize = 0;
+            while (i < t.tune_notes.items.len) {
+                const n = t.tune_notes.items[i];
+                if (n.device == a.device and (a.clip == none or n.clip == a.clip)) _ = t.tune_notes.orderedRemove(i) else i += 1;
+            }
+        },
+        else => unreachable,
+    }
+    return .{};
+}
+
+test "tune notes: add, edit, split, remove, clear; removing the device removes its notes; undo" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-v.wav", 48_000, 1, 96_000);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Vox") } })).created;
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 4 * time.ticks_per_quarter } })).created;
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .tune } })).created;
+    const eq = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .eq } })).created;
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .add_tune_note = .{ .device = eq, .clip = c, .start = 0, .end = 10, .centre = 60 } }));
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .add_tune_note = .{ .device = d, .clip = c, .start = 10, .end = 10, .centre = 60 } }));
+    const n = (try p.apply(gpa, .{ .add_tune_note = .{ .device = d, .clip = c, .start = 1000, .end = 9000, .centre = 59.7 } })).created;
+    _ = try p.apply(gpa, .{ .set_tune_note = .{ .note = n, .start = 1000, .end = 9000, .target = 62, .amount = 0.5 } });
+    const m = (try p.apply(gpa, .{ .split_tune_note = .{ .note = n, .at = 4000 } })).created;
+    const tr = &p.tracks.items[0];
+    try std.testing.expectEqual(@as(usize, 2), tr.tune_notes.items.len);
+    try std.testing.expectEqual(@as(i64, 4000), tr.tune_notes.items[0].end);
+    try std.testing.expectEqual(@as(i64, 4000), tr.tune_notes.items[1].start);
+    try std.testing.expectEqual(@as(f32, 62), tr.tune_notes.items[1].target);
+    try std.testing.expectEqual(m, tr.tune_notes.items[1].id);
+    _ = try p.apply(gpa, .{ .remove_tune_note = .{ .note = m } });
+    try std.testing.expectEqual(@as(usize, 1), p.tracks.items[0].tune_notes.items.len);
+    _ = try p.apply(gpa, .{ .clear_tune_notes = .{ .device = d } });
+    try std.testing.expectEqual(@as(usize, 0), p.tracks.items[0].tune_notes.items.len);
+    _ = try p.apply(gpa, .{ .add_tune_note = .{ .device = d, .clip = c, .start = 0, .end = 100, .centre = 60 } });
+    _ = try p.apply(gpa, .{ .remove_device = .{ .device = d } });
+    try std.testing.expectEqual(@as(usize, 0), p.tracks.items[0].tune_notes.items.len);
 }

@@ -41,17 +41,28 @@ fn module(b: *std.Build, c: anytype, paths: Paths) *std.Build.Module {
         .link_libc = true,
     });
     mod.addImport("core", c.core);
+    if (@hasField(@TypeOf(c.*), "platform")) mod.addImport("platform", c.platform); // editor_x11 (Linux)
     mod.addOptions("plugins_build", opts);
-    mod.linkFramework("AppKit", .{});
-    mod.linkFramework("Foundation", .{});
-    mod.linkFramework("CoreFoundation", .{});
-    mod.linkFramework("AudioToolbox", .{}); // meta.zig: AU registry listing (no instances)
-    mod.linkFramework("CoreGraphics", .{}); // meta.zig: scan child stuck in a dialog
-    mod.linkSystemLibrary("objc", .{});
+    if (c.target.result.os.tag == .macos) {
+        mod.linkFramework("AppKit", .{});
+        mod.linkFramework("Foundation", .{});
+        mod.linkFramework("CoreFoundation", .{});
+        mod.linkFramework("AudioToolbox", .{}); // meta.zig: AU registry listing (no instances)
+        mod.linkFramework("CoreGraphics", .{}); // meta.zig: scan child stuck in a dialog
+        mod.linkSystemLibrary("objc", .{});
+    }
     return mod;
 }
 
 pub fn add(b: *std.Build, c: anytype) void {
+    // Windows: the scanner / sandbox helper is POSIX (posix_spawn, shm, named semaphores) and
+    // plugin hosting there is not ported yet (docs/ports/README.md): no helper, no tests.
+    if (c.target.result.os.tag == .windows) {
+        const mod = b.createModule(.{ .root_source_file = p(b, "web_stub.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
+        mod.addImport("core", c.core);
+        if (@hasField(@TypeOf(c.*), "plugins")) c.plugins = mod;
+        return;
+    }
     // helper executable (its own copy of the module: it must not embed its own path)
     const child_mod = module(b, c, .{});
     const exe_mod = b.createModule(.{ .root_source_file = p(b, "plughost.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });

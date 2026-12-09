@@ -13,7 +13,7 @@
 //! ("palette.item" + 3 → "palette.item.3"). Duplicate ids in one frame are a debug assertion.
 //! D36: nothing animates; scroll offsets are plain values the caller owns (no momentum).
 const std = @import("std");
-extern fn clock_gettime_nsec_np(clock: u32) u64;
+const core = @import("core");
 const draw = @import("../draw.zig");
 const tk = @import("../tokens.zig");
 
@@ -533,8 +533,8 @@ pub fn Kit(comptime Tag: type) type {
         pub fn finish(k: *Self) void {
             const r = k.root;
             if (r == none) return;
-            const t0 = clock_gettime_nsec_np(8);
-            defer k.layout_ns += clock_gettime_nsec_np(8) - t0;
+            const t0 = core.rt.clockNs(8);
+            defer k.layout_ns += core.rt.clockNs(8) - t0;
             k.stack.clearRetainingCapacity();
             // widths: fit bottom-up, distribute top-down (main tree, then floating subtrees)
             k.fitPass(r, true);

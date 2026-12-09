@@ -14,6 +14,9 @@ pub const fft = @import("fft.zig");
 pub const stretch = @import("stretch.zig");
 pub const pyin = @import("pyin.zig");
 pub const tune = @import("tune.zig");
+pub const swiftf0 = @import("swiftf0.zig");
+pub const calib = @import("calib.zig");
+pub const segment = @import("segment.zig");
 // ---- M5 FX
 pub const dyn = @import("dyn.zig");
 pub const delay = @import("delay.zig");
@@ -54,6 +57,9 @@ test {
     _ = stretch;
     _ = pyin;
     _ = tune;
+    _ = swiftf0;
+    _ = calib;
+    _ = segment;
     _ = dyn;
     _ = delay;
     _ = sat;

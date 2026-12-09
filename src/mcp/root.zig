@@ -20,6 +20,9 @@ pub const bridge = @import("bridge.zig");
 pub const Host = host.Host;
 pub const Transport = host.Transport;
 pub const Range = host.Range;
+pub const ExportFormat = host.ExportFormat;
+pub const ExportOpts = host.ExportOpts;
+pub const TrackRender = host.TrackRender;
 pub const Status = host.Status;
 pub const Meter = host.Meter;
 pub const SessionTrack = host.SessionTrack;
@@ -43,6 +46,7 @@ pub const ThemeRequest = host.ThemeRequest;
 pub const AreaRequest = host.AreaRequest;
 pub const RecordMode = host.RecordMode;
 pub const EqRequest = host.EqRequest;
+pub const TuneRequest = host.TuneRequest;
 pub const DragResult = host.DragResult;
 
 pub const Server = server.Server;

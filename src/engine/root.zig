@@ -34,8 +34,12 @@ pub const Offline = engine.Offline;
 pub const PluginLoader = graph.PluginLoader;
 pub const plugins = graph.plugins;
 pub const automation = @import("automation.zig");
+/// docs/export.md: mixdown, stems, freeze and bounce renders (`export` is a keyword).
+pub const export_ = @import("export.zig");
 pub const midi = graph.midi;
 pub const coremidi = @import("coremidi.zig");
+/// Live MIDI input for this OS (CoreMIDI / ALSA sequencer), docs/ports/README.md.
+pub const midi_in = @import("midi_in.zig");
 
 test {
     _ = graph;
@@ -43,6 +47,8 @@ test {
     _ = record;
     _ = src;
     _ = automation;
+    _ = export_;
+    _ = @import("export_tests.zig");
     _ = graph.sched;
     _ = midi;
     _ = coremidi;

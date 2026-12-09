@@ -111,8 +111,16 @@ pub const Options = struct {
     full: bool = false,
 };
 
-pub const standard_vst3 = [_][]const u8{ "/Library/Audio/Plug-Ins/VST3", "~/Library/Audio/Plug-Ins/VST3" };
-pub const standard_clap = [_][]const u8{ "/Library/Audio/Plug-Ins/CLAP", "~/Library/Audio/Plug-Ins/CLAP" };
+/// Standard locations per OS (VST3 SDK "Plug-in Locations"; CLAP's entry.h search paths).
+/// CLAP_PATH (':'-separated) is honoured too on Linux, see `clapEnvDirs`.
+pub const standard_vst3 = switch (@import("builtin").os.tag) {
+    .linux => [_][]const u8{ "/usr/lib/vst3", "/usr/local/lib/vst3", "~/.vst3" },
+    else => [_][]const u8{ "/Library/Audio/Plug-Ins/VST3", "~/Library/Audio/Plug-Ins/VST3" },
+};
+pub const standard_clap = switch (@import("builtin").os.tag) {
+    .linux => [_][]const u8{ "/usr/lib/clap", "/usr/local/lib/clap", "~/.clap" },
+    else => [_][]const u8{ "/Library/Audio/Plug-Ins/CLAP", "~/Library/Audio/Plug-Ins/CLAP" },
+};
 
 const Item = struct { format: T.Format, path: []const u8, key: meta.Key };
 
@@ -135,6 +143,10 @@ pub const Scanner = struct {
         var items: std.ArrayList(Item) = .empty;
         for (o.vst3_dirs orelse &standard_vst3) |d| try walk(a, d, ".vst3", .vst3, &items);
         for (o.clap_dirs orelse &standard_clap) |d| try walk(a, d, ".clap", .clap, &items);
+        if (o.clap_dirs == null and @import("builtin").os.tag == .linux) if (sys.getenv("CLAP_PATH")) |cp| {
+            var it = std.mem.tokenizeScalar(u8, std.mem.span(cp), ':');
+            while (it.next()) |d| try walk(a, d, ".clap", .clap, &items);
+        };
         for (o.extra) |x| try items.append(a, .{ .format = x.format, .path = try a.dupe(u8, x.path), .key = meta.bundleKey(x.path) });
         if (o.au) {
             var aus: std.ArrayList(T.Info) = .empty;
