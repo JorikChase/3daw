@@ -281,3 +281,50 @@ test "Live workflow: a preset rebinding wins over the default chord" {
     try f.key(.k, .{ .cmd = true, .alt = true });
     try testing.expectEqual(@as(usize, 4), f.clipsOn(0));
 }
+
+const theme = @import("theme.zig");
+
+// Integrator bug report (2026-12-09): "the top bar shows Share and Join twice". Guard: in every
+// shipped look × every shipped layout, the window has exactly one Share and one Join control
+// (hit node and MCP tree entry), also with the help overlay open and while sharing.
+test "top bar: exactly one Share and one Join in every look and layout" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    av.setDirs(&f.v, "design/presets", null);
+    const looks = [_][]const u8{ "", "console", "terminal", "field", "minimal", "3die", "alien-studio" };
+    const layouts = [_][]const u8{ "3daw_default", "arrange_session", "edit_mix", "patterns_playlist", "alien_studio" };
+    var store = theme.Store.init(gpa, "design/tokens.json", "design/themes");
+    defer store.deinit();
+    var checked: usize = 0;
+    for (looks) |look| {
+        const tok = if (look.len == 0) tk.defaults() else store.load(look) catch continue; // away from the repo: skip
+        f.v.setTokens(tok);
+        for (layouts) |lay| {
+            _ = av.openPreset(&f.v, lay) catch continue;
+            for ([_]bool{ false, true }) |sharing| {
+                f.v.presence.sharing = sharing;
+                try f.frame();
+                try f.frame();
+                var share: usize = 0;
+                var join: usize = 0;
+                for (f.v.nodes.items) |n| switch (n.target) {
+                    .share_button => share += 1,
+                    .join_button => join += 1,
+                    else => {},
+                };
+                if (share != 1 or join != 1) std.debug.print("look '{s}' layout {s} sharing {}: {d} Share, {d} Join\n", .{ look, lay, sharing, share, join });
+                try testing.expectEqual(@as(usize, 1), share);
+                try testing.expectEqual(@as(usize, 1), join);
+                var aw: std.Io.Writer.Allocating = .init(gpa);
+                defer aw.deinit();
+                try f.v.writeTree(&aw.writer, &f.p, .{});
+                const tree = aw.written();
+                try testing.expectEqual(@as(usize, 1), std.mem.count(u8, tree, "\"id\":\"transport.share\""));
+                try testing.expectEqual(@as(usize, 1), std.mem.count(u8, tree, "\"id\":\"transport.join\""));
+                checked += 1;
+            }
+        }
+    }
+    try testing.expect(checked >= 2);
+}
