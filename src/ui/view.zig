@@ -21,7 +21,7 @@ const automation = @import("automation_ui.zig");
 const takes = @import("takes_ui.zig");
 const mixer = @import("mixer_ui.zig");
 pub const pui = @import("params_ui.zig");
-const presence = @import("presence_ui.zig");
+pub const presence = @import("presence_ui.zig");
 const collab_ui = @import("collab_ui.zig");
 pub const devices = @import("devices_ui.zig");
 pub const eq = @import("eq_ui.zig");
@@ -31,6 +31,7 @@ const tune_ui = @import("tune_ui.zig");
 pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
+pub const arrsel = @import("arrsel_ui.zig");
 pub const states = @import("states_ui.zig");
 /// D59 / D76: theme-driven drawing (Console look) of shared pieces and of the main view.
 pub const skin = @import("skin.zig");
@@ -55,7 +56,7 @@ pub const aero = @import("aero_ui.zig");
 pub const Bottom = enum { devices, piano };
 pub const PrTool = enum { draw, select };
 /// MIDI depth: the piano roll's tools-strip actions (docs/ux/midi-depth.md).
-pub const PrAct = enum { quantize, swing, humanize, legato, glue, split, strum, arp, arp_style, lane, steps };
+pub const PrAct = enum { quantize, swing, humanize, legato, glue, split, strum, arp, arp_style, lane, steps, color };
 pub const lay = @import("layout/kit.zig");
 
 const Rect = draw.Rect;
@@ -199,8 +200,9 @@ pub const Target = union(enum) {
     /// D79 3die orb launcher hub: hold, drag toward a ring dot, release to run it
     palette_orb,
     palette_chip: T.PaletteScope,
-    share_button,
-    join_button,
+    /// D103 one collaboration button (share + join); D106 Settings dropdown.
+    collab_button,
+    settings_button,
     dialog,
     dialog_field,
     dialog_copy,
@@ -287,6 +289,11 @@ pub const Target = union(enum) {
     help_backdrop,
     // R19/R20 workspaces (pattern_ui.zig, edit_ui.zig, editors_ui mixer)
     step_cell: u32, // row << 8 | step
+    /// D93: step-sequencer chips (pattern actions, pages, the pattern library) and row labels.
+    step_act: u8,
+    step_row: u8,
+    /// D94 hook: a pattern-library preset (index into the library list).
+    pattern_preset: u16,
     pattern_row: u16,
     clip_gain: Id, // audio clip: its gain line
     gain_point: Id,
@@ -583,6 +590,7 @@ const Drag = union(enum) {
     send: struct { track: Id, ret: Id, x0: f32, db0: f32, w: f32, pre: bool },
     pan: struct { track: Id, x0: f32, y0: f32 = 0, p0: f32, w: f32 },
     clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
+    tsel: struct {}, // arrsel_ui: time selection on the lanes
     trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: u64, sr: f64, last: Tick },
     trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, max_len: Tick, last: Tick },
     loop: struct { part: enum { body, l, r }, x0: f32, s0: Tick, e0: Tick },
@@ -616,6 +624,10 @@ const Drag = union(enum) {
     midi_trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: Tick, last: Tick },
     pr_move: struct { x0: f32, y0: f32, last_dt: Tick, last_dk: i32, anchor: Id },
     pr_resize: struct { x0: f32, last: Tick, anchor: Id },
+    /// D93: a note just placed; dragging right stretches it (same undo step as the placement).
+    pr_place: struct { clip: Id, tick: core.Tick, x0: f32, len0: core.Tick, keys: [4]u8, n_keys: u8, last: core.Tick },
+    /// D93: alt-drag duplicates the selection (copies land on release; ghosts while dragging).
+    pr_dup: struct { x0: f32, y0: f32, dt: core.Tick = 0, dk: i32 = 0 },
     pr_vel: struct { lane: Rect, anchor: Id, last: f32 },
     pr_box: struct { x0: f32, y0: f32, x1: f32, y1: f32 },
     pr_curve: struct { note: Id, idx: u8, lane: Rect },
@@ -637,6 +649,8 @@ const Drag = union(enum) {
     orb_morph,
     overview_seek,
     pattern_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
+    /// D93: painting step cells (the first cell decided on / off).
+    step_paint: struct { on: bool, last: u32 },
     /// D75: a session clip pressed (`held`: its launch button, released on pointer up) or
     /// dragged to another slot.
     sess_clip: struct { clip: Id, x0: f32, y0: f32, held: bool, dragging: bool = false, copy: bool = false },
@@ -650,7 +664,8 @@ const Drag = union(enum) {
     ae_stretch: struct { lane: Id, right: bool, lo: Tick, hi: Tick },
 };
 
-pub const Dialog = enum { none, share, join, chat };
+/// D103: `collab` is the one Share + Join dialog.
+pub const Dialog = enum { none, collab, chat };
 
 pub const View = struct {
     gpa: std.mem.Allocator,
@@ -681,6 +696,10 @@ pub const View = struct {
     // UI-only state (not in the project)
     sel_track: ?Id = null,
     sel_clip: ?Id = null,
+    /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
+    arr: arrsel.State = .{},
+    /// D96 dwell tooltip: the control under a still pointer and for how many frames.
+    dwell: struct { target: Target = .none, frames: u32 = 0, x: f32 = -1, y: f32 = -1 } = .{},
     sel_band: ?u8 = null,
     sel_device: ?Id = null,
     /// Native drum rack: the selected pad (its chain shows beside the pads) and the pad note
@@ -852,6 +871,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        v.arr.deinit(v.gpa);
         v.events.deinit(v.gpa);
         v.edit_modes.deinit(v.gpa);
         v.ae.deinit(v.gpa);
@@ -1066,8 +1086,8 @@ pub const View = struct {
         return core.time.quarters(@as(f64, dx / v.ppq));
     }
     pub fn snap(v: *const View, t: Tick, mods: T.Mods) Tick {
-        if (mods.cmd) return t;
-        const grid = zoom.gridTicks(v.ppq, v.beatsPerBar());
+        if (mods.cmd or arrsel.snapOff(v)) return t; // Live: Cmd bypasses snapping, ⌘4 turns it off
+        const grid = arrsel.gridTicks(v, v.beatsPerBar());
         return @divFloor(t + @divFloor(grid, 2), grid) * grid;
     }
     fn beatsPerBar(v: *const View) u32 {
@@ -1262,6 +1282,7 @@ pub const View = struct {
         const L = v.layout();
         v.project = p;
         v.status = status;
+        arrsel.followPlayhead(v);
         v.meters.clearRetainingCapacity();
         v.meters.appendSlice(v.gpa, status.meters) catch {};
         v.status.meters = v.meters.items;
@@ -1332,6 +1353,7 @@ pub const View = struct {
                     if (help_ui.keyDown(v, e.key, e.mods)) return;
                 } else if (help_ui.isChord(e.key, e.mods)) return help_ui.open(v);
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
+                if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // ⌘R field
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
                 if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
                     const was = v.pal.open;
@@ -1352,7 +1374,8 @@ pub const View = struct {
                     if (std.mem.eql(u8, e.text, " ")) return;
                 }
                 if (v.pal.open) return palette.text(v, e.text);
-                if (v.dialog == .join) return presence.joinText(v, e.text);
+                if (v.arr.rename != null) return arrsel.renameText(v, e.text);
+                if (v.dialog == .collab and !v.presence.sharing) return presence.joinText(v, e.text);
                 if (v.dialog == .chat) return collab_ui.text(v, e.text);
                 return;
             },
@@ -1402,7 +1425,7 @@ pub const View = struct {
                 if (v.dialog == .none) v.follow = null; // own navigation ends "follow"
                 v.scrolled(L, p, e.x, e.y, e.dx, e.dy, e.mods);
             },
-            .magnify => |e| if (!v.pal.open and v.dialog != .share and v.dialog != .join) {
+            .magnify => |e| if (!v.pal.open and v.dialog != .collab) {
                 v.follow = null;
                 zoom.magnify(v, v.layout(), e.x, e.y, e.amount);
             },
@@ -1430,10 +1453,11 @@ pub const View = struct {
         if (autoedit.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D31
         if (editors.mixPointerDown(v, p, target, y, clicks)) return;
         switch (target) {
-            .step_cell, .pattern_row => return pattern_ui.pointerDown(v, p, target, x, y, clicks), // R19
+            .step_cell, .pattern_row, .step_act, .step_row, .pattern_preset => return pattern_ui.pointerDown(v, p, target, x, y, clicks), // R19, D93
             else => {},
         }
         if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
+        if (!v.right_down and arrsel.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // Live selection
         switch (target) {
             else => {},
         }
@@ -1461,8 +1485,8 @@ pub const View = struct {
                 v.sel_clip = null;
             },
             .mute => |id| if (p.trackIndex(id)) |i| v.edit(.{ .set_track_mute = .{ .track = id, .on = !v.pendingBool(.set_track_mute, id, p.tracks.items[i].mute) } }, 0),
-            .solo => |id| if (p.trackIndex(id)) |i| v.edit(.{ .set_track_solo = .{ .track = id, .on = !v.pendingBool(.set_track_solo, id, p.tracks.items[i].solo) } }, 0),
-            .arm => |id| if (p.trackIndex(id)) |i| v.edit(.{ .set_track_arm = .{ .track = id, .on = !v.pendingBool(.set_track_arm, id, p.tracks.items[i].arm) } }, 0),
+            .solo => |id| if (p.trackIndex(id)) |i| arrsel.exclusive(v, p, .solo, id, !v.pendingBool(.set_track_solo, id, p.tracks.items[i].solo), mods),
+            .arm => |id| if (p.trackIndex(id)) |i| arrsel.exclusive(v, p, .arm, id, !v.pendingBool(.set_track_arm, id, p.tracks.items[i].arm), mods),
             .gain => |id| if (p.trackIndex(id)) |i| {
                 v.sel_track = id;
                 if (clicks >= 2) {
@@ -1544,7 +1568,7 @@ pub const View = struct {
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
-            .share_button, .join_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
+            .collab_button, .settings_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
@@ -1567,7 +1591,7 @@ pub const View = struct {
             },
             .palette_item => |d| palette.release(v, L, p, d.idx, d.dragging, x, y),
             .palette_orb => |d| if (d.pick) |i| palette.run(v, i),
-            .pr_box => piano.pointerUp(v, L, p),
+            .pr_box, .pr_dup => piano.pointerUp(v, L, p),
             .comp => takes.pointerUp(v),
             .ruler_zoom => zoom.rulerUp(v, L, mods),
             .divider => areas.pointerUp(v),
@@ -1586,6 +1610,7 @@ pub const View = struct {
                 };
             },
             .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
+            .tsel => arrsel.up(v),
             .orb_morph => aero.pointerUp(v),
             else => {},
         }
@@ -1627,6 +1652,7 @@ pub const View = struct {
                 v.edit(.{ .set_track_pan = .{ .track = d.track, .pan = @round(pan * 100) / 100 } }, v.dragKey(3, d.track));
                 v.gestureChange(pui.fromReal(.pan, @round(pan * 100) / 100));
             },
+            .tsel => arrsel.drag(v, L, p, x, y, mods),
             .clip_move => |*d| {
                 const start = @max(0, edit_ui.snapOn(v, d.track0, d.start0 + v.dxToTicks(x - d.x0), mods));
                 const track = if (v.trackAtY(L, p, y)) |i| p.tracks.items[i].id else d.last_track;
@@ -1715,13 +1741,13 @@ pub const View = struct {
                 if (@abs(x - d.x0) + @abs(y - d.y0) > 4) d.dragging = true;
             },
             .palette_orb => |*d| palette.orbDrag(v, d, x, y),
-            .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box, .pr_curve, .pr_cc => piano.pointerDrag(v, L, p, x, y, mods),
+            .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box, .pr_curve, .pr_cc, .pr_place, .pr_dup => piano.pointerDrag(v, L, p, x, y, mods),
             .divider, .track_resize, .dev_resize, .rack_pan => areas.pointerDrag(v, L, p, x, y),
             .ruler_zoom => zoom.rulerDrag(v, L, x, y),
             .pr_ruler_zoom => zoom.prRulerDrag(v, L, x, y),
             .band, .eq_ctl, .eq_cfg => eq.pointerDrag(v, L, p, x, y, mods),
             .area_split, .area_corner, .area_tear, .float_move => av.pointerDrag(v, x, y),
-            .pattern_drag => pattern_ui.pointerDrag(v, x, y),
+            .pattern_drag, .step_paint => pattern_ui.pointerDrag(v, p, x, y),
             .sess_clip => session_ui.pointerDrag(v, x, y),
             .clip_gain, .gain_point, .clip_list_drag => edit_ui.pointerDrag(v, L, p, x, y, mods),
             .mix_fader => editors.mixDrag(v, y, mods),
@@ -1732,10 +1758,11 @@ pub const View = struct {
     }
 
     fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) void {
+        if (v.status.playing and dx != 0) v.arr.follow_hold = true; // Live: a manual scroll pauses Follow
         if (v.pal.open) return palette.scroll(v, dy);
-        if (v.dialog == .share or v.dialog == .join) return; // the chat panel is not modal
+        if (v.dialog == .collab) return; // the chat panel is not modal
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
-        if (piano.scrolled(v, L, x, y, dx, dy, mods)) return;
+        if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;
         // Q on an EQ band handle, value controls of the band panel
         switch (v.hitTest(x, y)) {
             .plugin_param => {
@@ -1774,6 +1801,7 @@ pub const View = struct {
         if (session_ui.keyDown(v, p, key, mods)) return; // D75: ⏎ launch, ⌫ delete, ⌘D scene
         if (autoedit.keyDown(v, p, key, mods)) return; // D31: ⌘C/⌘V, Delete, B draw, S shape
         if (piano.keyDown(v, p, key, mods)) return;
+        if (arrsel.keyDown(v, key, mods)) return; // Live's arrangement keys (rebindable per preset)
         if (zoom.keyDown(v, p, key, mods)) return;
         switch (key) {
             .v => if (mods.cmd) {} else if (mods.shift) {
@@ -1815,6 +1843,7 @@ pub const View = struct {
                 };
             },
             .escape => {
+                arrsel.clearSel(v);
                 v.focus = .none;
                 v.focus_visible = false;
                 v.sel_clip = null;
@@ -1924,6 +1953,8 @@ pub const View = struct {
         if (L.arr.w > 0 and L.ruler.h > 0) {
             v.node(.arrangement, L.arr, L.arr);
             v.emitArrangement(&e, L, p);
+            arrsel.emit(v, &e, L, p); // time selection, insert marker, multi-selection
+            arrsel.emitRename(v, &e, L, p);
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);
             v.emitRuler(&e, L, p);
@@ -1948,6 +1979,7 @@ pub const View = struct {
         palette.emit(v, &e, L);
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
+        presence.emitDwell(v, &e, L); // D96 dwell tooltips (Collab, Settings)
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
@@ -2134,7 +2166,7 @@ pub const View = struct {
             die.dotsOutline(e, L.lanes.x + L.lanes.w - w - 24, L.lanes.y + L.lanes.h - h - 24, h, wm, tk.withAlpha(t.accent, @intFromFloat(std.math.clamp(t.look.die.watermark_alpha, 0, 1) * 255)), L.lanes);
         }
         // grid
-        const grid_ticks: Tick = zoom.gridTicks(v.ppq, p.beats_per_bar);
+        const grid_ticks: Tick = arrsel.gridTicks(v, p.beats_per_bar); // ⌘1/⌘2/⌘3/⌘5
         var g: i64 = @divFloor(v.xToTick(L, L.lanes.x), grid_ticks);
         const bar_ticks: Tick = tpq * @as(Tick, p.beats_per_bar);
         while (true) : (g += 1) {
@@ -2529,6 +2561,7 @@ pub const View = struct {
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
         try autoedit.writeTree(v, w, &first, filter); // D31
         try takes.writeTree(v, w, &first, filter); // D69 take lanes
+        try arrsel.writeTree(v, w, &first, filter, L);
         try put(w, &first, filter, .{ .id = "arrangement", .parent = "app", .role = "panel", .name = "Arrangement", .rect = L.arr, .visible = L.arr.w > 0 and L.arr.h > 0, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}), .value = try F(&b2, "{{\"tracks\":{d}}}", .{p.tracks.items.len}) });
         try put(w, &first, filter, .{ .id = "arrangement.ruler", .parent = "arrangement", .role = "ruler", .name = "Ruler", .rect = L.ruler, .visible = true, .actions = "[\"click\"]" });
         if (s.loop_end > s.loop_start) {

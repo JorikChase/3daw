@@ -103,6 +103,7 @@ pub const Core = struct {
     /// Tune (D82/D87): clip analysis (graph notes, pitch curves) and voicing calibration.
     tunec: tune_ctl.TuneCtl,
     tune_ops: u32 = 0,
+    arrange_ops: u32 = 0,
     /// D75 Session view: capture to the arrangement, recording into a slot.
     sess: session.State = .{},
     midi_takes: u32 = 0,
@@ -171,6 +172,7 @@ pub const Core = struct {
             .import => |i| try h.vt.import(h.ctx, i.paths, i.track, i.at),
             .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.paths),
             .session => |sr| try c.sessionRequest(sr),
+            .arrange => |a| _ = try c.arrange(a),
             .transport => |t| try c.transport(t),
             .palette_run => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, null),
             .palette_drop => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, x.at),
@@ -226,6 +228,25 @@ pub const Core = struct {
     pub fn tuneForget(c: *Core, dev: core.Id) !void {
         try tune_ctl.forget(dev, c.tuneGroup());
         c.publish(true);
+    }
+
+    /// Live-style arrangement edits (core.arrange): one grouped undo step (also in a shared
+    /// session), the model is read back between the commands.
+    const ArrangeApplier = struct {
+        c: *Core,
+        group: u64,
+        pub fn apply(s: @This(), cmd: core.Command) !P.Applied {
+            return s.c.applyGrouped(cmd, s.group, false);
+        }
+        pub fn project(s: @This()) *const core.Project {
+            return s.c.project;
+        }
+    };
+    pub fn arrange(c: *Core, r: core.arrange.Request) !core.arrange.Outcome {
+        c.arrange_ops += 1;
+        const a: ArrangeApplier = .{ .c = c, .group = 0x4152_5200_0000_0000 | @as(u64, c.arrange_ops) }; // "ARR" + counter
+        defer c.publish(true);
+        return core.arrange.run(a, c.gpa, r);
     }
 
     /// A UI edit: automation-record it (touched params), then apply it.

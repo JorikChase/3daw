@@ -45,6 +45,8 @@ pub const Panel = enum {
     tool,
     groove_pool,
     area,
+    /// D106: the top bar's Settings dropdown (app-wide toggles; always a list).
+    settings,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -62,6 +64,7 @@ pub const Panel = enum {
             .tool => "Tool editor",
             .groove_pool => "Groove pool",
             .area => "Area",
+            .settings => "Settings",
         };
     }
 };
@@ -94,6 +97,9 @@ pub const Act = union(enum) {
     pr_draw,
     pr_select,
     pr_fit,
+    /// D93: a quick action on the selected notes (or the clip).
+    note: piano.NoteAct,
+    pr_color,
     browser_fold: bool,
     look: u8,
     menu_style: Style,
@@ -130,8 +136,13 @@ pub const max_depth = 3;
 
 pub const State = struct {
     open: bool = false,
-    style: Style = .radial, // D89
+    /// How the open menu is drawn: `pref`, except the Settings dropdown, which is always a list.
+    style: Style = .radial,
+    /// D89/D106: the user's right-click menu style (saved with the workspace prefs).
+    pref: Style = .radial,
     panel: Panel = .area,
+    /// D93: opened on a note — the quick note actions are the top level.
+    on_notes: bool = false,
     area: u16 = at.nil,
     x: f32 = 0,
     y: f32 = 0,
@@ -193,7 +204,7 @@ pub fn panelAt(v: *const View, target: vw.Target, x: f32, y: f32) ?struct { pane
         .arrangement, .lane => if (x < L.lanes.x) .headers else .arrangement,
         .transport_bar => .control_bar,
         .device_panel, .rack => .devices,
-        .piano_grid, .piano_area, .piano_vel_lane => .piano,
+        .piano_grid, .piano_area, .piano_vel_lane, .piano_note, .piano_note_r => .piano,
         .area_header, .area_body => |i| fromEditor(v, i),
         .overview => .overview,
         .session_slot => .session,
@@ -227,14 +238,25 @@ fn fromEditor(v: *const View, i: u16) Panel {
 /// empty part (the caller keeps its normal handling).
 pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
     const pa = panelAt(v, target, x, y) orelse return false;
+    // D93: on a note, that note joins (or is) the selection and the note actions open
+    const on_note: ?core.Id = switch (target) {
+        .piano_note, .piano_note_r => |id| id,
+        else => null,
+    };
+    if (on_note) |id| if (!v.pr.sel.contains(id)) {
+        v.pr.sel.clearRetainingCapacity();
+        v.pr.sel.put(v.gpa, id, {}) catch {};
+    };
+    v.ctx.on_notes = on_note != null;
     open(v, pa.panel, pa.area, x, y);
     v.ctx.pressed = pressed;
     return true;
 }
 
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
-    const style = v.ctx.style;
-    v.ctx = .{ .open = true, .style = style, .panel = panel, .area = area, .x = x, .y = y };
+    const pref = v.ctx.pref;
+    const on_notes = v.ctx.on_notes and panel == .piano;
+    v.ctx = .{ .open = true, .style = if (panel == .settings) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -248,6 +270,7 @@ pub fn close(v: *View) void {
 fn build(v: *View) void {
     const s = &v.ctx;
     const top = nil;
+    if (s.panel == .settings) return buildSettings(v);
     // a few actions for this panel
     switch (s.panel) {
         .arrangement => {
@@ -267,6 +290,11 @@ fn build(v: *View) void {
             _ = add(s, top, "Find a device", .find_device, null);
         },
         .piano => {
+            // D93: right-click on notes = the radial of quick note actions (selection, else clip)
+            const notes = if (s.on_notes) top else add(s, top, "Note actions", .sub, null);
+            for (std.enums.values(piano.NoteAct)) |na| _ = add(s, notes, piano.noteActLabel(na), .{ .note = na }, null);
+            if (s.on_notes) return;
+            _ = add(s, top, v.pr.color_mode.label(), .pr_color, null);
             _ = add(s, top, "Draw tool", .pr_draw, v.pr.tool == .draw);
             _ = add(s, top, "Select tool", .pr_select, v.pr.tool == .select);
             _ = add(s, top, "Fit clip", .pr_fit, null);
@@ -282,8 +310,6 @@ fn build(v: *View) void {
     const cz = add(s, top, "Customize", .sub, null);
     const look = add(s, cz, "Look", .sub, null);
     for (looks, 0..) |l, k| _ = add(s, look, l.label, .{ .look = @intCast(k) }, std.mem.eql(u8, v.tok.look.id.slice(), l.id));
-    _ = add(s, look, "List menus", .{ .menu_style = .list }, s.style == .list);
-    _ = add(s, look, "Radial menus", .{ .menu_style = .radial }, s.style == .radial);
     const den = add(s, cz, "Density", .sub, null);
     const cur_d = currentDensity(v);
     for (densities, 0..) |d, k| _ = add(s, den, d.label, .{ .density = @intCast(k) }, cur_d == k);
@@ -418,6 +444,8 @@ fn run(v: *View, a: Act) void {
             palette.setScope(v, .devices);
         },
         .palette => palette.toggle(v),
+        .note => |na| piano.noteAction(v, p, na),
+        .pr_color => v.pr.color_mode = v.pr.color_mode.next(),
         .pr_draw => v.pr.tool = .draw,
         .pr_select => v.pr.tool = .select,
         .pr_fit => if (L.panel.w > 0 and v.bottom == .piano) zoom.prFitClip(v, piano.parts(L), p),
@@ -459,10 +487,19 @@ fn run(v: *View, a: Act) void {
     }
 }
 
+/// D106 Settings dropdown: app-wide toggles, one sub-level per setting (add new settings here).
+fn buildSettings(v: *View) void {
+    const s = &v.ctx;
+    const menus = add(s, nil, "Right-click menus", .sub, null);
+    _ = add(s, menus, "List", .{ .menu_style = .list }, s.pref == .list);
+    _ = add(s, menus, "Radial", .{ .menu_style = .radial }, s.pref == .radial);
+}
+
 /// The menu style setting (saved with the workspace prefs).
 pub fn setStyle(v: *View, st: Style) void {
-    if (v.ctx.style == st) return;
-    v.ctx.style = st;
+    if (v.ctx.pref == st) return;
+    v.ctx.pref = st;
+    if (v.ctx.panel != .settings) v.ctx.style = st;
     av.tree(v).touch();
 }
 

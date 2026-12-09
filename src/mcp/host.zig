@@ -335,6 +335,8 @@ pub const Host = struct {
         tune: *const fn (*anyopaque, TuneRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Arm/disarm automation recording (touch or latch).
         autoRecord: *const fn (*anyopaque, on: bool, mode: RecordMode) anyerror!void,
+        /// Live-style arrangement edit (core.arrange): one undo step.
+        arrange: *const fn (*anyopaque, core.arrange.Request) anyerror!core.arrange.Outcome,
         /// Co-editing (D14/D15): start sharing and return the ticket (allocated in `arena`).
         sessionShare: *const fn (*anyopaque, arena: std.mem.Allocator) anyerror![]const u8,
         /// Leave the shared session; the current project continues locally.
@@ -460,6 +462,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "autoRecord")) return error.Unsupported;
                 return self(p).autoRecord(on, m);
             }
+            fn arrange(p: *anyopaque, r: core.arrange.Request) anyerror!core.arrange.Outcome {
+                if (!@hasDecl(T, "arrange")) return error.Unsupported;
+                return self(p).arrange(r);
+            }
             fn sessionShare(p: *anyopaque, a: std.mem.Allocator) anyerror![]const u8 {
                 if (!@hasDecl(T, "sessionShare")) return error.Unsupported;
                 return self(p).sessionShare(a);
@@ -538,6 +544,7 @@ pub const Host = struct {
                 .eq = eq,
                 .tune = tune,
                 .autoRecord = autoRecord,
+                .arrange = arrange,
                 .sessionShare = sessionShare,
                 .sessionLeave = sessionLeave,
                 .sessionStatus = sessionStatus,
@@ -596,6 +603,7 @@ pub const Request = union(enum) {
     eq: EqRequest,
     tune: TuneRequest,
     auto_record: struct { on: bool, mode: RecordMode = .touch },
+    arrange: core.arrange.Request,
     session_share,
     /// Join a shared project into a new folder (`folder` null = next to the current project). Long job.
     session_join: struct { ticket: []const u8, folder: ?[]const u8 = null },
@@ -857,6 +865,10 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .area => |r| try h.area(p, r, job.arena, s),
         .eq => |r| try h.eq(p, r, job.arena, s),
         .tune => |r| try h.tune(p, r, job.arena, s),
+        .arrange => |r| {
+            const o = try h.arrange(p, r);
+            if (o.range) |rg| try s.write(.{ .ok = true, .op = @tagName(r.op), .count = o.count, .start = rg.start, .end = rg.end }) else try s.write(.{ .ok = true, .op = @tagName(r.op), .count = o.count });
+        },
         .auto_record => |r| {
             try h.autoRecord(p, r.on, r.mode);
             try s.write(.{ .ok = true, .recording_automation = r.on, .mode = @tagName(r.mode) });

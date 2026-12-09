@@ -270,7 +270,7 @@ fn emitLink(v: *View, e: *draw.Emitter, L: Layout) void {
 /// A click on these does not end "follow" (they are part of it, or overlays).
 pub fn endsFollow(target: vw.Target) bool {
     return switch (target) {
-        .peer, .follow_chip, .chat_button, .link_chip, .share_button, .join_button, .none => false,
+        .peer, .follow_chip, .chat_button, .link_chip, .collab_button, .settings_button, .none => false,
         else => true,
     };
 }

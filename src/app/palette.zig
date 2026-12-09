@@ -79,6 +79,9 @@ pub const Action = enum(u32) {
     set_midi_channel,
     // D77
     toggle_look,
+    // D103: the Collab dialog's two actions
+    share_project,
+    join_project,
     // ---- Linked clips + playlists (D69)
     make_clip_unique,
     duplicate_clip_linked,
@@ -165,6 +168,8 @@ pub const Action = enum(u32) {
             .set_midi_input => "MIDI input device for selected track",
             .set_midi_channel => "MIDI input channel for selected track",
             .toggle_look => "Toggle look: Classic / Console",
+            .share_project => "Collaborate: share this project",
+            .join_project => "Collaborate: join a project by code",
             .make_clip_unique => "Make clip unique (break its link)",
             .duplicate_clip_linked => "Duplicate clip as linked",
             .duplicate_clip_copy => "Duplicate clip as copy",
@@ -211,7 +216,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15 };
@@ -768,6 +773,20 @@ pub const Palette = struct {
         const text = p.text.items;
         switch (act) {
             .toggle_look => app.toggleLook(),
+            // D103: both open the one Collaborate dialog; Share also starts sharing right away
+            .share_project => {
+                const w = app.win orelse return app.say("No window", .{});
+                if (!w.view.presence.sharing) {
+                    var arena = std.heap.ArenaAllocator.init(app.gpa);
+                    defer arena.deinit();
+                    _ = try app.sessionShare(arena.allocator());
+                }
+                if (w.view.dialog != .collab) ui.view.presence.toggleCollab(&w.view);
+            },
+            .join_project => {
+                const w = app.win orelse return app.say("No window", .{});
+                if (w.view.dialog != .collab) ui.view.presence.toggleCollab(&w.view);
+            },
             // ---- docs/export.md
             .export_mixdown, .export_stems => {
                 const path = try p.needPath(text);

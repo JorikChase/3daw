@@ -173,6 +173,9 @@ pub const Request = union(enum) {
     transport: Transport,
     /// D75: Session view launching (the app forwards it to the engine).
     session: SessionReq,
+    /// Live-style arrangement edit (docs/live-workflow.md): one undo step. Slices point into
+    /// View-owned memory and stay valid until the next frame.
+    arrange: core.arrange.Request,
     undo,
     redo,
     /// Files dropped on the window (or injected). `paths` stay valid until the next frame.

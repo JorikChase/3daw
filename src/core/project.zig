@@ -669,6 +669,9 @@ pub const Command = union(enum) {
     arpeggiate_notes: depth_cmd.ArpeggiateNotes,
     set_note_curve: depth_cmd.SetNoteCurve,
     set_notes_mute: depth_cmd.SetNotesMute,
+    // ---- D93 playful notes: selection transforms and drum-pattern edits
+    transform_notes: depth_cmd.TransformNotes,
+    pattern_edit: depth_cmd.PatternEdit,
     // ---- M4 stretch
     /// Warp on/off + mode. Turning warp on for a clip with fewer than 2 markers first adds two
     /// markers that keep it sounding as it does now (source at its own speed at the set tempo).
@@ -1381,7 +1384,7 @@ pub const Project = struct {
             },
             .set_track_kind, .set_track_mpe, .set_instrument, .add_midi_clip, .move_midi_clip, .trim_midi_clip, .rename_midi_clip, .set_midi_clip_mute, .remove_midi_clip, .add_note, .move_note, .resize_note, .set_note_velocity, .set_note_expression, .set_note_mute, .remove_note => out = try applyMidi(p, gpa, cmd),
             .add_notes, .edit_notes, .remove_notes, .quantize_notes, .legato_notes, .set_track_midi_input => out = try applyM5Midi(p, gpa, cmd),
-            .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_note_curve, .set_notes_mute => out = try applyDepth(p, gpa, cmd),
+            .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_note_curve, .set_notes_mute, .transform_notes, .pattern_edit => out = try applyDepth(p, gpa, cmd),
             .set_clip_warp, .set_clip_pitch, .add_warp_marker, .move_warp_marker, .remove_warp_marker => out = try applyStretch(p, gpa, cmd),
             .set_track_role => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
@@ -2142,7 +2145,50 @@ pub const depth_cmd = struct {
     /// Replace a note's MPE curve (≤ 8 points, t ascending 0..1; no points clears it).
     pub const SetNoteCurve = struct { note: Id, kind: CurveKind, points: []const CurvePoint = &.{} };
     pub const SetNotesMute = struct { notes: []const Id, on: bool };
+    /// D93 quick actions on a selection (per clip): reverse in time, double / halve the timing
+    /// (around the earliest note), random velocity (seeded per note id), invert the pitches.
+    pub const TransformNotes = struct {
+        notes: []const Id,
+        op: NoteOp,
+        amount: f32 = 1,
+        seed: u64 = 1,
+        pub const docs = .{ .op = "reverse, double, halve, rand_velocity or invert.", .amount = "rand_velocity: spread 0..1 (1 = up to ±0.5).", .seed = "Same seed + same notes = same result." };
+    };
+    /// D93 drum-pattern edits on one clip's window, in steps of `step` ticks: rotate the whole
+    /// pattern (wraps), shift one row (`key`, wraps), fill a row every `every` steps, a seeded
+    /// variation (drops / ghost notes / velocity), or clear a row.
+    pub const PatternEdit = struct {
+        clip: Id,
+        op: PatternOp,
+        step: Tick,
+        steps: i32 = 1,
+        key: u8 = 36,
+        every: u8 = 4,
+        velocity: f32 = 0.8,
+        amount: f32 = 0.3,
+        seed: u64 = 1,
+        pub const docs = .{ .op = "rotate, shift_row, fill_row, variation or clear_row.", .step = "Step length in ticks (a 1/16 is 176400).", .steps = "rotate / shift_row: steps to move (negative = left).", .key = "The row (shift_row, fill_row, clear_row).", .every = "fill_row: one note every N steps.", .amount = "variation: 0..1." };
+    };
 };
+
+pub const NoteOp = enum { reverse, double, halve, rand_velocity, invert };
+pub const PatternOp = enum { rotate, shift_row, fill_row, variation, clear_row };
+
+/// The notes of MIDI clip `clip` inside its window (content ticks), as ids (home track).
+fn windowNotes(gpa: std.mem.Allocator, p: *const Project, clip: Id, key: ?u8) ApplyError!struct { ids: []Id, t0: Tick, len: Tick, ckey: Id, track: usize } {
+    const loc = findMidiClip(p, clip) orelse return error.NotFound;
+    const mc = p.tracks.items[loc.track].midi_clips.items[loc.index];
+    const ck = contentKey(mc.link, mc.id);
+    const ti = homeTrack(p, ck) orelse loc.track;
+    var out: std.ArrayList(Id) = .empty;
+    errdefer out.deinit(gpa);
+    for (p.tracks.items[ti].notes.items) |n| {
+        if (n.clip != ck or n.tick < mc.offset or n.tick >= mc.offset + mc.length) continue;
+        if (key) |k| if (n.key != k) continue;
+        try out.append(gpa, n.id);
+    }
+    return .{ .ids = try out.toOwnedSlice(gpa), .t0 = mc.offset, .len = mc.length, .ckey = ck, .track = ti };
+}
 
 fn checkIds(p: *const Project, ids: []const Id) ApplyError!void {
     if (ids.len == 0 or ids.len > max_batch_notes) return error.BadValue;
@@ -2390,9 +2436,170 @@ fn applyDepth(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appl
             try checkIds(p, a.notes);
             for (a.notes) |id| noteRef(p, id).mute = a.on;
         },
+        .transform_notes => |a| {
+            try checkIds(p, a.notes);
+            if (!(a.amount >= 0 and a.amount <= 1)) return error.BadValue;
+            // per clip content: the span (ticks) and key range of its selected notes
+            const Span = struct { clip: Id, t0: Tick, t1: Tick, k0: u8, k1: u8 };
+            var spans: std.ArrayList(Span) = .empty;
+            defer spans.deinit(gpa);
+            for (a.notes) |id| {
+                const n = noteRef(p, id).*;
+                var found = false;
+                for (spans.items) |*sp| if (sp.clip == n.clip) {
+                    sp.t0 = @min(sp.t0, n.tick);
+                    sp.t1 = @max(sp.t1, n.tick + n.length);
+                    sp.k0 = @min(sp.k0, n.key);
+                    sp.k1 = @max(sp.k1, n.key);
+                    found = true;
+                };
+                if (!found) try spans.append(gpa, .{ .clip = n.clip, .t0 = n.tick, .t1 = n.tick + n.length, .k0 = n.key, .k1 = n.key });
+            }
+            var done: std.ArrayList(Id) = .empty; // a repeated id is transformed once
+            defer done.deinit(gpa);
+            for (a.notes) |id| {
+                var seen = false;
+                for (done.items) |x| seen = seen or x == id;
+                if (seen) continue;
+                try done.append(gpa, id);
+                const n = noteRef(p, id);
+                const sp = for (spans.items) |x| {
+                    if (x.clip == n.clip) break x;
+                } else unreachable;
+                switch (a.op) {
+                    .reverse => n.tick = sp.t0 + (sp.t1 - (n.tick + n.length)),
+                    .double => {
+                        n.tick = sp.t0 + (n.tick - sp.t0) * 2;
+                        n.length *= 2;
+                    },
+                    .halve => {
+                        n.tick = sp.t0 + @divTrunc(n.tick - sp.t0, 2);
+                        n.length = @max(1, @divTrunc(n.length, 2));
+                    },
+                    .rand_velocity => {
+                        var prng = std.Random.DefaultPrng.init(a.seed ^ (id *% 0xD1B54A32D192ED03));
+                        const dv = (prng.random().float(f32) * 2 - 1) * 0.5 * a.amount;
+                        n.velocity = std.math.clamp(@round((n.velocity + dv) * 127) / 127, 1.0 / 127.0, 1);
+                    },
+                    .invert => n.key = @intCast(@as(u16, sp.k0) + sp.k1 - n.key),
+                }
+            }
+        },
+        .pattern_edit => |a| {
+            if (a.step <= 0 or a.every == 0 or !(a.velocity > 0 and a.velocity <= 1) or !(a.amount >= 0 and a.amount <= 1) or !validKey(a.key)) return error.BadValue;
+            const row: ?u8 = switch (a.op) {
+                .rotate, .variation => null,
+                else => a.key,
+            };
+            const w = try windowNotes(gpa, p, a.clip, row);
+            defer gpa.free(w.ids);
+            const nsteps: i64 = @divFloor(w.len + a.step - 1, a.step);
+            switch (a.op) {
+                .rotate, .shift_row => {
+                    if (w.len <= 0) return out;
+                    const d: Tick = @as(Tick, a.steps) * a.step;
+                    for (w.ids) |id| {
+                        const n = noteRef(p, id);
+                        n.tick = w.t0 + @mod(n.tick - w.t0 + d, w.len);
+                    }
+                },
+                .clear_row => for (w.ids) |id| removeNoteId(p, id),
+                .fill_row => {
+                    for (w.ids) |id| removeNoteId(p, id);
+                    var s: i64 = 0;
+                    while (s < nsteps) : (s += a.every) {
+                        const t = &p.tracks.items[w.track];
+                        try t.notes.append(gpa, .{ .id = p.next_id, .clip = w.ckey, .tick = w.t0 + s * a.step, .length = a.step, .key = a.key, .velocity = a.velocity });
+                        if (out.created == none) out.created = p.next_id;
+                        p.next_id += 1;
+                    }
+                },
+                .variation => {
+                    // rows that have notes; each note may drop (amount/2) or move its velocity;
+                    // each empty step of those rows may get a ghost note (amount/4)
+                    var rows: [128]bool = @splat(false);
+                    for (w.ids) |id| {
+                        const n = noteRef(p, id);
+                        rows[n.key] = true;
+                        var prng = std.Random.DefaultPrng.init(a.seed ^ (id *% 0x9E3779B97F4A7C15));
+                        const r = prng.random();
+                        if (r.float(f32) < a.amount * 0.5) {
+                            removeNoteId(p, id);
+                            continue;
+                        }
+                        n.velocity = std.math.clamp(@round((n.velocity + (r.float(f32) * 2 - 1) * a.amount * 0.4) * 127) / 127, 1.0 / 127.0, 1);
+                    }
+                    for (rows, 0..) |on, k| if (on) {
+                        var s: i64 = 0;
+                        while (s < nsteps) : (s += 1) {
+                            const t0 = w.t0 + s * a.step;
+                            var used = false;
+                            for (p.tracks.items[w.track].notes.items) |n| used = used or (n.clip == w.ckey and n.key == k and n.tick >= t0 and n.tick < t0 + a.step);
+                            if (used) continue;
+                            var prng = std.Random.DefaultPrng.init(a.seed ^ (@as(u64, @intCast(s)) << 8) ^ k ^ 0x5EED);
+                            if (prng.random().float(f32) >= a.amount * 0.25) continue;
+                            try p.tracks.items[w.track].notes.append(gpa, .{ .id = p.next_id, .clip = w.ckey, .tick = t0, .length = a.step, .key = @intCast(k), .velocity = 0.35 });
+                            if (out.created == none) out.created = p.next_id;
+                            p.next_id += 1;
+                        }
+                    };
+                },
+            }
+        },
         else => unreachable,
     }
     return out;
+}
+
+test "D93: transform notes (reverse, double, halve, random velocity, invert) and pattern edits (rotate, shift, fill, variation, clear)" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    const s16 = @divTrunc(q, 4);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("D"), .kind = .midi } })).created;
+    const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 0, .length = 4 * q } })).created;
+    const a = (try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 0, .length = s16, .key = 60 } })).created;
+    const b = (try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = q, .length = 2 * s16, .key = 64 } })).created;
+    const nt = &p.tracks.items[0].notes;
+    const ids = [_]Id{ a, b };
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .reverse } });
+    try testing.expectEqual(q + 2 * s16 - s16, nt.items[0].tick); // a ends where b ended
+    try testing.expectEqual(@as(Tick, 0), nt.items[1].tick);
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .reverse } });
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .double } });
+    try testing.expectEqual(2 * q, nt.items[1].tick);
+    try testing.expectEqual(4 * s16, nt.items[1].length);
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .halve } });
+    try testing.expectEqual(q, nt.items[1].tick);
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .invert } });
+    try testing.expectEqual(@as(u8, 64), nt.items[0].key);
+    try testing.expectEqual(@as(u8, 60), nt.items[1].key);
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .rand_velocity, .seed = 9 } });
+    const v1 = nt.items[0].velocity;
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .rand_velocity, .seed = 9, .amount = 0 } });
+    try testing.expectEqual(v1, nt.items[0].velocity);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .rand_velocity, .amount = 2 } }));
+    // pattern: fill row 36 every 4 steps (4 notes in a bar of 16 steps), rotate by 1 step,
+    // shift row 36 left, clear it; variation is seeded
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .fill_row, .step = s16, .key = 36, .every = 4 } });
+    var n36: usize = 0;
+    for (nt.items) |n| n36 += @intFromBool(n.key == 36);
+    try testing.expectEqual(@as(usize, 4), n36);
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .rotate, .step = s16, .steps = -1 } });
+    var wrapped = false;
+    for (nt.items) |n| wrapped = wrapped or (n.key == 36 and n.tick == 15 * s16);
+    try testing.expect(wrapped);
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .shift_row, .step = s16, .key = 36, .steps = 1 } });
+    for (nt.items) |n| if (n.key == 36) try testing.expect(@mod(n.tick, 4 * s16) == 0);
+    var p2 = try p.clone(gpa);
+    defer p2.deinit(gpa);
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .variation, .step = s16, .amount = 0.8, .seed = 4 } });
+    _ = try p2.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .variation, .step = s16, .amount = 0.8, .seed = 4 } });
+    try testing.expectEqual(p.tracks.items[0].notes.items.len, p2.tracks.items[0].notes.items.len);
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .clear_row, .step = s16, .key = 36 } });
+    for (nt.items) |n| try testing.expect(n.key != 36);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .fill_row, .step = 0 } }));
 }
 
 test "MIDI depth: humanise is seeded, glue, split + chop, strum, arpeggiate, curves, swing, mute, undo" {

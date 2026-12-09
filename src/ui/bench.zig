@@ -567,7 +567,7 @@ fn layoutBench() !void {
             try v.inject(.{ .text = .{ .text = "k" } });
             v.pal.chips_visible = true;
         }
-        if (sc.dialog) v.dialog = .share;
+        if (sc.dialog) v.dialog = .collab;
         _ = v.update(&p, .{}, .{});
         for (0..runs) |i| {
             const t0 = now();

@@ -162,24 +162,30 @@ const PadCtx = struct {
     choke: u8,
     mute: bool,
     color: tk.Rgba,
+    hover: bool = false,
+    pressed: bool = false,
 };
 
 fn drawPad(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const PadCtx = @ptrCast(@alignCast(ctx));
     const t = c.t;
-    const base = if (c.sample) tk.mix(t.surface_inset, c.color, 0.22) else t.surface_inset;
-    // pads take the look's chip shape (chamfers, outlines, materials) like every other key in
-    // a framed look; in Studio/Classic that is the same rounded cell as before (polish-3)
+    // D93: pads are the same raised buttons as notes and step cells (the look's chip shape in
+    // skinned looks); lit when playback hits them, squashed while pressed, lifted on hover
     var st = t.look.shapeOf(.chip).style();
-    prim.shape(e, r, if (c.lit) tk.mix(base, c.color, 0.65) else base, st, clip);
-    if (t.look.skinned() and !c.sel) {
-        st.stroke = 1;
-        prim.shape(e, r, tk.withAlpha(c.color, if (c.sample) 150 else 70), st, clip);
-    }
-    if (c.sel) {
-        st.stroke = 1.5;
-        prim.shape(e, r, t.focus_ring, st, clip);
-    }
+    st.stroke = 0;
+    @import("note_btn.zig").draw_(e, r, .{
+        .color = c.color,
+        .velocity = 0.85,
+        .on = c.sample,
+        .selected = c.sel,
+        .hover = c.hover,
+        .pressed = c.pressed,
+        .muted = c.mute,
+        .lit = if (c.lit) 1 else 0,
+        .focus = t.focus_ring,
+        .shape = if (t.look.skinned()) st else null,
+        .fill = false,
+    }, clip);
     const nm = if (c.name_len > 0) c.name[0..c.name_len] else (if (c.sample) "Sample" else "Empty");
     e.text(.micro, nm, r.x + 5, r.y + 12, if (c.sample) t.text_primary else t.text_dim, r.intersect(clip));
     var nb: [8]u8 = undefined;
@@ -229,7 +235,8 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
                 };
                 var has = false;
                 for (tr.zones.items) |z| has = has or (z.device == dev.id and z.pad == idx);
-                var c: PadCtx = .{ .t = t, .note = pd.note, .sel = sel != null and sel.?.id == pd.id, .lit = g[0] > 0.002 and @as(i32, @intFromFloat(g[1])) == idx, .sample = has, .choke = pd.choke, .mute = pd.mute, .color = neon };
+                const me: vw.Target = .{ .inst_pad = .{ .dev = dev.id, .index = idx } };
+                var c: PadCtx = .{ .t = t, .note = pd.note, .sel = sel != null and sel.?.id == pd.id, .lit = g[0] > 0.002 and @as(i32, @intFromFloat(g[1])) == idx, .sample = has, .choke = pd.choke, .mute = pd.mute, .color = neon, .hover = std.meta.eql(v.hover, me), .pressed = std.meta.eql(v.pressed, me) };
                 c.name_len = @intCast(@min(pd.name.len, c.name.len));
                 @memcpy(c.name[0..c.name_len], pd.name.slice()[0..c.name_len]);
                 k.leaf(.{
