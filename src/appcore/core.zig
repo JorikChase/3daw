@@ -104,6 +104,9 @@ pub const Core = struct {
     tunec: tune_ctl.TuneCtl,
     tune_ops: u32 = 0,
     arrange_ops: u32 = 0,
+    /// Metronome (Live's O), view-independent app state.
+    metro_on: bool = false,
+    metro_db: f32 = -6,
     /// D75 Session view: capture to the arrangement, recording into a slot.
     sess: session.State = .{},
     midi_takes: u32 = 0,
@@ -283,7 +286,17 @@ pub const Core = struct {
                 try c.setLoop(!c.loop.on, null, null);
             },
             .set_loop => |l| try c.setLoop(c.loop.on, l.start, l.end),
+            .metronome => |on| c.setMetronome(on orelse !c.metro_on, null),
+            .metronome_level => |db| c.setMetronome(c.metro_on, db),
         }
+    }
+
+    /// Metronome on/off and level (dB, −60…+6).
+    pub fn setMetronome(c: *Core, on: bool, level_db: ?f32) void {
+        c.metro_on = on;
+        if (level_db) |db| c.metro_db = std.math.clamp(db, -60, 6);
+        c.eng.setMetronome(on, @floatCast(std.math.pow(f64, 10, c.metro_db / 20)));
+        c.say(.info, "Metronome {s} ({d:.0} dB)", .{ if (on) "on" else "off", c.metro_db });
     }
 
     pub fn setLoop(c: *Core, on: bool, start: ?core.Tick, end: ?core.Tick) !void {
@@ -529,6 +542,8 @@ pub const Core = struct {
             .playing = s.playing,
             .recording = s.recording,
             .loop_on = c.loop.on,
+            .metronome = c.metro_on,
+            .metronome_db = c.metro_db,
             .loop_start = c.loop.start,
             .loop_end = c.loop.end,
             .meters = c.ui_meters.items,

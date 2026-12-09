@@ -557,7 +557,7 @@ pub fn run(v: *View, action: []const u8) bool {
         return true;
     }
     if (eq(u8, action, "transport.metronome")) {
-        av.say(v, "Metronome: not built yet (docs/live-workflow.md)", .{});
+        v.req(.{ .transport = .{ .metronome = null } });
         return true;
     }
     if (std.mem.startsWith(u8, action, "grid.")) return gridAction(v, p, action["grid.".len..]);

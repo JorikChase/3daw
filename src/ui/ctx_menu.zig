@@ -103,6 +103,9 @@ pub const Act = union(enum) {
     browser_fold: bool,
     look: u8,
     menu_style: Style,
+    /// D106 Settings: metronome on/off and level (dB).
+    metronome: bool,
+    metronome_db: i8,
     density: u8,
     show_area: u16,
     show_ghosts,
@@ -452,6 +455,8 @@ fn run(v: *View, a: Act) void {
         .browser_fold => |on| v.ws.browser.open = @splat(on),
         .look => |k| v.req(.{ .set_look = .{ .id = looks[k].id } }),
         .menu_style => |st| setStyle(v, st),
+        .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
+        .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
         .density => |k| {
             const d = densities[k];
             if (s.panel == .arrangement or s.panel == .headers) {
@@ -493,6 +498,12 @@ fn buildSettings(v: *View) void {
     const menus = add(s, nil, "Right-click menus", .sub, null);
     _ = add(s, menus, "List", .{ .menu_style = .list }, s.pref == .list);
     _ = add(s, menus, "Radial", .{ .menu_style = .radial }, s.pref == .radial);
+    const met = add(s, nil, "Metronome", .sub, null);
+    _ = add(s, met, "On (O)", .{ .metronome = !v.status.metronome }, v.status.metronome);
+    for ([_]i8{ -18, -12, -6, 0 }) |db| {
+        var b: [16]u8 = undefined;
+        _ = add(s, met, std.fmt.bufPrint(&b, "Level {d} dB", .{db}) catch "Level", .{ .metronome_db = db }, @round(v.status.metronome_db) == @as(f32, @floatFromInt(db)));
+    }
 }
 
 /// The menu style setting (saved with the workspace prefs).

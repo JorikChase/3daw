@@ -38,6 +38,9 @@ pub const Status = struct {
     playing: bool = false,
     recording: bool = false,
     loop_on: bool = false,
+    /// Metronome (O): on, and its level in dB.
+    metronome: bool = false,
+    metronome_db: f32 = -6,
     loop_start: core.Tick = 0,
     loop_end: core.Tick = 0,
     /// One meter per track, in `project.tracks` order. Shorter slices are allowed (rest = silent).
@@ -161,6 +164,9 @@ pub const Transport = union(enum) {
     toggle_loop,
     locate: core.Tick,
     set_loop: struct { start: core.Tick, end: core.Tick },
+    /// Live's O: metronome on/off (null = toggle); level in dB (Settings ▸ Metronome).
+    metronome: ?bool,
+    metronome_level: f32,
 };
 
 /// What `Window.frame` / `View.update` returns. The UI never edits the model: every edit is an

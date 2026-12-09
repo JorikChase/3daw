@@ -638,6 +638,12 @@ pub const Engine = struct {
         e.rt.renderer.block_host = 0;
     }
 
+    /// Metronome on/off and level (linear gain). Any thread; the audio thread reads atomics.
+    pub fn setMetronome(e: *Engine, on: bool, gain: f32) void {
+        e.rt.renderer.metro.setGain(gain);
+        e.rt.renderer.metro.setOn(on);
+    }
+
     /// Host units (mach_absolute_time) per sample at this engine's rate.
     pub fn hostUnitsPerSample(e: *const Engine) f64 {
         return e.rt.renderer.host_per_sample;

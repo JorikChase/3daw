@@ -183,7 +183,7 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | MIDI overdub | switch | missing | |
 | Capture MIDI | button | missing | Session capture exists (Session → Arrangement). |
 | Tap tempo | Tap button | missing | Drag the tempo field instead. |
-| Metronome | O | missing | The engine has no click yet. O says so in the status line. |
+| Metronome | O | works | A click on every beat while playing; the bar's first beat is higher. It is beat-accurate across loop wraps and never in renders or exports. On/off and level (−18 / −12 / −6 / 0 dB) are in Settings ▸ Metronome; MCP has `transport_metronome`. |
 | Back to Arrangement | F10 | partial | The Session button works. F10 is not in the key enum. |
 
 ### Session view (D75: after devices, fades, takes, automation)
@@ -292,7 +292,6 @@ and the Classic look. Keep Live open next to it if you want to compare.
 Known not there yet (pressing them says so, or nothing happens):
 
 - R (reverse);
-- O (metronome);
 - X / H / W;
 - ⌘F9–⌘F12 markers;
 - punch;

@@ -27,6 +27,8 @@ pub const Transport = union(enum) {
     /// Arm/disarm global record (record-armed tracks record while playing).
     record: bool,
     loop: struct { on: bool, start: ?Tick = null, end: ?Tick = null },
+    /// Metronome on/off and its level (dB).
+    metronome: struct { on: bool, level_db: ?f32 = null },
     // ---- D75 Session view
     /// Press (or release) a session clip's launch button; its launch mode and quantisation apply.
     clip_launch: struct { clip: core.Id, release: bool = false },
@@ -121,6 +123,7 @@ pub const Status = struct {
     playing: bool = false,
     recording: bool = false,
     loop_on: bool = false,
+    metronome: bool = false,
     loop_start: Tick = 0,
     loop_end: Tick = 0,
     /// Valid until the job completes (the UI thread serialises it immediately).
@@ -821,6 +824,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .playing = st.playing,
                 .recording = st.recording,
                 .loop = .{ .on = st.loop_on, .start = st.loop_start, .end = st.loop_end },
+                .metronome = st.metronome,
                 .meters = st.meters,
                 .job = st.job,
                 .message = st.message,

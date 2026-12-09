@@ -496,6 +496,11 @@ const hand_tools = [_]Hand{
             return .{ .transport = .{ .loop = .{ .on = a.on, .start = a.start, .end = a.end } } };
         }
     }.f),
+    hand("transport_metronome", "Metronome", "Metronome (Live's O) on/off and optionally its level in dB (-60..6). It clicks on every beat while playing, the bar's first beat higher; renders and exports never include it.", struct { on: bool, level_db: ?f32 = null }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .metronome = .{ .on = a.on, .level_db = a.level_db } } };
+        }
+    }.f),
     // ---- D75 Session view (launching is a transport action, not an undo step)
     hand("session_clip_launch", "Launch session clip", "Press a session clip's launch button (release: let go of it, for gate/repeat clips). Its launch mode and quantisation apply: it starts on the next grid line of song time, sample-accurate; a stopped transport starts at once.", struct {
         clip: core.Id,

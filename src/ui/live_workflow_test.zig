@@ -356,3 +356,30 @@ test "D106 Settings dropdown: a list with the right-click menu style; choosing R
     for (f.v.ctx.items[0..f.v.ctx.n]) |it| try testing.expect(!std.mem.endsWith(u8, it.text(), "menus"));
     try testing.expectEqual(ctx.Style.list, f.v.ctx.style); // right-click menus now use the list
 }
+
+test "metronome: O toggles it (a transport request), Settings ▸ Metronome sets on/off and the level" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.v.inject(.{ .key = .{ .key = .o } });
+    const reqs = f.v.update(&f.p, f.status, .{});
+    var seen = false;
+    for (reqs) |r| if (r == .transport and r.transport == .metronome) {
+        seen = r.transport.metronome == null; // toggle
+    };
+    try testing.expect(seen);
+    const ctx = @import("ctx_menu.zig");
+    f.status.metronome = true;
+    f.status.metronome_db = -12;
+    try f.frame();
+    ctx.open(&f.v, .settings, @import("area_tree.zig").nil, 100, 40);
+    var on_checked = false;
+    var lvl_checked = false;
+    for (f.v.ctx.items[0..f.v.ctx.n]) |it| {
+        if (std.mem.eql(u8, it.text(), "On (O)")) on_checked = it.checked == true;
+        if (std.mem.eql(u8, it.text(), "Level -12 dB")) lvl_checked = it.checked == true;
+    }
+    try testing.expect(on_checked and lvl_checked);
+}

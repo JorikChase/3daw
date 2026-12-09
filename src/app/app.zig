@@ -481,6 +481,7 @@ pub const App = struct {
             .playing = s.playing,
             .recording = s.recording,
             .loop_on = app.core.loop.on,
+            .metronome = app.core.metro_on,
             .loop_start = app.core.loop.start,
             .loop_end = app.core.loop.end,
             .meters = app.meters[0..tm.len],
@@ -2075,6 +2076,7 @@ pub const App = struct {
             .locate => |tick| try e.transport(.{ .locate = tick }),
             .record => |on| try e.transport(if (on) .record else .stop),
             .loop => |l| try app.core.setLoop(l.on, l.start, l.end),
+            .metronome => |m| app.core.setMetronome(m.on, m.level_db),
             .clip_launch, .track_stop, .scene_launch, .session_stop_all, .back_to_arrangement, .session_capture, .slot_record => try session_ctl.transport(app, t),
         }
     }
