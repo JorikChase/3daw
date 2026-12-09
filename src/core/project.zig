@@ -1030,6 +1030,7 @@ pub const Project = struct {
                     if (d.eq_cfg.collide == t.id) d.eq_cfg.collide = none; // EQ v2
                 };
                 for (t.devices.items) |d| p.purgeTargets(d.id);
+                for (t.pads.items) |pd| p.purgeTargets(pd.id); // lanes on other tracks aimed at its drum pads
                 t.deinitLists(gpa);
             },
             .rename_track => |a| (p.findTrack(a.track) orelse return error.NotFound).name = a.name,
@@ -2616,6 +2617,20 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
         else => unreachable,
     }
     return out;
+}
+
+test "instruments: removing a track purges lanes aimed at its drum pads (on any track)" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("D"), .kind = .midi } })).created;
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("X") } })).created;
+    _ = (try p.apply(gpa, .{ .set_instrument = .{ .track = t1, .kind = .drums } })).created;
+    const pad = p.tracks.items[0].pads.items[0].id;
+    _ = try p.apply(gpa, .{ .add_auto_lane = .{ .track = t2, .addr = .{ .owner = pad, .param = fx.pad.gain } } });
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[1].auto_lanes.items.len);
+    _ = try p.apply(gpa, .{ .remove_track = .{ .track = t1 } });
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].auto_lanes.items.len);
 }
 
 test "M4: midi clips, notes, instrument, move across tracks, undo" {
