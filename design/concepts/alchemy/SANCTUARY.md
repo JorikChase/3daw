@@ -179,3 +179,95 @@ plate; objects stay the same.
 6. **Small windows**: is the flat bench (no isometric below ~900 × 560) acceptable?
 7. **Sealing**: bounce to audio + chain preset + a re-usable marble by default — or ask each time?
 8. **Name** in the UI: Sanctuary, Alchemy, Laboratory?
+
+---
+
+# Pass 3 — D101 (2026-12-09): hand-drawn realism, no background, simulations
+
+Boards: [`style-vial-slide.html`](style-vial-slide.html) → `renders/style-vial-slide.png` (vial +
+cellular automaton, four strains, growth over time, waterslide carrying essences) and
+[`style-cauldron-growth.html`](style-cauldron-growth.html) → `renders/style-cauldron-growth.png`
+(cauldron module and its states, the shared Aero growth in two skins, where essences come from).
+All drawn procedurally, with the automaton, the slide physics and a particle liquid simulated in
+the boards themselves.
+
+Note: `docs/DECISIONS.md` on main has **two entries numbered D101** (the Blender-to-raster plates
++ 4-channel material masks, and this hand-drawn sanctuary direction). Both are read as binding
+here; renumbering is the integrator's call.
+
+**Style in our words:** hand-painted realism in the manner of classic point-and-click adventure
+art. Solid shapes built from visible brush dabs, a confident inked outline, warm bounce light,
+real materials (machined bronze, thick lab glass, riveted copper), and **no scenery**: every
+item stands on the DAW's plain surface. Colour lives inside things: the automaton in the vials,
+the water in the slides, the essences and the cauldron liquid, all on one **rainbow ramp**.
+
+**Rainbow ramp (assumption):** "the rainbow gradient graphics from the 3die scheme" read as the
+spectral waveform ramp (D28 `spectrum`: red · amber · yellow · green · cyan · violet · pink) as
+it glows on 3die's black. It is used wherever a colour means frequency or age: automaton age,
+essence cores (spectral centroid), liquid depth, slide caustics and a thin dispersion fringe on
+glass edges. To confirm with Jorik (question 9).
+
+## The 8 earlier questions after D101
+
+| # | question | status |
+|---|---|---|
+| 1 | isometric everywhere vs navigate + flat panels | **answered in part**: no background, only panels and controls at a 12–18° orthographic tilt (D101). The diorama scenery is gone; the room/grid *layout* stays. Still open: precise editing on flat glass sheets (I still recommend it) |
+| 2 | one-key plain-view swap | open |
+| 3 | marbles = live voices, the four wells | **answered in part**: essences ride waterslides in sequence through the whole layout, and are synthesized from objects, modules, vial mixtures or the Aero growth (one data type, style board 2). The wells are still open |
+| 4 | grid adjacency = signal flow vs cables | open (the slides now give a visible order; adjacency can follow the slide order) |
+| 5 | art source | **answered**: concept sketch → Blender (orthographic tilt) → pre-rendered plates + sprite atlases with 4-channel masks (D101a), painted in the hand-drawn style (D101b). Tension to resolve: Blender renders look 3-D-rendered unless shaded and overpainted to look painted, see question 10 |
+| 6 | flat bench below ~900 × 560 | open, but simpler now: no background to drop, only the objects to re-pack |
+| 7 | seal default | open |
+| 8 | name | open |
+
+New questions:
+9. Is the rainbow ramp above the gradient you meant from 3die (the spectral waveform colours), or a different one (please point at the screen)?
+10. Painted look from Blender: (a) non-photoreal shading in Blender (brush-textured materials, ink lines), (b) render, then hand-overpaint the plates, or (c) paint the sprites directly from the sketch (no Blender)?
+11. Aero growth liquid: 2-D (the boards: particle liquid in a sphere, cheapest, reads well) or 3-D raymarched like the audio-tools sphere (richer, about 2× the cost)?
+12. Should the vial automata follow the track's audio live (level → growth, transients → seeds), or play an idle animation that only reacts to start/stop?
+
+## Technical notes: running it cheaply in the WebGPU UI
+
+**Frame budget for the workspace:** ≤ 2 ms GPU and ≤ 0.5 ms CPU per frame at 2× on M1. Simulations
+tick at 30 Hz, decoupled from the 120 Hz render. They pause when the workspace is hidden, the
+window is unfocused or the audio CPU is high. Reduced motion freezes them (state changes still
+show). D101a also holds: the atlases and sim buffers load only while the workspace is active, so
+the other workspaces pay 0 ms and 0 MB.
+
+| system | where it runs | data | cost |
+|---|---|---|---|
+| **Vial automata** | **CPU** in v1: 4–8 vials × 32 × 96 cells = ≤ 25 k cells, one u8 per cell, stepped at 15–30 Hz | upload an R8 texture per vial when it changes; drawn in the vial sprite's *liquid interior* mask channel with the rainbow ramp LUT (existing ramp texture) | CPU ≈ 0.05 ms per step; GPU = one textured quad per vial. Compute-shader version later (ping-pong R8, one dispatch) if grids grow |
+| **Waterslide** | **CPU**: essences are 1-D bodies on a precomputed arc-length spline (v ← v + (g·slope + push)·dt − drag·v·dt, min spacing, gates as holds); ≤ 64 essences | positions → instances (Kind.orb with a rainbow core); water = a scrolling flow-noise texture in the slide sprite's liquid mask; 6–10 splash particles at drops | CPU < 0.02 ms; GPU ≈ 0.05 ms |
+| **Liquid (growth)** | **GPU compute** (position-based fluid, 1–4 k particles, uniform-grid neighbour search, 2 solver iterations) at 30 Hz; **CPU fallback** with ~200 particles | particles → a 256² density splat texture → shaded in a fragment pass: metaball edge, refraction offset, rainbow by depth, specular from a fake sphere normal (as Kind.orb) | GPU ≈ 0.2–0.4 ms; CPU fallback ≈ 0.2 ms |
+| **Growth (stems, buds)** | CPU: a small branching skeleton (≤ 200 segments) grown by the organism model; springs on buds | segments → AA lines (Kind.plot / segment) + bud orbs | negligible |
+| **Painted objects** | GPU: sprites from the atlas with 4-channel masks (emissive, heat, liquid interior, bevel) per D101a | one `Kind.sprite` instance per object state | ≈ 0.1–0.2 ms total |
+
+Renderer additions: `Kind.sprite` (texture array + uv + tint + mask channels); a **compute
+pipeline** (Dawn supports it; first compute use in 3DAW) for the liquid, optional for the
+automata; one more texture binding for per-workspace atlases.
+
+## The shared growth component (Alien Studio ↔ Alchemy)
+
+One component in `src/ui/growth/`, rendered by both workspaces with a skin:
+
+```
+growth/
+  model.zig     GrowthModel: the colony = the organism (Alien Studio specimens, genomes,
+                lineage) + a skeleton of stems and buds (one bud per specimen) + liquid state
+  liquid.zig    particle liquid: params (count, viscosity, fill), step(dt) on GPU or CPU
+  sim_gpu.zig   compute pipeline + density splat (falls back to CPU when unavailable)
+  view.zig      draw(e, rect, skin, clock): sphere glass, liquid pass, stems, bud orbs,
+                hit nodes (`growth.bud.<id>`), MCP ids
+  skin.zig      Skin { glass, rim, base, light, palette ramp } — `aero` (Alien Studio:
+                Aero glass, sky light) and `painted` (Alchemy: bronze ring, ink outline)
+```
+
+- **One model, two places.** The Alien Studio organism area and the Alchemy conservatory both
+  attach to the same `GrowthModel` of a given instrument. Growing in one shows in the other;
+  it is saved once, with the organism (project + CRDT, the open item from Alien Studio phase 2).
+- **Audio in:** the model reads the instrument's meter and fingerprint to drive the liquid
+  (level → agitation, transients → bubbles, centroid → hue) and bud ripeness.
+- **Essence out:** a ripe bud emits an `Essence` (sound + fingerprint + map vector + provenance),
+  the type every Alchemy station accepts (style board 2).
+- **Budget-aware:** `view.draw` picks the CPU or GPU liquid and the particle count from the
+  workspace's budget, and freezes under Reduced motion.

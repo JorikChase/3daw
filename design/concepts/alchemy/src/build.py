@@ -13,13 +13,13 @@ import os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.dirname(HERE)
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-PAGES = ["altar", "reliquary", "lab", "layout", "sanctuary"]
+PAGES = ["altar", "reliquary", "lab", "layout", "sanctuary", "style-vial-slide", "style-cauldron-growth"]
 
 
 def build(name):
     src = open(os.path.join(HERE, "pages", name + ".html"), encoding="utf-8").read()
     css = open(os.path.join(HERE, "al.css"), encoding="utf-8").read()
-    js = open(os.path.join(HERE, "al.js"), encoding="utf-8").read()
+    js = open(os.path.join(HERE, "al.js"), encoding="utf-8").read() + "\n" + open(os.path.join(HERE, "paint.js"), encoding="utf-8").read()
     html = src.replace("<!--@css-->", "<style>\n" + css + "</style>").replace("<!--@js-->", "<script>\n" + js + "</script>")
     html = html.replace("<!--@measure-->", "<script>window.addEventListener('load',()=>{const m=document.createElement('meta');m.name='h';m.content=String(Math.ceil(document.documentElement.scrollHeight));document.head.appendChild(m);});</script>")
     path = os.path.join(OUT, name + ".html")
