@@ -402,6 +402,183 @@ pub fn consolidateMidi(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r
     return made;
 }
 
+// ------------------------------------------------------------------ clipboard (⌘C / ⌘X / ⌘V)
+
+/// A clip copied by value, so a paste still works after the original was cut or deleted.
+/// Audio keeps media, window, gain, fades, warp + markers and gain points; MIDI keeps its notes
+/// (pitch, time, length, velocity, mute). `track_offset` / `at` place it relative to the copy
+/// origin (first track, selection start).
+pub const ClipData = struct {
+    midi: bool,
+    track_offset: usize,
+    at: Tick,
+    length: Tick,
+    name: P.Name = .{},
+    color: u32 = 0,
+    // audio
+    media: P.MediaId = 0,
+    offset: u64 = 0,
+    gain_db: f32 = 0,
+    fade_in: Tick = 0,
+    fade_out: Tick = 0,
+    fade_shape: P.FadeShape = .equal_power,
+    warp: P.Warp = .{},
+    markers: []P.WarpMarker = &.{},
+    gain_points: []P.GainPoint = &.{},
+    // MIDI
+    midi_offset: Tick = 0,
+    notes: []P.NewNote = &.{},
+    muted: []bool = &.{},
+
+    pub fn deinit(d: *ClipData, gpa: std.mem.Allocator) void {
+        gpa.free(d.markers);
+        gpa.free(d.gain_points);
+        gpa.free(d.notes);
+        gpa.free(d.muted);
+    }
+};
+
+pub fn freeClips(gpa: std.mem.Allocator, items: []ClipData) void {
+    for (items) |*d| d.deinit(gpa);
+    gpa.free(items);
+}
+
+/// Copy clips by value. With a valid `r`: the parts of every main-playlist clip of `tracks` inside
+/// `r` (cut at the edges, nothing in the project changes), origin = `r.start`, track offsets
+/// counted from `tracks[0]`'s index. Without: the clips `clips`, origin = the earliest start and
+/// the topmost track among them. Caller frees with `freeClips`.
+pub fn capture(gpa: std.mem.Allocator, p: *const Project, tracks: []const Id, r: Range, clips: []const Id) ![]ClipData {
+    var spans: std.ArrayList(Span) = .empty;
+    defer spans.deinit(gpa);
+    var lo: Tick = std.math.maxInt(Tick);
+    var top: usize = std.math.maxInt(usize);
+    if (r.valid()) {
+        for (tracks) |tid| if (p.trackIndex(tid)) |ti| try clipsIn(gpa, p, ti, r, &spans);
+        lo = r.start;
+        for (tracks) |tid| if (p.trackIndex(tid)) |ti| {
+            top = @min(top, ti);
+        };
+    } else for (clips) |id| if (spanOf(p, id)) |sp| {
+        try spans.append(gpa, sp);
+        lo = @min(lo, sp.start);
+        top = @min(top, sp.track);
+    };
+    var out: std.ArrayList(ClipData) = .empty;
+    errdefer {
+        for (out.items) |*d| d.deinit(gpa);
+        out.deinit(gpa);
+    }
+    for (spans.items) |sp| {
+        const s0 = if (r.valid()) @max(sp.start, r.start) else sp.start;
+        const s1 = if (r.valid()) @min(sp.end, r.end) else sp.end;
+        if (s1 - s0 < min_piece) continue;
+        var d: ClipData = .{ .midi = sp.midi, .track_offset = sp.track - top, .at = s0 - lo, .length = s1 - s0 };
+        if (sp.midi) {
+            const l = P.findMidiClip(p, sp.id).?;
+            const c = p.tracks.items[l.track].midi_clips.items[l.index];
+            d.name = c.name;
+            d.color = c.color;
+            d.midi_offset = c.offset + (s0 - c.start);
+            const key = P.contentKey(c.link, c.id);
+            const home = &p.tracks.items[if (c.link == none) l.track else P.homeTrack(p, key) orelse l.track];
+            var ns: std.ArrayList(P.NewNote) = .empty;
+            defer ns.deinit(gpa);
+            var ms: std.ArrayList(bool) = .empty;
+            defer ms.deinit(gpa);
+            for (home.notes.items) |nt| if (nt.clip == key) {
+                try ns.append(gpa, .{ .tick = nt.tick, .length = nt.length, .key = nt.key, .velocity = nt.velocity });
+                try ms.append(gpa, nt.mute);
+            };
+            d.notes = try ns.toOwnedSlice(gpa);
+            d.muted = try ms.toOwnedSlice(gpa);
+        } else {
+            const loc = p.findClip(sp.id).?;
+            const c = p.tracks.items[loc.track].clips.items[loc.clip];
+            d.name = c.name;
+            d.color = c.color;
+            d.media = c.media;
+            d.offset = frameAt(gpa, p, loc.track, &c, s0);
+            d.gain_db = c.gain_db;
+            d.fade_in = if (s0 == c.start) c.fade_in else 0;
+            d.fade_out = if (s1 == c.start + c.length) c.fade_out else 0;
+            d.fade_shape = c.fade_shape;
+            d.warp = c.warp;
+            const key = P.contentKey(c.link, c.id);
+            const home = &p.tracks.items[if (c.link == none) loc.track else P.homeTrack(p, key) orelse loc.track];
+            d.markers = try P.clipMarkers(gpa, home, key);
+            var gp: std.ArrayList(P.GainPoint) = .empty;
+            defer gp.deinit(gpa);
+            for (home.gain_points.items) |g| if (g.clip == key) try gp.append(gpa, g);
+            d.gain_points = try gp.toOwnedSlice(gpa);
+        }
+        try out.append(gpa, d);
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// Total time span of clipboard items (for clearing the paste destination).
+pub fn extent(items: []const ClipData) Tick {
+    var hi: Tick = 0;
+    for (items) |d| hi = @max(hi, d.at + d.length);
+    return hi;
+}
+
+/// ⌘V of copied data: first item track = `track`, origin at `at`; what the clips land on is
+/// replaced (`span` = length cleared on every destination track, Live's time paste). Clips go
+/// only onto tracks of their kind (audio / MIDI); returns the new clip ids (caller frees).
+pub fn pasteData(a: anytype, gpa: std.mem.Allocator, items: []const ClipData, track: Id, at: Tick, span: Tick) ![]Id {
+    const t0 = a.project().trackIndex(track) orelse return error.NotFound;
+    var out: std.ArrayList(Id) = .empty;
+    errdefer out.deinit(gpa);
+    // clear each destination track once
+    var cleared: std.ArrayList(Id) = .empty;
+    defer cleared.deinit(gpa);
+    for (items) |d| {
+        const ti = t0 + d.track_offset;
+        if (ti >= a.project().tracks.items.len) continue;
+        const dst = a.project().tracks.items[ti];
+        if (dst.role == .main or d.midi != (dst.kind == .midi)) continue;
+        if (std.mem.indexOfScalar(Id, cleared.items, dst.id) == null) {
+            try cleared.append(gpa, dst.id);
+            try clear(a, gpa, &.{dst.id}, .{ .start = at, .end = at + @max(span, extent(items)) });
+        }
+    }
+    for (items) |d| {
+        const ti = t0 + d.track_offset;
+        if (ti >= a.project().tracks.items.len) continue;
+        const dst = a.project().tracks.items[ti];
+        if (dst.role == .main or d.midi != (dst.kind == .midi)) continue;
+        try out.append(gpa, try restore(a, gpa, d, dst.id, at + d.at));
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// Re-create one copied clip on `track` at `start`.
+pub fn restore(a: anytype, gpa: std.mem.Allocator, d: ClipData, track: Id, start: Tick) !Id {
+    if (d.midi) {
+        const id = (try a.apply(.{ .add_midi_clip = .{ .track = track, .start = start, .length = d.length, .name = d.name, .color = d.color } })).created;
+        if (d.midi_offset != 0) _ = try a.apply(.{ .trim_midi_clip = .{ .clip = id, .start = start, .length = d.length, .offset = d.midi_offset } });
+        if (d.notes.len > 0) {
+            const first = (try a.apply(.{ .add_notes = .{ .clip = id, .notes = d.notes } })).created;
+            var muted: std.ArrayList(Id) = .empty;
+            defer muted.deinit(gpa);
+            for (d.muted, 0..) |m, k| if (m) try muted.append(gpa, first + @as(Id, @intCast(k)));
+            if (muted.items.len > 0) _ = try a.apply(.{ .set_notes_mute = .{ .notes = muted.items, .on = true } });
+        }
+        return id;
+    }
+    const id = (try a.apply(.{ .add_clip = .{ .track = track, .media = d.media, .start = start, .length = d.length, .offset = d.offset, .name = d.name, .color = d.color } })).created;
+    if (d.gain_db != 0) _ = try a.apply(.{ .set_clip_gain = .{ .clip = id, .db = d.gain_db } });
+    if (d.fade_in != 0 or d.fade_out != 0 or d.fade_shape != .equal_power) _ = try a.apply(.{ .set_clip_fades = .{ .clip = id, .fade_in = d.fade_in, .fade_out = d.fade_out, .shape = d.fade_shape } });
+    if (d.warp.on) {
+        for (d.markers) |m| _ = try a.apply(.{ .add_warp_marker = .{ .clip = id, .frame = m.frame, .tick = m.tick } });
+        _ = try a.apply(.{ .set_clip_warp = .{ .clip = id, .on = true, .mode = d.warp.mode } });
+    }
+    if (d.warp.transpose != 0 or d.warp.detune != 0) _ = try a.apply(.{ .set_clip_pitch = .{ .clip = id, .transpose = d.warp.transpose, .detune = d.warp.detune } });
+    for (d.gain_points) |g| _ = try a.apply(.{ .add_gain_point = .{ .clip = id, .frame = g.frame, .db = g.db } });
+    return id;
+}
+
 // ------------------------------------------------------------------ tests
 
 const testing = std.testing;
@@ -517,6 +694,33 @@ test "duplicate range overwrites after the selection; duplicate time pushes late
     end = 0;
     for (p.tracks.items[0].clips.items) |c| end = @max(end, c.start + c.length);
     try testing.expectEqual(@as(Tick, 10 * q), end);
+}
+
+test "clipboard: cut a time range, paste it back elsewhere (the source is gone by then)" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const f = try fixture(gpa, &p);
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    const r: Range = .{ .start = 2 * q, .end = 6 * q };
+    const data = try capture(gpa, &p, &.{ f.t, f.m }, r, &.{});
+    defer freeClips(gpa, data);
+    try testing.expectEqual(@as(usize, 2), data.len);
+    try clear(a, gpa, &.{ f.t, f.m }, r); // ⌘X = capture + clear
+    const ids = try pasteData(a, gpa, data, f.t, 10 * q, r.len());
+    defer gpa.free(ids);
+    try testing.expectEqual(@as(usize, 2), ids.len);
+    const c = p.tracks.items[0].clips.items[p.findClip(ids[0]).?.clip];
+    try testing.expectEqual(@as(Tick, 10 * q), c.start);
+    try testing.expectEqual(@as(u64, 48_000), c.offset); // from 2 q: one second in
+    const ml = P.findMidiClip(&p, ids[1]).?;
+    const mc = p.tracks.items[ml.track].midi_clips.items[ml.index];
+    try testing.expectEqual(@as(Tick, 2 * q), mc.offset);
+    var n: usize = 0;
+    for (p.tracks.items[1].notes.items) |nt| n += @intFromBool(nt.clip == ids[1]);
+    try testing.expectEqual(@as(usize, 2), n);
 }
 
 test "crop, paste over, nudge, fades, MIDI consolidate" {
