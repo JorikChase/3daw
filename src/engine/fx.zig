@@ -34,6 +34,18 @@ pub const State = union(enum) {
     reverb: *dsp.reverb.Reverb,
     // ---- D79 analysis devices: a pass-through tap (stereo ring + loudness meter), heap
     tap: *dsp.analysis.Tap,
+    // ---- Native instruments (docs/instruments.md): voice state, heap
+    smp: *dsp.inst.Sampler,
+    drm: *dsp.inst.Drums,
+    spc: *dsp.inst.Specimen,
+};
+
+/// A native instrument's compiled data: zones (slices into the media store) and pads.
+pub const Inst = struct {
+    zones: []const dsp.inst.Zone = &.{},
+    pads: []const dsp.inst.Pad = &.{},
+    /// Pad sends that reach a return (compile resolved them to `Track.sends`).
+    sends: bool = false,
 };
 
 pub const FxBox = struct {
@@ -50,6 +62,9 @@ pub const FxBox = struct {
     refs: u32 = 0,
     in_pool: bool = true,
     used: u64 = 0,
+    /// Drum rack: per-pad params of the current chunk when pad params are automated (heap,
+    /// `max_pads`), else empty.
+    pads_ovr: []dsp.inst.Pad = &.{},
 
     fn create(gpa: std.mem.Allocator, id: core.Id, kind: P.DeviceKind, fs: f64) !*FxBox {
         const b = try gpa.create(FxBox);
@@ -73,6 +88,21 @@ pub const FxBox = struct {
                 z.* = try dsp.reverb.Reverb.init(gpa, fs);
                 break :blk .{ .reverb = z };
             },
+            .sampler => blk: {
+                const z = try gpa.create(dsp.inst.Sampler);
+                z.* = dsp.inst.Sampler.init(fs);
+                break :blk .{ .smp = z };
+            },
+            .drums => blk: {
+                const z = try gpa.create(dsp.inst.Drums);
+                z.* = dsp.inst.Drums.init(fs);
+                break :blk .{ .drm = z };
+            },
+            .specimen => blk: {
+                const z = try gpa.create(dsp.inst.Specimen);
+                z.* = dsp.inst.Specimen.init(fs);
+                break :blk .{ .spc = z };
+            },
             .scope, .correlation, .spectrum, .loudness, .width => blk: {
                 const z = try gpa.create(dsp.analysis.Tap);
                 z.init(fs, kind == .loudness);
@@ -80,6 +110,13 @@ pub const FxBox = struct {
             },
             else => unreachable,
         } };
+        if (kind == .drums) {
+            b.pads_ovr = gpa.alloc(dsp.inst.Pad, dsp.inst.max_pads) catch |e| {
+                gpa.destroy(b.st.drm);
+                gpa.destroy(b);
+                return e;
+            };
+        }
         return b;
     }
 
@@ -91,11 +128,15 @@ pub const FxBox = struct {
             .sat, .mb => {},
             .tune => |z| gpa.destroy(z),
             .tap => |z| gpa.destroy(z),
+            .smp => |z| gpa.destroy(z),
+            .drm => |z| gpa.destroy(z),
+            .spc => |z| gpa.destroy(z),
             .reverb => |z| {
                 z.deinit(gpa);
                 gpa.destroy(z);
             },
         }
+        gpa.free(b.pads_ovr);
         gpa.destroy(b);
     }
 
@@ -181,11 +222,102 @@ pub const FxRef = struct {
     key_pdc: u32 = 0,
     key_delay: ?*graph.DelayBox = null,
     latency: u32 = 0,
+    /// Native instruments: zones / pads (empty for FX).
+    inst: Inst = .{},
+    /// Some pad params of this drum rack are automated (use `box.pads_ovr` while automated).
+    pad_targets: bool = false,
     /// Tune (D84): the track is armed, so Mode = Auto resolves to Live.
     armed: bool = false,
     /// Tune graph edits (D82 graph path) on this device, song samples, sorted (compile-owned).
     edits: []const dsp.tune.NoteEdit = &.{},
 };
+
+/// Native instrument readouts for the UI (`FxBox.gr`, `Status.fx_gr`):
+///   sampler  = level (RMS), sounding voices, last key;
+///   drums    = level, last pad hit (index), its song sample's low bits / 2^24 (a change = a hit);
+///   specimen = level, spectral centroid (Hz), LFO (−1..1) — the orbs' live values.
+pub const max_inst_events = 256;
+
+/// One chunk of a native instrument: `evs` = the chunk's note events (engine format),
+/// `x0` = song sample of l[0]; the instrument's output replaces l/r. `send` = drum pad sends.
+pub fn processInst(ref: *const FxRef, params: *const [F.max_params]f32, evs: []const graph.midi.NoteEvent, x0: i64, l: []f32, r: []f32, send: ?*const [2][2][]f32, automated: bool) void {
+    const b = ref.box;
+    var ev: [max_inst_events]dsp.inst.Ev = undefined;
+    var n: usize = 0;
+    for (evs) |e| {
+        if (n == ev.len) break;
+        const o = toEv(e) orelse continue;
+        ev[n] = o;
+        n += 1;
+    }
+    @memset(l, 0);
+    @memset(r, 0);
+    var gr: [3]f32 = .{ 0, 0, 0 };
+    switch (b.st) {
+        .smp => |z| {
+            z.process(params, ref.inst.zones, ev[0..n], x0, l, r);
+            var on: f32 = 0;
+            var last: f32 = -1;
+            var age: u64 = 0;
+            for (z.voices) |v| if (v.on) {
+                on += 1;
+                if (v.age >= age) {
+                    age = v.age;
+                    last = @floatFromInt(v.key);
+                }
+            };
+            gr = .{ rmsOf(l, r), on, last };
+        },
+        .drm => |z| {
+            const pads = if (automated and ref.pad_targets) b.pads_ovr[0..ref.inst.pads.len] else ref.inst.pads;
+            z.process(params, pads, ref.inst.zones, ev[0..n], x0, l, r, if (ref.inst.sends) send else null);
+            var best: i64 = std.math.minInt(i64);
+            var pi: f32 = -1;
+            for (ref.inst.pads) |pd| {
+                const h = z.hit[pd.index % dsp.inst.max_pads];
+                if (h > best) {
+                    best = h;
+                    pi = @floatFromInt(pd.index);
+                }
+            }
+            gr = .{ rmsOf(l, r), pi, if (best == std.math.minInt(i64)) 0 else @floatFromInt(@mod(best, 1 << 24)) };
+        },
+        .spc => |z| {
+            z.process(params, ev[0..n], x0, l, r);
+            gr = .{ z.readout.level, z.readout.centroid, z.readout.lfo };
+        },
+        else => return,
+    }
+    for (&b.gr, gr) |*a, v| a.store(@bitCast(v), .monotonic);
+}
+
+fn rmsOf(l: []const f32, r: []const f32) f32 {
+    var s: f64 = 0;
+    for (l, r) |a, c| s += 0.5 * (a * a + c * c);
+    return @floatCast(@sqrt(s / @as(f64, @floatFromInt(@max(1, l.len)))));
+}
+
+/// Engine note event → instrument event (raw MIDI note on/off and CC from live input too).
+fn toEv(e: graph.midi.NoteEvent) ?dsp.inst.Ev {
+    return switch (e.kind) {
+        .on => .{ .offset = e.offset, .kind = .on, .key = e.key, .note_id = e.note_id, .value = e.value },
+        .off => .{ .offset = e.offset, .kind = .off, .key = e.key, .note_id = e.note_id, .value = e.value },
+        .expr => .{ .offset = e.offset, .kind = .expr, .key = e.key, .note_id = e.note_id, .value = e.value, .expr = switch (@as(graph.midi.NoteExpr, @enumFromInt(e.expr))) {
+            .tuning => .tuning,
+            .pressure => .pressure,
+            .brightness => .brightness,
+            .pan => .pan,
+            else => .other,
+        } },
+        .midi => switch (e.channel & 0xF0) {
+            0x90 => .{ .offset = e.offset, .kind = if (e.expr > 0) .on else .off, .key = e.key & 127, .value = @as(f32, @floatFromInt(e.expr & 127)) / 127 },
+            0x80 => .{ .offset = e.offset, .kind = .off, .key = e.key & 127 },
+            0xB0 => .{ .offset = e.offset, .kind = .cc, .cc = e.key & 127, .value = @as(f32, @floatFromInt(e.expr & 127)) / 127 },
+            else => null,
+        },
+    };
+}
+
 
 /// Latency of a device with these params (0 when bypassed), on an unarmed track.
 pub fn latencyOf(kind: F.Kind, p: *const [F.max_params]f32, fs: f64) u32 {
@@ -201,7 +333,7 @@ pub fn latencyOfArmed(kind: F.Kind, p: *const [F.max_params]f32, fs: f64, armed:
         .delay, .multiband => 0,
         .tune => @intCast(dsp.tune.Tune.latencyFor(fs, dsp.tune.modeOf(p, armed))),
         .reverb => dsp.reverb.Reverb.latency,
-        .scope, .correlation, .spectrum, .loudness, .width => 0,
+        .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => 0,
     };
 }
 
@@ -323,6 +455,7 @@ pub fn processAt(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, 
         },
         // ---- D79 analysis: audio untouched, samples to the tap (loudness meters there)
         .tap => |z| z.put(l, r, if (b.kind == .loudness) params[F.loud.reset] else 0),
+        .smp, .drm, .spc => return, // instruments: `processInst`
     }
     for (&b.gr, gr) |*a, v| a.store(@bitCast(v), .monotonic);
 }

@@ -40,7 +40,19 @@ pub const Kind = enum {
     spectrum,
     loudness,
     width,
+    // ---- Native instruments (docs/instruments.md): params here, zones/pads in the project
+    sampler,
+    drums,
+    specimen,
 };
+
+/// Native instruments: receive the track's notes (chain index 0, `Device.instrument`).
+pub fn isInstrument(k: Kind) bool {
+    return switch (k) {
+        .sampler, .drums, .specimen => true,
+        else => false,
+    };
+}
 
 // ---- compressor
 pub const comp = struct {
@@ -379,6 +391,183 @@ const width_specs = [_]Spec{
     .{ .name = "Bands", .min = 0, .max = 1, .def = 1, .scale = .choice, .choices = &.{ "Off", "On" } },
 };
 
+// ---- Native instruments (docs/instruments.md)
+
+pub const filter_types = [_][]const u8{ "Off", "LP 12", "LP 24 Ladder", "HP 12", "BP 12" };
+
+pub const sampler = struct {
+    pub const volume = 0;
+    pub const pan = 1;
+    pub const transpose = 2;
+    pub const fine = 3;
+    pub const amp_a = 4;
+    pub const amp_d = 5;
+    pub const amp_s = 6;
+    pub const amp_r = 7;
+    pub const vel_amp = 8;
+    pub const filter = 9;
+    pub const cutoff = 10;
+    pub const reso = 11;
+    pub const fenv = 12;
+    pub const flt_a = 13;
+    pub const flt_d = 14;
+    pub const flt_s = 15;
+    pub const flt_r = 16;
+    pub const keytrack = 17;
+    pub const vel_flt = 18;
+    pub const penv = 19;
+    pub const penv_decay = 20;
+    pub const glide = 21;
+    pub const mode = 22;
+    pub const voices = 23;
+    pub const rr = 24;
+    pub const slide_flt = 25;
+    pub const press_amp = 26;
+};
+pub const voice_modes = [_][]const u8{ "Poly", "Mono", "Legato" };
+const sampler_specs = [_]Spec{
+    .{ .name = "Volume", .unit = "dB", .min = -48, .max = 12, .def = -6 },
+    .{ .name = "Pan", .min = -1, .max = 1, .def = 0 },
+    .{ .name = "Transpose", .unit = "st", .min = -48, .max = 48, .def = 0 },
+    .{ .name = "Fine", .unit = "ct", .min = -100, .max = 100, .def = 0 },
+    .{ .name = "Attack", .unit = "ms", .min = 0.1, .max = 10000, .def = 1, .scale = .log },
+    .{ .name = "Decay", .unit = "ms", .min = 1, .max = 20000, .def = 600, .scale = .log },
+    .{ .name = "Sustain", .unit = "%", .min = 0, .max = 1, .def = 1 },
+    .{ .name = "Release", .unit = "ms", .min = 1, .max = 20000, .def = 120, .scale = .log },
+    .{ .name = "Vel > Amp", .unit = "%", .min = 0, .max = 1, .def = 0.7 },
+    .{ .name = "Filter", .min = 0, .max = 4, .def = 0, .scale = .choice, .choices = &filter_types },
+    .{ .name = "Cutoff", .unit = "Hz", .min = 20, .max = 20000, .def = 8000, .scale = .log },
+    .{ .name = "Resonance", .unit = "%", .min = 0, .max = 1, .def = 0.15 },
+    .{ .name = "Filter Env", .unit = "oct", .min = -8, .max = 8, .def = 0 },
+    .{ .name = "F Attack", .unit = "ms", .min = 0.1, .max = 10000, .def = 1, .scale = .log },
+    .{ .name = "F Decay", .unit = "ms", .min = 1, .max = 20000, .def = 400, .scale = .log },
+    .{ .name = "F Sustain", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "F Release", .unit = "ms", .min = 1, .max = 20000, .def = 200, .scale = .log },
+    .{ .name = "Key Track", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Vel > Filter", .unit = "oct", .min = 0, .max = 4, .def = 0 },
+    .{ .name = "Pitch Env", .unit = "st", .min = -48, .max = 48, .def = 0 },
+    .{ .name = "P Decay", .unit = "ms", .min = 1, .max = 5000, .def = 80, .scale = .log },
+    .{ .name = "Glide", .unit = "ms", .min = 0, .max = 2000, .def = 0 },
+    .{ .name = "Mode", .min = 0, .max = 2, .def = 0, .scale = .choice, .choices = &voice_modes },
+    .{ .name = "Voices", .min = 1, .max = 32, .def = 16 },
+    .{ .name = "Round Robin", .min = 0, .max = 2, .def = 1, .scale = .choice, .choices = &.{ "Off", "Cycle", "Random" } },
+    .{ .name = "Slide > Filter", .unit = "oct", .min = 0, .max = 4, .def = 1 },
+    .{ .name = "Press > Amp", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+};
+
+pub const drums = struct {
+    pub const volume = 0;
+    pub const transpose = 1;
+    pub const vel_amp = 2;
+};
+const drums_specs = [_]Spec{
+    .{ .name = "Volume", .unit = "dB", .min = -48, .max = 12, .def = -3 },
+    .{ .name = "Transpose", .unit = "st", .min = -24, .max = 24, .def = 0 },
+    .{ .name = "Vel > Amp", .unit = "%", .min = 0, .max = 1, .def = 0.8 },
+};
+
+/// A drum pad's own chain (sampler voice → filter → drive → crush → pan/gain, sends A/B).
+pub const pad = struct {
+    pub const gain = 0;
+    pub const pan = 1;
+    pub const tune = 2;
+    pub const attack = 3;
+    pub const decay = 4;
+    pub const release = 5;
+    pub const filter = 6;
+    pub const cutoff = 7;
+    pub const reso = 8;
+    pub const drive = 9;
+    pub const crush = 10;
+    pub const send_a = 11;
+    pub const send_b = 12;
+    pub const start = 13;
+    pub const reverse = 14;
+    pub const vel_amp = 15;
+};
+pub const max_pad_params = 16;
+pub const pad_filters = [_][]const u8{ "Off", "LP 12", "HP 12", "BP 12" };
+pub const pad_specs = [_]Spec{
+    .{ .name = "Gain", .unit = "dB", .min = -48, .max = 12, .def = 0 },
+    .{ .name = "Pan", .min = -1, .max = 1, .def = 0 },
+    .{ .name = "Tune", .unit = "st", .min = -24, .max = 24, .def = 0 },
+    .{ .name = "Attack", .unit = "ms", .min = 0.1, .max = 2000, .def = 0.1, .scale = .log },
+    .{ .name = "Decay", .unit = "ms", .min = 5, .max = 20000, .def = 20000, .scale = .log },
+    .{ .name = "Release", .unit = "ms", .min = 1, .max = 5000, .def = 40, .scale = .log },
+    .{ .name = "Filter", .min = 0, .max = 3, .def = 0, .scale = .choice, .choices = &pad_filters },
+    .{ .name = "Cutoff", .unit = "Hz", .min = 20, .max = 20000, .def = 12000, .scale = .log },
+    .{ .name = "Resonance", .unit = "%", .min = 0, .max = 1, .def = 0.1 },
+    .{ .name = "Drive", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Crush", .unit = "bits", .min = 2, .max = 16, .def = 16 },
+    .{ .name = "Send A", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Send B", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Start", .unit = "%", .min = 0, .max = 0.99, .def = 0 },
+    .{ .name = "Reverse", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Vel > Amp", .unit = "%", .min = 0, .max = 1, .def = 0.8 },
+};
+pub fn padDefaults() [max_pad_params]f32 {
+    var v: [max_pad_params]f32 = @splat(0);
+    for (pad_specs, 0..) |s, i| v[i] = s.def;
+    return v;
+}
+
+/// The Alien Studio synth (D65/D78): a specimen is a seeded genome (harmonic frames, FM ratio and
+/// index, noise colour, envelope and LFO character); Morph blends specimen A into B, Mutate bends
+/// the genome, Grow lets each note's sound grow over its life. The orb controls drive these three.
+pub const specimen = struct {
+    pub const volume = 0;
+    pub const morph = 1;
+    pub const mutate = 2;
+    pub const grow = 3;
+    pub const seed_a = 4;
+    pub const seed_b = 5;
+    pub const wave = 6;
+    pub const fm = 7;
+    pub const noise = 8;
+    pub const cutoff = 9;
+    pub const reso = 10;
+    pub const amp_a = 11;
+    pub const amp_d = 12;
+    pub const amp_s = 13;
+    pub const amp_r = 14;
+    pub const lfo_rate = 15;
+    pub const lfo_depth = 16;
+    pub const lfo_target = 17;
+    pub const unison = 18;
+    pub const detune = 19;
+    pub const glide = 20;
+    pub const voices = 21;
+    pub const width = 22;
+    pub const transpose = 23;
+};
+pub const lfo_targets = [_][]const u8{ "Wave", "FM", "Cutoff", "Pitch", "Morph" };
+const specimen_specs = [_]Spec{
+    .{ .name = "Volume", .unit = "dB", .min = -48, .max = 12, .def = -9 },
+    .{ .name = "Morph", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Mutate", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Grow", .unit = "%", .min = 0, .max = 1, .def = 0.3 },
+    .{ .name = "Seed A", .min = 0, .max = 9999, .def = 1, .automatable = false },
+    .{ .name = "Seed B", .min = 0, .max = 9999, .def = 2, .automatable = false },
+    .{ .name = "Wave", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+    .{ .name = "FM", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+    .{ .name = "Noise", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+    .{ .name = "Cutoff", .unit = "Hz", .min = 20, .max = 20000, .def = 6000, .scale = .log },
+    .{ .name = "Resonance", .unit = "%", .min = 0, .max = 1, .def = 0.2 },
+    .{ .name = "Attack", .unit = "ms", .min = 0.1, .max = 10000, .def = 5, .scale = .log },
+    .{ .name = "Decay", .unit = "ms", .min = 1, .max = 20000, .def = 800, .scale = .log },
+    .{ .name = "Sustain", .unit = "%", .min = 0, .max = 1, .def = 0.6 },
+    .{ .name = "Release", .unit = "ms", .min = 1, .max = 20000, .def = 400, .scale = .log },
+    .{ .name = "LFO Rate", .unit = "Hz", .min = 0.01, .max = 40, .def = 0.5, .scale = .log },
+    .{ .name = "LFO Depth", .unit = "%", .min = 0, .max = 1, .def = 0.2 },
+    .{ .name = "LFO Target", .min = 0, .max = 4, .def = 0, .scale = .choice, .choices = &lfo_targets },
+    .{ .name = "Unison", .min = 1, .max = 7, .def = 1 },
+    .{ .name = "Detune", .unit = "ct", .min = 0, .max = 100, .def = 12 },
+    .{ .name = "Glide", .unit = "ms", .min = 0, .max = 2000, .def = 0 },
+    .{ .name = "Voices", .min = 1, .max = 16, .def = 8 },
+    .{ .name = "Width", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+    .{ .name = "Transpose", .unit = "st", .min = -48, .max = 48, .def = 0 },
+};
+
 pub fn specs(k: Kind) []const Spec {
     return switch (k) {
         .compressor => &comp_specs,
@@ -393,6 +582,9 @@ pub fn specs(k: Kind) []const Spec {
         .spectrum => &spectrum_specs,
         .loudness => &loudness_specs,
         .width => &width_specs,
+        .sampler => &sampler_specs,
+        .drums => &drums_specs,
+        .specimen => &specimen_specs,
     };
 }
 

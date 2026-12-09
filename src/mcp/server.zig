@@ -182,6 +182,67 @@ const hand_tools = [_]Hand{
             return .{ .panel = .{ .op = .suggest, .uid = a.uid } };
         }
     }.f),
+    // ---- Native instruments (docs/instruments.md). Put one on a track with instrument_set
+    // {track, kind: sampler | drums | specimen}; params with fx_set_param (device, param index);
+    // zones/pads with zone_* / pad_* commands; these add samples, presets and live readouts.
+    hand("instrument_sample_add", "Add a sample", "Make a zone from an audio file (WAV, or MP3/AIFF/FLAC/M4A decoded): on a sampler, a key/velocity zone (default: the whole keyboard, root C3 = 60); on a drum rack, on pad `pad` (default: the first pad without a sample). The same file is imported once per project and reused. Returns {zone, media, pad}.", struct {
+        device: core.Id,
+        path: []const u8,
+        pad: ?u8 = null,
+        root: ?u8 = null,
+        lo_key: ?u8 = null,
+        hi_key: ?u8 = null,
+        lo_vel: ?u8 = null,
+        hi_vel: ?u8 = null,
+        rr: u8 = 0,
+        loop: bool = false,
+        xfade_ms: f32 = 0,
+        pub const docs = .{ .device = "Sampler or drum rack device id.", .path = "Absolute audio file path.", .pad = "Drum rack pad index.", .loop = "Loop the whole sample (sustain loop).", .xfade_ms = "Loop crossfade (ms)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .sample_add, .device = a.device, .path = a.path, .pad = a.pad, .root = a.root, .lo_key = a.lo_key, .hi_key = a.hi_key, .lo_vel = a.lo_vel, .hi_vel = a.hi_vel, .rr = a.rr, .loop = a.loop, .xfade_ms = a.xfade_ms } };
+        }
+    }.f),
+    hand("instrument_preset_list", "List instrument presets", "Factory and user presets of a native instrument kind: [{name, kind, factory, category}].", struct {
+        kind: []const u8 = "",
+        pub const docs = .{ .kind = "sampler, drums or specimen (empty = all)." };
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .preset_list, .kind = a.kind } };
+        }
+    }.f),
+    hand("instrument_preset_load", "Load instrument preset", "Load a preset into a native instrument device: params, zones (factory samples are generated once into the project's media) and pads. One undo step.", struct {
+        device: core.Id,
+        name: []const u8,
+        pub const docs = .{ .name = "Preset name from instrument_preset_list." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .preset_load, .device = a.device, .name = a.name } };
+        }
+    }.f),
+    hand("instrument_preset_save", "Save instrument preset", "Save a native instrument's params, zones and pads as a user preset (JSON in the user's presets folder; samples are referenced by file, not copied).", struct {
+        device: core.Id,
+        name: []const u8,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .preset_save, .device = a.device, .name = a.name } };
+        }
+    }.f),
+    hand("engine_advance", "Advance the engine (headless)", "Without an audio device (--no-audio): run the engine for `samples` samples, silently, as if the device had pulled them — the playhead, meters and instrument readouts move. Unsupported while an audio device runs.", struct {
+        samples: u32,
+        pub const docs = .{ .samples = "Samples to run (≤ 10 s at the project rate)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .advance, .samples = a.samples } };
+        }
+    }.f),
+    hand("instrument_readout", "Instrument readout", "Live engine values of a native instrument: sampler {level, voices, last_key}, drums {level, last_pad}, specimen {level, centroid_hz, lfo} (what the Alien Studio orbs draw).", struct {
+        device: core.Id,
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .readout, .device = a.device } };
+        }
+    }.f),
     // ---- D27/D68 areas + workspaces (areas_view.zig). Area ids are the ui_get_tree ids
     // `area.<name>` (or just `<name>`, or an editor name = the first area showing it).
     hand("area_list", "List areas", "The active workspace's area tree: splits, areas (editor, rect, zoom, focused/maximised) and floating/detached areas.", NoArgs, .{ .ro = true }, struct {

@@ -67,7 +67,7 @@ pub fn field(p: *const core.Project, addr: ParamAddr) ?Field {
             else => null,
         },
         .plugin => .plugin,
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => if (addr.param < core.fx.specs(core.project.fxKind(d.kind).?).len) .fx else null,
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => if (addr.param < core.fx.specs(core.project.fxKind(d.kind).?).len) .fx else null,
     };
 }
 
@@ -96,7 +96,7 @@ pub fn current(v: *const View, p: *const core.Project, addr: ParamAddr) ?f32 {
         },
         .shaper => if (f == .shaper_depth) d.shape.depth else d.shape.phase,
         .plugin => panels.paramValue(v.plugin_params, addr.owner, addr.param),
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => core.fx.toNorm(core.fx.specs(core.project.fxKind(d.kind).?)[addr.param], d.fx[addr.param]),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => core.fx.toNorm(core.fx.specs(core.project.fxKind(d.kind).?)[addr.param], d.fx[addr.param]),
     };
 }
 
@@ -125,7 +125,7 @@ pub fn name(v: *const View, p: *const core.Project, addr: ParamAddr, buf: []u8) 
                 break :blk std.fmt.bufPrint(buf, "{s}", .{prm.name}) catch "?";
             break :blk std.fmt.bufPrint(buf, "Param {d}", .{addr.param}) catch "?";
         },
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
             const ss = core.fx.specs(core.project.fxKind(d.kind).?);
             break :blk if (addr.param < ss.len) ss[addr.param].name else "?";
         },

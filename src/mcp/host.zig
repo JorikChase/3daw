@@ -170,6 +170,26 @@ pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = f
 
 pub const PanelScope = enum { user, project };
 
+/// Native instruments (docs/instruments.md): samples, presets, live readouts.
+pub const InstRequest = struct {
+    op: enum { sample_add, preset_list, preset_load, preset_save, readout, advance },
+    /// advance: engine samples to run (headless only).
+    samples: u32 = 0,
+    device: core.Id = 0,
+    path: []const u8 = "",
+    name: []const u8 = "",
+    kind: []const u8 = "",
+    pad: ?u8 = null,
+    root: ?u8 = null,
+    lo_key: ?u8 = null,
+    hi_key: ?u8 = null,
+    lo_vel: ?u8 = null,
+    hi_vel: ?u8 = null,
+    rr: u8 = 0,
+    loop: bool = false,
+    xfade_ms: f32 = 0,
+};
+
 pub const PanelRequest = struct {
     op: enum { get, set, suggest },
     uid: []const u8,
@@ -305,6 +325,8 @@ pub const Host = struct {
         rightClick: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
         /// D53 panels: get / set (validated) / suggest; writes one JSON value.
         panel: *const fn (*anyopaque, PanelRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        /// Native instruments: sample add, presets, readouts; writes one JSON value.
+        instrument: *const fn (*anyopaque, InstRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// D27/D68 areas and workspaces; writes one JSON value.
         area: *const fn (*anyopaque, AreaRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// EQ v2: add/remove a band, solo, analyzer snapshot; writes one JSON value.
@@ -418,6 +440,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "panel")) return error.Unsupported;
                 return self(p).panel(r, a, s);
             }
+            fn instrument(p: *anyopaque, r: InstRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "instrument")) return error.Unsupported;
+                return self(p).instrument(r, a, s);
+            }
             fn area(p: *anyopaque, r: AreaRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
                 if (!@hasDecl(T, "area")) return error.Unsupported;
                 return self(p).area(r, a, s);
@@ -507,6 +533,7 @@ pub const Host = struct {
                 .cancelLong = cancelLong,
                 .drag = drag,
                 .panel = panel,
+                .instrument = instrument,
                 .area = area,
                 .eq = eq,
                 .tune = tune,
@@ -564,6 +591,7 @@ pub const Request = union(enum) {
     /// Import an AAF (Pro Tools and other editors) into a new project folder and open it. Long job.
     open_aaf: struct { path: []const u8, folder: ?[]const u8 = null },
     panel: PanelRequest,
+    instrument: InstRequest,
     area: AreaRequest,
     eq: EqRequest,
     tune: TuneRequest,
@@ -825,6 +853,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .open_als, .open_aaf, .session_join, .export_mixdown, .export_stems, .render_track => return error.Unsupported, // needs a host with beginLong
         .job_cancel => try s.write(.{ .ok = true, .canceled = try h.cancelLong(p) }),
         .panel => |r| try h.panel(p, r, job.arena, s),
+        .instrument => |r| try h.instrument(p, r, job.arena, s),
         .area => |r| try h.area(p, r, job.arena, s),
         .eq => |r| try h.eq(p, r, job.arena, s),
         .tune => |r| try h.tune(p, r, job.arena, s),

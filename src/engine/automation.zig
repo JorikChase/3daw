@@ -96,6 +96,8 @@ pub const Kind = union(enum) {
     fx: struct { idx: u16, param: u16, spec: core.fx.Spec },
     /// MIDI depth: MIDI CC n of the track, sent to its instrument (piano-roll CC lanes).
     midi_cc: u7,
+    /// Native drum rack: index into Track.fxs, pad index into its compiled pads, pad param.
+    pad: struct { idx: u16, pad: u16, param: u8, spec: core.fx.Spec },
 };
 
 pub const Target = struct {

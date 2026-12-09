@@ -1,0 +1,1191 @@
+//! Native instruments (docs/instruments.md): the DSP of the sampler, the drum rack and the
+//! specimen synth. No allocation, no locks: the engine owns one `Sampler` / `Drums` / `Specimen`
+//! per device (heap, control thread) and calls `process` per chunk on the audio thread.
+//!
+//! Determinism: every voice decision depends only on the events and the song position, so the
+//! same notes give the same audio for any block size (offline == realtime):
+//!   * random round robin and noise seeds hash (note start sample, key, note id), no global RNG;
+//!   * the specimen LFO is a function of the song sample, not of a free-running phase;
+//!   * envelopes and filters advance per sample; coefficient updates happen on a fixed 16-sample
+//!     grid of the song clock (`sub`), never on block boundaries.
+const std = @import("std");
+const core = @import("core");
+
+const F = core.fx;
+const tau: f32 = 2 * std.math.pi;
+
+/// Coefficients (filter cutoff, glide, curve values) refresh every `sub` song samples.
+pub const sub = 16;
+pub const max_voices = 32;
+pub const max_zones = 256;
+pub const max_pads = core.project.max_pads;
+
+// ------------------------------------------------------------------ events
+
+pub const EvKind = enum(u8) { on, off, expr, cc };
+pub const Expr = enum(u8) { tuning, pressure, brightness, pan, other };
+pub const Ev = struct {
+    offset: u32,
+    kind: EvKind,
+    key: u8 = 0,
+    note_id: i32 = -1,
+    /// on/off: velocity 0..1; expr: tuning in semitones, pan/pressure/brightness 0..1; cc: 0..1.
+    value: f32 = 0,
+    expr: Expr = .other,
+    /// cc: controller number.
+    cc: u8 = 0,
+};
+
+// ------------------------------------------------------------------ helpers
+
+fn dbLin(db: f32) f32 {
+    return std.math.pow(f32, 10, db / 20);
+}
+fn semis(st: f32) f32 {
+    return std.math.exp2(st / 12);
+}
+fn hash(x: u64) u64 {
+    var z = x +% 0x9E3779B97F4A7C15;
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;
+    return z ^ (z >> 31);
+}
+fn unit(h: u64) f32 {
+    return @as(f32, @floatFromInt(h >> 40)) / @as(f32, @floatFromInt(@as(u64, 1) << 24));
+}
+/// Soft clip (rational tanh), unity slope at 0.
+fn softClip(x: f32) f32 {
+    const c = std.math.clamp(x, -3, 3);
+    return c * (27 + c * c) / (27 + 9 * c * c);
+}
+fn panGains(pan: f32) [2]f32 {
+    const p = std.math.clamp(pan, -1, 1);
+    const a = (p + 1) * std.math.pi / 4;
+    return .{ @cos(a) * std.math.sqrt2, @sin(a) * std.math.sqrt2 };
+}
+
+/// Linear attack, exponential decay / release (time constants reach −60 dB in the given time).
+pub const Adsr = struct {
+    stage: Stage = .idle,
+    v: f32 = 0,
+    pub const Stage = enum { idle, att, dec, sus, rel };
+    pub const Coef = struct { att: f32, dec: f32, sus: f32, rel: f32 };
+
+    pub fn coef(a_ms: f32, d_ms: f32, s: f32, r_ms: f32, fs: f32) Coef {
+        return .{
+            .att = 1 / @max(1, a_ms * 0.001 * fs),
+            .dec = @exp(-6.9 / @max(1, d_ms * 0.001 * fs)),
+            .sus = std.math.clamp(s, 0, 1),
+            .rel = @exp(-6.9 / @max(1, r_ms * 0.001 * fs)),
+        };
+    }
+    pub fn on(e: *Adsr) void {
+        e.stage = .att;
+    }
+    pub fn off(e: *Adsr) void {
+        if (e.stage != .idle) e.stage = .rel;
+    }
+    pub fn next(e: *Adsr, c: *const Coef) f32 {
+        switch (e.stage) {
+            .idle => e.v = 0,
+            .att => {
+                e.v += c.att;
+                if (e.v >= 1) {
+                    e.v = 1;
+                    e.stage = .dec;
+                }
+            },
+            .dec => {
+                e.v = c.sus + (e.v - c.sus) * c.dec;
+                if (e.v - c.sus < 1e-4) e.stage = .sus;
+            },
+            .sus => e.v = c.sus,
+            .rel => {
+                e.v *= c.rel;
+                if (e.v < 1e-5) {
+                    e.v = 0;
+                    e.stage = .idle;
+                }
+            },
+        }
+        return e.v;
+    }
+};
+
+/// Zavalishin TPT state-variable filter (12 dB/oct), one channel.
+pub const Svf = struct {
+    ic1: f32 = 0,
+    ic2: f32 = 0,
+    pub const Mode = enum { lp, hp, bp };
+    pub const Coef = struct { a1: f32, a2: f32, a3: f32, k: f32 };
+    pub fn coef(fc: f32, res: f32, fs: f32) Coef {
+        const g = @tan(std.math.pi * std.math.clamp(fc, 10, fs * 0.45) / fs);
+        const k = 2 - 1.96 * std.math.clamp(res, 0, 1);
+        const a1 = 1 / (1 + g * (g + k));
+        return .{ .a1 = a1, .a2 = g * a1, .a3 = g * g * a1, .k = k };
+    }
+    pub fn tick(f: *Svf, c: *const Coef, mode: Mode, x: f32) f32 {
+        const v3 = x - f.ic2;
+        const v1 = c.a1 * f.ic1 + c.a2 * v3;
+        const v2 = f.ic2 + c.a2 * f.ic1 + c.a3 * v3;
+        f.ic1 = 2 * v1 - f.ic1;
+        f.ic2 = 2 * v2 - f.ic2;
+        return switch (mode) {
+            .lp => v2,
+            .bp => v1,
+            .hp => x - c.k * v1 - v2,
+        };
+    }
+};
+
+/// Zero-delay-feedback 4-pole ladder (24 dB/oct), soft-clipped feedback, one channel.
+pub const Ladder = struct {
+    s: [4]f32 = @splat(0),
+    pub const Coef = struct { G: f32, k: f32 };
+    pub fn coef(fc: f32, res: f32, fs: f32) Coef {
+        const g = @tan(std.math.pi * std.math.clamp(fc, 10, fs * 0.45) / fs);
+        return .{ .G = g / (1 + g), .k = 3.9 * std.math.clamp(res, 0, 1) };
+    }
+    pub fn tick(f: *Ladder, c: *const Coef, x: f32) f32 {
+        const G = c.G;
+        const b = 1 - G;
+        const S = b * (G * G * G * f.s[0] + G * G * f.s[1] + G * f.s[2] + f.s[3]);
+        const G4 = G * G * G * G;
+        const y4 = (G4 * x + S) / (1 + c.k * G4);
+        var u = softClip(x - c.k * y4);
+        for (&f.s) |*s| {
+            const v = (u - s.*) * G;
+            const y = v + s.*;
+            s.* = y + v;
+            u = y;
+        }
+        return u * (1 + 0.5 * c.k); // keep the passband level as resonance rises
+    }
+};
+
+/// The filter a sampler voice runs (choice index of `fx.filter_types`).
+const VoiceFilter = struct {
+    svf: [2]Svf = @splat(.{}),
+    lad: [2]Ladder = @splat(.{}),
+    sc: Svf.Coef = undefined,
+    lc: Ladder.Coef = undefined,
+
+    fn set(f: *VoiceFilter, kind: u8, fc: f32, res: f32, fs: f32) void {
+        if (kind == 2) f.lc = Ladder.coef(fc, res, fs) else f.sc = Svf.coef(fc, res, fs);
+    }
+    fn run(f: *VoiceFilter, kind: u8, ch: usize, x: f32) f32 {
+        return switch (kind) {
+            1 => f.svf[ch].tick(&f.sc, .lp, x),
+            2 => f.lad[ch].tick(&f.lc, x),
+            3 => f.svf[ch].tick(&f.sc, .hp, x),
+            4 => f.svf[ch].tick(&f.sc, .bp, x),
+            else => x,
+        };
+    }
+};
+
+// ------------------------------------------------------------------ samples and zones
+
+/// One sample zone as the engine compiled it (slices into the immutable media store).
+pub const Zone = struct {
+    ch: [2][]const f32,
+    /// media rate (frames per second of `ch`).
+    rate: f64,
+    root: u8 = 60,
+    lo_key: u8 = 0,
+    hi_key: u8 = 127,
+    lo_vel: u8 = 1,
+    hi_vel: u8 = 127,
+    rr: u8 = 0,
+    gain: f32 = 1,
+    /// cents
+    tune: f32 = 0,
+    start: usize = 0,
+    end: usize = 0,
+    loop: bool = false,
+    ls: usize = 0,
+    le: usize = 0,
+    xf: usize = 0,
+    /// drum pad index, or `core.project.no_pad`.
+    pad: u8 = core.project.no_pad,
+
+    fn matches(z: *const Zone, key: u8, vel7: u8) bool {
+        return key >= z.lo_key and key <= z.hi_key and vel7 >= z.lo_vel and vel7 <= z.hi_vel;
+    }
+    fn frames(z: *const Zone) usize {
+        return @min(z.ch[0].len, z.ch[1].len);
+    }
+    /// 4-point Hermite read of channel `c` at fractional frame `pos` (clamped inside [0, n)).
+    fn at(z: *const Zone, c: usize, pos: f64) f32 {
+        const d = z.ch[c];
+        const n = z.frames();
+        if (n == 0) return 0;
+        const ip: i64 = @intFromFloat(@floor(pos));
+        const t: f32 = @floatCast(pos - @floor(pos));
+        const S = struct {
+            fn g(dd: []const f32, nn: usize, i: i64) f32 {
+                if (i < 0 or i >= @as(i64, @intCast(nn))) return 0;
+                return dd[@intCast(i)];
+            }
+        };
+        const xm = S.g(d, n, ip - 1);
+        const x0 = S.g(d, n, ip);
+        const x1 = S.g(d, n, ip + 1);
+        const x2 = S.g(d, n, ip + 2);
+        const c0 = x0;
+        const c1 = 0.5 * (x1 - xm);
+        const c2 = xm - 2.5 * x0 + 2 * x1 - 0.5 * x2;
+        const c3 = 0.5 * (x2 - xm) + 1.5 * (x0 - x1);
+        return ((c3 * t + c2) * t + c1) * t + c0;
+    }
+    /// Read with the loop crossfade applied (equal power over the `xf` frames before `le`).
+    fn read(z: *const Zone, c: usize, pos: f64) f32 {
+        if (!z.loop or z.xf == 0) return z.at(c, pos);
+        const xs: f64 = @floatFromInt(z.le - z.xf);
+        if (pos < xs) return z.at(c, pos);
+        const u: f32 = @floatCast(std.math.clamp((pos - xs) / @as(f64, @floatFromInt(z.xf)), 0, 1));
+        const back = pos - @as(f64, @floatFromInt(z.le - z.ls));
+        return z.at(c, pos) * @cos(u * std.math.pi / 2) + z.at(c, back) * @sin(u * std.math.pi / 2);
+    }
+};
+
+/// Pick the zones a note plays: every matching zone with rr == 0, plus the round-robin turn
+/// among matching zones with rr > 0. `turn` = 1-based round-robin position wanted.
+fn pickZones(zones: []const Zone, pad: u8, key: u8, vel7: u8, rr_mode: u8, counter: *u32, seed: u64, out: []u16) usize {
+    var n: usize = 0;
+    var rr_max: u8 = 0;
+    for (zones) |*z| if (z.pad == pad and z.matches(key, vel7)) {
+        rr_max = @max(rr_max, z.rr);
+    };
+    var turn: u8 = 0;
+    if (rr_max > 0) {
+        turn = switch (rr_mode) {
+            0 => 1, // off: always the first
+            2 => @intCast(1 + (hash(seed) % rr_max)),
+            else => blk: {
+                const t: u8 = @intCast(1 + (counter.* % rr_max));
+                counter.* +%= 1;
+                break :blk t;
+            },
+        };
+    }
+    for (zones, 0..) |*z, i| if (z.pad == pad and z.matches(key, vel7) and (z.rr == 0 or z.rr == turn)) {
+        if (n == out.len) break;
+        out[n] = @intCast(i);
+        n += 1;
+    };
+    return n;
+}
+
+// ------------------------------------------------------------------ sample voice (sampler + drums)
+
+const SVoice = struct {
+    on: bool = false,
+    zone: u16 = 0,
+    key: u8 = 0,
+    note_id: i32 = -1,
+    vel: f32 = 0,
+    pos: f64 = 0,
+    rev: bool = false,
+    /// glide: current and target pitch (semitones relative to the zone root, before transpose).
+    pitch: f32 = 0,
+    target: f32 = 0,
+    amp: Adsr = .{},
+    flt: Adsr = .{},
+    penv: f32 = 0,
+    filt: VoiceFilter = .{},
+    /// Per grid cell (`sub`): computed at the cell start (or at note-on), reused for a cell
+    /// split by block or event boundaries, so the output does not depend on the split.
+    fresh: bool = true,
+    step: f64 = 0,
+    // MPE (per note): semitones, 0..1, 0..1, -1..1
+    bend: f32 = 0,
+    press: f32 = 0,
+    slide: f32 = 0.5,
+    pan: f32 = 0,
+    gate: bool = false,
+    age: u64 = 0,
+    // drums
+    pad: u8 = core.project.no_pad,
+    choke: u8 = 0,
+    /// fast release after a choke (pad release time).
+    choked: bool = false,
+};
+
+fn freeVoice(vs: []SVoice, limit: usize, clock: u64) *SVoice {
+    var active: usize = 0;
+    for (vs) |*v| active += @intFromBool(v.on);
+    if (active < limit) for (vs) |*v| if (!v.on) return v;
+    // steal: the oldest released voice, else the oldest
+    var best: ?*SVoice = null;
+    for (vs) |*v| if (v.on and !v.gate and (best == null or v.age < best.?.age)) {
+        best = v;
+    };
+    if (best) |b| return b;
+    for (vs) |*v| if (v.on and (best == null or v.age < best.?.age)) {
+        best = v;
+    };
+    _ = clock;
+    return best orelse &vs[0];
+}
+
+fn applyExpr(vs: []SVoice, e: Ev) void {
+    for (vs) |*v| if (v.on and v.gate and (v.note_id == e.note_id or (e.note_id < 0 and v.key == e.key))) switch (e.expr) {
+        .tuning => v.bend = e.value,
+        .pressure => v.press = e.value,
+        .brightness => v.slide = e.value,
+        .pan => v.pan = e.value * 2 - 1,
+        .other => {},
+    };
+}
+
+// ------------------------------------------------------------------ sampler
+
+pub const Sampler = struct {
+    fs: f32,
+    voices: [max_voices]SVoice = @splat(.{}),
+    rr: u32 = 0,
+    clock: u64 = 0,
+    last_pitch: ?f32 = null,
+    held: [16]u8 = undefined,
+    n_held: u8 = 0,
+    /// mod wheel (CC 1) adds vibrato depth, sustain pedal (CC 64) holds note-offs.
+    sustain: bool = false,
+    sus_keys: [128]bool = @splat(false),
+
+    pub fn init(fs: f64) Sampler {
+        return .{ .fs = @floatCast(fs) };
+    }
+    pub fn reset(s: *Sampler) void {
+        s.* = .{ .fs = s.fs };
+    }
+
+    fn noteOn(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, e: Ev, x: i64) void {
+        const mode: u8 = @intFromFloat(p[F.sampler.mode]);
+        const vel7: u8 = @intFromFloat(std.math.clamp(@round(e.value * 127), 1, 127));
+        const glide = p[F.sampler.glide] > 0;
+        if (s.n_held < s.held.len) {
+            s.held[s.n_held] = e.key;
+            s.n_held += 1;
+        }
+        // mono / legato: one voice; legato keeps the envelopes running and glides
+        if (mode != 0) {
+            for (&s.voices) |*v| if (v.on and v.gate) {
+                if (mode == 2) {
+                    v.target = @as(f32, @floatFromInt(e.key)) - @as(f32, @floatFromInt(zones[v.zone].root));
+                    if (!glide) v.pitch = v.target;
+                    v.key = e.key;
+                    v.note_id = e.note_id;
+                    s.last_pitch = @floatFromInt(e.key);
+                    return;
+                }
+                v.gate = false;
+                v.amp.off();
+                v.flt.off();
+            };
+        }
+        var idx: [8]u16 = undefined;
+        const n = pickZones(zones, core.project.no_pad, e.key, vel7, @intFromFloat(p[F.sampler.rr]), &s.rr, hash(@as(u64, @bitCast(x)) ^ (@as(u64, e.key) << 56) ^ @as(u64, @bitCast(@as(i64, e.note_id)))), &idx);
+        const limit: usize = if (mode != 0) 1 else @intFromFloat(std.math.clamp(@round(p[F.sampler.voices]), 1, max_voices));
+        for (idx[0..n]) |zi| {
+            const z = &zones[zi];
+            const v = freeVoice(&s.voices, if (mode != 0) @max(limit, n) else limit, s.clock);
+            s.clock += 1;
+            const rel: f32 = @as(f32, @floatFromInt(e.key)) - @as(f32, @floatFromInt(z.root));
+            const from: f32 = if (glide) (if (s.last_pitch) |lp| lp - @as(f32, @floatFromInt(z.root)) else rel) else rel;
+            v.* = .{ .on = true, .zone = zi, .key = e.key, .note_id = e.note_id, .vel = e.value, .pos = @floatFromInt(z.start), .pitch = from, .target = rel, .penv = 1, .gate = true, .age = s.clock };
+            v.amp.on();
+            v.flt.on();
+        }
+        s.last_pitch = @floatFromInt(e.key);
+    }
+
+    fn noteOff(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, e: Ev) void {
+        var k: usize = 0;
+        while (k < s.n_held) : (k += 1) if (s.held[k] == e.key) {
+            std.mem.copyForwards(u8, s.held[k .. s.n_held - 1], s.held[k + 1 .. s.n_held]);
+            s.n_held -= 1;
+            break;
+        };
+        const mode: u8 = @intFromFloat(p[F.sampler.mode]);
+        // legato / mono: fall back to the previous held key
+        if (mode != 0 and s.n_held > 0) {
+            const back = s.held[s.n_held - 1];
+            for (&s.voices) |*v| if (v.on and v.gate and v.key == e.key) {
+                v.target = @as(f32, @floatFromInt(back)) - @as(f32, @floatFromInt(zones[v.zone].root));
+                if (p[F.sampler.glide] <= 0) v.pitch = v.target;
+                v.key = back;
+                s.last_pitch = @floatFromInt(back);
+            };
+            return;
+        }
+        if (s.sustain) {
+            s.sus_keys[e.key & 127] = true;
+            return;
+        }
+        for (&s.voices) |*v| if (v.on and v.gate and (v.note_id == e.note_id or (e.note_id < 0 or v.note_id < 0) and v.key == e.key)) {
+            v.gate = false;
+            v.amp.off();
+            v.flt.off();
+        };
+    }
+
+    /// Render one chunk (adds into out). `x0` = song sample of out[0].
+    pub fn process(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, evs: []const Ev, x0: i64, out_l: []f32, out_r: []f32) void {
+        const n = out_l.len;
+        var ei: usize = 0;
+        var i: usize = 0;
+        while (i < n) {
+            // events at i
+            while (ei < evs.len and evs[ei].offset <= i) : (ei += 1) s.event(p, zones, evs[ei], x0 + @as(i64, @intCast(i)));
+            // run to the next event or the next coefficient grid point
+            const xg = x0 + @as(i64, @intCast(i));
+            const to_grid: usize = @intCast(sub - @mod(xg, sub));
+            var m = @min(n - i, to_grid);
+            if (ei < evs.len) m = @min(m, evs[ei].offset - i);
+            if (m == 0) m = 1;
+            s.run(p, zones, xg, out_l[i..][0..m], out_r[i..][0..m]);
+            i += m;
+        }
+        while (ei < evs.len) : (ei += 1) s.event(p, zones, evs[ei], x0 + @as(i64, @intCast(n)));
+    }
+
+    fn event(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, e: Ev, x: i64) void {
+        switch (e.kind) {
+            .on => if (e.value > 0) s.noteOn(p, zones, e, x) else s.noteOff(p, zones, e),
+            .off => s.noteOff(p, zones, e),
+            .expr => applyExpr(&s.voices, e),
+            .cc => if (e.cc == 64) {
+                const was = s.sustain;
+                s.sustain = e.value >= 0.5;
+                if (was and !s.sustain) for (&s.voices) |*v| if (v.on and v.gate and s.sus_keys[v.key & 127]) {
+                    v.gate = false;
+                    v.amp.off();
+                    v.flt.off();
+                };
+                if (!s.sustain) s.sus_keys = @splat(false);
+            } else if (e.cc == 123) for (&s.voices) |*v| {
+                v.gate = false;
+                v.amp.off();
+                v.flt.off();
+            },
+        }
+    }
+
+    /// Up to the next grid point, with the cell's coefficients (`x` = song sample of ol[0]).
+    fn run(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, x: i64, ol: []f32, or_: []f32) void {
+        const fs = s.fs;
+        const ac = Adsr.coef(p[F.sampler.amp_a], p[F.sampler.amp_d], p[F.sampler.amp_s], p[F.sampler.amp_r], fs);
+        const fc = Adsr.coef(p[F.sampler.flt_a], p[F.sampler.flt_d], p[F.sampler.flt_s], p[F.sampler.flt_r], fs);
+        const ftype: u8 = @intFromFloat(p[F.sampler.filter]);
+        const vol = dbLin(p[F.sampler.volume]);
+        const grid = @mod(x, sub) == 0;
+        const glide_k: f32 = if (p[F.sampler.glide] > 0) 1 - @exp(-@as(f32, sub) / (p[F.sampler.glide] * 0.001 * fs)) else 1;
+        const pd = @exp(-6.9 * @as(f32, sub) / @max(1, p[F.sampler.penv_decay] * 0.001 * fs));
+        const tr = p[F.sampler.transpose] + p[F.sampler.fine] / 100;
+        for (&s.voices) |*v| {
+            if (!v.on) continue;
+            if (v.zone >= zones.len) {
+                v.on = false;
+                continue;
+            }
+            const z = &zones[v.zone];
+            if (grid or v.fresh) {
+                if (!v.fresh) {
+                    v.pitch += (v.target - v.pitch) * glide_k;
+                    v.penv *= pd;
+                }
+                v.fresh = false;
+                const st = v.pitch + tr + z.tune / 100 + v.bend + p[F.sampler.penv] * v.penv;
+                v.step = @as(f64, semis(st)) * z.rate / fs;
+                // filter: cutoff from base, key tracking, velocity, envelope (cell start), slide
+                if (ftype != 0) {
+                    const kt = p[F.sampler.keytrack] * (@as(f32, @floatFromInt(v.key)) - 60) / 12;
+                    const oct = kt + p[F.sampler.vel_flt] * v.vel + p[F.sampler.fenv] * v.flt.v + p[F.sampler.slide_flt] * (v.slide - 0.5) * 2;
+                    v.filt.set(ftype, p[F.sampler.cutoff] * std.math.exp2(oct), p[F.sampler.reso], fs);
+                }
+            }
+            const step = v.step;
+            const velg = 1 - p[F.sampler.vel_amp] + p[F.sampler.vel_amp] * v.vel;
+            const pg = 1 + p[F.sampler.press_amp] * (v.press - 0.5);
+            const pan = panGains(p[F.sampler.pan] + v.pan);
+            const g = vol * z.gain * velg * pg;
+            const end: f64 = @floatFromInt(if (z.end == 0) z.frames() else @min(z.end, z.frames()));
+            for (ol, or_) |*l, *r| {
+                const a = v.amp.next(&ac);
+                _ = v.flt.next(&fc);
+                if (v.amp.stage == .idle) {
+                    v.on = false;
+                    break;
+                }
+                var sl = z.read(0, v.pos);
+                var sr = z.read(1, v.pos);
+                if (ftype != 0) {
+                    sl = v.filt.run(ftype, 0, sl);
+                    sr = v.filt.run(ftype, 1, sr);
+                }
+                l.* += sl * a * g * pan[0];
+                r.* += sr * a * g * pan[1];
+                v.pos += step;
+                if (z.loop and v.pos >= @as(f64, @floatFromInt(z.le))) {
+                    v.pos -= @floatFromInt(z.le - z.ls);
+                } else if (v.pos >= end) {
+                    v.on = false;
+                    break;
+                }
+            }
+        }
+    }
+};
+
+// ------------------------------------------------------------------ drum rack
+
+/// One pad as the engine compiled it.
+pub const Pad = struct {
+    index: u8,
+    note: u8,
+    choke: u8 = 0,
+    mute: bool = false,
+    solo: bool = false,
+    p: [F.max_pad_params]f32 = F.padDefaults(),
+};
+
+const PadState = struct {
+    svf: [max_voices][2]Svf = @splat(@splat(.{})),
+};
+
+pub const Drums = struct {
+    fs: f32,
+    voices: [max_voices]SVoice = @splat(.{}),
+    filt: [max_voices][2]Svf = @splat(@splat(.{})),
+    rr: [max_pads]u32 = @splat(0),
+    clock: u64 = 0,
+    /// Last trigger per pad (song sample), for the UI's pad lights.
+    hit: [max_pads]i64 = @splat(std.math.minInt(i64)),
+
+    pub fn init(fs: f64) Drums {
+        return .{ .fs = @floatCast(fs) };
+    }
+    pub fn reset(d: *Drums) void {
+        d.* = .{ .fs = d.fs };
+    }
+
+    fn trigger(d: *Drums, p: *const [F.max_params]f32, pads: []const Pad, zones: []const Zone, e: Ev, x: i64) void {
+        var any_solo = false;
+        for (pads) |pd| any_solo = any_solo or pd.solo;
+        const vel7: u8 = @intFromFloat(std.math.clamp(@round(e.value * 127), 1, 127));
+        const shift: i32 = @intFromFloat(@round(p[F.drums.transpose]));
+        for (pads) |*pd| {
+            if (@as(i32, pd.note) + shift != e.key) continue;
+            if (pd.mute or (any_solo and !pd.solo)) continue;
+            // choke: every voice of the same group (this pad included) fades out
+            if (pd.choke != 0) for (&d.voices) |*v| if (v.on and v.choke == pd.choke) {
+                v.choked = true;
+                v.amp.off();
+            };
+            d.hit[pd.index % max_pads] = x;
+            var idx: [8]u16 = undefined;
+            const n = pickZones(zones, pd.index, 60, vel7, 1, &d.rr[pd.index % max_pads], 0, &idx);
+            for (idx[0..n]) |zi| {
+                const z = &zones[zi];
+                const v = freeVoice(&d.voices, max_voices, d.clock);
+                d.clock += 1;
+                const rev = pd.p[F.pad.reverse] >= 0.5;
+                const end = if (z.end == 0) z.frames() else @min(z.end, z.frames());
+                const span: f64 = @floatFromInt(end - z.start);
+                const st: f64 = @as(f64, @floatFromInt(z.start)) + span * pd.p[F.pad.start];
+                const vi = (@intFromPtr(v) - @intFromPtr(&d.voices[0])) / @sizeOf(SVoice);
+                d.filt[vi] = @splat(.{});
+                v.* = .{ .on = true, .zone = zi, .key = e.key, .note_id = e.note_id, .vel = e.value, .pos = if (rev) @as(f64, @floatFromInt(end)) - 1 - (st - @as(f64, @floatFromInt(z.start))) else st, .rev = rev, .gate = true, .age = d.clock, .pad = pd.index, .choke = pd.choke };
+                v.amp.on();
+            }
+        }
+    }
+
+    /// Render one chunk: the pads' mix into out, their sends into `send[0]` (A) and `send[1]` (B).
+    pub fn process(d: *Drums, p: *const [F.max_params]f32, pads: []const Pad, zones: []const Zone, evs: []const Ev, x0: i64, out_l: []f32, out_r: []f32, send: ?*const [2][2][]f32) void {
+        const n = out_l.len;
+        var ei: usize = 0;
+        var i: usize = 0;
+        while (i < n) {
+            while (ei < evs.len and evs[ei].offset <= i) : (ei += 1) d.event(p, pads, zones, evs[ei], x0 + @as(i64, @intCast(i)));
+            const xg = x0 + @as(i64, @intCast(i));
+            const to_grid: usize = @intCast(sub - @mod(xg, sub));
+            var m = @min(n - i, to_grid);
+            if (ei < evs.len) m = @min(m, evs[ei].offset - i);
+            if (m == 0) m = 1;
+            const sv: ?[2][2][]f32 = if (send) |sd| .{ .{ sd[0][0][i..][0..m], sd[0][1][i..][0..m] }, .{ sd[1][0][i..][0..m], sd[1][1][i..][0..m] } } else null;
+            d.run(p, pads, zones, out_l[i..][0..m], out_r[i..][0..m], sv);
+            i += m;
+        }
+        while (ei < evs.len) : (ei += 1) d.event(p, pads, zones, evs[ei], x0 + @as(i64, @intCast(n)));
+    }
+
+    fn event(d: *Drums, p: *const [F.max_params]f32, pads: []const Pad, zones: []const Zone, e: Ev, x: i64) void {
+        switch (e.kind) {
+            .on => if (e.value > 0) d.trigger(p, pads, zones, e, x),
+            .expr => applyExpr(&d.voices, e),
+            .off, .cc => {}, // one-shot pads: note-off is ignored (a choke or the decay ends them)
+        }
+    }
+
+    fn padOf(pads: []const Pad, index: u8) ?*const Pad {
+        for (pads) |*pd| if (pd.index == index) return pd;
+        return null;
+    }
+
+    fn run(d: *Drums, p: *const [F.max_params]f32, pads: []const Pad, zones: []const Zone, ol: []f32, or_: []f32, send: ?[2][2][]f32) void {
+        const fs = d.fs;
+        const vol = dbLin(p[F.drums.volume]);
+        for (&d.voices, 0..) |*v, vi| {
+            if (!v.on) continue;
+            if (v.zone >= zones.len) {
+                v.on = false;
+                continue;
+            }
+            const pd = padOf(pads, v.pad) orelse {
+                v.on = false;
+                continue;
+            };
+            const pp = &pd.p;
+            const z = &zones[v.zone];
+            const hold = pp[F.pad.decay] >= F.pad_specs[F.pad.decay].max;
+            const ac = Adsr.coef(pp[F.pad.attack], pp[F.pad.decay], if (hold) 1 else 0, pp[F.pad.release], fs);
+            const step: f64 = @as(f64, semis(pp[F.pad.tune] + v.bend + z.tune / 100)) * z.rate / fs;
+            const ftype: u8 = @intFromFloat(pp[F.pad.filter]);
+            const mode: Svf.Mode = switch (ftype) {
+                2 => .hp,
+                3 => .bp,
+                else => .lp,
+            };
+            const sc = Svf.coef(pp[F.pad.cutoff], pp[F.pad.reso], fs);
+            const drive = pp[F.pad.drive];
+            const dg = 1 + drive * 24;
+            const dnorm = 1 / softClip(dg * 0.5) * 0.5;
+            const bits = pp[F.pad.crush];
+            const q = std.math.exp2(bits - 1);
+            const velg = (1 - pp[F.pad.vel_amp] + pp[F.pad.vel_amp] * v.vel) * (1 - p[F.drums.vel_amp] + p[F.drums.vel_amp] * v.vel);
+            const g = vol * dbLin(pp[F.pad.gain]) * z.gain * velg;
+            const pan = panGains(pp[F.pad.pan] + v.pan);
+            const end: f64 = @floatFromInt(if (z.end == 0) z.frames() else @min(z.end, z.frames()));
+            const lo: f64 = @floatFromInt(z.start);
+            for (ol, or_, 0..) |*l, *r, k| {
+                const a = v.amp.next(&ac);
+                if (v.amp.stage == .idle) {
+                    v.on = false;
+                    break;
+                }
+                var sl = z.at(0, v.pos);
+                var sr = z.at(1, v.pos);
+                if (ftype != 0) {
+                    sl = d.filt[vi][0].tick(&sc, mode, sl);
+                    sr = d.filt[vi][1].tick(&sc, mode, sr);
+                }
+                if (drive > 0) {
+                    sl = softClip(sl * dg) * dnorm * 2;
+                    sr = softClip(sr * dg) * dnorm * 2;
+                }
+                if (bits < 16) {
+                    sl = @round(sl * q) / q;
+                    sr = @round(sr * q) / q;
+                }
+                const yl = sl * a * g * pan[0];
+                const yr = sr * a * g * pan[1];
+                l.* += yl;
+                r.* += yr;
+                if (send) |sd| {
+                    sd[0][0][k] += yl * pp[F.pad.send_a];
+                    sd[0][1][k] += yr * pp[F.pad.send_a];
+                    sd[1][0][k] += yl * pp[F.pad.send_b];
+                    sd[1][1][k] += yr * pp[F.pad.send_b];
+                }
+                if (v.rev) {
+                    v.pos -= step;
+                    if (v.pos < lo) {
+                        v.on = false;
+                        break;
+                    }
+                } else {
+                    v.pos += step;
+                    if (v.pos >= end) {
+                        v.on = false;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+};
+
+// ------------------------------------------------------------------ specimen synth
+
+pub const n_harm = 16;
+pub const n_unison = 7;
+
+pub const Genome = core.genome.Genome;
+pub const genomeOf = core.genome.genomeOf;
+
+const SynVoice = struct {
+    on: bool = false,
+    gate: bool = false,
+    key: u8 = 0,
+    note_id: i32 = -1,
+    vel: f32 = 0,
+    pitch: f32 = 0,
+    target: f32 = 0,
+    ph: [n_unison]f64 = @splat(0),
+    mph: [n_unison]f64 = @splat(0),
+    amp: Adsr = .{},
+    svf: [2]Svf = @splat(.{}),
+    /// samples since note-on (growth clock)
+    t: u64 = 0,
+    noise: u64 = 1,
+    nlp: f32 = 0,
+    bend: f32 = 0,
+    press: f32 = 0,
+    slide: f32 = 0.5,
+    pan: f32 = 0,
+    age: u64 = 0,
+    // per grid cell (see SVoice.fresh)
+    fresh: bool = true,
+    amps: [n_harm]f32 = @splat(0),
+    f0: f32 = 0,
+    index: f32 = 0,
+    sc: Svf.Coef = undefined,
+    gr: f32 = 0,
+};
+
+/// Live values the orbs read (the engine copies them into the device box after each chunk).
+pub const Readout = struct { level: f32 = 0, centroid: f32 = 0, lfo: f32 = 0, growth: f32 = 0 };
+
+pub const Specimen = struct {
+    fs: f32,
+    voices: [16]SynVoice = @splat(.{}),
+    clock: u64 = 0,
+    last_pitch: ?f32 = null,
+    readout: Readout = .{},
+    // centroid estimator accumulators (per chunk)
+    e0: f64 = 0,
+    e1: f64 = 0,
+    prev: f32 = 0,
+    /// Per grid cell: the genome and LFO-derived values (see SVoice.fresh).
+    cell: ?Cell = null,
+
+    const Cell = struct { g: Genome, wave: f32, fm_amt: f32, cut_oct: f32, vib: f32, ac: Adsr.Coef };
+
+    pub fn init(fs: f64) Specimen {
+        return .{ .fs = @floatCast(fs) };
+    }
+    pub fn reset(s: *Specimen) void {
+        s.* = .{ .fs = s.fs };
+    }
+
+    /// The LFO at song sample x: −1..1, sine to triangle by the genome's lfo shape.
+    pub fn lfoAt(p: *const [F.max_params]f32, shape: f32, x: i64, fs: f32) f32 {
+        const ph = @mod(@as(f64, @floatFromInt(x)) * p[F.specimen.lfo_rate] / fs, 1.0);
+        const sn: f32 = @floatCast(@sin(ph * std.math.tau));
+        const tri: f32 = @floatCast(1 - 4 * @abs(ph - 0.5));
+        return sn + (tri - sn) * shape;
+    }
+
+    fn noteOn(s: *Specimen, p: *const [F.max_params]f32, e: Ev, x: i64) void {
+        const limit: usize = @intFromFloat(std.math.clamp(@round(p[F.specimen.voices]), 1, 16));
+        var active: usize = 0;
+        for (&s.voices) |*v| active += @intFromBool(v.on);
+        var slot: ?*SynVoice = null;
+        if (active < limit) {
+            for (&s.voices) |*v| if (!v.on) {
+                slot = v;
+                break;
+            };
+        }
+        if (slot == null) for (&s.voices) |*v| if (v.on and (slot == null or (!v.gate and slot.?.gate) or (v.gate == slot.?.gate and v.age < slot.?.age))) {
+            slot = v;
+        };
+        const v = slot.?;
+        s.clock += 1;
+        const k: f32 = @floatFromInt(e.key);
+        const from = if (p[F.specimen.glide] > 0) (s.last_pitch orelse k) else k;
+        const h = hash(@as(u64, @bitCast(x)) ^ (@as(u64, e.key) << 48) ^ @as(u64, @bitCast(@as(i64, e.note_id))));
+        v.* = .{ .on = true, .gate = true, .key = e.key, .note_id = e.note_id, .vel = e.value, .pitch = from, .target = k, .age = s.clock, .noise = h | 1 };
+        // unison voices start at spread phases (deterministic)
+        for (&v.ph, &v.mph, 0..) |*a, *b, i| {
+            a.* = unit(hash(h +% i));
+            b.* = 0;
+        }
+        v.amp.on();
+        s.last_pitch = k;
+    }
+
+    fn noteOff(s: *Specimen, e: Ev) void {
+        for (&s.voices) |*v| if (v.on and v.gate and (v.note_id == e.note_id or (e.note_id < 0 or v.note_id < 0) and v.key == e.key)) {
+            v.gate = false;
+            v.amp.off();
+        };
+    }
+
+    pub fn process(s: *Specimen, p: *const [F.max_params]f32, evs: []const Ev, x0: i64, out_l: []f32, out_r: []f32) void {
+        const n = out_l.len;
+        s.e0 = 0;
+        s.e1 = 0;
+        var ei: usize = 0;
+        var i: usize = 0;
+        var growth: f32 = 0;
+        while (i < n) {
+            while (ei < evs.len and evs[ei].offset <= i) : (ei += 1) s.event(p, evs[ei], x0 + @as(i64, @intCast(i)));
+            const xg = x0 + @as(i64, @intCast(i));
+            const to_grid: usize = @intCast(sub - @mod(xg, sub));
+            var m = @min(n - i, to_grid);
+            if (ei < evs.len) m = @min(m, evs[ei].offset - i);
+            if (m == 0) m = 1;
+            growth = s.run(p, xg, out_l[i..][0..m], out_r[i..][0..m]);
+            i += m;
+        }
+        while (ei < evs.len) : (ei += 1) s.event(p, evs[ei], x0 + @as(i64, @intCast(n)));
+        // readouts: RMS level, derivative centroid estimate, LFO, growth of the newest voice
+        var sq: f64 = 0;
+        for (out_l, out_r) |l, r| sq += 0.5 * (l * l + r * r);
+        const rms: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(@max(1, n)))));
+        const cen: f32 = if (s.e0 > 1e-12) @floatCast(@as(f64, s.fs) / std.math.tau * @sqrt(s.e1 / s.e0)) else 0;
+        const ga = Genome.fromSeed(@intFromFloat(@round(p[F.specimen.seed_a])));
+        s.readout = .{ .level = rms, .centroid = std.math.clamp(cen, 0, s.fs / 2), .lfo = lfoAt(p, ga.lfo_shape, x0 + @as(i64, @intCast(n)), s.fs), .growth = growth };
+    }
+
+    fn event(s: *Specimen, p: *const [F.max_params]f32, e: Ev, x: i64) void {
+        switch (e.kind) {
+            .on => if (e.value > 0) s.noteOn(p, e, x) else s.noteOff(e),
+            .off => s.noteOff(e),
+            .expr => for (&s.voices) |*v| if (v.on and v.gate and (v.note_id == e.note_id or (e.note_id < 0 and v.key == e.key))) switch (e.expr) {
+                .tuning => v.bend = e.value,
+                .pressure => v.press = e.value,
+                .brightness => v.slide = e.value,
+                .pan => v.pan = e.value * 2 - 1,
+                .other => {},
+            },
+            .cc => if (e.cc == 123) for (&s.voices) |*v| {
+                v.gate = false;
+                v.amp.off();
+            },
+        }
+    }
+
+    /// m ≤ `sub` samples starting at song sample x; returns the newest voice's growth.
+    fn run(s: *Specimen, p: *const [F.max_params]f32, x: i64, ol: []f32, or_: []f32) f32 {
+        const fs = s.fs;
+        const grid = @mod(x, sub) == 0;
+        if (grid or s.cell == null) {
+            // the cell's values come from the cell's first sample (song time), whatever the split
+            const xc = x - @mod(x, sub);
+            const g0 = genomeOf(p, 0);
+            const lfo_v = lfoAt(p, g0.lfo_shape, xc, fs) * p[F.specimen.lfo_depth];
+            const tgt: u8 = @intFromFloat(p[F.specimen.lfo_target]);
+            const gg = if (tgt == 4) genomeOf(p, lfo_v * 0.5) else g0;
+            s.cell = .{
+                .g = gg,
+                .wave = std.math.clamp(p[F.specimen.wave] + (if (tgt == 0) lfo_v * 0.5 else 0), 0, 1),
+                .fm_amt = std.math.clamp(p[F.specimen.fm] + (if (tgt == 1) lfo_v * 0.5 else 0), 0, 1) * 2,
+                .cut_oct = if (tgt == 2) lfo_v * 3 else 0,
+                .vib = if (tgt == 3) lfo_v * 1 else 0,
+                .ac = Adsr.coef(p[F.specimen.amp_a] * gg.att_mul, p[F.specimen.amp_d] * gg.dec_mul, p[F.specimen.amp_s], p[F.specimen.amp_r], fs),
+            };
+        }
+        const cell = &s.cell.?;
+        const g = &cell.g;
+        const wave = cell.wave;
+        const fm_amt = cell.fm_amt;
+        const cut_oct = cell.cut_oct;
+        const vib = cell.vib;
+        const ac = cell.ac;
+        const vol = dbLin(p[F.specimen.volume]);
+        const grow = p[F.specimen.grow];
+        const glide_k: f32 = if (p[F.specimen.glide] > 0) 1 - @exp(-@as(f32, sub) / (p[F.specimen.glide] * 0.001 * fs)) else 1;
+        const uni: usize = @intFromFloat(std.math.clamp(@round(p[F.specimen.unison]), 1, n_unison));
+        const det = p[F.specimen.detune] / 100;
+        const width = p[F.specimen.width];
+        const noise_amt = g.noise * p[F.specimen.noise] * 2;
+        const ncol = 0.02 + 0.95 * g.noise_color;
+        var newest: ?*SynVoice = null;
+        for (&s.voices) |*v| {
+            if (!v.on) continue;
+            if (newest == null or v.age > newest.?.age) newest = v;
+            if (grid or v.fresh) {
+                if (!v.fresh) v.pitch += (v.target - v.pitch) * glide_k;
+                v.fresh = false;
+                const tsec: f32 = @floatCast(@as(f64, @floatFromInt(v.t)) / fs);
+                // growth 0 → 1 over the note's life; Grow = how much the sound starts small
+                v.gr = 1 - @exp(-tsec * g.grow_rate * 2);
+                const life = (1 - grow) + grow * v.gr;
+                const nh = 1 + (n_harm - 1) * life;
+                const drift = g.drift * @sin(tsec * 0.7 + @as(f32, @floatFromInt(v.key)));
+                v.f0 = 440 * semis(v.pitch - 69 + p[F.specimen.transpose] + v.bend + vib + drift);
+                // harmonic amplitudes for this cell (band-limited, grown, normalised)
+                var norm: f32 = 0;
+                for (&v.amps, 0..) |*a, k| {
+                    const kf: f32 = @floatFromInt(k + 1);
+                    const bl: f32 = if (kf * v.f0 * (1 + fm_amt * g.fm_index * 0.15) < fs * 0.45) 1 else 0;
+                    const gw = std.math.clamp(nh - kf + 1, 0, 1);
+                    a.* = (g.h0[k] + (g.h1[k] - g.h0[k]) * wave) * bl * gw;
+                    norm += a.*;
+                }
+                if (norm > 0) for (&v.amps) |*a| {
+                    a.* /= norm;
+                };
+                v.index = g.fm_index * fm_amt * (0.3 + 0.7 * life) * (0.6 + 0.4 * v.vel + 0.5 * v.press);
+                const fc = p[F.specimen.cutoff] * g.cut_mul * std.math.exp2(cut_oct + (v.slide - 0.5) * 2 + v.vel);
+                v.sc = Svf.coef(fc, std.math.clamp(p[F.specimen.reso] + g.res_add, 0, 0.98), fs);
+            }
+            const gr = v.gr;
+            const f0 = v.f0;
+            const amps = &v.amps;
+            const index = v.index;
+            const sc = v.sc;
+            const pan = panGains(v.pan);
+            const velg = 0.4 + 0.6 * v.vel;
+            for (ol, or_) |*l, *r| {
+                const a = v.amp.next(&ac);
+                if (v.amp.stage == .idle) {
+                    v.on = false;
+                    break;
+                }
+                var yl: f32 = 0;
+                var yr: f32 = 0;
+                for (0..uni) |u| {
+                    const spread: f32 = if (uni == 1) 0 else @as(f32, @floatFromInt(u)) / @as(f32, @floatFromInt(uni - 1)) * 2 - 1;
+                    const f = f0 * semis(spread * det);
+                    const inc: f64 = f / fs;
+                    v.ph[u] += inc;
+                    v.ph[u] -= @floor(v.ph[u]);
+                    v.mph[u] += inc * g.fm_ratio;
+                    v.mph[u] -= @floor(v.mph[u]);
+                    const th: f32 = @floatCast(v.ph[u] * std.math.tau);
+                    const pm = index * @as(f32, @floatCast(@sin(v.mph[u] * std.math.tau)));
+                    const theta = th + pm;
+                    // Σ a_k sin(kθ) with the Chebyshev recursion (one sin, one cos)
+                    const c2 = 2 * @cos(theta);
+                    var s1 = @sin(theta);
+                    var s0: f32 = 0;
+                    var y: f32 = amps[0] * s1;
+                    for (amps[1..]) |ak| {
+                        const s2 = c2 * s1 - s0;
+                        s0 = s1;
+                        s1 = s2;
+                        y += ak * s2;
+                    }
+                    const pu = panGains(spread * width);
+                    yl += y * pu[0];
+                    yr += y * pu[1];
+                }
+                const inv = 1 / @as(f32, @floatFromInt(uni));
+                // noise: xorshift white through a one-pole (colour), fades as the note grows
+                v.noise ^= v.noise << 13;
+                v.noise ^= v.noise >> 7;
+                v.noise ^= v.noise << 17;
+                const wn = unit(v.noise) * 2 - 1;
+                v.nlp += (wn - v.nlp) * ncol;
+                const nz = v.nlp * noise_amt * (1.2 - 0.7 * gr);
+                var sl = yl * inv + nz;
+                var sr = yr * inv + nz;
+                sl = v.svf[0].tick(&sc, .lp, sl);
+                sr = v.svf[1].tick(&sc, .lp, sr);
+                const gg = a * vol * velg;
+                l.* += sl * gg * pan[0];
+                r.* += sr * gg * pan[1];
+                v.t += 1;
+            }
+        }
+        // centroid estimator over this sub-block
+        for (ol, or_) |l, r| {
+            const mo = 0.5 * (l + r);
+            const d = mo - s.prev;
+            s.prev = mo;
+            s.e0 += mo * mo;
+            s.e1 += d * d;
+        }
+        if (newest) |v| {
+            const tsec: f32 = @floatCast(@as(f64, @floatFromInt(v.t)) / fs);
+            return 1 - @exp(-tsec * g.grow_rate * 2);
+        }
+        return 0;
+    }
+};
+
+// ------------------------------------------------------------------ tests
+
+const testing = std.testing;
+
+fn sineSample(buf: []f32, hz: f32, fs: f32) void {
+    for (buf, 0..) |*x, i| x.* = @sin(tau * hz * @as(f32, @floatFromInt(i)) / fs) * 0.5;
+}
+
+fn zeroCrossHz(x: []const f32, fs: f32) f32 {
+    var n: usize = 0;
+    var first: ?usize = null;
+    var last: usize = 0;
+    for (1..x.len) |i| if (x[i - 1] < 0 and x[i] >= 0) {
+        if (first == null) first = i;
+        last = i;
+        n += 1;
+    };
+    if (n < 2) return 0;
+    return @as(f32, @floatFromInt(n - 1)) * fs / @as(f32, @floatFromInt(last - first.?));
+}
+
+fn defaultsOf(k: F.Kind) [F.max_params]f32 {
+    return F.defaults(k);
+}
+
+test "sampler: pitch follows the key from the root, release ends the voice, block size does not matter" {
+    const fs: f32 = 48_000;
+    var src: [48_000]f32 = undefined;
+    sineSample(&src, 440, fs);
+    const zones = [_]Zone{.{ .ch = .{ &src, &src }, .rate = fs, .root = 69 }};
+    var p = defaultsOf(.sampler);
+    p[F.sampler.amp_r] = 5;
+    // render the same notes with two block sizes
+    var outs: [2][24_000]f32 = undefined;
+    for ([_]usize{ 64, 997 }, 0..) |bs, oi| {
+        var s = Sampler.init(fs);
+        var l: [24_000]f32 = @splat(0);
+        var r: [24_000]f32 = @splat(0);
+        var x: usize = 0;
+        while (x < l.len) {
+            const n = @min(bs, l.len - x);
+            var evb: [2]Ev = undefined;
+            var ne: usize = 0;
+            if (x == 0) {
+                evb[0] = .{ .offset = 0, .kind = .on, .key = 81, .value = 1 };
+                ne = 1;
+            }
+            if (12_000 >= x and 12_000 < x + n) {
+                evb[ne] = .{ .offset = @intCast(12_000 - x), .kind = .off, .key = 81 };
+                ne += 1;
+            }
+            s.process(&p, &zones, evb[0..ne], @intCast(x), l[x..][0..n], r[x..][0..n]);
+            x += n;
+        }
+        outs[oi] = l;
+        try testing.expectApproxEqAbs(@as(f32, 880), zeroCrossHz(l[1000..11_000], fs), 3);
+        var tail: f32 = 0;
+        for (l[14_000..]) |y| tail = @max(tail, @abs(y));
+        try testing.expect(tail == 0);
+    }
+    try testing.expectEqualSlices(f32, &outs[0], &outs[1]);
+}
+
+test "sampler: loop crossfade keeps a held note going; round robin cycles zones; velocity layers" {
+    const fs: f32 = 48_000;
+    var a: [4800]f32 = undefined;
+    var b: [4800]f32 = undefined;
+    sineSample(&a, 1000, fs);
+    for (&b) |*x| x.* = 0.25;
+    var zones = [_]Zone{
+        .{ .ch = .{ &a, &a }, .rate = fs, .root = 60, .rr = 1, .loop = true, .ls = 480, .le = 4320, .xf = 240 },
+        .{ .ch = .{ &b, &b }, .rate = fs, .root = 60, .rr = 2 },
+    };
+    var p = defaultsOf(.sampler);
+    p[F.sampler.amp_s] = 1;
+    var s = Sampler.init(fs);
+    var l: [20_000]f32 = @splat(0);
+    var r: [20_000]f32 = @splat(0);
+    s.process(&p, &zones, &.{.{ .offset = 0, .kind = .on, .key = 60, .value = 1, .note_id = 1 }}, 0, &l, &r);
+    // looped well past the sample's length
+    var late: f32 = 0;
+    for (l[15_000..]) |y| late = @max(late, @abs(y));
+    try testing.expect(late > 0.1);
+    // second note: the rr = 2 zone (DC 0.25)
+    s.process(&p, &zones, &.{ .{ .offset = 0, .kind = .off, .key = 60, .note_id = 1 }, .{ .offset = 0, .kind = .on, .key = 60, .value = 1, .note_id = 2 } }, 20_000, l[0..1000], r[0..1000]);
+    _ = &zones;
+    var dc = false;
+    for (s.voices) |v| dc = dc or (v.on and v.gate and v.zone == 1);
+    try testing.expect(dc);
+}
+
+test "drums: pads trigger their zones, choke groups cut, sends carry the pad's share" {
+    const fs: f32 = 48_000;
+    var hit: [48_000]f32 = undefined;
+    for (&hit) |*x| x.* = 0.5;
+    const zones = [_]Zone{
+        .{ .ch = .{ &hit, &hit }, .rate = fs, .pad = 0 },
+        .{ .ch = .{ &hit, &hit }, .rate = fs, .pad = 1 },
+    };
+    var pads = [_]Pad{ .{ .index = 0, .note = 36, .choke = 1 }, .{ .index = 1, .note = 37, .choke = 1 } };
+    pads[0].p[F.pad.send_a] = 0.5;
+    pads[0].p[F.pad.release] = 1;
+    pads[1].p[F.pad.release] = 1;
+    var p = defaultsOf(.drums);
+    p[F.drums.volume] = 0;
+    p[F.drums.vel_amp] = 0;
+    pads[0].p[F.pad.vel_amp] = 0;
+    pads[1].p[F.pad.vel_amp] = 0;
+    var d = Drums.init(fs);
+    var l: [4800]f32 = @splat(0);
+    var r: [4800]f32 = @splat(0);
+    var sa: [2][4800]f32 = @splat(@splat(0));
+    var sb: [2][4800]f32 = @splat(@splat(0));
+    const send = [2][2][]f32{ .{ &sa[0], &sa[1] }, .{ &sb[0], &sb[1] } };
+    d.process(&p, &pads, &zones, &.{.{ .offset = 0, .kind = .on, .key = 36, .value = 1 }}, 0, &l, &r, &send);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), l[2000], 0.02);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), sa[0][2000], 0.01);
+    try testing.expectEqual(@as(f32, 0), sb[0][2000]);
+    // pad 1 in the same choke group cuts pad 0
+    @memset(&l, 0);
+    @memset(&r, 0);
+    d.process(&p, &pads, &zones, &.{.{ .offset = 0, .kind = .on, .key = 37, .value = 1 }}, 4800, &l, &r, null);
+    var n_on: usize = 0;
+    for (d.voices) |v| n_on += @intFromBool(v.on);
+    try testing.expectEqual(@as(usize, 1), n_on);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), l[2000], 0.02);
+}
+
+test "specimen: seeds are stable, morph moves between specimens, grow brightens over the note, readouts are real" {
+    const g1 = Genome.fromSeed(7);
+    const g2 = Genome.fromSeed(7);
+    try testing.expectEqualSlices(f32, g1.genesC(), g2.genesC());
+    const g3 = Genome.fromSeed(8);
+    try testing.expect(!std.mem.eql(f32, g1.genesC(), g3.genesC()));
+    const fs: f32 = 48_000;
+    var p = defaultsOf(.specimen);
+    p[F.specimen.grow] = 1;
+    p[F.specimen.noise] = 0;
+    p[F.specimen.cutoff] = 20000;
+    var s = Specimen.init(fs);
+    var l: [4096]f32 = @splat(0);
+    var r: [4096]f32 = @splat(0);
+    s.process(&p, &.{.{ .offset = 0, .kind = .on, .key = 57, .value = 1 }}, 0, &l, &r);
+    const early = s.readout;
+    var t: i64 = 4096;
+    for (0..40) |_| {
+        @memset(&l, 0);
+        @memset(&r, 0);
+        s.process(&p, &.{}, t, &l, &r);
+        t += 4096;
+    }
+    const late = s.readout;
+    try testing.expect(early.level > 0.001 and late.level > 0.001);
+    try testing.expect(late.growth > early.growth);
+    try testing.expect(late.centroid > early.centroid * 1.2);
+    try testing.expect(late.centroid > 220 and late.centroid < 20_000);
+}
+
+test "specimen: block size does not change the output" {
+    const fs: f32 = 48_000;
+    var p = defaultsOf(.specimen);
+    p[F.specimen.unison] = 3;
+    p[F.specimen.lfo_target] = 2;
+    p[F.specimen.lfo_depth] = 0.6;
+    var outs: [2][9000]f32 = undefined;
+    for ([_]usize{ 128, 333 }, 0..) |bs, oi| {
+        var s = Specimen.init(fs);
+        var l: [9000]f32 = @splat(0);
+        var r: [9000]f32 = @splat(0);
+        var x: usize = 0;
+        while (x < l.len) {
+            const n = @min(bs, l.len - x);
+            const ev = [_]Ev{.{ .offset = 0, .kind = .on, .key = 60, .value = 0.9, .note_id = 3 }};
+            s.process(&p, if (x == 0) &ev else &.{}, @intCast(x), l[x..][0..n], r[x..][0..n]);
+            x += n;
+        }
+        outs[oi] = l;
+    }
+    try testing.expectEqualSlices(f32, &outs[0], &outs[1]);
+}

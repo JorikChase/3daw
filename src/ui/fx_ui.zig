@@ -60,6 +60,9 @@ pub fn kindName(k: core.project.DeviceKind) []const u8 {
         .spectrum => "Spectrum",
         .loudness => "Loudness",
         .width => "Stereo Width",
+        .sampler => "Sampler",
+        .drums => "Drum Rack",
+        .specimen => "Specimen",
         else => "?",
     };
 }
@@ -195,6 +198,11 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
         // header 18 + two 12 px gaps + the device box padding and its 12 px inset in the area
         const gh = L.panel.h - Layout.panel_title_h - 18 - grid_h - 56;
         @import("tune_ui.zig").graph(v, p, tr, dev, did, L.panel.w - 24, gh);
+        return;
+    }
+    // native instruments: zone map / pads / specimen orbs in the width the columns leave
+    if (F.isInstrument(kind)) {
+        @import("inst_ui.zig").display(v, p, tr, dev, did);
         return;
     }
     // D76 Console: an instrument display in the width the columns leave (display only)

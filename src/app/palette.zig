@@ -70,6 +70,11 @@ pub const Action = enum(u32) {
     next_lane,
     step_seq,
     set_lane,
+    // native instruments (docs/instruments.md)
+    add_sampler,
+    add_drum_rack,
+    add_specimen,
+    load_inst_preset,
     set_midi_input,
     set_midi_channel,
     // D77
@@ -153,6 +158,10 @@ pub const Action = enum(u32) {
             .next_lane => "Piano roll: next lane (velocity, release, MPE, CC)",
             .step_seq => "Piano roll: open the step sequencer",
             .set_lane => "Piano roll: show lane",
+            .add_sampler => "Instrument: Sampler on the selected track",
+            .add_drum_rack => "Instrument: Drum Rack on the selected track",
+            .add_specimen => "Instrument: Specimen synth on the selected track",
+            .load_inst_preset => "Instrument: load preset",
             .set_midi_input => "MIDI input device for selected track",
             .set_midi_channel => "MIDI input channel for selected track",
             .toggle_look => "Toggle look: Classic / Console",
@@ -202,7 +211,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15 };
@@ -473,6 +482,9 @@ pub const Palette = struct {
         } else if (scaleArg(text) != null) {
             buf[n] = .set_scale;
             n += 1;
+        } else if (presetArg(text) != null) {
+            buf[n] = .load_inst_preset;
+            n += 1;
         } else if (laneArg(text) != null) {
             buf[n] = .set_lane;
             n += 1;
@@ -513,6 +525,14 @@ pub const Palette = struct {
         const pre = "midi " ++ word ++ " ";
         if (t.len <= pre.len or !std.ascii.startsWithIgnoreCase(t, pre)) return null;
         return std.mem.trim(u8, t[pre.len..], " \t");
+    }
+
+    /// "preset Alien Kit" → the preset name.
+    pub fn presetArg(text: []const u8) ?[]const u8 {
+        const tt = std.mem.trim(u8, text, " \t");
+        if (tt.len < 8 or !std.ascii.startsWithIgnoreCase(tt, "preset ")) return null;
+        const n = std.mem.trim(u8, tt[7..], " \t");
+        return if (n.len > 0) n else null;
     }
 
     /// "lane velocity|release|pitch|pressure|slide", "lane cc 21" → the piano roll's lane.
@@ -905,6 +925,24 @@ pub const Palette = struct {
                 _ = try app.applyCommand(.{ .set_track_mpe = .{ .track = id, .on = !t.mpe } });
             },
             // M5 MIDI
+            .add_sampler, .add_drum_rack, .add_specimen => {
+                const id = track orelse return app.say("Select a track first", .{});
+                const kind: core.project.DeviceKind = switch (act) {
+                    .add_sampler => .sampler,
+                    .add_drum_rack => .drums,
+                    else => .specimen,
+                };
+                _ = try app.applyCommand(.{ .set_instrument = .{ .track = id, .kind = kind } });
+            },
+            .load_inst_preset => {
+                const id = track orelse return app.say("Select a track first", .{});
+                const name = presetArg(text) orelse return error.BadValue;
+                const t = app.project.findTrack(id) orelse return error.NotFound;
+                const i = core.project.instrumentIndex(t) orelse return app.say("No instrument on this track", .{});
+                const dev = t.devices.items[i].id;
+                const r = try @import("inst_ctl.zig").presetLoad(app, p.scratch.allocator(), dev, name);
+                app.say("Preset {s}: {d} zones, {d} pads", .{ name, r.zones, r.pads });
+            },
             .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .set_lane => {
                 const w = app.win orelse return app.say("No window", .{});
                 const v = &w.view;

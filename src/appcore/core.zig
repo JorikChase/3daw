@@ -68,6 +68,8 @@ pub const Host = struct {
         // ---- requests only the platform can answer
         /// Files dropped / injected (`ui.Request.import`).
         import: *const fn (ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void,
+        /// Native instruments: files dropped on a zone map / drum pad (`ui.Request.inst_sample`).
+        instSample: *const fn (ctx: *anyopaque, device: core.Id, pad: ?u8, paths: []const []const u8) anyerror!void,
         /// ⌘K run (at = null) or drop onto the timeline.
         paletteRun: *const fn (ctx: *anyopaque, section: T.PaletteSection, key: u64, track: ?core.Id, at: ?core.Tick) anyerror!void,
         preview: *const fn (ctx: *anyopaque, key: ?u64) anyerror!void,
@@ -167,6 +169,7 @@ pub const Core = struct {
             .undo => _ = try h.vt.history(h.ctx, false),
             .redo => _ = try h.vt.history(h.ctx, true),
             .import => |i| try h.vt.import(h.ctx, i.paths, i.track, i.at),
+            .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.paths),
             .session => |sr| try c.sessionRequest(sr),
             .transport => |t| try c.transport(t),
             .palette_run => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, null),
@@ -550,7 +553,7 @@ pub const Core = struct {
             .shaper => if (addr.param == P.params.shaper_phase) d.shape.phase else d.shape.depth,
             .plugin => c.host.vt.pluginValue(c.host.ctx, d.id, addr.param),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
@@ -594,7 +597,8 @@ pub const Core = struct {
         c.fx_gr.clearRetainingCapacity();
         for (c.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
             // M5 pitch: a tune device's three slots carry detected Hz, corrected Hz, target note
-            .compressor, .limiter, .multiband, .tune, .reverb => if (c.eng.slots.fxs.find(d.id)) |b| {
+            // native instruments: level + per-kind values (engine.fx.processInst)
+            .compressor, .limiter, .multiband, .tune, .reverb, .sampler, .drums, .specimen => if (c.eng.slots.fxs.find(d.id)) |b| {
                 c.fx_gr.append(c.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
             },
             else => {},
@@ -703,7 +707,7 @@ pub const Core = struct {
             .shaper => .{ .name = if (addr.param == P.params.shaper_phase) "Phase" else "Depth", .default = if (addr.param == P.params.shaper_phase) 0 else 1 },
             .plugin => c.host.vt.pluginDesc(c.host.ctx, d.id, addr.param),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 const sp = ss[addr.param];
@@ -738,7 +742,7 @@ pub const Core = struct {
             .shaper => std.fmt.bufPrint(buf, "{d:.0} %", .{value * 100}) catch "",
             .plugin => c.host.vt.pluginText(c.host.ctx, d.id, addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch ""),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
                 const k = P.fxKind(d.kind).?;
                 const ss = core.fx.specs(k);
                 if (addr.param >= ss.len) break :blk "";

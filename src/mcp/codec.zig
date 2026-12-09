@@ -89,6 +89,14 @@ const name_overrides = .{
     .{ "move_gain_point", "gain_point_move" },
     .{ "remove_gain_point", "gain_point_remove" },
     .{ "clear_gain_points", "gain_points_clear" },
+    // ---- Native instruments (docs/instruments.md)
+    .{ "add_zone", "zone_add" },
+    .{ "edit_zone", "zone_edit" },
+    .{ "remove_zone", "zone_remove" },
+    .{ "add_pad", "pad_add" },
+    .{ "set_pad", "pad_set" },
+    .{ "set_pad_param", "pad_param_set" },
+    .{ "remove_pad", "pad_remove" },
     // ---- Tune graph notes (D82)
     .{ "add_tune_note", "tune_note_add" },
     .{ "set_tune_note", "tune_note_set" },
@@ -104,7 +112,7 @@ fn isListSlice(comptime T: type) bool {
 
 pub fn commandToolName(comptime field: []const u8) []const u8 {
     return comptime blk: {
-        @setEvalBranchQuota(20_000);
+        @setEvalBranchQuota(100_000);
         for (name_overrides) |o| if (std.mem.eql(u8, o[0], field)) break :blk o[1];
         var words: [16][]const u8 = undefined;
         var n: usize = 0;

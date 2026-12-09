@@ -41,14 +41,15 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note, zone, pad };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
 pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "scenes", "next_id", "revision" };
-pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes" };
+pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
 fn inList(comptime list: []const []const u8, comptime name: []const u8) bool {
+    @setEvalBranchQuota(10_000);
     for (list) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
 }
@@ -526,6 +527,7 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
             tr.lanes.appendAssumeCapacity(l);
         }
     }
+    try materializeInst(gpa, a, d, &p); // before M3: lanes may aim at drum pad params
     try materializeM3(gpa, a, d, &p, &tracks, side);
     try materializeM4(gpa, a, d, &p, &tracks);
     try materializeScenes(gpa, a, d, &p);
@@ -707,6 +709,59 @@ fn materializeLinks(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project,
         };
     }
     try P.normalizeLinks(p, gpa);
+}
+
+/// Native instruments: zones and pads live on their device's track and die with the device; a
+/// zone of a removed pad (or of a sampler that became another kind) is dropped too.
+fn materializeInst(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project) !void {
+    const Group = std.AutoHashMapUnmanaged(Id, std.ArrayList(Id));
+    var items: [2]std.AutoHashMapUnmanaged(Id, *const Lookup) = @splat(.empty);
+    var groups: [2]Group = @splat(.empty);
+    inline for (.{ Kind.pad, Kind.zone }, 0..) |kind, k| {
+        for (d.ents[@intFromEnum(kind)].items) |*e| {
+            if (!alive(&e.f)) continue;
+            const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+            const dev = getId(&e.f, "device");
+            const loc = p.findDevice(dev) orelse continue;
+            const tid = p.tracks.items[loc.track].id;
+            if (getId(&e.f, "track") != tid) continue;
+            try items[k].put(a, id, &e.f);
+            const g = try groups[k].getOrPutValue(a, tid, .empty);
+            try g.value_ptr.append(a, id);
+        }
+    }
+    for (p.tracks.items) |*tr| {
+        const po = try ordered(a, d.lists.get(try listName(a, "pads", tr.id)), if (groups[0].get(tr.id)) |g| g.items else &.{});
+        try tr.pads.ensureTotalCapacity(gpa, po.len);
+        for (po) |id| {
+            var x: P.Pad = .{ .id = id };
+            decode(P.Pad, &x, "", entity_skip, items[0].get(id).?);
+            const dk = tr.devices.items[for (tr.devices.items, 0..) |dv, i| {
+                if (dv.id == x.device) break i;
+            } else unreachable].kind;
+            if (dk != .drums) continue;
+            var dup = false; // two peers adding a pad at once may pick the same index: keep the first
+            for (tr.pads.items) |o| dup = dup or (o.device == x.device and o.index == x.index);
+            if (dup) continue;
+            for (&x.p, P.fx.pad_specs) |*v, sp| v.* = P.fx.clampReal(sp, v.*);
+            tr.pads.appendAssumeCapacity(x);
+        }
+        const zo = try ordered(a, d.lists.get(try listName(a, "zones", tr.id)), if (groups[1].get(tr.id)) |g| g.items else &.{});
+        try tr.zones.ensureTotalCapacity(gpa, zo.len);
+        for (zo) |id| {
+            var x: P.Zone = .{ .id = id };
+            decode(P.Zone, &x, "", entity_skip, items[1].get(id).?);
+            const dk = for (tr.devices.items) |dv| {
+                if (dv.id == x.device) break dv.kind;
+            } else unreachable;
+            if (dk == .drums) {
+                var ok = false;
+                for (tr.pads.items) |o| ok = ok or (o.device == x.device and o.index == x.pad);
+                if (!ok) continue;
+            } else if (dk != .sampler or x.pad != P.no_pad) continue;
+            tr.zones.appendAssumeCapacity(x);
+        }
+    }
 }
 
 fn hasPlaylist(t: *const P.Track, id: Id) bool {
@@ -940,6 +995,8 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
     // ---- Linked clips + playlists
     try childDiff(a, o, P.Playlist, "playlists", .playlist, before, after);
     try childDiff(a, o, P.GainPoint, "gain_points", .gain_point, before, after);
+    try childDiff(a, o, P.Zone, "zones", .zone, before, after);
+    try childDiff(a, o, P.Pad, "pads", .pad, before, after);
     try childDiff(a, o, P.TuneNote, "tune_notes", .tune_note, before, after);
     var bs: std.AutoHashMapUnmanaged(Id, *const P.ClipSource) = .empty;
     for (before.sources.items) |*x| try bs.put(a, x.id, x);
@@ -1015,6 +1072,8 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
                 .tune_note => if (P.findTuneNote(p, id)) |l| decode(P.TuneNote, &p.tracks.items[l.track].tune_notes.items[l.index], "", entity_skip, &one),
                 .source => if (P.findSource(p, id)) |i| decode(P.ClipSource, &p.sources.items[i], "", entity_skip, &one),
                 .scene => if (P.session.sceneIndex(p, id)) |i| decode(P.session.Scene, &p.scenes.items[i], "", entity_skip, &one),
+                .zone => if (P.findZone(p, id)) |l| decode(P.Zone, &p.tracks.items[l.track].zones.items[l.index], "", entity_skip, &one),
+                .pad => if (P.findPad(p, id)) |l| decode(P.Pad, &p.tracks.items[l.track].pads.items[l.index], "", entity_skip, &one),
                 .media, .blob => {},
             }
         },
@@ -1077,6 +1136,8 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (t.warp_markers.items) |*x| try canonFields(a, &out, " warp_marker", x.id, try fieldsOf(a, P.WarpMarker, x, entity_skip, null));
         for (t.playlists.items) |*x| try canonFields(a, &out, " playlist", x.id, try fieldsOf(a, P.Playlist, x, entity_skip, null));
         for (t.gain_points.items) |*x| try canonFields(a, &out, " gain_point", x.id, try fieldsOf(a, P.GainPoint, x, entity_skip, null));
+        for (t.zones.items) |*x| try canonFields(a, &out, " zone", x.id, try fieldsOf(a, P.Zone, x, entity_skip, null));
+        for (t.pads.items) |*x| try canonFields(a, &out, " pad", x.id, try fieldsOf(a, P.Pad, x, entity_skip, null));
         for (t.tune_notes.items) |*x| try canonFields(a, &out, " tune_note", x.id, try fieldsOf(a, P.TuneNote, x, entity_skip, null));
     }
     return gpa.dupe(u8, out.items);
@@ -1181,6 +1242,20 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "playlist", "rating", Limit{ .int = .{ 0, 5 } } },
         .{ "gain_point", "clip", Limit{ .ref = .{ false, &.{ "clip", "source" } } } },
         .{ "gain_point", "db", Limit{ .float = .{ -144, 36, 0 } } },
+        // ---- Native instruments
+        .{ "zone", "device", Limit{ .ref = .{ false, &.{"device"} } } },
+        .{ "zone", "media", Limit{ .ref = .{ false, &.{"media_id"} } } },
+        .{ "zone", "root", Limit{ .int = .{ 0, 127 } } },
+        .{ "zone", "lo_key", Limit{ .int = .{ 0, 127 } } },
+        .{ "zone", "hi_key", Limit{ .int = .{ 0, 127 } } },
+        .{ "zone", "lo_vel", Limit{ .int = .{ 0, 127 } } },
+        .{ "zone", "hi_vel", Limit{ .int = .{ 0, 127 } } },
+        .{ "zone", "gain_db", Limit{ .float = .{ -96, 24, 0 } } },
+        .{ "zone", "tune", Limit{ .float = .{ -1200, 1200, 0 } } },
+        .{ "pad", "device", Limit{ .ref = .{ false, &.{"device"} } } },
+        .{ "pad", "note", Limit{ .int = .{ 0, 127 } } },
+        .{ "pad", "choke", Limit{ .int = .{ 0, 16 } } },
+        .{ "pad", "index", Limit{ .int = .{ 0, 127 } } },
         .{ "tune_note", "device", Limit{ .ref = .{ false, &.{"device"} } } },
         .{ "tune_note", "clip", Limit{ .ref = .{ false, &.{"clip"} } } },
         .{ "tune_note", "centre", Limit{ .float = .{ 0, 127, 0 } } },
@@ -1298,6 +1373,8 @@ pub fn rules(gpa: Allocator) ![]u8 {
         Spec{ "gain_point", P.GainPoint, entity_skip, true },
         Spec{ "tune_note", P.TuneNote, entity_skip, true },
         Spec{ "scene", P.session.Scene, entity_skip, false },
+        Spec{ "zone", P.Zone, entity_skip, true },
+        Spec{ "pad", P.Pad, entity_skip, true },
     };
     inline for (specs) |sp| {
         try w.begin(sp[0]);

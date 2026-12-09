@@ -47,6 +47,7 @@ test {
     _ = log;
     _ = panels;
     _ = autorec;
+    _ = @import("inst_ctl.zig");
 }
 
 const Io = std.Io;
@@ -502,6 +503,65 @@ pub const App = struct {
         }
         try app.forcePublish();
         return id;
+    }
+
+    // ---- Native instruments (inst_ctl.zig)
+
+    /// The project media holding the audio file at `path`: an existing media with the same name
+    /// and the same bytes is reused (dragging one sample onto many pads copies it once), else
+    /// the file is imported (WAV directly, other formats decoded first).
+    pub fn mediaForFile(app: *App, path: []const u8) !core.MediaId {
+        const cwd = Io.Dir.cwd();
+        const want = std.fs.path.basename(path);
+        const is_wav = std.ascii.endsWithIgnoreCase(path, ".wav");
+        if (is_wav) {
+            const src = cwd.readFileAlloc(app.io, path, app.gpa, .limited(1 << 31)) catch |e| return e;
+            defer app.gpa.free(src);
+            for (app.project.media.items) |m| {
+                const base = std.fs.path.basename(m.path.slice());
+                const dash = std.mem.indexOfScalar(u8, base, '-') orelse continue;
+                const tail = base[dash + 1 ..];
+                if (!(std.mem.eql(u8, tail, want) or (want.len > 30 and std.mem.endsWith(u8, want, tail)))) continue;
+                var pb: [std.fs.max_path_bytes]u8 = undefined;
+                const abs = std.fmt.bufPrint(&pb, "{s}/{s}", .{ app.folder, m.path.slice() }) catch continue;
+                const have = cwd.readFileAlloc(app.io, abs, app.gpa, .limited(1 << 31)) catch continue;
+                defer app.gpa.free(have);
+                if (std.mem.eql(u8, have, src)) return m.id;
+            }
+            return app.importAudio(path);
+        }
+        return app.importDecoded(path);
+    }
+
+    /// Generated audio (factory instrument samples) as project media named "<name>.wav": reused
+    /// when the project already has it, else written once into the project's media folder.
+    pub fn generatedMedia(app: *App, name: []const u8, chans: []const []const f32, rate: u32) !core.MediaId {
+        var nb: [80]u8 = undefined;
+        const suffix = try std.fmt.bufPrint(&nb, "-{s}.wav", .{name});
+        for (app.project.media.items) |m| if (std.mem.endsWith(u8, m.path.slice(), suffix)) return m.id;
+        const next: core.MediaId = @intCast(app.project.media.items.len + 1);
+        var rb: [96]u8 = undefined;
+        const rel = try std.fmt.bufPrint(&rb, "{s}/{d:0>4}{s}", .{ io_mod.project_file.media_dir, next, suffix });
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const abs = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ app.folder, rel });
+        const cwd = Io.Dir.cwd();
+        var db: [std.fs.max_path_bytes]u8 = undefined;
+        try cwd.createDirPath(app.io, try std.fmt.bufPrint(&db, "{s}/{s}", .{ app.folder, io_mod.project_file.media_dir }));
+        try io_mod.wav.writeFile(app.gpa, app.io, cwd, abs, chans, rate, .f32);
+        const frames = if (chans.len > 0) chans[0].len else 0;
+        const id = try app.project.addMedia(app.gpa, rel, @floatFromInt(rate), @intCast(@min(chans.len, 255)), frames);
+        _ = try app.media.putCopy(id, @floatFromInt(rate), chans);
+        if (app.session != null) {
+            const sid = try app.shareMedia(id);
+            try app.refreshShared(true);
+            return sid;
+        }
+        try app.forcePublish();
+        return id;
+    }
+
+    pub fn instrument(app: *App, r: mcp.InstRequest, a: std.mem.Allocator, s: *Stringify) !void {
+        return @import("inst_ctl.zig").handle(app, r, a, s);
     }
 
     pub fn renderOffline(app: *App, r: mcp.Range, out_path: []const u8) !void {
@@ -1866,6 +1926,7 @@ pub const App = struct {
         .pluginText = hostPluginText,
         .pluginValue = hostPluginValue,
         .import = hostImport,
+        .instSample = hostInstSample,
         .paletteRun = hostPaletteRun,
         .preview = hostPreview,
         .plugin = hostPlugin,
@@ -1924,6 +1985,17 @@ pub const App = struct {
         const ps = inst.params(arena.allocator()) catch return null;
         for (ps) |pp| if (pp.id == param) return @floatCast(pp.value);
         return null;
+    }
+    fn hostInstSample(ctx: *anyopaque, device: core.Id, pad: ?u8, paths: []const []const u8) anyerror!void {
+        const app = of(ctx);
+        var next = pad;
+        for (paths) |pth| {
+            const r = @import("inst_ctl.zig").sampleAdd(app, .{ .op = .sample_add, .device = device, .path = pth, .pad = next }) catch |e| {
+                app.say("Sample not added: {s} ({t})", .{ std.fs.path.basename(pth), e });
+                continue;
+            };
+            if (r.pad) |pd| next = pd +| 1;
+        }
     }
     fn hostImport(ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void {
         for (paths) |p| try of(ctx).importAt(p, track, at);

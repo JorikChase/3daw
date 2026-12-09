@@ -405,6 +405,8 @@ pub const Track = struct {
     /// M4: notes of the MIDI clips (sorted) and the instrument (index into `plugins`) they go to.
     notes: []const midi.NoteC = &.{},
     instrument: ?u16 = null,
+    /// Native instruments (docs/instruments.md): the instrument as an index into `fxs`.
+    inst_fx: ?u16 = null,
     /// MPE output (VST3/AU member channels) and whether note expressions are sent at all.
     mpe: bool = false,
     expr: bool = false,
@@ -459,6 +461,9 @@ pub const SendC = struct {
     /// Delay aligning this send with the return's other inputs (PDC).
     pdc: u32 = 0,
     delay: ?*DelayBox = null,
+    /// Drum rack pad send A (0) / B (1): the source is the instrument's pad-send mix, not the
+    /// post-chain signal.
+    pad: ?u1 = null,
 };
 
 /// Persistent state of one shaper device or lane (keyed by its core id). Allocated and freed on
@@ -1030,6 +1035,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         var chain: std.ArrayList(Link) = .empty;
         var instrument: ?u16 = null;
         var inst_clap = false;
+        var inst_fx: ?u16 = null;
         for (t.devices.items) |d| switch (d.kind) {
             .eq => {
                 if (eqs.items.len == max_devices) {
@@ -1094,13 +1100,18 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 try plugs.append(a, .{ .box = b, .bypass = d.bypass });
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => {
                 const k = core.project.fxKind(d.kind).?;
                 try fboxes.ensureUnusedCapacity(a, 1);
                 const b = try slots.fxs.get(gpa, slots.shapers.compiles, d.id, d.kind, sample_rate);
                 b.refs += 1;
                 fboxes.appendAssumeCapacity(b);
                 g.fx_boxes = fboxes.items;
+                var inst: fx.Inst = .{};
+                if (core.fx.isInstrument(k)) {
+                    if (d.instrument and inst_fx == null) inst_fx = @intCast(fxs.items.len);
+                    inst = try compileInst(g, a, t, &d, store);
+                }
                 try chain.append(a, .{ .fx = @intCast(fxs.items.len) });
                 try fxs.append(a, .{
                     .box = b,
@@ -1111,6 +1122,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                     .latency = if (d.bypass) 0 else fx.latencyOfArmed(k, &d.fx, sample_rate, t.arm and t.kind == .audio),
                     .armed = t.arm and t.kind == .audio,
                     .edits = if (d.kind == .tune) try tuneEdits(a, p, t, d.id, sample_rate) else &.{},
+                    .inst = inst,
                 });
             },
         };
@@ -1136,8 +1148,9 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .pan = t.pan,
             .notes = if (t.kind == .midi) try midi.compileNotes(a, p, t, p.tempo_bpm, sample_rate) else &.{},
             .instrument = instrument,
+            .inst_fx = inst_fx,
             .mpe = t.mpe,
-            .expr = t.mpe or inst_clap,
+            .expr = t.mpe or inst_clap or inst_fx != null,
             .midi_armed = t.kind == .midi and t.arm,
             .midi_src = midi.sourceId(t.midi_in_device.slice()),
             .midi_ch = t.midi_in_channel,
@@ -1230,6 +1243,64 @@ pub fn panLaw(balance: bool, pan: f32) [2]f32 {
     return .{ @min(1, 1 - p), @min(1, 1 + p) };
 }
 
+/// Native instruments: the device's zones (media slices; missing media are skipped) and pads.
+fn compileInst(g: *Graph, a: std.mem.Allocator, t: *const core.Track, d: *const core.Device, store: ?*const io.MediaStore) !fx.Inst {
+    var zs: std.ArrayList(dsp.inst.Zone) = .empty;
+    for (t.zones.items) |z| {
+        if (z.device != d.id) continue;
+        if (zs.items.len == dsp.inst.max_zones) break;
+        const buf = if (store) |st| st.get(z.media) else null;
+        const bb = buf orelse {
+            g.missing_media += 1;
+            continue;
+        };
+        if (bb.channels.len == 0 or bb.frames() == 0) continue;
+        const c0 = bb.channels[0];
+        const c1 = if (bb.channels.len > 1) bb.channels[1] else c0;
+        const nf = bb.frames();
+        const end: usize = if (z.end == 0) 0 else @intCast(@min(z.end, nf));
+        const st0: usize = @intCast(@min(z.start, nf - 1));
+        const loop = z.loop and z.loop_end > z.loop_start and z.loop_end <= nf;
+        try zs.append(a, .{
+            .ch = .{ c0, c1 },
+            .rate = bb.sample_rate,
+            .root = z.root,
+            .lo_key = z.lo_key,
+            .hi_key = z.hi_key,
+            .lo_vel = z.lo_vel,
+            .hi_vel = z.hi_vel,
+            .rr = z.rr,
+            .gain = dsp.dbToLin(z.gain_db),
+            .tune = z.tune,
+            .start = st0,
+            .end = end,
+            .loop = loop,
+            .ls = if (loop) @intCast(z.loop_start) else 0,
+            .le = if (loop) @intCast(z.loop_end) else 0,
+            .xf = if (loop) @intCast(@min(z.xfade, z.loop_end - z.loop_start, z.loop_start)) else 0,
+            .pad = z.pad,
+        });
+    }
+    var ps: std.ArrayList(dsp.inst.Pad) = .empty;
+    var sends = false;
+    for (t.pads.items) |pd| if (pd.device == d.id and ps.items.len < dsp.inst.max_pads) {
+        try ps.append(a, .{ .index = pd.index, .note = pd.note, .choke = pd.choke, .mute = pd.mute, .solo = pd.solo, .p = pd.p });
+        sends = sends or pd.p[core.fx.pad.send_a] > 0 or pd.p[core.fx.pad.send_b] > 0;
+    };
+    return .{ .zones = zs.items, .pads = ps.items, .sends = sends };
+}
+
+/// Drum rack pad sends A/B go to the project's first and second return tracks.
+pub fn padReturn(p: *const core.Project, which: u1) ?usize {
+    var k: u1 = 0;
+    for (p.tracks.items, 0..) |t, i| if (t.role == .ret) {
+        if (k == which) return i;
+        if (k == 1) return null;
+        k += 1;
+    };
+    return null;
+}
+
 /// M4: buses, destinations, sends and the processing order.
 fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks: []Track, soloed: []const bool, any_solo: bool) !void {
     const pt = p.tracks.items;
@@ -1279,6 +1350,12 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
             if (!sd.pre) gain *= fader;
             try sends.append(a, .{ .bus = b, .gain = gain, .pre = sd.pre });
         }
+        // native drum rack: pad sends A/B (levels per pad, inside the instrument), post-fader
+        if (tracks[i].inst_fx) |fi| if (tracks[i].fxs[fi].inst.sends and !tracks[i].fxs[fi].bypass) {
+            for ([_]u1{ 0, 1 }) |w| if (padReturn(p, w)) |k| if (bus_of[k]) |b| {
+                try sends.append(a, .{ .bus = b, .gain = fader * @as(f32, if (audible) 1 else 0), .pre = false, .pad = w });
+            };
+        };
         tracks[i].sends = sends.items;
     }
     // order: deepest first (children before their groups), returns last
@@ -1398,6 +1475,27 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                     else => if (core.project.params.isMidiCc(addr.param)) |cc| .{ ti, .{ .midi_cc = cc }, 0 } else null,
                 };
             }
+            // native drum rack pads: params of one pad (owner = the pad id)
+            if (core.project.findPad(pp, addr.owner)) |pl| {
+                const t = &pp.tracks.items[pl.track];
+                const pd = t.pads.items[pl.index];
+                if (addr.param >= core.fx.pad_specs.len) return null;
+                const sp = core.fx.pad_specs[addr.param];
+                if (!sp.automatable) return null;
+                var fxi: usize = 0;
+                for (t.devices.items) |o| {
+                    if (o.id == pd.device) break;
+                    if (core.project.fxKind(o.kind) != null) fxi += 1;
+                } else return null;
+                const gt = &gts[pl.track];
+                if (fxi >= gt.fxs.len) return null;
+                const fr = &gt.fxs[fxi];
+                const pi = for (fr.inst.pads, 0..) |cp, i| {
+                    if (cp.index == pd.index) break i;
+                } else return null;
+                @constCast(fr).pad_targets = true;
+                return .{ pl.track, .{ .pad = .{ .idx = @intCast(fxi), .pad = @intCast(pi), .param = @intCast(addr.param), .spec = sp } }, core.fx.toNorm(sp, pd.p[addr.param]) };
+            }
             const loc = pp.findDevice(addr.owner) orelse return null;
             const t = &pp.tracks.items[loc.track];
             const d = &t.devices.items[loc.device];
@@ -1407,7 +1505,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                 .eq => eqi += 1,
                 .shaper => {},
                 .plugin => {},
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => fxi += 1,
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => fxi += 1,
             };
             switch (d.kind) {
                 .eq => {
@@ -1431,7 +1529,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                     return null;
                 },
                 // ---- M5 FX
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width => {
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => {
                     const ss = core.fx.specs(core.project.fxKind(d.kind).?);
                     if (addr.param >= ss.len or !ss[addr.param].automatable) return null;
                     return .{ loc.track, .{ .fx = .{ .idx = @intCast(fxi), .param = @intCast(addr.param), .spec = ss[addr.param] } }, core.fx.toNorm(ss[addr.param], d.fx[addr.param]) };

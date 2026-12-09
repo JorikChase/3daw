@@ -29,6 +29,7 @@ pub const analyzer = @import("analyzer.zig");
 pub const loudness = @import("loudness.zig");
 pub const stereo = @import("stereo.zig");
 pub const analysis = @import("analysis.zig");
+pub const inst = @import("inst.zig"); // native instruments (docs/instruments.md)
 
 pub const Eq = eq.Eq;
 pub const TrackEq = eq.TrackEq;
@@ -45,6 +46,7 @@ test {
     _ = loudness;
     _ = stereo;
     _ = analysis;
+    _ = inst;
     _ = eq;
     _ = gain;
     _ = meter;

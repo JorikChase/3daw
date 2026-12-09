@@ -178,6 +178,9 @@ pub const Request = union(enum) {
     /// Files dropped on the window (or injected). `paths` stay valid until the next frame.
     /// `track` = track under the drop point (null → new track), `at` = timeline position.
     import: struct { paths: []const []const u8, track: ?core.Id, at: core.Tick },
+    /// Native instruments: audio files dropped on a sampler's zone map or a drum pad (each file
+    /// a zone; on a drum rack the files fill `pad`, then the next pads).
+    inst_sample: struct { device: core.Id, pad: ?u8 = null, paths: []const []const u8 },
 
     // ---- M2
     /// ⌘K: run the item (⏎ / click). The app maps it: action → its command, device → add_device,

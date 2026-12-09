@@ -146,6 +146,9 @@ pub fn fxKind(k: DeviceKind) ?fx.Kind {
         .spectrum => .spectrum,
         .loudness => .loudness,
         .width => .width,
+        .sampler => .sampler,
+        .drums => .drums,
+        .specimen => .specimen,
         .eq, .shaper, .plugin => null,
     };
 }
@@ -171,7 +174,16 @@ pub const DeviceKind = enum {
     spectrum,
     loudness,
     width,
+    // ---- Native instruments (docs/instruments.md): params in `fx`, zones/pads on the track
+    sampler,
+    drums,
+    specimen,
 };
+
+/// A native instrument kind (sampler, drums, specimen).
+pub fn isInstrumentKind(k: DeviceKind) bool {
+    return if (fxKind(k)) |f| fx.isInstrument(f) else false;
+}
 
 // ---- Shaper (D17): one curve engine used by timeline lanes and by the rack device (R7 §7.5).
 
@@ -475,6 +487,11 @@ pub const Track = struct {
     show_lanes: bool = false,
     /// Clip gain envelope breakpoints (A54), keyed by clip content key.
     gain_points: std.ArrayList(GainPoint) = .empty,
+    // ---- Native instruments (docs/instruments.md)
+    /// Sample zones of this track's sampler / drum rack devices (`Zone.device`).
+    zones: std.ArrayList(Zone) = .empty,
+    /// Drum pads of this track's drum rack devices (`Pad.device`).
+    pads: std.ArrayList(Pad) = .empty,
     /// Freeze (docs/export.md): plays this rendered audio instead of the clips and devices.
     freeze: render_cmd.Freeze = .{},
     /// Tune graph notes (D82 graph path): per-note edits of this track's Tune devices.
@@ -493,6 +510,8 @@ pub const Track = struct {
         t.warp_markers.deinit(gpa);
         t.playlists.deinit(gpa);
         t.gain_points.deinit(gpa);
+        t.zones.deinit(gpa);
+        t.pads.deinit(gpa);
         t.tune_notes.deinit(gpa);
     }
 
@@ -511,6 +530,8 @@ pub const Track = struct {
         n.warp_markers = .empty;
         n.playlists = .empty;
         n.gain_points = .empty;
+        n.zones = .empty;
+        n.pads = .empty;
         n.tune_notes = .empty;
         errdefer n.deinitLists(gpa);
         n.clips = try t.clips.clone(gpa);
@@ -525,6 +546,8 @@ pub const Track = struct {
         n.warp_markers = try t.warp_markers.clone(gpa);
         n.playlists = try t.playlists.clone(gpa);
         n.gain_points = try t.gain_points.clone(gpa);
+        n.zones = try t.zones.clone(gpa);
+        n.pads = try t.pads.clone(gpa);
         n.tune_notes = try t.tune_notes.clone(gpa);
         return n;
     }
@@ -695,6 +718,14 @@ pub const Command = union(enum) {
     move_gain_point: link_cmd.MoveGainPoint,
     remove_gain_point: link_cmd.RemoveGainPoint,
     clear_gain_points: link_cmd.ClearGainPoints,
+    // ---- Native instruments (inst_cmd)
+    add_zone: inst_cmd.AddZone,
+    edit_zone: inst_cmd.EditZone,
+    remove_zone: inst_cmd.RemoveZone,
+    add_pad: inst_cmd.AddPad,
+    set_pad: inst_cmd.SetPad,
+    set_pad_param: inst_cmd.SetPadParam,
+    remove_pad: inst_cmd.RemovePad,
     // ---- takes + automation polish (auto_takes.zig)
     add_auto_points: auto_takes.cmd.AddAutoPoints,
     edit_auto_points: auto_takes.cmd.EditAutoPoints,
@@ -855,6 +886,7 @@ pub const Project = struct {
         // MIDI CC lanes are valid on any track (the engine only sends them to an instrument), so a
         // track switching kind never orphans a lane differently in core and in collab.
         if (p.trackIndex(addr.owner) != null) return addr.param == params.track_gain or addr.param == params.track_pan or params.isMidiCc(addr.param) != null;
+        if (findPad(p, addr.owner) != null) return addr.param < fx.pad_specs.len; // drum pad params
         if (p.findLane(addr.owner)) |ll| { // D62: only device-hosted modules are param owners
             const l = &p.tracks.items[ll.track].lanes.items[ll.lane];
             return l.host != none and shaperParamExists(&l.shape, addr.param);
@@ -960,6 +992,21 @@ pub const Project = struct {
         }
     }
 
+    /// Native instruments: the zones and pads of `device` (and lanes aimed at the pads).
+    fn removeInstData(p: *Project, t: *Track, device: Id) void {
+        var i: usize = 0;
+        while (i < t.zones.items.len) {
+            if (t.zones.items[i].device == device) _ = t.zones.orderedRemove(i) else i += 1;
+        }
+        i = 0;
+        while (i < t.pads.items.len) {
+            if (t.pads.items[i].device == device) {
+                p.purgeTargets(t.pads.items[i].id);
+                _ = t.pads.orderedRemove(i);
+            } else i += 1;
+        }
+    }
+
     fn removePointsOf(t: *Track, lane: Id) void {
         var i: usize = 0;
         while (i < t.auto_points.items.len) {
@@ -1002,6 +1049,7 @@ pub const Project = struct {
                     if (d.eq_cfg.collide == t.id) d.eq_cfg.collide = none; // EQ v2
                 };
                 for (t.devices.items) |d| p.purgeTargets(d.id);
+                for (t.pads.items) |pd| p.purgeTargets(pd.id); // lanes on other tracks aimed at its drum pads
                 t.deinitLists(gpa);
             },
             .rename_track => |a| (p.findTrack(a.track) orelse return error.NotFound).name = a.name,
@@ -1128,6 +1176,7 @@ pub const Project = struct {
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
                 out.created = d.id;
+                if (a.kind == .drums) try addDefaultPads(p, gpa, t, d.id);
             },
             .add_plugin => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
@@ -1189,6 +1238,7 @@ pub const Project = struct {
                 const t = &p.tracks.items[loc.track];
                 _ = t.devices.orderedRemove(loc.device);
                 p.purgeTargets(a.device);
+                p.removeInstData(t, a.device);
                 // Tune: its graph notes go with it
                 var ti_: usize = 0;
                 while (ti_ < t.tune_notes.items.len) {
@@ -1416,6 +1466,7 @@ pub const Project = struct {
             .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
             .add_auto_points, .edit_auto_points, .remove_auto_points, .set_auto_shape, .add_loop_takes, .flatten_takes => out = try auto_takes.apply(p, gpa, cmd),
             .add_scene, .remove_scene, .set_scene, .duplicate_scene, .add_session_clip, .set_clip_slot, .set_clip_launch, .set_launch_quant, .capture_session => out = try session.apply(p, gpa, cmd),
+            .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad => out = try applyInst(p, gpa, cmd),
             .set_track_freeze, .unfreeze_track, .flatten_track, .apply_bounce => out = try render_cmd.apply(p, gpa, cmd),
             .add_tune_note, .set_tune_note, .remove_tune_note, .split_tune_note, .clear_tune_notes => out = try applyTune(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points => out = try applyLinks(p, gpa, cmd),
@@ -1595,7 +1646,16 @@ pub const midi_cmd = struct {
     pub const SetTrackKind = struct { track: Id, kind: TrackKind };
     pub const SetTrackMpe = struct { track: Id, on: bool };
     /// Puts an instrument plugin at chain index 0 (replacing the current one); empty uid removes it.
-    pub const SetInstrument = struct { track: Id, format: PluginFormat = .clap, uid: Name = .{}, name: Name = .{}, sandbox: bool = false };
+    pub const SetInstrument = struct {
+        track: Id,
+        format: PluginFormat = .clap,
+        uid: Name = .{},
+        name: Name = .{},
+        sandbox: bool = false,
+        /// A native instrument (sampler, drums, specimen) instead of a plug-in (`uid` unused).
+        kind: DeviceKind = .plugin,
+        pub const docs = .{ .kind = "plugin (default) or a native instrument: sampler, drums (16 pads), specimen (Alien Studio synth)." };
+    };
     pub const AddMidiClip = struct { track: Id, start: Tick, length: Tick, name: Name = .{}, color: ?u32 = null };
     pub const MoveMidiClip = struct { clip: Id, track: Id, start: Tick };
     pub const TrimMidiClip = struct { clip: Id, start: Tick, length: Tick, offset: Tick };
@@ -1646,6 +1706,17 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
             if (instrumentIndex(t)) |i| {
                 const old = t.devices.orderedRemove(i);
                 p.purgeTargets(old.id);
+                p.removeInstData(t, old.id);
+            }
+            if (a.kind != .plugin) {
+                if (!isInstrumentKind(a.kind)) return error.BadValue;
+                const d: Device = .{ .id = p.next_id, .kind = a.kind, .instrument = true, .fx = fx.defaults(fxKind(a.kind).?) };
+                try t.devices.insert(gpa, 0, d);
+                t.kind = .midi;
+                p.next_id += 1;
+                out.created = d.id;
+                if (a.kind == .drums) try addDefaultPads(p, gpa, t, d.id);
+                return out;
             }
             if (a.uid.len == 0) return out;
             const d: Device = .{ .id = p.next_id, .kind = .plugin, .instrument = true, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox } };
@@ -2572,6 +2643,20 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
         else => unreachable,
     }
     return out;
+}
+
+test "instruments: removing a track purges lanes aimed at its drum pads (on any track)" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("D"), .kind = .midi } })).created;
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("X") } })).created;
+    _ = (try p.apply(gpa, .{ .set_instrument = .{ .track = t1, .kind = .drums } })).created;
+    const pad = p.tracks.items[0].pads.items[0].id;
+    _ = try p.apply(gpa, .{ .add_auto_lane = .{ .track = t2, .addr = .{ .owner = pad, .param = fx.pad.gain } } });
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[1].auto_lanes.items.len);
+    _ = try p.apply(gpa, .{ .remove_track = .{ .track = t1 } });
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].auto_lanes.items.len);
 }
 
 test "M4: midi clips, notes, instrument, move across tracks, undo" {
@@ -4333,6 +4418,231 @@ test "A54 gain envelope: points by source frame, shared by links, interpolation"
     try testing.expectEqual(@as(usize, 2), p.tracks.items[0].gain_points.items.len);
     _ = try p.apply(gpa, .{ .remove_clip = .{ .clip = a } });
     try testing.expectEqual(@as(usize, 0), p.tracks.items[0].gain_points.items.len);
+}
+
+// ------------------------------------------------------------------ Native instruments
+// Sampler zones and drum pads (docs/instruments.md). A zone maps a key/velocity range of a
+// sampler (or one pad of a drum rack) to a media sample, with loop points and a crossfade; a pad
+// is a drum rack slot with its own note, choke group and chain params (`fx.pad`).
+
+pub const no_pad: u8 = 255;
+pub const max_pads = 128;
+
+pub const Zone = struct {
+    id: Id,
+    device: Id = none,
+    /// Drum rack pad index; `no_pad` = a sampler zone.
+    pad: u8 = no_pad,
+    media: MediaId = 0,
+    /// The key the sample plays at its own pitch.
+    root: u8 = 60,
+    lo_key: u8 = 0,
+    hi_key: u8 = 127,
+    lo_vel: u8 = 1,
+    hi_vel: u8 = 127,
+    /// Round robin: zones covering the same note with rr > 0 take turns (1, 2, 3 …).
+    rr: u8 = 0,
+    gain_db: f32 = 0,
+    /// Fine tune in cents.
+    tune: f32 = 0,
+    /// Sample range in media frames; `end` 0 = to the end of the media.
+    start: u64 = 0,
+    end: u64 = 0,
+    loop: bool = false,
+    loop_start: u64 = 0,
+    loop_end: u64 = 0,
+    /// Loop crossfade length in media frames (equal power).
+    xfade: u32 = 0,
+};
+
+pub const Pad = struct {
+    id: Id,
+    device: Id = none,
+    index: u8 = 0,
+    /// MIDI key that triggers the pad (default C1 + index).
+    note: u8 = 36,
+    name: Name = .{},
+    /// Choke group 1..16; a pad cuts every other sounding pad of the same group. 0 = none.
+    choke: u8 = 0,
+    mute: bool = false,
+    solo: bool = false,
+    /// Real values of the pad chain (`fx.pad`, `fx.pad_specs`).
+    p: [fx.max_pad_params]f32 = fx.padDefaults(),
+};
+
+pub const inst_cmd = struct {
+    pub const AddZone = struct {
+        device: Id,
+        media: MediaId,
+        pad: ?u8 = null,
+        root: u8 = 60,
+        lo_key: u8 = 0,
+        hi_key: u8 = 127,
+        lo_vel: u8 = 1,
+        hi_vel: u8 = 127,
+        rr: u8 = 0,
+        gain_db: f32 = 0,
+        tune: f32 = 0,
+        start: u64 = 0,
+        end: u64 = 0,
+        loop: bool = false,
+        loop_start: u64 = 0,
+        loop_end: u64 = 0,
+        xfade: u32 = 0,
+        pub const docs = .{ .device = "Sampler or drum rack device id.", .media = "Media id of the sample (import it first, or use instrument_sample_add with a path).", .pad = "Drum rack pad index (drums only).", .root = "Key at which the sample plays unpitched.", .rr = "Round-robin position (0 = always plays).", .end = "End frame (0 = media end).", .xfade = "Loop crossfade in media frames." };
+    };
+    pub const EditZone = struct {
+        zone: Id,
+        root: ?u8 = null,
+        lo_key: ?u8 = null,
+        hi_key: ?u8 = null,
+        lo_vel: ?u8 = null,
+        hi_vel: ?u8 = null,
+        rr: ?u8 = null,
+        gain_db: ?f32 = null,
+        tune: ?f32 = null,
+        start: ?u64 = null,
+        end: ?u64 = null,
+        loop: ?bool = null,
+        loop_start: ?u64 = null,
+        loop_end: ?u64 = null,
+        xfade: ?u32 = null,
+        media: ?MediaId = null,
+    };
+    pub const RemoveZone = struct { zone: Id };
+    pub const AddPad = struct {
+        device: Id,
+        note: ?u8 = null,
+        name: Name = .{},
+        pub const docs = .{ .note = "Trigger key (default: the next free key above the last pad)." };
+    };
+    pub const SetPad = struct { pad: Id, note: ?u8 = null, name: ?Name = null, choke: ?u8 = null, mute: ?bool = null, solo: ?bool = null };
+    pub const SetPadParam = struct {
+        pad: Id,
+        param: u32,
+        value: f32,
+        pub const docs = .{ .param = "0 gain dB, 1 pan, 2 tune st, 3 attack ms, 4 decay ms, 5 release ms, 6 filter (0 off, 1 LP, 2 HP, 3 BP), 7 cutoff Hz, 8 resonance, 9 drive, 10 crush bits, 11 send A, 12 send B, 13 start, 14 reverse, 15 vel > amp.", .value = "Real value; clamped to the range." };
+    };
+    pub const RemovePad = struct { pad: Id };
+};
+
+pub fn findZone(p: *const Project, id: Id) ?Project.ItemLoc {
+    for (p.tracks.items, 0..) |t, ti| for (t.zones.items, 0..) |x, i| if (x.id == id) return .{ .track = ti, .index = i };
+    return null;
+}
+pub fn findPad(p: *const Project, id: Id) ?Project.ItemLoc {
+    for (p.tracks.items, 0..) |t, ti| for (t.pads.items, 0..) |x, i| if (x.id == id) return .{ .track = ti, .index = i };
+    return null;
+}
+
+fn addDefaultPads(p: *Project, gpa: std.mem.Allocator, t: *Track, device: Id) !void {
+    try t.pads.ensureUnusedCapacity(gpa, 16);
+    for (0..16) |i| {
+        t.pads.appendAssumeCapacity(.{ .id = p.next_id, .device = device, .index = @intCast(i), .note = @intCast(36 + i) });
+        p.next_id += 1;
+    }
+}
+
+fn validZone(p: *const Project, z: Zone) bool {
+    if (z.lo_key > z.hi_key or z.hi_key > 127 or z.root > 127) return false;
+    if (z.lo_vel > z.hi_vel or z.hi_vel > 127) return false;
+    if (!std.math.isFinite(z.gain_db) or z.gain_db < -96 or z.gain_db > 24) return false;
+    if (!std.math.isFinite(z.tune) or @abs(z.tune) > 1200) return false;
+    const m = for (p.media.items) |m| {
+        if (m.id == z.media) break m;
+    } else return false;
+    const frames = m.frames;
+    if (z.start >= frames or (z.end != 0 and (z.end <= z.start or z.end > frames))) return false;
+    if (z.loop) {
+        const e = if (z.end == 0) frames else z.end;
+        if (z.loop_start < z.start or z.loop_end > e or z.loop_end <= z.loop_start) return false;
+        if (z.xfade > z.loop_end - z.loop_start or z.xfade > z.loop_start) return false;
+    }
+    return true;
+}
+
+fn applyInst(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+    var out: Applied = .{};
+    switch (cmd) {
+        .add_zone => |a| {
+            const loc = p.findDevice(a.device) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            const d = t.devices.items[loc.device];
+            if (d.kind != .sampler and d.kind != .drums) return error.BadValue;
+            const pad: u8 = if (d.kind == .drums) (a.pad orelse return error.BadValue) else no_pad;
+            if (d.kind == .drums) {
+                for (t.pads.items) |x| {
+                    if (x.device == d.id and x.index == pad) break;
+                } else return error.NotFound;
+            }
+            const z: Zone = .{ .id = p.next_id, .device = d.id, .pad = pad, .media = a.media, .root = a.root, .lo_key = a.lo_key, .hi_key = a.hi_key, .lo_vel = a.lo_vel, .hi_vel = a.hi_vel, .rr = a.rr, .gain_db = a.gain_db, .tune = a.tune, .start = a.start, .end = a.end, .loop = a.loop, .loop_start = a.loop_start, .loop_end = a.loop_end, .xfade = a.xfade };
+            if (!validZone(p, z)) return error.BadValue;
+            try t.zones.append(gpa, z);
+            p.next_id += 1;
+            out.created = z.id;
+        },
+        .edit_zone => |a| {
+            const loc = findZone(p, a.zone) orelse return error.NotFound;
+            const z = &p.tracks.items[loc.track].zones.items[loc.index];
+            var n = z.*;
+            inline for (std.meta.fields(inst_cmd.EditZone)) |f| {
+                if (comptime std.mem.eql(u8, f.name, "zone")) continue;
+                if (@field(a, f.name)) |v| @field(n, f.name) = v;
+            }
+            if (!validZone(p, n)) return error.BadValue;
+            z.* = n;
+        },
+        .remove_zone => |a| {
+            const loc = findZone(p, a.zone) orelse return error.NotFound;
+            _ = p.tracks.items[loc.track].zones.orderedRemove(loc.index);
+        },
+        .add_pad => |a| {
+            const loc = p.findDevice(a.device) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            if (t.devices.items[loc.device].kind != .drums) return error.BadValue;
+            var n: usize = 0; // next pad index (indices are never reused: zones point at them)
+            var top: i32 = 35;
+            for (t.pads.items) |x| if (x.device == a.device) {
+                n = @max(n, @as(usize, x.index) + 1);
+                top = @max(top, x.note);
+            };
+            if (n >= max_pads) return error.BadValue;
+            const note = a.note orelse @as(u8, @intCast(@min(127, top + 1)));
+            if (note > 127) return error.BadValue;
+            const pd: Pad = .{ .id = p.next_id, .device = a.device, .index = @intCast(n), .note = note, .name = a.name };
+            try t.pads.append(gpa, pd);
+            p.next_id += 1;
+            out.created = pd.id;
+        },
+        .set_pad => |a| {
+            const loc = findPad(p, a.pad) orelse return error.NotFound;
+            const pd = &p.tracks.items[loc.track].pads.items[loc.index];
+            if (a.note) |v| if (v > 127) return error.BadValue;
+            if (a.choke) |v| if (v > 16) return error.BadValue;
+            if (a.note) |v| pd.note = v;
+            if (a.name) |v| pd.name = v;
+            if (a.choke) |v| pd.choke = v;
+            if (a.mute) |v| pd.mute = v;
+            if (a.solo) |v| pd.solo = v;
+        },
+        .set_pad_param => |a| {
+            const loc = findPad(p, a.pad) orelse return error.NotFound;
+            if (a.param >= fx.pad_specs.len or !std.math.isFinite(a.value)) return error.BadValue;
+            p.tracks.items[loc.track].pads.items[loc.index].p[a.param] = fx.clampReal(fx.pad_specs[a.param], a.value);
+        },
+        .remove_pad => |a| {
+            const loc = findPad(p, a.pad) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            const pd = t.pads.orderedRemove(loc.index);
+            p.purgeTargets(pd.id);
+            var i: usize = 0;
+            while (i < t.zones.items.len) {
+                if (t.zones.items[i].device == pd.device and t.zones.items[i].pad == pd.index) _ = t.zones.orderedRemove(i) else i += 1;
+            }
+        },
+        else => unreachable,
+    }
+    return out;
 }
 
 

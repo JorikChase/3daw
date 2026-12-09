@@ -58,7 +58,15 @@ pub fn grid(p: *const core.Project, id: Id) ?Grid {
     var g = Grid{ .clip = id, .offset = cl.clip.offset };
     g.steps = std.math.clamp(@as(usize, @intCast(@divTrunc(cl.clip.length + step_ticks - 1, step_ticks))), 1, max_steps);
     var used: [128]bool = @splat(false);
-    for (drum_rows) |k| used[k] = true;
+    // a native drum rack on the track: its pads are the rows (pattern-friendly), else GM drums
+    var pads = false;
+    if (drumRack(cl.tr)) |dev| for (cl.tr.pads.items) |pd| if (pd.device == dev) {
+        used[pd.note] = true;
+        pads = true;
+    };
+    if (!pads) for (drum_rows) |k| {
+        used[k] = true;
+    };
     const no = piano.notesOf(p, cl.tr, cl.clip);
     for (no.nt.notes.items) |n| if (n.clip == no.key) {
         used[n.key] = true;
@@ -72,6 +80,19 @@ pub fn grid(p: *const core.Project, id: Id) ?Grid {
         }
     }
     return g;
+}
+
+/// The track's native drum rack instrument, if it has one.
+pub fn drumRack(tr: *const core.Track) ?Id {
+    for (tr.devices.items) |d| if (d.kind == .drums and d.instrument) return d.id;
+    return null;
+}
+
+/// The name of the drum pad on `key` (a named pad of the track's drum rack), else null.
+pub fn padName(tr: *const core.Track, key: u8) ?[]const u8 {
+    const dev = drumRack(tr) orelse return null;
+    for (tr.pads.items) |*pd| if (pd.device == dev and pd.note == key and pd.name.len > 0) return pd.name.slice();
+    return null;
 }
 
 /// The note starting in step `s` on key `key` of clip `id`, if any.
@@ -124,7 +145,8 @@ pub fn drawStepSeq(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r
         if (y + rh > body.y + body.h) break;
         var nb: [8]u8 = undefined;
         e.rect(.{ .x = body.x + 6, .y = y + 1, .w = label_w - 8, .h = rh - 2 }, t.surface_raised, t.radius_sm, body);
-        e.text(.micro, piano.keyName(key, &nb), body.x + 12, y + rh / 2 + 3.5, t.text_secondary, body);
+        const pn = padName(cl.tr, key);
+        e.text(.micro, pn orelse piano.keyName(key, &nb), body.x + 12, y + rh / 2 + 3.5, t.text_secondary, .{ .x = body.x, .y = y, .w = label_w - 4, .h = rh });
         for (0..g.steps) |s| {
             const x = body.x + label_w + @as(f32, @floatFromInt(s)) * sw;
             const cr = Rect{ .x = x + 1, .y = y + 1, .w = sw - 2, .h = rh - 2 };
