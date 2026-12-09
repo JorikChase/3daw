@@ -1,0 +1,194 @@
+//! R22 Liquid Glass components for 3DAW's UI (docs/research/R22-liquid-glass.md): a generic glass
+//! shape, a toggle (switch) and a slider whose knob becomes a glass bubble while held — modelled on
+//! macOS 26's own controls from frame captures. Pure: they append `draw.Instance`s (Kind.glass for
+//! the glass, rects for tracks); the renderer refracts whatever was drawn before the first glass.
+//! Geometry is in points; `scale` converts to the physical px of the draw list.
+const std = @import("std");
+const draw = @import("draw.zig");
+const tk = @import("tokens.zig");
+pub const lut = @import("glass_lut.zig");
+
+/// Critically damped spring (ζ = 1), the motion R22 measured on every control transition:
+/// x'' = −2ω·x' − ω²·(x − target). Closed-form step, stable for any dt.
+pub const Spring = struct {
+    x: f32,
+    v: f32 = 0,
+    omega: f32,
+
+    pub fn init(x: f32, omega: f32) Spring {
+        return .{ .x = x, .omega = omega };
+    }
+    pub fn step(s: *Spring, target: f32, dt: f32) void {
+        const w = s.omega;
+        const y0 = s.x - target;
+        const e = @exp(-w * dt);
+        const c2 = s.v + w * y0;
+        s.x = target + (y0 + c2 * dt) * e;
+        s.v = (c2 - w * (y0 + c2 * dt)) * e;
+    }
+    pub fn settled(s: Spring, target: f32) bool {
+        return @abs(s.x - target) < 1e-3 and @abs(s.v) < 1e-2;
+    }
+};
+
+/// Measured spring rates (rad/s), R22 §Animation: 50 % / 90 % times of the captured transitions.
+pub const rates = struct {
+    pub const press_grow: f32 = 44; // knob 20 → 25 pt: 50 % at 38 ms, 90 % at 88 ms
+    pub const to_glass: f32 = 100; // white → clear glass: ~50 ms
+    pub const release_shrink: f32 = 26; // 25 → 20 pt: 50 % at ~65 ms
+    pub const to_white: f32 = 19; // glass → white: 50 % at ~90 ms
+    pub const toggle_slide: f32 = 19.5; // thumb travel: 90 % in ~200 ms
+    pub const toggle_track: f32 = 30; // track grey → accent: ~120 ms
+};
+
+pub const Shape = struct {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    profile: lut.Profile = .clear,
+    /// 0 = an opaque white knob, 1 = full glass (the controls morph between them)
+    morph: f32 = 1,
+    tint: u32 = 0, // RGBA, alpha = how much
+    shadow: bool = false,
+    clip: [4]f32 = .{ 0, 0, 1e9, 1e9 },
+};
+
+/// One glass shape (Kind.glass). The quad is padded for the shadow.
+pub fn shape(list: *std.ArrayList(draw.Instance), gpa: std.mem.Allocator, s: Shape, scale: f32) !void {
+    const m: f32 = if (s.shadow) 16 else 1;
+    try list.append(gpa, .{
+        .rect = .{ (s.x - m) * scale, (s.y - m) * scale, (s.w + 2 * m) * scale, (s.h + 2 * m) * scale },
+        .uv = .{ s.w / 2 * scale, s.h / 2 * scale, scale, s.morph },
+        .clip = s.clip,
+        .color = s.tint,
+        .kind = @intFromEnum(draw.Kind.glass),
+        .radius = @min(s.radius, @min(s.w, s.h) / 2) * scale,
+        .extra = @floatFromInt(@intFromEnum(s.profile) | (@as(u32, @intFromBool(s.shadow)) << 4)),
+    });
+}
+
+fn rect(list: *std.ArrayList(draw.Instance), gpa: std.mem.Allocator, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32, scale: f32) !void {
+    try list.append(gpa, .{ .rect = .{ x * scale, y * scale, w * scale, h * scale }, .uv = .{ 0, 0, 0, 0 }, .clip = .{ 0, 0, 1e9, 1e9 }, .color = color, .kind = 0, .radius = r * scale });
+}
+
+fn mixRgba(a: u32, b: u32, t: f32) u32 {
+    var o: u32 = 0;
+    for (0..4) |k| {
+        const sh: u5 = @intCast(k * 8);
+        const ca: f32 = @floatFromInt((a >> sh) & 255);
+        const cb: f32 = @floatFromInt((b >> sh) & 255);
+        o |= @as(u32, @intFromFloat(@round(ca + (cb - ca) * std.math.clamp(t, 0, 1)))) << sh;
+    }
+    return o;
+}
+
+/// macOS 26 switch: a white knob on a grey track; pressed, the knob grows and turns to glass,
+/// slides, the track fades to the accent, and the knob turns white again (R22 §Toggle).
+pub const Toggle = struct {
+    on: bool = false,
+    pressed: bool = false,
+    pos: Spring = Spring.init(0, rates.toggle_slide),
+    track: Spring = Spring.init(0, rates.toggle_track),
+    grow: Spring = Spring.init(0, rates.press_grow),
+    glass: Spring = Spring.init(0, rates.to_glass),
+
+    pub const w: f32 = 64;
+    pub const h: f32 = 28;
+    pub const knob_w: f32 = 38;
+    pub const knob_h: f32 = 24;
+
+    pub fn press(t: *Toggle) void {
+        t.pressed = true;
+    }
+    /// Release flips the switch (a click); the knob keeps its glass until it has slid.
+    pub fn release(t: *Toggle) void {
+        t.pressed = false;
+        t.on = !t.on;
+    }
+    pub fn update(t: *Toggle, dt: f32) void {
+        const target: f32 = if (t.on) 1 else 0;
+        t.pos.step(target, dt);
+        t.track.step(target, dt);
+        const moving = @abs(t.pos.x - target) > 0.04;
+        t.grow.omega = if (t.pressed or moving) rates.press_grow else rates.release_shrink;
+        t.grow.step(if (t.pressed or moving) 1 else 0, dt);
+        t.glass.omega = if (t.pressed or moving) rates.to_glass else rates.to_white;
+        t.glass.step(if (t.pressed or moving) 1 else 0, dt);
+    }
+    pub fn emit(t: *const Toggle, list: *std.ArrayList(draw.Instance), gpa: std.mem.Allocator, x: f32, y: f32, accent: u32, scale: f32) !void {
+        const off_track = tk.rgba(0xe3, 0xe3, 0xe3, 255);
+        try rect(list, gpa, x, y, w, h, h / 2, mixRgba(off_track, accent, t.track.x), scale);
+        const g = 1 + 0.2 * t.grow.x; // the knob grows ~20 % while held / moving
+        const kw = knob_w * g;
+        const kh = knob_h * g;
+        const travel = w - knob_w - 4;
+        const cx = x + 2 + knob_w / 2 + travel * t.pos.x;
+        try shape(list, gpa, .{ .x = cx - kw / 2, .y = y + h / 2 - kh / 2, .w = kw, .h = kh, .radius = kh / 2, .profile = .knob, .morph = t.glass.x, .shadow = true }, scale);
+    }
+};
+
+/// macOS 26 slider: track, accent fill, a white knob that becomes a glass bubble while held
+/// (the magnifier "eye"), 24×20 pt at rest, ×1.25 when pressed (R22 §Slider).
+pub const Slider = struct {
+    value: f32 = 0.5,
+    pressed: bool = false,
+    grow: Spring = Spring.init(0, rates.press_grow),
+    glass: Spring = Spring.init(0, rates.to_glass),
+
+    pub const track_h: f32 = 4;
+    pub const knob_w: f32 = 24;
+    pub const knob_h: f32 = 20;
+
+    pub fn update(s: *Slider, dt: f32) void {
+        s.grow.omega = if (s.pressed) rates.press_grow else rates.release_shrink;
+        s.grow.step(if (s.pressed) 1 else 0, dt);
+        s.glass.omega = if (s.pressed) rates.to_glass else rates.to_white;
+        s.glass.step(if (s.pressed) 1 else 0, dt);
+    }
+    /// The knob's centre x for a track at x…x+w (points).
+    pub fn knobX(s: *const Slider, x: f32, w: f32) f32 {
+        return x + knob_w / 2 + (w - knob_w) * std.math.clamp(s.value, 0, 1);
+    }
+    pub fn emit(s: *const Slider, list: *std.ArrayList(draw.Instance), gpa: std.mem.Allocator, x: f32, y: f32, w: f32, accent: u32, scale: f32) !void {
+        const cy = y;
+        const kx = s.knobX(x, w);
+        try rect(list, gpa, x, cy - track_h / 2, w, track_h, track_h / 2, tk.rgba(0xe3, 0xe3, 0xe3, 255), scale);
+        try rect(list, gpa, x, cy - track_h / 2, kx - x, track_h, track_h / 2, accent, scale);
+        const g = 1 + 0.25 * s.grow.x;
+        const kw = knob_w * g;
+        const kh = knob_h * g;
+        try shape(list, gpa, .{ .x = kx - kw / 2, .y = cy - kh / 2, .w = kw, .h = kh, .radius = kh / 2, .profile = .bubble, .morph = s.glass.x, .shadow = true }, scale);
+    }
+};
+
+test "spring: critically damped, measured press timing" {
+    var s = Spring.init(0, rates.press_grow);
+    var t: f32 = 0;
+    var t50: f32 = 0;
+    var t90: f32 = 0;
+    while (t < 0.3) : (t += 0.001) {
+        s.step(1, 0.001);
+        if (t50 == 0 and s.x >= 0.5) t50 = t;
+        if (t90 == 0 and s.x >= 0.9) t90 = t;
+        try std.testing.expect(s.x <= 1.0001); // no overshoot
+    }
+    // R22: 50 % at 38 ms, 90 % at 88 ms
+    try std.testing.expect(@abs(t50 - 0.038) < 0.004);
+    try std.testing.expect(@abs(t90 - 0.088) < 0.006);
+}
+
+test "toggle: a click slides the knob and returns it to white" {
+    var tg: Toggle = .{};
+    tg.press();
+    for (0..5) |_| tg.update(1.0 / 120.0);
+    try std.testing.expect(tg.glass.x > 0.5); // pressed: glass
+    tg.release();
+    for (0..120) |_| tg.update(1.0 / 120.0);
+    try std.testing.expect(tg.on and tg.pos.x > 0.99 and tg.glass.x < 0.05);
+    var list: std.ArrayList(draw.Instance) = .empty;
+    defer list.deinit(std.testing.allocator);
+    try tg.emit(&list, std.testing.allocator, 10, 10, tk.rgba(0, 122, 255, 255), 2);
+    try std.testing.expectEqual(draw.Kind.glass, draw.kindOf(list.items[1].kind));
+}

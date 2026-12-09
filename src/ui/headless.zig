@@ -26,6 +26,7 @@ test {
     _ = skin;
     _ = die;
     _ = @import("view_test.zig");
+    _ = @import("glass.zig"); // R22 Liquid Glass components + LUT
     _ = @import("theme_test.zig");
     _ = @import("console_fx.zig");
     _ = @import("area_tree.zig");
