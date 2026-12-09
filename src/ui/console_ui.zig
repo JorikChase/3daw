@@ -102,8 +102,8 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
         e.text(.xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr);
     }
     // CPU as an LED row, master as a stereo LED meter
-    e.text(.micro, "CPU", R.cpu.x, R.cpu.y + 9, t.text_dim, full);
-    prim.ledBar(e, .{ .x = R.cpu.x, .y = R.cpu.y + 12, .w = R.cpu.w - 4, .h = 8 }, std.math.clamp(s.cpu, 0, 1), if (s.cpu > 0.8) t.state_warn else t.state_play, .{ .cell = 2, .gap = 1, .off = tk.withAlpha(t.text_dim, 40), .vertical = false }, full, null);
+    if (R.cpu.w > 0) e.text(.micro, "CPU", R.cpu.x, R.cpu.y + 9, t.text_dim, full);
+    if (R.cpu.w > 0) prim.ledBar(e, .{ .x = R.cpu.x, .y = R.cpu.y + 12, .w = R.cpu.w - 4, .h = 8 }, std.math.clamp(s.cpu, 0, 1), if (s.cpu > 0.8) t.state_warn else t.state_play, .{ .cell = 2, .gap = 1, .off = tk.withAlpha(t.text_dim, 40), .vertical = false }, full, null);
     vw.View.meterPub(e, t, R.meter, s.master, full);
     v.node(.master_meter, R.meter, full);
     @import("presence_ui.zig").emitTransport(v, e, L);

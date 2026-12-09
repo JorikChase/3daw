@@ -214,7 +214,7 @@ pub fn drawStepSeq(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r
     const title: []const u8 = if (id) |c| blk: {
         const cl = piano.clipOf(p, c) orelse break :blk "";
         break :blk std.fmt.bufPrint(&tb, "{s} · {s}{s}", .{ cl.clip.name.slice(), cl.tr.name.slice(), if (cl.clip.link != M.none) " · linked" else "" }) catch "";
-    } else "select a MIDI clip (any clip works, A53)";
+    } else "select a MIDI clip";
     const body = eds.headerPub(v, e, i, r, title);
     eds.bodyBgPub(v, e, i, body);
     // D93: glass looks (Alien Studio) show what is behind a floating area; the cells and chips
@@ -300,7 +300,7 @@ pub fn drawStepSeq(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r
         e.text(.micro, "Pattern library", lr.x + 8, lr.y + 14, t.text_secondary, lr);
         const lib = library();
         if (lib.len == 0) {
-            e.text(.micro, "Genre patterns (D94) appear here", lr.x + 8, lr.y + 32, t.text_dim, lr);
+            e.text(.micro, "Genre patterns appear here", lr.x + 8, lr.y + 32, t.text_dim, lr);
         } else for (lib, 0..) |pr, k| {
             const ir = Rect{ .x = lr.x + 4, .y = lr.y + 22 + @as(f32, @floatFromInt(k)) * (min_hit + 2), .w = lr.w - 8, .h = min_hit };
             if (ir.y + ir.h > lr.y + lr.h) break;

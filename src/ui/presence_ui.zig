@@ -139,16 +139,16 @@ pub fn emitCursors(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project
 
 /// D103: the one collaboration button (where Share and Join sat).
 pub fn collabRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - 392, .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 194 else 392), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
 }
 /// Left edge of the top bar's right-hand controls (views stop their labels before it).
 pub const shareRect = collabRect;
 /// D106: the Settings dropdown button, right of Collab.
 pub fn settingsRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - 330, .y = L.top.y + @round((L.top.h - 24) / 2), .w = 30, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 132 else 330), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 30, .h = 24 };
 }
 pub fn avatarRect(L: Layout, k: usize) Rect {
-    return .{ .x = L.top.x + L.top.w - 416 - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 218 else 416) - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
 }
 
 pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
@@ -203,26 +203,92 @@ fn gear(e: *draw.Emitter, cx: f32, cy: f32, c: tk.Rgba, hole: tk.Rgba, clip: Rec
     e.rect(.{ .x = cx - 2, .y = cy - 2, .w = 4, .h = 4 }, hole, 2, clip);
 }
 
-/// D96 dwell tooltip: the name of an icon-only control appears when the pointer rests on it
-/// (about 0.4 s of frames). Collab and Settings for now; other controls can join `dwellText`.
-pub fn emitDwell(v: *View, e: *draw.Emitter, L: Layout) void {
-    const tgt = v.hitTest(v.pointer[0], v.pointer[1]);
+/// D96 dwell tooltip: a control's name appears when the pointer rests on it (or keyboard focus
+/// sits on it) for about 0.4 s of frames, and goes when the pointer moves. The text is the
+/// control's own tree name (what MCP and screen readers get), looked up once per dwell, so every
+/// control has one without a table; `dwellText` overrides it where a longer hint helps. MCP
+/// reads the shown tip as the node "tooltip".
+pub fn emitDwell(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+    const kb = v.focus_visible and v.focus != .none;
+    const tgt = if (kb) v.focus else v.hitTest(v.pointer[0], v.pointer[1]);
     const d = &v.dwell;
-    if (std.meta.eql(tgt, d.target) and d.x == v.pointer[0] and d.y == v.pointer[1]) d.frames +|= 1 else d.* = .{ .target = tgt, .x = v.pointer[0], .y = v.pointer[1] };
-    if (d.frames < 24 or v.dialog != .none or v.ctx.open) return;
-    const text = dwellText(v, tgt) orelse return;
+    const still = std.meta.eql(tgt, d.target) and (kb or (d.x == v.pointer[0] and d.y == v.pointer[1]));
+    if (still) d.frames +|= 1 else d.* = .{ .target = tgt, .x = v.pointer[0], .y = v.pointer[1], .keyboard = kb };
+    d.rect = .{};
+    if (d.frames < dwell_frames or v.dialog != .none or v.ctx.open or tgt == .none) return;
+    if (d.frames == dwell_frames) {
+        d.len = 0;
+        if (dwellText(v, tgt)) |text| {
+            const n = @min(text.len, d.text.len);
+            @memcpy(d.text[0..n], text[0..n]);
+            d.len = n;
+        } else if (treeName(v, p, tgt, &d.text)) |text| d.len = text.len;
+    }
+    if (d.len == 0) return;
+    const text = d.text[0..d.len];
     const t = &v.tok;
     const full = Rect{ .w = L.w, .h = L.h };
-    const w = e.measure(.xs_medium, text) + 16;
-    const r = Rect{ .x = @min(v.pointer[0] + 4, L.w - w - 4), .y = v.pointer[1] + 18, .w = w, .h = 20 };
+    const w = @min(e.measure(.xs_medium, text) + 16, L.w - 8);
+    // under the pointer, or under the focused control; kept inside the window
+    var ax = v.pointer[0] + 4;
+    var ay = v.pointer[1] + 18;
+    if (kb) if (v.findNode(tgt)) |n| {
+        ax = n.rect.x;
+        ay = n.rect.y + n.rect.h + 4;
+    };
+    const r = Rect{ .x = std.math.clamp(ax, 4, @max(4, L.w - w - 4)), .y = if (ay + 24 > L.h) @max(0, ay - 44) else ay, .w = w, .h = 20 };
+    d.rect = r;
     e.rect(r, t.surface_raised, 3, full);
-    e.text(.xs_medium, text, r.x + 8, r.y + 14, t.text_primary, full);
+    vw.textFit(e, .xs_medium, text, r.x + 8, r.y + 14, t.text_primary, w - 16, full);
+}
+
+/// Frames a pointer (or focus) rests before the tip shows: about 0.4 s at 60 Hz.
+pub const dwell_frames: u32 = 24;
+
+/// The control's name from the MCP tree ("name" of its node), or null when it has none.
+fn treeName(v: *const View, p: *const core.Project, tgt: vw.Target, out: *[96]u8) ?[]const u8 {
+    var ib: [128]u8 = undefined;
+    const id = @import("states_ui.zig").treeId(v, tgt, &ib);
+    if (id.len == 0) return null;
+    var aw: std.Io.Writer.Allocating = .init(v.gpa);
+    defer aw.deinit();
+    v.writeTree(&aw.writer, p, .{ .root = id }) catch return null;
+    const json = aw.written();
+    var kb: [160]u8 = undefined;
+    const key = std.fmt.bufPrint(&kb, "\"id\":\"{s}\"", .{id}) catch return null;
+    const at_id = std.mem.indexOf(u8, json, key) orelse return null;
+    const obj_end = std.mem.indexOfScalarPos(u8, json, at_id, '}') orelse json.len;
+    // controls only: content (clips, notes) and containers show their own names or need none
+    const rk = "\"role\":\"";
+    if (std.mem.indexOfPos(u8, json[0..obj_end], at_id, rk)) |at_role| {
+        const rs = at_role + rk.len;
+        const re = std.mem.indexOfScalarPos(u8, json, rs, '"') orelse rs;
+        const role = json[rs..re];
+        for ([_][]const u8{ "clip", "midi_clip", "note", "grid", "lane", "track", "track_header", "area", "panel", "region", "window", "group", "list", "editor", "scroll_area", "ruler", "toolbar" }) |skip|
+            if (std.mem.eql(u8, role, skip)) return null;
+    }
+    const nk = "\"name\":\"";
+    const at_name = std.mem.indexOfPos(u8, json[0..obj_end], at_id, nk) orelse return null;
+    var i = at_name + nk.len;
+    var n: usize = 0;
+    while (i < json.len and json[i] != '"' and n < out.len) : (i += 1) {
+        if (json[i] == '\\' and i + 1 < json.len) i += 1;
+        out[n] = json[i];
+        n += 1;
+    }
+    return if (n == 0) null else out[0..n];
 }
 
 pub fn dwellText(v: *const View, tgt: vw.Target) ?[]const u8 {
     return switch (tgt) {
         .collab_button => if (v.presence.sharing) "Collaborating: code, chat, leave" else "Collaborate: share this project or join one",
         .settings_button => "Settings",
+        // area editor chips: the hints that used to sit in the header (D96)
+        .area_chip => |i| if (i < @import("areas_view.zig").tree(v).n_nodes) switch (@import("areas_view.zig").tree(v).nodes[i].editor) {
+            .browser => "Browser: ⌘K searches the same sources. Click to change this area",
+            .organism => "Organism: grow a sound. Click to change this area",
+            else => "Change this area: editor, split, float",
+        } else null,
         else => null,
     };
 }

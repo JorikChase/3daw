@@ -241,8 +241,13 @@ pub fn fitFloats(v: *View) void {
             bw = bf.rect[2];
             bh = bf.rect[3];
         };
-        f.rect.w = @min(f.rect.w, @max(200, @round(bw * sx)));
-        f.rect.h = @min(f.rect.h, @max(120, @round(bh * sy)));
+        // the wanted size: set once, and again whenever the rect is not what the last fit left
+        // (the user resized or the preset set it); fitting never loses it (D96: before, a
+        // float shrunk for a small window stayed small after the window grew back)
+        if (f.want[0] == 0 or f.rect.w != f.fitted[0] or f.rect.h != f.fitted[1]) f.want = .{ f.rect.w, f.rect.h };
+        f.rect.w = @min(f.want[0], @max(200, @round(bw * sx)));
+        f.rect.h = @min(f.want[1], @max(120, @round(bh * sy)));
+        f.fitted = .{ f.rect.w, f.rect.h };
         f.rect.x = std.math.clamp(f.rect.x, 0, @max(0, v.w - f.rect.w));
         f.rect.y = std.math.clamp(f.rect.y, 0, @max(0, v.h - f.rect.h));
     }

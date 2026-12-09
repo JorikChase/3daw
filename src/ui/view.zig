@@ -412,6 +412,11 @@ pub fn statusRect(L: Layout) Rect {
 /// D77 look toggle width (the status line gives up the same width).
 pub const theme_toggle_w: f32 = 62;
 
+/// D96: the top bar's right-hand cluster is compact below this width.
+pub fn compactTop(L: Layout) bool {
+    return L.top.w < 920;
+}
+
 pub fn transportRects(L: Layout) TransportRects {
     // centred in the control bar (40 pt by default, 30 in the Live-style preset)
     const y = L.top.y + @round((L.top.h - 24) / 2);
@@ -425,8 +430,10 @@ pub fn transportRects(L: Layout) TransportRects {
         .position = .{ .x = x + 248, .y = y, .w = 104, .h = 24 },
         .tempo = .{ .x = x + 360, .y = y, .w = 96, .h = 24 },
         .auto = .{ .x = x + 464, .y = y, .w = 46, .h = 24 },
-        .meter = .{ .x = r - 196, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 180, .h = 14 },
-        .cpu = .{ .x = r - 260, .y = y, .w = 56, .h = 24 },
+        // D96: below 920 pt the right cluster compacts (meter 80 pt, no CPU readout) so Collab
+        // and Settings stop running into Auto / tempo (they overlapped at 800 pt)
+        .meter = if (compactTop(L)) .{ .x = r - 96, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 80, .h = 14 } else .{ .x = r - 196, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 180, .h = 14 },
+        .cpu = if (compactTop(L)) .{ .x = r - 96, .y = y, .w = 0, .h = 0 } else .{ .x = r - 260, .y = y, .w = 56, .h = 24 },
         // D77: Classic ⇄ Console look toggle (top bar)
         .theme = .{ .x = (if (L.tabs_x > 0) L.tabs_x else r - 434) - theme_toggle_w - 6, .y = y, .w = theme_toggle_w, .h = 24 },
     };
@@ -699,7 +706,17 @@ pub const View = struct {
     /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
     arr: arrsel.State = .{},
     /// D96 dwell tooltip: the control under a still pointer and for how many frames.
-    dwell: struct { target: Target = .none, frames: u32 = 0, x: f32 = -1, y: f32 = -1 } = .{},
+    dwell: struct {
+        target: Target = .none,
+        frames: u32 = 0,
+        x: f32 = -1,
+        y: f32 = -1,
+        /// The shown tip (MCP lists it as node "tooltip"): its text, looked up once, and rect.
+        text: [96]u8 = undefined,
+        len: usize = 0,
+        rect: Rect = .{},
+        keyboard: bool = false,
+    } = .{},
     sel_band: ?u8 = null,
     sel_device: ?Id = null,
     /// Native drum rack: the selected pad (its chain shows beside the pads) and the pad note
@@ -913,10 +930,11 @@ pub const View = struct {
 
     pub fn resize(v: *View, w: f32, h: f32, scale: f32) void {
         const shrank = h < v.h;
+        const changed = w != v.w or h != v.h;
         v.w = w;
         v.h = h;
         v.scale = scale;
-        if (shrank) v.fitSizes();
+        if (shrank) v.fitSizes() else if (changed) av.fitFloats(v); // D96: floats grow back too
     }
 
     /// Bottom-area heights that came from elsewhere (a workspace restored from workspaces.zon,
@@ -1996,7 +2014,7 @@ pub const View = struct {
         palette.emit(v, &e, L);
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
-        presence.emitDwell(v, &e, L); // D96 dwell tooltips (Collab, Settings)
+        presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
@@ -2119,7 +2137,7 @@ pub const View = struct {
             // stays in the tree (transport.status value)
             textFit(e, .xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr.w - 12, mr);
         }
-        if (s.cpu > 0) {
+        if (s.cpu > 0 and R.cpu.w > 0) {
             const cpu = std.fmt.bufPrint(&buf, "CPU {d:.0}%", .{s.cpu * 100}) catch "";
             e.text(.micro, cpu, R.cpu.x, R.cpu.y + 15, if (s.cpu > 0.8) t.state_warn else t.text_dim, full);
         }
@@ -2637,6 +2655,8 @@ pub const View = struct {
         try areas.writeTree(v, w, &first, filter, L, p);
         try v.writeKitTree(w, &first, filter);
         try presence.writeTree(v, w, &first, filter, L, p);
+        // D96: the dwell tooltip while it shows
+        if (v.dwell.rect.w > 0 and v.dwell.len > 0) try put(w, &first, filter, .{ .id = "tooltip", .parent = "app", .role = "tooltip", .name = v.dwell.text[0..v.dwell.len], .rect = v.dwell.rect, .visible = true, .extra = if (v.dwell.keyboard) ",\"keyboard\":true" else "" });
         try w.writeAll("]}\n");
     }
 };
