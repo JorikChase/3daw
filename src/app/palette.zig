@@ -664,7 +664,12 @@ pub const Palette = struct {
         }.f;
         if (is(tag, "action")) {
             if (key >= theme_key) return p.runTheme(key - theme_key);
-            try p.runAction(@enumFromInt(@as(u32, @intCast(key))), track);
+            const act: Action = @enumFromInt(@as(u32, @intCast(key)));
+            p.runAction(act, track) catch |e| switch (e) {
+                // an action that takes a path, run without one: say so instead of closing silently
+                error.NoPath => return app.say("{s} needs a path: type it after the name ({s})", .{ act.title(), act.hint() }),
+                else => return e,
+            };
         } else if (is(tag, "device")) {
             const t = track orelse return app.say("Select a track first", .{});
             if (key >= curve_preset_key) return p.applyCurvePreset(t, @intCast(key - curve_preset_key));
