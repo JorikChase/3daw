@@ -124,6 +124,9 @@ D89 Panel right-click menus (D81) default to the radial style; the list stays as
 D90 The repo goes public now with the D61 visuals as they are (D61 revisited and kept).   — Jorik, 2026-12-08, "kirchoff eq is completely the same and its even paid and nobody is doing anything"
 D91 Linux (and later Windows) render through wgpu-native v29.0.1.1 (same webgpu.h API, MIT/Apache-2.0), fetched pinned and checksummed by src/ui/fetch-deps-ports.sh; macOS keeps Dawn.   — Jorik, 2026-12-08, "Go with option B, wgpu-native"
 D92 Tune Mix quality may use 210 ms of compensated latency (refines D84's 65–180 ms) for the best detection.   — Jorik, 2026-12-09, "Accept 210 ms"
+D93 Piano roll and drum machine are redesigned for accessibility and every window size: notes and pads are button-like, colourful, slightly rounded, "haptic" and satisfying (press/hover/landing feedback); fast workflows for placing and modifying single notes and patterns are researched and built.   — Jorik, 2026-12-09, "we want the notes to be button like and gamified somehow"
+D94 A genre pattern library (drum + rhythm patterns) ships as ZON presets, openable from a togglable preset list that stays out of the way, and patterns can be imported/exported as .zon files.   — Jorik, 2026-12-09
+D95 A couple of new theme experiments (colourful, rounded) are explored alongside the existing looks; the best may become a better theme.   — Jorik, 2026-12-09, "create a couple of experiments in our themes and or some better theme"
 
 ## Assumed (default, say if not)
 
