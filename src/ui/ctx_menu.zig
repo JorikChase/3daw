@@ -47,6 +47,8 @@ pub const Panel = enum {
     area,
     /// D106: the top bar's Settings dropdown (app-wide toggles; always a list).
     settings,
+    /// Live workflow: right-click on an arrangement clip (State.clip).
+    clip,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -65,6 +67,7 @@ pub const Panel = enum {
             .groove_pool => "Groove pool",
             .area => "Area",
             .settings => "Settings",
+            .clip => "Clip",
         };
     }
 };
@@ -106,6 +109,15 @@ pub const Act = union(enum) {
     /// D106 Settings: metronome on/off and level (dB).
     metronome: bool,
     metronome_db: i8,
+    // clip menu (State.clip / State.at)
+    clip_rename,
+    clip_color: u8,
+    clip_duplicate,
+    clip_split,
+    clip_reverse,
+    clip_consolidate,
+    clip_warp: bool,
+    clip_delete,
     density: u8,
     show_area: u16,
     show_ghosts,
@@ -143,6 +155,9 @@ pub const State = struct {
     style: Style = .radial,
     /// D89/D106: the user's right-click menu style (saved with the workspace prefs).
     pref: Style = .radial,
+    /// The clip a clip menu was opened on, and the timeline tick under the pointer.
+    clip: core.Id = 0,
+    at: core.Tick = 0,
     panel: Panel = .area,
     /// D93: opened on a note — the quick note actions are the top level.
     on_notes: bool = false,
@@ -274,6 +289,7 @@ fn build(v: *View) void {
     const s = &v.ctx;
     const top = nil;
     if (s.panel == .settings) return buildSettings(v);
+    if (s.panel == .clip) return buildClip(v);
     // a few actions for this panel
     switch (s.panel) {
         .arrangement => {
@@ -429,6 +445,35 @@ pub fn back(v: *View) void {
     s.hot = nil;
 }
 
+fn clipAct(v: *View, p: *const core.Project, a: Act) void {
+    const s = &v.ctx;
+    const id = s.clip;
+    const any = core.project.findAnyClip(p, id) orelse return;
+    const ti, const c0, const c1 = switch (any) {
+        .audio => |l| .{ l.track, p.tracks.items[l.track].clips.items[l.clip].start, p.tracks.items[l.track].clips.items[l.clip].start + p.tracks.items[l.track].clips.items[l.clip].length },
+        .midi => |l| .{ l.track, p.tracks.items[l.track].midi_clips.items[l.index].start, p.tracks.items[l.track].midi_clips.items[l.index].start + p.tracks.items[l.track].midi_clips.items[l.index].length },
+    };
+    const tid = p.tracks.items[ti].id;
+    const arrsel = vw.arrsel;
+    arrsel.selectClip(v, p, id); // the clip menu acts on (and selects) that clip
+    const tracks = v.batch.allocator().dupe(core.Id, &.{tid}) catch return;
+    const clips = v.batch.allocator().dupe(core.Id, &.{id}) catch return;
+    switch (a) {
+        .clip_rename => _ = arrsel.run(v, "arr.rename"),
+        .clip_color => |k| v.edit(.{ .set_clip_color = .{ .clip = id, .color = colourRgb(v, k) } }, 0),
+        .clip_duplicate => v.req(.{ .arrange = .{ .op = .duplicate, .clips = clips } }),
+        .clip_split => v.req(.{ .arrange = .{ .op = .split, .tracks = tracks, .range = .{ .start = s.at, .end = s.at } } }),
+        .clip_reverse => _ = arrsel.reverse(v, p, clips),
+        .clip_consolidate => v.req(.{ .arrange = .{ .op = .consolidate, .tracks = tracks, .range = .{ .start = c0, .end = c1 } } }),
+        .clip_warp => |on| if (any == .audio) {
+            const c = p.tracks.items[any.audio.track].clips.items[any.audio.clip];
+            v.edit(.{ .set_clip_warp = .{ .clip = id, .on = on, .mode = c.warp.mode } }, 0);
+        },
+        .clip_delete => v.req(.{ .arrange = .{ .op = .clear, .clips = clips } }),
+        else => {},
+    }
+}
+
 fn run(v: *View, a: Act) void {
     const p = v.project orelse return;
     const s = &v.ctx;
@@ -455,6 +500,7 @@ fn run(v: *View, a: Act) void {
         .browser_fold => |on| v.ws.browser.open = @splat(on),
         .look => |k| v.req(.{ .set_look = .{ .id = looks[k].id } }),
         .menu_style => |st| setStyle(v, st),
+        .clip_rename, .clip_color, .clip_duplicate, .clip_split, .clip_reverse, .clip_consolidate, .clip_warp, .clip_delete => clipAct(v, p, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
         .density => |k| {
@@ -490,6 +536,48 @@ fn run(v: *View, a: Act) void {
             av.say(v, "Saved workspace {s}", .{id});
         },
     }
+}
+
+/// Names of the 16 clip colours (design/tokens.json clipColors order).
+pub const colour_names = [16][]const u8{ "Red", "Orange", "Yellow", "Lime", "Green", "Mint", "Cyan", "Blue", "Indigo", "Violet", "Magenta", "Pink", "Sand", "Grey", "Silver", "Slate" };
+
+pub fn colourRgb(v: *const View, k: usize) u32 {
+    const c = v.tok.clip_colors[k % 16];
+    return (c & 0xff) << 16 | (c & 0xff00) | ((c >> 16) & 0xff);
+}
+
+/// Live workflow: right-click on a clip (radial by default, D89; a list via Settings).
+fn buildClip(v: *View) void {
+    const s = &v.ctx;
+    const p = v.project orelse return;
+    const any = core.project.findAnyClip(p, s.clip) orelse return;
+    _ = add(s, nil, "Rename  ⌘R", .clip_rename, null);
+    const col = add(s, nil, "Colour", .sub, null);
+    const cur: u32 = switch (any) {
+        .audio => |l| p.tracks.items[l.track].clips.items[l.clip].color,
+        .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].color,
+    };
+    for (colour_names, 0..) |nm, k| _ = add(s, col, nm, .{ .clip_color = @intCast(k) }, colourRgb(v, k) == cur);
+    _ = add(s, nil, "Duplicate  ⌘D", .clip_duplicate, null);
+    _ = add(s, nil, "Split here  ⌘E", .clip_split, null);
+    switch (any) {
+        .audio => |l| {
+            const c = p.tracks.items[l.track].clips.items[l.clip];
+            _ = add(s, nil, "Reverse  R", .clip_reverse, null);
+            _ = add(s, nil, "Warp", .{ .clip_warp = !c.warp.on }, c.warp.on);
+        },
+        .midi => _ = add(s, nil, "Consolidate  ⌘J", .clip_consolidate, null),
+    }
+    _ = add(s, nil, "Delete  ⌫", .clip_delete, null);
+}
+
+/// Open the clip menu for a right-click on clip `id` at (x, y).
+pub fn openClip(v: *View, id: core.Id, x: f32, y: f32) void {
+    open(v, .clip, at.nil, x, y);
+    v.ctx.clip = id;
+    v.ctx.at = @max(0, v.snap(v.xToTick(v.layout(), x), .{}));
+    v.ctx.n = 0;
+    buildClip(v);
 }
 
 /// D106 Settings dropdown: app-wide toggles, one sub-level per setting (add new settings here).

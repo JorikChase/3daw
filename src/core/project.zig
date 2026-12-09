@@ -581,6 +581,12 @@ pub const Command = union(enum) {
     trim_clip: struct { clip: Id, start: Tick, length: Tick, offset: u64 },
     set_clip_gain: struct { clip: Id, db: f32 },
     rename_clip: struct { clip: Id, name: Name },
+    /// Live workflow (clip context menu): an audio or MIDI clip's colour (0xRRGGBB).
+    set_clip_color: struct {
+        clip: Id,
+        color: u32,
+        pub const docs = .{ .clip = "Audio or MIDI clip id.", .color = "0xRRGGBB." };
+    },
     remove_clip: struct { clip: Id },
     set_clip_fades: struct { clip: Id, fade_in: Tick, fade_out: Tick, shape: FadeShape = .equal_power },
 
@@ -1141,6 +1147,13 @@ pub const Project = struct {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
                 p.tracks.items[loc.track].clips.items[loc.clip].gain_db = a.db;
                 pushShared(p, &p.tracks.items[loc.track].clips.items[loc.clip]);
+            },
+            .set_clip_color => |a| {
+                if (a.color > 0xffffff) return error.BadValue;
+                switch (findAnyClip(p, a.clip) orelse return error.NotFound) {
+                    .audio => |l| p.tracks.items[l.track].clips.items[l.clip].color = a.color,
+                    .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].color = a.color,
+                }
             },
             .rename_clip => |a| {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;

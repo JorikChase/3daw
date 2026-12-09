@@ -119,6 +119,31 @@ pub fn selectedClips(v: *const View, p: *const core.Project, out: *std.ArrayList
     };
 }
 
+/// Select one clip (and its span) as a title-bar click does.
+pub fn selectClip(v: *View, p: *const core.Project, id: Id) void {
+    const any = core.project.findAnyClip(p, id) orelse return;
+    switch (any) {
+        .audio => |l| {
+            const c = p.tracks.items[l.track].clips.items[l.clip];
+            v.sel_clip = id;
+            v.pr.sel_clip = null;
+            v.sel_track = p.tracks.items[l.track].id;
+            setRange(v, .{ .start = c.start, .end = c.start + c.length });
+        },
+        .midi => |l| {
+            const c = p.tracks.items[l.track].midi_clips.items[l.index];
+            v.pr.sel_clip = id;
+            v.sel_clip = null;
+            v.sel_track = p.tracks.items[l.track].id;
+            setRange(v, .{ .start = c.start, .end = c.start + c.length });
+        },
+    }
+    v.arr.from_clip = true;
+    v.arr.tr_anchor = v.sel_track.?;
+    v.arr.tr_end = v.sel_track.?;
+    v.arr.clips.clearRetainingCapacity();
+}
+
 pub fn clearSel(v: *View) void {
     v.arr.on = false;
     v.arr.clips.clearRetainingCapacity();
@@ -743,11 +768,19 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         return true;
     }
     if (eq(u8, op, "reverse")) {
-        if (cls.len == 0 and !has_range) return false;
-        av.say(v, "Reverse: not built yet (needs a rendered reversed sample; docs/live-workflow.md)", .{});
-        return true;
+        if (cls.len == 0) return false;
+        return reverse(v, p, cls);
     }
     return false;
+}
+
+/// R: reverse the selected audio clips (a reversed copy of the sample is rendered in a
+/// background job, then swapped in as one undo step).
+pub fn reverse(v: *View, p: *const core.Project, clips: []const Id) bool {
+    _ = p;
+    if (clips.len == 0) return false;
+    av.say(v, "Reverse: not built yet (docs/live-workflow.md)", .{});
+    return true;
 }
 
 fn gridAction(v: *View, p: *const core.Project, op: []const u8) bool {

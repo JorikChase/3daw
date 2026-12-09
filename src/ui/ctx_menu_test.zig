@@ -230,12 +230,12 @@ test "D81: right-click on an empty lane opens the arrangement menu; on a clip it
     try testing.expectEqualStrings("Customize", f.v.ctx.items[top[top.len - 1]].text());
     try f.key(.escape, .{});
     try testing.expect(!f.v.ctx.open);
-    // a clip is an item: no panel menu
+    // a clip opens its own clip menu (Live workflow), not the panel menu
     const clip = f.p.tracks.items[0].clips.items[0].id;
     const n = f.v.findNode(.{ .clip = clip }).?;
     try f.rightClick(n.rect.x + 10, n.rect.y + n.rect.h / 2);
-    try testing.expect(!f.v.ctx.open);
-    try testing.expectEqual(clip, f.v.sel_clip.?);
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .clip and f.v.ctx.clip == clip);
+    try f.key(.escape, .{});
     // headers column (below the tracks) is its own panel
     const L = f.v.layout();
     try f.rightClick(L.headers.x + 60, L.arr.y + L.arr.h - 30);

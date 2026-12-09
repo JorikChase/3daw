@@ -58,8 +58,15 @@ const F = struct {
         f.p.deinit(f.gpa);
     }
     fn frame(f: *F) !void {
-        const reqs = f.v.update(&f.p, f.status, .{});
+        return f.apply(f.v.update(&f.p, f.status, .{}));
+    }
+    /// Apply the requests queued outside a frame (e.g. a menu item chosen directly).
+    fn flush(f: *F) !void {
+        return f.apply(f.v.requests.items);
+    }
+    fn apply(f: *F, reqs: []const T.Request) !void {
         const out = try f.gpa.dupe(T.Request, reqs);
+        f.v.requests.clearRetainingCapacity();
         defer f.gpa.free(out);
         for (out) |r| switch (r) {
             .edit => |e| {
@@ -382,4 +389,59 @@ test "metronome: O toggles it (a transport request), Settings ▸ Metronome sets
         if (std.mem.eql(u8, it.text(), "Level -12 dB")) lvl_checked = it.checked == true;
     }
     try testing.expect(on_checked and lvl_checked);
+}
+
+test "clip context menu: right-click a clip → colour, split here, warp, rename, duplicate, delete" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const ctx = @import("ctx_menu.zig");
+    const c0 = f.p.tracks.items[0].clips.items[1].id; // 8..16 q
+    const pick = struct {
+        fn go(ff: *F, label: []const u8) !void {
+            for (ff.v.ctx.items[0..ff.v.ctx.n], 0..) |it, k| if (std.mem.startsWith(u8, it.text(), label)) {
+                ctx.choose(&ff.v, @intCast(k));
+                try ff.flush();
+                return;
+            };
+            return error.NoSuchItem;
+        }
+    }.go;
+    const rclick = struct {
+        fn go(ff: *F, t: Tick) !void {
+            try ff.frame();
+            const c = ff.xy(0, t);
+            try ff.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1], .button = .right } });
+            try ff.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+            _ = ff.v.update(&ff.p, ff.status, .{});
+        }
+    }.go;
+    try rclick(&f, 12 * tpq);
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .clip and f.v.ctx.clip == c0);
+    try testing.expectEqual(ctx.Style.radial, f.v.ctx.style); // D89 default
+    try pick(&f, "Colour");
+    try pick(&f, "Blue");
+    try f.frame();
+    const blue = ctx.colourRgb(&f.v, 7);
+    try testing.expectEqual(blue, f.p.tracks.items[0].clips.items[1].color);
+    try rclick(&f, 12 * tpq);
+    try pick(&f, "Warp");
+    try f.frame();
+    try testing.expect(f.p.tracks.items[0].clips.items[1].warp.on);
+    try rclick(&f, 12 * tpq);
+    try pick(&f, "Split here");
+    try f.frame();
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(0));
+    try rclick(&f, 14 * tpq); // the right piece (12..16)
+    try pick(&f, "Duplicate");
+    try f.frame();
+    try testing.expectEqual(@as(Tick, 20 * tpq), f.endOf(0));
+    try rclick(&f, 18 * tpq);
+    try pick(&f, "Delete");
+    try f.frame();
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.endOf(0));
+    try rclick(&f, 2 * tpq);
+    try pick(&f, "Rename");
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .clip);
 }
