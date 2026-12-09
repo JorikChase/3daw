@@ -333,6 +333,10 @@ pub fn graph(v: *View, p: *const core.Project, tr: *const core.Track, dev: *cons
         const nh = @max(6, sp * 0.8);
         const sel = v.tune_sel == n.id;
         const fin = finalPitch(dev, n);
+        // the target is at least 12x12 pt round the drawn blob (a short note at a small zoom was
+        // 6x9; polish-3); drawNote draws the blob at its own size in the middle
+        const hw = @max(12, nw);
+        const hh = @max(12, nh);
         k.leaf(.{
             .id = k.fmt("{s}.tune.note.{d}", .{ did, n.id }),
             .tag = .{ .tune_note = .{ .dev = dev.id, .note = n.id, .part = 0 } },
@@ -341,12 +345,12 @@ pub fn graph(v: *View, p: *const core.Project, tr: *const core.Track, dev: *cons
             .value = k.fmt("{{\"id\":{d},\"start\":{d},\"end\":{d},\"centre\":{d:.2},\"target\":{d:.2},\"amount\":{d:.2},\"final\":{d:.2},\"selected\":{}}}", .{ n.id, n.start, n.end, n.centre, n.target, n.amount, fin, sel }),
             .actions = "[\"click\",\"drag\",\"double_click\",\"scroll\"]",
             .w = .fixed,
-            .wv = nw,
+            .wv = hw,
             .h = .fixed,
-            .hv = nh,
-            .floating = .{ .offset = .{ x0, yc - nh / 2 }, .z = 2 },
+            .hv = hh,
+            .floating = .{ .offset = .{ x0 - (hw - nw) / 2, yc - hh / 2 }, .z = 2 },
             .custom = drawNote,
-            .custom_ctx = k.keep(NoteCtx, .{ .t = t, .neon = neon, .sel = sel, .shift_px = (n.centre - fin) * sp, .amount = n.amount, .edited = n.target >= 0 }),
+            .custom_ctx = k.keep(NoteCtx, .{ .t = t, .neon = neon, .sel = sel, .shift_px = (n.centre - fin) * sp, .amount = n.amount, .edited = n.target >= 0, .dw = nw, .dh = nh }),
         });
         for ([_]u8{ 1, 2 }) |part| k.leaf(.{
             .id = k.fmt("{s}.tune.note.{d}.{s}", .{ did, n.id, if (part == 1) "start" else "end" }),
@@ -357,8 +361,8 @@ pub fn graph(v: *View, p: *const core.Project, tr: *const core.Track, dev: *cons
             .w = .fixed,
             .wv = 6,
             .h = .fixed,
-            .hv = nh,
-            .floating = .{ .offset = .{ if (part == 1) x0 - 3 else x0 + nw - 3, yc - nh / 2 }, .z = 3 },
+            .hv = hh,
+            .floating = .{ .offset = .{ if (part == 1) x0 - 3 else x0 + nw - 3, yc - hh / 2 }, .z = 3 },
         });
     }
 }
@@ -430,13 +434,17 @@ fn drawGraph(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void
     }
 }
 
-const NoteCtx = struct { t: *const tk.Tokens, neon: u32, sel: bool, shift_px: f32, amount: f32, edited: bool };
+const NoteCtx = struct { t: *const tk.Tokens, neon: u32, sel: bool, shift_px: f32, amount: f32, edited: bool, dw: f32 = 0, dh: f32 = 0 };
 
 /// A blob at the detected pitch; the corrected pitch as an outline `shift_px` away (up = sharper)
 /// joined by a stem.
-fn drawNote(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+fn drawNote(ctx: ?*const anyopaque, e: *draw.Emitter, r_hit: Rect, clip: Rect) void {
     const c: *const NoteCtx = @ptrCast(@alignCast(ctx));
     const t = c.t;
+    // the blob at its own size, centred in the (larger) hit rect
+    const dw = if (c.dw > 0) @min(c.dw, r_hit.w) else r_hit.w;
+    const dh = if (c.dh > 0) @min(c.dh, r_hit.h) else r_hit.h;
+    const r = Rect{ .x = r_hit.x + (r_hit.w - dw) / 2, .y = r_hit.y + (r_hit.h - dh) / 2, .w = dw, .h = dh };
     const fill = tk.withAlpha(c.neon, if (c.sel) 200 else 120);
     e.rect(r, fill, @min(4, r.h / 2), clip);
     if (c.sel) {

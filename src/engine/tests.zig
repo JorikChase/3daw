@@ -2384,7 +2384,7 @@ test "rt tripwire: catches a malloc in a cycle; a heavy song through processCycl
     _ = try core.project.ensureMain(&p, gpa);
     // single thread, then 4 workers (par.zig: workers mark themselves realtime while they run nodes)
     for ([_]u32{ 0, 4 }) |nw| {
-        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = nw });
+        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = nw, .par_deadline_fallback = false });
         defer e.destroy();
         try e.publish(&p, &store);
         try e.transport(.play);
@@ -2516,7 +2516,9 @@ fn parSong(store: *io.MediaStore) !core.Project {
 }
 
 fn rtRender(p: *const core.Project, store: *const io.MediaStore, workers: u32, total: usize, script: []const engine.Timed) !struct { out: [2][]f32, st: engine.Status, latency: u32 } {
-    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = workers });
+    // fallback off: it reacts to wall-clock waits, so on a loaded machine it would decide how
+    // much of the render runs in parallel (output is identical either way)
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = workers, .par_deadline_fallback = false });
     defer e.destroy();
     try e.publish(p, store);
     try e.transport(.play);

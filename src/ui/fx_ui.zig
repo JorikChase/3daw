@@ -143,7 +143,14 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     }
     // Tune in a tall area (the D67 editor): four rows of params, the graph editor below
     const tune_graph = dev.kind == .tune and L.panel.h >= tune_graph_min_h;
-    const grid_h = if (tune_graph) 4 * row_h + 2 else gridH(L.panel.h);
+    // with the graph below, enough rows (at least four) that every column keeps col_min: in a
+    // narrow tool area three squeezed columns ran their values into the next column's names
+    // ("ChromFormant"; polish-3)
+    const fit_cols: usize = @max(1, @as(usize, @intFromFloat((L.panel.w - 24) / col_min)));
+    const tune_rows: usize = @max(4, (ss.len + fit_cols - 1) / fit_cols);
+    // a tool area (D67) insets the device 12 pt more than the rack: without it the last row was
+    // cut to a 10 pt sliver by the area's bottom edge (polish-3)
+    const grid_h = if (tune_graph) @as(f32, @floatFromInt(tune_rows)) * row_h + 2 else @max(0, gridH(L.panel.h) - if (v.tool_emit) @as(f32, 12) else 0);
     const rows: usize = @max(1, @as(usize, @intFromFloat(grid_h / row_h)));
     const cols = (ss.len + rows - 1) / rows;
     // M5 layout: columns share the device's width (at most col_w each). The rack keeps a device
@@ -157,7 +164,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     defer if (grid_open) k.end();
     var i: usize = 0;
     for (0..cols) |_| {
-        k.box(.{ .w = .fixed, .wv = cw, .h = .grow, .dir = .column });
+        k.box(.{ .w = .fixed, .wv = cw, .h = .grow, .dir = .column, .clip = true }); // nothing spills into the next column
         defer k.end();
         var r: usize = 0;
         while (r < rows and i < ss.len) : ({

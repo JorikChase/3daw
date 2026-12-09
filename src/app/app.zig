@@ -2265,7 +2265,12 @@ pub const App = struct {
             const n = (try app.nodeInfo(id)) orelse return error.NotFound;
             const cx = n.rect.x + n.rect.w / 2;
             const cy = n.rect.y + n.rect.h / 2;
-            const on_screen = n.visible and cx >= 0 and cy >= 0 and (n.win_w == 0 or cx < n.win_w) and (n.win_h == 0 or cy < n.win_h);
+            var on_screen = n.visible and cx >= 0 and cy >= 0 and (n.win_w == 0 or cx < n.win_w) and (n.win_h == 0 or cy < n.win_h);
+            // polish-3: a track row cut by the arrangement's edge is "visible" but its centre is
+            // under the panel below it; the click would land there, so it scrolls in first
+            if (on_screen and std.mem.startsWith(u8, id, "arrangement.")) if (try app.nodeBounds("arrangement")) |ab| {
+                if (cy < ab.y or cy >= ab.y + ab.h) on_screen = false;
+            };
             if (on_screen) return .{ .hit = id, .x = cx, .y = cy, .scrolled = scrolled };
             if (tries == 4) return error.NotVisible;
             // M5: devices scroll inside the rack (horizontally), everything else in the arrangement

@@ -90,7 +90,12 @@ fn drawZones(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void
         const rx = r.x + (@as(f32, @floatFromInt(c.root[i])) + 0.5) * kw;
         e.rect(.{ .x = rx - 0.75, .y = zr.y, .w = 1.5, .h = zr.h }, tk.withAlpha(zc, 200), 0, clip);
     }
-    if (c.n == 0) e.text(.xs_medium, "Drop audio here: each file becomes a zone", r.x + 10, map.y + map.h / 2 + 4, t.text_dim, clip);
+    if (c.n == 0) { // polish-3: the long hint, else the short one, cut with an ellipsis in a narrow map
+        const long = "Drop audio here: each file becomes a zone";
+        const fit_w = r.w - 20;
+        const hint = if (e.measure(.xs_medium, long) <= fit_w) long else "Drop audio";
+        vw.textFit(e, .xs_medium, hint, r.x + 10, map.y + map.h / 2 + 4, t.text_dim, fit_w, clip);
+    }
     // keyboard
     const ky = r.y + r.h - kb_h;
     for (0..128) |k| {
@@ -163,12 +168,17 @@ fn drawPad(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const PadCtx = @ptrCast(@alignCast(ctx));
     const t = c.t;
     const base = if (c.sample) tk.mix(t.surface_inset, c.color, 0.22) else t.surface_inset;
-    e.rect(r, if (c.lit) tk.mix(base, c.color, 0.65) else base, t.radius_sm + 1, clip);
+    // pads take the look's chip shape (chamfers, outlines, materials) like every other key in
+    // a framed look; in Studio/Classic that is the same rounded cell as before (polish-3)
+    var st = t.look.shapeOf(.chip).style();
+    prim.shape(e, r, if (c.lit) tk.mix(base, c.color, 0.65) else base, st, clip);
+    if (t.look.skinned() and !c.sel) {
+        st.stroke = 1;
+        prim.shape(e, r, tk.withAlpha(c.color, if (c.sample) 150 else 70), st, clip);
+    }
     if (c.sel) {
-        e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1.5 }, t.focus_ring, 0, clip);
-        e.rect(.{ .x = r.x, .y = r.y + r.h - 1.5, .w = r.w, .h = 1.5 }, t.focus_ring, 0, clip);
-        e.rect(.{ .x = r.x, .y = r.y, .w = 1.5, .h = r.h }, t.focus_ring, 0, clip);
-        e.rect(.{ .x = r.x + r.w - 1.5, .y = r.y, .w = 1.5, .h = r.h }, t.focus_ring, 0, clip);
+        st.stroke = 1.5;
+        prim.shape(e, r, t.focus_ring, st, clip);
     }
     const nm = if (c.name_len > 0) c.name[0..c.name_len] else (if (c.sample) "Sample" else "Empty");
     e.text(.micro, nm, r.x + 5, r.y + 12, if (c.sample) t.text_primary else t.text_dim, r.intersect(clip));
@@ -252,14 +262,14 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
     k.box(.{ .w = .grow, .h = .grow, .gap = 10 });
     defer k.end();
     for (0..2) |col| {
-    k.box(.{ .w = .grow, .h = .grow, .dir = .column });
+    k.box(.{ .w = .grow, .h = .grow, .dir = .column, .clip = true });
     defer k.end();
     for (F.pad_specs[col * 8 ..][0..8], col * 8..) |s, i| {
         const x = pd.p[i];
         const u = F.toNorm(s, x);
         var buf: [32]u8 = undefined;
         const disp = F.formatSpec(s, x, &buf);
-        k.box(.{ .w = .grow, .h = .fixed, .hv = 14, .gap = 4, .cross = .center });
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 16, .gap = 4, .cross = .center });
         defer k.end();
         k.box(.{ .w = .fixed, .wv = 62, .h = .fixed, .hv = 12, .clip = true, .cross = .center });
         k.text(s.name, .{ .face = .micro, .color = t.text_secondary });
@@ -272,9 +282,10 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
             .value = k.fmt("{{\"current\":{d:.4},\"real\":{d:.4},\"min\":{d},\"max\":{d},\"display\":\"{s}\"}}", .{ u, x, s.min, s.max, disp }),
             .actions = "[\"click\",\"drag\",\"scroll\",\"double_click\"]",
             .w = .grow,
+            .min_w = 36, // a narrow panel clips the column instead of squeezing the bar to 2 pt (polish-3)
             .max_w = 90,
             .h = .fixed,
-            .hv = 9,
+            .hv = 12, // 12 pt target like the FX bars (was 9; polish-3)
             .custom = wg.drawBar,
             .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u, .color = neon }),
         });
@@ -329,7 +340,9 @@ fn drawOrbs(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
     const t = c.t;
     if (!c.aero) e.rect(r, t.surface_inset, t.radius_sm, clip);
     const cy = r.y + r.h * 0.5;
-    const small = @min(r.h * 0.22, 30);
+    // radii follow the width too: at 1024 pt the display the columns leave is ~80 pt wide and A,
+    // B and the live orb piled up (polish-3)
+    const small = @min(@min(r.h * 0.22, 30), r.w * 0.12);
     const ax = r.x + small + 10;
     const bx = r.x + r.w - small - 10;
     const hues = [_]tk.Rgba{ tk.parseHex("#2fe6d6"), tk.parseHex("#ff4fd8") };
@@ -346,7 +359,7 @@ fn drawOrbs(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
     // the live orb (engine values): size = level, core = centroid, swirl = LFO
     const lvl_db = if (c.level > 1e-5) 20 * std.math.log10(c.level) else -100;
     const lu = std.math.clamp((lvl_db + 60) / 60, 0, 1);
-    const big = @min(r.h * 0.36, 52) * (0.75 + 0.25 * lu);
+    const big = @min(@min(r.h * 0.36, 52), r.w * 0.2) * (0.75 + 0.25 * lu);
     const ramp = [_][]const u8{ "#ff6b7a", "#ffb23a", "#86e05a", "#2fe6d6", "#4fb8ff", "#9ff3ff" };
     const cu = centroidU(c.centroid);
     const core_c = tk.parseHex(ramp[@min(ramp.len - 1, @as(usize, @intFromFloat(cu * @as(f32, @floatFromInt(ramp.len)))))]);
@@ -368,7 +381,7 @@ fn drawOrbs(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
     // grow ring: how far the sound starts small
     prim.arc(e, mx, cy, big + 7, 0, std.math.tau * @max(0.02, c.grow), if (c.aero) tk.parseHex("#86e05a") else t.accent, .{ .thickness = 3 }, clip);
     var lb: [64]u8 = undefined;
-    e.text(.micro, std.fmt.bufPrint(&lb, "{d:.0} dB · {d:.0} Hz · LFO {d:.2}", .{ @max(-99, lvl_db), c.centroid, c.lfo }) catch "", r.x + 8, r.y + 12, t.text_secondary, clip);
+    vw.textFit(e, .micro, std.fmt.bufPrint(&lb, "{d:.0} dB · {d:.0} Hz · LFO {d:.2}", .{ @max(-99, lvl_db), c.centroid, c.lfo }) catch "", r.x + 8, r.y + 12, t.text_secondary, r.w - 16, clip);
 }
 
 fn specimen(v: *View, dev: *const core.Device, did: []const u8) void {
