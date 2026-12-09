@@ -9,9 +9,9 @@ canvas.pix{image-rendering:pixelated;display:block}
 <h1>3MAGIC — <em>pixel</em> vignette</h1>
 <p class="lede">One corner of the 3MAGIC island at the target pixel scale: a vial with its automaton, the waterway bending round the grid with a wooden gate, a heat-sink module placed freely with a sagging cable, essence marbles riding the water. Moody, layered and finely pixelated: limited material palettes graded by coloured light, haze under the island, moss and rust on industrial stone. Original art, drawn by a procedural pixel renderer in this board.</p>
 
-<h2>3× — how it reads in the app</h2>
+<h2>2× (the app uses 2–4.5× depending on the window)</h2>
 <canvas class="pix" id="x2"></canvas>
-<p class="cap">Native canvas 360 × 200 art pixels (a cropped corner), shown at 3× (1080 × 600 px). In the app the whole scene renders at a native size (≈ 640 × 400 art px for 1440 × 900 pt) and is scaled by an integer factor chosen from the window: 4.5 screen px per art pixel on a 2× display at 1440 × 900 pt (≈ 2.25 pt), which is at or finer than the top-down action-game reference; 3× at 1024 × 640.</p>
+<p class="cap">Native canvas 360 × 200 art pixels (a cropped corner), shown at 2× (720 × 400 px). In the app the whole scene renders at a native size (≈ 640 × 400 art px for 1440 × 900 pt) and is scaled by an integer factor chosen from the window: 4.5 screen px per art pixel on a 2× display at 1440 × 900 pt (≈ 2.25 pt), which is at or finer than the top-down action-game reference; 3× at 1024 × 640.</p>
 
 <div class="grid" style="grid-template-columns:480px 1fr;gap:26px;align-items:start;margin-top:26px">
 <div><h3>1× (native 360 × 200)</h3><canvas class="pix" id="x1"></canvas><p class="cap">Every pixel placed by rule: material + light level → shade from the material's ramp, dithered.</p></div>
@@ -34,7 +34,7 @@ canvas.pix{image-rendering:pixelated;display:block}
 <!--@js-->
 <script>
 const img=magicVignette(360,200,3,{tick:48});
-PX.blit(document.getElementById('x1'),img,1);PX.blit(document.getElementById('x2'),img,3);PX.blit(document.getElementById('x4'),img,4,[70,20,200,150]);
+PX.blit(document.getElementById('x1'),img,1);PX.blit(document.getElementById('x2'),img,2);PX.blit(document.getElementById('x4'),img,4,[70,20,200,150]);
 const fr=document.getElementById('frames');
 [16,24,32,40,48,56].forEach((t,i)=>{const c=document.createElement('canvas');c.className='pix';fr.appendChild(c);const im=magicVignette(360,200,3,{tick:t,marbles:[[0.95+i*0.09,0],[1.4+i*0.09,3],[1.85+i*0.09,5],[4.4+i*0.09,1]]});PX.blit(c,im,2,[115,8,115,110]);});
 const rp=document.getElementById('ramps');
