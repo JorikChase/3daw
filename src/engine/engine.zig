@@ -82,6 +82,9 @@ pub const Config = struct {
     /// Parallel render (par.zig): worker threads besides the audio thread. null = performance
     /// cores − 1 with a CoreAudio device, none without one (tests opt in); 0 = single thread.
     workers: ?u32 = null,
+    /// Parallel render: the deadline-aware fallback to single thread (par.zig). Off only in tests
+    /// that assert how much ran in parallel.
+    par_deadline_fallback: bool = true,
 };
 
 pub const TrackMeter = struct { id: core.Id, peak: [2]f32, sess: SessMeter = .{} };
@@ -543,7 +546,7 @@ pub const Engine = struct {
             }
             e.rt.renderer.par = null;
             if (e.par) |p| p.destroy();
-            e.par = par_mod.Par.create(e.gpa, .{ .workers = nw, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames, .workgroup = d.workgroup }) catch null;
+            e.par = par_mod.Par.create(e.gpa, .{ .workers = nw, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames, .workgroup = d.workgroup, .deadline_fallback = e.cfg.par_deadline_fallback }) catch null;
             e.rt.renderer.par = e.par;
         }
         errdefer {
@@ -599,7 +602,7 @@ pub const Engine = struct {
         if (e.par) |p| p.destroy();
         e.par = null;
         if (n == 0 or !par_mod.supported) return;
-        e.par = try par_mod.Par.create(e.gpa, .{ .workers = n, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames });
+        e.par = try par_mod.Par.create(e.gpa, .{ .workers = n, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames, .deadline_fallback = e.cfg.par_deadline_fallback });
         e.rt.renderer.par = e.par;
     }
 

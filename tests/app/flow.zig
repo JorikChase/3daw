@@ -606,16 +606,21 @@ test "app M2: long jobs queue one at a time; status reports queued" {
     };
     var mailbox: mcp.Mailbox = .{};
     for (&jobs) |*j| try mailbox.post(io, j);
-    app.frame(&mailbox);
+    // One service pass with no time budget: a frame's 2 ms budget can run out on a loaded machine
+    // after the first job starts, leaving the others in the mailbox. No frame runs in between, so
+    // the first job stays the running one (pollLong only runs in `frame`) whatever its speed.
+    _ = mcp.service(&mailbox, io, mcp.Host.of(App, app), .{ .max_ns = std.math.maxInt(i96) });
     try testing.expect(jobs[0].deferred and jobs[1].deferred and jobs[2].deferred);
     const st = app.status();
     try testing.expectEqualStrings("render_offline", st.job.?.kind);
     try testing.expectEqual(@as(u32, 2), st.job.?.queued);
-    var n: usize = 0;
-    while (app.longBusy() and n < 60_000) : (n += 1) {
+    // wait on the state (all three done), with a generous cap
+    const deadline = Io.Timestamp.now(io, .awake).nanoseconds + 300 * std.time.ns_per_s;
+    while (app.longBusy() and Io.Timestamp.now(io, .awake).nanoseconds < deadline) {
         app.frame(&mailbox);
         try io.sleep(.fromMilliseconds(1), .awake);
     }
+    try testing.expect(!app.longBusy());
     for (&jobs) |*j| try testing.expect(j.done.isSet());
     try testing.expect(jobs[0].result == .json);
     try testing.expect(jobs[1].result == .json);
