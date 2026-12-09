@@ -13,7 +13,7 @@ import os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.dirname(HERE)
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-PAGES = ["altar", "reliquary", "lab", "layout"]
+PAGES = ["altar", "reliquary", "lab", "layout", "sanctuary"]
 
 
 def build(name):

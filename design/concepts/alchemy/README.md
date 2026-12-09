@@ -27,7 +27,7 @@ and mastery = learning which ingredient pulls where.
 show progress and state; modes and a score display narrate; chrome, lacquer and bulbs in a dark
 room; attract mode; "tilt" as a soft fail.
 
-**Fantasy alchemy station (Skyrim-like, principles only):** a dedicated ceremonial station you
+**Fantasy alchemy station (open-world RPG crafting tables, principles only):** a dedicated ceremonial station you
 walk up to; discovery by experiment (hidden properties revealed by use); combining shared
 properties makes the result; apparatus and candlelight make it feel like a craft.
 
