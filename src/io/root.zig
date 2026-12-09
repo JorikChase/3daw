@@ -9,6 +9,7 @@ pub const project_file = @import("project_file.zig");
 pub const summary = @import("summary.zig");
 pub const als = @import("als.zig");
 pub const smf = @import("smf.zig");
+pub const inst_preset = @import("inst_preset.zig");
 pub const als_write = @import("als_write.zig");
 pub const cfb = @import("cfb.zig");
 pub const aaf_store = @import("aaf_store.zig");
@@ -26,6 +27,7 @@ test {
     _ = als.plug;
     _ = als.plug.builtin;
     _ = smf;
+    _ = inst_preset;
     _ = als_write;
     _ = cfb;
     _ = aaf_store;
