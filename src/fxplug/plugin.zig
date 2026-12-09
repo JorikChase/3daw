@@ -56,6 +56,9 @@ pub fn meta(comptime kind: Kind) Meta {
         .correlation => .{ .id = "org.3daw.correlation", .name = "3DAW Correlation", .au_subtype = "tCor", .features = &.{ fx_, "analyzer", "stereo" }, .description = "Phase correlation meter (audio passes through)" },
         .spectrum => .{ .id = "org.3daw.spectrum", .name = "3DAW Spectrum", .au_subtype = "tSpc", .features = &.{ fx_, "analyzer", "stereo" }, .description = "Spectrum + spectrogram (audio passes through)" },
         .loudness => .{ .id = "org.3daw.loudness", .name = "3DAW Loudness", .au_subtype = "tLuf", .features = &.{ fx_, "analyzer", "stereo" }, .description = "EBU R128 loudness meter (audio passes through)" },
+        .sampler => .{ .id = "org.3daw.sampler", .name = "3DAW Sampler", .au_subtype = "tSmp", .features = &.{ "instrument", "sampler", "stereo" }, .description = "Multisample sampler: key/velocity zones, round robin, loops, filter, three envelopes" },
+        .drums => .{ .id = "org.3daw.drums", .name = "3DAW Drum Rack", .au_subtype = "tDrm", .features = &.{ "instrument", "drum-machine", "sampler", "stereo" }, .description = "Drum rack: pads with choke groups, per-pad filter/drive/crush, 16 extra outputs" },
+        .specimen => .{ .id = "org.3daw.specimen", .name = "3DAW Specimen", .au_subtype = "tSpm", .features = &.{ "instrument", "synthesizer", "stereo" }, .description = "Specimen synth: a seeded genome grown, morphed and mutated" },
         .width => .{ .id = "org.3daw.width", .name = "3DAW Width", .au_subtype = "tWid", .features = &.{ fx_, "analyzer", "stereo" }, .description = "Stereo width meter (audio passes through)" },
     };
 }
@@ -105,7 +108,7 @@ pub const Clock = struct {
     /// Song position of the block start in beats (quarter notes).
     beats: f64 = 0,
 
-    fn of(t: ?*const anyopaque) Clock {
+    pub fn of(t: ?*const anyopaque) Clock {
         const tr: *const Transport = @ptrCast(@alignCast(t orelse return .{}));
         var c: Clock = .{};
         if (tr.flags & T_HAS_TEMPO != 0 and tr.tempo > 1) c.bpm = tr.tempo;
@@ -724,7 +727,7 @@ pub fn Fx(comptime kind: Kind) type {
 // ---------------------------------------------------------------- entry (one plugin per binary)
 
 pub fn Entry(comptime kind: Kind) type {
-    const X = Fx(kind);
+    const X = if (kind.isInstrument()) @import("instplug.zig").Inst(kind) else Fx(kind);
     return struct {
         pub const entry = k.PluginEntry{
             .clap_version = .{},

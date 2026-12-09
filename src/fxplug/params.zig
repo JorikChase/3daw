@@ -32,6 +32,10 @@ pub const Kind = enum {
     spectrum,
     loudness,
     width,
+    // ---- native instruments (docs/instruments.md): note input, no audio input
+    sampler,
+    drums,
+    specimen,
 
     pub fn device(k: Kind) P.DeviceKind {
         return std.meta.stringToEnum(P.DeviceKind, @tagName(k)).?;
@@ -39,7 +43,19 @@ pub const Kind = enum {
     pub fn fx(k: Kind) ?F.Kind {
         return P.fxKind(k.device());
     }
+    pub fn isInstrument(k: Kind) bool {
+        return k == .sampler or k == .drums or k == .specimen;
+    }
+    pub fn hasSamples(k: Kind) bool {
+        return k == .sampler or k == .drums;
+    }
 };
+
+/// Drum rack: the first `pad_slots` pads (by pad index) get host params; more pads still play
+/// and keep their params in state.
+pub const pad_slots = 16;
+/// Drum rack multi-out: stereo outputs after the main one ("Pad Out 1".."Pad Out 16").
+pub const pad_outs = 16;
 
 // CLAP param flags
 pub const STEPPED: u32 = 1 << 0;
@@ -52,6 +68,12 @@ pub const ENUM: u32 = 1 << 16;
 
 pub const id_bypass: u32 = 9000;
 pub const id_sidechain: u32 = 9001;
+/// Sampler / drum rack: read-only, the number of samples that could not be found (text lists them).
+pub const id_missing: u32 = 9002;
+/// Drum rack pad slot s, pad param i: 3000 + 32·s + i (3DAW addresses these by pad id).
+pub const pad_base: u32 = 3000;
+/// Drum rack pad slot s output: 4000 + s (0 = main, n = Pad Out n). Plugin-only.
+pub const pad_out_base: u32 = 4000;
 pub const eq_extra_base: u32 = 1000;
 pub const eq_cfg_base: u32 = 2000;
 
@@ -83,6 +105,10 @@ pub const Tag = union(enum) {
     shape: u8,
     bypass,
     sidechain,
+    /// Drum rack pad slot param (plugin-owned data, see fxplug/instplug.zig).
+    pad: struct { slot: u8, param: u8 },
+    pad_out: u8,
+    missing,
 };
 
 /// How a value maps between CLAP and real units.
@@ -114,6 +140,7 @@ pub const Def = struct {
         }
         if (d.automatable) f |= AUTOMATABLE | MODULATABLE;
         if (d.tag == .bypass) f |= BYPASS;
+        if (d.tag == .missing) f = STEPPED | READONLY;
         return f;
     }
     pub fn min(_: Def) f64 {
@@ -209,10 +236,41 @@ fn shaperDefs() []const Def {
     }
 }
 
+fn padDefs() []const Def {
+    comptime {
+        @setEvalBranchQuota(200_000);
+        var d: []const Def = &.{};
+        for (0..pad_slots) |slot| {
+            const m = std.fmt.comptimePrint("Pad {d}", .{slot + 1});
+            for (F.pad_specs, 0..) |sp, i| {
+                const map: Map = switch (sp.scale) {
+                    .choice => .{ .steps = .{ .n = @intFromFloat(sp.max - sp.min + 1), .names = sp.choices } },
+                    .toggle => .{ .steps = .{ .n = 2, .names = &off_on } },
+                    else => .{ .spec = sp },
+                };
+                d = d ++ [_]Def{.{ .id = pad_base + 32 * slot + i, .name = m ++ " " ++ sp.name, .module = m, .unit = sp.unit, .tag = .{ .pad = .{ .slot = slot, .param = i } }, .map = map, .automatable = sp.automatable }};
+            }
+        }
+        for (0..pad_slots) |slot| {
+            const m = std.fmt.comptimePrint("Pad {d}", .{slot + 1});
+            d = d ++ [_]Def{.{ .id = pad_out_base + slot, .name = m ++ " Output", .module = m, .tag = .{ .pad_out = slot }, .map = .{ .steps = .{ .n = pad_outs + 1, .names = &out_names } }, .automatable = false, .restart = false }};
+        }
+        return d;
+    }
+}
+const out_names = blk: {
+    var n: [pad_outs + 1][]const u8 = undefined;
+    n[0] = "Main";
+    for (1..pad_outs + 1) |i| n[i] = std.fmt.comptimePrint("Pad Out {d}", .{i});
+    break :blk n;
+};
+
 pub fn defs(comptime k: Kind) []const Def {
     const own: []const Def = comptime switch (k) {
         .eq => eqDefs(),
         .shaper => shaperDefs(),
+        .drums => fxDefs(.drums) ++ padDefs() ++ [_]Def{.{ .id = id_missing, .name = "Missing Samples", .tag = .missing, .map = .{ .steps = .{ .n = 257 } }, .automatable = false }},
+        .sampler => fxDefs(.sampler) ++ [_]Def{.{ .id = id_missing, .name = "Missing Samples", .tag = .missing, .map = .{ .steps = .{ .n = 257 } }, .automatable = false }},
         else => fxDefs(k.fx().?),
     };
     return comptime own ++ [_]Def{.{ .id = id_bypass, .name = "Bypass", .tag = .bypass, .map = .{ .steps = .{ .n = 2, .names = &off_on } } }};
@@ -224,12 +282,12 @@ pub fn indexOf(comptime k: Kind, id: u32) ?usize {
     return Lookup(k).find(id);
 }
 
-/// O(1) id → index for the audio thread (ids < 9002).
+/// O(1) id → index for the audio thread (ids ≤ 9002).
 pub fn Lookup(comptime k: Kind) type {
     return struct {
-        pub const table: [9002]u16 = blk: {
+        pub const table: [9003]u16 = blk: {
             @setEvalBranchQuota(1_000_000);
-            var t: [9002]u16 = @splat(0xffff);
+            var t: [9003]u16 = @splat(0xffff);
             for (defs(k), 0..) |d, i| t[d.id] = i;
             break :blk t;
         };
@@ -276,6 +334,7 @@ pub fn get(d: Def, dev: *const core.Device) f64 {
         .fx => |i| toClap(d, dev.fx[i]),
         .bypass => if (dev.bypass) 1 else 0,
         .sidechain => if (dev.sidechain != P.none) 1 else 0,
+        .pad, .pad_out, .missing => 0, // plugin-owned (instplug.zig)
         .shape => |i| switch (i) {
             0 => dev.shape.depth,
             1 => dev.shape.phase,
@@ -327,6 +386,7 @@ pub fn set(d: Def, dev: *core.Device, v: f64) void {
         .fx => |i| dev.fx[i] = toReal(d, v),
         .bypass => dev.bypass = v >= 0.5,
         .sidechain => dev.sidechain = if (v >= 0.5) external_key else P.none,
+        .pad, .pad_out, .missing => {}, // plugin-owned (instplug.zig)
         .shape => |i| switch (i) {
             0 => dev.shape.depth = @floatCast(std.math.clamp(v, 0, 1)),
             1 => dev.shape.phase = @floatCast(std.math.clamp(v, 0, 0.9999)), // as automation.toReal

@@ -5,16 +5,16 @@ project handed back to Live or FL keeps them editable and sounding the same. Thi
 what is built, how it maps to 3DAW, how to build and validate it, and what is still open.
 Code: [`src/fxplug/`](../../src/fxplug/).
 
-## Status (2026-12-08)
+## Status (2026-12-09)
 
 | | |
 |---|---|
-| Devices | 14: **EQ, Reverb, Shaper, Compressor**, the analysis devices **Scope, Correlation, Spectrum, Loudness, Width**, plus Delay, Saturator, Limiter, Multiband and Tune, which come at no extra cost (same table-driven code) |
+| Devices | 17. **Effects (14):** EQ, Reverb, Shaper, Compressor, the analysis devices Scope, Correlation, Spectrum, Loudness, Width, plus Delay, Saturator, Limiter, Multiband and **Tune** (Mix latency 210 ms reported for PDC, D92). **Instruments (3):** **Sampler, Drum Rack** (16 extra outputs), **Specimen** (§5b). |
 | Formats | `.clap`, `.vst3`, `.component` (AUv2) for every device. arm64, macOS 13+, ad-hoc signed |
 | DSP | The engine's own code. Plugin output nulls against the 3DAW engine rendering the same device (≤ −120 dBFS, A8). |
-| Params / automation / presets | Param ids = 3DAW param addresses. Automation values = 3DAW's normalised values. Presets are the same `3daw-device` JSON a project stores, and they work in both directions. |
+| Params / automation / presets | Param ids = 3DAW param addresses. Automation values = 3DAW's normalised values. Effect presets are the same `3daw-device` JSON a project stores; instrument presets are the `3daw-instrument` JSON 3DAW saves as a user preset (samples referenced, never embedded). Both work in both directions. |
 | Editor | **Generic for now**: no plugin GUI, so each host shows its own parameter UI. The path to our real UI is in §7. |
-| Validation | `zig build test-fxplug`: 8/8 pass. **Steinberg VST3 validator: 14 × 537/537 (extensive mode)**. Round trip of the shipped bundles through 3DAW's own host: all 14 devices load in all three formats, and VST3 and AU are bit-identical to CLAP. **auval and pluginval have not run yet** (§8). |
+| Validation | `zig build test-fxplug`: 13/13 pass, incl. the instruments nulling against the 3DAW engine with the same notes. **Steinberg VST3 validator: 17 × 537/537 (extensive mode)**. Round trip of the shipped bundles through 3DAW's own host: all 17 devices load in all three formats, and VST3 and AU are bit-identical to CLAP. **auval and pluginval have not run yet** (§8). |
 | Live | Static checks done (§9). Loading them in Live happens with Jorik (D74). |
 
 ## 1. Architecture
@@ -73,6 +73,9 @@ build/bundles/3DAW <Device>.clap / .vst3 / .component
 | 3DAW Spectrum | `org.3daw.spectrum` | `aufx tSpc TDaw` | `BF0528336B8153A8B17F1DB09AB5F411` |
 | 3DAW Loudness | `org.3daw.loudness` | `aufx tLuf TDaw` | `A50509930F8D5A12AF810CFE52091241` |
 | 3DAW Width | `org.3daw.width` | `aufx tWid TDaw` | `739694322AF25C2685FE290F447CF7BC` |
+| 3DAW Sampler | `org.3daw.sampler` | `aumu tSmp TDaw` | `AE1ED2F943865B829A3765E5106ECE84` |
+| 3DAW Drum Rack | `org.3daw.drums` | `aumu tDrm TDaw` | `4485A144B74C5E0BBC7AA0BA7630509E` |
+| 3DAW Specimen | `org.3daw.specimen` | `aumu tSpm TDaw` | `30446E1989695D9ABFAB3E6BC37B0D5A` |
 
 These ids are what the `.als` writer (D71, R18) puts in `PluginDesc`: `Vst3PluginInfo/Uid`, or
 the `AuPluginInfo` FourCCs. Changing any of them orphans every saved set, so treat them as
@@ -123,7 +126,11 @@ Rules (in `params.zig`):
 
 - **Latency / PDC.** The plugin reports latency at activate:
   - compressor/limiter: their lookahead;
-  - saturator, reverb, tune: fixed;
+  - saturator, reverb: fixed;
+  - **Tune**: by its Mode. *Mix* is about 210 ms (D92; 10 080 samples at 48 kHz) and *Live*
+    is about 12 ms. *Auto*, the default, means Live on an armed 3DAW track; a plugin has no track
+    arm, so it reports Mix. Mode is not automatable: changing it asks the host to restart the
+    plugin, which then reports the new latency;
   - EQ: 0, natural or the linear-phase kernel's latency.
 
   It is the same number `graph.fx.latencyOf` / `EqBox.latencyOf` gives the engine. The test
@@ -143,6 +150,61 @@ Rules (in `params.zig`):
 - **Analysis devices** pass audio through unchanged. Without our editor they show no readout
   (§7).
 
+## 5b. Instruments: Sampler, Drum Rack, Specimen
+
+Code: `src/fxplug/instplug.zig` (`Inst(kind)`). The instruments are CLAP instrument plugins,
+VST3 instruments and AU `aumu`, built from the same binary as the effects.
+
+- **DSP:** the engine's own `graph.fx.processInst` on an `FxBox` (`dsp.inst` Sampler / Drums /
+  Specimen). The test plays notes through the plugin and through a 3DAW MIDI track: ≤ −120 dBFS.
+- **Notes:** one note input, CLAP or MIDI dialect: note on, off and choke, note expressions
+  (tuning, pressure, brightness, pan), raw MIDI incl. CC 64 sustain. No audio input.
+- **Clock:** the host's song position while it plays, rounded to whole samples like the renderer.
+  Otherwise a free-running sample counter. The instruments' coefficient grid, the specimen LFO
+  and the round-robin and noise seeds are all functions of that position, so a render is
+  deterministic.
+  - **Specimen note ids:** the specimen also seeds unison phases and noise from the note id.
+    3DAW sends its note ids; VST3/AU hosts usually send none. The same patch then starts its
+    unison voices at other (still deterministic) phases.
+- **State = a `3daw-instrument` preset** (`io.inst_preset`), the same JSON 3DAW writes as a user
+  preset (`~/Library/Application Support/3DAW/instrument-presets/<kind>/`). A preset saved in 3DAW
+  loads into the plugin, a plugin state saved as `.json` loads into 3DAW, and factory presets
+  (Alien Kit, Glass Keys, …) load in both.
+  - **Params** are stored by name.
+  - **Zones** keep key/velocity ranges, root, round robin, gain, tune, start/end, loop and
+    crossfade.
+  - **Pads** keep note, name, choke group, mute, solo and their params.
+  - **Plugin-only fields** are `outputs` (the drum pad routing) and a `Bypass` entry. 3DAW
+    ignores both.
+  - **Added to the format (backwards compatible):** zone `start`/`end` and pad `mute`/`solo`.
+    3DAW's own presets now carry them too.
+- **Samples are referenced, never embedded:** by absolute path, or `factory:<name>` for factory
+  sounds, which are generated rather than shipped. Files are decoded on the main thread with the
+  app's ExtAudioFile decoder (any format macOS reads), at the file's own rate. A file that cannot
+  be read:
+  - keeps its zone in the state, path included, so restoring the file restores the sound;
+  - is logged through the host (`clap.log`): "3DAW Sampler: sample not found: /path. The zone is
+    kept in the plug-in state; restore the file at that path (or relink it in 3DAW) and reload
+    the preset.";
+  - is counted in the read-only **Missing Samples** param (id 9002), whose text in the host's
+    generic editor reads "1 missing: lost-kick.wav".
+- **Params:**
+  - every `core.fx` param of the kind, with the same ids as 3DAW;
+  - Drum Rack: **pad params for the first 16 pads** at `3000 + 32·slot + i`. 3DAW addresses pad
+    params by pad id; the plugin addresses them by pad index. Pads beyond 16 still play and keep
+    their params in state, but aren't host-automatable;
+  - per-pad **Output** at `4000 + slot`.
+- **Drum Rack multi-out:** the main stereo output plus **16 stereo outputs ("Pad Out 1..16")**.
+  Each of the first 16 pads has an *Output* param (Main or Pad Out n); a pad routed to an output
+  plays only there. This is plugin-only: in 3DAW, pads use their sends A/B. It's done through an
+  opt-in routing table in `dsp.inst.Drums`, which the engine leaves unset.
+- **Bypass** silences the instrument (256-sample ramp) and is saved in the state (VST3's
+  "bypass persistence" test needs that).
+- **Bug found and fixed on the way (`dsp.inst`):** a note-off without note ids released *every*
+  held voice. That covered MIDI input, VST3/AU hosts and 3DAW's own live MIDI. Note expressions
+  were applied to every voice the same way. Ids now match only when both events carry one (test
+  in `dsp/inst.zig`).
+
 ## 6. Build and run
 
 ```bash
@@ -156,7 +218,7 @@ That script runs:
 3. CMake + clap-wrapper.
 4. An ad-hoc `codesign` of every bundle.
 
-Output: `src/fxplug/build/bundles/` (42 bundles, ~81 MB).
+Output: `src/fxplug/build/bundles/` (51 bundles; the whole `build/` folder is ~410 MB).
 
 Build quirks, handled in the scripts:
 - Zig's static archives have unaligned members that Apple `ld` rejects, so they are repacked
@@ -266,7 +328,10 @@ Live-specific caveats:
 
 Suggested Live session (D74): load each device as VST3 and AU, check the param list and display
 text, automate EQ band 1 gain and the compressor threshold, save and reopen the set, then let
-3DAW's `.als` reader confirm that the stored ProcessorState is our JSON.
+3DAW's `.als` reader confirm that the stored ProcessorState is our JSON. For the instruments: play the Sampler and the Specimen from a MIDI clip; on a Drum Rack, set a
+pad's *Output* to Pad Out 1, enable the plugin's extra outputs on a second track, and check that
+the pad moves there. Then save a 3DAW user preset, load it as plugin state, and check the
+*Missing Samples* text with one file renamed.
 
 ## 10. Licences (D4, D42)
 
@@ -291,3 +356,8 @@ text, automate EQ band 1 gain and the compressor threshold, save and reopen the 
 5. **Plugin names:** AU hosts show "3DAW: 3DAW EQ" (manufacturer prefix + name). Rename the
    descriptors to "EQ", "Reverb", … so AU shows "3DAW: EQ"? VST3/CLAP would then list "EQ" with
    vendor 3DAW.
+6. **Drum Rack pad slots:** host automation covers the first 16 pads (of up to 128). More slots
+   cost 17 params each; 32 would be ~550 params, which Live handles but lists awkwardly.
+7. **Instrument presets in the plugin's own browser:** with the generic editor there is no
+   preset picker. The 3DAW factory presets reach a host only as saved plugin states. The real
+   editor (§7) should list factory and user presets.

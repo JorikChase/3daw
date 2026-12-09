@@ -38,6 +38,14 @@ pub const Ev = struct {
 
 // ------------------------------------------------------------------ helpers
 
+/// Does event `e` address the voice playing (`note_id`, `key`)? By note id when both carry one,
+/// else by key. (Ids of −1 must never match each other: MIDI input and VST3/AU hosts send no ids,
+/// and a note-off then released every held voice.)
+fn sameNote(note_id: i32, key: u8, e: Ev) bool {
+    if (note_id >= 0 and e.note_id >= 0) return note_id == e.note_id;
+    return key == e.key;
+}
+
 fn dbLin(db: f32) f32 {
     return std.math.pow(f32, 10, db / 20);
 }
@@ -330,7 +338,7 @@ fn freeVoice(vs: []SVoice, limit: usize, clock: u64) *SVoice {
 }
 
 fn applyExpr(vs: []SVoice, e: Ev) void {
-    for (vs) |*v| if (v.on and v.gate and (v.note_id == e.note_id or (e.note_id < 0 and v.key == e.key))) switch (e.expr) {
+    for (vs) |*v| if (v.on and v.gate and sameNote(v.note_id, v.key, e)) switch (e.expr) {
         .tuning => v.bend = e.value,
         .pressure => v.press = e.value,
         .brightness => v.slide = e.value,
@@ -423,7 +431,7 @@ pub const Sampler = struct {
             s.sus_keys[e.key & 127] = true;
             return;
         }
-        for (&s.voices) |*v| if (v.on and v.gate and (v.note_id == e.note_id or (e.note_id < 0 or v.note_id < 0) and v.key == e.key)) {
+        for (&s.voices) |*v| if (v.on and v.gate and sameNote(v.note_id, v.key, e)) {
             v.gate = false;
             v.amp.off();
             v.flt.off();
@@ -562,12 +570,18 @@ pub const Drums = struct {
     clock: u64 = 0,
     /// Last trigger per pad (song sample), for the UI's pad lights.
     hit: [max_pads]i64 = @splat(std.math.minInt(i64)),
+    /// Multi-out (plugin builds only, src/fxplug; the engine leaves it null): extra stereo outputs
+    /// for the whole block given to `process`. A pad whose `out_of` is n ≥ 1 (and n ≤ outs.len)
+    /// plays on outs[n − 1] instead of the main output; sends are unaffected.
+    outs: ?[]const [2][]f32 = null,
+    out_of: [max_pads]u8 = @splat(0),
+    outs_off: usize = 0,
 
     pub fn init(fs: f64) Drums {
         return .{ .fs = @floatCast(fs) };
     }
     pub fn reset(d: *Drums) void {
-        d.* = .{ .fs = d.fs };
+        d.* = .{ .fs = d.fs, .outs = d.outs, .out_of = d.out_of };
     }
 
     fn trigger(d: *Drums, p: *const [F.max_params]f32, pads: []const Pad, zones: []const Zone, e: Ev, x: i64) void {
@@ -615,6 +629,7 @@ pub const Drums = struct {
             if (ei < evs.len) m = @min(m, evs[ei].offset - i);
             if (m == 0) m = 1;
             const sv: ?[2][2][]f32 = if (send) |sd| .{ .{ sd[0][0][i..][0..m], sd[0][1][i..][0..m] }, .{ sd[1][0][i..][0..m], sd[1][1][i..][0..m] } } else null;
+            d.outs_off = i;
             d.run(p, pads, zones, out_l[i..][0..m], out_r[i..][0..m], sv);
             i += m;
         }
@@ -669,7 +684,17 @@ pub const Drums = struct {
             const pan = panGains(pp[F.pad.pan] + v.pan);
             const end: f64 = @floatFromInt(if (z.end == 0) z.frames() else @min(z.end, z.frames()));
             const lo: f64 = @floatFromInt(z.start);
-            for (ol, or_, 0..) |*l, *r, k| {
+            // multi-out: this pad's own output (plugin builds), else the main output
+            var dl = ol;
+            var dr = or_;
+            if (d.outs) |os| {
+                const o = d.out_of[v.pad % max_pads];
+                if (o >= 1 and o <= os.len) {
+                    dl = os[o - 1][0][d.outs_off..][0..ol.len];
+                    dr = os[o - 1][1][d.outs_off..][0..ol.len];
+                }
+            }
+            for (dl, dr, 0..) |*l, *r, k| {
                 const a = v.amp.next(&ac);
                 if (v.amp.stage == .idle) {
                     v.on = false;
@@ -818,7 +843,7 @@ pub const Specimen = struct {
     }
 
     fn noteOff(s: *Specimen, e: Ev) void {
-        for (&s.voices) |*v| if (v.on and v.gate and (v.note_id == e.note_id or (e.note_id < 0 or v.note_id < 0) and v.key == e.key)) {
+        for (&s.voices) |*v| if (v.on and v.gate and sameNote(v.note_id, v.key, e)) {
             v.gate = false;
             v.amp.off();
         };
@@ -855,7 +880,7 @@ pub const Specimen = struct {
         switch (e.kind) {
             .on => if (e.value > 0) s.noteOn(p, e, x) else s.noteOff(e),
             .off => s.noteOff(e),
-            .expr => for (&s.voices) |*v| if (v.on and v.gate and (v.note_id == e.note_id or (e.note_id < 0 and v.key == e.key))) switch (e.expr) {
+            .expr => for (&s.voices) |*v| if (v.on and v.gate and sameNote(v.note_id, v.key, e)) switch (e.expr) {
                 .tuning => v.bend = e.value,
                 .pressure => v.press = e.value,
                 .brightness => v.slide = e.value,
@@ -1188,4 +1213,22 @@ test "specimen: block size does not change the output" {
         outs[oi] = l;
     }
     try testing.expectEqualSlices(f32, &outs[0], &outs[1]);
+}
+
+test "note-off without note ids releases only its own key (MIDI / VST3 / AU input)" {
+    var tone: [4800]f32 = undefined;
+    for (&tone, 0..) |*x, i| x.* = @sin(@as(f32, @floatFromInt(i)) * 0.05);
+    const zones = [_]Zone{.{ .ch = .{ &tone, &tone }, .rate = 48_000, .root = 60, .loop = true, .ls = 100, .le = 4700 }};
+    var s = Sampler.init(48_000);
+    const p = F.defaults(.sampler);
+    var l: [64]f32 = undefined;
+    var r: [64]f32 = undefined;
+    const evs = [_]Ev{ .{ .offset = 0, .kind = .on, .key = 57, .value = 0.8 }, .{ .offset = 0, .kind = .on, .key = 64, .value = 0.8 }, .{ .offset = 10, .kind = .off, .key = 64, .value = 0.5 } };
+    s.process(&p, &zones, &evs, 0, &l, &r);
+    var gated: [2]bool = .{ false, false };
+    for (s.voices) |v| if (v.on and v.gate) {
+        if (v.key == 57) gated[0] = true;
+        if (v.key == 64) gated[1] = true;
+    };
+    try std.testing.expect(gated[0] and !gated[1]);
 }

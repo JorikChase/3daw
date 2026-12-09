@@ -9,7 +9,7 @@
 const std = @import("std");
 const Ctx = @import("../../buildcfg/ctx.zig").Ctx;
 
-pub const kinds = [_][]const u8{ "eq", "shaper", "compressor", "delay", "saturator", "limiter", "multiband", "tune", "reverb", "scope", "correlation", "spectrum", "loudness", "width" };
+pub const kinds = [_][]const u8{ "eq", "shaper", "compressor", "delay", "saturator", "limiter", "multiband", "tune", "reverb", "scope", "correlation", "spectrum", "loudness", "width", "sampler", "drums", "specimen" };
 
 fn pluginModule(b: *std.Build, c: *Ctx, kind: []const u8, optimize: std.builtin.OptimizeMode, export_entry: bool) *std.Build.Module {
     const opts = b.addOptions();
@@ -21,7 +21,18 @@ fn pluginModule(b: *std.Build, c: *Ctx, kind: []const u8, optimize: std.builtin.
     return m;
 }
 
+var audiofile: ?*std.Build.Module = null;
+
 fn addDeps(m: *std.Build.Module, c: *Ctx) void {
+    // the app's ExtAudioFile decoder (instruments load their sample files with it)
+    const af = audiofile orelse blk: {
+        const x = m.owner.createModule(.{ .root_source_file = m.owner.path("src/app/audiofile.zig"), .target = c.target, .link_libc = true });
+        x.addImport("platform", c.platform);
+        if (c.target.result.os.tag == .macos) x.linkFramework("AudioToolbox", .{});
+        audiofile = x;
+        break :blk x;
+    };
+    m.addImport("audiofile", af);
     m.addImport("core", c.core);
     m.addImport("dsp", c.dsp);
     m.addImport("io", c.io);
