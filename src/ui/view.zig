@@ -55,7 +55,7 @@ pub const aero = @import("aero_ui.zig");
 pub const Bottom = enum { devices, piano };
 pub const PrTool = enum { draw, select };
 /// MIDI depth: the piano roll's tools-strip actions (docs/ux/midi-depth.md).
-pub const PrAct = enum { quantize, swing, humanize, legato, glue, split, strum, arp, arp_style, lane, steps };
+pub const PrAct = enum { quantize, swing, humanize, legato, glue, split, strum, arp, arp_style, lane, steps, color };
 pub const lay = @import("layout/kit.zig");
 
 const Rect = draw.Rect;

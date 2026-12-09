@@ -46,7 +46,7 @@ pub const vel_h: f32 = 56;
 pub const ruler_h: f32 = 16;
 pub const title_h: f32 = Layout.panel_title_h;
 /// MIDI depth: the tools strip under the title (fold, note tools, lane picker, steps).
-pub const tools_h: f32 = 20;
+pub const tools_h: f32 = 28; // D93: 24 pt chips
 
 /// MIDI depth: what the lane under the grid shows and edits.
 pub const LaneKind = enum { velocity, release, pitch, pressure, slide, cc };
@@ -307,11 +307,12 @@ pub const Parts = struct { title: Rect, tools: Rect, ruler: Rect, keys: Rect, gr
 
 pub fn parts(L: Layout) Parts {
     const a = L.panel;
-    const th = std.math.clamp(a.h - title_h, 0, tools_h);
+    // D93 responsive: the tools strip folds away below 220 pt, the lane below 260 pt
+    const th: f32 = if (a.h < 220) 0 else std.math.clamp(a.h - title_h, 0, tools_h);
     const r_y = a.y + title_h + th;
     const rh = std.math.clamp(a.h - title_h - th, 0, ruler_h);
     const top = r_y + rh;
-    const vh = std.math.clamp((a.h - title_h - th - rh) / 3, 0, vel_h); // small areas: smaller lane
+    const vh: f32 = if (a.h < 260) 0 else std.math.clamp((a.h - title_h - th - rh) / 3, 0, vel_h); // small areas: smaller lane
     const vel_y = a.y + a.h - vh;
     return .{
         .title = .{ .x = a.x, .y = a.y, .w = a.w, .h = title_h },
@@ -493,6 +494,13 @@ pub fn addMidiRect(add: Rect) Rect {
 
 // ------------------------------------------------------------------ the editor
 
+/// D93: a 24 pt-high chip (tools strip, step sequencer): the minimum hit size at any window size.
+fn chip24(v: *View, id: []const u8, tag: vw.Target, name: []const u8, label: []const u8, on: bool, w: f32) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    wg.button(k, t, LK.Opts{ .id = id, .tag = tag, .role = "button", .name = name, .states = k.fmt(",\"checked\":{}", .{on}), .actions = "[\"click\"]", .w = .fixed, .wv = @max(24, w), .h = .fixed, .hv = 24 }, label, on, t.accent);
+}
+
 fn chip(v: *View, id: []const u8, tag: vw.Target, name: []const u8, label: []const u8, on: bool, w: f32) void {
     const k = &v.lk;
     const t = &v.tok;
@@ -515,15 +523,18 @@ fn toolbar(v: *View, L: Layout, c: ?ClipLoc) void {
         defer k.end();
         editorChips(v, true);
         k.leaf(.{ .w = .fixed, .wv = 8 });
+        // D93 responsive: below 900 pt Chord and Other tracks go (still in ⌘K / the menu), below
+        // 620 pt Ghosts and the scale name shorten; Draw/Select and the scale root always stay
+        const w = L.panel.w;
         chip(v, "piano_roll.tool.draw", .{ .pr_tool = .draw }, "Draw", "Draw", s.tool == .draw, 40);
         chip(v, "piano_roll.tool.select", .{ .pr_tool = .select }, "Select", "Select", s.tool == .select, 44);
         k.leaf(.{ .w = .fixed, .wv = 8 });
         chip(v, "piano_roll.scale_root", .pr_root, "Scale root", note_names[s.root % 12], s.mode != .off, 26);
-        chip(v, "piano_roll.scale_mode", .pr_mode, "Scale", modeLabel(s.mode), s.mode != .off, 76);
-        chip(v, "piano_roll.chord", .pr_chord, "Chord stamp", chordLabel(s.chord), s.chord != .off, 70);
+        if (w >= 620) chip(v, "piano_roll.scale_mode", .pr_mode, "Scale", modeLabel(s.mode), s.mode != .off, 76);
+        if (w >= 900) chip(v, "piano_roll.chord", .pr_chord, "Chord stamp", chordLabel(s.chord), s.chord != .off, 70);
         k.leaf(.{ .w = .fixed, .wv = 8 });
-        chip(v, "piano_roll.ghosts", .pr_ghosts, "Ghost notes", "Ghosts", s.ghosts, 48);
-        chip(v, "piano_roll.others", .pr_others, "Other tracks", "Other tracks", s.others, 74);
+        if (w >= 620) chip(v, "piano_roll.ghosts", .pr_ghosts, "Ghost notes", "Ghosts", s.ghosts, 48);
+        if (w >= 900) chip(v, "piano_roll.others", .pr_others, "Other tracks", "Other tracks", s.others, 74);
         k.leaf(.{ .w = .grow });
         if (c) |cl| {
             k.text(cl.tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
@@ -797,23 +808,28 @@ fn toolsStrip(v: *View, L: Layout) void {
     {
         k.box(.{ .id = "piano_roll.tools", .role = "toolbar", .name = "Note tools", .w = .grow, .h = .grow, .bg = t.surface_panel, .pad = .{ .l = 8, .r = 12 }, .gap = 3, .cross = .center });
         defer k.end();
-        chip(v, "piano_roll.fold", .pr_fold, "Fold", "Fold", s.fold, 34);
+        // D93: 24 pt chips; below 900 pt the per-selection tools go to the radial note menu
+        // (right-click a note) and ⌥ keys, below 560 pt only Fold, Quantize, Colour and Lane stay
+        const w = L.panel.w;
+        chip24(v, "piano_roll.fold", .pr_fold, "Fold", "Fold", s.fold, 34);
         k.leaf(.{ .w = .fixed, .wv = 6 });
-        chip(v, "piano_roll.act.quantize", .{ .pr_act = .quantize }, "Quantize", "Quantize", false, 54);
-        // labels live until the kit emits: format them in its frame arena, not on the stack
-        chip(v, "piano_roll.act.swing", .{ .pr_act = .swing }, "Swing", k.fmt("Swing {d:.0}%", .{s.swing * 100}), s.swing > 0, 62);
-        chip(v, "piano_roll.act.humanize", .{ .pr_act = .humanize }, "Humanize", "Humanize", false, 58);
-        chip(v, "piano_roll.act.legato", .{ .pr_act = .legato }, "Legato", "Legato", false, 44);
-        chip(v, "piano_roll.act.glue", .{ .pr_act = .glue }, "Glue", "Glue", false, 34);
-        chip(v, "piano_roll.act.split", .{ .pr_act = .split }, "Split", "Split", false, 34);
-        chip(v, "piano_roll.act.strum", .{ .pr_act = .strum }, "Strum", "Strum", false, 40);
-        chip(v, "piano_roll.act.arp", .{ .pr_act = .arp }, "Arpeggiate", "Arp", false, 30);
-        chip(v, "piano_roll.act.arp_style", .{ .pr_act = .arp_style }, "Arpeggio order", arpLabel(s.arp), false, 70);
+        chip24(v, "piano_roll.act.quantize", .{ .pr_act = .quantize }, "Quantize", "Quantize", false, 58);
+        if (w >= 900) {
+            chip24(v, "piano_roll.act.swing", .{ .pr_act = .swing }, "Swing", k.fmt("Swing {d:.0}%", .{s.swing * 100}), s.swing > 0, 62);
+            chip24(v, "piano_roll.act.humanize", .{ .pr_act = .humanize }, "Humanize", "Humanize", false, 58);
+            chip24(v, "piano_roll.act.legato", .{ .pr_act = .legato }, "Legato", "Legato", false, 44);
+            chip24(v, "piano_roll.act.glue", .{ .pr_act = .glue }, "Glue", "Glue", false, 34);
+            chip24(v, "piano_roll.act.split", .{ .pr_act = .split }, "Split", "Split", false, 34);
+            chip24(v, "piano_roll.act.strum", .{ .pr_act = .strum }, "Strum", "Strum", false, 40);
+            chip24(v, "piano_roll.act.arp", .{ .pr_act = .arp }, "Arpeggiate", "Arp", false, 30);
+            chip24(v, "piano_roll.act.arp_style", .{ .pr_act = .arp_style }, "Arpeggio order", arpLabel(s.arp), false, 70);
+        }
         k.leaf(.{ .w = .fixed, .wv = 6 });
+        chip24(v, "piano_roll.color", .{ .pr_act = .color }, "Note colour", if (w >= 560) s.color_mode.label() else "Colour", s.color_mode != .pitch, if (w >= 560) 96 else 48);
         var lb: [16]u8 = undefined;
-        chip(v, "piano_roll.lane", .{ .pr_act = .lane }, "Lane", k.fmt("{s}", .{laneLabel(s, &lb)}), s.lane != .velocity, 50);
+        if (s.lane != .velocity or w >= 400) chip24(v, "piano_roll.lane", .{ .pr_act = .lane }, "Lane", k.fmt("{s}", .{laneLabel(s, &lb)}), s.lane != .velocity, 50);
         k.leaf(.{ .w = .grow });
-        chip(v, "piano_roll.steps", .{ .pr_act = .steps }, "Step sequencer", "Steps", false, 40);
+        if (w >= 400) chip24(v, "piano_roll.steps", .{ .pr_act = .steps }, "Step sequencer", "Steps", false, 44);
     }
     k.finish();
 }
@@ -1011,6 +1027,7 @@ fn act(v: *View, L: Layout, p: *const core.Project, a: vw.PrAct, mods: T.Mods) v
         .swing => s.swing = if (s.swing >= 0.75) 0 else s.swing + 0.25,
         .arp_style => s.arp = @enumFromInt((@intFromEnum(s.arp) + 1) % @typeInfo(M.ArpStyle).@"enum".fields.len),
         .lane => nextLane(s),
+        .color => s.color_mode = s.color_mode.next(),
         .steps => openSteps(v),
         else => if (toolCmd(v, p, al, a, mods)) |c| v.edit(c, 0),
     }
