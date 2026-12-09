@@ -46,7 +46,7 @@ pub const vel_h: f32 = 56;
 pub const ruler_h: f32 = 16;
 pub const title_h: f32 = Layout.panel_title_h;
 /// MIDI depth: the tools strip under the title (fold, note tools, lane picker, steps).
-pub const tools_h: f32 = 20;
+pub const tools_h: f32 = 28; // D93: 24 pt chips
 
 /// MIDI depth: what the lane under the grid shows and edits.
 pub const LaneKind = enum { velocity, release, pitch, pressure, slide, cc };
@@ -80,7 +80,8 @@ pub const State = struct {
     ppq: f32 = 72,
     scroll_x: f32 = 0,
     scroll_y: f32 = 0,
-    key_h: f32 = 10,
+    /// D93: 16 pt rows by default, so notes read (and hit) as buttons.
+    key_h: f32 = 16,
     root: u8 = 0,
     mode: ScaleMode = .off,
     chord: Chord = .off,
@@ -123,6 +124,21 @@ pub const State = struct {
     /// Swing for the tools-strip / ⇧⌘U quantise, 0..1.
     swing: f32 = 0,
     arp: M.ArpStyle = .up,
+    // ---- D93 playful notes (docs/ux/playful-notes.md)
+    color_mode: @import("note_btn.zig").ColorMode = .pitch,
+    /// Notes placed here, for the landing pop: (content tick, key) waiting for its id, then ids
+    /// with the clock time they landed.
+    pop_wait: ?struct { clip: Id, tick: Tick, key: u8 } = null,
+    born: [8]struct { id: Id = 0, t: f32 = 0 } = @splat(.{}),
+    born_i: u8 = 0,
+    /// ⌘4: snap to the grid (Live: snap toggle).
+    snap: bool = true,
+    // D93 step sequencer: page (in pages of the visible step count), first row shown, the row
+    // pattern actions apply to, the pattern-library list (D94 hook) open.
+    step_page: u8 = 0,
+    step_row0: u8 = 0,
+    step_row: ?u8 = null,
+    pat_lib: bool = false,
     /// A CC point waiting for its lane to exist (the lane is created by the first click).
     cc_pending: ?struct { track: Id, tick: Tick, value: f32 } = null,
 
@@ -292,11 +308,12 @@ pub const Parts = struct { title: Rect, tools: Rect, ruler: Rect, keys: Rect, gr
 
 pub fn parts(L: Layout) Parts {
     const a = L.panel;
-    const th = std.math.clamp(a.h - title_h, 0, tools_h);
+    // D93 responsive: the tools strip folds away below 220 pt, the lane below 260 pt
+    const th: f32 = if (a.h < 220) 0 else std.math.clamp(a.h - title_h, 0, tools_h);
     const r_y = a.y + title_h + th;
     const rh = std.math.clamp(a.h - title_h - th, 0, ruler_h);
     const top = r_y + rh;
-    const vh = std.math.clamp((a.h - title_h - th - rh) / 3, 0, vel_h); // small areas: smaller lane
+    const vh: f32 = if (a.h < 260) 0 else std.math.clamp((a.h - title_h - th - rh) / 3, 0, vel_h); // small areas: smaller lane
     const vel_y = a.y + a.h - vh;
     return .{
         .title = .{ .x = a.x, .y = a.y, .w = a.w, .h = title_h },
@@ -361,7 +378,7 @@ pub fn updateRows(s: *State, cl: ?ClipLoc) void {
     s.n_rows = n;
 }
 fn floorT(v: *const View, t: Tick, mods: T.Mods) Tick {
-    if (mods.cmd) return t;
+    if (mods.cmd or !v.pr.snap) return t;
     return @divFloor(t, v.pr.grid) * v.pr.grid;
 }
 
@@ -478,6 +495,13 @@ pub fn addMidiRect(add: Rect) Rect {
 
 // ------------------------------------------------------------------ the editor
 
+/// D93: a 24 pt-high chip (tools strip, step sequencer): the minimum hit size at any window size.
+fn chip24(v: *View, id: []const u8, tag: vw.Target, name: []const u8, label: []const u8, on: bool, w: f32) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    wg.button(k, t, LK.Opts{ .id = id, .tag = tag, .role = "button", .name = name, .states = k.fmt(",\"checked\":{}", .{on}), .actions = "[\"click\"]", .w = .fixed, .wv = @max(24, w), .h = .fixed, .hv = 24 }, label, on, t.accent);
+}
+
 fn chip(v: *View, id: []const u8, tag: vw.Target, name: []const u8, label: []const u8, on: bool, w: f32) void {
     const k = &v.lk;
     const t = &v.tok;
@@ -500,15 +524,18 @@ fn toolbar(v: *View, L: Layout, c: ?ClipLoc) void {
         defer k.end();
         editorChips(v, true);
         k.leaf(.{ .w = .fixed, .wv = 8 });
+        // D93 responsive: below 900 pt Chord and Other tracks go (still in ⌘K / the menu), below
+        // 620 pt Ghosts and the scale name shorten; Draw/Select and the scale root always stay
+        const w = L.panel.w;
         chip(v, "piano_roll.tool.draw", .{ .pr_tool = .draw }, "Draw", "Draw", s.tool == .draw, 40);
         chip(v, "piano_roll.tool.select", .{ .pr_tool = .select }, "Select", "Select", s.tool == .select, 44);
         k.leaf(.{ .w = .fixed, .wv = 8 });
         chip(v, "piano_roll.scale_root", .pr_root, "Scale root", note_names[s.root % 12], s.mode != .off, 26);
-        chip(v, "piano_roll.scale_mode", .pr_mode, "Scale", modeLabel(s.mode), s.mode != .off, 76);
-        chip(v, "piano_roll.chord", .pr_chord, "Chord stamp", chordLabel(s.chord), s.chord != .off, 70);
+        if (w >= 620) chip(v, "piano_roll.scale_mode", .pr_mode, "Scale", modeLabel(s.mode), s.mode != .off, 76);
+        if (w >= 900) chip(v, "piano_roll.chord", .pr_chord, "Chord stamp", chordLabel(s.chord), s.chord != .off, 70);
         k.leaf(.{ .w = .fixed, .wv = 8 });
-        chip(v, "piano_roll.ghosts", .pr_ghosts, "Ghost notes", "Ghosts", s.ghosts, 48);
-        chip(v, "piano_roll.others", .pr_others, "Other tracks", "Other tracks", s.others, 74);
+        if (w >= 620) chip(v, "piano_roll.ghosts", .pr_ghosts, "Ghost notes", "Ghosts", s.ghosts, 48);
+        if (w >= 900) chip(v, "piano_roll.others", .pr_others, "Other tracks", "Other tracks", s.others, 74);
         k.leaf(.{ .w = .grow });
         if (c) |cl| {
             k.text(cl.tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
@@ -619,37 +646,74 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
             }
         }
     }
-    // this clip's notes
+    // this clip's notes: D93 buttons (colour by pitch class / velocity / track, velocity as fill,
+    // hover lift, press squash, landing pop when motion is allowed)
     const ccol = tk.fromRgb24(cl.clip.color);
+    const nb = @import("note_btn.zig");
+    const motion = v.anim.springs(true);
     for (cl.nt.notes.items) |*n| {
         if (n.clip != cl.key) continue;
         const r = noteRect(v, P, n);
         if (r.x > G.x + G.w or r.x + r.w < G.x or r.y > G.y + G.h or r.y + r.h < G.y) continue;
         const sel = s.sel.contains(n.id);
-        const a: u8 = @intFromFloat(110 + 145 * std.math.clamp(n.velocity, 0, 1));
-        var col = tk.withAlpha(tk.mix(ccol, 0xffffffff, 0.15), a);
-        if (n.mute) col = tk.withAlpha(t.text_dim, 120);
-        if (t.look.skinned()) { // instrument looks: velocity-weighted fill + a hairline in the clip colour
-            const sk = @import("skin.zig");
-            const nc = if (n.mute) t.text_dim else sk.trackColor(t, cl.clip.color);
-            const fa: u8 = @intFromFloat(50 + 120 * std.math.clamp(n.velocity, 0, 1));
-            const prim = @import("prim.zig");
-            prim.shape(e, r, tk.withAlpha(nc, if (sel) 220 else fa), t.look.shapeOf(.clip).style(), G);
+        // a note placed here just appeared: it lands now
+        if (s.pop_wait) |pw| if (pw.clip == cl.clip.id and pw.tick == n.tick and pw.key == n.key) {
+            s.born[s.born_i % s.born.len] = .{ .id = n.id, .t = v.anim.t };
+            s.born_i +%= 1;
+            s.pop_wait = null;
+        };
+        var pop: f32 = 0;
+        for (s.born) |b| if (b.id == n.id) {
+            pop = nb.popOf(v.anim.t - b.t, motion);
+        };
+        const hover = switch (v.hover) {
+            .piano_note, .piano_note_r => |id| id == n.id,
+            else => false,
+        };
+        const pressed = switch (v.drag) {
+            .pr_move => |d| d.anchor == n.id and d.last_dt == 0 and d.last_dk == 0,
+            .pr_resize => |d| d.anchor == n.id and d.last == 0,
+            else => false,
+        };
+        const skinned = t.look.skinned();
+        var shp: ?@import("prim.zig").ShapeStyle = null;
+        if (skinned) {
             var st = t.look.shapeOf(.clip).style();
-            st.stroke = if (sel) 1.5 else 1;
-            prim.shape(e, r, if (sel) t.focus_ring else nc, st, G);
-            if (t.look.isDie() and r.w > 26 and s.key_h >= 9) {
-                var nb: [8]u8 = undefined;
-                e.text(.micro, keyName(n.key, &nb), r.x + 3, r.y + r.h - 1.5, if (sel) sk.onColor(nc) else t.text_primary, r.intersect(G));
-            }
-        } else {
-            if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, 2, G);
-            e.rect(r, if (sel) tk.mix(col, 0xffffffff, 0.35) else col, 1.5, G);
+            st.stroke = 0;
+            shp = st;
+        }
+        const track_col = if (skinned) @import("skin.zig").trackColor(t, cl.clip.color) else tk.mix(ccol, 0xffffffff, 0.15);
+        nb.draw_(e, r, .{
+            .color = nb.colorOf(s.color_mode, n.key, n.velocity, track_col),
+            .velocity = n.velocity,
+            .selected = sel,
+            .hover = hover,
+            .pressed = pressed,
+            .muted = n.mute,
+            .pop = pop,
+            .focus = t.focus_ring,
+            .shape = shp,
+            .fill = r.w > 10 and s.key_h >= 7,
+        }, G);
+        if (t.look.isDie() and r.w > 26 and s.key_h >= 9) {
+            var kb: [8]u8 = undefined;
+            e.text(.micro, keyName(n.key, &kb), r.x + 3, r.y + r.h - 1.5, t.text_primary, r.intersect(G));
         }
         if (n.hasExpression()) e.rect(.{ .x = r.x + 1, .y = r.y + r.h / 2 - 0.5, .w = @min(6, r.w - 2), .h = 1 }, t.modulation, 0, G);
         v.node(.{ .piano_note = n.id }, r, G);
         const ew = @min(6, r.w / 3);
         v.node(.{ .piano_note_r = n.id }, .{ .x = r.x + r.w - ew, .y = r.y, .w = ew + 1, .h = r.h }, G);
+    }
+    // D93: alt-drag duplicate preview (ghost copies of the selection at the drop offset)
+    if (v.drag == .pr_dup) {
+        const d = v.drag.pr_dup;
+        for (s.orig.items) |o| {
+            const k = @as(i32, o.key) + d.dk;
+            if (k < 0 or k > 127) continue;
+            const gn: M.Note = .{ .id = 0, .clip = cl.key, .tick = o.tick + d.dt, .length = o.length, .key = @intCast(k), .velocity = o.vel };
+            const gr = noteRect(v, P, &gn);
+            nb.draw_(e, gr, .{ .color = tk.withAlpha(nb.colorOf(s.color_mode, gn.key, o.vel, ccol), 120), .velocity = o.vel, .focus = t.focus_ring, .fill = false }, G);
+        }
     }
     // collab polish: peers' selected notes and playheads in this clip
     @import("collab_ui.zig").emitPiano(v, e, P, cl, G);
@@ -745,23 +809,28 @@ fn toolsStrip(v: *View, L: Layout) void {
     {
         k.box(.{ .id = "piano_roll.tools", .role = "toolbar", .name = "Note tools", .w = .grow, .h = .grow, .bg = t.surface_panel, .pad = .{ .l = 8, .r = 12 }, .gap = 3, .cross = .center });
         defer k.end();
-        chip(v, "piano_roll.fold", .pr_fold, "Fold", "Fold", s.fold, 34);
+        // D93: 24 pt chips; below 900 pt the per-selection tools go to the radial note menu
+        // (right-click a note) and ⌥ keys, below 560 pt only Fold, Quantize, Colour and Lane stay
+        const w = L.panel.w;
+        chip24(v, "piano_roll.fold", .pr_fold, "Fold", "Fold", s.fold, 34);
         k.leaf(.{ .w = .fixed, .wv = 6 });
-        chip(v, "piano_roll.act.quantize", .{ .pr_act = .quantize }, "Quantize", "Quantize", false, 54);
-        // labels live until the kit emits: format them in its frame arena, not on the stack
-        chip(v, "piano_roll.act.swing", .{ .pr_act = .swing }, "Swing", k.fmt("Swing {d:.0}%", .{s.swing * 100}), s.swing > 0, 62);
-        chip(v, "piano_roll.act.humanize", .{ .pr_act = .humanize }, "Humanize", "Humanize", false, 58);
-        chip(v, "piano_roll.act.legato", .{ .pr_act = .legato }, "Legato", "Legato", false, 44);
-        chip(v, "piano_roll.act.glue", .{ .pr_act = .glue }, "Glue", "Glue", false, 34);
-        chip(v, "piano_roll.act.split", .{ .pr_act = .split }, "Split", "Split", false, 34);
-        chip(v, "piano_roll.act.strum", .{ .pr_act = .strum }, "Strum", "Strum", false, 40);
-        chip(v, "piano_roll.act.arp", .{ .pr_act = .arp }, "Arpeggiate", "Arp", false, 30);
-        chip(v, "piano_roll.act.arp_style", .{ .pr_act = .arp_style }, "Arpeggio order", arpLabel(s.arp), false, 70);
+        chip24(v, "piano_roll.act.quantize", .{ .pr_act = .quantize }, "Quantize", "Quantize", false, 58);
+        if (w >= 900) {
+            chip24(v, "piano_roll.act.swing", .{ .pr_act = .swing }, "Swing", k.fmt("Swing {d:.0}%", .{s.swing * 100}), s.swing > 0, 62);
+            chip24(v, "piano_roll.act.humanize", .{ .pr_act = .humanize }, "Humanize", "Humanize", false, 58);
+            chip24(v, "piano_roll.act.legato", .{ .pr_act = .legato }, "Legato", "Legato", false, 44);
+            chip24(v, "piano_roll.act.glue", .{ .pr_act = .glue }, "Glue", "Glue", false, 34);
+            chip24(v, "piano_roll.act.split", .{ .pr_act = .split }, "Split", "Split", false, 34);
+            chip24(v, "piano_roll.act.strum", .{ .pr_act = .strum }, "Strum", "Strum", false, 40);
+            chip24(v, "piano_roll.act.arp", .{ .pr_act = .arp }, "Arpeggiate", "Arp", false, 30);
+            chip24(v, "piano_roll.act.arp_style", .{ .pr_act = .arp_style }, "Arpeggio order", arpLabel(s.arp), false, 70);
+        }
         k.leaf(.{ .w = .fixed, .wv = 6 });
+        chip24(v, "piano_roll.color", .{ .pr_act = .color }, "Note colour", if (w >= 560) s.color_mode.label() else "Colour", s.color_mode != .pitch, if (w >= 560) 96 else 48);
         var lb: [16]u8 = undefined;
-        chip(v, "piano_roll.lane", .{ .pr_act = .lane }, "Lane", k.fmt("{s}", .{laneLabel(s, &lb)}), s.lane != .velocity, 50);
+        if (s.lane != .velocity or w >= 400) chip24(v, "piano_roll.lane", .{ .pr_act = .lane }, "Lane", k.fmt("{s}", .{laneLabel(s, &lb)}), s.lane != .velocity, 50);
         k.leaf(.{ .w = .grow });
-        chip(v, "piano_roll.steps", .{ .pr_act = .steps }, "Step sequencer", "Steps", false, 40);
+        if (w >= 400) chip24(v, "piano_roll.steps", .{ .pr_act = .steps }, "Step sequencer", "Steps", false, 44);
     }
     k.finish();
 }
@@ -959,6 +1028,7 @@ fn act(v: *View, L: Layout, p: *const core.Project, a: vw.PrAct, mods: T.Mods) v
         .swing => s.swing = if (s.swing >= 0.75) 0 else s.swing + 0.25,
         .arp_style => s.arp = @enumFromInt((@intFromEnum(s.arp) + 1) % @typeInfo(M.ArpStyle).@"enum".fields.len),
         .lane => nextLane(s),
+        .color => s.color_mode = s.color_mode.next(),
         .steps => openSteps(v),
         else => if (toolCmd(v, p, al, a, mods)) |c| v.edit(c, 0),
     }
@@ -1103,6 +1173,9 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             for (news, ks) |*nn, kk| nn.* = .{ .tick = tick, .length = s.note_len, .key = kk, .velocity = 100.0 / 127.0 };
             v.edit(.{ .add_notes = .{ .clip = cl.clip.id, .notes = news } }, key);
             v.drag_serial +%= 1;
+            s.pop_wait = .{ .clip = cl.clip.id, .tick = tick, .key = ks[0] };
+            // D93: keep dragging right to stretch the note just placed (Live/FL: draw-and-drag)
+            v.drag = .{ .pr_place = .{ .clip = cl.clip.id, .tick = tick, .x0 = x, .len0 = s.note_len, .keys = keys, .n_keys = @intCast(ks.len), .last = s.note_len } };
             audition(v, cl.tr.id, k, 100.0 / 127.0);
         },
         .piano_keys => {
@@ -1126,6 +1199,10 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
                 s.sel.put(v.gpa, id, {}) catch {};
             }
             snapshot(v, p);
+            if (mods.alt and target == .piano_note) {
+                v.drag = .{ .pr_dup = .{ .x0 = x, .y0 = y } };
+                return;
+            }
             if (target == .piano_note_r) {
                 s.note_len = n.length;
                 v.drag = .{ .pr_resize = .{ .x0 = x, .last = 0, .anchor = id } };
@@ -1261,6 +1338,31 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
             const val = std.math.clamp(1 - (y - d.lane.y - 4) / @max(1, d.lane.h - 8), 0, 1);
             v.edit(.{ .move_auto_point = .{ .point = d.point, .tick = @max(0, tick), .value = @round(val * 127) / 127 } }, v.dragKey(59, d.point));
         },
+        .pr_place => |*d| {
+            const cl = clipOf(p, d.clip) orelse return;
+            const end = floorT(v, xTick(v, P, x), mods) + (if (mods.cmd or !s.snap) 0 else s.grid);
+            const len = @max(min_len, if (x > d.x0 + 3) end - d.tick else d.len0);
+            if (len == d.last) return;
+            d.last = len;
+            var n: usize = 0;
+            for (cl.nt.notes.items) |nn| if (nn.clip == cl.key and nn.tick == d.tick) {
+                for (d.keys[0..d.n_keys]) |k| n += @intFromBool(k == nn.key);
+            };
+            const ed = batch(v, M.NoteEdit, n) orelse return;
+            var i: usize = 0;
+            for (cl.nt.notes.items) |nn| if (nn.clip == cl.key and nn.tick == d.tick and i < n) {
+                for (d.keys[0..d.n_keys]) |k| if (k == nn.key and i < n) {
+                    ed[i] = .{ .note = nn.id, .tick = nn.tick, .length = len, .key = nn.key, .velocity = nn.velocity };
+                    i += 1;
+                };
+            };
+            s.note_len = len; // the next click places this length
+            v.edit(.{ .edit_notes = .{ .edits = ed[0..i] } }, v.dragKey(60, d.clip));
+        },
+        .pr_dup => |*d| {
+            d.dt = snapDelta(v, dxTicks(v, x - d.x0), mods);
+            d.dk = @intFromFloat(@round(-(y - d.y0) / s.key_h));
+        },
         .pr_box => |*d| {
             d.x1 = x;
             d.y1 = y;
@@ -1282,6 +1384,19 @@ fn snapDelta(v: *const View, dt: Tick, mods: T.Mods) Tick {
 
 pub fn pointerUp(v: *View, L: Layout, p: *const core.Project) void {
     switch (v.drag) {
+        .pr_dup => |d| {
+            if (d.dt == 0 and d.dk == 0) return;
+            const cid = v.pr.clip orelse return;
+            const news = batch(v, M.NewNote, v.pr.orig.items.len) orelse return;
+            var n: usize = 0;
+            for (v.pr.orig.items) |o| {
+                const k = @as(i32, o.key) + d.dk;
+                if (k < 0 or k > 127) continue;
+                news[n] = .{ .tick = @max(0, o.tick + d.dt), .length = o.length, .key = @intCast(k), .velocity = o.vel };
+                n += 1;
+            }
+            if (n > 0) v.edit(.{ .add_notes = .{ .clip = cid, .notes = news[0..n] } }, 0);
+        },
         .pr_box => |d| {
             const P = parts(L);
             const r = Rect{ .x = @min(d.x0, d.x1), .y = @min(d.y0, d.y1), .w = @abs(d.x1 - d.x0), .h = @abs(d.y1 - d.y0) };
@@ -1461,8 +1576,17 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
                 if (quantizeCmd(v, p, a, s.q_strength)) |c| v.edit(c, 0);
                 return true;
             },
+            // D93 / Live: ⌘J joins the selected notes (legato moved to ⌥J)
             .j => {
-                if (legatoCmd(v, p, a)) |c| v.edit(c, 0);
+                if (toolCmd(v, p, a, .glue, mods)) |c| v.edit(c, 0);
+                return true;
+            },
+            .up, .down => {
+                noteAction(v, p, if (key == .up) .octave_up else .octave_down);
+                return true;
+            },
+            .digit4 => {
+                s.snap = !s.snap;
                 return true;
             },
             // MIDI depth: ⌘E split, ⌘G glue, ⌘H humanise, ⌘R strum, ⇧⌘U quantise with swing,
@@ -1488,6 +1612,22 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
             else => {},
         }
     };
+    // D93 quick actions on ⌥ (selection, else clip)
+    if (v.bottom == .piano and s.clip != null and mods.alt and !mods.cmd and !mods.shift) {
+        const na: ?NoteAct = switch (key) {
+            .equal => .double,
+            .minus => .halve,
+            .r => .reverse,
+            .i => .invert,
+            .v => .rand_velocity,
+            .j => .legato,
+            else => null,
+        };
+        if (na) |x| {
+            noteAction(v, p, x);
+            return true;
+        }
+    }
     if (focused(v) and !mods.cmd) switch (key) {
         .b => {
             s.tool = if (s.tool == .draw) .select else .draw;
@@ -1565,6 +1705,76 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
     return false;
 }
 
+// ------------------------------------------------------------------ D93 quick note actions
+
+pub const NoteAct = enum { up, down, octave_up, octave_down, double, halve, reverse, invert, humanize, legato, chop, strum, rand_velocity, glue };
+
+pub fn noteActLabel(a: NoteAct) []const u8 {
+    return switch (a) {
+        .up => "Transpose +1",
+        .down => "Transpose −1",
+        .octave_up => "Octave up",
+        .octave_down => "Octave down",
+        .double => "Double",
+        .halve => "Halve",
+        .reverse => "Reverse",
+        .invert => "Invert",
+        .humanize => "Humanise",
+        .legato => "Legato",
+        .chop => "Chop",
+        .strum => "Strum",
+        .rand_velocity => "Random velocity",
+        .glue => "Join",
+    };
+}
+
+/// One quick action on the selected notes, else the whole clip: one command, one undo step.
+pub fn noteAction(v: *View, p: *const core.Project, a: NoteAct) void {
+    const al = v.batch.allocator();
+    switch (a) {
+        .up, .down, .octave_up, .octave_down => {
+            const ids = targetIds(v, p, al) orelse return;
+            const ed = batch(v, M.NoteEdit, ids.len) orelse return;
+            const d: i32 = switch (a) {
+                .up => 1,
+                .down => -1,
+                .octave_up => 12,
+                else => -12,
+            };
+            var n: usize = 0;
+            for (ids) |id| if (noteOf(p, id)) |nt| {
+                const k = @as(i32, nt.key) + d;
+                if (k < 0 or k > 127) return; // the whole selection moves or nothing does
+                ed[n] = .{ .note = id, .tick = nt.tick, .length = nt.length, .key = @intCast(k), .velocity = nt.velocity };
+                n += 1;
+            };
+            if (n > 0) v.edit(.{ .edit_notes = .{ .edits = ed[0..n] } }, 0);
+        },
+        .double, .halve, .reverse, .invert, .rand_velocity => {
+            const ids = targetIds(v, p, al) orelse return;
+            const op: M.NoteOp = switch (a) {
+                .double => .double,
+                .halve => .halve,
+                .reverse => .reverse,
+                .invert => .invert,
+                else => .rand_velocity,
+            };
+            v.drag_serial +%= 1;
+            v.edit(.{ .transform_notes = .{ .notes = ids, .op = op, .amount = 0.6, .seed = (@as(u64, v.drag_serial) << 24) ^ ids[0] } }, 0);
+        },
+        .humanize, .legato, .chop, .strum, .glue => {
+            const which: vw.PrAct = switch (a) {
+                .humanize => .humanize,
+                .legato => .legato,
+                .chop => .split,
+                .strum => .strum,
+                else => .glue,
+            };
+            if (toolCmd(v, p, al, which, .{})) |c| v.edit(c, 0);
+        },
+    }
+}
+
 /// The piano roll has the keyboard: notes selected, or the pointer over it.
 fn focused(v: *const View) bool {
     if (v.bottom != .piano or v.pr.clip == null) return false;
@@ -1610,11 +1820,34 @@ fn selectNext(v: *View, cl: ClipLoc, back: bool) void {
     s.sel.put(v.gpa, b.id, {}) catch {};
 }
 
+fn wheelVelocity(v: *View, p: *const core.Project, id: Id, dy: f32, fine: bool) bool {
+    const n = noteOf(p, id) orelse return false;
+    const step: f32 = (if (fine) @as(f32, 1) else 4) / 127.0 * (if (dy > 0) @as(f32, -1) else 1);
+    if (dy == 0) return false;
+    if (v.pr.sel.contains(id)) {
+        snapshot(v, p);
+        const ed = liveOrig(v, p) orelse return true;
+        for (ed) |*e| e.velocity = std.math.clamp(@round((e.velocity + step) * 127) / 127, 1.0 / 127.0, 1);
+        v.edit(.{ .edit_notes = .{ .edits = ed } }, v.dragKey(61, id ^ 0x77));
+    } else {
+        const ed = batch(v, M.NoteEdit, 1) orelse return true;
+        ed[0] = .{ .note = id, .tick = n.tick, .length = n.length, .key = n.key, .velocity = std.math.clamp(@round((n.velocity + step) * 127) / 127, 1.0 / 127.0, 1) };
+        v.edit(.{ .edit_notes = .{ .edits = ed } }, v.dragKey(61, id ^ 0x77));
+    }
+    return true;
+}
+
 /// Wheel over the piano roll (true = handled).
-pub fn scrolled(v: *View, L: Layout, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
+pub fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
     if (v.bottom != .piano or !L.panel.contains(x, y)) return false;
     const s = &v.pr;
     const P = parts(L);
+    // D93: the wheel over a note sets its velocity (the selection's, if the note is selected);
+    // Shift = fine. One undo step per wheel gesture.
+    if (!mods.alt and !mods.cmd) switch (v.hitTest(x, y)) {
+        .piano_note, .piano_note_r => |id| if (wheelVelocity(v, p, id, dy, mods.shift)) return true,
+        else => {},
+    };
     if (mods.alt or mods.cmd) {
         @import("zoom_ui.zig").prZoomAt(v, P, @max(x, P.grid.x), @exp(-dy * 0.01));
         return true;

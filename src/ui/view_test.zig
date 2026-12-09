@@ -1779,11 +1779,12 @@ test "M4 piano roll: draw a note, a scale chord in one command; move, resize, ve
     try testing.expectEqual(@as(usize, 6) - visible, f.p.tracks.items[2].notes.items.len);
 }
 
-test "M5 piano roll: Cmd+A/C/V/D/U/J — select all, copy, paste at the playhead, duplicate, quantise, legato; audition on a key" {
+test "M5 piano roll: Cmd+A/C/V/D/U, Alt+J — select all, copy, paste at the playhead, duplicate, quantise, legato; audition on a key" {
     const gpa = testing.allocator;
     var m = try midiFixture(gpa);
     defer m.f.deinit();
     const f = &m.f;
+    f.v.pr.key_h = 10; // this test is not about zoom (D93 made 16 pt the default)
     piano.open(&f.v, &f.p, m.clip);
     gpa.free(try f.frame(.{}));
     gpa.free(try f.frame(.{}));
@@ -1818,9 +1819,9 @@ test "M5 piano roll: Cmd+A/C/V/D/U/J — select all, copy, paste at the playhead
     try testing.expectEqual(@as(usize, 1), edits(r, .quantize_notes));
     gpa.free(r);
     try testing.expectEqual(3 * tpq + @divTrunc(tpq, 2), notes.items[4].tick);
-    // Cmd+J with nothing selected: legato over the whole clip, one command
+    // ⌥J with nothing selected: legato over the whole clip, one command (D93: ⌘J = join, as Live)
     try f.ev(.{ .key = .{ .key = .escape } });
-    try f.ev(.{ .key = .{ .key = .j, .mods = cmd } });
+    try f.ev(.{ .key = .{ .key = .j, .mods = .{ .alt = true } } });
     r = try f.frame(.{});
     try testing.expectEqual(@as(usize, 1), edits(r, .legato_notes));
     gpa.free(r);
@@ -3352,4 +3353,103 @@ test "instruments: drum rack pads (select, audition, pad chain drag, drop files)
     try testing.expectApproxEqAbs(@as(f32, 0.5), sd.fx[F.specimen.morph], 0.01);
     try testing.expectApproxEqAbs(@as(f32, 0.3 + 0.25), sd.fx[F.specimen.grow], 0.01);
     _ = P;
+}
+
+// ------------------------------------------------------------------ D93 playful notes
+
+test "D93 piano roll: draw-and-stretch, alt-drag duplicate, wheel velocity, ⌥ quick actions, ⌘↑ octave, ⌘J join, ⌘4 snap, radial note menu, colour chip" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    f.v.pr.key_h = 10; // this test is not about zoom (D93 made 16 pt the default)
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const P = piano.parts(f.v.layout());
+    const ti = f.p.trackIndex(m.track).?;
+    const nt = &f.p.tracks.items[ti].notes.items;
+    // draw-and-stretch: press at beat 2 on G, drag to the end of beat 3: one note, 2 beats long
+    const x0 = piano.tickX(&f.v, P, 2 * tpq) + 2;
+    const y0 = piano.keyY(&f.v, P, 67) + 4;
+    try f.ev(.{ .pointer_down = .{ .x = x0, .y = y0 } });
+    gpa.free(try f.frame(.{}));
+    const x1 = piano.tickX(&f.v, P, 4 * tpq) - 3;
+    try f.ev(.{ .pointer_move = .{ .x = x1, .y = y0 } });
+    gpa.free(try f.frame(.{}));
+    try f.ev(.{ .pointer_up = .{ .x = x1, .y = y0 } });
+    gpa.free(try f.frame(.{}));
+    const placed = for (f.p.tracks.items[ti].notes.items) |n| {
+        if (n.key == 67) break n;
+    } else return error.NotPlaced;
+    try testing.expectEqual(2 * tpq, placed.length);
+    try testing.expectEqual(2 * tpq, f.v.pr.note_len); // remembered for the next click
+    // wheel over n1: velocity up by 4/127
+    const v0 = nt.*[0].velocity;
+    const c1 = f.centre(.{ .piano_note = m.n1 });
+    try f.ev(.{ .scroll = .{ .x = c1[0], .y = c1[1], .dx = 0, .dy = -1 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@round((v0 + 4.0 / 127.0) * 127) / 127, nt.*[0].velocity, 1e-4);
+    // alt-drag n1 one beat right: a copy lands there, the original stays
+    const before = nt.len;
+    try f.ev(.{ .pointer_down = .{ .x = c1[0], .y = c1[1], .mods = .{ .alt = true } } });
+    try f.ev(.{ .pointer_move = .{ .x = c1[0] + f.v.pr.ppq * 3, .y = c1[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = c1[0] + f.v.pr.ppq * 3, .y = c1[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(before + 1, nt.len);
+    try testing.expectEqual(@as(core.Tick, 0), nt.*[0].tick);
+    // select n1 + n2: ⌥R reverses (n2 now first), ⌘↑ moves both an octave, ⌥= doubles
+    f.v.pr.sel.clearRetainingCapacity();
+    try f.v.pr.sel.put(gpa, m.n1, {});
+    try f.v.pr.sel.put(gpa, m.n2, {});
+    try f.ev(.{ .key = .{ .key = .r, .mods = .{ .alt = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(tpq, nt.*[0].tick);
+    try f.ev(.{ .key = .{ .key = .up, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 72), nt.*[0].key);
+    try f.ev(.{ .key = .{ .key = .equal, .mods = .{ .alt = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(2 * tpq, nt.*[0].length);
+    // ⌘4 turns snap off and on
+    try f.ev(.{ .key = .{ .key = .digit4, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.pr.snap);
+    try f.ev(.{ .key = .{ .key = .digit4, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    // right-click a note: the radial note menu, whose first action transposes the selection
+    const c2 = f.centre(.{ .piano_note = m.n2 });
+    try f.ev(.{ .pointer_down = .{ .x = c2[0], .y = c2[1], .button = .right } });
+    try f.ev(.{ .pointer_up = .{ .x = c2[0], .y = c2[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.ctx.open and f.v.ctx.on_notes);
+    // the colour chip cycles pitch → velocity
+    @import("ctx_menu.zig").close(&f.v);
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .pr_act = .color }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@import("note_btn.zig").ColorMode.velocity, f.v.pr.color_mode);
+}
+
+test "D93 responsive: a 400 × 300 piano roll folds the tools strip and lane; nothing overflows; 24 pt tool chips" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    var L = f.v.layout();
+    L.panel = .{ .x = 0, .y = 0, .w = 400, .h = 200 };
+    var P = piano.parts(L);
+    try testing.expectEqual(@as(f32, 0), P.tools.h);
+    try testing.expectEqual(@as(f32, 0), P.vel.h);
+    try testing.expect(P.grid.h > 100 and P.grid.x + P.grid.w <= 400);
+    L.panel.h = 300;
+    P = piano.parts(L);
+    try testing.expectEqual(piano.tools_h, P.tools.h);
+    try testing.expect(P.vel.h > 0 and P.vel.y + P.vel.h <= 300);
+    // full size: tool chips are 24 pt high
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const q = f.v.findNode(.{ .pr_act = .quantize }).?.rect;
+    try testing.expect(q.h >= 24);
 }

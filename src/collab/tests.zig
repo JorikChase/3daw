@@ -389,7 +389,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             };
         },
         // MIDI depth
-        .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_notes_mute => blk: {
+        .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_notes_mute, .transform_notes => blk: {
             const b = m5Slot();
             const n = r.uintLessThan(usize, 5);
             for (b.ids[0..n]) |*x| x.* = anyOf(r, p, "notes");
@@ -400,9 +400,12 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
                 .split_notes => .{ .split_notes = .{ .notes = ids, .at = if (r.boolean()) r.intRangeAtMost(i64, -1, 32) * 88_200 else -1, .every = if (r.boolean()) r.intRangeAtMost(i64, -1, 4) * 88_200 else 0 } },
                 .strum_notes => .{ .strum_notes = .{ .notes = ids, .step = r.intRangeAtMost(i64, -1, 4) * 22_050, .down = r.boolean() } },
                 .arpeggiate_notes => .{ .arpeggiate_notes = .{ .notes = ids, .rate = r.intRangeAtMost(i64, -1, 4) * 88_200, .style = r.enumValue(P.ArpStyle), .gate = r.float(f32) * 1.2 } },
+                .transform_notes => .{ .transform_notes = .{ .notes = ids, .op = r.enumValue(P.NoteOp), .amount = r.float(f32) * 1.2, .seed = r.int(u64) } },
                 else => .{ .set_notes_mute = .{ .notes = ids, .on = r.boolean() } },
             };
         },
+        // D93 drum-pattern edits
+        .pattern_edit => .{ .pattern_edit = .{ .clip = anyOf(r, p, "midi_clips"), .op = r.enumValue(P.PatternOp), .step = r.intRangeAtMost(i64, -1, 4) * 44_100, .steps = r.intRangeAtMost(i32, -20, 20), .key = r.uintLessThan(u8, 130), .every = r.uintLessThan(u8, 9), .velocity = r.float(f32) * 1.1, .amount = r.float(f32) * 1.1, .seed = r.int(u64) } },
         .set_note_curve => blk: {
             const S = struct {
                 var ring: [8][P.max_curve_points + 1]P.CurvePoint = undefined;
