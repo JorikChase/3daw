@@ -1338,6 +1338,7 @@ pub const View = struct {
                     if (help_ui.keyDown(v, e.key, e.mods)) return;
                 } else if (help_ui.isChord(e.key, e.mods)) return help_ui.open(v);
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
+                if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // ⌘R field
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
                 if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
                     const was = v.pal.open;
@@ -1358,6 +1359,7 @@ pub const View = struct {
                     if (std.mem.eql(u8, e.text, " ")) return;
                 }
                 if (v.pal.open) return palette.text(v, e.text);
+                if (v.arr.rename != null) return arrsel.renameText(v, e.text);
                 if (v.dialog == .join) return presence.joinText(v, e.text);
                 if (v.dialog == .chat) return collab_ui.text(v, e.text);
                 return;
@@ -1468,8 +1470,8 @@ pub const View = struct {
                 v.sel_clip = null;
             },
             .mute => |id| if (p.trackIndex(id)) |i| v.edit(.{ .set_track_mute = .{ .track = id, .on = !v.pendingBool(.set_track_mute, id, p.tracks.items[i].mute) } }, 0),
-            .solo => |id| if (p.trackIndex(id)) |i| v.edit(.{ .set_track_solo = .{ .track = id, .on = !v.pendingBool(.set_track_solo, id, p.tracks.items[i].solo) } }, 0),
-            .arm => |id| if (p.trackIndex(id)) |i| v.edit(.{ .set_track_arm = .{ .track = id, .on = !v.pendingBool(.set_track_arm, id, p.tracks.items[i].arm) } }, 0),
+            .solo => |id| if (p.trackIndex(id)) |i| arrsel.exclusive(v, p, .solo, id, !v.pendingBool(.set_track_solo, id, p.tracks.items[i].solo), mods),
+            .arm => |id| if (p.trackIndex(id)) |i| arrsel.exclusive(v, p, .arm, id, !v.pendingBool(.set_track_arm, id, p.tracks.items[i].arm), mods),
             .gain => |id| if (p.trackIndex(id)) |i| {
                 v.sel_track = id;
                 if (clicks >= 2) {
@@ -1937,6 +1939,7 @@ pub const View = struct {
             v.node(.arrangement, L.arr, L.arr);
             v.emitArrangement(&e, L, p);
             arrsel.emit(v, &e, L, p); // time selection, insert marker, multi-selection
+            arrsel.emitRename(v, &e, L, p);
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);
             v.emitRuler(&e, L, p);

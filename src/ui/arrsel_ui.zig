@@ -64,6 +64,8 @@ pub const State = struct {
     follow: bool = true,
     /// A manual horizontal scroll while playing pauses Follow until the transport stops.
     follow_hold: bool = false,
+    /// ⌘R: inline rename of a track or clip (Enter commits, Esc cancels, Tab = next track).
+    rename: ?Rename = null,
     /// Drag in progress started on a lane.
     drag_x0: f32 = 0,
     drag_y0: f32 = 0,
@@ -74,6 +76,13 @@ pub const State = struct {
         A.freeClips(gpa, s.board);
         s.board = &.{};
     }
+};
+
+pub const Rename = struct {
+    what: enum { track, clip, midi_clip },
+    id: Id,
+    buf: [48]u8 = undefined,
+    len: usize = 0,
 };
 
 pub fn range(v: *const View) A.Range {
@@ -385,7 +394,122 @@ pub const defaults = [_]Default{
     .{ .action = "transport.record", .chord = "F9" },
     .{ .action = "transport.follow", .chord = "Opt+Shift+F" },
     .{ .action = "transport.metronome", .chord = "O" },
+    .{ .action = "arr.rename", .chord = "Cmd+R" },
+    .{ .action = "arr.automation", .chord = "A" },
 };
+
+// ------------------------------------------------------------------ ⌘R rename (inline)
+
+fn startRename(v: *View, p: *const core.Project) bool {
+    // a selected clip first, else the selected track
+    var cl: std.ArrayList(Id) = .empty;
+    defer cl.deinit(v.gpa);
+    selectedClips(v, p, &cl, v.gpa) catch {};
+    var r: Rename = undefined;
+    if (cl.items.len == 1) {
+        const id = cl.items[0];
+        switch (core.project.findAnyClip(p, id) orelse return false) {
+            .audio => r = .{ .what = .clip, .id = id },
+            .midi => r = .{ .what = .midi_clip, .id = id },
+        }
+        const name = switch (core.project.findAnyClip(p, id).?) {
+            .audio => |l| p.tracks.items[l.track].clips.items[l.clip].name.slice(),
+            .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].name.slice(),
+        };
+        @memcpy(r.buf[0..name.len], name);
+        r.len = name.len;
+    } else {
+        const tid = v.sel_track orelse return false;
+        const i = p.trackIndex(tid) orelse return false;
+        r = .{ .what = .track, .id = tid };
+        const name = p.tracks.items[i].name.slice();
+        @memcpy(r.buf[0..name.len], name);
+        r.len = name.len;
+    }
+    v.arr.rename = r;
+    return true;
+}
+
+fn commitRename(v: *View) void {
+    const r = v.arr.rename orelse return;
+    v.arr.rename = null;
+    const name = core.Name.from(r.buf[0..r.len]);
+    switch (r.what) {
+        .track => v.edit(.{ .rename_track = .{ .track = r.id, .name = name } }, 0),
+        .clip => v.edit(.{ .rename_clip = .{ .clip = r.id, .name = name } }, 0),
+        .midi_clip => v.edit(.{ .rename_midi_clip = .{ .clip = r.id, .name = name } }, 0),
+    }
+}
+
+/// Keys while renaming. Always consumes them.
+pub fn renameKey(v: *View, key: T.Key, mods: T.Mods) void {
+    const r = &(v.arr.rename orelse return);
+    _ = r;
+    switch (key) {
+        .escape => v.arr.rename = null,
+        .enter => commitRename(v),
+        .backspace, .delete => {
+            const rr = &v.arr.rename.?;
+            if (mods.cmd or mods.alt) rr.len = 0 else rr.len -|= 1;
+        },
+        .tab => { // Live: Tab renames the next track
+            const was = v.arr.rename.?;
+            commitRename(v);
+            if (was.what != .track) return;
+            const p = v.project orelse return;
+            const i = p.trackIndex(was.id) orelse return;
+            var k = i + 1;
+            while (k < p.tracks.items.len and p.tracks.items[k].role == .main) k += 1;
+            if (k >= p.tracks.items.len) return;
+            v.sel_track = p.tracks.items[k].id;
+            _ = startRename(v, p);
+        },
+        else => {},
+    }
+}
+
+pub fn renameText(v: *View, s: []const u8) void {
+    const r = &(v.arr.rename orelse return);
+    _ = r;
+    const rr = &v.arr.rename.?;
+    for (s) |ch| {
+        if (ch < 0x20 or ch == 0x7f) continue;
+        if (rr.len >= rr.buf.len) break;
+        rr.buf[rr.len] = ch;
+        rr.len += 1;
+    }
+}
+
+/// The rename field over the track name or the clip's title strip.
+pub fn emitRename(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+    const r = v.arr.rename orelse return;
+    const t = &v.tok;
+    const box: Rect = switch (r.what) {
+        .track => blk: {
+            const i = p.trackIndex(r.id) orelse return;
+            break :blk vw.headerParts(v.trackRow(L, i), L.headers.w).name;
+        },
+        .clip => blk: {
+            const loc = p.findClip(r.id) orelse return;
+            const cr = v.clipRect(L, loc.track, &p.tracks.items[loc.track].clips.items[loc.clip]);
+            break :blk .{ .x = cr.x, .y = cr.y, .w = @max(cr.w, 120), .h = 15 };
+        },
+        .midi_clip => blk: {
+            const l = core.project.findMidiClip(p, r.id) orelse return;
+            const c = p.tracks.items[l.track].midi_clips.items[l.index];
+            const row = v.trackRow(L, l.track);
+            const x0 = v.tickToX(L, c.start);
+            break :blk .{ .x = x0, .y = row.y + 1, .w = @max(v.tickToX(L, c.start + c.length) - x0, 120), .h = 15 };
+        },
+    };
+    const full = Rect{ .w = L.w, .h = L.h };
+    e.rect(box, t.surface_inset, 2, full);
+    outline(e, box, t.accent, full);
+    e.text(.sm, r.buf[0..r.len], box.x + 4, box.y + 12, t.text_primary, box);
+    const cx = box.x + 4 + e.measure(.sm, r.buf[0..r.len]);
+    e.rect(.{ .x = cx + 1, .y = box.y + 2, .w = 1, .h = box.h - 4 }, t.text_primary, 0, box); // static caret (D36)
+    v.node(.arrangement, box, full);
+}
 
 /// Default bindings, after the preset's own keys and the focused editors (Session, automation
 /// selection, piano roll) had their turn. True if used.
@@ -609,6 +733,15 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         }
         return false;
     }
+    if (eq(u8, op, "rename")) return startRename(v, p);
+    if (eq(u8, op, "automation")) { // Live's Automation Mode: every track's lanes on / off
+        const auto = @import("automation_ui.zig");
+        var any = false;
+        for (p.tracks.items) |t| any = any or v.auto_open.contains(t.id);
+        for (p.tracks.items) |t| if (t.role != .main and v.auto_open.contains(t.id) == any) auto.toggle(v, p, t.id);
+        av.say(v, "Automation lanes {s}", .{if (any) "hidden" else "shown"});
+        return true;
+    }
     if (eq(u8, op, "reverse")) {
         if (cls.len == 0 and !has_range) return false;
         av.say(v, "Reverse: not built yet (needs a rendered reversed sample; docs/live-workflow.md)", .{});
@@ -640,6 +773,22 @@ fn gridAction(v: *View, p: *const core.Project, op: []const u8) bool {
     } else return false;
     av.say(v, "Grid {s}{s}", .{ gridLabel(v, p.beats_per_bar, &buf), if (v.arr.fixed_ticks != null) " (fixed)" else "" });
     return true;
+}
+
+/// Live's exclusive solo / arm (its default preferences): in the Live layout a click solos (arms)
+/// only that track, ⌘-click adds to the others. Elsewhere a click toggles that track alone.
+pub fn exclusive(v: *View, p: *const core.Project, what: enum { solo, arm }, id: Id, on: bool, mods: T.Mods) void {
+    if (on and !mods.cmd and bodySelects(v)) for (p.tracks.items) |t| {
+        if (t.id == id) continue;
+        switch (what) {
+            .solo => if (v.pendingBool(.set_track_solo, t.id, t.solo)) v.edit(.{ .set_track_solo = .{ .track = t.id, .on = false } }, 0),
+            .arm => if (v.pendingBool(.set_track_arm, t.id, t.arm)) v.edit(.{ .set_track_arm = .{ .track = t.id, .on = false } }, 0),
+        }
+    };
+    switch (what) {
+        .solo => v.edit(.{ .set_track_solo = .{ .track = id, .on = on } }, 0),
+        .arm => v.edit(.{ .set_track_arm = .{ .track = id, .on = on } }, 0),
+    }
 }
 
 fn trackAction(v: *View, p: *const core.Project, op: []const u8) bool {

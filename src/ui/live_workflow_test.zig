@@ -328,3 +328,36 @@ test "top bar: exactly one Share and one Join in every look and layout" {
     }
     try testing.expect(checked >= 2);
 }
+
+test "Live workflow: ⌘R renames the selected track inline (Tab = next track), A shows automation lanes, exclusive solo" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.clickAt(0, 6 * tpq, .{}); // empty lane: selects T0
+    try f.key(.r, cmd);
+    try testing.expect(f.v.arr.rename != null);
+    try f.key(.backspace, cmd); // clear
+    try f.v.inject(.{ .text = .{ .text = "Kick" } });
+    try f.key(.tab, .{}); // commit, go on with T1
+    try f.v.inject(.{ .text = .{ .text = "x" } });
+    try f.key(.enter, .{});
+    try testing.expectEqualStrings("Kick", f.p.tracks.items[0].name.slice());
+    try testing.expectEqualStrings("T1x", f.p.tracks.items[1].name.slice());
+    try testing.expect(f.v.arr.rename == null);
+    try f.key(.a, .{});
+    try testing.expect(f.v.auto_open.contains(f.p.tracks.items[0].id));
+    try f.key(.a, .{});
+    try testing.expect(!f.v.auto_open.contains(f.p.tracks.items[0].id));
+    // exclusive solo (Live layout grammar): S on T0, then a click on T1's solo replaces it
+    try f.key(.s, .{});
+    try testing.expect(f.p.tracks.items[0].solo);
+    const L = f.v.layout();
+    const sr = view.headerParts(f.v.trackRow(L, 1), L.headers.w).solo;
+    try f.frame();
+    try f.v.inject(.{ .pointer_down = .{ .x = sr.x + 5, .y = sr.y + 5 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = sr.x + 5, .y = sr.y + 5 } });
+    try f.frame();
+    try testing.expect(f.p.tracks.items[1].solo and !f.p.tracks.items[0].solo);
+}
