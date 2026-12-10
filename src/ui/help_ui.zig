@@ -69,6 +69,14 @@ const tab_rows = [_]struct { key: T.Key, mods: T.Mods, row: Row }{
 fn panelRows(p: Panel) []const Row {
     return switch (p) {
         .arrangement, .overview => &.{
+            .{ .keys = "Drag lanes / clip body", .what = "Select time (⇧ extends); title bar moves a clip" },
+            .{ .keys = "⌘E  ⌘J  ⇧⌘J", .what = "Split / consolidate MIDI / crop" },
+            .{ .keys = "⌘D  ⌘C  ⌘X  ⌘V", .what = "Duplicate / copy / cut / paste" },
+            .{ .keys = "⌘I  ⇧⌘⌫  ⇧⌘D", .what = "Insert silence / delete time / duplicate time" },
+            .{ .keys = "←  →", .what = "Nudge by the grid" },
+            .{ .keys = "⌘1 ⌘2 ⌘3 ⌘4 ⌘5", .what = "Grid narrower / wider / triplet / snap / fixed" },
+            .{ .keys = "⌘L  ⌥⌘F", .what = "Loop the selection / fades" },
+            .{ .keys = "S  C  0  U  ⌘R  A", .what = "Solo / arm / activator / fold / rename / automation" },
             .{ .keys = "=  -", .what = "Zoom in / out" },
             .{ .keys = "Z", .what = "Zoom to the selection" },
             .{ .keys = "Drop files", .what = "Audio, MIDI, .als or .aaf, where you drop" },
@@ -130,7 +138,8 @@ fn panelRows(p: Panel) []const Row {
         .control_bar => &.{
             .{ .keys = "AUTO", .what = "Record automation while playing" },
             .{ .keys = "Console", .what = "Switch look: Classic / Console" },
-            .{ .keys = "Share  Join", .what = "Work together on one session" },
+            .{ .keys = "Collab button", .what = "Share this project or join one" },
+            .{ .keys = "Gear button", .what = "Settings: right-click menu style …" },
             .{ .keys = "Workspace tabs", .what = "Switch layout; + saves yours" },
         },
         else => &.{
@@ -240,6 +249,10 @@ pub fn chordText(buf: []u8, key: T.Key, mods: T.Mods) []const u8 {
         .f7 => "F7",
         .f8 => "F8",
         .f9 => "F9",
+        .f10 => "F10",
+        .f11 => "F11",
+        .page_up => "PgUp",
+        .page_down => "PgDn",
         .f12 => "F12",
         .other => "?",
         else => "",

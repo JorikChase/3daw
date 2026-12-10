@@ -1,0 +1,242 @@
+//! R25 settings menus (docs/research/R25-live-preferences.md), on the D81 menu model:
+//!  - Settings ▸ Audio / Record / MIDI (the top bar's gear, D106), modelled on Live's Audio,
+//!    Record/Warp/Launch and Link/Tempo/MIDI preferences. Changes go to the app as
+//!    `Request.settings`; the app saves them in settings.zon and reports them in `Status`.
+//!  - Layouts (the grid button right of the gear): every workspace tab, every workspace preset,
+//!    every look and the window/area layout actions in one place, so nothing is reachable only
+//!    from a right-click or a key.
+//! The Audio panel (meters, latencies, microphone access) is audio_prefs_ui.zig.
+const std = @import("std");
+const core = @import("core");
+const T = @import("types.zig");
+const vw = @import("view.zig");
+const cm = @import("ctx_menu.zig");
+const av = @import("areas_view.zig");
+const at = @import("area_tree.zig");
+
+const View = vw.View;
+const nil = cm.nil;
+
+/// One menu action (kept small: it sits in `ctx_menu.Act`).
+pub const Setting = union(enum) {
+    audio_panel,
+    /// Device index in `Status.audio.devices`; `default_dev` = the system default.
+    in_dev: u8,
+    no_input,
+    out_dev: u8,
+    rate: u8,
+    buffer: u8,
+    in_ch: u8,
+    out_pair: u8,
+    comp_ms: i8,
+    tone: bool,
+    tone_db: i8,
+    tone_hz: u8,
+    cpu: u8,
+    count_in: u8,
+    rec_quant: u8,
+    warp: u8,
+    ex_arm: bool,
+    ex_solo: bool,
+    midi_port: u8,
+    // Layouts
+    ws_tab: u8,
+    ws_preset: u8,
+    look: u8,
+    none,
+};
+
+pub const default_dev: u8 = 0xff;
+pub const rates = [_]f64{ 44_100, 48_000, 88_200, 96_000 };
+pub const buffers = [_]u32{ 32, 64, 128, 256, 512, 1024, 2048 };
+pub const comp_steps = [_]i8{ -5, -2, -1, 0, 1, 2, 5, 10 };
+pub const tone_levels = [_]i8{ -36, -24, -12, -6 };
+pub const tone_freqs = [_]f32{ 110, 440, 1000 };
+pub const cpu_steps = [_]u8{ 0, 20, 40, 60, 80 };
+pub const count_ins = [_]u8{ 0, 1, 2, 4 };
+pub const warp_labels = [_][]const u8{ "Beats", "Tones", "Texture", "Re-Pitch", "Complex", "Complex Pro" };
+
+/// Every look in design/themes (Layouts ▸ Looks); a test checks the files exist.
+pub const themes = [_]struct { id: []const u8, label: []const u8 }{
+    .{ .id = "classic", .label = "Classic" },
+    .{ .id = "classic-tuning", .label = "Classic Tuning" },
+    .{ .id = "console", .label = "Console" },
+    .{ .id = "studio-dark", .label = "Studio Dark" },
+    .{ .id = "studio-light", .label = "Studio Light" },
+    .{ .id = "terminal", .label = "Terminal" },
+    .{ .id = "field", .label = "Field" },
+    .{ .id = "minimal", .label = "Minimal" },
+    .{ .id = "3die", .label = "3die" },
+    .{ .id = "3die-amber", .label = "3die Amber" },
+    .{ .id = "3die-mono", .label = "3die Mono" },
+    .{ .id = "3die-paper", .label = "3die Paper" },
+    .{ .id = "3die-phosphor", .label = "3die Phosphor" },
+    .{ .id = "3die-specimen", .label = "3die Specimen" },
+    .{ .id = "alien-studio", .label = "Alien Studio" },
+    .{ .id = "alien-studio-abyss", .label = "Alien Studio Abyss" },
+    .{ .id = "alien-studio-daylight", .label = "Alien Studio Daylight" },
+};
+
+fn fmt(buf: []u8, comptime f: []const u8, args: anytype) []const u8 {
+    return std.fmt.bufPrint(buf, f, args) catch f;
+}
+
+fn item(s: *cm.State, parent: u8, label: []const u8, x: Setting, checked: ?bool) u8 {
+    return cm.add(s, parent, label, .{ .setting = x }, checked);
+}
+
+// ------------------------------------------------------------------ Settings ▸ Audio / Record / MIDI
+
+pub fn buildSettings(v: *View, s: *cm.State) void {
+    const a = &v.status.audio;
+    var b: [64]u8 = undefined;
+    const audio = cm.add(s, nil, "Audio", .sub, null);
+    _ = item(s, audio, "Audio panel: meters, latency", .audio_panel, null);
+    const in = cm.add(s, audio, "Input device", .sub, null);
+    _ = item(s, in, "No input", .no_input, !a.input_on);
+    _ = item(s, in, "System default", .{ .in_dev = default_dev }, a.input_on and a.in_uid.len == 0);
+    for (a.devices, 0..) |d, k| if (d.in_ch > 0 and k < default_dev) {
+        _ = item(s, in, fmt(&b, "{s} ({d} in)", .{ d.name, d.in_ch }), .{ .in_dev = @intCast(k) }, a.input_on and std.mem.eql(u8, a.in_uid, d.uid));
+    };
+    const out = cm.add(s, audio, "Output device", .sub, null);
+    _ = item(s, out, "System default", .{ .out_dev = default_dev }, a.out_uid.len == 0);
+    for (a.devices, 0..) |d, k| if (d.out_ch > 0 and k < default_dev) {
+        _ = item(s, out, fmt(&b, "{s} ({d} out)", .{ d.name, d.out_ch }), .{ .out_dev = @intCast(k) }, std.mem.eql(u8, a.out_uid, d.uid));
+    };
+    const sr = cm.add(s, audio, "Sample rate", .sub, null);
+    const want = if (a.pending_rate > 0) a.pending_rate else a.sample_rate;
+    for (rates, 0..) |r, k| _ = item(s, sr, fmt(&b, "{d:.1} kHz", .{r / 1000}), .{ .rate = @intCast(k) }, want == r);
+    const buf = cm.add(s, audio, "Buffer size", .sub, null);
+    for (buffers, 0..) |n, k| {
+        const ms = if (a.sample_rate > 0) @as(f64, @floatFromInt(n)) * 1000 / a.sample_rate else 0;
+        _ = item(s, buf, fmt(&b, "{d} samples ({d:.1} ms)", .{ n, ms }), .{ .buffer = @intCast(k) }, a.buffer == n);
+    }
+    const ich = cm.add(s, audio, "Input channels", .sub, null);
+    const nin = @min(a.in_channels, 16);
+    if (nin == 0) _ = item(s, ich, "No input open", .none, null);
+    for (0..nin) |k| _ = item(s, ich, fmt(&b, "In {d}", .{k + 1}), .{ .in_ch = @intCast(k) }, (a.in_mask >> @intCast(k)) & 1 != 0);
+    const och = cm.add(s, audio, "Main output", .sub, null);
+    const pairs = @max(1, @min(a.out_channels / 2, 8));
+    for (0..pairs) |k| _ = item(s, och, fmt(&b, "Out {d}/{d}", .{ 2 * k + 1, 2 * k + 2 }), .{ .out_pair = @intCast(k) }, a.out_pair == k);
+    const comp = cm.add(s, audio, "Driver error compensation", .sub, null);
+    for (comp_steps) |ms| _ = item(s, comp, fmt(&b, "{s}{d} ms", .{ if (ms > 0) "+" else "", ms }), .{ .comp_ms = ms }, @round(a.driver_comp_ms) == @as(f32, @floatFromInt(ms)));
+    const tone = cm.add(s, audio, "Test tone", .sub, null);
+    _ = item(s, tone, "On", .{ .tone = !a.test_tone }, a.test_tone);
+    for (tone_levels) |db| _ = item(s, tone, fmt(&b, "Level {d} dB", .{db}), .{ .tone_db = db }, @round(a.tone_db) == @as(f32, @floatFromInt(db)));
+    for (tone_freqs, 0..) |hz, k| _ = item(s, tone, fmt(&b, "{d} Hz", .{hz}), .{ .tone_hz = @intCast(k) }, a.tone_hz == hz);
+    const cpu = cm.add(s, audio, "CPU usage simulator", .sub, null);
+    for (cpu_steps) |p| _ = item(s, cpu, if (p == 0) "Off" else fmt(&b, "{d} %", .{p}), .{ .cpu = p }, a.cpu_sim == p);
+
+    const rp = &v.status.rec_prefs;
+    const rec = cm.add(s, nil, "Record", .sub, null);
+    const ci = cm.add(s, rec, "Count-in", .sub, null);
+    for (count_ins) |n| _ = item(s, ci, if (n == 0) "None" else fmt(&b, "{d} bar{s}", .{ n, if (n == 1) "" else "s" }), .{ .count_in = n }, rp.count_in == n);
+    const rq = cm.add(s, rec, "Record quantisation", .sub, null);
+    for (T.rec_quant_labels, 0..) |l, k| _ = item(s, rq, l, .{ .rec_quant = @intCast(k) }, rp.rec_quant == k);
+    const wm = cm.add(s, rec, "Default warp mode", .sub, null);
+    for (warp_labels, 0..) |l, k| _ = item(s, wm, l, .{ .warp = @intCast(k) }, @intFromEnum(rp.warp_mode) == k);
+    _ = item(s, rec, "Exclusive arm", .{ .ex_arm = !rp.exclusive_arm }, rp.exclusive_arm);
+    _ = item(s, rec, "Exclusive solo", .{ .ex_solo = !rp.exclusive_solo }, rp.exclusive_solo);
+
+    const midi = cm.add(s, nil, "MIDI inputs", .sub, null);
+    if (v.status.midi_ports.len == 0) _ = item(s, midi, "No MIDI inputs connected", .none, null);
+    for (v.status.midi_ports, 0..) |p, k| if (k < 32) {
+        _ = item(s, midi, p.name, .{ .midi_port = @intCast(k) }, p.on);
+    };
+}
+
+pub fn run(v: *View, x: Setting) void {
+    const a = &v.status.audio;
+    const dev = struct {
+        fn uid(av_: *const T.AudioView, k: u8) []const u8 {
+            return if (k == default_dev or k >= av_.devices.len) "" else av_.devices[k].uid;
+        }
+    }.uid;
+    const r: T.SettingsReq = switch (x) {
+        .audio_panel => {
+            v.dialog = .audio;
+            return;
+        },
+        .none, .ws_tab, .ws_preset, .look => return runLayout(v, x),
+        .in_dev => |k| .{ .in_device = dev(a, k) },
+        .no_input => .input_off,
+        .out_dev => |k| .{ .out_device = dev(a, k) },
+        .rate => |k| .{ .sample_rate = rates[@min(k, rates.len - 1)] },
+        .buffer => |k| .{ .buffer = buffers[@min(k, buffers.len - 1)] },
+        .in_ch => |k| .{ .in_channel = .{ .ch = k, .on = (a.in_mask >> @intCast(@min(k, 31))) & 1 == 0 } },
+        .out_pair => |k| .{ .out_pair = k },
+        .comp_ms => |ms| .{ .driver_comp_ms = @floatFromInt(ms) },
+        .tone => |on| .{ .test_tone = on },
+        .tone_db => |db| .{ .tone_db = @floatFromInt(db) },
+        .tone_hz => |k| .{ .tone_hz = tone_freqs[@min(k, tone_freqs.len - 1)] },
+        .cpu => |p| .{ .cpu_sim = p },
+        .count_in => |n| .{ .count_in = n },
+        .rec_quant => |q| .{ .rec_quant = q },
+        .warp => |k| .{ .warp_mode = @enumFromInt(@min(k, warp_labels.len - 1)) },
+        .ex_arm => |on| .{ .exclusive_arm = on },
+        .ex_solo => |on| .{ .exclusive_solo = on },
+        .midi_port => |k| .{ .midi_port = .{ .index = k, .on = !(k < v.status.midi_ports.len and v.status.midi_ports[k].on) } },
+    };
+    v.req(.{ .settings = r });
+}
+
+// ------------------------------------------------------------------ Layouts
+
+/// The area the Window actions act on: the arrangement's, else the first area.
+pub fn layoutArea(v: *const View) u16 {
+    if (v.ws.arr != at.nil) return v.ws.arr;
+    const t = av.tree(v);
+    for (t.nodes[0..t.n_nodes], 0..) |*n, i| if (n.live and n.kind == .area) return @intCast(i);
+    return 0;
+}
+
+pub fn buildLayouts(v: *View, s: *cm.State) void {
+    const ws = cm.add(s, nil, "Workspaces", .sub, null);
+    for (v.ws.list.items, 0..) |w, k| if (k < 0xfe) {
+        _ = item(s, ws, w.label.slice(), .{ .ws_tab = @intCast(k) }, k == v.ws.active);
+    };
+    const pr = cm.add(s, nil, "Presets", .sub, null);
+    if (v.ws.library.items.len == 0) _ = item(s, pr, "No presets found", .none, null);
+    for (v.ws.library.items, 0..) |r, k| if (k < 0xfe) {
+        var b: [64]u8 = undefined;
+        _ = item(s, pr, if (r.user) fmt(&b, "{s} (yours)", .{r.label}) else r.label, .{ .ws_preset = @intCast(k) }, av.findWs(v, r.id) == v.ws.active);
+    };
+    const lk = cm.add(s, nil, "Looks", .sub, null);
+    for (themes, 0..) |t, k| _ = item(s, lk, t.label, .{ .look = @intCast(k) }, null);
+    const win = cm.add(s, nil, "Window", .sub, null);
+    _ = cm.add(s, win, "Split right", .{ .split = .vertical }, null);
+    _ = cm.add(s, win, "Split below", .{ .split = .horizontal }, null);
+    _ = cm.add(s, win, "Maximize / restore", .maximize, null);
+    _ = cm.add(s, win, "Float", .float, null);
+    _ = cm.add(s, win, "Open in its own window", .detach, null);
+    const dn = cm.add(s, win, "Density", .sub, null);
+    for (cm.densities, 0..) |d, k| _ = cm.add(s, dn, d.label, .{ .density = @intCast(k) }, null);
+    _ = cm.add(s, win, "Save workspace as user preset", .save_ws, null);
+    const menus = cm.add(s, nil, "Right-click menus", .sub, null);
+    _ = cm.add(s, menus, "List", .{ .menu_style = .list }, s.pref == .list);
+    _ = cm.add(s, menus, "Radial", .{ .menu_style = .radial }, s.pref == .radial);
+}
+
+fn runLayout(v: *View, x: Setting) void {
+    switch (x) {
+        .ws_tab => |k| av.switchTo(v, k),
+        .ws_preset => |k| if (k < v.ws.library.items.len) {
+            _ = av.openPreset(v, v.ws.library.items[k].id) catch |e| av.say(v, "Preset: {s}", .{@errorName(e)});
+        },
+        .look => |k| v.req(.{ .set_look = .{ .id = themes[@min(k, themes.len - 1)].id } }),
+        else => {},
+    }
+}
+
+test "every look in the Layouts menu is a theme file" {
+    const io = std.testing.io;
+    var b: [128]u8 = undefined;
+    for (themes) |t| {
+        const p = try std.fmt.bufPrint(&b, "design/themes/{s}.json", .{t.id});
+        const st = std.Io.Dir.cwd().statFile(io, p, .{}) catch |e| {
+            std.debug.print("missing theme {s}\n", .{p});
+            return e;
+        };
+        try std.testing.expect(st.size > 0);
+    }
+}

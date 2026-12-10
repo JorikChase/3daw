@@ -241,8 +241,13 @@ pub fn fitFloats(v: *View) void {
             bw = bf.rect[2];
             bh = bf.rect[3];
         };
-        f.rect.w = @min(f.rect.w, @max(200, @round(bw * sx)));
-        f.rect.h = @min(f.rect.h, @max(120, @round(bh * sy)));
+        // the wanted size: set once, and again whenever the rect is not what the last fit left
+        // (the user resized or the preset set it); fitting never loses it (D96: before, a
+        // float shrunk for a small window stayed small after the window grew back)
+        if (f.want[0] == 0 or f.rect.w != f.fitted[0] or f.rect.h != f.fitted[1]) f.want = .{ f.rect.w, f.rect.h };
+        f.rect.w = @min(f.want[0], @max(200, @round(bw * sx)));
+        f.rect.h = @min(f.want[1], @max(120, @round(bh * sy)));
+        f.fitted = .{ f.rect.w, f.rect.h };
         f.rect.x = std.math.clamp(f.rect.x, 0, @max(0, v.w - f.rect.w));
         f.rect.y = std.math.clamp(f.rect.y, 0, @max(0, v.h - f.rect.h));
     }
@@ -284,6 +289,7 @@ pub fn layoutFrom(v: *const View, s: *const at.Solution) Layout {
     const main: Rect = if (st.arr != nil and s.shown[st.arr]) content(v, s, st.arr) else .{};
     const panel: Rect = if (st.detail != nil and s.shown[st.detail]) content(v, s, st.detail) else .{};
     var L = Layout.fromAreas(v.w, v.h, top, main, panel, v.header_w, v.trackHDefault());
+    L.lead = lead(v, top);
     L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidthIn(v, L) + 8 else 0;
     if (top.h > 0) L.tabs_x = tabsRect(v, L).x; // D77: the look toggle goes left of the tabs
     L.theme_toggle = top.h > 0 and tabsMode(v, L) != .no_toggle;
@@ -739,7 +745,7 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
         };
         list[k] = try wsp.fromTree(a, &w.tree, &w.base, sz);
     }
-    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.style) });
+    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref) });
 }
 
 /// Restore tabs from a prefs document (replaces the open tabs). False if it did not parse.
@@ -765,7 +771,10 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.list.deinit(v.gpa);
     v.ws.list = fresh;
     v.ws.active = 0;
-    if (std.meta.stringToEnum(vw.ctx_menu.Style, prefs.menu_style)) |st| v.ctx.style = st;
+    if (std.meta.stringToEnum(vw.ctx_menu.Style, prefs.menu_style)) |st| {
+        v.ctx.pref = st;
+        v.ctx.style = st;
+    }
     for (v.ws.list.items, 0..) |w, k| if (w.id.eql(prefs.active)) {
         v.ws.active = k;
     };
@@ -1074,7 +1083,8 @@ fn runBinding(v: *View, b: wsp.Binding) bool {
                 if (std.mem.startsWith(u8, action, "config.store.")) edit.storeConfig(v, n) else edit.recallConfig(v, n) catch |e| say(v, "Window configuration {d}: {s}", .{ n, @errorName(e) });
                 return true;
             }
-            return false;
+            // Live workflow: arr.* / grid.* / track.* / transport.record … (arrsel_ui)
+            return @import("arrsel_ui.zig").run(v, action);
         },
         .stack => return false,
     }
@@ -1151,7 +1161,7 @@ pub fn emitChrome(v: *View, e: *draw.Emitter, L: Layout) void {
         }
     };
     // keyboard focus (⌥0–⌥8): a hairline round the focused area (Live: "Outline View in Focus")
-    if (t.focus != nil and s.shown[t.focus]) outline(e, s.rect[t.focus], tk.withAlpha(tok.accent, 200), full);
+    if (t.focus != nil and s.shown[t.focus]) outline(e, s.rect[t.focus], tk.withAlpha(tok.accent, 120), full);
     switch (v.ws.preview) {
         .none => {},
         .split => |sp| {
@@ -1309,6 +1319,16 @@ fn tabsRoom(v: *const View, top: Rect) f32 {
     return tabsRight(v, top) - (top.x + 464 + 46 + 8); // right of AUTO (view.transportRects)
 }
 
+/// macOS: the window buttons sit over the transparent title bar at the top-left. When the control
+/// bar is there, its left 78 pt are theirs (the transport starts at 84 in every look; a look
+/// never changes layout), except in fullscreen, where they only appear with the menu bar.
+pub fn lead(v: *const View, top: Rect) f32 {
+    if (comptime @import("builtin").os.tag != .macos) return 0;
+    if (v.fullscreen) return 0; // the buttons only show with the menu bar, over everything
+    if (top.h > 0 and top.y < 20 and top.x < Layout.traffic_inset) return Layout.traffic_inset - top.x;
+    return 0;
+}
+
 fn tabNatural(v: *const View, label: []const u8) f32 {
     return @round(v.emitter(&.{}).measure(.xs_medium, label)) + 16;
 }
@@ -1333,6 +1353,22 @@ pub fn plan(v: *const View, room: f32) Plan {
         p.mode = .shrink;
         const avail = room - tog - add_w - 2 * n;
         for (0..p.n) |k| p.w[k] = @max(tab_min, @floor(nat[k] * avail / sum));
+        // tabs held at tab_min can push the total past `avail` (then the strip ran left over
+        // AUTO); take the excess back from the tabs still above the minimum
+        var guard: usize = 0;
+        while (guard < 8) : (guard += 1) {
+            var tot: f32 = 0;
+            var flex: f32 = 0;
+            for (0..p.n) |k| {
+                tot += p.w[k];
+                if (p.w[k] > tab_min) flex += p.w[k] - tab_min;
+            }
+            const over = tot - avail;
+            if (over <= 0 or flex <= 0) break;
+            for (0..p.n) |k| if (p.w[k] > tab_min) {
+                p.w[k] = @max(tab_min, @floor(p.w[k] - over * (p.w[k] - tab_min) / flex) - 1);
+            };
+        }
         return p;
     }
     // overflow: the active tab first, then the others in order while they fit
@@ -1659,6 +1695,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods, cl
         },
         .browser_row, .browser_folder, .overview, .info_body, .session_slot, .tool_pick => eds.pointerDown(v, target, x, y, clicks),
         .orb_spec, .orb_act, .orb_pond, .sample_orb => @import("aero_ui.zig").pointerDown(v, target, x, clicks),
+        .magic_tool, .magic_map => @import("magic_ui.zig").pointerDown(v, target, x, y, mods),
         else => return false,
     }
     return true;
@@ -2001,6 +2038,14 @@ fn areaArg(v: *const View, s: []const u8) ?u16 {
 /// `area_*` / `workspace_*` MCP tools. Writes one JSON value.
 pub fn mcp(v: *View, c: Call, w: *std.Io.Writer) !void {
     const op = c.op;
+    if (std.mem.startsWith(u8, op, "magic_")) { // D108 3MAGIC tools
+        var s: std.json.Stringify = .{ .writer = w };
+        const r = c.rect orelse [4]f32{ 0, 0, 0, 0 };
+        // z / z2 ride in `device` as (z + 1) | (z2 + 1) << 16, 0 = unset
+        const zz: i32 = @intCast(c.device & 0xffff);
+        const zz2: i32 = @intCast((c.device >> 16) & 0xffff);
+        return @import("magic_ui.zig").mcp(v, op, .{ .name = c.name, .x = @intFromFloat(r[0]), .y = @intFromFloat(r[1]), .x2 = @intFromFloat(r[2]), .y2 = @intFromFloat(r[3]), .n = c.size, .z = zz - 1, .z2 = zz2 - 1 }, &s);
+    }
     if (std.mem.eql(u8, op, "workspace_list")) return writeWorkspaces(v, w);
     if (std.mem.eql(u8, op, "workspace_switch")) {
         const k = try openPreset(v, c.name);

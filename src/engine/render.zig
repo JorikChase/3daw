@@ -195,6 +195,8 @@ pub const Renderer = struct {
     /// Bpm of the last graph seen, to keep the musical position across tempo changes.
     last_bpm: f64 = 0,
     master_peak: [2]f32 = .{ 0, 0 },
+    /// Live's O: the click (only the live engine turns it on; exports never click).
+    metro: @import("metronome.zig").Metronome = .{},
     /// EQ glide / crossfade length in samples (~20 ms, a multiple of `eq_sub`).
     eq_ramp: u32 = 960,
     /// M3 modulators: persistent state and the current segment's grid values.
@@ -335,6 +337,7 @@ pub const Renderer = struct {
             }
             r.seg_off = off;
             r.segment(g, out_l[off..][0..seg], out_r[off..][0..seg]);
+            if (r.playing) r.metro.mix(g.bpm, g.sample_rate, g.beats_per_bar, r.pos, out_l[off..][0..seg], out_r[off..][0..seg]);
             if (r.playing) {
                 r.pos += @intCast(seg);
                 r.clock += @intCast(seg);

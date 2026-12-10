@@ -58,7 +58,7 @@ Kept short on purpose: **at most three actions + one "Customize" entry** per pan
   area has alternative editors) — the D27/D68 area operations.
 - **Save to workspace** — the current layout, sizes and keys as a user workspace preset.
 
-MCP: `ui_right_click {id | x,y}` opens it; its items are `ctx_menu.item.<k>` in `ui_get_tree`
+MCP: `ui_right_click {id | x,y}` opens it; its items are `ctx_menu.item.<k>` in `ui_get_tree` (nested items prefix their ancestors: `ctx_menu.item.3.5`)
 (role `menu` for a sub-level, `menuitem` for an action, states `level`, `hot`, `checked`), driven
 with `ui_click`; `ui_menu_style {style: list|radial}` sets the style (saved in
 `workspaces.zon`). Keyboard while open: ↑/↓/Tab select, Return/→ open or run, Esc/← back.
@@ -68,12 +68,13 @@ with `ui_click`; `ui_menu_style {style: list|radial}` sets the style (saved in
 **List** (default): a dropdown at the pointer; a sub-level cascades to the side on hover (instant,
 D36) or click; press-drag-release with the right button runs the item under the release.
 
-**Radial** (setting): the current level's items sit on a ring round the pointer, the first at the
-top, clockwise. Each item owns the whole wedge out to the window edge, so aiming is direction
-only; the centre (a 22 pt dead zone) goes back one level, or closes at the top. Sub-levels
-**drill in** on the same centre (the centre shows the level's name) — one ring at a time keeps
-each level ≤ 8 items. Holding the right button and dragging works as a **marking menu**: release
-in a wedge runs it; dragging past a sub-level's pill drills in and continues the stroke.
+**Radial** (setting): the top level sits on a ring round the pointer, the first item at the top,
+clockwise; each item owns the whole wedge out to the window edge, and the centre (a 22 pt dead
+zone) goes back one level or closes. A sub-level **grows as branches out of the item the stroke
+reached**, centred on the stroke's direction (after the audio tools' seed-garden synth), so a
+choice — two levels deep too — is one drag outward; coming back to the previous fork steps back,
+releasing on a leaf runs it, and a flick works before the menu draws. Colour sub-levels are
+swatch dots. Details and before/after shots: `docs/ux/radial/`.
 
 ### Screenshots (1440 × 900 at 2×, taken over MCP)
 

@@ -38,6 +38,9 @@ pub const Status = struct {
     playing: bool = false,
     recording: bool = false,
     loop_on: bool = false,
+    /// Metronome (O): on, and its level in dB.
+    metronome: bool = false,
+    metronome_db: f32 = -6,
     loop_start: core.Tick = 0,
     loop_end: core.Tick = 0,
     /// One meter per track, in `project.tracks` order. Shorter slices are allowed (rest = silent).
@@ -69,6 +72,111 @@ pub const Status = struct {
     session_capture: bool = false,
     slot_rec_track: core.Id = 0,
     slot_rec_scene: core.Id = 0,
+    // ---- Settings (R25)
+    /// Settings ▸ Audio: devices, latencies, input meters, microphone access.
+    audio: AudioView = .{},
+    /// Settings ▸ Record: count-in, record quantisation, default warp mode, exclusive arm/solo.
+    rec_prefs: RecordPrefs = .{},
+    /// Settings ▸ MIDI: connected input ports and whether each feeds tracks.
+    midi_ports: []const MidiPort = &.{},
+    /// Takes being recorded right now: the clip grows with its waveform every frame.
+    rec_live: []const RecLive = &.{},
+};
+
+/// A take being recorded: one peak / RMS value per `block_ticks` from `start` (latency-compensated,
+/// where the clip will land).
+pub const RecLive = struct {
+    track: core.Id,
+    start: core.Tick,
+    block_ticks: f64,
+    peak: []const f32,
+    rms: []const f32,
+};
+
+// ---- Settings (docs/research/R25-live-preferences.md)
+
+pub const max_audio_inputs = 16;
+
+pub const AudioDevice = struct { uid: []const u8, name: []const u8, in_ch: u16, out_ch: u16 };
+
+/// Microphone permission of the process that launched 3DAW (macOS privacy).
+pub const MicAccess = enum { unknown, granted, denied, not_asked };
+
+pub const AudioView = struct {
+    running: bool = false,
+    driver: []const u8 = "CoreAudio",
+    devices: []const AudioDevice = &.{},
+    /// Selected devices ("" = follow the system default); `input_on` false = "No input".
+    in_uid: []const u8 = "",
+    out_uid: []const u8 = "",
+    input_on: bool = true,
+    /// Devices actually open ("" = none).
+    in_name: []const u8 = "",
+    out_name: []const u8 = "",
+    in_channels: u16 = 0,
+    out_channels: u16 = 0,
+    sample_rate: f64 = 0,
+    /// Chosen rate that applies at the next start (0 = same as running).
+    pending_rate: f64 = 0,
+    buffer: u32 = 0,
+    in_latency_ms: f32 = 0,
+    out_latency_ms: f32 = 0,
+    /// Round trip + driver error compensation: how far recorded takes move.
+    overall_ms: f32 = 0,
+    driver_comp_ms: f32 = 0,
+    in_mask: u32 = 0xffff_ffff,
+    out_pair: u8 = 0,
+    /// Input peak per channel since the last frame (linear), `n_inputs` of them.
+    n_inputs: u8 = 0,
+    in_peaks: [max_audio_inputs]f32 = @splat(0),
+    test_tone: bool = false,
+    tone_db: f32 = -36,
+    tone_hz: f32 = 440,
+    cpu_sim: u8 = 0,
+    mic: MicAccess = .unknown,
+    /// TDAW_FAKE_INPUT: a generated signal replaces the device input.
+    fake_input: bool = false,
+    /// One line: what is wrong with input and how to fix it ("" = fine).
+    problem: []const u8 = "",
+};
+
+/// Record quantisation grids (Settings ▸ Record), in 1/n of a whole note; 0 = none, T = triplet.
+pub const rec_quant_labels = [_][]const u8{ "None", "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" };
+
+pub const RecordPrefs = struct {
+    /// Bars played before recording starts (0 = none).
+    count_in: u8 = 0,
+    /// Index into `rec_quant_labels`: recorded MIDI note starts snap to that grid.
+    rec_quant: u8 = 0,
+    /// core.project.WarpMode new clips get (Live's default: Beats).
+    warp_mode: core.project.WarpMode = .beats,
+    exclusive_arm: bool = true,
+    exclusive_solo: bool = true,
+};
+
+pub const MidiPort = struct { name: []const u8, on: bool };
+
+/// A Settings change (the app applies it, saves settings.zon and reports it in Status).
+pub const SettingsReq = union(enum) {
+    /// Device by uid ("" = system default); `input_off` = "No input".
+    in_device: []const u8,
+    input_off,
+    out_device: []const u8,
+    sample_rate: f64,
+    buffer: u32,
+    in_channel: struct { ch: u8, on: bool },
+    out_pair: u8,
+    driver_comp_ms: f32,
+    test_tone: bool,
+    tone_db: f32,
+    tone_hz: f32,
+    cpu_sim: u8,
+    count_in: u8,
+    rec_quant: u8,
+    warp_mode: core.project.WarpMode,
+    exclusive_arm: bool,
+    exclusive_solo: bool,
+    midi_port: struct { index: u8, on: bool },
 };
 
 // ---- D79 analysis devices: what the panels draw, computed by the app (dsp.analysis.analyze)
@@ -161,6 +269,9 @@ pub const Transport = union(enum) {
     toggle_loop,
     locate: core.Tick,
     set_loop: struct { start: core.Tick, end: core.Tick },
+    /// Live's O: metronome on/off (null = toggle); level in dB (Settings ▸ Metronome).
+    metronome: ?bool,
+    metronome_level: f32,
 };
 
 /// What `Window.frame` / `View.update` returns. The UI never edits the model: every edit is an
@@ -171,8 +282,15 @@ pub const Request = union(enum) {
     /// M5 MIDI: play (`on`) / release a note on a track's instrument now (piano-roll audition).
     audition: struct { track: core.Id, key: u8, velocity: f32 = 0.8, on: bool },
     transport: Transport,
+    /// Settings ▸ Audio / Record / MIDI (R25).
+    settings: SettingsReq,
     /// D75: Session view launching (the app forwards it to the engine).
     session: SessionReq,
+    /// Live-style arrangement edit (docs/live-workflow.md): one undo step. Slices point into
+    /// View-owned memory and stay valid until the next frame.
+    arrange: core.arrange.Request,
+    /// R: reverse these audio clips (the shell renders the reversed sample, then swaps it in).
+    reverse: struct { clips: []const core.Id },
     undo,
     redo,
     /// Files dropped on the window (or injected). `paths` stay valid until the next frame.
@@ -180,7 +298,14 @@ pub const Request = union(enum) {
     import: struct { paths: []const []const u8, track: ?core.Id, at: core.Tick },
     /// Native instruments: audio files dropped on a sampler's zone map or a drum pad (each file
     /// a zone; on a drum rack the files fill `pad`, then the next pads).
-    inst_sample: struct { device: core.Id, pad: ?u8 = null, paths: []const []const u8 },
+    inst_sample: struct { device: core.Id, pad: ?u8 = null, note: ?u8 = null, start: ?u8 = null, paths: []const []const u8 },
+    /// Sampler Rack: "Pick files…" (the open panel, several files or folders) → fill empty pads
+    /// from `start`, or replace the pad at `note`.
+    rack_pick: struct { device: core.Id, note: ?u8 = null, start: u8 = 36 },
+    /// ⌘S (Untitled: asks where), ⇧⌘S, ⌘O: the file dialogs (platform.file_dialog).
+    file_action: enum { save, save_as, open },
+    /// Sampler Rack: a browser row (local sample) dropped on the rack: like a file drop.
+    rack_item: struct { device: core.Id, note: ?u8 = null, start: u8 = 36, section: PaletteSection, key: u64 },
 
     // ---- M2
     /// ⌘K: run the item (⏎ / click). The app maps it: action → its command, device → add_device,
@@ -253,7 +378,7 @@ pub const Mods = packed struct(u8) {
 
 /// M5 layout: `equal` is the =/+ key (zoom in), `minus` zooms out, `tab` (Shift+Tab collapses
 /// the bottom area).
-pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other, b, e, h, i, m, n, o, p, r, s, w, x, digit7, digit8, digit9, slash, f12, f1, f2, f3, f4, f5, f6, f7, f8, f9 };
+pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other, b, e, h, i, m, n, o, p, r, s, w, x, digit7, digit8, digit9, slash, bracket_left, bracket_right, f12, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, page_up, page_down, y, semicolon, quote };
 
 /// Mouse cursor the window shows (M5: resize over dividers/edges, hand over controls).
 pub const Cursor = enum { arrow, resize_ew, resize_ns, pointing_hand, open_hand, closed_hand };
@@ -269,7 +394,9 @@ pub const Event = union(enum) {
     scroll: struct { x: f32, y: f32, dx: f32, dy: f32, mods: Mods = .{} },
     /// Trackpad pinch (NSEvent magnification: + = spread = zoom in), at the pointer.
     magnify: struct { x: f32, y: f32, amount: f32 },
-    key: struct { key: Key, mods: Mods = .{} },
+    key: struct { key: Key, mods: Mods = .{}, repeat: bool = false },
+    /// A key released (the computer MIDI keyboard's note-offs).
+    key_up: struct { key: Key },
     /// Paths are copied into the queue on `inject`.
     file_drop: struct { x: f32, y: f32, paths: []const []const u8 },
     /// Typed or pasted UTF-8 (only used while a text field has focus). Copied on `inject`.

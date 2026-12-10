@@ -1,0 +1,17 @@
+transport.play 84 3 30 24
+transport.stop 118 3 30 24
+transport.record 152 3 30 24
+transport.auto_record 464 3 46 24
+transport.loop 192 3 44 24
+transport.theme 524 3 62 24
+transport.position 248 3 104 24
+transport.tempo 360 3 96 24
+transport.meter 1244 8 180 14
+workspace.add 986 5 18 20
+area.browser 0 30 260 729
+area.info 0 760 260 120
+area.main 261 46 1179 603
+area.detail 261 650 1179 230
+transport.collab 1048 3 56 24
+transport.settings 1110 3 30 24
+transport.layouts 1144 3 30 24

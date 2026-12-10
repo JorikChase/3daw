@@ -1,0 +1,222 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alchemy · Cybergod Altar</title>
+<style>
+/* Alchemy table boards (D99) — shared styles; inlined by build.py. Render stand-in fonts only
+   (system: Didot / Copperplate / Avenir Next / Menlo); shipping candidates in the README. */
+:root{--bg:#07060b;--ink:#ece6ff;--ink2:#a9a2c4;--ink3:#6f6890;--line:#2a2540;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#100e18;--card2:#181427;
+  --disp:"Didot","Bodoni 72","Copperplate",serif;--ui:"Avenir Next","Helvetica Neue",sans-serif;--mono:"Menlo","SF Mono",monospace}
+body.reliquary{--bg:#120818;--ink:#fff4e0;--ink2:#e0c9b0;--ink3:#a08a7a;--line:#3a2236;--a1:#e8323c;--a2:#2a5bd7;--a3:#ffb347;--a4:#c6f000;--card:#1c0d22;--card2:#26122e;--disp:"Copperplate","Didot",serif}
+body.lab{--bg:#0d0a07;--ink:#f1e6cc;--ink2:#c8b48e;--ink3:#8c7a5c;--line:#3a2c1c;--a1:#9dff6b;--a2:#9b6bff;--a3:#d9a55a;--a4:#3fa58f;--card:#16110b;--card2:#1f1810;--disp:"Didot","Big Caslon",serif}
+body.layout{--bg:#0b0b10;--ink:#e8e8f2;--ink2:#a4a4bb;--ink3:#6d6d85;--line:#2b2b3a;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#13131b;--card2:#1b1b26}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--ui);min-width:1600px}
+.page{width:1600px;margin:0 auto;padding:46px 56px 60px}
+.kicker{font:500 12px var(--mono);letter-spacing:2.5px;text-transform:uppercase;color:var(--a1)}
+h1{font:400 64px var(--disp);letter-spacing:1px;margin:6px 0 4px;color:var(--ink)}
+h1 em{font-style:normal;color:var(--a3)}
+h2{font:400 30px var(--disp);margin:46px 0 14px;letter-spacing:.5px;color:var(--ink)}
+h3{font:600 15px var(--ui);margin:0 0 8px;color:var(--a3);letter-spacing:.4px}
+p,li{font-size:14.5px;line-height:1.55;color:var(--ink2)}
+.lede{font-size:18px;max-width:1150px;color:var(--ink)}
+.grid{display:grid;gap:20px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}.g6{grid-template-columns:repeat(6,1fr)}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:18px 20px;position:relative}
+.card ul{margin:0;padding-left:18px}
+.hero{border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 30px 80px -30px #000}
+canvas{display:block}
+.sw{height:110px;border-radius:12px;position:relative;overflow:hidden;border:1px solid rgba(255,255,255,.08)}
+.sw b{position:absolute;left:10px;bottom:26px;font:600 13px var(--ui);color:#fff;text-shadow:0 1px 2px #000}
+.sw i{position:absolute;left:10px;bottom:9px;font:11px var(--mono);font-style:normal;color:rgba(255,255,255,.85);text-shadow:0 1px 2px #000}
+.mat{height:150px;border-radius:12px;position:relative;border:1px solid rgba(255,255,255,.08);overflow:hidden}
+.mat span{position:absolute;left:12px;bottom:10px;font:600 12.5px var(--ui);color:#fff;text-shadow:0 1px 3px #000}
+.type{border-bottom:1px solid var(--line);padding:10px 0;display:flex;align-items:baseline;gap:18px}
+.type small{width:150px;font:11px var(--mono);color:var(--ink3);flex:none}
+.cap{font-size:12.5px;color:var(--ink3);margin-top:8px}
+code,.mono{font-family:var(--mono);font-size:12px}
+pre.code{background:#05050a;border:1px solid var(--line);border-radius:12px;padding:16px 18px;font:12px/1.55 var(--mono);color:#cfd7ff;white-space:pre;overflow:hidden;margin:0}
+pre.code .k{color:var(--a3)}pre.code .s{color:var(--a4)}pre.code .c{color:var(--ink3)}
+table.t{border-collapse:collapse;width:100%;font-size:13px}
+table.t th{text-align:left;color:var(--a3);font-weight:600;border-bottom:1px solid var(--line);padding:8px}
+table.t td{border-bottom:1px solid var(--line);padding:8px;color:var(--ink2);vertical-align:top}
+table.t tr.pick td{background:rgba(255,210,122,.06);color:var(--ink)}
+.footer{margin-top:40px;font-size:12px;color:var(--ink3)}
+.tag{display:inline-block;font:11px var(--mono);padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--ink2);margin:0 4px 4px 0}
+</style></head><body class="altar"><div class="page">
+<div class="kicker">3DAW · Alchemy table laboratory · moodboard A / 3 · D99 · D6</div>
+<h1>Cybergod <em>Altar</em></h1>
+<p class="lede">A sanctum where sounds are offered and transmuted. Obsidian and chrome, a haloed holographic map hovering above the table like an icon, twin presences flanking it — the <b>cybergod</b> (light, order, haloed visor) and the <b>cyberdemon</b> (heat, distortion, horned crown). Every brew is a small ritual: offer, grind, pour, stir, seal.</p>
+<div class="hero"><canvas id="hero" width="1488" height="640"></canvas></div>
+<p class="cap">Original procedural sketch. Map = the brewing map (targets: PAD, PLUCK, BASS…; hazards: CLIP, MUD); the vessel marker sits where the current brew has travelled. Left presence = cybergod (order: clean, bright, tonal), right = cyberdemon (chaos: drive, noise, grit) — the two poles of the map's colour.</p>
+
+<h2>Palette</h2>
+<div class="grid g6" style="grid-template-columns:repeat(8,1fr)">
+<div class="sw" style="background:#07060b"><b>obsidian</b><i>#07060b</i></div>
+<div class="sw" style="background:#1a1822"><b>graphite</b><i>#1a1822</i></div>
+<div class="sw" style="background:linear-gradient(135deg,#f4f6fa,#8c93a3,#e9edf3,#5e6472)"><b>chrome</b><i>gradient</i></div>
+<div class="sw" style="background:#ffd27a"><b>halo gold</b><i>#ffd27a</i></div>
+<div class="sw" style="background:#3ff0ff"><b>god-light cyan</b><i>#3ff0ff</i></div>
+<div class="sw" style="background:#ff2a7a"><b>demon magenta</b><i>#ff2a7a</i></div>
+<div class="sw" style="background:#ff4b2b"><b>votive red</b><i>#ff4b2b</i></div>
+<div class="sw" style="background:#7dff6a"><b>ichor green</b><i>#7dff6a</i></div>
+</div>
+<p class="cap">Rule: gold = ritual chrome (frames, sigils, the halo); cyan pole = clean/tonal results, magenta pole = driven/noisy results; red only for hazards and record; green = success (a target reached).</p>
+
+<h2>Materials · lighting · type</h2>
+<div class="grid g4">
+<div class="mat" style="background:radial-gradient(120% 90% at 30% 20%,#2a2735,#07060b 60%),#07060b"><span>polished obsidian (table, panels)</span></div>
+<div class="mat" style="background:linear-gradient(160deg,#fafcff 0,#9aa2b2 18%,#f2f5f9 30%,#5c6270 52%,#d9dee6 70%,#7a8090 100%)"><span>liquid chrome (rails, frames, the cauldron)</span></div>
+<div class="mat" style="background:repeating-linear-gradient(90deg,rgba(63,240,255,.08) 0 1px,transparent 1px 9px),repeating-linear-gradient(0deg,rgba(63,240,255,.06) 0 1px,transparent 1px 9px),#0a0f1a"><span>holo glass (the map, scanned)</span></div>
+<div class="mat" style="background:radial-gradient(circle at 50% 110%,#ffd27a55,transparent 60%),repeating-radial-gradient(circle at 50% 50%,#ffd27a22 0 2px,transparent 2px 14px),#120f08"><span>gilded sigil plate (ornament)</span></div>
+</div>
+<div class="grid g3" style="margin-top:20px">
+<div class="card"><h3>Lighting</h3><ul><li>Low-key: the room is black; light comes from the map (cool holo from above), the cauldron (the brew's colour, from below) and votive points.</li><li>Rim light on chrome only; no ambient fill.</li><li>The map's halo brightens as the brew nears a target ("blessing"), dims in hazards.</li></ul></div>
+<div class="card"><h3>Type</h3>
+<div class="type"><small>display · high-contrast serif</small><span style="font:400 32px var(--disp)">Transmute</span></div>
+<div class="type"><small>labels · humanist sans</small><span style="font:600 14px var(--ui)">Grind 60% · Stir · Seal</span></div>
+<div class="type" style="border:0"><small>data · mono caps</small><span style="font:12px var(--mono);letter-spacing:2px;color:var(--a1)">PATH 0.62 · TIER II · −0.4 dB</span></div>
+<p class="cap">Shipping candidates (OFL): Cinzel / Cormorant (display), Nunito Sans (UI), JetBrains Mono (data).</p></div>
+<div class="card"><h3>Ornament</h3><canvas id="orn" width="420" height="150"></canvas><p class="cap">Generated sigils (one per ingredient/target, from its id: no hand-drawn occult symbols), circuit tracery in the arches, halo rings with tick marks.</p></div>
+</div>
+
+<h2>Motion · sound-feel</h2>
+<div class="grid g2">
+<div class="card"><h3>Motion (D65-style: allowed in this workspace, Motion switch + Reduce motion)</h3><ul>
+<li><b>Offer:</b> an ingredient lifts off its shelf on a snappy spring, its sigil flares, it drops into the mortar.</li>
+<li><b>Grind:</b> drag the pestle in circles; the ingredient's map vector visibly lengthens with each turn.</li>
+<li><b>Pour / stir:</b> the vessel marker glides along the path at stir speed; incense-like particles rise from the cauldron in the brew colour.</li>
+<li><b>Blessing:</b> reaching a target → halo ring closes, gold flash ≤ 2 Hz, the presence on that side "opens its eyes".</li>
+<li><b>Hazard:</b> the map flickers red at the edge (no strobe), the cauldron boils over.</li>
+<li>Reduced motion: no particles or halo pulses; state changes as 120 ms fades.</li></ul></div>
+<div class="card"><h3>Sound-feel (UI sounds, optional, off by default)</h3><ul>
+<li>Choir-pad swells for blessings (short, quiet), tuned to the project key.</li>
+<li>Glass and metal clinks for offering and sealing; a low sub "thoom" when a brew is sealed (bounced).</li>
+<li>Hazard: filtered noise hiss, not an alarm.</li>
+<li>Everything ≤ −24 dBFS, routed to a private UI bus that never reaches renders.</li></ul></div>
+</div>
+
+<p class="footer">Moodboard A · original procedural drawing; mechanics and principles from the references only (README §1), no game names, art or assets in the product (D6).</p>
+</div>
+<script>
+// Alchemy table boards (D99) — procedural, original drawing only (no images, no game art; D6).
+const AL = (() => {
+  function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function setup(cv) { const w = cv.width, h = cv.height, d = 2; cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.width = w * d; cv.height = h * d; const c = cv.getContext('2d'); c.scale(d, d); c.w = w; c.h = h; return c; }
+  function rgba(hex, a) { const n = parseInt(hex.slice(1, 7), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
+  function mix(h1, h2, t) { const a = parseInt(h1.slice(1), 16), b = parseInt(h2.slice(1), 16); const f = s => Math.round((a >> s & 255) * (1 - t) + (b >> s & 255) * t); return '#' + ((1 << 24) | (f(16) << 16) | (f(8) << 8) | f(0)).toString(16).slice(1); }
+  function glow(c, x, y, r, col, a = 0.6) { const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, rgba(col, a)); g.addColorStop(0.35, rgba(col, a * 0.35)); g.addColorStop(1, rgba(col, 0)); c.save(); c.globalCompositeOperation = 'lighter'; c.fillStyle = g; c.fillRect(x - r, y - r, 2 * r, 2 * r); c.restore(); }
+  function txt(c, t, x, y, col, size = 11, align = 'left', font = 'Menlo') { c.font = `${size}px ${font}`; c.fillStyle = col; c.textAlign = align; c.fillText(t, x, y); c.textAlign = 'left'; }
+  // original geometric sigil: rings, a star polygon, spokes and notch marks from a seed
+  function sigil(c, x, y, r, seed, col, lw = 1.2) {
+    const R = rng(seed); c.save(); c.strokeStyle = col; c.lineWidth = lw; c.translate(x, y);
+    c.beginPath(); c.arc(0, 0, r, 0, 7); c.stroke();
+    if (R() > 0.3) { c.beginPath(); c.arc(0, 0, r * 0.78, 0, 7); c.stroke(); }
+    const n = 3 + Math.floor(R() * 5), k = 1 + Math.floor(R() * (n - 1) / 2), rot = R() * 6.28;
+    c.beginPath(); for (let i = 0; i <= n; i++) { const a = rot + i * k * 2 * Math.PI / n; const px = Math.cos(a) * r * 0.72, py = Math.sin(a) * r * 0.72; i ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke();
+    const sp = 2 + Math.floor(R() * 4); for (let i = 0; i < sp; i++) { const a = R() * 6.28; c.beginPath(); c.moveTo(Math.cos(a) * r * 0.2, Math.sin(a) * r * 0.2); c.lineTo(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15); c.stroke(); c.beginPath(); c.arc(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15, lw * 1.6, 0, 7); c.fill && (c.fillStyle = col, c.fill()); }
+    for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6; if (R() < 0.5) continue; c.beginPath(); c.moveTo(Math.cos(a) * r, Math.sin(a) * r); c.lineTo(Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9); c.stroke(); }
+    c.beginPath(); c.arc(0, 0, r * 0.12, 0, 7); c.fillStyle = col; c.fill(); c.restore();
+  }
+  // the brewing map: origin at the centre, essences (targets), hazards, the path of three ingredients
+  const ESS = [['PAD', -0.62, -0.38], ['PLUCK', 0.55, -0.5], ['BASS', -0.5, 0.52], ['LEAD', 0.68, 0.18], ['TEXTURE', 0.05, -0.78], ['DRUM', 0.2, 0.72], ['VOX', -0.85, 0.05]];
+  function brewMap(c, x, y, w, h, S) {
+    c.save(); c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.clip();
+    c.fillStyle = S.bg; c.fillRect(x, y, w, h);
+    if (S.bg2) { const g = c.createRadialGradient(x + w / 2, y + h / 2, 0, x + w / 2, y + h / 2, Math.max(w, h) * 0.6); g.addColorStop(0, S.bg2); g.addColorStop(1, rgba(S.bg2.length === 7 ? S.bg2 : '#000000', 0)); c.fillStyle = g; c.fillRect(x, y, w, h); }
+    const cx = x + w / 2, cy = y + h / 2, sx = w * 0.46, sy = h * 0.46;
+    // contours / grid
+    c.strokeStyle = S.grid; c.lineWidth = 1;
+    if (S.contours) for (let k = 1; k < 9; k++) { c.beginPath(); for (let a = 0; a <= 6.3; a += 0.05) { const rr = k * 0.11 * (1 + 0.06 * Math.sin(a * 5 + k)); const px = cx + Math.cos(a) * rr * sx, py = cy + Math.sin(a) * rr * sy; a ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke(); }
+    else { for (let gx = x; gx < x + w; gx += 24) { c.beginPath(); c.moveTo(gx + 0.5, y); c.lineTo(gx + 0.5, y + h); c.stroke(); } for (let gy = y; gy < y + h; gy += 24) { c.beginPath(); c.moveTo(x, gy + 0.5); c.lineTo(x + w, gy + 0.5); c.stroke(); } }
+    // hazards (clip / mud / phase)
+    (S.hazards ?? [[0.15, 0.15, 'CLIP'], [-0.25, -0.05, 'MUD']]).forEach(([hx, hy, t], i) => { const px = cx + hx * sx, py = cy + hy * sy; c.fillStyle = rgba(S.hazard, 0.18); c.beginPath(); for (let a = 0; a <= 6.3; a += 0.3) { const rr = 26 + 8 * Math.sin(a * 3 + i); a ? c.lineTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr) : c.moveTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr); } c.fill(); c.strokeStyle = rgba(S.hazard, 0.7); c.setLineDash([3, 3]); c.stroke(); c.setLineDash([]); txt(c, t, px, py + 4, S.hazard, 10, 'center'); });
+    // essences
+    ESS.forEach(([t, ex, ey], i) => { const px = cx + ex * sx, py = cy + ey * sy; if (S.glow) glow(c, px, py, 34, S.ess[i % S.ess.length], 0.45); for (let k = 3; k >= 1; k--) { c.strokeStyle = rgba(S.ess[i % S.ess.length], 0.2 + 0.2 * (3 - k)); c.beginPath(); c.arc(px, py, 8 + k * 7, 0, 7); c.stroke(); } sigil(c, px, py, 11, 40 + i * 7, S.ess[i % S.ess.length], 1); txt(c, t, px, py + 38, S.label, 10, 'center'); });
+    // path: three ingredient vectors (curved segments), then a salt rotation
+    const segs = S.path ?? [[0.42, -0.06, '#3ff0ff'], [-0.18, -0.3, '#ff2a7a'], [-0.5, -0.06, '#7dff6a']];
+    let px = cx, py = cy, done = 0; const prog = S.progress ?? 0.62, total = segs.length;
+    segs.forEach(([dx, dy, col], i) => { const qx = px + dx * sx, qy = py + dy * sy, mx = (px + qx) / 2 + dy * sy * 0.35, my = (py + qy) / 2 - dx * sx * 0.35;
+      c.strokeStyle = rgba(col, 0.95); c.lineWidth = 3; c.setLineDash(i / total < prog ? [] : [5, 5]); c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.setLineDash([]);
+      if (S.glow) { c.save(); c.globalCompositeOperation = 'lighter'; c.strokeStyle = rgba(col, 0.25); c.lineWidth = 9; c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.restore(); }
+      px = qx; py = qy; done++; });
+    // origin + vessel marker at `progress`
+    c.fillStyle = S.label; c.beginPath(); c.arc(cx, cy, 4, 0, 7); c.fill();
+    const bx = cx + (S.vessel?.[0] ?? 0.2) * sx, by = cy + (S.vessel?.[1] ?? -0.3) * sy;
+    if (S.glow) glow(c, bx, by, 30, S.vesselCol, 0.8);
+    c.fillStyle = S.vesselCol; c.beginPath(); c.moveTo(bx, by - 11); c.bezierCurveTo(bx + 7, by - 5, bx + 8, by + 2, bx + 6, by + 8); c.lineTo(bx - 6, by + 8); c.bezierCurveTo(bx - 8, by + 2, bx - 7, by - 5, bx, by - 11); c.fill();
+    c.strokeStyle = S.label; c.lineWidth = 1; c.beginPath(); c.arc(bx, by, 16, 0, 7); c.stroke();
+    if (S.readout) txt(c, S.readout, x + 12, y + h - 12, S.label, 10);
+    c.restore();
+    if (S.frame) { c.strokeStyle = S.frame; c.lineWidth = 2; c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.stroke(); }
+  }
+  function cauldron(c, x, y, r, S) {
+    if (S.glow) glow(c, x, y - r * 0.2, r * 2.2, S.liquid, 0.5);
+    let g = c.createLinearGradient(x - r, 0, x + r, 0); g.addColorStop(0, S.metal[0]); g.addColorStop(0.45, S.metal[1]); g.addColorStop(1, S.metal[2]);
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r, r * 0.32, 0, Math.PI, 0, true); c.bezierCurveTo(x + r, y + r * 0.9, x - r, y + r * 0.9, x - r, y); c.fill();
+    c.fillStyle = S.metal[1]; c.beginPath(); c.ellipse(x, y, r * 1.05, r * 0.34, 0, 0, 7); c.fill();
+    g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, mix(S.liquid, '#ffffff', 0.5)); g.addColorStop(0.6, S.liquid); g.addColorStop(1, mix(S.liquid, '#000000', 0.5));
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r * 0.92, r * 0.28, 0, 0, 7); c.fill();
+    c.strokeStyle = rgba('#ffffff', 0.5); c.lineWidth = 1; for (let k = 1; k <= 3; k++) { c.beginPath(); c.ellipse(x + 4 * k, y, r * 0.2 * k, r * 0.06 * k, 0, 0, 7); c.stroke(); }
+    if (S.runes) for (let i = 0; i < 9; i++) { const a = Math.PI * (0.1 + i * 0.1); const px = x - Math.cos(a) * r * 0.95, py = y + Math.sin(a) * r * 0.55; sigil(c, px, py, 5, 90 + i, S.runes, 0.8); }
+  }
+  function vial(c, x, y, h, col, S = {}) {
+    const w = h * 0.38; c.fillStyle = rgba('#ffffff', 0.08); c.strokeStyle = rgba('#ffffff', 0.45); c.lineWidth = 1;
+    c.beginPath(); c.moveTo(x - w * 0.22, y - h); c.lineTo(x - w * 0.22, y - h * 0.55); c.quadraticCurveTo(x - w * 0.6, y - h * 0.4, x - w * 0.6, y - h * 0.2); c.quadraticCurveTo(x - w * 0.6, y, x, y); c.quadraticCurveTo(x + w * 0.6, y, x + w * 0.6, y - h * 0.2); c.quadraticCurveTo(x + w * 0.6, y - h * 0.4, x + w * 0.22, y - h * 0.55); c.lineTo(x + w * 0.22, y - h); c.closePath(); c.fill(); c.stroke();
+    c.save(); c.clip(); const lv = y - h * (0.18 + (S.level ?? 0.3)); const g = c.createLinearGradient(0, lv, 0, y); g.addColorStop(0, mix(col, '#ffffff', 0.4)); g.addColorStop(1, col); c.fillStyle = g; c.fillRect(x - w, lv, 2 * w, h); c.restore();
+    if (S.glow) glow(c, x, y - h * 0.2, h * 0.7, col, 0.35);
+    c.fillStyle = S.cork ?? '#8a5a3a'; c.fillRect(x - w * 0.26, y - h - 5, w * 0.52, 6);
+  }
+  function crystal(c, x, y, s, col) { c.fillStyle = rgba(col, 0.85); c.strokeStyle = mix(col, '#ffffff', 0.5); c.lineWidth = 1; c.beginPath(); c.moveTo(x, y - s); c.lineTo(x + s * 0.45, y - s * 0.3); c.lineTo(x + s * 0.3, y); c.lineTo(x - s * 0.3, y); c.lineTo(x - s * 0.45, y - s * 0.3); c.closePath(); c.fill(); c.stroke(); c.beginPath(); c.moveTo(x, y - s); c.lineTo(x, y); c.stroke(); }
+  function bumper(c, x, y, r, col) { glow(c, x, y, r * 2.4, col, 0.5); let g = c.createRadialGradient(x - r * 0.3, y - r * 0.4, 1, x, y, r); g.addColorStop(0, '#ffffff'); g.addColorStop(0.4, col); g.addColorStop(1, mix(col, '#000000', 0.5)); c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.strokeStyle = '#e8edf3'; c.lineWidth = 3; c.beginPath(); c.arc(x, y, r + 3, 0, 7); c.stroke(); c.fillStyle = '#fff4e0'; c.beginPath(); c.arc(x, y, r * 0.45, 0, 7); c.fill(); }
+  function insert(c, x, y, w, h, col, on) { c.fillStyle = on ? col : rgba(col, 0.25); c.beginPath(); c.moveTo(x, y - h / 2); c.lineTo(x + w / 2, y + h / 2); c.lineTo(x - w / 2, y + h / 2); c.closePath(); c.fill(); if (on) glow(c, x, y, w * 1.8, col, 0.5); }
+  function flipper(c, x, y, len, ang, col) { c.save(); c.translate(x, y); c.rotate(ang); c.fillStyle = '#f4f4f0'; c.beginPath(); c.arc(0, 0, 11, Math.PI / 2, Math.PI * 1.5); c.lineTo(len, -4); c.arc(len, 0, 4, -Math.PI / 2, Math.PI / 2); c.lineTo(0, 11); c.fill(); c.strokeStyle = col; c.lineWidth = 3; c.stroke(); c.restore(); }
+  function dmd(c, x, y, w, h, text, col) { c.fillStyle = '#0a0503'; c.fillRect(x, y, w, h); const p = 4; for (let yy = y + 2; yy < y + h - 1; yy += p) for (let xx = x + 2; xx < x + w - 1; xx += p) { c.fillStyle = rgba(col, 0.08); c.fillRect(xx, yy, 2.4, 2.4); } c.font = `bold ${h * 0.5}px Menlo`; c.fillStyle = col; c.textAlign = 'center'; c.fillText(text, x + w / 2, y + h * 0.66); c.textAlign = 'left'; glow(c, x + w / 2, y + h / 2, w * 0.4, col, 0.15); }
+  function candle(c, x, y, h, col) { c.fillStyle = '#e9e0cf'; c.fillRect(x - 4, y - h, 8, h); glow(c, x, y - h - 6, 26, col, 0.9); c.fillStyle = mix(col, '#ffffff', 0.5); c.beginPath(); c.ellipse(x, y - h - 6, 3, 7, 0, 0, 7); c.fill(); }
+  function arch(c, x, y, w, h, col, lw = 2) { c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); c.moveTo(x, y + h); c.lineTo(x, y + h * 0.42); c.quadraticCurveTo(x, y + h * 0.05, x + w / 2, y); c.quadraticCurveTo(x + w, y + h * 0.05, x + w, y + h * 0.42); c.lineTo(x + w, y + h); c.stroke(); }
+  function circuit(c, x, y, w, h, col, seed, n = 40) { const R = rng(seed); c.strokeStyle = col; c.lineWidth = 1; for (let i = 0; i < n; i++) { let px = x + R() * w, py = y + R() * h; c.beginPath(); c.moveTo(px, py); for (let k = 0; k < 3; k++) { if (R() < 0.5) px += (R() - 0.5) * 120; else py += (R() - 0.5) * 80; px = Math.max(x, Math.min(x + w, px)); py = Math.max(y, Math.min(y + h, py)); c.lineTo(px, py); } c.stroke(); c.fillStyle = col; c.beginPath(); c.arc(px, py, 2, 0, 7); c.fill(); } }
+  function table(c, x0, x1, y0, y1, inset, fill, edge) { c.fillStyle = fill; c.beginPath(); c.moveTo(x0 + inset, y0); c.lineTo(x1 - inset, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); c.closePath(); c.fill(); c.strokeStyle = edge; c.lineWidth = 2; c.stroke(); }
+  return { rng, setup, rgba, mix, glow, txt, sigil, brewMap, cauldron, vial, crystal, bumper, insert, flipper, dmd, candle, arch, circuit, table, ESS };
+})();
+</script>
+<script>
+const S={bg:'#05080f',bg2:'#0d2a3a',grid:'rgba(63,240,255,.10)',contours:true,round:true,glow:true,ess:['#3ff0ff','#ffd27a','#ff2a7a','#7dff6a','#b9a6ff','#ff4b2b','#ffffff'],hazard:'#ff4b2b',label:'#cfe9ff',vesselCol:'#ffd27a',frame:'#ffd27a',readout:'PATH 0.62 · NEAREST: PAD · TIER II'};
+function presence(c,x,y,s,kind){const col=kind==='god'?'#3ff0ff':'#ff2a7a';
+  // abstract bust: shoulders, head, visor; halo (god) or horned crown (demon)
+  let g=c.createLinearGradient(x-s,0,x+s,0);g.addColorStop(0,'#2a2c35');g.addColorStop(.5,'#9aa2b2');g.addColorStop(1,'#1b1c22');
+  c.fillStyle=g;c.beginPath();c.moveTo(x-s*1.1,y+s*1.6);c.quadraticCurveTo(x-s,y+s*.6,x-s*.35,y+s*.5);c.lineTo(x+s*.35,y+s*.5);c.quadraticCurveTo(x+s,y+s*.6,x+s*1.1,y+s*1.6);c.fill();
+  c.beginPath();c.ellipse(x,y,s*.42,s*.55,0,0,7);c.fill();
+  c.fillStyle=col;c.fillRect(x-s*.3,y-s*.05,s*.6,s*.08);AL.glow(c,x,y,s*.9,col,.6);
+  if(kind==='god'){c.strokeStyle='#ffd27a';c.lineWidth=2.5;c.beginPath();c.arc(x,y-s*.15,s*.85,0,7);c.stroke();for(let i=0;i<24;i++){const a=i*Math.PI/12;c.beginPath();c.moveTo(x+Math.cos(a)*s*.85,y-s*.15+Math.sin(a)*s*.85);c.lineTo(x+Math.cos(a)*s*.98,y-s*.15+Math.sin(a)*s*.98);c.stroke();}AL.glow(c,x,y-s*.15,s*1.2,'#ffd27a',.25);}
+  else{c.fillStyle='#c9ced8';[[-1],[1]].forEach(([d])=>{c.beginPath();c.moveTo(x+d*s*.25,y-s*.45);c.quadraticCurveTo(x+d*s*.7,y-s*1.1,x+d*s*.45,y-s*1.45);c.quadraticCurveTo(x+d*s*.5,y-s*.9,x+d*s*.1,y-s*.5);c.fill();});AL.glow(c,x,y-s*.6,s*1.1,'#ff2a7a',.25);}
+  AL.circuit(c,x-s*.9,y+s*.7,s*1.8,s*.8,AL.rgba(col,.4),kind==='god'?3:4,10);}
+function scene(cv,mini){const c=AL.setup(cv),W=c.w,H=c.h;
+  let g=c.createLinearGradient(0,0,0,H);g.addColorStop(0,'#0a0912');g.addColorStop(1,'#020205');c.fillStyle=g;c.fillRect(0,0,W,H);
+  // data rain
+  const R=AL.rng(5);for(let i=0;i<110;i++){const x=R()*W,y=R()*H*.7,l=20+R()*80;c.strokeStyle=AL.rgba(R()<.5?'#3ff0ff':'#ffd27a',.06+R()*.08);c.beginPath();c.moveTo(x,y);c.lineTo(x,y+l);c.stroke();}
+  // arches with circuitry
+  for(let k=0;k<3;k++){const w=W*(.62-k*.12),x=(W-w)/2,y=18+k*26,h=H*.72;AL.arch(c,x,y,w,h,AL.rgba('#ffd27a',.55-k*.12),2-k*.4);}
+  AL.circuit(c,W*.2,30,W*.6,H*.25,AL.rgba('#ffd27a',.12),9,40);
+  // map (icon of the altar)
+  const mw=mini?520:560,mh=mini?250:300;AL.brewMap(c,(W-mw)/2,mini?36:40,mw,mh,S);
+  AL.glow(c,W/2,(mini?36:40)+mh/2,mw*.62,'#3ff0ff',.12);
+  // presences
+  presence(c,W*.17,H*.32,mini?70:86,'god');presence(c,W*.83,H*.32,mini?70:86,'demon');
+  // table
+  AL.table(c,W*.08,W*.92,H*.66,H,90,'#0c0b12','#9aa2b2');
+  g=c.createLinearGradient(0,H*.66,0,H);g.addColorStop(0,'rgba(255,255,255,.07)');g.addColorStop(1,'rgba(255,255,255,0)');c.fillStyle=g;c.fillRect(W*.08,H*.66,W*.84,H*.34);
+  AL.cauldron(c,W/2,H*.8,mini?62:74,{metal:['#3a3d48','#c9ced8','#2a2c35'],liquid:'#3ff0ff',glow:true,runes:'#ffd27a'});
+  // mortar left, salts right
+  AL.cauldron(c,W*.33,H*.84,30,{metal:['#2a2c35','#8c93a3','#1a1c22'],liquid:'#ff2a7a',glow:true});AL.txt(c,'GRIND',W*.33,H*.97,'#a9a2c4',10,'center');
+  [['#ffd27a','ROTATE'],['#b9a6ff','REVERSE'],['#7dff6a','FIX']].forEach(([col,t],i)=>{const x=W*.62+i*52;AL.crystal(c,x,H*.9,26,col);AL.txt(c,t,x,H*.97,'#a9a2c4',9,'center');});
+  // shelves
+  const cols=['#3ff0ff','#ff2a7a','#ffd27a','#7dff6a','#b9a6ff','#ff4b2b'];
+  for(let s=0;s<2;s++)for(let i=0;i<6;i++){const x=W*.035+i*30+s*0,y=H*(.58+s*.12);AL.vial(c,x+16,y,40,cols[(i+s*2)%6],{glow:true,level:.2+(i%3)*.15,cork:'#c9ced8'});}
+  c.strokeStyle='#9aa2b2';c.lineWidth=2;[H*.585,H*.705].forEach(y=>{c.beginPath();c.moveTo(W*.02,y+2);c.lineTo(W*.17,y+2);c.stroke();});
+  // recipe book + sealed vessels right
+  c.fillStyle='#1a1822';c.strokeStyle='#ffd27a';c.beginPath();c.roundRect(W*.82,H*.6,W*.14,H*.12,4);c.fill();c.stroke();AL.sigil(c,W*.89,H*.66,16,77,'#ffd27a',1);
+  for(let i=0;i<4;i++)AL.vial(c,W*.83+i*28,H*.86,46,cols[i+1],{glow:true,level:.45,cork:'#ffd27a'});
+  // candles
+  [W*.22,W*.27,W*.73,W*.78].forEach((x,i)=>AL.candle(c,x,H*.7,30+i%2*14,i<2?'#3ff0ff':'#ff2a7a'));
+}
+scene(document.getElementById('hero'),false);
+(function(){const c=AL.setup(document.getElementById('orn'));c.fillStyle='#07060b';c.fillRect(0,0,420,150);for(let i=0;i<6;i++)AL.sigil(c,40+i*68,75,26,11+i*13,i%2?'#ffd27a':'#3ff0ff',1.2);})();
+</script>
+<script>window.addEventListener('load',()=>{const m=document.createElement('meta');m.name='h';m.content=String(Math.ceil(document.documentElement.scrollHeight));document.head.appendChild(m);});</script>
+</body></html>

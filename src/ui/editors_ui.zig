@@ -127,9 +127,14 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
         .patterns => @import("pattern_ui.zig").drawPatterns(v, e, p, i, r),
         .clip_list => @import("edit_ui.zig").drawClipList(v, e, p, i, r),
         .organism => {
-            const b = header(v, e, i, r, "grow a sound");
+            const b = header(v, e, i, r, ""); // D96: "grow a sound" is the chip's dwell tip
             bodyBg(v, e, i, b);
             @import("aero_ui.zig").drawOrganism(v, e, p, i, b);
+        },
+        .magic => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            @import("magic_ui.zig").draw_(v, e, i, b);
         },
         .orbs => {
             const b = header(v, e, i, r, "");
@@ -231,7 +236,7 @@ fn browser(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16
     _ = L;
     refreshBrowser(v, p);
     const t = &v.tok;
-    const body = header(v, e, i, r, "Cmd+K searches the same sources");
+    const body = header(v, e, i, r, ""); // D96: the ⌘K hint is the chip's dwell tip
     bodyBg(v, e, i, body);
     const b = &v.ws.browser;
     const rh = zoomed(v, i, 18);
@@ -689,7 +694,7 @@ fn tool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16, r
     }
     if (loc == null) {
         bodyBg(v, e, i, body);
-        note(v, e, body, "Select a device (its tab in the device rack): its full editor opens here (D67).");
+        note(v, e, body, "Select a device (its tab in the device rack): its full editor opens here.");
         return;
     }
     if (!devices.emitTool(v, e, L, p, body, dev.?)) {
@@ -820,6 +825,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                 x += sw + 2;
             }
         },
+        .magic => try @import("magic_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
         .organism, .orbs => try @import("aero_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }, ed == .organism),
         .tool => {
             var vb: [64]u8 = undefined;

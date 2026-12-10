@@ -248,6 +248,11 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .trim_clip => .{ .trim_clip = .{ .clip = anyOf(r, p, "clips"), .start = r.intRangeAtMost(i64, 0, 64) * 705_600, .length = r.intRangeAtMost(i64, 0, 16) * 705_600, .offset = r.uintLessThan(u64, 90_000) } },
         .set_clip_gain => .{ .set_clip_gain = .{ .clip = anyOf(r, p, "clips"), .db = r.float(f32) * 40 - 30 } },
         .rename_clip => .{ .rename_clip = .{ .clip = anyOf(r, p, "clips"), .name = nm } },
+        .set_clip_loop => blk: {
+            const st = r.intRangeAtMost(i64, 0, 4) * 176_400;
+            break :blk .{ .set_clip_loop = .{ .clip = if (r.boolean()) anyOf(r, p, "clips") else anyOf(r, p, "midi_clips"), .on = r.boolean(), .start = st, .end = st + r.intRangeAtMost(i64, 1, 4) * 176_400 } };
+        },
+        .set_clip_color => .{ .set_clip_color = .{ .clip = if (r.boolean()) anyOf(r, p, "clips") else anyOf(r, p, "midi_clips"), .color = if (r.uintLessThan(u8, 10) == 0) 0x1000000 else r.int(u32) & 0xffffff } },
         .remove_clip => .{ .remove_clip = .{ .clip = anyOf(r, p, "clips") } },
         .set_clip_fades => .{ .set_clip_fades = .{ .clip = anyOf(r, p, "clips"), .fade_in = r.intRangeAtMost(i64, 0, 4) * 176_400, .fade_out = r.intRangeAtMost(i64, 0, 4) * 176_400, .shape = r.enumValue(P.FadeShape) } },
         .add_device => .{ .add_device = .{ .track = anyTrack(r, p), .kind = if (r.uintLessThan(u8, 6) == 0) .tune else r.enumValue(P.DeviceKind), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
@@ -389,7 +394,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             };
         },
         // MIDI depth
-        .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_notes_mute => blk: {
+        .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_notes_mute, .transform_notes => blk: {
             const b = m5Slot();
             const n = r.uintLessThan(usize, 5);
             for (b.ids[0..n]) |*x| x.* = anyOf(r, p, "notes");
@@ -400,9 +405,12 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
                 .split_notes => .{ .split_notes = .{ .notes = ids, .at = if (r.boolean()) r.intRangeAtMost(i64, -1, 32) * 88_200 else -1, .every = if (r.boolean()) r.intRangeAtMost(i64, -1, 4) * 88_200 else 0 } },
                 .strum_notes => .{ .strum_notes = .{ .notes = ids, .step = r.intRangeAtMost(i64, -1, 4) * 22_050, .down = r.boolean() } },
                 .arpeggiate_notes => .{ .arpeggiate_notes = .{ .notes = ids, .rate = r.intRangeAtMost(i64, -1, 4) * 88_200, .style = r.enumValue(P.ArpStyle), .gate = r.float(f32) * 1.2 } },
+                .transform_notes => .{ .transform_notes = .{ .notes = ids, .op = r.enumValue(P.NoteOp), .amount = r.float(f32) * 1.2, .seed = r.int(u64) } },
                 else => .{ .set_notes_mute = .{ .notes = ids, .on = r.boolean() } },
             };
         },
+        // D93 drum-pattern edits
+        .pattern_edit => .{ .pattern_edit = .{ .clip = anyOf(r, p, "midi_clips"), .op = r.enumValue(P.PatternOp), .step = r.intRangeAtMost(i64, -1, 4) * 44_100, .steps = r.intRangeAtMost(i32, -20, 20), .key = r.uintLessThan(u8, 130), .every = r.uintLessThan(u8, 9), .velocity = r.float(f32) * 1.1, .amount = r.float(f32) * 1.1, .seed = r.int(u64) } },
         .set_note_curve => blk: {
             const S = struct {
                 var ring: [8][P.max_curve_points + 1]P.CurvePoint = undefined;
@@ -461,6 +469,8 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_pad => .{ .set_pad = .{ .pad = anyOf(r, p, "pads"), .note = if (r.boolean()) r.uintLessThan(u8, 130) else null, .choke = if (r.boolean()) r.uintLessThan(u8, 18) else null, .mute = if (r.boolean()) r.boolean() else null, .name = if (r.boolean()) nm else null } },
         .set_pad_param => .{ .set_pad_param = .{ .pad = anyOf(r, p, "pads"), .param = r.uintLessThan(u32, 18), .value = r.float(f32) * 30000 - 100 } },
         .remove_pad => .{ .remove_pad = .{ .pad = anyOf(r, p, "pads") } },
+        .swap_pads => .{ .swap_pads = .{ .device = if (r.boolean()) kindDevice(p, .drums) orelse anyOf(r, p, "devices") else anyOf(r, p, "devices"), .a = r.uintLessThan(u8, 130), .b = r.uintLessThan(u8, 130), .copy = r.boolean() } },
+        .clear_pad => .{ .clear_pad = .{ .pad = anyOf(r, p, "pads") } },
         // ---- Tune graph notes (D82)
         .add_tune_note => blk: {
             const s0 = r.intRangeAtMost(i64, 0, 40) * 2000;
@@ -1268,4 +1278,75 @@ fn leastApplied(seen: *const std.EnumArray(std.meta.Tag(Command), usize), applie
         }
     }
     return best;
+}
+
+/// docs/live-workflow.md: a Live-style arrangement edit (core.arrange) runs as several plain
+/// commands inside one per-user undo group, reading the shared model back between them.
+const ArrangeOnSession = struct {
+    s: *Session,
+    user: []const u8,
+    pub fn apply(x: ArrangeOnSession, cmd: core.Command) !P.Applied {
+        const r = try x.s.apply(cmd, x.user);
+        _ = try x.s.refresh();
+        return r;
+    }
+    pub fn project(x: ArrangeOnSession) *const P.Project {
+        return &x.s.cur;
+    }
+};
+
+fn arrangeAs(s: *Session, user: []const u8, req: core.arrange.Request) !core.arrange.Outcome {
+    try s.beginGroup(user);
+    defer s.endGroup(user);
+    _ = try s.refresh();
+    return core.arrange.run(ArrangeOnSession{ .s = s, .user = user }, testing.allocator, req);
+}
+
+test "live workflow: concurrent arrange edits (split, delete time, duplicate, paste) converge; undo is one step per user" {
+    const gpa = testing.allocator;
+    const a = try openOffline(gpa, "ana");
+    defer a.close();
+    const b = try openOffline(gpa, "ben");
+    defer b.close();
+    var p = try demoProject(gpa);
+    defer p.deinit(gpa);
+    try a.seed(&p);
+    try sync(gpa, a, b);
+    const q = core.time.ticks_per_quarter;
+    const t1 = (try a.apply(.{ .add_track = .{ .name = Name.from("Drums") } }, "ana")).created;
+    const t2 = (try a.apply(.{ .add_track = .{ .name = Name.from("Bass") } }, "ana")).created;
+    _ = try a.apply(.{ .add_clip = .{ .track = t1, .media = 1, .start = 0, .length = 8 * q } }, "ana");
+    _ = try a.apply(.{ .add_clip = .{ .track = t2, .media = 1, .start = 0, .length = 8 * q } }, "ana");
+    try sync(gpa, a, b);
+    // concurrently: ana splits + duplicates on Drums, ben deletes time and pastes on Bass
+    _ = try arrangeAs(a, "ana", .{ .op = .split, .tracks = &.{t1}, .range = .{ .start = 2 * q, .end = 6 * q } });
+    _ = try arrangeAs(a, "ana", .{ .op = .duplicate, .tracks = &.{t1}, .range = .{ .start = 2 * q, .end = 6 * q } });
+    _ = try arrangeAs(b, "ben", .{ .op = .delete_time, .tracks = &.{t2}, .range = .{ .start = 0, .end = 2 * q } });
+    _ = try arrangeAs(b, "ben", .{ .op = .paste_range, .tracks = &.{t2}, .range = .{ .start = 0, .end = 2 * q }, .track = t2, .at = 10 * q });
+    try sync(gpa, a, b);
+    const ca = try canon(gpa, a);
+    defer gpa.free(ca);
+    const cb = try canon(gpa, b);
+    defer gpa.free(cb);
+    try testing.expectEqualStrings(ca, cb);
+    _ = try a.refresh();
+    const ti1 = a.cur.trackIndex(t1).?;
+    const ti2 = a.cur.trackIndex(t2).?;
+    try testing.expectEqual(@as(usize, 3), a.cur.tracks.items[ti1].clips.items.len); // 0..2 2..6 6..10 (the copy replaced 6..8)
+    try testing.expectEqual(10 * q, endOf(&a.cur.tracks.items[ti1]));
+    try testing.expectEqual(@as(usize, 2), a.cur.tracks.items[ti2].clips.items.len); // 0..6 + 10..12
+    // ana's undo takes back her duplicate only (one step), ben's edits stay
+    try testing.expect(try a.undo("ana"));
+    try sync(gpa, a, b);
+    _ = try a.refresh();
+    _ = try b.refresh();
+    try testing.expectEqual(@as(usize, 3), a.cur.tracks.items[ti1].clips.items.len); // split pieces 0..2 2..6 6..8
+    try testing.expectEqual(8 * q, endOf(&a.cur.tracks.items[ti1]));
+    try testing.expectEqual(@as(usize, 2), b.cur.tracks.items[ti2].clips.items.len);
+}
+
+fn endOf(t: *const P.Track) core.Tick {
+    var e: core.Tick = 0;
+    for (t.clips.items) |c| e = @max(e, c.start + c.length);
+    return e;
 }

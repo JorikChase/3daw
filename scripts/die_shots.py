@@ -182,7 +182,7 @@ def main():
             m.call("ui_key", key="escape")
         if want("dialog"):
             t = m.tree()
-            j = "transport.join" if "transport.join" in t else None
+            j = "transport.collab" if "transport.collab" in t else None
             if j:
                 m.call("ui_click", id=j)
                 time.sleep(0.4)

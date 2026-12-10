@@ -1,0 +1,213 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alchemy · Alchemist Lab</title>
+<style>
+/* Alchemy table boards (D99) — shared styles; inlined by build.py. Render stand-in fonts only
+   (system: Didot / Copperplate / Avenir Next / Menlo); shipping candidates in the README. */
+:root{--bg:#07060b;--ink:#ece6ff;--ink2:#a9a2c4;--ink3:#6f6890;--line:#2a2540;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#100e18;--card2:#181427;
+  --disp:"Didot","Bodoni 72","Copperplate",serif;--ui:"Avenir Next","Helvetica Neue",sans-serif;--mono:"Menlo","SF Mono",monospace}
+body.reliquary{--bg:#120818;--ink:#fff4e0;--ink2:#e0c9b0;--ink3:#a08a7a;--line:#3a2236;--a1:#e8323c;--a2:#2a5bd7;--a3:#ffb347;--a4:#c6f000;--card:#1c0d22;--card2:#26122e;--disp:"Copperplate","Didot",serif}
+body.lab{--bg:#0d0a07;--ink:#f1e6cc;--ink2:#c8b48e;--ink3:#8c7a5c;--line:#3a2c1c;--a1:#9dff6b;--a2:#9b6bff;--a3:#d9a55a;--a4:#3fa58f;--card:#16110b;--card2:#1f1810;--disp:"Didot","Big Caslon",serif}
+body.layout{--bg:#0b0b10;--ink:#e8e8f2;--ink2:#a4a4bb;--ink3:#6d6d85;--line:#2b2b3a;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#13131b;--card2:#1b1b26}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--ui);min-width:1600px}
+.page{width:1600px;margin:0 auto;padding:46px 56px 60px}
+.kicker{font:500 12px var(--mono);letter-spacing:2.5px;text-transform:uppercase;color:var(--a1)}
+h1{font:400 64px var(--disp);letter-spacing:1px;margin:6px 0 4px;color:var(--ink)}
+h1 em{font-style:normal;color:var(--a3)}
+h2{font:400 30px var(--disp);margin:46px 0 14px;letter-spacing:.5px;color:var(--ink)}
+h3{font:600 15px var(--ui);margin:0 0 8px;color:var(--a3);letter-spacing:.4px}
+p,li{font-size:14.5px;line-height:1.55;color:var(--ink2)}
+.lede{font-size:18px;max-width:1150px;color:var(--ink)}
+.grid{display:grid;gap:20px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}.g6{grid-template-columns:repeat(6,1fr)}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:18px 20px;position:relative}
+.card ul{margin:0;padding-left:18px}
+.hero{border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 30px 80px -30px #000}
+canvas{display:block}
+.sw{height:110px;border-radius:12px;position:relative;overflow:hidden;border:1px solid rgba(255,255,255,.08)}
+.sw b{position:absolute;left:10px;bottom:26px;font:600 13px var(--ui);color:#fff;text-shadow:0 1px 2px #000}
+.sw i{position:absolute;left:10px;bottom:9px;font:11px var(--mono);font-style:normal;color:rgba(255,255,255,.85);text-shadow:0 1px 2px #000}
+.mat{height:150px;border-radius:12px;position:relative;border:1px solid rgba(255,255,255,.08);overflow:hidden}
+.mat span{position:absolute;left:12px;bottom:10px;font:600 12.5px var(--ui);color:#fff;text-shadow:0 1px 3px #000}
+.type{border-bottom:1px solid var(--line);padding:10px 0;display:flex;align-items:baseline;gap:18px}
+.type small{width:150px;font:11px var(--mono);color:var(--ink3);flex:none}
+.cap{font-size:12.5px;color:var(--ink3);margin-top:8px}
+code,.mono{font-family:var(--mono);font-size:12px}
+pre.code{background:#05050a;border:1px solid var(--line);border-radius:12px;padding:16px 18px;font:12px/1.55 var(--mono);color:#cfd7ff;white-space:pre;overflow:hidden;margin:0}
+pre.code .k{color:var(--a3)}pre.code .s{color:var(--a4)}pre.code .c{color:var(--ink3)}
+table.t{border-collapse:collapse;width:100%;font-size:13px}
+table.t th{text-align:left;color:var(--a3);font-weight:600;border-bottom:1px solid var(--line);padding:8px}
+table.t td{border-bottom:1px solid var(--line);padding:8px;color:var(--ink2);vertical-align:top}
+table.t tr.pick td{background:rgba(255,210,122,.06);color:var(--ink)}
+.footer{margin-top:40px;font-size:12px;color:var(--ink3)}
+.tag{display:inline-block;font:11px var(--mono);padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--ink2);margin:0 4px 4px 0}
+</style></head><body class="lab"><div class="page">
+<div class="kicker">3DAW · Alchemy table laboratory · moodboard C / 3 · D99 · D6</div>
+<h1>Alchemist <em>Lab</em></h1>
+<p class="lede">The quiet, studious version: a scholar's bench aboard a far-future ship. Aged bronze and verdigris instruments, a walnut-dark table, glass alembics carrying coloured light, and the brewing map as a parchment-coloured hologram held in an armillary ring. Less spectacle, more craft: you <b>read</b> ingredients, take notes, and refine.</p>
+<div class="hero"><canvas id="hero" width="1488" height="640"></canvas></div>
+<p class="cap">Map in an armillary ring (rings = the map's zoom/rotation controls). Alembics = the processing chain: each tube is a device the brew passes through, its liquid colour = the device's effect on the map. The open book = the recipe book with marginalia (notes, tags, who brewed it).</p>
+
+<h2>Palette</h2>
+<div class="grid" style="grid-template-columns:repeat(8,1fr)">
+<div class="sw" style="background:#0d0a07"><b>soot</b><i>#0d0a07</i></div>
+<div class="sw" style="background:#2a1c14"><b>walnut</b><i>#2a1c14</i></div>
+<div class="sw" style="background:linear-gradient(140deg,#d9a55a,#8c6a3c 50%,#5a4020)"><b>aged bronze</b><i>#8c6a3c</i></div>
+<div class="sw" style="background:#3fa58f"><b>verdigris</b><i>#3fa58f</i></div>
+<div class="sw" style="background:#e9dcc0"><b>vellum</b><i>#e9dcc0</i></div>
+<div class="sw" style="background:#9dff6b"><b>phosphor</b><i>#9dff6b</i></div>
+<div class="sw" style="background:#9b6bff"><b>plasma violet</b><i>#9b6bff</i></div>
+<div class="sw" style="background:#ff7a2e"><b>ember</b><i>#ff7a2e</i></div>
+</div>
+<p class="cap">Rule: warm metals and paper for the structure; the only saturated colours are inside glass (ingredients, brew, map paths) — "the light is in the liquids".</p>
+
+<h2>Materials · lighting · type</h2>
+<div class="grid g4">
+<div class="mat" style="background:repeating-linear-gradient(95deg,#2a1c14 0 7px,#33231a 7px 9px,#241810 9px 17px),#2a1c14"><span>dark walnut bench</span></div>
+<div class="mat" style="background:radial-gradient(circle at 30% 30%,#d9a55a,#8c6a3c 40%,#3fa58f 75%,#2a5a50)"><span>bronze with verdigris bloom</span></div>
+<div class="mat" style="background:radial-gradient(circle at 50% 40%,#9dff6b66,transparent 50%),linear-gradient(180deg,rgba(255,255,255,.18),rgba(255,255,255,.02)),#10180f"><span>blown glass + phosphor liquid</span></div>
+<div class="mat" style="background:repeating-linear-gradient(0deg,rgba(90,64,32,.25) 0 1px,transparent 1px 22px),#e9dcc0"><span style="color:#2a1c14;text-shadow:none">vellum (recipe pages, map tint)</span></div>
+</div>
+<div class="grid g3" style="margin-top:20px">
+<div class="card"><h3>Lighting</h3><ul><li>Warm key from candles/ember lamps; cool fill only from the hologram.</li><li>Light passes <i>through</i> glass: alembics glow in their liquid colour onto the bench.</li><li>Focus pools: the area you work in is brightest; idle shelves fall into shadow (dim, not hidden).</li></ul></div>
+<div class="card"><h3>Type</h3>
+<div class="type"><small>display · old-style serif</small><span style="font:italic 400 32px var(--disp)">Opus Novum</span></div>
+<div class="type"><small>labels · humanist sans</small><span style="font:600 14px var(--ui)">Calcine · Dissolve · Distil</span></div>
+<div class="type" style="border:0"><small>notes · mono / hand</small><span style="font:12px var(--mono);color:var(--a1)">+3 dB @ 2k · keep the grit</span></div>
+<p class="cap">OFL candidates: EB Garamond / Cormorant (display), Source Sans 3 (UI), IBM Plex Mono (data).</p></div>
+<div class="card"><h3>Ornament</h3><canvas id="orn" width="420" height="150"></canvas><p class="cap">Engraved scales and dials, armillary rings, specimen labels with id + sigil; marginal notes in the recipe book.</p></div>
+</div>
+
+<h2>Motion · sound-feel</h2>
+<div class="grid g2">
+<div class="card"><h3>Motion</h3><ul>
+<li>Slow and liquid: fills rise, drips fall, the armillary rings turn when the map rotates (a salt).</li>
+<li>Distillation: the brew visibly flows from alembic to alembic as the chain is applied.</li>
+<li>Writing a recipe: the page turns and the entry writes itself in (~400 ms); Reduced motion: appears.</li></ul></div>
+<div class="card"><h3>Sound-feel</h3><ul>
+<li>Bubbling, glass ring, paper, brass ticks; a soft bell when a target is reached.</li>
+<li>Calmest of the three directions: fits long sound-design sessions.</li></ul></div>
+</div>
+<p class="footer">Moodboard C · original procedural drawing; alchemy as a historical craft (alembics, armillary spheres, notebooks) — no game references or assets (D6).</p>
+</div>
+<script>
+// Alchemy table boards (D99) — procedural, original drawing only (no images, no game art; D6).
+const AL = (() => {
+  function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function setup(cv) { const w = cv.width, h = cv.height, d = 2; cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.width = w * d; cv.height = h * d; const c = cv.getContext('2d'); c.scale(d, d); c.w = w; c.h = h; return c; }
+  function rgba(hex, a) { const n = parseInt(hex.slice(1, 7), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
+  function mix(h1, h2, t) { const a = parseInt(h1.slice(1), 16), b = parseInt(h2.slice(1), 16); const f = s => Math.round((a >> s & 255) * (1 - t) + (b >> s & 255) * t); return '#' + ((1 << 24) | (f(16) << 16) | (f(8) << 8) | f(0)).toString(16).slice(1); }
+  function glow(c, x, y, r, col, a = 0.6) { const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, rgba(col, a)); g.addColorStop(0.35, rgba(col, a * 0.35)); g.addColorStop(1, rgba(col, 0)); c.save(); c.globalCompositeOperation = 'lighter'; c.fillStyle = g; c.fillRect(x - r, y - r, 2 * r, 2 * r); c.restore(); }
+  function txt(c, t, x, y, col, size = 11, align = 'left', font = 'Menlo') { c.font = `${size}px ${font}`; c.fillStyle = col; c.textAlign = align; c.fillText(t, x, y); c.textAlign = 'left'; }
+  // original geometric sigil: rings, a star polygon, spokes and notch marks from a seed
+  function sigil(c, x, y, r, seed, col, lw = 1.2) {
+    const R = rng(seed); c.save(); c.strokeStyle = col; c.lineWidth = lw; c.translate(x, y);
+    c.beginPath(); c.arc(0, 0, r, 0, 7); c.stroke();
+    if (R() > 0.3) { c.beginPath(); c.arc(0, 0, r * 0.78, 0, 7); c.stroke(); }
+    const n = 3 + Math.floor(R() * 5), k = 1 + Math.floor(R() * (n - 1) / 2), rot = R() * 6.28;
+    c.beginPath(); for (let i = 0; i <= n; i++) { const a = rot + i * k * 2 * Math.PI / n; const px = Math.cos(a) * r * 0.72, py = Math.sin(a) * r * 0.72; i ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke();
+    const sp = 2 + Math.floor(R() * 4); for (let i = 0; i < sp; i++) { const a = R() * 6.28; c.beginPath(); c.moveTo(Math.cos(a) * r * 0.2, Math.sin(a) * r * 0.2); c.lineTo(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15); c.stroke(); c.beginPath(); c.arc(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15, lw * 1.6, 0, 7); c.fill && (c.fillStyle = col, c.fill()); }
+    for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6; if (R() < 0.5) continue; c.beginPath(); c.moveTo(Math.cos(a) * r, Math.sin(a) * r); c.lineTo(Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9); c.stroke(); }
+    c.beginPath(); c.arc(0, 0, r * 0.12, 0, 7); c.fillStyle = col; c.fill(); c.restore();
+  }
+  // the brewing map: origin at the centre, essences (targets), hazards, the path of three ingredients
+  const ESS = [['PAD', -0.62, -0.38], ['PLUCK', 0.55, -0.5], ['BASS', -0.5, 0.52], ['LEAD', 0.68, 0.18], ['TEXTURE', 0.05, -0.78], ['DRUM', 0.2, 0.72], ['VOX', -0.85, 0.05]];
+  function brewMap(c, x, y, w, h, S) {
+    c.save(); c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.clip();
+    c.fillStyle = S.bg; c.fillRect(x, y, w, h);
+    if (S.bg2) { const g = c.createRadialGradient(x + w / 2, y + h / 2, 0, x + w / 2, y + h / 2, Math.max(w, h) * 0.6); g.addColorStop(0, S.bg2); g.addColorStop(1, rgba(S.bg2.length === 7 ? S.bg2 : '#000000', 0)); c.fillStyle = g; c.fillRect(x, y, w, h); }
+    const cx = x + w / 2, cy = y + h / 2, sx = w * 0.46, sy = h * 0.46;
+    // contours / grid
+    c.strokeStyle = S.grid; c.lineWidth = 1;
+    if (S.contours) for (let k = 1; k < 9; k++) { c.beginPath(); for (let a = 0; a <= 6.3; a += 0.05) { const rr = k * 0.11 * (1 + 0.06 * Math.sin(a * 5 + k)); const px = cx + Math.cos(a) * rr * sx, py = cy + Math.sin(a) * rr * sy; a ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke(); }
+    else { for (let gx = x; gx < x + w; gx += 24) { c.beginPath(); c.moveTo(gx + 0.5, y); c.lineTo(gx + 0.5, y + h); c.stroke(); } for (let gy = y; gy < y + h; gy += 24) { c.beginPath(); c.moveTo(x, gy + 0.5); c.lineTo(x + w, gy + 0.5); c.stroke(); } }
+    // hazards (clip / mud / phase)
+    (S.hazards ?? [[0.15, 0.15, 'CLIP'], [-0.25, -0.05, 'MUD']]).forEach(([hx, hy, t], i) => { const px = cx + hx * sx, py = cy + hy * sy; c.fillStyle = rgba(S.hazard, 0.18); c.beginPath(); for (let a = 0; a <= 6.3; a += 0.3) { const rr = 26 + 8 * Math.sin(a * 3 + i); a ? c.lineTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr) : c.moveTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr); } c.fill(); c.strokeStyle = rgba(S.hazard, 0.7); c.setLineDash([3, 3]); c.stroke(); c.setLineDash([]); txt(c, t, px, py + 4, S.hazard, 10, 'center'); });
+    // essences
+    ESS.forEach(([t, ex, ey], i) => { const px = cx + ex * sx, py = cy + ey * sy; if (S.glow) glow(c, px, py, 34, S.ess[i % S.ess.length], 0.45); for (let k = 3; k >= 1; k--) { c.strokeStyle = rgba(S.ess[i % S.ess.length], 0.2 + 0.2 * (3 - k)); c.beginPath(); c.arc(px, py, 8 + k * 7, 0, 7); c.stroke(); } sigil(c, px, py, 11, 40 + i * 7, S.ess[i % S.ess.length], 1); txt(c, t, px, py + 38, S.label, 10, 'center'); });
+    // path: three ingredient vectors (curved segments), then a salt rotation
+    const segs = S.path ?? [[0.42, -0.06, '#3ff0ff'], [-0.18, -0.3, '#ff2a7a'], [-0.5, -0.06, '#7dff6a']];
+    let px = cx, py = cy, done = 0; const prog = S.progress ?? 0.62, total = segs.length;
+    segs.forEach(([dx, dy, col], i) => { const qx = px + dx * sx, qy = py + dy * sy, mx = (px + qx) / 2 + dy * sy * 0.35, my = (py + qy) / 2 - dx * sx * 0.35;
+      c.strokeStyle = rgba(col, 0.95); c.lineWidth = 3; c.setLineDash(i / total < prog ? [] : [5, 5]); c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.setLineDash([]);
+      if (S.glow) { c.save(); c.globalCompositeOperation = 'lighter'; c.strokeStyle = rgba(col, 0.25); c.lineWidth = 9; c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.restore(); }
+      px = qx; py = qy; done++; });
+    // origin + vessel marker at `progress`
+    c.fillStyle = S.label; c.beginPath(); c.arc(cx, cy, 4, 0, 7); c.fill();
+    const bx = cx + (S.vessel?.[0] ?? 0.2) * sx, by = cy + (S.vessel?.[1] ?? -0.3) * sy;
+    if (S.glow) glow(c, bx, by, 30, S.vesselCol, 0.8);
+    c.fillStyle = S.vesselCol; c.beginPath(); c.moveTo(bx, by - 11); c.bezierCurveTo(bx + 7, by - 5, bx + 8, by + 2, bx + 6, by + 8); c.lineTo(bx - 6, by + 8); c.bezierCurveTo(bx - 8, by + 2, bx - 7, by - 5, bx, by - 11); c.fill();
+    c.strokeStyle = S.label; c.lineWidth = 1; c.beginPath(); c.arc(bx, by, 16, 0, 7); c.stroke();
+    if (S.readout) txt(c, S.readout, x + 12, y + h - 12, S.label, 10);
+    c.restore();
+    if (S.frame) { c.strokeStyle = S.frame; c.lineWidth = 2; c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.stroke(); }
+  }
+  function cauldron(c, x, y, r, S) {
+    if (S.glow) glow(c, x, y - r * 0.2, r * 2.2, S.liquid, 0.5);
+    let g = c.createLinearGradient(x - r, 0, x + r, 0); g.addColorStop(0, S.metal[0]); g.addColorStop(0.45, S.metal[1]); g.addColorStop(1, S.metal[2]);
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r, r * 0.32, 0, Math.PI, 0, true); c.bezierCurveTo(x + r, y + r * 0.9, x - r, y + r * 0.9, x - r, y); c.fill();
+    c.fillStyle = S.metal[1]; c.beginPath(); c.ellipse(x, y, r * 1.05, r * 0.34, 0, 0, 7); c.fill();
+    g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, mix(S.liquid, '#ffffff', 0.5)); g.addColorStop(0.6, S.liquid); g.addColorStop(1, mix(S.liquid, '#000000', 0.5));
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r * 0.92, r * 0.28, 0, 0, 7); c.fill();
+    c.strokeStyle = rgba('#ffffff', 0.5); c.lineWidth = 1; for (let k = 1; k <= 3; k++) { c.beginPath(); c.ellipse(x + 4 * k, y, r * 0.2 * k, r * 0.06 * k, 0, 0, 7); c.stroke(); }
+    if (S.runes) for (let i = 0; i < 9; i++) { const a = Math.PI * (0.1 + i * 0.1); const px = x - Math.cos(a) * r * 0.95, py = y + Math.sin(a) * r * 0.55; sigil(c, px, py, 5, 90 + i, S.runes, 0.8); }
+  }
+  function vial(c, x, y, h, col, S = {}) {
+    const w = h * 0.38; c.fillStyle = rgba('#ffffff', 0.08); c.strokeStyle = rgba('#ffffff', 0.45); c.lineWidth = 1;
+    c.beginPath(); c.moveTo(x - w * 0.22, y - h); c.lineTo(x - w * 0.22, y - h * 0.55); c.quadraticCurveTo(x - w * 0.6, y - h * 0.4, x - w * 0.6, y - h * 0.2); c.quadraticCurveTo(x - w * 0.6, y, x, y); c.quadraticCurveTo(x + w * 0.6, y, x + w * 0.6, y - h * 0.2); c.quadraticCurveTo(x + w * 0.6, y - h * 0.4, x + w * 0.22, y - h * 0.55); c.lineTo(x + w * 0.22, y - h); c.closePath(); c.fill(); c.stroke();
+    c.save(); c.clip(); const lv = y - h * (0.18 + (S.level ?? 0.3)); const g = c.createLinearGradient(0, lv, 0, y); g.addColorStop(0, mix(col, '#ffffff', 0.4)); g.addColorStop(1, col); c.fillStyle = g; c.fillRect(x - w, lv, 2 * w, h); c.restore();
+    if (S.glow) glow(c, x, y - h * 0.2, h * 0.7, col, 0.35);
+    c.fillStyle = S.cork ?? '#8a5a3a'; c.fillRect(x - w * 0.26, y - h - 5, w * 0.52, 6);
+  }
+  function crystal(c, x, y, s, col) { c.fillStyle = rgba(col, 0.85); c.strokeStyle = mix(col, '#ffffff', 0.5); c.lineWidth = 1; c.beginPath(); c.moveTo(x, y - s); c.lineTo(x + s * 0.45, y - s * 0.3); c.lineTo(x + s * 0.3, y); c.lineTo(x - s * 0.3, y); c.lineTo(x - s * 0.45, y - s * 0.3); c.closePath(); c.fill(); c.stroke(); c.beginPath(); c.moveTo(x, y - s); c.lineTo(x, y); c.stroke(); }
+  function bumper(c, x, y, r, col) { glow(c, x, y, r * 2.4, col, 0.5); let g = c.createRadialGradient(x - r * 0.3, y - r * 0.4, 1, x, y, r); g.addColorStop(0, '#ffffff'); g.addColorStop(0.4, col); g.addColorStop(1, mix(col, '#000000', 0.5)); c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.strokeStyle = '#e8edf3'; c.lineWidth = 3; c.beginPath(); c.arc(x, y, r + 3, 0, 7); c.stroke(); c.fillStyle = '#fff4e0'; c.beginPath(); c.arc(x, y, r * 0.45, 0, 7); c.fill(); }
+  function insert(c, x, y, w, h, col, on) { c.fillStyle = on ? col : rgba(col, 0.25); c.beginPath(); c.moveTo(x, y - h / 2); c.lineTo(x + w / 2, y + h / 2); c.lineTo(x - w / 2, y + h / 2); c.closePath(); c.fill(); if (on) glow(c, x, y, w * 1.8, col, 0.5); }
+  function flipper(c, x, y, len, ang, col) { c.save(); c.translate(x, y); c.rotate(ang); c.fillStyle = '#f4f4f0'; c.beginPath(); c.arc(0, 0, 11, Math.PI / 2, Math.PI * 1.5); c.lineTo(len, -4); c.arc(len, 0, 4, -Math.PI / 2, Math.PI / 2); c.lineTo(0, 11); c.fill(); c.strokeStyle = col; c.lineWidth = 3; c.stroke(); c.restore(); }
+  function dmd(c, x, y, w, h, text, col) { c.fillStyle = '#0a0503'; c.fillRect(x, y, w, h); const p = 4; for (let yy = y + 2; yy < y + h - 1; yy += p) for (let xx = x + 2; xx < x + w - 1; xx += p) { c.fillStyle = rgba(col, 0.08); c.fillRect(xx, yy, 2.4, 2.4); } c.font = `bold ${h * 0.5}px Menlo`; c.fillStyle = col; c.textAlign = 'center'; c.fillText(text, x + w / 2, y + h * 0.66); c.textAlign = 'left'; glow(c, x + w / 2, y + h / 2, w * 0.4, col, 0.15); }
+  function candle(c, x, y, h, col) { c.fillStyle = '#e9e0cf'; c.fillRect(x - 4, y - h, 8, h); glow(c, x, y - h - 6, 26, col, 0.9); c.fillStyle = mix(col, '#ffffff', 0.5); c.beginPath(); c.ellipse(x, y - h - 6, 3, 7, 0, 0, 7); c.fill(); }
+  function arch(c, x, y, w, h, col, lw = 2) { c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); c.moveTo(x, y + h); c.lineTo(x, y + h * 0.42); c.quadraticCurveTo(x, y + h * 0.05, x + w / 2, y); c.quadraticCurveTo(x + w, y + h * 0.05, x + w, y + h * 0.42); c.lineTo(x + w, y + h); c.stroke(); }
+  function circuit(c, x, y, w, h, col, seed, n = 40) { const R = rng(seed); c.strokeStyle = col; c.lineWidth = 1; for (let i = 0; i < n; i++) { let px = x + R() * w, py = y + R() * h; c.beginPath(); c.moveTo(px, py); for (let k = 0; k < 3; k++) { if (R() < 0.5) px += (R() - 0.5) * 120; else py += (R() - 0.5) * 80; px = Math.max(x, Math.min(x + w, px)); py = Math.max(y, Math.min(y + h, py)); c.lineTo(px, py); } c.stroke(); c.fillStyle = col; c.beginPath(); c.arc(px, py, 2, 0, 7); c.fill(); } }
+  function table(c, x0, x1, y0, y1, inset, fill, edge) { c.fillStyle = fill; c.beginPath(); c.moveTo(x0 + inset, y0); c.lineTo(x1 - inset, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); c.closePath(); c.fill(); c.strokeStyle = edge; c.lineWidth = 2; c.stroke(); }
+  return { rng, setup, rgba, mix, glow, txt, sigil, brewMap, cauldron, vial, crystal, bumper, insert, flipper, dmd, candle, arch, circuit, table, ESS };
+})();
+</script>
+<script>
+const S={bg:'#1b1509',bg2:'#3a3018',grid:'rgba(233,220,192,.10)',contours:true,round:true,glow:true,ess:['#9dff6b','#d9a55a','#ff7a2e','#3fa58f','#9b6bff','#e9dcc0','#ffd27a'],hazard:'#ff7a2e',label:'#f1e6cc',vesselCol:'#9dff6b',frame:'#d9a55a',path:[[0.42,-0.06,'#9dff6b'],[-0.18,-0.3,'#9b6bff'],[-0.5,-0.06,'#ff7a2e']]};
+(function(){const c=AL.setup(document.getElementById('hero')),W=c.w,H=c.h;
+  let g=c.createLinearGradient(0,0,0,H);g.addColorStop(0,'#14100b');g.addColorStop(1,'#060403');c.fillStyle=g;c.fillRect(0,0,W,H);
+  // shelves of books / jars behind
+  for(let s=0;s<2;s++){const y=110+s*120;c.fillStyle='#2a1c14';c.fillRect(30,y,300,8);c.fillRect(W-330,y,300,8);
+    for(let i=0;i<9;i++){const x=40+i*32;c.fillStyle=['#5a2a1a','#2a3a2a','#3a2a4a','#5a4020'][i%4];c.fillRect(x,y-60+(i%3)*6,22,60-(i%3)*6);}
+    for(let i=0;i<6;i++)AL.vial(c,W-310+i*48,y,54,['#9dff6b','#9b6bff','#ff7a2e','#3fa58f','#ffd27a','#e9dcc0'][(i+s)%6],{glow:true,level:.3+(i%3)*.12,cork:'#8c6a3c'});}
+  // armillary ring + map
+  const cx=W/2,cy=200,r=170;
+  c.strokeStyle='#8c6a3c';c.lineWidth=6;c.beginPath();c.ellipse(cx,cy,r+26,r*0.6+20,0,0,7);c.stroke();c.lineWidth=3;c.beginPath();c.ellipse(cx,cy,r*0.35,r+24,0.3,0,7);c.stroke();
+  AL.brewMap(c,cx-r,cy-r*0.6,2*r,r*1.2,S);
+  for(let i=0;i<36;i++){const a=i*Math.PI/18;c.strokeStyle='#d9a55a';c.lineWidth=1;c.beginPath();c.moveTo(cx+Math.cos(a)*(r+20),cy+Math.sin(a)*(r*0.6+16));c.lineTo(cx+Math.cos(a)*(r+30),cy+Math.sin(a)*(r*0.6+24));c.stroke();}
+  c.fillStyle='#8c6a3c';c.fillRect(cx-6,cy+r*0.6+20,12,90);
+  // bench
+  AL.table(c,W*.05,W*.95,H*.62,H,70,'#2a1c14','#5a4020');
+  for(let i=0;i<14;i++){c.strokeStyle='rgba(0,0,0,.25)';c.beginPath();c.moveTo(W*.1+i*90,H*.62);c.lineTo(W*.06+i*96,H);c.stroke();}
+  // alembic chain (processing chain) left→cauldron
+  const tubes=[['#9dff6b','EQ'],['#9b6bff','DRIVE'],['#ff7a2e','SPACE']];
+  tubes.forEach(([col,t],i)=>{const x=W*.2+i*110,y=H*.84;AL.glow(c,x,y-30,60,col,.35);c.strokeStyle='rgba(255,255,255,.5)';c.fillStyle='rgba(255,255,255,.06)';c.beginPath();c.arc(x,y-28,28,0,7);c.fill();c.stroke();
+    c.save();c.beginPath();c.arc(x,y-28,28,0,7);c.clip();c.fillStyle=col;c.fillRect(x-30,y-28,60,30);c.restore();
+    c.beginPath();c.moveTo(x+10,y-54);c.quadraticCurveTo(x+40,y-90,x+80,y-50);c.stroke();AL.txt(c,t,x,y+16,'#f1e6cc',10,'center');});
+  AL.cauldron(c,W/2,H*.8,66,{metal:['#5a4020','#d9a55a','#3a2a14'],liquid:'#9dff6b',glow:true,runes:'#3fa58f'});
+  // mortar
+  AL.cauldron(c,W*.12,H*.86,28,{metal:['#3a2a14','#8c6a3c','#2a1c14'],liquid:'#e9dcc0',glow:false});AL.txt(c,'MORTAR',W*.12,H*.96,'#c8b48e',10,'center');
+  // open book (recipe book)
+  const bx=W*.66,by=H*.7;c.fillStyle='#e9dcc0';c.beginPath();c.moveTo(bx,by);c.quadraticCurveTo(bx+80,by-14,bx+160,by);c.lineTo(bx+160,by+100);c.quadraticCurveTo(bx+80,by+86,bx,by+100);c.closePath();c.fill();
+  c.beginPath();c.moveTo(bx+160,by);c.quadraticCurveTo(bx+240,by-14,bx+320,by);c.lineTo(bx+320,by+100);c.quadraticCurveTo(bx+240,by+86,bx+160,by+100);c.closePath();c.fill();
+  c.strokeStyle='#8c6a3c';c.beginPath();c.moveTo(bx+160,by);c.lineTo(bx+160,by+100);c.stroke();
+  for(let k=0;k<6;k++){c.fillStyle='rgba(42,28,20,.45)';c.fillRect(bx+18,by+18+k*12,110-(k%3)*20,2);c.fillRect(bx+178,by+18+k*12,120-(k%2)*30,2);}
+  AL.sigil(c,bx+60,by+62,14,21,'#5a4020',1);AL.txt(c,'Glass Choir · v3',bx+176,by+90,'#5a4020',10);
+  // candles + crystals
+  [W*.04,W*.96].forEach(x=>AL.candle(c,x,H*.66,40,'#ff7a2e'));
+  [['#9dff6b',W*.88],['#9b6bff',W*.91],['#3fa58f',W*.94]].forEach(([col,x])=>AL.crystal(c,x,H*.9,30,col));
+})();
+(function(){const c=AL.setup(document.getElementById('orn'));c.fillStyle='#16110b';c.fillRect(0,0,420,150);
+  c.strokeStyle='#d9a55a';c.lineWidth=1.5;c.beginPath();c.arc(70,75,50,0,7);c.stroke();for(let i=0;i<60;i++){const a=i*Math.PI/30,l=i%5?5:10;c.beginPath();c.moveTo(70+Math.cos(a)*50,75+Math.sin(a)*50);c.lineTo(70+Math.cos(a)*(50-l),75+Math.sin(a)*(50-l));c.stroke();}
+  c.beginPath();c.ellipse(70,75,50,18,0.4,0,7);c.stroke();c.beginPath();c.ellipse(70,75,18,50,0.4,0,7);c.stroke();
+  for(let i=0;i<3;i++){const x=170+i*80;c.fillStyle='#e9dcc0';c.fillRect(x,40,64,70);c.strokeStyle='#8c6a3c';c.strokeRect(x+4,44,56,62);AL.sigil(c,x+32,68,14,55+i,'#5a4020',1);AL.txt(c,'ING-'+(12+i*7),x+32,100,'#5a4020',9,'center');}})();
+</script>
+<script>window.addEventListener('load',()=>{const m=document.createElement('meta');m.name='h';m.content=String(Math.ceil(document.documentElement.scrollHeight));document.head.appendChild(m);});</script>
+</body></html>

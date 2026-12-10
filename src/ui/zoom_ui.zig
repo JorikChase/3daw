@@ -91,8 +91,15 @@ fn selection(v: *const View, p: *const core.Project) ?[2]Tick {
     return null;
 }
 
-/// `Z`: the selection, else the loop region; false = nothing to zoom to.
+/// `Z`: the time selection (Live), else the selected clip, else the loop region; false =
+/// nothing to zoom to. The view before it is kept for `X` (zoom back).
 pub fn toSelection(v: *View, L: Layout, p: *const core.Project) bool {
+    v.arr.zoom_back = .{ .ppq = v.ppq, .sx = v.scroll_x, .sy = v.scroll_y };
+    const ts = @import("arrsel_ui.zig").range(v);
+    if (v.arr.on and !v.arr.from_clip and ts.end > ts.start) {
+        fit(v, L, ts.start, ts.end);
+        return true;
+    }
     if (selection(v, p)) |r| {
         fit(v, L, r[0], r[1]);
         return true;

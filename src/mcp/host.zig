@@ -27,6 +27,8 @@ pub const Transport = union(enum) {
     /// Arm/disarm global record (record-armed tracks record while playing).
     record: bool,
     loop: struct { on: bool, start: ?Tick = null, end: ?Tick = null },
+    /// Metronome on/off and its level (dB).
+    metronome: struct { on: bool, level_db: ?f32 = null },
     // ---- D75 Session view
     /// Press (or release) a session clip's launch button; its launch mode and quantisation apply.
     clip_launch: struct { clip: core.Id, release: bool = false },
@@ -121,6 +123,7 @@ pub const Status = struct {
     playing: bool = false,
     recording: bool = false,
     loop_on: bool = false,
+    metronome: bool = false,
     loop_start: Tick = 0,
     loop_end: Tick = 0,
     /// Valid until the job completes (the UI thread serialises it immediately).
@@ -140,6 +143,28 @@ pub const Status = struct {
     /// Session → arrangement capture is on; a slot is recording.
     session_capture: bool = false,
     slot_recording: ?struct { track: core.Id, scene: core.Id } = null,
+    /// Settings ▸ Audio: what is open and whether input arrives (null = host without devices).
+    audio: ?AudioStatus = null,
+};
+
+pub const AudioStatus = struct {
+    output: []const u8 = "",
+    input: []const u8 = "",
+    sample_rate: f64 = 0,
+    buffer: u32 = 0,
+    in_latency_ms: f32 = 0,
+    out_latency_ms: f32 = 0,
+    /// Shift applied to recorded takes (round trip + driver error compensation).
+    overall_ms: f32 = 0,
+    /// Peak per input channel (dBFS) over the last ~100 ms.
+    input_peak_db: []const f32 = &.{},
+    /// "granted", "denied", "not_asked", "unknown".
+    microphone: []const u8 = "unknown",
+    /// What is wrong with input and how to fix it ("" = fine).
+    problem: []const u8 = "",
+    /// Device overloads + discontinuities since start; recorded frames lost to a full ring.
+    xruns: u64 = 0,
+    rec_dropped_frames: u64 = 0,
 };
 
 pub const JobStatus = struct {
@@ -172,7 +197,16 @@ pub const PanelScope = enum { user, project };
 
 /// Native instruments (docs/instruments.md): samples, presets, live readouts.
 pub const InstRequest = struct {
-    op: enum { sample_add, preset_list, preset_load, preset_save, readout, advance },
+    op: enum { sample_add, preset_list, preset_load, preset_save, readout, advance, rack_load, rack_swap, rack_pad_set, rack_state },
+    /// Sampler Rack (docs/sampler-rack.md): files / folders to load, the track for a new rack.
+    paths: []const []const u8 = &.{},
+    track: core.Id = 0,
+    /// Sampler Rack: pad addressed by its note (36 = C1); `b` the second pad of a swap.
+    note: ?u8 = null,
+    b: u8 = 0,
+    copy: bool = false,
+    replace: bool = false,
+    pad_set: RackPadSet = .{},
     /// advance: engine samples to run (headless only).
     samples: u32 = 0,
     device: core.Id = 0,
@@ -188,6 +222,25 @@ pub const InstRequest = struct {
     rr: u8 = 0,
     loop: bool = false,
     xfade_ms: f32 = 0,
+};
+
+/// Sampler Rack: the simple per-pad controls `rack_pad_set` changes (null = unchanged).
+pub const RackPadSet = struct {
+    name: ?[]const u8 = null,
+    clear: bool = false,
+    choke: ?u8 = null,
+    gain_db: ?f32 = null,
+    pan: ?f32 = null,
+    transpose: ?f32 = null,
+    fine: ?f32 = null,
+    start: ?f32 = null,
+    end: ?f32 = null,
+    attack_ms: ?f32 = null,
+    decay_ms: ?f32 = null,
+    release_ms: ?f32 = null,
+    /// "one_shot" or "gate".
+    mode: ?[]const u8 = null,
+    reverse: ?bool = null,
 };
 
 pub const PanelRequest = struct {
@@ -262,7 +315,7 @@ pub const TuneRequest = union(enum) {
     preset: struct { device: core.Id, name: []const u8 },
 };
 
-pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8 };
+pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8, hold: bool = false };
 
 pub const DragResult = struct { from: ClickResult, to: ClickResult };
 
@@ -335,6 +388,13 @@ pub const Host = struct {
         tune: *const fn (*anyopaque, TuneRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Arm/disarm automation recording (touch or latch).
         autoRecord: *const fn (*anyopaque, on: bool, mode: RecordMode) anyerror!void,
+        /// R: reverse audio clips (render the reversed sample, swap it in); `wait` blocks.
+        reverse: *const fn (*anyopaque, clips: []const core.Id, wait: bool) anyerror!usize,
+        /// File dialogs (platform.file_dialog): queue an answer (`paths` empty = cancel) for the
+        /// next stub dialog (MCP work always uses the stub); writes {queued, last}.
+        dialogAnswer: *const fn (*anyopaque, paths: []const []const u8, *Stringify) anyerror!void,
+        /// Live-style arrangement edit (core.arrange): one undo step.
+        arrange: *const fn (*anyopaque, core.arrange.Request) anyerror!core.arrange.Outcome,
         /// Co-editing (D14/D15): start sharing and return the ticket (allocated in `arena`).
         sessionShare: *const fn (*anyopaque, arena: std.mem.Allocator) anyerror![]const u8,
         /// Leave the shared session; the current project continues locally.
@@ -460,6 +520,18 @@ pub const Host = struct {
                 if (!@hasDecl(T, "autoRecord")) return error.Unsupported;
                 return self(p).autoRecord(on, m);
             }
+            fn dialogAnswer(p: *anyopaque, paths: []const []const u8, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "dialogAnswer")) return error.Unsupported;
+                return self(p).dialogAnswer(paths, s);
+            }
+            fn reverse(p: *anyopaque, clips: []const core.Id, wait: bool) anyerror!usize {
+                if (!@hasDecl(T, "reverseClips")) return error.Unsupported;
+                return self(p).reverseClips(clips, wait);
+            }
+            fn arrange(p: *anyopaque, r: core.arrange.Request) anyerror!core.arrange.Outcome {
+                if (!@hasDecl(T, "arrange")) return error.Unsupported;
+                return self(p).arrange(r);
+            }
             fn sessionShare(p: *anyopaque, a: std.mem.Allocator) anyerror![]const u8 {
                 if (!@hasDecl(T, "sessionShare")) return error.Unsupported;
                 return self(p).sessionShare(a);
@@ -538,6 +610,9 @@ pub const Host = struct {
                 .eq = eq,
                 .tune = tune,
                 .autoRecord = autoRecord,
+                .arrange = arrange,
+                .reverse = reverse,
+                .dialogAnswer = dialogAnswer,
                 .sessionShare = sessionShare,
                 .sessionLeave = sessionLeave,
                 .sessionStatus = sessionStatus,
@@ -596,6 +671,9 @@ pub const Request = union(enum) {
     eq: EqRequest,
     tune: TuneRequest,
     auto_record: struct { on: bool, mode: RecordMode = .touch },
+    arrange: core.arrange.Request,
+    clip_reverse: struct { clips: []const core.Id, wait: bool = true },
+    dialog_answer: struct { paths: []const []const u8 = &.{} },
     session_share,
     /// Join a shared project into a new folder (`folder` null = next to the current project). Long job.
     session_join: struct { ticket: []const u8, folder: ?[]const u8 = null },
@@ -813,6 +891,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .playing = st.playing,
                 .recording = st.recording,
                 .loop = .{ .on = st.loop_on, .start = st.loop_start, .end = st.loop_end },
+                .metronome = st.metronome,
                 .meters = st.meters,
                 .job = st.job,
                 .message = st.message,
@@ -822,6 +901,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .back_to_arrangement = st.back_to_arrangement,
                 .session_capture = st.session_capture,
                 .slot_recording = st.slot_recording,
+                .audio = st.audio,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),
@@ -857,6 +937,12 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .area => |r| try h.area(p, r, job.arena, s),
         .eq => |r| try h.eq(p, r, job.arena, s),
         .tune => |r| try h.tune(p, r, job.arena, s),
+        .clip_reverse => |r| try s.write(.{ .ok = true, .clips = try h.reverse(p, r.clips, r.wait) }),
+        .dialog_answer => |r| try h.dialogAnswer(p, r.paths, s),
+        .arrange => |r| {
+            const o = try h.arrange(p, r);
+            if (o.range) |rg| try s.write(.{ .ok = true, .op = @tagName(r.op), .count = o.count, .start = rg.start, .end = rg.end }) else try s.write(.{ .ok = true, .op = @tagName(r.op), .count = o.count });
+        },
         .auto_record => |r| {
             try h.autoRecord(p, r.on, r.mode);
             try s.write(.{ .ok = true, .recording_automation = r.on, .mode = @tagName(r.mode) });

@@ -70,6 +70,9 @@ pub const Config = struct {
     /// Time-constraint (realtime) policy for the workers. Off for offline renders (export.zig):
     /// they must never compete with the device's realtime threads.
     realtime: bool = true,
+    /// The deadline-aware fallback to single thread (realtime only). Tests that count parallel
+    /// segments turn it off: it reacts to wall-clock waits, which a loaded machine stretches.
+    deadline_fallback: bool = true,
 };
 
 pub const Stats = struct {
@@ -278,7 +281,7 @@ const ParImpl = struct {
         const wait_ns: u64 = @intFromFloat(@as(f64, @floatFromInt(waited)) * p.ticks_ns);
         const seg_ns: u64 = @intFromFloat(@as(f64, @floatFromInt(n)) / p.cfg.sample_rate * 1e9);
         if (wait_ns > p.st_max_wait.load(.monotonic)) p.st_max_wait.store(wait_ns, .monotonic);
-        if (p.cfg.realtime and wait_ns * 4 > seg_ns) { // offline renders have no deadline
+        if (p.cfg.realtime and p.cfg.deadline_fallback and wait_ns * 4 > seg_ns) { // offline renders have no deadline
             p.strikes += 1;
             if (p.strikes >= 3) {
                 p.strikes = 0;
