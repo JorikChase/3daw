@@ -32,6 +32,7 @@ pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
 pub const arrsel = @import("arrsel_ui.zig");
+pub const live_hdr = @import("live_hdr_ui.zig");
 pub const states = @import("states_ui.zig");
 /// D59 / D76: theme-driven drawing (Console look) of shared pieces and of the main view.
 pub const skin = @import("skin.zig");
@@ -321,6 +322,11 @@ pub const Target = union(enum) {
     pattern_preset: u16,
     pattern_row: u16,
     clip_gain: Id, // audio clip: its gain line
+    // Live-style headers (live_hdr_ui): fold triangle, view switch (I/O S R M), I/O row, clip bar gain slider
+    lane_fold: Id,
+    view_switch: u8,
+    track_io: Id,
+    clip_gain_bar: Id,
     gain_point: Id,
     edit_mode_chip: u8,
     gain_line_toggle,
@@ -677,7 +683,7 @@ const Drag = union(enum) {
     pr_cc: struct { point: Id, lane: Rect },
     // M5 layout
     divider: struct { which: areas.Divider, p0: f32, size0: f32, moved: bool, was_collapsed: bool, h_before: ?f32 },
-    track_resize: struct { track: Id, y0: f32, h0: f32 },
+    track_resize: struct { track: Id, y0: f32, h0: f32, all: bool = false },
     dev_resize: struct { dev: Id, x0: f32, w0: f32 },
     rack_pan: struct { x0: f32, s0: f32 },
     ruler_zoom: struct { x0: f32, y0: f32, at: f64, ppq0: f32, moved: bool },
@@ -701,6 +707,7 @@ const Drag = union(enum) {
     sess_clip: struct { clip: Id, x0: f32, y0: f32, held: bool, dragging: bool = false, copy: bool = false },
     clip_list_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
     clip_gain: struct { clip: Id, y0: f32, db0: f32, h: f32 },
+    clip_gain_bar: struct { clip: Id, x0: f32, y0: f32, db0: f32, w: f32, moved: bool },
     gain_point: struct { point: Id },
     mix_fader: struct { track: Id, y0: f32, db0: f32, h: f32 },
     ae_draw: struct { lane: Id, last_x: f32 },
@@ -743,6 +750,8 @@ pub const View = struct {
     sel_clip: ?Id = null,
     /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
     arr: arrsel.State = .{},
+    /// Live-style track headers (Arrange + Session): dock, view switches, header selection.
+    lh: live_hdr.State = .{},
     /// D96 dwell tooltip: the control under a still pointer and for how many frames.
     dwell: struct {
         target: Target = .none,
@@ -962,6 +971,7 @@ pub const View = struct {
         v.auto_open.deinit(v.gpa);
         v.folded.deinit(v.gpa);
         v.row_top.deinit(v.gpa);
+        v.lh.deinit(v.gpa);
         v.row_h.deinit(v.gpa);
         v.track_hs.deinit(v.gpa);
         v.dev_w.deinit(v.gpa);
@@ -1060,8 +1070,9 @@ pub const View = struct {
         v.sel_point = null;
         const L = v.layout();
         const top = v.rowTop(L, ti);
-        if (top < v.scroll_y or top + L.track_h > v.scroll_y + L.arr.h)
-            v.scroll_y = @max(0, top - (L.arr.h - L.track_h) / 2);
+        const view_h = L.arr.h - live_hdr.reserve(v, L);
+        if (live_hdr.dockOff(v, ti) == null and (top < v.scroll_y or top + L.track_h > v.scroll_y + view_h))
+            v.scroll_y = @max(0, top - (view_h - L.track_h) / 2);
         v.clampScroll(L, p);
         // bring its first clip into view horizontally if it is off-screen
         const tr = &p.tracks.items[ti];
@@ -1167,6 +1178,7 @@ pub const View = struct {
 
     pub fn trackRow(v: *const View, L: Layout, i: usize) Rect {
         const h = if (i < v.row_h.items.len) v.row_h.items[i] else L.track_h;
+        if (live_hdr.dockOff(v, i)) |off| return .{ .x = L.arr.x, .y = live_hdr.dockTop(v, L) + off, .w = L.arr.w, .h = h }; // Returns + Main docked
         return .{ .x = L.arr.x, .y = L.arr.y + v.rowTop(L, i) - v.scroll_y, .w = L.arr.w, .h = h };
     }
     /// Content-space top of track `i` (variable when automation is shown, M3).
@@ -1208,12 +1220,15 @@ pub const View = struct {
 
     pub fn trackAtY(v: *const View, L: Layout, p: *const core.Project, y: f32) ?usize {
         if (y < L.arr.y or y >= L.arr.y + L.arr.h) return null;
+        if (v.lh.docking) {
+            if (y >= live_hdr.dockTop(v, L)) return live_hdr.trackAtY(v, L, p, y);
+        }
         return v.rowAt(L, p.tracks.items.len, y - L.arr.y + v.scroll_y);
     }
 
     fn clampScroll(v: *View, L: Layout, p: *const core.Project) void {
         const content_h = v.rowTop(L, p.tracks.items.len) + Layout.add_row_h;
-        v.scroll_y = std.math.clamp(v.scroll_y, 0, @max(0, content_h - L.arr.h));
+        v.scroll_y = std.math.clamp(v.scroll_y, 0, @max(0, content_h - (L.arr.h - live_hdr.reserve(v, L))));
         v.scroll_x = @max(0, v.scroll_x);
     }
 
@@ -1443,6 +1458,7 @@ pub const View = struct {
                 if ((devtools.hasFocus(v) or (v.dt.picking and e.key == .escape)) and devtools.key(v, e.key, e.mods)) return;
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
                 if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // F2 field
+                if (live_hdr.gainEditing(v)) return live_hdr.gainKey(v, e.key); // clip gain typed value
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameKey(v, e.key, e.mods); // pad rename
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
                 if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
@@ -1465,6 +1481,7 @@ pub const View = struct {
                 }
                 if (v.pal.open) return palette.text(v, e.text);
                 if (v.arr.rename != null) return arrsel.renameText(v, e.text);
+                if (live_hdr.gainEditing(v)) return live_hdr.gainText(v, e.text);
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameText(v, e.text);
                 if (v.dialog == .collab and !v.presence.sharing) return presence.joinText(v, e.text);
                 if (v.dialog == .chat) return collab_ui.text(v, e.text);
@@ -1639,6 +1656,7 @@ pub const View = struct {
             .track_header => |id| if (arrsel.renameTrack(v, p, id)) return,
             else => {},
         };
+        if (!v.right_down and live_hdr.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // Live headers
         if (!v.right_down and arrsel.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // Live selection
         switch (target) {
             else => {},
@@ -1647,7 +1665,10 @@ pub const View = struct {
         if (takes.intercept(v, L, p, target, x, mods)) return;
         if (piano.intercept(v, L, p, target, x, y, mods, clicks)) return;
         if (mixer.pointerDown(v, L, p, target, x, clicks)) return;
-        if (areas.pointerDown(v, L, p, target, x, y, clicks)) return;
+        if (areas.pointerDown(v, L, p, target, x, y, clicks)) {
+            if (v.drag == .track_resize) v.drag.track_resize.all = mods.alt and live_hdr.on(v); // Live: ⌥-drag sizes every track
+            return;
+        }
         switch (target) {
             .play => v.req(.{ .transport = .play }),
             .stop => v.req(.{ .transport = .stop }),
@@ -1796,6 +1817,7 @@ pub const View = struct {
             },
             .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
             .tsel => arrsel.up(v),
+            .clip_gain_bar => live_hdr.gainUp(v),
             .orb_morph => aero.pointerUp(v),
             .magic_route => magic.pointerUp(v, x, y),
             else => {},
@@ -1936,6 +1958,7 @@ pub const View = struct {
             .pattern_drag, .step_paint => pattern_ui.pointerDrag(v, p, x, y),
             .sess_clip => session_ui.pointerDrag(v, x, y),
             .clip_gain, .gain_point, .clip_list_drag => edit_ui.pointerDrag(v, L, p, x, y, mods),
+            .clip_gain_bar => live_hdr.gainDrag(v, x, y, mods),
             .mix_fader => editors.mixDrag(v, y, mods),
             .ae_draw, .ae_box, .ae_group, .ae_stretch => autoedit.pointerDrag(v, L, p, x, y, mods),
             .browser_item, .overview_seek => editors.pointerDrag(v, x, y),
@@ -2391,53 +2414,71 @@ pub const View = struct {
         }
         const n = p.tracks.items.len;
         const first: usize = v.rowAt(L, n, v.scroll_y) orelse if (v.scroll_y <= 0) 0 else n;
+        // Live layout: the scrolling tracks clip above the dock (Returns + Main at the bottom)
+        const Ls = live_hdr.scrollL(v, L);
         var i = first;
         while (i < n) : (i += 1) {
+            if (live_hdr.dockOff(v, i) != null) continue;
             const row = v.trackRow(L, i);
-            if (row.y > L.arr.y + L.arr.h) break;
-            if (mixer.hidden(v, p, i)) continue; // inside a folded group
-            const tr = &p.tracks.items[i];
-            const lane = Rect{ .x = L.lanes.x, .y = row.y, .w = L.lanes.w, .h = row.h };
-            const sel_t = v.sel_track != null and v.sel_track.? == tr.id;
-            if (sel_t) e.rect(lane.intersect(L.lanes), tk.withAlpha(t.text_primary, t.sel_lane_alpha), 0, L.lanes);
-            v.node(.{ .lane = tr.id }, lane, L.lanes);
-            e.rect(.{ .x = lane.x, .y = row.y + row.h - 1 / v.scale, .w = lane.w, .h = 1 / v.scale }, t.line_divider, 0, L.lanes);
-            for (tr.clips.items) |*c| {
-                if (c.lane != core.project.none) continue; // D69: take-lane clips draw in their lane
-                const r = v.clipRect(L, i, c);
-                if (r.x > L.lanes.x + L.lanes.w or r.x + r.w < L.lanes.x) continue;
-                v.emitClip(e, L, p, tr, c, r);
-            }
-            @import("live_rec_ui.zig").emitTrack(v, e, L, tr, i); // the take being recorded, growing
-            piano.emitArrangeClips(v, e, L, p, tr, i);
-            shaper.emitTrackLanes(v, e, L, p, tr, i, row);
-            v.emitHeader(e, L, tr, i, row, sel_t);
-            mixer.emitHeader(v, e, L, p, tr, row);
-            automation.emitTrack(v, e, L, p, tr, i, row);
-            takes.emitTrack(v, e, L, p, tr, i, row);
+            if (row.y > Ls.lanes.y + Ls.lanes.h) break;
+            v.emitRow(e, Ls, p, i, row);
         }
         presence.emitOutlines(v, e, L, p);
-        // add-track row
+        // add-track row (Live: the drop area after the last track, above Returns and Main)
         const add = v.addRow(L, n);
-        if (add.y < L.arr.y + L.arr.h) {
-            v.button(e, add, "+ Track", false, t.accent, L.headers);
-            v.node(.add_track, add, L.headers);
+        if (add.y < Ls.headers.y + Ls.headers.h) {
+            v.button(e, add, "+ Track", false, t.accent, Ls.headers);
+            v.node(.add_track, add, Ls.headers);
             const am = piano.addMidiRect(add);
-            v.button(e, am, "+ MIDI", false, t.accent, L.headers);
-            v.node(.add_midi_track, am, L.headers);
-            mixer.emitAddRow(v, e, L, am); // after "+ MIDI"
+            v.button(e, am, "+ MIDI", false, t.accent, Ls.headers);
+            v.node(.add_midi_track, am, Ls.headers);
+            mixer.emitAddRow(v, e, Ls, am); // after "+ MIDI"
+        }
+        if (v.lh.docking) {
+            live_hdr.emitDockBack(v, e, L);
+            const Ld = live_hdr.dockL(v, L);
+            for (0..n) |k| if (live_hdr.dockOff(v, k) != null) v.emitRow(e, Ld, p, k, v.trackRow(L, k));
+            live_hdr.emitSwitches(v, e, L);
         }
         e.rect(.{ .x = L.headers.x + L.headers.w - 1, .y = L.arr.y, .w = 1, .h = L.arr.h }, t.line_divider, 0, L.arr);
         // playhead (audio-bound: never eased)
         const px = v.tickToX(L, v.status.playhead);
-        e.rect(.{ .x = px, .y = L.lanes.y, .w = 1, .h = L.lanes.h }, if (v.status.recording) t.state_record else t.accent, 0, L.lanes);
-        // scrollbar
+        e.rect(.{ .x = px, .y = L.lanes.y, .w = 1, .h = L.lanes.h - live_hdr.reserve(v, L) + live_hdr.dockH(v, L) }, if (v.status.recording) t.state_record else t.accent, 0, L.lanes);
+        // scrollbar (over the scrolling part only)
         const content_h = v.rowTop(L, n) + Layout.add_row_h;
-        if (content_h > L.arr.h) {
-            const th = @max(24, L.arr.h * L.arr.h / content_h);
-            const ty = L.arr.y + (L.arr.h - th) * (v.scroll_y / (content_h - L.arr.h));
+        const view_h = L.arr.h - live_hdr.reserve(v, L);
+        if (content_h > view_h and view_h > 0) {
+            const th = @max(24, view_h * view_h / content_h);
+            const ty = L.arr.y + (view_h - th) * (v.scroll_y / (content_h - view_h));
             e.rect(.{ .x = L.arr.x + L.arr.w - 6, .y = ty, .w = 4, .h = th }, tk.withAlpha(t.text_dim, 180), 2, L.arr);
         }
+    }
+
+    /// One track's lane and header. `L` carries the clip rects of the part it is drawn in (the
+    /// scrolling tracks or the Live layout's dock).
+    fn emitRow(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: usize, row: Rect) void {
+        const t = &v.tok;
+        if (mixer.hidden(v, p, i)) return; // inside a folded group
+        const tr = &p.tracks.items[i];
+        const lane = Rect{ .x = L.lanes.x, .y = row.y, .w = L.lanes.w, .h = row.h };
+        const sel_t = if (live_hdr.on(v)) live_hdr.isSelected(v, tr.id) else v.sel_track != null and v.sel_track.? == tr.id;
+        if (sel_t) e.rect(lane.intersect(L.lanes), tk.withAlpha(t.text_primary, t.sel_lane_alpha), 0, L.lanes);
+        v.node(.{ .lane = tr.id }, lane, L.lanes);
+        e.rect(.{ .x = lane.x, .y = row.y + row.h - 1 / v.scale, .w = lane.w, .h = 1 / v.scale }, t.line_divider, 0, L.lanes);
+        for (tr.clips.items) |*c| {
+            if (c.lane != core.project.none) continue; // D69: take-lane clips draw in their lane
+            const r = v.clipRect(L, i, c);
+            if (r.x > L.lanes.x + L.lanes.w or r.x + r.w < L.lanes.x) continue;
+            v.emitClip(e, L, p, tr, c, r);
+        }
+        @import("live_rec_ui.zig").emitTrack(v, e, L, tr, i); // the take being recorded, growing
+        piano.emitArrangeClips(v, e, L, p, tr, i);
+        shaper.emitTrackLanes(v, e, L, p, tr, i, row);
+        v.emitHeader(e, L, tr, i, row, sel_t);
+        mixer.emitHeader(v, e, L, p, tr, row);
+        live_hdr.emitIo(v, e, p, tr, row, L.headers, L.headers.w);
+        automation.emitTrack(v, e, L, p, tr, i, row);
+        @import("takes_ui.zig").emitTrack(v, e, L, p, tr, i, row);
     }
 
     fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: usize, row: Rect, sel: bool) void {
@@ -2449,15 +2490,37 @@ pub const View = struct {
         e.rect(hr, if (sel) t.surface_hover else t.surface_raised, 0, clip);
         v.node(.{ .track_header = tr.id }, hr, clip);
         e.rect(.{ .x = L.headers.x, .y = row.y, .w = 4, .h = hr.h }, skin.trackColor(t, tr.color), 0, clip);
-        const name_w = @max(0, mixer.nameRight(tr.role, row, L.headers.w) - H.name.x);
-        textFit(e, .sm, tr.name.slice(), H.name.x, H.name.y + 12, t.text_primary, name_w, H.name.intersect(clip));
-        v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
-        v.node(.{ .mute = tr.id }, H.mute, clip);
-        v.button(e, H.solo, "S", tr.solo, t.modulation, clip);
-        v.node(.{ .solo = tr.id }, H.solo, clip);
-        v.button(e, H.arm, "R", tr.arm, t.state_record, clip);
-        v.node(.{ .arm = tr.id }, H.arm, clip);
-        if (row.h >= 40) {
+        // Live layout: fold triangle left of the name; activator (track number, lit while it
+        // plays), solo, arm; returns have no arm, Main none of the three (Live §18.4)
+        const live = live_hdr.on(v);
+        var name_x = H.name.x;
+        if (live and tr.role != .main) {
+            const fr = live_hdr.foldRect(row);
+            const folded = if (tr.role == .group) v.folded.contains(tr.id) else live_hdr.isFolded(v, tr.id);
+            v.button(e, fr, if (folded) ">" else "v", false, t.accent, clip);
+            v.node(if (tr.role == .group) .{ .fold = tr.id } else .{ .lane_fold = tr.id }, fr, clip);
+            name_x = fr.x + fr.w + 5;
+        }
+        const name_w = @max(0, mixer.nameRight(tr.role, row, L.headers.w) - name_x);
+        textFit(e, .sm, tr.name.slice(), name_x, H.name.y + 12, t.text_primary, name_w, (Rect{ .x = name_x, .y = H.name.y, .w = name_w, .h = H.name.h }).intersect(clip));
+        if (!live) {
+            v.button(e, H.mute, "M", tr.mute, t.state_warn, clip);
+            v.node(.{ .mute = tr.id }, H.mute, clip);
+        } else if (tr.role != .main) {
+            var ab: [8]u8 = undefined;
+            v.button(e, H.mute, live_hdr.activatorLabel(v.project.?, tr, &ab), !tr.mute, t.accent, clip);
+            v.node(.{ .mute = tr.id }, H.mute, clip);
+        }
+        if (!live or tr.role != .main) {
+            v.button(e, H.solo, "S", tr.solo, t.modulation, clip);
+            v.node(.{ .solo = tr.id }, H.solo, clip);
+        }
+        if (!live or tr.role == .normal) {
+            v.button(e, H.arm, if (live) "" else "R", tr.arm, t.state_record, clip);
+            if (live) e.rect(.{ .x = H.arm.x + H.arm.w / 2 - 3.5, .y = H.arm.y + H.arm.h / 2 - 3.5, .w = 7, .h = 7 }, if (tr.arm) inkOn(t, t.state_record) else t.text_secondary, 3.5, clip); // Live's record dot
+            v.node(.{ .arm = tr.id }, H.arm, clip);
+        }
+        if (row.h >= 40 and live_hdr.shown(v, .mixer)) {
             // gain fader
             const gu = std.math.clamp((tr.gain_db - gain_min) / (gain_max - gain_min), 0, 1);
             e.rect(H.gain, t.surface_inset, t.radius_sm, clip);
@@ -2873,20 +2936,22 @@ pub const View = struct {
         for (p.tracks.items, 0..) |*tr, i| {
             const row = v.trackRow(L, i);
             const H = headerParts(row, L.headers.w);
-            const rv = vis(row, L.arr);
+            const rv = vis(row, live_hdr.headerClip(v, L, i)) and !mixer.hidden(v, p, i);
             const tid = try F(&b4, "arrangement.track.{d}", .{tr.id});
             var idb: [128]u8 = undefined;
             var pidb: [128]u8 = undefined;
             const ov = if (tr.view_mode) |m| try F(&b3, "\"{s}\"", .{modeId(m)}) else "null";
-            try put(w, &first, filter, .{ .id = tid, .parent = "arrangement", .role = "track", .name = tr.name.slice(), .rect = row, .visible = rv, .extra = try F(&b1, ",\"selected\":{},\"muted\":{},\"soloed\":{},\"armed\":{},\"view_override\":{s}", .{ v.sel_track != null and v.sel_track.? == tr.id, tr.mute, tr.solo, tr.arm, ov }), .value = try F(&b2, "{{\"index\":{d},\"color\":\"#{x:0>6}\"}}", .{ i, tr.color }) });
+            try put(w, &first, filter, .{ .id = tid, .parent = "arrangement", .role = "track", .name = tr.name.slice(), .rect = row, .visible = rv, .extra = try F(&b1, ",\"selected\":{},\"muted\":{},\"soloed\":{},\"armed\":{},\"view_override\":{s}", .{ live_hdr.isSelected(v, tr.id), tr.mute, tr.solo, tr.arm, ov }), .value = try F(&b2, "{{\"index\":{d},\"color\":\"#{x:0>6}\"}}", .{ i, tr.color }) });
             const hid = try F(&pidb, "{s}.header", .{tid});
             try put(w, &first, filter, .{ .id = hid, .parent = tid, .role = "track_header", .name = tr.name.slice(), .rect = .{ .x = L.headers.x, .y = row.y, .w = L.headers.w, .h = row.h }, .visible = rv, .actions = "[\"click\"]" });
-            const toggles = [_]struct { []const u8, []const u8, bool, Rect }{ .{ "mute", "Mute", tr.mute, H.mute }, .{ "solo", "Solo", tr.solo, H.solo }, .{ "arm", "Arm", tr.arm, H.arm } };
-            for (toggles) |tg| try put(w, &first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ hid, tg[0] }), .parent = hid, .role = "toggle", .name = tg[1], .rect = tg[3], .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{tg[2]}), .actions = "[\"click\"]" });
-            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
-            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "slider", .name = "Pan", .rect = H.pan, .visible = rv and row.h >= 40, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
+            const live = live_hdr.on(v);
+            const toggles = [_]struct { []const u8, []const u8, bool, Rect }{ .{ "mute", if (live) "Track activator" else "Mute", if (live) !tr.mute else tr.mute, H.mute }, .{ "solo", "Solo", tr.solo, H.solo }, .{ "arm", "Arm", tr.arm, H.arm } };
+            const hc = live_hdr.headerClip(v, L, i);
+            for (toggles, 0..) |tg, k| if (!live or (tr.role != .main and (k < 2 or tr.role == .normal))) try put(w, &first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ hid, tg[0] }), .parent = hid, .role = "toggle", .name = tg[1], .rect = tg[3], .visible = rv and live_hdr.fullVis(tg[3], hc), .extra = try F(&b1, ",\"checked\":{}", .{tg[2]}), .actions = "[\"click\"]" });
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and row.h >= 40 and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.gain, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "slider", .name = "Pan", .rect = H.pan, .visible = rv and row.h >= 40 and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.pan, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
             const m: T.Meter = if (i < s.meters.len) s.meters[i] else .{};
-            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.meter", .{hid}), .parent = hid, .role = "meter", .name = "Meter", .rect = H.meter, .visible = rv, .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ m.peak[0], m.peak[1] }) });
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.meter", .{hid}), .parent = hid, .role = "meter", .name = "Meter", .rect = H.meter, .visible = rv and live_hdr.fullVis(H.meter, hc), .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ m.peak[0], m.peak[1] }) });
             for (tr.clips.items) |*c| {
                 const r = v.clipRect(L, i, c);
                 const cov = if (c.view_mode) |vm| try F(&b3, "\"{s}\"", .{modeId(vm)}) else "null";
@@ -2911,10 +2976,11 @@ pub const View = struct {
             try automation.writeTrackTree(v, w, &first, filter, L, p, tr, i, try F(&tb, "arrangement.track.{d}", .{tr.id}));
         }
         const add = v.addRow(L, p.tracks.items.len);
-        try put(w, &first, filter, .{ .id = "arrangement.add_track", .parent = "arrangement", .role = "button", .name = "Add track", .rect = add, .visible = vis(add, L.arr), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "arrangement.add_track", .parent = "arrangement", .role = "button", .name = "Add track", .rect = add, .visible = vis(add, live_hdr.scrollL(v, L).headers), .actions = "[\"click\"]" });
 
         try piano.writeTree(v, w, &first, filter, L, p);
         try mixer.writeTree(v, w, &first, filter, L, p);
+        try live_hdr.writeTree(v, w, &first, filter, L, p);
         try areas.writeTree(v, w, &first, filter, L, p);
         try v.writeKitTree(w, &first, filter);
         try presence.writeTree(v, w, &first, filter, L, p);

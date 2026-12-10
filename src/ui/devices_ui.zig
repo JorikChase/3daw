@@ -898,7 +898,14 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
     k.leaf(.{ .w = .fixed, .wv = 6 });
     k.text("Gain", .{ .face = .micro, .color = t.text_dim });
     wg.button(k, t, LK.Opts{ .id = "clip_bar.gain_down", .tag = .{ .clip_gain_step = .{ .clip = cid, .delta = -1 } }, .role = "button", .name = "Clip gain down", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "-", false, t.accent);
-    k.text(k.fmt("{s}{d:.1} dB", .{ if (c.gain_db > 0) "+" else "", c.gain_db }), .{ .face = .xs_medium, .color = if (c.gain_db != 0) t.text_primary else t.text_dim });
+    { // Live's Gain slider: drag (⇧ fine), click and type a value, double-click 0 dB
+        const live = @import("live_hdr_ui.zig");
+        var lb: [32]u8 = undefined;
+        const label = k.fmt("{s}", .{live.gainLabel(v, cid, c.gain_db, &lb)});
+        const u = (c.gain_db - live.gain_min) / (live.gain_max - live.gain_min);
+        const typing = if (v.lh.gain_edit) |g| g.clip == cid else false;
+        wg.sliderLeaf(k, LK.Opts{ .id = "clip_bar.gain", .tag = .{ .clip_gain_bar = cid }, .role = "slider", .name = "Clip gain", .value = k.fmt("{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\",\"editing\":{}}}", .{ c.gain_db, live.gain_min, live.gain_max, typing }), .actions = "[\"drag\",\"click\",\"double_click\",\"type\"]", .w = .fixed, .wv = 84, .h = .fixed, .hv = 16 }, t, u, label, if (typing) tk.withAlpha(t.accent, 70) else tk.withAlpha(t.text_dim, 200)); // the track fader's fill; a faint accent while typing
+    }
     wg.button(k, t, LK.Opts{ .id = "clip_bar.gain_up", .tag = .{ .clip_gain_step = .{ .clip = cid, .delta = 1 } }, .role = "button", .name = "Clip gain up", .value = k.fmt("{{\"gain_db\":{d:.2}}}", .{c.gain_db}), .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
     k.leaf(.{ .w = .grow });
     k.text(k.fmt("{d} warp markers", .{nm}), .{ .face = .micro, .color = t.text_dim });

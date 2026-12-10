@@ -26,6 +26,7 @@ pub const send_max: f32 = 6;
 
 /// True if a group above track `i` is folded.
 pub fn hidden(v: *const View, p: *const core.Project, i: usize) bool {
+    if (@import("live_hdr_ui.zig").hiddenByReturns(v, p, i)) return true; // Live: the Returns switch
     if (v.folded.count() == 0) return false;
     var up = p.tracks.items[i].parent;
     var hops: usize = 0;
@@ -94,7 +95,8 @@ pub fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
         level -= 1;
         up = g.parent;
     }
-    switch (tr.role) {
+    const live = @import("live_hdr_ui.zig").on(v);
+    if (!live) switch (tr.role) {
         .group => {
             const r = foldRect(row, L.headers.w);
             v.button(e, r, if (v.folded.contains(tr.id)) ">" else "v", false, t.accent, clip);
@@ -111,8 +113,8 @@ pub fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
             e.text(.micro, "MAIN", r.x + 1, r.y + 11, t.accent, clip);
         },
         .normal => {},
-    }
-    if (tr.role == .ret or tr.role == .main or row.h < 54) return;
+    };
+    if (tr.role == .ret or tr.role == .main or row.h < 54 or !@import("live_hdr_ui.zig").shown(v, .sends)) return;
     var k: usize = 0;
     var buf: [8]u8 = undefined;
     for (p.tracks.items) |*rt| {
@@ -141,13 +143,13 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var b1: [128]u8 = undefined;
     for (p.tracks.items, 0..) |*tr, i| {
         const row = v.trackRow(L, i);
-        const rv = View.vis(row, L.arr) and !hidden(v, p, i);
+        const rv = View.vis(row, @import("live_hdr_ui.zig").headerClip(v, L, i)) and !hidden(v, p, i);
         const hid = try F(&pidb, "arrangement.track.{d}.header", .{tr.id});
         if (tr.role == .group) {
-            const r = foldRect(row, L.headers.w);
-            try View.put(w, first, filter, .{ .id = try F(&idb, "{s}.fold", .{hid}), .parent = hid, .role = "toggle", .name = "Fold group", .rect = r, .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{v.folded.contains(tr.id)}), .actions = "[\"click\"]" });
+            const r = if (@import("live_hdr_ui.zig").on(v)) @import("live_hdr_ui.zig").foldRect(row) else foldRect(row, L.headers.w);
+            try View.put(w, first, filter, .{ .id = try F(&idb, "{s}.fold", .{hid}), .parent = hid, .role = "toggle", .name = "Fold group", .rect = r, .visible = rv and @import("live_hdr_ui.zig").fullVis(r, @import("live_hdr_ui.zig").headerClip(v, L, i)), .extra = try F(&b1, ",\"checked\":{}", .{v.folded.contains(tr.id)}), .actions = "[\"click\"]" });
         }
-        if (tr.role == .ret or tr.role == .main or row.h < 54) continue;
+        if (tr.role == .ret or tr.role == .main or row.h < 54 or !@import("live_hdr_ui.zig").shown(v, .sends)) continue;
         var k: usize = 0;
         for (p.tracks.items) |*rt| {
             if (rt.role != .ret) continue;
@@ -155,7 +157,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             const r = sendRect(p, row, k, L.headers.w);
             if (r.w < 8) break;
             const db: f32 = if (sendOf(tr, rt.id)) |sd| sd.gain_db else send_min;
-            try View.put(w, first, filter, .{ .id = try F(&idb, "{s}.send.{d}", .{ hid, rt.id }), .parent = hid, .role = "slider", .name = rt.name.slice(), .rect = r, .visible = rv, .value = try F(&b1, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\",\"on\":{}}}", .{ db, send_min, send_max, sendOf(tr, rt.id) != null }), .actions = "[\"drag\",\"double_click\"]" });
+            try View.put(w, first, filter, .{ .id = try F(&idb, "{s}.send.{d}", .{ hid, rt.id }), .parent = hid, .role = "slider", .name = rt.name.slice(), .rect = r, .visible = rv and @import("live_hdr_ui.zig").fullVis(r, @import("live_hdr_ui.zig").headerClip(v, L, i)), .value = try F(&b1, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\",\"on\":{}}}", .{ db, send_min, send_max, sendOf(tr, rt.id) != null }), .actions = "[\"drag\",\"double_click\"]" });
         }
     }
     const r = addReturnRect(@import("piano_ui.zig").addMidiRect(v.addRow(L, p.tracks.items.len)));
