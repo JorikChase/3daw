@@ -2,7 +2,7 @@
 //! applies / saves live theme patches, tails the app log into the System log panel (and logs
 //! audio dropouts), and files Share tickets at the 3die API (scrubbed; queued offline).
 //!
-//! Tickets: POST <url>/3daw/tickets with `Authorization: 3DAW-Key <key>` (iori api/daw.py).
+//! Tickets: POST <url>/3daw/tickets with an `X-3DAW-Key: <key>` header (iori api/daw.py).
 //! The per-install key + URL live in <prefs>/tickets.zon (0600), set from the Command line with
 //! `tickets_config url=https://api.3die.fr key=3daw_…` (never a password); 3DAW_TICKETS_URL /
 //! 3DAW_TICKETS_KEY override them (local dev, tests). Unsent tickets wait in
@@ -388,7 +388,7 @@ fn startSend(app: *App, panel: T.DtPanel, body: []const u8, queued: ?[]const u8)
     t.* = .{ .arena = std.heap.ArenaAllocator.init(app.gpa), .panel = panel, .url = "", .key = "", .body = "", .queued = null };
     const a = t.arena.allocator();
     t.url = try std.fmt.allocPrint(a, "{s}/3daw/tickets", .{std.mem.trimEnd(u8, s.url[0..s.url_len], "/")});
-    t.key = try std.fmt.allocPrint(a, "3DAW-Key {s}", .{s.key[0..s.key_len]});
+    t.key = try a.dupe(u8, s.key[0..s.key_len]);
     t.body = try a.dupe(u8, body);
     if (queued) |q| {
         t.queued = try a.dupe(u8, q);
@@ -402,7 +402,8 @@ fn runSend(t: *Send, io: Io, gpa: std.mem.Allocator) void {
     defer t.done.store(true, .release);
     var net = sounds.net.Net.init(gpa, io);
     defer net.deinit();
-    const r = net.send(gpa, .{ .url = t.url, .method = .POST, .payload = t.body, .content_type = "application/json", .authorization = t.key, .max_bytes = 64 * 1024, .timeout_ms = 20_000 }) catch |e| {
+    const hdr = [_]std.http.Header{.{ .name = "X-3DAW-Key", .value = t.key }};
+    const r = net.send(gpa, .{ .url = t.url, .method = .POST, .payload = t.body, .content_type = "application/json", .extra = &hdr, .max_bytes = 64 * 1024, .timeout_ms = 20_000 }) catch |e| {
         t.err = e;
         return;
     };

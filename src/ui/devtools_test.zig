@@ -176,6 +176,7 @@ test "devtools: token edits patch the theme live, reset and save" {
     defer f.deinit();
     try setup(&f);
     try f.open(.inspector);
+    try f.click("devtools.inspector.tab.tokens");
     try f.click("devtools.token.accent.plus");
     const p1 = f.req(.dt_theme).?;
     try testing.expect(!p1.save);

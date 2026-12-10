@@ -51,6 +51,8 @@ pub const Btn = enum(u8) {
     shot_inspector,
     shot_cmd,
     shot_log,
+    tab_element,
+    tab_tokens,
 };
 
 pub fn Buf(comptime n: usize) type {
@@ -128,6 +130,8 @@ pub const State = struct {
     picking: bool = false,
     hover: NodeInfo = .{},
     pinned: NodeInfo = .{},
+    /// Inspector tabs: the element (info + source) or the live tokens
+    tokens_tab: bool = false,
     pick_at: [2]f32 = .{ -9, -9 },
     pick_serial: u64 = 0,
     tok_sel: usize = 0,
@@ -433,6 +437,7 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
             const i: usize = packed_i & 0xff;
             const op = packed_i >> 8; // 0 = select/edit, 1 = minus, 2 = plus
             if (i >= tokens.len) return;
+            s.tokens_tab = true;
             switch (op) {
                 1 => nudge(v, i, -1),
                 2 => nudge(v, i, 1),
@@ -466,6 +471,8 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
             .run => runCmd(v),
             .complete => completeCmd(v),
             .clear_cmd => s.out = .{},
+            .tab_element => s.tokens_tab = false,
+            .tab_tokens => s.tokens_tab = true,
             .shot_inspector => s.share[0].screenshot = !s.share[0].screenshot,
             .shot_cmd => s.share[1].screenshot = !s.share[1].screenshot,
             .shot_log => s.share[2].screenshot = !s.share[2].screenshot,
@@ -711,11 +718,14 @@ pub fn drawInspector(v: *View, e: *draw.Emitter, b: Rect) void {
         k.box(.{ .id = "devtools.inspector", .role = "group", .name = "Inspector", .states = k.fmt(",\"picking\":{},\"pinned\":{}", .{ s.picking, s.pinned.set }), .dir = .column, .pad = .{ .l = 10, .r = 10, .t = 8, .b = 8 }, .gap = 4, .w = .grow, .h = .grow, .clip = true });
         defer k.end();
         k.box(.{ .w = .grow, .h = .fixed, .hv = 22, .gap = 6, .cross = .center });
+        btn(k, t, "devtools.inspector.tab.element", .tab_element, "Element", !s.tokens_tab, 70);
+        btn(k, t, "devtools.inspector.tab.tokens", .tab_tokens, "Tokens", s.tokens_tab, 70);
+        k.leaf(.{ .w = .fixed, .wv = 8 });
         btn(k, t, "devtools.inspector.pick", .pick, if (s.picking) "Picking… (click to pin, Esc)" else "Pick element", s.picking, 190);
         if (s.pinned.set) btn(k, t, "devtools.inspector.unpin", .unpin, "Unpin", false, 60);
         k.end();
         const n = if (s.pinned.set) &s.pinned else &s.hover;
-        if (!n.set) {
+        if (s.tokens_tab) {} else if (!n.set) {
             textRow(k, t, "Pick, then hover any element: its id, role, bounds and states show here.", t.text_secondary);
         } else {
             const row = struct {
@@ -741,7 +751,7 @@ pub fn drawInspector(v: *View, e: *draw.Emitter, b: Rect) void {
                 row(k, t, "devtools.inspector.source", "source", k.fmt("{s}:{d}{s}", .{ src.file, src.line, if (std.mem.eql(u8, src.pattern, n.id.s())) "" else k.fmt("  (pattern {s})", .{src.pattern}) }));
                 btn(k, t, "devtools.inspector.open", .open_source, "Open in editor", false, 104);
                 k.end();
-                k.box(.{ .id = "devtools.inspector.excerpt", .role = "code", .name = "Source excerpt", .dir = .column, .w = .grow, .h = .fixed, .hv = 8 * 12 + 8, .pad = .{ .l = 6, .r = 6, .t = 4, .b = 4 }, .clip = true, .custom = drawCodeBg, .custom_ctx = k.keep(CodeBg, .{ .c = tk.withAlpha(t.surface_inset, 230) }) });
+                k.box(.{ .id = "devtools.inspector.excerpt", .role = "code", .name = "Source excerpt", .dir = .column, .w = .grow, .h = .grow, .pad = .{ .l = 6, .r = 6, .t = 4, .b = 4 }, .clip = true, .custom = drawCodeBg, .custom_ctx = k.keep(CodeBg, .{ .c = tk.withAlpha(t.surface_inset, 230) }) });
                 var it = std.mem.splitScalar(u8, src.excerpt, '\n');
                 while (it.next()) |l| if (l.len > 0) {
                     k.box(.{ .w = .grow, .h = .fixed, .hv = 12, .cross = .center });
@@ -751,32 +761,40 @@ pub fn drawInspector(v: *View, e: *draw.Emitter, b: Rect) void {
                 k.end();
             } else textRow(k, t, "No source location recorded for this id (built at run time from parts).", t.text_dim);
         }
-        textRow(k, t, "Read-only code: Zig is compiled, so code changes need an edit + rebuild. Live: colours and corner radius.", t.text_dim);
+        if (!s.tokens_tab) textRow(k, t, "Read-only code: Zig is compiled, so a code change needs an edit + rebuild. Live edits: the Tokens tab.", t.text_dim);
         // tokens
-        for (tokens, 0..) |tok, i| {
+        if (s.tokens_tab) textRow(k, t, "Live: colours and corner radius (sizes and fonts are fixed per look). Zig code can't be hot-reloaded.", t.text_dim);
+        // two tokens per row (half the height: the Inspector often shares a column)
+        if (s.tokens_tab) for (tokens, 0..) |tok, i| {
+            if (i % 2 == 0) k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .gap = 14, .cross = .center });
+            defer if (i % 2 == 1 or i == tokens.len - 1) k.end();
             var vb: [16]u8 = undefined;
-            const val = if (s.patch[i].len > 0) s.patch[i].s() else tokenValue(t, i, &vb);
+            // copied into the frame arena: the kit keeps the slice until emit
+            const val = k.fmt("{s}", .{if (s.patch[i].len > 0) s.patch[i].s() else tokenValue(t, i, &vb)});
             const name = if (tok.group == .radius) k.fmt("radius.{s}", .{tok.key}) else tok.key;
-            k.box(.{ .id = k.fmt("devtools.token.{s}", .{name}), .role = "row", .name = name, .value = k.fmt("{{\"value\":\"{s}\",\"edited\":{}}}", .{ val, s.patch[i].len > 0 }), .w = .grow, .h = .fixed, .hv = 18, .gap = 6, .cross = .center });
-            k.box(.{ .w = .fixed, .wv = 110, .h = .grow, .cross = .center });
+            k.box(.{ .id = k.fmt("devtools.token.{s}", .{name}), .role = "row", .name = name, .value = k.fmt("{{\"value\":\"{s}\",\"edited\":{}}}", .{ val, s.patch[i].len > 0 }), .w = .grow, .h = .fixed, .hv = 17, .gap = 5, .cross = .center });
+            k.box(.{ .w = .fixed, .wv = 96, .h = .grow, .cross = .center });
             k.text(name, .{ .face = .micro, .color = if (s.patch[i].len > 0) t.accent else t.text_secondary });
             k.end();
             if (tok.group == .color) k.leaf(.{ .w = .fixed, .wv = 14, .h = .fixed, .hv = 14, .custom = drawCodeBg, .custom_ctx = k.keep(CodeBg, .{ .c = tk.parseHex(val) }) });
             if (s.focus == .token and s.tok_sel == i)
-                fieldBox(k, v, k.fmt("devtools.token.{s}.value", .{name}), .token, "#rrggbb", 90)
+                fieldBox(k, v, k.fmt("devtools.token.{s}.value", .{name}), .token, "#rrggbb", 76)
             else
-                wg.button(k, t, vw.LK.Opts{ .id = k.fmt("devtools.token.{s}.value", .{name}), .tag = .{ .dt_token = @intCast(i) }, .role = "button", .name = "Edit value", .actions = "[\"click\"]", .w = .fixed, .wv = 90, .h = .fixed, .hv = 16 }, val, false, t.accent);
+                wg.button(k, t, vw.LK.Opts{ .id = k.fmt("devtools.token.{s}.value", .{name}), .tag = .{ .dt_token = @intCast(i) }, .role = "button", .name = "Edit value", .actions = "[\"click\"]", .w = .fixed, .wv = 76, .h = .fixed, .hv = 16 }, val, false, t.accent);
             wg.button(k, t, vw.LK.Opts{ .id = k.fmt("devtools.token.{s}.minus", .{name}), .tag = .{ .dt_token = @intCast(i | (1 << 8)) }, .role = "button", .name = if (tok.group == .radius) "Smaller" else "Darker", .actions = "[\"click\"]", .w = .fixed, .wv = 20, .h = .fixed, .hv = 16 }, "-", false, t.accent);
             wg.button(k, t, vw.LK.Opts{ .id = k.fmt("devtools.token.{s}.plus", .{name}), .tag = .{ .dt_token = @intCast(i | (2 << 8)) }, .role = "button", .name = if (tok.group == .radius) "Larger" else "Lighter", .actions = "[\"click\"]", .w = .fixed, .wv = 20, .h = .fixed, .hv = 16 }, "+", false, t.accent);
             k.end();
+        };
+        if (s.tokens_tab) {
+            k.box(.{ .w = .grow, .h = .fixed, .hv = 22, .gap = 6, .cross = .center });
+            btn(k, t, "devtools.tokens.apply", .tok_apply, "Apply", false, 60);
+            btn(k, t, "devtools.tokens.reset", .tok_reset, "Reset", false, 60);
+            btn(k, t, "devtools.tokens.save", .tok_save, "Save to theme", false, 100);
+            k.end();
+            if (s.tok_msg.len > 0) textRow(k, t, s.tok_msg.s(), t.text_secondary);
         }
-        k.box(.{ .w = .grow, .h = .fixed, .hv = 22, .gap = 6, .cross = .center });
-        btn(k, t, "devtools.tokens.apply", .tok_apply, "Apply", false, 60);
-        btn(k, t, "devtools.tokens.reset", .tok_reset, "Reset", false, 60);
-        btn(k, t, "devtools.tokens.save", .tok_save, "Save to theme", false, 100);
-        k.end();
-        if (s.tok_msg.len > 0) textRow(k, t, s.tok_msg.s(), t.text_secondary);
-        k.leaf(.{ .h = .grow });
+        // the excerpt (Element tab) takes the spare height; else a spacer keeps Share at the bottom
+        if (s.tokens_tab or !n.set or srcmap.lookup(n.id.s()) == null) k.leaf(.{ .h = .grow });
         shareStrip(k, v, .inspector);
     }
     k.finish();

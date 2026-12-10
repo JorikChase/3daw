@@ -250,8 +250,16 @@ pub fn showTool(v: *View, e: at.Editor) void {
         _ = av.apply(v, i, .focus) catch {};
         return;
     }
-    const base = layoutArea(v);
-    const n = av.apply(v, base, .{ .split = .{ .dir = .vertical, .frac = 0.64, .editor = e } }) catch |err| {
+    // a tool already open: stack the new one under it (one tools column); else split the main
+    // area and put the tools column on the right (about a third of the width)
+    var other: ?u16 = null;
+    for (tool_editors) |te| if (te != e) if (av.tree(v).findEditor(&sol, te)) |i| {
+        other = i;
+    };
+    const n = (if (other) |o|
+        av.apply(v, o, .{ .split = .{ .dir = .horizontal, .frac = 0.56, .editor = e } })
+    else
+        av.apply(v, layoutArea(v), .{ .split = .{ .dir = .vertical, .frac = 0.64, .editor = e } })) catch |err| {
         av.say(v, "{s}: {s}", .{ e.label(), @errorName(err) });
         return;
     };
