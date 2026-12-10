@@ -52,6 +52,13 @@ pub const Editor = enum(u8) {
     edit_tools,
     /// R20: a Min:Sec ruler aligned with the arrangement (a bar).
     time_ruler,
+    /// D107/D108 3MAGIC: the alchemy grid (tile map, modules, waterways, cables).
+    magic,
+    /// Developer panels (src/ui/devtools): element inspector + live tokens, MCP command line,
+    /// the app log. Each can Share a ticket.
+    inspector,
+    cmdline,
+    syslog,
 
     pub fn label(e: Editor) []const u8 {
         return switch (e) {
@@ -70,11 +77,15 @@ pub const Editor = enum(u8) {
             .tool => "Tool editor",
             .organism => "Organism",
             .orbs => "Sample orbs",
+            .magic => "3MAGIC",
             .step_seq => "Step sequencer",
             .patterns => "Patterns",
             .clip_list => "Clip list",
             .edit_tools => "Edit tools",
             .time_ruler => "Min:Sec ruler",
+            .inspector => "Inspector",
+            .cmdline => "Command line",
+            .syslog => "System log",
         };
     }
 
@@ -88,7 +99,8 @@ pub const Editor = enum(u8) {
             .{ "piano", .clip },            .{ "piano_roll", .clip },       .{ "transport", .control_bar },
             .{ "arrange", .arrangement },   .{ "playlist", .arrangement },  .{ "edit", .arrangement },
             .{ "status", .status_bar },     .{ "tool_editor", .tool },      .{ "help", .info },
-            .{ "synth", .organism },        .{ "sound_organism", .organism }, .{ "sample_orbs", .orbs },
+            .{ "synth", .organism },        .{ "sound_organism", .organism }, .{ "sample_orbs", .orbs }, .{ "3magic", .magic }, .{ "alchemy", .magic },
+            .{ "command_line", .cmdline },  .{ "console", .cmdline },       .{ "log", .syslog },          .{ "system_log", .syslog }, .{ "devtools", .inspector },
             .{ "", .empty },
         };
         for (aliases) |a| if (std.mem.eql(u8, a[0], s)) return a[1];
@@ -96,7 +108,7 @@ pub const Editor = enum(u8) {
     }
 
     /// Shown in the "change editor" menu and accepted by `area_set_editor`.
-    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .orbs, .edit_tools, .time_ruler, .status_bar, .control_bar, .empty };
+    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .orbs, .magic, .edit_tools, .time_ruler, .status_bar, .control_bar, .inspector, .cmdline, .syslog, .empty };
 };
 
 pub const Kind = enum(u8) { row, column, area, bar };
@@ -174,6 +186,10 @@ pub const Float = struct {
     /// Where it came from, to dock back when its window closes.
     home: Name = .{},
     home_side: Side = .right,
+    /// D96: the size the preset or the user gave it (0 = not yet known) and the size the last
+    /// window fit left, so a float shrunk for a small window grows back when the window does.
+    want: [2]f32 = .{ 0, 0 },
+    fitted: [2]f32 = .{ 0, 0 },
 };
 
 /// Rects of every node for one window size (and the detached windows' virtual rects).

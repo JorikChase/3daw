@@ -588,3 +588,292 @@ test "typed export options" {
     try std.testing.expect(s.dry and s.mix and !s.tail_auto);
     try std.testing.expectEqual(@as(?f64, 3), s.tail_s);
 }
+
+// ---------------------------------------------------------------- D111 render dialog (⌘R)
+
+pub const RO = core.render_opts;
+
+/// One file of a render-dialog export: stream `stream` of its pass, written as `name` (a file
+/// name in the destination folder). `track` 0 = the main output.
+pub const PlanOut = struct { stream: usize, name: []const u8, track: core.Id };
+
+/// One offline render. `solo` ≠ 0: the project with only that track soloed (Live's "Include
+/// Return and Main Effects" for an individual track: the track through the returns and the main
+/// chain, as a solo-in-place would play it).
+pub const Pass = struct {
+    solo: core.Id = 0,
+    spec: Spec,
+    outs: []const PlanOut,
+};
+
+pub const Plan = struct {
+    arena: std.heap.ArenaAllocator,
+    passes: []const Pass,
+
+    pub fn deinit(pl: *Plan) void {
+        pl.arena.deinit();
+    }
+
+    pub fn files(pl: *const Plan) usize {
+        var n: usize = 0;
+        for (pl.passes) |p| n += p.outs.len;
+        return n;
+    }
+};
+
+/// The longest tail Render as Loop folds back to the start (seconds).
+pub const loop_tail_s = 10.0;
+
+/// What the dialog's settings render, as passes of streams with their file names. `main_name`
+/// is the chosen file's name (Main renders to it); individual files are `<base> <Track>.<ext>`.
+pub fn plan(gpa: std.mem.Allocator, p: *const core.Project, req: RO.Request, base: []const u8, main_name: []const u8) !Plan {
+    if (req.end <= req.start) return error.BadValue;
+    var pl: Plan = .{ .arena = .init(gpa), .passes = &.{} };
+    errdefer pl.arena.deinit();
+    const a = pl.arena.allocator();
+    const s = req.settings;
+    const ext = s.mainExt();
+    const base_spec: Spec = .{
+        .start = req.start,
+        .end = req.end,
+        // a loop starts from silence (its own tail wraps in); otherwise what playback would
+        // carry into the range (delays, reverbs, compressors)
+        .render_from = if (s.loop) req.start else 0,
+        .tail = if (s.loop) .{ .auto = loop_tail_s } else .none,
+    };
+    var passes: std.ArrayList(Pass) = .empty;
+    var used: std.StringHashMapUnmanaged(void) = .empty;
+    const nameOf = struct {
+        fn f(aa: std.mem.Allocator, u: *std.StringHashMapUnmanaged(void), b: []const u8, tn: []const u8, e: []const u8) ![]const u8 {
+            var n = try RO.fileName(aa, b, tn, e);
+            var k: usize = 2;
+            while (u.contains(n)) : (k += 1) {
+                const t2 = try std.fmt.allocPrint(aa, "{s} {d}", .{ tn, k });
+                n = try RO.fileName(aa, b, t2, e);
+            }
+            try u.put(aa, n, {});
+            return n;
+        }
+    }.f;
+    if (s.mode == .main) {
+        var sp = base_spec;
+        sp.mix = true;
+        try passes.append(a, .{ .spec = sp, .outs = try a.dupe(PlanOut, &.{.{ .stream = 0, .name = try a.dupe(u8, main_name), .track = 0 }}) });
+        pl.passes = passes.items;
+        return pl;
+    }
+    // the tracks this render covers, in project order (Live: top to bottom)
+    var stems: std.ArrayList(Stem) = .empty;
+    var outs: std.ArrayList(PlanOut) = .empty;
+    var solos: std.ArrayList(core.Id) = .empty;
+    const want_main = s.mode == .all;
+    if (want_main) try outs.append(a, .{ .stream = 0, .name = try nameOf(a, &used, base, "Main", ext), .track = 0 });
+    for (p.tracks.items) |t| {
+        if (t.role == .main) continue;
+        if (s.mode == .selected and std.mem.indexOfScalar(core.Id, req.tracks, t.id) == null) continue;
+        // with the returns and main effects, a track (not a return) renders soloed through them
+        if (s.include_fx and t.role != .ret) {
+            try solos.append(a, t.id);
+            continue;
+        }
+        try stems.append(a, .{ .track = t.id, .point = .post_fader });
+        try outs.append(a, .{ .stream = stems.items.len - 1 + @intFromBool(want_main), .name = try nameOf(a, &used, base, t.name.slice(), ext), .track = t.id });
+    }
+    if (outs.items.len > 0) {
+        var sp = base_spec;
+        sp.mix = want_main;
+        sp.stems = stems.items;
+        try passes.append(a, .{ .spec = sp, .outs = outs.items });
+    }
+    for (solos.items) |id| {
+        const t = &p.tracks.items[p.trackIndex(id) orelse continue];
+        var sp = base_spec;
+        sp.mix = true;
+        const o = try a.alloc(PlanOut, 1);
+        o[0] = .{ .stream = 0, .name = try nameOf(a, &used, base, t.name.slice(), ext), .track = id };
+        try passes.append(a, .{ .solo = id, .spec = sp, .outs = o });
+    }
+    if (passes.items.len == 0) return error.NothingToRender;
+    pl.passes = passes.items;
+    return pl;
+}
+
+/// A copy of `p` with only `track` soloed (a pass's project). Owned by the caller.
+pub fn soloed(gpa: std.mem.Allocator, p: *const core.Project, track: core.Id) !core.Project {
+    const c = try p.clone(gpa);
+    for (c.tracks.items) |*t| t.solo = t.id == track;
+    return c;
+}
+
+/// Render as Loop: what rang past the range end (the tail) is added back onto the start, as if
+/// the loop had played before. Returns the range part of `ch`.
+pub fn foldLoop(ch: [2][]f32, range_frames: usize) [2][]f32 {
+    if (range_frames == 0) return .{ ch[0][0..0], ch[1][0..0] };
+    for (ch) |c| {
+        var i = range_frames;
+        while (i < c.len) : (i += 1) c[(i - range_frames) % range_frames] += c[i];
+    }
+    return .{ ch[0][0..@min(range_frames, ch[0].len)], ch[1][0..@min(range_frames, ch[1].len)] };
+}
+
+fn depthFormat(d: RO.Depth) io_mod.wav.Format {
+    return switch (d) {
+        .b16 => .pcm16,
+        .b24 => .pcm24,
+        .f32 => .f32,
+    };
+}
+
+/// Dither for an integer target: rectangular (±½ LSB), triangular (±1 LSB TPDF) or noise
+/// shaped (TPDF with first-order error feedback: the requantisation noise moves up in
+/// frequency). Shaped quantises here; the writer's rounding then leaves the values as they are.
+pub fn dither(chs: []const []f32, d: RO.Depth, kind: RO.Dither, seed: u64) void {
+    if (d == .f32 or kind == .none) return;
+    const bits: u5 = if (d == .b16) 16 else 24;
+    const scale: f32 = @floatFromInt(@as(u32, 1) << (bits - 1));
+    const lsb = 1.0 / scale;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rnd = prng.random();
+    for (chs) |c| {
+        var e: f32 = 0;
+        for (c) |*v| switch (kind) {
+            .none => {},
+            .rectangular => v.* += (rnd.float(f32) - 0.5) * lsb,
+            .triangular => v.* += (rnd.float(f32) - rnd.float(f32)) * lsb,
+            .shaped => {
+                const y = v.* - e;
+                const qv = std.math.clamp(@round((y + (rnd.float(f32) - rnd.float(f32)) * lsb) * scale), -scale, scale - 1) / scale;
+                e = qv - y;
+                v.* = qv;
+            },
+        };
+    }
+}
+
+pub const FileReport = struct {
+    frames: usize,
+    channels: usize,
+    sample_rate: u32,
+    peak_db: f32,
+    gain_db: f32,
+};
+
+/// One rendered stream (`ch` at `rate`) as file bytes in the dialog's format: sample rate,
+/// mono, normalise (peak to 0 dBFS), dither, then WAV / AIFF / FLAC. Owned bytes.
+pub fn encodeFile(gpa: std.mem.Allocator, ch_in: [2][]const f32, rate: f64, s: RO.Settings, seed: u64, rep: ?*FileReport) ![]u8 {
+    const out_rate: u32 = if (s.sample_rate != 0) s.sample_rate else @intFromFloat(rate);
+    var bufs: [2][]f32 = undefined;
+    var n_ch: usize = 2;
+    for (0..2) |c| bufs[c] = if (out_rate != @as(u32, @intFromFloat(rate))) try resample(gpa, ch_in[c], rate, @floatFromInt(out_rate)) else try gpa.dupe(f32, ch_in[c]);
+    defer for (bufs) |b| gpa.free(b);
+    if (s.mono) {
+        for (bufs[0], bufs[1]) |*l, r| l.* = 0.5 * (l.* + r);
+        n_ch = 1;
+    }
+    var peak: f32 = 0;
+    for (bufs[0..n_ch]) |b| peak = @max(peak, dsp.meter.peak(b));
+    var gain_db: f32 = 0;
+    if (s.normalize and peak > 0) {
+        const g = 1.0 / peak;
+        gain_db = dsp.linToDb(g);
+        for (bufs[0..n_ch]) |b| for (b) |*v| {
+            v.* *= g;
+        };
+    }
+    const depth = s.effectiveDepth();
+    if (s.ditherOn()) dither(bufs[0..n_ch], depth, s.dither, seed);
+    if (rep) |r| r.* = .{ .frames = bufs[0].len, .channels = n_ch, .sample_rate = out_rate, .peak_db = dsp.linToDb(peak), .gain_db = gain_db };
+    const chs: []const []const f32 = if (n_ch == 1) &.{bufs[0]} else &.{ bufs[0], bufs[1] };
+    const fmt = depthFormat(depth);
+    return switch (s.file_type) {
+        .wav => io_mod.wav.write(gpa, chs, out_rate, fmt),
+        .aiff => io_mod.pcm_out.writeAiff(gpa, chs, out_rate, fmt),
+        .flac => io_mod.pcm_out.writeFlac(gpa, chs, out_rate, fmt),
+    };
+}
+
+/// Encode MP3: the same stream as an MP3 (io/mp3.zig, CBR at `s.mp3Kbps()`): sample rate (an
+/// MP3 rate: 32 / 44.1 / 48 kHz, other render rates go to 44.1 or 48 in their family), mono,
+/// normalise as for PCM, no dither (the encoder takes float). `title` goes into the ID3v2 tag.
+pub fn encodeMp3(gpa: std.mem.Allocator, ch_in: [2][]const f32, rate: f64, s: RO.Settings, title: []const u8, rep: ?*FileReport) ![]u8 {
+    const want: u32 = if (s.sample_rate != 0) s.sample_rate else @intFromFloat(rate);
+    const out_rate = io_mod.mp3.rateFor(want);
+    var bufs: [2][]f32 = undefined;
+    const in_rate: u32 = @intFromFloat(rate);
+    for (0..2) |c| bufs[c] = if (out_rate != in_rate) try resample(gpa, ch_in[c], rate, @floatFromInt(out_rate)) else try gpa.dupe(f32, ch_in[c]);
+    defer for (bufs) |b| gpa.free(b);
+    var n_ch: usize = 2;
+    if (s.mono) {
+        for (bufs[0], bufs[1]) |*l, r| l.* = 0.5 * (l.* + r);
+        n_ch = 1;
+    }
+    var peak: f32 = 0;
+    for (bufs[0..n_ch]) |b| peak = @max(peak, dsp.meter.peak(b));
+    var gain_db: f32 = 0;
+    if (s.normalize and peak > 0) {
+        const g = 1.0 / peak;
+        gain_db = dsp.linToDb(g);
+        for (bufs[0..n_ch]) |b| for (b) |*v| {
+            v.* *= g;
+        };
+    }
+    if (rep) |r| r.* = .{ .frames = bufs[0].len, .channels = n_ch, .sample_rate = out_rate, .peak_db = dsp.linToDb(peak), .gain_db = gain_db };
+    const chs: []const []const f32 = if (n_ch == 1) &.{bufs[0]} else &.{ bufs[0], bufs[1] };
+    return io_mod.mp3.encode(gpa, chs, out_rate, .{ .kbps = s.mp3Kbps(), .title = title });
+}
+
+/// `Song Bass.wav` → `Song Bass.mp3` (the MP3 beside a PCM file).
+pub fn mp3Name(a: std.mem.Allocator, name: []const u8) ![]u8 {
+    const stem = name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse name.len];
+    return std.fmt.allocPrint(a, "{s}.mp3", .{stem});
+}
+
+/// "Create Analysis File": a small JSON next to the file (our own format, not Live's): length,
+/// rate, peak, integrated loudness and a 256-column min/max overview for a quick waveform.
+pub fn analysisJson(gpa: std.mem.Allocator, ch: [2][]const f32, rate: f64, file: []const u8) ![]u8 {
+    const cols = 256;
+    var mins: [cols]f32 = @splat(0);
+    var maxs: [cols]f32 = @splat(0);
+    const n = ch[0].len;
+    if (n > 0) for (0..cols) |c| {
+        const a = c * n / cols;
+        const b = @max(a + 1, (c + 1) * n / cols);
+        var lo: f32 = 0;
+        var hi: f32 = 0;
+        for (ch) |x| for (x[a..@min(b, n)]) |v| {
+            lo = @min(lo, v);
+            hi = @max(hi, v);
+        };
+        mins[c] = @round(lo * 1000) / 1000;
+        maxs[c] = @round(hi * 1000) / 1000;
+    };
+    const lufs = lufsOf(ch, rate);
+    return std.json.Stringify.valueAlloc(gpa, .{
+        .file = file,
+        .frames = n,
+        .sample_rate = rate,
+        .seconds = @as(f64, @floatFromInt(n)) / rate,
+        .peak_db = finiteOr(dsp.linToDb(peakOf(ch))),
+        .lufs = finiteOr(lufs),
+        .overview_min = mins[0..],
+        .overview_max = maxs[0..],
+    }, .{});
+}
+
+fn finiteOr(x: f32) ?f32 {
+    return if (std.math.isFinite(x)) x else null;
+}
+
+/// After a pass: stream `ch` (song-aligned, owned and mutable: the loop fold works in place)
+/// becomes file bytes. Shared by the app's Long job and the tests.
+pub fn finishStream(gpa: std.mem.Allocator, ch: [2][]f32, re: *const Render, s: RO.Settings, seed: u64, rep: ?*FileReport) ![]u8 {
+    const c = if (s.loop) foldLoop(ch, re.range_frames) else ch;
+    return encodeFile(gpa, .{ c[0], c[1] }, re.sampleRate(), s, seed, rep);
+}
+
+/// `finishStream` for Encode MP3. Call after `finishStream` on the same `ch` (the loop fold
+/// has then already happened: `folded`), or alone.
+pub fn finishStreamMp3(gpa: std.mem.Allocator, ch: [2][]f32, re: *const Render, s: RO.Settings, folded: bool, title: []const u8, rep: ?*FileReport) ![]u8 {
+    const c = if (s.loop and !folded) foldLoop(ch, re.range_frames) else if (s.loop) [2][]f32{ ch[0][0..@min(re.range_frames, ch[0].len)], ch[1][0..@min(re.range_frames, ch[1].len)] } else ch;
+    return encodeMp3(gpa, .{ c[0], c[1] }, re.sampleRate(), s, title, rep);
+}

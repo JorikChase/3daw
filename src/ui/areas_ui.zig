@@ -64,8 +64,9 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         const row = v.trackRow(L, i);
         if (row.y + row.h < L.arr.y or row.y > L.arr.y + L.arr.h) continue;
         const id = p.tracks.items[i].id;
-        v.node(.{ .track_resize = id }, trackResizeRect(v, L, i), L.headers);
-        if (v.dividerActive(.{ .track_resize = id })) e.rect(.{ .x = L.headers.x, .y = row.y + row.h - 1, .w = L.headers.w - 1, .h = 1 }, t.accent, 0, L.headers);
+        const hc = @import("live_hdr_ui.zig").headerClip(v, L, i); // Live layout: scrolling part or dock
+        v.node(.{ .track_resize = id }, trackResizeRect(v, L, i), hc);
+        if (v.dividerActive(.{ .track_resize = id })) e.rect(.{ .x = L.headers.x, .y = row.y + row.h - 1, .w = L.headers.w - 1, .h = 1 }, t.accent, 0, hc);
     }
     const hd = dividerRect(v, L, .headers);
     v.node(.{ .divider = .headers }, hd, full);
@@ -148,8 +149,15 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) 
             },
         },
         .track_resize => |d| {
-            const h = std.math.clamp(@round(d.h0 + y - d.y0), v.tok.track_h_min, View.track_h_max);
-            v.track_hs.put(v.gpa, d.track, h) catch {};
+            const live = @import("live_hdr_ui.zig");
+            const h = std.math.clamp(live.snapHeight(v, @round(d.h0 + y - d.y0)), v.tok.track_h_min, View.track_h_max);
+            if (d.all) { // Live: ⌥-drag sizes every track
+                for (p.tracks.items) |tr| v.track_hs.put(v.gpa, tr.id, h) catch {};
+                v.lh.unfold.clearRetainingCapacity();
+            } else {
+                v.track_hs.put(v.gpa, d.track, h) catch {};
+                _ = v.lh.unfold.remove(d.track); // dragged open: no longer folded
+            }
         },
         .dev_resize => |d| if (p.findDevice(d.dev)) |loc| {
             const dev = &p.tracks.items[loc.track].devices.items[loc.device];

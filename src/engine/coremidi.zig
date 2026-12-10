@@ -82,6 +82,8 @@ const Source = struct {
     parser: Parser = .{},
     /// `midi.sourceId` of the display name.
     id: u16 = 0,
+    /// Settings ▸ MIDI: this port feeds tracks (off = its messages are dropped).
+    on: std.atomic.Value(bool) = .init(true),
 };
 
 pub const Input = struct {
@@ -133,6 +135,14 @@ pub const Input = struct {
         }
     }
 
+    /// Settings ▸ MIDI: let source `i` feed tracks or not (any thread).
+    pub fn setEnabled(in: *Input, i: usize, on: bool) void {
+        if (i < in.n) in.sources[i].on.store(on, .release);
+    }
+    pub fn enabled(in: *const Input, i: usize) bool {
+        return i < in.n and in.sources[i].on.load(.acquire);
+    }
+
     /// Display name of connected source `i` into `buf`.
     pub fn sourceName(in: *const Input, i: usize, buf: []u8) []const u8 {
         if (i >= in.n) return "";
@@ -167,6 +177,7 @@ pub const Input = struct {
     /// CoreMIDI's thread.
     fn readProc(list: *const MIDIPacketList, _: ?*anyopaque, src_ref: ?*anyopaque) callconv(.c) void {
         const src: *Source = @ptrCast(@alignCast(src_ref orelse return));
+        if (!src.on.load(.acquire)) return;
         var pkt: *const MIDIPacket = &list.first;
         var k: u32 = 0;
         while (k < list.num) : (k += 1) {

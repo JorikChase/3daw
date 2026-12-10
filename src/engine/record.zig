@@ -9,20 +9,26 @@ const Io = std.Io;
 pub const chunk_frames = 256;
 pub const max_rec_tracks = 16;
 
+extern "c" fn pthread_set_qos_class_self_np(qos: c_uint, rel: c_int) c_int;
+
 pub const Chunk = struct {
     kind: enum(u8) { begin, data, end },
     take: u32,
     track: core.Id,
     /// begin: timeline sample where the take starts; data: timeline sample of data[0].
     pos: i64,
-    /// begin only.
+    /// begin only: where the take lands (latency-compensated) and how many leading frames to
+    /// drop (compensation reaching before the song start).
     start_tick: core.Tick = 0,
+    skip: u32 = 0,
     sample_rate: f64 = 0,
     n: u16 = 0,
     data: [chunk_frames]f32 = undefined,
 };
 
-pub const Ring = core.rt.Spsc(Chunk, 2048); // ≈ 2 MiB, ~10 s of one mono track at 48 kHz
+/// ≈ 8.7 MiB: ~44 s of one mono track at 48 kHz, ~11 s of four. A loaded machine (a screenshot,
+/// other apps) once held the disk thread off for ~2.7 s, more than the old 2048 chunks of 4 tracks.
+pub const Ring = core.rt.Spsc(Chunk, 8192);
 
 /// A finished recording. `samples` are the take (mono, at `sample_rate`), owned until `commit`.
 pub const Take = struct {
@@ -66,6 +72,9 @@ const Writer = struct {
     start_tick: core.Tick,
     sample_rate: f64,
     frames: u64 = 0,
+    /// Frames received (gap detection) and leading frames still to drop.
+    raw: u64 = 0,
+    skip: u32 = 0,
     samples: std.ArrayList(f32) = .empty,
 };
 
@@ -111,6 +120,8 @@ pub const Recorder = struct {
     }
 
     pub fn threadMain(r: *Recorder) void {
+        // macOS: user-interactive QoS, so a busy main thread / GPU never starves the writer
+        if (comptime @import("builtin").os.tag == .macos) _ = pthread_set_qos_class_self_np(0x21, 0);
         while (true) {
             const had = r.drain();
             if (!r.running.load(.acquire) and !had) break;
@@ -166,22 +177,22 @@ pub const Recorder = struct {
                 try file.writePositionalAll(r.io, &h, 0);
                 var rel_buf: [64]u8 = undefined;
                 const rel = try std.fmt.bufPrint(&rel_buf, "{s}/{s}", .{ r.media_rel, name });
-                slot.* = .{ .track = c.track, .take = c.take, .file = file, .path = core.Name.from(rel), .start_pos = c.pos, .start_tick = c.start_tick, .sample_rate = c.sample_rate };
+                slot.* = .{ .track = c.track, .take = c.take, .file = file, .path = core.Name.from(rel), .start_pos = c.pos, .start_tick = c.start_tick, .sample_rate = c.sample_rate, .skip = c.skip };
             },
             .data => {
                 const w = r.find(c.take, c.track) orelse return error.NoTake;
                 // Fill a gap (dropped chunks when the ring was full) with silence to keep sync.
-                const expect = w.start_pos + @as(i64, @intCast(w.frames));
+                const expect = w.start_pos + @as(i64, @intCast(w.raw));
                 if (c.pos > expect) {
                     var z: [chunk_frames]f32 = @splat(0);
                     var gap: u64 = @intCast(c.pos - expect);
                     while (gap > 0) {
                         const k: usize = @intCast(@min(gap, chunk_frames));
-                        try r.append(w, z[0..k]);
+                        try r.feed(w, z[0..k]);
                         gap -= k;
                     }
                 }
-                try r.append(w, c.data[0..c.n]);
+                try r.feed(w, c.data[0..c.n]);
             },
             .end => {
                 const w = r.find(c.take, c.track) orelse return error.NoTake;
@@ -209,6 +220,14 @@ pub const Recorder = struct {
                 };
             },
         }
+    }
+
+    /// Received frames: drop the leading `skip`, write the rest.
+    fn feed(r: *Recorder, w: *Writer, x: []const f32) !void {
+        w.raw += x.len;
+        const d = @min(w.skip, x.len);
+        w.skip -= @intCast(d);
+        if (d < x.len) try r.append(w, x[d..]);
     }
 
     fn append(r: *Recorder, w: *Writer, x: []const f32) !void {

@@ -1,0 +1,327 @@
+{
+ "part": "live-selection",
+ "date": "2026-12-10",
+ "passed": 29,
+ "total": 29,
+ "checks": [
+  {
+   "step": "marker",
+   "id": "insert.marker",
+   "pass": true,
+   "detail": "start 3 end 3 beats"
+  },
+  {
+   "step": "marker",
+   "id": "insert.one_track",
+   "pass": true,
+   "detail": "tracks [2]"
+  },
+  {
+   "step": "split",
+   "id": "split.cmd_e",
+   "pass": true,
+   "detail": "Drums pieces at [0.0, 3.0] beats; Bass 1 clip"
+  },
+  {
+   "step": "split",
+   "id": "split.menu",
+   "pass": true,
+   "detail": "menu ['Loop', 'Rename  F2', 'Colour', 'Duplicate  ⌘D', 'Split here  ⌘E', 'Reverse  R', 'Warp', 'Delete  ⌫']; Drums pieces at [0.0, 3.0] beats"
+  },
+  {
+   "step": "play",
+   "id": "space.from_marker",
+   "pass": true,
+   "detail": "playhead 5.011 beats after Space (marker at 5)"
+  },
+  {
+   "step": "play",
+   "id": "alt_space.continue",
+   "pass": true,
+   "detail": "⌥Space continues at 5.021 beats"
+  },
+  {
+   "step": "range",
+   "id": "range.drag_two_tracks",
+   "pass": true,
+   "detail": "2..4 beats on [2, 3]"
+  },
+  {
+   "step": "range",
+   "id": "range.shift_right_grid",
+   "pass": true,
+   "detail": "end 5 beats (grid 1/4 = 1 beat)"
+  },
+  {
+   "step": "range",
+   "id": "range.shift_down_adds_track",
+   "pass": true,
+   "detail": "tracks [2, 3, 6]"
+  },
+  {
+   "step": "range",
+   "id": "range.shift_up_drops",
+   "pass": true,
+   "detail": "2..4 on [2, 3]"
+  },
+  {
+   "step": "duplicate",
+   "id": "dup.cmd_d_both_tracks",
+   "pass": true,
+   "detail": "clip runs [3, 3] (were [1, 1]); selection moved to 4..6"
+  },
+  {
+   "step": "duplicate",
+   "id": "dup.copy_paste_both_tracks",
+   "pass": true,
+   "detail": "clip runs [3, 3]; undo restored True"
+  },
+  {
+   "step": "duplicate",
+   "id": "dup.same_result",
+   "pass": true,
+   "detail": "⌘C/⌘V and ⌘D leave the same clips"
+  },
+  {
+   "step": "gain",
+   "id": "gain.clip_bar_minus",
+   "pass": true,
+   "detail": "clip gain -6 dB after 6 × Gain −"
+  },
+  {
+   "step": "gain",
+   "id": "gain.shown_on_clip",
+   "pass": true,
+   "detail": "clip node gain_db -6.0 (the title bar draws it, see the shot)"
+  },
+  {
+   "step": "gain",
+   "id": "gain.waveform_scales",
+   "pass": true,
+   "detail": "waveform ink per column: 0 dB 95.0, track −6 95.0, clip −6 48.3 px"
+  },
+  {
+   "step": "gain",
+   "id": "gain.render_equals_fader",
+   "pass": true,
+   "detail": "render clip −6 vs fader −6: max |diff| -144.5 dBFS"
+  },
+  {
+   "step": "fades",
+   "id": "fades.waveform_follows",
+   "pass": true,
+   "detail": "Bass waveform ink over its first 1.5 beats: 94.9 -> 10.0 px/column with a 3-beat linear fade-in"
+  },
+  {
+   "step": "loop",
+   "id": "loop.A_four_copies",
+   "pass": true,
+   "detail": "starts [0.0, 8.0, 16.0, 24.0]"
+  },
+  {
+   "step": "loop",
+   "id": "loop.menu_turns_on",
+   "pass": true,
+   "detail": "loop {'on': True, 'start': 0, 'end': 192000}"
+  },
+  {
+   "step": "loop",
+   "id": "loop.edge_drag_repeats",
+   "pass": true,
+   "detail": "length 32 beats, loop {'on': True, 'start': 0, 'end': 192000}"
+  },
+  {
+   "step": "loop",
+   "id": "loop.render_equals_duplicates",
+   "pass": true,
+   "detail": "32 beats: A 768000 vs B 768000 frames, max |A−B| -inf dBFS"
+  },
+  {
+   "step": "focus",
+   "id": "focus.arrangement_gets_cmd_d",
+   "pass": true,
+   "detail": "piano roll open True; Drums clips 1 -> 2; Keys notes 4 -> 4"
+  },
+  {
+   "step": "focus",
+   "id": "focus.browser_keeps_selection",
+   "pass": true,
+   "detail": "browser focused True, arrangement selection kept True"
+  },
+  {
+   "step": "focus",
+   "id": "focus.cmd_d_follows_focus",
+   "pass": true,
+   "detail": "⌘D with the browser focused: Drums clips 1 -> 1"
+  },
+  {
+   "step": "menus",
+   "id": "menu.clip_body",
+   "pass": true,
+   "detail": "panel clip: ['Loop', 'Rename  F2', 'Colour', 'Duplicate  ⌘D', 'Split here  ⌘E', 'Reverse  R', 'Warp', 'Delete  ⌫']"
+  },
+  {
+   "step": "menus",
+   "id": "menu.empty_lane",
+   "pass": true,
+   "detail": "panel selection: ['Time', 'Cut  ⌘X', 'Copy  ⌘C', 'Paste  ⌘V', 'Duplicate  ⌘D', 'Delete  ⌫', 'Split  ⌘E', 'Select all  ⌘A', 'Customize']"
+  },
+  {
+   "step": "menus",
+   "id": "menu.track_header",
+   "pass": true,
+   "detail": "['Add audio track', 'Add MIDI track', 'Add return', 'Track colour', 'Customize']"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Split at a point",
+   "A": {
+    "label": "A: right-click at the spot ▸ Split",
+    "steps": [
+     "right-click at beat 3",
+     "click Split"
+    ],
+    "seconds": 1.235,
+    "correct": true
+   },
+   "B": {
+    "label": "B: click in the clip, ⌘E",
+    "steps": [
+     "click at beat 3",
+     "⌘E"
+    ],
+    "seconds": 0.044,
+    "correct": true
+   },
+   "verdict": "B. The same cut, one key instead of a menu: click puts the marker where the cut goes and ⌘E cuts only that track (Live's exact gesture).",
+   "metrics": {
+    "same result": true
+   }
+  },
+  {
+   "name": "Duplicate a 2-track range",
+   "A": {
+    "label": "A: ⌘C, click at the range end, ⌘V",
+    "steps": [
+     "⌘C",
+     "click at beat 4 (top track)",
+     "⌘V"
+    ],
+    "seconds": 0.06,
+    "correct": true
+   },
+   "B": {
+    "label": "B: ⌘D on the selection",
+    "steps": [
+     "⌘D"
+    ],
+    "seconds": 0.017,
+    "correct": true
+   },
+   "verdict": "B. ⌘D is one key, needs no aim at the paste point and leaves the copy selected, so ⌘D again repeats the phrase (Live's behaviour). Both give the same clips.",
+   "metrics": {
+    "same clips": true,
+    "selection after B": "4..6 beats (on the copy)"
+   }
+  },
+  {
+   "name": "Turn one clip down 6 dB",
+   "A": {
+    "label": "A: Bass track fader to −6 dB",
+    "steps": [
+     "drag the Bass fader to −6 dB"
+    ],
+    "seconds": 0.005,
+    "correct": true
+   },
+   "B": {
+    "label": "B: clip title bar, clip bar Gain − ×6",
+    "steps": [
+     "click the Bass clip's title bar",
+     "Gain −",
+     "Gain −",
+     "Gain −",
+     "Gain −",
+     "Gain −",
+     "Gain −"
+    ],
+    "seconds": 0.22,
+    "correct": true
+   },
+   "verdict": "B for correctness, A for speed. The render is identical, but the fader turns down everything on the track and the waveform does not show it; clip gain is per clip and the waveform shrinks to match. The clip bar moves 1 dB per click (7 steps for −6 dB) where Live drags a gain slider: a gain drag or typed value would make B as fast as A.",
+   "metrics": {
+    "waveform ink (px/column)": "0 dB 95.0, A 95.0, B 48.3",
+    "render A vs B": "-144.5 dBFS"
+   }
+  },
+  {
+   "name": "Repeat a clip 4×",
+   "A": {
+    "label": "A: select the clip, ⌘D ×3",
+    "steps": [
+     "click the clip title",
+     "⌘D",
+     "⌘D",
+     "⌘D"
+    ],
+    "seconds": 0.081,
+    "correct": true
+   },
+   "B": {
+    "label": "B: Loop on (clip menu), drag the right edge",
+    "steps": [
+     "right-click ▸ Loop",
+     "drag the right edge to beat 32"
+    ],
+    "seconds": 0.842,
+    "correct": true
+   },
+   "verdict": "B. One drag gives any number of passes and stays one clip (one edit changes every pass); ⌘D gives separate copies that drift apart when one is edited. The audio is the same.",
+   "metrics": {
+    "render A vs B": "-inf dBFS",
+    "clips after": "A 4, B 1"
+   }
+  }
+ ],
+ "findings": [
+  "Fixed here (small): ⌘D on a clicked clip duplicated it but left the selection on the original, so ⌘D again rewrote the same copy instead of continuing the row (Live selects the copy). The view now selects the copies once they exist (`arrsel.followCopies`, unit test in live_workflow_test). Before the fix the A path of \"Repeat a clip 4×\" made 1 copy instead of 3.",
+  "⌘D on a time selection splits the clips at the range edges (as Live does) while ⌘C/⌘V pastes whole pieces; the audio is the same, so the comparison merges contiguous pieces of the same media.",
+  "Clip gain has only ±1 dB buttons in the clip bar (7 clicks for −6 dB, 1 for the fader): add a drag or typed value as in Live's clip Gain slider."
+ ],
+ "shots": [
+  "01-song.png",
+  "02-insert-marker.png",
+  "03-split-cmd-e.png",
+  "04-split-menu.png",
+  "05-range-two-tracks.png",
+  "06-dup-A-copy-paste.png",
+  "07-dup-B-cmd-d.png",
+  "08-clip-gain-minus6.png",
+  "09-fades.png",
+  "10-loop-A-duplicates.png",
+  "11-loop-B-extended.png",
+  "12-focus-arrangement-with-piano-open.png",
+  "13-focus-browser.png",
+  "14-menu-clip.png",
+  "15-menu-lane.png",
+  "16-menu-header.png"
+ ],
+ "data": {
+  "menus": [
+   "Add audio track",
+   "Add MIDI track",
+   "Add return",
+   "Track colour",
+   "Customize"
+  ],
+  "wall_seconds": 46.9,
+  "app_log_tail": "info: 3DAW aa82870-20261210 starting; macOS 26.6.2; pid 92087\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-92087/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered gainA.wav\ninfo: job render_offline started\ninfo: Rendered gainB.wav\ninfo: job render_offline started\ninfo: Rendered loopA.wav\ninfo: job render_offline started\ninfo: Rendered loopB.wav\ndebug: ui request arrange rejected: BadValue\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

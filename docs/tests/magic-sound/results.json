@@ -1,0 +1,394 @@
+{
+ "passed": 24,
+ "total": 24,
+ "checks": [
+  {
+   "step": "build",
+   "check": "waterway (2,1)->(15,1) routed",
+   "ok": true,
+   "detail": "channels 33 -> 47"
+  },
+  {
+   "step": "build",
+   "check": "source track + looping pattern clip created",
+   "ok": true,
+   "detail": "source_track 2, emissions 20 (5 hits x 4 laps)"
+  },
+  {
+   "step": "build",
+   "check": "output track created, arrivals synced",
+   "ok": true,
+   "detail": "output_track 3, arrivals 20"
+  },
+  {
+   "step": "build",
+   "check": "travel time = path / speed (13.5 tiles at 1.8 tiles/beat)",
+   "ok": true,
+   "detail": "travel 7.224 beats"
+  },
+  {
+   "step": "build",
+   "check": "pitch vial +7 transposes the arrivals (48 -> 55)",
+   "ok": true,
+   "detail": "keys [55]"
+  },
+  {
+   "step": "build",
+   "check": "filter vial = a real EQ high-cut on the output track",
+   "ok": true,
+   "detail": "device 52, passed True"
+  },
+  {
+   "step": "build",
+   "check": "output is a normal track (mixer) with the stub patch + vial EQ",
+   "ok": true,
+   "detail": "devices ['specimen', 'eq']"
+  },
+  {
+   "step": "play",
+   "check": "balls on the map while playing",
+   "ok": true,
+   "detail": "balls per 1/2 beat [1, 2, 2, 3, 4, 5, 5, 6, 6, 7, 7, 8, 9, 10, 9, 10, 9, 10, 9, 9, 9, 10, 9, 10]"
+  },
+  {
+   "step": "play",
+   "check": "silent until the first ball arrives, then the output's instrument plays",
+   "ok": true,
+   "detail": "level per 1/2 beat [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0406, 0.0006, 0.0581, 0.0006, 0.0538, 0.0414, 0.058, 0.0005, 0.0565, 0.0007]; first sound at beat 7.5"
+  },
+  {
+   "step": "stop",
+   "check": "stop returns to where play began (beat 0)",
+   "ok": true,
+   "detail": "stopped at 12.00 beats -> 0.00"
+  },
+  {
+   "step": "stop",
+   "check": "...and every ball with it: only the beat-0 ball, on the source tile",
+   "ok": true,
+   "detail": "[(2.5, 1.5, 2)]"
+  },
+  {
+   "step": "locate",
+   "check": "locate puts every ball at its exact position (twice, via elsewhere)",
+   "ok": true,
+   "detail": "9 balls at beat 9.25"
+  },
+  {
+   "step": "loop",
+   "check": "loop wraps: balls follow the playhead back",
+   "ok": true,
+   "detail": "playhead 0.000 beats"
+  },
+  {
+   "step": "timeline",
+   "check": "the emitter wrote a normal MIDI clip (shows in the arrangement)",
+   "ok": true,
+   "detail": "clips ['3MAGIC pattern']"
+  },
+  {
+   "step": "timeline",
+   "check": "removing a pattern note on the timeline: grid loses one ball per lap, arrivals rewritten",
+   "ok": true,
+   "detail": "emissions 20 -> 16"
+  },
+  {
+   "step": "timeline",
+   "check": "moving a note to C4 on the timeline: its ball (and arrival, +7 = 67) follows",
+   "ok": true,
+   "detail": "[[5802825, 67], [6508425, 55], [6861225, 55]]"
+  },
+  {
+   "step": "render",
+   "check": "4-bar render is non-silent",
+   "ok": true,
+   "detail": "peak 0.162"
+  },
+  {
+   "step": "render",
+   "check": "two renders are bit-identical",
+   "ok": true,
+   "detail": "3072000 bytes"
+  },
+  {
+   "step": "A/B free vs locked",
+   "check": "A (free-running): locating to the same song time twice gives different balls",
+   "ok": true,
+   "detail": "[(3.5349, 1.5, 2)] vs [(7.7649, 1.5, 2), (6.0552, 1.5, 2)]"
+  },
+  {
+   "step": "A/B free vs locked",
+   "check": "B (time-locked): locating to the same song time twice gives identical balls",
+   "ok": true,
+   "detail": "4 balls"
+  },
+  {
+   "step": "A/B snap",
+   "check": "travel off: first note sounds at its arrival tick (8.224 beats)",
+   "ok": true,
+   "detail": "onset 8.224666666666666"
+  },
+  {
+   "step": "A/B snap",
+   "check": "travel beat: first note sounds at its arrival tick (9.000 beats)",
+   "ok": true,
+   "detail": "onset 9.00025"
+  },
+  {
+   "step": "A/B snap",
+   "check": "beat snap lands arrivals on the beat grid, unsnapped does not",
+   "ok": true,
+   "detail": "off 7.224, beat 8.000"
+  },
+  {
+   "step": "click",
+   "check": "click drops one ball at the playhead (a note in the 3MAGIC live clip)",
+   "ok": true,
+   "detail": "emissions 16 -> 17"
+  }
+ ],
+ "shots": [
+  "01-chain-built.png",
+  "02-vials.png",
+  "03-playing.png",
+  "04-stopped-at-start.png",
+  "05-located-9.25.png",
+  "06-loop.png",
+  "07-timeline-clips.png",
+  "08-grid-after-edit.png",
+  "09-ab-locked.png",
+  "10-snap-beat.png",
+  "11-click.png"
+ ],
+ "data": {
+  "first_arrivals": [
+   [
+    5097225,
+    55
+   ],
+   [
+    5802825,
+    55
+   ],
+   [
+    6508425,
+    55
+   ],
+   [
+    6861225,
+    55
+   ],
+   [
+    7214025,
+    55
+   ],
+   [
+    7919625,
+    55
+   ],
+   [
+    8625225,
+    55
+   ],
+   [
+    9330825,
+    55
+   ]
+  ],
+  "play_status": {
+   "playhead": 8467200,
+   "playing": true,
+   "recording": false,
+   "loop": {
+    "on": false,
+    "start": 0,
+    "end": 0
+   },
+   "metronome": false,
+   "meters": [
+    {
+     "track": 2,
+     "peak_db": [
+      -150,
+      -150
+     ]
+    },
+    {
+     "track": 3,
+     "peak_db": [
+      -150,
+      -150
+     ]
+    },
+    {
+     "track": 1,
+     "peak_db": [
+      -150,
+      -150
+     ]
+    }
+   ],
+   "job": null,
+   "message": null,
+   "build_id": "d1b63fe-20261210",
+   "auto_record": false,
+   "session": [],
+   "back_to_arrangement": false,
+   "session_capture": false,
+   "slot_recording": null,
+   "audio": {
+    "output": "",
+    "input": "",
+    "sample_rate": 48000,
+    "buffer": 128,
+    "in_latency_ms": 0,
+    "out_latency_ms": 0,
+    "overall_ms": 0,
+    "input_peak_db": [],
+    "microphone": "denied",
+    "problem": "",
+    "xruns": 0,
+    "rec_dropped_frames": 0
+   }
+  },
+  "loop_playhead_beats": 0.0,
+  "first_pipeline": {
+   "peak": 0.162174791097641,
+   "onset_sample": 197392,
+   "seconds": 8.0
+  },
+  "ab_free_vs_locked": {
+   "free": {
+    "locate_same_twice": false,
+    "balls_1": [
+     [
+      3.5349,
+      1.5,
+      2
+     ]
+    ],
+    "balls_2": [
+     [
+      7.7649,
+      1.5,
+      2
+     ],
+     [
+      6.0552,
+      1.5,
+      2
+     ],
+     [
+      4.4352,
+      1.5,
+      2
+     ],
+     [
+      2.8152,
+      1.5,
+      2
+     ]
+    ],
+    "render_bit_identical": null
+   },
+   "locked": {
+    "locate_same_twice": true,
+    "balls_1": [
+     [
+      7.9,
+      1.5,
+      2
+     ],
+     [
+      6.1,
+      1.5,
+      2
+     ],
+     [
+      5.2,
+      1.5,
+      2
+     ],
+     [
+      4.3,
+      1.5,
+      2
+     ]
+    ],
+    "balls_2": [
+     [
+      7.9,
+      1.5,
+      2
+     ],
+     [
+      6.1,
+      1.5,
+      2
+     ],
+     [
+      5.2,
+      1.5,
+      2
+     ],
+     [
+      4.3,
+      1.5,
+      2
+     ]
+    ],
+    "render_bit_identical": true
+   }
+  },
+  "ab_snap": {
+   "off": {
+    "travel_beats": 7.223958333333333,
+    "onset_sample": 197392,
+    "onset_beats": 8.224666666666666,
+    "peak": 0.162174791097641,
+    "first_arrivals": [
+     [
+      5802825,
+      67
+     ],
+     [
+      6508425,
+      55
+     ],
+     [
+      6861225,
+      55
+     ],
+     [
+      7214025,
+      55
+     ]
+    ]
+   },
+   "beat": {
+    "travel_beats": 8,
+    "onset_sample": 216006,
+    "onset_beats": 9.00025,
+    "peak": 0.16451361775398254,
+    "first_arrivals": [
+     [
+      6350400,
+      67
+     ],
+     [
+      7056000,
+      55
+     ],
+     [
+      7408800,
+      55
+     ],
+     [
+      7761600,
+      55
+     ]
+    ]
+   }
+  }
+ }
+}

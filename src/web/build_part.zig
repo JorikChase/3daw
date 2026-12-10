@@ -44,6 +44,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     engine.addOptions("engine_test", eopts);
     const ui = M.mod(b, "src/ui/web.zig", target, optimize);
     ui.addImport("core", core);
+    @import("../ui/build_part.zig").addSrcmap(b, ui);
     ui.addIncludePath(b.path("src/ui/vendor"));
     ui.addCSourceFile(.{ .file = b.path("src/web/stb_web.c"), .flags = &.{ "-O2", "-ffreestanding" } });
     // the app core shared with the desktop (src/appcore): request switch, status, automation

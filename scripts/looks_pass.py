@@ -220,6 +220,40 @@ def demo(m):
     c = m.call("midi_clip_add", track=mt, start=0, length=8 * Q)["created"]
     for i in range(16):
         m.call("note_add", clip=c, key=60 + (i * 5) % 12, tick=i * Q // 2, length=Q // 2, velocity=0.7)
+    # polish-3: instruments (D? docs/instruments.md) with notes and per-note expression, the Tune
+    # graph's analysis on the Vox clip, two Session scenes with a clip per track
+    inst = {}
+    for kind, name in (("sampler", "Sampler"), ("drums", "Drum Rack"), ("specimen", "Specimen")):
+        try:
+            tr = m.call("track_add", name=name, color=0xff9f43)["created"]
+            m.call("track_set_kind", track=tr, kind="midi")
+            m.call("instrument_set", track=tr, kind=kind)
+            c = m.call("midi_clip_add", track=tr, start=0, length=8 * Q)["created"]
+            for i in range(12):
+                n = m.call("note_add", clip=c, key=48 + (i * 5) % 24, tick=i * Q // 2, length=Q // 2, velocity=0.4 + (i % 4) * 0.15)
+                if i == 3 and isinstance(n, dict) and n.get("created"):
+                    try:
+                        m.call("note_set_expression", note=n["created"], bend=2.0, pressure=0.7)
+                    except RuntimeError:
+                        pass
+            inst[kind] = tr
+        except RuntimeError as e:
+            print(f"[looks] demo: {kind}: {e}", file=sys.stderr)
+    try:
+        p = m.call("project_get")
+        vox = [t for t in p["tracks"] if t["id"] == ids[2]][0]
+        tune = [d for d in vox.get("devices", []) if d.get("kind") == "tune"]
+        if tune and vox.get("clips"):
+            m.call("tune_analyse", device=tune[0]["id"], clip=vox["clips"][0]["id"])
+        for k in range(2):
+            sc = m.call("scene_add", name=f"Scene {k + 1}")["created"]
+            for tr in [ids[0], ids[1]] + list(inst.values()):
+                kw = dict(track=tr, scene=sc, length=4 * Q)
+                if tr in (ids[0], ids[1]):
+                    kw["media"] = med
+                m.call("session_clip_add", **kw)
+    except (RuntimeError, IndexError, KeyError) as e:
+        print(f"[looks] demo: tune/session: {e}", file=sys.stderr)
     m.call("ui_click", id=f"arrangement.track.{ids[2]}.header")
 
 
@@ -244,6 +278,38 @@ def scene(m, sc, t):
         sel = [n for n in t["nodes"] if n.get("role") == "track" and n["states"].get("selected")]
         m.call("ui_click", id=h[0]["id"])
         return sel[0]["id"] + ".header" if sel else None  # put the selection back afterwards
+    sel = [n for n in t["nodes"] if n.get("role") == "track" and n["states"].get("selected")]
+    back = sel[0]["id"] + ".header" if sel else None
+    by_name = lambda nm: [n for n in t["nodes"] if n.get("role") == "track_header" and n.get("name") == nm]
+    if sc in ("sampler", "drumrack", "specimen", "tune"):
+        h = by_name({"sampler": "Sampler", "drumrack": "Drum Rack", "specimen": "Specimen", "tune": "Vox with a rather long track name"}[sc])
+        if not h:
+            raise RuntimeError("no track for " + sc)
+        m.call("ui_click", id=h[0]["id"])
+        if sc == "tune":  # its tab: the rack shows Tune (and the tool area its graph)
+            t2 = m.call("ui_get_tree")
+            tab = [n for n in t2["nodes"] if n["id"].startswith("device_panel.tab.") and n.get("name") == "Tune"]
+            if tab:
+                m.call("ui_click", id=tab[0]["id"])
+        return back
+    if sc == "session":  # the main editor area shows the Session view (D75)
+        arr = [n for n in t["nodes"] if n.get("role") == "area" and (n.get("value") or {}).get("editor") == "arrangement"]
+        if not arr:
+            raise RuntimeError("no arrangement area")
+        aid = arr[0]["id"].removeprefix("area.")
+        m.call("area_set", area=aid, editor="session")
+        return ("area", aid, "arrangement")
+    if sc == "chat":  # a local co-editing session (presence + chat panel)
+        try:
+            st = m.call("session_status")
+            if st.get("role", "none") == "none":
+                m.call("session_share")
+                time.sleep(1.0)
+            m.call("session_chat_send", text="polish pass: is the chat panel legible in this look?")
+        except RuntimeError as e:
+            raise RuntimeError("chat: " + str(e))
+        m.call("ui_click", id="transport.chat")
+        return ("click", "transport.chat")
     raise RuntimeError("unknown scene " + sc)
 
 
@@ -256,7 +322,8 @@ def main():
     ap.add_argument("--layouts", help="comma list (default: every preset)")
     ap.add_argument("--project-als")
     ap.add_argument("--no-sheets", action="store_true")
-    ap.add_argument("--scenes", default="", help="comma list of extra scenes per combination: cmdk, ctx_list, ctx_radial, analysis")
+    ap.add_argument("--shot-looks", default="", help="comma list: only these looks keep scene screenshots (tree checks run for all)")
+    ap.add_argument("--scenes", default="", help="comma list of extra scenes per combination: cmdk, ctx_list, ctx_radial, analysis, tune, sampler, drumrack, specimen, session, chat")
     a = ap.parse_args()
     m = Mcp(a.port)
     os.makedirs(a.out, exist_ok=True)
@@ -303,14 +370,20 @@ def main():
                     continue
                 time.sleep(0.2)
                 ts = m.call("ui_get_tree")
-                sp = os.path.join(a.out, lay, f"{look}-{sc}.png")
-                open(sp, "wb").write(m.png())
-                subprocess.run(["/usr/bin/sips", "-Z", "1440", sp], capture_output=True)
+                if not a.shot_looks or look in a.shot_looks.split(","):
+                    sp = os.path.join(a.out, lay, f"{look}-{sc}.png")
+                    open(sp, "wb").write(m.png())
+                    subprocess.run(["/usr/bin/sips", "-Z", "1440", sp], capture_output=True)
                 cs = checks(ts)
                 report["combos"].append({"layout": lay, "look": look, "scene": sc, "warnings": [], "error": "", **cs})
                 for _ in range(2):
                     m.call("ui_key", key="escape")
-                if restore:
+                if isinstance(restore, tuple) and restore[0] == "area":
+                    m.call("area_set", area=restore[1], editor=restore[2])
+                elif isinstance(restore, tuple) and restore[0] == "click":
+                    if any(n["id"] == "dialog.chat" and n["states"].get("visible") for n in m.call("ui_get_tree")["nodes"]):
+                        m.call("ui_click", id=restore[1])
+                elif restore:
                     m.call("ui_click", id=restore)
                 time.sleep(0.1)
         if tiles:

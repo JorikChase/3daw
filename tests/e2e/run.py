@@ -45,6 +45,7 @@ def main():
     ap.add_argument("--update-goldens", action="store_true", help="rewrite tests/e2e/goldens from this run")
     ap.add_argument("--no-audio", action="store_true", help="start the app with --no-audio: playback cases are skipped (the transport does not run without an audio device)")
     ap.add_argument("--size", default="1440x900")
+    ap.add_argument("--keep", action="store_true", help="keep the temp run folder (HOME, prefs, projects, media); default: deleted at the end")
     ap.add_argument("--cap-scale", type=float, default=1.0, help="multiply every time cap (slow machines, Debug builds)")
     a = ap.parse_args()
 
@@ -84,6 +85,9 @@ def main():
             run_case(ctx, c)
     finally:
         app.kill()
+        if not a.keep:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)  # ~20 MB per run otherwise left in TMPDIR
         meta["launches"] = app.launches
         meta["seconds"] = round(time.monotonic() - t_all, 1)
         rep = run.write_report(meta)

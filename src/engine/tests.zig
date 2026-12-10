@@ -451,9 +451,14 @@ test "meters: per-track and master peaks reach snapshot" {
     try testing.expect(s.tracks[0].peak[0] > s.tracks[0].peak[1]); // panned left
     try testing.expect(s.tracks[1].peak[1] > s.tracks[1].peak[0]); // panned right
     try testing.expect(s.master_peak[0] > 0.05);
-    const s2 = e.snapshot(); // nothing processed since: peaks reset, list kept
+    const s2 = e.snapshot(); // a second reader inside the hold window sees the same peaks
     try testing.expectEqual(@as(usize, 2), s2.n_tracks);
-    try testing.expectEqual(@as(f32, 0), s2.master_peak[0]);
+    try testing.expectEqual(s.master_peak, s2.master_peak);
+    try testing.expectEqual(s.tracks[0].peak, s2.tracks[0].peak);
+    e.dropPeakHold(); // the hold runs out
+    const s3 = e.snapshot(); // nothing processed since: peaks reset, list kept
+    try testing.expectEqual(@as(usize, 2), s3.n_tracks);
+    try testing.expectEqual(@as(f32, 0), s3.master_peak[0]);
 }
 
 /// One mono media (`x`, 48 kHz) on one track (no devices), 120 BPM.
@@ -1641,7 +1646,7 @@ test "warped .als render (opt-in: TDAW_ALS_RENDER=<set.als>, TDAW_ALS_OUT=<dir>)
     _ = try io.project_file.loadMedia(gpa, io_, std.Io.Dir.cwd(), proj, &r.project, &store);
     var dir = try std.Io.Dir.cwd().openDir(io_, out_dir, .{});
     defer dir.close(io_);
-    var modes = [_]usize{0} ** 6;
+    var modes = [_]usize{0} ** @typeInfo(core.project.WarpMode).@"enum".fields.len;
     for (r.project.tracks.items) |t| for (t.clips.items) |c| if (c.warp.on) {
         modes[@intFromEnum(c.warp.mode)] += 1;
     };
@@ -2384,7 +2389,7 @@ test "rt tripwire: catches a malloc in a cycle; a heavy song through processCycl
     _ = try core.project.ensureMain(&p, gpa);
     // single thread, then 4 workers (par.zig: workers mark themselves realtime while they run nodes)
     for ([_]u32{ 0, 4 }) |nw| {
-        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = nw });
+        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = nw, .par_deadline_fallback = false });
         defer e.destroy();
         try e.publish(&p, &store);
         try e.transport(.play);
@@ -2516,7 +2521,9 @@ fn parSong(store: *io.MediaStore) !core.Project {
 }
 
 fn rtRender(p: *const core.Project, store: *const io.MediaStore, workers: u32, total: usize, script: []const engine.Timed) !struct { out: [2][]f32, st: engine.Status, latency: u32 } {
-    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = workers });
+    // fallback off: it reacts to wall-clock waits, so on a loaded machine it would decide how
+    // much of the render runs in parallel (output is identical either way)
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = workers, .par_deadline_fallback = false });
     defer e.destroy();
     try e.publish(p, store);
     try e.transport(.play);
@@ -2600,4 +2607,507 @@ test "parallel render: the schedule keeps every edge forward and buses wait for 
     try testing.expect(s.ndeps[s.n - 1] > 0);
     try testing.expectEqual(@as(usize, 1), s.master.len);
     std.debug.print("\n[sched] {d} nodes, {d} edges, depth {d}, {d} send slots\n", .{ s.n, s.succ.len, s.depth, s.n_send_slots });
+}
+
+test "metronome: the live engine clicks on the beats while playing, across a loop wrap; silent when stopped or off" {
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    try e.publish(&p, &store);
+    e.setMetronome(true, 1);
+    const n = 48_000 * 2;
+    const l = try gpa.alloc(f32, n);
+    defer gpa.free(l);
+    const r = try gpa.alloc(f32, n);
+    defer gpa.free(r);
+    const none: []const []const f32 = &.{};
+    // stopped: no click
+    e.processCycle(none, l[0..4800], r[0..4800]);
+    for (l[0..4800]) |x| try testing.expectEqual(@as(f32, 0), x);
+    // loop beats 0..3 (1.5 s at 120 BPM), play 2 s: clicks at 0, 0.5, 1.0, then the wrap at 1.5 s
+    try e.transport(.{ .set_loop = .{ .on = true, .start = 0, .end = q(3) } });
+    try e.transport(.play);
+    var pos: usize = 0;
+    while (pos < n) : (pos += 333) {
+        const k = @min(333, n - pos);
+        e.processCycle(none, l[pos..][0..k], r[pos..][0..k]);
+    }
+    const peak = struct {
+        fn f(x: []const f32) f32 {
+            var m: f32 = 0;
+            for (x) |v| m = @max(m, @abs(v));
+            return m;
+        }
+    }.f;
+    for ([_]usize{ 0, 24_000, 48_000, 72_000 }) |at| try testing.expect(peak(l[at..][0..480]) > 0.3);
+    try testing.expect(peak(l[2400..23_900]) < 1e-6);
+    try testing.expect(peak(l[74_400..95_900]) < 1e-6);
+    // off: silence again
+    e.setMetronome(false, 1);
+    e.processCycle(none, l[0..4800], r[0..4800]);
+    @memset(l[0..4800], 0);
+    e.processCycle(none, l[0..48_000], r[0..48_000]);
+    try testing.expect(peak(l[0..48_000]) < 1e-6);
+}
+
+// ---------------------------------------------------------------- Settings ▸ Audio (R25)
+
+fn recordFake(e: *engine.Engine, at: core.Tick, input: []const f32) ![]engine.Take {
+    try e.transport(.{ .locate = at });
+    try e.transport(.record);
+    var out_l: [256]f32 = undefined;
+    var out_r: [256]f32 = undefined;
+    var pos: usize = 0;
+    while (pos < input.len) {
+        const n = @min(256, input.len - pos);
+        e.processCycle(&.{input[pos..][0..n]}, out_l[0..n], out_r[0..n]);
+        pos += n;
+    }
+    try e.transport(.stop);
+    e.processCycle(&.{}, out_l[0..64], out_r[0..64]);
+    var takes: []engine.Take = &.{};
+    var waited: usize = 0;
+    while (takes.len == 0 and waited < 2000) : (waited += 5) {
+        gpa.free(takes);
+        takes = try e.drainRecorded(gpa);
+        if (takes.len == 0) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return takes;
+}
+
+test "audio setup: recorded takes move earlier by the latency compensation, clipped at the song start" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Mic") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t, .on = true } });
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.setProjectDir(tmp.dir, "Rec.3daw");
+    try e.publish(&p, &store);
+    try e.applySetup(.{ .driver_comp_ms = 10 }); // 480 samples (no device: no measured latency)
+    try testing.expectEqual(@as(i64, 480), e.snapshot().rec_comp);
+
+    const in = try signal(4000, 48_000, 300, 2000, 3);
+    defer gpa.free(in);
+    {
+        const takes = try recordFake(e, q(4), in);
+        defer {
+            for (takes) |*tk| tk.deinit(gpa);
+            gpa.free(takes);
+        }
+        try testing.expectEqual(@as(usize, 1), takes.len);
+        try testing.expectEqual(core.time.sampleToTick(96_000 - 480, 120, 48_000), takes[0].start);
+        try testing.expectEqual(@as(u64, 4000), takes[0].frames);
+        try testing.expect(@abs(takes[0].samples[0] - in[0]) < 1e-6);
+    }
+    {
+        // at the song start the first 480 frames (played before bar 1) are dropped
+        const takes = try recordFake(e, 0, in);
+        defer {
+            for (takes) |*tk| tk.deinit(gpa);
+            gpa.free(takes);
+        }
+        try testing.expectEqual(@as(usize, 1), takes.len);
+        try testing.expectEqual(@as(core.Tick, 0), takes[0].start);
+        try testing.expectEqual(@as(u64, 4000 - 480), takes[0].frames);
+        try testing.expect(@abs(takes[0].samples[0] - in[480]) < 1e-6);
+    }
+}
+
+test "audio setup: input meters see every channel; a disabled channel records silence" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Mic") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t, .on = true } });
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.setProjectDir(tmp.dir, "Rec.3daw");
+    try e.publish(&p, &store);
+
+    var a: [256]f32 = @splat(0.5);
+    var b: [256]f32 = @splat(-0.25);
+    var ol: [256]f32 = undefined;
+    var or_: [256]f32 = undefined;
+    e.processCycle(&.{ &a, &b }, &ol, &or_);
+    const s = e.snapshot();
+    try testing.expectEqual(@as(u8, 2), s.n_inputs);
+    try testing.expectEqual(@as(f32, 0.5), s.in_peaks[0]);
+    try testing.expectEqual(@as(f32, 0.25), s.in_peaks[1]);
+    try testing.expectEqual(@as(f32, 0.5), e.snapshot().in_peaks[0]); // a second reader sees it too
+    e.dropPeakHold();
+    try testing.expectEqual(@as(f32, 0), e.snapshot().in_peaks[0]); // reset once the hold runs out
+
+    try e.applySetup(.{ .in_mask = 0b10 }); // channel 1 off
+    const takes = try recordFake(e, 0, &a);
+    defer {
+        for (takes) |*tk| tk.deinit(gpa);
+        gpa.free(takes);
+    }
+    try testing.expectEqual(@as(usize, 1), takes.len);
+    for (takes[0].samples) |x| try testing.expectEqual(@as(f32, 0), x);
+}
+
+test "audio setup: the test tone is a sine at the set level and frequency on both sides" {
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    var ol: [480]f32 = undefined;
+    var or_: [480]f32 = undefined;
+    e.processCycle(&.{}, &ol, &or_);
+    for (ol) |x| try testing.expectEqual(@as(f32, 0), x);
+    try e.applySetup(.{ .test_tone = true, .tone_db = -12, .tone_hz = 1000 });
+    e.processCycle(&.{}, &ol, &or_);
+    var pk: f32 = 0;
+    for (ol, or_) |l, r| {
+        try testing.expectEqual(l, r);
+        pk = @max(pk, @abs(l));
+    }
+    try testing.expectApproxEqAbs(dsp.dbToLin(-12), pk, 1e-3);
+    // 1 kHz at 48 kHz: 48 samples a period, so sample 12 is the first peak
+    try testing.expectApproxEqAbs(dsp.dbToLin(-12), ol[12], 1e-4);
+    try e.applySetup(.{});
+    e.processCycle(&.{}, &ol, &or_);
+    for (ol) |x| try testing.expectEqual(@as(f32, 0), x);
+}
+
+test "count-in: record_at plays from the pre-roll and the take starts where recording was asked for (also from bar 1)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Mic") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t, .on = true } });
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.setProjectDir(tmp.dir, "Rec.3daw");
+    try e.publish(&p, &store);
+    const in = try signal(256 * 400, 48_000, 300, 2000, 5);
+    defer gpa.free(in);
+    for ([_]core.Tick{ q(8), 0 }) |target| {
+        try e.transport(.{ .locate = target - q(4) }); // one bar of 4/4
+        try e.transport(.{ .record_at = target });
+        var ol: [256]f32 = undefined;
+        var or_: [256]f32 = undefined;
+        var pos: usize = 0;
+        // the bar before: playing, not recording yet (the UI shows the count-in as recording)
+        while (pos < 96_000 - 256) : (pos += 256) e.processCycle(&.{in[pos..][0..256]}, &ol, &or_);
+        var s = e.snapshot();
+        try testing.expect(s.playing and s.recording);
+        while (pos < in.len) : (pos += 256) e.processCycle(&.{in[pos..][0..256]}, &ol, &or_);
+        try e.transport(.stop);
+        e.processCycle(&.{}, ol[0..64], or_[0..64]);
+        s = e.snapshot();
+        try testing.expect(!s.recording);
+        var takes: []engine.Take = &.{};
+        var waited: usize = 0;
+        while (takes.len == 0 and waited < 2000) : (waited += 5) {
+            gpa.free(takes);
+            takes = try e.drainRecorded(gpa);
+            if (takes.len == 0) try testing.io.sleep(.fromMilliseconds(5), .awake);
+        }
+        defer {
+            for (takes) |*tk| tk.deinit(gpa);
+            gpa.free(takes);
+        }
+        try testing.expectEqual(@as(usize, 1), takes.len);
+        // block-accurate: starts within one block before the target, never after
+        const err = target - takes[0].start;
+        try testing.expect(err >= 0 and err < core.time.sampleToTick(256, 120, 48_000));
+    }
+}
+
+test "loopback: a recorded metronome lands on the metronome to the sample (round trip = compensation)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Loop") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t, .on = true } });
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.setProjectDir(tmp.dir, "Rec.3daw");
+    try e.publish(&p, &store);
+    e.setMetronome(true, 0.5);
+    // the cable: output comes back as input D samples later; the driver reports exactly that
+    const D = 480; // 10 ms
+    try e.applySetup(.{ .driver_comp_ms = 10 });
+    var played: std.ArrayList(f32) = .empty; // output by timeline sample, from 96 000 on
+    defer played.deinit(gpa);
+    try e.transport(.{ .locate = q(4) });
+    try e.transport(.record);
+    const block = 128;
+    var ol: [block]f32 = undefined;
+    var or_: [block]f32 = undefined;
+    var in: [block]f32 = undefined;
+    var pos: usize = 0;
+    while (pos < 48_000 * 3) : (pos += block) {
+        for (&in, 0..) |*x, k| x.* = if (pos + k >= D) played.items[pos + k - D] else 0;
+        e.processCycle(&.{&in}, &ol, &or_);
+        try played.appendSlice(gpa, &ol);
+    }
+    try e.transport(.stop);
+    e.processCycle(&.{}, ol[0..64], or_[0..64]);
+    var takes: []engine.Take = &.{};
+    var waited: usize = 0;
+    while (takes.len == 0 and waited < 2000) : (waited += 5) {
+        gpa.free(takes);
+        takes = try e.drainRecorded(gpa);
+        if (takes.len == 0) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    defer {
+        for (takes) |*tk| tk.deinit(gpa);
+        gpa.free(takes);
+    }
+    try testing.expectEqual(@as(usize, 1), takes.len);
+    const tk = &takes[0];
+    // the take starts D samples before the record position…
+    try testing.expectEqual(core.time.sampleToTick(96_000 - D, 120, 48_000), tk.start);
+    // …so take sample i is what played at timeline sample (96 000 − D + i): silence before the
+    // record position, then the clicks exactly where they were played (24-bit rounding only)
+    var clicks: usize = 0;
+    for (tk.samples, 0..) |x, i| {
+        const want: f32 = if (i < D) 0 else played.items[i - D];
+        try testing.expect(@abs(x - want) <= 1.0 / 8388608.0);
+        if (i >= D and @abs(want) > 0.05 and (i == D or @abs(played.items[i - D - 1]) <= 0.05)) clicks += 1;
+    }
+    try testing.expect(clicks >= 4); // beats at 2 s, 2.5 s, … were recorded
+}
+
+// ---------------------------------------------------------------- Live workflow gaps (docs/live-gaps.md)
+
+test "punch: the take spans exactly the loop brace (punch-in + punch-out, compensated), playback goes on" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Mic") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t, .on = true } });
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.setProjectDir(tmp.dir, "Rec.3daw");
+    try e.publish(&p, &store);
+    try e.applySetup(.{ .driver_comp_ms = 10 }); // 480 samples of input compensation
+    // brace bar 2 .. bar 3 (loop switch off: the brace is still the punch range)
+    try e.transport(.{ .set_loop = .{ .on = false, .start = q(4), .end = q(8) } });
+    try e.transport(.{ .set_punch = .{ .in = true, .out = true } });
+    // a ramp so every input sample is identifiable: value = index / 1e6
+    const n_in = 48_000 * 5;
+    const in = try gpa.alloc(f32, n_in);
+    defer gpa.free(in);
+    for (in, 0..) |*v, i| v.* = @as(f32, @floatFromInt(i)) / 1e6;
+    try e.transport(.{ .locate = 0 });
+    try e.transport(.record); // pressed at bar 1: nothing recorded until the brace
+    var ol: [333]f32 = undefined; // odd block size: the punch points fall inside blocks
+    var or_: [333]f32 = undefined;
+    var pos: usize = 0;
+    var saw_rec_after = false;
+    while (pos < n_in) {
+        const m = @min(ol.len, n_in - pos);
+        e.processCycle(&.{in[pos..][0..m]}, ol[0..m], or_[0..m]);
+        pos += m;
+        if (pos > 4 * 48_000 + 2000) {
+            const s = e.snapshot();
+            try testing.expect(s.playing); // punch-out ends the take, not playback
+            saw_rec_after = saw_rec_after or s.recording;
+        }
+    }
+    try testing.expect(!saw_rec_after);
+    try e.transport(.stop);
+    e.processCycle(&.{}, ol[0..64], or_[0..64]);
+    var takes: []engine.Take = &.{};
+    var waited: usize = 0;
+    while (takes.len == 0 and waited < 2000) : (waited += 5) {
+        gpa.free(takes);
+        takes = try e.drainRecorded(gpa);
+        if (takes.len == 0) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    defer {
+        for (takes) |*tk| tk.deinit(gpa);
+        gpa.free(takes);
+    }
+    try testing.expectEqual(@as(usize, 1), takes.len);
+    // lands exactly on the brace start and is exactly the brace long (2 s = 96 000 frames)
+    try testing.expectEqual(q(4), takes[0].start);
+    try testing.expectEqual(@as(u64, 96_000), takes[0].frames);
+    // its first sample is what arrived 480 samples after the brace start (input latency)
+    try testing.expectApproxEqAbs(@as(f32, 96_000 + 480) / 1e6, takes[0].samples[0], 1e-6);
+}
+
+test "punch: punch-in only starts at the brace and runs on; pressed inside the brace it starts at once" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Mic") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t, .on = true } });
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.setProjectDir(tmp.dir, "Rec.3daw");
+    try e.publish(&p, &store);
+    try e.transport(.{ .set_loop = .{ .on = false, .start = q(4), .end = q(8) } });
+    try e.transport(.{ .set_punch = .{ .in = true, .out = false } });
+    const in = try signal(48_000 * 3, 48_000, 300, 2000, 9);
+    defer gpa.free(in);
+    {
+        const takes = try recordFake(e, 0, in); // 3 s from bar 1: recording from 2 s to 3 s
+        defer {
+            for (takes) |*tk| tk.deinit(gpa);
+            gpa.free(takes);
+        }
+        try testing.expectEqual(@as(usize, 1), takes.len);
+        try testing.expectEqual(q(4), takes[0].start);
+        try testing.expectEqual(@as(u64, 48_000), takes[0].frames);
+    }
+    {
+        const takes = try recordFake(e, q(6), in[0..48_000]); // inside the brace: at once
+        defer {
+            for (takes) |*tk| tk.deinit(gpa);
+            gpa.free(takes);
+        }
+        try testing.expectEqual(@as(usize, 1), takes.len);
+        try testing.expectEqual(q(6), takes[0].start);
+    }
+    // punch off: as before
+    try e.transport(.{ .set_punch = .{ .in = false, .out = false } });
+    const takes = try recordFake(e, q(1), in[0..4800]);
+    defer {
+        for (takes) |*tk| tk.deinit(gpa);
+        gpa.free(takes);
+    }
+    try testing.expectEqual(q(1), takes[0].start);
+}
+
+test "Complex Pro HQ: a warped clip renders through the two-resolution PV, pitch kept, realtime == offline" {
+    const n0 = 96_000; // 2 s: 220 Hz + 247 Hz (27 Hz apart: Complex Pro smears them at 1.5×) at 48 kHz
+    const x = try gpa.alloc(f32, n0);
+    for (x, 0..) |*v, i| {
+        const tt = @as(f64, @floatFromInt(i)) / 48_000;
+        v.* = @floatCast(0.3 * @sin(2 * std.math.pi * 220 * tt) + 0.2 * @sin(2 * std.math.pi * 247 * tt));
+    }
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    _ = try s.p.apply(gpa, .{ .set_clip_warp = .{ .clip = s.clip, .on = true, .mode = .complex_pro_hq } });
+    try testing.expectEqual(core.project.WarpMode.complex_pro_hq, s.p.tracks.items[0].clips.items[0].warp.mode);
+    // 2 s over 6 beats (3 s at 120 BPM): 1.5× longer
+    const end_m = s.p.tracks.items[0].warp_markers.items[1].id;
+    _ = try s.p.apply(gpa, .{ .move_warp_marker = .{ .marker = end_m, .frame = n0, .tick = q(6) } });
+    _ = try s.p.apply(gpa, .{ .trim_clip = .{ .clip = s.clip, .start = 0, .length = q(6), .offset = 0 } });
+    {
+        var sl: graph.SlotMap = .{};
+        defer sl.deinit(gpa);
+        const g = try graph.compile(gpa, &s.p, &s.store, 48_000, &sl);
+        defer g.destroy(gpa);
+        try testing.expectEqual(dsp.stretch.Algo.hq, g.tracks[0].clips[0].warp.?.algo);
+    }
+    const off = try engine.renderToBuffers(gpa, &s.p, &s.store, .{ .start = 0, .end = q(6) });
+    defer for (off) |c| gpa.free(c);
+    try testing.expectEqual(@as(usize, 144_000), off[0].len);
+    // both partials survive at their own levels (Complex Pro: about −6 dB and −9 dB here). R26's
+    // `hq` still merges partials closer than ~3 bins of its 8192 window (220 + 233 Hz: the
+    // weaker one is lost); docs/live-gaps.md
+    const mid = off[0][40_000..][0..32_768];
+    var mags: [2]f64 = .{ 0, 0 };
+    for ([_]f64{ 220, 247 }, 0..) |hz, k| {
+        var re: f64 = 0;
+        var im: f64 = 0;
+        for (mid, 0..) |v, i| {
+            const ph = 2 * std.math.pi * hz * @as(f64, @floatFromInt(i)) / 48_000;
+            re += v * @cos(ph);
+            im += v * @sin(ph);
+        }
+        mags[k] = @sqrt(re * re + im * im) / @as(f64, @floatFromInt(mid.len)) * 2;
+    }
+    const centre: f64 = dsp.panGain(0)[0]; // the track's pan law at centre
+    try testing.expectApproxEqAbs(0.3 * centre, mags[0], 0.03);
+    try testing.expectApproxEqAbs(0.2 * centre, mags[1], 0.03);
+    // realtime, odd block sizes: bit-exact with the offline render
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, off[0].len);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, off[0].len);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 61, 97, 128, 1024, 7, 333, 4096 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < rl.len) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], rl.len - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+}
+
+test "crossfader: A/B-assigned tracks follow Main's crossfader, unassigned ones do not" {
+    const x = try gpa.alloc(f32, 4800);
+    @memset(x, 0.5);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const centre = dsp.panGain(0)[0];
+    const r0 = try engine.renderToBuffers(gpa, &s.p, &s.store, .{ .start = 0, .end = q(0.05) });
+    defer for (r0) |c| gpa.free(c);
+    try testing.expectApproxEqAbs(0.5 * centre, r0[0][100], 1e-6);
+    _ = try s.p.apply(gpa, .{ .set_track_xfade = .{ .track = s.track, .side = .a } });
+    for ([_]struct { x: f32, g: f32 }{ .{ .x = 0, .g = 1 }, .{ .x = 0.5, .g = 0.5 }, .{ .x = 1, .g = 0 }, .{ .x = -1, .g = 1 } }) |cs| {
+        _ = try s.p.apply(gpa, .{ .set_crossfader = .{ .value = cs.x } });
+        const r = try engine.renderToBuffers(gpa, &s.p, &s.store, .{ .start = 0, .end = q(0.05) });
+        defer for (r) |c| gpa.free(c);
+        try testing.expectApproxEqAbs(0.5 * centre * cs.g, r[0][100], 1e-6);
+    }
+    _ = try s.p.apply(gpa, .{ .set_track_xfade = .{ .track = s.track, .side = .none } });
+    const r1 = try engine.renderToBuffers(gpa, &s.p, &s.store, .{ .start = 0, .end = q(0.05) });
+    defer for (r1) |c| gpa.free(c);
+    try testing.expectApproxEqAbs(0.5 * centre, r1[0][100], 1e-6);
+}
+
+test "Capture MIDI: live input is reported with the free-running clock, playing or not" {
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&p, &store);
+    var l: [480]f32 = undefined;
+    var r: [480]f32 = undefined;
+    e.processCycle(&.{}, &l, &r);
+    try testing.expect(e.injectMidi(.{ 0x90, 60, 100 }));
+    e.processCycle(&.{}, &l, &r);
+    try e.transport(.play);
+    e.processCycle(&.{}, &l, &r);
+    try testing.expect(e.injectMidi(.{ 0x80, 60, 0 }));
+    e.processCycle(&.{}, &l, &r);
+    // an audition (a piano-roll click) is not live input
+    _ = e.audition(1, 64, 0.8, true);
+    e.processCycle(&.{}, &l, &r);
+    var buf: [8]graph.midi.CapMsg = undefined;
+    const n = e.drainCapture(&buf);
+    try testing.expectEqual(@as(usize, 2), n);
+    try testing.expectEqual(@as(i64, 480), buf[0].frame);
+    try testing.expect(!buf[0].playing);
+    try testing.expectEqual(@as(i64, 1440), buf[1].frame);
+    try testing.expect(buf[1].playing);
+    try testing.expectEqual(core.time.sampleToTick(480, 120, 48_000), buf[1].tick);
 }

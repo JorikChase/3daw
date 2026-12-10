@@ -330,6 +330,7 @@ const GpuWindow = struct {
         const ph: u32 = @intFromFloat(sz.h * sz.scale);
         if ((pw != w.gpu.width or ph != w.gpu.height) and pw > 0 and ph > 0) w.gpu.configure(pw, ph);
         w.view.resize(sz.w, sz.h, sz.scale);
+        if (comptime @hasDecl(@TypeOf(w.os), "fullscreen")) w.view.fullscreen = w.os.fullscreen();
         w.syncMedia(p);
         if (w.opts.look.len > 0) if (w.themes.poll(false)) |t| w.view.setTokens(t); // hot reload
         if (w.view.theme_gen != w.theme_gen) w.setClear();
@@ -440,6 +441,7 @@ const GpuWindow = struct {
                 o.radius = if (draw.kindOf(in.kind) == .orb) in.radius else in.radius * k; // orb: plot offset
                 switch (draw.kindOf(in.kind)) { // R14 primitives keep sizes in uv/extra (px)
                     .shape => o.uv = .{ in.uv[0] * k, in.uv[1] * k, in.uv[2] * k, in.uv[3] * k },
+                    .iso => o.uv = .{ in.uv[0] * k, in.uv[1] * k, in.uv[2] * k, in.uv[3] },
                     .arc => {
                         o.uv[2] = in.uv[2] * k;
                         o.extra = in.extra * k;

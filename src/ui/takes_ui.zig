@@ -283,7 +283,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         switch (n.target) {
             .takes_toggle => |tid| {
                 const tr = &p.tracks.items[p.trackIndex(tid) orelse continue];
-                try View.put(w, first, filter, .{ .id = id, .parent = "arrangement", .role = "toggle", .name = "Take lanes", .rect = n.rect, .visible = true, .extra = std.fmt.bufPrint(&xb, ",\"checked\":{}", .{tr.show_lanes}) catch "", .value = std.fmt.bufPrint(&vb, "{{\"lanes\":{d}}}", .{tr.playlists.items.len}) catch "", .actions = "[\"click\"]" });
+                try View.put(w, first, filter, .{ .id = id, .parent = "arrangement", .role = "toggle", .name = "Take lanes", .rect = n.rect, .visible = @import("live_hdr_ui.zig").fullVis(n.rect, n.clip), .extra = std.fmt.bufPrint(&xb, ",\"checked\":{}", .{tr.show_lanes}) catch "", .value = std.fmt.bufPrint(&vb, "{{\"lanes\":{d}}}", .{tr.playlists.items.len}) catch "", .actions = "[\"click\"]" });
             },
             .take_lane => |pl| {
                 const loc = M.findPlaylist(p, pl) orelse continue;

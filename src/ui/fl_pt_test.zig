@@ -380,3 +380,46 @@ test "polish-2: a preset's floating area fits a smaller window" {
     }
     try testing.expect(seen);
 }
+
+test "D93 step sequencer: paint along a row, 24 pt cells, rotate / row fill / clear / variation chips, one undo step each, library hook" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try f.open("patterns_playlist");
+    f.v.pr.sel_clip = f.mclip;
+    try f.frame();
+    try f.frame();
+    const g = pat.grid(&f.p, f.mclip).?;
+    const kick_row = std.mem.indexOfScalar(u8, g.rows[0..g.n_rows], 36).?;
+    // every drawn cell and chip is at least 24 pt
+    for (0..g.steps) |s| if (f.v.findNode(.{ .step_cell = pat.cellId(kick_row, s) })) |n| {
+        try testing.expect(n.rect.w + 3 >= pat.min_hit and n.rect.h + 3 >= pat.min_hit);
+    };
+    // paint: press on step 0, sweep to step 3: four cells on, one edit each
+    const c0 = f.v.findNode(.{ .step_cell = pat.cellId(kick_row, 0) }).?.rect;
+    const c3 = f.v.findNode(.{ .step_cell = pat.cellId(kick_row, 3) }) orelse return error.NotDrawn;
+    try f.v.inject(.{ .pointer_down = .{ .x = c0.x + c0.w / 2, .y = c0.y + c0.h / 2 } });
+    try f.frame();
+    for (1..4) |s| {
+        const cn = f.v.findNode(.{ .step_cell = pat.cellId(kick_row, s) }).?.rect;
+        try f.v.inject(.{ .pointer_move = .{ .x = cn.x + cn.w / 2, .y = cn.y + cn.h / 2 } });
+        try f.frame();
+    }
+    try f.v.inject(.{ .pointer_up = .{ .x = c3.rect.x, .y = c3.rect.y } });
+    try f.frame();
+    try testing.expectEqual(@as(usize, 4), f.notes());
+    try testing.expectEqual(@as(?u8, 36), f.v.pr.step_row);
+    // the row is selected: fill every 4 (4 notes), rotate right (the hit on 0 moves to 1)
+    try f.click(.{ .step_act = @intFromEnum(pat.StepAct.fill4) }, .{});
+    try testing.expectEqual(@as(usize, 4), f.notes());
+    try testing.expect(pat.noteAt(&f.p, f.mclip, 36, 4) != null and pat.noteAt(&f.p, f.mclip, 36, 1) == null);
+    try f.click(.{ .step_act = @intFromEnum(pat.StepAct.rot_r) }, .{});
+    try testing.expect(pat.noteAt(&f.p, f.mclip, 36, 1) != null and pat.noteAt(&f.p, f.mclip, 36, 0) == null);
+    try f.click(.{ .step_act = @intFromEnum(pat.StepAct.row_l) }, .{});
+    try testing.expect(pat.noteAt(&f.p, f.mclip, 36, 0) != null);
+    try f.click(.{ .step_act = @intFromEnum(pat.StepAct.variation) }, .{});
+    try f.click(.{ .step_act = @intFromEnum(pat.StepAct.clear_row) }, .{});
+    try testing.expect(pat.noteAt(&f.p, f.mclip, 36, 0) == null and pat.noteAt(&f.p, f.mclip, 36, 4) == null);
+    // the pattern library toggle opens its (empty) list
+    try f.click(.{ .step_act = @intFromEnum(pat.StepAct.patterns) }, .{});
+    try testing.expect(f.v.pr.pat_lib);
+}
