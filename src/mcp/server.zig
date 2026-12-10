@@ -684,7 +684,7 @@ const hand_tools = [_]Hand{
             return .{ .transport = .{ .slot_record = .{ .track = a.track, .scene = a.scene } } };
         }
     }.f),
-    hand("status_get", "Status", "Playhead (ticks), playing, recording, loop, per-track peak meters (dBFS) and `job` {kind, progress 0..1, queued} while a render/save/open runs.", NoArgs, .{ .ro = true }, struct {
+    hand("status_get", "Status", "Playhead (ticks), playing, recording, loop, per-track peak meters (dBFS) and `job` {kind, progress 0..1, queued} while a render/save/open runs. `project`: unsaved changes, crash-recovery backup state, and a pending `offer` to recover a crashed session's unsaved work (answered in the recovery dialog).", NoArgs, .{ .ro = true }, struct {
         fn f(_: NoArgs) Request {
             return .status;
         }

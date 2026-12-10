@@ -238,6 +238,8 @@ pub const Target = union(enum) {
     audio_menu,
     /// D111 render dialog: one control (render_ui.Ctl) and its value.
     render_ctl: struct { ctl: u8, val: u8 },
+    /// D119 recovery dialog buttons.
+    recovery_ctl: T.RecoveryAnswer,
     dialog,
     dialog_field,
     dialog_copy,
@@ -887,7 +889,8 @@ const Drag = union(enum) {
 };
 
 /// D103: `collab` is the one Share + Join dialog.
-pub const Dialog = enum { none, collab, chat, audio, render };
+/// D119 `recovery`: recover unsaved work after a crash (recovery_ui.zig).
+pub const Dialog = enum { none, collab, chat, audio, render, recovery };
 
 pub const View = struct {
     gpa: std.mem.Allocator,
@@ -995,6 +998,8 @@ pub const View = struct {
     dialog: Dialog = .none,
     /// D111 ⌘R render dialog (render_ui.zig).
     render: @import("render_ui.zig").State = .{},
+    /// D119 crash recovery offer (recovery_ui.zig).
+    recovery: T.RecoveryOffer = .{},
     /// Developer panels: Inspector, Command line, System log (devtools/panels.zig)
     dt: devtools.State = .{},
     /// macOS native fullscreen (the window layer sets it): no window buttons to keep clear of.
@@ -2015,6 +2020,7 @@ pub const View = struct {
             .dt_field, .dt_btn, .dt_token, .dt_hit => devtools.pointerDown(v, target),
             .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .render_ctl => @import("render_ui.zig").pointerDown(v, target),
+            .recovery_ctl => @import("recovery_ui.zig").pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
@@ -2461,6 +2467,7 @@ pub const View = struct {
         presence.emitDialog(v, &e, L);
         @import("audio_prefs_ui.zig").emit(v, &e, L); // R25 Settings ▸ Audio panel
         @import("render_ui.zig").emit(v, &e, L); // D111 ⌘R render dialog
+        @import("recovery_ui.zig").emit(v, &e, L); // D119 crash recovery
         presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer

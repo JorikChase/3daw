@@ -150,6 +150,26 @@ pub const Status = struct {
     audio: ?AudioStatus = null,
     /// D112: version, bundle, update state, microphone attribution (null = host without it).
     app: ?AppStatus = null,
+    /// D119: the open project's saved state and its crash-recovery backup (null = host without it).
+    project: ?ProjectStatus = null,
+};
+
+pub const ProjectStatus = struct {
+    folder: []const u8 = "",
+    /// Changes since the last save (a recovered project is unsaved until saved).
+    unsaved: bool = false,
+    /// Recovered after a crash and not saved since.
+    recovered: bool = false,
+    /// Backups are on (a recovery folder exists for this session).
+    backup: bool = false,
+    /// A backup of unsaved work is on disk; `backup_current`: it holds the state as it is now.
+    backup_written: bool = false,
+    backup_current: bool = false,
+    /// When the last backup was written (ms since the epoch; 0 = none yet) and how many so far.
+    backup_ms: i64 = 0,
+    backups: u64 = 0,
+    /// A crashed session's unsaved work waiting for recover / discard.
+    offer: ?struct { name: []const u8, saved_ms: i64, undo_steps: u32 } = null,
 };
 
 pub const AppStatus = struct {
@@ -961,6 +981,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .slot_recording = st.slot_recording,
                 .audio = st.audio,
                 .app = st.app,
+                .project = st.project,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),
