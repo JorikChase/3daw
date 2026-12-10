@@ -810,6 +810,17 @@ const hand_tools = [_]Hand{
             return .{ .right_click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
         }
     }.f),
+    hand("ui_hover", "Hover", "Move the pointer to a node (centre of its visible bounds) or x/y without pressing, through the OS input queue (source mcp): hover states, tooltips, the Inspector's pick.", struct {
+        id: ?[]const u8 = null,
+        x: ?f32 = null,
+        y: ?f32 = null,
+        pub const docs = .{ .id = "UI-tree node id.", .x = "Window x in logical px.", .y = "Window y in logical px." };
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            if (a.id) |id| return .{ .hover = .{ .id = id } };
+            return .{ .hover = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
+        }
+    }.f),
     hand("ui_menu_style", "Context menu style", "D81 setting: context menus as a cascading list or a radial (pie) menu. Saved with the workspace prefs.", struct {
         style: []const u8,
         pub const docs = .{ .style = "list | radial" };

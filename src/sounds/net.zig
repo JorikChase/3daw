@@ -29,6 +29,8 @@ pub const Request = struct {
     content_type: ?[]const u8 = null,
     /// Sent only to the original host (stripped on cross-domain redirects): use for credentials.
     authorization: ?[]const u8 = null,
+    /// More request headers (e.g. an API key header), sent to the original host only.
+    extra: []const http.Header = &.{},
     max_bytes: usize = 4 << 20,
     /// Milliseconds for the whole request; 0 = use `Net.timeout_ms`.
     timeout_ms: u32 = 0,
@@ -99,17 +101,29 @@ pub const Net = struct {
 
     fn doSend(n: *Net, gpa: std.mem.Allocator, req: Request) anyerror!Response {
         const uri = try std.Uri.parse(req.url);
-        var auth_hdr: [1]http.Header = undefined;
-        const priv: []const http.Header = if (req.authorization) |a| blk: {
-            auth_hdr[0] = .{ .name = "Authorization", .value = a };
-            break :blk &auth_hdr;
-        } else &.{};
+        var hdrs: [9]http.Header = undefined;
+        var nh: usize = 0;
+        if (req.authorization) |a| {
+            hdrs[0] = .{ .name = "Authorization", .value = a };
+            nh = 1;
+        }
+        for (req.extra[0..@min(req.extra.len, hdrs.len - nh)]) |h| {
+            hdrs[nh] = h;
+            nh += 1;
+        }
+        const priv: []const http.Header = hdrs[0..nh];
+        // Zig 0.16's std.http.Client keeps `privileged_headers` (stripped on a cross-domain
+        // redirect) but never writes them on the wire. A request with a body follows no
+        // redirect (below), so its private headers are safe as ordinary headers. GETs keep the
+        // privileged path (redirect-safe, but currently not sent: see docs/feedback.md).
+        const with_body = req.payload != null;
         var r = try n.client.request(req.method, uri, .{
             .headers = .{
                 .user_agent = .{ .override = user_agent },
                 .content_type = if (req.content_type) |c| .{ .override = c } else .default,
             },
-            .privileged_headers = priv,
+            .extra_headers = if (with_body) priv else &.{},
+            .privileged_headers = if (with_body) &.{} else priv,
             .redirect_behavior = if (req.payload == null) @enumFromInt(5) else .unhandled,
             .keep_alive = true,
         });

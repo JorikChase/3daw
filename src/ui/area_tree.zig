@@ -54,6 +54,11 @@ pub const Editor = enum(u8) {
     time_ruler,
     /// D107/D108 3MAGIC: the alchemy grid (tile map, modules, waterways, cables).
     magic,
+    /// Developer panels (src/ui/devtools): element inspector + live tokens, MCP command line,
+    /// the app log. Each can Share a ticket.
+    inspector,
+    cmdline,
+    syslog,
 
     pub fn label(e: Editor) []const u8 {
         return switch (e) {
@@ -78,6 +83,9 @@ pub const Editor = enum(u8) {
             .clip_list => "Clip list",
             .edit_tools => "Edit tools",
             .time_ruler => "Min:Sec ruler",
+            .inspector => "Inspector",
+            .cmdline => "Command line",
+            .syslog => "System log",
         };
     }
 
@@ -92,6 +100,7 @@ pub const Editor = enum(u8) {
             .{ "arrange", .arrangement },   .{ "playlist", .arrangement },  .{ "edit", .arrangement },
             .{ "status", .status_bar },     .{ "tool_editor", .tool },      .{ "help", .info },
             .{ "synth", .organism },        .{ "sound_organism", .organism }, .{ "sample_orbs", .orbs }, .{ "3magic", .magic }, .{ "alchemy", .magic },
+            .{ "command_line", .cmdline },  .{ "console", .cmdline },       .{ "log", .syslog },          .{ "system_log", .syslog }, .{ "devtools", .inspector },
             .{ "", .empty },
         };
         for (aliases) |a| if (std.mem.eql(u8, a[0], s)) return a[1];
@@ -99,7 +108,7 @@ pub const Editor = enum(u8) {
     }
 
     /// Shown in the "change editor" menu and accepted by `area_set_editor`.
-    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .orbs, .magic, .edit_tools, .time_ruler, .status_bar, .control_bar, .empty };
+    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .orbs, .magic, .edit_tools, .time_ruler, .status_bar, .control_bar, .inspector, .cmdline, .syslog, .empty };
 };
 
 pub const Kind = enum(u8) { row, column, area, bar };

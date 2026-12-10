@@ -1,0 +1,254 @@
+{
+ "started": "2026-12-10 04:51:34",
+ "scratch": "<scratch>",
+ "steps": [
+  {
+   "step": "open panels",
+   "seconds": 0.64
+  }
+ ],
+ "ab": {
+  "report_flow": {
+   "old": {
+    "steps": 14,
+    "step_list": [
+     "press Shift-Cmd-4, drag over the window",
+     "find the screenshot on the Desktop",
+     "open the browser / tracker",
+     "New issue",
+     "type the description",
+     "drag the screenshot in",
+     "open 3DAW's About / title to read the version",
+     "type the version",
+     "open About This Mac",
+     "type the OS version",
+     "open the log folder in Finder",
+     "open the newest log, select + copy the relevant lines",
+     "paste the lines",
+     "submit"
+    ],
+    "captured_always": 2,
+    "info": {
+     "description": true,
+     "screenshot": true,
+     "app version": "only if the reporter looks it up",
+     "git hash": false,
+     "OS": "only if the reporter looks it up",
+     "panel content (element id/source, command output, log lines)": "only if copied by hand",
+     "home path + user name removed": "only if the reporter edits them out"
+    }
+   },
+   "new": {
+    "steps": 3,
+    "step_list": [
+     "click the note field",
+     "type the note",
+     "click Share"
+    ],
+    "captured_always": 7,
+    "info": {
+     "description": true,
+     "screenshot": true,
+     "app version": true,
+     "git hash": true,
+     "OS": true,
+     "panel content (element id/source, command output, log lines)": true,
+     "home path + user name removed": true
+    },
+    "seconds": {
+     "inspector": 0.3,
+     "cmdline": 0.3,
+     "syslog": 0.29
+    }
+   },
+   "measured": "new flow: user actions counted from the MCP-driven run; old flow: the standard manual steps listed (modelled, not executed)"
+  },
+  "scrubbing": {
+   "private_strings": [
+    "/Users/<user>",
+    "<scratch HOME>",
+    "<user>"
+   ],
+   "off_occurrences": [
+    1,
+    1,
+    1
+   ],
+   "on_occurrences": [
+    0,
+    0,
+    0
+   ],
+   "screenshot_note": "pixels are not scrubbed: the screenshot can be unticked per panel (D98)"
+  }
+ },
+ "seconds": 126.9,
+ "checks": [
+  {
+   "check": "Layouts > Tools opens Inspector, Command line, System log as areas",
+   "ok": true
+  },
+  {
+   "check": "Pick element: picking on",
+   "ok": true
+  },
+  {
+   "check": "hover transport.play: inspector shows it",
+   "ok": true,
+   "detail": "transport.play"
+  },
+  {
+   "check": "hover transport.tempo: inspector shows it",
+   "ok": true,
+   "detail": "transport.tempo"
+  },
+  {
+   "check": "hover arrangement.track.2.header: inspector shows it",
+   "ok": true,
+   "detail": "arrangement.track.2.header"
+  },
+  {
+   "check": "click pins the element and leaves pick mode",
+   "ok": true
+  },
+  {
+   "check": "the pinning click did not press Play",
+   "ok": true
+  },
+  {
+   "check": "source file:line shown",
+   "ok": true,
+   "detail": "src/ui/areas_ui.zig:210  (pattern arrangement.track.{d}.header)"
+  },
+  {
+   "check": "code excerpt shown",
+   "ok": true
+  },
+  {
+   "check": "accent changed live (#ffd854) in 0.07 s for 2 clicks",
+   "ok": true
+  },
+  {
+   "check": "Save to theme writes <prefs>/themes/<look>-edited.json",
+   "ok": true,
+   "detail": [
+    "classic-edited.json"
+   ]
+  },
+  {
+   "check": "command `status_get`: result shown inline",
+   "ok": true
+  },
+  {
+   "check": "command `track_add`: result shown inline",
+   "ok": true
+  },
+  {
+   "check": "command `ui_theme_list`: result shown inline",
+   "ok": true
+  },
+  {
+   "check": "track_add ran in-process (track Vox added)",
+   "ok": true,
+   "detail": [
+    "Drums",
+    "Bass",
+    "Vox from /Users/usertest-person/Music",
+    "Main"
+   ]
+  },
+  {
+   "check": "Tab extends an ambiguous prefix to the common part (transport_lo: locate/loop)",
+   "ok": true,
+   "detail": "transport_lo"
+  },
+  {
+   "check": "Tab completes the one match",
+   "ok": true,
+   "detail": "transport_locate "
+  },
+  {
+   "check": "log: 5 lines, 0 at warn+, 2 matching 'devtools'",
+   "ok": true
+  },
+  {
+   "check": "Share from inspector: ticket filed in 0.3 s, 3 user actions",
+   "ok": true
+  },
+  {
+   "check": "Share from cmdline: ticket filed in 0.3 s, 3 user actions",
+   "ok": true
+  },
+  {
+   "check": "Share from syslog: ticket filed in 0.29 s, 3 user actions",
+   "ok": true
+  },
+  {
+   "check": "3 tickets in the API",
+   "ok": true,
+   "detail": [
+    "syslog",
+    "cmdline",
+    "inspector"
+   ]
+  },
+  {
+   "check": "ticket #3 (syslog): screenshot, version 7454a8e-20261210, git 7454a8e, OS",
+   "ok": true
+  },
+  {
+   "check": "ticket #3: no home path / user name reached the server",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "ticket #2 (cmdline): screenshot, version 7454a8e-20261210, git 7454a8e, OS",
+   "ok": true
+  },
+  {
+   "check": "ticket #2: no home path / user name reached the server",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "ticket #1 (inspector): screenshot, version 7454a8e-20261210, git 7454a8e, OS",
+   "ok": true
+  },
+  {
+   "check": "ticket #1: no home path / user name reached the server",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "ticket screenshot is a PNG of 111 KB (deflated, 1x)",
+   "ok": true
+  },
+  {
+   "check": "dash /3daw/ page served",
+   "ok": true
+  },
+  {
+   "check": "dash page rendered (DOM dump empty; judged by the screenshot, see shots/09)",
+   "ok": true
+  },
+  {
+   "check": "dash page screenshot (headless Chrome)",
+   "ok": true
+  },
+  {
+   "check": "A/B scrubbing: 3 private strings in the panels/notes, 0 on the server",
+   "ok": true
+  },
+  {
+   "check": "3DAW quit cleanly (shutdown complete in its log)",
+   "ok": true
+  },
+  {
+   "check": "no new 3daw crash report in ~/Library/Logs/DiagnosticReports",
+   "ok": true,
+   "detail": []
+  }
+ ],
+ "passed": 35,
+ "total": 35
+}

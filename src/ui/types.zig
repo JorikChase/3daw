@@ -372,7 +372,19 @@ pub const Request = union(enum) {
     tune_analyse: struct { device: core.Id, clip: core.Id = core.project.none },
     tune_learn: struct { device: core.Id },
     tune_forget: struct { device: core.Id },
+    // ---- developer panels (src/ui/devtools): the app runs these
+    /// Command line: run an MCP tool in-process; the result goes back via devtools.cmdOutput.
+    dt_call: struct { tool: []const u8, args_json: []const u8 },
+    /// Inspector: live theme patch (theme file JSON; "{}" = reset), or save it as a theme file.
+    dt_theme: struct { json: []const u8, save: bool },
+    /// Share a panel as a ticket (scrubbed, screenshot + version + OS added by the app).
+    dt_share: struct { panel: DtPanel, note: []const u8, content: []const u8, screenshot: bool = true },
+    /// Inspector: open the source file at a line in the user's editor.
+    dt_open_source: struct { file: []const u8, line: u32 },
 };
+
+/// The developer panels that can Share a ticket.
+pub const DtPanel = enum(u8) { inspector, cmdline, syslog };
 
 pub const Rect4 = struct { x: f32, y: f32, w: f32, h: f32 };
 

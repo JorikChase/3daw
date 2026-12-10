@@ -376,6 +376,7 @@ pub const Host = struct {
         doubleClick: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
         /// D81: a right-button press + release (panel context menus).
         rightClick: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
+        hover: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
         /// D53 panels: get / set (validated) / suggest; writes one JSON value.
         panel: *const fn (*anyopaque, PanelRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Native instruments: sample add, presets, readouts; writes one JSON value.
@@ -568,6 +569,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "rightClick")) return error.Unsupported;
                 return self(p).rightClick(t);
             }
+            fn hover(p: *anyopaque, t: ClickTarget) anyerror!ClickResult {
+                if (!@hasDecl(T, "hover")) return error.Unsupported;
+                return self(p).hover(t);
+            }
             fn typeText(p: *anyopaque, t: []const u8) anyerror!void {
                 if (!@hasDecl(T, "typeText")) return error.Unsupported;
                 return self(p).typeText(t);
@@ -621,6 +626,7 @@ pub const Host = struct {
                 .click = click,
                 .doubleClick = doubleClick,
                 .rightClick = rightClick,
+                .hover = hover,
                 .key = key,
                 .typeText = typeText,
                 .screenshot = screenshot,
@@ -688,6 +694,7 @@ pub const Request = union(enum) {
     click: ClickTarget,
     double_click: ClickTarget,
     right_click: ClickTarget,
+    hover: ClickTarget,
     drag: DragRequest,
     key: KeyEvent,
     type_text: []const u8,
@@ -965,6 +972,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .click => |t| try s.write(try h.click(p, t)),
         .double_click => |t| try s.write(try h.doubleClick(p, t)),
         .right_click => |t| try s.write(try h.rightClick(p, t)),
+        .hover => |t| try s.write(try h.hover(p, t)),
         .drag => |d| try s.write(try h.drag(p, d)),
         .key => |k| {
             try h.key(p, k);
