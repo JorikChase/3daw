@@ -715,7 +715,7 @@ const hand_tools = [_]Hand{
             return .{ .double_click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
         }
     }.f),
-    hand("ui_right_click", "Right click", "Right-button press + release through the OS input queue (source mcp). On an empty part of a panel it opens that panel's context menu (D81: a few actions + Customize); the menu's items are ctx_menu.item.<k> in ui_get_tree, clicked with ui_click. Target a node id or x/y.", struct {
+    hand("ui_right_click", "Right click", "Right-button press + release through the OS input queue (source mcp). On an empty part of a panel it opens that panel's context menu (D81: a few actions + Customize); the menu's items are ctx_menu.item.<k> in ui_get_tree (a nested item prefixes its ancestors, e.g. ctx_menu.item.3.5), clicked with ui_click. Target a node id or x/y.", struct {
         id: ?[]const u8 = null,
         x: ?f32 = null,
         y: ?f32 = null,

@@ -225,7 +225,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .fold => |id| F(buf, "arrangement.track.{d}.header.fold", .{id}) catch "",
         .send => |sr| F(buf, "arrangement.track.{d}.header.send.{d}", .{ sr.track, sr.ret }) catch "",
         .fade_in, .fade_out => |id| if (p.findClip(id)) |loc| F(buf, "arrangement.track.{d}.clip.{d}.{s}", .{ p.tracks.items[loc.track].id, id, if (t == .fade_in) "fade_in" else "fade_out" }) catch "" else "",
-        .ctx_item, .ctx_backdrop => vw.ctx_menu.treeId(t, buf),
+        .ctx_item, .ctx_backdrop => vw.ctx_menu.treeId(v, t, buf),
         .help_backdrop => "help",
         .ae_button, .ae_shape, .ae_stretch, .ae_pick => vw.autoedit.treeId(v, t, buf),
         .sess_slot, .sess_launch, .sess_stop, .sess_scene, .sess_ctl => vw.session_ui.treeId(v, t, buf),
