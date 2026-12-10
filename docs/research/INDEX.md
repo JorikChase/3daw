@@ -26,6 +26,7 @@ One line per report: topic · key findings · the decisions it fed (`docs/DECISI
 | [R19](R19-fl-studio.md) | FL Studio: layout, palette, document model (clean-room) | Channel rack, playlist and patterns topology. `.flp` event stream for import; patterns become linked clips | D69, D71 |
 | [R20](R20-pro-tools.md) | Pro Tools: layout, palette, document model, interchange | Edit + Mix windows, playlists, edit modes. AAF as the interchange path | D68, D69, D71 |
 | [R21](R21-pitch-ml.md) | Neural / SOTA pitch algorithms, efficiency, "the Freenet thing" | Neural detector, voicing and resynthesis surveys with costs (`R21/`); what transfers from Freenet's routing. Experiment in `experiments/R21-pitch-ml/` on its branch (not merged) | D72, A49 |
+| [R26](R26-warp.md) | Smoother, microtonal-safe warp | Survey of stretch methods and licences (`R26/survey.md`). Damage comes from frequency resolution, not a 12-TET grid. Prototype `hq`: two-resolution PGHI PV (8192 below ~1.9 kHz, anchored only at low-band attacks). A/B in `docs/tests/r26-warp/`: 19-TET chord 0/66 partials lost vs 5, max 0.9 vs 8.7 cents; worse on vibrato voice | — (proposes a Complex Pro HQ mode) |
 
 ## Concept boards
 
