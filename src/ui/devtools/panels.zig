@@ -14,9 +14,10 @@ const tk = @import("../tokens.zig");
 const T = @import("../types.zig");
 const vw = @import("../view.zig");
 const wg = @import("../layout/widgets.zig");
-const cmdline = @import("cmdline.zig");
-const logfilter = @import("logfilter.zig");
+pub const cmdline = @import("cmdline.zig");
+pub const logfilter = @import("logfilter.zig");
 pub const srcmap = @import("srcmap.zig");
+pub const scrub = @import("scrub.zig");
 
 const View = vw.View;
 const Rect = draw.Rect;

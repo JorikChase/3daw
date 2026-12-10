@@ -356,6 +356,7 @@ const web_vt: appcore.Host.VTable = .{
     .copyText = hostCopyText,
     .look = hostLook,
     .record = hostRecord,
+    .devtools = hostDevtools,
     .reverse = hostReverse,
 };
 
@@ -422,6 +423,17 @@ fn hostLook(_: *anyopaque, id: ?[]const u8) anyerror!void {
 }
 fn hostReverse(_: *anyopaque, _: []const core.Id) anyerror!void {
     return error.Unsupported; // needs the desktop's media folder (reverse renders a new sample)
+}
+
+/// Developer panels: the web build has no in-process MCP, log file or ticket upload yet.
+fn hostDevtools(_: *anyopaque, r: ui.Request) anyerror!void {
+    const v = &app.view;
+    switch (r) {
+        .dt_call => ui.view.devtools.cmdOutput(v, "  not in the web build yet: run tools against the desktop app"),
+        .dt_share => |x| ui.view.devtools.shareResult(v, x.panel, false, "Tickets are not in the web build yet (use the desktop app)."),
+        .dt_theme, .dt_open_source => {},
+        else => {},
+    }
 }
 
 fn hostRecord(_: *anyopaque) anyerror!void {

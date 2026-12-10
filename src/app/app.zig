@@ -45,6 +45,7 @@ pub const palette = @import("palette.zig");
 pub const session_ctl = @import("session_ctl.zig");
 /// Settings ▸ Audio / Record / MIDI (R25): settings.zon, devices, microphone permission.
 pub const settings_ctl = @import("settings_ctl.zig");
+pub const devtools_ctl = @import("devtools_ctl.zig");
 
 test {
     _ = audiofile;
@@ -57,6 +58,7 @@ test {
     _ = rack_ctl;
     _ = reverse_ctl;
     _ = settings_ctl;
+    _ = devtools_ctl;
 }
 
 const Io = std.Io;
@@ -200,6 +202,8 @@ pub const App = struct {
     /// takes, session, EQ controller. Points at this App's project, history, media and engine.
     core: appcore.Core = undefined,
     settings: settings_ctl.Settings = .{},
+    /// Developer panels: in-process MCP calls, log tail, tickets (devtools_ctl.zig)
+    dt: devtools_ctl.State = .{},
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
     win: ?*ui.Window = null,
     summaries: Summaries,
@@ -266,6 +270,7 @@ pub const App = struct {
     pub fn destroy(app: *App) void {
         const gpa = app.gpa;
         app.reverser.deinit(); // joins reverse renders reading the media store
+        devtools_ctl.deinit(app); // joins a ticket upload
         // Finish (cancel) long jobs first: their workers may read the media store.
         if (app.long) |l| {
             l.cancel();
@@ -342,6 +347,7 @@ pub const App = struct {
         app.in_mcp = false;
         app.pollLong();
         app.pollSounds();
+        devtools_ctl.poll(app);
         app.pollShared();
         app.pollPlugins();
         app.pollMidiIn();
@@ -1974,6 +1980,7 @@ pub const App = struct {
         .copyText = hostCopyText,
         .look = hostLook,
         .record = hostRecord,
+        .devtools = hostDevtools,
         .reverse = hostReverse,
     };
 
@@ -2202,6 +2209,10 @@ pub const App = struct {
         const n = try app.reverser.start(app, clips);
         if (wait) app.reverser.wait(app);
         return n;
+    }
+
+    fn hostDevtools(ctx: *anyopaque, r: ui.Request) anyerror!void {
+        try devtools_ctl.request(of(ctx), r);
     }
 
     fn hostRecord(ctx: *anyopaque) anyerror!void {
