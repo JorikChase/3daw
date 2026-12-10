@@ -52,6 +52,7 @@ pub const Part = enum(u8) {
     seg_bpm,
     transpose,
     detune,
+    tenv, // Beats: Transient Envelope
     reverse,
     fade,
     hiq,
@@ -718,6 +719,21 @@ fn sampleBox(v: *View, p: *const core.Project, cr: ClipRef, m: Map, bid: []const
         wg.button(k, t, LK.Opts{ .id = "clip_bar.warp", .tag = .{ .clip_warp = c.id }, .role = "toggle", .name = "Warp", .value = clip_v, .states = k.fmt(",\"checked\":{}", .{w.on}), .actions = "[\"click\"]", .w = .fixed, .wv = 40, .h = .fixed, .hv = 16 }, "WARP", w.on, t.accent);
         wg.button(k, t, LK.Opts{ .id = "clip_bar.mode", .tag = .{ .clip_warp_mode = c.id }, .role = "button", .name = "Warp mode", .value = k.fmt("\"{s}\"", .{@tagName(w.mode)}), .actions = "[\"click\"]", .w = .grow, .h = .fixed, .hv = 16 }, mode_labels[@intFromEnum(w.mode)], false, t.accent);
     }
+    if (w.mode == .beats) { // Live's Beats controls (the clip bar's ids)
+        const dv = @import("devices_ui.zig");
+        if (!take()) return;
+        rowBegin(v, "Preserve");
+        wg.button(k, t, LK.Opts{ .id = "clip_bar.preserve", .tag = .{ .clip_beats = .{ .clip = c.id, .what = 0 } }, .role = "button", .name = "Preserve", .value = k.fmt("\"{s}\"", .{@tagName(w.preserve)}), .actions = "[\"click\"]", .w = .grow, .h = .fixed, .hv = 16 }, dv.preserve_labels[@intFromEnum(w.preserve)], false, t.accent);
+        rowEnd(v);
+        if (!take()) return;
+        rowBegin(v, "Trans. loop");
+        wg.button(k, t, LK.Opts{ .id = "clip_bar.tloop", .tag = .{ .clip_beats = .{ .clip = c.id, .what = 1 } }, .role = "button", .name = "Transient Loop Mode", .value = k.fmt("\"{s}\"", .{@tagName(w.transient_loop)}), .actions = "[\"click\"]", .w = .grow, .h = .fixed, .hv = 16 }, dv.tloop_labels[@intFromEnum(w.transient_loop)], false, t.accent);
+        rowEnd(v);
+        if (!take()) return;
+        rowBegin(v, "Trans. env");
+        valueBar(v, k.fmt("{s}.tenv", .{bid}), hit(.tenv, c.id), "Transient Envelope", w.transient_env / 100, w.transient_env, 0, 100, "", k.fmt("{d:.0}", .{w.transient_env}), true);
+        rowEnd(v);
+    }
     {
         if (!take()) return;
         rowBegin(v, "Seg. BPM");
@@ -1151,6 +1167,10 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             if (clicks >= 2) return setPitch(v, c, 0, c.warp.detune, 0);
             v.drag = .{ .cv = .{ .part = .transpose, .id = c.id, .x0 = x, .y0 = y, .v0 = @floatFromInt(c.warp.transpose), .key = v.dragKey(0xC6, c.id) } };
         },
+        .tenv => {
+            if (clicks >= 2) return setEnv(v, c, 100, 0);
+            v.drag = .{ .cv = .{ .part = .tenv, .id = c.id, .x0 = x, .y0 = y, .v0 = c.warp.transient_env, .key = v.dragKey(0xCD, c.id) } };
+        },
         .detune => {
             if (clicks >= 2) return setPitch(v, c, c.warp.transpose, 0, 0);
             v.drag = .{ .cv = .{ .part = .detune, .id = c.id, .x0 = x, .y0 = y, .v0 = c.warp.detune, .key = v.dragKey(0xC7, c.id) } };
@@ -1273,6 +1293,12 @@ fn setPitch(v: *View, c: *const core.Clip, st: i32, ct: f32, key: u64) bool {
     return true;
 }
 
+fn setEnv(v: *View, c: *const core.Clip, env: f32, key: u64) bool {
+    const w = c.warp;
+    v.edit(.{ .set_clip_beats = .{ .clip = c.id, .preserve = w.preserve, .loop = w.transient_loop, .envelope = std.math.clamp(env, 0, 100) } }, key);
+    return true;
+}
+
 fn addMarkerAt(v: *View, p: *const core.Project, c: *const core.Clip, m: Map, frame: f64) void {
     if (!m.warped) {
         if (!c.warp.on) @import("areas_view.zig").say(v, "Switch Warp on to add warp markers", .{});
@@ -1324,6 +1350,12 @@ pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, y: f32, mods: T.Mod
             if (st == d.last) return;
             d.last = st;
             _ = setPitch(v, c, @intCast(std.math.clamp(st, -48, 48)), c.warp.detune, d.key);
+        },
+        .tenv => {
+            const e: i64 = @intFromFloat(@round(std.math.clamp(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / 2 * fine, 0, 100)));
+            if (e == d.last) return;
+            d.last = e;
+            _ = setEnv(v, c, @floatFromInt(e), d.key);
         },
         .detune => {
             const ct: i64 = @intFromFloat(@round(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / 2 * fine));

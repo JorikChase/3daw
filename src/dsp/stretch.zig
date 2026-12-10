@@ -5,9 +5,10 @@
 //!
 //!  - `repitch`: variable-speed band-limited resampling along the map. Pitch follows speed.
 //!    Stateless: every output sample is a pure function of its timeline position.
-//!  - `beats`: the source is cut at its onsets; each segment plays at its own speed (× pitch)
-//!    from the timeline position its onset maps to, fades out before the next onset when slowed
-//!    down and is cut with a short crossfade when sped up. Attacks are never smeared. Stateless.
+//!  - `beats` (`beats.zig`): the source is cut into slices at its onsets or on a grid; each
+//!    slice plays at its own speed (× pitch) from the timeline position its start maps to,
+//!    crossfaded at the joins, and loops (Transient Loop Mode) or fades (Transient Envelope)
+//!    when slowed down. Attacks are never smeared. Stateless.
 //!  - `pv`: phase vocoder with phase-gradient heap integration (Průša & Holighaus 2017) using the
 //!    analysis phase differences for both derivatives, transient phase reset (spectral flux), a
 //!    shared mid-channel phase so stereo stays coherent, and pitch shift by resampling the
@@ -19,6 +20,7 @@
 const std = @import("std");
 const core = @import("core");
 const fft = @import("fft.zig");
+pub const beats = @import("beats.zig");
 
 pub const max_n = 4096;
 pub const max_bins = max_n / 2 + 1;
@@ -334,10 +336,12 @@ pub const Source = struct {
     harm: [2][]const f32 = .{ &.{}, &.{} },
     perc: [2][]const f32 = .{ &.{}, &.{} },
     hq: HqParams = .{},
-    /// `beats`: fade length in engine samples at a segment's end.
+    /// `beats` (pre-fix renderer, A/B only): fade length in engine samples at a segment's end.
     beat_fade: f64 = 192,
+    /// `beats`: Transient Loop Mode, Transient Envelope, join fades (`beats.zig`).
+    beats: beats.Params = .{},
 
-    fn chan(s: *const Source, c: usize) []const f32 {
+    pub fn chan(s: *const Source, c: usize) []const f32 {
         return s.ch[if (s.mono) 0 else c];
     }
 };
@@ -347,7 +351,7 @@ pub const Source = struct {
 pub fn renderStateless(s: *const Source, t0: i64, l: []f32, r: []f32) void {
     switch (s.algo) {
         .repitch => renderRepitch(s, t0, l, r),
-        .beats => renderBeats(s, t0, l, r),
+        .beats => beats.render(s, t0, l, r),
         .pv, .hq => unreachable,
     }
 }
@@ -367,7 +371,7 @@ fn renderRepitch(s: *const Source, t0: i64, l: []f32, r: []f32) void {
 }
 
 /// Segment index j with onsets[j] ≤ y (0 if y precedes every onset).
-fn onsetIndex(on: []const f64, y: f64) usize {
+pub fn onsetIndex(on: []const f64, y: f64) usize {
     var lo: usize = 0;
     var hi: usize = on.len - 1;
     while (lo < hi) {
@@ -375,60 +379,6 @@ fn onsetIndex(on: []const f64, y: f64) usize {
         if (on[mid] <= y) lo = mid else hi = mid - 1;
     }
     return lo;
-}
-
-fn renderBeats(s: *const Source, t0: i64, l: []f32, r: []f32) void {
-    const m = s.map;
-    const on = s.onsets;
-    std.debug.assert(on.len >= 1);
-    const speed = s.rate * s.pitch; // source frames per timeline sample inside a segment
-    const c: f64 = if (speed <= 1) 1 else 0.97 / speed;
-    const fade = s.beat_fade;
-    var cur_j: usize = std.math.maxInt(usize);
-    var tj: f64 = 0;
-    var tp: f64 = 0; // timeline start of segment j-1
-    for (l, r, 0..) |*ol, *or_, i| {
-        const t: f64 = @floatFromInt(t0 + @as(i64, @intCast(i)));
-        const j = onsetIndex(on, m.at(t));
-        if (j != cur_j) {
-            cur_j = j;
-            tj = m.inverse(on[j]);
-            if (j > 0) tp = m.inverse(on[j - 1]);
-        }
-        var vl: f32 = 0;
-        var vr: f32 = 0;
-        // current segment
-        {
-            const pos = on[j] + (t - tj) * speed;
-            const g = segGain(on, j, pos, fade * speed);
-            if (g > 0) {
-                vl += g * interp(s.chan(0), pos, c);
-                vr += if (s.mono) 0 else g * interp(s.chan(1), pos, c);
-            }
-        }
-        // tail of the previous segment, cut by this one: short linear crossfade
-        const since = t - tj;
-        if (j > 0 and since < fade) {
-            const pos = on[j - 1] + (t - tp) * speed;
-            const g = segGain(on, j - 1, pos, fade * speed) * @as(f32, @floatCast(1 - since / fade));
-            if (g > 0) {
-                vl += g * interp(s.chan(0), pos, c);
-                vr += if (s.mono) 0 else g * interp(s.chan(1), pos, c);
-            }
-        }
-        ol.* = vl;
-        or_.* = if (s.mono) vl else vr;
-    }
-}
-
-/// Gain of segment j at source position `pos`: 1, fading to 0 over `f` source frames before the
-/// next onset (so a slowed-down segment never plays into the next attack), 0 after it.
-fn segGain(on: []const f64, j: usize, pos: f64, f: f64) f32 {
-    if (j + 1 >= on.len) return 1;
-    const end = on[j + 1];
-    if (pos >= end) return 0;
-    if (pos > end - f) return @floatCast((end - pos) / f);
-    return 1;
 }
 
 // ---------------------------------------------------------------- onsets (control thread)

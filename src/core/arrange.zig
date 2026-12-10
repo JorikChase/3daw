@@ -582,6 +582,7 @@ pub fn restore(a: anytype, gpa: std.mem.Allocator, d: ClipData, track: Id, start
         _ = try a.apply(.{ .set_clip_warp = .{ .clip = id, .on = true, .mode = d.warp.mode } });
     }
     if (d.warp.transpose != 0 or d.warp.detune != 0) _ = try a.apply(.{ .set_clip_pitch = .{ .clip = id, .transpose = d.warp.transpose, .detune = d.warp.detune } });
+    if (d.warp.preserve != .transients or d.warp.transient_loop != .back_forth or d.warp.transient_env != 100) _ = try a.apply(.{ .set_clip_beats = .{ .clip = id, .preserve = d.warp.preserve, .loop = d.warp.transient_loop, .envelope = d.warp.transient_env } });
     for (d.gain_points) |g| _ = try a.apply(.{ .add_gain_point = .{ .clip = id, .frame = g.frame, .db = g.db } });
     for (d.transients) |m| _ = try a.apply(.{ .add_transient = .{ .clip = id, .frame = m.frame, .on = m.on } });
     return id;
@@ -620,6 +621,7 @@ pub fn reverseClip(a: anytype, gpa: std.mem.Allocator, id: Id, media: P.MediaId,
         _ = try a.apply(.{ .set_clip_warp = .{ .clip = n, .on = true, .mode = c.warp.mode } });
     }
     if (c.warp.transpose != 0 or c.warp.detune != 0) _ = try a.apply(.{ .set_clip_pitch = .{ .clip = n, .transpose = c.warp.transpose, .detune = c.warp.detune } });
+    if (c.warp.preserve != .transients or c.warp.transient_loop != .back_forth or c.warp.transient_env != 100) _ = try a.apply(.{ .set_clip_beats = .{ .clip = n, .preserve = c.warp.preserve, .loop = c.warp.transient_loop, .envelope = c.warp.transient_env } });
     for (gps.items) |g| _ = try a.apply(.{ .add_gain_point = .{ .clip = n, .frame = F - g.frame, .db = g.db } });
     for (trs.items) |m| if (F - m.frame >= 0) {
         _ = try a.apply(.{ .add_transient = .{ .clip = n, .frame = F - m.frame, .on = m.on } });

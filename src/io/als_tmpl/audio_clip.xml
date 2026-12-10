@@ -101,9 +101,9 @@
 	<GranularityTones Value="30" />
 	<GranularityTexture Value="65" />
 	<FluctuationTexture Value="25" />
-	<TransientResolution Value="6" />
-	<TransientLoopMode Value="2" />
-	<TransientEnvelope Value="100" />
+	<TransientResolution Value="{{TRANSIENT_RES}}" />
+	<TransientLoopMode Value="{{TRANSIENT_LOOP}}" />
+	<TransientEnvelope Value="{{TRANSIENT_ENV}}" />
 	<ComplexProFormants Value="100" />
 	<ComplexProEnvelope Value="128" />
 	<Sync Value="true" />

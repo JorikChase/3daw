@@ -1632,6 +1632,76 @@ test "warped clips: stretch follows markers and tempo, pitch independent, realti
     std.debug.print("\n[stretch] complex 2x + tempo halving + transpose, re-pitch/beats/tones: pitch and length as mapped; realtime == offline (bit-exact)\n", .{});
 }
 
+test "Beats settings reach the renderer: Preserve grid, Transient Loop Mode, no join clicks" {
+    const n0 = 96_000; // 2 s of a 220 Hz tone with harmonics: no onsets, so slices come from the grid
+    const x = try gpa.alloc(f32, n0);
+    for (x, 0..) |*v, i| {
+        var a: f64 = 0;
+        for (1..12) |k| a += @sin(2 * std.math.pi * 220 * @as(f64, @floatFromInt(k * i)) / 48_000) / @as(f64, @floatFromInt(k));
+        v.* = @floatCast(0.25 * a);
+    }
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    _ = try s.p.apply(gpa, .{ .set_clip_warp = .{ .clip = s.clip, .on = true, .mode = .beats } });
+    // the 2 s (4 beats) now span 8 beats: every quarter-note slice is slowed down 2×
+    const end_m = s.p.tracks.items[0].warp_markers.items[1].id;
+    _ = try s.p.apply(gpa, .{ .move_warp_marker = .{ .marker = end_m, .frame = n0, .tick = q(8) } });
+    _ = try s.p.apply(gpa, .{ .trim_clip = .{ .clip = s.clip, .start = 0, .length = q(8), .offset = 0 } });
+    var ref: f32 = 0;
+    for (2..x.len) |i| ref = @max(ref, @abs(x[i] - 2 * x[i - 1] + x[i - 2]));
+    const Stats = struct { quiet: usize, click: f32 };
+    const stats = struct {
+        fn f(y: []const f32, r: f32) Stats {
+            var quiet: usize = 0;
+            var i: usize = 4_800;
+            while (i + 480 <= 187_200) : (i += 480) quiet += @intFromBool(dsp.meter.peak(y[i .. i + 480]) < 0.01);
+            var c: f32 = 0;
+            var j: usize = 24_000; // slice joins every half second of timeline
+            while (j < 190_000) : (j += 24_000) {
+                for (j - 48..j + 48) |k| c = @max(c, @abs(y[k] - 2 * y[k - 1] + y[k - 2]));
+            }
+            return .{ .quiet = quiet, .click = c / r };
+        }
+    }.f;
+    for ([_]struct { lp: core.project.TransientLoop, legacy: bool }{ .{ .lp = .back_forth, .legacy = false }, .{ .lp = .forward, .legacy = false }, .{ .lp = .off, .legacy = false }, .{ .lp = .back_forth, .legacy = true } }) |cs| {
+        _ = try s.p.apply(gpa, .{ .set_clip_beats = .{ .clip = s.clip, .preserve = .quarter, .loop = cs.lp } });
+        graph.beats_legacy = cs.legacy;
+        defer graph.beats_legacy = false;
+        const o = try engine.renderToBuffers(gpa, &s.p, &s.store, .{ .start = 0, .end = q(8) });
+        defer for (o) |c| gpa.free(c);
+        const st = stats(o[0], ref);
+        // each slice starts at its grid line with the source's own pitch
+        try testing.expectApproxEqRel(@as(f64, 220), zcHz(o[0][24_200..34_000], 48_000), 0.003);
+        if (cs.legacy or cs.lp == .off) {
+            try testing.expect(st.quiet > 150); // half of every slice is silence
+        } else {
+            try testing.expectEqual(@as(usize, 0), st.quiet);
+            try testing.expect(st.click < 3);
+        }
+    }
+    // a Beats clip renders the same in realtime, in odd blocks
+    _ = try s.p.apply(gpa, .{ .set_clip_beats = .{ .clip = s.clip, .preserve = .eighth, .loop = .forward, .envelope = 70 } });
+    const off = try engine.renderToBuffers(gpa, &s.p, &s.store, .{ .start = 0, .end = q(8) });
+    defer for (off) |c| gpa.free(c);
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, off[0].len);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, off[0].len);
+    defer gpa.free(rr);
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < rl.len) : (k += 1) {
+        const m = @min(([_]usize{ 1, 97, 512, 33, 4096 })[k % 5], rl.len - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+}
+
 test "warped .als render (opt-in: TDAW_ALS_RENDER=<set.als>, TDAW_ALS_OUT=<dir>)" {
     const als_path = std.mem.span(std.c.getenv("TDAW_ALS_RENDER") orelse return error.SkipZigTest);
     const out_dir = std.mem.span(std.c.getenv("TDAW_ALS_OUT") orelse return error.SkipZigTest);

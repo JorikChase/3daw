@@ -1,6 +1,8 @@
 //! Shared build context. Each module's `src/<mod>/build_part.zig` fills in its module and tests.
 const std = @import("std");
 
+var test_filters: ?[]const []const u8 = null;
+
 pub const Ctx = struct {
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
@@ -21,7 +23,10 @@ pub const Ctx = struct {
 
     /// Registers `test-<name>` for a module and adds it to `zig build test`.
     pub fn addTests(c: *Ctx, b: *std.Build, name: []const u8, mod: *std.Build.Module) void {
-        const t = b.addTest(.{ .root_module = mod, .name = name });
+        // `-Dtest-filter=<substring>` (repeatable): run only the matching tests
+        if (test_filters == null) test_filters = b.option([]const []const u8, "test-filter", "Only run tests whose name contains this") orelse &.{};
+        const filters = test_filters.?;
+        const t = b.addTest(.{ .root_module = mod, .name = name, .filters = filters });
         const run = b.addRunArtifact(t);
         b.step(b.fmt("test-{s}", .{name}), b.fmt("Unit tests for src/{s}", .{name})).dependOn(&run.step);
         c.test_all.dependOn(&run.step);

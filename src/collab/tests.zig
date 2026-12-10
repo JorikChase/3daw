@@ -439,6 +439,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         // M4 stretch
         .set_clip_warp => .{ .set_clip_warp = .{ .clip = anyOf(r, p, "clips"), .on = r.boolean(), .mode = r.enumValue(P.WarpMode) } },
         .set_clip_pitch => .{ .set_clip_pitch = .{ .clip = anyOf(r, p, "clips"), .transpose = r.intRangeAtMost(i8, -50, 50), .detune = r.float(f32) * 110 - 55 } },
+        .set_clip_beats => .{ .set_clip_beats = .{ .clip = anyOf(r, p, "clips"), .preserve = r.enumValue(P.BeatsPreserve), .loop = r.enumValue(P.TransientLoop), .envelope = r.float(f32) * 110 - 5 } },
         .add_warp_marker => .{ .add_warp_marker = .{ .clip = anyOf(r, p, "clips"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
         .move_warp_marker => .{ .move_warp_marker = .{ .marker = anyOf(r, p, "warp_markers"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
         .remove_warp_marker => .{ .remove_warp_marker = .{ .marker = anyOf(r, p, "warp_markers") } },
@@ -608,7 +609,7 @@ test "fuzz: two peers, every Command variant, concurrent rounds converge byte-id
     // every seed must converge; every Command variant must be applied in at least one seed (per
     // seed it is random which rare variants come up, more so as variants are added)
     var seen = std.EnumArray(std.meta.Tag(Command), usize).initFill(0);
-    for ([_]u64{ 0x3DA3, 1, 2, 3, 4 }) |seed| try fuzzOnce(seed, &seen);
+    for ([_]u64{ 0x3DA3, 1, 2, 3, 4, 5, 6, 7 }) |seed| try fuzzOnce(seed, &seen);
     for (std.enums.values(std.meta.Tag(Command))) |t| {
         if (seen.get(t) == 0) std.debug.print("variant never applied in any seed: {s}\n", .{@tagName(t)});
         try testing.expect(seen.get(t) > 0);
