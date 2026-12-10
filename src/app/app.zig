@@ -2135,6 +2135,11 @@ pub const App = struct {
                 };
                 try app.pal.run(.action, @intFromEnum(act), if (app.win) |w| w.view.sel_track else null, null);
             },
+            .inst_preset => |x| {
+                var arena = std.heap.ArenaAllocator.init(app.gpa);
+                defer arena.deinit();
+                _ = @import("inst_ctl.zig").presetLoad(app, arena.allocator(), x.device, x.name) catch |e| app.sayWarn("Preset {s}: {t}", .{ x.name, e });
+            },
             // Sampler Rack: the open panel, and local browser samples dropped on the rack
             .rack_pick => |x| {
                 var arena = std.heap.ArenaAllocator.init(app.gpa);

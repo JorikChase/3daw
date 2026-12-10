@@ -206,6 +206,8 @@ const Rt = struct {
     /// M4: MIDI takes (audio thread → `Engine.drainMidiTakes`) and the MIDI tracks recording.
     midi_rec: graph.midi.RecRing = .{},
     midi_rec_tracks: [32]core.Id = undefined,
+    /// D110: live note-ons on armed MIDI tracks (audio thread → `Engine.drainNoteTap`).
+    note_tap: graph.midi.RecRing = .{},
     n_midi_rec: usize = 0,
     // published to other threads
     playhead_sample: core.rt.Atomic(i64) = .init(0),
@@ -321,6 +323,7 @@ pub const Engine = struct {
         e.rt.ceiling = @min(1, dsp.dbToLin(cfg.output_ceiling_db));
         renderer.graphChanged(g0);
         renderer.midi_rec = &e.rt.midi_rec;
+        renderer.note_tap = &e.rt.note_tap;
         renderer.sess_out = &e.rt.sess_events;
 
         e.recorder = try gpa.create(record.Recorder);
@@ -541,6 +544,13 @@ pub const Engine = struct {
     pub fn drainSession(e: *Engine, out: []SessEvent) usize {
         var n: usize = 0;
         while (n < out.len) : (n += 1) out[n] = e.rt.sess_events.pop() orelse break;
+        return n;
+    }
+
+    /// D110: live note-ons played into armed MIDI tracks since the last call. Control thread.
+    pub fn drainNoteTap(e: *Engine, out: []graph.midi.RecMsg) usize {
+        var n: usize = 0;
+        while (n < out.len) : (n += 1) out[n] = e.rt.note_tap.pop() orelse break;
         return n;
     }
 

@@ -215,6 +215,9 @@ pub const Renderer = struct {
     live_n: usize = 0,
     /// Recording: live input on armed MIDI tracks goes here too (set by the engine).
     midi_rec: ?*graph.midi.RecRing = null,
+    /// D110 3MAGIC: note-ons from live input on armed MIDI tracks, recording or not (the grid
+    /// drops a ball for each one into the armed source).
+    note_tap: ?*graph.midi.RecRing = null,
     /// Live MIDI input (CoreMIDI thread → here); monitored on armed MIDI tracks.
     midi_in: ?*graph.midi.Ring = null,
     /// M5 MIDI: audition notes (UI thread → here), each for one track.
@@ -267,6 +270,7 @@ pub const Renderer = struct {
         r.live_n = 0;
         r.midi_in = null;
         r.midi_rec = null;
+        r.note_tap = null;
         r.audition_in = null; // M5 MIDI
         r.block_host = 0;
         r.host_per_sample = 0;
@@ -641,6 +645,14 @@ pub const Renderer = struct {
             if (t.midi_armed and r.live_n > 0 and r.record_lock) if (r.midi_rec) |q| {
                 for (r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |m, o| {
                     if (m.track != 0 or o < r.seg_off or o >= r.seg_off + n or !graph.midi.accepts(m, t.midi_src, t.midi_ch)) continue;
+                    _ = q.push(.{ .kind = .msg, .track = t.id, .tick = g.sampleToTick(r.pos + @as(i64, @intCast(o - r.seg_off))), .msg = m });
+                }
+            };
+            // D110: note-ons on an armed MIDI track (hardware input only, never auditions)
+            if (t.midi_armed and r.live_n > 0) if (r.note_tap) |q| {
+                for (r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |m, o| {
+                    if (m.track != 0 or o < r.seg_off or o >= r.seg_off + n or !graph.midi.accepts(m, t.midi_src, t.midi_ch)) continue;
+                    if (m.bytes[0] & 0xF0 != 0x90 or m.bytes[2] == 0) continue;
                     _ = q.push(.{ .kind = .msg, .track = t.id, .tick = g.sampleToTick(r.pos + @as(i64, @intCast(o - r.seg_off))), .msg = m });
                 }
             };

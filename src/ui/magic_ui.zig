@@ -23,6 +23,7 @@ const vw = @import("view.zig");
 const anim = @import("anim.zig");
 pub const tm = @import("magic/tilemap.zig");
 pub const flow = @import("magic/flow.zig");
+pub const patch = @import("magic/patch.zig");
 
 const View = vw.View;
 const Rect = draw.Rect;
@@ -69,50 +70,133 @@ const ground: u8 = 2;
 
 pub const Ball = struct { r: tm.Roll = undefined, hue: u8 = 0, alive: bool = false, ttl: f32 = 0 };
 
-/// D110 sound pipeline (magic/flow.zig): source tile + track, output tile + track, vials, and
-/// the caches the per-frame sync keeps (trace, emissions, arrivals, ball positions).
-pub const Pipe = struct {
-    src: ?[2]i32 = null,
-    out: ?[2]i32 = null,
-    src_track: core.Id = 0,
-    out_track: core.Id = 0,
-    /// Pattern steps (sixteenths) waiting to be written into the pattern clip (null = written;
-    /// after that the clip on the timeline is the truth).
+/// D110 sound pipeline (magic/flow.zig), step 2: several sources and outputs on one map. Each
+/// source is a real MIDI track (pattern clip + live clip) on a channel tile; each output is a
+/// real track with its own instrument on a channel tile. A source's ball plays at the first
+/// output it reaches. Vials are shared by every ball that passes them.
+pub const max_sources = 6;
+pub const max_outputs = 6;
+/// The step editor: one bar of sixteenths.
+pub const n_steps = 16;
+const none8: u8 = 0xff;
+
+pub const Live = struct { tick: core.Tick, key: u8, vel: f32 };
+
+pub const Source = struct {
+    tile: [2]i32 = .{ 0, 0 },
+    track: core.Id = 0,
+    /// Step velocities (0 = off, sixteenths) waiting to be written into the pattern clip (null =
+    /// written; after that the clip on the timeline is the truth).
     pattern: ?[64]u8 = null,
     pattern_len: u8 = 0,
-    pattern_key: u8 = 48,
+    key: u8 = 48,
+    /// Ball colour (a patch's colour for a source made from the cauldron).
+    color: u32 = 0x62c96a,
+    /// Click / MIDI-key notes waiting for the live clip.
+    live: [32]Live = undefined,
+    n_live: u8 = 0,
+    /// The first bar of the pattern clip as steps (read every frame; the step editor's state).
+    steps: [n_steps]u8 = @splat(0),
+    has_pattern: bool = false,
+    trace: flow.Trace = .{},
+    trace_key: u64 = 0,
+    em: std.ArrayList(flow.Emission) = .empty,
+};
+
+pub const Output = struct {
+    tile: [2]i32 = .{ 0, 0 },
+    track: core.Id = 0,
+    /// Instrument of a new output track, unless a patch says otherwise.
+    inst: core.project.DeviceKind = .specimen,
+    /// Cauldron patch this output plays (index in `Pipe.patches`, none8 = the stub instrument).
+    patch: u8 = none8,
+    /// Instrument device a preset was requested for (once per device).
+    preset_dev: core.Id = 0,
+    /// Vial EQs (filter vials) and patch FX devices on this track.
+    eq: [flow.max_vials]core.Id = @splat(0),
+    fx: [8]core.Id = @splat(0),
+    arr: std.ArrayList(core.project.NewNote) = .empty,
+    synced: bool = false,
+    /// Sources whose balls arrive here (bits), and the vials any of them passes (bits).
+    feeds: u32 = 0,
+    passed: u32 = 0,
+};
+
+pub const Pipe = struct {
+    srcs: [max_sources]Source = @splat(.{}),
+    n_src: u8 = 0,
+    outs: [max_outputs]Output = @splat(.{}),
+    n_out: u8 = 0,
+    out_tiles: [max_outputs][2]i32 = undefined,
+    /// Selected source: the step editor shows it, MIDI keys play into it (its track is armed).
+    sel: u8 = 0,
+    /// The source track last armed for the selection (re-armed only when the selection moves).
+    armed_for: core.Id = 0,
     vials: [flow.max_vials]flow.Vial = undefined,
     n_vials: u8 = 0,
     speed: f32 = 1,
     snap: f32 = 0,
-    /// Instrument for a new output track (the stub patch until the cauldron panel lands).
-    inst: core.project.DeviceKind = .specimen,
-    /// Click / live notes waiting for the live clip to exist (tick, key).
-    live: [32][2]i64 = undefined,
-    n_live: u8 = 0,
-    /// Caches (rebuilt when the map or the config changes).
-    trace: flow.Trace = .{},
-    trace_key: u64 = 0,
-    em: std.ArrayList(flow.Emission) = .empty,
-    arr: std.ArrayList(core.project.NewNote) = .empty,
-    /// Structural edits wait for the project to move (or a few frames) before repeating.
+    /// Structural edits wait for the project to move (or 20 frames) before repeating.
     wait_rev: u64 = std.math.maxInt(u64),
     wait_frames: u8 = 0,
+    /// Every output's arrivals clip matches its balls.
     synced: bool = false,
     /// D110 "stop returns to start": where play began (Live's start marker); a stop locates back.
+    /// Off = pause: stop leaves the playhead (and every ball) where it is.
+    return_to_start: bool = true,
     play_from: core.Tick = 0,
     was_playing: bool = false,
+    /// A transport request from the grid / MCP, issued on the next frame.
+    transport: ?T.Transport = null,
     /// Edits may be issued (inside the frame's update only: requests made from an MCP call
     /// between frames would be dropped when the next frame starts).
     live_edits: bool = false,
-    /// Vial EQ devices to remove (vial taken away or changed kind).
-    drop: [flow.max_vials]core.Id = undefined,
+    /// Devices to remove (vial taken away or changed kind, patch FX gone).
+    drop: [16]core.Id = undefined,
     n_drop: u8 = 0,
-    balls: [64]flow.Ball = undefined,
+    /// MIDI keys to play as if from a hardware keyboard (MCP tests): key, velocity 1..127.
+    keys: [16][2]u8 = undefined,
+    n_keys: u8 = 0,
+    /// The 3MAGIC Reverb return (reverb vials send to it) and its reverb.
+    rev_track: core.Id = 0,
+    /// Cauldron (D110 (1)): patches (ZON contract, magic/patch.zig) in an arena, the ingredients
+    /// in the cauldron now and the patch they brew (the stub panel).
+    arena: ?std.heap.ArenaAllocator = null,
+    patches: [8]patch.Patch = undefined,
+    n_patches: u8 = 0,
+    cauldron: [16]u8 = undefined,
+    n_cauldron: u8 = 0,
+    brewed: u8 = none8,
+    balls: [256]flow.Ball = undefined,
     n_balls: usize = 0,
 
-    pub fn cfg(pp: *const Pipe) ?flow.Config {
-        return .{ .src = pp.src orelse return null, .out = pp.out orelse return null, .speed = pp.speed, .snap = pp.snap, .vials = pp.vials[0..pp.n_vials] };
+    pub fn cfg(pp: *const Pipe, i: usize) flow.Config {
+        return .{ .src = pp.srcs[i].tile, .outs = pp.out_tiles[0..pp.n_out], .speed = pp.speed, .snap = pp.snap, .vials = pp.vials[0..pp.n_vials] };
+    }
+
+    pub fn deinit(pp: *Pipe, gpa: std.mem.Allocator) void {
+        for (&pp.srcs) |*s| {
+            s.trace.deinit(gpa);
+            s.em.deinit(gpa);
+        }
+        for (&pp.outs) |*o| o.arr.deinit(gpa);
+        if (pp.arena) |*a| a.deinit();
+        pp.arena = null;
+    }
+
+    pub fn srcAt(pp: *const Pipe, t: [2]i32) ?usize {
+        for (pp.srcs[0..pp.n_src], 0..) |s, i| if (s.tile[0] == t[0] and s.tile[1] == t[1]) return i;
+        return null;
+    }
+
+    pub fn outAt(pp: *const Pipe, t: [2]i32) ?usize {
+        for (pp.outs[0..pp.n_out], 0..) |o, i| if (o.tile[0] == t[0] and o.tile[1] == t[1]) return i;
+        return null;
+    }
+
+    fn refreshTiles(pp: *Pipe) void {
+        for (pp.outs[0..pp.n_out], 0..) |o, i| pp.out_tiles[i] = o.tile;
+        for (pp.srcs[0..pp.n_src]) |*s| s.trace_key = 0;
     }
 };
 
@@ -153,11 +237,12 @@ pub const State = struct {
     /// free-running simulation (kept for A/B tests only).
     free_mode: bool = false,
     pipe: Pipe = .{},
+    /// The step editor's pads (for the velocity lane drag).
+    steps_rect: Rect = .{},
+    panel_rect: Rect = .{},
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
-        s.pipe.trace.deinit(gpa);
-        s.pipe.em.deinit(gpa);
-        s.pipe.arr.deinit(gpa);
+        s.pipe.deinit(gpa);
         if (s.map) |*m| m.deinit();
         s.map = null;
     }
@@ -289,10 +374,12 @@ pub fn draw_(v: *View, e: *draw.Emitter, i: u16, r: Rect) void {
     const st = std.fmt.bufPrint(&sb2, "{s}  ·  height +{d} · Shift drag/wheel or PgUp/PgDn height · R rotate · [ ] flip · Ctrl height-lock · Lift = pump on a climb", .{ if (s.last_status == .ok) "" else @tagName(s.last_status), s.zoff }) catch "";
     e.text(.micro, st, fr.x + fr.w + 12, bar.y + 15, if (s.last_status == .ok) v.tok.text_dim else hex("#e8463c"), r);
 
-    const area = Rect{ .x = r.x, .y = r.y + 34, .w = r.w, .h = @max(0, r.h - 34) };
+    const ph = panelH(s);
+    const area = Rect{ .x = r.x, .y = r.y + 34, .w = r.w, .h = @max(0, r.h - 34 - ph) };
     s.rect = area;
     const g = geo(v, area);
     v.node(.{ .magic_map = 0 }, area, area);
+    s.panel_rect = if (ph > 0) Rect{ .x = r.x + 6, .y = area.y + area.h, .w = r.w - 12, .h = ph - 6 } else .{};
 
     // ghosts follow the pointer (rebuilt each frame)
     updateGhosts(v, m, g, area);
@@ -336,6 +423,7 @@ pub fn draw_(v: *View, e: *draw.Emitter, i: u16, r: Rect) void {
         prim.shape(e, lr, tk.withAlpha(hex("#101018"), 210), .{ .corner = @splat(.round), .size = @splat(4) }, area);
         e.text(.micro, txt, lr.x + 5, lr.y + 11.5, if (s.last_status == .ok) hex("#9ff0c0") else hex("#e8463c"), area);
     };
+    if (ph > 0) drawPanel(v, e, s.panel_rect);
 }
 
 const Ramp = struct { bits: u32, rise: f32 };
@@ -560,12 +648,22 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods) vo
     const s = &v.magic;
     switch (target) {
         .magic_tool => |k| {
-            if (k < tools.len) s.tool = tools[k] else if (k == 100) s.module = @intCast((s.module + 1) % module_types.len) else if (k == 101) flip(v);
+            if (k < tools.len) s.tool = tools[k] else if (k == 100) s.module = @intCast((s.module + 1) % module_types.len) else if (k == 101) flip(v) else if (k >= 110) panelDown(v, k, x, y, mods);
         },
         .magic_map => {
             const m = ensureMap(v);
             const h = pick(v, x, y) orelse return;
             _ = m.clearGhosts(0, 0, map_w - 1, map_h - 1);
+            // D110 step 2: a click on a source tile drops a ball (and selects that source); the
+            // routing tools still drag out of it (a click without a drag drops the ball on up)
+            if (s.pipe.srcAt(.{ h.x, h.y })) |si| switch (s.tool) {
+                .waterway, .cable, .erase => {},
+                else => {
+                    selectSource(v, si);
+                    clickSource(v, si, null, 0.9);
+                    return;
+                },
+            };
             switch (s.tool) {
                 .module => {
                     const mt = module_types[s.module];
@@ -600,6 +698,13 @@ pub fn pointerUp(v: *View, x: f32, y: f32) void {
     const m = ensureMap(v);
     _ = m.clearGhosts(0, 0, map_w - 1, map_h - 1);
     const b = pick(v, x, y) orelse return;
+    if (b.x == a[0] and b.y == a[1]) if (s.pipe.srcAt(a)) |si| {
+        selectSource(v, si);
+        clickSource(v, si, null, 0.9);
+        s.lock_z = null;
+        s.shift_y = null;
+        return;
+    };
     const kind: tm.Kind = if (s.tool == .waterway) .channel else .cable;
     s.last_status = m.route(kind, a, .{ b.x, b.y }, s.za, endZ(s, m, .{ b.x, b.y }, s.za), .execute);
     s.lock_z = null;
@@ -773,14 +878,23 @@ pub fn tick(v: *View) void {
 // ------------------------------------------------------------------ D110 sound pipeline
 
 const P = core.project;
-const name_src = "3MAGIC Source";
-const name_out = "3MAGIC Out";
 const name_pattern = "3MAGIC pattern";
 const name_live = "3MAGIC live";
 const name_arr = "3MAGIC arrivals";
+const name_rev = "3MAGIC Reverb";
 const tpq = core.time.ticks_per_quarter;
-/// Coalesce key for regenerated arrivals: one undo step per burst of regeneration.
+/// Coalesce keys: one undo step per burst of regenerated arrivals / patch parameters.
 const coalesce_arr: u64 = 0x3a61c_0110;
+const coalesce_patch: u64 = 0x3a61c_0111;
+
+/// "3MAGIC Source", "3MAGIC Source 2", … (the first keeps the step-1 name, so old projects adopt).
+fn srcName(i: usize, buf: []u8) []const u8 {
+    return if (i == 0) "3MAGIC Source" else std.fmt.bufPrint(buf, "3MAGIC Source {d}", .{i + 1}) catch "3MAGIC Source";
+}
+
+fn outName(i: usize, buf: []u8) []const u8 {
+    return if (i == 0) "3MAGIC Out" else std.fmt.bufPrint(buf, "3MAGIC Out {d}", .{i + 1}) catch "3MAGIC Out";
+}
 
 fn trackNamed(p: *const core.Project, name: []const u8) ?*const core.Track {
     for (p.tracks.items) |*t| if (std.mem.eql(u8, t.name.slice(), name)) return t;
@@ -797,6 +911,12 @@ fn clipNamed(t: *const core.Track, name: []const u8) ?*const P.MidiClip {
     return null;
 }
 
+fn deviceOn(t: *const core.Track, id: core.Id) ?*const core.Device {
+    if (id == 0) return null;
+    for (t.devices.items) |*d| if (d.id == id) return d;
+    return null;
+}
+
 /// The trace depends on the built (non-ghost) map and the pipeline config.
 fn traceKey(m: *const tm.Map, c: flow.Config) u64 {
     var h = std.hash.Wyhash.init(0x110);
@@ -806,7 +926,7 @@ fn traceKey(m: *const tm.Map, c: flow.Config) u64 {
         while (x < map_w) : (x += 1) for (m.run(x, y)) |e| if (!e.isGhost()) h.update(std.mem.asBytes(&e));
     }
     h.update(std.mem.asBytes(&c.src));
-    h.update(std.mem.asBytes(&c.out));
+    for (c.outs) |o| h.update(std.mem.asBytes(&o));
     h.update(std.mem.asBytes(&c.speed));
     h.update(std.mem.asBytes(&c.snap));
     for (c.vials) |vl| {
@@ -816,13 +936,11 @@ fn traceKey(m: *const tm.Map, c: flow.Config) u64 {
     return h.final();
 }
 
-/// May the sync issue structural edits this frame? (Waits until the project moved since the
-/// last ones, or 20 frames.)
+/// May the sync issue structural edits now? (Once per project revision: after an edit it waits
+/// until the project moved, or 20 frames.)
 fn ready(pp: *Pipe, p: *const core.Project) bool {
     if (!pp.live_edits) return false;
-    if (pp.wait_rev == std.math.maxInt(u64) or p.revision != pp.wait_rev) return true;
-    pp.wait_frames +|= 1;
-    return pp.wait_frames > 20;
+    return pp.wait_rev == std.math.maxInt(u64) or p.revision != pp.wait_rev or pp.wait_frames > 20;
 }
 
 fn sent(pp: *Pipe, p: *const core.Project) void {
@@ -830,11 +948,21 @@ fn sent(pp: *Pipe, p: *const core.Project) void {
     pp.wait_frames = 0;
 }
 
-/// Per frame (and after every `magic` op): make the project match the pipeline. Creates the
-/// source / output tracks and their clips once, writes a pending pattern, adds click / live
-/// notes, keeps the vials' filter devices in step, and rewrites the arrivals clip when the
-/// notes the balls deliver changed (a timeline edit of the source clip, a new route, a vial…).
-/// Then places the balls at the song time.
+fn dropDevice(pp: *Pipe, d: core.Id) void {
+    if (d == 0 or pp.n_drop == pp.drop.len) return;
+    pp.drop[pp.n_drop] = d;
+    pp.n_drop += 1;
+}
+
+pub fn patchOf(pp: *const Pipe, i: u8) ?*const patch.Patch {
+    return if (i < pp.n_patches) &pp.patches[i] else null;
+}
+
+/// Per frame (and after every `magic` op, without edits): make the project match the map.
+/// Creates the source / output tracks and their clips, writes pending patterns and click / live
+/// notes, applies the outputs' patches, keeps the vial devices (EQs, the reverb send) in step,
+/// and rewrites each output's arrivals clip when the notes its balls deliver changed (a timeline
+/// edit, a new route, a vial…). Then places the balls at the song time.
 pub fn sync(v: *View, edits: bool) void {
     const s = &v.magic;
     const pp = &s.pipe;
@@ -842,147 +970,288 @@ pub fn sync(v: *View, edits: bool) void {
     pp.n_balls = 0;
     const m = &(s.map orelse return);
     const p = v.project orelse return;
-    const c = pp.cfg() orelse return;
-    // stop returns to where play began, so every ball goes back to the start too
-    if (!edits) {} else if (v.status.playing) {
-        pp.was_playing = true;
-    } else {
-        if (pp.was_playing) v.req(.{ .transport = .{ .locate = pp.play_from } }) else pp.play_from = v.status.playhead;
-        pp.was_playing = false;
-    }
+    if (pp.n_src == 0 and pp.n_out == 0) return;
+    if (edits and pp.wait_rev == p.revision) pp.wait_frames +|= 1;
+    // stop returns to where play began (unless the grid is in pause mode), and the balls too
     if (edits) {
+        if (v.status.playing) {
+            pp.was_playing = true;
+        } else {
+            if (pp.was_playing and pp.return_to_start) v.req(.{ .transport = .{ .locate = pp.play_from } }) else if (!pp.was_playing) pp.play_from = v.status.playhead;
+            pp.was_playing = false;
+        }
+        if (pp.transport) |t| {
+            v.req(.{ .transport = t });
+            pp.transport = null;
+        }
         for (pp.drop[0..pp.n_drop]) |d| v.edit(.{ .remove_device = .{ .device = d } }, 0);
         pp.n_drop = 0;
+        // MIDI keys as if from a hardware keyboard (the engine's live input path)
+        for (pp.keys[0..pp.n_keys]) |k| {
+            v.req(.{ .audition = .{ .track = 0, .key = k[0], .velocity = @as(f32, @floatFromInt(k[1])) / 127, .on = true } });
+            v.req(.{ .audition = .{ .track = 0, .key = k[0], .on = false } });
+        }
+        pp.n_keys = 0;
+        // live notes played into an armed source track: a ball each, at the key press
+        for (v.status.live_notes) |ln| for (pp.srcs[0..pp.n_src]) |*src| if (src.track == ln.track and src.n_live < src.live.len) {
+            src.live[src.n_live] = .{ .tick = ln.tick, .key = ln.key, .vel = ln.velocity };
+            src.n_live += 1;
+        };
     }
-    // tracks: adopt by name, else create (once)
-    if (pp.src_track == 0) if (trackNamed(p, name_src)) |t| {
-        pp.src_track = t.id;
+    // ---- sources: track, pattern clip, live clip
+    var all_src = true;
+    for (pp.srcs[0..pp.n_src], 0..) |*src, i| {
+        if (!syncSource(v, p, pp, src, i)) all_src = false;
+    }
+    // the selected source is armed (MIDI keys play into it)
+    if (edits and pp.sel < pp.n_src) if (trackById(p, pp.srcs[pp.sel].track)) |t| if (pp.armed_for != t.id) {
+        if (!t.arm) v.edit(.{ .set_track_arm = .{ .track = t.id, .on = true } }, 0);
+        pp.armed_for = t.id;
     };
-    if (pp.out_track == 0) if (trackNamed(p, name_out)) |t| {
-        pp.out_track = t.id;
+    // ---- traces and emissions
+    for (pp.srcs[0..pp.n_src], 0..) |*src, i| {
+        const c = pp.cfg(i);
+        const k = traceKey(m, c);
+        if (k != src.trace_key or src.trace.samples.items.len == 0) {
+            src.trace.deinit(v.gpa);
+            src.trace = flow.trace(v.gpa, m, c) catch .{};
+            src.trace_key = k;
+        }
+        if (trackById(p, src.track)) |t| {
+            flow.emissions(v.gpa, p, t.id, 0, &src.em) catch {};
+        } else src.em.clearRetainingCapacity();
+    }
+    // ---- outputs
+    var all_synced = all_src;
+    for (pp.outs[0..pp.n_out], 0..) |*o, oi| {
+        o.feeds = 0;
+        o.passed = 0;
+        o.arr.clearRetainingCapacity();
+        for (pp.srcs[0..pp.n_src], 0..) |*src, i| {
+            if (src.trace.arrive == null or src.trace.out_idx != oi) continue;
+            o.feeds |= @as(u32, 1) << @intCast(i);
+            o.passed |= src.trace.passed;
+            flow.appendArrivals(v.gpa, src.em.items, &src.trace, pp.cfg(i), &o.arr) catch {};
+        }
+        flow.sortNotes(o.arr.items);
+        if (!syncOutput(v, p, pp, o, oi)) all_synced = false;
+    }
+    syncReverb(v, p, pp);
+    pp.synced = all_synced;
+    placeBalls(v);
+}
+
+/// One source: its track, the pattern clip (a pending pattern written into it), the live clip
+/// (pending click / key notes added), and the step grid read back from the pattern clip.
+/// False while something is still being created.
+fn syncSource(v: *View, p: *const core.Project, pp: *Pipe, src: *Source, i: usize) bool {
+    var nb: [32]u8 = undefined;
+    const nm = srcName(i, &nb);
+    if (src.track != 0 and trackById(p, src.track) == null) src.track = 0;
+    if (src.track == 0) if (trackNamed(p, nm)) |t| {
+        src.track = t.id;
     };
-    const st = trackById(p, pp.src_track) orelse {
-        pp.src_track = 0;
+    const st = trackById(p, src.track) orelse {
         if (ready(pp, p)) {
-            v.edit(.{ .add_track = .{ .name = core.Name.from(name_src), .kind = .midi, .color = 0x62c96a } }, 0);
+            v.edit(.{ .add_track = .{ .name = core.Name.from(nm), .kind = .midi, .color = src.color } }, 0);
             sent(pp, p);
         }
-        return;
+        return false;
     };
-    const ot = trackById(p, pp.out_track) orelse {
-        pp.out_track = 0;
-        if (ready(pp, p)) {
-            v.edit(.{ .add_track = .{ .name = core.Name.from(name_out), .kind = .midi, .color = 0xffae48 } }, 0);
-            sent(pp, p);
-        }
-        return;
-    };
-    if (P.instrumentIndex(ot) == null and ready(pp, p)) {
-        v.edit(.{ .set_instrument = .{ .track = ot.id, .kind = pp.inst } }, 0);
+    const pc = clipNamed(st, name_pattern);
+    src.has_pattern = pc != null;
+    if (pc) |c| {
+        const key = if (c.link != P.none) c.link else c.id;
+        flow.clipSteps(st.notes.items, key, c.offset, &src.steps);
+    } else src.steps = @splat(0);
+    if (src.pattern) |*pat| {
+        const c = pc orelse {
+            if (ready(pp, p)) {
+                v.edit(.{ .add_midi_clip = .{ .track = st.id, .start = 0, .length = 16 * tpq, .name = core.Name.from(name_pattern), .color = src.color } }, 0);
+                sent(pp, p);
+            }
+            return false;
+        };
+        if (!ready(pp, p)) return false;
+        var buf: [64]P.NewNote = undefined;
+        const n = flow.stepNotes(pat[0..src.pattern_len], src.key, &buf);
+        var ids: [256]core.Id = undefined;
+        var k: usize = 0;
+        const key = if (c.link != P.none) c.link else c.id;
+        for (st.notes.items) |nt| if (nt.clip == key and k < ids.len) {
+            ids[k] = nt.id;
+            k += 1;
+        };
+        // one bar per 16 steps; the clip loops it
+        const bar = 4 * tpq;
+        const lap: i64 = @divTrunc(@as(i64, src.pattern_len) + 15, 16) * bar;
+        if (k > 0) v.edit(.{ .remove_notes = .{ .notes = v.batch.allocator().dupe(core.Id, ids[0..k]) catch return false } }, 0);
+        if (n > 0) v.edit(.{ .add_notes = .{ .clip = c.id, .notes = v.batch.allocator().dupe(P.NewNote, buf[0..n]) catch return false } }, 0);
+        if (!c.loop.on or c.loop.start != 0 or c.loop.end != @max(bar, lap)) v.edit(.{ .set_clip_loop = .{ .clip = c.id, .on = true, .start = 0, .end = @max(bar, lap) } }, 0);
+        src.pattern = null;
         sent(pp, p);
+        return false;
     }
-    // the pattern clip (4 bars, a 1-bar loop) and the pattern written into it once
-    if (pp.pattern) |*pat| {
-        if (clipNamed(st, name_pattern)) |pc| {
+    if (src.n_live > 0) {
+        const lc = clipNamed(st, name_live) orelse {
             if (ready(pp, p)) {
-                var buf: [64]P.NewNote = undefined;
-                const n = flow.patternNotes(pat[0..pp.pattern_len], pp.pattern_key, &buf);
-                var ids: [256]core.Id = undefined;
-                var k: usize = 0;
-                const key = if (pc.link != P.none) pc.link else pc.id;
-                for (st.notes.items) |nt| if (nt.clip == key and k < ids.len) {
-                    ids[k] = nt.id;
-                    k += 1;
-                };
-                if (k > 0) v.edit(.{ .remove_notes = .{ .notes = v.batch.allocator().dupe(core.Id, ids[0..k]) catch return } }, 0);
-                if (n > 0) v.edit(.{ .add_notes = .{ .clip = pc.id, .notes = v.batch.allocator().dupe(P.NewNote, buf[0..n]) catch return } }, 0);
-                const bar = 4 * tpq;
-                const lap: i64 = @divTrunc(@as(i64, pp.pattern_len) + 15, 16) * bar;
-                v.edit(.{ .set_clip_loop = .{ .clip = pc.id, .on = true, .start = 0, .end = @max(bar, lap) } }, 0);
-                pp.pattern = null;
-                sent(pp, p);
-                return;
-            }
-        } else if (ready(pp, p)) {
-            v.edit(.{ .add_midi_clip = .{ .track = st.id, .start = 0, .length = 16 * tpq, .name = core.Name.from(name_pattern), .color = 0x62c96a } }, 0);
-            sent(pp, p);
-            return;
-        }
-    }
-    // click / live notes: into the live clip at their song time
-    if (pp.n_live > 0) {
-        if (clipNamed(st, name_live)) |lc| {
-            if (ready(pp, p)) {
-                for (pp.live[0..pp.n_live]) |ln| v.edit(.{ .add_note = .{ .clip = lc.id, .tick = ln[0] - lc.start + lc.offset, .length = @divExact(tpq, 4), .key = @intCast(ln[1]), .velocity = 0.9 } }, 0);
-                pp.n_live = 0;
+                v.edit(.{ .add_midi_clip = .{ .track = st.id, .start = 0, .length = 256 * tpq, .name = core.Name.from(name_live), .color = 0x3fb6e8 } }, 0);
                 sent(pp, p);
             }
-        } else if (ready(pp, p)) {
-            v.edit(.{ .add_midi_clip = .{ .track = st.id, .start = 0, .length = 256 * tpq, .name = core.Name.from(name_live), .color = 0x3fb6e8 } }, 0);
-            sent(pp, p);
-            return;
-        }
+            return false;
+        };
+        if (!ready(pp, p)) return false;
+        for (src.live[0..src.n_live]) |ln| v.edit(.{ .add_note = .{ .clip = lc.id, .tick = ln.tick - lc.start + lc.offset, .length = @divExact(tpq, 4), .key = ln.key, .velocity = ln.vel } }, 0);
+        src.n_live = 0;
+        sent(pp, p);
+        return false;
     }
     if (clipNamed(st, name_live)) |lc| if (lc.loop.on and ready(pp, p)) {
         v.edit(.{ .set_clip_loop = .{ .clip = lc.id, .on = false, .start = 0, .end = lc.length } }, 0);
         sent(pp, p);
     };
-    // the trace (cached on the map + config)
-    const tk_ = traceKey(m, c);
-    if (tk_ != pp.trace_key or pp.trace.samples.items.len == 0) {
-        pp.trace.deinit(v.gpa);
-        pp.trace = flow.trace(v.gpa, m, c) catch .{};
-        pp.trace_key = tk_;
-    }
-    flow.emissions(v.gpa, p, st.id, 0, &pp.em) catch return;
-    flow.arrivals(v.gpa, pp.em.items, &pp.trace, c, &pp.arr) catch return;
-    // vials with a filter: an EQ (one high-cut band) on the output track, bypassed when the
-    // balls do not pass the vial
-    for (pp.vials[0..pp.n_vials], 0..) |*vl, i| if (vl.kind == .filter) {
-        var dev: ?*const core.Device = null;
-        for (ot.devices.items) |*d| if (d.id == vl.device) {
-            dev = d;
-        };
-        if (dev == null) {
-            vl.device = 0;
-            // adopt the newest EQ no other vial owns
-            var j = ot.devices.items.len;
-            while (j > 0) {
-                j -= 1;
-                const d = &ot.devices.items[j];
-                if (d.kind != .eq) continue;
-                var owned = false;
-                for (pp.vials[0..pp.n_vials]) |o| owned = owned or o.device == d.id;
-                if (!owned) {
-                    vl.device = d.id;
-                    dev = d;
-                    break;
-                }
-            }
+    return true;
+}
+
+/// One output: its track and instrument (or the patch's), the patch's preset, params and FX, the
+/// filter vials' EQs, and the arrivals clip. False while not in step.
+fn syncOutput(v: *View, p: *const core.Project, pp: *Pipe, o: *Output, oi: usize) bool {
+    const edits = pp.live_edits;
+    var nb: [32]u8 = undefined;
+    const nm = outName(oi, &nb);
+    if (o.track != 0 and trackById(p, o.track) == null) o.track = 0;
+    if (o.track == 0) if (trackNamed(p, nm)) |t| {
+        o.track = t.id;
+    };
+    const pt = patchOf(pp, o.patch);
+    const ot = trackById(p, o.track) orelse {
+        if (ready(pp, p)) {
+            v.edit(.{ .add_track = .{ .name = core.Name.from(nm), .kind = .midi, .color = if (pt) |x| x.color else 0xffae48 } }, 0);
+            sent(pp, p);
         }
-        const d = dev orelse {
+        return false;
+    };
+    // instrument: the patch's kind, else the output's stub
+    const want_kind: P.DeviceKind = if (pt) |x| patch.instrumentKind(x.instrument.kind) orelse o.inst else o.inst;
+    const ii = P.instrumentIndex(ot);
+    if (ii == null or ot.devices.items[ii.?].kind != want_kind) {
+        if (ready(pp, p)) {
+            v.edit(.{ .set_instrument = .{ .track = ot.id, .kind = want_kind } }, 0);
+            sent(pp, p);
+        }
+        return false;
+    }
+    const inst = &ot.devices.items[ii.?];
+    var in_step = true;
+    // preset (a drum kit): once per instrument device
+    const preset: []const u8 = if (pt) |x| x.instrument.preset else if (want_kind == .drums) "Alien Kit" else "";
+    if (preset.len > 0 and o.preset_dev != inst.id) {
+        if (edits) {
+            v.req(.{ .inst_preset = .{ .device = inst.id, .name = v.batch.allocator().dupe(u8, preset) catch return false } });
+            o.preset_dev = inst.id;
+        }
+        return false;
+    }
+    if (pt) |x| {
+        // instrument params by spec name (after the preset)
+        const fk = P.fxKind(inst.kind).?;
+        for (x.instrument.params) |pr| if (patch.paramIndex(fk, pr.name)) |pi| {
+            const sp = core.fx.specs(fk)[pi];
+            const val = std.math.clamp(pr.value, sp.min, sp.max);
+            if (@abs(inst.fx[pi] - val) > 1e-4) {
+                in_step = false;
+                if (edits) v.edit(.{ .set_fx_param = .{ .device = inst.id, .param = pi, .value = val } }, coalesce_patch);
+            }
+        };
+        // FX chain: one device per patch FX, adopted or added, then its params
+        for (x.fx, 0..) |fx, j| {
+            if (j >= o.fx.len) break;
+            const k = patch.fxKind(fx.kind) orelse continue;
+            var d = deviceOn(ot, o.fx[j]);
+            if (d != null and d.?.kind != k) {
+                dropDevice(pp, o.fx[j]);
+                o.fx[j] = 0;
+                d = null;
+            }
+            if (d == null) {
+                o.fx[j] = 0;
+                for (ot.devices.items) |*dd| if (dd.kind == k and !dd.instrument and !ownedBy(o, dd.id)) {
+                    o.fx[j] = dd.id;
+                    d = dd;
+                    break;
+                };
+            }
+            const dev = d orelse {
+                if (ready(pp, p)) {
+                    v.edit(.{ .add_device = .{ .track = ot.id, .kind = k } }, 0);
+                    sent(pp, p);
+                }
+                return false;
+            };
+            const fk2 = P.fxKind(k).?;
+            for (fx.params) |pr| if (patch.paramIndex(fk2, pr.name)) |pi| {
+                const sp = core.fx.specs(fk2)[pi];
+                const val = std.math.clamp(pr.value, sp.min, sp.max);
+                if (@abs(dev.fx[pi] - val) > 1e-4) {
+                    in_step = false;
+                    if (edits) v.edit(.{ .set_fx_param = .{ .device = dev.id, .param = pi, .value = val } }, coalesce_patch);
+                }
+            };
+            if (dev.bypass != fx.bypass and edits) v.edit(.{ .set_device_bypass = .{ .device = dev.id, .on = fx.bypass } }, 0);
+        }
+        for (o.fx[@min(x.fx.len, o.fx.len)..]) |*id| if (id.* != 0) {
+            dropDevice(pp, id.*);
+            id.* = 0;
+        };
+    } else for (&o.fx) |*id| if (id.* != 0) {
+        dropDevice(pp, id.*);
+        id.* = 0;
+    };
+    // filter vials: an EQ high-cut on this output, created once a ball through the vial arrives
+    // here, bypassed while none does
+    for (pp.vials[0..pp.n_vials], 0..) |vl, vi| {
+        if (vl.kind != .filter) {
+            if (o.eq[vi] != 0) {
+                dropDevice(pp, o.eq[vi]);
+                o.eq[vi] = 0;
+            }
+            continue;
+        }
+        const through = o.passed & (@as(u32, 1) << @intCast(vi)) != 0;
+        var d = deviceOn(ot, o.eq[vi]);
+        if (d == null) {
+            o.eq[vi] = 0;
+            if (!through) continue;
+            for (ot.devices.items) |*dd| if (dd.kind == .eq and !ownedBy(o, dd.id)) {
+                o.eq[vi] = dd.id;
+                d = dd;
+                break;
+            };
+        }
+        const dev = d orelse {
             if (ready(pp, p)) {
                 v.edit(.{ .add_device = .{ .track = ot.id, .kind = .eq } }, 0);
                 sent(pp, p);
             }
-            return;
+            return false;
         };
         const want = core.EqBand{ .on = true, .kind = .high_cut, .freq_hz = std.math.clamp(vl.value, 20, 20_000), .slope_db = 24 };
-        const b0 = d.eq[0];
-        if (edits and (!b0.on or b0.kind != .high_cut or b0.freq_hz != want.freq_hz or b0.slope_db != want.slope_db)) v.edit(.{ .set_eq_band = .{ .device = d.id, .band = 0, .value = want } }, 0);
-        const by = !pp.trace.passes(i) or pp.trace.arrive == null;
-        if (edits and d.bypass != by) v.edit(.{ .set_device_bypass = .{ .device = d.id, .on = by } }, 0);
+        const b0 = dev.eq[0];
+        if (edits and (!b0.on or b0.kind != .high_cut or b0.freq_hz != want.freq_hz or b0.slope_db != want.slope_db)) v.edit(.{ .set_eq_band = .{ .device = dev.id, .band = 0, .value = want } }, 0);
+        if (edits and dev.bypass != !through) v.edit(.{ .set_device_bypass = .{ .device = dev.id, .on = !through } }, 0);
+    }
+    for (o.eq[pp.n_vials..]) |*id| if (id.* != 0) {
+        dropDevice(pp, id.*);
+        id.* = 0;
     };
-    // the arrivals clip on the output track: rewritten when its notes differ
-    const want_hash = flow.notesHash(pp.arr.items);
+    // the arrivals clip: rewritten when its notes differ
     const ac = clipNamed(ot, name_arr) orelse {
-        pp.synced = false;
+        o.synced = false;
         if (ready(pp, p)) {
             v.edit(.{ .add_midi_clip = .{ .track = ot.id, .start = 0, .length = 64 * tpq, .name = core.Name.from(name_arr), .color = 0xffae48 } }, 0);
             sent(pp, p);
         }
-        placeBalls(v);
-        return;
+        return false;
     };
     var have: std.ArrayList(P.NewNote) = .empty;
     defer have.deinit(v.gpa);
@@ -994,24 +1263,89 @@ pub fn sync(v: *View, edits: bool) void {
         ids.append(v.gpa, nt.id) catch {};
     };
     var end: core.Tick = 4 * tpq;
-    for (pp.arr.items) |nt| end = @max(end, nt.tick + nt.length);
+    for (o.arr.items) |nt| end = @max(end, nt.tick + nt.length);
     const len = @divTrunc(end + 4 * tpq - 1, 4 * tpq) * 4 * tpq;
-    pp.synced = flow.notesHash(have.items) == want_hash and ac.start == 0 and !ac.loop.on and ac.length >= len;
-    if (!pp.synced and ready(pp, p)) {
+    o.synced = flow.notesHash(have.items) == flow.notesHash(o.arr.items) and ac.start == 0 and !ac.loop.on and ac.length >= len;
+    if (!o.synced and ready(pp, p)) {
         if (ac.start != 0 or ac.length < len or ac.offset != 0) v.edit(.{ .trim_midi_clip = .{ .clip = ac.id, .start = 0, .length = @max(len, ac.length), .offset = 0 } }, coalesce_arr);
         if (ac.loop.on) v.edit(.{ .set_clip_loop = .{ .clip = ac.id, .on = false, .start = 0, .end = @max(len, ac.length) } }, coalesce_arr);
-        if (ids.items.len > 0) v.edit(.{ .remove_notes = .{ .notes = v.batch.allocator().dupe(core.Id, ids.items) catch return } }, coalesce_arr);
-        if (pp.arr.items.len > 0) v.edit(.{ .add_notes = .{ .clip = ac.id, .notes = v.batch.allocator().dupe(P.NewNote, pp.arr.items) catch return } }, coalesce_arr);
+        if (ids.items.len > 0) v.edit(.{ .remove_notes = .{ .notes = v.batch.allocator().dupe(core.Id, ids.items) catch return false } }, coalesce_arr);
+        if (o.arr.items.len > 0) v.edit(.{ .add_notes = .{ .clip = ac.id, .notes = v.batch.allocator().dupe(P.NewNote, o.arr.items) catch return false } }, coalesce_arr);
         sent(pp, p);
     }
-    placeBalls(v);
+    return o.synced and in_step;
+}
+
+fn ownedBy(o: *const Output, id: core.Id) bool {
+    for (o.eq) |e| if (e == id) return true;
+    for (o.fx) |e| if (e == id) return true;
+    return false;
+}
+
+/// Reverb vials: one shared return (3MAGIC Reverb, a reverb at 100 % wet); each output whose
+/// balls pass a reverb vial sends to it at the vial's level, the others do not send.
+fn syncReverb(v: *View, p: *const core.Project, pp: *Pipe) void {
+    var any = false;
+    for (pp.vials[0..pp.n_vials]) |vl| any = any or vl.kind == .reverb;
+    if (pp.rev_track != 0 and trackById(p, pp.rev_track) == null) pp.rev_track = 0;
+    if (pp.rev_track == 0) if (trackNamed(p, name_rev)) |t| {
+        pp.rev_track = t.id;
+    };
+    if (!any and pp.rev_track == 0) return;
+    const rt = trackById(p, pp.rev_track) orelse {
+        if (ready(pp, p)) {
+            v.edit(.{ .add_track = .{ .name = core.Name.from(name_rev), .kind = .audio, .color = 0x9ff0f0 } }, 0);
+            sent(pp, p);
+        }
+        return;
+    };
+    if (rt.role != .ret) {
+        if (ready(pp, p)) {
+            v.edit(.{ .set_track_role = .{ .track = rt.id, .role = .ret } }, 0);
+            sent(pp, p);
+        }
+        return;
+    }
+    var rev: ?*const core.Device = null;
+    for (rt.devices.items) |*d| if (d.kind == .reverb) {
+        rev = d;
+        break;
+    };
+    const rd = rev orelse {
+        if (ready(pp, p)) {
+            v.edit(.{ .add_device = .{ .track = rt.id, .kind = .reverb } }, 0);
+            sent(pp, p);
+        }
+        return;
+    };
+    if (pp.live_edits and rd.fx[core.fx.reverb.mix] != 1) v.edit(.{ .set_fx_param = .{ .device = rd.id, .param = core.fx.reverb.mix, .value = 1 } }, 0);
+    for (pp.outs[0..pp.n_out]) |*o| {
+        const ot = trackById(p, o.track) orelse continue;
+        var want: ?f32 = null;
+        for (pp.vials[0..pp.n_vials], 0..) |vl, vi| if (vl.kind == .reverb and o.passed & (@as(u32, 1) << @intCast(vi)) != 0) {
+            const db = if (vl.value != 0) std.math.clamp(vl.value, -60, 6) else -6;
+            want = if (want) |w| @max(w, db) else db;
+        };
+        var have: ?f32 = null;
+        for (ot.sends) |sd| if (sd.target == rt.id) {
+            have = sd.gain_db;
+        };
+        if (!pp.live_edits) continue;
+        if (want) |w| {
+            if (have == null or @abs(have.? - w) > 1e-3) v.edit(.{ .set_send = .{ .track = ot.id, .target = rt.id, .db = w } }, 0);
+        } else if (have != null) v.edit(.{ .remove_send = .{ .track = ot.id, .target = rt.id } }, 0);
+    }
 }
 
 /// Balls at the song time (the playhead): a pure function of it.
 fn placeBalls(v: *View) void {
     const pp = &v.magic.pipe;
-    const c = pp.cfg() orelse return;
-    pp.n_balls = flow.ballsAt(pp.em.items, &pp.trace, c, v.status.playhead, &pp.balls);
+    pp.n_balls = 0;
+    for (pp.srcs[0..pp.n_src], 0..) |*src, i| {
+        const n = flow.ballsAt(src.em.items, &src.trace, pp.cfg(i), v.status.playhead, pp.balls[pp.n_balls..]);
+        for (pp.balls[pp.n_balls..][0..n]) |*b| b.src = @intCast(i);
+        pp.n_balls += n;
+    }
 }
 
 const ramp7 = [_][]const u8{ "#e8463c", "#f28a2e", "#f2cf3f", "#62c96a", "#3fb6e8", "#8270f0", "#d870e8" };
@@ -1023,36 +1357,53 @@ fn viewPos(s: *const State, mx: f32, my: f32) [2]f32 {
 fn drawFlowBallsOnDiagonal(v: *View, e: *draw.Emitter, g: Geo, d: i32, clip: Rect) void {
     const s = &v.magic;
     for (s.pipe.balls[0..s.pipe.n_balls]) |b| {
-        const f = viewPos(s, b.x, b.y);
+        // chord tones ride side by side across the channel
+        const side: f32 = @as(f32, @floatFromInt(b.idx)) * 0.16;
+        const f = viewPos(s, b.x + side * 0.5, b.y - side * 0.5);
         if (@as(i32, @intFromFloat(@floor(f[0] + f[1] - 0.5))) != d) continue;
-        const z = b.z + 2;
+        const z = b.z + 2 + @as(f32, @floatFromInt(b.idx)) * 1.2;
         const px = g.ox + (f[0] - f[1]) * g.hw;
         const py = g.oy + (f[0] + f[1]) * g.hw * 0.5 - z * g.unit;
-        const r = @round(g.hw * 0.2 / g.ap) * g.ap;
+        // size follows velocity
+        const r = @max(g.ap, @round(g.hw * (0.1 + 0.12 * b.vel) / g.ap) * g.ap);
         // hue = pitch class through the colour wheel
         prim.orb(e, @round(px / g.ap) * g.ap, @round((py - r) / g.ap) * g.ap, r, hex(ramp7[(b.key % 12) * 7 / 12]), .{ .look = .flat, .level = 0.7 }, clip);
         prim.shape(e, .{ .x = @round(px / g.ap) * g.ap - r * 0.5, .y = @round((py - r) / g.ap) * g.ap - r * 0.6, .w = g.ap, .h = g.ap }, hex("#f0faf5"), .{}, clip);
     }
 }
 
-/// The source (green emitter), output (amber basin) and vials (small flasks) on their tiles.
+pub fn vialColor(k: flow.VialKind) []const u8 {
+    return switch (k) {
+        .filter => "#3fb6e8",
+        .pitch => "#d870e8",
+        .velocity => "#f2cf3f",
+        .delay => "#8270f0",
+        .chord => "#f28a2e",
+        .arp => "#62c96a",
+        .reverb => "#9ff0f0",
+    };
+}
+
+/// Sources (green emitters, the selected one taller), outputs (amber basins) and vials (small
+/// flasks, coloured by kind) on their tiles.
 fn drawPipeOnDiagonal(v: *View, e: *draw.Emitter, g: Geo, d: i32, clip: Rect) void {
     const s = &v.magic;
     const m = &(s.map orelse return);
     const pp = &s.pipe;
-    const Mark = struct { t: [2]i32, body: []const u8, light: []const u8, k: f32, h: f32 };
-    var marks: [2 + flow.max_vials]Mark = undefined;
+    const Mark = struct { t: [2]i32, body: []const u8, light: f32, k: f32, h: f32 };
+    var marks: [max_sources + max_outputs + flow.max_vials]Mark = undefined;
     var n: usize = 0;
-    if (pp.src) |t| {
-        marks[n] = .{ .t = t, .body = "#2e5a34", .light = "#62c96a", .k = 0.42, .h = 3 };
+    for (pp.srcs[0..pp.n_src], 0..) |src, i| {
+        const c = src.color;
+        marks[n] = .{ .t = src.tile, .body = "#2e5a34", .light = @floatFromInt(c & 0xffffff), .k = 0.42, .h = if (i == pp.sel) 5 else 3 };
         n += 1;
     }
-    if (pp.out) |t| {
-        marks[n] = .{ .t = t, .body = "#6a4a2a", .light = "#ffae48", .k = 0.5, .h = 2 };
+    for (pp.outs[0..pp.n_out]) |o| {
+        marks[n] = .{ .t = o.tile, .body = "#6a4a2a", .light = rgb24(if (o.patch != none8) "#ff7a48" else "#ffae48"), .k = 0.5, .h = 2 };
         n += 1;
     }
     for (pp.vials[0..pp.n_vials]) |vl| {
-        marks[n] = .{ .t = .{ vl.x, vl.y }, .body = "#33505a", .light = if (vl.kind == .filter) "#3fb6e8" else "#d870e8", .k = 0.26, .h = 6 };
+        marks[n] = .{ .t = .{ vl.x, vl.y }, .body = "#33505a", .light = rgb24(vialColor(vl.kind)), .k = 0.26, .h = 6 };
         n += 1;
     }
     for (marks[0..n]) |mk| {
@@ -1062,8 +1413,160 @@ fn drawPipeOnDiagonal(v: *View, e: *draw.Emitter, g: Geo, d: i32, clip: Rect) vo
         const top0 = proj(g, vt[0], vt[1], z + mk.h);
         const hw = @round(g.hw * mk.k / g.ap) * g.ap;
         const top = [2]f32{ top0[0], @round((top0[1] + g.hw * 0.5 - hw * 0.5) / g.ap) * g.ap };
-        iso(e, g, top, hw, mk.h * g.unit, 3, 0, hex(mk.body), rgb24(mk.light), 0, clip);
+        iso(e, g, top, hw, mk.h * g.unit, 3, 0, hex(mk.body), mk.light, 0, clip);
     }
+}
+
+// ------------------------------------------------------------------ grid programming (D110 step 2)
+
+/// Drop one ball from source `i` now: a note at the playhead into its live clip.
+pub fn clickSource(v: *View, i: usize, key: ?u8, vel: f32) void {
+    const pp = &v.magic.pipe;
+    if (i >= pp.n_src) return;
+    const src = &pp.srcs[i];
+    if (src.n_live == src.live.len) return;
+    src.live[src.n_live] = .{ .tick = v.status.playhead, .key = key orelse src.key, .vel = vel };
+    src.n_live += 1;
+}
+
+/// The step editor's current steps for source `i` (a pending edit wins over the clip).
+pub fn stepsOf(pp: *const Pipe, i: usize) [n_steps]u8 {
+    const src = &pp.srcs[i];
+    if (src.pattern) |pat| return pat[0..n_steps].*;
+    return src.steps;
+}
+
+/// Set step `k` of source `i` to velocity `vel` (0 = off): the pattern clip is rewritten on the
+/// next frame (one bar, looping), so the timeline shows it at once.
+pub fn setStep(v: *View, i: usize, k: usize, vel: u8) void {
+    const pp = &v.magic.pipe;
+    if (i >= pp.n_src or k >= n_steps) return;
+    var st = stepsOf(pp, i);
+    st[k] = @min(vel, 127);
+    var pat: [64]u8 = @splat(0);
+    @memcpy(pat[0..n_steps], &st);
+    pp.srcs[i].pattern = pat;
+    pp.srcs[i].pattern_len = n_steps;
+}
+
+pub fn selectSource(v: *View, i: usize) void {
+    const pp = &v.magic.pipe;
+    if (i < pp.n_src) pp.sel = @intCast(i);
+}
+
+/// Height of the step editor strip under the map (0 without sources).
+pub fn panelH(s: *const State) f32 {
+    return if (s.pipe.n_src > 0) 74 else 0;
+}
+
+/// The step editor strip: source chips (select = arm), transport (Play, Stop, To start / Pause),
+/// 16 step pads (click toggles; Shift = accent) over a velocity lane (click / drag sets it).
+fn drawPanel(v: *View, e: *draw.Emitter, r: Rect) void {
+    const s = &v.magic;
+    const pp = &s.pipe;
+    prim.shape(e, r, tk.withAlpha(hex("#101018"), 220), .{ .corner = @splat(.round), .size = @splat(6) }, r);
+    var x = r.x + 8;
+    const y0 = r.y + 8;
+    for (pp.srcs[0..pp.n_src], 0..) |src, i| {
+        var lb: [24]u8 = undefined;
+        const txt = std.fmt.bufPrint(&lb, "S{d}", .{i + 1}) catch "S";
+        const br = Rect{ .x = x, .y = y0, .w = 30, .h = 22 };
+        v.button(e, br, txt, i == pp.sel, hex24(src.color), r);
+        v.node(.{ .magic_tool = @intCast(240 + i) }, br, r);
+        x += 34;
+    }
+    x += 6;
+    const tb = [_]struct { k: u8, l: []const u8, on: bool }{
+        .{ .k = 110, .l = "Play", .on = v.status.playing },
+        .{ .k = 111, .l = "Stop", .on = false },
+        .{ .k = 112, .l = if (pp.return_to_start) "To start" else "Pause", .on = !pp.return_to_start },
+    };
+    for (tb) |b| {
+        const w: f32 = if (b.k == 112) 58 else 36;
+        const br = Rect{ .x = x, .y = y0, .w = w, .h = 22 };
+        v.button(e, br, b.l, b.on, hex("#3fb6e8"), r);
+        v.node(.{ .magic_tool = b.k }, br, r);
+        x += w + 4;
+    }
+    x += 8;
+    if (pp.sel >= pp.n_src) return;
+    const st = stepsOf(pp, pp.sel);
+    const avail = r.x + r.w - 8 - x;
+    const cw = @max(14, @floor((avail - 60) / n_steps));
+    s.steps_rect = .{ .x = x, .y = y0, .w = cw * n_steps, .h = r.h - 16 };
+    const play_step: ?usize = blk: {
+        const t = v.status.playhead;
+        if (t < 0) break :blk null;
+        break :blk @intCast(@mod(@divTrunc(t, @divExact(tpq, 4)), n_steps));
+    };
+    for (0..n_steps) |k| {
+        const cx = x + @as(f32, @floatFromInt(k)) * cw;
+        const on = st[k] > 0;
+        const beat = k % 4 == 0;
+        const pad = Rect{ .x = cx + 1, .y = y0, .w = cw - 2, .h = 22 };
+        const c = pp.srcs[pp.sel].color;
+        const col: Rgba = if (on) hex24(c) else if (beat) hex("#2a2f40") else hex("#1d2130");
+        prim.shape(e, pad, col, .{ .corner = @splat(.round), .size = @splat(3) }, r);
+        if (play_step == k and v.status.playing) prim.shape(e, .{ .x = pad.x, .y = pad.y + pad.h - 3, .w = pad.w, .h = 3 }, hex("#f0faf5"), .{}, r);
+        v.node(.{ .magic_tool = @intCast(200 + k) }, pad, r);
+        // velocity lane
+        const lane = Rect{ .x = cx + 1, .y = y0 + 26, .w = cw - 2, .h = r.h - 42 };
+        prim.shape(e, lane, hex("#161a26"), .{}, r);
+        if (on) {
+            const hh = lane.h * @as(f32, @floatFromInt(st[k])) / 127;
+            prim.shape(e, .{ .x = lane.x + 2, .y = lane.y + lane.h - hh, .w = lane.w - 4, .h = hh }, tk.withAlpha(hex24(c), 200), .{}, r);
+        }
+        v.node(.{ .magic_tool = @intCast(220 + k) }, lane, r);
+    }
+    var kb: [32]u8 = undefined;
+    const kt = std.fmt.bufPrint(&kb, "key {d}", .{pp.srcs[pp.sel].key}) catch "";
+    e.text(.micro, kt, x + cw * n_steps + 8, y0 + 15, v.tok.text_dim, r);
+}
+
+fn hex24(c: u32) Rgba {
+    return tk.fromRgb24(c);
+}
+
+/// Velocity lane: the step under x gets the velocity at y (top = 127).
+fn velAt(s: *const State, x: f32, y: f32) ?struct { k: usize, vel: u8 } {
+    const r = s.steps_rect;
+    if (r.w <= 0 or x < r.x or x >= r.x + r.w) return null;
+    const cw = r.w / n_steps;
+    const k: usize = @intFromFloat(@floor((x - r.x) / cw));
+    const top = r.y + 26;
+    const h = r.h - 26;
+    // the top tenth of the lane is full velocity (an accent is easy to hit)
+    const f = std.math.clamp((top + h - y) / @max(1, h * 0.9), 0.05, 1);
+    return .{ .k = @min(k, n_steps - 1), .vel = @intFromFloat(@round(f * 127)) };
+}
+
+/// Toolbar / panel codes ≥ 110 (see `drawPanel`).
+fn panelDown(v: *View, k: u8, x: f32, y: f32, mods: T.Mods) void {
+    const pp = &v.magic.pipe;
+    switch (k) {
+        110 => pp.transport = .play,
+        111 => pp.transport = .stop,
+        112 => pp.return_to_start = !pp.return_to_start,
+        200...215 => if (pp.sel < pp.n_src) {
+            const st = stepsOf(pp, pp.sel);
+            const i = k - 200;
+            setStep(v, pp.sel, i, if (st[i] > 0) 0 else if (mods.shift) 127 else 102);
+        },
+        220...235 => if (pp.sel < pp.n_src) {
+            if (velAt(&v.magic, x, y)) |h| setStep(v, pp.sel, h.k, h.vel);
+            v.drag = .magic_vel;
+        },
+        240...245 => selectSource(v, k - 240),
+        else => {},
+    }
+}
+
+/// Velocity lane drag: paint velocities across the steps (only steps that are on).
+pub fn velDrag(v: *View, x: f32, y: f32) void {
+    const pp = &v.magic.pipe;
+    if (pp.sel >= pp.n_src) return;
+    const h = velAt(&v.magic, x, y) orelse return;
+    if (stepsOf(pp, pp.sel)[h.k] > 0) setStep(v, pp.sel, h.k, h.vel);
 }
 
 // ------------------------------------------------------------------ MCP (D13)
@@ -1120,61 +1623,96 @@ pub fn mcp(v: *View, op: []const u8, args: struct { name: []const u8 = "", x: i3
             st.mcp_hover = .{ args.x, args.y };
         }
     } else if (eq(u8, op, "magic_source")) {
-        // D110 pattern source on the channel tile x,y; name = pattern steps (sixteenths, x = hit,
-        // X = accent; empty keeps the clip as it is), n = MIDI key (default 48)
-        st.pipe.src = .{ args.x, args.y };
-        if (args.name.len > 0) {
-            var pat: [64]u8 = @splat('.');
-            const k = @min(args.name.len, 64);
-            @memcpy(pat[0..k], args.name[0..k]);
-            st.pipe.pattern = pat;
-            st.pipe.pattern_len = @intCast(k);
+        // D110 pattern source on the channel tile x,y (a new source, or the one there): name =
+        // pattern steps (sixteenths, x = hit, X = accent, 1-9 = velocity tenths; empty keeps the
+        // clip as it is; off removes the source), n = MIDI key (default 48)
+        if (eq(u8, args.name, "off")) {
+            if (st.pipe.srcAt(.{ args.x, args.y })) |i| removeSource(v, i);
+        } else {
+            const i = addSource(v, .{ args.x, args.y }) orelse return error.TooManySources;
+            const src = &st.pipe.srcs[i];
+            if (args.n > 0) src.key = @intFromFloat(std.math.clamp(args.n, 0, 127));
+            if (args.name.len > 0) {
+                var pat: [64]u8 = @splat(0);
+                src.pattern_len = @intCast(flow.stepsFromText(args.name, &pat));
+                src.pattern = pat;
+            }
+            st.pipe.sel = @intCast(i);
         }
-        if (args.n > 0) st.pipe.pattern_key = @intFromFloat(std.math.clamp(args.n, 0, 127));
     } else if (eq(u8, op, "magic_output")) {
         // D110 output on the channel tile x,y = a real track (name = specimen | drums | sampler:
-        // the stub patch for a new output track until the cauldron panel lands)
-        st.pipe.out = .{ args.x, args.y };
-        if (std.meta.stringToEnum(core.project.DeviceKind, args.name)) |k| if (core.project.isInstrumentKind(k)) {
-            st.pipe.inst = k;
-        };
-    } else if (eq(u8, op, "magic_vial")) {
-        // D110 vial on the channel tile x,y: name = filter (n = cutoff Hz) | pitch (n = semitones)
-        // | off (remove the vial there)
-        var i: usize = 0;
-        while (i < st.pipe.n_vials) : (i += 1) if (st.pipe.vials[i].x == args.x and st.pipe.vials[i].y == args.y) break;
+        // its instrument unless a patch sets one; off removes the output)
         if (eq(u8, args.name, "off")) {
-            if (i < st.pipe.n_vials) {
-                dropDevice(&st.pipe, st.pipe.vials[i].device);
-                std.mem.copyForwards(flow.Vial, st.pipe.vials[i .. st.pipe.n_vials - 1], st.pipe.vials[i + 1 .. st.pipe.n_vials]);
-                st.pipe.n_vials -= 1;
-            }
+            if (st.pipe.outAt(.{ args.x, args.y })) |i| removeOutput(v, i);
         } else {
-            const kind: flow.VialKind = if (eq(u8, args.name, "pitch")) .pitch else .filter;
-            if (i == st.pipe.n_vials) {
-                if (i == flow.max_vials) return error.TooManyVials;
-                st.pipe.n_vials += 1;
-                st.pipe.vials[i] = .{ .x = args.x, .y = args.y, .kind = kind, .value = 0 };
-            }
-            const vl = &st.pipe.vials[i];
-            if (vl.kind != kind) {
-                dropDevice(&st.pipe, vl.device);
-                vl.device = 0;
-            }
-            vl.kind = kind;
-            vl.value = if (kind == .filter) (if (args.n > 0) args.n else 800) else args.n;
+            const i = addOutput(v, .{ args.x, args.y }) orelse return error.TooManyOutputs;
+            if (std.meta.stringToEnum(core.project.DeviceKind, args.name)) |k| if (core.project.isInstrumentKind(k)) {
+                st.pipe.outs[i].inst = k;
+            };
         }
+    } else if (eq(u8, op, "magic_vial")) {
+        // vial on the channel tile x,y: name = filter (n Hz) | pitch (n st) | velocity (n dB) |
+        // delay (n = interval beats, z = repeats) | chord (n = 0 major … 5 sus4) | arp (n = notes
+        // per beat, z = steps) | reverb (n = send dB) | off
+        try setVial(v, args.x, args.y, args.name, args.n, if (args.z >= 0) @floatFromInt(args.z) else 0);
     } else if (eq(u8, op, "magic_flow")) {
         // flow speed (n, 1 = cruise) and travel snap (name = off | beat | half | bar)
         if (args.n > 0) st.pipe.speed = std.math.clamp(args.n, 0.1, 8);
         if (eq(u8, args.name, "off")) st.pipe.snap = 0 else if (eq(u8, args.name, "beat")) st.pipe.snap = 1 else if (eq(u8, args.name, "half")) st.pipe.snap = 0.5 else if (eq(u8, args.name, "bar")) st.pipe.snap = 4;
     } else if (eq(u8, op, "magic_click")) {
-        // drop one ball now (a note at the playhead into the live clip); n = key (default the
-        // pattern key)
-        if (st.pipe.n_live < st.pipe.live.len) {
-            st.pipe.live[st.pipe.n_live] = .{ v.status.playhead, if (args.n > 0) @intFromFloat(std.math.clamp(args.n, 0, 127)) else st.pipe.pattern_key };
-            st.pipe.n_live += 1;
+        // drop one ball now from the selected source (or the source on x,y): a note at the
+        // playhead into its live clip; n = key (default the source's key)
+        const i = st.pipe.srcAt(.{ args.x, args.y }) orelse st.pipe.sel;
+        clickSource(v, i, if (args.n > 0) @intFromFloat(std.math.clamp(args.n, 0, 127)) else null, 0.9);
+    } else if (eq(u8, op, "magic_select")) {
+        // select (and arm) the source on x,y: the step editor shows it, MIDI keys play into it
+        if (st.pipe.srcAt(.{ args.x, args.y })) |i| selectSource(v, i) else return error.NoSource;
+    } else if (eq(u8, op, "magic_steps")) {
+        // the step editor's path: x = step 0..15, n = velocity 0..127 (0 = off) on the selected
+        // source; name = all steps as text instead
+        if (st.pipe.sel >= st.pipe.n_src) return error.NoSource;
+        if (args.name.len > 0) {
+            var pat: [64]u8 = @splat(0);
+            _ = flow.stepsFromText(args.name, pat[0..n_steps]);
+            st.pipe.srcs[st.pipe.sel].pattern = pat;
+            st.pipe.srcs[st.pipe.sel].pattern_len = n_steps;
+        } else setStep(v, st.pipe.sel, @intCast(std.math.clamp(args.x, 0, n_steps - 1)), @intFromFloat(std.math.clamp(args.n, 0, 127)));
+    } else if (eq(u8, op, "magic_key")) {
+        // play MIDI key n (z = velocity 1..127, default 100) as if from a hardware keyboard: the
+        // armed source drops a ball at the key press
+        if (st.pipe.n_keys < st.pipe.keys.len) {
+            st.pipe.keys[st.pipe.n_keys] = .{ @intFromFloat(std.math.clamp(args.n, 0, 127)), if (args.z > 0) @intCast(@min(args.z, 127)) else 100 };
+            st.pipe.n_keys += 1;
         }
+    } else if (eq(u8, op, "magic_transport")) {
+        // name = play | stop | start (stop returns to where play began) | pause (stop stays)
+        if (eq(u8, args.name, "play")) st.pipe.transport = .play else if (eq(u8, args.name, "stop")) st.pipe.transport = .stop else if (eq(u8, args.name, "start")) st.pipe.return_to_start = true else if (eq(u8, args.name, "pause")) st.pipe.return_to_start = false;
+    } else if (eq(u8, op, "magic_cauldron")) {
+        // the stub panel: name = an ingredient (in it goes; the patch is brewed again) | clear
+        if (eq(u8, args.name, "clear")) {
+            st.pipe.n_cauldron = 0;
+            st.pipe.brewed = none8;
+        } else if (args.name.len > 0) {
+            const k = for (patch.ingredients, 0..) |g, i| {
+                if (eq(u8, g.id, args.name)) break i;
+            } else return error.UnknownIngredient;
+            if (st.pipe.n_cauldron == st.pipe.cauldron.len) return error.CauldronFull;
+            st.pipe.cauldron[st.pipe.n_cauldron] = @intCast(k);
+            st.pipe.n_cauldron += 1;
+            try brewCauldron(v);
+        }
+    } else if (eq(u8, op, "magic_patch")) {
+        // the panel's file: name = path of a ZON patch to load as the current patch, or
+        // save:<path> to write the current patch there
+        if (std.mem.startsWith(u8, args.name, "save:")) {
+            try savePatch(v, args.name[5..]);
+        } else try loadPatch(v, args.name);
+    } else if (eq(u8, op, "magic_make_ball")) {
+        // "Make ball": the current patch becomes a ball type = a new source on x,y whose output
+        // on x2,y2 plays the patch (name = pattern steps for it)
+        const pi = st.pipe.brewed;
+        if (pi == none8) return error.NoPatch;
+        try makeBall(v, pi, .{ args.x, args.y }, .{ args.x2, args.y2 }, args.name);
     } else if (eq(u8, op, "magic_mode")) {
         // name = free: the old free-running balls (A/B only); locked (default): song time
         st.free_mode = eq(u8, args.name, "free");
@@ -1188,6 +1726,153 @@ pub fn mcp(v: *View, op: []const u8, args: struct { name: []const u8 = "", x: i3
     sync(v, false);
     if (eq(u8, op, "magic_balls")) return writeBalls(v, @intFromFloat(@round(@as(f64, args.n) * @as(f64, @floatFromInt(tpq)))), s);
     try writeState(v, s);
+}
+
+pub fn addSource(v: *View, t: [2]i32) ?usize {
+    const pp = &v.magic.pipe;
+    if (pp.srcAt(t)) |i| return i;
+    if (pp.n_src == max_sources) return null;
+    const i = pp.n_src;
+    pp.srcs[i] = .{ .tile = t };
+    pp.n_src += 1;
+    return i;
+}
+
+pub fn removeSource(v: *View, i: usize) void {
+    const pp = &v.magic.pipe;
+    if (i >= pp.n_src) return;
+    pp.srcs[i].trace.deinit(v.gpa);
+    pp.srcs[i].em.deinit(v.gpa);
+    std.mem.copyForwards(Source, pp.srcs[i .. pp.n_src - 1], pp.srcs[i + 1 .. pp.n_src]);
+    pp.n_src -= 1;
+    pp.srcs[pp.n_src] = .{};
+    if (pp.sel >= pp.n_src) pp.sel = if (pp.n_src > 0) pp.n_src - 1 else 0;
+}
+
+pub fn addOutput(v: *View, t: [2]i32) ?usize {
+    const pp = &v.magic.pipe;
+    if (pp.outAt(t)) |i| return i;
+    if (pp.n_out == max_outputs) return null;
+    const i = pp.n_out;
+    pp.outs[i] = .{ .tile = t };
+    pp.n_out += 1;
+    pp.refreshTiles();
+    return i;
+}
+
+pub fn removeOutput(v: *View, i: usize) void {
+    const pp = &v.magic.pipe;
+    if (i >= pp.n_out) return;
+    for (pp.outs[i].eq) |d| dropDevice(pp, d);
+    pp.outs[i].arr.deinit(v.gpa);
+    std.mem.copyForwards(Output, pp.outs[i .. pp.n_out - 1], pp.outs[i + 1 .. pp.n_out]);
+    pp.n_out -= 1;
+    pp.outs[pp.n_out] = .{};
+    pp.refreshTiles();
+}
+
+pub fn setVial(v: *View, x: i32, y: i32, kind_name: []const u8, value: f32, p2: f32) !void {
+    const pp = &v.magic.pipe;
+    var i: usize = 0;
+    while (i < pp.n_vials) : (i += 1) if (pp.vials[i].x == x and pp.vials[i].y == y) break;
+    if (std.mem.eql(u8, kind_name, "off")) {
+        if (i < pp.n_vials) {
+            for (pp.outs[0..pp.n_out]) |*o| {
+                dropDevice(pp, o.eq[i]);
+                std.mem.copyForwards(core.Id, o.eq[i .. pp.n_vials - 1], o.eq[i + 1 .. pp.n_vials]);
+                o.eq[pp.n_vials - 1] = 0;
+            }
+            std.mem.copyForwards(flow.Vial, pp.vials[i .. pp.n_vials - 1], pp.vials[i + 1 .. pp.n_vials]);
+            pp.n_vials -= 1;
+        }
+        return;
+    }
+    const kind = std.meta.stringToEnum(flow.VialKind, kind_name) orelse .filter;
+    if (i == pp.n_vials) {
+        if (i == flow.max_vials) return error.TooManyVials;
+        pp.n_vials += 1;
+        pp.vials[i] = .{ .x = x, .y = y, .kind = kind, .value = 0 };
+    }
+    const vl = &pp.vials[i];
+    vl.kind = kind;
+    vl.p2 = p2;
+    vl.value = switch (kind) {
+        .filter => if (value > 0) value else 800,
+        .reverb => if (value != 0) value else -6,
+        else => value,
+    };
+}
+
+fn arena(v: *View) std.mem.Allocator {
+    const pp = &v.magic.pipe;
+    if (pp.arena == null) pp.arena = std.heap.ArenaAllocator.init(v.gpa);
+    return pp.arena.?.allocator();
+}
+
+/// Keep a patch; the cauldron's slot is reused while brewing (patches made into balls stay).
+fn storePatch(v: *View, p_: patch.Patch, reuse: u8) !u8 {
+    const pp = &v.magic.pipe;
+    var used = false;
+    for (pp.outs[0..pp.n_out]) |o| used = used or o.patch == reuse;
+    if (reuse != none8 and !used) {
+        pp.patches[reuse] = p_;
+        return reuse;
+    }
+    if (pp.n_patches == pp.patches.len) return error.TooManyPatches;
+    pp.patches[pp.n_patches] = p_;
+    pp.n_patches += 1;
+    return pp.n_patches - 1;
+}
+
+fn brewCauldron(v: *View) !void {
+    const pp = &v.magic.pipe;
+    var ids: [16][]const u8 = undefined;
+    for (pp.cauldron[0..pp.n_cauldron], 0..) |k, i| ids[i] = patch.ingredients[k].id;
+    var nb: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&nb);
+    for (ids[0..pp.n_cauldron], 0..) |id, i| w.print("{s}{s}", .{ if (i > 0) " " else "", id }) catch break;
+    const pt = try patch.brew(arena(v), w.buffered(), ids[0..pp.n_cauldron]);
+    pp.brewed = try storePatch(v, pt, pp.brewed);
+}
+
+fn loadPatch(v: *View, path: []const u8) !void {
+    const pp = &v.magic.pipe;
+    const a = arena(v);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const src = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
+    const pt = try patch.parse(a, src);
+    pp.brewed = try storePatch(v, pt, pp.brewed);
+}
+
+fn savePatch(v: *View, path: []const u8) !void {
+    const pp = &v.magic.pipe;
+    const pt = patchOf(pp, pp.brewed) orelse return error.NoPatch;
+    var buf: std.Io.Writer.Allocating = .init(v.gpa);
+    defer buf.deinit();
+    try patch.write(pt.*, &buf.writer);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = buf.written() });
+}
+
+/// Make ball: the patch becomes a source (its colour and key) and an output playing it.
+pub fn makeBall(v: *View, pi: u8, src_t: [2]i32, out_t: [2]i32, steps: []const u8) !void {
+    const pp = &v.magic.pipe;
+    const pt = patchOf(pp, pi) orelse return error.NoPatch;
+    const si = addSource(v, src_t) orelse return error.TooManySources;
+    const oi = addOutput(v, out_t) orelse return error.TooManyOutputs;
+    const src = &pp.srcs[si];
+    src.color = pt.color;
+    src.key = pt.key;
+    if (steps.len > 0) {
+        var pat: [64]u8 = @splat(0);
+        src.pattern_len = @intCast(flow.stepsFromText(steps, &pat));
+        src.pattern = pat;
+    }
+    pp.outs[oi].patch = pi;
+    pp.sel = @intCast(si);
+    // the cauldron starts a fresh brew; this patch now belongs to the ball
+    pp.brewed = none8;
+    pp.n_cauldron = 0;
 }
 
 pub fn writeState(v: *View, s: *std.json.Stringify) !void {
@@ -1273,25 +1958,99 @@ fn writePipe(v: *View, s: *std.json.Stringify) !void {
     const pp = &v.magic.pipe;
     try s.objectField("pipeline");
     try s.beginObject();
+    // step-1 compatible fields (the first source / output)
     try s.objectField("source");
-    try s.write(pp.src);
+    try s.write(if (pp.n_src > 0) pp.srcs[0].tile else null);
     try s.objectField("output");
-    try s.write(pp.out);
+    try s.write(if (pp.n_out > 0) pp.outs[0].tile else null);
     try s.objectField("source_track");
-    try s.write(pp.src_track);
+    try s.write(if (pp.n_src > 0) pp.srcs[0].track else 0);
     try s.objectField("output_track");
-    try s.write(pp.out_track);
+    try s.write(if (pp.n_out > 0) pp.outs[0].track else 0);
     try s.objectField("speed");
     try s.write(pp.speed);
     try s.objectField("snap_beats");
     try s.write(pp.snap);
-    const c = pp.cfg();
-    try s.objectField("travel_beats");
-    try s.write(if (c) |cc| pp.trace.travel(cc) else null);
-    try s.objectField("travel_raw_beats");
-    try s.write(pp.trace.arrive);
-    try s.objectField("transpose");
-    try s.write(if (c) |cc| pp.trace.transpose(cc) else 0);
+    try s.objectField("return_to_start");
+    try s.write(pp.return_to_start);
+    try s.objectField("selected");
+    try s.write(pp.sel);
+    if (pp.n_src > 0) {
+        const tr = &pp.srcs[0].trace;
+        try s.objectField("travel_beats");
+        try s.write(tr.travel(pp.cfg(0)));
+        try s.objectField("travel_raw_beats");
+        try s.write(tr.arrive);
+        try s.objectField("transpose");
+        try s.write(tr.transpose(pp.cfg(0)));
+    }
+    try s.objectField("sources");
+    try s.beginArray();
+    for (pp.srcs[0..pp.n_src], 0..) |src, i| {
+        const c = pp.cfg(i);
+        try s.beginObject();
+        try s.objectField("tile");
+        try s.write(src.tile);
+        try s.objectField("track");
+        try s.write(src.track);
+        try s.objectField("key");
+        try s.write(src.key);
+        try s.objectField("color");
+        try s.write(src.color);
+        try s.objectField("steps");
+        try s.beginArray();
+        for (stepsOf(pp, i)) |x| try s.write(@as(u32, x));
+        try s.endArray();
+        try s.objectField("pending");
+        try s.write(src.pattern != null or src.n_live > 0);
+        try s.objectField("emissions");
+        try s.write(src.em.items.len);
+        try s.objectField("travel_beats");
+        try s.write(src.trace.travel(c));
+        try s.objectField("reaches");
+        try s.write(if (src.trace.arrive != null) @as(?u8, src.trace.out_idx) else null);
+        try s.objectField("vials_passed");
+        try s.beginArray();
+        for (src.trace.order[0..src.trace.n_order]) |vi| try s.write(vi);
+        try s.endArray();
+        try s.endObject();
+    }
+    try s.endArray();
+    try s.objectField("outputs");
+    try s.beginArray();
+    var n_arr: usize = 0;
+    for (pp.outs[0..pp.n_out]) |o| {
+        n_arr += o.arr.items.len;
+        try s.beginObject();
+        try s.objectField("tile");
+        try s.write(o.tile);
+        try s.objectField("track");
+        try s.write(o.track);
+        try s.objectField("instrument");
+        const pt = patchOf(pp, o.patch);
+        try s.write(if (pt) |x| x.instrument.kind else @tagName(o.inst));
+        try s.objectField("patch");
+        try s.write(if (pt) |x| x.name else null);
+        try s.objectField("feeds");
+        try s.write(o.feeds);
+        try s.objectField("arrivals");
+        try s.write(o.arr.items.len);
+        try s.objectField("arrivals_hash");
+        var hb: [20]u8 = undefined;
+        try s.write(std.fmt.bufPrint(&hb, "{x}", .{flow.notesHash(o.arr.items)}) catch "");
+        try s.objectField("first_arrivals");
+        try s.beginArray();
+        for (o.arr.items[0..@min(12, o.arr.items.len)]) |nt| try s.write([3]i64{ nt.tick, nt.key, @intFromFloat(@round(nt.velocity * 127)) });
+        try s.endArray();
+        try s.objectField("synced");
+        try s.write(o.synced);
+        try s.objectField("eq");
+        try s.write(o.eq[0..pp.n_vials]);
+        try s.objectField("fx");
+        try s.write(o.fx);
+        try s.endObject();
+    }
+    try s.endArray();
     try s.objectField("vials");
     try s.beginArray();
     for (pp.vials[0..pp.n_vials], 0..) |vl, i| {
@@ -1304,25 +2063,54 @@ fn writePipe(v: *View, s: *std.json.Stringify) !void {
         try s.write(@tagName(vl.kind));
         try s.objectField("value");
         try s.write(vl.value);
+        try s.objectField("p2");
+        try s.write(vl.p2);
+        // step-1 field: the filter's EQ on the first output that has one
         try s.objectField("device");
-        try s.write(vl.device);
+        var dev: core.Id = 0;
+        for (pp.outs[0..pp.n_out]) |o| if (dev == 0) {
+            dev = o.eq[i];
+        };
+        try s.write(dev);
         try s.objectField("passed");
-        try s.write(pp.trace.passes(i));
+        var any = false;
+        for (pp.srcs[0..pp.n_src]) |src| any = any or src.trace.passes(i);
+        try s.write(any);
         try s.endObject();
     }
     try s.endArray();
+    try s.objectField("reverb_return");
+    try s.write(pp.rev_track);
+    var n_em: usize = 0;
+    for (pp.srcs[0..pp.n_src]) |src| n_em += src.em.items.len;
     try s.objectField("emissions");
-    try s.write(pp.em.items.len);
+    try s.write(n_em);
     try s.objectField("arrivals");
-    try s.write(pp.arr.items.len);
+    try s.write(n_arr);
     try s.objectField("first_arrivals");
     try s.beginArray();
-    for (pp.arr.items[0..@min(8, pp.arr.items.len)]) |nt| try s.write([2]i64{ nt.tick, nt.key });
+    if (pp.n_out > 0) for (pp.outs[0].arr.items[0..@min(8, pp.outs[0].arr.items.len)]) |nt| try s.write([2]i64{ nt.tick, nt.key });
     try s.endArray();
     try s.objectField("synced");
     try s.write(pp.synced);
+    try s.objectField("cauldron");
+    try s.beginObject();
+    try s.objectField("ingredients");
+    try s.beginArray();
+    for (pp.cauldron[0..pp.n_cauldron]) |k| try s.write(patch.ingredients[k].id);
+    try s.endArray();
+    try s.objectField("patch");
+    if (patchOf(pp, pp.brewed)) |pt| {
+        var buf: std.Io.Writer.Allocating = .init(v.gpa);
+        defer buf.deinit();
+        try patch.write(pt.*, &buf.writer);
+        try s.write(buf.written());
+    } else try s.write(null);
+    try s.objectField("patches");
+    try s.write(pp.n_patches);
+    try s.endObject();
     try s.objectField("ball_positions");
-    try writeBallList(pp.balls[0..pp.n_balls], s);
+    try writeBallList(pp.balls[0..@min(pp.n_balls, 64)], s);
     try s.endObject();
 }
 
@@ -1340,22 +2128,25 @@ fn writeBallList(bs: []const flow.Ball, s: *std.json.Stringify) !void {
         try s.write(b.key);
         try s.objectField("emit");
         try s.write(b.emit);
+        try s.objectField("vel");
+        try s.write(b.vel);
+        try s.objectField("src");
+        try s.write(b.src);
         try s.endObject();
     }
     try s.endArray();
 }
 
-fn dropDevice(pp: *Pipe, d: core.Id) void {
-    if (d == 0 or pp.n_drop == pp.drop.len) return;
-    pp.drop[pp.n_drop] = d;
-    pp.n_drop += 1;
-}
-
 /// `magic balls`: where every ball is at song time `t` (ticks), without moving the playhead.
 fn writeBalls(v: *View, t: core.Tick, s: *std.json.Stringify) !void {
     const pp = &v.magic.pipe;
-    var buf: [64]flow.Ball = undefined;
-    const n = if (pp.cfg()) |c| flow.ballsAt(pp.em.items, &pp.trace, c, t, &buf) else 0;
+    var buf: [256]flow.Ball = undefined;
+    var n: usize = 0;
+    for (pp.srcs[0..pp.n_src], 0..) |*src, i| {
+        const k = flow.ballsAt(src.em.items, &src.trace, pp.cfg(i), t, buf[n..]);
+        for (buf[n..][0..k]) |*b| b.src = @intCast(i);
+        n += k;
+    }
     try s.beginObject();
     try s.objectField("tick");
     try s.write(t);
@@ -1398,7 +2189,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var idb: [64]u8 = undefined;
     var vb: [160]u8 = undefined;
     const s = &v.magic;
-    const area = Rect{ .x = r.x, .y = r.y + 34, .w = r.w, .h = @max(0, r.h - 34) };
+    const area = Rect{ .x = r.x, .y = r.y + 34, .w = r.w, .h = @max(0, r.h - 34 - panelH(s)) };
     try put(w, first, filter, .{ .id = "magic.map", .parent = area_id, .role = "grid", .name = "3MAGIC map", .rect = area, .visible = true, .value = try F(&vb, "{{\"tool\":\"{s}\",\"flipped\":{},\"rotation\":{d},\"status\":\"{s}\"}}", .{ @tagName(s.tool), s.rot != 0, s.dir, @tagName(s.last_status) }), .actions = "[\"click\",\"drag\"]" });
     var bx = r.x + 8;
     for (tools, 0..) |t, k| {
@@ -1406,6 +2197,34 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         try put(w, first, filter, .{ .id = try F(&idb, "magic.tool.{s}", .{@tagName(t)}), .parent = "magic.map", .role = "button", .name = t.label(), .rect = .{ .x = bx, .y = r.y + 6, .w = bw, .h = 22 }, .visible = true, .extra = if (s.tool == t) ",\"checked\":true" else "", .actions = "[\"click\"]" });
         bx += bw + 4;
         _ = k;
+    }
+    // the step editor (D110 step 2): source chips, transport, 16 pads, velocity lane
+    const pr = s.panel_rect;
+    if (pr.w > 0 and s.pipe.n_src > 0) {
+        try put(w, first, filter, .{ .id = "magic.panel", .parent = area_id, .role = "group", .name = "Step editor", .rect = pr, .visible = true });
+        var x0 = pr.x + 8;
+        const y0 = pr.y + 8;
+        for (0..s.pipe.n_src) |i| {
+            try put(w, first, filter, .{ .id = try F(&idb, "magic.src.{d}", .{i}), .parent = "magic.panel", .role = "button", .name = "source", .rect = .{ .x = x0, .y = y0, .w = 30, .h = 22 }, .visible = true, .extra = if (s.pipe.sel == i) ",\"checked\":true" else "", .actions = "[\"click\"]" });
+            x0 += 34;
+        }
+        x0 += 6;
+        const names = [_][]const u8{ "magic.play", "magic.stop", "magic.return" };
+        for (names, 0..) |nm, k| {
+            const bw: f32 = if (k == 2) 58 else 36;
+            try put(w, first, filter, .{ .id = nm, .parent = "magic.panel", .role = "button", .name = nm[6..], .rect = .{ .x = x0, .y = y0, .w = bw, .h = 22 }, .visible = true, .extra = if (k == 2 and !s.pipe.return_to_start) ",\"checked\":true" else "", .actions = "[\"click\"]" });
+            x0 += bw + 4;
+        }
+        const sr = s.steps_rect;
+        if (sr.w > 0 and s.pipe.sel < s.pipe.n_src) {
+            const cw = sr.w / n_steps;
+            const stp = stepsOf(&s.pipe, s.pipe.sel);
+            for (0..n_steps) |k| {
+                const cx = sr.x + @as(f32, @floatFromInt(k)) * cw;
+                try put(w, first, filter, .{ .id = try F(&idb, "magic.step.{d}", .{k}), .parent = "magic.panel", .role = "button", .name = "step", .rect = .{ .x = cx + 1, .y = sr.y, .w = cw - 2, .h = 22 }, .visible = true, .value = try F(&vb, "{d}", .{stp[k]}), .extra = if (stp[k] > 0) ",\"checked\":true" else "", .actions = "[\"click\"]" });
+                try put(w, first, filter, .{ .id = try F(&idb, "magic.vel.{d}", .{k}), .parent = "magic.panel", .role = "slider", .name = "velocity", .rect = .{ .x = cx + 1, .y = sr.y + 26, .w = cw - 2, .h = sr.h - 26 }, .visible = true, .value = try F(&vb, "{d}", .{stp[k]}), .actions = "[\"click\",\"drag\"]" });
+            }
+        }
     }
     const m = &(s.map orelse return);
     const g = geo(v, area);

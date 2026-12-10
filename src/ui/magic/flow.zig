@@ -26,23 +26,46 @@ pub const max_beats: f64 = 64;
 /// How long a ball that came to rest (no arrival) stays visible (beats).
 pub const linger: f64 = 2;
 
-pub const VialKind = enum(u8) { filter, pitch };
+/// What a vial does to a passing ball (D110 step 2). MIDI transforms change the ball's notes
+/// (`expand`); `filter` and `reverb` are real devices on the output track the ball reaches.
+pub const VialKind = enum(u8) {
+    /// value = high-cut Hz: an EQ band on the output track
+    filter,
+    /// value = semitones
+    pitch,
+    /// value = dB applied to the note velocity (velocity / gain)
+    velocity,
+    /// echo balls: value = interval (beats, default 1/2), p2 = repeats (default 3), each 0.6x
+    delay,
+    /// splits a ball into a chord: value = `chords` index (major, minor, power, maj7, min7, sus4)
+    chord,
+    /// arpeggiator: value = rate (notes per beat, default 4), p2 = steps (default 4); plays the
+    /// ball's notes (its chord, or root + octave) upward
+    arp,
+    /// value = send level dB (default -6) to the 3MAGIC Reverb return
+    reverb,
+};
+
+pub const chords = [_][]const i8{ &.{ 0, 4, 7 }, &.{ 0, 3, 7 }, &.{ 0, 7, 12 }, &.{ 0, 4, 7, 11 }, &.{ 0, 3, 7, 10 }, &.{ 0, 5, 7 } };
+pub const chord_names = [_][]const u8{ "major", "minor", "power", "maj7", "min7", "sus4" };
 
 pub const Vial = struct {
     x: i32,
     y: i32,
     kind: VialKind,
-    /// filter: low-pass cutoff in Hz; pitch: semitones.
     value: f32,
-    /// filter: the EQ device on the output track (0 = not created yet).
-    device: core.Id = 0,
+    /// Second parameter (delay repeats, arp steps); 0 = the default.
+    p2: f32 = 0,
 };
 
 pub const max_vials = 8;
 
 pub const Config = struct {
     src: [2]i32,
-    out: [2]i32,
+    /// The output tile (one output), or none: `outs` lists every output tile on the map and the
+    /// ball plays at the first one it reaches.
+    out: [2]i32 = .{ -1, -1 },
+    outs: []const [2]i32 = &.{},
     /// Flow speed scale (1 = the Roll's cruise speed in tiles per beat).
     speed: f32 = 1,
     /// Snap the travel time up to this grid (beats); 0 = off.
@@ -60,6 +83,12 @@ pub const Trace = struct {
     passed: u32 = 0,
     /// The ball came to rest (held by a dam, ran out on a climb) instead of leaving the map.
     rests: bool = false,
+    /// Which of `Config.outs` it reached (0 when `Config.out` is used).
+    out_idx: u8 = 0,
+    /// Raw beats at which the ball first enters each vial's tile, and the vials in pass order.
+    pass_t: [max_vials]f64 = @splat(0),
+    order: [max_vials]u8 = undefined,
+    n_order: u8 = 0,
 
     pub fn deinit(t: *Trace, gpa: std.mem.Allocator) void {
         t.samples.deinit(gpa);
@@ -102,6 +131,12 @@ pub const Trace = struct {
         return .{ .x = p.x + (q.x - p.x) * k, .y = p.y + (q.y - p.y) * k, .z = p.z + (q.z - p.z) * k };
     }
 
+    /// Raw trace time (beats) to ball age (beats): snapped travel stretches the path.
+    pub fn ageOf(t: *const Trace, cfg: Config, raw: f64) f64 {
+        const a = t.arrive orelse return raw;
+        return raw * t.travel(cfg).? / a;
+    }
+
     pub fn transpose(t: *const Trace, cfg: Config) i32 {
         var st: f32 = 0;
         for (cfg.vials, 0..) |vl, i| {
@@ -127,12 +162,22 @@ pub fn trace(gpa: std.mem.Allocator, m: *const tm.Map, cfg: Config) !Trace {
     while (k <= n) : (k += 1) {
         const l = b.local(m);
         try t.samples.append(gpa, .{ .x = @as(f32, @floatFromInt(b.x)) + l.u, .y = @as(f32, @floatFromInt(b.y)) + l.v, .z = l.z });
-        for (cfg.vials, 0..) |vl, i| if (i < 32 and vl.x == b.x and vl.y == b.y) {
+        for (cfg.vials, 0..) |vl, i| if (i < max_vials and vl.x == b.x and vl.y == b.y and !t.passes(i)) {
             t.passed |= @as(u32, 1) << @intCast(i);
+            t.pass_t[i] = @as(f64, @floatFromInt(k)) * dt;
+            t.order[t.n_order] = @intCast(i);
+            t.n_order += 1;
         };
-        if (k > 0 and b.x == cfg.out[0] and b.y == cfg.out[1] and b.t >= 0.5 and !b.back) {
-            t.arrive = @as(f64, @floatFromInt(k)) * dt;
-            return t;
+        if (k > 0 and b.t >= 0.5 and !b.back) {
+            const hit: ?usize = if (b.x == cfg.out[0] and b.y == cfg.out[1]) 0 else for (cfg.outs, 0..) |o, oi| {
+                if (o[0] == b.x and o[1] == b.y) break oi;
+            } else null;
+            if (hit) |oi| {
+                // a vial on the output tile itself counts only once the ball is there
+                t.arrive = @as(f64, @floatFromInt(k)) * dt;
+                t.out_idx = @intCast(oi);
+                return t;
+            }
         }
         switch (b.state) {
             .gone => return t,
@@ -206,31 +251,167 @@ fn expandNote(gpa: std.mem.Allocator, c: core.project.MidiClip, nt: core.project
     }
 }
 
-/// The output notes: each emission delayed by the travel time and transposed by the pitch
-/// vials it passes (key clamped to 0..127). Empty when the balls never reach the output.
+/// One note a ball turns into after the vials (a chord tone, an arp step, an echo).
+pub const Part = struct {
+    key: u8,
+    vel: f32,
+    /// Time offset from the original ball (beats): echoes and arp steps leave their vial later.
+    dt: f64 = 0,
+    /// Note length (beats); null = the source note's length.
+    len: ?f64 = null,
+    /// Ball age (beats) at which this part splits off its parent (0 = it is the original ball).
+    born: f64 = 0,
+    /// Chord tone index (drawn side by side).
+    idx: u8 = 0,
+};
+
+pub const max_parts = 48;
+
+/// The notes one ball becomes: the vials it passes applied in pass order (MIDI transforms).
+pub fn expand(tr: *const Trace, cfg: Config, e: Emission, out: []Part) usize {
+    if (out.len == 0) return 0;
+    out[0] = .{ .key = e.key, .vel = e.velocity };
+    var n: usize = 1;
+    for (tr.order[0..tr.n_order]) |vi| {
+        if (vi >= cfg.vials.len) continue;
+        const vl = cfg.vials[vi];
+        const born = tr.ageOf(cfg, tr.pass_t[vi]);
+        switch (vl.kind) {
+            .filter, .reverb => {},
+            .pitch => for (out[0..n]) |*p| {
+                p.key = @intCast(std.math.clamp(@as(i32, p.key) + @as(i32, @intFromFloat(@round(vl.value))), 0, 127));
+            },
+            .velocity => {
+                const g = std.math.pow(f32, 10, std.math.clamp(vl.value, -48, 24) / 20);
+                for (out[0..n]) |*p| p.vel = std.math.clamp(p.vel * g, 0.01, 1);
+            },
+            .chord => {
+                const iv = chords[@min(@as(usize, @intFromFloat(@max(0, @round(vl.value)))), chords.len - 1)];
+                const n0 = n;
+                for (0..n0) |k| for (iv[1..], 1..) |st, j| {
+                    if (n == out.len) break;
+                    var p = out[k];
+                    p.key = @intCast(std.math.clamp(@as(i32, p.key) + st, 0, 127));
+                    p.born = @max(p.born, born);
+                    p.idx = @intCast(j);
+                    out[n] = p;
+                    n += 1;
+                };
+            },
+            .arp => {
+                const rate: f64 = if (vl.value > 0) @min(vl.value, 16) else 4;
+                const steps: usize = if (vl.p2 > 0) @min(@as(usize, @intFromFloat(vl.p2)), 16) else 4;
+                var src: [max_parts]Part = undefined;
+                const ns = n;
+                @memcpy(src[0..ns], out[0..ns]);
+                n = 0;
+                // one arp per group of parts that sound together (same dt)
+                var done: u64 = 0;
+                for (0..ns) |a| {
+                    if (done & (@as(u64, 1) << @intCast(a)) != 0) continue;
+                    var grp: [16]Part = undefined;
+                    var ng: usize = 0;
+                    for (a..ns) |b| if (done & (@as(u64, 1) << @intCast(b)) == 0 and src[b].dt == src[a].dt and ng < grp.len) {
+                        grp[ng] = src[b];
+                        ng += 1;
+                        done |= @as(u64, 1) << @intCast(b);
+                    };
+                    std.mem.sort(Part, grp[0..ng], {}, struct {
+                        fn lt(_: void, x: Part, y: Part) bool {
+                            return x.key < y.key;
+                        }
+                    }.lt);
+                    if (ng == 1) {
+                        grp[1] = grp[0];
+                        grp[1].key = @min(127, grp[0].key + 12);
+                        ng = 2;
+                    }
+                    for (0..steps) |k| {
+                        if (n == out.len) break;
+                        var p = grp[k % ng];
+                        p.dt = src[a].dt + @as(f64, @floatFromInt(k)) / rate;
+                        p.len = 0.9 / rate;
+                        p.idx = 0;
+                        p.born = if (k == 0) src[a].born else @max(src[a].born, born);
+                        out[n] = p;
+                        n += 1;
+                    }
+                }
+            },
+            .delay => {
+                const gap: f64 = if (vl.value > 0) vl.value else 0.5;
+                const reps: usize = if (vl.p2 > 0) @min(@as(usize, @intFromFloat(vl.p2)), 8) else 3;
+                const n0 = n;
+                for (0..n0) |k| for (1..reps + 1) |r| {
+                    if (n == out.len) break;
+                    var p = out[k];
+                    p.dt += @as(f64, @floatFromInt(r)) * gap;
+                    p.vel = @max(0.01, p.vel * std.math.pow(f32, 0.6, @floatFromInt(r)));
+                    p.born = @max(p.born, born);
+                    out[n] = p;
+                    n += 1;
+                };
+            },
+        }
+    }
+    return n;
+}
+
+fn ticksOf(b: f64) Tick {
+    return @intFromFloat(@round(b * @as(f64, @floatFromInt(tpq))));
+}
+
+/// The output notes: each emission delayed by the travel time and run through the vials it
+/// passes (`expand`). Empty when the balls never reach an output. Sorted by tick.
 pub fn arrivals(gpa: std.mem.Allocator, em: []const Emission, tr: *const Trace, cfg: Config, out: *std.ArrayList(core.project.NewNote)) !void {
     out.clearRetainingCapacity();
+    try appendArrivals(gpa, em, tr, cfg, out);
+    sortNotes(out.items);
+}
+
+/// `arrivals` without clearing or sorting (several sources into one output).
+pub fn appendArrivals(gpa: std.mem.Allocator, em: []const Emission, tr: *const Trace, cfg: Config, out: *std.ArrayList(core.project.NewNote)) !void {
     const d = tr.travelTicks(cfg) orelse return;
-    const st = tr.transpose(cfg);
+    var parts: [max_parts]Part = undefined;
     for (em) |e| {
-        const k = std.math.clamp(@as(i32, e.key) + st, 0, 127);
-        try out.append(gpa, .{ .tick = e.tick + d, .length = e.length, .key = @intCast(k), .velocity = e.velocity });
+        const n = expand(tr, cfg, e, &parts);
+        for (parts[0..n]) |p| try out.append(gpa, .{
+            .tick = e.tick + d + ticksOf(p.dt),
+            .length = if (p.len) |l| @max(1, ticksOf(l)) else e.length,
+            .key = p.key,
+            .velocity = p.vel,
+        });
     }
 }
 
-pub const Ball = struct { x: f32, y: f32, z: f32, key: u8, emit: Tick };
+pub fn sortNotes(notes: []core.project.NewNote) void {
+    std.mem.sort(core.project.NewNote, notes, {}, struct {
+        fn lt(_: void, a: core.project.NewNote, b: core.project.NewNote) bool {
+            return if (a.tick != b.tick) a.tick < b.tick else a.key < b.key;
+        }
+    }.lt);
+}
 
-/// Every ball on the map at song time `t` (ticks): a pure function of `t`.
+pub const Ball = struct { x: f32, y: f32, z: f32, key: u8, emit: Tick, vel: f32 = 0.8, idx: u8 = 0, src: u8 = 0 };
+
+/// Every ball on the map at song time `t` (ticks): a pure function of `t`. Balls split by
+/// chord / arp / delay vials appear at their vial when they split off.
 pub fn ballsAt(em: []const Emission, tr: *const Trace, cfg: Config, t: Tick, out: []Ball) usize {
     var n: usize = 0;
     const q: f64 = @floatFromInt(tpq);
+    var parts: [max_parts]Part = undefined;
     for (em) |e| {
         if (e.tick > t) break; // sorted
         const age = @as(f64, @floatFromInt(t - e.tick)) / q;
-        const p = tr.at(cfg, age) orelse continue;
-        if (n == out.len) break;
-        out[n] = .{ .x = p.x, .y = p.y, .z = p.z, .key = e.key, .emit = e.tick };
-        n += 1;
+        const np = expand(tr, cfg, e, &parts);
+        for (parts[0..np]) |pt| {
+            const a = age - pt.dt;
+            if (a < pt.born) continue; // not split off yet: it rides in its parent
+            const p = tr.at(cfg, a) orelse continue;
+            if (n == out.len) return n;
+            out[n] = .{ .x = p.x, .y = p.y, .z = p.z, .key = pt.key, .emit = e.tick, .vel = pt.vel, .idx = pt.idx };
+            n += 1;
+        }
     }
     return n;
 }
@@ -252,15 +433,48 @@ pub fn notesHash(notes: []const core.project.NewNote) u64 {
 
 /// Pattern steps ("x..x" = sixteenths, 'x' / 'X' a hit, 'X' accented) to notes in a clip.
 pub fn patternNotes(steps: []const u8, key: u8, out: []core.project.NewNote) usize {
+    var vel: [64]u8 = @splat(0);
+    const k = stepsFromText(steps, &vel);
+    return stepNotes(vel[0..k], key, out);
+}
+
+/// Step text to velocities (0 = off): 'x' 0.8 (102), 'X' accent 1.0 (127), '1'..'9' = 0.1..0.9.
+pub fn stepsFromText(steps: []const u8, out: []u8) usize {
+    const k = @min(steps.len, out.len);
+    for (steps[0..k], out[0..k]) |ch, *v| v.* = switch (ch) {
+        'x' => 102,
+        'X' => 127,
+        '1'...'9' => @intCast(@as(u32, ch - '0') * 127 / 10),
+        else => 0,
+    };
+    return k;
+}
+
+/// Step velocities (sixteenths, 0 = off, 1..127) to notes in a clip.
+pub fn stepNotes(vel: []const u8, key: u8, out: []core.project.NewNote) usize {
     const six = @divExact(tpq, 4);
     var n: usize = 0;
-    for (steps, 0..) |ch, i| {
-        if (ch != 'x' and ch != 'X') continue;
+    for (vel, 0..) |v, i| {
+        if (v == 0) continue;
         if (n == out.len) break;
-        out[n] = .{ .tick = @as(Tick, @intCast(i)) * six, .length = six, .key = key, .velocity = if (ch == 'X') 1.0 else 0.8 };
+        out[n] = .{ .tick = @as(Tick, @intCast(i)) * six, .length = six, .key = key, .velocity = @as(f32, @floatFromInt(@min(v, 127))) / 127 };
         n += 1;
     }
     return n;
+}
+
+/// The step grid (sixteenths of the first `out.len` steps) a clip's notes on `key` fill:
+/// velocity 1..127 per step, 0 = empty (the step editor reads the pattern clip with this).
+pub fn clipSteps(notes: []const core.project.Note, clip_key: core.Id, offset: Tick, out: []u8) void {
+    @memset(out, 0);
+    const six = @divExact(tpq, 4);
+    for (notes) |nt| {
+        if (nt.clip != clip_key or nt.mute) continue;
+        const rel = nt.tick - offset;
+        if (rel < 0 or @mod(rel, six) != 0) continue;
+        const i: usize = @intCast(@divTrunc(rel, six));
+        if (i < out.len) out[i] = @max(1, @as(u8, @intFromFloat(@round(std.math.clamp(nt.velocity, 0, 1) * 127))));
+    }
 }
 
 // ================================================================ tests
@@ -417,4 +631,108 @@ test "flow: emissions expand a looping pattern clip; pattern steps" {
     try testing.expectEqual(qb(4), em.items[0].tick);
     try testing.expectEqual(qb(8), em.items[5].tick);
     try testing.expectEqual(qb(4) + qb(3.5), em.items[4].tick);
+}
+
+test "flow: step 2 vials (velocity, chord, arp, delay echo balls) in pass order" {
+    var m = try testMap(testing.allocator);
+    defer m.deinit();
+    const em = [_]Emission{.{ .tick = 0, .length = qb(0.25), .key = 60, .velocity = 0.8 }};
+    var out: std.ArrayList(core.project.NewNote) = .empty;
+    defer out.deinit(testing.allocator);
+    // velocity -6 dB
+    {
+        const vials = [_]Vial{.{ .x = 5, .y = 5, .kind = .velocity, .value = -6 }};
+        const cfg = Config{ .src = .{ 2, 5 }, .out = .{ 12, 5 }, .vials = &vials };
+        var tr = try trace(testing.allocator, &m, cfg);
+        defer tr.deinit(testing.allocator);
+        try arrivals(testing.allocator, &em, &tr, cfg, &out);
+        try testing.expectEqual(@as(usize, 1), out.items.len);
+        try testing.expect(@abs(out.items[0].velocity - 0.8 * 0.5012) < 0.002);
+    }
+    // chord (minor) then +12: three notes, all an octave up, at the same tick
+    {
+        const vials = [_]Vial{ .{ .x = 5, .y = 5, .kind = .chord, .value = 1 }, .{ .x = 8, .y = 5, .kind = .pitch, .value = 12 } };
+        const cfg = Config{ .src = .{ 2, 5 }, .out = .{ 12, 5 }, .vials = &vials };
+        var tr = try trace(testing.allocator, &m, cfg);
+        defer tr.deinit(testing.allocator);
+        try testing.expectEqual(@as(u8, 2), tr.n_order);
+        try arrivals(testing.allocator, &em, &tr, cfg, &out);
+        try testing.expectEqual(@as(usize, 3), out.items.len);
+        try testing.expectEqual(@as(u8, 72), out.items[0].key);
+        try testing.expectEqual(@as(u8, 75), out.items[1].key);
+        try testing.expectEqual(@as(u8, 79), out.items[2].key);
+        try testing.expectEqual(out.items[0].tick, out.items[2].tick);
+        // the chord tones split off at the chord vial: before it one ball, after it three
+        var b: [16]Ball = undefined;
+        const before = qb(tr.ageOf(cfg, tr.pass_t[0]) - 0.1);
+        const after = qb(tr.ageOf(cfg, tr.pass_t[0]) + 0.3);
+        try testing.expectEqual(@as(usize, 1), ballsAt(&em, &tr, cfg, before, &b));
+        try testing.expectEqual(@as(usize, 3), ballsAt(&em, &tr, cfg, after, &b));
+    }
+    // chord (major) then arp at 4 per beat, 4 steps: C E G C', one each sixteenth
+    {
+        const vials = [_]Vial{ .{ .x = 5, .y = 5, .kind = .chord, .value = 0 }, .{ .x = 8, .y = 5, .kind = .arp, .value = 4, .p2 = 4 } };
+        const cfg = Config{ .src = .{ 2, 5 }, .out = .{ 12, 5 }, .vials = &vials };
+        var tr = try trace(testing.allocator, &m, cfg);
+        defer tr.deinit(testing.allocator);
+        try arrivals(testing.allocator, &em, &tr, cfg, &out);
+        try testing.expectEqual(@as(usize, 4), out.items.len);
+        const k = [_]u8{ 60, 64, 67, 60 };
+        for (out.items, 0..) |nt, i| {
+            try testing.expectEqual(k[i], nt.key);
+            try testing.expectEqual(out.items[0].tick + @as(Tick, @intCast(i)) * qb(0.25), nt.tick);
+        }
+        // a single note arpeggiates root + octave
+        const v1 = [_]Vial{.{ .x = 8, .y = 5, .kind = .arp, .value = 2, .p2 = 3 }};
+        const c1 = Config{ .src = .{ 2, 5 }, .out = .{ 12, 5 }, .vials = &v1 };
+        var t1 = try trace(testing.allocator, &m, c1);
+        defer t1.deinit(testing.allocator);
+        try arrivals(testing.allocator, &em, &t1, c1, &out);
+        try testing.expectEqual(@as(usize, 3), out.items.len);
+        try testing.expectEqual(@as(u8, 72), out.items[1].key);
+        try testing.expectEqual(qb(0.5), out.items[1].tick - out.items[0].tick);
+    }
+    // delay: 3 echoes half a beat apart, 0.6x each; the echo balls leave the vial later
+    {
+        const vials = [_]Vial{.{ .x = 6, .y = 5, .kind = .delay, .value = 0.5, .p2 = 3 }};
+        const cfg = Config{ .src = .{ 2, 5 }, .out = .{ 12, 5 }, .vials = &vials };
+        var tr = try trace(testing.allocator, &m, cfg);
+        defer tr.deinit(testing.allocator);
+        try arrivals(testing.allocator, &em, &tr, cfg, &out);
+        try testing.expectEqual(@as(usize, 4), out.items.len);
+        try testing.expectEqual(qb(1.5), out.items[3].tick - out.items[0].tick);
+        try testing.expect(@abs(out.items[2].velocity - 0.8 * 0.36) < 1e-4);
+        var b: [16]Ball = undefined;
+        const pv = tr.ageOf(cfg, tr.pass_t[0]);
+        // just after the vial: only the original (the echoes are still "in" the vial)
+        try testing.expectEqual(@as(usize, 1), ballsAt(&em, &tr, cfg, qb(pv + 0.2), &b));
+        // 1.2 beats later: original + 2 echoes on the channel, the second behind the first
+        try testing.expectEqual(@as(usize, 3), ballsAt(&em, &tr, cfg, qb(pv + 1.2), &b));
+        try testing.expect(b[0].x > b[1].x and b[1].x > b[2].x);
+        // deterministic
+        var c: [16]Ball = undefined;
+        _ = ballsAt(&em, &tr, cfg, qb(pv + 1.2), &c);
+        try testing.expectEqual(b[2].x, c[2].x);
+    }
+}
+
+test "flow: several outputs, a ball plays at the first one it reaches" {
+    var m = try testMap(testing.allocator);
+    defer m.deinit();
+    const outs = [_][2]i32{ .{ 12, 5 }, .{ 8, 5 } };
+    const cfg = Config{ .src = .{ 2, 5 }, .outs = &outs };
+    var tr = try trace(testing.allocator, &m, cfg);
+    defer tr.deinit(testing.allocator);
+    try testing.expectEqual(@as(u8, 1), tr.out_idx);
+    const one = [_][2]i32{.{ 12, 5 }};
+    var t2 = try trace(testing.allocator, &m, .{ .src = .{ 2, 5 }, .outs = &one });
+    defer t2.deinit(testing.allocator);
+    try testing.expectEqual(@as(u8, 0), t2.out_idx);
+    try testing.expect(t2.arrive.? > tr.arrive.?);
+    // step text and the clip step grid
+    var vel: [16]u8 = undefined;
+    try testing.expectEqual(@as(usize, 16), stepsFromText("X.x.5...........", &vel));
+    try testing.expectEqual(@as(u8, 127), vel[0]);
+    try testing.expectEqual(@as(u8, 102), vel[2]);
+    try testing.expectEqual(@as(u8, 63), vel[4]);
 }
