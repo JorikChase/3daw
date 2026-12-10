@@ -180,7 +180,51 @@ pub const PvParams = struct {
     band: Band = .full,
     split: f32 = 0,
     split_oct: f32 = 0.25,
+    /// `low` only: also drop what is below this second crossover (0 = none), making the voice a
+    /// band-pass between `split_lo` and `split`. Stacked voices sharing their crossovers still sum
+    /// to the full band.
+    split_lo: f32 = 0,
+    /// Integrate phases only over the bins the band keeps (plus a margin). Saves most of the
+    /// PGHI cost of a narrow band; phases near the band edges may then differ from a `full` voice's.
+    trim: bool = false,
+    /// `hq` long bands: fade this voice out around every onset in `Source.onsets` but the first
+    /// (`duckGain`), so a window never holds an attack it cannot place. Silent frames are skipped.
+    duck: bool = false,
+    /// `hq` `lo` band: take over the `sub` and `low` bands' range wherever they duck out.
+    fill: bool = false,
 };
+
+/// Gain of a ducking `hq` band (window `n`) for the frame at output position `u` (source
+/// position `c` before anchoring): 0 while the window can reach an onset of `s.onsets` (all but
+/// the first, the clip start), rising over another half window to 1 (raised cosine). Two attacks
+/// closer than a long window cannot both be placed by one frame; near them the shorter `lo`
+/// window (anchored at each) plays the band instead.
+fn duckGain(s: *const Source, u: f64, c: f64, n: usize) f32 {
+    const on = s.onsets;
+    if (on.len < 2) return 1;
+    const pe = s.pitch * s.rate;
+    const j = onsetIndex(on, c);
+    var r: f64 = std.math.inf(f64);
+    for ([_]usize{ j, @min(j + 1, on.len - 1) }) |k| {
+        if (k == 0) continue;
+        const d_out = @abs(u - pe * (s.map.inverse(on[k]) - @as(f64, @floatFromInt(s.origin))));
+        const d_src = @abs(c - on[k]);
+        r = @min(r, @min(d_out, d_src));
+    }
+    const half = 0.5 * @as(f64, @floatFromInt(n));
+    if (r <= half) return 0;
+    if (r >= 2 * half) return 1;
+    return @floatCast(0.5 - 0.5 * @cos(std.math.pi * (r - half) / half));
+}
+
+/// Weight of bin `f` (fraction of Nyquist) in a voice with settings `p`.
+pub fn bandWeight(p: PvParams, f: f32) f32 {
+    return switch (p.band) {
+        .full => 1,
+        .low => lowWeight(f, p.split, p.split_oct) - (if (p.split_lo > 0) lowWeight(f, p.split_lo, p.split_oct) else 0),
+        .high => 1 - lowWeight(f, p.split, p.split_oct),
+    };
+}
 
 /// Weight of normalized frequency `f` (fraction of Nyquist) on the `low` side of a crossover.
 pub fn lowWeight(f: f32, split: f32, oct: f32) f32 {
@@ -191,12 +235,34 @@ pub fn lowWeight(f: f32, split: f32, oct: f32) f32 {
     return 0.5 + 0.5 * @cos(std.math.pi * (o + oct) / (2 * oct));
 }
 
-/// `hq` settings (R26). Default: a two-resolution PV. Below `split` a `long_n` window resolves
-/// close partials (microtonal chords, dense voicings) and is anchored only at low-band attacks;
-/// above it the anchored Complex Pro PV keeps transients. `hpss` = the harmonic/percussive
+/// `hq` settings (R26). Default: a window per band (docs/tests/complexpro-bands). The longer the
+/// window, the lower its band, so every band resolves about the same musical interval:
+///
+///   - below `sub_split` (≈ 300 Hz at 48 kHz): `sub_n` 32768 (1.5 Hz bins);
+///   - `sub_split` .. `low_split` (≈ 300–600 Hz): `low_n` 16384;
+///   - `low_split` .. `split` (≈ 600 Hz–1.9 kHz): `long_n` 8192;
+///   - above `split`: the anchored Complex Pro PV (`hi_n` 4096) keeps transients.
+///
+/// The long bands are anchored only at low-band attacks (`Source.lo_onsets`), so a hat over a pad
+/// leaves the pad alone. Two attacks closer than a long window cannot both be placed by one
+/// frame, so around each low-band attack but the clip start the `sub` and `low` bands fade out
+/// over a half window and the `lo` band (8192, anchored at the attack) plays their range: a kick
+/// keeps the two-band voice's sharpness, a sustained chord between kicks gets the long windows.
+/// `bands = 2` is
+/// the original R26 two-resolution voice (8192 below `split`). `hpss` = the harmonic/percussive
 /// variant (measured worse: the soft masks split a partial between two voices whose phases
 /// disagree; kept for comparison).
 pub const HqParams = struct {
+    /// 4: sub / low / long / hi windows. 2: R26's two-resolution voice (long / hi only).
+    bands: u8 = 4,
+    sub_n: u16 = 32768,
+    sub_overlap: u8 = 8,
+    /// Crossover sub | low, fraction of the source Nyquist (0.0125 ≈ 300 Hz at 48 kHz).
+    sub_split: f32 = 0.0125,
+    low_n: u16 = 16384,
+    low_overlap: u8 = 8,
+    /// Crossover low | long (0.025 ≈ 600 Hz at 48 kHz).
+    low_split: f32 = 0.025,
     long_n: u16 = 8192,
     long_overlap: u8 = 8,
     hi_n: u16 = 4096,
@@ -459,6 +525,9 @@ pub fn PvOf(comptime cap: usize) type {
 
         n: usize = 0,
         hs: usize = 0,
+        /// Bins [b0, b1) the band keeps (all of them unless `PvParams.trim`).
+        b0: usize = 0,
+        b1: usize = 0,
         k_next: i64 = 0,
         y_base: i64 = 0,
         have_prev: bool = false,
@@ -507,6 +576,22 @@ pub fn PvOf(comptime cap: usize) type {
                 for (0..n) |i| v.win[i] = @floatCast(0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n))));
             }
             v.hs = n / @max(@as(usize, p.overlap), 2);
+            const nb = n / 2 + 1;
+            v.b0 = 0;
+            v.b1 = nb;
+            if (p.trim and p.band != .full) {
+                const margin = 4;
+                var lo: usize = nb;
+                var hi: usize = 0;
+                for (0..nb) |b| if (bandWeight(p, @as(f32, @floatFromInt(b)) / @as(f32, @floatFromInt(nb - 1))) > 0) {
+                    lo = @min(lo, b);
+                    hi = b + 1;
+                };
+                if (hi > lo) {
+                    v.b0 = if (p.fill) 0 else lo -| margin;
+                    v.b1 = @min(hi + margin, nb);
+                }
+            }
         }
 
         fn pEff(s: *const Source) f64 {
@@ -585,6 +670,22 @@ pub fn PvOf(comptime cap: usize) type {
             const u_k: f64 = @floatFromInt(k * @as(i64, @intCast(v.hs)));
             const t_k = @as(f64, @floatFromInt(s.origin)) + u_k / pe;
             var c_f = s.map.at(t_k);
+            const c_def0 = c_f;
+            var duck_g: f32 = 1;
+            if (s.pv.duck) {
+                duck_g = duckGain(s, u_k, c_def0, v.n);
+                if (duck_g == 0) {
+                    // silent frame: skip it; the next audible one starts from the analysis phases
+                    v.have_prev = false;
+                    return;
+                }
+            }
+            var g_sub: f32 = 1;
+            var g_low: f32 = 1;
+            if (s.pv.fill) {
+                g_sub = duckGain(s, u_k, c_def0, s.hq.sub_n);
+                g_low = duckGain(s, u_k, c_def0, s.hq.low_n);
+            }
             // Onset anchoring: a frame near an onset analyses the source at natural speed around it,
             // with its phases reset, so every frame holding the attack places it at the same output
             // time and the attack is reproduced as recorded (no smear, no pre-echo). The stretch is
@@ -673,7 +774,7 @@ pub fn PvOf(comptime cap: usize) type {
             if (phase_reset) {
                 @memcpy(v.phs[0..nb], v.pha[0..nb]);
             } else {
-                v.integrate(nb, hs, tol);
+                v.integrate(v.b0, v.b1, hs, tol);
             }
 
             // apply the phase rotation to every channel, cut above Nyquist / pe, back to time domain
@@ -683,11 +784,13 @@ pub fn PvOf(comptime cap: usize) type {
             // rotation phasor per bin, shared by the channels (mid-channel phase → stereo coherent)
             for (0..@min(cut, nb)) |b| {
                 const rot = v.phs[b] - v.pha[b];
-                const g: f32 = switch (s.pv.band) {
-                    .full => 1,
-                    .low => lowWeight(@as(f32, @floatFromInt(b)) / @as(f32, @floatFromInt(nb - 1)), s.pv.split, s.pv.split_oct),
-                    .high => 1 - lowWeight(@as(f32, @floatFromInt(b)) / @as(f32, @floatFromInt(nb - 1)), s.pv.split, s.pv.split_oct),
-                };
+                const fb = @as(f32, @floatFromInt(b)) / @as(f32, @floatFromInt(nb - 1));
+                var g: f32 = if (b < v.b0 or b >= v.b1) 0 else duck_g * bandWeight(s.pv, fb);
+                if (s.pv.fill and (g_sub < 1 or g_low < 1)) {
+                    const ws = lowWeight(fb, s.hq.sub_split, s.pv.split_oct);
+                    const wl = lowWeight(fb, s.hq.low_split, s.pv.split_oct) - ws;
+                    g += (1 - g_sub) * ws + (1 - g_low) * wl;
+                }
                 v.ifc_tmp_c[b] = g * @cos(rot);
                 v.ifc_tmp_s[b] = g * @sin(rot);
             }
@@ -750,12 +853,12 @@ pub fn PvOf(comptime cap: usize) type {
             return it;
         }
 
-        fn integrate(v: *Self, nb: usize, hs: f32, tol: f32) void {
+        fn integrate(v: *Self, b0: usize, nb: usize, hs: f32, tol: f32) void {
             @memset(&v.qhead, nil);
             v.qtop = 0;
             v.qcount = 0;
             var left: usize = 0;
-            for (0..nb) |b| {
+            for (b0..nb) |b| {
                 if (v.mag[b] < tol) {
                     v.done[b] = true;
                     v.phs[b] = v.pha[b];
@@ -764,13 +867,13 @@ pub fn PvOf(comptime cap: usize) type {
                     left += 1;
                 }
             }
-            for (0..nb) |b| if (v.mag_prev[b] >= tol) v.qpush(@intCast(b + cap_bins), v.mag_prev[b]);
+            for (b0..nb) |b| if (v.mag_prev[b] >= tol) v.qpush(@intCast(b + cap_bins), v.mag_prev[b]);
             while (left > 0) {
                 if (v.qcount == 0) {
                     // new island: strongest unassigned bin, integrated in time
                     var best: usize = 0;
                     var bm: f32 = -1;
-                    for (0..nb) |b| if (!v.done[b] and v.mag[b] > bm) {
+                    for (b0..nb) |b| if (!v.done[b] and v.mag[b] > bm) {
                         bm = v.mag[b];
                         best = b;
                     };
@@ -790,7 +893,7 @@ pub fn PvOf(comptime cap: usize) type {
                     v.qpush(@intCast(b), v.mag[b]);
                 } else {
                     const b: usize = it;
-                    if (b > 0 and !v.done[b - 1]) {
+                    if (b > b0 and !v.done[b - 1]) {
                         v.phs[b - 1] = v.phs[b] + princarg(v.pha[b - 1] - v.pha[b]);
                         v.done[b - 1] = true;
                         left -= 1;
@@ -805,7 +908,7 @@ pub fn PvOf(comptime cap: usize) type {
                 }
             }
             // keep phases bounded so f32 precision holds over long clips
-            for (v.phs[0..nb]) |*p| p.* = princarg(p.*);
+            for (v.phs[b0..nb]) |*p| p.* = princarg(p.*);
         }
     };
 }
@@ -934,11 +1037,14 @@ pub fn hpss(gpa: std.mem.Allocator, l: []const f32, r: []const f32, mono: bool, 
     return out;
 }
 
-/// The `hq` voice (R26): `lo` (long window, below the crossover) + `hi` (Complex Pro, above it),
-/// plus `perc` for the `hpss` variant. Both bands read the same input and the
-/// crossover masks are complementary, so they sum back to the full band; only partials inside the
-/// ±¼-octave transition see two phase estimates. ~1.3 MiB; RT-safe like `Pv`.
+/// The `hq` voice (R26 + window per band): `sub` (32768), `low` (16384), `lo` (8192) below the
+/// `split` crossover and `hi` (Complex Pro) above it, plus `perc` for the `hpss` variant. Every
+/// band reads the same input and the crossover masks are complementary, so they sum back to the
+/// full band; only partials inside a ±¼-octave transition see two phase estimates. ~4.6 MiB;
+/// RT-safe like `Pv`.
 pub const Hq = struct {
+    sub: PvOf(32768),
+    low: PvOf(16384),
     lo: PvOf(8192),
     hi: Pv,
     perc: Pv,
@@ -948,21 +1054,44 @@ pub const Hq = struct {
     const chunk = 256;
 
     pub fn init(h: *Hq) void {
+        h.sub.init();
+        h.low.init();
         h.lo.init();
         h.hi.init();
         h.perc.init();
     }
 
-    fn sub(s: *const Source, which: enum { lo, hi, perc }) Source {
+    /// Forget the clip being rendered: every band resets on its next render.
+    pub fn forget(h: *Hq) void {
+        h.sub.key = 0;
+        h.low.key = 0;
+        h.lo.key = 0;
+        h.hi.key = 0;
+        h.perc.key = 0;
+    }
+
+    fn multi(q: HqParams) bool {
+        return q.bands >= 4 and !q.hpss;
+    }
+
+    fn part(s: *const Source, which: enum { sub, low, lo, hi, perc }) Source {
         var o = s.*;
         o.algo = .pv;
         const q = s.hq;
+        const anchor = q.lo_anchor and !q.hpss and s.lo_onsets.len > 0;
         switch (which) {
+            .sub => {
+                o.onsets = if (anchor) s.lo_onsets else &.{};
+                o.pv = .{ .n = q.sub_n, .overlap = q.sub_overlap, .transients = anchor, .band = .low, .split = q.sub_split, .trim = true, .duck = true };
+            },
+            .low => {
+                o.onsets = if (anchor) s.lo_onsets else &.{};
+                o.pv = .{ .n = q.low_n, .overlap = q.low_overlap, .transients = anchor, .band = .low, .split = q.low_split, .split_lo = q.sub_split, .trim = true, .duck = true };
+            },
             .lo => {
                 if (q.hpss) o.ch = s.harm;
-                const anchor = q.lo_anchor and !q.hpss and s.lo_onsets.len > 0;
                 o.onsets = if (anchor) s.lo_onsets else &.{};
-                o.pv = .{ .n = q.long_n, .overlap = q.long_overlap, .transients = anchor, .band = .low, .split = q.split };
+                o.pv = .{ .n = q.long_n, .overlap = q.long_overlap, .transients = anchor, .band = .low, .split = q.split, .split_lo = if (multi(q)) q.low_split else 0, .trim = multi(q), .fill = multi(q) };
             },
             .hi => {
                 if (q.hpss) {
@@ -981,9 +1110,12 @@ pub const Hq = struct {
 
     /// Render timeline samples [t0, t0 + l.len) of clip `s` (needs `s.harm`/`s.perc`).
     pub fn render(h: *Hq, s: *const Source, key: u64, t0: i64, l: []f32, r: []f32) void {
-        const slo = sub(s, .lo);
-        const shi = sub(s, .hi);
-        const spc = sub(s, .perc);
+        const ssub = part(s, .sub);
+        const slow = part(s, .low);
+        const slo = part(s, .lo);
+        const shi = part(s, .hi);
+        const spc = part(s, .perc);
+        const mb = multi(s.hq);
         var o: usize = 0;
         while (o < l.len) {
             const m = @min(chunk, l.len - o);
@@ -995,6 +1127,18 @@ pub const Hq = struct {
             for (ol, or_, h.tl[0..m], h.tr[0..m]) |*a, *b, x, y| {
                 a.* += x;
                 b.* += y;
+            }
+            if (mb) {
+                h.sub.render(&ssub, key, t, h.tl[0..m], h.tr[0..m]);
+                for (ol, or_, h.tl[0..m], h.tr[0..m]) |*a, *b, x, y| {
+                    a.* += x;
+                    b.* += y;
+                }
+                h.low.render(&slow, key, t, h.tl[0..m], h.tr[0..m]);
+                for (ol, or_, h.tl[0..m], h.tr[0..m]) |*a, *b, x, y| {
+                    a.* += x;
+                    b.* += y;
+                }
             }
             if (s.hq.hpss) {
                 h.perc.render(&spc, key, t, h.tl[0..m], h.tr[0..m]);
@@ -1326,7 +1470,7 @@ test "bench: pieces (opt-in)" {
         v.phs_prev[b] = 0;
     }
     t0 = core.rt.clockNs(8);
-    for (0..1000) |_| v.integrate(2049, 1024, 1e-6);
+    for (0..1000) |_| v.integrate(0, 2049, 1024, 1e-6);
     std.debug.print("  heap integrate: {d:.1} us\n", .{@as(f64, @floatFromInt(core.rt.clockNs(8) - t0)) / 1000 / 1000});
 }
 
@@ -1425,9 +1569,7 @@ test "hq: tones keep their frequency, clicks stay sharp, block size independent"
     for ([_]usize{ 512, 77 }, 0..) |block, bi| {
         const l = try gpa.alloc(f32, len);
         const r = try gpa.alloc(f32, len);
-        h.lo.key = 0;
-        h.hi.key = 0;
-        h.perc.key = 0;
+        h.forget();
         var o: usize = 0;
         while (o < len) {
             const m = @min(block, len - o);
@@ -1484,4 +1626,171 @@ test "lowOnsets: kicks are low-band attacks, hats are not" {
     const lo = try lowOnsets(gpa, x, x, 48_000, &.{ 0, 24_000, 48_000, 72_000 }, 0.08, 6);
     defer gpa.free(lo);
     try testing.expectEqualSlices(f64, &.{ 0, 24_000, 72_000 }, lo);
+}
+
+// ---- hq window per band tests (docs/tests/complexpro-bands)
+
+/// Render all of `x` stretched `ratio`× through an `Hq` voice with `bands` (2 = R26, 4 = a
+/// window per band). Mono; caller frees.
+fn hqStretch(gpa: std.mem.Allocator, h: *Hq, x: []const f32, ratio: f64, bands: u8, on: []const f64, lo_on: []const f64) ![]f32 {
+    const len: usize = @intFromFloat(@as(f64, @floatFromInt(x.len)) * ratio);
+    const s: Source = .{ .ch = .{ x, x }, .mono = true, .algo = .hq, .onsets = on, .lo_onsets = lo_on, .hq = .{ .bands = bands }, .map = .{ .t = &.{ 0, @as(f64, @floatFromInt(x.len)) * ratio }, .s = &.{ 0, @floatFromInt(x.len) } }, .origin = 0 };
+    const l = try gpa.alloc(f32, len);
+    errdefer gpa.free(l);
+    const r = try gpa.alloc(f32, len);
+    defer gpa.free(r);
+    h.forget();
+    var o: usize = 0;
+    while (o < len) {
+        const m = @min(512, len - o);
+        h.render(&s, 1, @intCast(o), l[o..][0..m], r[o..][0..m]);
+        o += m;
+    }
+    return l;
+}
+
+/// Amplitude of the sinusoid at `hz` in `x` (Hann-windowed correlation, ≈ peak amplitude).
+fn toneAmp(x: []const f32, hz: f64, sr: f64) f64 {
+    var re: f64 = 0;
+    var im: f64 = 0;
+    var ws: f64 = 0;
+    const n: f64 = @floatFromInt(x.len);
+    for (x, 0..) |v, i| {
+        const fi: f64 = @floatFromInt(i);
+        const w = 0.5 - 0.5 * @cos(2 * std.math.pi * fi / n);
+        const a = 2 * std.math.pi * hz * fi / sr;
+        re += w * v * @cos(a);
+        im += w * v * @sin(a);
+        ws += w;
+    }
+    return 2 * @sqrt(re * re + im * im) / ws;
+}
+
+test "hq bands: two sines 8 Hz apart survive a 1.5x stretch as two partials" {
+    ensure();
+    const gpa = testing.allocator;
+    const n = 4 * 48_000;
+    const x = try gpa.alloc(f32, n);
+    defer gpa.free(x);
+    const fa = 150.0;
+    const fb = 158.0;
+    for (x, 0..) |*q, i| {
+        const t = @as(f64, @floatFromInt(i)) / 48_000;
+        q.* = @floatCast(0.3 * @sin(2 * std.math.pi * fa * t) + 0.3 * @sin(2 * std.math.pi * fb * t));
+    }
+    const h = try gpa.create(Hq);
+    defer gpa.destroy(h);
+    h.init();
+    var err: [2]f64 = undefined; // worst partial level error, dB: R26 two-band, window per band
+    for ([_]u8{ 2, 4 }, 0..) |bands, bi| {
+        const y = try hqStretch(gpa, h, x, 1.5, bands, &.{0}, &.{0});
+        defer gpa.free(y);
+        // two windows in the steady middle of the output
+        var worst: f64 = 0;
+        for ([_]usize{ 2 * 48_000, 3 * 48_000 + 24_000 }) |at| {
+            const seg = y[at..][0..48_000];
+            for ([_]f64{ fa, fb }) |f| worst = @max(worst, @abs(20 * std.math.log10(toneAmp(seg, f, 48_000) / 0.3)));
+        }
+        err[bi] = worst;
+        if (verbose) std.debug.print("hq bands={d}: worst level error {d:.2} dB\n", .{ bands, worst });
+    }
+    try testing.expect(err[1] < 1.0); // both partials within 1 dB: two partials, not one beating one
+    try testing.expect(err[0] > 3.0); // R26's 8192 window merged them (documents the fix)
+}
+
+test "hq bands: transient smear is no worse than the two-band voice" {
+    ensure();
+    const gpa = testing.allocator;
+    const period = 24_000;
+    // clicks (not low-band attacks) over a 150 Hz + 440 Hz pad, then kicks (low-band attacks)
+    const c = try clicks(gpa, 6 * period, period);
+    defer gpa.free(c);
+    const x = try gpa.alloc(f32, c.len);
+    defer gpa.free(x);
+    for (x, c, 0..) |*q, a, i| {
+        const t = @as(f32, @floatFromInt(i)) / 48_000;
+        q.* = a + 0.2 * @sin(2 * std.math.pi * 150 * t) + 0.2 * @sin(2 * std.math.pi * 440 * t);
+    }
+    const kick = try gpa.alloc(f32, 6 * period);
+    defer gpa.free(kick);
+    for (kick, 0..) |*q, i| q.* = 0.003 * @sin(2 * std.math.pi * 150 * @as(f32, @floatFromInt(i)) / 48_000);
+    for (0..6) |k| for (0..9600) |i| { // the first 0.25 s after the clip start
+        const u = @as(f32, @floatFromInt(i)) / 48_000;
+        kick[k * period + period / 2 + i] += 0.8 * @exp(-u / 0.15) * @sin(2 * std.math.pi * (50 * u + 3.5 * (1 - @exp(-u / 0.035))));
+    };
+    const h = try gpa.create(Hq);
+    defer gpa.destroy(h);
+    h.init();
+    const ratio = 1.5;
+    for ([_][]const f32{ x, kick }, 0..) |sig, si| {
+        const on = try detectOnsets(gpa, sig, sig, 48_000);
+        defer gpa.free(on);
+        const lo_on = try lowOnsets(gpa, sig, sig, 48_000, on, (HqParams{}).split, 6);
+        defer gpa.free(lo_on);
+        var pre: [2][6]f64 = undefined;
+        for ([_]u8{ 2, 4 }, 0..) |bands, bi| {
+            const y = try hqStretch(gpa, h, sig, ratio, bands, on, lo_on);
+            defer gpa.free(y);
+            for (0..6) |k| {
+                // the hit nearest the synthetic position (onset times shift by detection)
+                var j: usize = 0;
+                for (on, 0..) |o, oi| if (@abs(o - @as(f64, @floatFromInt(k * period + period / 2))) < @abs(on[j] - @as(f64, @floatFromInt(k * period + period / 2)))) {
+                    j = oi;
+                };
+                const src_at = k * period + period / 2;
+                const at: usize = @intFromFloat(@round(on[j] * ratio + (@as(f64, @floatFromInt(src_at)) - on[j])));
+                const d = try gpa.alloc(f32, 6000);
+                defer gpa.free(d);
+                // clicks: 2-pole highpassed difference (the pad is under them); kicks: as is
+                for (0..6000) |i| {
+                    const q = at - 3000 + i;
+                    d[i] = if (si == 0) y[q] - 2 * y[q - 1] + y[q - 2] else y[q];
+                }
+                pre[bi][k] = clickStats(d, 3000).pre_db;
+            }
+        }
+        for (0..6) |k| {
+            if (verbose) std.debug.print("hq smear sig {d} hit {d}: two-band {d:.1} dB, per band {d:.1} dB\n", .{ si, k, pre[0][k], pre[1][k] });
+            try testing.expect(pre[1][k] < pre[0][k] + 1.0);
+        }
+    }
+}
+
+test "hq bands: stacked band voices sum to the full band" {
+    ensure();
+    const q: HqParams = .{};
+    var n: usize = 0;
+    while (n <= 64) : (n += 1) {
+        const f = @as(f32, @floatFromInt(n)) / 64 * 0.2;
+        const w = bandWeight(.{ .band = .low, .split = q.sub_split }, f) +
+            bandWeight(.{ .band = .low, .split = q.low_split, .split_lo = q.sub_split }, f) +
+            bandWeight(.{ .band = .low, .split = q.split, .split_lo = q.low_split }, f) +
+            bandWeight(.{ .band = .high, .split = q.split }, f);
+        try testing.expectApproxEqAbs(@as(f32, 1), w, 1e-6);
+        try testing.expect(bandWeight(.{ .band = .low, .split = q.low_split, .split_lo = q.sub_split }, f) >= 0);
+    }
+}
+
+test "hq bands CPU (informative)" {
+    ensure();
+    const gpa = testing.allocator;
+    const x = try gpa.alloc(f32, 10 * 48_000);
+    defer gpa.free(x);
+    var prng = std.Random.DefaultPrng.init(3);
+    for (x, 0..) |*q, i| {
+        const t = @as(f32, @floatFromInt(i)) / 48_000;
+        q.* = 0.2 * @sin(2 * std.math.pi * 150 * t) + 0.1 * @sin(2 * std.math.pi * 1250 * t) + 0.02 * (prng.random().float(f32) - 0.5);
+    }
+    const h = try gpa.create(Hq);
+    defer gpa.destroy(h);
+    h.init();
+    var pct: [2]f64 = undefined;
+    for ([_]u8{ 2, 4 }, 0..) |bands, bi| {
+        const t0 = core.rt.clockNs(8);
+        const y = try hqStretch(gpa, h, x, 1.25, bands, &.{0}, &.{0});
+        const dt = @as(f64, @floatFromInt(core.rt.clockNs(8) - t0)) / 1e9;
+        pct[bi] = 100 * dt / (@as(f64, @floatFromInt(y.len)) / 48_000);
+        gpa.free(y);
+    }
+    std.debug.print("[hq cpu] mono, % of one core: two-band {d:.2}, window per band {d:.2} ({d:.2}x); Hq size {d:.2} MiB\n", .{ pct[0], pct[1], pct[1] / pct[0], @as(f64, @floatFromInt(@sizeOf(Hq))) / (1 << 20) });
 }

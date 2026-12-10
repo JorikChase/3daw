@@ -2875,7 +2875,7 @@ test "MIDI depth: ExprCurve JSON keeps only used points" {
 
 /// Live-compatible warp modes (R10 `WarpMode` 0 beats, 1 tones, 2 texture, 3 re-pitch,
 /// 4 complex, 6 complex pro). The engine maps them onto dsp.stretch algorithms.
-/// `complex_pro_hq` (R26) is 3DAW's own sixth mode: the two-resolution phase vocoder
+/// `complex_pro_hq` (R26) is 3DAW's own sixth mode: the phase vocoder with a window per band
 /// (`dsp.stretch` `.hq`) for sustained harmonic, microtonal and pad material. Live has no such
 /// mode: `.als` import never picks it and export writes it as Complex Pro.
 pub const WarpMode = enum { beats, tones, texture, repitch, complex, complex_pro, complex_pro_hq };

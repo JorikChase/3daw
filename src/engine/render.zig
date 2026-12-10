@@ -124,7 +124,7 @@ const plugin_resolution: f32 = 1.0 / 4096.0;
 /// Phase-vocoder voices per renderer (~300 KiB each): warped clips in tones/texture/complex
 /// modes that can sound at the same time.
 pub const max_pv_voices = 48;
-/// R26 Complex Pro HQ voices per renderer (~1.3 MiB each): HQ-warped clips sounding at once.
+/// R26 Complex Pro HQ voices per renderer (~4.6 MiB each: a window per band): HQ-warped clips sounding at once.
 pub const max_hq_voices = 8;
 
 /// One Complex Pro HQ voice of the pool, with the clip key it renders and when it last did.
@@ -1181,9 +1181,7 @@ pub const Renderer = struct {
         const v = best orelse return null;
         v.key = key;
         v.used = r.seg_no;
-        v.h.lo.key = 0;
-        v.h.hi.key = 0;
-        v.h.perc.key = 0;
+        v.h.forget();
         return v;
     }
 
