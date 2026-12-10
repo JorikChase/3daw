@@ -44,4 +44,5 @@ test {
     _ = aero;
     _ = @import("magic_ui.zig");
     _ = @import("magic/tilemap.zig");
+    _ = @import("magic/flow.zig"); // D110 sound pipeline
 }

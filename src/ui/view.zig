@@ -958,7 +958,7 @@ pub const View = struct {
         v.pr.deinit(v.gpa);
         v.ws.deinit();
         v.aero.deinit(v.gpa);
-        v.magic.deinit();
+        v.magic.deinit(v.gpa);
         v.* = undefined;
     }
 

@@ -27,6 +27,14 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     });
     hmod.addImport("core", c.core);
     c.addTests(b, "ui", hmod);
+    // D110: the 3MAGIC sound pipeline rendered through the engine (a test-only module, so the
+    // pipeline files stay in the ui module of the app)
+    const mmod = b.createModule(.{ .root_source_file = b.path("src/ui/magic/render_test.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
+    mmod.addImport("core", c.core);
+    mmod.addImport("dsp", c.dsp);
+    mmod.addImport("io", c.io);
+    mmod.addImport("engine", c.engine);
+    c.addTests(b, "magic", mmod);
 
     // The Dawn SDK in src/ui/deps is a macOS build; Linux / Windows need their own
     // (docs/ports/README.md), so other targets build the no-GPU window.
