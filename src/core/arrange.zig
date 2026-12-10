@@ -247,6 +247,7 @@ pub fn duplicateRange(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r:
     if (!r.valid()) return error.BadValue;
     const dst: Range = .{ .start = r.end, .end = r.end + r.len() };
     try clear(a, gpa, tracks, dst);
+    for (tracks) |tid| try clearAuto(a, gpa, tid, dst); // the copy's automation replaces it too
     try copyRange(a, gpa, tracks, r, r.end);
     return dst;
 }
@@ -628,6 +629,239 @@ pub fn reverseClip(a: anytype, gpa: std.mem.Allocator, id: Id, media: P.MediaId,
     return n;
 }
 
+// ------------------------------------------------------------------ D118: move, stretch
+
+fn has(ids: []const Id, id: Id) bool {
+    return std.mem.indexOfScalar(Id, ids, id) != null;
+}
+
+/// Make room for moved material: on track `tid`, the main-playlist clips not in `keep` are cut
+/// at the edges of `r` and their parts inside it removed (Live: material dropped onto clips
+/// replaces what it covers).
+fn clearExcept(a: anytype, gpa: std.mem.Allocator, tid: Id, r: Range, keep: []const Id) !void {
+    if (!r.valid()) return;
+    for ([2]Tick{ r.start, r.end }) |at| {
+        const ti = a.project().trackIndex(tid) orelse return;
+        var spans: std.ArrayList(Span) = .empty;
+        defer spans.deinit(gpa);
+        try clipsIn(gpa, a.project(), ti, .{ .start = at, .end = at + 1 }, &spans);
+        for (spans.items) |s| if (!has(keep, s.id)) {
+            _ = try splitAt(a, gpa, s.id, at);
+        };
+    }
+    const ti = a.project().trackIndex(tid) orelse return;
+    var spans: std.ArrayList(Span) = .empty;
+    defer spans.deinit(gpa);
+    try clipsIn(gpa, a.project(), ti, r, &spans);
+    for (spans.items) |s| if (!has(keep, s.id) and s.start >= r.start and s.end <= r.end) try remove(a, s);
+}
+
+/// Move the pieces `ids` (each currently on a track of `tracks`) by `delta` and onto the
+/// matching track of `to` (same index; `to` empty = same tracks), replacing what they land on.
+fn movePieces(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: []const Id, ids: []const Id, delta: Tick) !void {
+    var spans: std.ArrayList(Span) = .empty;
+    defer spans.deinit(gpa);
+    for (ids) |id| if (spanOf(a.project(), id)) |s| try spans.append(gpa, s);
+    // destination track of each piece
+    const dsts = try gpa.alloc(Id, spans.items.len);
+    defer gpa.free(dsts);
+    for (spans.items, 0..) |s, k| {
+        const tid = a.project().tracks.items[s.track].id;
+        dsts[k] = tid;
+        if (to.len == tracks.len) if (std.mem.indexOfScalar(Id, tracks, tid)) |j| {
+            dsts[k] = to[j];
+        };
+        const di = a.project().trackIndex(dsts[k]) orelse return error.NotFound;
+        const dt = a.project().tracks.items[di];
+        if (dt.role == .main or s.midi != (dt.kind == .midi)) return error.BadValue; // audio onto audio, MIDI onto MIDI
+    }
+    for (spans.items, 0..) |s, k| try clearExcept(a, gpa, dsts[k], .{ .start = s.start + delta, .end = s.end + delta }, ids);
+    // later pieces first when moving right, earlier first when moving left
+    const order = try gpa.alloc(usize, spans.items.len);
+    defer gpa.free(order);
+    for (order, 0..) |*o, k| o.* = k;
+    const Ctx = struct { s: []const Span, right: bool };
+    std.mem.sort(usize, order, Ctx{ .s = spans.items, .right = delta > 0 }, struct {
+        fn lt(c: Ctx, x: usize, y: usize) bool {
+            return if (c.right) c.s[x].start > c.s[y].start else c.s[x].start < c.s[y].start;
+        }
+    }.lt);
+    for (order) |k| {
+        const s = spanOf(a.project(), spans.items[k].id) orelse continue;
+        try move(a, s, dsts[k], s.start + delta);
+    }
+}
+
+/// D118 ←/→/↑/↓ with a time selection (Live 12 manual §6.9 "you can nudge a selection of
+/// material using the left and right arrow keys"; §42.26.1 Move Clips with Arrow Keys): the clips
+/// of `tracks` are cut at the edges of `r`, the parts inside move by `delta` and onto `to`
+/// (the track each source track moves to; empty = the same tracks), replacing what they land on.
+/// Automation inside `r` moves with it when the tracks stay. Returns the moved range.
+pub fn moveRange(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: []const Id, r: Range, delta_in: Tick) !Range {
+    if (!r.valid()) return error.BadValue;
+    const delta = @max(delta_in, -r.start); // the song starts at 0
+    const across = to.len == tracks.len and !std.mem.eql(Id, to, tracks);
+    if (delta == 0 and !across) return r;
+    _ = try split(a, gpa, tracks, r);
+    var ids: std.ArrayList(Id) = .empty;
+    defer ids.deinit(gpa);
+    for (tracks) |tid| {
+        const ti = a.project().trackIndex(tid) orelse continue;
+        var spans: std.ArrayList(Span) = .empty;
+        defer spans.deinit(gpa);
+        try clipsIn(gpa, a.project(), ti, r, &spans);
+        for (spans.items) |s| if (s.start >= r.start and s.end <= r.end) try ids.append(gpa, s.id);
+    }
+    const dst: Range = .{ .start = r.start + delta, .end = r.end + delta };
+    // the whole destination of each track is replaced, also where no piece lands (Live)
+    for (tracks, 0..) |tid, k| {
+        const dt = if (across) to[k] else tid;
+        try clearExcept(a, gpa, dt, dst, ids.items);
+    }
+    try movePieces(a, gpa, tracks, if (across) to else &.{}, ids.items, delta);
+    if (!across and delta != 0) for (tracks) |tid| try moveAuto(a, gpa, tid, r, delta);
+    return dst;
+}
+
+/// Automation points of `tid` inside `r` move by `delta`; the points they land on go.
+fn moveAuto(a: anytype, gpa: std.mem.Allocator, tid: Id, r: Range, delta: Tick) !void {
+    const ti = a.project().trackIndex(tid) orelse return;
+    var moving: std.ArrayList(P.AutoPoint) = .empty;
+    defer moving.deinit(gpa);
+    var gone: std.ArrayList(Id) = .empty;
+    defer gone.deinit(gpa);
+    for (a.project().tracks.items[ti].auto_points.items) |pt| {
+        if (pt.tick >= r.start and pt.tick < r.end) {
+            try moving.append(gpa, pt);
+        } else if (pt.tick >= r.start + delta and pt.tick < r.end + delta) try gone.append(gpa, pt.id);
+    }
+    for (gone.items) |id| _ = try a.apply(.{ .remove_auto_point = .{ .point = id } });
+    std.mem.sort(P.AutoPoint, moving.items, delta > 0, struct {
+        fn lt(desc: bool, x: P.AutoPoint, y: P.AutoPoint) bool {
+            return if (desc) x.tick > y.tick else x.tick < y.tick;
+        }
+    }.lt);
+    for (moving.items) |pt| _ = try a.apply(.{ .move_auto_point = .{ .point = pt.id, .tick = pt.tick + delta, .value = pt.value } });
+}
+
+/// D118 arrows on selected clips: move `clips` by `delta` (clamped so the earliest stays ≥ 0)
+/// and onto `to` (per source track in `tracks`; empty = same tracks), replacing what they land
+/// on, keeping their ids.
+pub fn moveClips(a: anytype, gpa: std.mem.Allocator, clips: []const Id, tracks: []const Id, to: []const Id, delta_in: Tick) !Tick {
+    var lo: Tick = std.math.maxInt(Tick);
+    for (clips) |id| if (spanOf(a.project(), id)) |s| {
+        lo = @min(lo, s.start);
+    };
+    if (lo == std.math.maxInt(Tick)) return 0;
+    const delta = @max(delta_in, -lo);
+    try movePieces(a, gpa, tracks, to, clips, delta);
+    return delta;
+}
+
+/// Main-playlist audio clips of `tracks` lying wholly inside `r` (after a split at its edges
+/// these are the selected parts). `midi` is set when a MIDI clip overlaps `r`. Caller frees.
+pub fn audioInside(gpa: std.mem.Allocator, p: *const Project, tracks: []const Id, r: Range, midi: *bool) ![]Id {
+    var out: std.ArrayList(Id) = .empty;
+    errdefer out.deinit(gpa);
+    midi.* = false;
+    for (tracks) |tid| {
+        const ti = p.trackIndex(tid) orelse continue;
+        var spans: std.ArrayList(Span) = .empty;
+        defer spans.deinit(gpa);
+        try clipsIn(gpa, p, ti, r, &spans);
+        for (spans.items) |s| {
+            if (s.midi) midi.* = true else if (s.start >= r.start and s.end <= r.end) try out.append(gpa, s.id);
+        }
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// D118 Shift-drag at a clip edge (Live 12 manual §42.16 "Stretch Warped Clip"): `clips` keep
+/// their order and proportions while their joint span `from` becomes `to`. Audio clips are
+/// warped (Warp switches on if it was off, keeping the sound as it is) and their warp markers
+/// scaled, so the material plays faster or slower; MIDI clips scale their notes, start marker
+/// and loop. Fades scale with the clip. Returns how many clips changed.
+pub fn stretch(a: anytype, gpa: std.mem.Allocator, clips: []const Id, from: Range, to: Range) !usize {
+    if (!from.valid() or !to.valid()) return error.BadValue;
+    const k = @as(f64, @floatFromInt(to.len())) / @as(f64, @floatFromInt(from.len()));
+    if (k == 1 and to.start == from.start) return 0;
+    const map = struct {
+        fn at(fr: Range, tr: Range, t: Tick) Tick {
+            const u = @as(f64, @floatFromInt(t - fr.start)) / @as(f64, @floatFromInt(fr.len()));
+            return tr.start + @as(Tick, @intFromFloat(@round(u * @as(f64, @floatFromInt(tr.len())))));
+        }
+    };
+    var n: usize = 0;
+    var keys: std.ArrayList(Id) = .empty; // content (markers / notes) scaled once per link
+    defer keys.deinit(gpa);
+    for (clips) |id| {
+        const s = spanOf(a.project(), id) orelse continue;
+        const ns = map.at(from, to, s.start);
+        const ne = @max(ns + min_piece, map.at(from, to, s.end));
+        if (s.midi) try stretchMidi(a, gpa, id, ns, ne - ns, k, &keys) else try stretchAudio(a, gpa, id, ns, ne - ns, k, &keys);
+        n += 1;
+    }
+    return n;
+}
+
+fn scaleT(t: anytype, k: f64) @TypeOf(t) {
+    return @intFromFloat(@round(@as(f64, @floatFromInt(t)) * k));
+}
+
+fn stretchAudio(a: anytype, gpa: std.mem.Allocator, id: Id, start: Tick, length: Tick, k: f64, keys: *std.ArrayList(Id)) !void {
+    var loc = a.project().findClip(id) orelse return error.NotFound;
+    var c = a.project().tracks.items[loc.track].clips.items[loc.clip];
+    if (!c.warp.on) {
+        const was = c.loop;
+        _ = try a.apply(.{ .set_clip_warp = .{ .clip = id, .on = true, .mode = c.warp.mode } });
+        loc = a.project().findClip(id).?;
+        c = a.project().tracks.items[loc.track].clips.items[loc.clip];
+        // warping keeps the clip as it was otherwise: no loop it did not have
+        if (!was.on and c.loop.on) _ = try a.apply(.{ .set_clip_loop = .{ .clip = id, .on = false, .start = c.loop.start, .end = c.loop.end } });
+    }
+    const key = P.contentKey(c.link, c.id);
+    if (!has(keys.items, key)) {
+        try keys.append(gpa, key);
+        const home = &a.project().tracks.items[if (c.link == none) loc.track else P.homeTrack(a.project(), key) orelse loc.track];
+        const ms = try P.clipMarkers(gpa, home, key);
+        defer gpa.free(ms);
+        // content time scales about beat 0 of the media: frame → tick·k
+        for (ms) |m| _ = try a.apply(.{ .remove_warp_marker = .{ .marker = m.id } });
+        var last: ?Tick = null;
+        for (ms) |m| {
+            const t = scaleT(m.tick, k);
+            if (last != null and t <= last.?) continue;
+            last = t;
+            _ = try a.apply(.{ .add_warp_marker = .{ .clip = id, .frame = m.frame, .tick = t } });
+        }
+    }
+    _ = try a.apply(.{ .trim_clip = .{ .clip = id, .start = start, .length = length, .offset = c.offset } });
+    if (c.fade_in != 0 or c.fade_out != 0) {
+        const fi = @min(scaleT(c.fade_in, k), length);
+        _ = try a.apply(.{ .set_clip_fades = .{ .clip = id, .fade_in = fi, .fade_out = @min(scaleT(c.fade_out, k), length - fi), .shape = c.fade_shape } });
+    }
+}
+
+fn stretchMidi(a: anytype, gpa: std.mem.Allocator, id: Id, start: Tick, length: Tick, k: f64, keys: *std.ArrayList(Id)) !void {
+    const l = P.findMidiClip(a.project(), id) orelse return error.NotFound;
+    const c = a.project().tracks.items[l.track].midi_clips.items[l.index];
+    const key = P.contentKey(c.link, c.id);
+    if (!has(keys.items, key)) {
+        try keys.append(gpa, key);
+        const home = &a.project().tracks.items[if (c.link == none) l.track else P.homeTrack(a.project(), key) orelse l.track];
+        var edits: std.ArrayList(P.NoteEdit) = .empty;
+        defer edits.deinit(gpa);
+        for (home.notes.items) |nt| if (nt.clip == key) try edits.append(gpa, .{ .note = nt.id, .tick = scaleT(nt.tick, k), .length = @max(1, scaleT(nt.length, k)), .key = nt.key, .velocity = nt.velocity });
+        if (edits.items.len > 0) _ = try a.apply(.{ .edit_notes = .{ .edits = edits.items } });
+    }
+    _ = try a.apply(.{ .trim_midi_clip = .{ .clip = id, .start = start, .length = length, .offset = scaleT(c.offset, k) } });
+    const lp = c.loop; // as it was: trim_midi_clip moved it with the start marker
+    if (lp.on) {
+        const s0 = scaleT(lp.start, k);
+        _ = try a.apply(.{ .set_clip_loop = .{ .clip = id, .on = true, .start = s0, .end = @max(s0 + 1, scaleT(lp.end, k)) } });
+    }
+}
+
 // ------------------------------------------------------------------ one entry point
 
 pub const Op = enum {
@@ -661,6 +895,13 @@ pub const Op = enum {
     deactivate,
     /// ⌘⇧M: an empty MIDI clip over the range on every MIDI track of `tracks` with room there.
     insert_midi_clip,
+    /// D118 arrows: a valid `range` moves the material of `tracks` inside it (cut at its edges)
+    /// by `delta` and onto `to` (one destination per track; empty = same tracks); else `clips`
+    /// move (their source tracks in `tracks`, destinations in `to`). What they land on goes.
+    move,
+    /// D118 Shift-drag at a clip edge: `clips` spanning `range` are stretched (warped) to span
+    /// `at` .. `at + span`.
+    stretch,
 };
 
 pub const Request = struct {
@@ -673,6 +914,8 @@ pub const Request = struct {
     at: Tick = 0,
     span: Tick = 0,
     data: []const ClipData = &.{},
+    /// `.move`: destination track of each of `tracks` (same length), or empty.
+    to: []const Id = &.{},
 };
 
 pub const Outcome = struct {
@@ -680,6 +923,8 @@ pub const Outcome = struct {
     count: usize = 0,
     /// The range to select afterwards (Live moves the selection onto a duplicate).
     range: ?Range = null,
+    /// `.move` of clips: the distance they actually moved (clamped at the song start).
+    delta: Tick = 0,
 };
 
 pub fn run(a: anytype, gpa: std.mem.Allocator, r: Request) !Outcome {
@@ -734,6 +979,12 @@ pub fn run(a: anytype, gpa: std.mem.Allocator, r: Request) !Outcome {
         .consolidate => return .{ .count = try consolidateMidi(a, gpa, r.tracks, r.range), .range = r.range },
         .deactivate => return .{ .count = try deactivate(a, gpa, r.tracks, r.range, r.clips), .range = if (r.range.valid()) r.range else null },
         .insert_midi_clip => return .{ .count = try insertMidiClips(a, gpa, r.tracks, r.range), .range = r.range },
+        .move => {
+            if (r.range.valid()) return .{ .range = try moveRange(a, gpa, r.tracks, r.to, r.range, r.delta) };
+            const d = try moveClips(a, gpa, r.clips, r.tracks, r.to, r.delta);
+            return .{ .count = r.clips.len, .delta = d };
+        },
+        .stretch => return .{ .count = try stretch(a, gpa, r.clips, r.range, .{ .start = r.at, .end = r.at + r.span }), .range = .{ .start = r.at, .end = r.at + r.span } },
     }
 }
 
@@ -974,4 +1225,118 @@ test "crop, paste over, nudge, fades, MIDI consolidate" {
     var n: usize = 0;
     for (mt.notes.items) |nt| n += @intFromBool(nt.clip == mt.midi_clips.items[0].id);
     try testing.expectEqual(@as(usize, 2), n);
+}
+
+test "D118 move a time selection: clips cut at its edges, the parts inside move, what they land on goes; one undo step" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const f = try fixture(gpa, &p); // audio 0..8 q, MIDI 0..8 q (notes at 1 q and 5 q)
+    const lane = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = f.t, .addr = .{ .owner = f.t, .param = P.params.track_gain } } })).created;
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 3 * q, .value = 0.2 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 6 * q, .value = 0.9 } });
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    const nr = try moveRange(a, gpa, &.{ f.t, f.m }, &.{}, .{ .start = 2 * q, .end = 4 * q }, 3 * q);
+    try testing.expectEqual(@as(Tick, 5 * q), nr.start);
+    // audio: 0..2 | gap | moved 5..7 (plays the source from 2 q = 1 s) | 7..8 rest
+    const t = &p.tracks.items[0];
+    var moved: ?P.Clip = null;
+    var cover: Tick = 0;
+    for (t.clips.items) |c| {
+        cover += c.length;
+        if (c.start == 5 * q) moved = c;
+        try testing.expect(c.start >= 4 * q or c.start + c.length <= 2 * q); // 2..4 is empty now
+    }
+    try testing.expectEqual(@as(Tick, 2 * q), moved.?.length);
+    try testing.expectEqual(@as(u64, 48_000), moved.?.offset);
+    try testing.expectEqual(@as(Tick, 6 * q), cover); // 0..2, 4..5, moved 5..7, 7..8
+    // automation: 3 q → 6 q replaced the point that was at 6 q
+    try testing.expectEqual(@as(usize, 1), t.auto_points.items.len);
+    try testing.expectEqual(@as(Tick, 6 * q), t.auto_points.items[0].tick);
+    try testing.expectEqual(@as(f32, 0.2), t.auto_points.items[0].value);
+    // MIDI moved too: a piece 5..7 exists
+    var mfound = false;
+    for (p.tracks.items[1].midi_clips.items) |c| mfound = mfound or (c.start == 5 * q and c.length == 2 * q and c.offset == 2 * q);
+    try testing.expect(mfound);
+    try testing.expect(try h.undo(gpa, &p)); // one step
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].clips.items.len);
+    try testing.expectEqual(@as(usize, 2), p.tracks.items[0].auto_points.items.len);
+}
+
+test "D118 move clips onto another track; kinds must match; clamped at the song start" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const f = try fixture(gpa, &p);
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = P.Name.from("B") } })).created;
+    const media = p.tracks.items[0].clips.items[0].media;
+    const other = (try p.apply(gpa, .{ .add_clip = .{ .track = t2, .media = media, .start = 2 * q, .length = 2 * q } })).created;
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    try testing.expectError(error.BadValue, moveClips(a, gpa, &.{f.c}, &.{f.t}, &.{f.m}, 0)); // audio onto MIDI
+    const d = try moveClips(a, gpa, &.{f.c}, &.{f.t}, &.{t2}, -q);
+    try testing.expectEqual(@as(Tick, 0), d); // already at 0
+    const l = p.findClip(f.c).?;
+    try testing.expectEqual(@as(usize, 2), l.track); // on B, same id
+    try testing.expect(p.findClip(other) == null); // covered → replaced
+}
+
+test "D118 stretch: audio warps (markers scaled, length doubled, same source window); MIDI notes scale" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const f = try fixture(gpa, &p); // audio 0..8 q unwarped, fades ½ q
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    const end0 = frameAt(gpa, &p, 0, &p.tracks.items[0].clips.items[0], 8 * q);
+    try testing.expectEqual(@as(usize, 2), try stretch(a, gpa, &.{ f.c, f.mc }, .{ .start = 0, .end = 8 * q }, .{ .start = 0, .end = 16 * q }));
+    const c = p.tracks.items[0].clips.items[p.findClip(f.c).?.clip];
+    try testing.expect(c.warp.on);
+    try testing.expect(!c.loop.on);
+    try testing.expectEqual(@as(Tick, 16 * q), c.length);
+    try testing.expectEqual(@as(Tick, q), c.fade_in);
+    // the clip's end still plays the same source frame: the audio is slowed, not extended
+    const end1 = frameAt(gpa, &p, 0, &c, 16 * q);
+    try testing.expect(@abs(@as(i64, @intCast(end1)) - @as(i64, @intCast(end0))) <= 2);
+    const ml = P.findMidiClip(&p, f.mc).?;
+    try testing.expectEqual(@as(Tick, 16 * q), p.tracks.items[ml.track].midi_clips.items[ml.index].length);
+    var ticks: [2]Tick = undefined;
+    var n: usize = 0;
+    for (p.tracks.items[1].notes.items) |nt| if (nt.clip == f.mc) {
+        ticks[n] = nt.tick;
+        n += 1;
+        try testing.expectEqual(@as(Tick, 2 * q), nt.length);
+    };
+    std.mem.sort(Tick, ticks[0..n], {}, std.sort.asc(Tick));
+    try testing.expectEqualSlices(Tick, &.{ 2 * q, 10 * q }, ticks[0..n]);
+    try testing.expect(try h.undo(gpa, &p)); // one step
+    try testing.expect(!p.tracks.items[0].clips.items[0].warp.on);
+    // shrinking from the left keeps the right edge
+    _ = try stretch(a, gpa, &.{f.c}, .{ .start = 0, .end = 8 * q }, .{ .start = 4 * q, .end = 8 * q });
+    const c2 = p.tracks.items[0].clips.items[0];
+    try testing.expectEqual(@as(Tick, 4 * q), c2.start);
+    try testing.expectEqual(@as(Tick, 4 * q), c2.length);
+}
+
+test "D118 audioInside: the audio parts inside a range; MIDI flagged" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const f = try fixture(gpa, &p);
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    _ = try split(a, gpa, &.{f.t}, .{ .start = 2 * q, .end = 4 * q });
+    var midi = false;
+    const ids = try audioInside(gpa, &p, &.{f.t}, .{ .start = 2 * q, .end = 4 * q }, &midi);
+    defer gpa.free(ids);
+    try testing.expectEqual(@as(usize, 1), ids.len);
+    try testing.expect(!midi);
+    const ids2 = try audioInside(gpa, &p, &.{ f.t, f.m }, .{ .start = 2 * q, .end = 4 * q }, &midi);
+    defer gpa.free(ids2);
+    try testing.expect(midi);
 }

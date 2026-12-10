@@ -5,7 +5,9 @@
 //!               Cmd-click adds/removes clips, Shift-click extends the selection to the clip.
 //!   edits       ⌘E split · ⌘J consolidate (MIDI) · ⌘⇧J crop · ⌘D duplicate · ⌘C/⌘X/⌘V copy,
 //!               cut, paste · ⌫ delete · ⌘I insert silence · ⌘⇧⌫ delete time · ⌘⇧X/C/V/D
-//!               cut/copy/paste/duplicate time · ←/→ nudge · ⌘⌥F / ⌘⌥⌫ fades · ⌘A select all
+//!               cut/copy/paste/duplicate time · ←/→/↑/↓ move the selected material or clips
+//!               (D118; ⌘ off the grid, ⌥ marker to clip edges) · R reverse · ⇧-drag at a clip
+//!               edge stretches (stretch_ui) · ⌘⌥F / ⌘⌥⌫ fades · ⌘A select all
 //!   loop        ⌘L loop the selection (toggle without one) · ⌘⇧L select the loop
 //!   grid        ⌘1 narrow · ⌘2 widen · ⌘3 triplet · ⌘4 snap on/off · ⌘5 fixed / zoom-adaptive
 //!   tracks      S solo · C arm · 0 activator (mute) · U fold · F1–F8 activators · ⌘R rename (D115) · ⌘⇧T MIDI
@@ -519,6 +521,11 @@ pub const defaults = [_]Default{
     .{ .action = "arr.loop_halve", .chord = "Cmd+Down" },
     .{ .action = "arr.loop_shorten", .chord = "Cmd+Left" },
     .{ .action = "arr.loop_lengthen", .chord = "Cmd+Right" },
+    // D118: after the loop brace's own ⌘←/⌘→ (only while it is selected)
+    .{ .action = "arr.nudge_fine_left", .chord = "Cmd+Left" },
+    .{ .action = "arr.nudge_fine_right", .chord = "Cmd+Right" },
+    .{ .action = "arr.nudge_edge_left", .chord = "Opt+Left" },
+    .{ .action = "arr.nudge_edge_right", .chord = "Opt+Right" },
     .{ .action = "arr.automation", .chord = "A" },
 };
 
@@ -1051,23 +1058,18 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         if (audio or (has_range and !anyMidi(p, trs))) av.say(v, "Deactivate: MIDI clips switch off; audio clips have no activator yet", .{});
         return true;
     }
-    if (std.mem.startsWith(u8, op, "extend_") or eq(u8, op, "select_up") or eq(u8, op, "select_down")) return extend(v, p, op);
     if (v.arr.loop_sel and (eq(u8, op, "nudge_left") or eq(u8, op, "nudge_right"))) return loopAction(v, p, if (eq(u8, op, "nudge_left")) "left" else "right");
-    if (eq(u8, op, "nudge_left") or eq(u8, op, "nudge_right")) {
-        const g = gridTicks(v, p.beats_per_bar);
-        const d: Tick = if (eq(u8, op, "nudge_left")) -g else g;
-        if (cls.len > 0) {
-            send(v, .{ .op = .nudge, .clips = cls, .delta = d });
-            if (v.arr.on) setRange(v, .{ .start = @max(0, r.start + d), .end = @max(0, r.end + d) });
-            return true;
-        }
-        if (v.arr.on) { // move the insert marker / selection by one grid step
-            setRange(v, .{ .start = @max(0, r.start + d), .end = @max(0, r.end + d) });
-            if (!v.status.playing and r.end == r.start) v.req(.{ .transport = .{ .locate = @max(0, r.start + d) } });
-            return true;
-        }
-        return false;
+    if (std.mem.startsWith(u8, op, "nudge_")) {
+        // D118 ←/→ by the grid; ⌘←/⌘→ irrespective of the grid (Live 12 manual §6.10: Cmd
+        // bypasses grid snapping); ⌥←/⌥→ jump the insert marker to clip edges / locators (§6.9)
+        const left = std.mem.endsWith(u8, op, "left");
+        if (std.mem.startsWith(u8, op, "nudge_edge_")) return markerToEdge(v, p, left, has_range, cls.len > 0, trs);
+        const g = if (std.mem.startsWith(u8, op, "nudge_fine_")) fineTicks(v) else gridTicks(v, p.beats_per_bar);
+        return moveSel(v, p, if (left) -g else g, 0, has_range, r, trs, cls);
     }
+    if ((eq(u8, op, "select_up") or eq(u8, op, "select_down")) and (has_range or cls.len > 0))
+        return moveSel(v, p, 0, if (eq(u8, op, "select_up")) -1 else 1, has_range, r, trs, cls);
+    if (std.mem.startsWith(u8, op, "extend_") or eq(u8, op, "select_up") or eq(u8, op, "select_down")) return extend(v, p, op);
     if (eq(u8, op, "rename")) return startRename(v, p);
     if (eq(u8, op, "zoom_back")) { // X: back to the view before Z
         const z = v.arr.zoom_back orelse return false;
@@ -1100,11 +1102,33 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         av.say(v, "Automation lanes {s}", .{if (any) "hidden" else "shown"});
         return true;
     }
-    if (eq(u8, op, "reverse")) {
-        if (cls.len == 0) return false;
-        return reverse(v, p, cls);
-    }
+    if (eq(u8, op, "reverse")) return reverseSel(v, p, has_range, r, trs, cls);
     return false;
+}
+
+/// D118 R (Live 12 manual §6.9, §42.16 "Reverse Audio Clip Selection"): a time selection is cut
+/// at its edges and the audio inside it reversed; else the selected audio clips. Live cannot
+/// reverse a selection that contains MIDI clips (§6.9): then nothing changes and the status bar
+/// says so (MIDI notes reverse in the clip's note editor, §10.5.9.8).
+fn reverseSel(v: *View, p: *const core.Project, has_range: bool, r: A.Range, trs: []const Id, cls: []const Id) bool {
+    const midi_msg = "A selection that contains MIDI clips can't be reversed (as in Live); reverse notes in the clip's editor";
+    if (has_range) {
+        var midi = false;
+        const ids = A.audioInside(v.batch.allocator(), p, trs, r, &midi) catch return true;
+        _ = ids;
+        if (midi) {
+            av.say(v, midi_msg, .{});
+            return true;
+        }
+        v.req(.{ .reverse = .{ .clips = &.{}, .tracks = trs, .range = r } });
+        return true;
+    }
+    if (cls.len == 0) return false;
+    for (cls) |id| if (core.project.findMidiClip(p, id) != null) {
+        av.say(v, midi_msg, .{});
+        return true;
+    };
+    return reverse(v, p, cls);
 }
 
 /// R: reverse the selected audio clips (a reversed copy of the sample is rendered in a
@@ -1114,6 +1138,131 @@ pub fn reverse(v: *View, p: *const core.Project, clips: []const Id) bool {
     for (clips) |id| if (p.findClip(id) != null) audio.append(v.batch.allocator(), id) catch {};
     if (audio.items.len == 0) return false;
     v.req(.{ .reverse = .{ .clips = audio.items } });
+    return true;
+}
+
+/// ⌘←/⌘→: one screen point of time (grid bypassed, Live 12 manual §6.10).
+fn fineTicks(v: *const View) Tick {
+    return @max(1, v.dxToTicks(1));
+}
+
+/// The track ids `rows` shown rows above (< 0) / below `src`, keeping each source's kind
+/// (audio onto audio, MIDI onto MIDI; Live moves clips only where they can play). Rows that do
+/// not fit are skipped as one block (the selection keeps its shape). null = nowhere to go.
+fn shiftRows(v: *const View, p: *const core.Project, src: []const Id, rows: i32, gpa: std.mem.Allocator) ?[]Id {
+    var shown: std.ArrayList(Id) = .empty;
+    allTracks(v, p, &shown, gpa) catch return null;
+    const out = gpa.alloc(Id, src.len) catch return null;
+    var step: i32 = rows;
+    while (@abs(step) <= shown.items.len) : (step += std.math.sign(rows)) {
+        var ok = true;
+        for (src, 0..) |tid, k| {
+            const i = std.mem.indexOfScalar(Id, shown.items, tid) orelse return null;
+            const j = @as(i64, @intCast(i)) + step;
+            if (j < 0 or j >= shown.items.len) return null; // at the edge: stays
+            const dst = shown.items[@intCast(j)];
+            const sk = p.tracks.items[p.trackIndex(tid).?].kind == .midi;
+            const dk = p.tracks.items[p.trackIndex(dst).?].kind == .midi;
+            if (sk != dk) ok = false;
+            out[k] = dst;
+        }
+        if (ok) return out;
+    }
+    return null;
+}
+
+/// D118: arrows move what is selected. A time selection moves its material (every clip part
+/// inside it, across its tracks; Live 12 manual §6.9, §42.26.1 "Move Clips with Arrow Keys"),
+/// selected clips move as they are; `rows` moves either to the track(s) above / below. The
+/// selection follows. Without either, ←/→ move the insert marker (Live §6.9). One undo step.
+fn moveSel(v: *View, p: *const core.Project, d: Tick, rows: i32, has_range: bool, r: A.Range, trs: []const Id, cls: []const Id) bool {
+    const ba = v.batch.allocator();
+    if (has_range) {
+        const dd = @max(d, -r.start);
+        var to: []const Id = &.{};
+        if (rows != 0) {
+            to = shiftRows(v, p, trs, rows, ba) orelse {
+                av.say(v, "No track of the same kind there to move the selection to", .{});
+                return true;
+            };
+        } else if (dd == 0) return true;
+        send(v, .{ .op = .move, .tracks = trs, .to = to, .range = r, .delta = dd });
+        const t0 = v.arr.t0;
+        const t1 = v.arr.t1;
+        setRange(v, .{ .start = r.start + dd, .end = r.end + dd });
+        if (t0 > t1) std.mem.swap(Tick, &v.arr.t0, &v.arr.t1); // keep the moving edge
+        if (to.len > 0) {
+            if (std.mem.indexOfScalar(Id, trs, v.arr.tr_anchor)) |k| v.arr.tr_anchor = to[k];
+            if (std.mem.indexOfScalar(Id, trs, v.arr.tr_end)) |k| v.arr.tr_end = to[k];
+            if (v.sel_track) |st| if (std.mem.indexOfScalar(Id, trs, st)) |k| {
+                v.sel_track = to[k];
+            };
+        }
+        return true;
+    }
+    if (cls.len > 0) {
+        var src: std.ArrayList(Id) = .empty;
+        var lo: Tick = std.math.maxInt(Tick);
+        for (cls) |id| if (clipSpan(p, id)) |sp| {
+            lo = @min(lo, sp.start);
+            if (std.mem.indexOfScalar(Id, src.items, sp.track) == null) src.append(ba, sp.track) catch {};
+        };
+        if (lo == std.math.maxInt(Tick)) return false;
+        const dd = @max(d, -lo);
+        var to: []const Id = &.{};
+        if (rows != 0) {
+            to = shiftRows(v, p, src.items, rows, ba) orelse {
+                av.say(v, "No track of the same kind there to move the clips to", .{});
+                return true;
+            };
+        } else if (dd == 0) return true;
+        send(v, .{ .op = .move, .clips = cls, .tracks = src.items, .to = to, .delta = dd });
+        if (v.arr.on) setRange(v, .{ .start = r.start + dd, .end = r.end + dd });
+        if (v.arr.on and cls.len == 1) v.arr.from_clip = true; // still the clicked clip's span
+        if (to.len > 0) {
+            if (std.mem.indexOfScalar(Id, src.items, v.arr.tr_anchor)) |k| v.arr.tr_anchor = to[k];
+            if (std.mem.indexOfScalar(Id, src.items, v.arr.tr_end)) |k| v.arr.tr_end = to[k];
+            if (v.sel_track) |st| if (std.mem.indexOfScalar(Id, src.items, st)) |k| {
+                v.sel_track = to[k];
+            };
+        }
+        return true;
+    }
+    if (rows != 0 or !v.arr.on) return false;
+    // the insert marker (or a collapsed range): moves by the step, locates while stopped
+    const dd = @max(d, -r.start);
+    setRange(v, .{ .start = r.start + dd, .end = r.end + dd });
+    if (!v.status.playing and r.end == r.start) v.req(.{ .transport = .{ .locate = r.start + dd } });
+    return true;
+}
+
+/// ⌥←/⌥→ with the insert marker: to the previous / next clip edge on the selected tracks or
+/// locator (Live 12 manual §6.9).
+fn markerToEdge(v: *View, p: *const core.Project, left: bool, has_range: bool, has_clips: bool, trs: []const Id) bool {
+    if (has_range or has_clips or !v.arr.on) return false;
+    const at_t = range(v).start;
+    var best: ?Tick = null;
+    const consider = struct {
+        fn f(b: *?Tick, here: Tick, t: Tick, l: bool) void {
+            if (l and t < here and (b.* == null or t > b.*.?)) b.* = t;
+            if (!l and t > here and (b.* == null or t < b.*.?)) b.* = t;
+        }
+    }.f;
+    for (p.locators.items) |l| consider(&best, at_t, l.tick, left);
+    for (trs) |tid| if (p.trackIndex(tid)) |i| {
+        const t = &p.tracks.items[i];
+        for (t.clips.items) |c| if (c.lane == none) {
+            consider(&best, at_t, c.start, left);
+            consider(&best, at_t, c.start + c.length, left);
+        };
+        for (t.midi_clips.items) |c| if (c.lane == none) {
+            consider(&best, at_t, c.start, left);
+            consider(&best, at_t, c.start + c.length, left);
+        };
+    };
+    const b = best orelse return true;
+    setRange(v, .{ .start = b, .end = b });
+    if (!v.status.playing) v.req(.{ .transport = .{ .locate = b } });
     return true;
 }
 

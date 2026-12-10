@@ -260,7 +260,7 @@ pub fn setCursor(c: T.Cursor) void {
     cursor_shown = c;
     const name: [*:0]const u8 = switch (c) {
         .arrow => "arrowCursor",
-        .resize_ew => "resizeLeftRightCursor",
+        .resize_ew, .stretch => "resizeLeftRightCursor",
         .resize_ns => "resizeUpDownCursor",
         .pointing_hand => "pointingHandCursor",
         .open_hand => "openHandCursor",

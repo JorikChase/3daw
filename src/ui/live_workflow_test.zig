@@ -77,6 +77,25 @@ const F = struct {
                 f.steps += 1;
                 _ = try core.arrange.run(Applier{ .gpa = f.gpa, .p = &f.p, .h = &f.h, .key = 0xA000 + f.steps }, f.gpa, a);
             },
+            .reverse => |x| { // as appcore Core.reverse + the shell's swap (a stand-in reversed file)
+                const rev = f.p.findMedia(2) orelse blk: {
+                    _ = try f.p.addMedia(f.gpa, "media/0002-R.wav", 48_000, 2, 48_000 * 60);
+                    break :blk f.p.findMedia(2).?;
+                };
+                var ids: []core.Id = try f.gpa.dupe(core.Id, x.clips);
+                defer f.gpa.free(ids);
+                if (x.range.valid()) {
+                    f.steps += 1;
+                    _ = try core.arrange.run(Applier{ .gpa = f.gpa, .p = &f.p, .h = &f.h, .key = 0xA000 + f.steps }, f.gpa, .{ .op = .split, .tracks = x.tracks, .range = x.range });
+                    var midi = false;
+                    f.gpa.free(ids);
+                    ids = try core.arrange.audioInside(f.gpa, &f.p, x.tracks, x.range, &midi);
+                }
+                for (ids) |id| {
+                    f.steps += 1;
+                    _ = try core.arrange.reverseClip(Applier{ .gpa = f.gpa, .p = &f.p, .h = &f.h, .key = 0xA000 + f.steps }, f.gpa, id, rev.id, rev.frames);
+                }
+            },
             .transport => |t| switch (t) {
                 .set_loop => |l| {
                     f.status.loop_start = l.start;
@@ -687,7 +706,7 @@ test "insert marker: a click on one track, ⌘E splits only there; Space plays f
     try testing.expectEqual(@as(Tick, 10 * tpq), f.status.playhead); // located to the marker first
 }
 
-test "time selection: ⇧←/⇧→ move its end by the grid, ⇧↓ adds a track, ↑/↓ move it; ⌘D on 2 tracks" {
+test "time selection: ⇧←/⇧→ move its end by the grid, ⇧↓ adds a track, ↑/↓ move it with its material (D118); ⌘D on 2 tracks" {
     const gpa = testing.allocator;
     var f = try F.init(gpa);
     defer f.deinit();
@@ -703,16 +722,19 @@ test "time selection: ⇧←/⇧→ move its end by the grid, ⇧↓ adds a trac
     defer ids.deinit(gpa);
     try arrsel.tracks(&f.v, &f.p, &ids, gpa);
     try testing.expectEqual(@as(usize, 2), ids.items.len);
-    try f.key(.down, .{}); // T1–T2 now
+    try f.key(.down, .{}); // T1–T2 now, and the 9..12 material of T0–T1 went with it (D118)
+    try testing.expectEqual(@as(usize, 4), f.clipsOn(2)); // 0..4 · 8..9 · moved 9..12 · 12..16
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(0)); // 0..4 · 8..9 · 12..16: a hole at 9..12
     ids.clearRetainingCapacity();
     try arrsel.tracks(&f.v, &f.p, &ids, gpa);
     try testing.expectEqual(f.p.tracks.items[1].id, ids.items[0]);
     try testing.expectEqual(f.p.tracks.items[2].id, ids.items[1]);
-    try f.key(.up, .{}); // back to T0–T1
+    try f.key(.up, .{}); // back to T0–T1 (T2 keeps the hole its own 9..12 left)
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(2));
     try f.key(.d, cmd);
     try testing.expectEqual(@as(Tick, 16 * tpq), f.endOf(0)); // 12..15 copy inside the clip span
     try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).start);
-    try testing.expectEqual(@as(usize, 2), f.clipsOn(2)); // untouched
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(2)); // ⌘D left it alone
 }
 
 test "⌘0 deactivates MIDI clips in the selection; ⌘⇧M inserts a MIDI clip on an empty MIDI track" {
@@ -914,4 +936,156 @@ test "Space plays from the selection's start, as in Live: a range (either direct
     f.status.playhead = 3 * tpq;
     try f.key(.space, .{});
     try testing.expectEqual(@as(Tick, 0), f.status.playhead);
+}
+
+
+// ------------------------------------------------------------------ D118: Live-compliant edits
+
+fn clipAt(f: *F, track: usize, start: Tick) ?core.Clip {
+    for (f.p.tracks.items[track].clips.items) |c| if (c.start == start) return c;
+    return null;
+}
+
+test "D118 ←/→ move a two-track time selection's material by the grid (cut at its edges); ⌘Z undoes it in one step" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    const g = arrsel.gridTicks(&f.v, 4);
+    try f.dragSel(0, 1 * tpq, 1, 3 * tpq, .{});
+    try f.key(.right, .{});
+    for (0..2) |ti| {
+        const moved = clipAt(&f, ti, 1 * tpq + g) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(@as(Tick, 2 * tpq), moved.length);
+        try testing.expectEqual(@as(u64, 24_000), moved.offset); // still plays the source from 1 q (½ s)
+        try testing.expect(clipAt(&f, ti, 1 * tpq) == null); // the gap it left
+    }
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(2)); // T2 was not selected
+    try testing.expectEqual(1 * tpq + g, arrsel.range(&f.v).start); // the selection follows
+    try f.key(.left, .{});
+    try f.key(.left, .{});
+    try testing.expectEqual(1 * tpq - g, arrsel.range(&f.v).start);
+    try testing.expect(clipAt(&f, 0, 1 * tpq - g) != null);
+    for (0..3) |_| try testing.expect(try f.h.undo(gpa, &f.p)); // three presses, three steps
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0));
+    try testing.expectEqual(@as(Tick, 4 * tpq), f.p.tracks.items[0].clips.items[0].length);
+}
+
+test "D118 ↑/↓ move a selected clip to the next track (replacing what it lands on); ⌘→ nudges off the grid; ⌥→ marker to the next clip edge" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const c0 = f.p.tracks.items[0].clips.items[0].id;
+    try f.clickTitle(0, 2 * tpq, .{});
+    f.v.pointer = f.xy(0, 2 * tpq);
+    try f.key(.down, .{});
+    try testing.expectEqual(@as(usize, 1), f.p.findClip(c0).?.track); // same clip, on T1
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(1)); // T1's own 0..4 was replaced
+    try testing.expectEqual(@as(usize, 1), f.clipsOn(0));
+    try testing.expectEqual(f.p.tracks.items[1].id, f.v.sel_track.?);
+    try f.key(.right, cmd); // fine: one point of time
+    const c = f.p.tracks.items[1].clips.items[f.p.findClip(c0).?.clip];
+    try testing.expect(c.start > 0 and c.start < arrsel.gridTicks(&f.v, 4));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(@as(usize, 0), f.p.findClip(c0).?.track);
+    // ⌥→ from an insert marker between clips: the next clip edge (Live 12 manual §6.9)
+    try f.clickAt(2, 5 * tpq, .{});
+    f.v.pointer = f.xy(2, 5 * tpq);
+    try f.key(.right, .{ .alt = true });
+    try testing.expectEqual(@as(Tick, 8 * tpq), arrsel.range(&f.v).start);
+    try f.key(.left, .{ .alt = true });
+    try testing.expectEqual(@as(Tick, 4 * tpq), arrsel.range(&f.v).start);
+}
+
+test "D118 R reverses the audio inside a time selection (cut at its edges, position kept); a range with MIDI is left alone" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.dragSel(0, 1 * tpq, 0, 3 * tpq, .{});
+    try f.key(.r, .{});
+    try testing.expectEqual(@as(usize, 4), f.clipsOn(0)); // 0..1 · reversed 1..3 · 3..4 · 8..16
+    const r = clipAt(&f, 0, 1 * tpq).?;
+    try testing.expectEqual(@as(core.MediaId, 2), r.media); // the reversed sample
+    try testing.expectEqual(@as(Tick, 2 * tpq), r.length);
+    try testing.expectEqual(@as(u64, 48_000 * 60 - 72_000), r.offset); // source 1.5 s … 0.5 s backwards
+    try testing.expectEqual(@as(core.MediaId, 1), clipAt(&f, 0, 0).?.media);
+    // a MIDI clip in the range: nothing happens (Live 12 manual §6.9)
+    const mt = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("M"), .kind = .midi } })).created;
+    _ = try f.p.apply(gpa, .{ .add_midi_clip = .{ .track = mt, .start = 0, .length = 8 * tpq } });
+    try f.frame();
+    const mi = f.p.trackIndex(mt).?;
+    try f.dragSel(2, 1 * tpq, mi, 3 * tpq, .{});
+    const before = f.steps;
+    try f.key(.r, .{});
+    try testing.expectEqual(before, f.steps);
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(2));
+}
+
+test "D118 ⌘D on two selected clips: copies right after them, the copies become the selection, ⌘D again continues" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickTitle(0, 2 * tpq, cmd);
+    try f.clickTitle(1, 2 * tpq, cmd);
+    f.v.pointer = f.xy(0, 2 * tpq);
+    try f.key(.d, cmd);
+    try f.frame();
+    for (0..2) |ti| try testing.expect(clipAt(&f, ti, 4 * tpq) != null);
+    var sel: std.ArrayList(Id) = .empty;
+    defer sel.deinit(gpa);
+    try arrsel.selectedClips(&f.v, &f.p, &sel, gpa);
+    try testing.expectEqual(@as(usize, 2), sel.items.len);
+    for (sel.items) |id| try testing.expectEqual(@as(Tick, 4 * tpq), f.p.tracks.items[f.p.findClip(id).?.track].clips.items[f.p.findClip(id).?.clip].start);
+    try f.key(.d, cmd);
+    try f.frame();
+    for (0..2) |ti| try testing.expectEqual(@as(Tick, 4 * tpq), clipAt(&f, ti, 8 * tpq).?.length); // replaced 8..12 of the long clip
+}
+
+test "D118 Shift-drag near a clip's right edge stretches it (warped, not trimmed), with the stretch cursor; several selected clips stretch together" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const shift: T.Mods = .{ .shift = true };
+    const L = f.v.layout();
+    const row = f.v.trackRow(L, 0);
+    const x_edge = f.v.tickToX(L, 4 * tpq) - 2;
+    const y = row.y + row.h / 2;
+    try f.v.inject(.{ .pointer_move = .{ .x = x_edge, .y = y, .mods = shift } });
+    try f.frame();
+    try testing.expectEqual(T.Cursor.stretch, f.v.cursor());
+    try f.v.inject(.{ .pointer_down = .{ .x = x_edge, .y = y, .mods = shift } });
+    try f.v.inject(.{ .pointer_move = .{ .x = f.v.tickToX(L, 8 * tpq), .y = y, .mods = shift } });
+    try testing.expectEqual(T.Cursor.stretch, f.v.cursor());
+    try f.v.inject(.{ .pointer_up = .{ .x = f.v.tickToX(L, 8 * tpq), .y = y, .mods = shift } });
+    try f.frame();
+    const c = clipAt(&f, 0, 0).?;
+    try testing.expectEqual(@as(Tick, 8 * tpq), c.length);
+    try testing.expect(c.warp.on);
+    // the end of the clip still plays the source frame it did (2 s at 120 BPM): slowed down
+    const end = core.arrange.frameAt(gpa, &f.p, 0, &c, 8 * tpq);
+    try testing.expect(end >= 95_990 and end <= 96_010);
+    try testing.expect(try f.h.undo(gpa, &f.p)); // one step
+    try testing.expectEqual(@as(Tick, 4 * tpq), clipAt(&f, 0, 0).?.length);
+    // two selected clips, Shift-drag the left edge of one: both shrink toward their joint end
+    try f.clickAt(2, 5 * tpq, .{}); // (a plain click elsewhere clears the clip selection)
+    try f.clickTitle(0, 2 * tpq, cmd);
+    try f.clickTitle(1, 2 * tpq, cmd);
+    const r1 = f.v.trackRow(f.v.layout(), 1);
+    const xl = f.v.tickToX(f.v.layout(), 0) + 2;
+    try f.v.inject(.{ .pointer_down = .{ .x = xl, .y = r1.y + r1.h / 2, .mods = shift } });
+    try f.v.inject(.{ .pointer_move = .{ .x = f.v.tickToX(f.v.layout(), 2 * tpq), .y = r1.y + r1.h / 2, .mods = shift } });
+    try f.v.inject(.{ .pointer_up = .{ .x = f.v.tickToX(f.v.layout(), 2 * tpq), .y = r1.y + r1.h / 2, .mods = shift } });
+    try f.frame();
+    for (0..2) |ti| {
+        const s = clipAt(&f, ti, 2 * tpq) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(@as(Tick, 2 * tpq), s.length);
+        try testing.expect(s.warp.on);
+    }
 }

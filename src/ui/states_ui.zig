@@ -67,7 +67,7 @@ pub fn kind(t: Target) Kind {
 
 pub fn cursor(v: *const View) T.Cursor {
     return switch (v.drag) {
-        .none => switch (kind(v.hover)) {
+        .none => if (@import("stretch_ui.zig").hoverCursor(v)) .stretch else switch (kind(v.hover)) {
             .none => .arrow,
             .button, .value => .pointing_hand,
             .grab => .open_hand,
@@ -77,6 +77,7 @@ pub fn cursor(v: *const View) T.Cursor {
         .divider => |d| if (d.which == .headers) .resize_ew else .resize_ns,
         .dev_resize, .trim_l, .trim_r, .midi_trim_l, .midi_trim_r, .pr_resize, .fade => .resize_ew,
         .track_resize => .resize_ns,
+        .stretch => .stretch,
         .clip_move, .midi_move, .pr_move, .band, .shape_point, .auto_point, .mod_route, .rack_pan, .palette_item, .palette_orb, .rv_handle => .closed_hand,
         .loop => |d| if (d.part == .body) .closed_hand else .resize_ew,
         .ruler_zoom, .pr_ruler_zoom => .arrow,

@@ -497,7 +497,7 @@ const hand_tools = [_]Hand{
             return .{ .clip_reverse = .{ .clips = a.clips, .wait = a.wait } };
         }
     }.f),
-    hand("arrange_edit", "Arrangement edit", "Live-style arrangement edit on the main playlist of `tracks`, one undo step (docs/live-workflow.md). Ops: split (at the range edges, or at `start` when end = start), crop, clear, delete_time, insert_silence, duplicate_time, duplicate (range → copy after it; or `clips` → copies after them), paste_range (copy the range of `tracks` — or `clips` — to `track` at `at`, replacing what is there), nudge (`clips` by `delta`), fades / delete_fades (range or `clips`), consolidate (MIDI clips in the range → one clip), deactivate (split at the range edges, then switch its MIDI clips off, or on when all are off; or `clips`), insert_midi_clip (an empty MIDI clip over the range on each MIDI track of `tracks` with none there). Returns {count, start, end} (the range to select next).", struct {
+    hand("arrange_edit", "Arrangement edit", "Live-style arrangement edit on the main playlist of `tracks`, one undo step (docs/live-workflow.md). Ops: split (at the range edges, or at `start` when end = start), crop, clear, delete_time, insert_silence, duplicate_time, duplicate (range → copy after it; or `clips` → copies after them), paste_range (copy the range of `tracks` — or `clips` — to `track` at `at`, replacing what is there), nudge (`clips` by `delta`), fades / delete_fades (range or `clips`), consolidate (MIDI clips in the range → one clip), deactivate (split at the range edges, then switch its MIDI clips off, or on when all are off; or `clips`), insert_midi_clip (an empty MIDI clip over the range on each MIDI track of `tracks` with none there), move (D118 arrows: the range's material — cut at its edges — or `clips` by `delta` and onto `to`, one destination per track of `tracks`; what it lands on is replaced), stretch (D118 Shift-drag: `clips` spanning start..end are warped to span `at`..`at`+`span`). Returns {count, start, end} (the range to select next).", struct {
         op: core.arrange.Op,
         tracks: []const core.Id = &.{},
         start: core.Tick = 0,
@@ -506,10 +506,12 @@ const hand_tools = [_]Hand{
         delta: core.Tick = 0,
         track: core.Id = 0,
         at: core.Tick = 0,
-        pub const docs = .{ .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / fades / paste_range without a range).", .delta = "Nudge distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time (ticks)." };
+        span: core.Tick = 0,
+        to: []const core.Id = &.{},
+        pub const docs = .{ .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / move / stretch / fades / paste_range without a range).", .delta = "Nudge / move distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time; stretch: new start (ticks).", .span = "stretch: new length of the clips' joint span (ticks).", .to = "move: destination track per entry of `tracks` (empty = same tracks)." };
     }, .{}, struct {
         fn f(a: anytype) Request {
-            return .{ .arrange = .{ .op = a.op, .tracks = a.tracks, .range = .{ .start = a.start, .end = a.end }, .clips = a.clips, .delta = a.delta, .track = a.track, .at = a.at } };
+            return .{ .arrange = .{ .op = a.op, .tracks = a.tracks, .range = .{ .start = a.start, .end = a.end }, .clips = a.clips, .delta = a.delta, .track = a.track, .at = a.at, .span = a.span, .to = a.to } };
         }
     }.f),
     hand("session_share", "Share project", "Start co-editing (D14): returns a ticket (`3daw1.…`) another 3DAW joins with session_join. While shared, every edit goes through the shared document; undo/redo are per user.", NoArgs, .{}, struct {

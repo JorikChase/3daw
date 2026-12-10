@@ -114,9 +114,11 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Insert silence | ⌘I | works | Moves clips and automation on the selected tracks. |
 | Delete time | ⇧⌘⌫ | works | |
 | Cut / copy / paste / duplicate time | ⇧⌘X / ⇧⌘C / ⇧⌘V / ⇧⌘D | works | Paste time opens a gap on every track first. |
-| Nudge | ← / → | works | By the current grid: selected clips move, else the insert marker moves. |
+| Move the selection (D118) | ← / → · ↑ / ↓ | works | Live 12 manual §6.9, §42.26.1. A time selection moves its material: every clip on its tracks is cut at the range edges and the parts inside move by the grid (automation in the range goes with them); ↑/↓ move it to the track(s) above / below of the same kind. Selected clips move as they are. What the material lands on is replaced. The selection follows; one undo step per press. Nothing selected: ←/→ move the insert marker, ↑/↓ change its track. |
+| Fine move / marker to edges (D118) | ⌘← ⌘→ · ⌥← ⌥→ | works | ⌘: one screen point, irrespective of the grid (§6.10); with the loop brace selected ⌘←/⌘→ still lengthen / shorten it. ⌥: the insert marker jumps to the previous / next clip edge on its tracks or locator (§6.9). |
+| Stretch clips (D118) | ⇧-drag near a clip edge | works | §42.16 "Stretch Warped Clip". The clip (or every selected clip, as one block) stretches or shrinks from the dragged edge; audio is warped (Warp switches on if it was off) and its markers scaled, MIDI notes scale. Snaps to the grid, ⇧⌘ drags freely; the pointer shows the left-right arrows, the new extent is outlined with its ratio. One undo step. |
 | Ignore the grid while dragging | ⌘ | works | |
-| Reverse | R | works | Selected audio clips (or the clip menu). A reversed copy of the sample (`<name>-R.wav`) is rendered off the UI thread, then swapped in, one undo step per clip. The window is mirrored, fades swap ends, warp markers and gain points mirror. Reversing again reuses the original sample. MCP `clip_reverse`. Web build: not available (needs the media folder). |
+| Reverse | R | works | D118: a time selection is cut at its edges and the audio inside reversed in place (Live 12 manual §6.9); a selection containing MIDI clips is not reversed (as in Live; notes reverse in the clip's note editor, §10.5.9.8). Selected audio clips (or the clip menu). A reversed copy of the sample (`<name>-R.wav`) is rendered off the UI thread, then swapped in, one undo step per clip. The window is mirrored, fades swap ends, warp markers and gain points mirror. Reversing again reuses the original sample. MCP `clip_reverse`. Web build: not available (needs the media folder). |
 
 ### Clip loop
 
