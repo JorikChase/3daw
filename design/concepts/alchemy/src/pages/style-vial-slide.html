@@ -1,0 +1,55 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alchemy · style test: vials and waterslide</title>
+<!--@css-->
+<style>body.paint{--bg:#15130f;--ink:#f3ead8;--ink2:#cdbfa3;--ink3:#8d8068;--line:#352d22;--a1:#3cc8ff;--a2:#e07bff;--a3:#ffd23a;--a4:#5fe06a;--card:#1b1813;--card2:#221e17}
+.ramp{height:18px;border-radius:9px;background:linear-gradient(90deg,#ff3b3b,#ff8a2a,#ffd23a,#5fe06a,#3cc8ff,#8a7bff,#e07bff)}</style>
+</head><body class="paint"><div class="page">
+<div class="kicker">3DAW · Alchemy · style test 1 / 2 · D101 · D28 · D6</div>
+<h1>Glass, flame and <em>water</em></h1>
+<p class="lede">Hand-drawn realism in the manner of painted point-and-click adventure art: solid shapes built from visible brush dabs, a confident inked outline, warm bounce light, real materials (machined bronze, thick laboratory glass, riveted copper), and no scenery behind — every item stands on the DAW's plain surface. Colour lives <b>inside</b> things: the automaton in the vials, the water in the slides and the essences, all coloured with the spectral <b>rainbow ramp</b>.</p>
+<div class="ramp"></div><p class="cap">The rainbow ramp (the spectral waveform colours, as Jorik saw them glowing on black in the 3die look): red = low / old, through amber, green, cyan to violet-pink = high / young. One ramp, used everywhere a colour means a frequency or an age.</p>
+
+<h2>Vial with a cellular automaton</h2>
+<div class="grid" style="grid-template-columns:560px 1fr;gap:26px;align-items:start">
+<div class="hero"><canvas id="big" width="560" height="620"></canvas></div>
+<div>
+<div class="card" style="margin-bottom:16px"><h3>Real glass, not magic</h3><ul><li>Thick walls: bright edges, a dark core band, two long specular streaks, a thin rainbow <i>dispersion fringe</i> on one edge (the only "effect").</li><li>The glass never glows; the light comes from what is inside and spills onto the collar.</li><li>Machined bronze collar, painted with dabs, inked.</li></ul></div>
+<div class="card" style="margin-bottom:16px"><h3>The automaton: "strain growth"</h3><ul><li>Grid inside the vial (here 26 × 60 cells). Live cells spread upward like a slow flame (up 55 %, diagonal 25 %, sideways 12 %, down 3 %), age each tick, turn to embers, die.</li><li>Colour = age through the rainbow ramp (young = violet-pink, mature = green/amber, embers = red-brown).</li><li><b>Bound to the track</b> (the vial is a layer, SANCTUARY.md): level → spread energy; spectral centroid → seed colour bias; transients → new seeds at the base; silence → the colony burns down to embers.</li></ul></div>
+<div class="card"><h3>Four strains (rule presets)</h3><canvas id="four" width="760" height="300"></canvas><p class="cap">Same rule, four parameter sets: <b>flame</b> (fast, upward), <b>strain</b> (slow, branching), <b>moss</b> (sideways, long-lived), <b>bloom</b> (reseeding). A preset = 4 numbers in module.zon.</p></div>
+</div></div>
+<div class="card" style="margin-top:18px"><h3>One vial over time (ticks 8 · 20 · 36 · 60 · 90)</h3><canvas id="time" width="1440" height="260"></canvas></div>
+
+<h2>Waterslide carrying essences</h2>
+<div class="hero"><canvas id="slide" width="1488" height="520"></canvas></div>
+<p class="cap">A riveted copper trough on struts, water flowing (dashed streaks scroll with the flow; rainbow caustics), ball-essences riding it in order. Each essence is a glass ball with a rainbow core: the core's hue = the essence's main timbre (its spectral centroid). The slide's height profile drives the balls' speed (they slow on the climb, queue at the gate).</p>
+<div class="grid g3" style="margin-top:18px">
+<div class="card"><h3>Sequential transport</h3><p>Slides join every room to the island in a single tour: vial lab → conservatory → helix → island canal → seal press. An essence moves only forward; gates hold it until the next station is free, so sounds arrive <b>in order</b> (the brew is a sequence).</p></div>
+<div class="card"><h3>Physics, cheap</h3><p>1-D along the spline: v ← v + (g·slope + push)·dt − drag·v·dt; position = arc length; minimum spacing between balls. Splashes are 6–10 sprite particles at drops and gates. Water = a scrolling flow texture inside the slide's liquid mask.</p></div>
+<div class="card"><h3>Painted, then animated</h3><p>The trough, struts and rivets are painted sprites (D101: Blender-modelled, painterly shading); water flow, caustics and essences are live layers on top. Reduced motion: water still, essences jump between stations.</p></div>
+</div>
+<p class="footer">Style test 1 · original procedural painting and simulations run in the board (CA, 1-D slide physics); no third-party art, names or assets (D6).</p>
+</div>
+<!--@js-->
+<script>
+(function(){const c=AL.setup(document.getElementById('big'));c.fillStyle='#1f1b15';c.fillRect(0,0,560,620);
+  const ca=PT.caRun(26,60,70,7,{seeds:6,reseed:true});PT.vial(c,280,40,200,500,{ca});
+  c.font='italic 15px Didot';c.fillStyle='#cdbfa3';c.fillText('strain growth · tick 70 · level −12 dB',150,600);})();
+(function(){const c=AL.setup(document.getElementById('four'));c.fillStyle='#1f1b15';c.fillRect(0,0,760,300);
+  const presets=[['flame',{up:.75,energy:1,maxAge:18}],['strain',{up:.45,energy:.7,maxAge:30}],['moss',{up:.2,energy:.9,maxAge:44}],['bloom',{up:.55,energy:.8,maxAge:24,reseed:true}]];
+  presets.forEach(([t,o],i)=>{const ca=PT.caRun(14,34,48,20+i,Object.assign({seeds:4},o));PT.vial(c,95+i*190,20,92,230,{ca});AL.txt(c,t,95+i*190,290,'#cdbfa3',12,'center','Avenir Next');});})();
+(function(){const c=AL.setup(document.getElementById('time'));c.fillStyle='#1f1b15';c.fillRect(0,0,1440,260);
+  [8,20,36,60,90].forEach((n,i)=>{const ca=PT.caRun(14,30,n,7,{seeds:5,reseed:true});PT.vial(c,140+i*290,12,84,200,{ca});AL.txt(c,'tick '+n,140+i*290,250,'#cdbfa3',12,'center','Avenir Next');});})();
+(function(){const c=AL.setup(document.getElementById('slide'));c.fillStyle='#1f1b15';c.fillRect(0,0,1488,520);
+  // a stretch of slide: from a high station (left) down, a climb, a gate, down to the island (right)
+  const pts=[[80,140,140],[320,220,110],[560,300,60],[760,330,40],[900,300,70],[1060,330,50],[1260,400,10],[1420,430,0]];
+  const path=PT.spline(pts,320);
+  // stations (painted)
+  [[80,140,140,'VIAL LAB'],[1420,430,0,'ISLAND CANAL']].forEach(([x,y,z,t])=>{c.fillStyle='#4a3a2a';c.beginPath();c.ellipse(x,y-z+8,40,14,0,0,7);c.fill();PT.dabs(c,x-40,y-z-6,80,30,['#8a6a44','#2a1c10'],40,9,6,.3,0);AL.txt(c,t,x,y-z+40,'#cdbfa3',11,'center','Avenir Next');});
+  PT.slide(c,path,{width:20,phase:.4});
+  // gate at the climb top
+  const gp=path[Math.floor(path.length*0.55)];c.fillStyle='#b98a4a';c.fillRect(gp[0]-3,gp[1]-gp[2]-26,6,30);c.fillStyle='#ffd23a';c.beginPath();c.arc(gp[0],gp[1]-gp[2]-30,5,0,7);c.fill();AL.txt(c,'GATE',gp[0],gp[1]-gp[2]-40,'#cdbfa3',10,'center');
+  const balls=PT.slideRun(path,6,95);
+  balls.forEach((b,i)=>{if(b.s<0)return;const p=path[Math.floor(b.s)];PT.essence(c,p[0],p[1]-p[2]-8,13,0.1+i*0.2,b.s*0.05);});
+  AL.txt(c,'essences ride in order · speed from the height profile · gate holds the queue',744,500,'#8d8068',12,'center','Avenir Next');})();
+</script>
+<!--@measure-->
+</body></html>

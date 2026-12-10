@@ -309,6 +309,8 @@ fn mapKey(code: u16) T.Key {
         13 => .w,
         7 => .x,
         44 => .slash,
+        33 => .bracket_left,
+        30 => .bracket_right,
         111 => .f12,
         122 => .f1,
         120 => .f2,
@@ -321,6 +323,8 @@ fn mapKey(code: u16) T.Key {
         101 => .f9,
         109 => .f10,
         103 => .f11,
+        116 => .page_up,
+        121 => .page_down,
         24, 69 => .equal, // =/+ and keypad +
         27, 78 => .minus, // - and keypad -
         48 => .tab,

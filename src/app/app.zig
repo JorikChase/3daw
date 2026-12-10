@@ -2333,7 +2333,7 @@ pub const App = struct {
         var b: [16]u8 = undefined;
         if (name.len > b.len) return null;
         const n = std.ascii.lowerString(&b, name);
-        const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete }, .{ "=", ui.Key.equal }, .{ "+", ui.Key.equal }, .{ "plus", ui.Key.equal }, .{ "-", ui.Key.minus }, .{ "/", ui.Key.slash }, .{ "?", ui.Key.slash } };
+        const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete }, .{ "=", ui.Key.equal }, .{ "+", ui.Key.equal }, .{ "plus", ui.Key.equal }, .{ "-", ui.Key.minus }, .{ "/", ui.Key.slash }, .{ "?", ui.Key.slash }, .{ "[", ui.Key.bracket_left }, .{ "]", ui.Key.bracket_right } };
         if (n.len == 1 and n[0] >= '0' and n[0] <= '9') {
             var db: [8]u8 = undefined;
             const dn = std.fmt.bufPrint(&db, "digit{c}", .{n[0]}) catch return null;

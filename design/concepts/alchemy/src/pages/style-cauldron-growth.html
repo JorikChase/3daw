@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alchemy · style test: cauldron and growth</title>
+<!--@css-->
+<style>body.paint{--bg:#15130f;--ink:#f3ead8;--ink2:#cdbfa3;--ink3:#8d8068;--line:#352d22;--a1:#3cc8ff;--a2:#e07bff;--a3:#ffd23a;--a4:#5fe06a;--card:#1b1813;--card2:#221e17}
+.bx{border:1.5px solid #4a3f30;border-radius:10px;padding:10px 12px;background:#1f1b15;font:600 13px var(--ui);color:var(--ink)}.bx small{display:block;font:500 12px var(--ui);color:var(--ink3);margin-top:4px}
+.arrow{color:var(--a3);font:700 22px var(--ui);text-align:center}</style>
+</head><body class="paint"><div class="page">
+<div class="kicker">3DAW · Alchemy · style test 2 / 2 · D101 · D65 · D78</div>
+<h1>Cauldron and the <em>Aero growth</em></h1>
+<p class="lede">The centre module of the island, and the living thing that grows sounds — one component shared by Alien Studio and the Alchemy workspace. Painted solid objects, real liquid inside real glass, rainbow light where frequencies live.</p>
+
+<h2>Cauldron module (2 × 2 cell, 12–18° tilt)</h2>
+<div class="grid" style="grid-template-columns:640px 1fr;gap:26px;align-items:start">
+<div class="hero"><canvas id="cauldron" width="640" height="560"></canvas></div>
+<div><div class="card" style="margin-bottom:16px"><h3>Object</h3><ul><li>A cast-bronze vessel set into a riveted plate (the cell); heat glow from the grate below = output level.</li><li>Liquid surface: a slow spiral in the rainbow ramp — the brew's spectrum (low = red at the rim … high = violet at the centre), turning with the stir.</li><li>The brewing map floats above as a thin gold ring with the path drawn in light; it tilts with the camera, the map itself stays flat (readable).</li></ul></div>
+<div class="card"><h3>States</h3><canvas id="states" width="760" height="230"></canvas><p class="cap">Idle (still, dim) · brewing (spiral turning, steam) · target reached (ring closes, tier lamps). State art = sprite variants + live liquid layer.</p></div></div>
+</div>
+
+<h2>The Aero growth: one component, two skins</h2>
+<div class="grid g2">
+<div class="hero"><canvas id="growA" width="720" height="640"></canvas></div>
+<div class="hero"><canvas id="growB" width="720" height="640"></canvas></div>
+</div>
+<p class="cap">Left: Alchemy skin (painted bronze ring, warm light). Right: Alien Studio skin (Aero glass, sky light). Same model and simulation: a particle liquid (here 80 particles, position-based, simulated in the board) shaded as a metaball surface with rainbow depth; specimens grow as stems and glass buds out of the liquid; ripe buds detach as essences.</p>
+
+<h2>Where an essence comes from</h2>
+<div class="grid" style="grid-template-columns:1fr 60px 1fr;gap:14px;align-items:center">
+<div class="grid" style="gap:10px">
+<div class="bx">Object<small>a sample or preset placed on the table (dropped from the browser / rack)</small></div>
+<div class="bx">Module<small>a grid module's output: a device chain rendered to a short essence</small></div>
+<div class="bx">Vial mixture<small>a vial's layer (its track), optionally mixed with other vials via pipes</small></div>
+<div class="bx">Aero growth<small>a ripe specimen bud (organism synth genome + its render)</small></div>
+</div>
+<div class="arrow">→</div>
+<div class="card"><h3>Essence (one data type)</h3><ul><li><b>sound</b>: a reference to playable audio (render or live voice) + its source recipe</li><li><b>fingerprint</b>: centroid, flux, noisiness → core hue (rainbow), swirl, size</li><li><b>vector</b>: where it pushes on the brewing map</li><li><b>provenance</b>: which object / module / vial / specimen made it</li></ul><p>Every source produces the same thing, so slides, wells, the cauldron and the seal press treat all essences alike.</p></div>
+</div>
+<p class="footer">Style test 2 · original procedural painting; liquid and growth simulated in the board; no third-party art (D6).</p>
+</div>
+<!--@js-->
+<script>
+function plate(c,x,y,w,h,seed){c.fillStyle='#3a2a1a';c.beginPath();c.roundRect(x,y,w,h,14);c.fill();c.save();c.beginPath();c.roundRect(x,y,w,h,14);c.clip();PT.dabs(c,x,y,w,h,['#6a4a2a','#2a1a0c','#8a6a44','#4a3a2a'],420,seed,14,.22,0.2);PT.grain(c,x,y,w,h,seed,.08);c.restore();
+  for(const [px,py] of [[x+14,y+14],[x+w-14,y+14],[x+14,y+h-14],[x+w-14,y+h-14]]){c.fillStyle='#d9a55a';c.beginPath();c.arc(px,py,4,0,7);c.fill();c.fillStyle='#2a1a0c';c.beginPath();c.arc(px+1,py+1,1.5,0,7);c.fill();}
+  PT.ink(c,cc=>cc.roundRect(x,y,w,h,14),'#120a04',2,seed);}
+function cauldron(c,cx,cy,r,state,t){
+  // grate glow
+  if(state!=='idle')AL.glow(c,cx,cy+r*.55,r*1.3,'#ff7a2a',state==='done'?.5:.35);
+  // vessel body (tilted cylinder seen from above): outer ellipse + wall
+  c.fillStyle='#5a3a1c';c.beginPath();c.ellipse(cx,cy+r*.2,r*1.05,r*.62,0,0,7);c.fill();
+  c.save();c.beginPath();c.ellipse(cx,cy+r*.2,r*1.05,r*.62,0,0,7);c.clip();PT.dabs(c,cx-r*1.1,cy-r*.5,r*2.2,r*1.4,['#b98a4a','#3a2410','#e0b070'],160,5,10,.25,0);c.restore();
+  PT.ink(c,cc=>cc.ellipse(cx,cy+r*.2,r*1.05,r*.62,0,0,7),'#120a04',2,3);
+  // rim + liquid
+  c.fillStyle='#2a1a0c';c.beginPath();c.ellipse(cx,cy,r,r*.55,0,0,7);c.fill();
+  c.save();c.beginPath();c.ellipse(cx,cy+3,r*.9,r*.48,0,0,7);c.clip();
+  const dim=state==='idle'?.45:1;c.fillStyle=PT.rainbowConic(c,cx,cy,t,dim);c.fillRect(cx-r,cy-r,2*r,2*r);
+  for(let k=0;k<5;k++){c.strokeStyle=`rgba(255,255,255,${.22*dim})`;c.lineWidth=2;c.beginPath();for(let a=0;a<6.3;a+=.1){const rr=(a/6.3)*r*.85*(k+1)/5;const px=cx+Math.cos(a*2+t+k)*rr,py=cy+3+Math.sin(a*2+t+k)*rr*.53;a?c.lineTo(px,py):c.moveTo(px,py);}c.stroke();}
+  const g=c.createRadialGradient(cx,cy,0,cx,cy,r);g.addColorStop(0,'rgba(255,255,255,.15)');g.addColorStop(1,'rgba(0,0,0,.45)');c.fillStyle=g;c.fillRect(cx-r,cy-r,2*r,2*r);c.restore();
+  c.strokeStyle='#d9a55a';c.lineWidth=5;c.beginPath();c.ellipse(cx,cy,r,r*.55,0,0,7);c.stroke();PT.ink(c,cc=>cc.ellipse(cx,cy,r+3,r*.55+3,0,0,7),'#120a04',1.4,4);
+  c.strokeStyle='rgba(255,230,180,.7)';c.lineWidth=1.5;c.beginPath();c.ellipse(cx,cy,r-2,r*.55-2,0,Math.PI*1.1,Math.PI*1.6);c.stroke();
+  // steam
+  if(state!=='idle')for(let i=0;i<5;i++){c.strokeStyle='rgba(230,230,240,.18)';c.lineWidth=8;c.beginPath();c.moveTo(cx-30+i*15,cy-10);c.bezierCurveTo(cx-40+i*15,cy-60,cx-10+i*15,cy-90,cx-25+i*15,cy-130);c.stroke();}
+  // map ring above
+  const my=cy-r*1.25;c.strokeStyle=state==='done'?'#ffd23a':'rgba(255,210,58,.7)';c.lineWidth=2;c.beginPath();c.ellipse(cx,my,r*.95,r*.3,0,0,state==='done'?7:5.2);c.stroke();
+  c.strokeStyle='#3cc8ff';c.lineWidth=2;c.beginPath();c.moveTo(cx-20,my+4);c.quadraticCurveTo(cx+10,my-12,cx+34,my-4);c.stroke();c.fillStyle='#ffd23a';c.beginPath();c.arc(cx+34,my-4,3,0,7);c.fill();
+  if(state==='done')for(let i=0;i<3;i++){c.fillStyle='#ffd23a';c.beginPath();c.arc(cx-12+i*12,my+r*.3+8,3,0,7);c.fill();}}
+(function(){const c=AL.setup(document.getElementById('cauldron'));c.fillStyle='#1f1b15';c.fillRect(0,0,640,560);
+  plate(c,70,160,500,360,2);for(let i=0;i<6;i++){c.fillStyle='#120a04';c.fillRect(250+i*24,470,12,30);c.fillStyle='rgba(255,122,42,.6)';c.fillRect(252+i*24,474,8,22);}
+  cauldron(c,320,330,150,'brew',.9);AL.txt(c,'CAULDRON · 2 × 2 cells',320,545,'#cdbfa3',12,'center','Avenir Next');})();
+(function(){const c=AL.setup(document.getElementById('states'));c.fillStyle='#1f1b15';c.fillRect(0,0,760,230);
+  [['idle',0],['brew',1.5],['done',2.6]].forEach(([s,t],i)=>{const x=125+i*255;plate(c,x-105,40,210,170,i+5);cauldron(c,x,145,62,s,t);AL.txt(c,s==='brew'?'brewing':s==='done'?'target reached':'idle',x,225,'#cdbfa3',11,'center','Avenir Next');});})();
+function growth(cv,skin){const c=AL.setup(cv),W=720,H=640,cx=360,cy=380,r=200;
+  if(skin==='alien'){const g=c.createLinearGradient(0,0,0,H);g.addColorStop(0,'#bfefff');g.addColorStop(1,'#1d8fd0');c.fillStyle=g;}else c.fillStyle='#1f1b15';c.fillRect(0,0,W,H);
+  // base ring
+  if(skin==='alchemy'){c.fillStyle='#5a3a1c';c.beginPath();c.ellipse(cx,cy+r*.92,r*.9,r*.22,0,0,7);c.fill();c.save();c.beginPath();c.ellipse(cx,cy+r*.92,r*.9,r*.22,0,0,7);c.clip();PT.dabs(c,cx-r,cy+r*.7,2*r,r*.5,['#b98a4a','#3a2410'],120,8,12,.3,0);c.restore();PT.ink(c,cc=>cc.ellipse(cx,cy+r*.92,r*.9,r*.22,0,0,7),'#120a04',2,9);}
+  else{c.fillStyle='rgba(255,255,255,.55)';c.beginPath();c.ellipse(cx,cy+r*.95,r*.85,r*.18,0,0,7);c.fill();}
+  // liquid (particles simulated, metaball surface, rainbow by depth)
+  const P=PT.liquidRun(80,160,skin==='alien'?3:5);
+  c.save();c.beginPath();c.arc(cx,cy,r-6,0,7);c.clip();
+  c.fillStyle=skin==='alien'?'rgba(230,248,255,.35)':'rgba(20,24,26,.75)';c.fillRect(cx-r,cy-r,2*r,2*r);
+  PT.liquidDraw(c,P,cx,cy,r-6,{hueBase:skin==='alien'?.45:.0,hueSpan:.5});
+  c.restore();
+  // growth: stems rising from the liquid surface, buds = specimens (rainbow by timbre)
+  let surf=1;for(const p of P)surf=Math.min(surf,p.y);const sy=cy+surf*(r-6)+10;
+  const R=AL.rng(skin==='alien'?4:6);
+  function stem(x,y,len,ang,depth){if(depth>4||len<12)return;const x2=x+Math.cos(ang)*len,y2=y+Math.sin(ang)*len;
+    c.strokeStyle=skin==='alien'?'#2fae5a':'#4a7a3a';c.lineWidth=Math.max(1.5,6-depth*1.2);c.lineCap='round';c.beginPath();c.moveTo(x,y);c.quadraticCurveTo(x+(R()-.5)*20,(y+y2)/2,x2,y2);c.stroke();
+    c.strokeStyle='rgba(255,255,255,.35)';c.lineWidth=1;c.beginPath();c.moveTo(x-1,y);c.lineTo(x2-1,y2);c.stroke();
+    if(depth>=2&&R()<.7){const t=R();PT.essence(c,x2,y2,6+(4-depth)*2.5,t,R()*6);}
+    if(depth<4){stem(x2,y2,len*.72,ang-.45-R()*.3,depth+1);if(R()<.75)stem(x2,y2,len*.68,ang+.4+R()*.3,depth+1);}
+    if(R()<.5){c.fillStyle=skin==='alien'?'rgba(134,224,90,.8)':'rgba(110,150,70,.85)';c.beginPath();c.ellipse((x+x2)/2+8,(y+y2)/2,9,4,ang+.8,0,7);c.fill();}}
+  c.save();c.beginPath();c.arc(cx,cy,r-6,0,7);c.clip();for(let i=-2;i<=2;i++)stem(cx+i*38,sy,70+R()*30,-Math.PI/2+i*.12,0);c.restore();
+  // glass sphere: realistic — clear body, thick rim, reflections, a thin dispersion fringe
+  c.strokeStyle=skin==='alien'?'rgba(255,255,255,.95)':'rgba(220,235,240,.8)';c.lineWidth=3;c.beginPath();c.arc(cx,cy,r,0,7);c.stroke();
+  let g=c.createRadialGradient(cx,cy,r*.82,cx,cy,r);g.addColorStop(0,'rgba(255,255,255,0)');g.addColorStop(1,'rgba(255,255,255,.35)');c.fillStyle=g;c.beginPath();c.arc(cx,cy,r,0,7);c.fill();
+  c.save();c.globalCompositeOperation='lighter';c.strokeStyle=PT.rainbowConic(c,cx,cy,.8,.35);c.lineWidth=3;c.beginPath();c.arc(cx,cy,r-4,-.4,1.2);c.stroke();c.restore();
+  c.fillStyle='rgba(255,255,255,.8)';c.beginPath();c.ellipse(cx-r*.42,cy-r*.52,r*.22,r*.08,-.7,0,7);c.fill();
+  c.fillStyle='rgba(255,255,255,.3)';c.beginPath();c.ellipse(cx+r*.5,cy-r*.3,r*.05,r*.2,.4,0,7);c.fill();
+  if(skin==='alchemy')PT.ink(c,cc=>cc.arc(cx,cy,r+1,0,7),'#120a04',1.6,12);
+  AL.txt(c,skin==='alien'?'Alien Studio skin · Aero glass':'Alchemy skin · painted bronze',cx,H-16,skin==='alien'?'#06304f':'#cdbfa3',13,'center','Avenir Next');}
+growth(document.getElementById('growA'),'alchemy');growth(document.getElementById('growB'),'alien');
+</script>
+<!--@measure-->
+</body></html>

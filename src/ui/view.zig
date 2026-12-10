@@ -50,6 +50,7 @@ pub const pattern_ui = @import("pattern_ui.zig");
 pub const session_ui = @import("session_ui.zig");
 pub const autoedit = @import("autoedit_ui.zig");
 pub const aero = @import("aero_ui.zig");
+pub const magic = @import("magic_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
 /// switches between the device panel and the piano roll.
@@ -315,6 +316,9 @@ pub const Target = union(enum) {
     orb_act: u8, // organism toolbar: 0 grow, 1 keep, 2 set B, 3 prune, 4 replant, 5 morph slider, 6 motion
     orb_pond: u8,
     sample_orb: u32, // sample orbs: media index
+    // D107/D108 3MAGIC (magic_ui.zig)
+    magic_tool: u8, // toolbar: tools index, 100 = module type, 101 = flip
+    magic_map: u8,
 };
 
 pub const Node = struct { target: Target, rect: Rect, clip: Rect };
@@ -654,6 +658,8 @@ const Drag = union(enum) {
     browser_item: struct { idx: u32, x0: f32, y0: f32, dragging: bool },
     /// D78 organism morph slider.
     orb_morph,
+    /// D108 3MAGIC: routing a waterway / cable.
+    magic_route,
     overview_seek,
     pattern_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
     /// D93: painting step cells (the first cell decided on / off).
@@ -844,6 +850,8 @@ pub const View = struct {
     anim: @import("anim.zig").Clock = .{},
     /// D78 Alien Studio state: organism colony, sample-orb stats, workspace look.
     aero: aero.State = .{},
+    /// D107/D108 3MAGIC grid workspace state (tile map, tool, flip, balls).
+    magic: magic.State = .{},
     /// Last organism morph slider rect (pointer mapping).
     aero_morph_rect: Rect = .{},
     /// D76 Console FX displays: per-device gain-reduction history (UI state).
@@ -919,6 +927,7 @@ pub const View = struct {
         v.pr.deinit(v.gpa);
         v.ws.deinit();
         v.aero.deinit(v.gpa);
+        v.magic.deinit();
         v.* = undefined;
     }
 
@@ -1315,6 +1324,7 @@ pub const View = struct {
         v.status.mod_values = v.mod_vals.items;
         automation.computeRows(v, p);
         aero.syncLook(v); // D78: a workspace may bring its own look
+        magic.tick(v); // D108: essence balls flow along the waterways
 
         // selection may point at deleted things (undo, MCP)
         if (v.sel_clip) |c| if (p.findClip(c) == null) {
@@ -1646,6 +1656,7 @@ pub const View = struct {
             .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
             .tsel => arrsel.up(v),
             .orb_morph => aero.pointerUp(v),
+            .magic_route => magic.pointerUp(v, x, y),
             else => {},
         }
         piano.releaseAudition(v);
@@ -1788,6 +1799,7 @@ pub const View = struct {
             .ae_draw, .ae_box, .ae_group, .ae_stretch => autoedit.pointerDrag(v, L, p, x, y, mods),
             .browser_item, .overview_seek => editors.pointerDrag(v, x, y),
             .orb_morph => aero.pointerDrag(v, x),
+            .magic_route => magic.pointerDrag(v, x, y, mods),
         }
     }
 
@@ -1795,6 +1807,7 @@ pub const View = struct {
         if (v.status.playing and dx != 0) v.arr.follow_hold = true; // Live: a manual scroll pauses Follow
         if (v.pal.open) return palette.scroll(v, dy);
         if (v.dialog == .collab) return; // the chat panel is not modal
+        if (magic.scrolled(v, x, y, dx, dy, mods)) return; // 3MAGIC: Shift+wheel = route height
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
         if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;
         // Q on an EQ band handle, value controls of the band panel
@@ -1831,6 +1844,7 @@ pub const View = struct {
     }
 
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
+        if (magic.keyDown(v, key, mods)) return; // D108: R rotate, [ ] flip over a 3MAGIC area
         if (av.keyDown(v, key, mods)) return; // workspace keymap (⌥0–⌥8, show/hide, view swaps)
         if (session_ui.keyDown(v, p, key, mods)) return; // D75: ⏎ launch, ⌫ delete, ⌘D scene
         if (autoedit.keyDown(v, p, key, mods)) return; // D31: ⌘C/⌘V, Delete, B draw, S shape

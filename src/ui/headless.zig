@@ -40,4 +40,6 @@ test {
     _ = @import("responsive_test.zig");
     _ = anim;
     _ = aero;
+    _ = @import("magic_ui.zig");
+    _ = @import("magic/tilemap.zig");
 }

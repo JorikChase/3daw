@@ -251,6 +251,8 @@ pub fn chordText(buf: []u8, key: T.Key, mods: T.Mods) []const u8 {
         .f9 => "F9",
         .f10 => "F10",
         .f11 => "F11",
+        .page_up => "PgUp",
+        .page_down => "PgDn",
         .f12 => "F12",
         .other => "?",
         else => "",

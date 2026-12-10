@@ -271,6 +271,27 @@ const hand_tools = [_]Hand{
             return .{ .area = .{ .op = "area_join", .area = a.area, .other = a.other } };
         }
     }.f),
+    hand("magic", "3MAGIC grid", "D107/D108 3MAGIC workspace (the alchemy grid; open it with workspace_switch \"3MAGIC\" or an area with editor \"magic\"). op: state | tool (name = module, waterway, cable, dam, raise, lower, erase, or a module type: cauldron, mortar, heat sink, filter, vial) | place (module at x,y) | route (name = waterway|cable, from x,y to x2,y2: an L path, auto-joining; z / z2 = piece base height at the start / end, default the ground, z2 defaults to z; slopes are inserted between them and raised pieces get pillars or poles) | lift (pump on the channel climb at x,y; name = off to remove; without a lift balls roll back down a climb) | height (n = the route end's height offset over the ground, like Shift-drag / PgUp / PgDn) | dam (toggle on the channel at x,y; name = n|e|s|w edge) | land (raise at x,y..x2,y2; name = lower to lower) | erase (top element at x,y) | flip | rotate | step (advance the essence balls n seconds) | preview (ghost of the current tool at x,y; with x2,y2 a ghost route from x,y; name = clear). Tiles are map coordinates (20 x 16). Returns the map state: tool, flip, status, element counts, balls.", struct {
+        op: []const u8,
+        name: []const u8 = "",
+        x: i32 = 0,
+        y: i32 = 0,
+        x2: i32 = 0,
+        y2: i32 = 0,
+        n: f32 = 0,
+        z: i32 = -1,
+        z2: i32 = -1,
+        pub const docs = .{ .op = "state | tool | place | route | lift | height | dam | land | erase | flip | rotate | step | preview", .name = "Tool / module type, route kind, dam edge, lower, or off.", .x = "Tile x.", .y = "Tile y.", .x2 = "Route / land end x.", .y2 = "Route / land end y.", .n = "Seconds to step, or the height offset.", .z = "Route start height (units; ground is 2, a terrace step is 2).", .z2 = "Route end height (units)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            var op_buf: []const u8 = "magic_state";
+            inline for (.{ "state", "tool", "place", "route", "lift", "height", "dam", "land", "erase", "flip", "rotate", "step", "preview" }) |o| {
+                if (std.mem.eql(u8, a.op, o)) op_buf = "magic_" ++ o;
+            }
+            const zbits: u64 = @as(u64, @intCast(std.math.clamp(a.z + 1, 0, 255))) | @as(u64, @intCast(std.math.clamp(a.z2 + 1, 0, 255))) << 16;
+            return .{ .area = .{ .op = op_buf, .name = a.name, .rect = .{ @floatFromInt(a.x), @floatFromInt(a.y), @floatFromInt(a.x2), @floatFromInt(a.y2) }, .size = a.n, .device = zbits } };
+        }
+    }.f),
     hand("area_set", "Set area", "Change one area: its editor, show/hide (also splits such as area.left), size in pt, per-area zoom (0.75..2), the device a tool area shows, or an action: focus, maximize (toggle), swap (alt editors), toggle (show/hide or collapse to its strip).", struct {
         area: []const u8,
         editor: []const u8 = "",
