@@ -969,6 +969,8 @@ pub const View = struct {
     theme_gen: u32 = 0,
     /// D65 animation clock (window.zig ticks it; headless stays at t = 0).
     anim: @import("anim.zig").Clock = .{},
+    /// D109: the Liquid Glass switches' springs, per control id (Aero and 3die looks).
+    gsw: @import("glass_switch.zig").Cache = .{},
     /// D78 Alien Studio state: organism colony, sample-orb stats, workspace look.
     aero: aero.State = .{},
     /// D107/D108 3MAGIC grid workspace state (tile map, tool, flip, balls).
@@ -1468,6 +1470,7 @@ pub const View = struct {
         automation.computeRows(v, p);
         aero.syncLook(v); // D78: a workspace may bring its own look
         magic.tick(v); // D108: essence balls flow along the waterways
+        v.gsw.frame +%= 1; // D109: glass switches (glass_switch.zig)
 
         // selection may point at deleted things (undo, MCP)
         if (v.sel_clip) |c| if (p.findClip(c) == null) {

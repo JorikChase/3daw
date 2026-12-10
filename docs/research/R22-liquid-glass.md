@@ -313,18 +313,36 @@ Run one harness at a time: two harness windows occlude each other, and the occlu
 frosted fallback glass. During a run the harness window appears at the screen's lower left for
 up to about a minute; it never takes focus.
 
-## 9. Left to do (paused 2026-12-09, one-thread limit)
+## 9. Status (2026-12-10) and what is left
 
-- **Jorik's reference captures** on the SSD (`/Volumes/IORI/Desktop/projects/lens/`: 5 screen
-  recordings, 64 MB–2.8 GB, and 36 screenshots from Feb and Nov 2026) are not used yet. Plan:
-  extract only the frames needed with ffmpeg into the scratchpad, crop small, use them as a second
-  check of the rim and the dispersion; never copy or commit the large files.
-- **D109:** the Liquid Glass switch ships in the Aero look and in the 3die look (tinted yellow).
-  Still to do:
-  - wire `glass.Toggle` into both looks;
-  - screenshots of the toggle on/off in light and dark, next to the native captures;
-  - ΔE/SSIM for each.
-- **Sliders and the rest of the glass UX are not decided** (D109): bring 2–3 slider proposals
-  with screenshots for discussion instead of wiring one in.
-- The bubble/knob profiles are still provisional (§4): phase-measure them once a held press can
-  be kept for a full capture set.
+Done on 2026-12-10 (`docs/tests/liquid-glass/report.md` has the screenshots and numbers):
+- **D109 wired.** `src/ui/glass_switch.zig` draws on/off toggle buttons (the clip bar's Warp and
+  Loop, a plugin's Sandbox) as `glass.Toggle` in the **Aero** looks (Alien Studio) and the
+  **3die** looks, where it is **3die yellow** in every variant (Paper's accent is black) and the
+  held glass knob leans 18 % yellow. Only the drawing changes: ids, roles, sizes and hit rects are
+  those of `wg.button` (D59). Springs run on the D65 clock (headless and Motion Off: at rest).
+- **Light and dark switch colours measured** on macOS 26's own switch (new captures): off track
+  = black (light) or white (dark) at 10 %; dark knob off = white letting 13 % of the backdrop
+  through, dark knob on = white leaning 15 % to the accent (shader: `extra` bits 8–15 and 16–23).
+  Against the captures: ΔE mean 0.2–2.1, SSIM 0.95–0.99 (`switch-vs-native.png`).
+- **Glass in runs.** The backdrop is now captured per run of consecutive glass instances instead
+  of once at the first glass, so a later glass refracts what was drawn after an earlier one (the
+  second switch in a bar sees its own track). Native and web renderers. The app window also sets
+  the backdrop blur for its own pixel ratio (`setGlassScale`) each frame.
+- **Reference captures, second check** (frames from the SSD captures, scratchpad only): they show
+  Lens's look, not Apple's: a **directional** rim (lit top edge, peak ≈ +0.13 toward white over
+  ≈ 1.2 pt FWHM, no rim on the lower edge, which fades into a ≈ 4-pt soft dark edge) and strong
+  **dispersion** (G and B copies of text pulled through the fold ≈ 5 pt apart). Our model keeps
+  the measured Apple behaviour (rim the same on every side, α ≈ 0.35 within 1 pt; no dispersion
+  on large shapes). If Jorik wants the reference look, it is a style option on top, not a fix.
+
+Still open:
+- **Sliders and the rest of the glass UX** (D109): three slider proposals are in the report,
+  rendered per look; none is wired in until Jorik picks one.
+- The **held knob** could not be re-measured: the harness's synthetic press did not reach SwiftUI
+  in today's runs (measurement and drag sequences), so the knob/bubble profiles stay provisional
+  (§4), measured from the one good run of 2026-12-09.
+- The macOS switch's lighter 1-pt inner border on the "on" track is not drawn (most of the
+  remaining switch error).
+- Other on/off controls (device on/off dot 14 × 14 pt, transport Loop/Auto keys) keep their
+  look: too small for a switch, or labelled keys. Candidates if Jorik wants more switches.

@@ -824,29 +824,6 @@ pub const Gpu = struct {
         // blur taps reach 3.23·spread half-res texels each way, twice (h then v)
         const blur_reach: f32 = 2 * 3.3 * gl.spread * 2;
         const instances = g.lastInstances();
-        const regs = glassRegions(instances, gi, width, height, 0);
-        const scene_regs = glassRegions(instances, gi, width, height, blur_reach);
-        if (gl.fixed_backdrop) {
-            fullscreenPass(enc, view, gl.blit_pipe, gl.blit_group);
-        } else if (g.encoding_tex) |frame_tex| {
-            // the scene goes into the frame as usual; the pixels the glass samples are copied
-            g.uiPass(enc, view, false, clear, g.bind_group, 0, gi);
-            for (scene_regs.r[0..scene_regs.n]) |r| {
-                var src = std.mem.zeroes(c.WGPUTexelCopyTextureInfo);
-                src.texture = frame_tex;
-                src.aspect = c.WGPUTextureAspect_All;
-                src.origin = .{ .x = r.x0, .y = r.y0, .z = 0 };
-                var dst = src;
-                dst.texture = gl.scene;
-                const ext = c.WGPUExtent3D{ .width = r.x1 - r.x0, .height = r.y1 - r.y0, .depthOrArrayLayers = 1 };
-                c.wgpuCommandEncoderCopyTextureToTexture(enc, &src, &dst, &ext);
-            }
-        } else {
-            // not copyable: draw the scene once more, into the backdrop, inside the glass's reach
-            g.uiPass(enc, view, false, clear, g.bind_group, 0, gi);
-            const u = glassReach(instances, gi, width, height, blur_reach) orelse Scissor{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
-            g.uiPassScissored(enc, gl.scene_view, false, clear, g.bind_group, 0, gi, u);
-        }
         const hw: f32 = @floatFromInt(hwu);
         const hh: f32 = @floatFromInt(hhu);
         const us = [2][8]f32{
@@ -854,11 +831,55 @@ pub const Gpu = struct {
             .{ 0, 1, hw, hh, gl.spread, 0, 0, 0 },
         };
         for (gl.blur_ubo, 0..) |b, k| c.wgpuQueueWriteBuffer(g.queue, b, 0, &us[k], 32);
-        // scene → A (horizontal, half res) → B (vertical), inside the glass regions
         const hv = [2]u32{ hwu, hhu };
-        regionPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[0], scene_regs, hv);
-        regionPass(enc, gl.half_b_view, gl.blur_pipe, gl.blur_groups[1], regs, hv);
-        g.uiPass(enc, view, true, clear, gl.group, gi, n - gi);
+        if (gl.fixed_backdrop) {
+            // evaluation: one backdrop (the uploaded frame) for every glass
+            const regs = glassRegions(instances, gi, width, height, 0);
+            const scene_regs = glassRegions(instances, gi, width, height, blur_reach);
+            fullscreenPass(enc, view, gl.blit_pipe, gl.blit_group);
+            regionPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[0], scene_regs, hv);
+            regionPass(enc, gl.half_b_view, gl.blur_pipe, gl.blur_groups[1], regs, hv);
+            g.uiPass(enc, view, true, clear, gl.group, gi, n - gi);
+        } else {
+            // D109: glass in runs. Each run of consecutive glass instances refracts everything drawn
+            // before it, earlier glass included (two switches in a bar: the second knob sees its
+            // own track). Draw up to the run, copy the run's reach as its backdrop, blur, draw it.
+            var start: usize = 0;
+            var run = gi;
+            var first = true;
+            while (run < n) {
+                var re = run;
+                while (re < n and draw.kindOf(instances[re].kind) == .glass) re += 1;
+                const regs = glassRegions(instances[0..re], run, width, height, 0);
+                const scene_regs = glassRegions(instances[0..re], run, width, height, blur_reach);
+                g.uiPass(enc, view, !first, clear, g.bind_group, start, run - start);
+                if (g.encoding_tex) |frame_tex| {
+                    for (scene_regs.r[0..scene_regs.n]) |r| {
+                        var src = std.mem.zeroes(c.WGPUTexelCopyTextureInfo);
+                        src.texture = frame_tex;
+                        src.aspect = c.WGPUTextureAspect_All;
+                        src.origin = .{ .x = r.x0, .y = r.y0, .z = 0 };
+                        var dst = src;
+                        dst.texture = gl.scene;
+                        const ext = c.WGPUExtent3D{ .width = r.x1 - r.x0, .height = r.y1 - r.y0, .depthOrArrayLayers = 1 };
+                        c.wgpuCommandEncoderCopyTextureToTexture(enc, &src, &dst, &ext);
+                    }
+                } else {
+                    // not copyable: draw the scene once more, into the backdrop, inside the run's
+                    // reach (earlier glass is drawn there without its own backdrop)
+                    const u = glassReach(instances[0..re], run, width, height, blur_reach) orelse Scissor{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
+                    g.uiPassScissored(enc, gl.scene_view, false, clear, g.bind_group, 0, run, u);
+                }
+                regionPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[0], scene_regs, hv);
+                regionPass(enc, gl.half_b_view, gl.blur_pipe, gl.blur_groups[1], regs, hv);
+                g.uiPass(enc, view, true, clear, gl.group, run, re - run);
+                first = false;
+                start = re;
+                run = re;
+                while (run < n and draw.kindOf(instances[run].kind) != .glass) run += 1;
+            }
+            if (start < n) g.uiPass(enc, view, true, clear, g.bind_group, start, n - start);
+        }
         const cmd = c.wgpuCommandEncoderFinish(enc, null);
         c.wgpuCommandEncoderRelease(enc);
         return cmd;

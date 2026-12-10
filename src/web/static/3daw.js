@@ -400,23 +400,16 @@ class Gpu {
         const r = [Math.max(0, Math.floor(x0)), Math.max(0, Math.floor(y0)), Math.min(w, Math.ceil(x1)), Math.min(h, Math.ceil(y1))];
         return (r[2] > r[0] && r[3] > r[1]) ? r : null;
       };
-      const regions = (extra) => {
+      const isGlass = (i) => (kinds[i * 16 + 13] & 255) === 14;
+      // the reach of the glass in [g0, g1): one rect per instance (≤ 16, else their union)
+      const regions = (g0, g1, extra) => {
         const glassIdx = [];
-        for (let i = gi; i < n; i++) if ((kinds[i * 16 + 13] & 255) === 14) glassIdx.push(i);
-        if (glassIdx.length > 16) { const u = reachOf(gi, n, extra); return u ? [u] : []; }
+        for (let i = g0; i < g1; i++) if (isGlass(i)) glassIdx.push(i);
+        if (glassIdx.length > 16) { const u = reachOf(g0, g1, extra); return u ? [u] : []; }
         return glassIdx.map((i) => reachOf(i, i + 1, extra)).filter((r) => r);
       };
-      const sc = regions(0), scs = regions(2 * 3.3 * spread * 2);
       const hw = (w + 1) >> 1, hh = (h + 1) >> 1;
       const half = (r) => [r[0] >> 1, r[1] >> 1, Math.min((r[2] + 1) >> 1, hw), Math.min((r[3] + 1) >> 1, hh)];
-      uiPass(view, false, this.bind, 0, gi, null);
-      if (frameTex) {
-        for (const r of scs) enc.copyTextureToTexture({ texture: frameTex, origin: [r[0], r[1]] }, { texture: this.scene, origin: [r[0], r[1]] }, [r[2] - r[0], r[3] - r[1]]);
-      } else {
-        // an offscreen target (snapshot): draw the scene once more inside the glass's reach
-        const u = reachOf(gi, n, 2 * 3.3 * spread * 2) || [0, 0, w, h];
-        uiPass(this.scene.createView(), false, this.bind, 0, gi, u);
-      }
       q.writeBuffer(this.blurUbo[0], 0, new Float32Array([1, 0, hw, hh, spread, 0, 0, 0]));
       q.writeBuffer(this.blurUbo[1], 0, new Float32Array([0, 1, hw, hh, spread, 0, 0, 0]));
       const blur = (tex, group, rs) => {
@@ -425,9 +418,28 @@ class Gpu {
         for (const r0 of rs) { const r = half(r0); if (r[2] > r[0] && r[3] > r[1]) { p.setScissorRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); p.draw(3); } }
         p.end();
       };
-      blur(this.halfA, this.blurGroups[0], scs);
-      blur(this.halfB, this.blurGroups[1], sc);
-      uiPass(view, true, this.glassBind, gi, n - gi, null);
+      // D109: glass in runs (as src/ui/gpu.zig encodeGlass): each run of consecutive glass
+      // instances refracts everything drawn before it, earlier glass included
+      let start = 0, run = gi, first = true;
+      while (run < n) {
+        let re = run;
+        while (re < n && isGlass(re)) re++;
+        const sc = regions(run, re, 0), scs = regions(run, re, 2 * 3.3 * spread * 2);
+        uiPass(view, !first, this.bind, start, run - start, null);
+        if (frameTex) {
+          for (const r of scs) enc.copyTextureToTexture({ texture: frameTex, origin: [r[0], r[1]] }, { texture: this.scene, origin: [r[0], r[1]] }, [r[2] - r[0], r[3] - r[1]]);
+        } else {
+          // an offscreen target (snapshot): draw the scene once more inside the run's reach
+          const u = reachOf(run, re, 2 * 3.3 * spread * 2) || [0, 0, w, h];
+          uiPass(this.scene.createView(), false, this.bind, 0, run, u);
+        }
+        blur(this.halfA, this.blurGroups[0], scs);
+        blur(this.halfB, this.blurGroups[1], sc);
+        uiPass(view, true, this.glassBind, run, re - run, null);
+        first = false; start = re; run = re;
+        while (run < n && !isGlass(run)) run++;
+      }
+      if (start < n) uiPass(view, true, this.bind, start, n - start, null);
     }
     q.submit([enc.finish()]);
   }

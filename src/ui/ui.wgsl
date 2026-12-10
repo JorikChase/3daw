@@ -769,7 +769,14 @@ fn glassFrag(in: VOut) -> vec4f {
   col = glassCube(prof, col);
   col = mix(col, r1.xyz, r1.w);
   col = mix(col, in.color.rgb, in.color.a);
-  col = mix(vec3f(1.0), col, morph);
+  // the knob it morphs from: white, letting bits 8-15 /255 of the backdrop through (the
+  // dark-appearance "off" knob is ~87 % white), leaning to the tint by bits 16-23 /255
+  let kbits = u32(in.extra);
+  var knob = vec3f(1.0);
+  let kseen = f32((kbits >> 8u) & 255u) / 255.0;
+  if (kseen > 0.0 && morph < 1.0) { knob = mix(knob, backdropAt(fp, 0.0, ppt, 0.0), kseen); }
+  knob = mix(knob, in.color.rgb, f32((kbits >> 16u) & 255u) / 255.0);
+  col = mix(knob, col, morph);
   let c = clamp(col, vec3f(0.0), vec3f(1.0));
   return vec4f(c * cov, cov) + shade * (1.0 - cov);
 }

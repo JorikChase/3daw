@@ -338,7 +338,7 @@ fn glassDemo() !usize {
     demo_list.clearRetainingCapacity();
     try demo_list.appendSlice(gpa, app.view.drawList());
     try ui.glass.shape(&demo_list, gpa, .{ .x = vw / 2 - 160, .y = vh / 2 - 70, .w = 320, .h = 140, .radius = 70 }, s);
-    try demo_toggle.emit(&demo_list, gpa, vw / 2 - 32, vh / 2 + 110, ui.tokens.rgba(0, 122, 255, 255), s);
+    try demo_toggle.emit(&demo_list, gpa, vw / 2 - 32, vh / 2 + 110, .{ .accent = ui.tokens.rgba(0, 122, 255, 255) }, s);
     try demo_slider.emit(&demo_list, gpa, vw / 2 - 150, vh / 2 + 170, 300, ui.tokens.rgba(0, 122, 255, 255), s);
     return demo_list.items.len;
 }

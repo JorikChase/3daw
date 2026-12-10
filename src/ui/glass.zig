@@ -53,24 +53,39 @@ pub const Shape = struct {
     tint: u32 = 0, // RGBA, alpha = how much
     shadow: bool = false,
     clip: [4]f32 = .{ 0, 0, 1e9, 1e9 },
+    /// The knob at morph 0 is white letting n/255 of the backdrop through (0 = opaque white;
+    /// the dark-appearance "off" knob: 34, 221 over black, white over white).
+    knob_grey: u8 = 0,
+    /// How far the opaque knob leans to the tint's colour (0…255; dark "on" knob: ~38 = 15 %).
+    knob_tint: u8 = 0,
 };
 
 /// One glass shape (Kind.glass). The quad is padded for the shadow.
 pub fn shape(list: *std.ArrayList(draw.Instance), gpa: std.mem.Allocator, s: Shape, scale: f32) !void {
+    try list.append(gpa, shapeInstance(s, scale));
+}
+
+/// `extra` packs profile (bits 0–3), shadow (4), knob grey (8–15) and knob tint (16–23).
+pub fn shapeInstance(s: Shape, scale: f32) draw.Instance {
     const m: f32 = if (s.shadow) 16 else 1;
-    try list.append(gpa, .{
+    const bits: u32 = @intFromEnum(s.profile) | (@as(u32, @intFromBool(s.shadow)) << 4) | (@as(u32, s.knob_grey) << 8) | (@as(u32, s.knob_tint) << 16);
+    return .{
         .rect = .{ (s.x - m) * scale, (s.y - m) * scale, (s.w + 2 * m) * scale, (s.h + 2 * m) * scale },
         .uv = .{ s.w / 2 * scale, s.h / 2 * scale, scale, s.morph },
         .clip = s.clip,
         .color = s.tint,
         .kind = @intFromEnum(draw.Kind.glass),
         .radius = @min(s.radius, @min(s.w, s.h) / 2) * scale,
-        .extra = @floatFromInt(@intFromEnum(s.profile) | (@as(u32, @intFromBool(s.shadow)) << 4)),
-    });
+        .extra = @floatFromInt(bits),
+    };
+}
+
+fn rectInstance(x: f32, y: f32, w: f32, h: f32, r: f32, color: u32, scale: f32, clip: [4]f32) draw.Instance {
+    return .{ .rect = .{ x * scale, y * scale, w * scale, h * scale }, .uv = .{ 0, 0, 0, 0 }, .clip = clip, .color = color, .kind = 0, .radius = r * scale };
 }
 
 fn rect(list: *std.ArrayList(draw.Instance), gpa: std.mem.Allocator, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32, scale: f32) !void {
-    try list.append(gpa, .{ .rect = .{ x * scale, y * scale, w * scale, h * scale }, .uv = .{ 0, 0, 0, 0 }, .clip = .{ 0, 0, 1e9, 1e9 }, .color = color, .kind = 0, .radius = r * scale });
+    try list.append(gpa, rectInstance(x, y, w, h, r, color, scale, .{ 0, 0, 1e9, 1e9 }));
 }
 
 fn mixRgba(a: u32, b: u32, t: f32) u32 {
@@ -117,16 +132,73 @@ pub const Toggle = struct {
         t.glass.omega = if (t.pressed or moving) rates.to_glass else rates.to_white;
         t.glass.step(if (t.pressed or moving) 1 else 0, dt);
     }
-    pub fn emit(t: *const Toggle, list: *std.ArrayList(draw.Instance), gpa: std.mem.Allocator, x: f32, y: f32, accent: u32, scale: f32) !void {
-        const off_track = tk.rgba(0xe3, 0xe3, 0xe3, 255);
-        try rect(list, gpa, x, y, w, h, h / 2, mixRgba(off_track, accent, t.track.x), scale);
+    /// The switch as two instances: the track (rect) and the knob (glass), top-left at x, y (pt).
+    pub fn instances(t: *const Toggle, x: f32, y: f32, st: ToggleStyle, scale: f32) [2]draw.Instance {
+        const z = st.size;
+        const tw = w * z;
+        const th = h * z;
+        const off_track = if (st.dark) tk.rgba(255, 255, 255, 26) else tk.rgba(0, 0, 0, 26);
+        const track = rectInstance(x, y, tw, th, th / 2, mixRgba(off_track, st.accent | 0xff000000, t.track.x), scale, st.clip);
         const g = 1 + 0.2 * t.grow.x; // the knob grows ~20 % while held / moving
-        const kw = knob_w * g;
-        const kh = knob_h * g;
-        const travel = w - knob_w - 4;
-        const cx = x + 2 + knob_w / 2 + travel * t.pos.x;
-        try shape(list, gpa, .{ .x = cx - kw / 2, .y = y + h / 2 - kh / 2, .w = kw, .h = kh, .radius = kh / 2, .profile = .knob, .morph = t.glass.x, .shadow = true }, scale);
+        const kw = knob_w * z * g;
+        const kh = knob_h * z * g;
+        const travel = tw - knob_w * z - 4 * z;
+        const cx = x + 2 * z + knob_w * z / 2 + travel * t.pos.x;
+        // knob tint: the tint's colour (accent unless set), alpha = the pressed glass's tint
+        const tint = if (st.tint != 0) st.tint else st.accent & 0x00ffffff;
+        const knob = shapeInstance(.{
+            .x = cx - kw / 2,
+            .y = y + th / 2 - kh / 2,
+            .w = kw,
+            .h = kh,
+            .radius = kh / 2,
+            .profile = .knob,
+            .morph = t.glass.x,
+            .shadow = true,
+            .tint = tint,
+            .clip = st.clip,
+            .knob_grey = if (st.dark) @intFromFloat(@round(34 * (1 - t.track.x))) else 0,
+            .knob_tint = if (st.dark) @intFromFloat(@round(38 * t.track.x)) else 0,
+        }, scale);
+        return .{ track, knob };
     }
+    pub fn emit(t: *const Toggle, list: *std.ArrayList(draw.Instance), gpa: std.mem.Allocator, x: f32, y: f32, st: ToggleStyle, scale: f32) !void {
+        for (t.instances(x, y, st, scale)) |in| try list.append(gpa, in);
+    }
+    /// Follow a model value instead of press/release (the app's switches: the model flips on
+    /// press, so the knob slides while held). `animate` false (headless, motion off) = rest.
+    pub fn follow(t: *Toggle, on: bool, pressed: bool, dt: f32, animate: bool) void {
+        t.on = on;
+        t.pressed = pressed;
+        if (!animate) {
+            const v: f32 = if (on) 1 else 0;
+            const p: f32 = if (pressed) 1 else 0;
+            t.pos = Spring.init(v, rates.toggle_slide);
+            t.track = Spring.init(v, rates.toggle_track);
+            t.grow = Spring.init(p, rates.press_grow);
+            t.glass = Spring.init(p, rates.to_glass);
+            return;
+        }
+        t.update(dt);
+    }
+    pub fn busy(t: *const Toggle) bool {
+        const v: f32 = if (t.on) 1 else 0;
+        return !t.pos.settled(v) or !t.track.settled(v) or t.grow.x > 1e-3 or t.glass.x > 1e-3;
+    }
+};
+
+/// How a switch is coloured (D109: Aero in its accent, 3die tinted yellow).
+pub const ToggleStyle = struct {
+    /// The "on" track colour.
+    accent: u32,
+    /// Dark appearance: translucent-white off track, grey knob, accent-tinted "on" knob
+    /// (measured on macOS 26's own switch, light and dark, docs/tests/liquid-glass).
+    dark: bool = false,
+    /// The pressed (glass) knob's tint, alpha = how much; 0 = clear glass.
+    tint: u32 = 0,
+    /// × the macOS large switch (64 × 28 pt).
+    size: f32 = 1,
+    clip: [4]f32 = .{ 0, 0, 1e9, 1e9 },
 };
 
 /// macOS 26 slider: track, accent fill, a white knob that becomes a glass bubble while held
@@ -189,6 +261,6 @@ test "toggle: a click slides the knob and returns it to white" {
     try std.testing.expect(tg.on and tg.pos.x > 0.99 and tg.glass.x < 0.05);
     var list: std.ArrayList(draw.Instance) = .empty;
     defer list.deinit(std.testing.allocator);
-    try tg.emit(&list, std.testing.allocator, 10, 10, tk.rgba(0, 122, 255, 255), 2);
+    try tg.emit(&list, std.testing.allocator, 10, 10, .{ .accent = tk.rgba(0, 122, 255, 255) }, 2);
     try std.testing.expectEqual(draw.Kind.glass, draw.kindOf(list.items[1].kind));
 }
