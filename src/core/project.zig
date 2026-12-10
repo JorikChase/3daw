@@ -595,6 +595,8 @@ pub const Track = struct {
     show_lanes: bool = false,
     /// Clip gain envelope breakpoints (A54), keyed by clip content key.
     gain_points: std.ArrayList(GainPoint) = .empty,
+    /// Clip view transient edits (Live's Insert / Delete Transient), keyed by clip content key.
+    transients: std.ArrayList(Transient) = .empty,
     // ---- Native instruments (docs/instruments.md)
     /// Sample zones of this track's sampler / drum rack devices (`Zone.device`).
     zones: std.ArrayList(Zone) = .empty,
@@ -621,6 +623,7 @@ pub const Track = struct {
         t.warp_markers.deinit(gpa);
         t.playlists.deinit(gpa);
         t.gain_points.deinit(gpa);
+        t.transients.deinit(gpa);
         t.zones.deinit(gpa);
         t.pads.deinit(gpa);
         t.tune_notes.deinit(gpa);
@@ -641,6 +644,7 @@ pub const Track = struct {
         n.warp_markers = .empty;
         n.playlists = .empty;
         n.gain_points = .empty;
+        n.transients = .empty;
         n.zones = .empty;
         n.pads = .empty;
         n.tune_notes = .empty;
@@ -657,6 +661,7 @@ pub const Track = struct {
         n.warp_markers = try t.warp_markers.clone(gpa);
         n.playlists = try t.playlists.clone(gpa);
         n.gain_points = try t.gain_points.clone(gpa);
+        n.transients = try t.transients.clone(gpa);
         n.zones = try t.zones.clone(gpa);
         n.pads = try t.pads.clone(gpa);
         n.tune_notes = try t.tune_notes.clone(gpa);
@@ -850,6 +855,11 @@ pub const Command = union(enum) {
     move_gain_point: link_cmd.MoveGainPoint,
     remove_gain_point: link_cmd.RemoveGainPoint,
     clear_gain_points: link_cmd.ClearGainPoints,
+    /// Clip view: Live's Insert Transient (`on`) / Delete Transient (`on = false` hides the
+    /// detected transient at `frame`).
+    add_transient: link_cmd.AddTransient,
+    move_transient: link_cmd.MoveTransient,
+    remove_transient: link_cmd.RemoveTransient,
     // ---- Native instruments (inst_cmd)
     add_zone: inst_cmd.AddZone,
     edit_zone: inst_cmd.EditZone,
@@ -1265,6 +1275,10 @@ pub const Project = struct {
                     while (gi < src.gain_points.items.len) {
                         if (src.gain_points.items[gi].clip == a.clip) try d.gain_points.append(gpa, src.gain_points.orderedRemove(gi)) else gi += 1;
                     }
+                    var ti_: usize = 0; // clip view: transient edits too
+                    while (ti_ < src.transients.items.len) {
+                        if (src.transients.items[ti_].clip == a.clip) try d.transients.append(gpa, src.transients.orderedRemove(ti_)) else ti_ += 1;
+                    }
                 }
             },
             .trim_clip => |a| {
@@ -1639,7 +1653,7 @@ pub const Project = struct {
             .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad, .swap_pads, .clear_pad => out = try applyInst(p, gpa, cmd),
             .set_track_freeze, .unfreeze_track, .flatten_track, .apply_bounce => out = try render_cmd.apply(p, gpa, cmd),
             .add_tune_note, .set_tune_note, .remove_tune_note, .split_tune_note, .clear_tune_notes => out = try applyTune(p, gpa, cmd),
-            .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points => out = try applyLinks(p, gpa, cmd),
+            .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points, .add_transient, .move_transient, .remove_transient => out = try applyLinks(p, gpa, cmd),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -4030,6 +4044,71 @@ pub const GainPoint = struct {
     db: f32,
 };
 
+/// Clip view (Live's transient editing): one user edit of a clip's transients. `frame` is a
+/// source frame of the clip's media. `on`: a transient the user inserted; off: the detected
+/// transient nearest `frame` (within `transient_snap` frames) is deleted. The engine (Beats
+/// slices, transient-anchored modes) and the clip view use `mergeTransients`.
+pub const Transient = struct {
+    id: Id,
+    clip: Id,
+    frame: i64,
+    on: bool = true,
+};
+
+/// A deleted transient hides detected onsets this close (frames; ~10 ms at 48 kHz).
+pub const transient_snap: f64 = 480;
+
+/// Detected onsets (sorted frames) with the user's edits applied, sorted, into `out` (first
+/// `out.len`). Deleted marks hide detected onsets within `transient_snap`; inserted marks add.
+pub fn mergeTransients(detected: []const f64, marks: []const Transient, out: []f64) []f64 {
+    var n: usize = 0;
+    for (detected) |d| {
+        if (n == out.len) break;
+        var hidden = false;
+        for (marks) |m| if (!m.on and @abs(@as(f64, @floatFromInt(m.frame)) - d) <= transient_snap) {
+            hidden = true;
+            break;
+        };
+        if (hidden) continue;
+        out[n] = d;
+        n += 1;
+    }
+    for (marks) |m| {
+        if (!m.on or n == out.len) continue;
+        const f: f64 = @floatFromInt(@max(0, m.frame));
+        var i = n;
+        while (i > 0 and out[i - 1] > f) : (i -= 1) out[i] = out[i - 1];
+        out[i] = f;
+        n += 1;
+    }
+    // drop exact duplicates (an inserted transient on a detected one)
+    var k: usize = 0;
+    for (out[0..n]) |x| {
+        if (k > 0 and out[k - 1] == x) continue;
+        out[k] = x;
+        k += 1;
+    }
+    return out[0..k];
+}
+
+pub fn findTransient(p: *const Project, id: Id) ?Project.ItemLoc {
+    return p.findIn("transients", id);
+}
+
+/// Transient edits of audio clip `c` (wherever its content lives), sorted by frame. Caller frees.
+pub fn contentTransients(gpa: std.mem.Allocator, p: *const Project, c: *const Clip) ![]Transient {
+    var out: std.ArrayList(Transient) = .empty;
+    errdefer out.deinit(gpa);
+    const key = contentKey(c.link, c.id);
+    if (homeTrack(p, key)) |ti| for (p.tracks.items[ti].transients.items) |m| if (m.clip == key) try out.append(gpa, m);
+    std.mem.sort(Transient, out.items, {}, struct {
+        fn lt(_: void, a: Transient, b: Transient) bool {
+            return a.frame < b.frame or (a.frame == b.frame and a.id < b.id);
+        }
+    }.lt);
+    return out.toOwnedSlice(gpa);
+}
+
 pub const gain_point_min_db: f32 = -144;
 pub const gain_point_max_db: f32 = 36;
 
@@ -4083,6 +4162,14 @@ pub const link_cmd = struct {
     pub const MoveGainPoint = struct { point: Id, frame: i64, db: f32 };
     pub const RemoveGainPoint = struct { point: Id };
     pub const ClearGainPoints = struct { clip: Id };
+    pub const AddTransient = struct {
+        clip: Id,
+        frame: i64,
+        on: bool = true,
+        pub const docs = .{ .clip = "Audio clip id.", .frame = "Source frame in the clip's media.", .on = "true: insert a transient there; false: delete the detected transient nearest the frame." };
+    };
+    pub const MoveTransient = struct { mark: Id, frame: i64 };
+    pub const RemoveTransient = struct { mark: Id };
 };
 
 pub fn contentKey(link: Id, id: Id) Id {
@@ -4209,6 +4296,10 @@ fn dropContent(p: *Project, key: Id) void {
         while (i < t.gain_points.items.len) {
             if (t.gain_points.items[i].clip == key) _ = t.gain_points.orderedRemove(i) else i += 1;
         }
+        i = 0;
+        while (i < t.transients.items.len) {
+            if (t.transients.items[i].clip == key) _ = t.transients.orderedRemove(i) else i += 1;
+        }
     }
 }
 
@@ -4226,7 +4317,10 @@ fn copyContent(p: *Project, gpa: std.mem.Allocator, from: Id, to: Id, ti: usize)
     defer marks.deinit(gpa);
     var gains: std.ArrayList(GainPoint) = .empty;
     defer gains.deinit(gpa);
+    var trs: std.ArrayList(Transient) = .empty;
+    defer trs.deinit(gpa);
     const h = &p.tracks.items[home];
+    for (h.transients.items) |m| if (m.clip == from) try trs.append(gpa, m);
     for (h.notes.items) |n| if (n.clip == from) try notes.append(gpa, n);
     for (h.warp_markers.items) |m| if (m.clip == from) try marks.append(gpa, m);
     for (h.gain_points.items) |g| if (g.clip == from) try gains.append(gpa, g);
@@ -4234,6 +4328,7 @@ fn copyContent(p: *Project, gpa: std.mem.Allocator, from: Id, to: Id, ti: usize)
     try t.notes.ensureUnusedCapacity(gpa, notes.items.len);
     try t.warp_markers.ensureUnusedCapacity(gpa, marks.items.len);
     try t.gain_points.ensureUnusedCapacity(gpa, gains.items.len);
+    try t.transients.ensureUnusedCapacity(gpa, trs.items.len);
     for (notes.items) |n| {
         var x = n;
         x.id = p.newId();
@@ -4251,6 +4346,12 @@ fn copyContent(p: *Project, gpa: std.mem.Allocator, from: Id, to: Id, ti: usize)
         x.id = p.newId();
         x.clip = to;
         t.gain_points.appendAssumeCapacity(x);
+    }
+    for (trs.items) |m| {
+        var x = m;
+        x.id = p.newId();
+        x.clip = to;
+        t.transients.appendAssumeCapacity(x);
     }
 }
 
@@ -4324,7 +4425,7 @@ pub fn normalizeLinks(p: *Project, gpa: std.mem.Allocator) !void {
     }
     for (p.sources.items) |*s| if (s.kind == .audio) for (p.tracks.items) |*t| for (t.clips.items) |*c| if (c.link == s.id) mirror(c, s);
     for (p.tracks.items, 0..) |*t, ti| {
-        inline for (.{ "notes", "warp_markers", "gain_points" }) |field| {
+        inline for (.{ "notes", "warp_markers", "gain_points", "transients" }) |field| {
             var i: usize = 0;
             while (i < @field(t, field).items.len) {
                 const x = @field(t, field).items[i];
@@ -4687,6 +4788,25 @@ fn applyLinks(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appl
             const l = findGainPoint(p, a.point) orelse return error.NotFound;
             _ = p.tracks.items[l.track].gain_points.orderedRemove(l.index);
         },
+        .add_transient => |a| {
+            const l = p.findClip(a.clip) orelse return error.NotFound;
+            const c = p.tracks.items[l.track].clips.items[l.clip];
+            if (a.frame < 0) return error.BadValue;
+            const key = contentKey(c.link, c.id);
+            const ti = homeTrack(p, key) orelse l.track;
+            const id = p.newId();
+            try p.tracks.items[ti].transients.append(gpa, .{ .id = id, .clip = key, .frame = a.frame, .on = a.on });
+            out.created = id;
+        },
+        .move_transient => |a| {
+            const l = findTransient(p, a.mark) orelse return error.NotFound;
+            if (a.frame < 0) return error.BadValue;
+            p.tracks.items[l.track].transients.items[l.index].frame = a.frame;
+        },
+        .remove_transient => |a| {
+            const l = findTransient(p, a.mark) orelse return error.NotFound;
+            _ = p.tracks.items[l.track].transients.orderedRemove(l.index);
+        },
         .clear_gain_points => |a| {
             const l = p.findClip(a.clip) orelse return error.NotFound;
             const c = p.tracks.items[l.track].clips.items[l.clip];
@@ -4870,6 +4990,41 @@ test "playlists: comping a MIDI take keeps linked content linked" {
     try testing.expectEqual(@as(usize, 3), n);
     try testing.expectEqual(@as(usize, 1), p.tracks.items[0].notes.items.len);
     try testing.expectEqual(@as(usize, 4), linkCount(&p, c));
+}
+
+test "clip view transients: insert / delete edits, shared by links, merged with detection" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("a") } })).created;
+    _ = try p.addMedia(gpa, "media/x.wav", 48_000, 1, 96_000);
+    const a = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = time.quarters(4) } })).created;
+    const b = (try p.apply(gpa, .{ .duplicate_clip = .{ .clip = a, .start = time.quarters(4) } })).created;
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const ins = (try h.do(gpa, &p, .{ .add_transient = .{ .clip = b, .frame = 30_000 } }, 0)).created;
+    _ = try h.do(gpa, &p, .{ .add_transient = .{ .clip = a, .frame = 12_100, .on = false } }, 0);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .add_transient = .{ .clip = a, .frame = -1 } }));
+    const ms = try contentTransients(gpa, &p, &p.tracks.items[0].clips.items[0]);
+    defer gpa.free(ms);
+    try testing.expectEqual(@as(usize, 2), ms.len); // both edits through either linked instance
+    var buf: [16]f64 = undefined;
+    const merged = mergeTransients(&.{ 0, 12_000, 24_000 }, ms, &buf);
+    try testing.expectEqualSlices(f64, &.{ 0, 24_000, 30_000 }, merged);
+    _ = try h.do(gpa, &p, .{ .move_transient = .{ .mark = ins, .frame = 6_000 } }, 0);
+    const ms2 = try contentTransients(gpa, &p, &p.tracks.items[0].clips.items[0]);
+    defer gpa.free(ms2);
+    try testing.expectEqualSlices(f64, &.{ 0, 6_000, 24_000 }, mergeTransients(&.{ 0, 12_000, 24_000 }, ms2, &buf));
+    // an inserted transient on a detected one is not doubled
+    try testing.expectEqualSlices(f64, &.{ 0, 24_000 }, mergeTransients(&.{ 0, 24_000 }, &.{.{ .id = 9, .clip = a, .frame = 24_000 }}, &buf));
+    _ = try h.do(gpa, &p, .{ .remove_transient = .{ .mark = ins } }, 0);
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].transients.items.len);
+    // undo restores; removing the last instance drops the content
+    _ = try h.undo(gpa, &p);
+    try testing.expectEqual(@as(usize, 2), p.tracks.items[0].transients.items.len);
+    _ = try p.apply(gpa, .{ .remove_clip = .{ .clip = a } });
+    _ = try p.apply(gpa, .{ .remove_clip = .{ .clip = b } });
+    try testing.expectEqual(@as(usize, 0), p.tracks.items[0].transients.items.len);
 }
 
 test "A54 gain envelope: points by source frame, shared by links, interpolation" {

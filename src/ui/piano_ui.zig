@@ -296,6 +296,7 @@ fn noteOf(p: *const core.Project, id: Id) ?*const M.Note {
 /// Open `clip` in the piano roll (bottom area switches to it).
 pub fn open(v: *View, p: *const core.Project, clip: Id) void {
     v.bottom = .piano;
+    v.cv.clip = null; // the Clip slot shows this MIDI clip, not an audio clip (clip_view_ui)
     if (v.pr.clip == null or v.pr.clip.? != clip) v.pr.sel.clearRetainingCapacity();
     v.pr.clip = clip;
     v.pr.sel_clip = clip;
@@ -1804,7 +1805,7 @@ pub fn noteAction(v: *View, p: *const core.Project, a: NoteAct) void {
 
 /// The piano roll has the keyboard: notes selected, or the pointer over it.
 fn focused(v: *const View) bool {
-    if (v.bottom != .piano or v.pr.clip == null) return false;
+    if (v.bottom != .piano or v.pr.clip == null or v.cv.clip != null) return false;
     if (v.pr.sel.count() > 0) return true;
     return v.layout().panel.contains(v.pointer[0], v.pointer[1]);
 }
@@ -1866,7 +1867,7 @@ fn wheelVelocity(v: *View, p: *const core.Project, id: Id, dy: f32, fine: bool) 
 
 /// Wheel over the piano roll (true = handled).
 pub fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
-    if (v.bottom != .piano or !L.panel.contains(x, y)) return false;
+    if (v.bottom != .piano or v.cv.clip != null or !L.panel.contains(x, y)) return false;
     const s = &v.pr;
     const P = parts(L);
     // D93: the wheel over a note sets its velocity (the selection's, if the note is selected);
@@ -1920,7 +1921,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     const add = addMidiRect(v.addRow(L, p.tracks.items.len));
     try View.put(w, first, filter, .{ .id = "arrangement.add_midi_track", .parent = "arrangement", .role = "button", .name = "Add MIDI track", .rect = add, .visible = View.vis(add, L.arr), .actions = "[\"click\"]" });
 
-    if (v.bottom != .piano) return;
+    if (v.bottom != .piano or v.cv.clip != null) return; // the Clip View shows an audio clip
     const s = &v.pr;
     const P = parts(L);
     const c = if (s.clip) |id| clipOf(p, id) else null;

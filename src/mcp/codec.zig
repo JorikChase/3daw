@@ -94,6 +94,9 @@ const name_overrides = .{
     .{ "move_gain_point", "gain_point_move" },
     .{ "remove_gain_point", "gain_point_remove" },
     .{ "clear_gain_points", "gain_points_clear" },
+    .{ "add_transient", "transient_add" },
+    .{ "move_transient", "transient_move" },
+    .{ "remove_transient", "transient_remove" },
     // ---- Native instruments (docs/instruments.md)
     .{ "add_zone", "zone_add" },
     .{ "edit_zone", "zone_edit" },

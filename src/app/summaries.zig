@@ -8,6 +8,7 @@
 const std = @import("std");
 const core = @import("core");
 const io_mod = @import("io");
+const dsp = @import("dsp");
 const ui = @import("ui");
 
 const summary = io_mod.summary;
@@ -16,6 +17,8 @@ const Entry = struct {
     ready: std.atomic.Value(bool) = .init(false),
     failed: bool = false,
     sum: summary.Summary = undefined,
+    /// Clip view: detected transients (source frames; `dsp.stretch.detectOnsets`), or empty.
+    onsets: []f64 = &.{},
     thread: ?std.Thread = null,
 };
 
@@ -41,6 +44,7 @@ pub const Summaries = struct {
             const e = pe.*;
             if (e.thread) |t| t.join();
             if (!e.failed) e.sum.deinit(s.gpa);
+            s.gpa.free(e.onsets);
             s.gpa.destroy(e);
         }
         s.map.clearRetainingCapacity();
@@ -75,6 +79,9 @@ pub const Summaries = struct {
     fn work(gpa: std.mem.Allocator, e: *Entry, buf: *const io_mod.Buffer, threads: u32) void {
         if (summary.build(gpa, buf.channels, buf.sample_rate, .{ .threads = threads })) |sum| {
             e.sum = sum;
+            const l = buf.channels[0];
+            const r = buf.channels[if (buf.channels.len > 1) 1 else 0];
+            e.onsets = dsp.stretch.detectOnsets(gpa, l, r, buf.sample_rate) catch &.{};
         } else |err| {
             std.log.err("summary build failed for media {d}: {t}", .{ buf.id, err });
             e.failed = true;
@@ -95,6 +102,17 @@ pub const Summaries = struct {
         const e = s.map.get(id) orelse return null;
         if (!e.ready.load(.acquire) or e.failed) return null;
         return &e.sum;
+    }
+
+    pub fn onsetProvider(s: *Summaries) ui.types.OnsetProvider {
+        return .{ .ctx = s, .get = onsetsOf };
+    }
+
+    fn onsetsOf(ctx: ?*anyopaque, id: core.MediaId) ?[]const f64 {
+        const s: *Summaries = @ptrCast(@alignCast(ctx.?));
+        const e = s.map.get(id) orelse return null;
+        if (!e.ready.load(.acquire) or e.failed) return null;
+        return e.onsets;
     }
 
     pub fn provider(s: *Summaries) ui.SummaryProvider {

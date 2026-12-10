@@ -331,7 +331,7 @@ test "D96 live resize: dragging the window 1440 → 800 → 1440 in steps leaves
 
 /// Panels and tools that are not a preset's default state, each opened in the default
 /// workspace (and the instruments on their own tracks), checked at every ladder size.
-const State = enum { piano, palette, collab, settings, session, mixer, drums, sampler, specimen };
+const State = enum { piano, palette, collab, settings, session, mixer, drums, sampler, specimen, clip_view };
 
 fn openState(f: *F, st: State, midi: core.Id, mclip: core.Id, inst: core.Id) !void {
     switch (st) {
@@ -345,11 +345,17 @@ fn openState(f: *F, st: State, midi: core.Id, mclip: core.Id, inst: core.Id) !vo
             _ = try av.apply(&f.v, main, .{ .set_editor = if (st == .session) .session else .mixer });
         },
         .drums, .sampler, .specimen => f.v.sel_track = inst,
+        .clip_view => { // a warped audio clip in the Clip View, gain envelope shown
+            const c = f.p.tracks.items[0].clips.items[0].id;
+            _ = try f.p.apply(f.gpa, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .complex } });
+            @import("clip_view_ui.zig").open(&f.v, &f.p, c);
+            f.v.cv.env = .gain;
+        },
     }
     _ = midi;
 }
 
-test "D96 panels and tools at every ladder size: piano roll, ⌘K, Collab, Settings, Session, Mixer, instruments" {
+test "D96 panels and tools at every ladder size: piano roll, ⌘K, Collab, Settings, Session, Mixer, instruments, Clip View" {
     const pd = presetsDir() orelse return error.SkipZigTest;
     var fails: usize = 0;
     for (std.enums.values(State)) |st| {

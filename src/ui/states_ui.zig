@@ -41,6 +41,13 @@ pub fn kind(t: Target) Kind {
         .mix_fader, .mix_crossfader => .value,
         .mix_xfade => .button,
         .warp_marker => .grab,
+        .cv => |h| switch (h.part) {
+            .marker, .trans_user, .trans_det, .gain_pt, .loop_body => .grab,
+            .start_m, .end_m, .loop_l, .loop_r => .resize_ew,
+            .transpose, .detune, .seg_bpm => .value,
+            .body, .ruler, .strip, .loopbar, .hiq, .edit => .none,
+            else => .button,
+        },
         .clip_gain => .resize_ns,
         .lane_fold, .view_switch, .track_io => .button,
         .clip_gain_bar => .value,

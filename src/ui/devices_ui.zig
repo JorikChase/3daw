@@ -884,6 +884,8 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
     for (p.tracks.items[loc.track].warp_markers.items) |m| nm += @intFromBool(m.clip == cid);
     k.box(.{ .id = "clip_bar", .role = "toolbar", .name = "Clip", .w = .grow, .h = .fixed, .hv = 22, .bg = t.surface_raised, .pad = .{ .l = 8, .r = 12 }, .gap = 6, .cross = .center });
     defer k.end();
+    // Live: the clip's own view (property boxes + sample editor); double-clicking the clip too
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.open", .tag = .{ .cv = .{ .part = .open, .id = cid } }, .role = "button", .name = "Show in the Clip View", .actions = "[\"click\"]", .w = .fixed, .wv = 34, .h = .fixed, .hv = 16 }, "Clip", false, t.accent);
     k.text(c.name.slice(), .{ .face = .xs_medium, .color = t.text_secondary });
     const clip_v = k.fmt("{{\"clip\":\"arrangement.clip.{d}\"}}", .{cid});
     wg.button(k, t, LK.Opts{ .id = "clip_bar.warp", .tag = .{ .clip_warp = cid }, .role = "toggle", .name = "Warp", .value = clip_v, .states = k.fmt(",\"checked\":{}", .{w.on}), .actions = "[\"click\"]", .w = .fixed, .wv = 40, .h = .fixed, .hv = 16 }, "WARP", w.on, t.accent);
