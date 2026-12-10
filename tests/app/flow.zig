@@ -2360,3 +2360,149 @@ test "app live workflow: reverse a clip (background render, swap in, one undo st
     try app.transport(.{ .metronome = .{ .on = false } });
     try testing.expect(!app.core.metro_on);
 }
+
+// ------------------------------------------------------------------ D119 crash recovery
+
+fn backupCurrent(app: *App) bool {
+    return app_mod.recovery_ctl.upToDate(app);
+}
+
+fn backupCleared(app: *App) bool {
+    return app.rec.worker == null and !app.rec.has_snapshot;
+}
+
+/// Copy the regular files of `src` into a new folder `dst` (a "crashed" session: new inodes, so
+/// no lock is held on them).
+fn copyFlat(io: Io, src: []const u8, dst: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    try cwd.createDirPath(io, dst);
+    var d = try cwd.openDir(io, src, .{ .iterate = true });
+    defer d.close(io);
+    var it = d.iterate();
+    var b1: [std.fs.max_path_bytes]u8 = undefined;
+    var b2: [std.fs.max_path_bytes]u8 = undefined;
+    while (try it.next(io)) |e| {
+        if (e.kind != .file) continue;
+        try cwd.copyFile(try std.fmt.bufPrint(&b1, "{s}/{s}", .{ src, e.name }), cwd, try std.fmt.bufPrint(&b2, "{s}/{s}", .{ dst, e.name }), io, .{});
+    }
+}
+
+fn exists(io: Io, p: []const u8) bool {
+    Io.Dir.cwd().access(io, p, .{}) catch return false;
+    return true;
+}
+
+test "app D119: unsaved work is backed up with its undo history, recovered after a crash, cleared by save and clean quit" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    const root = try std.fmt.allocPrint(arena, "{s}/recovery", .{base});
+    const own = try std.fmt.allocPrint(arena, "{s}/{d}", .{ root, std.c.getpid() });
+    const crashed = try std.fmt.allocPrint(arena, "{s}/99999999", .{root});
+    var mailbox: mcp.Mailbox = .{};
+
+    // 1. a session edits without saving: the backup follows
+    var want_json: []u8 = &.{};
+    defer gpa.free(want_json);
+    var undo_jsons: std.ArrayList([]u8) = .empty;
+    defer {
+        for (undo_jsons.items) |j| gpa.free(j);
+        undo_jsons.deinit(gpa);
+    }
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Song.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = root });
+        defer app.destroy();
+        try testing.expect(app.rec.offer == null);
+        try testing.expect(!app.status().project.?.unsaved);
+        try testing.expect(exists(io, own)); // this session's folder + lock
+        const m = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base})); // like a recorded take: media of an unsaved project
+        const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Lead") } })).created;
+        _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = m, .start = q, .length = 4 * q } });
+        _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = 97 } });
+        try testing.expect(app.status().project.?.unsaved);
+        try pump(app, &mailbox, backupCurrent);
+        try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/manifest.json", .{own})));
+        // more edits, including an undo (a redo step on disk): written incrementally
+        _ = try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Pad") } });
+        try testing.expect(try app.undo());
+        try pump(app, &mailbox, backupCurrent);
+        try testing.expectEqual(@as(usize, 3), app.history.undo_stack.items.len);
+        try testing.expectEqual(@as(usize, 1), app.history.redo_stack.items.len);
+        try testing.expect(app.status().project.?.backups >= 2);
+        want_json = try io_mod.project_file.toJson(gpa, &app.project);
+        for (app.history.undo_stack.items) |*p| try undo_jsons.append(gpa, try io_mod.project_file.toJson(gpa, p));
+        // the "crash": this backup as a session whose process is gone
+        try copyFlat(io, own, crashed);
+    }
+    // a clean quit removed its own backup, not the crashed one
+    try testing.expect(!exists(io, own));
+    try testing.expect(exists(io, crashed));
+
+    // 2. the next launch offers it; recovering brings back the project, media and history, unsaved
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Other.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = root });
+        defer app.destroy();
+        const st = app.status().project.?;
+        try testing.expectEqualStrings("Song", st.offer.?.name);
+        try testing.expectEqual(@as(u32, 3), st.offer.?.undo_steps);
+        try app_mod.recovery_ctl.answer(app, .recover);
+        try testing.expect(std.mem.endsWith(u8, app.folder, "Song.3daw"));
+        const got = try io_mod.project_file.toJson(gpa, &app.project);
+        defer gpa.free(got);
+        try testing.expectEqualStrings(want_json, got);
+        try testing.expectEqual(@as(usize, 3), app.history.undo_stack.items.len);
+        try testing.expectEqual(@as(usize, 1), app.history.redo_stack.items.len);
+        for (app.history.undo_stack.items, undo_jsons.items) |*p, w| {
+            const j = try io_mod.project_file.toJson(gpa, p);
+            defer gpa.free(j);
+            try testing.expectEqualStrings(w, j);
+        }
+        try testing.expect(app.media.get(1) != null); // the unsaved take's audio is loaded
+        const st2 = app.status().project.?;
+        try testing.expect(st2.unsaved and st2.recovered and st2.offer == null);
+        try testing.expect(!exists(io, crashed)); // taken over by this session's backup
+        try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/manifest.json", .{own})));
+        // undo / redo work across the crash
+        try testing.expect(try app.redo());
+        var pads: usize = 0;
+        for (app.project.tracks.items) |tr| pads += @intFromBool(std.mem.eql(u8, tr.name.slice(), "Pad"));
+        try testing.expectEqual(@as(usize, 1), pads);
+        try testing.expect(try app.undo());
+        try testing.expect(try app.undo());
+        try testing.expect(try app.undo());
+        try testing.expectEqual(@as(f64, 120), app.project.tempo_bpm);
+        try testing.expect(try app.redo());
+        try testing.expect(try app.redo());
+        try testing.expectEqual(@as(f64, 97), app.project.tempo_bpm);
+        // a clean save clears the backup (the lock stays)
+        try app.saveProject(app.folder);
+        try pump(app, &mailbox, backupCleared);
+        try testing.expect(!app.status().project.?.unsaved and !app.status().project.?.recovered);
+        try testing.expect(!exists(io, try std.fmt.allocPrint(arena, "{s}/manifest.json", .{own})));
+        try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/lock", .{own})));
+        // edit again, back up, and leave a copy as another crashed session
+        _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = 140 } });
+        try pump(app, &mailbox, backupCurrent);
+        try copyFlat(io, own, crashed);
+    }
+
+    // 3. discard deletes the backup and leaves the app as it started
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Third.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = root });
+        defer app.destroy();
+        try testing.expect(app.rec.offer != null);
+        try app_mod.recovery_ctl.answer(app, .discard);
+        try testing.expect(!exists(io, crashed));
+        try testing.expect(std.mem.endsWith(u8, app.folder, "Third.3daw"));
+        try testing.expect(!app.status().project.?.unsaved);
+        try testing.expectError(error.NotFound, app_mod.recovery_ctl.answer(app, .recover));
+    }
+    try testing.expect(!exists(io, own));
+}

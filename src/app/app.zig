@@ -52,6 +52,9 @@ pub const devtools_ctl = @import("devtools_ctl.zig");
 /// D112 continual updates (Settings ▸ Updates; src/app/update.zig is the logic).
 pub const update_ctl = @import("update_ctl.zig");
 pub const update = @import("update");
+/// D119 crash recovery: backup snapshots of unsaved work, the offer after a crash.
+pub const recovery = @import("recovery.zig");
+pub const recovery_ctl = @import("recovery_ctl.zig");
 
 test {
     _ = audiofile;
@@ -66,6 +69,7 @@ test {
     _ = settings_ctl;
     _ = devtools_ctl;
     _ = update_ctl;
+    _ = recovery;
 }
 
 const Io = std.Io;
@@ -102,6 +106,8 @@ pub const Options = struct {
     panels_dir: ?[]const u8 = null,
     /// Folder of settings.zon (Settings ▸ Audio / Record / MIDI); null = nothing read or written.
     settings_dir: ?[]const u8 = null,
+    /// D119 crash-recovery backups (`<prefs>/recovery`); null = off (tests).
+    recovery_dir: ?[]const u8 = null,
 };
 
 pub const Role = enum { none, host, guest };
@@ -218,6 +224,8 @@ pub const App = struct {
     core: appcore.Core = undefined,
     settings: settings_ctl.Settings = .{},
     upd: update_ctl.State = .{},
+    /// D119 crash recovery (recovery_ctl.zig).
+    rec: recovery_ctl.State = .{},
     /// Developer panels: in-process MCP calls, log tail, tickets (devtools_ctl.zig)
     dt: devtools_ctl.State = .{},
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
@@ -283,6 +291,7 @@ pub const App = struct {
             try e.setProjectDir(Io.Dir.cwd(), folder);
             try app.syncEngine();
         }
+        recovery_ctl.init(app, opt.recovery_dir);
         return app;
     }
 
@@ -291,6 +300,7 @@ pub const App = struct {
         update_ctl.deinit(app); // joins a check / install
         app.reverser.deinit(); // joins reverse renders reading the media store
         devtools_ctl.deinit(app); // joins a ticket upload
+        recovery_ctl.deinit(app, true); // clean quit: this session's backup goes
         // Finish (cancel) long jobs first: their workers may read the media store.
         if (app.long) |l| {
             l.cancel();
@@ -375,6 +385,7 @@ pub const App = struct {
         app.core.poll();
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
+        recovery_ctl.poll(app);
     }
 
     /// Free replaced MediaStores the audio thread can no longer reach.
@@ -550,6 +561,7 @@ pub const App = struct {
         session_ctl.status(app, &s, &out);
         out.audio = settings_ctl.mcpStatus(app, &s);
         out.app = update_ctl.mcpStatus(app);
+        out.project = recovery_ctl.mcpStatus(app);
         return out;
     }
 
@@ -651,6 +663,7 @@ pub const App = struct {
         };
         try io_mod.project_file.save(gpa, app.io, cwd, path, &app.project);
         if (!same) try app.setFolder(path);
+        recovery_ctl.markSaved(app, app.project.revision);
     }
 
     /// Replace the project, media and history with the folder at `path` (blocking; MCP opens
@@ -681,6 +694,8 @@ pub const App = struct {
         app.project = p;
         app.history.deinit(gpa);
         app.history = .{};
+        recovery_ctl.newHistory(app);
+        recovery_ctl.markSaved(app, app.project.revision); // opened (a recovery marks it unsaved)
         app.core.loop = .{};
         // MediaIds restart in the new project: drop summaries keyed by the old ids (joins
         // builds still reading the old store).
@@ -699,6 +714,11 @@ pub const App = struct {
             app.retiring.appendAssumeCapacity(.{ .store = old, .seq = std.math.maxInt(u64) });
         }
         app.freeRetired();
+    }
+
+    /// D119: a recovered project (recovery_ctl.restore) swapped in like an open.
+    pub fn installRecovered(app: *App, p: core.Project, store: *io_mod.MediaStore, path: []const u8) !void {
+        return app.install(p, store, path);
     }
 
     /// `project_new`: an empty project in `path` (a `name.3daw` folder that holds no project
@@ -841,6 +861,7 @@ pub const App = struct {
                 if (!l.same_folder) app.setFolder(l.path) catch |e| {
                     err = e;
                 };
+                if (err == null) recovery_ctl.markSaved(app, l.project.revision);
                 if (app.session) |sess| if (l.same_folder) sess.save() catch {}; // project.loro with history
             },
             .open, .aaf => if (blk: {
@@ -1388,6 +1409,7 @@ pub const App = struct {
             std.log.info("session: sharing as {s}; ticket {s}", .{ app.userId(), if (app.ticket) |t| log.redactTicket(t, &rb) else "(offline)" });
             app.history.deinit(app.gpa);
             app.history = .{};
+            recovery_ctl.newHistory(app);
             try app.refreshShared(true);
             app.say("Sharing: {d} peer(s) can join with the link", .{sess.peerCount()});
         }
@@ -1455,6 +1477,7 @@ pub const App = struct {
         app.closeSession();
         app.history.deinit(app.gpa);
         app.history = .{};
+        recovery_ctl.newHistory(app);
         try app.forcePublish();
         app.say("Left the shared session; working locally", .{});
     }
@@ -2138,6 +2161,7 @@ pub const App = struct {
                 inst.openEditor() catch |e| app.sayWarn("{s}: no editor ({t})", .{ inst.name, e });
             },
             .render_dialog => |rd| try app.renderDialog(rd),
+            .recovery => |x| recovery_ctl.answer(app, x) catch |e| app.sayErr("Recovery failed: {t}", .{e}),
             .file_action => |fa| {
                 app.pal.text.clearRetainingCapacity(); // no typed path: the dialog asks
                 const act: palette.Action = switch (fa) {

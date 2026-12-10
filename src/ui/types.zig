@@ -318,6 +318,39 @@ pub const JobView = struct { kind: []const u8 = "", progress: f32 = 0 };
 /// or cancel the running render. `go.tracks` points into View memory (valid until next frame).
 pub const RenderDialogReq = union(enum) { load, go: core.render_opts.Request, cancel };
 
+/// D119: the answer to "recover the unsaved work of the session that crashed?".
+pub const RecoveryAnswer = enum { recover, discard };
+
+/// D119: what the recovery dialog shows (set by the app at launch).
+pub const RecoveryOffer = struct {
+    name_buf: [96]u8 = undefined,
+    name_len: usize = 0,
+    when_buf: [32]u8 = undefined,
+    when_len: usize = 0,
+    /// Undo steps that come back with it.
+    steps: u32 = 0,
+    untitled: bool = false,
+
+    pub fn setName(o: *RecoveryOffer, s: []const u8) void {
+        o.name_len = copyCut(&o.name_buf, s);
+    }
+    pub fn setWhen(o: *RecoveryOffer, s: []const u8) void {
+        o.when_len = copyCut(&o.when_buf, s);
+    }
+    pub fn name(o: *const RecoveryOffer) []const u8 {
+        return o.name_buf[0..o.name_len];
+    }
+    pub fn when(o: *const RecoveryOffer) []const u8 {
+        return o.when_buf[0..o.when_len];
+    }
+    fn copyCut(dst: []u8, s: []const u8) usize {
+        var n = @min(dst.len, s.len);
+        while (n > 0 and n < s.len and (s[n] & 0xc0) == 0x80) n -= 1; // whole UTF-8 characters
+        @memcpy(dst[0..n], s[0..n]);
+        return n;
+    }
+};
+
 pub const Request = union(enum) {
     /// `coalesce` != 0 for continuous drags: one drag = one undo step (core.History).
     edit: struct { cmd: core.Command, coalesce: u64 = 0 },
@@ -351,6 +384,8 @@ pub const Request = union(enum) {
     file_action: enum { save, save_as, open },
     /// D111 ⌘R render dialog.
     render_dialog: RenderDialogReq,
+    /// D119 crash recovery dialog: recover or discard the crashed session's unsaved work.
+    recovery: RecoveryAnswer,
     /// Sampler Rack: a browser row (local sample) dropped on the rack: like a file drop.
     rack_item: struct { device: core.Id, note: ?u8 = null, start: u8 = 36, section: PaletteSection, key: u64 },
 

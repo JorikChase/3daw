@@ -13,6 +13,8 @@ pub const draw = @import("draw.zig");
 pub const view = @import("view.zig");
 /// D111 ⌘R render dialog.
 pub const render = @import("render_ui.zig");
+/// D119 crash recovery dialog.
+pub const recovery = @import("recovery_ui.zig");
 /// R14 §6 renderer primitives (shapes, plots, arcs, 7-segment, LED bars).
 pub const prim = @import("prim.zig");
 /// R22 Liquid Glass: glass shapes, toggle, slider bubble (Kind.glass; docs/research/R22-liquid-glass.md).
@@ -48,3 +50,7 @@ pub const SummaryInfo = types.SummaryInfo;
 pub const SummaryLevel = types.SummaryLevel;
 pub const ResponseFn = types.ResponseFn;
 pub const Options = types.Options;
+
+test {
+    _ = recovery; // D119 dialog unit test
+}

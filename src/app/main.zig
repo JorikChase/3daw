@@ -179,7 +179,9 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
     // prefs folder (workspaces, settings.zon): --prefs, else ~/Library/Application Support/3DAW
     const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
     const prefs: ?[]const u8 = if (opt.prefs) |pp| pp else if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Application Support/3DAW", .{h}) else null;
-    const app = try App.create(gpa, io, .{ .settings_dir = prefs, .project_folder = folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan }, .test_run = opt.prefs != null, .starter_tracks = audio and !opt.headless and opt.prefs == null, .args = opt.args, .collab_network = net, .user_id = env_user, .user_name = env_name });
+    // D119 crash-recovery backups: durable (never $TMPDIR, which macOS may empty)
+    const recovery: ?[]const u8 = if (prefs) |pp| try std.fmt.allocPrint(arena, "{s}/recovery", .{pp}) else null;
+    const app = try App.create(gpa, io, .{ .settings_dir = prefs, .project_folder = folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan }, .test_run = opt.prefs != null, .starter_tracks = audio and !opt.headless and opt.prefs == null, .args = opt.args, .recovery_dir = recovery, .collab_network = net, .user_id = env_user, .user_name = env_name });
     defer app.destroy();
 
     if (!opt.headless) {
