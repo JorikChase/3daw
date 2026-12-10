@@ -679,3 +679,79 @@ test "clip gain shows in the title bar and scales the waveform; fades shape it" 
         try testing.expectEqual(@as(f32, -5), f.p.tracks.items[0].clips.items[1].gain_db);
     }
 }
+
+// ------------------------------------------------------------------ clip loop + right-click
+
+const cm = @import("ctx_menu.zig");
+
+fn menuHas(v: *const View, label: []const u8) ?u8 {
+    for (v.ctx.items[0..v.ctx.n], 0..) |*it, k| if (std.mem.startsWith(u8, it.text(), label)) return @intCast(k);
+    return null;
+}
+
+test "clip loop: the menu's Loop switches it, a looped clip's right edge extends past its media and repeats with seams" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const c0 = f.p.tracks.items[0].clips.items[0].id; // 0..4 q, media 60 s
+    // right-click in the waveform body → the clip menu, Loop on
+    const n = f.v.findNode(.{ .clip = c0 }).?;
+    try f.v.inject(.{ .pointer_down = .{ .x = n.rect.x + n.rect.w / 2, .y = n.rect.y + n.rect.h - 6, .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = n.rect.x + n.rect.w / 2, .y = n.rect.y + n.rect.h - 6 } });
+    try f.frame();
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .clip and f.v.ctx.clip == c0);
+    cm.choose(&f.v, menuHas(&f.v, "Loop").?);
+    try f.flush();
+    try f.frame();
+    const lp = f.p.tracks.items[0].clips.items[0].loop;
+    try testing.expect(lp.on and lp.start == 0 and lp.end > 0);
+    // the length is now free: extend to 12 q (the media alone would allow it too; the loop repeats)
+    _ = try f.p.apply(gpa, .{ .trim_clip = .{ .clip = c0, .start = 0, .length = 8 * tpq, .offset = 0 } });
+    try f.frame();
+    try f.frame();
+    var seams: usize = 0;
+    for (f.v.nodes.items) |nd| seams += @intFromBool(nd.target == .loop_seam);
+    try testing.expectEqual(@as(usize, 1), seams); // 0..4 | 4..8
+    // the clip bar: LOOP toggles, Loop end +1 beat
+    f.v.sel_clip = c0;
+    f.v.bottom = .devices;
+    try f.frame();
+    try f.frame();
+    if (f.v.findNode(.{ .clip_loop_step = .{ .clip = c0, .what = 2, .delta = 1 } })) |b| {
+        const e0 = f.p.tracks.items[0].clips.items[0].loop.end;
+        try f.v.inject(.{ .pointer_down = .{ .x = b.rect.x + 4, .y = b.rect.y + 4 } });
+        try f.v.inject(.{ .pointer_up = .{ .x = b.rect.x + 4, .y = b.rect.y + 4 } });
+        try f.frame();
+        try testing.expectEqual(e0 + 24_000, f.p.tracks.items[0].clips.items[0].loop.end); // a beat at 120 bpm, 48 kHz
+    }
+}
+
+test "right-click: empty lane → Live's selection menu (insert marker moves there); inside a selection it stays; Control-click is a right-click" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const pt = f.xy(1, 20 * tpq);
+    try f.v.inject(.{ .pointer_down = .{ .x = pt[0], .y = pt[1], .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = pt[0], .y = pt[1] } });
+    try f.frame();
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .selection);
+    try testing.expect(menuHas(&f.v, "Paste") != null and menuHas(&f.v, "Insert silence") != null and menuHas(&f.v, "Duplicate time") != null);
+    try testing.expectEqual(@as(Tick, 20 * tpq), arrsel.range(&f.v).start); // the marker moved there
+    try f.key(.escape, .{});
+    // a selection 9..12 on T0, Control-click inside it: the menu opens, the selection stays
+    try f.dragSel(0, 9 * tpq, 0, 12 * tpq, .{});
+    const q = f.xy(0, 10 * tpq);
+    try f.v.inject(.{ .pointer_down = .{ .x = q[0], .y = q[1], .mods = .{ .ctrl = true } } });
+    try f.v.inject(.{ .pointer_up = .{ .x = q[0], .y = q[1] } });
+    try f.frame();
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .selection);
+    try testing.expectEqual(@as(Tick, 9 * tpq), arrsel.range(&f.v).start);
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).end);
+    // Duplicate time from the menu: later material moves right by 3 q
+    const before = f.endOf(0);
+    cm.choose(&f.v, menuHas(&f.v, "Duplicate time").?);
+    try f.flush();
+    try testing.expectEqual(before + 3 * tpq, f.endOf(0));
+}

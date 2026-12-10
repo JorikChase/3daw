@@ -893,6 +893,7 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
     wg.button(k, t, LK.Opts{ .id = "clip_bar.transpose_down", .tag = .{ .clip_transpose = .{ .clip = cid, .delta = -1 } }, .role = "button", .name = "Transpose down", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "-", false, t.accent);
     k.text(k.fmt("{d:>3} st{s}", .{ w.transpose, if (w.detune != 0) k.fmt(" {d:.0} ct", .{w.detune}) else "" }), .{ .face = .xs_medium, .color = if (w.on) t.text_primary else t.text_dim });
     wg.button(k, t, LK.Opts{ .id = "clip_bar.transpose_up", .tag = .{ .clip_transpose = .{ .clip = cid, .delta = 1 } }, .role = "button", .name = "Transpose up", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
+    loopControls(v, p, cid);
     // clip gain (Live: the Gain slider of the audio Clip View), ±1 dB; the waveform follows it
     k.leaf(.{ .w = .fixed, .wv = 6 });
     k.text("Gain", .{ .face = .micro, .color = t.text_dim });
@@ -901,6 +902,101 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
     wg.button(k, t, LK.Opts{ .id = "clip_bar.gain_up", .tag = .{ .clip_gain_step = .{ .clip = cid, .delta = 1 } }, .role = "button", .name = "Clip gain up", .value = k.fmt("{{\"gain_db\":{d:.2}}}", .{c.gain_db}), .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
     k.leaf(.{ .w = .grow });
     k.text(k.fmt("{d} warp markers", .{nm}), .{ .face = .micro, .color = t.text_dim });
+}
+
+// ------------------------------------------------------------------ clip loop (Live's Clip View)
+
+/// One beat in the clip's own units (audio: media frames at the project tempo; MIDI: ticks).
+fn beatUnits(p: *const core.Project, cid: core.Id) i64 {
+    const q: i64 = core.time.ticks_per_quarter;
+    if (p.findClip(cid)) |loc| {
+        const c = p.tracks.items[loc.track].clips.items[loc.clip];
+        const sr = if (p.findMedia(c.media)) |m| m.sample_rate else p.sample_rate;
+        return @max(1, @as(i64, @intFromFloat(@round(sr * 60 / p.tempo_bpm))));
+    }
+    return q;
+}
+
+const LoopView = struct { lp: core.project.ClipLoop, offset: i64, span: i64 };
+
+/// The clip's loop, its start marker and its timeline span, all in the clip's own units.
+fn loopView(p: *const core.Project, cid: core.Id) ?LoopView {
+    switch (core.project.findAnyClip(p, cid) orelse return null) {
+        .audio => |l| {
+            const c = p.tracks.items[l.track].clips.items[l.clip];
+            const sr = if (p.findMedia(c.media)) |m| m.sample_rate else p.sample_rate;
+            const span: i64 = @intFromFloat(@round(core.time.tickToSample(c.length, p.tempo_bpm, sr)));
+            return .{ .lp = c.loop, .offset = @intCast(c.offset), .span = @max(1, span) };
+        },
+        .midi => |l| {
+            const c = p.tracks.items[l.track].midi_clips.items[l.index];
+            return .{ .lp = c.loop, .offset = c.offset, .span = c.length };
+        },
+    }
+}
+
+fn beatLabel(k: anytype, units: i64, beat: i64) []const u8 {
+    const b = @as(f64, @floatFromInt(units)) / @as(f64, @floatFromInt(beat));
+    return k.fmt("{d:.2}", .{b + 1});
+}
+
+/// Live's Loop switch, Start (position) and Loop start / end, each ± one beat. Shared by the
+/// audio clip bar and the piano roll's toolbar.
+pub fn loopControls(v: *View, p: *const core.Project, cid: core.Id) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const lv = loopView(p, cid) orelse return;
+    const beat = beatUnits(p, cid);
+    k.leaf(.{ .w = .fixed, .wv = 6 });
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.loop", .tag = .{ .clip_loop = cid }, .role = "toggle", .name = "Loop", .states = k.fmt(",\"checked\":{}", .{lv.lp.on}), .value = k.fmt("{{\"on\":{},\"start\":{d},\"end\":{d},\"position\":{d}}}", .{ lv.lp.on, lv.lp.start, lv.lp.end, lv.offset }), .actions = "[\"click\"]", .w = .fixed, .wv = 40, .h = .fixed, .hv = 16 }, "LOOP", lv.lp.on, t.accent);
+    const names = [_][]const u8{ "Start", "Loop", "End" };
+    const vals = [_]i64{ lv.offset, lv.lp.start, lv.lp.end };
+    const ids = [_][2][]const u8{ .{ "clip_bar.position_down", "clip_bar.position_up" }, .{ "clip_bar.loop_start_down", "clip_bar.loop_start_up" }, .{ "clip_bar.loop_end_down", "clip_bar.loop_end_up" } };
+    for (names, vals, ids, 0..) |nm, val, id2, w| {
+        if (w > 0 and !lv.lp.on) break; // loop start / end only matter while looping
+        k.leaf(.{ .w = .fixed, .wv = 4 });
+        k.text(nm, .{ .face = .micro, .color = t.text_dim });
+        wg.button(k, t, LK.Opts{ .id = id2[0], .tag = .{ .clip_loop_step = .{ .clip = cid, .what = @intCast(w), .delta = -1 } }, .role = "button", .name = k.fmt("{s} earlier", .{nm}), .actions = "[\"click\"]", .w = .fixed, .wv = 14, .h = .fixed, .hv = 16 }, "-", false, t.accent);
+        k.text(beatLabel(k, val, beat), .{ .face = .xs_medium, .color = t.text_primary });
+        wg.button(k, t, LK.Opts{ .id = id2[1], .tag = .{ .clip_loop_step = .{ .clip = cid, .what = @intCast(w), .delta = 1 } }, .role = "button", .name = k.fmt("{s} later", .{nm}), .actions = "[\"click\"]", .w = .fixed, .wv = 14, .h = .fixed, .hv = 16 }, "+", false, t.accent);
+    }
+}
+
+/// The Loop switch: switching on with no region yet loops the clip as it stands (Live).
+pub fn toggleLoop(v: *View, p: *const core.Project, cid: core.Id) void {
+    const lv = loopView(p, cid) orelse return;
+    var lp = lv.lp;
+    if (lp.end <= lp.start) lp = .{ .start = lv.offset, .end = lv.offset + lv.span };
+    v.edit(.{ .set_clip_loop = .{ .clip = cid, .on = !lv.lp.on, .start = lp.start, .end = lp.end } }, 0);
+}
+
+fn loopStep(v: *View, p: *const core.Project, cid: core.Id, what: u8, delta: i8) void {
+    const lv = loopView(p, cid) orelse return;
+    const d = beatUnits(p, cid) * delta;
+    var lp = lv.lp;
+    if (lp.end <= lp.start) lp = .{ .on = lp.on, .start = lv.offset, .end = lv.offset + lv.span };
+    const key = v.dragKey(0x10F, cid);
+    v.drag_serial +%= 1;
+    switch (what) {
+        0 => { // the start marker (position): a trim that keeps the clip where it is
+            const off = @max(0, lv.offset + d);
+            switch (core.project.findAnyClip(p, cid).?) {
+                .audio => |l| {
+                    const c = p.tracks.items[l.track].clips.items[l.clip];
+                    const frames: i64 = if (p.findMedia(c.media)) |m| @intCast(m.frames) else off;
+                    v.edit(.{ .trim_clip = .{ .clip = cid, .start = c.start, .length = c.length, .offset = @intCast(@min(off, frames)) } }, key);
+                },
+                .midi => |l| {
+                    const c = p.tracks.items[l.track].midi_clips.items[l.index];
+                    v.edit(.{ .trim_midi_clip = .{ .clip = cid, .start = c.start, .length = c.length, .offset = off } }, key);
+                },
+            }
+        },
+        1 => lp.start = std.math.clamp(lp.start + d, 0, lp.end - 1),
+        else => lp.end = @max(lp.start + 1, lp.end + d),
+    }
+    // the loop stays where it is when the position moves (a trim would carry it along)
+    v.edit(.{ .set_clip_loop = .{ .clip = cid, .on = lp.on, .start = lp.start, .end = lp.end } }, key);
 }
 
 // ------------------------------------------------------------------ input
@@ -920,6 +1016,8 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             const next: core.project.WarpMode = @enumFromInt((@intFromEnum(w.mode) + 1) % n);
             v.edit(.{ .set_clip_warp = .{ .clip = id, .on = w.on, .mode = next } }, 0);
         },
+        .clip_loop => |id| toggleLoop(v, p, id),
+        .clip_loop_step => |ls| loopStep(v, p, ls.clip, ls.what, ls.delta),
         .clip_gain_step => |cg| if (p.findClip(cg.clip)) |loc| {
             const g0 = p.tracks.items[loc.track].clips.items[loc.clip].gain_db;
             const g = if (clicks >= 2) 0 else std.math.clamp(@round(g0) + @as(f32, @floatFromInt(cg.delta)), -70, 24);

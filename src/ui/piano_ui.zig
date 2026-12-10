@@ -472,14 +472,24 @@ pub fn emitArrangeClip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
                 const span: f32 = @floatFromInt(@as(u16, hi - lo) + 1);
                 const nh = @max(1, @min(4, body.h / span));
                 const bc = body.intersect(lc);
-                for (nk.nt.notes.items) |n| if (n.clip == nk.key) {
-                    const t0 = c.start + (n.tick - c.offset);
-                    if (t0 >= c.start + c.length or t0 + n.length <= c.start) continue;
-                    const x0 = v.tickToX(L, @max(t0, c.start));
-                    const x1 = v.tickToX(L, @min(t0 + n.length, c.start + c.length));
-                    const yf = if (span <= 1) 0.5 else @as(f32, @floatFromInt(hi - n.key)) / (span - 1);
-                    e.rect(.{ .x = x0, .y = body.y + yf * (body.h - nh), .w = @max(1, x1 - x0 - 0.5), .h = nh }, if (n.mute) tk.withAlpha(col, 90) else tk.mix(col, 0xffffffff, 0.25), 0, bc);
-                };
+                // Live's clip loop: each pass shows its own window of the notes
+                var pb: [256]M.LoopPass = undefined;
+                const passes = M.midiPasses(&pb, c);
+                for (passes) |ps| {
+                    if (v.tickToX(L, ps.start) > lc.x + lc.w or v.tickToX(L, ps.start + ps.length) < lc.x) continue;
+                    for (nk.nt.notes.items) |n| if (n.clip == nk.key) {
+                        const t0 = ps.start + (n.tick - ps.offset);
+                        if (t0 >= ps.start + ps.length or t0 + n.length <= ps.start) continue;
+                        const x0 = v.tickToX(L, @max(t0, ps.start));
+                        const x1 = v.tickToX(L, @min(t0 + n.length, ps.start + ps.length));
+                        const yf = if (span <= 1) 0.5 else @as(f32, @floatFromInt(hi - n.key)) / (span - 1);
+                        e.rect(.{ .x = x0, .y = body.y + yf * (body.h - nh), .w = @max(1, x1 - x0 - 0.5), .h = nh }, if (n.mute) tk.withAlpha(col, 90) else tk.mix(col, 0xffffffff, 0.25), 0, bc);
+                    };
+                }
+            }
+            {
+                var pb: [256]M.LoopPass = undefined;
+                vw.View.loopSeams(v, e, L, M.midiPasses(&pb, c), r, col);
             }
         }
         v.node(.{ .midi_clip = c.id }, r, lc);
@@ -541,6 +551,8 @@ fn toolbar(v: *View, L: Layout, c: ?ClipLoc) void {
         if (w >= 900) chip(v, "piano_roll.others", .pr_others, "Other tracks", "Other tracks", s.others, 74);
         k.leaf(.{ .w = .grow });
         if (c) |cl| {
+            if (w >= 1180) if (v.project) |pp| @import("devices_ui.zig").loopControls(v, pp, cl.clip.id); // Live's Clip View loop
+            k.leaf(.{ .w = .fixed, .wv = 8 });
             k.text(cl.tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
             k.leaf(.{ .w = .fixed, .wv = 6 });
             k.text(if (cl.clip.name.len > 0) cl.clip.name.slice() else "MIDI clip", .{ .face = .sm, .color = t.text_secondary });

@@ -290,6 +290,30 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
     }
 }
 
+/// (track `tid`, x) lies inside the time selection (its time range and its tracks).
+pub fn inSelection(v: *View, p: *const core.Project, tid: Id, x: f32) bool {
+    if (!v.arr.on) return false;
+    const r = range(v);
+    const t = v.xToTick(v.layout(), x);
+    if (r.end <= r.start or t < r.start or t > r.end) return false;
+    var ids: std.ArrayList(Id) = .empty;
+    defer ids.deinit(v.gpa);
+    tracks(v, p, &ids, v.gpa) catch return false;
+    return std.mem.indexOfScalar(Id, ids.items, tid) != null;
+}
+
+/// The insert marker on track `tid` at x (snapped), as a plain click sets it.
+pub fn markAt(v: *View, L: Layout, tid: Id, x: f32) void {
+    const t = @max(0, v.snap(v.xToTick(L, @max(x, L.lanes.x)), .{}));
+    setRange(v, .{ .start = t, .end = t });
+    v.arr.tr_anchor = tid;
+    v.arr.tr_end = tid;
+    v.arr.clips.clearRetainingCapacity();
+    v.sel_track = tid;
+    v.sel_clip = null;
+    v.pr.sel_clip = null;
+}
+
 pub fn drag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
     if (!v.arr.moved and @abs(x - v.arr.drag_x0) + @abs(y - v.arr.drag_y0) < 3) return;
     v.arr.moved = true;

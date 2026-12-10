@@ -66,7 +66,7 @@ pub fn pack(track: usize, scene: usize) u32 {
     return @as(u32, @intCast(track)) << 16 | @as(u32, @intCast(scene));
 }
 
-fn unpack(x: u32) struct { track: usize, scene: usize } {
+pub fn unpack(x: u32) struct { track: usize, scene: usize } {
     return .{ .track = x >> 16, .scene = x & 0xffff };
 }
 

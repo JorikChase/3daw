@@ -313,7 +313,66 @@ pub const Clip = struct {
     lane: Id = none,
     /// Session view (D75): how the clip launches from its slot.
     launch: session.Launch = .{},
+    /// Live's clip loop, in media frames (like `offset`). Off by default; on when warp is
+    /// switched on (Live: warped audio loops, unwarped does not).
+    loop: ClipLoop = .{},
 };
+
+/// Live's clip loop: the clip plays from its start marker (`offset`) and, once it reaches
+/// `end`, repeats [start, end) until the clip ends on the timeline. Audio: media frames; MIDI:
+/// content ticks. Off, or an empty region (e.g. after a concurrent edit): plays straight through.
+pub const ClipLoop = struct {
+    on: bool = false,
+    start: i64 = 0,
+    end: i64 = 0,
+    pub fn active(l: ClipLoop) bool {
+        return l.on and l.end > l.start and l.start >= 0;
+    }
+};
+
+/// One pass of a looped clip on the timeline: `offset` in the clip's own units.
+pub const LoopPass = struct { start: Tick, length: Tick, offset: i64 };
+
+/// The passes of a clip span: the first from `offset` to the loop end, then the loop region
+/// again and again. `tau_*` are the content ticks of the offset, loop start and loop end (MIDI:
+/// the values themselves; audio: through the warp map or the tempo). Not looping (or a start
+/// marker past the loop end): one pass. At most `out.len` passes.
+pub fn loopPasses(out: []LoopPass, start: Tick, length: Tick, offset: i64, lp: ClipLoop, tau_off: f64, tau_ls: f64, tau_le: f64) []LoopPass {
+    if (out.len == 0) return out[0..0];
+    out[0] = .{ .start = start, .length = length, .offset = offset };
+    if (!lp.active() or tau_off >= tau_le or tau_le - tau_ls < 1) return out[0..1];
+    const first: Tick = @intFromFloat(@round(tau_le - tau_off));
+    const each: Tick = @max(1, @as(Tick, @intFromFloat(@round(tau_le - tau_ls))));
+    if (first >= length) return out[0..1];
+    out[0].length = @max(1, first);
+    var n: usize = 1;
+    var t = start + out[0].length;
+    const end = start + length;
+    while (t < end and n < out.len) : (n += 1) {
+        out[n] = .{ .start = t, .length = @min(each, end - t), .offset = lp.start };
+        t += out[n].length;
+    }
+    return out[0..n];
+}
+
+/// A MIDI clip's passes (content ticks map 1:1).
+pub fn midiPasses(out: []LoopPass, c: *const MidiClip) []LoopPass {
+    return loopPasses(out, c.start, c.length, c.offset, c.loop, @floatFromInt(c.offset), @floatFromInt(c.loop.start), @floatFromInt(c.loop.end));
+}
+
+/// An audio clip's passes: frames → content ticks through its warp markers (≥ 2), else at the
+/// media's own speed at the project tempo.
+pub fn audioPasses(gpa: std.mem.Allocator, p: *const Project, c: *const Clip, out: []LoopPass) []LoopPass {
+    if (!c.loop.active()) return loopPasses(out, c.start, c.length, @intCast(c.offset), c.loop, 0, 0, 0);
+    const sr = if (p.findMedia(c.media)) |m| m.sample_rate else p.sample_rate;
+    const tpf = p.tempo_bpm / 60 * @as(f64, @floatFromInt(time.ticks_per_quarter)) / @max(1, sr);
+    var tau = [3]f64{ @as(f64, @floatFromInt(c.offset)) * tpf, @as(f64, @floatFromInt(c.loop.start)) * tpf, @as(f64, @floatFromInt(c.loop.end)) * tpf };
+    if (c.warp.on) if (contentMarkers(gpa, p, c)) |ms| {
+        defer gpa.free(ms);
+        if (ms.len >= 2) tau = .{ warpTickAt(ms, @floatFromInt(c.offset)), warpTickAt(ms, @floatFromInt(c.loop.start)), warpTickAt(ms, @floatFromInt(c.loop.end)) };
+    } else |_| {};
+    return loopPasses(out, c.start, c.length, @intCast(c.offset), c.loop, tau[0], tau[1], tau[2]);
+}
 
 // ---- M3 (D51, D52): parameters as first-class targets, automation, modulators.
 
@@ -588,6 +647,14 @@ pub const Command = union(enum) {
         pub const docs = .{ .clip = "Audio or MIDI clip id.", .color = "0xRRGGBB." };
     },
     remove_clip: struct { clip: Id },
+    /// Live's clip Loop switch and region (audio: media frames; MIDI: content ticks).
+    set_clip_loop: struct {
+        clip: Id,
+        on: bool,
+        start: i64,
+        end: i64,
+        pub const docs = .{ .clip = "Audio or MIDI clip id.", .on = "Loop switch.", .start = "Loop start (audio: media frames, MIDI: content ticks, as the clip's offset).", .end = "Loop end, after start." };
+    },
     set_clip_fades: struct { clip: Id, fade_in: Tick, fade_out: Tick, shape: FadeShape = .equal_power },
 
     add_device: struct { track: Id, kind: DeviceKind, index: ?u32 = null },
@@ -1138,6 +1205,13 @@ pub const Project = struct {
                 const c = &p.tracks.items[loc.track].clips.items[loc.clip];
                 const m = p.findMedia(c.media) orelse return error.NotFound;
                 if (a.length <= 0 or a.offset > m.frames) return error.BadValue;
+                // a loop that starts at the start marker moves with it (importers and splits
+                // set the offset after creating the clip); a right-edge drag keeps it: repeats
+                if (c.loop.start == @as(i64, @intCast(c.offset)) and a.offset != c.offset) {
+                    const d = @as(i64, @intCast(a.offset)) - c.loop.start;
+                    c.loop.start += d;
+                    c.loop.end += d;
+                }
                 c.start = a.start;
                 c.length = a.length;
                 c.offset = a.offset;
@@ -1147,6 +1221,14 @@ pub const Project = struct {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
                 p.tracks.items[loc.track].clips.items[loc.clip].gain_db = a.db;
                 pushShared(p, &p.tracks.items[loc.track].clips.items[loc.clip]);
+            },
+            .set_clip_loop => |a| {
+                if (a.start < 0 or a.end <= a.start) return error.BadValue;
+                const l: ClipLoop = .{ .on = a.on, .start = a.start, .end = a.end };
+                switch (findAnyClip(p, a.clip) orelse return error.NotFound) {
+                    .audio => |x| p.tracks.items[x.track].clips.items[x.clip].loop = l,
+                    .midi => |x| p.tracks.items[x.track].midi_clips.items[x.index].loop = l,
+                }
             },
             .set_clip_color => |a| {
                 if (a.color > 0xffffff) return error.BadValue;
@@ -1582,6 +1664,8 @@ pub const MidiClip = struct {
     lane: Id = none,
     /// Session view (D75): how the clip launches from its slot.
     launch: session.Launch = .{},
+    /// Live's clip loop (content ticks). New MIDI clips loop over their own length (Live).
+    loop: ClipLoop = .{},
 };
 
 pub const max_bend_st: f32 = 48;
@@ -1744,7 +1828,7 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
         .add_midi_clip => |a| {
             const t = p.findTrack(a.track) orelse return error.NotFound;
             if (a.length <= 0 or a.start < 0) return error.BadValue;
-            const c: MidiClip = .{ .id = p.next_id, .name = a.name, .color = a.color orelse t.color, .start = a.start, .length = a.length };
+            const c: MidiClip = .{ .id = p.next_id, .name = a.name, .color = a.color orelse t.color, .start = a.start, .length = a.length, .loop = .{ .on = true, .start = 0, .end = a.length } };
             try t.midi_clips.append(gpa, c);
             t.kind = .midi;
             p.next_id += 1;
@@ -1779,6 +1863,11 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
             const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
             if (a.length <= 0 or a.start < 0 or a.offset < 0) return error.BadValue;
             const c = &p.tracks.items[loc.track].midi_clips.items[loc.index];
+            if (c.loop.start == c.offset and a.offset != c.offset) { // see trim_clip
+                const whole = c.loop.end == c.offset + c.length;
+                c.loop.start = a.offset;
+                c.loop.end = if (whole) a.offset + a.length else c.loop.end + (a.offset - c.offset);
+            }
             c.start = a.start;
             c.length = a.length;
             c.offset = a.offset;
@@ -2826,6 +2915,14 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
                     t.warp_markers.appendAssumeCapacity(.{ .id = p.newId(), .clip = key, .frame = @intCast(m.frames), .tick = end_tick });
                 }
             }
+            // Live's default: warped audio loops (over the clip as it stands), unwarped does not
+            if (a.on and !c.warp.on and !c.loop.on) {
+                c.warp.on = true;
+                const ms = try contentMarkers(gpa, p, c);
+                defer gpa.free(ms);
+                const end: i64 = if (ms.len >= 2) @intFromFloat(@round(warpFrameAt(ms, warpTickAt(ms, @floatFromInt(c.offset)) + @as(f64, @floatFromInt(c.length))))) else @as(i64, @intCast(c.offset)) + 1;
+                if (end > @as(i64, @intCast(c.offset))) c.loop = .{ .on = true, .start = @intCast(c.offset), .end = end };
+            } else if (!a.on and c.warp.on) c.loop.on = false;
             c.warp.on = a.on;
             c.warp.mode = a.mode;
             pushShared(p, c);
@@ -4999,4 +5096,36 @@ test "tune notes: add, edit, split, remove, clear; removing the device removes i
     _ = try p.apply(gpa, .{ .add_tune_note = .{ .device = d, .clip = c, .start = 0, .end = 100, .centre = 60 } });
     _ = try p.apply(gpa, .{ .remove_device = .{ .device = d } });
     try std.testing.expectEqual(@as(usize, 0), p.tracks.items[0].tune_notes.items.len);
+}
+
+test "clip loop: passes, Live defaults (MIDI on, audio on when warped), trims carry a loop at the start marker" {
+    const gpa = testing.allocator;
+    var p: Project = .{ .tempo_bpm = 120 };
+    defer p.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    var buf: [16]LoopPass = undefined;
+    // plain passes: from offset 1 q, loop [0, 2 q), over 5 q → 1 q, then 2 q, 2 q
+    const ps = loopPasses(&buf, 0, 5 * q, q, .{ .on = true, .start = 0, .end = 2 * q }, q, 0, 2 * q);
+    try testing.expectEqual(@as(usize, 3), ps.len);
+    try testing.expectEqual(@as(Tick, q), ps[0].length);
+    try testing.expectEqual(@as(i64, 0), ps[1].offset);
+    try testing.expectEqual(@as(Tick, 3 * q), ps[2].start);
+    try testing.expectEqual(@as(usize, 1), loopPasses(&buf, 0, 5 * q, 0, .{}, 0, 0, 0).len);
+    // audio: off unwarped, on (over the clip) once warped, off again unwarped
+    const media = try p.addMedia(gpa, "x.wav", 48_000, 2, 48_000 * 8);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = media, .start = 0, .length = 2 * q } })).created;
+    try testing.expect(!p.tracks.items[0].clips.items[0].loop.on);
+    _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .complex } });
+    const lp = p.tracks.items[0].clips.items[0].loop;
+    try testing.expect(lp.on and lp.start == 0);
+    try testing.expectApproxEqAbs(@as(f64, 48_000), @as(f64, @floatFromInt(lp.end)), 2); // 2 beats at 120 bpm = 1 s
+    _ = try p.apply(gpa, .{ .trim_clip = .{ .clip = c, .start = 0, .length = 8 * q, .offset = 0 } }); // drag the right edge
+    try testing.expectEqual(@as(usize, 4), audioPasses(gpa, &p, &p.tracks.items[0].clips.items[0], &buf).len);
+    // a trim that moves the start marker carries a loop that starts there (splits, importers)
+    _ = try p.apply(gpa, .{ .trim_clip = .{ .clip = c, .start = 0, .length = 2 * q, .offset = 1000 } });
+    try testing.expectEqual(@as(i64, 1000), p.tracks.items[0].clips.items[0].loop.start);
+    _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = false, .mode = .complex } });
+    try testing.expect(!p.tracks.items[0].clips.items[0].loop.on);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_clip_loop = .{ .clip = c, .on = true, .start = 10, .end = 10 } }));
 }
