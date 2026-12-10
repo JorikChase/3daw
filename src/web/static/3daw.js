@@ -375,7 +375,7 @@ async function boot() {
     tree: () => JSON.parse(str(ex.web_tree(), ex.web_tree_len())),
     ingest: (files, at) => ingest(files.map((f) => ({ file: f, rel: f.webkitRelativePath || f.name })), at),
     ingestRel: (pairs, at) => ingest(pairs, at),
-    save: () => doSave(), export: () => doExport(),
+    save: () => doSave(), export: () => doExport(), exportMp3: (kbps) => doExportMp3(kbps),
     lastDownload: null,
     audio: () => audio,
     snapshot,
@@ -842,5 +842,7 @@ function encodeWav(buf) {
 
 function doSave() { if (ready && ex.web_save()) takeDownload(); }
 function doExport() { if (ready && ex.web_export_wav()) takeDownload(); }
+// MP3 (our own encoder in the wasm): kbps 128–320, CBR.
+function doExportMp3(kbps) { if (ready && ex.web_export_mp3(kbps || 320)) takeDownload(); }
 
 boot().catch((e) => { console.error(e); errors.push(String(e.message || e)); setTimeout(() => report({ loaded: false }), 100); fatal('3DAW failed to start: ' + String(e.message || e).replace(/</g, '&lt;')); });

@@ -43,7 +43,7 @@ pub const State = struct {
 };
 
 /// Dialog controls (`Target.render_ctl.ctl`).
-pub const Ctl = enum(u8) { mode, start, len, include_fx, loop, mono, normalize, analysis, rate, pcm, file_type, depth, dither, mp3, export_, cancel };
+pub const Ctl = enum(u8) { mode, start, len, include_fx, loop, mono, normalize, analysis, rate, pcm, file_type, depth, dither, mp3, export_, cancel, mp3_kbps };
 
 fn songEnd(p: *const core.Project) Tick {
     var e: Tick = 0;
@@ -105,6 +105,7 @@ pub fn go(v: *View) void {
     const st = &v.render;
     if (st.rendering or st.len <= 0) return;
     if (st.s.mode == .selected and st.n_tracks == 0) return;
+    if (!st.s.encodes()) return;
     st.rendering = true;
     v.req(.{ .render_dialog = .{ .go = .{ .start = st.start, .end = st.start + st.len, .tracks = st.selTracks(), .settings = st.s } } });
 }
@@ -146,7 +147,8 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
         .file_type => s.file_type = @enumFromInt(c.val),
         .depth => s.depth = @enumFromInt(c.val),
         .dither => s.dither = @enumFromInt(c.val),
-        .mp3 => {}, // disabled: no encoder (RO.mp3_reason)
+        .mp3 => s.mp3 = !s.mp3,
+        .mp3_kbps => s.mp3_kbps = RO.mp3_bitrates[@min(c.val, RO.mp3_bitrates.len - 1)],
         .export_ => go(v),
         .cancel => if (st.rendering) v.req(.{ .render_dialog = .cancel }) else {
             v.dialog = .none;
@@ -253,7 +255,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .w = .fixed,
             .wv = 540,
             .h = .fixed,
-            .hv = 470,
+            .hv = 494,
             .clip = true,
             // a sheet hanging from the top bar (no separate window)
             .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 44 }, .z = 20, .capture = true },
@@ -320,11 +322,14 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
         k.leaf(.{ .w = .grow, .h = .fixed, .hv = 4 });
         {
             k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 6 });
-            label(k, t, "Encode MP3 (CBR 320)");
-            chip(v, "mp3", .mp3, 0, "Off", false, false, 44);
-            k.box(.{ .id = "dialog.render.mp3_reason", .role = "text", .name = "MP3 unavailable", .value = k.fmt("\"{s}\"", .{RO.mp3_reason}), .w = .grow, .h = .grow, .cross = .center });
-            k.text(RO.mp3_reason, .{ .face = .micro, .color = t.text_dim });
+            label(k, t, "Encode MP3");
+            chip(v, "mp3", .mp3, 0, if (s.mp3) "On" else "Off", s.mp3, true, 44);
             k.end();
+        }
+        {
+            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 4 });
+            label(k, t, "MP3 Bitrate (CBR kbps)");
+            for (RO.mp3_bitrates, 0..) |b, i| chip(v, k.fmt("mp3_kbps.{d}", .{b}), .mp3_kbps, @intCast(i), k.fmt("{d}", .{b}), s.mp3 and s.mp3Kbps() == b, s.mp3, 38);
             k.end();
         }
         k.leaf(.{ .h = .grow });
@@ -338,7 +343,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             k.end();
         } else k.leaf(.{ .w = .grow });
         wg.button(k, t, vw.LK.Opts{ .id = "dialog.render.cancel", .tag = .{ .render_ctl = .{ .ctl = @intFromEnum(Ctl.cancel), .val = 0 } }, .role = "button", .name = "Cancel", .actions = "[\"click\"]", .w = .fixed, .wv = 80, .h = .fixed, .hv = 26 }, "Cancel", false, t.accent);
-        const can = !st.rendering and !(s.mode == .selected and st.n_tracks == 0);
+        const can = !st.rendering and s.encodes() and !(s.mode == .selected and st.n_tracks == 0);
         wg.button(k, t, vw.LK.Opts{ .id = "dialog.render.export", .tag = .{ .render_ctl = .{ .ctl = @intFromEnum(Ctl.export_), .val = 0 } }, .role = "button", .name = "Export", .states = k.fmt(",\"disabled\":{}", .{!can}), .actions = "[\"click\"]", .w = .fixed, .wv = 96, .h = .fixed, .hv = 26 }, "Export...", can, t.accent);
         k.end();
     }
