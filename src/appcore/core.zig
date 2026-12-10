@@ -27,6 +27,7 @@ pub const autorec = @import("autorec.zig");
 pub const eq_ctl = @import("eq_ctl.zig");
 pub const tune_ctl = @import("tune_ctl.zig");
 pub const session = @import("session.zig");
+pub const capture = @import("capture.zig");
 
 const T = ui.types;
 const P = core.project;
@@ -35,6 +36,7 @@ const Io = std.Io;
 test {
     _ = autorec;
     _ = session;
+    _ = capture;
 }
 
 const LiveTake = struct {
@@ -154,6 +156,14 @@ pub const Core = struct {
     host: Host,
 
     loop: engine.render.Loop = .{},
+    /// Live's Punch-In / Punch-Out switches (the loop brace is the punch range; the engine
+    /// applies them sample-accurately to every recording).
+    punch_in: bool = false,
+    punch_out: bool = false,
+    /// Live's Tap Tempo and Capture MIDI (capture.zig): the taps so far, the recent live input.
+    tapper: capture.Tapper = .{},
+    tap_group: u64 = 0,
+    cap: capture.Buffer = .{},
     /// M3 automation recording (touch/latch).
     rec: autorec.Recorder = .{},
     /// EQ v2: analyzer frames, curves, solo (the UI's `EqProvider`).
@@ -195,6 +205,7 @@ pub const Core = struct {
         c.eqc.deinit();
         c.tunec.deinit();
         c.sess.deinit(gpa);
+        c.cap.deinit(gpa);
         c.ui_meters.deinit(gpa);
         for (c.live.items) |*l| l.deinit(gpa);
         c.live.deinit(gpa);
@@ -367,6 +378,90 @@ pub const Core = struct {
             .set_loop => |l| try c.setLoop(c.loop.on, l.start, l.end),
             .metronome => |on| c.setMetronome(on orelse !c.metro_on, null),
             .metronome_level => |db| c.setMetronome(c.metro_on, db),
+            .punch_in => |on| try c.setPunch(on orelse !c.punch_in, c.punch_out),
+            .punch_out => |on| try c.setPunch(c.punch_in, on orelse !c.punch_out),
+            .tap_tempo => _ = try c.tapTempo(c.now()),
+            .capture_midi => |track| _ = c.captureMidi(track) catch |err| switch (err) {
+                error.NothingPlayed => c.say(.warn, "Capture MIDI: nothing played on the MIDI input yet", .{}),
+                error.NoMidiTrack => c.say(.warn, "Capture MIDI: add or arm a MIDI track first", .{}),
+                else => return err,
+            },
+        }
+    }
+
+    /// Live's punch switches; the brace (`loop`) is the range. A switch turned on with no
+    /// brace gets the default 4-bar one, as the Loop switch does.
+    pub fn setPunch(c: *Core, in: bool, out: bool) !void {
+        if ((in or out) and c.loop.end <= c.loop.start) {
+            c.loop.start = 0;
+            c.loop.end = core.time.bars(4, c.project.beats_per_bar);
+            try c.eng.transport(.{ .set_loop = c.loop });
+        }
+        c.punch_in = in;
+        c.punch_out = out;
+        try c.eng.transport(.{ .set_punch = .{ .in = in, .out = out } });
+    }
+
+    /// A Tap Tempo tap at `now_ns` (monotonic): from the second tap the song tempo follows. Taps
+    /// in a row are one undo step. Returns the tempo set, if any.
+    pub fn tapTempo(c: *Core, now_ns: i96) !?f64 {
+        if (c.tapper.n == 0 or now_ns - c.tapper.times[c.tapper.n - 1] > capture.Tapper.reset_ns)
+            c.tap_group = 0x5441_5000_0000_0000 | (@as(u64, @truncate(@as(u96, @bitCast(now_ns)))) & 0xffff_ffff_ffff);
+        const bpm = c.tapper.tap(now_ns) orelse {
+            c.say(.info, "Tap Tempo: keep tapping", .{});
+            return null;
+        };
+        _ = try c.apply(.{ .set_tempo = .{ .bpm = bpm } }, c.tap_group);
+        c.say(.info, "Tap Tempo: {d:.2} BPM", .{bpm});
+        return bpm;
+    }
+
+    pub const Captured = struct { clip: core.Id, track: core.Id, notes: usize, tempo: ?f64, start: core.Tick, length: core.Tick };
+
+    /// Live's Capture MIDI: the phrase just played on the MIDI input becomes a looping MIDI
+    /// clip on `track` (else the first armed MIDI track, else the first MIDI track), one undo
+    /// step. Stopped transport: the tempo is guessed and set, the clip goes to the playhead's
+    /// bar. The captured input is used up.
+    pub fn captureMidi(c: *Core, track: ?core.Id) !Captured {
+        c.pollCapture();
+        const tid = track orelse blk: {
+            var first: ?core.Id = null;
+            for (c.project.tracks.items) |t| if (t.kind == .midi) {
+                if (t.arm) break :blk t.id;
+                if (first == null) first = t.id;
+            };
+            break :blk first orelse return error.NoMidiTrack;
+        };
+        const ti = c.project.trackIndex(tid) orelse return error.NotFound;
+        if (c.project.tracks.items[ti].kind != .midi) return error.NoMidiTrack;
+        const ns = try capture.notes(c.gpa, c.cap.msgs.items);
+        defer c.gpa.free(ns);
+        const ph = capture.lastPhrase(ns, c.sampleRate(), 8);
+        if (ph.len == 0) return error.NothingPlayed;
+        var clip = try capture.makeClip(c.gpa, ph, c.sampleRate(), c.project.tempo_bpm, c.project.beats_per_bar, c.eng.snapshot().playhead);
+        defer clip.deinit(c.gpa);
+        c.midi_takes +%= 1;
+        const group = 0x4341_5054_0000_0000 | @as(u64, c.midi_takes); // "CAPT" + counter
+        if (clip.tempo) |bpm| _ = try c.applyGrouped(.{ .set_tempo = .{ .bpm = bpm } }, group, false);
+        const id = (try c.applyGrouped(.{ .add_midi_clip = .{ .track = tid, .start = clip.start, .length = clip.length, .name = core.Name.from("Captured") } }, group, false)).created;
+        for (clip.notes) |n| _ = try c.applyGrouped(.{ .add_note = .{ .clip = id, .tick = n.tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group, false);
+        _ = try c.applyGrouped(.{ .set_clip_loop = .{ .clip = id, .on = true, .start = 0, .end = clip.length } }, group, false);
+        c.publish(false);
+        c.cap.clear();
+        if (clip.tempo) |bpm|
+            c.say(.info, "Captured {d} note(s) at {d:.2} BPM, {d} bar(s)", .{ clip.notes.len, bpm, @divExact(clip.length, core.time.bars(1, c.project.beats_per_bar)) })
+        else
+            c.say(.info, "Captured {d} note(s), {d} bar(s)", .{ clip.notes.len, @divExact(clip.length, core.time.bars(1, c.project.beats_per_bar)) });
+        return .{ .clip = id, .track = tid, .notes = clip.notes.len, .tempo = clip.tempo, .start = clip.start, .length = clip.length };
+    }
+
+    /// Capture MIDI: keep the live input the engine reported since the last frame.
+    fn pollCapture(c: *Core) void {
+        var buf: [256]engine.midi.CapMsg = undefined;
+        while (true) {
+            const n = c.eng.drainCapture(&buf);
+            c.cap.add(c.gpa, buf[0..n], c.sampleRate()) catch {};
+            if (n < buf.len) break;
         }
     }
 
@@ -537,6 +632,7 @@ pub const Core = struct {
     /// Every frame: automation latch, finished audio/MIDI takes, session capture and slot
     /// recordings. (The shell drains its own recorder thread / ring first.)
     pub fn poll(c: *Core) void {
+        c.pollCapture();
         c.pollLive();
         c.pollRecord();
         c.pollRecorded();
@@ -727,6 +823,8 @@ pub const Core = struct {
             .playing = s.playing,
             .recording = s.recording,
             .loop_on = c.loop.on,
+            .punch_in = c.punch_in,
+            .punch_out = c.punch_out,
             .metronome = c.metro_on,
             .metronome_db = c.metro_db,
             .loop_start = c.loop.start,

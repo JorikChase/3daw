@@ -41,6 +41,9 @@ pub const Status = struct {
     playing: bool = false,
     recording: bool = false,
     loop_on: bool = false,
+    /// Live's punch switches.
+    punch_in: bool = false,
+    punch_out: bool = false,
     /// Metronome (O): on, and its level in dB.
     metronome: bool = false,
     metronome_db: f32 = -6,
@@ -298,6 +301,13 @@ pub const Transport = union(enum) {
     /// Live's O: metronome on/off (null = toggle); level in dB (Settings ▸ Metronome).
     metronome: ?bool,
     metronome_level: f32,
+    /// Live's Punch-In / Punch-Out switches (null = toggle).
+    punch_in: ?bool,
+    punch_out: ?bool,
+    /// Live's Tap Tempo: one tap (the app stamps it).
+    tap_tempo,
+    /// Live's Capture MIDI onto this MIDI track (null: the armed / first MIDI track).
+    capture_midi: ?core.Id,
 };
 
 /// What `Window.frame` / `View.update` returns. The UI never edits the model: every edit is an

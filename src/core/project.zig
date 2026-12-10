@@ -463,6 +463,55 @@ pub const Route = struct {
 };
 
 // ---- M4 mixer: group tracks (buses), return tracks, sends
+/// Live's crossfader assign of a track (mixer A/B switches).
+pub const XfadeSide = enum { none, a, b };
+
+/// How Main's crossfader maps its position to the A and B gains (`xfadeGains`).
+///  * `dipless` (default): both sides at full in the centre; each side fades out over the
+///    far half (moving the fader off-centre only turns one side down).
+///  * `constant_power`: sin/cos law, −3 dB each in the centre (sum power constant).
+///  * `linear`: −6 dB each in the centre (sum amplitude constant).
+pub const XfadeCurve = enum { dipless, constant_power, linear };
+
+/// Gains of side A and side B for crossfader position `x` (−1 all A … +1 all B).
+pub fn xfadeGains(x: f32, curve: XfadeCurve) [2]f32 {
+    const u = (std.math.clamp(x, -1, 1) + 1) / 2; // 0 = all A, 1 = all B
+    return switch (curve) {
+        .dipless => .{ @min(1, 2 * (1 - u)), @min(1, 2 * u) },
+        .constant_power => .{ @cos(u * std.math.pi / 2), @sin(u * std.math.pi / 2) },
+        .linear => .{ 1 - u, u },
+    };
+}
+
+/// The crossfader gain applied to a track assigned to `side`.
+pub fn xfadeGain(p: *const Project, side: XfadeSide) f32 {
+    const g = xfadeGains(p.crossfader, p.xfade_curve);
+    return switch (side) {
+        .none => 1,
+        .a => g[0],
+        .b => g[1],
+    };
+}
+
+test "crossfader: curves, assign, bad values" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_xfade = .{ .track = t, .side = .a } });
+    try testing.expectEqual(XfadeSide.a, p.tracks.items[0].xfade);
+    // dipless: centre leaves both at full; all the way to B silences A
+    try testing.expectEqual(@as(f32, 1), xfadeGain(&p, .a));
+    _ = try p.apply(gpa, .{ .set_crossfader = .{ .value = 1 } });
+    try testing.expectEqual(@as(f32, 0), xfadeGain(&p, .a));
+    try testing.expectEqual(@as(f32, 1), xfadeGain(&p, .b));
+    try testing.expectEqual(@as(f32, 1), xfadeGain(&p, .none));
+    _ = try p.apply(gpa, .{ .set_crossfader = .{ .value = 0, .curve = .constant_power } });
+    try testing.expectApproxEqAbs(@as(f32, 0.70710678), xfadeGain(&p, .b), 1e-5);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_crossfader = .{ .value = 1.5 } }));
+    try testing.expectError(error.NotFound, p.apply(gpa, .{ .set_track_xfade = .{ .track = 999, .side = .b } }));
+}
+
 pub const TrackRole = enum {
     /// Clips, devices, output to its parent group (or the master).
     normal,
@@ -555,6 +604,9 @@ pub const Track = struct {
     freeze: render_cmd.Freeze = .{},
     /// Tune graph notes (D82 graph path): per-note edits of this track's Tune devices.
     tune_notes: std.ArrayList(TuneNote) = .empty,
+    /// Live's crossfader assign (A / none / B): an assigned track's output follows the
+    /// crossfader on Main (`Project.crossfader`).
+    xfade: XfadeSide = .none,
 
     pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
         t.clips.deinit(gpa);
@@ -631,6 +683,10 @@ pub const Command = union(enum) {
     set_track_pan: struct { track: Id, pan: f32 },
     set_track_mute: struct { track: Id, on: bool },
     set_track_solo: struct { track: Id, on: bool },
+    /// Live's crossfader assign: the track's output follows side A or B of Main's crossfader.
+    set_track_xfade: struct { track: Id, side: XfadeSide },
+    /// Main's crossfader: −1 (all A) … 0 … +1 (all B), and optionally its curve.
+    set_crossfader: struct { value: f32, curve: ?XfadeCurve = null },
     set_track_arm: struct { track: Id, on: bool },
     set_track_input: struct { track: Id, input: u8 },
     move_track: struct { track: Id, index: u32 },
@@ -846,6 +902,9 @@ pub const Project = struct {
     /// Session view (D75): scene rows, top to bottom, and the global launch quantisation.
     scenes: std.ArrayList(session.Scene) = .empty,
     launch_quant: session.Quant = .bar_1,
+    /// Live's crossfader on Main: −1 = all A, 0 = centre, +1 = all B; and its curve.
+    crossfader: f32 = 0,
+    xfade_curve: XfadeCurve = .dipless,
     next_id: Id = 1,
     /// Bumped on every successful apply; the engine and UI use it to see staleness.
     revision: u64 = 0,
@@ -1142,6 +1201,12 @@ pub const Project = struct {
             },
             .set_track_mute => |a| (p.findTrack(a.track) orelse return error.NotFound).mute = a.on,
             .set_track_solo => |a| (p.findTrack(a.track) orelse return error.NotFound).solo = a.on,
+            .set_track_xfade => |a| (p.findTrack(a.track) orelse return error.NotFound).xfade = a.side,
+            .set_crossfader => |a| {
+                if (!(a.value >= -1 and a.value <= 1)) return error.BadValue;
+                p.crossfader = a.value;
+                if (a.curve) |c| p.xfade_curve = c;
+            },
             .set_track_arm => |a| (p.findTrack(a.track) orelse return error.NotFound).arm = a.on,
             .set_track_input => |a| (p.findTrack(a.track) orelse return error.NotFound).input = a.input,
             .move_track => |a| {
@@ -2810,7 +2875,10 @@ test "MIDI depth: ExprCurve JSON keeps only used points" {
 
 /// Live-compatible warp modes (R10 `WarpMode` 0 beats, 1 tones, 2 texture, 3 re-pitch,
 /// 4 complex, 6 complex pro). The engine maps them onto dsp.stretch algorithms.
-pub const WarpMode = enum { beats, tones, texture, repitch, complex, complex_pro };
+/// `complex_pro_hq` (R26) is 3DAW's own sixth mode: the two-resolution phase vocoder
+/// (`dsp.stretch` `.hq`) for sustained harmonic, microtonal and pad material. Live has no such
+/// mode: `.als` import never picks it and export writes it as Complex Pro.
+pub const WarpMode = enum { beats, tones, texture, repitch, complex, complex_pro, complex_pro_hq };
 
 pub const Warp = struct {
     on: bool = false,

@@ -382,6 +382,19 @@ pub const RecMsg = struct {
 };
 pub const RecRing = Spsc(RecMsg, 4096);
 
+/// Live's Capture MIDI: every live input message (auditions excluded), recording or not, with
+/// the renderer's free-running frame clock and, while the transport plays, its song tick. The
+/// control thread keeps the recent ones and turns a phrase into a clip on request.
+pub const CapMsg = struct {
+    msg: Msg,
+    /// Frames the renderer had processed when the message plays (monotonic, never reset).
+    frame: i64,
+    /// Song tick of the message while playing (meaningless when `playing` is false).
+    tick: core.Tick,
+    playing: bool,
+};
+pub const CapRing = Spsc(CapMsg, 4096);
+
 pub const RecNote = struct { tick: core.Tick, length: core.Tick, key: u8, velocity: f32 };
 
 /// A finished MIDI take: a clip [start, end) on `track` with notes relative to `start`.

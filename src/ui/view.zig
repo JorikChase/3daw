@@ -28,6 +28,7 @@ pub const eq = @import("eq_ui.zig");
 const fxui = @import("fx_ui.zig");
 const reverb = @import("reverb_ui.zig");
 const tune_ui = @import("tune_ui.zig");
+const warp_ui = @import("warp_ui.zig");
 pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
@@ -95,6 +96,11 @@ pub const Target = union(enum) {
     stop,
     record,
     loop_toggle,
+    /// Live's Punch-In / Punch-Out switches (either side of Loop), Tap Tempo, Capture MIDI.
+    punch_in_toggle,
+    punch_out_toggle,
+    tap_tempo,
+    capture_midi,
     /// D77: Classic ⇄ Console look toggle in the top bar.
     theme_toggle,
     position,
@@ -205,6 +211,7 @@ pub const Target = union(enum) {
     clip_transpose: struct { clip: Id, delta: i8 },
     clip_gain_step: struct { clip: Id, delta: i8 }, // clip bar: gain ±1 dB (double-click: 0 dB)
     loop_seam: Tick, // a looped clip's pass boundary (display; MCP tree)
+    warp_marker: Id, // a warp marker's handle on a warped clip (warp_ui)
     clip_loop: Id, // clip bar: Loop switch (audio or MIDI clip)
     clip_loop_step: struct { clip: Id, what: u8, delta: i8 }, // clip bar: 0 position, 1 loop start, 2 loop end ± a beat
     overlay_backdrop,
@@ -335,6 +342,8 @@ pub const Target = union(enum) {
     mix_fader: Id, // track
     mix_insert: Id, // device
     mix_insert_add: Id, // track
+    mix_xfade: struct { track: Id, side: core.project.XfadeSide }, // Live's crossfader A/B assign
+    mix_crossfader: Id, // Main's crossfader (main track id)
     // D31 automation editing (autoedit_ui.zig)
     ae_backdrop,
     ae_pick: u16,
@@ -441,11 +450,19 @@ pub const Layout = struct {
     }
 };
 
-pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, loop: Rect, position: Rect, tempo: Rect, auto: Rect, meter: Rect, cpu: Rect, theme: Rect };
+pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, capture: Rect, punch_in: Rect, loop: Rect, punch_out: Rect, position: Rect, tap: Rect, tempo: Rect, auto: Rect, meter: Rect, cpu: Rect, theme: Rect };
+
+/// Right edge of the transport cluster (AUTO), from the control bar's left edge: 562 with the
+/// Live-gap keys (Capture, Punch-In/Out, Tap), 510 on a bar narrower than `transport_full_w`,
+/// where they give way so the workspace tabs keep their room (they stay on keys, ⌘K and MCP).
+pub fn transportEnd(top_w: f32) f32 {
+    return if (top_w >= transport_full_w) 562 else 510;
+}
+pub const transport_full_w: f32 = 1180;
 
 /// Status line: between the view-mode label and the Share/Join buttons.
 pub fn statusRect(L: Layout) Rect {
-    const x0 = L.top.x + 650;
+    const x0 = L.top.x + transportEnd(L.top.w) + 140;
     return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - L.tabs_w - x0 - 70 - theme_toggle_w - 6), .h = 22 };
 }
 
@@ -462,14 +479,41 @@ pub fn transportRects(L: Layout) TransportRects {
     const y = L.top.y + @round((L.top.h - 24) / 2);
     const x = L.top.x;
     const r = L.top.x + L.top.w;
+    if (L.top.w < transport_full_w) { // narrow: the layout before the Live-gap keys
+        var c = transportRectsFull(L);
+        const none = Rect{ .x = x + 182, .y = y, .w = 0, .h = 0 };
+        c.capture = none;
+        c.punch_in = none;
+        c.punch_out = none;
+        c.tap = none;
+        c.loop = .{ .x = x + 192, .y = y, .w = 44, .h = 24 };
+        c.position = .{ .x = x + 248, .y = y, .w = 104, .h = 24 };
+        c.tempo = .{ .x = x + 360, .y = y, .w = 96, .h = 24 };
+        c.auto = .{ .x = x + transportEnd(L.top.w) - 46, .y = y, .w = 46, .h = 24 };
+        return c;
+    }
+    _ = r;
+    return transportRectsFull(L);
+}
+
+fn transportRectsFull(L: Layout) TransportRects {
+    const y = L.top.y + @round((L.top.h - 24) / 2);
+    const x = L.top.x;
+    const r = L.top.x + L.top.w;
     return .{
         .play = .{ .x = x + 84, .y = y, .w = 30, .h = 24 },
         .stop = .{ .x = x + 118, .y = y, .w = 30, .h = 24 },
         .record = .{ .x = x + 152, .y = y, .w = 30, .h = 24 },
-        .loop = .{ .x = x + 192, .y = y, .w = 44, .h = 24 },
-        .position = .{ .x = x + 248, .y = y, .w = 104, .h = 24 },
-        .tempo = .{ .x = x + 360, .y = y, .w = 96, .h = 24 },
-        .auto = .{ .x = x + 464, .y = y, .w = 46, .h = 24 },
+        // Live's Capture MIDI sits right of Record; the punch switches flank Loop; Tap left of
+        // the tempo
+        .capture = .{ .x = x + 186, .y = y, .w = 22, .h = 24 },
+        .punch_in = .{ .x = x + 212, .y = y, .w = 14, .h = 24 },
+        .loop = .{ .x = x + 228, .y = y, .w = 40, .h = 24 },
+        .punch_out = .{ .x = x + 270, .y = y, .w = 14, .h = 24 },
+        .position = .{ .x = x + 292, .y = y, .w = 92, .h = 24 },
+        .tap = .{ .x = x + 390, .y = y, .w = 28, .h = 24 },
+        .tempo = .{ .x = x + 422, .y = y, .w = 88, .h = 24 },
+        .auto = .{ .x = x + transportEnd(L.top.w) - 46, .y = y, .w = 46, .h = 24 },
         // D96: below 920 pt the right cluster compacts (meter 80 pt, no CPU readout) so Collab
         // and Settings stop running into Auto / tempo (they overlapped at 800 pt)
         .meter = if (compactTop(L)) .{ .x = r - 96, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 80, .h = 14 } else .{ .x = r - 196, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 180, .h = 14 },
@@ -477,6 +521,24 @@ pub fn transportRects(L: Layout) TransportRects {
         // D77: Classic ⇄ Console look toggle (top bar)
         .theme = .{ .x = (if (L.tabs_x > 0) L.tabs_x else r - 434) - theme_toggle_w - 6, .y = y, .w = theme_toggle_w, .h = 24 },
     };
+}
+
+/// Punch-In / Punch-Out switch glyph: a bar with a short line leading into it (in) or out of it.
+pub fn punchIcon(e: *draw.Emitter, r: Rect, in: bool, col: tk.Rgba, clip: Rect) void {
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    const bx = if (in) cx + 1.5 else cx - 2.5;
+    e.rect(.{ .x = bx, .y = cy - 5, .w = 1.5, .h = 10 }, col, 0, clip);
+    e.rect(.{ .x = if (in) cx - 4 else cx - 1, .y = cy - 0.75, .w = 5, .h = 1.5 }, col, 0, clip);
+}
+
+/// Capture MIDI glyph: a ring of dots around a small dot (what was played, gathered).
+pub fn captureIcon(e: *draw.Emitter, r: Rect, col: tk.Rgba, clip: Rect) void {
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    const k = [_][2]f32{ .{ 0, -5 }, .{ 4.3, -2.5 }, .{ 4.3, 2.5 }, .{ 0, 5 }, .{ -4.3, 2.5 }, .{ -4.3, -2.5 } };
+    for (k) |d| e.rect(.{ .x = cx + d[0] - 1, .y = cy + d[1] - 1, .w = 2, .h = 2 }, col, 1, clip);
+    e.rect(.{ .x = cx - 1.5, .y = cy - 1.5, .w = 3, .h = 3 }, col, 1.5, clip);
 }
 
 /// Draws `s`, cut with "…" when wider than `max_w` (points), so a long label never runs under
@@ -638,6 +700,8 @@ const Drag = union(enum) {
     pan: struct { track: Id, x0: f32, y0: f32 = 0, p0: f32, w: f32 },
     clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
     tsel: struct {}, // arrsel_ui: time selection on the lanes
+    /// warp_ui: a warp marker moved in time (`base` = clip start − its left-edge content tick).
+    warp_marker: struct { marker: Id, x0: f32, tick0: Tick, frame: i64, lo: Tick, hi: Tick, base: Tick, last: Tick },
     trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: u64, sr: f64, last: Tick },
     trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, max_len: Tick, last: Tick },
     loop: struct { part: enum { body, l, r }, x0: f32, s0: Tick, e0: Tick },
@@ -712,6 +776,7 @@ const Drag = union(enum) {
     clip_gain_bar: struct { clip: Id, x0: f32, y0: f32, db0: f32, w: f32, moved: bool },
     gain_point: struct { point: Id },
     mix_fader: struct { track: Id, y0: f32, db0: f32, h: f32 },
+    crossfader: struct { x0: f32, v0: f32, w: f32 },
     ae_draw: struct { lane: Id, last_x: f32 },
     ae_box: struct { lane: Id, x0: f32, y0: f32, x1: f32, y1: f32 },
     ae_group: struct { x0: f32, y0: f32 },
@@ -750,6 +815,8 @@ pub const View = struct {
     // UI-only state (not in the project)
     sel_track: ?Id = null,
     sel_clip: ?Id = null,
+    /// warp_ui: the selected warp marker (Delete removes it).
+    warp_sel: ?Id = null,
     /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
     arr: arrsel.State = .{},
     /// Live-style track headers (Arrange + Session): dock, view switches, header selection.
@@ -1653,6 +1720,7 @@ pub const View = struct {
             else => {},
         }
         if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
+        if (!v.right_down and warp_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // warp markers
         // D111: double-click a track name to rename it (F2 too; ⌘R is the render dialog)
         if (!v.right_down and clicks >= 2) switch (target) {
             .track_header => |id| if (arrsel.renameTrack(v, p, id)) return,
@@ -1676,6 +1744,10 @@ pub const View = struct {
             .stop => v.req(.{ .transport = .stop }),
             .record => v.req(.{ .transport = .record }),
             .loop_toggle => v.req(.{ .transport = .toggle_loop }),
+            .punch_in_toggle => v.req(.{ .transport = .{ .punch_in = null } }),
+            .punch_out_toggle => v.req(.{ .transport = .{ .punch_out = null } }),
+            .tap_tempo => v.req(.{ .transport = .tap_tempo }),
+            .capture_midi => v.req(.{ .transport = .{ .capture_midi = v.captureTarget(p) } }),
             .theme_toggle => v.req(.toggle_theme),
             .tempo => v.drag = .{ .tempo = .{ .x0 = x, .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
             .ruler => zoom.rulerDown(v, L, p, x, y, clicks), // click locates on release, drag zooms
@@ -1919,6 +1991,7 @@ pub const View = struct {
                 }
                 v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = e } } });
             },
+            .warp_marker => warp_ui.pointerDrag(v, x, mods),
             .fade => |d| {
                 const f = std.math.clamp(d.f0 + v.dxToTicks(if (d.out) d.x0 - x else x - d.x0), 0, d.len - d.other);
                 const fi = if (d.out) d.other else f;
@@ -1962,6 +2035,7 @@ pub const View = struct {
             .clip_gain, .gain_point, .clip_list_drag => edit_ui.pointerDrag(v, L, p, x, y, mods),
             .clip_gain_bar => live_hdr.gainDrag(v, x, y, mods),
             .mix_fader => editors.mixDrag(v, y, mods),
+            .crossfader => editors.crossfaderDrag(v, x, mods),
             .ae_draw, .ae_box, .ae_group, .ae_stretch => autoedit.pointerDrag(v, L, p, x, y, mods),
             .browser_item, .overview_seek => editors.pointerDrag(v, x, y),
             .orb_morph => aero.pointerDrag(v, x),
@@ -2013,6 +2087,7 @@ pub const View = struct {
 
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
         if (magic.keyDown(v, key, mods)) return; // D108: R rotate, [ ] flip over a 3MAGIC area
+        if (warp_ui.keyDown(v, p, key, mods)) return; // a selected warp marker: Delete
         // ⌘S save (asks where while Untitled), ⇧⌘S save as, ⌘O open: the file dialogs
         if (mods.cmd and !mods.alt and !mods.ctrl) switch (key) {
             .s => return v.req(.{ .file_action = if (mods.shift) .save_as else .save }),
@@ -2277,6 +2352,14 @@ pub const View = struct {
         e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) on_c else off_c, clip);
     }
 
+    /// Capture MIDI's target: the selected track when it is a MIDI track (else the core picks
+    /// the armed / first MIDI track).
+    pub fn captureTarget(v: *const View, p: *const core.Project) ?Id {
+        const id = v.sel_track orelse return null;
+        const i = p.trackIndex(id) orelse return null;
+        return if (p.tracks.items[i].kind == .midi) id else null;
+    }
+
     fn emitTransport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
         const t = &v.tok;
         if (skin.framed(t)) return console.transport(v, e, L, p);
@@ -2298,6 +2381,19 @@ pub const View = struct {
         v.node(.record, R.record, full);
         v.button(e, R.loop, "LOOP", s.loop_on, t.accent, full);
         v.node(.loop_toggle, R.loop, full);
+        if (R.tap.w > 0) {
+            v.button(e, R.punch_in, "", s.punch_in, t.state_record, full);
+            punchIcon(e, R.punch_in, true, if (s.punch_in) tk.rgba(0, 0, 0, 255) else t.text_primary, full);
+            v.node(.punch_in_toggle, R.punch_in, full);
+            v.button(e, R.punch_out, "", s.punch_out, t.state_record, full);
+            punchIcon(e, R.punch_out, false, if (s.punch_out) tk.rgba(0, 0, 0, 255) else t.text_primary, full);
+            v.node(.punch_out_toggle, R.punch_out, full);
+            v.button(e, R.capture, "", false, t.accent, full);
+            captureIcon(e, R.capture, t.state_record, full);
+            v.node(.capture_midi, R.capture, full);
+            v.button(e, R.tap, "TAP", v.pressed == .tap_tempo, t.accent, full);
+            v.node(.tap_tempo, R.tap, full);
+        }
         v.button(e, R.auto, "AUTO", s.auto_record, t.state_record, full); // M3: automation record
         v.node(.auto_record, R.auto, full);
         if (L.theme_toggle) {
@@ -2618,7 +2714,7 @@ pub const View = struct {
             v.node(.{ .clip_l = c.id }, .{ .x = r.x - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
             v.node(.{ .clip_r = c.id }, .{ .x = r.x + r.w - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
         }
-        if (wm) |w| emitWarpMarkers(v, e, L, c, &w, r, body);
+        if (wm) |w| warp_ui.emit(v, e, L, c, w.m[0..w.n], w.tau0, r, body);
         shaper.emitFades(v, e, L, p, c, r, body);
         shaper.emitClipLanes(v, e, L, p, tr, c, body);
         takes.emitBadge(v, e, p, c.id, r, lc);
@@ -2706,7 +2802,7 @@ pub const View = struct {
         if (1 - fo > fi) Seg.put(v, e, body, prm, clip, col, kind, alpha, framed, fi, 1 - fo, g);
     }
 
-    // ---- M4 stretch: warp markers on clips (display only; editing markers comes later)
+    // ---- M4 stretch: warp markers on clips (drawn and edited in warp_ui.zig)
 
     const WarpView = struct {
         m: [max_drawn_markers]core.project.WarpMarker,
@@ -2736,18 +2832,6 @@ pub const View = struct {
         w.tau0 = core.project.warpTickAt(w.m[0..w.n], @floatFromInt(c.offset));
         w.frames_end = core.project.warpFrameAt(w.m[0..w.n], w.tau0 + @as(f64, @floatFromInt(c.length)));
         return w;
-    }
-
-    fn emitWarpMarkers(v: *View, e: *draw.Emitter, L: Layout, c: *const core.Clip, w: *const WarpView, r: Rect, body: Rect) void {
-        const t = &v.tok;
-        const lc = L.lanes;
-        for (w.m[0..w.n]) |m| {
-            const tl = @as(f64, @floatFromInt(c.start)) + @as(f64, @floatFromInt(m.tick)) - w.tau0;
-            const x = v.tickToX(L, @intFromFloat(@round(tl)));
-            if (x < r.x or x > r.x + r.w) continue;
-            e.rect(.{ .x = x - 0.5, .y = body.y, .w = 1, .h = body.h }, tk.withAlpha(t.text_primary, 140), 0, lc);
-            e.rect(.{ .x = x - 2.5, .y = body.y, .w = 5, .h = 3 }, t.text_primary, 1, lc);
-        }
     }
 
     /// EQ v2: keep `curve_db` (the selected EQ's summed curve) for tests and tools.
@@ -2904,6 +2988,10 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "transport.stop", .parent = "transport", .role = "button", .name = "Stop", .rect = R.stop, .visible = true, .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.record", .parent = "transport", .role = "toggle", .name = "Record", .rect = R.record, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.recording}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.auto_record", .parent = "transport", .role = "toggle", .name = "Automation record", .rect = R.auto, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.auto_record}), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.punch_in", .parent = "transport", .role = "toggle", .name = "Punch-In", .rect = R.punch_in, .visible = R.punch_in.w > 0, .extra = try F(&b1, ",\"checked\":{}", .{s.punch_in}), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.punch_out", .parent = "transport", .role = "toggle", .name = "Punch-Out", .rect = R.punch_out, .visible = R.punch_out.w > 0, .extra = try F(&b1, ",\"checked\":{}", .{s.punch_out}), .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.tap", .parent = "transport", .role = "button", .name = "Tap Tempo (T)", .rect = R.tap, .visible = R.tap.w > 0, .actions = "[\"click\"]" });
+        try put(w, &first, filter, .{ .id = "transport.capture_midi", .parent = "transport", .role = "button", .name = "Capture MIDI", .rect = R.capture, .visible = R.capture.w > 0, .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.loop", .parent = "transport", .role = "toggle", .name = "Loop", .rect = R.loop, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.loop_on}), .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = L.theme_toggle, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.isConsole(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
         const bbs = core.time.toBbs(s.playhead, p.beats_per_bar);

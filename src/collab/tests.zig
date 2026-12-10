@@ -231,6 +231,9 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_track_gain => .{ .set_track_gain = .{ .track = anyTrack(r, p), .db = r.float(f32) * 60 - 50 } },
         .set_track_pan => .{ .set_track_pan = .{ .track = anyTrack(r, p), .pan = r.float(f32) * 2.2 - 1.1 } },
         .set_track_mute => .{ .set_track_mute = .{ .track = anyTrack(r, p), .on = r.boolean() } },
+        // Live's crossfader (docs/live-gaps.md); some values out of range are rejected
+        .set_track_xfade => .{ .set_track_xfade = .{ .track = anyTrack(r, p), .side = r.enumValue(P.XfadeSide) } },
+        .set_crossfader => .{ .set_crossfader = .{ .value = r.float(f32) * 2.4 - 1.2, .curve = if (r.boolean()) r.enumValue(P.XfadeCurve) else null } },
         .set_track_solo => .{ .set_track_solo = .{ .track = anyTrack(r, p), .on = r.boolean() } },
         .set_track_arm => .{ .set_track_arm = .{ .track = anyTrack(r, p), .on = r.boolean() } },
         .set_track_input => .{ .set_track_input = .{ .track = anyTrack(r, p), .input = r.uintLessThan(u8, 8) } },

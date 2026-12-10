@@ -60,6 +60,8 @@ const name_overrides = .{
     .{ "add_warp_marker", "warp_marker_add" },
     .{ "move_warp_marker", "warp_marker_move" },
     .{ "remove_warp_marker", "warp_marker_remove" },
+    // Live's crossfader on Main (docs/live-gaps.md)
+    .{ "set_crossfader", "crossfader_set" },
     // M5 FX
     .{ "set_fx_param", "fx_set_param" },
     .{ "set_sidechain", "fx_set_sidechain" },

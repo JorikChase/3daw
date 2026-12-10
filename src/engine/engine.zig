@@ -50,6 +50,11 @@ pub const TransportCmd = union(enum) {
     /// reaches this tick (block-accurate; the take is placed where it really starts).
     record_at: core.Tick,
     set_loop: render.Loop,
+    /// Live's Punch-In / Punch-Out switches: the loop brace is the punch range. With punch-in,
+    /// recording starts only at the brace's start (a take never begins before it); with
+    /// punch-out it ends at the brace's end (playback goes on). Sample-accurate, and placed so
+    /// the compensated take lands exactly on the brace.
+    set_punch: struct { in: bool, out: bool },
     /// D75: launch / stop session clips, scenes, back to arrangement (sample-accurate, quantised).
     session: render.SessionCmd,
     /// D75: end recording (finish the takes) and keep playing (recording into a session slot).
@@ -194,8 +199,12 @@ const Rt = struct {
     audition: graph.midi.Ring = .{},
     // recording (audio thread only)
     recording: bool = false,
-    /// Count-in: sample where recording starts (-1 = none pending).
+    /// Count-in / record pressed: sample where recording may start (-1 = none pending; punch-in
+    /// can move the start later).
     rec_at: i64 = -1,
+    /// Live's punch switches (`TransportCmd.set_punch`).
+    punch_in: bool = false,
+    punch_out: bool = false,
     /// The compensation the current take started with (live peaks use the same).
     rec_take_comp: i64 = 0,
     take: u32 = 0,
@@ -205,6 +214,8 @@ const Rt = struct {
     live_dropped: core.rt.Atomic(u64) = .init(0),
     /// M4: MIDI takes (audio thread → `Engine.drainMidiTakes`) and the MIDI tracks recording.
     midi_rec: graph.midi.RecRing = .{},
+    /// Capture MIDI: live input as it is played (audio thread → `Engine.drainCapture`).
+    cap: graph.midi.CapRing = .{},
     midi_rec_tracks: [32]core.Id = undefined,
     /// D110: live note-ons on armed MIDI tracks (audio thread → `Engine.drainNoteTap`).
     note_tap: graph.midi.RecRing = .{},
@@ -324,6 +335,7 @@ pub const Engine = struct {
         renderer.graphChanged(g0);
         renderer.midi_rec = &e.rt.midi_rec;
         renderer.note_tap = &e.rt.note_tap;
+        renderer.cap_out = &e.rt.cap;
         renderer.sess_out = &e.rt.sess_events;
 
         e.recorder = try gpa.create(record.Recorder);
@@ -541,6 +553,13 @@ pub const Engine = struct {
     }
 
     /// D75: session clips started / stopped since the last call (capture to the arrangement).
+    /// Capture MIDI: live input messages since the last call, oldest first (control thread).
+    pub fn drainCapture(e: *Engine, out: []graph.midi.CapMsg) usize {
+        var n: usize = 0;
+        while (n < out.len) : (n += 1) out[n] = e.rt.cap.pop() orelse break;
+        return n;
+    }
+
     pub fn drainSession(e: *Engine, out: []SessEvent) usize {
         var n: usize = 0;
         while (n < out.len) : (n += 1) out[n] = e.rt.sess_events.pop() orelse break;
@@ -835,6 +854,14 @@ pub const Engine = struct {
         const v: u8 = @intFromFloat(std.math.clamp(@round(velocity * 127), 1, 127));
         return e.rt.audition.push(.{ .bytes = .{ if (on) 0x90 else 0x80, key & 0x7f, if (on) v else 0 }, .len = 3, .track = track });
     }
+
+    /// A message on the live MIDI input as if a keyboard sent it (armed MIDI tracks, recording,
+    /// Capture MIDI). Any thread; plays at the next block's start. False if the queue is full.
+    pub fn injectMidi(e: *Engine, bytes: [3]u8) bool {
+        const st = bytes[0] & 0xF0;
+        const len: u8 = if (st == 0xC0 or st == 0xD0) 2 else 3;
+        return e.rt.audition.push(.{ .bytes = bytes, .len = len, .track = 0 });
+    }
     // ---- end M5 MIDI
 };
 
@@ -1010,22 +1037,32 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         },
         .record => if (!rt.recording) {
             r.playing = true;
-            startRec(rt, g);
+            rt.rec_at = r.pos; // starts below (now, or at the punch-in point)
         },
         .record_at => |t| if (!rt.recording) {
             r.playing = true;
             rt.rec_at = g.tickToSample(t);
         },
         .set_loop => |l| r.loop = l,
+        .set_punch => |pp| {
+            rt.punch_in = pp.in;
+            rt.punch_out = pp.out;
+        },
         .session => |c| r.session(g, c),
         .rec_off => if (rt.recording) stopRec(rt),
     };
 
-    if (rt.rec_at >= 0 and !rt.recording and r.playing and r.pos + @as(i64, @intCast(out_l.len)) > rt.rec_at) {
+    const n = out_l.len;
+    if (recStart(rt, g, n)) |off| {
         rt.rec_at = -1;
-        startRec(rt, g);
+        startRec(rt, g, off);
+        pushRec(rt, inputs, off, n);
+    } else if (rt.recording) {
+        // punch-out inside this block: record up to it, then stop recording and keep playing
+        const stop: usize = if (punchRange(rt, g)) |pr| (if (rt.punch_out) @intCast(std.math.clamp(pr[1] + rt.rec_take_comp - r.pos, 0, @as(i64, @intCast(n)))) else n) else n;
+        pushRec(rt, inputs, 0, stop);
+        if (stop < n) stopRecAt(rt, stop);
     }
-    if (rt.recording) pushRec(rt, inputs, out_l.len);
     flushRecEnds(rt);
 
     r.process(g, out_l, out_r);
@@ -1092,18 +1129,45 @@ fn sessMeter(t: *const graph.Track, st: *const render.TrackState) SessMeter {
     return m;
 }
 
-fn startRec(rt: *Rt, g: *const Graph) void {
+/// The punch range (the loop brace) in timeline samples, or null if the brace is empty.
+fn punchRange(rt: *const Rt, g: *const Graph) ?[2]i64 {
+    const l = rt.renderer.loop;
+    if (l.end <= l.start) return null;
+    return .{ g.tickToSample(l.start), g.tickToSample(l.end) };
+}
+
+/// Where in this block of `n` samples a pending recording starts (null: not in this block).
+/// Punch-in moves the start to the brace start (+ the input compensation, so the take lands on
+/// the brace); punch-out refuses a start at or after the brace end (a later loop pass may
+/// still bring the playhead back before it).
+fn recStart(rt: *Rt, g: *const Graph, n: usize) ?usize {
+    const r = rt.renderer;
+    if (rt.rec_at < 0 or rt.recording or !r.playing) return null;
+    const comp = rt.rec_comp.load(.acquire);
+    var at = rt.rec_at;
+    const pr = punchRange(rt, g);
+    if (rt.punch_in) if (pr) |x| {
+        at = @max(at, x[0] + comp);
+    };
+    if (at >= r.pos + @as(i64, @intCast(n))) return null;
+    const off: usize = @intCast(@max(at - r.pos, 0));
+    if (rt.punch_out) if (pr) |x| if (r.pos + @as(i64, @intCast(off)) >= x[1] + comp) return null;
+    return off;
+}
+
+fn startRec(rt: *Rt, g: *const Graph, off: usize) void {
     const r = rt.renderer;
     rt.take +%= 1;
     rt.n_rec = 0;
     // Latency compensation: what arrives now was played against the song `comp` samples ago.
     const comp = rt.rec_comp.load(.acquire);
     rt.rec_take_comp = comp;
-    const at = r.pos - comp;
+    const pos = r.pos + @as(i64, @intCast(off));
+    const at = pos - comp;
     const skip: u32 = if (at < 0) @intCast(@min(-at, std.math.maxInt(u32))) else 0;
     for (g.tracks) |t| {
         if (!t.armed or rt.n_rec == record.max_rec_tracks) continue;
-        const ok = rt.rec_ring.push(.{ .kind = .begin, .take = rt.take, .track = t.id, .pos = r.pos, .start_tick = g.sampleToTick(@max(at, 0)), .skip = skip, .sample_rate = r.sample_rate });
+        const ok = rt.rec_ring.push(.{ .kind = .begin, .take = rt.take, .track = t.id, .pos = pos, .start_tick = g.sampleToTick(@max(at, 0)), .skip = skip, .sample_rate = r.sample_rate });
         if (!ok) continue;
         rt.rec[rt.n_rec] = .{ .track = t.id, .input = t.input };
         rt.n_rec += 1;
@@ -1111,7 +1175,7 @@ fn startRec(rt: *Rt, g: *const Graph) void {
     rt.n_midi_rec = 0;
     for (g.tracks) |t| {
         if (!t.midi_armed or rt.n_midi_rec == rt.midi_rec_tracks.len) continue;
-        if (!rt.midi_rec.push(.{ .kind = .begin, .track = t.id, .tick = g.sampleToTick(r.pos) })) continue;
+        if (!rt.midi_rec.push(.{ .kind = .begin, .track = t.id, .tick = g.sampleToTick(pos) })) continue;
         rt.midi_rec_tracks[rt.n_midi_rec] = t.id;
         rt.n_midi_rec += 1;
     }
@@ -1119,13 +1183,15 @@ fn startRec(rt: *Rt, g: *const Graph) void {
     r.record_lock = true;
 }
 
-fn pushRec(rt: *Rt, inputs: []const []const f32, n: usize) void {
+/// Queue input frames [from, to) of this block for the takes being recorded.
+fn pushRec(rt: *Rt, inputs: []const []const f32, from: usize, to: usize) void {
     const pos = rt.renderer.pos;
     const comp = rt.rec_take_comp;
+    const n = to;
     for (rt.rec[0..rt.n_rec]) |rec| {
         if (rec.ending) continue;
         const src = if (rec.input < inputs.len) inputs[rec.input] else rt.zeros[0..n];
-        var off: usize = 0;
+        var off: usize = from;
         while (off < n) {
             const k = @min(record.chunk_frames, n - off);
             var c: record.Chunk = .{ .kind = .data, .take = rt.take, .track = rec.track, .pos = pos + @as(i64, @intCast(off)), .n = @intCast(k) };
@@ -1145,10 +1211,15 @@ fn pushRec(rt: *Rt, inputs: []const []const f32, n: usize) void {
 }
 
 fn stopRec(rt: *Rt) void {
+    stopRecAt(rt, 0);
+}
+
+/// End recording `off` samples into the current block (punch-out).
+fn stopRecAt(rt: *Rt, off: usize) void {
     for (rt.rec[0..rt.n_rec]) |*rec| rec.ending = true;
     rt.recording = false;
     rt.renderer.record_lock = false;
-    for (rt.midi_rec_tracks[0..rt.n_midi_rec]) |id| _ = rt.midi_rec.push(.{ .kind = .end, .track = id, .tick = rt.graph.sampleToTick(rt.renderer.pos) });
+    for (rt.midi_rec_tracks[0..rt.n_midi_rec]) |id| _ = rt.midi_rec.push(.{ .kind = .end, .track = id, .tick = rt.graph.sampleToTick(rt.renderer.pos + @as(i64, @intCast(off))) });
     rt.n_midi_rec = 0;
     flushRecEnds(rt);
 }

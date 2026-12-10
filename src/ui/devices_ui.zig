@@ -869,7 +869,7 @@ fn fxBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, de
 
 // ------------------------------------------------------------------ M4 stretch: clip warp bar
 
-const mode_labels = [_][]const u8{ "Beats", "Tones", "Texture", "Re-Pitch", "Complex", "Complex Pro" };
+const mode_labels = [_][]const u8{ "Beats", "Tones", "Texture", "Re-Pitch", "Complex", "Complex Pro", "Complex Pro HQ" };
 
 /// Minimal clip inspector for the selected clip: warp on/off, mode, transpose (D-later: a full
 /// clip view with marker editing).

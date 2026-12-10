@@ -16,6 +16,11 @@ pub const Action = enum(u32) {
     stop,
     record,
     toggle_loop,
+    // Live workflow gaps (docs/live-gaps.md)
+    punch_in,
+    punch_out,
+    tap_tempo,
+    capture_midi,
     undo,
     redo,
     add_track,
@@ -105,6 +110,10 @@ pub const Action = enum(u32) {
             .stop => "Stop",
             .record => "Record",
             .toggle_loop => "Loop on/off",
+            .punch_in => "Punch-In on/off (the loop brace is the punch range)",
+            .punch_out => "Punch-Out on/off",
+            .tap_tempo => "Tap Tempo",
+            .capture_midi => "Capture MIDI (what you just played becomes a clip)",
             .undo => "Undo",
             .redo => "Redo",
             .add_track => "New track",
@@ -184,6 +193,7 @@ pub const Action = enum(u32) {
             .play, .stop => "Space",
             .record => "R",
             .toggle_loop => "L",
+            .tap_tempo => "T",
             .undo => "⌘Z",
             .redo => "⇧⌘Z",
             .add_track => "⌘T",
@@ -216,7 +226,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .punch_in, .punch_out, .tap_tempo, .capture_midi, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15, sampler_rack = 16 };
@@ -863,6 +873,18 @@ pub const Palette = struct {
                     app.core.loop.end = core.time.bars(4, app.project.beats_per_bar);
                 }
                 try app.transport(.{ .loop = .{ .on = !app.core.loop.on } });
+            },
+            .punch_in => try app.core.setPunch(!app.core.punch_in, app.core.punch_out),
+            .punch_out => try app.core.setPunch(app.core.punch_in, !app.core.punch_out),
+            .tap_tempo => _ = try app.core.tapTempo(app.core.now()),
+            .capture_midi => {
+                const tr: ?core.Id = if (track) |id| (if (app.project.trackIndex(id)) |i| (if (app.project.tracks.items[i].kind == .midi) id else null) else null) else null;
+                const x = app.core.captureMidi(tr) catch |e| return app.say("Capture MIDI: {s}", .{switch (e) {
+                    error.NothingPlayed => "nothing played on the MIDI input yet",
+                    error.NoMidiTrack => "add or arm a MIDI track first",
+                    else => @errorName(e),
+                }});
+                _ = x;
             },
             .undo => _ = try app.undo(),
             .redo => _ = try app.redo(),

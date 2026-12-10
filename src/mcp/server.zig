@@ -607,6 +607,41 @@ const hand_tools = [_]Hand{
             return .{ .transport = .{ .metronome = .{ .on = a.on, .level_db = a.level_db } } };
         }
     }.f),
+    // ---- Live workflow gaps (docs/live-gaps.md)
+    hand("transport_punch", "Punch-In / Punch-Out", "Live's punch switches. The loop brace is the punch range: with punch-in a recording starts only at the brace start, with punch-out it ends at the brace end (playback goes on). Sample-accurate and latency-compensated, so the take lands exactly on the brace. Omitted = unchanged. Returns both states.", struct {
+        in: ?bool = null,
+        out: ?bool = null,
+        pub const docs = .{ .in = "Punch-In on/off.", .out = "Punch-Out on/off." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .punch = .{ .in = a.in, .out = a.out } } };
+        }
+    }.f),
+    hand("transport_tap_tempo", "Tap Tempo", "One Tap Tempo tap (the T key / TAP button). From the second tap in a row the song tempo is 60 s over the average of the last (up to four) intervals; a pause over 2 s starts over. Taps in a row are one undo step. Returns {bpm} (null until the second tap).", struct {
+        at_ms: ?f64 = null,
+        pub const docs = .{ .at_ms = "The tap's time in ms on any monotonic clock (scripted taps); omitted = now." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .tap_tempo = a.at_ms } };
+        }
+    }.f),
+    hand("midi_capture", "Capture MIDI", "Live's Capture MIDI: the phrase just played on the MIDI input (recording or not, back to the first silence over 8 s) becomes a looping MIDI clip, one undo step. Played against the running transport, notes keep their song positions and the clip spans whole bars. Played stopped, the tempo is guessed and set, the first note lands on the clip start at the playhead's bar, and the loop is a power of two bars. Returns {clip, track, notes, tempo, start, length}.", struct {
+        track: ?core.Id = null,
+        pub const docs = .{ .track = "MIDI track; omitted = the first armed MIDI track, else the first MIDI track." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .capture_midi = a.track } };
+        }
+    }.f),
+    hand("midi_input_send", "Send live MIDI input", "Play MIDI messages into the live input, as a keyboard would (armed MIDI tracks hear them; Capture MIDI and recording see them). Headless (--no-audio) the engine runs between messages so each plays at its `at_ms`, then `tail_ms` more; with an audio device they are sent at once. Returns {sent, playhead}.", struct {
+        events: []const @import("host.zig").MidiEvent,
+        tail_ms: f64 = 0,
+        pub const docs = .{ .events = "Messages {at_ms, status, data1, data2}, e.g. {at_ms:0,status:144,data1:60,data2:100} note-on, status 128 note-off; at_ms from the first, ascending.", .tail_ms = "Run on this long after the last message (headless)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .midi_input = .{ .events = a.events, .tail_ms = a.tail_ms } } };
+        }
+    }.f),
     // ---- D75 Session view (launching is a transport action, not an undo step)
     hand("session_clip_launch", "Launch session clip", "Press a session clip's launch button (release: let go of it, for gate/repeat clips). Its launch mode and quantisation apply: it starts on the next grid line of song time, sample-accurate; a stopped transport starts at once.", struct {
         clip: core.Id,
