@@ -26,6 +26,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         .link_libc = true,
     });
     hmod.addImport("core", c.core);
+    addSrcmap(b, hmod);
     c.addTests(b, "ui", hmod);
 
     // The Dawn SDK in src/ui/deps is a macOS build; Linux / Windows need their own
@@ -87,6 +88,7 @@ fn fullModule(b: *std.Build, core: *std.Build.Module, platform: *std.Build.Modul
         .link_libc = true,
     });
     mod.addImport("core", core);
+    addSrcmap(b, mod);
     mod.addImport("platform", platform); // os_platform.zig (Linux / Windows window)
     mod.addOptions("ui_build", opts);
     mod.addIncludePath(b.path("src/ui/vendor"));
@@ -107,4 +109,25 @@ fn fullModule(b: *std.Build, core: *std.Build.Module, platform: *std.Build.Modul
         mod.linkSystemLibrary("objc", .{});
     }
     return mod;
+}
+
+/// The Inspector's source map (src/ui/devtools): `ui_srcmap`, generated from src/ui at build time
+/// by tools/ui_srcmap_gen.zig (id pattern -> file:line + excerpt). One generator run per build.
+pub fn addSrcmap(b: *std.Build, mod: *std.Build.Module) void {
+    const S = struct {
+        var out: ?std.Build.LazyPath = null;
+        var owner: ?*std.Build = null;
+    };
+    if (S.owner != b) {
+        const gen = b.addExecutable(.{ .name = "ui_srcmap_gen", .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/ui_srcmap_gen.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }) });
+        const run = b.addRunArtifact(gen);
+        run.addDirectoryArg(b.path("src/ui"));
+        S.out = run.addOutputFileArg("ui_srcmap.zig");
+        S.owner = b;
+    }
+    mod.addAnonymousImport("ui_srcmap", .{ .root_source_file = S.out.? });
 }

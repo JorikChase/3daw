@@ -138,6 +138,8 @@ pub const Host = struct {
         look: *const fn (ctx: *anyopaque, id: ?[]const u8) anyerror!void,
         /// Transport Record: the desktop starts the device recording, the web connects the input.
         record: *const fn (ctx: *anyopaque) anyerror!void,
+        /// Developer panels (src/ui/devtools): dt_call, dt_theme, dt_share, dt_open_source.
+        devtools: *const fn (ctx: *anyopaque, req: T.Request) anyerror!void,
     };
 };
 
@@ -260,6 +262,7 @@ pub const Core = struct {
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
             .save_panel, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .file_action => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
+            .dt_call, .dt_theme, .dt_share, .dt_open_source => try h.vt.devtools(h.ctx, r),
         }
     }
 

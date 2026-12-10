@@ -43,6 +43,8 @@ pub const Setting = union(enum) {
     ws_tab: u8,
     ws_preset: u8,
     look: u8,
+    /// Layouts › Tools: show a developer panel (0 Inspector, 1 Command line, 2 System log)
+    tool: u8,
     none,
 };
 
@@ -157,7 +159,7 @@ pub fn run(v: *View, x: Setting) void {
             v.dialog = .audio;
             return;
         },
-        .none, .ws_tab, .ws_preset, .look => return runLayout(v, x),
+        .none, .ws_tab, .ws_preset, .look, .tool => return runLayout(v, x),
         .in_dev => |k| .{ .in_device = dev(a, k) },
         .no_input => .input_off,
         .out_dev => |k| .{ .out_device = dev(a, k) },
@@ -212,6 +214,8 @@ pub fn buildLayouts(v: *View, s: *cm.State) void {
     const dn = cm.add(s, win, "Density", .sub, null);
     for (cm.densities, 0..) |d, k| _ = cm.add(s, dn, d.label, .{ .density = @intCast(k) }, null);
     _ = cm.add(s, win, "Save workspace as user preset", .save_ws, null);
+    const tools = cm.add(s, nil, "Tools", .sub, null);
+    for (tool_editors, 0..) |e, k| _ = item(s, tools, e.label(), .{ .tool = @intCast(k) }, toolShown(v, e));
     const menus = cm.add(s, nil, "Right-click menus", .sub, null);
     _ = cm.add(s, menus, "List", .{ .menu_style = .list }, s.pref == .list);
     _ = cm.add(s, menus, "Radial", .{ .menu_style = .radial }, s.pref == .radial);
@@ -224,8 +228,34 @@ fn runLayout(v: *View, x: Setting) void {
             _ = av.openPreset(v, v.ws.library.items[k].id) catch |e| av.say(v, "Preset: {s}", .{@errorName(e)});
         },
         .look => |k| v.req(.{ .set_look = .{ .id = themes[@min(k, themes.len - 1)].id } }),
+        .tool => |k| showTool(v, tool_editors[@min(k, tool_editors.len - 1)]),
         else => {},
     }
+}
+
+pub const tool_editors = [_]at.Editor{ .inspector, .cmdline, .syslog };
+
+fn toolShown(v: *const View, e: at.Editor) bool {
+    var sol: at.Solution = undefined;
+    av.solve(v, &sol);
+    return av.tree(v).findEditor(&sol, e) != null;
+}
+
+/// Show a developer panel: focus it when it is already on screen, else split it off the right
+/// of the main area (about a third of the width).
+pub fn showTool(v: *View, e: at.Editor) void {
+    var sol: at.Solution = undefined;
+    av.solve(v, &sol);
+    if (av.tree(v).findEditor(&sol, e)) |i| {
+        _ = av.apply(v, i, .focus) catch {};
+        return;
+    }
+    const base = layoutArea(v);
+    const n = av.apply(v, base, .{ .split = .{ .dir = .vertical, .frac = 0.64, .editor = e } }) catch |err| {
+        av.say(v, "{s}: {s}", .{ e.label(), @errorName(err) });
+        return;
+    };
+    _ = av.apply(v, n, .focus) catch {};
 }
 
 test "every look in the Layouts menu is a theme file" {

@@ -136,6 +136,16 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
             bodyBg(v, e, i, b);
             @import("magic_ui.zig").draw_(v, e, i, b);
         },
+        .inspector, .cmdline, .syslog => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            const dt = @import("devtools/panels.zig");
+            switch (ed) {
+                .inspector => dt.drawInspector(v, e, b),
+                .cmdline => dt.drawCmdline(v, e, b),
+                else => dt.drawSyslog(v, e, b),
+            }
+        },
         .orbs => {
             const b = header(v, e, i, r, "");
             bodyBg(v, e, i, b);

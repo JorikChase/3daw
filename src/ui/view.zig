@@ -44,6 +44,7 @@ pub const editors = @import("editors_ui.zig");
 /// D81 panel context menus (list / radial).
 pub const ctx_menu = @import("ctx_menu.zig");
 pub const help_ui = @import("help_ui.zig");
+pub const devtools = @import("devtools/panels.zig");
 /// R20 Edit + Mix (edit modes, clip gain line, clip list …) and R19 Patterns + Playlist.
 pub const edit_ui = @import("edit_ui.zig");
 pub const pattern_ui = @import("pattern_ui.zig");
@@ -227,6 +228,11 @@ pub const Target = union(enum) {
     dialog_stop,
     dialog_join,
     dialog_close,
+    // developer panels (devtools/panels.zig)
+    dt_field: u8,
+    dt_btn: u8,
+    dt_token: u16,
+    dt_hit: u8,
     peer: u64,
     // collab polish (collab_ui.zig)
     chat_button,
@@ -793,6 +799,8 @@ pub const View = struct {
     dock_dev: ?Id = null,
     dock_sent: ?struct { dev: Id, rect: Rect } = null,
     dialog: Dialog = .none,
+    /// Developer panels: Inspector, Command line, System log (devtools/panels.zig)
+    dt: devtools.State = .{},
     /// macOS native fullscreen (the window layer sets it): no window buttons to keep clear of.
     fullscreen: bool = false,
     join_text: [512]u8 = undefined,
@@ -1426,6 +1434,8 @@ pub const View = struct {
                 if (v.help.open) {
                     if (help_ui.keyDown(v, e.key, e.mods)) return;
                 } else if (help_ui.isChord(e.key, e.mods)) return help_ui.open(v);
+                // a focused devtools field (or the Inspector's pick mode) takes keys first
+                if ((devtools.hasFocus(v) or (v.dt.picking and e.key == .escape)) and devtools.key(v, e.key, e.mods)) return;
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
                 if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // ⌘R field
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameKey(v, e.key, e.mods); // pad rename
@@ -1453,6 +1463,7 @@ pub const View = struct {
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameText(v, e.text);
                 if (v.dialog == .collab and !v.presence.sharing) return presence.joinText(v, e.text);
                 if (v.dialog == .chat) return collab_ui.text(v, e.text);
+                if (devtools.hasFocus(v)) return devtools.text(v, e.text);
                 return;
             },
             else => {},
@@ -1476,6 +1487,11 @@ pub const View = struct {
                 v.pressed = v.hitTest(e.x, e.y);
                 v.focus_visible = false;
                 if (v.follow != null and v.dialog == .none and collab_ui.endsFollow(v.pressed)) v.follow = null;
+                if (e.button == .left and devtools.pickClick(v, v.pressed)) return; // Inspector: pin, nothing else
+                switch (v.pressed) {
+                    .dt_field, .dt_btn, .dt_token, .dt_hit => {},
+                    else => v.dt.focus = .none,
+                }
                 v.pointerDown(L, p, e.x, e.y, e.mods, e.clicks);
             },
             .pointer_move => |e| {
@@ -1725,6 +1741,7 @@ pub const View = struct {
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
+            .dt_field, .dt_btn, .dt_token, .dt_hit => devtools.pointerDown(v, target),
             .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
@@ -2155,6 +2172,14 @@ pub const View = struct {
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
+        { // Inspector: the element under the pointer while picking, outlined over everything
+            var inside = false;
+            for ([_][]const u8{ "devtools.inspector", "devtools.cmd", "devtools.log" }) |id| if (v.lk.byId(id, null)) |el| {
+                if (LK.rectOf(el).contains(v.pointer[0], v.pointer[1])) inside = true;
+            };
+            devtools.updatePick(v, p, inside);
+            devtools.emitOutline(v, &e, full);
+        }
         v.n_instances = e.n;
     }
 
