@@ -212,6 +212,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .pr_ruler => "piano_roll.ruler",
         .divider => |d| if (d == .bottom) "area.divider.bottom" else "area.divider.headers",
         .track_header => |id| F(buf, "arrangement.track.{d}.header", .{id}) catch "",
+        .strip_title => |id| F(buf, "mixer.track.{d}.title", .{id}) catch "",
         .mute => |id| F(buf, "arrangement.track.{d}.header.mute", .{id}) catch "",
         .solo => |id| F(buf, "arrangement.track.{d}.header.solo", .{id}) catch "",
         .arm => |id| F(buf, "arrangement.track.{d}.header.arm", .{id}) catch "",

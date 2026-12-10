@@ -224,7 +224,7 @@ pub fn selected(v: *const View, out: *std.ArrayList(Id), gpa: std.mem.Allocator)
     if (v.sel_track) |t| try out.append(gpa, t);
 }
 
-fn selectHeader(v: *View, p: *const core.Project, id: Id, mods: T.Mods) void {
+pub fn selectHeader(v: *View, p: *const core.Project, id: Id, mods: T.Mods) void {
     const s = &v.lh;
     if (mods.cmd and selValid(v)) { // add / remove
         if (std.mem.indexOfScalar(Id, s.sel[0..s.sel_n], id)) |k| {
@@ -409,6 +409,7 @@ pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
             v.button(e, H.mute, activatorLabel(p, tr, &ab), !tr.mute, t.accent, clip);
             v.node(.{ .mute = tr.id }, H.mute, clip);
             v.button(e, H.solo, "S", tr.solo, t.modulation, clip);
+            @import("trackorg_ui.zig").emitSoloHalf(v, e, p, tr, H.solo, clip); // D121
             v.node(.{ .solo = tr.id }, H.solo, clip);
             if (tr.role == .normal) {
                 v.button(e, H.arm, "", tr.arm, t.state_record, clip);

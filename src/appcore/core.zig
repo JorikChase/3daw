@@ -266,7 +266,7 @@ pub const Core = struct {
             .toggle_theme => try h.vt.look(h.ctx, null),
             .set_look => |x| try h.vt.look(h.ctx, x.id),
             .param_gesture => |x| c.paramTouch(x.addr, x.value, x.gesture),
-            .group_track => |x| try c.groupTrack(x.track),
+            .group_track => |x| try c.groupTracks(if (x.tracks.len > 0) x.tracks else &.{x.track}),
             .add_return => try c.addReturn(),
             .eq_solo => |x| _ = c.eqc.solo(x.device, x.band),
             .tune_analyse => |x| _ = try c.tuneAnalyse(x.device, x.clip),
@@ -553,15 +553,24 @@ pub const Core = struct {
 
     // ------------------------------------------------------------------ groups and returns
 
-    pub fn groupTrack(c: *Core, track: core.Id) !void {
-        const i = c.project.trackIndex(track) orelse return error.NotFound;
-        const t = c.project.tracks.items[i];
-        if (t.role == .ret) return error.BadValue;
+    /// D121 ⌘G: a new group track holding `tracks` (core.tracks.group), one undo step.
+    pub fn groupTracks(c: *Core, tracks: []const core.Id) !void {
         const mk: u64 = 0x4d34_0000_0000_0000 | (c.project.revision & 0xffff_ffff);
-        const g = (try c.applyGrouped(.{ .add_track = .{ .name = core.Name.from("Group"), .color = t.color, .index = @intCast(i) } }, mk, true)).created;
-        _ = try c.applyGrouped(.{ .set_track_role = .{ .track = g, .role = .group } }, mk, true);
-        if (t.parent != P.none) _ = try c.applyGrouped(.{ .set_track_parent = .{ .track = g, .parent = t.parent } }, mk, true);
-        _ = try c.applyGrouped(.{ .set_track_parent = .{ .track = track, .parent = g } }, mk, true);
+        const A = struct {
+            c: *Core,
+            mk: u64,
+            pub fn apply(s: @This(), cmd: core.Command) !P.Applied {
+                return s.c.applyGrouped(cmd, s.mk, true);
+            }
+            pub fn project(s: @This()) *const core.Project {
+                return s.c.project;
+            }
+        };
+        if ((try core.tracks.group(A{ .c = c, .mk = mk }, c.gpa, tracks)) == null) return error.BadValue;
+    }
+
+    pub fn groupTrack(c: *Core, track: core.Id) !void {
+        return c.groupTracks(&.{track});
     }
 
     pub fn addReturn(c: *Core) !void {

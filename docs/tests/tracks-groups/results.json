@@ -1,0 +1,335 @@
+{
+ "part": "tracks-groups",
+ "date": "2026-12-10",
+ "passed": 41,
+ "total": 41,
+ "checks": [
+  {
+   "step": "setup",
+   "id": "order.start",
+   "pass": true,
+   "detail": "Kick Snare Hat Bass Pad A Reverb Main"
+  },
+  {
+   "step": "reorder",
+   "id": "one.pad_to_top",
+   "pass": true,
+   "detail": "Pad Kick Snare Hat Bass A Reverb Main"
+  },
+  {
+   "step": "reorder",
+   "id": "one.undo_one_step",
+   "pass": true,
+   "detail": "Kick Snare Hat Bass Pad A Reverb Main"
+  },
+  {
+   "step": "reorder",
+   "id": "one.redo",
+   "pass": true,
+   "detail": "Pad Kick Snare Hat Bass A Reverb Main"
+  },
+  {
+   "step": "reorder",
+   "id": "several.close_up_below_bass",
+   "pass": true,
+   "detail": "Pad Snare Bass Kick Hat A Reverb Main"
+  },
+  {
+   "step": "reorder",
+   "id": "several.undo_one_step",
+   "pass": true,
+   "detail": "Pad Kick Snare Hat Bass A Reverb Main"
+  },
+  {
+   "step": "reorder",
+   "id": "track_onto_return_lands_last_track",
+   "pass": true,
+   "detail": "Pad Kick Hat Bass Snare A Reverb Main"
+  },
+  {
+   "step": "reorder",
+   "id": "return_stays_in_returns",
+   "pass": true,
+   "detail": "Pad Kick Hat Bass Snare A Reverb Main"
+  },
+  {
+   "step": "reorder",
+   "id": "main_stays_last",
+   "pass": true,
+   "detail": "Pad Kick Hat Bass Snare A Reverb Main"
+  },
+  {
+   "step": "group",
+   "id": "cmd_g.group_at_topmost",
+   "pass": true,
+   "detail": "Pad Group >Kick >Bass Hat Snare A Reverb Main"
+  },
+  {
+   "step": "group",
+   "id": "cmd_g.role_name_colour",
+   "pass": true,
+   "detail": "role group, colour 0xf2a33a (Kick's)"
+  },
+  {
+   "step": "group",
+   "id": "header.own_controls",
+   "pass": true,
+   "detail": "activator, S, volume, pan, fold; no arm"
+  },
+  {
+   "step": "group",
+   "id": "cmd_g.undo_one_step",
+   "pass": true,
+   "detail": "Pad Kick Hat Bass Snare A Reverb Main"
+  },
+  {
+   "step": "group",
+   "id": "cmd_g.redo",
+   "pass": true,
+   "detail": "Pad Group >Kick >Bass Hat Snare A Reverb Main"
+  },
+  {
+   "step": "group",
+   "id": "drag_onto_group_title",
+   "pass": true,
+   "detail": "Pad Group >Kick >Bass >Snare Hat A Reverb Main"
+  },
+  {
+   "step": "group",
+   "id": "drag_between_members",
+   "pass": true,
+   "detail": "Group >Kick >Pad >Bass >Snare Hat A Reverb Main"
+  },
+  {
+   "step": "group",
+   "id": "drag_out_of_group",
+   "pass": true,
+   "detail": "Group >Kick >Bass >Snare Hat Pad A Reverb Main"
+  },
+  {
+   "step": "group",
+   "id": "group_moves_with_members",
+   "pass": true,
+   "detail": "Hat Pad Group >Kick >Bass >Snare A Reverb Main"
+  },
+  {
+   "step": "nest",
+   "id": "group_of_group",
+   "pass": true,
+   "detail": "Hat Group >Pad >Group >>Kick >>Bass >>Snare A Reverb Main"
+  },
+  {
+   "step": "nest",
+   "id": "ungroup_outer_members_stay",
+   "pass": true,
+   "detail": "Hat Pad Group >Kick >Bass >Snare A Reverb Main"
+  },
+  {
+   "step": "fold",
+   "id": "members_hidden",
+   "pass": true,
+   "detail": "Kick's header hidden"
+  },
+  {
+   "step": "fold",
+   "id": "fold_toggle_checked",
+   "pass": true,
+   "detail": "Fold group: checked"
+  },
+  {
+   "step": "fold",
+   "id": "drop_after_folded_group",
+   "pass": true,
+   "detail": "Pad Group >Kick >Bass >Snare Hat A Reverb Main"
+  },
+  {
+   "step": "fold",
+   "id": "unfold_shows_members",
+   "pass": true,
+   "detail": "Kick's header visible"
+  },
+  {
+   "step": "solo",
+   "id": "member_solo_through_group",
+   "pass": true,
+   "detail": "render with Kick soloed inside the group: peak -17.8 dBFS"
+  },
+  {
+   "step": "summing",
+   "id": "group_equals_sum_of_members",
+   "pass": true,
+   "detail": "solo(Group) − (solo Kick + solo Bass + solo Snare): max diff -153.0 dBFS"
+  },
+  {
+   "step": "summing",
+   "id": "group_fader_acts_on_sum",
+   "pass": true,
+   "detail": "group at −6.02 dB vs ½ × sum: max diff -159.0 dBFS"
+  },
+  {
+   "step": "summing",
+   "id": "group_mute_silences_members",
+   "pass": true,
+   "detail": "with the group muted the mix = Pad + Hat only (peak -12.0 dBFS)"
+  },
+  {
+   "step": "mixer",
+   "id": "strip_titles",
+   "pass": true,
+   "detail": "mixer.track.<id>.title nodes"
+  },
+  {
+   "step": "mixer",
+   "id": "strip_reordered",
+   "pass": true,
+   "detail": "Hat Pad Group >Kick >Bass >Snare A Reverb Main"
+  },
+  {
+   "step": "mixer",
+   "id": "strip_into_group",
+   "pass": true,
+   "detail": "Hat Group >Kick >Bass >Snare >Pad A Reverb Main"
+  },
+  {
+   "step": "session",
+   "id": "column_titles",
+   "pass": true,
+   "detail": "session.track.<id>.title nodes"
+  },
+  {
+   "step": "session",
+   "id": "column_reordered",
+   "pass": true,
+   "detail": "Pad Group >Kick >Bass >Snare >Hat A Reverb Main"
+  },
+  {
+   "step": "default",
+   "id": "headers_left",
+   "pass": true,
+   "detail": "header x 0.0"
+  },
+  {
+   "step": "default",
+   "id": "drag_in_default_layout",
+   "pass": true,
+   "detail": "Pad Hat Group >Kick >Bass >Snare A Reverb Main"
+  },
+  {
+   "step": "autoscroll",
+   "id": "scrolls_while_held_at_edge",
+   "pass": true,
+   "detail": "Pad's header y 1214 → 247 while the drag rests near the bottom (one row of reordering would move it < 100 pt)"
+  },
+  {
+   "step": "autoscroll",
+   "id": "dropped_further_down",
+   "pass": true,
+   "detail": "Extra 24 (was index 0) now at index 29"
+  },
+  {
+   "step": "ab",
+   "id": "A.result",
+   "pass": true,
+   "detail": "Group >Kick Snare >Hat Bass >Pad Main"
+  },
+  {
+   "step": "ab",
+   "id": "B.result",
+   "pass": true,
+   "detail": "Group >Kick >Hat >Pad Snare Bass Main"
+  },
+  {
+   "step": "ab",
+   "id": "C.result",
+   "pass": true,
+   "detail": "Pad Kick Snare Hat Bass Main"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Group three non-adjacent tracks",
+   "A": {
+    "label": "pre-D121 controls: ⌘G on one track + Output chooser per extra member",
+    "steps": [
+     "click Kick",
+     "⌘G",
+     "open Hat's Output",
+     "choose Group",
+     "open Pad's Output",
+     "choose Group"
+    ],
+    "seconds": 1.002,
+    "correct": "no: Group >Kick Snare >Hat Bass >Pad Main"
+   },
+   "B": {
+    "label": "D121: click, ⌘-click, ⌘-click, ⌘G",
+    "steps": [
+     "click Kick",
+     "⌘-click Hat",
+     "⌘-click Pad",
+     "⌘G"
+    ],
+    "seconds": 0.378,
+    "correct": "yes: Group >Kick >Hat >Pad Snare Bass Main"
+   },
+   "verdict": "D121 takes 4 steps instead of 6 and leaves the members together under their group, as Live does; the old path routed them to the group but left them where they were.",
+   "metrics": {
+    "steps A → B": "6 → 4",
+    "time A → B": "1.00 s → 0.38 s"
+   }
+  },
+  {
+   "name": "Move the last track to the top",
+   "A": {
+    "label": "pre-D121: no UI (MCP track_move only)",
+    "steps": [
+     "not possible in the UI"
+    ],
+    "seconds": null,
+    "correct": "no"
+   },
+   "B": {
+    "label": "D121: drag Pad's header above Kick",
+    "steps": [
+     "drag Pad's header"
+    ],
+    "seconds": 0.367,
+    "correct": "yes: Pad Kick Snare Hat Bass Main"
+   },
+   "verdict": "Reordering had no UI before D121; now it is one drag.",
+   "metrics": {
+    "steps": "n/a → 1"
+   }
+  }
+ ],
+ "findings": [
+  "Live 12 manual sections followed: §6.1 item 11 (drag tracks above / below others), §18.2 Arranging Tracks (dragging a non-adjacent selection closes it up), §18.3 Group Tracks (Group / Ungroup, ⌘G / ⇧⌘G, drag into / out of groups, nesting, the Unfold button, the clips overview in the group lane, the half-coloured Solo of a group holding a soloed track, members routed to the group), §18.4 (returns and Main at the bottom), §42.19 Commands for Tracks (shortcuts).",
+  "Not stated in the manual, 3DAW's choice: the new group takes the topmost selected track's place and colour and is called \"Group\"; dropping on the middle of a group's title puts the tracks at the end of the group; ⇧⌘G on a member (not a group) takes it out of its group.",
+  "Session view: only audio / MIDI columns are shown (group columns with group slots, §18.3, are not drawn yet), so a Session drag reorders columns and keeps each track's group.",
+  "Pre-D121 ⌘G put only the selected track into a new group; adding more members meant choosing the group in each track's Output chooser, which left them wherever they were in the list (Live keeps members under their group). Reordering tracks had no UI at all (MCP `track_move` only)."
+ ],
+ "shots": [
+  "01-start.png",
+  "02-drag-pad-above-kick-drop-line.png",
+  "03-several-moved.png",
+  "04-grouped.png",
+  "05-drag-onto-group-outline.png",
+  "06-nested.png",
+  "07-folded-overview.png",
+  "08-member-solo-group-half.png",
+  "09-mixer-drag.png",
+  "10-session-reordered.png",
+  "11-default-layout.png",
+  "12-autoscroll.png"
+ ],
+ "data": {
+  "wall_seconds": 27.5,
+  "app_log_tail": "info: 3DAW 00a4a88-20261210 starting; macOS 26.6.2; pid 75646\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.528 (build 528); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-75646/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered solo-kick.wav\ninfo: job render_offline started\ninfo: Rendered solo-group.wav\ninfo: job render_offline started\ninfo: Rendered solo-kick.wav\ninfo: job render_offline started\ninfo: Rendered solo-bass.wav\ninfo: job render_offline started\ninfo: Rendered solo-snare.wav\ninfo: job render_offline started\ninfo: Rendered solo-group-minus6.wav\ninfo: job render_offline started\ninfo: Rendered group-muted.wav\ninfo: job render_offline started\ninfo: Rendered tmp.wav\ninfo: job render_offline started\ninfo: Rendered tmp.wav\ninfo: recovery: saved, backup cleared\ninfo: recovery: saved, backup cleared\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

@@ -438,8 +438,9 @@ pub const Request = union(enum) {
     /// or remove it (`rect == null`). Sent when the docked area appears, moves/resizes or closes.
     dock_editor: struct { device: core.Id, rect: ?Rect4 },
     // M4 mixer: multi-command edits (the new track's id is only known to the app), one undo step
-    /// Put `track` into a new group track created where it is (⌘G).
-    group_track: struct { track: core.Id },
+    /// Put `track` into a new group track created where it is (⌘G). D121: `tracks` (when not
+    /// empty) = the whole selection (core.tracks.group); it points into View memory (one frame).
+    group_track: struct { track: core.Id, tracks: []const core.Id = &.{} },
     /// A new return track at the bottom.
     add_return,
     // ---- EQ v2

@@ -30,6 +30,7 @@ const reverb = @import("reverb_ui.zig");
 const tune_ui = @import("tune_ui.zig");
 const warp_ui = @import("warp_ui.zig");
 const stretch_ui = @import("stretch_ui.zig");
+const trackorg = @import("trackorg_ui.zig");
 /// Live-style Clip View for audio clips: property boxes + sample editor (docs/clip-view.md).
 pub const clip_view = @import("clip_view_ui.zig");
 pub const piano = @import("piano_ui.zig");
@@ -120,6 +121,8 @@ pub const Target = union(enum) {
     add_track,
     lane: Id,
     track_header: Id,
+    /// D121: a mixer strip's / Session column's title (drag = reorder, trackorg_ui).
+    strip_title: Id,
     mute: Id,
     solo: Id,
     arm: Id,
@@ -798,6 +801,8 @@ const Drag = union(enum) {
     clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
     tsel: struct {}, // arrsel_ui: time selection on the lanes
     stretch: struct {}, // stretch_ui (D118): Shift-drag at clip edges; state in View.stretch
+    /// D121: track titles dragged to reorder / into a group; state in View.tm (trackorg_ui).
+    track_move,
     /// warp_ui: a warp marker moved in time (`base` = clip start − its left-edge content tick).
     warp_marker: struct { marker: Id, x0: f32, tick0: Tick, frame: i64, lo: Tick, hi: Tick, base: Tick, last: Tick },
     /// clip_view_ui: a value, marker, transient, gain point, loop / start / end drag or a pan.
@@ -927,6 +932,8 @@ pub const View = struct {
     warp_sel: ?Id = null,
     /// D118 Shift-drag clip stretch in progress (stretch_ui).
     stretch: stretch_ui.State = .{},
+    /// D121 track drag / group state (trackorg_ui).
+    tm: trackorg.State = .{},
     /// Modifier keys held at the last pointer / key event (the stretch cursor needs Shift).
     held: T.Mods = .{},
     /// The Clip View (clip_view_ui): shown clip, editor zoom / scroll, boxes, selection.
@@ -1421,7 +1428,7 @@ pub const View = struct {
         return v.rowAt(L, p.tracks.items.len, y - L.arr.y + v.scroll_y);
     }
 
-    fn clampScroll(v: *View, L: Layout, p: *const core.Project) void {
+    pub fn clampScroll(v: *View, L: Layout, p: *const core.Project) void {
         const content_h = v.rowTop(L, p.tracks.items.len) + Layout.add_row_h;
         v.scroll_y = std.math.clamp(v.scroll_y, 0, @max(0, content_h - (L.arr.h - live_hdr.reserve(v, L))));
         v.scroll_x = @max(0, v.scroll_x);
@@ -1592,6 +1599,7 @@ pub const View = struct {
         v.mod_vals.appendSlice(v.gpa, status.mod_values) catch {};
         v.status.mod_values = v.mod_vals.items;
         automation.computeRows(v, p);
+        trackorg.tick(v, L, p); // D121: auto-scroll while a track drag rests near an edge
         aero.syncLook(v); // D78: a workspace may bring its own look
         magic.tick(v); // D108: essence balls flow along the waterways
         v.gsw.frame +%= 1; // D109: glass switches (glass_switch.zig)
@@ -1873,6 +1881,7 @@ pub const View = struct {
             .track_header => |id| if (arrsel.renameTrack(v, p, id)) return,
             else => {},
         };
+        if (!v.right_down and trackorg.pointerDown(v, p, target, x, y, mods, clicks)) return; // D121
         switch (target) { // D117 Live layout controls
             .live => |h| {
                 if (!v.right_down) live_ui.pointerDown(v, L, p, h, x, y, mods, clicks);
@@ -2066,6 +2075,7 @@ pub const View = struct {
             .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
             .tsel => arrsel.up(v),
             .stretch => stretch_ui.pointerUp(v),
+            .track_move => trackorg.pointerUp(v, p),
             .clip_gain_bar => live_hdr.gainUp(v),
             .orb_morph => aero.pointerUp(v),
             .magic_route => magic.pointerUp(v, x, y),
@@ -2112,6 +2122,7 @@ pub const View = struct {
             },
             .tsel => arrsel.drag(v, L, p, x, y, mods),
             .stretch => stretch_ui.pointerDrag(v, p, x, mods),
+            .track_move => trackorg.pointerDrag(v, L, p, x, y),
             .clip_move => |*d| {
                 const start = @max(0, edit_ui.snapOn(v, d.track0, d.start0 + v.dxToTicks(x - d.x0), mods));
                 const track = if (v.trackAtY(L, p, y)) |i| p.tracks.items[i].id else d.last_track;
@@ -2306,7 +2317,7 @@ pub const View = struct {
             .l => if (mods.cmd and mods.shift) shaper.addLaneForSelection(v, p) else if (mods.cmd) v.req(.{ .transport = .toggle_loop }),
             .z => if (mods.cmd) v.req(if (mods.shift) .redo else .undo),
             .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
-            .g => mixer.groupKey(v, p, mods),
+            .g => _ = trackorg.groupKey(v, p, mods), // D121
             .tab => if (mods.shift and !mods.cmd) v.toggleBottom() else if (!mods.cmd) states.focusNext(v), // Shift+Tab: collapse / restore the bottom area; Tab: next control
             .delete, .backspace => {
                 if (automation.deleteSelected(v, p)) {} else if (tune_ui.deleteSelected(v, p)) {} else if (v.sel_shape != null and v.sel_point != null) {
@@ -2431,12 +2442,15 @@ pub const View = struct {
         e.rect(full, t.bg_app, 0, full);
         aero.emitBackdrop(v, &e, full); // D78: sky-to-sea backdrop + floaters (Alien Studio look only)
         aero.emitGlass(v, &e); // D78: glass panels under the areas
+        trackorg.beginFrame(v); // D121: mixer / Session titles register again
         av.emitAreas(v, &e, L, p); // browser, info, mixer, session … (D27)
+        trackorg.emit(v, &e, L, p, false); // D121 drop line over the mixer / Session
         if (L.arr.w > 0 and L.ruler.h > 0) {
             v.node(.arrangement, L.arr, L.arr);
             v.emitArrangement(&e, L, p);
             arrsel.emit(v, &e, L, p); // time selection, insert marker, multi-selection
             stretch_ui.emit(v, &e, L, p); // D118 Shift-drag stretch preview
+            trackorg.emit(v, &e, L, p, true); // D121 drop line / group outline
             arrsel.emitRename(v, &e, L, p);
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);
@@ -2783,9 +2797,10 @@ pub const View = struct {
         if (mixer.hidden(v, p, i)) return; // inside a folded group
         const tr = &p.tracks.items[i];
         const lane = Rect{ .x = L.lanes.x, .y = row.y, .w = L.lanes.w, .h = row.h };
-        const sel_t = if (live_hdr.on(v)) live_hdr.isSelected(v, tr.id) else v.sel_track != null and v.sel_track.? == tr.id;
+        const sel_t = live_hdr.isSelected(v, tr.id); // D121: multi-selection in every layout
         if (sel_t) e.rect(lane.intersect(L.lanes), tk.withAlpha(t.text_primary, t.sel_lane_alpha), 0, L.lanes);
         v.node(.{ .lane = tr.id }, lane, L.lanes);
+        if (tr.role == .group) trackorg.emitGroupLane(v, e, L, p, i, row); // D121 members' clips in summary
         e.rect(.{ .x = lane.x, .y = row.y + row.h - 1 / v.scale, .w = lane.w, .h = 1 / v.scale }, t.line_divider, 0, L.lanes);
         for (tr.clips.items) |*c| {
             if (c.lane != core.project.none) continue; // D69: take-lane clips draw in their lane
@@ -2837,6 +2852,7 @@ pub const View = struct {
         }
         if (!live or tr.role != .main) {
             v.button(e, H.solo, "S", tr.solo, t.modulation, clip);
+            trackorg.emitSoloHalf(v, e, v.project.?, tr, H.solo, clip); // D121
             v.node(.{ .solo = tr.id }, H.solo, clip);
         }
         if (!live or tr.role == .normal) {

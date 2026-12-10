@@ -7,6 +7,8 @@ pub const fx = project.fx;
 pub const genome = @import("genome.zig");
 /// Live-style arrangement edits composed of Commands (docs/live-workflow.md).
 pub const arrange = @import("arrange.zig");
+/// D121 track reordering and group tracks as in Live.
+pub const tracks = @import("tracks.zig");
 /// D111 render dialog options (⌘R).
 pub const render_opts = @import("render_opts.zig");
 
@@ -39,5 +41,6 @@ test {
     _ = project.auto_takes;
     _ = project.session;
     _ = arrange;
+    _ = tracks;
     _ = render_opts;
 }
