@@ -854,3 +854,31 @@ test "right-click: empty lane → Live's selection menu (insert marker moves the
     try f.flush();
     try testing.expectEqual(before + 3 * tpq, f.endOf(0));
 }
+
+test "Space plays from the selection's start, as in Live: a range (either direction), a clip, ⌘-clicked clips" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    // a time selection dragged right to left in the gap between T0's clips: from its left edge
+    f.status.playhead = 0;
+    try f.dragSel(0, 7 * tpq, 0, 5 * tpq, .{});
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 5 * tpq), f.status.playhead);
+    try testing.expectEqual(@as(?Tick, 5 * tpq), f.v.arr.start_marker);
+    // while playing, Space only stops (no jump)
+    f.status.playing = true;
+    f.status.playhead = 6 * tpq;
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 6 * tpq), f.status.playhead);
+    f.status.playing = false;
+    // a clip selected by its title bar: from the clip's start, not where it was clicked
+    try f.clickTitle(1, 12 * tpq, .{});
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 8 * tpq), f.status.playhead);
+    // ⌘-click a second clip: from the earliest selected clip
+    try f.clickTitle(2, 2 * tpq, cmd);
+    f.status.playhead = 3 * tpq;
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 0), f.status.playhead);
+}
