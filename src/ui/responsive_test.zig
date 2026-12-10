@@ -331,7 +331,7 @@ test "D96 live resize: dragging the window 1440 → 800 → 1440 in steps leaves
 
 /// Panels and tools that are not a preset's default state, each opened in the default
 /// workspace (and the instruments on their own tracks), checked at every ladder size.
-const State = enum { piano, palette, collab, settings, session, mixer, drums, sampler, specimen, clip_view };
+const State = enum { piano, palette, collab, settings, session, mixer, drums, sampler, specimen, clip_view, clip_view_midi };
 
 fn openState(f: *F, st: State, midi: core.Id, mclip: core.Id, inst: core.Id) !void {
     switch (st) {
@@ -351,8 +351,19 @@ fn openState(f: *F, st: State, midi: core.Id, mclip: core.Id, inst: core.Id) !vo
             @import("clip_view_ui.zig").open(&f.v, &f.p, c);
             f.v.cv.env = .gain;
         },
+        .clip_view_midi => { // a session MIDI clip: Clip / Notes (expanded) / Envelopes / Launch
+            const scene = (try f.p.apply(f.gpa, .{ .add_scene = .{} })).created;
+            const ct = (try f.p.apply(f.gpa, .{ .add_track = .{ .name = core.Name.from("Chords"), .kind = .midi } })).created;
+            const sc = (try f.p.apply(f.gpa, .{ .add_session_clip = .{ .track = ct, .scene = scene, .name = core.Name.from("Chords") } })).created;
+            _ = try f.p.apply(f.gpa, .{ .add_note = .{ .clip = sc, .tick = 0, .length = tpq, .key = 60 } });
+            @import("piano_ui.zig").open(&f.v, &f.p, sc);
+            f.v.cvm.expanded = true;
+            f.v.pr.lane = .param;
+            f.v.pr.param = .{ .owner = ct, .param = core.project.params.track_gain };
+        },
     }
     _ = midi;
+
 }
 
 test "D96 panels and tools at every ladder size: piano roll, ⌘K, Collab, Settings, Session, Mixer, instruments, Clip View" {

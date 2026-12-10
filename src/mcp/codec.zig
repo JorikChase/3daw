@@ -466,6 +466,8 @@ fn fieldDescription(comptime name: []const u8) ?[]const u8 {
         .{ "notes", "notes_add: the new notes; other notes_* tools: note ids." },
         .{ "points", "Per-note curve points: t = fraction of the note 0..1 (ascending), v = semitones -48..48 (pitch) or 0..1 (pressure, slide); at most 8, none clears." },
         .{ "release", "Note-off velocity 0..1; null keeps it." },
+        .{ "chance", "Live's per-note Chance: probability 0..1 that the note plays on a pass; null keeps it." },
+        .{ "vel_range", "Live's per-note Velocity Range -1..1: each pass plays a velocity between velocity and velocity + vel_range; null keeps it." },
         .{ "swing", "0..1: every second grid step lands later by swing x half a step." },
         .{ "rate", "Arpeggio step in ticks (705600 per quarter)." },
         .{ "gate", "Arpeggio note length as a fraction of the rate, 0 < gate <= 1." },

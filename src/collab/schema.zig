@@ -1328,6 +1328,8 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "note", "timbre", Limit{ .float = .{ 0, 1, 0 } } },
         .{ "note", "pan", Limit{ .float = .{ -1, 1, 0 } } },
         .{ "note", "release", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "note", "chance", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "note", "vel_range", Limit{ .float = .{ -1, 1, 0 } } },
     };
     inline for (table) |e| if (comptime std.mem.eql(u8, e[0], kind) and std.mem.eql(u8, e[1], k)) return e[2];
     inline for (shape_limits) |e| if (comptime std.mem.eql(u8, e[0], k)) return e[1];

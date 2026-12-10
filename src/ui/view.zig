@@ -32,6 +32,7 @@ const warp_ui = @import("warp_ui.zig");
 const stretch_ui = @import("stretch_ui.zig");
 /// Live-style Clip View for audio clips: property boxes + sample editor (docs/clip-view.md).
 pub const clip_view = @import("clip_view_ui.zig");
+pub const clip_view_midi = @import("clip_view_midi.zig");
 pub const piano = @import("piano_ui.zig");
 /// D94 genre pattern library (the list beside the step sequencer).
 pub const patlib = @import("patlib_ui.zig");
@@ -219,6 +220,7 @@ pub const Target = union(enum) {
     loop_seam: Tick, // a looped clip's pass boundary (display; MCP tree)
     warp_marker: Id, // a warp marker's handle on a warped clip (warp_ui)
     cv: clip_view.Hit, // the Clip View: boxes, sample editor parts (clip_view_ui)
+    cvm: clip_view_midi.Hit, // the MIDI Clip View: boxes, the note editor's loop bar (clip_view_midi)
     clip_loop: Id, // clip bar: Loop switch (audio or MIDI clip)
     clip_loop_step: struct { clip: Id, what: u8, delta: i8 }, // clip bar: 0 position, 1 loop start, 2 loop end ± a beat
     overlay_backdrop,
@@ -408,6 +410,11 @@ pub const Layout = struct {
     hdr_right: bool = false,
     locators: Rect = .{},
     live_bar: Rect = .{},
+    /// MIDI Clip View (clip_view_midi): the clip boxes take this much of the detail area's left
+    /// edge; the piano roll is embedded right of them (its toolbar in the Clip View's title row,
+    /// a loop bar over its ruler). 0 / false: the plain piano roll.
+    pr_inset: f32 = 0,
+    pr_embed: bool = false,
 
     pub const top_h: f32 = 40;
     /// D117: Live's locator row under the bar ruler, and its control row.
@@ -802,6 +809,8 @@ const Drag = union(enum) {
     warp_marker: struct { marker: Id, x0: f32, tick0: Tick, frame: i64, lo: Tick, hi: Tick, base: Tick, last: Tick },
     /// clip_view_ui: a value, marker, transient, gain point, loop / start / end drag or a pan.
     cv: clip_view.Drag,
+    /// clip_view_midi: a per-note value or a start / end / loop marker drag.
+    cvm: clip_view_midi.Drag,
     trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: u64, sr: f64, last: Tick },
     trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, max_len: Tick, last: Tick },
     loop: struct { part: enum { body, l, r }, x0: f32, s0: Tick, e0: Tick },
@@ -931,6 +940,8 @@ pub const View = struct {
     held: T.Mods = .{},
     /// The Clip View (clip_view_ui): shown clip, editor zoom / scroll, boxes, selection.
     cv: clip_view.State = .{},
+    /// The MIDI Clip View (clip_view_midi): boxes shown / folded, the Notes box expanded.
+    cvm: clip_view_midi.State = .{},
     /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
     arr: arrsel.State = .{},
     /// Live-style track headers (Arrange + Session): dock, view switches, header selection.
@@ -1867,6 +1878,7 @@ pub const View = struct {
         }
         if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
         if (!v.right_down and clip_view.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // Clip View
+        if (!v.right_down and clip_view_midi.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // MIDI Clip View
         if (!v.right_down and warp_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // warp markers
         // D111: double-click a track name to rename it (⌘R too, D115)
         if (!v.right_down and clicks >= 2) switch (target) {
@@ -2170,6 +2182,7 @@ pub const View = struct {
             },
             .warp_marker => warp_ui.pointerDrag(v, x, mods),
             .cv => clip_view.pointerDrag(v, p, x, y, mods),
+            .cvm => clip_view_midi.pointerDrag(v, L, p, x, y, mods),
             .fade => |d| {
                 const f = std.math.clamp(d.f0 + v.dxToTicks(if (d.out) d.x0 - x else x - d.x0), 0, d.len - d.other);
                 const fi = if (d.out) d.other else f;
@@ -2451,7 +2464,7 @@ pub const View = struct {
         }
         if (L.panel.h > 0 and L.panel.w > 0) {
             clip_view.sync(v, p); // the Clip slot follows the selected clip (audio here, MIDI in the piano roll)
-            if (clip_view.shown(v)) clip_view.emit(v, &e, L, p) else if (v.bottom == .piano) piano.emit(v, &e, L, p) else devices.emitPanel(v, &e, L, p);
+            if (clip_view.shown(v)) clip_view.emit(v, &e, L, p) else if (L.pr_embed and clip_view_midi.embedded(v)) clip_view_midi.emit(v, &e, L, p) else if (v.bottom == .piano) piano.emit(v, &e, L, p) else devices.emitPanel(v, &e, L, p);
         }
         if (L.arr.w > 0) automation.emitRings(v, &e, L, p);
         devices.syncDock(v, L, p);
@@ -3237,6 +3250,7 @@ pub const View = struct {
         try help_ui.writeTree(v, w, &first, filter);
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
         try clip_view.writeTree(v, w, &first, filter); // Clip View editor handles
+        try clip_view_midi.writeTree(v, w, &first, filter); // MIDI Clip View loop bar handles
         try autoedit.writeTree(v, w, &first, filter); // D31
         try takes.writeTree(v, w, &first, filter); // D69 take lanes
         try arrsel.writeTree(v, w, &first, filter, L);

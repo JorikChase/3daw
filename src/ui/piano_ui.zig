@@ -49,7 +49,9 @@ pub const title_h: f32 = Layout.panel_title_h;
 pub const tools_h: f32 = 28; // D93: 24 pt chips
 
 /// MIDI depth: what the lane under the grid shows and edits.
-pub const LaneKind = enum { velocity, release, pitch, pressure, slide, cc };
+/// `param`: track automation of any parameter (`State.param`: mixer, a device), drawn and edited
+/// in the clip's window (the MIDI Clip View's Envelopes box picks it).
+pub const LaneKind = enum { velocity, release, pitch, pressure, slide, cc, param };
 /// The CC lanes the lane chip cycles through (any 0..127 via ⌘K "piano lane cc N" / MCP).
 pub const cc_cycle = [_]u7{ 1, 11, 64, 74 };
 const min_len: Tick = @divTrunc(tpq, 16);
@@ -69,7 +71,7 @@ const scale_steps = std.EnumArray(ScaleMode, []const u8).init(.{
     .blues = &.{ 0, 3, 5, 6, 7, 10 },
 });
 
-const note_names = [12][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+pub const note_names = [12][]const u8{ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
 /// UI-only piano-roll state (not in the project, not shared).
 pub const State = struct {
@@ -121,6 +123,8 @@ pub const State = struct {
     /// Fold state the view was last centred for (toggling fold recentres).
     centred_fold: bool = false,
     cc: u7 = 1,
+    /// `lane == .param`: the parameter shown (MIDI Clip View ▸ Envelopes).
+    param: M.ParamAddr = .{ .owner = 0, .param = 0 },
     /// Swing for the tools-strip / ⇧⌘U quantise, 0..1.
     swing: f32 = 0,
     arp: M.ArpStyle = .up,
@@ -233,7 +237,7 @@ pub fn keyName(key: u8, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "{s}{d}", .{ note_names[key % 12], @as(i32, key / 12) - 2 }) catch "";
 }
 
-fn modeLabel(m: ScaleMode) []const u8 {
+pub fn modeLabel(m: ScaleMode) []const u8 {
     return switch (m) {
         .off => "No scale",
         .major => "Major",
@@ -291,7 +295,7 @@ pub fn notesOf(p: *const core.Project, tr: *const core.Track, c: *const M.MidiCl
     return .{ .nt = &p.tracks.items[hi], .key = key };
 }
 
-fn noteOf(p: *const core.Project, id: Id) ?*const M.Note {
+pub fn noteOf(p: *const core.Project, id: Id) ?*const M.Note {
     const loc = M.findNote(p, id) orelse return null;
     return &p.tracks.items[loc.track].notes.items[loc.index];
 }
@@ -311,18 +315,30 @@ pub fn open(v: *View, p: *const core.Project, clip: Id) void {
 
 // ------------------------------------------------------------------ geometry
 
-pub const Parts = struct { title: Rect, tools: Rect, ruler: Rect, keys: Rect, grid: Rect, vel_keys: Rect, vel: Rect };
+pub const Parts = struct { title: Rect, tools: Rect, ruler: Rect, keys: Rect, grid: Rect, vel_keys: Rect, vel: Rect, loopbar: Rect = .{} };
+
+/// MIDI Clip View: the loop bar (start / end markers, loop brace) over the ruler.
+pub const loopbar_h: f32 = 12;
+
+/// The piano roll's rect: the detail area, less the MIDI Clip View's boxes (`Layout.pr_inset`).
+pub fn area(L: Layout) Rect {
+    const a = L.panel;
+    const i = std.math.clamp(L.pr_inset, 0, a.w);
+    return .{ .x = a.x + i, .y = a.y, .w = a.w - i, .h = a.h };
+}
 
 pub fn parts(L: Layout) Parts {
-    const a = L.panel;
+    const a = area(L);
     // D93 responsive: the tools strip folds away below 220 pt, the lane below 260 pt
     const th: f32 = if (a.h < 220) 0 else std.math.clamp(a.h - title_h, 0, tools_h);
-    const r_y = a.y + title_h + th;
-    const rh = std.math.clamp(a.h - title_h - th, 0, ruler_h);
+    const lb: f32 = if (L.pr_embed and a.h >= 140) loopbar_h else 0;
+    const r_y = a.y + title_h + th + lb;
+    const rh = std.math.clamp(a.h - title_h - th - lb, 0, ruler_h);
     const top = r_y + rh;
-    const vh: f32 = if (a.h < 260) 0 else std.math.clamp((a.h - title_h - th - rh) / 3, 0, vel_h); // small areas: smaller lane
+    const vh: f32 = if (a.h < 260) 0 else std.math.clamp((a.h - title_h - th - lb - rh) / 3, 0, vel_h); // small areas: smaller lane
     const vel_y = a.y + a.h - vh;
     return .{
+        .loopbar = .{ .x = a.x + key_w, .y = a.y + title_h + th, .w = @max(0, a.w - key_w), .h = lb },
         .title = .{ .x = a.x, .y = a.y, .w = a.w, .h = title_h },
         .tools = .{ .x = a.x, .y = a.y + title_h, .w = a.w, .h = th },
         .ruler = .{ .x = a.x + key_w, .y = r_y, .w = @max(0, a.w - key_w), .h = rh },
@@ -532,60 +548,76 @@ pub fn editorChips(v: *View, has_piano: bool) void {
 }
 
 fn toolbar(v: *View, L: Layout, c: ?ClipLoc) void {
+    if (L.pr_embed) return; // the MIDI Clip View's title row carries the editor's tools
     const t = &v.tok;
     const k = &v.lk;
-    const s = &v.pr;
     _ = k.begin(parts(L).title, L.panel);
     {
         k.box(.{ .id = "piano_roll.toolbar", .role = "toolbar", .name = "Piano roll", .w = .grow, .h = .grow, .bg = t.area_header, .pad = .{ .l = 8, .r = 12 }, .gap = 4, .cross = .center });
         defer k.end();
         editorChips(v, true);
+        if (c != null) @import("clip_view_midi.zig").boxesChip(v, false); // show the MIDI Clip View's boxes
         k.leaf(.{ .w = .fixed, .wv = 8 });
-        // D93 responsive: below 900 pt Chord and Other tracks go (still in ⌘K / the menu), below
-        // 620 pt Ghosts and the scale name shorten; Draw/Select and the scale root always stay
-        const w = L.panel.w;
-        chip(v, "piano_roll.tool.draw", .{ .pr_tool = .draw }, "Draw", "Draw", s.tool == .draw, 40);
-        chip(v, "piano_roll.tool.select", .{ .pr_tool = .select }, "Select", "Select", s.tool == .select, 44);
-        k.leaf(.{ .w = .fixed, .wv = 8 });
-        chip(v, "piano_roll.scale_root", .pr_root, "Scale root", note_names[s.root % 12], s.mode != .off, 26);
-        if (w >= 620) chip(v, "piano_roll.scale_mode", .pr_mode, "Scale", modeLabel(s.mode), s.mode != .off, 76);
-        if (w >= 900) chip(v, "piano_roll.chord", .pr_chord, "Chord stamp", chordLabel(s.chord), s.chord != .off, 70);
-        k.leaf(.{ .w = .fixed, .wv = 8 });
-        if (w >= 620) chip(v, "piano_roll.ghosts", .pr_ghosts, "Ghost notes", "Ghosts", s.ghosts, 48);
-        if (w >= 900) chip(v, "piano_roll.others", .pr_others, "Other tracks", "Other tracks", s.others, 74);
-        k.leaf(.{ .w = .grow });
-        if (c) |cl| {
-            if (w >= 1180) if (v.project) |pp| @import("devices_ui.zig").loopControls(v, pp, cl.clip.id); // Live's Clip View loop
-            k.leaf(.{ .w = .fixed, .wv = 8 });
-            k.text(cl.tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
-            k.leaf(.{ .w = .fixed, .wv = 6 });
-            k.text(if (cl.clip.name.len > 0) cl.clip.name.slice() else "MIDI clip", .{ .face = .sm, .color = t.text_secondary });
-        } else k.text("Double-click a MIDI clip to edit it", .{ .face = .sm, .color = t.text_dim });
+        toolbarItems(v, area(L).w, c, false);
     }
     k.finish();
+}
+
+/// The editor's tools (Draw / Select, scale, chord, ghosts) into an open kit row; `embedded`: the
+/// MIDI Clip View's title row (its boxes show the clip's name and loop).
+pub fn toolbarItems(v: *View, w: f32, c: ?ClipLoc, embedded: bool) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const s = &v.pr;
+    // D93 responsive: below 900 pt Chord and Other tracks go (still in ⌘K / the menu), below
+    // 620 pt Ghosts and the scale name shorten; Draw/Select and the scale root always stay
+    chip(v, "piano_roll.tool.draw", .{ .pr_tool = .draw }, "Draw", "Draw", s.tool == .draw, 40);
+    chip(v, "piano_roll.tool.select", .{ .pr_tool = .select }, "Select", "Select", s.tool == .select, 44);
+    k.leaf(.{ .w = .fixed, .wv = 8 });
+    chip(v, "piano_roll.scale_root", .pr_root, "Scale root", note_names[s.root % 12], s.mode != .off, 26);
+    if (w >= 620) chip(v, "piano_roll.scale_mode", .pr_mode, "Scale", modeLabel(s.mode), s.mode != .off, 76);
+    if (w >= 900) chip(v, "piano_roll.chord", .pr_chord, "Chord stamp", chordLabel(s.chord), s.chord != .off, 70);
+    k.leaf(.{ .w = .fixed, .wv = 8 });
+    if (w >= 620) chip(v, "piano_roll.ghosts", .pr_ghosts, "Ghost notes", "Ghosts", s.ghosts, 48);
+    if (w >= 900) chip(v, "piano_roll.others", .pr_others, "Other tracks", "Other tracks", s.others, 74);
+    k.leaf(.{ .w = .grow });
+    if (embedded) return;
+    if (c) |cl| {
+        if (w >= 1180) if (v.project) |pp| @import("devices_ui.zig").loopControls(v, pp, cl.clip.id); // Live's Clip View loop
+        k.leaf(.{ .w = .fixed, .wv = 8 });
+        k.text(cl.tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
+        k.leaf(.{ .w = .fixed, .wv = 6 });
+        k.text(if (cl.clip.name.len > 0) cl.clip.name.slice() else "MIDI clip", .{ .face = .sm, .color = t.text_secondary });
+    } else k.text("Double-click a MIDI clip to edit it", .{ .face = .sm, .color = t.text_dim });
 }
 
 pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
     const t = &v.tok;
     const P = parts(L);
-    e.rect(.{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 }, t.line_divider, 0, .{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 });
-    e.rect(L.panel, t.surface_panel, 0, L.panel);
+    const A = area(L);
+    if (!L.pr_embed) { // embedded: the MIDI Clip View drew the area and its title row
+        e.rect(.{ .x = A.x, .y = A.y - 1, .w = A.w, .h = 1 }, t.line_divider, 0, .{ .x = A.x, .y = A.y - 1, .w = A.w, .h = 1 });
+        e.rect(A, t.surface_panel, 0, A);
+    }
     if (v.pr.clip) |id| if (clipOf(p, id) == null) {
         v.pr.clip = null;
     };
     const c = if (v.pr.clip) |id| clipOf(p, id) else null;
-    v.node(.piano_area, L.panel, L.panel);
+    v.node(.piano_area, A, A);
     updateRows(&v.pr, c);
     toolbar(v, L, c);
-    v.lk.emit(e, v.kitSink());
-    toolsStrip(v, L);
-    v.lk.emit(e, v.kitSink());
+    if (!L.pr_embed) v.lk.emit(e, v.kitSink()); // embedded: the Clip View's kit holds the title row
+    if (!L.pr_embed or P.tools.h > 0) {
+        toolsStrip(v, L);
+        v.lk.emit(e, v.kitSink());
+    }
     if (v.bottom_collapsed) return; // header strip only
     const cl = c orelse return;
     flushCcPending(v, p);
     if (v.drag != .pr_curve) fitPitchSpan(&v.pr, cl); // not mid-drag: the lane would rescale under the pointer
     pitch_span = v.pr.pitch_span;
     emitRuler(v, e, P, p, cl);
+    if (P.loopbar.h > 0) @import("clip_view_midi.zig").emitLoopBar(v, e, P, cl);
     centre(v, P, p);
     adoptPending(v, cl);
     const s = &v.pr;
@@ -752,7 +784,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     switch (s.lane) {
         .velocity, .release => {},
         .pitch, .pressure, .slide => emitCurves(v, e, P, cl, ccol),
-        .cc => emitCc(v, e, P, p, cl),
+        .cc, .param => emitCc(v, e, P, p, cl),
     }
     if (s.lane == .velocity or s.lane == .release) for (cl.nt.notes.items) |*n| {
         if (n.clip != cl.key) continue;
@@ -794,6 +826,7 @@ pub fn laneLabel(s: *const State, buf: []u8) []const u8 {
         .pressure => "Press",
         .slide => "Slide",
         .cc => std.fmt.bufPrint(buf, "CC {d}", .{s.cc}) catch "CC",
+        .param => "Env",
     };
 }
 
@@ -815,6 +848,7 @@ pub fn nextLane(s: *State) void {
             };
             s.lane = .velocity;
         },
+        .param => s.lane = .velocity,
     }
 }
 
@@ -824,13 +858,13 @@ fn toolsStrip(v: *View, L: Layout) void {
     const s = &v.pr;
     const P = parts(L);
     if (P.tools.h <= 0) return;
-    _ = k.begin(P.tools, L.panel);
+    _ = k.begin(P.tools, area(L));
     {
         k.box(.{ .id = "piano_roll.tools", .role = "toolbar", .name = "Note tools", .w = .grow, .h = .grow, .bg = t.surface_panel, .pad = .{ .l = 8, .r = 12 }, .gap = 3, .cross = .center });
         defer k.end();
         // D93: 24 pt chips; below 900 pt the per-selection tools go to the radial note menu
         // (right-click a note) and ⌥ keys, below 560 pt only Fold, Quantize, Colour and Lane stay
-        const w = L.panel.w;
+        const w = area(L).w;
         chip24(v, "piano_roll.fold", .pr_fold, "Fold", "Fold", s.fold, 34);
         k.leaf(.{ .w = .fixed, .wv = 6 });
         chip24(v, "piano_roll.act.quantize", .{ .pr_act = .quantize }, "Quantize", "Quantize", false, 58);
@@ -942,9 +976,26 @@ fn emitCurves(v: *View, e: *draw.Emitter, P: Parts, cl: ClipLoc, ccol: tk.Rgba) 
 
 /// The automation lane behind the CC lane (on any track: lanes are per parameter).
 pub fn ccLane(p: *const core.Project, track: Id, cc: u7) ?*const M.AutoLane {
-    const addr: M.ParamAddr = .{ .owner = track, .param = M.params.midiCc(cc) };
+    return laneOf(p, .{ .owner = track, .param = M.params.midiCc(cc) });
+}
+
+pub fn laneOf(p: *const core.Project, addr: M.ParamAddr) ?*const M.AutoLane {
     for (p.tracks.items) |*tr| for (tr.auto_lanes.items) |*l| if (l.addr.eql(addr)) return l;
     return null;
+}
+
+/// The automation parameter the lane edits (CC N of the clip's track, or the picked parameter).
+pub fn laneAddr(s: *const State, track: Id) ?M.ParamAddr {
+    return switch (s.lane) {
+        .cc => .{ .owner = track, .param = M.params.midiCc(s.cc) },
+        .param => s.param,
+        else => null,
+    };
+}
+
+/// The track an automation lane for `addr` lives on (a device's track, else `track`).
+fn laneTrack(p: *const core.Project, addr: M.ParamAddr, track: Id) Id {
+    return @import("params_ui.zig").trackOf(p, addr) orelse track;
 }
 
 fn ccPointRect(v: *const View, P: Parts, cl: ClipLoc, pt: *const M.AutoPoint) Rect {
@@ -957,8 +1008,8 @@ fn emitCc(v: *View, e: *draw.Emitter, P: Parts, p: *const core.Project, cl: Clip
     const t = &v.tok;
     const s = &v.pr;
     const lane = P.vel;
-    const al = ccLane(p, cl.tr.id, s.cc) orelse {
-        e.text(.micro, "click to draw (adds the CC automation lane)", lane.x + 8, lane.y + lane.h / 2 + 3, t.text_dim, lane);
+    const al = laneOf(p, laneAddr(s, cl.tr.id) orelse return) orelse {
+        e.text(.micro, if (s.lane == .cc) "click to draw (adds the CC automation lane)" else "click to draw (adds the automation lane)", lane.x + 8, lane.y + lane.h / 2 + 3, t.text_dim, lane);
         return;
     };
     // the lane's points, in time order (song ticks → this clip's content ticks)
@@ -1019,13 +1070,13 @@ fn laneDown(v: *View, P: Parts, p: *const core.Project, x: f32, y: f32) void {
         v.drag_serial +%= 1;
         return;
     }
-    if (s.lane == .cc) {
+    if (laneAddr(s, cl.tr.id)) |addr| {
         const tick = cl.clip.start + @max(0, floorT(v, xTick(v, P, x), .{})) - cl.clip.offset;
         const val = std.math.clamp(1 - (y - P.vel.y - 4) / @max(1, P.vel.h - 8), 0, 1);
-        if (ccLane(p, cl.tr.id, s.cc)) |l| {
+        if (laneOf(p, addr)) |l| {
             v.edit(.{ .add_auto_point = .{ .lane = l.id, .tick = @max(0, tick), .value = @round(val * 127) / 127 } }, 0);
         } else {
-            v.edit(.{ .add_auto_lane = .{ .track = cl.tr.id, .addr = .{ .owner = cl.tr.id, .param = M.params.midiCc(s.cc) } } }, 0);
+            v.edit(.{ .add_auto_lane = .{ .track = laneTrack(p, addr, cl.tr.id), .addr = addr } }, 0);
             s.cc_pending = .{ .track = cl.tr.id, .tick = @max(0, tick), .value = @round(val * 127) / 127 };
         }
     }
@@ -1034,7 +1085,7 @@ fn laneDown(v: *View, P: Parts, p: *const core.Project, x: f32, y: f32) void {
 /// A CC point clicked before its lane existed lands once the lane is there.
 fn flushCcPending(v: *View, p: *const core.Project) void {
     const pend = v.pr.cc_pending orelse return;
-    if (ccLane(p, pend.track, v.pr.cc)) |l| {
+    if (laneOf(p, laneAddr(&v.pr, pend.track) orelse return)) |l| {
         v.edit(.{ .add_auto_point = .{ .lane = l.id, .tick = pend.tick, .value = pend.value } }, 0);
         v.pr.cc_pending = null;
     }
@@ -1433,7 +1484,7 @@ pub fn pointerUp(v: *View, L: Layout, p: *const core.Project) void {
 // ------------------------------------------------------------------ M5 MIDI: batch edits
 
 /// `n` items from the frame's batch arena (valid until the requests are applied).
-fn batch(v: *View, comptime E: type, n: usize) ?[]E {
+pub fn batch(v: *View, comptime E: type, n: usize) ?[]E {
     if (n == 0) return null;
     return v.batch.allocator().alloc(E, n) catch null;
 }
@@ -1480,7 +1531,7 @@ pub fn releaseAudition(v: *View) void {
 }
 
 /// The selected notes of the open clip, or all of its notes when nothing is selected.
-fn targetIds(v: *View, p: *const core.Project, a: std.mem.Allocator) ?[]Id {
+pub fn targetIds(v: *View, p: *const core.Project, a: std.mem.Allocator) ?[]Id {
     const s = &v.pr;
     const cl = clipOf(p, s.clip orelse return null) orelse return null;
     var out: std.ArrayList(Id) = .empty;
@@ -1810,11 +1861,11 @@ pub fn noteAction(v: *View, p: *const core.Project, a: NoteAct) void {
 fn focused(v: *const View) bool {
     if (v.bottom != .piano or v.pr.clip == null or v.cv.clip != null) return false;
     if (v.pr.sel.count() > 0) return true;
-    return v.layout().panel.contains(v.pointer[0], v.pointer[1]);
+    return area(v.layout()).contains(v.pointer[0], v.pointer[1]);
 }
 
 /// The next in-scale key above (dir 1) or below (-1) `key`.
-fn stepScale(s: *const State, key: u8, dir: i32) i32 {
+pub fn stepScale(s: *const State, key: u8, dir: i32) i32 {
     var k: i32 = key;
     while (true) {
         k += dir;
@@ -1870,7 +1921,7 @@ fn wheelVelocity(v: *View, p: *const core.Project, id: Id, dy: f32, fine: bool) 
 
 /// Wheel over the piano roll (true = handled).
 pub fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
-    if (v.bottom != .piano or v.cv.clip != null or !L.panel.contains(x, y)) return false;
+    if (v.bottom != .piano or v.cv.clip != null or !area(L).contains(x, y)) return false;
     const s = &v.pr;
     const P = parts(L);
     // D93: the wheel over a note sets its velocity (the selection's, if the note is selected);
@@ -1933,7 +1984,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         .parent = "app",
         .role = "panel",
         .name = "Piano roll",
-        .rect = L.panel,
+        .rect = area(L),
         .visible = true,
         .value = try F(&b2, "{{\"clip\":{d},\"tool\":\"{s}\",\"root\":\"{s}\",\"scale\":\"{s}\",\"chord\":\"{s}\",\"ghosts\":{},\"others\":{},\"selected\":{d},\"ppq\":{d:.2},\"key_h\":{d:.2},\"x_of_tick0\":{d:.1},\"y_of_key127\":{d:.1},\"fold\":{},\"rows\":{d},\"top_key\":{d},\"lane\":\"{s}\",\"cc\":{d},\"swing\":{d:.2},\"arp\":\"{s}\",\"grid\":{d}}}", .{
             if (s.clip) |id| id else 0, @tagName(s.tool), note_names[s.root % 12], @tagName(s.mode), @tagName(s.chord), s.ghosts, s.others, s.sel.count(), s.ppq, s.key_h, tickX(v, P, 0), keyY(v, P, 127), s.fold, s.n_rows, s.rows[0], @tagName(s.lane), s.cc, s.swing, @tagName(s.arp), s.grid,
@@ -1954,7 +2005,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             try View.put(w, first, filter, .{ .id = try F(&cb, "piano_roll.curve.{d}.{d}", .{ n.id, i }), .parent = "piano_roll.velocity", .role = "handle", .name = @tagName(kind), .rect = r, .visible = View.vis(r, P.vel), .value = try F(&b2, "{{\"t\":{d:.4},\"v\":{d:.3}}}", .{ pt.t, pt.v }), .actions = "[\"drag\",\"double_click\"]" });
         }
     };
-    if (s.lane == .cc) if (ccLane(p, cl.tr.id, s.cc)) |al| for (p.tracks.items) |*tr| for (tr.auto_points.items) |*pt| if (pt.lane == al.id) {
+    if (laneAddr(s, cl.tr.id)) |la| if (laneOf(p, la)) |al| for (p.tracks.items) |*tr| for (tr.auto_points.items) |*pt| if (pt.lane == al.id) {
         const r = ccPointRect(v, P, cl, pt);
         var cb: [96]u8 = undefined;
         try View.put(w, first, filter, .{ .id = try F(&cb, "piano_roll.cc.{d}", .{pt.id}), .parent = "piano_roll.velocity", .role = "handle", .name = "CC point", .rect = r, .visible = View.vis(r, P.vel), .value = try F(&b2, "{{\"tick\":{d},\"value\":{d:.3}}}", .{ pt.tick, pt.value }), .actions = "[\"drag\",\"double_click\"]" });
@@ -1980,7 +2031,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         const er = Rect{ .x = r.x + r.w - ew, .y = r.y, .w = ew + 1, .h = r.h };
         try View.put(w, first, filter, .{ .id = try F(&eb, "{s}.end", .{nid}), .parent = nid, .role = "handle", .name = "Note end", .rect = er, .visible = View.vis(er, P.grid), .actions = "[\"drag\"]" });
         const vr = velStem(v, P, n);
-        try View.put(w, first, filter, .{ .id = try F(&eb, "piano_roll.velocity.{d}", .{n.id}), .parent = "piano_roll.velocity", .role = "slider", .name = "Velocity", .rect = vr, .visible = View.vis(vr, P.vel), .value = try F(&b2, "{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{n.velocity}), .actions = "[\"drag\"]" });
+        if (s.lane == .velocity or s.lane == .release) try View.put(w, first, filter, .{ .id = try F(&eb, "piano_roll.velocity.{d}", .{n.id}), .parent = "piano_roll.velocity", .role = "slider", .name = "Velocity", .rect = vr, .visible = View.vis(vr, P.vel), .value = try F(&b2, "{{\"current\":{d:.3},\"min\":0,\"max\":1}}", .{n.velocity}), .actions = "[\"drag\"]" });
     }
 }
 
