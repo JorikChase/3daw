@@ -728,6 +728,27 @@ const hand_tools = [_]Hand{
             return .{ .export_stems = .{ .range = .{ .start = a.start, .end = a.end }, .dir = a.dir, .tracks = a.tracks, .fx = a.fx, .post_fader = a.post_fader, .include_mix = a.include_mix, .opts = .{ .format = a.format, .sample_rate = a.sample_rate, .dither = a.dither, .normalize_db = a.normalize_db, .loudness_lufs = a.loudness_lufs, .tail_s = a.tail_s, .tail_auto = a.tail_auto } } };
         }
     }.f),
+    hand("render_export", "Render (Export Audio)", "D111: the ⌘R render dialog's export, without the dialog. Live's Export Audio options: rendered track main | all (every track, every return and the main output, each its own file) | selected (`tracks`); include return and main effects (individual tracks rendered soloed through them); render as loop (the tail wraps onto the start); mono; normalize (peak 0 dBFS); analysis file (`<file>.analysis.json`); sample rate (0 = project); file type wav | aiff | flac; depth b16 | b24 | f32 (FLAC: 24 at most); dither none | rectangular | triangular | shaped. Main renders to `path`; individual files go beside it as `<name> <Track>.<ext>`. Empty `path` asks with the save window (under MCP the stub: queue the answer with dialog_answer first). Long job: returns the files, the wall time and the real-time factor.", struct {
+        path: []const u8 = "",
+        start: core.Tick = 0,
+        end: core.Tick = 0,
+        mode: core.render_opts.Mode = .main,
+        tracks: []const core.Id = &.{},
+        include_fx: bool = false,
+        loop: bool = false,
+        mono: bool = false,
+        normalize: bool = false,
+        analysis: bool = false,
+        sample_rate: u32 = 0,
+        file_type: core.render_opts.FileType = .wav,
+        depth: core.render_opts.Depth = .f32,
+        dither: core.render_opts.Dither = .triangular,
+        pub const docs = .{ .path = "Absolute output file (Main) or name pattern; empty = save window.", .start = "Range start (ticks).", .end = "Range end (ticks, exclusive); 0 = the end marker or the end of the song.", .mode = "main | all | selected.", .tracks = "Track ids for mode selected.", .include_fx = "Individual tracks through the returns and main effects.", .loop = "Render as loop (tail wraps to the start).", .mono = "Convert to mono.", .normalize = "Peak to 0 dBFS.", .analysis = "Also write <file>.analysis.json.", .sample_rate = "Output rate (Hz); 0 = the project rate.", .file_type = "wav | aiff | flac.", .depth = "b16 | b24 | f32 (default, D112).", .dither = "none | rectangular | triangular | shaped (integer depths)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .render_export = .{ .start = a.start, .end = a.end, .tracks = a.tracks, .path = a.path, .settings = .{ .mode = a.mode, .include_fx = a.include_fx, .loop = a.loop, .mono = a.mono, .normalize = a.normalize, .analysis = a.analysis, .sample_rate = a.sample_rate, .file_type = a.file_type, .depth = a.depth, .dither = a.dither } } };
+        }
+    }.f),
     hand("track_freeze", "Freeze track", "Render a track (devices included, pre-fader, until its tail is silent) and play that instead of its clips and devices: CPU drops, the plug-ins stay loaded (bypassed), fader/pan/sends stay live, the sound is bit-identical. One undo step. track_unfreeze goes back; track_flatten makes it permanent audio.", struct {
         track: core.Id,
         pub const docs = .{ .track = "Track id (a normal audio or MIDI track, not frozen)." };

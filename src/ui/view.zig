@@ -220,6 +220,8 @@ pub const Target = union(enum) {
     /// R25 Audio panel: test tone, open Settings ▸ Audio.
     audio_tone,
     audio_menu,
+    /// D111 render dialog: one control (render_ui.Ctl) and its value.
+    render_ctl: struct { ctl: u8, val: u8 },
     dialog,
     dialog_field,
     dialog_copy,
@@ -702,7 +704,7 @@ const Drag = union(enum) {
 };
 
 /// D103: `collab` is the one Share + Join dialog.
-pub const Dialog = enum { none, collab, chat, audio };
+pub const Dialog = enum { none, collab, chat, audio, render };
 
 pub const View = struct {
     gpa: std.mem.Allocator,
@@ -793,6 +795,8 @@ pub const View = struct {
     dock_dev: ?Id = null,
     dock_sent: ?struct { dev: Id, rect: Rect } = null,
     dialog: Dialog = .none,
+    /// D111 ⌘R render dialog (render_ui.zig).
+    render: @import("render_ui.zig").State = .{},
     /// macOS native fullscreen (the window layer sets it): no window buttons to keep clear of.
     fullscreen: bool = false,
     join_text: [512]u8 = undefined,
@@ -1427,7 +1431,7 @@ pub const View = struct {
                     if (help_ui.keyDown(v, e.key, e.mods)) return;
                 } else if (help_ui.isChord(e.key, e.mods)) return help_ui.open(v);
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
-                if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // ⌘R field
+                if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // F2 field
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameKey(v, e.key, e.mods); // pad rename
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
                 if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
@@ -1613,6 +1617,11 @@ pub const View = struct {
             else => {},
         }
         if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
+        // D111: double-click a track name to rename it (F2 too; ⌘R is the render dialog)
+        if (!v.right_down and clicks >= 2) switch (target) {
+            .track_header => |id| if (arrsel.renameTrack(v, p, id)) return,
+            else => {},
+        };
         if (!v.right_down and arrsel.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // Live selection
         switch (target) {
             else => {},
@@ -1726,6 +1735,7 @@ pub const View = struct {
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
+            .render_ctl => @import("render_ui.zig").pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
@@ -2151,6 +2161,7 @@ pub const View = struct {
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
         @import("audio_prefs_ui.zig").emit(v, &e, L); // R25 Settings ▸ Audio panel
+        @import("render_ui.zig").emit(v, &e, L); // D111 ⌘R render dialog
         presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer

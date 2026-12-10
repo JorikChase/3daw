@@ -7,6 +7,8 @@ pub const fx = project.fx;
 pub const genome = @import("genome.zig");
 /// Live-style arrangement edits composed of Commands (docs/live-workflow.md).
 pub const arrange = @import("arrange.zig");
+/// D111 render dialog options (⌘R).
+pub const render_opts = @import("render_opts.zig");
 
 pub const Tick = time.Tick;
 pub const Id = project.Id;
@@ -37,4 +39,5 @@ test {
     _ = project.auto_takes;
     _ = project.session;
     _ = arrange;
+    _ = render_opts;
 }

@@ -268,8 +268,89 @@ test "Live workflow: grid ⌘1/⌘2/⌘3/⌘4/⌘5, ⌘L loops the selection, tr
     try f.key(.c, .{});
     try f.key(.digit0, .{});
     try testing.expect(f.p.tracks.items[0].solo and f.p.tracks.items[0].arm and f.p.tracks.items[0].mute);
-    try f.key(.f2, .{}); // F2: the second track's activator
-    try testing.expect(f.p.tracks.items[1].mute);
+    // D111: F2 renames now (⌘R is the render dialog); the activators keep F1, F3–F8
+    try f.key(.f2, .{});
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .track);
+    try f.key(.escape, .{});
+    try f.key(.f3, .{}); // F3: the third track's activator
+    try testing.expect(f.p.tracks.items[2].mute);
+}
+
+/// One key, then the frame's requests (not applied).
+fn keyReqs(f: *F, k: T.Key, mods: T.Mods) ![]const T.Request {
+    try f.v.inject(.{ .key = .{ .key = k, .mods = mods } });
+    return f.v.update(&f.p, f.status, .{});
+}
+
+test "D111 ⌘R: the render dialog opens on the time selection over two tracks; loop; end marker; ⌘⇧R; double-click renames" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const render = @import("render_ui.zig");
+    try f.frame();
+    // a time selection over T0 and T1, bars 2–4
+    f.v.arr.on = true;
+    f.v.arr.t0 = 4 * tpq;
+    f.v.arr.t1 = 12 * tpq;
+    f.v.arr.tr_anchor = f.p.tracks.items[0].id;
+    f.v.arr.tr_end = f.p.tracks.items[1].id;
+    try f.frame();
+    const reqs = try keyReqs(&f, .r, .{ .cmd = true });
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
+    var asked = false;
+    for (reqs) |r| asked = asked or (r == .render_dialog and r.render_dialog == .load);
+    try testing.expect(asked);
+    try testing.expectEqual(@as(Tick, 4 * tpq), f.v.render.start);
+    try testing.expectEqual(@as(Tick, 8 * tpq), f.v.render.len);
+    try testing.expectEqual(core.render_opts.Mode.selected, f.v.render.s.mode);
+    try testing.expectEqual(@as(usize, 2), f.v.render.n_tracks);
+    try testing.expectEqual(f.p.tracks.items[0].id, f.v.render.tracks[0]);
+    try testing.expectEqual(f.p.tracks.items[1].id, f.v.render.tracks[1]);
+    // the sheet is in the tree with the prefilled values
+    try f.frame();
+    try testing.expect(f.v.findNode(.{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.export_), .val = 0 } }) != null);
+    // Enter = Export…: one go request with the range and tracks
+    const go = try keyReqs(&f, .enter, .{});
+    var got: ?core.render_opts.Request = null;
+    for (go) |r| if (r == .render_dialog and r.render_dialog == .go) {
+        got = r.render_dialog.go;
+    };
+    try testing.expect(got != null);
+    try testing.expectEqual(@as(Tick, 12 * tpq), got.?.end);
+    try testing.expectEqual(@as(usize, 2), got.?.tracks.len);
+    try testing.expect(f.v.render.rendering);
+    render.finished(&f.v, true);
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+    // no selection, loop on: the loop brace (⌘⇧R works too); mode falls back to Main
+    f.v.arr.on = false;
+    f.status.loop_on = true;
+    f.status.loop_start = 16 * tpq;
+    f.status.loop_end = 24 * tpq;
+    try f.frame();
+    _ = try keyReqs(&f, .r, .{ .cmd = true, .shift = true });
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.v.render.start);
+    try testing.expectEqual(core.render_opts.Mode.main, f.v.render.s.mode);
+    try f.key(.escape, .{});
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+    // no loop: the song start to the end marker
+    f.status.loop_on = false;
+    f.v.arr.end_marker = 10 * tpq;
+    try f.frame();
+    _ = try keyReqs(&f, .r, .{ .cmd = true });
+    try testing.expectEqual(@as(Tick, 0), f.v.render.start);
+    try testing.expectEqual(@as(Tick, 10 * tpq), f.v.render.len);
+    // the steppers move by a bar / a beat
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.len), .val = 3 } });
+    try testing.expectEqual(@as(Tick, 14 * tpq), f.v.render.len);
+    try f.key(.escape, .{});
+    // double-click a track name: rename that track
+    try f.frame();
+    const hdr = f.v.findNode(.{ .track_header = f.p.tracks.items[1].id }) orelse return error.SkipZigTest;
+    try f.v.inject(.{ .pointer_down = .{ .x = hdr.rect.x + 30, .y = hdr.rect.y + 8, .clicks = 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = hdr.rect.x + 30, .y = hdr.rect.y + 8 } });
+    try f.frame();
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.id == f.p.tracks.items[1].id);
 }
 
 test "Live workflow: a preset rebinding wins over the default chord" {
