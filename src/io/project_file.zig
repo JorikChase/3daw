@@ -701,6 +701,25 @@ test "json round trip: M4 clip warp + markers" {
     try testing.expect(q.next_id > q.tracks.items[0].warp_markers.items[2].id);
 }
 
+test "json round trip: D117 locators and track monitor" {
+    const gpa = testing.allocator;
+    var p = try demoProjectM2(gpa);
+    defer p.deinit(gpa);
+    _ = try p.apply(gpa, .{ .add_locator = .{ .tick = 4 * core.time.ticks_per_quarter, .name = core.Name.from("hook \"1\"") } });
+    _ = try p.apply(gpa, .{ .add_locator = .{ .tick = 0, .name = core.Name.from("intro") } });
+    _ = try p.apply(gpa, .{ .set_track_monitor = .{ .track = p.tracks.items[0].id, .monitor = .off } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try testing.expectEqual(@as(usize, 2), q.locators.items.len);
+    try testing.expectEqualStrings("intro", q.locators.items[0].name.slice());
+    try testing.expectEqualStrings("hook \"1\"", q.locators.items[1].name.slice());
+    try testing.expectEqual(p.locators.items[1].id, q.locators.items[1].id);
+    try testing.expectEqual(core.project.Monitor.off, q.tracks.items[0].monitor);
+    try testing.expect(q.next_id > q.locators.items[1].id);
+}
+
 test "json round trip: M3 automation lanes, points, modulators, routes" {
     const gpa = testing.allocator;
     var p = try demoProjectM2(gpa);

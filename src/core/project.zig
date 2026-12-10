@@ -5453,3 +5453,32 @@ test "D116: a new file starts with one MIDI track, one audio track, then Main" {
     try std.testing.expectEqualStrings("Audio", p.tracks.items[1].name.slice());
     try std.testing.expectEqual(TrackRole.main, p.tracks.items[2].role);
 }
+
+test "D117 locators: add keeps tick order, move re-sorts, rename, remove; signature; monitor" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    const b = (try p.apply(gpa, .{ .add_locator = .{ .tick = 32 * q, .name = Name.from("verse") } })).created;
+    const a = (try p.apply(gpa, .{ .add_locator = .{ .tick = 0, .name = Name.from("intro") } })).created;
+    try std.testing.expectEqual(a, p.locators.items[0].id);
+    try std.testing.expectEqual(b, p.locators.items[1].id);
+    _ = try p.apply(gpa, .{ .move_locator = .{ .locator = a, .tick = 64 * q } });
+    try std.testing.expectEqual(b, p.locators.items[0].id);
+    _ = try p.apply(gpa, .{ .rename_locator = .{ .locator = b, .name = Name.from("hook") } });
+    try std.testing.expectEqualStrings("hook", p.locators.items[0].name.slice());
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .add_locator = .{ .tick = -1 } }));
+    _ = try p.apply(gpa, .{ .remove_locator = .{ .locator = a } });
+    try std.testing.expectEqual(@as(usize, 1), p.locators.items.len);
+    try std.testing.expectError(error.NotFound, p.apply(gpa, .{ .remove_locator = .{ .locator = a } }));
+    var c = try p.clone(gpa);
+    defer c.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 1), c.locators.items.len);
+    _ = try p.apply(gpa, .{ .set_signature = .{ .beats = 3 } });
+    try std.testing.expectEqual(@as(u8, 3), p.beats_per_bar);
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_signature = .{ .beats = 0 } }));
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .kind = .midi } })).created;
+    try std.testing.expectEqual(Monitor.auto, p.findTrack(t).?.monitor);
+    _ = try p.apply(gpa, .{ .set_track_monitor = .{ .track = t, .monitor = .in } });
+    try std.testing.expectEqual(Monitor.in, p.findTrack(t).?.monitor);
+}

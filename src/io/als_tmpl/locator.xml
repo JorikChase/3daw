@@ -1,0 +1,7 @@
+<Locator Id="{{ID}}">
+	<LomId Value="0" />
+	<Time Value="{{TIME}}" />
+	<Name Value="{{NAME}}" />
+	<Annotation Value="" />
+	<IsSongStart Value="false" />
+</Locator>

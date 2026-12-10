@@ -54,6 +54,8 @@ const tmpl = struct {
     const clip_slot = @embedFile("als_tmpl/clip_slot.xml");
     const group_slot = @embedFile("als_tmpl/group_slot.xml");
     const scene = @embedFile("als_tmpl/scene.xml");
+    /// D117: one arrangement locator (Live's LiveSet/Locators/Locators/Locator).
+    const locator = @embedFile("als_tmpl/locator.xml");
     const audio_clip = @embedFile("als_tmpl/audio_clip.xml");
     const midi_clip = @embedFile("als_tmpl/midi_clip.xml");
     const eq8 = @embedFile("als_tmpl/dev_eq8.xml");
@@ -401,6 +403,7 @@ const W = struct {
             .{ "GLOBAL_QUANT", try w.str("{d}", .{liveLaunchQuant(p.launch_quant) - 1}) },
         }, &.{
             .{ "SCENES", try w.sceneList() },
+            .{ "LOCATORS", try w.locatorList() },
             .{ "TRACKS", tracks.items },
             .{ "SENDS_PRE", pre.items },
             .{ "MAIN_DEVICES", main_devs },
@@ -571,6 +574,21 @@ const W = struct {
         for (0..w.nScenes()) |si| {
             if (si > 0) try out.append(w.ar, '\n');
             try out.appendSlice(w.ar, try w.inst(tmpl.group_slot, &.{.{ "ID", try w.str("{d}", .{si}) }}, &.{}));
+        }
+        return out.items;
+    }
+
+    /// D117: the arrangement locators (time in beats).
+    fn locatorList(w: *W) ExportError![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (w.p.locators.items, 0..) |l, k| {
+            if (k > 0) try out.append(w.ar, '\n');
+            const beats = @as(f64, @floatFromInt(l.tick)) / @as(f64, @floatFromInt(core.time.ticks_per_quarter));
+            try out.appendSlice(w.ar, try w.inst(tmpl.locator, &.{
+                .{ "ID", try w.str("{d}", .{k}) },
+                .{ "TIME", try w.num(beats) },
+                .{ "NAME", l.name.slice() },
+            }, &.{}));
         }
         return out.items;
     }
@@ -1504,6 +1522,9 @@ test "synthetic project: 3daw → als → 3daw keeps the core model" {
     const main = try P.ensureMain(&p, gpa);
     _ = try p.apply(gpa, .{ .set_track_gain = .{ .track = main, .db = -1.5 } });
     _ = try p.apply(gpa, .{ .add_device = .{ .track = main, .kind = .limiter } });
+    // D117: arrangement locators
+    _ = try p.apply(gpa, .{ .add_locator = .{ .tick = 16 * q, .name = Name.from("verse & hook") } });
+    _ = try p.apply(gpa, .{ .add_locator = .{ .tick = 0, .name = Name.from("intro") } });
 
     const v3 = try plug.juceVst3State(gpa, "component-state", "controller-state");
     defer gpa.free(v3);
@@ -1524,6 +1545,13 @@ test "synthetic project: 3daw → als → 3daw keeps the core model" {
     const mi = P.mainIndex(&res[0].project).?;
     try testing.expectApproxEqAbs(@as(f32, -1.5), res[0].project.tracks.items[mi].gain_db, 0.01);
     try testing.expectEqual(@as(u8, 3), res[0].project.beats_per_bar);
+    // D117: locators come back in order, with their names and times
+    const lo = res[0].project.locators.items;
+    try testing.expectEqual(@as(usize, 2), lo.len);
+    try testing.expectEqualStrings("intro", lo[0].name.slice());
+    try testing.expectEqual(@as(core.Tick, 0), lo[0].tick);
+    try testing.expectEqualStrings("verse & hook", lo[1].name.slice());
+    try testing.expectEqual(16 * q, lo[1].tick);
 }
 
 /// als → 3daw → als → 3daw for one set; returns false (and prints) on a mismatch.

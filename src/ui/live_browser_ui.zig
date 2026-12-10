@@ -192,7 +192,27 @@ pub fn emptyNote(c: Cat) []const u8 {
 
 pub const G = struct { bar: Rect, back: Rect, fwd: Rect, search: Rect, filter: Rect, view: Rect, side: Rect, content: Rect, chips: Rect, name: Rect, list: Rect, tags: Rect, foot: Rect };
 
-pub fn geo(body: Rect) G {
+/// Height of the content chips block for a content column `w` wide (they wrap as in Live).
+pub fn chipsH(e: *const draw.Emitter, w: f32) f32 {
+    var x: f32 = 6;
+    var rows_n: f32 = 1;
+    for (chip_labels) |lab| {
+        const cw = e.measure(.micro, lab) + 10;
+        if (x + cw > w - 4 and x > 6) {
+            x = 6;
+            rows_n += 1;
+        }
+        x += cw + 3;
+    }
+    return 18 + rows_n * 16 + 2;
+}
+
+pub fn contentW(body: Rect) f32 {
+    const side_w = std.math.clamp(@round(body.w * 0.36), 96, 150);
+    return @max(0, body.w - side_w - 1);
+}
+
+pub fn geo(body: Rect, chips_h: f32) G {
     const bar_h: f32 = 22;
     const side_w = std.math.clamp(@round(body.w * 0.36), 96, 150);
     const bar = Rect{ .x = body.x, .y = body.y, .w = body.w, .h = bar_h };
@@ -200,7 +220,6 @@ pub fn geo(body: Rect) G {
     const side = Rect{ .x = below.x, .y = below.y, .w = side_w, .h = below.h };
     const cx = side.x + side.w + 1;
     const content = Rect{ .x = cx, .y = below.y, .w = @max(0, body.x + body.w - cx), .h = below.h };
-    const chips_h: f32 = 66;
     const foot_h: f32 = 20;
     const tags_h: f32 = 20;
     const chips = Rect{ .x = content.x, .y = content.y, .w = content.w, .h = chips_h };
@@ -309,7 +328,7 @@ fn count(v: *const View, c: Cat) usize {
 pub fn draw_(v: *View, e: *draw.Emitter, body: Rect) void {
     const t = &v.tok;
     const s = &v.lv_br;
-    const g = geo(body);
+    const g = geo(body, chipsH(e, contentW(body)));
     e.rect(body, t.surface_panel, 0, body);
     // top bar
     e.rect(g.bar, t.surface_raised, 0, body);

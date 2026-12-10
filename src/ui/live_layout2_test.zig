@@ -1,0 +1,438 @@
+//! D117: the Arrange + Session workspace as in Jorik's Live screenshots (docs/live-layout-target.md),
+//! driven like a user (pointer, keys, menus): headers on the right with Live's three columns,
+//! returns then Main at the bottom, the control row in Live's order, locators (Set, ← →, rename,
+//! drag, Delete), the min:sec ruler with H / W, and the Live browser. The other workspaces keep
+//! their layout.
+const std = @import("std");
+const core = @import("core");
+const T = @import("types.zig");
+const tk = @import("tokens.zig");
+const view = @import("view.zig");
+const av = @import("areas_view.zig");
+const lu = @import("live_ui.zig");
+const lb = @import("live_browser_ui.zig");
+const lh = @import("live_hdr_ui.zig");
+const View = view.View;
+const testing = std.testing;
+const tpq = core.time.ticks_per_quarter;
+const Rect = @import("draw.zig").Rect;
+const Id = core.Id;
+
+const F = struct {
+    gpa: std.mem.Allocator,
+    p: core.Project,
+    v: View,
+    st: T.Status = .{},
+    tracks: [4]Id = undefined,
+    ret: Id = 0,
+    main: Id = 0,
+    other: std.ArrayList(T.Request) = .empty,
+
+    fn init(gpa: std.mem.Allocator) !F {
+        var p: core.Project = .{};
+        errdefer p.deinit(gpa);
+        _ = try p.addMedia(gpa, "media/0001.wav", 48_000, 2, 48_000 * 60);
+        var f: F = .{ .gpa = gpa, .p = undefined, .v = undefined };
+        f.main = try core.project.ensureMain(&p, gpa);
+        for (0..3) |i| {
+            var b: [16]u8 = undefined;
+            const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from(try std.fmt.bufPrint(&b, "T{d}", .{i})), .color = 0xf2a33a, .index = @intCast(i) } })).created;
+            _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 8 * tpq, .name = core.Name.from("Audio") } });
+            f.tracks[i] = t;
+        }
+        f.tracks[3] = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Keys"), .kind = .midi, .index = 3 } })).created;
+        f.ret = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("A Reverb"), .index = 4 } })).created;
+        _ = try p.apply(gpa, .{ .set_track_role = .{ .track = f.ret, .role = .ret } });
+        _ = try p.apply(gpa, .{ .set_send = .{ .track = f.tracks[0], .target = f.ret, .db = -12 } });
+        var v = try View.init(gpa, tk.defaults());
+        v.resize(1512, 982, 2);
+        av.setDirs(&v, presetsDir(), null);
+        av.openShipped(&v);
+        _ = try av.openPreset(&v, "arrange_session");
+        f.p = p;
+        f.v = v;
+        f.st.loop_start = 0;
+        f.st.loop_end = 16 * tpq;
+        return f;
+    }
+    fn deinit(f: *F) void {
+        f.other.deinit(f.gpa);
+        f.v.deinit();
+        f.p.deinit(f.gpa);
+    }
+    fn frame(f: *F) !void {
+        const reqs = f.v.update(&f.p, f.st, .{});
+        const out = try f.gpa.dupe(T.Request, reqs);
+        defer f.gpa.free(out);
+        f.v.requests.clearRetainingCapacity();
+        for (out) |r| switch (r) {
+            .edit => |e| _ = try f.p.apply(f.gpa, e.cmd),
+            .transport => |t| switch (t) {
+                .locate => |at| f.st.playhead = at,
+                .set_loop => |l| {
+                    f.st.loop_start = l.start;
+                    f.st.loop_end = l.end;
+                },
+                else => try f.other.append(f.gpa, r),
+            },
+            else => try f.other.append(f.gpa, r),
+        };
+    }
+    fn centre(f: *F, t: view.Target) ?[2]f32 {
+        const n = f.v.findNode(t) orelse return null;
+        const r = n.rect.intersect(n.clip);
+        if (r.w <= 0 or r.h <= 0) return null;
+        return .{ r.x + r.w / 2, r.y + r.h / 2 };
+    }
+    fn rect(f: *F, t: view.Target) !Rect {
+        return (f.v.findNode(t) orelse return error.NoNode).rect;
+    }
+    fn clickN(f: *F, t: view.Target, n: u8) !void {
+        try f.frame();
+        const c = f.centre(t) orelse return error.NoNode;
+        for (0..n) |k| {
+            try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1], .clicks = @intCast(k + 1) } });
+            try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+        }
+        try f.frame();
+    }
+    fn click(f: *F, t: view.Target) !void {
+        return f.clickN(t, 1);
+    }
+    fn live(kind: lu.Kind, id: Id, k: u16) view.Target {
+        return .{ .live = .{ .kind = kind, .id = id, .k = k } };
+    }
+    fn key(f: *F, k: T.Key, mods: T.Mods) !void {
+        try f.v.inject(.{ .key = .{ .key = k, .mods = mods } });
+        try f.frame();
+    }
+    fn typeText(f: *F, s: []const u8) !void {
+        try f.v.inject(.{ .text = .{ .text = s } });
+        try f.frame();
+    }
+    fn menuItem(f: *F, label: []const u8) !void {
+        const s = &f.v.ctx;
+        try testing.expect(s.open);
+        for (s.items[0..s.n], 0..) |*it, k| if (std.mem.eql(u8, it.text(), label)) {
+            const c = f.centre(.{ .ctx_item = @intCast(k) }) orelse return error.NotDrawn;
+            try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+            try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+            try f.frame();
+            return;
+        };
+        return error.NoItem;
+    }
+    fn idx(f: *F, id: Id) usize {
+        return f.p.trackIndex(id).?;
+    }
+};
+
+fn presetsDir() []const u8 {
+    const P = struct {
+        var buf: [512]u8 = undefined;
+    };
+    for ([_][]const u8{ "design/presets", "../../design/presets" }) |d| {
+        const z = std.fmt.bufPrintZ(&P.buf, "{s}/3daw-default.zon", .{d}) catch continue;
+        if (av.readFileZ(testing.allocator, z)) |src| {
+            testing.allocator.free(src);
+            return d;
+        } else |_| {}
+    }
+    return "design/presets";
+}
+
+test "D117 headers on the right: name strip, I/O and mixer columns; returns then Main at the bottom" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    const L = f.v.layout();
+    try testing.expect(L.hdr_right);
+    try testing.expectEqual(L.lanes.x + L.lanes.w, L.headers.x);
+    try testing.expectEqual(@as(f32, 1512), L.headers.x + L.headers.w);
+    // a normal track: name strip left, then I/O, then the mixer column, meter at the far right
+    const t0 = f.tracks[0];
+    const name = try f.rect(.{ .track_header = t0 });
+    const io = try f.rect(F.live(.in_type, t0, 0));
+    const act = try f.rect(.{ .mute = t0 });
+    const meter = try f.rect(.{ .track_meter = t0 });
+    try testing.expect(name.x >= L.headers.x and name.x + name.w <= io.x);
+    try testing.expect(io.x + io.w <= act.x and act.x + act.w <= meter.x);
+    for ([_]view.Target{ F.live(.in_ch, t0, 0), F.live(.monitor, t0, 0), F.live(.monitor, t0, 1), F.live(.monitor, t0, 2), F.live(.out, t0, 0), .{ .solo = t0 }, .{ .arm = t0 }, .{ .gain = t0 }, .{ .pan = t0 }, .{ .send = .{ .track = t0, .ret = f.ret } } }) |tg|
+        try testing.expect(f.v.findNode(tg) != null);
+    // the return: letter, S, Post / Pre, no arm; Main: cue and main outputs, volume, pan only
+    try testing.expect(f.v.findNode(.{ .arm = f.ret }) == null);
+    try testing.expect(f.v.findNode(F.live(.ret_prepost, f.ret, 0)) != null);
+    try testing.expect(f.v.findNode(.{ .mute = f.main }) == null and f.v.findNode(.{ .solo = f.main }) == null);
+    try testing.expect(f.v.findNode(F.live(.cue_out, f.main, 0)) != null and f.v.findNode(F.live(.out, f.main, 0)) != null);
+    try testing.expect(f.v.findNode(.{ .gain = f.main }) != null);
+    // Main at the very bottom of the track area, the return right above it
+    const rm = f.v.trackRow(L, f.idx(f.main));
+    const rr = f.v.trackRow(L, f.idx(f.ret));
+    try testing.expect(rr.y + rr.h <= rm.y + 0.5);
+    for (f.tracks) |t| try testing.expect(f.v.trackRow(L, f.idx(t)).y < rr.y);
+    try testing.expectApproxEqAbs(L.arr.y + L.arr.h - lh.bar_h, rm.y + rm.h, 0.5);
+    // the I/O switch hides the I/O column, the header gets narrower
+    const w0 = L.headers.w;
+    try f.click(.{ .view_switch = @intFromEnum(lh.Switch.io) });
+    try testing.expect(f.v.findNode(F.live(.in_type, t0, 0)) == null);
+    try testing.expectEqual(w0 - lh.io_w, f.v.layout().headers.w);
+    // dragging the header divider to the left widens the name strip (the column grows leftwards)
+    const hw0 = f.v.header_w;
+    const d = try f.rect(.{ .divider = .headers });
+    try f.v.inject(.{ .pointer_down = .{ .x = d.x + d.w / 2, .y = d.y + 100 } });
+    try f.frame();
+    try f.v.inject(.{ .pointer_move = .{ .x = d.x + d.w / 2 - 40, .y = d.y + 100 } });
+    try f.frame();
+    try f.v.inject(.{ .pointer_up = .{ .x = d.x + d.w / 2 - 40, .y = d.y + 100 } });
+    try f.frame();
+    try testing.expectEqual(hw0 + 40, f.v.header_w);
+}
+
+test "D117 I/O column: monitor In / Auto / Off, input channel and output menus, Post / Pre" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    const k = f.tracks[3];
+    try f.click(F.live(.monitor, k, 0));
+    try testing.expectEqual(core.project.Monitor.in, f.p.tracks.items[f.idx(k)].monitor);
+    try f.click(F.live(.monitor, k, 2));
+    try testing.expectEqual(core.project.Monitor.off, f.p.tracks.items[f.idx(k)].monitor);
+    // MIDI input channel menu
+    try f.click(F.live(.in_ch, k, 0));
+    try f.menuItem("Ch. 5");
+    try testing.expectEqual(@as(u8, 5), f.p.tracks.items[f.idx(k)].midi_in_channel);
+    // audio input channel menu
+    const a = f.tracks[1];
+    try f.click(F.live(.in_ch, a, 0));
+    try f.menuItem("2");
+    try testing.expectEqual(@as(u8, 1), f.p.tracks.items[f.idx(a)].input);
+    // output: into a group, then back to Main
+    const g = (try f.p.apply(f.gpa, .{ .add_track = .{ .name = core.Name.from("Bus"), .index = 0 } })).created;
+    _ = try f.p.apply(f.gpa, .{ .set_track_role = .{ .track = g, .role = .group } });
+    try f.click(F.live(.out, a, 0));
+    try f.menuItem("Bus");
+    try testing.expectEqual(g, f.p.tracks.items[f.idx(a)].parent);
+    try f.click(F.live(.out, a, 0));
+    try f.menuItem("Main");
+    try testing.expectEqual(core.project.none, f.p.tracks.items[f.idx(a)].parent);
+    // the return's Post / Pre switch flips every send into it
+    try f.click(F.live(.ret_prepost, f.ret, 0));
+    try testing.expect(lu.retPre(&f.p, f.ret));
+    try f.click(F.live(.ret_prepost, f.ret, 0));
+    try testing.expect(!lu.retPre(&f.p, f.ret));
+}
+
+test "D117 control row: Live's order, and the new controls act" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    const L = f.v.layout();
+    try testing.expect(L.live_bar.h > 0);
+    try testing.expect(L.live_bar.y >= L.top.y + L.top.h);
+    const R = lu.barRects(L);
+    const order = [_]Rect{ R.link, R.tap, R.tempo, R.nudge_down, R.nudge_up, R.signature, R.metronome, R.metro_menu, R.quant, R.key_badge, R.key, R.scale, R.follow, R.position, R.play, R.stop, R.record, R.overdub, R.auto, R.back, R.capture, R.session_rec, R.loop_start, R.punch_in, R.loop, R.punch_out, R.loop_len };
+    for (order[0 .. order.len - 1], order[1..]) |a, b| {
+        try testing.expect(a.w > 0);
+        try testing.expect(a.x + a.w <= b.x);
+    }
+    try testing.expect(R.loop_len.x + R.loop_len.w <= L.live_bar.x + L.live_bar.w);
+    // the transport targets sit in the control row (the MCP ids are the same as elsewhere)
+    try testing.expectEqual(R.play, view.transportRects(L).play);
+    try testing.expectEqual(R.play, (try f.rect(.play)));
+    // signature, quantisation, key and scale menus
+    try f.click(F.live(.signature, 0, 0));
+    try f.menuItem("3 / 4");
+    try testing.expectEqual(@as(u8, 3), f.p.beats_per_bar);
+    try f.click(F.live(.quant, 0, 0));
+    try f.menuItem("1/4");
+    try testing.expectEqual(core.project.session.Quant.quarter, f.p.launch_quant);
+    try f.click(F.live(.key, 0, 0));
+    try f.menuItem("D#/Eb");
+    try testing.expectEqual(@as(u8, 3), f.v.pr.root);
+    try f.click(F.live(.scale, 0, 0));
+    try f.menuItem("Minor");
+    try testing.expect(f.v.pr.mode == .minor);
+    // follow, overdub, metronome, back to arrangement
+    const fol = f.v.arr.follow;
+    try f.click(F.live(.follow, 0, 0));
+    try testing.expect(f.v.arr.follow != fol);
+    try f.click(F.live(.overdub, 0, 0));
+    try testing.expect(f.v.lv.overdub);
+    f.other.clearRetainingCapacity();
+    try f.click(.{ .live = .{ .kind = .metronome } });
+    try f.click(F.live(.back_to_arr, 0, 0));
+    var met = false;
+    var back = false;
+    for (f.other.items) |r| switch (r) {
+        .transport => |t| if (t == .metronome) {
+            met = true;
+        },
+        .session => |s| if (s == .back_to_arrangement) {
+            back = true;
+        },
+        else => {},
+    };
+    try testing.expect(met and back);
+    // nudge moves the song position a 32nd note
+    f.st.playhead = 4 * tpq;
+    try f.click(F.live(.nudge_up, 0, 0));
+    try testing.expectEqual(4 * tpq + @divTrunc(tpq, 32), f.st.playhead);
+    // loop length: drag up a bar
+    const ll = try f.rect(F.live(.loop_len, 0, 0));
+    try f.v.inject(.{ .pointer_down = .{ .x = ll.x + 10, .y = ll.y + 10 } });
+    try f.frame();
+    try f.v.inject(.{ .pointer_move = .{ .x = ll.x + 10, .y = ll.y + 4 } });
+    try f.frame();
+    try f.v.inject(.{ .pointer_up = .{ .x = ll.x + 10, .y = ll.y + 4 } });
+    try f.frame();
+    try testing.expectEqual(16 * tpq + 3 * tpq, f.st.loop_end); // 3/4 now: one bar = 3 beats
+}
+
+test "D117 locators: Set adds and removes, ← → jump, double-click renames, drag moves, Delete removes" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    const bar = 4 * tpq;
+    f.st.playhead = 8 * bar;
+    try f.click(F.live(.loc_set, 0, 0));
+    try testing.expectEqual(@as(usize, 1), f.p.locators.items.len);
+    try testing.expectEqual(8 * bar, f.p.locators.items[0].tick);
+    f.st.playhead = 2 * bar;
+    try f.click(F.live(.loc_set, 0, 0));
+    try testing.expectEqual(@as(usize, 2), f.p.locators.items.len);
+    try testing.expectEqual(2 * bar, f.p.locators.items[0].tick); // kept in time order
+    // Set on a locator deletes it (Live's Set button)
+    try f.click(F.live(.loc_set, 0, 0));
+    try testing.expectEqual(@as(usize, 1), f.p.locators.items.len);
+    _ = try f.p.apply(f.gpa, .{ .add_locator = .{ .tick = 4 * bar, .name = core.Name.from("verse") } });
+    // previous / next
+    f.st.playhead = 0;
+    try f.click(F.live(.loc_next, 0, 0));
+    try testing.expectEqual(4 * bar, f.st.playhead);
+    try f.click(F.live(.loc_next, 0, 0));
+    try testing.expectEqual(8 * bar, f.st.playhead);
+    try f.click(F.live(.loc_prev, 0, 0));
+    try testing.expectEqual(4 * bar, f.st.playhead);
+    // a click on a locator jumps there; a double-click renames it
+    const verse = f.p.locators.items[0].id;
+    f.st.playhead = 0;
+    try f.click(F.live(.locator, verse, 0));
+    try testing.expectEqual(4 * bar, f.st.playhead);
+    try f.clickN(F.live(.locator, verse, 0), 2);
+    try testing.expect(lu.editing(&f.v));
+    for (0..5) |_| try f.key(.backspace, .{});
+    try f.typeText("hook");
+    try f.key(.enter, .{});
+    try testing.expectEqualStrings("hook", f.p.locators.items[0].name.slice());
+    // drag it one bar later
+    const r = try f.rect(F.live(.locator, verse, 0));
+    const L = f.v.layout();
+    const dx = f.v.tickToX(L, 5 * bar) - f.v.tickToX(L, 4 * bar);
+    try f.v.inject(.{ .pointer_down = .{ .x = r.x + 3, .y = r.y + r.h / 2 } });
+    try f.frame();
+    try f.v.inject(.{ .pointer_move = .{ .x = r.x + 3 + dx, .y = r.y + r.h / 2 } });
+    try f.frame();
+    try f.v.inject(.{ .pointer_up = .{ .x = r.x + 3 + dx, .y = r.y + r.h / 2 } });
+    try f.frame();
+    try testing.expectEqual(5 * bar, f.p.locators.items[0].tick);
+    // selected locator + Delete
+    try f.click(F.live(.locator, verse, 0));
+    try f.key(.delete, .{});
+    try testing.expect(f.p.locatorIndex(verse) == null);
+    // double-click in the empty locator row adds one there
+    const n0 = f.p.locators.items.len;
+    const row = try f.rect(F.live(.loc_row, 0, 0));
+    try f.v.inject(.{ .pointer_down = .{ .x = row.x + 40, .y = row.y + 9 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = row.x + 40, .y = row.y + 9 } });
+    try f.v.inject(.{ .pointer_down = .{ .x = row.x + 40, .y = row.y + 9, .clicks = 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = row.x + 40, .y = row.y + 9 } });
+    try f.frame();
+    try testing.expectEqual(n0 + 1, f.p.locators.items.len);
+}
+
+test "D117 bottom strip: min:sec ruler, grid readout, H / W" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    var b: [16]u8 = undefined;
+    try testing.expectEqualStrings("0:00", lu.mmss(&b, 0));
+    try testing.expectEqualStrings("1:05", lu.mmss(&b, 65.2));
+    try testing.expectEqual(@as(f64, 5), lu.timeStep(12, 56));
+    try testing.expect(f.v.findNode(F.live(.time_ruler, 0, 0)) != null);
+    try testing.expect(f.v.findNode(F.live(.grid, 0, 0)) != null);
+    // the ruler locates; W fits the song's width
+    const tr = try f.rect(F.live(.time_ruler, 0, 0));
+    try f.v.inject(.{ .pointer_down = .{ .x = tr.x + 200, .y = tr.y + 8 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = tr.x + 200, .y = tr.y + 8 } });
+    try f.frame();
+    try testing.expect(f.st.playhead > 0);
+    const ppq0 = f.v.ppq;
+    try f.click(F.live(.fit_w, 0, 0));
+    try testing.expect(f.v.ppq != ppq0);
+    try f.click(F.live(.fit_h, 0, 0));
+}
+
+test "D117 browser: Collections, Library, Places; chips, search, back / forward, tags" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    // categories in Live's order down the sidebar
+    var prev: f32 = 0;
+    for ([_]lb.Cat{ .favorites, .blue, .all, .sounds, .drums, .instruments, .audio_effects, .midi_effects, .modulators, .panels, .plugins, .clips, .samples, .grooves, .tunings, .templates, .packs, .user_library, .current_project, .add_folder }) |c| {
+        const r = try f.rect(.{ .live_br = .{ .kind = .cat, .k = @intFromEnum(c) } });
+        try testing.expect(r.y > prev);
+        prev = r.y;
+    }
+    for (0..lb.chip_labels.len) |k| try testing.expect(f.v.findNode(.{ .live_br = .{ .kind = .chip, .k = @intCast(k) } }) != null);
+    // the browser has items only through a palette provider; feed two by hand
+    const b = &f.v.ws.browser;
+    b.key = std.math.maxInt(u64) - 1; // keep them (refresh keys on the provider + project)
+    try b.items.append(f.gpa, .{ .folder = 1, .section = .device, .key = 11, .title = "Reverb", .detail = "algorithmic" });
+    try b.items.append(f.gpa, .{ .folder = 3, .section = .sample, .key = 12, .title = "Kick 01", .detail = "" });
+    b.key = 0;
+    _ = &b;
+    // item classification and filters (pure: refresh would drop hand-fed items)
+    const rev = b.items.items[b.items.items.len - 2];
+    const kick = b.items.items[b.items.items.len - 1];
+    try testing.expectEqual(lb.Cat.audio_effects, lb.catOf(rev).?);
+    try testing.expect(lb.shows(&f.v, .drums, kick));
+    try testing.expect(!lb.shows(&f.v, .drums, rev));
+    f.v.lv_br.chips = @as(u16, 1) << @intFromEnum(lb.Chip.sample);
+    try testing.expect(!lb.shows(&f.v, .all, rev) and lb.shows(&f.v, .all, kick));
+    f.v.lv_br.chips = 0;
+    // Plug-Ins, then Samples; Back returns to Plug-Ins, Forward to Samples
+    try f.click(.{ .live_br = .{ .kind = .cat, .k = @intFromEnum(lb.Cat.plugins) } });
+    try f.click(.{ .live_br = .{ .kind = .cat, .k = @intFromEnum(lb.Cat.samples) } });
+    try f.click(.{ .live_br = .{ .kind = .back } });
+    try testing.expectEqual(lb.Cat.plugins, f.v.lv_br.cat);
+    try f.click(.{ .live_br = .{ .kind = .fwd } });
+    try testing.expectEqual(lb.Cat.samples, f.v.lv_br.cat);
+    // a chip toggles; typing in the search field filters by name
+    try f.click(.{ .live_br = .{ .kind = .chip, .k = @intFromEnum(lb.Chip.device) } });
+    try testing.expect(f.v.lv_br.chips != 0);
+    try f.click(.{ .live_br = .{ .kind = .search } });
+    try f.typeText("kic");
+    try testing.expectEqualStrings("kic", f.v.lv_br.search[0..f.v.lv_br.search_len]);
+    try testing.expect(lb.shows(&f.v, .samples, kick) == false); // the Device chip is on
+    try f.click(.{ .live_br = .{ .kind = .chip, .k = @intFromEnum(lb.Chip.device) } });
+    try testing.expect(lb.shows(&f.v, .samples, kick));
+    try f.click(.{ .live_br = .{ .kind = .search } }); // back into the field: Esc clears it
+    try f.key(.escape, .{});
+    try testing.expectEqual(@as(u8, 0), f.v.lv_br.search_len);
+    // empty categories say why
+    try testing.expect(lb.emptyNote(.grooves).len > 0);
+}
+
+test "D117 other workspaces keep their layout (headers left, one control row)" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    for (f.v.ws.list.items, 0..) |w, k| if (!w.id.eql("arrange_session")) {
+        av.switchTo(&f.v, k);
+        try f.frame();
+        const L = f.v.layout();
+        try testing.expect(!L.hdr_right);
+        try testing.expectEqual(@as(f32, 0), L.live_bar.h);
+        try testing.expectEqual(@as(f32, 0), L.locators.h);
+        try testing.expect(f.v.findNode(.{ .live = .{ .kind = .loc_set } }) == null);
+    };
+}
