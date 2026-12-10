@@ -52,6 +52,8 @@ pub const Status = struct {
     /// render done …). The UI copies it each frame; empty = nothing shown.
     message: []const u8 = "",
     severity: Severity = .info,
+    /// The running long job (render, export, save …) and its progress 0..1 (D111 sheet).
+    job: ?JobView = null,
 
     // ---- M3 (D51, D52)
     /// Live values of parameters that are automated or modulated (normalised 0..1): `base` =
@@ -276,6 +278,12 @@ pub const Transport = union(enum) {
 
 /// What `Window.frame` / `View.update` returns. The UI never edits the model: every edit is an
 /// `.edit` the app applies with `core.History.do(…, cmd, coalesce)`.
+pub const JobView = struct { kind: []const u8 = "", progress: f32 = 0 };
+
+/// D111 render dialog → app: load this project's saved settings, render (the app asks where),
+/// or cancel the running render. `go.tracks` points into View memory (valid until next frame).
+pub const RenderDialogReq = union(enum) { load, go: core.render_opts.Request, cancel };
+
 pub const Request = union(enum) {
     /// `coalesce` != 0 for continuous drags: one drag = one undo step (core.History).
     edit: struct { cmd: core.Command, coalesce: u64 = 0 },
@@ -304,6 +312,8 @@ pub const Request = union(enum) {
     rack_pick: struct { device: core.Id, note: ?u8 = null, start: u8 = 36 },
     /// ⌘S (Untitled: asks where), ⇧⌘S, ⌘O: the file dialogs (platform.file_dialog).
     file_action: enum { save, save_as, open },
+    /// D111 ⌘R render dialog.
+    render_dialog: RenderDialogReq,
     /// Sampler Rack: a browser row (local sample) dropped on the rack: like a file drop.
     rack_item: struct { device: core.Id, note: ?u8 = null, start: u8 = 36, section: PaletteSection, key: u64 },
 

@@ -72,7 +72,8 @@ pub const State = struct {
     end_marker: ?Tick = null,
     /// `X`: the view before the last `Z` (zoom back).
     zoom_back: ?struct { ppq: f32, sx: f32, sy: f32 } = null,
-    /// ⌘R: inline rename of a track or clip (Enter commits, Esc cancels, Tab = next track).
+    /// F2 / double-click a track name: inline rename of a track or clip (Enter commits, Esc
+    /// cancels, Tab = next track). ⌘R is the render dialog (D111).
     rename: ?Rename = null,
     /// Drag in progress started on a lane.
     drag_x0: f32 = 0,
@@ -456,7 +457,7 @@ pub const defaults = [_]Default{
     .{ .action = "track.add_midi", .chord = "Cmd+Shift+T" },
     .{ .action = "track.add_return", .chord = "Cmd+Opt+T" },
     .{ .action = "track.activate.1", .chord = "F1" },
-    .{ .action = "track.activate.2", .chord = "F2" },
+    // D111: F2 renames (⌘R is the render dialog); track 2's activator has no key now
     .{ .action = "track.activate.3", .chord = "F3" },
     .{ .action = "track.activate.4", .chord = "F4" },
     .{ .action = "track.activate.5", .chord = "F5" },
@@ -466,7 +467,9 @@ pub const defaults = [_]Default{
     .{ .action = "transport.record", .chord = "F9" },
     .{ .action = "transport.follow", .chord = "Opt+Shift+F" },
     .{ .action = "transport.metronome", .chord = "O" },
-    .{ .action = "arr.rename", .chord = "Cmd+R" },
+    .{ .action = "arr.rename", .chord = "F2" },
+    .{ .action = "file.render", .chord = "Cmd+R" },
+    .{ .action = "file.render", .chord = "Cmd+Shift+R" },
     .{ .action = "transport.play_from_start", .chord = "Space" },
     .{ .action = "arr.zoom_back", .chord = "X" },
     .{ .action = "arr.fit_height", .chord = "H" },
@@ -492,7 +495,16 @@ pub const defaults = [_]Default{
     .{ .action = "arr.automation", .chord = "A" },
 };
 
-// ------------------------------------------------------------------ ⌘R rename (inline)
+// ------------------------------------------------------------------ F2 rename (inline)
+
+/// Double-click on a track name: rename that track.
+pub fn renameTrack(v: *View, p: *const core.Project, id: Id) bool {
+    v.sel_track = id;
+    v.sel_clip = null;
+    v.pr.sel_clip = null;
+    v.arr.clips.clearRetainingCapacity();
+    return startRename(v, p);
+}
 
 fn startRename(v: *View, p: *const core.Project) bool {
     // a selected clip first, else the selected track
@@ -744,6 +756,10 @@ pub fn run(v: *View, action_in: []const u8) bool {
     if (eq(u8, action, "transport.start_marker") or eq(u8, action, "transport.end_marker")) {
         const at_t = if (v.arr.on) range(v).start else v.status.playhead;
         if (eq(u8, action, "transport.start_marker")) v.arr.start_marker = at_t else v.arr.end_marker = at_t;
+        return true;
+    }
+    if (eq(u8, action, "file.render")) { // D111: ⌘R / ⌘⇧R, anywhere
+        @import("render_ui.zig").open(v, p);
         return true;
     }
     if (eq(u8, action, "transport.metronome")) {

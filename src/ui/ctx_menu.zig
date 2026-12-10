@@ -643,7 +643,7 @@ fn clipItems(v: *View, parent: u8) void {
         .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].loop.on,
     };
     _ = add(s, parent, "Loop", .clip_loop, lp_on);
-    _ = add(s, parent, "Rename  ⌘R", .clip_rename, null);
+    _ = add(s, parent, "Rename  F2", .clip_rename, null);
     const col = add(s, parent, "Colour", .sub, null);
     const cur: u32 = switch (any) {
         .audio => |l| p.tracks.items[l.track].clips.items[l.clip].color,

@@ -45,6 +45,8 @@ pub const palette = @import("palette.zig");
 pub const session_ctl = @import("session_ctl.zig");
 /// Settings ▸ Audio / Record / MIDI (R25): settings.zon, devices, microphone permission.
 pub const settings_ctl = @import("settings_ctl.zig");
+/// D111 ⌘R render dialog: settings per project + the render job.
+pub const render_ctl = @import("render_ctl.zig");
 
 test {
     _ = audiofile;
@@ -790,7 +792,7 @@ pub const App = struct {
     fn finishLong(app: *App, l: *Long, err_in: ?anyerror) void {
         var err = err_in;
         if (err == null) switch (l.kind) {
-            .render, .mixdown, .stems => {},
+            .render, .mixdown, .stems, .rdialog => {},
             .track => app.finishTrack(l) catch |e| {
                 err = e;
             },
@@ -834,6 +836,7 @@ pub const App = struct {
                 err = e;
             },
         };
+        if (l.kind == .rdialog) if (app.win) |w| ui.render.finished(&w.view, err == null);
         if (err) |e| {
             app.say("{s} failed: {t}", .{ l.job.kindName(), e });
             mcp.completeLong(app.io, l.job, e);
@@ -867,6 +870,13 @@ pub const App = struct {
                 var y = x;
                 y.clips = try a.dupe(core.Id, x.clips);
                 break :blk .{ .render_track = y };
+            },
+            .render_export => |x| blk: {
+                var y = x;
+                y.tracks = try a.dupe(core.Id, x.tracks);
+                y.path = try a.dupe(u8, x.path);
+                y.settings.folder = try a.dupe(u8, x.settings.folder);
+                break :blk .{ .render_export = y };
             },
             else => return error.BadValue,
         }, .arena = a };
@@ -2095,6 +2105,7 @@ pub const App = struct {
                 const inst = app.engine.pluginInstance(x.device) orelse return app.sayWarn("That plugin is not loaded", .{});
                 inst.openEditor() catch |e| app.sayWarn("{s}: no editor ({t})", .{ inst.name, e });
             },
+            .render_dialog => |rd| try app.renderDialog(rd),
             .file_action => |fa| {
                 app.pal.text.clearRetainingCapacity(); // no typed path: the dialog asks
                 const act: palette.Action = switch (fa) {
@@ -2181,6 +2192,54 @@ pub const App = struct {
         defer file_dialog.mode = was;
         return file_dialog.saveFile(a, o);
     }
+    // ---- D111 render dialog (⌘R)
+
+    /// The end of a render range given only its start: the end marker, else the song end.
+    fn renderEnd(app: *App, start: core.Tick) core.Tick {
+        if (app.win) |w| if (w.view.arr.end_marker) |m| if (m > start) return m;
+        return @max(start + core.time.ticks_per_quarter * 4, engine.engine.projectEnd(&app.project));
+    }
+
+    /// The save window for a render: `<Project>.<ext>` in the last folder rendered to.
+    fn askRenderPath(app: *App, a: std.mem.Allocator, s: core.render_opts.Settings) !?[]const u8 {
+        const n = app.project.name.slice();
+        const name = try std.fmt.allocPrint(a, "{s}.{s}", .{ if (n.len > 0) n else "Untitled", s.file_type.ext() });
+        return app.saveFile(a, .{ .kind = .export_audio, .title = "Export Audio", .name = name, .folder = if (s.folder.len > 0) s.folder else render_ctl.lastFolder(), .ext = s.file_type.ext() });
+    }
+
+    fn renderDialog(app: *App, rd: ui.types.RenderDialogReq) !void {
+        const w = app.win orelse return;
+        var arena = std.heap.ArenaAllocator.init(app.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        switch (rd) {
+            .load => {
+                const s = render_ctl.load(a, app.io, app.folder);
+                render_ctl.setLastFolder(s.folder);
+                ui.render.applyLoaded(&w.view, s);
+            },
+            .cancel => _ = try app.cancelLong(),
+            .go => |r| {
+                var s = r.settings;
+                s.folder = render_ctl.lastFolder();
+                const path = (try app.askRenderPath(a, s)) orelse {
+                    ui.render.finished(&w.view, false);
+                    return app.say("Export cancelled", .{});
+                };
+                s.folder = std.fs.path.dirname(path) orelse "";
+                render_ctl.setLastFolder(s.folder);
+                render_ctl.save(app.gpa, app.io, app.folder, s); // per project (render.json)
+                var req = r;
+                req.settings = s;
+                req.path = path;
+                app.startUiLong(.{ .render_export = req }) catch |e| {
+                    ui.render.finished(&w.view, false);
+                    return e;
+                };
+            },
+        }
+    }
+
     /// The project still lives in its temp session folder ($TMPDIR/3daw/session-<pid>).
     pub fn isUntitled(app: *const App) bool {
         const parent = std.fs.path.dirname(app.folder) orelse return false;
@@ -2270,6 +2329,7 @@ pub const App = struct {
         const shared = app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s;
         var s = app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
         settings_ctl.fillStatus(app, &s);
+        if (app.long) |l| s.job = .{ .kind = l.job.kindName(), .progress = l.fraction() };
         return s;
     }
 
@@ -2607,7 +2667,7 @@ const Retiring = struct { store: *io_mod.MediaStore, seq: u64 };
 /// the app's MediaStore, which is append-only with immutable buffers and is not replaced while
 /// a long job runs: opens are long jobs too, and run one at a time).
 const Long = struct {
-    const Kind = enum { render, save, open, als, aaf, join, mixdown, stems, track };
+    const Kind = enum { render, save, open, als, aaf, join, mixdown, stems, track, rdialog };
     const X = engine.export_;
 
     kind: Kind,
@@ -2638,6 +2698,8 @@ const Long = struct {
     message: []u8 = &.{},
     /// render: graph + plugin instances prepared on the main thread (destroyed there too).
     offline: ?*engine.Offline = null,
+    /// D111 render dialog export (prepared on the main thread, rendered on the worker).
+    rd: ?*render_ctl.Job = null,
     /// docs/export.md: mixdown / stems / freeze / bounce (prepared and destroyed on the main
     /// thread, rendered on the worker).
     xr: ?*X.Render = null,
@@ -2666,6 +2728,7 @@ const Long = struct {
             .export_mixdown => .mixdown,
             .export_stems => .stems,
             .render_track => .track,
+            .render_export => .rdialog,
             else => unreachable,
         }, .job = job, .io = app.io, .gpa = gpa };
         errdefer l.destroy(gpa);
@@ -2702,6 +2765,14 @@ const Long = struct {
                 l.store = app.media;
                 l.enc = encodeOf(x.opts);
                 l.xr = try X.Render.prepare(gpa, &l.project, l.store, app.off_loader.loader(), .{ .start = x.range.start, .end = endOf(&l.project, x.range.end), .tail = tailOf(x.opts) });
+            },
+            .render_export => |x| {
+                var arena = std.heap.ArenaAllocator.init(gpa);
+                defer arena.deinit();
+                var r = x;
+                if (r.end <= 0) r.end = app.renderEnd(r.start);
+                const path = if (x.path.len > 0) x.path else (try app.askRenderPath(arena.allocator(), x.settings)) orelse return error.Canceled;
+                l.rd = try render_ctl.Job.prepare(gpa, app.io, &app.project, app.media, app.off_loader.loader(), r, path);
             },
             .export_stems => |x| {
                 l.path = try gpa.dupe(u8, x.dir);
@@ -2783,6 +2854,7 @@ const Long = struct {
         if (l.session) |s| s.close();
         if (l.offline) |o| o.destroy();
         if (l.xr) |x| x.destroy();
+        if (l.rd) |r| r.destroy();
         for (l.stem_names) |n| gpa.free(n);
         gpa.free(l.stem_names);
         gpa.free(l.track_wav);
@@ -2794,7 +2866,7 @@ const Long = struct {
     }
 
     fn fraction(l: *Long) f32 {
-        if (l.kind == .render or l.kind == .mixdown or l.kind == .stems or l.kind == .track) return l.render_progress.fraction();
+        if (l.kind == .render or l.kind == .mixdown or l.kind == .stems or l.kind == .track or l.kind == .rdialog) return l.render_progress.fraction();
         return @min(1, @as(f32, @floatFromInt(l.done_steps.load(.acquire))) / @as(f32, @floatFromInt(@max(1, l.steps))));
     }
 
@@ -2814,6 +2886,12 @@ const Long = struct {
             },
             .mixdown => try l.exportMixdown(),
             .stems => try l.exportStems(),
+            .rdialog => {
+                const rd = l.rd.?;
+                try rd.work(&l.render_progress);
+                l.result_json = try rd.resultJson(l.gpa);
+                l.message = try std.fmt.allocPrint(l.gpa, "Exported {d} file(s) to {s} ({d:.1}x real time)", .{ rd.written.items.len, rd.dir, if (rd.wall_s > 0) @as(f64, @floatFromInt(rd.frames)) / rd.renders[0].sampleRate() / rd.wall_s else 0 });
+            },
             .track => {
                 var m = try X.MemSink.init(l.gpa, 1);
                 defer m.deinit();

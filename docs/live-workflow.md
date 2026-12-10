@@ -19,7 +19,7 @@ in 3DAW the way he does in Live 12, using the same hands, in the **Classic** loo
 |---|---|
 | Arrangement edits composed of existing commands, each one undo step (also when shared). Covers split, crop, clear, delete/insert/duplicate time, duplicate, clipboard by value (cut→paste works after the source is gone), paste, nudge, fades, MIDI consolidate | `src/core/arrange.zig` |
 | `Request.arrange` → appcore `Core.arrange` (grouped undo), MCP tool `arrange_edit` | `src/ui/types.zig`, `src/appcore/core.zig`, `src/mcp/{server,host}.zig`, `src/app/app.zig` |
-| Arrangement UI: time selection and insert marker, multi-select, the Live clip grammar (title bar moves the clip, its body selects time), clipboard, grid ⌘1–⌘5, Follow, ⌘R inline rename, exclusive solo/arm, the Live key map | `src/ui/arrsel_ui.zig` (hooked into `view.zig`, `areas_view.zig`) |
+| Arrangement UI: time selection and insert marker, multi-select, the Live clip grammar (title bar moves the clip, its body selects time), clipboard, grid ⌘1–⌘5, Follow, F2 / double-click inline rename, the ⌘R render dialog (`src/ui/render_ui.zig`, `src/app/render_ctl.zig`), exclusive solo/arm, the Live key map | `src/ui/arrsel_ui.zig` (hooked into `view.zig`, `areas_view.zig`) |
 | Tests: core (9), UI (7 + the Share/Join guard), collab convergence + per-user undo, e2e MCP cases `live_keys` and `live_arrange_edit` | `src/core/arrange.zig`, `src/ui/live_workflow_test.zig`, `src/collab/tests.zig`, `tests/e2e/cases/live_workflow.py` |
 
 **Key map.** Every chord below is a workspace action (`arr.*`, `grid.*`, `track.*`,
@@ -93,7 +93,7 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Loop the selection | ⌘L | works | Sets the loop to the selection and switches it on. Without a selection, ⌘L toggles the loop. |
 | Loop on/off | Loop switch | works | LOOP in the control bar. |
 | Drag the loop brace | ruler | works | Body, left and right edges. |
-| Start / loop start / loop end / end markers | ⌘F9 / ⌘F10 / ⌘F11 / ⌘F12 | works | At the insert marker (or the playhead). A click in the arrangement also sets the start marker, and Space plays from it, as in Live. Both markers show as triangles in the ruler. The end marker is drawn but does not limit exports yet. |
+| Start / loop start / loop end / end markers | ⌘F9 / ⌘F10 / ⌘F11 / ⌘F12 | works | At the insert marker (or the playhead). A click in the arrangement also sets the start marker, and Space plays from it, as in Live. Both markers show as triangles in the ruler. The end marker limits exports: the render dialog ends there when there is no selection or loop, and the ⌘K mixdown / stems / render end there too. |
 | Nudge the loop / halve or double it | click the brace, then ← → / ↑ ↓ / ⌘↑ ⌘↓ / ⌘← ⌘→ | works | With the loop brace selected: nudge by the grid, move by its own length, double / halve, lengthen / shorten by the grid. A click elsewhere gives the arrows back to clips. |
 | Punch in / out | switches | missing | |
 
@@ -194,10 +194,11 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 |---|---|---|---|
 | Solo selected | S | works | Exclusive in Arrange + Session (Live's default). ⌘-click on a solo button adds to the others. |
 | Arm selected | C | works | Exclusive in Arrange + Session. ⌘-click adds. |
-| Activator (mute) | 0, F1–F8 | works | F1–F8 toggle tracks 1–8. |
+| Activator (mute) | 0, F1–F8 | partial | F1 and F3–F8 toggle tracks 1 and 3–8. F2 renames (D111), so track 2 has no activator key. |
 | Fold / unfold group | U | works | Group tracks. |
 | Group / ungroup | ⌘G / ⇧⌘G | works | |
-| Rename | ⌘R | works | Inline field over the name. The selected clip is renamed first, else the selected track. Tab goes on to the next track, Return commits, Esc cancels. |
+| Rename | ⌘R | differs | F2, or double-click a track name (D111: ⌘R is the render dialog). Inline field over the name. The selected clip is renamed first, else the selected track. Tab goes on to the next track, Return commits, Esc cancels. Right-click a clip ▸ Rename too. |
+| Export Audio | ⌘R / ⇧⌘R | works | D111. One sheet under the top bar (no stack of windows). It opens on the current selection: a time selection's start and length, else the loop brace when it is on, else the song start to the end marker. A selection over two or more tracks preselects Selected Tracks Only. Options: Rendered Track (Main / All Individual Tracks / Selected Tracks Only), Render Start and Length (bars.beats.sixteenths, ‹ › a beat, « » a bar), Include Return and Main Effects, Render as Loop, Convert to Mono, Normalize, Create Analysis File, Sample Rate, Encode PCM with WAV / AIFF / FLAC at 16, 24 or 32-bit float (default, D112), Dither. Encode MP3 shows off with its reason (no encoder built in). Export… opens the save window in the last folder; individual tracks land beside the chosen name as `<Name> <Track>.wav`, every return its own file, plus `<Name> Main` for All. A progress bar and Cancel show while it renders offline. The settings are saved per project (`render.json`). |
 | New audio / MIDI / return track | ⌘T / ⇧⌘T / ⌥⌘T | works | |
 | Delete track | ⌫ on its title bar | differs | ⌘⌫ with the track selected. |
 | Freeze / unfreeze | ⌥⇧⌘F | partial | ⌘K "Freeze selected track" and MCP `track_freeze`. No key yet. |
@@ -343,8 +344,8 @@ and the Classic look. Keep Live open next to it if you want to compare.
 **Tracks**
 
 23. Click the solo button on track 1, then on track 2: only track 2 is soloed (exclusive). ⌘-click track 1's solo: both are soloed.
-24. Select a track and press S, C and 0: solo, arm and activator. Press F1 and F2: tracks 1 and 2 switch off and on.
-25. Select a track and press ⌘R. Type a name and press Tab: the next track's name opens; type it and press Return. Click a clip title, ⌘R, rename the clip.
+24. Select a track and press S, C and 0: solo, arm and activator. Press F1 and F3: tracks 1 and 3 switch off and on.
+25. Select a track and press F2 (or double-click its name). Type a name and press Tab: the next track's name opens; type it and press Return. Click a clip title, F2, rename the clip. Drag a time selection over two tracks and press ⌘R: the Export Audio sheet shows that start and length with Selected Tracks Only; press Export… and pick a folder.
 26. Select a track and press ⌘G: it goes into a new group. U folds and unfolds it. ⇧⌘G takes a track out again.
 27. Press A: every track's automation lanes open. Draw a few points on a volume lane, press A again.
 

@@ -258,7 +258,7 @@ pub const Core = struct {
             .tune_learn => |x| _ = try c.tuneLearn(x.device),
             .tune_forget => |x| try c.tuneForget(x.device),
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
-            .save_panel, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .file_action => try h.vt.plugin(h.ctx, r),
+            .save_panel, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .file_action, .render_dialog => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
         }
     }

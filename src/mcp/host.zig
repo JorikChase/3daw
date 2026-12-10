@@ -654,6 +654,10 @@ pub const Request = union(enum) {
     export_mixdown: struct { range: Range, path: []const u8, opts: ExportOpts = .{} },
     export_stems: struct { range: Range, dir: []const u8, tracks: []const core.Id = &.{}, fx: bool = true, post_fader: bool = true, include_mix: bool = false, opts: ExportOpts = .{} },
     render_track: TrackRender,
+    /// D111 render dialog: Live's Export Audio options (core.render_opts). `path` = the file
+    /// (Main) or the name individual files are named after (`<name> <Track>.<ext>` beside it);
+    /// empty = ask with the save window (the stub under MCP: answer it with dialog_answer).
+    render_export: core.render_opts.Request,
     /// Cancel the running long job (render / export / freeze / bounce). Not a long job itself.
     job_cancel,
     save: []const u8,
@@ -706,7 +710,7 @@ pub const Job = struct {
 
     pub fn isLong(j: *const Job) bool {
         return switch (j.req) {
-            .render_offline, .export_mixdown, .export_stems, .render_track, .save, .open, .open_als, .open_aaf, .session_join => true,
+            .render_offline, .export_mixdown, .export_stems, .render_track, .render_export, .save, .open, .open_als, .open_aaf, .session_join => true,
             else => false,
         };
     }
@@ -717,6 +721,7 @@ pub const Job = struct {
             .render_offline => "render_offline",
             .export_mixdown => "export_mixdown",
             .export_stems => "export_stems",
+            .render_export => "render_export",
             .render_track => |r| if (r.op == .freeze) "track_freeze" else "bounce_in_place",
             .save => "project_save",
             .open => "project_open",
@@ -760,6 +765,7 @@ fn writeLongOk(job: *const Job, s: *Stringify) !void {
         .session_join => try s.write(.{ .ok = true }),
         .export_mixdown => |a| try s.write(.{ .ok = true, .path = a.path }),
         .export_stems => |a| try s.write(.{ .ok = true, .dir = a.dir }),
+        .render_export => |a| try s.write(.{ .ok = true, .path = a.path }),
         .render_track => |a| try s.write(.{ .ok = true, .track = a.track }),
         else => unreachable,
     }
@@ -930,7 +936,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try h.openProject(p, path);
             try s.write(.{ .ok = true, .path = path });
         },
-        .open_als, .open_aaf, .session_join, .export_mixdown, .export_stems, .render_track => return error.Unsupported, // needs a host with beginLong
+        .open_als, .open_aaf, .session_join, .export_mixdown, .export_stems, .render_track, .render_export => return error.Unsupported, // needs a host with beginLong
         .job_cancel => try s.write(.{ .ok = true, .canceled = try h.cancelLong(p) }),
         .panel => |r| try h.panel(p, r, job.arena, s),
         .instrument => |r| try h.instrument(p, r, job.arena, s),

@@ -800,7 +800,8 @@ pub const Palette = struct {
                 const path = try p.needPath(text, act);
                 const arg_len = if (pathArg(text)) |pa| pa.len else 0;
                 const o = exportOpts(text[0 .. text.len - arg_len]);
-                const range: mcp.Range = .{ .start = 0, .end = 0 };
+                // D111: the end marker limits the range (0 = the end of the song)
+                const range: mcp.Range = .{ .start = 0, .end = if (app.win) |w| w.view.arr.end_marker orelse 0 else 0 };
                 if (act == .export_mixdown)
                     try app.startUiLong(.{ .export_mixdown = .{ .range = range, .path = path, .opts = o.opts } })
                 else
@@ -909,7 +910,7 @@ pub const Palette = struct {
                 app.say("Wrote {s}: {d} tracks, {d} clips, {d} media file(s); {d} things not exported (see log)", .{ std.fs.path.basename(path), r.tracks, r.clips, r.media, r.lines.len });
             },
             .save_as => try app.startUiLong(.{ .save = try p.needPath(text, act) }),
-            .render_to => try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = @import("engine").engine.projectEnd(&app.project) }, .path = try p.needPath(text, act) } }),
+            .render_to => try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = if (app.win) |w| w.view.arr.end_marker orelse @import("engine").engine.projectEnd(&app.project) else @import("engine").engine.projectEnd(&app.project) }, .path = try p.needPath(text, act) } }),
             .import_audio => try app.importAt(try p.needPath(text, act), track, app.engine.snapshot().playhead),
             .import_midi => try app.importAt(try p.needPath(text, act), track, app.engine.snapshot().playhead),
             .export_midi, .export_midi_clip => {
