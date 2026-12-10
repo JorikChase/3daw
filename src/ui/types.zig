@@ -33,6 +33,9 @@ pub const SessionReq = union(enum) {
     slot_record: struct { track: core.Id, scene: core.Id },
 };
 
+/// D110: one live note-on on an armed MIDI track (song time of the key press).
+pub const LiveNote = struct { track: core.Id, tick: core.Tick, key: u8, velocity: f32 };
+
 pub const Status = struct {
     playhead: core.Tick = 0,
     playing: bool = false,
@@ -85,6 +88,8 @@ pub const Status = struct {
     midi_ports: []const MidiPort = &.{},
     /// Takes being recorded right now: the clip grows with its waveform every frame.
     rec_live: []const RecLive = &.{},
+    /// D110 3MAGIC: note-ons played live into armed MIDI tracks since the last frame.
+    live_notes: []const LiveNote = &.{},
 };
 
 /// A take being recorded: one peak / RMS value per `block_ticks` from `start` (latency-compensated,
@@ -329,6 +334,9 @@ pub const Request = union(enum) {
     /// Sampler Rack: "Pick files…" (the open panel, several files or folders) → fill empty pads
     /// from `start`, or replace the pad at `note`.
     rack_pick: struct { device: core.Id, note: ?u8 = null, start: u8 = 36 },
+    /// D110 3MAGIC: load a factory / user instrument preset into a native instrument (a drums
+    /// output gets a kit). `name` points into View memory (valid until the next frame).
+    inst_preset: struct { device: core.Id, name: []const u8 },
     /// ⌘S (Untitled: asks where), ⇧⌘S, ⌘O: the file dialogs (platform.file_dialog).
     file_action: enum { save, save_as, open },
     /// D111 ⌘R render dialog.

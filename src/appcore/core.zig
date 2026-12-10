@@ -176,6 +176,8 @@ pub const Core = struct {
     live: std.ArrayList(LiveTake) = .empty,
     ui_live: std.ArrayList(T.RecLive) = .empty,
     live_params: std.ArrayList(T.ParamValue) = .empty,
+    /// D110: live note-ons drained from the engine this frame (`status().live_notes`).
+    live_notes: [64]T.LiveNote = undefined,
     live_mods: std.ArrayList(T.ModValue) = .empty,
     fx_gr: std.ArrayList(T.FxGr) = .empty,
     reverb_views: std.ArrayList(T.ReverbView) = .empty,
@@ -260,7 +262,7 @@ pub const Core = struct {
             .tune_learn => |x| _ = try c.tuneLearn(x.device),
             .tune_forget => |x| try c.tuneForget(x.device),
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
-            .save_panel, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .file_action, .render_dialog => try h.vt.plugin(h.ctx, r),
+            .save_panel, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .inst_preset, .file_action, .render_dialog => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
             .dt_call, .dt_theme, .dt_share, .dt_open_source => try h.vt.devtools(h.ctx, r),
         }
@@ -742,10 +744,20 @@ pub const Core = struct {
             .slot_rec_scene = if (c.sess.rec) |r| r.scene else 0,
             .rec_prefs = c.rec_prefs,
             .rec_live = c.liveViews(s.sample_rate),
+            .live_notes = c.liveNotes(),
             .audio = audioView(&s),
             .message = message,
             .severity = severity,
         };
+    }
+
+    /// D110: note-ons played into armed MIDI tracks since the last status (the 3MAGIC grid turns
+    /// those on a source track into balls).
+    fn liveNotes(c: *Core) []const T.LiveNote {
+        var buf: [64]engine.graph.midi.RecMsg = undefined;
+        const n = c.eng.drainNoteTap(&buf);
+        for (buf[0..n], 0..) |m, i| c.live_notes[i] = .{ .track = m.track, .tick = m.tick, .key = m.msg.bytes[1] & 0x7f, .velocity = @as(f32, @floatFromInt(m.msg.bytes[2] & 0x7f)) / 127 };
+        return c.live_notes[0..n];
     }
 
     /// Normalised current value of a parameter (automation base).

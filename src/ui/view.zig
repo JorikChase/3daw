@@ -692,6 +692,8 @@ const Drag = union(enum) {
     orb_morph,
     /// D108 3MAGIC: routing a waterway / cable.
     magic_route,
+    /// D110 step editor: painting step velocities.
+    magic_vel,
     overview_seek,
     pattern_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
     /// D93: painting step cells (the first cell decided on / off).
@@ -1941,6 +1943,7 @@ pub const View = struct {
             .browser_item, .overview_seek => editors.pointerDrag(v, x, y),
             .orb_morph => aero.pointerDrag(v, x),
             .magic_route => magic.pointerDrag(v, x, y, mods),
+            .magic_vel => magic.velDrag(v, x, y),
         }
     }
 
