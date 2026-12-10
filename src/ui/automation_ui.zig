@@ -51,21 +51,31 @@ pub fn computeRows(v: *View, p: *const core.Project) void {
     v.row_top.clearRetainingCapacity();
     v.row_h.clearRetainingCapacity();
     const takes = @import("takes_ui.zig"); // D69 take lanes add height too
-    if (v.auto_open.count() == 0 and v.folded.count() == 0 and v.track_hs.count() == 0 and !takes.anyShown(p)) return; // uniform rows: trackRow's fast path
+    const live = @import("live_hdr_ui.zig");
+    const docking = live.on(v); // Live layout: Returns + Main docked at the bottom
+    if (!docking) {
+        v.lh.docking = false;
+        v.lh.dock_off.clearRetainingCapacity();
+    }
+    if (!docking and v.auto_open.count() == 0 and v.folded.count() == 0 and v.track_hs.count() == 0 and !takes.anyShown(p)) return; // uniform rows: trackRow's fast path
     var y: f32 = 0;
     v.row_top.ensureTotalCapacity(v.gpa, p.tracks.items.len + 1) catch return;
     v.row_h.ensureTotalCapacity(v.gpa, p.tracks.items.len) catch {
         v.row_top.clearRetainingCapacity();
         return;
     };
+    var full: [512]f32 = undefined; // block heights for the dock (tracks past 512 never dock)
     for (p.tracks.items, 0..) |*tr, i| {
         v.row_top.appendAssumeCapacity(y);
         const h = v.trackH(tr.id); // M5: per-track height (drag the bottom edge)
         v.row_h.appendAssumeCapacity(h);
-        if (@import("mixer_ui.zig").hidden(v, p, i)) continue; // M4: inside a folded group
-        y += h + extraHeight(v, tr) + takes.extraHeight(tr);
+        const block = if (@import("mixer_ui.zig").hidden(v, p, i)) 0 else h + extraHeight(v, tr) + takes.extraHeight(tr); // M4: inside a folded group
+        if (i < full.len) full[i] = block;
+        if (docking and live.isDockRole(tr.role) and i < full.len) continue; // drawn in the dock
+        y += block;
     }
     v.row_top.appendAssumeCapacity(y);
+    if (docking) live.layoutDock(v, p, full[0..@min(full.len, p.tracks.items.len)]);
 }
 
 pub fn toggle(v: *View, p: *const core.Project, track: Id) void {
@@ -617,8 +627,8 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
     const put = View.put;
     const is_open = isOpen(v, tr.id);
     const row = v.trackRow(L, ti);
-    const rv = View.vis(row, L.arr);
-    try put(w, first, filter, .{ .id = try F(&idb, "{s}.header.automation", .{tid}), .parent = try F(&pidb, "{s}.header", .{tid}), .role = "toggle", .name = "Show automation", .rect = autoToggleRect(vw.headerParts(row, L.headers.w)), .visible = rv, .extra = try F(&b1, ",\"checked\":{}", .{is_open}), .actions = "[\"click\"]" });
+    const rv = View.vis(row, @import("live_hdr_ui.zig").headerClip(v, L, ti));
+    try put(w, first, filter, .{ .id = try F(&idb, "{s}.header.automation", .{tid}), .parent = try F(&pidb, "{s}.header", .{tid}), .role = "toggle", .name = "Show automation", .rect = autoToggleRect(vw.headerParts(row, L.headers.w)), .visible = rv and @import("live_hdr_ui.zig").fullVis(autoToggleRect(vw.headerParts(row, L.headers.w)), @import("live_hdr_ui.zig").headerClip(v, L, ti)), .extra = try F(&b1, ",\"checked\":{}", .{is_open}), .actions = "[\"click\"]" });
     // "+LFO / +Rnd / +Env / +Mac" (UX audit F8: Tab reached them, MCP could not)
     {
         const kinds = [_]M.ModulatorKind{ .lfo, .random, .envelope_follower, .macro };

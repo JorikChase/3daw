@@ -1,0 +1,44 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3MAGIC · pixel style test</title>
+<!--@css-->
+<style>body.px{--bg:#0a0b14;--ink:#e6e8f2;--ink2:#a7adc4;--ink3:#6c7290;--line:#22263a;--a1:#3fb6e8;--a2:#d870e8;--a3:#f2cf3f;--a4:#62c96a;--card:#10121e;--card2:#151827}
+canvas.pix{image-rendering:pixelated;display:block}
+.rp{display:flex;gap:0;height:22px;border-radius:4px;overflow:hidden;margin:3px 0}.rp i{flex:1}
+.rp+small{font:11px var(--mono);color:var(--ink3)}</style>
+</head><body class="px"><div class="page">
+<div class="kicker">3MAGIC · pixel-art style test · D107 · D101 · D105 · D6</div>
+<h1>3MAGIC — <em>pixel</em> vignette</h1>
+<p class="lede">One corner of the 3MAGIC island at the target pixel scale: a vial with its automaton, the waterway bending round the grid with a wooden gate, a heat-sink module placed freely with a sagging cable, essence marbles riding the water. Moody, layered and finely pixelated: limited material palettes graded by coloured light, haze under the island, moss and rust on industrial stone. Original art, drawn by a procedural pixel renderer in this board.</p>
+
+<h2>2× (the app uses 2–4.5× depending on the window)</h2>
+<canvas class="pix" id="x2"></canvas>
+<p class="cap">Native canvas 360 × 200 art pixels (a cropped corner), shown at 2× (720 × 400 px). In the app the whole scene renders at a native size (≈ 640 × 400 art px for 1440 × 900 pt) and is scaled by an integer factor chosen from the window: 4.5 screen px per art pixel on a 2× display at 1440 × 900 pt (≈ 2.25 pt), which is at or finer than the top-down action-game reference; 3× at 1024 × 640.</p>
+
+<div class="grid" style="grid-template-columns:480px 1fr;gap:26px;align-items:start;margin-top:26px">
+<div><h3>1× (native 360 × 200)</h3><canvas class="pix" id="x1"></canvas><p class="cap">Every pixel placed by rule: material + light level → shade from the material's ramp, dithered.</p></div>
+<div><h3>4× crop: vial, cable, gate</h3><canvas class="pix" id="x4"></canvas><p class="cap">Automaton cells are 1 art pixel (the rainbow ramp, quantised to 7 steps); embers fall back to the material ramp. The gate holds the water higher upstream (lighter band).</p></div>
+</div>
+
+<h2>Animation frames (2×, every 8th tick, vial and waterway)</h2>
+<div style="display:flex;gap:12px;flex-wrap:wrap" id="frames"></div>
+<p class="cap">The automaton grows, the marbles ride the waterway. In the app: automata tick at 15 Hz, water shimmer cycles 4 palette-indexed frames, marbles move per frame (sub-pixel positions snapped to the art grid), so motion stays crisp.</p>
+
+<h2>Palette and light</h2>
+<div class="grid g2">
+<div class="card"><h3>Material ramps (≈ 50 colours in all)</h3><div id="ramps"></div><p class="cap">Each material has its own 4–7-shade ramp, cool in the shadows and warm in the lights. No colour outside these ramps except the emissive rainbow (7) and fog.</p></div>
+<div>
+<div class="card" style="margin-bottom:16px"><h3>Light: graded, not added</h3><ul><li>A pixel stores a <b>material</b> and a <b>light level</b> (0…ramp length). Ambient falls from the top-left; point lights (the vial's automaton, the module's ember slit, the water at the gate) raise the level and pull the shade toward the light's hue.</li><li>Fractional levels are <b>ordered-dithered</b> (Bayer 4 × 4), which gives the soft falloff a fine pixel texture instead of banding.</li><li>Emissive pixels (automaton cells, marble cores, the ember slit) ignore light: they <i>are</i> light.</li></ul></div>
+<div class="card"><h3>Depth layers and atmosphere (without a background)</h3><ol style="margin:0;padding-left:18px"><li><b>Under-layer</b>: pilings and the spill dissolving into dithered haze (cool, low contrast).</li><li><b>Island</b>: stone tiles, edges, moss, the waterway.</li><li><b>Objects</b>: vial, module, gate, cable (depth-sorted per pixel).</li><li><b>Live</b>: automaton cells, marbles, water shimmer, dust motes.</li><li><b>Haze bank</b>: a low fog band in front of the lower edge.</li></ol><p class="cap">D105 says no background; D107 asks for heavy atmosphere. Reading: atmosphere comes from the objects' own layers and fog — there is no scenery behind them. To confirm.</p></div>
+</div></div>
+<p class="footer">Original procedural pixel art (D6): no sprites, palettes or assets from any game; the style is described in our own words.</p>
+</div>
+<!--@js-->
+<script>
+const img=magicVignette(360,200,3,{tick:48});
+PX.blit(document.getElementById('x1'),img,1);PX.blit(document.getElementById('x2'),img,2);PX.blit(document.getElementById('x4'),img,4,[70,20,200,150]);
+const fr=document.getElementById('frames');
+[16,24,32,40,48,56].forEach((t,i)=>{const c=document.createElement('canvas');c.className='pix';fr.appendChild(c);const im=magicVignette(360,200,3,{tick:t,marbles:[[0.95+i*0.09,0],[1.4+i*0.09,3],[1.85+i*0.09,5],[4.4+i*0.09,1]]});PX.blit(c,im,2,[115,8,115,110]);});
+const rp=document.getElementById('ramps');
+Object.entries(PX.RAMPS).concat([['rainbow (emissive)',PX.RAINBOW]]).forEach(([k,cols])=>{const d=document.createElement('div');d.innerHTML=`<div class="rp">${cols.map(c=>`<i style="background:${c}"></i>`).join('')}</div><small>${k}</small>`;rp.appendChild(d);});
+</script>
+<!--@measure-->
+</body></html>

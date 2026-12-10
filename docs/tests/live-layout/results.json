@@ -1,0 +1,598 @@
+{
+ "part": "live-layout",
+ "date": "2026-12-10",
+ "passed": 29,
+ "total": 29,
+ "checks": [
+  {
+   "step": "1 main",
+   "id": "main.on_screen",
+   "pass": true,
+   "detail": "Main header y 561, arrangement bottom 649"
+  },
+  {
+   "step": "1 main",
+   "id": "main.below_returns",
+   "pass": true,
+   "detail": "return A ends 493, Main starts 561"
+  },
+  {
+   "step": "1 main",
+   "id": "main.docked_flag",
+   "pass": true,
+   "detail": "dock top 425.0, dock height 204.0"
+  },
+  {
+   "step": "1 main",
+   "id": "add_track.above_returns",
+   "pass": true,
+   "detail": "+ Track y 1431 (visible False), returns start 425"
+  },
+  {
+   "step": "1 main",
+   "id": "view_switches.under_main",
+   "pass": true,
+   "detail": "I/O · S · R · M under Main"
+  },
+  {
+   "step": "2 fold",
+   "id": "fold.title_row",
+   "pass": true,
+   "detail": "68 -> 22 pt"
+  },
+  {
+   "step": "2 fold",
+   "id": "fold.restores",
+   "pass": true,
+   "detail": "unfolded to 68 pt (was 68)"
+  },
+  {
+   "step": "2 fold",
+   "id": "fold.u_key",
+   "pass": true,
+   "detail": "U: 68 -> 22 -> 68 pt"
+  },
+  {
+   "step": "3 height",
+   "id": "height.17pt_step",
+   "pass": true,
+   "detail": "68 + 20 pt drag -> 85 pt (Live's lane heights: 17 / 34 / 51 / 68 / 85)"
+  },
+  {
+   "step": "3 height",
+   "id": "height.option_drag_all",
+   "pass": true,
+   "detail": "Option-drag: tracks 1–6 now [102.0] pt"
+  },
+  {
+   "step": "3 height",
+   "id": "height.option_drag_back",
+   "pass": true,
+   "detail": "Option-drag back: [68.0] pt"
+  },
+  {
+   "step": "4 select",
+   "id": "solo.range",
+   "pass": true,
+   "detail": "soloed: [2, 3, 4, 5]"
+  },
+  {
+   "step": "4 select",
+   "id": "select.cmd_toggle",
+   "pass": true,
+   "detail": "selection after Cmd-click on Track 4: 3 tracks"
+  },
+  {
+   "step": "4 select",
+   "id": "activator.all_selected",
+   "pass": true,
+   "detail": "activator on Track 2 switched off tracks [2, 3, 5]"
+  },
+  {
+   "step": "5 switches",
+   "id": "returns.hide_show",
+   "pass": true,
+   "detail": "Cmd+Opt+R hides the returns, again shows them"
+  },
+  {
+   "step": "5 switches",
+   "id": "io.row",
+   "pass": true,
+   "detail": "I/O row on Track 1: {'out_track': 1}"
+  },
+  {
+   "step": "5 switches",
+   "id": "mixer.switch_hides_volume",
+   "pass": true,
+   "detail": "M switch: volume + pan hidden"
+  },
+  {
+   "step": "5 switches",
+   "id": "sends.switch",
+   "pass": true,
+   "detail": "S switch: send row hidden"
+  },
+  {
+   "step": "6 controls",
+   "id": "main.no_activator_solo_arm",
+   "pass": true,
+   "detail": "Main shows name, automation, volume, pan"
+  },
+  {
+   "step": "6 controls",
+   "id": "return.no_arm",
+   "pass": true,
+   "detail": "return track: activator + solo, no arm"
+  },
+  {
+   "step": "6 controls",
+   "id": "activator.lit_when_playing",
+   "pass": true,
+   "detail": "Track activator checked=True"
+  },
+  {
+   "step": "7 gain",
+   "id": "gain.typed",
+   "pass": true,
+   "detail": "typed -7.5 -> -7.5 dB"
+  },
+  {
+   "step": "7 gain",
+   "id": "gain.escape_cancels",
+   "pass": true,
+   "detail": "Esc keeps -7.5 dB"
+  },
+  {
+   "step": "7 gain",
+   "id": "gain.drag",
+   "pass": true,
+   "detail": "drag 9 pt right: -7.5 -> -3 dB (0.5 dB per pt)"
+  },
+  {
+   "step": "7 gain",
+   "id": "gain.double_click_zero",
+   "pass": true,
+   "detail": "double-click -> 0 dB"
+  },
+  {
+   "step": "7 gain",
+   "id": "gain.in_tree",
+   "pass": true,
+   "detail": "clip node carries gain_db (the waveform follows it)"
+  },
+  {
+   "step": "1 main",
+   "id": "dock.stays_on_fit",
+   "pass": true,
+   "detail": "H fits every track: Main bottom 629 (was 629), Track 20 visible True"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  },
+  {
+   "step": "harness",
+   "id": "A.ran_clean",
+   "pass": true,
+   "detail": "previous build: ran to the end, no crash report"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Main with 20 tracks: on screen, below the returns",
+   "A": {
+    "label": "A: find Main with 20 tracks",
+    "steps": [
+     "scroll down 983 pt (≈25 wheel notches)"
+    ],
+    "seconds": 0.0,
+    "correct": false
+   },
+   "B": {
+    "label": "B: find Main with 20 tracks",
+    "steps": [],
+    "seconds": 0.0,
+    "correct": true
+   },
+   "verdict": "B matches Live; A did not.",
+   "metrics": {
+    "scroll_needed_pt": "A 983.0 · B 0",
+    "on_screen": "A False · B True",
+    "last_track_visible": "A False · B False",
+    "below_returns": "A True · B True",
+    "main_y": "A 1564.0 · B 561.0",
+    "arr_bottom": "A 649.0 · B 649.0",
+    "Live": "Returns and Main sit at the bottom end of the Arrangement (§18.4); 0 steps"
+   }
+  },
+  {
+   "name": "Fold Track 2 and unfold it",
+   "A": {
+    "label": "A: fold Track 2, then unfold",
+    "steps": [
+     "select + U (does nothing on a plain track)",
+     "drag lower edge up to the minimum",
+     "drag lower edge back down by eye"
+    ],
+    "seconds": 0.95,
+    "correct": false
+   },
+   "B": {
+    "label": "B: fold Track 2, then unfold",
+    "steps": [
+     "click fold triangle",
+     "click fold triangle"
+    ],
+    "seconds": 0.715,
+    "correct": true
+   },
+   "verdict": "B matches Live; A did not.",
+   "metrics": {
+    "h0": "A 68.0 · B 68.0",
+    "folded": "A 22.0 · B 22.0",
+    "unfolded": "A 71.0 · B 68.0",
+    "Live": "Unfold Track button next to the name (§6.9), U on the selection; 2 clicks"
+   }
+  },
+  {
+   "name": "Drag Track 4 to Live's next lane height (68 → 85 pt)",
+   "A": {
+    "label": "A: drag Track 4's lower edge about 20 pt down",
+    "steps": [
+     "drag lower edge"
+    ],
+    "seconds": 0.116,
+    "correct": false
+   },
+   "B": {
+    "label": "B: drag Track 4's lower edge about 20 pt down",
+    "steps": [
+     "drag lower edge"
+    ],
+    "seconds": 0.118,
+    "correct": true
+   },
+   "verdict": "B matches Live; A did not.",
+   "metrics": {
+    "h0": "A 68.0 · B 68.0",
+    "h1": "A 88.0 · B 85.0",
+    "Live": "drag the split line under the track (§6.9); lane heights in saved sets are multiples of 17 pt (R18 §2.3)"
+   }
+  },
+  {
+   "name": "Solo Tracks 2–5",
+   "A": {
+    "label": "A: solo Tracks 2–5",
+    "steps": [
+     "click S on Track 2",
+     "Cmd-click S (exclusive solo)",
+     "Cmd-click S (exclusive solo)",
+     "Cmd-click S (exclusive solo)"
+    ],
+    "seconds": 0.199,
+    "correct": true
+   },
+   "B": {
+    "label": "B: solo Tracks 2–5",
+    "steps": [
+     "click Track 2's name",
+     "Shift-click Track 5's name",
+     "S"
+    ],
+    "seconds": 0.114,
+    "correct": true
+   },
+   "verdict": "Both correct; B takes fewer steps.",
+   "metrics": {
+    "Live": "click a title bar, Shift-click the last (§18.2), S; 3 steps"
+   }
+  },
+  {
+   "name": "Hide the return tracks",
+   "A": {
+    "label": "A: hide the return tracks (Cmd+Opt+R)",
+    "steps": [
+     "Cmd+Opt+R"
+    ],
+    "seconds": 0.015,
+    "correct": false
+   },
+   "B": {
+    "label": "B: hide the return tracks (Cmd+Opt+R)",
+    "steps": [
+     "Cmd+Opt+R"
+    ],
+    "seconds": 0.015,
+    "correct": true
+   },
+   "verdict": "B matches Live; A did not.",
+   "metrics": {
+    "Live": "View menu / Cmd+Opt+R shows or hides return tracks (§18.4); 1 step"
+   }
+  },
+  {
+   "name": "Show the I/O row",
+   "A": {
+    "label": "A: show the I/O row (Cmd+Opt+I)",
+    "steps": [
+     "Cmd+Opt+I"
+    ],
+    "seconds": null,
+    "correct": false
+   },
+   "B": {
+    "label": "B: show the I/O row (Cmd+Opt+I)",
+    "steps": [
+     "Cmd+Opt+I"
+    ],
+    "seconds": null,
+    "correct": true
+   },
+   "verdict": "B matches Live; A did not.",
+   "metrics": {
+    "Live": "Arrangement Track Controls ▸ In/Out (§6.15), Cmd+Opt+I; 1 step"
+   }
+  },
+  {
+   "name": "Main / return header controls",
+   "A": {
+    "label": "A: controls on Main / return headers",
+    "steps": [],
+    "seconds": null,
+    "correct": false
+   },
+   "B": {
+    "label": "B: controls on Main / return headers",
+    "steps": [],
+    "seconds": null,
+    "correct": true
+   },
+   "verdict": "B matches Live; A did not.",
+   "metrics": {
+    "main": "A ['mute', 'solo', 'arm'] · B []",
+    "return_arm": "A True · B False",
+    "Live": "Main has volume, pan, cue controls only; returns have no arm (§18.4)"
+   }
+  },
+  {
+   "name": "Clip gain to −7.5 dB",
+   "A": {
+    "label": "A: set the clip's gain to -7.5 dB",
+    "steps": [
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −"
+    ],
+    "seconds": 0.206,
+    "correct": false
+   },
+   "B": {
+    "label": "B: set the clip's gain to -7.5 dB",
+    "steps": [
+     "click the Gain slider",
+     "type -7.5",
+     "Return"
+    ],
+    "seconds": 0.676,
+    "correct": true
+   },
+   "verdict": "B matches Live; A did not.",
+   "metrics": {
+    "result_db": "A -8 · B -7.5",
+    "Live": "Gain slider in the audio Clip View, calibrated in dB (§8.4.7): click, type, Return; 3 steps"
+   }
+  }
+ ],
+ "findings": [
+  "Reading of the request: the Live-style workspace already had the headers on the LEFT (3DAW keeps them left, unlike Live's right-hand headers; R1 Q3 / R18 open question 2), so the change is to make that left column behave like Live's track headers and to put Main at the bottom as in Live. The 3DAW Default and the other layouts are unchanged.",
+  "Before: Main and the returns scrolled with the tracks and '+ Track' sat under Main; with 20 tracks Main was off screen. Now Returns + Main are docked at the bottom (they never scroll), '+ Track' is the drop area after the last track, and the view switches I/O · S · R · M sit under Main.",
+  "Before: ⌘⌥I / ⌘⌥S / ⌘⌥R / ⌘⌥M were bound in the preset but did nothing (their targets are header sections, not areas). They now switch the I/O row, the send row, the return tracks and volume + pan.",
+  "Not done (needs core work, not this thread): input/output routing choosers and monitoring In/Auto/Off (the core has no per-track audio input, output or monitor state; the I/O row is a readout), the Track Delay section (no track delay in the core), Live's separate bottom Mixer for the Arrangement.",
+  "Live facts come from the public Live 12 manual (§6.9, §6.15, §18.2, §18.4, §8.4.7) and R18's measurements; Live was not running on this Mac, so its numbers in the A/B are the manual's steps, not a timed run."
+ ],
+ "shots": [
+  "01-A-20-tracks.png",
+  "01-B-20-tracks.png",
+  "02-A-folded.png",
+  "02-B-folded.png",
+  "03-A-solo-2-5.png",
+  "03-B-option-drag-all.png",
+  "04-A-returns-hidden.png",
+  "04-B-solo-2-5.png",
+  "05-A-io-shown.png",
+  "05-B-returns-hidden.png",
+  "06-A-gain-set.png",
+  "06-B-io-shown.png",
+  "07-B-gain-typing.png",
+  "08-B-gain-set.png",
+  "09-B-gain-final.png",
+  "10-B-fit-height-H.png"
+ ],
+ "data": {
+  "wall_seconds": 10.3,
+  "app_log_tail": "info: 3DAW 27a2711-20261210 starting; macOS 26.6.2; pid 29322\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.472 (build 472); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-29322/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:54292/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n",
+  "A": {
+   "main": {
+    "label": "A: find Main with 20 tracks",
+    "on_screen": false,
+    "below_returns": true,
+    "main_y": 1564.0,
+    "arr_bottom": 649.0,
+    "scroll_needed_pt": 983.0,
+    "steps": [
+     "scroll down 983 pt (≈25 wheel notches)"
+    ],
+    "seconds": 0.0,
+    "correct": false,
+    "last_track_visible": false
+   },
+   "fold_u_key_changed": false,
+   "fold": {
+    "label": "A: fold Track 2, then unfold",
+    "steps": [
+     "select + U (does nothing on a plain track)",
+     "drag lower edge up to the minimum",
+     "drag lower edge back down by eye"
+    ],
+    "seconds": 0.95,
+    "correct": false,
+    "h0": 68.0,
+    "folded": 22.0,
+    "unfolded": 71.0
+   },
+   "height": {
+    "label": "A: drag Track 4's lower edge about 20 pt down",
+    "steps": [
+     "drag lower edge"
+    ],
+    "seconds": 0.116,
+    "correct": false,
+    "h0": 68.0,
+    "h1": 88.0
+   },
+   "solo": {
+    "label": "A: solo Tracks 2–5",
+    "steps": [
+     "click S on Track 2",
+     "Cmd-click S (exclusive solo)",
+     "Cmd-click S (exclusive solo)",
+     "Cmd-click S (exclusive solo)"
+    ],
+    "seconds": 0.199,
+    "correct": true
+   },
+   "returns": {
+    "label": "A: hide the return tracks (Cmd+Opt+R)",
+    "steps": [
+     "Cmd+Opt+R"
+    ],
+    "seconds": 0.015,
+    "correct": false
+   },
+   "io": {
+    "label": "A: show the I/O row (Cmd+Opt+I)",
+    "steps": [
+     "Cmd+Opt+I"
+    ],
+    "seconds": null,
+    "correct": false
+   },
+   "controls": {
+    "label": "A: controls on Main / return headers",
+    "steps": [],
+    "seconds": null,
+    "correct": false,
+    "main": [
+     "mute",
+     "solo",
+     "arm"
+    ],
+    "return_arm": true
+   },
+   "gain": {
+    "label": "A: set the clip's gain to -7.5 dB",
+    "steps": [
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −",
+     "click Gain −"
+    ],
+    "seconds": 0.206,
+    "correct": false,
+    "result_db": -8
+   }
+  },
+  "B": {
+   "main": {
+    "label": "B: find Main with 20 tracks",
+    "on_screen": true,
+    "below_returns": true,
+    "main_y": 561.0,
+    "arr_bottom": 649.0,
+    "scroll_needed_pt": 0,
+    "steps": [],
+    "seconds": 0.0,
+    "correct": true,
+    "last_track_visible": false
+   },
+   "fold": {
+    "label": "B: fold Track 2, then unfold",
+    "steps": [
+     "click fold triangle",
+     "click fold triangle"
+    ],
+    "seconds": 0.715,
+    "correct": true,
+    "h0": 68.0,
+    "folded": 22.0,
+    "unfolded": 68.0
+   },
+   "height": {
+    "label": "B: drag Track 4's lower edge about 20 pt down",
+    "steps": [
+     "drag lower edge"
+    ],
+    "seconds": 0.118,
+    "correct": true,
+    "h0": 68.0,
+    "h1": 85.0
+   },
+   "solo": {
+    "label": "B: solo Tracks 2–5",
+    "steps": [
+     "click Track 2's name",
+     "Shift-click Track 5's name",
+     "S"
+    ],
+    "seconds": 0.114,
+    "correct": true
+   },
+   "returns": {
+    "label": "B: hide the return tracks (Cmd+Opt+R)",
+    "steps": [
+     "Cmd+Opt+R"
+    ],
+    "seconds": 0.015,
+    "correct": true
+   },
+   "io": {
+    "label": "B: show the I/O row (Cmd+Opt+I)",
+    "steps": [
+     "Cmd+Opt+I"
+    ],
+    "seconds": null,
+    "correct": true
+   },
+   "controls": {
+    "label": "B: controls on Main / return headers",
+    "steps": [],
+    "seconds": null,
+    "correct": true,
+    "main": [],
+    "return_arm": false
+   },
+   "gain": {
+    "label": "B: set the clip's gain to -7.5 dB",
+    "steps": [
+     "click the Gain slider",
+     "type -7.5",
+     "Return"
+    ],
+    "seconds": 0.676,
+    "correct": true,
+    "result_db": -7.5
+   }
+  }
+ }
+}

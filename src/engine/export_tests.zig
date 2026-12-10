@@ -326,3 +326,215 @@ test "encode: dither is reproducible, peak and loudness targets land, SRC keeps 
     try testing.expectEqual(@as(u32, 44_100), w.sample_rate);
 }
 
+
+// ---------------------------------------------------------------- D111 render dialog
+
+const RO = core.render_opts;
+
+const Rendered = struct {
+    names: std.ArrayList([]u8) = .empty,
+    files: std.ArrayList([]u8) = .empty,
+    /// Raw f32 streams (before the file stage) by file, for the null test.
+    raw: std.ArrayList([2][]f32) = .empty,
+
+    fn deinit(r: *Rendered) void {
+        for (r.names.items) |x| gpa.free(x);
+        for (r.files.items) |x| gpa.free(x);
+        for (r.raw.items) |x| free2(x);
+        r.names.deinit(gpa);
+        r.files.deinit(gpa);
+        r.raw.deinit(gpa);
+    }
+
+    fn file(r: *const Rendered, name: []const u8) ?[]const u8 {
+        for (r.names.items, r.files.items) |n, f| if (std.mem.eql(u8, n, name)) return f;
+        return null;
+    }
+    fn rawOf(r: *const Rendered, name: []const u8) ?[2][]f32 {
+        for (r.names.items, r.raw.items) |n, f| if (std.mem.eql(u8, n, name)) return f;
+        return null;
+    }
+};
+
+/// What the app's Long job does, in memory: plan → one render per pass → fold/encode per file.
+fn renderDialog(p: *const core.Project, store: *const io.MediaStore, req: RO.Request) !Rendered {
+    var pl = try exp.plan(gpa, p, req, "Song", "Song.wav");
+    defer pl.deinit();
+    var out: Rendered = .{};
+    errdefer out.deinit();
+    for (pl.passes) |pass| {
+        var solo_p: ?core.Project = if (pass.solo != 0) try exp.soloed(gpa, p, pass.solo) else null;
+        defer if (solo_p) |*x| x.deinit(gpa);
+        const re = try exp.Render.prepare(gpa, if (solo_p) |*x| x else p, store, null, pass.spec);
+        defer re.destroy();
+        const ns = pass.spec.stems.len + @intFromBool(pass.spec.mix);
+        var m = try exp.MemSink.init(gpa, ns);
+        defer m.deinit();
+        try re.run(m.sink(), null);
+        for (pass.outs) |o| {
+            const c = m.get(o.stream, re.streamFrames(o.stream));
+            const raw: [2][]f32 = .{ try gpa.dupe(f32, c[0]), try gpa.dupe(f32, c[1]) };
+            try out.raw.append(gpa, raw);
+            const work: [2][]f32 = .{ try gpa.dupe(f32, c[0]), try gpa.dupe(f32, c[1]) };
+            defer free2(work);
+            try out.files.append(gpa, try exp.finishStream(gpa, work, re, req.settings, 7, null));
+            try out.names.append(gpa, try gpa.dupe(u8, o.name));
+        }
+    }
+    return out;
+}
+
+test "render dialog: three track modes — file count and names" {
+    var s = try song();
+    defer s.deinit();
+    const base: RO.Request = .{ .start = 0, .end = q(4), .settings = .{ .include_fx = false } };
+    {
+        var r = try renderDialog(&s.p, &s.store, base);
+        defer r.deinit();
+        try testing.expectEqual(@as(usize, 1), r.names.items.len);
+        try testing.expectEqualStrings("Song.wav", r.names.items[0]);
+    }
+    {
+        var req = base;
+        req.settings.mode = .all;
+        var r = try renderDialog(&s.p, &s.store, req);
+        defer r.deinit();
+        const want = [_][]const u8{ "Song Main.wav", "Song R.wav", "Song G.wav", "Song T1.wav", "Song T2.wav", "Song T3.wav" };
+        try testing.expectEqual(want.len, r.names.items.len);
+        for (want) |w| try testing.expect(r.file(w) != null);
+    }
+    {
+        var req = base;
+        req.settings.mode = .selected;
+        req.tracks = &.{ s.t1, s.t3 };
+        var r = try renderDialog(&s.p, &s.store, req);
+        defer r.deinit();
+        try testing.expectEqual(@as(usize, 2), r.names.items.len);
+        try testing.expectEqualStrings("Song T1.wav", r.names.items[0]);
+        try testing.expectEqualStrings("Song T3.wav", r.names.items[1]);
+    }
+    {
+        // with the returns and main effects: each track is its own (soloed) pass
+        var req = base;
+        req.settings.mode = .selected;
+        req.settings.include_fx = true;
+        req.tracks = &.{ s.t1, s.ret };
+        var pl = try exp.plan(gpa, &s.p, req, "Song", "Song.wav");
+        defer pl.deinit();
+        try testing.expectEqual(@as(usize, 2), pl.passes.len);
+        try testing.expectEqual(s.t1, pl.passes[1].solo);
+        try testing.expectEqual(@as(usize, 2), pl.files());
+    }
+    // nothing selected = nothing to render
+    var req = base;
+    req.settings.mode = .selected;
+    try testing.expectError(error.NothingToRender, exp.plan(gpa, &s.p, req, "Song", "Song.wav"));
+}
+
+test "render dialog: null test — Main == Σ top-level tracks + returns (below −90 dB), in the written files too" {
+    var s = try song();
+    defer s.deinit();
+    var r = try renderDialog(&s.p, &s.store, .{ .start = 0, .end = range_end, .settings = .{ .mode = .all, .include_fx = false } });
+    defer r.deinit();
+    const main = r.rawOf("Song Main.wav").?;
+    const parts = [_][]const u8{ "Song G.wav", "Song T3.wav", "Song R.wav" }; // T1, T2 sum into G
+    var worst: f32 = 0;
+    var peak: f32 = 0;
+    for (0..main[0].len) |i| for (0..2) |c| {
+        var sum: f32 = 0;
+        for (parts) |n| sum += r.rawOf(n).?[c][i];
+        worst = @max(worst, @abs(sum - main[c][i]));
+        peak = @max(peak, @abs(main[c][i]));
+    };
+    const db = dsp.linToDb(worst);
+    std.debug.print("\n[render null] |Σ − Main| max {e} ({d:.1} dBFS), Main peak {d:.3}\n", .{ worst, db, peak });
+    try testing.expect(peak > 0.05 and db < -90);
+    // the same from the 32-bit float files
+    var w_main = try io.wav.read(gpa, r.file("Song Main.wav").?);
+    defer w_main.deinit(gpa);
+    var worst_f: f32 = 0;
+    var ws: [3]io.wav.Audio = undefined;
+    for (parts, 0..) |n, k| ws[k] = try io.wav.read(gpa, r.file(n).?);
+    defer for (&ws) |*w| w.deinit(gpa);
+    for (0..w_main.frames()) |i| for (0..2) |c| {
+        var sum: f32 = 0;
+        for (ws) |w| sum += w.channels[c][i];
+        worst_f = @max(worst_f, @abs(sum - w_main.channels[c][i]));
+    };
+    try testing.expect(dsp.linToDb(worst_f) < -90);
+}
+
+test "render dialog: mono, normalise, loop tail fold, 32-bit float header, AIFF and FLAC" {
+    var s = try song();
+    defer s.deinit();
+    // 32-bit float WAV (D112 default): format tag 3, 32 bits, stereo
+    var r = try renderDialog(&s.p, &s.store, .{ .start = 0, .end = q(4) });
+    defer r.deinit();
+    const f = r.files.items[0];
+    try testing.expectEqual(@as(u16, 3), std.mem.readInt(u16, f[20..22], .little));
+    try testing.expectEqual(@as(u16, 2), std.mem.readInt(u16, f[22..24], .little));
+    try testing.expectEqual(@as(u16, 32), std.mem.readInt(u16, f[34..36], .little));
+    try testing.expectEqual(@as(usize, 44 + 96_000 * 2 * 4), f.len); // 4 beats at 120 = 2 s, stereo, 4 bytes
+    // mono + normalise: one channel, peak exactly 0 dBFS
+    var m = try renderDialog(&s.p, &s.store, .{ .start = 0, .end = q(4), .settings = .{ .mono = true, .normalize = true } });
+    defer m.deinit();
+    var w = try io.wav.read(gpa, m.files.items[0]);
+    defer w.deinit(gpa);
+    try testing.expectEqual(@as(usize, 1), w.channels.len);
+    try testing.expectApproxEqAbs(@as(f32, 1), dsp.meter.peak(w.channels[0]), 1e-6);
+    // Render as Loop: same length as the range, and the reverb's tail is folded onto the start
+    const loop_req: RO.Request = .{ .start = q(2), .end = q(6), .settings = .{ .loop = true, .mode = .selected, .include_fx = false } };
+    var lp_req = loop_req;
+    lp_req.tracks = &.{s.ret};
+    var lp = try renderDialog(&s.p, &s.store, lp_req);
+    defer lp.deinit();
+    var nl_req = lp_req;
+    nl_req.settings.loop = false;
+    var nl = try renderDialog(&s.p, &s.store, nl_req);
+    defer nl.deinit();
+    var a = try io.wav.read(gpa, lp.files.items[0]);
+    defer a.deinit(gpa);
+    var b = try io.wav.read(gpa, nl.files.items[0]);
+    defer b.deinit(gpa);
+    try testing.expectEqual(b.frames(), a.frames()); // the range only
+    try testing.expectEqual(@as(usize, 2 * 48_000), a.frames());
+    // the raw stream ran past the range (the tail), and the loop's start carries it
+    try testing.expect(lp.raw.items[0][0].len > a.frames());
+    const tail_head = dsp.meter.peak(lp.raw.items[0][0][a.frames()..][0..4800]);
+    std.debug.print("\n[loop] tail head peak {d:.4}, rendered {d} frames for a {d}-frame loop\n", .{ tail_head, lp.raw.items[0][0].len, a.frames() });
+    try testing.expect(tail_head > 1e-4);
+    // AIFF 24 / FLAC 16 come out of the same request
+    var ai = try renderDialog(&s.p, &s.store, .{ .start = 0, .end = q(2), .settings = .{ .file_type = .aiff, .depth = .b24 } });
+    defer ai.deinit();
+    try testing.expectEqualStrings("FORM", ai.files.items[0][0..4]);
+    try testing.expectEqualStrings("Song.wav", ai.names.items[0]); // main keeps the chosen name
+    var fl = try renderDialog(&s.p, &s.store, .{ .start = 0, .end = q(2), .settings = .{ .file_type = .flac, .depth = .f32, .mode = .all, .include_fx = false } });
+    defer fl.deinit();
+    try testing.expectEqualStrings("fLaC", fl.files.items[0][0..4]);
+    try testing.expect(fl.file("Song Main.flac") != null);
+}
+
+test "render dialog: 24-bit dither modes sit at the 24-bit floor; noise-shaped moves the noise up" {
+    const n = 48_000;
+    const l = try tone(n, 440, 3000, 1);
+    defer gpa.free(l);
+    for ([_]RO.Dither{ .none, .rectangular, .triangular, .shaped }) |d| {
+        const bytes = try exp.encodeFile(gpa, .{ l, l }, 48_000, .{ .depth = .b16, .dither = d }, 3, null);
+        defer gpa.free(bytes);
+        var w = try io.wav.read(gpa, bytes);
+        defer w.deinit(gpa);
+        var err: f64 = 0;
+        var hf: f64 = 0;
+        var prev: f64 = 0;
+        for (w.channels[0], l) |a, b| {
+            const e = @as(f64, a) - b;
+            err += e * e;
+            hf += (e - prev) * (e - prev);
+            prev = e;
+        }
+        const rms_db = 10 * std.math.log10(err / n);
+        std.debug.print("\n[dither {s}] error {d:.1} dBFS rms, hf/total {d:.2}", .{ @tagName(d), rms_db, hf / err });
+        try testing.expect(rms_db < -85 and rms_db > -110);
+        if (d == .shaped) try testing.expect(hf / err > 2.5); // white noise ≈ 2
+    }
+}

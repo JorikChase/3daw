@@ -80,7 +80,9 @@ const DragArgs = struct {
     to: Endpoint,
     modifiers: hostmod.Mods = .{},
     steps: u8 = 8,
-    pub const docs = .{ .from = "Start: a node id string, {id}, or {x,y}.", .to = "End: a node id string, {id}, or {x,y}.", .modifiers = "Keys held during the drag: {shift, ctrl, alt, cmd}.", .steps = "Pointer moves between down and up (1..64)." };
+    hold: bool = false,
+    via: []const Endpoint = &.{},
+    pub const docs = .{ .from = "Start: a node id string, {id}, or {x,y}.", .to = "End: a node id string, {id}, or {x,y}.", .modifiers = "Keys held during the drag: {shift, ctrl, alt, cmd}.", .steps = "Pointer moves between down and up (1..64).", .hold = "Keep the button down at `to` (no release): the gesture stays in progress, e.g. for a screenshot; the next pointer event ends it.", .via = "Waypoints {x,y} (at most 8) the pointer passes through between `from` and `to`, `steps` moves per leg: one bent stroke, e.g. a radial menu path (ctrl held = the right button)." };
 };
 
 fn endpoint(v: ?std.json.Value, diag: *codec.Diag) ParseError!hostmod.ClickTarget {
@@ -97,7 +99,7 @@ fn parseDrag(args: std.json.Value, diag: *codec.Diag) ParseError!Request {
     var it = args.object.iterator();
     while (it.next()) |e| {
         const k = e.key_ptr.*;
-        if (!(std.mem.eql(u8, k, "from") or std.mem.eql(u8, k, "to") or std.mem.eql(u8, k, "modifiers") or std.mem.eql(u8, k, "steps"))) {
+        if (!(std.mem.eql(u8, k, "from") or std.mem.eql(u8, k, "to") or std.mem.eql(u8, k, "modifiers") or std.mem.eql(u8, k, "steps") or std.mem.eql(u8, k, "hold") or std.mem.eql(u8, k, "via"))) {
             diag.field = k;
             return error.UnknownField;
         }
@@ -111,7 +113,22 @@ fn parseDrag(args: std.json.Value, diag: *codec.Diag) ParseError!Request {
     diag.field = "steps";
     const steps = if (args.object.get("steps")) |m| try codec.decodeValue(u8, m, diag) else 8;
     if (steps < 1 or steps > 64) return error.OutOfRange;
-    return .{ .drag = .{ .from = from, .to = to, .mods = mods, .steps = steps } };
+    diag.field = "hold";
+    const hold = if (args.object.get("hold")) |m| try codec.decodeValue(bool, m, diag) else false;
+    diag.field = "via";
+    var via: [hostmod.max_drag_via][2]f32 = undefined;
+    var n_via: u8 = 0;
+    if (args.object.get("via")) |vv| {
+        if (vv != .array) return error.WrongType;
+        if (vv.array.items.len > hostmod.max_drag_via) return error.OutOfRange;
+        for (vv.array.items) |pt| {
+            const e = try codec.decodeValue(Endpoint, pt, diag);
+            if (e.x == null or e.y == null) return error.BadArgs;
+            via[n_via] = .{ e.x.?, e.y.? };
+            n_via += 1;
+        }
+    }
+    return .{ .drag = .{ .from = from, .to = to, .mods = mods, .steps = steps, .hold = hold, .via = via, .n_via = n_via } };
 }
 
 const hand_tools = [_]Hand{
@@ -203,6 +220,58 @@ const hand_tools = [_]Hand{
             return .{ .instrument = .{ .op = .sample_add, .device = a.device, .path = a.path, .pad = a.pad, .root = a.root, .lo_key = a.lo_key, .hi_key = a.hi_key, .lo_vel = a.lo_vel, .hi_vel = a.hi_vel, .rr = a.rr, .loop = a.loop, .xfade_ms = a.xfade_ms } };
         }
     }.f),
+    // ---- Sampler Rack (docs/sampler-rack.md): a drum rack driven by pad notes (36 = C1).
+    hand("rack_load", "Load samples into a Sampler Rack", "Load audio files and folders (each folder adds its audio files, sorted by name; WAV, AIFF, FLAC, MP3, M4A) into a Sampler Rack. With `device`: that rack; else with `track`: a new rack on that MIDI track (or its existing rack). Files fill empty pads in order from `note` (default C1 = 36), upward; `replace` makes the first file replace the pad at `note`. One undo step. Returns {device, loaded: [{note, path}], skipped}.", struct {
+        paths: []const []const u8,
+        device: core.Id = 0,
+        track: core.Id = 0,
+        note: ?u8 = null,
+        replace: bool = false,
+        pub const docs = .{ .paths = "Absolute file or folder paths.", .device = "Sampler Rack (drums) device id.", .track = "Track for a new rack when no device is given.", .note = "First pad note (default 36 = C1).", .replace = "Replace the pad at `note` with the first file." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .rack_load, .paths = a.paths, .device = a.device, .track = a.track, .note = a.note, .replace = a.replace } };
+        }
+    }.f),
+    hand("rack_swap", "Swap Sampler Rack pads", "Swap the content (samples, name, choke, params) of the pads at notes `a` and `b`; `copy` copies a onto b instead. Notes stay put. One undo step.", struct {
+        device: core.Id,
+        a: u8,
+        b: u8,
+        copy: bool = false,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .rack_swap, .device = a.device, .note = a.a, .b = a.b, .copy = a.copy } };
+        }
+    }.f),
+    hand("rack_pad_set", "Set a Sampler Rack pad", "Change one pad (by note) of a Sampler Rack: name, clear, choke group (0 none, 1-16), gain_db, pan (-1..1), transpose (st), fine (ct), start/end (0..1 of the sample), attack_ms, decay_ms, release_ms, mode (one_shot | gate), reverse. One undo step.", struct {
+        device: core.Id,
+        note: u8,
+        name: ?[]const u8 = null,
+        clear: bool = false,
+        choke: ?u8 = null,
+        gain_db: ?f32 = null,
+        pan: ?f32 = null,
+        transpose: ?f32 = null,
+        fine: ?f32 = null,
+        start: ?f32 = null,
+        end: ?f32 = null,
+        attack_ms: ?f32 = null,
+        decay_ms: ?f32 = null,
+        release_ms: ?f32 = null,
+        mode: ?[]const u8 = null,
+        reverse: ?bool = null,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .rack_pad_set, .device = a.device, .note = a.note, .pad_set = .{ .name = a.name, .clear = a.clear, .choke = a.choke, .gain_db = a.gain_db, .pan = a.pan, .transpose = a.transpose, .fine = a.fine, .start = a.start, .end = a.end, .attack_ms = a.attack_ms, .decay_ms = a.decay_ms, .release_ms = a.release_ms, .mode = a.mode, .reverse = a.reverse } } };
+        }
+    }.f),
+    hand("rack_state", "Sampler Rack state", "Every pad of a Sampler Rack with a sample or a name: {device, track, pads: [{note, note_name, index, name, samples: [{media, path, frames}], choke, mode, gain_db, pan, transpose, fine, start, end, attack_ms, decay_ms, release_ms, reverse}]}.", struct {
+        device: core.Id,
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .rack_state, .device = a.device } };
+        }
+    }.f),
     hand("instrument_preset_list", "List instrument presets", "Factory and user presets of a native instrument kind: [{name, kind, factory, category}].", struct {
         kind: []const u8 = "",
         pub const docs = .{ .kind = "sampler, drums or specimen (empty = all)." };
@@ -269,6 +338,27 @@ const hand_tools = [_]Hand{
     }, .{ .destructive = true }, struct {
         fn f(a: anytype) Request {
             return .{ .area = .{ .op = "area_join", .area = a.area, .other = a.other } };
+        }
+    }.f),
+    hand("magic", "3MAGIC grid", "D107/D108 3MAGIC workspace (the alchemy grid; open it with workspace_switch \"3MAGIC\" or an area with editor \"magic\"). op: state | tool (name = module, waterway, cable, dam, raise, lower, erase, or a module type: cauldron, mortar, heat sink, filter, vial) | place (module at x,y) | route (name = waterway|cable, from x,y to x2,y2: an L path, auto-joining; z / z2 = piece base height at the start / end, default the ground, z2 defaults to z; slopes are inserted between them and raised pieces get pillars or poles) | lift (pump on the channel climb at x,y; name = off to remove; without a lift balls roll back down a climb) | height (n = the route end's height offset over the ground, like Shift-drag / PgUp / PgDn) | dam (toggle on the channel at x,y; name = n|e|s|w edge) | land (raise at x,y..x2,y2; name = lower to lower) | erase (top element at x,y) | flip | rotate | step (advance the essence balls n seconds) | preview (ghost of the current tool at x,y; with x2,y2 a ghost route from x,y; name = clear). D110 sound pipeline (balls are a view of DAW data, positions a pure function of song time; several sources and outputs per map): source (a pattern source on the channel tile x,y, new or the one there: its own MIDI track 3MAGIC Source [n] + a looping 1-bar pattern clip; name = steps in sixteenths, x hit / X accent / 1-9 velocity tenths, off removes; n = MIDI key) | output (output on the channel tile x,y = a real track 3MAGIC Out [n]; name = specimen | drums (the factory kit) | sampler, off removes; a ball plays at the first output it reaches) | vial (on the channel tile x,y: name = filter, n = Hz, a real EQ high-cut on the output | pitch, n = semitones | velocity, n = dB on the note velocity | delay, n = echo interval beats, z = repeats: echo balls | chord, n = 0 major, 1 minor, 2 power, 3 maj7, 4 min7, 5 sus4 | arp, n = notes per beat, z = steps | reverb, n = send dB to the 3MAGIC Reverb return | off) | flow (n = speed, 1 = cruise; name = off | half | beat | bar travel snap) | click (one ball now from the selected source or the one on x,y: a note at the playhead into its 3MAGIC live clip; n = key) | select (the source on x,y: the step editor shows it, its track is armed for MIDI keys) | steps (step editor: x = step 0..15, n = velocity 0..127, 0 = off; or name = 16 steps as text) | key (n = MIDI key, z = velocity: played as if from a hardware MIDI keyboard into the armed source) | transport (name = play | stop | start: stop returns to where play began | pause: stop stays put) | cauldron (stub synth panel: name = an ingredient ember | moss | frost | quartz | spore | bone | salt, or clear; brews the current patch) | patch (name = path of a ZON patch from the cauldron panel to load as the current patch, or save:<path>) | make_ball (the current patch becomes a ball type: a source on x,y and an output on x2,y2 playing the patch; name = steps) | balls (ball positions at song time n beats) | mode (name = locked | free: the old free-running balls, for A/B only). Each output's arrivals (emit + travel, through the vials passed) are written to its 3MAGIC arrivals clip. Tiles are map coordinates (20 x 16). Returns the map state with pipeline: sources (steps, travel, reaches), outputs (instrument, patch, arrivals, arrivals_hash, synced), vials, cauldron (ingredients, patch ZON), ball_positions.", struct {
+        op: []const u8,
+        name: []const u8 = "",
+        x: i32 = 0,
+        y: i32 = 0,
+        x2: i32 = 0,
+        y2: i32 = 0,
+        n: f32 = 0,
+        z: i32 = -1,
+        z2: i32 = -1,
+        pub const docs = .{ .op = "state | tool | place | route | lift | height | dam | land | erase | flip | rotate | step | preview | source | output | vial | flow | click | balls | mode | select | steps | key | transport | cauldron | patch | make_ball", .name = "Tool / module type, route kind, dam edge, lower, off, pattern steps, instrument, vial kind, snap or mode.", .x = "Tile x.", .y = "Tile y.", .x2 = "Route / land end x.", .y2 = "Route / land end y.", .n = "Seconds to step, the height offset, MIDI key, vial value (Hz / semitones), flow speed, or the song time in beats (balls).", .z = "Route start height (units; ground is 2, a terrace step is 2).", .z2 = "Route end height (units)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            var op_buf: []const u8 = "magic_state";
+            inline for (.{ "state", "tool", "place", "route", "lift", "height", "dam", "land", "erase", "flip", "rotate", "step", "preview", "source", "output", "vial", "flow", "click", "balls", "mode", "select", "steps", "key", "transport", "cauldron", "patch", "make_ball" }) |o| {
+                if (std.mem.eql(u8, a.op, o)) op_buf = "magic_" ++ o;
+            }
+            const zbits: u64 = @as(u64, @intCast(std.math.clamp(a.z + 1, 0, 255))) | @as(u64, @intCast(std.math.clamp(a.z2 + 1, 0, 255))) << 16;
+            return .{ .area = .{ .op = op_buf, .name = a.name, .rect = .{ @floatFromInt(a.x), @floatFromInt(a.y), @floatFromInt(a.x2), @floatFromInt(a.y2) }, .size = a.n, .device = zbits } };
         }
     }.f),
     hand("area_set", "Set area", "Change one area: its editor, show/hide (also splits such as area.left), size in pt, per-area zoom (0.75..2), the device a tool area shows, or an action: focus, maximize (toggle), swap (alt editors), toggle (show/hide or collapse to its strip).", struct {
@@ -391,6 +481,37 @@ const hand_tools = [_]Hand{
             return .{ .auto_record = .{ .on = a.on, .mode = a.mode } };
         }
     }.f),
+    hand("dialog_answer", "Answer the next file dialog", "File dialogs (save as, open, export / render destination, import, Save as panel, the Sampler Rack's Pick files…) never block over MCP (a dialog raised by MCP work answers from a test stub, never a panel on screen): this queues the answer for the next one: `paths` (one for a save dialog, several for open) or none = cancel. Answers are used in order. Returns {queued, last: {save, kind, title, answered} of the latest dialog asked}.", struct {
+        paths: []const []const u8 = &.{},
+        pub const docs = .{ .paths = "Absolute paths the user \"chose\"; empty = Cancel." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .dialog_answer = .{ .paths = a.paths } };
+        }
+    }.f),
+    hand("clip_reverse", "Reverse clips", "Live's R: each audio clip plays its window backwards. A reversed copy of the sample is rendered off the UI thread (`<name>-R.wav`, shared with peers), then swapped in as one undo step per clip; fades swap ends, warp markers and gain points mirror. Reversing again uses the original sample. wait=false returns at once (status shows progress).", struct {
+        clips: []const core.Id,
+        wait: bool = true,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .clip_reverse = .{ .clips = a.clips, .wait = a.wait } };
+        }
+    }.f),
+    hand("arrange_edit", "Arrangement edit", "Live-style arrangement edit on the main playlist of `tracks`, one undo step (docs/live-workflow.md). Ops: split (at the range edges, or at `start` when end = start), crop, clear, delete_time, insert_silence, duplicate_time, duplicate (range → copy after it; or `clips` → copies after them), paste_range (copy the range of `tracks` — or `clips` — to `track` at `at`, replacing what is there), nudge (`clips` by `delta`), fades / delete_fades (range or `clips`), consolidate (MIDI clips in the range → one clip), deactivate (split at the range edges, then switch its MIDI clips off, or on when all are off; or `clips`), insert_midi_clip (an empty MIDI clip over the range on each MIDI track of `tracks` with none there). Returns {count, start, end} (the range to select next).", struct {
+        op: core.arrange.Op,
+        tracks: []const core.Id = &.{},
+        start: core.Tick = 0,
+        end: core.Tick = 0,
+        clips: []const core.Id = &.{},
+        delta: core.Tick = 0,
+        track: core.Id = 0,
+        at: core.Tick = 0,
+        pub const docs = .{ .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / fades / paste_range without a range).", .delta = "Nudge distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time (ticks)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .arrange = .{ .op = a.op, .tracks = a.tracks, .range = .{ .start = a.start, .end = a.end }, .clips = a.clips, .delta = a.delta, .track = a.track, .at = a.at } };
+        }
+    }.f),
     hand("session_share", "Share project", "Start co-editing (D14): returns a ticket (`3daw1.…`) another 3DAW joins with session_join. While shared, every edit goes through the shared document; undo/redo are per user.", NoArgs, .{}, struct {
         fn f(_: NoArgs) Request {
             return .session_share;
@@ -479,6 +600,46 @@ const hand_tools = [_]Hand{
     hand("transport_loop", "Loop", "Turn the loop on/off and optionally set its range (ticks).", struct { on: bool, start: ?core.Tick = null, end: ?core.Tick = null }, .{}, struct {
         fn f(a: anytype) Request {
             return .{ .transport = .{ .loop = .{ .on = a.on, .start = a.start, .end = a.end } } };
+        }
+    }.f),
+    hand("transport_metronome", "Metronome", "Metronome (Live's O) on/off and optionally its level in dB (-60..6). It clicks on every beat while playing, the bar's first beat higher; renders and exports never include it.", struct { on: bool, level_db: ?f32 = null }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .transport = .{ .metronome = .{ .on = a.on, .level_db = a.level_db } } };
+        }
+    }.f),
+    // ---- Live workflow gaps (docs/live-gaps.md)
+    hand("transport_punch", "Punch-In / Punch-Out", "Live's punch switches. The loop brace is the punch range: with punch-in a recording starts only at the brace start, with punch-out it ends at the brace end (playback goes on). Sample-accurate and latency-compensated, so the take lands exactly on the brace. Omitted = unchanged. Returns both states.", struct {
+        in: ?bool = null,
+        out: ?bool = null,
+        pub const docs = .{ .in = "Punch-In on/off.", .out = "Punch-Out on/off." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .punch = .{ .in = a.in, .out = a.out } } };
+        }
+    }.f),
+    hand("transport_tap_tempo", "Tap Tempo", "One Tap Tempo tap (the T key / TAP button). From the second tap in a row the song tempo is 60 s over the average of the last (up to four) intervals; a pause over 2 s starts over. Taps in a row are one undo step. Returns {bpm} (null until the second tap).", struct {
+        at_ms: ?f64 = null,
+        pub const docs = .{ .at_ms = "The tap's time in ms on any monotonic clock (scripted taps); omitted = now." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .tap_tempo = a.at_ms } };
+        }
+    }.f),
+    hand("midi_capture", "Capture MIDI", "Live's Capture MIDI: the phrase just played on the MIDI input (recording or not, back to the first silence over 8 s) becomes a looping MIDI clip, one undo step. Played against the running transport, notes keep their song positions and the clip spans whole bars. Played stopped, the tempo is guessed and set, the first note lands on the clip start at the playhead's bar, and the loop is a power of two bars. Returns {clip, track, notes, tempo, start, length}.", struct {
+        track: ?core.Id = null,
+        pub const docs = .{ .track = "MIDI track; omitted = the first armed MIDI track, else the first MIDI track." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .capture_midi = a.track } };
+        }
+    }.f),
+    hand("midi_input_send", "Send live MIDI input", "Play MIDI messages into the live input, as a keyboard would (armed MIDI tracks hear them; Capture MIDI and recording see them). Headless (--no-audio) the engine runs between messages so each plays at its `at_ms`, then `tail_ms` more; with an audio device they are sent at once. Returns {sent, playhead}.", struct {
+        events: []const @import("host.zig").MidiEvent,
+        tail_ms: f64 = 0,
+        pub const docs = .{ .events = "Messages {at_ms, status, data1, data2}, e.g. {at_ms:0,status:144,data1:60,data2:100} note-on, status 128 note-off; at_ms from the first, ascending.", .tail_ms = "Run on this long after the last message (headless)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .midi_input = .{ .events = a.events, .tail_ms = a.tail_ms } } };
         }
     }.f),
     // ---- D75 Session view (launching is a transport action, not an undo step)
@@ -616,6 +777,30 @@ const hand_tools = [_]Hand{
             return .{ .export_stems = .{ .range = .{ .start = a.start, .end = a.end }, .dir = a.dir, .tracks = a.tracks, .fx = a.fx, .post_fader = a.post_fader, .include_mix = a.include_mix, .opts = .{ .format = a.format, .sample_rate = a.sample_rate, .dither = a.dither, .normalize_db = a.normalize_db, .loudness_lufs = a.loudness_lufs, .tail_s = a.tail_s, .tail_auto = a.tail_auto } } };
         }
     }.f),
+    hand("render_export", "Render (Export Audio)", "D111: the ⌘R render dialog's export, without the dialog. Live's Export Audio options: rendered track main | all (every track, every return and the main output, each its own file) | selected (`tracks`); include return and main effects (individual tracks rendered soloed through them); render as loop (the tail wraps onto the start); mono; normalize (peak 0 dBFS); analysis file (`<file>.analysis.json`); sample rate (0 = project); file type wav | aiff | flac; depth b16 | b24 | f32 (FLAC: 24 at most); dither none | rectangular | triangular | shaped; pcm (write the PCM file, default on); mp3 (Encode MP3: also an `.mp3` beside it, or only the MP3 with pcm off; our own MPEG-1 Layer III CBR encoder at mp3_kbps 128 | 160 | 192 | 224 | 256 | 320, 32/44.1/48 kHz, ID3v2 title). Main renders to `path`; individual files go beside it as `<name> <Track>.<ext>`. Empty `path` asks with the save window (under MCP the stub: queue the answer with dialog_answer first). Long job: returns the files, the wall time and the real-time factor.", struct {
+        path: []const u8 = "",
+        start: core.Tick = 0,
+        end: core.Tick = 0,
+        mode: core.render_opts.Mode = .main,
+        tracks: []const core.Id = &.{},
+        include_fx: bool = false,
+        loop: bool = false,
+        mono: bool = false,
+        normalize: bool = false,
+        analysis: bool = false,
+        sample_rate: u32 = 0,
+        file_type: core.render_opts.FileType = .wav,
+        depth: core.render_opts.Depth = .f32,
+        dither: core.render_opts.Dither = .triangular,
+        pcm: bool = true,
+        mp3: bool = false,
+        mp3_kbps: u16 = 320,
+        pub const docs = .{ .path = "Absolute output file (Main) or name pattern; empty = save window.", .start = "Range start (ticks).", .end = "Range end (ticks, exclusive); 0 = the end marker or the end of the song.", .mode = "main | all | selected.", .tracks = "Track ids for mode selected.", .include_fx = "Individual tracks through the returns and main effects.", .loop = "Render as loop (tail wraps to the start).", .mono = "Convert to mono.", .normalize = "Peak to 0 dBFS.", .analysis = "Also write <file>.analysis.json.", .sample_rate = "Output rate (Hz); 0 = the project rate.", .file_type = "wav | aiff | flac.", .depth = "b16 | b24 | f32 (default, D112).", .dither = "none | rectangular | triangular | shaped (integer depths).", .pcm = "Write the PCM file (wav/aiff/flac).", .mp3 = "Also (or with pcm off: only) an MP3, CBR.", .mp3_kbps = "MP3 bitrate: 128 | 160 | 192 | 224 | 256 | 320." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .render_export = .{ .start = a.start, .end = a.end, .tracks = a.tracks, .path = a.path, .settings = .{ .mode = a.mode, .include_fx = a.include_fx, .loop = a.loop, .mono = a.mono, .normalize = a.normalize, .analysis = a.analysis, .sample_rate = a.sample_rate, .file_type = a.file_type, .depth = a.depth, .dither = a.dither, .pcm = a.pcm, .mp3 = a.mp3, .mp3_kbps = a.mp3_kbps } } };
+        }
+    }.f),
     hand("track_freeze", "Freeze track", "Render a track (devices included, pre-fader, until its tail is silent) and play that instead of its clips and devices: CPU drops, the plug-ins stay loaded (bypassed), fader/pan/sends stay live, the sound is bit-identical. One undo step. track_unfreeze goes back; track_flatten makes it permanent audio.", struct {
         track: core.Id,
         pub const docs = .{ .track = "Track id (a normal audio or MIDI track, not frozen)." };
@@ -666,7 +851,7 @@ const hand_tools = [_]Hand{
             return .{ .double_click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
         }
     }.f),
-    hand("ui_right_click", "Right click", "Right-button press + release through the OS input queue (source mcp). On an empty part of a panel it opens that panel's context menu (D81: a few actions + Customize); the menu's items are ctx_menu.item.<k> in ui_get_tree, clicked with ui_click. Target a node id or x/y.", struct {
+    hand("ui_right_click", "Right click", "Right-button press + release through the OS input queue (source mcp). On an empty part of a panel it opens that panel's context menu (D81: a few actions + Customize); the menu's items are ctx_menu.item.<k> in ui_get_tree (a nested item prefixes its ancestors, e.g. ctx_menu.item.3.5), clicked with ui_click. Target a node id or x/y.", struct {
         id: ?[]const u8 = null,
         x: ?f32 = null,
         y: ?f32 = null,
@@ -675,6 +860,17 @@ const hand_tools = [_]Hand{
         fn f(a: anytype) Request {
             if (a.id) |id| return .{ .right_click = .{ .id = id } };
             return .{ .right_click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
+        }
+    }.f),
+    hand("ui_hover", "Hover", "Move the pointer to a node (centre of its visible bounds) or x/y without pressing, through the OS input queue (source mcp): hover states, tooltips, the Inspector's pick.", struct {
+        id: ?[]const u8 = null,
+        x: ?f32 = null,
+        y: ?f32 = null,
+        pub const docs = .{ .id = "UI-tree node id.", .x = "Window x in logical px.", .y = "Window y in logical px." };
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            if (a.id) |id| return .{ .hover = .{ .id = id } };
+            return .{ .hover = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
         }
     }.f),
     hand("ui_menu_style", "Context menu style", "D81 setting: context menus as a cascading list or a radial (pie) menu. Saved with the workspace prefs.", struct {

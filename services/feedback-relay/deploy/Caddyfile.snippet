@@ -1,0 +1,12 @@
+# --- 3DAW feedback relay (D97/D98; services/feedback-relay, docs/feedback.md) ---------------------
+# Goes inside the `3die.fr { ... }` site block of server_setup.sh, ABOVE the existing
+# `redir /3daw /3daw/ 308` + `handle_path /3daw/* { ... }` lines, so reports and attachment links
+# reach the relay instead of the web-build file server. The web build posts same-origin
+# (https://3die.fr/3daw/feedback), so no CORS is needed. No COOP/COEP here: GitHub must be able
+# to fetch the public screenshot through its image proxy.
+    handle /3daw/feedback* {
+        request_body {
+            max_size 13MB
+        }
+        reverse_proxy 127.0.0.1:3011
+    }

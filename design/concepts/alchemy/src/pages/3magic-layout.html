@@ -1,0 +1,127 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3MAGIC · layout and flow</title>
+<!--@css-->
+<style>body.px{--bg:#0a0b14;--ink:#e6e8f2;--ink2:#a7adc4;--ink3:#6c7290;--line:#22263a;--a1:#3fb6e8;--a2:#d870e8;--a3:#f2cf3f;--a4:#62c96a;--card:#10121e;--card2:#151827}
+.st{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:12px}.st h3{margin:6px 4px 4px}.st p{margin:4px;font-size:13px}
+ol.pipe li{margin-bottom:6px}</style>
+</head><body class="px"><div class="page">
+<div class="kicker">3MAGIC · layout + flow · D107 · D101 · D102 · D96</div>
+<h1>3MAGIC — <em>layout and flow</em></h1>
+<p class="lede">Everything is edited on the drawn objects (no flat panels). Modules are placed freely on the island and wired with cables; every cell they leave empty is still part of the grid. The waterway is not a square: it hugs the outline of the occupied grid, and you steer the water — drag from an input to an output, or set gates and dams — to choose which essences reach which station, in what order.</p>
+<div class="hero"><canvas id="plan" width="1488" height="760"></canvas></div>
+<p class="cap">Wire plan (not final art). Inputs (left): vial lab, conservatory (Aero growth, D102). Outputs (right): seal press (bounce), the Alien Studio pond (essences flow across workspaces, D102), the spill (discard). Gates: open (cyan) / closed (red) / split (amber, a send amount). Cables: audio (copper), modulation (cyan), triggers (amber).</p>
+
+<h2>Steering the water</h2>
+<div class="grid g4" id="steer"></div>
+
+<h2>Cables in isometric</h2>
+<div class="grid" style="grid-template-columns:720px 1fr;gap:24px;align-items:start">
+<div class="hero"><canvas id="cables" width="720" height="420"></canvas></div>
+<div class="card"><ul>
+<li><b>Jacks</b> sit on the two visible faces of a module (front-left = inputs, front-right = outputs), drawn as brass sockets with a 1-px lit rim; hover shows the jack's name after a still dwell (D96).</li>
+<li><b>Drag from a jack</b>: a ghost cable follows the pointer as a hanging curve (catenary in 3-D, projected); compatible jacks light up; release on one to connect, on empty grid to cancel.</li>
+<li><b>Types by colour and thickness</b>: audio = copper, modulation = cyan, trigger/MIDI = amber; incompatible jacks stay dark.</li>
+<li><b>Depth</b>: cables are sorted per pixel with modules; a cable passing behind a module is hidden by it; when the pointer is over a cable, it rises to the top and brightens.</li>
+<li><b>Edit</b>: drag a cable's end to re-patch; click + Delete to remove; double-click to add a cable knot (lifts it over a module). Moving a module drags its cables along (they stay slack).</li>
+<li>Every cable = a real route (D12 node graph; D52 modulator route); the island grid is the node view, drawn.</li></ul></div>
+</div>
+
+<h2>Editing on the objects</h2>
+<div class="grid g3">
+<div class="card"><h3>Direct</h3><p>Knobs, levers, faders and gates are drawn at a size that is also a hit target (≥ 28 pt, D96). Drag vertically = value; double-click = type a value (a small engraved plate pops up in the art, not a panel); hover-still = label.</p></div>
+<div class="card"><h3>Close-up</h3><p>Scroll/zoom on a module moves the camera in (integer pixel scales 1 → 2 → 3) and reveals its secondary controls, drawn into the module at that scale (like a machine with a hinged lid). Esc/zoom out returns. Still pixel art, still on the object.</p></div>
+<div class="card"><h3>Readouts</h3><p>Values show on the objects: engraved scales, needle gauges, small pixel dot-matrix plates. Precise numbers appear on the plate while dragging. Automation and modulation show as lit rings and moving needles.</p></div>
+</div>
+
+<h2>Blender → pixel plates (D101 pipeline, until hand-made sprites exist)</h2>
+<div class="grid g2">
+<div class="card"><ol class="pipe">
+<li><b>Camera</b>: orthographic, true 2:1 pixel isometric (elevation ≈ 30°, azimuth 45°), so 1 world unit edge = an even number of pixels; models snapped to that grid.</li>
+<li><b>Render small</b>: at the native art size (scene ≈ 640 × 400; objects in their own sprite frames), no anti-aliasing (filter 0 px), so edges land on pixels.</li>
+<li><b>Material IDs, not colours</b>: render an ID pass + a light (diffuse) pass + AO; the ID picks the material ramp, the light value picks the shade (exactly the renderer in the style test).</li>
+<li><b>Quantise + dither</b>: light → ramp index with Bayer 4 × 4 ordered dither (no error diffusion: it shimmers when animated).</li>
+<li><b>Outline pass</b>: 1-px dark outline from the ID/depth edges (selective: darker ramp step, not black), plus a 1-px highlight on top-left edges.</li>
+<li><b>Masks (D101)</b>: 4 channels per sprite: emissive, heat, liquid interior, bevel/normal bounce, rendered from the same scene; the live shaders use them (automata in the liquid mask, glow in the emissive one).</li>
+<li><b>Hand pass</b>: clean-up and detail by hand in a pixel editor (moss, rust, cracks): Blender sets volume and light, the hand sets character. Sprites later replace plates one by one.</li>
+<li><b>Atlas</b>: per state (idle / hover / pressed / lit), packed per workspace, loaded only while 3MAGIC is active (D101).</li></ol></div>
+<div class="card"><h3>In the renderer</h3><ul>
+<li>The scene is composed at the native art resolution into an offscreen target, then scaled by an integer factor (nearest) to the window: crisp pixels, no shimmering.</li>
+<li>Live layers (automata, water shimmer, marbles, cable highlights, light pools) are drawn into the same low-res target, so everything shares one pixel grid.</li>
+<li>Palette-indexed lighting: the light pass outputs a ramp index per pixel; colour grading per mood swaps the ramp texture (night / day) without re-rendering art.</li>
+<li>UI text that must stay sharp (numbers while dragging, dwell labels) draws <i>after</i> the upscale at the window resolution, in a pixel-styled face.</li>
+<li>Budget: one offscreen pass at ≈ 640 × 400 + one upscale quad ≈ 0.1 ms; sprites + live layers ≈ 0.3–0.6 ms.</li></ul></div>
+</div>
+
+<h2>Open questions</h2>
+<div class="card"><ol style="margin:0;padding-left:20px">
+<li>Atmosphere vs D105's "no background": atmosphere made only by the objects' own depth layers and fog (as in the style test) — right, or may a dark, hazy backdrop exist behind the island?</li>
+<li>Pixel density: 1 art pixel ≈ 2.25 pt at 1440 × 900 (≈ 640 × 400 art px for the whole scene) — or finer (≈ 1.5 pt, 960 × 600 art px), at higher art cost?</li>
+<li>Close-up zoom on modules (camera moves in, more controls drawn) as the way to reach secondary controls — OK?</li>
+<li>Waterway outputs: seal press, Alien Studio pond, spill — and which others (a track? the browser)?</li>
+<li>Gates that split (send amounts) — wanted, or only open/closed?</li>
+<li>Cable types: audio / modulation / trigger by colour — enough, or also sidechain?</li></ol></div>
+<p class="footer">3MAGIC layout board · wireframes and pipeline proposals; original procedural drawing; the style reference stays private and unnamed in the repo (D6).</p>
+</div>
+<!--@js-->
+<script>
+const C={grid:'rgba(140,150,190,.45)',cell:'rgba(120,130,170,.22)',water:'#3fb6e8',stone:'#3d455e',open:'#3fe0c8',closed:'#e8463c',split:'#f2cf3f',copper:'#d98a4a',mod:'#3fb6e8',trig:'#f2cf3f',ink:'#e6e8f2',dim:'#6c7290'};
+function isoP(O,u){return (gx,gy,z=0)=>[O[0]+(gx-gy)*u,O[1]+(gx+gy)*u/2-z];}
+function cell(c,P,gx,gy,fill,stroke){const a=P(gx,gy),b=P(gx+1,gy),d=P(gx+1,gy+1),e=P(gx,gy+1);c.beginPath();c.moveTo(...a);c.lineTo(...b);c.lineTo(...d);c.lineTo(...e);c.closePath();if(fill){c.fillStyle=fill;c.fill();}if(stroke){c.strokeStyle=stroke;c.stroke();}}
+function box(c,P,gx,gy,w,d,h,col,label){const t=[P(gx,gy,h),P(gx+w,gy,h),P(gx+w,gy+d,h),P(gx,gy+d,h)],b=[P(gx+w,gy),P(gx+w,gy+d),P(gx,gy+d)];
+  c.fillStyle=AL.mix(col,'#000000',.45);c.beginPath();c.moveTo(...t[1]);c.lineTo(...b[0]);c.lineTo(...b[1]);c.lineTo(...t[2]);c.fill();
+  c.fillStyle=AL.mix(col,'#000000',.25);c.beginPath();c.moveTo(...t[3]);c.lineTo(...t[2]);c.lineTo(...b[1]);c.lineTo(...b[2]);c.fill();
+  c.fillStyle=col;c.beginPath();c.moveTo(...t[0]);c.lineTo(...t[1]);c.lineTo(...t[2]);c.lineTo(...t[3]);c.fill();c.strokeStyle='rgba(255,255,255,.35)';c.stroke();
+  if(label){const m=P(gx+w/2,gy+d/2,h);AL.txt(c,label,m[0],m[1]+4,'#0a0b14',11,'center','Avenir Next');}}
+function cable(c,a,b,col,sag=40,w=3){c.strokeStyle='rgba(0,0,0,.5)';c.lineWidth=w+2;const mx=(a[0]+b[0])/2,my=Math.max(a[1],b[1])+sag;c.beginPath();c.moveTo(...a);c.quadraticCurveTo(mx,my,...b);c.stroke();c.strokeStyle=col;c.lineWidth=w;c.stroke();
+  for(const p of [a,b]){c.fillStyle='#b98a4a';c.beginPath();c.arc(p[0],p[1],5,0,7);c.fill();c.fillStyle='#111';c.beginPath();c.arc(p[0],p[1],2,0,7);c.fill();}}
+function waterway(c,P,pts,col,w=10){c.lineCap='round';c.lineJoin='round';c.strokeStyle='#2b3049';c.lineWidth=w+6;c.beginPath();pts.forEach((p,i)=>{const q=P(...p);i?c.lineTo(...q):c.moveTo(...q);});c.stroke();c.strokeStyle=col;c.lineWidth=w;c.stroke();}
+function gate(c,P,gx,gy,kind){const q=P(gx,gy);const col=kind==='open'?C.open:kind==='closed'?C.closed:C.split;c.fillStyle=col;c.fillRect(q[0]-7,q[1]-12,14,16);c.strokeStyle='#0a0b14';c.strokeRect(q[0]-7,q[1]-12,14,16);if(kind==='split'){c.fillStyle='#0a0b14';c.fillRect(q[0]-7,q[1]-4,14*0.4,4);}}
+(function(){const c=AL.setup(document.getElementById('plan')),W=1488,H=760;c.fillStyle='#0d0f1c';c.fillRect(0,0,W,H);
+  const P=isoP([W/2,90],34);
+  // occupied modules (free placement) and the grid cells that remain
+  const mods=[[5,5,2,2,'#b98a4a','CAULDRON'],[2,3,1,1,'#8a7a6a','mortar'],[8,3,2,1,'#6a8a9a','EQ'],[3,8,1,2,'#9a6a8a','shaper'],[8,7,1,1,'#c0703a','heat'],[6,9,2,1,'#6a9a7a','faders'],[2,6,1,1,'#7a7aa0','knob']];
+  const occ=new Set();mods.forEach(([x,y,w,d])=>{for(let i=0;i<w;i++)for(let j=0;j<d;j++)occ.add((x+i)+','+(y+j));});
+  // grid fills the free area: cells inside the island outline (an irregular blob)
+  const inside=(x,y)=>{const dx=x-5.5,dy=y-6;return dx*dx/30+dy*dy/26<1;};
+  for(let y=0;y<12;y++)for(let x=0;x<12;x++)if(inside(x,y))cell(c,P,x,y,occ.has(x+','+y)?null:C.cell,C.grid);
+  // waterway hugging the grid outline (not square)
+  const ring=[];for(let a=0;a<=6.3;a+=0.12){ring.push([5.5+Math.cos(a)*(6.3+.3*Math.sin(a*3)),6+Math.sin(a)*(5.8+.3*Math.cos(a*2))]);}
+  waterway(c,P,ring,C.water,10);
+  // inputs (left) and outputs (right)
+  const ins=[[[-4,2],[0.2,3.4],'VIAL LAB'],[[-4,8],[0.6,9],'CONSERVATORY']],outs=[[[11.6,3],[16,1],'SEAL PRESS'],[[11.4,8],[16,9],'→ ALIEN STUDIO POND'],[[7,11.6],[8,16],'SPILL']];
+  ins.forEach(([a,b,t])=>{waterway(c,P,[a,b],'#62c96a',8);const q=P(...a);AL.txt(c,t,q[0]-10,q[1]-14,'#a7e8a0',12,'center','Avenir Next');});
+  outs.forEach(([a,b,t])=>{waterway(c,P,[a,b],'#8270f0',8);const q=P(...b);AL.txt(c,t,q[0],q[1]-14,'#c8bcff',12,'center','Avenir Next');});
+  gate(c,P,0.4,3.4,'open');gate(c,P,0.7,9,'open');gate(c,P,11.5,3,'open');gate(c,P,11.3,8,'split');gate(c,P,7,11.4,'closed');gate(c,P,2.2,0.7,'closed');
+  // modules + cables
+  mods.forEach(([x,y,w,d,col,t])=>box(c,P,x,y,w,d,t==='CAULDRON'?30:18,col,t));
+  const J=(gx,gy,z)=>P(gx,gy,z);
+  cable(c,J(3,3.5,8),J(5,6,14),C.copper);cable(c,J(9.5,4,8),J(7,5.5,14),C.copper,30);cable(c,J(3.5,9,10),J(5.4,7,12),C.mod,50);cable(c,J(8.5,7.5,8),J(6.8,7,12),C.copper,26);cable(c,J(2.5,6.5,10),J(5,6.8,14),C.trig,30,2);
+  // marbles riding
+  [0.2,0.9,1.6,2.9,4.4].forEach((a,i)=>{const q=P(5.5+Math.cos(a)*(6.3+.3*Math.sin(a*3)),6+Math.sin(a)*(5.8+.3*Math.cos(a*2)));c.fillStyle=PT.RAMP[(i*2)%7];c.beginPath();c.arc(q[0],q[1]-4,6,0,7);c.fill();c.fillStyle='#fff';c.fillRect(q[0]-3,q[1]-8,2,2);});
+  // legend
+  [[C.open,'gate open'],[C.closed,'gate closed'],[C.split,'gate split (send)'],[C.copper,'audio cable'],[C.mod,'modulation cable'],[C.trig,'trigger cable'],['#62c96a','input channel'],['#8270f0','output channel']].forEach(([col,t],i)=>{c.fillStyle=col;c.fillRect(30,520+i*24,16,12);AL.txt(c,t,54,531+i*24,'#a7adc4',12,'left','Avenir Next');});
+  AL.txt(c,'free cells = grid (place modules anywhere; the grid fills the rest)',W-30,H-20,'#6c7290',12,'right','Avenir Next');})();
+(function(){const host=document.getElementById('steer');
+  const steps=[['Drag input → output','Press on an input channel mouth and drag to an output: the water carves the route along the waterway (gates on it open, crossing ones close). One gesture, one route.'],
+    ['Click a gate','Toggle open / closed; the flow re-routes instantly, essences already past the gate keep going. Hold to get the split gate (a send amount, like a mixer send).'],
+    ['Drop a dam','Drag a dam from the rack onto any point of a channel: it blocks it; drag it off to remove. Dams are how you hold essences in a queue (a basin fills).'],
+    ['Order = sequence','Essences travel in the order they enter; a basin behind a dam releases them one by one (click the dam) — the brew is a sequence (D105).']];
+  steps.forEach(([t,p],i)=>{const d=document.createElement('div');d.className='st';const cv=document.createElement('canvas');cv.width=330;cv.height=170;d.appendChild(cv);d.insertAdjacentHTML('beforeend',`<h3>${i+1} · ${t}</h3><p>${p}</p>`);host.appendChild(d);
+    const c=AL.setup(cv);c.fillStyle='#0d0f1c';c.fillRect(0,0,330,170);const P=isoP([165,20],16);
+    const ring=[];for(let a=0;a<=6.3;a+=0.15)ring.push([5+Math.cos(a)*4.6,5+Math.sin(a)*4.2]);
+    waterway(c,P,ring,i===0?'#2a4a6a':C.water,6);
+    if(i===0){waterway(c,P,ring.slice(18,40),C.water,6);waterway(c,P,[[-2,2],[0.6,3]],'#62c96a',5);waterway(c,P,[[9.4,6],[12,8]],'#8270f0',5);const a=P(-2,2),b=P(12,8);c.strokeStyle='#fff';c.setLineDash([4,4]);c.beginPath();c.moveTo(...a);c.quadraticCurveTo(165,150,...b);c.stroke();c.setLineDash([]);c.fillStyle='#fff';c.beginPath();c.arc(b[0],b[1],4,0,7);c.fill();}
+    if(i===1){gate(c,P,9.6,5.5,'closed');gate(c,P,1,3,'open');gate(c,P,5,0.8,'split');}
+    if(i===2){const q=P(4,9.2);c.fillStyle='#87592e';c.fillRect(q[0]-12,q[1]-10,24,12);c.strokeStyle='#fff';c.setLineDash([3,3]);c.strokeRect(q[0]-16,q[1]-14,32,20);c.setLineDash([]);}
+    if(i===3){[0,1,2,3].forEach(k=>{const q=P(1+k*0.6,8.6-k*0.4);c.fillStyle=PT.RAMP[k*2];c.beginPath();c.arc(q[0],q[1]-3,4,0,7);c.fill();});const q=P(3.8,7.2);c.fillStyle='#87592e';c.fillRect(q[0]-8,q[1]-10,16,12);}});})();
+(function(){const c=AL.setup(document.getElementById('cables')),W=720,H=420;c.fillStyle='#0d0f1c';c.fillRect(0,0,W,H);const P=isoP([W/2,60],40);
+  for(let y=0;y<7;y++)for(let x=0;x<7;x++)cell(c,P,x,y,C.cell,C.grid);
+  box(c,P,1,1,2,1,22,'#6a8a9a','EQ');box(c,P,4,3,1,2,22,'#9a6a8a','shaper');box(c,P,2,4,2,2,34,'#b98a4a','CAULDRON');
+  cable(c,P(3,1.5,12),P(4,4,12),C.copper,30);
+  // ghost cable being dragged
+  c.setLineDash([6,5]);c.strokeStyle='rgba(63,182,232,.85)';c.lineWidth=3;const a=P(5,4,12);c.beginPath();c.moveTo(...a);c.quadraticCurveTo(a[0]+60,a[1]+80,560,330);c.stroke();c.setLineDash([]);
+  c.fillStyle='#fff';c.beginPath();c.arc(560,330,5,0,7);c.fill();AL.txt(c,'dragging a modulation cable',560,350,'#a7adc4',12,'center','Avenir Next');
+  // compatible jack lit
+  const j=P(2,5,18);c.fillStyle='#3fb6e8';c.beginPath();c.arc(j[0],j[1],8,0,7);c.fill();AL.glow(c,j[0],j[1],24,'#3fb6e8',.6);AL.txt(c,'compatible jack',j[0]-10,j[1]+26,'#a7adc4',11,'center','Avenir Next');})();
+</script>
+<!--@measure-->
+</body></html>

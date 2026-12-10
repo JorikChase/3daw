@@ -55,7 +55,7 @@ pub fn main(init: std.process.Init) !void {
     var port: u16 = mcp.server.default_port;
     var project: ?[]const u8 = null;
     var audio = true;
-    var opt: RunOptions = .{};
+    var opt: RunOptions = .{ .args = args[1..] };
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -92,6 +92,11 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, a, "--root") and i + 1 < args.len) {
             i += 1;
             opt.root = args[i];
+        } else if (std.mem.startsWith(u8, a, "-psn_")) {
+            // Finder's old process serial number: ignored (D112, opened as an app)
+        } else if (std.mem.startsWith(u8, a, "-NS") or std.mem.startsWith(u8, a, "-Apple")) {
+            // AppKit defaults LaunchServices / Xcode may pass as `-Key value` pairs
+            if (i + 1 < args.len and args[i + 1].len > 0 and args[i + 1][0] != '-') i += 1;
         } else {
             std.debug.print(usage, .{});
             return error.BadArguments;
@@ -113,7 +118,7 @@ fn defaultSession(io: Io, arena: std.mem.Allocator, env: *std.process.Environ.Ma
 
 const session_max_age_s: i64 = 7 * 24 * 3600;
 
-const RunOptions = struct { headless: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "classic", width: f32 = 1440, height: f32 = 900, prefs: ?[]const u8 = null, plugin_scan: ?bool = null };
+const RunOptions = struct { headless: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "classic", width: f32 = 1440, height: f32 = 900, prefs: ?[]const u8 = null, plugin_scan: ?bool = null, args: []const []const u8 = &.{} };
 
 /// Startup plugin scan: on for a normal launch; off by default in test / e2e / screenshot runs,
 /// recognised by `--prefs DIR`, TDAW_NO_PLUGIN_SCAN=1, or HOME pointing somewhere other than the
@@ -171,7 +176,10 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
     const net: @FieldType(app_mod.Options, "collab_network") = if (std.mem.eql(u8, env_net, "local")) .local else .n0;
     const env_user: ?[]const u8 = if (std.c.getenv("TDAW_USER")) |v| std.mem.span(v) else null;
     const env_name: ?[]const u8 = if (std.c.getenv("TDAW_USER_NAME")) |v| std.mem.span(v) else null;
-    const app = try App.create(gpa, io, .{ .project_folder = folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan }, .collab_network = net, .user_id = env_user, .user_name = env_name });
+    // prefs folder (workspaces, settings.zon): --prefs, else ~/Library/Application Support/3DAW
+    const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
+    const prefs: ?[]const u8 = if (opt.prefs) |pp| pp else if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Application Support/3DAW", .{h}) else null;
+    const app = try App.create(gpa, io, .{ .settings_dir = prefs, .project_folder = folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan }, .test_run = opt.prefs != null, .starter_tracks = audio and !opt.headless and opt.prefs == null, .args = opt.args, .collab_network = net, .user_id = env_user, .user_name = env_name });
     defer app.destroy();
 
     if (!opt.headless) {
@@ -180,8 +188,6 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
         const title = try std.fmt.allocPrintSentinel(arena, "3DAW ({s})", .{app_mod.build_id}, 0);
         // D27 workspaces: shipped presets next to tokens.json; tabs/areas saved per user
         const presets = try std.fmt.allocPrint(arena, "{s}/design/presets", .{root});
-        const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
-        const prefs: ?[]const u8 = if (opt.prefs) |pp| pp else if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Application Support/3DAW", .{h}) else null;
         if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets, .title = title, .presets_dir = presets, .prefs_dir = prefs, .look = opt.theme, .width = opt.width, .height = opt.height })) {
             std.debug.print("3DAW: window open\n", .{});
         } else |e| {
@@ -217,6 +223,10 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
     var next = Io.Timestamp.now(io, .awake).nanoseconds;
     var reason: []const u8 = "signal";
     while (!quit.load(.acquire)) {
+        if (app_mod.update_ctl.wantsQuit(app)) {
+            reason = "relaunch after an update";
+            break;
+        }
         if (app.win) |w| {
             if (w.shouldClose()) {
                 reason = "window closed";
@@ -283,7 +293,7 @@ const FrameStats = struct {
 
     fn print(s: *FrameStats) void {
         if (s.n < 3) return;
-        const k = @min(s.n - 1, s.intervals.len);
+        const k: usize = @min(s.n - 1, s.intervals.len); // usize: the inferred u17 overflowed at k * 99
         const iv = s.intervals[0..k];
         std.mem.sort(f32, iv, {}, std.sort.asc(f32));
         const secs: f64 = @as(f64, @floatFromInt(s.prev - s.first)) / 1e9;

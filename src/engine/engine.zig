@@ -23,6 +23,7 @@ const is_wasm = @import("builtin").cpu.arch.isWasm();
 const is_mac = @import("builtin").os.tag == .macos;
 const platform = @import("platform");
 const par_mod = @import("par.zig");
+pub const io_setup = @import("io_setup.zig");
 
 /// Worker threads `Config.workers = null` gives with a device: performance cores − 1.
 pub fn parWorkersAuto() u32 {
@@ -45,7 +46,15 @@ pub const TransportCmd = union(enum) {
     locate: core.Tick,
     /// Start recording armed tracks at the playhead (starts playback too).
     record,
+    /// Count-in (Settings ▸ Record): play from here on, start recording when the playhead
+    /// reaches this tick (block-accurate; the take is placed where it really starts).
+    record_at: core.Tick,
     set_loop: render.Loop,
+    /// Live's Punch-In / Punch-Out switches: the loop brace is the punch range. With punch-in,
+    /// recording starts only at the brace's start (a take never begins before it); with
+    /// punch-out it ends at the brace's end (playback goes on). Sample-accurate, and placed so
+    /// the compensated take lands exactly on the brace.
+    set_punch: struct { in: bool, out: bool },
     /// D75: launch / stop session clips, scenes, back to arrangement (sample-accurate, quantised).
     session: render.SessionCmd,
     /// D75: end recording (finish the takes) and keep playing (recording into a session slot).
@@ -82,6 +91,9 @@ pub const Config = struct {
     /// Parallel render (par.zig): worker threads besides the audio thread. null = performance
     /// cores − 1 with a CoreAudio device, none without one (tests opt in); 0 = single thread.
     workers: ?u32 = null,
+    /// Parallel render: the deadline-aware fallback to single thread (par.zig). Off only in tests
+    /// that assert how much ran in parallel.
+    par_deadline_fallback: bool = true,
 };
 
 pub const TrackMeter = struct { id: core.Id, peak: [2]f32, sess: SessMeter = .{} };
@@ -112,6 +124,15 @@ pub const Status = struct {
     par: par_mod.Stats = .{},
     n_mods: usize = 0,
     mods: [max_mod_meters]ModMeter = undefined,
+    /// Settings ▸ Audio: input channels the device delivers (0 = no input open) and their peak
+    /// since the previous snapshot (linear, before the channel mask).
+    n_inputs: u8 = 0,
+    in_peaks: [max_inputs]f32 = @splat(0),
+    /// Reported latencies (frames): input and output (buffer + device + safety offset + stream)
+    /// and the shift applied to recorded takes (round trip + driver error compensation).
+    in_latency: u32 = 0,
+    out_latency: u32 = 0,
+    rec_comp: i64 = 0,
 
     pub fn trackMeters(s: *const Status) []const TrackMeter {
         return s.tracks[0..s.n_tracks];
@@ -136,6 +157,12 @@ const MeterMsg = struct {
 const meter_ring = 4;
 
 const RecTrack = struct { track: core.Id, input: u8, ending: bool = false };
+
+/// Live waveform while recording: one block of `record.chunk_frames` input frames of a track
+/// being recorded (audio thread → `Engine.drainLivePeaks`, wait-free). `pos` is the timeline
+/// sample the block lands on (latency-compensated, like the take).
+pub const LivePeak = struct { track: core.Id, take: u32, pos: i64, n: u16, peak: f32, sum_sq: f32 };
+pub const LiveRing = core.rt.Spsc(LivePeak, 8192); // ≈ 40 s of 8 tracks at 48 kHz between drains
 
 /// Everything the audio thread touches. Allocated and pre-touched before the device starts.
 /// A one-shot audition buffer (⌘K sound preview, D33): mixed into the device output after the
@@ -172,12 +199,26 @@ const Rt = struct {
     audition: graph.midi.Ring = .{},
     // recording (audio thread only)
     recording: bool = false,
+    /// Count-in / record pressed: sample where recording may start (-1 = none pending; punch-in
+    /// can move the start later).
+    rec_at: i64 = -1,
+    /// Live's punch switches (`TransportCmd.set_punch`).
+    punch_in: bool = false,
+    punch_out: bool = false,
+    /// The compensation the current take started with (live peaks use the same).
+    rec_take_comp: i64 = 0,
     take: u32 = 0,
     rec: [record.max_rec_tracks]RecTrack = undefined,
     n_rec: usize = 0,
+    live: LiveRing = .{},
+    live_dropped: core.rt.Atomic(u64) = .init(0),
     /// M4: MIDI takes (audio thread → `Engine.drainMidiTakes`) and the MIDI tracks recording.
     midi_rec: graph.midi.RecRing = .{},
+    /// Capture MIDI: live input as it is played (audio thread → `Engine.drainCapture`).
+    cap: graph.midi.CapRing = .{},
     midi_rec_tracks: [32]core.Id = undefined,
+    /// D110: live note-ons on armed MIDI tracks (audio thread → `Engine.drainNoteTap`).
+    note_tap: graph.midi.RecRing = .{},
     n_midi_rec: usize = 0,
     // published to other threads
     playhead_sample: core.rt.Atomic(i64) = .init(0),
@@ -191,6 +232,24 @@ const Rt = struct {
     overloads: core.rt.Atomic(u64) = .init(0),
     discontinuities: core.rt.Atomic(u64) = .init(0),
     callbacks: core.rt.Atomic(u64) = .init(0),
+    // Settings ▸ Audio (control thread writes, audio thread reads)
+    in_mask: core.rt.Atomic(u32) = .init(0xffff_ffff),
+    out_pair: core.rt.Atomic(u32) = .init(0),
+    /// Samples recorded takes are moved earlier (round-trip latency + driver error compensation).
+    rec_comp: core.rt.Atomic(i64) = .init(0),
+    tone_on: std.atomic.Value(bool) = .init(false),
+    tone_gain: core.rt.Atomic(u32) = .init(0),
+    tone_hz: core.rt.Atomic(u32) = .init(@bitCast(@as(f32, 440))),
+    tone_phase: f64 = 0,
+    cpu_sim: core.rt.Atomic(u32) = .init(0),
+    fake_in: std.atomic.Value(bool) = .init(false),
+    fake_phase: f64 = 0,
+    fake_bufs: [2][max_block]f32 = undefined,
+    /// Input peaks (f32 bits), max since the last snapshot; number of input channels seen.
+    in_peak: [max_inputs]core.rt.Atomic(u32) = @splat(.init(0)),
+    /// Frames processed since creation (playing or not): the clock of the meters' peak hold.
+    frames: core.rt.Atomic(u64) = .init(0),
+    n_in: core.rt.Atomic(u32) = .init(0),
     // device side
     ceiling: f32 = 1,
     expected_out_time: f64 = -1,
@@ -209,6 +268,8 @@ const Device = struct {
     aggregate: ?ca.AudioObjectID = null,
     proc_id: ca.AudioDeviceIOProcID = null,
     has_input: bool = false,
+    in_latency: u32 = 0,
+    out_latency: u32 = 0,
 };
 
 pub const Engine = struct {
@@ -220,12 +281,20 @@ pub const Engine = struct {
     rec_ring: *record.Ring,
     recorder: *record.Recorder,
     rec_thread: ?std.Thread = null,
+    /// Settings ▸ Audio (`applySetup`).
+    setup: io_setup.Setup = .{},
+    /// Why the last `start` opened no input although one was wanted ("" = fine).
+    input_problem: []const u8 = "",
     slots: graph.SlotMap = .{},
     device: ?Device = null,
     publish_seq: u64 = 0,
     published_latency: u32 = 0,
     published_armed: bool = false,
     last_meter: MeterMsg = .{},
+    /// Peak hold shared by every `snapshot` reader (UI frame, MCP status_get, settings): the
+    /// audio thread's peaks are swapped to zero once, then held here for one to two windows
+    /// of processed audio, so a second reader sees the same peak instead of silence.
+    hold: PeakHold = .{},
     midi_recorder: graph.midi.Recorder = .{},
     /// Parallel render pool (par.zig), owned here; the renderer points at it while it renders.
     par: ?*par_mod.Par = null,
@@ -265,6 +334,8 @@ pub const Engine = struct {
         e.rt.ceiling = @min(1, dsp.dbToLin(cfg.output_ceiling_db));
         renderer.graphChanged(g0);
         renderer.midi_rec = &e.rt.midi_rec;
+        renderer.note_tap = &e.rt.note_tap;
+        renderer.cap_out = &e.rt.cap;
         renderer.sess_out = &e.rt.sess_events;
 
         e.recorder = try gpa.create(record.Recorder);
@@ -310,7 +381,9 @@ pub const Engine = struct {
         e.collect();
         if (armed != e.published_armed) {
             e.published_armed = armed;
-            if (e.device) |d| if (d.has_input != armed) {
+            // The input stays open while one is selected (Live keeps it open: meters, no
+            // restart glitch on arm). Only a device started without one retries when arming.
+            if (e.device) |d| if (armed and !d.has_input and e.wantInput()) {
                 e.stop();
                 try e.start();
             };
@@ -400,6 +473,12 @@ pub const Engine = struct {
         if (!e.rt.cmds.push(cmd)) return error.QueueFull;
     }
 
+    /// The playhead (ticks) without taking a snapshot: `snapshot` drains the input peaks and
+    /// meter messages, so a caller that only wants the position must not take them from the UI.
+    pub fn playheadTick(e: *const Engine) core.Tick {
+        return e.rt.playhead_tick.load(.acquire);
+    }
+
     pub fn snapshot(e: *Engine) Status {
         e.collect();
         var s: Status = .{
@@ -416,7 +495,14 @@ pub const Engine = struct {
             .graph_swaps = e.rt.slot.swaps.load(.monotonic),
             .workers = if (e.par) |p| @intCast(p.workers.len) else 0,
             .par = if (e.par) |p| p.stats() else .{},
+            .rec_comp = e.rt.rec_comp.load(.monotonic),
         };
+        if (e.device) |d| {
+            s.in_latency = d.in_latency;
+            s.out_latency = d.out_latency;
+        }
+        s.n_inputs = @intCast(@min(e.rt.n_in.load(.acquire), max_inputs));
+        for (&s.in_peaks, &e.rt.in_peak) |*o, *a| o.* = @bitCast(a.swap(0, .acq_rel));
         // Merge every meter message since the last snapshot (max per track id).
         var got = false;
         var acc: MeterMsg = .{};
@@ -455,15 +541,35 @@ pub const Engine = struct {
             };
         }
         s.master_peak = acc.master;
+        e.hold.apply(e.rt.frames.load(.monotonic), @intFromFloat(e.sample_rate * peak_hold_s), &s);
         s.n_mods = acc.n_mods; // values persist across snapshots (latest message wins)
         @memcpy(s.mods[0..acc.n_mods], acc.mods[0..acc.n_mods]);
         return s;
     }
 
+    /// Forget the held peaks (tests; a device change).
+    pub fn dropPeakHold(e: *Engine) void {
+        e.hold = .{ .t0 = e.rt.frames.load(.monotonic) };
+    }
+
     /// D75: session clips started / stopped since the last call (capture to the arrangement).
+    /// Capture MIDI: live input messages since the last call, oldest first (control thread).
+    pub fn drainCapture(e: *Engine, out: []graph.midi.CapMsg) usize {
+        var n: usize = 0;
+        while (n < out.len) : (n += 1) out[n] = e.rt.cap.pop() orelse break;
+        return n;
+    }
+
     pub fn drainSession(e: *Engine, out: []SessEvent) usize {
         var n: usize = 0;
         while (n < out.len) : (n += 1) out[n] = e.rt.sess_events.pop() orelse break;
+        return n;
+    }
+
+    /// D110: live note-ons played into armed MIDI tracks since the last call. Control thread.
+    pub fn drainNoteTap(e: *Engine, out: []graph.midi.RecMsg) usize {
+        var n: usize = 0;
+        while (n < out.len) : (n += 1) out[n] = e.rt.note_tap.pop() orelse break;
         return n;
     }
 
@@ -474,6 +580,14 @@ pub const Engine = struct {
     }
 
     /// Finished takes (caller owns the slice and each Take; see `Take.commit`).
+    /// Live waveform blocks of the takes being recorded, oldest first, into `out` (main thread,
+    /// every frame). Returns how many.
+    pub fn drainLivePeaks(e: *Engine, out: []LivePeak) usize {
+        var n: usize = 0;
+        while (n < out.len) : (n += 1) out[n] = e.rt.live.pop() orelse break;
+        return n;
+    }
+
     pub fn drainRecorded(e: *Engine, gpa: std.mem.Allocator) ![]Take {
         return e.recorder.takeDone(gpa);
     }
@@ -501,21 +615,34 @@ pub const Engine = struct {
         if (e.cfg.device == .none) return error.NoDevice;
         if (comptime !is_mac) return e.startPlatform();
         var d: Device = .{};
-        const out = try ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_output, ca.scope_global);
+        e.input_problem = "";
+        const out = e.pickDevice(false) orelse return error.NoAudioDevice;
         d.dev = out;
-        if (e.published_armed) {
-            const in = try ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_input, ca.scope_global);
+        d.out_latency = ca.scopeLatency(out, ca.scope_output);
+        if (e.wantInput()) input: {
+            const in = e.pickDevice(true) orelse {
+                e.input_problem = "no input device";
+                break :input;
+            };
+            if (ca.channelCount(in, ca.scope_input) == 0) {
+                e.input_problem = "the input device has no input channels";
+                break :input;
+            }
             if (in != out) {
                 var in_uid: [256:0]u8 = @splat(0);
                 var out_uid: [256:0]u8 = @splat(0);
-                _ = try ca.getString(in, ca.prop.device_uid, &in_uid);
-                _ = try ca.getString(out, ca.prop.device_uid, &out_uid);
-                const agg = try ca.createAggregate(&in_uid, &out_uid);
+                _ = ca.getString(in, ca.prop.device_uid, &in_uid) catch break :input;
+                _ = ca.getString(out, ca.prop.device_uid, &out_uid) catch break :input;
+                const agg = ca.createAggregate(&in_uid, &out_uid) catch {
+                    e.input_problem = "could not combine the input and output devices";
+                    break :input;
+                };
                 d.aggregate = agg;
                 d.dev = agg;
                 try e.io.sleep(.fromMilliseconds(200), .awake); // aggregate publishes its streams
             }
             d.has_input = true;
+            d.in_latency = ca.scopeLatency(in, ca.scope_input);
         }
         errdefer if (d.aggregate) |a| {
             _ = ca.AudioHardwareDestroyAggregateDevice(a);
@@ -526,7 +653,10 @@ pub const Engine = struct {
             try e.io.sleep(.fromMilliseconds(100), .awake);
             if (try ca.get(f64, d.dev, ca.prop.nominal_sample_rate, ca.scope_global) != e.sample_rate) return error.SampleRateMismatch;
         }
-        ca.set(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global, e.cfg.buffer_frames) catch {};
+        ca.set(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global, e.setup.buffer_frames) catch {};
+        const buf = ca.quiet(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global) orelse e.setup.buffer_frames;
+        d.out_latency += buf;
+        if (d.has_input) d.in_latency += buf;
         e.rt.expected_out_time = -1;
         try ca.check(ca.AudioDeviceCreateIOProcID(d.dev, ioProc, e.rt, &d.proc_id), "CreateIOProcID");
         errdefer _ = ca.AudioDeviceDestroyIOProcID(d.dev, d.proc_id);
@@ -543,7 +673,7 @@ pub const Engine = struct {
             }
             e.rt.renderer.par = null;
             if (e.par) |p| p.destroy();
-            e.par = par_mod.Par.create(e.gpa, .{ .workers = nw, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames, .workgroup = d.workgroup }) catch null;
+            e.par = par_mod.Par.create(e.gpa, .{ .workers = nw, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames, .workgroup = d.workgroup, .deadline_fallback = e.cfg.par_deadline_fallback }) catch null;
             e.rt.renderer.par = e.par;
         }
         errdefer {
@@ -554,6 +684,77 @@ pub const Engine = struct {
         }
         try ca.check(ca.AudioDeviceStart(d.dev, d.proc_id), "AudioDeviceStart");
         e.device = d;
+        e.pushSetup();
+    }
+
+    /// Whether `start` should open an input (Settings ▸ Audio ▸ Input "No input" turns it off).
+    pub fn wantInput(e: *const Engine) bool {
+        return e.setup.input;
+    }
+
+    /// The configured device for one direction (its UID), else the system default.
+    fn pickDevice(e: *const Engine, input: bool) ?ca.AudioObjectID {
+        const uid = if (input) e.setup.in_dev.slice() else e.setup.out_dev.slice();
+        if (uid.len > 0) {
+            const d = ca.deviceByUid(uid);
+            if (d != ca.kAudioObjectUnknown) return d;
+            std.log.warn("audio: {s} device {s} is not connected; using the system default", .{ if (input) "input" else "output", uid });
+        }
+        const d = ca.quiet(ca.AudioObjectID, ca.kAudioObjectSystemObject, if (input) ca.prop.default_input else ca.prop.default_output, ca.scope_global) orelse return null;
+        return if (d == ca.kAudioObjectUnknown) null else d;
+    }
+
+    /// Settings ▸ Audio: devices, buffer, channels, compensation, test tone, CPU simulator.
+    /// Restarts the device (cleanly: stop, then start) only when a device or the buffer
+    /// changed; the rest applies on the fly. Control thread.
+    pub fn applySetup(e: *Engine, s: io_setup.Setup) !void {
+        const old = e.setup;
+        e.setup = s;
+        const restart = !old.in_dev.eql(s.in_dev.slice()) or !old.out_dev.eql(s.out_dev.slice()) or old.input != s.input or old.buffer_frames != s.buffer_frames;
+        e.cfg.buffer_frames = s.buffer_frames;
+        e.pushSetup();
+        if (restart and e.device != null) {
+            e.stop();
+            try e.start();
+        }
+    }
+
+    /// Hands the on-the-fly part of the setup to the audio thread.
+    fn pushSetup(e: *Engine) void {
+        const s = &e.setup;
+        const rt = e.rt;
+        rt.in_mask.store(s.in_mask, .release);
+        rt.out_pair.store(s.out_pair, .release);
+        rt.tone_gain.store(@bitCast(dsp.dbToLin(s.tone_db)), .release);
+        rt.tone_hz.store(@bitCast(s.tone_hz), .release);
+        rt.tone_on.store(s.test_tone, .release);
+        rt.cpu_sim.store(@min(s.cpu_sim, 95), .release);
+        rt.fake_in.store(s.fake_input, .release);
+        const d: Device = e.device orelse .{};
+        const comp_ms: f64 = s.driver_comp_ms;
+        const round_trip: i64 = if (d.has_input) @as(i64, d.in_latency) + d.out_latency else 0;
+        rt.rec_comp.store(round_trip + @as(i64, @intFromFloat(@round(comp_ms * e.sample_rate / 1000))), .release);
+    }
+
+    /// Input / output device names in use (Settings ▸ Audio). "" when not open.
+    pub fn inputName(e: *Engine, buf: []u8) []const u8 {
+        if (comptime !is_mac) return "";
+        const d = e.device orelse return "";
+        if (!d.has_input) return "";
+        const in = e.pickDevice(true) orelse return "";
+        return ca.getString(in, ca.prop.name, buf) catch "";
+    }
+
+    pub fn outputName(e: *Engine, buf: []u8) []const u8 {
+        if (comptime !is_mac) return e.deviceName(buf);
+        if (e.device == null) return "";
+        const out = e.pickDevice(false) orelse return "";
+        return ca.getString(out, ca.prop.name, buf) catch "";
+    }
+
+    /// Whether the running device has an input open.
+    pub fn inputOpen(e: *const Engine) bool {
+        return if (e.device) |d| d.has_input else false;
     }
 
     /// Linux / Windows: open the platform's default device (src/platform/audio.zig). Single
@@ -561,12 +762,13 @@ pub const Engine = struct {
     fn startPlatform(e: *Engine) !void {
         const sr: u32 = @intFromFloat(e.sample_rate);
         const cb: platform.audio.Callback = .{ .ctx = e.rt, .process = platformProcess, .xrun = platformXrun };
-        const s = platform.audio.open(e.gpa, .{ .sample_rate = sr, .buffer_frames = e.cfg.buffer_frames, .input = e.published_armed }, cb) catch |err| {
+        const s = platform.audio.open(e.gpa, .{ .sample_rate = sr, .buffer_frames = e.cfg.buffer_frames, .input = e.wantInput() }, cb) catch |err| {
             std.log.warn("audio device: {t}", .{err});
             return error.NoAudioDevice;
         };
         e.rt.expected_out_time = -1;
-        e.device = .{ .stream = s, .has_input = e.published_armed };
+        e.device = .{ .stream = s, .has_input = e.wantInput() };
+        e.pushSetup();
     }
 
     pub fn stop(e: *Engine) void {
@@ -599,7 +801,7 @@ pub const Engine = struct {
         if (e.par) |p| p.destroy();
         e.par = null;
         if (n == 0 or !par_mod.supported) return;
-        e.par = try par_mod.Par.create(e.gpa, .{ .workers = n, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames });
+        e.par = try par_mod.Par.create(e.gpa, .{ .workers = n, .sample_rate = e.sample_rate, .buffer_frames = e.cfg.buffer_frames, .deadline_fallback = e.cfg.par_deadline_fallback });
         e.rt.renderer.par = e.par;
     }
 
@@ -635,6 +837,12 @@ pub const Engine = struct {
         e.rt.renderer.block_host = 0;
     }
 
+    /// Metronome on/off and level (linear gain). Any thread; the audio thread reads atomics.
+    pub fn setMetronome(e: *Engine, on: bool, gain: f32) void {
+        e.rt.renderer.metro.setGain(gain);
+        e.rt.renderer.metro.setOn(on);
+    }
+
     /// Host units (mach_absolute_time) per sample at this engine's rate.
     pub fn hostUnitsPerSample(e: *const Engine) f64 {
         return e.rt.renderer.host_per_sample;
@@ -646,8 +854,84 @@ pub const Engine = struct {
         const v: u8 = @intFromFloat(std.math.clamp(@round(velocity * 127), 1, 127));
         return e.rt.audition.push(.{ .bytes = .{ if (on) 0x90 else 0x80, key & 0x7f, if (on) v else 0 }, .len = 3, .track = track });
     }
+
+    /// A message on the live MIDI input as if a keyboard sent it (armed MIDI tracks, recording,
+    /// Capture MIDI). Any thread; plays at the next block's start. False if the queue is full.
+    pub fn injectMidi(e: *Engine, bytes: [3]u8) bool {
+        const st = bytes[0] & 0xF0;
+        const len: u8 = if (st == 0xC0 or st == 0xD0) 2 else 3;
+        return e.rt.audition.push(.{ .bytes = bytes, .len = len, .track = 0 });
+    }
     // ---- end M5 MIDI
 };
+
+/// Peaks since the start of the current window and the whole previous one. Readers get
+/// max(cur, prev): a peak stays visible for one to two windows whoever drained it. Windows are
+/// counted in processed audio frames, so a peak only falls once newer audio has replaced it
+/// (headless, with no audio running, the last peak stays put).
+pub const peak_hold_s: f64 = 0.06;
+const PeakWin = struct {
+    in: [max_inputs]f32 = @splat(0),
+    tr: [max_tracks][2]f32 = @splat(.{ 0, 0 }),
+    master: [2]f32 = .{ 0, 0 },
+};
+const PeakHold = struct {
+    t0: u64 = 0,
+    n: u16 = 0,
+    ids: [max_tracks]core.Id = @splat(0),
+    cur: PeakWin = .{},
+    prev: PeakWin = .{},
+
+    fn apply(h: *PeakHold, now: u64, win: u64, s: *Status) void {
+        if (now -| h.t0 >= win) {
+            h.prev = if (now -| h.t0 >= 2 * win) .{} else h.cur;
+            h.cur = .{};
+            h.t0 = now;
+        }
+        // a track that moved or changed id starts its hold afresh
+        for (0..s.n_tracks) |i| if (i >= h.n or h.ids[i] != s.tracks[i].id) {
+            h.cur.tr[i] = .{ 0, 0 };
+            h.prev.tr[i] = .{ 0, 0 };
+            h.ids[i] = s.tracks[i].id;
+        };
+        h.n = @intCast(s.n_tracks);
+        for (0..max_inputs) |i| {
+            h.cur.in[i] = @max(h.cur.in[i], s.in_peaks[i]);
+            s.in_peaks[i] = @max(h.cur.in[i], h.prev.in[i]);
+        }
+        for (0..s.n_tracks) |i| {
+            m_max(&h.cur.tr[i], s.tracks[i].peak);
+            s.tracks[i].peak = .{ @max(h.cur.tr[i][0], h.prev.tr[i][0]), @max(h.cur.tr[i][1], h.prev.tr[i][1]) };
+        }
+        m_max(&h.cur.master, s.master_peak);
+        s.master_peak = .{ @max(h.cur.master[0], h.prev.master[0]), @max(h.cur.master[1], h.prev.master[1]) };
+    }
+};
+
+test "peak hold: a second reader inside the window sees the same peak" {
+    var h: PeakHold = .{};
+    var a: Status = .{};
+    a.in_peaks[0] = 0.5;
+    a.n_tracks = 1;
+    a.tracks[0] = .{ .id = 7, .peak = .{ 0.25, 0.3 } };
+    a.master_peak = .{ 0.4, 0.4 };
+    const w: u64 = 2880;
+    h.apply(100_000, w, &a); // the UI frame drained the peaks
+    var b: Status = .{}; // status_get right after: the audio thread has nothing new
+    b.n_tracks = 1;
+    b.tracks[0] = .{ .id = 7, .peak = .{ 0, 0 } };
+    h.apply(100_000 + 256, w, &b);
+    try std.testing.expectEqual(@as(f32, 0.5), b.in_peaks[0]);
+    try std.testing.expectEqual([2]f32{ 0.25, 0.3 }, b.tracks[0].peak);
+    try std.testing.expectEqual([2]f32{ 0.4, 0.4 }, b.master_peak);
+    // one window later it is still held (previous window), two later it has fallen
+    var c: Status = .{};
+    h.apply(100_000 + w + 1, w, &c);
+    try std.testing.expectEqual(@as(f32, 0.5), c.in_peaks[0]);
+    var d: Status = .{};
+    h.apply(100_000 + 3 * w, w, &d);
+    try std.testing.expectEqual(@as(f32, 0), d.in_peaks[0]);
+}
 
 fn m_max(a: *[2]f32, b: [2]f32) void {
     a.* = .{ @max(a[0], b[0]), @max(a[1], b[1]) };
@@ -668,6 +952,7 @@ fn cycle(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void 
     // Realtime tripwire (docs/perf/2026-12.md): no-op unless the rtcheck interposer is loaded.
     core.rt.tripwire.enter();
     defer core.rt.tripwire.leave();
+    defer _ = rt.frames.fetchAdd(out_l.len, .monotonic);
     var off: usize = 0;
     const host0 = rt.renderer.block_host; // M5 MIDI: each chunk's own start time
     defer rt.renderer.block_host = host0;
@@ -675,11 +960,60 @@ fn cycle(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void 
         const n = @min(max_block, out_l.len - off);
         if (host0 != 0) rt.renderer.block_host = host0 + @as(u64, @intFromFloat(@as(f64, @floatFromInt(off)) * rt.renderer.host_per_sample));
         var ins: [max_inputs][]const f32 = undefined;
-        const ni = @min(inputs.len, max_inputs);
-        for (0..ni) |k| ins[k] = inputs[k][off..][0..n];
+        var src_in = inputs;
+        var fake: [2][]const f32 = undefined;
+        const is_fake = rt.fake_in.load(.acquire);
+        if (is_fake) {
+            fakeInput(rt, n, off);
+            fake = .{ rt.fake_bufs[0][0..n], rt.fake_bufs[1][0..n] };
+            src_in = &fake;
+        }
+        const ni = @min(src_in.len, max_inputs);
+        // Settings ▸ Audio: input meters (before the mask) and disabled channels read silent
+        const mask = rt.in_mask.load(.acquire);
+        for (0..ni) |k| {
+            const x = if (is_fake) src_in[k] else src_in[k][off..][0..n];
+            var pk: f32 = 0;
+            for (x) |v| pk = @max(pk, @abs(v));
+            if (pk == pk) _ = rt.in_peak[k].fetchMax(@bitCast(pk), .monotonic); // NaN skipped
+            ins[k] = if ((mask >> @intCast(k)) & 1 != 0) x else rt.zeros[0..n];
+        }
+        rt.n_in.store(@intCast(ni), .release);
         cycleChunk(rt, ins[0..ni], out_l[off..][0..n], out_r[off..][0..n]);
         off += n;
     }
+    if (rt.tone_on.load(.acquire)) testTone(rt, out_l, out_r);
+}
+
+/// TDAW_FAKE_INPUT: 220 Hz at about −12 dBFS with a 4 Hz tremolo (meters visibly move).
+fn fakeInput(rt: *Rt, n: usize, _: usize) void {
+    const sr = rt.renderer.sample_rate;
+    var ph = rt.fake_phase;
+    for (0..n) |i| {
+        const tr = 0.6 + 0.4 * @sin(ph * 4.0 / 220.0);
+        const v: f32 = @floatCast(0.25 * tr * @sin(ph));
+        rt.fake_bufs[0][i] = v;
+        rt.fake_bufs[1][i] = v * 0.5;
+        ph += 2 * std.math.pi * 220.0 / sr;
+        if (ph >= 2 * std.math.pi * 220.0) ph -= 2 * std.math.pi * 220.0;
+    }
+    rt.fake_phase = ph;
+}
+
+/// Settings ▸ Audio test tone: a sine on the main output (after the project, never recorded).
+fn testTone(rt: *Rt, out_l: []f32, out_r: []f32) void {
+    const g: f32 = @bitCast(rt.tone_gain.load(.acquire));
+    const hz: f32 = @bitCast(rt.tone_hz.load(.acquire));
+    const inc = 2 * std.math.pi * @as(f64, hz) / rt.renderer.sample_rate;
+    var ph = rt.tone_phase;
+    for (out_l, out_r) |*l, *r| {
+        const v: f32 = @floatCast(@sin(ph) * g);
+        l.* += v;
+        r.* += v;
+        ph += inc;
+        if (ph >= 2 * std.math.pi) ph -= 2 * std.math.pi;
+    }
+    rt.tone_phase = ph;
 }
 
 fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
@@ -693,6 +1027,7 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
     while (rt.cmds.pop()) |cmd| switch (cmd) {
         .play => r.playing = true,
         .stop => {
+            rt.rec_at = -1;
             if (rt.recording) stopRec(rt);
             r.sessionStop(g);
             r.playing = false;
@@ -702,14 +1037,32 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         },
         .record => if (!rt.recording) {
             r.playing = true;
-            startRec(rt, g);
+            rt.rec_at = r.pos; // starts below (now, or at the punch-in point)
+        },
+        .record_at => |t| if (!rt.recording) {
+            r.playing = true;
+            rt.rec_at = g.tickToSample(t);
         },
         .set_loop => |l| r.loop = l,
+        .set_punch => |pp| {
+            rt.punch_in = pp.in;
+            rt.punch_out = pp.out;
+        },
         .session => |c| r.session(g, c),
         .rec_off => if (rt.recording) stopRec(rt),
     };
 
-    if (rt.recording) pushRec(rt, inputs, out_l.len);
+    const n = out_l.len;
+    if (recStart(rt, g, n)) |off| {
+        rt.rec_at = -1;
+        startRec(rt, g, off);
+        pushRec(rt, inputs, off, n);
+    } else if (rt.recording) {
+        // punch-out inside this block: record up to it, then stop recording and keep playing
+        const stop: usize = if (punchRange(rt, g)) |pr| (if (rt.punch_out) @intCast(std.math.clamp(pr[1] + rt.rec_take_comp - r.pos, 0, @as(i64, @intCast(n)))) else n) else n;
+        pushRec(rt, inputs, 0, stop);
+        if (stop < n) stopRecAt(rt, stop);
+    }
     flushRecEnds(rt);
 
     r.process(g, out_l, out_r);
@@ -758,7 +1111,7 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
     rt.playhead_sample.store(r.pos, .release);
     rt.playhead_tick.store(g.sampleToTick(r.pos), .release);
     rt.playing.store(r.playing, .release);
-    rt.recording_a.store(rt.recording, .release);
+    rt.recording_a.store(rt.recording or rt.rec_at >= 0, .release);
     rt.revision.store(g.revision, .release);
 }
 
@@ -776,13 +1129,45 @@ fn sessMeter(t: *const graph.Track, st: *const render.TrackState) SessMeter {
     return m;
 }
 
-fn startRec(rt: *Rt, g: *const Graph) void {
+/// The punch range (the loop brace) in timeline samples, or null if the brace is empty.
+fn punchRange(rt: *const Rt, g: *const Graph) ?[2]i64 {
+    const l = rt.renderer.loop;
+    if (l.end <= l.start) return null;
+    return .{ g.tickToSample(l.start), g.tickToSample(l.end) };
+}
+
+/// Where in this block of `n` samples a pending recording starts (null: not in this block).
+/// Punch-in moves the start to the brace start (+ the input compensation, so the take lands on
+/// the brace); punch-out refuses a start at or after the brace end (a later loop pass may
+/// still bring the playhead back before it).
+fn recStart(rt: *Rt, g: *const Graph, n: usize) ?usize {
+    const r = rt.renderer;
+    if (rt.rec_at < 0 or rt.recording or !r.playing) return null;
+    const comp = rt.rec_comp.load(.acquire);
+    var at = rt.rec_at;
+    const pr = punchRange(rt, g);
+    if (rt.punch_in) if (pr) |x| {
+        at = @max(at, x[0] + comp);
+    };
+    if (at >= r.pos + @as(i64, @intCast(n))) return null;
+    const off: usize = @intCast(@max(at - r.pos, 0));
+    if (rt.punch_out) if (pr) |x| if (r.pos + @as(i64, @intCast(off)) >= x[1] + comp) return null;
+    return off;
+}
+
+fn startRec(rt: *Rt, g: *const Graph, off: usize) void {
     const r = rt.renderer;
     rt.take +%= 1;
     rt.n_rec = 0;
+    // Latency compensation: what arrives now was played against the song `comp` samples ago.
+    const comp = rt.rec_comp.load(.acquire);
+    rt.rec_take_comp = comp;
+    const pos = r.pos + @as(i64, @intCast(off));
+    const at = pos - comp;
+    const skip: u32 = if (at < 0) @intCast(@min(-at, std.math.maxInt(u32))) else 0;
     for (g.tracks) |t| {
         if (!t.armed or rt.n_rec == record.max_rec_tracks) continue;
-        const ok = rt.rec_ring.push(.{ .kind = .begin, .take = rt.take, .track = t.id, .pos = r.pos, .start_tick = g.sampleToTick(r.pos), .sample_rate = r.sample_rate });
+        const ok = rt.rec_ring.push(.{ .kind = .begin, .take = rt.take, .track = t.id, .pos = pos, .start_tick = g.sampleToTick(@max(at, 0)), .skip = skip, .sample_rate = r.sample_rate });
         if (!ok) continue;
         rt.rec[rt.n_rec] = .{ .track = t.id, .input = t.input };
         rt.n_rec += 1;
@@ -790,7 +1175,7 @@ fn startRec(rt: *Rt, g: *const Graph) void {
     rt.n_midi_rec = 0;
     for (g.tracks) |t| {
         if (!t.midi_armed or rt.n_midi_rec == rt.midi_rec_tracks.len) continue;
-        if (!rt.midi_rec.push(.{ .kind = .begin, .track = t.id, .tick = g.sampleToTick(r.pos) })) continue;
+        if (!rt.midi_rec.push(.{ .kind = .begin, .track = t.id, .tick = g.sampleToTick(pos) })) continue;
         rt.midi_rec_tracks[rt.n_midi_rec] = t.id;
         rt.n_midi_rec += 1;
     }
@@ -798,27 +1183,43 @@ fn startRec(rt: *Rt, g: *const Graph) void {
     r.record_lock = true;
 }
 
-fn pushRec(rt: *Rt, inputs: []const []const f32, n: usize) void {
+/// Queue input frames [from, to) of this block for the takes being recorded.
+fn pushRec(rt: *Rt, inputs: []const []const f32, from: usize, to: usize) void {
     const pos = rt.renderer.pos;
+    const comp = rt.rec_take_comp;
+    const n = to;
     for (rt.rec[0..rt.n_rec]) |rec| {
         if (rec.ending) continue;
         const src = if (rec.input < inputs.len) inputs[rec.input] else rt.zeros[0..n];
-        var off: usize = 0;
+        var off: usize = from;
         while (off < n) {
             const k = @min(record.chunk_frames, n - off);
             var c: record.Chunk = .{ .kind = .data, .take = rt.take, .track = rec.track, .pos = pos + @as(i64, @intCast(off)), .n = @intCast(k) };
             @memcpy(c.data[0..k], src[off..][0..k]);
             if (!rt.rec_ring.push(c)) _ = rt.rec_dropped.fetchAdd(k, .monotonic);
+            var pk: f32 = 0;
+            var ss: f32 = 0;
+            for (c.data[0..k]) |x| {
+                pk = @max(pk, @abs(x));
+                ss += x * x;
+            }
+            if (!rt.live.push(.{ .track = rec.track, .take = rt.take, .pos = c.pos - comp, .n = @intCast(k), .peak = pk, .sum_sq = ss }))
+                _ = rt.live_dropped.fetchAdd(1, .monotonic);
             off += k;
         }
     }
 }
 
 fn stopRec(rt: *Rt) void {
+    stopRecAt(rt, 0);
+}
+
+/// End recording `off` samples into the current block (punch-out).
+fn stopRecAt(rt: *Rt, off: usize) void {
     for (rt.rec[0..rt.n_rec]) |*rec| rec.ending = true;
     rt.recording = false;
     rt.renderer.record_lock = false;
-    for (rt.midi_rec_tracks[0..rt.n_midi_rec]) |id| _ = rt.midi_rec.push(.{ .kind = .end, .track = id, .tick = rt.graph.sampleToTick(rt.renderer.pos) });
+    for (rt.midi_rec_tracks[0..rt.n_midi_rec]) |id| _ = rt.midi_rec.push(.{ .kind = .end, .track = id, .tick = rt.graph.sampleToTick(rt.renderer.pos + @as(i64, @intCast(off))) });
     rt.n_midi_rec = 0;
     flushRecEnds(rt);
 }
@@ -835,6 +1236,16 @@ fn flushRecEnds(rt: *Rt) void {
     }
 }
 
+/// Settings ▸ Audio CPU usage simulator: stay busy until `cpu_sim`% of the buffer has passed
+/// since the IOProc was called (Live's way of testing headroom before a gig).
+fn cpuSim(rt: *Rt, frames: usize, t0: u64) void {
+    const pct = rt.cpu_sim.load(.acquire);
+    if (pct == 0) return;
+    const budget = @as(f64, @floatFromInt(frames)) * rt.renderer.host_per_sample * @as(f64, @floatFromInt(pct)) / 100;
+    const until = t0 + @as(u64, @intFromFloat(budget));
+    while (ca.mach_absolute_time() < until) std.atomic.spinLoopHint();
+}
+
 fn ioProc(
     _: ca.AudioObjectID,
     _: *const ca.AudioTimeStamp,
@@ -845,6 +1256,7 @@ fn ioProc(
     client: ?*anyopaque,
 ) callconv(.c) ca.OSStatus {
     const rt: *Rt = @ptrCast(@alignCast(client.?));
+    const now = ca.mach_absolute_time();
     const obufs = out_data.buffers();
     if (obufs.len == 0 or obufs[0].mData == null) return 0;
     const och = @max(obufs[0].mNumberChannels, 1);
@@ -880,16 +1292,26 @@ fn ioProc(
     cycle(rt, ins[0..ni], l, r);
 
     const ceil = rt.ceiling;
+    // Settings ▸ Audio: the main stereo pair (channels 2p+1 / 2p+2 across all output streams);
+    // a stereo device (or a pair the device lacks) keeps the old L/R-on-every-pair behaviour.
+    var total: u32 = 0;
+    for (obufs) |b| total += @max(b.mNumberChannels, 1);
+    const pair = rt.out_pair.load(.acquire);
+    const routed = total > 2 and 2 * pair + 2 <= total;
+    var base: u32 = 0;
     for (obufs) |b| {
-        const p: [*]f32 = @ptrCast(@alignCast(b.mData orelse continue));
         const ch = @max(b.mNumberChannels, 1);
+        defer base += ch;
+        const p: [*]f32 = @ptrCast(@alignCast(b.mData orelse continue));
         for (0..n) |i| {
             for (0..ch) |c| {
-                const v = if (c % 2 == 0) l[i] else r[i];
+                const g = base + @as(u32, @intCast(c));
+                const v = if (!routed) (if (c % 2 == 0) l[i] else r[i]) else if (g == 2 * pair) l[i] else if (g == 2 * pair + 1) r[i] else 0;
                 p[i * ch + c] = if (std.math.isNan(v)) 0 else std.math.clamp(v, -ceil, ceil);
             }
         }
     }
+    cpuSim(rt, n, now);
     _ = rt.callbacks.fetchAdd(1, .monotonic);
     return 0;
 }

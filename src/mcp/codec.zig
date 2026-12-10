@@ -60,6 +60,8 @@ const name_overrides = .{
     .{ "add_warp_marker", "warp_marker_add" },
     .{ "move_warp_marker", "warp_marker_move" },
     .{ "remove_warp_marker", "warp_marker_remove" },
+    // Live's crossfader on Main (docs/live-gaps.md)
+    .{ "set_crossfader", "crossfader_set" },
     // M5 FX
     .{ "set_fx_param", "fx_set_param" },
     .{ "set_sidechain", "fx_set_sidechain" },
@@ -78,6 +80,9 @@ const name_overrides = .{
     .{ "arpeggiate_notes", "notes_arpeggiate" },
     .{ "set_note_curve", "note_set_curve" },
     .{ "set_notes_mute", "notes_set_mute" },
+    // ---- D93 playful notes
+    .{ "transform_notes", "notes_transform" },
+    .{ "pattern_edit", "pattern_edit" },
     // ---- Shaper modules (D62)
     .{ "add_shaper_module", "shaper_module_add" },
     .{ "move_shaper_module", "shaper_module_move" },
@@ -97,6 +102,8 @@ const name_overrides = .{
     .{ "set_pad", "pad_set" },
     .{ "set_pad_param", "pad_param_set" },
     .{ "remove_pad", "pad_remove" },
+    .{ "swap_pads", "pads_swap" },
+    .{ "clear_pad", "pad_clear" },
     // ---- Tune graph notes (D82)
     .{ "add_tune_note", "tune_note_add" },
     .{ "set_tune_note", "tune_note_set" },

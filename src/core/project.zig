@@ -313,7 +313,66 @@ pub const Clip = struct {
     lane: Id = none,
     /// Session view (D75): how the clip launches from its slot.
     launch: session.Launch = .{},
+    /// Live's clip loop, in media frames (like `offset`). Off by default; on when warp is
+    /// switched on (Live: warped audio loops, unwarped does not).
+    loop: ClipLoop = .{},
 };
+
+/// Live's clip loop: the clip plays from its start marker (`offset`) and, once it reaches
+/// `end`, repeats [start, end) until the clip ends on the timeline. Audio: media frames; MIDI:
+/// content ticks. Off, or an empty region (e.g. after a concurrent edit): plays straight through.
+pub const ClipLoop = struct {
+    on: bool = false,
+    start: i64 = 0,
+    end: i64 = 0,
+    pub fn active(l: ClipLoop) bool {
+        return l.on and l.end > l.start and l.start >= 0;
+    }
+};
+
+/// One pass of a looped clip on the timeline: `offset` in the clip's own units.
+pub const LoopPass = struct { start: Tick, length: Tick, offset: i64 };
+
+/// The passes of a clip span: the first from `offset` to the loop end, then the loop region
+/// again and again. `tau_*` are the content ticks of the offset, loop start and loop end (MIDI:
+/// the values themselves; audio: through the warp map or the tempo). Not looping (or a start
+/// marker past the loop end): one pass. At most `out.len` passes.
+pub fn loopPasses(out: []LoopPass, start: Tick, length: Tick, offset: i64, lp: ClipLoop, tau_off: f64, tau_ls: f64, tau_le: f64) []LoopPass {
+    if (out.len == 0) return out[0..0];
+    out[0] = .{ .start = start, .length = length, .offset = offset };
+    if (!lp.active() or tau_off >= tau_le or tau_le - tau_ls < 1) return out[0..1];
+    const first: Tick = @intFromFloat(@round(tau_le - tau_off));
+    const each: Tick = @max(1, @as(Tick, @intFromFloat(@round(tau_le - tau_ls))));
+    if (first >= length) return out[0..1];
+    out[0].length = @max(1, first);
+    var n: usize = 1;
+    var t = start + out[0].length;
+    const end = start + length;
+    while (t < end and n < out.len) : (n += 1) {
+        out[n] = .{ .start = t, .length = @min(each, end - t), .offset = lp.start };
+        t += out[n].length;
+    }
+    return out[0..n];
+}
+
+/// A MIDI clip's passes (content ticks map 1:1).
+pub fn midiPasses(out: []LoopPass, c: *const MidiClip) []LoopPass {
+    return loopPasses(out, c.start, c.length, c.offset, c.loop, @floatFromInt(c.offset), @floatFromInt(c.loop.start), @floatFromInt(c.loop.end));
+}
+
+/// An audio clip's passes: frames → content ticks through its warp markers (≥ 2), else at the
+/// media's own speed at the project tempo.
+pub fn audioPasses(gpa: std.mem.Allocator, p: *const Project, c: *const Clip, out: []LoopPass) []LoopPass {
+    if (!c.loop.active()) return loopPasses(out, c.start, c.length, @intCast(c.offset), c.loop, 0, 0, 0);
+    const sr = if (p.findMedia(c.media)) |m| m.sample_rate else p.sample_rate;
+    const tpf = p.tempo_bpm / 60 * @as(f64, @floatFromInt(time.ticks_per_quarter)) / @max(1, sr);
+    var tau = [3]f64{ @as(f64, @floatFromInt(c.offset)) * tpf, @as(f64, @floatFromInt(c.loop.start)) * tpf, @as(f64, @floatFromInt(c.loop.end)) * tpf };
+    if (c.warp.on) if (contentMarkers(gpa, p, c)) |ms| {
+        defer gpa.free(ms);
+        if (ms.len >= 2) tau = .{ warpTickAt(ms, @floatFromInt(c.offset)), warpTickAt(ms, @floatFromInt(c.loop.start)), warpTickAt(ms, @floatFromInt(c.loop.end)) };
+    } else |_| {};
+    return loopPasses(out, c.start, c.length, @intCast(c.offset), c.loop, tau[0], tau[1], tau[2]);
+}
 
 // ---- M3 (D51, D52): parameters as first-class targets, automation, modulators.
 
@@ -404,6 +463,55 @@ pub const Route = struct {
 };
 
 // ---- M4 mixer: group tracks (buses), return tracks, sends
+/// Live's crossfader assign of a track (mixer A/B switches).
+pub const XfadeSide = enum { none, a, b };
+
+/// How Main's crossfader maps its position to the A and B gains (`xfadeGains`).
+///  * `dipless` (default): both sides at full in the centre; each side fades out over the
+///    far half (moving the fader off-centre only turns one side down).
+///  * `constant_power`: sin/cos law, −3 dB each in the centre (sum power constant).
+///  * `linear`: −6 dB each in the centre (sum amplitude constant).
+pub const XfadeCurve = enum { dipless, constant_power, linear };
+
+/// Gains of side A and side B for crossfader position `x` (−1 all A … +1 all B).
+pub fn xfadeGains(x: f32, curve: XfadeCurve) [2]f32 {
+    const u = (std.math.clamp(x, -1, 1) + 1) / 2; // 0 = all A, 1 = all B
+    return switch (curve) {
+        .dipless => .{ @min(1, 2 * (1 - u)), @min(1, 2 * u) },
+        .constant_power => .{ @cos(u * std.math.pi / 2), @sin(u * std.math.pi / 2) },
+        .linear => .{ 1 - u, u },
+    };
+}
+
+/// The crossfader gain applied to a track assigned to `side`.
+pub fn xfadeGain(p: *const Project, side: XfadeSide) f32 {
+    const g = xfadeGains(p.crossfader, p.xfade_curve);
+    return switch (side) {
+        .none => 1,
+        .a => g[0],
+        .b => g[1],
+    };
+}
+
+test "crossfader: curves, assign, bad values" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_xfade = .{ .track = t, .side = .a } });
+    try testing.expectEqual(XfadeSide.a, p.tracks.items[0].xfade);
+    // dipless: centre leaves both at full; all the way to B silences A
+    try testing.expectEqual(@as(f32, 1), xfadeGain(&p, .a));
+    _ = try p.apply(gpa, .{ .set_crossfader = .{ .value = 1 } });
+    try testing.expectEqual(@as(f32, 0), xfadeGain(&p, .a));
+    try testing.expectEqual(@as(f32, 1), xfadeGain(&p, .b));
+    try testing.expectEqual(@as(f32, 1), xfadeGain(&p, .none));
+    _ = try p.apply(gpa, .{ .set_crossfader = .{ .value = 0, .curve = .constant_power } });
+    try testing.expectApproxEqAbs(@as(f32, 0.70710678), xfadeGain(&p, .b), 1e-5);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_crossfader = .{ .value = 1.5 } }));
+    try testing.expectError(error.NotFound, p.apply(gpa, .{ .set_track_xfade = .{ .track = 999, .side = .b } }));
+}
+
 pub const TrackRole = enum {
     /// Clips, devices, output to its parent group (or the master).
     normal,
@@ -430,6 +538,13 @@ pub fn ensureMain(p: *Project, gpa: std.mem.Allocator) !Id {
     const t: Track = .{ .id = p.newId(), .name = Name.from("Main"), .color = 0x8f9aa3, .role = .main };
     try p.tracks.append(gpa, t);
     return t.id;
+}
+
+/// D116: a new file starts with one MIDI track and one audio track (then Main). Not a command:
+/// callers do it on a fresh project before it is shown.
+pub fn addStarterTracks(p: *Project, gpa: std.mem.Allocator) !void {
+    _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi } });
+    _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Audio") } });
 }
 
 /// Sends per track (Live allows 12 returns).
@@ -496,6 +611,9 @@ pub const Track = struct {
     freeze: render_cmd.Freeze = .{},
     /// Tune graph notes (D82 graph path): per-note edits of this track's Tune devices.
     tune_notes: std.ArrayList(TuneNote) = .empty,
+    /// Live's crossfader assign (A / none / B): an assigned track's output follows the
+    /// crossfader on Main (`Project.crossfader`).
+    xfade: XfadeSide = .none,
 
     pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
         t.clips.deinit(gpa);
@@ -572,6 +690,10 @@ pub const Command = union(enum) {
     set_track_pan: struct { track: Id, pan: f32 },
     set_track_mute: struct { track: Id, on: bool },
     set_track_solo: struct { track: Id, on: bool },
+    /// Live's crossfader assign: the track's output follows side A or B of Main's crossfader.
+    set_track_xfade: struct { track: Id, side: XfadeSide },
+    /// Main's crossfader: −1 (all A) … 0 … +1 (all B), and optionally its curve.
+    set_crossfader: struct { value: f32, curve: ?XfadeCurve = null },
     set_track_arm: struct { track: Id, on: bool },
     set_track_input: struct { track: Id, input: u8 },
     move_track: struct { track: Id, index: u32 },
@@ -581,7 +703,21 @@ pub const Command = union(enum) {
     trim_clip: struct { clip: Id, start: Tick, length: Tick, offset: u64 },
     set_clip_gain: struct { clip: Id, db: f32 },
     rename_clip: struct { clip: Id, name: Name },
+    /// Live workflow (clip context menu): an audio or MIDI clip's colour (0xRRGGBB).
+    set_clip_color: struct {
+        clip: Id,
+        color: u32,
+        pub const docs = .{ .clip = "Audio or MIDI clip id.", .color = "0xRRGGBB." };
+    },
     remove_clip: struct { clip: Id },
+    /// Live's clip Loop switch and region (audio: media frames; MIDI: content ticks).
+    set_clip_loop: struct {
+        clip: Id,
+        on: bool,
+        start: i64,
+        end: i64,
+        pub const docs = .{ .clip = "Audio or MIDI clip id.", .on = "Loop switch.", .start = "Loop start (audio: media frames, MIDI: content ticks, as the clip's offset).", .end = "Loop end, after start." };
+    },
     set_clip_fades: struct { clip: Id, fade_in: Tick, fade_out: Tick, shape: FadeShape = .equal_power },
 
     add_device: struct { track: Id, kind: DeviceKind, index: ?u32 = null },
@@ -669,6 +805,9 @@ pub const Command = union(enum) {
     arpeggiate_notes: depth_cmd.ArpeggiateNotes,
     set_note_curve: depth_cmd.SetNoteCurve,
     set_notes_mute: depth_cmd.SetNotesMute,
+    // ---- D93 playful notes: selection transforms and drum-pattern edits
+    transform_notes: depth_cmd.TransformNotes,
+    pattern_edit: depth_cmd.PatternEdit,
     // ---- M4 stretch
     /// Warp on/off + mode. Turning warp on for a clip with fewer than 2 markers first adds two
     /// markers that keep it sounding as it does now (source at its own speed at the set tempo).
@@ -726,6 +865,8 @@ pub const Command = union(enum) {
     set_pad: inst_cmd.SetPad,
     set_pad_param: inst_cmd.SetPadParam,
     remove_pad: inst_cmd.RemovePad,
+    swap_pads: inst_cmd.SwapPads,
+    clear_pad: inst_cmd.ClearPad,
     // ---- takes + automation polish (auto_takes.zig)
     add_auto_points: auto_takes.cmd.AddAutoPoints,
     edit_auto_points: auto_takes.cmd.EditAutoPoints,
@@ -768,6 +909,9 @@ pub const Project = struct {
     /// Session view (D75): scene rows, top to bottom, and the global launch quantisation.
     scenes: std.ArrayList(session.Scene) = .empty,
     launch_quant: session.Quant = .bar_1,
+    /// Live's crossfader on Main: −1 = all A, 0 = centre, +1 = all B; and its curve.
+    crossfader: f32 = 0,
+    xfade_curve: XfadeCurve = .dipless,
     next_id: Id = 1,
     /// Bumped on every successful apply; the engine and UI use it to see staleness.
     revision: u64 = 0,
@@ -1064,6 +1208,12 @@ pub const Project = struct {
             },
             .set_track_mute => |a| (p.findTrack(a.track) orelse return error.NotFound).mute = a.on,
             .set_track_solo => |a| (p.findTrack(a.track) orelse return error.NotFound).solo = a.on,
+            .set_track_xfade => |a| (p.findTrack(a.track) orelse return error.NotFound).xfade = a.side,
+            .set_crossfader => |a| {
+                if (!(a.value >= -1 and a.value <= 1)) return error.BadValue;
+                p.crossfader = a.value;
+                if (a.curve) |c| p.xfade_curve = c;
+            },
             .set_track_arm => |a| (p.findTrack(a.track) orelse return error.NotFound).arm = a.on,
             .set_track_input => |a| (p.findTrack(a.track) orelse return error.NotFound).input = a.input,
             .move_track => |a| {
@@ -1129,6 +1279,13 @@ pub const Project = struct {
                 const c = &p.tracks.items[loc.track].clips.items[loc.clip];
                 const m = p.findMedia(c.media) orelse return error.NotFound;
                 if (a.length <= 0 or a.offset > m.frames) return error.BadValue;
+                // a loop that starts at the start marker moves with it (importers and splits
+                // set the offset after creating the clip); a right-edge drag keeps it: repeats
+                if (c.loop.start == @as(i64, @intCast(c.offset)) and a.offset != c.offset) {
+                    const d = @as(i64, @intCast(a.offset)) - c.loop.start;
+                    c.loop.start += d;
+                    c.loop.end += d;
+                }
                 c.start = a.start;
                 c.length = a.length;
                 c.offset = a.offset;
@@ -1138,6 +1295,21 @@ pub const Project = struct {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
                 p.tracks.items[loc.track].clips.items[loc.clip].gain_db = a.db;
                 pushShared(p, &p.tracks.items[loc.track].clips.items[loc.clip]);
+            },
+            .set_clip_loop => |a| {
+                if (a.start < 0 or a.end <= a.start) return error.BadValue;
+                const l: ClipLoop = .{ .on = a.on, .start = a.start, .end = a.end };
+                switch (findAnyClip(p, a.clip) orelse return error.NotFound) {
+                    .audio => |x| p.tracks.items[x.track].clips.items[x.clip].loop = l,
+                    .midi => |x| p.tracks.items[x.track].midi_clips.items[x.index].loop = l,
+                }
+            },
+            .set_clip_color => |a| {
+                if (a.color > 0xffffff) return error.BadValue;
+                switch (findAnyClip(p, a.clip) orelse return error.NotFound) {
+                    .audio => |l| p.tracks.items[l.track].clips.items[l.clip].color = a.color,
+                    .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].color = a.color,
+                }
             },
             .rename_clip => |a| {
                 const loc = p.findClip(a.clip) orelse return error.NotFound;
@@ -1172,7 +1344,12 @@ pub const Project = struct {
                     d.fx[fx.reverb.wet_only] = 1;
                     d.fx[fx.reverb.mix] = 1;
                 }
-                const at = if (a.index) |i| @min(i, t.devices.items.len) else t.devices.items.len;
+                // an instrument kind on a track without an instrument becomes its instrument (as
+                // set_instrument does): before, MCP device_add "drums" made a Sampler Rack that
+                // showed and loaded pads but never received notes
+                const as_inst = isInstrumentKind(a.kind) and t.kind == .midi and instrumentIndex(t) == null;
+                d.instrument = as_inst;
+                const at = if (a.index) |i| @min(i, t.devices.items.len) else if (as_inst) 0 else t.devices.items.len;
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
                 out.created = d.id;
@@ -1381,7 +1558,7 @@ pub const Project = struct {
             },
             .set_track_kind, .set_track_mpe, .set_instrument, .add_midi_clip, .move_midi_clip, .trim_midi_clip, .rename_midi_clip, .set_midi_clip_mute, .remove_midi_clip, .add_note, .move_note, .resize_note, .set_note_velocity, .set_note_expression, .set_note_mute, .remove_note => out = try applyMidi(p, gpa, cmd),
             .add_notes, .edit_notes, .remove_notes, .quantize_notes, .legato_notes, .set_track_midi_input => out = try applyM5Midi(p, gpa, cmd),
-            .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_note_curve, .set_notes_mute => out = try applyDepth(p, gpa, cmd),
+            .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_note_curve, .set_notes_mute, .transform_notes, .pattern_edit => out = try applyDepth(p, gpa, cmd),
             .set_clip_warp, .set_clip_pitch, .add_warp_marker, .move_warp_marker, .remove_warp_marker => out = try applyStretch(p, gpa, cmd),
             .set_track_role => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
@@ -1466,7 +1643,7 @@ pub const Project = struct {
             .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
             .add_auto_points, .edit_auto_points, .remove_auto_points, .set_auto_shape, .add_loop_takes, .flatten_takes => out = try auto_takes.apply(p, gpa, cmd),
             .add_scene, .remove_scene, .set_scene, .duplicate_scene, .add_session_clip, .set_clip_slot, .set_clip_launch, .set_launch_quant, .capture_session => out = try session.apply(p, gpa, cmd),
-            .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad => out = try applyInst(p, gpa, cmd),
+            .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad, .swap_pads, .clear_pad => out = try applyInst(p, gpa, cmd),
             .set_track_freeze, .unfreeze_track, .flatten_track, .apply_bounce => out = try render_cmd.apply(p, gpa, cmd),
             .add_tune_note, .set_tune_note, .remove_tune_note, .split_tune_note, .clear_tune_notes => out = try applyTune(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points => out = try applyLinks(p, gpa, cmd),
@@ -1566,6 +1743,8 @@ pub const MidiClip = struct {
     lane: Id = none,
     /// Session view (D75): how the clip launches from its slot.
     launch: session.Launch = .{},
+    /// Live's clip loop (content ticks). New MIDI clips loop over their own length (Live).
+    loop: ClipLoop = .{},
 };
 
 pub const max_bend_st: f32 = 48;
@@ -1728,7 +1907,7 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
         .add_midi_clip => |a| {
             const t = p.findTrack(a.track) orelse return error.NotFound;
             if (a.length <= 0 or a.start < 0) return error.BadValue;
-            const c: MidiClip = .{ .id = p.next_id, .name = a.name, .color = a.color orelse t.color, .start = a.start, .length = a.length };
+            const c: MidiClip = .{ .id = p.next_id, .name = a.name, .color = a.color orelse t.color, .start = a.start, .length = a.length, .loop = .{ .on = true, .start = 0, .end = a.length } };
             try t.midi_clips.append(gpa, c);
             t.kind = .midi;
             p.next_id += 1;
@@ -1763,6 +1942,11 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
             const loc = findMidiClip(p, a.clip) orelse return error.NotFound;
             if (a.length <= 0 or a.start < 0 or a.offset < 0) return error.BadValue;
             const c = &p.tracks.items[loc.track].midi_clips.items[loc.index];
+            if (c.loop.start == c.offset and a.offset != c.offset) { // see trim_clip
+                const whole = c.loop.end == c.offset + c.length;
+                c.loop.start = a.offset;
+                c.loop.end = if (whole) a.offset + a.length else c.loop.end + (a.offset - c.offset);
+            }
             c.start = a.start;
             c.length = a.length;
             c.offset = a.offset;
@@ -2142,7 +2326,50 @@ pub const depth_cmd = struct {
     /// Replace a note's MPE curve (≤ 8 points, t ascending 0..1; no points clears it).
     pub const SetNoteCurve = struct { note: Id, kind: CurveKind, points: []const CurvePoint = &.{} };
     pub const SetNotesMute = struct { notes: []const Id, on: bool };
+    /// D93 quick actions on a selection (per clip): reverse in time, double / halve the timing
+    /// (around the earliest note), random velocity (seeded per note id), invert the pitches.
+    pub const TransformNotes = struct {
+        notes: []const Id,
+        op: NoteOp,
+        amount: f32 = 1,
+        seed: u64 = 1,
+        pub const docs = .{ .op = "reverse, double, halve, rand_velocity or invert.", .amount = "rand_velocity: spread 0..1 (1 = up to ±0.5).", .seed = "Same seed + same notes = same result." };
+    };
+    /// D93 drum-pattern edits on one clip's window, in steps of `step` ticks: rotate the whole
+    /// pattern (wraps), shift one row (`key`, wraps), fill a row every `every` steps, a seeded
+    /// variation (drops / ghost notes / velocity), or clear a row.
+    pub const PatternEdit = struct {
+        clip: Id,
+        op: PatternOp,
+        step: Tick,
+        steps: i32 = 1,
+        key: u8 = 36,
+        every: u8 = 4,
+        velocity: f32 = 0.8,
+        amount: f32 = 0.3,
+        seed: u64 = 1,
+        pub const docs = .{ .op = "rotate, shift_row, fill_row, variation or clear_row.", .step = "Step length in ticks (a 1/16 is 176400).", .steps = "rotate / shift_row: steps to move (negative = left).", .key = "The row (shift_row, fill_row, clear_row).", .every = "fill_row: one note every N steps.", .amount = "variation: 0..1." };
+    };
 };
+
+pub const NoteOp = enum { reverse, double, halve, rand_velocity, invert };
+pub const PatternOp = enum { rotate, shift_row, fill_row, variation, clear_row };
+
+/// The notes of MIDI clip `clip` inside its window (content ticks), as ids (home track).
+fn windowNotes(gpa: std.mem.Allocator, p: *const Project, clip: Id, key: ?u8) ApplyError!struct { ids: []Id, t0: Tick, len: Tick, ckey: Id, track: usize } {
+    const loc = findMidiClip(p, clip) orelse return error.NotFound;
+    const mc = p.tracks.items[loc.track].midi_clips.items[loc.index];
+    const ck = contentKey(mc.link, mc.id);
+    const ti = homeTrack(p, ck) orelse loc.track;
+    var out: std.ArrayList(Id) = .empty;
+    errdefer out.deinit(gpa);
+    for (p.tracks.items[ti].notes.items) |n| {
+        if (n.clip != ck or n.tick < mc.offset or n.tick >= mc.offset + mc.length) continue;
+        if (key) |k| if (n.key != k) continue;
+        try out.append(gpa, n.id);
+    }
+    return .{ .ids = try out.toOwnedSlice(gpa), .t0 = mc.offset, .len = mc.length, .ckey = ck, .track = ti };
+}
 
 fn checkIds(p: *const Project, ids: []const Id) ApplyError!void {
     if (ids.len == 0 or ids.len > max_batch_notes) return error.BadValue;
@@ -2390,9 +2617,170 @@ fn applyDepth(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appl
             try checkIds(p, a.notes);
             for (a.notes) |id| noteRef(p, id).mute = a.on;
         },
+        .transform_notes => |a| {
+            try checkIds(p, a.notes);
+            if (!(a.amount >= 0 and a.amount <= 1)) return error.BadValue;
+            // per clip content: the span (ticks) and key range of its selected notes
+            const Span = struct { clip: Id, t0: Tick, t1: Tick, k0: u8, k1: u8 };
+            var spans: std.ArrayList(Span) = .empty;
+            defer spans.deinit(gpa);
+            for (a.notes) |id| {
+                const n = noteRef(p, id).*;
+                var found = false;
+                for (spans.items) |*sp| if (sp.clip == n.clip) {
+                    sp.t0 = @min(sp.t0, n.tick);
+                    sp.t1 = @max(sp.t1, n.tick + n.length);
+                    sp.k0 = @min(sp.k0, n.key);
+                    sp.k1 = @max(sp.k1, n.key);
+                    found = true;
+                };
+                if (!found) try spans.append(gpa, .{ .clip = n.clip, .t0 = n.tick, .t1 = n.tick + n.length, .k0 = n.key, .k1 = n.key });
+            }
+            var done: std.ArrayList(Id) = .empty; // a repeated id is transformed once
+            defer done.deinit(gpa);
+            for (a.notes) |id| {
+                var seen = false;
+                for (done.items) |x| seen = seen or x == id;
+                if (seen) continue;
+                try done.append(gpa, id);
+                const n = noteRef(p, id);
+                const sp = for (spans.items) |x| {
+                    if (x.clip == n.clip) break x;
+                } else unreachable;
+                switch (a.op) {
+                    .reverse => n.tick = sp.t0 + (sp.t1 - (n.tick + n.length)),
+                    .double => {
+                        n.tick = sp.t0 + (n.tick - sp.t0) * 2;
+                        n.length *= 2;
+                    },
+                    .halve => {
+                        n.tick = sp.t0 + @divTrunc(n.tick - sp.t0, 2);
+                        n.length = @max(1, @divTrunc(n.length, 2));
+                    },
+                    .rand_velocity => {
+                        var prng = std.Random.DefaultPrng.init(a.seed ^ (id *% 0xD1B54A32D192ED03));
+                        const dv = (prng.random().float(f32) * 2 - 1) * 0.5 * a.amount;
+                        n.velocity = std.math.clamp(@round((n.velocity + dv) * 127) / 127, 1.0 / 127.0, 1);
+                    },
+                    .invert => n.key = @intCast(@as(u16, sp.k0) + sp.k1 - n.key),
+                }
+            }
+        },
+        .pattern_edit => |a| {
+            if (a.step <= 0 or a.every == 0 or !(a.velocity > 0 and a.velocity <= 1) or !(a.amount >= 0 and a.amount <= 1) or !validKey(a.key)) return error.BadValue;
+            const row: ?u8 = switch (a.op) {
+                .rotate, .variation => null,
+                else => a.key,
+            };
+            const w = try windowNotes(gpa, p, a.clip, row);
+            defer gpa.free(w.ids);
+            const nsteps: i64 = @divFloor(w.len + a.step - 1, a.step);
+            switch (a.op) {
+                .rotate, .shift_row => {
+                    if (w.len <= 0) return out;
+                    const d: Tick = @as(Tick, a.steps) * a.step;
+                    for (w.ids) |id| {
+                        const n = noteRef(p, id);
+                        n.tick = w.t0 + @mod(n.tick - w.t0 + d, w.len);
+                    }
+                },
+                .clear_row => for (w.ids) |id| removeNoteId(p, id),
+                .fill_row => {
+                    for (w.ids) |id| removeNoteId(p, id);
+                    var s: i64 = 0;
+                    while (s < nsteps) : (s += a.every) {
+                        const t = &p.tracks.items[w.track];
+                        try t.notes.append(gpa, .{ .id = p.next_id, .clip = w.ckey, .tick = w.t0 + s * a.step, .length = a.step, .key = a.key, .velocity = a.velocity });
+                        if (out.created == none) out.created = p.next_id;
+                        p.next_id += 1;
+                    }
+                },
+                .variation => {
+                    // rows that have notes; each note may drop (amount/2) or move its velocity;
+                    // each empty step of those rows may get a ghost note (amount/4)
+                    var rows: [128]bool = @splat(false);
+                    for (w.ids) |id| {
+                        const n = noteRef(p, id);
+                        rows[n.key] = true;
+                        var prng = std.Random.DefaultPrng.init(a.seed ^ (id *% 0x9E3779B97F4A7C15));
+                        const r = prng.random();
+                        if (r.float(f32) < a.amount * 0.5) {
+                            removeNoteId(p, id);
+                            continue;
+                        }
+                        n.velocity = std.math.clamp(@round((n.velocity + (r.float(f32) * 2 - 1) * a.amount * 0.4) * 127) / 127, 1.0 / 127.0, 1);
+                    }
+                    for (rows, 0..) |on, k| if (on) {
+                        var s: i64 = 0;
+                        while (s < nsteps) : (s += 1) {
+                            const t0 = w.t0 + s * a.step;
+                            var used = false;
+                            for (p.tracks.items[w.track].notes.items) |n| used = used or (n.clip == w.ckey and n.key == k and n.tick >= t0 and n.tick < t0 + a.step);
+                            if (used) continue;
+                            var prng = std.Random.DefaultPrng.init(a.seed ^ (@as(u64, @intCast(s)) << 8) ^ k ^ 0x5EED);
+                            if (prng.random().float(f32) >= a.amount * 0.25) continue;
+                            try p.tracks.items[w.track].notes.append(gpa, .{ .id = p.next_id, .clip = w.ckey, .tick = t0, .length = a.step, .key = @intCast(k), .velocity = 0.35 });
+                            if (out.created == none) out.created = p.next_id;
+                            p.next_id += 1;
+                        }
+                    };
+                },
+            }
+        },
         else => unreachable,
     }
     return out;
+}
+
+test "D93: transform notes (reverse, double, halve, random velocity, invert) and pattern edits (rotate, shift, fill, variation, clear)" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    const s16 = @divTrunc(q, 4);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("D"), .kind = .midi } })).created;
+    const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 0, .length = 4 * q } })).created;
+    const a = (try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 0, .length = s16, .key = 60 } })).created;
+    const b = (try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = q, .length = 2 * s16, .key = 64 } })).created;
+    const nt = &p.tracks.items[0].notes;
+    const ids = [_]Id{ a, b };
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .reverse } });
+    try testing.expectEqual(q + 2 * s16 - s16, nt.items[0].tick); // a ends where b ended
+    try testing.expectEqual(@as(Tick, 0), nt.items[1].tick);
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .reverse } });
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .double } });
+    try testing.expectEqual(2 * q, nt.items[1].tick);
+    try testing.expectEqual(4 * s16, nt.items[1].length);
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .halve } });
+    try testing.expectEqual(q, nt.items[1].tick);
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .invert } });
+    try testing.expectEqual(@as(u8, 64), nt.items[0].key);
+    try testing.expectEqual(@as(u8, 60), nt.items[1].key);
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .rand_velocity, .seed = 9 } });
+    const v1 = nt.items[0].velocity;
+    _ = try p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .rand_velocity, .seed = 9, .amount = 0 } });
+    try testing.expectEqual(v1, nt.items[0].velocity);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .transform_notes = .{ .notes = &ids, .op = .rand_velocity, .amount = 2 } }));
+    // pattern: fill row 36 every 4 steps (4 notes in a bar of 16 steps), rotate by 1 step,
+    // shift row 36 left, clear it; variation is seeded
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .fill_row, .step = s16, .key = 36, .every = 4 } });
+    var n36: usize = 0;
+    for (nt.items) |n| n36 += @intFromBool(n.key == 36);
+    try testing.expectEqual(@as(usize, 4), n36);
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .rotate, .step = s16, .steps = -1 } });
+    var wrapped = false;
+    for (nt.items) |n| wrapped = wrapped or (n.key == 36 and n.tick == 15 * s16);
+    try testing.expect(wrapped);
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .shift_row, .step = s16, .key = 36, .steps = 1 } });
+    for (nt.items) |n| if (n.key == 36) try testing.expect(@mod(n.tick, 4 * s16) == 0);
+    var p2 = try p.clone(gpa);
+    defer p2.deinit(gpa);
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .variation, .step = s16, .amount = 0.8, .seed = 4 } });
+    _ = try p2.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .variation, .step = s16, .amount = 0.8, .seed = 4 } });
+    try testing.expectEqual(p.tracks.items[0].notes.items.len, p2.tracks.items[0].notes.items.len);
+    _ = try p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .clear_row, .step = s16, .key = 36 } });
+    for (nt.items) |n| try testing.expect(n.key != 36);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .pattern_edit = .{ .clip = c, .op = .fill_row, .step = 0 } }));
 }
 
 test "MIDI depth: humanise is seeded, glue, split + chop, strum, arpeggiate, curves, swing, mute, undo" {
@@ -2494,7 +2882,10 @@ test "MIDI depth: ExprCurve JSON keeps only used points" {
 
 /// Live-compatible warp modes (R10 `WarpMode` 0 beats, 1 tones, 2 texture, 3 re-pitch,
 /// 4 complex, 6 complex pro). The engine maps them onto dsp.stretch algorithms.
-pub const WarpMode = enum { beats, tones, texture, repitch, complex, complex_pro };
+/// `complex_pro_hq` (R26) is 3DAW's own sixth mode: the phase vocoder with a window per band
+/// (`dsp.stretch` `.hq`) for sustained harmonic, microtonal and pad material. Live has no such
+/// mode: `.als` import never picks it and export writes it as Complex Pro.
+pub const WarpMode = enum { beats, tones, texture, repitch, complex, complex_pro, complex_pro_hq };
 
 pub const Warp = struct {
     on: bool = false,
@@ -2606,6 +2997,14 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
                     t.warp_markers.appendAssumeCapacity(.{ .id = p.newId(), .clip = key, .frame = @intCast(m.frames), .tick = end_tick });
                 }
             }
+            // Live's default: warped audio loops (over the clip as it stands), unwarped does not
+            if (a.on and !c.warp.on and !c.loop.on) {
+                c.warp.on = true;
+                const ms = try contentMarkers(gpa, p, c);
+                defer gpa.free(ms);
+                const end: i64 = if (ms.len >= 2) @intFromFloat(@round(warpFrameAt(ms, warpTickAt(ms, @floatFromInt(c.offset)) + @as(f64, @floatFromInt(c.length))))) else @as(i64, @intCast(c.offset)) + 1;
+                if (end > @as(i64, @intCast(c.offset))) c.loop = .{ .on = true, .start = @intCast(c.offset), .end = end };
+            } else if (!a.on and c.warp.on) c.loop.on = false;
             c.warp.on = a.on;
             c.warp.mode = a.mode;
             pushShared(p, c);
@@ -2643,6 +3042,92 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
         else => unreachable,
     }
     return out;
+}
+
+test "add_device with an instrument kind on a MIDI track without one becomes its instrument (MCP device_add)" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Rack"), .kind = .midi } })).created;
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .eq } });
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .drums } })).created;
+    const tr = p.findTrack(t).?;
+    try testing.expectEqual(@as(?usize, 0), instrumentIndex(tr)); // first in the chain, flagged
+    try testing.expectEqual(d, tr.devices.items[0].id);
+    try testing.expect(padAtNote(tr, d, 36) != null);
+    // a second instrument kind stays a plain device (one instrument per track); audio tracks too
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .sampler } });
+    try testing.expectEqual(@as(?usize, 0), instrumentIndex(p.findTrack(t).?));
+    const a = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Audio") } })).created;
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = a, .kind = .drums } });
+    try testing.expectEqual(@as(?usize, null), instrumentIndex(p.findTrack(a).?));
+}
+
+test "sampler rack: pads map C1 upward, swap and copy move content not notes, clear, undo is one step" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-k.wav", 48_000, 1, 1000);
+    _ = try p.addMedia(gpa, "media/0002-s.wav", 48_000, 1, 1000);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Rack"), .kind = .midi } })).created;
+    const d = (try p.apply(gpa, .{ .set_instrument = .{ .track = t, .kind = .drums } })).created;
+    const tr = &p.tracks.items[0];
+    // the note-to-pad map: 16 pads, pad i plays C1 + i
+    for (0..16) |i| try testing.expectEqual(@as(u8, @intCast(i)), tr.pads.items[padAtNote(tr, d, @intCast(36 + i)).?].index);
+    try testing.expectEqual(@as(?usize, null), padAtNote(tr, d, 35));
+    _ = try p.apply(gpa, .{ .add_zone = .{ .device = d, .media = 1, .pad = 0 } });
+    _ = try p.apply(gpa, .{ .add_zone = .{ .device = d, .media = 2, .pad = 1 } });
+    _ = try p.apply(gpa, .{ .set_pad = .{ .pad = tr.pads.items[0].id, .name = Name.from("Kick"), .choke = 2 } });
+    _ = try p.apply(gpa, .{ .set_pad_param = .{ .pad = tr.pads.items[0].id, .param = fx.pad.tune, .value = 5 } });
+    _ = try p.apply(gpa, .{ .set_pad = .{ .pad = tr.pads.items[1].id, .name = Name.from("Snare") } });
+    const T = struct {
+        fn at(q: *const Project, dev: Id, note: u8) Pad {
+            const x = &q.tracks.items[0];
+            return x.pads.items[padAtNote(x, dev, note).?];
+        }
+        fn media(q: *const Project, dev: Id, note: u8) ?MediaId {
+            const x = &q.tracks.items[0];
+            const idx = x.pads.items[padAtNote(x, dev, note) orelse return null].index;
+            for (x.zones.items) |z| if (z.device == dev and z.pad == idx) return z.media;
+            return null;
+        }
+    };
+    var h: History = .{};
+    defer h.deinit(gpa);
+    // swap C1 ↔ C#1: names, params, choke and samples change places, the notes stay
+    _ = try h.do(gpa, &p, .{ .swap_pads = .{ .device = d, .a = 36, .b = 37 } }, 0);
+    try testing.expectEqualStrings("Snare", T.at(&p, d, 36).name.slice());
+    try testing.expectEqualStrings("Kick", T.at(&p, d, 37).name.slice());
+    try testing.expectEqual(@as(u8, 2), T.at(&p, d, 37).choke);
+    try testing.expectEqual(@as(f32, 5), T.at(&p, d, 37).p[fx.pad.tune]);
+    try testing.expectEqual(@as(?MediaId, 2), T.media(&p, d, 36));
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 37));
+    try testing.expectEqual(@as(u8, 36), T.at(&p, d, 36).note);
+    // undo: one step back
+    try testing.expect(try h.undo(gpa, &p));
+    try testing.expectEqualStrings("Kick", T.at(&p, d, 36).name.slice());
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 36));
+    // copy C1 onto a note without a pad yet (C3 = 60): a pad is made there, C1 keeps its sample
+    _ = try h.do(gpa, &p, .{ .swap_pads = .{ .device = d, .a = 36, .b = 60, .copy = true } }, 0);
+    try testing.expectEqualStrings("Kick", T.at(&p, d, 60).name.slice());
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 60));
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 36));
+    try testing.expectEqual(@as(usize, 17), p.tracks.items[0].pads.items.len);
+    var zn: usize = 0;
+    for (p.tracks.items[0].zones.items) |z| zn += @intFromBool(z.media == 1);
+    try testing.expectEqual(@as(usize, 2), zn);
+    // copy replaces what the target had
+    _ = try p.apply(gpa, .{ .swap_pads = .{ .device = d, .a = 37, .b = 60, .copy = true } });
+    try testing.expectEqual(@as(?MediaId, 2), T.media(&p, d, 60));
+    // clear: sample, name and params go, the note stays
+    _ = try h.do(gpa, &p, .{ .clear_pad = .{ .pad = T.at(&p, d, 36).id } }, 0);
+    try testing.expectEqual(@as(?MediaId, null), T.media(&p, d, 36));
+    try testing.expectEqual(@as(usize, 0), T.at(&p, d, 36).name.len);
+    try testing.expectEqual(@as(f32, 0), T.at(&p, d, 36).p[fx.pad.tune]);
+    try testing.expect(try h.undo(gpa, &p));
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 36));
+    // not a drum rack / a bad note
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .swap_pads = .{ .device = d, .a = 36, .b = 200 } }));
 }
 
 test "instruments: removing a track purges lanes aimed at its drum pads (on any track)" {
@@ -4521,10 +5006,45 @@ pub const inst_cmd = struct {
         pad: Id,
         param: u32,
         value: f32,
-        pub const docs = .{ .param = "0 gain dB, 1 pan, 2 tune st, 3 attack ms, 4 decay ms, 5 release ms, 6 filter (0 off, 1 LP, 2 HP, 3 BP), 7 cutoff Hz, 8 resonance, 9 drive, 10 crush bits, 11 send A, 12 send B, 13 start, 14 reverse, 15 vel > amp.", .value = "Real value; clamped to the range." };
+        pub const docs = .{ .param = "0 gain dB, 1 pan, 2 tune st, 3 attack ms, 4 decay ms, 5 release ms, 6 filter (0 off, 1 LP, 2 HP, 3 BP), 7 cutoff Hz, 8 resonance, 9 drive, 10 crush bits, 11 send A, 12 send B, 13 start, 14 reverse, 15 vel > amp, 16 fine ct, 17 end, 18 mode (0 one-shot, 1 gate).", .value = "Real value; clamped to the range." };
     };
     pub const RemovePad = struct { pad: Id };
+    /// Sampler Rack: swap (or copy a → b) the content of the pads at two notes — samples, name,
+    /// choke group, mute/solo and chain params. The notes stay where they are; a missing pad at
+    /// either note is created first.
+    pub const SwapPads = struct {
+        device: Id,
+        a: u8,
+        b: u8,
+        copy: bool = false,
+        pub const docs = .{ .a = "Note of the first pad (36 = C1).", .b = "Note of the second pad.", .copy = "Copy a onto b instead of swapping." };
+    };
+    /// Sampler Rack: empty a pad (samples, name, choke, params back to defaults); it keeps its note.
+    pub const ClearPad = struct { pad: Id };
 };
+
+/// The pad a drum rack plays for `note` (the lowest index when several share it), as an index
+/// into `t.pads.items`.
+pub fn padAtNote(t: *const Track, device: Id, note: u8) ?usize {
+    var best: ?usize = null;
+    for (t.pads.items, 0..) |x, i| if (x.device == device and x.note == note) {
+        if (best == null or x.index < t.pads.items[best.?].index) best = i;
+    };
+    return best;
+}
+
+/// `padAtNote`, creating the pad if there is none.
+fn ensurePadAt(p: *Project, gpa: std.mem.Allocator, t: *Track, device: Id, note: u8) !usize {
+    if (padAtNote(t, device, note)) |i| return i;
+    var n: usize = 0;
+    for (t.pads.items) |x| if (x.device == device) {
+        n = @max(n, @as(usize, x.index) + 1);
+    };
+    if (n >= max_pads or note > 127) return error.BadValue;
+    try t.pads.append(gpa, .{ .id = p.next_id, .device = device, .index = @intCast(n), .note = note });
+    p.next_id += 1;
+    return t.pads.items.len - 1;
+}
 
 pub fn findZone(p: *const Project, id: Id) ?Project.ItemLoc {
     for (p.tracks.items, 0..) |t, ti| for (t.zones.items, 0..) |x, i| if (x.id == id) return .{ .track = ti, .index = i };
@@ -4635,6 +5155,61 @@ fn applyInst(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
             const t = &p.tracks.items[loc.track];
             const pd = t.pads.orderedRemove(loc.index);
             p.purgeTargets(pd.id);
+            var i: usize = 0;
+            while (i < t.zones.items.len) {
+                if (t.zones.items[i].device == pd.device and t.zones.items[i].pad == pd.index) _ = t.zones.orderedRemove(i) else i += 1;
+            }
+        },
+        .swap_pads => |a| {
+            const loc = p.findDevice(a.device) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            if (t.devices.items[loc.device].kind != .drums or a.a > 127 or a.b > 127) return error.BadValue;
+            if (a.a == a.b) return out;
+            const ia = try ensurePadAt(p, gpa, t, a.device, a.a);
+            const ib = try ensurePadAt(p, gpa, t, a.device, a.b);
+            const pa = t.pads.items[ia];
+            const pb = t.pads.items[ib];
+            const Content = struct {
+                fn put(dst: *Pad, src: Pad) void {
+                    dst.name = src.name;
+                    dst.choke = src.choke;
+                    dst.mute = src.mute;
+                    dst.solo = src.solo;
+                    dst.p = src.p;
+                }
+            };
+            Content.put(&t.pads.items[ib], pa);
+            if (a.copy) {
+                var i: usize = 0;
+                while (i < t.zones.items.len) {
+                    if (t.zones.items[i].device == a.device and t.zones.items[i].pad == pb.index) _ = t.zones.orderedRemove(i) else i += 1;
+                }
+                const n = t.zones.items.len;
+                for (0..n) |k| {
+                    const z = t.zones.items[k];
+                    if (z.device != a.device or z.pad != pa.index) continue;
+                    var c = z;
+                    c.id = p.next_id;
+                    c.pad = pb.index;
+                    p.next_id += 1;
+                    try t.zones.append(gpa, c);
+                }
+            } else {
+                Content.put(&t.pads.items[ia], pb);
+                for (t.zones.items) |*z| if (z.device == a.device) {
+                    if (z.pad == pa.index) z.pad = pb.index else if (z.pad == pb.index) z.pad = pa.index;
+                };
+            }
+        },
+        .clear_pad => |a| {
+            const loc = findPad(p, a.pad) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            const pd = &t.pads.items[loc.index];
+            pd.name = .{};
+            pd.choke = 0;
+            pd.mute = false;
+            pd.solo = false;
+            pd.p = fx.padDefaults();
             var i: usize = 0;
             while (i < t.zones.items.len) {
                 if (t.zones.items[i].device == pd.device and t.zones.items[i].pad == pd.index) _ = t.zones.orderedRemove(i) else i += 1;
@@ -4779,4 +5354,50 @@ test "tune notes: add, edit, split, remove, clear; removing the device removes i
     _ = try p.apply(gpa, .{ .add_tune_note = .{ .device = d, .clip = c, .start = 0, .end = 100, .centre = 60 } });
     _ = try p.apply(gpa, .{ .remove_device = .{ .device = d } });
     try std.testing.expectEqual(@as(usize, 0), p.tracks.items[0].tune_notes.items.len);
+}
+
+test "clip loop: passes, Live defaults (MIDI on, audio on when warped), trims carry a loop at the start marker" {
+    const gpa = testing.allocator;
+    var p: Project = .{ .tempo_bpm = 120 };
+    defer p.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    var buf: [16]LoopPass = undefined;
+    // plain passes: from offset 1 q, loop [0, 2 q), over 5 q → 1 q, then 2 q, 2 q
+    const ps = loopPasses(&buf, 0, 5 * q, q, .{ .on = true, .start = 0, .end = 2 * q }, q, 0, 2 * q);
+    try testing.expectEqual(@as(usize, 3), ps.len);
+    try testing.expectEqual(@as(Tick, q), ps[0].length);
+    try testing.expectEqual(@as(i64, 0), ps[1].offset);
+    try testing.expectEqual(@as(Tick, 3 * q), ps[2].start);
+    try testing.expectEqual(@as(usize, 1), loopPasses(&buf, 0, 5 * q, 0, .{}, 0, 0, 0).len);
+    // audio: off unwarped, on (over the clip) once warped, off again unwarped
+    const media = try p.addMedia(gpa, "x.wav", 48_000, 2, 48_000 * 8);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = media, .start = 0, .length = 2 * q } })).created;
+    try testing.expect(!p.tracks.items[0].clips.items[0].loop.on);
+    _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .complex } });
+    const lp = p.tracks.items[0].clips.items[0].loop;
+    try testing.expect(lp.on and lp.start == 0);
+    try testing.expectApproxEqAbs(@as(f64, 48_000), @as(f64, @floatFromInt(lp.end)), 2); // 2 beats at 120 bpm = 1 s
+    _ = try p.apply(gpa, .{ .trim_clip = .{ .clip = c, .start = 0, .length = 8 * q, .offset = 0 } }); // drag the right edge
+    try testing.expectEqual(@as(usize, 4), audioPasses(gpa, &p, &p.tracks.items[0].clips.items[0], &buf).len);
+    // a trim that moves the start marker carries a loop that starts there (splits, importers)
+    _ = try p.apply(gpa, .{ .trim_clip = .{ .clip = c, .start = 0, .length = 2 * q, .offset = 1000 } });
+    try testing.expectEqual(@as(i64, 1000), p.tracks.items[0].clips.items[0].loop.start);
+    _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = false, .mode = .complex } });
+    try testing.expect(!p.tracks.items[0].clips.items[0].loop.on);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_clip_loop = .{ .clip = c, .on = true, .start = 10, .end = 10 } }));
+}
+
+test "D116: a new file starts with one MIDI track, one audio track, then Main" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    try addStarterTracks(&p, gpa);
+    _ = try ensureMain(&p, gpa);
+    try std.testing.expectEqual(@as(usize, 3), p.tracks.items.len);
+    try std.testing.expectEqual(TrackKind.midi, p.tracks.items[0].kind);
+    try std.testing.expectEqualStrings("MIDI", p.tracks.items[0].name.slice());
+    try std.testing.expect(p.tracks.items[1].kind != .midi);
+    try std.testing.expectEqualStrings("Audio", p.tracks.items[1].name.slice());
+    try std.testing.expectEqual(TrackRole.main, p.tracks.items[2].role);
 }

@@ -127,9 +127,24 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
         .patterns => @import("pattern_ui.zig").drawPatterns(v, e, p, i, r),
         .clip_list => @import("edit_ui.zig").drawClipList(v, e, p, i, r),
         .organism => {
-            const b = header(v, e, i, r, "grow a sound");
+            const b = header(v, e, i, r, ""); // D96: "grow a sound" is the chip's dwell tip
             bodyBg(v, e, i, b);
             @import("aero_ui.zig").drawOrganism(v, e, p, i, b);
+        },
+        .magic => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            @import("magic_ui.zig").draw_(v, e, i, b);
+        },
+        .inspector, .cmdline, .syslog => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            const dt = @import("devtools/panels.zig");
+            switch (ed) {
+                .inspector => dt.drawInspector(v, e, b),
+                .cmdline => dt.drawCmdline(v, e, b),
+                else => dt.drawSyslog(v, e, b),
+            }
         },
         .orbs => {
             const b = header(v, e, i, r, "");
@@ -231,7 +246,7 @@ fn browser(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16
     _ = L;
     refreshBrowser(v, p);
     const t = &v.tok;
-    const body = header(v, e, i, r, "Cmd+K searches the same sources");
+    const body = header(v, e, i, r, ""); // D96: the ⌘K hint is the chip's dwell tip
     bodyBg(v, e, i, body);
     const b = &v.ws.browser;
     const rh = zoomed(v, i, 18);
@@ -505,6 +520,7 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         v.node(.{ .mute = tr.id }, mr, col);
         v.button(e, sr, "S", tr.solo, t.modulation, col);
         v.node(.{ .solo = tr.id }, sr, col);
+        xfadeKeys(v, e, tr, col, false);
         // pan (horizontal)
         const pr = Rect{ .x = x + 6, .y = col.y + 46, .w = sw - 12, .h = 8 };
         e.rect(pr, t.surface_inset, 2, col);
@@ -543,6 +559,7 @@ fn mixerStripSkinned(v: *View, e: *draw.Emitter, tr: *const core.Track, ti: usiz
     v.node(.{ .mute = tr.id }, mr, col);
     skin.key(e, t, sr, "S", tr.solo, t.modulation, col);
     v.node(.{ .solo = tr.id }, sr, col);
+    xfadeKeys(v, e, tr, col, true);
     // pan: bipolar from the centre
     const pr = Rect{ .x = col.x + 6, .y = col.y + 46, .w = sw - 12, .h = 8 };
     e.rect(pr, t.look.display_well, 0, col);
@@ -564,6 +581,37 @@ fn mixerStripSkinned(v: *View, e: *draw.Emitter, tr: *const core.Track, ti: usiz
         for (&db, m.peak) |*d, pk| d.* = if (pk > 1e-6) 20 * std.math.log10(pk) else -120;
         skin.meterLed(e, t, meter_r, db, 2, col);
     } else View.meterPub(e, t, meter_r, m, col);
+}
+
+/// Live's crossfader assign: A and B keys right of M/S on a track strip (Main has none).
+fn xfadeKeys(v: *View, e: *draw.Emitter, tr: *const core.Track, col: Rect, skinned: bool) void {
+    if (tr.role == .main or col.w < 76) return;
+    const t = &v.tok;
+    const skin = @import("skin.zig");
+    for ([_]core.project.XfadeSide{ .a, .b }, 0..) |side, k| {
+        const r = Rect{ .x = col.x + 52 + @as(f32, @floatFromInt(k)) * 12, .y = col.y + 24, .w = 12, .h = 15 }; // D96: ≥ 12 pt
+        const on = tr.xfade == side;
+        const lab = if (side == .a) "A" else "B";
+        const c = if (side == .a) t.accent else t.modulation;
+        if (skinned) skin.key(e, t, r, lab, on, c, col) else v.button(e, r, lab, on, c, col);
+        v.node(.{ .mix_xfade = .{ .track = tr.id, .side = side } }, r, col);
+    }
+}
+
+/// Main's crossfader (a horizontal slider, A left, B right) above Main's fader. Returns the y
+/// below it.
+fn crossfaderRow(v: *View, e: *draw.Emitter, p: *const core.Project, tr: *const core.Track, col: Rect, y: f32) f32 {
+    const t = &v.tok;
+    e.text(.micro, "A", col.x + 6, y + 8, t.accent, col);
+    e.text(.micro, "B", col.x + col.w - 12, y + 8, t.modulation, col);
+    const r = Rect{ .x = col.x + 16, .y = y + 2, .w = col.w - 32, .h = 8 };
+    e.rect(r, t.surface_inset, 2, col);
+    const cx = r.x + r.w / 2;
+    e.rect(.{ .x = cx - 0.5, .y = r.y - 1, .w = 1, .h = r.h + 2 }, t.text_dim, 0, col);
+    const hx = cx + p.crossfader * (r.w / 2);
+    e.rect(.{ .x = hx - 3, .y = r.y - 2, .w = 6, .h = r.h + 4 }, t.text_primary, 1, col);
+    v.node(.{ .mix_crossfader = tr.id }, .{ .x = r.x - 3, .y = r.y - 3, .w = r.w + 6, .h = r.h + 6 }, col);
+    return y + 16;
 }
 
 /// Below the gain bar: insert slots (the track's devices; click = show it in the rack, R19/R20
@@ -593,6 +641,9 @@ fn mixLower(v: *View, e: *draw.Emitter, tr: *const core.Track, col: Rect, skinne
         }
         y += 4;
     }
+    if (tr.role == .main) if (v.project) |p| {
+        y = crossfaderRow(v, e, p, tr, col, y);
+    };
     // vertical fader (drag up/down; double-click = 0 dB) beside the meter
     const fh = @max(16, col.y + col.h - 6 - y);
     const fr = Rect{ .x = col.x + col.w / 2 - 16, .y = y, .w = 10, .h = fh };
@@ -625,6 +676,19 @@ pub fn mixPointerDown(v: *View, p: *const core.Project, target: vw.Target, y: f3
             v.bottom = .devices;
             v.bottom_collapsed = false;
         },
+        .mix_xfade => |a| {
+            const ti = p.trackIndex(a.track) orelse return true;
+            const cur = p.tracks.items[ti].xfade;
+            v.edit(.{ .set_track_xfade = .{ .track = a.track, .side = if (cur == a.side) .none else a.side } }, 0);
+        },
+        .mix_crossfader => {
+            if (clicks >= 2) {
+                v.edit(.{ .set_crossfader = .{ .value = 0 } }, 0);
+                return true;
+            }
+            const n = v.findNode(target) orelse return true;
+            v.drag = .{ .crossfader = .{ .x0 = v.pointer[0], .v0 = p.crossfader, .w = @max(1, n.rect.w - 6) } };
+        },
         .mix_insert_add => |tr| {
             v.sel_track = tr;
             @import("palette.zig").toggle(v);
@@ -633,6 +697,14 @@ pub fn mixPointerDown(v: *View, p: *const core.Project, target: vw.Target, y: f3
         else => return false,
     }
     return true;
+}
+
+/// Main's crossfader: drag left/right (Shift = fine).
+pub fn crossfaderDrag(v: *View, x: f32, mods: T.Mods) void {
+    const d = v.drag.crossfader;
+    const k: f32 = if (mods.shift) 0.1 else 1;
+    const val = std.math.clamp(d.v0 + (x - d.x0) / (d.w / 2) * k, -1, 1);
+    v.edit(.{ .set_crossfader = .{ .value = @round(val * 100) / 100 } }, v.dragKey(0x58, 1));
 }
 
 pub fn mixDrag(v: *View, y: f32, mods: T.Mods) void {
@@ -689,7 +761,7 @@ fn tool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16, r
     }
     if (loc == null) {
         bodyBg(v, e, i, body);
-        note(v, e, body, "Select a device (its tab in the device rack): its full editor opens here (D67).");
+        note(v, e, body, "Select a device (its tab in the device rack): its full editor opens here.");
         return;
     }
     if (!devices.emitTool(v, e, L, p, body, dev.?)) {
@@ -816,10 +888,23 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             for (p.tracks.items) |*tr| {
                 if (x + sw > r.x + r.w) break;
                 var vb: [64]u8 = undefined;
-                try put(w, first, filter, .{ .id = try F(&idb, "mixer.track.{d}", .{tr.id}), .parent = area_id, .role = "group", .name = tr.name.slice(), .rect = .{ .x = x, .y = r.y + av.header_h + 4, .w = sw, .h = r.h - av.header_h - 8 }, .visible = true, .value = try F(&vb, "{{\"gain_db\":{d:.1},\"pan\":{d:.2}}}", .{ tr.gain_db, tr.pan }) });
+                try put(w, first, filter, .{ .id = try F(&idb, "mixer.track.{d}", .{tr.id}), .parent = area_id, .role = "group", .name = tr.name.slice(), .rect = .{ .x = x, .y = r.y + av.header_h + 4, .w = sw, .h = r.h - av.header_h - 8 }, .visible = true, .value = try F(&vb, "{{\"gain_db\":{d:.1},\"pan\":{d:.2},\"xfade\":\"{s}\"}}", .{ tr.gain_db, tr.pan, @tagName(tr.xfade) }) });
+                // Live's crossfader: A/B keys on track strips, the crossfader on Main
+                for (v.nodes.items) |n| switch (n.target) {
+                    .mix_xfade => |xa| if (xa.track == tr.id) {
+                        var ib: [64]u8 = undefined;
+                        try put(w, first, filter, .{ .id = try F(&ib, "mixer.track.{d}.xfade_{s}", .{ tr.id, @tagName(xa.side) }), .parent = try F(&idb, "mixer.track.{d}", .{tr.id}), .role = "toggle", .name = if (xa.side == .a) "Crossfader A" else "Crossfader B", .rect = n.rect, .visible = true, .extra = if (tr.xfade == xa.side) ",\"checked\":true" else ",\"checked\":false", .actions = "[\"click\"]" });
+                    },
+                    .mix_crossfader => |id| if (id == tr.id) {
+                        var cb: [32]u8 = undefined;
+                        try put(w, first, filter, .{ .id = "mixer.main.crossfader", .parent = try F(&idb, "mixer.track.{d}", .{tr.id}), .role = "slider", .name = "Crossfader", .rect = n.rect, .visible = true, .value = try F(&cb, "{d:.2}", .{p.crossfader}), .actions = "[\"drag\",\"double_click\"]" });
+                    },
+                    else => {},
+                };
                 x += sw + 2;
             }
         },
+        .magic => try @import("magic_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
         .organism, .orbs => try @import("aero_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }, ed == .organism),
         .tool => {
             var vb: [64]u8 = undefined;

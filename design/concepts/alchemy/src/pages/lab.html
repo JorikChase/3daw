@@ -1,0 +1,93 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alchemy · Alchemist Lab</title>
+<!--@css--></head><body class="lab"><div class="page">
+<div class="kicker">3DAW · Alchemy table laboratory · moodboard C / 3 · D99 · D6</div>
+<h1>Alchemist <em>Lab</em></h1>
+<p class="lede">The quiet, studious version: a scholar's bench aboard a far-future ship. Aged bronze and verdigris instruments, a walnut-dark table, glass alembics carrying coloured light, and the brewing map as a parchment-coloured hologram held in an armillary ring. Less spectacle, more craft: you <b>read</b> ingredients, take notes, and refine.</p>
+<div class="hero"><canvas id="hero" width="1488" height="640"></canvas></div>
+<p class="cap">Map in an armillary ring (rings = the map's zoom/rotation controls). Alembics = the processing chain: each tube is a device the brew passes through, its liquid colour = the device's effect on the map. The open book = the recipe book with marginalia (notes, tags, who brewed it).</p>
+
+<h2>Palette</h2>
+<div class="grid" style="grid-template-columns:repeat(8,1fr)">
+<div class="sw" style="background:#0d0a07"><b>soot</b><i>#0d0a07</i></div>
+<div class="sw" style="background:#2a1c14"><b>walnut</b><i>#2a1c14</i></div>
+<div class="sw" style="background:linear-gradient(140deg,#d9a55a,#8c6a3c 50%,#5a4020)"><b>aged bronze</b><i>#8c6a3c</i></div>
+<div class="sw" style="background:#3fa58f"><b>verdigris</b><i>#3fa58f</i></div>
+<div class="sw" style="background:#e9dcc0"><b>vellum</b><i>#e9dcc0</i></div>
+<div class="sw" style="background:#9dff6b"><b>phosphor</b><i>#9dff6b</i></div>
+<div class="sw" style="background:#9b6bff"><b>plasma violet</b><i>#9b6bff</i></div>
+<div class="sw" style="background:#ff7a2e"><b>ember</b><i>#ff7a2e</i></div>
+</div>
+<p class="cap">Rule: warm metals and paper for the structure; the only saturated colours are inside glass (ingredients, brew, map paths) — "the light is in the liquids".</p>
+
+<h2>Materials · lighting · type</h2>
+<div class="grid g4">
+<div class="mat" style="background:repeating-linear-gradient(95deg,#2a1c14 0 7px,#33231a 7px 9px,#241810 9px 17px),#2a1c14"><span>dark walnut bench</span></div>
+<div class="mat" style="background:radial-gradient(circle at 30% 30%,#d9a55a,#8c6a3c 40%,#3fa58f 75%,#2a5a50)"><span>bronze with verdigris bloom</span></div>
+<div class="mat" style="background:radial-gradient(circle at 50% 40%,#9dff6b66,transparent 50%),linear-gradient(180deg,rgba(255,255,255,.18),rgba(255,255,255,.02)),#10180f"><span>blown glass + phosphor liquid</span></div>
+<div class="mat" style="background:repeating-linear-gradient(0deg,rgba(90,64,32,.25) 0 1px,transparent 1px 22px),#e9dcc0"><span style="color:#2a1c14;text-shadow:none">vellum (recipe pages, map tint)</span></div>
+</div>
+<div class="grid g3" style="margin-top:20px">
+<div class="card"><h3>Lighting</h3><ul><li>Warm key from candles/ember lamps; cool fill only from the hologram.</li><li>Light passes <i>through</i> glass: alembics glow in their liquid colour onto the bench.</li><li>Focus pools: the area you work in is brightest; idle shelves fall into shadow (dim, not hidden).</li></ul></div>
+<div class="card"><h3>Type</h3>
+<div class="type"><small>display · old-style serif</small><span style="font:italic 400 32px var(--disp)">Opus Novum</span></div>
+<div class="type"><small>labels · humanist sans</small><span style="font:600 14px var(--ui)">Calcine · Dissolve · Distil</span></div>
+<div class="type" style="border:0"><small>notes · mono / hand</small><span style="font:12px var(--mono);color:var(--a1)">+3 dB @ 2k · keep the grit</span></div>
+<p class="cap">OFL candidates: EB Garamond / Cormorant (display), Source Sans 3 (UI), IBM Plex Mono (data).</p></div>
+<div class="card"><h3>Ornament</h3><canvas id="orn" width="420" height="150"></canvas><p class="cap">Engraved scales and dials, armillary rings, specimen labels with id + sigil; marginal notes in the recipe book.</p></div>
+</div>
+
+<h2>Motion · sound-feel</h2>
+<div class="grid g2">
+<div class="card"><h3>Motion</h3><ul>
+<li>Slow and liquid: fills rise, drips fall, the armillary rings turn when the map rotates (a salt).</li>
+<li>Distillation: the brew visibly flows from alembic to alembic as the chain is applied.</li>
+<li>Writing a recipe: the page turns and the entry writes itself in (~400 ms); Reduced motion: appears.</li></ul></div>
+<div class="card"><h3>Sound-feel</h3><ul>
+<li>Bubbling, glass ring, paper, brass ticks; a soft bell when a target is reached.</li>
+<li>Calmest of the three directions: fits long sound-design sessions.</li></ul></div>
+</div>
+<p class="footer">Moodboard C · original procedural drawing; alchemy as a historical craft (alembics, armillary spheres, notebooks) — no game references or assets (D6).</p>
+</div>
+<!--@js-->
+<script>
+const S={bg:'#1b1509',bg2:'#3a3018',grid:'rgba(233,220,192,.10)',contours:true,round:true,glow:true,ess:['#9dff6b','#d9a55a','#ff7a2e','#3fa58f','#9b6bff','#e9dcc0','#ffd27a'],hazard:'#ff7a2e',label:'#f1e6cc',vesselCol:'#9dff6b',frame:'#d9a55a',path:[[0.42,-0.06,'#9dff6b'],[-0.18,-0.3,'#9b6bff'],[-0.5,-0.06,'#ff7a2e']]};
+(function(){const c=AL.setup(document.getElementById('hero')),W=c.w,H=c.h;
+  let g=c.createLinearGradient(0,0,0,H);g.addColorStop(0,'#14100b');g.addColorStop(1,'#060403');c.fillStyle=g;c.fillRect(0,0,W,H);
+  // shelves of books / jars behind
+  for(let s=0;s<2;s++){const y=110+s*120;c.fillStyle='#2a1c14';c.fillRect(30,y,300,8);c.fillRect(W-330,y,300,8);
+    for(let i=0;i<9;i++){const x=40+i*32;c.fillStyle=['#5a2a1a','#2a3a2a','#3a2a4a','#5a4020'][i%4];c.fillRect(x,y-60+(i%3)*6,22,60-(i%3)*6);}
+    for(let i=0;i<6;i++)AL.vial(c,W-310+i*48,y,54,['#9dff6b','#9b6bff','#ff7a2e','#3fa58f','#ffd27a','#e9dcc0'][(i+s)%6],{glow:true,level:.3+(i%3)*.12,cork:'#8c6a3c'});}
+  // armillary ring + map
+  const cx=W/2,cy=200,r=170;
+  c.strokeStyle='#8c6a3c';c.lineWidth=6;c.beginPath();c.ellipse(cx,cy,r+26,r*0.6+20,0,0,7);c.stroke();c.lineWidth=3;c.beginPath();c.ellipse(cx,cy,r*0.35,r+24,0.3,0,7);c.stroke();
+  AL.brewMap(c,cx-r,cy-r*0.6,2*r,r*1.2,S);
+  for(let i=0;i<36;i++){const a=i*Math.PI/18;c.strokeStyle='#d9a55a';c.lineWidth=1;c.beginPath();c.moveTo(cx+Math.cos(a)*(r+20),cy+Math.sin(a)*(r*0.6+16));c.lineTo(cx+Math.cos(a)*(r+30),cy+Math.sin(a)*(r*0.6+24));c.stroke();}
+  c.fillStyle='#8c6a3c';c.fillRect(cx-6,cy+r*0.6+20,12,90);
+  // bench
+  AL.table(c,W*.05,W*.95,H*.62,H,70,'#2a1c14','#5a4020');
+  for(let i=0;i<14;i++){c.strokeStyle='rgba(0,0,0,.25)';c.beginPath();c.moveTo(W*.1+i*90,H*.62);c.lineTo(W*.06+i*96,H);c.stroke();}
+  // alembic chain (processing chain) left→cauldron
+  const tubes=[['#9dff6b','EQ'],['#9b6bff','DRIVE'],['#ff7a2e','SPACE']];
+  tubes.forEach(([col,t],i)=>{const x=W*.2+i*110,y=H*.84;AL.glow(c,x,y-30,60,col,.35);c.strokeStyle='rgba(255,255,255,.5)';c.fillStyle='rgba(255,255,255,.06)';c.beginPath();c.arc(x,y-28,28,0,7);c.fill();c.stroke();
+    c.save();c.beginPath();c.arc(x,y-28,28,0,7);c.clip();c.fillStyle=col;c.fillRect(x-30,y-28,60,30);c.restore();
+    c.beginPath();c.moveTo(x+10,y-54);c.quadraticCurveTo(x+40,y-90,x+80,y-50);c.stroke();AL.txt(c,t,x,y+16,'#f1e6cc',10,'center');});
+  AL.cauldron(c,W/2,H*.8,66,{metal:['#5a4020','#d9a55a','#3a2a14'],liquid:'#9dff6b',glow:true,runes:'#3fa58f'});
+  // mortar
+  AL.cauldron(c,W*.12,H*.86,28,{metal:['#3a2a14','#8c6a3c','#2a1c14'],liquid:'#e9dcc0',glow:false});AL.txt(c,'MORTAR',W*.12,H*.96,'#c8b48e',10,'center');
+  // open book (recipe book)
+  const bx=W*.66,by=H*.7;c.fillStyle='#e9dcc0';c.beginPath();c.moveTo(bx,by);c.quadraticCurveTo(bx+80,by-14,bx+160,by);c.lineTo(bx+160,by+100);c.quadraticCurveTo(bx+80,by+86,bx,by+100);c.closePath();c.fill();
+  c.beginPath();c.moveTo(bx+160,by);c.quadraticCurveTo(bx+240,by-14,bx+320,by);c.lineTo(bx+320,by+100);c.quadraticCurveTo(bx+240,by+86,bx+160,by+100);c.closePath();c.fill();
+  c.strokeStyle='#8c6a3c';c.beginPath();c.moveTo(bx+160,by);c.lineTo(bx+160,by+100);c.stroke();
+  for(let k=0;k<6;k++){c.fillStyle='rgba(42,28,20,.45)';c.fillRect(bx+18,by+18+k*12,110-(k%3)*20,2);c.fillRect(bx+178,by+18+k*12,120-(k%2)*30,2);}
+  AL.sigil(c,bx+60,by+62,14,21,'#5a4020',1);AL.txt(c,'Glass Choir · v3',bx+176,by+90,'#5a4020',10);
+  // candles + crystals
+  [W*.04,W*.96].forEach(x=>AL.candle(c,x,H*.66,40,'#ff7a2e'));
+  [['#9dff6b',W*.88],['#9b6bff',W*.91],['#3fa58f',W*.94]].forEach(([col,x])=>AL.crystal(c,x,H*.9,30,col));
+})();
+(function(){const c=AL.setup(document.getElementById('orn'));c.fillStyle='#16110b';c.fillRect(0,0,420,150);
+  c.strokeStyle='#d9a55a';c.lineWidth=1.5;c.beginPath();c.arc(70,75,50,0,7);c.stroke();for(let i=0;i<60;i++){const a=i*Math.PI/30,l=i%5?5:10;c.beginPath();c.moveTo(70+Math.cos(a)*50,75+Math.sin(a)*50);c.lineTo(70+Math.cos(a)*(50-l),75+Math.sin(a)*(50-l));c.stroke();}
+  c.beginPath();c.ellipse(70,75,50,18,0.4,0,7);c.stroke();c.beginPath();c.ellipse(70,75,18,50,0.4,0,7);c.stroke();
+  for(let i=0;i<3;i++){const x=170+i*80;c.fillStyle='#e9dcc0';c.fillRect(x,40,64,70);c.strokeStyle='#8c6a3c';c.strokeRect(x+4,44,56,62);AL.sigil(c,x+32,68,14,55+i,'#5a4020',1);AL.txt(c,'ING-'+(12+i*7),x+32,100,'#5a4020',9,'center');}})();
+</script>
+<!--@measure-->
+</body></html>

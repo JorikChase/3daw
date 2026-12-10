@@ -27,6 +27,8 @@ pub const Transport = union(enum) {
     /// Arm/disarm global record (record-armed tracks record while playing).
     record: bool,
     loop: struct { on: bool, start: ?Tick = null, end: ?Tick = null },
+    /// Metronome on/off and its level (dB).
+    metronome: struct { on: bool, level_db: ?f32 = null },
     // ---- D75 Session view
     /// Press (or release) a session clip's launch button; its launch mode and quantisation apply.
     clip_launch: struct { clip: core.Id, release: bool = false },
@@ -121,6 +123,7 @@ pub const Status = struct {
     playing: bool = false,
     recording: bool = false,
     loop_on: bool = false,
+    metronome: bool = false,
     loop_start: Tick = 0,
     loop_end: Tick = 0,
     /// Valid until the job completes (the UI thread serialises it immediately).
@@ -133,6 +136,9 @@ pub const Status = struct {
     build_id: ?[]const u8 = null,
     /// Automation recording armed (null = unknown host).
     auto_record: ?bool = null,
+    /// Live's punch switches.
+    punch_in: bool = false,
+    punch_out: bool = false,
     /// D75: per-track session state (tracks that play or queue something, or follow the session).
     session: []const SessionTrack = &.{},
     /// Some track follows the session: "back to arrangement" would change something.
@@ -140,6 +146,47 @@ pub const Status = struct {
     /// Session → arrangement capture is on; a slot is recording.
     session_capture: bool = false,
     slot_recording: ?struct { track: core.Id, scene: core.Id } = null,
+    /// Settings ▸ Audio: what is open and whether input arrives (null = host without devices).
+    audio: ?AudioStatus = null,
+    /// D112: version, bundle, update state, microphone attribution (null = host without it).
+    app: ?AppStatus = null,
+};
+
+pub const AppStatus = struct {
+    version: []const u8 = "",
+    build: u32 = 0,
+    /// The running .app (null = a dev build from zig-out/bin).
+    bundle: ?[]const u8 = null,
+    /// off | idle | checking | up_to_date | available | too_new_macos | installing | ready | failed
+    update: []const u8 = "off",
+    update_found: []const u8 = "",
+    update_note: []const u8 = "",
+    update_auto: bool = false,
+    update_url: []const u8 = "",
+    /// Microphone permission as macOS reports it for this process (never asks).
+    microphone: []const u8 = "unknown",
+    /// The executable macOS holds responsible for this process's privacy prompts.
+    responsible: []const u8 = "",
+};
+
+pub const AudioStatus = struct {
+    output: []const u8 = "",
+    input: []const u8 = "",
+    sample_rate: f64 = 0,
+    buffer: u32 = 0,
+    in_latency_ms: f32 = 0,
+    out_latency_ms: f32 = 0,
+    /// Shift applied to recorded takes (round trip + driver error compensation).
+    overall_ms: f32 = 0,
+    /// Peak per input channel (dBFS) over the last ~100 ms.
+    input_peak_db: []const f32 = &.{},
+    /// "granted", "denied", "not_asked", "unknown".
+    microphone: []const u8 = "unknown",
+    /// What is wrong with input and how to fix it ("" = fine).
+    problem: []const u8 = "",
+    /// Device overloads + discontinuities since start; recorded frames lost to a full ring.
+    xruns: u64 = 0,
+    rec_dropped_frames: u64 = 0,
 };
 
 pub const JobStatus = struct {
@@ -172,7 +219,16 @@ pub const PanelScope = enum { user, project };
 
 /// Native instruments (docs/instruments.md): samples, presets, live readouts.
 pub const InstRequest = struct {
-    op: enum { sample_add, preset_list, preset_load, preset_save, readout, advance },
+    op: enum { sample_add, preset_list, preset_load, preset_save, readout, advance, rack_load, rack_swap, rack_pad_set, rack_state },
+    /// Sampler Rack (docs/sampler-rack.md): files / folders to load, the track for a new rack.
+    paths: []const []const u8 = &.{},
+    track: core.Id = 0,
+    /// Sampler Rack: pad addressed by its note (36 = C1); `b` the second pad of a swap.
+    note: ?u8 = null,
+    b: u8 = 0,
+    copy: bool = false,
+    replace: bool = false,
+    pad_set: RackPadSet = .{},
     /// advance: engine samples to run (headless only).
     samples: u32 = 0,
     device: core.Id = 0,
@@ -190,6 +246,25 @@ pub const InstRequest = struct {
     xfade_ms: f32 = 0,
 };
 
+/// Sampler Rack: the simple per-pad controls `rack_pad_set` changes (null = unchanged).
+pub const RackPadSet = struct {
+    name: ?[]const u8 = null,
+    clear: bool = false,
+    choke: ?u8 = null,
+    gain_db: ?f32 = null,
+    pan: ?f32 = null,
+    transpose: ?f32 = null,
+    fine: ?f32 = null,
+    start: ?f32 = null,
+    end: ?f32 = null,
+    attack_ms: ?f32 = null,
+    decay_ms: ?f32 = null,
+    release_ms: ?f32 = null,
+    /// "one_shot" or "gate".
+    mode: ?[]const u8 = null,
+    reverse: ?bool = null,
+};
+
 pub const PanelRequest = struct {
     op: enum { get, set, suggest },
     uid: []const u8,
@@ -201,6 +276,19 @@ pub const RecordMode = enum { touch, latch };
 
 /// D59 themes over MCP: list the theme folder, read the current theme, switch, or lay a live
 /// JSON patch (same keys as a theme file) over the current theme.
+/// Live workflow gaps (docs/live-gaps.md): punch switches, tap tempo, Capture MIDI and live
+/// MIDI input for tests.
+pub const MidiEvent = struct { at_ms: f64 = 0, status: u8, data1: u8 = 0, data2: u8 = 0 };
+pub const LiveRequest = union(enum) {
+    punch: struct { in: ?bool = null, out: ?bool = null },
+    /// `at_ms`: the tap's time (monotonic ms) for scripted taps; null = now.
+    tap_tempo: ?f64,
+    capture_midi: ?core.Id,
+    /// Send messages to the live MIDI input as if played. Headless (--no-audio): the engine is
+    /// run between them so each plays at its `at_ms` (from the first), then `tail_ms` more.
+    midi_input: struct { events: []const MidiEvent, tail_ms: f64 = 0 },
+};
+
 pub const ThemeRequest = union(enum) {
     list,
     get,
@@ -262,7 +350,9 @@ pub const TuneRequest = union(enum) {
     preset: struct { device: core.Id, name: []const u8 },
 };
 
-pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8 };
+pub const max_drag_via = 8;
+/// `via`: points the pointer passes through between `from` and `to` (one bent stroke).
+pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8, hold: bool = false, via: [max_drag_via][2]f32 = undefined, n_via: u8 = 0 };
 
 pub const DragResult = struct { from: ClickResult, to: ClickResult };
 
@@ -323,6 +413,7 @@ pub const Host = struct {
         doubleClick: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
         /// D81: a right-button press + release (panel context menus).
         rightClick: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
+        hover: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
         /// D53 panels: get / set (validated) / suggest; writes one JSON value.
         panel: *const fn (*anyopaque, PanelRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Native instruments: sample add, presets, readouts; writes one JSON value.
@@ -335,6 +426,13 @@ pub const Host = struct {
         tune: *const fn (*anyopaque, TuneRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Arm/disarm automation recording (touch or latch).
         autoRecord: *const fn (*anyopaque, on: bool, mode: RecordMode) anyerror!void,
+        /// R: reverse audio clips (render the reversed sample, swap it in); `wait` blocks.
+        reverse: *const fn (*anyopaque, clips: []const core.Id, wait: bool) anyerror!usize,
+        /// File dialogs (platform.file_dialog): queue an answer (`paths` empty = cancel) for the
+        /// next stub dialog (MCP work always uses the stub); writes {queued, last}.
+        dialogAnswer: *const fn (*anyopaque, paths: []const []const u8, *Stringify) anyerror!void,
+        /// Live-style arrangement edit (core.arrange): one undo step.
+        arrange: *const fn (*anyopaque, core.arrange.Request) anyerror!core.arrange.Outcome,
         /// Co-editing (D14/D15): start sharing and return the ticket (allocated in `arena`).
         sessionShare: *const fn (*anyopaque, arena: std.mem.Allocator) anyerror![]const u8,
         /// Leave the shared session; the current project continues locally.
@@ -353,6 +451,7 @@ pub const Host = struct {
         screenshot: *const fn (*anyopaque, arena: std.mem.Allocator, node: ?[]const u8) anyerror![]u8,
         /// D59 themes: list / get / set / patch; writes one JSON value.
         theme: *const fn (*anyopaque, ThemeRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        live: *const fn (*anyopaque, LiveRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
     };
 
     /// Builds a Host from any type with methods of the same names (first parameter `*T`).
@@ -460,6 +559,18 @@ pub const Host = struct {
                 if (!@hasDecl(T, "autoRecord")) return error.Unsupported;
                 return self(p).autoRecord(on, m);
             }
+            fn dialogAnswer(p: *anyopaque, paths: []const []const u8, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "dialogAnswer")) return error.Unsupported;
+                return self(p).dialogAnswer(paths, s);
+            }
+            fn reverse(p: *anyopaque, clips: []const core.Id, wait: bool) anyerror!usize {
+                if (!@hasDecl(T, "reverseClips")) return error.Unsupported;
+                return self(p).reverseClips(clips, wait);
+            }
+            fn arrange(p: *anyopaque, r: core.arrange.Request) anyerror!core.arrange.Outcome {
+                if (!@hasDecl(T, "arrange")) return error.Unsupported;
+                return self(p).arrange(r);
+            }
             fn sessionShare(p: *anyopaque, a: std.mem.Allocator) anyerror![]const u8 {
                 if (!@hasDecl(T, "sessionShare")) return error.Unsupported;
                 return self(p).sessionShare(a);
@@ -496,6 +607,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "rightClick")) return error.Unsupported;
                 return self(p).rightClick(t);
             }
+            fn hover(p: *anyopaque, t: ClickTarget) anyerror!ClickResult {
+                if (!@hasDecl(T, "hover")) return error.Unsupported;
+                return self(p).hover(t);
+            }
             fn typeText(p: *anyopaque, t: []const u8) anyerror!void {
                 if (!@hasDecl(T, "typeText")) return error.Unsupported;
                 return self(p).typeText(t);
@@ -511,6 +626,10 @@ pub const Host = struct {
             fn theme(p: *anyopaque, r: ThemeRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
                 if (!@hasDecl(T, "theme")) return error.Unsupported;
                 return self(p).theme(r, a, s);
+            }
+            fn live(p: *anyopaque, r: LiveRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "liveTools")) return error.Unsupported;
+                return self(p).liveTools(r, a, s);
             }
             const vt: VTable = .{
                 .applyCommand = applyCommand,
@@ -538,6 +657,9 @@ pub const Host = struct {
                 .eq = eq,
                 .tune = tune,
                 .autoRecord = autoRecord,
+                .arrange = arrange,
+                .reverse = reverse,
+                .dialogAnswer = dialogAnswer,
                 .sessionShare = sessionShare,
                 .sessionLeave = sessionLeave,
                 .sessionStatus = sessionStatus,
@@ -546,10 +668,12 @@ pub const Host = struct {
                 .click = click,
                 .doubleClick = doubleClick,
                 .rightClick = rightClick,
+                .hover = hover,
                 .key = key,
                 .typeText = typeText,
                 .screenshot = screenshot,
                 .theme = theme,
+                .live = live,
             };
         };
         return .{ .ptr = impl, .vtable = &S.vt };
@@ -579,6 +703,10 @@ pub const Request = union(enum) {
     export_mixdown: struct { range: Range, path: []const u8, opts: ExportOpts = .{} },
     export_stems: struct { range: Range, dir: []const u8, tracks: []const core.Id = &.{}, fx: bool = true, post_fader: bool = true, include_mix: bool = false, opts: ExportOpts = .{} },
     render_track: TrackRender,
+    /// D111 render dialog: Live's Export Audio options (core.render_opts). `path` = the file
+    /// (Main) or the name individual files are named after (`<name> <Track>.<ext>` beside it);
+    /// empty = ask with the save window (the stub under MCP: answer it with dialog_answer).
+    render_export: core.render_opts.Request,
     /// Cancel the running long job (render / export / freeze / bounce). Not a long job itself.
     job_cancel,
     save: []const u8,
@@ -596,6 +724,9 @@ pub const Request = union(enum) {
     eq: EqRequest,
     tune: TuneRequest,
     auto_record: struct { on: bool, mode: RecordMode = .touch },
+    arrange: core.arrange.Request,
+    clip_reverse: struct { clips: []const core.Id, wait: bool = true },
+    dialog_answer: struct { paths: []const []const u8 = &.{} },
     session_share,
     /// Join a shared project into a new folder (`folder` null = next to the current project). Long job.
     session_join: struct { ticket: []const u8, folder: ?[]const u8 = null },
@@ -606,11 +737,13 @@ pub const Request = union(enum) {
     click: ClickTarget,
     double_click: ClickTarget,
     right_click: ClickTarget,
+    hover: ClickTarget,
     drag: DragRequest,
     key: KeyEvent,
     type_text: []const u8,
     screenshot: ?[]const u8,
     theme: ThemeRequest,
+    live: LiveRequest,
 };
 
 pub const Result = union(enum) { pending, json: []u8, png: []u8, err: []const u8 };
@@ -628,7 +761,7 @@ pub const Job = struct {
 
     pub fn isLong(j: *const Job) bool {
         return switch (j.req) {
-            .render_offline, .export_mixdown, .export_stems, .render_track, .save, .open, .open_als, .open_aaf, .session_join => true,
+            .render_offline, .export_mixdown, .export_stems, .render_track, .render_export, .save, .open, .open_als, .open_aaf, .session_join => true,
             else => false,
         };
     }
@@ -639,6 +772,7 @@ pub const Job = struct {
             .render_offline => "render_offline",
             .export_mixdown => "export_mixdown",
             .export_stems => "export_stems",
+            .render_export => "render_export",
             .render_track => |r| if (r.op == .freeze) "track_freeze" else "bounce_in_place",
             .save => "project_save",
             .open => "project_open",
@@ -682,6 +816,7 @@ fn writeLongOk(job: *const Job, s: *Stringify) !void {
         .session_join => try s.write(.{ .ok = true }),
         .export_mixdown => |a| try s.write(.{ .ok = true, .path = a.path }),
         .export_stems => |a| try s.write(.{ .ok = true, .dir = a.dir }),
+        .render_export => |a| try s.write(.{ .ok = true, .path = a.path }),
         .render_track => |a| try s.write(.{ .ok = true, .track = a.track }),
         else => unreachable,
     }
@@ -813,6 +948,8 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .playing = st.playing,
                 .recording = st.recording,
                 .loop = .{ .on = st.loop_on, .start = st.loop_start, .end = st.loop_end },
+                .punch = .{ .in = st.punch_in, .out = st.punch_out },
+                .metronome = st.metronome,
                 .meters = st.meters,
                 .job = st.job,
                 .message = st.message,
@@ -822,6 +959,8 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .back_to_arrangement = st.back_to_arrangement,
                 .session_capture = st.session_capture,
                 .slot_recording = st.slot_recording,
+                .audio = st.audio,
+                .app = st.app,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),
@@ -850,13 +989,19 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try h.openProject(p, path);
             try s.write(.{ .ok = true, .path = path });
         },
-        .open_als, .open_aaf, .session_join, .export_mixdown, .export_stems, .render_track => return error.Unsupported, // needs a host with beginLong
+        .open_als, .open_aaf, .session_join, .export_mixdown, .export_stems, .render_track, .render_export => return error.Unsupported, // needs a host with beginLong
         .job_cancel => try s.write(.{ .ok = true, .canceled = try h.cancelLong(p) }),
         .panel => |r| try h.panel(p, r, job.arena, s),
         .instrument => |r| try h.instrument(p, r, job.arena, s),
         .area => |r| try h.area(p, r, job.arena, s),
         .eq => |r| try h.eq(p, r, job.arena, s),
         .tune => |r| try h.tune(p, r, job.arena, s),
+        .clip_reverse => |r| try s.write(.{ .ok = true, .clips = try h.reverse(p, r.clips, r.wait) }),
+        .dialog_answer => |r| try h.dialogAnswer(p, r.paths, s),
+        .arrange => |r| {
+            const o = try h.arrange(p, r);
+            if (o.range) |rg| try s.write(.{ .ok = true, .op = @tagName(r.op), .count = o.count, .start = rg.start, .end = rg.end }) else try s.write(.{ .ok = true, .op = @tagName(r.op), .count = o.count });
+        },
         .auto_record => |r| {
             try h.autoRecord(p, r.on, r.mode);
             try s.write(.{ .ok = true, .recording_automation = r.on, .mode = @tagName(r.mode) });
@@ -873,6 +1018,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .click => |t| try s.write(try h.click(p, t)),
         .double_click => |t| try s.write(try h.doubleClick(p, t)),
         .right_click => |t| try s.write(try h.rightClick(p, t)),
+        .hover => |t| try s.write(try h.hover(p, t)),
         .drag => |d| try s.write(try h.drag(p, d)),
         .key => |k| {
             try h.key(p, k);
@@ -883,6 +1029,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try s.write(.{ .ok = true, .typed = t.len });
         },
         .theme => |r| try h.theme(p, r, job.arena, s),
+        .live => |r| try h.live(p, r, job.arena, s),
         .screenshot => unreachable,
     }
 }

@@ -160,6 +160,57 @@ Flatten, +, ×) and the automation lane in every look, the orb launcher (it show
 beside the palette and hides at 1024 pt, as designed), theme guard warnings (none left for text or
 tools in any look).
 
+## 4d. Polish-3 (branch `claude/polish-3` from 0c9c1c7, the instruments merge)
+
+**Scope:** everything new since polish-2, checked in every look, the six 3die variants included:
+- Tune: modes, the graph editor, and Tune inside the Alien Studio skin;
+- Sampler, Drum Rack, and the Specimen synth with its orbs;
+- bounce / freeze / stems: these are ⌘K actions with typed arguments, not dialogs;
+- the Session view;
+- MIDI depth: the piano roll with per-note bend, pressure and timbre;
+- collab presence and chat;
+- radial menus, now the default (D89).
+
+`looks_pass.py` now builds a demo with:
+- Sampler, Drum Rack and Specimen tracks with notes and per-note expression;
+- a Tune analysis on the Vox clip;
+- two Session scenes.
+
+Its new scenes are `tune`, `sampler`, `drumrack`, `specimen`, `session` and `chat`. `--shot-looks` limits screenshots to some looks, to save disk. The matrix ran 5 layouts × 16 looks × 10 states (base, ⌘K, radial menu, analysis, the six scenes above) at 1024 / 1440 / 1800 pt: 800 states per size. `ux_pass.py` poked every interactive node pattern with the Drum Rack, Sampler, Specimen and Tune (Vox) tracks selected.
+
+Found and fixed, by impact:
+
+| # | impact | finding | fix |
+|---|---|---|---|
+| R1 | **High** | **Alien Studio at 1024 pt: the EQ display ran 125 pt past its area** into the Tool editor; the EQ painter clipped to its own graph rect only | `draw.Emitter.bound`: an outer clip every primitive is cut to; the EQ display sets it to its area's clip (unit test) |
+| R2 | **High** | **Alien Studio at 1024 pt: the Organism action row overflowed**: "Motion on" covered Replant and the Morph slider | the row is responsive: the chip compacts, then the buttons shrink to 75 %, then the chip gives way (motion still follows the look); the Morph label ellipsizes |
+| R3 | **High** | **⌘K "Export stems" / "Export mixdown" (and every path action) closed silently** when run without a path; the error was logged at debug level only | the status line says "Export stems needs a path: type it after the name (…)"; app test |
+| R4 | Medium | Tune graph: notes and their edge handles were 6–16 × 9 pt targets | at least 12 pt hit boxes, the blob drawn at its real size inside |
+| R5 | Medium | Tune above its graph, in a narrow tool area: three squeezed columns ran values into the next names ("ChromFormant", "Retune speec") | enough rows that every column keeps its 160 pt; columns clip |
+| R6 | Medium | Drum Rack: pads ignored the look's chip shape (square, unframed in Console / 3die); pad parameter bars were 9 pt, and 2 pt wide in a narrow panel | pads wear `shapeOf(.chip)` with a neon frame in framed looks; bars 12 pt tall, at least 36 pt wide (the column clips) |
+| R7 | Medium | A device grid in a tool area (D67) lost its last row to a 10 pt sliver; Reverb's Hold / Mid Q / Out bars were 10 pt | the tool area's 12 pt inset is counted; Reverb bars 12 pt |
+| R8 | Medium | Specimen at 1024 pt: A, B and the live orb piled up in the ~80 pt display the columns leave; the readout was cut mid-word | orb radii follow the width too; the readout ellipsizes |
+| R9 | Low | Sampler: "Drop audio here: each file becomes a zone" cut to "Drop audio he" in a narrow zone map | short form "Drop audio" when narrow, ellipsis below that |
+| R10 | Low (MCP) | `ui_click` on a track row cut by the arrangement's bottom edge clicked the device panel below it (the row was "visible") | the row scrolls in first; windowed test (`test-app-ui`) |
+| R11 | Low (MCP) | Nodes with no area (`transport.status` when empty; ruler / divider in the Session view) were listed visible | a node of size 0 is listed invisible |
+
+**Checked and fine:**
+- The Session view in every look: clip slots, scenes, Stop All, Capture.
+- The chat panel and the Sharing chip: legible in every look, the 3die variants and Terminal included.
+- The piano roll with per-note expression in Classic, 3die Paper and Alien Studio: notes, velocity lane, toolbar wrap.
+- ⌘K freeze / bounce: they say "Select a track first" without a selection.
+- Radial menus, which open inside the window at every size.
+- The Tune graph in the Alien Studio tool editor.
+- The Specimen orbs and the Sampler zone map at 1440 / 1800.
+
+`ux_pass` found no dead control, undo failure, wrong cursor or error in the Drum Rack pads and pad parameters, the Sampler zones, the Specimen orb, or the Tune / Reverb bars. It only flags the rack's 12 pt bars as under 16 pt, as everywhere in the rack.
+
+**Matrix result after the fixes:** at 1024 pt (the final run): 800 states, no node outside the window, none under 12 pt, none of size 0, no theme guard warning. The only MCP errors were Alien Studio's `tune` scene: its arrangement strip is 37 pt tall at 1024, smaller than one track row; R10 now scrolls the row in. At 1440 / 1800 pt (the run before R1, R2, R7 and R8): no MCP error, no theme warning, and nothing under 12 pt except the Reverb bars (R7). The stale entries after switching back are the device tab the `tune` scene leaves selected, which is expected. The 1440 / 1800 rerun after the last fixes was stopped for the usage budget.
+
+Before / after (`docs/ux/shots/polish-3/`): Alien Studio at 1024 pt,
+[before](shots/polish-3/alien-studio-1024-before.jpg) / [after](shots/polish-3/alien-studio-1024-after.jpg),
+and [after in 3die](shots/polish-3/alien-studio-3die-1024-after.jpg); the Drum Rack in [Console](shots/polish-3/console-drumrack-1024.jpg), chat in [Field](shots/polish-3/field-chat-1024.jpg) and the Session view in [3die Paper](shots/polish-3/3die-paper-session-1024.jpg), all at 1024 pt.
+
 ## 5. Rerun
 
 ```bash
@@ -187,3 +238,5 @@ zig build web && python3 scripts/web-serve.py 8093
   and MCP, which D77 also names as ways to switch.
 - `zig build test`: 454 passed, 11 skipped before the merge; 491 passed, 11 skipped after it (green), run with `perl -e 'alarm 1500; exec @ARGV'`.
 - Polish-2: `zig build test` 512 passed, 12 skipped, web smoke included (green).
+- Polish-3: `zig build test` 615 passed, 15 skipped, 87/87 steps (green), capped with `alarm 2700`.
+- Polish-3 assumption: in a very narrow Organism area the motion chip gives way, not the Morph slider. Motion is a look preference that also follows reduce-motion, while Morph is a performance control.

@@ -55,6 +55,7 @@ test {
     _ = smooth;
     _ = fft;
     _ = stretch;
+    _ = @import("stretch_r26.zig"); // R26 A/B (opt-in)
     _ = pyin;
     _ = tune;
     _ = swiftf0;

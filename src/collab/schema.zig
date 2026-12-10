@@ -1213,6 +1213,7 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "project", "tempo_bpm", Limit{ .float = .{ 20, 999, 0 } } },
         .{ "project", "sample_rate", Limit{ .float = .{ 0, 1e6, 1 } } },
         .{ "project", "beats_per_bar", Limit{ .int = .{ 1, 255 } } },
+        .{ "project", "crossfader", Limit{ .float = .{ -1, 1, 0 } } }, // Live's crossfader (docs/live-gaps.md)
         .{ "track", "gain_db", Limit{ .float = .{ -150, 24, 0 } } },
         .{ "track", "pan", Limit{ .float = .{ -1, 1, 0 } } },
         .{ "track", "midi_in_channel", Limit{ .int = .{ 0, 16 } } }, // M5 MIDI

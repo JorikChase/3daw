@@ -1,0 +1,226 @@
+{
+ "part": "radial",
+ "date": "2026-12-10",
+ "passed": 14,
+ "total": 14,
+ "checks": [
+  {
+   "step": "stroke",
+   "id": "plan.clip_colour_mint",
+   "pass": true,
+   "detail": "anchors [(284, 139), (412, 139), (574, 134)]; ids ['ctx_menu.item.2', 'ctx_menu.item.2.8']"
+  },
+  {
+   "step": "stroke",
+   "id": "stroke.clip_colour_mint",
+   "pass": true,
+   "detail": "clip colour 5020671 -> 4053413; menu closed True"
+  },
+  {
+   "step": "A/B",
+   "id": "ab.clip_mint_all_paths_agree",
+   "pass": true,
+   "detail": "list True, radial clicks True, stroke True"
+  },
+  {
+   "step": "shape",
+   "id": "shape.stable_across_opens",
+   "pass": true,
+   "detail": "first [(284, 139), (412, 139), (574, 134)] again [(284, 139), (412, 139), (574, 134)]"
+  },
+  {
+   "step": "shape",
+   "id": "shape.outward",
+   "pass": true,
+   "detail": "every leg ends further out; turns [2]°"
+  },
+  {
+   "step": "edges",
+   "id": "edge.header_direct_stroke",
+   "pass": true,
+   "detail": "press at the header (110, 86), hub at (186, 122): colour 16734799 -> 13230693; menu left open None"
+  },
+  {
+   "step": "stroke",
+   "id": "stroke.header_track_colour_green_via_hub",
+   "pass": true,
+   "detail": "track colour 16734799 -> 13230693; path ['ctx_menu.item.3', 'ctx_menu.item.3.8'] anchors [(186, 122), (100, 196), (296, 344)]"
+  },
+  {
+   "step": "stroke",
+   "id": "stroke.two_levels_customize_look_console",
+   "pass": true,
+   "detail": "look classic -> console; ids ['ctx_menu.item.3', 'ctx_menu.item.3.4', 'ctx_menu.item.3.4.6']"
+  },
+  {
+   "step": "stroke",
+   "id": "flick.one_move_per_leg",
+   "pass": true,
+   "detail": "clip colour 10189823 -> 4053413"
+  },
+  {
+   "step": "stroke",
+   "id": "release_on_sublevel.no_action",
+   "pass": true,
+   "detail": "menu {'style': 'radial', 'panel': 'clip', 'depth': 1, 'rings': 2, 'x': 284, 'y': 139, 'cx': 284, 'cy': 139}; colour unchanged True"
+  },
+  {
+   "step": "stroke",
+   "id": "back_step.to_top_level",
+   "pass": true,
+   "detail": "depth after coming back 0"
+  },
+  {
+   "step": "edges",
+   "id": "edge.bottom-right.inside_window",
+   "pass": true,
+   "detail": "14 items, all inside True"
+  },
+  {
+   "step": "edges",
+   "id": "edge.top-left.inside_window",
+   "pass": true,
+   "detail": "14 items, all inside True"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Clip ▸ Colour ▸ Mint",
+   "A": {
+    "label": "A1: list menu, clicks",
+    "steps": [
+     "right-click",
+     "click Colour",
+     "click Mint"
+    ],
+    "seconds": 0.107,
+    "correct": true
+   },
+   "B": {
+    "label": "B: one right-button stroke",
+    "steps": [
+     "press–drag–release"
+    ],
+    "seconds": 0.233,
+    "correct": true
+   },
+   "verdict": "B. One gesture instead of three, and the hand never stops: the leaf is a fixed direction from the press, so it can be learnt as a shape (the list's position depends on where the click lands near an edge).",
+   "metrics": {
+    "A1 list: events / travel": "3 / 315 pt / 0.11 s",
+    "A2 radial clicks: events / travel": "3 / 290 pt / 0.12 s",
+    "B stroke: events / travel": "1 / 290 pt / 0.23 s"
+   }
+  },
+  {
+   "name": "Customize ▸ Look ▸ Console (two levels)",
+   "A": {
+    "label": "A1: list menu, clicks",
+    "steps": [
+     "right-click",
+     "click Customize",
+     "click Look",
+     "click Console"
+    ],
+    "seconds": 0.15,
+    "correct": true
+   },
+   "B": {
+    "label": "B: one stroke, two levels",
+    "steps": [
+     "press–drag–release"
+    ],
+    "seconds": 0.3,
+    "correct": true
+   },
+   "verdict": "B. Two levels deep is still one gesture; with clicks it is four. Travel is about the same, but the stroke needs no stop to aim at each level.",
+   "metrics": {
+    "A1 list: events / travel": "4 / 483 pt / 0.15 s",
+    "A2 radial clicks: events / travel": "4 / 285 pt / 0.15 s",
+    "B stroke: events / travel": "1 / 285 pt / 0.30 s"
+   }
+  }
+ ],
+ "findings": [
+  "Added for this test (small): `ui_drag` takes `via` waypoints, so one MCP call is one bent held stroke (Control held = the right button); the `ctx_menu` tree value gains `cx`, `cy` (the hub, which near an edge differs from the press point `x`, `y`)."
+ ],
+ "shots": [
+  "01-stroke-held-at-colour.png",
+  "02-stroke-clip-mint-done.png",
+  "03-list-clip-colour.png",
+  "04-stroke-header-green.png",
+  "05-stroke-two-levels-console.png",
+  "06-list-customize-look.png",
+  "07-released-on-colour.png",
+  "08-edge-bottom-right.png",
+  "09-edge-top-left.png"
+ ],
+ "data": {
+  "clip_mint_ids": [
+   "ctx_menu.item.2",
+   "ctx_menu.item.2.8"
+  ],
+  "ab_clip_mint": {
+   "A1": {
+    "label": "A1: list menu, clicks",
+    "steps": [
+     "right-click",
+     "click Colour",
+     "click Mint"
+    ],
+    "seconds": 0.107,
+    "correct": true
+   },
+   "A2": {
+    "label": "A2: radial, clicks",
+    "steps": [
+     "right-click",
+     "click Colour",
+     "click Mint"
+    ],
+    "seconds": 0.117,
+    "correct": true
+   },
+   "B": {
+    "label": "B: one right-button stroke",
+    "steps": [
+     "press–drag–release"
+    ],
+    "seconds": 0.233,
+    "correct": true
+   },
+   "travel": [
+    314.54330860234415,
+    290.3715891515517,
+    290.3709641530775
+   ]
+  },
+  "edge_bottom-right": {
+   "press": [
+    1428,
+    860
+   ],
+   "hub": [
+    1263,
+    778
+   ]
+  },
+  "edge_top-left": {
+   "press": [
+    14,
+    120
+   ],
+   "hub": [
+    186,
+    122
+   ]
+  },
+  "wall_seconds": 12.1,
+  "app_log_tail": "info: 3DAW 59be864-20261210 starting; macOS 26.6.2; pid 19591\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.471 (build 471); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-19591/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61698/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

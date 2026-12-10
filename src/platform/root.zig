@@ -7,7 +7,8 @@
 //!   * `alsa`   — also the sequencer API for MIDI input (src/engine/midi_in.zig)
 //!   * `window` — app window + events + native handles for a GPU surface: Wayland, X11; Win32 (stub)
 //!   * `x11`    — also plugin editor windows (CLAP / VST3 X11 embedding)
-//!   * `files`  — file dialogs (zenity / kdialog) and reveal-in-file-manager
+//!   * `files`  — zenity / kdialog dialogs and reveal-in-file-manager
+//!   * `file_dialog` — the app's file dialog API (open / save; native or a test stub)
 //!   * `dl`     — dlopen tables: nothing here needs an SDK or headers to build
 pub const dl = @import("dl.zig");
 pub const audio = @import("audio.zig");
@@ -19,12 +20,15 @@ pub const x11 = @import("x11.zig");
 pub const wayland = @import("wayland.zig");
 pub const win32 = @import("win32.zig");
 pub const files = @import("files.zig");
+/// File dialogs every "choose a file" place uses (save as, open, export, import, pick files).
+pub const file_dialog = @import("file_dialog.zig");
 
 test {
     _ = dl;
     _ = audio;
     _ = window;
     _ = files;
+    _ = file_dialog;
     _ = pipewire;
     _ = alsa;
     _ = x11;

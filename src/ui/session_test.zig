@@ -221,3 +221,18 @@ test "session view: engine state shows (playing, queued, on session); scroll; MC
     try f.frame();
     try testing.expect(f.v.sess.first_row > r0);
 }
+
+test "session view: right-click a slot with a clip opens that clip's menu (Live), Loop included" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    const c = try f.center(.{ .sess_slot = slot(1, 1) });
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1], .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+    try f.frame();
+    try testing.expect(f.v.ctx.open);
+    try testing.expectEqual(@import("ctx_menu.zig").Panel.clip, f.v.ctx.panel);
+    try testing.expectEqual(f.clip_v, f.v.ctx.clip);
+    var loop = false;
+    for (f.v.ctx.items[0..f.v.ctx.n]) |*it| loop = loop or std.mem.eql(u8, it.text(), "Loop");
+    try testing.expect(loop);
+}

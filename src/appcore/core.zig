@@ -27,6 +27,7 @@ pub const autorec = @import("autorec.zig");
 pub const eq_ctl = @import("eq_ctl.zig");
 pub const tune_ctl = @import("tune_ctl.zig");
 pub const session = @import("session.zig");
+pub const capture = @import("capture.zig");
 
 const T = ui.types;
 const P = core.project;
@@ -35,7 +36,62 @@ const Io = std.Io;
 test {
     _ = autorec;
     _ = session;
+    _ = capture;
 }
+
+const LiveTake = struct {
+    track: core.Id,
+    take: u32,
+    /// Timeline sample of peak[0].
+    start: i64,
+    peak: std.ArrayList(f32) = .empty,
+    rms: std.ArrayList(f32) = .empty,
+    acc_n: u32 = 0,
+    acc_peak: f32 = 0,
+    acc_sq: f32 = 0,
+
+    /// One engine block (any size: the device buffer, ≤ chunk_frames). The UI gets exactly one
+    /// value per `chunk_frames` input frames, so the live clip grows at the transport's rate
+    /// whatever the buffer (counting 128-frame blocks as 256 made it grow twice as fast).
+    fn add(l: *LiveTake, gpa: std.mem.Allocator, b: engine.LivePeak) !void {
+        if (b.pos < 0) { // compensation before the song start: those frames are dropped
+            l.start = b.pos + b.n;
+            return;
+        }
+        l.acc_n += b.n;
+        l.acc_peak = @max(l.acc_peak, b.peak);
+        l.acc_sq += b.sum_sq;
+        if (l.acc_n >= engine.record.chunk_frames) {
+            try l.peak.append(gpa, l.acc_peak);
+            try l.rms.append(gpa, @sqrt(l.acc_sq / @as(f32, @floatFromInt(l.acc_n))));
+            l.acc_n -= engine.record.chunk_frames;
+            l.acc_peak = 0;
+            l.acc_sq = 0;
+        }
+    }
+
+    /// `sr` is the ENGINE's rate (the positions are engine samples), not the project's.
+    fn view(l: *const LiveTake, bpm: f64, sr: f64) T.RecLive {
+        return .{
+            .track = l.track,
+            .start = core.time.sampleToTick(@floatFromInt(@max(l.start, 0)), bpm, sr),
+            .block_ticks = @as(f64, @floatFromInt(engine.record.chunk_frames)) / sr * bpm / 60.0 * @as(f64, @floatFromInt(core.time.ticks_per_quarter)),
+            .peak = l.peak.items,
+            .rms = l.rms.items,
+        };
+    }
+
+    /// Right edge of the live clip (what the UI draws).
+    fn end(l: *const LiveTake, bpm: f64, sr: f64) core.Tick {
+        const v = l.view(bpm, sr);
+        return v.start + @as(core.Tick, @intFromFloat(@as(f64, @floatFromInt(v.peak.len)) * v.block_ticks));
+    }
+
+    fn deinit(l: *LiveTake, gpa: std.mem.Allocator) void {
+        l.peak.deinit(gpa);
+        l.rms.deinit(gpa);
+    }
+};
 
 pub const Host = struct {
     ctx: *anyopaque,
@@ -66,10 +122,12 @@ pub const Host = struct {
         pluginText: *const fn (ctx: *anyopaque, device: core.Id, param: u32, value: f32, buf: []u8) ?[]const u8,
         pluginValue: *const fn (ctx: *anyopaque, device: core.Id, param: u32) ?f32,
         // ---- requests only the platform can answer
+        /// R: reverse audio clips (desktop: a background render, then `Core.reverseClip`).
+        reverse: *const fn (ctx: *anyopaque, clips: []const core.Id) anyerror!void,
         /// Files dropped / injected (`ui.Request.import`).
         import: *const fn (ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void,
         /// Native instruments: files dropped on a zone map / drum pad (`ui.Request.inst_sample`).
-        instSample: *const fn (ctx: *anyopaque, device: core.Id, pad: ?u8, paths: []const []const u8) anyerror!void,
+        instSample: *const fn (ctx: *anyopaque, device: core.Id, pad: ?u8, note: ?u8, start: ?u8, paths: []const []const u8) anyerror!void,
         /// ⌘K run (at = null) or drop onto the timeline.
         paletteRun: *const fn (ctx: *anyopaque, section: T.PaletteSection, key: u64, track: ?core.Id, at: ?core.Tick) anyerror!void,
         preview: *const fn (ctx: *anyopaque, key: ?u64) anyerror!void,
@@ -82,6 +140,8 @@ pub const Host = struct {
         look: *const fn (ctx: *anyopaque, id: ?[]const u8) anyerror!void,
         /// Transport Record: the desktop starts the device recording, the web connects the input.
         record: *const fn (ctx: *anyopaque) anyerror!void,
+        /// Developer panels (src/ui/devtools): dt_call, dt_theme, dt_share, dt_open_source.
+        devtools: *const fn (ctx: *anyopaque, req: T.Request) anyerror!void,
     };
 };
 
@@ -96,6 +156,14 @@ pub const Core = struct {
     host: Host,
 
     loop: engine.render.Loop = .{},
+    /// Live's Punch-In / Punch-Out switches (the loop brace is the punch range; the engine
+    /// applies them sample-accurately to every recording).
+    punch_in: bool = false,
+    punch_out: bool = false,
+    /// Live's Tap Tempo and Capture MIDI (capture.zig): the taps so far, the recent live input.
+    tapper: capture.Tapper = .{},
+    tap_group: u64 = 0,
+    cap: capture.Buffer = .{},
     /// M3 automation recording (touch/latch).
     rec: autorec.Recorder = .{},
     /// EQ v2: analyzer frames, curves, solo (the UI's `EqProvider`).
@@ -103,12 +171,23 @@ pub const Core = struct {
     /// Tune (D82/D87): clip analysis (graph notes, pitch curves) and voicing calibration.
     tunec: tune_ctl.TuneCtl,
     tune_ops: u32 = 0,
+    arrange_ops: u32 = 0,
+    /// Metronome (Live's O), view-independent app state.
+    /// Settings ▸ Record (R25): count-in, record quantisation, default warp mode, exclusive arm/solo.
+    rec_prefs: T.RecordPrefs = .{},
+    metro_on: bool = false,
+    metro_db: f32 = -6,
     /// D75 Session view: capture to the arrangement, recording into a slot.
     sess: session.State = .{},
     midi_takes: u32 = 0,
     // status buffers
     ui_meters: std.ArrayList(T.Meter) = .empty,
+    /// Takes being recorded: live peaks from the engine, until the finished take replaces them.
+    live: std.ArrayList(LiveTake) = .empty,
+    ui_live: std.ArrayList(T.RecLive) = .empty,
     live_params: std.ArrayList(T.ParamValue) = .empty,
+    /// D110: live note-ons drained from the engine this frame (`status().live_notes`).
+    live_notes: [64]T.LiveNote = undefined,
     live_mods: std.ArrayList(T.ModValue) = .empty,
     fx_gr: std.ArrayList(T.FxGr) = .empty,
     reverb_views: std.ArrayList(T.ReverbView) = .empty,
@@ -126,7 +205,11 @@ pub const Core = struct {
         c.eqc.deinit();
         c.tunec.deinit();
         c.sess.deinit(gpa);
+        c.cap.deinit(gpa);
         c.ui_meters.deinit(gpa);
+        for (c.live.items) |*l| l.deinit(gpa);
+        c.live.deinit(gpa);
+        c.ui_live.deinit(gpa);
         c.live_params.deinit(gpa);
         c.live_mods.deinit(gpa);
         c.fx_gr.deinit(gpa);
@@ -169,9 +252,12 @@ pub const Core = struct {
             .undo => _ = try h.vt.history(h.ctx, false),
             .redo => _ = try h.vt.history(h.ctx, true),
             .import => |i| try h.vt.import(h.ctx, i.paths, i.track, i.at),
-            .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.paths),
+            .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.note, i.start, i.paths),
             .session => |sr| try c.sessionRequest(sr),
+            .arrange => |a| _ = try c.arrange(a),
+            .reverse => |x| try h.vt.reverse(h.ctx, x.clips),
             .transport => |t| try c.transport(t),
+            .settings => |x| c.recordPref(x), // the desktop shell applies the Audio / MIDI ones first
             .palette_run => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, null),
             .palette_drop => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, x.at),
             .preview => |x| try h.vt.preview(h.ctx, x.key),
@@ -187,8 +273,9 @@ pub const Core = struct {
             .tune_learn => |x| _ = try c.tuneLearn(x.device),
             .tune_forget => |x| try c.tuneForget(x.device),
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
-            .save_panel, .dock_editor, .plugin_param, .open_plugin_editor => try h.vt.plugin(h.ctx, r),
+            .save_panel, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .inst_preset, .file_action, .render_dialog => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
+            .dt_call, .dt_theme, .dt_share, .dt_open_source => try h.vt.devtools(h.ctx, r),
         }
     }
 
@@ -228,6 +315,33 @@ pub const Core = struct {
         c.publish(true);
     }
 
+    /// Live-style arrangement edits (core.arrange): one grouped undo step (also in a shared
+    /// session), the model is read back between the commands.
+    const ArrangeApplier = struct {
+        c: *Core,
+        group: u64,
+        pub fn apply(s: @This(), cmd: core.Command) !P.Applied {
+            return s.c.applyGrouped(cmd, s.group, false);
+        }
+        pub fn project(s: @This()) *const core.Project {
+            return s.c.project;
+        }
+    };
+    /// R: swap clip `id` to `media` (its sample reversed, `frames` long); one undo step.
+    pub fn reverseClip(c: *Core, id: core.Id, media: core.MediaId, frames: u64) !core.Id {
+        c.arrange_ops += 1;
+        const a: ArrangeApplier = .{ .c = c, .group = 0x5245_5600_0000_0000 | @as(u64, c.arrange_ops) }; // "REV"
+        defer c.publish(true);
+        return core.arrange.reverseClip(a, c.gpa, id, media, frames);
+    }
+
+    pub fn arrange(c: *Core, r: core.arrange.Request) !core.arrange.Outcome {
+        c.arrange_ops += 1;
+        const a: ArrangeApplier = .{ .c = c, .group = 0x4152_5200_0000_0000 | @as(u64, c.arrange_ops) }; // "ARR" + counter
+        defer c.publish(true);
+        return core.arrange.run(a, c.gpa, r);
+    }
+
     /// A UI edit: automation-record it (touched params), then apply it.
     pub fn edit(c: *Core, cmd: core.Command, coalesce: u64) !P.Applied {
         if (c.rec.armed and coalesce != 0) c.recordEdit(cmd, coalesce);
@@ -251,7 +365,7 @@ pub const Core = struct {
         switch (t) {
             .play => try e.transport(.play),
             .stop => try e.transport(.stop),
-            .record => try c.host.vt.record(c.host.ctx),
+            .record => try c.record(),
             .locate => |tick| try e.transport(.{ .locate = tick }),
             .toggle_play => try e.transport(if (e.snapshot().playing) .stop else .play),
             .toggle_loop => {
@@ -262,7 +376,140 @@ pub const Core = struct {
                 try c.setLoop(!c.loop.on, null, null);
             },
             .set_loop => |l| try c.setLoop(c.loop.on, l.start, l.end),
+            .metronome => |on| c.setMetronome(on orelse !c.metro_on, null),
+            .metronome_level => |db| c.setMetronome(c.metro_on, db),
+            .punch_in => |on| try c.setPunch(on orelse !c.punch_in, c.punch_out),
+            .punch_out => |on| try c.setPunch(c.punch_in, on orelse !c.punch_out),
+            .tap_tempo => _ = try c.tapTempo(c.now()),
+            .capture_midi => |track| _ = c.captureMidi(track) catch |err| switch (err) {
+                error.NothingPlayed => c.say(.warn, "Capture MIDI: nothing played on the MIDI input yet", .{}),
+                error.NoMidiTrack => c.say(.warn, "Capture MIDI: add or arm a MIDI track first", .{}),
+                else => return err,
+            },
         }
+    }
+
+    /// Live's punch switches; the brace (`loop`) is the range. A switch turned on with no
+    /// brace gets the default 4-bar one, as the Loop switch does.
+    pub fn setPunch(c: *Core, in: bool, out: bool) !void {
+        if ((in or out) and c.loop.end <= c.loop.start) {
+            c.loop.start = 0;
+            c.loop.end = core.time.bars(4, c.project.beats_per_bar);
+            try c.eng.transport(.{ .set_loop = c.loop });
+        }
+        c.punch_in = in;
+        c.punch_out = out;
+        try c.eng.transport(.{ .set_punch = .{ .in = in, .out = out } });
+    }
+
+    /// A Tap Tempo tap at `now_ns` (monotonic): from the second tap the song tempo follows. Taps
+    /// in a row are one undo step. Returns the tempo set, if any.
+    pub fn tapTempo(c: *Core, now_ns: i96) !?f64 {
+        if (c.tapper.n == 0 or now_ns - c.tapper.times[c.tapper.n - 1] > capture.Tapper.reset_ns)
+            c.tap_group = 0x5441_5000_0000_0000 | (@as(u64, @truncate(@as(u96, @bitCast(now_ns)))) & 0xffff_ffff_ffff);
+        const bpm = c.tapper.tap(now_ns) orelse {
+            c.say(.info, "Tap Tempo: keep tapping", .{});
+            return null;
+        };
+        _ = try c.apply(.{ .set_tempo = .{ .bpm = bpm } }, c.tap_group);
+        c.say(.info, "Tap Tempo: {d:.2} BPM", .{bpm});
+        return bpm;
+    }
+
+    pub const Captured = struct { clip: core.Id, track: core.Id, notes: usize, tempo: ?f64, start: core.Tick, length: core.Tick };
+
+    /// Live's Capture MIDI: the phrase just played on the MIDI input becomes a looping MIDI
+    /// clip on `track` (else the first armed MIDI track, else the first MIDI track), one undo
+    /// step. Stopped transport: the tempo is guessed and set, the clip goes to the playhead's
+    /// bar. The captured input is used up.
+    pub fn captureMidi(c: *Core, track: ?core.Id) !Captured {
+        c.pollCapture();
+        const tid = track orelse blk: {
+            var first: ?core.Id = null;
+            for (c.project.tracks.items) |t| if (t.kind == .midi) {
+                if (t.arm) break :blk t.id;
+                if (first == null) first = t.id;
+            };
+            break :blk first orelse return error.NoMidiTrack;
+        };
+        const ti = c.project.trackIndex(tid) orelse return error.NotFound;
+        if (c.project.tracks.items[ti].kind != .midi) return error.NoMidiTrack;
+        const ns = try capture.notes(c.gpa, c.cap.msgs.items);
+        defer c.gpa.free(ns);
+        const ph = capture.lastPhrase(ns, c.sampleRate(), 8);
+        if (ph.len == 0) return error.NothingPlayed;
+        var clip = try capture.makeClip(c.gpa, ph, c.sampleRate(), c.project.tempo_bpm, c.project.beats_per_bar, c.eng.snapshot().playhead);
+        defer clip.deinit(c.gpa);
+        c.midi_takes +%= 1;
+        const group = 0x4341_5054_0000_0000 | @as(u64, c.midi_takes); // "CAPT" + counter
+        if (clip.tempo) |bpm| _ = try c.applyGrouped(.{ .set_tempo = .{ .bpm = bpm } }, group, false);
+        const id = (try c.applyGrouped(.{ .add_midi_clip = .{ .track = tid, .start = clip.start, .length = clip.length, .name = core.Name.from("Captured") } }, group, false)).created;
+        for (clip.notes) |n| _ = try c.applyGrouped(.{ .add_note = .{ .clip = id, .tick = n.tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group, false);
+        _ = try c.applyGrouped(.{ .set_clip_loop = .{ .clip = id, .on = true, .start = 0, .end = clip.length } }, group, false);
+        c.publish(false);
+        c.cap.clear();
+        if (clip.tempo) |bpm|
+            c.say(.info, "Captured {d} note(s) at {d:.2} BPM, {d} bar(s)", .{ clip.notes.len, bpm, @divExact(clip.length, core.time.bars(1, c.project.beats_per_bar)) })
+        else
+            c.say(.info, "Captured {d} note(s), {d} bar(s)", .{ clip.notes.len, @divExact(clip.length, core.time.bars(1, c.project.beats_per_bar)) });
+        return .{ .clip = id, .track = tid, .notes = clip.notes.len, .tempo = clip.tempo, .start = clip.start, .length = clip.length };
+    }
+
+    /// Capture MIDI: keep the live input the engine reported since the last frame.
+    fn pollCapture(c: *Core) void {
+        var buf: [256]engine.midi.CapMsg = undefined;
+        while (true) {
+            const n = c.eng.drainCapture(&buf);
+            c.cap.add(c.gpa, buf[0..n], c.sampleRate()) catch {};
+            if (n < buf.len) break;
+        }
+    }
+
+    /// Record from the playhead; with a count-in (Settings ▸ Record) play that many bars first
+    /// and start recording when the playhead gets back to where it was.
+    pub fn record(c: *Core) !void {
+        const e = c.eng;
+        const s = e.snapshot();
+        if (c.rec_prefs.count_in == 0 or s.playing or s.recording) return c.host.vt.record(c.host.ctx);
+        const at = s.playhead;
+        try e.transport(.{ .locate = at - core.time.bars(@floatFromInt(c.rec_prefs.count_in), c.project.beats_per_bar) });
+        try e.transport(.{ .record_at = at });
+        c.say(.info, "Count-in: {d} bar{s}", .{ c.rec_prefs.count_in, if (c.rec_prefs.count_in == 1) "" else "s" });
+    }
+
+    /// Settings ▸ Record prefs (the rest of `SettingsReq` is the shell's: devices, MIDI ports).
+    pub fn recordPref(c: *Core, x: T.SettingsReq) void {
+        const p = &c.rec_prefs;
+        switch (x) {
+            .count_in => |n| p.count_in = @min(n, 8),
+            .rec_quant => |q| p.rec_quant = @min(q, T.rec_quant_labels.len - 1),
+            .warp_mode => |m| p.warp_mode = m,
+            .exclusive_arm => |on| p.exclusive_arm = on,
+            .exclusive_solo => |on| p.exclusive_solo = on,
+            else => {},
+        }
+    }
+
+    /// The record-quantisation grid in ticks (0 = off).
+    pub fn recQuantTicks(q: u8) core.Tick {
+        const qt = core.time.ticks_per_quarter;
+        return switch (q) {
+            1 => qt,
+            2 => @divExact(qt, 2),
+            3 => @divExact(qt, 3),
+            4 => @divExact(qt, 4),
+            5 => @divExact(qt, 6),
+            6 => @divExact(qt, 8),
+            else => 0,
+        };
+    }
+
+    /// Metronome on/off and level (dB, −60…+6).
+    pub fn setMetronome(c: *Core, on: bool, level_db: ?f32) void {
+        c.metro_on = on;
+        if (level_db) |db| c.metro_db = std.math.clamp(db, -60, 6);
+        c.eng.setMetronome(on, @floatCast(std.math.pow(f64, 10, c.metro_db / 20)));
+        c.say(.info, "Metronome {s} ({d:.0} dB)", .{ if (on) "on" else "off", c.metro_db });
     }
 
     pub fn setLoop(c: *Core, on: bool, start: ?core.Tick, end: ?core.Tick) !void {
@@ -385,10 +632,57 @@ pub const Core = struct {
     /// Every frame: automation latch, finished audio/MIDI takes, session capture and slot
     /// recordings. (The shell drains its own recorder thread / ring first.)
     pub fn poll(c: *Core) void {
+        c.pollCapture();
+        c.pollLive();
         c.pollRecord();
         c.pollRecorded();
         c.pollMidiRecorded();
         session.poll(c);
+    }
+
+    /// Live waveform: append the engine's peak blocks to the take being recorded on each track.
+    fn pollLive(c: *Core) void {
+        var buf: [512]engine.LivePeak = undefined;
+        while (true) {
+            const n = c.eng.drainLivePeaks(&buf);
+            for (buf[0..n]) |b| c.addLivePeak(b) catch {};
+            if (n < buf.len) break;
+        }
+    }
+
+    fn addLivePeak(c: *Core, b: engine.LivePeak) !void {
+        const l = for (c.live.items) |*x| {
+            if (x.track == b.track and x.take == b.take) break x;
+        } else blk: {
+            // a new take on this track replaces what an older one left
+            var i: usize = 0;
+            while (i < c.live.items.len) {
+                if (c.live.items[i].track == b.track) {
+                    c.live.items[i].deinit(c.gpa);
+                    _ = c.live.swapRemove(i);
+                } else i += 1;
+            }
+            try c.live.append(c.gpa, .{ .track = b.track, .take = b.take, .start = b.pos });
+            break :blk &c.live.items[c.live.items.len - 1];
+        };
+        try l.add(c.gpa, b);
+    }
+
+    fn dropLive(c: *Core, track: core.Id) void {
+        var i: usize = 0;
+        while (i < c.live.items.len) {
+            if (c.live.items[i].track == track) {
+                c.live.items[i].deinit(c.gpa);
+                _ = c.live.swapRemove(i);
+            } else i += 1;
+        }
+    }
+
+    fn liveViews(c: *Core, sr: f64) []const T.RecLive {
+        c.ui_live.clearRetainingCapacity();
+        const bpm = c.project.tempo_bpm;
+        for (c.live.items) |*l| c.ui_live.append(c.gpa, l.view(bpm, sr)) catch break;
+        return c.ui_live.items;
     }
 
     /// Finished audio takes → media table + store → a clip (or a slot clip / loop takes).
@@ -396,6 +690,7 @@ pub const Core = struct {
         const takes = c.eng.drainRecorded(c.gpa) catch return;
         defer c.gpa.free(takes);
         for (takes) |*t| {
+            c.dropLive(t.track); // the real clip replaces the live one
             var cmd = t.commit(c.gpa, c.project, c.media.*) catch |e| {
                 std.log.err("recorded take for track {d} could not be registered: {t}", .{ t.track, e });
                 t.deinit(c.gpa);
@@ -446,10 +741,19 @@ pub const Core = struct {
                 std.log.err("recorded MIDI take not added: {t}", .{e});
                 continue;
             };
-            for (t.notes) |n| _ = c.applyGrouped(.{ .add_note = .{ .clip = r.created, .tick = n.tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group, false) catch {};
+            const grid = recQuantTicks(c.rec_prefs.rec_quant);
+            for (t.notes) |n| {
+                // Record quantisation: note starts snap to the grid (in song time), ends keep their length
+                const tick = if (grid > 0) @max(0, quantise(t.start + n.tick, grid) - t.start) else n.tick;
+                _ = c.applyGrouped(.{ .add_note = .{ .clip = r.created, .tick = tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group, false) catch {};
+            }
             c.publish(false);
             c.say(.info, "Recorded {d} note(s)", .{t.notes.len});
         }
+    }
+
+    fn quantise(t: core.Tick, grid: core.Tick) core.Tick {
+        return @divFloor(t + @divFloor(grid, 2), grid) * grid;
     }
 
     // ------------------------------------------------------------------ MIDI files (M5)
@@ -490,6 +794,17 @@ pub const Core = struct {
 
     // ------------------------------------------------------------------ UI status
 
+    /// The engine's half of Settings ▸ Audio (the shell adds devices, names and permission).
+    pub fn audioView(s: *const engine.Status) T.AudioView {
+        var a: T.AudioView = .{ .running = s.running, .sample_rate = s.sample_rate, .n_inputs = @min(s.n_inputs, T.max_audio_inputs) };
+        for (0..a.n_inputs) |k| a.in_peaks[k] = s.in_peaks[k];
+        const ms: f32 = if (s.sample_rate > 0) @floatCast(1000 / s.sample_rate) else 0;
+        a.in_latency_ms = @as(f32, @floatFromInt(s.in_latency)) * ms;
+        a.out_latency_ms = @as(f32, @floatFromInt(s.out_latency)) * ms;
+        a.overall_ms = @as(f32, @floatFromInt(s.rec_comp)) * ms;
+        return a;
+    }
+
     /// The UI status for this frame; `message` / `severity` are the shell's status line.
     pub fn status(c: *Core, message: []const u8, severity: T.Severity) T.Status {
         const s = c.eng.snapshot();
@@ -508,6 +823,10 @@ pub const Core = struct {
             .playing = s.playing,
             .recording = s.recording,
             .loop_on = c.loop.on,
+            .punch_in = c.punch_in,
+            .punch_out = c.punch_out,
+            .metronome = c.metro_on,
+            .metronome_db = c.metro_db,
             .loop_start = c.loop.start,
             .loop_end = c.loop.end,
             .meters = c.ui_meters.items,
@@ -521,9 +840,22 @@ pub const Core = struct {
             .session_capture = c.sess.capture,
             .slot_rec_track = if (c.sess.rec) |r| r.track else 0,
             .slot_rec_scene = if (c.sess.rec) |r| r.scene else 0,
+            .rec_prefs = c.rec_prefs,
+            .rec_live = c.liveViews(s.sample_rate),
+            .live_notes = c.liveNotes(),
+            .audio = audioView(&s),
             .message = message,
             .severity = severity,
         };
+    }
+
+    /// D110: note-ons played into armed MIDI tracks since the last status (the 3MAGIC grid turns
+    /// those on a source track into balls).
+    fn liveNotes(c: *Core) []const T.LiveNote {
+        var buf: [64]engine.graph.midi.RecMsg = undefined;
+        const n = c.eng.drainNoteTap(&buf);
+        for (buf[0..n], 0..) |m, i| c.live_notes[i] = .{ .track = m.track, .tick = m.tick, .key = m.msg.bytes[1] & 0x7f, .velocity = @as(f32, @floatFromInt(m.msg.bytes[2] & 0x7f)) / 127 };
+        return c.live_notes[0..n];
     }
 
     /// Normalised current value of a parameter (automation base).
@@ -765,3 +1097,108 @@ pub const Core = struct {
         return c.eng.shaperScope(id, out);
     }
 };
+
+test "record quantisation: grids in ticks, note starts snap to the nearest line" {
+    const qt = core.time.ticks_per_quarter;
+    try std.testing.expectEqual(@as(core.Tick, 0), Core.recQuantTicks(0));
+    try std.testing.expectEqual(qt, Core.recQuantTicks(1)); // 1/4
+    try std.testing.expectEqual(@divExact(qt, 4), Core.recQuantTicks(4)); // 1/16
+    try std.testing.expectEqual(@divExact(qt, 6), Core.recQuantTicks(5)); // 1/16T
+    try std.testing.expectEqual(T.rec_quant_labels.len, 7);
+    const g = Core.recQuantTicks(4);
+    try std.testing.expectEqual(g, Core.quantise(g + @divExact(g, 3), g));
+    try std.testing.expectEqual(2 * g, Core.quantise(g + @divExact(2 * g, 3), g));
+    try std.testing.expectEqual(@as(core.Tick, 0), Core.quantise(@divExact(g, 4), g));
+}
+
+test "live recording clip: its edge tracks the transport and the take's length is the recorded time (stereo 48 kHz input, 44.1 and 48 kHz projects, buffers 128 and 512)" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    for ([_]f64{ 44_100, 48_000 }) |proj_sr| for ([_]usize{ 128, 512 }) |block| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = proj_sr };
+        defer p.deinit(gpa);
+        var store = io_mod.MediaStore.init(gpa, io);
+        defer store.deinit();
+        var tracks: [4]core.Id = undefined;
+        for (&tracks, 0..) |*t, k| {
+            t.* = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("In") } })).created;
+            _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t.*, .on = true } });
+            _ = try p.apply(gpa, .{ .set_track_input = .{ .track = t.*, .input = @intCast(k % 2) } });
+        }
+        const e = try engine.Engine.create(gpa, .{ .io = io, .device = .none, .sample_rate = 48_000 });
+        defer e.destroy();
+        try e.setProjectDir(tmp.dir, "Rec.3daw");
+        try e.publish(&p, &store);
+        try e.transport(.{ .locate = core.time.quarters(4) });
+        try e.transport(.record);
+        const sr = e.sample_rate;
+        var live: std.ArrayList(LiveTake) = .empty;
+        defer {
+            for (live.items) |*l| l.deinit(gpa);
+            live.deinit(gpa);
+        }
+        var in_l: [512]f32 = undefined;
+        var in_r: [512]f32 = undefined;
+        var ol: [512]f32 = undefined;
+        var or_: [512]f32 = undefined;
+        const seconds = 3;
+        const total = 48_000 * seconds;
+        const frame_ticks = core.time.sampleToTick(48_000.0 / 60.0, p.tempo_bpm, sr); // one UI frame
+        var pos: usize = 0;
+        var buf: [256]engine.LivePeak = undefined;
+        while (pos < total) : (pos += block) {
+            for (in_l[0..block], in_r[0..block], 0..) |*a, *b, i| {
+                const x: f32 = @floatCast(0.3 * @sin(@as(f64, @floatFromInt(pos + i)) * 0.05));
+                a.* = x;
+                b.* = -x;
+            }
+            e.processCycle(&.{ in_l[0..block], in_r[0..block] }, ol[0..block], or_[0..block]);
+            while (true) {
+                const n = e.drainLivePeaks(&buf);
+                for (buf[0..n]) |b| {
+                    const l = for (live.items) |*x| {
+                        if (x.track == b.track) break x;
+                    } else blk: {
+                        try live.append(gpa, .{ .track = b.track, .take = b.take, .start = b.pos });
+                        break :blk &live.items[live.items.len - 1];
+                    };
+                    try l.add(gpa, b);
+                }
+                if (n < buf.len) break;
+            }
+            // every frame: each live edge is within one UI frame of the transport
+            const ph = e.snapshot().playhead;
+            try std.testing.expectEqual(@as(usize, 4), live.items.len);
+            for (live.items) |*l| try std.testing.expect(@abs(ph - l.end(p.tempo_bpm, sr)) <= frame_ticks);
+        }
+        try e.transport(.stop);
+        e.processCycle(&.{}, ol[0..64], or_[0..64]);
+        var takes: []engine.Take = &.{};
+        var waited: usize = 0;
+        while (takes.len < 4 and waited < 4000) : (waited += 5) {
+            const more = try e.drainRecorded(gpa);
+            defer gpa.free(more);
+            const all = try gpa.alloc(engine.Take, takes.len + more.len);
+            @memcpy(all[0..takes.len], takes);
+            @memcpy(all[takes.len..], more);
+            gpa.free(takes);
+            takes = all;
+            if (takes.len < 4) try io.sleep(.fromMilliseconds(5), .awake);
+        }
+        defer {
+            for (takes) |*t| t.deinit(gpa);
+            gpa.free(takes);
+        }
+        try std.testing.expectEqual(@as(usize, 4), takes.len);
+        // the length is the time fed (≈3 s: whole blocks), whatever the project's rate
+        const want_len = core.time.sampleToTick(@floatFromInt(pos), p.tempo_bpm, sr);
+        for (takes) |*t| {
+            try std.testing.expectEqual(@as(u64, pos), t.frames);
+            const cmd = try t.commit(gpa, &p, &store);
+            try std.testing.expect(@abs(cmd.add_clip.length - want_len) <= 1);
+            try std.testing.expectEqual(core.time.quarters(4), cmd.add_clip.start);
+        }
+    };
+}

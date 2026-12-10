@@ -609,7 +609,7 @@ fn smallParam(v: *View, dev: *const core.Device, did: []const u8, param: u32, la
         .w = .fixed,
         .wv = 50,
         .h = .fixed,
-        .hv = 10,
+        .hv = 12, // the generic FX bar's 12 pt target (was 10; polish-3)
         .custom = wg.drawBar,
         .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u }),
     });

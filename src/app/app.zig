@@ -37,8 +37,21 @@ pub const ui = @import("ui");
 pub const Summaries = @import("summaries.zig").Summaries;
 pub const audiofile = @import("audiofile.zig");
 pub const sounds_ctl = @import("sounds_ctl.zig");
+pub const reverse_ctl = @import("reverse_ctl.zig");
+pub const rack_ctl = @import("rack_ctl.zig");
+/// File dialogs (src/platform/file_dialog.zig): native with a window, the stub headless / in tests.
+pub const file_dialog = @import("platform").file_dialog;
 pub const palette = @import("palette.zig");
 pub const session_ctl = @import("session_ctl.zig");
+/// Settings ▸ Audio / Record / MIDI (R25): settings.zon, devices, microphone permission.
+pub const settings_ctl = @import("settings_ctl.zig");
+/// D111 ⌘R render dialog: settings per project + the render job.
+pub const render_ctl = @import("render_ctl.zig");
+pub const live_ctl = @import("live_ctl.zig");
+pub const devtools_ctl = @import("devtools_ctl.zig");
+/// D112 continual updates (Settings ▸ Updates; src/app/update.zig is the logic).
+pub const update_ctl = @import("update_ctl.zig");
+pub const update = @import("update");
 
 test {
     _ = audiofile;
@@ -48,6 +61,11 @@ test {
     _ = panels;
     _ = autorec;
     _ = @import("inst_ctl.zig");
+    _ = rack_ctl;
+    _ = reverse_ctl;
+    _ = settings_ctl;
+    _ = devtools_ctl;
+    _ = update_ctl;
 }
 
 const Io = std.Io;
@@ -72,10 +90,18 @@ pub const Options = struct {
     user_name: ?[]const u8 = null,
     /// Plugin catalog scan, cache and crash-marker paths, extra entries (tests).
     plugins: plugin_ctl.Options = .{},
+    /// A test / scripted run (--prefs, scratch HOME): no automatic update checks (D112).
+    test_run: bool = false,
+    /// D116: new files get one MIDI and one audio track (the app; tests and scripts start empty).
+    starter_tracks: bool = false,
+    /// The command line after argv[0] (kept for a relaunch after an update; must outlive the App).
+    args: []const []const u8 = &.{},
     /// ⌘K local samples folder (D50); null = ~/Music/3DAW Samples (created if missing).
     samples_folder: ?[]const u8 = null,
     /// User panel folder (D53); null = ~/Library/Application Support/3DAW/panels.
     panels_dir: ?[]const u8 = null,
+    /// Folder of settings.zon (Settings ▸ Audio / Record / MIDI); null = nothing read or written.
+    settings_dir: ?[]const u8 = null,
 };
 
 pub const Role = enum { none, host, guest };
@@ -104,6 +130,8 @@ pub const App = struct {
     long_queue: std.ArrayList(*mcp.Job) = .empty,
     /// Counter for `project_new` session folders.
     new_count: u32 = 0,
+    /// D116 (from Options): new files get one MIDI and one audio track.
+    starter_tracks: bool = false,
     ui_jobs: std.ArrayList(*UiJob) = .empty,
     sounds: sounds_ctl.SoundCtl,
     /// ⌘K local samples (D50): the user's samples folder + this project's media, searched like
@@ -125,6 +153,8 @@ pub const App = struct {
     dock_host: ?plugins.editor.View = null,
     dock_rect: ?ui.types.Rect4 = null,
     pal: palette.Palette = undefined,
+    /// True while MCP jobs run (file dialogs then answer from the stub).
+    in_mcp: bool = false,
     // ---- co-editing (WS-M)
     session: ?*collab.Session = null,
     role: Role = .none,
@@ -186,9 +216,15 @@ pub const App = struct {
     /// The shared app core (src/appcore): request handling, status, automation recording,
     /// takes, session, EQ controller. Points at this App's project, history, media and engine.
     core: appcore.Core = undefined,
+    settings: settings_ctl.Settings = .{},
+    upd: update_ctl.State = .{},
+    /// Developer panels: in-process MCP calls, log tail, tickets (devtools_ctl.zig)
+    dt: devtools_ctl.State = .{},
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
     win: ?*ui.Window = null,
     summaries: Summaries,
+    /// R: background renders of reversed samples (reverse_ctl.zig).
+    reverser: reverse_ctl.Reverse,
     /// Every media of the project has its summary (set each uiStep; readable from any thread).
     summaries_ready: std.atomic.Value(bool) = .init(false),
 
@@ -199,11 +235,15 @@ pub const App = struct {
         errdefer gpa.destroy(media);
         media.* = io_mod.MediaStore.init(gpa, io);
         errdefer media.deinit();
-        const e = try engine.Engine.create(gpa, .{ .io = io, .device = opt.device, .sample_rate = opt.sample_rate, .output_ceiling_db = opt.output_ceiling_db });
+        const st = settings_ctl.load(gpa, io, opt.settings_dir);
+        errdefer if (st.path) |p| gpa.free(p);
+        const rate = opt.sample_rate orelse if (st.sample_rate > 0 and opt.device != .none) st.sample_rate else null;
+        const e = try engine.Engine.create(gpa, .{ .io = io, .device = opt.device, .sample_rate = rate, .output_ceiling_db = opt.output_ceiling_db, .buffer_frames = st.setup.buffer_frames });
         errdefer e.destroy();
+        e.applySetup(st.setup) catch {}; // no device yet: only stored
         const folder = try gpa.dupe(u8, opt.project_folder);
         errdefer gpa.free(folder);
-        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
+        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .reverser = .{ .gpa = gpa }, .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
         app.samples_folder = opt.samples_folder;
         app.panels_dir = opt.panels_dir;
         app.pal = palette.Palette.init(app);
@@ -211,10 +251,14 @@ pub const App = struct {
         app.plugs.folder = app.folder;
         app.plugs.engine = e;
         app.core = appcore.Core.init(gpa, io, &app.project, &app.history, &app.media, e, app.coreHost());
+        app.settings = st;
+        app.core.rec_prefs = settings_ctl.loadRecordPrefs(gpa, io, &app.settings);
         app.live_loader = .{ .ctl = &app.plugs, .offline = false };
         app.off_loader = .{ .ctl = &app.plugs, .offline = true };
         e.setPluginLoader(app.live_loader.loader());
         if (opt.plugins.scan) app.plugs.startScan();
+        update_ctl.init(app, st.update_auto, opt.test_run, opt.args);
+        app.starter_tracks = opt.starter_tracks;
         app.collab_network = opt.collab_network;
         {
             const uid = opt.user_id orelse blk: {
@@ -234,6 +278,7 @@ pub const App = struct {
             try app.openProject(opt.project_folder);
         } else {
             app.project.name = core.Name.from(std.fs.path.stem(opt.project_folder));
+            if (opt.starter_tracks) try core.project.addStarterTracks(&app.project, gpa);
             _ = try core.project.ensureMain(&app.project, gpa);
             try e.setProjectDir(Io.Dir.cwd(), folder);
             try app.syncEngine();
@@ -243,6 +288,9 @@ pub const App = struct {
 
     pub fn destroy(app: *App) void {
         const gpa = app.gpa;
+        update_ctl.deinit(app); // joins a check / install
+        app.reverser.deinit(); // joins reverse renders reading the media store
+        devtools_ctl.deinit(app); // joins a ticket upload
         // Finish (cancel) long jobs first: their workers may read the media store.
         if (app.long) |l| {
             l.cancel();
@@ -283,6 +331,7 @@ pub const App = struct {
         }
         app.retiring.deinit(gpa);
         gpa.free(app.folder);
+        if (app.settings.path) |p| gpa.free(p);
         gpa.destroy(app);
     }
 
@@ -304,6 +353,8 @@ pub const App = struct {
         }
         try app.engine.start();
         app.audio_running = true;
+        settings_ctl.syncMidiPorts(app);
+        settings_ctl.logDevices(app);
     }
 
     // ------------------------------------------------------------ per-frame work
@@ -311,12 +362,16 @@ pub const App = struct {
     /// One UI-thread frame without a window: MCP jobs, recorded takes, engine sync.
     /// `main` calls this at ~120 Hz; the windowed build calls the UI between steps 1 and 2.
     pub fn frame(app: *App, mailbox: *mcp.Mailbox) void {
+        app.in_mcp = true; // file dialogs raised by MCP work use the stub (never a panel on screen)
         _ = mcp.service(mailbox, app.io, mcp.Host.of(App, app), .{});
+        app.in_mcp = false;
         app.pollLong();
         app.pollSounds();
+        devtools_ctl.poll(app);
         app.pollShared();
         app.pollPlugins();
         app.pollMidiIn();
+        update_ctl.poll(app);
         app.core.poll();
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
@@ -481,6 +536,9 @@ pub const App = struct {
             .playing = s.playing,
             .recording = s.recording,
             .loop_on = app.core.loop.on,
+            .punch_in = app.core.punch_in,
+            .punch_out = app.core.punch_out,
+            .metronome = app.core.metro_on,
             .loop_start = app.core.loop.start,
             .loop_end = app.core.loop.end,
             .meters = app.meters[0..tm.len],
@@ -490,6 +548,8 @@ pub const App = struct {
             .build_id = build_id,
         };
         session_ctl.status(app, &s, &out);
+        out.audio = settings_ctl.mcpStatus(app, &s);
+        out.app = update_ctl.mcpStatus(app);
         return out;
     }
 
@@ -561,6 +621,10 @@ pub const App = struct {
     }
 
     pub fn instrument(app: *App, r: mcp.InstRequest, a: std.mem.Allocator, s: *Stringify) !void {
+        switch (r.op) {
+            .rack_load, .rack_swap, .rack_pad_set, .rack_state => return rack_ctl.handle(app, r, a, s),
+            else => {},
+        }
         return @import("inst_ctl.zig").handle(app, r, a, s);
     }
 
@@ -654,6 +718,7 @@ pub const App = struct {
         errdefer store.deinit();
         var p: core.Project = .{ .name = core.Name.from(std.fs.path.stem(folder)), .sample_rate = app.project.sample_rate };
         errdefer p.deinit(app.gpa);
+        if (app.starter_tracks) try core.project.addStarterTracks(&p, app.gpa);
         _ = try core.project.ensureMain(&p, app.gpa);
         try app.install(p, store, folder);
         return folder;
@@ -756,7 +821,7 @@ pub const App = struct {
     fn finishLong(app: *App, l: *Long, err_in: ?anyerror) void {
         var err = err_in;
         if (err == null) switch (l.kind) {
-            .render, .mixdown, .stems => {},
+            .render, .mixdown, .stems, .rdialog => {},
             .track => app.finishTrack(l) catch |e| {
                 err = e;
             },
@@ -800,6 +865,7 @@ pub const App = struct {
                 err = e;
             },
         };
+        if (l.kind == .rdialog) if (app.win) |w| ui.render.finished(&w.view, err == null);
         if (err) |e| {
             app.say("{s} failed: {t}", .{ l.job.kindName(), e });
             mcp.completeLong(app.io, l.job, e);
@@ -833,6 +899,13 @@ pub const App = struct {
                 var y = x;
                 y.clips = try a.dupe(core.Id, x.clips);
                 break :blk .{ .render_track = y };
+            },
+            .render_export => |x| blk: {
+                var y = x;
+                y.tracks = try a.dupe(core.Id, x.tracks);
+                y.path = try a.dupe(u8, x.path);
+                y.settings.folder = try a.dupe(u8, x.settings.folder);
+                break :blk .{ .render_export = y };
             },
             else => return error.BadValue,
         }, .arena = a };
@@ -1417,6 +1490,12 @@ pub const App = struct {
     /// Register a local media entry (already in `app.project` + store under `local_id`) with the
     /// session: the file is renamed to a peer-unique name, hashed (BLAKE3) and announced; the
     /// samples are stored again under the shared id. Returns the shared id.
+    pub fn shareMediaPub(app: *App, local_id: core.MediaId) !core.MediaId {
+        const id = try app.shareMedia(local_id);
+        try app.refreshShared(true);
+        return id;
+    }
+
     fn shareMedia(app: *App, local_id: core.MediaId) !core.MediaId {
         const s = app.session orelse return local_id;
         const m = (app.project.findMedia(local_id) orelse return error.NotFound).*;
@@ -1934,6 +2013,8 @@ pub const App = struct {
         .copyText = hostCopyText,
         .look = hostLook,
         .record = hostRecord,
+        .devtools = hostDevtools,
+        .reverse = hostReverse,
     };
 
     fn of(ctx: *anyopaque) *App {
@@ -1986,8 +2067,24 @@ pub const App = struct {
         for (ps) |pp| if (pp.id == param) return @floatCast(pp.value);
         return null;
     }
-    fn hostInstSample(ctx: *anyopaque, device: core.Id, pad: ?u8, paths: []const []const u8) anyerror!void {
+    fn hostInstSample(ctx: *anyopaque, device: core.Id, pad: ?u8, note: ?u8, start: ?u8, paths: []const []const u8) anyerror!void {
         const app = of(ctx);
+        // Sampler Rack: a drum rack takes files and folders by note (one undo step)
+        if (app.project.findDevice(device)) |loc| if (app.project.tracks.items[loc.track].devices.items[loc.device].kind == .drums) {
+            const t = &app.project.tracks.items[loc.track];
+            var at_note: ?u8 = note;
+            if (at_note == null) if (pad) |pi| for (t.pads.items) |pd| if (pd.device == device and pd.index == pi) {
+                at_note = pd.note;
+            };
+            var arena = std.heap.ArenaAllocator.init(app.gpa);
+            defer arena.deinit();
+            const rack = rack_ctl;
+            const r = rack.load(app, arena.allocator(), device, paths, at_note orelse start orelse rack.first_note, at_note != null) catch |e| {
+                return app.say("Samples not loaded ({t})", .{e});
+            };
+            if (r.skipped > 0) app.say("Sampler Rack: {d} loaded, {d} did not fit", .{ r.notes.len, r.skipped }) else app.say("Sampler Rack: {d} sample(s) loaded", .{r.notes.len});
+            return;
+        };
         var next = pad;
         for (paths) |pth| {
             const r = @import("inst_ctl.zig").sampleAdd(app, .{ .op = .sample_add, .device = device, .path = pth, .pad = next }) catch |e| {
@@ -1998,6 +2095,8 @@ pub const App = struct {
         }
     }
     fn hostImport(ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void {
+        // Sampler Rack: audio dropped on a MIDI track without another instrument = a rack with it
+        if (track) |t| if (rack_ctl.dropOnTrack(of(ctx), t, paths) catch false) return;
         for (paths) |p| try of(ctx).importAt(p, track, at);
     }
     fn hostPaletteRun(ctx: *anyopaque, section: ui.types.PaletteSection, item: u64, track: ?core.Id, at: ?core.Tick) anyerror!void {
@@ -2018,7 +2117,12 @@ pub const App = struct {
                 switch (try panels.set(arena.allocator(), app.io, app.folder, app.panels_dir, x.uid, x.zon, .user)) {
                     .path => |pth| {
                         if (app.win) |w| w.view.panels.set(x.uid, try arena.allocator().dupeZ(u8, x.zon)) catch {};
-                        app.say("Panel saved: {s}", .{pth});
+                        // and a copy where the user wants it (the saved panel above is what loads)
+                        const name = try std.fmt.allocPrint(arena.allocator(), "{s}.zon", .{std.fs.path.stem(pth)});
+                        if (try app.saveFile(arena.allocator(), .{ .kind = .panel, .title = "Save panel as", .name = name, .folder = std.fs.path.dirname(pth) orelse "", .ext = "zon" })) |dest| {
+                            if (!std.mem.eql(u8, dest, pth)) try Io.Dir.cwd().writeFile(app.io, .{ .sub_path = dest, .data = x.zon });
+                            app.say("Panel saved: {s}", .{dest});
+                        } else app.say("Panel saved: {s}", .{pth});
                     },
                     .err => |e| app.sayErr("Panel not saved: {s}", .{e}),
                 }
@@ -2030,6 +2134,38 @@ pub const App = struct {
             .open_plugin_editor => |x| {
                 const inst = app.engine.pluginInstance(x.device) orelse return app.sayWarn("That plugin is not loaded", .{});
                 inst.openEditor() catch |e| app.sayWarn("{s}: no editor ({t})", .{ inst.name, e });
+            },
+            .render_dialog => |rd| try app.renderDialog(rd),
+            .file_action => |fa| {
+                app.pal.text.clearRetainingCapacity(); // no typed path: the dialog asks
+                const act: palette.Action = switch (fa) {
+                    .save => .save,
+                    .save_as => .save_as,
+                    .open => .open_path,
+                };
+                try app.pal.run(.action, @intFromEnum(act), if (app.win) |w| w.view.sel_track else null, null);
+            },
+            .inst_preset => |x| {
+                var arena = std.heap.ArenaAllocator.init(app.gpa);
+                defer arena.deinit();
+                _ = @import("inst_ctl.zig").presetLoad(app, arena.allocator(), x.device, x.name) catch |e| app.sayWarn("Preset {s}: {t}", .{ x.name, e });
+            },
+            // Sampler Rack: the open panel, and local browser samples dropped on the rack
+            .rack_pick => |x| {
+                var arena = std.heap.ArenaAllocator.init(app.gpa);
+                defer arena.deinit();
+                var exts: [rack_ctl.audio_exts.len][]const u8 = undefined;
+                for (&exts, rack_ctl.audio_exts) |*e, ext| e.* = ext[1..];
+                const paths = try app.openFiles(arena.allocator(), .{ .kind = .rack, .title = "Audio files or folders for the Sampler Rack", .exts = &exts, .multi = true, .folders = true });
+                if (paths.len == 0) return;
+                try hostInstSample(ctx, x.device, null, x.note, x.start, paths);
+            },
+            .rack_item => |x| {
+                if (x.section != .sample) return app.say("Download that sound to a track first, then drag the file onto a pad", .{});
+                var arena = std.heap.ArenaAllocator.init(app.gpa);
+                defer arena.deinit();
+                const res = (try app.samples.resultFor(x.key, arena.allocator())) orelse return app.say("That sample is no longer in the list", .{});
+                try hostInstSample(ctx, x.device, null, x.note, x.start, &.{res.preview_url});
             },
             else => unreachable,
         }
@@ -2062,6 +2198,110 @@ pub const App = struct {
         const look_id = id orelse return app.toggleLook();
         if (app.win) |w| w.setTheme(look_id) catch |e| app.say("Theme {s}: {s}", .{ look_id, @errorName(e) });
     }
+    fn hostReverse(ctx: *anyopaque, clips: []const core.Id) anyerror!void {
+        _ = try of(ctx).reverser.start(of(ctx), clips);
+    }
+
+    /// MCP `clip_reverse` and tests: reverse `clips`; `wait` = block until swapped in.
+    // ---- file dialogs
+
+    /// The dialog layer for this call: the stub without a window, with TDAW_DIALOGS=stub, after
+    /// `dialog_answer`, or while MCP work runs (a test must never put a panel on the user's
+    /// screen, where a stray Return would accept it); else the native panels.
+    fn dialogMode(app: *const App) file_dialog.Mode {
+        const env_stub = if (std.c.getenv("TDAW_DIALOGS")) |e| std.mem.eql(u8, std.mem.span(e), "stub") else false;
+        if (app.win == null or env_stub) file_dialog.mode = .stub;
+        const was = file_dialog.mode;
+        if (app.in_mcp) file_dialog.mode = .stub;
+        return was;
+    }
+    /// Choose files / folders to open (empty = cancelled). Paths in `a`.
+    pub fn openFiles(app: *App, a: std.mem.Allocator, o: file_dialog.OpenOpts) ![]const []const u8 {
+        const was = app.dialogMode();
+        defer file_dialog.mode = was;
+        return file_dialog.openFiles(a, o);
+    }
+    /// Choose where to save (null = cancelled). Path in `a`.
+    pub fn saveFile(app: *App, a: std.mem.Allocator, o: file_dialog.SaveOpts) !?[]const u8 {
+        const was = app.dialogMode();
+        defer file_dialog.mode = was;
+        return file_dialog.saveFile(a, o);
+    }
+    // ---- D111 render dialog (⌘R)
+
+    /// The end of a render range given only its start: the end marker, else the song end.
+    fn renderEnd(app: *App, start: core.Tick) core.Tick {
+        if (app.win) |w| if (w.view.arr.end_marker) |m| if (m > start) return m;
+        return @max(start + core.time.ticks_per_quarter * 4, engine.engine.projectEnd(&app.project));
+    }
+
+    /// The save window for a render: `<Project>.<ext>` in the last folder rendered to.
+    fn askRenderPath(app: *App, a: std.mem.Allocator, s: core.render_opts.Settings) !?[]const u8 {
+        const n = app.project.name.slice();
+        const name = try std.fmt.allocPrint(a, "{s}.{s}", .{ if (n.len > 0) n else "Untitled", s.mainExt() });
+        return app.saveFile(a, .{ .kind = .export_audio, .title = "Export Audio", .name = name, .folder = if (s.folder.len > 0) s.folder else render_ctl.lastFolder(), .ext = s.mainExt() });
+    }
+
+    fn renderDialog(app: *App, rd: ui.types.RenderDialogReq) !void {
+        const w = app.win orelse return;
+        var arena = std.heap.ArenaAllocator.init(app.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        switch (rd) {
+            .load => {
+                const s = render_ctl.load(a, app.io, app.folder);
+                render_ctl.setLastFolder(s.folder);
+                ui.render.applyLoaded(&w.view, s);
+            },
+            .cancel => _ = try app.cancelLong(),
+            .go => |r| {
+                var s = r.settings;
+                s.folder = render_ctl.lastFolder();
+                const path = (try app.askRenderPath(a, s)) orelse {
+                    ui.render.finished(&w.view, false);
+                    return app.say("Export cancelled", .{});
+                };
+                s.folder = std.fs.path.dirname(path) orelse "";
+                render_ctl.setLastFolder(s.folder);
+                render_ctl.save(app.gpa, app.io, app.folder, s); // per project (render.json)
+                var req = r;
+                req.settings = s;
+                req.path = path;
+                app.startUiLong(.{ .render_export = req }) catch |e| {
+                    ui.render.finished(&w.view, false);
+                    return e;
+                };
+            },
+        }
+    }
+
+    /// The project still lives in its temp session folder ($TMPDIR/3daw/session-<pid>).
+    pub fn isUntitled(app: *const App) bool {
+        const parent = std.fs.path.dirname(app.folder) orelse return false;
+        return std.mem.startsWith(u8, std.fs.path.basename(parent), "session-");
+    }
+    /// MCP `dialog_answer`.
+    pub fn dialogAnswer(app: *App, paths: []const []const u8, s: *Stringify) !void {
+        _ = app;
+        try file_dialog.answer(paths);
+        try s.beginObject();
+        try s.objectField("queued");
+        try s.write(file_dialog.queued());
+        try s.objectField("last");
+        if (file_dialog.last_ask) |k| try s.write(.{ .save = k.save, .kind = @tagName(k.kind), .title = k.title[0..k.title_len], .answered = k.answered }) else try s.write(null);
+        try s.endObject();
+    }
+
+    pub fn reverseClips(app: *App, clips: []const core.Id, wait: bool) !usize {
+        const n = try app.reverser.start(app, clips);
+        if (wait) app.reverser.wait(app);
+        return n;
+    }
+
+    fn hostDevtools(ctx: *anyopaque, r: ui.Request) anyerror!void {
+        try devtools_ctl.request(of(ctx), r);
+    }
+
     fn hostRecord(ctx: *anyopaque) anyerror!void {
         try of(ctx).engine.transport(.record);
     }
@@ -2075,11 +2315,17 @@ pub const App = struct {
             .locate => |tick| try e.transport(.{ .locate = tick }),
             .record => |on| try e.transport(if (on) .record else .stop),
             .loop => |l| try app.core.setLoop(l.on, l.start, l.end),
+            .metronome => |m| app.core.setMetronome(m.on, m.level_db),
             .clip_launch, .track_stop, .scene_launch, .session_stop_all, .back_to_arrangement, .session_capture, .slot_record => try session_ctl.transport(app, t),
         }
     }
 
     /// mcp.Host `automation_record`.
+    /// MCP arrange_edit / tests: a Live-style arrangement edit (core.arrange), one undo step.
+    pub fn arrange(app: *App, r: core.arrange.Request) !core.arrange.Outcome {
+        return app.core.arrange(r);
+    }
+
     pub fn autoRecord(app: *App, on: bool, mode: mcp.RecordMode) !void {
         app.core.autoRecord(on, if (mode == .latch) .latch else .touch);
     }
@@ -2108,7 +2354,10 @@ pub const App = struct {
     /// M4: CoreMIDI sources come and go: look for new ones now and then (~2 s).
     fn pollMidiIn(app: *App) void {
         app.midi_refresh_frame +%= 1;
-        if (app.midi_refresh_frame % 240 == 0) if (app.midi_in) |m| m.refresh();
+        if (app.midi_refresh_frame % 240 == 0) if (app.midi_in) |m| {
+            m.refresh();
+            settings_ctl.syncMidiPorts(app);
+        };
     }
 
     pub fn analysisViews(app: *App) []const ui.types.AnalysisView {
@@ -2117,15 +2366,32 @@ pub const App = struct {
 
     fn uiStatus(app: *App) ui.Status {
         const shared = app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s;
-        return app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
+        var s = app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
+        settings_ctl.fillStatus(app, &s);
+        update_ctl.fillStatus(app, &s);
+        if (app.long) |l| s.job = .{ .kind = l.job.kindName(), .progress = l.fraction() };
+        return s;
     }
 
     fn handleRequest(app: *App, r: ui.Request) !void {
         log.crumb("ui request {t}", .{r});
+        if (r == .settings) switch (r.settings) {
+            .update_check, .update_install, .update_relaunch, .update_auto => {
+                if (update_ctl.apply(app, r.settings)) settings_ctl.save(app);
+                return;
+            },
+            else => {},
+        };
+        if (r == .settings) {
+            try settings_ctl.apply(app, r.settings);
+            try app.core.handle(r);
+            return settings_ctl.save(app);
+        }
         return app.core.handle(r);
     }
 
     pub fn uiStep(app: *App) void {
+        app.reverser.poll(app);
         const w = app.win orelse return;
         app.summaries.sync(&app.project, app.media);
         app.summaries_ready.store(app.summaries.allReady(&app.project), .release);
@@ -2159,7 +2425,13 @@ pub const App = struct {
         const name = core.Name.from(std.fs.path.stem(path));
         const t = track orelse (try app.applyCommand(.{ .add_track = .{ .name = name } })).created;
         const len = core.time.sampleToTick(@floatFromInt(m.frames), app.project.tempo_bpm, m.sample_rate);
-        _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id, .start = @max(at, 0), .length = @max(len, 1), .name = name } });
+        const clip = (try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id, .start = @max(at, 0), .length = @max(len, 1), .name = name } })).created;
+        // Settings ▸ Record ▸ Default warp mode: the mode warping uses when it is switched on
+        const wm = app.core.rec_prefs.warp_mode;
+        if (app.project.findClip(clip)) |l| {
+            const w = app.project.tracks.items[l.track].clips.items[l.clip].warp;
+            if (w.mode != wm) _ = try app.applyCommand(.{ .set_clip_warp = .{ .clip = clip, .on = w.on, .mode = wm } });
+        }
     }
 
     // ---- M5 MIDI
@@ -2265,7 +2537,12 @@ pub const App = struct {
             const n = (try app.nodeInfo(id)) orelse return error.NotFound;
             const cx = n.rect.x + n.rect.w / 2;
             const cy = n.rect.y + n.rect.h / 2;
-            const on_screen = n.visible and cx >= 0 and cy >= 0 and (n.win_w == 0 or cx < n.win_w) and (n.win_h == 0 or cy < n.win_h);
+            var on_screen = n.visible and cx >= 0 and cy >= 0 and (n.win_w == 0 or cx < n.win_w) and (n.win_h == 0 or cy < n.win_h);
+            // polish-3: a track row cut by the arrangement's edge is "visible" but its centre is
+            // under the panel below it; the click would land there, so it scrolls in first
+            if (on_screen and std.mem.startsWith(u8, id, "arrangement.")) if (try app.nodeBounds("arrangement")) |ab| {
+                if (cy < ab.y or cy >= ab.y + ab.h) on_screen = false;
+            };
             if (on_screen) return .{ .hit = id, .x = cx, .y = cy, .scrolled = scrolled };
             if (tries == 4) return error.NotVisible;
             // M5: devices scroll inside the rack (horizontally), everything else in the arrangement
@@ -2297,7 +2574,7 @@ pub const App = struct {
         var b: [16]u8 = undefined;
         if (name.len > b.len) return null;
         const n = std.ascii.lowerString(&b, name);
-        const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete }, .{ "=", ui.Key.equal }, .{ "+", ui.Key.equal }, .{ "plus", ui.Key.equal }, .{ "-", ui.Key.minus }, .{ "/", ui.Key.slash }, .{ "?", ui.Key.slash } };
+        const aliases = .{ .{ "return", ui.Key.enter }, .{ "esc", ui.Key.escape }, .{ " ", ui.Key.space }, .{ "del", ui.Key.delete }, .{ "=", ui.Key.equal }, .{ "+", ui.Key.equal }, .{ "plus", ui.Key.equal }, .{ "-", ui.Key.minus }, .{ "/", ui.Key.slash }, .{ "?", ui.Key.slash }, .{ "[", ui.Key.bracket_left }, .{ "]", ui.Key.bracket_right } };
         if (n.len == 1 and n[0] >= '0' and n[0] <= '9') {
             var db: [8]u8 = undefined;
             const dn = std.fmt.bufPrint(&db, "digit{c}", .{n[0]}) catch return null;
@@ -2342,6 +2619,17 @@ pub const App = struct {
         return res;
     }
 
+    /// ui_hover: the pointer moves there (no button), then a frame so hover-driven UI updates.
+    pub fn hover(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        const res = try app.targetPoint(t);
+        try w.inject(.{ .pointer_move = .{ .x = res.x, .y = res.y } });
+        app.uiStep();
+        app.uiStep(); // the Inspector resolves the element after the frame that saw the move
+        return res;
+    }
+
     /// ui_double_click (M4): the second press carries clicks = 2.
     pub fn doubleClick(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
         const w = app.win orelse return error.Unsupported;
@@ -2366,11 +2654,25 @@ pub const App = struct {
         try w.inject(.{ .pointer_down = .{ .x = a.x, .y = a.y, .mods = mods } });
         app.uiStep();
         const steps: f32 = @floatFromInt(@max(d.steps, 1));
-        for (1..@as(usize, @max(d.steps, 1)) + 1) |i| {
-            const f = @as(f32, @floatFromInt(i)) / steps;
-            try w.inject(.{ .pointer_move = .{ .x = a.x + (b.x - a.x) * f, .y = a.y + (b.y - a.y) * f, .mods = mods } });
-            app.uiStep();
+        // legs: from → each `via` point → to, `steps` moves each
+        var pts: [mcp.max_drag_via + 2][2]f32 = undefined;
+        var np: usize = 0;
+        pts[np] = .{ a.x, a.y };
+        np += 1;
+        for (d.via[0..d.n_via]) |q| {
+            pts[np] = q;
+            np += 1;
         }
+        pts[np] = .{ b.x, b.y };
+        np += 1;
+        for (pts[0 .. np - 1], pts[1..np]) |p0, p1| {
+            for (1..@as(usize, @max(d.steps, 1)) + 1) |i| {
+                const f = @as(f32, @floatFromInt(i)) / steps;
+                try w.inject(.{ .pointer_move = .{ .x = p0[0] + (p1[0] - p0[0]) * f, .y = p0[1] + (p1[1] - p0[1]) * f, .mods = mods } });
+                app.uiStep();
+            }
+        }
+        if (d.hold) return .{ .from = a, .to = b }; // the gesture stays in progress
         try w.inject(.{ .pointer_up = .{ .x = b.x, .y = b.y, .mods = mods } });
         app.uiStep();
         return .{ .from = a, .to = b };
@@ -2395,6 +2697,11 @@ pub const App = struct {
         const to: []const u8 = if (w.view.tok.look.isConsole()) "classic" else "console";
         w.setTheme(to) catch |e| return app.say("Theme {s}: {s}", .{ to, @errorName(e) });
         app.say("Look: {s}", .{w.view.tok.look.name.slice()});
+    }
+
+    /// Live workflow gaps (punch, tap tempo, Capture MIDI, live MIDI input) over MCP.
+    pub fn liveTools(app: *App, r: mcp.LiveRequest, _: std.mem.Allocator, s: *Stringify) !void {
+        return live_ctl.handle(app, r, s);
     }
 
     /// D59 themes over MCP (ui_theme_list / get / set / patch).
@@ -2436,7 +2743,7 @@ const Retiring = struct { store: *io_mod.MediaStore, seq: u64 };
 /// the app's MediaStore, which is append-only with immutable buffers and is not replaced while
 /// a long job runs: opens are long jobs too, and run one at a time).
 const Long = struct {
-    const Kind = enum { render, save, open, als, aaf, join, mixdown, stems, track };
+    const Kind = enum { render, save, open, als, aaf, join, mixdown, stems, track, rdialog };
     const X = engine.export_;
 
     kind: Kind,
@@ -2467,6 +2774,8 @@ const Long = struct {
     message: []u8 = &.{},
     /// render: graph + plugin instances prepared on the main thread (destroyed there too).
     offline: ?*engine.Offline = null,
+    /// D111 render dialog export (prepared on the main thread, rendered on the worker).
+    rd: ?*render_ctl.Job = null,
     /// docs/export.md: mixdown / stems / freeze / bounce (prepared and destroyed on the main
     /// thread, rendered on the worker).
     xr: ?*X.Render = null,
@@ -2495,6 +2804,7 @@ const Long = struct {
             .export_mixdown => .mixdown,
             .export_stems => .stems,
             .render_track => .track,
+            .render_export => .rdialog,
             else => unreachable,
         }, .job = job, .io = app.io, .gpa = gpa };
         errdefer l.destroy(gpa);
@@ -2531,6 +2841,14 @@ const Long = struct {
                 l.store = app.media;
                 l.enc = encodeOf(x.opts);
                 l.xr = try X.Render.prepare(gpa, &l.project, l.store, app.off_loader.loader(), .{ .start = x.range.start, .end = endOf(&l.project, x.range.end), .tail = tailOf(x.opts) });
+            },
+            .render_export => |x| {
+                var arena = std.heap.ArenaAllocator.init(gpa);
+                defer arena.deinit();
+                var r = x;
+                if (r.end <= 0) r.end = app.renderEnd(r.start);
+                const path = if (x.path.len > 0) x.path else (try app.askRenderPath(arena.allocator(), x.settings)) orelse return error.Canceled;
+                l.rd = try render_ctl.Job.prepare(gpa, app.io, &app.project, app.media, app.off_loader.loader(), r, path);
             },
             .export_stems => |x| {
                 l.path = try gpa.dupe(u8, x.dir);
@@ -2612,6 +2930,7 @@ const Long = struct {
         if (l.session) |s| s.close();
         if (l.offline) |o| o.destroy();
         if (l.xr) |x| x.destroy();
+        if (l.rd) |r| r.destroy();
         for (l.stem_names) |n| gpa.free(n);
         gpa.free(l.stem_names);
         gpa.free(l.track_wav);
@@ -2623,7 +2942,7 @@ const Long = struct {
     }
 
     fn fraction(l: *Long) f32 {
-        if (l.kind == .render or l.kind == .mixdown or l.kind == .stems or l.kind == .track) return l.render_progress.fraction();
+        if (l.kind == .render or l.kind == .mixdown or l.kind == .stems or l.kind == .track or l.kind == .rdialog) return l.render_progress.fraction();
         return @min(1, @as(f32, @floatFromInt(l.done_steps.load(.acquire))) / @as(f32, @floatFromInt(@max(1, l.steps))));
     }
 
@@ -2643,6 +2962,12 @@ const Long = struct {
             },
             .mixdown => try l.exportMixdown(),
             .stems => try l.exportStems(),
+            .rdialog => {
+                const rd = l.rd.?;
+                try rd.work(&l.render_progress);
+                l.result_json = try rd.resultJson(l.gpa);
+                l.message = try std.fmt.allocPrint(l.gpa, "Exported {d} file(s) to {s} ({d:.1}x real time)", .{ rd.written.items.len, rd.dir, if (rd.wall_s > 0) @as(f64, @floatFromInt(rd.frames)) / rd.renders[0].sampleRate() / rd.wall_s else 0 });
+            },
             .track => {
                 var m = try X.MemSink.init(l.gpa, 1);
                 defer m.deinit();
