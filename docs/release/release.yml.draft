@@ -1,0 +1,45 @@
+# DRAFT, NOT ENABLED (D112, docs/release.md step 8). GitHub only runs files in .github/workflows/;
+# moving this there needs Jorik's OK and the RELEASE_SIGNING_KEY secret (the file from
+# `zig build update-manifest -- keygen`). Runs when a tag v* is pushed; builds, zips, signs
+# update.json and creates the GitHub release with exactly those two assets.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  macos:
+    runs-on: macos-26            # Dawn and the JUCE shim are built for macOS 26.0
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }  # the build number is the commit count
+      - name: Tools
+        run: |
+          brew install zig cmake rustup
+          rustup default stable
+          zig version | grep -q '^0\.16'
+      - name: Dependencies
+        run: |
+          sh src/ui/fetch-deps.sh
+          sh src/plugins/fetch-deps.sh
+      - name: Tests
+        run: perl -e 'alarm 2700; exec @ARGV' zig build test --summary all
+      - name: Package
+        env:
+          KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          V=0.1.$(git rev-list --count HEAD)
+          [ "v$V" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != v$V"; exit 1; }
+          umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/release.key"
+          TDAW_RELEASE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/3DAW-$V.zip" \
+          TDAW_RELEASE_KEY="$RUNNER_TEMP/release.key" TDAW_RELEASE_NOTES="3DAW $V" \
+          sh scripts/package.sh
+          rm -f "$RUNNER_TEMP/release.key"
+          zig build update-manifest -- verify --manifest dist/update.json \
+            --pubkey "$(cat buildcfg/update_pubkey.hex)" --zip "dist/3DAW-$V.zip"
+          echo "V=$V" >> "$GITHUB_ENV"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$V" "dist/3DAW-$V.zip" dist/update.json --title "3DAW $V" --generate-notes

@@ -241,7 +241,7 @@ def main():
     out_n1 = os.path.join(a.scratch, "out-next")
     t0 = time.time()
     r = run(["zig", "build", "app", f"-Dbuild_number={build_n + 1}", "-p", out_n1], cwd=REPO)
-    check("release-build", 4, r.returncode == 0, f"zig build app -Dbuild_number={build_n + 1} ({time.time() - t0:.0f} s) " + r.stderr.strip()[-200:])
+    check("release-build", 4, r.returncode == 0, f"zig build app -Dbuild_number={build_n + 1} ({time.time() - t0:.0f} s): " + ((r.stdout + r.stderr).strip().splitlines() or [""])[-1])
     os.makedirs(rel)
     zipf = os.path.join(rel, f"3DAW-{build_n + 1}.zip")
     run(["/usr/bin/ditto", "-c", "-k", "--keepParent", os.path.join(out_n1, "3DAW.app"), zipf])
@@ -330,7 +330,12 @@ def main():
     shutil.rmtree(out_n1, ignore_errors=True)
 
     res = {"date": time.strftime("%Y-%m-%d %H:%M"), "build": count, "checks": RESULTS, "startup_runs": TIMES, "info": info, "passed": sum(r["pass"] for r in RESULTS), "total": len(RESULTS)}
-    json.dump(res, open(os.path.join(out, "results.json"), "w"), indent=2)
+    text = json.dumps(res, indent=2)
+    # public repo: no local user paths in the committed results
+    for real, alias in ((REPO, "<repo>"), (os.path.realpath(a.scratch), "<scratch>"), (a.scratch.rstrip("/"), "<scratch>"), (os.path.expanduser("~"), "~")):
+        text = text.replace(real, alias)
+    text = re.sub(r"/(?:private/)?var/folders/[^\"/ ]+/[^\"/ ]+/T/+", "$TMPDIR/", text)
+    open(os.path.join(out, "results.json"), "w").write(text + "\n")
     print(f"{res['passed']}/{res['total']} checks passed")
     return 0 if res["passed"] == res["total"] else 1
 
