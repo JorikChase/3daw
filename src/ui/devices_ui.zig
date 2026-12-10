@@ -980,6 +980,31 @@ pub fn toggleLoop(v: *View, p: *const core.Project, cid: core.Id) void {
     v.edit(.{ .set_clip_loop = .{ .clip = cid, .on = !lv.lp.on, .start = lp.start, .end = lp.end } }, 0);
 }
 
+/// D109: the on/off value of a toggle drawn as a glass switch (null: not one of them).
+pub fn switchValue(p: *const core.Project, target: vw.Target) ?bool {
+    return switch (target) {
+        .clip_warp => |id| if (p.findClip(id)) |loc| p.tracks.items[loc.track].clips.items[loc.clip].warp.on else null,
+        .clip_loop => |id| if (loopView(p, id)) |lv| lv.lp.on else null,
+        .plugin_sandbox => |id| if (p.findDevice(id)) |loc| p.tracks.items[loc.track].devices.items[loc.device].plugin.sandbox else null,
+        else => null,
+    };
+}
+
+/// D109: set a glass switch's value on release (no edit when it already holds it).
+pub fn setSwitch(v: *View, p: *const core.Project, target: vw.Target, on: bool) void {
+    const cur = switchValue(p, target) orelse return;
+    if (cur == on) return;
+    switch (target) {
+        .clip_warp => |id| if (p.findClip(id)) |loc| {
+            const w = p.tracks.items[loc.track].clips.items[loc.clip].warp;
+            v.edit(.{ .set_clip_warp = .{ .clip = id, .on = on, .mode = w.mode } }, 0);
+        },
+        .clip_loop => |id| toggleLoop(v, p, id),
+        .plugin_sandbox => |id| v.edit(.{ .set_plugin_sandbox = .{ .device = id, .on = on } }, 0),
+        else => {},
+    }
+}
+
 fn loopStep(v: *View, p: *const core.Project, cid: core.Id, what: u8, delta: i8) void {
     const lv = loopView(p, cid) orelse return;
     const d = beatUnits(p, cid) * delta;

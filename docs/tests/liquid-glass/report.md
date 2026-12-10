@@ -1,6 +1,6 @@
 # Liquid Glass switch (D109) and slider proposals — test report
 
-2026-12-10 · suite: 99/99 steps, 826/841 tests passed (15 skipped) · branch `claude/liquid-glass-2-e342a3` · research: `docs/research/R22-liquid-glass.md` §9
+2026-12-10 · suite: 99/99 steps, 850/865 tests passed (15 skipped; after §1b) · branches `claude/liquid-glass-2-e342a3` (merged), `claude/glass-drag` (§1b) · research: `docs/research/R22-liquid-glass.md` §9
 
 **For Jorik:** the switch is wired. **Pick a slider** (§4): A, B, C, or none.
 
@@ -10,8 +10,8 @@
   are drawn as the R22 Liquid Glass switch. That covers the clip bar's **Warp** and **Loop** and a
   plugin's **Sandbox**. Code: `src/ui/glass_switch.zig`, `glass.Toggle` in `src/ui/glass.zig`.
 - **3die is yellow** in every 3die variant: 3die's own `#f2ee3a`. Paper's accent is black and Mono's
-  grey, so the switch does not use the theme accent there. While held, the glass knob leans 18 %
-  yellow. Aero uses its theme accent and clear glass.
+  grey, so the switch does not use the theme accent there. While held, the glass knob leans 8 %
+  yellow (18 % before §1b). Aero uses its theme accent and clear glass.
 - **Only the drawing changes.** The box keeps the id, role, name, `checked` state, size and hit rect
   of `wg.button`, so MCP, layout and behaviour are the same in every look (D59).
 - **Motion:** the model flips on press. While held, the knob turns to glass, grows 20 % and slides;
@@ -44,6 +44,54 @@ app's code (`glass_switch.style`, `Toggle.instances`, `drawSwitch`):
 
 At 40 × 16 pt the label (WARP, LOOP) does not fit beside the knob. It is left out, and the dwell
 tooltip names the switch (D96). At larger sizes the label sits on the free side of the track.
+
+## 1b. Follow-up after Jorik tried it (2026-12-10): drag, and glass you can see
+
+Jorik's feedback on main's build was that the switches were only binary (click, no drag) and that
+the glass wasn't visible at all.
+
+**Why the glass didn't show.** It *was* rendering. Reproduced in a windowed ReleaseFast build with
+the 3die look and Warp held: the held knob is a clear lens over a flat yellow track and a flat dark
+panel. Clear glass over flat colour has nothing to bend, and the measured rim (α 0.35 within 1 pt)
+disappears on a 16-pt switch. On top of that, the generic press overlay was drawn *over* the knob.
+So the held knob read as a flat yellow blob:
+
+![main's build, 3die: at rest and held](switch-live-before.png)
+
+**Fixes:**
+- **The knob rises past the track while held or dragged.** It grows 60 % taller, against macOS's
+  20 % inside a 28-pt track. The track's edges now run through the lens and bend.
+- **A lit rim and an edge fringe on the switch knob.** The upper edge is bright, the lower edge
+  shaded, and there is a colour fringe where edges are pulled through. This is the style of the
+  reference captures (R22 §9). It is per instance (`kind` bits 8–15 and 16–23) and used only by the
+  switches; the measured model is unchanged for every other glass.
+- **The press overlay** no longer draws over glass switches, which have their own pressed look.
+- **3die's yellow tint on the held glass** is down from 18 % to 8 %. Over the yellow track it only
+  flattened the lens.
+
+**Drag (glass looks only; other looks keep act-on-press).**
+- A press commits nothing.
+- The knob follows the pointer as glass, and the track colour follows the side it is on.
+- Release decides: a click with no movement (≤ 3 pt) flips; a drag ends at the nearer end; a flick
+  of ≥ 250 pt/s goes the way it was thrown.
+- Code: `glass_switch.Drag`, `View.drag = .gswitch`, `devices.switchValue` / `setSwitch`.
+- Unit tests cover click, short drag, flick and the held knob size. A View test drives the real
+  input path in 3die.
+
+**Verified in the real app** (windowed ReleaseFast, own instance, `--no-plugin-scan`), driven over
+MCP. `ui_drag` with `hold: true` took the screenshots while the button was still down.
+
+| look | press and hold | click | drag halfway (held) | drag to the end |
+|---|---|---|---|---|
+| 3die / 3die Paper / Alien Studio | value unchanged | flips on | value unchanged, knob mid-travel as glass | flips off |
+
+Columns in the image: at rest, held, dragged halfway and held. Rows: 3die, 3die Paper, Alien Studio.
+
+![live app over MCP: rest, held, half drag](switch-live-held-drag.png)
+
+**At rest** the knob stays solid (white, or grey in dark), as on macOS. If Jorik wants glass
+visible even at rest, the knob could keep part of its glass (say 40 %): one constant in
+`glass_switch.style`.
 
 ## 2. Against macOS 26's own switch
 
