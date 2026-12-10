@@ -758,17 +758,29 @@ fn glassFrag(in: VOut) -> vec4f {
   let sig = r0.w * ppt;
   let tail = glutHdr(prof, 1u).y;
   var col: vec3f;
-  if (r0.x == r0.y && r0.y == r0.z) {
+  // D109 switch knobs (kind bits 8-15 lit rim, 16-23 edge fringe, /255): the switches' glass is
+  // small and sits on flat colour, so the measured model alone reads as a flat blob there
+  let rimb = f32((in.kind >> 8u) & 255u) / 255.0;
+  let fringe = f32((in.kind >> 16u) & 255u) / 255.0 * 2.5 * exp(-depth / 2.5);
+  if (r0.x == r0.y && r0.y == r0.z && fringe <= 0.0) {
     col = backdropAt(fp + nrm * r0.y * s, sig, ppt, tail); // no dispersion: one lookup
   } else {
-    col = vec3f(backdropAt(fp + nrm * r0.x * s, sig, ppt, tail).r,
+    col = vec3f(backdropAt(fp + nrm * (r0.x - fringe) * s, sig, ppt, tail).r,
                 backdropAt(fp + nrm * r0.y * s, sig, ppt, tail).g,
-                backdropAt(fp + nrm * r0.z * s, sig, ppt, tail).b);
+                backdropAt(fp + nrm * (r0.z + fringe) * s, sig, ppt, tail).b);
   }
   _ = blur_px;
   col = glassCube(prof, col);
   col = mix(col, r1.xyz, r1.w);
   col = mix(col, in.color.rgb, in.color.a);
+  if (rimb > 0.0) {
+    // lit from above: a bright rim strongest on the upper edge, a shade along the lower one
+    let up = clamp(-nrm.y, 0.0, 1.0);
+    let down = clamp(nrm.y, 0.0, 1.0);
+    let dpt = max(-d, 0.0) / ppt;
+    col = mix(col, vec3f(1.0), rimb * (0.45 + 0.55 * up) * exp(-dpt / 0.8));
+    col = col * (1.0 - rimb * 0.45 * down * exp(-dpt / 2.5));
+  }
   // the knob it morphs from: white, letting bits 8-15 /255 of the backdrop through (the
   // dark-appearance "off" knob is ~87 % white), leaning to the tint by bits 16-23 /255
   let kbits = u32(in.extra);

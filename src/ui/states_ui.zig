@@ -131,7 +131,12 @@ pub fn emit(v: *View, e: *draw.Emitter) void {
     const t = &v.tok;
     const pressed_on = v.pressed != .none and std.meta.eql(v.pressed, v.hover);
     // reverb knobs/handles and EQ v2 nodes/knobs draw their own round hover/pressed look
-    const self_lit = v.hover == .rv_knob or v.hover == .rv_handle or v.hover == .eq_band or v.hover == .eq_ctl;
+    // D109: so do the glass switches (the overlay would lie over the glass knob)
+    const glass_sw = @import("glass_switch.zig").enabled(t) and switch (v.hover) {
+        .clip_warp, .clip_loop, .plugin_sandbox => true,
+        else => false,
+    };
+    const self_lit = glass_sw or v.hover == .rv_knob or v.hover == .rv_handle or v.hover == .eq_band or v.hover == .eq_ctl;
     if (!self_lit and (v.drag == .none or pressed_on)) switch (kind(v.hover)) {
         .button, .value, .grab => if (topNode(v, v.hover)) |n| overlay(e, n, if (pressed_on) t.state_pressed else t.state_hover, t.radius_sm),
         else => {},

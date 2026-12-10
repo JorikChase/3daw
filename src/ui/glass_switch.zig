@@ -1,12 +1,13 @@
 //! D109: the R22 Liquid Glass switch (`glass.Toggle`) in the **Aero** look (Alien Studio themes)
-//! and the **3die** look, where it is tinted yellow (3die's accent, and the pressed glass knob
-//! takes a yellow tint). Every other look keeps its key/chip toggle.
+//! and the **3die** look, where it is yellow (3die's own yellow; the held glass leans 8 % to it).
+//! Every other look keeps its key/chip toggle.
 //!
-//! Only the drawing changes (themes are data only, D59): the box keeps its id, role, name,
-//! states, size and hit rect, so the MCP tree, layout and behaviour are those of `wg.button`.
-//! The model flips on press, so the knob turns to glass, grows and slides while held, then turns
-//! white again (R22 §Toggle). Springs run on the D65 clock: headless views (t = 0) and Motion
-//! Off draw the switch at rest.
+//! The box keeps its id, role, name, states, size and hit rect, so the MCP tree and layout are
+//! those of `wg.button`. Input differs in these looks only: a press commits nothing, the knob
+//! follows the pointer as glass (`Drag`), and release decides (click flips, drag ends at the nearer
+//! end, a flick goes its way); elsewhere the toggle still acts on press. Held, the knob rises past
+//! the track with a lit rim and an edge fringe so the glass reads on flat colour (report §1b).
+//! Springs run on the D65 clock: headless views (t = 0) and Motion Off draw the switch at rest.
 const std = @import("std");
 const draw = @import("draw.zig");
 const tk = @import("tokens.zig");
@@ -40,9 +41,14 @@ pub fn style(t: *const tk.Tokens, size: f32) glass.ToggleStyle {
     return .{
         .accent = accent,
         .dark = dark(t),
-        // 3die: the pressed glass leans yellow (18 %); Aero: clear glass
-        .tint = if (die) (accent & 0x00ffffff) | (@as(u32, 46) << 24) else 0,
+        // 3die: the held glass leans a little yellow (8 %); Aero: clear glass
+        .tint = if (die) (accent & 0x00ffffff) | (@as(u32, 20) << 24) else 0,
         .size = size,
+        // held / dragged, the knob rises past the 16-pt track, so the track's edges run through the
+        // lens and bend; a lit rim and an edge fringe make the glass read on flat colour
+        .grow = 0.6,
+        .rim = 230,
+        .fringe = 150,
     };
 }
 
@@ -109,13 +115,61 @@ pub fn drawSwitch(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect)
 pub fn button(v: anytype, k: anytype, t: *const tk.Tokens, o: anytype, label: []const u8, on: bool, on_color: tk.Rgba) void {
     if (!enabled(t) or o.id == null) return wg.button(k, t, o, label, on, on_color);
     const tg = v.gsw.get(o.id.?, on);
-    const pressed = if (o.tag) |tag| std.meta.eql(v.pressed, tag) else false;
-    tg.follow(on, pressed, v.anim.dt, v.anim.springs(true));
+    const animate = v.anim.springs(true);
+    const dragged: ?f32 = switch (v.drag) {
+        .gswitch => |d| if (o.tag != null and std.meta.eql(d.target, o.tag.?)) d.pos else null,
+        else => null,
+    };
+    if (dragged) |pos| tg.hold(pos, v.anim.dt, animate) else {
+        const pressed = if (o.tag) |tag| std.meta.eql(v.pressed, tag) else false;
+        tg.follow(on, pressed, v.anim.dt, animate);
+    }
     var opts = o;
     opts.custom = drawSwitch;
     opts.custom_ctx = k.keep(Ctx, .{ .t = t, .tg = tg.*, .label = label });
     k.box(opts);
     k.end();
+}
+
+/// A press on a glass switch (D109): nothing changes until release. The knob follows the pointer
+/// (`move`); `release` decides: a click (no drag) flips, a drag ends at the nearer end, a flick
+/// (≥ 250 pt/s) goes the way it was thrown.
+pub fn Drag(comptime Target: type) type {
+    return struct {
+        target: Target,
+        on0: bool,
+        x0: f32,
+        /// knob travel, points
+        travel: f32,
+        pos: f32,
+        moved: bool = false,
+        lx: f32,
+        lt: f32,
+        vel: f32 = 0,
+
+        const Self = @This();
+        pub fn start(target: Target, on: bool, x: f32, box: Rect, t_now: f32) Self {
+            const z = @min(box.h / glass.Toggle.h, box.w / glass.Toggle.w);
+            return .{ .target = target, .on0 = on, .x0 = x, .travel = @max(1, glass.Toggle.travelOf(z)), .pos = if (on) 1 else 0, .lx = x, .lt = t_now };
+        }
+        pub fn move(d: *Self, x: f32, t_now: f32) void {
+            if (@abs(x - d.x0) > 3) d.moved = true;
+            const p0: f32 = if (d.on0) 1 else 0;
+            d.pos = std.math.clamp(p0 + (x - d.x0) / d.travel, 0, 1);
+            const dt = t_now - d.lt;
+            if (dt > 0.004) {
+                d.vel = (x - d.lx) / dt;
+                d.lx = x;
+                d.lt = t_now;
+            }
+        }
+        /// The value to commit on release.
+        pub fn release(d: *const Self) bool {
+            if (!d.moved) return !d.on0;
+            if (@abs(d.vel) >= 250) return d.vel > 0;
+            return d.pos > 0.5;
+        }
+    };
 }
 
 test "D109: switches only in the Aero and 3die looks; dark follows the panel" {
@@ -141,4 +195,33 @@ test "D109: a cached switch starts at rest and slides when the model flips" {
     for (0..240) |_| a.follow(false, false, 1.0 / 120.0, true);
     try std.testing.expect(a.pos.x < 0.01 and !a.busy());
     try std.testing.expect(c.get("clip_bar.warp", false) == a);
+}
+
+test "D109: switch drag — click flips, drag ends at the nearer end, a flick wins" {
+    const D = Drag(u8);
+    const box: Rect = .{ .x = 0, .y = 0, .w = 40, .h = 16 };
+    var d = D.start(1, false, 10, box, 0);
+    try std.testing.expect(d.release() == true); // a click
+    d.move(14, 0.1); // 4 pt right, slow
+    try std.testing.expect(d.moved and d.pos > 0.2 and d.pos < 0.5);
+    d.vel = 0;
+    try std.testing.expect(d.release() == false); // nearer to off
+    d.move(30, 0.2);
+    try std.testing.expect(d.pos == 1);
+    d.vel = 0;
+    try std.testing.expect(d.release() == true);
+    var f = D.start(1, true, 30, box, 0);
+    f.move(26, 0.01); // 4 pt left in 10 ms: a flick
+    try std.testing.expect(f.pos > 0.5 and f.release() == false);
+}
+
+test "D109: a held knob grows past the track and carries the rim" {
+    var tg: glass.Toggle = .{};
+    tg.hold(0.5, 0, false);
+    const st = glass.ToggleStyle{ .accent = 0xff3aeef2, .size = 16.0 / 28.0, .grow = 0.6, .rim = 230, .fringe = 150 };
+    const two = tg.instances(0, 0, st, 2);
+    const knob_h = two[1].uv[1] * 2 / 2; // half height × 2, in pt (scale 2)
+    try std.testing.expect(knob_h > 16); // taller than the 16-pt track
+    try std.testing.expectEqual(@as(u32, 230), (two[1].kind >> 8) & 255);
+    try std.testing.expectEqual(draw.Kind.glass, draw.kindOf(two[1].kind));
 }

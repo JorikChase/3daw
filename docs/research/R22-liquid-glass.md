@@ -319,7 +319,7 @@ Done on 2026-12-10 (`docs/tests/liquid-glass/report.md` has the screenshots and 
 - **D109 wired.** `src/ui/glass_switch.zig` draws on/off toggle buttons (the clip bar's Warp and
   Loop, a plugin's Sandbox) as `glass.Toggle` in the **Aero** looks (Alien Studio) and the
   **3die** looks, where it is **3die yellow** in every variant (Paper's accent is black) and the
-  held glass knob leans 18 % yellow. Only the drawing changes: ids, roles, sizes and hit rects are
+  held glass knob leans 8 % yellow (18 % at first). Only the drawing changes: ids, roles, sizes and hit rects are
   those of `wg.button` (D59). Springs run on the D65 clock (headless and Motion Off: at rest).
 - **Light and dark switch colours measured** on macOS 26's own switch (new captures): off track
   = black (light) or white (dark) at 10 %; dark knob off = white letting 13 % of the backdrop
@@ -335,6 +335,11 @@ Done on 2026-12-10 (`docs/tests/liquid-glass/report.md` has the screenshots and 
   **dispersion** (G and B copies of text pulled through the fold ≈ 5 pt apart). Our model keeps
   the measured Apple behaviour (rim the same on every side, α ≈ 0.35 within 1 pt; no dispersion
   on large shapes). If Jorik wants the reference look, it is a style option on top, not a fix.
+
+- **Follow-up (Jorik tried it):** the switches drag (knob follows the pointer as glass; a click
+  flips, a drag ends at the nearer end, a flick goes its way), and the held knob is made visible on
+  flat colour: it rises past the track, with a lit rim and an edge fringe (switch knobs only), and
+  the generic press overlay no longer covers it. Verified live over MCP (report §1b).
 
 Still open:
 - **Sliders and the rest of the glass UX** (D109): three slider proposals are in the report,

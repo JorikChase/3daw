@@ -58,6 +58,10 @@ pub const Shape = struct {
     knob_grey: u8 = 0,
     /// How far the opaque knob leans to the tint's colour (0…255; dark "on" knob: ~38 = 15 %).
     knob_tint: u8 = 0,
+    /// D109 switch knobs: a lit rim (upper edge bright, lower edge shaded) and a colour fringe at
+    /// the edge, 0…255 (kind bits 8–15 / 16–23). 0 = the measured model only.
+    rim: u8 = 0,
+    fringe: u8 = 0,
 };
 
 /// One glass shape (Kind.glass). The quad is padded for the shadow.
@@ -74,7 +78,7 @@ pub fn shapeInstance(s: Shape, scale: f32) draw.Instance {
         .uv = .{ s.w / 2 * scale, s.h / 2 * scale, scale, s.morph },
         .clip = s.clip,
         .color = s.tint,
-        .kind = @intFromEnum(draw.Kind.glass),
+        .kind = @intFromEnum(draw.Kind.glass) | (@as(u32, s.rim) << 8) | (@as(u32, s.fringe) << 16),
         .radius = @min(s.radius, @min(s.w, s.h) / 2) * scale,
         .extra = @floatFromInt(bits),
     };
@@ -139,9 +143,10 @@ pub const Toggle = struct {
         const th = h * z;
         const off_track = if (st.dark) tk.rgba(255, 255, 255, 26) else tk.rgba(0, 0, 0, 26);
         const track = rectInstance(x, y, tw, th, th / 2, mixRgba(off_track, st.accent | 0xff000000, t.track.x), scale, st.clip);
-        const g = 1 + 0.2 * t.grow.x; // the knob grows ~20 % while held / moving
+        const g = 1 + 0.2 * t.grow.x; // the knob grows ~20 % while held / moving (macOS)
+        const gh = 1 + st.grow * t.grow.x; // the app's switches grow taller: past the track
         const kw = knob_w * z * g;
-        const kh = knob_h * z * g;
+        const kh = knob_h * z * gh;
         const travel = tw - knob_w * z - 4 * z;
         const cx = x + 2 * z + knob_w * z / 2 + travel * t.pos.x;
         // knob tint: the tint's colour (accent unless set), alpha = the pressed glass's tint
@@ -159,6 +164,8 @@ pub const Toggle = struct {
             .clip = st.clip,
             .knob_grey = if (st.dark) @intFromFloat(@round(34 * (1 - t.track.x))) else 0,
             .knob_tint = if (st.dark) @intFromFloat(@round(38 * t.track.x)) else 0,
+            .rim = @intFromFloat(@round(@as(f32, @floatFromInt(st.rim)) * std.math.clamp(t.glass.x, 0, 1))),
+            .fringe = @intFromFloat(@round(@as(f32, @floatFromInt(st.fringe)) * std.math.clamp(t.glass.x, 0, 1))),
         }, scale);
         return .{ track, knob };
     }
@@ -181,6 +188,24 @@ pub const Toggle = struct {
         }
         t.update(dt);
     }
+    /// Being dragged: the knob sits at `pos` (0 off … 1 on) under the pointer, as glass; the track
+    /// colour follows the side it is on. Release with `follow` (the springs carry on from here).
+    pub fn hold(t: *Toggle, pos: f32, dt: f32, animate: bool) void {
+        const p = std.math.clamp(pos, 0, 1);
+        t.on = p > 0.5;
+        t.pressed = true;
+        if (animate) t.update(dt) else {
+            const v: f32 = if (t.on) 1 else 0;
+            t.track = Spring.init(v, rates.toggle_track);
+            t.grow = Spring.init(1, rates.press_grow);
+            t.glass = Spring.init(1, rates.to_glass);
+        }
+        t.pos = Spring.init(p, rates.toggle_slide);
+    }
+    /// Knob travel (points) of a switch `size` × the macOS one.
+    pub fn travelOf(size: f32) f32 {
+        return (w - knob_w - 4) * size;
+    }
     pub fn busy(t: *const Toggle) bool {
         const v: f32 = if (t.on) 1 else 0;
         return !t.pos.settled(v) or !t.track.settled(v) or t.grow.x > 1e-3 or t.glass.x > 1e-3;
@@ -198,6 +223,11 @@ pub const ToggleStyle = struct {
     tint: u32 = 0,
     /// × the macOS large switch (64 × 28 pt).
     size: f32 = 1,
+    /// Extra knob height while held (macOS: 0.2, the knob stays inside the track).
+    grow: f32 = 0.2,
+    /// Lit rim and edge fringe of the held knob (Shape.rim / Shape.fringe at full glass).
+    rim: u8 = 0,
+    fringe: u8 = 0,
     clip: [4]f32 = .{ 0, 0, 1e9, 1e9 },
 };
 

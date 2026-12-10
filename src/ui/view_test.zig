@@ -1893,6 +1893,44 @@ test "M4 arrangement: drag a MIDI clip to another track; left trim keeps notes; 
     try testing.expectEqual(8 * tpq, f.p.tracks.items[4].midi_clips.items[0].start);
 }
 
+test "D109: in 3die the Warp glass switch acts on release; a click flips it, a drag ends at the nearer end; held it is glass" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    f.v.tok.look.skin = .die;
+    gpa.free(try f.frame(.{}));
+    const clip = f.p.tracks.items[0].clips.items[1].id;
+    try f.click(.{ .clip = clip }, .{});
+    gpa.free(try f.frame(.{}));
+    const sw: view.Target = .{ .clip_warp = clip };
+    const r = f.v.findNode(sw).?.rect;
+    const y = r.y + r.h / 2;
+    // press alone changes nothing; the knob is glass while held
+    try f.ev(.{ .pointer_down = .{ .x = r.x + 6, .y = y } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.p.tracks.items[0].clips.items[1].warp.on);
+    try testing.expect(f.v.drag == .gswitch);
+    const held = f.v.gsw.get("clip_bar.warp", false);
+    try testing.expect(held.glass.x > 0.99 and held.pos.x < 0.01);
+    try f.ev(.{ .pointer_up = .{ .x = r.x + 6, .y = y } }); // a click: on
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].clips.items[1].warp.on);
+    // a short drag back (less than half the travel): stays on
+    try drag(&f, .{ r.x + r.w - 6, y }, .{ r.x + r.w - 10, y }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.p.tracks.items[0].clips.items[1].warp.on);
+    // dragged to the other end and held: the knob follows, nothing committed yet
+    try f.ev(.{ .pointer_down = .{ .x = r.x + r.w - 6, .y = y } });
+    try f.ev(.{ .pointer_move = .{ .x = r.x + r.w - 13, .y = y } }); // 7 of ~12.6 pt travel
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.drag.gswitch.pos > 0.2 and f.v.drag.gswitch.pos < 0.8);
+    try testing.expect(f.p.tracks.items[0].clips.items[1].warp.on);
+    try f.ev(.{ .pointer_move = .{ .x = r.x, .y = y } });
+    try f.ev(.{ .pointer_up = .{ .x = r.x, .y = y } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.p.tracks.items[0].clips.items[1].warp.on);
+}
+
 test "M4 stretch: clip warp bar toggles warp, cycles the mode, transposes; markers drawn; warped left trim follows markers" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 2);

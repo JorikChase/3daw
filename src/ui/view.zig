@@ -863,6 +863,8 @@ const Drag = union(enum) {
     /// dragged to another slot.
     sess_clip: struct { clip: Id, x0: f32, y0: f32, held: bool, dragging: bool = false, copy: bool = false },
     clip_list_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
+    /// D109: a glass switch pressed / dragged (acts on release; glass_switch.zig).
+    gswitch: @import("glass_switch.zig").Drag(Target),
     clip_gain: struct { clip: Id, y0: f32, db0: f32, h: f32 },
     clip_gain_bar: struct { clip: Id, x0: f32, y0: f32, db0: f32, w: f32, moved: bool },
     live: live_ui.DragS,
@@ -1974,7 +1976,14 @@ pub const View = struct {
             },
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase, .shaper_param, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
-            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step => devices.pointerDown(v, L, p, target, x, y, clicks),
+            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step => {
+                // D109: in the glass looks a switch acts on release, so it can be dragged
+                if (!v.right_down and @import("glass_switch.zig").enabled(&v.tok)) if (devices.switchValue(p, target)) |on| if (v.findNode(target)) |n| {
+                    v.drag = .{ .gswitch = .start(target, on, x, n.rect, v.anim.t) };
+                    return;
+                };
+                devices.pointerDown(v, L, p, target, x, y, clicks);
+            },
             .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y, clicks),
             .inst_pad, .pad_param, .inst_orb, .inst_zones, .rack_cell, .rack_bank, .rack_pick, .rack_keys, .rack_choke, .rack_wave => @import("inst_ui.zig").pointerDown(v, p, target, x, y, mods, clicks),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
@@ -1998,6 +2007,7 @@ pub const View = struct {
         }
         switch (v.drag) {
             .mod_route => automation.pointerUp(v, p, x, y),
+            .gswitch => |d| devices.setSwitch(v, p, d.target, d.release()),
             .tune_draw => tune_ui.pointerUp(v, x, y),
             .plugin_param => |d| v.req(.{ .plugin_param = .{ .device = d.dev, .param = d.param, .value = d.last, .gesture = .end } }),
             .panel_xy => |d| {
@@ -2047,6 +2057,7 @@ pub const View = struct {
     fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
         switch (v.drag) {
             .none => {},
+            .gswitch => |*d| d.move(x, v.anim.t),
             .comp => takes.pointerDrag(v, L, x, mods),
             .tempo => |*d| {
                 const step: f64 = if (mods.shift) 0.05 else 0.5;
