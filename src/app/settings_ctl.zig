@@ -261,7 +261,7 @@ pub fn mcpStatus(app: *App, snap: *const engine.Status) mcp.AudioStatus {
     const a = &ts.audio;
     const s = &app.settings;
     for (0..a.n_inputs) |k| s.peak_db[k] = @max(-150, @import("dsp").linToDb(a.in_peaks[k]));
-    return .{ .output = a.out_name, .input = a.in_name, .sample_rate = a.sample_rate, .buffer = a.buffer, .in_latency_ms = a.in_latency_ms, .out_latency_ms = a.out_latency_ms, .overall_ms = a.overall_ms, .input_peak_db = s.peak_db[0..a.n_inputs], .microphone = @tagName(a.mic), .problem = a.problem };
+    return .{ .output = a.out_name, .input = a.in_name, .sample_rate = a.sample_rate, .buffer = a.buffer, .in_latency_ms = a.in_latency_ms, .out_latency_ms = a.out_latency_ms, .overall_ms = a.overall_ms, .input_peak_db = s.peak_db[0..a.n_inputs], .microphone = @tagName(a.mic), .problem = a.problem, .xruns = snap.xruns, .rec_dropped_frames = snap.rec_dropped_frames };
 }
 
 fn anyArmedAudio(app: *const App) bool {

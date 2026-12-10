@@ -555,6 +555,11 @@ pub const Window = struct {
         msg(void, sub, "setFrame:", .{frame});
     }
 
+    /// In native fullscreen (NSWindowStyleMaskFullScreen): the window buttons are hidden.
+    pub fn fullscreen(self: *const Window) bool {
+        return msg(u64, self.window, "styleMask", .{}) & (1 << 14) != 0;
+    }
+
     pub fn sizePoints(self: *const Window) struct { w: f32, h: f32, scale: f32 } {
         const b = msg(CGRect, self.view, "bounds", .{});
         const scale = msg(f64, self.window, "backingScaleFactor", .{});

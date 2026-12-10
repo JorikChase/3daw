@@ -49,6 +49,13 @@ Jorik's log showed only `audio: MacBook Pro Speakers at 48000 Hz, buffer 128`. T
 - Starting from inside the Claude app does not work for the microphone: Claude itself has no microphone
   permission.
 
+**While recording:**
+- Each take grows on the timeline with its waveform every frame. The audio thread sends one peak/RMS block
+  per 256 input frames through a wait-free ring.
+- Recording at buffer 128 measured 0 xruns, 0 dropped frames, and no change in UI frame timing.
+- A loopback test shows recorded clicks land on the metronome to the sample.
+- Numbers: docs/ux/audio-settings/README.md.
+
 A fake input (`TDAW_FAKE_INPUT=1`) replaces device input with a 220 Hz test signal on inputs 1–2. Use it
 to test meters and recording without a microphone. The engine tests inject input through `processCycle`.
 

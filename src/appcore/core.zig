@@ -37,6 +37,22 @@ test {
     _ = session;
 }
 
+const LiveTake = struct {
+    track: core.Id,
+    take: u32,
+    /// Timeline sample of peak[0].
+    start: i64,
+    peak: std.ArrayList(f32) = .empty,
+    rms: std.ArrayList(f32) = .empty,
+    acc_n: u32 = 0,
+    acc_peak: f32 = 0,
+    acc_sq: f32 = 0,
+    fn deinit(l: *LiveTake, gpa: std.mem.Allocator) void {
+        l.peak.deinit(gpa);
+        l.rms.deinit(gpa);
+    }
+};
+
 pub const Host = struct {
     ctx: *anyopaque,
     vt: *const VTable,
@@ -116,6 +132,9 @@ pub const Core = struct {
     midi_takes: u32 = 0,
     // status buffers
     ui_meters: std.ArrayList(T.Meter) = .empty,
+    /// Takes being recorded: live peaks from the engine, until the finished take replaces them.
+    live: std.ArrayList(LiveTake) = .empty,
+    ui_live: std.ArrayList(T.RecLive) = .empty,
     live_params: std.ArrayList(T.ParamValue) = .empty,
     live_mods: std.ArrayList(T.ModValue) = .empty,
     fx_gr: std.ArrayList(T.FxGr) = .empty,
@@ -135,6 +154,9 @@ pub const Core = struct {
         c.tunec.deinit();
         c.sess.deinit(gpa);
         c.ui_meters.deinit(gpa);
+        for (c.live.items) |*l| l.deinit(gpa);
+        c.live.deinit(gpa);
+        c.ui_live.deinit(gpa);
         c.live_params.deinit(gpa);
         c.live_mods.deinit(gpa);
         c.fx_gr.deinit(gpa);
@@ -472,10 +494,76 @@ pub const Core = struct {
     /// Every frame: automation latch, finished audio/MIDI takes, session capture and slot
     /// recordings. (The shell drains its own recorder thread / ring first.)
     pub fn poll(c: *Core) void {
+        c.pollLive();
         c.pollRecord();
         c.pollRecorded();
         c.pollMidiRecorded();
         session.poll(c);
+    }
+
+    /// Live waveform: append the engine's peak blocks to the take being recorded on each track.
+    fn pollLive(c: *Core) void {
+        var buf: [512]engine.LivePeak = undefined;
+        while (true) {
+            const n = c.eng.drainLivePeaks(&buf);
+            for (buf[0..n]) |b| c.addLivePeak(b) catch {};
+            if (n < buf.len) break;
+        }
+    }
+
+    fn addLivePeak(c: *Core, b: engine.LivePeak) !void {
+        const l = for (c.live.items) |*x| {
+            if (x.track == b.track and x.take == b.take) break x;
+        } else blk: {
+            // a new take on this track replaces what an older one left
+            var i: usize = 0;
+            while (i < c.live.items.len) {
+                if (c.live.items[i].track == b.track) {
+                    c.live.items[i].deinit(c.gpa);
+                    _ = c.live.swapRemove(i);
+                } else i += 1;
+            }
+            try c.live.append(c.gpa, .{ .track = b.track, .take = b.take, .start = b.pos });
+            break :blk &c.live.items[c.live.items.len - 1];
+        };
+        if (b.pos < 0) { // compensation before the song start: those frames are dropped
+            l.start = b.pos + b.n;
+            return;
+        }
+        // whatever the device buffer, the UI gets one value per `chunk_frames`
+        l.acc_n += b.n;
+        l.acc_peak = @max(l.acc_peak, b.peak);
+        l.acc_sq += b.sum_sq;
+        if (l.acc_n >= engine.record.chunk_frames) {
+            try l.peak.append(c.gpa, l.acc_peak);
+            try l.rms.append(c.gpa, @sqrt(l.acc_sq / @as(f32, @floatFromInt(l.acc_n))));
+            l.acc_n = 0;
+            l.acc_peak = 0;
+            l.acc_sq = 0;
+        }
+    }
+
+    fn dropLive(c: *Core, track: core.Id) void {
+        var i: usize = 0;
+        while (i < c.live.items.len) {
+            if (c.live.items[i].track == track) {
+                c.live.items[i].deinit(c.gpa);
+                _ = c.live.swapRemove(i);
+            } else i += 1;
+        }
+    }
+
+    fn liveViews(c: *Core, sr: f64) []const T.RecLive {
+        c.ui_live.clearRetainingCapacity();
+        const bpm = c.project.tempo_bpm;
+        for (c.live.items) |*l| c.ui_live.append(c.gpa, .{
+            .track = l.track,
+            .start = core.time.sampleToTick(@floatFromInt(@max(l.start, 0)), bpm, sr),
+            .block_ticks = @as(f64, @floatFromInt(engine.record.chunk_frames)) / sr * bpm / 60.0 * @as(f64, @floatFromInt(core.time.ticks_per_quarter)),
+            .peak = l.peak.items,
+            .rms = l.rms.items,
+        }) catch break;
+        return c.ui_live.items;
     }
 
     /// Finished audio takes → media table + store → a clip (or a slot clip / loop takes).
@@ -483,6 +571,7 @@ pub const Core = struct {
         const takes = c.eng.drainRecorded(c.gpa) catch return;
         defer c.gpa.free(takes);
         for (takes) |*t| {
+            c.dropLive(t.track); // the real clip replaces the live one
             var cmd = t.commit(c.gpa, c.project, c.media.*) catch |e| {
                 std.log.err("recorded take for track {d} could not be registered: {t}", .{ t.track, e });
                 t.deinit(c.gpa);
@@ -631,6 +720,7 @@ pub const Core = struct {
             .slot_rec_track = if (c.sess.rec) |r| r.track else 0,
             .slot_rec_scene = if (c.sess.rec) |r| r.scene else 0,
             .rec_prefs = c.rec_prefs,
+            .rec_live = c.liveViews(s.sample_rate),
             .audio = audioView(&s),
             .message = message,
             .severity = severity,

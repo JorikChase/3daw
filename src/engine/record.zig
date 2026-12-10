@@ -9,6 +9,8 @@ const Io = std.Io;
 pub const chunk_frames = 256;
 pub const max_rec_tracks = 16;
 
+extern "c" fn pthread_set_qos_class_self_np(qos: c_uint, rel: c_int) c_int;
+
 pub const Chunk = struct {
     kind: enum(u8) { begin, data, end },
     take: u32,
@@ -24,7 +26,9 @@ pub const Chunk = struct {
     data: [chunk_frames]f32 = undefined,
 };
 
-pub const Ring = core.rt.Spsc(Chunk, 2048); // ≈ 2 MiB, ~10 s of one mono track at 48 kHz
+/// ≈ 8.7 MiB: ~44 s of one mono track at 48 kHz, ~11 s of four. A loaded machine (a screenshot,
+/// other apps) once held the disk thread off for ~2.7 s, more than the old 2048 chunks of 4 tracks.
+pub const Ring = core.rt.Spsc(Chunk, 8192);
 
 /// A finished recording. `samples` are the take (mono, at `sample_rate`), owned until `commit`.
 pub const Take = struct {
@@ -116,6 +120,8 @@ pub const Recorder = struct {
     }
 
     pub fn threadMain(r: *Recorder) void {
+        // macOS: user-interactive QoS, so a busy main thread / GPU never starves the writer
+        if (comptime @import("builtin").os.tag == .macos) _ = pthread_set_qos_class_self_np(0x21, 0);
         while (true) {
             const had = r.drain();
             if (!r.running.load(.acquire) and !had) break;

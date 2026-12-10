@@ -344,8 +344,14 @@ pub const Layout = struct {
     tabs_x: f32 = 0,
     /// D77 look toggle shown in the control bar (a very narrow window drops it; ⌘K/MCP keep it).
     theme_toggle: bool = true,
+    /// macOS: how far the window buttons (close / minimise / zoom, over the transparent title
+    /// bar) reach into the control bar from its left edge; 0 in fullscreen and elsewhere. Nothing
+    /// is drawn there: the transport starts right of them, and the framed looks' ident gives way.
+    lead: f32 = 0,
 
     pub const top_h: f32 = 40;
+    /// Width of the macOS window buttons from the window's left edge (plus a margin).
+    pub const traffic_inset: f32 = 78;
     pub const ruler_h: f32 = 22;
     /// Default track-header column width (the user drags it, `View.header_w`).
     pub const header_w_default: f32 = 220;
@@ -763,6 +769,8 @@ pub const View = struct {
     dock_dev: ?Id = null,
     dock_sent: ?struct { dev: Id, rect: Rect } = null,
     dialog: Dialog = .none,
+    /// macOS native fullscreen (the window layer sets it): no window buttons to keep clear of.
+    fullscreen: bool = false,
     join_text: [512]u8 = undefined,
     join_len: usize = 0,
     param_scroll: u32 = 0,
@@ -2241,6 +2249,7 @@ pub const View = struct {
                 if (r.x > L.lanes.x + L.lanes.w or r.x + r.w < L.lanes.x) continue;
                 v.emitClip(e, L, p, tr, c, r);
             }
+            @import("live_rec_ui.zig").emitTrack(v, e, L, tr, i); // the take being recorded, growing
             piano.emitArrangeClips(v, e, L, p, tr, i);
             shaper.emitTrackLanes(v, e, L, p, tr, i, row);
             v.emitHeader(e, L, tr, i, row, sel_t);

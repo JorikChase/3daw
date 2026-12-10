@@ -162,6 +162,9 @@ pub const AudioStatus = struct {
     microphone: []const u8 = "unknown",
     /// What is wrong with input and how to fix it ("" = fine).
     problem: []const u8 = "",
+    /// Device overloads + discontinuities since start; recorded frames lost to a full ring.
+    xruns: u64 = 0,
+    rec_dropped_frames: u64 = 0,
 };
 
 pub const JobStatus = struct {

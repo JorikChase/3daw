@@ -2820,3 +2820,62 @@ test "count-in: record_at plays from the pre-roll and the take starts where reco
         try testing.expect(err >= 0 and err < core.time.sampleToTick(256, 120, 48_000));
     }
 }
+
+test "loopback: a recorded metronome lands on the metronome to the sample (round trip = compensation)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Loop") } })).created;
+    _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t, .on = true } });
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.setProjectDir(tmp.dir, "Rec.3daw");
+    try e.publish(&p, &store);
+    e.setMetronome(true, 0.5);
+    // the cable: output comes back as input D samples later; the driver reports exactly that
+    const D = 480; // 10 ms
+    try e.applySetup(.{ .driver_comp_ms = 10 });
+    var played: std.ArrayList(f32) = .empty; // output by timeline sample, from 96 000 on
+    defer played.deinit(gpa);
+    try e.transport(.{ .locate = q(4) });
+    try e.transport(.record);
+    const block = 128;
+    var ol: [block]f32 = undefined;
+    var or_: [block]f32 = undefined;
+    var in: [block]f32 = undefined;
+    var pos: usize = 0;
+    while (pos < 48_000 * 3) : (pos += block) {
+        for (&in, 0..) |*x, k| x.* = if (pos + k >= D) played.items[pos + k - D] else 0;
+        e.processCycle(&.{&in}, &ol, &or_);
+        try played.appendSlice(gpa, &ol);
+    }
+    try e.transport(.stop);
+    e.processCycle(&.{}, ol[0..64], or_[0..64]);
+    var takes: []engine.Take = &.{};
+    var waited: usize = 0;
+    while (takes.len == 0 and waited < 2000) : (waited += 5) {
+        gpa.free(takes);
+        takes = try e.drainRecorded(gpa);
+        if (takes.len == 0) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    defer {
+        for (takes) |*tk| tk.deinit(gpa);
+        gpa.free(takes);
+    }
+    try testing.expectEqual(@as(usize, 1), takes.len);
+    const tk = &takes[0];
+    // the take starts D samples before the record position…
+    try testing.expectEqual(core.time.sampleToTick(96_000 - D, 120, 48_000), tk.start);
+    // …so take sample i is what played at timeline sample (96 000 − D + i): silence before the
+    // record position, then the clicks exactly where they were played (24-bit rounding only)
+    var clicks: usize = 0;
+    for (tk.samples, 0..) |x, i| {
+        const want: f32 = if (i < D) 0 else played.items[i - D];
+        try testing.expect(@abs(x - want) <= 1.0 / 8388608.0);
+        if (i >= D and @abs(want) > 0.05 and (i == D or @abs(played.items[i - D - 1]) <= 0.05)) clicks += 1;
+    }
+    try testing.expect(clicks >= 4); // beats at 2 s, 2.5 s, … were recorded
+}

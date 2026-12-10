@@ -153,6 +153,12 @@ const meter_ring = 4;
 
 const RecTrack = struct { track: core.Id, input: u8, ending: bool = false };
 
+/// Live waveform while recording: one block of `record.chunk_frames` input frames of a track
+/// being recorded (audio thread → `Engine.drainLivePeaks`, wait-free). `pos` is the timeline
+/// sample the block lands on (latency-compensated, like the take).
+pub const LivePeak = struct { track: core.Id, take: u32, pos: i64, n: u16, peak: f32, sum_sq: f32 };
+pub const LiveRing = core.rt.Spsc(LivePeak, 8192); // ≈ 40 s of 8 tracks at 48 kHz between drains
+
 /// Everything the audio thread touches. Allocated and pre-touched before the device starts.
 /// A one-shot audition buffer (⌘K sound preview, D33): mixed into the device output after the
 /// project, independent of the transport, never recorded or rendered offline.
@@ -190,9 +196,13 @@ const Rt = struct {
     recording: bool = false,
     /// Count-in: sample where recording starts (-1 = none pending).
     rec_at: i64 = -1,
+    /// The compensation the current take started with (live peaks use the same).
+    rec_take_comp: i64 = 0,
     take: u32 = 0,
     rec: [record.max_rec_tracks]RecTrack = undefined,
     n_rec: usize = 0,
+    live: LiveRing = .{},
+    live_dropped: core.rt.Atomic(u64) = .init(0),
     /// M4: MIDI takes (audio thread → `Engine.drainMidiTakes`) and the MIDI tracks recording.
     midi_rec: graph.midi.RecRing = .{},
     midi_rec_tracks: [32]core.Id = undefined,
@@ -523,6 +533,14 @@ pub const Engine = struct {
     }
 
     /// Finished takes (caller owns the slice and each Take; see `Take.commit`).
+    /// Live waveform blocks of the takes being recorded, oldest first, into `out` (main thread,
+    /// every frame). Returns how many.
+    pub fn drainLivePeaks(e: *Engine, out: []LivePeak) usize {
+        var n: usize = 0;
+        while (n < out.len) : (n += 1) out[n] = e.rt.live.pop() orelse break;
+        return n;
+    }
+
     pub fn drainRecorded(e: *Engine, gpa: std.mem.Allocator) ![]Take {
         return e.recorder.takeDone(gpa);
     }
@@ -983,6 +1001,7 @@ fn startRec(rt: *Rt, g: *const Graph) void {
     rt.n_rec = 0;
     // Latency compensation: what arrives now was played against the song `comp` samples ago.
     const comp = rt.rec_comp.load(.acquire);
+    rt.rec_take_comp = comp;
     const at = r.pos - comp;
     const skip: u32 = if (at < 0) @intCast(@min(-at, std.math.maxInt(u32))) else 0;
     for (g.tracks) |t| {
@@ -1005,6 +1024,7 @@ fn startRec(rt: *Rt, g: *const Graph) void {
 
 fn pushRec(rt: *Rt, inputs: []const []const f32, n: usize) void {
     const pos = rt.renderer.pos;
+    const comp = rt.rec_take_comp;
     for (rt.rec[0..rt.n_rec]) |rec| {
         if (rec.ending) continue;
         const src = if (rec.input < inputs.len) inputs[rec.input] else rt.zeros[0..n];
@@ -1014,6 +1034,14 @@ fn pushRec(rt: *Rt, inputs: []const []const f32, n: usize) void {
             var c: record.Chunk = .{ .kind = .data, .take = rt.take, .track = rec.track, .pos = pos + @as(i64, @intCast(off)), .n = @intCast(k) };
             @memcpy(c.data[0..k], src[off..][0..k]);
             if (!rt.rec_ring.push(c)) _ = rt.rec_dropped.fetchAdd(k, .monotonic);
+            var pk: f32 = 0;
+            var ss: f32 = 0;
+            for (c.data[0..k]) |x| {
+                pk = @max(pk, @abs(x));
+                ss += x * x;
+            }
+            if (!rt.live.push(.{ .track = rec.track, .take = rt.take, .pos = c.pos - comp, .n = @intCast(k), .peak = pk, .sum_sq = ss }))
+                _ = rt.live_dropped.fetchAdd(1, .monotonic);
             off += k;
         }
     }

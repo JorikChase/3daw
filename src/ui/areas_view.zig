@@ -289,6 +289,7 @@ pub fn layoutFrom(v: *const View, s: *const at.Solution) Layout {
     const main: Rect = if (st.arr != nil and s.shown[st.arr]) content(v, s, st.arr) else .{};
     const panel: Rect = if (st.detail != nil and s.shown[st.detail]) content(v, s, st.detail) else .{};
     var L = Layout.fromAreas(v.w, v.h, top, main, panel, v.header_w, v.trackHDefault());
+    L.lead = lead(v, top);
     L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidthIn(v, L) + 8 else 0;
     if (top.h > 0) L.tabs_x = tabsRect(v, L).x; // D77: the look toggle goes left of the tabs
     L.theme_toggle = top.h > 0 and tabsMode(v, L) != .no_toggle;
@@ -1318,6 +1319,16 @@ fn tabsRoom(v: *const View, top: Rect) f32 {
     return tabsRight(v, top) - (top.x + 464 + 46 + 8); // right of AUTO (view.transportRects)
 }
 
+/// macOS: the window buttons sit over the transparent title bar at the top-left. When the control
+/// bar is there, its left 78 pt are theirs (the transport starts at 84 in every look; a look
+/// never changes layout), except in fullscreen, where they only appear with the menu bar.
+pub fn lead(v: *const View, top: Rect) f32 {
+    if (comptime @import("builtin").os.tag != .macos) return 0;
+    if (v.fullscreen) return 0; // the buttons only show with the menu bar, over everything
+    if (top.h > 0 and top.y < 20 and top.x < Layout.traffic_inset) return Layout.traffic_inset - top.x;
+    return 0;
+}
+
 fn tabNatural(v: *const View, label: []const u8) f32 {
     return @round(v.emitter(&.{}).measure(.xs_medium, label)) + 16;
 }
@@ -1338,11 +1349,18 @@ pub fn plan(v: *const View, room: f32) Plan {
         for (0..p.n) |k| p.w[k] = nat[k];
         return p;
     }
-    if (n * (tab_min + 2) + add_w + tog <= room) {
+    if (n * (tab_min + 2) + add_w + tog <= room) shrink: {
         p.mode = .shrink;
         const avail = room - tog - add_w - 2 * n;
-        for (0..p.n) |k| p.w[k] = @max(tab_min, @floor(nat[k] * avail / sum));
-        return p;
+        var used: f32 = 0;
+        for (0..p.n) |k| {
+            p.w[k] = @max(tab_min, @floor(nat[k] * avail / sum));
+            used += p.w[k];
+        }
+        // the tab_min floor can add up past the room: then overflow instead
+        if (used <= avail) return p;
+        p.w = @splat(0);
+        break :shrink;
     }
     // overflow: the active tab first, then the others in order while they fit
     p.mode = .overflow;

@@ -79,6 +79,18 @@ pub const Status = struct {
     rec_prefs: RecordPrefs = .{},
     /// Settings ▸ MIDI: connected input ports and whether each feeds tracks.
     midi_ports: []const MidiPort = &.{},
+    /// Takes being recorded right now: the clip grows with its waveform every frame.
+    rec_live: []const RecLive = &.{},
+};
+
+/// A take being recorded: one peak / RMS value per `block_ticks` from `start` (latency-compensated,
+/// where the clip will land).
+pub const RecLive = struct {
+    track: core.Id,
+    start: core.Tick,
+    block_ticks: f64,
+    peak: []const f32,
+    rms: []const f32,
 };
 
 // ---- Settings (docs/research/R25-live-preferences.md)

@@ -23,6 +23,8 @@ pub const max_tracks = engine.max_tracks;
 pub const Range = engine.Range;
 pub const RenderStats = engine.RenderStats;
 pub const Take = engine.Take;
+/// Live waveform blocks while recording.
+pub const LivePeak = engine.LivePeak;
 pub const Graph = graph.Graph;
 pub const renderToBuffers = engine.renderToBuffers;
 pub const renderOfflineTo = engine.renderOfflineTo;
