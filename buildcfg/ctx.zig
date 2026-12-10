@@ -16,6 +16,8 @@ pub const Ctx = struct {
     mcp: *std.Build.Module = undefined,
     ui: *std.Build.Module = undefined,
     appcore: *std.Build.Module = undefined,
+    /// D94: the pattern format + shipped library, shared by io and ui (one module per build).
+    patterns: *std.Build.Module = undefined,
 
     /// Registers `test-<name>` for a module and adds it to `zig build test`.
     pub fn addTests(c: *Ctx, b: *std.Build, name: []const u8, mod: *std.Build.Module) void {
@@ -25,3 +27,13 @@ pub const Ctx = struct {
         c.test_all.dependOn(&run.step);
     }
 };
+
+/// D94: `src/io/patterns.zig` (ZON pattern format, render, export) with the shipped library
+/// (`design/patterns/*.zon`, embedded) as its own module: `io` re-exports it and the UI's
+/// pattern list parses and applies it. One instance per compilation (a file sits in one module).
+pub fn patternsModule(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const m = b.createModule(.{ .root_source_file = b.path("src/io/patterns.zig"), .target = target, .optimize = optimize });
+    m.addImport("core", core);
+    m.addAnonymousImport("pattern_lib", .{ .root_source_file = b.path("design/patterns/lib.zig") });
+    return m;
+}

@@ -49,6 +49,8 @@ fn headless(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.Op
     const io = M.mod(b, "src/io/root.zig", t, optimize);
     io.addImport("core", core);
     io.addImport("dsp", dsp);
+    const patterns = @import("ctx.zig").patternsModule(b, core, t, optimize); // D94
+    io.addImport("patterns", patterns);
     const platform = M.mod(b, "src/platform/root.zig", t, optimize);
     const popts = b.addOptions();
     popts.addOption([]const u8, "shim", "");
@@ -79,6 +81,7 @@ fn headless(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.Op
     // the UI without a window: layout, hit-testing, input → requests (src/ui/headless.zig)
     const ui = M.mod(b, "src/ui/headless.zig", t, optimize);
     ui.addImport("core", core);
+    ui.addImport("patterns", patterns);
     var out: [8]Built = undefined;
     for ([_][]const u8{ "core", "dsp", "io", "platform", "engine", "mcp", "sounds", "ui" }, [_]*std.Build.Module{ core, dsp, io, platform, engine, mcp, sounds, ui }, 0..) |n, m, i| {
         out[i] = .{ .name = n, .exe = b.addTest(.{ .root_module = m, .name = b.fmt("test-{s}", .{n}) }) };

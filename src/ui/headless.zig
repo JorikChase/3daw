@@ -36,6 +36,7 @@ test {
     _ = @import("ctx_menu_test.zig");
     _ = @import("help_test.zig");
     _ = @import("fl_pt_test.zig");
+    _ = @import("patlib_test.zig"); // D94 pattern library list
     _ = @import("takes_auto_test.zig");
     _ = @import("session_test.zig");
     _ = @import("live_workflow_test.zig");

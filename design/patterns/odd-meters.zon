@@ -1,0 +1,72 @@
+// 3DAW pattern library (D94): odd meters. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Odd meters",
+    .about = "Grooves in 5/4, 7/8, 6/8, 9/8 and a 12/8 bell; separators mark the beat groups.",
+    .patterns = .{
+        .{
+            .name = "Five four",
+            .tempo = .{ 90, 140 },
+            .meter = .{ 5, 4 },
+            .length = 20,
+            .tags = .{ "5/4", "3+2" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|....|x.x.|x...|...." },
+                .{ .role = .snare, .steps = "....|x...|....|....|x..." },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x.o.|x.o.|x.o." },
+            },
+        },
+        .{
+            .name = "Seven eight",
+            .tempo = .{ 100, 160 },
+            .meter = .{ 7, 8 },
+            .length = 14,
+            .tags = .{ "7/8", "2+2+3" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|..x.|x....." },
+                .{ .role = .snare, .steps = "....|x...|...x.." },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x.o.o." },
+            },
+        },
+        .{
+            .name = "Six eight",
+            .tempo = .{ 60, 100 },
+            .meter = .{ 6, 8 },
+            .length = 12,
+            .tags = .{ "6/8", "ballad" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X.....|....x." },
+                .{ .role = .snare, .steps = "......|x....." },
+                .{ .role = .hat, .steps = "x.o.o.|x.o.o." },
+            },
+        },
+        .{
+            .name = "Nine eight",
+            .tempo = .{ 100, 150 },
+            .meter = .{ 9, 8 },
+            .steps_per_beat = 2,
+            .length = 9,
+            .tags = .{ "9/8", "2+2+2+3" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "x.|..|x.|..." },
+                .{ .role = .snare, .steps = "..|x.|..|x.." },
+                .{ .role = .hat, .steps = "xo|xo|xo|xoo" },
+            },
+        },
+        .{
+            .name = "Twelve eight bell",
+            .tempo = .{ 90, 130 },
+            .meter = .{ 12, 8 },
+            .steps_per_beat = 2,
+            .length = 12,
+            .tags = .{ "12/8", "bell", "traditional" },
+            .lanes = .{
+                .{ .role = .cowbell, .steps = "x.x.xx.x.x.x" },
+                .{ .role = .kick, .steps = "x.....x....." },
+                .{ .role = .conga, .steps = "..o..o..o..o" },
+                .{ .role = .shaker, .steps = "oooooooooooo" },
+            },
+        },
+    },
+}

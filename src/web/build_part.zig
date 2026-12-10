@@ -29,6 +29,8 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const io = M.mod(b, "src/io/root.zig", target, optimize);
     io.addImport("core", core);
     io.addImport("dsp", dsp);
+    const patterns = @import("../../buildcfg/ctx.zig").patternsModule(b, core, target, optimize); // D94
+    io.addImport("patterns", patterns);
     const plugins = M.mod(b, "src/plugins/web_stub.zig", target, optimize);
     plugins.addImport("core", core);
     const engine = M.mod(b, "src/engine/root.zig", target, optimize);
@@ -43,6 +45,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     engine.addOptions("engine_test", eopts);
     const ui = M.mod(b, "src/ui/web.zig", target, optimize);
     ui.addImport("core", core);
+    ui.addImport("patterns", patterns);
     @import("../ui/build_part.zig").addSrcmap(b, ui);
     ui.addIncludePath(b.path("src/ui/vendor"));
     ui.addCSourceFile(.{ .file = b.path("src/web/stb_web.c"), .flags = &.{ "-O2", "-ffreestanding" } });

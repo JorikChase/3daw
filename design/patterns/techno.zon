@@ -1,0 +1,72 @@
+// 3DAW pattern library (D94): techno. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Techno",
+    .about = "Straight four-on-the-floor, driving 16th hats, sparse claps and percussion; 125-140 BPM.",
+    .patterns = .{
+        .{
+            .name = "Driving",
+            .group = "Driving",
+            .variation = .a,
+            .tempo = .{ 128, 138 },
+            .tags = .{ "peak", "straight" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|X...|X...|X..." },
+                .{ .role = .hat, .steps = "gxgo|gxgo|gxgo|gxgo" },
+                .{ .role = .open_hat, .steps = "..x.|..x.|..x.|..x." },
+                .{ .role = .clap, .steps = "....|x...|....|x..." },
+            },
+        },
+        .{
+            .name = "Driving B",
+            .group = "Driving",
+            .variation = .b,
+            .tempo = .{ 128, 138 },
+            .tags = .{ "peak", "straight" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|X...|X...|X..." },
+                .{ .role = .hat, .steps = "gxgo|gxgo|gxgo|gxgo" },
+                .{ .role = .open_hat, .steps = "..x.|..x.|..x.|..x." },
+                .{ .role = .rim, .steps = "...o|..o.|.o..|o..o" },
+                .{ .role = .ride, .steps = "x.x.|x.x.|x.x.|x.x." },
+            },
+        },
+        .{
+            .name = "Driving fill",
+            .group = "Driving",
+            .variation = .fill,
+            .tempo = .{ 128, 138 },
+            .tags = .{ "fill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|X...|X...|...." },
+                .{ .role = .hat, .steps = "gxgo|gxgo|gxgo|xxxx" },
+                .{ .role = .clap, .steps = "....|x...|..x.|xxxX" },
+            },
+        },
+        .{
+            .name = "Rolling",
+            .tempo = .{ 130, 140 },
+            .tags = .{ "rumble", "hypnotic" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X..g|x..g|x..g|x..g" },
+                .{ .role = .hat, .steps = "..x.|..x.|..x.|..x." },
+                .{ .role = .shaker, .steps = "gogo|gogo|gogo|gogo" },
+                .{ .role = .perc, .steps = "....|...o|..o.|...." },
+            },
+            .bass = .{ .steps = ".xx.|.xx.|.xx.|.xx.", .notes = .{.{0}}, .root = 31 },
+        },
+        .{
+            .name = "Minimal",
+            .tempo = .{ 122, 130 },
+            .swing = 0.2,
+            .tags = .{ "minimal", "sparse" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .rim, .steps = "..o.|...o|..o.|.o.." },
+                .{ .role = .hat, .steps = "..g.|..g.|..g.|..g." },
+                .{ .role = .clap, .steps = "....|....|....|x..." },
+            },
+        },
+    },
+}

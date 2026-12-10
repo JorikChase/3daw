@@ -393,6 +393,10 @@ pub const Request = union(enum) {
     /// "Save as panel" (D53): a starter ZON for the plugin, built from its parameters. The app
     /// writes `<uid>.zon` into the user panels folder (then hot reload picks it up).
     save_panel: struct { device: core.Id, uid: []const u8, zon: []const u8 },
+    /// D94 pattern library: import `.zon` pattern files (`paths` empty = ask with the open
+    /// panel; the app reads them and calls `patlib_ui.importText`), or save one (ZON text, the
+    /// save panel asks where, `name` suggested).
+    pattern_file: union(enum) { import: []const []const u8, export_zon: struct { name: []const u8, zon: []const u8 } },
     /// D54: host the in-process plugin's editor in this rect (window points, top-left origin),
     /// or remove it (`rect == null`). Sent when the docked area appears, moves/resizes or closes.
     dock_editor: struct { device: core.Id, rect: ?Rect4 },

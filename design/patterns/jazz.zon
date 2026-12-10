@@ -1,0 +1,81 @@
+// 3DAW pattern library (D94): jazz. Generic rhythms written for 3DAW; no copied content.
+// Swing is written on an eighth-note-triplet grid (steps_per_beat = 3): "x..x.x" = ding, ding-a.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Jazz",
+    .about = "Spang-a-lang ride, hi-hat foot on 2 and 4, feathered kick, comping snare; plus waltz and bossa.",
+    .patterns = .{
+        .{
+            .name = "Swing ride",
+            .group = "Swing",
+            .variation = .a,
+            .tempo = .{ 110, 220 },
+            .steps_per_beat = 3,
+            .length = 12,
+            .tags = .{ "swing", "triplet" },
+            .lanes = .{
+                .{ .role = .ride, .steps = "x..|x.o|x..|x.o" },
+                .{ .role = .pedal_hat, .steps = "...|x..|...|x.." },
+                .{ .role = .kick, .steps = "g..|g..|g..|g.." },
+                .{ .role = .snare, .steps = "...|..g|...|.g." },
+            },
+            .bass = .{ .steps = "x..|x..|x..|x..", .notes = .{ .{0}, .{4}, .{7}, .{9}, .{10}, .{9}, .{7}, .{4} }, .root = 36 },
+        },
+        .{
+            .name = "Swing ride B",
+            .group = "Swing",
+            .variation = .b,
+            .tempo = .{ 110, 220 },
+            .steps_per_beat = 3,
+            .length = 12,
+            .tags = .{ "swing", "comping" },
+            .lanes = .{
+                .{ .role = .ride, .steps = "x..|x.o|x..|x.o" },
+                .{ .role = .pedal_hat, .steps = "...|x..|...|x.." },
+                .{ .role = .snare, .steps = "..g|...|g.g|..." },
+                .{ .role = .kick, .steps = "...|...|..o|..." },
+            },
+        },
+        .{
+            .name = "Swing fill",
+            .group = "Swing",
+            .variation = .fill,
+            .tempo = .{ 110, 220 },
+            .steps_per_beat = 3,
+            .length = 12,
+            .tags = .{ "fill", "triplet" },
+            .lanes = .{
+                .{ .role = .ride, .steps = "x..|x.o|...|..." },
+                .{ .role = .pedal_hat, .steps = "...|x..|...|..." },
+                .{ .role = .snare, .steps = "...|..g|.gx|xxX" },
+                .{ .role = .tom_low, .steps = "...|...|x..|..." },
+            },
+        },
+        .{
+            .name = "Jazz waltz",
+            .tempo = .{ 120, 200 },
+            .meter = .{ 3, 4 },
+            .steps_per_beat = 3,
+            .length = 9,
+            .tags = .{ "waltz", "3/4" },
+            .lanes = .{
+                .{ .role = .ride, .steps = "x..|x.o|x.o" },
+                .{ .role = .pedal_hat, .steps = "...|x..|x.." },
+                .{ .role = .kick, .steps = "o..|...|..." },
+                .{ .role = .snare, .steps = "...|..g|..." },
+            },
+        },
+        .{
+            .name = "Bossa",
+            .tempo = .{ 120, 145 },
+            .length = 32,
+            .tags = .{ "bossa", "latin" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "x..o|x..o|x..o|x..o|x..o|x..o|x..o|x..o" },
+                .{ .role = .rim, .steps = "x..x|..x.|..x.|.x..|x..x|..x.|..x.|.x.." },
+                .{ .role = .hat, .steps = "x.o.|x.o.|x.o.|x.o.|x.o.|x.o.|x.o.|x.o." },
+            },
+        },
+    },
+}

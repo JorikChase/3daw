@@ -1,0 +1,68 @@
+// 3DAW pattern library (D94): afrobeats. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Afrobeats",
+    .about = "Relaxed kick, tresillo rim/snare, constant 16th shakers and conga talk; 98-115 BPM.",
+    .patterns = .{
+        .{
+            .name = "Afro groove",
+            .group = "Afro",
+            .variation = .a,
+            .tempo = .{ 100, 112 },
+            .swing = 0.2,
+            .tags = .{ "afrobeats", "shaker" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|..x.|x...|..x." },
+                .{ .role = .rim, .steps = "...x|..x.|...x|..x." },
+                .{ .role = .clap, .steps = "....|x...|....|x..." },
+                .{ .role = .shaker, .steps = "xogo|xogo|xogo|xogo" },
+                .{ .role = .conga, .steps = "..o.|o...|..oo|...o" },
+            },
+            .chords = .{ .steps = "...x|....|...x|....", .notes = .{ .{ 0, 4, 7, 11 }, .{ 5, 9, 12, 16 } }, .root = 60 },
+        },
+        .{
+            .name = "Afro groove B",
+            .group = "Afro",
+            .variation = .b,
+            .tempo = .{ 100, 112 },
+            .swing = 0.2,
+            .tags = .{ "afrobeats" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X..x|..x.|x...|...." },
+                .{ .role = .rim, .steps = "...x|..x.|...x|..x." },
+                .{ .role = .clap, .steps = "....|x...|....|x..." },
+                .{ .role = .shaker, .steps = "xogo|xogo|xogo|xogo" },
+                .{ .role = .cowbell, .steps = "x...|..x.|..x.|x..." },
+            },
+        },
+        .{
+            .name = "Afro fill",
+            .group = "Afro",
+            .variation = .fill,
+            .tempo = .{ 100, 112 },
+            .swing = 0.2,
+            .tags = .{ "fill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|..x.|x...|...." },
+                .{ .role = .rim, .steps = "...x|..x.|....|...." },
+                .{ .role = .conga, .steps = "....|....|o.oo|x.xx" },
+                .{ .role = .tom_low, .steps = "....|....|..o.|.o.." },
+                .{ .role = .shaker, .steps = "xogo|xogo|xogo|xogo" },
+            },
+        },
+        .{
+            .name = "Amapiano log",
+            .tempo = .{ 108, 116 },
+            .swing = 0.3,
+            .tags = .{ "amapiano", "log drum" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "X...|x...|x...|x..." },
+                .{ .role = .shaker, .steps = "gogo|gogo|gogo|gogo" },
+                .{ .role = .clap, .steps = "....|x...|....|x..." },
+                .{ .role = .perc, .steps = "..o.|....|.o..|..o." },
+            },
+            .bass = .{ .steps = "...x|..x.|....|.x.x", .notes = .{ .{0}, .{3}, .{-2}, .{0} }, .root = 36 },
+        },
+    },
+}

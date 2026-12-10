@@ -26,6 +26,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         .link_libc = true,
     });
     hmod.addImport("core", c.core);
+    hmod.addImport("patterns", c.patterns); // D94 pattern list
     addSrcmap(b, hmod);
     c.addTests(b, "ui", hmod);
     // D110: the 3MAGIC sound pipeline rendered through the engine (a test-only module, so the
@@ -40,13 +41,13 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     // The Dawn SDK in src/ui/deps is a macOS build; Linux / Windows need their own
     // (docs/ports/README.md), so other targets build the no-GPU window.
     const have_gpu = gpuAvailable(b, c.target);
-    c.ui = fullModule(b, c.core, c.platform, c.target, c.optimize, have_gpu);
+    c.ui = fullModule(b, c.core, c.patterns, c.platform, c.target, c.optimize, have_gpu);
 
     // 200-track benchmark (D49 modes, synthesised media, summaries from src/io/summary.zig).
     // Its own ReleaseFast copies of core/ui/summary: a separate compilation, so no file is in two
     // modules of one build.
     const rcore = b.createModule(.{ .root_source_file = b.path("src/core/root.zig"), .target = c.target, .optimize = .ReleaseFast });
-    const rui = fullModule(b, rcore, c.platform, c.target, .ReleaseFast, have_gpu);
+    const rui = fullModule(b, rcore, @import("../../buildcfg/ctx.zig").patternsModule(b, rcore, c.target, .ReleaseFast), c.platform, c.target, .ReleaseFast, have_gpu);
     const smod = b.createModule(.{ .root_source_file = b.path("src/io/summary.zig"), .target = c.target, .optimize = .ReleaseFast });
     const bmod = b.createModule(.{
         .root_source_file = b.path("src/ui/bench.zig"),
@@ -96,7 +97,7 @@ fn gpuAvailable(b: *std.Build, target: std.Build.ResolvedTarget) bool {
     };
 }
 
-fn fullModule(b: *std.Build, core: *std.Build.Module, platform: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, have_gpu: bool) *std.Build.Module {
+fn fullModule(b: *std.Build, core: *std.Build.Module, patterns: *std.Build.Module, platform: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, have_gpu: bool) *std.Build.Module {
     const opts = b.addOptions();
     opts.addOption(bool, "have_gpu", have_gpu);
     const mod = b.createModule(.{
@@ -106,6 +107,7 @@ fn fullModule(b: *std.Build, core: *std.Build.Module, platform: *std.Build.Modul
         .link_libc = true,
     });
     mod.addImport("core", core);
+    mod.addImport("patterns", patterns); // D94 pattern list
     addSrcmap(b, mod);
     mod.addImport("platform", platform); // os_platform.zig (Linux / Windows window)
     mod.addOptions("ui_build", opts);

@@ -1,0 +1,63 @@
+// 3DAW pattern library (D94): lo-fi. Generic rhythms written for 3DAW; no copied content.
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "Lo-fi",
+    .about = "Dusty, behind-the-beat swing: soft kicks, lazy snares, quiet hats; 68-90 BPM.",
+    .patterns = .{
+        .{
+            .name = "Dusty",
+            .group = "Dusty",
+            .variation = .a,
+            .tempo = .{ 70, 85 },
+            .swing = 0.6,
+            .tags = .{ "chill", "swung" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "x...|...o|..x.|...." },
+                .{ .role = .snare, .steps = "....|o...|....|o...", .nudge = 0.12 },
+                .{ .role = .hat, .steps = "o.g.|o.g.|o.g.|o.gg" },
+            },
+            .chords = .{ .steps = "x---|----|x---|----", .notes = .{ .{ 2, 5, 9, 12 }, .{ 0, 4, 7, 11 } }, .root = 60 },
+        },
+        .{
+            .name = "Dusty B",
+            .group = "Dusty",
+            .variation = .b,
+            .tempo = .{ 70, 85 },
+            .swing = 0.6,
+            .tags = .{ "chill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "x..o|....|x.x.|...." },
+                .{ .role = .snare, .steps = "....|o...|....|o..g", .nudge = 0.12 },
+                .{ .role = .rim, .steps = "....|..g.|....|.g.." },
+                .{ .role = .hat, .steps = "o.g.|o.g.|o.g.|o.g." },
+            },
+        },
+        .{
+            .name = "Dusty fill",
+            .group = "Dusty",
+            .variation = .fill,
+            .tempo = .{ 70, 85 },
+            .swing = 0.6,
+            .tags = .{ "fill" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "x...|...o|....|...." },
+                .{ .role = .snare, .steps = "....|o...|..g.|g.o.", .nudge = 0.12 },
+                .{ .role = .hat, .steps = "o.g.|o.g.|o.g.|...." },
+                .{ .role = .open_hat, .steps = "....|....|....|..o." },
+            },
+        },
+        .{
+            .name = "Rainy brushes",
+            .tempo = .{ 72, 88 },
+            .swing = 0.7,
+            .tags = .{ "jazzy", "soft" },
+            .lanes = .{
+                .{ .role = .kick, .steps = "o...|....|o..g|...." },
+                .{ .role = .rim, .steps = "....|o...|....|o..." },
+                .{ .role = .shaker, .steps = "gggg|gggg|gggg|gggg" },
+                .{ .role = .ride, .steps = "o..o|o..o|o..o|o..o" },
+            },
+        },
+    },
+}

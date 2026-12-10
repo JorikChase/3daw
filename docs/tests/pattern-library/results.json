@@ -1,0 +1,628 @@
+{
+ "part": "pattern-library",
+ "date": "2026-12-10",
+ "passed": 21,
+ "total": 21,
+ "checks": [
+  {
+   "step": "setup",
+   "id": "rack.loaded",
+   "pass": true,
+   "detail": "17 pads from the kit folder, notes 36–52"
+  },
+  {
+   "step": "list",
+   "id": "closed.by_default",
+   "pass": true,
+   "detail": "the step sequencer shows the Patterns chip; no list until it is pressed"
+  },
+  {
+   "step": "list",
+   "id": "opens",
+   "pass": true,
+   "detail": "13 genres, 60 patterns; first: House"
+  },
+  {
+   "step": "list",
+   "id": "genres.cycle",
+   "pass": true,
+   "detail": "stepped through 13 genres and back to House; rows visible in the (floating) step sequencer per genre: House 3, Techno 3, Hip-hop 3, Trap 3, Drum & bass 3, UK garage 3, Reggaeton 3, Afrobeats 3, Lo-fi 3, Breakbeat 3, Rock & pop 3, Jazz 3, Odd meters 3"
+  },
+  {
+   "step": "list",
+   "id": "targets.24pt",
+   "pass": true,
+   "detail": "every row, play button and control ≥ 24 pt"
+  },
+  {
+   "step": "audition",
+   "id": "plays.loops.stops",
+   "pass": true,
+   "detail": "playing 0; notes sent after 1.2 s 11, after 2.4 s 28 (bar = 2 s at 120 BPM: the second pass); stopped → None"
+  },
+  {
+   "step": "audition",
+   "id": "no.edit",
+   "pass": true,
+   "detail": "auditioning changes nothing in the project"
+  },
+  {
+   "step": "apply",
+   "id": "double_click.new_clip",
+   "pass": true,
+   "detail": "clip “Four on the floor” at 0 q, 18 notes"
+  },
+  {
+   "step": "apply",
+   "id": "roles.to.pads",
+   "pass": true,
+   "detail": "kick→01 kick (36), clap→03 clap, open hat→06 open hat, hat→05 closed hat; positions match, velocities match (accent 127, hit 100, ghost 40)"
+  },
+  {
+   "step": "apply",
+   "id": "message.names.pads",
+   "pass": true,
+   "detail": "list footer: “Four on the floor → Four on the floor · kick 01 kick, snare 02 snare, clap 03 clap, hat 05 closed hat, open_hat 06 open hat”"
+  },
+  {
+   "step": "apply",
+   "id": "one.undo.step",
+   "pass": true,
+   "detail": "⌘Z once: the new clip and its notes are gone together"
+  },
+  {
+   "step": "ab",
+   "id": "by_hand.same.positions",
+   "pass": true,
+   "detail": "18 notes by hand (18 cell clicks, step_seq {'clip': 57, 'rows': 16, 'steps': 16}); missing cells []"
+  },
+  {
+   "step": "drag",
+   "id": "onto.lane.new_clip",
+   "pass": true,
+   "detail": "new clip [('Four on the floor B', 49)] with 29 notes"
+  },
+  {
+   "step": "drag",
+   "id": "onto.clip.replaces",
+   "pass": true,
+   "detail": "the by-hand clip now holds “Four on the floor B”: 29 notes (was 18)"
+  },
+  {
+   "step": "files",
+   "id": "export.writes_zon",
+   "pass": true,
+   "detail": "My groove.zon: 460 bytes, 4 lanes"
+  },
+  {
+   "step": "files",
+   "id": "import.adds_genre",
+   "pass": true,
+   "detail": "list shows “My patterns” (14 genres): “Imported 1 pattern(s) from My groove.zon”"
+  },
+  {
+   "step": "files",
+   "id": "import.cancel",
+   "pass": true,
+   "detail": "cancelled: still 14 genres"
+  },
+  {
+   "step": "files",
+   "id": "import.refuses_other_zon",
+   "pass": true,
+   "detail": "“theme.zon: not a pattern file (BadPatternFile)”"
+  },
+  {
+   "step": "render",
+   "id": "every.genre.sounds",
+   "pass": true,
+   "detail": "26 renders over 13 genres; silent/empty: []"
+  },
+  {
+   "step": "list",
+   "id": "closes",
+   "pass": true,
+   "detail": "the Patterns chip closes the list"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "House “Four on the floor” on the Sampler Rack: by hand vs library",
+   "A": {
+    "label": "By hand: a new clip, one click per hit in the step sequencer",
+    "steps": [
+     "double-click the lane: a new MIDI clip",
+     "select it (step sequencer shows it)",
+     "cell 01 kick step 1",
+     "cell 05 closed hat step 2",
+     "cell 06 open hat step 3",
+     "cell 05 closed hat step 4",
+     "cell 01 kick step 5",
+     "cell 03 clap step 5",
+     "cell 05 closed hat step 6",
+     "cell 06 open hat step 7",
+     "cell 05 closed hat step 8",
+     "cell 01 kick step 9",
+     "cell 05 closed hat step 10",
+     "cell 06 open hat step 11",
+     "cell 05 closed hat step 12",
+     "cell 01 kick step 13",
+     "cell 03 clap step 13",
+     "cell 05 closed hat step 14",
+     "cell 06 open hat step 15",
+     "cell 05 closed hat step 16"
+    ],
+    "seconds": 1.564,
+    "correct": "positions match; velocities all [102] (accents and ghosts need a velocity edit each)"
+   },
+   "B": {
+    "label": "Library: open the list, double-click the pattern",
+    "steps": [
+     "Patterns chip (list already open: counted)",
+     "double-click “Four on the floor”"
+    ],
+    "seconds": 0.1,
+    "correct": "positions match; velocities match the pattern"
+   },
+   "verdict": "The library took 2 steps in 0.10 s against 20 steps in 1.56 s by hand (10× fewer steps), and only the library gets the accents and ghost notes without further edits.",
+   "metrics": {
+    "hits in the pattern": 18,
+    "ghost/accent hits that need a velocity edit by hand": 9,
+    "speed-up (time)": "15.6×"
+   }
+  }
+ ],
+ "findings": [
+  "Rendered examples (pattern, tempo, notes, peak): House “Four on the floor” 123 BPM 4/4, 36 notes, -8.7 dBFS; House “Four on the floor B” 123 BPM 4/4, 58 notes, -8.2 dBFS; Techno “Driving” 133 BPM 4/4, 52 notes, -6.3 dBFS; Techno “Driving B” 133 BPM 4/4, 74 notes, -5.6 dBFS; Hip-hop “Boom bap” 90 BPM 4/4, 26 notes, -7.1 dBFS; Hip-hop “Boom bap B” 90 BPM 4/4, 34 notes, -7.0 dBFS; Trap “Trap” 140 BPM 4/4, 32 notes, -7.1 dBFS; Trap “Trap B” 140 BPM 4/4, 46 notes, -7.1 dBFS; Drum & bass “Two-step” 174 BPM 4/4, 56 notes, -6.9 dBFS; Drum & bass “Two-step B” 174 BPM 4/4, 40 notes, -6.1 dBFS; UK garage “2-step” 132 BPM 4/4, 26 notes, -8.8 dBFS; UK garage “2-step B” 132 BPM 4/4, 58 notes, -8.4 dBFS; Reggaeton “Dembow” 94 BPM 4/4, 32 notes, -7.1 dBFS; Reggaeton “Dembow B” 94 BPM 4/4, 56 notes, -7.1 dBFS; Afrobeats “Afro groove” 106 BPM 4/4, 62 notes, -5.6 dBFS; Afrobeats “Afro groove B” 106 BPM 4/4, 60 notes, -4.6 dBFS; Lo-fi “Dusty” 78 BPM 4/4, 28 notes, -10.6 dBFS; Lo-fi “Dusty B” 78 BPM 4/4, 34 notes, -10.5 dBFS; Breakbeat “Funky break” 118 BPM 4/4, 34 notes, -7.1 dBFS; Breakbeat “Funky break B” 118 BPM 4/4, 32 notes, -7.1 dBFS; Rock & pop “Backbeat” 115 BPM 4/4, 26 notes, -7.1 dBFS; Rock & pop “Backbeat B” 115 BPM 4/4, 30 notes, -5.3 dBFS; Jazz “Swing ride” 165 BPM 4/4, 28 notes, -11.3 dBFS; Jazz “Swing ride B” 165 BPM 4/4, 24 notes, -11.1 dBFS; Odd meters “Five four” 115 BPM 5/4, 26 notes, -7.1 dBFS; Odd meters “Seven eight” 130 BPM 7/8, 27 notes, -7.1 dBFS"
+ ],
+ "shots": [
+  "01-workspace-list-closed.png",
+  "02-list-open-house.png",
+  "03-list-genre-trap.png",
+  "04-list-genre-odd-meters.png",
+  "05-audition-playing.png",
+  "06-applied-double-click.png",
+  "07-by-hand-step-sequencer.png",
+  "08-dragged-onto-lane.png",
+  "09-imported-my-patterns.png",
+  "10-render-clip-afrobeats.png",
+  "11-closed-again.png"
+ ],
+ "data": {
+  "pads": {
+   "36": "01 kick",
+   "37": "02 snare",
+   "38": "03 clap",
+   "39": "04 rim",
+   "40": "05 closed hat",
+   "41": "06 open hat",
+   "42": "07 pedal hat",
+   "43": "08 low tom",
+   "44": "09 mid tom",
+   "45": "10 high tom",
+   "46": "11 ride",
+   "47": "12 ride bell",
+   "48": "13 crash",
+   "49": "14 shaker",
+   "50": "15 cowbell",
+   "51": "16 conga",
+   "52": "17 perc wood"
+  },
+  "genres": {
+   "House": [
+    "Four on the floor",
+    "Four on the floor B",
+    "Four on the floor fill"
+   ],
+   "Techno": [
+    "Driving",
+    "Driving B",
+    "Driving fill"
+   ],
+   "Hip-hop": [
+    "Boom bap",
+    "Boom bap B",
+    "Boom bap fill"
+   ],
+   "Trap": [
+    "Trap",
+    "Trap B",
+    "Trap fill"
+   ],
+   "Drum & bass": [
+    "Two-step",
+    "Two-step B",
+    "Two-step fill"
+   ],
+   "UK garage": [
+    "2-step",
+    "2-step B",
+    "2-step fill"
+   ],
+   "Reggaeton": [
+    "Dembow",
+    "Dembow B",
+    "Dembow fill"
+   ],
+   "Afrobeats": [
+    "Afro groove",
+    "Afro groove B",
+    "Afro fill"
+   ],
+   "Lo-fi": [
+    "Dusty",
+    "Dusty B",
+    "Dusty fill"
+   ],
+   "Breakbeat": [
+    "Funky break",
+    "Funky break B",
+    "Funky break fill"
+   ],
+   "Rock & pop": [
+    "Backbeat",
+    "Backbeat B",
+    "Tom fill"
+   ],
+   "Jazz": [
+    "Swing ride",
+    "Swing ride B",
+    "Swing fill"
+   ],
+   "Odd meters": [
+    "Five four",
+    "Seven eight",
+    "Six eight"
+   ]
+  },
+  "ab_B_notes": 18,
+  "renders": [
+   {
+    "genre": "House",
+    "pattern": "Four on the floor",
+    "bpm": 123,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 36,
+    "seconds": 3.9,
+    "peak_db": -8.7,
+    "file": "house--four-on-the-floor.wav"
+   },
+   {
+    "genre": "House",
+    "pattern": "Four on the floor B",
+    "bpm": 123,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 58,
+    "seconds": 3.9,
+    "peak_db": -8.2,
+    "file": "house--four-on-the-floor-b.wav"
+   },
+   {
+    "genre": "Techno",
+    "pattern": "Driving",
+    "bpm": 133,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 52,
+    "seconds": 3.61,
+    "peak_db": -6.3,
+    "file": "techno--driving.wav"
+   },
+   {
+    "genre": "Techno",
+    "pattern": "Driving B",
+    "bpm": 133,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 74,
+    "seconds": 3.61,
+    "peak_db": -5.6,
+    "file": "techno--driving-b.wav"
+   },
+   {
+    "genre": "Hip-hop",
+    "pattern": "Boom bap",
+    "bpm": 90,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 26,
+    "seconds": 5.33,
+    "peak_db": -7.1,
+    "file": "hip-hop--boom-bap.wav"
+   },
+   {
+    "genre": "Hip-hop",
+    "pattern": "Boom bap B",
+    "bpm": 90,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 34,
+    "seconds": 5.33,
+    "peak_db": -7.0,
+    "file": "hip-hop--boom-bap-b.wav"
+   },
+   {
+    "genre": "Trap",
+    "pattern": "Trap",
+    "bpm": 140,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 32,
+    "seconds": 3.43,
+    "peak_db": -7.1,
+    "file": "trap--trap.wav"
+   },
+   {
+    "genre": "Trap",
+    "pattern": "Trap B",
+    "bpm": 140,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 46,
+    "seconds": 3.43,
+    "peak_db": -7.1,
+    "file": "trap--trap-b.wav"
+   },
+   {
+    "genre": "Drum & bass",
+    "pattern": "Two-step",
+    "bpm": 174,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 56,
+    "seconds": 2.76,
+    "peak_db": -6.9,
+    "file": "drum-and-bass--two-step.wav"
+   },
+   {
+    "genre": "Drum & bass",
+    "pattern": "Two-step B",
+    "bpm": 174,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 40,
+    "seconds": 2.76,
+    "peak_db": -6.1,
+    "file": "drum-and-bass--two-step-b.wav"
+   },
+   {
+    "genre": "UK garage",
+    "pattern": "2-step",
+    "bpm": 132,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 26,
+    "seconds": 3.64,
+    "peak_db": -8.8,
+    "file": "uk-garage--2-step.wav"
+   },
+   {
+    "genre": "UK garage",
+    "pattern": "2-step B",
+    "bpm": 132,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 58,
+    "seconds": 3.64,
+    "peak_db": -8.4,
+    "file": "uk-garage--2-step-b.wav"
+   },
+   {
+    "genre": "Reggaeton",
+    "pattern": "Dembow",
+    "bpm": 94,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 32,
+    "seconds": 5.11,
+    "peak_db": -7.1,
+    "file": "reggaeton--dembow.wav"
+   },
+   {
+    "genre": "Reggaeton",
+    "pattern": "Dembow B",
+    "bpm": 94,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 56,
+    "seconds": 5.11,
+    "peak_db": -7.1,
+    "file": "reggaeton--dembow-b.wav"
+   },
+   {
+    "genre": "Afrobeats",
+    "pattern": "Afro groove",
+    "bpm": 106,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 62,
+    "seconds": 4.53,
+    "peak_db": -5.6,
+    "file": "afrobeats--afro-groove.wav"
+   },
+   {
+    "genre": "Afrobeats",
+    "pattern": "Afro groove B",
+    "bpm": 106,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 60,
+    "seconds": 4.53,
+    "peak_db": -4.6,
+    "file": "afrobeats--afro-groove-b.wav"
+   },
+   {
+    "genre": "Lo-fi",
+    "pattern": "Dusty",
+    "bpm": 78,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 28,
+    "seconds": 6.15,
+    "peak_db": -10.6,
+    "file": "lo-fi--dusty.wav"
+   },
+   {
+    "genre": "Lo-fi",
+    "pattern": "Dusty B",
+    "bpm": 78,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 34,
+    "seconds": 6.15,
+    "peak_db": -10.5,
+    "file": "lo-fi--dusty-b.wav"
+   },
+   {
+    "genre": "Breakbeat",
+    "pattern": "Funky break",
+    "bpm": 118,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 34,
+    "seconds": 4.07,
+    "peak_db": -7.1,
+    "file": "breakbeat--funky-break.wav"
+   },
+   {
+    "genre": "Breakbeat",
+    "pattern": "Funky break B",
+    "bpm": 118,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 32,
+    "seconds": 4.07,
+    "peak_db": -7.1,
+    "file": "breakbeat--funky-break-b.wav"
+   },
+   {
+    "genre": "Rock & pop",
+    "pattern": "Backbeat",
+    "bpm": 115,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 26,
+    "seconds": 4.17,
+    "peak_db": -7.1,
+    "file": "rock-and-pop--backbeat.wav"
+   },
+   {
+    "genre": "Rock & pop",
+    "pattern": "Backbeat B",
+    "bpm": 115,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 30,
+    "seconds": 4.17,
+    "peak_db": -5.3,
+    "file": "rock-and-pop--backbeat-b.wav"
+   },
+   {
+    "genre": "Jazz",
+    "pattern": "Swing ride",
+    "bpm": 165,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 28,
+    "seconds": 2.91,
+    "peak_db": -11.3,
+    "file": "jazz--swing-ride.wav"
+   },
+   {
+    "genre": "Jazz",
+    "pattern": "Swing ride B",
+    "bpm": 165,
+    "meter": [
+     4,
+     4
+    ],
+    "notes": 24,
+    "seconds": 2.91,
+    "peak_db": -11.1,
+    "file": "jazz--swing-ride-b.wav"
+   },
+   {
+    "genre": "Odd meters",
+    "pattern": "Five four",
+    "bpm": 115,
+    "meter": [
+     5,
+     4
+    ],
+    "notes": 26,
+    "seconds": 4.17,
+    "peak_db": -7.1,
+    "file": "odd-meters--five-four.wav"
+   },
+   {
+    "genre": "Odd meters",
+    "pattern": "Seven eight",
+    "bpm": 130,
+    "meter": [
+     7,
+     8
+    ],
+    "notes": 27,
+    "seconds": 3.69,
+    "peak_db": -7.1,
+    "file": "odd-meters--seven-eight.wav"
+   }
+  ],
+  "wall_seconds": 45.2,
+  "app_log_tail": "av\ninfo: job render_offline started\ninfo: Rendered trap--trap.wav\ninfo: job render_offline started\ninfo: Rendered trap--trap-b.wav\ninfo: job render_offline started\ninfo: Rendered drum-and-bass--two-step.wav\ninfo: job render_offline started\ninfo: Rendered drum-and-bass--two-step-b.wav\ninfo: job render_offline started\ninfo: Rendered uk-garage--2-step.wav\ninfo: job render_offline started\ninfo: Rendered uk-garage--2-step-b.wav\ninfo: job render_offline started\ninfo: Rendered reggaeton--dembow.wav\ninfo: job render_offline started\ninfo: Rendered reggaeton--dembow-b.wav\ninfo: job render_offline started\ninfo: Rendered afrobeats--afro-groove.wav\ninfo: job render_offline started\ninfo: Rendered afrobeats--afro-groove-b.wav\ninfo: job render_offline started\ninfo: Rendered lo-fi--dusty.wav\ninfo: job render_offline started\ninfo: Rendered lo-fi--dusty-b.wav\ninfo: job render_offline started\ninfo: Rendered breakbeat--funky-break.wav\ninfo: job render_offline started\ninfo: Rendered breakbeat--funky-break-b.wav\ninfo: job render_offline started\ninfo: Rendered rock-and-pop--backbeat.wav\ninfo: job render_offline started\ninfo: Rendered rock-and-pop--backbeat-b.wav\ninfo: job render_offline started\ninfo: Rendered jazz--swing-ride.wav\ninfo: job render_offline started\ninfo: Rendered jazz--swing-ride-b.wav\ninfo: job render_offline started\ninfo: Rendered odd-meters--five-four.wav\ninfo: job render_offline started\ninfo: Rendered odd-meters--seven-eight.wav\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

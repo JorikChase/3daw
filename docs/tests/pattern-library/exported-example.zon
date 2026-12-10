@@ -1,0 +1,13 @@
+// 3DAW pattern file (docs/patterns.md)
+.{
+    .format = "3daw-patterns",
+    .version = 1,
+    .genre = "My patterns",
+    .about = "Exported from 3DAW",
+    .patterns = .{.{ .name = "Four on the floor", .lanes = .{
+        .{ .role = .kick, .steps = "X...x...x...x..." },
+        .{ .role = .clap, .steps = "....x.......x..." },
+        .{ .role = .hat, .steps = ".g.g.g.g.g.g.g.g" },
+        .{ .role = .open_hat, .steps = "..x...x...x...x." },
+    } }},
+}
