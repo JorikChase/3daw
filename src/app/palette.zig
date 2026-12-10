@@ -563,6 +563,7 @@ pub const Palette = struct {
             return if (n <= 127) .{ .kind = .cc, .cc = @intCast(n) } else null;
         }
         inline for (@typeInfo(ui.view.piano.LaneKind).@"enum".fields) |fd| {
+            if (comptime std.mem.eql(u8, fd.name, "param")) continue; // picked in the MIDI Clip View's Envelopes box
             if (std.ascii.eqlIgnoreCase(w, fd.name)) return .{ .kind = @enumFromInt(fd.value) };
         }
         return null;

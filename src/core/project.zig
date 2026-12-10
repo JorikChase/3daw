@@ -1844,6 +1844,13 @@ pub const Note = struct {
     mute: bool = false,
     /// MIDI depth: note-off velocity 0..1 (MIDI 0..127, CLAP note-off velocity).
     release: f32 = 0.5,
+    /// Live's per-note Chance (MIDI Clip View, Notes box): probability 0..1 the note plays on a
+    /// pass. The engine decides per note and pass from a hash of the note id and the pass
+    /// position, so realtime and offline renders play the same notes.
+    chance: f32 = 1,
+    /// Live's Velocity Range (deviation): each pass plays a velocity between `velocity` and
+    /// `velocity + vel_range` (-1..1, clamped to 1/127..1), from the same hash.
+    vel_range: f32 = 0,
     /// MIDI depth: per-note MPE curves over the note's length; a curve with points replaces the
     /// static `bend` / `pressure` / `timbre` value (docs/ux/midi-depth.md).
     pitch_curve: ExprCurve = .{},
@@ -2110,6 +2117,9 @@ pub const NoteEdit = struct {
     bend: ?f32 = null,
     pressure: ?f32 = null,
     timbre: ?f32 = null,
+    /// MIDI Clip View: Live's per-note Chance (0..1) and Velocity Range (-1..1).
+    chance: ?f32 = null,
+    vel_range: ?f32 = null,
 };
 
 pub const m5_cmd = struct {
@@ -2225,6 +2235,8 @@ fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!App
                 if (e.bend) |b| if (!(b >= -max_bend_st and b <= max_bend_st)) return error.BadValue;
                 if (e.pressure) |x| if (!Project.unit(x)) return error.BadValue;
                 if (e.timbre) |x| if (!Project.unit(x)) return error.BadValue;
+                if (e.chance) |x| if (!Project.unit(x)) return error.BadValue;
+                if (e.vel_range) |x| if (!(x >= -1 and x <= 1)) return error.BadValue;
             }
             for (a.edits) |e| {
                 const loc = findNote(p, e.note).?;
@@ -2237,6 +2249,8 @@ fn applyM5Midi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!App
                 if (e.bend) |b| n.bend = b;
                 if (e.pressure) |x| n.pressure = x;
                 if (e.timbre) |x| n.timbre = x;
+                if (e.chance) |x| n.chance = x;
+                if (e.vel_range) |x| n.vel_range = x;
             }
         },
         .remove_notes => |a| {

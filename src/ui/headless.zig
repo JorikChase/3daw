@@ -41,6 +41,7 @@ test {
     _ = @import("session_test.zig");
     _ = @import("live_workflow_test.zig");
     _ = @import("clip_view_test.zig"); // Clip View: boxes + sample editor
+    _ = @import("clip_view_midi_test.zig"); // MIDI Clip View: boxes + the embedded piano roll
     _ = @import("live_layout_test.zig");
     _ = @import("live_layout2_test.zig");
     _ = @import("tracks_groups_test.zig"); // D121 reorder + group tracks

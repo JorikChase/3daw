@@ -102,11 +102,15 @@ fn appendPassNotes(a: std.mem.Allocator, out: *std.ArrayList(NoteC), p: *const c
             const s0 = smp(ts, bpm, sr);
             const s1 = smp(te, bpm, sr);
             if (s1 <= s0) continue;
+            // Live's Chance and Velocity Range: one roll per note and pass (song tick), the same
+            // in realtime and offline renders
+            if (n.chance < 1 and rollOf(n.id, ts, 0) >= n.chance) continue;
+            const vel = if (n.vel_range != 0) std.math.clamp(n.velocity + n.vel_range * rollOf(n.id, ts, 1), 1.0 / 127.0, 1) else n.velocity;
             try out.append(a, .{
                 .start = s0,
                 .end = s1,
                 .key = n.key,
-                .vel = n.velocity,
+                .vel = vel,
                 .id = @intCast(n.id & 0x7fff_ffff),
                 .expr = n.hasExpression(),
                 .bend = n.bend,
@@ -119,6 +123,15 @@ fn appendPassNotes(a: std.mem.Allocator, out: *std.ArrayList(NoteC), p: *const c
             });
         }
     }
+}
+
+/// A uniform 0..1 from a note id, its pass position and a salt (splitmix64).
+pub fn rollOf(id: core.Id, tick: core.Tick, salt: u64) f32 {
+    var z: u64 = id *% 0x9E3779B97F4A7C15 ^ @as(u64, @bitCast(tick)) ^ (salt *% 0xD1B54A32D192ED03);
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;
+    z ^= z >> 31;
+    return @as(f32, @floatFromInt(z >> 40)) / @as(f32, @floatFromInt(@as(u64, 1) << 24));
 }
 
 pub const max_active = 128;
@@ -643,4 +656,34 @@ test "clip loop: a looped MIDI clip extended on the timeline repeats its loop; o
     notes = try compileNotes(gpa, &p, &p.tracks.items[0], 120, 48000);
     defer gpa.free(notes);
     try testing.expectEqual(@as(usize, 1), notes.len);
+}
+
+test "MIDI Clip View: per-note chance and velocity range roll per pass, the same every compile" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{ .tempo_bpm = 120 };
+    defer p.deinit(gpa);
+    const q = core.time.ticks_per_quarter;
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("K"), .kind = .midi } })).created;
+    const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 0, .length = q } })).created;
+    const n = (try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 0, .length = q / 2, .key = 60, .velocity = 0.5 } })).created;
+    _ = try p.apply(gpa, .{ .trim_midi_clip = .{ .clip = c, .start = 0, .length = 200 * q, .offset = 0 } }); // 200 loop passes
+    _ = try p.apply(gpa, .{ .edit_notes = .{ .edits = &.{.{ .note = n, .tick = 0, .length = q / 2, .key = 60, .velocity = 0.5, .chance = 0.5, .vel_range = 0.4 }} } });
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .edit_notes = .{ .edits = &.{.{ .note = n, .tick = 0, .length = q / 2, .key = 60, .velocity = 0.5, .chance = 1.5 }} } }));
+    const a = try compileNotes(gpa, &p, &p.tracks.items[0], 120, 48000);
+    defer gpa.free(a);
+    const b = try compileNotes(gpa, &p, &p.tracks.items[0], 120, 48000);
+    defer gpa.free(b);
+    // about half the passes play (binomial, 200 trials: 70..130 is > 99.99 %)
+    try testing.expect(a.len > 70 and a.len < 130);
+    try testing.expectEqual(a.len, b.len);
+    var lo: f32 = 1;
+    var hi: f32 = 0;
+    for (a, b) |x, y| {
+        try testing.expectEqual(x.start, y.start);
+        try testing.expectEqual(x.vel, y.vel);
+        try testing.expect(x.vel >= 0.5 and x.vel <= 0.9);
+        lo = @min(lo, x.vel);
+        hi = @max(hi, x.vel);
+    }
+    try testing.expect(hi - lo > 0.2); // the range is used
 }

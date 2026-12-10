@@ -187,7 +187,7 @@ pub fn prStep(v: *View, P: piano.Parts, p: *const core.Project, factor: f32) voi
 // ------------------------------------------------------------------ input
 
 fn overPiano(v: *const View, L: Layout) bool {
-    return v.bottom == .piano and !v.bottom_collapsed and L.panel.contains(v.pointer[0], v.pointer[1]);
+    return v.bottom == .piano and !v.bottom_collapsed and piano.area(L).contains(v.pointer[0], v.pointer[1]);
 }
 
 /// `+`/`=`, `-`, `Z` (true = handled). Cmd+Z stays undo.
@@ -213,7 +213,7 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
 /// Trackpad pinch: `amount` is NSEvent.magnification (+ = spread = zoom in).
 pub fn magnify(v: *View, L: Layout, x: f32, y: f32, amount: f32) void {
     const f = std.math.clamp(1 + amount, 0.5, 2);
-    if (v.bottom == .piano and !v.bottom_collapsed and L.panel.contains(x, y)) return prZoomAt(v, piano.parts(L), @max(x, piano.parts(L).grid.x), f);
+    if (v.bottom == .piano and !v.bottom_collapsed and piano.area(L).contains(x, y)) return prZoomAt(v, piano.parts(L), @max(x, piano.parts(L).grid.x), f);
     if (L.arr.contains(x, y) or L.ruler.contains(x, y)) zoomAt(v, L, @max(x, L.lanes.x), f);
 }
 

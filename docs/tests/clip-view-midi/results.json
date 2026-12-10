@@ -1,0 +1,368 @@
+{
+ "part": "clip-view-midi",
+ "date": "2026-12-10",
+ "passed": 28,
+ "total": 28,
+ "checks": [
+  {
+   "step": "open",
+   "id": "b.clip_view_shown",
+   "pass": true,
+   "detail": "double-click on the MIDI clip"
+  },
+  {
+   "step": "open",
+   "id": "b.box.clip",
+   "pass": true,
+   "detail": "box present"
+  },
+  {
+   "step": "open",
+   "id": "b.box.notes",
+   "pass": true,
+   "detail": "box present"
+  },
+  {
+   "step": "open",
+   "id": "b.box.envelopes",
+   "pass": true,
+   "detail": "box present"
+  },
+  {
+   "step": "open",
+   "id": "b.no_launch_box",
+   "pass": true,
+   "detail": "arrangement clip: no Launch box"
+  },
+  {
+   "step": "open",
+   "id": "b.editor_right_of_boxes",
+   "pass": true,
+   "detail": "note editor x 527 w 913; Notes box ends at 356"
+  },
+  {
+   "step": "open",
+   "id": "b.loop_bar",
+   "pass": true,
+   "detail": "loop brace and start marker over the ruler"
+  },
+  {
+   "step": "open",
+   "id": "b.button_notes_kept",
+   "pass": true,
+   "detail": "the D93 note buttons are in the editor"
+  },
+  {
+   "step": "A old flow",
+   "id": "a.plain_piano_roll",
+   "pass": true,
+   "detail": "Boxes hides the boxes: the piano roll as before"
+  },
+  {
+   "step": "A old flow",
+   "id": "a.result",
+   "pass": true,
+   "detail": "[62, 65, 67, 69, 71, 74, 77, 69] (want [62, 65, 67, 69, 71, 74, 77, 69])"
+  },
+  {
+   "step": "B clip view",
+   "id": "b.fit_transpose_result",
+   "pass": true,
+   "detail": "[62, 65, 67, 69, 71, 74, 77, 69] (want [62, 65, 67, 69, 71, 74, 77, 69])"
+  },
+  {
+   "step": "A old flow",
+   "id": "a.loop_doubled_measured",
+   "pass": true,
+   "detail": "16 notes (was 8); loop 0–16 beats (was 0–8); copies [7.5] beats later (the loop is 8.0)"
+  },
+  {
+   "step": "B clip view",
+   "id": "b.loop_doubled",
+   "pass": true,
+   "detail": "16 notes (was 8); loop 0–11289600 (was 0–5644800)"
+  },
+  {
+   "step": "B clip view",
+   "id": "b.dup_loop_one_undo",
+   "pass": true,
+   "detail": "⌘Z takes the whole Duplicate Loop back"
+  },
+  {
+   "step": "B clip view",
+   "id": "b.chance_set",
+   "pass": true,
+   "detail": "chance per hat [1, 0.5, 1, 0.5, 1, 0.5, 1, 0.5]"
+  },
+  {
+   "step": "B clip view",
+   "id": "b.vel_range_set",
+   "pass": true,
+   "detail": "velocity range per hat [0, -40, 0, -40, 0, -40, 0, -40]"
+  },
+  {
+   "step": "B render",
+   "id": "b.on_beats_all_play",
+   "pass": true,
+   "detail": "128/128 on-beat hats"
+  },
+  {
+   "step": "B render",
+   "id": "b.off_beats_about_half",
+   "pass": true,
+   "detail": "62/128 off-beat hats played (48 %)"
+  },
+  {
+   "step": "B render",
+   "id": "b.off_beats_softer_varied",
+   "pass": true,
+   "detail": "off-beat peaks 0.49–0.98 of the on-beats (spread 0.49; on-beats spread 0.000)"
+  },
+  {
+   "step": "A old flow",
+   "id": "a.no_chance_control",
+   "pass": true,
+   "detail": "the piano roll alone has no Chance / Velocity Range"
+  },
+  {
+   "step": "B envelopes",
+   "id": "b.env_midi_ctrl",
+   "pass": true,
+   "detail": "lane cc, CC 1"
+  },
+  {
+   "step": "B envelopes",
+   "id": "b.cc_points_drawn",
+   "pass": true,
+   "detail": "3 CC 1 points in the clip's window"
+  },
+  {
+   "step": "B envelopes",
+   "id": "b.env_mixer",
+   "pass": true,
+   "detail": "Mixer ▸ Volume"
+  },
+  {
+   "step": "B loop bar",
+   "id": "b.loop_end_dragged",
+   "pass": true,
+   "detail": "loop end 16 → 20 beats"
+  },
+  {
+   "step": "B boxes",
+   "id": "b.fold_notes",
+   "pass": true,
+   "detail": "note editor width 913 → 1071 pt"
+  },
+  {
+   "step": "audio",
+   "id": "audio.clip_view_unchanged",
+   "pass": true,
+   "detail": "an audio clip opens the audio Clip View (Sample box, sample editor)"
+  },
+  {
+   "step": "B open",
+   "id": "b.back_to_midi",
+   "pass": true,
+   "detail": "double-clicking the MIDI clip again shows its boxes"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Two wrong notes into C major, then the riff up a scale degree",
+   "A": {
+    "label": "piano roll only: scale chip, each wrong note by hand, ⌘A, ↑",
+    "steps": [
+     "Scale: Major (toolbar)",
+     "click the wrong note 66",
+     "↓ (a scale step down)",
+     "click the wrong note 73",
+     "↓ (a scale step down)",
+     "⌘A",
+     "↑ (a scale degree up)"
+    ],
+    "seconds": 0.397,
+    "correct": "all 8 keys right"
+   },
+   "B": {
+    "label": "MIDI Clip View: Clip ▸ Scale, Notes ▸ Fit to Scale, Transpose +1",
+    "steps": [
+     "Clip ▸ Scale: Major",
+     "Notes ▸ Fit to Scale",
+     "Notes ▸ Transpose +1 (a scale degree)"
+    ],
+    "seconds": 0.253,
+    "correct": "all 8 keys right"
+   },
+   "verdict": "B needs 3 clicks whatever the number of wrong notes; A needs 2 per wrong note and the user has to spot each one by eye first.",
+   "metrics": {
+    "wrong notes": 2
+   }
+  },
+  {
+   "name": "Double the loop (its notes copied after it)",
+   "A": {
+    "label": "piano roll only: ⌘A, ⌘D, loop end +1 beat ×8",
+    "steps": [
+     "⌘A",
+     "⌘D (duplicate after the selection)",
+     "loop end +1 beat (1)",
+     "loop end +1 beat (2)",
+     "loop end +1 beat (3)",
+     "loop end +1 beat (4)",
+     "loop end +1 beat (5)",
+     "loop end +1 beat (6)",
+     "loop end +1 beat (7)",
+     "loop end +1 beat (8)"
+    ],
+    "seconds": 0.376,
+    "correct": "loop doubled, but the copies land [7.5] beats later instead of 8.0: ⌘D copies the selection's span"
+   },
+   "B": {
+    "label": "MIDI Clip View: Notes ▸ Dupl. Loop",
+    "steps": [
+     "Notes ▸ Dupl. Loop"
+    ],
+    "seconds": 0.086,
+    "correct": "loop and notes doubled, one undo step"
+   },
+   "verdict": "B is one click; A takes 10 (the loop end moves a beat per click, and ⌘D copies the selection's span, which only matches the loop when the last note ends on it).",
+   "metrics": {
+    "loop beats before": 8
+   }
+  },
+  {
+   "name": "Ghost hats: the off-beats play about half the time, softer and varied",
+   "A": {
+    "label": "piano roll only",
+    "steps": [],
+    "seconds": null,
+    "correct": "not possible: no per-note chance or velocity range (only fixed velocities, or a humanise that is the same every pass)"
+   },
+   "B": {
+    "label": "MIDI Clip View: select the off-beats, », Chance, Vel. range",
+    "steps": [
+     "double-click the clip",
+     "click off-beat 1",
+     "⇧click off-beat 2",
+     "⇧click off-beat 3",
+     "⇧click off-beat 4",
+     "Notes ▸ » (expanded view)",
+     "drag Chance to 50 %",
+     "drag Vel. range to −40"
+    ],
+    "seconds": 0.701,
+    "correct": "62/128 off-beats played over 32 bars, peaks 0.49–0.98 of the on-beats"
+   },
+   "verdict": "Only B can do it: Chance and Velocity Range are new per-note values, rolled per note and pass in the engine (the same in every render).",
+   "metrics": {
+    "render": "32 bars at 120 BPM through a one-pad Sampler Rack"
+   }
+  }
+ ],
+ "findings": [
+  "Fit to Scale and Transpose act on the selection, else the whole clip, as one undo step each; with a scale set, Transpose walks scale degrees (an octave stays an octave), so the riff stays in key.",
+  "Chance and Velocity Range are rolled per note and per pass from the note id and the pass's song position, so a render is repeatable (an offline render and playback agree); Live rolls them live, so two Live playbacks differ.",
+  "Envelopes edit the track's automation inside the clip's window (MIDI CC, mixer, device parameters) and the per-note MPE curves (pitch bend, pressure, slide); 3DAW has no clip-owned envelopes that move with the clip or loop independently, as Live's do."
+ ],
+ "shots": [
+  "01-B-midi-clip-view-open.png",
+  "02-A-plain-piano-roll.png",
+  "03-A-fit-transpose-done.png",
+  "04-B-fit-transpose-done.png",
+  "05-B-duplicate-loop.png",
+  "06-B-ghost-hats-expanded.png",
+  "07-B-envelope-cc1.png",
+  "08-B-loop-brace-dragged.png",
+  "09-B-notes-box-folded.png",
+  "10-audio-clip-view-unchanged.png",
+  "11-B-final.png"
+ ],
+ "data": {
+  "A3_copy_shift_beats": [
+   7.5
+  ],
+  "ghost_hats": {
+   "on_beat_peaks": [
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316,
+    0.316
+   ],
+   "off_beat_peaks": [
+    0.176,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.25,
+    0.0,
+    0.0,
+    0.0,
+    0.294,
+    0.233,
+    0.0,
+    0.0,
+    0.0,
+    0.203,
+    0.0,
+    0.0,
+    0.0,
+    0.161,
+    0.263,
+    0.0,
+    0.0,
+    0.238,
+    0.278,
+    0.278,
+    0.0,
+    0.0,
+    0.301,
+    0.0,
+    0.18,
+    0.0,
+    0.0
+   ]
+  },
+  "A1": {
+   "steps": [
+    "Scale: Major (toolbar)",
+    "click the wrong note 66",
+    "↓ (a scale step down)",
+    "click the wrong note 73",
+    "↓ (a scale step down)",
+    "⌘A",
+    "↑ (a scale degree up)"
+   ],
+   "seconds": 0.397
+  },
+  "B1": {
+   "steps": [
+    "Clip ▸ Scale: Major",
+    "Notes ▸ Fit to Scale",
+    "Notes ▸ Transpose +1 (a scale degree)"
+   ],
+   "seconds": 0.253
+  },
+  "wall_seconds": 14.1,
+  "app_log_tail": "info: 3DAW 00a4a88-20261210 starting; macOS 26.6.2; pid 76116\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.528 (build 528); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-76116/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered B-ghost-hats-32-bars.wav\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

@@ -298,6 +298,11 @@ pub fn layoutFrom(v: *const View, s: *const at.Solution) Layout {
     L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidthIn(v, L) + 8 else 0;
     if (top.h > 0) L.tabs_x = tabsRect(v, L).x; // D77: the look toggle goes left of the tabs
     L.theme_toggle = top.h > 0 and tabsMode(v, L) != .no_toggle;
+    const cvm = @import("clip_view_midi.zig"); // MIDI Clip View: boxes left, piano roll right
+    if (panel.w > 0 and cvm.embedded(v)) {
+        L.pr_embed = true;
+        L.pr_inset = cvm.boxesWidth(v, panel.w);
+    }
     return L;
 }
 
