@@ -171,7 +171,10 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
     const net: @FieldType(app_mod.Options, "collab_network") = if (std.mem.eql(u8, env_net, "local")) .local else .n0;
     const env_user: ?[]const u8 = if (std.c.getenv("TDAW_USER")) |v| std.mem.span(v) else null;
     const env_name: ?[]const u8 = if (std.c.getenv("TDAW_USER_NAME")) |v| std.mem.span(v) else null;
-    const app = try App.create(gpa, io, .{ .project_folder = folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan }, .collab_network = net, .user_id = env_user, .user_name = env_name });
+    // prefs folder (workspaces, settings.zon): --prefs, else ~/Library/Application Support/3DAW
+    const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
+    const prefs: ?[]const u8 = if (opt.prefs) |pp| pp else if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Application Support/3DAW", .{h}) else null;
+    const app = try App.create(gpa, io, .{ .settings_dir = prefs, .project_folder = folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan }, .collab_network = net, .user_id = env_user, .user_name = env_name });
     defer app.destroy();
 
     if (!opt.headless) {
@@ -180,8 +183,6 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
         const title = try std.fmt.allocPrintSentinel(arena, "3DAW ({s})", .{app_mod.build_id}, 0);
         // D27 workspaces: shipped presets next to tokens.json; tabs/areas saved per user
         const presets = try std.fmt.allocPrint(arena, "{s}/design/presets", .{root});
-        const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
-        const prefs: ?[]const u8 = if (opt.prefs) |pp| pp else if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Application Support/3DAW", .{h}) else null;
         if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets, .title = title, .presets_dir = presets, .prefs_dir = prefs, .look = opt.theme, .width = opt.width, .height = opt.height })) {
             std.debug.print("3DAW: window open\n", .{});
         } else |e| {

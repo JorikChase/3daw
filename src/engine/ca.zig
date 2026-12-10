@@ -189,6 +189,15 @@ pub fn set(comptime T: type, id: AudioObjectID, selector: u32, scope: u32, v: T)
     try check(AudioObjectSetPropertyData(id, &addr, 0, null, @sizeOf(T), @ptrCast(&v)), "set");
 }
 
+/// `get` without the error print (optional properties).
+pub fn quiet(comptime T: type, id: AudioObjectID, selector: u32, scope: u32) ?T {
+    var v: T = undefined;
+    var size: u32 = @sizeOf(T);
+    const addr = AudioObjectPropertyAddress{ .mSelector = selector, .mScope = scope };
+    if (AudioObjectGetPropertyData(id, &addr, 0, null, &size, @ptrCast(&v)) != 0) return null;
+    return v;
+}
+
 /// Returns the CFString property as UTF-8 in `buf`.
 pub fn getString(id: AudioObjectID, selector: u32, buf: []u8) Error![]const u8 {
     const s = try get(CFStringRef, id, selector, scope_global);
@@ -205,7 +214,7 @@ pub fn streamLatency(dev: AudioObjectID, scope: u32) u32 {
     if (AudioObjectGetPropertyData(dev, &addr, 0, null, &size, @ptrCast(&ids)) != 0) return 0;
     const n = size / @sizeOf(AudioObjectID);
     if (n == 0) return 0;
-    return get(u32, ids[0], prop.latency, scope_global) catch 0;
+    return quiet(u32, ids[0], prop.latency, scope_global) orelse 0;
 }
 
 pub fn streamFormat(dev: AudioObjectID, scope: u32) ?AudioStreamBasicDescription {
@@ -234,7 +243,11 @@ pub fn createAggregate(in_uid: [*:0]const u8, out_uid: [*:0]const u8) Error!Audi
     const k_clock = cfstr("clock");
     const k_private = cfstr("private");
     const k_drift = cfstr("drift");
-    const v_uid = cfstr("dev.3daw.engine.aggregate");
+    // Per process: a private aggregate's UID is still unique system-wide, so a second 3DAW
+    // (or a leftover from a crashed one) with a fixed UID made creation fail with 'nope'.
+    var ub: [64:0]u8 = @splat(0);
+    _ = std.fmt.bufPrint(&ub, "dev.3daw.engine.aggregate.{d}", .{std.c.getpid()}) catch {};
+    const v_uid = cfstr(&ub);
     const v_name = cfstr("3DAW engine aggregate");
     const s_in = cfstr(in_uid);
     const s_out = cfstr(out_uid);
@@ -263,4 +276,62 @@ pub fn createAggregate(in_uid: [*:0]const u8, out_uid: [*:0]const u8) Error!Audi
     var id: AudioObjectID = 0;
     try check(AudioHardwareCreateAggregateDevice(desc, &id), "AudioHardwareCreateAggregateDevice");
     return id;
+}
+
+// ---- device list (Settings ▸ Audio) ----
+pub const available_rates = fourcc("nsr#");
+
+/// Channels a device offers in `scope` (input / output): the sum over its stream configuration.
+pub fn channelCount(dev: AudioObjectID, scope: u32) u32 {
+    const addr = AudioObjectPropertyAddress{ .mSelector = prop.stream_configuration, .mScope = scope };
+    var size: u32 = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &addr, 0, null, &size) != 0 or size < @sizeOf(u32)) return 0;
+    var buf: [1024]u8 align(8) = undefined;
+    if (size > buf.len) return 0;
+    if (AudioObjectGetPropertyData(dev, &addr, 0, null, &size, @ptrCast(&buf)) != 0) return 0;
+    const abl: *const AudioBufferList = @ptrCast(&buf);
+    var n: u32 = 0;
+    for (abl.buffers()) |b| n += b.mNumberChannels;
+    return n;
+}
+
+/// Every audio device on the system (ids); at most `out.len`.
+pub fn deviceIds(out: []AudioObjectID) []AudioObjectID {
+    const addr = AudioObjectPropertyAddress{ .mSelector = prop.devices, .mScope = scope_global };
+    var size: u32 = @intCast(out.len * @sizeOf(AudioObjectID));
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, null, &size, @ptrCast(out.ptr)) != 0) return out[0..0];
+    return out[0 .. size / @sizeOf(AudioObjectID)];
+}
+
+/// Nominal rates a device supports (discrete values, or the ends of ranges).
+pub fn sampleRates(dev: AudioObjectID, out: []f64) []f64 {
+    var rs: [16]AudioValueRange = undefined;
+    var size: u32 = @sizeOf(@TypeOf(rs));
+    const addr = AudioObjectPropertyAddress{ .mSelector = available_rates, .mScope = scope_global };
+    if (AudioObjectGetPropertyData(dev, &addr, 0, null, &size, @ptrCast(&rs)) != 0) return out[0..0];
+    var n: usize = 0;
+    const common = [_]f64{ 44_100, 48_000, 88_200, 96_000, 176_400, 192_000 };
+    for (common) |c| for (rs[0 .. size / @sizeOf(AudioValueRange)]) |r| if (c >= r.mMinimum and c <= r.mMaximum and n < out.len) {
+        out[n] = c;
+        n += 1;
+        break;
+    };
+    return out[0..n];
+}
+
+/// Latency the device adds in `scope`, frames: device latency + safety offset + stream latency
+/// (the buffer itself is added by the caller).
+pub fn scopeLatency(dev: AudioObjectID, scope: u32) u32 {
+    return (quiet(u32, dev, prop.latency, scope) orelse 0) + (quiet(u32, dev, prop.safety_offset, scope) orelse 0) + streamLatency(dev, scope);
+}
+
+/// Device whose UID is `uid` (kAudioObjectUnknown when it is not connected).
+pub fn deviceByUid(uid: []const u8) AudioObjectID {
+    var ids: [64]AudioObjectID = undefined;
+    for (deviceIds(&ids)) |d| {
+        var b: [256]u8 = @splat(0);
+        const u = getString(d, prop.device_uid, &b) catch continue;
+        if (std.mem.eql(u8, u, uid)) return d;
+    }
+    return kAudioObjectUnknown;
 }

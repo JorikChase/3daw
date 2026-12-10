@@ -221,6 +221,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .auto_point => |id| if (p.findAutoPoint(id)) |loc| F(buf, "arrangement.track.{d}.auto.{d}.point.{d}", .{ p.tracks.items[loc.track].id, p.tracks.items[loc.track].auto_points.items[loc.index].lane, id }) catch "" else "",
         .collab_button => "transport.collab",
         .settings_button => "transport.settings",
+        .layouts_button => "transport.layouts",
         .add_return => "arrangement.add_return",
         .fold => |id| F(buf, "arrangement.track.{d}.header.fold", .{id}) catch "",
         .send => |sr| F(buf, "arrangement.track.{d}.header.send.{d}", .{ sr.track, sr.ret }) catch "",

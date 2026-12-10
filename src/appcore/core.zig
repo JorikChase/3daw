@@ -107,6 +107,8 @@ pub const Core = struct {
     tune_ops: u32 = 0,
     arrange_ops: u32 = 0,
     /// Metronome (Live's O), view-independent app state.
+    /// Settings ▸ Record (R25): count-in, record quantisation, default warp mode, exclusive arm/solo.
+    rec_prefs: T.RecordPrefs = .{},
     metro_on: bool = false,
     metro_db: f32 = -6,
     /// D75 Session view: capture to the arrangement, recording into a slot.
@@ -180,6 +182,7 @@ pub const Core = struct {
             .arrange => |a| _ = try c.arrange(a),
             .reverse => |x| try h.vt.reverse(h.ctx, x.clips),
             .transport => |t| try c.transport(t),
+            .settings => |x| c.recordPref(x), // the desktop shell applies the Audio / MIDI ones first
             .palette_run => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, null),
             .palette_drop => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, x.at),
             .preview => |x| try h.vt.preview(h.ctx, x.key),
@@ -286,7 +289,7 @@ pub const Core = struct {
         switch (t) {
             .play => try e.transport(.play),
             .stop => try e.transport(.stop),
-            .record => try c.host.vt.record(c.host.ctx),
+            .record => try c.record(),
             .locate => |tick| try e.transport(.{ .locate = tick }),
             .toggle_play => try e.transport(if (e.snapshot().playing) .stop else .play),
             .toggle_loop => {
@@ -300,6 +303,45 @@ pub const Core = struct {
             .metronome => |on| c.setMetronome(on orelse !c.metro_on, null),
             .metronome_level => |db| c.setMetronome(c.metro_on, db),
         }
+    }
+
+    /// Record from the playhead; with a count-in (Settings ▸ Record) play that many bars first
+    /// and start recording when the playhead gets back to where it was.
+    pub fn record(c: *Core) !void {
+        const e = c.eng;
+        const s = e.snapshot();
+        if (c.rec_prefs.count_in == 0 or s.playing or s.recording) return c.host.vt.record(c.host.ctx);
+        const at = s.playhead;
+        try e.transport(.{ .locate = at - core.time.bars(@floatFromInt(c.rec_prefs.count_in), c.project.beats_per_bar) });
+        try e.transport(.{ .record_at = at });
+        c.say(.info, "Count-in: {d} bar{s}", .{ c.rec_prefs.count_in, if (c.rec_prefs.count_in == 1) "" else "s" });
+    }
+
+    /// Settings ▸ Record prefs (the rest of `SettingsReq` is the shell's: devices, MIDI ports).
+    pub fn recordPref(c: *Core, x: T.SettingsReq) void {
+        const p = &c.rec_prefs;
+        switch (x) {
+            .count_in => |n| p.count_in = @min(n, 8),
+            .rec_quant => |q| p.rec_quant = @min(q, T.rec_quant_labels.len - 1),
+            .warp_mode => |m| p.warp_mode = m,
+            .exclusive_arm => |on| p.exclusive_arm = on,
+            .exclusive_solo => |on| p.exclusive_solo = on,
+            else => {},
+        }
+    }
+
+    /// The record-quantisation grid in ticks (0 = off).
+    pub fn recQuantTicks(q: u8) core.Tick {
+        const qt = core.time.ticks_per_quarter;
+        return switch (q) {
+            1 => qt,
+            2 => @divExact(qt, 2),
+            3 => @divExact(qt, 3),
+            4 => @divExact(qt, 4),
+            5 => @divExact(qt, 6),
+            6 => @divExact(qt, 8),
+            else => 0,
+        };
     }
 
     /// Metronome on/off and level (dB, −60…+6).
@@ -491,10 +533,19 @@ pub const Core = struct {
                 std.log.err("recorded MIDI take not added: {t}", .{e});
                 continue;
             };
-            for (t.notes) |n| _ = c.applyGrouped(.{ .add_note = .{ .clip = r.created, .tick = n.tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group, false) catch {};
+            const grid = recQuantTicks(c.rec_prefs.rec_quant);
+            for (t.notes) |n| {
+                // Record quantisation: note starts snap to the grid (in song time), ends keep their length
+                const tick = if (grid > 0) @max(0, quantise(t.start + n.tick, grid) - t.start) else n.tick;
+                _ = c.applyGrouped(.{ .add_note = .{ .clip = r.created, .tick = tick, .length = n.length, .key = n.key, .velocity = @max(n.velocity, 1.0 / 127.0) } }, group, false) catch {};
+            }
             c.publish(false);
             c.say(.info, "Recorded {d} note(s)", .{t.notes.len});
         }
+    }
+
+    fn quantise(t: core.Tick, grid: core.Tick) core.Tick {
+        return @divFloor(t + @divFloor(grid, 2), grid) * grid;
     }
 
     // ------------------------------------------------------------------ MIDI files (M5)
@@ -535,6 +586,17 @@ pub const Core = struct {
 
     // ------------------------------------------------------------------ UI status
 
+    /// The engine's half of Settings ▸ Audio (the shell adds devices, names and permission).
+    pub fn audioView(s: *const engine.Status) T.AudioView {
+        var a: T.AudioView = .{ .running = s.running, .sample_rate = s.sample_rate, .n_inputs = @min(s.n_inputs, T.max_audio_inputs) };
+        for (0..a.n_inputs) |k| a.in_peaks[k] = s.in_peaks[k];
+        const ms: f32 = if (s.sample_rate > 0) @floatCast(1000 / s.sample_rate) else 0;
+        a.in_latency_ms = @as(f32, @floatFromInt(s.in_latency)) * ms;
+        a.out_latency_ms = @as(f32, @floatFromInt(s.out_latency)) * ms;
+        a.overall_ms = @as(f32, @floatFromInt(s.rec_comp)) * ms;
+        return a;
+    }
+
     /// The UI status for this frame; `message` / `severity` are the shell's status line.
     pub fn status(c: *Core, message: []const u8, severity: T.Severity) T.Status {
         const s = c.eng.snapshot();
@@ -568,6 +630,8 @@ pub const Core = struct {
             .session_capture = c.sess.capture,
             .slot_rec_track = if (c.sess.rec) |r| r.track else 0,
             .slot_rec_scene = if (c.sess.rec) |r| r.scene else 0,
+            .rec_prefs = c.rec_prefs,
+            .audio = audioView(&s),
             .message = message,
             .severity = severity,
         };
@@ -812,3 +876,16 @@ pub const Core = struct {
         return c.eng.shaperScope(id, out);
     }
 };
+
+test "record quantisation: grids in ticks, note starts snap to the nearest line" {
+    const qt = core.time.ticks_per_quarter;
+    try std.testing.expectEqual(@as(core.Tick, 0), Core.recQuantTicks(0));
+    try std.testing.expectEqual(qt, Core.recQuantTicks(1)); // 1/4
+    try std.testing.expectEqual(@divExact(qt, 4), Core.recQuantTicks(4)); // 1/16
+    try std.testing.expectEqual(@divExact(qt, 6), Core.recQuantTicks(5)); // 1/16T
+    try std.testing.expectEqual(T.rec_quant_labels.len, 7);
+    const g = Core.recQuantTicks(4);
+    try std.testing.expectEqual(g, Core.quantise(g + @divExact(g, 3), g));
+    try std.testing.expectEqual(2 * g, Core.quantise(g + @divExact(2 * g, 3), g));
+    try std.testing.expectEqual(@as(core.Tick, 0), Core.quantise(@divExact(g, 4), g));
+}

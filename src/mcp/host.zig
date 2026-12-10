@@ -143,6 +143,25 @@ pub const Status = struct {
     /// Session → arrangement capture is on; a slot is recording.
     session_capture: bool = false,
     slot_recording: ?struct { track: core.Id, scene: core.Id } = null,
+    /// Settings ▸ Audio: what is open and whether input arrives (null = host without devices).
+    audio: ?AudioStatus = null,
+};
+
+pub const AudioStatus = struct {
+    output: []const u8 = "",
+    input: []const u8 = "",
+    sample_rate: f64 = 0,
+    buffer: u32 = 0,
+    in_latency_ms: f32 = 0,
+    out_latency_ms: f32 = 0,
+    /// Shift applied to recorded takes (round trip + driver error compensation).
+    overall_ms: f32 = 0,
+    /// Peak per input channel (dBFS) over the last ~100 ms.
+    input_peak_db: []const f32 = &.{},
+    /// "granted", "denied", "not_asked", "unknown".
+    microphone: []const u8 = "unknown",
+    /// What is wrong with input and how to fix it ("" = fine).
+    problem: []const u8 = "",
 };
 
 pub const JobStatus = struct {
@@ -842,6 +861,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .back_to_arrangement = st.back_to_arrangement,
                 .session_capture = st.session_capture,
                 .slot_recording = st.slot_recording,
+                .audio = st.audio,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),

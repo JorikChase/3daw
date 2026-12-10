@@ -23,6 +23,7 @@ const is_wasm = @import("builtin").cpu.arch.isWasm();
 const is_mac = @import("builtin").os.tag == .macos;
 const platform = @import("platform");
 const par_mod = @import("par.zig");
+pub const io_setup = @import("io_setup.zig");
 
 /// Worker threads `Config.workers = null` gives with a device: performance cores − 1.
 pub fn parWorkersAuto() u32 {
@@ -45,6 +46,9 @@ pub const TransportCmd = union(enum) {
     locate: core.Tick,
     /// Start recording armed tracks at the playhead (starts playback too).
     record,
+    /// Count-in (Settings ▸ Record): play from here on, start recording when the playhead
+    /// reaches this tick (block-accurate; the take is placed where it really starts).
+    record_at: core.Tick,
     set_loop: render.Loop,
     /// D75: launch / stop session clips, scenes, back to arrangement (sample-accurate, quantised).
     session: render.SessionCmd,
@@ -115,6 +119,15 @@ pub const Status = struct {
     par: par_mod.Stats = .{},
     n_mods: usize = 0,
     mods: [max_mod_meters]ModMeter = undefined,
+    /// Settings ▸ Audio: input channels the device delivers (0 = no input open) and their peak
+    /// since the previous snapshot (linear, before the channel mask).
+    n_inputs: u8 = 0,
+    in_peaks: [max_inputs]f32 = @splat(0),
+    /// Reported latencies (frames): input and output (buffer + device + safety offset + stream)
+    /// and the shift applied to recorded takes (round trip + driver error compensation).
+    in_latency: u32 = 0,
+    out_latency: u32 = 0,
+    rec_comp: i64 = 0,
 
     pub fn trackMeters(s: *const Status) []const TrackMeter {
         return s.tracks[0..s.n_tracks];
@@ -175,6 +188,8 @@ const Rt = struct {
     audition: graph.midi.Ring = .{},
     // recording (audio thread only)
     recording: bool = false,
+    /// Count-in: sample where recording starts (-1 = none pending).
+    rec_at: i64 = -1,
     take: u32 = 0,
     rec: [record.max_rec_tracks]RecTrack = undefined,
     n_rec: usize = 0,
@@ -194,6 +209,22 @@ const Rt = struct {
     overloads: core.rt.Atomic(u64) = .init(0),
     discontinuities: core.rt.Atomic(u64) = .init(0),
     callbacks: core.rt.Atomic(u64) = .init(0),
+    // Settings ▸ Audio (control thread writes, audio thread reads)
+    in_mask: core.rt.Atomic(u32) = .init(0xffff_ffff),
+    out_pair: core.rt.Atomic(u32) = .init(0),
+    /// Samples recorded takes are moved earlier (round-trip latency + driver error compensation).
+    rec_comp: core.rt.Atomic(i64) = .init(0),
+    tone_on: std.atomic.Value(bool) = .init(false),
+    tone_gain: core.rt.Atomic(u32) = .init(0),
+    tone_hz: core.rt.Atomic(u32) = .init(@bitCast(@as(f32, 440))),
+    tone_phase: f64 = 0,
+    cpu_sim: core.rt.Atomic(u32) = .init(0),
+    fake_in: std.atomic.Value(bool) = .init(false),
+    fake_phase: f64 = 0,
+    fake_bufs: [2][max_block]f32 = undefined,
+    /// Input peaks (f32 bits), max since the last snapshot; number of input channels seen.
+    in_peak: [max_inputs]core.rt.Atomic(u32) = @splat(.init(0)),
+    n_in: core.rt.Atomic(u32) = .init(0),
     // device side
     ceiling: f32 = 1,
     expected_out_time: f64 = -1,
@@ -212,6 +243,8 @@ const Device = struct {
     aggregate: ?ca.AudioObjectID = null,
     proc_id: ca.AudioDeviceIOProcID = null,
     has_input: bool = false,
+    in_latency: u32 = 0,
+    out_latency: u32 = 0,
 };
 
 pub const Engine = struct {
@@ -223,6 +256,10 @@ pub const Engine = struct {
     rec_ring: *record.Ring,
     recorder: *record.Recorder,
     rec_thread: ?std.Thread = null,
+    /// Settings ▸ Audio (`applySetup`).
+    setup: io_setup.Setup = .{},
+    /// Why the last `start` opened no input although one was wanted ("" = fine).
+    input_problem: []const u8 = "",
     slots: graph.SlotMap = .{},
     device: ?Device = null,
     publish_seq: u64 = 0,
@@ -313,7 +350,9 @@ pub const Engine = struct {
         e.collect();
         if (armed != e.published_armed) {
             e.published_armed = armed;
-            if (e.device) |d| if (d.has_input != armed) {
+            // The input stays open while one is selected (Live keeps it open: meters, no
+            // restart glitch on arm). Only a device started without one retries when arming.
+            if (e.device) |d| if (armed and !d.has_input and e.wantInput()) {
                 e.stop();
                 try e.start();
             };
@@ -419,7 +458,14 @@ pub const Engine = struct {
             .graph_swaps = e.rt.slot.swaps.load(.monotonic),
             .workers = if (e.par) |p| @intCast(p.workers.len) else 0,
             .par = if (e.par) |p| p.stats() else .{},
+            .rec_comp = e.rt.rec_comp.load(.monotonic),
         };
+        if (e.device) |d| {
+            s.in_latency = d.in_latency;
+            s.out_latency = d.out_latency;
+        }
+        s.n_inputs = @intCast(@min(e.rt.n_in.load(.acquire), max_inputs));
+        for (&s.in_peaks, &e.rt.in_peak) |*o, *a| o.* = @bitCast(a.swap(0, .acq_rel));
         // Merge every meter message since the last snapshot (max per track id).
         var got = false;
         var acc: MeterMsg = .{};
@@ -504,21 +550,34 @@ pub const Engine = struct {
         if (e.cfg.device == .none) return error.NoDevice;
         if (comptime !is_mac) return e.startPlatform();
         var d: Device = .{};
-        const out = try ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_output, ca.scope_global);
+        e.input_problem = "";
+        const out = e.pickDevice(false) orelse return error.NoAudioDevice;
         d.dev = out;
-        if (e.published_armed) {
-            const in = try ca.get(ca.AudioObjectID, ca.kAudioObjectSystemObject, ca.prop.default_input, ca.scope_global);
+        d.out_latency = ca.scopeLatency(out, ca.scope_output);
+        if (e.wantInput()) input: {
+            const in = e.pickDevice(true) orelse {
+                e.input_problem = "no input device";
+                break :input;
+            };
+            if (ca.channelCount(in, ca.scope_input) == 0) {
+                e.input_problem = "the input device has no input channels";
+                break :input;
+            }
             if (in != out) {
                 var in_uid: [256:0]u8 = @splat(0);
                 var out_uid: [256:0]u8 = @splat(0);
-                _ = try ca.getString(in, ca.prop.device_uid, &in_uid);
-                _ = try ca.getString(out, ca.prop.device_uid, &out_uid);
-                const agg = try ca.createAggregate(&in_uid, &out_uid);
+                _ = ca.getString(in, ca.prop.device_uid, &in_uid) catch break :input;
+                _ = ca.getString(out, ca.prop.device_uid, &out_uid) catch break :input;
+                const agg = ca.createAggregate(&in_uid, &out_uid) catch {
+                    e.input_problem = "could not combine the input and output devices";
+                    break :input;
+                };
                 d.aggregate = agg;
                 d.dev = agg;
                 try e.io.sleep(.fromMilliseconds(200), .awake); // aggregate publishes its streams
             }
             d.has_input = true;
+            d.in_latency = ca.scopeLatency(in, ca.scope_input);
         }
         errdefer if (d.aggregate) |a| {
             _ = ca.AudioHardwareDestroyAggregateDevice(a);
@@ -529,7 +588,10 @@ pub const Engine = struct {
             try e.io.sleep(.fromMilliseconds(100), .awake);
             if (try ca.get(f64, d.dev, ca.prop.nominal_sample_rate, ca.scope_global) != e.sample_rate) return error.SampleRateMismatch;
         }
-        ca.set(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global, e.cfg.buffer_frames) catch {};
+        ca.set(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global, e.setup.buffer_frames) catch {};
+        const buf = ca.quiet(u32, d.dev, ca.prop.buffer_frame_size, ca.scope_global) orelse e.setup.buffer_frames;
+        d.out_latency += buf;
+        if (d.has_input) d.in_latency += buf;
         e.rt.expected_out_time = -1;
         try ca.check(ca.AudioDeviceCreateIOProcID(d.dev, ioProc, e.rt, &d.proc_id), "CreateIOProcID");
         errdefer _ = ca.AudioDeviceDestroyIOProcID(d.dev, d.proc_id);
@@ -557,6 +619,77 @@ pub const Engine = struct {
         }
         try ca.check(ca.AudioDeviceStart(d.dev, d.proc_id), "AudioDeviceStart");
         e.device = d;
+        e.pushSetup();
+    }
+
+    /// Whether `start` should open an input (Settings ▸ Audio ▸ Input "No input" turns it off).
+    pub fn wantInput(e: *const Engine) bool {
+        return e.setup.input;
+    }
+
+    /// The configured device for one direction (its UID), else the system default.
+    fn pickDevice(e: *const Engine, input: bool) ?ca.AudioObjectID {
+        const uid = if (input) e.setup.in_dev.slice() else e.setup.out_dev.slice();
+        if (uid.len > 0) {
+            const d = ca.deviceByUid(uid);
+            if (d != ca.kAudioObjectUnknown) return d;
+            std.log.warn("audio: {s} device {s} is not connected; using the system default", .{ if (input) "input" else "output", uid });
+        }
+        const d = ca.quiet(ca.AudioObjectID, ca.kAudioObjectSystemObject, if (input) ca.prop.default_input else ca.prop.default_output, ca.scope_global) orelse return null;
+        return if (d == ca.kAudioObjectUnknown) null else d;
+    }
+
+    /// Settings ▸ Audio: devices, buffer, channels, compensation, test tone, CPU simulator.
+    /// Restarts the device (cleanly: stop, then start) only when a device or the buffer
+    /// changed; the rest applies on the fly. Control thread.
+    pub fn applySetup(e: *Engine, s: io_setup.Setup) !void {
+        const old = e.setup;
+        e.setup = s;
+        const restart = !old.in_dev.eql(s.in_dev.slice()) or !old.out_dev.eql(s.out_dev.slice()) or old.input != s.input or old.buffer_frames != s.buffer_frames;
+        e.cfg.buffer_frames = s.buffer_frames;
+        e.pushSetup();
+        if (restart and e.device != null) {
+            e.stop();
+            try e.start();
+        }
+    }
+
+    /// Hands the on-the-fly part of the setup to the audio thread.
+    fn pushSetup(e: *Engine) void {
+        const s = &e.setup;
+        const rt = e.rt;
+        rt.in_mask.store(s.in_mask, .release);
+        rt.out_pair.store(s.out_pair, .release);
+        rt.tone_gain.store(@bitCast(dsp.dbToLin(s.tone_db)), .release);
+        rt.tone_hz.store(@bitCast(s.tone_hz), .release);
+        rt.tone_on.store(s.test_tone, .release);
+        rt.cpu_sim.store(@min(s.cpu_sim, 95), .release);
+        rt.fake_in.store(s.fake_input, .release);
+        const d: Device = e.device orelse .{};
+        const comp_ms: f64 = s.driver_comp_ms;
+        const round_trip: i64 = if (d.has_input) @as(i64, d.in_latency) + d.out_latency else 0;
+        rt.rec_comp.store(round_trip + @as(i64, @intFromFloat(@round(comp_ms * e.sample_rate / 1000))), .release);
+    }
+
+    /// Input / output device names in use (Settings ▸ Audio). "" when not open.
+    pub fn inputName(e: *Engine, buf: []u8) []const u8 {
+        if (comptime !is_mac) return "";
+        const d = e.device orelse return "";
+        if (!d.has_input) return "";
+        const in = e.pickDevice(true) orelse return "";
+        return ca.getString(in, ca.prop.name, buf) catch "";
+    }
+
+    pub fn outputName(e: *Engine, buf: []u8) []const u8 {
+        if (comptime !is_mac) return e.deviceName(buf);
+        if (e.device == null) return "";
+        const out = e.pickDevice(false) orelse return "";
+        return ca.getString(out, ca.prop.name, buf) catch "";
+    }
+
+    /// Whether the running device has an input open.
+    pub fn inputOpen(e: *const Engine) bool {
+        return if (e.device) |d| d.has_input else false;
     }
 
     /// Linux / Windows: open the platform's default device (src/platform/audio.zig). Single
@@ -564,12 +697,13 @@ pub const Engine = struct {
     fn startPlatform(e: *Engine) !void {
         const sr: u32 = @intFromFloat(e.sample_rate);
         const cb: platform.audio.Callback = .{ .ctx = e.rt, .process = platformProcess, .xrun = platformXrun };
-        const s = platform.audio.open(e.gpa, .{ .sample_rate = sr, .buffer_frames = e.cfg.buffer_frames, .input = e.published_armed }, cb) catch |err| {
+        const s = platform.audio.open(e.gpa, .{ .sample_rate = sr, .buffer_frames = e.cfg.buffer_frames, .input = e.wantInput() }, cb) catch |err| {
             std.log.warn("audio device: {t}", .{err});
             return error.NoAudioDevice;
         };
         e.rt.expected_out_time = -1;
-        e.device = .{ .stream = s, .has_input = e.published_armed };
+        e.device = .{ .stream = s, .has_input = e.wantInput() };
+        e.pushSetup();
     }
 
     pub fn stop(e: *Engine) void {
@@ -684,11 +818,60 @@ fn cycle(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void 
         const n = @min(max_block, out_l.len - off);
         if (host0 != 0) rt.renderer.block_host = host0 + @as(u64, @intFromFloat(@as(f64, @floatFromInt(off)) * rt.renderer.host_per_sample));
         var ins: [max_inputs][]const f32 = undefined;
-        const ni = @min(inputs.len, max_inputs);
-        for (0..ni) |k| ins[k] = inputs[k][off..][0..n];
+        var src_in = inputs;
+        var fake: [2][]const f32 = undefined;
+        const is_fake = rt.fake_in.load(.acquire);
+        if (is_fake) {
+            fakeInput(rt, n, off);
+            fake = .{ rt.fake_bufs[0][0..n], rt.fake_bufs[1][0..n] };
+            src_in = &fake;
+        }
+        const ni = @min(src_in.len, max_inputs);
+        // Settings ▸ Audio: input meters (before the mask) and disabled channels read silent
+        const mask = rt.in_mask.load(.acquire);
+        for (0..ni) |k| {
+            const x = if (is_fake) src_in[k] else src_in[k][off..][0..n];
+            var pk: f32 = 0;
+            for (x) |v| pk = @max(pk, @abs(v));
+            if (pk == pk) _ = rt.in_peak[k].fetchMax(@bitCast(pk), .monotonic); // NaN skipped
+            ins[k] = if ((mask >> @intCast(k)) & 1 != 0) x else rt.zeros[0..n];
+        }
+        rt.n_in.store(@intCast(ni), .release);
         cycleChunk(rt, ins[0..ni], out_l[off..][0..n], out_r[off..][0..n]);
         off += n;
     }
+    if (rt.tone_on.load(.acquire)) testTone(rt, out_l, out_r);
+}
+
+/// TDAW_FAKE_INPUT: 220 Hz at about −12 dBFS with a 4 Hz tremolo (meters visibly move).
+fn fakeInput(rt: *Rt, n: usize, _: usize) void {
+    const sr = rt.renderer.sample_rate;
+    var ph = rt.fake_phase;
+    for (0..n) |i| {
+        const tr = 0.6 + 0.4 * @sin(ph * 4.0 / 220.0);
+        const v: f32 = @floatCast(0.25 * tr * @sin(ph));
+        rt.fake_bufs[0][i] = v;
+        rt.fake_bufs[1][i] = v * 0.5;
+        ph += 2 * std.math.pi * 220.0 / sr;
+        if (ph >= 2 * std.math.pi * 220.0) ph -= 2 * std.math.pi * 220.0;
+    }
+    rt.fake_phase = ph;
+}
+
+/// Settings ▸ Audio test tone: a sine on the main output (after the project, never recorded).
+fn testTone(rt: *Rt, out_l: []f32, out_r: []f32) void {
+    const g: f32 = @bitCast(rt.tone_gain.load(.acquire));
+    const hz: f32 = @bitCast(rt.tone_hz.load(.acquire));
+    const inc = 2 * std.math.pi * @as(f64, hz) / rt.renderer.sample_rate;
+    var ph = rt.tone_phase;
+    for (out_l, out_r) |*l, *r| {
+        const v: f32 = @floatCast(@sin(ph) * g);
+        l.* += v;
+        r.* += v;
+        ph += inc;
+        if (ph >= 2 * std.math.pi) ph -= 2 * std.math.pi;
+    }
+    rt.tone_phase = ph;
 }
 
 fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
@@ -702,6 +885,7 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
     while (rt.cmds.pop()) |cmd| switch (cmd) {
         .play => r.playing = true,
         .stop => {
+            rt.rec_at = -1;
             if (rt.recording) stopRec(rt);
             r.sessionStop(g);
             r.playing = false;
@@ -713,11 +897,19 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
             r.playing = true;
             startRec(rt, g);
         },
+        .record_at => |t| if (!rt.recording) {
+            r.playing = true;
+            rt.rec_at = g.tickToSample(t);
+        },
         .set_loop => |l| r.loop = l,
         .session => |c| r.session(g, c),
         .rec_off => if (rt.recording) stopRec(rt),
     };
 
+    if (rt.rec_at >= 0 and !rt.recording and r.playing and r.pos + @as(i64, @intCast(out_l.len)) > rt.rec_at) {
+        rt.rec_at = -1;
+        startRec(rt, g);
+    }
     if (rt.recording) pushRec(rt, inputs, out_l.len);
     flushRecEnds(rt);
 
@@ -767,7 +959,7 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
     rt.playhead_sample.store(r.pos, .release);
     rt.playhead_tick.store(g.sampleToTick(r.pos), .release);
     rt.playing.store(r.playing, .release);
-    rt.recording_a.store(rt.recording, .release);
+    rt.recording_a.store(rt.recording or rt.rec_at >= 0, .release);
     rt.revision.store(g.revision, .release);
 }
 
@@ -789,9 +981,13 @@ fn startRec(rt: *Rt, g: *const Graph) void {
     const r = rt.renderer;
     rt.take +%= 1;
     rt.n_rec = 0;
+    // Latency compensation: what arrives now was played against the song `comp` samples ago.
+    const comp = rt.rec_comp.load(.acquire);
+    const at = r.pos - comp;
+    const skip: u32 = if (at < 0) @intCast(@min(-at, std.math.maxInt(u32))) else 0;
     for (g.tracks) |t| {
         if (!t.armed or rt.n_rec == record.max_rec_tracks) continue;
-        const ok = rt.rec_ring.push(.{ .kind = .begin, .take = rt.take, .track = t.id, .pos = r.pos, .start_tick = g.sampleToTick(r.pos), .sample_rate = r.sample_rate });
+        const ok = rt.rec_ring.push(.{ .kind = .begin, .take = rt.take, .track = t.id, .pos = r.pos, .start_tick = g.sampleToTick(@max(at, 0)), .skip = skip, .sample_rate = r.sample_rate });
         if (!ok) continue;
         rt.rec[rt.n_rec] = .{ .track = t.id, .input = t.input };
         rt.n_rec += 1;
@@ -844,6 +1040,16 @@ fn flushRecEnds(rt: *Rt) void {
     }
 }
 
+/// Settings ▸ Audio CPU usage simulator: stay busy until `cpu_sim`% of the buffer has passed
+/// since the IOProc was called (Live's way of testing headroom before a gig).
+fn cpuSim(rt: *Rt, frames: usize, t0: u64) void {
+    const pct = rt.cpu_sim.load(.acquire);
+    if (pct == 0) return;
+    const budget = @as(f64, @floatFromInt(frames)) * rt.renderer.host_per_sample * @as(f64, @floatFromInt(pct)) / 100;
+    const until = t0 + @as(u64, @intFromFloat(budget));
+    while (ca.mach_absolute_time() < until) std.atomic.spinLoopHint();
+}
+
 fn ioProc(
     _: ca.AudioObjectID,
     _: *const ca.AudioTimeStamp,
@@ -854,6 +1060,7 @@ fn ioProc(
     client: ?*anyopaque,
 ) callconv(.c) ca.OSStatus {
     const rt: *Rt = @ptrCast(@alignCast(client.?));
+    const now = ca.mach_absolute_time();
     const obufs = out_data.buffers();
     if (obufs.len == 0 or obufs[0].mData == null) return 0;
     const och = @max(obufs[0].mNumberChannels, 1);
@@ -889,16 +1096,26 @@ fn ioProc(
     cycle(rt, ins[0..ni], l, r);
 
     const ceil = rt.ceiling;
+    // Settings ▸ Audio: the main stereo pair (channels 2p+1 / 2p+2 across all output streams);
+    // a stereo device (or a pair the device lacks) keeps the old L/R-on-every-pair behaviour.
+    var total: u32 = 0;
+    for (obufs) |b| total += @max(b.mNumberChannels, 1);
+    const pair = rt.out_pair.load(.acquire);
+    const routed = total > 2 and 2 * pair + 2 <= total;
+    var base: u32 = 0;
     for (obufs) |b| {
-        const p: [*]f32 = @ptrCast(@alignCast(b.mData orelse continue));
         const ch = @max(b.mNumberChannels, 1);
+        defer base += ch;
+        const p: [*]f32 = @ptrCast(@alignCast(b.mData orelse continue));
         for (0..n) |i| {
             for (0..ch) |c| {
-                const v = if (c % 2 == 0) l[i] else r[i];
+                const g = base + @as(u32, @intCast(c));
+                const v = if (!routed) (if (c % 2 == 0) l[i] else r[i]) else if (g == 2 * pair) l[i] else if (g == 2 * pair + 1) r[i] else 0;
                 p[i * ch + c] = if (std.math.isNan(v)) 0 else std.math.clamp(v, -ceil, ceil);
             }
         }
     }
+    cpuSim(rt, n, now);
     _ = rt.callbacks.fetchAdd(1, .monotonic);
     return 0;
 }

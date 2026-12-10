@@ -203,6 +203,11 @@ pub const Target = union(enum) {
     /// D103 one collaboration button (share + join); D106 Settings dropdown.
     collab_button,
     settings_button,
+    /// R25: the top bar's Layouts menu button.
+    layouts_button,
+    /// R25 Audio panel: test tone, open Settings ▸ Audio.
+    audio_tone,
+    audio_menu,
     dialog,
     dialog_field,
     dialog_copy,
@@ -672,7 +677,7 @@ const Drag = union(enum) {
 };
 
 /// D103: `collab` is the one Share + Join dialog.
-pub const Dialog = enum { none, collab, chat };
+pub const Dialog = enum { none, collab, chat, audio };
 
 pub const View = struct {
     gpa: std.mem.Allocator,
@@ -1602,7 +1607,8 @@ pub const View = struct {
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
-            .collab_button, .settings_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
+            .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
+            .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
@@ -2014,6 +2020,7 @@ pub const View = struct {
         palette.emit(v, &e, L);
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
+        @import("audio_prefs_ui.zig").emit(v, &e, L); // R25 Settings ▸ Audio panel
         presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer

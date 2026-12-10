@@ -40,6 +40,8 @@ pub const sounds_ctl = @import("sounds_ctl.zig");
 pub const reverse_ctl = @import("reverse_ctl.zig");
 pub const palette = @import("palette.zig");
 pub const session_ctl = @import("session_ctl.zig");
+/// Settings ▸ Audio / Record / MIDI (R25): settings.zon, devices, microphone permission.
+pub const settings_ctl = @import("settings_ctl.zig");
 
 test {
     _ = audiofile;
@@ -50,6 +52,7 @@ test {
     _ = autorec;
     _ = @import("inst_ctl.zig");
     _ = reverse_ctl;
+    _ = settings_ctl;
 }
 
 const Io = std.Io;
@@ -78,6 +81,8 @@ pub const Options = struct {
     samples_folder: ?[]const u8 = null,
     /// User panel folder (D53); null = ~/Library/Application Support/3DAW/panels.
     panels_dir: ?[]const u8 = null,
+    /// Folder of settings.zon (Settings ▸ Audio / Record / MIDI); null = nothing read or written.
+    settings_dir: ?[]const u8 = null,
 };
 
 pub const Role = enum { none, host, guest };
@@ -188,6 +193,7 @@ pub const App = struct {
     /// The shared app core (src/appcore): request handling, status, automation recording,
     /// takes, session, EQ controller. Points at this App's project, history, media and engine.
     core: appcore.Core = undefined,
+    settings: settings_ctl.Settings = .{},
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
     win: ?*ui.Window = null,
     summaries: Summaries,
@@ -203,8 +209,12 @@ pub const App = struct {
         errdefer gpa.destroy(media);
         media.* = io_mod.MediaStore.init(gpa, io);
         errdefer media.deinit();
-        const e = try engine.Engine.create(gpa, .{ .io = io, .device = opt.device, .sample_rate = opt.sample_rate, .output_ceiling_db = opt.output_ceiling_db });
+        const st = settings_ctl.load(gpa, io, opt.settings_dir);
+        errdefer if (st.path) |p| gpa.free(p);
+        const rate = opt.sample_rate orelse if (st.sample_rate > 0 and opt.device != .none) st.sample_rate else null;
+        const e = try engine.Engine.create(gpa, .{ .io = io, .device = opt.device, .sample_rate = rate, .output_ceiling_db = opt.output_ceiling_db, .buffer_frames = st.setup.buffer_frames });
         errdefer e.destroy();
+        e.applySetup(st.setup) catch {}; // no device yet: only stored
         const folder = try gpa.dupe(u8, opt.project_folder);
         errdefer gpa.free(folder);
         app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .reverser = .{ .gpa = gpa }, .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
@@ -215,6 +225,8 @@ pub const App = struct {
         app.plugs.folder = app.folder;
         app.plugs.engine = e;
         app.core = appcore.Core.init(gpa, io, &app.project, &app.history, &app.media, e, app.coreHost());
+        app.settings = st;
+        app.core.rec_prefs = settings_ctl.loadRecordPrefs(gpa, io, &app.settings);
         app.live_loader = .{ .ctl = &app.plugs, .offline = false };
         app.off_loader = .{ .ctl = &app.plugs, .offline = true };
         e.setPluginLoader(app.live_loader.loader());
@@ -288,6 +300,7 @@ pub const App = struct {
         }
         app.retiring.deinit(gpa);
         gpa.free(app.folder);
+        if (app.settings.path) |p| gpa.free(p);
         gpa.destroy(app);
     }
 
@@ -309,6 +322,8 @@ pub const App = struct {
         }
         try app.engine.start();
         app.audio_running = true;
+        settings_ctl.syncMidiPorts(app);
+        settings_ctl.logDevices(app);
     }
 
     // ------------------------------------------------------------ per-frame work
@@ -496,6 +511,7 @@ pub const App = struct {
             .build_id = build_id,
         };
         session_ctl.status(app, &s, &out);
+        out.audio = settings_ctl.mcpStatus(app, &s);
         return out;
     }
 
@@ -2138,7 +2154,10 @@ pub const App = struct {
     /// M4: CoreMIDI sources come and go: look for new ones now and then (~2 s).
     fn pollMidiIn(app: *App) void {
         app.midi_refresh_frame +%= 1;
-        if (app.midi_refresh_frame % 240 == 0) if (app.midi_in) |m| m.refresh();
+        if (app.midi_refresh_frame % 240 == 0) if (app.midi_in) |m| {
+            m.refresh();
+            settings_ctl.syncMidiPorts(app);
+        };
     }
 
     pub fn analysisViews(app: *App) []const ui.types.AnalysisView {
@@ -2147,11 +2166,18 @@ pub const App = struct {
 
     fn uiStatus(app: *App) ui.Status {
         const shared = app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s;
-        return app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
+        var s = app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
+        settings_ctl.fillStatus(app, &s);
+        return s;
     }
 
     fn handleRequest(app: *App, r: ui.Request) !void {
         log.crumb("ui request {t}", .{r});
+        if (r == .settings) {
+            try settings_ctl.apply(app, r.settings);
+            try app.core.handle(r);
+            return settings_ctl.save(app);
+        }
         return app.core.handle(r);
     }
 
@@ -2190,7 +2216,13 @@ pub const App = struct {
         const name = core.Name.from(std.fs.path.stem(path));
         const t = track orelse (try app.applyCommand(.{ .add_track = .{ .name = name } })).created;
         const len = core.time.sampleToTick(@floatFromInt(m.frames), app.project.tempo_bpm, m.sample_rate);
-        _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id, .start = @max(at, 0), .length = @max(len, 1), .name = name } });
+        const clip = (try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id, .start = @max(at, 0), .length = @max(len, 1), .name = name } })).created;
+        // Settings ▸ Record ▸ Default warp mode: the mode warping uses when it is switched on
+        const wm = app.core.rec_prefs.warp_mode;
+        if (app.project.findClip(clip)) |l| {
+            const w = app.project.tracks.items[l.track].clips.items[l.clip].warp;
+            if (w.mode != wm) _ = try app.applyCommand(.{ .set_clip_warp = .{ .clip = clip, .on = w.on, .mode = wm } });
+        }
     }
 
     // ---- M5 MIDI
