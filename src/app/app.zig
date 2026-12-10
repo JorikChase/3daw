@@ -48,6 +48,9 @@ pub const settings_ctl = @import("settings_ctl.zig");
 /// D111 ⌘R render dialog: settings per project + the render job.
 pub const render_ctl = @import("render_ctl.zig");
 pub const devtools_ctl = @import("devtools_ctl.zig");
+/// D112 continual updates (Settings ▸ Updates; src/app/update.zig is the logic).
+pub const update_ctl = @import("update_ctl.zig");
+pub const update = @import("update");
 
 test {
     _ = audiofile;
@@ -61,6 +64,7 @@ test {
     _ = reverse_ctl;
     _ = settings_ctl;
     _ = devtools_ctl;
+    _ = update_ctl;
 }
 
 const Io = std.Io;
@@ -85,6 +89,10 @@ pub const Options = struct {
     user_name: ?[]const u8 = null,
     /// Plugin catalog scan, cache and crash-marker paths, extra entries (tests).
     plugins: plugin_ctl.Options = .{},
+    /// A test / scripted run (--prefs, scratch HOME): no automatic update checks (D112).
+    test_run: bool = false,
+    /// The command line after argv[0] (kept for a relaunch after an update; must outlive the App).
+    args: []const []const u8 = &.{},
     /// ⌘K local samples folder (D50); null = ~/Music/3DAW Samples (created if missing).
     samples_folder: ?[]const u8 = null,
     /// User panel folder (D53); null = ~/Library/Application Support/3DAW/panels.
@@ -204,6 +212,7 @@ pub const App = struct {
     /// takes, session, EQ controller. Points at this App's project, history, media and engine.
     core: appcore.Core = undefined,
     settings: settings_ctl.Settings = .{},
+    upd: update_ctl.State = .{},
     /// Developer panels: in-process MCP calls, log tail, tickets (devtools_ctl.zig)
     dt: devtools_ctl.State = .{},
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
@@ -243,6 +252,7 @@ pub const App = struct {
         app.off_loader = .{ .ctl = &app.plugs, .offline = true };
         e.setPluginLoader(app.live_loader.loader());
         if (opt.plugins.scan) app.plugs.startScan();
+        update_ctl.init(app, st.update_auto, opt.test_run, opt.args);
         app.collab_network = opt.collab_network;
         {
             const uid = opt.user_id orelse blk: {
@@ -271,6 +281,7 @@ pub const App = struct {
 
     pub fn destroy(app: *App) void {
         const gpa = app.gpa;
+        update_ctl.deinit(app); // joins a check / install
         app.reverser.deinit(); // joins reverse renders reading the media store
         devtools_ctl.deinit(app); // joins a ticket upload
         // Finish (cancel) long jobs first: their workers may read the media store.
@@ -353,6 +364,7 @@ pub const App = struct {
         app.pollShared();
         app.pollPlugins();
         app.pollMidiIn();
+        update_ctl.poll(app);
         app.core.poll();
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
@@ -528,6 +540,7 @@ pub const App = struct {
         };
         session_ctl.status(app, &s, &out);
         out.audio = settings_ctl.mcpStatus(app, &s);
+        out.app = update_ctl.mcpStatus(app);
         return out;
     }
 
@@ -2340,12 +2353,20 @@ pub const App = struct {
         const shared = app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s;
         var s = app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
         settings_ctl.fillStatus(app, &s);
+        update_ctl.fillStatus(app, &s);
         if (app.long) |l| s.job = .{ .kind = l.job.kindName(), .progress = l.fraction() };
         return s;
     }
 
     fn handleRequest(app: *App, r: ui.Request) !void {
         log.crumb("ui request {t}", .{r});
+        if (r == .settings) switch (r.settings) {
+            .update_check, .update_install, .update_relaunch, .update_auto => {
+                if (update_ctl.apply(app, r.settings)) settings_ctl.save(app);
+                return;
+            },
+            else => {},
+        };
         if (r == .settings) {
             try settings_ctl.apply(app, r.settings);
             try app.core.handle(r);

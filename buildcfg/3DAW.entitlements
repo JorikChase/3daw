@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- D112: 3DAW.app runs with the hardened runtime. These are the exceptions it needs:
+     audio-input       the microphone (macOS asks for 3DAW itself, using NSMicrophoneUsageDescription);
+     disable-library-validation / allow-unsigned-executable-memory / allow-jit
+                       third-party VST3 / AU / CLAP plug-ins and the ad-hoc signed JUCE shim load into
+                       3DAW and 3daw-plughost; plug-ins are signed by other teams or not at all, and
+                       some generate code at run time. -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key><true/>
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+  <key>com.apple.security.cs.allow-jit</key><true/>
+</dict>
+</plist>

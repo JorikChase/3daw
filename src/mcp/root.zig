@@ -25,6 +25,7 @@ pub const ExportOpts = host.ExportOpts;
 pub const TrackRender = host.TrackRender;
 pub const Status = host.Status;
 pub const AudioStatus = host.AudioStatus;
+pub const AppStatus = host.AppStatus;
 pub const Meter = host.Meter;
 pub const SessionTrack = host.SessionTrack;
 pub const ClickTarget = host.ClickTarget;

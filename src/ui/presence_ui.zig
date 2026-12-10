@@ -188,6 +188,8 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     const open = v.ctx.open and v.ctx.panel == .settings;
     v.button(e, sr, "", open, t.accent, full);
     gear(e, sr.x + sr.w / 2, sr.y + sr.h / 2, iconColor(v, open), if (open) t.accent else t.surface_hover, full);
+    // D112: a quiet dot while an update waits (Settings ▸ Updates); no popup
+    if (@import("settings_menu.zig").updateBadge(v)) e.rect(.{ .x = sr.x + sr.w - 8, .y = sr.y + 2, .w = 6, .h = 6 }, t.accent, 3, full);
     v.node(.settings_button, sr, full);
     // R25: Layouts (a 2×2 grid): workspaces, presets, looks, window
     const lr = layoutsRect(L);
@@ -533,7 +535,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     const F = std.fmt.bufPrint;
     const put = View.put;
     try put(w, first, filter, .{ .id = "transport.collab", .parent = "transport", .role = "button", .name = dwellText(v, .collab_button).?, .rect = collabRect(L), .visible = true, .extra = try F(&b1, ",\"checked\":{},\"sharing\":{},\"peers\":{d},\"open\":{}", .{ v.dialog == .collab, v.presence.sharing, v.presence.peers.len, v.dialog == .collab }), .actions = "[\"click\"]" });
-    try put(w, first, filter, .{ .id = "transport.settings", .parent = "transport", .role = "button", .name = "Settings", .rect = settingsRect(L), .visible = true, .extra = try F(&b2, ",\"open\":{}", .{v.ctx.open and v.ctx.panel == .settings}), .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = "transport.settings", .parent = "transport", .role = "button", .name = "Settings", .rect = settingsRect(L), .visible = true, .extra = try F(&b2, ",\"open\":{},\"update_badge\":{}", .{ v.ctx.open and v.ctx.panel == .settings, @import("settings_menu.zig").updateBadge(v) }), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.layouts", .parent = "transport", .role = "button", .name = "Layouts", .rect = layoutsRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{}", .{v.ctx.open and v.ctx.panel == .layouts}), .actions = "[\"click\"]" });
     try @import("collab_ui.zig").writeTree(v, w, first, filter, L);
     const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
