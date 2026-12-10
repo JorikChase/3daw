@@ -29,6 +29,7 @@ const fxui = @import("fx_ui.zig");
 const reverb = @import("reverb_ui.zig");
 const tune_ui = @import("tune_ui.zig");
 const warp_ui = @import("warp_ui.zig");
+const stretch_ui = @import("stretch_ui.zig");
 /// Live-style Clip View for audio clips: property boxes + sample editor (docs/clip-view.md).
 pub const clip_view = @import("clip_view_ui.zig");
 pub const piano = @import("piano_ui.zig");
@@ -794,6 +795,7 @@ const Drag = union(enum) {
     pan: struct { track: Id, x0: f32, y0: f32 = 0, p0: f32, w: f32 },
     clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
     tsel: struct {}, // arrsel_ui: time selection on the lanes
+    stretch: struct {}, // stretch_ui (D118): Shift-drag at clip edges; state in View.stretch
     /// warp_ui: a warp marker moved in time (`base` = clip start − its left-edge content tick).
     warp_marker: struct { marker: Id, x0: f32, tick0: Tick, frame: i64, lo: Tick, hi: Tick, base: Tick, last: Tick },
     /// clip_view_ui: a value, marker, transient, gain point, loop / start / end drag or a pan.
@@ -918,6 +920,10 @@ pub const View = struct {
     sel_clip: ?Id = null,
     /// warp_ui: the selected warp marker (Delete removes it).
     warp_sel: ?Id = null,
+    /// D118 Shift-drag clip stretch in progress (stretch_ui).
+    stretch: stretch_ui.State = .{},
+    /// Modifier keys held at the last pointer / key event (the stretch cursor needs Shift).
+    held: T.Mods = .{},
     /// The Clip View (clip_view_ui): shown clip, editor zoom / scroll, boxes, selection.
     cv: clip_view.State = .{},
     /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
@@ -1690,6 +1696,7 @@ pub const View = struct {
                 }
                 v.right_down = e.button == .right;
                 v.pointer = .{ e.x, e.y };
+                v.held = e0.mods;
                 if (v.help.open) return help_ui.close(v); // the click that closes it does nothing else
                 if (v.ctx.open) { // D81: the open menu takes the pointer
                     ctx_menu.pointerDown(v, e.x, e.y, e.button == .right);
@@ -1707,6 +1714,7 @@ pub const View = struct {
             },
             .pointer_move => |e| {
                 v.pointer = .{ e.x, e.y };
+                v.held = e.mods;
                 if (v.ctx.open) {
                     ctx_menu.pointerMove(v, e.x, e.y);
                     states.setHover(v, v.hitTest(e.x, e.y));
@@ -1738,7 +1746,10 @@ pub const View = struct {
                 v.follow = null;
                 zoom.magnify(v, v.layout(), e.x, e.y, e.amount);
             },
-            .key => |e| if (!@import("inst_ui.zig").keyMidi(v, p, e.key, e.mods, e.repeat)) v.keyDown(p, e.key, e.mods),
+            .key => |e| {
+                v.held = e.mods;
+                if (!@import("inst_ui.zig").keyMidi(v, p, e.key, e.mods, e.repeat)) v.keyDown(p, e.key, e.mods);
+            },
             .key_up => |e| @import("inst_ui.zig").keyMidiUp(v, e.key),
             .file_drop => |e| {
                 if (@import("patlib_ui.zig").dropFiles(v, e.x, e.y, e.paths)) return; // D94: .zon onto the pattern list
@@ -1838,6 +1849,7 @@ pub const View = struct {
         };
         if (v.right_down and !mods.ctrl and ctx_menu.openAt(v, target, x, y, true)) return;
         if (av.pointerDown(v, target, x, y, mods, clicks, v.right_down)) return;
+        if (!v.right_down and clicks < 2 and stretch_ui.pointerDown(v, L, p, target, x, mods)) return; // D118
         if (edit_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // R20
         if (autoedit.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D31
         if (editors.mixPointerDown(v, p, target, y, clicks)) return;
@@ -2037,6 +2049,7 @@ pub const View = struct {
             },
             .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
             .tsel => arrsel.up(v),
+            .stretch => stretch_ui.pointerUp(v),
             .clip_gain_bar => live_hdr.gainUp(v),
             .orb_morph => aero.pointerUp(v),
             .magic_route => magic.pointerUp(v, x, y),
@@ -2081,6 +2094,7 @@ pub const View = struct {
                 v.gestureChange(pui.fromReal(.pan, @round(pan * 100) / 100));
             },
             .tsel => arrsel.drag(v, L, p, x, y, mods),
+            .stretch => stretch_ui.pointerDrag(v, p, x, mods),
             .clip_move => |*d| {
                 const start = @max(0, edit_ui.snapOn(v, d.track0, d.start0 + v.dxToTicks(x - d.x0), mods));
                 const track = if (v.trackAtY(L, p, y)) |i| p.tracks.items[i].id else d.last_track;
@@ -2405,6 +2419,7 @@ pub const View = struct {
             v.node(.arrangement, L.arr, L.arr);
             v.emitArrangement(&e, L, p);
             arrsel.emit(v, &e, L, p); // time selection, insert marker, multi-selection
+            stretch_ui.emit(v, &e, L, p); // D118 Shift-drag stretch preview
             arrsel.emitRename(v, &e, L, p);
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);

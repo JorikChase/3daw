@@ -1,0 +1,544 @@
+{
+ "part": "arr-edits",
+ "date": "2026-12-10",
+ "passed": 25,
+ "total": 25,
+ "checks": [
+  {
+   "step": "setup",
+   "id": "render.onsets",
+   "pass": true,
+   "detail": "onsets (beats) [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]"
+  },
+  {
+   "step": "move",
+   "id": "range.two_tracks",
+   "pass": true,
+   "detail": "2..4 beats on [2, 3], grid 1/4"
+  },
+  {
+   "step": "move",
+   "id": "move.right_material",
+   "pass": true,
+   "detail": "Drums pieces (start, length in beats): [(0.0, 2.0), (4.0, 2.0), (6.0, 2.0)]"
+  },
+  {
+   "step": "move",
+   "id": "move.selection_follows",
+   "pass": true,
+   "detail": "selection now 4..6 beats after 2 × → (grid 1 beat)"
+  },
+  {
+   "step": "move",
+   "id": "move.render_sound_moved",
+   "pass": true,
+   "detail": "render onsets [0.0, 1.0, 4.0, 5.0, 6.0, 7.0] (expected [0.0, 1.0, 4.0, 5.0, 6.0, 7.0]); beats 2..4 silent"
+  },
+  {
+   "step": "move",
+   "id": "move.render_same_burst",
+   "pass": true,
+   "detail": "moved audio vs original beats 2..4: correlation 1.00000"
+  },
+  {
+   "step": "move",
+   "id": "move.undo_each_press",
+   "pass": true,
+   "detail": "2 × ⌘Z (one per press): render vs before -inf dBFS, Drums clips 1"
+  },
+  {
+   "step": "move",
+   "id": "move.ab_same_audio",
+   "pass": true,
+   "detail": "cut+paste vs arrows: max |A−B| -inf dBFS"
+  },
+  {
+   "step": "move",
+   "id": "move.down_to_bass",
+   "pass": true,
+   "detail": "Bass clips (start, length, media): [(0.0, 2.0, 1), (2.0, 6.0, 2)]; selection on [3]"
+  },
+  {
+   "step": "move",
+   "id": "move.down_render",
+   "pass": true,
+   "detail": "beats 0..2 now drums only (corr vs before 0.848)"
+  },
+  {
+   "step": "move",
+   "id": "move.cmd_fine",
+   "pass": true,
+   "detail": "⌘→ moved the clip 0.0367 beats (< grid 1)"
+  },
+  {
+   "step": "reverse",
+   "id": "reverse.range_split_and_reversed",
+   "pass": true,
+   "detail": "Drums pieces (start, length, reversed): [(0.0, 1.0, False), (1.0, 2.0, True), (3.0, 5.0, False)]"
+  },
+  {
+   "step": "reverse",
+   "id": "reverse.render_backwards",
+   "pass": true,
+   "detail": "beats 1..3 vs the original played backwards: correlation 1.0000; outside the range unchanged"
+  },
+  {
+   "step": "reverse",
+   "id": "reverse.ab_same_audio",
+   "pass": true,
+   "detail": "split+click+R vs R on the range: -inf dBFS"
+  },
+  {
+   "step": "reverse",
+   "id": "reverse.midi_refused",
+   "pass": true,
+   "detail": "Bass+Keys range with a MIDI clip: nothing changed (1 clips); status: Rendered 03-reverse-A-split-click-R.wav"
+  },
+  {
+   "step": "duplicate",
+   "id": "duplicate.selection_on_copy",
+   "pass": true,
+   "detail": "selection 2..4 beats"
+  },
+  {
+   "step": "duplicate",
+   "id": "duplicate.render_copy",
+   "pass": true,
+   "detail": "beats 2..4 vs 0..2: correlation 1.00000; 4..8 unchanged"
+  },
+  {
+   "step": "duplicate",
+   "id": "duplicate.ab_same_audio",
+   "pass": true,
+   "detail": "copy+paste vs ⌘D: -inf dBFS"
+  },
+  {
+   "step": "stretch",
+   "id": "stretch.plain_edge_trims",
+   "pass": true,
+   "detail": "plain edge drag: length 8 beats, warp False, onsets [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0] (not stretched)"
+  },
+  {
+   "step": "stretch",
+   "id": "stretch.cursor",
+   "pass": true,
+   "detail": "cursor during the drag: stretch"
+  },
+  {
+   "step": "stretch",
+   "id": "stretch.held_preview_not_applied",
+   "pass": true,
+   "detail": "the held drag (screenshot) changed nothing until released"
+  },
+  {
+   "step": "stretch",
+   "id": "stretch.clip",
+   "pass": true,
+   "detail": "length 16 beats, warp True"
+  },
+  {
+   "step": "stretch",
+   "id": "stretch.render_half_speed",
+   "pass": true,
+   "detail": "render onsets [0.0, 1.99, 3.99, 5.99, 7.99, 9.99, 11.99, 13.99] (expected every 2 beats: [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0])"
+  },
+  {
+   "step": "stretch",
+   "id": "stretch.multi",
+   "pass": true,
+   "detail": "Drums 12, Bass 12 beats after ⇧-dragging the Bass edge with both selected"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Move the sound of beats 2..4 on two tracks later by the grid",
+   "A": {
+    "label": "A: ⌘X the range, click at the destination, ⌘V (old way)",
+    "steps": [
+     "drag 2..4 over Drums and Bass",
+     "⌘X",
+     "click Drums at beat 4",
+     "⌘V"
+    ],
+    "seconds": 0.325,
+    "correct": true
+   },
+   "B": {
+    "label": "B: select 2..4 on Drums+Bass, → by the grid (D118)",
+    "steps": [
+     "drag 2..4 over Drums and Bass",
+     "→",
+     "→"
+    ],
+    "seconds": 0.033,
+    "correct": true
+   },
+   "verdict": "B. Same audio (the renders match), fewer steps, and the selection stays on the material for the next press. Before D118 → only moved the highlight (the A path was the only way).",
+   "metrics": {
+    "render A vs B": "-inf dBFS",
+    "distance": "2 beat(s) = 2 press(es)"
+   }
+  },
+  {
+   "name": "Reverse beats 1..3 of the Drums",
+   "A": {
+    "label": "A: select 1..3, ⌘E, click the middle piece, R (old way)",
+    "steps": [
+     "drag 1..3 on Drums",
+     "⌘E",
+     "click the middle piece's title bar",
+     "R"
+    ],
+    "seconds": 0.325,
+    "correct": true
+   },
+   "B": {
+    "label": "B: select 1..3 on Drums, R (D118)",
+    "steps": [
+     "drag 1..3 on Drums",
+     "R"
+    ],
+    "seconds": 0.251,
+    "correct": true
+   },
+   "verdict": "B. The same render in two steps instead of four; before D118 R needed a clip selection, so the range had to be split and the piece clicked first.",
+   "metrics": {
+    "render A vs B": "-inf dBFS",
+    "B vs backwards original": "correlation 1.0000"
+   }
+  },
+  {
+   "name": "Duplicate beats 0..2 of two tracks",
+   "A": {
+    "label": "A: ⌘C, click at beat 2, ⌘V (old way)",
+    "steps": [
+     "drag 0..2 over Drums and Bass",
+     "⌘C",
+     "click Drums at beat 2",
+     "⌘V"
+    ],
+    "seconds": 0.325,
+    "correct": true
+   },
+   "B": {
+    "label": "B: select 0..2 on both tracks, ⌘D (D118)",
+    "steps": [
+     "drag 0..2 over Drums and Bass",
+     "⌘D"
+    ],
+    "seconds": 0.246,
+    "correct": true
+   },
+   "verdict": "B: one key, the same audio, and the selection lands on the copy so ⌘D again continues the row.",
+   "metrics": {
+    "render A vs B": "-inf dBFS"
+   }
+  },
+  {
+   "name": "Make the 8-beat Drums clip last 16 beats",
+   "A": {
+    "label": "A: drag the right edge 8 → 16 beats (no Shift: trims)",
+    "steps": [
+     "drag the Drums clip's right edge"
+    ],
+    "seconds": 0.1,
+    "correct": false
+   },
+   "B": {
+    "label": "B: ⇧-drag the right edge 8 → 16 beats (D118)",
+    "steps": [
+     "⇧-drag the Drums clip's right edge"
+    ],
+    "seconds": 0.808,
+    "correct": true
+   },
+   "verdict": "B. A plain edge drag only trims or extends the clip window (the audio keeps its speed); ⇧-drag warps it, so the same material plays at half speed over 16 beats. Before D118 this needed Warp on in the clip view and a dragged end marker.",
+   "metrics": {
+    "onsets A": "[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]",
+    "onsets B": "[0.0, 1.99, 3.99, 5.99, 7.99, 9.99, 11.99, 13.99]"
+   }
+  }
+ ],
+ "findings": [
+  "Manual gaps (decided by D118's wording, flagged for Jorik): the Live 12 manual says ←/→ nudge a selection (§6.9, §42.16, §42.26.1) but not by how much or whether clips are cut at the range edges; 3DAW moves by the grid and cuts at the edges. ↑/↓ moving material between tracks is D118's request: the manual only moves the insert marker between tracks with them (§6.9). Here they move to the next track of the same kind (audio / MIDI), keeping a multi-track block's shape.",
+  "§42.16 names the stretch gesture \"Shift drag in clip title bar\" and limits it to warped clips; D118 asks for the edge. 3DAW stretches on a Shift-press at the edge handles or within 10 pt of an edge (title bar or body), and switches Warp on for an unwarped clip (keeping its sound) instead of refusing.",
+  "⌘D placement (right after the selection, overwriting, selection on the copy) is not spelled out in the manual; it is unchanged from the live-workflow pass and matches what Live does on screen.",
+  "R on a time selection is two undo steps (the cut at the range edges, then the swap to the reversed sample, which renders off the UI thread). Live 12 manual §8.4.2: the reversed sample replaces the clip's sample, as here (`<name>-R.wav`).",
+  "Automation inside a moved time range follows its material when the tracks stay (Live's envelopes move with clips unless Lock Envelopes is on); moving to another track leaves the automation where it is, since the parameters differ."
+ ],
+ "shots": [
+  "01-song.png",
+  "02-move-right.png",
+  "03-move-down.png",
+  "04-reverse-range.png",
+  "05-reverse-midi-refused.png",
+  "06-duplicate.png",
+  "07-stretch-drag.png",
+  "08-stretch-done.png",
+  "09-stretch-two.png"
+ ],
+ "data": {
+  "move_A_clips": {
+   "drums": [
+    [
+     0.0,
+     2.0,
+     0
+    ],
+    [
+     4.0,
+     2.0,
+     48000
+    ],
+    [
+     6.0,
+     2.0,
+     144000
+    ]
+   ],
+   "bass": [
+    [
+     0.0,
+     2.0,
+     0
+    ],
+    [
+     4.0,
+     2.0,
+     48000
+    ],
+    [
+     6.0,
+     2.0,
+     144000
+    ]
+   ]
+  },
+  "move_B_onsets": [
+   0.0,
+   1.0,
+   4.0,
+   5.0,
+   6.0,
+   7.0
+  ],
+  "move_A_onsets": [
+   0.0,
+   1.0,
+   4.0,
+   5.0,
+   6.0,
+   7.0
+  ],
+  "undos": {
+   "after move A": 2,
+   "after move down": 1,
+   "after fine": 1,
+   "after reverse B": 2,
+   "after reverse A": 2,
+   "after duplicate B": 1,
+   "after duplicate A": 1,
+   "after plain edge": 0,
+   "after stretch": 1
+  },
+  "geo": {
+   "after move A": {
+    "c1": [
+     261.0,
+     113.0,
+     217.8,
+     125.0
+    ],
+    "c2": [
+     261.0,
+     240.0,
+     217.8,
+     125.0
+    ],
+    "per_q": 27.225,
+    "x0": 261.0,
+    "y1": 200.5,
+    "y2": 327.5,
+    "t1": 118.0
+   },
+   "after move down": {
+    "c1": [
+     261.0,
+     113.0,
+     217.8,
+     125.0
+    ],
+    "c2": [
+     261.0,
+     240.0,
+     217.8,
+     125.0
+    ],
+    "per_q": 27.225,
+    "x0": 261.0,
+    "y1": 200.5,
+    "y2": 327.5,
+    "t1": 118.0
+   },
+   "after fine": {
+    "c1": [
+     261.0,
+     113.0,
+     217.8,
+     125.0
+    ],
+    "c2": [
+     261.0,
+     240.0,
+     217.8,
+     125.0
+    ],
+    "per_q": 27.225,
+    "x0": 261.0,
+    "y1": 200.5,
+    "y2": 327.5,
+    "t1": 118.0
+   },
+   "after reverse B": {
+    "c1": [
+     261.0,
+     113.0,
+     217.8,
+     125.0
+    ],
+    "c2": [
+     261.0,
+     240.0,
+     217.8,
+     125.0
+    ],
+    "per_q": 27.225,
+    "x0": 261.0,
+    "y1": 200.5,
+    "y2": 327.5,
+    "t1": 118.0
+   },
+   "after reverse A": {
+    "c1": [
+     261.0,
+     113.0,
+     217.8,
+     125.0
+    ],
+    "c2": [
+     261.0,
+     240.0,
+     217.8,
+     125.0
+    ],
+    "per_q": 27.225,
+    "x0": 261.0,
+    "y1": 200.5,
+    "y2": 327.5,
+    "t1": 118.0
+   },
+   "after duplicate B": {
+    "c1": [
+     261.0,
+     113.0,
+     217.8,
+     125.0
+    ],
+    "c2": [
+     261.0,
+     240.0,
+     217.8,
+     125.0
+    ],
+    "per_q": 27.225,
+    "x0": 261.0,
+    "y1": 200.5,
+    "y2": 327.5,
+    "t1": 118.0
+   },
+   "after duplicate A": {
+    "c1": [
+     261.0,
+     113.0,
+     217.8,
+     125.0
+    ],
+    "c2": [
+     261.0,
+     240.0,
+     217.8,
+     125.0
+    ],
+    "per_q": 27.225,
+    "x0": 261.0,
+    "y1": 200.5,
+    "y2": 327.5,
+    "t1": 118.0
+   },
+   "after plain edge": {
+    "c1": [
+     261.0,
+     113.0,
+     217.8,
+     125.0
+    ],
+    "c2": [
+     261.0,
+     240.0,
+     217.8,
+     125.0
+    ],
+    "per_q": 27.225,
+    "x0": 261.0,
+    "y1": 200.5,
+    "y2": 327.5,
+    "t1": 118.0
+   },
+   "after stretch": {
+    "c1": [
+     261.0,
+     113.0,
+     217.8,
+     125.0
+    ],
+    "c2": [
+     261.0,
+     240.0,
+     217.8,
+     125.0
+    ],
+    "per_q": 27.225,
+    "x0": 261.0,
+    "y1": 200.5,
+    "y2": 327.5,
+    "t1": 118.0
+   }
+  },
+  "fine_sel": {
+   "on": true,
+   "start": 25923,
+   "end": 5670723,
+   "tracks": [
+    2
+   ],
+   "clips": [
+    4
+   ],
+   "clipboard": 2,
+   "grid": "1/4",
+   "grid_ticks": 705600,
+   "snap": true,
+   "triplet": false,
+   "fixed": false,
+   "follow": true
+  },
+  "wall_seconds": 20.6,
+  "app_log_tail": "-no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.520 (build 520); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-57286/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered 00-before.wav\ninfo: job render_offline started\ninfo: Rendered 01-move-right-B.wav\ninfo: job render_offline started\ninfo: Rendered tmp-undo.wav\ninfo: job render_offline started\ninfo: Rendered 01-move-right-A-cut-paste.wav\ninfo: job render_offline started\ninfo: Rendered 02-move-down.wav\ninfo: job render_offline started\ninfo: Rendered tmp-drums.wav\ninfo: Reversing 1 clip(s)…\ninfo: Reversed 1 clip(s)\ninfo: job render_offline started\ninfo: Rendered 03-reverse-B.wav\ninfo: Reversing 1 clip(s)…\ninfo: job render_offline started\ninfo: Rendered 03-reverse-A-split-click-R.wav\ninfo: job render_offline started\ninfo: Rendered 04-duplicate-B.wav\ninfo: job render_offline started\ninfo: Rendered 04-duplicate-A-copy-paste.wav\ninfo: job render_offline started\ninfo: Rendered 05-stretch-A-plain-edge.wav\ninfo: job render_offline started\ninfo: Rendered 05-stretch-B-shift-edge.wav\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

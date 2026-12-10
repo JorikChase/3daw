@@ -255,7 +255,7 @@ pub const Core = struct {
             .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.note, i.start, i.paths),
             .session => |sr| try c.sessionRequest(sr),
             .arrange => |a| _ = try c.arrange(a),
-            .reverse => |x| try h.vt.reverse(h.ctx, x.clips),
+            .reverse => |x| try c.reverse(x.clips, x.tracks, x.range),
             .transport => |t| try c.transport(t),
             .settings => |x| c.recordPref(x), // the desktop shell applies the Audio / MIDI ones first
             .palette_run => |x| try h.vt.paletteRun(h.ctx, x.section, x.key, x.track, null),
@@ -333,6 +333,25 @@ pub const Core = struct {
         const a: ArrangeApplier = .{ .c = c, .group = 0x5245_5600_0000_0000 | @as(u64, c.arrange_ops) }; // "REV"
         defer c.publish(true);
         return core.arrange.reverseClip(a, c.gpa, id, media, frames);
+    }
+
+    /// R (D118): `clips`, or with a valid `range` the audio inside it on `tracks` (cut at its
+    /// edges first, as Live does). A range holding MIDI clips is not reversed (Live 12 manual
+    /// §6.9). The shell renders the reversed samples and swaps them in.
+    pub fn reverse(c: *Core, clips: []const core.Id, tracks: []const core.Id, range: core.arrange.Range) !void {
+        const h = c.host;
+        if (!range.valid()) return h.vt.reverse(h.ctx, clips);
+        var midi = false;
+        const probe = try core.arrange.audioInside(c.gpa, c.project, tracks, range, &midi);
+        c.gpa.free(probe);
+        if (midi) {
+            c.say(.warn, "A selection that contains MIDI clips can't be reversed (as in Live)", .{});
+            return;
+        }
+        _ = try c.arrange(.{ .op = .split, .tracks = tracks, .range = range });
+        const ids = try core.arrange.audioInside(c.gpa, c.project, tracks, range, &midi);
+        defer c.gpa.free(ids);
+        if (ids.len > 0) try h.vt.reverse(h.ctx, ids);
     }
 
     pub fn arrange(c: *Core, r: core.arrange.Request) !core.arrange.Outcome {

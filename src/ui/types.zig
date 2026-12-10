@@ -332,7 +332,9 @@ pub const Request = union(enum) {
     /// View-owned memory and stay valid until the next frame.
     arrange: core.arrange.Request,
     /// R: reverse these audio clips (the shell renders the reversed sample, then swaps it in).
-    reverse: struct { clips: []const core.Id },
+    /// D118: with a valid `range` the clips of `tracks` are first cut at its edges and the
+    /// audio parts inside it reversed (Live 12 manual §6.9: a time selection can be reversed).
+    reverse: struct { clips: []const core.Id, tracks: []const core.Id = &.{}, range: core.arrange.Range = .{ .start = 0, .end = 0 } },
     undo,
     redo,
     /// Files dropped on the window (or injected). `paths` stay valid until the next frame.
@@ -444,7 +446,8 @@ pub const Mods = packed struct(u8) {
 pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other, b, e, h, i, m, n, o, p, r, s, w, x, digit7, digit8, digit9, slash, bracket_left, bracket_right, f12, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, page_up, page_down, y, semicolon, quote };
 
 /// Mouse cursor the window shows (M5: resize over dividers/edges, hand over controls).
-pub const Cursor = enum { arrow, resize_ew, resize_ns, pointing_hand, open_hand, closed_hand };
+/// `stretch` (D118): Shift over a clip edge / a clip stretch (the OS shows its left-right arrows).
+pub const Cursor = enum { arrow, resize_ew, resize_ns, pointing_hand, open_hand, closed_hand, stretch };
 
 pub const Button = enum { left, right };
 
