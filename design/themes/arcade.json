@@ -1,0 +1,123 @@
+{
+  "$theme": {
+    "id": "arcade",
+    "name": "Arcade",
+    "extends": "studio-dark",
+    "variant": "dark",
+    "version": 1,
+    "about": "D95 theme experiment: saturated and game-like. Deep indigo cabinet, candy-bright clips, tools and meters, sunny yellow accent, 6/9 pt radii. The boldest of the experiments; Classic's drawing (skin studio). Contrast numbers: docs/tests/theme-experiments/report.md."
+  },
+  "color": {
+    "bg.app": "#14122b",
+    "surface.inset": "#0f0d22",
+    "waveform.body": "#191734",
+    "line.divider": "#0c0a1c",
+    "surface.panel": "#1e1b3d",
+    "area.header": "#262250",
+    "surface.raised": "#2c2858",
+    "surface.hover": "#3a3570",
+    "line.grid": "#24204a",
+    "line.grid.bar": "#3a3570",
+    "text.primary": "#f4f2ff",
+    "text.secondary": "#cdc8f0",
+    "text.dim": "#aba5dc",
+    "accent": "#ffcf2e",
+    "accent.soft": "#3d3418",
+    "selection.inactive": "#2a2654",
+    "state.play": "#2ee6a8",
+    "state.record": "#ff3d6e",
+    "state.warn": "#ff8a2e",
+    "automation": "#ff5cf0",
+    "modulation": "#3db8ff",
+    "focus.ring": "#ffffff",
+    "overlay.glass": "#1e1b3dff",
+    "overlay.border": "#3a3570",
+    "overlay.shadow": "#000000aa",
+    "device.body": "#232046",
+    "display.well": "#0f0d22",
+    "device.line": "#0c0a1c",
+    "device.rim": "#3a3570",
+    "track.plate": "#2c2858",
+    "state.hover": "#ffffff14",
+    "state.pressed": "#ffffff2a",
+    "control.fill": "#7a6cff",
+    "control.well": "#141230",
+    "arrangement.lane": "#1a1736",
+    "text.on.accent": "#1a1400",
+    "control.text": "#f4f2ff",
+    "loop.bar": "#aba5dc",
+    "selection.lane.alpha": 24
+  },
+  "clipColors": [
+    "#ff3d6e",
+    "#3db8ff",
+    "#a35cff",
+    "#2ee6a8",
+    "#ffcf2e",
+    "#ff7a2e",
+    "#b6f03a",
+    "#5c7cff",
+    "#ff5cf0",
+    "#2ee0e6",
+    "#ff9f1a",
+    "#e64aa0",
+    "#8de04a",
+    "#7a6cff",
+    "#e8e4ff",
+    "#8a84bf"
+  ],
+  "radius": {
+    "sm": 6,
+    "md": 9
+  },
+  "tool": {
+    "eq": {
+      "a": "#3db8ff"
+    },
+    "compressor": {
+      "a": "#ffcf2e"
+    },
+    "limiter": {
+      "a": "#ff3d6e"
+    },
+    "multiband": {
+      "a": "#ff9f1a"
+    },
+    "delay": {
+      "a": "#2ee0e6"
+    },
+    "saturator": {
+      "a": "#ff7a2e"
+    },
+    "reverb": {
+      "a": "#a35cff"
+    },
+    "tune": {
+      "a": "#ff5cf0"
+    },
+    "shaper": {
+      "a": "#2ee6a8"
+    },
+    "goodizer": {
+      "a": "#ffffff"
+    },
+    "plugin": {
+      "a": "#cdc8f0"
+    },
+    "analyzer": {
+      "a": "#5cf0ff"
+    }
+  },
+  "meter": [
+    "#1fc48f",
+    "#2ee6a8",
+    "#ffcf2e",
+    "#ff3d6e"
+  ],
+  "density": {
+    "unit": 4,
+    "row": 20,
+    "gutter": 6,
+    "margin": 8
+  }
+}

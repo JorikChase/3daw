@@ -1,0 +1,123 @@
+{
+  "$theme": {
+    "id": "soft-console-light",
+    "name": "Soft Console Light",
+    "extends": "studio-light",
+    "variant": "light",
+    "version": 1,
+    "about": "D95 theme experiment: Soft Console for daylight. Lavender paper, deep plum ink, pastel clip fills with dark titles, terracotta accent, 6/10 pt radii; display wells stay dark so tool colours read. Contrast numbers: docs/tests/theme-experiments/report.md."
+  },
+  "color": {
+    "bg.app": "#e9e5f0",
+    "surface.inset": "#ded8e8",
+    "waveform.body": "#f1eef6",
+    "line.divider": "#cfc7dc",
+    "surface.panel": "#f6f4fa",
+    "area.header": "#eeeaf4",
+    "surface.raised": "#ffffff",
+    "surface.hover": "#e5dff0",
+    "line.grid": "#e1dbea",
+    "line.grid.bar": "#c9c0d8",
+    "text.primary": "#28232f",
+    "text.secondary": "#4e465c",
+    "text.dim": "#615873",
+    "accent": "#b44a33",
+    "accent.soft": "#f6d9d0",
+    "selection.inactive": "#e6e0ee",
+    "state.play": "#2f8a5c",
+    "state.record": "#c9284a",
+    "state.warn": "#9a6300",
+    "automation": "#a234c0",
+    "modulation": "#0f72a8",
+    "focus.ring": "#3b3fd1",
+    "overlay.glass": "#f6f4faff",
+    "overlay.border": "#cfc7dc",
+    "overlay.shadow": "#2a1f4030",
+    "device.body": "#f1eef6",
+    "display.well": "#27232f",
+    "device.line": "#cfc7dc",
+    "device.rim": "#c9c0d8",
+    "track.plate": "#ffffff",
+    "state.hover": "#28232f0d",
+    "state.pressed": "#28232f1f",
+    "control.fill": "#8a7aa6",
+    "control.well": "#e4dfec",
+    "arrangement.lane": "#f3f0f8",
+    "text.on.accent": "#ffffff",
+    "control.text": "#28232f",
+    "loop.bar": "#615873",
+    "selection.lane.alpha": 22
+  },
+  "clipColors": [
+    "#e58d78",
+    "#6fb3de",
+    "#a58ae0",
+    "#6cc493",
+    "#e0b64f",
+    "#e57fb3",
+    "#8ccf6f",
+    "#6e98e6",
+    "#e8a06a",
+    "#b796ea",
+    "#5ec2b4",
+    "#e47d92",
+    "#c9b464",
+    "#8b93e8",
+    "#b3aac3",
+    "#7d7490"
+  ],
+  "radius": {
+    "sm": 6,
+    "md": 10
+  },
+  "tool": {
+    "eq": {
+      "a": "#9fd8ff"
+    },
+    "compressor": {
+      "a": "#ffd98a"
+    },
+    "limiter": {
+      "a": "#ff9fb2"
+    },
+    "multiband": {
+      "a": "#ffc79a"
+    },
+    "delay": {
+      "a": "#8fe0d6"
+    },
+    "saturator": {
+      "a": "#ffb3a1"
+    },
+    "reverb": {
+      "a": "#c9b3ff"
+    },
+    "tune": {
+      "a": "#ffa8d6"
+    },
+    "shaper": {
+      "a": "#9de3b5"
+    },
+    "goodizer": {
+      "a": "#ffffff"
+    },
+    "plugin": {
+      "a": "#cbc3d9"
+    },
+    "analyzer": {
+      "a": "#a8b4ff"
+    }
+  },
+  "meter": [
+    "#2f8a5c",
+    "#2f8a5c",
+    "#9a6300",
+    "#c9284a"
+  ],
+  "density": {
+    "unit": 4,
+    "row": 20,
+    "gutter": 6,
+    "margin": 8
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "$theme": {
+    "id": "soft-console",
+    "name": "Soft Console",
+    "extends": "studio-dark",
+    "variant": "dark",
+    "version": 1,
+    "about": "D95 theme experiment: pastel hardware. Warm violet-grey plates, pastel clip and tool colours that stay calm over a long session, peach accent, generous 6/10 pt radii. Classic's drawing (skin studio). Light partner: soft-console-light. Contrast numbers: docs/tests/theme-experiments/report.md."
+  },
+  "color": {
+    "bg.app": "#26232c",
+    "surface.inset": "#1b1920",
+    "waveform.body": "#2a2731",
+    "line.divider": "#1b1920",
+    "surface.panel": "#312d39",
+    "area.header": "#38333f",
+    "surface.raised": "#3f3a4a",
+    "surface.hover": "#4a4556",
+    "line.grid": "#363240",
+    "line.grid.bar": "#4a4556",
+    "text.primary": "#efe9f7",
+    "text.secondary": "#cbc3d9",
+    "text.dim": "#b3aac3",
+    "accent": "#ffb3a1",
+    "accent.soft": "#4d3a3d",
+    "selection.inactive": "#3a3544",
+    "state.play": "#9de3b5",
+    "state.record": "#ff6b81",
+    "state.warn": "#ffd98a",
+    "automation": "#e9a3ff",
+    "modulation": "#7fd8ff",
+    "focus.ring": "#ffffff",
+    "overlay.glass": "#312d39ff",
+    "overlay.border": "#4a4556",
+    "overlay.shadow": "#00000088",
+    "device.body": "#38333f",
+    "display.well": "#1d1b23",
+    "device.line": "#1b1920",
+    "device.rim": "#4a4556",
+    "track.plate": "#3f3a4a",
+    "state.hover": "#ffffff12",
+    "state.pressed": "#ffffff24",
+    "control.fill": "#b9a6d6",
+    "control.well": "#221f28",
+    "arrangement.lane": "#2b2832",
+    "text.on.accent": "#2a1f24",
+    "control.text": "#efe9f7",
+    "loop.bar": "#b3aac3",
+    "selection.lane.alpha": 20
+  },
+  "clipColors": [
+    "#ffb3a1",
+    "#9fd8ff",
+    "#c9b3ff",
+    "#9de3b5",
+    "#ffd98a",
+    "#ffa8d6",
+    "#b5e8a0",
+    "#8fc1ff",
+    "#ffc79a",
+    "#d6b8ff",
+    "#8fe0d6",
+    "#ff9fb2",
+    "#e8d59a",
+    "#a8b4ff",
+    "#d9d2e6",
+    "#8e86a0"
+  ],
+  "radius": {
+    "sm": 6,
+    "md": 10
+  },
+  "tool": {
+    "eq": {
+      "a": "#9fd8ff"
+    },
+    "compressor": {
+      "a": "#ffd98a"
+    },
+    "limiter": {
+      "a": "#ff9fb2"
+    },
+    "multiband": {
+      "a": "#ffc79a"
+    },
+    "delay": {
+      "a": "#8fe0d6"
+    },
+    "saturator": {
+      "a": "#ffb3a1"
+    },
+    "reverb": {
+      "a": "#c9b3ff"
+    },
+    "tune": {
+      "a": "#ffa8d6"
+    },
+    "shaper": {
+      "a": "#9de3b5"
+    },
+    "goodizer": {
+      "a": "#ffffff"
+    },
+    "plugin": {
+      "a": "#cbc3d9"
+    },
+    "analyzer": {
+      "a": "#a8b4ff"
+    }
+  },
+  "meter": [
+    "#6fc795",
+    "#9de3b5",
+    "#ffd98a",
+    "#ff8f8f"
+  ],
+  "density": {
+    "unit": 4,
+    "row": 20,
+    "gutter": 6,
+    "margin": 8
+  }
+}

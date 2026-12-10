@@ -81,6 +81,12 @@ pub const themes = [_]struct { id: []const u8, label: []const u8 }{
     .{ .id = "alien-studio", .label = "Alien Studio" },
     .{ .id = "alien-studio-abyss", .label = "Alien Studio Abyss" },
     .{ .id = "alien-studio-daylight", .label = "Alien Studio Daylight" },
+    // D95 theme experiments (colourful, rounded); docs/tests/theme-experiments/report.md
+    .{ .id = "soft-console", .label = "Soft Console" },
+    .{ .id = "soft-console-light", .label = "Soft Console Light" },
+    .{ .id = "arcade", .label = "Arcade" },
+    .{ .id = "warm-paper", .label = "Warm Paper" },
+    .{ .id = "nocturne", .label = "Nocturne" },
 };
 
 fn fmt(buf: []u8, comptime f: []const u8, args: anytype) []const u8 {

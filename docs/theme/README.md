@@ -16,6 +16,10 @@ Shipped themes:
 | `field` | Field (R14 look B, built-in) | borderless: every display is the tool's solid neon field with ink terrain data and a fat white curve; rounded dark cards with neon pill tabs, pill keys, fat sliders, disc handles, solid GR bars, no glow |
 | `minimal` | Minimal (D64 "3DAW Minimal", D58 Raw skeleton) | near-black, no module frames, hairline display wells only, square corners, per-tool neon on data and set values only, thin value arcs, plain-text titles, line data, no glow |
 | `3die`, `3die-specimen`, `3die-amber`, `3die-phosphor`, `3die-mono`, `3die-paper` | **3die** (D79, R17, experimental) | yellow-led dot-matrix data look in six variants: 3DAW Dot readouts, `> NAME` tags, status line, specimen-map browser, orb launcher next to ⌘K, outlined dot watermark. See `docs/theme/3die/README.md` |
+| `soft-console`, `soft-console-light` | Soft Console (D95 experiment) | pastel hardware: violet-grey plates (or lavender paper), pastel clips and tools, peach / terracotta accent, 6/10 pt radii. Classic drawing (skin `studio`) |
+| `arcade` | Arcade (D95 experiment) | saturated, game-like: deep indigo, candy-bright clips, tools and meters, yellow accent, 6/9 pt radii |
+| `warm-paper` | Warm Paper (D95 experiment) | light: cream paper, ink text, mid-saturated clip colours that read on paper, vermilion accent, 5/9 pt radii |
+| `nocturne` | Nocturne (D95 experiment) | dark blue-green with jewel tones at medium lightness, topaz accent, 5/8 pt radii |
 | `studio-dark` | Studio Dark | the original look: `tokens.json` dark, flat grey panels, no frames, line data |
 | `studio-light` | Studio Light | `tokens.json` light |
 
@@ -67,6 +71,7 @@ without `skin` whose devices have `rim` frames is treated as `console`.
 | `color` | any `tokens.json` colour key (`bg.app`, `surface.panel`, `text.primary`, `accent`, `focus.ring`, `state.record`, …) plus the look's own: `device.body`, `display.well`, `device.line`, `device.rim`, `screw`, `ghost`, `track.plate`, and `clip.tint` (0..1) |
 | `clipColors` | the 16 clip colours |
 | `radius` | `sm`, `md` |
+| `meter` | D95: meter colours, low → clip: a list of up to 4 colours, or `{"stops": [{"db", "color"}, …]}` as in `tokens.json` (dB points stay unless given). LED meters (`control.meter: led`) keep their fixed LED colours |
 | `tool` | per tool neon `a` and dim `b` (b defaults to `a` mixed 80 % into `display.well`): `eq`, `compressor`, `limiter`, `multiband`, `delay`, `saturator`, `reverb`, `tune`, `shaper`, `goodizer`, `plugin` (A44), `analyzer` (D79: the analysis devices) |
 | `family` | `of: {tool: family}` with families `spectral`, `dynamics`, `time`, `pitch`, `other`; `colors: {family: ["#…", …]}` assigns a family's tool neons in tool order ("bundles") |
 | `shape` | per element class (below): `corner` (`square` / `round` / `chamfer`, or `[TL, TR, BR, BL]`), `size` (pt, or per corner), `frame` (`none` / `line` / `rim`), `stroke`, `inset`, `inner`, `brackets`, `screws`, `tab`, `material` (`flat` / `gradient` / `scan` / `dots` / `grid`), `mat` (strength), `glow`. Qualified: `device[limiter]` narrows to one tool |
@@ -99,6 +104,15 @@ Reserved for later (accepted, ignored): `frame`, `material` (top level), `glyphs
   `modulation`, `automation`, `state.record`, `state.warn` come within ΔE76 20 of each other,
   when text is under 4.5:1, when a tool neon is under 3:1 on `display.well`, or when the focus
   ring is transparent (D57).
+
+### D95 theme experiments
+
+Soft Console (+ Light), Arcade, Warm Paper and Nocturne are in Layouts ▸ Looks and ⌘K `Theme: …`.
+They keep Classic's drawing and change colour, radius and meter colours only, so the layout
+invariance holds. Every text token passes AA on every surface, meters and tool colours 3:1 on their
+wells (`src/ui/theme.zig` "D95" test; `python3 -I scripts/theme_contrast.py <ids>` prints the
+numbers). Screenshots and the comparison: `docs/tests/theme-experiments/report.md`. Classic stays
+the default.
 
 ## Renderer primitives (R14 §6)
 

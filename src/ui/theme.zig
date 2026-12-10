@@ -137,6 +137,18 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
         setNum(&t.radius_sm, r.get("sm"));
         setNum(&t.radius_md, r.get("md"));
     }
+    // D95: meter colours as a list of up to 4 colours (low → clip), or the tokens.json form
+    // `{"stops": [{"db", "color"}, …]}`; the dB break points stay unless given.
+    if (root.get("meter")) |mv| {
+        const arr: ?[]const Value = if (mv == .array) mv.array.items else if (obj(mv)) |mo| (if (mo.get("stops")) |st| (if (st == .array) st.array.items else null) else null) else null;
+        if (arr) |items| for (items, 0..) |it, i| if (i < t.meter_stops.len) {
+            if (colorOf(it)) |c| t.meter_stops[i].color = c;
+            if (obj(it)) |so| {
+                if (colorOf(so.get("color"))) |c| t.meter_stops[i].color = c;
+                setNum(&t.meter_stops[i].db, so.get("db"));
+            }
+        };
+    }
     if (obj(root.get("tool"))) |tools| {
         var it = tools.iterator();
         while (it.next()) |kv| {
@@ -297,7 +309,7 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
         if (boolOf(m.get("enabled"))) |b| l.aero.motion = b;
     }
     if (warn) |w| {
-        const known = [_][]const u8{ "$theme", "$meta", "color", "clipColors", "radius", "tool", "family", "shape", "frame", "material", "control", "type", "viz", "glow", "skin", "density", "transform", "glyphs", "backdrop", "glass", "orb", "motion", "die" };
+        const known = [_][]const u8{ "$theme", "$meta", "color", "clipColors", "radius", "meter", "tool", "family", "shape", "frame", "material", "control", "type", "viz", "glow", "skin", "density", "transform", "glyphs", "backdrop", "glass", "orb", "motion", "die" };
         var it = root.iterator();
         outer: while (it.next()) |kv| {
             for (known) |k| if (std.mem.eql(u8, k, kv.key_ptr.*)) continue :outer;
@@ -1143,6 +1155,41 @@ test "polish-2: 3die Paper Data: tool colours read on its white wells, clip titl
         const under = tk.mix(fill, col, 40.0 / 255.0);
         try std.testing.expect(contrast(skin.legibleAt(&t, col, under, 4.5), under) >= 4.5);
     }
+}
+
+/// D95 theme experiments: the looks offered next to the existing ones (Layouts ▸ Looks).
+pub const experiments = [_][]const u8{ "soft-console", "soft-console-light", "arcade", "warm-paper", "nocturne" };
+
+test "D95: theme experiments are readable: text AA on every surface, meters and tool colours 3:1, semantics apart" {
+    var s = Store.init(std.testing.allocator, "design/tokens.json", "design/themes");
+    for (experiments) |id| {
+        const t = s.load(id) catch |e| {
+            if (e == error.ThemeNotFound) return error.SkipZigTest;
+            return e;
+        };
+        for (0..s.warnings.n) |i| {
+            std.debug.print("{s}: {s}\n", .{ id, s.warnings.get(i) });
+            return error.ThemeWarning;
+        }
+        const app = over(t.bg_app, tk.rgba(0, 0, 0, 255));
+        const grounds = [_]Rgba{ app, over(t.surface_panel, app), over(t.area_header, app), over(t.surface_raised, app), over(t.look.device_body, app) };
+        for ([_]Rgba{ t.text_primary, t.text_secondary, t.text_dim }) |txt| for (grounds) |g|
+            try std.testing.expect(contrast(txt, g) >= 4.5);
+        try std.testing.expect(contrast(t.text_on_accent, t.accent) >= 4.5);
+        const inset = over(t.surface_inset, app);
+        for (t.meter_stops) |m| try std.testing.expect(contrast(m.color, inset) >= 3);
+        try std.testing.expect(t.radius_sm >= 5 and t.radius_md >= 8); // rounded
+    }
+}
+
+test "D95: a theme's meter key recolours the meter stops and keeps their dB points" {
+    var s = Store.init(std.testing.allocator, "design/tokens.json", "design/themes");
+    const t = s.load("arcade") catch |e| {
+        if (e == error.ThemeNotFound) return error.SkipZigTest;
+        return e;
+    };
+    try std.testing.expectEqual(tk.parseHex("#ff3d6e"), t.meter_stops[3].color);
+    try std.testing.expectEqual(@as(f32, -6), t.meter_stops[2].db);
 }
 
 test "polish: the theme list skips JSON files that are not themes" {

@@ -1,0 +1,123 @@
+{
+  "$theme": {
+    "id": "warm-paper",
+    "name": "Warm Paper",
+    "extends": "studio-light",
+    "variant": "light",
+    "version": 1,
+    "about": "D95 theme experiment: a warm light theme for daylight sessions. Cream paper, ink text, mid-saturated clip colours (vermilion, teal, ochre, cobalt, plum, green) chosen to read on paper, rounded 5/9 pt radii. Classic's drawing (skin studio); every text token passes WCAG AA (docs/tests/theme-experiments/report.md)."
+  },
+  "color": {
+    "bg.app": "#efe8dc",
+    "surface.inset": "#e8dfd0",
+    "waveform.body": "#f3ede2",
+    "line.divider": "#d6ccb9",
+    "surface.panel": "#faf6ee",
+    "area.header": "#f1eadd",
+    "surface.raised": "#ffffff",
+    "surface.hover": "#efe7d9",
+    "line.grid": "#e6dccb",
+    "line.grid.bar": "#cfc2ad",
+    "text.primary": "#2b2620",
+    "text.secondary": "#544c42",
+    "text.dim": "#6a6054",
+    "accent": "#c2410c",
+    "accent.soft": "#f5d6c6",
+    "selection.inactive": "#ece3d4",
+    "state.play": "#26794f",
+    "state.record": "#b8123e",
+    "state.warn": "#a16207",
+    "automation": "#9333c4",
+    "modulation": "#0e7490",
+    "focus.ring": "#1d4ed8",
+    "overlay.glass": "#faf6eeff",
+    "overlay.border": "#d6ccb9",
+    "overlay.shadow": "#3c281430",
+    "device.body": "#f6f0e6",
+    "display.well": "#fffdf8",
+    "device.line": "#d6ccb9",
+    "device.rim": "#cfc2ad",
+    "track.plate": "#ffffff",
+    "state.hover": "#2b26200d",
+    "state.pressed": "#2b26201f",
+    "control.fill": "#8a7f70",
+    "control.well": "#ebe3d5",
+    "arrangement.lane": "#f6f0e6",
+    "text.on.accent": "#ffffff",
+    "control.text": "#2b2620",
+    "loop.bar": "#6a6054",
+    "selection.lane.alpha": 22
+  },
+  "clipColors": [
+    "#d24f22",
+    "#1b7f92",
+    "#b8860b",
+    "#3a5fc4",
+    "#8547b8",
+    "#2f8a4e",
+    "#c2185b",
+    "#0f766e",
+    "#a16207",
+    "#4338ca",
+    "#be123c",
+    "#15803d",
+    "#0369a1",
+    "#c2410c",
+    "#7e22ce",
+    "#57534e"
+  ],
+  "radius": {
+    "sm": 5,
+    "md": 9
+  },
+  "tool": {
+    "eq": {
+      "a": "#1b7f92"
+    },
+    "compressor": {
+      "a": "#c2410c"
+    },
+    "limiter": {
+      "a": "#be123c"
+    },
+    "multiband": {
+      "a": "#a16207"
+    },
+    "delay": {
+      "a": "#0f766e"
+    },
+    "saturator": {
+      "a": "#c2410c"
+    },
+    "reverb": {
+      "a": "#7e22ce"
+    },
+    "tune": {
+      "a": "#c2185b"
+    },
+    "shaper": {
+      "a": "#2f8a4e"
+    },
+    "goodizer": {
+      "a": "#2b2620"
+    },
+    "plugin": {
+      "a": "#544c42"
+    },
+    "analyzer": {
+      "a": "#0369a1"
+    }
+  },
+  "meter": [
+    "#26794f",
+    "#26794f",
+    "#a16207",
+    "#c0262d"
+  ],
+  "density": {
+    "unit": 4,
+    "row": 20,
+    "gutter": 6,
+    "margin": 8
+  }
+}
