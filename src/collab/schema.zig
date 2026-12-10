@@ -921,12 +921,18 @@ fn idKey(a: Allocator, id: Id) ![]const u8 {
 }
 
 /// Write the difference of one entity. `before == null`: created; `after == null`: removed.
+/// `all`: write every field even where unchanged (a clip leaving or joining a link group: while
+/// linked, its stored shared fields may be stale, the source being mirrored over them).
 fn diffEntity(a: Allocator, o: *Ops, kind: Kind, id: Id, before: ?[]const Field, after: ?[]const Field) !void {
+    return diffEntityAll(a, o, kind, id, before, after, false);
+}
+
+fn diffEntityAll(a: Allocator, o: *Ops, kind: Kind, id: Id, before: ?[]const Field, after: ?[]const Field, all: bool) !void {
     const name = try entityName(a, kind, id);
     const aft = after orelse return o.set(name, "del", .{ .boolean = true });
     if (before) |bef| {
         std.debug.assert(bef.len == aft.len);
-        for (bef, aft) |x, y| if (!x.val.eql(y.val)) try o.set(name, y.key, y.val);
+        for (bef, aft) |x, y| if (all or !x.val.eql(y.val)) try o.set(name, y.key, y.val);
     } else {
         try o.set(try std.fmt.allocPrint(a, "idx:{s}", .{@tagName(kind)}), try idKey(a, id), .{ .boolean = true });
         // a source id is a content key: a group dissolved earlier (tombstoned) can form again
@@ -972,7 +978,8 @@ fn childDiff(a: Allocator, o: *Ops, comptime T: type, comptime field: []const u8
             try am.put(a, x.id, {});
             const fa = try fieldsOf(a, T, x, entity_skip, t.id);
             const fb = if (bm.get(x.id)) |l| try fieldsOf(a, T, l.v, entity_skip, l.track) else null;
-            try diffEntity(a, o, kind, x.id, fb, fa);
+            const relinked = if (comptime @hasField(T, "link")) (if (bm.get(x.id)) |l| l.v.link != x.link else false) else false;
+            try diffEntityAll(a, o, kind, x.id, fb, fa, relinked);
         }
         const aid = try idsOf(a, T, @field(t, field).items);
         const bid: []const Id = if (before.trackIndex(t.id)) |bi| try idsOf(a, T, @field(before.tracks.items[bi], field).items) else &.{};
@@ -1260,6 +1267,7 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "clip", "media", Limit{ .ref = .{ false, &.{"media_id"} } } },
         .{ "clip", "warp.transpose", Limit{ .int = .{ -48, 48 } } },
         .{ "clip", "warp.detune", Limit{ .float = .{ -50, 50, 0 } } },
+        .{ "clip", "warp.transient_env", Limit{ .float = .{ 0, 100, 0 } } },
         .{ "warp_marker", "clip", Limit{ .ref = .{ false, &.{ "clip", "source" } } } },
         // ---- Linked clips + playlists
         .{ "clip", "link", Limit{ .ref = .{ true, &.{ "clip", "source" } } } },
@@ -1272,6 +1280,7 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "source", "fade_out", Limit{ .int = .{ 0, max_i64 } } },
         .{ "source", "warp.transpose", Limit{ .int = .{ -48, 48 } } },
         .{ "source", "warp.detune", Limit{ .float = .{ -50, 50, 0 } } },
+        .{ "source", "warp.transient_env", Limit{ .float = .{ 0, 100, 0 } } },
         .{ "playlist", "rating", Limit{ .int = .{ 0, 5 } } },
         .{ "gain_point", "clip", Limit{ .ref = .{ false, &.{ "clip", "source" } } } },
         .{ "gain_point", "db", Limit{ .float = .{ -144, 36, 0 } } },

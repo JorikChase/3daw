@@ -872,6 +872,40 @@ fn fxBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, de
 
 const mode_labels = [_][]const u8{ "Beats", "Tones", "Texture", "Re-Pitch", "Complex", "Complex Pro", "Complex Pro HQ" };
 
+/// Beats mode labels, by `core.project.BeatsPreserve` / `TransientLoop`.
+pub const preserve_labels = [_][]const u8{ "1 Bar", "1/2", "1/4", "1/8", "1/16", "1/32", "Transients" };
+pub const tloop_labels = [_][]const u8{ "Loop Off", "Loop Fwd", "Back-Forth" };
+
+/// A `clip_beats` click: cycle Preserve (what 0) or Transient Loop Mode (1), step Transient
+/// Envelope by 10 × delta (2; double-click: 100).
+pub fn beatsStep(v: *View, c: *const core.Clip, what: u8, delta: i8, clicks: u8) void {
+    const w = c.warp;
+    var pres = w.preserve;
+    var lp = w.transient_loop;
+    var env = w.transient_env;
+    switch (what) {
+        0 => pres = @enumFromInt((@intFromEnum(pres) + 1) % @typeInfo(core.project.BeatsPreserve).@"enum".fields.len),
+        1 => lp = @enumFromInt((@intFromEnum(lp) + 1) % @typeInfo(core.project.TransientLoop).@"enum".fields.len),
+        else => env = if (clicks >= 2) 100 else std.math.clamp(@round(env / 10) * 10 + 10 * @as(f32, @floatFromInt(delta)), 0, 100),
+    }
+    v.edit(.{ .set_clip_beats = .{ .clip = c.id, .preserve = pres, .loop = lp, .envelope = env } }, 0);
+}
+
+/// The Beats controls (Live: Preserve, Transient Loop Mode, Transient Envelope), shown while the
+/// clip is in Beats mode. Ids `clip_bar.preserve`, `clip_bar.tloop`, `clip_bar.tenv_down/up`.
+pub fn beatsControls(v: *View, c: *const core.Clip, compact: bool) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const w = c.warp;
+    const cv = k.fmt("{{\"preserve\":\"{s}\",\"loop\":\"{s}\",\"envelope\":{d:.0}}}", .{ @tagName(w.preserve), @tagName(w.transient_loop), w.transient_env });
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.preserve", .tag = .{ .clip_beats = .{ .clip = c.id, .what = 0 } }, .role = "button", .name = "Preserve", .value = cv, .actions = "[\"click\"]", .w = .fixed, .wv = if (compact) 58 else 66, .h = .fixed, .hv = 16 }, preserve_labels[@intFromEnum(w.preserve)], false, t.accent);
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.tloop", .tag = .{ .clip_beats = .{ .clip = c.id, .what = 1 } }, .role = "button", .name = "Transient Loop Mode", .value = k.fmt("\"{s}\"", .{@tagName(w.transient_loop)}), .actions = "[\"click\"]", .w = .fixed, .wv = if (compact) 58 else 66, .h = .fixed, .hv = 16 }, tloop_labels[@intFromEnum(w.transient_loop)], false, t.accent);
+    if (compact) return;
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.tenv_down", .tag = .{ .clip_beats = .{ .clip = c.id, .what = 2, .delta = -1 } }, .role = "button", .name = "Transient Envelope down", .actions = "[\"click\",\"double_click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "-", false, t.accent);
+    k.text(k.fmt("Env {d:.0}", .{w.transient_env}), .{ .face = .xs_medium, .color = t.text_primary });
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.tenv_up", .tag = .{ .clip_beats = .{ .clip = c.id, .what = 2, .delta = 1 } }, .role = "button", .name = "Transient Envelope up", .value = k.fmt("{{\"envelope\":{d:.0}}}", .{w.transient_env}), .actions = "[\"click\",\"double_click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
+}
+
 /// Minimal clip inspector for the selected clip: warp on/off, mode, transpose (D-later: a full
 /// clip view with marker editing).
 fn clipWarpBar(v: *View, p: *const core.Project) void {
@@ -891,6 +925,7 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
     const clip_v = k.fmt("{{\"clip\":\"arrangement.clip.{d}\"}}", .{cid});
     gsw.button(v, k, t, LK.Opts{ .id = "clip_bar.warp", .tag = .{ .clip_warp = cid }, .role = "toggle", .name = "Warp", .value = clip_v, .states = k.fmt(",\"checked\":{}", .{w.on}), .actions = "[\"click\"]", .w = .fixed, .wv = 40, .h = .fixed, .hv = 16 }, "WARP", w.on, t.accent);
     wg.button(k, t, LK.Opts{ .id = "clip_bar.mode", .tag = .{ .clip_warp_mode = cid }, .role = "button", .name = "Warp mode", .value = k.fmt("\"{s}\"", .{@tagName(w.mode)}), .actions = "[\"click\"]", .w = .fixed, .wv = 72, .h = .fixed, .hv = 16 }, mode_labels[@intFromEnum(w.mode)], false, t.accent);
+    if (w.mode == .beats) beatsControls(v, c, false);
     k.leaf(.{ .w = .fixed, .wv = 6 });
     k.text("Transpose", .{ .face = .micro, .color = t.text_dim });
     wg.button(k, t, LK.Opts{ .id = "clip_bar.transpose_down", .tag = .{ .clip_transpose = .{ .clip = cid, .delta = -1 } }, .role = "button", .name = "Transpose down", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "-", false, t.accent);
@@ -1058,6 +1093,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             const g = if (clicks >= 2) 0 else std.math.clamp(@round(g0) + @as(f32, @floatFromInt(cg.delta)), -70, 24);
             v.edit(.{ .set_clip_gain = .{ .clip = cg.clip, .db = g } }, 0);
         },
+        .clip_beats => |cb| if (p.findClip(cb.clip)) |loc| beatsStep(v, &p.tracks.items[loc.track].clips.items[loc.clip], cb.what, cb.delta, clicks),
         .clip_transpose => |ct| if (p.findClip(ct.clip)) |loc| {
             const w = p.tracks.items[loc.track].clips.items[loc.clip].warp;
             const st = std.math.clamp(@as(i16, w.transpose) + ct.delta, -48, 48);

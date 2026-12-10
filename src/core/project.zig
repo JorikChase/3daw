@@ -837,6 +837,8 @@ pub const Command = union(enum) {
     set_clip_warp: struct { clip: Id, on: bool, mode: WarpMode = .complex },
     /// Transpose in semitones (−48..48) and detune in cents (−50..50), independent of tempo.
     set_clip_pitch: struct { clip: Id, transpose: i8, detune: f32 = 0 },
+    /// Beats mode settings (Live's Preserve, Transient Loop Mode, Transient Envelope 0–100).
+    set_clip_beats: struct { clip: Id, preserve: BeatsPreserve = .transients, loop: TransientLoop = .back_forth, envelope: f32 = 100 },
     /// A marker pins source frame `frame` to content tick `tick` (musical time from the media's
     /// beat 0). A clip's markers must stay strictly increasing in both.
     add_warp_marker: struct { clip: Id, frame: i64, tick: Tick },
@@ -1631,7 +1633,7 @@ pub const Project = struct {
             .set_track_kind, .set_track_mpe, .set_instrument, .add_midi_clip, .move_midi_clip, .trim_midi_clip, .rename_midi_clip, .set_midi_clip_mute, .remove_midi_clip, .add_note, .move_note, .resize_note, .set_note_velocity, .set_note_expression, .set_note_mute, .remove_note => out = try applyMidi(p, gpa, cmd),
             .add_notes, .edit_notes, .remove_notes, .quantize_notes, .legato_notes, .set_track_midi_input => out = try applyM5Midi(p, gpa, cmd),
             .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .set_note_curve, .set_notes_mute, .transform_notes, .pattern_edit => out = try applyDepth(p, gpa, cmd),
-            .set_clip_warp, .set_clip_pitch, .add_warp_marker, .move_warp_marker, .remove_warp_marker => out = try applyStretch(p, gpa, cmd),
+            .set_clip_warp, .set_clip_pitch, .set_clip_beats, .add_warp_marker, .move_warp_marker, .remove_warp_marker => out = try applyStretch(p, gpa, cmd),
             .set_track_role => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 if (t.role == a.role) {} else {
@@ -2959,6 +2961,36 @@ test "MIDI depth: ExprCurve JSON keeps only used points" {
 /// mode: `.als` import never picks it and export writes it as Complex Pro.
 pub const WarpMode = enum { beats, tones, texture, repitch, complex, complex_pro, complex_pro_hq };
 
+/// Beats mode slicing (Live's Preserve; `.als` TransientResolution 0 … 6, Transients = 6, the
+/// default): at transients, or on a note-value grid in content ticks.
+pub const BeatsPreserve = enum(u8) {
+    bar,
+    half,
+    quarter,
+    eighth,
+    sixteenth,
+    thirty_second,
+    transients,
+
+    /// Grid step in ticks (null: transients).
+    pub fn ticks(b: BeatsPreserve, beats_per_bar: u32) ?Tick {
+        const q = time.ticks_per_quarter;
+        return switch (b) {
+            .bar => q * @as(Tick, @max(1, beats_per_bar)),
+            .half => q * 2,
+            .quarter => q,
+            .eighth => @divExact(q, 2),
+            .sixteenth => @divExact(q, 4),
+            .thirty_second => @divExact(q, 8),
+            .transients => null,
+        };
+    }
+};
+
+/// Beats mode, what a slice does when it runs out before the next one starts (Live's Transient
+/// Loop Mode; `.als` TransientLoopMode 0 off, 1 forward, 2 back-and-forth, the default).
+pub const TransientLoop = enum(u8) { off, forward, back_forth };
+
 pub const Warp = struct {
     on: bool = false,
     mode: WarpMode = .complex,
@@ -2966,6 +2998,11 @@ pub const Warp = struct {
     transpose: i8 = 0,
     /// Cents, −50..50.
     detune: f32 = 0,
+    /// Beats mode (Live's defaults): slice at transients, loop back and forth, no slice fade.
+    preserve: BeatsPreserve = .transients,
+    transient_loop: TransientLoop = .back_forth,
+    /// Transient Envelope, 0–100 (100 = no fade).
+    transient_env: f32 = 100,
 
     /// Frequency factor of transpose + detune.
     pub fn pitchFactor(w: Warp) f64 {
@@ -3087,6 +3124,15 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
             const c = &p.tracks.items[loc.track].clips.items[loc.clip];
             c.warp.transpose = a.transpose;
             c.warp.detune = a.detune;
+            pushShared(p, c);
+        },
+        .set_clip_beats => |a| {
+            if (!(a.envelope >= 0 and a.envelope <= 100)) return error.BadValue;
+            const loc = p.findClip(a.clip) orelse return error.NotFound;
+            const c = &p.tracks.items[loc.track].clips.items[loc.clip];
+            c.warp.preserve = a.preserve;
+            c.warp.transient_loop = a.loop;
+            c.warp.transient_env = a.envelope;
             pushShared(p, c);
         },
         .add_warp_marker => |a| {
@@ -3314,6 +3360,32 @@ test "M4 stretch: warp on keeps the sound, markers stay monotonic, follow their 
     while (try h.undo(gpa, &p)) {}
     try testing.expect(!p.tracks.items[0].clips.items[0].warp.on);
     try testing.expectEqual(@as(usize, 0), p.tracks.items[0].warp_markers.items.len);
+}
+
+test "Beats settings: set, validated, undone, kept by copies" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("a") } })).created;
+    _ = try p.addMedia(gpa, "media/x.wav", 48_000, 1, 96_000);
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = 0, .length = time.quarters(4) } })).created;
+    const w0 = p.tracks.items[0].clips.items[0].warp;
+    try testing.expectEqual(BeatsPreserve.transients, w0.preserve);
+    try testing.expectEqual(TransientLoop.back_forth, w0.transient_loop);
+    try testing.expectEqual(@as(f32, 100), w0.transient_env);
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_clip_beats = .{ .clip = c, .envelope = 101 } }));
+    _ = try h.do(gpa, &p, .{ .set_clip_beats = .{ .clip = c, .preserve = .sixteenth, .loop = .forward, .envelope = 40 } }, 0);
+    const w = p.tracks.items[0].clips.items[0].warp;
+    try testing.expectEqual(BeatsPreserve.sixteenth, w.preserve);
+    try testing.expectEqual(TransientLoop.forward, w.transient_loop);
+    try testing.expectEqual(@as(f32, 40), w.transient_env);
+    try testing.expectEqual(@as(?Tick, time.ticks_per_quarter / 4), w.preserve.ticks(4));
+    try testing.expectEqual(@as(?Tick, null), BeatsPreserve.transients.ticks(4));
+    try testing.expectEqual(@as(?Tick, 3 * time.ticks_per_quarter), BeatsPreserve.bar.ticks(3));
+    _ = try h.undo(gpa, &p);
+    try testing.expectEqual(w0, p.tracks.items[0].clips.items[0].warp);
 }
 
 // ---- Shaper modules (D62) -----------------------------------------------------------------

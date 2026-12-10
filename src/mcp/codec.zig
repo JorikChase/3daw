@@ -817,6 +817,7 @@ test "M2 command tool names" {
         // M4 stretch
         .{ "set_clip_warp", "clip_set_warp" },
         .{ "set_clip_pitch", "clip_set_pitch" },
+        .{ "set_clip_beats", "clip_set_beats" },
         .{ "add_warp_marker", "warp_marker_add" },
         .{ "move_warp_marker", "warp_marker_move" },
         .{ "remove_warp_marker", "warp_marker_remove" },

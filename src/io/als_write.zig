@@ -781,6 +781,9 @@ const W = struct {
             .{ "FRAMES", try w.str("{d}", .{m.frames}) },
             .{ "RATE", try w.num(rate) },
             .{ "WARP_MODE", try w.str("{d}", .{liveWarpMode(cl.warp.mode)}) },
+            .{ "TRANSIENT_RES", try w.str("{d}", .{@intFromEnum(cl.warp.preserve)}) },
+            .{ "TRANSIENT_LOOP", try w.str("{d}", .{@intFromEnum(cl.warp.transient_loop)}) },
+            .{ "TRANSIENT_ENV", try w.num(cl.warp.transient_env) },
             .{ "FADE_IN", "0" },
             .{ "FADE_OUT", "0" },
             .{ "PITCH_COARSE", try w.str("{d}", .{if (warped) cl.warp.transpose else 0}) },
@@ -1486,6 +1489,7 @@ test "synthetic project: 3daw → als → 3daw keeps the core model" {
     _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c2, .frame = 96000, .tick = 3 * q } });
     _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c2, .on = true, .mode = .complex_pro } });
     _ = try p.apply(gpa, .{ .set_clip_pitch = .{ .clip = c2, .transpose = 3, .detune = -12.5 } });
+    _ = try p.apply(gpa, .{ .set_clip_beats = .{ .clip = c2, .preserve = .sixteenth, .loop = .forward, .envelope = 37 } });
     // EQ, an AU with state, a compressor (stand-in: not read back)
     const eq = (try p.apply(gpa, .{ .add_device = .{ .track = a, .kind = .eq } })).created;
     _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 0, .value = .{ .on = true, .kind = .low_cut, .freq_hz = 40, .slope_db = 48 } } });
@@ -1545,6 +1549,15 @@ test "synthetic project: 3daw → als → 3daw keeps the core model" {
     const mi = P.mainIndex(&res[0].project).?;
     try testing.expectApproxEqAbs(@as(f32, -1.5), res[0].project.tracks.items[mi].gain_db, 0.01);
     try testing.expectEqual(@as(u8, 3), res[0].project.beats_per_bar);
+    // Beats settings (Live's TransientResolution / TransientLoopMode / TransientEnvelope)
+    var beats_back = false;
+    for (res[0].project.tracks.items) |t| for (t.clips.items) |cl| if (std.mem.eql(u8, cl.name.slice(), "warp")) {
+        try testing.expectEqual(P.BeatsPreserve.sixteenth, cl.warp.preserve);
+        try testing.expectEqual(P.TransientLoop.forward, cl.warp.transient_loop);
+        try testing.expectEqual(@as(f32, 37), cl.warp.transient_env);
+        beats_back = true;
+    };
+    try testing.expect(beats_back);
     // D117: locators come back in order, with their names and times
     const lo = res[0].project.locators.items;
     try testing.expectEqual(@as(usize, 2), lo.len);

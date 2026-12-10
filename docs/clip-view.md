@@ -53,6 +53,11 @@ holding the warp markers, the transient strip, the waveform.
   Edits are project commands (`add_transient`, `move_transient`, `remove_transient`; a deleted
   detected transient is a mark with `on = false`), undoable, saved, synced, and Beats mode slices
   at the edited set.
+- **Beats controls** (Sample box and clip bar, Beats mode only): Preserve (Transients, 1 Bar,
+  1/2 … 1/32: where slices start), Transient Loop Mode (Loop Off / Loop Fwd / Back-Forth: what a
+  slice does when slowed down past its end) and Transient Envelope (0–100, a fade over each
+  slice; drag, double-click = 100). Command `set_clip_beats`, saved per clip, synced, and read
+  from / written to `.als` (`TransientResolution`, `TransientLoopMode`, `TransientEnvelope`).
 - **Clip gain envelope** (Envelopes ▸ Clip Gain): click adds a point (dB from the height), drag
   moves, double-click or Delete removes.
 - **Right-click**: Warp From Here (markers on every transient after the pointer, each on the

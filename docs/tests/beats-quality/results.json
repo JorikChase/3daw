@@ -1,0 +1,1743 @@
+{
+ "part": "beats",
+ "date": "2026-12-10",
+ "passed": 45,
+ "total": 45,
+ "checks": [
+  {
+   "step": "A: harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  },
+  {
+   "step": "A",
+   "id": "side_a.ran",
+   "pass": true,
+   "detail": "pre-fix Beats session rendered all 9 cases"
+  },
+  {
+   "step": "sam 1.5x: Transient Loop off",
+   "id": "ui.transient_loop_picked_in_clip_bar",
+   "pass": true,
+   "detail": "transient_loop → off in 1 click(s)"
+  },
+  {
+   "step": "sam 1.5x: Transient Loop forward",
+   "id": "ui.transient_loop_picked_in_clip_bar",
+   "pass": true,
+   "detail": "transient_loop → forward in 2 click(s)"
+  },
+  {
+   "step": "sam 1.5x: Transient Envelope 50",
+   "id": "ui.envelope_stepped",
+   "pass": true,
+   "detail": "transient_env = 50 after 5 clicks on -"
+  },
+  {
+   "step": "drums 1.5x: Preserve 1/16",
+   "id": "ui.preserve_picked_in_clip_bar",
+   "pass": true,
+   "detail": "preserve → sixteenth in 5 click(s)"
+  },
+  {
+   "step": "clip view",
+   "id": "sample_box.beats_rows",
+   "pass": true,
+   "detail": "Preserve, Transient Loop Mode and Transient Envelope in the Sample box"
+  },
+  {
+   "step": "sam 0.75x",
+   "id": "no_clicks",
+   "pass": true,
+   "detail": "B: joins {'worst': 0.0, 'over_6db': 0, 'joins': 22}, anywhere 0 (A: joins {'worst': 21.7, 'over_6db': 3, 'joins': 22}, anywhere 2)"
+  },
+  {
+   "step": "sam 0.75x",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "B {'slices': 22, 'in_place': 22, 'mean_lag_ms': 0.004} / A {'slices': 22, 'in_place': 22, 'mean_lag_ms': 0.004} / Complex Pro {'slices': 22, 'in_place': 22, 'mean_lag_ms': 0.004}"
+  },
+  {
+   "step": "sam 0.75x",
+   "id": "level_within_3db_of_complex_pro",
+   "pass": true,
+   "detail": "B -2.46 dB, Complex Pro -3.67 dB, A -2.46 dB"
+  },
+  {
+   "step": "sam 1.5x",
+   "id": "no_clicks",
+   "pass": true,
+   "detail": "B: joins {'worst': 1.4, 'over_6db': 0, 'joins': 22}, anywhere 0 (A: joins {'worst': 21.6, 'over_6db': 2, 'joins': 22}, anywhere 2)"
+  },
+  {
+   "step": "sam 1.5x",
+   "id": "gaps_filled_when_slowed",
+   "pass": true,
+   "detail": "silent frames beyond the source's 17.2 %: A +26.4, B +2.9 points"
+  },
+  {
+   "step": "sam 1.5x",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "B {'slices': 22, 'in_place': 22, 'mean_lag_ms': 0.008} / A {'slices': 22, 'in_place': 22, 'mean_lag_ms': 0.008} / Complex Pro {'slices': 22, 'in_place': 22, 'mean_lag_ms': 0.008}"
+  },
+  {
+   "step": "sam 1.5x",
+   "id": "level_within_3db_of_complex_pro",
+   "pass": true,
+   "detail": "B -2.92 dB, Complex Pro -3.1 dB, A -4.78 dB"
+  },
+  {
+   "step": "sam 2.0x",
+   "id": "no_clicks",
+   "pass": true,
+   "detail": "B: joins {'worst': 1.4, 'over_6db': 0, 'joins': 22}, anywhere 0 (A: joins {'worst': 21.8, 'over_6db': 2, 'joins': 22}, anywhere 2)"
+  },
+  {
+   "step": "sam 2.0x",
+   "id": "gaps_filled_when_slowed",
+   "pass": true,
+   "detail": "silent frames beyond the source's 17.2 %: A +41.0, B +5.5 points"
+  },
+  {
+   "step": "sam 2.0x",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "B {'slices': 22, 'in_place': 22, 'mean_lag_ms': 0.0} / A {'slices': 22, 'in_place': 22, 'mean_lag_ms': 0.0} / Complex Pro {'slices': 22, 'in_place': 22, 'mean_lag_ms': 0.0}"
+  },
+  {
+   "step": "sam 2.0x",
+   "id": "level_within_3db_of_complex_pro",
+   "pass": true,
+   "detail": "B -3.19 dB, Complex Pro -2.89 dB, A -6.03 dB"
+  },
+  {
+   "step": "dan 0.75x",
+   "id": "no_clicks",
+   "pass": true,
+   "detail": "B: joins {'worst': 3.0, 'over_6db': 0, 'joins': 35}, anywhere 0 (A: joins {'worst': 27.5, 'over_6db': 11, 'joins': 35}, anywhere 9)"
+  },
+  {
+   "step": "dan 0.75x",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "B {'slices': 35, 'in_place': 35, 'mean_lag_ms': 0.003} / A {'slices': 35, 'in_place': 35, 'mean_lag_ms': 0.003} / Complex Pro {'slices': 35, 'in_place': 35, 'mean_lag_ms': 0.013}"
+  },
+  {
+   "step": "dan 0.75x",
+   "id": "level_within_3db_of_complex_pro",
+   "pass": true,
+   "detail": "B -2.36 dB, Complex Pro -4.04 dB, A -2.36 dB"
+  },
+  {
+   "step": "dan 1.5x",
+   "id": "no_clicks",
+   "pass": true,
+   "detail": "B: joins {'worst': 3.8, 'over_6db': 0, 'joins': 35}, anywhere 0 (A: joins {'worst': 30.9, 'over_6db': 12, 'joins': 35}, anywhere 10)"
+  },
+  {
+   "step": "dan 1.5x",
+   "id": "gaps_filled_when_slowed",
+   "pass": true,
+   "detail": "silent frames beyond the source's 13.4 %: A +26.6, B +4.3 points"
+  },
+  {
+   "step": "dan 1.5x",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "B {'slices': 35, 'in_place': 34, 'mean_lag_ms': 0.003} / A {'slices': 35, 'in_place': 34, 'mean_lag_ms': 0.003} / Complex Pro {'slices': 35, 'in_place': 35, 'mean_lag_ms': 0.005}"
+  },
+  {
+   "step": "dan 1.5x",
+   "id": "level_within_3db_of_complex_pro",
+   "pass": true,
+   "detail": "B -3.1 dB, Complex Pro -3.32 dB, A -4.82 dB"
+  },
+  {
+   "step": "dan 2.0x",
+   "id": "no_clicks",
+   "pass": true,
+   "detail": "B: joins {'worst': 4.5, 'over_6db': 0, 'joins': 35}, anywhere 0 (A: joins {'worst': 30.9, 'over_6db': 12, 'joins': 35}, anywhere 10)"
+  },
+  {
+   "step": "dan 2.0x",
+   "id": "gaps_filled_when_slowed",
+   "pass": true,
+   "detail": "silent frames beyond the source's 13.4 %: A +41.0, B +5.9 points"
+  },
+  {
+   "step": "dan 2.0x",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "B {'slices': 35, 'in_place': 35, 'mean_lag_ms': 0.0} / A {'slices': 35, 'in_place': 35, 'mean_lag_ms': 0.0} / Complex Pro {'slices': 35, 'in_place': 35, 'mean_lag_ms': 0.0}"
+  },
+  {
+   "step": "dan 2.0x",
+   "id": "level_within_3db_of_complex_pro",
+   "pass": true,
+   "detail": "B -3.44 dB, Complex Pro -3.16 dB, A -6.07 dB"
+  },
+  {
+   "step": "drums 0.75x",
+   "id": "no_clicks",
+   "pass": true,
+   "detail": "B: joins {'worst': -0.8, 'over_6db': 0, 'joins': 15}, anywhere 0 (A: joins {'worst': -0.8, 'over_6db': 0, 'joins': 15}, anywhere 0)"
+  },
+  {
+   "step": "drums 0.75x",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "B {'slices': 15, 'in_place': 14, 'mean_lag_ms': 0.001} / A {'slices': 15, 'in_place': 14, 'mean_lag_ms': 0.001} / Complex Pro {'slices': 15, 'in_place': 15, 'mean_lag_ms': 0.006}"
+  },
+  {
+   "step": "drums 0.75x",
+   "id": "level_within_3db_of_complex_pro",
+   "pass": true,
+   "detail": "B -1.81 dB, Complex Pro -2.7 dB, A -1.81 dB"
+  },
+  {
+   "step": "drums 1.5x",
+   "id": "no_clicks",
+   "pass": true,
+   "detail": "B: joins {'worst': 0.1, 'over_6db': 0, 'joins': 15}, anywhere 0 (A: joins {'worst': 0.1, 'over_6db': 0, 'joins': 15}, anywhere 0)"
+  },
+  {
+   "step": "drums 1.5x",
+   "id": "gaps_filled_when_slowed",
+   "pass": true,
+   "detail": "silent frames beyond the source's 36.8 %: A +20.0, B +5.3 points"
+  },
+  {
+   "step": "drums 1.5x",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "B {'slices': 15, 'in_place': 15, 'mean_lag_ms': 0.004} / A {'slices': 15, 'in_place': 15, 'mean_lag_ms': 0.004} / Complex Pro {'slices': 15, 'in_place': 15, 'mean_lag_ms': 0.008}"
+  },
+  {
+   "step": "drums 1.5x",
+   "id": "level_within_3db_of_complex_pro",
+   "pass": true,
+   "detail": "B -4.61 dB, Complex Pro -3.76 dB, A -4.79 dB"
+  },
+  {
+   "step": "drums 2.0x",
+   "id": "no_clicks",
+   "pass": true,
+   "detail": "B: joins {'worst': -3.0, 'over_6db': 0, 'joins': 15}, anywhere 0 (A: joins {'worst': -3.0, 'over_6db': 0, 'joins': 15}, anywhere 0)"
+  },
+  {
+   "step": "drums 2.0x",
+   "id": "gaps_filled_when_slowed",
+   "pass": true,
+   "detail": "silent frames beyond the source's 36.8 %: A +29.8, B +10.0 points"
+  },
+  {
+   "step": "drums 2.0x",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "B {'slices': 15, 'in_place': 15, 'mean_lag_ms': 0.0} / A {'slices': 15, 'in_place': 15, 'mean_lag_ms': 0.0} / Complex Pro {'slices': 15, 'in_place': 15, 'mean_lag_ms': 0.0}"
+  },
+  {
+   "step": "drums 2.0x",
+   "id": "level_within_3db_of_complex_pro",
+   "pass": true,
+   "detail": "B -5.76 dB, Complex Pro -4.3 dB, A -6.02 dB"
+  },
+  {
+   "step": "sam 1.5x loop off",
+   "id": "measured",
+   "pass": true,
+   "detail": "join clicks 0/22 (worst 1.3 dB), clicks anywhere 0, silent 43.6 % (source 17.2 %), slices in place 22/22 (mean lag 0.008 ms), re-attacks +7, level -4.78 dB"
+  },
+  {
+   "step": "sam 1.5x loop forward",
+   "id": "measured",
+   "pass": true,
+   "detail": "join clicks 0/22 (worst 1.3 dB), clicks anywhere 0, silent 18.2 % (source 17.2 %), slices in place 22/22 (mean lag 0.008 ms), re-attacks +33, level -2.96 dB"
+  },
+  {
+   "step": "sam 1.5x env 50",
+   "id": "quieter_than_env_100",
+   "pass": true,
+   "detail": "join clicks 0/22 (worst 1.3 dB), clicks anywhere 0, silent 60.7 % (source 17.2 %), slices in place 22/22 (mean lag 0.009 ms), re-attacks +0, level -15.44 dB"
+  },
+  {
+   "step": "drums 1.5x Preserve 1/16",
+   "id": "slices_in_place",
+   "pass": true,
+   "detail": "join clicks 0/15 (worst -9.6 dB), clicks anywhere 0, silent 39.9 % (source 36.8 %), slices in place 15/15 (mean lag 0.0 ms), re-attacks +0, level -3.9 dB"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "sam 0.75x: Beats before / after (Complex Pro for reference)",
+   "A": {
+    "label": "A: pre-fix Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 3/22 (worst 21.7 dB), clicks anywhere 2, silent 12.8 % (source 17.2 %), slices in place 22/22 (mean lag 0.004 ms), re-attacks +1, level -2.46 dB"
+   },
+   "B": {
+    "label": "B: new Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/22 (worst 0.0 dB), clicks anywhere 0, silent 12.8 % (source 17.2 %), slices in place 22/22 (mean lag 0.004 ms), re-attacks +1, level -2.46 dB"
+   },
+   "verdict": "B: fewer clicks at the joins.",
+   "metrics": {
+    "A": {
+     "join_click_db": {
+      "worst": 21.7,
+      "over_6db": 3,
+      "joins": 22
+     },
+     "clicks_anywhere": 2,
+     "silent_pct": 12.8,
+     "source_silent_pct": 17.2,
+     "slice_timing": {
+      "slices": 22,
+      "in_place": 22,
+      "mean_lag_ms": 0.004
+     },
+     "detected_onsets": {
+      "expected": 22,
+      "matched": 19,
+      "extra": 1
+     },
+     "level_db": -2.46
+    },
+    "B": {
+     "join_click_db": {
+      "worst": 0.0,
+      "over_6db": 0,
+      "joins": 22
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 12.8,
+     "source_silent_pct": 17.2,
+     "slice_timing": {
+      "slices": 22,
+      "in_place": 22,
+      "mean_lag_ms": 0.004
+     },
+     "detected_onsets": {
+      "expected": 22,
+      "matched": 20,
+      "extra": 1
+     },
+     "level_db": -2.46
+    },
+    "complex_pro": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 22
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 17.1,
+     "source_silent_pct": 17.2,
+     "slice_timing": {
+      "slices": 22,
+      "in_place": 22,
+      "mean_lag_ms": 0.004
+     },
+     "detected_onsets": {
+      "expected": 22,
+      "matched": 21,
+      "extra": 1
+     },
+     "level_db": -3.67
+    }
+   }
+  },
+  {
+   "name": "sam 1.5x: Beats before / after (Complex Pro for reference)",
+   "A": {
+    "label": "A: pre-fix Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 2/22 (worst 21.6 dB), clicks anywhere 2, silent 43.6 % (source 17.2 %), slices in place 22/22 (mean lag 0.008 ms), re-attacks +7, level -4.78 dB"
+   },
+   "B": {
+    "label": "B: new Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/22 (worst 1.4 dB), clicks anywhere 0, silent 20.1 % (source 17.2 %), slices in place 22/22 (mean lag 0.008 ms), re-attacks +18, level -2.92 dB"
+   },
+   "verdict": "B: fewer clicks at the joins; the slowed slices are filled instead of cut to silence.",
+   "metrics": {
+    "A": {
+     "join_click_db": {
+      "worst": 21.6,
+      "over_6db": 2,
+      "joins": 22
+     },
+     "clicks_anywhere": 2,
+     "silent_pct": 43.6,
+     "source_silent_pct": 17.2,
+     "slice_timing": {
+      "slices": 22,
+      "in_place": 22,
+      "mean_lag_ms": 0.008
+     },
+     "detected_onsets": {
+      "expected": 22,
+      "matched": 21,
+      "extra": 7
+     },
+     "level_db": -4.78
+    },
+    "B": {
+     "join_click_db": {
+      "worst": 1.4,
+      "over_6db": 0,
+      "joins": 22
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 20.1,
+     "source_silent_pct": 17.2,
+     "slice_timing": {
+      "slices": 22,
+      "in_place": 22,
+      "mean_lag_ms": 0.008
+     },
+     "detected_onsets": {
+      "expected": 22,
+      "matched": 19,
+      "extra": 18
+     },
+     "level_db": -2.92
+    },
+    "complex_pro": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 22
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 17.1,
+     "source_silent_pct": 17.2,
+     "slice_timing": {
+      "slices": 22,
+      "in_place": 22,
+      "mean_lag_ms": 0.008
+     },
+     "detected_onsets": {
+      "expected": 22,
+      "matched": 21,
+      "extra": 0
+     },
+     "level_db": -3.1
+    }
+   }
+  },
+  {
+   "name": "sam 2.0x: Beats before / after (Complex Pro for reference)",
+   "A": {
+    "label": "A: pre-fix Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 2/22 (worst 21.8 dB), clicks anywhere 2, silent 58.2 % (source 17.2 %), slices in place 22/22 (mean lag 0.0 ms), re-attacks +8, level -6.03 dB"
+   },
+   "B": {
+    "label": "B: new Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/22 (worst 1.4 dB), clicks anywhere 0, silent 22.7 % (source 17.2 %), slices in place 22/22 (mean lag 0.0 ms), re-attacks +28, level -3.19 dB"
+   },
+   "verdict": "B: fewer clicks at the joins; the slowed slices are filled instead of cut to silence.",
+   "metrics": {
+    "A": {
+     "join_click_db": {
+      "worst": 21.8,
+      "over_6db": 2,
+      "joins": 22
+     },
+     "clicks_anywhere": 2,
+     "silent_pct": 58.2,
+     "source_silent_pct": 17.2,
+     "slice_timing": {
+      "slices": 22,
+      "in_place": 22,
+      "mean_lag_ms": 0.0
+     },
+     "detected_onsets": {
+      "expected": 22,
+      "matched": 20,
+      "extra": 8
+     },
+     "level_db": -6.03
+    },
+    "B": {
+     "join_click_db": {
+      "worst": 1.4,
+      "over_6db": 0,
+      "joins": 22
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 22.7,
+     "source_silent_pct": 17.2,
+     "slice_timing": {
+      "slices": 22,
+      "in_place": 22,
+      "mean_lag_ms": 0.0
+     },
+     "detected_onsets": {
+      "expected": 22,
+      "matched": 13,
+      "extra": 28
+     },
+     "level_db": -3.19
+    },
+    "complex_pro": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 22
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 16.5,
+     "source_silent_pct": 17.2,
+     "slice_timing": {
+      "slices": 22,
+      "in_place": 22,
+      "mean_lag_ms": 0.0
+     },
+     "detected_onsets": {
+      "expected": 22,
+      "matched": 20,
+      "extra": 15
+     },
+     "level_db": -2.89
+    }
+   }
+  },
+  {
+   "name": "dan 0.75x: Beats before / after (Complex Pro for reference)",
+   "A": {
+    "label": "A: pre-fix Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 11/35 (worst 27.5 dB), clicks anywhere 9, silent 10.4 % (source 13.4 %), slices in place 35/35 (mean lag 0.003 ms), re-attacks +5, level -2.36 dB"
+   },
+   "B": {
+    "label": "B: new Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/35 (worst 3.0 dB), clicks anywhere 0, silent 10.4 % (source 13.4 %), slices in place 35/35 (mean lag 0.003 ms), re-attacks +5, level -2.36 dB"
+   },
+   "verdict": "B: fewer clicks at the joins.",
+   "metrics": {
+    "A": {
+     "join_click_db": {
+      "worst": 27.5,
+      "over_6db": 11,
+      "joins": 35
+     },
+     "clicks_anywhere": 9,
+     "silent_pct": 10.4,
+     "source_silent_pct": 13.4,
+     "slice_timing": {
+      "slices": 35,
+      "in_place": 35,
+      "mean_lag_ms": 0.003
+     },
+     "detected_onsets": {
+      "expected": 35,
+      "matched": 18,
+      "extra": 5
+     },
+     "level_db": -2.36
+    },
+    "B": {
+     "join_click_db": {
+      "worst": 3.0,
+      "over_6db": 0,
+      "joins": 35
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 10.4,
+     "source_silent_pct": 13.4,
+     "slice_timing": {
+      "slices": 35,
+      "in_place": 35,
+      "mean_lag_ms": 0.003
+     },
+     "detected_onsets": {
+      "expected": 35,
+      "matched": 18,
+      "extra": 5
+     },
+     "level_db": -2.36
+    },
+    "complex_pro": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 35
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 12.9,
+     "source_silent_pct": 13.4,
+     "slice_timing": {
+      "slices": 35,
+      "in_place": 35,
+      "mean_lag_ms": 0.013
+     },
+     "detected_onsets": {
+      "expected": 35,
+      "matched": 22,
+      "extra": 8
+     },
+     "level_db": -4.04
+    }
+   }
+  },
+  {
+   "name": "dan 1.5x: Beats before / after (Complex Pro for reference)",
+   "A": {
+    "label": "A: pre-fix Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 12/35 (worst 30.9 dB), clicks anywhere 10, silent 40.0 % (source 13.4 %), slices in place 34/35 (mean lag 0.003 ms), re-attacks +9, level -4.82 dB"
+   },
+   "B": {
+    "label": "B: new Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/35 (worst 3.8 dB), clicks anywhere 0, silent 17.7 % (source 13.4 %), slices in place 34/35 (mean lag 0.003 ms), re-attacks +24, level -3.1 dB"
+   },
+   "verdict": "B: fewer clicks at the joins; the slowed slices are filled instead of cut to silence.",
+   "metrics": {
+    "A": {
+     "join_click_db": {
+      "worst": 30.9,
+      "over_6db": 12,
+      "joins": 35
+     },
+     "clicks_anywhere": 10,
+     "silent_pct": 40.0,
+     "source_silent_pct": 13.4,
+     "slice_timing": {
+      "slices": 35,
+      "in_place": 34,
+      "mean_lag_ms": 0.003
+     },
+     "detected_onsets": {
+      "expected": 35,
+      "matched": 33,
+      "extra": 9
+     },
+     "level_db": -4.82
+    },
+    "B": {
+     "join_click_db": {
+      "worst": 3.8,
+      "over_6db": 0,
+      "joins": 35
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 17.7,
+     "source_silent_pct": 13.4,
+     "slice_timing": {
+      "slices": 35,
+      "in_place": 34,
+      "mean_lag_ms": 0.003
+     },
+     "detected_onsets": {
+      "expected": 35,
+      "matched": 19,
+      "extra": 24
+     },
+     "level_db": -3.1
+    },
+    "complex_pro": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 35
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 13.9,
+     "source_silent_pct": 13.4,
+     "slice_timing": {
+      "slices": 35,
+      "in_place": 35,
+      "mean_lag_ms": 0.005
+     },
+     "detected_onsets": {
+      "expected": 35,
+      "matched": 26,
+      "extra": 14
+     },
+     "level_db": -3.32
+    }
+   }
+  },
+  {
+   "name": "dan 2.0x: Beats before / after (Complex Pro for reference)",
+   "A": {
+    "label": "A: pre-fix Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 12/35 (worst 30.9 dB), clicks anywhere 10, silent 54.4 % (source 13.4 %), slices in place 35/35 (mean lag 0.0 ms), re-attacks +9, level -6.07 dB"
+   },
+   "B": {
+    "label": "B: new Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/35 (worst 4.5 dB), clicks anywhere 0, silent 19.3 % (source 13.4 %), slices in place 35/35 (mean lag 0.0 ms), re-attacks +36, level -3.44 dB"
+   },
+   "verdict": "B: fewer clicks at the joins; the slowed slices are filled instead of cut to silence.",
+   "metrics": {
+    "A": {
+     "join_click_db": {
+      "worst": 30.9,
+      "over_6db": 12,
+      "joins": 35
+     },
+     "clicks_anywhere": 10,
+     "silent_pct": 54.4,
+     "source_silent_pct": 13.4,
+     "slice_timing": {
+      "slices": 35,
+      "in_place": 35,
+      "mean_lag_ms": 0.0
+     },
+     "detected_onsets": {
+      "expected": 35,
+      "matched": 33,
+      "extra": 9
+     },
+     "level_db": -6.07
+    },
+    "B": {
+     "join_click_db": {
+      "worst": 4.5,
+      "over_6db": 0,
+      "joins": 35
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 19.3,
+     "source_silent_pct": 13.4,
+     "slice_timing": {
+      "slices": 35,
+      "in_place": 35,
+      "mean_lag_ms": 0.0
+     },
+     "detected_onsets": {
+      "expected": 35,
+      "matched": 21,
+      "extra": 36
+     },
+     "level_db": -3.44
+    },
+    "complex_pro": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 35
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 13.5,
+     "source_silent_pct": 13.4,
+     "slice_timing": {
+      "slices": 35,
+      "in_place": 35,
+      "mean_lag_ms": 0.0
+     },
+     "detected_onsets": {
+      "expected": 35,
+      "matched": 26,
+      "extra": 29
+     },
+     "level_db": -3.16
+    }
+   }
+  },
+  {
+   "name": "drums 0.75x: Beats before / after (Complex Pro for reference)",
+   "A": {
+    "label": "A: pre-fix Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/15 (worst -0.8 dB), clicks anywhere 0, silent 26.4 % (source 36.8 %), slices in place 14/15 (mean lag 0.001 ms), re-attacks +0, level -1.81 dB"
+   },
+   "B": {
+    "label": "B: new Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/15 (worst -0.8 dB), clicks anywhere 0, silent 26.4 % (source 36.8 %), slices in place 14/15 (mean lag 0.001 ms), re-attacks +0, level -1.81 dB"
+   },
+   "verdict": "Tie: no clicks or gaps either way.",
+   "metrics": {
+    "A": {
+     "join_click_db": {
+      "worst": -0.8,
+      "over_6db": 0,
+      "joins": 15
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 26.4,
+     "source_silent_pct": 36.8,
+     "slice_timing": {
+      "slices": 15,
+      "in_place": 14,
+      "mean_lag_ms": 0.001
+     },
+     "detected_onsets": {
+      "expected": 15,
+      "matched": 15,
+      "extra": 0
+     },
+     "level_db": -1.81
+    },
+    "B": {
+     "join_click_db": {
+      "worst": -0.8,
+      "over_6db": 0,
+      "joins": 15
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 26.4,
+     "source_silent_pct": 36.8,
+     "slice_timing": {
+      "slices": 15,
+      "in_place": 14,
+      "mean_lag_ms": 0.001
+     },
+     "detected_onsets": {
+      "expected": 15,
+      "matched": 15,
+      "extra": 0
+     },
+     "level_db": -1.81
+    },
+    "complex_pro": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 15
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 34.4,
+     "source_silent_pct": 36.8,
+     "slice_timing": {
+      "slices": 15,
+      "in_place": 15,
+      "mean_lag_ms": 0.006
+     },
+     "detected_onsets": {
+      "expected": 15,
+      "matched": 15,
+      "extra": 0
+     },
+     "level_db": -2.7
+    }
+   }
+  },
+  {
+   "name": "drums 1.5x: Beats before / after (Complex Pro for reference)",
+   "A": {
+    "label": "A: pre-fix Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/15 (worst 0.1 dB), clicks anywhere 0, silent 56.8 % (source 36.8 %), slices in place 15/15 (mean lag 0.004 ms), re-attacks +0, level -4.79 dB"
+   },
+   "B": {
+    "label": "B: new Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/15 (worst 0.1 dB), clicks anywhere 0, silent 42.1 % (source 36.8 %), slices in place 15/15 (mean lag 0.004 ms), re-attacks +4, level -4.61 dB"
+   },
+   "verdict": "B: the slowed slices are filled instead of cut to silence.",
+   "metrics": {
+    "A": {
+     "join_click_db": {
+      "worst": 0.1,
+      "over_6db": 0,
+      "joins": 15
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 56.8,
+     "source_silent_pct": 36.8,
+     "slice_timing": {
+      "slices": 15,
+      "in_place": 15,
+      "mean_lag_ms": 0.004
+     },
+     "detected_onsets": {
+      "expected": 15,
+      "matched": 15,
+      "extra": 0
+     },
+     "level_db": -4.79
+    },
+    "B": {
+     "join_click_db": {
+      "worst": 0.1,
+      "over_6db": 0,
+      "joins": 15
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 42.1,
+     "source_silent_pct": 36.8,
+     "slice_timing": {
+      "slices": 15,
+      "in_place": 15,
+      "mean_lag_ms": 0.004
+     },
+     "detected_onsets": {
+      "expected": 15,
+      "matched": 15,
+      "extra": 4
+     },
+     "level_db": -4.61
+    },
+    "complex_pro": {
+     "join_click_db": {
+      "worst": -1.0,
+      "over_6db": 0,
+      "joins": 15
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 34.7,
+     "source_silent_pct": 36.8,
+     "slice_timing": {
+      "slices": 15,
+      "in_place": 15,
+      "mean_lag_ms": 0.008
+     },
+     "detected_onsets": {
+      "expected": 15,
+      "matched": 15,
+      "extra": 0
+     },
+     "level_db": -3.76
+    }
+   }
+  },
+  {
+   "name": "drums 2.0x: Beats before / after (Complex Pro for reference)",
+   "A": {
+    "label": "A: pre-fix Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/15 (worst -3.0 dB), clicks anywhere 0, silent 66.6 % (source 36.8 %), slices in place 15/15 (mean lag 0.0 ms), re-attacks +0, level -6.02 dB"
+   },
+   "B": {
+    "label": "B: new Beats",
+    "steps": [
+     "render"
+    ],
+    "correct": "join clicks 0/15 (worst -3.0 dB), clicks anywhere 0, silent 46.8 % (source 36.8 %), slices in place 15/15 (mean lag 0.0 ms), re-attacks +4, level -5.76 dB"
+   },
+   "verdict": "B: the slowed slices are filled instead of cut to silence.",
+   "metrics": {
+    "A": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 15
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 66.6,
+     "source_silent_pct": 36.8,
+     "slice_timing": {
+      "slices": 15,
+      "in_place": 15,
+      "mean_lag_ms": 0.0
+     },
+     "detected_onsets": {
+      "expected": 15,
+      "matched": 15,
+      "extra": 0
+     },
+     "level_db": -6.02
+    },
+    "B": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 15
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 46.8,
+     "source_silent_pct": 36.8,
+     "slice_timing": {
+      "slices": 15,
+      "in_place": 15,
+      "mean_lag_ms": 0.0
+     },
+     "detected_onsets": {
+      "expected": 15,
+      "matched": 15,
+      "extra": 4
+     },
+     "level_db": -5.76
+    },
+    "complex_pro": {
+     "join_click_db": {
+      "worst": -3.0,
+      "over_6db": 0,
+      "joins": 15
+     },
+     "clicks_anywhere": 0,
+     "silent_pct": 34.5,
+     "source_silent_pct": 36.8,
+     "slice_timing": {
+      "slices": 15,
+      "in_place": 15,
+      "mean_lag_ms": 0.0
+     },
+     "detected_onsets": {
+      "expected": 15,
+      "matched": 15,
+      "extra": 2
+     },
+     "level_db": -4.3
+    }
+   }
+  }
+ ],
+ "findings": [
+  "**Clicks at slice joins (all 9 cases):** 42 → 0 joins with a discontinuity more than 6 dB above both the source's attack and what was already sounding; clicks anywhere 35 → 0. The new slice fades in over 0.4 ms (inside the detector's 0.5 ms pre-roll, so attacks stay sample-exact) while the previous one keeps playing under it for 4 ms.",
+  "**Gaps when slowed down:** silent frames beyond the source's own, summed: 184.8 → 33.9 percentage points. The pre-fix Beats stopped each slice at its end and left silence until the next onset; Live's default Transient Loop Mode (back-and-forth) now fills it, with turns placed where the waveform is most symmetric so the mirrored crossfade does not dip.",
+  "**Speech is still Beats:** a slowed syllable is extended by playing its second half backwards and forwards (or looping it, or leaving the gap, per Transient Loop Mode). That is Live's model and it is audible on speech: Complex Pro remains the better choice for voice; Beats is for drums and rhythmic material, now without the clicks and holes."
+ ],
+ "shots": [
+  "01-clip-bar-beats-controls.png",
+  "02-clip-view-sample-box-beats.png"
+ ],
+ "data": {
+  "B": {
+   "sam/0.75/new-beats": {
+    "join_click_db": {
+     "worst": 0.0,
+     "over_6db": 0,
+     "joins": 22
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 12.8,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.004
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 20,
+     "extra": 1
+    },
+    "level_db": -2.46
+   },
+   "sam/0.75/complex-pro": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 22
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 17.1,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.004
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 21,
+     "extra": 1
+    },
+    "level_db": -3.67
+   },
+   "sam/1.5/new-beats": {
+    "join_click_db": {
+     "worst": 1.4,
+     "over_6db": 0,
+     "joins": 22
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 20.1,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.008
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 19,
+     "extra": 18
+    },
+    "level_db": -2.92
+   },
+   "sam/1.5/complex-pro": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 22
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 17.1,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.008
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 21,
+     "extra": 0
+    },
+    "level_db": -3.1
+   },
+   "sam/2.0/new-beats": {
+    "join_click_db": {
+     "worst": 1.4,
+     "over_6db": 0,
+     "joins": 22
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 22.7,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 13,
+     "extra": 28
+    },
+    "level_db": -3.19
+   },
+   "sam/2.0/complex-pro": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 22
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 16.5,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 20,
+     "extra": 15
+    },
+    "level_db": -2.89
+   },
+   "dan/0.75/new-beats": {
+    "join_click_db": {
+     "worst": 3.0,
+     "over_6db": 0,
+     "joins": 35
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 10.4,
+    "source_silent_pct": 13.4,
+    "slice_timing": {
+     "slices": 35,
+     "in_place": 35,
+     "mean_lag_ms": 0.003
+    },
+    "detected_onsets": {
+     "expected": 35,
+     "matched": 18,
+     "extra": 5
+    },
+    "level_db": -2.36
+   },
+   "dan/0.75/complex-pro": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 35
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 12.9,
+    "source_silent_pct": 13.4,
+    "slice_timing": {
+     "slices": 35,
+     "in_place": 35,
+     "mean_lag_ms": 0.013
+    },
+    "detected_onsets": {
+     "expected": 35,
+     "matched": 22,
+     "extra": 8
+    },
+    "level_db": -4.04
+   },
+   "dan/1.5/new-beats": {
+    "join_click_db": {
+     "worst": 3.8,
+     "over_6db": 0,
+     "joins": 35
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 17.7,
+    "source_silent_pct": 13.4,
+    "slice_timing": {
+     "slices": 35,
+     "in_place": 34,
+     "mean_lag_ms": 0.003
+    },
+    "detected_onsets": {
+     "expected": 35,
+     "matched": 19,
+     "extra": 24
+    },
+    "level_db": -3.1
+   },
+   "dan/1.5/complex-pro": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 35
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 13.9,
+    "source_silent_pct": 13.4,
+    "slice_timing": {
+     "slices": 35,
+     "in_place": 35,
+     "mean_lag_ms": 0.005
+    },
+    "detected_onsets": {
+     "expected": 35,
+     "matched": 26,
+     "extra": 14
+    },
+    "level_db": -3.32
+   },
+   "dan/2.0/new-beats": {
+    "join_click_db": {
+     "worst": 4.5,
+     "over_6db": 0,
+     "joins": 35
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 19.3,
+    "source_silent_pct": 13.4,
+    "slice_timing": {
+     "slices": 35,
+     "in_place": 35,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 35,
+     "matched": 21,
+     "extra": 36
+    },
+    "level_db": -3.44
+   },
+   "dan/2.0/complex-pro": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 35
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 13.5,
+    "source_silent_pct": 13.4,
+    "slice_timing": {
+     "slices": 35,
+     "in_place": 35,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 35,
+     "matched": 26,
+     "extra": 29
+    },
+    "level_db": -3.16
+   },
+   "drums/0.75/new-beats": {
+    "join_click_db": {
+     "worst": -0.8,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 26.4,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 14,
+     "mean_lag_ms": 0.001
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 0
+    },
+    "level_db": -1.81
+   },
+   "drums/0.75/complex-pro": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 34.4,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 15,
+     "mean_lag_ms": 0.006
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 0
+    },
+    "level_db": -2.7
+   },
+   "drums/1.5/new-beats": {
+    "join_click_db": {
+     "worst": 0.1,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 42.1,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 15,
+     "mean_lag_ms": 0.004
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 4
+    },
+    "level_db": -4.61
+   },
+   "drums/1.5/complex-pro": {
+    "join_click_db": {
+     "worst": -1.0,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 34.7,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 15,
+     "mean_lag_ms": 0.008
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 0
+    },
+    "level_db": -3.76
+   },
+   "drums/2.0/new-beats": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 46.8,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 15,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 4
+    },
+    "level_db": -5.76
+   },
+   "drums/2.0/complex-pro": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 34.5,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 15,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 2
+    },
+    "level_db": -4.3
+   },
+   "sam/1.5/new-beats-loop-off": {
+    "join_click_db": {
+     "worst": 1.3,
+     "over_6db": 0,
+     "joins": 22
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 43.6,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.008
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 21,
+     "extra": 7
+    },
+    "level_db": -4.78
+   },
+   "sam/1.5/new-beats-loop-forward": {
+    "join_click_db": {
+     "worst": 1.3,
+     "over_6db": 0,
+     "joins": 22
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 18.2,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.008
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 6,
+     "extra": 33
+    },
+    "level_db": -2.96
+   },
+   "sam/1.5/new-beats-env-50": {
+    "join_click_db": {
+     "worst": 1.3,
+     "over_6db": 0,
+     "joins": 22
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 60.7,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.009
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 21,
+     "extra": 0
+    },
+    "level_db": -15.44
+   },
+   "drums/1.5/new-beats-preserve-sixteenth": {
+    "join_click_db": {
+     "worst": -9.6,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 39.9,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 15,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 0
+    },
+    "level_db": -3.9
+   },
+   "ui": {
+    "tloop-off": {
+     "label": "sam 1.5x: Transient Loop off",
+     "steps": [
+      "click clip_bar.tloop"
+     ],
+     "seconds": 0.092,
+     "correct": ""
+    },
+    "tloop-forward": {
+     "label": "sam 1.5x: Transient Loop forward",
+     "steps": [
+      "click clip_bar.tloop",
+      "click clip_bar.tloop"
+     ],
+     "seconds": 0.075,
+     "correct": ""
+    },
+    "preserve-sixteenth": {
+     "label": "drums 1.5x: Preserve 1/16",
+     "steps": [
+      "click clip_bar.preserve",
+      "click clip_bar.preserve",
+      "click clip_bar.preserve",
+      "click clip_bar.preserve",
+      "click clip_bar.preserve"
+     ],
+     "seconds": 0.175,
+     "correct": ""
+    }
+   }
+  },
+  "A": {
+   "sam/0.75/old-beats": {
+    "join_click_db": {
+     "worst": 21.7,
+     "over_6db": 3,
+     "joins": 22
+    },
+    "clicks_anywhere": 2,
+    "silent_pct": 12.8,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.004
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 19,
+     "extra": 1
+    },
+    "level_db": -2.46
+   },
+   "sam/1.5/old-beats": {
+    "join_click_db": {
+     "worst": 21.6,
+     "over_6db": 2,
+     "joins": 22
+    },
+    "clicks_anywhere": 2,
+    "silent_pct": 43.6,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.008
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 21,
+     "extra": 7
+    },
+    "level_db": -4.78
+   },
+   "sam/2.0/old-beats": {
+    "join_click_db": {
+     "worst": 21.8,
+     "over_6db": 2,
+     "joins": 22
+    },
+    "clicks_anywhere": 2,
+    "silent_pct": 58.2,
+    "source_silent_pct": 17.2,
+    "slice_timing": {
+     "slices": 22,
+     "in_place": 22,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 22,
+     "matched": 20,
+     "extra": 8
+    },
+    "level_db": -6.03
+   },
+   "dan/0.75/old-beats": {
+    "join_click_db": {
+     "worst": 27.5,
+     "over_6db": 11,
+     "joins": 35
+    },
+    "clicks_anywhere": 9,
+    "silent_pct": 10.4,
+    "source_silent_pct": 13.4,
+    "slice_timing": {
+     "slices": 35,
+     "in_place": 35,
+     "mean_lag_ms": 0.003
+    },
+    "detected_onsets": {
+     "expected": 35,
+     "matched": 18,
+     "extra": 5
+    },
+    "level_db": -2.36
+   },
+   "dan/1.5/old-beats": {
+    "join_click_db": {
+     "worst": 30.9,
+     "over_6db": 12,
+     "joins": 35
+    },
+    "clicks_anywhere": 10,
+    "silent_pct": 40.0,
+    "source_silent_pct": 13.4,
+    "slice_timing": {
+     "slices": 35,
+     "in_place": 34,
+     "mean_lag_ms": 0.003
+    },
+    "detected_onsets": {
+     "expected": 35,
+     "matched": 33,
+     "extra": 9
+    },
+    "level_db": -4.82
+   },
+   "dan/2.0/old-beats": {
+    "join_click_db": {
+     "worst": 30.9,
+     "over_6db": 12,
+     "joins": 35
+    },
+    "clicks_anywhere": 10,
+    "silent_pct": 54.4,
+    "source_silent_pct": 13.4,
+    "slice_timing": {
+     "slices": 35,
+     "in_place": 35,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 35,
+     "matched": 33,
+     "extra": 9
+    },
+    "level_db": -6.07
+   },
+   "drums/0.75/old-beats": {
+    "join_click_db": {
+     "worst": -0.8,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 26.4,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 14,
+     "mean_lag_ms": 0.001
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 0
+    },
+    "level_db": -1.81
+   },
+   "drums/1.5/old-beats": {
+    "join_click_db": {
+     "worst": 0.1,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 56.8,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 15,
+     "mean_lag_ms": 0.004
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 0
+    },
+    "level_db": -4.79
+   },
+   "drums/2.0/old-beats": {
+    "join_click_db": {
+     "worst": -3.0,
+     "over_6db": 0,
+     "joins": 15
+    },
+    "clicks_anywhere": 0,
+    "silent_pct": 66.6,
+    "source_silent_pct": 36.8,
+    "slice_timing": {
+     "slices": 15,
+     "in_place": 15,
+     "mean_lag_ms": 0.0
+    },
+    "detected_onsets": {
+     "expected": 15,
+     "matched": 15,
+     "extra": 0
+    },
+    "level_db": -6.02
+   }
+  },
+  "source_onsets": {
+   "sam": 23,
+   "dan": 36,
+   "drums": 16
+  },
+  "totals": {
+   "A": [
+    42,
+    35,
+    184.8
+   ],
+   "B": [
+    0,
+    0,
+    33.900000000000006
+   ]
+  },
+  "wall_seconds": 25.9,
+  "app_log_tail": "de-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-74620/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:64355/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\ninfo: job render_offline started\ninfo: Rendered r.wav\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

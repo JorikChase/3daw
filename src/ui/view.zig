@@ -218,6 +218,9 @@ pub const Target = union(enum) {
     clip_warp: Id, // clip: warp on/off
     clip_warp_mode: Id, // clip: cycle the warp mode
     clip_transpose: struct { clip: Id, delta: i8 },
+    /// Beats mode: what 0 cycles Preserve, 1 cycles Transient Loop Mode, 2 steps Transient
+    /// Envelope by 10 × delta (double-click: 100).
+    clip_beats: struct { clip: Id, what: u8, delta: i8 = 0 },
     clip_gain_step: struct { clip: Id, delta: i8 }, // clip bar: gain ±1 dB (double-click: 0 dB)
     loop_seam: Tick, // a looped clip's pass boundary (display; MCP tree)
     warp_marker: Id, // a warp marker's handle on a warped clip (warp_ui)
@@ -1823,7 +1826,7 @@ pub const View = struct {
                 return;
             },
             // the detail view's clip bar / piano roll toolbar: the shown clip's menu
-            .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step => {
+            .clip_warp, .clip_warp_mode, .clip_transpose, .clip_beats, .clip_gain_step, .clip_loop, .clip_loop_step => {
                 const cid = v.sel_clip orelse v.pr.clip orelse core.project.none;
                 if (cid != core.project.none) {
                     ctx_menu.openClip(v, cid, x, y);
@@ -2012,7 +2015,7 @@ pub const View = struct {
             },
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase, .shaper_param, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
-            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step => {
+            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_beats, .clip_gain_step, .clip_loop, .clip_loop_step => {
                 // D109: in the glass looks a switch acts on release, so it can be dragged
                 if (!v.right_down and @import("glass_switch.zig").enabled(&v.tok)) if (devices.switchValue(p, target)) |on| if (v.findNode(target)) |n| {
                     v.drag = .{ .gswitch = .start(target, on, x, n.rect, v.anim.t) };

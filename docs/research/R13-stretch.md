@@ -81,6 +81,6 @@ Quality tests (`src/dsp/stretch.zig`, `src/engine/tests.zig`):
 - Stereo uses one phase shared from the mid channel. Material that is strongly decorrelated or out of phase (mid ≈ 0) gets its phase from a weak mid. A side-channel fallback per bin is cheap to add.
 - Dense onsets closer than half a window (< 43 ms at 4096) make anchored zones meet. Frames then switch anchors mid-zone, which can sound like Beats mode. Complex Pro could shrink the window around such passages (multi-resolution).
 - Formant preservation for Complex Pro (Live has a formants knob) is not done. A cepstral envelope correction step in the PV is the usual route.
-- Beats mode has no transient-loop or envelope options. Gaps are always silent fades.
+- ~~Beats mode has no transient-loop or envelope options. Gaps are always silent fades.~~ Done (`src/dsp/beats.zig`, docs/tests/beats-quality): Preserve (transients or 1 Bar … 1/32), Transient Loop Mode (off / forward / back-and-forth) and Transient Envelope, crossfaded slice joins.
 - Unwarped clips with transpose still drop the pitch (706 such clips in Jorik's sets). In Live these repitch and change speed.
 - Warp marker editing in the UI (drag markers, add with double-click, quantise) comes next. The commands exist.

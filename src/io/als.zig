@@ -484,6 +484,11 @@ const ClipX = struct {
     pitched: bool = false,
     /// M4 stretch: Live `WarpMode` (0 beats … 6 complex pro), PitchCoarse (st), PitchFine (ct).
     warp_mode: i64 = 0,
+    /// Beats: TransientResolution (0 1 Bar … 5 1/32, 6 Transients), TransientLoopMode (0 off,
+    /// 1 forward, 2 back-and-forth), TransientEnvelope (0–100). Live's defaults.
+    transient_res: i64 = 6,
+    transient_loop: i64 = 2,
+    transient_env: f64 = 100,
     pitch_coarse: f64 = 0,
     pitch_fine: f64 = 0,
     fades: bool = false,
@@ -862,6 +867,12 @@ fn clipField(ar: std.mem.Allocator, c: *ClipX, s: []const []const u8, d: usize, 
         if (eqPath(s, d, &.{"PitchCoarse"})) c.pitch_coarse = fnum(val) else c.pitch_fine = fnum(val);
     } else if (eqPath(s, d, &.{"WarpMode"})) {
         c.warp_mode = inum(val);
+    } else if (eqPath(s, d, &.{"TransientResolution"})) {
+        c.transient_res = inum(val);
+    } else if (eqPath(s, d, &.{"TransientLoopMode"})) {
+        c.transient_loop = inum(val);
+    } else if (eqPath(s, d, &.{"TransientEnvelope"})) {
+        c.transient_env = fnum(val);
     } else if (eqPath(s, d, &.{ "Fades", "FadeInLength" }) or eqPath(s, d, &.{ "Fades", "FadeOutLength" })) {
         if (fnum(val) != 0) c.fades = true;
     } else if (eqPath(s, d, &.{ "WarpMarkers", "WarpMarker" })) {
@@ -1633,6 +1644,10 @@ const Builder = struct {
         const st: i8 = @intFromFloat(std.math.clamp(@round(c.pitch_coarse), -48, 48));
         const ct: f32 = @floatCast(std.math.clamp(c.pitch_fine, -50, 50));
         if (st != 0 or ct != 0) _ = try b.cmd(.{ .set_clip_pitch = .{ .clip = id, .transpose = st, .detune = ct } });
+        const pres: core.project.BeatsPreserve = if (c.transient_res >= 0 and c.transient_res <= 6) @enumFromInt(c.transient_res) else .transients;
+        const lp: core.project.TransientLoop = if (c.transient_loop >= 0 and c.transient_loop <= 2) @enumFromInt(c.transient_loop) else .back_forth;
+        const env: f32 = @floatCast(std.math.clamp(c.transient_env, 0, 100));
+        if (pres != .transients or lp != .back_forth or env != 100) _ = try b.cmd(.{ .set_clip_beats = .{ .clip = id, .preserve = pres, .loop = lp, .envelope = env } });
     }
 
     fn exists(b: *Builder, path: []const u8) bool {

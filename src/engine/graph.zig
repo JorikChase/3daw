@@ -705,6 +705,27 @@ pub const OnsetCache = struct {
 /// the engine starts); never saved.
 pub var hq_bands: u8 = 4;
 
+/// Beats: the pre-fix renderer (gaps when slowed down, hard cuts when sped up). Test-only A/B
+/// switch (`TDAW_BEATS_LEGACY=1`, read by the desktop app before the engine starts); never saved.
+pub var beats_legacy: bool = false;
+
+/// Beats slice starts for Preserve = a note value: source frames at content ticks k · `step`
+/// over the media (first = 0, strictly increasing, inside [0, frames)).
+fn beatGrid(a: std.mem.Allocator, mk: []const core.project.WarpMarker, step: core.Tick, frames: f64) ![]const f64 {
+    var out: std.ArrayList(f64) = .empty;
+    try out.append(a, 0);
+    const g: f64 = @floatFromInt(step);
+    const lo = core.project.warpTickAt(mk, 0);
+    const hi = core.project.warpTickAt(mk, frames);
+    var k = @floor(lo / g) + 1;
+    while (k * g < hi and out.items.len < 1 << 16) : (k += 1) {
+        const f = core.project.warpFrameAt(mk, k * g);
+        if (f <= out.items[out.items.len - 1] + 1 or f >= frames) continue;
+        try out.append(a, f);
+    }
+    return out.items;
+}
+
 /// dsp.stretch settings for each warp mode (R13 §4).
 pub fn warpAlgo(mode: core.project.WarpMode) struct { algo: dsp.stretch.Algo, pv: dsp.stretch.PvParams } {
     return switch (mode) {
@@ -756,8 +777,10 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
         }
         if (natural) return .{ .src = null, .key = 0 };
     }
-    var on: []const f64 = if (sel.algo == .beats or sel.algo == .hq or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
-    if (on.len > 0) { // clip view: the user's inserted / deleted transients (linked: shared)
+    // Beats with Preserve on a note value: slices on that grid of content ticks, not onsets
+    const grid: ?core.Tick = if (sel.algo == .beats) c.warp.preserve.ticks(p.beats_per_bar) else null;
+    var on: []const f64 = if (grid) |g| try beatGrid(a, mk, g, @floatFromInt(b.channels[0].len)) else if (sel.algo == .beats or sel.algo == .hq or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
+    if (on.len > 0 and grid == null) { // clip view: the user's inserted / deleted transients (linked: shared)
         const marks = try core.project.contentTransients(gpa, p, c);
         defer gpa.free(marks);
         if (marks.len > 0) {
@@ -782,6 +805,16 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
         .lo_onsets = lo_on,
         .hq = .{ .bands = hq_bands },
         .beat_fade = 0.004 * sr,
+        .beats = .{
+            .loop = @enumFromInt(@intFromEnum(c.warp.transient_loop)),
+            .envelope = c.warp.transient_env,
+            // inside the detector's 0.5 ms pre-roll; grid slices have none, so a longer fade
+            .fade_in = @as(f64, if (grid == null) 0.0004 else 0.002) * sr,
+            .fade_out = 0.004 * sr,
+            .loop_xfade = 0.010 * sr,
+            .min_env = 0.005 * sr,
+            .legacy = beats_legacy,
+        },
     };
     var h = std.hash.Wyhash.init(c.id);
     h.update(std.mem.sliceAsBytes(ts));
@@ -790,6 +823,8 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
     h.update(std.mem.asBytes(&src_.rate));
     h.update(std.mem.asBytes(&start));
     h.update(std.mem.asBytes(&c.warp.mode));
+    h.update(&.{ @intFromEnum(c.warp.preserve), @intFromEnum(c.warp.transient_loop), @intFromBool(beats_legacy) });
+    h.update(std.mem.asBytes(&c.warp.transient_env));
     h.update(std.mem.sliceAsBytes(on)); // edited transients re-slice
     h.update(std.mem.asBytes(&@intFromPtr(b.channels[0].ptr)));
     return .{ .src = src_, .key = h.final() | 1 };

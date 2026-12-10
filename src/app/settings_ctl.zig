@@ -74,6 +74,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: ?[]const u8) Settings {
     if (std.c.getenv("TDAW_HQ_BANDS")) |v| { // usertest A/B only: R26's two-band Complex Pro HQ
         engine.graph.hq_bands = std.fmt.parseInt(u8, std.mem.span(v), 10) catch 4;
     }
+    if (std.c.getenv("TDAW_BEATS_LEGACY")) |v| engine.graph.beats_legacy = v[0] == '1'; // usertest A/B only: the pre-fix Beats
     const d = dir orelse return s;
     s.path = std.fmt.allocPrint(gpa, "{s}/settings.zon", .{d}) catch return s;
     const src = std.Io.Dir.cwd().readFileAllocOptions(io, s.path.?, gpa, .limited(1 << 20), .of(u8), 0) catch return s;
@@ -88,6 +89,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: ?[]const u8) Settings {
     if (std.c.getenv("TDAW_HQ_BANDS")) |v| { // usertest A/B only: R26's two-band Complex Pro HQ
         engine.graph.hq_bands = std.fmt.parseInt(u8, std.mem.span(v), 10) catch 4;
     }
+    if (std.c.getenv("TDAW_BEATS_LEGACY")) |v| engine.graph.beats_legacy = v[0] == '1'; // usertest A/B only: the pre-fix Beats
     s.sample_rate = f.audio.sample_rate;
     for (f.midi_off) |n| addMidiOff(&s, n);
     s.update_auto = f.update_auto;
