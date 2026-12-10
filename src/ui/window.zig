@@ -347,6 +347,7 @@ const GpuWindow = struct {
         w.auxAfter();
         const t1 = gpu_mod.nowNs();
         w.gpu.writePlot(w.view.plot.slice());
+        w.gpu.setGlassScale(w.view.scale); // R22: the backdrop blur in this window's px per pt
         w.last = w.gpu.render(w.view.drawList(), w.clear);
         w.auxRender();
         w.last_cpu_ms = @as(f64, @floatFromInt(t1 - t0 + w.last.encode_ns + w.last.submit_ns + w.last.present_ns)) / 1e6;

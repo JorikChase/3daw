@@ -19,6 +19,7 @@ const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const shaper = @import("shaper_ui.zig");
 const wg = @import("layout/widgets.zig");
+const gsw = @import("glass_switch.zig");
 const panels = @import("layout/panels.zig");
 const fxui = @import("fx_ui.zig");
 const skin = @import("skin.zig");
@@ -772,7 +773,7 @@ fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Devic
         }
         if (v.panels.get(pl.uid.slice()) == null and v.plugin_params != null)
             wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.save_panel", .{did}), .tag = .{ .save_panel = dev.id }, .role = "button", .name = "Save as panel", .actions = "[\"click\"]", .w = .fixed, .wv = 92, .h = .fixed, .hv = 18 }, "Save as panel", false, t.accent);
-        wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.sandbox", .{did}), .tag = .{ .plugin_sandbox = dev.id }, .role = "toggle", .name = "Sandbox", .states = k.fmt(",\"checked\":{}", .{pl.sandbox}), .actions = "[\"click\"]", .w = .fixed, .wv = 70, .h = .fixed, .hv = 18 }, "Sandbox", pl.sandbox, t.state_warn);
+        gsw.button(v, k, t, LK.Opts{ .id = k.fmt("{s}.sandbox", .{did}), .tag = .{ .plugin_sandbox = dev.id }, .role = "toggle", .name = "Sandbox", .states = k.fmt(",\"checked\":{}", .{pl.sandbox}), .actions = "[\"click\"]", .w = .fixed, .wv = 70, .h = .fixed, .hv = 18 }, "Sandbox", pl.sandbox, t.state_warn);
         wg.button(k, t, LK.Opts{ .id = k.fmt("{s}.open_editor", .{did}), .tag = .{ .plugin_editor = dev.id }, .role = "button", .name = "Open editor", .value = k.fmt("{{\"format\":\"{s}\",\"uid\":\"{s}\"}}", .{ @tagName(pl.format), pl.uid.slice() }), .actions = "[\"click\"]", .w = .fixed, .wv = 130, .h = .fixed, .hv = 18 }, "Open editor", false, t.accent);
     }
     const grid_h = @max(0, L.panel.h - Layout.panel_title_h - 44);
@@ -888,7 +889,7 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
     wg.button(k, t, LK.Opts{ .id = "clip_bar.open", .tag = .{ .cv = .{ .part = .open, .id = cid } }, .role = "button", .name = "Show in the Clip View", .actions = "[\"click\"]", .w = .fixed, .wv = 34, .h = .fixed, .hv = 16 }, "Clip", false, t.accent);
     k.text(c.name.slice(), .{ .face = .xs_medium, .color = t.text_secondary });
     const clip_v = k.fmt("{{\"clip\":\"arrangement.clip.{d}\"}}", .{cid});
-    wg.button(k, t, LK.Opts{ .id = "clip_bar.warp", .tag = .{ .clip_warp = cid }, .role = "toggle", .name = "Warp", .value = clip_v, .states = k.fmt(",\"checked\":{}", .{w.on}), .actions = "[\"click\"]", .w = .fixed, .wv = 40, .h = .fixed, .hv = 16 }, "WARP", w.on, t.accent);
+    gsw.button(v, k, t, LK.Opts{ .id = "clip_bar.warp", .tag = .{ .clip_warp = cid }, .role = "toggle", .name = "Warp", .value = clip_v, .states = k.fmt(",\"checked\":{}", .{w.on}), .actions = "[\"click\"]", .w = .fixed, .wv = 40, .h = .fixed, .hv = 16 }, "WARP", w.on, t.accent);
     wg.button(k, t, LK.Opts{ .id = "clip_bar.mode", .tag = .{ .clip_warp_mode = cid }, .role = "button", .name = "Warp mode", .value = k.fmt("\"{s}\"", .{@tagName(w.mode)}), .actions = "[\"click\"]", .w = .fixed, .wv = 72, .h = .fixed, .hv = 16 }, mode_labels[@intFromEnum(w.mode)], false, t.accent);
     k.leaf(.{ .w = .fixed, .wv = 6 });
     k.text("Transpose", .{ .face = .micro, .color = t.text_dim });
@@ -957,7 +958,7 @@ pub fn loopControls(v: *View, p: *const core.Project, cid: core.Id) void {
     const lv = loopView(p, cid) orelse return;
     const beat = beatUnits(p, cid);
     k.leaf(.{ .w = .fixed, .wv = 6 });
-    wg.button(k, t, LK.Opts{ .id = "clip_bar.loop", .tag = .{ .clip_loop = cid }, .role = "toggle", .name = "Loop", .states = k.fmt(",\"checked\":{}", .{lv.lp.on}), .value = k.fmt("{{\"on\":{},\"start\":{d},\"end\":{d},\"position\":{d}}}", .{ lv.lp.on, lv.lp.start, lv.lp.end, lv.offset }), .actions = "[\"click\"]", .w = .fixed, .wv = 40, .h = .fixed, .hv = 16 }, "LOOP", lv.lp.on, t.accent);
+    gsw.button(v, k, t, LK.Opts{ .id = "clip_bar.loop", .tag = .{ .clip_loop = cid }, .role = "toggle", .name = "Loop", .states = k.fmt(",\"checked\":{}", .{lv.lp.on}), .value = k.fmt("{{\"on\":{},\"start\":{d},\"end\":{d},\"position\":{d}}}", .{ lv.lp.on, lv.lp.start, lv.lp.end, lv.offset }), .actions = "[\"click\"]", .w = .fixed, .wv = 40, .h = .fixed, .hv = 16 }, "LOOP", lv.lp.on, t.accent);
     const names = [_][]const u8{ "Start", "Loop", "End" };
     const vals = [_]i64{ lv.offset, lv.lp.start, lv.lp.end };
     const ids = [_][2][]const u8{ .{ "clip_bar.position_down", "clip_bar.position_up" }, .{ "clip_bar.loop_start_down", "clip_bar.loop_start_up" }, .{ "clip_bar.loop_end_down", "clip_bar.loop_end_up" } };

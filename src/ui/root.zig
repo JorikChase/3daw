@@ -15,6 +15,10 @@ pub const view = @import("view.zig");
 pub const render = @import("render_ui.zig");
 /// R14 §6 renderer primitives (shapes, plots, arcs, 7-segment, LED bars).
 pub const prim = @import("prim.zig");
+/// R22 Liquid Glass: glass shapes, toggle, slider bubble (Kind.glass; docs/research/R22-liquid-glass.md).
+pub const glass = @import("glass.zig");
+/// D109: the glass switch in the Aero and 3die looks.
+pub const glass_switch = @import("glass_switch.zig");
 /// D59 / R14 §5 theme files (look + loader, hot reload, guard rails).
 pub const look = @import("look.zig");
 pub const theme = @import("theme.zig");

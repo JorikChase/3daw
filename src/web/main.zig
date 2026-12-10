@@ -303,7 +303,44 @@ export fn web_key_names_len() usize {
 export fn web_frame() u32 {
     if (!ready) return 0;
     frame() catch |e| std.log.err("frame: {t}", .{e});
+    if (glass_demo) return @intCast(glassDemo() catch app.view.drawList().len);
     return @intCast(app.view.drawList().len);
+}
+
+// ---- R22 Liquid Glass demo (tdaw.glassDemo(true) in the console): a glass panel, a toggle that
+// clicks itself every 1.5 s and a held slider bubble on top of the UI, to see the web path.
+var glass_demo = false;
+var demo_list: std.ArrayList(ui.draw.Instance) = .empty;
+var demo_toggle: ui.glass.Toggle = .{};
+var demo_slider: ui.glass.Slider = .{ .value = 0.35, .pressed = true };
+var demo_t: f64 = 0;
+var demo_last_ms: f64 = 0;
+
+export fn web_glass_demo(on: u32) void {
+    glass_demo = on != 0;
+}
+
+fn glassDemo() !usize {
+    const now = web_now_ms();
+    const dt: f32 = if (demo_last_ms == 0) 1.0 / 60.0 else @floatCast(@min(0.1, (now - demo_last_ms) / 1000));
+    demo_last_ms = now;
+    demo_t += dt;
+    // a click every 1.5 s: press, release 100 ms later
+    const phase = @mod(demo_t, 1.5);
+    if (phase < 0.1 and !demo_toggle.pressed and phase > 0.0) demo_toggle.press();
+    if (phase >= 0.1 and demo_toggle.pressed) demo_toggle.release();
+    demo_toggle.update(dt);
+    demo_slider.value = 0.35 + 0.25 * @as(f32, @floatCast(@sin(demo_t * 0.8)));
+    demo_slider.update(dt);
+    const s = app.view.scale;
+    const vw = app.view.w;
+    const vh = app.view.h;
+    demo_list.clearRetainingCapacity();
+    try demo_list.appendSlice(gpa, app.view.drawList());
+    try ui.glass.shape(&demo_list, gpa, .{ .x = vw / 2 - 160, .y = vh / 2 - 70, .w = 320, .h = 140, .radius = 70 }, s);
+    try demo_toggle.emit(&demo_list, gpa, vw / 2 - 32, vh / 2 + 110, .{ .accent = ui.tokens.rgba(0, 122, 255, 255) }, s);
+    try demo_slider.emit(&demo_list, gpa, vw / 2 - 150, vh / 2 + 170, 300, ui.tokens.rgba(0, 122, 255, 255), s);
+    return demo_list.items.len;
 }
 
 fn frame() !void {
@@ -843,6 +880,7 @@ export fn web_say(sev: u32, ptr: [*]const u8, len: usize) void {
 // ------------------------------------------------------------------ draw list getters
 
 export fn web_instances() [*]const u8 {
+    if (glass_demo and demo_list.items.len > 0) return @ptrCast(demo_list.items.ptr);
     return @ptrCast(app.view.drawList().ptr);
 }
 export fn web_instance_size() u32 {
@@ -897,6 +935,22 @@ export fn web_wgsl_ptr() [*]const u8 {
 }
 export fn web_wgsl_len() usize {
     return ui.wgsl.len;
+}
+// R22 Liquid Glass (Kind.glass): the page builds the same backdrop passes as src/ui/gpu.zig.
+export fn web_glass_wgsl_ptr() [*]const u8 {
+    return ui.glass_wgsl.ptr;
+}
+export fn web_glass_wgsl_len() usize {
+    return ui.glass_wgsl.len;
+}
+export fn web_glass_lut_ptr() [*]const f32 {
+    return @ptrCast(&ui.glass_lut.data);
+}
+export fn web_glass_lut_len() usize {
+    return ui.glass_lut.data.len; // vec4f entries
+}
+export fn web_glass_sigma_pt() f32 {
+    return ui.glass_lut.backdrop_sigma_pt;
 }
 export fn web_max_instances() u32 {
     return ui.View.max_instances;
@@ -1219,7 +1273,6 @@ export fn web_folder_len() usize {
 export fn web_revision() u64 {
     return if (ready) app.project.revision else 0;
 }
-
 
 // ------------------------------------------------------------------ rendering workflows (docs/export.md)
 // The same engine renders as the desktop (engine/export.zig), single-threaded here: a few blocks

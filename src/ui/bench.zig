@@ -30,6 +30,10 @@ const Opts = struct {
     gpu_bench: u32 = 500,
     /// D59 theme id (design/themes); classic is the default look (D77).
     theme: []const u8 = "classic",
+    /// D109 screenshots: select the first clip with warp on/off (the clip bar's glass switches
+    /// in the Aero and 3die looks), no auto-scroll; `--hold-warp` keeps its switch pressed.
+    clip_bar: ?bool = null,
+    hold_warp: bool = false,
 };
 
 fn now() u64 {
@@ -117,6 +121,9 @@ fn parseArgs(gpa: std.mem.Allocator) !Opts {
         } else if (std.mem.eql(u8, a, "--out")) {
             o.out = try gpa.dupe(u8, nxt);
             i += 1;
+        } else if (std.mem.eql(u8, a, "--clip-bar")) {
+            o.clip_bar = std.mem.eql(u8, nxt, "on");
+            i += 1;
         } else if (std.mem.eql(u8, a, "--screenshot")) {
             o.screenshot = try gpa.dupe(u8, nxt);
             i += 1;
@@ -126,7 +133,7 @@ fn parseArgs(gpa: std.mem.Allocator) !Opts {
         } else if (std.mem.eql(u8, a, "--gpu-bench")) {
             o.gpu_bench = try std.fmt.parseInt(u32, nxt, 10);
             i += 1;
-        } else if (std.mem.eql(u8, a, "--selftest")) o.selftest = true else if (std.mem.eql(u8, a, "--palette")) o.palette = true else if (std.mem.eql(u8, a, "--check-layout")) o.check_layout = true;
+        } else if (std.mem.eql(u8, a, "--hold-warp")) o.hold_warp = true else if (std.mem.eql(u8, a, "--selftest")) o.selftest = true else if (std.mem.eql(u8, a, "--palette")) o.palette = true else if (std.mem.eql(u8, a, "--check-layout")) o.check_layout = true;
     }
     return o;
 }
@@ -249,6 +256,13 @@ pub fn main() !void {
     defer win.deinit();
     win.view.sel_track = p.tracks.items[0].id;
     if (o.check_layout) return checkLayout(gpa, win, &p);
+    var held: ?core.Id = null;
+    if (o.clip_bar) |on| {
+        const c = &p.tracks.items[0].clips.items[0];
+        c.warp.on = on;
+        win.view.sel_clip = c.id;
+        held = c.id;
+    }
 
     // --- run
     const max_samples = 100_000;
@@ -274,11 +288,14 @@ pub fn main() !void {
         if (el > o.seconds + 1) break;
         // auto-scroll: whole track list top→bottom→top every 6 s, 600 pt/s horizontally
         const L = win.view.layout();
+        if (held) |cid| {
+            if (o.hold_warp) win.view.pressed = .{ .clip_warp = cid };
+        }
         const content_h = @as(f32, @floatFromInt(p.tracks.items.len)) * L.track_h;
         const ph = @mod(el, 6.0) / 6.0;
         const tri: f32 = @floatCast(if (ph < 0.5) ph * 2 else 2 - ph * 2);
-        win.view.scroll_y = tri * @max(0, content_h - L.arr.h);
-        win.view.scroll_x = @floatCast(@mod(el * 600, 256 * 4 * 20 - @as(f64, L.lanes.w)));
+        if (held == null) win.view.scroll_y = tri * @max(0, content_h - L.arr.h);
+        if (held == null) win.view.scroll_x = @floatCast(@mod(el * 600, 256 * 4 * 20 - @as(f64, L.lanes.w)));
         for (meters, 0..) |*m, i| {
             const v: f32 = @floatCast(0.5 + 0.45 * @sin(el * 3 + @as(f64, @floatFromInt(i))));
             m.* = .{ .peak = .{ v, v * 0.9 } };

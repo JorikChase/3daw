@@ -207,7 +207,8 @@ class Gpu {
     this.device.addEventListener('uncapturederror', (e) => console.error('WebGPU:', e.error.message));
     this.ctx = canvas.getContext('webgpu');
     this.format = navigator.gpu.getPreferredCanvasFormat();
-    this.ctx.configure({ device: this.device, format: this.format, alphaMode: 'opaque' });
+    // COPY_SRC: Liquid Glass (R22) copies the pixels behind it into its backdrop
+    this.ctx.configure({ device: this.device, format: this.format, alphaMode: 'opaque', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     const d = this.device;
     this.isize = ex.web_instance_size();
     this.ibufCap = 1 << 16;
@@ -226,7 +227,12 @@ class Gpu {
       st(3), st(4),
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
       st(6),
+      // R22 Liquid Glass: 7 backdrop, 8 backdrop blurred (half res), 9 glass LUT
+      { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      st(9),
     ] });
+    this.initGlass();
     const code = str(ex.web_wgsl_ptr(), ex.web_wgsl_len());
     const module = d.createShaderModule({ code, label: 'ui.wgsl' });
     const info = await module.getCompilationInfo();
@@ -242,6 +248,56 @@ class Gpu {
     });
     this.summCap = 0; this.specCap = 0; this.plotCap = 0;
     this.ensure(1 << 16, 1 << 19, 1 << 16);
+  }
+  /** R22 Liquid Glass: LUT, stand-in textures, the blur / blit pipelines (src/ui/glass.wgsl). */
+  initGlass() {
+    const d = this.device;
+    const n = ex.web_glass_lut_len();
+    this.glassLut = d.createBuffer({ size: n * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    gpuWrite(d.queue, this.glassLut, 0, ex.web_glass_lut_ptr(), n * 16);
+    this.glassDummy = d.createTexture({ size: [1, 1], format: this.format, usage: GPUTextureUsage.TEXTURE_BINDING });
+    this.passBgl = d.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 32 } },
+    ] });
+    const module = d.createShaderModule({ code: str(ex.web_glass_wgsl_ptr(), ex.web_glass_wgsl_len()), label: 'glass.wgsl' });
+    const layout = d.createPipelineLayout({ bindGroupLayouts: [this.passBgl] });
+    const pipe = (entry) => d.createRenderPipeline({ label: entry, layout, vertex: { module, entryPoint: 'tri' },
+      fragment: { module, entryPoint: entry, targets: [{ format: this.format }] }, primitive: { topology: 'triangle-list' } });
+    this.blitPipe = pipe('blit');
+    this.blurPipe = pipe('blur');
+    this.blurUbo = [0, 1].map(() => d.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
+    this.glassW = 0; this.glassH = 0;
+  }
+  /** Scene + half-res blur targets for a w×h frame (and the bind groups that use them). */
+  glassTargets(w, h) {
+    if (this.glassW === w && this.glassH === h && this.scene) return;
+    const d = this.device;
+    for (const t of [this.scene, this.halfA, this.halfB]) if (t) t.destroy();
+    const tex = (tw, th) => d.createTexture({ size: [Math.max(1, tw), Math.max(1, th)], format: this.format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    this.scene = d.createTexture({ size: [Math.max(1, w), Math.max(1, h)], format: this.format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }); this.halfA = tex((w + 1) >> 1, (h + 1) >> 1); this.halfB = tex((w + 1) >> 1, (h + 1) >> 1);
+    const pg = (src, ubo) => d.createBindGroup({ layout: this.passBgl, entries: [
+      { binding: 0, resource: src.createView() }, { binding: 1, resource: this.sampler }, { binding: 2, resource: { buffer: ubo } }] });
+    this.blurGroups = [pg(this.scene, this.blurUbo[0]), pg(this.halfA, this.blurUbo[1])];
+    this.glassW = w; this.glassH = h;
+    this.glassBind = null; // rebuilt with the new views
+  }
+  uiGroup(backdrop, blurred) {
+    return this.device.createBindGroup({ layout: this.bgl, entries: [
+      { binding: 0, resource: { buffer: this.ubo } },
+      { binding: 1, resource: this.atlas.createView() },
+      { binding: 2, resource: this.sampler },
+      { binding: 3, resource: { buffer: this.summ } },
+      { binding: 4, resource: { buffer: this.spec } },
+      { binding: 5, resource: this.ramp.createView() },
+      { binding: 6, resource: { buffer: this.plot } },
+      { binding: 7, resource: backdrop.createView() },
+      { binding: 8, resource: blurred.createView() },
+      { binding: 9, resource: { buffer: this.glassLut } },
+    ] });
   }
   uploadRamps() {
     const rows = ex.web_ramp_count();
@@ -274,15 +330,8 @@ class Gpu {
     }
     d.queue.submit([enc.finish()]);
     if (changed) {
-      this.bind = d.createBindGroup({ layout: this.bgl, entries: [
-        { binding: 0, resource: { buffer: this.ubo } },
-        { binding: 1, resource: this.atlas.createView() },
-        { binding: 2, resource: this.sampler },
-        { binding: 3, resource: { buffer: this.summ } },
-        { binding: 4, resource: { buffer: this.spec } },
-        { binding: 5, resource: this.ramp.createView() },
-        { binding: 6, resource: { buffer: this.plot } },
-      ] });
+      this.bind = this.uiGroup(this.glassDummy, this.glassDummy);
+      this.glassBind = null;
     }
   }
   /** Summary slices queued by the wasm side this frame (src/web/main.zig syncSummaries). */
@@ -312,16 +361,86 @@ class Gpu {
     if (plotLen > this.plotCap) this.ensure(0, 0, plotLen);
     if (plotLen) gpuWrite(q, this.plot, 0, ex.web_plot_ptr(), plotLen * 4);
     const rr = new Float32Array(memory.buffer, ex.web_ramp_rows_ptr(), 2);
-    q.writeBuffer(this.ubo, 0, new Float32Array([w, h, rr[0], rr[1], 0, 0, 1, 0]));
+    // [7]: R22 backdrop blur σ in px (the frostiest glass profile at this pixel ratio)
+    const spread = ex.web_glass_sigma_pt() * (window.devicePixelRatio || 1) / 2.83;
+    q.writeBuffer(this.ubo, 0, new Float32Array([w, h, rr[0], rr[1], 0, 0, 1, 2.83 * spread]));
     if (n) gpuWrite(q, this.ibuf, 0, ex.web_instances(), n * this.isize);
     const c = new Float32Array(memory.buffer, ex.web_clear_ptr(), 4);
     const enc = d.createCommandEncoder();
-    const view = target || this.ctx.getCurrentTexture().createView();
-    const pass = enc.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store', clearValue: { r: c[0], g: c[1], b: c[2], a: 1 } }] });
-    pass.setPipeline(this.pipeline);
-    pass.setBindGroup(0, this.bind);
-    if (n) { pass.setVertexBuffer(0, this.ibuf, 0, n * this.isize); pass.draw(4, n); }
-    pass.end();
+    const frameTex = target ? null : this.ctx.getCurrentTexture();
+    const view = target || frameTex.createView();
+    const clear = { r: c[0], g: c[1], b: c[2], a: 1 };
+    const uiPass = (tv, load, group, first, count, sc) => {
+      const pass = enc.beginRenderPass({ colorAttachments: [{ view: tv, loadOp: load ? 'load' : 'clear', storeOp: 'store', clearValue: clear }] });
+      pass.setPipeline(this.pipeline);
+      pass.setBindGroup(0, group);
+      if (sc) pass.setScissorRect(sc[0], sc[1], sc[2] - sc[0], sc[3] - sc[1]);
+      if (count) { pass.setVertexBuffer(0, this.ibuf, 0, (first + count) * this.isize); pass.draw(4, count, 0, first); }
+      pass.end();
+    };
+    // R22: the first glass instance splits the frame (same passes as src/ui/gpu.zig encodeGlass)
+    const kinds = n ? new Uint32Array(memory.buffer, ex.web_instances(), n * (this.isize / 4)) : null;
+    let gi = -1;
+    for (let i = 0; i < n; i++) if ((kinds[i * 16 + 13] & 255) === 14) { gi = i; break; }
+    if (gi < 0) {
+      uiPass(view, false, this.bind, 0, n, null);
+    } else {
+      this.glassTargets(w, h);
+      if (!this.glassBind) this.glassBind = this.uiGroup(this.scene, this.halfB);
+      const inst = new Float32Array(memory.buffer, ex.web_instances(), n * (this.isize / 4));
+      // one reach rect per glass instance (≤ 16, else their union), as src/ui/gpu.zig glassRegions
+      const reachOf = (i0, i1, extra) => {
+        let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+        for (let i = i0; i < i1; i++) {
+          if ((kinds[i * 16 + 13] & 255) !== 14) continue;
+          const o = i * 16, ppt = Math.max(inst[o + 6], 0.25), m = (56 + 3 * ex.web_glass_sigma_pt()) * ppt + extra;
+          x0 = Math.min(x0, inst[o] - m); y0 = Math.min(y0, inst[o + 1] - m);
+          x1 = Math.max(x1, inst[o] + inst[o + 2] + m); y1 = Math.max(y1, inst[o + 1] + inst[o + 3] + m);
+        }
+        const r = [Math.max(0, Math.floor(x0)), Math.max(0, Math.floor(y0)), Math.min(w, Math.ceil(x1)), Math.min(h, Math.ceil(y1))];
+        return (r[2] > r[0] && r[3] > r[1]) ? r : null;
+      };
+      const isGlass = (i) => (kinds[i * 16 + 13] & 255) === 14;
+      // the reach of the glass in [g0, g1): one rect per instance (≤ 16, else their union)
+      const regions = (g0, g1, extra) => {
+        const glassIdx = [];
+        for (let i = g0; i < g1; i++) if (isGlass(i)) glassIdx.push(i);
+        if (glassIdx.length > 16) { const u = reachOf(g0, g1, extra); return u ? [u] : []; }
+        return glassIdx.map((i) => reachOf(i, i + 1, extra)).filter((r) => r);
+      };
+      const hw = (w + 1) >> 1, hh = (h + 1) >> 1;
+      const half = (r) => [r[0] >> 1, r[1] >> 1, Math.min((r[2] + 1) >> 1, hw), Math.min((r[3] + 1) >> 1, hh)];
+      q.writeBuffer(this.blurUbo[0], 0, new Float32Array([1, 0, hw, hh, spread, 0, 0, 0]));
+      q.writeBuffer(this.blurUbo[1], 0, new Float32Array([0, 1, hw, hh, spread, 0, 0, 0]));
+      const blur = (tex, group, rs) => {
+        const p = enc.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', storeOp: 'store' }] });
+        p.setPipeline(this.blurPipe); p.setBindGroup(0, group);
+        for (const r0 of rs) { const r = half(r0); if (r[2] > r[0] && r[3] > r[1]) { p.setScissorRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); p.draw(3); } }
+        p.end();
+      };
+      // D109: glass in runs (as src/ui/gpu.zig encodeGlass): each run of consecutive glass
+      // instances refracts everything drawn before it, earlier glass included
+      let start = 0, run = gi, first = true;
+      while (run < n) {
+        let re = run;
+        while (re < n && isGlass(re)) re++;
+        const sc = regions(run, re, 0), scs = regions(run, re, 2 * 3.3 * spread * 2);
+        uiPass(view, !first, this.bind, start, run - start, null);
+        if (frameTex) {
+          for (const r of scs) enc.copyTextureToTexture({ texture: frameTex, origin: [r[0], r[1]] }, { texture: this.scene, origin: [r[0], r[1]] }, [r[2] - r[0], r[3] - r[1]]);
+        } else {
+          // an offscreen target (snapshot): draw the scene once more inside the run's reach
+          const u = reachOf(run, re, 2 * 3.3 * spread * 2) || [0, 0, w, h];
+          uiPass(this.scene.createView(), false, this.bind, 0, run, u);
+        }
+        blur(this.halfA, this.blurGroups[0], scs);
+        blur(this.halfB, this.blurGroups[1], sc);
+        uiPass(view, true, this.glassBind, run, re - run, null);
+        first = false; start = re; run = re;
+        while (run < n && !isGlass(run)) run++;
+      }
+      if (start < n) uiPass(view, true, this.bind, start, n - start, null);
+    }
     q.submit([enc.finish()]);
   }
 }
@@ -371,6 +490,8 @@ async function boot() {
   ex = inst.exports;
   // test / debugging hooks (the MCP tree, file ingest without a picker, save/export)
   window.tdaw = {
+    /** R22: show the Liquid Glass demo (a panel, a toggle, a slider bubble) over the UI. */
+    glassDemo(on = true) { ex.web_glass_demo(on ? 1 : 0); },
     ex, memory, vfs,
     tree: () => JSON.parse(str(ex.web_tree(), ex.web_tree_len())),
     ingest: (files, at) => ingest(files.map((f) => ({ file: f, rel: f.webkitRelativePath || f.name })), at),

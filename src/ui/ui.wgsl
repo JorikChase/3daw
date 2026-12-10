@@ -1,7 +1,7 @@
 // 3DAW UI shader (R4, D49). One pipeline, one instanced draw for the whole UI: rounded rects (SDF), glyphs from an R8 atlas,
 // and audio clip bodies (D49 view modes) drawn per pixel from precomputed per-slice analysis.
 // Every instance carries its own clip rect, so nested scroll regions need no scissor batching.
-struct Uniforms { viewport: vec2f, ramp_rows: vec2f, plot_xf: vec4f }; // plot_xf: surface px → main px (x, y offset, 1/scale) // ramp_rows: LUT row for rainbow, spectrogram
+struct Uniforms { viewport: vec2f, ramp_rows: vec2f, plot_xf: vec4f }; // plot_xf.w: R22 backdrop blur σ (px) // plot_xf: surface px → main px (x, y offset, 1/scale) // ramp_rows: LUT row for rainbow, spectrogram
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -13,6 +13,11 @@ struct Uniforms { viewport: vec2f, ramp_rows: vec2f, plot_xf: vec4f }; // plot_x
 @group(0) @binding(5) var ramp: texture_2d<f32>;
 // R14 §6: per-frame plot samples (Kind.plot), y normalised 0 = top … 1 = bottom of the plot rect
 @group(0) @binding(6) var<storage, read> plotd: array<f32>;
+// R22 Liquid Glass (kind 14, docs/research/R22-liquid-glass.md): the scene behind the first glass
+// instance (7), the same blurred at half resolution (8), and the measured profiles (9, glass_lut.zig)
+@group(0) @binding(7) var bdrop: texture_2d<f32>;
+@group(0) @binding(8) var bdropBlur: texture_2d<f32>;
+@group(0) @binding(9) var<storage, read> glut: array<vec4f>;
 
 struct VIn {
   @builtin(vertex_index) vi: u32,
@@ -640,6 +645,142 @@ fn arcFrag(in: VOut) -> vec4f {
   return vec4f(in.color.rgb * a, a) + glowAdd(in.color.rgb, d, glow, 0.6 * in.color.a * (1.0 - a));
 }
 
+// ---- R22 Liquid Glass
+
+const GLUT_N: u32 = 128u;   // entries per row (glass_lut.zig `n`)
+const GLUT_STEP: f32 = 0.25; // points per entry
+const GLUT_ROWS: u32 = 3u;
+
+fn glutAt(prof: u32, row: u32, depth: f32) -> vec4f {
+  let x = clamp(depth / GLUT_STEP - 0.5, 0.0, f32(GLUT_N - 1u));
+  let i = u32(floor(x));
+  let base = (prof * GLUT_ROWS + row) * GLUT_N;
+  return mix(glut[base + i], glut[base + min(i + 1u, GLUT_N - 1u)], x - f32(i));
+}
+fn glutHdr(prof: u32, k: u32) -> vec4f { return glut[(prof * GLUT_ROWS + 2u) * GLUT_N + k]; }
+
+// The half-resolution backdrop blur, in points (glass_lut.zig backdrop_sigma_pt).
+const GLASS_SIGMA_LARGE_PT: f32 = 4.8;
+
+// Full-resolution Gaussian of the sharp backdrop: 3×3 taps with [1 2 1]/4 weights at spacing
+// σ·√2 (that kernel's variance is σ²), each tap bilinear. Exact for the clear glass's small frost.
+fn sharpGauss(p: vec2f, sigma: f32, sz: vec2f) -> vec3f {
+  let h = sigma * 1.41421356;
+  var acc = vec3f(0.0);
+  for (var j = -1; j <= 1; j++) {
+    for (var i = -1; i <= 1; i++) {
+      let w = select(0.5, 0.25, i != 0) * select(0.5, 0.25, j != 0);
+      let q = clamp(p + vec2f(f32(i), f32(j)) * h, vec2f(0.5), sz - vec2f(0.5)) / sz;
+      acc += textureSampleLevel(bdrop, samp, q, 0.0).rgb * w;
+    }
+  }
+  return acc;
+}
+
+// The backdrop at frame px `p`, blurred by about σ px: an in-shader Gaussian of the sharp scene up
+// to half the large level, then blended (σ² interpolation) into the half-resolution large blur.
+// `tail`: share of the wide (large-σ) blur mixed into a narrow core — the measured clear frost is a
+// narrow Gaussian with a wide skirt, not one Gaussian (R22 §Frost).
+fn backdropAt(p: vec2f, sigma: f32, ppt: f32, tail: f32) -> vec3f {
+  let sz = vec2f(textureDimensions(bdrop));
+  let uv = clamp(p, vec2f(0.5), sz - vec2f(0.5)) / sz;
+  let sl = GLASS_SIGMA_LARGE_PT * ppt;
+  let sm = 0.5 * sl;
+  if (tail > 0.0) {
+    let core = select(sharpGauss(p, sigma, sz), textureSampleLevel(bdrop, samp, uv, 0.0).rgb, sigma < 0.3);
+    return mix(core, textureSampleLevel(bdropBlur, samp, uv, 0.0).rgb, tail);
+  }
+  if (sigma < 0.3) { return textureSampleLevel(bdrop, samp, uv, 0.0).rgb; }
+  if (sigma <= sm) { return sharpGauss(p, sigma, sz); }
+  let large = textureSampleLevel(bdropBlur, samp, uv, 0.0).rgb;
+  return mix(sharpGauss(p, sm, sz), large, clamp((sigma * sigma - sm * sm) / max(sl * sl - sm * sm, 1e-3), 0.0, 1.0));
+}
+
+// The glass's measured colour response: a 5×5×5 cube (sRGB-encoded in → out), trilinear.
+fn glassCube(prof: u32, c: vec3f) -> vec3f {
+  let x = clamp(c, vec3f(0.0), vec3f(1.0)) * 4.0;
+  let i = min(vec3u(floor(x)), vec3u(3u));
+  let f = x - vec3f(i);
+  let base = (prof * GLUT_ROWS + 2u) * GLUT_N + 3u;
+  var acc = vec3f(0.0);
+  for (var k = 0u; k < 8u; k++) {
+    let o = vec3u(k & 1u, (k >> 1u) & 1u, (k >> 2u) & 1u);
+    let w = select(1.0 - f.x, f.x, o.x == 1u) * select(1.0 - f.y, f.y, o.y == 1u) * select(1.0 - f.z, f.z, o.z == 1u);
+    let j = i + o;
+    acc += glut[base + j.x * 25u + j.y * 5u + j.z].rgb * w;
+  }
+  return acc;
+}
+
+fn u_blur_px() -> f32 { return u.plot_xf.w; }
+
+fn roundBoxD(p: vec2f, hs: vec2f, r: f32) -> f32 {
+  let q = abs(p) - hs + vec2f(r);
+  return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// Glass slab: where each pixel samples the backdrop comes from the measured profile (depth inside
+// the edge → displacement along the outward normal, per colour channel), plus frost, the glass's
+// colour response, the lit rim, a tint, the white-knob morph and a soft shadow outside.
+fn glassFrag(in: VOut) -> vec4f {
+  let hs = in.prm.xy;
+  let ppt = max(in.prm.z, 0.25);
+  let morph = clamp(in.prm.w, 0.0, 1.0);
+  let prof = u32(in.extra) & 15u;
+  let shadow_on = (u32(in.extra) >> 4u) & 1u;
+  let p = in.local;
+  let r = min(in.radius, min(hs.x, hs.y));
+  let q = abs(p) - hs + vec2f(r);
+  let qo = max(q, vec2f(0.0));
+  let outside = length(qo);
+  let d = outside + min(max(q.x, q.y), 0.0) - r;
+  var nrm = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), q.x > q.y);
+  if (outside > 0.0) { nrm = qo / outside; }
+  nrm *= vec2f(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
+  let hdr = glutHdr(prof, 0u);
+  // profiles measured on large shapes are in absolute points (ref 0); small-control profiles scale
+  var k = 1.0;
+  if (hdr.x > 0.0) { k = clamp(min(hs.x, hs.y) / ppt / hdr.x, 0.2, 4.0); }
+  let cov = clamp(0.5 - d, 0.0, 1.0);
+  var shade = vec4f(0.0);
+  if (shadow_on == 1u && hdr.y > 0.0) {
+    let ds = roundBoxD(p - vec2f(0.0, hdr.w * ppt), hs, r);
+    let a = hdr.y * exp(-max(ds, 0.0) / max(hdr.z * ppt, 1.0)) * (1.0 - cov);
+    shade = vec4f(0.0, 0.0, 0.0, a);
+  }
+  if (cov <= 0.0) { return shade; }
+  let depth = max(-d, 0.0) / ppt / k;
+  let r0 = glutAt(prof, 0u, depth);
+  let r1 = glutAt(prof, 1u, depth);
+  let blur_px = glutHdr(prof, 1u).x * ppt;
+  let fp = in.pos.xy;
+  let s = ppt * k;
+  let sig = r0.w * ppt;
+  let tail = glutHdr(prof, 1u).y;
+  var col: vec3f;
+  if (r0.x == r0.y && r0.y == r0.z) {
+    col = backdropAt(fp + nrm * r0.y * s, sig, ppt, tail); // no dispersion: one lookup
+  } else {
+    col = vec3f(backdropAt(fp + nrm * r0.x * s, sig, ppt, tail).r,
+                backdropAt(fp + nrm * r0.y * s, sig, ppt, tail).g,
+                backdropAt(fp + nrm * r0.z * s, sig, ppt, tail).b);
+  }
+  _ = blur_px;
+  col = glassCube(prof, col);
+  col = mix(col, r1.xyz, r1.w);
+  col = mix(col, in.color.rgb, in.color.a);
+  // the knob it morphs from: white, letting bits 8-15 /255 of the backdrop through (the
+  // dark-appearance "off" knob is ~87 % white), leaning to the tint by bits 16-23 /255
+  let kbits = u32(in.extra);
+  var knob = vec3f(1.0);
+  let kseen = f32((kbits >> 8u) & 255u) / 255.0;
+  if (kseen > 0.0 && morph < 1.0) { knob = mix(knob, backdropAt(fp, 0.0, ppt, 0.0), kseen); }
+  knob = mix(knob, in.color.rgb, f32((kbits >> 16u) & 255u) / 255.0);
+  col = mix(knob, col, morph);
+  let c = clamp(col, vec3f(0.0), vec3f(1.0));
+  return vec4f(c * cov, cov) + shade * (1.0 - cov);
+}
+
 @fragment fn fs(in: VOut) -> @location(0) vec4f {
   let px = in.pos.xy;
   if (px.x < in.clip.x || px.y < in.clip.y || px.x >= in.clip.z || px.y >= in.clip.w) { discard; }
@@ -648,6 +789,7 @@ fn arcFrag(in: VOut) -> vec4f {
   if (kd == 10u) { return plotFrag(in); }
   if (kd == 11u) { return arcFrag(in); }
   if (kd == 12u) { return orbFrag(in); }
+  if (kd == 14u) { return glassFrag(in); }
   if (kd == 13u) { return isoFrag(in); }
   if (in.kind == 6u) { // right-pointing triangle filling the rect (play icon)
     let q = in.local / (in.halfsz * 2.0) + vec2f(0.5); // 0..1

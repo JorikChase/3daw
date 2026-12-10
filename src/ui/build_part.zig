@@ -69,6 +69,16 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const grun = b.addRunArtifact(gexe);
     grun.setCwd(b.path("."));
     b.step("golden-ui", "GPU pixel tests of the renderer primitives (needs Dawn + a GUI session)").dependOn(&grun.step);
+
+    // R22 Liquid Glass: renders our glass over captured backdrops for the comparison with Apple's
+    // (experiments/R22-liquid-glass, docs/research/R22-liquid-glass.md), or `--bench N`. Opt-in, GUI.
+    const r22mod = b.createModule(.{ .root_source_file = b.path("src/ui/r22.zig"), .target = c.target, .optimize = .ReleaseFast, .link_libc = true });
+    r22mod.addImport("ui", rui);
+    const r22exe = b.addExecutable(.{ .name = "r22-glass", .root_module = r22mod });
+    const r22run = b.addRunArtifact(r22exe);
+    r22run.setCwd(b.path("."));
+    if (b.args) |args| r22run.addArgs(args);
+    b.step("r22-glass", "R22: render 3DAW Liquid Glass over captured backdrops / bench (needs Dawn + a GUI session)").dependOn(&r22run.step);
 }
 
 /// The WebGPU library per target: Dawn on macOS (src/ui/fetch-deps.sh), wgpu-native on Linux
