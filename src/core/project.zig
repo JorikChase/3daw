@@ -735,6 +735,8 @@ pub const Command = union(enum) {
     set_pad: inst_cmd.SetPad,
     set_pad_param: inst_cmd.SetPadParam,
     remove_pad: inst_cmd.RemovePad,
+    swap_pads: inst_cmd.SwapPads,
+    clear_pad: inst_cmd.ClearPad,
     // ---- takes + automation polish (auto_takes.zig)
     add_auto_points: auto_takes.cmd.AddAutoPoints,
     edit_auto_points: auto_takes.cmd.EditAutoPoints,
@@ -1482,7 +1484,7 @@ pub const Project = struct {
             .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
             .add_auto_points, .edit_auto_points, .remove_auto_points, .set_auto_shape, .add_loop_takes, .flatten_takes => out = try auto_takes.apply(p, gpa, cmd),
             .add_scene, .remove_scene, .set_scene, .duplicate_scene, .add_session_clip, .set_clip_slot, .set_clip_launch, .set_launch_quant, .capture_session => out = try session.apply(p, gpa, cmd),
-            .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad => out = try applyInst(p, gpa, cmd),
+            .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad, .swap_pads, .clear_pad => out = try applyInst(p, gpa, cmd),
             .set_track_freeze, .unfreeze_track, .flatten_track, .apply_bounce => out = try render_cmd.apply(p, gpa, cmd),
             .add_tune_note, .set_tune_note, .remove_tune_note, .split_tune_note, .clear_tune_notes => out = try applyTune(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points => out = try applyLinks(p, gpa, cmd),
@@ -2863,6 +2865,73 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
         else => unreachable,
     }
     return out;
+}
+
+test "sampler rack: pads map C1 upward, swap and copy move content not notes, clear, undo is one step" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-k.wav", 48_000, 1, 1000);
+    _ = try p.addMedia(gpa, "media/0002-s.wav", 48_000, 1, 1000);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Rack"), .kind = .midi } })).created;
+    const d = (try p.apply(gpa, .{ .set_instrument = .{ .track = t, .kind = .drums } })).created;
+    const tr = &p.tracks.items[0];
+    // the note-to-pad map: 16 pads, pad i plays C1 + i
+    for (0..16) |i| try testing.expectEqual(@as(u8, @intCast(i)), tr.pads.items[padAtNote(tr, d, @intCast(36 + i)).?].index);
+    try testing.expectEqual(@as(?usize, null), padAtNote(tr, d, 35));
+    _ = try p.apply(gpa, .{ .add_zone = .{ .device = d, .media = 1, .pad = 0 } });
+    _ = try p.apply(gpa, .{ .add_zone = .{ .device = d, .media = 2, .pad = 1 } });
+    _ = try p.apply(gpa, .{ .set_pad = .{ .pad = tr.pads.items[0].id, .name = Name.from("Kick"), .choke = 2 } });
+    _ = try p.apply(gpa, .{ .set_pad_param = .{ .pad = tr.pads.items[0].id, .param = fx.pad.tune, .value = 5 } });
+    _ = try p.apply(gpa, .{ .set_pad = .{ .pad = tr.pads.items[1].id, .name = Name.from("Snare") } });
+    const T = struct {
+        fn at(q: *const Project, dev: Id, note: u8) Pad {
+            const x = &q.tracks.items[0];
+            return x.pads.items[padAtNote(x, dev, note).?];
+        }
+        fn media(q: *const Project, dev: Id, note: u8) ?MediaId {
+            const x = &q.tracks.items[0];
+            const idx = x.pads.items[padAtNote(x, dev, note) orelse return null].index;
+            for (x.zones.items) |z| if (z.device == dev and z.pad == idx) return z.media;
+            return null;
+        }
+    };
+    var h: History = .{};
+    defer h.deinit(gpa);
+    // swap C1 ↔ C#1: names, params, choke and samples change places, the notes stay
+    _ = try h.do(gpa, &p, .{ .swap_pads = .{ .device = d, .a = 36, .b = 37 } }, 0);
+    try testing.expectEqualStrings("Snare", T.at(&p, d, 36).name.slice());
+    try testing.expectEqualStrings("Kick", T.at(&p, d, 37).name.slice());
+    try testing.expectEqual(@as(u8, 2), T.at(&p, d, 37).choke);
+    try testing.expectEqual(@as(f32, 5), T.at(&p, d, 37).p[fx.pad.tune]);
+    try testing.expectEqual(@as(?MediaId, 2), T.media(&p, d, 36));
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 37));
+    try testing.expectEqual(@as(u8, 36), T.at(&p, d, 36).note);
+    // undo: one step back
+    try testing.expect(try h.undo(gpa, &p));
+    try testing.expectEqualStrings("Kick", T.at(&p, d, 36).name.slice());
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 36));
+    // copy C1 onto a note without a pad yet (C3 = 60): a pad is made there, C1 keeps its sample
+    _ = try h.do(gpa, &p, .{ .swap_pads = .{ .device = d, .a = 36, .b = 60, .copy = true } }, 0);
+    try testing.expectEqualStrings("Kick", T.at(&p, d, 60).name.slice());
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 60));
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 36));
+    try testing.expectEqual(@as(usize, 17), p.tracks.items[0].pads.items.len);
+    var zn: usize = 0;
+    for (p.tracks.items[0].zones.items) |z| zn += @intFromBool(z.media == 1);
+    try testing.expectEqual(@as(usize, 2), zn);
+    // copy replaces what the target had
+    _ = try p.apply(gpa, .{ .swap_pads = .{ .device = d, .a = 37, .b = 60, .copy = true } });
+    try testing.expectEqual(@as(?MediaId, 2), T.media(&p, d, 60));
+    // clear: sample, name and params go, the note stays
+    _ = try h.do(gpa, &p, .{ .clear_pad = .{ .pad = T.at(&p, d, 36).id } }, 0);
+    try testing.expectEqual(@as(?MediaId, null), T.media(&p, d, 36));
+    try testing.expectEqual(@as(usize, 0), T.at(&p, d, 36).name.len);
+    try testing.expectEqual(@as(f32, 0), T.at(&p, d, 36).p[fx.pad.tune]);
+    try testing.expect(try h.undo(gpa, &p));
+    try testing.expectEqual(@as(?MediaId, 1), T.media(&p, d, 36));
+    // not a drum rack / a bad note
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .swap_pads = .{ .device = d, .a = 36, .b = 200 } }));
 }
 
 test "instruments: removing a track purges lanes aimed at its drum pads (on any track)" {
@@ -4741,10 +4810,45 @@ pub const inst_cmd = struct {
         pad: Id,
         param: u32,
         value: f32,
-        pub const docs = .{ .param = "0 gain dB, 1 pan, 2 tune st, 3 attack ms, 4 decay ms, 5 release ms, 6 filter (0 off, 1 LP, 2 HP, 3 BP), 7 cutoff Hz, 8 resonance, 9 drive, 10 crush bits, 11 send A, 12 send B, 13 start, 14 reverse, 15 vel > amp.", .value = "Real value; clamped to the range." };
+        pub const docs = .{ .param = "0 gain dB, 1 pan, 2 tune st, 3 attack ms, 4 decay ms, 5 release ms, 6 filter (0 off, 1 LP, 2 HP, 3 BP), 7 cutoff Hz, 8 resonance, 9 drive, 10 crush bits, 11 send A, 12 send B, 13 start, 14 reverse, 15 vel > amp, 16 fine ct, 17 end, 18 mode (0 one-shot, 1 gate).", .value = "Real value; clamped to the range." };
     };
     pub const RemovePad = struct { pad: Id };
+    /// Sampler Rack: swap (or copy a → b) the content of the pads at two notes — samples, name,
+    /// choke group, mute/solo and chain params. The notes stay where they are; a missing pad at
+    /// either note is created first.
+    pub const SwapPads = struct {
+        device: Id,
+        a: u8,
+        b: u8,
+        copy: bool = false,
+        pub const docs = .{ .a = "Note of the first pad (36 = C1).", .b = "Note of the second pad.", .copy = "Copy a onto b instead of swapping." };
+    };
+    /// Sampler Rack: empty a pad (samples, name, choke, params back to defaults); it keeps its note.
+    pub const ClearPad = struct { pad: Id };
 };
+
+/// The pad a drum rack plays for `note` (the lowest index when several share it), as an index
+/// into `t.pads.items`.
+pub fn padAtNote(t: *const Track, device: Id, note: u8) ?usize {
+    var best: ?usize = null;
+    for (t.pads.items, 0..) |x, i| if (x.device == device and x.note == note) {
+        if (best == null or x.index < t.pads.items[best.?].index) best = i;
+    };
+    return best;
+}
+
+/// `padAtNote`, creating the pad if there is none.
+fn ensurePadAt(p: *Project, gpa: std.mem.Allocator, t: *Track, device: Id, note: u8) !usize {
+    if (padAtNote(t, device, note)) |i| return i;
+    var n: usize = 0;
+    for (t.pads.items) |x| if (x.device == device) {
+        n = @max(n, @as(usize, x.index) + 1);
+    };
+    if (n >= max_pads or note > 127) return error.BadValue;
+    try t.pads.append(gpa, .{ .id = p.next_id, .device = device, .index = @intCast(n), .note = note });
+    p.next_id += 1;
+    return t.pads.items.len - 1;
+}
 
 pub fn findZone(p: *const Project, id: Id) ?Project.ItemLoc {
     for (p.tracks.items, 0..) |t, ti| for (t.zones.items, 0..) |x, i| if (x.id == id) return .{ .track = ti, .index = i };
@@ -4855,6 +4959,61 @@ fn applyInst(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
             const t = &p.tracks.items[loc.track];
             const pd = t.pads.orderedRemove(loc.index);
             p.purgeTargets(pd.id);
+            var i: usize = 0;
+            while (i < t.zones.items.len) {
+                if (t.zones.items[i].device == pd.device and t.zones.items[i].pad == pd.index) _ = t.zones.orderedRemove(i) else i += 1;
+            }
+        },
+        .swap_pads => |a| {
+            const loc = p.findDevice(a.device) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            if (t.devices.items[loc.device].kind != .drums or a.a > 127 or a.b > 127) return error.BadValue;
+            if (a.a == a.b) return out;
+            const ia = try ensurePadAt(p, gpa, t, a.device, a.a);
+            const ib = try ensurePadAt(p, gpa, t, a.device, a.b);
+            const pa = t.pads.items[ia];
+            const pb = t.pads.items[ib];
+            const Content = struct {
+                fn put(dst: *Pad, src: Pad) void {
+                    dst.name = src.name;
+                    dst.choke = src.choke;
+                    dst.mute = src.mute;
+                    dst.solo = src.solo;
+                    dst.p = src.p;
+                }
+            };
+            Content.put(&t.pads.items[ib], pa);
+            if (a.copy) {
+                var i: usize = 0;
+                while (i < t.zones.items.len) {
+                    if (t.zones.items[i].device == a.device and t.zones.items[i].pad == pb.index) _ = t.zones.orderedRemove(i) else i += 1;
+                }
+                const n = t.zones.items.len;
+                for (0..n) |k| {
+                    const z = t.zones.items[k];
+                    if (z.device != a.device or z.pad != pa.index) continue;
+                    var c = z;
+                    c.id = p.next_id;
+                    c.pad = pb.index;
+                    p.next_id += 1;
+                    try t.zones.append(gpa, c);
+                }
+            } else {
+                Content.put(&t.pads.items[ia], pb);
+                for (t.zones.items) |*z| if (z.device == a.device) {
+                    if (z.pad == pa.index) z.pad = pb.index else if (z.pad == pb.index) z.pad = pa.index;
+                };
+            }
+        },
+        .clear_pad => |a| {
+            const loc = findPad(p, a.pad) orelse return error.NotFound;
+            const t = &p.tracks.items[loc.track];
+            const pd = &t.pads.items[loc.index];
+            pd.name = .{};
+            pd.choke = 0;
+            pd.mute = false;
+            pd.solo = false;
+            pd.p = fx.padDefaults();
             var i: usize = 0;
             while (i < t.zones.items.len) {
                 if (t.zones.items[i].device == pd.device and t.zones.items[i].pad == pd.index) _ = t.zones.orderedRemove(i) else i += 1;

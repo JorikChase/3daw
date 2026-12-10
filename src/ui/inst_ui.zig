@@ -149,11 +149,17 @@ fn sampler(v: *View, tr: *const core.Track, dev: *const core.Device, did: []cons
     });
 }
 
-// ------------------------------------------------------------------ drums: pads
+// ------------------------------------------------------------------ drums: the Sampler Rack
+//
+// docs/sampler-rack.md. A 4 × 4 grid of the visible bank (16 notes from 4 + 16 × bank; bank 2
+// starts at C1 = 36, bottom-left, as in Live), each pad with its name, note and a mini
+// waveform; a bank strip, "Pick files…" and the computer-keyboard toggle above; the selected
+// pad's editor beside. Drop files or folders on a pad (replace it) or on the strip (fill the
+// empty pads); drag a pad onto another to swap (⌥ copies); right-click for its menu.
 
 const PadCtx = struct {
     t: *const tk.Tokens,
-    name: [24]u8 = undefined,
+    name: [32]u8 = undefined,
     name_len: u8 = 0,
     note: u8,
     sel: bool,
@@ -164,37 +170,124 @@ const PadCtx = struct {
     color: tk.Rgba,
     hover: bool = false,
     pressed: bool = false,
+    /// no pad at this note yet (an empty cell)
+    vacant: bool = false,
+    gate: bool = false,
+    rev: bool = false,
+    /// mini waveform (`Emitter.audio` params), null while the summary is not ready
+    wave: ?[4]f32 = null,
+    wave_alpha: f32 = 1,
+    /// swap in progress: the pad being dragged / the drop target (1 swap, 2 copy)
+    dragged: bool = false,
+    drop: u8 = 0,
+    renaming: bool = false,
 };
 
 fn drawPad(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const PadCtx = @ptrCast(@alignCast(ctx));
     const t = c.t;
-    // D93: pads are the same raised buttons as notes and step cells (the look's chip shape in
-    // skinned looks); lit when playback hits them, squashed while pressed, lifted on hover
-    var st = t.look.shapeOf(.chip).style();
-    st.stroke = 0;
-    @import("note_btn.zig").draw_(e, r, .{
-        .color = c.color,
-        .velocity = 0.85,
-        .on = c.sample,
-        .selected = c.sel,
-        .hover = c.hover,
-        .pressed = c.pressed,
-        .muted = c.mute,
-        .lit = if (c.lit) 1 else 0,
-        .focus = t.focus_ring,
-        .shape = if (t.look.skinned()) st else null,
-        .fill = false,
-    }, clip);
-    const nm = if (c.name_len > 0) c.name[0..c.name_len] else (if (c.sample) "Sample" else "Empty");
-    e.text(.micro, nm, r.x + 5, r.y + 12, if (c.sample) t.text_primary else t.text_dim, r.intersect(clip));
-    var nb: [8]u8 = undefined;
-    e.text(.micro, noteName(c.note, &nb), r.x + 5, r.y + r.h - 5, t.text_dim, r.intersect(clip));
-    if (c.choke > 0) {
-        var cb: [6]u8 = undefined;
-        e.text(.micro, std.fmt.bufPrint(&cb, "C{d}", .{c.choke}) catch "", r.x + r.w - 18, r.y + r.h - 5, t.state_warn, r.intersect(clip));
+    const rc = r.intersect(clip);
+    if (c.vacant) {
+        e.rect(r, tk.withAlpha(t.surface_inset, 160), t.radius_sm, clip);
+    } else {
+        // D93: pads are the same raised buttons as notes and step cells (the look's chip shape in
+        // skinned looks); lit when playback hits them, squashed while pressed, lifted on hover
+        var st = t.look.shapeOf(.chip).style();
+        st.stroke = 0;
+        @import("note_btn.zig").draw_(e, r, .{
+            .color = c.color,
+            .velocity = 0.85,
+            .on = c.sample,
+            .selected = c.sel,
+            .hover = c.hover,
+            .pressed = c.pressed,
+            .muted = c.mute or c.dragged,
+            .lit = if (c.lit) 1 else 0,
+            .focus = t.focus_ring,
+            .shape = if (t.look.skinned()) st else null,
+            .fill = false,
+        }, clip);
     }
+    // dark on a filled (sample) pad, the tool colour on an empty one
+    if (c.wave) |w| e.audio(.{ .x = r.x + 4, .y = r.y + 14, .w = r.w - 8, .h = @max(6, r.h - 24) }, w, rc, if (c.sample) tk.mix(c.color, 0xff000000, 0.65) else c.color, .audio_clip, 1);
+    const nm = if (c.name_len > 0) c.name[0..c.name_len] else (if (c.sample) "Sample" else "");
+    if (c.renaming) {
+        e.rect(.{ .x = r.x + 2, .y = r.y + 2, .w = r.w - 4, .h = 13 }, t.surface_inset, 2, clip);
+        e.text(.micro, nm, r.x + 5, r.y + 12, t.text_primary, rc);
+        e.rect(.{ .x = @min(r.x + r.w - 4, r.x + 5 + e.measure(.micro, nm) + 1), .y = r.y + 4, .w = 1, .h = 10 }, t.accent, 0, clip);
+    } else vw.textFit(e, .micro, nm, r.x + 5, r.y + 12, if (c.sample) t.text_primary else t.text_dim, r.w - 8, rc);
+    var nb: [8]u8 = undefined;
+    e.text(.micro, noteName(c.note, &nb), r.x + 5, r.y + r.h - 5, t.text_dim, rc);
+    var tags: [16]u8 = undefined;
+    var tl: usize = 0;
+    if (c.gate) {
+        @memcpy(tags[tl..][0..2], "G ");
+        tl += 2;
+    }
+    if (c.rev) {
+        @memcpy(tags[tl..][0..2], "R ");
+        tl += 2;
+    }
+    if (c.choke > 0) {
+        const w: []const u8 = std.fmt.bufPrint(tags[tl..], "C{d}", .{c.choke}) catch "";
+        tl += w.len;
+    }
+    if (tl > 0) e.text(.micro, tags[0..tl], r.x + r.w - 4 - e.measure(.micro, tags[0..tl]), r.y + r.h - 5, t.state_warn, rc);
     if (c.mute) e.rect(.{ .x = r.x + r.w - 8, .y = r.y + 4, .w = 4, .h = 4 }, t.text_dim, 2, clip);
+    if (c.drop != 0) { // the drop target of a pad drag: outline + what will happen
+        const col = if (c.drop == 2) t.state_warn else t.accent;
+        for ([_]Rect{ .{ .x = r.x, .y = r.y, .w = r.w, .h = 2 }, .{ .x = r.x, .y = r.y + r.h - 2, .w = r.w, .h = 2 }, .{ .x = r.x, .y = r.y, .w = 2, .h = r.h }, .{ .x = r.x + r.w - 2, .y = r.y, .w = 2, .h = r.h } }) |b| e.rect(b, col, 0, clip);
+        const lbl = if (c.drop == 2) "+ Copy" else "Swap";
+        const lw = e.measure(.micro, lbl) + 10;
+        e.rect(.{ .x = r.x + (r.w - lw) / 2, .y = r.y + r.h / 2 - 7, .w = lw, .h = 14 }, t.surface_panel, 3, clip);
+        e.text(.micro, lbl, r.x + (r.w - lw) / 2 + 5, r.y + r.h / 2 + 3, col, rc);
+    }
+    if (c.dragged) { // the pad being moved: dimmed, says so
+        e.rect(r, tk.withAlpha(0xff000000, 120), t.radius_sm, clip);
+        e.text(.micro, "moving…", r.x + 5, r.y + r.h / 2 + 3, t.text_primary, rc);
+    }
+}
+
+/// The note a bank's bottom-left pad plays (bank 2 = C1 = 36, as in Live's default view).
+pub fn bankStart(bank: u8) u8 {
+    return @intCast(@min(@as(u16, 4) + 16 * @as(u16, bank), 127));
+}
+pub const n_banks = 8;
+
+pub fn padIdAt(p: *const core.Project, dev: Id, index: u8) ?Id {
+    const loc = p.findDevice(dev) orelse return null;
+    for (p.tracks.items[loc.track].pads.items) |pd| if (pd.device == dev and pd.index == index) return pd.id;
+    return null;
+}
+
+fn hasSample(tr: *const core.Track, dev: Id, index: u8) bool {
+    for (tr.zones.items) |z| if (z.device == dev and z.pad == index) return true;
+    return false;
+}
+
+fn firstZone(tr: *const core.Track, dev: Id, index: u8) ?*const P.Zone {
+    for (tr.zones.items) |*z| if (z.device == dev and z.pad == index) return z;
+    return null;
+}
+
+/// `Emitter.audio` params for frames [f0, f1) of media `m` drawn `w` points wide.
+fn waveParams(v: *const View, m: core.MediaId, f0: f64, f1: f64, w: f32) ?[4]f32 {
+    const ml = v.media orelse return null;
+    const mg = ml.get(ml.ctx, m) orelse return null;
+    if (mg.levels == 0 or f1 <= f0) return null;
+    const fpp = (f1 - f0) / @max(1, @as(f64, w) * 2);
+    var k: u32 = 0;
+    var span: f64 = @floatFromInt(mg.hop);
+    while (k + 1 < mg.levels and span * 2 <= fpp) : (k += 1) span *= 2;
+    return .{ @floatCast(f0 / span), @floatCast(f1 / span), @floatFromInt(mg.base[k]), @floatFromInt(mg.len[k]) };
+}
+
+/// The frames a pad plays (its zone cut by the pad's Start / End).
+fn padSpan(p: *const core.Project, z: *const P.Zone, pd: *const P.Pad) ?[2]f64 {
+    const m = p.findMedia(z.media) orelse return null;
+    const e0: f64 = @floatFromInt(if (z.end == 0) m.frames else z.end);
+    const s0: f64 = @floatFromInt(z.start);
+    return .{ s0 + (e0 - s0) * pd.p[F.pad.start], s0 + (e0 - s0) * pd.p[F.pad.end] };
 }
 
 pub fn selectedPad(v: *const View, tr: *const core.Track, dev: Id) ?*const P.Pad {
@@ -209,43 +302,118 @@ pub fn selectedPad(v: *const View, tr: *const core.Track, dev: Id) ?*const P.Pad
 fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const u8) void {
     const t = &v.tok;
     const k = &v.lk;
+    const p = v.project orelse return;
     const neon = t.look.neon(skin.toolNamed("drums"));
     const g = readout(v, dev.id);
     const sel = selectedPad(v, tr, dev.id);
+    const bank = @min(v.rack_bank, n_banks - 1);
+    const base = bankStart(bank);
     k.box(.{ .w = .grow, .h = .grow, .gap = 8, .pad = .{ .l = 6, .r = 4 } });
     defer k.end();
-    // pad grid: rows top → bottom = pads 12..15, 8..11, 4..7, 0..3 (first pad bottom-left)
+    // ---- left: the strip (banks, Pick files…, keys) over the 4 × 4 grid
     {
         k.box(.{ .w = .fixed, .wv = 4 * 66, .h = .grow, .dir = .column, .gap = 3 });
         defer k.end();
+        {
+            k.box(.{ .id = k.fmt("{s}.strip", .{did}), .tag = .{ .rack_pick = dev.id }, .name = "Sampler Rack strip", .w = .grow, .h = .fixed, .hv = 16, .gap = 2, .cross = .center, .actions = "[\"drop\"]" });
+            defer k.end();
+            for (0..n_banks) |b| {
+                var used = false;
+                const b0 = bankStart(@intCast(b));
+                for (tr.pads.items) |pd| if (pd.device == dev.id and pd.note >= b0 and pd.note < b0 + 16 and hasSample(tr, dev.id, pd.index)) {
+                    used = true;
+                };
+                var nb0: [8]u8 = undefined;
+                var nb1: [8]u8 = undefined;
+                wg.button(k, t, vw.LK.Opts{
+                    .id = k.fmt("{s}.bank.{d}", .{ did, b }),
+                    .tag = vw.Target{ .rack_bank = .{ .dev = dev.id, .bank = @intCast(b) } },
+                    .role = "tab",
+                    .name = k.fmt("Bank {d}: {s}–{s}", .{ b + 1, noteName(b0, &nb0), noteName(@min(127, b0 + 15), &nb1) }),
+                    .value = k.fmt("{{\"bank\":{d},\"first_note\":{d},\"selected\":{},\"samples\":{}}}", .{ b, b0, b == bank, used }),
+                    .actions = "[\"click\"]",
+                    .w = .fixed,
+                    .wv = 13,
+                    .h = .fixed,
+                    .hv = 14,
+                }, if (used) "•" else "", b == bank, neon);
+            }
+            k.leaf(.{ .w = .grow, .h = .fixed, .hv = 1 });
+            wg.button(k, t, vw.LK.Opts{ .id = k.fmt("{s}.keys", .{did}), .tag = .{ .rack_keys = dev.id }, .role = "switch", .name = "Computer MIDI keyboard (M)", .value = k.fmt("{{\"on\":{},\"octave\":{d},\"velocity\":{d}}}", .{ v.kbd.on, v.kbd.oct, v.kbd.vel }), .actions = "[\"click\"]", .w = .fixed, .wv = 34, .h = .fixed, .hv = 14 }, "Keys", v.kbd.on, neon);
+            wg.button(k, t, vw.LK.Opts{ .id = k.fmt("{s}.pick", .{did}), .tag = .{ .rack_pick = dev.id }, .role = "button", .name = "Pick files…", .actions = "[\"click\",\"drop\"]", .w = .fixed, .wv = 70, .h = .fixed, .hv = 14 }, "Pick files…", false, neon);
+        }
         var row: usize = 4;
         while (row > 0) {
             row -= 1;
             k.box(.{ .w = .grow, .h = .grow, .gap = 3 });
             defer k.end();
             for (0..4) |col| {
-                const idx: u8 = @intCast(row * 4 + col);
-                var pad: ?*const P.Pad = null;
-                for (tr.pads.items) |*pd| if (pd.device == dev.id and pd.index == idx) {
-                    pad = pd;
-                };
-                const pd = pad orelse {
+                const note16: u16 = @as(u16, base) + @as(u16, @intCast(row * 4 + col));
+                if (note16 > 127) {
                     k.leaf(.{ .w = .fixed, .wv = 63, .h = .grow });
                     continue;
+                }
+                const note: u8 = @intCast(note16);
+                const pi = P.padAtNote(tr, dev.id, note);
+                const drag_over: u8 = switch (v.drag) {
+                    .rack_pad => |d| if (d.moved and d.dev == dev.id and d.over != null and d.over.? == note and d.note != note) (if (d.copy) 2 else 1) else 0,
+                    else => 0,
                 };
-                var has = false;
-                for (tr.zones.items) |z| has = has or (z.device == dev.id and z.pad == idx);
+                if (pi == null) {
+                    const c: PadCtx = .{ .t = t, .note = note, .sel = false, .lit = false, .sample = false, .choke = 0, .mute = false, .color = neon, .vacant = true, .drop = drag_over };
+                    k.leaf(.{
+                        .id = k.fmt("{s}.cell.{d}", .{ did, note }),
+                        .tag = .{ .rack_cell = .{ .dev = dev.id, .note = note } },
+                        .role = "button",
+                        .name = "Empty pad",
+                        .value = k.fmt("{{\"note\":{d},\"sample\":false}}", .{note}),
+                        .actions = "[\"drop\"]",
+                        .w = .fixed,
+                        .wv = 63,
+                        .h = .grow,
+                        .custom = drawPad,
+                        .custom_ctx = k.keep(PadCtx, c),
+                    });
+                    continue;
+                }
+                const pd = &tr.pads.items[pi.?];
+                const idx = pd.index;
+                const has = hasSample(tr, dev.id, idx);
                 const me: vw.Target = .{ .inst_pad = .{ .dev = dev.id, .index = idx } };
-                var c: PadCtx = .{ .t = t, .note = pd.note, .sel = sel != null and sel.?.id == pd.id, .lit = g[0] > 0.002 and @as(i32, @intFromFloat(g[1])) == idx, .sample = has, .choke = pd.choke, .mute = pd.mute, .color = neon, .hover = std.meta.eql(v.hover, me), .pressed = std.meta.eql(v.pressed, me) };
-                c.name_len = @intCast(@min(pd.name.len, c.name.len));
-                @memcpy(c.name[0..c.name_len], pd.name.slice()[0..c.name_len]);
+                var c: PadCtx = .{
+                    .t = t,
+                    .note = pd.note,
+                    .sel = sel != null and sel.?.id == pd.id,
+                    .lit = g[0] > 0.002 and @as(i32, @intFromFloat(g[1])) == idx,
+                    .sample = has,
+                    .choke = pd.choke,
+                    .mute = pd.mute,
+                    .color = neon,
+                    .hover = std.meta.eql(v.hover, me),
+                    .pressed = std.meta.eql(v.pressed, me),
+                    .gate = pd.p[F.pad.mode] >= 0.5,
+                    .rev = pd.p[F.pad.reverse] >= 0.5,
+                    .wave_alpha = t.waveform_alpha,
+                    .drop = drag_over,
+                    .dragged = switch (v.drag) {
+                        .rack_pad => |d| d.moved and d.dev == dev.id and d.note == note,
+                        else => false,
+                    },
+                };
+                const name = if (v.rack_rename) |rn| (if (rn.pad == pd.id) rn.buf[0..rn.len] else pd.name.slice()) else pd.name.slice();
+                c.renaming = if (v.rack_rename) |rn| rn.pad == pd.id else false;
+                c.name_len = @intCast(@min(name.len, c.name.len));
+                @memcpy(c.name[0..c.name_len], name[0..c.name_len]);
+                if (firstZone(tr, dev.id, idx)) |z| if (padSpan(p, z, pd)) |sp| {
+                    c.wave = waveParams(v, z.media, if (c.rev) sp[1] else sp[0], if (c.rev) sp[0] else sp[1], 55);
+                };
                 k.leaf(.{
                     .id = k.fmt("{s}.pad.{d}", .{ did, idx }),
-                    .tag = .{ .inst_pad = .{ .dev = dev.id, .index = idx } },
+                    .tag = me,
                     .role = "button",
                     .name = if (pd.name.len > 0) k.fmt("{s}", .{pd.name.slice()}) else "Pad",
-                    .value = k.fmt("{{\"pad\":{d},\"index\":{d},\"note\":{d},\"choke\":{d},\"sample\":{},\"selected\":{},\"lit\":{}}}", .{ pd.id, idx, pd.note, pd.choke, has, c.sel, c.lit }),
-                    .actions = "[\"click\",\"drop\"]",
+                    .value = k.fmt("{{\"pad\":{d},\"index\":{d},\"note\":{d},\"choke\":{d},\"sample\":{},\"selected\":{},\"lit\":{},\"mode\":\"{s}\",\"reverse\":{},\"wave\":{}}}", .{ pd.id, idx, pd.note, pd.choke, has, c.sel, c.lit, if (c.gate) "gate" else "one_shot", c.rev, c.wave != null }),
+                    .actions = "[\"click\",\"drag\",\"drop\",\"right_click\"]",
                     .w = .fixed,
                     .wv = 63,
                     .h = .grow,
@@ -255,7 +423,7 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
             }
         }
     }
-    // the selected pad's chain
+    // ---- right: the selected pad's editor
     const pd = sel orelse return;
     k.box(.{ .w = .grow, .h = .grow, .dir = .column, .clip = true, .gap = 2 });
     defer k.end();
@@ -263,42 +431,221 @@ fn drums(v: *View, tr: *const core.Track, dev: *const core.Device, did: []const 
     {
         k.box(.{ .w = .grow, .h = .fixed, .hv = 14, .cross = .center });
         defer k.end();
-        k.text(k.fmt("Pad {d} · {s} · {s}", .{ pd.index + 1, if (pd.name.len > 0) pd.name.slice() else "—", noteName(pd.note, &nb) }), .{ .face = .micro, .color = t.text_secondary });
+        k.text(k.fmt("{s} · {s} · pad {d}", .{ noteName(pd.note, &nb), if (pd.name.len > 0) pd.name.slice() else "empty", pd.index + 1 }), .{ .face = .micro, .color = t.text_secondary });
     }
-    // two columns of eight
+    // the sample: whole file, the played span (Start … End) bright
+    if (firstZone(tr, dev.id, pd.index)) |z| if (p.findMedia(z.media)) |m| {
+        const sp = padSpan(p, z, pd) orelse .{ 0, 0 };
+        const fr: f64 = @floatFromInt(@max(1, m.frames));
+        k.leaf(.{
+            .id = k.fmt("{s}.wave", .{did}),
+            .tag = .{ .rack_wave = pd.id },
+            .role = "img",
+            .name = "Pad sample",
+            .value = k.fmt("{{\"frames\":{d},\"start\":{d:.4},\"end\":{d:.4}}}", .{ m.frames, pd.p[F.pad.start], pd.p[F.pad.end] }),
+            .w = .grow,
+            .h = .fixed,
+            .hv = 20,
+            .custom = drawWave,
+            .custom_ctx = k.keep(WaveCtx, .{ .t = t, .color = neon, .wave = waveParams(v, z.media, 0, fr, 260), .u0 = @floatCast(sp[0] / fr), .u1 = @floatCast(sp[1] / fr), .alpha = t.waveform_alpha, .rev = pd.p[F.pad.reverse] >= 0.5 }),
+        });
+    };
+    // simple controls first (Live's Simpler-on-a-pad set), then tone
+    const cols = [_][]const u8{ &.{ F.pad.gain, F.pad.pan, F.pad.tune, F.pad.fine, F.pad.start, F.pad.end }, &.{ F.pad.mode, F.pad.attack, F.pad.decay, F.pad.release, F.pad.reverse, F.pad.vel_amp }, &.{ F.pad.filter, F.pad.cutoff, F.pad.reso, F.pad.drive, F.pad.crush }, &.{ F.pad.send_a, F.pad.send_b } };
     k.box(.{ .w = .grow, .h = .grow, .gap = 10 });
     defer k.end();
-    for (0..2) |col| {
-    k.box(.{ .w = .grow, .h = .grow, .dir = .column, .clip = true });
-    defer k.end();
-    for (F.pad_specs[col * 8 ..][0..8], col * 8..) |s, i| {
-        const x = pd.p[i];
-        const u = F.toNorm(s, x);
-        var buf: [32]u8 = undefined;
-        const disp = F.formatSpec(s, x, &buf);
-        k.box(.{ .w = .grow, .h = .fixed, .hv = 16, .gap = 4, .cross = .center });
+    for (cols, 0..) |list, ci| {
+        k.box(.{ .w = .grow, .h = .grow, .dir = .column, .clip = true });
         defer k.end();
-        k.box(.{ .w = .fixed, .wv = 62, .h = .fixed, .hv = 12, .clip = true, .cross = .center });
-        k.text(s.name, .{ .face = .micro, .color = t.text_secondary });
-        k.end();
-        k.leaf(.{
-            .id = k.fmt("{s}.padparam.{d}", .{ did, i }),
-            .tag = .{ .pad_param = .{ .pad = pd.id, .param = @intCast(i) } },
-            .role = "slider",
-            .name = s.name,
-            .value = k.fmt("{{\"current\":{d:.4},\"real\":{d:.4},\"min\":{d},\"max\":{d},\"display\":\"{s}\"}}", .{ u, x, s.min, s.max, disp }),
-            .actions = "[\"click\",\"drag\",\"scroll\",\"double_click\"]",
-            .w = .grow,
-            .min_w = 36, // a narrow panel clips the column instead of squeezing the bar to 2 pt (polish-3)
-            .max_w = 90,
-            .h = .fixed,
-            .hv = 12, // 12 pt target like the FX bars (was 9; polish-3)
-            .custom = wg.drawBar,
-            .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u, .color = neon }),
-        });
-        k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
+        for (list) |i| {
+            const s0 = F.pad_specs[i];
+            const x = pd.p[i];
+            var buf: [32]u8 = undefined;
+            const disp = F.formatSpec(s0, x, &buf);
+            padRow(v, did, if (i == F.pad.tune) "Transpose" else s0.name, .{ .pad_param = .{ .pad = pd.id, .param = @intCast(i) } }, k.fmt("{s}.padparam.{d}", .{ did, i }), F.toNorm(s0, x), x, s0.min, s0.max, disp, neon);
+        }
+        if (ci == 2) { // the choke group: a pad cuts every other pad of its group
+            var cb: [8]u8 = undefined;
+            const disp = if (pd.choke == 0) "None" else std.fmt.bufPrint(&cb, "{d}", .{pd.choke}) catch "?";
+            padRow(v, did, "Choke", .{ .rack_choke = pd.id }, k.fmt("{s}.choke", .{did}), @as(f32, @floatFromInt(pd.choke)) / 16, @floatFromInt(pd.choke), 0, 16, disp, t.state_warn);
+        }
     }
+}
+
+fn padRow(v: *View, did: []const u8, label: []const u8, tag: vw.Target, id: []const u8, u: f32, x: f32, mn: f32, mx: f32, disp: []const u8, color: tk.Rgba) void {
+    _ = did;
+    const t = &v.tok;
+    const k = &v.lk;
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 14, .gap = 4, .cross = .center });
+    defer k.end();
+    k.box(.{ .w = .fixed, .wv = 54, .h = .fixed, .hv = 12, .clip = true, .cross = .center });
+    k.text(label, .{ .face = .micro, .color = t.text_secondary });
+    k.end();
+    k.leaf(.{
+        .id = id,
+        .tag = tag,
+        .role = "slider",
+        .name = label,
+        .value = k.fmt("{{\"current\":{d:.4},\"real\":{d:.4},\"min\":{d},\"max\":{d},\"display\":\"{s}\"}}", .{ u, x, mn, mx, disp }),
+        .actions = "[\"click\",\"drag\",\"scroll\",\"double_click\"]",
+        .w = .grow,
+        .min_w = 30, // a narrow panel clips the column instead of squeezing the bar to 2 pt (polish-3)
+        .max_w = 80,
+        .h = .fixed,
+        .hv = 12,
+        .custom = wg.drawBar,
+        .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u, .color = color }),
+    });
+    k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
+}
+
+const WaveCtx = struct { t: *const tk.Tokens, color: tk.Rgba, wave: ?[4]f32, u0: f32, u1: f32, alpha: f32, rev: bool };
+
+fn drawWave(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const c: *const WaveCtx = @ptrCast(@alignCast(ctx));
+    const t = c.t;
+    e.rect(r, t.surface_inset, t.radius_sm, clip);
+    if (c.wave) |w| e.audio(r, w, r.intersect(clip), c.color, .audio_clip, c.alpha * 0.45);
+    // the played span: full strength, framed by the Start / End markers
+    const x0 = r.x + r.w * std.math.clamp(c.u0, 0, 1);
+    const x1 = r.x + r.w * std.math.clamp(c.u1, 0, 1);
+    const sr = Rect{ .x = x0, .y = r.y, .w = @max(1, x1 - x0), .h = r.h };
+    if (c.wave) |w| {
+        const span = w[1] - w[0];
+        e.audio(sr, .{ w[0] + span * c.u0, w[0] + span * c.u1, w[2], w[3] }, sr.intersect(clip), c.color, .audio_clip, c.alpha);
     }
+    e.rect(.{ .x = x0 - 1, .y = r.y, .w = 2, .h = r.h }, t.text_primary, 0, clip);
+    e.rect(.{ .x = x1 - 1, .y = r.y, .w = 2, .h = r.h }, t.text_primary, 0, clip);
+    if (c.rev) e.text(.micro, "reversed", r.x + 4, r.y + 10, t.state_warn, clip);
+}
+
+// ------------------------------------------------------------------ Sampler Rack: pad menu
+
+/// The pad menu's actions (ctx_menu `.pad`).
+pub fn padAct(v: *View, p: *const core.Project, pad: Id, a: anytype) void {
+    const l = P.findPad(p, pad) orelse return;
+    const tr = &p.tracks.items[l.track];
+    const pd = tr.pads.items[l.index];
+    switch (a) {
+        .pad_rename => {
+            var r: @TypeOf(v.rack_rename.?) = .{ .pad = pad };
+            const n = pd.name.slice();
+            r.len = @intCast(@min(n.len, r.buf.len));
+            @memcpy(r.buf[0..r.len], n[0..r.len]);
+            v.rack_rename = r;
+        },
+        .pad_clear => v.edit(.{ .clear_pad = .{ .pad = pad } }, 0),
+        .pad_duplicate => { // onto the next empty pad above it
+            var n: u16 = @as(u16, pd.note) + 1;
+            while (n <= 127) : (n += 1) {
+                const i = P.padAtNote(tr, pd.device, @intCast(n)) orelse break;
+                if (!hasSample(tr, pd.device, tr.pads.items[i].index)) break;
+            }
+            if (n > 127) return @import("areas_view.zig").say(v, "No empty pad above {d}", .{pd.note});
+            v.edit(.{ .swap_pads = .{ .device = pd.device, .a = pd.note, .b = @intCast(n), .copy = true } }, 0);
+        },
+        .pad_reverse => v.edit(.{ .set_pad_param = .{ .pad = pad, .param = F.pad.reverse, .value = if (pd.p[F.pad.reverse] >= 0.5) 0 else 1 } }, 0),
+        .pad_gate => v.edit(.{ .set_pad_param = .{ .pad = pad, .param = F.pad.mode, .value = if (pd.p[F.pad.mode] >= 0.5) 0 else 1 } }, 0),
+        .pad_choke => |g| v.edit(.{ .set_pad = .{ .pad = pad, .choke = g } }, 0),
+        else => {},
+    }
+}
+
+pub fn renameKey(v: *View, key: @import("types.zig").Key, mods: @import("types.zig").Mods) void {
+    const r = &(v.rack_rename orelse return);
+    _ = r;
+    const rr = &v.rack_rename.?;
+    switch (key) {
+        .escape => v.rack_rename = null,
+        .enter => {
+            v.edit(.{ .set_pad = .{ .pad = rr.pad, .name = core.Name.from(rr.buf[0..rr.len]) } }, 0);
+            v.rack_rename = null;
+        },
+        .backspace, .delete => {
+            if (mods.cmd or mods.alt) rr.len = 0 else rr.len -|= 1;
+        },
+        else => {},
+    }
+}
+
+pub fn renameText(v: *View, s: []const u8) void {
+    if (v.rack_rename == null) return;
+    const rr = &v.rack_rename.?;
+    for (s) |ch| {
+        if (ch < 0x20 or ch == 0x7f) continue;
+        if (rr.len >= rr.buf.len) break;
+        rr.buf[rr.len] = ch;
+        rr.len += 1;
+    }
+}
+
+// ------------------------------------------------------------------ computer MIDI keyboard
+
+/// Live's computer MIDI keyboard: M toggles; A W S E D F T G Y H U J K O L P ; ' play a
+/// chromatic octave and a half; Z / X octave down / up; C / V velocity down / up. It plays the
+/// selected track's instrument; on a Sampler Rack, A is the visible bank's first pad.
+pub const Kbd = struct {
+    on: bool = false,
+    oct: i8 = 0,
+    vel: u8 = 100,
+    /// the note each key started (so a key-up ends that note even after Z / X)
+    held: [layout.len]?u8 = @splat(null),
+    track: Id = 0,
+};
+
+const layout = [_]@import("types.zig").Key{ .a, .w, .s, .e, .d, .f, .t, .g, .y, .h, .u, .j, .k, .o, .l, .p, .semicolon, .quote };
+
+fn kbdBase(v: *const View, p: *const core.Project, tid: Id) i32 {
+    const tr = &p.tracks.items[p.trackIndex(tid) orelse return 60];
+    if (P.instrumentIndex(tr)) |i| if (tr.devices.items[i].kind == .drums) return bankStart(@min(v.rack_bank, n_banks - 1));
+    return 60;
+}
+
+/// True when the key was the keyboard's (consumed).
+pub fn keyMidi(v: *View, p: *const core.Project, key: @import("types.zig").Key, mods: @import("types.zig").Mods, repeat: bool) bool {
+    if (mods.cmd or mods.ctrl or mods.alt) return false;
+    if (key == .m and !mods.shift) {
+        if (repeat) return true;
+        v.kbd.on = !v.kbd.on;
+        if (!v.kbd.on) allOff(v);
+        @import("areas_view.zig").say(v, "Computer MIDI keyboard {s}", .{if (v.kbd.on) "on (A … ' play, Z/X octave, C/V velocity)" else "off"});
+        return true;
+    }
+    if (!v.kbd.on) return false;
+    switch (key) {
+        .z, .x => {
+            if (!repeat) v.kbd.oct = std.math.clamp(v.kbd.oct + @as(i8, if (key == .x) 1 else -1), -4, 5);
+            return true;
+        },
+        .c, .v => {
+            if (!repeat) v.kbd.vel = if (key == .v) @min(127, v.kbd.vel + 20) else @max(1, v.kbd.vel -| 20);
+            return true;
+        },
+        else => {},
+    }
+    const slot = std.mem.indexOfScalar(@import("types.zig").Key, &layout, key) orelse return false;
+    if (repeat or v.kbd.held[slot] != null) return true;
+    const tid = v.sel_track orelse return true;
+    const n = kbdBase(v, p, tid) + 12 * @as(i32, v.kbd.oct) + @as(i32, @intCast(slot));
+    if (n < 0 or n > 127) return true;
+    v.kbd.held[slot] = @intCast(n);
+    v.kbd.track = tid;
+    v.req(.{ .audition = .{ .track = tid, .key = @intCast(n), .velocity = @as(f32, @floatFromInt(v.kbd.vel)) / 127, .on = true } });
+    return true;
+}
+
+pub fn keyMidiUp(v: *View, key: @import("types.zig").Key) void {
+    const slot = std.mem.indexOfScalar(@import("types.zig").Key, &layout, key) orelse return;
+    const n = v.kbd.held[slot] orelse return;
+    v.kbd.held[slot] = null;
+    v.req(.{ .audition = .{ .track = v.kbd.track, .key = n, .on = false } });
+}
+
+fn allOff(v: *View) void {
+    for (&v.kbd.held) |*h| if (h.*) |n| {
+        v.req(.{ .audition = .{ .track = v.kbd.track, .key = n, .on = false } });
+        h.* = null;
+    };
 }
 
 // ------------------------------------------------------------------ specimen: orbs
@@ -447,9 +794,25 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
             for (tr.pads.items) |pd| if (pd.device == ip.dev and pd.index == ip.index) {
                 v.inst_pad_sel = pd.id;
                 v.sel_device = ip.dev;
-                v.req(.{ .audition = .{ .track = tr.id, .key = pd.note, .velocity = 0.9, .on = true } });
+                v.sel_track = tr.id;
+                // a click plays the pad, velocity from how high on the pad it was hit (Live)
+                const vel: f32 = if (v.findNode(target)) |n| std.math.clamp(1 - (y - n.rect.y) / @max(1, n.rect.h) * 0.8, 0.2, 1) else 0.9;
+                v.req(.{ .audition = .{ .track = tr.id, .key = pd.note, .velocity = vel, .on = true } });
                 v.inst_audition = .{ .track = tr.id, .key = pd.note };
+                // and may become a drag onto another pad (swap; ⌥ copy)
+                v.drag = .{ .rack_pad = .{ .dev = ip.dev, .note = pd.note, .x0 = x, .y0 = y, .copy = mods.alt } };
             };
+        },
+        .rack_cell => |rc| v.sel_device = rc.dev,
+        .rack_bank => |rb| v.rack_bank = rb.bank,
+        .rack_pick => |id| v.req(.{ .rack_pick = .{ .device = id, .start = bankStart(@min(v.rack_bank, n_banks - 1)) } }),
+        .rack_keys => _ = keyMidi(v, p, .m, .{}, false),
+        .rack_wave => {},
+        .rack_choke => |pid| {
+            const pl = P.findPad(p, pid) orelse return;
+            const pd = &p.tracks.items[pl.track].pads.items[pl.index];
+            const g: u8 = if (clicks >= 2) 0 else if (mods.shift) (pd.choke + 16) % 17 else (pd.choke + 1) % 17;
+            v.edit(.{ .set_pad = .{ .pad = pid, .choke = g } }, 0);
         },
         .pad_param => |pp| {
             const pl = P.findPad(p, pp.pad) orelse return;
@@ -481,6 +844,20 @@ pub fn pointerDrag(v: *View, x: f32, y: f32, shift: bool) void {
             const u = std.math.clamp(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / 90 * kk, 0, 1);
             v.edit(.{ .set_pad_param = .{ .pad = d.pad, .param = d.param, .value = F.fromNorm(s, u) } }, d.key);
         },
+        .rack_pad => |*d| {
+            if (!d.moved and @abs(x - d.x0) + @abs(y - d.y0) > 5) {
+                d.moved = true;
+                if (v.inst_audition) |a| { // a drag is not a hit: stop the audition now
+                    v.req(.{ .audition = .{ .track = a.track, .key = a.key, .on = false } });
+                    v.inst_audition = null;
+                }
+            }
+            d.over = switch (v.hitTest(x, y)) {
+                .inst_pad => |ip| if (ip.dev == d.dev) noteOfPad(v, ip.dev, ip.index) else null,
+                .rack_cell => |rc| if (rc.dev == d.dev) rc.note else null,
+                else => null,
+            };
+        },
         .inst_orb => |d| {
             // ← → morph, ↑ ↓ grow; Shift: ↑ ↓ mutate (one undo step per gesture)
             const dm = (x - d.x0) / 220;
@@ -494,14 +871,35 @@ pub fn pointerDrag(v: *View, x: f32, y: f32, shift: bool) void {
     }
 }
 
-pub fn pointerUp(v: *View) void {
+pub fn pointerUp(v: *View, p: *const core.Project, mods: @import("types.zig").Mods) void {
+    _ = p;
     if (v.inst_audition) |a| {
         v.req(.{ .audition = .{ .track = a.track, .key = a.key, .on = false } });
         v.inst_audition = null;
     }
+    switch (v.drag) {
+        .rack_pad => |d| if (d.moved) if (d.over) |to| if (to != d.note) {
+            v.edit(.{ .swap_pads = .{ .device = d.dev, .a = d.note, .b = to, .copy = d.copy or mods.alt } }, 0);
+        },
+        else => {},
+    }
+}
+
+fn noteOfPad(v: *const View, dev: Id, index: u8) ?u8 {
+    const p = v.project orelse return null;
+    const loc = p.findDevice(dev) orelse return null;
+    for (p.tracks.items[loc.track].pads.items) |pd| if (pd.device == dev and pd.index == index) return pd.note;
+    return null;
 }
 
 pub fn wheel(v: *View, p: *const core.Project, pp: anytype, dy: f32, shift: bool) void {
+    if (@TypeOf(pp) == Id) { // the choke group
+        const pl = P.findPad(p, pp) orelse return;
+        const c = p.tracks.items[pl.track].pads.items[pl.index].choke;
+        if (dy < 0 and c < 16) v.edit(.{ .set_pad = .{ .pad = pp, .choke = c + 1 } }, 0);
+        if (dy > 0 and c > 0) v.edit(.{ .set_pad = .{ .pad = pp, .choke = c - 1 } }, 0);
+        return;
+    }
     const pl = P.findPad(p, pp.pad) orelse return;
     const pd = &p.tracks.items[pl.track].pads.items[pl.index];
     const s = F.pad_specs[pp.param];
@@ -510,10 +908,13 @@ pub fn wheel(v: *View, p: *const core.Project, pp: anytype, dy: f32, shift: bool
 }
 
 /// A file drop over an instrument display: the target device and pad (null = not over one).
-pub fn dropTarget(target: vw.Target) ?struct { dev: Id, pad: ?u8 } {
+pub fn dropTarget(target: vw.Target) ?struct { dev: Id, pad: ?u8, note: ?u8 = null, fill: bool = false } {
     return switch (target) {
         .inst_pad => |ip| .{ .dev = ip.dev, .pad = ip.index },
         .inst_zones => |id| .{ .dev = id, .pad = null },
+        .rack_cell => |rc| .{ .dev = rc.dev, .pad = null, .note = rc.note },
+        .rack_pick, .rack_keys => |id| .{ .dev = id, .pad = null, .fill = true },
+        .rack_bank => |b| .{ .dev = b.dev, .pad = null, .fill = true },
         else => null,
     };
 }

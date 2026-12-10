@@ -49,6 +49,8 @@ pub const Panel = enum {
     settings,
     /// Live workflow: right-click on an arrangement clip (State.clip).
     clip,
+    /// Sampler Rack: right-click on a pad (State.pad).
+    pad,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -68,6 +70,7 @@ pub const Panel = enum {
             .area => "Area",
             .settings => "Settings",
             .clip => "Clip",
+            .pad => "Pad",
         };
     }
 };
@@ -120,6 +123,13 @@ pub const Act = union(enum) {
     clip_delete,
     /// Track headers: the selected track's colour.
     track_color: u8,
+    // Sampler Rack pad menu (State.pad)
+    pad_rename,
+    pad_clear,
+    pad_duplicate,
+    pad_reverse,
+    pad_gate,
+    pad_choke: u8,
     density: u8,
     show_area: u16,
     show_ghosts,
@@ -160,6 +170,8 @@ pub const State = struct {
     /// The clip a clip menu was opened on, and the timeline tick under the pointer.
     clip: core.Id = 0,
     at: core.Tick = 0,
+    /// The pad a pad menu was opened on.
+    pad: core.Id = 0,
     panel: Panel = .area,
     /// D93: opened on a note — the quick note actions are the top level.
     on_notes: bool = false,
@@ -292,6 +304,7 @@ fn build(v: *View) void {
     const top = nil;
     if (s.panel == .settings) return buildSettings(v);
     if (s.panel == .clip) return buildClip(v);
+    if (s.panel == .pad) return buildPad(v);
     // a few actions for this panel
     switch (s.panel) {
         .arrangement => {
@@ -508,6 +521,7 @@ fn run(v: *View, a: Act) void {
         .menu_style => |st| setStyle(v, st),
         .track_color => |k| if (v.sel_track) |tid| v.edit(.{ .set_track_color = .{ .track = tid, .color = colourRgb(v, k) } }, 0),
         .clip_rename, .clip_color, .clip_duplicate, .clip_split, .clip_reverse, .clip_consolidate, .clip_warp, .clip_delete => clipAct(v, p, a),
+        .pad_rename, .pad_clear, .pad_duplicate, .pad_reverse, .pad_gate, .pad_choke => @import("inst_ui.zig").padAct(v, p, s.pad, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
         .density => |k| {
@@ -585,6 +599,33 @@ pub fn openClip(v: *View, id: core.Id, x: f32, y: f32) void {
     v.ctx.at = @max(0, v.snap(v.xToTick(v.layout(), x), .{}));
     v.ctx.n = 0;
     buildClip(v);
+}
+
+/// Sampler Rack: right-click on a pad.
+fn buildPad(v: *View) void {
+    const s = &v.ctx;
+    const p = v.project orelse return;
+    const l = core.project.findPad(p, s.pad) orelse return;
+    const pd = p.tracks.items[l.track].pads.items[l.index];
+    _ = add(s, nil, "Rename", .pad_rename, null);
+    _ = add(s, nil, "Clear", .pad_clear, null);
+    _ = add(s, nil, "Duplicate", .pad_duplicate, null);
+    _ = add(s, nil, "Reverse", .pad_reverse, pd.p[core.fx.pad.reverse] >= 0.5);
+    _ = add(s, nil, "Gate (hold to play)", .pad_gate, pd.p[core.fx.pad.mode] >= 0.5);
+    const ch = add(s, nil, "Choke group", .sub, null);
+    _ = add(s, ch, "None", .{ .pad_choke = 0 }, pd.choke == 0);
+    for (1..9) |g| {
+        var b: [12]u8 = undefined;
+        _ = add(s, ch, std.fmt.bufPrint(&b, "Group {d}", .{g}) catch "Group", .{ .pad_choke = @intCast(g) }, pd.choke == g);
+    }
+}
+
+/// Open the pad menu for a right-click on pad `id` at (x, y).
+pub fn openPad(v: *View, id: core.Id, x: f32, y: f32) void {
+    open(v, .pad, at.nil, x, y);
+    v.ctx.pad = id;
+    v.ctx.n = 0;
+    buildPad(v);
 }
 
 /// D106 Settings dropdown: app-wide toggles, one sub-level per setting (add new settings here).

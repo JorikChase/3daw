@@ -1529,13 +1529,27 @@ test "app M4: MIDI over MCP — instrument, clip, notes, expression; render play
         try testing.expectEqual(core.TrackKind.midi, tr2.kind);
         try testing.expect(tr2.devices.items[0].instrument);
 
-        // ⌘K "Export stems" with no path: the user is told what is missing (polish-3; it closed silently)
+        // ⌘K "Export stems" with no path: the folder dialog. Headless = the stub; nothing
+        // queued = cancelled (never blocks), and the user is told (polish-3; it closed silently)
         {
             var nsink = Sink.init(gpa);
             defer nsink.deinit();
             app.pal.queryScoped("stems", .all, &.{ .ctx = &nsink, .addFn = Sink.add });
+            const asks = app_mod.file_dialog.asks;
             try app.pal.run(.action, @intFromEnum(app_mod.palette.Action.export_stems), t2, null);
-            try testing.expect(std.mem.indexOf(u8, app.message(), "needs a path") != null);
+            try testing.expect(std.mem.indexOf(u8, app.message(), "no file chosen") != null);
+            try testing.expectEqual(asks + 1, app_mod.file_dialog.asks);
+            try testing.expect(!app_mod.file_dialog.last_ask.?.save and app_mod.file_dialog.last_ask.?.kind == .export_folder);
+        }
+        // ⌘K "Export song as MIDI file" with no path: the save dialog's answer, extension added
+        {
+            app.pal.text.clearRetainingCapacity();
+            const want = try std.fmt.allocPrint(arena, "{s}/from-dialog", .{base});
+            try app_mod.file_dialog.answer(&.{want});
+            try app.pal.run(.action, @intFromEnum(app_mod.palette.Action.export_midi), t2, null);
+            try testing.expect(app_mod.file_dialog.last_ask.?.save and app_mod.file_dialog.last_ask.?.answered);
+            try tmp.dir.access(io, "from-dialog.mid", .{});
+            try testing.expectEqualStrings(base, app_mod.file_dialog.lastFolder(.midi));
         }
 
         var job: mcp.Job = .{ .req = .{ .save = folder }, .arena = arena };
@@ -2186,6 +2200,119 @@ test "app instruments over MCP: sampler / drum rack / specimen, sample once per 
         try testing.expectEqual(@as(usize, 16), app.project.tracks.items[1].pads.items.len);
         try testing.expectEqual(@as(usize, 8), app.project.tracks.items[1].zones.items.len);
         try testing.expectEqualStrings("Kick", app.project.tracks.items[1].pads.items[0].name.slice());
+    }
+}
+
+test "app Sampler Rack over MCP: a folder fills pads in name order, files fill empty pads, replace, swap / copy, pad settings, undo, render, save/open, drop on a MIDI track" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    try tmp.dir.createDirPath(io, "kit/sub");
+    // written out of order: the rack sorts a folder by name
+    for ([_][]const u8{ "kit/05 Tom.wav", "kit/01 Kick.wav", "kit/03 Hat.wav", "kit/02 Snare.wav", "kit/04 Clap.wav", "kit/sub/06 Ride.wav" }) |n| try writeSaw(gpa, io, tmp.dir, n);
+    try tmp.dir.writeFile(io, .{ .sub_path = "kit/notes.txt", .data = "not audio" });
+    try writeSaw(gpa, io, tmp.dir, "Perc A.wav");
+    try writeSaw(gpa, io, tmp.dir, "Perc B.wav");
+    try writeSaw(gpa, io, tmp.dir, "Vox.wav");
+    const kit = try std.fmt.allocPrint(arena, "{s}/kit", .{base});
+    const pa = try std.fmt.allocPrint(arena, "{s}/Perc A.wav", .{base});
+    const pbb = try std.fmt.allocPrint(arena, "{s}/Perc B.wav", .{base});
+    const vox = try std.fmt.allocPrint(arena, "{s}/Vox.wav", .{base});
+    const folder = try std.fmt.allocPrint(arena, "{s}/Rack.3daw", .{base});
+    var rack_track: i64 = 0;
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .plugins = .{ .scan = false, .marker_path = "" } });
+        defer app.destroy();
+        var mailbox: mcp.Mailbox = .{};
+        var ui: UiThread = .{ .app = app, .mailbox = &mailbox };
+        const th = try std.Thread.spawn(.{}, UiThread.run, .{&ui});
+        const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = 0 });
+        var ub: [64]u8 = undefined;
+        var c: Client = .{ .io = io, .gpa = gpa, .arena = arena, .url = srv.url(&ub) };
+        _ = try c.rpc("initialize", .{ .protocolVersion = "2025-11-25", .capabilities = .{}, .clientInfo = .{ .name = "r", .version = "0" } });
+        rack_track = int(try c.call("track_add", .{ .name = "Rack", .kind = "midi" }), "created");
+        // a folder, onto a new rack on that track: pads C1 … in name order (subfolder included)
+        const l1 = try c.call("rack_load", .{ .track = rack_track, .paths = .{kit} });
+        const dev = int(l1, "device");
+        try testing.expectEqual(@as(usize, 6), l1.get("loaded").?.array.items.len);
+        try testing.expectEqual(@as(i64, 36), l1.get("loaded").?.array.items[0].object.get("note").?.integer);
+        // two more files fill the next empty pads; one dropped on D1 (38) replaces it
+        _ = try c.call("rack_load", .{ .device = dev, .paths = .{ pa, pbb } });
+        _ = try c.call("rack_load", .{ .device = dev, .paths = .{vox}, .note = 38, .replace = true });
+        const Names = struct {
+            fn of(cl: *Client, a: std.mem.Allocator, d: i64) ![]const []const u8 {
+                const st = try cl.call("rack_state", .{ .device = d });
+                var out: std.ArrayList([]const u8) = .empty;
+                for (st.get("pads").?.array.items) |pd| try out.append(a, pd.object.get("name").?.string);
+                return out.items;
+            }
+        };
+        const want = [_][]const u8{ "01 Kick", "02 Snare", "Vox", "04 Clap", "05 Tom", "06 Ride", "Perc A", "Perc B" };
+        var got = try Names.of(&c, arena, dev);
+        try testing.expectEqual(want.len, got.len);
+        for (want, got) |w, g| try testing.expectEqualStrings(w, g);
+        // undo the replace: D1 is "03 Hat" again (one step)
+        _ = try c.call("project_undo", .{});
+        got = try Names.of(&c, arena, dev);
+        try testing.expectEqualStrings("03 Hat", got[2]);
+        // swap C1 ↔ D1, then copy C#1 onto C3 (a pad made there); undo the copy
+        _ = try c.call("rack_swap", .{ .device = dev, .a = 36, .b = 38 });
+        got = try Names.of(&c, arena, dev);
+        try testing.expectEqualStrings("03 Hat", got[0]);
+        try testing.expectEqualStrings("01 Kick", got[2]);
+        _ = try c.call("rack_swap", .{ .device = dev, .a = 37, .b = 60, .copy = true });
+        try testing.expectEqual(@as(usize, 9), (try Names.of(&c, arena, dev)).len);
+        _ = try c.call("project_undo", .{});
+        try testing.expectEqual(@as(usize, 8), (try Names.of(&c, arena, dev)).len);
+        // pad settings
+        _ = try c.call("rack_pad_set", .{ .device = dev, .note = 36, .transpose = 12, .fine = -10, .mode = "gate", .choke = 1, .end = 0.5, .name = "Hat Hi" });
+        const st = try c.call("rack_state", .{ .device = dev });
+        const p0 = st.get("pads").?.array.items[0].object;
+        try testing.expectEqualStrings("Hat Hi", p0.get("name").?.string);
+        try testing.expectEqualStrings("gate", p0.get("mode").?.string);
+        try testing.expectEqual(@as(i64, 1), p0.get("choke").?.integer);
+        try testing.expectEqual(@as(f64, 12), num(p0.get("transpose").?));
+        try testing.expectEqualStrings("BadValue", try c.callErr("rack_pad_set", .{ .device = dev, .note = 36, .mode = "loop" }));
+        // play pads from a MIDI clip; render
+        const cl = int(try c.call("midi_clip_add", .{ .track = rack_track, .start = 0, .length = 4 * q }), "created");
+        _ = try c.call("notes_add", .{ .clip = cl, .notes = .{ .{ .tick = 0, .length = q, .key = 36 }, .{ .tick = q, .length = q, .key = 37, .velocity = 0.5 }, .{ .tick = 2 * q, .length = q, .key = 43 } } });
+        const out = try std.fmt.allocPrint(arena, "{s}/rack.wav", .{base});
+        _ = try c.call("render_offline", .{ .start = 0, .end = 4 * q, .path = out });
+        _ = try c.call("project_save", .{ .path = folder });
+        srv.stop();
+        ui.stop.store(true, .release);
+        th.join();
+        var w = try io_mod.wav.readFile(gpa, io, tmp.dir, "rack.wav");
+        defer w.deinit(gpa);
+        try testing.expect(dsp.meter.peak(w.channels[0]) > 0.05);
+        // audio dropped on an empty MIDI track: a rack with the files loaded
+        const t2 = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Drop"), .kind = .midi } })).created;
+        try testing.expect(try app_mod.rack_ctl.dropOnTrack(app, t2, &.{ pa, pbb }));
+        const tr2 = app.project.findTrack(t2).?;
+        try testing.expectEqual(core.project.DeviceKind.drums, tr2.devices.items[core.project.instrumentIndex(tr2).?].kind);
+        try testing.expectEqual(@as(usize, 2), tr2.zones.items.len);
+        // …not on an audio track
+        const t3 = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Audio") } })).created;
+        try testing.expect(!try app_mod.rack_ctl.dropOnTrack(app, t3, &.{pa}));
+    }
+    {
+        // reopened: the rack, its samples (media in the project folder) and settings
+        const app = try App.create(gpa, io, .{ .project_folder = folder, .device = .none, .sample_rate = 48_000, .plugins = .{ .scan = false, .marker_path = "" } });
+        defer app.destroy();
+        const t = app.project.findTrack(@intCast(rack_track)).?;
+        try testing.expectEqual(@as(usize, 8), t.zones.items.len);
+        const d = t.devices.items[core.project.instrumentIndex(t).?].id;
+        const pd = t.pads.items[core.project.padAtNote(t, d, 36).?];
+        try testing.expectEqualStrings("Hat Hi", pd.name.slice());
+        try testing.expectEqual(@as(f32, 1), pd.p[core.fx.pad.mode]);
+        try testing.expectEqual(@as(f32, 0.5), pd.p[core.fx.pad.end]);
+        for (t.zones.items) |z| try testing.expect(std.mem.startsWith(u8, app.project.findMedia(z.media).?.path.slice(), "media/"));
     }
 }
 

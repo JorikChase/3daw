@@ -484,8 +484,13 @@ pub const pad = struct {
     pub const start = 13;
     pub const reverse = 14;
     pub const vel_amp = 15;
+    /// Sampler Rack additions: fine tune, sample end, trigger mode (one-shot / gate).
+    pub const fine = 16;
+    pub const end = 17;
+    pub const mode = 18;
 };
-pub const max_pad_params = 16;
+pub const max_pad_params = 19;
+pub const pad_modes = [_][]const u8{ "One-shot", "Gate" };
 pub const pad_filters = [_][]const u8{ "Off", "LP 12", "HP 12", "BP 12" };
 pub const pad_specs = [_]Spec{
     .{ .name = "Gain", .unit = "dB", .min = -48, .max = 12, .def = 0 },
@@ -504,6 +509,9 @@ pub const pad_specs = [_]Spec{
     .{ .name = "Start", .unit = "%", .min = 0, .max = 0.99, .def = 0 },
     .{ .name = "Reverse", .min = 0, .max = 1, .def = 0, .scale = .toggle },
     .{ .name = "Vel > Amp", .unit = "%", .min = 0, .max = 1, .def = 0.8 },
+    .{ .name = "Fine", .unit = "ct", .min = -100, .max = 100, .def = 0 },
+    .{ .name = "End", .unit = "%", .min = 0.01, .max = 1, .def = 1 },
+    .{ .name = "Mode", .min = 0, .max = 1, .def = 0, .scale = .choice, .choices = &pad_modes },
 };
 pub fn padDefaults() [max_pad_params]f32 {
     var v: [max_pad_params]f32 = @splat(0);
