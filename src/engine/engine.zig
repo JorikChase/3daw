@@ -234,6 +234,8 @@ const Rt = struct {
     fake_bufs: [2][max_block]f32 = undefined,
     /// Input peaks (f32 bits), max since the last snapshot; number of input channels seen.
     in_peak: [max_inputs]core.rt.Atomic(u32) = @splat(.init(0)),
+    /// Frames processed since creation (playing or not): the clock of the meters' peak hold.
+    frames: core.rt.Atomic(u64) = .init(0),
     n_in: core.rt.Atomic(u32) = .init(0),
     // device side
     ceiling: f32 = 1,
@@ -276,6 +278,10 @@ pub const Engine = struct {
     published_latency: u32 = 0,
     published_armed: bool = false,
     last_meter: MeterMsg = .{},
+    /// Peak hold shared by every `snapshot` reader (UI frame, MCP status_get, settings): the
+    /// audio thread's peaks are swapped to zero once, then held here for one to two windows
+    /// of processed audio, so a second reader sees the same peak instead of silence.
+    hold: PeakHold = .{},
     midi_recorder: graph.midi.Recorder = .{},
     /// Parallel render pool (par.zig), owned here; the renderer points at it while it renders.
     par: ?*par_mod.Par = null,
@@ -520,9 +526,15 @@ pub const Engine = struct {
             };
         }
         s.master_peak = acc.master;
+        e.hold.apply(e.rt.frames.load(.monotonic), @intFromFloat(e.sample_rate * peak_hold_s), &s);
         s.n_mods = acc.n_mods; // values persist across snapshots (latest message wins)
         @memcpy(s.mods[0..acc.n_mods], acc.mods[0..acc.n_mods]);
         return s;
+    }
+
+    /// Forget the held peaks (tests; a device change).
+    pub fn dropPeakHold(e: *Engine) void {
+        e.hold = .{ .t0 = e.rt.frames.load(.monotonic) };
     }
 
     /// D75: session clips started / stopped since the last call (capture to the arrangement).
@@ -816,6 +828,74 @@ pub const Engine = struct {
     // ---- end M5 MIDI
 };
 
+/// Peaks since the start of the current window and the whole previous one. Readers get
+/// max(cur, prev): a peak stays visible for one to two windows whoever drained it. Windows are
+/// counted in processed audio frames, so a peak only falls once newer audio has replaced it
+/// (headless, with no audio running, the last peak stays put).
+pub const peak_hold_s: f64 = 0.06;
+const PeakWin = struct {
+    in: [max_inputs]f32 = @splat(0),
+    tr: [max_tracks][2]f32 = @splat(.{ 0, 0 }),
+    master: [2]f32 = .{ 0, 0 },
+};
+const PeakHold = struct {
+    t0: u64 = 0,
+    n: u16 = 0,
+    ids: [max_tracks]core.Id = @splat(0),
+    cur: PeakWin = .{},
+    prev: PeakWin = .{},
+
+    fn apply(h: *PeakHold, now: u64, win: u64, s: *Status) void {
+        if (now -| h.t0 >= win) {
+            h.prev = if (now -| h.t0 >= 2 * win) .{} else h.cur;
+            h.cur = .{};
+            h.t0 = now;
+        }
+        // a track that moved or changed id starts its hold afresh
+        for (0..s.n_tracks) |i| if (i >= h.n or h.ids[i] != s.tracks[i].id) {
+            h.cur.tr[i] = .{ 0, 0 };
+            h.prev.tr[i] = .{ 0, 0 };
+            h.ids[i] = s.tracks[i].id;
+        };
+        h.n = @intCast(s.n_tracks);
+        for (0..max_inputs) |i| {
+            h.cur.in[i] = @max(h.cur.in[i], s.in_peaks[i]);
+            s.in_peaks[i] = @max(h.cur.in[i], h.prev.in[i]);
+        }
+        for (0..s.n_tracks) |i| {
+            m_max(&h.cur.tr[i], s.tracks[i].peak);
+            s.tracks[i].peak = .{ @max(h.cur.tr[i][0], h.prev.tr[i][0]), @max(h.cur.tr[i][1], h.prev.tr[i][1]) };
+        }
+        m_max(&h.cur.master, s.master_peak);
+        s.master_peak = .{ @max(h.cur.master[0], h.prev.master[0]), @max(h.cur.master[1], h.prev.master[1]) };
+    }
+};
+
+test "peak hold: a second reader inside the window sees the same peak" {
+    var h: PeakHold = .{};
+    var a: Status = .{};
+    a.in_peaks[0] = 0.5;
+    a.n_tracks = 1;
+    a.tracks[0] = .{ .id = 7, .peak = .{ 0.25, 0.3 } };
+    a.master_peak = .{ 0.4, 0.4 };
+    const w: u64 = 2880;
+    h.apply(100_000, w, &a); // the UI frame drained the peaks
+    var b: Status = .{}; // status_get right after: the audio thread has nothing new
+    b.n_tracks = 1;
+    b.tracks[0] = .{ .id = 7, .peak = .{ 0, 0 } };
+    h.apply(100_000 + 256, w, &b);
+    try std.testing.expectEqual(@as(f32, 0.5), b.in_peaks[0]);
+    try std.testing.expectEqual([2]f32{ 0.25, 0.3 }, b.tracks[0].peak);
+    try std.testing.expectEqual([2]f32{ 0.4, 0.4 }, b.master_peak);
+    // one window later it is still held (previous window), two later it has fallen
+    var c: Status = .{};
+    h.apply(100_000 + w + 1, w, &c);
+    try std.testing.expectEqual(@as(f32, 0.5), c.in_peaks[0]);
+    var d: Status = .{};
+    h.apply(100_000 + 3 * w, w, &d);
+    try std.testing.expectEqual(@as(f32, 0), d.in_peaks[0]);
+}
+
 fn m_max(a: *[2]f32, b: [2]f32) void {
     a.* = .{ @max(a[0], b[0]), @max(a[1], b[1]) };
 }
@@ -835,6 +915,7 @@ fn cycle(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void 
     // Realtime tripwire (docs/perf/2026-12.md): no-op unless the rtcheck interposer is loaded.
     core.rt.tripwire.enter();
     defer core.rt.tripwire.leave();
+    defer _ = rt.frames.fetchAdd(out_l.len, .monotonic);
     var off: usize = 0;
     const host0 = rt.renderer.block_host; // M5 MIDI: each chunk's own start time
     defer rt.renderer.block_host = host0;

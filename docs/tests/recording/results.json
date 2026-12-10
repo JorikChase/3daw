@@ -1,7 +1,7 @@
 {
  "part": "recording",
  "date": "2026-12-10",
- "passed": 18,
+ "passed": 19,
  "total": 19,
  "checks": [
   {
@@ -26,13 +26,13 @@
    "step": "panel",
    "id": "panel.input_meters_move",
    "pass": true,
-   "detail": "input meters [-16.0, -22.0] dBFS (input 1 ≈ −12, input 2 ≈ −18)"
+   "detail": "input meters [-12.0, -18.1] dBFS (input 1 ≈ −12, input 2 ≈ −18)"
   },
   {
    "step": "panel",
    "id": "status.input_peaks",
-   "pass": false,
-   "detail": "status_get.audio.input_peak_db [-150, -150] (the panel showed [-16.0, -22.0])"
+   "pass": true,
+   "detail": "status_get.audio.input_peak_db [-12.041200637817383, -18.061800003051758] (the panel showed [-12.0, -18.1])"
   },
   {
    "step": "menus",
@@ -129,7 +129,7 @@
      "Space",
      "Space (stop)"
     ],
-    "seconds": 9.9,
+    "seconds": 9.33,
     "correct": true
    },
    "B": {
@@ -139,13 +139,13 @@
      "Space",
      "Space (stop)"
     ],
-    "seconds": 9.389,
+    "seconds": 9.894,
     "correct": true
    },
    "verdict": "B. Its take is moved exactly 480 samples (10 ms) earlier, to where it was played against the song; A stays where the audio arrived, late by the whole round trip. Setting it is 4 clicks from the gear (Live: Preferences ▸ Audio, a number field). With an interface the reported input + output latency is added automatically, as in Live.",
    "metrics": {
     "shift measured": "480.0 samples",
-    "set via menu": "4 clicks, 0.15 s"
+    "set via menu": "4 clicks, 0.17 s"
    }
   },
   {
@@ -176,9 +176,7 @@
    }
   }
  ],
- "findings": [
-  "**MCP `status_get` input peaks and track meters drain the same registers as the UI (bigger):** `Engine.snapshot` swaps the input peaks and merges the meter messages, and both the UI frame and `status_get` take a snapshot. With a device, `status_get` sees only what arrived since the last frame (a few ms) and steals that peak from the on-screen meter; headless it reads −150 dB right after the UI has shown −16 dB. Needs a peak-hold (or a per-reader max) instead of swap-to-zero. Fixed here only for `engine_advance`, which took a snapshot just to report the playhead and so ate every peak it had produced (the panel meters read −160 dB headless before this branch)."
- ],
+ "findings": [],
  "shots": [
   "01-audio-panel.png",
   "02-settings-record.png",
@@ -199,8 +197,8 @@
    "out_latency": "0.0 ms",
    "overall": "0.0 ms (incl. 0.0 ms driver error compensation)",
    "mic": "blocked",
-   "1": -16.0,
-   "2": -22.0
+   "1": -12.0,
+   "2": -18.1
   },
   "take_A": {
    "start": 2822400,
@@ -208,7 +206,7 @@
    "peak_db": -12.041199826559248,
    "hz": 220.0
   },
-  "wall_seconds": 29.1,
-  "app_log_tail": "info: 3DAW aa82870-20261210 starting; macOS 26.6.2; pid 92814\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-92814/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 26.5,
+  "app_log_tail": "info: 3DAW 64799ad-20261210 starting; macOS 26.6.2; pid 7921\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.470 (build 470); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-7921/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

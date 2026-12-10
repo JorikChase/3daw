@@ -451,9 +451,14 @@ test "meters: per-track and master peaks reach snapshot" {
     try testing.expect(s.tracks[0].peak[0] > s.tracks[0].peak[1]); // panned left
     try testing.expect(s.tracks[1].peak[1] > s.tracks[1].peak[0]); // panned right
     try testing.expect(s.master_peak[0] > 0.05);
-    const s2 = e.snapshot(); // nothing processed since: peaks reset, list kept
+    const s2 = e.snapshot(); // a second reader inside the hold window sees the same peaks
     try testing.expectEqual(@as(usize, 2), s2.n_tracks);
-    try testing.expectEqual(@as(f32, 0), s2.master_peak[0]);
+    try testing.expectEqual(s.master_peak, s2.master_peak);
+    try testing.expectEqual(s.tracks[0].peak, s2.tracks[0].peak);
+    e.dropPeakHold(); // the hold runs out
+    const s3 = e.snapshot(); // nothing processed since: peaks reset, list kept
+    try testing.expectEqual(@as(usize, 2), s3.n_tracks);
+    try testing.expectEqual(@as(f32, 0), s3.master_peak[0]);
 }
 
 /// One mono media (`x`, 48 kHz) on one track (no devices), 120 BPM.
@@ -2739,7 +2744,9 @@ test "audio setup: input meters see every channel; a disabled channel records si
     try testing.expectEqual(@as(u8, 2), s.n_inputs);
     try testing.expectEqual(@as(f32, 0.5), s.in_peaks[0]);
     try testing.expectEqual(@as(f32, 0.25), s.in_peaks[1]);
-    try testing.expectEqual(@as(f32, 0), e.snapshot().in_peaks[0]); // read resets
+    try testing.expectEqual(@as(f32, 0.5), e.snapshot().in_peaks[0]); // a second reader sees it too
+    e.dropPeakHold();
+    try testing.expectEqual(@as(f32, 0), e.snapshot().in_peaks[0]); // reset once the hold runs out
 
     try e.applySetup(.{ .in_mask = 0b10 }); // channel 1 off
     const takes = try recordFake(e, 0, &a);
