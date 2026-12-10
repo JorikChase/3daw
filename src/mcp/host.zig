@@ -315,7 +315,9 @@ pub const TuneRequest = union(enum) {
     preset: struct { device: core.Id, name: []const u8 },
 };
 
-pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8, hold: bool = false };
+pub const max_drag_via = 8;
+/// `via`: points the pointer passes through between `from` and `to` (one bent stroke).
+pub const DragRequest = struct { from: ClickTarget, to: ClickTarget, mods: Mods = .{}, steps: u8 = 8, hold: bool = false, via: [max_drag_via][2]f32 = undefined, n_via: u8 = 0 };
 
 pub const DragResult = struct { from: ClickResult, to: ClickResult };
 

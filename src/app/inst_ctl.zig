@@ -75,7 +75,7 @@ pub fn handle(app: *App, r: mcp.InstRequest, a: std.mem.Allocator, s: *Stringify
                 app.engine.processCycle(&.{}, l[0..m], rr[0..m]);
                 done += m;
             }
-            try s.write(.{ .ok = true, .samples = done, .playhead = app.engine.snapshot().playhead });
+            try s.write(.{ .ok = true, .samples = done, .playhead = app.engine.playheadTick() });
         },
         .readout => {
             const loc = app.project.findDevice(r.device) orelse return error.NotFound;

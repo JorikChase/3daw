@@ -36,6 +36,8 @@ const A = core.arrange;
 const none = core.project.none;
 const tpq = core.time.ticks_per_quarter;
 
+pub const DupAt = struct { track: Id, start: Tick };
+
 pub const State = struct {
     /// Time selection / insert marker (`t0 == t1`). `tr_anchor`/`tr_end`: the track rows it spans.
     on: bool = false,
@@ -52,6 +54,11 @@ pub const State = struct {
     body_selects: ?bool = null,
     /// Selected clips (audio and MIDI) beyond the classic single `View.sel_clip`.
     clips: std.ArrayList(Id) = .empty,
+    /// ⌘D on clips: where the copies will land. Once they exist they become the selection
+    /// (Live), so ⌘D again continues the row instead of rewriting the same copy.
+    dup_follow: [16]DupAt = undefined,
+    dup_n: u8 = 0,
+    dup_wait: u8 = 0,
     /// ⌘C / ⌘X: clips by value (core.arrange.ClipData) and the time length they cover.
     board: []A.ClipData = &.{},
     board_span: Tick = 0,
@@ -792,8 +799,85 @@ fn send(v: *View, r: A.Request) void {
     v.req(.{ .arrange = r });
 }
 
+/// Where `core.arrange.duplicateClips` puts the copies of `cls`: each one the clips' joint span
+/// later, on its own track.
+fn expectCopies(v: *View, p: *const core.Project, cls: []const Id) void {
+    var lo: Tick = std.math.maxInt(Tick);
+    var hi: Tick = std.math.minInt(Tick);
+    for (cls) |id| if (clipSpan(p, id)) |sp| {
+        lo = @min(lo, sp.start);
+        hi = @max(hi, sp.end);
+    };
+    v.arr.dup_n = 0;
+    v.arr.dup_wait = 0;
+    if (hi <= lo) return;
+    for (cls) |id| if (clipSpan(p, id)) |sp| {
+        if (v.arr.dup_n == v.arr.dup_follow.len) break;
+        v.arr.dup_follow[v.arr.dup_n] = .{ .track = sp.track, .start = sp.start + (hi - lo) };
+        v.arr.dup_n += 1;
+    };
+}
+
+fn clipSpan(p: *const core.Project, id: Id) ?struct { track: Id, start: Tick, end: Tick } {
+    const any = core.project.findAnyClip(p, id) orelse return null;
+    return switch (any) {
+        .audio => |l| blk: {
+            const c = p.tracks.items[l.track].clips.items[l.clip];
+            break :blk .{ .track = p.tracks.items[l.track].id, .start = c.start, .end = c.start + c.length };
+        },
+        .midi => |l| blk: {
+            const c = p.tracks.items[l.track].midi_clips.items[l.index];
+            break :blk .{ .track = p.tracks.items[l.track].id, .start = c.start, .end = c.start + c.length };
+        },
+    };
+}
+
+/// The copies a clip ⌘D asked for, once the project has them: select them (one: as a title-bar
+/// click does; several: the multi-selection). Gives up after a few frames (the edit failed).
+pub fn followCopies(v: *View, p: *const core.Project) void {
+    if (v.arr.dup_n == 0) return;
+    var ids: [16]Id = undefined;
+    for (v.arr.dup_follow[0..v.arr.dup_n], 0..) |d, k| {
+        const ti = p.trackIndex(d.track) orelse return giveUp(v);
+        const t = &p.tracks.items[ti];
+        var found: ?Id = null;
+        for (t.clips.items) |c| if (c.start == d.start and c.lane == none) {
+            found = c.id;
+        };
+        if (found == null) for (t.midi_clips.items) |c| if (c.start == d.start and c.lane == none) {
+            found = c.id;
+        };
+        ids[k] = found orelse return giveUp(v);
+    }
+    const n = v.arr.dup_n;
+    v.arr.dup_n = 0;
+    selectClip(v, p, ids[0]);
+    if (n == 1) return;
+    v.sel_clip = null;
+    v.pr.sel_clip = null;
+    var lo: Tick = std.math.maxInt(Tick);
+    var hi: Tick = std.math.minInt(Tick);
+    for (ids[0..n]) |id| if (clipSpan(p, id)) |sp| {
+        lo = @min(lo, sp.start);
+        hi = @max(hi, sp.end);
+        v.arr.clips.append(v.gpa, id) catch {};
+        if (p.trackIndex(sp.track)) |i| {
+            if (i < (p.trackIndex(v.arr.tr_anchor) orelse i)) v.arr.tr_anchor = sp.track;
+            if (i > (p.trackIndex(v.arr.tr_end) orelse i)) v.arr.tr_end = sp.track;
+        }
+    };
+    v.arr.t0 = lo;
+    v.arr.t1 = hi;
+}
+
+fn giveUp(v: *View) void {
+    v.arr.dup_wait +|= 1;
+    if (v.arr.dup_wait > 30) v.arr.dup_n = 0;
+}
+
 fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
     const eq = std.mem.eql;
+    followCopies(v, p); // a ⌘D before the next frame still continues from the copies
     const r = range(v);
     const has_range = v.arr.on and r.end > r.start and !v.arr.from_clip;
     const trs = reqTracks(v, p);
@@ -823,6 +907,7 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
             return true;
         }
         if (cls.len == 0) return false;
+        expectCopies(v, p, cls);
         send(v, .{ .op = .duplicate, .clips = cls });
         return true;
     }

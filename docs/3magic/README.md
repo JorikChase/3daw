@@ -27,7 +27,7 @@ Branch `claude/alchemy-concept`. Design boards: `design/concepts/alchemy/` (3mag
 - **Workspace preset** `design/presets/3magic.zon` ("3MAGIC"): the grid on top, arrangement and
   devices below.
 - **MCP** tool `magic` (op: state, tool, place, route, dam, land, erase, flip, rotate, step,
-  preview) and tree ids `magic.map`, `magic.tool.<tool>`, `magic.tile.<x>.<y>.<kind>`.
+  preview) and tree ids `magic.map`, `magic.tool.<tool>`, `magic.tile.<x>.<y>.<kind>` (a second piece of the same kind on that tile, stacked above or below, is `….<kind>.2`).
 
 Screenshots (over MCP, `--no-audio --no-plugin-scan`): `design/concepts/alchemy/renders/ingame/`
 — `01-3magic-normal`, `02-3magic-flipped`, `03-placing-waterway-route` (ghost route),

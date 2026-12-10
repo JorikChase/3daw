@@ -1,0 +1,214 @@
+{
+ "part": "recording",
+ "date": "2026-12-10",
+ "passed": 18,
+ "total": 19,
+ "checks": [
+  {
+   "step": "panel",
+   "id": "panel.opens_from_gear",
+   "pass": true,
+   "detail": "gear ▸ Audio ▸ Audio panel: meters, latency"
+  },
+  {
+   "step": "panel",
+   "id": "panel.rows",
+   "pass": true,
+   "detail": "{'input': 'Fake test signal (TDAW_FAKE_INPUT)', 'rate': '48.0 kHz', 'buffer': '128 samples', 'overall': '0.0 ms (incl. 0.0 ms driver error compensation)', 'mic': 'blocked'}"
+  },
+  {
+   "step": "panel",
+   "id": "panel.fake_input_named",
+   "pass": true,
+   "detail": "Fake test signal (TDAW_FAKE_INPUT)"
+  },
+  {
+   "step": "panel",
+   "id": "panel.input_meters_move",
+   "pass": true,
+   "detail": "input meters [-16.0, -22.0] dBFS (input 1 ≈ −12, input 2 ≈ −18)"
+  },
+  {
+   "step": "panel",
+   "id": "status.input_peaks",
+   "pass": false,
+   "detail": "status_get.audio.input_peak_db [-150, -150] (the panel showed [-16.0, -22.0])"
+  },
+  {
+   "step": "menus",
+   "id": "record.items",
+   "pass": true,
+   "detail": "['Count-in', 'Default warp mode', 'Exclusive arm', 'Exclusive solo', 'Record quantisation']"
+  },
+  {
+   "step": "menus",
+   "id": "midi.ports_listed",
+   "pass": true,
+   "detail": "MIDI inputs: ['No MIDI inputs connected']"
+  },
+  {
+   "step": "menus",
+   "id": "settings.zon_saved",
+   "pass": true,
+   "detail": "$HOME/Library/Application Support/3DAW/settings.zon: count_in in file True"
+  },
+  {
+   "step": "take",
+   "id": "arm.header_button",
+   "pass": true,
+   "detail": "Vox armed True"
+  },
+  {
+   "step": "take",
+   "id": "rec.status_while_recording",
+   "pass": true,
+   "detail": "recording True, playing True, playhead 6.00 beats"
+  },
+  {
+   "step": "take",
+   "id": "live.waveform_grows",
+   "pass": true,
+   "detail": "share of lane columns with ink over beats 4–8: half-way 0.51, at the end 1.00"
+  },
+  {
+   "step": "take",
+   "id": "take.clip_created",
+   "pass": true,
+   "detail": "clip rec-0001-t4"
+  },
+  {
+   "step": "take",
+   "id": "take.file_holds_input",
+   "pass": true,
+   "detail": "96000 frames (2.00 s), peak -12.0 dBFS, 220.0 Hz"
+  },
+  {
+   "step": "take",
+   "id": "take.length",
+   "pass": true,
+   "detail": "96000 frames for a 2.00 s take"
+  },
+  {
+   "step": "take",
+   "id": "compA.lands_at_record_start",
+   "pass": true,
+   "detail": "start 2822400 ticks = 4.0000 beats (record started at 4)"
+  },
+  {
+   "step": "latency",
+   "id": "comp.menu_sets_10ms",
+   "pass": true,
+   "detail": "Overall latency: 10.0 ms (incl. 10.0 ms driver error compensation)"
+  },
+  {
+   "step": "latency",
+   "id": "status.overall_ms",
+   "pass": true,
+   "detail": "status_get.audio.overall_ms 10"
+  },
+  {
+   "step": "latency",
+   "id": "compB.lands_10ms_early",
+   "pass": true,
+   "detail": "start 8453088 ticks, want 8453088 (12 beats − 480 samples = 14112 ticks)"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Latency compensation (same 2 s take, record started on the beat)",
+   "A": {
+    "label": "A: compensation 0 (no compensation)",
+    "steps": [
+     "record on (F9)",
+     "Space",
+     "Space (stop)"
+    ],
+    "seconds": 9.9,
+    "correct": true
+   },
+   "B": {
+    "label": "B: +10 ms driver error compensation",
+    "steps": [
+     "record on (F9)",
+     "Space",
+     "Space (stop)"
+    ],
+    "seconds": 9.389,
+    "correct": true
+   },
+   "verdict": "B. Its take is moved exactly 480 samples (10 ms) earlier, to where it was played against the song; A stays where the audio arrived, late by the whole round trip. Setting it is 4 clicks from the gear (Live: Preferences ▸ Audio, a number field). With an interface the reported input + output latency is added automatically, as in Live.",
+   "metrics": {
+    "shift measured": "480.0 samples",
+    "set via menu": "4 clicks, 0.15 s"
+   }
+  },
+  {
+   "name": "Seeing the take while recording",
+   "A": {
+    "label": "A: before R25 round 2 (and the headless default): nothing on the track until stop",
+    "steps": [
+     "record",
+     "wait",
+     "stop"
+    ],
+    "seconds": null,
+    "correct": "the take appears only at stop"
+   },
+   "B": {
+    "label": "B: the live take: a growing clip with its waveform",
+    "steps": [
+     "record",
+     "wait",
+     "stop"
+    ],
+    "seconds": null,
+    "correct": true
+   },
+   "verdict": "B. Same steps, but the take is visible while it records (half-way 51% of the 4 beats inked, at the end 100%), as in Live, so a dead input shows at once instead of after the take.",
+   "metrics": {
+    "lane ink half-way / end": "0.51 / 1.00"
+   }
+  }
+ ],
+ "findings": [
+  "**MCP `status_get` input peaks and track meters drain the same registers as the UI (bigger):** `Engine.snapshot` swaps the input peaks and merges the meter messages, and both the UI frame and `status_get` take a snapshot. With a device, `status_get` sees only what arrived since the last frame (a few ms) and steals that peak from the on-screen meter; headless it reads −150 dB right after the UI has shown −16 dB. Needs a peak-hold (or a per-reader max) instead of swap-to-zero. Fixed here only for `engine_advance`, which took a snapshot just to report the playhead and so ate every peak it had produced (the panel meters read −160 dB headless before this branch)."
+ ],
+ "shots": [
+  "01-audio-panel.png",
+  "02-settings-record.png",
+  "03-take-A-comp0-recording-half.png",
+  "04-take-A-done.png",
+  "05-audio-panel-comp-10ms.png",
+  "06-take-B-comp10-recording-half.png",
+  "07-take-B-done.png"
+ ],
+ "data": {
+  "audio_panel": {
+   "driver": "CoreAudio",
+   "input": "Fake test signal (TDAW_FAKE_INPUT)",
+   "output": "none open",
+   "rate": "48.0 kHz",
+   "buffer": "128 samples",
+   "in_latency": "0.0 ms",
+   "out_latency": "0.0 ms",
+   "overall": "0.0 ms (incl. 0.0 ms driver error compensation)",
+   "mic": "blocked",
+   "1": -16.0,
+   "2": -22.0
+  },
+  "take_A": {
+   "start": 2822400,
+   "frames": 96000,
+   "peak_db": -12.041199826559248,
+   "hz": 220.0
+  },
+  "wall_seconds": 29.1,
+  "app_log_tail": "info: 3DAW aa82870-20261210 starting; macOS 26.6.2; pid 92814\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-92814/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

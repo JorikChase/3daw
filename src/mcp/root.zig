@@ -41,6 +41,7 @@ pub const completeLong = host.completeLong;
 pub const completeLongJson = host.completeLongJson;
 pub const JobStatus = host.JobStatus;
 pub const DragRequest = host.DragRequest;
+pub const max_drag_via = host.max_drag_via;
 pub const PanelRequest = host.PanelRequest;
 pub const InstRequest = host.InstRequest;
 pub const ThemeRequest = host.ThemeRequest;

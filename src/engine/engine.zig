@@ -452,6 +452,12 @@ pub const Engine = struct {
         if (!e.rt.cmds.push(cmd)) return error.QueueFull;
     }
 
+    /// The playhead (ticks) without taking a snapshot: `snapshot` drains the input peaks and
+    /// meter messages, so a caller that only wants the position must not take them from the UI.
+    pub fn playheadTick(e: *const Engine) core.Tick {
+        return e.rt.playhead_tick.load(.acquire);
+    }
+
     pub fn snapshot(e: *Engine) Status {
         e.collect();
         var s: Status = .{

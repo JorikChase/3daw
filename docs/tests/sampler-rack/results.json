@@ -1,0 +1,170 @@
+{
+ "part": "sampler-rack",
+ "date": "2026-12-10",
+ "passed": 18,
+ "total": 18,
+ "checks": [
+  {
+   "step": "pick",
+   "id": "rack.pick_button_shown",
+   "pass": true,
+   "detail": "device_panel.device.3.pick"
+  },
+  {
+   "step": "pick",
+   "id": "dialog.asked_open_rack",
+   "pass": true,
+   "detail": "last dialog {'save': False, 'kind': 'rack', 'title': 'Audio files or folders for the Sampler Rack', 'answered': True}"
+  },
+  {
+   "step": "pick",
+   "id": "pick.fills_c1_up_in_name_order",
+   "pass": true,
+   "detail": "notes [36, 37, 38, 39, 40, 41, 42, 43]: ['01 kick', '02 snare', '03 hat closed', '04 hat open', '05 tom low', '06 tom high', '07 clap', '08 rim']"
+  },
+  {
+   "step": "pick",
+   "id": "pick.skips_dot_and_text",
+   "pass": true,
+   "detail": "no .hidden.wav, no notes.txt"
+  },
+  {
+   "step": "pick",
+   "id": "pick.cancel_changes_nothing",
+   "pass": true,
+   "detail": "8 pads after a cancelled Pick files…"
+  },
+  {
+   "step": "edit",
+   "id": "pad.drag_swaps",
+   "pass": true,
+   "detail": "C1 03 hat closed, D1 01 kick"
+  },
+  {
+   "step": "edit",
+   "id": "pad.swap_undo",
+   "pass": true,
+   "detail": "after undo C1 01 kick"
+  },
+  {
+   "step": "edit",
+   "id": "pad.alt_drag_copies",
+   "pass": true,
+   "detail": "G#1 01 kick, C1 01 kick"
+  },
+  {
+   "step": "edit",
+   "id": "pad.menu_items",
+   "pass": true,
+   "detail": "['Rename', 'Clear', 'Duplicate', 'Reverse', 'Gate (hold to play)', 'Choke group']"
+  },
+  {
+   "step": "edit",
+   "id": "pad.menu_gate",
+   "pass": true,
+   "detail": "C1 mode gate"
+  },
+  {
+   "step": "A/B",
+   "id": "ab.A_eight_pads",
+   "pass": true,
+   "detail": "['01 kick', '02 snare', '03 hat closed', '04 hat open', '05 tom low', '06 tom high', '07 clap', '08 rim']"
+  },
+  {
+   "step": "play",
+   "id": "play.every_pad_sounds",
+   "pass": true,
+   "detail": "peak per beat [-14.3, -13.7, -13.4, -13.4, -13.8, -13.7, -13.4, -13.7] dBFS"
+  },
+  {
+   "step": "A/B",
+   "id": "ab.same_render",
+   "pass": true,
+   "detail": "rack A vs rack B, same clip: max |diff| -inf dBFS"
+  },
+  {
+   "step": "dialogs",
+   "id": "save.asks_where_untitled",
+   "pass": true,
+   "detail": "last dialog {'save': True, 'kind': 'project', 'title': 'Save project as', 'answered': True}"
+  },
+  {
+   "step": "dialogs",
+   "id": "save.written_at_answer",
+   "pass": true,
+   "detail": "/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-sampler-rack-dgcmendw/saved/Kit.3daw exists True: ['Kit.3daw']"
+  },
+  {
+   "step": "dialogs",
+   "id": "open.cancel_keeps_project",
+   "pass": true,
+   "detail": "cancelled ⌘O: the project stays open"
+  },
+  {
+   "step": "dialogs",
+   "id": "open.rack_intact",
+   "pass": true,
+   "detail": "reopened: 8 pads"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Load a kit of 8 samples onto pads",
+   "A": {
+    "label": "A: one file per pad (drag 8×)",
+    "steps": [
+     "drag 01 kick.wav onto C1",
+     "drag 02 snare.wav onto C#1",
+     "drag 03 hat closed.wav onto D1",
+     "drag 04 hat open.wav onto D#1",
+     "drag 05 tom low.wav onto E1",
+     "drag 06 tom high.wav onto F1",
+     "drag 07 clap.wav onto F#1",
+     "drag 08 rim.wav onto G1"
+    ],
+    "seconds": 0.084,
+    "correct": true
+   },
+   "B": {
+    "label": "B: Pick files… once, choose the kit folder",
+    "steps": [
+     "click Pick files…",
+     "choose the kit folder, Open"
+    ],
+    "seconds": 1.495,
+    "correct": true
+   },
+   "verdict": "B. Two steps whatever the kit size, against one drag per sample; the order is the file names', which is what a named kit wants, and pads can still be swapped by dragging. The racks sound identical. Live's Drum Rack takes a multi-file drop onto a pad in the same way, but has no picker button.",
+   "metrics": {
+    "render A vs B": "-inf dBFS",
+    "B time includes the dialog round trip": "1.50 s"
+   }
+  }
+ ],
+ "findings": [
+  "Fixed here (small): MCP `device_add kind=drums` (and any instrument kind) made a device without the instrument flag: the Sampler Rack panel showed, Pick files… filled its pads, but the engine never sent it notes, so it rendered silence. On a MIDI track without an instrument it now becomes the track's instrument, first in the chain, as `set_instrument` (the browser and ⌘K path) does. Core test added. Before the fix both racks of the A/B rendered −inf dBFS.",
+  "Dialogs: with TDAW_DIALOGS=stub nothing opened on screen; every dialog was answered (or cancelled) from the queue, and `dialog_answer` reports the kind and title asked (rack / project)."
+ ],
+ "shots": [
+  "01-rack-empty.png",
+  "02-rack-eight-pads.png",
+  "03-pad-drag-in-progress.png",
+  "04-pad-copied.png",
+  "05-pad-menu.png",
+  "06-reopened.png"
+ ],
+ "data": {
+  "pad_ids": [
+   "device_panel.device.3.pad.0",
+   "device_panel.device.3.pad.2"
+  ],
+  "wall_seconds": 9.9,
+  "app_log_tail": "info: 3DAW aa82870-20261210 starting; macOS 26.6.2; pid 92918\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-92918/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:52622/mcp  (Ctrl-C to quit)\ninfo: Sampler Rack: 8 sample(s) loaded\ninfo: job render_offline started\ninfo: Rendered B.wav\ninfo: job render_offline started\ninfo: Rendered A.wav\ninfo: job project_save started\ninfo: project_save…\ninfo: Open project: no file chosen\ninfo: job project_open started\ninfo: project_open…\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

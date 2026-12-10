@@ -1502,7 +1502,8 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var g: Geo = undefined;
     if (s.style == .radial) geometry(v, &g);
     const rings: u8 = if (s.style == .radial) g.n else s.depth + 1;
-    try put(w, first, filter, .{ .id = "ctx_menu", .parent = "app", .role = "menu", .name = s.panel.label(), .rect = full, .visible = true, .value = try F(&vb, "{{\"style\":\"{s}\",\"panel\":\"{s}\",\"depth\":{d},\"rings\":{d},\"x\":{d:.0},\"y\":{d:.0}}}", .{ @tagName(s.style), @tagName(s.panel), s.depth, rings, s.x, s.y }), .actions = "[\"escape\"]" });
+    const hub: [2]f32 = if (s.style == .radial) centre(v) else .{ s.x, s.y };
+    try put(w, first, filter, .{ .id = "ctx_menu", .parent = "app", .role = "menu", .name = s.panel.label(), .rect = full, .visible = true, .value = try F(&vb, "{{\"style\":\"{s}\",\"panel\":\"{s}\",\"depth\":{d},\"rings\":{d},\"x\":{d:.0},\"y\":{d:.0},\"cx\":{d:.0},\"cy\":{d:.0}}}", .{ @tagName(s.style), @tagName(s.panel), s.depth, rings, s.x, s.y, hub[0], hub[1] }), .actions = "[\"escape\"]" });
     var buf: [max_items]u8 = undefined;
     var d: u8 = 0;
     while (d < rings) : (d += 1) {
