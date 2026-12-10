@@ -20,8 +20,8 @@ The research and the phased plan are in [docs/research/R25-live-preferences.md](
 
 - `live-recording-waveform.png`: four armed tracks, 10 s into a recording (fake input, buffer 128). Each
   take shows as a growing "Recording" clip with its waveform (peak, RMS inside), redrawn every frame. It
-  starts where the take will land, which is latency-compensated, so its end sits 59 ms (the measured
-  round trip) behind the playhead. The finished clip replaces it at stop.
+  starts where the take will land (latency-compensated) and reaches the playhead. The waveform for the
+  last round trip (59 ms here) fills in as the audio arrives. The finished clip replaces it at stop.
 - `console-window-buttons-clear.png`: the Console look in a macOS window. Nothing is drawn in the 78 pt
   under the window buttons: the transport already starts at 84 pt in every look, and the "3DAW / CONSOLE"
   ident now gives way there. It comes back in fullscreen, where the buttons are hidden.

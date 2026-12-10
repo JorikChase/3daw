@@ -21,9 +21,13 @@ fn emit(v: *View, e: *draw.Emitter, L: Layout, rl: *const T.RecLive, i: usize) v
     const t = &v.tok;
     const lc = L.lanes;
     const row = v.trackRow(L, i);
-    const end = rl.start + @as(core.Tick, @intFromFloat(@as(f64, @floatFromInt(rl.peak.len)) * rl.block_ticks));
+    const filled = rl.start + @as(core.Tick, @intFromFloat(@as(f64, @floatFromInt(rl.peak.len)) * rl.block_ticks));
+    // the clip reaches the playhead while recording; the last round-trip latency (what is still
+    // on its way through the converters) fills in as it arrives
+    const end = if (v.status.recording) @max(filled, v.status.playhead) else filled;
     const x0 = v.tickToX(L, rl.start);
     const x1 = v.tickToX(L, end);
+    const xw = v.tickToX(L, filled); // waveform up to here
     const r = Rect{ .x = x0, .y = row.y + 1, .w = @max(1, x1 - x0), .h = row.h - 2 };
     if (r.x > lc.x + lc.w or r.x + r.w < lc.x) return;
     const strip_h: f32 = 13;
@@ -38,11 +42,12 @@ fn emit(v: *View, e: *draw.Emitter, L: Layout, rl: *const T.RecLive, i: usize) v
     // one bar per pixel column, visible part only
     const px = 1 / v.scale;
     const vis0 = @max(body.x, lc.x);
-    const vis1 = @min(body.x + body.w, lc.x + lc.w);
-    const per_col = @as(f64, @floatFromInt(rl.peak.len)) / @as(f64, @max(px, r.w));
+    const ww = @max(px, xw - x0);
+    const vis1 = @min(@min(body.x + ww, body.x + body.w), lc.x + lc.w);
+    const per_col = @as(f64, @floatFromInt(rl.peak.len)) / @as(f64, ww);
     var x = vis0;
     while (x < vis1) : (x += px) {
-        const b0: usize = @intFromFloat(@max(0, @floor((x - body.x) / r.w * @as(f32, @floatFromInt(rl.peak.len)))));
+        const b0: usize = @intFromFloat(@max(0, @floor((x - body.x) / ww * @as(f32, @floatFromInt(rl.peak.len)))));
         const b1: usize = @min(rl.peak.len, b0 + @max(1, @as(usize, @intFromFloat(@ceil(per_col * px)))));
         if (b0 >= rl.peak.len) break;
         var pk: f32 = 0;

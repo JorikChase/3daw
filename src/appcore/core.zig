@@ -47,6 +47,44 @@ const LiveTake = struct {
     acc_n: u32 = 0,
     acc_peak: f32 = 0,
     acc_sq: f32 = 0,
+
+    /// One engine block (any size: the device buffer, ≤ chunk_frames). The UI gets exactly one
+    /// value per `chunk_frames` input frames, so the live clip grows at the transport's rate
+    /// whatever the buffer (counting 128-frame blocks as 256 made it grow twice as fast).
+    fn add(l: *LiveTake, gpa: std.mem.Allocator, b: engine.LivePeak) !void {
+        if (b.pos < 0) { // compensation before the song start: those frames are dropped
+            l.start = b.pos + b.n;
+            return;
+        }
+        l.acc_n += b.n;
+        l.acc_peak = @max(l.acc_peak, b.peak);
+        l.acc_sq += b.sum_sq;
+        if (l.acc_n >= engine.record.chunk_frames) {
+            try l.peak.append(gpa, l.acc_peak);
+            try l.rms.append(gpa, @sqrt(l.acc_sq / @as(f32, @floatFromInt(l.acc_n))));
+            l.acc_n -= engine.record.chunk_frames;
+            l.acc_peak = 0;
+            l.acc_sq = 0;
+        }
+    }
+
+    /// `sr` is the ENGINE's rate (the positions are engine samples), not the project's.
+    fn view(l: *const LiveTake, bpm: f64, sr: f64) T.RecLive {
+        return .{
+            .track = l.track,
+            .start = core.time.sampleToTick(@floatFromInt(@max(l.start, 0)), bpm, sr),
+            .block_ticks = @as(f64, @floatFromInt(engine.record.chunk_frames)) / sr * bpm / 60.0 * @as(f64, @floatFromInt(core.time.ticks_per_quarter)),
+            .peak = l.peak.items,
+            .rms = l.rms.items,
+        };
+    }
+
+    /// Right edge of the live clip (what the UI draws).
+    fn end(l: *const LiveTake, bpm: f64, sr: f64) core.Tick {
+        const v = l.view(bpm, sr);
+        return v.start + @as(core.Tick, @intFromFloat(@as(f64, @floatFromInt(v.peak.len)) * v.block_ticks));
+    }
+
     fn deinit(l: *LiveTake, gpa: std.mem.Allocator) void {
         l.peak.deinit(gpa);
         l.rms.deinit(gpa);
@@ -526,21 +564,7 @@ pub const Core = struct {
             try c.live.append(c.gpa, .{ .track = b.track, .take = b.take, .start = b.pos });
             break :blk &c.live.items[c.live.items.len - 1];
         };
-        if (b.pos < 0) { // compensation before the song start: those frames are dropped
-            l.start = b.pos + b.n;
-            return;
-        }
-        // whatever the device buffer, the UI gets one value per `chunk_frames`
-        l.acc_n += b.n;
-        l.acc_peak = @max(l.acc_peak, b.peak);
-        l.acc_sq += b.sum_sq;
-        if (l.acc_n >= engine.record.chunk_frames) {
-            try l.peak.append(c.gpa, l.acc_peak);
-            try l.rms.append(c.gpa, @sqrt(l.acc_sq / @as(f32, @floatFromInt(l.acc_n))));
-            l.acc_n = 0;
-            l.acc_peak = 0;
-            l.acc_sq = 0;
-        }
+        try l.add(c.gpa, b);
     }
 
     fn dropLive(c: *Core, track: core.Id) void {
@@ -556,13 +580,7 @@ pub const Core = struct {
     fn liveViews(c: *Core, sr: f64) []const T.RecLive {
         c.ui_live.clearRetainingCapacity();
         const bpm = c.project.tempo_bpm;
-        for (c.live.items) |*l| c.ui_live.append(c.gpa, .{
-            .track = l.track,
-            .start = core.time.sampleToTick(@floatFromInt(@max(l.start, 0)), bpm, sr),
-            .block_ticks = @as(f64, @floatFromInt(engine.record.chunk_frames)) / sr * bpm / 60.0 * @as(f64, @floatFromInt(core.time.ticks_per_quarter)),
-            .peak = l.peak.items,
-            .rms = l.rms.items,
-        }) catch break;
+        for (c.live.items) |*l| c.ui_live.append(c.gpa, l.view(bpm, sr)) catch break;
         return c.ui_live.items;
     }
 
@@ -978,4 +996,96 @@ test "record quantisation: grids in ticks, note starts snap to the nearest line"
     try std.testing.expectEqual(g, Core.quantise(g + @divExact(g, 3), g));
     try std.testing.expectEqual(2 * g, Core.quantise(g + @divExact(2 * g, 3), g));
     try std.testing.expectEqual(@as(core.Tick, 0), Core.quantise(@divExact(g, 4), g));
+}
+
+test "live recording clip: its edge tracks the transport and the take's length is the recorded time (stereo 48 kHz input, 44.1 and 48 kHz projects, buffers 128 and 512)" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    for ([_]f64{ 44_100, 48_000 }) |proj_sr| for ([_]usize{ 128, 512 }) |block| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = proj_sr };
+        defer p.deinit(gpa);
+        var store = io_mod.MediaStore.init(gpa, io);
+        defer store.deinit();
+        var tracks: [4]core.Id = undefined;
+        for (&tracks, 0..) |*t, k| {
+            t.* = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("In") } })).created;
+            _ = try p.apply(gpa, .{ .set_track_arm = .{ .track = t.*, .on = true } });
+            _ = try p.apply(gpa, .{ .set_track_input = .{ .track = t.*, .input = @intCast(k % 2) } });
+        }
+        const e = try engine.Engine.create(gpa, .{ .io = io, .device = .none, .sample_rate = 48_000 });
+        defer e.destroy();
+        try e.setProjectDir(tmp.dir, "Rec.3daw");
+        try e.publish(&p, &store);
+        try e.transport(.{ .locate = core.time.quarters(4) });
+        try e.transport(.record);
+        const sr = e.sample_rate;
+        var live: std.ArrayList(LiveTake) = .empty;
+        defer {
+            for (live.items) |*l| l.deinit(gpa);
+            live.deinit(gpa);
+        }
+        var in_l: [512]f32 = undefined;
+        var in_r: [512]f32 = undefined;
+        var ol: [512]f32 = undefined;
+        var or_: [512]f32 = undefined;
+        const seconds = 3;
+        const total = 48_000 * seconds;
+        const frame_ticks = core.time.sampleToTick(48_000.0 / 60.0, p.tempo_bpm, sr); // one UI frame
+        var pos: usize = 0;
+        var buf: [256]engine.LivePeak = undefined;
+        while (pos < total) : (pos += block) {
+            for (in_l[0..block], in_r[0..block], 0..) |*a, *b, i| {
+                const x: f32 = @floatCast(0.3 * @sin(@as(f64, @floatFromInt(pos + i)) * 0.05));
+                a.* = x;
+                b.* = -x;
+            }
+            e.processCycle(&.{ in_l[0..block], in_r[0..block] }, ol[0..block], or_[0..block]);
+            while (true) {
+                const n = e.drainLivePeaks(&buf);
+                for (buf[0..n]) |b| {
+                    const l = for (live.items) |*x| {
+                        if (x.track == b.track) break x;
+                    } else blk: {
+                        try live.append(gpa, .{ .track = b.track, .take = b.take, .start = b.pos });
+                        break :blk &live.items[live.items.len - 1];
+                    };
+                    try l.add(gpa, b);
+                }
+                if (n < buf.len) break;
+            }
+            // every frame: each live edge is within one UI frame of the transport
+            const ph = e.snapshot().playhead;
+            try std.testing.expectEqual(@as(usize, 4), live.items.len);
+            for (live.items) |*l| try std.testing.expect(@abs(ph - l.end(p.tempo_bpm, sr)) <= frame_ticks);
+        }
+        try e.transport(.stop);
+        e.processCycle(&.{}, ol[0..64], or_[0..64]);
+        var takes: []engine.Take = &.{};
+        var waited: usize = 0;
+        while (takes.len < 4 and waited < 4000) : (waited += 5) {
+            const more = try e.drainRecorded(gpa);
+            defer gpa.free(more);
+            const all = try gpa.alloc(engine.Take, takes.len + more.len);
+            @memcpy(all[0..takes.len], takes);
+            @memcpy(all[takes.len..], more);
+            gpa.free(takes);
+            takes = all;
+            if (takes.len < 4) try io.sleep(.fromMilliseconds(5), .awake);
+        }
+        defer {
+            for (takes) |*t| t.deinit(gpa);
+            gpa.free(takes);
+        }
+        try std.testing.expectEqual(@as(usize, 4), takes.len);
+        // the length is the time fed (≈3 s: whole blocks), whatever the project's rate
+        const want_len = core.time.sampleToTick(@floatFromInt(pos), p.tempo_bpm, sr);
+        for (takes) |*t| {
+            try std.testing.expectEqual(@as(u64, pos), t.frames);
+            const cmd = try t.commit(gpa, &p, &store);
+            try std.testing.expect(@abs(cmd.add_clip.length - want_len) <= 1);
+            try std.testing.expectEqual(core.time.quarters(4), cmd.add_clip.start);
+        }
+    };
 }
