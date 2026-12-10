@@ -1030,7 +1030,8 @@ fn runBinding(v: *View, b: wsp.Binding) bool {
     const action = b.action.slice();
     switch (b.kind) {
         .show_hide => {
-            const i = target orelse return false;
+            // Live: ⌘⌥I / ⌘⌥S / ⌘⌥R / ⌘⌥M switch the arrangement header sections (not areas)
+            const i = target orelse return @import("live_hdr_ui.zig").toggleAction(v, action);
             t.toggleNode(i);
             sync(v);
             return true;

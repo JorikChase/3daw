@@ -54,6 +54,14 @@ pub fn drawSlider(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect)
     if (c.label.len > 0) e.text(.micro, c.label, r.x + 5, r.y + r.h / 2 + 3.5, c.t.text_primary, r.intersect(clip));
 }
 
+/// A horizontal value bar as a kit leaf (`o` carries id / tag / size): `drawSlider` with a label.
+pub fn sliderLeaf(k: anytype, o: anytype, t: *const tk.Tokens, u: f32, label: []const u8, fill: tk.Rgba) void {
+    var opts = o;
+    opts.custom = drawSlider;
+    opts.custom_ctx = k.keep(SliderCtx, .{ .t = t, .u = u, .label = label, .fill = fill });
+    k.leaf(opts);
+}
+
 pub const BarCtx = struct { t: *const tk.Tokens, u: f32, color: ?tk.Rgba = null };
 
 /// Parameter bar (generic plugin grid, panel sliders).

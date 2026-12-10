@@ -40,6 +40,8 @@ pub fn kind(t: Target) Kind {
         .ae_stretch => .resize_ew,
         .mix_fader => .value,
         .clip_gain => .resize_ns,
+        .lane_fold, .view_switch, .track_io => .button,
+        .clip_gain_bar => .value,
         .gain_point => .grab,
         .area_corner, .float_header => .grab,
         .area_split => |id| if (id >> 31 == 1) .resize_ew else .resize_ns,
@@ -192,6 +194,9 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .track_meter => |id| F(buf, "arrangement.track.{d}.header.meter", .{id}) catch "",
         .auto_toggle => |id| F(buf, "arrangement.track.{d}.header.automation", .{id}) catch "",
         .track_resize => |id| F(buf, "arrangement.track.{d}.header.resize", .{id}) catch "",
+        .lane_fold => |id| F(buf, "arrangement.track.{d}.header.fold", .{id}) catch "",
+        .track_io => |id| F(buf, "arrangement.track.{d}.header.io", .{id}) catch "",
+        .view_switch => |k| F(buf, "arrangement.view_switch.{s}", .{if (k < 4) @tagName(@as(@import("live_hdr_ui.zig").Switch, @enumFromInt(k))) else "?"}) catch "",
         .dev_resize => |id| F(buf, "device_panel.device.{d}.resize", .{id}) catch "",
         .clip, .clip_l, .clip_r => |id| if (p.findClip(id)) |loc| F(buf, "arrangement.track.{d}.clip.{d}", .{ p.tracks.items[loc.track].id, id }) catch "" else "",
         .midi_clip, .midi_clip_l, .midi_clip_r => |id| blk: {

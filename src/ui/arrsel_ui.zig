@@ -1244,7 +1244,7 @@ fn trackAction(v: *View, p: *const core.Project, op: []const u8) bool {
     // the selected tracks: the time selection's rows, else the selected track
     var ids: std.ArrayList(Id) = .empty;
     if (v.arr.on) tracks(v, p, &ids, v.batch.allocator()) catch {};
-    if (ids.items.len == 0) if (v.sel_track) |t| ids.append(v.batch.allocator(), t) catch {};
+    if (ids.items.len == 0) @import("live_hdr_ui.zig").selected(v, &ids, v.batch.allocator()) catch {}; // Live: ⇧/⌘-clicked headers
     if (ids.items.len == 0) return false;
     for (ids.items) |tid| {
         const i = p.trackIndex(tid) orelse continue;
@@ -1257,7 +1257,8 @@ fn trackAction(v: *View, p: *const core.Project, op: []const u8) bool {
         } else if (eq(u8, op, "activate")) {
             v.edit(.{ .set_track_mute = .{ .track = tid, .on = !v.pendingBool(.set_track_mute, tid, t.mute) } }, 0);
         } else if (eq(u8, op, "fold")) {
-            if (t.role == .group) mixer.toggleFold(v, tid);
+            const live = @import("live_hdr_ui.zig");
+            if (live.on(v) and t.role != .main) live.toggleFold(v, p, tid) else if (t.role == .group) mixer.toggleFold(v, tid);
         } else return false;
     }
     return true;
