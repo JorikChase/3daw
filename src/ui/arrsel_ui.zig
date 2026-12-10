@@ -161,6 +161,7 @@ pub fn selectClip(v: *View, p: *const core.Project, id: Id) void {
 }
 
 pub fn clearSel(v: *View) void {
+    if (v.arr.on) v.arr.start_marker = range(v).start; // Live: the marker stays where the selection began
     v.arr.on = false;
     v.arr.clips.clearRetainingCapacity();
 }
@@ -329,6 +330,25 @@ pub fn drag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T
     if (v.trackAtY(L, p, y)) |i| v.arr.tr_end = p.tracks.items[i].id;
 }
 
+/// Live's start marker: it follows the selection. A time selection, a click (insert marker)
+/// or a selected clip puts it at the selection's start; with ⌘-clicked clips, the earliest.
+/// Without a selection it stays where the last one began (or ⌘F9 put it).
+pub fn startMarker(v: *const View, p: *const core.Project) ?Tick {
+    if (v.arr.on) return range(v).start;
+    var best: ?Tick = null;
+    var ids: std.ArrayList(Id) = .empty;
+    defer ids.deinit(v.gpa);
+    selectedClips(v, p, &ids, v.gpa) catch {};
+    for (ids.items) |id| {
+        const t: Tick = switch (core.project.findAnyClip(p, id) orelse continue) {
+            .audio => |l| p.tracks.items[l.track].clips.items[l.clip].start,
+            .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].start,
+        };
+        best = if (best) |b| @min(b, t) else t;
+    }
+    return best orelse v.arr.start_marker;
+}
+
 /// Release: a click without a drag set the insert marker; while stopped it also locates.
 pub fn up(v: *View) void {
     if (!v.arr.moved) v.arr.start_marker = v.arr.t0; // Live: a click sets the start marker
@@ -336,9 +356,9 @@ pub fn up(v: *View) void {
 }
 
 /// Start / end markers in the ruler: a small triangle each (start: text colour, end: dim).
-pub fn emitMarkers(v: *View, e: *draw.Emitter, L: Layout) void {
+pub fn emitMarkers(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
     const t = &v.tok;
-    for ([_]?Tick{ v.arr.start_marker, v.arr.end_marker }, 0..) |m, k| if (m) |tick| {
+    for ([_]?Tick{ startMarker(v, p), v.arr.end_marker }, 0..) |m, k| if (m) |tick| {
         const x = v.tickToX(L, tick);
         if (x < L.ruler.x or x > L.ruler.x + L.ruler.w) continue;
         e.triangle(.{ .x = x - @as(f32, if (k == 0) 0 else 7), .y = L.ruler.y + L.ruler.h - 8, .w = 7, .h = 8 }, if (k == 0) t.text_primary else t.text_dim, L.ruler);
@@ -757,7 +777,11 @@ pub fn run(v: *View, action_in: []const u8) bool {
         return true;
     }
     if (eq(u8, action, "transport.play_from_start")) { // Live: Space plays from the start marker
-        if (!v.status.playing) if (v.arr.start_marker) |s| v.req(.{ .transport = .{ .locate = s } });
+        // Live: Space plays from the start of the selection (the start marker follows it)
+        if (!v.status.playing) if (startMarker(v, p)) |s| {
+            v.arr.start_marker = s;
+            v.req(.{ .transport = .{ .locate = s } });
+        };
         v.req(.{ .transport = .toggle_play });
         return true;
     }
