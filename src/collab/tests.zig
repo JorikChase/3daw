@@ -469,6 +469,8 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_pad => .{ .set_pad = .{ .pad = anyOf(r, p, "pads"), .note = if (r.boolean()) r.uintLessThan(u8, 130) else null, .choke = if (r.boolean()) r.uintLessThan(u8, 18) else null, .mute = if (r.boolean()) r.boolean() else null, .name = if (r.boolean()) nm else null } },
         .set_pad_param => .{ .set_pad_param = .{ .pad = anyOf(r, p, "pads"), .param = r.uintLessThan(u32, 18), .value = r.float(f32) * 30000 - 100 } },
         .remove_pad => .{ .remove_pad = .{ .pad = anyOf(r, p, "pads") } },
+        .swap_pads => .{ .swap_pads = .{ .device = if (r.boolean()) kindDevice(p, .drums) orelse anyOf(r, p, "devices") else anyOf(r, p, "devices"), .a = r.uintLessThan(u8, 130), .b = r.uintLessThan(u8, 130), .copy = r.boolean() } },
+        .clear_pad => .{ .clear_pad = .{ .pad = anyOf(r, p, "pads") } },
         // ---- Tune graph notes (D82)
         .add_tune_note => blk: {
             const s0 = r.intRangeAtMost(i64, 0, 40) * 2000;

@@ -100,6 +100,8 @@ const name_overrides = .{
     .{ "set_pad", "pad_set" },
     .{ "set_pad_param", "pad_param_set" },
     .{ "remove_pad", "pad_remove" },
+    .{ "swap_pads", "pads_swap" },
+    .{ "clear_pad", "pad_clear" },
     // ---- Tune graph notes (D82)
     .{ "add_tune_note", "tune_note_add" },
     .{ "set_tune_note", "tune_note_set" },

@@ -392,7 +392,7 @@ fn hostPluginText(_: *anyopaque, _: core.Id, _: u32, _: f32, _: []u8) ?[]const u
 fn hostPluginValue(_: *anyopaque, _: core.Id, _: u32) ?f32 {
     return null;
 }
-fn hostInstSample(_: *anyopaque, _: core.Id, _: ?u8, _: []const []const u8) anyerror!void {
+fn hostInstSample(_: *anyopaque, _: core.Id, _: ?u8, _: ?u8, _: ?u8, _: []const []const u8) anyerror!void {
     app.say(.err, "Samples on instruments need the desktop app", .{});
 }
 fn hostImport(_: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void {

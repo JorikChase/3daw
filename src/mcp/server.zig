@@ -80,7 +80,8 @@ const DragArgs = struct {
     to: Endpoint,
     modifiers: hostmod.Mods = .{},
     steps: u8 = 8,
-    pub const docs = .{ .from = "Start: a node id string, {id}, or {x,y}.", .to = "End: a node id string, {id}, or {x,y}.", .modifiers = "Keys held during the drag: {shift, ctrl, alt, cmd}.", .steps = "Pointer moves between down and up (1..64)." };
+    hold: bool = false,
+    pub const docs = .{ .from = "Start: a node id string, {id}, or {x,y}.", .to = "End: a node id string, {id}, or {x,y}.", .modifiers = "Keys held during the drag: {shift, ctrl, alt, cmd}.", .steps = "Pointer moves between down and up (1..64).", .hold = "Keep the button down at `to` (no release): the gesture stays in progress, e.g. for a screenshot; the next pointer event ends it." };
 };
 
 fn endpoint(v: ?std.json.Value, diag: *codec.Diag) ParseError!hostmod.ClickTarget {
@@ -97,7 +98,7 @@ fn parseDrag(args: std.json.Value, diag: *codec.Diag) ParseError!Request {
     var it = args.object.iterator();
     while (it.next()) |e| {
         const k = e.key_ptr.*;
-        if (!(std.mem.eql(u8, k, "from") or std.mem.eql(u8, k, "to") or std.mem.eql(u8, k, "modifiers") or std.mem.eql(u8, k, "steps"))) {
+        if (!(std.mem.eql(u8, k, "from") or std.mem.eql(u8, k, "to") or std.mem.eql(u8, k, "modifiers") or std.mem.eql(u8, k, "steps") or std.mem.eql(u8, k, "hold"))) {
             diag.field = k;
             return error.UnknownField;
         }
@@ -111,7 +112,9 @@ fn parseDrag(args: std.json.Value, diag: *codec.Diag) ParseError!Request {
     diag.field = "steps";
     const steps = if (args.object.get("steps")) |m| try codec.decodeValue(u8, m, diag) else 8;
     if (steps < 1 or steps > 64) return error.OutOfRange;
-    return .{ .drag = .{ .from = from, .to = to, .mods = mods, .steps = steps } };
+    diag.field = "hold";
+    const hold = if (args.object.get("hold")) |m| try codec.decodeValue(bool, m, diag) else false;
+    return .{ .drag = .{ .from = from, .to = to, .mods = mods, .steps = steps, .hold = hold } };
 }
 
 const hand_tools = [_]Hand{
@@ -201,6 +204,58 @@ const hand_tools = [_]Hand{
     }, .{}, struct {
         fn f(a: anytype) Request {
             return .{ .instrument = .{ .op = .sample_add, .device = a.device, .path = a.path, .pad = a.pad, .root = a.root, .lo_key = a.lo_key, .hi_key = a.hi_key, .lo_vel = a.lo_vel, .hi_vel = a.hi_vel, .rr = a.rr, .loop = a.loop, .xfade_ms = a.xfade_ms } };
+        }
+    }.f),
+    // ---- Sampler Rack (docs/sampler-rack.md): a drum rack driven by pad notes (36 = C1).
+    hand("rack_load", "Load samples into a Sampler Rack", "Load audio files and folders (each folder adds its audio files, sorted by name; WAV, AIFF, FLAC, MP3, M4A) into a Sampler Rack. With `device`: that rack; else with `track`: a new rack on that MIDI track (or its existing rack). Files fill empty pads in order from `note` (default C1 = 36), upward; `replace` makes the first file replace the pad at `note`. One undo step. Returns {device, loaded: [{note, path}], skipped}.", struct {
+        paths: []const []const u8,
+        device: core.Id = 0,
+        track: core.Id = 0,
+        note: ?u8 = null,
+        replace: bool = false,
+        pub const docs = .{ .paths = "Absolute file or folder paths.", .device = "Sampler Rack (drums) device id.", .track = "Track for a new rack when no device is given.", .note = "First pad note (default 36 = C1).", .replace = "Replace the pad at `note` with the first file." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .rack_load, .paths = a.paths, .device = a.device, .track = a.track, .note = a.note, .replace = a.replace } };
+        }
+    }.f),
+    hand("rack_swap", "Swap Sampler Rack pads", "Swap the content (samples, name, choke, params) of the pads at notes `a` and `b`; `copy` copies a onto b instead. Notes stay put. One undo step.", struct {
+        device: core.Id,
+        a: u8,
+        b: u8,
+        copy: bool = false,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .rack_swap, .device = a.device, .note = a.a, .b = a.b, .copy = a.copy } };
+        }
+    }.f),
+    hand("rack_pad_set", "Set a Sampler Rack pad", "Change one pad (by note) of a Sampler Rack: name, clear, choke group (0 none, 1-16), gain_db, pan (-1..1), transpose (st), fine (ct), start/end (0..1 of the sample), attack_ms, decay_ms, release_ms, mode (one_shot | gate), reverse. One undo step.", struct {
+        device: core.Id,
+        note: u8,
+        name: ?[]const u8 = null,
+        clear: bool = false,
+        choke: ?u8 = null,
+        gain_db: ?f32 = null,
+        pan: ?f32 = null,
+        transpose: ?f32 = null,
+        fine: ?f32 = null,
+        start: ?f32 = null,
+        end: ?f32 = null,
+        attack_ms: ?f32 = null,
+        decay_ms: ?f32 = null,
+        release_ms: ?f32 = null,
+        mode: ?[]const u8 = null,
+        reverse: ?bool = null,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .rack_pad_set, .device = a.device, .note = a.note, .pad_set = .{ .name = a.name, .clear = a.clear, .choke = a.choke, .gain_db = a.gain_db, .pan = a.pan, .transpose = a.transpose, .fine = a.fine, .start = a.start, .end = a.end, .attack_ms = a.attack_ms, .decay_ms = a.decay_ms, .release_ms = a.release_ms, .mode = a.mode, .reverse = a.reverse } } };
+        }
+    }.f),
+    hand("rack_state", "Sampler Rack state", "Every pad of a Sampler Rack with a sample or a name: {device, track, pads: [{note, note_name, index, name, samples: [{media, path, frames}], choke, mode, gain_db, pan, transpose, fine, start, end, attack_ms, decay_ms, release_ms, reverse}]}.", struct {
+        device: core.Id,
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .rack_state, .device = a.device } };
         }
     }.f),
     hand("instrument_preset_list", "List instrument presets", "Factory and user presets of a native instrument kind: [{name, kind, factory, category}].", struct {
@@ -410,6 +465,14 @@ const hand_tools = [_]Hand{
     }, .{}, struct {
         fn f(a: anytype) Request {
             return .{ .auto_record = .{ .on = a.on, .mode = a.mode } };
+        }
+    }.f),
+    hand("dialog_answer", "Answer the next file dialog", "File dialogs (save as, open, export / render destination, import, Save as panel, the Sampler Rack's Pick files…) never block over MCP (a dialog raised by MCP work answers from a test stub, never a panel on screen): this queues the answer for the next one: `paths` (one for a save dialog, several for open) or none = cancel. Answers are used in order. Returns {queued, last: {save, kind, title, answered} of the latest dialog asked}.", struct {
+        paths: []const []const u8 = &.{},
+        pub const docs = .{ .paths = "Absolute paths the user \"chose\"; empty = Cancel." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .dialog_answer = .{ .paths = a.paths } };
         }
     }.f),
     hand("clip_reverse", "Reverse clips", "Live's R: each audio clip plays its window backwards. A reversed copy of the sample is rendered off the UI thread (`<name>-R.wav`, shared with peers), then swapped in as one undo step per clip; fades swap ends, warp markers and gain points mirror. Reversing again uses the original sample. wait=false returns at once (status shows progress).", struct {

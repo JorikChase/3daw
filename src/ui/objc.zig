@@ -301,6 +301,9 @@ fn mapKey(code: u16) T.Key {
         4 => .h,
         34 => .i,
         46 => .m,
+        16 => .y,
+        41 => .semicolon,
+        39 => .quote,
         45 => .n,
         31 => .o,
         35 => .p,
@@ -370,7 +373,7 @@ fn onKeyDown(_: id, _: SEL, ev: id) callconv(.c) void {
     const code = msg(u16, ev, "keyCode", .{});
     const cmd = flags & (1 << 20) != 0;
     if (code == 12 and cmd) should_close = true; // Cmd+Q (no menu bar)
-    push(.{ .key = .{ .key = mapKey(code), .mods = mods(flags) } });
+    push(.{ .key = .{ .key = mapKey(code), .mods = mods(flags), .repeat = msg(bool, ev, "isARepeat", .{}) } });
     if (cmd and code == 9) { // Cmd+V: paste text into the focused field (⌘K, Join)
         const pb = msg(id, cls("NSPasteboard"), "generalPasteboard", .{});
         const str = msg(id, pb, "stringForType:", .{nsString("public.utf8-plain-text")});
@@ -384,6 +387,69 @@ fn onKeyDown(_: id, _: SEL, ev: id) callconv(.c) void {
     const chars = msg(id, ev, "characters", .{});
     if (chars == null) return;
     if (msg(?[*:0]const u8, chars, "UTF8String", .{})) |cs| pushText(std.mem.span(cs));
+}
+
+fn onKeyUp(_: id, _: SEL, ev: id) callconv(.c) void {
+    if (!active) return;
+    push(.{ .key_up = .{ .key = mapKey(msg(u16, ev, "keyCode", .{})) } });
+}
+
+// ---------------------------------------------------------------- file dialogs (platform.file_dialog)
+
+const fd = @import("platform").file_dialog;
+
+/// platform.file_dialog's macOS backend, installed with the window.
+pub const dialog_backend: fd.Backend = .{ .open = dialogOpen, .save = dialogSave };
+
+fn nsStringZ(a: std.mem.Allocator, s: []const u8) !id {
+    return nsString((try a.dupeZ(u8, s)).ptr);
+}
+
+fn setCommon(a: std.mem.Allocator, panel: id, title: []const u8, exts: []const []const u8, folder: []const u8) !void {
+    msg(void, panel, "setMessage:", .{try nsStringZ(a, title)});
+    if (exts.len > 0) {
+        const arr = msg(id, cls("NSMutableArray"), "array", .{});
+        for (exts) |e| msg(void, arr, "addObject:", .{try nsStringZ(a, e)});
+        msg(void, panel, "setAllowedFileTypes:", .{arr});
+    }
+    if (folder.len > 0) {
+        const url = msg(id, cls("NSURL"), "fileURLWithPath:isDirectory:", .{ try nsStringZ(a, folder), true });
+        msg(void, panel, "setDirectoryURL:", .{url});
+    }
+}
+
+fn urlPath(a: std.mem.Allocator, url: id) !?[]const u8 {
+    if (url == null or !msg(bool, url, "isFileURL", .{})) return null;
+    const cstr = msg(?[*:0]const u8, msg(id, url, "path", .{}), "UTF8String", .{}) orelse return null;
+    return try a.dupe(u8, std.mem.span(cstr));
+}
+
+/// NSOpenPanel, modal on the main thread (audio keeps running on its own thread).
+fn dialogOpen(a: std.mem.Allocator, o: fd.OpenOpts, folder: []const u8) anyerror![]const []const u8 {
+    const panel = msg(id, cls("NSOpenPanel"), "openPanel", .{});
+    if (panel == null) return &.{};
+    msg(void, panel, "setAllowsMultipleSelection:", .{o.multi});
+    msg(void, panel, "setCanChooseDirectories:", .{o.folders or o.folders_only});
+    msg(void, panel, "setCanChooseFiles:", .{!o.folders_only});
+    msg(void, panel, "setTreatsFilePackagesAsDirectories:", .{false});
+    try setCommon(a, panel, o.title, o.exts, folder);
+    if (msg(i64, panel, "runModal", .{}) != 1) return &.{}; // NSModalResponseOK
+    const urls = msg(id, panel, "URLs", .{});
+    if (urls == null) return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    for (0..msg(u64, urls, "count", .{})) |i| if (try urlPath(a, msg(id, urls, "objectAtIndex:", .{@as(u64, i)}))) |p| try out.append(a, p);
+    return out.items;
+}
+
+/// NSSavePanel (asks before overwriting), modal on the main thread.
+fn dialogSave(a: std.mem.Allocator, o: fd.SaveOpts, folder: []const u8) anyerror!?[]const u8 {
+    const panel = msg(id, cls("NSSavePanel"), "savePanel", .{});
+    if (panel == null) return null;
+    msg(void, panel, "setCanCreateDirectories:", .{true});
+    try setCommon(a, panel, o.title, if (o.ext.len > 0) &.{o.ext} else &.{}, folder);
+    if (o.name.len > 0) msg(void, panel, "setNameFieldStringValue:", .{try nsStringZ(a, o.name)});
+    if (msg(i64, panel, "runModal", .{}) != 1) return null;
+    return try urlPath(a, msg(id, panel, "URL", .{}));
 }
 
 /// For `Request.copy_text` (Share dialog): put text on the general pasteboard.
@@ -454,6 +520,7 @@ fn registerClasses() void {
     add(v, "scrollWheel:", @ptrCast(&onScroll), "v@:@");
     add(v, "magnifyWithEvent:", @ptrCast(&onMagnify), "v@:@");
     add(v, "keyDown:", @ptrCast(&onKeyDown), "v@:@");
+    add(v, "keyUp:", @ptrCast(&onKeyUp), "v@:@");
     add(v, "acceptsFirstResponder", @ptrCast(&yes), "c@:");
     add(v, "acceptsFirstMouse:", @ptrCast(&yesWithArg), "c@:@");
     add(v, "draggingEntered:", @ptrCast(&onDragEnter), "Q@:@");
@@ -481,6 +548,7 @@ pub const Window = struct {
         drop_arena = std.heap.ArenaAllocator.init(gpa);
         should_close = false;
         active = true;
+        if (fd.backend == null) fd.backend = dialog_backend;
         registerClasses();
         const pool = objc_autoreleasePoolPush();
         defer objc_autoreleasePoolPop(pool);

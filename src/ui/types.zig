@@ -298,7 +298,14 @@ pub const Request = union(enum) {
     import: struct { paths: []const []const u8, track: ?core.Id, at: core.Tick },
     /// Native instruments: audio files dropped on a sampler's zone map or a drum pad (each file
     /// a zone; on a drum rack the files fill `pad`, then the next pads).
-    inst_sample: struct { device: core.Id, pad: ?u8 = null, paths: []const []const u8 },
+    inst_sample: struct { device: core.Id, pad: ?u8 = null, note: ?u8 = null, start: ?u8 = null, paths: []const []const u8 },
+    /// Sampler Rack: "Pick files…" (the open panel, several files or folders) → fill empty pads
+    /// from `start`, or replace the pad at `note`.
+    rack_pick: struct { device: core.Id, note: ?u8 = null, start: u8 = 36 },
+    /// ⌘S (Untitled: asks where), ⇧⌘S, ⌘O: the file dialogs (platform.file_dialog).
+    file_action: enum { save, save_as, open },
+    /// Sampler Rack: a browser row (local sample) dropped on the rack: like a file drop.
+    rack_item: struct { device: core.Id, note: ?u8 = null, start: u8 = 36, section: PaletteSection, key: u64 },
 
     // ---- M2
     /// ⌘K: run the item (⏎ / click). The app maps it: action → its command, device → add_device,
@@ -371,7 +378,7 @@ pub const Mods = packed struct(u8) {
 
 /// M5 layout: `equal` is the =/+ key (zoom in), `minus` zooms out, `tab` (Shift+Tab collapses
 /// the bottom area).
-pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other, b, e, h, i, m, n, o, p, r, s, w, x, digit7, digit8, digit9, slash, bracket_left, bracket_right, f12, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, page_up, page_down };
+pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u, j, escape, enter, home, left, right, up, down, digit0, digit1, digit2, digit3, digit4, digit5, digit6, equal, minus, tab, other, b, e, h, i, m, n, o, p, r, s, w, x, digit7, digit8, digit9, slash, bracket_left, bracket_right, f12, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, page_up, page_down, y, semicolon, quote };
 
 /// Mouse cursor the window shows (M5: resize over dividers/edges, hand over controls).
 pub const Cursor = enum { arrow, resize_ew, resize_ns, pointing_hand, open_hand, closed_hand };
@@ -387,7 +394,9 @@ pub const Event = union(enum) {
     scroll: struct { x: f32, y: f32, dx: f32, dy: f32, mods: Mods = .{} },
     /// Trackpad pinch (NSEvent magnification: + = spread = zoom in), at the pointer.
     magnify: struct { x: f32, y: f32, amount: f32 },
-    key: struct { key: Key, mods: Mods = .{} },
+    key: struct { key: Key, mods: Mods = .{}, repeat: bool = false },
+    /// A key released (the computer MIDI keyboard's note-offs).
+    key_up: struct { key: Key },
     /// Paths are copied into the queue on `inject`.
     file_drop: struct { x: f32, y: f32, paths: []const []const u8 },
     /// Typed or pasted UTF-8 (only used while a text field has focus). Copied on `inject`.

@@ -172,7 +172,7 @@ const TrackJ = struct {
     // v8 (Tune graph notes)
     tune_notes: []const P.TuneNote = &.{},
 };
-const PadJ = struct { id: core.Id, device: core.Id = P.none, index: u8 = 0, note: u8 = 36, name: []const u8 = "", choke: u8 = 0, mute: bool = false, solo: bool = false, p: [core.fx.max_pad_params]f32 = core.fx.padDefaults() };
+const PadJ = struct { id: core.Id, device: core.Id = P.none, index: u8 = 0, note: u8 = 36, name: []const u8 = "", choke: u8 = 0, mute: bool = false, solo: bool = false, p: []const f32 = &.{} };
 const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none, launch: P.session.Launch = .{}, loop: P.ClipLoop = .{} };
 const SceneJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0 };
 const PlaylistJ = struct { id: core.Id, name: []const u8 = "", rating: u8 = 0 };
@@ -351,7 +351,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             break :pl_ pj;
         }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items, .zones = t.zones.items, .pads = pads_: {
             const pj = try a.alloc(PadJ, t.pads.items.len);
-            for (t.pads.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .device = x.device, .index = x.index, .note = x.note, .name = x.name.slice(), .choke = x.choke, .mute = x.mute, .solo = x.solo, .p = x.p };
+            for (t.pads.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .device = x.device, .index = x.index, .note = x.note, .name = x.name.slice(), .choke = x.choke, .mute = x.mute, .solo = x.solo, .p = &x.p };
             break :pads_ pj;
         }, .freeze = t.freeze, .tune_notes = t.tune_notes.items };
     }
@@ -420,7 +420,8 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         try tp.pads.ensureTotalCapacity(gpa, t.pads.len);
         for (t.pads) |x| {
             var pp: P.Pad = .{ .id = x.id, .device = x.device, .index = x.index, .note = @min(x.note, 127), .name = core.Name.from(x.name), .choke = @min(x.choke, 16), .mute = x.mute, .solo = x.solo };
-            for (&pp.p, x.p, core.fx.pad_specs) |*d, v, sp| d.* = if (std.math.isFinite(v)) core.fx.clampReal(sp, v) else sp.def;
+            // older files carry fewer pad params (16 before the Sampler Rack): the rest keep defaults
+            for (x.p[0..@min(x.p.len, pp.p.len)], 0..) |v, i| pp.p[i] = if (std.math.isFinite(v)) core.fx.clampReal(core.fx.pad_specs[i], v) else core.fx.pad_specs[i].def;
             tp.pads.appendAssumeCapacity(pp);
         }
         try tp.tune_notes.appendSlice(gpa, t.tune_notes);
@@ -1035,6 +1036,45 @@ test "json round trip: native instruments (sampler zones, drum pads, specimen pa
     }
     try testing.expectEqual(@as(usize, 16), r.tracks.items[1].pads.items.len);
     try testing.expectEqual(@as(f32, 0.4), r.tracks.items[2].devices.items[0].fx[core.fx.specimen.morph]);
+}
+
+test "json round trip: Sampler Rack pads (fine, end, gate mode, a pad past 16) and older 16-param pads" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-a.wav", 48_000, 1, 96_000);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Rack"), .kind = .midi } })).created;
+    const d = (try p.apply(gpa, .{ .set_instrument = .{ .track = t, .kind = .drums } })).created;
+    _ = try p.apply(gpa, .{ .add_zone = .{ .device = d, .media = 1, .pad = 0 } });
+    _ = try p.apply(gpa, .{ .swap_pads = .{ .device = d, .a = 36, .b = 100, .copy = true } });
+    const pad = p.tracks.items[0].pads.items[0].id;
+    _ = try p.apply(gpa, .{ .set_pad_param = .{ .pad = pad, .param = core.fx.pad.fine, .value = -30 } });
+    _ = try p.apply(gpa, .{ .set_pad_param = .{ .pad = pad, .param = core.fx.pad.end, .value = 0.5 } });
+    _ = try p.apply(gpa, .{ .set_pad_param = .{ .pad = pad, .param = core.fx.pad.mode, .value = 1 } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var r = try fromJson(gpa, text);
+    defer r.deinit(gpa);
+    try testing.expectEqual(@as(usize, 17), r.tracks.items[0].pads.items.len);
+    try testing.expectEqualSlices(P.Zone, p.tracks.items[0].zones.items, r.tracks.items[0].zones.items);
+    for (p.tracks.items[0].pads.items, r.tracks.items[0].pads.items) |u, v| try testing.expectEqualDeep(u, v);
+    // a pad written before the Sampler Rack (16 params): the new ones load as defaults
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const val = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
+    var cut: usize = 0;
+    for (val.object.get("tracks").?.array.items) |tv| if (tv.object.get("pads")) |pads| for (pads.array.items) |pv| {
+        pv.object.getPtr("p").?.array.shrinkRetainingCapacity(16);
+        cut += 1;
+    };
+    try testing.expectEqual(@as(usize, 17), cut);
+    const old = try std.json.Stringify.valueAlloc(arena.allocator(), val, .{});
+    var r2 = try fromJson(gpa, old);
+    defer r2.deinit(gpa);
+    const q = r2.tracks.items[0].pads.items[0].p;
+    try testing.expectEqual(@as(f32, 0), q[core.fx.pad.fine]);
+    try testing.expectEqual(@as(f32, 1), q[core.fx.pad.end]);
+    try testing.expectEqual(@as(f32, 0), q[core.fx.pad.mode]);
 }
 
 test "json round trip v8: Tune graph notes and the learned voicing curve (D87)" {

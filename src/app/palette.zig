@@ -162,7 +162,7 @@ pub const Action = enum(u32) {
             .step_seq => "Piano roll: open the step sequencer",
             .set_lane => "Piano roll: show lane",
             .add_sampler => "Instrument: Sampler on the selected track",
-            .add_drum_rack => "Instrument: Drum Rack on the selected track",
+            .add_drum_rack => "Instrument: Sampler Rack (drum rack) on the selected track",
             .add_specimen => "Instrument: Specimen synth on the selected track",
             .load_inst_preset => "Instrument: load preset",
             .set_midi_input => "MIDI input device for selected track",
@@ -219,7 +219,7 @@ pub const Action = enum(u32) {
     const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job };
 };
 
-pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15 };
+pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15, sampler_rack = 16 };
 
 /// M5 FX entries for ⌘K: tag, title, detail, haystack.
 const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
@@ -238,6 +238,8 @@ const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
     .{ .loudness, "Loudness", "LUFS momentary / short-term / integrated, LRA, true peak", "Loudness meter LUFS LKFS EBU R128 BS.1770 integrated short term momentary LRA true peak streaming analysis" },
     .{ .width, "Stereo Width", "stereo field: width, balance, mid/side per band", "Stereo width field image balance mid side analysis meter" },
     .{ .goodizer, "Sound-goodizer", "one knob: multiband + saturation + air + limiter", "Sound-goodizer goodizer device one knob loud macro master" },
+    // ---- Sampler Rack (docs/sampler-rack.md): the track's instrument
+    .{ .sampler_rack, "Sampler Rack", "instrument: 4x4 pads, drop or pick samples, play from MIDI", "Sampler Rack instrument drum rack pads samples kit one-shot sampler drums beat" },
 };
 
 // ---- Shaper modules (D62): "Shaper: Time", "Shaper: Crush" … in the device section. Running one
@@ -364,7 +366,7 @@ pub const Palette = struct {
             for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text, .score = 0.9 });
             if (args.len == 0) p.themeRows(text, sink);
             if (args.len == 0) for (Action.fixed) |act| {
-                const arg_only = act == .open_path or act == .open_als or act == .export_als or act == .open_aaf or act == .export_aaf or act == .export_aaf_linked or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel or act == .export_mixdown or act == .export_stems;
+                const arg_only = act == .set_tempo or act == .set_midi_input or act == .set_midi_channel; // path actions open a file dialog without a path
                 if (arg_only and text.len == 0) continue;
                 const sc = score(text, act.title());
                 if (sc == 0) continue;
@@ -582,7 +584,7 @@ pub const Palette = struct {
         const args = argActions(text, &abuf);
         for (args) |act| sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = pathArg(text) orelse text });
         if (args.len == 0) for (Action.fixed) |act| {
-            if (act == .open_path or act == .open_als or act == .export_als or act == .open_aaf or act == .export_aaf or act == .export_aaf_linked or act == .import_audio or act == .save_as or act == .render_to or act == .set_tempo or act == .import_midi or act == .export_midi or act == .export_midi_clip or act == .set_midi_input or act == .set_midi_channel) {
+            if (act == .set_tempo or act == .set_midi_input or act == .set_midi_channel) {
                 if (text.len == 0 or !matches(text, act.title())) continue;
             } else if (!matches(text, act.title())) continue;
             sink.add(.{ .section = .action, .key = @intFromEnum(act), .title = act.title(), .detail = act.hint() });
@@ -673,6 +675,7 @@ pub const Palette = struct {
             p.runAction(act, track) catch |e| switch (e) {
                 // an action that takes a path, run without one: say so instead of closing silently
                 error.NoPath => return app.say("{s} needs a path: type it after the name ({s})", .{ act.title(), act.hint() }),
+                error.Cancelled => return app.say("{s}: no file chosen", .{act.title()}),
                 else => return e,
             };
         } else if (is(tag, "device")) {
@@ -696,6 +699,11 @@ pub const Palette = struct {
                 .width => .width,
                 .goodizer => {
                     _ = try app.applyCommand(.{ .add_goodizer = .{ .track = t } });
+                    return;
+                },
+                .sampler_rack => {
+                    _ = try @import("rack_ctl.zig").rackOn(app, t, true);
+                    app.say("Sampler Rack: drop samples on the pads or use Pick files…", .{});
                     return;
                 },
             };
@@ -789,7 +797,7 @@ pub const Palette = struct {
             },
             // ---- docs/export.md
             .export_mixdown, .export_stems => {
-                const path = try p.needPath(text);
+                const path = try p.needPath(text, act);
                 const arg_len = if (pathArg(text)) |pa| pa.len else 0;
                 const o = exportOpts(text[0 .. text.len - arg_len]);
                 const range: mcp.Range = .{ .start = 0, .end = 0 };
@@ -869,7 +877,8 @@ pub const Palette = struct {
                 });
             },
             .add_lane => _ = try app.applyCommand(.{ .add_shaper_lane = .{ .track = track orelse return app.say("Select a track first", .{}) } }),
-            .save => try app.startUiLong(.{ .save = app.folder }),
+            // Untitled (still in its temp session folder): ask where it goes, like Save As
+            .save => try app.startUiLong(.{ .save = if (app.isUntitled()) try p.askPath(.save_as) else app.folder }),
             .new_project => {
                 var arena = std.heap.ArenaAllocator.init(app.gpa);
                 defer arena.deinit();
@@ -882,29 +891,29 @@ pub const Palette = struct {
             },
             .reveal_logs => try app.revealLogs(),
             .auto_record => try app.autoRecord(!app.core.rec.armed, if (app.core.rec.mode == .latch) .latch else .touch),
-            .open_path => try app.startUiLong(.{ .open = try p.needPath(text) }),
-            .open_als => try app.startUiLong(.{ .open_als = .{ .path = try p.needPath(text) } }),
+            .open_path => try app.startUiLong(.{ .open = try p.needPath(text, act) }),
+            .open_als => try app.startUiLong(.{ .open_als = .{ .path = try p.needPath(text, act) } }),
             .export_als => {
-                const path = try p.needPath(text);
+                const path = try p.needPath(text, act);
                 var ar = std.heap.ArenaAllocator.init(app.gpa);
                 defer ar.deinit();
                 const r = try app.exportAls(path, ar.allocator());
                 app.say("Wrote {s}: {d} tracks, {d} clips, {d} plug-ins; {d} things not exported (see log)", .{ std.fs.path.basename(path), r.tracks, r.audio_clips + r.midi_clips, r.plugins, r.lines.len });
             },
-            .open_aaf => try app.startUiLong(.{ .open_aaf = .{ .path = try p.needPath(text) } }),
+            .open_aaf => try app.startUiLong(.{ .open_aaf = .{ .path = try p.needPath(text, act) } }),
             .export_aaf, .export_aaf_linked => {
-                const path = try p.needPath(text);
+                const path = try p.needPath(text, act);
                 var ar = std.heap.ArenaAllocator.init(app.gpa);
                 defer ar.deinit();
                 const r = try app.exportAaf(path, act == .export_aaf, ar.allocator());
                 app.say("Wrote {s}: {d} tracks, {d} clips, {d} media file(s); {d} things not exported (see log)", .{ std.fs.path.basename(path), r.tracks, r.clips, r.media, r.lines.len });
             },
-            .save_as => try app.startUiLong(.{ .save = try p.needPath(text) }),
-            .render_to => try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = @import("engine").engine.projectEnd(&app.project) }, .path = try p.needPath(text) } }),
-            .import_audio => try app.importAt(try p.needPath(text), track, app.engine.snapshot().playhead),
-            .import_midi => try app.importAt(try p.needPath(text), track, app.engine.snapshot().playhead),
+            .save_as => try app.startUiLong(.{ .save = try p.needPath(text, act) }),
+            .render_to => try app.startUiLong(.{ .render_offline = .{ .range = .{ .start = 0, .end = @import("engine").engine.projectEnd(&app.project) }, .path = try p.needPath(text, act) } }),
+            .import_audio => try app.importAt(try p.needPath(text, act), track, app.engine.snapshot().playhead),
+            .import_midi => try app.importAt(try p.needPath(text, act), track, app.engine.snapshot().playhead),
             .export_midi, .export_midi_clip => {
-                const path = try p.needPath(text);
+                const path = try p.needPath(text, act);
                 const clip: ?core.Id = if (act == .export_midi) null else blk: {
                     const w = app.win orelse return app.say("No window", .{});
                     break :blk w.view.pr.clip orelse return app.say("Open a MIDI clip in the piano roll first", .{});
@@ -1038,16 +1047,54 @@ pub const Palette = struct {
         }
     }
 
-    /// Path argument with `~` expanded (into the scratch arena).
-    fn needPath(p: *Palette, text: []const u8) ![]const u8 {
-        const path = pathArg(text) orelse return error.NoPath;
+    /// Path argument with `~` expanded (into the scratch arena); none typed = the file dialog
+    /// for `act` (error.Cancelled when the user cancels it).
+    fn needPath(p: *Palette, text: []const u8, act: Action) ![]const u8 {
+        const path = pathArg(text) orelse return p.askPath(act);
         if (path[0] == '~') {
             const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else return error.NoPath;
             return std.fmt.allocPrint(p.scratch.allocator(), "{s}{s}", .{ home, path[1..] });
         }
         return path;
     }
+
+    fn askPath(p: *Palette, act: Action) ![]const u8 {
+        return askPathFor(p, act);
+    }
 };
+
+const audio_dialog_exts = [_][]const u8{ "wav", "wave", "aif", "aiff", "aifc", "flac", "mp3", "m4a", "caf" };
+
+fn firstPath(x: []const []const u8) ?[]const u8 {
+    return if (x.len > 0) x[0] else null;
+}
+
+/// The file dialog an action without a typed path opens.
+fn askPathFor(p: *Palette, act: Action) ![]const u8 {
+    const app = p.app;
+    const a = p.scratch.allocator();
+    const name = app.project.name.slice();
+    const nm = struct {
+        fn f(al: std.mem.Allocator, n: []const u8, ext: []const u8) []const u8 {
+            return std.fmt.allocPrint(al, "{s}.{s}", .{ if (n.len > 0) n else "Untitled", ext }) catch "";
+        }
+    }.f;
+    const got: ?[]const u8 = switch (act) {
+        .open_path => firstPath(try app.openFiles(a, .{ .kind = .project, .title = "Open project", .exts = &.{"3daw"}, .folders = true })),
+        .open_als => firstPath(try app.openFiles(a, .{ .kind = .interchange, .title = "Import Ableton set", .exts = &.{"als"} })),
+        .open_aaf => firstPath(try app.openFiles(a, .{ .kind = .interchange, .title = "Import AAF", .exts = &.{"aaf"} })),
+        .import_audio => firstPath(try app.openFiles(a, .{ .kind = .audio, .title = "Import audio", .exts = &audio_dialog_exts })),
+        .import_midi => firstPath(try app.openFiles(a, .{ .kind = .midi, .title = "Import MIDI file", .exts = &.{ "mid", "midi", "smf" } })),
+        .export_stems => firstPath(try app.openFiles(a, .{ .kind = .export_folder, .title = "Folder for the stems", .folders_only = true })),
+        .save_as => try app.saveFile(a, .{ .kind = .project, .title = "Save project as", .name = nm(a, name, "3daw"), .ext = "3daw" }),
+        .export_als => try app.saveFile(a, .{ .kind = .interchange, .title = "Export Ableton set", .name = nm(a, name, "als"), .ext = "als" }),
+        .export_aaf, .export_aaf_linked => try app.saveFile(a, .{ .kind = .interchange, .title = "Export AAF", .name = nm(a, name, "aaf"), .ext = "aaf" }),
+        .render_to, .export_mixdown => try app.saveFile(a, .{ .kind = .export_audio, .title = "Render to", .name = nm(a, name, "wav"), .ext = "wav" }),
+        .export_midi, .export_midi_clip => try app.saveFile(a, .{ .kind = .midi, .title = "Export MIDI file", .name = nm(a, name, "mid"), .ext = "mid" }),
+        else => return error.NoPath,
+    };
+    return got orelse error.Cancelled;
+}
 
 test "palette text helpers" {
     try std.testing.expect(matches("new tr", "New track"));

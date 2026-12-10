@@ -125,7 +125,7 @@ pub const Host = struct {
         /// Files dropped / injected (`ui.Request.import`).
         import: *const fn (ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void,
         /// Native instruments: files dropped on a zone map / drum pad (`ui.Request.inst_sample`).
-        instSample: *const fn (ctx: *anyopaque, device: core.Id, pad: ?u8, paths: []const []const u8) anyerror!void,
+        instSample: *const fn (ctx: *anyopaque, device: core.Id, pad: ?u8, note: ?u8, start: ?u8, paths: []const []const u8) anyerror!void,
         /// ⌘K run (at = null) or drop onto the timeline.
         paletteRun: *const fn (ctx: *anyopaque, section: T.PaletteSection, key: u64, track: ?core.Id, at: ?core.Tick) anyerror!void,
         preview: *const fn (ctx: *anyopaque, key: ?u64) anyerror!void,
@@ -237,7 +237,7 @@ pub const Core = struct {
             .undo => _ = try h.vt.history(h.ctx, false),
             .redo => _ = try h.vt.history(h.ctx, true),
             .import => |i| try h.vt.import(h.ctx, i.paths, i.track, i.at),
-            .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.paths),
+            .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.note, i.start, i.paths),
             .session => |sr| try c.sessionRequest(sr),
             .arrange => |a| _ = try c.arrange(a),
             .reverse => |x| try h.vt.reverse(h.ctx, x.clips),
@@ -258,7 +258,7 @@ pub const Core = struct {
             .tune_learn => |x| _ = try c.tuneLearn(x.device),
             .tune_forget => |x| try c.tuneForget(x.device),
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
-            .save_panel, .dock_editor, .plugin_param, .open_plugin_editor => try h.vt.plugin(h.ctx, r),
+            .save_panel, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .file_action => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
         }
     }

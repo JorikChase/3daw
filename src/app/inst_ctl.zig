@@ -88,6 +88,7 @@ pub fn handle(app: *App, r: mcp.InstRequest, a: std.mem.Allocator, s: *Stringify
                 else => return error.BadValue,
             }
         },
+        .rack_load, .rack_swap, .rack_pad_set, .rack_state => return @import("rack_ctl.zig").handle(app, r, a, s),
     }
 }
 

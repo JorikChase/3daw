@@ -165,6 +165,13 @@ pub const Target = union(enum) {
     pad_param: struct { pad: Id, param: u8 },
     inst_orb: Id,
     inst_zones: Id,
+    // ---- Sampler Rack (inst_ui.zig, docs/sampler-rack.md)
+    rack_cell: struct { dev: Id, note: u8 }, // an empty grid cell (no pad there yet)
+    rack_bank: struct { dev: Id, bank: u8 },
+    rack_pick: Id, // "Pick files…"
+    rack_keys: Id, // computer MIDI keyboard on/off
+    rack_choke: Id, // the selected pad's choke group (pad id)
+    rack_wave: Id, // the selected pad's waveform (pad id)
     // ---- Reverb (reverb_ui.zig)
     rv_knob: struct { dev: Id, param: u32 },
     rv_set: struct { dev: Id, param: u32, value: f32 }, // style segment, toggles
@@ -632,6 +639,8 @@ const Drag = union(enum) {
     fx_param: struct { dev: Id, param: u32, x0: f32, y0: f32 = 0, v0: f32, w: f32, key: u64 },
     pad_param: struct { pad: Id, param: u8, x0: f32, y0: f32, v0: f32, key: u64 },
     inst_orb: struct { dev: Id, x0: f32, y0: f32, morph: f32, grow: f32, mutate: f32, shift: bool, key: u64 },
+    /// Sampler Rack: a pad dragged onto another (swap; ⌥ copy). `over` = the note under the pointer.
+    rack_pad: struct { dev: Id, note: u8, x0: f32, y0: f32, moved: bool = false, over: ?u8 = null, copy: bool = false },
     // ---- Reverb
     rv_knob: struct { dev: Id, param: u32, y0: f32, v0: f32, key: u64 },
     rv_handle: struct { dev: Id, which: u8, rect: Rect, key: u64 },
@@ -744,6 +753,11 @@ pub const View = struct {
     /// sounding while the pointer is down.
     inst_pad_sel: ?Id = null,
     inst_audition: ?struct { track: Id, key: u8 } = null,
+    /// Sampler Rack: the visible bank (16 notes from 4 + 16 × bank; bank 2 = C1, as in Live),
+    /// the pad being renamed, the computer MIDI keyboard (M).
+    rack_bank: u8 = 2,
+    rack_rename: ?struct { pad: Id, buf: [32]u8 = undefined, len: u8 = 0 } = null,
+    kbd: @import("inst_ui.zig").Kbd = .{},
     /// Active shaper (lane id or shaper device id): its points are editable.
     sel_shape: ?Id = null,
     sel_point: ?u8 = null,
@@ -1414,6 +1428,7 @@ pub const View = struct {
                 } else if (help_ui.isChord(e.key, e.mods)) return help_ui.open(v);
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
                 if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // ⌘R field
+                if (v.rack_rename != null) return @import("inst_ui.zig").renameKey(v, e.key, e.mods); // pad rename
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
                 if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
                     const was = v.pal.open;
@@ -1435,6 +1450,7 @@ pub const View = struct {
                 }
                 if (v.pal.open) return palette.text(v, e.text);
                 if (v.arr.rename != null) return arrsel.renameText(v, e.text);
+                if (v.rack_rename != null) return @import("inst_ui.zig").renameText(v, e.text);
                 if (v.dialog == .collab and !v.presence.sharing) return presence.joinText(v, e.text);
                 if (v.dialog == .chat) return collab_ui.text(v, e.text);
                 return;
@@ -1495,11 +1511,12 @@ pub const View = struct {
                 v.follow = null;
                 zoom.magnify(v, v.layout(), e.x, e.y, e.amount);
             },
-            .key => |e| v.keyDown(p, e.key, e.mods),
+            .key => |e| if (!@import("inst_ui.zig").keyMidi(v, p, e.key, e.mods, e.repeat)) v.keyDown(p, e.key, e.mods),
+            .key_up => |e| @import("inst_ui.zig").keyMidiUp(v, e.key),
             .file_drop => |e| {
                 // native instruments: onto a drum pad / a sampler's zone map = its samples
                 if (@import("inst_ui.zig").dropTarget(v.hitTest(e.x, e.y))) |dt| {
-                    v.req(.{ .inst_sample = .{ .device = dt.dev, .pad = dt.pad, .paths = e.paths } });
+                    v.req(.{ .inst_sample = .{ .device = dt.dev, .pad = dt.pad, .note = dt.note, .start = if (dt.fill) @import("inst_ui.zig").bankStart(v.rack_bank) else null, .paths = e.paths } });
                     return;
                 }
                 const ti = v.trackAtY(L, p, e.y);
@@ -1551,6 +1568,15 @@ pub const View = struct {
                 const cid = v.sel_clip orelse v.pr.clip orelse core.project.none;
                 if (cid != core.project.none) {
                     ctx_menu.openClip(v, cid, x, y);
+                    v.ctx.pressed = true;
+                    return;
+                }
+            },
+            // Sampler Rack: a pad's menu (rename, clear, duplicate, reverse, choke group)
+            .inst_pad => |ip| {
+                if (@import("inst_ui.zig").padIdAt(p, ip.dev, ip.index)) |pid| {
+                    v.inst_pad_sel = pid;
+                    ctx_menu.openPad(v, pid, x, y);
                     v.ctx.pressed = true;
                     return;
                 }
@@ -1694,7 +1720,7 @@ pub const View = struct {
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
             .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step => devices.pointerDown(v, L, p, target, x, y, clicks),
             .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y, clicks),
-            .inst_pad, .pad_param, .inst_orb, .inst_zones => @import("inst_ui.zig").pointerDown(v, p, target, x, y, mods, clicks),
+            .inst_pad, .pad_param, .inst_orb, .inst_zones, .rack_cell, .rack_bank, .rack_pick, .rack_keys, .rack_choke, .rack_wave => @import("inst_ui.zig").pointerDown(v, p, target, x, y, mods, clicks),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
@@ -1707,7 +1733,7 @@ pub const View = struct {
     }
 
     fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
-        @import("inst_ui.zig").pointerUp(v); // drum pad audition note-off
+        @import("inst_ui.zig").pointerUp(v, p, mods); // drum pad audition note-off, pad swap
         if (v.gest) |g| {
             v.req(.{ .param_gesture = .{ .addr = g.addr, .value = g.last, .gesture = .end } });
             v.gest = null;
@@ -1851,7 +1877,7 @@ pub const View = struct {
             .auto_point, .route_depth, .macro => automation.pointerDrag(v, L, x, y, mods),
             .mod_route => {},
             .fx_param => fxui.pointerDrag(v, p, x, y, mods.shift),
-            .pad_param, .inst_orb => @import("inst_ui.zig").pointerDrag(v, x, y, mods.shift),
+            .pad_param, .inst_orb, .rack_pad => @import("inst_ui.zig").pointerDrag(v, x, y, mods.shift),
             .rv_knob, .rv_handle => reverb.pointerDrag(v, p, x, y, mods.shift),
             .tune_note, .tune_draw => tune_ui.pointerDrag(v, p, x, y, mods.shift),
             .plugin_param => |*d| {
@@ -1905,6 +1931,7 @@ pub const View = struct {
             },
             .fx_param => |fp| return fxui.wheel(v, p, fp, dy, mods.shift),
             .pad_param => |pp| return @import("inst_ui.zig").wheel(v, p, pp, dy, mods.shift),
+            .rack_choke => |pid| return @import("inst_ui.zig").wheel(v, p, pid, dy, mods.shift),
             .rv_knob, .rv_handle => {
                 _ = reverb.wheel(v, p, v.hitTest(x, y), dy, mods.shift);
                 return;
@@ -1932,6 +1959,12 @@ pub const View = struct {
 
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
         if (magic.keyDown(v, key, mods)) return; // D108: R rotate, [ ] flip over a 3MAGIC area
+        // ⌘S save (asks where while Untitled), ⇧⌘S save as, ⌘O open: the file dialogs
+        if (mods.cmd and !mods.alt and !mods.ctrl) switch (key) {
+            .s => return v.req(.{ .file_action = if (mods.shift) .save_as else .save }),
+            .o => if (!mods.shift) return v.req(.{ .file_action = .open }),
+            else => {},
+        };
         if (av.keyDown(v, key, mods)) return; // workspace keymap (⌥0–⌥8, show/hide, view swaps)
         if (arrsel.browserKey(v, key, mods)) return; // the focused browser: ↑↓ highlight, ←→ folders
         if (session_ui.keyDown(v, p, key, mods)) return; // D75: ⏎ launch, ⌫ delete, ⌘D scene

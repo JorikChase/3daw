@@ -38,6 +38,9 @@ pub const Summaries = @import("summaries.zig").Summaries;
 pub const audiofile = @import("audiofile.zig");
 pub const sounds_ctl = @import("sounds_ctl.zig");
 pub const reverse_ctl = @import("reverse_ctl.zig");
+pub const rack_ctl = @import("rack_ctl.zig");
+/// File dialogs (src/platform/file_dialog.zig): native with a window, the stub headless / in tests.
+pub const file_dialog = @import("platform").file_dialog;
 pub const palette = @import("palette.zig");
 pub const session_ctl = @import("session_ctl.zig");
 /// Settings ▸ Audio / Record / MIDI (R25): settings.zon, devices, microphone permission.
@@ -51,6 +54,7 @@ test {
     _ = panels;
     _ = autorec;
     _ = @import("inst_ctl.zig");
+    _ = rack_ctl;
     _ = reverse_ctl;
     _ = settings_ctl;
 }
@@ -132,6 +136,8 @@ pub const App = struct {
     dock_host: ?plugins.editor.View = null,
     dock_rect: ?ui.types.Rect4 = null,
     pal: palette.Palette = undefined,
+    /// True while MCP jobs run (file dialogs then answer from the stub).
+    in_mcp: bool = false,
     // ---- co-editing (WS-M)
     session: ?*collab.Session = null,
     role: Role = .none,
@@ -331,7 +337,9 @@ pub const App = struct {
     /// One UI-thread frame without a window: MCP jobs, recorded takes, engine sync.
     /// `main` calls this at ~120 Hz; the windowed build calls the UI between steps 1 and 2.
     pub fn frame(app: *App, mailbox: *mcp.Mailbox) void {
+        app.in_mcp = true; // file dialogs raised by MCP work use the stub (never a panel on screen)
         _ = mcp.service(mailbox, app.io, mcp.Host.of(App, app), .{});
+        app.in_mcp = false;
         app.pollLong();
         app.pollSounds();
         app.pollShared();
@@ -583,6 +591,10 @@ pub const App = struct {
     }
 
     pub fn instrument(app: *App, r: mcp.InstRequest, a: std.mem.Allocator, s: *Stringify) !void {
+        switch (r.op) {
+            .rack_load, .rack_swap, .rack_pad_set, .rack_state => return rack_ctl.handle(app, r, a, s),
+            else => {},
+        }
         return @import("inst_ctl.zig").handle(app, r, a, s);
     }
 
@@ -2015,8 +2027,24 @@ pub const App = struct {
         for (ps) |pp| if (pp.id == param) return @floatCast(pp.value);
         return null;
     }
-    fn hostInstSample(ctx: *anyopaque, device: core.Id, pad: ?u8, paths: []const []const u8) anyerror!void {
+    fn hostInstSample(ctx: *anyopaque, device: core.Id, pad: ?u8, note: ?u8, start: ?u8, paths: []const []const u8) anyerror!void {
         const app = of(ctx);
+        // Sampler Rack: a drum rack takes files and folders by note (one undo step)
+        if (app.project.findDevice(device)) |loc| if (app.project.tracks.items[loc.track].devices.items[loc.device].kind == .drums) {
+            const t = &app.project.tracks.items[loc.track];
+            var at_note: ?u8 = note;
+            if (at_note == null) if (pad) |pi| for (t.pads.items) |pd| if (pd.device == device and pd.index == pi) {
+                at_note = pd.note;
+            };
+            var arena = std.heap.ArenaAllocator.init(app.gpa);
+            defer arena.deinit();
+            const rack = rack_ctl;
+            const r = rack.load(app, arena.allocator(), device, paths, at_note orelse start orelse rack.first_note, at_note != null) catch |e| {
+                return app.say("Samples not loaded ({t})", .{e});
+            };
+            if (r.skipped > 0) app.say("Sampler Rack: {d} loaded, {d} did not fit", .{ r.notes.len, r.skipped }) else app.say("Sampler Rack: {d} sample(s) loaded", .{r.notes.len});
+            return;
+        };
         var next = pad;
         for (paths) |pth| {
             const r = @import("inst_ctl.zig").sampleAdd(app, .{ .op = .sample_add, .device = device, .path = pth, .pad = next }) catch |e| {
@@ -2027,6 +2055,8 @@ pub const App = struct {
         }
     }
     fn hostImport(ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void {
+        // Sampler Rack: audio dropped on a MIDI track without another instrument = a rack with it
+        if (track) |t| if (rack_ctl.dropOnTrack(of(ctx), t, paths) catch false) return;
         for (paths) |p| try of(ctx).importAt(p, track, at);
     }
     fn hostPaletteRun(ctx: *anyopaque, section: ui.types.PaletteSection, item: u64, track: ?core.Id, at: ?core.Tick) anyerror!void {
@@ -2047,7 +2077,12 @@ pub const App = struct {
                 switch (try panels.set(arena.allocator(), app.io, app.folder, app.panels_dir, x.uid, x.zon, .user)) {
                     .path => |pth| {
                         if (app.win) |w| w.view.panels.set(x.uid, try arena.allocator().dupeZ(u8, x.zon)) catch {};
-                        app.say("Panel saved: {s}", .{pth});
+                        // and a copy where the user wants it (the saved panel above is what loads)
+                        const name = try std.fmt.allocPrint(arena.allocator(), "{s}.zon", .{std.fs.path.stem(pth)});
+                        if (try app.saveFile(arena.allocator(), .{ .kind = .panel, .title = "Save panel as", .name = name, .folder = std.fs.path.dirname(pth) orelse "", .ext = "zon" })) |dest| {
+                            if (!std.mem.eql(u8, dest, pth)) try Io.Dir.cwd().writeFile(app.io, .{ .sub_path = dest, .data = x.zon });
+                            app.say("Panel saved: {s}", .{dest});
+                        } else app.say("Panel saved: {s}", .{pth});
                     },
                     .err => |e| app.sayErr("Panel not saved: {s}", .{e}),
                 }
@@ -2059,6 +2094,32 @@ pub const App = struct {
             .open_plugin_editor => |x| {
                 const inst = app.engine.pluginInstance(x.device) orelse return app.sayWarn("That plugin is not loaded", .{});
                 inst.openEditor() catch |e| app.sayWarn("{s}: no editor ({t})", .{ inst.name, e });
+            },
+            .file_action => |fa| {
+                app.pal.text.clearRetainingCapacity(); // no typed path: the dialog asks
+                const act: palette.Action = switch (fa) {
+                    .save => .save,
+                    .save_as => .save_as,
+                    .open => .open_path,
+                };
+                try app.pal.run(.action, @intFromEnum(act), if (app.win) |w| w.view.sel_track else null, null);
+            },
+            // Sampler Rack: the open panel, and local browser samples dropped on the rack
+            .rack_pick => |x| {
+                var arena = std.heap.ArenaAllocator.init(app.gpa);
+                defer arena.deinit();
+                var exts: [rack_ctl.audio_exts.len][]const u8 = undefined;
+                for (&exts, rack_ctl.audio_exts) |*e, ext| e.* = ext[1..];
+                const paths = try app.openFiles(arena.allocator(), .{ .kind = .rack, .title = "Audio files or folders for the Sampler Rack", .exts = &exts, .multi = true, .folders = true });
+                if (paths.len == 0) return;
+                try hostInstSample(ctx, x.device, null, x.note, x.start, paths);
+            },
+            .rack_item => |x| {
+                if (x.section != .sample) return app.say("Download that sound to a track first, then drag the file onto a pad", .{});
+                var arena = std.heap.ArenaAllocator.init(app.gpa);
+                defer arena.deinit();
+                const res = (try app.samples.resultFor(x.key, arena.allocator())) orelse return app.say("That sample is no longer in the list", .{});
+                try hostInstSample(ctx, x.device, null, x.note, x.start, &.{res.preview_url});
             },
             else => unreachable,
         }
@@ -2096,6 +2157,47 @@ pub const App = struct {
     }
 
     /// MCP `clip_reverse` and tests: reverse `clips`; `wait` = block until swapped in.
+    // ---- file dialogs
+
+    /// The dialog layer for this call: the stub without a window, with TDAW_DIALOGS=stub, after
+    /// `dialog_answer`, or while MCP work runs (a test must never put a panel on the user's
+    /// screen, where a stray Return would accept it); else the native panels.
+    fn dialogMode(app: *const App) file_dialog.Mode {
+        const env_stub = if (std.c.getenv("TDAW_DIALOGS")) |e| std.mem.eql(u8, std.mem.span(e), "stub") else false;
+        if (app.win == null or env_stub) file_dialog.mode = .stub;
+        const was = file_dialog.mode;
+        if (app.in_mcp) file_dialog.mode = .stub;
+        return was;
+    }
+    /// Choose files / folders to open (empty = cancelled). Paths in `a`.
+    pub fn openFiles(app: *App, a: std.mem.Allocator, o: file_dialog.OpenOpts) ![]const []const u8 {
+        const was = app.dialogMode();
+        defer file_dialog.mode = was;
+        return file_dialog.openFiles(a, o);
+    }
+    /// Choose where to save (null = cancelled). Path in `a`.
+    pub fn saveFile(app: *App, a: std.mem.Allocator, o: file_dialog.SaveOpts) !?[]const u8 {
+        const was = app.dialogMode();
+        defer file_dialog.mode = was;
+        return file_dialog.saveFile(a, o);
+    }
+    /// The project still lives in its temp session folder ($TMPDIR/3daw/session-<pid>).
+    pub fn isUntitled(app: *const App) bool {
+        const parent = std.fs.path.dirname(app.folder) orelse return false;
+        return std.mem.startsWith(u8, std.fs.path.basename(parent), "session-");
+    }
+    /// MCP `dialog_answer`.
+    pub fn dialogAnswer(app: *App, paths: []const []const u8, s: *Stringify) !void {
+        _ = app;
+        try file_dialog.answer(paths);
+        try s.beginObject();
+        try s.objectField("queued");
+        try s.write(file_dialog.queued());
+        try s.objectField("last");
+        if (file_dialog.last_ask) |k| try s.write(.{ .save = k.save, .kind = @tagName(k.kind), .title = k.title[0..k.title_len], .answered = k.answered }) else try s.write(null);
+        try s.endObject();
+    }
+
     pub fn reverseClips(app: *App, clips: []const core.Id, wait: bool) !usize {
         const n = try app.reverser.start(app, clips);
         if (wait) app.reverser.wait(app);
@@ -2439,6 +2541,7 @@ pub const App = struct {
             try w.inject(.{ .pointer_move = .{ .x = a.x + (b.x - a.x) * f, .y = a.y + (b.y - a.y) * f, .mods = mods } });
             app.uiStep();
         }
+        if (d.hold) return .{ .from = a, .to = b }; // the gesture stays in progress
         try w.inject(.{ .pointer_up = .{ .x = b.x, .y = b.y, .mods = mods } });
         app.uiStep();
         return .{ .from = a, .to = b };
