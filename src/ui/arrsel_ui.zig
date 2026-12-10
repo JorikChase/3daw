@@ -453,6 +453,14 @@ pub const defaults = [_]Default{
     .{ .action = "arr.loop_end_here", .chord = "Cmd+F11" },
     .{ .action = "arr.loop_up", .chord = "Up" },
     .{ .action = "arr.loop_down", .chord = "Down" },
+    .{ .action = "arr.select_up", .chord = "Up" },
+    .{ .action = "arr.select_down", .chord = "Down" },
+    .{ .action = "arr.extend_left", .chord = "Shift+Left" },
+    .{ .action = "arr.extend_right", .chord = "Shift+Right" },
+    .{ .action = "arr.extend_up", .chord = "Shift+Up" },
+    .{ .action = "arr.extend_down", .chord = "Shift+Down" },
+    .{ .action = "arr.deactivate", .chord = "Cmd+0" },
+    .{ .action = "arr.insert_midi_clip", .chord = "Cmd+Shift+M" },
     .{ .action = "arr.loop_double", .chord = "Cmd+Up" },
     .{ .action = "arr.loop_halve", .chord = "Cmd+Down" },
     .{ .action = "arr.loop_shorten", .chord = "Cmd+Left" },
@@ -591,23 +599,109 @@ pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
     return false;
 }
 
-/// The pointer (or keyboard focus) is in the arrangement, not in an editor with its own keys.
+/// Which panel the keys go to (Live: one panel has the focus, shown by its outline). A click in
+/// an area focuses it without changing its selection; with no focused area yet, the area under
+/// the pointer decides (the legacy bottom panel counts as the detail view).
+pub const Panel = enum { arrangement, session, detail, browser, other };
+
+pub fn keyPanel(v: *const View) Panel {
+    const t = av.tree(v);
+    const L = v.layout();
+    const focused = t.focus != at.nil and t.focus < t.n_nodes and t.nodes[t.focus].live;
+    if (!focused and L.panel.w > 0 and L.panel.h > 0 and L.panel.contains(v.pointer[0], v.pointer[1])) return .detail;
+    // nothing focused yet and the pointer off the lanes: an open piano roll keeps its keys
+    if (!focused and v.bottom == .piano and v.pr.clip != null and !L.arr.contains(v.pointer[0], v.pointer[1])) return .detail;
+    const i = if (focused) t.focus else (av.areaUnderPointer(v) orelse return .arrangement);
+    if (i == v.ws.detail) return .detail;
+    return switch (t.nodes[i].editor) {
+        .arrangement => .arrangement,
+        .session => .session,
+        .browser => .browser,
+        .clip, .device_chain => .detail,
+        .tool, .step_seq, .patterns, .mixer, .organism, .orbs => .other,
+        else => .arrangement,
+    };
+}
+
+/// A click focuses the area under it (kind `.area`; bars such as the control bar keep the
+/// focus where it was). The Session grid's own key focus follows.
+pub fn focusAt(v: *View, x: f32, y: f32) void {
+    _ = .{ x, y };
+    const i = av.areaUnderPointer(v) orelse return;
+    const t = av.tree(v);
+    if (t.nodes[i].kind != .area) return;
+    t.focus = i;
+    if (t.nodes[i].editor != .session) v.sess.focus = false;
+}
+
+/// The keyboard focus is in the arrangement, not in an editor with its own keys.
 fn inArrangement(v: *View) bool {
     if (v.sess.focus) return false;
     const L = v.layout();
     if (L.arr.w <= 0 or L.ruler.h <= 0) return false;
-    if (L.panel.w > 0 and L.panel.h > 0 and L.panel.contains(v.pointer[0], v.pointer[1])) return false;
-    if (av.areaUnderPointer(v)) |i| switch (av.tree(v).nodes[i].editor) {
-        .session, .clip, .device_chain, .tool, .step_seq, .patterns, .mixer, .organism, .orbs, .browser => return false,
-        else => {},
+    return keyPanel(v) == .arrangement;
+}
+
+// ------------------------------------------------------------------ browser keys (focused)
+
+/// ↑/↓ move the browser highlight over the visible rows, → opens and ← closes a folder.
+pub fn browserKey(v: *View, key: T.Key, mods: T.Mods) bool {
+    if (mods.cmd or mods.alt or mods.ctrl or keyPanel(v) != .browser) return false;
+    const b = &v.ws.browser;
+    const Row = struct { folder: usize, item: ?usize };
+    var rows: [1024]Row = undefined;
+    var n: usize = 0;
+    for (0..b.open.len) |f| {
+        if (n == rows.len) break;
+        rows[n] = .{ .folder = f, .item = null };
+        n += 1;
+        if (!b.open[f]) continue;
+        for (b.items.items, 0..) |it, k| if (it.folder == f and n < rows.len) {
+            rows[n] = .{ .folder = f, .item = k };
+            n += 1;
+        };
+    }
+    var cur: ?usize = null;
+    for (rows[0..n], 0..) |r, k| if (r.item != null and b.sel != null and r.item.? == b.sel.?) {
+        cur = k;
     };
-    return true;
+    switch (key) {
+        .up, .down => {
+            var k: isize = if (cur) |c| @intCast(c) else -1;
+            while (true) {
+                k += if (key == .down) 1 else -1;
+                if (k < 0 or k >= n) return true;
+                if (rows[@intCast(k)].item) |it| {
+                    b.sel = @intCast(it);
+                    return true;
+                }
+            }
+        },
+        .left, .right => {
+            const c = cur orelse return true;
+            b.open[rows[c].folder] = key == .right;
+            if (key == .left) b.sel = null;
+            return true;
+        },
+        else => return false,
+    }
 }
 
 /// Run one action. False = not applicable here (the key falls through to other handlers).
-pub fn run(v: *View, action: []const u8) bool {
+pub fn run(v: *View, action_in: []const u8) bool {
     const p = v.project orelse return false;
     const eq = std.mem.eql;
+    // the Live preset names some of these actions after Live's menu (R18): same behaviour
+    const aliases = [_][2][]const u8{
+        .{ "track.height.optimize", "arr.fit_height" },
+        .{ "track.width.optimize", "arr.fit_width" },
+        .{ "zoom.back", "arr.zoom_back" },
+        .{ "mode.automation", "arr.automation" },
+    };
+    var action = action_in;
+    for (aliases) |a| if (eq(u8, action_in, a[0])) {
+        action = a[1];
+    };
     // transport / grid / track actions work anywhere the arrangement is shown
     if (eq(u8, action, "transport.record")) {
         v.req(.{ .transport = .record });
@@ -791,6 +885,20 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         return true;
     }
     if (std.mem.startsWith(u8, op, "loop_")) return loopAction(v, p, op["loop_".len..]);
+    if (eq(u8, op, "deactivate") or eq(u8, op, "insert_midi_clip")) {
+        if (eq(u8, op, "insert_midi_clip")) {
+            if (!has_range) return false;
+            send(v, .{ .op = .insert_midi_clip, .tracks = trs, .range = r });
+            return true;
+        }
+        if (!has_range and cls.len == 0) return false;
+        send(v, .{ .op = .deactivate, .tracks = trs, .range = if (has_range) r else .{ .start = 0, .end = 0 }, .clips = if (has_range) &.{} else cls });
+        var audio = false;
+        for (cls) |id| audio = audio or p.findClip(id) != null;
+        if (audio or (has_range and !anyMidi(p, trs))) av.say(v, "Deactivate: MIDI clips switch off; audio clips have no activator yet", .{});
+        return true;
+    }
+    if (std.mem.startsWith(u8, op, "extend_") or eq(u8, op, "select_up") or eq(u8, op, "select_down")) return extend(v, p, op);
     if (v.arr.loop_sel and (eq(u8, op, "nudge_left") or eq(u8, op, "nudge_right"))) return loopAction(v, p, if (eq(u8, op, "nudge_left")) "left" else "right");
     if (eq(u8, op, "nudge_left") or eq(u8, op, "nudge_right")) {
         const g = gridTicks(v, p.beats_per_bar);
@@ -893,6 +1001,52 @@ fn loopAction(v: *View, p: *const core.Project, what: []const u8) bool {
         } else return false;
     }
     v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = e } } });
+    return true;
+}
+
+fn anyMidi(p: *const core.Project, trs: []const Id) bool {
+    for (trs) |tid| if (p.trackIndex(tid)) |i| if (p.tracks.items[i].kind == .midi) return true;
+    return false;
+}
+
+/// The next shown, non-main track row above (`dir < 0`) or below `tid`, or `tid` at the end.
+fn stepTrack(v: *const View, p: *const core.Project, tid: Id, dir: i32) Id {
+    var i: isize = @intCast(p.trackIndex(tid) orelse return tid);
+    while (true) {
+        i += dir;
+        if (i < 0 or i >= p.tracks.items.len) return tid;
+        const k: usize = @intCast(i);
+        if (p.tracks.items[k].role != .main and !isHidden(v, p, k)) return p.tracks.items[k].id;
+    }
+}
+
+/// Live: ⇧←/⇧→ move the selection's moving edge by the grid (from an insert marker they open a
+/// range), ⇧↑/⇧↓ add or drop a track; ↑/↓ move the selection (or marker) to the next track.
+fn extend(v: *View, p: *const core.Project, op: []const u8) bool {
+    const eq = std.mem.eql;
+    if (!v.arr.on) return false;
+    const g = gridTicks(v, p.beats_per_bar);
+    if (v.arr.tr_anchor == none) v.arr.tr_anchor = v.sel_track orelse return false;
+    if (v.arr.tr_end == none) v.arr.tr_end = v.arr.tr_anchor;
+    if (eq(u8, op, "extend_left")) {
+        v.arr.t1 = @max(0, v.arr.t1 - g);
+    } else if (eq(u8, op, "extend_right")) {
+        v.arr.t1 += g;
+    } else if (eq(u8, op, "extend_up") or eq(u8, op, "extend_down")) {
+        v.arr.tr_end = stepTrack(v, p, v.arr.tr_end, if (eq(u8, op, "extend_up")) -1 else 1);
+    } else {
+        const d: i32 = if (eq(u8, op, "select_up")) -1 else 1;
+        const a = stepTrack(v, p, v.arr.tr_anchor, d);
+        const b = stepTrack(v, p, v.arr.tr_end, d);
+        if (a == v.arr.tr_anchor or b == v.arr.tr_end) return true; // at the edge: stays
+        v.arr.tr_anchor = a;
+        v.arr.tr_end = b;
+        v.sel_track = b;
+    }
+    v.arr.from_clip = false;
+    v.sel_clip = null;
+    v.pr.sel_clip = null;
+    v.arr.clips.clearRetainingCapacity();
     return true;
 }
 

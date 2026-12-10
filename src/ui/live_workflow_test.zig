@@ -534,3 +534,148 @@ test "zoom: Z to the time selection, X back; W fits the song, H fits the tracks;
     try f.flush();
     try testing.expectEqual(ctx.colourRgb(&f.v, 4), f.p.tracks.items[1].color);
 }
+
+// ------------------------------------------------------------------ live-selection pass
+
+test "insert marker: a click on one track, ⌘E splits only there; Space plays from it" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickAt(1, 10 * tpq, .{}); // inside T1's 8..16 clip body
+    try testing.expect(f.v.arr.on);
+    try testing.expectEqual(arrsel.range(&f.v).start, arrsel.range(&f.v).end); // a marker, no range
+    try testing.expectEqual(@as(?Tick, 10 * tpq), f.v.arr.start_marker);
+    try f.key(.e, cmd);
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(1)); // 0..4 · 8..10 | 10..16
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0));
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(2));
+    f.status.playhead = 0;
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 10 * tpq), f.status.playhead); // located to the marker first
+}
+
+test "time selection: ⇧←/⇧→ move its end by the grid, ⇧↓ adds a track, ↑/↓ move it; ⌘D on 2 tracks" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const g = arrsel.gridTicks(&f.v, 4);
+    try f.dragSel(0, 9 * tpq, 0, 12 * tpq, .{});
+    try f.key(.right, .{ .shift = true });
+    try testing.expectEqual(12 * tpq + g, arrsel.range(&f.v).end);
+    try f.key(.left, .{ .shift = true });
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).end);
+    try f.key(.down, .{ .shift = true });
+    var ids: std.ArrayList(Id) = .empty;
+    defer ids.deinit(gpa);
+    try arrsel.tracks(&f.v, &f.p, &ids, gpa);
+    try testing.expectEqual(@as(usize, 2), ids.items.len);
+    try f.key(.down, .{}); // T1–T2 now
+    ids.clearRetainingCapacity();
+    try arrsel.tracks(&f.v, &f.p, &ids, gpa);
+    try testing.expectEqual(f.p.tracks.items[1].id, ids.items[0]);
+    try testing.expectEqual(f.p.tracks.items[2].id, ids.items[1]);
+    try f.key(.up, .{}); // back to T0–T1
+    try f.key(.d, cmd);
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.endOf(0)); // 12..15 copy inside the clip span
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).start);
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(2)); // untouched
+}
+
+test "⌘0 deactivates MIDI clips in the selection; ⌘⇧M inserts a MIDI clip on an empty MIDI track" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const mt = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("M"), .kind = .midi } })).created;
+    _ = try f.p.apply(gpa, .{ .add_midi_clip = .{ .track = mt, .start = 0, .length = 8 * tpq } });
+    try f.frame();
+    const mi = f.p.trackIndex(mt).?;
+    try f.dragSel(mi, 2 * tpq, mi, 4 * tpq, .{});
+    try f.key(.digit0, cmd);
+    const mc = f.p.tracks.items[mi].midi_clips.items;
+    try testing.expectEqual(@as(usize, 3), mc.len); // split at both edges
+    var muted: usize = 0;
+    for (mc) |c| muted += @intFromBool(c.mute);
+    try testing.expectEqual(@as(usize, 1), muted);
+    try f.dragSel(mi, 12 * tpq, mi, 16 * tpq, .{});
+    try f.key(.m, cmd_shift);
+    try testing.expectEqual(@as(usize, 4), f.p.tracks.items[mi].midi_clips.items.len);
+}
+
+test "panel focus: a click focuses its area, keys go there; the browser's arrows move its highlight" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    av.setDirs(&f.v, "design/presets", null);
+    _ = av.openPreset(&f.v, "arrange_session") catch return error.SkipZigTest; // away from the repo
+    try f.frame();
+    try f.frame();
+    try f.dragSel(0, 9 * tpq, 0, 12 * tpq, .{});
+    try testing.expectEqual(arrsel.Panel.arrangement, arrsel.keyPanel(&f.v));
+    // pointer over another panel: the focused arrangement still takes ⌘D
+    const t = av.tree(&f.v);
+    const bi = t.find("browser") orelse return error.SkipZigTest;
+    var s: @import("area_tree.zig").Solution = .{};
+    av.solve(&f.v, &s);
+    const br = s.rect[bi];
+    f.v.pointer = .{ br.x + br.w / 2, br.y + br.h / 2 };
+    try f.key(.d, cmd);
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).start); // moved onto the copy
+    // a click in the browser focuses it and keeps the arrangement selection
+    try f.v.inject(.{ .pointer_down = .{ .x = br.x + br.w / 2, .y = br.y + br.h - 4 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = br.x + br.w / 2, .y = br.y + br.h - 4 } });
+    try f.frame();
+    try testing.expectEqual(arrsel.Panel.browser, arrsel.keyPanel(&f.v));
+    try testing.expect(f.v.arr.on);
+    if (f.v.ws.browser.items.items.len > 0) {
+        f.v.ws.browser.open[f.v.ws.browser.items.items[0].folder] = true;
+        f.v.ws.browser.sel = null;
+        try f.key(.down, .{});
+        try testing.expect(f.v.ws.browser.sel != null);
+    }
+    const before = f.endOf(0);
+    try f.key(.d, cmd); // not the arrangement's now
+    try testing.expectEqual(before, f.endOf(0));
+    // Esc deselects
+    try f.key(.escape, .{});
+    try testing.expect(!f.v.arr.on);
+}
+
+test "clip gain shows in the title bar and scales the waveform; fades shape it" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const c0 = f.p.tracks.items[0].clips.items[1].id;
+    _ = try f.p.apply(gpa, .{ .set_clip_gain = .{ .clip = c0, .db = -6 } });
+    var c = f.p.tracks.items[0].clips.items[1];
+    var buf: [512]@import("draw.zig").Instance = undefined;
+    var e: @import("draw.zig").Emitter = .{ .out = &buf, .s = 1 };
+    const body = @import("draw.zig").Rect{ .x = 0, .y = 0, .w = 400, .h = 40 };
+    View.shapedAudio(&f.v, &e, body, .{ 0, 100, 0, 100 }, body, 0xffffffff, .audio_clip, 1, false, &c);
+    try testing.expectEqual(@as(usize, 1), e.n);
+    try testing.expect(buf[0].kind & (1 << 9) != 0);
+    const amp: f32 = @as(f32, @floatFromInt(buf[0].kind >> 16)) / 4096;
+    try testing.expectApproxEqAbs(@as(f32, 0.501), amp, 0.01);
+    // a fade-in over a quarter of the clip: slices rise from near 0 to the gain
+    c.fade_in = @divTrunc(c.length, 4);
+    c.gain_db = 0;
+    e.n = 0;
+    View.shapedAudio(&f.v, &e, body, .{ 0, 100, 0, 100 }, body, 0xffffffff, .audio_clip, 1, false, &c);
+    try testing.expect(e.n > 10);
+    const a0: f32 = @as(f32, @floatFromInt(buf[0].kind >> 16)) / 4096;
+    const al: f32 = @as(f32, @floatFromInt(buf[e.n - 1].kind >> 16)) / 4096;
+    try testing.expect(a0 < 0.1);
+    try testing.expectApproxEqAbs(@as(f32, 1), al, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 100), buf[e.n - 1].uv[1], 0.01); // slices tile the source span
+    // the clip bar edits the gain (±1 dB)
+    f.v.sel_clip = c0;
+    try f.frame();
+    try f.frame();
+    if (f.v.findNode(.{ .clip_gain_step = .{ .clip = c0, .delta = 1 } })) |n| {
+        try f.v.inject(.{ .pointer_down = .{ .x = n.rect.x + 4, .y = n.rect.y + 4 } });
+        try f.v.inject(.{ .pointer_up = .{ .x = n.rect.x + 4, .y = n.rect.y + 4 } });
+        try f.frame();
+        try testing.expectEqual(@as(f32, -5), f.p.tracks.items[0].clips.items[1].gain_db);
+    }
+}

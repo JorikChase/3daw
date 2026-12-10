@@ -87,6 +87,9 @@ fn audioBody(in: VOut) -> vec4f {
   let hh = in.halfsz.y;
   let ypx = abs(in.local.y);
   let wa = in.extra;
+  // clip gain and fades (flag bit 9): the amplitude scale in the high 16 bits, 1/4096 steps
+  var amp = 1.0;
+  if (((in.kind >> 9u) & 1u) == 1u) { amp = f32(in.kind >> 16u) / 4096.0; }
   var acc = vec4f(0.0);
 
   if (mode == 3u) { // spectrogram: log-frequency heat map, low at the bottom
@@ -94,18 +97,18 @@ fn audioBody(in: VOut) -> vec4f {
     let word = spec[idx * 16u + bin / 4u];
     let m = (word >> ((bin % 4u) * 8u)) & 255u;
     let mf = f32(m) / 255.0;
-    let a = smoothstep(0.12, 0.55, mf) * wa;
+    let a = smoothstep(0.12, 0.55, mf) * wa * min(amp, 1.0);
     return vec4f(rampAt(m, u.ramp_rows.y) * a, a);
   }
 
   let w0 = summ[idx * 2u];
-  let peak = f32(w0 & 255u) / 255.0 * hh;
-  let rms = f32((w0 >> 8u) & 255u) / 255.0 * hh;
+  let peak = min(f32(w0 & 255u) / 255.0 * amp, 1.0) * hh;
+  let rms = min(f32((w0 >> 8u) & 255u) / 255.0 * amp, 1.0) * hh;
   if (mode == 2u) { // 3-band: low / mid / high stacked layers (DJ-style), colours from the ramp
     let w1 = summ[idx * 2u + 1u];
-    let lo = f32(w1 & 255u) / 255.0 * hh;
-    let mi = f32((w1 >> 8u) & 255u) / 255.0 * hh;
-    let hi = f32((w1 >> 16u) & 255u) / 255.0 * hh;
+    let lo = min(f32(w1 & 255u) / 255.0 * amp, 1.0) * hh;
+    let mi = min(f32((w1 >> 8u) & 255u) / 255.0 * amp, 1.0) * hh;
+    let hi = min(f32((w1 >> 16u) & 255u) / 255.0 * amp, 1.0) * hh;
     // ramp positions of 100 Hz, 1 kHz, 8 kHz on the 30 Hz–16 kHz log axis
     acc = over(acc, rampAt(49u, u.ramp_rows.x), clamp(lo - ypx + 0.5, 0.0, 1.0) * wa);
     acc = over(acc, rampAt(142u, u.ramp_rows.x), clamp(mi - ypx + 0.5, 0.0, 1.0) * wa);

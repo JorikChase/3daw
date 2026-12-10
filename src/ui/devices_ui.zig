@@ -893,6 +893,12 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
     wg.button(k, t, LK.Opts{ .id = "clip_bar.transpose_down", .tag = .{ .clip_transpose = .{ .clip = cid, .delta = -1 } }, .role = "button", .name = "Transpose down", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "-", false, t.accent);
     k.text(k.fmt("{d:>3} st{s}", .{ w.transpose, if (w.detune != 0) k.fmt(" {d:.0} ct", .{w.detune}) else "" }), .{ .face = .xs_medium, .color = if (w.on) t.text_primary else t.text_dim });
     wg.button(k, t, LK.Opts{ .id = "clip_bar.transpose_up", .tag = .{ .clip_transpose = .{ .clip = cid, .delta = 1 } }, .role = "button", .name = "Transpose up", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
+    // clip gain (Live: the Gain slider of the audio Clip View), ±1 dB; the waveform follows it
+    k.leaf(.{ .w = .fixed, .wv = 6 });
+    k.text("Gain", .{ .face = .micro, .color = t.text_dim });
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.gain_down", .tag = .{ .clip_gain_step = .{ .clip = cid, .delta = -1 } }, .role = "button", .name = "Clip gain down", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "-", false, t.accent);
+    k.text(k.fmt("{s}{d:.1} dB", .{ if (c.gain_db > 0) "+" else "", c.gain_db }), .{ .face = .xs_medium, .color = if (c.gain_db != 0) t.text_primary else t.text_dim });
+    wg.button(k, t, LK.Opts{ .id = "clip_bar.gain_up", .tag = .{ .clip_gain_step = .{ .clip = cid, .delta = 1 } }, .role = "button", .name = "Clip gain up", .value = k.fmt("{{\"gain_db\":{d:.2}}}", .{c.gain_db}), .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
     k.leaf(.{ .w = .grow });
     k.text(k.fmt("{d} warp markers", .{nm}), .{ .face = .micro, .color = t.text_dim });
 }
@@ -900,7 +906,7 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
 // ------------------------------------------------------------------ input
 
 pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Target, x: f32, y: f32, clicks: u8) void {
-    _ = .{ L, clicks };
+    _ = L;
     switch (target) {
         .device_tab => |id| v.sel_device = id,
         // M4 stretch
@@ -913,6 +919,11 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             const n = @typeInfo(core.project.WarpMode).@"enum".fields.len;
             const next: core.project.WarpMode = @enumFromInt((@intFromEnum(w.mode) + 1) % n);
             v.edit(.{ .set_clip_warp = .{ .clip = id, .on = w.on, .mode = next } }, 0);
+        },
+        .clip_gain_step => |cg| if (p.findClip(cg.clip)) |loc| {
+            const g0 = p.tracks.items[loc.track].clips.items[loc.clip].gain_db;
+            const g = if (clicks >= 2) 0 else std.math.clamp(@round(g0) + @as(f32, @floatFromInt(cg.delta)), -70, 24);
+            v.edit(.{ .set_clip_gain = .{ .clip = cg.clip, .db = g } }, 0);
         },
         .clip_transpose => |ct| if (p.findClip(ct.clip)) |loc| {
             const w = p.tracks.items[loc.track].clips.items[loc.clip].warp;

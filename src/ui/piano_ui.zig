@@ -300,6 +300,9 @@ pub fn open(v: *View, p: *const core.Project, clip: Id) void {
     v.pr.clip = clip;
     v.pr.sel_clip = clip;
     if (clipOf(p, clip)) |c| v.sel_track = c.tr.id;
+    // Live: opening a clip shows it in the detail view and gives that view the keys
+    const t = @import("areas_view.zig").tree(v);
+    if (v.ws.detail != @import("area_tree.zig").nil) t.focus = v.ws.detail;
 }
 
 // ------------------------------------------------------------------ geometry
@@ -1551,6 +1554,12 @@ fn adoptPending(v: *View, cl: ClipLoc) void {
 /// Piano-roll keys while it is open (true = handled).
 pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool {
     const s = &v.pr;
+    // Live: keys go to the focused panel; the arrangement (or browser, Session) keeps ⌘D, ⌘C …
+    switch (@import("arrsel_ui.zig").keyPanel(v)) {
+        .arrangement => return clipKey(v, key),
+        .browser, .session => return false,
+        .detail, .other => {},
+    }
     if (v.bottom == .piano and mods.cmd) if (s.clip) |cid| if (clipOf(p, cid)) |cl| {
         const a = v.batch.allocator();
         switch (key) {
@@ -1693,6 +1702,12 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
             else => {},
         }
     }
+    return clipKey(v, key);
+}
+
+/// ⌫ on the selected arrangement MIDI clip (the arrangement's key, kept here with the clip).
+fn clipKey(v: *View, key: T.Key) bool {
+    const s = &v.pr;
     if (s.sel_clip) |id| switch (key) {
         .delete, .backspace => if (v.sel_clip == null) {
             v.edit(.{ .remove_midi_clip = .{ .clip = id } }, 0);
