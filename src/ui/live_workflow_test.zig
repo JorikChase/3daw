@@ -294,6 +294,40 @@ test "Live workflow: grid ⌘1/⌘2/⌘3/⌘4/⌘5, ⌘L loops the selection, tr
     try testing.expect(f.p.tracks.items[2].mute);
 }
 
+test "D111 F-keys: F1, F3–F8 toggle tracks 1, 3–8's activators; F2 renames (never mutes track 2); ⌘R never renames" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    for (3..8) |i| { // eight tracks
+        var b: [8]u8 = undefined;
+        _ = try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from(try std.fmt.bufPrint(&b, "T{d}", .{i})) } });
+    }
+    try f.frame();
+    const keys = [_]T.Key{ .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8 };
+    for (keys, 0..) |k, n| {
+        if (k == .f2) continue;
+        try f.key(k, .{});
+        for (f.p.tracks.items[0..8], 0..) |t, i| try testing.expectEqual(i == n, t.mute);
+        try f.key(k, .{}); // again: back on
+        try testing.expect(!f.p.tracks.items[n].mute);
+    }
+    // F2: the selected track's name field, and no activator change anywhere
+    f.v.sel_track = f.p.tracks.items[1].id;
+    f.v.sel_clip = null;
+    try f.key(.f2, .{});
+    for (f.p.tracks.items) |t| try testing.expect(!t.mute);
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .track and f.v.arr.rename.?.id == f.p.tracks.items[1].id);
+    try f.key(.backspace, .{ .cmd = true }); // clear the old name
+    try f.v.inject(.{ .text = .{ .text = "Bass" } });
+    try f.key(.enter, .{});
+    try testing.expect(f.v.arr.rename == null);
+    try testing.expectEqualStrings("Bass", f.p.tracks.items[1].name.slice());
+    // ⌘R: the render dialog, not a rename
+    _ = try keyReqs(&f, .r, .{ .cmd = true });
+    try testing.expect(f.v.arr.rename == null);
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
+}
+
 /// One key, then the frame's requests (not applied).
 fn keyReqs(f: *F, k: T.Key, mods: T.Mods) ![]const T.Request {
     try f.v.inject(.{ .key = .{ .key = k, .mods = mods } });
