@@ -169,6 +169,9 @@ pub fn check(gpa: std.mem.Allocator, tree_json: []const u8) !Report {
         const role = if (n.get("role")) |rv| rv.string else "";
         const acts = n.get("actions") orelse continue;
         if (acts != .array or acts.array.items.len == 0 or isAny(role, &CONTAINERS) or isAny(role, &SMALL_OK)) continue;
+        // 3MAGIC map tiles are drawn content (isometric tiles overlap by design and scale with
+        // the grid), not controls; the grid area itself is checked
+        if (std.mem.startsWith(u8, id, "magic.tile.")) continue;
         if (n_acts < acts_buf.len and !in_rack) {
             acts_buf[n_acts] = .{ .id = id, .b = .{ x, y, w, h } };
             n_acts += 1;

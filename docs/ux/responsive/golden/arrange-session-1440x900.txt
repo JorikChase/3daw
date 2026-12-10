@@ -3,7 +3,7 @@ transport.stop 118 3 30 24
 transport.record 152 3 30 24
 transport.auto_record 464 3 46 24
 transport.loop 192 3 44 24
-transport.theme 520 3 62 24
+transport.theme 524 3 62 24
 transport.position 248 3 104 24
 transport.tempo 360 3 96 24
 transport.meter 1244 8 180 14

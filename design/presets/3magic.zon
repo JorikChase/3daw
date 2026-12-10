@@ -9,9 +9,9 @@
     .reference_window = .{ 1440, 900 },
     .root = .{ .id = "window", .kind = .column, .children = .{
         .{ .id = "control_bar", .kind = .bar, .size = 40, .editor = "control_bar", .source = "ours" },
-        .{ .id = "grid", .kind = .area, .min = 240, .editor = "magic", .source = "ours" },
-        .{ .id = "main", .kind = .area, .size = 150, .min = 48, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .toggle = "view.main.swap" },
-        .{ .id = "detail", .kind = .area, .size = 160, .min = 72, .collapse = .strip, .editor = "device_chain", .alt_editors = .{ "device_chain", "clip" }, .toggle = "view.detail.swap", .source = "ours" },
+        .{ .id = "grid", .kind = .area, .min = 160, .editor = "magic", .source = "ours" },
+        .{ .id = "main", .kind = .area, .size = 110, .min = 48, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .toggle = "view.main.swap" },
+        .{ .id = "detail", .kind = .area, .size = 140, .min = 72, .collapse = .strip, .editor = "device_chain", .alt_editors = .{ "device_chain", "clip" }, .toggle = "view.detail.swap", .source = "ours" },
         .{ .id = "status_bar", .kind = .bar, .size = 22, .editor = "status_bar", .source = "ours" },
     } },
     .toggles = .{

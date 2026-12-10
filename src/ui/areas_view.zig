@@ -1342,6 +1342,22 @@ pub fn plan(v: *const View, room: f32) Plan {
         p.mode = .shrink;
         const avail = room - tog - add_w - 2 * n;
         for (0..p.n) |k| p.w[k] = @max(tab_min, @floor(nat[k] * avail / sum));
+        // tabs held at tab_min can push the total past `avail` (then the strip ran left over
+        // AUTO); take the excess back from the tabs still above the minimum
+        var guard: usize = 0;
+        while (guard < 8) : (guard += 1) {
+            var tot: f32 = 0;
+            var flex: f32 = 0;
+            for (0..p.n) |k| {
+                tot += p.w[k];
+                if (p.w[k] > tab_min) flex += p.w[k] - tab_min;
+            }
+            const over = tot - avail;
+            if (over <= 0 or flex <= 0) break;
+            for (0..p.n) |k| if (p.w[k] > tab_min) {
+                p.w[k] = @max(tab_min, @floor(p.w[k] - over * (p.w[k] - tab_min) / flex) - 1);
+            };
+        }
         return p;
     }
     // overflow: the active tab first, then the others in order while they fit
