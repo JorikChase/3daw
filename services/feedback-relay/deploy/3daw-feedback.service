@@ -1,0 +1,37 @@
+# /etc/systemd/system/3daw-feedback.service — 3DAW feedback relay (D97/D98), docs/feedback.md
+[Unit]
+Description=3DAW feedback relay (in-app reports -> GitHub issues)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=3daw-feedback
+Group=3daw-feedback
+# Token and settings; root-owned, mode 600 (systemd reads it before dropping privileges)
+EnvironmentFile=/etc/3daw-feedback.env
+ExecStart=/usr/bin/python3 -I /opt/3daw-feedback/relay.py
+Restart=on-failure
+RestartSec=5
+
+# Hardening: the relay only needs its store folder and outbound HTTPS to api.github.com
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+ReadWritePaths=/var/www/3daw-feedback
+UMask=0027
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

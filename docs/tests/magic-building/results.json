@@ -1,0 +1,282 @@
+{
+ "part": "magic-building",
+ "date": "2026-12-10",
+ "passed": 19,
+ "total": 19,
+ "checks": [
+  {
+   "step": "clear",
+   "id": "erase.empties_the_map",
+   "pass": true,
+   "detail": "39 erases; elements {'channel': 0, 'dam': 0, 'cable': 0, 'module': 0}, pillared 0 (the demo had {'channel': 33, 'dam': 1, 'cable': 2, 'module': 3}, pillared 6)"
+  },
+  {
+   "step": "ground",
+   "id": "mouse.drag_routes_waterway",
+   "pass": true,
+   "detail": "channel tiles on row 2: x = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]; status no_clearance"
+  },
+  {
+   "step": "ground",
+   "id": "ground.no_pillars",
+   "pass": true,
+   "detail": "pillared 0, slopes 0"
+  },
+  {
+   "step": "raised",
+   "id": "aqueduct.built_at_height",
+   "pass": true,
+   "detail": "16 pieces, z per tile [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]"
+  },
+  {
+   "step": "raised",
+   "id": "aqueduct.every_piece_on_a_pillar",
+   "pass": true,
+   "detail": "pillared 0 -> 16 (16 new pieces)"
+  },
+  {
+   "step": "raised",
+   "id": "ramp.slopes_inserted",
+   "pass": true,
+   "detail": "ground → +8 over 13 tiles: slopes 4, pillared 27"
+  },
+  {
+   "step": "raised",
+   "id": "ramp.monotonic",
+   "pass": true,
+   "detail": "z along the ramp [2, 2, 4, 6, 8, 10, 10, 10, 10, 10, 10, 10, 10]"
+  },
+  {
+   "step": "cross",
+   "id": "crossing.under_aqueduct",
+   "pass": true,
+   "detail": "status ok; pieces at (9,8): z [2, 10]"
+  },
+  {
+   "step": "cross",
+   "id": "crossing.aqueduct_intact",
+   "pass": true,
+   "detail": "pillared 27 -> 27"
+  },
+  {
+   "step": "terrain",
+   "id": "land.raise_under_aqueduct",
+   "pass": true,
+   "detail": "status ok; aqueduct z at x 4–6: [[10], [10], [10]]"
+  },
+  {
+   "step": "terrain",
+   "id": "pillars.follow_terrain",
+   "pass": true,
+   "detail": "pillared 27 -> 27 (shorter pillars, same pieces)"
+  },
+  {
+   "step": "terrain",
+   "id": "land.lower_restores",
+   "pass": true,
+   "detail": "pillared 27"
+  },
+  {
+   "step": "clearance",
+   "id": "module.refused_under_aqueduct",
+   "pass": true,
+   "detail": "cauldron at (7,8): no_clearance"
+  },
+  {
+   "step": "clearance",
+   "id": "module.placed_in_the_open",
+   "pass": true,
+   "detail": "cauldron at (7,4): ok"
+  },
+  {
+   "step": "lift",
+   "id": "lift.placed_on_the_climb",
+   "pass": true,
+   "detail": "lifts 4 on climb tiles x = [3, 4, 5, 6] (z [2, 2, 4, 6])"
+  },
+  {
+   "step": "lift",
+   "id": "lift.balls_climb_higher",
+   "pass": true,
+   "detail": "furthest ball x over 12 s: no lift 4.356664657592773, lift 16.974834442138672; highest z 2.7133288383483887 / 8; balls 7 / 10"
+  },
+  {
+   "step": "A/B",
+   "id": "ab.A_terrace_height",
+   "pass": true,
+   "detail": "terrace route z [10]"
+  },
+  {
+   "step": "A/B",
+   "id": "ab.B_aqueduct_crossable",
+   "pass": true,
+   "detail": "the ground channel passes under the aqueduct (step 3)"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Waterway at a height",
+   "A": {
+    "label": "A: Raise land (2,14)→(17,14), Waterway drag on top",
+    "steps": [
+     "Raise tool, drag the row (×4 for +8)",
+     "Waterway, drag the row"
+    ],
+    "seconds": 0.132,
+    "correct": true
+   },
+   "B": {
+    "label": "B: Waterway, PgUp ×4, drag (2,8) → (17,8)",
+    "steps": [
+     "PgUp",
+     "PgUp",
+     "PgUp",
+     "PgUp",
+     "drag along row 8"
+    ],
+    "seconds": 0.025,
+    "correct": true
+   },
+   "verdict": "B. One tool and one drag (height set on the way), the terrain stays untouched, and the space underneath is still usable: a channel crosses under it as a separate network. The terrace (A) needs a second tool and four raises, changes 16 land tiles for good, and a crossing channel can only join it on top.",
+   "metrics": {
+    "A crossing at (9,14)": "ok, pieces at z [2, 10]",
+    "B crossing at (9,8)": "pieces at z [2, 10]",
+    "land tiles changed": "A 16 (4 raises each), B 0"
+   }
+  }
+ ],
+ "findings": [
+  "Fixed here (small): stacked pieces on one tile (a raised aqueduct over a ground channel) shared one UI-tree id, `magic.tile.<x>.<y>.channel`, so MCP saw only one of them. Further pieces of the same kind now get `.2`, `.3` (docs/3magic/README.md updated).",
+  "The 3MAGIC workspace opens on a seeded demo layout (terrace, loop, aqueduct, modules); the test clears it with the Erase op first (39 erases and one Lower). A \"clear map\" action would help building tests and users who want a blank map.",
+  "Land raise / lower moves one step per use: the terrace in A/B needs 4 raises for +8, the aqueduct needs only the height on the route."
+ ],
+ "shots": [
+  "01-demo-map.png",
+  "02-cleared.png",
+  "03-ground-waterway.png",
+  "04-aqueduct.png",
+  "05-ramp.png",
+  "06-crossing.png",
+  "07-terrain-raised.png",
+  "08-clearance-ghost.png",
+  "09-climb-no-lift.png",
+  "10-climb-lift.png",
+  "11-ab-A-terrace.png"
+ ],
+ "data": {
+  "state0": {
+   "tool": "waterway",
+   "module": "cauldron",
+   "rotation": 0,
+   "flipped": false,
+   "status": "ok",
+   "size": [
+    20,
+    16
+   ],
+   "height_offset": 0,
+   "pillared": 6,
+   "slopes": 4,
+   "lifts": 2,
+   "elements": {
+    "channel": 33,
+    "dam": 1,
+    "cable": 2,
+    "module": 3
+   },
+   "balls": 0,
+   "mode": "locked",
+   "playhead": 0,
+   "pipeline": {
+    "source": null,
+    "output": null,
+    "source_track": 0,
+    "output_track": 0,
+    "speed": 1,
+    "snap_beats": 0,
+    "travel_beats": null,
+    "travel_raw_beats": null,
+    "transpose": 0,
+    "vials": [],
+    "emissions": 0,
+    "arrivals": 0,
+    "first_arrivals": [],
+    "synced": false,
+    "ball_positions": []
+   }
+  },
+  "iso": {
+   "origin": [
+    405.0,
+    339.05
+   ],
+   "ex": [
+    21.0,
+    10.5
+   ],
+   "ey": [
+    -21.0,
+    10.5
+   ]
+  },
+  "lift": {
+   "false": {
+    "balls": 7,
+    "max_z": 2.7133288383483887,
+    "max_x": 4.356664657592773,
+    "z_profile": {
+     "3": 2,
+     "4": 2,
+     "5": 4,
+     "6": 6,
+     "7": 8,
+     "8": 8,
+     "9": 8,
+     "10": 8,
+     "11": 8,
+     "12": 8,
+     "13": 8,
+     "14": 8,
+     "15": 8,
+     "16": 8
+    }
+   },
+   "true": {
+    "balls": 10,
+    "max_z": 8,
+    "max_x": 16.974834442138672,
+    "z_profile": {
+     "3": 2,
+     "4": 2,
+     "5": 4,
+     "6": 6,
+     "7": 8,
+     "8": 8,
+     "9": 8,
+     "10": 8,
+     "11": 8,
+     "12": 8,
+     "13": 8,
+     "14": 8,
+     "15": 8,
+     "16": 8
+    }
+   }
+  },
+  "ab": {
+   "A_cross_status": "ok",
+   "A_tiles_at_9_14": [
+    2,
+    10
+   ]
+  },
+  "wall_seconds": 23.9,
+  "app_log_tail": "info: 3DAW aa82870-20261210 starting; macOS 26.6.2; pid 92618\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-92618/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:51960/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

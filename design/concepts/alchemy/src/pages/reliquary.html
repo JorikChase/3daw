@@ -1,0 +1,102 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alchemy · Pinball Reliquary</title>
+<!--@css--></head><body class="reliquary"><div class="page">
+<div class="kicker">3DAW · Alchemy table laboratory · moodboard B / 3 · D99 · D93 · D6</div>
+<h1>Pinball <em>Reliquary</em></h1>
+<p class="lede">The altar as an arcade machine: a lacquered, lit playfield you <b>play</b> rather than operate. The brewing map is the backglass, the score display reads the brew, ingredients roll down lanes into the cauldron, and the two flippers are how you stir. Loud colour, chrome rails, incandescent bulbs — tactile, clicky and ceremonial in the way a machine in a dark room is.</p>
+<div class="hero"><canvas id="hero" width="1488" height="660"></canvas></div>
+<p class="cap">Backglass = brewing map + dot-matrix readout (current brew, nearest target, tier). Playfield: rollover lanes = ingredient lanes, bumpers ring the cauldron (each bumper = a salt / transform), arrow inserts light the route to the next target, flippers L/R = stir back / stir forward, plunger = pour (commit the ground ingredient).</p>
+
+<h2>Palette</h2>
+<div class="grid" style="grid-template-columns:repeat(8,1fr)">
+<div class="sw" style="background:#120818"><b>cabinet black-violet</b><i>#120818</i></div>
+<div class="sw" style="background:#e8323c"><b>enamel red</b><i>#e8323c</i></div>
+<div class="sw" style="background:#2a5bd7"><b>cobalt</b><i>#2a5bd7</i></div>
+<div class="sw" style="background:#c6f000"><b>chartreuse</b><i>#c6f000</i></div>
+<div class="sw" style="background:#ffb347"><b>bulb amber</b><i>#ffb347</i></div>
+<div class="sw" style="background:#ff5fc8"><b>neon pink</b><i>#ff5fc8</i></div>
+<div class="sw" style="background:linear-gradient(160deg,#fff,#a9b0bb 30%,#f2f4f7 50%,#6a707c)"><b>chrome rail</b><i>gradient</i></div>
+<div class="sw" style="background:#f6ecd2"><b>playfield cream</b><i>#f6ecd2</i></div>
+</div>
+<p class="cap">Rule: every lit thing is an insert that means a state (lit = available / achieved). Amber = the dot-matrix and readouts. Enamel colours code ingredient categories (red = drums, cobalt = tonal, chartreuse = noise/texture, pink = vocal).</p>
+
+<h2>Materials · lighting · type</h2>
+<div class="grid g4">
+<div class="mat" style="background:radial-gradient(70% 60% at 30% 30%,#3b1d4f,#140820),#140820"><span>clear-coated playfield lacquer</span></div>
+<div class="mat" style="background:repeating-linear-gradient(90deg,#e8323c 0 18px,#f6ecd2 18px 22px,#2a5bd7 22px 40px,#f6ecd2 40px 44px)"><span>screen-printed stripes (apron, lanes)</span></div>
+<div class="mat" style="background:radial-gradient(circle at 40% 35%,#fff7e0 0 8%,#ffb347 20%,#7a3d00 60%),#2a1200"><span>incandescent insert (frosted plastic)</span></div>
+<div class="mat" style="background:repeating-radial-gradient(circle,#ffb347 0 1.4px,#1a0a02 1.4px 4px)"><span>dot-matrix glass (amber)</span></div>
+</div>
+<div class="grid g3" style="margin-top:20px">
+<div class="card"><h3>Lighting</h3><ul><li>Under-lit inserts and the backglass do the lighting; the cabinet is dark.</li><li>"Attract mode" when idle: inserts chase slowly (Motion On only).</li><li>Each successful step lights an insert permanently for this brew — the table remembers your recipe visibly.</li></ul></div>
+<div class="card"><h3>Type</h3>
+<div class="type"><small>display · engraved caps</small><span style="font:400 30px var(--disp);letter-spacing:3px">MULTI-BREW</span></div>
+<div class="type"><small>labels · condensed sans</small><span style="font:700 14px 'Avenir Next Condensed',var(--ui);letter-spacing:1px">LANE · GRIND · STIR</span></div>
+<div class="type" style="border:0"><small>score · dot-matrix</small><span style="font:700 18px var(--mono);color:var(--a3)">BREW 07 · TIER III</span></div>
+<p class="cap">OFL candidates: Bungee or Righteous (display), Barlow Condensed (labels), a generated 5×7 dot face for the readout (own, like R17's 3DAW Dot).</p></div>
+<div class="card"><h3>Ornament</h3><canvas id="orn" width="420" height="150"></canvas><p class="cap">Arrow inserts, star rollovers, numbered targets, chrome posts and rubber rings — the vocabulary of the machine, drawn originally.</p></div>
+</div>
+
+<h2>Motion · sound-feel · haptics (D93)</h2>
+<div class="grid g2">
+<div class="card"><h3>Motion</h3><ul>
+<li><b>Ingredient lanes:</b> a picked ingredient rolls down its lane (ball physics, 300 ms) into the mortar.</li>
+<li><b>Bumpers:</b> applying a salt kicks the bumper (squash + light) and rotates the path on the backglass.</li>
+<li><b>Flippers:</b> stir forward / back with a flick; holding = continuous stir; the vessel marker follows.</li>
+<li><b>Tilt:</b> stirring into a hazard rattles the table and shows TILT (the brew is spoiled, undo restores).</li>
+<li>Reduced motion: no ball travel or rattle; lights switch on/off instantly.</li></ul></div>
+<div class="card"><h3>Sound-feel</h3><ul>
+<li>Solenoid thunks, chimes for steps, a rising "jackpot" arpeggio for tier III — all in the project key.</li>
+<li>Tactility first: every press has a sound and a light (D93 "haptic, satisfying").</li>
+<li>Off by default; private UI bus; never rendered.</li></ul></div>
+</div>
+<p class="footer">Moodboard B · original procedural drawing; pinball as a genre of physical interaction (lights, lanes, flippers) — no machine, maker or artwork referenced or copied (D6).</p>
+</div>
+<!--@js-->
+<script>
+const S={bg:'#0d0614',bg2:'#2a0f3a',grid:'rgba(255,179,71,.12)',contours:false,glow:true,radius:8,ess:['#2a5bd7','#ffb347','#e8323c','#c6f000','#ff5fc8','#ffffff','#5fd0ff'],hazard:'#e8323c',label:'#fff4e0',vesselCol:'#c6f000',frame:'#dfe4ea',path:[[0.42,-0.06,'#2a5bd7'],[-0.18,-0.3,'#e8323c'],[-0.5,-0.06,'#c6f000']]};
+(function(){const c=AL.setup(document.getElementById('hero')),W=c.w,H=c.h;
+  c.fillStyle='#080310';c.fillRect(0,0,W,H);
+  // cabinet sides
+  let g=c.createLinearGradient(0,0,W,0);g.addColorStop(0,'#2a0f3a');g.addColorStop(.18,'#120818');g.addColorStop(.82,'#120818');g.addColorStop(1,'#2a0f3a');c.fillStyle=g;c.fillRect(0,0,W,H);
+  // backglass with stripes and map
+  const bx=W*.26,bw=W*.48,by=14,bh=250;
+  c.fillStyle='#1a0a24';c.beginPath();c.roundRect(bx-16,by-6,bw+32,bh+70,10);c.fill();
+  const st=['#e8323c','#ffb347','#c6f000','#2a5bd7','#ff5fc8'];st.forEach((col,i)=>{c.fillStyle=col;c.fillRect(bx-16,by+bh+48+i*3,bw+32,3);});
+  AL.brewMap(c,bx,by,bw,bh,S);
+  AL.dmd(c,bx+bw*.15,by+bh+8,bw*.7,36,'BREW 07  ·  PAD  ·  TIER II',  '#ffb347');
+  // playfield trapezoid
+  const top=H*.48;c.fillStyle='#1c0b2a';c.beginPath();c.moveTo(W*.3,top);c.lineTo(W*.7,top);c.lineTo(W*.86,H);c.lineTo(W*.14,H);c.closePath();c.fill();
+  g=c.createRadialGradient(W/2,H*.75,10,W/2,H*.75,W*.4);g.addColorStop(0,'rgba(255,95,200,.18)');g.addColorStop(1,'rgba(255,95,200,0)');c.fillStyle=g;c.fill();
+  // chrome rails
+  c.strokeStyle='#dfe4ea';c.lineWidth=3;c.beginPath();c.moveTo(W*.3,top);c.lineTo(W*.14,H);c.moveTo(W*.7,top);c.lineTo(W*.86,H);c.stroke();
+  // rollover lanes = ingredient lanes
+  const lanes=[['#e8323c','KICK'],['#2a5bd7','KEYS'],['#c6f000','NOISE'],['#ff5fc8','VOX'],['#ffb347','FX']];
+  lanes.forEach(([col,t],i)=>{const x=W*(.38+i*.06);c.strokeStyle='#dfe4ea';c.lineWidth=2;c.beginPath();c.moveTo(x-18,top+8);c.lineTo(x-18,top+62);c.moveTo(x+18,top+8);c.lineTo(x+18,top+62);c.stroke();AL.insert(c,x,top+38,16,20,col,i!==2);AL.txt(c,t,x,top+80,'#fff4e0',9,'center');});
+  // cauldron with bumpers
+  AL.cauldron(c,W/2,H*.78,58,{metal:['#3a1f4a','#dfe4ea','#2a0f3a'],liquid:'#c6f000',glow:true});
+  [[-1,0,'#2a5bd7','ROT'],[1,0,'#e8323c','REV'],[0,-1,'#ff5fc8','FIX']].forEach(([dx,dy,col,t])=>{const x=W/2+dx*130,y=H*.74+dy*70;AL.bumper(c,x,y,20,col);AL.txt(c,t,x,y+38,'#fff4e0',9,'center');});
+  // arrow inserts to the next target
+  for(let i=0;i<4;i++)AL.insert(c,W*.33+i*14,H*.68-i*16,14,16,'#ffb347',i<3);
+  // flippers + labels
+  AL.flipper(c,W*.42,H*.95,80,-0.35,'#e8323c');AL.flipper(c,W*.58,H*.95,80,Math.PI+0.35,'#2a5bd7');
+  AL.txt(c,'STIR ◀',W*.4,H*.99,'#fff4e0',10,'center');AL.txt(c,'▶ STIR',W*.6,H*.99,'#fff4e0',10,'center');
+  // plunger = pour
+  c.fillStyle='#dfe4ea';c.fillRect(W*.8,H*.72,8,H*.24);c.fillStyle='#e8323c';c.beginPath();c.arc(W*.8+4,H*.72,10,0,7);c.fill();AL.txt(c,'POUR',W*.8+4,H*.7,'#fff4e0',10,'center');
+  // mortar = slingshot left
+  AL.cauldron(c,W*.27,H*.86,26,{metal:['#3a1f4a','#dfe4ea','#2a0f3a'],liquid:'#ff5fc8',glow:true});AL.txt(c,'GRIND',W*.27,H*.96,'#fff4e0',10,'center');
+  // ingredient capsules in a trough (left) and sealed vessels (right)
+  for(let i=0;i<7;i++){const col=lanes[i%5][0];AL.bumper(c,W*.05+i*0+((i%2)*24),H*.18+i*44,11,col);}
+  AL.txt(c,'INGREDIENT TROUGH',W*.07,H*.13,'#ffb347',10,'center');
+  for(let i=0;i<4;i++)AL.vial(c,W*.9+(i%2)*40,H*.32+Math.floor(i/2)*110,60,lanes[i][0],{glow:true,level:.5,cork:'#dfe4ea'});
+  AL.txt(c,'SEALED',W*.92,H*.2,'#ffb347',10,'center');
+  // recipe book = high-score table
+  AL.dmd(c,W*.86,H*.66,W*.12,84,'RECIPES','#ffb347');
+})();
+(function(){const c=AL.setup(document.getElementById('orn'));c.fillStyle='#120818';c.fillRect(0,0,420,150);
+  for(let i=0;i<5;i++)AL.insert(c,30+i*26,70-i*0,18,22,['#e8323c','#ffb347','#c6f000','#2a5bd7','#ff5fc8'][i],i!==3);
+  AL.bumper(c,200,70,22,'#2a5bd7');AL.bumper(c,262,70,16,'#e8323c');
+  c.strokeStyle='#dfe4ea';c.lineWidth=3;for(let i=0;i<3;i++){c.beginPath();c.arc(320+i*30,70,8,0,7);c.stroke();}
+  for(let i=0;i<5;i++){const x=40+i*80,y=125;c.fillStyle='#ffb347';c.beginPath();for(let k=0;k<10;k++){const a=k*Math.PI/5-Math.PI/2,r=k%2?4:9;k?c.lineTo(x+Math.cos(a)*r,y+Math.sin(a)*r):c.moveTo(x+Math.cos(a)*r,y+Math.sin(a)*r);}c.fill();}})();
+</script>
+<!--@measure-->
+</body></html>

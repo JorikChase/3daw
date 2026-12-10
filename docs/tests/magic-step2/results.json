@@ -1,0 +1,998 @@
+{
+ "passed": 37,
+ "total": 37,
+ "checks": [
+  {
+   "step": "build",
+   "check": "waterway A (2,1)->(15,1) routed",
+   "ok": true,
+   "detail": "ok"
+  },
+  {
+   "step": "build",
+   "check": "source + output tracks exist (empty pattern: no balls yet)",
+   "ok": true,
+   "detail": "tracks 2 / 3, emissions 0"
+  },
+  {
+   "step": "grid UI",
+   "check": "clicking the source tile drops one ball (a note at the playhead in the live clip)",
+   "ok": true,
+   "detail": "emissions 1, first arrival [[4233600, 48, 114]]"
+  },
+  {
+   "step": "grid UI",
+   "check": "\u2026and it arrives travel beats after the click (2 + travel)",
+   "ok": true,
+   "detail": "arrival tick 4233600 = 6.00 beats"
+  },
+  {
+   "step": "grid UI",
+   "check": "the click is an ordinary note in the 3MAGIC live clip (timeline)",
+   "ok": true,
+   "detail": "clips ['3MAGIC live']"
+  },
+  {
+   "step": "MIDI keys",
+   "check": "selecting a source arms its track",
+   "ok": true,
+   "detail": "arm True"
+  },
+  {
+   "step": "MIDI keys",
+   "check": "a MIDI key on the armed source drops a ball at the key press",
+   "ok": true,
+   "detail": "emissions 1 -> 2, arrival keys [48, 60]"
+  },
+  {
+   "step": "step editor",
+   "check": "16 pads + velocity lane clicked in the UI write the pattern clip",
+   "ok": true,
+   "detail": "steps [127, 0, 0, 0, 102, 0, 0, 0, 102, 0, 102, 0, 102, 0, 0, 0]"
+  },
+  {
+   "step": "step editor",
+   "check": "the pattern repeats: one bar looping over the 4-bar clip (5 hits x 4 laps)",
+   "ok": true,
+   "detail": "emissions 20"
+  },
+  {
+   "step": "step editor",
+   "check": "the UI tree shows the step states (checked pads, velocity values)",
+   "ok": true,
+   "detail": "step0 127, vel0 127"
+  },
+  {
+   "step": "step editor",
+   "check": "clicking an on pad turns it off (one ball fewer per lap)",
+   "ok": true,
+   "detail": "emissions 16"
+  },
+  {
+   "step": "transport",
+   "check": "Play then Stop in the grid: the playhead and every ball return to the start",
+   "ok": true,
+   "detail": "played to 3.01 beats, back to 0.00; balls 5 -> 1"
+  },
+  {
+   "step": "transport",
+   "check": "To start / Pause toggles the stop mode",
+   "ok": true,
+   "detail": "False"
+  },
+  {
+   "step": "transport",
+   "check": "in pause mode stop leaves the playhead, and the balls stay exactly where it says",
+   "ok": true,
+   "detail": "paused at 2.511 beats, 4 balls"
+  },
+  {
+   "step": "A/B program",
+   "check": "grid UI, MCP and a timeline clip give the same steps",
+   "ok": true,
+   "detail": "[127, 0, 0, 0, 102, 0, 0, 0, 102, 0, 102, 0, 102, 0, 0, 0]"
+  },
+  {
+   "step": "A/B program",
+   "check": "\u2026the same arrivals (hash) on the output track",
+   "ok": true,
+   "detail": "f79c67db7cd1cf8f / f79c67db7cd1cf8f / f79c67db7cd1cf8f"
+  },
+  {
+   "step": "A/B program",
+   "check": "\u2026and the same audio: 20 ms envelopes match; samples differ only by Specimen's per-note-id noise",
+   "ok": true,
+   "detail": "bit-identical False; envelope correlation 0.987 / 0.985; sample difference 2.5 / 3.3 dB re signal"
+  },
+  {
+   "step": "vials",
+   "check": "velocity -12 dB: arrivals at a quarter of the velocity, the render is quieter",
+   "ok": true,
+   "detail": "velocities [32, 26, 26, 26, 26], rms 0.0234 -> 0.0136"
+  },
+  {
+   "step": "vials",
+   "check": "delay 1/2 beat x2: every ball gets two echo balls (3x arrivals, echoes 0.6x, 0.36x)",
+   "ok": true,
+   "detail": "arrivals 60 (dry 20), onsets 12 -> 15"
+  },
+  {
+   "step": "vials",
+   "check": "chord (minor): each ball splits into a triad 48-51-55",
+   "ok": true,
+   "detail": "first chord [48, 51, 55], arrivals 60"
+  },
+  {
+   "step": "vials",
+   "check": "arpeggiator 1/16 x4: a ball becomes 4 sixteenths alternating root and octave",
+   "ok": true,
+   "detail": "first [[2822400, 48, 127], [2998800, 60, 127], [3175200, 48, 127], [3351600, 60, 127]]"
+  },
+  {
+   "step": "vials",
+   "check": "chord then arp (pass order): C E G C' one per sixteenth",
+   "ok": true,
+   "detail": "first [[2822400, 48, 127], [2998800, 52, 127], [3175200, 55, 127], [3351600, 48, 127]]"
+  },
+  {
+   "step": "vials",
+   "check": "reverb: a real return track with a reverb, the output sends to it",
+   "ok": true,
+   "detail": "role ret, devices ['reverb'], sends [{'target': 928, 'gain_db': -3, 'pre': False}]"
+  },
+  {
+   "step": "vials",
+   "check": "\u2026and the render has more energy (wet) than dry",
+   "ok": true,
+   "detail": "rms 0.0234 -> 0.0379"
+  },
+  {
+   "step": "vials",
+   "check": "\u2026taking the vial away removes the send",
+   "ok": true,
+   "detail": "sends []"
+  },
+  {
+   "step": "vials",
+   "check": "filter 500 Hz: a real EQ high-cut, the render is darker",
+   "ok": true,
+   "detail": "zero crossings/s 3017 -> 279"
+  },
+  {
+   "step": "vials",
+   "check": "pitch +12: arrivals an octave up",
+   "ok": true,
+   "detail": "keys [60]"
+  },
+  {
+   "step": "cauldron",
+   "check": "ingredients in the cauldron brew a patch (ZON contract)",
+   "ok": true,
+   "detail": "ingredients ['ember', 'frost', 'quartz']"
+  },
+  {
+   "step": "cauldron",
+   "check": "the patch saves as a ZON file the panel can read",
+   "ok": true,
+   "detail": "1226 bytes"
+  },
+  {
+   "step": "cauldron",
+   "check": "\u2026and loads back (the panel's file) as the current patch",
+   "ok": true,
+   "detail": "round trip equal"
+  },
+  {
+   "step": "cauldron",
+   "check": "make ball: a new source + an output track playing the patch (Specimen + its FX)",
+   "ok": true,
+   "detail": "patch ember frost quartz, devices ['specimen', 'saturator', 'reverb']"
+  },
+  {
+   "step": "outputs",
+   "check": "three outputs on one map, three instruments (Specimen, cauldron patch, drum kit)",
+   "ok": true,
+   "detail": "instruments ['specimen', 'specimen', 'drums'], patch [None, 'ember frost quartz', None]"
+  },
+  {
+   "step": "outputs",
+   "check": "the drum output loaded the factory kit (pads with samples)",
+   "ok": true,
+   "detail": "pads 16, zones 8"
+  },
+  {
+   "step": "outputs",
+   "check": "each source reaches its own output",
+   "ok": true,
+   "detail": "[0, 1, 2]"
+  },
+  {
+   "step": "outputs",
+   "check": "every output's arrivals clip is in step",
+   "ok": true,
+   "detail": "[(20, True), (16, True), (20, True)]"
+  },
+  {
+   "step": "outputs",
+   "check": "the 4-bar mix of all three renders non-silent and bit-identical twice",
+   "ok": true,
+   "detail": "peak 0.584, 3072000 bytes"
+  },
+  {
+   "step": "outputs",
+   "check": "each output renders on its own (solo renders non-silent)",
+   "ok": true,
+   "detail": "{'mix_peak': 0.5839, 'out1_peak': 0.1988, 'out2_peak': 0.309, 'out3_peak': 0.4253}"
+  }
+ ],
+ "shots": [
+  "01-empty-source.png",
+  "02-click-tile.png",
+  "03-midi-key.png",
+  "04-step-editor.png",
+  "05-stopped-at-start.png",
+  "06-paused.png",
+  "07-ab-pattern.png",
+  "08-vial-velocity.png",
+  "08-vial-delay.png",
+  "08-vial-chord.png",
+  "08-vial-arp.png",
+  "08-vial-arp.png",
+  "08-vial-arp.png",
+  "08-vial-reverb.png",
+  "08-vial-filter.png",
+  "08-vial-pitch.png",
+  "09-make-ball.png",
+  "10-three-outputs.png",
+  "11-timeline-tracks.png"
+ ],
+ "data": {
+  "travel_beats": 4,
+  "midi_key_arrivals": [
+   [
+    4233600,
+    48,
+    114
+   ],
+   [
+    4939200,
+    60,
+    110
+   ]
+  ],
+  "ab_programming": {
+   "grid_ui": {
+    "actions": 6,
+    "seconds": 0.23,
+    "steps": [
+     127,
+     0,
+     0,
+     0,
+     102,
+     0,
+     0,
+     0,
+     102,
+     0,
+     102,
+     0,
+     102,
+     0,
+     0,
+     0
+    ],
+    "arrivals_hash": "f79c67db7cd1cf8f",
+    "arrivals": 20,
+    "render_check_hash": "f79c67db7cd1cf8f"
+   },
+   "mcp": {
+    "actions": 1,
+    "seconds": 0.05,
+    "steps": [
+     127,
+     0,
+     0,
+     0,
+     102,
+     0,
+     0,
+     0,
+     102,
+     0,
+     102,
+     0,
+     102,
+     0,
+     0,
+     0
+    ],
+    "arrivals_hash": "f79c67db7cd1cf8f",
+    "arrivals": 20
+   },
+   "timeline": {
+    "actions": 1,
+    "seconds": 0.04,
+    "steps": [
+     127,
+     0,
+     0,
+     0,
+     102,
+     0,
+     0,
+     0,
+     102,
+     0,
+     102,
+     0,
+     102,
+     0,
+     0,
+     0
+    ],
+    "arrivals_hash": "f79c67db7cd1cf8f",
+    "arrivals": 20
+   },
+   "first_diff_frame": {
+    "ui_vs_mcp": 96000,
+    "ui_vs_timeline": 96000,
+    "mcp_vs_timeline": 96000
+   },
+   "audio_difference": {
+    "ui_vs_mcp_db": 2.4617574450999697,
+    "ui_vs_timeline_db": 3.33170887947946,
+    "envelope_corr_ui_mcp": 0.9868227764004556,
+    "envelope_corr_ui_timeline": 0.9846432314714031,
+    "rms": [
+     0.023359594331763874,
+     0.022899613688708305,
+     0.022708313705136797
+    ]
+   },
+   "verdict": {
+    "same_steps": true,
+    "same_arrivals": true,
+    "bit_identical_audio": false
+   }
+  },
+  "vials": {
+   "dry": {
+    "peak": 0.19516314566135406,
+    "rms": 0.023359594331763874,
+    "onsets": 12,
+    "zc_per_s": 3016.8333333333335
+   },
+   "velocity": {
+    "arrival_vel": [
+     32,
+     26,
+     26,
+     26,
+     26
+    ],
+    "peak": 0.11345162987709045,
+    "rms": 0.01357786080235216
+   },
+   "delay": {
+    "arrivals": 60,
+    "onsets": 15
+   },
+   "chord": {
+    "first_chord": [
+     48,
+     51,
+     55
+    ],
+    "arrivals": 60,
+    "rms": 0.03970377158739994
+   },
+   "arp": {
+    "first": [
+     [
+      2822400,
+      48,
+      127
+     ],
+     [
+      2998800,
+      60,
+      127
+     ],
+     [
+      3175200,
+      48,
+      127
+     ],
+     [
+      3351600,
+      60,
+      127
+     ]
+    ],
+    "onsets": 1
+   },
+   "chord_arp": {
+    "first": [
+     [
+      2822400,
+      48,
+      127
+     ],
+     [
+      2998800,
+      52,
+      127
+     ],
+     [
+      3175200,
+      55,
+      127
+     ],
+     [
+      3351600,
+      48,
+      127
+     ]
+    ]
+   },
+   "reverb": {
+    "return_role": "ret",
+    "return_devices": [
+     "reverb"
+    ],
+    "sends": [
+     {
+      "target": 928,
+      "gain_db": -3,
+      "pre": false
+     }
+    ],
+    "rms": 0.03792127132992425,
+    "tail_rms": 0.04795667456761991,
+    "dry_tail_rms": 0.026117245694717378
+   },
+   "filter": {
+    "zc_per_s": 278.6666666666667,
+    "dry_zc_per_s": 3016.8333333333335
+   },
+   "pitch": {
+    "keys": [
+     60
+    ],
+    "zc_per_s": 3476.6666666666665
+   }
+  },
+  "cauldron": {
+   "zon": ".{\n    .format = \"3daw-patch\",\n    .version = 1,\n    .name = \"ember frost quartz\",\n    .color = 5032008,\n    .ingredients = .{\n        \"ember\",\n        \"frost\",\n        \"quartz\",\n    },\n    .brew = .{\n        .order_chaos = -0.40000004,\n        .earth_ether = 0.6,\n        .grind = 0,\n        .heat = 0.5,\n    },\n    .instrument = .{\n        .kind = \"specimen\",\n        .preset = \"\",\n        .params = .{\n            .{ .name = \"Seed A\", .value = 4967 },\n            .{ .name = \"Seed B\", .value = 3375 },\n            .{ .name = \"Morph\", .value = 0.8 },\n            .{ .name = \"Mutate\", .value = 0.24 },\n            .{ .name = \"FM\", .value = 0.5 },\n            .{ .name = \"Noise\", .value = 0.1 },\n            .{ .name = \"Cutoff\", .value = 6591.3633 },\n            .{ .name = \"Attack\", .value = 50 },\n            .{ .name = \"Decay\", .value = 1000 },\n            .{ .name = \"Volume\", .value = -9 },\n        },\n    },\n    .fx = .{ .{\n        .kind = \"saturator\",\n        .params = .{.{ .name = \"Mix\", .value = 0.75 }},\n        .bypass = false,\n    }, .{\n        .kind = \"reverb\",\n        .params = .{ .{ .name = \"Space\", .value = 3.6000001 }, .{ .name = \"Mix\", .value = 0.3 } },\n        .bypass = false,\n    } },\n    .key = 48,\n}\n",
+   "output_devices": [
+    "specimen",
+    "saturator",
+    "reverb"
+   ],
+   "specimen": {
+    "id": 978,
+    "kind": "specimen",
+    "bypass": false,
+    "eq": [
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     },
+     {
+      "on": false,
+      "kind": "bell",
+      "freq_hz": 1000,
+      "gain_db": 0,
+      "q": 0.7070000171661377,
+      "slope_db": 12,
+      "bypass": false,
+      "place": "stereo",
+      "dyn": false,
+      "dyn_thresh_db": -30,
+      "dyn_range_db": -6,
+      "dyn_attack_ms": 10,
+      "dyn_release_ms": 120,
+      "dyn_ext": false
+     }
+    ],
+    "eq_cfg": {
+     "phase": "zero_latency",
+     "lin_quality": "medium",
+     "auto_gain": false,
+     "out_gain_db": 0,
+     "out_pan": 0,
+     "gain_scale": 1,
+     "ana_pre": true,
+     "ana_post": true,
+     "ana_range_db": 90,
+     "ana_speed": "medium",
+     "ana_tilt": 4.5,
+     "collide": 0,
+     "display_db": 12,
+     "width": 900
+    },
+    "shape": {
+     "target": "volume",
+     "rate": "quarter",
+     "free_hz": 1,
+     "depth": 1,
+     "phase": 0,
+     "n": 2,
+     "points": [
+      {
+       "x": 0,
+       "y": 1,
+       "bend": 0
+      },
+      {
+       "x": 1,
+       "y": 1,
+       "bend": 0
+      }
+     ],
+     "p": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "input": 0
+    },
+    "shape_on": true,
+    "plugin": {
+     "format": "clap",
+     "uid": "",
+     "name": "",
+     "state_path": "",
+     "sandbox": false
+    },
+    "instrument": true,
+    "fx": [
+     -9,
+     0.800000011920929,
+     0.23999999463558197,
+     0.30000001192092896,
+     4967,
+     3375,
+     0.5,
+     0.5,
+     0.10000000149011612,
+     6591.36328125,
+     0.20000000298023224,
+     50,
+     1000,
+     0.6000000238418579,
+     400,
+     0.5,
+     0.20000000298023224,
+     0,
+     1,
+     12,
+     0,
+     8,
+     0.5,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "sidechain": 0
+   },
+   "arrivals": 16
+  },
+  "outputs": {
+   "outputs": [
+    {
+     "tile": [
+      15,
+      1
+     ],
+     "track": 3,
+     "instrument": "specimen",
+     "patch": null,
+     "arrivals": 20,
+     "feeds": 1
+    },
+    {
+     "tile": [
+      18,
+      10
+     ],
+     "track": 977,
+     "instrument": "specimen",
+     "patch": "ember frost quartz",
+     "arrivals": 16,
+     "feeds": 2
+    },
+    {
+     "tile": [
+      15,
+      15
+     ],
+     "track": 1005,
+     "instrument": "drums",
+     "patch": null,
+     "arrivals": 20,
+     "feeds": 4
+    }
+   ],
+   "drum_pads": 16,
+   "drum_zones": 8,
+   "mix_peak": 0.5838816165924072,
+   "mix_rms": 0.10546567991357761,
+   "out1_peak": 0.19880101084709167,
+   "out2_peak": 0.30900150537490845,
+   "out3_peak": 0.4253027141094208
+  }
+ }
+}

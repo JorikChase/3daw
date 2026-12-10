@@ -381,7 +381,7 @@ class Gpu {
     // R22: the first glass instance splits the frame (same passes as src/ui/gpu.zig encodeGlass)
     const kinds = n ? new Uint32Array(memory.buffer, ex.web_instances(), n * (this.isize / 4)) : null;
     let gi = -1;
-    for (let i = 0; i < n; i++) if ((kinds[i * 16 + 13] & 255) === 13) { gi = i; break; }
+    for (let i = 0; i < n; i++) if ((kinds[i * 16 + 13] & 255) === 14) { gi = i; break; }
     if (gi < 0) {
       uiPass(view, false, this.bind, 0, n, null);
     } else {
@@ -392,7 +392,7 @@ class Gpu {
       const reachOf = (i0, i1, extra) => {
         let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
         for (let i = i0; i < i1; i++) {
-          if ((kinds[i * 16 + 13] & 255) !== 13) continue;
+          if ((kinds[i * 16 + 13] & 255) !== 14) continue;
           const o = i * 16, ppt = Math.max(inst[o + 6], 0.25), m = (56 + 3 * ex.web_glass_sigma_pt()) * ppt + extra;
           x0 = Math.min(x0, inst[o] - m); y0 = Math.min(y0, inst[o + 1] - m);
           x1 = Math.max(x1, inst[o] + inst[o + 2] + m); y1 = Math.max(y1, inst[o + 1] + inst[o + 3] + m);
@@ -402,7 +402,7 @@ class Gpu {
       };
       const regions = (extra) => {
         const glassIdx = [];
-        for (let i = gi; i < n; i++) if ((kinds[i * 16 + 13] & 255) === 13) glassIdx.push(i);
+        for (let i = gi; i < n; i++) if ((kinds[i * 16 + 13] & 255) === 14) glassIdx.push(i);
         if (glassIdx.length > 16) { const u = reachOf(gi, n, extra); return u ? [u] : []; }
         return glassIdx.map((i) => reachOf(i, i + 1, extra)).filter((r) => r);
       };
@@ -484,7 +484,7 @@ async function boot() {
     tree: () => JSON.parse(str(ex.web_tree(), ex.web_tree_len())),
     ingest: (files, at) => ingest(files.map((f) => ({ file: f, rel: f.webkitRelativePath || f.name })), at),
     ingestRel: (pairs, at) => ingest(pairs, at),
-    save: () => doSave(), export: () => doExport(),
+    save: () => doSave(), export: () => doExport(), exportMp3: (kbps) => doExportMp3(kbps),
     lastDownload: null,
     audio: () => audio,
     snapshot,
@@ -808,7 +808,7 @@ function mods(e) {
 let keyIndex = null;
 const named = { Space: 'space', Delete: 'delete', Backspace: 'backspace', Escape: 'escape', Enter: 'enter', NumpadEnter: 'enter', Home: 'home',
   ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Equal: 'equal', NumpadAdd: 'equal', Minus: 'minus', NumpadSubtract: 'minus',
-  Tab: 'tab', Slash: 'slash', F12: 'f12' };
+  Tab: 'tab', Slash: 'slash', F10: 'f10', F11: 'f11', F12: 'f12' };
 function keyOf(code) {
   let n = named[code];
   if (!n && code.startsWith('Key')) n = code.slice(3).toLowerCase();
@@ -951,5 +951,7 @@ function encodeWav(buf) {
 
 function doSave() { if (ready && ex.web_save()) takeDownload(); }
 function doExport() { if (ready && ex.web_export_wav()) takeDownload(); }
+// MP3 (our own encoder in the wasm): kbps 128–320, CBR.
+function doExportMp3(kbps) { if (ready && ex.web_export_mp3(kbps || 320)) takeDownload(); }
 
 boot().catch((e) => { console.error(e); errors.push(String(e.message || e)); setTimeout(() => report({ loaded: false }), 100); fatal('3DAW failed to start: ' + String(e.message || e).replace(/</g, '&lt;')); });

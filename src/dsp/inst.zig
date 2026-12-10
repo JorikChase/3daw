@@ -605,9 +605,9 @@ pub const Drums = struct {
                 const v = freeVoice(&d.voices, max_voices, d.clock);
                 d.clock += 1;
                 const rev = pd.p[F.pad.reverse] >= 0.5;
-                const end = if (z.end == 0) z.frames() else @min(z.end, z.frames());
-                const span: f64 = @floatFromInt(end - z.start);
-                const st: f64 = @as(f64, @floatFromInt(z.start)) + span * pd.p[F.pad.start];
+                const end = padEnd(z, pd);
+                const span: f64 = @floatFromInt(zoneEnd(z) - z.start);
+                const st: f64 = @min(@as(f64, @floatFromInt(z.start)) + span * pd.p[F.pad.start], @as(f64, @floatFromInt(end)) - 1);
                 const vi = (@intFromPtr(v) - @intFromPtr(&d.voices[0])) / @sizeOf(SVoice);
                 d.filt[vi] = @splat(.{});
                 v.* = .{ .on = true, .zone = zi, .key = e.key, .note_id = e.note_id, .vel = e.value, .pos = if (rev) @as(f64, @floatFromInt(end)) - 1 - (st - @as(f64, @floatFromInt(z.start))) else st, .rev = rev, .gate = true, .age = d.clock, .pad = pd.index, .choke = pd.choke };
@@ -638,10 +638,36 @@ pub const Drums = struct {
 
     fn event(d: *Drums, p: *const [F.max_params]f32, pads: []const Pad, zones: []const Zone, e: Ev, x: i64) void {
         switch (e.kind) {
-            .on => if (e.value > 0) d.trigger(p, pads, zones, e, x),
+            .on => if (e.value > 0) d.trigger(p, pads, zones, e, x) else d.release(pads, e),
+            .off => d.release(pads, e),
             .expr => applyExpr(&d.voices, e),
-            .off, .cc => {}, // one-shot pads: note-off is ignored (a choke or the decay ends them)
+            .cc => if (e.cc == 123) for (&d.voices) |*v| if (v.on) {
+                v.gate = false;
+                v.amp.off();
+            },
         }
+    }
+
+    /// Note-off: gate-mode pads release (one-shot pads ignore it; a choke or the decay ends them).
+    fn release(d: *Drums, pads: []const Pad, e: Ev) void {
+        for (&d.voices) |*v| {
+            if (!v.on or !v.gate or !sameNote(v.note_id, v.key, e)) continue;
+            const pd = padOf(pads, v.pad) orelse continue;
+            if (pd.p[F.pad.mode] < 0.5) continue;
+            v.gate = false;
+            v.amp.off();
+        }
+    }
+
+    fn zoneEnd(z: *const Zone) usize {
+        return if (z.end == 0) z.frames() else @min(z.end, z.frames());
+    }
+    /// The pad's End param cuts the zone (always at least one frame after its start).
+    fn padEnd(z: *const Zone, pd: *const Pad) usize {
+        const e = zoneEnd(z);
+        const span: f64 = @floatFromInt(e - @min(z.start, e));
+        const cut: usize = z.start + @as(usize, @intFromFloat(@round(span * std.math.clamp(pd.p[F.pad.end], 0, 1))));
+        return @min(e, @max(cut, z.start + 1));
     }
 
     fn padOf(pads: []const Pad, index: u8) ?*const Pad {
@@ -664,9 +690,10 @@ pub const Drums = struct {
             };
             const pp = &pd.p;
             const z = &zones[v.zone];
-            const hold = pp[F.pad.decay] >= F.pad_specs[F.pad.decay].max;
+            // decay at its maximum holds the sample (sustain 1); a gate pad holds while the key is down
+            const hold = pp[F.pad.decay] >= F.pad_specs[F.pad.decay].max or pp[F.pad.mode] >= 0.5;
             const ac = Adsr.coef(pp[F.pad.attack], pp[F.pad.decay], if (hold) 1 else 0, pp[F.pad.release], fs);
-            const step: f64 = @as(f64, semis(pp[F.pad.tune] + v.bend + z.tune / 100)) * z.rate / fs;
+            const step: f64 = @as(f64, semis(pp[F.pad.tune] + pp[F.pad.fine] / 100 + v.bend + z.tune / 100)) * z.rate / fs;
             const ftype: u8 = @intFromFloat(pp[F.pad.filter]);
             const mode: Svf.Mode = switch (ftype) {
                 2 => .hp,
@@ -682,7 +709,7 @@ pub const Drums = struct {
             const velg = (1 - pp[F.pad.vel_amp] + pp[F.pad.vel_amp] * v.vel) * (1 - p[F.drums.vel_amp] + p[F.drums.vel_amp] * v.vel);
             const g = vol * dbLin(pp[F.pad.gain]) * z.gain * velg;
             const pan = panGains(pp[F.pad.pan] + v.pan);
-            const end: f64 = @floatFromInt(if (z.end == 0) z.frames() else @min(z.end, z.frames()));
+            const end: f64 = @floatFromInt(padEnd(z, pd));
             const lo: f64 = @floatFromInt(z.start);
             // multi-out: this pad's own output (plugin builds), else the main output
             var dl = ol;
@@ -1160,6 +1187,90 @@ test "drums: pads trigger their zones, choke groups cut, sends carry the pad's s
     for (d.voices) |v| n_on += @intFromBool(v.on);
     try testing.expectEqual(@as(usize, 1), n_on);
     try testing.expectApproxEqAbs(@as(f32, 0.5), l[2000], 0.02);
+}
+
+test "sampler rack: 4 pads render offline, non-silent, at the right pitch after transpose and fine" {
+    const fs: f32 = 48_000;
+    var sines: [4][24_000]f32 = undefined;
+    const hz = [4]f32{ 220, 330, 440, 550 };
+    for (&sines, hz) |*b, h| sineSample(b, h, fs);
+    var zones: [4]Zone = undefined;
+    var pads: [4]Pad = undefined;
+    for (0..4) |i| {
+        zones[i] = .{ .ch = .{ &sines[i], &sines[i] }, .rate = fs, .pad = @intCast(i) };
+        pads[i] = .{ .index = @intCast(i), .note = @intCast(36 + i) };
+    }
+    pads[1].p[F.pad.tune] = 12; // +1 octave: 330 → 660 Hz
+    pads[2].p[F.pad.tune] = -12; // 440 → 220 Hz
+    pads[3].p[F.pad.tune] = 7;
+    pads[3].p[F.pad.fine] = -50; // +6.5 st: 550 → 550 · 2^(6.5/12)
+    const want = [4]f32{ 220, 660, 220, 550 * std.math.pow(f32, 2, 6.5 / 12.0) };
+    var p = defaultsOf(.drums);
+    p[F.drums.volume] = 0;
+    for (0..4) |i| {
+        var d = Drums.init(fs);
+        var l: [12_000]f32 = @splat(0);
+        var r: [12_000]f32 = @splat(0);
+        // the note maps to its pad: C1 + i
+        d.process(&p, &pads, &zones, &.{.{ .offset = 0, .kind = .on, .key = @intCast(36 + i), .value = 0.9 }}, 0, &l, &r, null);
+        var peak: f32 = 0;
+        for (l) |x| peak = @max(peak, @abs(x));
+        try testing.expect(peak > 0.1);
+        try testing.expectApproxEqRel(want[i], zeroCrossHz(l[256..9000], fs), 0.01);
+        try testing.expectEqual(@as(i64, 0), d.hit[i]); // the hit lands on pad i
+    }
+}
+
+test "sampler rack: one-shot plays through a note-off, gate releases on it; End cuts; choke groups" {
+    const fs: f32 = 48_000;
+    var one: [48_000]f32 = undefined;
+    for (&one) |*x| x.* = 0.5;
+    const zones = [_]Zone{ .{ .ch = .{ &one, &one }, .rate = fs, .pad = 0 }, .{ .ch = .{ &one, &one }, .rate = fs, .pad = 1 }, .{ .ch = .{ &one, &one }, .rate = fs, .pad = 2 } };
+    var pads = [_]Pad{ .{ .index = 0, .note = 36 }, .{ .index = 1, .note = 37 }, .{ .index = 2, .note = 38 } };
+    for (&pads) |*pd| {
+        pd.p[F.pad.release] = 1;
+        pd.p[F.pad.vel_amp] = 0;
+    }
+    pads[1].p[F.pad.mode] = 1; // gate
+    pads[1].p[F.pad.decay] = 50; // a gate pad still holds while the key is down
+    var p = defaultsOf(.drums);
+    p[F.drums.volume] = 0;
+    p[F.drums.vel_amp] = 0;
+    const T = struct {
+        fn run(d: *Drums, pp: *const [F.max_params]f32, ps: []const Pad, zs: []const Zone, key: u8, off_at: usize) [9600]f32 {
+            var l: [9600]f32 = @splat(0);
+            var r: [9600]f32 = @splat(0);
+            d.process(pp, ps, zs, &.{ .{ .offset = 0, .kind = .on, .key = key, .value = 1 }, .{ .offset = @intCast(off_at), .kind = .off, .key = key } }, 0, &l, &r, null);
+            return l;
+        }
+    };
+    var d = Drums.init(fs);
+    const os = T.run(&d, &p, &pads, &zones, 36, 1000);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), os[5000], 0.02); // one-shot: on after the note-off
+    d = Drums.init(fs);
+    const gt = T.run(&d, &p, &pads, &zones, 37, 1000);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), gt[900], 0.02); // held at sustain 1 despite a short decay
+    try testing.expect(@abs(gt[1500]) < 0.001); // released (1 ms) after the note-off
+    // End = 25 % of a 1 s sample: silent after 12 000 frames
+    pads[2].p[F.pad.end] = 0.25;
+    d = Drums.init(fs);
+    var l: [14_000]f32 = @splat(0);
+    var r: [14_000]f32 = @splat(0);
+    d.process(&p, &pads, &zones, &.{.{ .offset = 0, .kind = .on, .key = 38, .value = 1 }}, 0, &l, &r, null);
+    try testing.expect(@abs(l[11_000]) > 0.4 and @abs(l[12_500]) < 0.001);
+    // choke: pads 0 and 2 in group 3 cut each other; pad 1 (group 0) keeps playing
+    pads[0].choke = 3;
+    pads[2].choke = 3;
+    pads[2].p[F.pad.end] = 1;
+    d = Drums.init(fs);
+    var l2: [4800]f32 = @splat(0);
+    var r2: [4800]f32 = @splat(0);
+    d.process(&p, &pads, &zones, &.{ .{ .offset = 0, .kind = .on, .key = 36, .value = 1 }, .{ .offset = 0, .kind = .on, .key = 37, .value = 1 }, .{ .offset = 100, .kind = .on, .key = 38, .value = 1 } }, 0, &l2, &r2, null);
+    var on: [3]usize = @splat(0);
+    for (d.voices) |v| if (v.on) {
+        on[v.pad] += 1;
+    };
+    try testing.expectEqualSlices(usize, &.{ 0, 1, 1 }, &on);
 }
 
 test "specimen: seeds are stable, morph moves between specimens, grow brightens over the note, readouts are real" {

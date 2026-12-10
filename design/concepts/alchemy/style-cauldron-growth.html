@@ -1,0 +1,356 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alchemy · style test: cauldron and growth</title>
+<style>
+/* Alchemy table boards (D99) — shared styles; inlined by build.py. Render stand-in fonts only
+   (system: Didot / Copperplate / Avenir Next / Menlo); shipping candidates in the README. */
+:root{--bg:#07060b;--ink:#ece6ff;--ink2:#a9a2c4;--ink3:#6f6890;--line:#2a2540;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#100e18;--card2:#181427;
+  --disp:"Didot","Bodoni 72","Copperplate",serif;--ui:"Avenir Next","Helvetica Neue",sans-serif;--mono:"Menlo","SF Mono",monospace}
+body.reliquary{--bg:#120818;--ink:#fff4e0;--ink2:#e0c9b0;--ink3:#a08a7a;--line:#3a2236;--a1:#e8323c;--a2:#2a5bd7;--a3:#ffb347;--a4:#c6f000;--card:#1c0d22;--card2:#26122e;--disp:"Copperplate","Didot",serif}
+body.lab{--bg:#0d0a07;--ink:#f1e6cc;--ink2:#c8b48e;--ink3:#8c7a5c;--line:#3a2c1c;--a1:#9dff6b;--a2:#9b6bff;--a3:#d9a55a;--a4:#3fa58f;--card:#16110b;--card2:#1f1810;--disp:"Didot","Big Caslon",serif}
+body.layout{--bg:#0b0b10;--ink:#e8e8f2;--ink2:#a4a4bb;--ink3:#6d6d85;--line:#2b2b3a;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#13131b;--card2:#1b1b26}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--ui);min-width:1600px}
+.page{width:1600px;margin:0 auto;padding:46px 56px 60px}
+.kicker{font:500 12px var(--mono);letter-spacing:2.5px;text-transform:uppercase;color:var(--a1)}
+h1{font:400 64px var(--disp);letter-spacing:1px;margin:6px 0 4px;color:var(--ink)}
+h1 em{font-style:normal;color:var(--a3)}
+h2{font:400 30px var(--disp);margin:46px 0 14px;letter-spacing:.5px;color:var(--ink)}
+h3{font:600 15px var(--ui);margin:0 0 8px;color:var(--a3);letter-spacing:.4px}
+p,li{font-size:14.5px;line-height:1.55;color:var(--ink2)}
+.lede{font-size:18px;max-width:1150px;color:var(--ink)}
+.grid{display:grid;gap:20px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}.g6{grid-template-columns:repeat(6,1fr)}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:18px 20px;position:relative}
+.card ul{margin:0;padding-left:18px}
+.hero{border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 30px 80px -30px #000}
+canvas{display:block}
+.sw{height:110px;border-radius:12px;position:relative;overflow:hidden;border:1px solid rgba(255,255,255,.08)}
+.sw b{position:absolute;left:10px;bottom:26px;font:600 13px var(--ui);color:#fff;text-shadow:0 1px 2px #000}
+.sw i{position:absolute;left:10px;bottom:9px;font:11px var(--mono);font-style:normal;color:rgba(255,255,255,.85);text-shadow:0 1px 2px #000}
+.mat{height:150px;border-radius:12px;position:relative;border:1px solid rgba(255,255,255,.08);overflow:hidden}
+.mat span{position:absolute;left:12px;bottom:10px;font:600 12.5px var(--ui);color:#fff;text-shadow:0 1px 3px #000}
+.type{border-bottom:1px solid var(--line);padding:10px 0;display:flex;align-items:baseline;gap:18px}
+.type small{width:150px;font:11px var(--mono);color:var(--ink3);flex:none}
+.cap{font-size:12.5px;color:var(--ink3);margin-top:8px}
+code,.mono{font-family:var(--mono);font-size:12px}
+pre.code{background:#05050a;border:1px solid var(--line);border-radius:12px;padding:16px 18px;font:12px/1.55 var(--mono);color:#cfd7ff;white-space:pre;overflow:hidden;margin:0}
+pre.code .k{color:var(--a3)}pre.code .s{color:var(--a4)}pre.code .c{color:var(--ink3)}
+table.t{border-collapse:collapse;width:100%;font-size:13px}
+table.t th{text-align:left;color:var(--a3);font-weight:600;border-bottom:1px solid var(--line);padding:8px}
+table.t td{border-bottom:1px solid var(--line);padding:8px;color:var(--ink2);vertical-align:top}
+table.t tr.pick td{background:rgba(255,210,122,.06);color:var(--ink)}
+.footer{margin-top:40px;font-size:12px;color:var(--ink3)}
+.tag{display:inline-block;font:11px var(--mono);padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--ink2);margin:0 4px 4px 0}
+</style>
+<style>body.paint{--bg:#15130f;--ink:#f3ead8;--ink2:#cdbfa3;--ink3:#8d8068;--line:#352d22;--a1:#3cc8ff;--a2:#e07bff;--a3:#ffd23a;--a4:#5fe06a;--card:#1b1813;--card2:#221e17}
+.bx{border:1.5px solid #4a3f30;border-radius:10px;padding:10px 12px;background:#1f1b15;font:600 13px var(--ui);color:var(--ink)}.bx small{display:block;font:500 12px var(--ui);color:var(--ink3);margin-top:4px}
+.arrow{color:var(--a3);font:700 22px var(--ui);text-align:center}</style>
+</head><body class="paint"><div class="page">
+<div class="kicker">3DAW · Alchemy · style test 2 / 2 · D101 · D65 · D78</div>
+<h1>Cauldron and the <em>Aero growth</em></h1>
+<p class="lede">The centre module of the island, and the living thing that grows sounds — one component shared by Alien Studio and the Alchemy workspace. Painted solid objects, real liquid inside real glass, rainbow light where frequencies live.</p>
+
+<h2>Cauldron module (2 × 2 cell, 12–18° tilt)</h2>
+<div class="grid" style="grid-template-columns:640px 1fr;gap:26px;align-items:start">
+<div class="hero"><canvas id="cauldron" width="640" height="560"></canvas></div>
+<div><div class="card" style="margin-bottom:16px"><h3>Object</h3><ul><li>A cast-bronze vessel set into a riveted plate (the cell); heat glow from the grate below = output level.</li><li>Liquid surface: a slow spiral in the rainbow ramp — the brew's spectrum (low = red at the rim … high = violet at the centre), turning with the stir.</li><li>The brewing map floats above as a thin gold ring with the path drawn in light; it tilts with the camera, the map itself stays flat (readable).</li></ul></div>
+<div class="card"><h3>States</h3><canvas id="states" width="760" height="230"></canvas><p class="cap">Idle (still, dim) · brewing (spiral turning, steam) · target reached (ring closes, tier lamps). State art = sprite variants + live liquid layer.</p></div></div>
+</div>
+
+<h2>The Aero growth: one component, two skins</h2>
+<div class="grid g2">
+<div class="hero"><canvas id="growA" width="720" height="640"></canvas></div>
+<div class="hero"><canvas id="growB" width="720" height="640"></canvas></div>
+</div>
+<p class="cap">Left: Alchemy skin (painted bronze ring, warm light). Right: Alien Studio skin (Aero glass, sky light). Same model and simulation: a particle liquid (here 80 particles, position-based, simulated in the board) shaded as a metaball surface with rainbow depth; specimens grow as stems and glass buds out of the liquid; ripe buds detach as essences.</p>
+
+<h2>Where an essence comes from</h2>
+<div class="grid" style="grid-template-columns:1fr 60px 1fr;gap:14px;align-items:center">
+<div class="grid" style="gap:10px">
+<div class="bx">Object<small>a sample or preset placed on the table (dropped from the browser / rack)</small></div>
+<div class="bx">Module<small>a grid module's output: a device chain rendered to a short essence</small></div>
+<div class="bx">Vial mixture<small>a vial's layer (its track), optionally mixed with other vials via pipes</small></div>
+<div class="bx">Aero growth<small>a ripe specimen bud (organism synth genome + its render)</small></div>
+</div>
+<div class="arrow">→</div>
+<div class="card"><h3>Essence (one data type)</h3><ul><li><b>sound</b>: a reference to playable audio (render or live voice) + its source recipe</li><li><b>fingerprint</b>: centroid, flux, noisiness → core hue (rainbow), swirl, size</li><li><b>vector</b>: where it pushes on the brewing map</li><li><b>provenance</b>: which object / module / vial / specimen made it</li></ul><p>Every source produces the same thing, so slides, wells, the cauldron and the seal press treat all essences alike.</p></div>
+</div>
+<p class="footer">Style test 2 · original procedural painting; liquid and growth simulated in the board; no third-party art (D6).</p>
+</div>
+<script>
+// Alchemy table boards (D99) — procedural, original drawing only (no images, no game art; D6).
+const AL = (() => {
+  function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function setup(cv) { const w = cv.width, h = cv.height, d = 2; cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.width = w * d; cv.height = h * d; const c = cv.getContext('2d'); c.scale(d, d); c.w = w; c.h = h; return c; }
+  function rgba(hex, a) { const n = parseInt(hex.slice(1, 7), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
+  function mix(h1, h2, t) { const a = parseInt(h1.slice(1), 16), b = parseInt(h2.slice(1), 16); const f = s => Math.round((a >> s & 255) * (1 - t) + (b >> s & 255) * t); return '#' + ((1 << 24) | (f(16) << 16) | (f(8) << 8) | f(0)).toString(16).slice(1); }
+  function glow(c, x, y, r, col, a = 0.6) { const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, rgba(col, a)); g.addColorStop(0.35, rgba(col, a * 0.35)); g.addColorStop(1, rgba(col, 0)); c.save(); c.globalCompositeOperation = 'lighter'; c.fillStyle = g; c.fillRect(x - r, y - r, 2 * r, 2 * r); c.restore(); }
+  function txt(c, t, x, y, col, size = 11, align = 'left', font = 'Menlo') { c.font = `${size}px ${font}`; c.fillStyle = col; c.textAlign = align; c.fillText(t, x, y); c.textAlign = 'left'; }
+  // original geometric sigil: rings, a star polygon, spokes and notch marks from a seed
+  function sigil(c, x, y, r, seed, col, lw = 1.2) {
+    const R = rng(seed); c.save(); c.strokeStyle = col; c.lineWidth = lw; c.translate(x, y);
+    c.beginPath(); c.arc(0, 0, r, 0, 7); c.stroke();
+    if (R() > 0.3) { c.beginPath(); c.arc(0, 0, r * 0.78, 0, 7); c.stroke(); }
+    const n = 3 + Math.floor(R() * 5), k = 1 + Math.floor(R() * (n - 1) / 2), rot = R() * 6.28;
+    c.beginPath(); for (let i = 0; i <= n; i++) { const a = rot + i * k * 2 * Math.PI / n; const px = Math.cos(a) * r * 0.72, py = Math.sin(a) * r * 0.72; i ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke();
+    const sp = 2 + Math.floor(R() * 4); for (let i = 0; i < sp; i++) { const a = R() * 6.28; c.beginPath(); c.moveTo(Math.cos(a) * r * 0.2, Math.sin(a) * r * 0.2); c.lineTo(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15); c.stroke(); c.beginPath(); c.arc(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15, lw * 1.6, 0, 7); c.fill && (c.fillStyle = col, c.fill()); }
+    for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6; if (R() < 0.5) continue; c.beginPath(); c.moveTo(Math.cos(a) * r, Math.sin(a) * r); c.lineTo(Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9); c.stroke(); }
+    c.beginPath(); c.arc(0, 0, r * 0.12, 0, 7); c.fillStyle = col; c.fill(); c.restore();
+  }
+  // the brewing map: origin at the centre, essences (targets), hazards, the path of three ingredients
+  const ESS = [['PAD', -0.62, -0.38], ['PLUCK', 0.55, -0.5], ['BASS', -0.5, 0.52], ['LEAD', 0.68, 0.18], ['TEXTURE', 0.05, -0.78], ['DRUM', 0.2, 0.72], ['VOX', -0.85, 0.05]];
+  function brewMap(c, x, y, w, h, S) {
+    c.save(); c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.clip();
+    c.fillStyle = S.bg; c.fillRect(x, y, w, h);
+    if (S.bg2) { const g = c.createRadialGradient(x + w / 2, y + h / 2, 0, x + w / 2, y + h / 2, Math.max(w, h) * 0.6); g.addColorStop(0, S.bg2); g.addColorStop(1, rgba(S.bg2.length === 7 ? S.bg2 : '#000000', 0)); c.fillStyle = g; c.fillRect(x, y, w, h); }
+    const cx = x + w / 2, cy = y + h / 2, sx = w * 0.46, sy = h * 0.46;
+    // contours / grid
+    c.strokeStyle = S.grid; c.lineWidth = 1;
+    if (S.contours) for (let k = 1; k < 9; k++) { c.beginPath(); for (let a = 0; a <= 6.3; a += 0.05) { const rr = k * 0.11 * (1 + 0.06 * Math.sin(a * 5 + k)); const px = cx + Math.cos(a) * rr * sx, py = cy + Math.sin(a) * rr * sy; a ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke(); }
+    else { for (let gx = x; gx < x + w; gx += 24) { c.beginPath(); c.moveTo(gx + 0.5, y); c.lineTo(gx + 0.5, y + h); c.stroke(); } for (let gy = y; gy < y + h; gy += 24) { c.beginPath(); c.moveTo(x, gy + 0.5); c.lineTo(x + w, gy + 0.5); c.stroke(); } }
+    // hazards (clip / mud / phase)
+    (S.hazards ?? [[0.15, 0.15, 'CLIP'], [-0.25, -0.05, 'MUD']]).forEach(([hx, hy, t], i) => { const px = cx + hx * sx, py = cy + hy * sy; c.fillStyle = rgba(S.hazard, 0.18); c.beginPath(); for (let a = 0; a <= 6.3; a += 0.3) { const rr = 26 + 8 * Math.sin(a * 3 + i); a ? c.lineTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr) : c.moveTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr); } c.fill(); c.strokeStyle = rgba(S.hazard, 0.7); c.setLineDash([3, 3]); c.stroke(); c.setLineDash([]); txt(c, t, px, py + 4, S.hazard, 10, 'center'); });
+    // essences
+    ESS.forEach(([t, ex, ey], i) => { const px = cx + ex * sx, py = cy + ey * sy; if (S.glow) glow(c, px, py, 34, S.ess[i % S.ess.length], 0.45); for (let k = 3; k >= 1; k--) { c.strokeStyle = rgba(S.ess[i % S.ess.length], 0.2 + 0.2 * (3 - k)); c.beginPath(); c.arc(px, py, 8 + k * 7, 0, 7); c.stroke(); } sigil(c, px, py, 11, 40 + i * 7, S.ess[i % S.ess.length], 1); txt(c, t, px, py + 38, S.label, 10, 'center'); });
+    // path: three ingredient vectors (curved segments), then a salt rotation
+    const segs = S.path ?? [[0.42, -0.06, '#3ff0ff'], [-0.18, -0.3, '#ff2a7a'], [-0.5, -0.06, '#7dff6a']];
+    let px = cx, py = cy, done = 0; const prog = S.progress ?? 0.62, total = segs.length;
+    segs.forEach(([dx, dy, col], i) => { const qx = px + dx * sx, qy = py + dy * sy, mx = (px + qx) / 2 + dy * sy * 0.35, my = (py + qy) / 2 - dx * sx * 0.35;
+      c.strokeStyle = rgba(col, 0.95); c.lineWidth = 3; c.setLineDash(i / total < prog ? [] : [5, 5]); c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.setLineDash([]);
+      if (S.glow) { c.save(); c.globalCompositeOperation = 'lighter'; c.strokeStyle = rgba(col, 0.25); c.lineWidth = 9; c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.restore(); }
+      px = qx; py = qy; done++; });
+    // origin + vessel marker at `progress`
+    c.fillStyle = S.label; c.beginPath(); c.arc(cx, cy, 4, 0, 7); c.fill();
+    const bx = cx + (S.vessel?.[0] ?? 0.2) * sx, by = cy + (S.vessel?.[1] ?? -0.3) * sy;
+    if (S.glow) glow(c, bx, by, 30, S.vesselCol, 0.8);
+    c.fillStyle = S.vesselCol; c.beginPath(); c.moveTo(bx, by - 11); c.bezierCurveTo(bx + 7, by - 5, bx + 8, by + 2, bx + 6, by + 8); c.lineTo(bx - 6, by + 8); c.bezierCurveTo(bx - 8, by + 2, bx - 7, by - 5, bx, by - 11); c.fill();
+    c.strokeStyle = S.label; c.lineWidth = 1; c.beginPath(); c.arc(bx, by, 16, 0, 7); c.stroke();
+    if (S.readout) txt(c, S.readout, x + 12, y + h - 12, S.label, 10);
+    c.restore();
+    if (S.frame) { c.strokeStyle = S.frame; c.lineWidth = 2; c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.stroke(); }
+  }
+  function cauldron(c, x, y, r, S) {
+    if (S.glow) glow(c, x, y - r * 0.2, r * 2.2, S.liquid, 0.5);
+    let g = c.createLinearGradient(x - r, 0, x + r, 0); g.addColorStop(0, S.metal[0]); g.addColorStop(0.45, S.metal[1]); g.addColorStop(1, S.metal[2]);
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r, r * 0.32, 0, Math.PI, 0, true); c.bezierCurveTo(x + r, y + r * 0.9, x - r, y + r * 0.9, x - r, y); c.fill();
+    c.fillStyle = S.metal[1]; c.beginPath(); c.ellipse(x, y, r * 1.05, r * 0.34, 0, 0, 7); c.fill();
+    g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, mix(S.liquid, '#ffffff', 0.5)); g.addColorStop(0.6, S.liquid); g.addColorStop(1, mix(S.liquid, '#000000', 0.5));
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r * 0.92, r * 0.28, 0, 0, 7); c.fill();
+    c.strokeStyle = rgba('#ffffff', 0.5); c.lineWidth = 1; for (let k = 1; k <= 3; k++) { c.beginPath(); c.ellipse(x + 4 * k, y, r * 0.2 * k, r * 0.06 * k, 0, 0, 7); c.stroke(); }
+    if (S.runes) for (let i = 0; i < 9; i++) { const a = Math.PI * (0.1 + i * 0.1); const px = x - Math.cos(a) * r * 0.95, py = y + Math.sin(a) * r * 0.55; sigil(c, px, py, 5, 90 + i, S.runes, 0.8); }
+  }
+  function vial(c, x, y, h, col, S = {}) {
+    const w = h * 0.38; c.fillStyle = rgba('#ffffff', 0.08); c.strokeStyle = rgba('#ffffff', 0.45); c.lineWidth = 1;
+    c.beginPath(); c.moveTo(x - w * 0.22, y - h); c.lineTo(x - w * 0.22, y - h * 0.55); c.quadraticCurveTo(x - w * 0.6, y - h * 0.4, x - w * 0.6, y - h * 0.2); c.quadraticCurveTo(x - w * 0.6, y, x, y); c.quadraticCurveTo(x + w * 0.6, y, x + w * 0.6, y - h * 0.2); c.quadraticCurveTo(x + w * 0.6, y - h * 0.4, x + w * 0.22, y - h * 0.55); c.lineTo(x + w * 0.22, y - h); c.closePath(); c.fill(); c.stroke();
+    c.save(); c.clip(); const lv = y - h * (0.18 + (S.level ?? 0.3)); const g = c.createLinearGradient(0, lv, 0, y); g.addColorStop(0, mix(col, '#ffffff', 0.4)); g.addColorStop(1, col); c.fillStyle = g; c.fillRect(x - w, lv, 2 * w, h); c.restore();
+    if (S.glow) glow(c, x, y - h * 0.2, h * 0.7, col, 0.35);
+    c.fillStyle = S.cork ?? '#8a5a3a'; c.fillRect(x - w * 0.26, y - h - 5, w * 0.52, 6);
+  }
+  function crystal(c, x, y, s, col) { c.fillStyle = rgba(col, 0.85); c.strokeStyle = mix(col, '#ffffff', 0.5); c.lineWidth = 1; c.beginPath(); c.moveTo(x, y - s); c.lineTo(x + s * 0.45, y - s * 0.3); c.lineTo(x + s * 0.3, y); c.lineTo(x - s * 0.3, y); c.lineTo(x - s * 0.45, y - s * 0.3); c.closePath(); c.fill(); c.stroke(); c.beginPath(); c.moveTo(x, y - s); c.lineTo(x, y); c.stroke(); }
+  function bumper(c, x, y, r, col) { glow(c, x, y, r * 2.4, col, 0.5); let g = c.createRadialGradient(x - r * 0.3, y - r * 0.4, 1, x, y, r); g.addColorStop(0, '#ffffff'); g.addColorStop(0.4, col); g.addColorStop(1, mix(col, '#000000', 0.5)); c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.strokeStyle = '#e8edf3'; c.lineWidth = 3; c.beginPath(); c.arc(x, y, r + 3, 0, 7); c.stroke(); c.fillStyle = '#fff4e0'; c.beginPath(); c.arc(x, y, r * 0.45, 0, 7); c.fill(); }
+  function insert(c, x, y, w, h, col, on) { c.fillStyle = on ? col : rgba(col, 0.25); c.beginPath(); c.moveTo(x, y - h / 2); c.lineTo(x + w / 2, y + h / 2); c.lineTo(x - w / 2, y + h / 2); c.closePath(); c.fill(); if (on) glow(c, x, y, w * 1.8, col, 0.5); }
+  function flipper(c, x, y, len, ang, col) { c.save(); c.translate(x, y); c.rotate(ang); c.fillStyle = '#f4f4f0'; c.beginPath(); c.arc(0, 0, 11, Math.PI / 2, Math.PI * 1.5); c.lineTo(len, -4); c.arc(len, 0, 4, -Math.PI / 2, Math.PI / 2); c.lineTo(0, 11); c.fill(); c.strokeStyle = col; c.lineWidth = 3; c.stroke(); c.restore(); }
+  function dmd(c, x, y, w, h, text, col) { c.fillStyle = '#0a0503'; c.fillRect(x, y, w, h); const p = 4; for (let yy = y + 2; yy < y + h - 1; yy += p) for (let xx = x + 2; xx < x + w - 1; xx += p) { c.fillStyle = rgba(col, 0.08); c.fillRect(xx, yy, 2.4, 2.4); } c.font = `bold ${h * 0.5}px Menlo`; c.fillStyle = col; c.textAlign = 'center'; c.fillText(text, x + w / 2, y + h * 0.66); c.textAlign = 'left'; glow(c, x + w / 2, y + h / 2, w * 0.4, col, 0.15); }
+  function candle(c, x, y, h, col) { c.fillStyle = '#e9e0cf'; c.fillRect(x - 4, y - h, 8, h); glow(c, x, y - h - 6, 26, col, 0.9); c.fillStyle = mix(col, '#ffffff', 0.5); c.beginPath(); c.ellipse(x, y - h - 6, 3, 7, 0, 0, 7); c.fill(); }
+  function arch(c, x, y, w, h, col, lw = 2) { c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); c.moveTo(x, y + h); c.lineTo(x, y + h * 0.42); c.quadraticCurveTo(x, y + h * 0.05, x + w / 2, y); c.quadraticCurveTo(x + w, y + h * 0.05, x + w, y + h * 0.42); c.lineTo(x + w, y + h); c.stroke(); }
+  function circuit(c, x, y, w, h, col, seed, n = 40) { const R = rng(seed); c.strokeStyle = col; c.lineWidth = 1; for (let i = 0; i < n; i++) { let px = x + R() * w, py = y + R() * h; c.beginPath(); c.moveTo(px, py); for (let k = 0; k < 3; k++) { if (R() < 0.5) px += (R() - 0.5) * 120; else py += (R() - 0.5) * 80; px = Math.max(x, Math.min(x + w, px)); py = Math.max(y, Math.min(y + h, py)); c.lineTo(px, py); } c.stroke(); c.fillStyle = col; c.beginPath(); c.arc(px, py, 2, 0, 7); c.fill(); } }
+  function table(c, x0, x1, y0, y1, inset, fill, edge) { c.fillStyle = fill; c.beginPath(); c.moveTo(x0 + inset, y0); c.lineTo(x1 - inset, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); c.closePath(); c.fill(); c.strokeStyle = edge; c.lineWidth = 2; c.stroke(); }
+  return { rng, setup, rgba, mix, glow, txt, sigil, brewMap, cauldron, vial, crystal, bumper, insert, flipper, dmd, candle, arch, circuit, table, ESS };
+})();
+
+// D101 style tests: painterly, hand-drawn realism — procedural (no images; D6).
+// Technique: flat base → many translucent jittered strokes inside a clip → ink outline drawn 2–3
+// times with jitter → highlights → paper/canvas grain. Plus small simulations (CA, slide, liquid).
+const PT = (() => {
+  const RAMP = ['#ff3b3b', '#ff8a2a', '#ffd23a', '#5fe06a', '#3cc8ff', '#8a7bff', '#e07bff']; // D28 spectrum ramp (3die rainbow)
+  function rampAt(t) { t = Math.max(0, Math.min(0.9999, t)) * (RAMP.length - 1); const i = Math.floor(t); return AL.mix(RAMP[i], RAMP[i + 1], t - i); }
+  function rainbowLinear(c, x0, y0, x1, y1, a = 1) { const g = c.createLinearGradient(x0, y0, x1, y1); RAMP.forEach((col, i) => g.addColorStop(i / (RAMP.length - 1), AL.rgba(col, a))); return g; }
+  function rainbowConic(c, x, y, rot = 0, a = 1) { const g = c.createConicGradient(rot, x, y); RAMP.concat([RAMP[0]]).forEach((col, i) => g.addColorStop(i / RAMP.length, AL.rgba(col, a))); return g; }
+  // painterly fill of the current clip: base + dabs
+  function dabs(c, x, y, w, h, cols, n, seed, size = 10, alpha = 0.18, dir = 0.3) {
+    const R = AL.rng(seed); c.save(); c.lineCap = 'round';
+    for (let i = 0; i < n; i++) { const px = x + R() * w, py = y + R() * h, l = size * (0.5 + R()), a = dir + (R() - 0.5) * 0.9;
+      c.strokeStyle = AL.rgba(cols[Math.floor(R() * cols.length)], alpha * (0.5 + R())); c.lineWidth = size * 0.35 * (0.5 + R());
+      c.beginPath(); c.moveTo(px - Math.cos(a) * l / 2, py - Math.sin(a) * l / 2); c.quadraticCurveTo(px + (R() - 0.5) * 4, py + (R() - 0.5) * 4, px + Math.cos(a) * l / 2, py + Math.sin(a) * l / 2); c.stroke(); }
+    c.restore();
+  }
+  // hand-drawn ink: draw path fn twice, jittered
+  function ink(c, pathFn, col = '#1a1410', w = 1.6, seed = 1) {
+    const R = AL.rng(seed); c.save(); c.strokeStyle = col; c.lineJoin = 'round'; c.lineCap = 'round';
+    for (let k = 0; k < 2; k++) { c.lineWidth = w * (k ? 0.55 : 1); c.globalAlpha = k ? 0.5 : 0.85; c.save(); c.translate((R() - 0.5) * 1.2, (R() - 0.5) * 1.2); c.beginPath(); pathFn(c); c.stroke(); c.restore(); }
+    c.restore();
+  }
+  function grain(c, x, y, w, h, seed, a = 0.06) { const R = AL.rng(seed); for (let i = 0; i < w * h / 60; i++) { c.fillStyle = R() < 0.5 ? `rgba(255,255,255,${a * R()})` : `rgba(0,0,0,${a * R()})`; c.fillRect(x + R() * w, y + R() * h, 1.3, 1.3); } }
+
+  // ---------- realistic glass vial (inverted, in a collar) with a CA domain inside
+  function vialPath(c, x, y, w, h) { // round top, flat bottom into the collar
+    c.moveTo(x - w / 2, y + h); c.lineTo(x - w / 2, y + w / 2); c.arc(x, y + w / 2, w / 2, Math.PI, 0); c.lineTo(x + w / 2, y + h);
+  }
+  // Cellular automaton: "strain growth" — cells spread upward from seeds like a slow flame;
+  // age → colour through the rainbow ramp; old cells become embers then die.
+  function caRun(cols, rows, steps, seed, opt = {}) {
+    const R = AL.rng(seed), g = new Uint8Array(cols * rows), maxAge = opt.maxAge ?? 26;
+    for (let i = 0; i < (opt.seeds ?? 5); i++) g[(rows - 1) * cols + Math.floor(R() * cols)] = 1;
+    for (let s = 0; s < steps; s++) {
+      const n = g.slice();
+      for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) { const v = g[y * cols + x]; if (!v) continue;
+        n[y * cols + x] = v + 1 > maxAge ? 0 : v + 1;
+        if (v < maxAge * 0.5) { // young cells spread: up likely, sideways less, down rarely (flame)
+          const tries = [[0, -1, opt.up ?? 0.55], [-1, -1, 0.25], [1, -1, 0.25], [-1, 0, 0.12], [1, 0, 0.12], [0, 1, 0.03]];
+          for (const [dx, dy, p] of tries) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= cols || yy >= rows) continue; if (!g[yy * cols + xx] && !n[yy * cols + xx] && R() < p * (opt.energy ?? 0.9)) n[yy * cols + xx] = 1; } } }
+      if (opt.reseed && s % 6 === 0) n[(rows - 1) * cols + Math.floor(R() * cols)] = 1;
+      g.set(n);
+    }
+    return { g, cols, rows, maxAge };
+  }
+  function caDraw(c, ca, x, y, w, h, alpha = 1) {
+    const cw = w / ca.cols, ch = h / ca.rows;
+    for (let yy = 0; yy < ca.rows; yy++) for (let xx = 0; xx < ca.cols; xx++) { const v = ca.g[yy * ca.cols + xx]; if (!v) continue; const t = v / ca.maxAge;
+      const col = t > 0.75 ? AL.mix('#ff8a2a', '#2a120a', (t - 0.75) * 4) : rampAt(0.9 - t * 1.1);
+      c.fillStyle = AL.rgba(col, alpha * (t > 0.75 ? 0.6 : 0.95)); c.fillRect(x + xx * cw, y + yy * ch, cw + 0.4, ch + 0.4); }
+  }
+  function vial(c, x, y, w, h, opt = {}) {
+    // collar (machined bronze, painted)
+    const cy = y + h;
+    c.save(); c.beginPath(); c.ellipse(x, cy + 14, w * 0.75, 12, 0, 0, 7); c.rect(x - w * 0.75, cy - 6, w * 1.5, 20); c.clip();
+    c.fillStyle = '#6a4a2a'; c.fillRect(x - w, cy - 10, w * 2, 40); dabs(c, x - w, cy - 10, w * 2, 40, ['#b98a4a', '#3a2412', '#e0b070'], 140, 3, 8, 0.25, 0); c.restore();
+    ink(c, cc => { cc.ellipse(x, cy + 14, w * 0.75, 12, 0, 0, Math.PI); cc.moveTo(x - w * 0.75, cy - 6); cc.lineTo(x + w * 0.75, cy - 6); }, '#1a1006', 1.4, 7);
+    // liquid + CA domain behind the glass
+    c.save(); c.beginPath(); vialPath(c, x, y, w - 6, h - 2); c.closePath(); c.clip();
+    let g = c.createLinearGradient(x - w / 2, 0, x + w / 2, 0); g.addColorStop(0, '#0d1418'); g.addColorStop(0.5, '#1a262c'); g.addColorStop(1, '#0a0f12'); c.fillStyle = g; c.fillRect(x - w, y, w * 2, h);
+    if (opt.ca) caDraw(c, opt.ca, x - w / 2 + 3, y + 4, w - 6, h - 6);
+    if (opt.liquid) { const ly = y + h * (1 - opt.liquid); g = c.createLinearGradient(0, ly, 0, y + h); g.addColorStop(0, AL.rgba(opt.liquidCol, 0.55)); g.addColorStop(1, AL.rgba(opt.liquidCol, 0.85)); c.fillStyle = g; c.fillRect(x - w, ly, w * 2, h); c.strokeStyle = 'rgba(255,255,255,.6)'; c.beginPath(); c.ellipse(x, ly, w / 2 - 3, 3, 0, 0, 7); c.stroke(); }
+    c.restore();
+    // glass body: thickness, refraction edges, dispersion fringe (rainbow, thin), highlights
+    c.save(); c.beginPath(); vialPath(c, x, y, w, h); c.closePath(); c.clip();
+    g = c.createLinearGradient(x - w / 2, 0, x + w / 2, 0); g.addColorStop(0, 'rgba(210,235,240,.45)'); g.addColorStop(0.12, 'rgba(210,235,240,.08)'); g.addColorStop(0.85, 'rgba(210,235,240,.04)'); g.addColorStop(1, 'rgba(210,235,240,.35)'); c.fillStyle = g; c.fillRect(x - w, y, w * 2, h);
+    c.globalCompositeOperation = 'lighter'; c.globalAlpha = 0.35; c.fillStyle = rainbowLinear(c, 0, y, 0, y + h, 1); c.fillRect(x + w / 2 - 4, y, 3, h); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+    c.fillStyle = 'rgba(255,255,255,.75)'; c.beginPath(); c.roundRect(x - w * 0.32, y + w * 0.35, w * 0.09, h * 0.7, 4); c.fill();
+    c.fillStyle = 'rgba(255,255,255,.35)'; c.beginPath(); c.roundRect(x + w * 0.18, y + w * 0.5, w * 0.05, h * 0.5, 3); c.fill();
+    c.restore();
+    ink(c, cc => vialPath(cc, x, y, w, h), '#0d1418', 1.6, 11);
+  }
+
+  // ---------- waterslide: a painted copper trough on struts along a spline, water + essences
+  function spline(pts, n = 200) { const out = []; for (let i = 0; i < pts.length - 1; i++) { const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+      for (let k = 0; k < n / (pts.length - 1); k++) { const t = k / (n / (pts.length - 1)), t2 = t * t, t3 = t2 * t; const f = (a, b, cc, d) => 0.5 * (2 * b + (-a + cc) * t + (2 * a - 5 * b + 4 * cc - d) * t2 + (-a + 3 * b - 3 * cc + d) * t3); out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1]), f(p0[2], p1[2], p2[2], p3[2])]); } }
+    out.push(pts[pts.length - 1]); return out; }
+  function slide(c, path, opt = {}) { // path: [x, y, z] screen points (z = height for struts)
+    const W = opt.width ?? 18, sx = p => p[0], sy = p => p[1] - p[2];
+    // struts
+    for (let i = 0; i < path.length; i += 14) { const p = path[i]; c.strokeStyle = '#4a2e18'; c.lineWidth = 4; c.beginPath(); c.moveTo(sx(p), sy(p) + 6); c.lineTo(sx(p), p[1] + 40); c.stroke(); c.strokeStyle = 'rgba(224,176,112,.5)'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(sx(p) - 1.5, sy(p) + 6); c.lineTo(sx(p) - 1.5, p[1] + 40); c.stroke(); }
+    // trough (outer copper), water (inner), rim highlight
+    const stroke = (wd, col) => { c.strokeStyle = col; c.lineWidth = wd; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath(); path.forEach((p, i) => i ? c.lineTo(sx(p), sy(p)) : c.moveTo(sx(p), sy(p))); c.stroke(); };
+    stroke(W + 8, '#2a1608'); stroke(W + 4, '#9a5a2a'); stroke(W - 2, '#d9884a');
+    stroke(W - 6, 'rgba(40,120,150,.95)');
+    // flow streaks (scroll with phase) and rainbow caustics
+    c.save(); c.setLineDash([10, 16]); c.lineDashOffset = -(opt.phase ?? 0) * 26; stroke(2, 'rgba(220,250,255,.7)'); c.lineDashOffset = -(opt.phase ?? 0) * 26 + 13; c.globalAlpha = 0.5; c.setLineDash([4, 30]);
+    c.strokeStyle = rainbowLinear(c, sx(path[0]), 0, sx(path[path.length - 1]), 0, 0.9); c.lineWidth = 3; c.beginPath(); path.forEach((p, i) => i ? c.lineTo(sx(p), sy(p) + 2) : c.moveTo(sx(p), sy(p) + 2)); c.stroke(); c.restore();
+    // rivets
+    for (let i = 4; i < path.length; i += 9) { const p = path[i]; c.fillStyle = '#f0c080'; c.beginPath(); c.arc(sx(p), sy(p) - W / 2 - 1, 1.6, 0, 7); c.fill(); }
+    grain(c, Math.min(...path.map(sx)) - 20, Math.min(...path.map(sy)) - 20, Math.max(...path.map(sx)) - Math.min(...path.map(sx)) + 40, 200, 4, 0.05);
+  }
+  // essence: a glass ball with a rainbow core (its sound's spectrum), painted
+  function essence(c, x, y, r, hueT = 0.5, spin = 0) {
+    c.fillStyle = 'rgba(0,0,0,.35)'; c.beginPath(); c.ellipse(x + 2, y + r * 0.9, r * 0.9, r * 0.3, 0, 0, 7); c.fill();
+    c.save(); c.beginPath(); c.arc(x, y, r, 0, 7); c.clip();
+    c.fillStyle = rainbowConic(c, x, y, spin, 0.9); c.fillRect(x - r, y - r, 2 * r, 2 * r);
+    const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, AL.rgba(rampAt(hueT), 0.9)); g.addColorStop(0.45, AL.rgba(rampAt(hueT), 0.35)); g.addColorStop(1, 'rgba(10,20,25,.55)'); c.fillStyle = g; c.fillRect(x - r, y - r, 2 * r, 2 * r);
+    c.restore();
+    c.fillStyle = 'rgba(255,255,255,.85)'; c.beginPath(); c.ellipse(x - r * 0.35, y - r * 0.4, r * 0.28, r * 0.16, -0.6, 0, 7); c.fill();
+    ink(c, cc => cc.arc(x, y, r, 0, 7), '#0d1418', 1.3, Math.floor(x));
+  }
+  function slideRun(path, n, steps, dt = 1 / 30) { // 1-D physics along the path: v += g·slope − drag; spacing ≥ 22 samples
+    const balls = []; for (let i = 0; i < n; i++) balls.push({ s: -i * 30, v: 0 });
+    for (let k = 0; k < steps; k++) for (let i = 0; i < balls.length; i++) { const b = balls[i]; const j = Math.max(0, Math.min(path.length - 2, Math.floor(b.s)));
+      const dz = path[j][2] - path[j + 1][2]; b.v += (dz * 9 + 0.6) * dt * 8 - b.v * 0.6 * dt; b.v = Math.max(0.2, b.v); b.s += b.v * dt * 10;
+      if (i > 0 && b.s > balls[i - 1].s - 22) b.s = balls[i - 1].s - 22; b.s = Math.min(b.s, path.length - 1); }
+    return balls;
+  }
+
+  // ---------- 2-D particle liquid (position-based, simple): N particles in a circle under gravity
+  function liquidRun(n, steps, seed, R = 1) {
+    const Rn = AL.rng(seed), P = []; for (let i = 0; i < n; i++) P.push({ x: (Rn() - 0.5) * 0.8, y: Rn() * 0.5 - 0.6, vx: 0, vy: 0 });
+    const h = 0.11;
+    for (let s = 0; s < steps; s++) {
+      for (const p of P) { p.vy += 0.012; p.px = p.x; p.py = p.y; p.x += p.vx; p.y += p.vy; }
+      for (let it = 0; it < 2; it++) for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) { const a = P[i], b = P[j]; let dx = b.x - a.x, dy = b.y - a.y; const d = Math.hypot(dx, dy); if (d < h && d > 1e-6) { const m = (h - d) * 0.5 / d; dx *= m; dy *= m; a.x -= dx; a.y -= dy; b.x += dx; b.y += dy; } }
+      for (const p of P) { const d = Math.hypot(p.x, p.y); if (d > R - 0.04) { p.x *= (R - 0.04) / d; p.y *= (R - 0.04) / d; } p.vx = (p.x - p.px) * 0.98; p.vy = (p.y - p.py) * 0.98; }
+    }
+    return P;
+  }
+  // metaball shading of the particles into an image (fake refraction tint, rainbow by depth)
+  function liquidDraw(c, P, cx, cy, r, opt = {}) {
+    const S = Math.ceil(r * 2), img = c.createImageData(S * 2, S * 2), d = img.data, sc = 2; // render at 2× like the canvas
+    for (let yy = 0; yy < S * 2; yy++) for (let xx = 0; xx < S * 2; xx++) { const ux = (xx / sc - r) / r, uy = (yy / sc - r) / r; if (ux * ux + uy * uy > 1) continue;
+      let f = 0; for (const p of P) { const dx = ux - p.x, dy = uy - p.y; f += 0.006 / (dx * dx + dy * dy + 0.002); }
+      if (f < 1) continue; const depth = Math.min(1, (uy + 1) / 2); const col = rampAt(opt.hueBase + depth * opt.hueSpan); const n = parseInt(col.slice(1), 16);
+      const edge = Math.min(1, (f - 1) * 1.2), lit = 0.55 + 0.45 * (1 - depth); const i = (yy * S * 2 + xx) * 4;
+      d[i] = (n >> 16 & 255) * lit + 255 * (1 - edge) * 0.5; d[i + 1] = (n >> 8 & 255) * lit + 255 * (1 - edge) * 0.5; d[i + 2] = (n & 255) * lit + 255 * (1 - edge) * 0.5; d[i + 3] = 235; }
+    const tmp = document.createElement('canvas'); tmp.width = S * 2; tmp.height = S * 2; tmp.getContext('2d').putImageData(img, 0, 0);
+    c.drawImage(tmp, cx - r, cy - r, 2 * r, 2 * r);
+  }
+  return { RAMP, rampAt, rainbowLinear, rainbowConic, dabs, ink, grain, vial, vialPath, caRun, caDraw, spline, slide, essence, slideRun, liquidRun, liquidDraw };
+})();
+</script>
+<script>
+function plate(c,x,y,w,h,seed){c.fillStyle='#3a2a1a';c.beginPath();c.roundRect(x,y,w,h,14);c.fill();c.save();c.beginPath();c.roundRect(x,y,w,h,14);c.clip();PT.dabs(c,x,y,w,h,['#6a4a2a','#2a1a0c','#8a6a44','#4a3a2a'],420,seed,14,.22,0.2);PT.grain(c,x,y,w,h,seed,.08);c.restore();
+  for(const [px,py] of [[x+14,y+14],[x+w-14,y+14],[x+14,y+h-14],[x+w-14,y+h-14]]){c.fillStyle='#d9a55a';c.beginPath();c.arc(px,py,4,0,7);c.fill();c.fillStyle='#2a1a0c';c.beginPath();c.arc(px+1,py+1,1.5,0,7);c.fill();}
+  PT.ink(c,cc=>cc.roundRect(x,y,w,h,14),'#120a04',2,seed);}
+function cauldron(c,cx,cy,r,state,t){
+  // grate glow
+  if(state!=='idle')AL.glow(c,cx,cy+r*.55,r*1.3,'#ff7a2a',state==='done'?.5:.35);
+  // vessel body (tilted cylinder seen from above): outer ellipse + wall
+  c.fillStyle='#5a3a1c';c.beginPath();c.ellipse(cx,cy+r*.2,r*1.05,r*.62,0,0,7);c.fill();
+  c.save();c.beginPath();c.ellipse(cx,cy+r*.2,r*1.05,r*.62,0,0,7);c.clip();PT.dabs(c,cx-r*1.1,cy-r*.5,r*2.2,r*1.4,['#b98a4a','#3a2410','#e0b070'],160,5,10,.25,0);c.restore();
+  PT.ink(c,cc=>cc.ellipse(cx,cy+r*.2,r*1.05,r*.62,0,0,7),'#120a04',2,3);
+  // rim + liquid
+  c.fillStyle='#2a1a0c';c.beginPath();c.ellipse(cx,cy,r,r*.55,0,0,7);c.fill();
+  c.save();c.beginPath();c.ellipse(cx,cy+3,r*.9,r*.48,0,0,7);c.clip();
+  const dim=state==='idle'?.45:1;c.fillStyle=PT.rainbowConic(c,cx,cy,t,dim);c.fillRect(cx-r,cy-r,2*r,2*r);
+  for(let k=0;k<5;k++){c.strokeStyle=`rgba(255,255,255,${.22*dim})`;c.lineWidth=2;c.beginPath();for(let a=0;a<6.3;a+=.1){const rr=(a/6.3)*r*.85*(k+1)/5;const px=cx+Math.cos(a*2+t+k)*rr,py=cy+3+Math.sin(a*2+t+k)*rr*.53;a?c.lineTo(px,py):c.moveTo(px,py);}c.stroke();}
+  const g=c.createRadialGradient(cx,cy,0,cx,cy,r);g.addColorStop(0,'rgba(255,255,255,.15)');g.addColorStop(1,'rgba(0,0,0,.45)');c.fillStyle=g;c.fillRect(cx-r,cy-r,2*r,2*r);c.restore();
+  c.strokeStyle='#d9a55a';c.lineWidth=5;c.beginPath();c.ellipse(cx,cy,r,r*.55,0,0,7);c.stroke();PT.ink(c,cc=>cc.ellipse(cx,cy,r+3,r*.55+3,0,0,7),'#120a04',1.4,4);
+  c.strokeStyle='rgba(255,230,180,.7)';c.lineWidth=1.5;c.beginPath();c.ellipse(cx,cy,r-2,r*.55-2,0,Math.PI*1.1,Math.PI*1.6);c.stroke();
+  // steam
+  if(state!=='idle')for(let i=0;i<5;i++){c.strokeStyle='rgba(230,230,240,.18)';c.lineWidth=8;c.beginPath();c.moveTo(cx-30+i*15,cy-10);c.bezierCurveTo(cx-40+i*15,cy-60,cx-10+i*15,cy-90,cx-25+i*15,cy-130);c.stroke();}
+  // map ring above
+  const my=cy-r*1.25;c.strokeStyle=state==='done'?'#ffd23a':'rgba(255,210,58,.7)';c.lineWidth=2;c.beginPath();c.ellipse(cx,my,r*.95,r*.3,0,0,state==='done'?7:5.2);c.stroke();
+  c.strokeStyle='#3cc8ff';c.lineWidth=2;c.beginPath();c.moveTo(cx-20,my+4);c.quadraticCurveTo(cx+10,my-12,cx+34,my-4);c.stroke();c.fillStyle='#ffd23a';c.beginPath();c.arc(cx+34,my-4,3,0,7);c.fill();
+  if(state==='done')for(let i=0;i<3;i++){c.fillStyle='#ffd23a';c.beginPath();c.arc(cx-12+i*12,my+r*.3+8,3,0,7);c.fill();}}
+(function(){const c=AL.setup(document.getElementById('cauldron'));c.fillStyle='#1f1b15';c.fillRect(0,0,640,560);
+  plate(c,70,160,500,360,2);for(let i=0;i<6;i++){c.fillStyle='#120a04';c.fillRect(250+i*24,470,12,30);c.fillStyle='rgba(255,122,42,.6)';c.fillRect(252+i*24,474,8,22);}
+  cauldron(c,320,330,150,'brew',.9);AL.txt(c,'CAULDRON · 2 × 2 cells',320,545,'#cdbfa3',12,'center','Avenir Next');})();
+(function(){const c=AL.setup(document.getElementById('states'));c.fillStyle='#1f1b15';c.fillRect(0,0,760,230);
+  [['idle',0],['brew',1.5],['done',2.6]].forEach(([s,t],i)=>{const x=125+i*255;plate(c,x-105,40,210,170,i+5);cauldron(c,x,145,62,s,t);AL.txt(c,s==='brew'?'brewing':s==='done'?'target reached':'idle',x,225,'#cdbfa3',11,'center','Avenir Next');});})();
+function growth(cv,skin){const c=AL.setup(cv),W=720,H=640,cx=360,cy=380,r=200;
+  if(skin==='alien'){const g=c.createLinearGradient(0,0,0,H);g.addColorStop(0,'#bfefff');g.addColorStop(1,'#1d8fd0');c.fillStyle=g;}else c.fillStyle='#1f1b15';c.fillRect(0,0,W,H);
+  // base ring
+  if(skin==='alchemy'){c.fillStyle='#5a3a1c';c.beginPath();c.ellipse(cx,cy+r*.92,r*.9,r*.22,0,0,7);c.fill();c.save();c.beginPath();c.ellipse(cx,cy+r*.92,r*.9,r*.22,0,0,7);c.clip();PT.dabs(c,cx-r,cy+r*.7,2*r,r*.5,['#b98a4a','#3a2410'],120,8,12,.3,0);c.restore();PT.ink(c,cc=>cc.ellipse(cx,cy+r*.92,r*.9,r*.22,0,0,7),'#120a04',2,9);}
+  else{c.fillStyle='rgba(255,255,255,.55)';c.beginPath();c.ellipse(cx,cy+r*.95,r*.85,r*.18,0,0,7);c.fill();}
+  // liquid (particles simulated, metaball surface, rainbow by depth)
+  const P=PT.liquidRun(80,160,skin==='alien'?3:5);
+  c.save();c.beginPath();c.arc(cx,cy,r-6,0,7);c.clip();
+  c.fillStyle=skin==='alien'?'rgba(230,248,255,.35)':'rgba(20,24,26,.75)';c.fillRect(cx-r,cy-r,2*r,2*r);
+  PT.liquidDraw(c,P,cx,cy,r-6,{hueBase:skin==='alien'?.45:.0,hueSpan:.5});
+  c.restore();
+  // growth: stems rising from the liquid surface, buds = specimens (rainbow by timbre)
+  let surf=1;for(const p of P)surf=Math.min(surf,p.y);const sy=cy+surf*(r-6)+10;
+  const R=AL.rng(skin==='alien'?4:6);
+  function stem(x,y,len,ang,depth){if(depth>4||len<12)return;const x2=x+Math.cos(ang)*len,y2=y+Math.sin(ang)*len;
+    c.strokeStyle=skin==='alien'?'#2fae5a':'#4a7a3a';c.lineWidth=Math.max(1.5,6-depth*1.2);c.lineCap='round';c.beginPath();c.moveTo(x,y);c.quadraticCurveTo(x+(R()-.5)*20,(y+y2)/2,x2,y2);c.stroke();
+    c.strokeStyle='rgba(255,255,255,.35)';c.lineWidth=1;c.beginPath();c.moveTo(x-1,y);c.lineTo(x2-1,y2);c.stroke();
+    if(depth>=2&&R()<.7){const t=R();PT.essence(c,x2,y2,6+(4-depth)*2.5,t,R()*6);}
+    if(depth<4){stem(x2,y2,len*.72,ang-.45-R()*.3,depth+1);if(R()<.75)stem(x2,y2,len*.68,ang+.4+R()*.3,depth+1);}
+    if(R()<.5){c.fillStyle=skin==='alien'?'rgba(134,224,90,.8)':'rgba(110,150,70,.85)';c.beginPath();c.ellipse((x+x2)/2+8,(y+y2)/2,9,4,ang+.8,0,7);c.fill();}}
+  c.save();c.beginPath();c.arc(cx,cy,r-6,0,7);c.clip();for(let i=-2;i<=2;i++)stem(cx+i*38,sy,70+R()*30,-Math.PI/2+i*.12,0);c.restore();
+  // glass sphere: realistic — clear body, thick rim, reflections, a thin dispersion fringe
+  c.strokeStyle=skin==='alien'?'rgba(255,255,255,.95)':'rgba(220,235,240,.8)';c.lineWidth=3;c.beginPath();c.arc(cx,cy,r,0,7);c.stroke();
+  let g=c.createRadialGradient(cx,cy,r*.82,cx,cy,r);g.addColorStop(0,'rgba(255,255,255,0)');g.addColorStop(1,'rgba(255,255,255,.35)');c.fillStyle=g;c.beginPath();c.arc(cx,cy,r,0,7);c.fill();
+  c.save();c.globalCompositeOperation='lighter';c.strokeStyle=PT.rainbowConic(c,cx,cy,.8,.35);c.lineWidth=3;c.beginPath();c.arc(cx,cy,r-4,-.4,1.2);c.stroke();c.restore();
+  c.fillStyle='rgba(255,255,255,.8)';c.beginPath();c.ellipse(cx-r*.42,cy-r*.52,r*.22,r*.08,-.7,0,7);c.fill();
+  c.fillStyle='rgba(255,255,255,.3)';c.beginPath();c.ellipse(cx+r*.5,cy-r*.3,r*.05,r*.2,.4,0,7);c.fill();
+  if(skin==='alchemy')PT.ink(c,cc=>cc.arc(cx,cy,r+1,0,7),'#120a04',1.6,12);
+  AL.txt(c,skin==='alien'?'Alien Studio skin · Aero glass':'Alchemy skin · painted bronze',cx,H-16,skin==='alien'?'#06304f':'#cdbfa3',13,'center','Avenir Next');}
+growth(document.getElementById('growA'),'alchemy');growth(document.getElementById('growB'),'alien');
+</script>
+<script>window.addEventListener('load',()=>{const m=document.createElement('meta');m.name='h';m.content=String(Math.ceil(document.documentElement.scrollHeight));document.head.appendChild(m);});</script>
+</body></html>

@@ -11,6 +11,8 @@ pub const types = @import("types.zig");
 pub const tokens = @import("tokens.zig");
 pub const draw = @import("draw.zig");
 pub const view = @import("view.zig");
+/// D111 ⌘R render dialog.
+pub const render = @import("render_ui.zig");
 /// R14 §6 renderer primitives (shapes, plots, arcs, 7-segment, LED bars).
 pub const prim = @import("prim.zig");
 /// R22 Liquid Glass: glass shapes, toggle, slider bubble (Kind.glass; docs/research/R22-liquid-glass.md).

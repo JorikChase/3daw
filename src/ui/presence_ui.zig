@@ -137,23 +137,67 @@ pub fn emitCursors(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project
 
 // ------------------------------------------------------------------ transport + dialogs
 
-pub fn shareRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - 392, .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
+/// D103: the one collaboration button (where Share and Join sat).
+pub fn collabRect(L: Layout) Rect {
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 194 else 392), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
 }
-pub fn joinRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - 330, .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
+/// Left edge of the top bar's right-hand controls (views stop their labels before it).
+pub const shareRect = collabRect;
+/// D106: the Settings dropdown button, right of Collab.
+pub fn settingsRect(L: Layout) Rect {
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 132 else 330), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 30, .h = 24 };
+}
+/// Left edge of a top-bar dropdown under `r`: far enough left that three cascading levels open
+/// to the right (a cascade that had to flip left would cover its own parent).
+pub fn dropX(v: *const View, r: Rect) f32 {
+    const lw = @import("ctx_menu.zig").list_w;
+    return @max(4, @min(r.x, v.w - 3 * (lw - 2) - 8));
+}
+
+/// R25: the Layouts menu button, right of Settings.
+pub fn layoutsRect(L: Layout) Rect {
+    const s = settingsRect(L);
+    return .{ .x = s.x + s.w + 4, .y = s.y, .w = 30, .h = 24 };
 }
 pub fn avatarRect(L: Layout, k: usize) Rect {
-    return .{ .x = L.top.x + L.top.w - 416 - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 218 else 416) - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
 }
 
 pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     const t = &v.tok;
     const full = Rect{ .w = L.w, .h = L.h };
-    v.button(e, shareRect(L), if (v.presence.sharing) "Sharing" else "Share", v.presence.sharing, t.accent, full);
-    v.node(.share_button, shareRect(L), full);
-    v.button(e, joinRect(L), "Join", false, t.accent, full);
-    v.node(.join_button, joinRect(L), full);
+    // D103: one Collab control. Not connected: a two-people icon. Connected: the peers' colours.
+    const cr = collabRect(L);
+    const sharing = v.presence.sharing;
+    v.button(e, cr, "", sharing or v.dialog == .collab, t.accent, full);
+    const ic = iconColor(v, sharing or v.dialog == .collab);
+    if (sharing and v.presence.peers.len > 0) {
+        const n = @min(v.presence.peers.len, 4);
+        const x0 = cr.x + (cr.w - @as(f32, @floatFromInt(n)) * 9 - 3) / 2;
+        for (v.presence.peers[0..n], 0..) |*pr, k| e.rect(.{ .x = x0 + @as(f32, @floatFromInt(k)) * 9, .y = cr.y + 8, .w = 8, .h = 8 }, peerColor(v, pr), 4, full);
+    } else {
+        const cx = cr.x + cr.w / 2;
+        const cy = cr.y + cr.h / 2;
+        e.rect(.{ .x = cx - 9, .y = cy - 4, .w = 9, .h = 9 }, ic, 4.5, full); // two heads
+        e.rect(.{ .x = cx, .y = cy - 4, .w = 9, .h = 9 }, ic, 4.5, full);
+        if (sharing) e.rect(.{ .x = cx + 8, .y = cy - 9, .w = 5, .h = 5 }, t.state_play, 2.5, full); // live, alone
+    }
+    v.node(.collab_button, cr, full);
+    // D106: Settings dropdown (a gear)
+    const sr = settingsRect(L);
+    const open = v.ctx.open and v.ctx.panel == .settings;
+    v.button(e, sr, "", open, t.accent, full);
+    gear(e, sr.x + sr.w / 2, sr.y + sr.h / 2, iconColor(v, open), if (open) t.accent else t.surface_hover, full);
+    // D112: a quiet dot while an update waits (Settings ▸ Updates); no popup
+    if (@import("settings_menu.zig").updateBadge(v)) e.rect(.{ .x = sr.x + sr.w - 8, .y = sr.y + 2, .w = 6, .h = 6 }, t.accent, 3, full);
+    v.node(.settings_button, sr, full);
+    // R25: Layouts (a 2×2 grid): workspaces, presets, looks, window
+    const lr = layoutsRect(L);
+    const lopen = v.ctx.open and v.ctx.panel == .layouts;
+    v.button(e, lr, "", lopen, t.accent, full);
+    const lc = iconColor(v, lopen);
+    for (0..4) |q| e.rect(.{ .x = lr.x + 8 + @as(f32, @floatFromInt(q % 2)) * 8, .y = lr.y + 5 + @as(f32, @floatFromInt(q / 2)) * 8, .w = 6, .h = 6 }, lc, 1, full);
+    v.node(.layouts_button, lr, full);
     for (v.presence.peers, 0..) |*pr, k| {
         if (k >= 8) break;
         const r = avatarRect(L, k);
@@ -164,6 +208,111 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
         v.node(.{ .peer = pr.id }, r, full);
     }
     @import("collab_ui.zig").emitTopBar(v, e, L);
+}
+
+fn iconColor(v: *const View, on: bool) tk.Rgba {
+    const t = &v.tok;
+    if (on) return if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255);
+    return if (t.control_text != 0) t.control_text else t.text_secondary;
+}
+
+/// A small gear: a disc with six teeth and a hole in the middle.
+fn gear(e: *draw.Emitter, cx: f32, cy: f32, c: tk.Rgba, hole: tk.Rgba, clip: Rect) void {
+    e.rect(.{ .x = cx - 5, .y = cy - 5, .w = 10, .h = 10 }, c, 5, clip);
+    const teeth = [_][2]f32{ .{ 0, -7 }, .{ 0, 7 }, .{ -6, -3.5 }, .{ 6, -3.5 }, .{ -6, 3.5 }, .{ 6, 3.5 } };
+    for (teeth) |d| e.rect(.{ .x = cx + d[0] - 1.5, .y = cy + d[1] - 1.5, .w = 3, .h = 3 }, c, 0.5, clip);
+    e.rect(.{ .x = cx - 2, .y = cy - 2, .w = 4, .h = 4 }, hole, 2, clip);
+}
+
+/// D96 dwell tooltip: a control's name appears when the pointer rests on it (or keyboard focus
+/// sits on it) for about 0.4 s of frames, and goes when the pointer moves. The text is the
+/// control's own tree name (what MCP and screen readers get), looked up once per dwell, so every
+/// control has one without a table; `dwellText` overrides it where a longer hint helps. MCP
+/// reads the shown tip as the node "tooltip".
+pub fn emitDwell(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+    const kb = v.focus_visible and v.focus != .none;
+    const tgt = if (kb) v.focus else v.hitTest(v.pointer[0], v.pointer[1]);
+    const d = &v.dwell;
+    const still = std.meta.eql(tgt, d.target) and (kb or (d.x == v.pointer[0] and d.y == v.pointer[1]));
+    if (still) d.frames +|= 1 else d.* = .{ .target = tgt, .x = v.pointer[0], .y = v.pointer[1], .keyboard = kb };
+    d.rect = .{};
+    if (d.frames < dwell_frames or v.dialog != .none or v.ctx.open or tgt == .none) return;
+    if (d.frames == dwell_frames) {
+        d.len = 0;
+        if (dwellText(v, tgt)) |text| {
+            const n = @min(text.len, d.text.len);
+            @memcpy(d.text[0..n], text[0..n]);
+            d.len = n;
+        } else if (treeName(v, p, tgt, &d.text)) |text| d.len = text.len;
+    }
+    if (d.len == 0) return;
+    const text = d.text[0..d.len];
+    const t = &v.tok;
+    const full = Rect{ .w = L.w, .h = L.h };
+    const w = @min(e.measure(.xs_medium, text) + 16, L.w - 8);
+    // under the pointer, or under the focused control; kept inside the window
+    var ax = v.pointer[0] + 4;
+    var ay = v.pointer[1] + 18;
+    if (kb) if (v.findNode(tgt)) |n| {
+        ax = n.rect.x;
+        ay = n.rect.y + n.rect.h + 4;
+    };
+    const r = Rect{ .x = std.math.clamp(ax, 4, @max(4, L.w - w - 4)), .y = if (ay + 24 > L.h) @max(0, ay - 44) else ay, .w = w, .h = 20 };
+    d.rect = r;
+    e.rect(r, t.surface_raised, 3, full);
+    vw.textFit(e, .xs_medium, text, r.x + 8, r.y + 14, t.text_primary, w - 16, full);
+}
+
+/// Frames a pointer (or focus) rests before the tip shows: about 0.4 s at 60 Hz.
+pub const dwell_frames: u32 = 24;
+
+/// The control's name from the MCP tree ("name" of its node), or null when it has none.
+fn treeName(v: *const View, p: *const core.Project, tgt: vw.Target, out: *[96]u8) ?[]const u8 {
+    var ib: [128]u8 = undefined;
+    const id = @import("states_ui.zig").treeId(v, tgt, &ib);
+    if (id.len == 0) return null;
+    var aw: std.Io.Writer.Allocating = .init(v.gpa);
+    defer aw.deinit();
+    v.writeTree(&aw.writer, p, .{ .root = id }) catch return null;
+    const json = aw.written();
+    var kb: [160]u8 = undefined;
+    const key = std.fmt.bufPrint(&kb, "\"id\":\"{s}\"", .{id}) catch return null;
+    const at_id = std.mem.indexOf(u8, json, key) orelse return null;
+    const obj_end = std.mem.indexOfScalarPos(u8, json, at_id, '}') orelse json.len;
+    // controls only: content (clips, notes) and containers show their own names or need none
+    const rk = "\"role\":\"";
+    if (std.mem.indexOfPos(u8, json[0..obj_end], at_id, rk)) |at_role| {
+        const rs = at_role + rk.len;
+        const re = std.mem.indexOfScalarPos(u8, json, rs, '"') orelse rs;
+        const role = json[rs..re];
+        for ([_][]const u8{ "clip", "midi_clip", "note", "grid", "lane", "track", "track_header", "area", "panel", "region", "window", "group", "list", "editor", "scroll_area", "ruler", "toolbar" }) |skip|
+            if (std.mem.eql(u8, role, skip)) return null;
+    }
+    const nk = "\"name\":\"";
+    const at_name = std.mem.indexOfPos(u8, json[0..obj_end], at_id, nk) orelse return null;
+    var i = at_name + nk.len;
+    var n: usize = 0;
+    while (i < json.len and json[i] != '"' and n < out.len) : (i += 1) {
+        if (json[i] == '\\' and i + 1 < json.len) i += 1;
+        out[n] = json[i];
+        n += 1;
+    }
+    return if (n == 0) null else out[0..n];
+}
+
+pub fn dwellText(v: *const View, tgt: vw.Target) ?[]const u8 {
+    return switch (tgt) {
+        .collab_button => if (v.presence.sharing) "Collaborating: code, chat, leave" else "Collaborate: share this project or join one",
+        .settings_button => "Settings: audio, record, MIDI",
+        .layouts_button => "Layouts: workspaces, presets, looks, window",
+        // area editor chips: the hints that used to sit in the header (D96)
+        .area_chip => |i| if (i < @import("areas_view.zig").tree(v).n_nodes) switch (@import("areas_view.zig").tree(v).nodes[i].editor) {
+            .browser => "Browser: ⌘K searches the same sources. Click to change this area",
+            .organism => "Organism: grow a sound. Click to change this area",
+            else => "Change this area: editor, split, float",
+        } else null,
+        else => null,
+    };
 }
 
 const wg = @import("layout/widgets.zig");
@@ -193,11 +342,17 @@ fn drawTicket(ctx: ?*const anyopaque, e: *draw.Emitter, f: Rect, _: Rect) void {
         return;
     }
     const s = v.join_text[0..v.join_len];
-    if (s.len == 0) return e.text(.sm, "Paste a ticket (Cmd+V)", f.x + 8, f.y + 18, t.text_dim, f);
+    if (s.len == 0) return e.text(.sm, "Paste a code (Cmd+V)", f.x + 8, f.y + 18, t.text_dim, f);
     const per: usize = @max(1, @as(usize, @intFromFloat((f.w - 24) / (t.font_sm * 0.58))));
     const tail = if (s.len > per) s[s.len - per ..] else s;
     e.text(.sm, tail, f.x + 8, f.y + 18, t.text_primary, f);
     e.rect(.{ .x = f.x + 9 + e.measure(.sm, tail), .y = f.y + 6, .w = 1.5, .h = f.h - 12 }, t.accent, 0, f);
+}
+
+const RuleCtx = struct { color: tk.Rgba };
+fn drawRule(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const c: *const RuleCtx = @ptrCast(@alignCast(ctx));
+    e.rect(r, c.color, 0, clip);
 }
 
 const GlassCtx = struct { v: *const View, full: Rect };
@@ -206,18 +361,27 @@ fn drawGlass(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, _: Rect) void {
     palette.glass(c.v, e, r, c.full);
 }
 
-/// Share / Join on the D55 kit: backdrop root, a floating glass box (480 wide, 90 from the top),
-/// title, field, and a bottom row (peers | secondary, primary). Ids as before (MCP).
+/// D103: one Collaborate dialog on the D55 kit (backdrop, a floating glass box 480 wide, 90 from
+/// the top). Not connected: "Share this project" (Start sharing) and "Join a project" (paste a
+/// code, Join). Connected: the code with Copy, who is here, Chat and Leave. Ids of the former
+/// Share / Join dialogs are kept for MCP (dialog.share.*, dialog.join.*).
 pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
-    if (v.dialog != .share and v.dialog != .join) return; // .chat: collab_ui.emitChat
+    if (v.dialog != .collab) return; // .chat: collab_ui.emitChat
     const t = &v.tok;
     const k = &v.lk;
     const full = Rect{ .w = L.w, .h = L.h };
-    const share = v.dialog == .share;
-    const did = if (share) "dialog.share" else "dialog.join";
+    const sharing = v.presence.sharing;
+    const did = "dialog.collab";
     const btn = struct {
         fn f(kk: *vw.LK, tt: *const tk.Tokens, id: []const u8, tag: vw.Target, name: []const u8, states: []const u8, on: bool) void {
             wg.button(kk, tt, vw.LK.Opts{ .id = id, .tag = tag, .role = "button", .name = name, .states = states, .actions = "[\"click\"]", .w = .fixed, .wv = 120, .h = .fixed, .hv = 26 }, name, on, tt.accent);
+        }
+    }.f;
+    const heading = struct {
+        fn f(kk: *vw.LK, tt: *const tk.Tokens, text: []const u8) void {
+            kk.box(.{ .w = .grow, .h = .fixed, .hv = 20, .cross = .center });
+            kk.text(text, .{ .face = .xs_medium, .color = tt.text_secondary });
+            kk.end();
         }
     }.f;
     _ = k.begin(full, full);
@@ -228,41 +392,38 @@ pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
             .id = did,
             .tag = .dialog,
             .role = "dialog",
-            .name = if (share) "Share this session" else "Join a session",
-            .states = k.fmt(",\"sharing\":{}", .{v.presence.sharing}),
+            .name = "Collaborate",
+            .states = k.fmt(",\"sharing\":{}", .{sharing}),
             .dir = .column,
             .pad = .{ .l = 20, .r = 20, .t = 14, .b = 14 },
             .gap = 6,
             .w = .fixed,
             .wv = 480,
             .h = .fixed,
-            .hv = if (share) 230 else 160,
+            .hv = if (sharing) 220 else 250,
             .clip = true,
             .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 90 }, .z = 20, .capture = true },
             .custom = drawGlass,
             .custom_ctx = k.keep(GlassCtx, .{ .v = v, .full = full }),
         });
         defer k.end();
-        wg.button(k, t, vw.LK.Opts{ .id = k.fmt("{s}.close", .{did}), .tag = .dialog_close, .role = "button", .name = "Close", .actions = "[\"click\"]", .w = .fixed, .wv = 20, .h = .fixed, .hv = 20, .floating = .{ .parent_anchor = .{ 1, 0 }, .self_anchor = .{ 1, 0 }, .offset = .{ -10, 10 }, .z = 21 } }, "x", false, t.accent);
-        k.box(.{ .w = .grow, .h = .fixed, .hv = 30, .cross = .center });
-        k.text(if (share) "Share this session" else "Join a session", .{ .face = .sm, .color = t.text_primary });
+        wg.button(k, t, vw.LK.Opts{ .id = "dialog.collab.close", .tag = .dialog_close, .role = "button", .name = "Close", .actions = "[\"click\"]", .w = .fixed, .wv = 20, .h = .fixed, .hv = 20, .floating = .{ .parent_anchor = .{ 1, 0 }, .self_anchor = .{ 1, 0 }, .offset = .{ -10, 10 }, .z = 21 } }, "x", false, t.accent);
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 26, .cross = .center });
+        k.text(if (sharing) "Collaborating on this project" else "Collaborate", .{ .face = .sm, .color = t.text_primary });
         k.end();
-        const val = blk: {
+        const ticket_val = blk: {
             var w: std.Io.Writer.Allocating = .init(k.arena.allocator());
             w.writer.writeAll("{\"current\":") catch {};
-            View.jsonStrPub(&w.writer, if (share) v.presence.ticket orelse "" else v.join_text[0..v.join_len]) catch {};
+            View.jsonStrPub(&w.writer, if (sharing) v.presence.ticket orelse "" else v.join_text[0..v.join_len]) catch {};
             w.writer.writeAll("}") catch {};
             break :blk w.written();
         };
-        const fctx = k.keep(TicketCtx, .{ .v = v, .share = share });
-        if (share)
-            k.leaf(.{ .id = "dialog.share.ticket", .tag = .dialog_field, .role = "text", .name = "Ticket", .value = val, .w = .grow, .h = .fixed, .hv = 64, .custom = drawTicket, .custom_ctx = fctx })
-        else
-            k.leaf(.{ .id = "dialog.join.field", .tag = .dialog_field, .role = "textfield", .name = "Ticket", .states = ",\"focused\":true", .value = val, .actions = "[\"type\",\"paste\"]", .w = .grow, .h = .fixed, .hv = 28, .custom = drawTicket, .custom_ctx = fctx });
-        k.leaf(.{ .h = .grow });
-        k.box(.{ .w = .grow, .h = .fixed, .hv = 26, .gap = 12, .cross = .center });
-        defer k.end();
-        if (share) {
+        if (sharing) {
+            heading(k, t, "Code to send (they paste it under Join)");
+            k.leaf(.{ .id = "dialog.share.ticket", .tag = .dialog_field, .role = "text", .name = "Code", .value = ticket_val, .w = .grow, .h = .fixed, .hv = 64, .custom = drawTicket, .custom_ctx = k.keep(TicketCtx, .{ .v = v, .share = true }) });
+            k.leaf(.{ .h = .grow });
+            k.box(.{ .w = .grow, .h = .fixed, .hv = 26, .gap = 8, .cross = .center });
+            defer k.end();
             k.text(k.fmt("{d} connected", .{v.presence.peers.len}), .{ .face = .micro, .color = t.text_secondary });
             k.box(.{ .gap = 4, .cross = .center });
             for (v.presence.peers, 0..) |*pr, i| {
@@ -270,15 +431,24 @@ pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
                 k.leaf(.{ .w = .fixed, .wv = 14, .h = .fixed, .hv = 14, .custom = wg.drawDot, .custom_ctx = k.keep(wg.DotCtx, .{ .color = peerColor(v, pr), .size = 14 }) });
             }
             k.end();
-        }
-        k.leaf(.{ .w = .grow });
-        if (share and v.presence.sharing) {
-            btn(k, t, "dialog.share.stop", .dialog_stop, "Stop sharing", "", false);
-            btn(k, t, "dialog.share.copy", .dialog_copy, "Copy link", "", false);
-        } else if (share) {
-            btn(k, t, "dialog.share.start", .dialog_start, "Start sharing", "", true);
+            k.leaf(.{ .w = .grow });
+            wg.button(k, t, vw.LK.Opts{ .id = "dialog.collab.chat", .tag = .chat_button, .role = "button", .name = "Chat", .actions = "[\"click\"]", .w = .fixed, .wv = 64, .h = .fixed, .hv = 26 }, "Chat", false, t.accent);
+            btn(k, t, "dialog.share.stop", .dialog_stop, "Leave", "", false);
+            btn(k, t, "dialog.share.copy", .dialog_copy, "Copy code", "", false);
         } else {
-            btn(k, t, "dialog.join.cancel", .dialog_close, "Cancel", "", false);
+            heading(k, t, "Share this project");
+            k.box(.{ .w = .grow, .h = .fixed, .hv = 26, .gap = 12, .cross = .center });
+            k.text("Others join with a code; media follow in the background.", .{ .face = .micro, .color = t.text_dim });
+            k.leaf(.{ .w = .grow });
+            btn(k, t, "dialog.share.start", .dialog_start, "Start sharing", "", true);
+            k.end();
+            k.leaf(.{ .w = .grow, .h = .fixed, .hv = 1, .custom = drawRule, .custom_ctx = k.keep(RuleCtx, .{ .color = t.line_divider }) });
+            heading(k, t, "Join a project");
+            k.leaf(.{ .id = "dialog.join.field", .tag = .dialog_field, .role = "textfield", .name = "Code", .states = ",\"focused\":true", .value = ticket_val, .actions = "[\"type\",\"paste\"]", .w = .grow, .h = .fixed, .hv = 28, .custom = drawTicket, .custom_ctx = k.keep(TicketCtx, .{ .v = v, .share = false }) });
+            k.leaf(.{ .h = .grow });
+            k.box(.{ .w = .grow, .h = .fixed, .hv = 26, .gap = 12, .cross = .center });
+            defer k.end();
+            k.leaf(.{ .w = .grow });
             btn(k, t, "dialog.join.join", .dialog_join, "Join", k.fmt(",\"enabled\":{}", .{v.join_len > 0}), v.join_len > 0);
         }
     }
@@ -296,14 +466,17 @@ fn doJoin(v: *View) void {
 
 pub fn pointerDown(v: *View, target: vw.Target) void {
     switch (target) {
-        .share_button => {
-            v.dialog = .share;
-            palette.close(v);
+        .collab_button => toggleCollab(v),
+        .settings_button => {
+            if (v.ctx.open and v.ctx.panel == .settings) return @import("ctx_menu.zig").close(v);
+            const L = v.layout();
+            const r = settingsRect(L);
+            @import("ctx_menu.zig").open(v, .settings, @import("area_tree.zig").nil, dropX(v, r), r.y + r.h + 2);
         },
-        .join_button => {
-            v.dialog = .join;
-            v.join_len = 0;
-            palette.close(v);
+        .layouts_button => {
+            if (v.ctx.open and v.ctx.panel == .layouts) return @import("ctx_menu.zig").close(v);
+            const r = layoutsRect(v.layout());
+            @import("ctx_menu.zig").open(v, .layouts, @import("settings_menu.zig").layoutArea(v), dropX(v, r), r.y + r.h + 2);
         },
         .dialog_close => v.dialog = .none,
         .dialog_start => v.req(.share),
@@ -320,12 +493,24 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
     }
 }
 
+/// D103: open / close the Collaborate dialog (also the palette's Share / Join commands).
+pub fn toggleCollab(v: *View) void {
+    if (v.dialog == .collab) {
+        v.dialog = .none;
+        return;
+    }
+    v.dialog = .collab;
+    v.join_len = 0;
+    palette.close(v);
+}
+
 pub fn dialogKey(v: *View, k: T.Key, mods: T.Mods) void {
     if (v.dialog == .chat) return @import("collab_ui.zig").key(v, k, mods);
+    if (v.dialog == .render) return @import("render_ui.zig").key(v, k);
     switch (k) {
         .escape => v.dialog = .none,
-        .enter => if (v.dialog == .join) doJoin(v),
-        .backspace, .delete => if (v.dialog == .join) {
+        .enter => if (v.dialog == .collab and !v.presence.sharing) doJoin(v),
+        .backspace, .delete => if (v.dialog == .collab and !v.presence.sharing) {
             if (mods.cmd or mods.alt) v.join_len = 0 else v.join_len -|= 1;
         },
         else => {},
@@ -349,8 +534,9 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var idb: [64]u8 = undefined;
     const F = std.fmt.bufPrint;
     const put = View.put;
-    try put(w, first, filter, .{ .id = "transport.share", .parent = "transport", .role = "button", .name = "Share", .rect = shareRect(L), .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{v.presence.sharing}), .actions = "[\"click\"]" });
-    try put(w, first, filter, .{ .id = "transport.join", .parent = "transport", .role = "button", .name = "Join", .rect = joinRect(L), .visible = true, .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = "transport.collab", .parent = "transport", .role = "button", .name = dwellText(v, .collab_button).?, .rect = collabRect(L), .visible = true, .extra = try F(&b1, ",\"checked\":{},\"sharing\":{},\"peers\":{d},\"open\":{}", .{ v.dialog == .collab, v.presence.sharing, v.presence.peers.len, v.dialog == .collab }), .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = "transport.settings", .parent = "transport", .role = "button", .name = "Settings", .rect = settingsRect(L), .visible = true, .extra = try F(&b2, ",\"open\":{},\"update_badge\":{}", .{ v.ctx.open and v.ctx.panel == .settings, @import("settings_menu.zig").updateBadge(v) }), .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = "transport.layouts", .parent = "transport", .role = "button", .name = "Layouts", .rect = layoutsRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{}", .{v.ctx.open and v.ctx.panel == .layouts}), .actions = "[\"click\"]" });
     try @import("collab_ui.zig").writeTree(v, w, first, filter, L);
     const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
     for (v.presence.peers) |*pr| {

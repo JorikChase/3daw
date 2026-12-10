@@ -861,10 +861,21 @@ test "presence: peer cursors, selection outlines, chips in the tree; share and j
     const lp = f.v.localPresence();
     try testing.expectEqual(f.p.tracks.items[2].id, lp.cursor.?.track);
     try testing.expectEqual(@as(core.Tick, 2 * tpq), lp.cursor.?.tick);
-    // share dialog: start → request; with a ticket → copy
-    try f.click(.share_button, .{});
+    // D103 Collaborate dialog: join a project by code (paste with a newline), Enter → join request
+    try f.click(.collab_button, .{});
     gpa.free(try f.frame(.{}));
-    try testing.expectEqual(view.Dialog.share, f.v.dialog);
+    try testing.expectEqual(view.Dialog.collab, f.v.dialog);
+    try f.ev(.{ .text = .{ .text = "3daw:xyz\n" } });
+    try f.ev(.{ .key = .{ .key = .enter } });
+    var r0 = try f.frame(.{});
+    try testing.expectEqualStrings("3daw:xyz", findReq(r0, .join).?.join.ticket);
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+    gpa.free(r0);
+    // … or share this project: start → request; with a ticket → copy
+    try f.click(.collab_button, .{});
+    gpa.free(try f.frame(.{}));
+    r0 = try f.frame(.{});
+    gpa.free(r0);
     try f.click(.dialog_start, .{});
     var r = try f.frame(.{});
     try testing.expect(findReq(r, .share) != null);
@@ -876,16 +887,13 @@ test "presence: peer cursors, selection outlines, chips in the tree; share and j
     r = try f.frame(.{});
     try testing.expectEqualStrings("3daw:abc123", findReq(r, .copy_text).?.copy_text.text);
     gpa.free(r);
-    try f.ev(.{ .key = .{ .key = .escape } });
-    // join dialog: paste (with a newline), Enter → join request
-    gpa.free(try f.frame(.{}));
-    try f.click(.join_button, .{});
-    gpa.free(try f.frame(.{}));
-    try f.ev(.{ .text = .{ .text = "3daw:xyz\n" } });
-    try f.ev(.{ .key = .{ .key = .enter } });
+    // connected: the Collab button shows the peers; the dialog offers Chat and Leave
+    try testing.expectEqual(view.Dialog.collab, f.v.dialog);
+    try testing.expect(f.v.findNode(.chat_button) != null);
+    try f.click(.dialog_stop, .{});
     r = try f.frame(.{});
     defer gpa.free(r);
-    try testing.expectEqualStrings("3daw:xyz", findReq(r, .join).?.join.ticket);
+    try testing.expect(findReq(r, .leave_session) != null);
     try testing.expectEqual(view.Dialog.none, f.v.dialog);
 }
 
@@ -1771,11 +1779,12 @@ test "M4 piano roll: draw a note, a scale chord in one command; move, resize, ve
     try testing.expectEqual(@as(usize, 6) - visible, f.p.tracks.items[2].notes.items.len);
 }
 
-test "M5 piano roll: Cmd+A/C/V/D/U/J — select all, copy, paste at the playhead, duplicate, quantise, legato; audition on a key" {
+test "M5 piano roll: Cmd+A/C/V/D/U, Alt+J — select all, copy, paste at the playhead, duplicate, quantise, legato; audition on a key" {
     const gpa = testing.allocator;
     var m = try midiFixture(gpa);
     defer m.f.deinit();
     const f = &m.f;
+    f.v.pr.key_h = 10; // this test is not about zoom (D93 made 16 pt the default)
     piano.open(&f.v, &f.p, m.clip);
     gpa.free(try f.frame(.{}));
     gpa.free(try f.frame(.{}));
@@ -1810,9 +1819,9 @@ test "M5 piano roll: Cmd+A/C/V/D/U/J — select all, copy, paste at the playhead
     try testing.expectEqual(@as(usize, 1), edits(r, .quantize_notes));
     gpa.free(r);
     try testing.expectEqual(3 * tpq + @divTrunc(tpq, 2), notes.items[4].tick);
-    // Cmd+J with nothing selected: legato over the whole clip, one command
+    // ⌥J with nothing selected: legato over the whole clip, one command (D93: ⌘J = join, as Live)
     try f.ev(.{ .key = .{ .key = .escape } });
-    try f.ev(.{ .key = .{ .key = .j, .mods = cmd } });
+    try f.ev(.{ .key = .{ .key = .j, .mods = .{ .alt = true } } });
     r = try f.frame(.{});
     try testing.expectEqual(@as(usize, 1), edits(r, .legato_notes));
     gpa.free(r);
@@ -3344,4 +3353,224 @@ test "instruments: drum rack pads (select, audition, pad chain drag, drop files)
     try testing.expectApproxEqAbs(@as(f32, 0.5), sd.fx[F.specimen.morph], 0.01);
     try testing.expectApproxEqAbs(@as(f32, 0.3 + 0.25), sd.fx[F.specimen.grow], 0.01);
     _ = P;
+}
+
+// ------------------------------------------------------------------ D93 playful notes
+
+test "D93 piano roll: draw-and-stretch, alt-drag duplicate, wheel velocity, ⌥ quick actions, ⌘↑ octave, ⌘J join, ⌘4 snap, radial note menu, colour chip" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    f.v.pr.key_h = 10; // this test is not about zoom (D93 made 16 pt the default)
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const P = piano.parts(f.v.layout());
+    const ti = f.p.trackIndex(m.track).?;
+    const nt = &f.p.tracks.items[ti].notes.items;
+    // draw-and-stretch: press at beat 2 on G, drag to the end of beat 3: one note, 2 beats long
+    const x0 = piano.tickX(&f.v, P, 2 * tpq) + 2;
+    const y0 = piano.keyY(&f.v, P, 67) + 4;
+    try f.ev(.{ .pointer_down = .{ .x = x0, .y = y0 } });
+    gpa.free(try f.frame(.{}));
+    const x1 = piano.tickX(&f.v, P, 4 * tpq) - 3;
+    try f.ev(.{ .pointer_move = .{ .x = x1, .y = y0 } });
+    gpa.free(try f.frame(.{}));
+    try f.ev(.{ .pointer_up = .{ .x = x1, .y = y0 } });
+    gpa.free(try f.frame(.{}));
+    const placed = for (f.p.tracks.items[ti].notes.items) |n| {
+        if (n.key == 67) break n;
+    } else return error.NotPlaced;
+    try testing.expectEqual(2 * tpq, placed.length);
+    try testing.expectEqual(2 * tpq, f.v.pr.note_len); // remembered for the next click
+    // wheel over n1: velocity up by 4/127
+    const v0 = nt.*[0].velocity;
+    const c1 = f.centre(.{ .piano_note = m.n1 });
+    try f.ev(.{ .scroll = .{ .x = c1[0], .y = c1[1], .dx = 0, .dy = -1 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectApproxEqAbs(@round((v0 + 4.0 / 127.0) * 127) / 127, nt.*[0].velocity, 1e-4);
+    // alt-drag n1 one beat right: a copy lands there, the original stays
+    const before = nt.len;
+    try f.ev(.{ .pointer_down = .{ .x = c1[0], .y = c1[1], .mods = .{ .alt = true } } });
+    try f.ev(.{ .pointer_move = .{ .x = c1[0] + f.v.pr.ppq * 3, .y = c1[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = c1[0] + f.v.pr.ppq * 3, .y = c1[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(before + 1, nt.len);
+    try testing.expectEqual(@as(core.Tick, 0), nt.*[0].tick);
+    // select n1 + n2: ⌥R reverses (n2 now first), ⌘↑ moves both an octave, ⌥= doubles
+    f.v.pr.sel.clearRetainingCapacity();
+    try f.v.pr.sel.put(gpa, m.n1, {});
+    try f.v.pr.sel.put(gpa, m.n2, {});
+    try f.ev(.{ .key = .{ .key = .r, .mods = .{ .alt = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(tpq, nt.*[0].tick);
+    try f.ev(.{ .key = .{ .key = .up, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(u8, 72), nt.*[0].key);
+    try f.ev(.{ .key = .{ .key = .equal, .mods = .{ .alt = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(2 * tpq, nt.*[0].length);
+    // ⌘4 turns snap off and on
+    try f.ev(.{ .key = .{ .key = .digit4, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.pr.snap);
+    try f.ev(.{ .key = .{ .key = .digit4, .mods = .{ .cmd = true } } });
+    gpa.free(try f.frame(.{}));
+    // right-click a note: the radial note menu, whose first action transposes the selection
+    const c2 = f.centre(.{ .piano_note = m.n2 });
+    try f.ev(.{ .pointer_down = .{ .x = c2[0], .y = c2[1], .button = .right } });
+    try f.ev(.{ .pointer_up = .{ .x = c2[0], .y = c2[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.ctx.open and f.v.ctx.on_notes);
+    // the colour chip cycles pitch → velocity
+    @import("ctx_menu.zig").close(&f.v);
+    gpa.free(try f.frame(.{}));
+    try f.click(.{ .pr_act = .color }, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@import("note_btn.zig").ColorMode.velocity, f.v.pr.color_mode);
+}
+
+test "D93 responsive: a 400 × 300 piano roll folds the tools strip and lane; nothing overflows; 24 pt tool chips" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    var L = f.v.layout();
+    L.panel = .{ .x = 0, .y = 0, .w = 400, .h = 200 };
+    var P = piano.parts(L);
+    try testing.expectEqual(@as(f32, 0), P.tools.h);
+    try testing.expectEqual(@as(f32, 0), P.vel.h);
+    try testing.expect(P.grid.h > 100 and P.grid.x + P.grid.w <= 400);
+    L.panel.h = 300;
+    P = piano.parts(L);
+    try testing.expectEqual(piano.tools_h, P.tools.h);
+    try testing.expect(P.vel.h > 0 and P.vel.y + P.vel.h <= 300);
+    // full size: tool chips are 24 pt high
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    const q = f.v.findNode(.{ .pr_act = .quantize }).?.rect;
+    try testing.expect(q.h >= 24);
+}
+
+// ---------------------------------------------------------------- Live workflow gaps (docs/live-gaps.md)
+
+test "live gaps: punch, tap and capture buttons in the transport bar; T taps" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const R = view.transportRects(f.v.layout());
+    // left to right: record, capture, punch-in, loop, punch-out, position, tap, tempo, auto
+    try testing.expect(R.capture.x >= R.record.x + R.record.w);
+    try testing.expect(R.punch_in.x >= R.capture.x + R.capture.w and R.loop.x >= R.punch_in.x + R.punch_in.w);
+    try testing.expect(R.punch_out.x >= R.loop.x + R.loop.w and R.position.x >= R.punch_out.x + R.punch_out.w);
+    try testing.expect(R.tap.x >= R.position.x + R.position.w and R.tempo.x >= R.tap.x + R.tap.w);
+    try testing.expect(R.auto.x >= R.tempo.x + R.tempo.w);
+    const want = [_]struct { t: view.Target, tag: std.meta.Tag(T.Transport) }{
+        .{ .t = .punch_in_toggle, .tag = .punch_in },
+        .{ .t = .punch_out_toggle, .tag = .punch_out },
+        .{ .t = .tap_tempo, .tag = .tap_tempo },
+        .{ .t = .capture_midi, .tag = .capture_midi },
+    };
+    for (want) |w| {
+        try f.click(w.t, .{});
+        const reqs = try f.frame(.{});
+        defer gpa.free(reqs);
+        var saw = false;
+        for (reqs) |r| if (r == .transport and r.transport == w.tag) {
+            saw = true;
+        };
+        try testing.expect(saw);
+    }
+    // the punch switches show their state
+    gpa.free(try f.frame(.{ .punch_in = true }));
+    var buf: std.Io.Writer.Allocating = .init(gpa);
+    defer buf.deinit();
+    try f.v.writeTree(&buf.writer, &f.p, .{});
+    try testing.expect(std.mem.indexOf(u8, buf.written(), "\"id\":\"transport.punch_in\",\"parent\":\"transport\",\"role\":\"toggle\"") != null);
+    // T: one tap
+    try f.ev(.{ .key = .{ .key = .t } });
+    const reqs = try f.frame(.{});
+    defer gpa.free(reqs);
+    var taps: usize = 0;
+    for (reqs) |r| if (r == .transport and r.transport == .tap_tempo) {
+        taps += 1;
+    };
+    try testing.expectEqual(@as(usize, 1), taps);
+}
+
+test "live gaps: warp markers — double-click adds, drag stretches (snapped), double-click / Delete removes, two stay" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const clip = f.p.tracks.items[0].clips.items[1].id; // bar 3, 2 bars
+    _ = try f.p.apply(gpa, .{ .set_clip_warp = .{ .clip = clip, .on = true, .mode = .complex_pro } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].warp_markers.items.len);
+    const L = f.v.layout();
+    const row = f.v.trackRow(L, 0);
+    // double-click in the waveform, one bar into the clip (bar 4)
+    const x = f.v.tickToX(L, 12 * tpq);
+    const y = row.y + row.h * 0.7;
+    try f.ev(.{ .pointer_down = .{ .x = x, .y = y } });
+    try f.ev(.{ .pointer_up = .{ .x = x, .y = y } });
+    gpa.free(try f.frame(.{}));
+    try f.ev(.{ .pointer_down = .{ .x = x, .y = y, .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = x, .y = y } });
+    gpa.free(try f.frame(.{}));
+    const ms = f.p.tracks.items[0].warp_markers.items;
+    try testing.expectEqual(@as(usize, 3), ms.len);
+    const added = ms[2];
+    // content time: the clip starts 1 s into the media, so bar 4 is content beat 2 + 4 = 6
+    try testing.expect(@abs(added.tick - 6 * tpq) <= tpq / 8);
+    // nothing moved: the frame is where the old map put that tick (1 s + 2 s = 144 000)
+    try testing.expect(@abs(added.frame - 144_000) <= 1500);
+    try testing.expect(f.p.tracks.items[0].clips.items[1].start == 8 * tpq); // no clip move
+    // drag its handle a beat right: one undo step, the source frame stays, the tick moves
+    gpa.free(try f.frame(.{}));
+    const h = f.centre(.{ .warp_marker = added.id });
+    try f.ev(.{ .pointer_down = .{ .x = h[0], .y = h[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = h[0] + 10, .y = h[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = h[0] + f.v.ppq, .y = h[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = h[0] + f.v.ppq, .y = h[1] } });
+    gpa.free(try f.frame(.{}));
+    var m = f.p.tracks.items[0].warp_markers.items[2];
+    try testing.expectEqual(added.frame, m.frame);
+    try testing.expect(@abs(m.tick - (added.tick + tpq)) <= tpq / 4); // snapped to the grid
+    try testing.expectEqual(@as(i64, 0), @mod(m.tick + 8 * tpq - 4 * tpq, tpq / 4)); // on a grid line in song time
+    // it cannot pass its neighbours (a drag far right stops before the end marker)
+    gpa.free(try f.frame(.{}));
+    const h2 = f.centre(.{ .warp_marker = m.id });
+    try f.ev(.{ .pointer_down = .{ .x = h2[0], .y = h2[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = h2[0] + 4000, .y = h2[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = h2[0] + 4000, .y = h2[1] } });
+    gpa.free(try f.frame(.{}));
+    m = f.p.tracks.items[0].warp_markers.items[2];
+    try testing.expect(m.tick < f.p.tracks.items[0].warp_markers.items[1].tick);
+    // selected (it was just dragged): Delete removes it
+    try testing.expectEqual(@as(?core.Id, m.id), f.v.warp_sel);
+    try f.ev(.{ .key = .{ .key = .delete } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].warp_markers.items.len);
+    try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].clips.items.len); // the clip stays
+    // double-click on a handle removes it, but never below two markers
+    const first = f.p.tracks.items[0].warp_markers.items[0];
+    _ = try f.p.apply(gpa, .{ .add_warp_marker = .{ .clip = clip, .frame = 100_000, .tick = 5 * tpq } });
+    gpa.free(try f.frame(.{}));
+    const third = f.p.tracks.items[0].warp_markers.items[2].id;
+    const h3 = f.centre(.{ .warp_marker = third });
+    try f.ev(.{ .pointer_down = .{ .x = h3[0], .y = h3[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = h3[0], .y = h3[1] } });
+    gpa.free(try f.frame(.{}));
+    try f.ev(.{ .pointer_down = .{ .x = h3[0], .y = h3[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = h3[0], .y = h3[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].warp_markers.items.len);
+    f.v.warp_sel = first.id;
+    try f.ev(.{ .key = .{ .key = .delete } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].warp_markers.items.len);
 }

@@ -1,0 +1,230 @@
+{
+  "date": "2026-12-10",
+  "passed": 29,
+  "total": 29,
+  "checks": [
+    {
+      "id": "select.range",
+      "step": 1,
+      "pass": true,
+      "detail": "selection 4..8 beats on tracks [2, 4]"
+    },
+    {
+      "id": "select.tracks",
+      "step": 1,
+      "pass": true,
+      "detail": "Drums and Bass"
+    },
+    {
+      "id": "dialog.opens",
+      "step": 1,
+      "pass": true,
+      "detail": "⌘R opens the Export Audio sheet"
+    },
+    {
+      "id": "dialog.prefill.start",
+      "step": 1,
+      "pass": true,
+      "detail": "Render Start 2.1.1"
+    },
+    {
+      "id": "dialog.prefill.length",
+      "step": 1,
+      "pass": true,
+      "detail": "Render Length 1.0.0"
+    },
+    {
+      "id": "dialog.prefill.mode",
+      "step": 1,
+      "pass": true,
+      "detail": "mode selected, 2 tracks, from selection"
+    },
+    {
+      "id": "dialog.default.f32",
+      "step": 1,
+      "pass": true,
+      "detail": "WAV 32-bit float preselected (D112)"
+    },
+    {
+      "id": "dialog.mp3.disabled",
+      "step": 1,
+      "pass": true,
+      "detail": "No MP3 encoder is built into 3DAW yet"
+    },
+    {
+      "id": "main.files",
+      "step": 2,
+      "pass": true,
+      "detail": "['UT.wav'] (Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-render-ut-j9sg98xl/exports/main (4.2x real time))"
+    },
+    {
+      "id": "main.header",
+      "step": 2,
+      "pass": true,
+      "detail": "tag 3 bits 32 ch 2"
+    },
+    {
+      "id": "main.length",
+      "step": 2,
+      "pass": true,
+      "detail": "96000 frames (want 96000)"
+    },
+    {
+      "id": "main.audible",
+      "step": 2,
+      "pass": true,
+      "detail": "peak -5.6 dBFS"
+    },
+    {
+      "id": "settings.persist",
+      "step": 2,
+      "pass": true,
+      "detail": "render.json folder = /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-render-ut-j9sg98xl/exports/main"
+    },
+    {
+      "id": "all.files",
+      "step": 2,
+      "pass": true,
+      "detail": "5 files: ['UT Bass.wav', 'UT Drums.wav', 'UT Main.wav', 'UT Pad.wav', 'UT Verb.wav']"
+    },
+    {
+      "id": "all.null",
+      "step": 2,
+      "pass": true,
+      "detail": "|Σ tracks + return − Main| peak -147.4 dBFS"
+    },
+    {
+      "id": "all.main_equals_main",
+      "step": 2,
+      "pass": true,
+      "detail": "UT Main.wav == the Main render, sample for sample"
+    },
+    {
+      "id": "selected.files",
+      "step": 2,
+      "pass": true,
+      "detail": "['UT Bass.wav', 'UT Drums.wav']"
+    },
+    {
+      "id": "selected.same_as_all",
+      "step": 2,
+      "pass": true,
+      "detail": "UT Drums.wav identical in both modes"
+    },
+    {
+      "id": "ab.dialog_whole_song",
+      "step": 3,
+      "pass": true,
+      "detail": "no selection: from song, length 4.0.0, mode main"
+    },
+    {
+      "id": "ab.main_sample_exact",
+      "step": 3,
+      "pass": true,
+      "detail": "A 384000 frames, B 384000 frames, max |A−B| -inf dBFS"
+    },
+    {
+      "id": "ab.steps",
+      "step": 3,
+      "pass": true,
+      "detail": "A 4 steps / 1.81 s; B 3 steps / 2.09 s"
+    },
+    {
+      "id": "ab.depth_null",
+      "step": 3,
+      "pass": true,
+      "detail": "24-bit vs 32f: max |diff| -144.5 dBFS (24-bit floor ½ LSB = -144.5 dBFS)"
+    },
+    {
+      "id": "ab.depth_size",
+      "step": 3,
+      "pass": true,
+      "detail": "24-bit 576044 B vs 32f 768044 B (0.75×)"
+    },
+    {
+      "id": "opt.mono_normalize",
+      "step": 3,
+      "pass": true,
+      "detail": "1 channel, peak 0.0 dBFS"
+    },
+    {
+      "id": "opt.analysis",
+      "step": 3,
+      "pass": true,
+      "detail": "analysis file: 96000 frames, peak -5.373729705810547"
+    },
+    {
+      "id": "opt.loop_tail",
+      "step": 3,
+      "pass": true,
+      "detail": "loop 96000 frames; first 5 ms of the return: -19.0 dBFS looped vs -32.6 plain (the tail wrapped round)"
+    },
+    {
+      "id": "fmt.aiff.b24",
+      "step": 3,
+      "pass": true,
+      "detail": "macOS afconvert decodes it: 96000 frames, max |decoded − WAV| -inf dBFS"
+    },
+    {
+      "id": "fmt.flac.b24",
+      "step": 3,
+      "pass": true,
+      "detail": "macOS afconvert decodes it: 96000 frames, max |decoded − WAV| -inf dBFS"
+    },
+    {
+      "id": "fmt.aiff.f32",
+      "step": 3,
+      "pass": true,
+      "detail": "macOS afconvert decodes it: 96000 frames, max |decoded − WAV| -inf dBFS"
+    }
+  ],
+  "ab_main": {
+    "A_old_steps": [
+      "⌘K",
+      "type 'render song to'",
+      "Return",
+      "save window"
+    ],
+    "B_dialog_steps": [
+      "⌘R",
+      "Export…",
+      "save window"
+    ],
+    "A_seconds": 1.813,
+    "B_seconds": 2.092,
+    "sample_exact": true,
+    "frames": 384000
+  },
+  "ab_depth": {
+    "bytes_24": 576044,
+    "bytes_32f": 768044,
+    "ratio": 0.75,
+    "null_db": -144.49439791871097,
+    "floor_db": -144.5
+  },
+  "timing": {
+    "main_s": 0.578,
+    "all_s": 0.646,
+    "selected_s": 0.567,
+    "audio_s_per_file": 2.0
+  },
+  "steps": {
+    "main": [
+      "⌘R",
+      "click main",
+      "Export…",
+      "save window"
+    ],
+    "all": [
+      "⌘R",
+      "click all",
+      "Export…",
+      "save window"
+    ],
+    "selected": [
+      "⌘R",
+      "Export…",
+      "save window"
+    ]
+  }
+}

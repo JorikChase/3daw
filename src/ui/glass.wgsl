@@ -1,7 +1,7 @@
 // R22 Liquid Glass backdrop passes (docs/research/R22-liquid-glass.md). When a frame holds glass
 // instances, everything drawn before the first one is rendered into a `scene` texture; this file
 // blurs it at half resolution (two separable passes) and blits it into the frame, after which the
-// glass instances (ui.wgsl, kind 13) sample both. Full-screen triangle, no vertex buffer.
+// glass instances (ui.wgsl, kind 14) sample both. Full-screen triangle, no vertex buffer.
 struct BlurU {
   dir: vec2f,      // (1,0) horizontal, (0,1) vertical
   dst_size: vec2f, // destination texels

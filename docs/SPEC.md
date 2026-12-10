@@ -681,7 +681,7 @@ Round trip: doc → snapshot → doc must be identical. Two-peer merge golden te
 | Sample rate | 22.05, 32, 44.1, 48, 88.2, 96, 176.4, 192 kHz | SRC: r8brain (or soxr) |
 | PCM | WAV (RF64 when > 4 GB, BWF timestamp), AIFF, FLAC · 16 / 24 / 32-float bit | own Zig writers + libFLAC |
 | Dither | none · rectangular · triangular (default) · three noise-shaped levels (our own curves and names, D6) | only when reducing bit depth |
-| Compressed | MP3 (LAME; CBR 320 default, plus CBR/VBR choice, beyond Live) · Opus · Ogg Vorbis | |
+| Compressed | MP3 (our own MPEG-1 Layer III encoder, `src/io/mp3.zig`, no LAME; CBR 128–320, 320 default; VBR not yet) · Opus · Ogg Vorbis | |
 | Video | when video clips exist: FFmpeg (LGPL build) with platform H.264/HEVC encoders, audio muxed as AAC (platform) or PCM | no x264 |
 | Realtime | forced realtime render when external hardware I/O devices are in the graph | |
 | Bounce | bounce track/group in place, bounce to new track, paste bounced audio | same render path |

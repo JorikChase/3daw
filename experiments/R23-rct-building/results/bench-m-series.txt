@@ -1,0 +1,53 @@
+R23 tile map benchmark (ReleaseFast, single thread)
+map 64x64: pool 16384 elements x 16 B, total footprint 0.53 MiB (incl. twin pool + BFS scratch)
+  land raise/lower, 5x5 tool (execute)              414.1 ns/op   (256 ops, 0.11 ms)
+  corner raise (query = cost preview)                22.7 ns/op   (4096 ops, 0.09 ms)
+  place module (query+execute, random)               23.7 ns/op   (1561 ops, 0.04 ms)
+    placed 1500 modules, 5596 live elements, pool high-water 7310
+  clearance query (random tile)                       8.8 ns/op   (2000000 ops, 17.69 ms)
+  ghost 3x2 large object + sweep (mouse move)       404.7 ns/op   (200000 ops, 80.93 ms)
+  lay channel tile + auto-join                       53.8 ns/op   (2080 ops, 0.11 ms)
+  flow flood fill over whole waterway             58000.0 ns/op   (1 ops, 0.06 ms)
+    2080 channel tiles laid, 2080 reachable
+  flow flood fill after one dam                    1000.0 ns/op   (1 ops, 0.00 ms)
+    reachable after dam: 33
+  emit whole map back-to-front (frame)            18230.0 ns/op   (100 ops, 1.82 ms)
+    7677 instances/frame = 0.06 MiB at 8 B each
+    one placement dirties 1 chunk(s) of 8x8 tiles
+  compact pool (reorganise)                       24000.0 ns/op   (1 ops, 0.02 ms)
+    high-water 15642 -> 10285 live
+map 128x128: pool 65536 elements x 16 B, total footprint 2.13 MiB (incl. twin pool + BFS scratch)
+  land raise/lower, 5x5 tool (execute)              505.9 ns/op   (1024 ops, 0.52 ms)
+  corner raise (query = cost preview)                27.5 ns/op   (16384 ops, 0.45 ms)
+  place module (query+execute, random)               24.3 ns/op   (6297 ops, 0.15 ms)
+    placed 6000 modules, 22384 live elements, pool high-water 29231
+  clearance query (random tile)                      11.1 ns/op   (2000000 ops, 22.13 ms)
+  ghost 3x2 large object + sweep (mouse move)       447.0 ns/op   (200000 ops, 89.41 ms)
+  lay channel tile + auto-join                       42.9 ns/op   (8256 ops, 0.35 ms)
+  flow flood fill over whole waterway            191000.0 ns/op   (1 ops, 0.19 ms)
+    8256 channel tiles laid, 8256 reachable
+  flow flood fill after one dam                    2000.0 ns/op   (1 ops, 0.00 ms)
+    reachable after dam: 65
+  emit whole map back-to-front (frame)           110620.0 ns/op   (100 ops, 11.06 ms)
+    30641 instances/frame = 0.23 MiB at 8 B each
+    one placement dirties 1 chunk(s) of 8x8 tiles
+  compact pool (reorganise)                       97000.0 ns/op   (1 ops, 0.10 ms)
+    high-water 50589 -> 40987 live
+map 256x256: pool 262144 elements x 16 B, total footprint 8.51 MiB (incl. twin pool + BFS scratch)
+  land raise/lower, 5x5 tool (execute)              397.5 ns/op   (4096 ops, 1.63 ms)
+  corner raise (query = cost preview)                27.0 ns/op   (65536 ops, 1.77 ms)
+  place module (query+execute, random)               28.0 ns/op   (43239 ops, 1.21 ms)
+    placed 40000 modules, 105536 live elements, pool high-water 154760
+  clearance query (random tile)                      16.2 ns/op   (2000000 ops, 32.41 ms)
+  ghost 3x2 large object + sweep (mouse move)       627.0 ns/op   (200000 ops, 125.41 ms)
+  lay channel tile + auto-join                       51.4 ns/op   (32896 ops, 1.69 ms)
+  flow flood fill over whole waterway            867000.0 ns/op   (1 ops, 0.87 ms)
+    32896 channel tiles laid, 32896 reachable
+  flow flood fill after one dam                    4000.0 ns/op   (1 ops, 0.00 ms)
+    reachable after dam: 129
+  emit whole map back-to-front (frame)           686380.0 ns/op   (100 ops, 68.64 ms)
+    138433 instances/frame = 1.06 MiB at 8 B each
+    one placement dirties 1 chunk(s) of 8x8 tiles
+  compact pool (reorganise)                      443000.0 ns/op   (1 ops, 0.44 ms)
+    high-water 240594 -> 179839 live
+(sink 16310619)

@@ -1,0 +1,659 @@
+{
+ "part": "live-gaps",
+ "date": "2026-12-10",
+ "passed": 44,
+ "total": 44,
+ "checks": [
+  {
+   "step": "punch",
+   "id": "arm.header_button",
+   "pass": true,
+   "detail": "Vox armed with its header button"
+  },
+  {
+   "step": "punch",
+   "id": "ui.switches_on",
+   "pass": true,
+   "detail": "tree checked True/True, status_get.punch {'in': True, 'out': True}"
+  },
+  {
+   "step": "punch",
+   "id": "pending_before_brace",
+   "pass": true,
+   "detail": "before the brace: recording True (armed, waiting), playing True"
+  },
+  {
+   "step": "punch",
+   "id": "punch_out_stops_recording_not_playback",
+   "pass": true,
+   "detail": "after the brace: playing True, recording False"
+  },
+  {
+   "step": "punch",
+   "id": "take.exactly_the_brace",
+   "pass": true,
+   "detail": "take start 8.0 beats, length 8.0 beats (brace 8..16)"
+  },
+  {
+   "step": "punch",
+   "id": "take.file_is_brace_long",
+   "pass": true,
+   "detail": "192000 frames = 4.0000 s (brace = 4 s)"
+  },
+  {
+   "step": "punch",
+   "id": "outside_material_kept",
+   "pass": true,
+   "detail": "old take still covers beats 0–8 and 16–24: True/True; clips [(0, 24), (8, 16)]"
+  },
+  {
+   "step": "punch",
+   "id": "render.old_outside_new_inside",
+   "pass": true,
+   "detail": "mix levels (dBFS): {'330Hz_beats_2_6': -17.8, '220Hz_beats_10_14': -19.5, '330Hz_beats_18_22': -17.8} — old take before/after, the punched take inside"
+  },
+  {
+   "step": "punch",
+   "id": "A.trimmed_take",
+   "pass": true,
+   "detail": "A take after trimming: start 8.0, length 8.0 beats; old-take beats lost outside the brace: 0"
+  },
+  {
+   "step": "warp",
+   "id": "warp.on_two_markers",
+   "pass": true,
+   "detail": "warp {'on': True, 'mode': 'complex', 'transpose': 0, 'detune': 0}, markers 2"
+  },
+  {
+   "step": "warp",
+   "id": "dblclick.adds_markers",
+   "pass": true,
+   "detail": "5 markers: [(0.0, 0), (3.0, 72000), (4.12000283446712, 98880), (5.00000425170068, 120000), (8.0, 192000)]"
+  },
+  {
+   "step": "warp",
+   "id": "marker.on_the_hit",
+   "pass": true,
+   "detail": "marker pins source frame 98880 (hit at 98880; 0.0 ms off at this zoom)"
+  },
+  {
+   "step": "warp",
+   "id": "drag.moves_tick_keeps_frame",
+   "pass": true,
+   "detail": "marker tick 4.120 → 4.000 beats, frame 98880 → 98880"
+  },
+  {
+   "step": "warp",
+   "id": "export.hits_on_the_beat",
+   "pass": true,
+   "detail": "rendered hit errors vs the beat (ms): B [0.0, 0.0, 0.0, 0.0, 0.1, -0.0, 0.0, 0.0]"
+  },
+  {
+   "step": "warp",
+   "id": "export.A_shifts_later_hits",
+   "pass": true,
+   "detail": "A (split + nudge) errors (ms): [0.0, 0.0, 0.0, 0.0, 0.0, -60.0, -60.0, -60.0]"
+  },
+  {
+   "step": "warp",
+   "id": "delete.key_and_double_click",
+   "pass": true,
+   "detail": "markers 5 → Delete 4 (clip kept True) → double-click 3"
+  },
+  {
+   "step": "warp",
+   "id": "undo.restores",
+   "pass": true,
+   "detail": "after 3 undos (2 deletes + the drag): 5 markers"
+  },
+  {
+   "step": "tap",
+   "id": "button.sets_tempo",
+   "pass": true,
+   "detail": "4 taps ~500 ms apart (UI clicks over MCP, real clock): 119.89 BPM (MCP round trips add jitter)"
+  },
+  {
+   "step": "tap",
+   "id": "one_undo_step",
+   "pass": true,
+   "detail": "one undo after 4 taps: 100 BPM"
+  },
+  {
+   "step": "tap",
+   "id": "exact_taps_97bpm",
+   "pass": true,
+   "detail": "taps at exact 97 BPM spacing: [None, 97, 97, 97, 97]"
+  },
+  {
+   "step": "tap",
+   "id": "key_T",
+   "pass": true,
+   "detail": "T pressed 4× ~400 ms apart: 148.96 BPM"
+  },
+  {
+   "step": "capture",
+   "id": "midi_track_armed",
+   "pass": true,
+   "detail": "Keys (MIDI) armed"
+  },
+  {
+   "step": "capture",
+   "id": "played_not_recorded",
+   "pass": true,
+   "detail": "sent 24 messages, buffered 24, no clip yet"
+  },
+  {
+   "step": "capture",
+   "id": "clip_created",
+   "pass": true,
+   "detail": "1 clip(s), 12 notes"
+  },
+  {
+   "step": "capture",
+   "id": "tempo_guessed",
+   "pass": true,
+   "detail": "song tempo set to 97.06 BPM (played at 97 with ±12 ms jitter)"
+  },
+  {
+   "step": "capture",
+   "id": "loop_power_of_two",
+   "pass": true,
+   "detail": "clip at 48.0 beats, 2.0 bars, loop {'on': True, 'start': 0, 'end': 5644800}"
+  },
+  {
+   "step": "capture",
+   "id": "notes_on_the_guessed_grid",
+   "pass": true,
+   "detail": "notes off the eighth grid (fraction of an eighth): [0.0, 0.03, -0.018, 0.015, -0.036, 0.029, 0.004, -0.012, 0.041, -0.004, 0.029, -0.026]"
+  },
+  {
+   "step": "capture",
+   "id": "first_note_on_clip_start",
+   "pass": true,
+   "detail": "first note at 0 ticks, clip at the playhead's bar (48.0 beats)"
+  },
+  {
+   "step": "capture",
+   "id": "one_undo_step",
+   "pass": true,
+   "detail": "one undo: clips 0, tempo 120"
+  },
+  {
+   "step": "capture",
+   "id": "running.song_time_kept",
+   "pass": true,
+   "detail": "clip 64.0–72.0 beats, tempo kept (120), note beats [0.0, 0.5, 1.75, 2.5, 4.0, 5.5]"
+  },
+  {
+   "step": "capture",
+   "id": "running.timing",
+   "pass": true,
+   "detail": "note beats [0.0, 0.5, 1.75, 2.5, 4.0, 5.5] vs played [0.0, 0.5, 1.75, 2.5, 4.0, 5.5] (the first message plays at once, at beat 64)"
+  },
+  {
+   "step": "xfade",
+   "id": "ui.assign_keys",
+   "pass": true,
+   "detail": "mixer strip keys in the tree: True; assigned a/b"
+  },
+  {
+   "step": "xfade",
+   "id": "full_A",
+   "pass": true,
+   "detail": "crossfader A: 440 Hz -14.2 dB, 660 Hz -150.4 dB"
+  },
+  {
+   "step": "xfade",
+   "id": "centre_dipless",
+   "pass": true,
+   "detail": "centre: both at full ({'crossfader': 0, '440_dB': -14.2, '660_dB': -14.2})"
+  },
+  {
+   "step": "xfade",
+   "id": "full_B_by_drag",
+   "pass": true,
+   "detail": "dragged to B: {'crossfader': 1, '440_dB': -154.6, '660_dB': -14.2}"
+  },
+  {
+   "step": "hq",
+   "id": "ui.mode_selectable",
+   "pass": true,
+   "detail": "clip bar mode → complex_pro_hq in 1 click(s)"
+  },
+  {
+   "step": "hq",
+   "id": "ui.mode_selectable",
+   "pass": true,
+   "detail": "clip bar mode → complex_pro_hq in 1 click(s)"
+  },
+  {
+   "step": "hq",
+   "id": "hq.better_on_23Hz_spacing",
+   "pass": true,
+   "detail": "300 Hz cluster: {'complex_pro': {'render_s': 0.05, 'lost_partials': 1, 'mean_abs_level_err_db': 2.62, 'max_abs_level_err_db': 15.73}, 'complex_pro_hq': {'render_s': 0.09, 'lost_partials': 0, 'mean_abs_level_err_db': 0.01, 'max_abs_level_err_db': 0.02}}"
+  },
+  {
+   "step": "hq",
+   "id": "project.saves_mode",
+   "pass": true,
+   "detail": "project.json holds \"complex_pro_hq\""
+  },
+  {
+   "step": "hq",
+   "id": "project.reloads_mode",
+   "pass": true,
+   "detail": "reopened: complex_pro_hq"
+  },
+  {
+   "step": "hq",
+   "id": "als.export_as_complex_pro",
+   "pass": true,
+   "detail": "WarpMode values in the .als: ['4', '6'] (6 = Complex Pro)"
+  },
+  {
+   "step": "hq",
+   "id": "als.import_never_hq",
+   "pass": true,
+   "detail": "imported warp modes: ['complex', 'complex_pro', 'complex_pro']"
+  },
+  {
+   "step": "hq",
+   "id": "default_not_hq",
+   "pass": true,
+   "detail": "Warp switched on in a new project: mode complex (unchanged default)"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Punch a 2-bar fix into a take (bars 3–4), recording from bar 2",
+   "A": {
+    "label": "A: no punch (3DAW before; Live with the switches off): record from bar 2, then trim the take to bars 3–4",
+    "steps": [
+     "F9 (record) at bar 2",
+     "Space (stop)",
+     "drag the take's left edge to bar 3",
+     "drag its right edge to bar 5"
+    ],
+    "seconds": 0.791,
+    "correct": "take 8.0–16.0 beats; 0 beats of the old take outside the brace overwritten"
+   },
+   "B": {
+    "label": "B: Punch-In + Punch-Out on, record from bar 2 (the brace is bars 3–4)",
+    "steps": [
+     "click Punch-In",
+     "click Punch-Out",
+     "F9 (record) at bar 2",
+     "Space (stop)"
+    ],
+    "seconds": 1.889,
+    "correct": "take exactly 8–16 beats (True); old take kept outside"
+   },
+   "verdict": "B. Same number of actions, but the punch switches stay on for every further pass, and the take comes out sample-exactly on the brace (input latency compensated) with nothing to tidy. In A the take spans everything from where recording started and plays over the old take until both edges are trimmed by hand (3DAW keeps the old clip underneath, so nothing outside is lost once trimmed); each retake costs two more drags. Live's punch switches behave as B (Arrangement Record with Punch-In/Out uses the loop brace as the punch range).",
+   "metrics": {
+    "A steps / B steps": "4 / 4",
+    "B take start/length": "5644800 / 5644800 ticks"
+   }
+  },
+  {
+   "name": "Pull one late hit (60 ms) onto the beat",
+   "A": {
+    "label": "A: no warp-marker editing (3DAW before): split at the hit, ⌘-drag the right part 60 ms earlier",
+    "steps": [
+     "click at the hit, ⌘E (split)",
+     "⌘-drag the right part 60 ms earlier"
+    ],
+    "seconds": 0.03,
+    "correct": "hit 5 on the beat, but every later hit 60 ms early: [0.0, 0.0, 0.0, 0.0, 0.0, -60.0, -60.0, -60.0]"
+   },
+   "B": {
+    "label": "B: warp markers: warp on, double-click at beats 3, 5 and the late hit, drag it onto beat 4",
+    "steps": [
+     "click Warp (clip bar)",
+     "double-click the waveform at beat 3",
+     "double-click the waveform at beat 5",
+     "double-click the waveform at the late hit",
+     "drag the marker onto beat 4"
+    ],
+    "seconds": 1.123,
+    "correct": "all 8 hits within 6 ms of the beat: [0.0, 0.0, 0.0, 0.0, 0.1, -0.0, 0.0, 0.0]"
+   },
+   "verdict": "B. A marker on the hit plus one either side stretches only the two segments around it (Complex Pro by default), so the late hit moves and nothing else does. The old path can only move the clip's tail, so every later hit goes wrong (or needs one split per hit). Live's equivalent is the same marker workflow in the Clip View's sample editor (double-click to add, drag, double-click or Delete to remove); 3DAW shows the markers on the arrangement clip itself.",
+   "metrics": {
+    "marker placement by double-click (zoom fit width)": "0.0 ms from the transient"
+   }
+  },
+  {
+   "name": "Set the tempo to a song playing in the room (120 BPM)",
+   "A": {
+    "label": "A: before (no tap): find the tempo by ear, then drag the tempo field to it",
+    "steps": [
+     "listen and estimate",
+     "drag the tempo field"
+    ],
+    "seconds": 0.0,
+    "correct": "only if the estimate was right"
+   },
+   "B": {
+    "label": "B: Tap Tempo: click TAP four times along with the music (500 ms apart)",
+    "steps": [
+     "click TAP",
+     "click TAP",
+     "click TAP",
+     "click TAP"
+    ],
+    "seconds": 2.025,
+    "correct": "119.89 BPM from 4 taps"
+   },
+   "verdict": "B. Tapping needs no number: from the second tap the tempo follows the average of the last four intervals, a 2 s pause starts over, and a run of taps is one undo step — as Live's TAP. With real hands it is as exact as the taps; scripted exact taps give 97.00 BPM.",
+   "metrics": {
+    "UI taps (MCP jitter)": "119.89 BPM",
+    "T key": "148.96 BPM"
+   }
+  },
+  {
+   "name": "Keep a phrase you just played without recording",
+   "A": {
+    "label": "A: before (no Capture): arm, record, play the phrase again, stop",
+    "steps": [
+     "F9 (record)",
+     "play the 12 notes again",
+     "Space (stop)"
+    ],
+    "seconds": 0.0,
+    "correct": "only if the phrase can be played again as well; tempo not detected"
+   },
+   "B": {
+    "label": "B: Capture MIDI after playing (transport stopped)",
+    "steps": [
+     "click Capture MIDI"
+    ],
+    "seconds": 0.025,
+    "correct": "12/12 notes, tempo 97 BPM guessed, 2-bar loop"
+   },
+   "verdict": "B. Live keeps listening while not recording; Capture turns the last phrase into a clip. Stopped, it guessed the tempo within 0.5 BPM from 12 human-timed notes and made a power-of-two loop with the first note on the clip start; running, notes keep their song positions. A needs the take to be played again.",
+   "metrics": {}
+  },
+  {
+   "name": "Move from deck A to deck B",
+   "A": {
+    "label": "A: no crossfader (3DAW before): pull Deck A's fader down, push Deck B's up",
+    "steps": [
+     "drag Deck A's fader",
+     "drag Deck B's fader"
+    ],
+    "seconds": 0.0,
+    "correct": "two faders, levels set by eye"
+   },
+   "B": {
+    "label": "B: crossfader: click A on Deck A, B on Deck B, drag Main's crossfader",
+    "steps": [
+     "click A on Deck A",
+     "click B on Deck B",
+     "drag the crossfader to B"
+    ],
+    "seconds": 0.902,
+    "correct": "one control after a one-time A/B assign"
+   },
+   "verdict": "B. With A/B assigned once, one crossfader move swaps the decks (and a centred crossfader leaves the mix as it was: the default curve is dipless; constant-power and linear are in `crossfader_set`). Live's crossfader on Main does the same with its A/B switches per track; Live has seven curves, 3DAW three.",
+   "metrics": {
+    "levels (440 Hz deck A / 660 Hz deck B)": "x=-1: -14.2 / -150.4 dB; x=+0: -14.2 / -14.2 dB; x=+1: -154.6 / -14.2 dB"
+   }
+  },
+  {
+   "name": "Stretch a close-voiced 19-TET cluster 1.5× (fundamentals 23–25 Hz apart)",
+   "A": {
+    "label": "A: Complex Pro",
+    "steps": [
+     "pick Complex Pro"
+    ],
+    "seconds": 0.05,
+    "correct": "1 of 9 partials lost (> 6 dB down), level error mean 2.62 dB, max 15.73 dB"
+   },
+   "B": {
+    "label": "B: Complex Pro HQ (R26)",
+    "steps": [
+     "click the warp mode in the clip bar"
+    ],
+    "seconds": 0.09,
+    "correct": "0 of 9 lost, level error mean 0.01 dB, max 0.02 dB"
+   },
+   "verdict": "B where partials are about 3 bins of HQ's 8192 window apart or more (≈ 19 Hz): it keeps their levels where Complex Pro's 4096 window smears them. Levels are against the unwarped clip through the same track. \"Time\" is the offline render of 4.5 s including the MCP round trip.",
+   "metrics": {}
+  },
+  {
+   "name": "Stretch a close-voiced 19-TET cluster 1.5× (fundamentals 11–12 Hz apart)",
+   "A": {
+    "label": "A: Complex Pro",
+    "steps": [
+     "pick Complex Pro"
+    ],
+    "seconds": 0.12,
+    "correct": "4 of 9 partials lost (> 6 dB down), level error mean 6.11 dB, max 15.71 dB"
+   },
+   "B": {
+    "label": "B: Complex Pro HQ (R26)",
+    "steps": [
+     "click the warp mode in the clip bar"
+    ],
+    "seconds": 0.16,
+    "correct": "2 of 9 lost, level error mean 2.95 dB, max 11.66 dB"
+   },
+   "verdict": "B, but not clean: closer than about 3 bins HQ merges neighbouring partials too (2 of 9 lost here against Complex Pro's 4). R26's next step (a window per band) is still needed for very close microtonal voicings. Levels are against the unwarped clip through the same track. \"Time\" is the offline render of 4.5 s including the MCP round trip.",
+   "metrics": {}
+  }
+ ],
+ "findings": [
+  "**Complex Pro HQ still merges partials closer than about 3 bins of its 8192 window (≈ 19 Hz at 48 kHz).** A 220 + 233 Hz pair stretched 1.5× keeps 220 Hz exactly but loses 233 Hz (dsp level, R26's `hq` voice as merged; Complex Pro keeps both about 6–9 dB down). At 23–25 Hz spacing HQ is near-perfect. Engine test uses a 27 Hz pair; the next DSP step is R26 §5 (window per band).",
+  "**Arrange + Session (the Live-style preset) has no clip bar**, so warp on/off and the warp mode cannot be clicked there; this run uses the 3DAW Default workspace. The Live layout thread owns that area.",
+  "**Punch, crossfader A/B and the loop brace are app state, not saved in the project** (as the loop already was); the crossfader position and assignments are saved. Not read from or written to `.als` yet (Live stores PunchIn/Out and CrossFadeState).",
+  "**Below 1180 pt the control bar drops Capture, Punch-In/Out and TAP** so the workspace tabs keep their room (D96 tests); they stay on T, ⌘K and MCP."
+ ],
+ "shots": [
+  "01-punch-switches.png",
+  "02-punch-recording-inside-brace.png",
+  "03-punch-B-done.png",
+  "04-punch-A-trimmed.png",
+  "05-warp-markers-added.png",
+  "06-warp-marker-dragged.png",
+  "07-tap-tempo.png",
+  "08-capture-stopped.png",
+  "09-capture-running.png",
+  "10-crossfader-mixer.png",
+  "11-hq-clip-bar.png",
+  "12-hq-clip-bar.png"
+ ],
+ "data": {
+  "punch_B_render": {
+   "330Hz_beats_2_6": -17.8,
+   "220Hz_beats_10_14": -19.5,
+   "330Hz_beats_18_22": -17.8
+  },
+  "late_marker_frame_error_ms": 0.0,
+  "warp_onsets_ms_error": {
+   "A": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -60.0,
+    -60.0,
+    -60.0
+   ],
+   "B": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.1,
+    -0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "capture_note_offsets_eighths": [
+   0.0,
+   0.03,
+   -0.018,
+   0.015,
+   -0.036,
+   0.029,
+   0.004,
+   -0.012,
+   0.041,
+   -0.004,
+   0.029,
+   -0.026
+  ],
+  "capture_running": {
+   "result": {
+    "clip": 13,
+    "track": 12,
+    "notes": 6,
+    "tempo": null,
+    "start": 45158400,
+    "length": 5644800,
+    "song_tempo": 120
+   },
+   "note_beats_in_clip": [
+    0.0,
+    0.5,
+    1.75,
+    2.5,
+    4.0,
+    5.5
+   ]
+  },
+  "areas_before_mixer": {
+   "workspace": "3daw_default",
+   "root": {
+    "id": "area.window",
+    "kind": "column",
+    "shown": true,
+    "rect": [
+     0,
+     0,
+     1440,
+     900
+    ],
+    "children": [
+     {
+      "id": "area.control_bar",
+      "kind": "bar",
+      "shown": true,
+      "rect": [
+       0,
+       0,
+       1440,
+       40
+      ],
+      "editor": "control_bar",
+      "zoom": 1.0,
+      "focused": false,
+      "maximized": false
+     },
+     {
+      "id": "area.main",
+      "kind": "area",
+      "shown": true,
+      "rect": [
+       0,
+       40,
+       1440,
+       665
+      ],
+      "editor": "arrangement",
+      "zoom": 1.0,
+      "focused": true,
+      "maximized": false
+     },
+     {
+      "id": "area.detail",
+      "kind": "area",
+      "shown": true,
+      "rect": [
+       0,
+       706,
+       1440,
+       194
+      ],
+      "editor": "device_chain",
+      "zoom": 1.0,
+      "focused": false,
+      "maximized": false
+     }
+    ]
+   },
+   "floating": []
+  },
+  "crossfader_levels": {
+   "-1.0": {
+    "crossfader": -1,
+    "440_dB": -14.2,
+    "660_dB": -150.4
+   },
+   "0.0": {
+    "crossfader": 0,
+    "440_dB": -14.2,
+    "660_dB": -14.2
+   },
+   "1.0": {
+    "crossfader": 1,
+    "440_dB": -154.6,
+    "660_dB": -14.2
+   }
+  },
+  "hq": {
+   "300Hz": {
+    "complex_pro": {
+     "render_s": 0.05,
+     "lost_partials": 1,
+     "mean_abs_level_err_db": 2.62,
+     "max_abs_level_err_db": 15.73
+    },
+    "complex_pro_hq": {
+     "render_s": 0.09,
+     "lost_partials": 0,
+     "mean_abs_level_err_db": 0.01,
+     "max_abs_level_err_db": 0.02
+    }
+   },
+   "150Hz": {
+    "complex_pro": {
+     "render_s": 0.12,
+     "lost_partials": 4,
+     "mean_abs_level_err_db": 6.11,
+     "max_abs_level_err_db": 15.71
+    },
+    "complex_pro_hq": {
+     "render_s": 0.16,
+     "lost_partials": 2,
+     "mean_abs_level_err_db": 2.95,
+     "max_abs_level_err_db": 11.66
+    }
+   }
+  },
+  "hq_11Hz_spacing": {
+   "complex_pro": {
+    "render_s": 0.12,
+    "lost_partials": 4,
+    "mean_abs_level_err_db": 6.11,
+    "max_abs_level_err_db": 15.71
+   },
+   "complex_pro_hq": {
+    "render_s": 0.16,
+    "lost_partials": 2,
+    "mean_abs_level_err_db": 2.95,
+    "max_abs_level_err_db": 11.66
+   }
+  },
+  "wall_seconds": 21.1,
+  "app_log_tail": "v\ninfo: job render_offline started\ninfo: Rendered warp-A-split-and-nudge.wav\ninfo: job render_offline started\ninfo: Rendered warp-B-marker-dragged.wav\ninfo: Tap Tempo: keep tapping\ninfo: Tap Tempo: 120.16 BPM\ninfo: Tap Tempo: 120.09 BPM\ninfo: Tap Tempo: 119.89 BPM\ninfo: Tap Tempo: keep tapping\ninfo: Tap Tempo: 97.00 BPM\ninfo: Tap Tempo: 97.00 BPM\ninfo: Tap Tempo: 97.00 BPM\ninfo: Tap Tempo: 97.00 BPM\ninfo: Tap Tempo: keep tapping\ninfo: Tap Tempo: 150.33 BPM\ninfo: Tap Tempo: 149.95 BPM\ninfo: Tap Tempo: 148.96 BPM\ninfo: Captured 12 note(s) at 97.06 BPM, 2 bar(s)\ninfo: Captured 6 note(s), 2 bar(s)\ninfo: job render_offline started\ninfo: Rendered crossfader-A.wav\ninfo: job render_offline started\ninfo: Rendered crossfader-centre.wav\ninfo: job render_offline started\ninfo: Rendered crossfader-B.wav\ninfo: job render_offline started\ninfo: Rendered hq-reference-300Hz.wav\ninfo: job render_offline started\ninfo: Rendered hq-300Hz-A-complex-pro (1.5x).wav\ninfo: job render_offline started\ninfo: Rendered hq-300Hz-B-complex-pro-hq (1.5x).wav\ninfo: job render_offline started\ninfo: Rendered hq-reference-150Hz.wav\ninfo: job render_offline started\ninfo: Rendered hq-150Hz-A-complex-pro (1.5x).wav\ninfo: job render_offline started\ninfo: Rendered hq-150Hz-B-complex-pro-hq (1.5x).wav\ninfo: job project_save started\ninfo: job project_open started\ninfo: job project_open_als started\ninfo: Imported HQ.als: 8 tracks, 7 clips; 3 note(s), 0 sample(s) missing\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

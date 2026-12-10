@@ -28,6 +28,10 @@ pub const NoInput = struct {
     pub fn sourceName(_: *const NoInput, _: usize, _: []u8) []const u8 {
         return "";
     }
+    pub fn setEnabled(_: *NoInput, _: usize, _: bool) void {}
+    pub fn enabled(_: *const NoInput, _: usize) bool {
+        return false;
+    }
 };
 
 pub const AlsaInput = struct {
@@ -49,7 +53,15 @@ pub const AlsaInput = struct {
     thread: ?std.Thread = null,
     running: std.atomic.Value(bool) = .init(true),
 
-    const Source = struct { client: u8, port: u8, id: u16, parser: coremidi.Parser = .{}, name: [64]u8 = @splat(0) };
+    const Source = struct { client: u8, port: u8, id: u16, parser: coremidi.Parser = .{}, name: [64]u8 = @splat(0), on: std.atomic.Value(bool) = .init(true) };
+
+    /// Settings ▸ MIDI: let source `i` feed tracks or not.
+    pub fn setEnabled(in: *AlsaInput, i: usize, on: bool) void {
+        if (i < in.n) in.sources[i].on.store(on, .release);
+    }
+    pub fn enabled(in: *const AlsaInput, i: usize) bool {
+        return i < in.n and in.sources[i].on.load(.acquire);
+    }
 
     pub fn create(gpa: std.mem.Allocator) !*AlsaInput {
         const a = alsa.lib() orelse return error.NoAlsa;
@@ -158,7 +170,7 @@ pub const AlsaInput = struct {
                 if (n <= 0) continue;
                 const src = in.find(e.source_client, e.source_port) orelse continue;
                 const em: Emitter = .{ .in = in, .src = src.id, .host_time = platform.dl.monotonicNs() };
-                for (bytes[0..@intCast(n)]) |b| src.parser.feed(b, em);
+                if (src.on.load(.acquire)) for (bytes[0..@intCast(n)]) |b| src.parser.feed(b, em);
             }
         }
     }

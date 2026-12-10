@@ -1181,6 +1181,8 @@ fn liveWarpMode(m: P.WarpMode) u8 {
         .repitch => 3,
         .complex => 4,
         .complex_pro => 6,
+        // R26's Complex Pro HQ is 3DAW's own: Live's nearest mode is Complex Pro
+        .complex_pro_hq => 6,
     };
 }
 

@@ -251,3 +251,65 @@ test "decode: compressed (AAC via afconvert, when available) at the engine rate"
     for (d.channels[1][10_000..40_000]) |v| pk = @max(pk, @abs(v));
     try testing.expect(pk > 0.35 and pk < 0.45);
 }
+
+test "decode: our MP3 encoder (io/mp3.zig) through the system decoder" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    const io_mod = @import("io");
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    // a chord with a plucked attack every quarter second, stereo; and a mono tone
+    const n = 44_100;
+    const l = try gpa.alloc(f32, n);
+    defer gpa.free(l);
+    const r = try gpa.alloc(f32, n);
+    defer gpa.free(r);
+    for (l, r, 0..) |*a, *b, i| {
+        const t = @as(f64, @floatFromInt(i)) / 44_100;
+        const env = @exp(-@mod(t, 0.25) * 12);
+        const tau = 2 * std.math.pi;
+        a.* = @floatCast(0.25 * @sin(tau * 220 * t) + 0.15 * @sin(tau * 277.2 * t) + 0.3 * env * @sin(tau * 1760 * t));
+        b.* = @floatCast(0.25 * @sin(tau * 220 * t) + 0.15 * @sin(tau * 329.6 * t) + 0.2 * env * @sin(tau * 1760 * t));
+    }
+    const cases = [_]struct { chans: []const []const f32, rate: u32, kbps: u16, min_snr: f64 }{
+        .{ .chans = &.{ l, r }, .rate = 44_100, .kbps = 192, .min_snr = 20 },
+        .{ .chans = &.{ l, r }, .rate = 44_100, .kbps = 320, .min_snr = 25 },
+        .{ .chans = &.{l}, .rate = 48_000, .kbps = 128, .min_snr = 20 },
+    };
+    for (cases, 0..) |c, ci| {
+        const bytes = try io_mod.mp3.encode(gpa, c.chans, c.rate, .{ .kbps = c.kbps, .title = "Round trip" });
+        defer gpa.free(bytes);
+        var nb: [32]u8 = undefined;
+        const name = try std.fmt.bufPrint(&nb, "t{d}.mp3", .{ci});
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = bytes });
+        var fb: [std.fs.max_path_bytes]u8 = undefined;
+        var d = try decode(gpa, try std.fmt.bufPrint(&fb, "{s}/{s}", .{ base, name }), null);
+        defer d.deinit(gpa);
+        try testing.expectEqual(@as(f64, @floatFromInt(c.rate)), d.sample_rate);
+        try testing.expectEqual(c.chans.len, d.channels.len);
+        try testing.expect(d.frames() >= n);
+        // the decoder trims its own delay; ours (576 + 481) leaves ≈ 528 samples: find it
+        var best: usize = 0;
+        var bc: f64 = -1e300;
+        for (0..1200) |k| {
+            var s: f64 = 0;
+            for (4000..n - 4000) |i| s += @as(f64, c.chans[0][i]) * d.channels[0][i + k];
+            if (s > bc) {
+                bc = s;
+                best = k;
+            }
+        }
+        var sig: f64 = 0;
+        var err: f64 = 0;
+        for (c.chans, d.channels) |x, y| for (4000..n - 4000) |i| {
+            sig += @as(f64, x[i]) * x[i];
+            err += (@as(f64, y[i + best]) - x[i]) * (@as(f64, y[i + best]) - x[i]);
+        };
+        const snr = 10 * std.math.log10(sig / err);
+        if (snr < c.min_snr) std.debug.print("mp3 case {d}: delay {d}, SNR {d:.1} dB\n", .{ ci, best, snr });
+        try testing.expect(snr >= c.min_snr);
+    }
+}

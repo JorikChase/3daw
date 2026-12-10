@@ -1,0 +1,418 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3MAGIC · pixel style test</title>
+<style>
+/* Alchemy table boards (D99) — shared styles; inlined by build.py. Render stand-in fonts only
+   (system: Didot / Copperplate / Avenir Next / Menlo); shipping candidates in the README. */
+:root{--bg:#07060b;--ink:#ece6ff;--ink2:#a9a2c4;--ink3:#6f6890;--line:#2a2540;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#100e18;--card2:#181427;
+  --disp:"Didot","Bodoni 72","Copperplate",serif;--ui:"Avenir Next","Helvetica Neue",sans-serif;--mono:"Menlo","SF Mono",monospace}
+body.reliquary{--bg:#120818;--ink:#fff4e0;--ink2:#e0c9b0;--ink3:#a08a7a;--line:#3a2236;--a1:#e8323c;--a2:#2a5bd7;--a3:#ffb347;--a4:#c6f000;--card:#1c0d22;--card2:#26122e;--disp:"Copperplate","Didot",serif}
+body.lab{--bg:#0d0a07;--ink:#f1e6cc;--ink2:#c8b48e;--ink3:#8c7a5c;--line:#3a2c1c;--a1:#9dff6b;--a2:#9b6bff;--a3:#d9a55a;--a4:#3fa58f;--card:#16110b;--card2:#1f1810;--disp:"Didot","Big Caslon",serif}
+body.layout{--bg:#0b0b10;--ink:#e8e8f2;--ink2:#a4a4bb;--ink3:#6d6d85;--line:#2b2b3a;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#13131b;--card2:#1b1b26}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--ui);min-width:1600px}
+.page{width:1600px;margin:0 auto;padding:46px 56px 60px}
+.kicker{font:500 12px var(--mono);letter-spacing:2.5px;text-transform:uppercase;color:var(--a1)}
+h1{font:400 64px var(--disp);letter-spacing:1px;margin:6px 0 4px;color:var(--ink)}
+h1 em{font-style:normal;color:var(--a3)}
+h2{font:400 30px var(--disp);margin:46px 0 14px;letter-spacing:.5px;color:var(--ink)}
+h3{font:600 15px var(--ui);margin:0 0 8px;color:var(--a3);letter-spacing:.4px}
+p,li{font-size:14.5px;line-height:1.55;color:var(--ink2)}
+.lede{font-size:18px;max-width:1150px;color:var(--ink)}
+.grid{display:grid;gap:20px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}.g6{grid-template-columns:repeat(6,1fr)}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:18px 20px;position:relative}
+.card ul{margin:0;padding-left:18px}
+.hero{border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 30px 80px -30px #000}
+canvas{display:block}
+.sw{height:110px;border-radius:12px;position:relative;overflow:hidden;border:1px solid rgba(255,255,255,.08)}
+.sw b{position:absolute;left:10px;bottom:26px;font:600 13px var(--ui);color:#fff;text-shadow:0 1px 2px #000}
+.sw i{position:absolute;left:10px;bottom:9px;font:11px var(--mono);font-style:normal;color:rgba(255,255,255,.85);text-shadow:0 1px 2px #000}
+.mat{height:150px;border-radius:12px;position:relative;border:1px solid rgba(255,255,255,.08);overflow:hidden}
+.mat span{position:absolute;left:12px;bottom:10px;font:600 12.5px var(--ui);color:#fff;text-shadow:0 1px 3px #000}
+.type{border-bottom:1px solid var(--line);padding:10px 0;display:flex;align-items:baseline;gap:18px}
+.type small{width:150px;font:11px var(--mono);color:var(--ink3);flex:none}
+.cap{font-size:12.5px;color:var(--ink3);margin-top:8px}
+code,.mono{font-family:var(--mono);font-size:12px}
+pre.code{background:#05050a;border:1px solid var(--line);border-radius:12px;padding:16px 18px;font:12px/1.55 var(--mono);color:#cfd7ff;white-space:pre;overflow:hidden;margin:0}
+pre.code .k{color:var(--a3)}pre.code .s{color:var(--a4)}pre.code .c{color:var(--ink3)}
+table.t{border-collapse:collapse;width:100%;font-size:13px}
+table.t th{text-align:left;color:var(--a3);font-weight:600;border-bottom:1px solid var(--line);padding:8px}
+table.t td{border-bottom:1px solid var(--line);padding:8px;color:var(--ink2);vertical-align:top}
+table.t tr.pick td{background:rgba(255,210,122,.06);color:var(--ink)}
+.footer{margin-top:40px;font-size:12px;color:var(--ink3)}
+.tag{display:inline-block;font:11px var(--mono);padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--ink2);margin:0 4px 4px 0}
+</style>
+<style>body.px{--bg:#0a0b14;--ink:#e6e8f2;--ink2:#a7adc4;--ink3:#6c7290;--line:#22263a;--a1:#3fb6e8;--a2:#d870e8;--a3:#f2cf3f;--a4:#62c96a;--card:#10121e;--card2:#151827}
+canvas.pix{image-rendering:pixelated;display:block}
+.rp{display:flex;gap:0;height:22px;border-radius:4px;overflow:hidden;margin:3px 0}.rp i{flex:1}
+.rp+small{font:11px var(--mono);color:var(--ink3)}</style>
+</head><body class="px"><div class="page">
+<div class="kicker">3MAGIC · pixel-art style test · D107 · D101 · D105 · D6</div>
+<h1>3MAGIC — <em>pixel</em> vignette</h1>
+<p class="lede">One corner of the 3MAGIC island at the target pixel scale: a vial with its automaton, the waterway bending round the grid with a wooden gate, a heat-sink module placed freely with a sagging cable, essence marbles riding the water. Moody, layered and finely pixelated: limited material palettes graded by coloured light, haze under the island, moss and rust on industrial stone. Original art, drawn by a procedural pixel renderer in this board.</p>
+
+<h2>2× (the app uses 2–4.5× depending on the window)</h2>
+<canvas class="pix" id="x2"></canvas>
+<p class="cap">Native canvas 360 × 200 art pixels (a cropped corner), shown at 2× (720 × 400 px). In the app the whole scene renders at a native size (≈ 640 × 400 art px for 1440 × 900 pt) and is scaled by an integer factor chosen from the window: 4.5 screen px per art pixel on a 2× display at 1440 × 900 pt (≈ 2.25 pt), which is at or finer than the top-down action-game reference; 3× at 1024 × 640.</p>
+
+<div class="grid" style="grid-template-columns:480px 1fr;gap:26px;align-items:start;margin-top:26px">
+<div><h3>1× (native 360 × 200)</h3><canvas class="pix" id="x1"></canvas><p class="cap">Every pixel placed by rule: material + light level → shade from the material's ramp, dithered.</p></div>
+<div><h3>4× crop: vial, cable, gate</h3><canvas class="pix" id="x4"></canvas><p class="cap">Automaton cells are 1 art pixel (the rainbow ramp, quantised to 7 steps); embers fall back to the material ramp. The gate holds the water higher upstream (lighter band).</p></div>
+</div>
+
+<h2>Animation frames (2×, every 8th tick, vial and waterway)</h2>
+<div style="display:flex;gap:12px;flex-wrap:wrap" id="frames"></div>
+<p class="cap">The automaton grows, the marbles ride the waterway. In the app: automata tick at 15 Hz, water shimmer cycles 4 palette-indexed frames, marbles move per frame (sub-pixel positions snapped to the art grid), so motion stays crisp.</p>
+
+<h2>Palette and light</h2>
+<div class="grid g2">
+<div class="card"><h3>Material ramps (≈ 50 colours in all)</h3><div id="ramps"></div><p class="cap">Each material has its own 4–7-shade ramp, cool in the shadows and warm in the lights. No colour outside these ramps except the emissive rainbow (7) and fog.</p></div>
+<div>
+<div class="card" style="margin-bottom:16px"><h3>Light: graded, not added</h3><ul><li>A pixel stores a <b>material</b> and a <b>light level</b> (0…ramp length). Ambient falls from the top-left; point lights (the vial's automaton, the module's ember slit, the water at the gate) raise the level and pull the shade toward the light's hue.</li><li>Fractional levels are <b>ordered-dithered</b> (Bayer 4 × 4), which gives the soft falloff a fine pixel texture instead of banding.</li><li>Emissive pixels (automaton cells, marble cores, the ember slit) ignore light: they <i>are</i> light.</li></ul></div>
+<div class="card"><h3>Depth layers and atmosphere (without a background)</h3><ol style="margin:0;padding-left:18px"><li><b>Under-layer</b>: pilings and the spill dissolving into dithered haze (cool, low contrast).</li><li><b>Island</b>: stone tiles, edges, moss, the waterway.</li><li><b>Objects</b>: vial, module, gate, cable (depth-sorted per pixel).</li><li><b>Live</b>: automaton cells, marbles, water shimmer, dust motes.</li><li><b>Haze bank</b>: a low fog band in front of the lower edge.</li></ol><p class="cap">D105 says no background; D107 asks for heavy atmosphere. Reading: atmosphere comes from the objects' own layers and fog — there is no scenery behind them. To confirm.</p></div>
+</div></div>
+<p class="footer">Original procedural pixel art (D6): no sprites, palettes or assets from any game; the style is described in our own words.</p>
+</div>
+<script>
+// Alchemy table boards (D99) — procedural, original drawing only (no images, no game art; D6).
+const AL = (() => {
+  function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function setup(cv) { const w = cv.width, h = cv.height, d = 2; cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.width = w * d; cv.height = h * d; const c = cv.getContext('2d'); c.scale(d, d); c.w = w; c.h = h; return c; }
+  function rgba(hex, a) { const n = parseInt(hex.slice(1, 7), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
+  function mix(h1, h2, t) { const a = parseInt(h1.slice(1), 16), b = parseInt(h2.slice(1), 16); const f = s => Math.round((a >> s & 255) * (1 - t) + (b >> s & 255) * t); return '#' + ((1 << 24) | (f(16) << 16) | (f(8) << 8) | f(0)).toString(16).slice(1); }
+  function glow(c, x, y, r, col, a = 0.6) { const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, rgba(col, a)); g.addColorStop(0.35, rgba(col, a * 0.35)); g.addColorStop(1, rgba(col, 0)); c.save(); c.globalCompositeOperation = 'lighter'; c.fillStyle = g; c.fillRect(x - r, y - r, 2 * r, 2 * r); c.restore(); }
+  function txt(c, t, x, y, col, size = 11, align = 'left', font = 'Menlo') { c.font = `${size}px ${font}`; c.fillStyle = col; c.textAlign = align; c.fillText(t, x, y); c.textAlign = 'left'; }
+  // original geometric sigil: rings, a star polygon, spokes and notch marks from a seed
+  function sigil(c, x, y, r, seed, col, lw = 1.2) {
+    const R = rng(seed); c.save(); c.strokeStyle = col; c.lineWidth = lw; c.translate(x, y);
+    c.beginPath(); c.arc(0, 0, r, 0, 7); c.stroke();
+    if (R() > 0.3) { c.beginPath(); c.arc(0, 0, r * 0.78, 0, 7); c.stroke(); }
+    const n = 3 + Math.floor(R() * 5), k = 1 + Math.floor(R() * (n - 1) / 2), rot = R() * 6.28;
+    c.beginPath(); for (let i = 0; i <= n; i++) { const a = rot + i * k * 2 * Math.PI / n; const px = Math.cos(a) * r * 0.72, py = Math.sin(a) * r * 0.72; i ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke();
+    const sp = 2 + Math.floor(R() * 4); for (let i = 0; i < sp; i++) { const a = R() * 6.28; c.beginPath(); c.moveTo(Math.cos(a) * r * 0.2, Math.sin(a) * r * 0.2); c.lineTo(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15); c.stroke(); c.beginPath(); c.arc(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15, lw * 1.6, 0, 7); c.fill && (c.fillStyle = col, c.fill()); }
+    for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6; if (R() < 0.5) continue; c.beginPath(); c.moveTo(Math.cos(a) * r, Math.sin(a) * r); c.lineTo(Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9); c.stroke(); }
+    c.beginPath(); c.arc(0, 0, r * 0.12, 0, 7); c.fillStyle = col; c.fill(); c.restore();
+  }
+  // the brewing map: origin at the centre, essences (targets), hazards, the path of three ingredients
+  const ESS = [['PAD', -0.62, -0.38], ['PLUCK', 0.55, -0.5], ['BASS', -0.5, 0.52], ['LEAD', 0.68, 0.18], ['TEXTURE', 0.05, -0.78], ['DRUM', 0.2, 0.72], ['VOX', -0.85, 0.05]];
+  function brewMap(c, x, y, w, h, S) {
+    c.save(); c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.clip();
+    c.fillStyle = S.bg; c.fillRect(x, y, w, h);
+    if (S.bg2) { const g = c.createRadialGradient(x + w / 2, y + h / 2, 0, x + w / 2, y + h / 2, Math.max(w, h) * 0.6); g.addColorStop(0, S.bg2); g.addColorStop(1, rgba(S.bg2.length === 7 ? S.bg2 : '#000000', 0)); c.fillStyle = g; c.fillRect(x, y, w, h); }
+    const cx = x + w / 2, cy = y + h / 2, sx = w * 0.46, sy = h * 0.46;
+    // contours / grid
+    c.strokeStyle = S.grid; c.lineWidth = 1;
+    if (S.contours) for (let k = 1; k < 9; k++) { c.beginPath(); for (let a = 0; a <= 6.3; a += 0.05) { const rr = k * 0.11 * (1 + 0.06 * Math.sin(a * 5 + k)); const px = cx + Math.cos(a) * rr * sx, py = cy + Math.sin(a) * rr * sy; a ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke(); }
+    else { for (let gx = x; gx < x + w; gx += 24) { c.beginPath(); c.moveTo(gx + 0.5, y); c.lineTo(gx + 0.5, y + h); c.stroke(); } for (let gy = y; gy < y + h; gy += 24) { c.beginPath(); c.moveTo(x, gy + 0.5); c.lineTo(x + w, gy + 0.5); c.stroke(); } }
+    // hazards (clip / mud / phase)
+    (S.hazards ?? [[0.15, 0.15, 'CLIP'], [-0.25, -0.05, 'MUD']]).forEach(([hx, hy, t], i) => { const px = cx + hx * sx, py = cy + hy * sy; c.fillStyle = rgba(S.hazard, 0.18); c.beginPath(); for (let a = 0; a <= 6.3; a += 0.3) { const rr = 26 + 8 * Math.sin(a * 3 + i); a ? c.lineTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr) : c.moveTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr); } c.fill(); c.strokeStyle = rgba(S.hazard, 0.7); c.setLineDash([3, 3]); c.stroke(); c.setLineDash([]); txt(c, t, px, py + 4, S.hazard, 10, 'center'); });
+    // essences
+    ESS.forEach(([t, ex, ey], i) => { const px = cx + ex * sx, py = cy + ey * sy; if (S.glow) glow(c, px, py, 34, S.ess[i % S.ess.length], 0.45); for (let k = 3; k >= 1; k--) { c.strokeStyle = rgba(S.ess[i % S.ess.length], 0.2 + 0.2 * (3 - k)); c.beginPath(); c.arc(px, py, 8 + k * 7, 0, 7); c.stroke(); } sigil(c, px, py, 11, 40 + i * 7, S.ess[i % S.ess.length], 1); txt(c, t, px, py + 38, S.label, 10, 'center'); });
+    // path: three ingredient vectors (curved segments), then a salt rotation
+    const segs = S.path ?? [[0.42, -0.06, '#3ff0ff'], [-0.18, -0.3, '#ff2a7a'], [-0.5, -0.06, '#7dff6a']];
+    let px = cx, py = cy, done = 0; const prog = S.progress ?? 0.62, total = segs.length;
+    segs.forEach(([dx, dy, col], i) => { const qx = px + dx * sx, qy = py + dy * sy, mx = (px + qx) / 2 + dy * sy * 0.35, my = (py + qy) / 2 - dx * sx * 0.35;
+      c.strokeStyle = rgba(col, 0.95); c.lineWidth = 3; c.setLineDash(i / total < prog ? [] : [5, 5]); c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.setLineDash([]);
+      if (S.glow) { c.save(); c.globalCompositeOperation = 'lighter'; c.strokeStyle = rgba(col, 0.25); c.lineWidth = 9; c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.restore(); }
+      px = qx; py = qy; done++; });
+    // origin + vessel marker at `progress`
+    c.fillStyle = S.label; c.beginPath(); c.arc(cx, cy, 4, 0, 7); c.fill();
+    const bx = cx + (S.vessel?.[0] ?? 0.2) * sx, by = cy + (S.vessel?.[1] ?? -0.3) * sy;
+    if (S.glow) glow(c, bx, by, 30, S.vesselCol, 0.8);
+    c.fillStyle = S.vesselCol; c.beginPath(); c.moveTo(bx, by - 11); c.bezierCurveTo(bx + 7, by - 5, bx + 8, by + 2, bx + 6, by + 8); c.lineTo(bx - 6, by + 8); c.bezierCurveTo(bx - 8, by + 2, bx - 7, by - 5, bx, by - 11); c.fill();
+    c.strokeStyle = S.label; c.lineWidth = 1; c.beginPath(); c.arc(bx, by, 16, 0, 7); c.stroke();
+    if (S.readout) txt(c, S.readout, x + 12, y + h - 12, S.label, 10);
+    c.restore();
+    if (S.frame) { c.strokeStyle = S.frame; c.lineWidth = 2; c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.stroke(); }
+  }
+  function cauldron(c, x, y, r, S) {
+    if (S.glow) glow(c, x, y - r * 0.2, r * 2.2, S.liquid, 0.5);
+    let g = c.createLinearGradient(x - r, 0, x + r, 0); g.addColorStop(0, S.metal[0]); g.addColorStop(0.45, S.metal[1]); g.addColorStop(1, S.metal[2]);
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r, r * 0.32, 0, Math.PI, 0, true); c.bezierCurveTo(x + r, y + r * 0.9, x - r, y + r * 0.9, x - r, y); c.fill();
+    c.fillStyle = S.metal[1]; c.beginPath(); c.ellipse(x, y, r * 1.05, r * 0.34, 0, 0, 7); c.fill();
+    g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, mix(S.liquid, '#ffffff', 0.5)); g.addColorStop(0.6, S.liquid); g.addColorStop(1, mix(S.liquid, '#000000', 0.5));
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r * 0.92, r * 0.28, 0, 0, 7); c.fill();
+    c.strokeStyle = rgba('#ffffff', 0.5); c.lineWidth = 1; for (let k = 1; k <= 3; k++) { c.beginPath(); c.ellipse(x + 4 * k, y, r * 0.2 * k, r * 0.06 * k, 0, 0, 7); c.stroke(); }
+    if (S.runes) for (let i = 0; i < 9; i++) { const a = Math.PI * (0.1 + i * 0.1); const px = x - Math.cos(a) * r * 0.95, py = y + Math.sin(a) * r * 0.55; sigil(c, px, py, 5, 90 + i, S.runes, 0.8); }
+  }
+  function vial(c, x, y, h, col, S = {}) {
+    const w = h * 0.38; c.fillStyle = rgba('#ffffff', 0.08); c.strokeStyle = rgba('#ffffff', 0.45); c.lineWidth = 1;
+    c.beginPath(); c.moveTo(x - w * 0.22, y - h); c.lineTo(x - w * 0.22, y - h * 0.55); c.quadraticCurveTo(x - w * 0.6, y - h * 0.4, x - w * 0.6, y - h * 0.2); c.quadraticCurveTo(x - w * 0.6, y, x, y); c.quadraticCurveTo(x + w * 0.6, y, x + w * 0.6, y - h * 0.2); c.quadraticCurveTo(x + w * 0.6, y - h * 0.4, x + w * 0.22, y - h * 0.55); c.lineTo(x + w * 0.22, y - h); c.closePath(); c.fill(); c.stroke();
+    c.save(); c.clip(); const lv = y - h * (0.18 + (S.level ?? 0.3)); const g = c.createLinearGradient(0, lv, 0, y); g.addColorStop(0, mix(col, '#ffffff', 0.4)); g.addColorStop(1, col); c.fillStyle = g; c.fillRect(x - w, lv, 2 * w, h); c.restore();
+    if (S.glow) glow(c, x, y - h * 0.2, h * 0.7, col, 0.35);
+    c.fillStyle = S.cork ?? '#8a5a3a'; c.fillRect(x - w * 0.26, y - h - 5, w * 0.52, 6);
+  }
+  function crystal(c, x, y, s, col) { c.fillStyle = rgba(col, 0.85); c.strokeStyle = mix(col, '#ffffff', 0.5); c.lineWidth = 1; c.beginPath(); c.moveTo(x, y - s); c.lineTo(x + s * 0.45, y - s * 0.3); c.lineTo(x + s * 0.3, y); c.lineTo(x - s * 0.3, y); c.lineTo(x - s * 0.45, y - s * 0.3); c.closePath(); c.fill(); c.stroke(); c.beginPath(); c.moveTo(x, y - s); c.lineTo(x, y); c.stroke(); }
+  function bumper(c, x, y, r, col) { glow(c, x, y, r * 2.4, col, 0.5); let g = c.createRadialGradient(x - r * 0.3, y - r * 0.4, 1, x, y, r); g.addColorStop(0, '#ffffff'); g.addColorStop(0.4, col); g.addColorStop(1, mix(col, '#000000', 0.5)); c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.strokeStyle = '#e8edf3'; c.lineWidth = 3; c.beginPath(); c.arc(x, y, r + 3, 0, 7); c.stroke(); c.fillStyle = '#fff4e0'; c.beginPath(); c.arc(x, y, r * 0.45, 0, 7); c.fill(); }
+  function insert(c, x, y, w, h, col, on) { c.fillStyle = on ? col : rgba(col, 0.25); c.beginPath(); c.moveTo(x, y - h / 2); c.lineTo(x + w / 2, y + h / 2); c.lineTo(x - w / 2, y + h / 2); c.closePath(); c.fill(); if (on) glow(c, x, y, w * 1.8, col, 0.5); }
+  function flipper(c, x, y, len, ang, col) { c.save(); c.translate(x, y); c.rotate(ang); c.fillStyle = '#f4f4f0'; c.beginPath(); c.arc(0, 0, 11, Math.PI / 2, Math.PI * 1.5); c.lineTo(len, -4); c.arc(len, 0, 4, -Math.PI / 2, Math.PI / 2); c.lineTo(0, 11); c.fill(); c.strokeStyle = col; c.lineWidth = 3; c.stroke(); c.restore(); }
+  function dmd(c, x, y, w, h, text, col) { c.fillStyle = '#0a0503'; c.fillRect(x, y, w, h); const p = 4; for (let yy = y + 2; yy < y + h - 1; yy += p) for (let xx = x + 2; xx < x + w - 1; xx += p) { c.fillStyle = rgba(col, 0.08); c.fillRect(xx, yy, 2.4, 2.4); } c.font = `bold ${h * 0.5}px Menlo`; c.fillStyle = col; c.textAlign = 'center'; c.fillText(text, x + w / 2, y + h * 0.66); c.textAlign = 'left'; glow(c, x + w / 2, y + h / 2, w * 0.4, col, 0.15); }
+  function candle(c, x, y, h, col) { c.fillStyle = '#e9e0cf'; c.fillRect(x - 4, y - h, 8, h); glow(c, x, y - h - 6, 26, col, 0.9); c.fillStyle = mix(col, '#ffffff', 0.5); c.beginPath(); c.ellipse(x, y - h - 6, 3, 7, 0, 0, 7); c.fill(); }
+  function arch(c, x, y, w, h, col, lw = 2) { c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); c.moveTo(x, y + h); c.lineTo(x, y + h * 0.42); c.quadraticCurveTo(x, y + h * 0.05, x + w / 2, y); c.quadraticCurveTo(x + w, y + h * 0.05, x + w, y + h * 0.42); c.lineTo(x + w, y + h); c.stroke(); }
+  function circuit(c, x, y, w, h, col, seed, n = 40) { const R = rng(seed); c.strokeStyle = col; c.lineWidth = 1; for (let i = 0; i < n; i++) { let px = x + R() * w, py = y + R() * h; c.beginPath(); c.moveTo(px, py); for (let k = 0; k < 3; k++) { if (R() < 0.5) px += (R() - 0.5) * 120; else py += (R() - 0.5) * 80; px = Math.max(x, Math.min(x + w, px)); py = Math.max(y, Math.min(y + h, py)); c.lineTo(px, py); } c.stroke(); c.fillStyle = col; c.beginPath(); c.arc(px, py, 2, 0, 7); c.fill(); } }
+  function table(c, x0, x1, y0, y1, inset, fill, edge) { c.fillStyle = fill; c.beginPath(); c.moveTo(x0 + inset, y0); c.lineTo(x1 - inset, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); c.closePath(); c.fill(); c.strokeStyle = edge; c.lineWidth = 2; c.stroke(); }
+  return { rng, setup, rgba, mix, glow, txt, sigil, brewMap, cauldron, vial, crystal, bumper, insert, flipper, dmd, candle, arch, circuit, table, ESS };
+})();
+
+// D101 style tests: painterly, hand-drawn realism — procedural (no images; D6).
+// Technique: flat base → many translucent jittered strokes inside a clip → ink outline drawn 2–3
+// times with jitter → highlights → paper/canvas grain. Plus small simulations (CA, slide, liquid).
+const PT = (() => {
+  const RAMP = ['#ff3b3b', '#ff8a2a', '#ffd23a', '#5fe06a', '#3cc8ff', '#8a7bff', '#e07bff']; // D28 spectrum ramp (3die rainbow)
+  function rampAt(t) { t = Math.max(0, Math.min(0.9999, t)) * (RAMP.length - 1); const i = Math.floor(t); return AL.mix(RAMP[i], RAMP[i + 1], t - i); }
+  function rainbowLinear(c, x0, y0, x1, y1, a = 1) { const g = c.createLinearGradient(x0, y0, x1, y1); RAMP.forEach((col, i) => g.addColorStop(i / (RAMP.length - 1), AL.rgba(col, a))); return g; }
+  function rainbowConic(c, x, y, rot = 0, a = 1) { const g = c.createConicGradient(rot, x, y); RAMP.concat([RAMP[0]]).forEach((col, i) => g.addColorStop(i / RAMP.length, AL.rgba(col, a))); return g; }
+  // painterly fill of the current clip: base + dabs
+  function dabs(c, x, y, w, h, cols, n, seed, size = 10, alpha = 0.18, dir = 0.3) {
+    const R = AL.rng(seed); c.save(); c.lineCap = 'round';
+    for (let i = 0; i < n; i++) { const px = x + R() * w, py = y + R() * h, l = size * (0.5 + R()), a = dir + (R() - 0.5) * 0.9;
+      c.strokeStyle = AL.rgba(cols[Math.floor(R() * cols.length)], alpha * (0.5 + R())); c.lineWidth = size * 0.35 * (0.5 + R());
+      c.beginPath(); c.moveTo(px - Math.cos(a) * l / 2, py - Math.sin(a) * l / 2); c.quadraticCurveTo(px + (R() - 0.5) * 4, py + (R() - 0.5) * 4, px + Math.cos(a) * l / 2, py + Math.sin(a) * l / 2); c.stroke(); }
+    c.restore();
+  }
+  // hand-drawn ink: draw path fn twice, jittered
+  function ink(c, pathFn, col = '#1a1410', w = 1.6, seed = 1) {
+    const R = AL.rng(seed); c.save(); c.strokeStyle = col; c.lineJoin = 'round'; c.lineCap = 'round';
+    for (let k = 0; k < 2; k++) { c.lineWidth = w * (k ? 0.55 : 1); c.globalAlpha = k ? 0.5 : 0.85; c.save(); c.translate((R() - 0.5) * 1.2, (R() - 0.5) * 1.2); c.beginPath(); pathFn(c); c.stroke(); c.restore(); }
+    c.restore();
+  }
+  function grain(c, x, y, w, h, seed, a = 0.06) { const R = AL.rng(seed); for (let i = 0; i < w * h / 60; i++) { c.fillStyle = R() < 0.5 ? `rgba(255,255,255,${a * R()})` : `rgba(0,0,0,${a * R()})`; c.fillRect(x + R() * w, y + R() * h, 1.3, 1.3); } }
+
+  // ---------- realistic glass vial (inverted, in a collar) with a CA domain inside
+  function vialPath(c, x, y, w, h) { // round top, flat bottom into the collar
+    c.moveTo(x - w / 2, y + h); c.lineTo(x - w / 2, y + w / 2); c.arc(x, y + w / 2, w / 2, Math.PI, 0); c.lineTo(x + w / 2, y + h);
+  }
+  // Cellular automaton: "strain growth" — cells spread upward from seeds like a slow flame;
+  // age → colour through the rainbow ramp; old cells become embers then die.
+  function caRun(cols, rows, steps, seed, opt = {}) {
+    const R = AL.rng(seed), g = new Uint8Array(cols * rows), maxAge = opt.maxAge ?? 26;
+    for (let i = 0; i < (opt.seeds ?? 5); i++) g[(rows - 1) * cols + Math.floor(R() * cols)] = 1;
+    for (let s = 0; s < steps; s++) {
+      const n = g.slice();
+      for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) { const v = g[y * cols + x]; if (!v) continue;
+        n[y * cols + x] = v + 1 > maxAge ? 0 : v + 1;
+        if (v < maxAge * 0.5) { // young cells spread: up likely, sideways less, down rarely (flame)
+          const tries = [[0, -1, opt.up ?? 0.55], [-1, -1, 0.25], [1, -1, 0.25], [-1, 0, 0.12], [1, 0, 0.12], [0, 1, 0.03]];
+          for (const [dx, dy, p] of tries) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= cols || yy >= rows) continue; if (!g[yy * cols + xx] && !n[yy * cols + xx] && R() < p * (opt.energy ?? 0.9)) n[yy * cols + xx] = 1; } } }
+      if (opt.reseed && s % 6 === 0) n[(rows - 1) * cols + Math.floor(R() * cols)] = 1;
+      g.set(n);
+    }
+    return { g, cols, rows, maxAge };
+  }
+  function caDraw(c, ca, x, y, w, h, alpha = 1) {
+    const cw = w / ca.cols, ch = h / ca.rows;
+    for (let yy = 0; yy < ca.rows; yy++) for (let xx = 0; xx < ca.cols; xx++) { const v = ca.g[yy * ca.cols + xx]; if (!v) continue; const t = v / ca.maxAge;
+      const col = t > 0.75 ? AL.mix('#ff8a2a', '#2a120a', (t - 0.75) * 4) : rampAt(0.9 - t * 1.1);
+      c.fillStyle = AL.rgba(col, alpha * (t > 0.75 ? 0.6 : 0.95)); c.fillRect(x + xx * cw, y + yy * ch, cw + 0.4, ch + 0.4); }
+  }
+  function vial(c, x, y, w, h, opt = {}) {
+    // collar (machined bronze, painted)
+    const cy = y + h;
+    c.save(); c.beginPath(); c.ellipse(x, cy + 14, w * 0.75, 12, 0, 0, 7); c.rect(x - w * 0.75, cy - 6, w * 1.5, 20); c.clip();
+    c.fillStyle = '#6a4a2a'; c.fillRect(x - w, cy - 10, w * 2, 40); dabs(c, x - w, cy - 10, w * 2, 40, ['#b98a4a', '#3a2412', '#e0b070'], 140, 3, 8, 0.25, 0); c.restore();
+    ink(c, cc => { cc.ellipse(x, cy + 14, w * 0.75, 12, 0, 0, Math.PI); cc.moveTo(x - w * 0.75, cy - 6); cc.lineTo(x + w * 0.75, cy - 6); }, '#1a1006', 1.4, 7);
+    // liquid + CA domain behind the glass
+    c.save(); c.beginPath(); vialPath(c, x, y, w - 6, h - 2); c.closePath(); c.clip();
+    let g = c.createLinearGradient(x - w / 2, 0, x + w / 2, 0); g.addColorStop(0, '#0d1418'); g.addColorStop(0.5, '#1a262c'); g.addColorStop(1, '#0a0f12'); c.fillStyle = g; c.fillRect(x - w, y, w * 2, h);
+    if (opt.ca) caDraw(c, opt.ca, x - w / 2 + 3, y + 4, w - 6, h - 6);
+    if (opt.liquid) { const ly = y + h * (1 - opt.liquid); g = c.createLinearGradient(0, ly, 0, y + h); g.addColorStop(0, AL.rgba(opt.liquidCol, 0.55)); g.addColorStop(1, AL.rgba(opt.liquidCol, 0.85)); c.fillStyle = g; c.fillRect(x - w, ly, w * 2, h); c.strokeStyle = 'rgba(255,255,255,.6)'; c.beginPath(); c.ellipse(x, ly, w / 2 - 3, 3, 0, 0, 7); c.stroke(); }
+    c.restore();
+    // glass body: thickness, refraction edges, dispersion fringe (rainbow, thin), highlights
+    c.save(); c.beginPath(); vialPath(c, x, y, w, h); c.closePath(); c.clip();
+    g = c.createLinearGradient(x - w / 2, 0, x + w / 2, 0); g.addColorStop(0, 'rgba(210,235,240,.45)'); g.addColorStop(0.12, 'rgba(210,235,240,.08)'); g.addColorStop(0.85, 'rgba(210,235,240,.04)'); g.addColorStop(1, 'rgba(210,235,240,.35)'); c.fillStyle = g; c.fillRect(x - w, y, w * 2, h);
+    c.globalCompositeOperation = 'lighter'; c.globalAlpha = 0.35; c.fillStyle = rainbowLinear(c, 0, y, 0, y + h, 1); c.fillRect(x + w / 2 - 4, y, 3, h); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+    c.fillStyle = 'rgba(255,255,255,.75)'; c.beginPath(); c.roundRect(x - w * 0.32, y + w * 0.35, w * 0.09, h * 0.7, 4); c.fill();
+    c.fillStyle = 'rgba(255,255,255,.35)'; c.beginPath(); c.roundRect(x + w * 0.18, y + w * 0.5, w * 0.05, h * 0.5, 3); c.fill();
+    c.restore();
+    ink(c, cc => vialPath(cc, x, y, w, h), '#0d1418', 1.6, 11);
+  }
+
+  // ---------- waterslide: a painted copper trough on struts along a spline, water + essences
+  function spline(pts, n = 200) { const out = []; for (let i = 0; i < pts.length - 1; i++) { const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+      for (let k = 0; k < n / (pts.length - 1); k++) { const t = k / (n / (pts.length - 1)), t2 = t * t, t3 = t2 * t; const f = (a, b, cc, d) => 0.5 * (2 * b + (-a + cc) * t + (2 * a - 5 * b + 4 * cc - d) * t2 + (-a + 3 * b - 3 * cc + d) * t3); out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1]), f(p0[2], p1[2], p2[2], p3[2])]); } }
+    out.push(pts[pts.length - 1]); return out; }
+  function slide(c, path, opt = {}) { // path: [x, y, z] screen points (z = height for struts)
+    const W = opt.width ?? 18, sx = p => p[0], sy = p => p[1] - p[2];
+    // struts
+    for (let i = 0; i < path.length; i += 14) { const p = path[i]; c.strokeStyle = '#4a2e18'; c.lineWidth = 4; c.beginPath(); c.moveTo(sx(p), sy(p) + 6); c.lineTo(sx(p), p[1] + 40); c.stroke(); c.strokeStyle = 'rgba(224,176,112,.5)'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(sx(p) - 1.5, sy(p) + 6); c.lineTo(sx(p) - 1.5, p[1] + 40); c.stroke(); }
+    // trough (outer copper), water (inner), rim highlight
+    const stroke = (wd, col) => { c.strokeStyle = col; c.lineWidth = wd; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath(); path.forEach((p, i) => i ? c.lineTo(sx(p), sy(p)) : c.moveTo(sx(p), sy(p))); c.stroke(); };
+    stroke(W + 8, '#2a1608'); stroke(W + 4, '#9a5a2a'); stroke(W - 2, '#d9884a');
+    stroke(W - 6, 'rgba(40,120,150,.95)');
+    // flow streaks (scroll with phase) and rainbow caustics
+    c.save(); c.setLineDash([10, 16]); c.lineDashOffset = -(opt.phase ?? 0) * 26; stroke(2, 'rgba(220,250,255,.7)'); c.lineDashOffset = -(opt.phase ?? 0) * 26 + 13; c.globalAlpha = 0.5; c.setLineDash([4, 30]);
+    c.strokeStyle = rainbowLinear(c, sx(path[0]), 0, sx(path[path.length - 1]), 0, 0.9); c.lineWidth = 3; c.beginPath(); path.forEach((p, i) => i ? c.lineTo(sx(p), sy(p) + 2) : c.moveTo(sx(p), sy(p) + 2)); c.stroke(); c.restore();
+    // rivets
+    for (let i = 4; i < path.length; i += 9) { const p = path[i]; c.fillStyle = '#f0c080'; c.beginPath(); c.arc(sx(p), sy(p) - W / 2 - 1, 1.6, 0, 7); c.fill(); }
+    grain(c, Math.min(...path.map(sx)) - 20, Math.min(...path.map(sy)) - 20, Math.max(...path.map(sx)) - Math.min(...path.map(sx)) + 40, 200, 4, 0.05);
+  }
+  // essence: a glass ball with a rainbow core (its sound's spectrum), painted
+  function essence(c, x, y, r, hueT = 0.5, spin = 0) {
+    c.fillStyle = 'rgba(0,0,0,.35)'; c.beginPath(); c.ellipse(x + 2, y + r * 0.9, r * 0.9, r * 0.3, 0, 0, 7); c.fill();
+    c.save(); c.beginPath(); c.arc(x, y, r, 0, 7); c.clip();
+    c.fillStyle = rainbowConic(c, x, y, spin, 0.9); c.fillRect(x - r, y - r, 2 * r, 2 * r);
+    const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, AL.rgba(rampAt(hueT), 0.9)); g.addColorStop(0.45, AL.rgba(rampAt(hueT), 0.35)); g.addColorStop(1, 'rgba(10,20,25,.55)'); c.fillStyle = g; c.fillRect(x - r, y - r, 2 * r, 2 * r);
+    c.restore();
+    c.fillStyle = 'rgba(255,255,255,.85)'; c.beginPath(); c.ellipse(x - r * 0.35, y - r * 0.4, r * 0.28, r * 0.16, -0.6, 0, 7); c.fill();
+    ink(c, cc => cc.arc(x, y, r, 0, 7), '#0d1418', 1.3, Math.floor(x));
+  }
+  function slideRun(path, n, steps, dt = 1 / 30) { // 1-D physics along the path: v += g·slope − drag; spacing ≥ 22 samples
+    const balls = []; for (let i = 0; i < n; i++) balls.push({ s: -i * 30, v: 0 });
+    for (let k = 0; k < steps; k++) for (let i = 0; i < balls.length; i++) { const b = balls[i]; const j = Math.max(0, Math.min(path.length - 2, Math.floor(b.s)));
+      const dz = path[j][2] - path[j + 1][2]; b.v += (dz * 9 + 0.6) * dt * 8 - b.v * 0.6 * dt; b.v = Math.max(0.2, b.v); b.s += b.v * dt * 10;
+      if (i > 0 && b.s > balls[i - 1].s - 22) b.s = balls[i - 1].s - 22; b.s = Math.min(b.s, path.length - 1); }
+    return balls;
+  }
+
+  // ---------- 2-D particle liquid (position-based, simple): N particles in a circle under gravity
+  function liquidRun(n, steps, seed, R = 1) {
+    const Rn = AL.rng(seed), P = []; for (let i = 0; i < n; i++) P.push({ x: (Rn() - 0.5) * 0.8, y: Rn() * 0.5 - 0.6, vx: 0, vy: 0 });
+    const h = 0.11;
+    for (let s = 0; s < steps; s++) {
+      for (const p of P) { p.vy += 0.012; p.px = p.x; p.py = p.y; p.x += p.vx; p.y += p.vy; }
+      for (let it = 0; it < 2; it++) for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) { const a = P[i], b = P[j]; let dx = b.x - a.x, dy = b.y - a.y; const d = Math.hypot(dx, dy); if (d < h && d > 1e-6) { const m = (h - d) * 0.5 / d; dx *= m; dy *= m; a.x -= dx; a.y -= dy; b.x += dx; b.y += dy; } }
+      for (const p of P) { const d = Math.hypot(p.x, p.y); if (d > R - 0.04) { p.x *= (R - 0.04) / d; p.y *= (R - 0.04) / d; } p.vx = (p.x - p.px) * 0.98; p.vy = (p.y - p.py) * 0.98; }
+    }
+    return P;
+  }
+  // metaball shading of the particles into an image (fake refraction tint, rainbow by depth)
+  function liquidDraw(c, P, cx, cy, r, opt = {}) {
+    const S = Math.ceil(r * 2), img = c.createImageData(S * 2, S * 2), d = img.data, sc = 2; // render at 2× like the canvas
+    for (let yy = 0; yy < S * 2; yy++) for (let xx = 0; xx < S * 2; xx++) { const ux = (xx / sc - r) / r, uy = (yy / sc - r) / r; if (ux * ux + uy * uy > 1) continue;
+      let f = 0; for (const p of P) { const dx = ux - p.x, dy = uy - p.y; f += 0.006 / (dx * dx + dy * dy + 0.002); }
+      if (f < 1) continue; const depth = Math.min(1, (uy + 1) / 2); const col = rampAt(opt.hueBase + depth * opt.hueSpan); const n = parseInt(col.slice(1), 16);
+      const edge = Math.min(1, (f - 1) * 1.2), lit = 0.55 + 0.45 * (1 - depth); const i = (yy * S * 2 + xx) * 4;
+      d[i] = (n >> 16 & 255) * lit + 255 * (1 - edge) * 0.5; d[i + 1] = (n >> 8 & 255) * lit + 255 * (1 - edge) * 0.5; d[i + 2] = (n & 255) * lit + 255 * (1 - edge) * 0.5; d[i + 3] = 235; }
+    const tmp = document.createElement('canvas'); tmp.width = S * 2; tmp.height = S * 2; tmp.getContext('2d').putImageData(img, 0, 0);
+    c.drawImage(tmp, cx - r, cy - r, 2 * r, 2 * r);
+  }
+  return { RAMP, rampAt, rainbowLinear, rainbowConic, dabs, ink, grain, vial, vialPath, caRun, caDraw, spline, slide, essence, slideRun, liquidRun, liquidDraw };
+})();
+
+// 3MAGIC pixel-art style test (D107): a procedural pixel renderer at native resolution.
+// Every pixel is a material + a light level; the light level picks a shade from that material's
+// ramp, fractional levels are ordered-dithered (Bayer 4×4); fog and depth tint per layer.
+// Original art only (D6).
+const PX = (() => {
+  const RAMPS = {
+    void: ['#07070f', '#0b0c18', '#10132a', '#161b36', '#1c2440'],
+    stone: ['#121322', '#1d2036', '#2b3049', '#3d455e', '#566276', '#7a8796'],
+    moss: ['#0f1a16', '#16291d', '#1f3d24', '#2f5a2e', '#4a7b37', '#79a84a'],
+    rust: ['#1c0e0b', '#341912', '#55271a', '#7e3d21', '#a9612e', '#d99047'],
+    wood: ['#150e0b', '#2a1b12', '#43291a', '#5f3c22', '#83582f'],
+    metal: ['#0f1018', '#1d1f2b', '#323645', '#4e5465', '#788092', '#aeb6c2'],
+    water: ['#06121b', '#0b2130', '#123646', '#1b5059', '#2b7472', '#4fa196', '#a6e0cf'],
+    glass: ['#1a2a33', '#33505a', '#5d8a92', '#9cc8ca', '#e4f4ee'],
+    ember: ['#2a0c06', '#5c1a08', '#a5360c', '#e5661a', '#ffae48', '#ffe9a6'],
+    cable: ['#0c0b10', '#1b1820', '#2e2a36', '#4a4458'],
+  };
+  const RAINBOW = ['#e8463c', '#f28a2e', '#f2cf3f', '#62c96a', '#3fb6e8', '#8270f0', '#d870e8']; // 7-step quantised ramp
+  const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16);
+  const hex = h => { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+  const RGB = {}; for (const k in RAMPS) RGB[k] = RAMPS[k].map(hex); const RB = RAINBOW.map(hex);
+
+  function Canvas(w, h) {
+    const mat = new Array(w * h).fill(null), lvl = new Float32Array(w * h), emis = new Array(w * h).fill(null), depth = new Float32Array(w * h).fill(-1e9), fog = new Float32Array(w * h);
+    return { w, h, mat, lvl, emis, depth, fog,
+      // put a material pixel with a base light level, at a depth (higher = nearer)
+      put(x, y, m, l, d = 0) { x |= 0; y |= 0; if (x < 0 || y < 0 || x >= w || y >= h) return; const i = y * w + x; if (d < depth[i]) return; depth[i] = d; mat[i] = m; lvl[i] = l; emis[i] = null; },
+      // an emissive colour pixel (automaton cells, marble cores): fixed colour, not lit
+      glow(x, y, rgb, d = 0) { x |= 0; y |= 0; if (x < 0 || y < 0 || x >= w || y >= h) return; const i = y * w + x; if (d < depth[i]) return; depth[i] = d; emis[i] = rgb; mat[i] = 'E'; },
+    };
+  }
+  // lights: [{x, y, r, rgb, k}] add to levels (and tint) ; ambient from top-left via `l` already
+  function shade(cv, lights, opt = {}) {
+    const { w, h } = cv, out = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; const m = cv.mat[i]; let r, g, b;
+      let tr = 0, tg = 0, tb = 0, add = 0;
+      for (const L of lights) { const dx = x - L.x, dy = (y - L.y) * 1.6, d2 = dx * dx + dy * dy; if (d2 > L.r * L.r) continue; const f = (1 - Math.sqrt(d2) / L.r) ** 2 * L.k; add += f; tr += L.rgb[0] * f; tg += L.rgb[1] * f; tb += L.rgb[2] * f; }
+      if (m === 'E') { [r, g, b] = cv.emis[i]; }
+      else if (m) { const ramp = RGB[m]; let lv = cv.lvl[i] + add * 1.8 - cv.fog[i] * 1.2; lv = Math.max(0, Math.min(ramp.length - 1, lv)); const lo = Math.floor(lv), fr = lv - lo; const pick = fr > BAYER[(y & 3) * 4 + (x & 3)] ? Math.min(ramp.length - 1, lo + 1) : lo; [r, g, b] = ramp[pick];
+        const t = Math.min(0.35, add * 0.25); r = r * (1 - t) + (tr / Math.max(add, 1e-3)) * t; g = g * (1 - t) + (tg / Math.max(add, 1e-3)) * t; b = b * (1 - t) + (tb / Math.max(add, 1e-3)) * t; }
+      else { const base = RGB.void; const lv = Math.max(0, Math.min(4, 1.2 + (1 - y / h) * 1.6 + add * 0.8)); const lo = Math.floor(lv), fr = lv - lo; [r, g, b] = base[fr > BAYER[(y & 3) * 4 + (x & 3)] ? Math.min(4, lo + 1) : lo]; }
+      // fog: blend toward the haze colour (cool, colour-graded), dithered
+      const f = cv.fog[i]; if (f > 0) { const hz = opt.haze ?? [40, 60, 92]; const fa = f > BAYER[(y & 3) * 4 + (x & 3)] * 0.9 ? f * 0.55 : f * 0.3; r = r * (1 - fa) + hz[0] * fa; g = g * (1 - fa) + hz[1] * fa; b = b * (1 - fa) + hz[2] * fa; }
+      out[i * 4] = r; out[i * 4 + 1] = g; out[i * 4 + 2] = b; out[i * 4 + 3] = 255; }
+    return new ImageData(out, w, h);
+  }
+  function line(cv, x0, y0, x1, y1, f) { x0 |= 0; y0 |= 0; x1 |= 0; y1 |= 0; const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1; let e = dx + dy; for (;;) { f(x0, y0); if (x0 === x1 && y0 === y1) break; const e2 = 2 * e; if (e2 >= dy) { e += dy; x0 += sx; } if (e2 <= dx) { e += dx; y0 += sy; } } }
+  // show an ImageData nearest-neighbour at scale k into a <canvas>
+  function blit(canvas, img, k, crop) { const c = canvas.getContext('2d'); const t = document.createElement('canvas'); t.width = img.width; t.height = img.height; t.getContext('2d').putImageData(img, 0, 0);
+    c.imageSmoothingEnabled = false; const [sx, sy, sw, sh] = crop || [0, 0, img.width, img.height]; canvas.width = sw * k; canvas.height = sh * k; canvas.style.width = sw * k + 'px'; canvas.style.height = sh * k + 'px'; c.imageSmoothingEnabled = false; c.drawImage(t, sx, sy, sw, sh, 0, 0, sw * k, sh * k); }
+  return { RAMPS, RAINBOW, RB, BAYER, hex, Canvas, shade, line, blit };
+})();
+
+// ---------- the vignette: island corner with grid, waterway bend + gate, vial + automaton, module + cable, marbles
+function magicVignette(W = 480, H = 270, seed = 3, opt = {}) {
+  const cv = PX.Canvas(W, H), R = AL.rng(seed);
+  const O = opt.origin ?? [W * 0.5, 26]; const iso = (gx, gy) => [O[0] + (gx - gy) * 8, O[1] + (gx + gy) * 4]; // 16×8 iso tiles
+  // pilings under the island, in fog (far layer)
+  for (let k = 0; k < 9; k++) { const [px, py] = iso(k * 2 + 1, 18); for (let y = py + 8; y < H; y++) for (let x = -1; x <= 1; x++) { cv.put(px + x, y, 'wood', 1.4 - x * 0.4, -50); cv.fog[(y | 0) * W + (px + x | 0)] = Math.min(1, (y - py) / 70); } }
+  // island top: 18×18 tiles, mortar lines, moss, cracks; side face 10 px
+  for (let gy = 0; gy < 18; gy++) for (let gx = 0; gx < 18; gx++) { const [cx, cy] = iso(gx, gy);
+    for (let y = -4; y <= 4; y++) { const half = 8 - Math.abs(y) * 2; for (let x = -half; x < half; x++) { const edge = Math.abs(y) === 4 || x === -half || x === half - 1; const n = R();
+      cv.put(cx + x, cy + y, n < 0.04 && !edge ? 'moss' : 'stone', edge ? 1.3 : 2.4 + (n - 0.5) * 0.6 - (gx + gy) * 0.02, 0); } } }
+  // side faces (front-left and front-right edges)
+  for (let g = 0; g < 18; g++) { const [ax, ay] = iso(g, 17.5), [bx, by] = iso(17.5, g);
+    for (let k = 0; k < 10; k++) { for (let x = -8; x < 8; x++) { cv.put(ax + x, ay + 4 + k + (x + 8) * 0.5 - 4, 'stone', 1.6 - k * 0.08, -1); cv.put(bx + x, by + 4 + k - (x + 8) * 0.5 + 4, 'stone', 1.0 - k * 0.08, -1); } } }
+  // cracks and rust stains (decay)
+  for (let k = 0; k < 18; k++) { let [x, y] = iso(R() * 17, R() * 17); for (let t = 0; t < 8 + R() * 10; t++) { x += R() < 0.5 ? 1 : -1; y += R() < 0.6 ? 0.5 : 0; cv.put(x, y, 'stone', 0.6, 0.5); } }
+  for (let k = 0; k < 6; k++) { const [x, y] = iso(R() * 17, R() * 17); for (let dy = 0; dy < 6; dy++) for (let dx = -2; dx <= 2; dx++) if (R() < 0.5) cv.put(x + dx, y + dy * 0.5, 'rust', 1.4, 0.5); }
+  // moss creeping and hanging vines from the front edge
+  for (let k = 0; k < 26; k++) { const g = R() * 18; const [x, y] = iso(g, 17.6); const len = 4 + R() * 22; for (let t = 0; t < len; t++) cv.put(x + Math.sin(t * 0.4 + k) * 1.2, y + 6 + t, 'moss', 2.6 - t / len * 2, 3); }
+  // the waterway: an organic channel around the grid (not square), with one bend and a gate
+  const ring = []; for (let a = 0; a < Math.PI * 2; a += 0.004) { const rr = 7.6 + 0.6 * Math.sin(a * 3 + 1) + 0.35 * Math.sin(a * 7); ring.push([9 + Math.cos(a) * rr, 9 + Math.sin(a) * rr, a]); }
+  const gateA = 0.65; // gate position on the ring (radians)
+  for (const [gx, gy, a] of ring) { const [x, y] = iso(gx, gy); const upstream = (a > gateA && a < gateA + 2.2); // water raised behind the gate
+    for (let w = -4; w <= 4; w++) { const lip = Math.abs(w) >= 3; cv.put(x + w, y + (lip ? -1 : 0), lip ? 'stone' : 'water', lip ? 3.4 : (upstream ? 3.6 : 2.6) + (R() < 0.05 ? 2 : 0) + (w === -1 ? 0.8 : 0), 2); } }
+  // an output channel leaving the ring to the front-right edge (dragged input → output)
+  for (let t = 0; t < 1; t += 0.005) { const gx = 14.5 + t * 4, gy = 12 + t * 7; const [x, y] = iso(gx, gy); for (let w = -3; w <= 3; w++) cv.put(x + w, y, Math.abs(w) >= 3 ? 'stone' : 'water', Math.abs(w) >= 3 ? 3.4 : 2.4 + (R() < 0.06 ? 2.2 : 0), 2); }
+  // waterfall spill off the edge
+  { const [x, y] = iso(18.4, 19); for (let t = 0; t < 40; t++) for (let w = -2; w <= 2; w++) { cv.put(x + w, y + t, 'water', 3 + (R() < 0.3 ? 2 : 0) - t * 0.03, 4); cv.fog[((y + t) | 0) * W + (x + w | 0)] = t / 60; } }
+  // the gate (dam): wooden planks in an iron frame across the channel
+  { const a = gateA, rr = 7.6 + 0.6 * Math.sin(a * 3 + 1) + 0.35 * Math.sin(a * 7); const [x, y] = iso(9 + Math.cos(a) * rr, 9 + Math.sin(a) * rr);
+    for (let k = 0; k < 12; k++) for (let w = -6; w <= 6; w++) cv.put(x + w, y - k + 2, Math.abs(w) >= 5 ? 'metal' : 'wood', Math.abs(w) >= 5 ? 3.5 - k * 0.1 : 2.4 - (k % 3 === 0 ? 1 : 0), 6);
+    for (let w = -7; w <= 7; w++) cv.put(x + w, y - 13, 'metal', 4.4, 6);
+    cv.put(x + 7, y - 15, 'rust', 4, 6); cv.put(x + 7, y - 16, 'rust', 4.6, 6); // the wheel
+    opt.gate = [x, y]; }
+  // module: a heat-sink box placed freely on the grid, fins + ember slit, with a cable
+  const [mx, my] = iso(12, 5);
+  for (let k = 0; k < 18; k++) for (let x = -12; x <= 12; x++) { const fin = (x + 12) % 4 === 0 && k < 14; cv.put(mx + x, my - k + Math.abs(x) * 0.35, fin ? 'metal' : 'rust', fin ? 4.2 - k * 0.05 : (x < 0 ? 2.4 : 1.6) - k * 0.02, 10); }
+  for (let x = -8; x <= 8; x++) for (let k = 3; k < 6; k++) cv.glow(mx + x, my - k, PX.hex(['#a5360c', '#e5661a', '#ffae48'][(k + x) % 3 < 0 ? 0 : (k + x) % 3]), 11);
+  // vial on a collar at the grid's left, with a cellular automaton (rainbow, 1 px cells)
+  const [vx, vy] = iso(3, 7); const vw = 13, vh = 46;
+  const ca = PT.caRun(vw - 4, vh - 6, opt.tick ?? 48, 9, { seeds: 3, reseed: true, maxAge: 22 });
+  for (let k = 0; k < 7; k++) for (let x = -10; x <= 10; x++) cv.put(vx + x, vy - k + Math.abs(x) * 0.3, 'rust', 3 - (x > 0 ? 1 : 0) - k * 0.1, 10);
+  for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) { const px = vx - (vw >> 1) + x, py = vy - 7 - vh + y; const top = y < 6 && Math.hypot(x - vw / 2 + 0.5, (y - 6) * 1.2) > vw / 2; if (top) continue;
+    const wall = x === 0 || x === vw - 1 || (y < 7 && Math.hypot(x - vw / 2 + 0.5, (y - 6) * 1.2) > vw / 2 - 1.2);
+    if (wall) { cv.put(px, py, 'glass', x === 0 ? 3.4 : 2.2, 12); continue; }
+    const cx = x - 2, cy = y - 4; const v = (cx >= 0 && cy >= 0 && cx < ca.cols && cy < ca.rows) ? ca.g[cy * ca.cols + cx] : 0;
+    if (v) { const t = v / ca.maxAge; if (t > 0.78) cv.put(px, py, 'ember', 2.5 - (t - 0.78) * 8, 12); else cv.glow(px, py, PX.RB[Math.min(6, Math.floor((1 - t / 0.78) * 7))], 12); }
+    else cv.put(px, py, 'glass', x === 2 ? 2.4 : 0.4, 12); }
+  for (let y = 10; y < vh - 4; y += 1) cv.put(vx - (vw >> 1) + 2, vy - 7 - vh + y, 'glass', 4, 13); // specular streak
+  // cable from the module down across the grid, sagging, to the vial collar (drawn in iso, with a post)
+  { const p0 = [mx - 13, my - 3], p1 = [vx + 11, vy - 2]; let prev = null;
+    for (let t = 0; t <= 1; t += 0.003) { const x = p0[0] + (p1[0] - p0[0]) * t, y = p0[1] + (p1[1] - p0[1]) * t + Math.sin(t * Math.PI) * 14; cv.put(x, y + 1, 'cable', 0.5, 9); cv.put(x, y, 'metal', 2.2, 9); cv.put(x, y - 1, 'metal', 3.6, 9); }
+    for (let k = 0; k < 9; k++) cv.put((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2 + 14 - k, 'metal', 3, 8); }
+  // essence marbles riding the water (rainbow core, glass rim, highlight), with tiny wakes
+  const marbles = opt.marbles ?? [[1.15, 0], [1.6, 3], [2.05, 5], [4.6, 1]];
+  for (const [a, hi] of marbles) { const rr = 7.6 + 0.6 * Math.sin(a * 3 + 1) + 0.35 * Math.sin(a * 7); const [x, y] = iso(9 + Math.cos(a) * rr, 9 + Math.sin(a) * rr);
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const d = Math.hypot(dx, dy); if (d > 2.3) continue; if (d > 1.5) cv.put(x + dx, y - 2 + dy, 'glass', 2.6, 14); else cv.glow(x + dx, y - 2 + dy, PX.RB[(hi + (dx > 0 ? 1 : 0)) % 7], 14); }
+    cv.glow(x - 1, y - 3, [240, 250, 245], 15); cv.put(x + 3, y, 'water', 6, 3); cv.put(x + 4, y + 1, 'water', 5, 3); }
+  // small ferns and dust motes
+  for (let k = 0; k < 14; k++) { const [x, y] = iso(R() * 17, R() * 17); for (let t = 0; t < 4; t++) { cv.put(x - t, y - t * 0.6, 'moss', 3.5, 1); cv.put(x + t, y - t * 0.6, 'moss', 3.2, 1); } }
+  const lights = [{ x: vx, y: vy - 30, r: 80, rgb: [210, 110, 230], k: 1.5 }, { x: mx, y: my - 4, r: 80, rgb: [255, 140, 60], k: 1.3 }, { x: opt.gate[0], y: opt.gate[1], r: 40, rgb: [120, 220, 210], k: 0.5 }];
+  for (let k = 0; k < 40; k++) { const x = R() * W, y = R() * H * 0.8; cv.glow(x, y, [180, 190, 210].map(v => v * (0.3 + R() * 0.3)), -5); }
+  // fog bank low in the frame (the depth layer under the island)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; const f = Math.max(0, (y - H * 0.78) / (H * 0.22)) * 0.8; cv.fog[i] = Math.max(cv.fog[i], f); }
+  return PX.shade(cv, lights, { haze: [46, 66, 96] });
+}
+</script>
+<script>
+const img=magicVignette(360,200,3,{tick:48});
+PX.blit(document.getElementById('x1'),img,1);PX.blit(document.getElementById('x2'),img,2);PX.blit(document.getElementById('x4'),img,4,[70,20,200,150]);
+const fr=document.getElementById('frames');
+[16,24,32,40,48,56].forEach((t,i)=>{const c=document.createElement('canvas');c.className='pix';fr.appendChild(c);const im=magicVignette(360,200,3,{tick:t,marbles:[[0.95+i*0.09,0],[1.4+i*0.09,3],[1.85+i*0.09,5],[4.4+i*0.09,1]]});PX.blit(c,im,2,[115,8,115,110]);});
+const rp=document.getElementById('ramps');
+Object.entries(PX.RAMPS).concat([['rainbow (emissive)',PX.RAINBOW]]).forEach(([k,cols])=>{const d=document.createElement('div');d.innerHTML=`<div class="rp">${cols.map(c=>`<i style="background:${c}"></i>`).join('')}</div><small>${k}</small>`;rp.appendChild(d);});
+</script>
+<script>window.addEventListener('load',()=>{const m=document.createElement('meta');m.name='h';m.content=String(Math.ceil(document.documentElement.scrollHeight));document.head.appendChild(m);});</script>
+</body></html>

@@ -1,0 +1,43 @@
+.{
+    .format = "3daw-patch",
+    .version = 1,
+    .name = "ember frost quartz",
+    .color = 5032008,
+    .ingredients = .{
+        "ember",
+        "frost",
+        "quartz",
+    },
+    .brew = .{
+        .order_chaos = -0.40000004,
+        .earth_ether = 0.6,
+        .grind = 0,
+        .heat = 0.5,
+    },
+    .instrument = .{
+        .kind = "specimen",
+        .preset = "",
+        .params = .{
+            .{ .name = "Seed A", .value = 4967 },
+            .{ .name = "Seed B", .value = 3375 },
+            .{ .name = "Morph", .value = 0.8 },
+            .{ .name = "Mutate", .value = 0.24 },
+            .{ .name = "FM", .value = 0.5 },
+            .{ .name = "Noise", .value = 0.1 },
+            .{ .name = "Cutoff", .value = 6591.3633 },
+            .{ .name = "Attack", .value = 50 },
+            .{ .name = "Decay", .value = 1000 },
+            .{ .name = "Volume", .value = -9 },
+        },
+    },
+    .fx = .{ .{
+        .kind = "saturator",
+        .params = .{.{ .name = "Mix", .value = 0.75 }},
+        .bypass = false,
+    }, .{
+        .kind = "reverb",
+        .params = .{ .{ .name = "Space", .value = 3.6000001 }, .{ .name = "Mix", .value = 0.3 } },
+        .bypass = false,
+    } },
+    .key = 48,
+}

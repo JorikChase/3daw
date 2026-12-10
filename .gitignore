@@ -13,3 +13,5 @@ zig-out/
 .zig-cache/
 !src/dsp/testdata/*.wav
 dist/
+__pycache__/
+*.pyc

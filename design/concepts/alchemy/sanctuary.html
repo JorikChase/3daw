@@ -1,0 +1,257 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Alchemy · Sanctuary spec</title>
+<style>
+/* Alchemy table boards (D99) — shared styles; inlined by build.py. Render stand-in fonts only
+   (system: Didot / Copperplate / Avenir Next / Menlo); shipping candidates in the README. */
+:root{--bg:#07060b;--ink:#ece6ff;--ink2:#a9a2c4;--ink3:#6f6890;--line:#2a2540;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#100e18;--card2:#181427;
+  --disp:"Didot","Bodoni 72","Copperplate",serif;--ui:"Avenir Next","Helvetica Neue",sans-serif;--mono:"Menlo","SF Mono",monospace}
+body.reliquary{--bg:#120818;--ink:#fff4e0;--ink2:#e0c9b0;--ink3:#a08a7a;--line:#3a2236;--a1:#e8323c;--a2:#2a5bd7;--a3:#ffb347;--a4:#c6f000;--card:#1c0d22;--card2:#26122e;--disp:"Copperplate","Didot",serif}
+body.lab{--bg:#0d0a07;--ink:#f1e6cc;--ink2:#c8b48e;--ink3:#8c7a5c;--line:#3a2c1c;--a1:#9dff6b;--a2:#9b6bff;--a3:#d9a55a;--a4:#3fa58f;--card:#16110b;--card2:#1f1810;--disp:"Didot","Big Caslon",serif}
+body.layout{--bg:#0b0b10;--ink:#e8e8f2;--ink2:#a4a4bb;--ink3:#6d6d85;--line:#2b2b3a;--a1:#3ff0ff;--a2:#ff2a7a;--a3:#ffd27a;--a4:#7dff6a;--card:#13131b;--card2:#1b1b26}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--ui);min-width:1600px}
+.page{width:1600px;margin:0 auto;padding:46px 56px 60px}
+.kicker{font:500 12px var(--mono);letter-spacing:2.5px;text-transform:uppercase;color:var(--a1)}
+h1{font:400 64px var(--disp);letter-spacing:1px;margin:6px 0 4px;color:var(--ink)}
+h1 em{font-style:normal;color:var(--a3)}
+h2{font:400 30px var(--disp);margin:46px 0 14px;letter-spacing:.5px;color:var(--ink)}
+h3{font:600 15px var(--ui);margin:0 0 8px;color:var(--a3);letter-spacing:.4px}
+p,li{font-size:14.5px;line-height:1.55;color:var(--ink2)}
+.lede{font-size:18px;max-width:1150px;color:var(--ink)}
+.grid{display:grid;gap:20px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}.g6{grid-template-columns:repeat(6,1fr)}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:18px 20px;position:relative}
+.card ul{margin:0;padding-left:18px}
+.hero{border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 30px 80px -30px #000}
+canvas{display:block}
+.sw{height:110px;border-radius:12px;position:relative;overflow:hidden;border:1px solid rgba(255,255,255,.08)}
+.sw b{position:absolute;left:10px;bottom:26px;font:600 13px var(--ui);color:#fff;text-shadow:0 1px 2px #000}
+.sw i{position:absolute;left:10px;bottom:9px;font:11px var(--mono);font-style:normal;color:rgba(255,255,255,.85);text-shadow:0 1px 2px #000}
+.mat{height:150px;border-radius:12px;position:relative;border:1px solid rgba(255,255,255,.08);overflow:hidden}
+.mat span{position:absolute;left:12px;bottom:10px;font:600 12.5px var(--ui);color:#fff;text-shadow:0 1px 3px #000}
+.type{border-bottom:1px solid var(--line);padding:10px 0;display:flex;align-items:baseline;gap:18px}
+.type small{width:150px;font:11px var(--mono);color:var(--ink3);flex:none}
+.cap{font-size:12.5px;color:var(--ink3);margin-top:8px}
+code,.mono{font-family:var(--mono);font-size:12px}
+pre.code{background:#05050a;border:1px solid var(--line);border-radius:12px;padding:16px 18px;font:12px/1.55 var(--mono);color:#cfd7ff;white-space:pre;overflow:hidden;margin:0}
+pre.code .k{color:var(--a3)}pre.code .s{color:var(--a4)}pre.code .c{color:var(--ink3)}
+table.t{border-collapse:collapse;width:100%;font-size:13px}
+table.t th{text-align:left;color:var(--a3);font-weight:600;border-bottom:1px solid var(--line);padding:8px}
+table.t td{border-bottom:1px solid var(--line);padding:8px;color:var(--ink2);vertical-align:top}
+table.t tr.pick td{background:rgba(255,210,122,.06);color:var(--ink)}
+.footer{margin-top:40px;font-size:12px;color:var(--ink3)}
+.tag{display:inline-block;font:11px var(--mono);padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--ink2);margin:0 4px 4px 0}
+</style>
+<style>
+body.sanct{--bg:#0b0d1a;--ink:#e9ecff;--ink2:#a9b1d6;--ink3:#6c74a0;--line:#262b48;--a1:#3ff0ff;--a2:#ff4fd8;--a3:#ffb347;--a4:#8be08a;--card:#10132a;--card2:#161a36}
+.room h3{display:flex;align-items:center;gap:8px}.room h3 span{display:inline-flex;width:22px;height:22px;border-radius:50%;background:var(--a3);color:#111;font:700 12px var(--ui);align-items:center;justify-content:center}
+.g9{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;transform:rotate(45deg) scale(.72);width:420px;height:420px;margin:30px auto}
+.g9 div{border:1.5px solid #3b4170;border-radius:10px;background:#141832;display:flex;align-items:center;justify-content:center;text-align:center;font:600 12px var(--ui);color:var(--ink)}
+.g9 div span{transform:rotate(-45deg);display:block}
+.g9 .c{border-color:var(--a1);background:#0d2533}
+.wf{position:relative;background:#0e1020;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.wf .b{position:absolute;border:1.5px solid #3b4170;border-radius:6px;font:600 10px var(--ui);color:var(--ink);padding:3px 5px;background:rgba(255,255,255,.02)}
+.wf .b.m{border-color:var(--a1)}.wf .b.h{border-color:var(--a3)}
+.layer{display:flex;align-items:center;gap:12px;margin:6px 0}.layer i{display:block;width:180px;height:26px;border-radius:6px;border:1px solid var(--line)}
+</style></head><body class="sanct"><div class="page">
+<div class="kicker">3DAW · Alchemy · design pass 2 · the Sanctuary · D27 · D93 · D96 · D99</div>
+<h1>The <em>Sanctuary</em></h1>
+<p class="lede">An isometric diorama: stone terraces step down to twilight water, an island on pilings in the middle carries a 3 × 3 diamond grid of modules around the <b>cauldron + brew map</b>, ringed by a <b>marble canal</b>. Four corner rooms: <b>vial lab</b> (tracks), <b>orb conservatory</b> (grown sounds rolling down a glass helix), <b>plug-in rack</b> (devices as cartridges) and <b>heat · readout · seal press</b> (output and bounce). Palette 80 % indigo/teal ground · 15 % hand-crafted silhouettes · 5 % cyan / magenta / amber light.</p>
+<div class="hero"><canvas id="hero" width="1488" height="760"></canvas></div>
+<p class="cap">Original procedural sketch of the layout (proportions and placement, not final art). Full spec: <code>design/concepts/alchemy/SANCTUARY.md</code>.</p>
+
+<h2>Rooms → 3DAW</h2>
+<div class="grid g4">
+<div class="card room"><h3><span>1</span>Vial lab &amp; mixer</h3><p><b>Tracks + mixer.</b> Vial = a layer/track; liquid level = gain (live shimmer = meter); colour = track colour; pipe = route to the cauldron bus; collar = pan; valve = mute.</p><p><b>Fill vial</b> = drop a sample, preset or marble → new layer. Click = flat channel strip + clip.</p></div>
+<div class="card room"><h3><span>2</span>Orb conservatory</h3><p><b>Grown sound sources</b>: the Alien Studio organism (specimen synth) and sample orbs. Ripe specimens roll down the <b>helix</b> (audition as they pass) into the canal.</p><p><b>Click dome</b> = Organism editor. <b>Shake a marble</b> = mutate.</p></div>
+<div class="card room"><h3><span>3</span>Plug-in rack</h3><p><b>Device + plug-in library and presets.</b> Cartridge = device / plug-in (category colour); drawer = preset bank; <code>+ module.zon</code> adds types.</p><p><b>Drag cartridge to a cell</b> = insert in the brew chain there. Double-click = full editor (D67).</p></div>
+<div class="card room"><h3><span>4</span>Heat · readout · seal</h3><p><b>Output.</b> Furnace = master drive/limiter (glow = gain reduction); dot-matrix = spectrum, LUFS, tier; gauges = peak, phase.</p><p><b>Pull the press</b> = <b>seal = bounce</b> + chain preset; the sealed vial rolls onto the canal as a new marble.</p></div>
+</div>
+
+<h2>Island grid and the canal</h2>
+<div class="grid" style="grid-template-columns:520px 1fr;gap:26px;align-items:center">
+<div class="g9"><div><span>MORTAR<br><small>grind</small></span></div><div><span>KNOB A<br><small>morph</small></span></div><div><span>JEWELS<br><small>pads / tiers</small></span></div><div><span>MOD<br><small>free slot</small></span></div><div class="c"><span>CAULDRON<br>+ MAP</span></div><div><span>FILTER<br><small>free slot</small></span></div><div><span>HEAT SINK<br><small>drive</small></span></div><div><span>KNOB B<br><small>dry/wet</small></span></div><div><span>FADERS<br><small>sub-mix</small></span></div></div>
+<div><div class="card" style="margin-bottom:16px"><h3>Adjacency = signal flow</h3><p>Around the ring in reading order (mortar → knob A → jewels → filter → faders → knob B → heat sink → mod) every cell feeds the cauldron; swapping two cells reorders the chain; an empty cell passes through. Rotating the grid 45° into the diamond changes nothing in the data.</p></div>
+<div class="card"><h3>Marbles are live voices</h3><p>Each marble on the canal is a specimen, sample or sealed brew (orb look: colour = timbre, level = loudness; hover = preview). Four wells: <b>Seed</b> (pour into the cauldron), <b>Morph A</b> / <b>Morph B</b> (ends of knob A), <b>Mod</b> (its envelope becomes a modulator). Cool upper water = clean/tonal, warm lower water = driven/noisy.</p></div></div>
+</div>
+
+<h2>Window sizes (D96) and the plain view</h2>
+<div class="grid" style="grid-template-columns:470px 330px 250px 1fr;gap:22px;align-items:start" id="sizes"></div>
+<p class="cap">Full: four rooms edge to edge, working panels open as glass sheets over a room's quarter. Wedges: rooms fold to 45° corner wedges (status lights only) that slide open. Small: no isometric art; a flat bench with the same modules and ids, rooms as tabs, marbles as a tray. Plain view (<code>\</code>): the same project in standard areas: arrangement, rack (the chain), mixer (the vials), browser (the rack room).</p>
+
+<h2>Rendering: layered pre-rendered sprites + live procedural state</h2>
+<div class="grid g2">
+<div class="card"><h3>Layer stack, per frame</h3>
+<div class="layer"><i style="background:linear-gradient(90deg,#1b2350,#14535a)"></i><p style="margin:0"><b>1 Ground plate</b> (pre-rendered; one per size class and mood): terraces, water, bridges.</p></div>
+<div class="layer"><i style="background:repeating-linear-gradient(90deg,#4a3a5a 0 18px,#6a5a40 18px 36px)"></i><p style="margin:0"><b>2 Object sprites</b> (atlas; idle / hover / pressed / lit), depth-sorted by iso y + z.</p></div>
+<div class="layer"><i style="background:radial-gradient(circle at 30% 50%,#3ff0ff 0 6px,transparent 7px),radial-gradient(circle at 60% 50%,#ff4fd8 0 6px,transparent 7px),#0b0d1a"></i><p style="margin:0"><b>3 Live state</b> (procedural): marbles (Kind.orb), liquid levels, map + DMD (plots), lit inserts, pipe flow, water shimmer.</p></div>
+<div class="layer"><i style="background:rgba(160,220,255,.18);border-color:#9fd3ef"></i><p style="margin:0"><b>4 Glass sheets</b>: flat working panels (D27 areas) opened from a room or module.</p></div>
+<div class="layer"><i style="background:#22263f"></i><p style="margin:0"><b>5 Overlays</b>: palette, menus, dwell labels.</p></div>
+<p class="cap">Cost: ground 1–3 quads + ≈ 150 sprites ≈ 0.1–0.2 ms at 2×; live layer ≈ 0.3–0.6 ms (orbs, plots, glows); memory ≈ 5 MB per compressed ground plate + 8–16 MB atlas. Needs one new kind: <code>Kind.sprite</code> (texture array + uv + tint). No real-time 3D.</p></div>
+<div class="card"><h3>module.zon adds rooms, modules, categories</h3>
+<pre class="code"><span class="c">// schema 3daw.alchemy/2 — hot-reloaded, MCP-visible, packs carry licences</span>
+.rooms = .{ .{ .id = <span class="s">"vials"</span>, .corner = .nw, .opens = <span class="s">"mixer"</span>, .art = <span class="s">"rooms/vials"</span> }, … },
+.modules = .{
+    .{ .id = <span class="s">"mortar"</span>, .size = .{ 1, 1 }, .art = <span class="s">"modules/mortar"</span>,
+       .states = .{ <span class="s">"idle"</span>, <span class="s">"grind"</span> }, .bind = .{ .kind = .grinder, .param = <span class="s">"amount"</span> } },
+    .{ .id = <span class="s">"surge"</span>, .category = <span class="s">"synths"</span>,
+       .bind = .{ .kind = .plugin, .format = .clap, .uid = <span class="s">"org.surge-synth-team.surge-xt"</span> } },
+},
+.categories = .{ .{ .id = <span class="s">"synths"</span>, .color = <span class="s">"#b48cff"</span> } },</pre>
+<ul style="margin-top:10px"><li>Room = a corner or a further terrace (reached by bridges; tabs in small mode).</li><li>Module with a device/plug-in binding = a cartridge in room 3 automatically.</li><li>No <code>.art</code> → drawn procedurally in its category colour, so mods work before sprites exist.</li></ul></div>
+</div>
+
+<h2>Questions for Jorik</h2>
+<div class="card"><ol style="margin:0;padding-left:20px">
+<li>Isometric everywhere, or isometric to navigate + flat glass panels to work? (recommended: the latter)</li>
+<li>A one-key plain-view swap to standard areas for the same project — OK?</li>
+<li>Marbles = live voices, wells = Seed · Morph A · Morph B · Mod — right?</li>
+<li>Grid adjacency = signal flow, or free placement with cables?</li>
+<li>Art source for v1: hand-painted sprites, Blender-baked plates, or procedural only (fastest)?</li>
+<li>Below ~900 × 560: flat bench without isometric art — acceptable?</li>
+<li>Seal default: bounce + chain preset + reusable marble, or ask each time?</li>
+<li>Name in the UI: Sanctuary, Alchemy, Laboratory?</li></ol></div>
+<p class="footer">Design pass 2 · original procedural drawing; the style references used in Jorik's private design chat are not reproduced or named here (D6).</p>
+</div>
+<script>
+// Alchemy table boards (D99) — procedural, original drawing only (no images, no game art; D6).
+const AL = (() => {
+  function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function setup(cv) { const w = cv.width, h = cv.height, d = 2; cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.width = w * d; cv.height = h * d; const c = cv.getContext('2d'); c.scale(d, d); c.w = w; c.h = h; return c; }
+  function rgba(hex, a) { const n = parseInt(hex.slice(1, 7), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
+  function mix(h1, h2, t) { const a = parseInt(h1.slice(1), 16), b = parseInt(h2.slice(1), 16); const f = s => Math.round((a >> s & 255) * (1 - t) + (b >> s & 255) * t); return '#' + ((1 << 24) | (f(16) << 16) | (f(8) << 8) | f(0)).toString(16).slice(1); }
+  function glow(c, x, y, r, col, a = 0.6) { const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, rgba(col, a)); g.addColorStop(0.35, rgba(col, a * 0.35)); g.addColorStop(1, rgba(col, 0)); c.save(); c.globalCompositeOperation = 'lighter'; c.fillStyle = g; c.fillRect(x - r, y - r, 2 * r, 2 * r); c.restore(); }
+  function txt(c, t, x, y, col, size = 11, align = 'left', font = 'Menlo') { c.font = `${size}px ${font}`; c.fillStyle = col; c.textAlign = align; c.fillText(t, x, y); c.textAlign = 'left'; }
+  // original geometric sigil: rings, a star polygon, spokes and notch marks from a seed
+  function sigil(c, x, y, r, seed, col, lw = 1.2) {
+    const R = rng(seed); c.save(); c.strokeStyle = col; c.lineWidth = lw; c.translate(x, y);
+    c.beginPath(); c.arc(0, 0, r, 0, 7); c.stroke();
+    if (R() > 0.3) { c.beginPath(); c.arc(0, 0, r * 0.78, 0, 7); c.stroke(); }
+    const n = 3 + Math.floor(R() * 5), k = 1 + Math.floor(R() * (n - 1) / 2), rot = R() * 6.28;
+    c.beginPath(); for (let i = 0; i <= n; i++) { const a = rot + i * k * 2 * Math.PI / n; const px = Math.cos(a) * r * 0.72, py = Math.sin(a) * r * 0.72; i ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke();
+    const sp = 2 + Math.floor(R() * 4); for (let i = 0; i < sp; i++) { const a = R() * 6.28; c.beginPath(); c.moveTo(Math.cos(a) * r * 0.2, Math.sin(a) * r * 0.2); c.lineTo(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15); c.stroke(); c.beginPath(); c.arc(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15, lw * 1.6, 0, 7); c.fill && (c.fillStyle = col, c.fill()); }
+    for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6; if (R() < 0.5) continue; c.beginPath(); c.moveTo(Math.cos(a) * r, Math.sin(a) * r); c.lineTo(Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9); c.stroke(); }
+    c.beginPath(); c.arc(0, 0, r * 0.12, 0, 7); c.fillStyle = col; c.fill(); c.restore();
+  }
+  // the brewing map: origin at the centre, essences (targets), hazards, the path of three ingredients
+  const ESS = [['PAD', -0.62, -0.38], ['PLUCK', 0.55, -0.5], ['BASS', -0.5, 0.52], ['LEAD', 0.68, 0.18], ['TEXTURE', 0.05, -0.78], ['DRUM', 0.2, 0.72], ['VOX', -0.85, 0.05]];
+  function brewMap(c, x, y, w, h, S) {
+    c.save(); c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.clip();
+    c.fillStyle = S.bg; c.fillRect(x, y, w, h);
+    if (S.bg2) { const g = c.createRadialGradient(x + w / 2, y + h / 2, 0, x + w / 2, y + h / 2, Math.max(w, h) * 0.6); g.addColorStop(0, S.bg2); g.addColorStop(1, rgba(S.bg2.length === 7 ? S.bg2 : '#000000', 0)); c.fillStyle = g; c.fillRect(x, y, w, h); }
+    const cx = x + w / 2, cy = y + h / 2, sx = w * 0.46, sy = h * 0.46;
+    // contours / grid
+    c.strokeStyle = S.grid; c.lineWidth = 1;
+    if (S.contours) for (let k = 1; k < 9; k++) { c.beginPath(); for (let a = 0; a <= 6.3; a += 0.05) { const rr = k * 0.11 * (1 + 0.06 * Math.sin(a * 5 + k)); const px = cx + Math.cos(a) * rr * sx, py = cy + Math.sin(a) * rr * sy; a ? c.lineTo(px, py) : c.moveTo(px, py); } c.stroke(); }
+    else { for (let gx = x; gx < x + w; gx += 24) { c.beginPath(); c.moveTo(gx + 0.5, y); c.lineTo(gx + 0.5, y + h); c.stroke(); } for (let gy = y; gy < y + h; gy += 24) { c.beginPath(); c.moveTo(x, gy + 0.5); c.lineTo(x + w, gy + 0.5); c.stroke(); } }
+    // hazards (clip / mud / phase)
+    (S.hazards ?? [[0.15, 0.15, 'CLIP'], [-0.25, -0.05, 'MUD']]).forEach(([hx, hy, t], i) => { const px = cx + hx * sx, py = cy + hy * sy; c.fillStyle = rgba(S.hazard, 0.18); c.beginPath(); for (let a = 0; a <= 6.3; a += 0.3) { const rr = 26 + 8 * Math.sin(a * 3 + i); a ? c.lineTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr) : c.moveTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr); } c.fill(); c.strokeStyle = rgba(S.hazard, 0.7); c.setLineDash([3, 3]); c.stroke(); c.setLineDash([]); txt(c, t, px, py + 4, S.hazard, 10, 'center'); });
+    // essences
+    ESS.forEach(([t, ex, ey], i) => { const px = cx + ex * sx, py = cy + ey * sy; if (S.glow) glow(c, px, py, 34, S.ess[i % S.ess.length], 0.45); for (let k = 3; k >= 1; k--) { c.strokeStyle = rgba(S.ess[i % S.ess.length], 0.2 + 0.2 * (3 - k)); c.beginPath(); c.arc(px, py, 8 + k * 7, 0, 7); c.stroke(); } sigil(c, px, py, 11, 40 + i * 7, S.ess[i % S.ess.length], 1); txt(c, t, px, py + 38, S.label, 10, 'center'); });
+    // path: three ingredient vectors (curved segments), then a salt rotation
+    const segs = S.path ?? [[0.42, -0.06, '#3ff0ff'], [-0.18, -0.3, '#ff2a7a'], [-0.5, -0.06, '#7dff6a']];
+    let px = cx, py = cy, done = 0; const prog = S.progress ?? 0.62, total = segs.length;
+    segs.forEach(([dx, dy, col], i) => { const qx = px + dx * sx, qy = py + dy * sy, mx = (px + qx) / 2 + dy * sy * 0.35, my = (py + qy) / 2 - dx * sx * 0.35;
+      c.strokeStyle = rgba(col, 0.95); c.lineWidth = 3; c.setLineDash(i / total < prog ? [] : [5, 5]); c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.setLineDash([]);
+      if (S.glow) { c.save(); c.globalCompositeOperation = 'lighter'; c.strokeStyle = rgba(col, 0.25); c.lineWidth = 9; c.beginPath(); c.moveTo(px, py); c.quadraticCurveTo(mx, my, qx, qy); c.stroke(); c.restore(); }
+      px = qx; py = qy; done++; });
+    // origin + vessel marker at `progress`
+    c.fillStyle = S.label; c.beginPath(); c.arc(cx, cy, 4, 0, 7); c.fill();
+    const bx = cx + (S.vessel?.[0] ?? 0.2) * sx, by = cy + (S.vessel?.[1] ?? -0.3) * sy;
+    if (S.glow) glow(c, bx, by, 30, S.vesselCol, 0.8);
+    c.fillStyle = S.vesselCol; c.beginPath(); c.moveTo(bx, by - 11); c.bezierCurveTo(bx + 7, by - 5, bx + 8, by + 2, bx + 6, by + 8); c.lineTo(bx - 6, by + 8); c.bezierCurveTo(bx - 8, by + 2, bx - 7, by - 5, bx, by - 11); c.fill();
+    c.strokeStyle = S.label; c.lineWidth = 1; c.beginPath(); c.arc(bx, by, 16, 0, 7); c.stroke();
+    if (S.readout) txt(c, S.readout, x + 12, y + h - 12, S.label, 10);
+    c.restore();
+    if (S.frame) { c.strokeStyle = S.frame; c.lineWidth = 2; c.beginPath(); if (S.round) c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 7); else c.roundRect(x, y, w, h, S.radius ?? 10); c.stroke(); }
+  }
+  function cauldron(c, x, y, r, S) {
+    if (S.glow) glow(c, x, y - r * 0.2, r * 2.2, S.liquid, 0.5);
+    let g = c.createLinearGradient(x - r, 0, x + r, 0); g.addColorStop(0, S.metal[0]); g.addColorStop(0.45, S.metal[1]); g.addColorStop(1, S.metal[2]);
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r, r * 0.32, 0, Math.PI, 0, true); c.bezierCurveTo(x + r, y + r * 0.9, x - r, y + r * 0.9, x - r, y); c.fill();
+    c.fillStyle = S.metal[1]; c.beginPath(); c.ellipse(x, y, r * 1.05, r * 0.34, 0, 0, 7); c.fill();
+    g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, mix(S.liquid, '#ffffff', 0.5)); g.addColorStop(0.6, S.liquid); g.addColorStop(1, mix(S.liquid, '#000000', 0.5));
+    c.fillStyle = g; c.beginPath(); c.ellipse(x, y, r * 0.92, r * 0.28, 0, 0, 7); c.fill();
+    c.strokeStyle = rgba('#ffffff', 0.5); c.lineWidth = 1; for (let k = 1; k <= 3; k++) { c.beginPath(); c.ellipse(x + 4 * k, y, r * 0.2 * k, r * 0.06 * k, 0, 0, 7); c.stroke(); }
+    if (S.runes) for (let i = 0; i < 9; i++) { const a = Math.PI * (0.1 + i * 0.1); const px = x - Math.cos(a) * r * 0.95, py = y + Math.sin(a) * r * 0.55; sigil(c, px, py, 5, 90 + i, S.runes, 0.8); }
+  }
+  function vial(c, x, y, h, col, S = {}) {
+    const w = h * 0.38; c.fillStyle = rgba('#ffffff', 0.08); c.strokeStyle = rgba('#ffffff', 0.45); c.lineWidth = 1;
+    c.beginPath(); c.moveTo(x - w * 0.22, y - h); c.lineTo(x - w * 0.22, y - h * 0.55); c.quadraticCurveTo(x - w * 0.6, y - h * 0.4, x - w * 0.6, y - h * 0.2); c.quadraticCurveTo(x - w * 0.6, y, x, y); c.quadraticCurveTo(x + w * 0.6, y, x + w * 0.6, y - h * 0.2); c.quadraticCurveTo(x + w * 0.6, y - h * 0.4, x + w * 0.22, y - h * 0.55); c.lineTo(x + w * 0.22, y - h); c.closePath(); c.fill(); c.stroke();
+    c.save(); c.clip(); const lv = y - h * (0.18 + (S.level ?? 0.3)); const g = c.createLinearGradient(0, lv, 0, y); g.addColorStop(0, mix(col, '#ffffff', 0.4)); g.addColorStop(1, col); c.fillStyle = g; c.fillRect(x - w, lv, 2 * w, h); c.restore();
+    if (S.glow) glow(c, x, y - h * 0.2, h * 0.7, col, 0.35);
+    c.fillStyle = S.cork ?? '#8a5a3a'; c.fillRect(x - w * 0.26, y - h - 5, w * 0.52, 6);
+  }
+  function crystal(c, x, y, s, col) { c.fillStyle = rgba(col, 0.85); c.strokeStyle = mix(col, '#ffffff', 0.5); c.lineWidth = 1; c.beginPath(); c.moveTo(x, y - s); c.lineTo(x + s * 0.45, y - s * 0.3); c.lineTo(x + s * 0.3, y); c.lineTo(x - s * 0.3, y); c.lineTo(x - s * 0.45, y - s * 0.3); c.closePath(); c.fill(); c.stroke(); c.beginPath(); c.moveTo(x, y - s); c.lineTo(x, y); c.stroke(); }
+  function bumper(c, x, y, r, col) { glow(c, x, y, r * 2.4, col, 0.5); let g = c.createRadialGradient(x - r * 0.3, y - r * 0.4, 1, x, y, r); g.addColorStop(0, '#ffffff'); g.addColorStop(0.4, col); g.addColorStop(1, mix(col, '#000000', 0.5)); c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.strokeStyle = '#e8edf3'; c.lineWidth = 3; c.beginPath(); c.arc(x, y, r + 3, 0, 7); c.stroke(); c.fillStyle = '#fff4e0'; c.beginPath(); c.arc(x, y, r * 0.45, 0, 7); c.fill(); }
+  function insert(c, x, y, w, h, col, on) { c.fillStyle = on ? col : rgba(col, 0.25); c.beginPath(); c.moveTo(x, y - h / 2); c.lineTo(x + w / 2, y + h / 2); c.lineTo(x - w / 2, y + h / 2); c.closePath(); c.fill(); if (on) glow(c, x, y, w * 1.8, col, 0.5); }
+  function flipper(c, x, y, len, ang, col) { c.save(); c.translate(x, y); c.rotate(ang); c.fillStyle = '#f4f4f0'; c.beginPath(); c.arc(0, 0, 11, Math.PI / 2, Math.PI * 1.5); c.lineTo(len, -4); c.arc(len, 0, 4, -Math.PI / 2, Math.PI / 2); c.lineTo(0, 11); c.fill(); c.strokeStyle = col; c.lineWidth = 3; c.stroke(); c.restore(); }
+  function dmd(c, x, y, w, h, text, col) { c.fillStyle = '#0a0503'; c.fillRect(x, y, w, h); const p = 4; for (let yy = y + 2; yy < y + h - 1; yy += p) for (let xx = x + 2; xx < x + w - 1; xx += p) { c.fillStyle = rgba(col, 0.08); c.fillRect(xx, yy, 2.4, 2.4); } c.font = `bold ${h * 0.5}px Menlo`; c.fillStyle = col; c.textAlign = 'center'; c.fillText(text, x + w / 2, y + h * 0.66); c.textAlign = 'left'; glow(c, x + w / 2, y + h / 2, w * 0.4, col, 0.15); }
+  function candle(c, x, y, h, col) { c.fillStyle = '#e9e0cf'; c.fillRect(x - 4, y - h, 8, h); glow(c, x, y - h - 6, 26, col, 0.9); c.fillStyle = mix(col, '#ffffff', 0.5); c.beginPath(); c.ellipse(x, y - h - 6, 3, 7, 0, 0, 7); c.fill(); }
+  function arch(c, x, y, w, h, col, lw = 2) { c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); c.moveTo(x, y + h); c.lineTo(x, y + h * 0.42); c.quadraticCurveTo(x, y + h * 0.05, x + w / 2, y); c.quadraticCurveTo(x + w, y + h * 0.05, x + w, y + h * 0.42); c.lineTo(x + w, y + h); c.stroke(); }
+  function circuit(c, x, y, w, h, col, seed, n = 40) { const R = rng(seed); c.strokeStyle = col; c.lineWidth = 1; for (let i = 0; i < n; i++) { let px = x + R() * w, py = y + R() * h; c.beginPath(); c.moveTo(px, py); for (let k = 0; k < 3; k++) { if (R() < 0.5) px += (R() - 0.5) * 120; else py += (R() - 0.5) * 80; px = Math.max(x, Math.min(x + w, px)); py = Math.max(y, Math.min(y + h, py)); c.lineTo(px, py); } c.stroke(); c.fillStyle = col; c.beginPath(); c.arc(px, py, 2, 0, 7); c.fill(); } }
+  function table(c, x0, x1, y0, y1, inset, fill, edge) { c.fillStyle = fill; c.beginPath(); c.moveTo(x0 + inset, y0); c.lineTo(x1 - inset, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); c.closePath(); c.fill(); c.strokeStyle = edge; c.lineWidth = 2; c.stroke(); }
+  return { rng, setup, rgba, mix, glow, txt, sigil, brewMap, cauldron, vial, crystal, bumper, insert, flipper, dmd, candle, arch, circuit, table, ESS };
+})();
+</script>
+<script>
+const W=1488,H=760;
+(function(){const c=AL.setup(document.getElementById('hero'));
+  let g=c.createLinearGradient(0,0,0,H);g.addColorStop(0,'#141a3c');g.addColorStop(1,'#0b2a33');c.fillStyle=g;c.fillRect(0,0,W,H);
+  const R=AL.rng(3);c.strokeStyle='rgba(120,220,230,.08)';for(let i=0;i<120;i++){const x=R()*W,y=R()*H;c.beginPath();c.moveTo(x,y);c.lineTo(x+20+R()*40,y);c.stroke();}
+  // iso block: top-face centre (x,y), half widths a (x), b (y), height h
+  function block(x,y,a,b,h,top,side,moss){c.fillStyle=side;c.beginPath();c.moveTo(x-a,y);c.lineTo(x,y+b);c.lineTo(x,y+b+h);c.lineTo(x-a,y+h);c.closePath();c.fill();
+    c.fillStyle=AL.mix(side,'#000000',.25);c.beginPath();c.moveTo(x+a,y);c.lineTo(x,y+b);c.lineTo(x,y+b+h);c.lineTo(x+a,y+h);c.closePath();c.fill();
+    c.fillStyle=top;c.beginPath();c.moveTo(x,y-b);c.lineTo(x+a,y);c.lineTo(x,y+b);c.lineTo(x-a,y);c.closePath();c.fill();
+    c.strokeStyle='rgba(0,0,0,.35)';c.lineWidth=1;for(let k=1;k<4;k++){c.beginPath();c.moveTo(x-a+k*a/2,y+h*0.25*k);c.lineTo(x-a+k*a/2,y+h*0.25*k+6);c.stroke();}
+    if(moss){c.strokeStyle='rgba(120,190,110,.55)';c.lineWidth=3;c.beginPath();c.moveTo(x-a,y);c.lineTo(x-a*.4,y+b*.6);c.stroke();}}
+  // corner terraces (stepped)
+  const st='#5b5a78',sd='#3a3956';
+  [[190,150,1],[W-190,150,1],[190,H-130,0],[W-190,H-130,0]].forEach(([x,y,hi])=>{block(x,y+(hi?20:0),260,130,hi?90:60,AL.mix(st,'#000000',.15),sd,true);block(x,y-(hi?20:30),200,100,40,st,sd,true);});
+  // bridges
+  c.strokeStyle='#8a6a44';c.lineWidth=10;[[420,250,560,320],[W-420,250,W-560,320],[420,H-210,560,H-300],[W-420,H-210,W-560,H-300]].forEach(([a,b,x,y])=>{c.beginPath();c.moveTo(a,b);c.lineTo(x,y);c.stroke();});
+  // island on pilings
+  const ix=W/2,iy=H/2-10;
+  c.strokeStyle='#5a4428';c.lineWidth=6;for(let i=-3;i<=3;i++){c.beginPath();c.moveTo(ix+i*80,iy+120-Math.abs(i)*30);c.lineTo(ix+i*80,iy+250-Math.abs(i)*30);c.stroke();}
+  block(ix,iy,300,150,46,'#6c6a8a','#45435f',false);
+  // canal ring
+  c.strokeStyle='#3ff0ff';c.globalAlpha=.55;c.lineWidth=14;c.beginPath();c.moveTo(ix,iy-122);c.lineTo(ix+244,iy);c.lineTo(ix,iy+122);c.lineTo(ix-244,iy);c.closePath();c.stroke();c.globalAlpha=1;
+  c.strokeStyle='rgba(255,255,255,.35)';c.lineWidth=1.5;c.stroke();
+  // 3x3 diamond grid
+  const labels=[['MORTAR','KNOB A','JEWELS'],['MOD','CAULDRON','FILTER'],['HEAT','KNOB B','FADERS']],u=48;
+  for(let r=0;r<3;r++)for(let k=0;k<3;k++){const gx=ix+(k-r)*u,gy=iy+(k+r-2)*u/2;const centre=r===1&&k===1;
+    c.fillStyle=centre?'#123a48':'#2a2c48';c.strokeStyle=centre?'#3ff0ff':'#8a8fb8';c.lineWidth=1.5;c.beginPath();c.moveTo(gx,gy-u/2+2);c.lineTo(gx+u-2,gy);c.lineTo(gx,gy+u/2-2);c.lineTo(gx-u+2,gy);c.closePath();c.fill();c.stroke();
+    if(centre){AL.glow(c,gx,gy-24,70,'#3ff0ff',.4);c.strokeStyle='#ffb347';c.lineWidth=1.5;c.beginPath();c.ellipse(gx,gy-34,40,12,0,0,7);c.stroke();AL.sigil(c,gx,gy-34,9,5,'#3ff0ff',1);}
+    else if(labels[r][k]==='JEWELS'){for(let a=0;a<4;a++)for(let b=0;b<4;b++){c.fillStyle=(a+b)%3?'#3ff0ff':'#ffb347';c.fillRect(gx-14+a*7,gy-8+b*5,4,3);}}
+    else if(labels[r][k]==='HEAT'){c.fillStyle='#ff6a2a';for(let a=0;a<5;a++)c.fillRect(gx-12+a*5,gy-6,3,12);AL.glow(c,gx,gy,30,'#ff6a2a',.35);}
+    else{c.fillStyle='#b9b6d0';c.beginPath();c.ellipse(gx,gy-3,9,5,0,0,7);c.fill();}
+    AL.txt(c,labels[r][k],gx,gy+16,'#e9ecff',9,'center');}
+  // marbles on the canal + wells
+  [[ix-244,iy,'SEED','#ffffff'],[ix,iy-122,'MORPH A','#3ff0ff'],[ix+244,iy,'MOD','#8be08a'],[ix,iy+122,'MORPH B','#ff4fd8']].forEach(([x,y,t,col])=>{c.strokeStyle='rgba(255,255,255,.6)';c.lineWidth=1.5;c.beginPath();c.arc(x,y,13,0,7);c.stroke();AL.txt(c,t,x,y-20,'#cfe9ff',9,'center');});
+  [[ix-180,iy-30,'#3ff0ff'],[ix+120,iy-60,'#ff4fd8'],[ix+150,iy+48,'#ffb347'],[ix,iy-122,'#3ff0ff']].forEach(([x,y,col])=>{AL.glow(c,x,y,22,col,.5);let gr=c.createRadialGradient(x-3,y-3,1,x,y,9);gr.addColorStop(0,'#ffffff');gr.addColorStop(.5,col);gr.addColorStop(1,AL.mix(col,'#000000',.5));c.fillStyle=gr;c.beginPath();c.arc(x,y,8,0,7);c.fill();});
+  // room 1: vials + pipes (upper left)
+  const vc=['#3ff0ff','#ffb347','#ff4fd8','#8be08a'];vc.forEach((col,i)=>{const x=90+i*58,y=125-i*10;AL.glow(c,x,y-40,50,col,.35);c.fillStyle=AL.rgba(col,.35);c.strokeStyle='rgba(255,255,255,.6)';c.lineWidth=1.5;c.beginPath();c.roundRect(x-16,y-90,32,80,[16,16,4,4]);c.fill();c.stroke();c.fillStyle=col;c.fillRect(x-14,y-40,28,28);c.fillStyle='#8a6a44';c.fillRect(x-19,y-12,38,14);
+    c.strokeStyle=col;c.lineWidth=3;c.beginPath();c.moveTo(x,y+2);c.bezierCurveTo(x,y+60,ix-300+i*20,iy-90,ix-230+i*12,iy-30);c.stroke();});
+  AL.txt(c,'1 · VIAL LAB & MIXER',170,30,'#ffb347',12,'center');
+  // room 2: dome + helix (upper right)
+  const dx=W-150,dy=110;c.fillStyle='rgba(120,220,170,.18)';c.strokeStyle='rgba(180,255,220,.7)';c.lineWidth=1.5;c.beginPath();c.arc(dx,dy,70,Math.PI,0);c.lineTo(dx+70,dy+20);c.lineTo(dx-70,dy+20);c.closePath();c.fill();c.stroke();for(let k=-2;k<=2;k++){c.beginPath();c.moveTo(dx+k*25,dy+20);c.quadraticCurveTo(dx+k*25,dy-60,dx,dy-70);c.stroke();}
+  for(let k=0;k<9;k++){const t=k/8,x=dx-80-t*260,y=dy+40+t*190;c.strokeStyle='rgba(200,240,255,.55)';c.lineWidth=5;c.beginPath();c.ellipse(x+30*Math.sin(k*1.2),y,40,12,0,0,Math.PI);c.stroke();}
+  [[dx-110,dy+70,'#ff4fd8'],[dx-200,dy+140,'#ffb347'],[dx-280,dy+200,'#3ff0ff']].forEach(([x,y,col])=>{AL.glow(c,x,y,20,col,.5);c.fillStyle=col;c.beginPath();c.arc(x,y,7,0,7);c.fill();});
+  AL.txt(c,'2 · ORB CONSERVATORY + HELIX',W-190,30,'#ffb347',12,'center');
+  // room 3: rack (lower left)
+  const rx=110,ry=H-230;c.fillStyle='#4a3424';c.fillRect(rx,ry,170,130);const cats=['#3ff0ff','#b48cff','#ffb347','#8be08a','#ff4fd8','#6aa8ff'];for(let a=0;a<4;a++)for(let b=0;b<3;b++){const col=cats[(a+b*2)%6];c.fillStyle=AL.rgba(col,.8);c.fillRect(rx+10+a*40,ry+12+b*38,30,28);}
+  c.fillStyle='#ffb347';c.fillRect(rx+180,ry+40,70,26);AL.txt(c,'+ module.zon',rx+215,ry+58,'#111',10,'center');AL.txt(c,'3 · PLUG-IN RACK',rx+85,H-20,'#ffb347',12,'center');
+  // room 4: furnace, DMD, press (lower right)
+  const fx=W-300,fy=H-200;c.fillStyle='#8a5a34';c.beginPath();c.arc(fx,fy+40,46,0,7);c.fill();AL.glow(c,fx,fy+44,70,'#ff6a2a',.7);c.fillStyle='#ff9a3a';c.fillRect(fx-18,fy+30,36,26);
+  AL.dmd(c,fx+70,fy-10,130,60,'−9 LUFS','#ffb347');c.fillStyle='#b98a4a';c.fillRect(fx+220,fy+10,40,90);c.fillRect(fx+205,fy,70,14);c.fillStyle='#ffb347';c.fillRect(fx+232,fy+70,16,20);AL.glow(c,fx+240,fy+80,30,'#ffb347',.5);
+  AL.txt(c,'SEAL',fx+240,fy-8,'#ffb347',10,'center');AL.txt(c,'4 · HEAT · READOUT · SEAL',W-210,H-20,'#ffb347',12,'center');
+})();
+(function(){const host=document.getElementById('sizes');
+  function frame(w,h,title,parts){const d=document.createElement('div');d.innerHTML=`<div style="font:600 13px var(--ui);color:var(--a3);margin-bottom:6px">${title}</div>`;const s=document.createElement('div');s.className='wf';s.style.cssText=`width:${w}px;height:${h}px`;
+    parts.forEach(([x,y,ww,hh,t,cls,poly])=>{const b=document.createElement('div');b.className='b '+(cls||'');b.style.cssText=`left:${x*w}px;top:${y*h}px;width:${ww*w}px;height:${hh*h}px`+(poly?`;clip-path:${poly};border-radius:0;background:rgba(255,179,71,.12)`:'');b.textContent=t;s.appendChild(b);});d.appendChild(s);host.appendChild(d);}
+  frame(470,294,'1440 × 900 · full',[[0,0,1,.07,'bar'],[0,.08,.3,.36,'1 vials'],[.7,.08,.3,.36,'2 conservatory'],[0,.6,.3,.36,'3 rack'],[.7,.6,.3,.36,'4 seal'],[.28,.2,.44,.62,'island · canal · 3×3 grid','m']]);
+  frame(330,206,'1024 × 640 · wedges',[[0,0,1,.08,'bar'],[0,.08,.2,.3,'1','h','polygon(0 0,100% 0,0 100%)'],[.8,.08,.2,.3,'2','h','polygon(0 0,100% 0,100% 100%)'],[0,.7,.2,.3,'3','h','polygon(0 0,100% 100%,0 100%)'],[.8,.7,.2,.3,'4','h','polygon(100% 0,100% 100%,0 100%)'],[.15,.14,.7,.8,'island + canal (≈70 %)','m']]);
+  frame(250,170,'≤ 900 × 560 · flat bench',[[0,0,1,.1,'bar'],[.05,.14,.6,.62,'3×3 grid + map','m'],[.68,.14,.27,.62,'panel'],[0,.8,1,.08,'marble tray'],[0,.9,1,.1,'Vials · Conserv. · Rack · Seal']]);
+  frame(330,206,'Plain view (\\) · same project',[[0,0,1,.07,'bar'],[0,.08,.2,.84,'browser = rack'],[.21,.08,.58,.5,'arrangement'],[.21,.6,.58,.32,'devices = brew chain'],[.8,.08,.2,.84,'mixer = vials']]);
+})();
+</script>
+<script>window.addEventListener('load',()=>{const m=document.createElement('meta');m.name='h';m.content=String(Math.ceil(document.documentElement.scrollHeight));document.head.appendChild(m);});</script>
+</body></html>

@@ -72,6 +72,19 @@ pub fn compileClipNotes(a: std.mem.Allocator, p: *const core.Project, t: *const 
 }
 
 fn appendClipNotes(a: std.mem.Allocator, out: *std.ArrayList(NoteC), p: *const core.Project, t: *const core.Track, c: *const core.MidiClip, bpm: f64, sr: f64) !void {
+    if (!c.loop.active()) return appendPassNotes(a, out, p, t, c, bpm, sr);
+    // Live's clip loop: each pass plays its own window of the content
+    var buf: [1024]core.project.LoopPass = undefined;
+    for (core.project.midiPasses(&buf, c)) |ps| {
+        var z = c.*;
+        z.start = ps.start;
+        z.length = ps.length;
+        z.offset = ps.offset;
+        try appendPassNotes(a, out, p, t, &z, bpm, sr);
+    }
+}
+
+fn appendPassNotes(a: std.mem.Allocator, out: *std.ArrayList(NoteC), p: *const core.Project, t: *const core.Track, c: *const core.MidiClip, bpm: f64, sr: f64) !void {
     const smp = struct {
         fn f(tk: core.Tick, b: f64, s: f64) i64 {
             return @intFromFloat(@round(core.time.tickToSample(tk, b, s)));
@@ -369,6 +382,19 @@ pub const RecMsg = struct {
 };
 pub const RecRing = Spsc(RecMsg, 4096);
 
+/// Live's Capture MIDI: every live input message (auditions excluded), recording or not, with
+/// the renderer's free-running frame clock and, while the transport plays, its song tick. The
+/// control thread keeps the recent ones and turns a phrase into a clip on request.
+pub const CapMsg = struct {
+    msg: Msg,
+    /// Frames the renderer had processed when the message plays (monotonic, never reset).
+    frame: i64,
+    /// Song tick of the message while playing (meaningless when `playing` is false).
+    tick: core.Tick,
+    playing: bool,
+};
+pub const CapRing = Spsc(CapMsg, 4096);
+
 pub const RecNote = struct { tick: core.Tick, length: core.Tick, key: u8, velocity: f32 };
 
 /// A finished MIDI take: a clip [start, end) on `track` with notes relative to `start`.
@@ -597,4 +623,24 @@ test "MIDI depth: per-note curves on the song grid are chunking-independent; not
     const lastp = runs[0][counts[0] - 2];
     try testing.expectEqual(@as(i64, @intFromEnum(plugins.types.NoteKind.expr)), lastp[1]);
     try testing.expect(lastp[2] > 11_500); // last grid sample at 97 % of the note
+}
+
+test "clip loop: a looped MIDI clip extended on the timeline repeats its loop; off plays through" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{ .tempo_bpm = 120 };
+    defer p.deinit(gpa);
+    const q = core.time.ticks_per_quarter;
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("K"), .kind = .midi } })).created;
+    const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 0, .length = q } })).created;
+    try testing.expect(p.tracks.items[0].midi_clips.items[0].loop.on); // Live: new MIDI clips loop
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 0, .length = q / 2, .key = 60 } });
+    _ = try p.apply(gpa, .{ .trim_midi_clip = .{ .clip = c, .start = 0, .length = 4 * q, .offset = 0 } }); // right edge → 4 beats
+    var notes = try compileNotes(gpa, &p, &p.tracks.items[0], 120, 48000);
+    try testing.expectEqual(@as(usize, 4), notes.len); // one per pass
+    try testing.expectEqual(@as(i64, 3 * 24000), notes[3].start);
+    gpa.free(notes);
+    _ = try p.apply(gpa, .{ .set_clip_loop = .{ .clip = c, .on = false, .start = 0, .end = q } });
+    notes = try compileNotes(gpa, &p, &p.tracks.items[0], 120, 48000);
+    defer gpa.free(notes);
+    try testing.expectEqual(@as(usize, 1), notes.len);
 }

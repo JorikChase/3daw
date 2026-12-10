@@ -542,7 +542,13 @@ pub fn orgLayout(v: *const View, r: Rect) OrgLayout {
             const jf: f32 = @floatFromInt(j);
             const x = if (gi == 0) L.pond.x + L.pond.w / 2 else L.pond.x + 40 + (L.pond.w - 80) * (jf + 0.5) / kf;
             L.pos[idx] = .{ x, base - @as(f32, @floatFromInt(gi)) * row_h };
-            L.rad[idx] = if (gi == 0) 22 else @max(10, 18 - @as(f32, @floatFromInt(gi)) * 1.5);
+            // D96: a short or narrow pond packs the rows and columns closer than the orbs were
+            // wide (they overlapped at 560 pt tall): the radius fits half a row and half a
+            // column, but stays a 12 pt target
+            const want: f32 = if (gi == 0) 22 else @max(10, 18 - @as(f32, @floatFromInt(gi)) * 1.5);
+            const col_w = if (gi == 0) L.pond.w else (L.pond.w - 80) / kf;
+            const fit = @min(if (rows > 1) row_h * 0.48 else want, col_w * 0.48);
+            L.rad[idx] = @max(6, @min(want, fit));
         }
     }
     return L;

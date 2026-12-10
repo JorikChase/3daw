@@ -214,7 +214,7 @@ these numbers.
 
 ## 6. Implementation in 3DAW
 
-**Draw list.** A new instance kind, `glass` (13), whose fields are packed by `src/ui/glass.zig`:
+**Draw list.** A new instance kind, `glass` (14; 13 is the 3MAGIC iso prism from main), whose fields are packed by `src/ui/glass.zig`:
 
 | Field | Holds |
 |---|---|

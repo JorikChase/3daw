@@ -8,7 +8,7 @@ Each one is a device kind on the native-FX path (`core.fx` param tables), so it 
 modulation, MCP param tools, collab sync, undo and the generic param columns for free. It sits at
 chain index 0 as the track's instrument (`Device.instrument`).
 
-| | Sampler | Drum Rack | Specimen |
+| | Sampler | Drum Rack (Sampler Rack) | Specimen |
 |---|---|---|---|
 | Kind | `sampler` | `drums` | `specimen` |
 | Params (`fx.*`) | 27: volume, pan, transpose, fine, amp ADSR, vel→amp, filter type (off, LP 12 SVF, LP 24 ladder, HP 12, BP 12), cutoff, resonance, filter env + ADSR, key track, vel→filter, pitch env + decay, glide, mode (poly/mono/legato), voices, round robin (off/cycle/random), slide→filter, pressure→amp | 3 global (volume, transpose, vel→amp) + 16 per pad (`fx.pad`) | 24: volume, morph, mutate, grow, seed A/B, wave, FM, noise, cutoff, resonance, ADSR, LFO rate/depth/target, unison, detune, glide, voices, width, transpose |
@@ -115,7 +115,7 @@ chain index 0 as the track's instrument (`Device.instrument`).
 - **A-I1** Instruments are device kinds on the native-FX path, not internal CLAP plug-ins (same
   state, automation and collab path as the built-in FX).
 - **A-I2** Pad sends A/B go to the first and second return tracks of the project, post-fader.
-- **A-I3** Drum pads are one-shot: note-off is ignored. A choke (or the decay) ends a pad, and
+- **A-I3** Drum pads are one-shot by default: note-off is ignored (a pad in Gate mode releases on it, see [sampler-rack.md](sampler-rack.md)). A choke (or the decay) ends a pad, and
   Release is the choke fade.
 - **A-I4** The per-pad "own FX" is a fixed chain (filter, drive, crush, pan, gain, sends), not an
   arbitrary device chain per pad.

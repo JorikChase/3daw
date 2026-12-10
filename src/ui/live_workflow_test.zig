@@ -1,0 +1,918 @@
+//! docs/live-workflow.md: Live-style arrangement editing driven like a user (pointer + keys),
+//! with every `arrange` request applied through core.arrange as one undo step.
+const std = @import("std");
+const core = @import("core");
+const T = @import("types.zig");
+const tk = @import("tokens.zig");
+const view = @import("view.zig");
+const av = @import("areas_view.zig");
+const wsp = @import("workspace.zig");
+const arrsel = @import("arrsel_ui.zig");
+
+const testing = std.testing;
+const View = view.View;
+const Name = core.Name;
+const Tick = core.Tick;
+const Id = core.Id;
+const tpq = core.time.ticks_per_quarter;
+
+const Applier = struct {
+    gpa: std.mem.Allocator,
+    p: *core.Project,
+    h: *core.History,
+    key: u64,
+    pub fn apply(s: Applier, c: core.Command) !core.project.Applied {
+        return s.h.do(s.gpa, s.p, c, s.key);
+    }
+    pub fn project(s: Applier) *const core.Project {
+        return s.p;
+    }
+};
+
+const F = struct {
+    gpa: std.mem.Allocator,
+    p: core.Project,
+    h: core.History = .{},
+    v: View,
+    status: T.Status = .{},
+    steps: u64 = 0,
+
+    fn init(gpa: std.mem.Allocator) !F {
+        var p: core.Project = .{};
+        errdefer p.deinit(gpa);
+        _ = try p.addMedia(gpa, "media/0001.wav", 48_000, 2, 48_000 * 60);
+        for (0..3) |i| {
+            var b: [8]u8 = undefined;
+            const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from(try std.fmt.bufPrint(&b, "T{d}", .{i})) } })).created;
+            _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 4 * tpq } });
+            _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 8 * tpq, .length = 8 * tpq, .offset = 48_000 } });
+        }
+        var v = try View.init(gpa, tk.defaults());
+        v.resize(1440, 900, 2);
+        v.arr.body_selects = true; // Live's clip grammar (on by default in the Arrange + Session layout)
+        return .{ .gpa = gpa, .p = p, .v = v };
+    }
+    fn deinit(f: *F) void {
+        f.v.deinit();
+        f.h.deinit(f.gpa);
+        f.p.deinit(f.gpa);
+    }
+    fn frame(f: *F) !void {
+        return f.apply(f.v.update(&f.p, f.status, .{}));
+    }
+    /// Apply the requests queued outside a frame (e.g. a menu item chosen directly).
+    fn flush(f: *F) !void {
+        return f.apply(f.v.requests.items);
+    }
+    fn apply(f: *F, reqs: []const T.Request) !void {
+        const out = try f.gpa.dupe(T.Request, reqs);
+        f.v.requests.clearRetainingCapacity();
+        defer f.gpa.free(out);
+        for (out) |r| switch (r) {
+            .edit => |e| {
+                f.steps += 1;
+                _ = try f.h.do(f.gpa, &f.p, e.cmd, 0);
+            },
+            .arrange => |a| {
+                f.steps += 1;
+                _ = try core.arrange.run(Applier{ .gpa = f.gpa, .p = &f.p, .h = &f.h, .key = 0xA000 + f.steps }, f.gpa, a);
+            },
+            .transport => |t| switch (t) {
+                .set_loop => |l| {
+                    f.status.loop_start = l.start;
+                    f.status.loop_end = l.end;
+                },
+                .toggle_loop => f.status.loop_on = !f.status.loop_on,
+                .locate => |x| f.status.playhead = x,
+                else => {},
+            },
+            else => {},
+        };
+    }
+    fn key(f: *F, k: T.Key, mods: T.Mods) !void {
+        try f.v.inject(.{ .key = .{ .key = k, .mods = mods } });
+        try f.frame();
+    }
+    fn xy(f: *F, track: usize, t: Tick) [2]f32 {
+        const L = f.v.layout();
+        const row = f.v.trackRow(L, track);
+        return .{ f.v.tickToX(L, t), row.y + row.h / 2 };
+    }
+    /// Press at (track a, time ta), drag to (track b, time tb), release.
+    fn dragSel(f: *F, a: usize, ta: Tick, b: usize, tb: Tick, mods: T.Mods) !void {
+        try f.frame(); // hit nodes of the current model (a user never clicks within one frame of an edit)
+        const p0 = f.xy(a, ta);
+        const p1 = f.xy(b, tb);
+        try f.v.inject(.{ .pointer_down = .{ .x = p0[0], .y = p0[1], .mods = mods } });
+        try f.v.inject(.{ .pointer_move = .{ .x = p1[0], .y = p1[1], .mods = mods } });
+        try f.v.inject(.{ .pointer_up = .{ .x = p1[0], .y = p1[1], .mods = mods } });
+        try f.frame();
+    }
+    fn clickAt(f: *F, track: usize, t: Tick, mods: T.Mods) !void {
+        try f.frame();
+        const c = f.xy(track, t);
+        try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1], .mods = mods } });
+        try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1], .mods = mods } });
+        try f.frame();
+    }
+    /// Click a clip's title bar (selects the clip, as in Live).
+    fn clickTitle(f: *F, track: usize, t: Tick, mods: T.Mods) !void {
+        try f.frame();
+        const L = f.v.layout();
+        const row = f.v.trackRow(L, track);
+        const c = [2]f32{ f.v.tickToX(L, t), row.y + 6 };
+        try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1], .mods = mods } });
+        try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1], .mods = mods } });
+        try f.frame();
+    }
+    fn clipsOn(f: *F, track: usize) usize {
+        return f.p.tracks.items[track].clips.items.len;
+    }
+    fn endOf(f: *F, track: usize) Tick {
+        var e: Tick = 0;
+        for (f.p.tracks.items[track].clips.items) |c| e = @max(e, c.start + c.length);
+        return e;
+    }
+};
+
+const cmd: T.Mods = .{ .cmd = true };
+const cmd_shift: T.Mods = .{ .cmd = true, .shift = true };
+
+test "Live workflow: lane drag selects time over tracks; ⌘E splits there; ⌘Z undoes it in one step" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    // pointer on the lanes for the arrangement keys
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.dragSel(0, 2 * tpq, 1, 12 * tpq, .{});
+    const r = arrsel.range(&f.v);
+    try testing.expect(f.v.arr.on);
+    try testing.expectEqual(@as(Tick, 2 * tpq), r.start);
+    try testing.expectEqual(@as(Tick, 12 * tpq), r.end);
+    var ids: std.ArrayList(Id) = .empty;
+    defer ids.deinit(gpa);
+    try arrsel.tracks(&f.v, &f.p, &ids, gpa);
+    try testing.expectEqual(@as(usize, 2), ids.items.len);
+    try f.key(.e, cmd);
+    try testing.expectEqual(@as(usize, 4), f.clipsOn(0)); // 0..2 | 2..4 · 8..12 | 12..16
+    try testing.expectEqual(@as(usize, 4), f.clipsOn(1));
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(2)); // not selected
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0));
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(1));
+}
+
+test "Live workflow: ⌘D duplicates the selection after itself and moves the selection; ⌘⇧D / ⌘I / ⌘⇧⌫ time" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.dragSel(0, 9 * tpq, 0, 15 * tpq, .{});
+    try f.key(.d, cmd);
+    try testing.expectEqual(@as(Tick, 21 * tpq), f.endOf(0)); // copy at 15..21 replaced 15..16
+    try testing.expectEqual(@as(Tick, 15 * tpq), arrsel.range(&f.v).start); // on the copy
+    // ⌘I: 4 beats of silence at 16 q → everything from 16 q moves right
+    try f.dragSel(0, 16 * tpq, 0, 20 * tpq, .{});
+    try f.key(.i, cmd);
+    try testing.expectEqual(@as(Tick, 25 * tpq), f.endOf(0));
+    // ⌘⇧⌫: delete it again
+    try f.key(.delete, cmd_shift);
+    try testing.expectEqual(@as(Tick, 21 * tpq), f.endOf(0));
+    // ⌘⇧D: duplicate 1..3 q in time (later material pushed by 2 q)
+    try f.dragSel(0, 1 * tpq, 0, 3 * tpq, .{});
+    try f.key(.d, cmd_shift);
+    try testing.expectEqual(@as(Tick, 23 * tpq), f.endOf(0));
+}
+
+test "Live workflow: clip click, ⌘C, click elsewhere (insert marker), ⌘V; ⌘X then ⌘V moves it" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const c0 = f.p.tracks.items[0].clips.items[0].id;
+    try f.clickTitle(0, 2 * tpq, .{}); // on clip "0..4 q"
+    try testing.expectEqual(@as(?Id, c0), f.v.sel_clip);
+    f.v.pointer = f.xy(0, 2 * tpq);
+    try f.key(.c, cmd);
+    try testing.expectEqual(@as(usize, 1), f.v.arr.board.len);
+    try f.clickAt(2, 20 * tpq, .{}); // insert marker on T2 at 20 q
+    try testing.expect(f.v.arr.on and arrsel.range(&f.v).start == arrsel.range(&f.v).end);
+    try testing.expectEqual(@as(Tick, 20 * tpq), f.status.playhead); // the click located while stopped
+    try f.key(.v, cmd);
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(2));
+    try testing.expectEqual(@as(Tick, 24 * tpq), f.endOf(2));
+    // ⌘X the original, paste it at 30 q on T0
+    try f.clickTitle(0, 2 * tpq, .{});
+    try f.key(.x, cmd);
+    try testing.expectEqual(@as(usize, 1), f.clipsOn(0));
+    try f.clickAt(0, 30 * tpq, .{});
+    try f.key(.v, cmd);
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0));
+    try testing.expectEqual(@as(Tick, 34 * tpq), f.endOf(0));
+}
+
+test "Live workflow: ⌘D on a clicked clip selects the copy, so ⌘D again continues the row (Live)" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickTitle(0, 2 * tpq, .{}); // clip "0..4 q" (the track's 8..16 q clip gets overwritten)
+    const c0 = f.v.sel_clip.?;
+    for (0..3) |_| try f.key(.d, cmd);
+    // a row: 0, 4, 8, 12 q (before the fix every ⌘D rewrote the copy at 4 q)
+    try testing.expectEqual(@as(usize, 4), f.clipsOn(0));
+    for (f.p.tracks.items[0].clips.items) |c| try testing.expectEqual(@as(Tick, 4 * tpq), c.length);
+    // after a frame the selection is the last copy (12..16 q), not the original
+    try f.frame();
+    try testing.expect(f.v.sel_clip != null and f.v.sel_clip.? != c0);
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).start);
+    try testing.expectEqual(@as(Tick, 16 * tpq), arrsel.range(&f.v).end);
+}
+
+test "Live workflow: Cmd-click multi-selection, ←/→ nudge by the grid, ⌘⌥F fades, ⌫ deletes all of them" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickTitle(0, 2 * tpq, .{});
+    try f.clickTitle(1, 10 * tpq, cmd);
+    var sel: std.ArrayList(Id) = .empty;
+    defer sel.deinit(gpa);
+    try arrsel.selectedClips(&f.v, &f.p, &sel, gpa);
+    try testing.expectEqual(@as(usize, 2), sel.items.len);
+    f.v.pointer = f.xy(0, 6 * tpq);
+    const g = arrsel.gridTicks(&f.v, f.p.beats_per_bar);
+    try f.key(.right, .{});
+    try testing.expectEqual(g, f.p.tracks.items[0].clips.items[0].start);
+    try f.key(.f, .{ .cmd = true, .alt = true });
+    try testing.expect(f.p.tracks.items[0].clips.items[0].fade_in > 0);
+    try f.key(.delete, .{});
+    try testing.expectEqual(@as(usize, 1), f.clipsOn(0));
+    try testing.expectEqual(@as(usize, 1), f.clipsOn(1));
+}
+
+test "Live workflow: grid ⌘1/⌘2/⌘3/⌘4/⌘5, ⌘L loops the selection, track keys S C 0 F1" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    // ⌘L with a selection: loop it and switch the loop on
+    try f.dragSel(0, 5 * tpq, 0, 7 * tpq, .{});
+    try f.key(.l, cmd);
+    try testing.expect(f.status.loop_on);
+    try testing.expectEqual(@as(Tick, 5 * tpq), f.status.loop_start);
+    try testing.expectEqual(@as(Tick, 7 * tpq), f.status.loop_end);
+    const g0 = arrsel.gridTicks(&f.v, 4);
+    try f.key(.digit1, cmd);
+    try testing.expectEqual(@divTrunc(g0, 2), arrsel.gridTicks(&f.v, 4));
+    try f.key(.digit2, cmd);
+    try f.key(.digit2, cmd);
+    try testing.expectEqual(g0 * 2, arrsel.gridTicks(&f.v, 4));
+    try f.key(.digit3, cmd);
+    try testing.expectEqual(@divTrunc(g0 * 4, 3), arrsel.gridTicks(&f.v, 4));
+    try f.key(.digit3, cmd);
+    try f.key(.digit5, cmd); // fixed: zooming no longer changes it
+    const fixed = arrsel.gridTicks(&f.v, 4);
+    f.v.ppq *= 8;
+    try testing.expectEqual(fixed, arrsel.gridTicks(&f.v, 4));
+    try f.key(.digit4, cmd); // snap off: positions pass through
+    try testing.expectEqual(@as(Tick, 12345), f.v.snap(12345, .{}));
+    try f.key(.digit4, cmd);
+    // track keys act on the selected track (T0)
+    try f.key(.s, .{});
+    try f.key(.c, .{});
+    try f.key(.digit0, .{});
+    try testing.expect(f.p.tracks.items[0].solo and f.p.tracks.items[0].arm and f.p.tracks.items[0].mute);
+    // D111: F2 renames now (⌘R is the render dialog); the activators keep F1, F3–F8
+    try f.key(.f2, .{});
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .track);
+    try f.key(.escape, .{});
+    try f.key(.f3, .{}); // F3: the third track's activator
+    try testing.expect(f.p.tracks.items[2].mute);
+}
+
+test "D111 F-keys: F1, F3–F8 toggle tracks 1, 3–8's activators; F2 renames (never mutes track 2); ⌘R never renames" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    for (3..8) |i| { // eight tracks
+        var b: [8]u8 = undefined;
+        _ = try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from(try std.fmt.bufPrint(&b, "T{d}", .{i})) } });
+    }
+    try f.frame();
+    const keys = [_]T.Key{ .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8 };
+    for (keys, 0..) |k, n| {
+        if (k == .f2) continue;
+        try f.key(k, .{});
+        for (f.p.tracks.items[0..8], 0..) |t, i| try testing.expectEqual(i == n, t.mute);
+        try f.key(k, .{}); // again: back on
+        try testing.expect(!f.p.tracks.items[n].mute);
+    }
+    // F2: the selected track's name field, and no activator change anywhere
+    f.v.sel_track = f.p.tracks.items[1].id;
+    f.v.sel_clip = null;
+    try f.key(.f2, .{});
+    for (f.p.tracks.items) |t| try testing.expect(!t.mute);
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .track and f.v.arr.rename.?.id == f.p.tracks.items[1].id);
+    try f.key(.backspace, .{ .cmd = true }); // clear the old name
+    try f.v.inject(.{ .text = .{ .text = "Bass" } });
+    try f.key(.enter, .{});
+    try testing.expect(f.v.arr.rename == null);
+    try testing.expectEqualStrings("Bass", f.p.tracks.items[1].name.slice());
+    // ⌘R: the render dialog, not a rename
+    _ = try keyReqs(&f, .r, .{ .cmd = true });
+    try testing.expect(f.v.arr.rename == null);
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
+}
+
+/// One key, then the frame's requests (not applied).
+fn keyReqs(f: *F, k: T.Key, mods: T.Mods) ![]const T.Request {
+    try f.v.inject(.{ .key = .{ .key = k, .mods = mods } });
+    return f.v.update(&f.p, f.status, .{});
+}
+
+test "D111 ⌘R: the render dialog opens on the time selection over two tracks; loop; end marker; ⌘⇧R; double-click renames" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const render = @import("render_ui.zig");
+    try f.frame();
+    // a time selection over T0 and T1, bars 2–4
+    f.v.arr.on = true;
+    f.v.arr.t0 = 4 * tpq;
+    f.v.arr.t1 = 12 * tpq;
+    f.v.arr.tr_anchor = f.p.tracks.items[0].id;
+    f.v.arr.tr_end = f.p.tracks.items[1].id;
+    try f.frame();
+    const reqs = try keyReqs(&f, .r, .{ .cmd = true });
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
+    var asked = false;
+    for (reqs) |r| asked = asked or (r == .render_dialog and r.render_dialog == .load);
+    try testing.expect(asked);
+    try testing.expectEqual(@as(Tick, 4 * tpq), f.v.render.start);
+    try testing.expectEqual(@as(Tick, 8 * tpq), f.v.render.len);
+    try testing.expectEqual(core.render_opts.Mode.selected, f.v.render.s.mode);
+    try testing.expectEqual(@as(usize, 2), f.v.render.n_tracks);
+    try testing.expectEqual(f.p.tracks.items[0].id, f.v.render.tracks[0]);
+    try testing.expectEqual(f.p.tracks.items[1].id, f.v.render.tracks[1]);
+    // the sheet is in the tree with the prefilled values
+    try f.frame();
+    try testing.expect(f.v.findNode(.{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.export_), .val = 0 } }) != null);
+    // Enter = Export…: one go request with the range and tracks
+    const go = try keyReqs(&f, .enter, .{});
+    var got: ?core.render_opts.Request = null;
+    for (go) |r| if (r == .render_dialog and r.render_dialog == .go) {
+        got = r.render_dialog.go;
+    };
+    try testing.expect(got != null);
+    try testing.expectEqual(@as(Tick, 12 * tpq), got.?.end);
+    try testing.expectEqual(@as(usize, 2), got.?.tracks.len);
+    try testing.expect(f.v.render.rendering);
+    render.finished(&f.v, true);
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+    // no selection, loop on: the loop brace (⌘⇧R works too); mode falls back to Main
+    f.v.arr.on = false;
+    f.status.loop_on = true;
+    f.status.loop_start = 16 * tpq;
+    f.status.loop_end = 24 * tpq;
+    try f.frame();
+    _ = try keyReqs(&f, .r, .{ .cmd = true, .shift = true });
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.v.render.start);
+    try testing.expectEqual(core.render_opts.Mode.main, f.v.render.s.mode);
+    try f.key(.escape, .{});
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+    // no loop: the song start to the end marker
+    f.status.loop_on = false;
+    f.v.arr.end_marker = 10 * tpq;
+    try f.frame();
+    _ = try keyReqs(&f, .r, .{ .cmd = true });
+    try testing.expectEqual(@as(Tick, 0), f.v.render.start);
+    try testing.expectEqual(@as(Tick, 10 * tpq), f.v.render.len);
+    // the steppers move by a bar / a beat
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.len), .val = 3 } });
+    try testing.expectEqual(@as(Tick, 14 * tpq), f.v.render.len);
+    try f.key(.escape, .{});
+    // double-click a track name: rename that track
+    try f.frame();
+    const hdr = f.v.findNode(.{ .track_header = f.p.tracks.items[1].id }) orelse return error.SkipZigTest;
+    try f.v.inject(.{ .pointer_down = .{ .x = hdr.rect.x + 30, .y = hdr.rect.y + 8, .clicks = 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = hdr.rect.x + 30, .y = hdr.rect.y + 8 } });
+    try f.frame();
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.id == f.p.tracks.items[1].id);
+}
+
+test "Live workflow: a preset rebinding wins over the default chord" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const w = av.cur(&f.v);
+    const old = w.keys;
+    w.keys = try gpa.dupe(wsp.Binding, &.{.{ .key = .k, .mods = .{ .cmd = true, .alt = true }, .kind = .mode, .action = .from("arr.split"), .target = .{} }});
+    gpa.free(old);
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.dragSel(0, 2 * tpq, 0, 12 * tpq, .{});
+    try f.key(.e, cmd); // the default is gone: no split
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0));
+    try f.key(.k, .{ .cmd = true, .alt = true });
+    try testing.expectEqual(@as(usize, 4), f.clipsOn(0));
+}
+
+const theme = @import("theme.zig");
+
+// D103 + D106: the top bar has exactly one Collab control (share + join in one dialog) and one
+// Settings dropdown in every shipped look × layout, connected or not (hit node and MCP tree entry).
+test "top bar: exactly one Collab and one Settings control in every look and layout" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    av.setDirs(&f.v, "design/presets", null);
+    const looks = [_][]const u8{ "", "console", "terminal", "field", "minimal", "3die", "alien-studio" };
+    const layouts = [_][]const u8{ "3daw_default", "arrange_session", "edit_mix", "patterns_playlist", "alien_studio" };
+    var store = theme.Store.init(gpa, "design/tokens.json", "design/themes");
+    defer store.deinit();
+    var checked: usize = 0;
+    const peers = [_]T.Peer{.{ .id = 7, .name = "Ana", .color = 2 }};
+    for (looks) |look| {
+        const tok = if (look.len == 0) tk.defaults() else store.load(look) catch continue; // away from the repo: skip
+        f.v.setTokens(tok);
+        for (layouts) |lay| {
+            _ = av.openPreset(&f.v, lay) catch continue;
+            for ([_]bool{ false, true }) |sharing| {
+                const pres: T.Presence = if (sharing) .{ .sharing = true, .peers = &peers, .ticket = "3daw:t" } else .{};
+                _ = f.v.update(&f.p, f.status, pres);
+                _ = f.v.update(&f.p, f.status, pres);
+                var collab: usize = 0;
+                var settings: usize = 0;
+                for (f.v.nodes.items) |n| switch (n.target) {
+                    .collab_button => collab += 1,
+                    .settings_button => settings += 1,
+                    else => {},
+                };
+                if (collab != 1 or settings != 1) std.debug.print("look '{s}' layout {s} sharing {}: {d} Collab, {d} Settings\n", .{ look, lay, sharing, collab, settings });
+                try testing.expectEqual(@as(usize, 1), collab);
+                try testing.expectEqual(@as(usize, 1), settings);
+                var aw: std.Io.Writer.Allocating = .init(gpa);
+                defer aw.deinit();
+                try f.v.writeTree(&aw.writer, &f.p, .{});
+                const tree = aw.written();
+                try testing.expectEqual(@as(usize, 1), std.mem.count(u8, tree, "\"id\":\"transport.collab\""));
+                try testing.expectEqual(@as(usize, 1), std.mem.count(u8, tree, "\"id\":\"transport.settings\""));
+                try testing.expectEqual(@as(usize, 0), std.mem.count(u8, tree, "\"id\":\"transport.share\""));
+                try testing.expectEqual(@as(usize, 0), std.mem.count(u8, tree, "\"id\":\"transport.join\""));
+                checked += 1;
+            }
+        }
+    }
+    try testing.expect(checked >= 2);
+}
+
+test "D106 Settings dropdown: a list with the right-click menu style; choosing Radial / List sets it" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const ctx = @import("ctx_menu.zig");
+    const n = f.v.findNode(.settings_button).?;
+    try f.v.inject(.{ .pointer_down = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
+    try f.frame();
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .settings);
+    try testing.expectEqual(ctx.Style.list, f.v.ctx.style); // always a list, whatever the setting
+    var found: ?u8 = null;
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "List")) {
+        found = @intCast(k);
+    };
+    try testing.expect(found != null);
+    ctx.setStyle(&f.v, .list);
+    try testing.expectEqual(ctx.Style.list, f.v.ctx.pref);
+    ctx.close(&f.v);
+    // the Customize ▸ Look sub-level no longer carries the menu style (it moved to Settings)
+    ctx.open(&f.v, .arrangement, @import("area_tree.zig").nil, 300, 300);
+    for (f.v.ctx.items[0..f.v.ctx.n]) |it| try testing.expect(!std.mem.endsWith(u8, it.text(), "menus"));
+    try testing.expectEqual(ctx.Style.list, f.v.ctx.style); // right-click menus now use the list
+}
+
+test "metronome: O toggles it (a transport request), Settings ▸ Metronome sets on/off and the level" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.v.inject(.{ .key = .{ .key = .o } });
+    const reqs = f.v.update(&f.p, f.status, .{});
+    var seen = false;
+    for (reqs) |r| if (r == .transport and r.transport == .metronome) {
+        seen = r.transport.metronome == null; // toggle
+    };
+    try testing.expect(seen);
+    const ctx = @import("ctx_menu.zig");
+    f.status.metronome = true;
+    f.status.metronome_db = -12;
+    try f.frame();
+    ctx.open(&f.v, .settings, @import("area_tree.zig").nil, 100, 40);
+    var on_checked = false;
+    var lvl_checked = false;
+    for (f.v.ctx.items[0..f.v.ctx.n]) |it| {
+        if (std.mem.eql(u8, it.text(), "On (O)")) on_checked = it.checked == true;
+        if (std.mem.eql(u8, it.text(), "Level -12 dB")) lvl_checked = it.checked == true;
+    }
+    try testing.expect(on_checked and lvl_checked);
+}
+
+test "clip context menu: right-click a clip → colour, split here, warp, rename, duplicate, delete" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const ctx = @import("ctx_menu.zig");
+    const c0 = f.p.tracks.items[0].clips.items[1].id; // 8..16 q
+    const pick = struct {
+        fn go(ff: *F, label: []const u8) !void {
+            for (ff.v.ctx.items[0..ff.v.ctx.n], 0..) |it, k| if (std.mem.startsWith(u8, it.text(), label)) {
+                ctx.choose(&ff.v, @intCast(k));
+                try ff.flush();
+                return;
+            };
+            return error.NoSuchItem;
+        }
+    }.go;
+    const rclick = struct {
+        fn go(ff: *F, t: Tick) !void {
+            try ff.frame();
+            const c = ff.xy(0, t);
+            try ff.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1], .button = .right } });
+            try ff.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+            _ = ff.v.update(&ff.p, ff.status, .{});
+        }
+    }.go;
+    try rclick(&f, 12 * tpq);
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .clip and f.v.ctx.clip == c0);
+    try testing.expectEqual(ctx.Style.radial, f.v.ctx.style); // D89 default
+    try pick(&f, "Colour");
+    try pick(&f, "Blue");
+    try f.frame();
+    const blue = ctx.colourRgb(&f.v, 7);
+    try testing.expectEqual(blue, f.p.tracks.items[0].clips.items[1].color);
+    try rclick(&f, 12 * tpq);
+    try pick(&f, "Warp");
+    try f.frame();
+    try testing.expect(f.p.tracks.items[0].clips.items[1].warp.on);
+    try rclick(&f, 12 * tpq);
+    try pick(&f, "Split here");
+    try f.frame();
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(0));
+    try rclick(&f, 14 * tpq); // the right piece (12..16)
+    try pick(&f, "Duplicate");
+    try f.frame();
+    try testing.expectEqual(@as(Tick, 20 * tpq), f.endOf(0));
+    try rclick(&f, 18 * tpq);
+    try pick(&f, "Delete");
+    try f.frame();
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.endOf(0));
+    try rclick(&f, 2 * tpq);
+    try pick(&f, "Rename");
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .clip);
+}
+
+test "loop brace: click it, then ←/→ nudge, ↑/↓ move by its length, ⌘↑/⌘↓ double/halve, ⌘←/⌘→; ⌘F10/⌘F11; start marker + Space" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    f.status.loop_on = true;
+    f.status.loop_start = 4 * tpq;
+    f.status.loop_end = 8 * tpq;
+    try f.frame();
+    try f.frame();
+    const g = arrsel.gridTicks(&f.v, 4);
+    const lb = f.v.findNode(.loop_body) orelse return error.SkipZigTest;
+    try f.v.inject(.{ .pointer_down = .{ .x = lb.rect.x + lb.rect.w / 2, .y = lb.rect.y + 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = lb.rect.x + lb.rect.w / 2, .y = lb.rect.y + 2 } });
+    try f.frame();
+    f.status.loop_start = 4 * tpq; // the click on the brace may have dragged it by 0
+    f.status.loop_end = 8 * tpq;
+    try testing.expect(f.v.arr.loop_sel);
+    f.v.pointer = f.xy(0, 6 * tpq);
+    try f.key(.right, .{});
+    try testing.expectEqual(4 * tpq + g, f.status.loop_start);
+    try f.key(.left, .{});
+    try f.key(.up, .{});
+    try testing.expectEqual(@as(Tick, 8 * tpq), f.status.loop_start);
+    try testing.expectEqual(@as(Tick, 12 * tpq), f.status.loop_end);
+    try f.key(.up, cmd); // double
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.status.loop_end);
+    try f.key(.down, cmd); // halve
+    try testing.expectEqual(@as(Tick, 12 * tpq), f.status.loop_end);
+    try f.key(.right, cmd); // lengthen by the grid
+    try testing.expectEqual(12 * tpq + g, f.status.loop_end);
+    try f.key(.left, cmd);
+    try testing.expectEqual(@as(Tick, 12 * tpq), f.status.loop_end);
+    // a click elsewhere: arrows go back to clips / the insert marker
+    try f.clickAt(2, 20 * tpq, .{});
+    try testing.expect(!f.v.arr.loop_sel);
+    try testing.expectEqual(@as(?Tick, 20 * tpq), f.v.arr.start_marker); // the click set the start marker
+    try f.key(.f10, cmd); // loop start at the insert marker
+    try testing.expectEqual(@as(Tick, 20 * tpq), f.status.loop_start);
+    try f.clickAt(2, 28 * tpq, .{});
+    try f.key(.f11, cmd);
+    try testing.expectEqual(@as(Tick, 28 * tpq), f.status.loop_end);
+    // Space plays from the start marker (locate first)
+    f.status.playhead = 0;
+    try f.v.inject(.{ .key = .{ .key = .space } });
+    const reqs = f.v.update(&f.p, f.status, .{});
+    var located: ?Tick = null;
+    var played = false;
+    for (reqs) |r| if (r == .transport) switch (r.transport) {
+        .locate => |t| located = t,
+        .toggle_play => played = true,
+        else => {},
+    };
+    try testing.expectEqual(@as(?Tick, 28 * tpq), located);
+    try testing.expect(played);
+}
+
+test "zoom: Z to the time selection, X back; W fits the song, H fits the tracks; track colour from the header menu" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 6 * tpq);
+    const ppq0 = f.v.ppq;
+    try f.dragSel(0, 5 * tpq, 0, 7 * tpq, .{});
+    try f.key(.z, .{});
+    try testing.expect(f.v.ppq > ppq0 * 3); // 2 beats now fill the lanes
+    try f.key(.x, .{});
+    try testing.expectEqual(ppq0, f.v.ppq);
+    try f.key(.w, .{});
+    const L = f.v.layout();
+    try testing.expect(f.v.tickToX(L, 16 * tpq) <= L.lanes.x + L.lanes.w + 1); // the song end is in view
+    try f.key(.h, .{});
+    var total: f32 = 0;
+    for (f.p.tracks.items, 0..) |_, i| total += f.v.trackRow(L, i).h;
+    try testing.expect(total <= L.arr.h);
+    // right-click T1's header: Track colour ▸ Green
+    const ctx = @import("ctx_menu.zig");
+    try f.frame();
+    const hn = f.v.findNode(.{ .track_header = f.p.tracks.items[1].id }).?;
+    try f.v.inject(.{ .pointer_down = .{ .x = hn.rect.x + 4, .y = hn.rect.y + 4, .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = hn.rect.x + 4, .y = hn.rect.y + 4 } });
+    _ = f.v.update(&f.p, f.status, .{});
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .headers);
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "Track colour")) ctx.choose(&f.v, @intCast(k));
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "Green")) ctx.choose(&f.v, @intCast(k));
+    try f.flush();
+    try testing.expectEqual(ctx.colourRgb(&f.v, 4), f.p.tracks.items[1].color);
+}
+
+// ------------------------------------------------------------------ live-selection pass
+
+test "insert marker: a click on one track, ⌘E splits only there; Space plays from it" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickAt(1, 10 * tpq, .{}); // inside T1's 8..16 clip body
+    try testing.expect(f.v.arr.on);
+    try testing.expectEqual(arrsel.range(&f.v).start, arrsel.range(&f.v).end); // a marker, no range
+    try testing.expectEqual(@as(?Tick, 10 * tpq), f.v.arr.start_marker);
+    try f.key(.e, cmd);
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(1)); // 0..4 · 8..10 | 10..16
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0));
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(2));
+    f.status.playhead = 0;
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 10 * tpq), f.status.playhead); // located to the marker first
+}
+
+test "time selection: ⇧←/⇧→ move its end by the grid, ⇧↓ adds a track, ↑/↓ move it; ⌘D on 2 tracks" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const g = arrsel.gridTicks(&f.v, 4);
+    try f.dragSel(0, 9 * tpq, 0, 12 * tpq, .{});
+    try f.key(.right, .{ .shift = true });
+    try testing.expectEqual(12 * tpq + g, arrsel.range(&f.v).end);
+    try f.key(.left, .{ .shift = true });
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).end);
+    try f.key(.down, .{ .shift = true });
+    var ids: std.ArrayList(Id) = .empty;
+    defer ids.deinit(gpa);
+    try arrsel.tracks(&f.v, &f.p, &ids, gpa);
+    try testing.expectEqual(@as(usize, 2), ids.items.len);
+    try f.key(.down, .{}); // T1–T2 now
+    ids.clearRetainingCapacity();
+    try arrsel.tracks(&f.v, &f.p, &ids, gpa);
+    try testing.expectEqual(f.p.tracks.items[1].id, ids.items[0]);
+    try testing.expectEqual(f.p.tracks.items[2].id, ids.items[1]);
+    try f.key(.up, .{}); // back to T0–T1
+    try f.key(.d, cmd);
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.endOf(0)); // 12..15 copy inside the clip span
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).start);
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(2)); // untouched
+}
+
+test "⌘0 deactivates MIDI clips in the selection; ⌘⇧M inserts a MIDI clip on an empty MIDI track" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const mt = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("M"), .kind = .midi } })).created;
+    _ = try f.p.apply(gpa, .{ .add_midi_clip = .{ .track = mt, .start = 0, .length = 8 * tpq } });
+    try f.frame();
+    const mi = f.p.trackIndex(mt).?;
+    try f.dragSel(mi, 2 * tpq, mi, 4 * tpq, .{});
+    try f.key(.digit0, cmd);
+    const mc = f.p.tracks.items[mi].midi_clips.items;
+    try testing.expectEqual(@as(usize, 3), mc.len); // split at both edges
+    var muted: usize = 0;
+    for (mc) |c| muted += @intFromBool(c.mute);
+    try testing.expectEqual(@as(usize, 1), muted);
+    try f.dragSel(mi, 12 * tpq, mi, 16 * tpq, .{});
+    try f.key(.m, cmd_shift);
+    try testing.expectEqual(@as(usize, 4), f.p.tracks.items[mi].midi_clips.items.len);
+}
+
+test "panel focus: a click focuses its area, keys go there; the browser's arrows move its highlight" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    av.setDirs(&f.v, "design/presets", null);
+    _ = av.openPreset(&f.v, "arrange_session") catch return error.SkipZigTest; // away from the repo
+    try f.frame();
+    try f.frame();
+    try f.dragSel(0, 9 * tpq, 0, 12 * tpq, .{});
+    try testing.expectEqual(arrsel.Panel.arrangement, arrsel.keyPanel(&f.v));
+    // pointer over another panel: the focused arrangement still takes ⌘D
+    const t = av.tree(&f.v);
+    const bi = t.find("browser") orelse return error.SkipZigTest;
+    var s: @import("area_tree.zig").Solution = .{};
+    av.solve(&f.v, &s);
+    const br = s.rect[bi];
+    f.v.pointer = .{ br.x + br.w / 2, br.y + br.h / 2 };
+    try f.key(.d, cmd);
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).start); // moved onto the copy
+    // a click in the browser focuses it and keeps the arrangement selection
+    try f.v.inject(.{ .pointer_down = .{ .x = br.x + br.w / 2, .y = br.y + br.h - 4 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = br.x + br.w / 2, .y = br.y + br.h - 4 } });
+    try f.frame();
+    try testing.expectEqual(arrsel.Panel.browser, arrsel.keyPanel(&f.v));
+    try testing.expect(f.v.arr.on);
+    if (f.v.ws.browser.items.items.len > 0) {
+        f.v.ws.browser.open[f.v.ws.browser.items.items[0].folder] = true;
+        f.v.ws.browser.sel = null;
+        try f.key(.down, .{});
+        try testing.expect(f.v.ws.browser.sel != null);
+    }
+    const before = f.endOf(0);
+    try f.key(.d, cmd); // not the arrangement's now
+    try testing.expectEqual(before, f.endOf(0));
+    // Esc deselects
+    try f.key(.escape, .{});
+    try testing.expect(!f.v.arr.on);
+}
+
+test "clip gain shows in the title bar and scales the waveform; fades shape it" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const c0 = f.p.tracks.items[0].clips.items[1].id;
+    _ = try f.p.apply(gpa, .{ .set_clip_gain = .{ .clip = c0, .db = -6 } });
+    var c = f.p.tracks.items[0].clips.items[1];
+    var buf: [512]@import("draw.zig").Instance = undefined;
+    var e: @import("draw.zig").Emitter = .{ .out = &buf, .s = 1 };
+    const body = @import("draw.zig").Rect{ .x = 0, .y = 0, .w = 400, .h = 40 };
+    View.shapedAudio(&f.v, &e, body, .{ 0, 100, 0, 100 }, body, 0xffffffff, .audio_clip, 1, false, &c);
+    try testing.expectEqual(@as(usize, 1), e.n);
+    try testing.expect(buf[0].kind & (1 << 9) != 0);
+    const amp: f32 = @as(f32, @floatFromInt(buf[0].kind >> 16)) / 4096;
+    try testing.expectApproxEqAbs(@as(f32, 0.501), amp, 0.01);
+    // a fade-in over a quarter of the clip: slices rise from near 0 to the gain
+    c.fade_in = @divTrunc(c.length, 4);
+    c.gain_db = 0;
+    e.n = 0;
+    View.shapedAudio(&f.v, &e, body, .{ 0, 100, 0, 100 }, body, 0xffffffff, .audio_clip, 1, false, &c);
+    try testing.expect(e.n > 10);
+    const a0: f32 = @as(f32, @floatFromInt(buf[0].kind >> 16)) / 4096;
+    const al: f32 = @as(f32, @floatFromInt(buf[e.n - 1].kind >> 16)) / 4096;
+    try testing.expect(a0 < 0.1);
+    try testing.expectApproxEqAbs(@as(f32, 1), al, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 100), buf[e.n - 1].uv[1], 0.01); // slices tile the source span
+    // the clip bar edits the gain (±1 dB)
+    f.v.sel_clip = c0;
+    try f.frame();
+    try f.frame();
+    if (f.v.findNode(.{ .clip_gain_step = .{ .clip = c0, .delta = 1 } })) |n| {
+        try f.v.inject(.{ .pointer_down = .{ .x = n.rect.x + 4, .y = n.rect.y + 4 } });
+        try f.v.inject(.{ .pointer_up = .{ .x = n.rect.x + 4, .y = n.rect.y + 4 } });
+        try f.frame();
+        try testing.expectEqual(@as(f32, -5), f.p.tracks.items[0].clips.items[1].gain_db);
+    }
+}
+
+// ------------------------------------------------------------------ clip loop + right-click
+
+const cm = @import("ctx_menu.zig");
+
+fn menuHas(v: *const View, label: []const u8) ?u8 {
+    for (v.ctx.items[0..v.ctx.n], 0..) |*it, k| if (std.mem.startsWith(u8, it.text(), label)) return @intCast(k);
+    return null;
+}
+
+test "clip loop: the menu's Loop switches it, a looped clip's right edge extends past its media and repeats with seams" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const c0 = f.p.tracks.items[0].clips.items[0].id; // 0..4 q, media 60 s
+    // right-click in the waveform body → the clip menu, Loop on
+    const n = f.v.findNode(.{ .clip = c0 }).?;
+    try f.v.inject(.{ .pointer_down = .{ .x = n.rect.x + n.rect.w / 2, .y = n.rect.y + n.rect.h - 6, .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = n.rect.x + n.rect.w / 2, .y = n.rect.y + n.rect.h - 6 } });
+    try f.frame();
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .clip and f.v.ctx.clip == c0);
+    cm.choose(&f.v, menuHas(&f.v, "Loop").?);
+    try f.flush();
+    try f.frame();
+    const lp = f.p.tracks.items[0].clips.items[0].loop;
+    try testing.expect(lp.on and lp.start == 0 and lp.end > 0);
+    // the length is now free: extend to 12 q (the media alone would allow it too; the loop repeats)
+    _ = try f.p.apply(gpa, .{ .trim_clip = .{ .clip = c0, .start = 0, .length = 8 * tpq, .offset = 0 } });
+    try f.frame();
+    try f.frame();
+    var seams: usize = 0;
+    for (f.v.nodes.items) |nd| seams += @intFromBool(nd.target == .loop_seam);
+    try testing.expectEqual(@as(usize, 1), seams); // 0..4 | 4..8
+    // the clip bar: LOOP toggles, Loop end +1 beat
+    f.v.sel_clip = c0;
+    f.v.bottom = .devices;
+    try f.frame();
+    try f.frame();
+    if (f.v.findNode(.{ .clip_loop_step = .{ .clip = c0, .what = 2, .delta = 1 } })) |b| {
+        const e0 = f.p.tracks.items[0].clips.items[0].loop.end;
+        try f.v.inject(.{ .pointer_down = .{ .x = b.rect.x + 4, .y = b.rect.y + 4 } });
+        try f.v.inject(.{ .pointer_up = .{ .x = b.rect.x + 4, .y = b.rect.y + 4 } });
+        try f.frame();
+        try testing.expectEqual(e0 + 24_000, f.p.tracks.items[0].clips.items[0].loop.end); // a beat at 120 bpm, 48 kHz
+    }
+}
+
+test "right-click: empty lane → Live's selection menu (insert marker moves there); inside a selection it stays; Control-click is a right-click" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const pt = f.xy(1, 20 * tpq);
+    try f.v.inject(.{ .pointer_down = .{ .x = pt[0], .y = pt[1], .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = pt[0], .y = pt[1] } });
+    try f.frame();
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .selection);
+    try testing.expect(menuHas(&f.v, "Paste") != null and menuHas(&f.v, "Insert silence") != null and menuHas(&f.v, "Duplicate time") != null);
+    try testing.expectEqual(@as(Tick, 20 * tpq), arrsel.range(&f.v).start); // the marker moved there
+    try f.key(.escape, .{});
+    // a selection 9..12 on T0, Control-click inside it: the menu opens, the selection stays
+    try f.dragSel(0, 9 * tpq, 0, 12 * tpq, .{});
+    const q = f.xy(0, 10 * tpq);
+    try f.v.inject(.{ .pointer_down = .{ .x = q[0], .y = q[1], .mods = .{ .ctrl = true } } });
+    try f.v.inject(.{ .pointer_up = .{ .x = q[0], .y = q[1] } });
+    try f.frame();
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .selection);
+    try testing.expectEqual(@as(Tick, 9 * tpq), arrsel.range(&f.v).start);
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).end);
+    // Duplicate time from the menu: later material moves right by 3 q
+    const before = f.endOf(0);
+    cm.choose(&f.v, menuHas(&f.v, "Duplicate time").?);
+    try f.flush();
+    try testing.expectEqual(before + 3 * tpq, f.endOf(0));
+}
+
+test "Space plays from the selection's start, as in Live: a range (either direction), a clip, ⌘-clicked clips" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    // a time selection dragged right to left in the gap between T0's clips: from its left edge
+    f.status.playhead = 0;
+    try f.dragSel(0, 7 * tpq, 0, 5 * tpq, .{});
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 5 * tpq), f.status.playhead);
+    try testing.expectEqual(@as(?Tick, 5 * tpq), f.v.arr.start_marker);
+    // while playing, Space only stops (no jump)
+    f.status.playing = true;
+    f.status.playhead = 6 * tpq;
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 6 * tpq), f.status.playhead);
+    f.status.playing = false;
+    // a clip selected by its title bar: from the clip's start, not where it was clicked
+    try f.clickTitle(1, 12 * tpq, .{});
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 8 * tpq), f.status.playhead);
+    // ⌘-click a second clip: from the earliest selected clip
+    try f.clickTitle(2, 2 * tpq, cmd);
+    f.status.playhead = 3 * tpq;
+    try f.key(.space, .{});
+    try testing.expectEqual(@as(Tick, 0), f.status.playhead);
+}
