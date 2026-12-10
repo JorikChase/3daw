@@ -78,6 +78,7 @@ fn panelRows(p: Panel) []const Row {
             .{ .keys = "⌘L  ⌥⌘F", .what = "Loop the selection / fades" },
             .{ .keys = "S  C  0  U  F2  A", .what = "Solo / arm / activator / fold / rename (or double-click the name) / automation" },
             .{ .keys = "⌘R  ⇧⌘R", .what = "Render dialog (Export Audio) on the current selection" },
+            .{ .keys = "F1  F3–F8", .what = "Activator of track 1, 3–8 (F2 renames)" },
             .{ .keys = "=  -", .what = "Zoom in / out" },
             .{ .keys = "Z", .what = "Zoom to the selection" },
             .{ .keys = "Drop files", .what = "Audio, MIDI, .als or .aaf, where you drop" },

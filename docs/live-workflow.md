@@ -194,7 +194,7 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 |---|---|---|---|
 | Solo selected | S | works | Exclusive in Arrange + Session (Live's default). ⌘-click on a solo button adds to the others. |
 | Arm selected | C | works | Exclusive in Arrange + Session. ⌘-click adds. |
-| Activator (mute) | 0, F1–F8 | partial | F1 and F3–F8 toggle tracks 1 and 3–8. F2 renames (D111), so track 2 has no activator key. |
+| Activator (mute) | 0, F1–F8 | partial | F1 and F3–F8 toggle tracks 1 and 3–8. F2 renames (D111), so track 2 has no activator key. User test: `docs/tests/f2-clash/`. |
 | Fold / unfold group | U | works | Group tracks. |
 | Group / ungroup | ⌘G / ⇧⌘G | works | |
 | Rename | ⌘R | differs | F2, or double-click a track name (D111: ⌘R is the render dialog). Inline field over the name. The selected clip is renamed first, else the selected track. Tab goes on to the next track, Return commits, Esc cancels. Right-click a clip ▸ Rename too. |

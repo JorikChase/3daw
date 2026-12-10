@@ -8,7 +8,7 @@
 //!               cut/copy/paste/duplicate time · ←/→ nudge · ⌘⌥F / ⌘⌥⌫ fades · ⌘A select all
 //!   loop        ⌘L loop the selection (toggle without one) · ⌘⇧L select the loop
 //!   grid        ⌘1 narrow · ⌘2 widen · ⌘3 triplet · ⌘4 snap on/off · ⌘5 fixed / zoom-adaptive
-//!   tracks      S solo · C arm · 0 activator (mute) · U fold · F1–F8 activators · ⌘⇧T MIDI
+//!   tracks      S solo · C arm · 0 activator (mute) · U fold · F1, F3–F8 activators (F2 renames, D111) · ⌘⇧T MIDI
 //!               track · ⌘⌥T return
 //!   transport   F9 record · ⌥⇧F follow · Space after a click plays from the insert marker
 //! Every edit is one `Request.arrange` (core.arrange, one undo step). Keys are workspace
@@ -1233,7 +1233,7 @@ fn trackAction(v: *View, p: *const core.Project, op: []const u8) bool {
         v.req(.add_return);
         return true;
     }
-    if (std.mem.startsWith(u8, op, "activate.")) { // F1–F8: the n-th track's activator
+    if (std.mem.startsWith(u8, op, "activate.")) { // F1, F3–F8: the n-th track's activator (F2 renames, D111)
         const n = std.fmt.parseInt(usize, op["activate.".len..], 10) catch return false;
         var k: usize = 0;
         for (p.tracks.items) |t| if (t.role != .main) {

@@ -1,0 +1,193 @@
+{
+ "part": "f2-clash",
+ "date": "2026-12-10",
+ "passed": 23,
+ "total": 23,
+ "checks": [
+  {
+   "step": "setup",
+   "id": "eight.tracks",
+   "pass": true,
+   "detail": "['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8']"
+  },
+  {
+   "step": "activators",
+   "id": "F1.toggles.track1",
+   "pass": true,
+   "detail": "mute after F1: [True, False, False, False, False, False, False, False]"
+  },
+  {
+   "step": "activators",
+   "id": "F1.again.back_on",
+   "pass": true,
+   "detail": "track 1 mute after the second F1: False"
+  },
+  {
+   "step": "activators",
+   "id": "F3.toggles.track3",
+   "pass": true,
+   "detail": "mute after F3: [False, False, True, False, False, False, False, False]"
+  },
+  {
+   "step": "activators",
+   "id": "F3.again.back_on",
+   "pass": true,
+   "detail": "track 3 mute after the second F3: False"
+  },
+  {
+   "step": "activators",
+   "id": "F4.toggles.track4",
+   "pass": true,
+   "detail": "mute after F4: [False, False, False, True, False, False, False, False]"
+  },
+  {
+   "step": "activators",
+   "id": "F4.again.back_on",
+   "pass": true,
+   "detail": "track 4 mute after the second F4: False"
+  },
+  {
+   "step": "activators",
+   "id": "F5.toggles.track5",
+   "pass": true,
+   "detail": "mute after F5: [False, False, False, False, True, False, False, False]"
+  },
+  {
+   "step": "activators",
+   "id": "F5.again.back_on",
+   "pass": true,
+   "detail": "track 5 mute after the second F5: False"
+  },
+  {
+   "step": "activators",
+   "id": "F6.toggles.track6",
+   "pass": true,
+   "detail": "mute after F6: [False, False, False, False, False, True, False, False]"
+  },
+  {
+   "step": "activators",
+   "id": "F6.again.back_on",
+   "pass": true,
+   "detail": "track 6 mute after the second F6: False"
+  },
+  {
+   "step": "activators",
+   "id": "F7.toggles.track7",
+   "pass": true,
+   "detail": "mute after F7: [False, False, False, False, False, False, True, False]"
+  },
+  {
+   "step": "activators",
+   "id": "F7.again.back_on",
+   "pass": true,
+   "detail": "track 7 mute after the second F7: False"
+  },
+  {
+   "step": "activators",
+   "id": "F8.toggles.track8",
+   "pass": true,
+   "detail": "mute after F8: [False, False, False, False, False, False, False, True]"
+  },
+  {
+   "step": "activators",
+   "id": "F8.again.back_on",
+   "pass": true,
+   "detail": "track 8 mute after the second F8: False"
+  },
+  {
+   "step": "rename",
+   "id": "track2.selected",
+   "pass": true,
+   "detail": "selected T2"
+  },
+  {
+   "step": "rename",
+   "id": "F2.no_activator",
+   "pass": true,
+   "detail": "mutes after F2: [False, False, False, False, False, False, False, False]"
+  },
+  {
+   "step": "rename",
+   "id": "F2.type.return.renames",
+   "pass": true,
+   "detail": "track 2 name: 'Bass'"
+  },
+  {
+   "step": "render",
+   "id": "cmdR.opens_render_dialog",
+   "pass": true,
+   "detail": "dialog.render.* nodes present"
+  },
+  {
+   "step": "render",
+   "id": "cmdR.no_rename",
+   "pass": true,
+   "detail": "name unchanged (the field itself has no tree node; live_workflow_test checks arr.rename == null after ⌘R)"
+  },
+  {
+   "step": "help",
+   "id": "lists.F1_F3-F8",
+   "pass": true,
+   "detail": "\"F1  F3–F8: Activator of track 1, 3–8 (F2 renames)\""
+  },
+  {
+   "step": "help",
+   "id": "lists.F2_rename",
+   "pass": true,
+   "detail": "\"S C 0 U F2 A: … rename (or double-click the name) …\""
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Mute track 3, then rename track 2",
+   "A": {
+    "label": "Live (manual)",
+    "steps": [
+     "F3",
+     "click track 2",
+     "⌘R",
+     "type",
+     "Return"
+    ],
+    "correct": "per manual"
+   },
+   "B": {
+    "label": "3DAW (D111)",
+    "steps": [
+     "F3",
+     "click track 2",
+     "F2",
+     "type",
+     "Return"
+    ],
+    "seconds": null,
+    "correct": true
+   },
+   "verdict": "Same number of steps; only the rename key differs (F2 instead of ⌘R), and track 2 loses its F-key.",
+   "metrics": {
+    "F-key loop (7 keys × 2 presses)": "3.15 s"
+   }
+  }
+ ],
+ "findings": [
+  "**Track 2 has no activator key.** D111 gave F2 to rename (⌘R is the render dialog), so F1 and F3–F8 toggle tracks 1 and 3–8, and track 2's activator is reached by its header button or `0` with track 2 selected. Live itself uses F2 for track 2 and ⌘R for rename; restoring that needs a new decision that moves the render dialog off ⌘R."
+ ],
+ "shots": [
+  "01-eight-tracks.png",
+  "02-F3-track3-off.png",
+  "03-F2-name-field.png",
+  "04-renamed-Bass.png",
+  "05-cmdR-render-dialog.png",
+  "06-help-overlay.png"
+ ],
+ "data": {
+  "wall_seconds": 10.1,
+  "app_log_tail": "info: 3DAW 92c17c6-20261210 starting; macOS 26.6.2; pid 57655\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.479 (build 479); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-57655/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}
