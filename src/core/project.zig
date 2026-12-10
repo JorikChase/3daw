@@ -1272,7 +1272,12 @@ pub const Project = struct {
                     d.fx[fx.reverb.wet_only] = 1;
                     d.fx[fx.reverb.mix] = 1;
                 }
-                const at = if (a.index) |i| @min(i, t.devices.items.len) else t.devices.items.len;
+                // an instrument kind on a track without an instrument becomes its instrument (as
+                // set_instrument does): before, MCP device_add "drums" made a Sampler Rack that
+                // showed and loaded pads but never received notes
+                const as_inst = isInstrumentKind(a.kind) and t.kind == .midi and instrumentIndex(t) == null;
+                d.instrument = as_inst;
+                const at = if (a.index) |i| @min(i, t.devices.items.len) else if (as_inst) 0 else t.devices.items.len;
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
                 out.created = d.id;
@@ -2962,6 +2967,25 @@ fn applyStretch(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Ap
         else => unreachable,
     }
     return out;
+}
+
+test "add_device with an instrument kind on a MIDI track without one becomes its instrument (MCP device_add)" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Rack"), .kind = .midi } })).created;
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .eq } });
+    const d = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .drums } })).created;
+    const tr = p.findTrack(t).?;
+    try testing.expectEqual(@as(?usize, 0), instrumentIndex(tr)); // first in the chain, flagged
+    try testing.expectEqual(d, tr.devices.items[0].id);
+    try testing.expect(padAtNote(tr, d, 36) != null);
+    // a second instrument kind stays a plain device (one instrument per track); audio tracks too
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .sampler } });
+    try testing.expectEqual(@as(?usize, 0), instrumentIndex(p.findTrack(t).?));
+    const a = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Audio") } })).created;
+    _ = try p.apply(gpa, .{ .add_device = .{ .track = a, .kind = .drums } });
+    try testing.expectEqual(@as(?usize, null), instrumentIndex(p.findTrack(a).?));
 }
 
 test "sampler rack: pads map C1 upward, swap and copy move content not notes, clear, undo is one step" {

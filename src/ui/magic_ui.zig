@@ -1412,12 +1412,20 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var y: i32 = 0;
     while (y < map_h) : (y += 1) {
         var x: i32 = 0;
-        while (x < map_w) : (x += 1) for (m.run(x, y)) |e| {
-            if (e.kind == .surface or e.isGhost()) continue;
-            const vt = toView(s, x, y);
-            const top = proj(g, vt[0], vt[1], @floatFromInt(e.base));
-            const rr = Rect{ .x = top[0] - g.hw * 0.5, .y = top[1] + g.hw * 0.25, .w = g.hw, .h = g.hw * 0.5 };
-            try put(w, first, filter, .{ .id = try F(&idb, "magic.tile.{d}.{d}.{s}", .{ x, y, @tagName(e.kind) }), .parent = "magic.map", .role = "button", .name = @tagName(e.kind), .rect = rr, .visible = true, .value = try F(&vb, "{{\"x\":{d},\"y\":{d},\"z\":{d},\"edges\":{d}}}", .{ x, y, e.base, e.edges & 0xF }), .actions = "[\"click\"]" });
-        };
+        while (x < map_w) : (x += 1) {
+            // stacked pieces (a raised channel over a ground one): the first of a kind keeps
+            // `magic.tile.x.y.kind`, the next ones get `.2`, `.3` … so every piece has its own id
+            var seen: [8]u8 = @splat(0);
+            for (m.run(x, y)) |e| {
+                if (e.kind == .surface or e.isGhost()) continue;
+                const ki = @min(@intFromEnum(e.kind), seen.len - 1);
+                seen[ki] +|= 1;
+                const vt = toView(s, x, y);
+                const top = proj(g, vt[0], vt[1], @floatFromInt(e.base));
+                const rr = Rect{ .x = top[0] - g.hw * 0.5, .y = top[1] + g.hw * 0.25, .w = g.hw, .h = g.hw * 0.5 };
+                const id = if (seen[ki] == 1) try F(&idb, "magic.tile.{d}.{d}.{s}", .{ x, y, @tagName(e.kind) }) else try F(&idb, "magic.tile.{d}.{d}.{s}.{d}", .{ x, y, @tagName(e.kind), seen[ki] });
+                try put(w, first, filter, .{ .id = id, .parent = "magic.map", .role = "button", .name = @tagName(e.kind), .rect = rr, .visible = true, .value = try F(&vb, "{{\"x\":{d},\"y\":{d},\"z\":{d},\"edges\":{d}}}", .{ x, y, e.base, e.edges & 0xF }), .actions = "[\"click\"]" });
+            }
+        }
     }
 }

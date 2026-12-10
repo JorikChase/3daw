@@ -1368,6 +1368,7 @@ pub const View = struct {
         v.project = p;
         v.status = status;
         arrsel.followPlayhead(v);
+        arrsel.followCopies(v, p); // ⌘D on clips: the copies become the selection once they exist
         v.meters.clearRetainingCapacity();
         v.meters.appendSlice(v.gpa, status.meters) catch {};
         v.status.meters = v.meters.items;

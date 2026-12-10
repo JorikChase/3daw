@@ -213,6 +213,24 @@ test "Live workflow: clip click, ⌘C, click elsewhere (insert marker), ⌘V; �
     try testing.expectEqual(@as(Tick, 34 * tpq), f.endOf(0));
 }
 
+test "Live workflow: ⌘D on a clicked clip selects the copy, so ⌘D again continues the row (Live)" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickTitle(0, 2 * tpq, .{}); // clip "0..4 q" (the track's 8..16 q clip gets overwritten)
+    const c0 = f.v.sel_clip.?;
+    for (0..3) |_| try f.key(.d, cmd);
+    // a row: 0, 4, 8, 12 q (before the fix every ⌘D rewrote the copy at 4 q)
+    try testing.expectEqual(@as(usize, 4), f.clipsOn(0));
+    for (f.p.tracks.items[0].clips.items) |c| try testing.expectEqual(@as(Tick, 4 * tpq), c.length);
+    // after a frame the selection is the last copy (12..16 q), not the original
+    try f.frame();
+    try testing.expect(f.v.sel_clip != null and f.v.sel_clip.? != c0);
+    try testing.expectEqual(@as(Tick, 12 * tpq), arrsel.range(&f.v).start);
+    try testing.expectEqual(@as(Tick, 16 * tpq), arrsel.range(&f.v).end);
+}
+
 test "Live workflow: Cmd-click multi-selection, ←/→ nudge by the grid, ⌘⌥F fades, ⌫ deletes all of them" {
     const gpa = testing.allocator;
     var f = try F.init(gpa);

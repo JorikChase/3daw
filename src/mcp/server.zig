@@ -81,7 +81,8 @@ const DragArgs = struct {
     modifiers: hostmod.Mods = .{},
     steps: u8 = 8,
     hold: bool = false,
-    pub const docs = .{ .from = "Start: a node id string, {id}, or {x,y}.", .to = "End: a node id string, {id}, or {x,y}.", .modifiers = "Keys held during the drag: {shift, ctrl, alt, cmd}.", .steps = "Pointer moves between down and up (1..64).", .hold = "Keep the button down at `to` (no release): the gesture stays in progress, e.g. for a screenshot; the next pointer event ends it." };
+    via: []const Endpoint = &.{},
+    pub const docs = .{ .from = "Start: a node id string, {id}, or {x,y}.", .to = "End: a node id string, {id}, or {x,y}.", .modifiers = "Keys held during the drag: {shift, ctrl, alt, cmd}.", .steps = "Pointer moves between down and up (1..64).", .hold = "Keep the button down at `to` (no release): the gesture stays in progress, e.g. for a screenshot; the next pointer event ends it.", .via = "Waypoints {x,y} (at most 8) the pointer passes through between `from` and `to`, `steps` moves per leg: one bent stroke, e.g. a radial menu path (ctrl held = the right button)." };
 };
 
 fn endpoint(v: ?std.json.Value, diag: *codec.Diag) ParseError!hostmod.ClickTarget {
@@ -98,7 +99,7 @@ fn parseDrag(args: std.json.Value, diag: *codec.Diag) ParseError!Request {
     var it = args.object.iterator();
     while (it.next()) |e| {
         const k = e.key_ptr.*;
-        if (!(std.mem.eql(u8, k, "from") or std.mem.eql(u8, k, "to") or std.mem.eql(u8, k, "modifiers") or std.mem.eql(u8, k, "steps") or std.mem.eql(u8, k, "hold"))) {
+        if (!(std.mem.eql(u8, k, "from") or std.mem.eql(u8, k, "to") or std.mem.eql(u8, k, "modifiers") or std.mem.eql(u8, k, "steps") or std.mem.eql(u8, k, "hold") or std.mem.eql(u8, k, "via"))) {
             diag.field = k;
             return error.UnknownField;
         }
@@ -114,7 +115,20 @@ fn parseDrag(args: std.json.Value, diag: *codec.Diag) ParseError!Request {
     if (steps < 1 or steps > 64) return error.OutOfRange;
     diag.field = "hold";
     const hold = if (args.object.get("hold")) |m| try codec.decodeValue(bool, m, diag) else false;
-    return .{ .drag = .{ .from = from, .to = to, .mods = mods, .steps = steps, .hold = hold } };
+    diag.field = "via";
+    var via: [hostmod.max_drag_via][2]f32 = undefined;
+    var n_via: u8 = 0;
+    if (args.object.get("via")) |vv| {
+        if (vv != .array) return error.WrongType;
+        if (vv.array.items.len > hostmod.max_drag_via) return error.OutOfRange;
+        for (vv.array.items) |pt| {
+            const e = try codec.decodeValue(Endpoint, pt, diag);
+            if (e.x == null or e.y == null) return error.BadArgs;
+            via[n_via] = .{ e.x.?, e.y.? };
+            n_via += 1;
+        }
+    }
+    return .{ .drag = .{ .from = from, .to = to, .mods = mods, .steps = steps, .hold = hold, .via = via, .n_via = n_via } };
 }
 
 const hand_tools = [_]Hand{
