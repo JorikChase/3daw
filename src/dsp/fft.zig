@@ -1,4 +1,4 @@
-//! Real FFT for the stretcher (M4). Radix-2, iterative, split re/im arrays, sizes 2^4 .. 2^14
+//! Real FFT for the stretcher (M4). Radix-2, iterative, split re/im arrays, sizes 2^4 .. 2^15
 //! (real length). Tables are built once for the largest size (`ensure`, control thread) and read
 //! with a stride for smaller sizes. No allocation; every call is RT-safe after `ensure`.
 //!
@@ -7,7 +7,7 @@
 //! Inverse input: the same N/2 + 1 bins; output is scaled by 1/N, so inverse(forward(x)) == x.
 const std = @import("std");
 
-pub const max_n = 16384; // real length (R26: 16384 for the hq long window)
+pub const max_n = 32768; // real length (hq: 32768 for the lowest band's window)
 const max_m = max_n / 2; // complex length
 
 var cos_m: [max_m / 2]f32 = undefined; // e^{-2πi k / max_m}

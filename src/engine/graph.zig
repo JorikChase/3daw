@@ -697,6 +697,11 @@ pub const OnsetCache = struct {
     }
 };
 
+/// Complex Pro HQ band count (`dsp.stretch.HqParams.bands`): 4 = a window per band, 2 = R26's
+/// two-resolution voice. Test-only A/B switch (`TDAW_HQ_BANDS=2`, read by the desktop app before
+/// the engine starts); never saved.
+pub var hq_bands: u8 = 4;
+
 /// dsp.stretch settings for each warp mode (R13 §4).
 pub fn warpAlgo(mode: core.project.WarpMode) struct { algo: dsp.stretch.Algo, pv: dsp.stretch.PvParams } {
     return switch (mode) {
@@ -706,7 +711,7 @@ pub fn warpAlgo(mode: core.project.WarpMode) struct { algo: dsp.stretch.Algo, pv
         .texture => .{ .algo = .pv, .pv = .{ .n = 4096, .overlap = 4, .transients = false } },
         .complex => .{ .algo = .pv, .pv = .{ .n = 4096, .overlap = 4, .transients = true } },
         .complex_pro => .{ .algo = .pv, .pv = .{ .n = 4096, .overlap = 8, .transients = true } },
-        // R26: two-resolution PV (8192 below ~1.9 kHz, the Complex Pro voice above)
+        // R26 + window per band: 32768 / 16384 / 8192 below ~1.9 kHz, the Complex Pro voice above
         .complex_pro_hq => .{ .algo = .hq, .pv = .{ .n = 4096, .overlap = 8, .transients = true } },
     };
 }
@@ -762,6 +767,7 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
         .pv = sel.pv,
         .onsets = on,
         .lo_onsets = lo_on,
+        .hq = .{ .bands = hq_bands },
         .beat_fade = 0.004 * sr,
     };
     var h = std.hash.Wyhash.init(c.id);

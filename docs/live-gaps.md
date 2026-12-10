@@ -38,9 +38,9 @@ MCP: `warp_marker_add`, `warp_marker_move`, `warp_marker_remove`; tree ids
 
 ## Complex Pro HQ (sixth warp mode)
 
-- `WarpMode.complex_pro_hq` runs R26's two-resolution phase vocoder (`dsp.stretch` `.hq`: an
-  8192-point window below ~1.9 kHz, the Complex Pro voice above). For sustained harmonic,
-  microtonal and pad material.
+- `WarpMode.complex_pro_hq` runs R26's phase vocoder with a window per band (`dsp.stretch`
+  `.hq`: 32768 points below ~300 Hz, 16384 to ~600 Hz, 8192 to ~1.9 kHz, the Complex Pro voice
+  above; docs/tests/complexpro-bands). For sustained harmonic, microtonal and pad material.
 - Picked per clip in the clip bar (the mode button cycles to "Complex Pro HQ") or with
   `clip_set_warp {mode: "complex_pro_hq"}`; also offered as Settings ▸ Record ▸ Default warp mode.
 - Saved in `project.json` (an older 3DAW cannot read a project that uses it).
