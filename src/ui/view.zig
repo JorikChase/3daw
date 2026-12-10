@@ -29,6 +29,8 @@ const fxui = @import("fx_ui.zig");
 const reverb = @import("reverb_ui.zig");
 const tune_ui = @import("tune_ui.zig");
 const warp_ui = @import("warp_ui.zig");
+/// Live-style Clip View for audio clips: property boxes + sample editor (docs/clip-view.md).
+pub const clip_view = @import("clip_view_ui.zig");
 pub const piano = @import("piano_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
@@ -212,6 +214,7 @@ pub const Target = union(enum) {
     clip_gain_step: struct { clip: Id, delta: i8 }, // clip bar: gain ±1 dB (double-click: 0 dB)
     loop_seam: Tick, // a looped clip's pass boundary (display; MCP tree)
     warp_marker: Id, // a warp marker's handle on a warped clip (warp_ui)
+    cv: clip_view.Hit, // the Clip View: boxes, sample editor parts (clip_view_ui)
     clip_loop: Id, // clip bar: Loop switch (audio or MIDI clip)
     clip_loop_step: struct { clip: Id, what: u8, delta: i8 }, // clip bar: 0 position, 1 loop start, 2 loop end ± a beat
     overlay_backdrop,
@@ -702,6 +705,8 @@ const Drag = union(enum) {
     tsel: struct {}, // arrsel_ui: time selection on the lanes
     /// warp_ui: a warp marker moved in time (`base` = clip start − its left-edge content tick).
     warp_marker: struct { marker: Id, x0: f32, tick0: Tick, frame: i64, lo: Tick, hi: Tick, base: Tick, last: Tick },
+    /// clip_view_ui: a value, marker, transient, gain point, loop / start / end drag or a pan.
+    cv: clip_view.Drag,
     trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: u64, sr: f64, last: Tick },
     trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, max_len: Tick, last: Tick },
     loop: struct { part: enum { body, l, r }, x0: f32, s0: Tick, e0: Tick },
@@ -795,6 +800,8 @@ pub const View = struct {
     /// EQ v2: per-band curves and analyzer frames from the app (eq_ui.zig).
     eq_provider: ?T.EqProvider = null,
     tune_provider: ?T.TuneProvider = null,
+    /// Clip view: detected transients per media (app; null in tests and the web build).
+    onsets: ?T.OnsetProvider = null,
     /// Tune graph editor: the last drawn graph's mapping and the selected note.
     tune_geo: ?tune_ui.Geo = null,
     tune_geo_pending: bool = false,
@@ -817,6 +824,8 @@ pub const View = struct {
     sel_clip: ?Id = null,
     /// warp_ui: the selected warp marker (Delete removes it).
     warp_sel: ?Id = null,
+    /// The Clip View (clip_view_ui): shown clip, editor zoom / scroll, boxes, selection.
+    cv: clip_view.State = .{},
     /// Live workflow (arrsel_ui): time selection / insert marker, multi-selection, clipboard, grid.
     arr: arrsel.State = .{},
     /// Live-style track headers (Arrange + Session): dock, view switches, header selection.
@@ -1127,6 +1136,7 @@ pub const View = struct {
         v.pr.sel_clip = null;
         v.pr.sel.clearRetainingCapacity();
         v.pr.centred_for = null;
+        v.cv = .{ .collapsed = v.cv.collapsed, .env = v.cv.env };
         if (v.bottom == .piano) v.bottom = .devices;
     }
 
@@ -1670,6 +1680,11 @@ pub const View = struct {
                     }
                 }
             },
+            // the Clip View's sample editor: Warp From Here, transients … (clip_view_ui)
+            .cv => |h| if (clip_view.contextMenu(v, p, h, x, y)) {
+                v.ctx.pressed = true;
+                return;
+            },
             // the detail view's clip bar / piano roll toolbar: the shown clip's menu
             .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step => {
                 const cid = v.sel_clip orelse v.pr.clip orelse core.project.none;
@@ -1720,6 +1735,7 @@ pub const View = struct {
             else => {},
         }
         if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
+        if (!v.right_down and clip_view.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // Clip View
         if (!v.right_down and warp_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // warp markers
         // D111: double-click a track name to rename it (⌘R too, D115)
         if (!v.right_down and clicks >= 2) switch (target) {
@@ -1789,6 +1805,9 @@ pub const View = struct {
                 const c = t.clips.items[loc.clip];
                 v.sel_clip = id;
                 v.sel_track = t.id;
+                // Live: double-clicking a clip opens it in the Clip View (a warped waveform's
+                // double-click adds a warp marker instead: warp_ui, above)
+                if (clicks >= 2 and !v.right_down) return clip_view.open(v, p, id);
                 v.drag = .{ .clip_move = .{ .clip = id, .x0 = x, .start0 = c.start, .track0 = t.id, .last_start = c.start, .last_track = t.id } };
             },
             .clip_l => |id| if (p.findClip(id)) |loc| {
@@ -1992,6 +2011,7 @@ pub const View = struct {
                 v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = e } } });
             },
             .warp_marker => warp_ui.pointerDrag(v, x, mods),
+            .cv => clip_view.pointerDrag(v, p, x, y, mods),
             .fade => |d| {
                 const f = std.math.clamp(d.f0 + v.dxToTicks(if (d.out) d.x0 - x else x - d.x0), 0, d.len - d.other);
                 const fi = if (d.out) d.other else f;
@@ -2050,6 +2070,7 @@ pub const View = struct {
         if (v.dialog == .collab) return; // the chat panel is not modal
         if (magic.scrolled(v, x, y, dx, dy, mods)) return; // 3MAGIC: Shift+wheel = route height
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
+        if (clip_view.scrolled(v, p, x, y, dx, dy, mods)) return; // the sample editor's own zoom / scroll
         if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;
         // Q on an EQ band handle, value controls of the band panel
         switch (v.hitTest(x, y)) {
@@ -2088,6 +2109,7 @@ pub const View = struct {
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
         if (magic.keyDown(v, key, mods)) return; // D108: R rotate, [ ] flip over a 3MAGIC area
         if (warp_ui.keyDown(v, p, key, mods)) return; // a selected warp marker: Delete
+        if (clip_view.keyDown(v, p, key, mods)) return; // Clip View: transients, gain points, ⌘I
         // ⌘S save (asks where while Untitled), ⇧⌘S save as, ⌘O open: the file dialogs
         if (mods.cmd and !mods.alt and !mods.ctrl) switch (key) {
             .s => return v.req(.{ .file_action = if (mods.shift) .save_as else .save }),
@@ -2265,7 +2287,8 @@ pub const View = struct {
             av.emitTabs(v, &e, L);
         }
         if (L.panel.h > 0 and L.panel.w > 0) {
-            if (v.bottom == .piano) piano.emit(v, &e, L, p) else devices.emitPanel(v, &e, L, p);
+            clip_view.sync(v, p); // the Clip slot follows the selected clip (audio here, MIDI in the piano roll)
+            if (clip_view.shown(v)) clip_view.emit(v, &e, L, p) else if (v.bottom == .piano) piano.emit(v, &e, L, p) else devices.emitPanel(v, &e, L, p);
         }
         if (L.arr.w > 0) automation.emitRings(v, &e, L, p);
         devices.syncDock(v, L, p);
@@ -3011,6 +3034,7 @@ pub const View = struct {
         try ctx_menu.writeTree(v, w, &first, filter); // D81
         try help_ui.writeTree(v, w, &first, filter);
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
+        try clip_view.writeTree(v, w, &first, filter); // Clip View editor handles
         try autoedit.writeTree(v, w, &first, filter); // D31
         try takes.writeTree(v, w, &first, filter); // D69 take lanes
         try arrsel.writeTree(v, w, &first, filter, L);

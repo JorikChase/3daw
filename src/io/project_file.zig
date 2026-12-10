@@ -27,6 +27,7 @@
 //! the default curve.
 //! Version 9 (native instruments, docs/instruments.md) adds per-track `zones` and `pads` and the
 //! sampler / drums / specimen device kinds; older files load with none.
+//! `Track.transients` (clip view transient edits) is optional: older files load with none.
 //! `Track.freeze` (docs/export.md) is optional, so older files load unfrozen and older readers
 //! ignore it.
 const std = @import("std");
@@ -164,6 +165,8 @@ const TrackJ = struct {
     playlists: []const PlaylistJ = &.{},
     show_lanes: bool = false,
     gain_points: []const P.GainPoint = &.{},
+    // clip view transient edits (absent in older files: none)
+    transients: []const P.Transient = &.{},
     // native instruments (docs/instruments.md; absent in older files)
     zones: []const P.Zone = &.{},
     pads: []const PadJ = &.{},
@@ -354,7 +357,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const pj = try a.alloc(PlaylistJ, t.playlists.items.len);
             for (t.playlists.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .name = x.name.slice(), .rating = x.rating };
             break :pl_ pj;
-        }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items, .zones = t.zones.items, .pads = pads_: {
+        }, .show_lanes = t.show_lanes, .gain_points = t.gain_points.items, .transients = t.transients.items, .zones = t.zones.items, .pads = pads_: {
             const pj = try a.alloc(PadJ, t.pads.items.len);
             for (t.pads.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .device = x.device, .index = x.index, .note = x.note, .name = x.name.slice(), .choke = x.choke, .mute = x.mute, .solo = x.solo, .p = &x.p };
             break :pads_ pj;
@@ -421,6 +424,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         tp.show_lanes = t.show_lanes;
         tp.freeze = t.freeze;
         try tp.gain_points.appendSlice(gpa, t.gain_points);
+        try tp.transients.appendSlice(gpa, t.transients);
         try tp.zones.appendSlice(gpa, t.zones);
         try tp.pads.ensureTotalCapacity(gpa, t.pads.len);
         for (t.pads) |x| {
@@ -448,6 +452,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.warp_markers.items) |x| max_id = @max(max_id, x.id);
         for (t.playlists.items) |x| max_id = @max(max_id, x.id);
         for (t.gain_points.items) |x| max_id = @max(max_id, x.id);
+        for (t.transients.items) |x| max_id = @max(max_id, x.id);
         for (t.zones.items) |x| max_id = @max(max_id, x.id);
         for (t.pads.items) |x| max_id = @max(max_id, x.id);
         for (t.tune_notes.items) |x| max_id = @max(max_id, x.id);
@@ -976,6 +981,8 @@ test "json round trip v6: linked clips, sources, playlists, lanes, gain points" 
     const a = (try p.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = 0, .length = 4 * q } })).created;
     _ = try p.apply(gpa, .{ .duplicate_clip = .{ .clip = a, .start = 8 * q } });
     _ = try p.apply(gpa, .{ .add_gain_point = .{ .clip = a, .frame = 100, .db = -3 } });
+    _ = try p.apply(gpa, .{ .add_transient = .{ .clip = a, .frame = 4_800 } });
+    _ = try p.apply(gpa, .{ .add_transient = .{ .clip = a, .frame = 9_600, .on = false } });
     const pl = (try p.apply(gpa, .{ .add_playlist = .{ .track = t1, .duplicate = true } })).created;
     _ = try p.apply(gpa, .{ .rate_playlist = .{ .playlist = pl, .rating = 3 } });
     _ = try p.apply(gpa, .{ .set_track_lanes_shown = .{ .track = t1, .on = true } });
@@ -998,6 +1005,7 @@ test "json round trip v6: linked clips, sources, playlists, lanes, gain points" 
             try testing.expectEqualStrings(u.name.slice(), v.name.slice());
         }
         try testing.expectEqualSlices(P.GainPoint, x.gain_points.items, y.gain_points.items);
+        try testing.expectEqualSlices(P.Transient, x.transients.items, y.transients.items);
         try testing.expectEqualSlices(P.Clip, x.clips.items, y.clips.items);
         try testing.expectEqualSlices(P.MidiClip, x.midi_clips.items, y.midi_clips.items);
         try testing.expectEqualSlices(P.Note, x.notes.items, y.notes.items);

@@ -425,6 +425,7 @@ pub const ClipData = struct {
     warp: P.Warp = .{},
     markers: []P.WarpMarker = &.{},
     gain_points: []P.GainPoint = &.{},
+    transients: []P.Transient = &.{},
     // MIDI
     midi_offset: Tick = 0,
     notes: []P.NewNote = &.{},
@@ -433,6 +434,7 @@ pub const ClipData = struct {
     pub fn deinit(d: *ClipData, gpa: std.mem.Allocator) void {
         gpa.free(d.markers);
         gpa.free(d.gain_points);
+        gpa.free(d.transients);
         gpa.free(d.notes);
         gpa.free(d.muted);
     }
@@ -510,6 +512,10 @@ pub fn capture(gpa: std.mem.Allocator, p: *const Project, tracks: []const Id, r:
             defer gp.deinit(gpa);
             for (home.gain_points.items) |g| if (g.clip == key) try gp.append(gpa, g);
             d.gain_points = try gp.toOwnedSlice(gpa);
+            var tr_: std.ArrayList(P.Transient) = .empty;
+            defer tr_.deinit(gpa);
+            for (home.transients.items) |m| if (m.clip == key) try tr_.append(gpa, m);
+            d.transients = try tr_.toOwnedSlice(gpa);
         }
         try out.append(gpa, d);
     }
@@ -576,6 +582,7 @@ pub fn restore(a: anytype, gpa: std.mem.Allocator, d: ClipData, track: Id, start
     }
     if (d.warp.transpose != 0 or d.warp.detune != 0) _ = try a.apply(.{ .set_clip_pitch = .{ .clip = id, .transpose = d.warp.transpose, .detune = d.warp.detune } });
     for (d.gain_points) |g| _ = try a.apply(.{ .add_gain_point = .{ .clip = id, .frame = g.frame, .db = g.db } });
+    for (d.transients) |m| _ = try a.apply(.{ .add_transient = .{ .clip = id, .frame = m.frame, .on = m.on } });
     return id;
 }
 
@@ -599,6 +606,9 @@ pub fn reverseClip(a: anytype, gpa: std.mem.Allocator, id: Id, media: P.MediaId,
     var gps: std.ArrayList(P.GainPoint) = .empty;
     defer gps.deinit(gpa);
     for (home.gain_points.items) |g| if (g.clip == key) try gps.append(gpa, g);
+    var trs: std.ArrayList(P.Transient) = .empty;
+    defer trs.deinit(gpa);
+    for (home.transients.items) |m| if (m.clip == key) try trs.append(gpa, m);
 
     const n = (try a.apply(.{ .add_clip = .{ .track = tid, .media = media, .start = c.start, .length = c.length, .offset = off, .name = c.name, .color = c.color } })).created;
     if (c.gain_db != 0) _ = try a.apply(.{ .set_clip_gain = .{ .clip = n, .db = c.gain_db } });
@@ -610,6 +620,9 @@ pub fn reverseClip(a: anytype, gpa: std.mem.Allocator, id: Id, media: P.MediaId,
     }
     if (c.warp.transpose != 0 or c.warp.detune != 0) _ = try a.apply(.{ .set_clip_pitch = .{ .clip = n, .transpose = c.warp.transpose, .detune = c.warp.detune } });
     for (gps.items) |g| _ = try a.apply(.{ .add_gain_point = .{ .clip = n, .frame = F - g.frame, .db = g.db } });
+    for (trs.items) |m| if (F - m.frame >= 0) {
+        _ = try a.apply(.{ .add_transient = .{ .clip = n, .frame = F - m.frame, .on = m.on } });
+    };
     if (c.lane != none) _ = try a.apply(.{ .set_clip_lane = .{ .clip = n, .lane = c.lane } });
     _ = try a.apply(.{ .remove_clip = .{ .clip = id } });
     return n;

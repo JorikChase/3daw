@@ -655,6 +655,14 @@ pub const SummaryProvider = struct {
     level: *const fn (ctx: ?*anyopaque, media: core.MediaId, k: u32) ?SummaryLevel,
 };
 
+/// Clip view: the detected transients (onsets) of a media, source frames sorted, first = 0
+/// (the app runs `dsp.stretch.detectOnsets`, the engine's Beats detector, on the summary worker).
+/// Null while not ready (or none known: the web build); the UI asks again next frame.
+pub const OnsetProvider = struct {
+    ctx: ?*anyopaque = null,
+    get: *const fn (ctx: ?*anyopaque, media: core.MediaId) ?[]const f64,
+};
+
 /// EQ response for the device panel (the app wraps `dsp.eq.curveDb`; the UI never imports dsp).
 pub const ResponseFn = struct {
     ctx: ?*anyopaque = null,
@@ -717,6 +725,7 @@ pub const Options = struct {
     /// Theme folder; null = `themes/` next to the tokens file.
     themes_dir: ?[]const u8 = null,
     summaries: ?SummaryProvider = null,
+    onsets: ?OnsetProvider = null,
     response: ?ResponseFn = null,
     eq_provider: ?EqProvider = null,
     tune_provider: ?TuneProvider = null,

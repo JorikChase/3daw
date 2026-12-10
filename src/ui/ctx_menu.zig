@@ -60,6 +60,8 @@ pub const Panel = enum {
     layouts,
     /// Sampler Rack: right-click on a pad (State.pad).
     pad,
+    /// Clip View: right-click in the sample editor (View.cv.menu_frame / menu_hit).
+    sample,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -82,6 +84,7 @@ pub const Panel = enum {
             .selection => "Selection",
             .layouts => "Layouts",
             .pad => "Pad",
+            .sample => "Sample editor",
         };
     }
 };
@@ -158,6 +161,8 @@ pub const Act = union(enum) {
     save_ws,
     /// R25 Settings ▸ Audio / Record / MIDI and the Layouts menu (settings_menu.zig).
     setting: sm.Setting,
+    /// Clip View sample editor (clip_view_ui.MenuAct).
+    cv: u8,
 };
 
 pub const Item = struct {
@@ -334,6 +339,7 @@ fn build(v: *View) void {
     if (s.panel == .layouts) return sm.buildLayouts(v, s);
     if (s.panel == .clip) return buildClip(v);
     if (s.panel == .pad) return buildPad(v);
+    if (s.panel == .sample) return buildSample(v);
     // a few actions for this panel
     switch (s.panel) {
         .arrangement => {
@@ -561,6 +567,7 @@ fn run(v: *View, a: Act) void {
         .clip_rename, .clip_color, .clip_duplicate, .clip_split, .clip_reverse, .clip_consolidate, .clip_warp, .clip_delete, .clip_loop => clipAct(v, p, a),
         .arr_item => |k| if (!vw.arrsel.run(v, arr_menu[k].action)) av.say(v, "{s}: select time or clips first", .{arr_menu[k].label}),
         .setting => |x| sm.run(v, x),
+        .cv => |k| @import("clip_view_ui.zig").menuAct(v, p, @enumFromInt(k)),
         .pad_rename, .pad_clear, .pad_duplicate, .pad_reverse, .pad_gate, .pad_choke => @import("inst_ui.zig").padAct(v, p, s.pad, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
@@ -691,6 +698,17 @@ fn buildPad(v: *View) void {
     for (1..9) |g| {
         var b: [12]u8 = undefined;
         _ = add(s, ch, std.fmt.bufPrint(&b, "Group {d}", .{g}) catch "Group", .{ .pad_choke = @intCast(g) }, pd.choke == g);
+    }
+}
+
+/// Clip View: Live's sample editor menu (warp from here, transients, view).
+fn buildSample(v: *View) void {
+    const s = &v.ctx;
+    const p = v.project orelse return;
+    const cv = @import("clip_view_ui.zig");
+    for (cv.menu_items) |it| {
+        if (!cv.menuEnabled(v, p, it.act)) continue;
+        _ = add(s, nil, it.label, .{ .cv = @intFromEnum(it.act) }, cv.menuChecked(v, it.act));
     }
 }
 

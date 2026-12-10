@@ -457,6 +457,9 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .move_gain_point => .{ .move_gain_point = .{ .point = anyOf(r, p, "gain_points"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .db = r.float(f32) * 60 - 40 } },
         .remove_gain_point => .{ .remove_gain_point = .{ .point = anyOf(r, p, "gain_points") } },
         .clear_gain_points => .{ .clear_gain_points = .{ .clip = anyOf(r, p, "clips") } },
+        .add_transient => .{ .add_transient = .{ .clip = anyOf(r, p, "clips"), .frame = r.intRangeAtMost(i64, -1, 40) * 4000, .on = r.boolean() } },
+        .move_transient => .{ .move_transient = .{ .mark = anyOf(r, p, "transients"), .frame = r.intRangeAtMost(i64, -1, 40) * 4000 } },
+        .remove_transient => .{ .remove_transient = .{ .mark = anyOf(r, p, "transients") } },
         // ---- Native instruments
         .add_zone => blk: {
             const lo = r.uintLessThan(u8, 130);

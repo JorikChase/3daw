@@ -753,7 +753,17 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
         }
         if (natural) return .{ .src = null, .key = 0 };
     }
-    const on: []const f64 = if (sel.algo == .beats or sel.algo == .hq or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
+    var on: []const f64 = if (sel.algo == .beats or sel.algo == .hq or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
+    if (on.len > 0) { // clip view: the user's inserted / deleted transients (linked: shared)
+        const marks = try core.project.contentTransients(gpa, p, c);
+        defer gpa.free(marks);
+        if (marks.len > 0) {
+            const buf = try a.alloc(f64, on.len + marks.len + 1);
+            buf[0] = 0; // the first segment always starts at frame 0
+            const m = core.project.mergeTransients(on, marks, buf[1..]);
+            on = if (m.len > 0 and m[0] == 0) m else buf[0 .. m.len + 1];
+        }
+    }
     const lo_on: []const f64 = if (sel.algo == .hq) try a.dupe(f64, try onsets.getLow(gpa, b)) else &.{};
     const src_ = try a.create(dsp.stretch.Source);
     src_.* = .{
@@ -777,6 +787,7 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
     h.update(std.mem.asBytes(&src_.rate));
     h.update(std.mem.asBytes(&start));
     h.update(std.mem.asBytes(&c.warp.mode));
+    h.update(std.mem.sliceAsBytes(on)); // edited transients re-slice
     h.update(std.mem.asBytes(&@intFromPtr(b.channels[0].ptr)));
     return .{ .src = src_, .key = h.final() | 1 };
 }

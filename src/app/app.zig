@@ -1928,6 +1928,7 @@ pub const App = struct {
             .look = wo.look,
             .assets_dir = wo.assets_dir,
             .summaries = app.summaries.provider(),
+            .onsets = app.summaries.onsetProvider(),
             .response = .{ .call = appcore.Core.eqResponse },
             .eq_provider = app.core.eqc.provider(),
             .tune_provider = app.core.tunec.provider(),
