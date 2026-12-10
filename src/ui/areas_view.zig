@@ -1316,7 +1316,7 @@ pub const Plan = struct {
 
 /// Room between the transport cluster and the tabs' right edge (look toggle + tabs + chips).
 fn tabsRoom(v: *const View, top: Rect) f32 {
-    return tabsRight(v, top) - (top.x + 464 + 46 + 8); // right of AUTO (view.transportRects)
+    return tabsRight(v, top) - (top.x + vw.transportEnd(top.w) + 8); // right of AUTO (view.transportRects)
 }
 
 /// macOS: the window buttons sit over the transparent title bar at the top-left. When the control

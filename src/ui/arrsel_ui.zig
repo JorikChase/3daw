@@ -474,6 +474,7 @@ pub const defaults = [_]Default{
     .{ .action = "transport.record", .chord = "F9" },
     .{ .action = "transport.follow", .chord = "Opt+Shift+F" },
     .{ .action = "transport.metronome", .chord = "O" },
+    .{ .action = "transport.tap_tempo", .chord = "T" },
     .{ .action = "arr.rename", .chord = "F2" },
     .{ .action = "file.render", .chord = "Cmd+R" },
     .{ .action = "file.render", .chord = "Cmd+Shift+R" },
@@ -771,6 +772,10 @@ pub fn run(v: *View, action_in: []const u8) bool {
     }
     if (eq(u8, action, "transport.metronome")) {
         v.req(.{ .transport = .{ .metronome = null } });
+        return true;
+    }
+    if (eq(u8, action, "transport.tap_tempo")) { // Live's Tap Tempo (Live leaves it unbound; T here)
+        v.req(.{ .transport = .tap_tempo });
         return true;
     }
     if (std.mem.startsWith(u8, action, "grid.")) return gridAction(v, p, action["grid.".len..]);

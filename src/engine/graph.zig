@@ -398,7 +398,8 @@ pub const Track = struct {
     delay: ?*DelayBox = null,
     /// M3: automated / modulated parameters of this track and its devices.
     targets: []const automation.Target = &.{},
-    /// Mute/solo resolved (1 or 0), for per-sample gain when gain/pan are automated.
+    /// Mute/solo resolved (1 or 0) times the crossfader gain, for per-sample gain when gain/pan
+    /// are automated.
     audible: f32 = 1,
     gain_db: f32 = 0,
     pan: f32 = 0,
@@ -677,6 +678,18 @@ pub const OnsetCache = struct {
         return on;
     }
 
+    /// R26 `hq`: the onsets of `b` that carry a low-band attack (`dsp.stretch.lowOnsets`, 6 dB
+    /// rise below the `hq` crossover), cached next to the plain onsets.
+    pub fn getLow(oc: *OnsetCache, gpa: std.mem.Allocator, b: *const io.media.Buffer) ![]const f64 {
+        const k = keyOf(b) ^ 0x4c4f_5753_4554_0001; // "LOWSET"
+        if (oc.map.get(k)) |v| return v;
+        const on = try oc.get(gpa, b);
+        const lo = try dsp.stretch.lowOnsets(gpa, b.channels[0], b.channels[if (b.channels.len > 1) 1 else 0], b.sample_rate, on, (dsp.stretch.HqParams{}).split, 6);
+        errdefer gpa.free(lo);
+        try oc.map.put(gpa, k, lo);
+        return lo;
+    }
+
     pub fn deinit(oc: *OnsetCache, gpa: std.mem.Allocator) void {
         var it = oc.map.valueIterator();
         while (it.next()) |v| gpa.free(v.*);
@@ -693,6 +706,8 @@ pub fn warpAlgo(mode: core.project.WarpMode) struct { algo: dsp.stretch.Algo, pv
         .texture => .{ .algo = .pv, .pv = .{ .n = 4096, .overlap = 4, .transients = false } },
         .complex => .{ .algo = .pv, .pv = .{ .n = 4096, .overlap = 4, .transients = true } },
         .complex_pro => .{ .algo = .pv, .pv = .{ .n = 4096, .overlap = 8, .transients = true } },
+        // R26: two-resolution PV (8192 below ~1.9 kHz, the Complex Pro voice above)
+        .complex_pro_hq => .{ .algo = .hq, .pv = .{ .n = 4096, .overlap = 8, .transients = true } },
     };
 }
 
@@ -733,7 +748,8 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
         }
         if (natural) return .{ .src = null, .key = 0 };
     }
-    const on: []const f64 = if (sel.algo == .beats or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
+    const on: []const f64 = if (sel.algo == .beats or sel.algo == .hq or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
+    const lo_on: []const f64 = if (sel.algo == .hq) try a.dupe(f64, try onsets.getLow(gpa, b)) else &.{};
     const src_ = try a.create(dsp.stretch.Source);
     src_.* = .{
         .ch = .{ b.channels[0], b.channels[if (b.channels.len > 1) 1 else 0] },
@@ -745,6 +761,7 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
         .algo = sel.algo,
         .pv = sel.pv,
         .onsets = on,
+        .lo_onsets = lo_on,
         .beat_fade = 0.004 * sr,
     };
     var h = std.hash.Wyhash.init(c.id);
@@ -987,7 +1004,10 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     for (p.tracks.items, tracks, 0..) |*t, *gt, ti| {
         const audible = !t.mute and (!any_solo or soloed[ti] or t.role == .ret or t.role == .main);
         const pg = panLaw(t.role != .normal, t.pan);
-        const fader = dsp.dbToLin(t.gain_db);
+        // Live's crossfader: an A/B-assigned track's output to Main follows Main's crossfader
+        // (post-fader, like the fader itself; sends are not affected)
+        const xf: f32 = if (t.role == .main) 1 else core.project.xfadeGain(p, t.xfade);
+        const fader = dsp.dbToLin(t.gain_db) * xf;
         const gl: f32 = if (audible) fader * pg[0] else 0;
         const gr: f32 = if (audible) fader * pg[1] else 0;
 
@@ -1158,7 +1178,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .plugins = plugs.items,
             .chain = chain.items,
             .fxs = fxs.items,
-            .audible = if (audible) 1 else 0,
+            .audible = if (audible) xf else 0,
             .gain_db = t.gain_db,
             .pan = t.pan,
             .notes = if (t.kind == .midi) try midi.compileNotes(a, p, t, p.tempo_bpm, sample_rate) else &.{},

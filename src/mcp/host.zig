@@ -136,6 +136,9 @@ pub const Status = struct {
     build_id: ?[]const u8 = null,
     /// Automation recording armed (null = unknown host).
     auto_record: ?bool = null,
+    /// Live's punch switches.
+    punch_in: bool = false,
+    punch_out: bool = false,
     /// D75: per-track session state (tracks that play or queue something, or follow the session).
     session: []const SessionTrack = &.{},
     /// Some track follows the session: "back to arrangement" would change something.
@@ -273,6 +276,19 @@ pub const RecordMode = enum { touch, latch };
 
 /// D59 themes over MCP: list the theme folder, read the current theme, switch, or lay a live
 /// JSON patch (same keys as a theme file) over the current theme.
+/// Live workflow gaps (docs/live-gaps.md): punch switches, tap tempo, Capture MIDI and live
+/// MIDI input for tests.
+pub const MidiEvent = struct { at_ms: f64 = 0, status: u8, data1: u8 = 0, data2: u8 = 0 };
+pub const LiveRequest = union(enum) {
+    punch: struct { in: ?bool = null, out: ?bool = null },
+    /// `at_ms`: the tap's time (monotonic ms) for scripted taps; null = now.
+    tap_tempo: ?f64,
+    capture_midi: ?core.Id,
+    /// Send messages to the live MIDI input as if played. Headless (--no-audio): the engine is
+    /// run between them so each plays at its `at_ms` (from the first), then `tail_ms` more.
+    midi_input: struct { events: []const MidiEvent, tail_ms: f64 = 0 },
+};
+
 pub const ThemeRequest = union(enum) {
     list,
     get,
@@ -435,6 +451,7 @@ pub const Host = struct {
         screenshot: *const fn (*anyopaque, arena: std.mem.Allocator, node: ?[]const u8) anyerror![]u8,
         /// D59 themes: list / get / set / patch; writes one JSON value.
         theme: *const fn (*anyopaque, ThemeRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        live: *const fn (*anyopaque, LiveRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
     };
 
     /// Builds a Host from any type with methods of the same names (first parameter `*T`).
@@ -610,6 +627,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "theme")) return error.Unsupported;
                 return self(p).theme(r, a, s);
             }
+            fn live(p: *anyopaque, r: LiveRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "liveTools")) return error.Unsupported;
+                return self(p).liveTools(r, a, s);
+            }
             const vt: VTable = .{
                 .applyCommand = applyCommand,
                 .eqBand = eqBand,
@@ -652,6 +673,7 @@ pub const Host = struct {
                 .typeText = typeText,
                 .screenshot = screenshot,
                 .theme = theme,
+                .live = live,
             };
         };
         return .{ .ptr = impl, .vtable = &S.vt };
@@ -721,6 +743,7 @@ pub const Request = union(enum) {
     type_text: []const u8,
     screenshot: ?[]const u8,
     theme: ThemeRequest,
+    live: LiveRequest,
 };
 
 pub const Result = union(enum) { pending, json: []u8, png: []u8, err: []const u8 };
@@ -925,6 +948,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .playing = st.playing,
                 .recording = st.recording,
                 .loop = .{ .on = st.loop_on, .start = st.loop_start, .end = st.loop_end },
+                .punch = .{ .in = st.punch_in, .out = st.punch_out },
                 .metronome = st.metronome,
                 .meters = st.meters,
                 .job = st.job,
@@ -1005,6 +1029,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try s.write(.{ .ok = true, .typed = t.len });
         },
         .theme => |r| try h.theme(p, r, job.arena, s),
+        .live => |r| try h.live(p, r, job.arena, s),
         .screenshot => unreachable,
     }
 }

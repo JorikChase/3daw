@@ -60,7 +60,7 @@ pub const tone_levels = [_]i8{ -36, -24, -12, -6 };
 pub const tone_freqs = [_]f32{ 110, 440, 1000 };
 pub const cpu_steps = [_]u8{ 0, 20, 40, 60, 80 };
 pub const count_ins = [_]u8{ 0, 1, 2, 4 };
-pub const warp_labels = [_][]const u8{ "Beats", "Tones", "Texture", "Re-Pitch", "Complex", "Complex Pro" };
+pub const warp_labels = [_][]const u8{ "Beats", "Tones", "Texture", "Re-Pitch", "Complex", "Complex Pro", "Complex Pro HQ" };
 
 /// Every look in design/themes (Layouts ▸ Looks); a test checks the files exist.
 pub const themes = [_]struct { id: []const u8, label: []const u8 }{

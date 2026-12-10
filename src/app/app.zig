@@ -47,6 +47,7 @@ pub const session_ctl = @import("session_ctl.zig");
 pub const settings_ctl = @import("settings_ctl.zig");
 /// D111 ⌘R render dialog: settings per project + the render job.
 pub const render_ctl = @import("render_ctl.zig");
+pub const live_ctl = @import("live_ctl.zig");
 pub const devtools_ctl = @import("devtools_ctl.zig");
 /// D112 continual updates (Settings ▸ Updates; src/app/update.zig is the logic).
 pub const update_ctl = @import("update_ctl.zig");
@@ -529,6 +530,8 @@ pub const App = struct {
             .playing = s.playing,
             .recording = s.recording,
             .loop_on = app.core.loop.on,
+            .punch_in = app.core.punch_in,
+            .punch_out = app.core.punch_out,
             .metronome = app.core.metro_on,
             .loop_start = app.core.loop.start,
             .loop_end = app.core.loop.end,
@@ -2682,6 +2685,11 @@ pub const App = struct {
         const to: []const u8 = if (w.view.tok.look.isConsole()) "classic" else "console";
         w.setTheme(to) catch |e| return app.say("Theme {s}: {s}", .{ to, @errorName(e) });
         app.say("Look: {s}", .{w.view.tok.look.name.slice()});
+    }
+
+    /// Live workflow gaps (punch, tap tempo, Capture MIDI, live MIDI input) over MCP.
+    pub fn liveTools(app: *App, r: mcp.LiveRequest, _: std.mem.Allocator, s: *Stringify) !void {
+        return live_ctl.handle(app, r, s);
     }
 
     /// D59 themes over MCP (ui_theme_list / get / set / patch).

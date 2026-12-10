@@ -52,6 +52,19 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     v.node(.record, R.record, full);
     skin.key(e, t, R.loop, "Loop", s.loop_on, t.accent, full);
     v.node(.loop_toggle, R.loop, full);
+    if (R.tap.w > 0) {
+        skin.key(e, t, R.punch_in, "", s.punch_in, t.state_record, full);
+        vw.punchIcon(e, R.punch_in, true, if (s.punch_in) skin.onColor(t.state_record) else t.text_primary, full);
+        v.node(.punch_in_toggle, R.punch_in, full);
+        skin.key(e, t, R.punch_out, "", s.punch_out, t.state_record, full);
+        vw.punchIcon(e, R.punch_out, false, if (s.punch_out) skin.onColor(t.state_record) else t.text_primary, full);
+        v.node(.punch_out_toggle, R.punch_out, full);
+        skin.key(e, t, R.capture, "", false, t.state_record, full);
+        vw.captureIcon(e, R.capture, t.state_record, full);
+        v.node(.capture_midi, R.capture, full);
+        skin.key(e, t, R.tap, "Tap", v.pressed == .tap_tempo, l.neon(.compressor), full);
+        v.node(.tap_tempo, R.tap, full);
+    }
     skin.key(e, t, R.auto, "Auto", s.auto_record, t.state_record, full);
     v.node(.auto_record, R.auto, full);
     if (L.theme_toggle) {

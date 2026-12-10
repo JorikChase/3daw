@@ -124,6 +124,15 @@ const plugin_resolution: f32 = 1.0 / 4096.0;
 /// Phase-vocoder voices per renderer (~300 KiB each): warped clips in tones/texture/complex
 /// modes that can sound at the same time.
 pub const max_pv_voices = 48;
+/// R26 Complex Pro HQ voices per renderer (~1.3 MiB each): HQ-warped clips sounding at once.
+pub const max_hq_voices = 8;
+
+/// One Complex Pro HQ voice of the pool, with the clip key it renders and when it last did.
+pub const HqVoice = struct {
+    h: dsp.stretch.Hq,
+    key: u64 = 0,
+    used: u64 = 0,
+};
 
 pub const Loop = struct { on: bool = false, start: core.Tick = 0, end: core.Tick = 0 };
 
@@ -217,6 +226,10 @@ pub const Renderer = struct {
     midi_rec: ?*graph.midi.RecRing = null,
     /// Live MIDI input (CoreMIDI thread → here); monitored on armed MIDI tracks.
     midi_in: ?*graph.midi.Ring = null,
+    /// Capture MIDI: every live message goes here too (set by the engine), stamped with `frames`.
+    cap_out: ?*graph.midi.CapRing = null,
+    /// Frames processed since creation (free-running, playing or not).
+    frames: i64 = 0,
     /// M5 MIDI: audition notes (UI thread → here), each for one track.
     audition_in: ?*graph.midi.Ring = null,
     /// M5 MIDI: host time at which this block's first sample plays (0 = unknown) and host
@@ -230,6 +243,7 @@ pub const Renderer = struct {
     /// the segment counter that dates their use, scratch for one warped clip, and how many
     /// warped clips found no free voice (they stay silent; diagnostics).
     pv: []dsp.stretch.Pv = &.{},
+    hq: []HqVoice = &.{},
     seg_no: u64 = 0,
     pv_overflow: u32 = 0,
     // ---- D75 Session view: the session clock (samples played; launches are scheduled on it)
@@ -267,6 +281,8 @@ pub const Renderer = struct {
         r.live_n = 0;
         r.midi_in = null;
         r.midi_rec = null;
+        r.cap_out = null;
+        r.frames = 0;
         r.audition_in = null; // M5 MIDI
         r.block_host = 0;
         r.host_per_sample = 0;
@@ -279,13 +295,21 @@ pub const Renderer = struct {
         r.clock = 0;
         r.sess_out = null;
         r.pv = &.{};
+        r.hq = &.{};
         errdefer gpa.destroy(r);
         r.pv = try gpa.alloc(dsp.stretch.Pv, max_pv_voices);
+        errdefer gpa.free(r.pv);
         for (r.pv) |*v| v.init(); // touches every page
+        r.hq = try gpa.alloc(HqVoice, max_hq_voices);
+        for (r.hq) |*v| {
+            v.* = .{ .h = undefined };
+            v.h.init(); // touches every page
+        }
         return r;
     }
 
     pub fn destroy(r: *Renderer, gpa: std.mem.Allocator) void {
+        gpa.free(r.hq);
         gpa.free(r.pv);
         gpa.destroy(r);
     }
@@ -312,9 +336,14 @@ pub const Renderer = struct {
                 r.live[r.live_n] = e;
                 r.live_raw[r.live_n] = m;
                 r.live_off[r.live_n] = @intCast(graph.midi.liveOffset(m.host_time, r.block_host, n, r.host_per_sample));
+                if (m.track == 0) if (r.cap_out) |cq| {
+                    const o: i64 = r.live_off[r.live_n];
+                    _ = cq.push(.{ .msg = m, .frame = r.frames + o, .tick = g.sampleToTick(r.pos + o), .playing = r.playing });
+                };
                 r.live_n += 1;
             }
         };
+        r.frames += @intCast(n);
         var off: usize = 0;
         while (off < n) {
             var seg = n - off;
@@ -1092,6 +1121,12 @@ pub const Renderer = struct {
                 return;
             };
             v.render(wp, c.warp_key, a, wl, wr);
+        } else if (wp.algo == .hq) {
+            const v = r.hqFor(c.warp_key) orelse {
+                r.pv_overflow += 1;
+                return;
+            };
+            v.h.render(wp, c.warp_key, a, wl, wr);
         } else dsp.stretch.renderStateless(wp, a, wl, wr);
         const faded = c.fade_in > 0 or c.fade_out > 0 or c.env.len > 0; // A54: envelope too
         var t = a;
@@ -1117,6 +1152,26 @@ pub const Renderer = struct {
         const v = best orelse return null;
         v.key = 0;
         v.used = r.seg_no;
+        return v;
+    }
+
+    /// `voiceFor` for the Complex Pro HQ pool. A newly claimed voice forgets its bands' clip so
+    /// they reset on their first render (as `Pv` does with key 0).
+    fn hqFor(r: *Renderer, key: u64) ?*HqVoice {
+        var best: ?*HqVoice = null;
+        for (r.hq) |*v| {
+            if (v.key == key) {
+                v.used = r.seg_no;
+                return v;
+            }
+            if (v.used < r.seg_no and (best == null or v.used < best.?.used)) best = v;
+        }
+        const v = best orelse return null;
+        v.key = key;
+        v.used = r.seg_no;
+        v.h.lo.key = 0;
+        v.h.hi.key = 0;
+        v.h.perc.key = 0;
         return v;
     }
 
