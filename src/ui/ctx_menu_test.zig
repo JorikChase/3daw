@@ -432,3 +432,193 @@ test "D81: MCP — menu_style op, ctx_menu nodes in ui_get_tree, style kept in p
     try testing.expect(av.readPrefs(&g.v, src));
     try testing.expectEqual(cm.Style.list, g.v.ctx.style);
 }
+
+// ------------------------------------------------------------------ radial fan-out (docs/ux/radial)
+
+fn openHeaders(f: *F, x: f32, y: f32) void {
+    f.v.sel_track = f.p.tracks.items[0].id;
+    cm.open(&f.v, .headers, at.nil, x, y);
+}
+
+fn chooseLabel(f: *F, label: []const u8) void {
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), label)) return cm.choose(&f.v, @intCast(k));
+    std.debug.panic("no item {s}", .{label});
+}
+
+fn indexOf(f: *F, label: []const u8) u8 {
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), label)) return @intCast(k);
+    std.debug.panic("no item {s}", .{label});
+}
+
+/// Every shown item inside the window, none covering another (same ring or across rings).
+fn expectClean(f: *F, g: *const cm.Geo) !void {
+    var all: [cm.max_items]Rect = undefined;
+    var n: usize = 0;
+    for (g.rings[0..g.n]) |*R| for (R.rects[0..R.n]) |r| {
+        try testing.expect(r.x >= 0 and r.y >= 0 and r.x + r.w <= f.v.w and r.y + r.h <= f.v.h);
+        for (all[0..n]) |o| try testing.expect(!(r.x < o.x + o.w and o.x < r.x + r.w and r.y < o.y + o.h and o.y < r.y + r.h));
+        all[n] = r;
+        n += 1;
+    };
+}
+
+test "radial fan-out: rings at 1.8× and 2.6×, children spread wider than the parent wedge, ids nest" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    cm.setStyle(&f.v, .radial);
+    try f.frame();
+    openHeaders(&f, 720, 450);
+    chooseLabel(&f, "Track colour");
+    var g = cm.geo(&f.v);
+    try testing.expectEqual(@as(u8, 2), g.n);
+    const R0 = &g.rings[0];
+    const R1 = &g.rings[1];
+    try testing.expectApproxEqAbs(cm.ringRadius(R0.r, 1), 1.8 * R0.r, 0.01);
+    try testing.expect(R1.r >= 1.8 * R0.r - 0.01 and R1.r <= 1.8 * R0.r + 40);
+    try testing.expectEqual(@as(u8, 16), R1.n); // all 16 swatches on the second ring
+    // centred on the parent's angle (nothing to dodge in mid-window), wider than its wedge
+    const pj = std.mem.indexOfScalar(u8, R0.items[0..R0.n], R1.parent).?;
+    try testing.expectEqual(@as(f32, 0), R1.turn);
+    try testing.expectApproxEqAbs(R0.ang[pj], R1.mid, 0.05);
+    try testing.expect(2 * R1.half >= cm.spread * R0.gap - 0.001);
+    for (1..R1.n) |j| try testing.expect(R1.ang[j] > R1.ang[j - 1]); // in order, never re-sorted
+    try expectClean(&f, g);
+    // the nested MCP id carries its parent's: Track colour (3) ▸ Orange (5)
+    var b: [64]u8 = undefined;
+    try testing.expectEqualStrings("ctx_menu.item.3", cm.itemId(&f.v.ctx, indexOf(&f, "Track colour"), &b));
+    try testing.expectEqualStrings("ctx_menu.item.3.5", cm.itemId(&f.v.ctx, indexOf(&f, "Orange"), &b));
+    try f.frame();
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{ .root = "ctx_menu" });
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "\"ctx_menu.item.3.5\"") != null);
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "\"ctx_menu.item.0\"") != null); // top level unchanged
+    // a second level: Customize ▸ Look on ring 2 (2.6×), beyond ring 1
+    cm.close(&f.v);
+    openHeaders(&f, 720, 450);
+    chooseLabel(&f, "Customize");
+    chooseLabel(&f, "Look");
+    g = cm.geo(&f.v);
+    try testing.expectEqual(@as(u8, 3), g.n);
+    try testing.expect(g.rings[2].r >= cm.ringRadius(g.rings[0].r, 2) - 0.01);
+    try testing.expect(g.rings[2].r > g.rings[1].r);
+    try expectClean(&f, g);
+    // angles are stable across opens
+    const a0 = g.rings[2].ang;
+    cm.close(&f.v);
+    openHeaders(&f, 720, 450);
+    chooseLabel(&f, "Customize");
+    chooseLabel(&f, "Look");
+    g = cm.geo(&f.v);
+    for (0..g.rings[2].n) |j| try testing.expectEqual(a0[j], g.rings[2].ang[j]);
+}
+
+test "radial fan-out: at the window edges and corners a ring turns inwards, never shrinks" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    cm.setStyle(&f.v, .radial);
+    var turned = false;
+    for ([_][2]f32{ .{ 1440, 900 }, .{ 800, 500 } }) |size| {
+        f.v.resize(size[0], size[1], 2);
+        try f.frame();
+        const w = f.v.w;
+        const h = f.v.h;
+        for ([_][2]f32{ .{ 4, 4 }, .{ w - 4, 4 }, .{ 4, h - 4 }, .{ w - 4, h - 4 }, .{ w / 2, 4 }, .{ w / 2, h - 4 }, .{ 4, h / 2 }, .{ w - 4, h / 2 } }) |pt| {
+            for ([_][]const []const u8{ &.{"Track colour"}, &.{ "Customize", "Look" }, &.{ "Customize", "Show" } }) |route| {
+                openHeaders(&f, pt[0], pt[1]);
+                for (route) |l| chooseLabel(&f, l);
+                const g = cm.geo(&f.v);
+                try testing.expectEqual(@as(u8, @intCast(route.len + 1)), g.n);
+                for (1..g.n) |d| {
+                    try testing.expect(g.rings[d].r >= cm.ringRadius(g.rings[0].r, d) - 0.01);
+                    turned = turned or g.rings[d].turn != 0;
+                }
+                try expectClean(&f, g);
+                cm.close(&f.v);
+            }
+        }
+    }
+    try testing.expect(turned);
+}
+
+/// Press the right button on `at` (which opens a menu), move through `pts` without a frame in
+/// between, release on the last point, and only then run one frame: a flick done before the
+/// menu has ever been drawn.
+fn flick(f: *F, at_: [2]f32, pts: []const [2]f32) !void {
+    try f.v.inject(.{ .pointer_down = .{ .x = at_[0], .y = at_[1], .button = .right } });
+    for (pts) |p| try f.v.inject(.{ .pointer_move = .{ .x = p[0], .y = p[1] } });
+    const e = pts[pts.len - 1];
+    try f.v.inject(.{ .pointer_up = .{ .x = e[0], .y = e[1] } });
+    try f.frame();
+}
+
+test "radial gestures: a flick through Track colour ▸ Green before the menu draws colours the track" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    cm.setStyle(&f.v, .radial);
+    try f.frame();
+    const hn = f.v.findNode(.{ .track_header = f.p.tracks.items[1].id }).?.rect;
+    const at_ = [2]f32{ hn.x + 4, hn.y + 4 };
+    // learn the stroke once (the shape is the same every time the menu opens there)
+    try f.rightClick(at_[0], at_[1]);
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .headers);
+    var buf: [cm.max_depth + 2][2]f32 = undefined;
+    const st = cm.strokeTo(&f.v, indexOf(&f, "Green"), &buf);
+    try testing.expectEqual(@as(usize, 3), st.len); // centre → Track colour → Green
+    var pts: [3][2]f32 = undefined;
+    @memcpy(pts[0..3], st);
+    try f.key(.escape, .{});
+    try testing.expect(!f.v.ctx.open);
+    // sparse samples, all queued before any frame: centre, the parent, the leaf
+    try flick(&f, at_, &pts);
+    try testing.expect(!f.v.ctx.open);
+    try testing.expectEqual(cm.colourRgb(&f.v, 4), f.p.tracks.items[1].color);
+    // releasing on a sub-level commits nothing; the menu stays open with that fan out
+    try flick(&f, at_, pts[0..2]);
+    try testing.expect(f.v.ctx.open);
+    try testing.expectEqual(@as(u8, 1), f.v.ctx.depth);
+    try f.key(.escape, .{});
+    try f.key(.escape, .{});
+}
+
+test "radial gestures: clip Colour ▸ Mint, and a slow stroke two levels deep (Customize ▸ Look ▸ Console)" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    cm.setStyle(&f.v, .radial);
+    try f.frame();
+    const clip = f.p.tracks.items[0].clips.items[0];
+    const n = f.v.findNode(.{ .clip = clip.id }).?.rect;
+    const at_ = [2]f32{ n.x + 10, n.y + n.h / 2 };
+    try f.rightClick(at_[0], at_[1]);
+    try testing.expect(f.v.ctx.panel == .clip);
+    var buf: [cm.max_depth + 2][2]f32 = undefined;
+    const st = cm.strokeTo(&f.v, indexOf(&f, "Mint"), &buf);
+    var pts: [3][2]f32 = undefined;
+    @memcpy(pts[0..3], st);
+    try f.key(.escape, .{});
+    try f.key(.escape, .{});
+    try flick(&f, at_, &pts);
+    try testing.expect(!f.v.ctx.open);
+    try testing.expectEqual(cm.colourRgb(&f.v, 5), f.p.tracks.items[0].clips.items[0].color);
+    // a slow mark (a frame after every sample) through two fans
+    const pt = f.emptyLane();
+    try f.rightClick(pt[0], pt[1]);
+    const st2 = cm.strokeTo(&f.v, indexOf(&f, "Console"), &buf);
+    try testing.expectEqual(@as(usize, 4), st2.len); // centre → Customize → Look → Console
+    var pts2: [4][2]f32 = undefined;
+    @memcpy(pts2[0..4], st2);
+    try f.key(.escape, .{});
+    try f.v.inject(.{ .pointer_down = .{ .x = pt[0], .y = pt[1], .button = .right } });
+    try f.frame();
+    for (pts2[0..3]) |p| {
+        try f.v.inject(.{ .pointer_move = .{ .x = p[0], .y = p[1] } });
+        try f.frame();
+    }
+    try testing.expectEqual(@as(u8, 2), f.v.ctx.depth); // Customize and Look fanned out on the way
+    try testing.expectEqual(indexOf(&f, "Look"), f.v.ctx.path[1]);
+    try f.v.inject(.{ .pointer_move = .{ .x = pts2[3][0], .y = pts2[3][1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = pts2[3][0], .y = pts2[3][1] } });
+    try f.frame();
+    try testing.expect(!f.v.ctx.open);
+    try testing.expectEqualStrings("console", f.lookRequested().?);
+}

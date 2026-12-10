@@ -7,9 +7,12 @@
 //!
 //! One menu model, two renderings behind a setting (`Style`):
 //!   list    a cascading dropdown: sub-levels open to the side on hover or click
-//!   radial  a pie: items on a ring round the pointer, the whole wedge is the target (Fitts),
-//!           sub-levels drill in on the same centre (the centre goes back); press-drag-release
-//!           with the right button selects in one stroke (marking menu)
+//!   radial  a pie: the top level on a ring round the pointer, the whole wedge is the target
+//!           (Fitts); a sub-level fans out from its parent on a ring further out (1.8×, 2.6×),
+//!           spread wider than its parent's wedge, joined to it by branch curves, with the other
+//!           top-level items dimmed (docs/ux/radial). Holding the button and dragging through
+//!           items opens each fan on the way and releasing on a leaf runs it (mark-in-flow), so
+//!           every centre-to-leaf path is a fixed stroke that can be flicked before the menu draws
 //! D36: no animation in either.
 const std = @import("std");
 const core = @import("core");
@@ -179,6 +182,14 @@ pub const State = struct {
     moved: bool = false,
     x0: f32 = 0,
     y0: f32 = 0,
+    /// The stroke's last sample (radial mark-in-flow walks from here) and its recent trail.
+    lx: f32 = 0,
+    ly: f32 = 0,
+    trail: [24][2]f32 = undefined,
+    nt: u8 = 0,
+    /// The radial layout for the open levels (`geo`), and the key it was laid out for.
+    geo: Geo = .{},
+    geo_key: u64 = 0,
 };
 
 // ------------------------------------------------------------------ building
@@ -276,7 +287,7 @@ pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
     const pref = v.ctx.pref;
     const on_notes = v.ctx.on_notes and panel == .piano;
-    v.ctx = .{ .open = true, .style = if (panel == .settings) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes };
+    v.ctx = .{ .open = true, .style = if (panel == .settings) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -622,6 +633,17 @@ pub const list_w: f32 = 184;
 pub const ring_r: f32 = 92;
 pub const dead_r: f32 = 22;
 const pill_h: f32 = 22;
+/// Fan-out: ring d (0 = the top level) sits at 1 + ring_k·d times ring 0's radius, so the first
+/// sub-level is at 1.8×, the next at 2.6× (pushed further out only to clear the ring inside it).
+pub const ring_k: f32 = 0.8;
+/// A colour item is drawn as a swatch dot this wide, not a labelled pill.
+pub const swatch_d: f32 = 20;
+/// Children spread over at least `spread` × their parent's wedge (branches wider than the trunk),
+/// but no wider than `max_gap` radians between neighbours (two children stay a pair).
+pub const spread: f32 = 1.5;
+pub const max_gap: f32 = 0.5;
+/// Window margin every ring keeps.
+pub const margin: f32 = 4;
 
 /// List: the rect of level `d` (0 = top); a cascade opens beside its parent row.
 pub fn levelRect(v: *const View, d: u8) Rect {
@@ -650,52 +672,359 @@ pub fn itemRect(v: *const View, d: u8, idx: usize) Rect {
     return .{ .x = r.x + 2, .y = r.y + 4 + @as(f32, @floatFromInt(idx)) * row_h, .w = r.w - 4, .h = row_h };
 }
 
-/// Radial: the centre, kept inside the window so the whole ring is reachable.
+/// Radius of ring `d` for a top ring of radius `r0`.
+pub fn ringRadius(r0: f32, d: usize) f32 {
+    return r0 * (1 + ring_k * @as(f32, @floatFromInt(d)));
+}
+
+/// Ring 0's radius for `n` top-level items.
+pub fn topRadius(n: usize) f32 {
+    return if (n > 6) ring_r + 16 else ring_r;
+}
+
+pub fn isSwatch(it: *const Item) bool {
+    return it.act == .track_color or it.act == .clip_color;
+}
+
+fn swatchIndex(it: *const Item) usize {
+    return switch (it.act) {
+        .track_color, .clip_color => |k| k,
+        else => 0,
+    };
+}
+
+fn itemW(v: *const View, it: *const Item) f32 {
+    if (isSwatch(it)) return swatch_d;
+    return @round(v.emitter(&.{}).measure(.xs_medium, it.text())) + 38; // check dot + text + arrow
+}
+
+/// Radial: the centre, kept inside the window so the whole top ring is reachable (deeper rings
+/// turn inwards instead, `placeRing`). Only the top level counts, so the centre never moves while
+/// sub-levels fan out.
 pub fn centre(v: *const View) [2]f32 {
     // the margin is the ring plus its widest pill: side pills grow outwards from the ring, so a
     // fixed ring + 80 let a long label ("Add MIDI track") run past the window edge (polish-2)
     const s = &v.ctx;
     var buf: [max_items]u8 = undefined;
-    const kids = children(s, currentParent(s), &buf);
+    const kids = children(s, nil, &buf);
     var wmax: f32 = 0;
-    for (kids) |k| wmax = @max(wmax, @round(v.emitter(&.{}).measure(.xs_medium, s.items[k].text())) + 38);
-    const r: f32 = if (kids.len > 6) ring_r + 16 else ring_r;
+    for (kids) |k| wmax = @max(wmax, itemW(v, &s.items[k]));
+    const r = topRadius(kids.len);
     const mx = @max(ring_r + 80, r - 12 + wmax + 6);
     const my = @max(ring_r + 30, r + pill_h / 2 + 6);
     return .{ std.math.clamp(v.ctx.x, mx, @max(mx, v.w - mx)), std.math.clamp(v.ctx.y, my, @max(my, v.h - my)) };
 }
 
-/// Radial: angle of slot `k` of `n` (the first at the top, clockwise), radians.
+/// Radial: angle of top-level slot `k` of `n` (the first at the top, clockwise), radians.
 pub fn slotAngle(k: usize, n: usize) f32 {
     return -std.math.pi / 2.0 + @as(f32, @floatFromInt(k)) * 2 * std.math.pi / @as(f32, @floatFromInt(@max(n, 1)));
 }
 
-/// Radial: the slot whose wedge holds (x, y) — wedges reach to the window edge — or null in
-/// the dead zone (the centre).
-pub fn slotAt(v: *const View, x: f32, y: f32, n: usize) ?usize {
-    if (n == 0) return null;
-    const c = centre(v);
-    const dx = x - c[0];
-    const dy = y - c[1];
-    if (dx * dx + dy * dy < dead_r * dead_r) return null;
-    const step = 2 * std.math.pi / @as(f32, @floatFromInt(n));
-    var a = std.math.atan2(dy, dx) + std.math.pi / 2.0 + step / 2;
-    while (a < 0) a += 2 * std.math.pi;
-    while (a >= 2 * std.math.pi) a -= 2 * std.math.pi;
-    return @min(n - 1, @as(usize, @intFromFloat(a / step)));
-}
-
-pub fn pillRect(v: *const View, label: []const u8, k: usize, n: usize) Rect {
-    const c = centre(v);
-    const a = slotAngle(k, n);
-    const w = @round(v.emitter(&.{}).measure(.xs_medium, label)) + 38; // check dot + text + arrow
-    const r: f32 = if (n > 6) ring_r + 16 else ring_r;
+/// The rect of an item `w` wide anchored on its ring (radius `r`) at angle `a`: a swatch is
+/// centred there; a pill is centred at top and bottom and grows outwards on the sides.
+pub fn rectAt(c: [2]f32, a: f32, r: f32, w: f32, swatch: bool) Rect {
     const px = c[0] + r * @cos(a);
     const py = c[1] + r * @sin(a);
-    // centred at top and bottom; on the sides the label grows outwards
+    if (swatch) return .{ .x = px - w / 2, .y = py - w / 2, .w = w, .h = w };
     const ca = @cos(a);
     const x = if (ca > 0.3) px - 12 else if (ca < -0.3) px - w + 12 else px - w / 2;
     return .{ .x = @round(x), .y = @round(py - pill_h / 2), .w = w, .h = pill_h };
+}
+
+/// Radial: the pill of top-level slot `k` of `n`.
+pub fn pillRect(v: *const View, label: []const u8, k: usize, n: usize) Rect {
+    const w = @round(v.emitter(&.{}).measure(.xs_medium, label)) + 38;
+    return rectAt(centre(v), slotAngle(k, n), topRadius(n), w, false);
+}
+
+/// One ring of the radial: the top level round the centre, or a sub-level fanned out from its
+/// parent item.
+pub const Ring = struct {
+    /// The item this ring's items are children of (nil for the top ring).
+    parent: u8 = nil,
+    r: f32 = 0,
+    n: u8 = 0,
+    items: [max_items]u8 = undefined,
+    ang: [max_items]f32 = undefined,
+    rects: [max_items]Rect = undefined,
+    /// The fan's middle angle and half its width (between the outer item centres), radians.
+    mid: f32 = 0,
+    half: f32 = std.math.pi,
+    /// The angle between neighbours (the top ring: one wedge).
+    gap: f32 = 0,
+    /// How far the fan was turned off its parent's angle to stay inside the window.
+    turn: f32 = 0,
+};
+
+/// The radial's layout: ring 0 and one fanned ring per open sub-level.
+pub const Geo = struct {
+    c: [2]f32 = .{ 0, 0 },
+    n: u8 = 0,
+    rings: [max_depth + 1]Ring = [_]Ring{.{}} ** (max_depth + 1),
+
+    /// The ring an item is shown on, and its slot there.
+    pub fn find(g: *const Geo, k: u8) ?struct { ring: usize, slot: usize } {
+        for (g.rings[0..g.n], 0..) |*R, d| if (std.mem.indexOfScalar(u8, R.items[0..R.n], k)) |j| return .{ .ring = d, .slot = j };
+        return null;
+    }
+    /// Where item `k` sits on its ring (the anchor a stroke aims at).
+    pub fn anchor(g: *const Geo, k: u8) ?[2]f32 {
+        const f = g.find(k) orelse return null;
+        const R = &g.rings[f.ring];
+        return .{ g.c[0] + R.r * @cos(R.ang[f.slot]), g.c[1] + R.r * @sin(R.ang[f.slot]) };
+    }
+};
+
+fn overlaps(a: Rect, b: Rect, pad: f32) bool {
+    return a.x < b.x + b.w + pad and b.x < a.x + a.w + pad and a.y < b.y + b.h + pad and b.y < a.y + a.h + pad;
+}
+
+fn overflow(r: Rect, w: f32, h: f32) f32 {
+    return @max(0, margin - r.x) + @max(0, r.x + r.w - (w - margin)) + @max(0, margin - r.y) + @max(0, r.y + r.h - (h - margin));
+}
+
+fn wrapPi(a: f32) f32 {
+    var x = a;
+    while (x > std.math.pi) x -= 2 * std.math.pi;
+    while (x < -std.math.pi) x += 2 * std.math.pi;
+    return x;
+}
+
+/// Angles for `ws.len` items on an arc of radius `r` centred on `mid`: from the middle outwards,
+/// each neighbour as close as its rect allows, then spread to at least `min_span`.
+pub fn fanAngles(c: [2]f32, r: f32, mid: f32, ws: []const f32, sw: []const bool, min_span: f32, out: []f32) void {
+    const n = ws.len;
+    if (n == 0) return;
+    if (n == 1) {
+        out[0] = mid;
+        return;
+    }
+    const pad: f32 = 3;
+    const inc: f32 = 0.004;
+    var lo: usize = n / 2;
+    var hi: usize = n / 2;
+    if (n % 2 == 1) {
+        out[lo] = mid;
+    } else {
+        lo -= 1;
+        var h: f32 = inc;
+        while (h < std.math.pi and overlaps(rectAt(c, mid - h, r, ws[lo], sw[lo]), rectAt(c, mid + h, r, ws[hi], sw[hi]), pad)) h += inc;
+        out[lo] = mid - h;
+        out[hi] = mid + h;
+    }
+    while (hi + 1 < n) : (hi += 1) {
+        const prev = rectAt(c, out[hi], r, ws[hi], sw[hi]);
+        var a = out[hi] + inc;
+        while (a < out[hi] + std.math.pi and overlaps(prev, rectAt(c, a, r, ws[hi + 1], sw[hi + 1]), pad)) a += inc;
+        out[hi + 1] = a;
+    }
+    while (lo > 0) : (lo -= 1) {
+        const prev = rectAt(c, out[lo], r, ws[lo], sw[lo]);
+        var a = out[lo] - inc;
+        while (a > out[lo] - std.math.pi and overlaps(prev, rectAt(c, a, r, ws[lo - 1], sw[lo - 1]), pad)) a -= inc;
+        out[lo - 1] = a;
+    }
+    // branches spread wider than their trunk
+    const span = out[n - 1] - out[0];
+    if (span > 0 and span < min_span) {
+        const k = min_span / span;
+        for (out[0..n]) |*a| a.* = mid + (a.* - mid) * k;
+    }
+}
+
+const Fit = struct { clash: bool, out: f32 };
+
+/// How ring `d` laid out at radius `r` and angles `ang` sits: does it clash with itself, the hub
+/// or a ring inside it, and how far (pt) does it leave the window.
+fn fit(g: *const Geo, d: usize, r: f32, ang: []const f32, ws: []const f32, sw: []const bool, w: f32, h: f32) Fit {
+    var rects: [max_items]Rect = undefined;
+    var out: f32 = 0;
+    for (ang, 0..) |a, j| {
+        rects[j] = rectAt(g.c, a, r, ws[j], sw[j]);
+        out += overflow(rects[j], w, h);
+    }
+    // the centre disc and the level-name chip under it
+    const hub = Rect{ .x = g.c[0] - dead_r - 40, .y = g.c[1] - dead_r, .w = 2 * dead_r + 80, .h = 2 * dead_r + 22 };
+    for (rects[0..ang.len], 0..) |a, i| {
+        if (overlaps(a, hub, 0)) return .{ .clash = true, .out = out };
+        for (rects[i + 1 .. ang.len]) |b| if (overlaps(a, b, 1)) return .{ .clash = true, .out = out };
+        for (g.rings[0..d]) |*R| for (R.rects[0..R.n]) |b| if (overlaps(a, b, 2)) return .{ .clash = true, .out = out };
+    }
+    return .{ .clash = false, .out = out };
+}
+
+/// Lay ring `d` out round its parent's angle `pa`. At the window edge the whole fan turns (up to
+/// a flip, ±π) until it fits; it is never shrunk. It moves out (8 pt steps) only to clear the
+/// rings inside it.
+fn placeRing(g: *Geo, d: usize, pa: f32, base: f32, ws: []const f32, sw: []const bool, min_span: f32, w: f32, h: f32) void {
+    const n = ws.len;
+    var ang: [max_items]f32 = undefined;
+    var best: f32 = std.math.inf(f32);
+    var best_turn: f32 = 0;
+    var best_r: f32 = base;
+    var ti: usize = 0;
+    search: while (ti < 63) : (ti += 1) {
+        const k: f32 = @floatFromInt((ti + 1) / 2); // 0, +0.1, −0.1, +0.2, … ±3.1
+        const turn = if (ti % 2 == 1) k * 0.1 else -k * 0.1;
+        var bump: usize = 0;
+        while (bump < 12) : (bump += 1) {
+            const r = base + @as(f32, @floatFromInt(bump)) * 8;
+            fanAngles(g.c, r, pa + turn, ws, sw, min_span, ang[0..n]);
+            const f = fit(g, d, r, ang[0..n], ws, sw, w, h);
+            if (f.clash) continue;
+            if (f.out < best) {
+                best = f.out;
+                best_turn = turn;
+                best_r = r;
+            }
+            if (f.out == 0) break :search;
+            break; // clear of the inner rings: only turning helps now
+        }
+    }
+    const R = &g.rings[d];
+    fanAngles(g.c, best_r, pa + best_turn, ws, sw, min_span, ang[0..n]);
+    R.r = best_r;
+    R.turn = best_turn;
+    for (0..n) |j| {
+        R.ang[j] = ang[j];
+        R.rects[j] = rectAt(g.c, ang[j], best_r, ws[j], sw[j]);
+    }
+    R.mid = (ang[0] + ang[n - 1]) / 2;
+    R.half = (ang[n - 1] - ang[0]) / 2;
+    R.gap = if (n > 1) (ang[n - 1] - ang[0]) / @as(f32, @floatFromInt(n - 1)) else min_span;
+}
+
+/// The radial layout for the open levels.
+pub fn geometry(v: *const View, g: *Geo) void {
+    const s = &v.ctx;
+    g.* = .{ .c = centre(v) };
+    var buf: [max_items]u8 = undefined;
+    var ws: [max_items]f32 = undefined;
+    var sw: [max_items]bool = undefined;
+    const top = children(s, nil, &buf);
+    const r0 = topRadius(top.len);
+    const R0 = &g.rings[0];
+    R0.* = .{ .r = r0, .n = @intCast(top.len), .gap = 2 * std.math.pi / @as(f32, @floatFromInt(@max(top.len, 1))) };
+    for (top, 0..) |k, j| {
+        R0.items[j] = k;
+        R0.ang[j] = slotAngle(j, top.len);
+        R0.rects[j] = rectAt(g.c, R0.ang[j], r0, itemW(v, &s.items[k]), isSwatch(&s.items[k]));
+    }
+    g.n = 1;
+    var d: usize = 1;
+    while (d <= s.depth) : (d += 1) {
+        const par = s.path[d - 1];
+        if (par == nil) break;
+        const P = &g.rings[d - 1];
+        const pj = std.mem.indexOfScalar(u8, P.items[0..P.n], par) orelse break;
+        const kids = children(s, par, &buf);
+        if (kids.len == 0) break;
+        for (kids, 0..) |k, j| {
+            ws[j] = itemW(v, &s.items[k]);
+            sw[j] = isSwatch(&s.items[k]);
+        }
+        const R = &g.rings[d];
+        R.* = .{ .parent = par, .n = @intCast(kids.len) };
+        @memcpy(R.items[0..kids.len], kids);
+        const min_span = @min(spread * P.gap, max_gap * @as(f32, @floatFromInt(kids.len - 1)));
+        const base = @max(ringRadius(r0, d), P.r + 0.6 * r0);
+        placeRing(g, d, P.ang[pj], base, ws[0..kids.len], sw[0..kids.len], min_span, v.w, v.h);
+        g.n = @intCast(d + 1);
+    }
+}
+
+fn geoKey(v: *const View) u64 {
+    const s = &v.ctx;
+    var h = std.hash.Wyhash.init(0x3da);
+    h.update(std.mem.asBytes(&s.path));
+    h.update(&[_]u8{ s.depth, s.n });
+    h.update(std.mem.asBytes(&[_]f32{ s.x, s.y, v.w, v.h }));
+    return h.final() | 1;
+}
+
+/// The radial layout, cached until the open levels, the menu or the window change.
+pub fn geo(v: *View) *const Geo {
+    const want = geoKey(v);
+    if (v.ctx.geo_key != want) {
+        geometry(v, &v.ctx.geo);
+        v.ctx.geo_key = want;
+    }
+    return &v.ctx.geo;
+}
+
+/// Radial: the item at (x, y), or null in the dead zone (the centre). An item's own pill or
+/// swatch wins; a quarter of the way past the ring inside it, a fan's sector picks the nearest child by
+/// angle; anywhere else the top level's whole wedge, out to the window edge, is the target.
+pub fn hitAt(g: *const Geo, x: f32, y: f32) ?u8 {
+    const dx = x - g.c[0];
+    const dy = y - g.c[1];
+    const dist = @sqrt(dx * dx + dy * dy);
+    if (dist < dead_r) return null;
+    var d: usize = g.n;
+    while (d > 0) {
+        d -= 1;
+        const R = &g.rings[d];
+        for (R.rects[0..R.n], 0..) |r, j| if (r.contains(x, y)) return R.items[j];
+    }
+    const a = std.math.atan2(dy, dx);
+    d = g.n;
+    while (d > 1) {
+        d -= 1;
+        const R = &g.rings[d];
+        // the sector starts a quarter of the way out from the parent ring, so a quick straight
+        // stroke between two items on a turned fan (a chord) stays in the fan
+        if (dist < (3 * g.rings[d - 1].r + R.r) / 4) continue;
+        if (@abs(wrapPi(a - R.mid)) > R.half + @max(R.gap / 2, 0.12)) continue;
+        var best: usize = 0;
+        var bd: f32 = 9;
+        for (R.ang[0..R.n], 0..) |ia, j| {
+            const e = @abs(wrapPi(a - ia));
+            if (e < bd) {
+                bd = e;
+                best = j;
+            }
+        }
+        return R.items[best];
+    }
+    const R0 = &g.rings[0];
+    if (R0.n == 0) return null;
+    const step = 2 * std.math.pi / @as(f32, @floatFromInt(R0.n));
+    var w = a + std.math.pi / 2.0 + step / 2;
+    while (w < 0) w += 2 * std.math.pi;
+    while (w >= 2 * std.math.pi) w -= 2 * std.math.pi;
+    return R0.items[@min(R0.n - 1, @as(usize, @intFromFloat(w / step)))];
+}
+
+/// The stroke that selects item `k` from the centre: the centre, then each ancestor's anchor,
+/// then `k`'s, laid out as the menu shows them once that path is open. The shape is stable
+/// across opens (items are never re-sorted), so it can be learnt and flicked blind.
+pub fn strokeTo(v: *View, k: u8, out: *[max_depth + 2][2]f32) [][2]f32 {
+    const s = &v.ctx;
+    // lay out with the path to `k` open, then put the menu back as it was
+    const path0 = s.path;
+    const depth0 = s.depth;
+    defer {
+        s.path = path0;
+        s.depth = depth0;
+        s.geo_key = 0;
+    }
+    const d = levelOf(s, k);
+    var chain: [max_depth + 1]u8 = undefined;
+    var p = s.items[k].parent;
+    var i: usize = d;
+    while (p != nil) : (p = s.items[p].parent) {
+        i -= 1;
+        chain[i] = p;
+    }
+    s.path = @splat(nil);
+    for (chain[0..d], 0..) |c, j| s.path[j] = c;
+    s.depth = d;
+    s.geo_key = 0;
+    const g = geo(v);
+    out[0] = g.c;
+    for (chain[0..d], 0..) |c, j| out[j + 1] = g.anchor(c).?;
+    out[d + 1] = g.anchor(k).?;
+    return out[0 .. d + 2];
 }
 
 // ------------------------------------------------------------------ input (routed here while open)
@@ -706,33 +1035,69 @@ pub fn pointerDown(v: *View, x: f32, y: f32, right: bool) void {
     s.moved = false;
     s.x0 = x;
     s.y0 = y;
+    s.lx = x;
+    s.ly = y;
+    s.nt = 0;
     if (s.style == .radial) {
-        var buf: [max_items]u8 = undefined;
-        const kids = children(s, currentParent(s), &buf);
-        if (slotAt(v, x, y, kids.len)) |k| return choose(v, kids[k]);
+        if (hitAt(geo(v), x, y)) |k| return choose(v, k);
         return back(v);
     }
     if (listHit(v, x, y)) |k| return choose(v, k);
     close(v); // outside every level
 }
 
+/// One sample of the pointer over the radial: the item under it is hot; a sub-level under it fans
+/// out (instant, D36); a leaf folds deeper fans away. While `marking` (button held) the dead
+/// centre folds everything back to the top ring, so a stroke can start over.
+fn track(v: *View, x: f32, y: f32, marking: bool) void {
+    const s = &v.ctx;
+    const k = hitAt(geo(v), x, y) orelse {
+        s.hot = nil;
+        if (marking and s.depth > 0) {
+            s.depth = 0;
+            s.path = @splat(nil);
+        }
+        return;
+    };
+    s.hot = k;
+    const d = levelOf(s, k);
+    if (s.items[k].isSub() and countChildren(s, k) > 0) {
+        s.path[d] = k;
+        s.depth = d + 1;
+    } else if (s.depth > d) {
+        s.depth = d;
+    } else return;
+    for (s.path[s.depth..]) |*p| p.* = nil;
+}
+
+/// Mark-in-flow: walk the stroke from the last sample to (x, y) in steps of 6 pt, so a fast
+/// flick (few, far-apart samples, perhaps all queued before the menu's first frame) still passes
+/// through every ring it crossed.
+fn stroke(v: *View, x: f32, y: f32) void {
+    const s = &v.ctx;
+    const dx = x - s.lx;
+    const dy = y - s.ly;
+    const steps = @max(1, @ceil(@sqrt(dx * dx + dy * dy) / 6));
+    var i: f32 = 1;
+    while (i <= steps) : (i += 1) track(v, s.lx + dx * i / steps, s.ly + dy * i / steps, true);
+    s.lx = x;
+    s.ly = y;
+    if (s.nt == s.trail.len) {
+        std.mem.copyForwards([2]f32, s.trail[0 .. s.trail.len - 1], s.trail[1..]);
+        s.nt -= 1;
+    }
+    s.trail[s.nt] = .{ x, y };
+    s.nt += 1;
+}
+
 pub fn pointerMove(v: *View, x: f32, y: f32) void {
     const s = &v.ctx;
     if ((x - s.x0) * (x - s.x0) + (y - s.y0) * (y - s.y0) > 36) s.moved = true;
     if (s.style == .radial) {
-        var buf: [max_items]u8 = undefined;
-        const kids = children(s, currentParent(s), &buf);
-        s.hot = if (slotAt(v, x, y, kids.len)) |k| kids[k] else nil;
-        // marking: with the button held, going past a sub-level's pill drills in there
-        if (s.pressed and s.hot != nil and s.items[s.hot].isSub() and countChildren(s, s.hot) > 0) {
-            const c = centre(v);
-            const far = ring_r + 34;
-            if ((x - c[0]) * (x - c[0]) + (y - c[1]) * (y - c[1]) > far * far) {
-                choose(v, s.hot);
-                s.x = x;
-                s.y = y;
-            }
-        }
+        if (s.pressed) return stroke(v, x, y);
+        track(v, x, y, false);
+        s.lx = x;
+        s.ly = y;
         return;
     }
     const k = listHit(v, x, y) orelse return;
@@ -748,11 +1113,12 @@ pub fn pointerMove(v: *View, x: f32, y: f32) void {
 pub fn pointerUp(v: *View, x: f32, y: f32) void {
     const s = &v.ctx;
     defer s.pressed = false;
+    if (s.pressed and (x - s.x0) * (x - s.x0) + (y - s.y0) * (y - s.y0) > 36) s.moved = true;
     if (!s.pressed or !s.moved) return; // a click: the menu stays for the next click
     if (s.style == .radial) {
-        var buf: [max_items]u8 = undefined;
-        const kids = children(s, currentParent(s), &buf);
-        if (slotAt(v, x, y, kids.len)) |k| if (!s.items[kids[k]].isSub()) choose(v, kids[k]);
+        stroke(v, x, y);
+        // releasing on a leaf commits it; on a sub-level (or the centre) the menu stays open
+        if (hitAt(geo(v), x, y)) |k| if (!s.items[k].isSub()) choose(v, k);
         return;
     }
     if (listHit(v, x, y)) |k| if (!s.items[k].isSub()) choose(v, k);
@@ -823,51 +1189,128 @@ fn emitList(v: *View, e: *draw.Emitter) void {
     }
 }
 
+fn polar(c: [2]f32, a: f32, r: f32) [2]f32 {
+    return .{ c[0] + r * @cos(a), c[1] + r * @sin(a) };
+}
+
+/// A quadratic curve p0 → p2 bending through p1, as short segments.
+fn curve(e: *draw.Emitter, p0: [2]f32, p1: [2]f32, p2: [2]f32, width: f32, col: tk.Rgba, clip: Rect) void {
+    var prev = p0;
+    var i: f32 = 1;
+    while (i <= 16) : (i += 1) {
+        const u = i / 16;
+        const a = (1 - u) * (1 - u);
+        const b = 2 * (1 - u) * u;
+        const cc = u * u;
+        const q = [2]f32{ a * p0[0] + b * p1[0] + cc * p2[0], a * p0[1] + b * p1[1] + cc * p2[1] };
+        e.segment(prev[0], prev[1], q[0], q[1], width, col, clip);
+        prev = q;
+    }
+}
+
+/// A dimmed colour: text and marks at 55 %; `fill` (a pill body) stays nearly opaque so a dimmed
+/// item reads over busy panels.
+fn fadeK(c: tk.Rgba, dim: bool, fill: bool) tk.Rgba {
+    if (!dim) return c;
+    const a: u32 = c >> 24;
+    return tk.withAlpha(c, @intCast(if (fill) a * 9 / 10 else a * 11 / 20));
+}
+
+fn fade(c: tk.Rgba, dim: bool) tk.Rgba {
+    return fadeK(c, dim, false);
+}
+
 fn emitRadial(v: *View, e: *draw.Emitter) void {
     const s = &v.ctx;
     const t = &v.tok;
     const full = Rect{ .w = v.w, .h = v.h };
-    const c = centre(v);
-    var buf: [max_items]u8 = undefined;
-    const par = currentParent(s);
-    const kids = children(s, par, &buf);
-    const n = kids.len;
-    // dotted ring round the dead zone; the hot wedge lights its arc and points at its pill
+    const g = geo(v);
+    const c = g.c;
+    const R0 = &g.rings[0];
+    // dotted ring round the dead zone; the open (or hot) top-level wedge lights its arc
     var a: f32 = 0;
     while (a < 2 * std.math.pi) : (a += 0.09) {
         e.rect(.{ .x = c[0] + (dead_r + 5) * @cos(a) - 0.75, .y = c[1] + (dead_r + 5) * @sin(a) - 0.75, .w = 1.5, .h = 1.5 }, tk.withAlpha(t.text_dim, 150), 0.75, full);
     }
-    if (s.hot != nil) if (std.mem.indexOfScalar(u8, kids, s.hot)) |hk| {
-        const mid = slotAngle(hk, n);
-        const half = std.math.pi / @as(f32, @floatFromInt(@max(n, 1)));
+    const hot_f = if (s.hot != nil) g.find(s.hot) else null;
+    const lit: u8 = if (s.depth > 0) s.path[0] else if (hot_f != null and hot_f.?.ring == 0) s.hot else nil;
+    if (lit != nil) if (std.mem.indexOfScalar(u8, R0.items[0..R0.n], lit)) |hk| {
+        const mid = R0.ang[hk];
+        const half = R0.gap / 2;
         var b = mid - half;
         while (b < mid + half) : (b += 0.05) {
             e.rect(.{ .x = c[0] + (dead_r + 5) * @cos(b) - 1.5, .y = c[1] + (dead_r + 5) * @sin(b) - 1.5, .w = 3, .h = 3 }, t.accent, 1.5, full);
         }
-        e.segment(c[0] + (dead_r + 9) * @cos(mid), c[1] + (dead_r + 9) * @sin(mid), c[0] + (ring_r - 28) * @cos(mid), c[1] + (ring_r - 28) * @sin(mid), 1.5, tk.withAlpha(t.accent, 200), full);
     };
-    // centre: the level's name below; a click there goes back (or closes)
+    // branches: each fan hangs off its parent like a family tree
+    for (1..g.n) |d| {
+        const P = &g.rings[d - 1];
+        const R = &g.rings[d];
+        const pj = std.mem.indexOfScalar(u8, P.items[0..P.n], R.parent) orelse continue;
+        const p0 = polar(c, P.ang[pj], P.r);
+        const ctl = polar(c, P.ang[pj], (P.r + R.r) / 2);
+        for (0..R.n) |j| curve(e, p0, ctl, polar(c, R.ang[j], R.r), 1, tk.withAlpha(t.text_dim, 110), full);
+    }
+    // the stroke that reaches the hot item (centre → each open parent → it): the shape to learn
+    if (hot_f) |hf| {
+        var prev = c;
+        for (0..hf.ring + 1) |d| {
+            const R = &g.rings[d];
+            const k = if (d == hf.ring) s.hot else s.path[d];
+            const j = std.mem.indexOfScalar(u8, R.items[0..R.n], k) orelse break;
+            const q = polar(c, R.ang[j], R.r);
+            if (d == 0) {
+                const from = polar(c, R.ang[j], dead_r + 9);
+                e.segment(from[0], from[1], q[0], q[1], 2, tk.withAlpha(t.accent, 200), full);
+            } else curve(e, prev, polar(c, g.rings[d - 1].ang[std.mem.indexOfScalar(u8, g.rings[d - 1].items[0..g.rings[d - 1].n], R.parent).?], (g.rings[d - 1].r + R.r) / 2), q, 2, tk.withAlpha(t.accent, 200), full);
+            prev = q;
+        }
+    }
+    // the live stroke while the button is held (a fading ink trail)
+    if (s.pressed and s.nt > 1) for (1..s.nt) |i| {
+        const al: u8 = @intCast(40 + 160 * i / s.nt);
+        e.segment(s.trail[i - 1][0], s.trail[i - 1][1], s.trail[i][0], s.trail[i][1], 2.5, tk.withAlpha(t.text_secondary, al), full);
+    };
+    // centre: the deepest open level's name (or the hot swatch's colour name) below; a click
+    // there goes back (or closes)
+    const par = currentParent(s);
     const cr = Rect{ .x = c[0] - dead_r, .y = c[1] - dead_r, .w = 2 * dead_r, .h = 2 * dead_r };
     e.rect(cr, t.surface_raised, dead_r, full);
     const mark = if (par == nil) "x" else "<";
     e.text(.xs_medium, mark, c[0] - e.measure(.xs_medium, mark) / 2, c[1] + 4, t.text_secondary, full);
-    const title = if (par == nil) s.panel.label() else s.items[par].text();
+    const title = if (s.hot != nil and isSwatch(&s.items[s.hot])) s.items[s.hot].text() else if (par == nil) s.panel.label() else s.items[par].text();
     const tw = e.measure(.micro, title);
     e.rect(.{ .x = c[0] - tw / 2 - 7, .y = c[1] + dead_r + 5, .w = tw + 14, .h = 15 }, tk.withAlpha(t.surface_inset, 235), 7.5, full);
     e.text(.micro, title, c[0] - tw / 2, c[1] + dead_r + 15.5, t.text_secondary, full);
-    for (kids, 0..) |k, j| {
-        const it = &s.items[k];
-        const pr = pillRect(v, it.text(), j, n);
-        const hot = k == s.hot;
-        e.rect(.{ .x = pr.x + 1, .y = pr.y + 2, .w = pr.w, .h = pr.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), pill_h / 2, full);
-        // a 1 pt rounded border under the pill (accent on the hot wedge)
-        e.rect(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, if (hot) t.accent else tk.mix(t.line_divider, t.text_dim, 0.5), pill_h / 2 + 1, full);
-        e.rect(pr, if (hot) t.surface_hover else t.surface_raised, pill_h / 2, full);
-        if (it.checked) |ch| if (ch) e.rect(.{ .x = pr.x + 8, .y = pr.y + 8, .w = 6, .h = 6 }, t.accent, 3, pr);
-        const empty = it.isSub() and countChildren(s, k) == 0;
-        e.text(.xs_medium, it.text(), pr.x + 17, pr.y + 15, if (empty) t.text_dim else t.text_primary, pr);
-        if (it.isSub() and !empty) e.triangle(.{ .x = pr.x + pr.w - 11, .y = pr.y + 7, .w = 5, .h = 8 }, t.text_dim, pr);
-        v.node(.{ .ctx_item = k }, pr, full);
+    // the items; the rings inside the open path dim all but the open parent
+    for (0..g.n) |d| {
+        const R = &g.rings[d];
+        for (0..R.n) |j| {
+            const k = R.items[j];
+            const it = &s.items[k];
+            const pr = R.rects[j];
+            const hot = k == s.hot;
+            const dim = d + 1 < g.n and k != s.path[d] and !hot;
+            if (isSwatch(it)) {
+                const col = t.clip_colors[swatchIndex(it) % 16];
+                e.rect(.{ .x = pr.x + 1, .y = pr.y + 2, .w = pr.w, .h = pr.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), pr.w / 2, full);
+                if (hot) e.rect(.{ .x = pr.x - 3, .y = pr.y - 3, .w = pr.w + 6, .h = pr.h + 6 }, t.accent, pr.w / 2 + 3, full);
+                e.rect(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, fade(tk.mix(t.line_divider, t.text_dim, 0.5), dim), pr.w / 2 + 1, full);
+                e.rect(pr, fadeK(col, dim, true), pr.w / 2, full);
+                if (it.checked) |ch| if (ch) e.rect(.{ .x = pr.x + pr.w / 2 - 3.5, .y = pr.y + pr.h / 2 - 3.5, .w = 7, .h = 7 }, t.surface_raised, 3.5, full);
+            } else {
+                e.rect(.{ .x = pr.x + 1, .y = pr.y + 2, .w = pr.w, .h = pr.h }, fade(tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), dim), pill_h / 2, full);
+                // a 1 pt rounded border under the pill (accent on the hot item and the open path)
+                const open_here = d + 1 < g.n and k == s.path[d];
+                e.rect(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, if (hot or open_here) t.accent else fade(tk.mix(t.line_divider, t.text_dim, 0.5), dim), pill_h / 2 + 1, full);
+                e.rect(pr, if (hot) t.surface_hover else fadeK(t.surface_raised, dim, true), pill_h / 2, full);
+                if (it.checked) |ch| if (ch) e.rect(.{ .x = pr.x + 8, .y = pr.y + 8, .w = 6, .h = 6 }, fade(t.accent, dim), 3, pr);
+                const empty = it.isSub() and countChildren(s, k) == 0;
+                e.text(.xs_medium, it.text(), pr.x + 17, pr.y + 15, fade(if (empty) t.text_dim else t.text_primary, dim), pr);
+                if (it.isSub() and !empty) e.triangle(.{ .x = pr.x + pr.w - 11, .y = pr.y + 7, .w = 5, .h = 8 }, fade(t.text_dim, dim), pr);
+            }
+            v.node(.{ .ctx_item = k }, pr, full);
+        }
     }
 }
 
@@ -880,6 +1323,25 @@ fn outline(e: *draw.Emitter, r: Rect, c: tk.Rgba, clip: Rect) void {
 
 // ------------------------------------------------------------------ MCP tree
 
+/// The MCP id of item `k`: `ctx_menu.item.<k>` at the top level; a nested item adds its
+/// ancestors' ids in front, e.g. `ctx_menu.item.3.5` (item 5 under item 3).
+pub fn itemId(s: *const State, k: u8, buf: []u8) []const u8 {
+    var chain: [max_depth + 2]u8 = undefined;
+    var n: usize = 0;
+    var p = k;
+    while (p != nil and n < chain.len) : (p = s.items[p].parent) {
+        chain[n] = p;
+        n += 1;
+    }
+    var w: std.Io.Writer = .fixed(buf);
+    w.writeAll("ctx_menu.item") catch return "";
+    while (n > 0) {
+        n -= 1;
+        w.print(".{d}", .{chain[n]}) catch return "";
+    }
+    return w.buffered();
+}
+
 pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter) !void {
     const s = &v.ctx;
     if (!s.open) return;
@@ -887,22 +1349,24 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     const F = std.fmt.bufPrint;
     var vb: [192]u8 = undefined;
     var idb: [64]u8 = undefined;
-    var xb: [96]u8 = undefined;
+    var xb: [128]u8 = undefined;
     const full = Rect{ .w = v.w, .h = v.h };
-    try put(w, first, filter, .{ .id = "ctx_menu", .parent = "app", .role = "menu", .name = s.panel.label(), .rect = full, .visible = true, .value = try F(&vb, "{{\"style\":\"{s}\",\"panel\":\"{s}\",\"depth\":{d},\"x\":{d:.0},\"y\":{d:.0}}}", .{ @tagName(s.style), @tagName(s.panel), s.depth, s.x, s.y }), .actions = "[\"escape\"]" });
+    var g: Geo = undefined;
+    if (s.style == .radial) geometry(v, &g);
+    const rings: u8 = if (s.style == .radial) g.n else s.depth + 1;
+    try put(w, first, filter, .{ .id = "ctx_menu", .parent = "app", .role = "menu", .name = s.panel.label(), .rect = full, .visible = true, .value = try F(&vb, "{{\"style\":\"{s}\",\"panel\":\"{s}\",\"depth\":{d},\"rings\":{d},\"x\":{d:.0},\"y\":{d:.0}}}", .{ @tagName(s.style), @tagName(s.panel), s.depth, rings, s.x, s.y }), .actions = "[\"escape\"]" });
     var buf: [max_items]u8 = undefined;
     var d: u8 = 0;
-    while (d <= s.depth) : (d += 1) {
+    while (d < rings) : (d += 1) {
         const par = if (d == 0) nil else s.path[d - 1];
         if (d > 0 and par == nil) break;
-        if (s.style == .radial and d != s.depth) continue; // the ring shows one level
-        const kids = children(s, par, &buf);
+        const kids: []const u8 = if (s.style == .radial) g.rings[d].items[0..g.rings[d].n] else children(s, par, &buf);
         for (kids, 0..) |k, j| {
             const it = &s.items[k];
-            const r = if (s.style == .radial) pillRect(v, it.text(), j, kids.len) else itemRect(v, d, j);
+            const r = if (s.style == .radial) g.rings[d].rects[j] else itemRect(v, d, j);
             const chk = if (it.checked) |c| (if (c) ",\"checked\":true" else ",\"checked\":false") else "";
             try put(w, first, filter, .{
-                .id = try F(&idb, "ctx_menu.item.{d}", .{k}),
+                .id = itemId(s, k, &idb),
                 .parent = "ctx_menu",
                 .role = if (it.isSub()) "menu" else "menuitem",
                 .name = it.text(),
@@ -915,9 +1379,9 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     }
 }
 
-pub fn treeId(t: vw.Target, buf: []u8) []const u8 {
+pub fn treeId(v: *const View, t: vw.Target, buf: []u8) []const u8 {
     return switch (t) {
-        .ctx_item => |k| std.fmt.bufPrint(buf, "ctx_menu.item.{d}", .{k}) catch "",
+        .ctx_item => |k| if (k < v.ctx.n) itemId(&v.ctx, k, buf) else "",
         .ctx_backdrop => "ctx_menu",
         else => "",
     };
