@@ -3,7 +3,8 @@
 
 Drives a running 3DAW (`HOME=<scratch> zig-out/bin/3daw --no-audio --no-plugin-scan`; the MCP
 port is printed in its log), builds a small project, then right-clicks a clip and a track
-header, opens the colour sub-level and Customize > Look (a second-level sub-level), and saves
+header, opens the colour sub-level and Customize > Look (a second-level sub-level, at the
+header and mid-window), and saves
 `ui_screenshot` PNGs as OUT/<prefix>-<name>.png:
 
     python3 -I scripts/radial_shots.py --port 7494 --prefix after
@@ -78,6 +79,13 @@ def main():
     m.call("ui_click", id=item("Customize"))
     m.call("ui_click", id=item("Look"))
     shot("header-customize-look")
+    escape()
+
+    # mid-window (empty arrangement): Customize > Look away from every edge
+    m.call("ui_right_click", x=900, y=450)
+    m.call("ui_click", id=item("Customize"))
+    m.call("ui_click", id=item("Look"))
+    shot("lane-customize-look")
     escape()
 
 

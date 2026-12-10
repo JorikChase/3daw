@@ -454,7 +454,8 @@ fn indexOf(f: *F, label: []const u8) u8 {
 fn expectClean(f: *F, g: *const cm.Geo) !void {
     var all: [cm.max_items]Rect = undefined;
     var n: usize = 0;
-    for (g.rings[0..g.n]) |*R| for (R.rects[0..R.n]) |r| {
+    for (g.rings[0..g.n]) |*R| for (R.rects[0..R.n], 0..) |r, j| {
+        if (!R.shown(j)) continue;
         try testing.expect(r.x >= 0 and r.y >= 0 and r.x + r.w <= f.v.w and r.y + r.h <= f.v.h);
         for (all[0..n]) |o| try testing.expect(!(r.x < o.x + o.w and o.x < r.x + r.w and r.y < o.y + o.h and o.y < r.y + r.h));
         all[n] = r;
@@ -462,7 +463,24 @@ fn expectClean(f: *F, g: *const cm.Geo) !void {
     };
 }
 
-test "radial fan-out: rings at 1.8× and 2.6×, children spread wider than the parent wedge, ids nest" {
+fn dist(a: [2]f32, b: [2]f32) f32 {
+    return @sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]));
+}
+
+/// A stroke keeps going outwards: every leg turns less than a right angle from the one before and
+/// ends further from the centre.
+fn expectOutward(st: []const [2]f32) !void {
+    for (1..st.len) |i| try testing.expect(dist(st[i], st[0]) > dist(st[i - 1], st[0]));
+    for (2..st.len) |i| {
+        const ax = st[i - 1][0] - st[i - 2][0];
+        const ay = st[i - 1][1] - st[i - 2][1];
+        const bx = st[i][0] - st[i - 1][0];
+        const by = st[i][1] - st[i - 1][1];
+        try testing.expect(ax * bx + ay * by > 0);
+    }
+}
+
+test "radial branches: sub-levels grow out of the open item along the stroke, ids nest" {
     var f = try F.init(testing.allocator, 2);
     defer f.deinit();
     cm.setStyle(&f.v, .radial);
@@ -473,16 +491,22 @@ test "radial fan-out: rings at 1.8× and 2.6×, children spread wider than the p
     try testing.expectEqual(@as(u8, 2), g.n);
     const R0 = &g.rings[0];
     const R1 = &g.rings[1];
-    try testing.expectApproxEqAbs(cm.ringRadius(R0.r, 1), 1.8 * R0.r, 0.01);
-    try testing.expect(R1.r >= 1.8 * R0.r - 0.01 and R1.r <= 1.8 * R0.r + 40);
-    try testing.expectEqual(@as(u8, 16), R1.n); // all 16 swatches on the second ring
-    // centred on the parent's angle (nothing to dodge in mid-window), wider than its wedge
+    try testing.expectEqual(@as(u8, 16), R1.n); // all 16 swatches as branches
+    // the branches fork at Track colour, centred on its direction (nothing to dodge mid-window)
     const pj = std.mem.indexOfScalar(u8, R0.items[0..R0.n], R1.parent).?;
+    const pa = g.anchor(R1.parent).?;
+    try testing.expectApproxEqAbs(pa[0], R1.o[0], 0.01);
+    try testing.expectApproxEqAbs(pa[1], R1.o[1], 0.01);
+    try testing.expectApproxEqAbs(R0.ang[pj], R1.dir, 0.0001);
     try testing.expectEqual(@as(f32, 0), R1.turn);
-    try testing.expectApproxEqAbs(R0.ang[pj], R1.mid, 0.05);
-    try testing.expect(2 * R1.half >= cm.spread * R0.gap - 0.001);
+    try testing.expectApproxEqAbs(R1.dir, R1.mid, 0.05);
+    try testing.expect(R1.r >= cm.branch_r and 2 * R1.half <= cm.max_spread + 0.001);
     for (1..R1.n) |j| try testing.expect(R1.ang[j] > R1.ang[j - 1]); // in order, never re-sorted
+    try testing.expectEqual(@as(u64, 0), R0.hidden); // mid-window every sibling stays in view
     try expectClean(&f, g);
+    // every colour is one outward stroke: centre → Track colour → the swatch
+    var buf: [cm.max_depth + 2][2]f32 = undefined;
+    for (R1.items[0..R1.n]) |k| try expectOutward(cm.strokeTo(&f.v, k, &buf));
     // the nested MCP id carries its parent's: Track colour (3) ▸ Orange (5)
     var b: [64]u8 = undefined;
     try testing.expectEqualStrings("ctx_menu.item.3", cm.itemId(&f.v.ctx, indexOf(&f, "Track colour"), &b));
@@ -493,16 +517,15 @@ test "radial fan-out: rings at 1.8× and 2.6×, children spread wider than the p
     try f.v.writeTree(&aw.writer, &f.p, .{ .root = "ctx_menu" });
     try testing.expect(std.mem.indexOf(u8, aw.written(), "\"ctx_menu.item.3.5\"") != null);
     try testing.expect(std.mem.indexOf(u8, aw.written(), "\"ctx_menu.item.0\"") != null); // top level unchanged
-    // a second level: Customize ▸ Look on ring 2 (2.6×), beyond ring 1
+    // two levels: Customize ▸ Look grows out of Look, further out again
     cm.close(&f.v);
     openHeaders(&f, 720, 450);
     chooseLabel(&f, "Customize");
     chooseLabel(&f, "Look");
     g = cm.geo(&f.v);
     try testing.expectEqual(@as(u8, 3), g.n);
-    try testing.expect(g.rings[2].r >= cm.ringRadius(g.rings[0].r, 2) - 0.01);
-    try testing.expect(g.rings[2].r > g.rings[1].r);
     try expectClean(&f, g);
+    for (g.rings[2].items[0..g.rings[2].n]) |k| try expectOutward(cm.strokeTo(&f.v, k, &buf));
     // angles are stable across opens
     const a0 = g.rings[2].ang;
     cm.close(&f.v);
@@ -513,7 +536,7 @@ test "radial fan-out: rings at 1.8× and 2.6×, children spread wider than the p
     for (0..g.rings[2].n) |j| try testing.expectEqual(a0[j], g.rings[2].ang[j]);
 }
 
-test "radial fan-out: at the window edges and corners a ring turns inwards, never shrinks" {
+test "radial branches: at the window edges and corners they turn inwards, never shrink" {
     var f = try F.init(testing.allocator, 2);
     defer f.deinit();
     cm.setStyle(&f.v, .radial);
@@ -530,7 +553,7 @@ test "radial fan-out: at the window edges and corners a ring turns inwards, neve
                 const g = cm.geo(&f.v);
                 try testing.expectEqual(@as(u8, @intCast(route.len + 1)), g.n);
                 for (1..g.n) |d| {
-                    try testing.expect(g.rings[d].r >= cm.ringRadius(g.rings[0].r, d) - 0.01);
+                    try testing.expect(g.rings[d].r >= cm.branch_r);
                     turned = turned or g.rings[d].turn != 0;
                 }
                 try expectClean(&f, g);
@@ -605,6 +628,7 @@ test "radial gestures: clip Colour ▸ Mint, and a slow stroke two levels deep (
     try f.rightClick(pt[0], pt[1]);
     const st2 = cm.strokeTo(&f.v, indexOf(&f, "Console"), &buf);
     try testing.expectEqual(@as(usize, 4), st2.len); // centre → Customize → Look → Console
+    try expectOutward(st2);
     var pts2: [4][2]f32 = undefined;
     @memcpy(pts2[0..4], st2);
     try f.key(.escape, .{});
@@ -614,7 +638,7 @@ test "radial gestures: clip Colour ▸ Mint, and a slow stroke two levels deep (
         try f.v.inject(.{ .pointer_move = .{ .x = p[0], .y = p[1] } });
         try f.frame();
     }
-    try testing.expectEqual(@as(u8, 2), f.v.ctx.depth); // Customize and Look fanned out on the way
+    try testing.expectEqual(@as(u8, 2), f.v.ctx.depth); // Customize and Look taken on the way
     try testing.expectEqual(indexOf(&f, "Look"), f.v.ctx.path[1]);
     try f.v.inject(.{ .pointer_move = .{ .x = pts2[3][0], .y = pts2[3][1] } });
     try f.v.inject(.{ .pointer_up = .{ .x = pts2[3][0], .y = pts2[3][1] } });

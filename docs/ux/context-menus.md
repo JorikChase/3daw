@@ -70,11 +70,11 @@ D36) or click; press-drag-release with the right button runs the item under the 
 
 **Radial** (setting): the top level sits on a ring round the pointer, the first item at the top,
 clockwise; each item owns the whole wedge out to the window edge, and the centre (a 22 pt dead
-zone) goes back one level or closes. Sub-levels **fan out** from their parent on rings further
-out (1.8×, 2.6×), spread wider than the parent's wedge and joined to it by branch curves; colour
-sub-levels are swatch dots. Holding the right button and dragging through items opens each fan
-on the way and releasing on a leaf runs it (mark-in-flow), so every path is a fixed stroke that
-can be flicked before the menu draws. Details and before/after shots: `docs/ux/radial/`.
+zone) goes back one level or closes. A sub-level **grows as branches out of the item the stroke
+reached**, centred on the stroke's direction (after the audio tools' seed-garden synth), so a
+choice — two levels deep too — is one drag outward; coming back to the previous fork steps back,
+releasing on a leaf runs it, and a flick works before the menu draws. Colour sub-levels are
+swatch dots. Details and before/after shots: `docs/ux/radial/`.
 
 ### Screenshots (1440 × 900 at 2×, taken over MCP)
 
