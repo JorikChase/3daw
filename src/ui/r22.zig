@@ -44,6 +44,7 @@ pub fn main(init: std.process.Init) !void {
     const first = args.next() orelse return error.Usage;
     if (std.mem.eql(u8, first, "--switches")) return switchSheets(gpa, io, args.next() orelse return error.Usage, false);
     if (std.mem.eql(u8, first, "--slider")) return switchSheets(gpa, io, args.next() orelse return error.Usage, true);
+    if (std.mem.eql(u8, first, "--slider-bench")) return sliderBench(gpa, io, args.next() orelse "3die", try std.fmt.parseInt(u32, args.next() orelse "300", 10));
     if (std.mem.eql(u8, first, "--toggle")) return toggleCases(gpa, io, args.next() orelse return error.Usage);
     const is_bench = std.mem.eql(u8, first, "--bench");
     var bn: u32 = 200;
@@ -155,12 +156,11 @@ fn toggleCases(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !void {
         const accent = try hexRgb(f.next() orelse return error.Usage);
         var tg: glass.Toggle = .{};
         tg.follow(on, false, 0, false);
-        var list: [3]draw.Instance = undefined;
+        var list: [5]draw.Instance = undefined;
         list[0] = .{ .rect = .{ 0, 0, W * s, H * s }, .uv = @splat(0), .clip = .{ 0, 0, 1e9, 1e9 }, .color = tk.rgba(grey, grey, grey, 255), .kind = 0, .radius = 0 };
-        const two = tg.instances(200 - glass.Toggle.w / 2, 120 - glass.Toggle.h / 2, .{ .accent = accent, .dark = dk }, s);
-        list[1] = two[0];
-        list[2] = two[1];
-        const img = try win.renderList(gpa, &list, &.{}, .{ 0, 0, 0, 1 });
+        const parts = tg.instances(200 - glass.Toggle.w / 2, 120 - glass.Toggle.h / 2, .{ .accent = accent, .dark = dk }, s);
+        for (parts.slice(), 1..) |in, i| list[i] = in;
+        const img = try win.renderList(gpa, list[0 .. 1 + parts.n], &.{}, .{ 0, 0, 0, 1 });
         defer gpa.free(img.rgba);
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = img.rgba });
         count += 1;
@@ -213,7 +213,8 @@ fn switchSheet(e: *draw.Emitter, t: *const tk.Tokens, sw: f32) void {
         // macOS size, overlapping the band so the held knob refracts it
         var st = gsw.style(t, 1);
         st.clip = e.px(full);
-        for (tg.instances(x, 12, st, e.s)) |in| e.push(in);
+        const parts = tg.instances(x, 12, st, e.s);
+        for (parts.slice()) |in| e.push(in);
         e.text(.xs_medium, nm, x, 62, t.text_dim, full);
         // the clip bar (22 pt, raised) with the 40×16 Warp switch, as in the app
         const bar: draw.Rect = .{ .x = x - 10, .y = 80, .w = 112, .h = 22 };
@@ -289,4 +290,59 @@ fn sliderSheet(e: *draw.Emitter, t: *const tk.Tokens, sw: f32) !void {
         }
     }
     e.text(.micro, "proposals only (D109): not wired into the app", 24, 290, t.text_dim, full);
+}
+
+// ------------------------------------------------------------------ D123 slider GPU cost
+
+/// D123: GPU ms per frame (offscreen, 1440 × 900 pt) of a screen with 48 sliders over a busy
+/// panel in look `id`: flat bars (the look's own `skin.bar`), bubbles at rest, one bubble held,
+/// and the held bubble plus two D109 switches at rest. Writes the held frame as a PNG.
+fn sliderBench(gpa: std.mem.Allocator, io: std.Io, id: []const u8, n: u32) !void {
+    const ww: f32 = 1440;
+    const wh: f32 = 900;
+    const win = try ui.Window.create(gpa, "design/tokens.json", .{ .width = ww, .height = wh, .title = "R22 slider bench", .look = id });
+    defer win.deinit();
+    const s = win.geometry().scale;
+    win.gpu.setGlassScale(s);
+    const t = &win.view.tok;
+    const gsl = ui.glass_slider;
+    const buf = try gpa.alloc(draw.Instance, 20000);
+    defer gpa.free(buf);
+    const full: draw.Rect = .{ .w = ww, .h = wh };
+    const Case = enum { bars, rest, held, held_switches };
+    var ms: [4]f64 = undefined;
+    for (std.enums.values(Case), 0..) |case, ci| {
+        var e: draw.Emitter = .{ .out = buf, .s = s, .glyphs = win.view.glyphs };
+        e.rect(full, t.surface_panel, 0, full);
+        // a busy panel: 2000 small rects (clips, buttons, text-sized quads)
+        for (0..2000) |k| {
+            const x: f32 = @floatFromInt((k * 37) % 1400);
+            const y: f32 = @floatFromInt((k * 53) % 860);
+            e.rect(.{ .x = x, .y = y, .w = 18, .h = 10 }, 0xff000000 | (@as(u32, @intCast(k)) *% 0x9e3779b9 & 0xffffff), 3, full);
+        }
+        const held_r: draw.Rect = .{ .x = 40, .y = 60, .w = 160, .h = 16 };
+        if (case == .held or case == .held_switches) e.glass_knob = .{ .rect = held_r, .grow = 1, .glass = 1 };
+        for (0..48) |k| {
+            const col: f32 = @floatFromInt(k % 4);
+            const row: f32 = @floatFromInt(k / 4);
+            const r: draw.Rect = .{ .x = 40 + col * 340, .y = 60 + row * 64, .w = 160, .h = 16 };
+            const u = @as(f32, @floatFromInt(k % 10)) / 9;
+            if (case == .bars) ui.skin.bar(&e, t, r, u, t.accent, full) else gsl.slider(&e, t, r, u, .{ .label = "-6.0 dB" }, full);
+        }
+        if (case == .held_switches) for (0..2) |k| {
+            var tg: ui.glass.Toggle = .{};
+            tg.follow(k == 0, false, 0, false);
+            const parts = tg.instances(1000 + @as(f32, @floatFromInt(k)) * 60, 20, ui.glass_switch.style(t, 16.0 / 28.0), s);
+            for (parts.slice()) |in| e.push(in);
+        };
+        ms[ci] = win.benchList(buf[0..e.n], &.{}, n);
+        if (case == .held_switches) {
+            const img = try win.renderList(gpa, buf[0..e.n], &.{}, .{ 0, 0, 0, 1 });
+            defer gpa.free(img.rgba);
+            const png = try ui.png.encodeRgba(gpa, img.w, img.h, img.rgba);
+            defer gpa.free(png);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = "zig-out/r22_slider_bench.png", .data = png });
+        }
+    }
+    std.debug.print("r22 slider bench {s} {d}x{d} px, 48 sliders, {d} frames: bars {d:.3} ms, bubbles at rest {d:.3}, one held {d:.3}, held + 2 switches {d:.3}\n", .{ id, @as(u32, @intFromFloat(ww * s)), @as(u32, @intFromFloat(wh * s)), n, ms[0], ms[1], ms[2], ms[3] });
 }

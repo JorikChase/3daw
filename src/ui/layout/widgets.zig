@@ -4,6 +4,7 @@ const std = @import("std");
 const draw = @import("../draw.zig");
 const tk = @import("../tokens.zig");
 const skin = @import("../skin.zig");
+const gsl = @import("../glass_slider.zig");
 
 const Rect = draw.Rect;
 
@@ -44,6 +45,7 @@ pub const SliderCtx = struct { t: *const tk.Tokens, u: f32, label: []const u8, f
 /// Horizontal value bar with a label inside (shaper depth/phase).
 pub fn drawSlider(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const SliderCtx = @ptrCast(@alignCast(ctx));
+    if (gsl.enabled(c.t)) return gsl.slider(e, c.t, r, c.u, .{ .label = c.label }, clip); // D123
     if (skin.framed(c.t)) {
         skin.bar(e, c.t, r, c.u, c.fill | 0xff000000, clip);
         if (c.label.len > 0) e.text(.micro, c.label, r.x + 5, r.y + r.h / 2 + 3.5, c.t.text_primary, r.intersect(clip));
@@ -67,6 +69,7 @@ pub const BarCtx = struct { t: *const tk.Tokens, u: f32, color: ?tk.Rgba = null 
 /// Parameter bar (generic plugin grid, panel sliders).
 pub fn drawBar(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const BarCtx = @ptrCast(@alignCast(ctx));
+    if (gsl.enabled(c.t)) return gsl.slider(e, c.t, r, c.u, .{ .disabled = c.color != null and c.color.? == c.t.text_dim }, clip); // D123
     if (skin.framed(c.t)) return skin.bar(e, c.t, r, c.u, c.color orelse c.t.accent, clip);
     e.rect(r, if (c.t.control_well != 0) c.t.control_well else c.t.surface_inset, c.t.radius_sm, clip);
     e.rect(.{ .x = r.x, .y = r.y, .w = r.w * std.math.clamp(c.u, 0, 1), .h = r.h }, if (c.t.control_fill != 0) c.t.control_fill else tk.withAlpha(c.t.accent, 170), c.t.radius_sm, clip);

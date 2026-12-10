@@ -137,7 +137,20 @@ pub const Toggle = struct {
         t.glass.step(if (t.pressed or moving) 1 else 0, dt);
     }
     /// The switch as two instances: the track (rect) and the knob (glass), top-left at x, y (pt).
-    pub fn instances(t: *const Toggle, x: f32, y: f32, st: ToggleStyle, scale: f32) [2]draw.Instance {
+    /// The switch's instances: the track, then the knob. At rest (no glass) the knob is plain
+    /// instances (a soft shadow and a pill), so resting switches cost no glass pass (D123 bench).
+    pub const Parts = struct {
+        items: [4]draw.Instance = undefined,
+        n: usize = 0,
+        pub fn slice(p: *const Parts) []const draw.Instance {
+            return p.items[0..p.n];
+        }
+        fn add(p: *Parts, in: draw.Instance) void {
+            p.items[p.n] = in;
+            p.n += 1;
+        }
+    };
+    pub fn instances(t: *const Toggle, x: f32, y: f32, st: ToggleStyle, scale: f32) Parts {
         const z = st.size;
         const tw = w * z;
         const th = h * z;
@@ -151,6 +164,18 @@ pub const Toggle = struct {
         const cx = x + 2 * z + knob_w * z / 2 + travel * t.pos.x;
         // knob tint: the tint's colour (accent unless set), alpha = the pressed glass's tint
         const tint = if (st.tint != 0) st.tint else st.accent & 0x00ffffff;
+        var out: Parts = .{};
+        out.add(track);
+        if (t.glass.x < 0.002) {
+            // at rest: the opaque knob the glass morphs from (white; dark: 87 % white off, white
+            // leaning 15 % to the accent on), with the soft shadow under it
+            const kx = cx - kw / 2;
+            const ky = y + th / 2 - kh / 2;
+            const kc: u32 = if (!st.dark) tk.rgba(255, 255, 255, 255) else if (t.track.x > 0.5) mixRgba(tk.rgba(255, 255, 255, 255), st.accent | 0xff000000, 0.15 * t.track.x) else tk.rgba(255, 255, 255, @intFromFloat(@round(255 - 34 * (1 - t.track.x))));
+            out.add(rectInstance(kx - 1, ky - 0.5, kw + 2, kh + 2.5, kh / 2 + 1, tk.rgba(0, 0, 0, 22), scale, st.clip));
+            out.add(rectInstance(kx, ky, kw, kh, kh / 2, kc, scale, st.clip));
+            return out;
+        }
         const knob = shapeInstance(.{
             .x = cx - kw / 2,
             .y = y + th / 2 - kh / 2,
@@ -167,10 +192,12 @@ pub const Toggle = struct {
             .rim = @intFromFloat(@round(@as(f32, @floatFromInt(st.rim)) * std.math.clamp(t.glass.x, 0, 1))),
             .fringe = @intFromFloat(@round(@as(f32, @floatFromInt(st.fringe)) * std.math.clamp(t.glass.x, 0, 1))),
         }, scale);
-        return .{ track, knob };
+        out.add(knob);
+        return out;
     }
     pub fn emit(t: *const Toggle, list: *std.ArrayList(draw.Instance), gpa: std.mem.Allocator, x: f32, y: f32, st: ToggleStyle, scale: f32) !void {
-        for (t.instances(x, y, st, scale)) |in| try list.append(gpa, in);
+        const parts = t.instances(x, y, st, scale);
+        for (parts.slice()) |in| try list.append(gpa, in);
     }
     /// Follow a model value instead of press/release (the app's switches: the model flips on
     /// press, so the knob slides while held). `animate` false (headless, motion off) = rest.
@@ -292,5 +319,5 @@ test "toggle: a click slides the knob and returns it to white" {
     var list: std.ArrayList(draw.Instance) = .empty;
     defer list.deinit(std.testing.allocator);
     try tg.emit(&list, std.testing.allocator, 10, 10, .{ .accent = tk.rgba(0, 122, 255, 255) }, 2);
-    try std.testing.expectEqual(draw.Kind.glass, draw.kindOf(list.items[1].kind));
+    try std.testing.expect(draw.kindOf(list.items[list.items.len - 1].kind) != .glass); // at rest: plain
 }

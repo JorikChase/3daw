@@ -24,6 +24,7 @@ pub const pui = @import("params_ui.zig");
 pub const presence = @import("presence_ui.zig");
 const collab_ui = @import("collab_ui.zig");
 pub const devices = @import("devices_ui.zig");
+const glass_slider = @import("glass_slider.zig");
 pub const eq = @import("eq_ui.zig");
 const fxui = @import("fx_ui.zig");
 const reverb = @import("reverb_ui.zig");
@@ -1097,6 +1098,8 @@ pub const View = struct {
     anim: @import("anim.zig").Clock = .{},
     /// D109: the Liquid Glass switches' springs, per control id (Aero and 3die looks).
     gsw: @import("glass_switch.zig").Cache = .{},
+    /// D123: the dragged slider's glass bubble (glass_slider.zig).
+    gsl: @import("glass_slider.zig").State(Target) = .{},
     /// D78 Alien Studio state: organism colony, sample-orb stats, workspace look.
     aero: aero.State = .{},
     /// D107/D108 3MAGIC grid workspace state (tile map, tool, flip, balls).
@@ -2431,12 +2434,15 @@ pub const View = struct {
     }
 
     fn emit(v: *View, L: Layout, p: *const core.Project) void {
+        // D123: the held control's box from the last frame: a slider drawn there gets the bubble
+        const held_rect: ?Rect = if (v.pressed != .none) (if (v.findNode(v.pressed)) |n| n.rect else null) else null;
+        const glass_knob = v.gsl.step(v.pressed, held_rect, v.anim.dt, v.anim.springs(true));
         v.nodes.clearRetainingCapacity();
         v.lk.reset();
         v.lk.measure.ctx = v;
         v.panels.poll(false);
         v.plot.reset();
-        var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl }, .plot_data = &v.plot };
+        var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl }, .plot_data = &v.plot, .glass_knob = glass_knob };
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
         e.rect(full, t.bg_app, 0, full);
@@ -2863,15 +2869,17 @@ pub const View = struct {
         if (row.h >= 40 and live_hdr.shown(v, .mixer)) {
             // gain fader
             const gu = std.math.clamp((tr.gain_db - gain_min) / (gain_max - gain_min), 0, 1);
-            e.rect(H.gain, t.surface_inset, t.radius_sm, clip);
-            const fill = tk.withAlpha(t.text_dim, 200);
-            e.rect(.{ .x = H.gain.x, .y = H.gain.y, .w = H.gain.w * gu, .h = H.gain.h }, fill, t.radius_sm, clip);
             var buf: [24]u8 = undefined;
             const gs = std.fmt.bufPrint(&buf, "{d:.1} dB", .{tr.gain_db}) catch "";
-            // the readout sits on the fill once the fill passes it: then it needs the ink that
-            // reads on the fill (a light text.dim, as in Alien Studio, made white text vanish)
-            const on_fill = H.gain.w * gu >= 4 + e.measure(.micro, gs);
-            e.text(.micro, gs, H.gain.x + 4, H.gain.y + 10.5, if (on_fill) inkOn(t, tk.mix(t.surface_inset, t.text_dim, 200.0 / 255.0)) else t.text_primary, H.gain.intersect(clip));
+            if (glass_slider.enabled(t)) glass_slider.slider(e, t, H.gain, gu, .{ .label = gs }, clip) else { // D123
+                e.rect(H.gain, t.surface_inset, t.radius_sm, clip);
+                const fill = tk.withAlpha(t.text_dim, 200);
+                e.rect(.{ .x = H.gain.x, .y = H.gain.y, .w = H.gain.w * gu, .h = H.gain.h }, fill, t.radius_sm, clip);
+                // the readout sits on the fill once the fill passes it: then it needs the ink that
+                // reads on the fill (a light text.dim, as in Alien Studio, made white text vanish)
+                const on_fill = H.gain.w * gu >= 4 + e.measure(.micro, gs);
+                e.text(.micro, gs, H.gain.x + 4, H.gain.y + 10.5, if (on_fill) inkOn(t, tk.mix(t.surface_inset, t.text_dim, 200.0 / 255.0)) else t.text_primary, H.gain.intersect(clip));
+            }
             v.node(.{ .gain = tr.id }, H.gain, clip);
             // pan
             e.rect(H.pan, t.surface_inset, t.radius_sm, clip);

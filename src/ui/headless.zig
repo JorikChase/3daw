@@ -28,6 +28,7 @@ test {
     _ = @import("view_test.zig");
     _ = @import("glass.zig"); // R22 Liquid Glass components + LUT
     _ = @import("glass_switch.zig"); // D109: the glass switch in the Aero and 3die looks
+    _ = @import("glass_slider.zig"); // D123: the bubble slider in the Aero and 3die looks
     _ = @import("theme_test.zig");
     _ = @import("console_fx.zig");
     _ = @import("area_tree.zig");

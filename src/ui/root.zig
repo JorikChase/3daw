@@ -21,6 +21,8 @@ pub const prim = @import("prim.zig");
 pub const glass = @import("glass.zig");
 /// D109: the glass switch in the Aero and 3die looks.
 pub const glass_switch = @import("glass_switch.zig");
+/// D123: the bubble slider in the Aero and 3die looks.
+pub const glass_slider = @import("glass_slider.zig");
 /// D59 / R14 §5 theme files (look + loader, hot reload, guard rails).
 pub const look = @import("look.zig");
 pub const theme = @import("theme.zig");
