@@ -1102,7 +1102,9 @@ fn gridAction(v: *View, p: *const core.Project, op: []const u8) bool {
 /// Live's exclusive solo / arm (its default preferences): in the Live layout a click solos (arms)
 /// only that track, ⌘-click adds to the others. Elsewhere a click toggles that track alone.
 pub fn exclusive(v: *View, p: *const core.Project, what: enum { solo, arm }, id: Id, on: bool, mods: T.Mods) void {
-    if (on and !mods.cmd and bodySelects(v)) for (p.tracks.items) |t| {
+    // Settings ▸ Record ▸ Exclusive arm / solo (on by default, as in Live)
+    const pref = if (what == .solo) v.status.rec_prefs.exclusive_solo else v.status.rec_prefs.exclusive_arm;
+    if (on and !mods.cmd and pref and bodySelects(v)) for (p.tracks.items) |t| {
         if (t.id == id) continue;
         switch (what) {
             .solo => if (v.pendingBool(.set_track_solo, t.id, t.solo)) v.edit(.{ .set_track_solo = .{ .track = t.id, .on = false } }, 0),

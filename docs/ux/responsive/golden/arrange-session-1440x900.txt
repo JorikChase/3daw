@@ -14,3 +14,4 @@ area.main 261 46 1179 603
 area.detail 261 650 1179 230
 transport.collab 1048 3 56 24
 transport.settings 1110 3 30 24
+transport.layouts 1144 3 30 24

@@ -37,6 +37,8 @@ test {
     _ = @import("takes_auto_test.zig");
     _ = @import("session_test.zig");
     _ = @import("live_workflow_test.zig");
+    _ = @import("settings_test.zig"); // R25 settings menus + Audio panel
+    _ = @import("settings_menu.zig");
     _ = @import("responsive_test.zig");
     _ = anim;
     _ = aero;

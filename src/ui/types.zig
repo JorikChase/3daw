@@ -72,6 +72,111 @@ pub const Status = struct {
     session_capture: bool = false,
     slot_rec_track: core.Id = 0,
     slot_rec_scene: core.Id = 0,
+    // ---- Settings (R25)
+    /// Settings ▸ Audio: devices, latencies, input meters, microphone access.
+    audio: AudioView = .{},
+    /// Settings ▸ Record: count-in, record quantisation, default warp mode, exclusive arm/solo.
+    rec_prefs: RecordPrefs = .{},
+    /// Settings ▸ MIDI: connected input ports and whether each feeds tracks.
+    midi_ports: []const MidiPort = &.{},
+    /// Takes being recorded right now: the clip grows with its waveform every frame.
+    rec_live: []const RecLive = &.{},
+};
+
+/// A take being recorded: one peak / RMS value per `block_ticks` from `start` (latency-compensated,
+/// where the clip will land).
+pub const RecLive = struct {
+    track: core.Id,
+    start: core.Tick,
+    block_ticks: f64,
+    peak: []const f32,
+    rms: []const f32,
+};
+
+// ---- Settings (docs/research/R25-live-preferences.md)
+
+pub const max_audio_inputs = 16;
+
+pub const AudioDevice = struct { uid: []const u8, name: []const u8, in_ch: u16, out_ch: u16 };
+
+/// Microphone permission of the process that launched 3DAW (macOS privacy).
+pub const MicAccess = enum { unknown, granted, denied, not_asked };
+
+pub const AudioView = struct {
+    running: bool = false,
+    driver: []const u8 = "CoreAudio",
+    devices: []const AudioDevice = &.{},
+    /// Selected devices ("" = follow the system default); `input_on` false = "No input".
+    in_uid: []const u8 = "",
+    out_uid: []const u8 = "",
+    input_on: bool = true,
+    /// Devices actually open ("" = none).
+    in_name: []const u8 = "",
+    out_name: []const u8 = "",
+    in_channels: u16 = 0,
+    out_channels: u16 = 0,
+    sample_rate: f64 = 0,
+    /// Chosen rate that applies at the next start (0 = same as running).
+    pending_rate: f64 = 0,
+    buffer: u32 = 0,
+    in_latency_ms: f32 = 0,
+    out_latency_ms: f32 = 0,
+    /// Round trip + driver error compensation: how far recorded takes move.
+    overall_ms: f32 = 0,
+    driver_comp_ms: f32 = 0,
+    in_mask: u32 = 0xffff_ffff,
+    out_pair: u8 = 0,
+    /// Input peak per channel since the last frame (linear), `n_inputs` of them.
+    n_inputs: u8 = 0,
+    in_peaks: [max_audio_inputs]f32 = @splat(0),
+    test_tone: bool = false,
+    tone_db: f32 = -36,
+    tone_hz: f32 = 440,
+    cpu_sim: u8 = 0,
+    mic: MicAccess = .unknown,
+    /// TDAW_FAKE_INPUT: a generated signal replaces the device input.
+    fake_input: bool = false,
+    /// One line: what is wrong with input and how to fix it ("" = fine).
+    problem: []const u8 = "",
+};
+
+/// Record quantisation grids (Settings ▸ Record), in 1/n of a whole note; 0 = none, T = triplet.
+pub const rec_quant_labels = [_][]const u8{ "None", "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" };
+
+pub const RecordPrefs = struct {
+    /// Bars played before recording starts (0 = none).
+    count_in: u8 = 0,
+    /// Index into `rec_quant_labels`: recorded MIDI note starts snap to that grid.
+    rec_quant: u8 = 0,
+    /// core.project.WarpMode new clips get (Live's default: Beats).
+    warp_mode: core.project.WarpMode = .beats,
+    exclusive_arm: bool = true,
+    exclusive_solo: bool = true,
+};
+
+pub const MidiPort = struct { name: []const u8, on: bool };
+
+/// A Settings change (the app applies it, saves settings.zon and reports it in Status).
+pub const SettingsReq = union(enum) {
+    /// Device by uid ("" = system default); `input_off` = "No input".
+    in_device: []const u8,
+    input_off,
+    out_device: []const u8,
+    sample_rate: f64,
+    buffer: u32,
+    in_channel: struct { ch: u8, on: bool },
+    out_pair: u8,
+    driver_comp_ms: f32,
+    test_tone: bool,
+    tone_db: f32,
+    tone_hz: f32,
+    cpu_sim: u8,
+    count_in: u8,
+    rec_quant: u8,
+    warp_mode: core.project.WarpMode,
+    exclusive_arm: bool,
+    exclusive_solo: bool,
+    midi_port: struct { index: u8, on: bool },
 };
 
 // ---- D79 analysis devices: what the panels draw, computed by the app (dsp.analysis.analyze)
@@ -177,6 +282,8 @@ pub const Request = union(enum) {
     /// M5 MIDI: play (`on`) / release a note on a track's instrument now (piano-roll audition).
     audition: struct { track: core.Id, key: u8, velocity: f32 = 0.8, on: bool },
     transport: Transport,
+    /// Settings ▸ Audio / Record / MIDI (R25).
+    settings: SettingsReq,
     /// D75: Session view launching (the app forwards it to the engine).
     session: SessionReq,
     /// Live-style arrangement edit (docs/live-workflow.md): one undo step. Slices point into

@@ -208,6 +208,11 @@ pub const Target = union(enum) {
     /// D103 one collaboration button (share + join); D106 Settings dropdown.
     collab_button,
     settings_button,
+    /// R25: the top bar's Layouts menu button.
+    layouts_button,
+    /// R25 Audio panel: test tone, open Settings ▸ Audio.
+    audio_tone,
+    audio_menu,
     dialog,
     dialog_field,
     dialog_copy,
@@ -347,8 +352,14 @@ pub const Layout = struct {
     tabs_x: f32 = 0,
     /// D77 look toggle shown in the control bar (a very narrow window drops it; ⌘K/MCP keep it).
     theme_toggle: bool = true,
+    /// macOS: how far the window buttons (close / minimise / zoom, over the transparent title
+    /// bar) reach into the control bar from its left edge; 0 in fullscreen and elsewhere. Nothing
+    /// is drawn there: the transport starts right of them, and the framed looks' ident gives way.
+    lead: f32 = 0,
 
     pub const top_h: f32 = 40;
+    /// Width of the macOS window buttons from the window's left edge (plus a margin).
+    pub const traffic_inset: f32 = 78;
     pub const ruler_h: f32 = 22;
     /// Default track-header column width (the user drags it, `View.header_w`).
     pub const header_w_default: f32 = 220;
@@ -682,7 +693,7 @@ const Drag = union(enum) {
 };
 
 /// D103: `collab` is the one Share + Join dialog.
-pub const Dialog = enum { none, collab, chat };
+pub const Dialog = enum { none, collab, chat, audio };
 
 pub const View = struct {
     gpa: std.mem.Allocator,
@@ -768,6 +779,8 @@ pub const View = struct {
     dock_dev: ?Id = null,
     dock_sent: ?struct { dev: Id, rect: Rect } = null,
     dialog: Dialog = .none,
+    /// macOS native fullscreen (the window layer sets it): no window buttons to keep clear of.
+    fullscreen: bool = false,
     join_text: [512]u8 = undefined,
     join_len: usize = 0,
     param_scroll: u32 = 0,
@@ -1685,7 +1698,8 @@ pub const View = struct {
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
-            .collab_button, .settings_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
+            .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
+            .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
@@ -2103,6 +2117,7 @@ pub const View = struct {
         palette.emit(v, &e, L);
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
+        @import("audio_prefs_ui.zig").emit(v, &e, L); // R25 Settings ▸ Audio panel
         presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
@@ -2323,6 +2338,7 @@ pub const View = struct {
                 if (r.x > L.lanes.x + L.lanes.w or r.x + r.w < L.lanes.x) continue;
                 v.emitClip(e, L, p, tr, c, r);
             }
+            @import("live_rec_ui.zig").emitTrack(v, e, L, tr, i); // the take being recorded, growing
             piano.emitArrangeClips(v, e, L, p, tr, i);
             shaper.emitTrackLanes(v, e, L, p, tr, i, row);
             v.emitHeader(e, L, tr, i, row, sel_t);

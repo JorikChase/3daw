@@ -23,6 +23,8 @@ pub const max_tracks = engine.max_tracks;
 pub const Range = engine.Range;
 pub const RenderStats = engine.RenderStats;
 pub const Take = engine.Take;
+/// Live waveform blocks while recording.
+pub const LivePeak = engine.LivePeak;
 pub const Graph = graph.Graph;
 pub const renderToBuffers = engine.renderToBuffers;
 pub const renderOfflineTo = engine.renderOfflineTo;
@@ -40,6 +42,8 @@ pub const midi = graph.midi;
 pub const coremidi = @import("coremidi.zig");
 /// Live MIDI input for this OS (CoreMIDI / ALSA sequencer), docs/ports/README.md.
 pub const midi_in = @import("midi_in.zig");
+/// Settings ▸ Audio: devices, buffer, channels, compensation, test tone (R25).
+pub const io_setup = engine.io_setup;
 
 test {
     _ = graph;
@@ -58,4 +62,5 @@ test {
     _ = @import("eq2_tests.zig"); // EQ v2
     _ = @import("inst_tests.zig"); // native instruments
     _ = @import("metronome.zig"); // Live workflow: the click
+    _ = engine.io_setup;
 }

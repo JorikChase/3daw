@@ -234,3 +234,26 @@ test "D78 Alien Studio theme: same layout as Studio, backdrop + glass drawn, lif
     try testing.expectEqual(@import("prim.zig").OrbLook.alien, abyss.look.aero.orb);
     _ = try s.load("alien-studio-daylight");
 }
+
+test "macOS window buttons: nothing in the control bar under them, in every look; fullscreen gives the ident back" {
+    if (comptime @import("builtin").os.tag != .macos) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var p = try project(gpa);
+    defer p.deinit(gpa);
+    var v = try View.init(gpa, tk.defaults());
+    defer v.deinit();
+    v.resize(1440, 900, 2);
+    _ = v.update(&p, .{}, .{});
+    const play0 = view.transportRects(v.layout()).play.x;
+    try testing.expectEqual(view.Layout.traffic_inset, v.layout().lead);
+    v.setTokens(try consoleTokens(gpa));
+    _ = v.update(&p, .{}, .{});
+    const L = v.layout();
+    try testing.expectEqual(view.Layout.traffic_inset, L.lead);
+    try testing.expectEqual(play0, view.transportRects(L).play.x); // same in every look
+    try testing.expect(play0 >= view.Layout.traffic_inset);
+    v.fullscreen = true;
+    _ = v.update(&p, .{}, .{});
+    try testing.expectEqual(@as(f32, 0), v.layout().lead);
+    try testing.expectEqual(play0, view.transportRects(v.layout()).play.x);
+}

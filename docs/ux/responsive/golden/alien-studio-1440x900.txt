@@ -16,3 +16,4 @@ area.detail 251 684 828 194
 area.voice 1080 40 360 838
 transport.collab 1048 8 56 24
 transport.settings 1110 8 30 24
+transport.layouts 1144 8 30 24

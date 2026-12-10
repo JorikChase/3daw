@@ -26,11 +26,12 @@ const av = @import("areas_view.zig");
 const piano = @import("piano_ui.zig");
 const zoom = @import("zoom_ui.zig");
 const palette = @import("palette.zig");
+const sm = @import("settings_menu.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
 const Rect = draw.Rect;
-const nil: u8 = 0xff;
+pub const nil: u8 = 0xff;
 
 pub const Style = enum { list, radial };
 
@@ -55,6 +56,8 @@ pub const Panel = enum {
     clip,
     /// Live workflow: right-click on a track lane or a time selection (edit and time actions).
     selection,
+    /// R25: the top bar's Layouts menu (workspaces, presets, looks, window; always a list).
+    layouts,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -75,6 +78,7 @@ pub const Panel = enum {
             .settings => "Settings",
             .clip => "Clip",
             .selection => "Selection",
+            .layouts => "Layouts",
         };
     }
 };
@@ -142,6 +146,8 @@ pub const Act = union(enum) {
     detach,
     swap,
     save_ws,
+    /// R25 Settings ▸ Audio / Record / MIDI and the Layouts menu (settings_menu.zig).
+    setting: sm.Setting,
 };
 
 pub const Item = struct {
@@ -159,7 +165,7 @@ pub const Item = struct {
     }
 };
 
-pub const max_items = 64;
+pub const max_items = 192;
 pub const max_depth = 3;
 
 pub const State = struct {
@@ -202,7 +208,7 @@ pub const State = struct {
 
 // ------------------------------------------------------------------ building
 
-fn add(s: *State, parent: u8, label: []const u8, act: Act, checked: ?bool) u8 {
+pub fn add(s: *State, parent: u8, label: []const u8, act: Act, checked: ?bool) u8 {
     if (s.n == max_items) return nil;
     var it = Item{ .act = act, .checked = checked, .parent = parent };
     it.len = @intCast(@min(label.len, it.label.len));
@@ -295,7 +301,7 @@ pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
     const pref = v.ctx.pref;
     const on_notes = v.ctx.on_notes and panel == .piano;
-    v.ctx = .{ .open = true, .style = if (panel == .settings) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y };
+    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -310,6 +316,7 @@ fn build(v: *View) void {
     const s = &v.ctx;
     const top = nil;
     if (s.panel == .settings) return buildSettings(v);
+    if (s.panel == .layouts) return sm.buildLayouts(v, s);
     if (s.panel == .clip) return buildClip(v);
     // a few actions for this panel
     switch (s.panel) {
@@ -537,6 +544,7 @@ fn run(v: *View, a: Act) void {
         .track_color => |k| if (v.sel_track) |tid| v.edit(.{ .set_track_color = .{ .track = tid, .color = colourRgb(v, k) } }, 0),
         .clip_rename, .clip_color, .clip_duplicate, .clip_split, .clip_reverse, .clip_consolidate, .clip_warp, .clip_delete, .clip_loop => clipAct(v, p, a),
         .arr_item => |k| if (!vw.arrsel.run(v, arr_menu[k].action)) av.say(v, "{s}: select time or clips first", .{arr_menu[k].label}),
+        .setting => |x| sm.run(v, x),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
         .density => |k| {
@@ -653,6 +661,7 @@ pub fn openClip(v: *View, id: core.Id, x: f32, y: f32) void {
 /// D106 Settings dropdown: app-wide toggles, one sub-level per setting (add new settings here).
 fn buildSettings(v: *View) void {
     const s = &v.ctx;
+    sm.buildSettings(v, s); // R25: Audio, Record, MIDI inputs
     const menus = add(s, nil, "Right-click menus", .sub, null);
     _ = add(s, menus, "List", .{ .menu_style = .list }, s.pref == .list);
     _ = add(s, menus, "Radial", .{ .menu_style = .radial }, s.pref == .radial);
@@ -668,7 +677,7 @@ fn buildSettings(v: *View) void {
 pub fn setStyle(v: *View, st: Style) void {
     if (v.ctx.pref == st) return;
     v.ctx.pref = st;
-    if (v.ctx.panel != .settings) v.ctx.style = st;
+    if (v.ctx.panel != .settings and v.ctx.panel != .layouts) v.ctx.style = st;
     av.tree(v).touch();
 }
 
@@ -936,17 +945,17 @@ fn placeBranches(g: *Geo, path: []const u8, d: usize, dir: f32, ws: []const f32,
     search: while (ti < 63) : (ti += 1) {
         const k: f32 = @floatFromInt((ti + 1) / 2); // 0, +0.1, -0.1, +0.2, ... ±3.1
         const turn = if (ti % 2 == 1) k * 0.1 else -k * 0.1;
-        for (scales) |sc| for ([_]f32{ 1, 0.85, 0.7 }) |sm| {
+        for (scales) |sc| for ([_]f32{ 1, 0.85, 0.7 }) |scl| {
             const r = branch_r * sc;
-            fanAngles(R.o, r, dir + turn, ws, sw, min_span * sm, ang[0..n]);
+            fanAngles(R.o, r, dir + turn, ws, sw, min_span * scl, ang[0..n]);
             if (n > 1 and ang[n - 1] - ang[0] > max_spread + 0.001) continue; // too tight: grow
             const f = fit(g, path, d, R.o, r, ang[0..n], ws, sw, w, h);
-            const cost = f.out * 1000 + @as(f32, @floatFromInt(f.clash)) * 400 + @as(f32, @floatFromInt(f.soft)) * 15 + @abs(turn) * 10 + sc + (1 - sm) * 4;
+            const cost = f.out * 1000 + @as(f32, @floatFromInt(f.clash)) * 400 + @as(f32, @floatFromInt(f.soft)) * 15 + @abs(turn) * 10 + sc + (1 - scl) * 4;
             if (cost < best) {
                 best = cost;
                 best_turn = turn;
                 best_r = r;
-                best_span = min_span * sm;
+                best_span = min_span * scl;
             }
             if (f.out == 0 and f.clash == 0 and f.soft == 0) break :search;
         };
