@@ -1,0 +1,123 @@
+{
+  "$theme": {
+    "id": "nocturne",
+    "name": "Nocturne",
+    "extends": "studio-dark",
+    "variant": "dark",
+    "version": 1,
+    "about": "D95 theme experiment: dark blue-green night with jewel-tone accents (emerald, sapphire, amethyst, garnet, topaz, aquamarine) at medium lightness, so colour carries meaning without glare over long sessions. Classic's drawing (skin studio) with rounded 5/8 pt radii; every text token passes WCAG AA on the surfaces it sits on (docs/tests/theme-experiments/report.md)."
+  },
+  "color": {
+    "bg.app": "#111a1c",
+    "surface.inset": "#0c1314",
+    "waveform.body": "#121b1d",
+    "line.divider": "#0b1112",
+    "surface.panel": "#182326",
+    "area.header": "#1d2a2d",
+    "surface.raised": "#223236",
+    "surface.hover": "#2b3e43",
+    "line.grid": "#1d292c",
+    "line.grid.bar": "#2a383c",
+    "text.primary": "#e3eeea",
+    "text.secondary": "#a9bfb9",
+    "text.dim": "#96aca6",
+    "accent": "#e3b04b",
+    "accent.soft": "#3a3220",
+    "selection.inactive": "#263235",
+    "state.play": "#3fcf8e",
+    "state.record": "#ff5a5f",
+    "state.warn": "#ff9f43",
+    "automation": "#e46cd0",
+    "modulation": "#2fc4c4",
+    "focus.ring": "#ffffff",
+    "overlay.glass": "#182326ff",
+    "overlay.border": "#2b3e43",
+    "overlay.shadow": "#00000099",
+    "device.body": "#1d2a2d",
+    "display.well": "#0c1314",
+    "device.line": "#0b1112",
+    "device.rim": "#2b3e43",
+    "track.plate": "#223236",
+    "state.hover": "#ffffff10",
+    "state.pressed": "#ffffff22",
+    "control.fill": "#4b6a70",
+    "control.well": "#10191a",
+    "arrangement.lane": "#152022",
+    "text.on.accent": "#1a1408",
+    "control.text": "#e3eeea",
+    "loop.bar": "#96aca6",
+    "selection.lane.alpha": 18
+  },
+  "clipColors": [
+    "#3fcf8e",
+    "#4f9dff",
+    "#a77bff",
+    "#e0567a",
+    "#e3b04b",
+    "#2fc4c4",
+    "#9fd356",
+    "#f08fb0",
+    "#f2c94c",
+    "#5b7cfa",
+    "#2fb37a",
+    "#d94a5c",
+    "#8fd3e8",
+    "#e8913a",
+    "#7f6cf0",
+    "#c7d6d2"
+  ],
+  "radius": {
+    "sm": 5,
+    "md": 8
+  },
+  "tool": {
+    "eq": {
+      "a": "#4f9dff"
+    },
+    "compressor": {
+      "a": "#e3b04b"
+    },
+    "limiter": {
+      "a": "#e0567a"
+    },
+    "multiband": {
+      "a": "#f2c94c"
+    },
+    "delay": {
+      "a": "#2fc4c4"
+    },
+    "saturator": {
+      "a": "#e8913a"
+    },
+    "reverb": {
+      "a": "#a77bff"
+    },
+    "tune": {
+      "a": "#f08fb0"
+    },
+    "shaper": {
+      "a": "#3fcf8e"
+    },
+    "goodizer": {
+      "a": "#ffffff"
+    },
+    "plugin": {
+      "a": "#a9bfb9"
+    },
+    "analyzer": {
+      "a": "#8fd3e8"
+    }
+  },
+  "meter": [
+    "#2fa874",
+    "#3fcf8e",
+    "#e3b04b",
+    "#ff5a5f"
+  ],
+  "density": {
+    "unit": 4,
+    "row": 20,
+    "gutter": 6,
+    "margin": 8
+  }
+}
