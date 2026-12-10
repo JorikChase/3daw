@@ -540,6 +540,13 @@ pub fn ensureMain(p: *Project, gpa: std.mem.Allocator) !Id {
     return t.id;
 }
 
+/// D116: a new file starts with one MIDI track and one audio track (then Main). Not a command:
+/// callers do it on a fresh project before it is shown.
+pub fn addStarterTracks(p: *Project, gpa: std.mem.Allocator) !void {
+    _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi } });
+    _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Audio") } });
+}
+
 /// Sends per track (Live allows 12 returns).
 pub const max_sends = 12;
 
@@ -5379,4 +5386,18 @@ test "clip loop: passes, Live defaults (MIDI on, audio on when warped), trims ca
     _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = false, .mode = .complex } });
     try testing.expect(!p.tracks.items[0].clips.items[0].loop.on);
     try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_clip_loop = .{ .clip = c, .on = true, .start = 10, .end = 10 } }));
+}
+
+test "D116: a new file starts with one MIDI track, one audio track, then Main" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    try addStarterTracks(&p, gpa);
+    _ = try ensureMain(&p, gpa);
+    try std.testing.expectEqual(@as(usize, 3), p.tracks.items.len);
+    try std.testing.expectEqual(TrackKind.midi, p.tracks.items[0].kind);
+    try std.testing.expectEqualStrings("MIDI", p.tracks.items[0].name.slice());
+    try std.testing.expect(p.tracks.items[1].kind != .midi);
+    try std.testing.expectEqualStrings("Audio", p.tracks.items[1].name.slice());
+    try std.testing.expectEqual(TrackRole.main, p.tracks.items[2].role);
 }

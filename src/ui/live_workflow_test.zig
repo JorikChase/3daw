@@ -286,15 +286,15 @@ test "Live workflow: grid ⌘1/⌘2/⌘3/⌘4/⌘5, ⌘L loops the selection, tr
     try f.key(.c, .{});
     try f.key(.digit0, .{});
     try testing.expect(f.p.tracks.items[0].solo and f.p.tracks.items[0].arm and f.p.tracks.items[0].mute);
-    // D111: F2 renames now (⌘R is the render dialog); the activators keep F1, F3–F8
-    try f.key(.f2, .{});
+    // D115: ⌘R renames (Live); F1–F8 are the activators
+    try f.key(.r, cmd);
     try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .track);
     try f.key(.escape, .{});
     try f.key(.f3, .{}); // F3: the third track's activator
     try testing.expect(f.p.tracks.items[2].mute);
 }
 
-test "D111 F-keys: F1, F3–F8 toggle tracks 1, 3–8's activators; F2 renames (never mutes track 2); ⌘R never renames" {
+test "D115 F-keys: F1–F8 toggle tracks 1–8's activators; ⌘R renames; ⇧⌘R is the render dialog, never a rename" {
     const gpa = testing.allocator;
     var f = try F.init(gpa);
     defer f.deinit();
@@ -305,16 +305,15 @@ test "D111 F-keys: F1, F3–F8 toggle tracks 1, 3–8's activators; F2 renames (
     try f.frame();
     const keys = [_]T.Key{ .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8 };
     for (keys, 0..) |k, n| {
-        if (k == .f2) continue;
         try f.key(k, .{});
         for (f.p.tracks.items[0..8], 0..) |t, i| try testing.expectEqual(i == n, t.mute);
         try f.key(k, .{}); // again: back on
         try testing.expect(!f.p.tracks.items[n].mute);
     }
-    // F2: the selected track's name field, and no activator change anywhere
+    // ⌘R: the selected track's name field, and no activator change anywhere
     f.v.sel_track = f.p.tracks.items[1].id;
     f.v.sel_clip = null;
-    try f.key(.f2, .{});
+    try f.key(.r, cmd);
     for (f.p.tracks.items) |t| try testing.expect(!t.mute);
     try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .track and f.v.arr.rename.?.id == f.p.tracks.items[1].id);
     try f.key(.backspace, .{ .cmd = true }); // clear the old name
@@ -322,8 +321,8 @@ test "D111 F-keys: F1, F3–F8 toggle tracks 1, 3–8's activators; F2 renames (
     try f.key(.enter, .{});
     try testing.expect(f.v.arr.rename == null);
     try testing.expectEqualStrings("Bass", f.p.tracks.items[1].name.slice());
-    // ⌘R: the render dialog, not a rename
-    _ = try keyReqs(&f, .r, .{ .cmd = true });
+    // ⇧⌘R: the render dialog, not a rename
+    _ = try keyReqs(&f, .r, .{ .cmd = true, .shift = true });
     try testing.expect(f.v.arr.rename == null);
     try testing.expectEqual(view.Dialog.render, f.v.dialog);
 }
@@ -334,7 +333,7 @@ fn keyReqs(f: *F, k: T.Key, mods: T.Mods) ![]const T.Request {
     return f.v.update(&f.p, f.status, .{});
 }
 
-test "D111 ⌘R: the render dialog opens on the time selection over two tracks; loop; end marker; ⌘⇧R; double-click renames" {
+test "D111/D115 ⇧⌘R: the render dialog opens on the time selection over two tracks; loop; end marker; ⌘⇧R; double-click renames" {
     const gpa = testing.allocator;
     var f = try F.init(gpa);
     defer f.deinit();
@@ -347,7 +346,7 @@ test "D111 ⌘R: the render dialog opens on the time selection over two tracks; 
     f.v.arr.tr_anchor = f.p.tracks.items[0].id;
     f.v.arr.tr_end = f.p.tracks.items[1].id;
     try f.frame();
-    const reqs = try keyReqs(&f, .r, .{ .cmd = true });
+    const reqs = try keyReqs(&f, .r, .{ .cmd = true, .shift = true });
     try testing.expectEqual(view.Dialog.render, f.v.dialog);
     var asked = false;
     for (reqs) |r| asked = asked or (r == .render_dialog and r.render_dialog == .load);
@@ -373,7 +372,7 @@ test "D111 ⌘R: the render dialog opens on the time selection over two tracks; 
     try testing.expect(f.v.render.rendering);
     render.finished(&f.v, true);
     try testing.expectEqual(view.Dialog.none, f.v.dialog);
-    // no selection, loop on: the loop brace (⌘⇧R works too); mode falls back to Main
+    // no selection, loop on: the loop brace; mode falls back to Main
     f.v.arr.on = false;
     f.status.loop_on = true;
     f.status.loop_start = 16 * tpq;
@@ -389,7 +388,7 @@ test "D111 ⌘R: the render dialog opens on the time selection over two tracks; 
     f.status.loop_on = false;
     f.v.arr.end_marker = 10 * tpq;
     try f.frame();
-    _ = try keyReqs(&f, .r, .{ .cmd = true });
+    _ = try keyReqs(&f, .r, .{ .cmd = true, .shift = true });
     try testing.expectEqual(@as(Tick, 0), f.v.render.start);
     try testing.expectEqual(@as(Tick, 10 * tpq), f.v.render.len);
     // the steppers move by a bar / a beat

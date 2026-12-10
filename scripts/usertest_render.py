@@ -191,7 +191,7 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
         check("select.tracks", 1, sorted(sel["tracks"]) == sorted([tracks["Drums"], tracks["Bass"]]), "Drums and Bass")
         shot("selection-two-tracks")
         t_b0 = time.time()
-        m.call("ui_key", key="r", cmd=True)
+        m.call("ui_key", key="r", cmd=True, shift=True)
         t = tree()
         dlg = t.get("dialog.render")
         check("dialog.opens", 1, dlg is not None, "⌘R opens the Export Audio sheet")
@@ -208,7 +208,7 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
         def export(label, mode_btn, answer_dir, steps):
             os.makedirs(answer_dir, exist_ok=True)
             if not tree().get("dialog.render"):
-                m.call("ui_key", key="r", cmd=True)
+                m.call("ui_key", key="r", cmd=True, shift=True)
                 steps.append("⌘R")
             if mode_btn:
                 m.call("ui_click", id=mode_btn)
@@ -284,7 +284,7 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
         steps_b2 = []
         m.call("dialog_answer", paths=[os.path.join(exp, "ab", "B-dialog.wav")])
         t0 = time.time()
-        m.call("ui_key", key="r", cmd=True)
+        m.call("ui_key", key="r", cmd=True, shift=True)
         steps_b2.append("⌘R")
         t = tree()
         st = t["dialog.render"]["states"]

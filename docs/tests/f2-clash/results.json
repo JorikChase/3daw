@@ -1,8 +1,8 @@
 {
  "part": "f2-clash",
  "date": "2026-12-10",
- "passed": 23,
- "total": 23,
+ "passed": 25,
+ "total": 25,
  "checks": [
   {
    "step": "setup",
@@ -21,6 +21,18 @@
    "id": "F1.again.back_on",
    "pass": true,
    "detail": "track 1 mute after the second F1: False"
+  },
+  {
+   "step": "activators",
+   "id": "F2.toggles.track2",
+   "pass": true,
+   "detail": "mute after F2: [False, True, False, False, False, False, False, False]"
+  },
+  {
+   "step": "activators",
+   "id": "F2.again.back_on",
+   "pass": true,
+   "detail": "track 2 mute after the second F2: False"
   },
   {
    "step": "activators",
@@ -102,39 +114,39 @@
   },
   {
    "step": "rename",
-   "id": "F2.no_activator",
+   "id": "cmdR.no_activator",
    "pass": true,
-   "detail": "mutes after F2: [False, False, False, False, False, False, False, False]"
+   "detail": "mutes after ⌘R: [False, False, False, False, False, False, False, False]"
   },
   {
    "step": "rename",
-   "id": "F2.type.return.renames",
+   "id": "cmdR.type.return.renames",
    "pass": true,
    "detail": "track 2 name: 'Bass'"
   },
   {
    "step": "render",
-   "id": "cmdR.opens_render_dialog",
+   "id": "shiftCmdR.opens_render_dialog",
    "pass": true,
    "detail": "dialog.render.* nodes present"
   },
   {
    "step": "render",
-   "id": "cmdR.no_rename",
+   "id": "shiftCmdR.no_rename",
    "pass": true,
-   "detail": "name unchanged (the field itself has no tree node; live_workflow_test checks arr.rename == null after ⌘R)"
+   "detail": "name unchanged (live_workflow_test checks arr.rename == null after ⇧⌘R)"
   },
   {
    "step": "help",
-   "id": "lists.F1_F3-F8",
+   "id": "lists.F1-F8",
    "pass": true,
-   "detail": "\"F1  F3–F8: Activator of track 1, 3–8 (F2 renames)\""
+   "detail": "\"F1–F8: Activator of track 1–8\""
   },
   {
    "step": "help",
-   "id": "lists.F2_rename",
+   "id": "lists.cmdR_rename",
    "pass": true,
-   "detail": "\"S C 0 U F2 A: … rename (or double-click the name) …\""
+   "detail": "\"⌘R: Rename the selected track or clip\""
   },
   {
    "step": "harness",
@@ -158,36 +170,36 @@
     "correct": "per manual"
    },
    "B": {
-    "label": "3DAW (D111)",
+    "label": "3DAW (D115)",
     "steps": [
      "F3",
      "click track 2",
-     "F2",
+     "⌘R",
      "type",
      "Return"
     ],
     "seconds": null,
     "correct": true
    },
-   "verdict": "Same number of steps; only the rename key differs (F2 instead of ⌘R), and track 2 loses its F-key.",
+   "verdict": "Identical to Live: same keys, same steps.",
    "metrics": {
-    "F-key loop (7 keys × 2 presses)": "3.15 s"
+    "F-key loop (8 keys × 2 presses)": "3.42 s"
    }
   }
  ],
  "findings": [
-  "**Track 2 has no activator key.** D111 gave F2 to rename (⌘R is the render dialog), so F1 and F3–F8 toggle tracks 1 and 3–8, and track 2's activator is reached by its header button or `0` with track 2 selected. Live itself uses F2 for track 2 and ⌘R for rename; restoring that needs a new decision that moves the render dialog off ⌘R."
+  "**D115 restores Live's keys:** F1–F8 toggle tracks 1–8, ⌘R renames, ⇧⌘R opens the render dialog (Live's Export Audio/Video shortcut)."
  ],
  "shots": [
   "01-eight-tracks.png",
   "02-F3-track3-off.png",
-  "03-F2-name-field.png",
+  "03-cmdR-name-field.png",
   "04-renamed-Bass.png",
-  "05-cmdR-render-dialog.png",
+  "05-shiftCmdR-render-dialog.png",
   "06-help-overlay.png"
  ],
  "data": {
-  "wall_seconds": 10.1,
-  "app_log_tail": "info: 3DAW 92c17c6-20261210 starting; macOS 26.6.2; pid 57655\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.479 (build 479); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-57655/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 9.9,
+  "app_log_tail": "info: 3DAW b86a955-20261210 starting; macOS 26.6.2; pid 22303\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.492 (build 492); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-22303/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

@@ -19,7 +19,7 @@ in 3DAW the way he does in Live 12, using the same hands, in the **Classic** loo
 |---|---|
 | Arrangement edits composed of existing commands, each one undo step (also when shared). Covers split, crop, clear, delete/insert/duplicate time, duplicate, clipboard by value (cut→paste works after the source is gone), paste, nudge, fades, MIDI consolidate | `src/core/arrange.zig` |
 | `Request.arrange` → appcore `Core.arrange` (grouped undo), MCP tool `arrange_edit` | `src/ui/types.zig`, `src/appcore/core.zig`, `src/mcp/{server,host}.zig`, `src/app/app.zig` |
-| Arrangement UI: time selection and insert marker, multi-select, the Live clip grammar (title bar moves the clip, its body selects time), clipboard, grid ⌘1–⌘5, Follow, F2 / double-click inline rename, the ⌘R render dialog (`src/ui/render_ui.zig`, `src/app/render_ctl.zig`), exclusive solo/arm, the Live key map | `src/ui/arrsel_ui.zig` (hooked into `view.zig`, `areas_view.zig`) |
+| Arrangement UI: time selection and insert marker, multi-select, the Live clip grammar (title bar moves the clip, its body selects time), clipboard, grid ⌘1–⌘5, Follow, ⌘R / double-click inline rename, the ⇧⌘R render dialog (`src/ui/render_ui.zig`, `src/app/render_ctl.zig`), exclusive solo/arm, the Live key map | `src/ui/arrsel_ui.zig` (hooked into `view.zig`, `areas_view.zig`) |
 | Tests: core (9), UI (7 + the Share/Join guard), collab convergence + per-user undo, e2e MCP cases `live_keys` and `live_arrange_edit` | `src/core/arrange.zig`, `src/ui/live_workflow_test.zig`, `src/collab/tests.zig`, `tests/e2e/cases/live_workflow.py` |
 
 **Key map.** Every chord below is a workspace action (`arr.*`, `grid.*`, `track.*`,
@@ -194,10 +194,10 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 |---|---|---|---|
 | Solo selected | S | works | Exclusive in Arrange + Session (Live's default). ⌘-click on a solo button adds to the others. |
 | Arm selected | C | works | Exclusive in Arrange + Session. ⌘-click adds. |
-| Activator (mute) | 0, F1–F8 | partial | F1 and F3–F8 toggle tracks 1 and 3–8. F2 renames (D111), so track 2 has no activator key. User test: `docs/tests/f2-clash/`. |
+| Activator (mute) | 0, F1–F8 | same | F1–F8 toggle tracks 1–8 (D115). User test: `docs/tests/f2-clash/`. |
 | Fold / unfold group | U | works | Group tracks. |
 | Group / ungroup | ⌘G / ⇧⌘G | works | |
-| Rename | ⌘R | differs | F2, or double-click a track name (D111: ⌘R is the render dialog). Inline field over the name. The selected clip is renamed first, else the selected track. Tab goes on to the next track, Return commits, Esc cancels. Right-click a clip ▸ Rename too. |
+| Rename | ⌘R | same | ⌘R, or double-click a track name (D115; the render dialog is ⇧⌘R). Inline field over the name. The selected clip is renamed first, else the selected track. Tab goes on to the next track, Return commits, Esc cancels. Right-click a clip ▸ Rename too. |
 | Export Audio | ⌘R / ⇧⌘R | works | D111. One sheet under the top bar (no stack of windows). It opens on the current selection: a time selection's start and length, else the loop brace when it is on, else the song start to the end marker. A selection over two or more tracks preselects Selected Tracks Only. Options: Rendered Track (Main / All Individual Tracks / Selected Tracks Only), Render Start and Length (bars.beats.sixteenths, ‹ › a beat, « » a bar), Include Return and Main Effects, Render as Loop, Convert to Mono, Normalize, Create Analysis File, Sample Rate, Encode PCM with WAV / AIFF / FLAC at 16, 24 or 32-bit float (default, D112), Dither. Encode MP3 writes an `.mp3` beside each file (or only the MP3 with Encode PCM off) with our own MPEG-1 Layer III encoder (`src/io/mp3.zig`): CBR 128–320 kbps (320 default, as in Live), 32 / 44.1 / 48 kHz (other render rates go to 44.1 or 48), joint stereo, the file name as the ID3 title. Export… opens the save window in the last folder; individual tracks land beside the chosen name as `<Name> <Track>.wav`, every return its own file, plus `<Name> Main` for All. A progress bar and Cancel show while it renders offline. The settings are saved per project (`render.json`). |
 | New audio / MIDI / return track | ⌘T / ⇧⌘T / ⌥⌘T | works | |
 | Delete track | ⌫ on its title bar | differs | ⌘⌫ with the track selected. |
@@ -345,7 +345,7 @@ and the Classic look. Keep Live open next to it if you want to compare.
 
 23. Click the solo button on track 1, then on track 2: only track 2 is soloed (exclusive). ⌘-click track 1's solo: both are soloed.
 24. Select a track and press S, C and 0: solo, arm and activator. Press F1 and F3: tracks 1 and 3 switch off and on.
-25. Select a track and press F2 (or double-click its name). Type a name and press Tab: the next track's name opens; type it and press Return. Click a clip title, F2, rename the clip. Drag a time selection over two tracks and press ⌘R: the Export Audio sheet shows that start and length with Selected Tracks Only; press Export… and pick a folder.
+25. Select a track and press ⌘R (or double-click its name). Type a name and press Tab: the next track's name opens; type it and press Return. Click a clip title, ⌘R, rename the clip. Drag a time selection over two tracks and press ⇧⌘R: the Export Audio sheet shows that start and length with Selected Tracks Only; press Export… and pick a folder.
 26. Select a track and press ⌘G: it goes into a new group. U folds and unfolds it. ⇧⌘G takes a track out again.
 27. Press A: every track's automation lanes open. Draw a few points on a volume lane, press A again.
 

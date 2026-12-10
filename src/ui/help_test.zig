@@ -82,8 +82,9 @@ test "help: ⌘? opens the shortcuts for the panel under the pointer; Esc and �
     const tr = try f.tree(&buf);
     try testing.expect(std.mem.indexOf(u8, tr, "\"id\":\"help\"") != null);
     try testing.expect(std.mem.indexOf(u8, tr, "Zoom to the selection") != null);
-    // D111: F2 renames, so the activator keys are F1 and F3–F8; ⌘R is the render dialog
-    try testing.expect(std.mem.indexOf(u8, tr, "Activator of track 1, 3–8 (F2 renames)") != null);
+    // D115: F1–F8 are the activators, ⌘R renames, ⇧⌘R is the render dialog (as in Live)
+    try testing.expect(std.mem.indexOf(u8, tr, "Activator of track 1–8") != null);
+    try testing.expect(std.mem.indexOf(u8, tr, "Rename the selected track or clip") != null);
     try testing.expect(std.mem.indexOf(u8, tr, "Render dialog (Export Audio) on the current selection") != null);
     try f.key(.escape, .{});
     try testing.expect(!f.v.help.open);

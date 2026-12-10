@@ -8,7 +8,7 @@
 //!               cut/copy/paste/duplicate time · ←/→ nudge · ⌘⌥F / ⌘⌥⌫ fades · ⌘A select all
 //!   loop        ⌘L loop the selection (toggle without one) · ⌘⇧L select the loop
 //!   grid        ⌘1 narrow · ⌘2 widen · ⌘3 triplet · ⌘4 snap on/off · ⌘5 fixed / zoom-adaptive
-//!   tracks      S solo · C arm · 0 activator (mute) · U fold · F1, F3–F8 activators (F2 renames, D111) · ⌘⇧T MIDI
+//!   tracks      S solo · C arm · 0 activator (mute) · U fold · F1–F8 activators · ⌘R rename (D115) · ⌘⇧T MIDI
 //!               track · ⌘⌥T return
 //!   transport   F9 record · ⌥⇧F follow · Space after a click plays from the insert marker
 //! Every edit is one `Request.arrange` (core.arrange, one undo step). Keys are workspace
@@ -80,7 +80,7 @@ pub const State = struct {
     /// `X`: the view before the last `Z` (zoom back).
     zoom_back: ?struct { ppq: f32, sx: f32, sy: f32 } = null,
     /// F2 / double-click a track name: inline rename of a track or clip (Enter commits, Esc
-    /// cancels, Tab = next track). ⌘R is the render dialog (D111).
+    /// cancels, Tab = next track). ⌘⇧R is the render dialog (D115).
     rename: ?Rename = null,
     /// Drag in progress started on a lane.
     drag_x0: f32 = 0,
@@ -484,7 +484,7 @@ pub const defaults = [_]Default{
     .{ .action = "track.add_midi", .chord = "Cmd+Shift+T" },
     .{ .action = "track.add_return", .chord = "Cmd+Opt+T" },
     .{ .action = "track.activate.1", .chord = "F1" },
-    // D111: F2 renames (⌘R is the render dialog); track 2's activator has no key now
+    .{ .action = "track.activate.2", .chord = "F2" }, // D115: as in Live
     .{ .action = "track.activate.3", .chord = "F3" },
     .{ .action = "track.activate.4", .chord = "F4" },
     .{ .action = "track.activate.5", .chord = "F5" },
@@ -495,9 +495,8 @@ pub const defaults = [_]Default{
     .{ .action = "transport.follow", .chord = "Opt+Shift+F" },
     .{ .action = "transport.metronome", .chord = "O" },
     .{ .action = "transport.tap_tempo", .chord = "T" },
-    .{ .action = "arr.rename", .chord = "F2" },
-    .{ .action = "file.render", .chord = "Cmd+R" },
-    .{ .action = "file.render", .chord = "Cmd+Shift+R" },
+    .{ .action = "arr.rename", .chord = "Cmd+R" }, // D115: Live's rename
+    .{ .action = "file.render", .chord = "Cmd+Shift+R" }, // D115: Live's Export Audio/Video
     .{ .action = "transport.play_from_start", .chord = "Space" },
     .{ .action = "arr.zoom_back", .chord = "X" },
     .{ .action = "arr.fit_height", .chord = "H" },
@@ -790,7 +789,7 @@ pub fn run(v: *View, action_in: []const u8) bool {
         if (eq(u8, action, "transport.start_marker")) v.arr.start_marker = at_t else v.arr.end_marker = at_t;
         return true;
     }
-    if (eq(u8, action, "file.render")) { // D111: ⌘R / ⌘⇧R, anywhere
+    if (eq(u8, action, "file.render")) { // D111/D115: ⌘⇧R, anywhere
         @import("render_ui.zig").open(v, p);
         return true;
     }
@@ -1257,7 +1256,7 @@ fn trackAction(v: *View, p: *const core.Project, op: []const u8) bool {
         v.req(.add_return);
         return true;
     }
-    if (std.mem.startsWith(u8, op, "activate.")) { // F1, F3–F8: the n-th track's activator (F2 renames, D111)
+    if (std.mem.startsWith(u8, op, "activate.")) { // F1–F8: the n-th track's activator (Live)
         const n = std.fmt.parseInt(usize, op["activate.".len..], 10) catch return false;
         var k: usize = 0;
         for (p.tracks.items) |t| if (t.role != .main) {

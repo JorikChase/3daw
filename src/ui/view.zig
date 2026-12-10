@@ -1526,7 +1526,7 @@ pub const View = struct {
                 // a focused devtools field (or the Inspector's pick mode) takes keys first
                 if ((devtools.hasFocus(v) or (v.dt.picking and e.key == .escape)) and devtools.key(v, e.key, e.mods)) return;
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
-                if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // F2 field
+                if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // ⌘R field
                 if (live_hdr.gainEditing(v)) return live_hdr.gainKey(v, e.key); // clip gain typed value
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameKey(v, e.key, e.mods); // pad rename
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
@@ -1721,7 +1721,7 @@ pub const View = struct {
         }
         if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
         if (!v.right_down and warp_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // warp markers
-        // D111: double-click a track name to rename it (F2 too; ⌘R is the render dialog)
+        // D111: double-click a track name to rename it (⌘R too, D115)
         if (!v.right_down and clicks >= 2) switch (target) {
             .track_header => |id| if (arrsel.renameTrack(v, p, id)) return,
             else => {},

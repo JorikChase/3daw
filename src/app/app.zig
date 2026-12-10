@@ -92,6 +92,8 @@ pub const Options = struct {
     plugins: plugin_ctl.Options = .{},
     /// A test / scripted run (--prefs, scratch HOME): no automatic update checks (D112).
     test_run: bool = false,
+    /// D116: new files get one MIDI and one audio track (the app; tests and scripts start empty).
+    starter_tracks: bool = false,
     /// The command line after argv[0] (kept for a relaunch after an update; must outlive the App).
     args: []const []const u8 = &.{},
     /// ⌘K local samples folder (D50); null = ~/Music/3DAW Samples (created if missing).
@@ -128,6 +130,8 @@ pub const App = struct {
     long_queue: std.ArrayList(*mcp.Job) = .empty,
     /// Counter for `project_new` session folders.
     new_count: u32 = 0,
+    /// D116 (from Options): new files get one MIDI and one audio track.
+    starter_tracks: bool = false,
     ui_jobs: std.ArrayList(*UiJob) = .empty,
     sounds: sounds_ctl.SoundCtl,
     /// ⌘K local samples (D50): the user's samples folder + this project's media, searched like
@@ -254,6 +258,7 @@ pub const App = struct {
         e.setPluginLoader(app.live_loader.loader());
         if (opt.plugins.scan) app.plugs.startScan();
         update_ctl.init(app, st.update_auto, opt.test_run, opt.args);
+        app.starter_tracks = opt.starter_tracks;
         app.collab_network = opt.collab_network;
         {
             const uid = opt.user_id orelse blk: {
@@ -273,6 +278,7 @@ pub const App = struct {
             try app.openProject(opt.project_folder);
         } else {
             app.project.name = core.Name.from(std.fs.path.stem(opt.project_folder));
+            if (opt.starter_tracks) try core.project.addStarterTracks(&app.project, gpa);
             _ = try core.project.ensureMain(&app.project, gpa);
             try e.setProjectDir(Io.Dir.cwd(), folder);
             try app.syncEngine();
@@ -712,6 +718,7 @@ pub const App = struct {
         errdefer store.deinit();
         var p: core.Project = .{ .name = core.Name.from(std.fs.path.stem(folder)), .sample_rate = app.project.sample_rate };
         errdefer p.deinit(app.gpa);
+        if (app.starter_tracks) try core.project.addStarterTracks(&p, app.gpa);
         _ = try core.project.ensureMain(&p, app.gpa);
         try app.install(p, store, folder);
         return folder;

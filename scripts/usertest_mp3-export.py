@@ -237,7 +237,7 @@ def run(a, m, scratch, shots, audio_out):
     shot("song")
 
     # ---- 1. ⌘R, Encode MP3 on, 192 kbps, Export
-    m.call("ui_key", key="r", cmd=True)
+    m.call("ui_key", key="r", cmd=True, shift=True)
     t = tree()
     check("dialog.mp3.enabled", 1, t["dialog.render.mp3"]["states"].get("disabled") is False and t["dialog.render.mp3"]["states"].get("checked") is False, "Encode MP3 is enabled and off by default")
     check("dialog.mp3.kbps_greyed", 1, all(t[f"dialog.render.mp3_kbps.{k}"]["states"].get("disabled") is True for k in (128, 192, 320)), "bitrates greyed while MP3 is off")
@@ -275,7 +275,7 @@ def run(a, m, scratch, shots, audio_out):
     check("mp3.snr192", 1, c192["snr_db"] > 15, f"SNR {c192['snr_db']} dB, segmental {c192['segmental_db']} dB, per band {c192['band_snr_db']}")
 
     # ---- 2. Encode PCM off: only the MP3 (the save window proposes .mp3)
-    m.call("ui_key", key="r", cmd=True)
+    m.call("ui_key", key="r", cmd=True, shift=True)
     m.call("ui_click", id="dialog.render.pcm")
     t = tree()
     check("dialog.pcm_off", 2, t["dialog.render.pcm"]["states"].get("checked") is False and t["dialog.render.export"]["states"].get("disabled") is False, "PCM off, MP3 on: Export stays enabled")
@@ -290,7 +290,7 @@ def run(a, m, scratch, shots, audio_out):
     m.call("ui_click", id="dialog.render.export")
     wait_job()
     check("only.files", 2, files(d2) == ["Only.mp3"], f"{files(d2)}")
-    m.call("ui_key", key="r", cmd=True)
+    m.call("ui_key", key="r", cmd=True, shift=True)
     m.call("ui_click", id="dialog.render.pcm")  # back on for the next steps (render.json keeps it)
     m.call("ui_key", key="escape")
 
