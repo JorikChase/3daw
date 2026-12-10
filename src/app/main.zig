@@ -283,7 +283,7 @@ const FrameStats = struct {
 
     fn print(s: *FrameStats) void {
         if (s.n < 3) return;
-        const k = @min(s.n - 1, s.intervals.len);
+        const k: usize = @min(s.n - 1, s.intervals.len); // usize: the inferred u17 overflowed at k * 99
         const iv = s.intervals[0..k];
         std.mem.sort(f32, iv, {}, std.sort.asc(f32));
         const secs: f64 = @as(f64, @floatFromInt(s.prev - s.first)) / 1e9;
