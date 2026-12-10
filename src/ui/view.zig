@@ -1765,7 +1765,7 @@ pub const View = struct {
             .ae_draw, .ae_box, .ae_group, .ae_stretch => autoedit.pointerDrag(v, L, p, x, y, mods),
             .browser_item, .overview_seek => editors.pointerDrag(v, x, y),
             .orb_morph => aero.pointerDrag(v, x),
-            .magic_route => {},
+            .magic_route => magic.pointerDrag(v, x, y, mods),
         }
     }
 
@@ -1773,6 +1773,7 @@ pub const View = struct {
         if (v.status.playing and dx != 0) v.arr.follow_hold = true; // Live: a manual scroll pauses Follow
         if (v.pal.open) return palette.scroll(v, dy);
         if (v.dialog == .collab) return; // the chat panel is not modal
+        if (magic.scrolled(v, x, y, dx, dy, mods)) return; // 3MAGIC: Shift+wheel = route height
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
         if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;
         // Q on an EQ band handle, value controls of the band panel

@@ -2009,7 +2009,10 @@ pub fn mcp(v: *View, c: Call, w: *std.Io.Writer) !void {
     if (std.mem.startsWith(u8, op, "magic_")) { // D108 3MAGIC tools
         var s: std.json.Stringify = .{ .writer = w };
         const r = c.rect orelse [4]f32{ 0, 0, 0, 0 };
-        return @import("magic_ui.zig").mcp(v, op, .{ .name = c.name, .x = @intFromFloat(r[0]), .y = @intFromFloat(r[1]), .x2 = @intFromFloat(r[2]), .y2 = @intFromFloat(r[3]), .n = c.size }, &s);
+        // z / z2 ride in `device` as (z + 1) | (z2 + 1) << 16, 0 = unset
+        const zz: i32 = @intCast(c.device & 0xffff);
+        const zz2: i32 = @intCast((c.device >> 16) & 0xffff);
+        return @import("magic_ui.zig").mcp(v, op, .{ .name = c.name, .x = @intFromFloat(r[0]), .y = @intFromFloat(r[1]), .x2 = @intFromFloat(r[2]), .y2 = @intFromFloat(r[3]), .n = c.size, .z = zz - 1, .z2 = zz2 - 1 }, &s);
     }
     if (std.mem.eql(u8, op, "workspace_list")) return writeWorkspaces(v, w);
     if (std.mem.eql(u8, op, "workspace_switch")) {

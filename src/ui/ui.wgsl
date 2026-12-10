@@ -349,7 +349,10 @@ fn orbFrag(in: VOut) -> vec4f {
 // uv = (hw px: half width of the top diamond, side px: height of the side faces, art px size,
 // edge mask 0..15); color = body; extra = accent rgb24 (water, copper, light stripe);
 // kind bits 8-11 shape (0 slab, 1 channel, 2 cable, 3 module box, 4 dam), 12 ghost, 13 invalid,
-// 14 moss. Everything is quantised to the art-pixel grid and shaded by ordered dithering.
+// 14 moss, 16-17 uphill view edge (0 n, 1 e, 2 s, 3 w), 18 ramp (radius = rise px: the top face
+// climbs that much toward the uphill edge), 19 lift (chain bars on the climb).
+// A ramp is solved per screen column: the visible point is the front-most footprint point whose
+// vertical span [ramp top, base] covers the pixel. Everything is quantised to the art-pixel grid and shaded by ordered dithering.
 fn bayer4(p: vec2f) -> f32 {
   let i = (u32(p.x) & 3u) + (u32(p.y) & 3u) * 4u;
   var m = array<f32, 16>(0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
@@ -374,13 +377,68 @@ fn isoFrag(in: VOut) -> vec4f {
   var col = in.color.rgb;
   var a = 1.0;
   var lvl = 1.0;
-  let dtop = abs(sx) / hw + abs(sy - hw * 0.5) / (hw * 0.5);
-  let ye = hw - abs(sx) * 0.5;
   let edge_px = ap * 1.2;
-  if (dtop <= 1.0) {
-    let u = (sy / (hw * 0.5) + sx / hw) * 0.5;
-    let v = (sy / (hw * 0.5) - sx / hw) * 0.5;
+  let ramp = ((in.kind >> 18u) & 1u) == 1u;
+  let lift = ((in.kind >> 19u) & 1u) == 1u;
+  let vd = (in.kind >> 16u) & 3u;
+  var face = 0u; // 1 top, 2 side
+  var u = 0.0;
+  var v = 0.0;
+  var below = 0.0; // side: px under the side's top edge
+  var above = 0.0; // side: px over the side's bottom edge
+  var rt = 0.0; // ramp: progress toward the uphill edge
+  if (ramp) {
+    let R = in.radius;
+    let k = sx / hw;
+    let ak = abs(k);
+    if (ak <= 1.0) {
+      var tc = 0.0; var tu = 0.0; var tv = 0.0;
+      if (vd == 0u) { tc = 1.0; tv = -1.0; } else if (vd == 1u) { tu = 1.0; } else if (vd == 2u) { tv = 1.0; } else { tc = 1.0; tu = -1.0; }
+      let u0 = (ak + k) * 0.5;
+      let v0 = (ak - k) * 0.5;
+      let t0 = tc + tu * u0 + tv * v0;
+      let t1 = (tu + tv) * (1.0 - ak);
+      let a0 = R + hw * 0.5 * ak - R * t0;
+      let b0 = hw * (1.0 - ak) - R * t1;
+      let c0 = side + R + hw * 0.5 * ak;
+      let d0 = hw * (1.0 - ak);
+      var lo = 0.0;
+      var hi = 1.0;
+      var ok = true;
+      if (b0 > 1e-4) { hi = min(hi, (sy - a0) / b0); } else if (b0 < -1e-4) { lo = max(lo, (sy - a0) / b0); } else if (a0 > sy) { ok = false; }
+      if (d0 > 1e-4) { lo = max(lo, (sy - c0) / d0); } else if (c0 < sy) { ok = false; }
+      if (ok && lo <= hi) {
+        let s = hi;
+        let syt = a0 + b0 * s;
+        if (s < 0.999 || sy - syt < ap) {
+          face = 1u;
+          u = u0 + s * (1.0 - ak);
+          v = v0 + s * (1.0 - ak);
+          rt = t0 + t1 * s;
+        } else {
+          face = 2u;
+          below = sy - syt;
+          above = c0 + d0 - sy;
+        }
+      }
+    }
+  } else {
+    let dtop = abs(sx) / hw + abs(sy - hw * 0.5) / (hw * 0.5);
+    let ye = hw - abs(sx) * 0.5;
+    if (dtop <= 1.0) {
+      face = 1u;
+      u = (sy / (hw * 0.5) + sx / hw) * 0.5;
+      v = (sy / (hw * 0.5) - sx / hw) * 0.5;
+    } else if (sy >= ye && sy <= ye + side && abs(sx) <= hw) {
+      face = 2u;
+      below = sy - ye;
+      above = ye + side - sy;
+    }
+  }
+  if (face == 1u) {
+    let dtop = abs(u - v) + abs(u + v - 1.0);
     lvl = 1.0 - 0.10 * (u + v);
+    if (ramp) { lvl = lvl * select(0.86, 1.12, vd == 0u || vd == 3u); }
     let g = ap / (hw * 1.0);
     if (shape == 0u || shape == 1u) { if (u < g || v < g) { lvl = lvl * 0.78; } }
     if (moss && n < 0.12) { col = mix(col, vec3f(0.29, 0.48, 0.22), 0.8); }
@@ -392,6 +450,7 @@ fn isoFrag(in: VOut) -> vec4f {
       if ((mask & 4u) != 0u && abs(u - 0.5) < w && v > 0.5) { wet = true; }
       if ((mask & 8u) != 0u && abs(v - 0.5) < w && u < 0.5) { wet = true; }
       if (wet) { col = acc; lvl = 0.9 + select(0.0, 0.35, n > 0.93); }
+      if (lift && fract(rt * 5.0) < 0.32 && abs(select(u, v, vd == 0u || vd == 2u) - 0.5) < 0.36) { col = vec3f(0.42, 0.40, 0.46); lvl = select(0.8, 1.1, wet); }
     } else if (shape == 2u) {
       let w = 0.075;
       var on = abs(u - 0.5) < w * 1.6 && abs(v - 0.5) < w * 1.6;
@@ -408,13 +467,15 @@ fn isoFrag(in: VOut) -> vec4f {
       if (fract(u * 3.0) < 0.12 || fract(v * 3.0) < 0.12) { lvl = 0.7; }
     }
     if (1.0 - dtop < edge_px / hw) { lvl = lvl * 0.6; }
-  } else if (sy >= ye && sy <= ye + side && abs(sx) <= hw) {
+  } else if (face == 2u) {
     if (shape == 2u) { return vec4f(0.0); }
     lvl = select(0.55, 0.74, sx < 0.0);
-    if (sy > ye + side - edge_px || abs(sx) < ap * 0.6) { lvl = lvl * 0.62; }
-    if (shape == 4u && fract((sy - ye) / (ap * 3.0)) < 0.34) { lvl = lvl * 0.8; }
-    if (shape == 3u && sx > 0.0 && sy - ye < ap * 3.0 && sy - ye > ap) { col = acc; lvl = 1.25; }
-    if (moss && n < 0.08 && sy - ye < ap * 4.0) { col = mix(col, vec3f(0.24, 0.40, 0.20), 0.8); }
+    if (above < edge_px || abs(sx) < ap * 0.6) { lvl = lvl * 0.62; }
+    if (ramp && below < edge_px) { lvl = lvl * 1.25; }
+    if (lift && below < ap * 2.0 && fract(sx / (ap * 3.0)) < 0.5) { col = vec3f(0.42, 0.40, 0.46); }
+    if (shape == 4u && fract(below / (ap * 3.0)) < 0.34) { lvl = lvl * 0.8; }
+    if (shape == 3u && sx > 0.0 && below < ap * 3.0 && below > ap) { col = acc; lvl = 1.25; }
+    if (moss && n < 0.08 && below < ap * 4.0) { col = mix(col, vec3f(0.24, 0.40, 0.20), 0.8); }
   } else {
     return vec4f(0.0);
   }

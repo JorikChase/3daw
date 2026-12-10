@@ -42,7 +42,7 @@ pub const Element = extern struct {
     flags: u8 = 0,
     base: u8 = 0, // bottom, in height units
     clear: u8 = 0, // top (exclusive), in height units
-    dir: u8 = 0, // bits0-1 rotation / slope dir / dam edge; bit2 sloped; bit3 queue-like (max 2 links)
+    dir: u8 = 0, // bits0-1 rotation / uphill dir / dam edge; bit2 sloped; bit3 queue-like (max 2 links); bit4 steep; bit5 lift
     edges: u8 = 0, // channel/cable: low nibble = connected edges
     id: u16 = 0, // object type (module type, channel style...)
     group: u16 = 0, // large: group id; module: instance id
@@ -112,6 +112,36 @@ pub fn encodeCorners(h: [4]u8) ?struct { base: u8, slope: u8 } {
         return .{ .base = lo, .slope = steep | (0x0F & ~(@as(u8, 1) << @intCast((c + 2) % 4))) };
     }
     return .{ .base = lo, .slope = slope };
+}
+
+// ---------------------------------------------------------------- route pieces
+
+pub const DirBits = struct {
+    pub const sloped: u8 = 0x04;
+    pub const queue: u8 = 0x08;
+    pub const steep: u8 = 0x10; // slope climbs two steps over the tile instead of one
+    pub const lift: u8 = 0x20; // pump / chain: carries balls up the slope
+};
+
+/// One channel / cable piece: flat, or sloped toward `slope` (the uphill edge).
+pub const Piece = struct {
+    slope: ?u2 = null,
+    steep: bool = false,
+    queue: bool = false,
+    lift: bool = false,
+};
+
+/// Height units a path-like piece climbs over its tile (0 flat, `step` gentle, 2 steps steep).
+pub fn rise(e: Element) u8 {
+    if (e.dir & DirBits.sloped == 0) return 0;
+    return if (e.dir & DirBits.steep != 0) 2 * step else step;
+}
+pub fn isLift(e: Element) bool {
+    return e.dir & DirBits.lift != 0;
+}
+/// Thickness of a path-like piece (its clearance above the base, plus its rise).
+pub fn linkHeight(kind: Kind) u8 {
+    return if (kind == .channel) 2 * step else step;
 }
 
 // ---------------------------------------------------------------- results
@@ -320,6 +350,12 @@ pub const Map = struct {
     /// classic-style clearance: does [base, clear) with quadrant mask `q` fit on tile (x,y)?
     /// Ghosts never block. Elements of `ignore_group` are skipped (moving a large object).
     pub fn clearance(m: *const Map, x: i32, y: i32, base: u8, clear: u8, q: u4, ignore_group: u16) Result {
+        return m.clearanceP(x, y, base, clear, q, ignore_group, true);
+    }
+
+    /// `pillars`: also refuse the support pillars under raised channels / cables (modules and
+    /// large pieces); links themselves may pass under a raised piece (its pillar then stands on them).
+    fn clearanceP(m: *const Map, x: i32, y: i32, base: u8, clear: u8, q: u4, ignore_group: u16, pillars: bool) Result {
         var r = Result{};
         if (!m.inBounds(x, y)) return .{ .status = .off_map };
         const f = m.first[m.tileIndex(x, y)];
@@ -351,6 +387,11 @@ pub const Map = struct {
                 r.blocker = i;
                 return r;
             }
+            if (pillars and !e.isGhost()) if (m.pillarAt(x, y, i)) |p| if (base < p[1] and clear > p[0]) {
+                r.status = .no_clearance;
+                r.blocker = i;
+                return r;
+            };
             if (e.isLast()) break;
         }
         return r;
@@ -441,10 +482,10 @@ pub const Map = struct {
     // ------------------------------------------------------------ channels & cables (path-like)
 
     /// Height at which a path-like element meets edge `d`, or null if it does not open there.
-    fn edgeHeight(e: Element, d: u2) ?u8 {
+    pub fn edgeHeight(e: Element, d: u2) ?u8 {
         if (e.dir & 4 == 0) return e.base; // flat: all four edges at base
         const sd: u2 = @truncate(e.dir);
-        if (d == sd) return e.base + step; // uphill edge
+        if (d == sd) return e.base + rise(e); // uphill edge
         if (d == rev(sd)) return e.base; // downhill edge
         return null; // sloped paths only join along the slope
     }
@@ -453,16 +494,25 @@ pub const Map = struct {
     /// neighbours of the same kind whose edge heights match, like classic footpaths.
     /// `queue` = may link to at most 2 neighbours (a single line, like a queue path).
     pub fn placeLink(m: *Map, kind: Kind, x: i32, y: i32, z: u8, slope_dir: ?u2, queue: bool, mode: Mode) Result {
+        return m.placePiece(kind, x, y, z, .{ .slope = slope_dir, .queue = queue }, mode);
+    }
+
+    /// Lay one route piece at its own base height `z` (independent of the terrain): flat, gentle
+    /// (+1 step over the tile) or steep (+2 steps) toward `p.slope`, optionally a lift (pump).
+    /// A raised piece gets an automatic support pillar (see `pillarAt`); it may cross over other
+    /// links and low modules when the height range is clear.
+    pub fn placePiece(m: *Map, kind: Kind, x: i32, y: i32, z: u8, p: Piece, mode: Mode) Result {
         std.debug.assert(kind == .channel or kind == .cable);
-        const height: u8 = if (kind == .channel) 2 * step else step;
-        const extra: u8 = if (slope_dir != null) step else 0;
+        const height = linkHeight(kind);
+        const extra: u8 = if (p.slope == null) 0 else if (p.steep) 2 * step else step;
         if (@as(u16, z) + height + extra > 254) return .{ .status = .too_high };
-        var r = m.clearance(x, y, z, z + height + extra, 0xF, 0);
+        var r = m.clearanceP(x, y, z, z + height + extra, 0xF, 0, false);
         if (!r.ok()) return r;
         r.cost = if (kind == .channel) Cost.channel else Cost.cable;
         if (mode == .query) return r;
-        var dir: u8 = if (queue) 8 else 0;
-        if (slope_dir) |sd| dir |= 4 | @as(u8, sd);
+        var dir: u8 = if (p.queue) 8 else 0;
+        if (p.slope) |sd| dir |= 4 | @as(u8, sd) | (if (p.steep) DirBits.steep else 0);
+        if (p.lift) dir |= DirBits.lift;
         const idx = m.insert(x, y, .{ .kind = kind, .flags = 0xF | ghostFlag(mode), .base = z, .clear = z + height + extra, .dir = dir }) catch return .{ .status = .pool_full };
         r.index = idx;
         if (mode == .execute) m.connect(x, y, idx);
@@ -496,6 +546,125 @@ pub const Map = struct {
                 if (n.isLast()) break;
             }
         }
+    }
+
+    /// Support pillar under the raised channel / cable at pool index `idx` on tile (x,y):
+    /// [floor, base), where the floor is the terrain's highest corner or the top of the highest
+    /// built element under the piece. Computed, never stored: it follows terrain edits and
+    /// pieces built underneath. null when the piece rests on something (or is a tunnel).
+    pub fn pillarAt(m: *const Map, x: i32, y: i32, idx: u32) ?[2]u8 {
+        const e = m.elems[idx];
+        if (e.kind != .channel and e.kind != .cable) return null;
+        const f = m.first[m.tileIndex(x, y)];
+        const s = m.elems[f];
+        const ch = cornerHeights(s.base, s.slope());
+        var floor = @max(@max(ch[0], ch[1]), @max(ch[2], ch[3]));
+        if (floor > e.base) return null;
+        var i = f + 1;
+        if (!s.isLast()) while (true) : (i += 1) {
+            const o = m.elems[i];
+            if (i != idx and !o.isGhost() and o.kind != .dam and o.clear <= e.base and o.clear > floor) floor = o.clear;
+            if (o.isLast()) break;
+        };
+        if (floor >= e.base) return null;
+        return .{ floor, e.base };
+    }
+
+    /// Pool index of the `kind` link on tile (x,y) whose base is z (not a ghost).
+    pub fn linkIndex(m: *const Map, kind: Kind, x: i32, y: i32, z: u8) ?u32 {
+        if (!m.inBounds(x, y)) return null;
+        const f = m.first[m.tileIndex(x, y)];
+        for (m.run(x, y), 0..) |e, k| if (e.kind == kind and !e.isGhost() and e.base == z) return f + @as(u32, @intCast(k));
+        return null;
+    }
+
+    /// Turn the lift (pump / chain) on or off on the channel at (x,y,z). Returns false if none.
+    pub fn setLift(m: *Map, x: i32, y: i32, z: u8, on: bool) bool {
+        const i = m.linkIndex(.channel, x, y, z) orelse return false;
+        if (on) m.elems[i].dir |= DirBits.lift else m.elems[i].dir &= ~DirBits.lift;
+        m.markDirty(x, y);
+        return true;
+    }
+
+    /// Route from `a` (piece base za) to `b` (base zb) along an L path (x first, then y). The
+    /// first and last pieces are flat at za / zb; slopes go on the straight tiles in between:
+    /// gentle where there is room, steep where there is not, as early as possible going up and
+    /// as late as possible going down. Tiles that already carry this kind at the same height are
+    /// kept. Returns the first failure (the ghost turns red), `bad_shape` if the height change
+    /// does not fit on the straight tiles.
+    pub fn route(m: *Map, kind: Kind, a: [2]i32, b: [2]i32, za: u8, zb: u8, mode: Mode) Status {
+        var path: [512][2]i32 = undefined;
+        var n: usize = 0;
+        var x = a[0];
+        var y = a[1];
+        const sx: i32 = if (b[0] >= a[0]) 1 else -1;
+        const sy: i32 = if (b[1] >= a[1]) 1 else -1;
+        while (n < path.len) {
+            path[n] = .{ x, y };
+            n += 1;
+            if (x != b[0]) x += sx else if (y != b[1]) y += sy else break;
+        }
+        const dirTo = struct {
+            fn f(p: [2]i32, q: [2]i32) u2 {
+                return if (q[0] > p[0]) 1 else if (q[0] < p[0]) 3 else if (q[1] > p[1]) 2 else 0;
+            }
+        }.f;
+        // straight middle tiles can slope
+        var slots: [512]usize = undefined;
+        var ns: usize = 0;
+        var i: usize = 1;
+        while (i + 1 < n) : (i += 1) {
+            if (dirTo(path[i - 1], path[i]) == dirTo(path[i], path[i + 1])) {
+                slots[ns] = i;
+                ns += 1;
+            }
+        }
+        const up = zb >= za;
+        const k: usize = (@as(usize, if (up) zb - za else za - zb) + step - 1) / step; // steps
+        var status: Status = .ok;
+        var steep_n: usize = if (k > ns) k - ns else 0;
+        var gentle_n: usize = k -| 2 * steep_n;
+        if (steep_n + gentle_n > ns) {
+            status = .bad_shape;
+            steep_n = ns;
+            gentle_n = 0;
+        }
+        // kind of piece per path tile: 0 flat, 1 gentle, 2 steep
+        var piece: [512]u2 = @splat(0);
+        var j: usize = 0;
+        while (j < steep_n + gentle_n) : (j += 1) {
+            const slot = if (up) slots[j] else slots[ns - 1 - j];
+            piece[slot] = if (j < steep_n) 2 else 1;
+        }
+        var cur: i32 = za;
+        i = 0;
+        while (i < n) : (i += 1) {
+            const p = path[i];
+            var z: i32 = cur;
+            var pc: Piece = .{};
+            if (piece[i] != 0) {
+                const d = dirTo(path[i - 1], p);
+                const r: i32 = if (piece[i] == 2) 2 * step else step;
+                pc.steep = piece[i] == 2;
+                if (up) {
+                    pc.slope = d;
+                    cur += r;
+                } else {
+                    pc.slope = rev(d);
+                    cur -= r;
+                    z = cur;
+                }
+            }
+            if (z < 0 or z > 250) {
+                if (status == .ok) status = .too_high;
+                continue;
+            }
+            const zz: u8 = @intCast(z);
+            if (m.linkIndex(kind, p[0], p[1], zz)) |_| continue;
+            const res = m.placePiece(kind, p[0], p[1], zz, pc, mode);
+            if (!res.ok() and status == .ok) status = res.status;
+        }
+        return status;
     }
 
     /// Remove the path-like element of `kind` at height z and unlink its neighbours.
@@ -551,33 +720,39 @@ pub const Map = struct {
     /// Flood the waterway from (x,y,z) along linked channel edges, stopping at dams on either
     /// side of an edge. Returns the number of channel tiles the essence can reach. No allocation.
     pub fn flowReach(m: *Map, x: i32, y: i32, z: u8) u32 {
+        // queue entries are tile << 8 | piece base, so a raised waterway crossing a ground one
+        // on the same tile stays a separate network (visited bits are per tile)
         @memset(m.seen, 0);
         var head: u32 = 0;
         var tail: u32 = 0;
         const start = m.tileIndex(x, y);
-        m.queue[tail] = start;
+        if (m.linkIndex(.channel, x, y, z) == null) return 0;
+        m.queue[tail] = start << 8 | z;
         tail += 1;
         m.seen[start >> 6] |= @as(u64, 1) << @intCast(start & 63);
-        _ = z;
         while (head < tail) {
-            const t = m.queue[head];
+            const t = m.queue[head] >> 8;
+            const zb: u8 = @truncate(m.queue[head]);
             head += 1;
             const tx: i32 = @intCast(t % m.w);
             const ty: i32 = @intCast(t / m.w);
-            for (m.run(tx, ty)) |e| {
-                if (e.kind != .channel) continue;
-                for (0..4) |di| {
-                    const d: u2 = @intCast(di);
-                    if (e.edges & (@as(u8, 1) << d) == 0) continue;
-                    const h = edgeHeight(e, d).?;
-                    const nx = tx + dx[di];
-                    const ny = ty + dy[di];
-                    if (m.damOn(tx, ty, e.base, e.clear, d) or m.damOn(nx, ny, h -| step, h +| step, rev(d))) continue;
-                    const nt = m.tileIndex(nx, ny);
-                    if (m.seen[nt >> 6] & (@as(u64, 1) << @intCast(nt & 63)) != 0) continue;
-                    m.seen[nt >> 6] |= @as(u64, 1) << @intCast(nt & 63);
-                    m.queue[tail] = nt;
-                    tail += 1;
+            const e = m.elems[m.linkIndex(.channel, tx, ty, zb).?];
+            for (0..4) |di| {
+                const d: u2 = @intCast(di);
+                if (e.edges & (@as(u8, 1) << d) == 0) continue;
+                const h = edgeHeight(e, d).?;
+                const nx = tx + dx[di];
+                const ny = ty + dy[di];
+                if (m.damOn(tx, ty, e.base, e.clear, d) or m.damOn(nx, ny, h -| step, h +| step, rev(d))) continue;
+                const nt = m.tileIndex(nx, ny);
+                if (m.seen[nt >> 6] & (@as(u64, 1) << @intCast(nt & 63)) != 0) continue;
+                for (m.run(nx, ny)) |n| {
+                    if (n.kind == .channel and !n.isGhost() and edgeHeight(n, rev(d)) == h) {
+                        m.seen[nt >> 6] |= @as(u64, 1) << @intCast(nt & 63);
+                        m.queue[tail] = nt << 8 | n.base;
+                        tail += 1;
+                        break;
+                    }
                 }
             }
         }
@@ -848,6 +1023,159 @@ pub const Map = struct {
     }
 };
 
+// ---------------------------------------------------------------- rolling essence balls
+
+/// One essence ball rolling along linked channels. It speeds up going downhill and slows going
+/// uphill; a lift piece carries it up at a fixed pace. A ball that runs out of speed on a climb
+/// without a lift rolls back and comes to rest on the flat at the bottom. Dams hold it.
+pub const Roll = struct {
+    x: i32,
+    y: i32,
+    z: u8, // base of the channel piece it is on
+    din: u2, // edge it entered through
+    dout: u2, // edge it leaves through
+    t: f32 = 0.5, // 0 at the entry edge, 1 at the exit edge
+    v: f32 = cruise, // tiles per second
+    back: bool = false, // rolling back after a failed climb
+    state: State = .moving,
+
+    pub const State = enum { moving, held, stopped, gone };
+    pub const cruise: f32 = 1.8; // pumped flow on the flat
+    pub const gravity: f32 = 5.0; // tiles/s^2 per step of rise per tile
+    pub const lift_speed: f32 = 1.2;
+    pub const friction: f32 = 1.6;
+
+    /// A ball at a channel's dead end (the source), heading out through its one link.
+    pub fn spawn(m: *const Map, x: i32, y: i32) ?Roll {
+        const e = m.linkAt(.channel, x, y) orelse return null;
+        const out = firstEdge(e.edges) orelse return null;
+        return .{ .x = x, .y = y, .z = e.base, .din = rev(out), .dout = out };
+    }
+
+    fn firstEdge(edges: u8) ?u2 {
+        for (0..4) |di| if (edges & (@as(u8, 1) << @intCast(di)) != 0) return @intCast(di);
+        return null;
+    }
+
+    fn piece(b: *const Roll, m: *const Map) ?Element {
+        const i = m.linkIndex(.channel, b.x, b.y, b.z) orelse return null;
+        return m.elems[i];
+    }
+
+    /// +1 climbing, -1 descending, 0 flat, scaled by the piece's rise in steps.
+    pub fn grade(b: *const Roll, e: Element) f32 {
+        if (e.dir & DirBits.sloped == 0) return 0;
+        const sd: u2 = @truncate(e.dir);
+        const g: f32 = @floatFromInt(rise(e) / step);
+        if (b.dout == sd) return g;
+        if (b.dout == rev(sd)) return -g;
+        return 0;
+    }
+
+    /// Position inside the tile (0..1 each, map axes) and the height (units) of the channel
+    /// floor under the ball: entry-edge midpoint -> centre -> exit-edge midpoint.
+    pub fn local(b: *const Roll, m: *const Map) struct { u: f32, v: f32, z: f32 } {
+        const mid = [4][2]f32{ .{ 0.5, 0 }, .{ 1, 0.5 }, .{ 0.5, 1 }, .{ 0, 0.5 } };
+        const t = std.math.clamp(b.t, 0, 1);
+        const p0 = if (t < 0.5) mid[b.din] else [2]f32{ 0.5, 0.5 };
+        const p1 = if (t < 0.5) [2]f32{ 0.5, 0.5 } else mid[b.dout];
+        const k = if (t < 0.5) t * 2 else (t - 0.5) * 2;
+        const u = p0[0] + (p1[0] - p0[0]) * k;
+        const v = p0[1] + (p1[1] - p0[1]) * k;
+        var z: f32 = @floatFromInt(b.z);
+        if (b.piece(m)) |e| if (e.dir & DirBits.sloped != 0) {
+            const sd: u2 = @truncate(e.dir);
+            const prog = switch (sd) {
+                0 => 1 - v,
+                1 => u,
+                2 => v,
+                3 => 1 - u,
+            };
+            z += @as(f32, @floatFromInt(rise(e))) * prog;
+        };
+        return .{ .u = u, .v = v, .z = z };
+    }
+
+    pub fn advance(b: *Roll, m: *const Map, dt: f32) void {
+        if (b.state == .stopped or b.state == .gone) return;
+        if (b.state == .held) {
+            b.state = .moving;
+            b.v = @max(b.v, 0.3);
+        }
+        var e = b.piece(m) orelse {
+            b.state = .gone;
+            return;
+        };
+        const g = b.grade(e);
+        if (g > 0 and isLift(e) and !b.back) {
+            b.v = @max(b.v - gravity * g * dt, lift_speed);
+        } else if (g != 0) {
+            b.v -= gravity * g * dt;
+        } else if (b.back) {
+            b.v -= friction * dt;
+        } else {
+            b.v += (cruise - b.v) * @min(1, 2 * dt);
+        }
+        if (b.v <= 0) {
+            if (g > 0) { // ran out of speed on a climb: roll back down
+                const d = b.din;
+                b.din = b.dout;
+                b.dout = d;
+                b.t = 1 - b.t;
+                b.v = 0.05;
+                b.back = true;
+            } else {
+                b.v = 0;
+                b.state = .stopped;
+            }
+            return;
+        }
+        b.t += b.v * dt;
+        while (b.t >= 1) {
+            const d = b.dout;
+            const nx = b.x + dx[d];
+            const ny = b.y + dy[d];
+            if (e.edges & (@as(u8, 1) << d) == 0) { // dead end
+                b.t = 1;
+                b.state = if (b.back) .stopped else .gone;
+                return;
+            }
+            const h = Map.edgeHeight(e, d).?;
+            if (m.damOn(b.x, b.y, e.base, e.clear, d) or m.damOn(nx, ny, h -| step, h +| step, rev(d))) {
+                b.t = 1;
+                b.state = if (b.back) .stopped else .held;
+                return;
+            }
+            // the neighbour piece that meets this edge at the same height
+            var next: ?Element = null;
+            if (m.inBounds(nx, ny)) for (m.run(nx, ny)) |n| {
+                if (n.kind == .channel and !n.isGhost() and n.edges & (@as(u8, 1) << rev(d)) != 0 and Map.edgeHeight(n, rev(d)) == h) {
+                    next = n;
+                    break;
+                }
+            };
+            const n = next orelse {
+                b.t = 1;
+                b.state = if (b.back) .stopped else .gone;
+                return;
+            };
+            b.x = nx;
+            b.y = ny;
+            b.z = n.base;
+            b.din = rev(d);
+            // straight on if linked, else the first other linked edge
+            var out: u2 = d;
+            if (n.edges & (@as(u8, 1) << d) == 0) {
+                const rest = n.edges & 0xF & ~(@as(u8, 1) << rev(d));
+                out = firstEdge(rest) orelse d;
+            }
+            b.dout = out;
+            b.t -= 1;
+            e = n;
+        }
+    }
+};
+
 /// Rotate a footprint offset by `rot` quarter turns (clockwise, y down).
 pub fn rotate(i: i32, j: i32, rot: u2) [2]i32 {
     return switch (rot) {
@@ -1098,4 +1426,125 @@ test "emit walks back to front in every rotation" {
     // clipping (the see-through / cut-away view) drops everything whose base is above z
     try testing.expectEqual(@as(u32, 0), m.emit(0, 13, &buf));
     try testing.expectEqual(@as(u32, 257), m.emit(0, 14, &buf));
+}
+
+test "routes insert slopes between different start and end heights" {
+    var m = try newMap();
+    defer m.deinit();
+    // 8 tiles east, 14 -> 18: the first two straight tiles climb, the rest is flat at 18
+    try testing.expectEqual(Status.ok, m.route(.channel, .{ 1, 5 }, .{ 8, 5 }, 14, 18, .execute));
+    const p1 = m.linkAt(.channel, 2, 5).?;
+    try testing.expect(p1.dir & DirBits.sloped != 0 and @as(u2, @truncate(p1.dir)) == 1);
+    try testing.expectEqual(@as(u8, 14), p1.base);
+    try testing.expectEqual(@as(u8, 16), m.linkAt(.channel, 3, 5).?.base);
+    try testing.expectEqual(@as(u8, 18), m.linkAt(.channel, 4, 5).?.base);
+    try testing.expectEqual(@as(u8, 18), m.linkAt(.channel, 8, 5).?.base);
+    var x: i32 = 2;
+    while (x <= 7) : (x += 1) try testing.expectEqual(@as(u8, 0b1010), m.linkAt(.channel, x, 5).?.edges & 0xF);
+    // too little room: two straight tiles for a 4-step climb -> two steep pieces
+    try testing.expectEqual(Status.ok, m.route(.channel, .{ 1, 8 }, .{ 4, 8 }, 14, 22, .execute));
+    try testing.expect(m.linkAt(.channel, 2, 8).?.dir & DirBits.steep != 0);
+    try testing.expectEqual(@as(u8, 22), m.linkAt(.channel, 4, 8).?.base);
+    try testing.expectEqual(@as(u8, 0b1000), m.linkAt(.channel, 4, 8).?.edges & 0xF);
+    // going down slopes late: the first straight tiles stay high
+    try testing.expectEqual(Status.ok, m.route(.channel, .{ 1, 11 }, .{ 6, 11 }, 18, 14, .execute));
+    try testing.expectEqual(@as(u8, 18), m.linkAt(.channel, 2, 11).?.base);
+    try testing.expectEqual(@as(u8, 14), m.linkAt(.channel, 5, 11).?.base);
+    try testing.expectEqual(@as(u8, 0b1010), m.linkAt(.channel, 5, 11).?.edges & 0xF);
+    // impossible: no straight tile between two adjacent ends
+    try testing.expectEqual(Status.bad_shape, m.route(.channel, .{ 1, 13 }, .{ 2, 13 }, 14, 18, .query));
+    try check(&m);
+}
+
+test "raised pieces get pillars that follow the terrain; pillars block modules" {
+    var m = try newMap();
+    defer m.deinit();
+    try testing.expectEqual(Status.ok, m.route(.channel, .{ 2, 4 }, .{ 6, 4 }, 22, 22, .execute));
+    const i = m.linkIndex(.channel, 4, 4, 22).?;
+    try testing.expectEqual([2]u8{ 14, 22 }, m.pillarAt(4, 4, i).?);
+    // raise the land under it: the pillar shortens; lower it back: it grows again
+    try testing.expect(m.raiseLand(4, 4, 4, 4, true, .execute).ok());
+    try testing.expectEqual([2]u8{ 16, 22 }, m.pillarAt(4, 4, m.linkIndex(.channel, 4, 4, 22).?).?);
+    try testing.expect(m.raiseLand(4, 4, 4, 4, true, .execute).ok());
+    try testing.expect(m.raiseLand(4, 4, 4, 4, true, .execute).ok());
+    try testing.expect(m.raiseLand(4, 4, 4, 4, true, .execute).ok());
+    try testing.expect(m.pillarAt(4, 4, m.linkIndex(.channel, 4, 4, 22).?) == null); // rests on the land
+    try testing.expectEqual(Status.terrain, m.raiseLand(4, 4, 4, 4, true, .execute).status);
+    try testing.expect(m.raiseLand(4, 4, 4, 4, false, .execute).ok());
+    try testing.expectEqual([2]u8{ 20, 22 }, m.pillarAt(4, 4, m.linkIndex(.channel, 4, 4, 22).?).?);
+    // a module can't go through a pillar (the ghost is red), next to it is fine
+    try testing.expectEqual(Status.no_clearance, m.placeModule(3, 4, 14, 4, 0xF, 0, 1, .ghost).status);
+    try testing.expect(m.placeModule(3, 5, 14, 4, 0xF, 0, 1, .query).ok());
+    // cables on poles: same supports
+    try testing.expectEqual(Status.ok, m.route(.cable, .{ 2, 8 }, .{ 5, 8 }, 20, 20, .execute));
+    try testing.expectEqual([2]u8{ 14, 20 }, m.pillarAt(3, 8, m.linkIndex(.cable, 3, 8, 20).?).?);
+    try testing.expectEqual(Status.no_clearance, m.placeModule(3, 8, 14, 2, 0x1, 0, 1, .query).status);
+    try check(&m);
+}
+
+test "a raised waterway crosses a ground waterway, a cable and a low module" {
+    var m = try newMap();
+    defer m.deinit();
+    var x: i32 = 0;
+    while (x < 10) : (x += 1) _ = m.placeLink(.channel, x, 5, 14, null, false, .execute);
+    _ = m.route(.cable, .{ 0, 7 }, .{ 9, 7 }, 14, 14, .execute);
+    try testing.expect(m.placeModule(5, 9, 14, 4, 0xF, 0, 1, .execute).ok());
+    // too low: hits the ground channel's water
+    try testing.expectEqual(Status.no_clearance, m.route(.channel, .{ 5, 2 }, .{ 5, 11 }, 16, 16, .query));
+    try testing.expectEqual(Status.ok, m.route(.channel, .{ 5, 2 }, .{ 5, 11 }, 20, 20, .execute));
+    // both waterways on (5,5), not joined; the aqueduct's pillar stands on the ground channel
+    try testing.expectEqual(@as(usize, 3), m.run(5, 5).len);
+    try testing.expectEqual(@as(u8, 0b1010), m.linkAt(.channel, 5, 5).?.edges & 0xF);
+    try testing.expectEqual(@as(u8, 0b0101), m.elems[m.linkIndex(.channel, 5, 5, 20).?].edges & 0xF);
+    try testing.expectEqual([2]u8{ 18, 20 }, m.pillarAt(5, 5, m.linkIndex(.channel, 5, 5, 20).?).?);
+    try testing.expectEqual([2]u8{ 18, 20 }, m.pillarAt(5, 9, m.linkIndex(.channel, 5, 9, 20).?).?); // stands on the module
+    try testing.expectEqual(@as(u32, 10), m.flowReach(0, 5, 14));
+    // dams work up there too
+    try testing.expect(m.placeDam(5, 6, 20, @intFromEnum(Dir.s), .execute).ok());
+    try check(&m);
+}
+
+test "balls speed up downhill, roll back without a lift, climb with one" {
+    var m = try newMap();
+    defer m.deinit();
+    // source (0,5), flat at 14 to x=3, climb at x=4..5 to 18, flat on top to x=9
+    try testing.expectEqual(Status.ok, m.route(.channel, .{ 0, 5 }, .{ 3, 5 }, 14, 14, .execute));
+    try testing.expectEqual(Status.ok, m.route(.channel, .{ 3, 5 }, .{ 9, 5 }, 14, 18, .execute));
+    var b = Roll.spawn(&m, 0, 5).?;
+    var k: u32 = 0;
+    var max_x: i32 = 0;
+    while (k < 400 and b.state == .moving) : (k += 1) {
+        b.advance(&m, 0.02);
+        max_x = @max(max_x, b.x);
+    }
+    try testing.expectEqual(Roll.State.stopped, b.state);
+    try testing.expect(b.back);
+    try testing.expect(max_x <= 5); // never made the top
+    try testing.expect(b.x <= 3); // came to rest on the flat at the bottom
+    try testing.expectEqual(@as(u8, 14), b.z);
+    // put a lift on the climb: it gets over and runs to the end
+    try testing.expect(m.setLift(4, 5, 14, true));
+    try testing.expect(m.setLift(5, 5, 16, true));
+    b = Roll.spawn(&m, 0, 5).?;
+    k = 0;
+    while (k < 1000 and b.state == .moving) : (k += 1) b.advance(&m, 0.02);
+    try testing.expectEqual(Roll.State.gone, b.state);
+    try testing.expectEqual(@as(i32, 9), b.x);
+    // downhill: from the top end back down, faster than cruise on the slope
+    b = Roll.spawn(&m, 9, 5).?;
+    var vmax: f32 = 0;
+    k = 0;
+    while (k < 1000 and b.state == .moving) : (k += 1) {
+        b.advance(&m, 0.02);
+        if (b.x == 4) vmax = @max(vmax, b.v);
+    }
+    try testing.expect(vmax > Roll.cruise * 1.2);
+    try testing.expectEqual(Roll.State.gone, b.state);
+    // a dam on a raised piece holds the ball
+    try testing.expect(m.placeDam(6, 5, 18, @intFromEnum(Dir.w), .execute).ok());
+    b = Roll.spawn(&m, 9, 5).?;
+    k = 0;
+    while (k < 1000 and b.state == .moving) : (k += 1) b.advance(&m, 0.02);
+    try testing.expectEqual(Roll.State.held, b.state);
+    try testing.expectEqual(@as(i32, 6), b.x);
 }

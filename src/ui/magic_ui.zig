@@ -8,6 +8,11 @@
 //! dam; fixed view + flip (D108). Essence balls flow along linked channels and stop at dams.
 //! Keys (D108): R rotate, [ ] flip, Shift = raise/lower on the land tools, Ctrl/⌘ = height lock
 //! (route at the start tile's height). The map is view state for now (not in the project).
+//! Track building: every waterway / cable piece has its own height. Shift + vertical drag,
+//! Shift + wheel or PgUp/PgDn raise or lower the route end (the ghost shows the height and its
+//! shadow); the route inserts gentle / steep slopes between the start and end heights; raised
+//! pieces stand on automatic pillars (cables on poles) and can cross over lower things; the Lift
+//! tool puts a pump on a climb, without which the balls roll back down.
 const std = @import("std");
 const core = @import("core");
 const tk = @import("tokens.zig");
@@ -28,6 +33,7 @@ pub const Tool = enum(u8) {
     waterway,
     cable,
     dam,
+    lift,
     raise,
     lower,
     erase,
@@ -37,13 +43,14 @@ pub const Tool = enum(u8) {
             .waterway => "Waterway",
             .cable => "Cable",
             .dam => "Dam",
+            .lift => "Lift",
             .raise => "Raise",
             .lower => "Lower",
             .erase => "Erase",
         };
     }
 };
-pub const tools = [_]Tool{ .module, .waterway, .cable, .dam, .raise, .lower, .erase };
+pub const tools = [_]Tool{ .module, .waterway, .cable, .dam, .lift, .raise, .lower, .erase };
 
 /// Module types (placeholder colours = categories until the registry, module.zon, lands).
 pub const ModuleType = struct { name: []const u8, body: []const u8, light: []const u8, height: u8 };
@@ -59,7 +66,10 @@ pub const map_w = 20;
 pub const map_h = 16;
 const ground: u8 = 2;
 
-pub const Ball = struct { x: i16, y: i16, px: i16, py: i16, t: f32, hue: u8, alive: bool = false };
+pub const Ball = struct { r: tm.Roll = undefined, hue: u8 = 0, alive: bool = false, ttl: f32 = 0 };
+
+/// Highest height offset the route end can be raised by (units).
+pub const max_zoff: u8 = 40;
 
 pub const State = struct {
     map: ?tm.Map = null,
@@ -73,8 +83,15 @@ pub const State = struct {
     /// Routing drag (waterway / cable): start tile; the path follows the pointer.
     drag_from: ?[2]i32 = null,
     lock_z: ?u8 = null,
+    /// Track building: height of the route end above its ground (units, even), the start
+    /// height and offset captured on press, the Shift-drag anchor, and the ghost's end height.
+    zoff: u8 = 0,
+    za: u8 = 0,
+    zoff_press: u8 = 0,
+    shift_y: ?f32 = null,
+    ghost_z: ?u8 = null,
     last_status: tm.Status = .ok,
-    balls: [12]Ball = @splat(.{ .x = 0, .y = 0, .px = 0, .py = 0, .t = 0, .hue = 0 }),
+    balls: [16]Ball = @splat(.{}),
     spawn_acc: f32 = 0,
     seed: u32 = 0x3a61c,
     /// Last drawn map rect (points), for keys and MCP picking.
@@ -116,6 +133,12 @@ fn seedDemo(m: *tm.Map) void {
     x = 10;
     while (x <= 11) : (x += 1) _ = m.placeLink(.cable, x, 6, groundAt(m, x, 6), null, false, .execute);
     _ = m.placeModule(4, 4, groundAt(m, 4, 4), module_types[4].height, 0xF, 0, 4, .execute);
+    // an aqueduct: a pumped climb onto pillars, over the loop twice, then down the far side
+    const hi = ground + 2 * tm.step;
+    _ = m.route(.channel, .{ 12, 6 }, .{ 12, 12 }, ground, hi, .execute);
+    _ = m.route(.channel, .{ 12, 12 }, .{ 17, 12 }, hi, ground, .execute);
+    _ = m.setLift(12, 7, ground, true);
+    _ = m.setLift(12, 8, ground + tm.step, true);
     m.clearDirty();
 }
 
@@ -207,8 +230,8 @@ pub fn draw_(v: *View, e: *draw.Emitter, i: u16, r: Rect) void {
     const fr = Rect{ .x = bx, .y = bar.y, .w = 70, .h = 22 };
     v.button(e, fr, if (s.rot == 0) "Flip [ ]" else "Flipped", s.rot != 0, hex("#3fb6e8"), r);
     v.node(.{ .magic_tool = 101 }, fr, r);
-    var sb: [96]u8 = undefined;
-    const st = std.fmt.bufPrint(&sb, "{s}  ·  R rotate · [ ] flip · Shift raise/lower · Ctrl height-lock", .{if (s.last_status == .ok) "" else @tagName(s.last_status)}) catch "";
+    var sb2: [200]u8 = undefined;
+    const st = std.fmt.bufPrint(&sb2, "{s}  ·  height +{d} · Shift drag/wheel or PgUp/PgDn height · R rotate · [ ] flip · Ctrl height-lock · Lift = pump on a climb", .{ if (s.last_status == .ok) "" else @tagName(s.last_status), s.zoff }) catch "";
     e.text(.micro, st, fr.x + fr.w + 12, bar.y + 15, if (s.last_status == .ok) v.tok.text_dim else hex("#e8463c"), r);
 
     const area = Rect{ .x = r.x, .y = r.y + 34, .w = r.w, .h = @max(0, r.h - 34) };
@@ -228,9 +251,73 @@ pub fn draw_(v: *View, e: *draw.Emitter, i: u16, r: Rect) void {
         while (rx <= @min(d, W - 1)) : (rx += 1) {
             const ry = d - rx;
             const t = tm.unrotate(rx, ry, s.rot, W, H);
-            for (m.run(t[0], t[1])) |el| emitElement(v, e, g, rx, ry, el, area);
+            const f0 = m.first[@as(usize, @intCast(t[1])) * map_w + @as(usize, @intCast(t[0]))];
+            for (m.run(t[0], t[1]), 0..) |el, k| {
+                if (el.kind == .channel or el.kind == .cable) {
+                    if (m.pillarAt(t[0], t[1], f0 + @as(u32, @intCast(k)))) |p| {
+                        drawSupport(e, g, rx, ry, p[0], p[1], el.kind == .cable, if (el.isGhost()) 1 << 12 else 0, area);
+                    }
+                    if (el.isGhost() and el.base > groundAt(m, t[0], t[1])) {
+                        // shadow on the ground under a raised ghost
+                        const gz: f32 = @floatFromInt(groundAt(m, t[0], t[1]));
+                        iso(e, g, proj(g, rx, ry, gz), g.hw, 0, 0, 0, tk.withAlpha(hex("#000000"), 90), 0, 0, area);
+                    }
+                }
+                emitElement(v, e, g, rx, ry, el, area);
+            }
         }
         drawBallsOnDiagonal(v, e, g, d, area);
+    }
+    // the route end's height as a number next to the ghost
+    if (s.hover) |hv| if (s.ghost_z) |gz| if (s.tool == .waterway or s.tool == .cable) {
+        const vt = toView(s, hv[0], hv[1]);
+        const p = proj(g, vt[0], vt[1], @floatFromInt(gz));
+        var lb: [24]u8 = undefined;
+        const gr = groundAt(m, hv[0], hv[1]);
+        const txt = std.fmt.bufPrint(&lb, "z {d}{s}", .{ gz, if (gz > gr) " ▲" else "" }) catch "";
+        const tw = e.measure(.micro, txt) + 10;
+        const lr = Rect{ .x = p[0] + g.hw * 0.6, .y = p[1] - 18, .w = tw, .h = 16 };
+        prim.shape(e, lr, tk.withAlpha(hex("#101018"), 210), .{ .corner = @splat(.round), .size = @splat(4) }, area);
+        e.text(.micro, txt, lr.x + 5, lr.y + 11.5, if (s.last_status == .ok) hex("#9ff0c0") else hex("#e8463c"), area);
+    };
+}
+
+const Ramp = struct { bits: u32, rise: f32 };
+
+/// Shader bits for a sloped piece: uphill edge in view orientation, ramp flag, lift flag.
+fn rampBits(s: *const State, el: tm.Element, g: Geo) Ramp {
+    _ = g;
+    const r = tm.rise(el);
+    if (r == 0) return .{ .bits = 0, .rise = 0 };
+    const vd: u32 = (@as(u32, el.dir & 3) + s.rot) & 3;
+    const lift: u32 = if (tm.isLift(el)) 1 << 19 else 0;
+    return .{ .bits = (vd << 16) | (1 << 18) | lift, .rise = @floatFromInt(r) };
+}
+
+fn isoR(e: *draw.Emitter, g: Geo, top: [2]f32, hw: f32, side: f32, shape: u32, mask: u8, body: Rgba, acc: f32, flags: u32, rise_pt: f32, clip: Rect) void {
+    const r = Rect{ .x = top[0] - hw, .y = top[1], .w = 2 * hw, .h = hw + side + rise_pt };
+    e.push(.{
+        .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s },
+        .uv = .{ hw * e.s, side * e.s, g.ap * e.s, @floatFromInt(mask & 0xF) },
+        .clip = e.px(clip),
+        .color = body,
+        .kind = @intFromEnum(draw.Kind.iso) | (shape << 8) | flags,
+        .radius = rise_pt * e.s,
+        .extra = acc,
+    });
+}
+
+/// A thin stacked pillar (waterways) or pole (cables) from `lo` up to `hi`, centred in the tile.
+fn drawSupport(e: *draw.Emitter, g: Geo, rx: i32, ry: i32, lo: u8, hi: u8, cable: bool, ghost: u32, clip: Rect) void {
+    const c = proj(g, rx, ry, @floatFromInt(hi));
+    const k: f32 = if (cable) 0.07 else 0.16;
+    const hw = @max(g.ap, @round(g.hw * k / g.ap) * g.ap);
+    const cy = c[1] + g.hw * 0.5 - hw * 0.5;
+    const side = @as(f32, @floatFromInt(hi - lo)) * g.unit;
+    if (cable) {
+        iso(e, g, .{ c[0], @round(cy / g.ap) * g.ap }, hw, side, 0, 0, hex("#6b4a2e"), 0, ghost, clip);
+    } else {
+        iso(e, g, .{ c[0], @round(cy / g.ap) * g.ap }, hw, side, 4, 0, hex("#4f4a66"), 0, ghost, clip);
     }
 }
 
@@ -247,12 +334,14 @@ fn emitElement(v: *View, e: *draw.Emitter, g: Geo, rx: i32, ry: i32, el: tm.Elem
             iso(e, g, top, g.hw, base * g.unit, 0, 0, body, 0, moss, clip);
         },
         .channel => {
-            const top = proj(g, rx, ry, base + 1);
-            iso(e, g, top, g.hw, g.unit, 1, rotMask(el.edges, s.rot), hex("#565d78"), rgb24("#2b7472"), ghost | bad, clip);
+            const rp = rampBits(s, el, g);
+            const top = proj(g, rx, ry, base + 1 + rp.rise);
+            isoR(e, g, top, g.hw, g.unit, 1, rotMask(el.edges, s.rot), hex("#565d78"), rgb24("#2b7472"), ghost | bad | rp.bits, rp.rise * g.unit, clip);
         },
         .cable => {
-            const top = proj(g, rx, ry, base + 0.5);
-            iso(e, g, top, g.hw, 0, 2, rotMask(el.edges, s.rot), hex("#000000"), rgb24("#c98a4a"), ghost | bad, clip);
+            const rp = rampBits(s, el, g);
+            const top = proj(g, rx, ry, base + 0.5 + rp.rise);
+            isoR(e, g, top, g.hw, 0, 2, rotMask(el.edges, s.rot), hex("#000000"), rgb24("#c98a4a"), ghost | bad | rp.bits, rp.rise * g.unit, clip);
         },
         .module => {
             const mt = module_types[@min(el.id, module_types.len - 1)];
@@ -323,6 +412,7 @@ fn updateGhosts(v: *View, m: *tm.Map, g: Geo, area: Rect) void {
     const s = &v.magic;
     _ = m.clearGhosts(0, 0, map_w - 1, map_h - 1);
     s.hover = null;
+    s.ghost_z = null;
     const H = struct { x: i32, y: i32, u: f32, w: f32 };
     var h: H = undefined;
     if (area.contains(v.pointer[0], v.pointer[1])) {
@@ -342,11 +432,20 @@ fn updateGhosts(v: *View, m: *tm.Map, g: Geo, area: Rect) void {
         .waterway, .cable => {
             const kind: tm.Kind = if (s.tool == .waterway) .channel else .cable;
             if (drag_from) |a| {
-                s.last_status = route(m, kind, a, .{ h.x, h.y }, s.lock_z, .ghost);
-            } else s.last_status = m.placeLink(kind, h.x, h.y, groundAt(m, h.x, h.y), null, false, .ghost).status;
+                const za = if (s.drag_from != null) s.za else startZ(s, m, kind, a);
+                const zb = endZ(s, m, .{ h.x, h.y }, za);
+                s.ghost_z = zb;
+                s.last_status = m.route(kind, a, .{ h.x, h.y }, za, zb, .ghost);
+            } else {
+                const z = groundAt(m, h.x, h.y) +| s.zoff;
+                s.ghost_z = z;
+                s.last_status = m.placePiece(kind, h.x, h.y, z, .{}, .ghost).status;
+            }
         },
-        .dam => {
-            if (m.linkAt(.channel, h.x, h.y)) |ch| s.last_status = m.placeDam(h.x, h.y, ch.base, edgeOf(h.u, h.w), .ghost).status;
+        .dam, .lift => {
+            if (topLink(m, h.x, h.y)) |ch| {
+                s.last_status = if (s.tool == .lift) .ok else m.placeDam(h.x, h.y, ch.base, edgeOf(h.u, h.w), .ghost).status;
+            } else s.last_status = .not_found;
         },
         else => s.last_status = .ok,
     }
@@ -362,23 +461,43 @@ pub fn edgeOf(u: f32, w: f32) u2 {
     return if (mn == dn) 0 else if (mn == de) 1 else if (mn == ds) 2 else 3;
 }
 
-/// Route a waterway or cable from `a` to `b`: an L-shaped path (x first, then y), one link per
-/// tile, each at its ground height (or the start's height when height-locked).
+/// Route a waterway or cable from `a` to `b`: an L-shaped path (x first, then y), from the
+/// start's ground height to the end's (or flat at the start's height when height-locked), with
+/// slopes inserted between them (`tm.Map.route`).
 pub fn route(m: *tm.Map, kind: tm.Kind, a: [2]i32, b: [2]i32, lock: ?u8, mode: tm.Mode) tm.Status {
-    var status: tm.Status = .ok;
-    var x = a[0];
-    var y = a[1];
-    const sx: i32 = if (b[0] >= a[0]) 1 else -1;
-    const sy: i32 = if (b[1] >= a[1]) 1 else -1;
-    while (true) {
-        if (m.linkAt(kind, x, y) == null) {
-            const z = lock orelse groundAt(m, x, y);
-            const r = m.placeLink(kind, x, y, z, null, false, mode);
-            if (!r.ok() and status == .ok) status = r.status;
-        }
-        if (x != b[0]) x += sx else if (y != b[1]) y += sy else break;
-    }
-    return status;
+    const za = lock orelse groundAt(m, a[0], a[1]);
+    return m.route(kind, a, b, za, lock orelse groundAt(m, b[0], b[1]), mode);
+}
+
+/// The top-most channel (else cable) on a tile: what the dam / lift tools act on.
+fn topLink(m: *const tm.Map, x: i32, y: i32) ?tm.Element {
+    if (!m.inBounds(x, y)) return null;
+    var best: ?tm.Element = null;
+    for (m.run(x, y)) |e| if (e.kind == .channel and !e.isGhost()) {
+        best = e;
+    };
+    return best;
+}
+
+/// Route start height: continue an existing piece of this kind on the start tile (its edge
+/// height toward the route), else the ground plus the height offset.
+fn startZ(s: *const State, m: *const tm.Map, kind: tm.Kind, a: [2]i32) u8 {
+    var z: ?u8 = null;
+    for (m.run(a[0], a[1])) |e| if (e.kind == kind and !e.isGhost() and e.dir & tm.DirBits.sloped == 0) {
+        z = e.base;
+    };
+    return z orelse groundAt(m, a[0], a[1]) +| s.zoff;
+}
+
+/// Route end height: the end's ground plus the offset, or (height lock) the start's height
+/// plus whatever was added since the press.
+fn endZ(s: *const State, m: *const tm.Map, b: [2]i32, za: u8) u8 {
+    if (s.lock_z != null) return za +| (s.zoff -| s.zoff_press);
+    return groundAt(m, b[0], b[1]) +| s.zoff;
+}
+
+fn bumpHeight(s: *State, up: bool) void {
+    s.zoff = if (up) @min(max_zoff, s.zoff + tm.step) else s.zoff -| tm.step;
 }
 
 pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods) void {
@@ -397,11 +516,16 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods) vo
                     s.last_status = m.placeModule(h.x, h.y, groundAt(m, h.x, h.y), mt.height, 0xF, s.dir, s.module, .execute).status;
                 },
                 .waterway, .cable => {
+                    const kind: tm.Kind = if (s.tool == .waterway) .channel else .cable;
+                    s.za = startZ(s, m, kind, .{ h.x, h.y });
+                    s.zoff_press = s.zoff;
+                    s.shift_y = if (mods.shift) y else null;
                     s.drag_from = .{ h.x, h.y };
-                    s.lock_z = if (mods.ctrl or mods.cmd) groundAt(m, h.x, h.y) else null;
+                    s.lock_z = if (mods.ctrl or mods.cmd) s.za else null;
                     v.drag = .magic_route;
                 },
                 .dam => toggleDam(v, h.x, h.y, edgeOf(h.u, h.w)),
+                .lift => toggleLift(v, h.x, h.y),
                 .raise, .lower => {
                     const up = (s.tool == .raise) != mods.shift;
                     s.last_status = m.raiseLand(h.x, h.y, h.x, h.y, up, .execute).status;
@@ -421,14 +545,59 @@ pub fn pointerUp(v: *View, x: f32, y: f32) void {
     _ = m.clearGhosts(0, 0, map_w - 1, map_h - 1);
     const b = pick(v, x, y) orelse return;
     const kind: tm.Kind = if (s.tool == .waterway) .channel else .cable;
-    s.last_status = route(m, kind, a, .{ b.x, b.y }, s.lock_z, .execute);
+    s.last_status = m.route(kind, a, .{ b.x, b.y }, s.za, endZ(s, m, .{ b.x, b.y }, s.za), .execute);
     s.lock_z = null;
+    s.shift_y = null;
+}
+
+/// Route drag: with Shift held, vertical motion raises (up) or lowers (down) the route end,
+/// one step per art-height of a step.
+pub fn pointerDrag(v: *View, x: f32, y: f32, mods: T.Mods) void {
+    _ = x;
+    const s = &v.magic;
+    if (s.drag_from == null) return;
+    if (!mods.shift) {
+        s.shift_y = null;
+        return;
+    }
+    const y0 = s.shift_y orelse {
+        s.shift_y = y;
+        s.zoff_press = s.zoff;
+        return;
+    };
+    const g = geo(v, s.rect);
+    const steps = @as(i32, @intFromFloat(@round((y0 - y) / @max(1, g.unit * tm.step))));
+    const z = std.math.clamp(@as(i32, s.zoff_press) + steps * tm.step, 0, max_zoff);
+    s.zoff = @intCast(z);
+}
+
+/// Shift + wheel (or any wheel while routing) over the map raises / lowers the route end.
+pub fn scrolled(v: *View, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
+    const s = &v.magic;
+    if (s.map == null or !s.rect.contains(x, y)) return false;
+    if (!mods.shift and s.drag_from == null) return false;
+    if (s.tool != .waterway and s.tool != .cable) return false;
+    const d = if (dy != 0) dy else dx;
+    if (d == 0) return true;
+    bumpHeight(s, d > 0);
+    return true;
+}
+
+pub fn toggleLift(v: *View, x: i32, y: i32) void {
+    const s = &v.magic;
+    const m = ensureMap(v);
+    const ch = topLink(m, x, y) orelse {
+        s.last_status = .not_found;
+        return;
+    };
+    _ = m.setLift(x, y, ch.base, !tm.isLift(ch));
+    s.last_status = .ok;
 }
 
 pub fn toggleDam(v: *View, x: i32, y: i32, d: u2) void {
     const s = &v.magic;
     const m = ensureMap(v);
-    const ch = m.linkAt(.channel, x, y) orelse {
+    const ch = topLink(m, x, y) orelse {
         s.last_status = .not_found;
         return;
     };
@@ -451,6 +620,8 @@ pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
     switch (key) {
         .r => s.dir +%= 1,
         .bracket_left, .bracket_right => flip(v),
+        .page_up => bumpHeight(s, true),
+        .page_down => bumpHeight(s, false),
         .escape => {
             s.drag_from = null;
             return true;
@@ -462,56 +633,33 @@ pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
 
 // ------------------------------------------------------------------ essence balls
 
-/// Advance the balls along linked channels (they stop at dams and leave at dead ends).
+/// Advance the balls along linked channels (`tm.Roll`): faster downhill, slower uphill, carried
+/// up by lifts, rolled back from climbs without one, held at dams, gone at open ends. Balls that
+/// came to rest fade out after a few seconds.
 pub fn stepBalls(v: *View, dt: f32) void {
     const s = &v.magic;
     const m = &(s.map orelse return);
-    const speed: f32 = 1.8; // tiles per second
     // spawn at a channel end (a tile with one link): the source
     s.spawn_acc += dt;
     if (s.spawn_acc > 0.9) {
         s.spawn_acc = 0;
-        if (findSource(m)) |src| for (&s.balls) |*b| if (!b.alive) {
+        if (findSource(m)) |src| if (tm.Roll.spawn(m, src[0], src[1])) |r| for (&s.balls) |*b| if (!b.alive) {
             s.seed = s.seed *% 1103515245 +% 12345;
-            b.* = .{ .x = @intCast(src[0]), .y = @intCast(src[1]), .px = @intCast(src[0]), .py = @intCast(src[1]), .t = 1, .hue = @intCast((s.seed >> 16) % 7), .alive = true };
+            b.* = .{ .r = r, .hue = @intCast((s.seed >> 16) % 7), .alive = true, .ttl = 4 };
             break;
         };
     }
     for (&s.balls) |*b| if (b.alive) {
-        b.t += dt * speed;
-        if (b.t < 1) continue;
-        // choose the next linked tile that is not where it came from and not dammed
-        const ch = m.linkAt(.channel, b.x, b.y) orelse {
-            b.alive = false;
-            continue;
-        };
-        var moved = false;
-        for (0..4) |di| {
-            const d: u2 = @intCast(di);
-            if (ch.edges & (@as(u8, 1) << d) == 0) continue;
-            const nx = b.x + ([4]i16{ 0, 1, 0, -1 })[di];
-            const ny = b.y + ([4]i16{ -1, 0, 1, 0 })[di];
-            if (nx == b.px and ny == b.py) continue;
-            if (m.damOn(b.x, b.y, ch.base, ch.clear, d) or m.damOn(nx, ny, ch.base, ch.clear, d +% 2)) continue;
-            b.px = b.x;
-            b.py = b.y;
-            b.x = nx;
-            b.y = ny;
-            b.t -= 1;
-            moved = true;
-            break;
-        }
-        if (!moved) {
-            b.t = 1; // held at a dam or at the end: waits (a queue), then dissolves after a while
-            b.hue +%= 0;
-            if (deadEnd(m, b.x, b.y)) b.alive = false;
+        b.r.advance(m, dt);
+        switch (b.r.state) {
+            .gone => b.alive = false,
+            .stopped => {
+                b.ttl -= dt;
+                if (b.ttl <= 0) b.alive = false;
+            },
+            else => {},
         }
     };
-}
-
-fn deadEnd(m: *const tm.Map, x: i32, y: i32) bool {
-    const ch = m.linkAt(.channel, x, y) orelse return true;
-    return @popCount(ch.edges & 0xF) <= 1;
 }
 
 fn findSource(m: *const tm.Map) ?[2]i32 {
@@ -530,17 +678,19 @@ fn drawBallsOnDiagonal(v: *View, e: *draw.Emitter, g: Geo, d: i32, clip: Rect) v
     const m = &(s.map orelse return);
     const ramp = [_][]const u8{ "#e8463c", "#f28a2e", "#f2cf3f", "#62c96a", "#3fb6e8", "#8270f0", "#d870e8" };
     for (s.balls) |b| if (b.alive) {
-        const a = toView(s, b.px, b.py);
-        const c = toView(s, b.x, b.y);
-        const t = std.math.clamp(b.t, 0, 1);
-        const fx = @as(f32, @floatFromInt(a[0])) * (1 - t) + @as(f32, @floatFromInt(c[0])) * t + 0.5;
-        const fy = @as(f32, @floatFromInt(a[1])) * (1 - t) + @as(f32, @floatFromInt(c[1])) * t + 0.5;
+        const l = b.r.local(m);
+        // map-local position -> view coordinates (the flip mirrors both axes)
+        const mx = @as(f32, @floatFromInt(b.r.x)) + l.u;
+        const my = @as(f32, @floatFromInt(b.r.y)) + l.v;
+        const fx = if (s.rot == 0) mx else @as(f32, map_w) - mx;
+        const fy = if (s.rot == 0) my else @as(f32, map_h) - my;
         if (@as(i32, @intFromFloat(@floor(fx + fy - 0.5))) != d) continue;
-        const z: f32 = @floatFromInt(@as(u32, m.surface(b.x, b.y).base) + 2);
+        const z = l.z + 2;
         const px = g.ox + (fx - fy) * g.hw;
         const py = g.oy + (fx + fy) * g.hw * 0.5 - z * g.unit;
         const r = @round(g.hw * 0.2 / g.ap) * g.ap;
-        prim.orb(e, @round(px / g.ap) * g.ap, @round((py - r) / g.ap) * g.ap, r, hex(ramp[b.hue % 7]), .{ .look = .flat, .level = 0.7 }, clip);
+        const a: f32 = if (b.r.state == .stopped) std.math.clamp(b.ttl / 2, 0.25, 1) else 1;
+        prim.orb(e, @round(px / g.ap) * g.ap, @round((py - r) / g.ap) * g.ap, r, tk.withAlpha(hex(ramp[b.hue % 7]), @intFromFloat(a * 255)), .{ .look = .flat, .level = 0.7 }, clip);
         prim.shape(e, .{ .x = @round(px / g.ap) * g.ap - r * 0.5, .y = @round((py - r) / g.ap) * g.ap - r * 0.6, .w = g.ap, .h = g.ap }, hex("#f0faf5"), .{}, clip);
     };
 }
@@ -565,7 +715,7 @@ pub fn tick(v: *View) void {
 
 /// `magic_*` operations (through the area tool plumbing): state, tool, place, route, dam, land,
 /// erase, flip, rotate, step. Coordinates are map tiles. Writes a JSON result.
-pub fn mcp(v: *View, op: []const u8, args: struct { name: []const u8 = "", x: i32 = 0, y: i32 = 0, x2: i32 = 0, y2: i32 = 0, n: f32 = 0 }, s: *std.json.Stringify) !void {
+pub fn mcp(v: *View, op: []const u8, args: struct { name: []const u8 = "", x: i32 = 0, y: i32 = 0, x2: i32 = 0, y2: i32 = 0, n: f32 = 0, z: i32 = -1, z2: i32 = -1 }, s: *std.json.Stringify) !void {
     const st = &v.magic;
     const m = ensureMap(v);
     const eq = std.mem.eql;
@@ -579,8 +729,18 @@ pub fn mcp(v: *View, op: []const u8, args: struct { name: []const u8 = "", x: i3
         const mt = module_types[st.module];
         st.last_status = m.placeModule(args.x, args.y, groundAt(m, args.x, args.y), mt.height, 0xF, st.dir, st.module, .execute).status;
     } else if (eq(u8, op, "magic_route")) {
+        // z / z2: piece base heights at the start / end (default: the ground; z2 defaults to z)
         const kind: tm.Kind = if (eq(u8, args.name, "cable")) .cable else .channel;
-        st.last_status = route(m, kind, .{ args.x, args.y }, .{ args.x2, args.y2 }, null, .execute);
+        const za: u8 = if (args.z >= 0) @intCast(@min(args.z, 250)) else groundAt(m, args.x, args.y);
+        const zb: u8 = if (args.z2 >= 0) @intCast(@min(args.z2, 250)) else if (args.z >= 0) za else groundAt(m, args.x2, args.y2);
+        st.last_status = m.route(kind, .{ args.x, args.y }, .{ args.x2, args.y2 }, za, zb, .execute);
+    } else if (eq(u8, op, "magic_lift")) {
+        // lift (pump) on the channel at x,y (z picks one of stacked pieces); name = off removes it
+        const ch = if (args.z >= 0) (if (m.linkIndex(.channel, args.x, args.y, @intCast(@min(args.z, 250)))) |i| m.elems[i] else null) else topLink(m, args.x, args.y);
+        st.last_status = if (ch) |c| (if (m.setLift(args.x, args.y, c.base, !eq(u8, args.name, "off"))) .ok else .not_found) else .not_found;
+    } else if (eq(u8, op, "magic_height")) {
+        // the route end's height offset over the ground (what Shift-drag / PgUp / PgDn change)
+        st.zoff = @intCast(std.math.clamp(@as(i32, @intFromFloat(args.n)), 0, max_zoff) & ~@as(i32, 1));
     } else if (eq(u8, op, "magic_dam")) {
         const d: u2 = if (eq(u8, args.name, "e")) 1 else if (eq(u8, args.name, "s")) 2 else if (eq(u8, args.name, "w")) 3 else 0;
         toggleDam(v, args.x, args.y, d);
@@ -626,6 +786,31 @@ pub fn writeState(v: *View, s: *std.json.Stringify) !void {
     try s.write(@tagName(st.last_status));
     try s.objectField("size");
     try s.write([2]i32{ map_w, map_h });
+    try s.objectField("height_offset");
+    try s.write(st.zoff);
+    var raised: u32 = 0;
+    var slopes: u32 = 0;
+    var lifts: u32 = 0;
+    {
+        var yy: i32 = 0;
+        while (yy < map_h) : (yy += 1) {
+            var xx: i32 = 0;
+            while (xx < map_w) : (xx += 1) {
+                const f0 = m.first[@as(usize, @intCast(yy)) * map_w + @as(usize, @intCast(xx))];
+                for (m.run(xx, yy), 0..) |e, k| if (!e.isGhost() and (e.kind == .channel or e.kind == .cable)) {
+                    raised += @intFromBool(m.pillarAt(xx, yy, f0 + @as(u32, @intCast(k))) != null);
+                    slopes += @intFromBool(tm.rise(e) != 0);
+                    lifts += @intFromBool(tm.isLift(e));
+                };
+            }
+        }
+    }
+    try s.objectField("pillared");
+    try s.write(raised);
+    try s.objectField("slopes");
+    try s.write(slopes);
+    try s.objectField("lifts");
+    try s.write(lifts);
     var counts: [7]u32 = @splat(0);
     var y: i32 = 0;
     while (y < map_h) : (y += 1) {
