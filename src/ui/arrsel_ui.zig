@@ -244,7 +244,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
     if (clicks >= 2) return false; // double-clicks keep their meaning (new MIDI clip, open clip)
     switch (target) {
         .lane => |tid| {
-            if (x < L.lanes.x) return false;
+            if (x < L.lanes.x or x >= L.lanes.x + L.lanes.w) return false; // D117: headers may be on the right
             startTimeSel(v, L, tid, x, y, mods);
             return true;
         },
@@ -620,7 +620,7 @@ pub fn emitRename(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
     const box: Rect = switch (r.what) {
         .track => blk: {
             const i = p.trackIndex(r.id) orelse return;
-            break :blk vw.headerParts(v.trackRow(L, i), L.headers.w).name;
+            break :blk vw.headerPartsFor(v, L, v.trackRow(L, i), p.tracks.items[i].role).name;
         },
         .clip => blk: {
             const loc = p.findClip(r.id) orelse return;

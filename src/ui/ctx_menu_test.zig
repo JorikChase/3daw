@@ -291,14 +291,14 @@ test "D81: Customize ▸ Show and ▸ Layout act on the panel's area (Arrange + 
     av.setDirs(&f.v, presetsDir(), null);
     _ = try av.openPreset(&f.v, "arrange_session");
     try f.frame();
-    try testing.expectEqual(@as(f32, 261), f.v.layout().headers.x);
+    try testing.expectEqual(@as(f32, 261), f.v.layout().lanes.x);
     const pt = f.emptyLane();
     try f.rightClick(pt[0], pt[1]);
     try f.clickItem("Customize");
     try f.clickItem("Show");
     try testing.expect(f.v.ctx.items[f.item("Browser")].checked.?);
     try f.clickItem("Browser");
-    try testing.expectEqual(@as(f32, 0), f.v.layout().headers.x); // the browser column is hidden
+    try testing.expectEqual(@as(f32, 0), f.v.layout().lanes.x); // the browser column is hidden
     // Show ▸ Detail view collapses the bottom area to its strip
     try f.rightClick(f.emptyLane()[0], f.emptyLane()[1]);
     try f.clickItem("Customize");

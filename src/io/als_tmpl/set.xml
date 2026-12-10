@@ -632,7 +632,9 @@
 		<WaveformVerticalZoomFactor Value="1" />
 		<IsWaveformVerticalZoomActive Value="true" />
 		<Locators>
-			<Locators />
+			<Locators>
+				{{*LOCATORS}}
+			</Locators>
 		</Locators>
 		<DetailClipKeyMidis />
 		<TracksListWrapper LomId="0" />

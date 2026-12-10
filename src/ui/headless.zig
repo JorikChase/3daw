@@ -39,6 +39,7 @@ test {
     _ = @import("live_workflow_test.zig");
     _ = @import("clip_view_test.zig"); // Clip View: boxes + sample editor
     _ = @import("live_layout_test.zig");
+    _ = @import("live_layout2_test.zig");
     _ = @import("settings_test.zig"); // R25 settings menus + Audio panel
     _ = @import("devtools/panels.zig"); // Inspector, Command line, System log
     _ = @import("devtools_test.zig");

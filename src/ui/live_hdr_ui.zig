@@ -53,7 +53,9 @@ pub const switch_names = [_][]const u8{ "In/Out", "Sends", "Returns", "Mixer" };
 pub const State = struct {
     /// null = on in the Arrange + Session layout, off elsewhere (tests force it).
     on: ?bool = null,
-    show: [4]bool = .{ false, true, true, true }, // io, sends, returns, mixer (Live's defaults)
+    /// io, sends, returns, mixer. D117: I/O starts shown, as in Jorik's screenshots (Live's own
+    /// default hides it).
+    show: [4]bool = .{ true, true, true, true },
     /// Per track index: offset in the dock (NaN = scrolls with the others). computeRows fills it.
     dock_off: std.ArrayList(f32) = .empty,
     dock_h: f32 = 0,
@@ -157,7 +159,7 @@ pub fn switchRect(v: *const View, L: Layout, s: Switch) Rect {
     const y = L.arr.y + L.arr.h - bar_h + 3;
     const w: f32 = if (s == .io) 30 else 18;
     // right-aligned in the header column, Live's order I/O · S · R · M
-    var x = L.headers.x + L.headers.w - 8;
+    var x = L.headers.x + L.headers.w - 8 - (if (L.hdr_right) @as(f32, 40) else 0); // D117: H W at the right
     var k: usize = switch_labels.len;
     while (k > @intFromEnum(s)) {
         k -= 1;
@@ -281,6 +283,185 @@ pub fn toggleFold(v: *View, p: *const core.Project, id: Id) void {
 pub fn snapHeight(v: *const View, h: f32) f32 {
     if (!on(v)) return h;
     return @max(v.tok.track_h_min, @round(h / quantum) * quantum);
+}
+
+// ------------------------------------------------------------------ D117: headers on the right
+
+/// Column widths (pt) of the right-hand header: name strip (the user drags it), I/O, mixer, meter.
+pub const io_w: f32 = 64;
+pub const mix_w: f32 = 80;
+pub const meter_w: f32 = 10;
+pub const name_min: f32 = 70;
+
+/// The name strip's width: `View.header_w` less 90 (the 220 default gives Live's ~130 pt).
+pub fn nameW(v: *const View) f32 {
+    return @max(name_min, v.header_w - 90);
+}
+
+/// The whole header column: name strip, I/O column (while I/O is shown), mixer, meter.
+pub fn headerWidth(v: *const View) f32 {
+    return nameW(v) + (if (v.lh.show[@intFromEnum(Switch.io)]) io_w else 0) + mix_w + meter_w;
+}
+
+pub const Cols = struct { strip: Rect, io: Rect, mix: Rect, meter: Rect };
+
+pub fn cols(v: *const View, row: Rect, hw: f32) Cols {
+    const mx = row.x + hw - meter_w - mix_w;
+    const io_on = v.lh.show[@intFromEnum(Switch.io)];
+    const ix = if (io_on) mx - io_w else mx;
+    const h = row.h - 1 / v.scale;
+    return .{
+        .strip = .{ .x = row.x + 1, .y = row.y, .w = @max(0, ix - row.x - 2), .h = h },
+        .io = .{ .x = ix, .y = row.y, .w = if (io_on) io_w - 1 else 0, .h = h },
+        .mix = .{ .x = mx, .y = row.y, .w = mix_w, .h = h },
+        .meter = .{ .x = mx + mix_w, .y = row.y, .w = meter_w, .h = h },
+    };
+}
+
+/// Live's mixer column: activator (track number) · S · arm on the first line, volume and pan on
+/// the second, one send per return on the third. Main: volume, then pan.
+pub fn parts(v: *const View, row: Rect, hw: f32, role: M.TrackRole) vw.HeaderParts {
+    const c = cols(v, row, hw);
+    const m = c.mix;
+    const main = role == .main;
+    return .{
+        .row = row,
+        .name = .{ .x = c.strip.x + 20, .y = row.y + 3, .w = @max(0, c.strip.w - 24 - (if (role == .normal) @as(f32, 34) else 18)), .h = 16 },
+        .right = true,
+        .strip_end = c.strip.x + c.strip.w,
+        .mute = .{ .x = m.x + 3, .y = row.y + 4, .w = 36, .h = 14 },
+        .solo = .{ .x = m.x + 41, .y = row.y + 4, .w = 17, .h = 14 },
+        .arm = .{ .x = m.x + 60, .y = row.y + 4, .w = 17, .h = 14 },
+        .gain = if (main) .{ .x = m.x + 3, .y = row.y + 4, .w = 36, .h = 14 } else .{ .x = m.x + 3, .y = row.y + 21, .w = 36, .h = 14 },
+        .pan = .{ .x = m.x + 41, .y = row.y + 21, .w = 36, .h = 14 },
+        .meter = .{ .x = c.meter.x + 3, .y = row.y + 3, .w = 4, .h = @max(4, row.h - 6) },
+    };
+}
+
+/// Send `k` of `n` returns in the mixer column's third line.
+pub fn sendRect(v: *const View, row: Rect, hw: f32, k: usize, n: usize) Rect {
+    const m = cols(v, row, hw).mix;
+    const nn: f32 = @floatFromInt(@max(n, 1));
+    const w = @min(36, (m.w - 6 - (nn - 1) * 2) / nn);
+    return .{ .x = m.x + 3 + @as(f32, @floatFromInt(k)) * (w + 2), .y = row.y + 38, .w = w, .h = 14 };
+}
+
+fn dbText(buf: []u8, db: f32, floor: f32) []const u8 {
+    if (db <= floor + 0.05) return "-\u{221e}";
+    return std.fmt.bufPrint(buf, "{d:.1}", .{db}) catch "";
+}
+
+/// One header on the right (replaces View.emitHeader in the Live layout).
+pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const M.Track, i: usize, row: Rect, sel: bool) void {
+    const t = &v.tok;
+    const clip = L.headers;
+    const hw = L.headers.w;
+    const c = cols(v, row, hw);
+    const H = parts(v, row, hw, tr.role);
+    const col = @import("skin.zig").trackColor(t, tr.color);
+    // background (columns) and the hit area for selection / rename
+    e.rect(.{ .x = row.x, .y = row.y, .w = hw, .h = c.strip.h }, t.surface_panel, 0, clip);
+    v.node(.{ .track_header = tr.id }, c.strip, clip);
+    // name strip in the track colour (Live: the whole strip; selected = lighter)
+    const strip_col = if (sel) tk.mix(col, tk.rgba(255, 255, 255, 255), 0.25) else col;
+    e.rect(c.strip, strip_col, 0, clip);
+    const ink = vw.inkOn(t, strip_col);
+    if (tr.role != .main) {
+        const fr = foldRect(row);
+        const folded = if (tr.role == .group) v.folded.contains(tr.id) else isFolded(v, tr.id);
+        // a circled triangle, as Live's fold button
+        e.rect(.{ .x = fr.x, .y = fr.y + 1, .w = 12, .h = 12 }, tk.withAlpha(ink, 60), 6, clip);
+        if (folded) e.triangle(.{ .x = fr.x + 4.5, .y = fr.y + 4, .w = 4.5, .h = 6 }, ink, clip) else {
+            var k: f32 = 0;
+            while (k < 3) : (k += 1) e.rect(.{ .x = fr.x + 3 + k, .y = fr.y + 5.5 + k, .w = 6 - 2 * k, .h = 1 }, ink, 0, clip);
+        }
+        v.node(if (tr.role == .group) .{ .fold = tr.id } else .{ .lane_fold = tr.id }, fr, clip);
+    } else {
+        const fr = foldRect(row);
+        e.rect(.{ .x = fr.x, .y = fr.y + 1, .w = 12, .h = 12 }, tk.withAlpha(ink, 60), 6, clip);
+        var k: f32 = 0;
+        while (k < 3) : (k += 1) e.rect(.{ .x = fr.x + 3 + k, .y = fr.y + 5.5 + k, .w = 6 - 2 * k, .h = 1 }, ink, 0, clip);
+    }
+    vw.textFit(e, .sm, tr.name.slice(), H.name.x, H.name.y + 12, ink, H.name.w, H.name.intersect(clip));
+    // nesting bars (groups) at the strip's left edge
+    {
+        var up = tr.parent;
+        var level = p.trackDepth(tr.id);
+        var hops: usize = 0;
+        while (up != M.none and level > 0 and hops <= p.tracks.items.len) : (hops += 1) {
+            const k = p.trackIndex(up) orelse break;
+            const g = &p.tracks.items[k];
+            e.rect(.{ .x = c.strip.x + 1 + 3 * @as(f32, @floatFromInt(level - 1)), .y = row.y, .w = 2, .h = c.strip.h }, tk.fromRgb24(g.color), 0, clip);
+            level -= 1;
+            up = g.parent;
+        }
+    }
+    // Live's track menu handle (three lines) at the strip's bottom-left
+    if (row.h >= 36) for (0..3) |k| e.rect(.{ .x = c.strip.x + 6, .y = row.y + row.h - 12 + @as(f32, @floatFromInt(k)) * 3, .w = 8, .h = 1 }, tk.withAlpha(ink, 170), 0, clip);
+    // I/O column
+    if (c.io.w > 0) @import("live_ui.zig").emitIo(v, e, p, tr, row, c.io, clip);
+    // mixer column
+    e.rect(.{ .x = c.mix.x, .y = row.y, .w = 1, .h = c.strip.h }, t.line_divider, 0, clip);
+    var buf: [24]u8 = undefined;
+    switch (tr.role) {
+        .normal, .group, .ret => {
+            var ab: [8]u8 = undefined;
+            v.button(e, H.mute, activatorLabel(p, tr, &ab), !tr.mute, t.accent, clip);
+            v.node(.{ .mute = tr.id }, H.mute, clip);
+            v.button(e, H.solo, "S", tr.solo, t.modulation, clip);
+            v.node(.{ .solo = tr.id }, H.solo, clip);
+            if (tr.role == .normal) {
+                v.button(e, H.arm, "", tr.arm, t.state_record, clip);
+                e.rect(.{ .x = H.arm.x + H.arm.w / 2 - 3.5, .y = H.arm.y + H.arm.h / 2 - 3.5, .w = 7, .h = 7 }, if (tr.arm) vw.inkOn(t, t.state_record) else t.text_secondary, 3.5, clip);
+                v.node(.{ .arm = tr.id }, H.arm, clip);
+            } else if (tr.role == .ret) { // Live: Post / Pre where Arm sits
+                const pre = @import("live_ui.zig").retPre(p, tr.id);
+                const r = Rect{ .x = H.arm.x - 4, .y = H.arm.y, .w = H.arm.w + 6, .h = H.arm.h };
+                v.button(e, r, if (pre) "Pre" else "Post", true, t.accent, clip);
+                v.node(.{ .live = .{ .kind = .ret_prepost, .id = tr.id } }, r, clip);
+            }
+        },
+        .main => {},
+    }
+    if (row.h >= (if (tr.role == .main) @as(f32, 20) else 37) and shown(v, .mixer)) {
+        // volume and pan fields (Live: numbers you drag)
+        e.rect(H.gain, tk.withAlpha(t.modulation, 120), t.radius_sm, clip);
+        const gs = dbText(&buf, tr.gain_db, vw.gain_min);
+        const gw = e.measure(.micro, gs);
+        e.text(.micro, gs, H.gain.x + (H.gain.w - gw) / 2, H.gain.y + 10.5, t.text_primary, H.gain.intersect(clip));
+        v.node(.{ .gain = tr.id }, H.gain, clip);
+        e.rect(H.pan, t.surface_inset, t.radius_sm, clip);
+        const ps = if (@abs(tr.pan) < 0.005) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
+        const pw = e.measure(.micro, ps);
+        e.text(.micro, ps, H.pan.x + (H.pan.w - pw) / 2, H.pan.y + 10.5, t.text_primary, H.pan.intersect(clip));
+        v.node(.{ .pan = tr.id }, H.pan, clip);
+    }
+    // sends (one per return), Live's third line
+    if (tr.role != .ret and tr.role != .main and row.h >= 54 and shown(v, .sends)) {
+        var n: usize = 0;
+        for (p.tracks.items) |*rt| n += @intFromBool(rt.role == .ret);
+        var k: usize = 0;
+        for (p.tracks.items) |*rt| {
+            if (rt.role != .ret) continue;
+            defer k += 1;
+            const r = sendRect(v, row, hw, k, n);
+            if (r.w < 10) break;
+            var sd_db: ?f32 = null;
+            for (tr.sends) |sd| if (sd.target == rt.id) {
+                sd_db = sd.gain_db;
+            };
+            e.rect(r, t.surface_inset, t.radius_sm, clip);
+            const st = if (sd_db) |d| dbText(&buf, d, -60) else "-\u{221e}";
+            const sw = e.measure(.micro, st);
+            e.text(.micro, st, r.x + (r.w - sw) / 2, r.y + 10.5, if (sd_db != null) t.text_primary else t.text_dim, r.intersect(clip));
+            v.node(.{ .send = .{ .track = tr.id, .ret = rt.id } }, r, clip);
+        }
+    }
+    // meter, far right
+    const m: T.Meter = if (i < v.status.meters.len) v.status.meters[i] else .{};
+    e.rect(.{ .x = c.meter.x, .y = row.y, .w = 1, .h = c.strip.h }, t.line_divider, 0, clip);
+    vw.View.meterPub(e, t, H.meter, m, clip);
+    v.node(.{ .track_meter = tr.id }, H.meter, clip);
 }
 
 // ------------------------------------------------------------------ drawing

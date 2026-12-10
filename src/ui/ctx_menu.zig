@@ -62,6 +62,9 @@ pub const Panel = enum {
     pad,
     /// Clip View: right-click in the sample editor (View.cv.menu_frame / menu_hit).
     sample,
+    /// D117: a Live-layout dropdown (key, scale, quantisation, track input / output …; always a
+    /// list; live_ui.buildChoice).
+    choice,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -85,6 +88,7 @@ pub const Panel = enum {
             .layouts => "Layouts",
             .pad => "Pad",
             .sample => "Sample editor",
+            .choice => "Choose",
         };
     }
 };
@@ -163,6 +167,8 @@ pub const Act = union(enum) {
     setting: sm.Setting,
     /// Clip View sample editor (clip_view_ui.MenuAct).
     cv: u8,
+    /// D117: item `k` of a Live-layout dropdown (live_ui.choose).
+    live: u16,
 };
 
 pub const Item = struct {
@@ -266,7 +272,7 @@ pub fn panelAt(v: *const View, target: vw.Target, x: f32, y: f32) ?struct { pane
             if (area == at.nil) return null;
             break :blk fromEditor(v, area);
         },
-        .arrangement, .lane => if (x < L.lanes.x) .headers else .arrangement,
+        .arrangement, .lane => if (x < L.lanes.x or x >= L.lanes.x + L.lanes.w) .headers else .arrangement,
         .transport_bar => .control_bar,
         .device_panel, .rack => .devices,
         .piano_grid, .piano_area, .piano_vel_lane, .piano_note, .piano_note_r => .piano,
@@ -321,7 +327,7 @@ pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
     const pref = v.ctx.pref;
     const on_notes = v.ctx.on_notes and panel == .piano;
-    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y, .rel = true };
+    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts or panel == .choice) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y, .rel = true };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -340,6 +346,7 @@ fn build(v: *View) void {
     if (s.panel == .clip) return buildClip(v);
     if (s.panel == .pad) return buildPad(v);
     if (s.panel == .sample) return buildSample(v);
+    if (s.panel == .choice) return @import("live_ui.zig").buildChoice(v, s);
     // a few actions for this panel
     switch (s.panel) {
         .arrangement => {
@@ -568,6 +575,7 @@ fn run(v: *View, a: Act) void {
         .arr_item => |k| if (!vw.arrsel.run(v, arr_menu[k].action)) av.say(v, "{s}: select time or clips first", .{arr_menu[k].label}),
         .setting => |x| sm.run(v, x),
         .cv => |k| @import("clip_view_ui.zig").menuAct(v, p, @enumFromInt(k)),
+        .live => |k| @import("live_ui.zig").choose(v, k),
         .pad_rename, .pad_clear, .pad_duplicate, .pad_reverse, .pad_gate, .pad_choke => @import("inst_ui.zig").padAct(v, p, s.pad, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
@@ -739,7 +747,7 @@ fn buildSettings(v: *View) void {
 pub fn setStyle(v: *View, st: Style) void {
     if (v.ctx.pref == st) return;
     v.ctx.pref = st;
-    if (v.ctx.panel != .settings and v.ctx.panel != .layouts) v.ctx.style = st;
+    if (v.ctx.panel != .settings and v.ctx.panel != .layouts and v.ctx.panel != .choice) v.ctx.style = st;
     av.tree(v).touch();
 }
 

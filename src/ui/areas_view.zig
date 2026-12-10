@@ -288,7 +288,12 @@ pub fn layoutFrom(v: *const View, s: *const at.Solution) Layout {
     const top: Rect = if (st.bar != nil and s.shown[st.bar]) content(v, s, st.bar) else .{};
     const main: Rect = if (st.arr != nil and s.shown[st.arr]) content(v, s, st.arr) else .{};
     const panel: Rect = if (st.detail != nil and s.shown[st.detail]) content(v, s, st.detail) else .{};
-    var L = Layout.fromAreas(v.w, v.h, top, main, panel, v.header_w, v.trackHDefault());
+    const live = @import("live_hdr_ui.zig");
+    var L = if (live.on(v)) Layout.fromAreasLive(v.w, v.h, top, main, panel, live.headerWidth(v), v.trackHDefault()) else Layout.fromAreas(v.w, v.h, top, main, panel, v.header_w, v.trackHDefault());
+    if (live.on(v) and top.h >= Layout.live_bar_h + 20) { // D117: title row, then Live's control row
+        L.top.h = top.h - Layout.live_bar_h;
+        L.live_bar = .{ .x = top.x, .y = top.y + L.top.h, .w = top.w, .h = Layout.live_bar_h };
+    }
     L.lead = lead(v, top);
     L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidthIn(v, L) + 8 else 0;
     if (top.h > 0) L.tabs_x = tabsRect(v, L).x; // D77: the look toggle goes left of the tabs

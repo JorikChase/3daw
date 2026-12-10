@@ -73,7 +73,8 @@
 
     // ---------------------------------------------------------------- area tree (D27)
     .root = .{ .id = "window", .kind = .column, .children = .{
-        .{ .id = "control_bar", .kind = .bar, .size = 30, .editor = "control_bar", .source = "estimate" },
+        // D117: a title row (project name centred, workspace tabs) over Live's control row
+        .{ .id = "control_bar", .kind = .bar, .size = 56, .editor = "control_bar", .source = "ours" },
         .{ .id = "body", .kind = .row, .children = .{
             .{ .id = "left", .kind = .column, .size = 260, .min = 160, .collapse = .hide, .toggle = "view.browser", .source = "estimate", .children = .{
                 .{ .id = "browser", .kind = .area, .editor = "browser", .collapse = .full_height, .toggle = "view.browser", .source = "estimate" },
@@ -92,7 +93,7 @@
     // ---------------------------------------------------------------- editor sections
     .sections = .{
         // Arrangement
-        .{ .editor = "arrangement", .id = "track_header_side", .visible = true, .source = "ours", .toggle = "" }, // right side, as Live (R1 Q3: toggle offered)
+        .{ .editor = "arrangement", .id = "track_header_side", .visible = true, .source = "ours", .toggle = "" }, // right side, as Live (D117: drawn on the right)
         .{ .editor = "arrangement", .id = "track_height", .visible = true, .size = 68, .source = "measured-als" }, // default lane height; Live steps by 17 (17 folded, 51, 68, 85)
         .{ .editor = "arrangement", .id = "take_lane_height", .visible = true, .size = 51, .source = "measured-als" },
         .{ .editor = "arrangement", .id = "take_lanes", .visible = false, .toggle = "view.take_lanes" },

@@ -687,7 +687,7 @@ pub fn release(v: *View, L: Layout, p: *const core.Project, idx: u32, dragging: 
     if (!dragging) return run(v, idx);
     if (idx >= v.pal.items.items.len) return;
     if (panelRect(v)) |r| if (r.contains(x, y)) return;
-    if (!L.arr.contains(x, y) or x < L.lanes.x) return;
+    if (!L.arr.contains(x, y) or x < L.lanes.x or x >= L.lanes.x + L.lanes.w) return;
     const it = v.pal.items.items[idx];
     const ti = v.trackAtY(L, p, y);
     v.req(.{ .palette_drop = .{ .section = it.section, .key = it.key, .track = if (ti) |i| p.tracks.items[i].id else null, .at = @max(0, v.snap(v.xToTick(L, x), .{})) } });

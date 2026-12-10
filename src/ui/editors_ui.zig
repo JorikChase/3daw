@@ -247,6 +247,10 @@ fn browser(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16
     refreshBrowser(v, p);
     const t = &v.tok;
     const body = header(v, e, i, r, ""); // D96: the ⌘K hint is the chip's dwell tip
+    if (@import("live_browser_ui.zig").on(v)) { // D117
+        bodyBg(v, e, i, body);
+        return @import("live_browser_ui.zig").draw_(v, e, body);
+    }
     bodyBg(v, e, i, body);
     const b = &v.ws.browser;
     const rh = zoomed(v, i, 18);
@@ -779,6 +783,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8) void
             const b = &v.ws.browser;
             if (k >= b.items.items.len) return;
             b.sel = k;
+            @import("live_browser_ui.zig").selected(v, k); // D117 preview
             const it = b.items.items[k];
             if (it.section == .track) {
                 if (v.project) |p| _ = v.revealTrack(p, it.track);
@@ -819,7 +824,7 @@ pub fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) vo
             if (!d.dragging) return;
             const b = &v.ws.browser;
             if (d.idx >= b.items.items.len) return;
-            if (!L.arr.contains(x, y) or x < L.lanes.x) return;
+            if (!L.arr.contains(x, y) or x < L.lanes.x or x >= L.lanes.x + L.lanes.w) return; // not on the headers (either side, D117)
             const it = b.items.items[d.idx];
             const ti = v.trackAtY(L, p, y);
             v.req(.{ .palette_drop = .{ .section = it.section, .key = it.key, .track = if (ti) |k| p.tracks.items[k].id else null, .at = @max(0, v.snap(v.xToTick(L, x), .{})) } });
@@ -833,7 +838,7 @@ pub fn scrolled(v: *View, i: u16, ed: at.Editor, dy: f32) bool {
     _ = i;
     switch (ed) {
         .browser => {
-            v.ws.browser.scroll = @max(0, v.ws.browser.scroll + dy);
+            if (@import("live_browser_ui.zig").on(v)) v.lv_br.scroll = @max(0, v.lv_br.scroll + dy) else v.ws.browser.scroll = @max(0, v.ws.browser.scroll + dy);
             return true;
         },
         .session => {
@@ -860,6 +865,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         .step_seq, .patterns => try @import("pattern_ui.zig").writeTree(v, w, first, filter, ed, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
         .edit_tools, .clip_list, .time_ruler => try @import("edit_ui.zig").writeTree(v, w, first, filter, ed, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
         .browser => {
+            if (@import("live_browser_ui.zig").on(v)) return @import("live_browser_ui.zig").writeTree(v, w, first, filter); // D117
             const b = &v.ws.browser;
             const body = Rect{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) };
             var rows: [512]Row = undefined;

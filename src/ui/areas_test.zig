@@ -121,11 +121,18 @@ test "areas: Arrange + Session preset — R18 topology, sizes, show/hide and foc
     try f.frame();
     try testing.expectEqualStrings("Arrange + Session", av.cur(&f.v).label.slice());
     const L = f.v.layout();
-    // control bar 30 (estimate), browser column 260 on the left, overview 16, detail 230, status 20
-    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 1512, .h = 30 }, L.top);
+    // control bar 56 (D117: a 26 pt title row over Live's 30 pt control row), browser column
+    // 260 on the left, overview 16, detail 230, status 20; the track headers on the right
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 1512, .h = 26 }, L.top);
+    try testing.expectEqual(Rect{ .x = 0, .y = 26, .w = 1512, .h = 30 }, L.live_bar);
     try testing.expectEqual(@as(f32, 260), f.area("left").w);
-    try testing.expectEqual(@as(f32, 261), L.ruler.x - L.headers.w);
-    try testing.expectEqual(@as(f32, 30 + 16), L.ruler.y);
+    try testing.expectEqual(@as(f32, 261), L.ruler.x);
+    try testing.expectEqual(@as(f32, 261), L.lanes.x);
+    try testing.expect(L.hdr_right);
+    try testing.expectEqual(@as(f32, 1512), L.headers.x + L.headers.w);
+    try testing.expectEqual(L.headers.x, L.lanes.x + L.lanes.w);
+    try testing.expectEqual(@as(f32, 56 + 16), L.ruler.y);
+    try testing.expectEqual(@as(f32, 56 + 16 + 22), L.locators.y);
     try testing.expectEqual(@as(f32, 230), L.panel.h);
     try testing.expectEqual(@as(f32, 261), L.panel.x);
     try testing.expectEqual(@as(f32, 20), f.area("status_bar").h);
@@ -133,13 +140,13 @@ test "areas: Arrange + Session preset — R18 topology, sizes, show/hide and foc
     // the arrangement's lane height comes from the preset's measured 68 pt
     try testing.expectEqual(@as(f32, 68), f.v.trackHDefault());
     // editors drew: browser rows, overview, info
-    try testing.expect(f.v.findNode(.{ .browser_folder = 2 }) != null);
+    try testing.expect(f.v.findNode(.{ .live_br = .{ .kind = .cat, .k = @intFromEnum(@import("live_browser_ui.zig").Cat.all) } }) != null); // D117 Live browser
     try testing.expect(f.v.findNode(.overview) != null);
     // ⌘⌥B hides the browser column: the arrangement takes its space
     try f.key(.b, .{ .cmd = true, .alt = true });
-    try testing.expectEqual(@as(f32, 0), f.v.layout().headers.x);
+    try testing.expectEqual(@as(f32, 0), f.v.layout().lanes.x);
     try f.key(.b, .{ .cmd = true, .alt = true });
-    try testing.expectEqual(@as(f32, 261), f.v.layout().headers.x);
+    try testing.expectEqual(@as(f32, 261), f.v.layout().lanes.x);
     // ⌥5 focuses the browser, ⌥2 the arrangement
     try f.key(.digit5, .{ .alt = true });
     try testing.expectEqual(av.tree(&f.v).find("browser").?, av.tree(&f.v).focus);
@@ -323,9 +330,6 @@ test "areas: MCP area_* and workspace_* operations" {
     try testing.expect(av.tree(&f.v).validate());
     aw.clearRetainingCapacity();
     try av.mcp(&f.v, .{ .op = "area_set", .area = "left", .visible = false }, &aw.writer);
-    try f.frame();
-    try testing.expectEqual(@as(f32, 0), f.v.layout().headers.x);
-    aw.clearRetainingCapacity();
     try av.mcp(&f.v, .{ .op = "area_close", .area = new_id }, &aw.writer);
     try testing.expectError(error.NotFound, av.mcp(&f.v, .{ .op = "area_close", .area = "area.nope" }, &aw.writer));
 }

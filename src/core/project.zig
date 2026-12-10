@@ -559,6 +559,12 @@ pub const Send = struct {
 };
 // ---- end M4 mixer
 
+/// D117 Live's locator: a named arrangement position (Set, ← →, click to jump).
+pub const Locator = struct { id: Id, tick: Tick, name: Name = .{} };
+
+/// D117 Live's track Monitor switch: In (always hear the input), Auto (while armed), Off.
+pub const Monitor = enum(u8) { in, auto, off };
+
 pub const Track = struct {
     id: Id,
     name: Name = .{},
@@ -570,6 +576,9 @@ pub const Track = struct {
     arm: bool = false,
     /// Input channel recorded when armed (0-based, mono in M1).
     input: u8 = 0,
+    /// D117 Live's Monitor switch (MIDI tracks: In always plays live input through the
+    /// instrument, Auto while armed, Off never).
+    monitor: Monitor = .auto,
     view_mode: ?ViewMode = null,
     clips: std.ArrayList(Clip) = .empty,
     devices: std.ArrayList(Device) = .empty,
@@ -757,6 +766,15 @@ pub const Command = union(enum) {
     set_eq_config: struct { device: Id, value: EqConfig },
 
     set_tempo: struct { bpm: f64 },
+    /// D117 control bar: time signature numerator (quarter-note beats per bar, 1..32).
+    set_signature: struct { beats: u8 },
+    /// D117 Live's locators (arrangement markers). `add_locator` keeps the list sorted by tick.
+    add_locator: struct { tick: Tick, name: Name = .{} },
+    move_locator: struct { locator: Id, tick: Tick },
+    rename_locator: struct { locator: Id, name: Name },
+    remove_locator: struct { locator: Id },
+    /// D117 Live's Monitor switch (In / Auto / Off) in the track's I/O column.
+    set_track_monitor: struct { track: Id, monitor: Monitor },
     set_view_mode: struct { target: enum { global, track, clip }, id: Id = none, mode: ?ViewMode },
 
     // M3: automation (D51) and modulation (D52)
@@ -925,6 +943,23 @@ pub const Project = struct {
     next_id: Id = 1,
     /// Bumped on every successful apply; the engine and UI use it to see staleness.
     revision: u64 = 0,
+    /// D117 Live's locators (arrangement markers), sorted by tick.
+    locators: std.ArrayList(Locator) = .empty,
+
+    /// Where a locator at `tick` with `id` goes: ordered by tick, then id (peers agree, D117).
+    pub fn locatorSlot(p: *const Project, tick: Tick, id: Id) usize {
+        var k: usize = 0;
+        while (k < p.locators.items.len) : (k += 1) {
+            const l = p.locators.items[k];
+            if (l.tick > tick or (l.tick == tick and l.id > id)) break;
+        }
+        return k;
+    }
+
+    pub fn locatorIndex(p: *const Project, id: Id) ?usize {
+        for (p.locators.items, 0..) |l, k| if (l.id == id) return k;
+        return null;
+    }
 
     pub fn deinit(p: *Project, gpa: std.mem.Allocator) void {
         for (p.tracks.items) |*t| t.deinitLists(gpa);
@@ -932,6 +967,7 @@ pub const Project = struct {
         p.media.deinit(gpa);
         p.sources.deinit(gpa);
         p.scenes.deinit(gpa);
+        p.locators.deinit(gpa);
         p.* = undefined;
     }
 
@@ -941,7 +977,9 @@ pub const Project = struct {
         c.media = .empty;
         c.sources = .empty;
         c.scenes = .empty;
+        c.locators = .empty;
         errdefer c.deinit(gpa);
+        c.locators = try p.locators.clone(gpa);
         c.media = try p.media.clone(gpa);
         c.sources = try p.sources.clone(gpa);
         c.scenes = try p.scenes.clone(gpa);
@@ -1467,6 +1505,26 @@ pub const Project = struct {
                 if (!(a.bpm >= 20 and a.bpm <= 999)) return error.BadValue;
                 p.tempo_bpm = a.bpm;
             },
+            .set_signature => |a| {
+                if (a.beats < 1 or a.beats > 32) return error.BadValue;
+                p.beats_per_bar = a.beats;
+            },
+            .add_locator => |a| {
+                if (a.tick < 0) return error.BadValue;
+                try p.locators.insert(gpa, p.locatorSlot(a.tick, p.next_id), .{ .id = p.next_id, .tick = a.tick, .name = a.name });
+                out.created = p.next_id;
+                p.next_id += 1;
+            },
+            .move_locator => |a| {
+                if (a.tick < 0) return error.BadValue;
+                const k = p.locatorIndex(a.locator) orelse return error.NotFound;
+                var l = p.locators.orderedRemove(k);
+                l.tick = a.tick;
+                p.locators.insertAssumeCapacity(p.locatorSlot(a.tick, l.id), l);
+            },
+            .rename_locator => |a| p.locators.items[p.locatorIndex(a.locator) orelse return error.NotFound].name = a.name,
+            .remove_locator => |a| _ = p.locators.orderedRemove(p.locatorIndex(a.locator) orelse return error.NotFound),
+            .set_track_monitor => |a| (p.findTrack(a.track) orelse return error.NotFound).monitor = a.monitor,
             .add_auto_lane => |a| {
                 const ti = p.trackIndex(a.track) orelse return error.NotFound;
                 if (!p.paramExists(a.addr)) return error.NotFound;
@@ -5555,4 +5613,33 @@ test "D116: a new file starts with one MIDI track, one audio track, then Main" {
     try std.testing.expect(p.tracks.items[1].kind != .midi);
     try std.testing.expectEqualStrings("Audio", p.tracks.items[1].name.slice());
     try std.testing.expectEqual(TrackRole.main, p.tracks.items[2].role);
+}
+
+test "D117 locators: add keeps tick order, move re-sorts, rename, remove; signature; monitor" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    const b = (try p.apply(gpa, .{ .add_locator = .{ .tick = 32 * q, .name = Name.from("verse") } })).created;
+    const a = (try p.apply(gpa, .{ .add_locator = .{ .tick = 0, .name = Name.from("intro") } })).created;
+    try std.testing.expectEqual(a, p.locators.items[0].id);
+    try std.testing.expectEqual(b, p.locators.items[1].id);
+    _ = try p.apply(gpa, .{ .move_locator = .{ .locator = a, .tick = 64 * q } });
+    try std.testing.expectEqual(b, p.locators.items[0].id);
+    _ = try p.apply(gpa, .{ .rename_locator = .{ .locator = b, .name = Name.from("hook") } });
+    try std.testing.expectEqualStrings("hook", p.locators.items[0].name.slice());
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .add_locator = .{ .tick = -1 } }));
+    _ = try p.apply(gpa, .{ .remove_locator = .{ .locator = a } });
+    try std.testing.expectEqual(@as(usize, 1), p.locators.items.len);
+    try std.testing.expectError(error.NotFound, p.apply(gpa, .{ .remove_locator = .{ .locator = a } }));
+    var c = try p.clone(gpa);
+    defer c.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 1), c.locators.items.len);
+    _ = try p.apply(gpa, .{ .set_signature = .{ .beats = 3 } });
+    try std.testing.expectEqual(@as(u8, 3), p.beats_per_bar);
+    try std.testing.expectError(error.BadValue, p.apply(gpa, .{ .set_signature = .{ .beats = 0 } }));
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .kind = .midi } })).created;
+    try std.testing.expectEqual(Monitor.auto, p.findTrack(t).?.monitor);
+    _ = try p.apply(gpa, .{ .set_track_monitor = .{ .track = t, .monitor = .in } });
+    try std.testing.expectEqual(Monitor.in, p.findTrack(t).?.monitor);
 }

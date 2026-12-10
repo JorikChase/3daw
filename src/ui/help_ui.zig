@@ -319,7 +319,7 @@ pub fn panelUnderPointer(v: *const View) Panel {
     if (ctx_menu.panelAt(v, v.hitTest(x, y), x, y)) |pa| return pa.panel;
     // over an item (a clip, a header button): the panel it sits in
     const L = v.layout();
-    if (L.arr.contains(x, y) and x < L.lanes.x) return .headers;
+    if (L.arr.contains(x, y) and (x < L.lanes.x or x >= L.lanes.x + L.lanes.w)) return .headers;
     if (ctx_menu.panelAt(v, .none, x, y)) |pa| return pa.panel;
     return .arrangement;
 }

@@ -580,6 +580,8 @@ const SetX = struct {
     // D75
     scenes: std.ArrayList(SceneX) = .empty,
     global_quant: i64 = 4,
+    /// D117: arrangement locators (LiveSet/Locators/Locators/Locator): time in beats, name.
+    locators: std.ArrayList(struct { time: f64 = 0, name: []const u8 = "" }) = .empty,
 };
 
 fn eqPath(s: []const []const u8, base: usize, comptime path: []const []const u8) bool {
@@ -724,6 +726,16 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         const sc = &set.scenes.items[set.scenes.items.len - 1];
                         if (std.mem.eql(u8, t.name, "Name")) sc.name = try decode(ar, val orelse "");
                         if (std.mem.eql(u8, t.name, "Color")) sc.color = inum(val);
+                    }
+                    continue;
+                }
+                // D117: locators
+                if (std.mem.eql(u8, s[2], "Locators")) {
+                    if (L == 5 and std.mem.eql(u8, s[3], "Locators") and std.mem.eql(u8, t.name, "Locator")) try set.locators.append(ar, .{});
+                    if (L == 6 and set.locators.items.len > 0 and std.mem.eql(u8, s[4], "Locator")) {
+                        const lc = &set.locators.items[set.locators.items.len - 1];
+                        if (std.mem.eql(u8, t.name, "Time")) lc.time = fnum(val);
+                        if (std.mem.eql(u8, t.name, "Name")) lc.name = try decode(ar, val orelse "");
                     }
                     continue;
                 }
@@ -1023,6 +1035,10 @@ const Builder = struct {
             counts.scenes_imported = n;
             _ = try b.cmd(.{ .set_launch_quant = .{ .quant = quantOf(set.global_quant + 1) } });
         }
+
+        for (set.locators.items) |lc| if (lc.time >= 0) {
+            _ = try b.cmd(.{ .add_locator = .{ .tick = core.time.quarters(lc.time), .name = Name.from(lc.name) } });
+        };
 
         const ids = try b.ar.alloc(?core.Id, set.tracks.items.len);
         for (set.tracks.items, ids) |*tr, *id| {

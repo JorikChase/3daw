@@ -31,8 +31,10 @@ pub fn dividerRect(v: *const View, L: Layout, which: Divider) Rect {
     return switch (which) {
         // the hairline at panel.y - 1
         .bottom => .{ .x = L.panel.x, .y = L.panel.y - 0.5 - e / 2, .w = L.panel.w, .h = e },
+        // D117: headers on the right — the zone is the column's left edge, inside the header
+        .headers => if (L.hdr_right) .{ .x = L.headers.x - 1, .y = L.ruler.y, .w = e, .h = L.arr.y + L.arr.h - L.ruler.y } else
         // the hairline at headers.w - 1; the zone stays left of the lanes (clip trim handles)
-        .headers => .{ .x = L.headers.x + L.headers.w - e + 1, .y = L.ruler.y, .w = e, .h = L.arr.y + L.arr.h - L.ruler.y },
+        .{ .x = L.headers.x + L.headers.w - e + 1, .y = L.ruler.y, .w = e, .h = L.arr.y + L.arr.h - L.ruler.y },
     };
 }
 
@@ -44,10 +46,9 @@ pub fn trackResizeRect(v: *const View, L: Layout, i: usize) Rect {
 }
 
 pub fn dividerSize(v: *const View, L: Layout, which: Divider) f32 {
-    _ = v;
     return switch (which) {
         .bottom => L.panel.h,
-        .headers => L.headers.w,
+        .headers => if (L.hdr_right) v.header_w else L.headers.w, // D117: the name strip's share
     };
 }
 
@@ -70,7 +71,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     }
     const hd = dividerRect(v, L, .headers);
     v.node(.{ .divider = .headers }, hd, full);
-    if (v.dividerActive(.{ .divider = .headers })) e.rect(.{ .x = L.headers.x + L.headers.w - 1, .y = hd.y, .w = 1, .h = hd.h }, t.accent, 0, full);
+    if (v.dividerActive(.{ .divider = .headers })) e.rect(.{ .x = if (L.hdr_right) L.headers.x else L.headers.x + L.headers.w - 1, .y = hd.y, .w = 1, .h = hd.h }, t.accent, 0, full);
     v.node(.{ .divider = .bottom }, dividerRect(v, L, .bottom), full);
     if (v.dividerActive(.{ .divider = .bottom })) e.rect(.{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 }, t.accent, 0, full);
 }
@@ -128,7 +129,6 @@ pub fn headerMax(v: *const View) f32 {
 }
 
 pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) void {
-    _ = L;
     switch (v.drag) {
         .divider => |*d| switch (d.which) {
             .bottom => {
@@ -145,7 +145,8 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) 
             },
             .headers => {
                 if (@abs(x - d.p0) >= 1) d.moved = true;
-                v.header_w = std.math.clamp(@round(d.size0 + x - d.p0), Layout.header_w_min, headerMax(v));
+                const dx = if (L.hdr_right) d.p0 - x else x - d.p0; // D117: right-hand headers grow leftwards
+                v.header_w = std.math.clamp(@round(d.size0 + dx), Layout.header_w_min, headerMax(v));
             },
         },
         .track_resize => |d| {
