@@ -11,8 +11,10 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     });
     mod.addImport("core", c.core);
     mod.addImport("dsp", c.dsp);
-    // D94: the shipped pattern library (design/patterns/*.zon, embedded)
-    mod.addAnonymousImport("pattern_lib", .{ .root_source_file = b.path("design/patterns/lib.zig") });
+    // D94: the pattern format + shipped library (design/patterns/*.zon, embedded), shared with ui
+    c.patterns = @import("../../buildcfg/ctx.zig").patternsModule(b, c.core, c.target, c.optimize);
+    mod.addImport("patterns", c.patterns);
     c.io = mod;
     c.addTests(b, "io", mod);
+    c.addTests(b, "patterns", c.patterns);
 }

@@ -139,6 +139,8 @@ pub const State = struct {
     step_row0: u8 = 0,
     step_row: ?u8 = null,
     pat_lib: bool = false,
+    /// D94: the pattern library list (parsed on first open), its genre, scroll, audition.
+    pat: @import("patlib_ui.zig").LibState = .{},
     /// A CC point waiting for its lane to exist (the lane is created by the first click).
     cc_pending: ?struct { track: Id, tick: Tick, value: f32 } = null,
 
@@ -147,6 +149,7 @@ pub const State = struct {
         s.orig.deinit(gpa);
         s.clipboard.deinit(gpa);
         s.known.deinit(gpa);
+        s.pat.deinit(gpa);
     }
 };
 

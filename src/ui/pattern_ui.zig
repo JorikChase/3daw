@@ -17,6 +17,7 @@ const at = @import("area_tree.zig");
 const av = @import("areas_view.zig");
 const eds = @import("editors_ui.zig");
 const piano = @import("piano_ui.zig");
+const patlib = @import("patlib_ui.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
@@ -173,8 +174,9 @@ pub const StepLayout = struct {
 pub fn stepLayout(v: *const View, body: Rect, g: *const Grid, z: f32) StepLayout {
     const compact = body.w < 560;
     const bar_h: f32 = min_hit + 4;
-    const lib_w: f32 = if (v.pr.pat_lib) @min(220, body.w * 0.35) else 0;
     const label_w: f32 = @round(@max(min_hit * 2, (if (compact) @as(f32, 52) else 72) * z));
+    // D94: the open list yields width so a bar of steps (up to 16) still fits beside it
+    const lib_w: f32 = if (v.pr.pat_lib) @min(libWidth(body.w), @max(180, body.w - label_w - 12 - @as(f32, @floatFromInt(@min(g.steps, 16))) * min_hit)) else 0;
     const gw = body.w - label_w - 12 - lib_w;
     const gh = body.h - bar_h - 6;
     const sw = @max(min_hit, @min(@round(30 * z), @floor(gw / @as(f32, @floatFromInt(g.steps)))));
@@ -220,7 +222,7 @@ pub fn drawStepSeq(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r
     // D93: glass looks (Alien Studio) show what is behind a floating area; the cells and chips
     // need a calm, near-opaque ground to stay legible
     if (t.look.aeroOn()) e.rect(body, tk.withAlpha(tk.mix(t.surface_panel, 0xff000000, 0.35), 235), t.radius_sm, body);
-    const c = id orelse return;
+    const c = id orelse return drawNoClip(v, e, p, body);
     const g = grid(p, c) orelse return;
     const z = av.tree(v).nodes[i].zoom;
     const SL = stepLayout(v, body, &g, z);
@@ -293,48 +295,46 @@ pub fn drawStepSeq(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r
     if (play_step) |ps| if (ps >= SL.s0 and ps < SL.s0 + SL.per_page) {
         e.rect(.{ .x = SL.grid.x + @as(f32, @floatFromInt(ps - SL.s0)) * SL.sw, .y = SL.grid.y - 3, .w = SL.sw, .h = 2 }, t.accent, 0, body);
     };
-    // D94 hook: the genre pattern library list (filled by claude/pattern-library from
-    // design/patterns/*.zon; empty until then)
-    if (SL.lib) |lr| {
-        e.rect(lr, t.surface_inset, t.radius_sm, body);
-        e.text(.micro, "Pattern library", lr.x + 8, lr.y + 14, t.text_secondary, lr);
-        const lib = library();
-        if (lib.len == 0) {
-            e.text(.micro, "Genre patterns appear here", lr.x + 8, lr.y + 32, t.text_dim, lr);
-        } else for (lib, 0..) |pr, k| {
-            const ir = Rect{ .x = lr.x + 4, .y = lr.y + 22 + @as(f32, @floatFromInt(k)) * (min_hit + 2), .w = lr.w - 8, .h = min_hit };
-            if (ir.y + ir.h > lr.y + lr.h) break;
-            e.rect(ir, if (v.hover == .pattern_preset and v.hover.pattern_preset == k) t.surface_hover else t.surface_raised, t.radius_sm, lr);
-            e.text(.micro, pr.name, ir.x + 6, ir.y + ir.h / 2 + 3.5, t.text_primary, ir);
-            v.node(.{ .pattern_preset = @intCast(k) }, ir, lr);
-        }
+    // D94: the genre pattern library list (closed by default; the Patterns chip opens it)
+    if (SL.lib) |lr| patlib.draw_(v, e, p, lr, body);
+}
+
+/// No MIDI clip yet: the Patterns chip and, when open, the list (a double-click or a drop on
+/// a MIDI track makes the clip).
+fn drawNoClip(v: *View, e: *draw.Emitter, p: *const core.Project, body: Rect) void {
+    const t = &v.tok;
+    const lab = actLabel(.patterns, body.w < 560);
+    const cr = Rect{ .x = body.x + 4, .y = body.y + 2, .w = @max(min_hit, e.measure(.micro, lab) + 12), .h = min_hit };
+    const on = v.pr.pat_lib;
+    const hov = v.hover == .step_act and v.hover.step_act == @intFromEnum(StepAct.patterns);
+    e.rect(cr, if (on) t.accent else if (hov) t.surface_hover else t.surface_raised, @min(6, cr.h / 3), body);
+    e.text(.micro, lab, cr.x + (cr.w - e.measure(.micro, lab)) / 2, cr.y + cr.h / 2 + 3.5, if (on) t.text_on_accent else t.text_primary, cr);
+    v.node(.{ .step_act = @intFromEnum(StepAct.patterns) }, cr, body);
+    e.text(.micro, "Select a MIDI clip, or double-click a pattern for a new one", body.x + 8, body.y + min_hit + 22, t.text_dim, body);
+    if (v.pr.pat_lib) {
+        const lw = libWidth(body.w);
+        patlib.draw_(v, e, p, .{ .x = body.x + body.w - lw, .y = body.y + min_hit + 6, .w = lw - 4, .h = body.h - min_hit - 8 }, body);
     }
 }
 
-/// D94 hook: one entry of the genre pattern library (claude/pattern-library fills this from
-/// `design/patterns/*.zon`: name, genre, steps per row by drum role).
-pub const LibEntry = struct { name: []const u8, genre: []const u8 = "" };
-
-/// The pattern library list shown by the "Patterns" toggle. Empty until D94 lands; the library
-/// thread replaces this with its loader (and `applyPreset`).
-pub fn library() []const LibEntry {
-    return &.{};
+/// Width of the open pattern list beside the step grid.
+pub fn libWidth(w: f32) f32 {
+    return @max(@min(260, w * 0.4), @min(w, 180));
 }
 
-/// D94 hook: apply library preset `k` to clip `c` (no-op until the library exists).
-pub fn applyPreset(v: *View, p: *const core.Project, c: Id, k: usize) void {
-    _ = v;
-    _ = p;
-    _ = c;
-    _ = k;
+/// D94: open / close the pattern library list (closing stops its audition).
+pub fn togglePatterns(v: *View) void {
+    v.pr.pat_lib = !v.pr.pat_lib;
+    if (!v.pr.pat_lib) patlib.closed(v);
 }
 
 /// Run a step action on the current clip (one command each).
 pub fn stepAction(v: *View, p: *const core.Project, a: StepAct) void {
+    if (a == .patterns) return togglePatterns(v);
     const c = currentClip(v, p) orelse return;
     const g = grid(p, c) orelse return;
     switch (a) {
-        .patterns => v.pr.pat_lib = !v.pr.pat_lib,
+        .patterns => togglePatterns(v),
         .page_prev => v.pr.step_page -|= 1,
         .page_next => v.pr.step_page +|= 1,
         .rows_up => v.pr.step_row0 -|= 1,
@@ -446,7 +446,6 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
             const g = grid(p, c) orelse return;
             if (row < g.n_rows) v.pr.step_row = g.rows[row];
         },
-        .pattern_preset => |k| if (currentClip(v, p)) |c| applyPreset(v, p, c, k),
         .pattern_row => |k| {
             var buf: [256]Pattern = undefined;
             const list = patterns(p, &buf);
@@ -514,6 +513,11 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             const c = currentClip(v, p);
             const g = if (c) |cc| grid(p, cc) else null;
             try put(w, first, filter, .{ .id = "step_seq", .parent = area_id, .role = "grid", .name = "Step sequencer", .rect = body, .visible = body.w > 0 and body.h > 0, .value = try F(&vb, "{{\"clip\":{d},\"rows\":{d},\"steps\":{d}}}", .{ c orelse 0, if (g) |gg| gg.n_rows else 0, if (g) |gg| gg.steps else 0 }) });
+            try patlib.writeTree(v, w, first, filter);
+            for (std.enums.values(StepAct)) |sa| {
+                const n = v.findNode(.{ .step_act = @intFromEnum(sa) }) orelse continue;
+                if (g == null) try put(w, first, filter, .{ .id = try F(&idb, "step_seq.act.{s}", .{@tagName(sa)}), .parent = "step_seq", .role = "button", .name = actLabel(sa, false), .rect = n.rect, .visible = true, .actions = "[\"click\"]" });
+            }
             const gg = g orelse return;
             for (std.enums.values(StepAct)) |sa| {
                 const n = v.findNode(.{ .step_act = @intFromEnum(sa) }) orelse continue;

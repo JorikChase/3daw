@@ -30,6 +30,8 @@ const reverb = @import("reverb_ui.zig");
 const tune_ui = @import("tune_ui.zig");
 const warp_ui = @import("warp_ui.zig");
 pub const piano = @import("piano_ui.zig");
+/// D94 genre pattern library (the list beside the step sequencer).
+pub const patlib = @import("patlib_ui.zig");
 pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
 pub const arrsel = @import("arrsel_ui.zig");
@@ -325,8 +327,11 @@ pub const Target = union(enum) {
     /// D93: step-sequencer chips (pattern actions, pages, the pattern library) and row labels.
     step_act: u8,
     step_row: u8,
-    /// D94 hook: a pattern-library preset (index into the library list).
+    /// D94: a pattern-library pattern (flat index into the library), its audition button, the
+    /// list's controls (patlib_ui.Ctl).
     pattern_preset: u16,
+    pat_play: u16,
+    pat_ctl: u8,
     pattern_row: u16,
     clip_gain: Id, // audio clip: its gain line
     // Live-style headers (live_hdr_ui): fold triangle, view switch (I/O S R M), I/O row, clip bar gain slider
@@ -766,6 +771,8 @@ const Drag = union(enum) {
     magic_vel,
     overview_seek,
     pattern_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
+    /// D94: a library pattern carried toward a clip, lane, step grid or Sampler Rack.
+    patlib_drag: struct { index: u16, x0: f32, y0: f32, dragging: bool },
     /// D93: painting step cells (the first cell decided on / off).
     step_paint: struct { on: bool, last: u32 },
     /// D75: a session clip pressed (`held`: its launch button, released on pointer up) or
@@ -1468,6 +1475,7 @@ pub const View = struct {
         automation.computeRows(v, p);
         aero.syncLook(v); // D78: a workspace may bring its own look
         magic.tick(v); // D108: essence balls flow along the waterways
+        @import("patlib_ui.zig").tick(v, p); // D94: pattern audition, a pattern waiting for its new clip
 
         // selection may point at deleted things (undo, MCP)
         if (v.sel_clip) |c| if (p.findClip(c) == null) {
@@ -1621,6 +1629,7 @@ pub const View = struct {
             .key => |e| if (!@import("inst_ui.zig").keyMidi(v, p, e.key, e.mods, e.repeat)) v.keyDown(p, e.key, e.mods),
             .key_up => |e| @import("inst_ui.zig").keyMidiUp(v, e.key),
             .file_drop => |e| {
+                if (@import("patlib_ui.zig").dropFiles(v, e.x, e.y, e.paths)) return; // D94: .zon onto the pattern list
                 // native instruments: onto a drum pad / a sampler's zone map = its samples
                 if (@import("inst_ui.zig").dropTarget(v.hitTest(e.x, e.y))) |dt| {
                     v.req(.{ .inst_sample = .{ .device = dt.dev, .pad = dt.pad, .note = dt.note, .start = if (dt.fill) @import("inst_ui.zig").bankStart(v.rack_bank) else null, .paths = e.paths } });
@@ -1716,7 +1725,8 @@ pub const View = struct {
         if (autoedit.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D31
         if (editors.mixPointerDown(v, p, target, y, clicks)) return;
         switch (target) {
-            .step_cell, .pattern_row, .step_act, .step_row, .pattern_preset => return pattern_ui.pointerDown(v, p, target, x, y, clicks), // R19, D93
+            .step_cell, .pattern_row, .step_act, .step_row => return pattern_ui.pointerDown(v, p, target, x, y, clicks), // R19, D93
+            .pattern_preset, .pat_play, .pat_ctl => return @import("patlib_ui.zig").pointerDown(v, p, target, x, y, clicks), // D94
             else => {},
         }
         if (session_ui.pointerDown(v, p, target, x, y, mods, clicks)) return; // D75
@@ -1878,6 +1888,7 @@ pub const View = struct {
             .area_corner, .float_move, .area_split, .area_tear => av.pointerUp(v, x, y),
             .browser_item => editors.pointerUp(v, L, p, x, y),
             .pattern_drag => pattern_ui.pointerUp(v, L, p, x, y),
+            .patlib_drag => @import("patlib_ui.zig").pointerUp(v, L, p, x, y),
             .sess_clip => session_ui.pointerUp(v, p, x, y, mods),
             .clip_list_drag => edit_ui.pointerUp(v, L, p, x, y),
             // R20 Shuffle: trims move the later clips, moves butt against a neighbour
@@ -2031,6 +2042,7 @@ pub const View = struct {
             .band, .eq_ctl, .eq_cfg => eq.pointerDrag(v, L, p, x, y, mods),
             .area_split, .area_corner, .area_tear, .float_move => av.pointerDrag(v, x, y),
             .pattern_drag, .step_paint => pattern_ui.pointerDrag(v, p, x, y),
+            .patlib_drag => @import("patlib_ui.zig").pointerDrag(v, x, y),
             .sess_clip => session_ui.pointerDrag(v, x, y),
             .clip_gain, .gain_point, .clip_list_drag => edit_ui.pointerDrag(v, L, p, x, y, mods),
             .clip_gain_bar => live_hdr.gainDrag(v, x, y, mods),
@@ -2049,6 +2061,7 @@ pub const View = struct {
         if (v.pal.open) return palette.scroll(v, dy);
         if (v.dialog == .collab) return; // the chat panel is not modal
         if (magic.scrolled(v, x, y, dx, dy, mods)) return; // 3MAGIC: Shift+wheel = route height
+        if (@import("patlib_ui.zig").scrolled(v, x, y, dy)) return; // D94 pattern list
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
         if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;
         // Q on an EQ band handle, value controls of the band panel

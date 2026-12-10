@@ -435,7 +435,11 @@ pub fn write(gpa: std.mem.Allocator, f: *const File) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
     try aw.writer.writeAll("// 3DAW pattern file (docs/patterns.md)\n");
-    try std.zon.stringify.serialize(f.*, .{ .emit_default_optional_fields = false }, &aw.writer);
+    // `.format` / `.version` always written (they have defaults, which ZON would leave out):
+    // the file says what it is.
+    const Out = struct { format: []const u8, version: u32, genre: []const u8, about: []const u8 = "", patterns: []const Pattern };
+    const o: Out = .{ .format = f.format, .version = f.version, .genre = f.genre, .about = f.about, .patterns = f.patterns };
+    try std.zon.stringify.serialize(o, .{ .emit_default_optional_fields = false }, &aw.writer);
     try aw.writer.writeByte('\n');
     return aw.toOwnedSlice();
 }

@@ -2120,6 +2120,7 @@ pub const App = struct {
                     .err => |e| app.sayErr("Panel not saved: {s}", .{e}),
                 }
             },
+            .pattern_file => |x| try app.patternFile(x),
             .dock_editor => |x| if (x.rect) |rc| {
                 app.dockEditor(x.device, rc) catch |e| app.sayWarn("Editor not docked: {t}", .{e});
             } else app.undockEditor(),
@@ -2209,6 +2210,31 @@ pub const App = struct {
         return was;
     }
     /// Choose files / folders to open (empty = cancelled). Paths in `a`.
+    /// D94 pattern library: import `.zon` pattern files into the open list, or save one.
+    fn patternFile(app: *App, x: @FieldType(ui.Request, "pattern_file")) !void {
+        var arena = std.heap.ArenaAllocator.init(app.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        switch (x) {
+            .import => |given| {
+                const paths = if (given.len > 0) given else try app.openFiles(a, .{ .kind = .pattern, .title = "Import patterns", .exts = &.{"zon"}, .multi = true });
+                const w = app.win orelse return;
+                for (paths) |pth| {
+                    const src = Io.Dir.cwd().readFileAlloc(app.io, pth, a, .limited(4 << 20)) catch |e| {
+                        ui.view.patlib.importFailed(&w.view, pth, e);
+                        continue;
+                    };
+                    ui.view.patlib.importText(&w.view, pth, src) catch |e| ui.view.patlib.importFailed(&w.view, pth, e);
+                }
+            },
+            .export_zon => |ex| {
+                const dest = (try app.saveFile(a, .{ .kind = .pattern, .title = "Export pattern", .name = ex.name, .ext = "zon" })) orelse return;
+                try Io.Dir.cwd().writeFile(app.io, .{ .sub_path = dest, .data = ex.zon });
+                app.say("Pattern exported: {s}", .{dest});
+            },
+        }
+    }
+
     pub fn openFiles(app: *App, a: std.mem.Allocator, o: file_dialog.OpenOpts) ![]const []const u8 {
         const was = app.dialogMode();
         defer file_dialog.mode = was;

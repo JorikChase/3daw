@@ -26,7 +26,7 @@ const builtin = @import("builtin");
 const files = @import("files.zig");
 
 /// What the dialog is for: picks the remembered folder (and is reported to the stub).
-pub const Kind = enum { project, audio, midi, interchange, export_audio, export_folder, panel, rack, other };
+pub const Kind = enum { project, audio, midi, interchange, export_audio, export_folder, panel, rack, pattern, other };
 
 pub const OpenOpts = struct {
     kind: Kind = .other,

@@ -5,6 +5,32 @@ through `design/patterns/lib.zig`), parsed by `src/io/patterns.zig`. Users impor
 this format and export clips / Drum Rack patterns to it. The list that shows them is hidden by
 default and opens only on request (D94).
 
+## The list (UI)
+
+The step sequencer's **Patterns** chip opens the list beside the grid (closed by default; the
+grid keeps a bar of steps beside it). `<` / `>` step through the genres, the wheel scrolls the
+rows; each row is a button with the pattern's name, A/B/Fill tag, a mini step preview and a play
+button.
+
+- **Click** a row (or its play button): audition on the current clip's track (else the selected
+  MIDI track) through its instrument, looping at the song tempo; click again, pick another row,
+  apply or close the list to stop. Nothing in the project changes.
+- **Double-click**: apply to the current MIDI clip; with no clip, a new clip on the selected MIDI
+  track after its last clip. One undo step either way.
+- **Drag** onto the step grid (current clip), a MIDI clip in the arrangement (that clip), an
+  empty spot of a MIDI track's lane (a new clip there) or a Sampler Rack panel (its track's clip).
+- Applying replaces the clip's notes in its window with the pattern repeated over the clip (a
+  clip shorter than the pattern grows to it). On a track with a Sampler Rack the drums go onto its
+  pads by name (below) and the list footer names the pads used; a track with a pitched instrument
+  gets the pattern's bass / chords when it has them; otherwise everything plays its GM key.
+- **Import…** reads `.zon` pattern files (also dropped onto the open list) as a genre of their
+  own; a file that is not a pattern file is refused with the reason. **Export** writes the
+  current clip as a one-pattern file (genre "My patterns").
+
+MCP: the list is `patlib` in the UI tree (value: genre, genres, audition state, last message),
+rows `patlib.item.<n>` (click / double_click / drag), `patlib.play.<n>`, `patlib.genre_prev`,
+`patlib.genre_next`, `patlib.import`, `patlib.export_`. User test: `docs/tests/pattern-library/`.
+
 ## File
 
 ```zig
