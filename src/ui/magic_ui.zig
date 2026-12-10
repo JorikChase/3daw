@@ -22,6 +22,7 @@ const T = @import("types.zig");
 const vw = @import("view.zig");
 const anim = @import("anim.zig");
 pub const tm = @import("magic/tilemap.zig");
+pub const flow = @import("magic/flow.zig");
 
 const View = vw.View;
 const Rect = draw.Rect;
@@ -68,6 +69,53 @@ const ground: u8 = 2;
 
 pub const Ball = struct { r: tm.Roll = undefined, hue: u8 = 0, alive: bool = false, ttl: f32 = 0 };
 
+/// D110 sound pipeline (magic/flow.zig): source tile + track, output tile + track, vials, and
+/// the caches the per-frame sync keeps (trace, emissions, arrivals, ball positions).
+pub const Pipe = struct {
+    src: ?[2]i32 = null,
+    out: ?[2]i32 = null,
+    src_track: core.Id = 0,
+    out_track: core.Id = 0,
+    /// Pattern steps (sixteenths) waiting to be written into the pattern clip (null = written;
+    /// after that the clip on the timeline is the truth).
+    pattern: ?[64]u8 = null,
+    pattern_len: u8 = 0,
+    pattern_key: u8 = 48,
+    vials: [flow.max_vials]flow.Vial = undefined,
+    n_vials: u8 = 0,
+    speed: f32 = 1,
+    snap: f32 = 0,
+    /// Instrument for a new output track (the stub patch until the cauldron panel lands).
+    inst: core.project.DeviceKind = .specimen,
+    /// Click / live notes waiting for the live clip to exist (tick, key).
+    live: [32][2]i64 = undefined,
+    n_live: u8 = 0,
+    /// Caches (rebuilt when the map or the config changes).
+    trace: flow.Trace = .{},
+    trace_key: u64 = 0,
+    em: std.ArrayList(flow.Emission) = .empty,
+    arr: std.ArrayList(core.project.NewNote) = .empty,
+    /// Structural edits wait for the project to move (or a few frames) before repeating.
+    wait_rev: u64 = std.math.maxInt(u64),
+    wait_frames: u8 = 0,
+    synced: bool = false,
+    /// D110 "stop returns to start": where play began (Live's start marker); a stop locates back.
+    play_from: core.Tick = 0,
+    was_playing: bool = false,
+    /// Edits may be issued (inside the frame's update only: requests made from an MCP call
+    /// between frames would be dropped when the next frame starts).
+    live_edits: bool = false,
+    /// Vial EQ devices to remove (vial taken away or changed kind).
+    drop: [flow.max_vials]core.Id = undefined,
+    n_drop: u8 = 0,
+    balls: [64]flow.Ball = undefined,
+    n_balls: usize = 0,
+
+    pub fn cfg(pp: *const Pipe) ?flow.Config {
+        return .{ .src = pp.src orelse return null, .out = pp.out orelse return null, .speed = pp.speed, .snap = pp.snap, .vials = pp.vials[0..pp.n_vials] };
+    }
+};
+
 /// Highest height offset the route end can be raised by (units).
 pub const max_zoff: u8 = 40;
 
@@ -101,8 +149,15 @@ pub const State = struct {
     mcp_from: ?[2]i32 = null,
     /// For headless tests / MCP: advance the balls this many seconds on the next frame.
     step_pending: f32 = 0,
+    /// D110: false = balls are a pure function of song time (the pipeline); true = the old
+    /// free-running simulation (kept for A/B tests only).
+    free_mode: bool = false,
+    pipe: Pipe = .{},
 
-    pub fn deinit(s: *State) void {
+    pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
+        s.pipe.trace.deinit(gpa);
+        s.pipe.em.deinit(gpa);
+        s.pipe.arr.deinit(gpa);
         if (s.map) |*m| m.deinit();
         s.map = null;
     }
@@ -266,7 +321,8 @@ pub fn draw_(v: *View, e: *draw.Emitter, i: u16, r: Rect) void {
                 emitElement(v, e, g, rx, ry, el, area);
             }
         }
-        drawBallsOnDiagonal(v, e, g, d, area);
+        drawPipeOnDiagonal(v, e, g, d, area);
+        if (s.free_mode) drawBallsOnDiagonal(v, e, g, d, area) else drawFlowBallsOnDiagonal(v, e, g, d, area);
     }
     // the route end's height as a number next to the ghost
     if (s.hover) |hv| if (s.ghost_z) |gz| if (s.tool == .waterway or s.tool == .cable) {
@@ -695,9 +751,12 @@ fn drawBallsOnDiagonal(v: *View, e: *draw.Emitter, g: Geo, d: i32, clip: Rect) v
     };
 }
 
-/// Per frame: tick the balls with the animation clock (frozen headless; MCP can step).
+/// Per frame: keep the pipeline in step with the project (D110) and place the balls at the song
+/// time; in the old free-running mode, tick them with the animation clock instead.
 pub fn tick(v: *View) void {
     if (v.magic.map == null) return;
+    sync(v, true);
+    if (!v.magic.free_mode) return;
     var dt = v.anim.dt;
     if (v.magic.step_pending > 0) {
         dt += v.magic.step_pending;
@@ -708,6 +767,302 @@ pub fn tick(v: *View) void {
         const st = @min(left, 0.05);
         stepBalls(v, st);
         left -= st;
+    }
+}
+
+// ------------------------------------------------------------------ D110 sound pipeline
+
+const P = core.project;
+const name_src = "3MAGIC Source";
+const name_out = "3MAGIC Out";
+const name_pattern = "3MAGIC pattern";
+const name_live = "3MAGIC live";
+const name_arr = "3MAGIC arrivals";
+const tpq = core.time.ticks_per_quarter;
+/// Coalesce key for regenerated arrivals: one undo step per burst of regeneration.
+const coalesce_arr: u64 = 0x3a61c_0110;
+
+fn trackNamed(p: *const core.Project, name: []const u8) ?*const core.Track {
+    for (p.tracks.items) |*t| if (std.mem.eql(u8, t.name.slice(), name)) return t;
+    return null;
+}
+
+fn trackById(p: *const core.Project, id: core.Id) ?*const core.Track {
+    const i = p.trackIndex(id) orelse return null;
+    return &p.tracks.items[i];
+}
+
+fn clipNamed(t: *const core.Track, name: []const u8) ?*const P.MidiClip {
+    for (t.midi_clips.items) |*c| if (c.lane == P.none and std.mem.eql(u8, c.name.slice(), name)) return c;
+    return null;
+}
+
+/// The trace depends on the built (non-ghost) map and the pipeline config.
+fn traceKey(m: *const tm.Map, c: flow.Config) u64 {
+    var h = std.hash.Wyhash.init(0x110);
+    var y: i32 = 0;
+    while (y < map_h) : (y += 1) {
+        var x: i32 = 0;
+        while (x < map_w) : (x += 1) for (m.run(x, y)) |e| if (!e.isGhost()) h.update(std.mem.asBytes(&e));
+    }
+    h.update(std.mem.asBytes(&c.src));
+    h.update(std.mem.asBytes(&c.out));
+    h.update(std.mem.asBytes(&c.speed));
+    h.update(std.mem.asBytes(&c.snap));
+    for (c.vials) |vl| {
+        h.update(std.mem.asBytes(&vl.x));
+        h.update(std.mem.asBytes(&vl.y));
+    }
+    return h.final();
+}
+
+/// May the sync issue structural edits this frame? (Waits until the project moved since the
+/// last ones, or 20 frames.)
+fn ready(pp: *Pipe, p: *const core.Project) bool {
+    if (!pp.live_edits) return false;
+    if (pp.wait_rev == std.math.maxInt(u64) or p.revision != pp.wait_rev) return true;
+    pp.wait_frames +|= 1;
+    return pp.wait_frames > 20;
+}
+
+fn sent(pp: *Pipe, p: *const core.Project) void {
+    pp.wait_rev = p.revision;
+    pp.wait_frames = 0;
+}
+
+/// Per frame (and after every `magic` op): make the project match the pipeline. Creates the
+/// source / output tracks and their clips once, writes a pending pattern, adds click / live
+/// notes, keeps the vials' filter devices in step, and rewrites the arrivals clip when the
+/// notes the balls deliver changed (a timeline edit of the source clip, a new route, a vial…).
+/// Then places the balls at the song time.
+pub fn sync(v: *View, edits: bool) void {
+    const s = &v.magic;
+    const pp = &s.pipe;
+    pp.live_edits = edits;
+    pp.n_balls = 0;
+    const m = &(s.map orelse return);
+    const p = v.project orelse return;
+    const c = pp.cfg() orelse return;
+    // stop returns to where play began, so every ball goes back to the start too
+    if (!edits) {} else if (v.status.playing) {
+        pp.was_playing = true;
+    } else {
+        if (pp.was_playing) v.req(.{ .transport = .{ .locate = pp.play_from } }) else pp.play_from = v.status.playhead;
+        pp.was_playing = false;
+    }
+    if (edits) {
+        for (pp.drop[0..pp.n_drop]) |d| v.edit(.{ .remove_device = .{ .device = d } }, 0);
+        pp.n_drop = 0;
+    }
+    // tracks: adopt by name, else create (once)
+    if (pp.src_track == 0) if (trackNamed(p, name_src)) |t| {
+        pp.src_track = t.id;
+    };
+    if (pp.out_track == 0) if (trackNamed(p, name_out)) |t| {
+        pp.out_track = t.id;
+    };
+    const st = trackById(p, pp.src_track) orelse {
+        pp.src_track = 0;
+        if (ready(pp, p)) {
+            v.edit(.{ .add_track = .{ .name = core.Name.from(name_src), .kind = .midi, .color = 0x62c96a } }, 0);
+            sent(pp, p);
+        }
+        return;
+    };
+    const ot = trackById(p, pp.out_track) orelse {
+        pp.out_track = 0;
+        if (ready(pp, p)) {
+            v.edit(.{ .add_track = .{ .name = core.Name.from(name_out), .kind = .midi, .color = 0xffae48 } }, 0);
+            sent(pp, p);
+        }
+        return;
+    };
+    if (P.instrumentIndex(ot) == null and ready(pp, p)) {
+        v.edit(.{ .set_instrument = .{ .track = ot.id, .kind = pp.inst } }, 0);
+        sent(pp, p);
+    }
+    // the pattern clip (4 bars, a 1-bar loop) and the pattern written into it once
+    if (pp.pattern) |*pat| {
+        if (clipNamed(st, name_pattern)) |pc| {
+            if (ready(pp, p)) {
+                var buf: [64]P.NewNote = undefined;
+                const n = flow.patternNotes(pat[0..pp.pattern_len], pp.pattern_key, &buf);
+                var ids: [256]core.Id = undefined;
+                var k: usize = 0;
+                const key = if (pc.link != P.none) pc.link else pc.id;
+                for (st.notes.items) |nt| if (nt.clip == key and k < ids.len) {
+                    ids[k] = nt.id;
+                    k += 1;
+                };
+                if (k > 0) v.edit(.{ .remove_notes = .{ .notes = v.batch.allocator().dupe(core.Id, ids[0..k]) catch return } }, 0);
+                if (n > 0) v.edit(.{ .add_notes = .{ .clip = pc.id, .notes = v.batch.allocator().dupe(P.NewNote, buf[0..n]) catch return } }, 0);
+                const bar = 4 * tpq;
+                const lap: i64 = @divTrunc(@as(i64, pp.pattern_len) + 15, 16) * bar;
+                v.edit(.{ .set_clip_loop = .{ .clip = pc.id, .on = true, .start = 0, .end = @max(bar, lap) } }, 0);
+                pp.pattern = null;
+                sent(pp, p);
+                return;
+            }
+        } else if (ready(pp, p)) {
+            v.edit(.{ .add_midi_clip = .{ .track = st.id, .start = 0, .length = 16 * tpq, .name = core.Name.from(name_pattern), .color = 0x62c96a } }, 0);
+            sent(pp, p);
+            return;
+        }
+    }
+    // click / live notes: into the live clip at their song time
+    if (pp.n_live > 0) {
+        if (clipNamed(st, name_live)) |lc| {
+            if (ready(pp, p)) {
+                for (pp.live[0..pp.n_live]) |ln| v.edit(.{ .add_note = .{ .clip = lc.id, .tick = ln[0] - lc.start + lc.offset, .length = @divExact(tpq, 4), .key = @intCast(ln[1]), .velocity = 0.9 } }, 0);
+                pp.n_live = 0;
+                sent(pp, p);
+            }
+        } else if (ready(pp, p)) {
+            v.edit(.{ .add_midi_clip = .{ .track = st.id, .start = 0, .length = 256 * tpq, .name = core.Name.from(name_live), .color = 0x3fb6e8 } }, 0);
+            sent(pp, p);
+            return;
+        }
+    }
+    if (clipNamed(st, name_live)) |lc| if (lc.loop.on and ready(pp, p)) {
+        v.edit(.{ .set_clip_loop = .{ .clip = lc.id, .on = false, .start = 0, .end = lc.length } }, 0);
+        sent(pp, p);
+    };
+    // the trace (cached on the map + config)
+    const tk_ = traceKey(m, c);
+    if (tk_ != pp.trace_key or pp.trace.samples.items.len == 0) {
+        pp.trace.deinit(v.gpa);
+        pp.trace = flow.trace(v.gpa, m, c) catch .{};
+        pp.trace_key = tk_;
+    }
+    flow.emissions(v.gpa, p, st.id, 0, &pp.em) catch return;
+    flow.arrivals(v.gpa, pp.em.items, &pp.trace, c, &pp.arr) catch return;
+    // vials with a filter: an EQ (one high-cut band) on the output track, bypassed when the
+    // balls do not pass the vial
+    for (pp.vials[0..pp.n_vials], 0..) |*vl, i| if (vl.kind == .filter) {
+        var dev: ?*const core.Device = null;
+        for (ot.devices.items) |*d| if (d.id == vl.device) {
+            dev = d;
+        };
+        if (dev == null) {
+            vl.device = 0;
+            // adopt the newest EQ no other vial owns
+            var j = ot.devices.items.len;
+            while (j > 0) {
+                j -= 1;
+                const d = &ot.devices.items[j];
+                if (d.kind != .eq) continue;
+                var owned = false;
+                for (pp.vials[0..pp.n_vials]) |o| owned = owned or o.device == d.id;
+                if (!owned) {
+                    vl.device = d.id;
+                    dev = d;
+                    break;
+                }
+            }
+        }
+        const d = dev orelse {
+            if (ready(pp, p)) {
+                v.edit(.{ .add_device = .{ .track = ot.id, .kind = .eq } }, 0);
+                sent(pp, p);
+            }
+            return;
+        };
+        const want = core.EqBand{ .on = true, .kind = .high_cut, .freq_hz = std.math.clamp(vl.value, 20, 20_000), .slope_db = 24 };
+        const b0 = d.eq[0];
+        if (edits and (!b0.on or b0.kind != .high_cut or b0.freq_hz != want.freq_hz or b0.slope_db != want.slope_db)) v.edit(.{ .set_eq_band = .{ .device = d.id, .band = 0, .value = want } }, 0);
+        const by = !pp.trace.passes(i) or pp.trace.arrive == null;
+        if (edits and d.bypass != by) v.edit(.{ .set_device_bypass = .{ .device = d.id, .on = by } }, 0);
+    };
+    // the arrivals clip on the output track: rewritten when its notes differ
+    const want_hash = flow.notesHash(pp.arr.items);
+    const ac = clipNamed(ot, name_arr) orelse {
+        pp.synced = false;
+        if (ready(pp, p)) {
+            v.edit(.{ .add_midi_clip = .{ .track = ot.id, .start = 0, .length = 64 * tpq, .name = core.Name.from(name_arr), .color = 0xffae48 } }, 0);
+            sent(pp, p);
+        }
+        placeBalls(v);
+        return;
+    };
+    var have: std.ArrayList(P.NewNote) = .empty;
+    defer have.deinit(v.gpa);
+    var ids: std.ArrayList(core.Id) = .empty;
+    defer ids.deinit(v.gpa);
+    const akey = if (ac.link != P.none) ac.link else ac.id;
+    for (ot.notes.items) |nt| if (nt.clip == akey) {
+        have.append(v.gpa, .{ .tick = ac.start + nt.tick - ac.offset, .length = nt.length, .key = nt.key, .velocity = nt.velocity }) catch {};
+        ids.append(v.gpa, nt.id) catch {};
+    };
+    var end: core.Tick = 4 * tpq;
+    for (pp.arr.items) |nt| end = @max(end, nt.tick + nt.length);
+    const len = @divTrunc(end + 4 * tpq - 1, 4 * tpq) * 4 * tpq;
+    pp.synced = flow.notesHash(have.items) == want_hash and ac.start == 0 and !ac.loop.on and ac.length >= len;
+    if (!pp.synced and ready(pp, p)) {
+        if (ac.start != 0 or ac.length < len or ac.offset != 0) v.edit(.{ .trim_midi_clip = .{ .clip = ac.id, .start = 0, .length = @max(len, ac.length), .offset = 0 } }, coalesce_arr);
+        if (ac.loop.on) v.edit(.{ .set_clip_loop = .{ .clip = ac.id, .on = false, .start = 0, .end = @max(len, ac.length) } }, coalesce_arr);
+        if (ids.items.len > 0) v.edit(.{ .remove_notes = .{ .notes = v.batch.allocator().dupe(core.Id, ids.items) catch return } }, coalesce_arr);
+        if (pp.arr.items.len > 0) v.edit(.{ .add_notes = .{ .clip = ac.id, .notes = v.batch.allocator().dupe(P.NewNote, pp.arr.items) catch return } }, coalesce_arr);
+        sent(pp, p);
+    }
+    placeBalls(v);
+}
+
+/// Balls at the song time (the playhead): a pure function of it.
+fn placeBalls(v: *View) void {
+    const pp = &v.magic.pipe;
+    const c = pp.cfg() orelse return;
+    pp.n_balls = flow.ballsAt(pp.em.items, &pp.trace, c, v.status.playhead, &pp.balls);
+}
+
+const ramp7 = [_][]const u8{ "#e8463c", "#f28a2e", "#f2cf3f", "#62c96a", "#3fb6e8", "#8270f0", "#d870e8" };
+
+fn viewPos(s: *const State, mx: f32, my: f32) [2]f32 {
+    return .{ if (s.rot == 0) mx else @as(f32, map_w) - mx, if (s.rot == 0) my else @as(f32, map_h) - my };
+}
+
+fn drawFlowBallsOnDiagonal(v: *View, e: *draw.Emitter, g: Geo, d: i32, clip: Rect) void {
+    const s = &v.magic;
+    for (s.pipe.balls[0..s.pipe.n_balls]) |b| {
+        const f = viewPos(s, b.x, b.y);
+        if (@as(i32, @intFromFloat(@floor(f[0] + f[1] - 0.5))) != d) continue;
+        const z = b.z + 2;
+        const px = g.ox + (f[0] - f[1]) * g.hw;
+        const py = g.oy + (f[0] + f[1]) * g.hw * 0.5 - z * g.unit;
+        const r = @round(g.hw * 0.2 / g.ap) * g.ap;
+        // hue = pitch class through the colour wheel
+        prim.orb(e, @round(px / g.ap) * g.ap, @round((py - r) / g.ap) * g.ap, r, hex(ramp7[(b.key % 12) * 7 / 12]), .{ .look = .flat, .level = 0.7 }, clip);
+        prim.shape(e, .{ .x = @round(px / g.ap) * g.ap - r * 0.5, .y = @round((py - r) / g.ap) * g.ap - r * 0.6, .w = g.ap, .h = g.ap }, hex("#f0faf5"), .{}, clip);
+    }
+}
+
+/// The source (green emitter), output (amber basin) and vials (small flasks) on their tiles.
+fn drawPipeOnDiagonal(v: *View, e: *draw.Emitter, g: Geo, d: i32, clip: Rect) void {
+    const s = &v.magic;
+    const m = &(s.map orelse return);
+    const pp = &s.pipe;
+    const Mark = struct { t: [2]i32, body: []const u8, light: []const u8, k: f32, h: f32 };
+    var marks: [2 + flow.max_vials]Mark = undefined;
+    var n: usize = 0;
+    if (pp.src) |t| {
+        marks[n] = .{ .t = t, .body = "#2e5a34", .light = "#62c96a", .k = 0.42, .h = 3 };
+        n += 1;
+    }
+    if (pp.out) |t| {
+        marks[n] = .{ .t = t, .body = "#6a4a2a", .light = "#ffae48", .k = 0.5, .h = 2 };
+        n += 1;
+    }
+    for (pp.vials[0..pp.n_vials]) |vl| {
+        marks[n] = .{ .t = .{ vl.x, vl.y }, .body = "#33505a", .light = if (vl.kind == .filter) "#3fb6e8" else "#d870e8", .k = 0.26, .h = 6 };
+        n += 1;
+    }
+    for (marks[0..n]) |mk| {
+        const vt = toView(s, mk.t[0], mk.t[1]);
+        if (vt[0] + vt[1] != d or !m.inBounds(mk.t[0], mk.t[1])) continue;
+        const z: f32 = if (m.linkAt(.channel, mk.t[0], mk.t[1])) |ch| @floatFromInt(ch.clear) else @floatFromInt(groundAt(m, mk.t[0], mk.t[1]));
+        const top0 = proj(g, vt[0], vt[1], z + mk.h);
+        const hw = @round(g.hw * mk.k / g.ap) * g.ap;
+        const top = [2]f32{ top0[0], @round((top0[1] + g.hw * 0.5 - hw * 0.5) / g.ap) * g.ap };
+        iso(e, g, top, hw, mk.h * g.unit, 3, 0, hex(mk.body), rgb24(mk.light), 0, clip);
     }
 }
 
@@ -764,9 +1119,74 @@ pub fn mcp(v: *View, op: []const u8, args: struct { name: []const u8 = "", x: i3
             st.mcp_from = null;
             st.mcp_hover = .{ args.x, args.y };
         }
+    } else if (eq(u8, op, "magic_source")) {
+        // D110 pattern source on the channel tile x,y; name = pattern steps (sixteenths, x = hit,
+        // X = accent; empty keeps the clip as it is), n = MIDI key (default 48)
+        st.pipe.src = .{ args.x, args.y };
+        if (args.name.len > 0) {
+            var pat: [64]u8 = @splat('.');
+            const k = @min(args.name.len, 64);
+            @memcpy(pat[0..k], args.name[0..k]);
+            st.pipe.pattern = pat;
+            st.pipe.pattern_len = @intCast(k);
+        }
+        if (args.n > 0) st.pipe.pattern_key = @intFromFloat(std.math.clamp(args.n, 0, 127));
+    } else if (eq(u8, op, "magic_output")) {
+        // D110 output on the channel tile x,y = a real track (name = specimen | drums | sampler:
+        // the stub patch for a new output track until the cauldron panel lands)
+        st.pipe.out = .{ args.x, args.y };
+        if (std.meta.stringToEnum(core.project.DeviceKind, args.name)) |k| if (core.project.isInstrumentKind(k)) {
+            st.pipe.inst = k;
+        };
+    } else if (eq(u8, op, "magic_vial")) {
+        // D110 vial on the channel tile x,y: name = filter (n = cutoff Hz) | pitch (n = semitones)
+        // | off (remove the vial there)
+        var i: usize = 0;
+        while (i < st.pipe.n_vials) : (i += 1) if (st.pipe.vials[i].x == args.x and st.pipe.vials[i].y == args.y) break;
+        if (eq(u8, args.name, "off")) {
+            if (i < st.pipe.n_vials) {
+                dropDevice(&st.pipe, st.pipe.vials[i].device);
+                std.mem.copyForwards(flow.Vial, st.pipe.vials[i .. st.pipe.n_vials - 1], st.pipe.vials[i + 1 .. st.pipe.n_vials]);
+                st.pipe.n_vials -= 1;
+            }
+        } else {
+            const kind: flow.VialKind = if (eq(u8, args.name, "pitch")) .pitch else .filter;
+            if (i == st.pipe.n_vials) {
+                if (i == flow.max_vials) return error.TooManyVials;
+                st.pipe.n_vials += 1;
+                st.pipe.vials[i] = .{ .x = args.x, .y = args.y, .kind = kind, .value = 0 };
+            }
+            const vl = &st.pipe.vials[i];
+            if (vl.kind != kind) {
+                dropDevice(&st.pipe, vl.device);
+                vl.device = 0;
+            }
+            vl.kind = kind;
+            vl.value = if (kind == .filter) (if (args.n > 0) args.n else 800) else args.n;
+        }
+    } else if (eq(u8, op, "magic_flow")) {
+        // flow speed (n, 1 = cruise) and travel snap (name = off | beat | half | bar)
+        if (args.n > 0) st.pipe.speed = std.math.clamp(args.n, 0.1, 8);
+        if (eq(u8, args.name, "off")) st.pipe.snap = 0 else if (eq(u8, args.name, "beat")) st.pipe.snap = 1 else if (eq(u8, args.name, "half")) st.pipe.snap = 0.5 else if (eq(u8, args.name, "bar")) st.pipe.snap = 4;
+    } else if (eq(u8, op, "magic_click")) {
+        // drop one ball now (a note at the playhead into the live clip); n = key (default the
+        // pattern key)
+        if (st.pipe.n_live < st.pipe.live.len) {
+            st.pipe.live[st.pipe.n_live] = .{ v.status.playhead, if (args.n > 0) @intFromFloat(std.math.clamp(args.n, 0, 127)) else st.pipe.pattern_key };
+            st.pipe.n_live += 1;
+        }
+    } else if (eq(u8, op, "magic_mode")) {
+        // name = free: the old free-running balls (A/B only); locked (default): song time
+        st.free_mode = eq(u8, args.name, "free");
+        for (&st.balls) |*b| b.alive = false;
+        st.spawn_acc = 0;
+    } else if (eq(u8, op, "magic_balls")) {
+        // ball positions at song time n (beats); handled in writeState
     } else if (eq(u8, op, "magic_step")) {
         st.step_pending += if (args.n > 0) args.n else 1;
     } else if (!eq(u8, op, "magic_state")) return error.UnknownOp;
+    sync(v, false);
+    if (eq(u8, op, "magic_balls")) return writeBalls(v, @intFromFloat(@round(@as(f64, args.n) * @as(f64, @floatFromInt(tpq)))), s);
     try writeState(v, s);
 }
 
@@ -828,8 +1248,119 @@ pub fn writeState(v: *View, s: *std.json.Stringify) !void {
     try s.endObject();
     var balls: u32 = 0;
     for (st.balls) |b| balls += @intFromBool(b.alive);
+    if (!st.free_mode) balls = @intCast(st.pipe.n_balls);
     try s.objectField("balls");
     try s.write(balls);
+    try s.objectField("mode");
+    try s.write(if (st.free_mode) "free" else "locked");
+    if (st.free_mode) {
+        // the old simulation's positions (A/B: compare against the song-time ones)
+        try s.objectField("ball_positions");
+        try s.beginArray();
+        for (st.balls) |b| if (b.alive) {
+            const l = b.r.local(m);
+            try s.write([3]f32{ @as(f32, @floatFromInt(b.r.x)) + l.u, @as(f32, @floatFromInt(b.r.y)) + l.v, l.z });
+        };
+        try s.endArray();
+    }
+    try s.objectField("playhead");
+    try s.write(v.status.playhead);
+    try writePipe(v, s);
+    try s.endObject();
+}
+
+fn writePipe(v: *View, s: *std.json.Stringify) !void {
+    const pp = &v.magic.pipe;
+    try s.objectField("pipeline");
+    try s.beginObject();
+    try s.objectField("source");
+    try s.write(pp.src);
+    try s.objectField("output");
+    try s.write(pp.out);
+    try s.objectField("source_track");
+    try s.write(pp.src_track);
+    try s.objectField("output_track");
+    try s.write(pp.out_track);
+    try s.objectField("speed");
+    try s.write(pp.speed);
+    try s.objectField("snap_beats");
+    try s.write(pp.snap);
+    const c = pp.cfg();
+    try s.objectField("travel_beats");
+    try s.write(if (c) |cc| pp.trace.travel(cc) else null);
+    try s.objectField("travel_raw_beats");
+    try s.write(pp.trace.arrive);
+    try s.objectField("transpose");
+    try s.write(if (c) |cc| pp.trace.transpose(cc) else 0);
+    try s.objectField("vials");
+    try s.beginArray();
+    for (pp.vials[0..pp.n_vials], 0..) |vl, i| {
+        try s.beginObject();
+        try s.objectField("x");
+        try s.write(vl.x);
+        try s.objectField("y");
+        try s.write(vl.y);
+        try s.objectField("kind");
+        try s.write(@tagName(vl.kind));
+        try s.objectField("value");
+        try s.write(vl.value);
+        try s.objectField("device");
+        try s.write(vl.device);
+        try s.objectField("passed");
+        try s.write(pp.trace.passes(i));
+        try s.endObject();
+    }
+    try s.endArray();
+    try s.objectField("emissions");
+    try s.write(pp.em.items.len);
+    try s.objectField("arrivals");
+    try s.write(pp.arr.items.len);
+    try s.objectField("first_arrivals");
+    try s.beginArray();
+    for (pp.arr.items[0..@min(8, pp.arr.items.len)]) |nt| try s.write([2]i64{ nt.tick, nt.key });
+    try s.endArray();
+    try s.objectField("synced");
+    try s.write(pp.synced);
+    try s.objectField("ball_positions");
+    try writeBallList(pp.balls[0..pp.n_balls], s);
+    try s.endObject();
+}
+
+fn writeBallList(bs: []const flow.Ball, s: *std.json.Stringify) !void {
+    try s.beginArray();
+    for (bs) |b| {
+        try s.beginObject();
+        try s.objectField("x");
+        try s.write(b.x);
+        try s.objectField("y");
+        try s.write(b.y);
+        try s.objectField("z");
+        try s.write(b.z);
+        try s.objectField("key");
+        try s.write(b.key);
+        try s.objectField("emit");
+        try s.write(b.emit);
+        try s.endObject();
+    }
+    try s.endArray();
+}
+
+fn dropDevice(pp: *Pipe, d: core.Id) void {
+    if (d == 0 or pp.n_drop == pp.drop.len) return;
+    pp.drop[pp.n_drop] = d;
+    pp.n_drop += 1;
+}
+
+/// `magic balls`: where every ball is at song time `t` (ticks), without moving the playhead.
+fn writeBalls(v: *View, t: core.Tick, s: *std.json.Stringify) !void {
+    const pp = &v.magic.pipe;
+    var buf: [64]flow.Ball = undefined;
+    const n = if (pp.cfg()) |c| flow.ballsAt(pp.em.items, &pp.trace, c, t, &buf) else 0;
+    try s.beginObject();
+    try s.objectField("tick");
+    try s.write(t);
+    try s.objectField("balls");
+    try writeBallList(buf[0..n], s);
     try s.endObject();
 }
 
