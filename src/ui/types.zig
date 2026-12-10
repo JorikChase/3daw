@@ -46,6 +46,8 @@ pub const Status = struct {
     /// One meter per track, in `project.tracks` order. Shorter slices are allowed (rest = silent).
     meters: []const Meter = &.{},
     master: Meter = .{},
+    /// Settings ▸ Updates (D112).
+    update: UpdateView = .{},
     /// Optional engine load 0..1 shown in the transport bar.
     cpu: f32 = 0,
     /// One-line status shown in the transport bar (.als import summary, preview errors,
@@ -179,6 +181,23 @@ pub const SettingsReq = union(enum) {
     exclusive_arm: bool,
     exclusive_solo: bool,
     midi_port: struct { index: u8, on: bool },
+    /// Settings ▸ Updates (D112, src/app/update.zig)
+    update_check,
+    update_install,
+    update_relaunch,
+    update_auto: bool,
+};
+
+/// Settings ▸ Updates: the packaged app's update state (D112).
+pub const UpdatePhase = enum { off, idle, checking, up_to_date, available, too_new_macos, installing, ready, failed };
+pub const UpdateView = struct {
+    phase: UpdatePhase = .off,
+    /// This build ("0.1.2345") and the release found ("" before a check).
+    current: []const u8 = "",
+    found: []const u8 = "",
+    /// Release notes' first line, or why the last check/install failed.
+    note: []const u8 = "",
+    auto: bool = true,
 };
 
 // ---- D79 analysis devices: what the panels draw, computed by the app (dsp.analysis.analyze)

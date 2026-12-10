@@ -28,9 +28,33 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         const date = b.runAllowFail(&.{ "date", "+%Y%m%d" }, &code, .ignore) catch "";
         break :blk b.fmt("{s}-{s}", .{ std.mem.trim(u8, hash, " \n"), std.mem.trim(u8, date, " \n") });
     };
+    // D112 version from git: build number = commit count of HEAD (grows with every commit on
+    // main, so a newer release always has a larger one); version = <major.minor from
+    // build.zig.zon>.<build number>. -Dbuild_number=… overrides (CI, reproducible packages).
+    const build_number = b.option(u32, "build_number", "Build number (default: git commit count)") orelse blk: {
+        var code: u8 = 0;
+        const n = b.runAllowFail(&.{ "git", "-C", b.build_root.path orelse ".", "rev-list", "--count", "HEAD" }, &code, .ignore) catch break :blk 0;
+        break :blk std.fmt.parseInt(u32, std.mem.trim(u8, n, " \n"), 10) catch 0;
+    };
+    const zon_version = @import("../../build.zig.zon").version;
+    const minor_end = std.mem.lastIndexOfScalar(u8, zon_version, '.') orelse zon_version.len;
+    const version = b.fmt("{s}.{d}", .{ zon_version[0..minor_end], build_number });
+    // Ed25519 public key that release manifests must be signed with (docs/release.md); empty =
+    // releases are checked by sha256 over https only.
+    const pubkey = b.option([]const u8, "update_pubkey", "Release-signing public key (64 hex)") orelse blk: {
+        const f = b.build_root.handle.readFileAlloc(b.graph.io, "buildcfg/update_pubkey.hex", b.allocator, .limited(256)) catch break :blk "";
+        break :blk std.mem.trim(u8, f, " \r\n\t");
+    };
     const bopts = b.addOptions();
     bopts.addOption([]const u8, "build_id", build_id);
+    bopts.addOption([]const u8, "version", version);
+    bopts.addOption(u32, "build_number", build_number);
+    bopts.addOption([]const u8, "update_pubkey", pubkey);
     app.addOptions("app_build", bopts);
+    // D112 updater logic (std only): shared with tools/update_manifest.zig
+    const upd = b.createModule(.{ .root_source_file = b.path("src/app/update.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
+    app.addImport("update", upd);
+    c.addTests(b, "update", upd);
 
     // Windows: the app shell (log files, pids, signals, the MCP discovery file, the plugin
     // sandbox) is POSIX; its Win32 port is the next step (docs/ports/README.md). The libraries
@@ -51,6 +75,28 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const run = b.addRunArtifact(exe);
     if (b.args) |args| run.addArgs(args);
     b.step("run", "Run 3DAW").dependOn(&run.step);
+
+    // D112: zig-out/3DAW.app from this build (Info.plist with the git version, resources,
+    // ad-hoc signature with the microphone entitlement). scripts/bundle.sh does the work.
+    if (c.target.result.os.tag == .macos) {
+        const bundle = b.addSystemCommand(&.{"/bin/sh"});
+        bundle.addFileArg(b.path("scripts/bundle.sh"));
+        bundle.addArgs(&.{ "--prefix", b.install_prefix, "--version", version, "--build", b.fmt("{d}", .{build_number}), "--build-id", build_id });
+        if (b.option([]const u8, "minos", "Minimum macOS written into the bundle (default: as built)")) |m| bundle.addArgs(&.{ "--minos", m });
+        if (b.option([]const u8, "sign_identity", "codesign identity (default \"-\": ad-hoc)")) |id| bundle.addArgs(&.{ "--identity", id });
+        bundle.setCwd(b.path("."));
+        bundle.step.dependOn(b.getInstallStep());
+        bundle.has_side_effects = true;
+        b.step("app", "Package zig-out/3DAW.app (signed ad-hoc, own microphone permission)").dependOn(&bundle.step);
+
+        // Release tool: zip + signed update.json (docs/release.md). Never uploads anything.
+        const tmod2 = b.createModule(.{ .root_source_file = b.path("tools/update_manifest.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
+        tmod2.addImport("update", b.createModule(.{ .root_source_file = b.path("src/app/update.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }));
+        const tool = b.addExecutable(.{ .name = "update-manifest", .root_module = tmod2 });
+        const trun2 = b.addRunArtifact(tool);
+        if (b.args) |args| trun2.addArgs(args);
+        b.step("update-manifest", "Write update.json for a release zip (docs/release.md)").dependOn(&trun2.step);
+    }
 
     const tmod = b.createModule(.{
         .root_source_file = b.path("tests/app/flow.zig"),

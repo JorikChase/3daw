@@ -1,0 +1,271 @@
+{
+  "date": "2026-12-10 10:35",
+  "build": "464",
+  "checks": [
+    {
+      "id": "plist-id",
+      "step": 1,
+      "pass": true,
+      "detail": "org.3daw.dev"
+    },
+    {
+      "id": "plist-version-git",
+      "step": 1,
+      "pass": true,
+      "detail": "0.1.464 build 464 (git rev-list --count HEAD = 464)"
+    },
+    {
+      "id": "plist-mic",
+      "step": 1,
+      "pass": true,
+      "detail": "3DAW records audio from your input when a track is armed."
+    },
+    {
+      "id": "plist-icon",
+      "step": 1,
+      "pass": true,
+      "detail": "CFBundleIconFile absent: the repo has no icon yet (design/icon/3DAW.icns or icon-1024.png is picked up)"
+    },
+    {
+      "id": "codesign-verify",
+      "step": 1,
+      "pass": true,
+      "detail": "<repo>/zig-out/3DAW.app: satisfies its Designated Requirement"
+    },
+    {
+      "id": "entitlement-audio-input",
+      "step": 1,
+      "pass": true,
+      "detail": "{\"com.apple.security.cs.allow-jit\": true, \"com.apple.security.cs.allow-unsigned-executable-memory\": true, \"com.apple.security.cs.disable-library-validation\": true, \"com.apple.security.device.audio-input\": true}"
+    },
+    {
+      "id": "hardened-runtime",
+      "step": 1,
+      "pass": true,
+      "detail": "flags 0x10002(adhoc,runtime)"
+    },
+    {
+      "id": "gatekeeper-info",
+      "step": 1,
+      "pass": true,
+      "detail": "spctl (read-only): <repo>/zig-out/3DAW.app: rejected (expected for an ad-hoc build that was not downloaded: no quarantine, so it opens)"
+    },
+    {
+      "id": "bundle-no-plugin-scan",
+      "step": 3,
+      "pass": true,
+      "detail": "log: 'plugin scan skipped \u2026' present"
+    },
+    {
+      "id": "bundle-resources",
+      "step": 2,
+      "pass": true,
+      "detail": "resources from the bundle: <repo>/zig-out/3DAW.app/Contents/MacOS/../Resources"
+    },
+    {
+      "id": "A-attribution",
+      "step": 2,
+      "pass": true,
+      "detail": "terminal launch: bundle None, responsible '~/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude', mic denied"
+    },
+    {
+      "id": "B-attribution",
+      "step": 2,
+      "pass": true,
+      "detail": "bundle launch: responsible '<repo>/zig-out/3DAW.app/Contents/MacOS/3daw', mic not_asked"
+    },
+    {
+      "id": "B-version",
+      "step": 2,
+      "pass": true,
+      "detail": "status_get.app: 0.1.464 build 464, update idle, auto False"
+    },
+    {
+      "id": "startup-ab",
+      "step": 2,
+      "pass": true,
+      "detail": "median to MCP: terminal 0.64 s, bundle 0.61 s; to window: 0.85 s / 0.68 s"
+    },
+    {
+      "id": "release-build",
+      "step": 4,
+      "pass": true,
+      "detail": "zig build app -Dbuild_number=465 (38 s): <scratch>/out-next/.3DAW.app.tmp: replacing existing signature"
+    },
+    {
+      "id": "manifest-tool",
+      "step": 4,
+      "pass": true,
+      "detail": "<scratch>/release/update.json: 0.1.465 build 465, 31199180 bytes, sha256 3c142b7866b3f8ec83f7d29c701984f71b8220716e96592291186ac159dc1af0, signed | ok: 0.1.465 build 465 signature valid, zip matches"
+    },
+    {
+      "id": "update-found",
+      "step": 4,
+      "pass": true,
+      "detail": "status_get.app: {\"update\": \"available\", \"update_found\": \"0.1.465\", \"update_note\": \"Fake release for the app-package user test\", \"update_auto\": true}"
+    },
+    {
+      "id": "badge",
+      "step": 4,
+      "pass": true,
+      "detail": "transport.settings carries update_badge (a dot on the gear, no popup)"
+    },
+    {
+      "id": "install",
+      "step": 4,
+      "pass": true,
+      "detail": "phase ready Fake release for the app-package user test"
+    },
+    {
+      "id": "swap",
+      "step": 4,
+      "pass": true,
+      "detail": "Apps/3DAW.app is now build 465; old copy kept hidden: ['.3DAW-old-97254.app']"
+    },
+    {
+      "id": "swap-signature",
+      "step": 4,
+      "pass": true,
+      "detail": "the swapped-in bundle verifies"
+    },
+    {
+      "id": "old-exits",
+      "step": 4,
+      "pass": true,
+      "detail": "pid 97254 quit for the relaunch"
+    },
+    {
+      "id": "relaunched",
+      "step": 4,
+      "pass": true,
+      "detail": "new instance pid 97266 after 1.9 s: build 465, up_to_date, same arguments; MCP on 56416 (7690 was in TIME_WAIT)"
+    },
+    {
+      "id": "cleanup",
+      "step": 4,
+      "pass": true,
+      "detail": "old copy removed at the next start"
+    },
+    {
+      "id": "no-crash-reports",
+      "step": 0,
+      "pass": true,
+      "detail": "new 3daw*.ips: []"
+    }
+  ],
+  "startup_runs": {
+    "A_terminal": [
+      {
+        "mcp_s": 1.811,
+        "window_s": 1.896
+      },
+      {
+        "mcp_s": 0.64,
+        "window_s": 0.846
+      },
+      {
+        "mcp_s": 0.596,
+        "window_s": 0.825
+      },
+      {
+        "mcp_s": 0.587,
+        "window_s": 0.841
+      },
+      {
+        "mcp_s": 0.644,
+        "window_s": 0.863
+      }
+    ],
+    "B_bundle": [
+      {
+        "mcp_s": 5.036,
+        "window_s": 5.059
+      },
+      {
+        "mcp_s": 0.606,
+        "window_s": 0.675
+      },
+      {
+        "mcp_s": 0.609,
+        "window_s": 0.629
+      },
+      {
+        "mcp_s": 0.629,
+        "window_s": 0.696
+      },
+      {
+        "mcp_s": 0.529,
+        "window_s": 0.552
+      }
+    ]
+  },
+  "info": {
+    "plist": {
+      "CFBundleIdentifier": "org.3daw.dev",
+      "CFBundleShortVersionString": "0.1.464",
+      "CFBundleVersion": "464",
+      "TDAWBuildId": "57c1264-20261210",
+      "LSMinimumSystemVersion": "26.6",
+      "NSMicrophoneUsageDescription": "3DAW records audio from your input when a track is armed.",
+      "CFBundleIconFile": null
+    },
+    "codesign": {
+      "flags": "0x10002(adhoc,runtime)",
+      "signature": "adhoc",
+      "entitlements": {
+        "com.apple.security.cs.allow-jit": true,
+        "com.apple.security.cs.allow-unsigned-executable-memory": true,
+        "com.apple.security.cs.disable-library-validation": true,
+        "com.apple.security.device.audio-input": true
+      }
+    },
+    "gatekeeper": "<repo>/zig-out/3DAW.app: rejected",
+    "A_app_status": {
+      "version": "0.1.464",
+      "build": 464,
+      "bundle": null,
+      "update": "off",
+      "update_found": "",
+      "update_note": "",
+      "update_auto": false,
+      "update_url": "https://github.com/JorikChase/3daw/releases/latest/download/update.json",
+      "microphone": "denied",
+      "responsible": "~/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude"
+    },
+    "B_app_status": {
+      "version": "0.1.464",
+      "build": 464,
+      "bundle": "<repo>/zig-out/3DAW.app",
+      "update": "idle",
+      "update_found": "",
+      "update_note": "",
+      "update_auto": false,
+      "update_url": "https://github.com/JorikChase/3daw/releases/latest/download/update.json",
+      "microphone": "not_asked",
+      "responsible": "<repo>/zig-out/3DAW.app/Contents/MacOS/3daw"
+    },
+    "startup_median_s": {
+      "mcp": {
+        "A_terminal": 0.64,
+        "B_bundle": 0.609
+      },
+      "window": {
+        "A_terminal": 0.846,
+        "B_bundle": 0.675
+      }
+    },
+    "manifest": {
+      "schema": 1,
+      "version": "0.1.465",
+      "build": 465,
+      "build_id": "",
+      "url": "<scratch>/release/3DAW-465.zip",
+      "sha256": "3c142b7866b3f8ec83f7d29c701984f71b8220716e96592291186ac159dc1af0",
+      "size": 31199180,
+      "min_macos": "",
+      "notes": "Fake release for the app-package user test"
+    }
+  },
+  "passed": 25,
+  "total": 25
+}

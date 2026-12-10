@@ -39,6 +39,8 @@ pub const Setting = union(enum) {
     ex_arm: bool,
     ex_solo: bool,
     midi_port: u8,
+    /// Settings ▸ Updates: one of `UpdateAct`
+    update: UpdateAct,
     // Layouts
     ws_tab: u8,
     ws_preset: u8,
@@ -47,6 +49,8 @@ pub const Setting = union(enum) {
     tool: u8,
     none,
 };
+
+pub const UpdateAct = enum(u8) { check, install, relaunch, auto_on, auto_off };
 
 pub const default_dev: u8 = 0xff;
 pub const rates = [_]f64{ 44_100, 48_000, 88_200, 96_000 };
@@ -140,11 +144,47 @@ pub fn buildSettings(v: *View, s: *cm.State) void {
     _ = item(s, rec, "Exclusive arm", .{ .ex_arm = !rp.exclusive_arm }, rp.exclusive_arm);
     _ = item(s, rec, "Exclusive solo", .{ .ex_solo = !rp.exclusive_solo }, rp.exclusive_solo);
 
+    buildUpdates(v, s);
+
     const midi = cm.add(s, nil, "MIDI inputs", .sub, null);
     if (v.status.midi_ports.len == 0) _ = item(s, midi, "No MIDI inputs connected", .none, null);
     for (v.status.midi_ports, 0..) |p, k| if (k < 32) {
         _ = item(s, midi, p.name, .{ .midi_port = @intCast(k) }, p.on);
     };
+}
+
+/// D112: Settings ▸ Updates (menus, no popup): what this build is, what the last check found,
+/// and the one action that applies (install, relaunch); the gear carries a dot meanwhile.
+pub fn buildUpdates(v: *View, s: *cm.State) void {
+    const u = &v.status.update;
+    var b: [96]u8 = undefined;
+    var c: [96]u8 = undefined;
+    const label = switch (u.phase) {
+        .available => fmt(&b, "Update available: {s}", .{u.found}),
+        .ready => fmt(&b, "Relaunch to update to {s}", .{u.found}),
+        else => "Updates",
+    };
+    const up = cm.add(s, nil, label, .sub, null);
+    _ = item(s, up, if (u.current.len > 0) fmt(&c, "This is 3DAW {s}", .{u.current}) else "This is 3DAW (dev)", .none, null);
+    switch (u.phase) {
+        .off => _ = item(s, up, "Dev build: update with git pull, zig build app", .none, null),
+        .idle => {},
+        .checking => _ = item(s, up, "Checking…", .none, null),
+        .up_to_date => _ = item(s, up, "Up to date", .none, null),
+        .too_new_macos => _ = item(s, up, fmt(&b, "{s} needs a newer macOS", .{u.found}), .none, null),
+        .available => _ = item(s, up, fmt(&b, "Install {s} (relaunch after)", .{u.found}), .{ .update = .install }, null),
+        .installing => _ = item(s, up, fmt(&b, "Installing {s}…", .{u.found}), .none, null),
+        .ready => _ = item(s, up, fmt(&b, "Relaunch now ({s} is installed)", .{u.found}), .{ .update = .relaunch }, null),
+        .failed => _ = item(s, up, u.note, .none, null),
+    }
+    if (u.note.len > 0 and (u.phase == .available or u.phase == .ready)) _ = item(s, up, u.note, .none, null);
+    if (u.phase != .off and u.phase != .checking and u.phase != .installing) _ = item(s, up, "Check now", .{ .update = .check }, null);
+    if (u.phase != .off) _ = item(s, up, "Check automatically", .{ .update = if (u.auto) .auto_off else .auto_on }, u.auto);
+}
+
+/// The quiet badge on the gear: an update waits for a click.
+pub fn updateBadge(v: *const View) bool {
+    return v.status.update.phase == .available or v.status.update.phase == .ready;
 }
 
 pub fn run(v: *View, x: Setting) void {
@@ -178,6 +218,13 @@ pub fn run(v: *View, x: Setting) void {
         .ex_arm => |on| .{ .exclusive_arm = on },
         .ex_solo => |on| .{ .exclusive_solo = on },
         .midi_port => |k| .{ .midi_port = .{ .index = k, .on = !(k < v.status.midi_ports.len and v.status.midi_ports[k].on) } },
+        .update => |u| switch (u) {
+            .check => .update_check,
+            .install => .update_install,
+            .relaunch => .update_relaunch,
+            .auto_on => .{ .update_auto = true },
+            .auto_off => .{ .update_auto = false },
+        },
     };
     v.req(.{ .settings = r });
 }

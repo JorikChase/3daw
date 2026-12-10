@@ -145,6 +145,25 @@ pub const Status = struct {
     slot_recording: ?struct { track: core.Id, scene: core.Id } = null,
     /// Settings ▸ Audio: what is open and whether input arrives (null = host without devices).
     audio: ?AudioStatus = null,
+    /// D112: version, bundle, update state, microphone attribution (null = host without it).
+    app: ?AppStatus = null,
+};
+
+pub const AppStatus = struct {
+    version: []const u8 = "",
+    build: u32 = 0,
+    /// The running .app (null = a dev build from zig-out/bin).
+    bundle: ?[]const u8 = null,
+    /// off | idle | checking | up_to_date | available | too_new_macos | installing | ready | failed
+    update: []const u8 = "off",
+    update_found: []const u8 = "",
+    update_note: []const u8 = "",
+    update_auto: bool = false,
+    update_url: []const u8 = "",
+    /// Microphone permission as macOS reports it for this process (never asks).
+    microphone: []const u8 = "unknown",
+    /// The executable macOS holds responsible for this process's privacy prompts.
+    responsible: []const u8 = "",
 };
 
 pub const AudioStatus = struct {
@@ -917,6 +936,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
                 .session_capture = st.session_capture,
                 .slot_recording = st.slot_recording,
                 .audio = st.audio,
+                .app = st.app,
             });
         },
         .import_audio => |path| try s.write(.{ .media = try h.importAudio(p, path) }),

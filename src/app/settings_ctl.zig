@@ -25,6 +25,8 @@ pub const File = struct {
     exclusive_solo: bool = true,
     /// MIDI input ports switched off (by name).
     midi_off: []const []const u8 = &.{},
+    /// D112 Settings ▸ Updates ▸ Check automatically
+    update_auto: bool = true,
 };
 
 const max_midi_off = 16;
@@ -55,6 +57,7 @@ pub const Settings = struct {
     logged_problem: [240]u8 = undefined,
     logged_len: usize = 0,
     peak_db: [T.max_audio_inputs]f32 = undefined,
+    update_auto: bool = true,
 };
 
 // ------------------------------------------------------------------ file
@@ -81,6 +84,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: ?[]const u8) Settings {
     s.setup.fake_input = fakeEnv();
     s.sample_rate = f.audio.sample_rate;
     for (f.midi_off) |n| addMidiOff(&s, n);
+    s.update_auto = f.update_auto;
     return s;
 }
 
@@ -100,7 +104,7 @@ pub fn save(app: *App) void {
     var names: [max_midi_off][]const u8 = undefined;
     for (0..s.n_midi_off) |i| names[i] = s.midi_off[i][0..s.midi_off_len[i]];
     const rp = app.core.rec_prefs;
-    const f: File = .{ .audio = IoSetup.toFile(&s.setup, s.sample_rate), .count_in = rp.count_in, .rec_quant = rp.rec_quant, .warp_mode = rp.warp_mode, .exclusive_arm = rp.exclusive_arm, .exclusive_solo = rp.exclusive_solo, .midi_off = names[0..s.n_midi_off] };
+    const f: File = .{ .audio = IoSetup.toFile(&s.setup, s.sample_rate), .count_in = rp.count_in, .rec_quant = rp.rec_quant, .warp_mode = rp.warp_mode, .exclusive_arm = rp.exclusive_arm, .exclusive_solo = rp.exclusive_solo, .midi_off = names[0..s.n_midi_off], .update_auto = app.upd.auto };
     var aw: std.Io.Writer.Allocating = .init(app.gpa);
     defer aw.deinit();
     std.zon.stringify.serialize(f, .{}, &aw.writer) catch return;
