@@ -213,6 +213,9 @@ pub const State = struct {
     ly: f32 = 0,
     trail: [24][2]f32 = undefined,
     nt: u8 = 0,
+    /// The held stroke that opened the menu is read relative to the press, not the drawn hub
+    /// (D113): near a window edge the hub is clamped inwards, but the shape stays the same.
+    rel: bool = false,
     /// The radial layout for the open levels (`geo`), and the key it was laid out for.
     geo: Geo = .{},
     geo_key: u64 = 0,
@@ -313,7 +316,7 @@ pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
     const pref = v.ctx.pref;
     const on_notes = v.ctx.on_notes and panel == .piano;
-    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y };
+    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y, .rel = true };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -1106,7 +1109,8 @@ pub fn hitAt(g: *const Geo, x: f32, y: f32) ?u8 {
 
 /// The stroke that selects item `k` from the centre: the centre, then each ancestor's anchor,
 /// then `k`'s, laid out as the menu shows them once that path is open. The shape is stable
-/// across opens (items are never re-sorted), so it can be learnt and flicked blind.
+/// across opens (items are never re-sorted), so it can be learnt and flicked blind. D113: it
+/// starts at the press, the hub's shape moved there, as the opening stroke is read that way.
 pub fn strokeTo(v: *View, k: u8, out: *[max_depth + 2][2]f32) [][2]f32 {
     const s = &v.ctx;
     // lay out with the path to `k` open, then put the menu back as it was
@@ -1133,6 +1137,8 @@ pub fn strokeTo(v: *View, k: u8, out: *[max_depth + 2][2]f32) [][2]f32 {
     out[0] = g.c;
     for (chain[0..d], 0..) |c, j| out[j + 1] = g.anchor(c).?;
     out[d + 1] = g.anchor(k).?;
+    const sh: [2]f32 = .{ s.x - g.c[0], s.y - g.c[1] };
+    for (out[0 .. d + 2]) |*q| q.* = .{ q[0] + sh[0], q[1] + sh[1] };
     return out[0 .. d + 2];
 }
 
@@ -1142,6 +1148,7 @@ pub fn pointerDown(v: *View, x: f32, y: f32, right: bool) void {
     const s = &v.ctx;
     s.pressed = right;
     s.moved = false;
+    s.rel = false; // a press on the open menu aims at what is drawn
     s.x0 = x;
     s.y0 = y;
     s.lx = x;
@@ -1230,8 +1237,13 @@ fn stroke(v: *View, x: f32, y: f32) void {
     const dx = x - s.lx;
     const dy = y - s.ly;
     const steps = @max(1, @ceil(@sqrt(dx * dx + dy * dy) / 6));
+    // D113: the opening stroke is measured from the press, shifted onto the hub
+    const off: [2]f32 = if (s.rel) blk: {
+        const c = centre(v);
+        break :blk .{ c[0] - s.x, c[1] - s.y };
+    } else .{ 0, 0 };
     var i: f32 = 1;
-    while (i <= steps) : (i += 1) markAt(v, s.lx + dx * i / steps, s.ly + dy * i / steps);
+    while (i <= steps) : (i += 1) markAt(v, s.lx + dx * i / steps + off[0], s.ly + dy * i / steps + off[1]);
     s.lx = x;
     s.ly = y;
     if (s.nt == s.trail.len) {

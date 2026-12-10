@@ -1,7 +1,7 @@
 {
  "part": "radial",
  "date": "2026-12-10",
- "passed": 13,
+ "passed": 14,
  "total": 14,
  "checks": [
   {
@@ -37,14 +37,14 @@
   {
    "step": "edges",
    "id": "edge.header_direct_stroke",
-   "pass": false,
-   "detail": "press at the header (110, 86), hub at (186, 122): colour 16734799 -> 16734799; menu left open None"
+   "pass": true,
+   "detail": "press at the header (110, 86), hub at (186, 122): colour 16734799 -> 13230693; menu left open None"
   },
   {
    "step": "stroke",
    "id": "stroke.header_track_colour_green_via_hub",
    "pass": true,
-   "detail": "track colour 16734799 -> 7067243; path ['ctx_menu.item.3', 'ctx_menu.item.3.8'] anchors [(186, 122), (100, 196), (296, 344)]"
+   "detail": "track colour 16734799 -> 13230693; path ['ctx_menu.item.3', 'ctx_menu.item.3.8'] anchors [(186, 122), (100, 196), (296, 344)]"
   },
   {
    "step": "stroke",
@@ -107,7 +107,7 @@
     "steps": [
      "press–drag–release"
     ],
-    "seconds": 0.232,
+    "seconds": 0.233,
     "correct": true
    },
    "verdict": "B. One gesture instead of three, and the hand never stops: the leaf is a fixed direction from the press, so it can be learnt as a shape (the list's position depends on where the click lands near an edge).",
@@ -127,7 +127,7 @@
      "click Look",
      "click Console"
     ],
-    "seconds": 0.216,
+    "seconds": 0.15,
     "correct": true
    },
    "B": {
@@ -135,32 +135,30 @@
     "steps": [
      "press–drag–release"
     ],
-    "seconds": 0.302,
+    "seconds": 0.3,
     "correct": true
    },
    "verdict": "B. Two levels deep is still one gesture; with clicks it is four. Travel is about the same, but the stroke needs no stop to aim at each level.",
    "metrics": {
-    "A1 list: events / travel": "4 / 483 pt / 0.22 s",
+    "A1 list: events / travel": "4 / 483 pt / 0.15 s",
     "A2 radial clicks: events / travel": "4 / 285 pt / 0.15 s",
     "B stroke: events / travel": "1 / 285 pt / 0.30 s"
    }
   }
  ],
  "findings": [
-  "Added for this test (small): `ui_drag` takes `via` waypoints, so one MCP call is one bent held stroke (Control held = the right button); the `ctx_menu` tree value gains `cx`, `cy` (the hub, which near an edge differs from the press point `x`, `y`).",
-  "**Radial, near the window edge (bigger, design call):** on a track header the hub is clamped 76, 36 pt away from the press, but a held stroke is still measured from the hub. The press point itself already lies in the Customize wedge, so pressing on the header and dragging straight to the drawn Track colour pill opens Customize ▸ Show instead. Going to the hub first works. A fix that reads the stroke relative to the press (the hub offset added to every sample) passes a new corner test but breaks two existing gesture tests that aim at the drawn pills: it is a choice between aiming at what is drawn and a shape that works anywhere. Patch: side-session-notes/usertests-radial-press-relative.patch."
+  "Added for this test (small): `ui_drag` takes `via` waypoints, so one MCP call is one bent held stroke (Control held = the right button); the `ctx_menu` tree value gains `cx`, `cy` (the hub, which near an edge differs from the press point `x`, `y`)."
  ],
  "shots": [
   "01-stroke-held-at-colour.png",
   "02-stroke-clip-mint-done.png",
   "03-list-clip-colour.png",
-  "04-edge-header-direct-stroke-misfires.png",
-  "05-stroke-header-green.png",
-  "06-stroke-two-levels-console.png",
-  "07-list-customize-look.png",
-  "08-released-on-colour.png",
-  "09-edge-bottom-right.png",
-  "10-edge-top-left.png"
+  "04-stroke-header-green.png",
+  "05-stroke-two-levels-console.png",
+  "06-list-customize-look.png",
+  "07-released-on-colour.png",
+  "08-edge-bottom-right.png",
+  "09-edge-top-left.png"
  ],
  "data": {
   "clip_mint_ids": [
@@ -193,7 +191,7 @@
     "steps": [
      "press–drag–release"
     ],
-    "seconds": 0.232,
+    "seconds": 0.233,
     "correct": true
    },
    "travel": [
@@ -208,7 +206,7 @@
     860
    ],
    "hub": [
-    1254,
+    1263,
     778
    ]
   },
@@ -222,7 +220,7 @@
     122
    ]
   },
-  "wall_seconds": 18.9,
-  "app_log_tail": "info: 3DAW aa82870-20261210 starting; macOS 26.6.2; pid 92958\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-92958/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:52737/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 12.1,
+  "app_log_tail": "info: 3DAW 59be864-20261210 starting; macOS 26.6.2; pid 19591\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.471 (build 471); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-19591/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61698/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }
