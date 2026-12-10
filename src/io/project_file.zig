@@ -64,6 +64,8 @@ const ClipJ = struct {
     lane: core.Id = P.none,
     // v7 (D75)
     launch: P.session.Launch = .{},
+    // Live clip loop (absent in older files: off)
+    loop: P.ClipLoop = .{},
 };
 /// `Shape` with only its `n` used points (the in-memory array is fixed at 32).
 const ShapeJ = struct {
@@ -171,7 +173,7 @@ const TrackJ = struct {
     tune_notes: []const P.TuneNote = &.{},
 };
 const PadJ = struct { id: core.Id, device: core.Id = P.none, index: u8 = 0, note: u8 = 36, name: []const u8 = "", choke: u8 = 0, mute: bool = false, solo: bool = false, p: [core.fx.max_pad_params]f32 = core.fx.padDefaults() };
-const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none, launch: P.session.Launch = .{} };
+const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none, launch: P.session.Launch = .{}, loop: P.ClipLoop = .{} };
 const SceneJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0 };
 const PlaylistJ = struct { id: core.Id, name: []const u8 = "", rating: u8 = 0 };
 const SourceJ = struct {
@@ -320,7 +322,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     const ts = try a.alloc(TrackJ, p.tracks.items.len);
     for (p.tracks.items, ts) |*t, *o| {
         const cs = try a.alloc(ClipJ, t.clips.items.len);
-        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch };
+        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch, .loop = c.loop };
         const ds = try a.alloc(DeviceJ, t.devices.items.len);
         for (t.devices.items, ds) |*d, *od| od.* = deviceJ(d);
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
@@ -331,7 +333,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             break :ms_ mj;
         }, .routes = t.routes.items, .kind = t.kind, .mpe = t.mpe, .midi_in_device = t.midi_in_device.slice(), .midi_in_channel = t.midi_in_channel, .notes = t.notes.items, .midi_clips = mc_: {
             const mj = try a.alloc(MidiClipJ, t.midi_clips.items.len);
-            for (t.midi_clips.items, mj) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane, .launch = c.launch };
+            for (t.midi_clips.items, mj) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane, .launch = c.launch, .loop = c.loop };
             break :mc_ mj;
         }, .warp_markers = t.warp_markers.items, .role = t.role, .parent = t.parent, .sends = sends_: {
             var n: usize = 0;
@@ -389,7 +391,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         p.tracks.appendAssumeCapacity(nt); // owned by p from here (errdefer frees lists)
         const tp = &p.tracks.items[p.tracks.items.len - 1];
         try tp.clips.ensureTotalCapacity(gpa, t.clips.len);
-        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch });
+        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch, .loop = c.loop });
         try tp.devices.ensureTotalCapacity(gpa, t.devices.len);
         for (t.devices) |d| {
             tp.devices.appendAssumeCapacity(deviceCore(d));
@@ -406,7 +408,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         tp.midi_in_device = core.Name.from(t.midi_in_device);
         tp.midi_in_channel = @min(t.midi_in_channel, 16);
         try tp.midi_clips.ensureTotalCapacity(gpa, t.midi_clips.len);
-        for (t.midi_clips) |c| tp.midi_clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane, .launch = c.launch });
+        for (t.midi_clips) |c| tp.midi_clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .start = c.start, .length = c.length, .offset = c.offset, .mute = c.mute, .link = c.link, .lane = c.lane, .launch = c.launch, .loop = c.loop });
         try tp.notes.appendSlice(gpa, t.notes);
         try tp.warp_markers.appendSlice(gpa, t.warp_markers);
         try tp.playlists.ensureTotalCapacity(gpa, t.playlists.len);

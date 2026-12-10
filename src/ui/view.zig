@@ -194,6 +194,10 @@ pub const Target = union(enum) {
     clip_warp: Id, // clip: warp on/off
     clip_warp_mode: Id, // clip: cycle the warp mode
     clip_transpose: struct { clip: Id, delta: i8 },
+    clip_gain_step: struct { clip: Id, delta: i8 }, // clip bar: gain ±1 dB (double-click: 0 dB)
+    loop_seam: Tick, // a looped clip's pass boundary (display; MCP tree)
+    clip_loop: Id, // clip bar: Loop switch (audio or MIDI clip)
+    clip_loop_step: struct { clip: Id, what: u8, delta: i8 }, // clip bar: 0 position, 1 loop start, 2 loop end ± a beat
     overlay_backdrop,
     palette,
     palette_field,
@@ -1179,6 +1183,21 @@ pub const View = struct {
     /// Most a compact button's hit area grows on each side (keeps neighbours apart).
     pub const hit_slop_max: f32 = 3;
 
+    /// The arrangement clip (audio or MIDI) whose rect holds (x, y), whatever is drawn on it.
+    pub fn clipUnder(v: *const View, x: f32, y: f32) ?Id {
+        var i = v.nodes.items.len;
+        while (i > 0) {
+            i -= 1;
+            const n = v.nodes.items[i];
+            if (!n.rect.contains(x, y)) continue;
+            switch (n.target) {
+                .clip, .midi_clip => |id| return id,
+                else => {},
+            }
+        }
+        return null;
+    }
+
     pub fn hitTest(v: *const View, x: f32, y: f32) Target {
         const exact = v.hitExact(x, y);
         // UX audit F9: a press that just misses a compact button (M/S/R are 20×15, the A and
@@ -1411,7 +1430,13 @@ pub const View = struct {
         }
         switch (ev) {
             .text => {},
-            .pointer_down => |e| {
+            .pointer_down => |e0| {
+                // macOS: Control-click is a right-click (Live too)
+                var e = e0;
+                if (e.button == .left and e.mods.ctrl and !e.mods.cmd) {
+                    e.button = .right;
+                    e.mods.ctrl = false;
+                }
                 v.right_down = e.button == .right;
                 v.pointer = .{ e.x, e.y };
                 if (v.help.open) return help_ui.close(v); // the click that closes it does nothing else
@@ -1472,13 +1497,56 @@ pub const View = struct {
     }
 
     fn pointerDown(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods, clicks: u8) void {
+        arrsel.focusAt(v, x, y); // Live: a click focuses its panel, its selection stays
         const target = v.hitTest(x, y);
         v.drag = .none;
         // D81: right-click on an empty part of a panel opens its context menu
         if (v.right_down and !mods.ctrl) switch (target) {
             // Live workflow: right-click on a clip opens its menu (rename, colour, split …)
             .clip, .midi_clip, .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .fade_in, .fade_out => |id| {
+                // inside a time selection: Live's selection menu (with this clip under Clip ▸)
+                if (core.project.findAnyClip(p, id)) |any| {
+                    const ti = switch (any) {
+                        .audio => |l| l.track,
+                        .midi => |l| l.track,
+                    };
+                    if (!v.arr.from_clip and arrsel.inSelection(v, p, p.tracks.items[ti].id, x)) {
+                        ctx_menu.open(v, .selection, @import("area_tree.zig").nil, x, y);
+                        ctx_menu.addClipSub(v, id);
+                        v.ctx.pressed = true;
+                        return;
+                    }
+                }
                 ctx_menu.openClip(v, id, x, y);
+                v.ctx.pressed = true;
+                return;
+            },
+            // Session: a slot with a clip opens that clip's menu (Live)
+            .sess_slot, .sess_launch => |k| {
+                const u = session_ui.unpack(k);
+                if (u.track < p.tracks.items.len and u.scene < p.scenes.items.len) {
+                    const cid = core.project.session.slotClipId(p, u.track, p.scenes.items[u.scene].id);
+                    if (cid != core.project.none) {
+                        ctx_menu.openClip(v, cid, x, y);
+                        v.ctx.pressed = true;
+                        return;
+                    }
+                }
+            },
+            // the detail view's clip bar / piano roll toolbar: the shown clip's menu
+            .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step => {
+                const cid = v.sel_clip orelse v.pr.clip orelse core.project.none;
+                if (cid != core.project.none) {
+                    ctx_menu.openClip(v, cid, x, y);
+                    v.ctx.pressed = true;
+                    return;
+                }
+            },
+            // an empty lane: Live's selection menu. Outside the selection the click first
+            // moves the insert marker there; inside it the selection stays.
+            .lane => |tid| if (x >= L.lanes.x and v.trackAtY(L, p, y) != null and p.tracks.items[v.trackAtY(L, p, y).?].id == tid) {
+                if (!arrsel.inSelection(v, p, tid, x)) arrsel.markAt(v, L, tid, x);
+                ctx_menu.open(v, .selection, @import("area_tree.zig").nil, x, y);
                 v.ctx.pressed = true;
                 return;
             },
@@ -1489,7 +1557,12 @@ pub const View = struct {
                 v.ctx.pressed = true;
                 return;
             },
-            else => {},
+            // anything drawn over a clip (gain line, clip lanes, a loop seam, badges): the clip
+            else => if (L.lanes.contains(x, y)) if (clipUnder(v, x, y)) |cid| {
+                ctx_menu.openClip(v, cid, x, y);
+                v.ctx.pressed = true;
+                return;
+            },
         };
         if (v.right_down and !mods.ctrl and ctx_menu.openAt(v, target, x, y, true)) return;
         if (av.pointerDown(v, target, x, y, mods, clicks, v.right_down)) return;
@@ -1570,10 +1643,10 @@ pub const View = struct {
                 v.sel_clip = id;
                 v.sel_track = p.tracks.items[loc.track].id;
                 var max_len: Tick = std.math.maxInt(Tick) / 4;
-                if (p.findMedia(c.media)) |m| {
+                if (!c.loop.active()) if (p.findMedia(c.media)) |m| { // a looped clip repeats: no limit
                     const remain: f64 = @floatFromInt(m.frames -| c.offset);
                     max_len = core.time.sampleToTick(remain, p.tempo_bpm, m.sample_rate);
-                }
+                };
                 v.drag = .{ .trim_r = .{ .clip = id, .x0 = x, .start0 = c.start, .len0 = c.length, .max_len = max_len, .last = c.length } };
             },
             .add_eq => |track| v.edit(.{ .add_device = .{ .track = track, .kind = .eq } }, 0),
@@ -1606,7 +1679,7 @@ pub const View = struct {
             },
             .shape_area, .shape_point, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .shape_depth, .shape_phase, .shaper_param, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input => shaper.pointerDown(v, L, p, target, x, y, mods, clicks),
             .auto_toggle, .auto_record, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_handle, .mod_macro, .mod_source, .auto_lane, .auto_lane_on, .auto_lane_remove, .auto_point => automation.pointerDown(v, L, p, target, x, y, mods, clicks),
-            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose => devices.pointerDown(v, L, p, target, x, y, clicks),
+            .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .plugin_param, .panel_param, .panel_xy, .save_panel, .editor_area, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step => devices.pointerDown(v, L, p, target, x, y, clicks),
             .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y, clicks),
             .inst_pad, .pad_param, .inst_orb, .inst_zones => @import("inst_ui.zig").pointerDown(v, p, target, x, y, mods, clicks),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
@@ -1846,6 +1919,7 @@ pub const View = struct {
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
         if (magic.keyDown(v, key, mods)) return; // D108: R rotate, [ ] flip over a 3MAGIC area
         if (av.keyDown(v, key, mods)) return; // workspace keymap (⌥0–⌥8, show/hide, view swaps)
+        if (arrsel.browserKey(v, key, mods)) return; // the focused browser: ↑↓ highlight, ←→ folders
         if (session_ui.keyDown(v, p, key, mods)) return; // D75: ⏎ launch, ⌫ delete, ⌘D scene
         if (autoedit.keyDown(v, p, key, mods)) return; // D31: ⌘C/⌘V, Delete, B draw, S shape
         if (piano.keyDown(v, p, key, mods)) return;
@@ -1895,6 +1969,7 @@ pub const View = struct {
                 v.focus = .none;
                 v.focus_visible = false;
                 v.sel_clip = null;
+                v.pr.sel_clip = null; // Live: Esc deselects everything in the focused view
                 v.sel_band = null;
                 v.sel_shape = null;
                 v.sel_point = null;
@@ -2354,10 +2429,67 @@ pub const View = struct {
             e.text(.micro, modeBadge(m), bx.x + (bx.w - lw) / 2, bx.y + 7.5, if (own) tk.rgba(0, 0, 0, 255) else col, lc);
             name_right = bx.x - 2;
         };
+        if (c.gain_db != 0 and r.w > 64) { // clip gain in the title bar (Live shows it in Clip View)
+            var gb: [16]u8 = undefined;
+            const gs = std.fmt.bufPrint(&gb, "{s}{d:.1} dB", .{ if (c.gain_db > 0) "+" else "", c.gain_db }) catch "";
+            const gw = e.measure(.micro, gs);
+            const gx = name_right - gw - 2;
+            e.text(.micro, gs, gx, r.y + 9.5, if (framed) t.text_secondary else tk.mix(col, 0xff000000, 0.82), (Rect{ .x = gx - 1, .y = r.y, .w = gw + 3, .h = strip_h }).intersect(lc));
+            name_right = gx - 4;
+        }
         const nc = Rect{ .x = r.x + 3, .y = r.y, .w = name_right - r.x - 3, .h = strip_h };
         if (!framed) e.text(.xs_medium, c.name.slice(), @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
         // audio body
         const body = Rect{ .x = r.x, .y = r.y + strip_h + 1, .w = r.w, .h = r.h - strip_h - 2 };
+        const wm = warpView(p, tr, c);
+        if (c.loop.active()) { // Live's clip loop: each pass draws as its own window
+            var pb: [256]core.project.LoopPass = undefined;
+            const passes = core.project.audioPasses(v.batch.allocator(), p, c, &pb);
+            if (body.h >= 4) for (passes, 0..) |ps, k| {
+                var z = c.*;
+                z.start = ps.start;
+                z.length = ps.length;
+                z.offset = @intCast(ps.offset);
+                z.loop = .{};
+                z.fade_in = if (k == 0) @min(c.fade_in, ps.length) else 0;
+                z.fade_out = if (k == passes.len - 1) @min(c.fade_out, ps.length - z.fade_in) else 0;
+                const x0 = v.tickToX(L, ps.start);
+                const pr = Rect{ .x = x0, .y = r.y, .w = v.tickToX(L, ps.start + ps.length) - x0, .h = r.h };
+                if (pr.x > lc.x + lc.w or pr.x + pr.w < lc.x) continue;
+                emitAudioBody(v, e, L, p, tr, &z, pr, .{ .x = pr.x, .y = body.y, .w = pr.w, .h = body.h }, mode, col, framed);
+            };
+            loopSeams(v, e, L, passes, r, col);
+        } else emitAudioBody(v, e, L, p, tr, c, r, body, mode, col, framed);
+        v.node(.{ .clip = c.id }, r, lc);
+        const edge = t.hit_edge;
+        if (r.w > edge * 3) {
+            v.node(.{ .clip_l = c.id }, .{ .x = r.x - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
+            v.node(.{ .clip_r = c.id }, .{ .x = r.x + r.w - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
+        }
+        if (wm) |w| emitWarpMarkers(v, e, L, c, &w, r, body);
+        shaper.emitFades(v, e, L, p, c, r, body);
+        shaper.emitClipLanes(v, e, L, p, tr, c, body);
+        takes.emitBadge(v, e, p, c.id, r, lc);
+    }
+
+    /// Live's loop seams: where a looped clip starts a pass again, a notch in the title bar and a
+    /// faint line down the body.
+    pub fn loopSeams(v: *View, e: *draw.Emitter, L: Layout, passes: []const core.project.LoopPass, r: Rect, col: tk.Rgba) void {
+        if (passes.len < 2) return;
+        const lc = L.lanes;
+        for (passes[1..]) |ps| {
+            const x = v.tickToX(L, ps.start);
+            if (x < lc.x or x > lc.x + lc.w) continue;
+            e.rect(.{ .x = x - 0.5, .y = r.y + 13, .w = 1, .h = r.h - 13 }, tk.withAlpha(tk.mix(col, 0xff000000, 0.6), 150), 0, lc);
+            e.rect(.{ .x = x - 3, .y = r.y, .w = 6, .h = 4 }, tk.mix(col, 0xff000000, 0.7), 1, lc);
+            v.node(.{ .loop_seam = ps.start }, .{ .x = x - 1, .y = r.y, .w = 2, .h = 4 }, lc);
+        }
+    }
+
+    /// One audio body (a whole clip, or one loop pass of it as a plain clip `c` at `r`).
+    fn emitAudioBody(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, c: *const core.Clip, r: Rect, body: Rect, mode: core.ViewMode, col: tk.Rgba, framed: bool) void {
+        const t = &v.tok;
+        const lc = L.lanes;
         const wm = warpView(p, tr, c);
         if (body.h >= 4) if (v.media) |ml| if (ml.get(ml.ctx, c.media)) |mg| {
             const sec = @as(f64, @floatFromInt(c.length)) / @as(f64, @floatFromInt(tpq)) * 60.0 / p.tempo_bpm;
@@ -2377,18 +2509,49 @@ pub const View = struct {
                 .three_band => .audio_band3,
                 .spectrogram => .audio_spectrogram,
             };
-            if (framed) console.audio(v, e, body, prm, body.intersect(lc), col, kind, t.waveform_alpha) else e.audio(body, prm, body.intersect(lc), col, kind, t.waveform_alpha);
+            shapedAudio(v, e, body, prm, body.intersect(lc), col, kind, t.waveform_alpha, framed, c);
         };
-        v.node(.{ .clip = c.id }, r, lc);
-        const edge = t.hit_edge;
-        if (r.w > edge * 3) {
-            v.node(.{ .clip_l = c.id }, .{ .x = r.x - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
-            v.node(.{ .clip_r = c.id }, .{ .x = r.x + r.w - edge / 2, .y = r.y, .w = edge, .h = r.h }, lc);
+    }
+
+    /// The clip's waveform scaled by its gain and shaped by its fades (live while a fade or the
+    /// gain is dragged: the pending value is what `c` holds next frame). Unity gain without fades
+    /// is one instance; each fade is drawn in narrow slices whose amplitude follows the curve.
+    pub fn shapedAudio(v: *const View, e: *draw.Emitter, body: Rect, prm: [4]f32, clip: Rect, col: tk.Rgba, kind: draw.Kind, alpha: f32, framed: bool, c: *const core.Clip) void {
+        const g = std.math.pow(f32, 10, c.gain_db / 20);
+        const len: f32 = @floatFromInt(@max(1, c.length));
+        const fi = std.math.clamp(@as(f32, @floatFromInt(c.fade_in)) / len, 0, 1);
+        const fo = std.math.clamp(@as(f32, @floatFromInt(c.fade_out)) / len, 0, 1 - fi);
+        const Seg = struct {
+            fn put(vv: *const View, ee: *draw.Emitter, b: Rect, pr: [4]f32, cl: Rect, co: tk.Rgba, k: draw.Kind, a: f32, fr: bool, f0: f32, f1: f32, amp: f32) void {
+                const r = Rect{ .x = b.x + b.w * f0, .y = b.y, .w = b.w * (f1 - f0), .h = b.h };
+                if (r.w <= 0) return;
+                const sp = pr[1] - pr[0];
+                const q = [4]f32{ pr[0] + sp * f0, pr[0] + sp * f1, pr[2], pr[3] };
+                const before = ee.n;
+                if (fr) console.audio(vv, ee, r, q, cl, co, k, a) else ee.audio(r, q, cl, co, k, a);
+                const units: u32 = @intFromFloat(std.math.clamp(amp * 4096, 0, 65535));
+                for (ee.out[before..ee.n]) |*inst| inst.kind |= (1 << 9) | (units << 16);
+            }
+        };
+        if (fi == 0 and fo == 0) {
+            if (g == 1) {
+                if (framed) console.audio(v, e, body, prm, clip, col, kind, alpha) else e.audio(body, prm, clip, col, kind, alpha);
+            } else Seg.put(v, e, body, prm, clip, col, kind, alpha, framed, 0, 1, g);
+            return;
         }
-        if (wm) |w| emitWarpMarkers(v, e, L, c, &w, r, body);
-        shaper.emitFades(v, e, L, p, c, r, body);
-        shaper.emitClipLanes(v, e, L, p, tr, c, body);
-        takes.emitBadge(v, e, p, c.id, r, lc);
+        // slices about 2 pt wide, at most 48 per fade
+        for ([_]struct { a: f32, b: f32, out: bool }{ .{ .a = 0, .b = fi, .out = false }, .{ .a = 1 - fo, .b = 1, .out = true } }) |f| {
+            if (f.b <= f.a) continue;
+            const n: usize = @intFromFloat(std.math.clamp(body.w * (f.b - f.a) / 2, 1, 48));
+            for (0..n) |k| {
+                const x0 = f.a + (f.b - f.a) * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(n));
+                const x1 = f.a + (f.b - f.a) * @as(f32, @floatFromInt(k + 1)) / @as(f32, @floatFromInt(n));
+                const m = ((@as(f32, @floatFromInt(k)) + 0.5) / @as(f32, @floatFromInt(n)));
+                const fg = shaper.fadeGain(c.fade_shape, if (f.out) 1 - m else m);
+                Seg.put(v, e, body, prm, clip, col, kind, alpha, framed, x0, x1, g * fg);
+            }
+        }
+        if (1 - fo > fi) Seg.put(v, e, body, prm, clip, col, kind, alpha, framed, fi, 1 - fo, g);
     }
 
     // ---- M4 stretch: warp markers on clips (display only; editing markers comes later)

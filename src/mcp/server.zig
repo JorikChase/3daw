@@ -420,7 +420,7 @@ const hand_tools = [_]Hand{
             return .{ .clip_reverse = .{ .clips = a.clips, .wait = a.wait } };
         }
     }.f),
-    hand("arrange_edit", "Arrangement edit", "Live-style arrangement edit on the main playlist of `tracks`, one undo step (docs/live-workflow.md). Ops: split (at the range edges, or at `start` when end = start), crop, clear, delete_time, insert_silence, duplicate_time, duplicate (range → copy after it; or `clips` → copies after them), paste_range (copy the range of `tracks` — or `clips` — to `track` at `at`, replacing what is there), nudge (`clips` by `delta`), fades / delete_fades (range or `clips`), consolidate (MIDI clips in the range → one clip). Returns {count, start, end} (the range to select next).", struct {
+    hand("arrange_edit", "Arrangement edit", "Live-style arrangement edit on the main playlist of `tracks`, one undo step (docs/live-workflow.md). Ops: split (at the range edges, or at `start` when end = start), crop, clear, delete_time, insert_silence, duplicate_time, duplicate (range → copy after it; or `clips` → copies after them), paste_range (copy the range of `tracks` — or `clips` — to `track` at `at`, replacing what is there), nudge (`clips` by `delta`), fades / delete_fades (range or `clips`), consolidate (MIDI clips in the range → one clip), deactivate (split at the range edges, then switch its MIDI clips off, or on when all are off; or `clips`), insert_midi_clip (an empty MIDI clip over the range on each MIDI track of `tracks` with none there). Returns {count, start, end} (the range to select next).", struct {
         op: core.arrange.Op,
         tracks: []const core.Id = &.{},
         start: core.Tick = 0,

@@ -62,15 +62,29 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 
 | Action | Live (macOS) | 3DAW | Note |
 |---|---|---|---|
-| Insert marker | click in a lane | works | A click with no drag also moves the playhead while stopped (Live's start marker). Space then plays from there. |
+| Insert marker | click in a lane or a clip body | works | On that track only, at the snapped time. A click with no drag also moves the playhead while stopped (Live's start marker); Space plays from there and ⌘E splits there. The marker is a steady line, not a blinking one: D36 (no motion) would need its own decision for a blink. |
 | Time selection | drag in empty lane space | works | Across tracks: drag up or down. Snaps to the grid; ⌘ bypasses snapping. |
 | Time selection inside a clip | drag in the clip body | works | Arrange + Session layout. Other layouts move the clip (differs). |
 | Extend the selection | ⇧-click / ⇧-drag | works | Extends in time and over tracks. ⇧-click on a clip covers that clip. |
+| Move the selection's edge | ⇧← / ⇧→ | works | By the grid. From an insert marker this opens a range. |
+| Add / drop a track | ⇧↑ / ⇧↓ | works | |
+| Move the selection to the next track | ↑ / ↓ | works | The time range stays; with the loop brace selected, ↑/↓ move the loop instead. |
 | Select a clip | click its title bar | works | The clip and its time span are selected. Delete, ⌘D, ⌘C act on the clip. |
 | Add / remove clips | ⌘-click | works | Audio and MIDI clips, across tracks. |
 | Select all | ⌘A | works | Every track, from 0 to the last clip end. In the piano roll ⌘A selects notes. |
 | Select loop contents | ⌘⇧L | works | |
-| Deselect | Esc | works | |
+| Deselect | Esc, a click on empty space under the tracks | works | Esc also drops the clip selections. |
+
+### Panel focus
+
+| Action | Live (macOS) | 3DAW | Note |
+|---|---|---|---|
+| Focus a panel | click in it | works | One panel has the keys at a time: arrangement, Session, browser, detail (clip / devices), mixer. A thin accent outline marks it. The click keeps that panel's selection, and the other panels keep theirs. |
+| Keys follow the focus | | works | ⌘D, ⌘C, ⌫, the arrows … act on the focused panel, wherever the pointer is. The arrows move the time selection in the arrangement and the highlight in the browser (→ opens a folder, ← closes it). An open MIDI clip in the detail view has the note keys. Before the first click, the panel under the pointer has them. |
+| Focus by key | ⌥0 – ⌥8 | works | Preset keymap. |
+| Arrangement ↔ Session | Tab | works | |
+| Clip ↔ Device detail | ⇧Tab | works | |
+| Continue from the stop point | ⇧Space | differs | ⇧Space opens the command palette (D80). Continue is ⌥Space; 3DAW's stop never rewinds, so Space also continues when no insert marker is set. |
 
 ### Loop brace, markers, punch
 
@@ -93,6 +107,9 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Delete | ⌫ | works | A time range: its material, the gap stays. Clips: the clips. A single clip keeps the old path (Shuffle edit mode closes the gap). |
 | Split | ⌘E | works | At the edges of the time selection, or at the insert marker. Audio keeps its warp/offset. The outer fades stay. MIDI keeps every note. |
 | Consolidate | ⌘J | partial | MIDI: the clips in the range become one clip. Audio needs a render (bounce in place exists through ⌘K/MCP). |
+| Consolidate time to new track | (menu) | missing | Live has no default key for it; ⌘⇧J stays Crop as in Live. |
+| Deactivate clips | ⌘0 | partial | A time range splits at its edges and its MIDI clips switch off (again: on). Selected MIDI clips toggle. Audio clips have no activator yet (the status line says so). |
+| Insert MIDI clip | ⌘⇧M | works | An empty MIDI clip over the selection on each selected MIDI track with no clip there. (⌥⌘M stays the mixer toggle, as in Live.) |
 | Crop | ⇧⌘J | works | Keeps what is inside the selection. |
 | Insert silence | ⌘I | works | Moves clips and automation on the selected tracks. |
 | Delete time | ⇧⌘⌫ | works | |
@@ -100,6 +117,29 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Nudge | ← / → | works | By the current grid: selected clips move, else the insert marker moves. |
 | Ignore the grid while dragging | ⌘ | works | |
 | Reverse | R | works | Selected audio clips (or the clip menu). A reversed copy of the sample (`<name>-R.wav`) is rendered off the UI thread, then swapped in, one undo step per clip. The window is mirrored, fades swap ends, warp markers and gain points mirror. Reversing again reuses the original sample. MCP `clip_reverse`. Web build: not available (needs the media folder). |
+
+### Clip loop
+
+| Action | Live (macOS) | 3DAW | Note |
+|---|---|---|---|
+| Loop switch per clip | Clip View Loop | works | In the clip bar of the detail view (audio) and the piano roll toolbar (MIDI, at 1180 pt wide and up), and in the clip context menu. Command `set_clip_loop` (MCP `clip_set_loop`); saved with the project, synced in shared sessions. |
+| Loop start / end and position | Clip View | works | Separate from the clip's start and end: Start (the start marker), Loop and End, each − / + one beat. Audio keeps them in media frames, MIDI in content ticks. |
+| Defaults | | works | New MIDI clips loop over their own length. Audio clips loop once warped (over the clip as it stands) and stop looping when unwarped. Recorded clips follow the same rules. R18 has no counts of these defaults; they follow the Live manual. |
+| Extend a looped clip | drag its right edge | works | The clip repeats its loop (audio past the end of its file too). A notch in the title bar and a faint line mark each new pass. Playback, renders and exports play every pass. |
+| Session clips | | differs | A Session slot still loops its whole length (its launch loop setting); its loop region is not used yet. |
+| `.als` import | | partial | Looped Live clips still come in unrolled into one clip per pass, as before. |
+
+### Right-click
+
+| Where | Live (macOS) | 3DAW | Note |
+|---|---|---|---|
+| A clip, anywhere on it | clip menu | works | Title bar, waveform or notes body, fade handles, and anything drawn on the clip (gain line, clip lanes, seams). Loop, Rename, Colour, Duplicate, Split here, Reverse / Warp (audio), Consolidate (MIDI), Delete. |
+| Control-click | = right-click | works | macOS. |
+| A Session slot with a clip | clip menu | works | |
+| The detail view | clip menu | works | Right-click the audio clip bar, or the piano roll's toolbar: that clip's menu. In the piano roll grid, the panel menu has the clip's items under Clip ▸. |
+| An empty lane | lane menu | works | Cut, Copy, Paste, Duplicate, Delete, Split, Select all, Time ▸ (Duplicate time, Delete time, Insert silence, Loop selection, Consolidate, Insert MIDI clip), Customize. Outside the selection the click first moves the insert marker there. |
+| Inside a time selection | selection menu | works | The same menu, and the selection stays. Over a clip, the clip's items are under Clip ▸. |
+| Empty space under the tracks | | differs | The arrangement panel menu (add tracks, fit song, Customize), D81. |
 
 ### Fades, clip gain, volume
 
@@ -109,7 +149,8 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Create fades / crossfade | ⌥⌘F | partial | From a time selection, a clip starting in it fades in and a clip ending in it fades out. Two adjacent clips get a pair of fades, not an overlapping crossfade. Without a selection, the selected clips get short fades. |
 | Delete fades | ⌥⌘⌫ | works | |
 | Show fade handles for a moment | F | differs | The handles are always available. |
-| Clip gain | Clip View gain | partial | A gain line on clips (Edit + Mix layout, or right-click › Customize › Show) and MCP `clip_set_gain`. There is no Clip View panel yet. |
+| Clip gain | Clip View gain | works | Shown in the clip's title bar when it is not 0 dB, and the waveform is drawn scaled by it. Edit it in the clip bar of the detail view (Gain − / +, 1 dB steps; double-click resets to 0 dB), with the gain line on clips (Edit + Mix layout, or right-click › Customize › Show) or MCP `clip_set_gain`. |
+| Waveform follows the fades | | works | The waveform under a fade is drawn through the fade curve (linear, equal power or S-curve), live while a fade handle is dragged. |
 | Track volume / pan | mixer, track header | works | Drag; double-click resets. |
 
 ### Warping
@@ -218,17 +259,23 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 ```sh
 zig build test-core && zig build test-ui                      # arrange core + UI flows
 zig build test-collab                                         # convergence, per-user undo
-python3 -I tests/e2e/run.py --only live_keys,live_arrange_edit  # real app over MCP (windowed)
+python3 -I tests/e2e/run.py --only live_keys,live_arrange_edit,live_selection,live_clip_loop  # real app over MCP (windowed)
 ```
 
 MCP tool `arrange_edit {op, tracks, start, end, clips, delta, track, at}`:
 
-- ops: split, crop, clear, delete_time, insert_silence, duplicate_time, duplicate, paste_range, nudge, fades, delete_fades, consolidate;
+- ops: split, crop, clear, delete_time, insert_silence, duplicate_time, duplicate, paste_range, nudge, fades, delete_fades, consolidate, deactivate, insert_midi_clip;
 - each call is one undo step;
 - the result gives `count` and the range to select next.
 
 `ui_get_tree` has an `arrangement.selection` node holding the time selection, its tracks, the
 selected clips, the clipboard size and the grid.
+
+Screenshots of the live-selection pass (from the `live_selection` e2e case) are in
+`docs/ux/live-selection/`: the insert marker, a split at it, a time selection over two tracks before
+and after ⌘D, clip gain on a clip, fades shaping the waveform (case `live_selection`), a looped MIDI clip
+extended to four passes, the clip menu from a right-click on the waveform, and the lane menu (case
+`live_clip_loop`).
 
 ## Manual test script for Jorik (about 30 steps, 15 minutes)
 
@@ -263,6 +310,24 @@ and the Classic look. Keep Live open next to it if you want to compare.
 15. Select bars 1–2, then ⇧⌘D: the two bars are duplicated in time and the rest of the song is pushed right.
 16. ⇧⌘J on a selection inside one clip: only that part of the clip stays.
 17. On the MIDI track, split a clip with ⌘E. Select over both pieces and press ⌘J: they become one clip again with every note.
+
+**Insert marker, selection keys, focus (live-selection pass)**
+
+17a. Click inside a clip body on one track. A steady line marks the insert marker on that track only. Press ⌘E: only that clip splits, at the marker. ⌘Z.
+17b. Click in a clip body at bar 2, then press Space: playback starts at bar 2. Press Space to stop.
+17c. Drag from bar 2 on track 1 down to bar 3 on track 2. Press ⇧→ twice: the end grows by two grid steps. ⇧← once. ⇧↓: a third track joins. ↑: the selection moves up a track. Press ⌘D: both tracks get the copy and the selection moves onto it.
+17d. Click in the browser. Its outline lights up and the arrangement selection stays. Press ↓ / ↑: the highlight moves; → opens a folder. Press ⌘D: nothing happens in the arrangement. Click empty space under the tracks: the arrangement has the keys again. Press Esc: the selection is gone.
+17e. On a MIDI track, select a bar and press ⌘0: that part of the clip is split off and switched off. Select an empty bar on a MIDI track and press ⌘⇧M: an empty MIDI clip appears.
+17f. Click a clip's title bar. In the detail view's clip bar, press Gain − a few times. The clip's title shows the dB and its waveform shrinks. Double-click − or +: back to 0 dB.
+17g. Drag a clip's fade-in handle (top-left corner) to the right. The waveform under the fade follows the curve while you drag. Double-click the handle: the curve changes and so does the waveform.
+
+**Clip loop and right-click**
+
+17h. Make a MIDI track, double-click a lane for a clip and draw a few notes. Drag the clip's right edge out by a few bars: the notes repeat, with a notch in the title bar at each new pass. Play it.
+17i. Right-click the clip's notes body: the clip menu opens. Choose Loop: the clip stops repeating (the extra length is now silent). Choose Loop again.
+17j. Open the clip in the piano roll (a wide window). In its toolbar press End + twice: the loop grows by two beats, and so do the passes in the arrangement. Press Start + once: playback starts a beat later in the clip, the loop stays.
+17k. Right-click an audio clip's waveform and choose Warp. Its loop is now on (Live's default for warped audio). Drag its right edge past the end of the file: the clip repeats.
+17l. Control-click (or right-click) an empty part of a lane: Live's lane menu, with the insert marker moved there. Select two bars, right-click inside the selection, choose Time ▸ Duplicate time. Press Tab for the Session view and right-click a slot with a clip: its clip menu.
 
 **Fades and loop**
 

@@ -643,6 +643,11 @@ pub const Op = enum {
     delete_fades,
     /// ⌘J (MIDI clips; audio needs a render).
     consolidate,
+    /// ⌘0: toggle the MIDI clips in the range (split at its edges first) or `clips` on/off.
+    /// Audio clips have no activator yet; they are left as they are.
+    deactivate,
+    /// ⌘⇧M: an empty MIDI clip over the range on every MIDI track of `tracks` with room there.
+    insert_midi_clip,
 };
 
 pub const Request = struct {
@@ -714,7 +719,50 @@ pub fn run(a: anytype, gpa: std.mem.Allocator, r: Request) !Outcome {
         .fades => return .{ .count = try makeFades(a, gpa, r.tracks, r.range, r.clips) },
         .delete_fades => return .{ .count = try deleteFades(a, gpa, r.tracks, r.range, r.clips) },
         .consolidate => return .{ .count = try consolidateMidi(a, gpa, r.tracks, r.range), .range = r.range },
+        .deactivate => return .{ .count = try deactivate(a, gpa, r.tracks, r.range, r.clips), .range = if (r.range.valid()) r.range else null },
+        .insert_midi_clip => return .{ .count = try insertMidiClips(a, gpa, r.tracks, r.range), .range = r.range },
     }
+}
+
+/// ⌘0 (Live's Deactivate Clip(s)): a time range splits at its edges, then the MIDI clips inside
+/// it switch on/off together (all off unless every one is already off); else `clips` do.
+pub fn deactivate(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r: Range, clips: []const Id) !usize {
+    var ids: std.ArrayList(Id) = .empty;
+    defer ids.deinit(gpa);
+    if (r.valid()) {
+        _ = try split(a, gpa, tracks, r);
+        for (tracks) |tid| {
+            const ti = a.project().trackIndex(tid) orelse continue;
+            var spans: std.ArrayList(Span) = .empty;
+            defer spans.deinit(gpa);
+            try clipsIn(gpa, a.project(), ti, r, &spans);
+            for (spans.items) |sp| if (sp.midi and sp.start >= r.start and sp.end <= r.end) try ids.append(gpa, sp.id);
+        }
+    } else for (clips) |id| if (P.findMidiClip(a.project(), id) != null) try ids.append(gpa, id);
+    var all_off = ids.items.len > 0;
+    for (ids.items) |id| {
+        const l = P.findMidiClip(a.project(), id).?;
+        if (!a.project().tracks.items[l.track].midi_clips.items[l.index].mute) all_off = false;
+    }
+    for (ids.items) |id| _ = try a.apply(.{ .set_midi_clip_mute = .{ .clip = id, .on = !all_off } });
+    return ids.items.len;
+}
+
+/// ⌘⇧M (Live's Insert MIDI Clip): an empty clip over `r` on each MIDI track with no clip there.
+pub fn insertMidiClips(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r: Range) !usize {
+    if (!r.valid()) return 0;
+    var n: usize = 0;
+    for (tracks) |tid| {
+        const ti = a.project().trackIndex(tid) orelse continue;
+        if (a.project().tracks.items[ti].kind != .midi) continue;
+        var spans: std.ArrayList(Span) = .empty;
+        defer spans.deinit(gpa);
+        try clipsIn(gpa, a.project(), ti, r, &spans);
+        if (spans.items.len > 0) continue;
+        _ = try a.apply(.{ .add_midi_clip = .{ .track = tid, .start = r.start, .length = r.len() } });
+        n += 1;
+    }
+    return n;
 }
 
 // ------------------------------------------------------------------ tests

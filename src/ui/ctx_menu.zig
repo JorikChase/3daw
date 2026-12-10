@@ -53,6 +53,8 @@ pub const Panel = enum {
     settings,
     /// Live workflow: right-click on an arrangement clip (State.clip).
     clip,
+    /// Live workflow: right-click on a track lane or a time selection (edit and time actions).
+    selection,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -72,6 +74,7 @@ pub const Panel = enum {
             .area => "Area",
             .settings => "Settings",
             .clip => "Clip",
+            .selection => "Selection",
         };
     }
 };
@@ -122,6 +125,10 @@ pub const Act = union(enum) {
     clip_consolidate,
     clip_warp: bool,
     clip_delete,
+    /// Live's clip Loop switch (audio and MIDI clips).
+    clip_loop,
+    /// Live's lane / time-selection menu: one arrangement action (`arr_menu`).
+    arr_item: u8,
     /// Track headers: the selected track's colour.
     track_color: u8,
     density: u8,
@@ -311,6 +318,10 @@ fn build(v: *View) void {
             _ = add(s, top, "Add MIDI track", .add_midi_track, null);
             _ = add(s, top, "Fit song", .fit_song, null);
         },
+        .selection => { // Live's lane / time-selection menu
+            const time = add(s, top, "Time", .sub, null);
+            for (arr_menu, 0..) |it, k| _ = add(s, if (it.time) time else top, it.label, .{ .arr_item = @intCast(k) }, null);
+        },
         .headers, .mixer => {
             _ = add(s, top, "Add audio track", .add_track, null);
             _ = add(s, top, "Add MIDI track", .add_midi_track, null);
@@ -331,6 +342,10 @@ fn build(v: *View) void {
             const notes = if (s.on_notes) top else add(s, top, "Note actions", .sub, null);
             for (std.enums.values(piano.NoteAct)) |na| _ = add(s, notes, piano.noteActLabel(na), .{ .note = na }, null);
             if (s.on_notes) return;
+            if (v.pr.clip) |cid| { // the shown clip's own menu (Live's Clip View)
+                s.clip = cid;
+                clipItems(v, add(s, top, "Clip", .sub, null));
+            }
             _ = add(s, top, v.pr.color_mode.label(), .pr_color, null);
             _ = add(s, top, "Draw tool", .pr_draw, v.pr.tool == .draw);
             _ = add(s, top, "Select tool", .pr_select, v.pr.tool == .select);
@@ -372,7 +387,7 @@ fn addShow(v: *View, show: u8) void {
         _ = add(s, show, "Ghost notes", .show_ghosts, v.pr.ghosts);
         _ = add(s, show, "Other tracks", .show_others, v.pr.others);
     }
-    if (s.panel == .arrangement) _ = add(s, show, "Clip gain lines", .show_gain, @import("edit_ui.zig").gainLineOn(v));
+    if (s.panel == .arrangement or s.panel == .selection) _ = add(s, show, "Clip gain lines", .show_gain, @import("edit_ui.zig").gainLineOn(v));
     const t = av.tree(v);
     const wanted = [_]struct { at.Editor, []const u8 }{
         .{ .overview, "Overview" },
@@ -406,11 +421,11 @@ fn addShow(v: *View, show: u8) void {
 
 fn currentDensity(v: *const View) usize {
     const s = &v.ctx;
-    const val: f32 = if (s.panel == .arrangement or s.panel == .headers) v.track_scale else if (s.area != at.nil) av.tree(v).nodes[s.area].zoom else 1;
+    const val: f32 = if (s.panel == .arrangement or s.panel == .headers or s.panel == .selection) v.track_scale else if (s.area != at.nil) av.tree(v).nodes[s.area].zoom else 1;
     var best: usize = 1;
     var d: f32 = 9;
     for (densities, 0..) |x, k| {
-        const ref = if (s.panel == .arrangement or s.panel == .headers) x.tracks else x.zoom;
+        const ref = if (s.panel == .arrangement or s.panel == .headers or s.panel == .selection) x.tracks else x.zoom;
         if (@abs(ref - val) < d) {
             d = @abs(ref - val);
             best = k;
@@ -488,6 +503,7 @@ fn clipAct(v: *View, p: *const core.Project, a: Act) void {
             v.edit(.{ .set_clip_warp = .{ .clip = id, .on = on, .mode = c.warp.mode } }, 0);
         },
         .clip_delete => v.req(.{ .arrange = .{ .op = .clear, .clips = clips } }),
+        .clip_loop => @import("devices_ui.zig").toggleLoop(v, p, id),
         else => {},
     }
 }
@@ -519,12 +535,13 @@ fn run(v: *View, a: Act) void {
         .look => |k| v.req(.{ .set_look = .{ .id = looks[k].id } }),
         .menu_style => |st| setStyle(v, st),
         .track_color => |k| if (v.sel_track) |tid| v.edit(.{ .set_track_color = .{ .track = tid, .color = colourRgb(v, k) } }, 0),
-        .clip_rename, .clip_color, .clip_duplicate, .clip_split, .clip_reverse, .clip_consolidate, .clip_warp, .clip_delete => clipAct(v, p, a),
+        .clip_rename, .clip_color, .clip_duplicate, .clip_split, .clip_reverse, .clip_consolidate, .clip_warp, .clip_delete, .clip_loop => clipAct(v, p, a),
+        .arr_item => |k| if (!vw.arrsel.run(v, arr_menu[k].action)) av.say(v, "{s}: select time or clips first", .{arr_menu[k].label}),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
         .density => |k| {
             const d = densities[k];
-            if (s.panel == .arrangement or s.panel == .headers) {
+            if (s.panel == .arrangement or s.panel == .headers or s.panel == .selection) {
                 v.track_scale = d.tracks;
                 v.track_hs.clearRetainingCapacity();
             } else if (s.area != at.nil) {
@@ -567,27 +584,61 @@ pub fn colourRgb(v: *const View, k: usize) u32 {
 
 /// Live workflow: right-click on a clip (radial by default, D89; a list via Settings).
 fn buildClip(v: *View) void {
+    clipItems(v, nil);
+}
+
+/// The selection menu opened over clip `id`: that clip's items under Clip ▸.
+pub fn addClipSub(v: *View, id: core.Id) void {
+    v.ctx.clip = id;
+    v.ctx.at = @max(0, v.snap(v.xToTick(v.layout(), v.ctx.x), .{}));
+    clipItems(v, add(&v.ctx, nil, "Clip", .sub, null));
+}
+
+/// Live's lane / time-selection menu (right-click on an empty lane or a time selection).
+pub const arr_menu = [_]struct { label: []const u8, action: []const u8, time: bool = false }{
+    .{ .label = "Cut  ⌘X", .action = "arr.cut" },
+    .{ .label = "Copy  ⌘C", .action = "arr.copy" },
+    .{ .label = "Paste  ⌘V", .action = "arr.paste" },
+    .{ .label = "Duplicate  ⌘D", .action = "arr.duplicate" },
+    .{ .label = "Delete  ⌫", .action = "arr.delete" },
+    .{ .label = "Split  ⌘E", .action = "arr.split" },
+    .{ .label = "Duplicate time  ⇧⌘D", .action = "arr.duplicate_time", .time = true },
+    .{ .label = "Delete time  ⇧⌘⌫", .action = "arr.delete_time", .time = true },
+    .{ .label = "Insert silence  ⌘I", .action = "arr.insert_silence", .time = true },
+    .{ .label = "Loop selection  ⌘L", .action = "arr.loop_selection", .time = true },
+    .{ .label = "Consolidate  ⌘J", .action = "arr.consolidate", .time = true },
+    .{ .label = "Insert MIDI clip  ⇧⌘M", .action = "arr.insert_midi_clip", .time = true },
+    .{ .label = "Select all  ⌘A", .action = "arr.select_all" },
+};
+
+/// The clip items under `parent` for clip `v.ctx.clip` (the clip menu, or Clip ▸ elsewhere).
+fn clipItems(v: *View, parent: u8) void {
     const s = &v.ctx;
     const p = v.project orelse return;
     const any = core.project.findAnyClip(p, s.clip) orelse return;
-    _ = add(s, nil, "Rename  ⌘R", .clip_rename, null);
-    const col = add(s, nil, "Colour", .sub, null);
+    const lp_on = switch (any) {
+        .audio => |l| p.tracks.items[l.track].clips.items[l.clip].loop.on,
+        .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].loop.on,
+    };
+    _ = add(s, parent, "Loop", .clip_loop, lp_on);
+    _ = add(s, parent, "Rename  ⌘R", .clip_rename, null);
+    const col = add(s, parent, "Colour", .sub, null);
     const cur: u32 = switch (any) {
         .audio => |l| p.tracks.items[l.track].clips.items[l.clip].color,
         .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].color,
     };
     for (colour_names, 0..) |nm, k| _ = add(s, col, nm, .{ .clip_color = @intCast(k) }, colourRgb(v, k) == cur);
-    _ = add(s, nil, "Duplicate  ⌘D", .clip_duplicate, null);
-    _ = add(s, nil, "Split here  ⌘E", .clip_split, null);
+    _ = add(s, parent, "Duplicate  ⌘D", .clip_duplicate, null);
+    _ = add(s, parent, "Split here  ⌘E", .clip_split, null);
     switch (any) {
         .audio => |l| {
             const c = p.tracks.items[l.track].clips.items[l.clip];
-            _ = add(s, nil, "Reverse  R", .clip_reverse, null);
-            _ = add(s, nil, "Warp", .{ .clip_warp = !c.warp.on }, c.warp.on);
+            _ = add(s, parent, "Reverse  R", .clip_reverse, null);
+            _ = add(s, parent, "Warp", .{ .clip_warp = !c.warp.on }, c.warp.on);
         },
-        .midi => _ = add(s, nil, "Consolidate  ⌘J", .clip_consolidate, null),
+        .midi => _ = add(s, parent, "Consolidate  ⌘J", .clip_consolidate, null),
     }
-    _ = add(s, nil, "Delete  ⌫", .clip_delete, null);
+    _ = add(s, parent, "Delete  ⌫", .clip_delete, null);
 }
 
 /// Open the clip menu for a right-click on clip `id` at (x, y).

@@ -1160,7 +1160,7 @@ pub fn emitChrome(v: *View, e: *draw.Emitter, L: Layout) void {
         }
     };
     // keyboard focus (⌥0–⌥8): a hairline round the focused area (Live: "Outline View in Focus")
-    if (t.focus != nil and s.shown[t.focus]) outline(e, s.rect[t.focus], tk.withAlpha(tok.accent, 200), full);
+    if (t.focus != nil and s.shown[t.focus]) outline(e, s.rect[t.focus], tk.withAlpha(tok.accent, 120), full);
     switch (v.ws.preview) {
         .none => {},
         .split => |sp| {

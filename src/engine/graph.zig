@@ -994,6 +994,21 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         var clips: std.ArrayList(Clip) = .empty;
         for (t.clips.items) |*c| {
             if (c.lane != core.project.none) continue; // D69: alternate playlists don't play
+            if (c.loop.active()) { // Live's clip loop: one plain clip per pass
+                var buf: [1024]core.project.LoopPass = undefined;
+                const ps = core.project.audioPasses(gpa, p, c, &buf);
+                for (ps, 0..) |ps_, k| {
+                    var z = c.*;
+                    z.start = ps_.start;
+                    z.length = ps_.length;
+                    z.offset = @intCast(ps_.offset);
+                    z.loop = .{};
+                    z.fade_in = if (k == 0) @min(c.fade_in, ps_.length) else 0;
+                    z.fade_out = if (k == ps.len - 1) @min(c.fade_out, ps_.length - z.fade_in) else 0;
+                    if (try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, true)) |cc| try clips.append(a, cc);
+                }
+                continue;
+            }
             if (try compileAudioClip(g, gpa, a, p, t, c, store, sample_rate, sc, slots, true)) |cc| try clips.append(a, cc);
         }
         // freeze: the rendered audio as one clip from `freeze.start`
