@@ -20,7 +20,7 @@
 //!   Post / Pre switch in the mixer column.
 //!
 //! Every control here is one `Target.live` (kind + id + index), drawn with `v.node` and listed in
-//! the MCP tree under `live.*` / `arrangement.locator.*` / `arrangement.track.<id>.header.*`.
+//! the MCP tree under `transport.*` (control row), `locators.*`, `arrangement.time_ruler` / `.fit_*` / `.grid` and `arrangement.track.<id>.header.*`.
 const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
@@ -1008,11 +1008,13 @@ pub fn deleteSelected(v: *View, p: *const core.Project) bool {
 pub fn treeId(buf: []u8, h: Hit) []const u8 {
     const F = std.fmt.bufPrint;
     return switch (h.kind) {
-        .locator => F(buf, "arrangement.locator.{d}", .{h.id}) catch "",
-        .loc_set => "arrangement.locators.set",
-        .loc_prev => "arrangement.locators.prev",
-        .loc_next => "arrangement.locators.next",
-        .loc_row => "arrangement.locators",
+        // the locator row sits above the lanes: its own id space (MCP clicks on `arrangement.*`
+        // ids expect them over the lanes)
+        .locator => F(buf, "locators.locator.{d}", .{h.id}) catch "",
+        .loc_set => "locators.set",
+        .loc_prev => "locators.prev",
+        .loc_next => "locators.next",
+        .loc_row => "locators",
         .time_ruler => "arrangement.time_ruler",
         .fit_h => "arrangement.fit_height",
         .fit_w => "arrangement.fit_width",
@@ -1079,8 +1081,9 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         const id = treeId(&idb, h);
         if (id.len == 0) continue;
         const parent: []const u8 = switch (h.kind) {
-            .locator, .loc_set, .loc_prev, .loc_next, .time_ruler, .fit_h, .fit_w, .grid => if (h.kind == .locator) "arrangement.locators" else "arrangement",
-            .loc_row => "arrangement",
+            .locator, .loc_set, .loc_prev, .loc_next => "locators",
+            .time_ruler, .fit_h, .fit_w, .grid => "arrangement",
+            .loc_row => "app",
             .in_type, .in_ch, .monitor, .out, .cue_out, .ret_prepost => F(&pb, "arrangement.track.{d}.header", .{h.id}) catch "",
             else => "transport",
         };

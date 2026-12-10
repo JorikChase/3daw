@@ -936,6 +936,16 @@ pub const Project = struct {
     /// D117 Live's locators (arrangement markers), sorted by tick.
     locators: std.ArrayList(Locator) = .empty,
 
+    /// Where a locator at `tick` with `id` goes: ordered by tick, then id (peers agree, D117).
+    pub fn locatorSlot(p: *const Project, tick: Tick, id: Id) usize {
+        var k: usize = 0;
+        while (k < p.locators.items.len) : (k += 1) {
+            const l = p.locators.items[k];
+            if (l.tick > tick or (l.tick == tick and l.id > id)) break;
+        }
+        return k;
+    }
+
     pub fn locatorIndex(p: *const Project, id: Id) ?usize {
         for (p.locators.items, 0..) |l, k| if (l.id == id) return k;
         return null;
@@ -1487,9 +1497,7 @@ pub const Project = struct {
             },
             .add_locator => |a| {
                 if (a.tick < 0) return error.BadValue;
-                var k: usize = 0;
-                while (k < p.locators.items.len and p.locators.items[k].tick <= a.tick) k += 1;
-                try p.locators.insert(gpa, k, .{ .id = p.next_id, .tick = a.tick, .name = a.name });
+                try p.locators.insert(gpa, p.locatorSlot(a.tick, p.next_id), .{ .id = p.next_id, .tick = a.tick, .name = a.name });
                 out.created = p.next_id;
                 p.next_id += 1;
             },
@@ -1498,9 +1506,7 @@ pub const Project = struct {
                 const k = p.locatorIndex(a.locator) orelse return error.NotFound;
                 var l = p.locators.orderedRemove(k);
                 l.tick = a.tick;
-                var j: usize = 0;
-                while (j < p.locators.items.len and p.locators.items[j].tick <= a.tick) j += 1;
-                p.locators.insertAssumeCapacity(j, l);
+                p.locators.insertAssumeCapacity(p.locatorSlot(a.tick, l.id), l);
             },
             .rename_locator => |a| p.locators.items[p.locatorIndex(a.locator) orelse return error.NotFound].name = a.name,
             .remove_locator => |a| _ = p.locators.orderedRemove(p.locatorIndex(a.locator) orelse return error.NotFound),

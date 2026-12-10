@@ -581,9 +581,7 @@ fn materializeLocators(gpa: Allocator, d: *const Dump, p: *P.Project) !void {
         var x: P.Locator = .{ .id = id, .tick = 0 };
         decode(P.Locator, &x, "", entity_skip, &e.f);
         if (x.tick < 0) continue;
-        var k: usize = 0;
-        while (k < p.locators.items.len and (p.locators.items[k].tick < x.tick or (p.locators.items[k].tick == x.tick and p.locators.items[k].id < id))) k += 1;
-        try p.locators.insert(gpa, k, x);
+        try p.locators.insert(gpa, p.locatorSlot(x.tick, id), x);
     }
 }
 

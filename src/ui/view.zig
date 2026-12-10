@@ -2673,7 +2673,8 @@ pub const View = struct {
         presence.emitOutlines(v, e, L, p);
         // add-track row (Live: the drop area after the last track, above Returns and Main)
         const add = v.addRow(L, n);
-        if (add.y < Ls.headers.y + Ls.headers.h) {
+        // D117: in the Live layout only a whole row (not one half under the dock)
+        if (if (L.hdr_right) add.y + add.h <= Ls.headers.y + Ls.headers.h else add.y < Ls.headers.y + Ls.headers.h) {
             v.button(e, add, "+ Track", false, t.accent, Ls.headers);
             v.node(.add_track, add, Ls.headers);
             const am = piano.addMidiRect(add);

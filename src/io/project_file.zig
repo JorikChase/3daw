@@ -475,9 +475,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
     p.xfade_curve = f.xfade_curve;
     try p.locators.ensureTotalCapacity(gpa, f.locators.len);
     for (f.locators) |x| if (x.tick >= 0) {
-        var k: usize = 0; // kept sorted by tick
-        while (k < p.locators.items.len and p.locators.items[k].tick <= x.tick) k += 1;
-        p.locators.insertAssumeCapacity(k, .{ .id = x.id, .tick = x.tick, .name = core.Name.from(x.name) });
+        p.locators.insertAssumeCapacity(p.locatorSlot(x.tick, x.id), .{ .id = x.id, .tick = x.tick, .name = core.Name.from(x.name) });
         max_id = @max(max_id, x.id);
     };
     p.next_id = @max(p.next_id, max_id + 1);

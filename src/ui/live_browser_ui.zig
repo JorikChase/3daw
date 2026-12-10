@@ -245,6 +245,9 @@ pub fn geo(body: Rect, chips_h: f32) G {
     };
 }
 
+/// The Blue collection's swatch (3DAW's own blue; tags are UI colours, not track colours).
+const blue: tk.Rgba = tk.rgba(64, 140, 255, 255);
+
 fn hit(v: *View, kind: Kind, k: u16, r: Rect, clip: Rect) void {
     v.node(.{ .live_br = .{ .kind = kind, .k = k } }, r, clip);
 }
@@ -369,7 +372,7 @@ pub fn draw_(v: *View, e: *draw.Emitter, body: Rect) void {
             if (s.cat == cat) e.rect(r, tk.withAlpha(t.accent, 70), 0, g.side);
             switch (cat) { // Collections: a coloured tag square
                 .favorites => e.rect(.{ .x = r.x + 8, .y = r.y + 5, .w = 7, .h = 7 }, t.state_record, 1, g.side),
-                .blue => e.rect(.{ .x = r.x + 8, .y = r.y + 5, .w = 7, .h = 7 }, t.presence[1], 1, g.side),
+                .blue => e.rect(.{ .x = r.x + 8, .y = r.y + 5, .w = 7, .h = 7 }, blue, 1, g.side),
                 else => {},
             }
             vw.textFit(e, .xs_medium, cat_labels.get(cat), r.x + 20, r.y + 12.5, t.text_primary, r.w - 22, r.intersect(g.side));
@@ -443,7 +446,7 @@ pub fn draw_(v: *View, e: *draw.Emitter, body: Rect) void {
             const lab = if (slot == 0) "Favorites" else "Blue";
             const w = e.measure(.micro, lab) + 10;
             const r = Rect{ .x = tx, .y = g.tags.y + 3, .w = w, .h = 14 };
-            v.button(e, r, lab, true, if (slot == 0) t.state_record else t.presence[1], g.tags);
+            v.button(e, r, lab, true, if (slot == 0) t.state_record else blue, g.tags);
             tx += w + 4;
         };
     };

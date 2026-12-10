@@ -774,6 +774,12 @@ test "M2 command tool names" {
         .{ "set_lane_on", "lane_set_on" },
         .{ "remove_lane", "lane_remove" },
         .{ "add_device", "device_add" },
+        // D117
+        .{ "add_locator", "locator_add" },
+        .{ "move_locator", "locator_move" },
+        .{ "rename_locator", "locator_rename" },
+        .{ "remove_locator", "locator_remove" },
+        .{ "set_track_monitor", "track_set_monitor" },
         .{ "remove_device", "device_remove" },
         // M3
         .{ "add_auto_lane", "auto_lane_add" },
@@ -829,7 +835,7 @@ test "M2 command tool names" {
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones
     for (command_tools) |t| if (std.mem.startsWith(u8, t.tool, "project_")) {
-        try testing.expect(std.mem.eql(u8, t.field, "set_tempo") or std.mem.eql(u8, t.field, "set_view_mode"));
+        try testing.expect(std.mem.eql(u8, t.field, "set_tempo") or std.mem.eql(u8, t.field, "set_view_mode") or std.mem.eql(u8, t.field, "set_signature")); // D117: the time signature is project-wide too
     };
 }
 

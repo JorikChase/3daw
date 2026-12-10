@@ -1,0 +1,310 @@
+{
+ "part": "live-layout2",
+ "date": "2026-12-10",
+ "passed": 44,
+ "total": 44,
+ "checks": [
+  {
+   "step": "headers",
+   "id": "headers.right_of_lanes",
+   "pass": true,
+   "detail": "header [1156.0, 112.0, 284.0, 68.0] in a 1440.0 pt window"
+  },
+  {
+   "step": "headers",
+   "id": "lanes.left_of_headers",
+   "pass": true,
+   "detail": "clip [261.0, 113.0, 640.0, 66.0]"
+  },
+  {
+   "step": "headers",
+   "id": "columns.io_present",
+   "pass": true,
+   "detail": "{'input_type': True, 'input_channel': True, 'monitor.in': True, 'monitor.auto': True, 'monitor.off': True, 'output': True, 'mute': True, 'solo': True, 'arm': True, 'gain': True, 'pan': True, 'meter': True}"
+  },
+  {
+   "step": "headers",
+   "id": "columns.order",
+   "pass": true,
+   "detail": "name strip · I/O · mixer · meter, left to right"
+  },
+  {
+   "step": "headers",
+   "id": "mixer.one_send_per_return",
+   "pass": true,
+   "detail": "2 send fields"
+  },
+  {
+   "step": "headers",
+   "id": "return.letter_solo_postpre",
+   "pass": true,
+   "detail": "A: activator, S, Post"
+  },
+  {
+   "step": "headers",
+   "id": "main.cue_main_out_vol_pan",
+   "pass": true,
+   "detail": "Main: cue out, main out, volume, pan"
+  },
+  {
+   "step": "bottom",
+   "id": "main.at_bottom_below_returns",
+   "pass": true,
+   "detail": "{'Kick': 112.0, 'Bass': 180.0, 'Pad': 248.0, 'Keys': 316.0, 'A Room': 425.0, 'B Echo': 493.0, 'Main': 561.0}"
+  },
+  {
+   "step": "bottom",
+   "id": "main.stays_on_screen_with_24_tracks",
+   "pass": true,
+   "detail": "Main [1156.0, 561.0, 284.0, 68.0]"
+  },
+  {
+   "step": "headers",
+   "id": "monitor.in_sets_model",
+   "pass": true,
+   "detail": "monitor = in"
+  },
+  {
+   "step": "headers",
+   "id": "return.post_pre_toggle",
+   "pass": true,
+   "detail": "Post/Pre clicked (no sends yet: says so)"
+  },
+  {
+   "step": "control_bar",
+   "id": "all_controls_present",
+   "pass": true,
+   "detail": "missing: []"
+  },
+  {
+   "step": "control_bar",
+   "id": "live_order_left_to_right",
+   "pass": true,
+   "detail": "['link', 'tap_tempo', 'tempo', 'nudge_down', 'nudge_up', 'signature', 'metronome', 'metro_menu', 'quant', 'key_badge', 'key', 'scale', 'follow', 'position', 'play', 'stop', 'record', 'overdub', 'auto_record', 'back_to_arr', 'capture_midi', 'session_rec', 'loop_start', 'punch_in', 'loop', 'punch_out', 'loop_len']"
+  },
+  {
+   "step": "control_bar",
+   "id": "project_name_above_the_row",
+   "pass": true,
+   "detail": "name [680.0, 0.0, 80.0, 26.0] / row [0.0, 26.0, 1440.0, 30.0]"
+  },
+  {
+   "step": "control_bar",
+   "id": "key_scale_pickers",
+   "pass": true,
+   "detail": "{'current': 'D#/Eb', 'root': 3} / {'current': 'minor'}"
+  },
+  {
+   "step": "control_bar",
+   "id": "signature_menu",
+   "pass": true,
+   "detail": "beats_per_bar = 3"
+  },
+  {
+   "step": "control_bar",
+   "id": "overdub_follow_toggles",
+   "pass": true,
+   "detail": "overdub True, follow False"
+  },
+  {
+   "step": "control_bar",
+   "id": "loop_length_field_drag",
+   "pass": true,
+   "detail": "loop length 7.00 bars"
+  },
+  {
+   "step": "arrangement",
+   "id": "overview_strip",
+   "pass": true,
+   "detail": "[261.0, 56.0, 1179.0, 16.0]"
+  },
+  {
+   "step": "locators",
+   "id": "drawn_in_order",
+   "pass": true,
+   "detail": "['Start', 'Part A', 'Part B', 'Outro']"
+  },
+  {
+   "step": "locators",
+   "id": "row_under_bar_ruler",
+   "pass": true,
+   "detail": "locator y 96.0, ruler [261.0, 72.0, 895.0, 22.0]"
+  },
+  {
+   "step": "locators",
+   "id": "set_prev_next_buttons",
+   "pass": true,
+   "detail": "Set, ←, →"
+  },
+  {
+   "step": "locators",
+   "id": "next_jumps",
+   "pass": true,
+   "detail": "playhead at bar 5"
+  },
+  {
+   "step": "locators",
+   "id": "double_click_rename",
+   "pass": true,
+   "detail": "['Start', 'Bridge', 'Part B', 'Outro']"
+  },
+  {
+   "step": "locators",
+   "id": "set_adds_at_playhead",
+   "pass": true,
+   "detail": "4 -> 5"
+  },
+  {
+   "step": "locators",
+   "id": "set_on_locator_deletes",
+   "pass": true,
+   "detail": "5 -> 4"
+  },
+  {
+   "step": "locators",
+   "id": "saved_in_project_json",
+   "pass": true,
+   "detail": "['Start', 'Bridge', 'Part B', 'Outro']"
+  },
+  {
+   "step": "locators",
+   "id": "reload_keeps_them",
+   "pass": true,
+   "detail": "4"
+  },
+  {
+   "step": "locators",
+   "id": "als_export_writes_locators",
+   "pass": true,
+   "detail": "4 <Locator> elements"
+  },
+  {
+   "step": "locators",
+   "id": "als_import_reads_locators",
+   "pass": true,
+   "detail": "['Start', 'Bridge', 'Part B', 'Outro']"
+  },
+  {
+   "step": "bottom",
+   "id": "time_ruler_min_sec",
+   "pass": true,
+   "detail": "[261.0, 629.0, 895.0, 20.0]"
+  },
+  {
+   "step": "bottom",
+   "id": "grid_readout",
+   "pass": true,
+   "detail": "{'current': '1/4'}"
+  },
+  {
+   "step": "bottom",
+   "id": "W_fits_width",
+   "pass": true,
+   "detail": "ppq 20.00 -> 18.15"
+  },
+  {
+   "step": "bottom",
+   "id": "H_button",
+   "pass": true,
+   "detail": "clicked"
+  },
+  {
+   "step": "browser",
+   "id": "collections_library_places",
+   "pass": true,
+   "detail": "20 sidebar entries"
+  },
+  {
+   "step": "browser",
+   "id": "content_chips",
+   "pass": true,
+   "detail": "['browser.chip.device', 'browser.chip.groove', 'browser.chip.image', 'browser.chip.midi_clip', 'browser.chip.midi_file', 'browser.chip.midi_tool', 'browser.chip.preset', 'browser.chip.sample', 'browser.chip.set', 'browser.chip.tuning', 'browser.chip.video']"
+  },
+  {
+   "step": "browser",
+   "id": "top_bar",
+   "pass": true,
+   "detail": "back, forward, search, filter, view"
+  },
+  {
+   "step": "browser",
+   "id": "name_column_sort_menu",
+   "pass": true,
+   "detail": "Name ▲ and …"
+  },
+  {
+   "step": "browser",
+   "id": "footer_tags_preview",
+   "pass": true,
+   "detail": "Tags Add…, preview"
+  },
+  {
+   "step": "browser",
+   "id": "audio_effects_lists_devices",
+   "pass": true,
+   "detail": "25 items, e.g. ['Compressor', 'Correlation', 'Delay', 'EQ']"
+  },
+  {
+   "step": "browser",
+   "id": "tag_to_favorites",
+   "pass": true,
+   "detail": "['Compressor', 'Loop on/off', 'Shepherds Tone Voice Switcher']"
+  },
+  {
+   "step": "browser",
+   "id": "back_returns",
+   "pass": true,
+   "detail": "{'category': 'audio_effects', 'items': 25, 'chips': 0, 'selected': 1}"
+  },
+  {
+   "step": "browser",
+   "id": "search_filters_by_name",
+   "pass": true,
+   "detail": "['Reverb']"
+  },
+  {
+   "step": "others",
+   "id": "3daw_default_headers_left",
+   "pass": true,
+   "detail": "header [0.0, 62.0, 220.0, 48.0]"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Headers sit right of the lanes in three columns (name strip in the track colour, I/O, mixer with one send per return, meter far right); returns then Main are docked at the bottom above the min:sec ruler.",
+  "The control row follows Live's order under a title row that carries the project name, the workspace tabs and the main meter.",
+  "Locators are project data: saved in project.json, kept on reload, written to and read from .als.",
+  "The Live browser groups the existing sources (devices, plug-ins, samples, project clips) into Live's categories; categories 3DAW has no source for say so."
+ ],
+ "shots": [
+  "01-start.png",
+  "02-many-tracks-main-at-bottom.png",
+  "03-key-menu.png",
+  "04-control-row.png",
+  "05-locators.png",
+  "06-bottom-strip.png",
+  "07-browser.png",
+  "08-3daw-default-unchanged.png",
+  "09-final.png"
+ ],
+ "data": {
+  "side_by_side": [
+   {
+    "reference": "1.webp",
+    "made": true
+   },
+   {
+    "reference": "2.png",
+    "made": true
+   },
+   {
+    "reference": "3.png",
+    "made": true
+   },
+   {
+    "reference": "4.webp",
+    "made": true
+   }
+  ]
+ }
+}

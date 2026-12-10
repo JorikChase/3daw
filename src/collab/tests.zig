@@ -348,6 +348,13 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         }, .db = r.float(f32) * 40 - 30, .pre = r.boolean() } },
         .remove_send => .{ .remove_send = .{ .track = anyTrack(r, p), .target = anyTrack(r, p) } },
         .set_tempo => .{ .set_tempo = .{ .bpm = 60 + r.float(f64) * 140 } },
+        // D117: locators (a bad id or tick is rejected), signature, monitor
+        .set_signature => .{ .set_signature = .{ .beats = r.uintLessThan(u8, 9) } },
+        .add_locator => .{ .add_locator = .{ .tick = r.intRangeAtMost(i64, -1, 64) * 705_600, .name = nm } },
+        .move_locator => .{ .move_locator = .{ .locator = if (pick(r, P.Locator, p.locators.items)) |l| l.id else 999_999, .tick = r.intRangeAtMost(i64, 0, 64) * 705_600 } },
+        .rename_locator => .{ .rename_locator = .{ .locator = if (pick(r, P.Locator, p.locators.items)) |l| l.id else 999_999, .name = nm } },
+        .remove_locator => .{ .remove_locator = .{ .locator = if (pick(r, P.Locator, p.locators.items)) |l| l.id else 999_999 } },
+        .set_track_monitor => .{ .set_track_monitor = .{ .track = anyTrack(r, p), .monitor = r.enumValue(P.Monitor) } },
         // M4 MIDI
         .set_track_kind => .{ .set_track_kind = .{ .track = anyTrack(r, p), .kind = r.enumValue(P.TrackKind) } },
         .set_track_mpe => .{ .set_track_mpe = .{ .track = anyTrack(r, p), .on = r.boolean() } },

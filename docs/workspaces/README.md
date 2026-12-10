@@ -23,6 +23,12 @@ Tests: `src/ui/area_tree.zig`, `src/ui/workspace.zig`, `src/ui/areas_test.zig` (
 | `arrange-session-tool-float.png` | an area split off as a **tool editor** (Reverb at full size, D67; the rack shows a summary), Info **floating** over the window |
 | `detached-mixer-window.png` | a mixer area **detached** into its own OS window (rendered from its region over MCP) |
 
+**D117 (2026-12-10):** Arrange + Session now follows Jorik's Live screenshots: track headers on
+the right of the lanes (name strip, I/O, mixer columns), returns then Main at the bottom, Live's
+control row under a title row (the control bar area is 56 pt), a locator row, a min:sec ruler with
+H / W, and the Live browser. Checklist: `docs/live-layout-target.md`. The screenshots above predate
+it. Other workspaces are unchanged.
+
 ## Model
 
 The window is a tree: `row` (side by side) and `column` (stacked) splits, `area` leaves that
