@@ -413,6 +413,9 @@ pub const Track = struct {
     expr: bool = false,
     /// Armed MIDI track: live input is monitored through its instrument.
     midi_armed: bool = false,
+    /// D117 Live's Monitor switch: live input plays through the instrument (In: always, Auto:
+    /// while armed, Off: never). Recording still follows `midi_armed`.
+    midi_monitor: bool = false,
     /// M5 MIDI: input filter (source id from `midi.sourceId`, 0 = all; channel 1..16, 0 = all).
     midi_src: u16 = 0,
     midi_ch: u8 = 0,
@@ -1193,6 +1196,11 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .mpe = t.mpe,
             .expr = t.mpe or inst_clap or inst_fx != null,
             .midi_armed = t.kind == .midi and t.arm,
+            .midi_monitor = t.kind == .midi and switch (t.monitor) {
+                .in => true,
+                .auto => t.arm,
+                .off => false,
+            },
             .midi_src = midi.sourceId(t.midi_in_device.slice()),
             .midi_ch = t.midi_in_channel,
             .session = sess.items,

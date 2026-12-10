@@ -444,7 +444,7 @@ test "workspace: Arrange + Session preset loads, R18 sizes and keys" {
     try testing.expectEqual(@as(f32, 260), s.rect[t.find("left").?].w);
     const main = s.rect[t.find("main").?];
     try testing.expectEqual(@as(f32, 261), main.x);
-    try testing.expectEqual(@as(f32, 30 + 16), main.y); // control bar + overview
+    try testing.expectEqual(@as(f32, 56 + 16), main.y); // control bar (title row + Live control row, D117) + overview
     try testing.expectEqual(@as(f32, 230), s.rect[t.find("detail").?].h);
     try testing.expectEqual(@as(f32, 20), s.rect[t.find("status_bar").?].h);
     try testing.expect(!s.shown[t.find("groove_pool").?]);

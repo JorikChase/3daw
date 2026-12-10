@@ -234,7 +234,7 @@ fn pointRect(v: *const View, L: Layout, body: Rect, pt: M.AutoPoint) Rect {
 /// Header "A" toggle (every track) and, when open, the strip and the lanes.
 pub fn emitTrack(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, i: usize, row: Rect) void {
     const t = &v.tok;
-    const H = vw.headerParts(row, L.headers.w);
+    const H = vw.headerPartsFor(v, L, row, tr.role);
     const is_open = isOpen(v, tr.id);
     const a = autoToggleRect(H);
     const has = tr.auto_lanes.items.len > 0 or tr.modulators.items.len > 0;
@@ -251,6 +251,7 @@ pub fn emitTrack(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, 
 }
 
 pub fn autoToggleRect(H: vw.HeaderParts) Rect {
+    if (H.right) return .{ .x = H.strip_end - 18, .y = H.row.y + 4, .w = 15, .h = 14 }; // D117 name strip, right
     return .{ .x = H.mute.x - 36, .y = H.mute.y, .w = 16, .h = 15 };
 }
 
@@ -628,7 +629,7 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
     const is_open = isOpen(v, tr.id);
     const row = v.trackRow(L, ti);
     const rv = View.vis(row, @import("live_hdr_ui.zig").headerClip(v, L, ti));
-    try put(w, first, filter, .{ .id = try F(&idb, "{s}.header.automation", .{tid}), .parent = try F(&pidb, "{s}.header", .{tid}), .role = "toggle", .name = "Show automation", .rect = autoToggleRect(vw.headerParts(row, L.headers.w)), .visible = rv and @import("live_hdr_ui.zig").fullVis(autoToggleRect(vw.headerParts(row, L.headers.w)), @import("live_hdr_ui.zig").headerClip(v, L, ti)), .extra = try F(&b1, ",\"checked\":{}", .{is_open}), .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = try F(&idb, "{s}.header.automation", .{tid}), .parent = try F(&pidb, "{s}.header", .{tid}), .role = "toggle", .name = "Show automation", .rect = autoToggleRect(vw.headerPartsFor(v, L, row, p.tracks.items[ti].role)), .visible = rv and @import("live_hdr_ui.zig").fullVis(autoToggleRect(vw.headerPartsFor(v, L, row, p.tracks.items[ti].role)), @import("live_hdr_ui.zig").headerClip(v, L, ti)), .extra = try F(&b1, ",\"checked\":{}", .{is_open}), .actions = "[\"click\"]" });
     // "+LFO / +Rnd / +Env / +Mac" (UX audit F8: Tab reached them, MCP could not)
     {
         const kinds = [_]M.ModulatorKind{ .lfo, .random, .envelope_follower, .macro };

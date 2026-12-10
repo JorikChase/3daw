@@ -41,10 +41,10 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note, zone, pad };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note, zone, pad, locator };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
-pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "scenes", "next_id", "revision" };
+pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "scenes", "locators", "next_id", "revision" };
 pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
@@ -531,6 +531,7 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
     try materializeM3(gpa, a, d, &p, &tracks, side);
     try materializeM4(gpa, a, d, &p, &tracks);
     try materializeScenes(gpa, a, d, &p);
+    try materializeLocators(gpa, d, &p);
     try materializeLinks(gpa, a, d, &p, &tracks);
     if (side) |sd| for (d.ents[@intFromEnum(Kind.blob)].items) |*e| {
         if (!alive(&e.f) or e.key.len != 32) continue;
@@ -569,6 +570,20 @@ fn materializeM4(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project, tr
             decode(P.MidiClip, &c, "", entity_skip, clips.get(id).?.f);
             tr.midi_clips.appendAssumeCapacity(c);
         }
+    }
+}
+
+/// D117 locators: every live entity, sorted by tick (then id, so peers agree).
+fn materializeLocators(gpa: Allocator, d: *const Dump, p: *P.Project) !void {
+    for (d.ents[@intFromEnum(Kind.locator)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        var x: P.Locator = .{ .id = id, .tick = 0 };
+        decode(P.Locator, &x, "", entity_skip, &e.f);
+        if (x.tick < 0) continue;
+        var k: usize = 0;
+        while (k < p.locators.items.len and (p.locators.items[k].tick < x.tick or (p.locators.items[k].tick == x.tick and p.locators.items[k].id < id))) k += 1;
+        try p.locators.insert(gpa, k, x);
     }
 }
 
@@ -1013,6 +1028,12 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
     for (before.scenes.items) |x| if (P.session.sceneIndex(after, x.id) == null) try diffEntity(a, o, .scene, x.id, null, null);
     const sa = try idsOf(a, P.session.Scene, after.scenes.items);
     if (!try sameOrder(a, sa, try idsOf(a, P.session.Scene, before.scenes.items))) try o.order("order:scenes", sa);
+    // ---- D117 locators (kept sorted by tick: no order list)
+    for (after.locators.items) |*x| {
+        const fb = if (before.locatorIndex(x.id)) |i| try fieldsOf(a, P.Locator, &before.locators.items[i], entity_skip, null) else null;
+        try diffEntity(a, o, .locator, x.id, fb, try fieldsOf(a, P.Locator, x, entity_skip, null));
+    }
+    for (before.locators.items) |x| if (after.locatorIndex(x.id) == null) try diffEntity(a, o, .locator, x.id, null, null);
 }
 
 /// Every project-level field, for seeding a fresh document.
@@ -1072,6 +1093,7 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
                 .tune_note => if (P.findTuneNote(p, id)) |l| decode(P.TuneNote, &p.tracks.items[l.track].tune_notes.items[l.index], "", entity_skip, &one),
                 .source => if (P.findSource(p, id)) |i| decode(P.ClipSource, &p.sources.items[i], "", entity_skip, &one),
                 .scene => if (P.session.sceneIndex(p, id)) |i| decode(P.session.Scene, &p.scenes.items[i], "", entity_skip, &one),
+                .locator => if (p.locatorIndex(id)) |i| decode(P.Locator, &p.locators.items[i], "", entity_skip, &one),
                 .zone => if (P.findZone(p, id)) |l| decode(P.Zone, &p.tracks.items[l.track].zones.items[l.index], "", entity_skip, &one),
                 .pad => if (P.findPad(p, id)) |l| decode(P.Pad, &p.tracks.items[l.track].pads.items[l.index], "", entity_skip, &one),
                 .media, .blob => {},
@@ -1122,6 +1144,7 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (ss) |*x| try canonFields(a, &out, "source", x.id, try fieldsOf(a, P.ClipSource, x, entity_skip, null));
     }
     for (p.scenes.items) |*x| try canonFields(a, &out, "scene", x.id, try fieldsOf(a, P.session.Scene, x, entity_skip, null));
+    for (p.locators.items) |*x| try canonFields(a, &out, "locator", x.id, try fieldsOf(a, P.Locator, x, entity_skip, null));
     for (p.tracks.items) |*t| {
         try canonFields(a, &out, "track", t.id, try fieldsOf(a, P.Track, t, track_skip, null));
         for (t.clips.items) |*c| try canonFields(a, &out, " clip", c.id, try fieldsOf(a, P.Clip, c, entity_skip, null));
@@ -1374,6 +1397,7 @@ pub fn rules(gpa: Allocator) ![]u8 {
         Spec{ "gain_point", P.GainPoint, entity_skip, true },
         Spec{ "tune_note", P.TuneNote, entity_skip, true },
         Spec{ "scene", P.session.Scene, entity_skip, false },
+        Spec{ "locator", P.Locator, entity_skip, false },
         Spec{ "zone", P.Zone, entity_skip, true },
         Spec{ "pad", P.Pad, entity_skip, true },
     };

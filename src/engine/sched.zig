@@ -138,7 +138,7 @@ pub fn build(a: std.mem.Allocator, g: *const graph.Graph) !Sched {
     }.f, {});
     try Chain.run(a, &edges, seen, g, n, struct {
         fn f(t: *const graph.Track, _: void) bool {
-            return t.midi_armed;
+            return t.midi_armed or t.midi_monitor;
         }
     }.f, {});
     try Chain.run(a, &edges, seen, g, n, struct {

@@ -19,7 +19,7 @@ const Command = core.Command;
 const Name = core.Name;
 const Stringify = std.json.Stringify;
 
-pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane", "modulator", "route", "note", "instrument", "playlist", "scene" };
+pub const nouns = [_][]const u8{ "track", "clip", "device", "eq", "plugin", "shape", "lane", "modulator", "route", "note", "instrument", "playlist", "scene", "locator" };
 
 /// Variant tag -> tool name where the noun rule reads badly (every lane is a shaper lane).
 const name_overrides = .{

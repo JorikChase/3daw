@@ -160,21 +160,24 @@ test "live layout: view switches (I/O, Sends, Returns, Mixer) and their keys" {
     try f.frame();
     try testing.expect(f.v.findNode(.{ .gain = f.tracks[0] }) != null);
     try testing.expect(f.v.findNode(.{ .send = .{ .track = f.tracks[0], .ret = f.ret } }) != null);
-    try testing.expect(f.v.findNode(.{ .track_io = f.tracks[0] }) == null);
+    // D117: the I/O column starts shown (Jorik's screenshots): input type, channel, monitor, output
+    const io_out: view.Target = .{ .live = .{ .kind = .out, .id = f.tracks[0] } };
+    try testing.expect(f.v.findNode(io_out) != null);
+    try testing.expect(f.v.findNode(.{ .live = .{ .kind = .monitor, .id = f.tracks[0], .k = 1 } }) != null);
     // Returns off: the return track leaves the dock
     try f.click(.{ .view_switch = @intFromEnum(live.Switch.returns) }, .{});
     try testing.expect(f.v.findNode(.{ .track_header = f.ret }) == null);
     try testing.expect(mixer.hidden(&f.v, &f.p, f.idx(f.ret)));
     try f.click(.{ .view_switch = @intFromEnum(live.Switch.returns) }, .{});
     try testing.expect(f.v.findNode(.{ .track_header = f.ret }) != null);
-    // Mixer off: no volume / pan in the headers; Sends off: no send row; I/O on: routing row
+    // Mixer off: no volume / pan in the headers; Sends off: no send row; I/O off: no I/O column
     try testing.expect(live.toggleAction(&f.v, "view.mixer"));
     try testing.expect(live.toggleAction(&f.v, "view.sends"));
     try testing.expect(live.toggleAction(&f.v, "view.io"));
     try f.frame();
     try testing.expect(f.v.findNode(.{ .gain = f.tracks[0] }) == null);
     try testing.expect(f.v.findNode(.{ .send = .{ .track = f.tracks[0], .ret = f.ret } }) == null);
-    try testing.expect(f.v.findNode(.{ .track_io = f.tracks[0] }) != null);
+    try testing.expect(f.v.findNode(io_out) == null);
     try testing.expectEqualStrings("Main", live.outputName(&f.p, &f.p.tracks.items[f.idx(f.tracks[0])]));
 }
 

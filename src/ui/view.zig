@@ -38,6 +38,7 @@ pub const states = @import("states_ui.zig");
 /// D59 / D76: theme-driven drawing (Console look) of shared pieces and of the main view.
 pub const skin = @import("skin.zig");
 const console = @import("console_ui.zig");
+const live_ui = @import("live_ui.zig");
 /// D27/D68 area tree, workspace presets, floating/detached areas (docs/workspaces/README.md).
 pub const area_tree = @import("area_tree.zig");
 pub const workspace = @import("workspace.zig");
@@ -334,6 +335,10 @@ pub const Target = union(enum) {
     view_switch: u8,
     track_io: Id,
     clip_gain_bar: Id,
+    /// D117 Live layout controls (live_ui.zig): control row, locators, bottom strip, I/O column.
+    live: live_ui.Hit,
+    /// D117 Live browser controls (live_browser_ui.zig).
+    live_br: @import("live_browser_ui.zig").Hit,
     gain_point: Id,
     edit_mode_chip: u8,
     gain_line_toggle,
@@ -386,8 +391,17 @@ pub const Layout = struct {
     /// bar) reach into the control bar from its left edge; 0 in fullscreen and elsewhere. Nothing
     /// is drawn there: the transport starts right of them, and the framed looks' ident gives way.
     lead: f32 = 0,
+    /// D117 (Arrange + Session): the track headers sit right of the lanes, a locator row sits
+    /// under the bar ruler and Live's control row sits under the title row (`live_bar`).
+    /// false / empty in every other workspace.
+    hdr_right: bool = false,
+    locators: Rect = .{},
+    live_bar: Rect = .{},
 
     pub const top_h: f32 = 40;
+    /// D117: Live's locator row under the bar ruler, and its control row.
+    pub const locator_h: f32 = 18;
+    pub const live_bar_h: f32 = 30;
     /// Width of the macOS window buttons from the window's left edge (plus a margin).
     pub const traffic_inset: f32 = 78;
     pub const ruler_h: f32 = 22;
@@ -427,6 +441,29 @@ pub const Layout = struct {
         };
     }
 
+    /// D117: Live's arrangement: bar ruler and locator row over the lanes, the track headers
+    /// (`header_w` = the whole column) on the right of the lanes.
+    pub fn fromAreasLive(w: f32, h: f32, top: Rect, main: Rect, panel: Rect, header_w: f32, track_h: f32) Layout {
+        const rh = @min(ruler_h, main.h);
+        const lh = @min(locator_h, @max(0, main.h - rh));
+        const hw = std.math.clamp(header_w, 0, main.w);
+        const lw = @max(0, main.w - hw);
+        const arr = Rect{ .x = main.x, .y = main.y + rh + lh, .w = main.w, .h = @max(0, main.h - rh - lh) };
+        return .{
+            .w = w,
+            .h = h,
+            .top = top,
+            .ruler = .{ .x = main.x, .y = main.y, .w = lw, .h = rh },
+            .locators = .{ .x = main.x, .y = main.y + rh, .w = lw, .h = lh },
+            .arr = arr,
+            .headers = .{ .x = main.x + lw, .y = arr.y, .w = hw, .h = arr.h },
+            .lanes = .{ .x = main.x, .y = arr.y, .w = lw, .h = arr.h },
+            .panel = panel,
+            .track_h = track_h,
+            .hdr_right = true,
+        };
+    }
+
     /// The workspace with the user's sizes (docs/m5/layout.md): bottom area height, header
     /// column width and the default track height. Every size is view state, not project state.
     pub fn computeFull(w: f32, h: f32, panel_h: f32, header_w: f32, track_h: f32, t: *const tk.Tokens) Layout {
@@ -462,6 +499,11 @@ pub const transport_full_w: f32 = 1180;
 
 /// Status line: between the view-mode label and the Share/Join buttons.
 pub fn statusRect(L: Layout) Rect {
+    if (L.live_bar.h > 0) { // D117: the title row, left of the centred project name
+        const x0 = L.top.x + L.lead + 8;
+        const right = if (L.tabs_x > 0) L.tabs_x - theme_toggle_w - 12 else L.top.x + L.top.w;
+        return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 11, .w = @max(0, @min(L.top.w * 0.35, (right - x0) / 2 - 70)), .h = 22 }; // left of the project name
+    }
     const x0 = L.top.x + transportEnd(L.top.w) + 140;
     return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - L.tabs_w - x0 - 70 - theme_toggle_w - 6), .h = 22 };
 }
@@ -475,6 +517,22 @@ pub fn compactTop(L: Layout) bool {
 }
 
 pub fn transportRects(L: Layout) TransportRects {
+    if (L.live_bar.h > 0) { // D117: Live's control row under the title row
+        var c = transportRectsFull(L); // meter, CPU and the look toggle stay in the title row
+        const B = live_ui.barRects(L);
+        c.play = B.play;
+        c.stop = B.stop;
+        c.record = B.record;
+        c.capture = B.capture;
+        c.punch_in = B.punch_in;
+        c.loop = B.loop;
+        c.punch_out = B.punch_out;
+        c.position = B.position;
+        c.tap = B.tap;
+        c.tempo = B.tempo;
+        c.auto = B.auto;
+        return c;
+    }
     // centred in the control bar (40 pt by default, 30 in the Live-style preset)
     const y = L.top.y + @round((L.top.h - 24) / 2);
     const x = L.top.x;
@@ -586,7 +644,35 @@ pub fn inkOn(t: *const tk.Tokens, bg: tk.Rgba) tk.Rgba {
     return if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(14, 14, 14, 255);
 }
 
-pub const HeaderParts = struct { row: Rect, name: Rect, mute: Rect, solo: Rect, arm: Rect, gain: Rect, pan: Rect, meter: Rect };
+/// Header parts for a track (D117: the right-hand Live header in the Arrange + Session layout).
+pub fn headerPartsFor(v: *const View, L: Layout, row: Rect, role: core.project.TrackRole) HeaderParts {
+    if (L.hdr_right) return live_hdr.parts(v, row, L.headers.w, role);
+    return headerParts(row, L.headers.w);
+}
+
+/// `r` cut to `lanes` horizontally only (D117: a clip's MCP rect never reaches the headers on
+/// the right; its height stays).
+pub fn hclip(r: Rect, lanes: Rect) Rect {
+    const x0 = @max(r.x, lanes.x);
+    const x1 = @min(r.x + r.w, lanes.x + lanes.w);
+    if (x1 <= x0) return r;
+    return .{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h };
+}
+
+pub const HeaderParts = struct {
+    row: Rect,
+    name: Rect,
+    mute: Rect,
+    solo: Rect,
+    arm: Rect,
+    gain: Rect,
+    pan: Rect,
+    meter: Rect,
+    /// D117: the right-hand Live header; `strip_end` = the name strip's right edge (the A / T
+    /// toggles sit there).
+    right: bool = false,
+    strip_end: f32 = 0,
+};
 
 /// Parts of a track header `hw` wide (the user can drag the column, D27).
 pub fn headerParts(row: Rect, hw: f32) HeaderParts {
@@ -774,6 +860,7 @@ const Drag = union(enum) {
     clip_list_drag: struct { clip: Id, x0: f32, y0: f32, dragging: bool },
     clip_gain: struct { clip: Id, y0: f32, db0: f32, h: f32 },
     clip_gain_bar: struct { clip: Id, x0: f32, y0: f32, db0: f32, w: f32, moved: bool },
+    live: live_ui.DragS,
     gain_point: struct { point: Id },
     mix_fader: struct { track: Id, y0: f32, db0: f32, h: f32 },
     crossfader: struct { x0: f32, v0: f32, w: f32 },
@@ -821,6 +908,9 @@ pub const View = struct {
     arr: arrsel.State = .{},
     /// Live-style track headers (Arrange + Session): dock, view switches, header selection.
     lh: live_hdr.State = .{},
+    /// D117 Live layout state (live_ui.zig).
+    lv: live_ui.State = .{},
+    lv_br: @import("live_browser_ui.zig").State = .{},
     /// D96 dwell tooltip: the control under a still pointer and for how many frames.
     dwell: struct {
         target: Target = .none,
@@ -1247,8 +1337,12 @@ pub const View = struct {
 
     pub fn trackRow(v: *const View, L: Layout, i: usize) Rect {
         const h = if (i < v.row_h.items.len) v.row_h.items[i] else L.track_h;
-        if (live_hdr.dockOff(v, i)) |off| return .{ .x = L.arr.x, .y = live_hdr.dockTop(v, L) + off, .w = L.arr.w, .h = h }; // Returns + Main docked
-        return .{ .x = L.arr.x, .y = L.arr.y + v.rowTop(L, i) - v.scroll_y, .w = L.arr.w, .h = h };
+        // D117: with the headers on the right a row starts at the header column (header parts
+        // are laid out from row.x; lanes always use L.lanes)
+        const x = if (L.hdr_right) L.headers.x else L.arr.x;
+        const w = if (L.hdr_right) L.headers.w else L.arr.w;
+        if (live_hdr.dockOff(v, i)) |off| return .{ .x = x, .y = live_hdr.dockTop(v, L) + off, .w = w, .h = h }; // Returns + Main docked
+        return .{ .x = x, .y = L.arr.y + v.rowTop(L, i) - v.scroll_y, .w = w, .h = h };
     }
     /// Content-space top of track `i` (variable when automation is shown, M3).
     pub fn rowTop(v: *const View, L: Layout, i: usize) f32 {
@@ -1528,6 +1622,9 @@ pub const View = struct {
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
                 if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // ⌘R field
                 if (live_hdr.gainEditing(v)) return live_hdr.gainKey(v, e.key); // clip gain typed value
+                if (live_ui.editing(v)) return live_ui.key(v, e.key); // D117 locator name
+                if (@import("live_browser_ui.zig").typing(v)) return @import("live_browser_ui.zig").keyDown(v, e.key); // D117 browser search
+                if ((e.key == .delete or e.key == .backspace) and !e.mods.cmd and live_ui.deleteSelected(v, p)) return; // D117 selected locator
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameKey(v, e.key, e.mods); // pad rename
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
                 if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
@@ -1551,6 +1648,8 @@ pub const View = struct {
                 if (v.pal.open) return palette.text(v, e.text);
                 if (v.arr.rename != null) return arrsel.renameText(v, e.text);
                 if (live_hdr.gainEditing(v)) return live_hdr.gainText(v, e.text);
+                if (live_ui.editing(v)) return live_ui.text(v, e.text);
+                if (@import("live_browser_ui.zig").typing(v)) return @import("live_browser_ui.zig").text(v, e.text);
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameText(v, e.text);
                 if (v.dialog == .collab and !v.presence.sharing) return presence.joinText(v, e.text);
                 if (v.dialog == .chat) return collab_ui.text(v, e.text);
@@ -1726,6 +1825,20 @@ pub const View = struct {
             .track_header => |id| if (arrsel.renameTrack(v, p, id)) return,
             else => {},
         };
+        switch (target) { // D117 Live layout controls
+            .live => |h| {
+                if (!v.right_down) live_ui.pointerDown(v, L, p, h, x, y, mods, clicks);
+                return;
+            },
+            .live_br => |h| {
+                if (!v.right_down) @import("live_browser_ui.zig").pointerDown(v, h);
+                return;
+            },
+            else => {
+                if (v.lv.loc_sel != 0) v.lv.loc_sel = 0;
+                if (v.lv.loc_edit != null) live_ui.pointerDown(v, L, p, .{ .kind = .loc_row }, x, y, mods, 1);
+            },
+        }
         if (!v.right_down and live_hdr.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // Live headers
         if (!v.right_down and arrsel.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // Live selection
         switch (target) {
@@ -1769,8 +1882,8 @@ pub const View = struct {
                 if (clicks >= 2) {
                     v.edit(.{ .set_track_gain = .{ .track = id, .db = 0 } }, 0);
                 } else {
-                    const r = headerParts(v.trackRow(L, i), L.headers.w).gain;
-                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .y0 = y, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = r.w } };
+                    const r = headerPartsFor(v, L, v.trackRow(L, i), p.tracks.items[i].role).gain;
+                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .y0 = y, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = if (L.hdr_right) 132 else r.w } }; // D117 number fields drag slower
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_gain }, pui.fromReal(.gain_db, p.tracks.items[i].gain_db));
                 }
             },
@@ -1779,8 +1892,8 @@ pub const View = struct {
                 if (clicks >= 2) {
                     v.edit(.{ .set_track_pan = .{ .track = id, .pan = 0 } }, 0);
                 } else {
-                    const r = headerParts(v.trackRow(L, i), L.headers.w).pan;
-                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .y0 = y, .p0 = p.tracks.items[i].pan, .w = r.w } };
+                    const r = headerPartsFor(v, L, v.trackRow(L, i), p.tracks.items[i].role).pan;
+                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .y0 = y, .p0 = p.tracks.items[i].pan, .w = if (L.hdr_right) 100 else r.w } };
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_pan }, pui.fromReal(.pan, p.tracks.items[i].pan));
                 }
             },
@@ -2034,6 +2147,7 @@ pub const View = struct {
             .sess_clip => session_ui.pointerDrag(v, x, y),
             .clip_gain, .gain_point, .clip_list_drag => edit_ui.pointerDrag(v, L, p, x, y, mods),
             .clip_gain_bar => live_hdr.gainDrag(v, x, y, mods),
+            .live => live_ui.pointerDrag(v, L, p, x, y, mods),
             .mix_fader => editors.mixDrag(v, y, mods),
             .crossfader => editors.crossfaderDrag(v, x, mods),
             .ae_draw, .ae_box, .ae_group, .ae_stretch => autoedit.pointerDrag(v, L, p, x, y, mods),
@@ -2257,6 +2371,7 @@ pub const View = struct {
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);
             v.emitRuler(&e, L, p);
+            if (L.hdr_right) live_ui.emitLocators(v, &e, L, p); // D117 locator row, Set ← →
             arrsel.emitMarkers(v, &e, L, p); // start / end markers (⌘F9, ⌘F12)
             collab_ui.emitArrangement(v, &e, L, p); // peers' playheads, view bands, media waits
         }
@@ -2311,11 +2426,11 @@ pub const View = struct {
         return av.statusInBar(v, &s);
     }
 
+
+    /// Meter bar(s); horizontal when wider than tall. −60..+6 dB.
     pub fn meterPub(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, m: T.Meter, clip: Rect) void {
         meter(e, t, r, m, clip);
     }
-
-    /// Meter bar(s); horizontal when wider than tall. −60..+6 dB.
     fn meter(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, m: T.Meter, clip: Rect) void {
         if (t.look.control.meter == .led) {
             var db: [2]f32 = undefined;
@@ -2369,6 +2484,7 @@ pub const View = struct {
         e.rect(L.top, t.surface_panel, 0, full);
         e.rect(.{ .x = L.top.x, .y = L.top.y + L.top.h - 1, .w = L.top.w, .h = 1 }, t.line_divider, 0, full);
         v.node(.transport_bar, L.top, full);
+        if (L.live_bar.h > 0) return v.emitTitleRow(e, L, p); // D117
         // play / stop / record / loop
         e.rect(R.play, if (s.playing) t.state_play else t.surface_hover, t.radius_sm, full);
         e.triangle(.{ .x = R.play.x + 11, .y = R.play.y + 6, .w = 10, .h = 12 }, if (s.playing) tk.rgba(0, 0, 0, 255) else t.text_primary, full);
@@ -2440,6 +2556,38 @@ pub const View = struct {
         meter(e, t, R.meter, s.master, full);
         v.node(.master_meter, R.meter, full);
         presence.emitTransport(v, e, L);
+    }
+
+    /// D117: the title row (status, CPU, main meter, look toggle, collaboration) and Live's
+    /// control row under it.
+    fn emitTitleRow(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+        const t = &v.tok;
+        const s = v.status;
+        const R = transportRects(L);
+        const full = Rect{ .w = L.w, .h = L.h };
+        if (L.theme_toggle) {
+            v.button(e, R.theme, "Console", false, t.accent, full);
+            v.node(.theme_toggle, R.theme, full);
+        }
+        if (s.message.len > 0 and !v.statusInBar()) {
+            const mr = statusRect(L);
+            const col = switch (s.severity) {
+                .info => t.text_secondary,
+                .warn => t.state_warn,
+                .err => t.state_record,
+            };
+            e.rect(.{ .x = mr.x, .y = mr.y + 8, .w = 6, .h = 6 }, col, 3, full);
+            textFit(e, .xs_medium, s.message, mr.x + 12, mr.y + 15, if (s.severity == .info) t.text_primary else col, mr.w - 12, mr);
+        }
+        var buf: [24]u8 = undefined;
+        if (s.cpu > 0 and R.cpu.w > 0) {
+            const cpu = std.fmt.bufPrint(&buf, "CPU {d:.0}%", .{s.cpu * 100}) catch "";
+            e.text(.micro, cpu, R.cpu.x, R.cpu.y + 15, if (s.cpu > 0.8) t.state_warn else t.text_dim, full);
+        }
+        meter(e, t, R.meter, s.master, full);
+        v.node(.master_meter, R.meter, full);
+        presence.emitTransport(v, e, L);
+        live_ui.emitBar(v, e, L, p);
     }
 
     fn emitRuler(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
@@ -2537,9 +2685,10 @@ pub const View = struct {
             live_hdr.emitDockBack(v, e, L);
             const Ld = live_hdr.dockL(v, L);
             for (0..n) |k| if (live_hdr.dockOff(v, k) != null) v.emitRow(e, Ld, p, k, v.trackRow(L, k));
+            if (L.hdr_right) live_ui.emitBottom(v, e, L, p); // D117 min:sec ruler, grid, zoom, H W
             live_hdr.emitSwitches(v, e, L);
         }
-        e.rect(.{ .x = L.headers.x + L.headers.w - 1, .y = L.arr.y, .w = 1, .h = L.arr.h }, t.line_divider, 0, L.arr);
+        e.rect(.{ .x = if (L.hdr_right) L.headers.x else L.headers.x + L.headers.w - 1, .y = L.arr.y, .w = 1, .h = L.arr.h }, t.line_divider, 0, L.arr);
         // playhead (audio-bound: never eased)
         const px = v.tickToX(L, v.status.playhead);
         e.rect(.{ .x = px, .y = L.lanes.y, .w = 1, .h = L.lanes.h - live_hdr.reserve(v, L) + live_hdr.dockH(v, L) }, if (v.status.recording) t.state_record else t.accent, 0, L.lanes);
@@ -2549,7 +2698,8 @@ pub const View = struct {
         if (content_h > view_h and view_h > 0) {
             const th = @max(24, view_h * view_h / content_h);
             const ty = L.arr.y + (view_h - th) * (v.scroll_y / (content_h - view_h));
-            e.rect(.{ .x = L.arr.x + L.arr.w - 6, .y = ty, .w = 4, .h = th }, tk.withAlpha(t.text_dim, 180), 2, L.arr);
+            const sx = if (L.hdr_right) L.lanes.x + L.lanes.w - 6 else L.arr.x + L.arr.w - 6;
+            e.rect(.{ .x = sx, .y = ty, .w = 4, .h = th }, tk.withAlpha(t.text_dim, 180), 2, L.arr);
         }
     }
 
@@ -2573,9 +2723,11 @@ pub const View = struct {
         @import("live_rec_ui.zig").emitTrack(v, e, L, tr, i); // the take being recorded, growing
         piano.emitArrangeClips(v, e, L, p, tr, i);
         shaper.emitTrackLanes(v, e, L, p, tr, i, row);
-        v.emitHeader(e, L, tr, i, row, sel_t);
-        mixer.emitHeader(v, e, L, p, tr, row);
-        live_hdr.emitIo(v, e, p, tr, row, L.headers, L.headers.w);
+        if (L.hdr_right) live_hdr.emitHeaderRight(v, e, L, p, tr, i, row, sel_t) else { // D117
+            v.emitHeader(e, L, tr, i, row, sel_t);
+            mixer.emitHeader(v, e, L, p, tr, row);
+            live_hdr.emitIo(v, e, p, tr, row, L.headers, L.headers.w);
+        }
         automation.emitTrack(v, e, L, p, tr, i, row);
         @import("takes_ui.zig").emitTrack(v, e, L, p, tr, i, row);
     }
@@ -3026,7 +3178,7 @@ pub const View = struct {
 
         for (p.tracks.items, 0..) |*tr, i| {
             const row = v.trackRow(L, i);
-            const H = headerParts(row, L.headers.w);
+            const H = headerPartsFor(v, L, row, tr.role);
             const rv = vis(row, live_hdr.headerClip(v, L, i)) and !mixer.hidden(v, p, i);
             const tid = try F(&b4, "arrangement.track.{d}", .{tr.id});
             var idb: [128]u8 = undefined;
@@ -3039,8 +3191,8 @@ pub const View = struct {
             const toggles = [_]struct { []const u8, []const u8, bool, Rect }{ .{ "mute", if (live) "Track activator" else "Mute", if (live) !tr.mute else tr.mute, H.mute }, .{ "solo", "Solo", tr.solo, H.solo }, .{ "arm", "Arm", tr.arm, H.arm } };
             const hc = live_hdr.headerClip(v, L, i);
             for (toggles, 0..) |tg, k| if (!live or (tr.role != .main and (k < 2 or tr.role == .normal))) try put(w, &first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ hid, tg[0] }), .parent = hid, .role = "toggle", .name = tg[1], .rect = tg[3], .visible = rv and live_hdr.fullVis(tg[3], hc), .extra = try F(&b1, ",\"checked\":{}", .{tg[2]}), .actions = "[\"click\"]" });
-            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and row.h >= 40 and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.gain, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
-            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "slider", .name = "Pan", .rect = H.pan, .visible = rv and row.h >= 40 and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.pan, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and (row.h >= 40 or (L.hdr_right and row.h >= (if (tr.role == .main) @as(f32, 20) else 37))) and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.gain, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
+            try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "slider", .name = "Pan", .rect = H.pan, .visible = rv and (row.h >= 40 or (L.hdr_right and row.h >= (if (tr.role == .main) @as(f32, 20) else 37))) and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.pan, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
             const m: T.Meter = if (i < s.meters.len) s.meters[i] else .{};
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.meter", .{hid}), .parent = hid, .role = "meter", .name = "Meter", .rect = H.meter, .visible = rv and live_hdr.fullVis(H.meter, hc), .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ m.peak[0], m.peak[1] }) });
             for (tr.clips.items) |*c| {
@@ -3051,7 +3203,7 @@ pub const View = struct {
                     .parent = tid,
                     .role = "clip",
                     .name = c.name.slice(),
-                    .rect = r,
+                    .rect = if (L.hdr_right) hclip(r, L.lanes) else r, // D117: never over the right-hand headers
                     .visible = vis(r, L.lanes),
                     .extra = try F(&b1, ",\"selected\":{},\"view_mode\":\"{s}\",\"view_override\":{s}", .{ v.sel_clip != null and v.sel_clip.? == c.id, modeId(p.effectiveViewMode(tr, c)), cov }),
                     .value = try F(&b2, "{{\"start\":{d},\"length\":{d},\"offset\":{d},\"media\":{d},\"gain_db\":{d:.2},\"unit\":\"tick\"}}", .{ c.start, c.length, c.offset, c.media, c.gain_db }),
@@ -3072,6 +3224,7 @@ pub const View = struct {
         try piano.writeTree(v, w, &first, filter, L, p);
         try mixer.writeTree(v, w, &first, filter, L, p);
         try live_hdr.writeTree(v, w, &first, filter, L, p);
+        try live_ui.writeTree(v, w, &first, filter, L, p); // D117
         try areas.writeTree(v, w, &first, filter, L, p);
         try v.writeKitTree(w, &first, filter);
         try presence.writeTree(v, w, &first, filter, L, p);

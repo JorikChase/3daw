@@ -67,6 +67,14 @@ pub fn nameRight(role: M.TrackRole, row: Rect, hw: f32) f32 {
     return left - 4;
 }
 
+/// Send `k`'s rect in a header (D117: the right-hand header's mixer column).
+pub fn sendRectL(v: *const View, L: Layout, p: *const core.Project, row: Rect, k: usize) Rect {
+    if (!L.hdr_right) return sendRect(p, row, k, L.headers.w);
+    var n: usize = 0;
+    for (p.tracks.items) |t| n += @intFromBool(t.role == .ret);
+    return @import("live_hdr_ui.zig").sendRect(v, row, L.headers.w, k, n);
+}
+
 pub fn sendRect(p: *const core.Project, row: Rect, k: usize, hw: f32) Rect {
     var n: usize = 0;
     for (p.tracks.items) |t| n += @intFromBool(t.role == .ret);
@@ -150,11 +158,12 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             try View.put(w, first, filter, .{ .id = try F(&idb, "{s}.fold", .{hid}), .parent = hid, .role = "toggle", .name = "Fold group", .rect = r, .visible = rv and @import("live_hdr_ui.zig").fullVis(r, @import("live_hdr_ui.zig").headerClip(v, L, i)), .extra = try F(&b1, ",\"checked\":{}", .{v.folded.contains(tr.id)}), .actions = "[\"click\"]" });
         }
         if (tr.role == .ret or tr.role == .main or row.h < 54 or !@import("live_hdr_ui.zig").shown(v, .sends)) continue;
+        if (L.hdr_right and row.h < 54) continue;
         var k: usize = 0;
         for (p.tracks.items) |*rt| {
             if (rt.role != .ret) continue;
             defer k += 1;
-            const r = sendRect(p, row, k, L.headers.w);
+            const r = sendRectL(v, L, p, row, k);
             if (r.w < 8) break;
             const db: f32 = if (sendOf(tr, rt.id)) |sd| sd.gain_db else send_min;
             try View.put(w, first, filter, .{ .id = try F(&idb, "{s}.send.{d}", .{ hid, rt.id }), .parent = hid, .role = "slider", .name = rt.name.slice(), .rect = r, .visible = rv and @import("live_hdr_ui.zig").fullVis(r, @import("live_hdr_ui.zig").headerClip(v, L, i)), .value = try F(&b1, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\",\"on\":{}}}", .{ db, send_min, send_max, sendOf(tr, rt.id) != null }), .actions = "[\"drag\",\"double_click\"]" });
@@ -194,8 +203,8 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
                 if (rt.id == s.ret) break;
                 k += 1;
             };
-            const r = sendRect(p, v.trackRow(L, i), k, L.headers.w);
-            v.drag = .{ .send = .{ .track = s.track, .ret = s.ret, .x0 = x, .db0 = if (cur) |c| @max(send_min, c.gain_db) else send_min, .w = r.w, .pre = if (cur) |c| c.pre else false } };
+            const r = sendRectL(v, L, p, v.trackRow(L, i), k);
+            v.drag = .{ .send = .{ .track = s.track, .ret = s.ret, .x0 = x, .db0 = if (cur) |c| @max(send_min, c.gain_db) else send_min, .w = if (L.hdr_right) 120 else r.w, .pre = if (cur) |c| c.pre else false } };
         },
         else => return false,
     }

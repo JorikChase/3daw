@@ -54,12 +54,13 @@ fn laneIndex(tr: *const core.Track, playlist: Id) ?usize {
 
 /// Header toggle "T": the slot right of the pan bar, left of the meter (second header row).
 pub fn toggleRect(H: vw.HeaderParts) Rect {
+    if (H.right) return .{ .x = H.strip_end - 35, .y = H.row.y + 4, .w = 15, .h = 14 }; // D117 left of A
     return .{ .x = H.pan.x + H.pan.w + 1, .y = H.pan.y, .w = 14, .h = H.pan.h };
 }
 
 pub fn emitTrack(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, i: usize, row: Rect) void {
     const t = &v.tok;
-    const H = vw.headerParts(row, L.headers.w);
+    const H = vw.headerPartsFor(v, L, row, tr.role);
     if (row.h >= 40) {
         const tr_ = toggleRect(H);
         v.button(e, tr_, "T", tr.show_lanes, t.accent, L.headers);

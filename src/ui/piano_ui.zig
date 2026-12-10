@@ -1908,7 +1908,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                 .parent = tid,
                 .role = "midi_clip",
                 .name = if (c.name.len > 0) c.name.slice() else "MIDI clip",
-                .rect = r,
+                .rect = if (L.hdr_right) vw.hclip(r, L.lanes) else r, // D117
                 .visible = View.vis(r, L.lanes),
                 .extra = try F(&b1, ",\"selected\":{},\"open\":{},\"muted\":{}", .{ v.pr.sel_clip != null and v.pr.sel_clip.? == c.id, v.pr.clip != null and v.pr.clip.? == c.id, c.mute }),
                 .value = try F(&b2, "{{\"start\":{d},\"length\":{d},\"offset\":{d},\"notes\":{d},\"unit\":\"tick\"}}", .{ c.start, c.length, c.offset, nn }),

@@ -693,7 +693,7 @@ pub const Renderer = struct {
                     const before = w.nseg_n;
                     for (r.live[0..r.live_n], r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |e, m, o| {
                         if (o < r.seg_off or o >= r.seg_off + n or w.nseg_n >= w.nseg.len) continue;
-                        const mine = if (m.track != 0) m.track == t.id else t.midi_armed and graph.midi.accepts(m, t.midi_src, t.midi_ch);
+                        const mine = if (m.track != 0) m.track == t.id else t.midi_monitor and graph.midi.accepts(m, t.midi_src, t.midi_ch);
                         if (!mine) continue;
                         var ev = e;
                         ev.offset = @intCast(o - r.seg_off);

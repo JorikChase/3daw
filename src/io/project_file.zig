@@ -173,6 +173,7 @@ const TrackJ = struct {
     tune_notes: []const P.TuneNote = &.{},
     // Live's crossfader assign (absent in older files: none)
     xfade: P.XfadeSide = .none,
+    monitor: P.Monitor = .auto,
 };
 const PadJ = struct { id: core.Id, device: core.Id = P.none, index: u8 = 0, note: u8 = 36, name: []const u8 = "", choke: u8 = 0, mute: bool = false, solo: bool = false, p: []const f32 = &.{} };
 const MidiClipJ = struct { id: core.Id, name: []const u8 = "", color: u32 = 0, start: core.Tick, length: core.Tick, offset: core.Tick = 0, mute: bool = false, link: core.Id = P.none, lane: core.Id = P.none, launch: P.session.Launch = .{}, loop: P.ClipLoop = .{} };
@@ -207,7 +208,10 @@ const FileJ = struct {
     // Live's crossfader on Main (absent in older files: centre, dipless)
     crossfader: f32 = 0,
     xfade_curve: P.XfadeCurve = .dipless,
+    // D117 Live's locators (absent in older files: none)
+    locators: []const LocatorJ = &.{},
 };
+const LocatorJ = struct { id: core.Id, tick: core.Tick, name: []const u8 = "" };
 
 /// One device as stored in a project (each kind saves only its own payload).
 fn deviceJ(d: *const core.Device) DeviceJ {
@@ -358,13 +362,15 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const pj = try a.alloc(PadJ, t.pads.items.len);
             for (t.pads.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .device = x.device, .index = x.index, .note = x.note, .name = x.name.slice(), .choke = x.choke, .mute = x.mute, .solo = x.solo, .p = &x.p };
             break :pads_ pj;
-        }, .freeze = t.freeze, .tune_notes = t.tune_notes.items, .xfade = t.xfade };
+        }, .freeze = t.freeze, .tune_notes = t.tune_notes.items, .xfade = t.xfade, .monitor = t.monitor };
     }
     const ss = try a.alloc(SourceJ, p.sources.items.len);
     for (p.sources.items, ss) |*x, *o| o.* = .{ .id = x.id, .kind = x.kind, .name = x.name.slice(), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp };
     const sc = try a.alloc(SceneJ, p.scenes.items.len);
     for (p.scenes.items, sc) |*x, *o| o.* = .{ .id = x.id, .name = x.name.slice(), .color = x.color };
-    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss, .scenes = sc, .launch_quant = p.launch_quant, .crossfader = p.crossfader, .xfade_curve = p.xfade_curve };
+    const lj = try a.alloc(LocatorJ, p.locators.items.len);
+    for (p.locators.items, lj) |*x, *o| o.* = .{ .id = x.id, .tick = x.tick, .name = x.name.slice() };
+    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss, .scenes = sc, .launch_quant = p.launch_quant, .crossfader = p.crossfader, .xfade_curve = p.xfade_curve, .locators = lj };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
 }
 
@@ -391,7 +397,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
     for (f.media) |m| p.media.appendAssumeCapacity(.{ .id = m.id, .path = core.Name.from(m.path), .sample_rate = m.sample_rate, .channels = m.channels, .frames = m.frames });
     try p.tracks.ensureTotalCapacity(gpa, f.tracks.len);
     for (f.tracks) |t| {
-        var nt: core.Track = .{ .id = t.id, .name = core.Name.from(t.name), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .role = t.role, .parent = t.parent, .xfade = t.xfade };
+        var nt: core.Track = .{ .id = t.id, .name = core.Name.from(t.name), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .role = t.role, .parent = t.parent, .xfade = t.xfade, .monitor = t.monitor };
         for (t.sends[0..@min(t.sends.len, P.max_sends)], 0..) |sd, k| nt.sends[k] = sd;
         p.tracks.appendAssumeCapacity(nt); // owned by p from here (errdefer frees lists)
         const tp = &p.tracks.items[p.tracks.items.len - 1];
@@ -467,6 +473,13 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
     p.launch_quant = if (f.launch_quant == .global) .bar_1 else f.launch_quant;
     p.crossfader = if (f.crossfader >= -1 and f.crossfader <= 1) f.crossfader else 0;
     p.xfade_curve = f.xfade_curve;
+    try p.locators.ensureTotalCapacity(gpa, f.locators.len);
+    for (f.locators) |x| if (x.tick >= 0) {
+        var k: usize = 0; // kept sorted by tick
+        while (k < p.locators.items.len and p.locators.items[k].tick <= x.tick) k += 1;
+        p.locators.insertAssumeCapacity(k, .{ .id = x.id, .tick = x.tick, .name = core.Name.from(x.name) });
+        max_id = @max(max_id, x.id);
+    };
     p.next_id = @max(p.next_id, max_id + 1);
     // a clip in a playlist that is not on its track (nor in a scene) plays in the main playlist;
     // a second clip in one slot goes to the arrangement too
