@@ -228,6 +228,11 @@ fn column(v: *View, e: *draw.Emitter, p: *const core.Project, tr: *const core.Tr
     e.rect(.{ .x = x, .y = top, .w = sw, .h = head_h }, tk.mix(tc, t.surface_raised, 0.6), 0, clip);
     e.rect(.{ .x = x, .y = top, .w = sw, .h = 3 }, tc, 0, clip);
     vw.textFit(e, .micro, tr.name.slice(), x + 6, top + 15, t.text_primary, sw - 10, .{ .x = x, .y = top, .w = sw - 4, .h = head_h });
+    { // D121: the title drags to reorder
+        const tr_r = Rect{ .x = x, .y = top, .w = sw, .h = head_h };
+        v.node(.{ .strip_title = tr.id }, tr_r, clip);
+        @import("trackorg_ui.zig").addStrip(v, tr.id, tr_r, .session);
+    }
     if (m.on) e.rect(.{ .x = x + sw - 9, .y = top + 8, .w = 5, .h = 5 }, t.state_play, 2.5, clip); // follows the session
     const armed = tr.arm;
     const rec_here = v.status.slot_rec_track == tr.id;
@@ -519,6 +524,9 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     for (v.sess.cols[0..v.sess.n_cols]) |ti| {
         const tr = &p.tracks.items[ti];
         const m = meter(v, ti).sess;
+        for (v.tm.strips[0..v.tm.n_strips]) |st| if (st.id == tr.id and st.src == .session) { // D121
+            try put(w, first, filter, .{ .id = try F(&idb, "session.track.{d}.title", .{tr.id}), .parent = "session", .role = "button", .name = tr.name.slice(), .rect = st.r, .visible = true, .actions = "[\"click\",\"drag\"]" });
+        };
         if (v.findNode(.{ .sess_stop = ti })) |n| {
             try put(w, first, filter, .{ .id = try F(&idb, "session.track.{d}.stop", .{tr.id}), .parent = "session", .role = "button", .name = try F(&nb, "Stop {s}", .{tr.name.slice()}), .rect = n.rect, .visible = true, .value = try F(&vb, "{{\"playing\":{d},\"queued_stop\":{},\"on_session\":{}}}", .{ m.clip, m.queued_stop, m.on }), .actions = "[\"click\"]" });
         }

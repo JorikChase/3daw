@@ -506,8 +506,14 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
     const sw = zoomed(v, i, 78);
     var x = body.x + 4;
     for (p.tracks.items, 0..) |*tr, ti| {
+        if (@import("mixer_ui.zig").hidden(v, p, ti)) continue; // D121: inside a folded group
         if (x + sw > body.x + body.w) break;
         const col = Rect{ .x = x, .y = body.y + 4, .w = sw, .h = body.h - 8 };
+        { // D121: the title drags to reorder (and into / out of groups)
+            const tr_r = Rect{ .x = x, .y = col.y, .w = sw, .h = 20 };
+            v.node(.{ .strip_title = tr.id }, tr_r, body);
+            @import("trackorg_ui.zig").addStrip(v, tr.id, tr_r, .mixer);
+        }
         if (t.look.skinned()) { // instrument looks (Console, Terminal, Field, Minimal, 3die): same rects and nodes
             mixerStripSkinned(v, e, tr, ti, col, sw, body);
             @import("collab_ui.zig").emitStrip(v, e, tr, col, body);
@@ -891,10 +897,15 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             const p = v.project orelse return;
             const sw = zoomed(v, i, 78);
             var x = r.x + 4;
-            for (p.tracks.items) |*tr| {
+            for (p.tracks.items, 0..) |*tr, ti| {
+                if (@import("mixer_ui.zig").hidden(v, p, ti)) continue; // D121
                 if (x + sw > r.x + r.w) break;
                 var vb: [64]u8 = undefined;
                 try put(w, first, filter, .{ .id = try F(&idb, "mixer.track.{d}", .{tr.id}), .parent = area_id, .role = "group", .name = tr.name.slice(), .rect = .{ .x = x, .y = r.y + av.header_h + 4, .w = sw, .h = r.h - av.header_h - 8 }, .visible = true, .value = try F(&vb, "{{\"gain_db\":{d:.1},\"pan\":{d:.2},\"xfade\":\"{s}\"}}", .{ tr.gain_db, tr.pan, @tagName(tr.xfade) }) });
+                for (v.tm.strips[0..v.tm.n_strips]) |st| if (st.id == tr.id and st.src == .mixer) { // D121 drag to reorder
+                    var tb: [64]u8 = undefined;
+                    try put(w, first, filter, .{ .id = try F(&tb, "mixer.track.{d}.title", .{tr.id}), .parent = try F(&idb, "mixer.track.{d}", .{tr.id}), .role = "button", .name = tr.name.slice(), .rect = st.r, .visible = true, .actions = "[\"click\",\"drag\"]" });
+                };
                 // Live's crossfader: A/B keys on track strips, the crossfader on Main
                 for (v.nodes.items) |n| switch (n.target) {
                     .mix_xfade => |xa| if (xa.track == tr.id) {
