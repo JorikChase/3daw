@@ -368,7 +368,7 @@ pub const Request = union(enum) {
     /// Inspector: live theme patch (theme file JSON; "{}" = reset), or save it as a theme file.
     dt_theme: struct { json: []const u8, save: bool },
     /// Share a panel as a ticket (scrubbed, screenshot + version + OS added by the app).
-    dt_share: struct { panel: DtPanel, note: []const u8, content: []const u8 },
+    dt_share: struct { panel: DtPanel, note: []const u8, content: []const u8, screenshot: bool = true },
     /// Inspector: open the source file at a line in the user's editor.
     dt_open_source: struct { file: []const u8, line: u32 },
 };

@@ -168,7 +168,7 @@ pub fn request(app: *App, r: T.Request) !void {
     switch (r) {
         .dt_call => |c| try queueCall(app, c.tool, c.args_json),
         .dt_theme => |t| try theme(app, t.json, t.save),
-        .dt_share => |x| try share(app, x.panel, x.note, x.content),
+        .dt_share => |x| try share(app, x.panel, x.note, x.content, x.screenshot),
         .dt_open_source => |o| openSource(app, o.file, o.line),
         else => {},
     }
@@ -320,7 +320,7 @@ fn which(app: *App, name: []const u8) bool {
 
 // ------------------------------------------------------------------ tickets
 
-fn share(app: *App, panel: T.DtPanel, note: []const u8, content: []const u8) !void {
+fn share(app: *App, panel: T.DtPanel, note: []const u8, content: []const u8, with_shot: bool) !void {
     const s = &app.dt;
     const vw = viewOf(app);
     var ar = std.heap.ArenaAllocator.init(app.gpa);
@@ -331,7 +331,7 @@ fn share(app: *App, panel: T.DtPanel, note: []const u8, content: []const u8) !vo
     const content_s = try scrub.scrub(a, content, w_);
     // screenshot of the frame as it is now (the panel included), 1x, deflated
     var shot_b64: ?[]const u8 = null;
-    if (app.screenshot(a, null)) |png| {
+    if (!with_shot) {} else if (app.screenshot(a, null)) |png| {
         if (ticket_png.forTicket(a, png, 1600)) |small| {
             const enc = std.base64.standard.Encoder;
             const out = try a.alloc(u8, enc.calcSize(small.len));

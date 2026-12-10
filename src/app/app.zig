@@ -2523,6 +2523,17 @@ pub const App = struct {
         return res;
     }
 
+    /// ui_hover: the pointer moves there (no button), then a frame so hover-driven UI updates.
+    pub fn hover(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        const res = try app.targetPoint(t);
+        try w.inject(.{ .pointer_move = .{ .x = res.x, .y = res.y } });
+        app.uiStep();
+        app.uiStep(); // the Inspector resolves the element after the frame that saw the move
+        return res;
+    }
+
     /// ui_double_click (M4): the second press carries clicks = 2.
     pub fn doubleClick(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
         const w = app.win orelse return error.Unsupported;

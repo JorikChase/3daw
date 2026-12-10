@@ -48,6 +48,9 @@ pub const Btn = enum(u8) {
     cat_timing,
     cat_plugin,
     clear_cmd,
+    shot_inspector,
+    shot_cmd,
+    shot_log,
 };
 
 pub fn Buf(comptime n: usize) type {
@@ -112,6 +115,8 @@ pub fn tokenValue(t: *const tk.Tokens, i: usize, buf: []u8) []const u8 {
 
 pub const ShareState = struct {
     note: Buf(400) = .{},
+    /// D98: everything on by default; the screenshot can be unticked (it is pixels: not scrubbable)
+    screenshot: bool = true,
     status: Buf(160) = .{},
     ok: ?bool = null,
     sending: bool = false,
@@ -340,7 +345,7 @@ fn share(v: *View, panel: Panel) void {
     sh.sending = true;
     sh.ok = null;
     sh.status.set("Sending… (home path and user name removed first)");
-    v.req(.{ .dt_share = .{ .panel = panel, .note = arena(v).dupe(u8, sh.note.s()) catch return, .content = panelContent(v, panel) } });
+    v.req(.{ .dt_share = .{ .panel = panel, .note = arena(v).dupe(u8, sh.note.s()) catch return, .content = panelContent(v, panel), .screenshot = sh.screenshot } });
 }
 
 fn curFilter(v: *const View) logfilter.Filter {
@@ -461,6 +466,9 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
             .run => runCmd(v),
             .complete => completeCmd(v),
             .clear_cmd => s.out = .{},
+            .shot_inspector => s.share[0].screenshot = !s.share[0].screenshot,
+            .shot_cmd => s.share[1].screenshot = !s.share[1].screenshot,
+            .shot_log => s.share[2].screenshot = !s.share[2].screenshot,
             .tok_apply => {
                 if (s.focus == .token) applyTokenEdit(v) else v.req(.{ .dt_theme = .{ .json = patchJson(v), .save = false } });
             },
@@ -678,6 +686,12 @@ fn shareStrip(k: *vw.LK, v: *View, panel: Panel) void {
     };
     k.box(.{ .id = k.fmt("devtools.{s}.share", .{pn}), .role = "group", .name = "Share", .w = .grow, .h = .fixed, .hv = 24, .gap = 6, .cross = .center });
     fieldBox(k, v, k.fmt("devtools.{s}.share.note", .{pn}), note_field, "Note for the ticket (what's wrong / what you want)", 0);
+    const sb: Btn = switch (panel) {
+        .inspector => .shot_inspector,
+        .cmdline => .shot_cmd,
+        .syslog => .shot_log,
+    };
+    btn(k, t, k.fmt("devtools.{s}.share.screenshot", .{pn}), sb, if (sh.screenshot) "[x] screenshot" else "[ ] screenshot", sh.screenshot, 104);
     btn(k, t, k.fmt("devtools.{s}.share.send", .{pn}), b, if (sh.sending) "Sending…" else "Share", false, 74);
     k.end();
     if (sh.status.len > 0) {

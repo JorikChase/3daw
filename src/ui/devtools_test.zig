@@ -295,6 +295,7 @@ test "devtools: Share sends the panel content and the note" {
     const s = f.req(.dt_share).?;
     try testing.expectEqual(T.DtPanel.syslog, s.panel);
     try testing.expectEqualStrings("import fails", s.note);
+    try testing.expect(s.screenshot); // on by default (D98)
     try testing.expect(std.mem.indexOf(u8, s.content, "could not import") != null);
     try testing.expect(f.v.dt.share[2].sending);
     dt.shareResult(&f.v, .syslog, true, "Ticket #12 filed");
