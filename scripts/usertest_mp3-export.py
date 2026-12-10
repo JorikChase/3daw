@@ -28,6 +28,9 @@ from usertest_render import read_wav, launch, peak_db, fmt_db  # noqa: E402
 
 RESULTS = []
 
+# measured with tools/mp3lab (not by this script)
+SPEED = '## Encoder speed (ReleaseFast, tools/mp3lab, one core, Apple Silicon)\n\n| material (44.1 kHz stereo) | 128 kbps | 192 kbps | 320 kbps |\n|---|---|---|---|\n| drum + chord mix (`mp3lab gen music`) | 47× real time | 29× | 30× |\n| full-band white noise (worst case: every band over its threshold) | – | 13.5× | 18× |\n| sine sweep | – | 139× | 131× |\n\nBlock switching on the same mix at 192 kbps: pre-echo before the attacks averages −40.2 dB against the signal there with short blocks, −31.3 dB with long blocks only.'
+
 
 def check(cid, step, ok, detail=""):
     RESULTS.append({"id": cid, "step": step, "pass": bool(ok), "detail": detail})
@@ -367,17 +370,18 @@ def write_report(out, ab, timing, c192, delay, rate):
     for i, r in enumerate(RESULTS, 1):
         lines.append(f"| {i} | `{r['id']}` | {r['step']} | {'pass' if r['pass'] else '**FAIL**'} | {str(r['detail']).replace('|', '/')} |")
     lines += ["", "## A/B against the WAV", "",
-              "Each MP3 decoded by afconvert, aligned (cross-correlation), compared below 16 kHz. Pre-echo: the decode error in the 10 ms before each hat (where the WAV is silent), in dB under the hat's peak; the worst hat.", "",
+              "Each MP3 decoded by afconvert, aligned (cross-correlation), compared below 16 kHz. Pre-echo: the decode error in the 10 ms before each hat, in dB under the hat's peak; the worst hat. The pad and voice sound under the hats, so this also counts ordinary coding noise there and need not rise with the bitrate (256 kbps lands below 192).", "",
               "| kbps | size | SNR | segmental | worst segment | 20–200 | 200–800 | 800–3.2k | 3.2–8k | 8–16k | pre-echo margin | render + encode |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for k, v in ab.items():
         b = v["band_snr_db"]
         lines.append(f"| {k} | {v['size'] // 1024} KB | {v['snr_db']} dB | {v['segmental_db']} dB | {v['worst_segment_db']} dB | " + " | ".join(f"{b[x]}" for x in b) + f" | {v['pre_echo_margin_db']} dB | {v['seconds']} s |")
     extra = {k: round(ab[k]["seconds"] - timing["render_pcm_s"], 2) for k in ab}
-    lines += ["", f"Render of the same range to WAV only: {timing['render_pcm_s']} s (Debug build, over MCP). MP3 only (render + encode): " + ", ".join(f"{k} kbps {ab[k]['seconds']} s" for k in ab) + f"; the encoder's share is about {', '.join(f'{v} s' for v in extra.values())} for {timing['audio_s']:.0f} s of audio in a Debug build (see the report for ReleaseFast numbers).", "",
+    lines += ["", f"Render of the same range to WAV only: {timing['render_pcm_s']} s (Debug build, over MCP). MP3 only (render + encode): " + ", ".join(f"{k} kbps {ab[k]['seconds']} s" for k in ab) + f"; the encoder's share is about {', '.join(f'{v} s' for v in extra.values())} for {timing['audio_s']:.0f} s of audio in a Debug build (ReleaseFast numbers below).", "",
+              ] + SPEED.splitlines() + ["",
               "## Verdict", "",
               f"- **192 kbps against the WAV:** SNR {ab[192]['snr_db']} dB (segmental {ab[192]['segmental_db']} dB), the noise below the signal in every band ({', '.join(f'{x}: {y} dB' for x, y in ab[192]['band_snr_db'].items())}), pre-echo at least {ab[192]['pre_echo_margin_db']} dB under each hat. The decode starts {delay} samples ({delay / rate * 1000:.1f} ms) late, as every MP3 without a gapless tag does.",
-              f"- **320 kbps:** SNR {ab[320]['snr_db']} dB (segmental {ab[320]['segmental_db']} dB). Above 192 kbps the extra bits go first to the bands the psychoacoustic model already calls masked, so the numbers rise slowly; the files are bigger, not audibly better.",
+              f"- **320 kbps:** SNR {ab[320]['snr_db']} dB (segmental {ab[320]['segmental_db']} dB). Every band gains 10–20 dB over 192 kbps; 320 is Live's default and the dialog's.",
               "- **128 kbps:** usable for previews; the lowpass sits at 16.5 kHz and the noise floor in the top bands is the closest to the signal.",
               "- Listening (in `audio/`): compare `UT reference (WAV, 16-bit).wav` with the MP3s.",
               "", "## Files", "", "- `shots/`: one screenshot per step.", "- `audio/`: the reference WAV (16-bit) and the MP3s at 128, 192 and 320 kbps.", "- `results.json`: every check and the A/B numbers."]

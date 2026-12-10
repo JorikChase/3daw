@@ -1,0 +1,216 @@
+{
+  "date": "2026-12-10",
+  "passed": 22,
+  "total": 22,
+  "checks": [
+    {
+      "id": "dialog.mp3.enabled",
+      "step": 1,
+      "pass": true,
+      "detail": "Encode MP3 is enabled and off by default"
+    },
+    {
+      "id": "dialog.mp3.kbps_greyed",
+      "step": 1,
+      "pass": true,
+      "detail": "bitrates greyed while MP3 is off"
+    },
+    {
+      "id": "dialog.mp3.on",
+      "step": 1,
+      "pass": true,
+      "detail": "MP3 on, 192 kbps chosen"
+    },
+    {
+      "id": "main.files",
+      "step": 1,
+      "pass": true,
+      "detail": "['UT.mp3', 'UT.wav']"
+    },
+    {
+      "id": "mp3.frames",
+      "step": 1,
+      "pass": true,
+      "detail": "{'title': 'UT', 'frames': 335, 'kbps': [192], 'rates': [48000], 'modes': ['joint'], 'size': 192998, 'exact_end': True}"
+    },
+    {
+      "id": "mp3.id3_title",
+      "step": 1,
+      "pass": true,
+      "detail": "ID3v2 TIT2 = 'UT'"
+    },
+    {
+      "id": "mp3.afinfo",
+      "step": 1,
+      "pass": true,
+      "detail": "Data format:     2 ch,  48000 Hz, .mp3 (0x00000000) 0 bits/channel, 0 bytes/packet, 1152 frames/packet, 0 bytes/frame / estimated duration: 8.040000 sec / bit rate: 192000 bits per second"
+    },
+    {
+      "id": "mp3.decodes",
+      "step": 1,
+      "pass": true,
+      "detail": "macOS afconvert decodes the MP3"
+    },
+    {
+      "id": "mp3.length",
+      "step": 1,
+      "pass": true,
+      "detail": "decoded 385920 frames for 384000 in the WAV, leading delay 528 samples (11.0 ms)"
+    },
+    {
+      "id": "mp3.level",
+      "step": 1,
+      "pass": true,
+      "detail": "peak WAV -3.7 dBFS, MP3 -4.1 dBFS"
+    },
+    {
+      "id": "mp3.snr192",
+      "step": 1,
+      "pass": true,
+      "detail": "SNR 32.74 dB, segmental 40.82 dB, per band {'20-200': 36.6, '200-800': 30.2, '800-3200': 28.7, '3200-8000': 20.9, '8000-16000': 17.1}"
+    },
+    {
+      "id": "dialog.pcm_off",
+      "step": 2,
+      "pass": true,
+      "detail": "PCM off, MP3 on: Export stays enabled"
+    },
+    {
+      "id": "dialog.nothing",
+      "step": 2,
+      "pass": true,
+      "detail": "PCM and MP3 both off: Export greys out"
+    },
+    {
+      "id": "only.files",
+      "step": 2,
+      "pass": true,
+      "detail": "['Only.mp3']"
+    },
+    {
+      "id": "all.files",
+      "step": 3,
+      "pass": true,
+      "detail": "12 files: ['UT Bass.mp3', 'UT Bass.wav', 'UT Hats.mp3', 'UT Hats.wav', 'UT Kick.mp3', 'UT Kick.wav', 'UT Main.mp3', 'UT Main.wav', 'UT Pad.mp3', 'UT Pad.wav', 'UT Vox.mp3', 'UT Vox.wav']"
+    },
+    {
+      "id": "all.titles",
+      "step": 3,
+      "pass": true,
+      "detail": "every MP3 carries its file name as its title"
+    },
+    {
+      "id": "mono44.header",
+      "step": 4,
+      "pass": true,
+      "detail": "{'title': 'Mono', 'frames': 308, 'kbps': [128], 'rates': [44100], 'modes': ['mono'], 'size': 128771, 'exact_end': True}"
+    },
+    {
+      "id": "hi96.to48",
+      "step": 4,
+      "pass": true,
+      "detail": "WAV at 96000 Hz, MP3 at [48000] Hz (MPEG-1 has no 96 kHz)"
+    },
+    {
+      "id": "ab.size",
+      "step": 5,
+      "pass": true,
+      "detail": "128: 125 KB, 192: 188 KB, 256: 251 KB, 320: 314 KB"
+    },
+    {
+      "id": "ab.monotonic",
+      "step": 5,
+      "pass": true,
+      "detail": "128: 28.26 dB, 192: 32.74 dB, 256: 40.15 dB, 320: 47.23 dB"
+    },
+    {
+      "id": "ab.192_quality",
+      "step": 5,
+      "pass": true,
+      "detail": "192 kbps: segmental SNR 40.82 dB, worst pre-echo 21.2 dB under the hat"
+    },
+    {
+      "id": "ab.320_quality",
+      "step": 5,
+      "pass": true,
+      "detail": "320 kbps: segmental SNR 50.7 dB, bands {'20-200': 51.1, '200-800': 50.9, '800-3200': 41.1, '3200-8000': 31.2, '8000-16000': 29.9}"
+    }
+  ],
+  "ab": {
+    "128": {
+      "snr_db": 28.26,
+      "segmental_db": 33.8,
+      "worst_segment_db": 19.16,
+      "band_snr_db": {
+        "20-200": 32.1,
+        "200-800": 26.4,
+        "800-3200": 24.5,
+        "3200-8000": 14.7,
+        "8000-16000": 12.4
+      },
+      "size": 128680,
+      "seconds": 1.08,
+      "delay": 528,
+      "pre_echo_margin_db": 15.6
+    },
+    "192": {
+      "snr_db": 32.74,
+      "segmental_db": 40.82,
+      "worst_segment_db": 22.71,
+      "band_snr_db": {
+        "20-200": 36.6,
+        "200-800": 30.2,
+        "800-3200": 28.7,
+        "3200-8000": 20.9,
+        "8000-16000": 17.1
+      },
+      "size": 193000,
+      "seconds": 1.14,
+      "delay": 528,
+      "pre_echo_margin_db": 21.2
+    },
+    "256": {
+      "snr_db": 40.15,
+      "segmental_db": 47.53,
+      "worst_segment_db": 27.9,
+      "band_snr_db": {
+        "20-200": 45.5,
+        "200-800": 38.7,
+        "800-3200": 35.0,
+        "3200-8000": 25.6,
+        "8000-16000": 23.1
+      },
+      "size": 257320,
+      "seconds": 1.18,
+      "delay": 528,
+      "pre_echo_margin_db": 16.3
+    },
+    "320": {
+      "snr_db": 47.23,
+      "segmental_db": 50.7,
+      "worst_segment_db": 37.04,
+      "band_snr_db": {
+        "20-200": 51.1,
+        "200-800": 50.9,
+        "800-3200": 41.1,
+        "3200-8000": 31.2,
+        "8000-16000": 29.9
+      },
+      "size": 321640,
+      "seconds": 1.16,
+      "delay": 528,
+      "pre_echo_margin_db": 31.8
+    }
+  },
+  "timing": {
+    "render_pcm_s": 0.1,
+    "render_mp3_s": {
+      "128": 1.08,
+      "192": 1.14,
+      "256": 1.18,
+      "320": 1.16
+    },
+    "dialog_wav_plus_mp3_s": 1.2,
+    "audio_s": 8.0
+  }
+}
