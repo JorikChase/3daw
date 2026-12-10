@@ -1,7 +1,8 @@
 //! D111 render dialog (⌘R), the app side: the per-project settings file (`render.json` in the
 //! project folder) and the Long job that renders the dialog's request offline (faster than real
 //! time, on a worker): plan → one render per pass (streams to raw temp files) → per file: loop
-//! fold, sample rate, mono, normalise, dither, WAV / AIFF / FLAC, optional analysis file.
+//! fold, sample rate, mono, normalise, dither, WAV / AIFF / FLAC and/or MP3 (Encode MP3: our own
+//! encoder, io/mp3.zig), optional analysis file.
 //!
 //! Main thread: `prepare` (graphs and plug-in instances load there), `destroy`.
 //! Worker: `work`, reporting into the Long job's Progress (which also cancels it).
@@ -97,6 +98,7 @@ pub const Job = struct {
 
     /// Main thread. `path` = the file the save window returned.
     pub fn prepare(gpa: std.mem.Allocator, io: Io, project: *const core.Project, store: *const io_mod.MediaStore, loader: ?engine.graph.PluginLoader, req_in: RO.Request, path: []const u8) !*Job {
+        if (!req_in.settings.encodes()) return error.BadValue; // neither PCM nor MP3
         const j = try gpa.create(Job);
         errdefer gpa.destroy(j);
         j.* = .{ .gpa = gpa, .io = io, .req = req_in, .tracks = try gpa.dupe(core.Id, req_in.tracks), .plan = undefined, .projects = &.{}, .renders = &.{}, .dir = try gpa.dupe(u8, std.fs.path.dirname(path) orelse ".") };
@@ -105,7 +107,7 @@ pub const Job = struct {
         j.req.tracks = j.tracks;
         j.req.settings.folder = "";
         const s = j.req.settings;
-        const main_name = try mainName(gpa, path, s.file_type.ext());
+        const main_name = try mainName(gpa, path, s.mainExt());
         defer gpa.free(main_name);
         const base = main_name[0 .. std.mem.lastIndexOfScalar(u8, main_name, '.') orelse main_name.len];
         j.plan = try X.plan(gpa, project, j.req, base, main_name);
@@ -202,10 +204,22 @@ pub const Job = struct {
                     ch[0][k] = fl[2 * k];
                     ch[1][k] = fl[2 * k + 1];
                 }
-                const bytes = try X.finishStream(gpa, ch, re, j.req.settings, 0x3DA3 +% o.track, null);
-                defer gpa.free(bytes);
-                try dir.writeFile(io, .{ .sub_path = o.name, .data = bytes });
-                try j.written.append(gpa, try gpa.dupe(u8, o.name));
+                const st = j.req.settings;
+                if (st.pcm) {
+                    const bytes = try X.finishStream(gpa, ch, re, st, 0x3DA3 +% o.track, null);
+                    defer gpa.free(bytes);
+                    try dir.writeFile(io, .{ .sub_path = o.name, .data = bytes });
+                    try j.written.append(gpa, try gpa.dupe(u8, o.name));
+                }
+                if (st.mp3) {
+                    const name = try X.mp3Name(gpa, o.name);
+                    errdefer gpa.free(name);
+                    const title = name[0 .. name.len - 4];
+                    const bytes = try X.finishStreamMp3(gpa, ch, re, st, st.pcm, title, null);
+                    defer gpa.free(bytes);
+                    try dir.writeFile(io, .{ .sub_path = name, .data = bytes });
+                    try j.written.append(gpa, name);
+                }
                 if (j.req.settings.analysis) {
                     const m = if (j.req.settings.loop) @min(n, re.range_frames) else n;
                     const an = try std.fmt.allocPrint(gpa, "{s}.analysis.json", .{o.name});

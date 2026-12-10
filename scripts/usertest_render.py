@@ -200,7 +200,7 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
         check("dialog.prefill.length", 1, t["dialog.render.length"]["value"] == "1.0.0" and st["length_tick"] == 4 * Q, f"Render Length {t['dialog.render.length']['value']}")
         check("dialog.prefill.mode", 1, st["mode"] == "selected" and st["tracks"] == 2, f"mode {st['mode']}, {st['tracks']} tracks, from {st['from']}")
         check("dialog.default.f32", 1, t["dialog.render.depth.f32"]["states"].get("checked") is True and t["dialog.render.type.wav"]["states"].get("checked") is True, "WAV 32-bit float preselected (D112)")
-        check("dialog.mp3.disabled", 1, t["dialog.render.mp3"]["states"].get("disabled") is True and "MP3" in t["dialog.render.mp3_reason"]["value"], t["dialog.render.mp3_reason"]["value"])
+        check("dialog.mp3.available", 1, t["dialog.render.mp3"]["states"].get("disabled") is False and t["dialog.render.mp3"]["states"].get("checked") is False, "Encode MP3 offered, off by default (scripts/usertest_mp3-export.py tests it)")
         shot("dialog-open-on-selection")
 
         files_expected = {}
@@ -385,7 +385,7 @@ def write_report(out, ab_main, ab_depth, timing, steps):
     lines += ["", f"Render wall time (bar 2, {timing['audio_s_per_file']:.1f} s of audio per file, Debug build): Main {timing['main_s']} s, All Individual {timing['all_s']} s (5 files), Selected {timing['selected_s']} s.", "",
               "## Findings", "",
               "- F2 now renames (D111), so track 2 lost its F2 activator; F1 and F3–F8 still toggle tracks 1 and 3–8.",
-              "- MP3 stays off: no encoder is built in, and the sheet says so.",
+              "- Encode MP3 uses our own encoder (src/io/mp3.zig); scripts/usertest_mp3-export.py covers it.",
               "- Live's POW-r dither modes are proprietary; the sheet offers Noise Shaped (our own first-order shaper) in their place.",
               "- On the first run the song summed to +0.4 dBFS: the 32-bit float file kept the overs, the 24-bit file clipped them (−22.5 dB difference). The test song now sits at −6 dB per track; 32-bit float (D112) is the safe default for exactly this reason.",
               "- macOS's own FLAC decoder refused files without an explicit sample-rate code, frame sizes and MD5 (ffmpeg accepted them). The writer now fills all three; FLAC files decode sample-exact in afconvert.",

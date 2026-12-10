@@ -16,6 +16,7 @@ pub const aaf_store = @import("aaf_store.zig");
 pub const aaf = @import("aaf.zig");
 /// D111: AIFF and FLAC writers (render dialog).
 pub const pcm_out = @import("pcm_out.zig");
+pub const mp3 = @import("mp3.zig");
 
 pub const MediaStore = media.MediaStore;
 pub const Buffer = media.Buffer;
@@ -35,4 +36,5 @@ test {
     _ = aaf_store;
     _ = aaf;
     _ = pcm_out;
+    _ = mp3;
 }

@@ -632,7 +632,7 @@ pub fn plan(gpa: std.mem.Allocator, p: *const core.Project, req: RO.Request, bas
     errdefer pl.arena.deinit();
     const a = pl.arena.allocator();
     const s = req.settings;
-    const ext = s.file_type.ext();
+    const ext = s.mainExt();
     const base_spec: Spec = .{
         .start = req.start,
         .end = req.end,
@@ -792,6 +792,42 @@ pub fn encodeFile(gpa: std.mem.Allocator, ch_in: [2][]const f32, rate: f64, s: R
     };
 }
 
+/// Encode MP3: the same stream as an MP3 (io/mp3.zig, CBR at `s.mp3Kbps()`): sample rate (an
+/// MP3 rate: 32 / 44.1 / 48 kHz, other render rates go to 44.1 or 48 in their family), mono,
+/// normalise as for PCM, no dither (the encoder takes float). `title` goes into the ID3v2 tag.
+pub fn encodeMp3(gpa: std.mem.Allocator, ch_in: [2][]const f32, rate: f64, s: RO.Settings, title: []const u8, rep: ?*FileReport) ![]u8 {
+    const want: u32 = if (s.sample_rate != 0) s.sample_rate else @intFromFloat(rate);
+    const out_rate = io_mod.mp3.rateFor(want);
+    var bufs: [2][]f32 = undefined;
+    const in_rate: u32 = @intFromFloat(rate);
+    for (0..2) |c| bufs[c] = if (out_rate != in_rate) try resample(gpa, ch_in[c], rate, @floatFromInt(out_rate)) else try gpa.dupe(f32, ch_in[c]);
+    defer for (bufs) |b| gpa.free(b);
+    var n_ch: usize = 2;
+    if (s.mono) {
+        for (bufs[0], bufs[1]) |*l, r| l.* = 0.5 * (l.* + r);
+        n_ch = 1;
+    }
+    var peak: f32 = 0;
+    for (bufs[0..n_ch]) |b| peak = @max(peak, dsp.meter.peak(b));
+    var gain_db: f32 = 0;
+    if (s.normalize and peak > 0) {
+        const g = 1.0 / peak;
+        gain_db = dsp.linToDb(g);
+        for (bufs[0..n_ch]) |b| for (b) |*v| {
+            v.* *= g;
+        };
+    }
+    if (rep) |r| r.* = .{ .frames = bufs[0].len, .channels = n_ch, .sample_rate = out_rate, .peak_db = dsp.linToDb(peak), .gain_db = gain_db };
+    const chs: []const []const f32 = if (n_ch == 1) &.{bufs[0]} else &.{ bufs[0], bufs[1] };
+    return io_mod.mp3.encode(gpa, chs, out_rate, .{ .kbps = s.mp3Kbps(), .title = title });
+}
+
+/// `Song Bass.wav` → `Song Bass.mp3` (the MP3 beside a PCM file).
+pub fn mp3Name(a: std.mem.Allocator, name: []const u8) ![]u8 {
+    const stem = name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse name.len];
+    return std.fmt.allocPrint(a, "{s}.mp3", .{stem});
+}
+
 /// "Create Analysis File": a small JSON next to the file (our own format, not Live's): length,
 /// rate, peak, integrated loudness and a 256-column min/max overview for a quick waveform.
 pub fn analysisJson(gpa: std.mem.Allocator, ch: [2][]const f32, rate: f64, file: []const u8) ![]u8 {
@@ -833,4 +869,11 @@ fn finiteOr(x: f32) ?f32 {
 pub fn finishStream(gpa: std.mem.Allocator, ch: [2][]f32, re: *const Render, s: RO.Settings, seed: u64, rep: ?*FileReport) ![]u8 {
     const c = if (s.loop) foldLoop(ch, re.range_frames) else ch;
     return encodeFile(gpa, .{ c[0], c[1] }, re.sampleRate(), s, seed, rep);
+}
+
+/// `finishStream` for Encode MP3. Call after `finishStream` on the same `ch` (the loop fold
+/// has then already happened: `folded`), or alone.
+pub fn finishStreamMp3(gpa: std.mem.Allocator, ch: [2][]f32, re: *const Render, s: RO.Settings, folded: bool, title: []const u8, rep: ?*FileReport) ![]u8 {
+    const c = if (s.loop and !folded) foldLoop(ch, re.range_frames) else if (s.loop) [2][]f32{ ch[0][0..@min(re.range_frames, ch[0].len)], ch[1][0..@min(re.range_frames, ch[1].len)] } else ch;
+    return encodeMp3(gpa, .{ c[0], c[1] }, re.sampleRate(), s, title, rep);
 }

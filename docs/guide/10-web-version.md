@@ -27,6 +27,7 @@ If something your browser lacks is needed, the page says what and how to get it.
 | **Open folder…** | A 3DAW project folder, or an Ableton set's folder (so its `Samples/` come too). |
 | **Save** (⌘S) | Downloads `<name>.3daw.zip`. Unzip it and open the folder in the desktop app. |
 | **Export WAV** (⌘⇧E) | Renders the song to a 24-bit WAV download. |
+| **Export MP3** (palette) | The same mix as an MP3 download from our own encoder, 320 kbps CBR (type 128, 160, 192, 224 or 256 after the command for another bitrate). |
 | **Audio off / on** | Browsers start sound only after a click. Click once; green = sound on. |
 | **Monitor** | Hear the input of armed audio tracks. Use headphones. |
 | **MIDI** | Connect MIDI keyboards and controllers. |

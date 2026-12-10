@@ -86,8 +86,8 @@ pub const Dither = enum {
 
 pub const rates = [_]u32{ 0, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000 };
 
-/// Why MP3 is off: no encoder is built in (no downloads, D-rules; LAME is not bundled).
-pub const mp3_reason = "No MP3 encoder is built into 3DAW yet";
+/// MP3 bitrates the dialog offers (CBR, kbps). The encoder is our own (io/mp3.zig).
+pub const mp3_bitrates = [_]u16{ 128, 160, 192, 224, 256, 320 };
 
 pub const Settings = struct {
     mode: Mode = .main,
@@ -103,13 +103,31 @@ pub const Settings = struct {
     file_type: FileType = .wav,
     depth: Depth = .f32,
     dither: Dither = .triangular,
+    /// Encode MP3: an .mp3 beside the PCM file (or alone when Encode PCM is off), CBR.
     mp3: bool = false,
+    mp3_kbps: u16 = 320,
     /// The last folder rendered to (empty: the file dialog's own memory).
     folder: []const u8 = "",
 
     /// FLAC carries integers only: 32-bit float falls back to 24-bit there.
     pub fn effectiveDepth(s: Settings) Depth {
         return if (s.file_type == .flac and s.depth == .f32) .b24 else s.depth;
+    }
+    /// The extension the render's own file names carry: the PCM type's, or "mp3" for MP3 only.
+    pub fn mainExt(s: Settings) []const u8 {
+        return if (s.pcm or !s.mp3) s.file_type.ext() else "mp3";
+    }
+    /// Something to write: PCM, MP3 or both.
+    pub fn encodes(s: Settings) bool {
+        return s.pcm or s.mp3;
+    }
+    /// The MP3 bitrate, snapped to one the dialog offers.
+    pub fn mp3Kbps(s: Settings) u16 {
+        var best: u16 = mp3_bitrates[mp3_bitrates.len - 1];
+        for (mp3_bitrates) |b| if (b <= s.mp3_kbps) {
+            best = b;
+        };
+        return if (s.mp3_kbps < mp3_bitrates[0]) mp3_bitrates[0] else best;
     }
     /// Dither applies to integer depths only.
     pub fn ditherOn(s: Settings) bool {
@@ -254,4 +272,15 @@ test "names and settings round trip" {
     try testing.expectEqual(Depth.b24, (Settings{ .file_type = .flac }).effectiveDepth());
     const old = try fromJson(arena.allocator(), "{\"mono\":true,\"future\":1}");
     try testing.expect(old.mono and old.depth == .f32);
+    try testing.expect(!old.mp3 and old.mp3_kbps == 320);
+}
+
+test "mp3: extension, bitrate snap, nothing to encode" {
+    try testing.expectEqualStrings("wav", (Settings{ .mp3 = true }).mainExt());
+    try testing.expectEqualStrings("mp3", (Settings{ .mp3 = true, .pcm = false }).mainExt());
+    try testing.expectEqualStrings("aif", (Settings{ .file_type = .aiff }).mainExt());
+    try testing.expect(!(Settings{ .pcm = false }).encodes());
+    try testing.expectEqual(@as(u16, 192), (Settings{ .mp3_kbps = 200 }).mp3Kbps());
+    try testing.expectEqual(@as(u16, 128), (Settings{ .mp3_kbps = 64 }).mp3Kbps());
+    try testing.expectEqual(@as(u16, 320), (Settings{ .mp3_kbps = 999 }).mp3Kbps());
 }

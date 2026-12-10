@@ -2231,8 +2231,8 @@ pub const App = struct {
     /// The save window for a render: `<Project>.<ext>` in the last folder rendered to.
     fn askRenderPath(app: *App, a: std.mem.Allocator, s: core.render_opts.Settings) !?[]const u8 {
         const n = app.project.name.slice();
-        const name = try std.fmt.allocPrint(a, "{s}.{s}", .{ if (n.len > 0) n else "Untitled", s.file_type.ext() });
-        return app.saveFile(a, .{ .kind = .export_audio, .title = "Export Audio", .name = name, .folder = if (s.folder.len > 0) s.folder else render_ctl.lastFolder(), .ext = s.file_type.ext() });
+        const name = try std.fmt.allocPrint(a, "{s}.{s}", .{ if (n.len > 0) n else "Untitled", s.mainExt() });
+        return app.saveFile(a, .{ .kind = .export_audio, .title = "Export Audio", .name = name, .folder = if (s.folder.len > 0) s.folder else render_ctl.lastFolder(), .ext = s.mainExt() });
     }
 
     fn renderDialog(app: *App, rd: ui.types.RenderDialogReq) !void {

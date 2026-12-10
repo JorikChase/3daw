@@ -765,6 +765,32 @@ fn exportWav() !void {
     app.say(.info, "Exported {s}.wav ({d:.1} s)", .{ std.fs.path.stem(app.folderPath()), @as(f64, @floatFromInt(ch[0].len)) / o.sample_rate });
 }
 
+/// Export MP3: the same offline mix as Export WAV, encoded by our own MPEG-1 Layer III encoder
+/// (io/mp3.zig) at `kbps` (128–320, CBR; 0 = 320). Project rates other than 32/44.1/48 kHz
+/// are resampled to 44.1 or 48 kHz.
+export fn web_export_mp3(kbps: u32) u32 {
+    if (!ready) return 0;
+    exportMp3(if (kbps == 0) 320 else @intCast(@min(kbps, 320))) catch |e| {
+        app.say(.err, "MP3 export failed: {t}", .{e});
+        return 0;
+    };
+    return 1;
+}
+
+fn exportMp3(kbps: u16) !void {
+    const o = try engine.Offline.prepare(gpa, &app.project, app.media, null);
+    defer o.destroy();
+    const ch = try o.render(.{}, null);
+    defer gpa.free(ch[0]);
+    defer gpa.free(ch[1]);
+    const name = std.fs.path.stem(app.folderPath());
+    const s: core.render_opts.Settings = .{ .mp3 = true, .pcm = false, .mp3_kbps = kbps };
+    const data = try engine.export_.encodeMp3(gpa, .{ ch[0], ch[1] }, o.sample_rate, s, name, null);
+    var nb: [128]u8 = undefined;
+    setDownload(try std.fmt.bufPrint(&nb, "{s}.mp3", .{name}), "audio/mpeg", data);
+    app.say(.info, "Exported {s}.mp3 ({d} kbps, {d:.1} s)", .{ name, s.mp3Kbps(), @as(f64, @floatFromInt(ch[0].len)) / o.sample_rate });
+}
+
 fn setDownload(name: []const u8, mime: []const u8, data: []u8) void {
     if (app.download.data.len > 0) gpa.free(app.download.data);
     app.download.name_len = @min(name.len, app.download.name.len);
@@ -977,7 +1003,7 @@ export fn web_debug() [*]const u8 {
 // The desktop's provider (src/app/palette.zig) is tied to the desktop app (sounds, plugins,
 // paths). This one offers what the web build has: native devices, actions, tracks.
 
-const PalAction = enum(u32) { play = 1, stop, toggle_loop, undo, redo, add_track, save, export_wav, open, open_folder, toggle_look, set_tempo, export_mix, export_stems, freeze, unfreeze, flatten, bounce, cancel };
+const PalAction = enum(u32) { play = 1, stop, toggle_loop, undo, redo, add_track, save, export_wav, open, open_folder, toggle_look, set_tempo, export_mix, export_stems, freeze, unfreeze, flatten, bounce, cancel, export_mp3 };
 const pal_actions = [_]struct { PalAction, []const u8, []const u8 }{
     .{ .play, "Play", "Space" },
     .{ .stop, "Stop", "" },
@@ -987,6 +1013,7 @@ const pal_actions = [_]struct { PalAction, []const u8, []const u8 }{
     .{ .add_track, "Add track", "Cmd+T" },
     .{ .save, "Save (download .3daw.zip)", "Cmd+S" },
     .{ .export_wav, "Export WAV (download)", "Cmd+Shift+E" },
+    .{ .export_mp3, "Export MP3 (download)", "320 kbps CBR; or type 128 | 160 | 192 | 224 | 256" },
     .{ .open, "Open… (.3daw zip, .als, audio)", "Cmd+O" },
     .{ .open_folder, "Open folder… (.3daw or Ableton set)", "" },
     .{ .toggle_look, "Toggle look (Classic / Console)", "" },
@@ -1099,6 +1126,14 @@ fn palRun(sec: T.PaletteSection, key: u64, track: ?core.Id) anyerror!void {
             },
             .save => _ = web_save(),
             .export_wav => _ = web_export_wav(),
+            .export_mp3 => {
+                var kbps: u32 = 320;
+                var it = std.mem.tokenizeAny(u8, app.view.pal.query(), " \t");
+                while (it.next()) |w| if (std.fmt.parseInt(u32, std.mem.trimEnd(u8, w, "kbps"), 10)) |v| {
+                    kbps = v;
+                } else |_| {};
+                _ = web_export_mp3(kbps);
+            },
             .open => page_action = 1,
             .open_folder => page_action = 2,
             .toggle_look => try app.core.handle(.toggle_theme),
