@@ -3,7 +3,9 @@
 D112: Jorik wants a packaged **3DAW.app** with its own microphone permission that is **updated
 and released continually**, offered through a **menu, not a popup**. This page covers how the app
 is built, how it updates itself, and the exact steps that need Jorik's OK before the first release
-goes out. Nothing has been published, tagged or uploaded, and no key or token has been made.
+goes out.
+
+**First release done (2026-12-11, D126):** [v0.1.555](https://github.com/JorikChase/3daw/releases/tag/v0.1.555). Steps 1, 4 and 5 below were run: the release key is `~/.3daw-release.key` (outside the repo; back it up), its public key is in `buildcfg/update_pubkey.hex`, the manifest is signed and verified. Step 2: ad-hoc signing (choice c) for now, because a self-signed certificate changes Jorik's keychain. Step 3: bundle id kept as `org.3daw.dev`. Step 6 (installing it yourself) is Jorik's.
 
 ## Build it
 
