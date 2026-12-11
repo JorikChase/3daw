@@ -42,6 +42,7 @@ pub const rack_ctl = @import("rack_ctl.zig");
 /// File dialogs (src/platform/file_dialog.zig): native with a window, the stub headless / in tests.
 pub const file_dialog = @import("platform").file_dialog;
 pub const palette = @import("palette.zig");
+pub const places_ctl = @import("places_ctl.zig");
 pub const session_ctl = @import("session_ctl.zig");
 /// Settings ▸ Audio / Record / MIDI (R25): settings.zon, devices, microphone permission.
 pub const settings_ctl = @import("settings_ctl.zig");
@@ -159,6 +160,8 @@ pub const App = struct {
     dock_host: ?plugins.editor.View = null,
     dock_rect: ?ui.types.Rect4 = null,
     pal: palette.Palette = undefined,
+    /// D117 browser Places: the user's folders, indexed (places_ctl.zig).
+    places: places_ctl.Places = undefined,
     /// True while MCP jobs run (file dialogs then answer from the stub).
     in_mcp: bool = false,
     // ---- co-editing (WS-M)
@@ -255,6 +258,7 @@ pub const App = struct {
         app.samples_folder = opt.samples_folder;
         app.panels_dir = opt.panels_dir;
         app.pal = palette.Palette.init(app);
+        app.places = places_ctl.Places.init(gpa);
         app.plugs = try plugin_ctl.PluginCtl.init(gpa, io, opt.plugins);
         app.plugs.folder = app.folder;
         app.plugs.engine = e;
@@ -322,6 +326,7 @@ pub const App = struct {
         app.sounds.deinit();
         app.closeSampleSources();
         app.samples.deinit();
+        app.places.deinit();
         app.pal.deinit();
         app.undockEditor();
         if (app.win) |w| w.deinit();
@@ -2128,6 +2133,7 @@ pub const App = struct {
     }
     fn hostPreview(ctx: *anyopaque, sound: ?u64) anyerror!void {
         const app = of(ctx);
+        if (sound) |k| if (k >= ui.types.place_key) return places_ctl.preview(app, k); // D117 Places
         if (sound) |k| return app.sounds.startPreview(k, app.engine.sample_rate);
         app.sounds.stopPreview();
         try app.engine.previewStop();
@@ -2186,6 +2192,7 @@ pub const App = struct {
                 if (paths.len == 0) return;
                 try hostInstSample(ctx, x.device, null, x.note, x.start, paths);
             },
+            .browser_add_folder => try places_ctl.addFolder(app),
             .rack_item => |x| {
                 if (x.section != .sample) return app.say("Download that sound to a track first, then drag the file onto a pad", .{});
                 var arena = std.heap.ArenaAllocator.init(app.gpa);
@@ -2452,6 +2459,7 @@ pub const App = struct {
             std.log.debug("ui request {t} rejected: {t}", .{ r, e });
         };
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
+        places_ctl.sync(app); // D117: Places folders added / removed in the browser
         w.saveWorkspaces(false);
     }
 

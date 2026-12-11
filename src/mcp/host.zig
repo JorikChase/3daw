@@ -307,6 +307,12 @@ pub const LiveRequest = union(enum) {
     /// Send messages to the live MIDI input as if played. Headless (--no-audio): the engine is
     /// run between them so each plays at its `at_ms` (from the first), then `tail_ms` more.
     midi_input: struct { events: []const MidiEvent, tail_ms: f64 = 0 },
+    /// D117 control bar: Live's tempo Nudge held (-1 / +1) or released (0).
+    nudge: i8,
+    /// Live's MIDI Arrangement Overdub switch (null = toggle).
+    overdub: ?bool,
+    /// Live's Session Record button (scene: where to start looking for free slots).
+    session_record: ?core.Id,
 };
 
 pub const ThemeRequest = union(enum) {

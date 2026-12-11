@@ -42,6 +42,8 @@ pub const areas = @import("areas_ui.zig");
 pub const zoom = @import("zoom_ui.zig");
 pub const arrsel = @import("arrsel_ui.zig");
 pub const live_hdr = @import("live_hdr_ui.zig");
+/// D117 Live browser (Collections, Places): the app indexes its folders and adds new ones.
+pub const live_br = @import("live_browser_ui.zig");
 pub const states = @import("states_ui.zig");
 /// D59 / D76: theme-driven drawing (Console look) of shared pieces and of the main view.
 pub const skin = @import("skin.zig");
@@ -1147,6 +1149,7 @@ pub const View = struct {
 
     pub fn deinit(v: *View) void {
         v.arr.deinit(v.gpa);
+        v.lv_br.deinit(v.gpa);
         v.events.deinit(v.gpa);
         v.edit_modes.deinit(v.gpa);
         v.ae.deinit(v.gpa);
@@ -1544,6 +1547,14 @@ pub const View = struct {
         return model;
     }
 
+    /// The view mode a clip draws in: its own, its track's, else the project's — except in the
+    /// Arrange + Session workspace (D117), whose own mode (Live: clip colour) replaces the
+    /// project's.
+    pub fn clipMode(v: *const View, p: *const core.Project, tr: *const core.Track, c: *const core.Clip) core.ViewMode {
+        if (live_hdr.on(v)) return c.view_mode orelse tr.view_mode orelse v.lv.view_mode;
+        return p.effectiveViewMode(tr, c);
+    }
+
     fn pendingMode(v: *const View, target: anytype, id: Id, model: ?core.ViewMode) ?core.ViewMode {
         var i = v.requests.items.len;
         while (i > 0) {
@@ -1787,6 +1798,11 @@ pub const View = struct {
         v.drag = .none;
         // D81: right-click on an empty part of a panel opens its context menu
         if (v.right_down and !mods.ctrl) switch (target) {
+            // D117 browser: a Place's menu (Remove from Sidebar)
+            .live_br => |h| if (@import("live_browser_ui.zig").rightClick(v, h)) {
+                v.ctx.pressed = true;
+                return;
+            },
             // Live workflow: right-click on a clip opens its menu (rename, colour, split …)
             .clip, .midi_clip, .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .fade_in, .fade_out => |id| {
                 // inside a time selection: Live's selection menu (with this clip under Clip ▸)
@@ -2080,6 +2096,7 @@ pub const View = struct {
             .clip_gain_bar => live_hdr.gainUp(v),
             .orb_morph => aero.pointerUp(v),
             .magic_route => magic.pointerUp(v, x, y),
+            .live => live_ui.pointerUp(v),
             else => {},
         }
         piano.releaseAudition(v);
@@ -2307,6 +2324,9 @@ pub const View = struct {
                 if (v.sel_track) |id| if (p.trackIndex(id)) |i| {
                     v.edit(.{ .set_view_mode = .{ .target = .track, .id = id, .mode = cycleOverride(v.pendingMode(.track, id, p.tracks.items[i].view_mode)) } }, 0);
                 };
+            } else if (live_hdr.on(v)) { // D117: the Arrange + Session workspace's own mode
+                v.lv.view_mode = nextMode(v.lv.view_mode);
+                av.say(v, "View: {s} (V)", .{modeLabel(v.lv.view_mode)});
             } else v.edit(.{ .set_view_mode = .{ .target = .global, .mode = nextMode(v.pendingMode(.global, core.project.none, p.view_mode) orelse p.view_mode) } }, 0),
             .space => v.req(.{ .transport = .toggle_play }),
             .enter => if (states.focusPoint(v)) |c| { // keyboard focus: Return = click
@@ -2893,7 +2913,7 @@ pub const View = struct {
         const t = &v.tok;
         const lc = L.lanes;
         const col = skin.trackColor(t, c.color);
-        const mode = p.effectiveViewMode(tr, c);
+        const mode = v.clipMode(p, tr, c);
         const sel = v.sel_clip != null and v.sel_clip.? == c.id;
         const strip_h: f32 = 13;
         const framed = skin.framed(t);
@@ -3252,7 +3272,7 @@ pub const View = struct {
         try autoedit.writeTree(v, w, &first, filter); // D31
         try takes.writeTree(v, w, &first, filter); // D69 take lanes
         try arrsel.writeTree(v, w, &first, filter, L);
-        try put(w, &first, filter, .{ .id = "arrangement", .parent = "app", .role = "panel", .name = "Arrangement", .rect = L.arr, .visible = L.arr.w > 0 and L.arr.h > 0, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(p.view_mode)}), .value = try F(&b2, "{{\"tracks\":{d}}}", .{p.tracks.items.len}) });
+        try put(w, &first, filter, .{ .id = "arrangement", .parent = "app", .role = "panel", .name = "Arrangement", .rect = L.arr, .visible = L.arr.w > 0 and L.arr.h > 0, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(if (live_hdr.on(v)) v.lv.view_mode else p.view_mode)}), .value = try F(&b2, "{{\"tracks\":{d}}}", .{p.tracks.items.len}) });
         try put(w, &first, filter, .{ .id = "arrangement.ruler", .parent = "arrangement", .role = "ruler", .name = "Ruler", .rect = L.ruler, .visible = true, .actions = "[\"click\"]" });
         if (s.loop_end > s.loop_start) {
             const x0 = v.tickToX(L, s.loop_start);
@@ -3291,7 +3311,7 @@ pub const View = struct {
                     .name = c.name.slice(),
                     .rect = if (L.hdr_right) hclip(r, L.lanes) else r, // D117: never over the right-hand headers
                     .visible = vis(r, L.lanes),
-                    .extra = try F(&b1, ",\"selected\":{},\"view_mode\":\"{s}\",\"view_override\":{s}", .{ v.sel_clip != null and v.sel_clip.? == c.id, modeId(p.effectiveViewMode(tr, c)), cov }),
+                    .extra = try F(&b1, ",\"selected\":{},\"view_mode\":\"{s}\",\"view_override\":{s}", .{ v.sel_clip != null and v.sel_clip.? == c.id, modeId(v.clipMode(p, tr, c)), cov }),
                     .value = try F(&b2, "{{\"start\":{d},\"length\":{d},\"offset\":{d},\"media\":{d},\"gain_db\":{d:.2},\"unit\":\"tick\"}}", .{ c.start, c.length, c.offset, c.media, c.gain_db }),
                     .actions = "[\"click\",\"drag\",\"trim_start\",\"trim_end\"]",
                 });

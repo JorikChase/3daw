@@ -31,6 +31,10 @@ pub const SessionReq = union(enum) {
     back_to_arrangement,
     capture: bool,
     slot_record: struct { track: core.Id, scene: core.Id },
+    /// Live's Session Record button: record into the slots of every armed track in `scene`
+    /// (0 = the first scene), or the next scene down whose slots are free (a new scene when
+    /// none is); pressed while recording it ends the recording and the new clips play on.
+    session_record: struct { scene: core.Id = 0 },
 };
 
 /// D110: one live note-on on an armed MIDI track (song time of the key press).
@@ -47,6 +51,9 @@ pub const Status = struct {
     /// Metronome (O): on, and its level in dB.
     metronome: bool = false,
     metronome_db: f32 = -6,
+    /// Live's MIDI Arrangement Overdub switch and the held tempo Nudge (-1 / 0 / +1).
+    overdub: bool = false,
+    nudge: i8 = 0,
     loop_start: core.Tick = 0,
     loop_end: core.Tick = 0,
     /// One meter per track, in `project.tracks` order. Shorter slices are allowed (rest = silent).
@@ -308,6 +315,12 @@ pub const Transport = union(enum) {
     tap_tempo,
     /// Live's Capture MIDI onto this MIDI track (null: the armed / first MIDI track).
     capture_midi: ?core.Id,
+    /// Live's tempo Nudge: -1 / +1 while Nudge Down / Up is held (the song plays slower /
+    /// faster), 0 on release (back to the project tempo).
+    nudge: i8,
+    /// Live's MIDI Arrangement Overdub switch (null = toggle): recorded MIDI merges into the
+    /// clip already there instead of laying a new clip over it.
+    overdub: ?bool,
 };
 
 /// What `Window.frame` / `View.update` returns. The UI never edits the model: every edit is an
@@ -376,6 +389,9 @@ pub const Request = union(enum) {
     /// Native instruments: audio files dropped on a sampler's zone map or a drum pad (each file
     /// a zone; on a drum rack the files fill `pad`, then the next pads).
     inst_sample: struct { device: core.Id, pad: ?u8 = null, note: ?u8 = null, start: ?u8 = null, paths: []const []const u8 },
+    /// D117 browser Places ▸ Add Folder…: the app asks for a folder (open panel, folders only)
+    /// and hands it back with `live_browser_ui.addFolder`, which indexes it under Places.
+    browser_add_folder,
     /// Sampler Rack: "Pick files…" (the open panel, several files or folders) → fill empty pads
     /// from `start`, or replace the pad at `note`.
     rack_pick: struct { device: core.Id, note: ?u8 = null, start: u8 = 36 },
@@ -547,7 +563,16 @@ pub const PaletteItem = struct {
     duration_s: f32 = 0,
     /// Relevance; in scope `all` the highest one is shown first as the top hit (ties: first).
     score: f32 = 0,
+    /// D117 browser Places: a file or folder of a user folder (`key >= place_key`; `detail` is
+    /// its absolute path): bytes, modification time (seconds since 1970) and whether a folder.
+    size: u64 = 0,
+    mtime_s: i64 = 0,
+    is_dir: bool = false,
 };
+
+/// D117: keys at or above this are files / folders of the browser's Places (user folders),
+/// indexed by the app (`key - place_key` = its index); run / drop imports the file.
+pub const place_key: u64 = 1 << 62;
 
 /// Strings are copied by the UI; the sink lives only during `query`.
 pub const PaletteSink = struct {

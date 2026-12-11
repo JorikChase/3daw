@@ -290,6 +290,10 @@ pub const Engine = struct {
     publish_seq: u64 = 0,
     published_latency: u32 = 0,
     published_armed: bool = false,
+    /// Live's tempo Nudge (control bar): while a nudge button is held the song plays this much
+    /// faster (> 1) or slower (< 1). Only the published graph's tempo bends; the project's tempo
+    /// (and the tempo field) stay as they are, so releasing the button goes back exactly.
+    tempo_scale: f64 = 1,
     last_meter: MeterMsg = .{},
     /// Peak hold shared by every `snapshot` reader (UI frame, MCP status_get, settings): the
     /// audio thread's peaks are swapped to zero once, then held here for one to two windows
@@ -372,7 +376,13 @@ pub const Engine = struct {
     /// Compile `project` against `media` and hand it to the audio thread (lock-free swap).
     /// Restarts the device when record-arming changes whether input is needed.
     pub fn publish(e: *Engine, project: *const core.Project, media: *const io_mod.MediaStore) !void {
-        const g = try graph.compile(e.gpa, project, media, e.sample_rate, &e.slots);
+        var bent: core.Project = undefined;
+        const src_p = if (e.tempo_scale != 1) blk: { // a held Nudge: the same project, bent tempo
+            bent = project.*;
+            bent.tempo_bpm = project.tempo_bpm * e.tempo_scale;
+            break :blk &bent;
+        } else project;
+        const g = try graph.compile(e.gpa, src_p, media, e.sample_rate, &e.slots);
         e.publish_seq += 1;
         g.seq = e.publish_seq;
         e.published_latency = g.latency;

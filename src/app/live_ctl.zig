@@ -57,5 +57,23 @@ pub fn handle(app: *App, r: mcp.LiveRequest, s: *Stringify) !void {
             app.core.poll();
             try s.write(.{ .sent = sent, .playhead = app.engine.playheadTick(), .buffered = c.cap.msgs.items.len });
         },
+        .nudge => |d| {
+            try c.transport(.{ .nudge = d });
+            app.uiStep();
+            try s.write(.{ .nudge = c.nudge, .tempo = app.project.tempo_bpm, .scale = app.engine.tempo_scale });
+        },
+        .overdub => |on| {
+            try c.transport(.{ .overdub = on });
+            app.uiStep();
+            try s.write(.{ .overdub = c.overdub });
+        },
+        .session_record => |scene| {
+            try @import("appcore").session.sessionRecord(c, scene);
+            app.uiStep();
+            const Rec = struct { track: u64, scene: u64 };
+            var out: [16]Rec = undefined;
+            for (c.sess.recs[0..c.sess.n_rec], 0..) |rc, i| out[i] = .{ .track = rc.track, .scene = rc.scene };
+            try s.write(.{ .recording = out[0..c.sess.n_rec] });
+        },
     }
 }

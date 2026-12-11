@@ -48,5 +48,5 @@ pub fn status(app: *App, st: *const engine.Status, out: *mcp.Status) void {
     out.session = status_buf[0..n];
     out.back_to_arrangement = any;
     out.session_capture = app.core.sess.capture;
-    if (app.core.sess.rec) |r| out.slot_recording = .{ .track = r.track, .scene = r.scene };
+    if (app.core.sess.first()) |r| out.slot_recording = .{ .track = r.track, .scene = r.scene };
 }

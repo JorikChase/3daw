@@ -717,6 +717,7 @@ fn inArrangement(v: *View) bool {
 /// ↑/↓ move the browser highlight over the visible rows, → opens and ← closes a folder.
 pub fn browserKey(v: *View, key: T.Key, mods: T.Mods) bool {
     if (mods.cmd or mods.alt or mods.ctrl or keyPanel(v) != .browser) return false;
+    if (@import("live_browser_ui.zig").on(v)) return @import("live_browser_ui.zig").focusKey(v, key); // D117
     const b = &v.ws.browser;
     const Row = struct { folder: usize, item: ?usize };
     var rows: [1024]Row = undefined;
@@ -726,7 +727,7 @@ pub fn browserKey(v: *View, key: T.Key, mods: T.Mods) bool {
         rows[n] = .{ .folder = f, .item = null };
         n += 1;
         if (!b.open[f]) continue;
-        for (b.items.items, 0..) |it, k| if (it.folder == f and n < rows.len) {
+        for (b.items.items, 0..) |it, k| if (it.folder == f and it.key < T.place_key and n < rows.len) {
             rows[n] = .{ .folder = f, .item = k };
             n += 1;
         };

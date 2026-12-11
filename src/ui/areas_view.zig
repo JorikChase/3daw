@@ -565,6 +565,12 @@ pub fn readFileZ(a: std.mem.Allocator, path: []const u8) ![:0]u8 {
     return out.toOwnedSliceSentinel(a, 0);
 }
 
+/// D117 browser prefs: the same atomic write (and its folder) as the workspace prefs.
+pub fn writePrefsFile(a: std.mem.Allocator, path: []const u8, data: []const u8) !void {
+    if (std.fs.path.dirname(path)) |dir| _ = mkdir((try a.dupeZ(u8, dir)).ptr, 0o755);
+    return writeFile(a, path, data);
+}
+
 fn writeFile(a: std.mem.Allocator, path: []const u8, data: []const u8) !void {
     const tmp = try std.fmt.allocPrintSentinel(a, "{s}.tmp", .{path}, 0);
     const pz = try a.dupeZ(u8, path);
@@ -972,6 +978,7 @@ pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void 
     var ub: [1024]u8 = undefined;
     const user: ?[]const u8 = if (prefs_dir) |d| std.fmt.bufPrint(&ub, "{s}/workspaces", .{d}) catch null else null;
     setDirs(v, presets_dir, user);
+    @import("live_browser_ui.zig").loadPrefs(v, prefs_dir); // D117 collections, Places, columns
     if (prefs_dir) |d| {
         v.ws.prefs_path = std.fmt.allocPrint(v.gpa, "{s}/workspaces.zon", .{d}) catch null;
         if (v.ws.prefs_path) |pp| {
@@ -993,6 +1000,7 @@ pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void 
 
 /// Write the prefs file when something changed (at most once a second unless `force`).
 pub fn autosave(v: *View, force: bool) void {
+    @import("live_browser_ui.zig").autosave(v, force);
     const path = v.ws.prefs_path orelse return;
     const key = prefsKey(v);
     if (key == v.ws.saved_key) return;

@@ -1,0 +1,237 @@
+{
+ "part": "layout-leftovers",
+ "date": "2026-12-11",
+ "passed": 34,
+ "total": 34,
+ "checks": [
+  {
+   "step": "control_bar",
+   "id": "link.switch_says_why",
+   "pass": true,
+   "detail": "Link on; the status line says Ableton Link is not in 3DAW (no SDK, protocol not in the manual)"
+  },
+  {
+   "step": "control_bar",
+   "id": "nudge.bends_tempo_while_held",
+   "pass": true,
+   "detail": "ticks per 0.5 s: 705600 normal, 740880 with Nudge Up held (x1.050), button lit True"
+  },
+  {
+   "step": "control_bar",
+   "id": "nudge.release_goes_back",
+   "pass": true,
+   "detail": "705600 ticks after release; project tempo 120 unchanged"
+  },
+  {
+   "step": "control_bar",
+   "id": "overdub.switch_reaches_recorder",
+   "pass": true,
+   "detail": "Overdub + lit (status from the recorder's state)"
+  },
+  {
+   "step": "control_bar",
+   "id": "overdub.on_merges_into_clip",
+   "pass": true,
+   "detail": "1 arrangement MIDI clip(s), 3 notes in them"
+  },
+  {
+   "step": "control_bar",
+   "id": "overdub.off_lays_a_new_clip",
+   "pass": true,
+   "detail": "2 arrangement MIDI clips after a take with Overdub off"
+  },
+  {
+   "step": "control_bar",
+   "id": "session_record.starts_on_armed",
+   "pass": true,
+   "detail": "slot_recording {'track': 4, 'scene': 12}"
+  },
+  {
+   "step": "control_bar",
+   "id": "session_record.clip_in_scene",
+   "pass": true,
+   "detail": "1 slot clip(s) on Keys, scene 12, 4 notes"
+  },
+  {
+   "step": "control_bar",
+   "id": "back_to_arrangement.lit_while_session_plays",
+   "pass": true,
+   "detail": "a track plays the session: True; Back to Arrangement lit True"
+  },
+  {
+   "step": "control_bar",
+   "id": "back_to_arrangement.click_returns",
+   "pass": true,
+   "detail": "after the click every track follows the arrangement"
+  },
+  {
+   "step": "control_bar",
+   "id": "session_record.new_scene_when_full",
+   "pass": true,
+   "detail": "scenes 1 -> 2"
+  },
+  {
+   "step": "arrangement",
+   "id": "waveform.clip_colour",
+   "pass": true,
+   "detail": "arrangement view_mode clip, clip clip"
+  },
+  {
+   "step": "arrangement",
+   "id": "waveform.v_cycles_workspace_mode",
+   "pass": true,
+   "detail": "V: rainbow; project mode stays rainbow"
+  },
+  {
+   "step": "browser",
+   "id": "library.sounds_lists_presets",
+   "pass": true,
+   "detail": "9 presets: ['Alien Kit', 'Bloom', 'Breath Pad', 'Coral Pad', 'Crushed Kit']"
+  },
+  {
+   "step": "browser",
+   "id": "library.sounds_double_click_loads",
+   "pass": true,
+   "detail": "Keys devices ['drums']"
+  },
+  {
+   "step": "browser",
+   "id": "collections.keys_and_menu",
+   "pass": true,
+   "detail": "Compressor: ['Favorites', 'Green', 'Blue']"
+  },
+  {
+   "step": "browser",
+   "id": "collections.colours_in_sidebar",
+   "pass": true,
+   "detail": "Green shows once used; unused colours stay hidden (Favorites and Blue always)"
+  },
+  {
+   "step": "browser",
+   "id": "collections.favorites_lists_it",
+   "pass": true,
+   "detail": "['Compressor']"
+  },
+  {
+   "step": "browser",
+   "id": "places.add_folder_indexes",
+   "pass": true,
+   "detail": "place My Sounds; top level ['Loops', 'notes.mid']"
+  },
+  {
+   "step": "browser",
+   "id": "places.tree_opens_subfolder",
+   "pass": true,
+   "detail": "[('Loops', 97), ('Fills', 97), ('big.wav', 97), ('kick.wav', 97), ('notes.mid', 97)]"
+  },
+  {
+   "step": "browser",
+   "id": "places.hidden_files_skipped",
+   "pass": true,
+   "detail": "dot files are not listed"
+  },
+  {
+   "step": "browser",
+   "id": "columns.menu_shows_columns",
+   "pass": true,
+   "detail": "chosen ['Name', 'Type', 'Date Modified', 'Size']; drawn ['name', 'kind', 'date', 'size'] in a 460 pt browser"
+  },
+  {
+   "step": "browser",
+   "id": "columns.sort_by_size",
+   "pass": true,
+   "detail": "[('kick.wav', 48044), ('big.wav', 192044)]"
+  },
+  {
+   "step": "browser",
+   "id": "columns.sort_descending",
+   "pass": true,
+   "detail": "[('big.wav', 192044), ('kick.wav', 48044)]"
+  },
+  {
+   "step": "browser",
+   "id": "collections.on_files",
+   "pass": true,
+   "detail": "['Orange']"
+  },
+  {
+   "step": "browser",
+   "id": "places.double_click_loads_file",
+   "pass": true,
+   "detail": "audio clips 1 -> 2"
+  },
+  {
+   "step": "browser",
+   "id": "places.remove_from_sidebar",
+   "pass": true,
+   "detail": "two folders True; after Remove: 1"
+  },
+  {
+   "step": "persist",
+   "id": "prefs_file_in_prefs_dir",
+   "pass": true,
+   "detail": "<scratch>/prefs/browser.zon"
+  },
+  {
+   "step": "persist",
+   "id": "relaunch.tags_back",
+   "pass": true,
+   "detail": "4 tags (before quit 4); Green and Orange in the sidebar"
+  },
+  {
+   "step": "persist",
+   "id": "relaunch.columns_back",
+   "pass": true,
+   "detail": "columns ['Name', 'Type', 'Date Modified', 'Size'], sort size desc True"
+  },
+  {
+   "step": "persist",
+   "id": "relaunch.place_back",
+   "pass": true,
+   "detail": "My Sounds"
+  },
+  {
+   "step": "persist",
+   "id": "relaunch.file_tag_back",
+   "pass": true,
+   "detail": "['Orange']"
+  },
+  {
+   "step": "persist",
+   "id": "relaunch.device_tags_back",
+   "pass": true,
+   "detail": "['Compressor']"
+  },
+  {
+   "step": "others",
+   "id": "3daw_default_no_live_bar",
+   "pass": true,
+   "detail": "no Live control row or Live browser"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Nudge bends the tempo by 5 % while held (the playhead runs x1.05) and the project tempo never changes; release goes back exactly.",
+  "MIDI Arrangement Overdub is read by the recorder: on, a take's notes go into the clip under them; off, the take lays its own clip.",
+  "Session Record records every armed track into the selected scene, or the next scene with free slots, or a new scene; the second press ends on the next quantisation line and the clips play on; Back to Arrangement lights while a track plays the session.",
+  "The Arrange + Session workspace draws waveforms in the clip colour with its own view mode (V), leaving the project-wide mode of the other workspaces alone.",
+  "Collections (Favorites and six colours, keys 1–7 / 0, the Add… menu), the Places folders and the column setup are saved per user in <prefs>/browser.zon and come back after a relaunch.",
+  "Places ▸ Add Folder… indexes the folder (files and subfolders, size and date) as a real tree; Remove from Sidebar takes it out."
+ ],
+ "shots": [
+  "01-start.png",
+  "02-overdub.png",
+  "03-session-record.png",
+  "04-clip-colour.png",
+  "05-sounds.png",
+  "06-collections-menu.png",
+  "07-places-tree.png",
+  "08-columns.png",
+  "09-place-menu.png",
+  "10-browser-before-quit.png",
+  "11-after-relaunch.png"
+ ],
+ "data": {
+  "browser_zon": ".{\n    .version = 1,\n    .collections = .{\n        .{\n            .collection = \"Favorites\",\n            .kind = \"device\",\n            .name = \"Compressor\",\n        },\n        .{\n            .collection = \"Blue\",\n            .kind = \"device\",\n            .name = \"Compressor\",\n        },\n        .{\n            .collection = \"Green\",\n            .kind = \"device\",\n            .name = \"Compressor\",\n        },\n        .{\n            .collection = \"Orange\",\n            .kind = \"file\",\n            .name = \"/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-layout-leftovers-i2rcndbn/My Sounds/Loops/kick.wav\",\n        },\n    },\n    .folders = .{\"/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-layout-leftovers-i2rcndbn/My Sounds\"},\n    .columns = .{\n        \"Type\",\n        \"Date Modified\",\n        \"Size\",\n    },\n    .sort = \"Size\",\n    .descending = true,\n}"
+ }
+}

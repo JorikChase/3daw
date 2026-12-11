@@ -177,6 +177,9 @@ pub const Core = struct {
     rec_prefs: T.RecordPrefs = .{},
     metro_on: bool = false,
     metro_db: f32 = -6,
+    /// Live's MIDI Arrangement Overdub (control bar "+") and the held tempo Nudge.
+    overdub: bool = false,
+    nudge: i8 = 0,
     /// D75 Session view: capture to the arrangement, recording into a slot.
     sess: session.State = .{},
     midi_takes: u32 = 0,
@@ -273,7 +276,7 @@ pub const Core = struct {
             .tune_learn => |x| _ = try c.tuneLearn(x.device),
             .tune_forget => |x| try c.tuneForget(x.device),
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
-            .save_panel, .pattern_file, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .inst_preset, .file_action, .render_dialog, .recovery => try h.vt.plugin(h.ctx, r),
+            .save_panel, .pattern_file, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .browser_add_folder, .inst_preset, .file_action, .render_dialog, .recovery => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
             .dt_call, .dt_theme, .dt_share, .dt_open_source => try h.vt.devtools(h.ctx, r),
         }
@@ -400,6 +403,19 @@ pub const Core = struct {
             .punch_in => |on| try c.setPunch(on orelse !c.punch_in, c.punch_out),
             .punch_out => |on| try c.setPunch(c.punch_in, on orelse !c.punch_out),
             .tap_tempo => _ = try c.tapTempo(c.now()),
+            .nudge => |d| {
+                // Live: Nudge bends the tempo while held (we use 5 %), the tempo field keeps
+                // the project tempo; release goes back exactly.
+                const dir = std.math.clamp(d, -1, 1);
+                if (dir == c.nudge) return;
+                c.nudge = dir;
+                c.eng.tempo_scale = 1 + 0.05 * @as(f64, @floatFromInt(dir));
+                c.publish(true);
+            },
+            .overdub => |on| {
+                c.overdub = on orelse !c.overdub;
+                c.say(.info, "MIDI Arrangement Overdub {s}", .{if (c.overdub) "on: new notes merge into the clip there" else "off"});
+            },
             .capture_midi => |track| _ = c.captureMidi(track) catch |err| switch (err) {
                 error.NothingPlayed => c.say(.warn, "Capture MIDI: nothing played on the MIDI input yet", .{}),
                 error.NoMidiTrack => c.say(.warn, "Capture MIDI: add or arm a MIDI track first", .{}),
@@ -548,6 +564,7 @@ pub const Core = struct {
             .back_to_arrangement => try session.cmd(c, .back_to_arrangement),
             .capture => |on| try session.setCapture(c, on),
             .slot_record => |x| try session.slotRecord(c, x.track, x.scene),
+            .session_record => |x| try session.sessionRecord(c, if (x.scene != 0) x.scene else null),
         }
     }
 
@@ -765,6 +782,7 @@ pub const Core = struct {
             if (session.slotMidiTake(c, t)) continue;
             c.midi_takes +%= 1;
             const group = 0x4D49_4449_0000_0000 | @as(u64, c.midi_takes); // "MIDI" + take number
+            if (c.overdub) if (c.overdubTake(t, group)) continue;
             const r = c.applyGrouped(.{ .add_midi_clip = .{ .track = t.track, .start = t.start, .length = t.end - t.start, .name = core.Name.from("Recorded") } }, group, false) catch |e| {
                 std.log.err("recorded MIDI take not added: {t}", .{e});
                 continue;
@@ -778,6 +796,50 @@ pub const Core = struct {
             c.publish(false);
             c.say(.info, "Recorded {d} note(s)", .{t.notes.len});
         }
+    }
+
+    /// Live's MIDI Arrangement Overdub: the notes of a take go into the arrangement MIDI clip
+    /// already under them on the take's track (positions in song time, the clip's offset
+    /// respected); notes past every clip make a new clip as without Overdub. False: no clip
+    /// overlaps the take, record as usual.
+    fn overdubTake(c: *Core, t: anytype, group: u64) bool {
+        const p = c.project;
+        const ti = p.trackIndex(t.track) orelse return false;
+        const grid = recQuantTicks(c.rec_prefs.rec_quant);
+        const Hit = struct { id: core.Id, start: core.Tick, end: core.Tick, offset: core.Tick };
+        var hits: [16]Hit = undefined;
+        var n: usize = 0;
+        for (p.tracks.items[ti].midi_clips.items) |mc| {
+            if (mc.lane != core.project.none or n == hits.len) continue; // arrangement clips only
+            if (mc.start < t.end and mc.start + mc.length > t.start) {
+                hits[n] = .{ .id = mc.id, .start = mc.start, .end = mc.start + mc.length, .offset = mc.offset };
+                n += 1;
+            }
+        }
+        if (n == 0) return false;
+        var merged: usize = 0;
+        var rest: std.ArrayList(@TypeOf(t.notes[0])) = .empty;
+        defer rest.deinit(c.gpa);
+        for (t.notes) |nt| {
+            const song = if (grid > 0) quantise(t.start + nt.tick, grid) else t.start + nt.tick;
+            const into = for (hits[0..n]) |h| {
+                if (song >= h.start and song < h.end) break h;
+            } else null;
+            if (into) |h| {
+                _ = c.applyGrouped(.{ .add_note = .{ .clip = h.id, .tick = song - h.start + h.offset, .length = nt.length, .key = nt.key, .velocity = @max(nt.velocity, 1.0 / 127.0) } }, group, false) catch continue;
+                merged += 1;
+            } else rest.append(c.gpa, nt) catch {};
+        }
+        if (rest.items.len > 0) { // the part of the take outside the clips: a clip of its own
+            var lo: core.Tick = t.end;
+            for (rest.items) |nt| lo = @min(lo, t.start + nt.tick);
+            if (lo < t.end) if (c.applyGrouped(.{ .add_midi_clip = .{ .track = t.track, .start = lo, .length = t.end - lo, .name = core.Name.from("Recorded") } }, group, false)) |r| {
+                for (rest.items) |nt| _ = c.applyGrouped(.{ .add_note = .{ .clip = r.created, .tick = t.start + nt.tick - lo, .length = nt.length, .key = nt.key, .velocity = @max(nt.velocity, 1.0 / 127.0) } }, group, false) catch {};
+            } else |_| {};
+        }
+        c.publish(false);
+        c.say(.info, "Overdub: {d} note(s) merged, {d} in a new clip", .{ merged, rest.items.len });
+        return true;
     }
 
     fn quantise(t: core.Tick, grid: core.Tick) core.Tick {
@@ -855,6 +917,8 @@ pub const Core = struct {
             .punch_out = c.punch_out,
             .metronome = c.metro_on,
             .metronome_db = c.metro_db,
+            .overdub = c.overdub,
+            .nudge = c.nudge,
             .loop_start = c.loop.start,
             .loop_end = c.loop.end,
             .meters = c.ui_meters.items,
@@ -866,8 +930,8 @@ pub const Core = struct {
             .analysis = c.analysisViews(),
             .auto_record = c.rec.armed,
             .session_capture = c.sess.capture,
-            .slot_rec_track = if (c.sess.rec) |r| r.track else 0,
-            .slot_rec_scene = if (c.sess.rec) |r| r.scene else 0,
+            .slot_rec_track = if (c.sess.first()) |r| r.track else 0,
+            .slot_rec_scene = if (c.sess.first()) |r| r.scene else 0,
             .rec_prefs = c.rec_prefs,
             .rec_live = c.liveViews(s.sample_rate),
             .live_notes = c.liveNotes(),
