@@ -1,0 +1,274 @@
+# D100 render parity: Live vs 3DAW — first run
+
+2026-12-11 · branch `claude/render-parity-df32a0` · Live 12.2.7 Suite (48 kHz engine) driven through
+LiveBridge (D126) · tool: [`tools/render-parity/`](../../../tools/render-parity/README.md)
+
+**Verdict: the D100 gate does not pass yet.** Plain audio now matches Live closely: unwarped
+audio nulls at −62 dB, and stems at the engine rate are bit-exact. Warped audio at natural speed
+matches to −21…−33 dB. Four things still fail, and they fail for known reasons: Beats-mode
+warping, Live's own devices and instruments (3DAW does not import them), automation, and
+compressed media (m4a, MP3). This
+run found and fixed three 3DAW bugs (pan law, clip-edge timing, warp-slope import). Before the
+fixes, every panned or centred track was 3 dB off and warped clips drifted.
+
+No audio, project files or project/track names are in the repo. The projects are P1–P5, and
+their stems are T01… (tracks, groups), RA/RB (returns) and Main.
+
+## 1. Projects
+
+I scanned 330 of Jorik's `.als` sets (read-only), then chose five whose media was present and
+small enough to copy. Each was copied with only its referenced media into a scratch folder.
+Media outside the project folder was read in place, read-only. Every render used the scratch
+copy; no original was opened or saved.
+
+| | why | content | 3DAW import |
+|---|---|---|---|
+| **P1** | unwarped audio, no devices: the bit-exact baseline | 5 audio tracks, 1 playing (4 muted), 44.1 kHz media, Main at +6 dB | everything imported |
+| **P2** | heavy warping | 19 audio tracks, 754 clips, 530 warped (Beats mode, bent markers), 40 AIFF | Reverb and Delay on the returns skipped (sends are off, so silent anyway) |
+| **P3** | groups, natural-speed warping | 6 audio + 3 groups (nested), 48 warped clips (Complex/Beats, straight), 19 take lanes, Glue Compressor on a group | Glue skipped; 1 m4a file can't be read |
+| **P4** | MIDI with Live instruments | 5 MIDI tracks (Grand Piano/Operator/Collision racks), 2838 notes, 18 take lanes | Live instruments are not imported, so those tracks are silent |
+| **P5** | effects-heavy plus automation | 17 audio + 5 groups, 2327 clips (1823 warped, 1693 bent), 42 devices (Amp, Cabinet, Compressor, Glue, Corpus, Echo, Multiband, Max devices…), 18 automated parameters | 5 EQ Eight imported; 37 devices, 18 automations and 84 clip fades skipped; 7 files in unsupported formats |
+
+## 2. Method
+
+- **Live side.** Live's API cannot export, so each set gets one real-time pass. One new audio
+  track per source records every track, group and return at *Post Mixer* (fader and pan
+  applied, sends not). One more track records *Resampling* (Main). All are armed for
+  arrangement recording with punch in/out on the range, and the transport plays from 0. Every
+  stem lands sample-aligned in one pass, as 24-bit files.
+  - **Recorder check:** a single-sample click at 48 kHz came back bit-exact at the right sample.
+  - **Range:** P1 was rendered whole (268 beats); P2–P5 were rendered over beats 0–192 (96 s).
+- **3DAW side.** A private headless instance (`--headless --no-audio --no-plugin-scan`, its own
+  prefs) ran `project_open_als` on the same scratch copy. Then `render_export` (mode `all`,
+  f32, no dither) rendered the same tick range.
+- **Comparison.** `parity cmp` reports the integer and sub-sample lag, the null
+  (residual ÷ reference, dB), Pearson correlation, gain-matched null, BS.1770 loudness and the
+  worst 1-second window.
+  - **Main is clamped to the 24-bit range first** (`clip`). Live's recorder clips at 0 dBFS:
+    P1's Main peaks at +5.5 dBFS in a float render.
+  - `parity lagmap` shows where timing drifts.
+
+### Tolerances (proposed gate)
+
+| category | expected | gate |
+|---|---|---|
+| A. unwarped audio at the engine rate, no devices | bit-exact | every sample within ½ LSB of 24-bit |
+| B. unwarped audio, other sample rate (SRC) | the two resampling kernels differ (Live's has smaller side lobes), and 3DAW's tick grid moves the clip start ≤ 0.02 samples | null ≤ −55 dB |
+| C. warped audio at natural speed (straight warp at the set tempo) | Live runs its warp engine anyway: ≈ 0.8-sample offset, small level ripple | null ≤ −20 dB, corr ≥ 0.995, \|lag\| ≤ 1 |
+| D. stretched audio (any warp mode, ratio ≠ 1) | different algorithms | ΔLUFS ≤ 0.5, corr ≥ 0.9, no segment > 5 ms off |
+| E. Live devices / instruments / automation / fades | not imported yet | fails until implemented; not toleranced |
+
+## 3. Results (after the fixes)
+
+| | stems compared | pass | fail, and why |
+|---|---|---|---|
+| P1 | 1 sounding + Main | **2/2** (B: −61.8 dB, corr 1.0000, ΔLUFS 0.00) | – |
+| P2 | 19 + Main | **10/19** at C/B level (−38…−68 dB, corr ≥ 0.9999) | 9 tracks: Beats-mode warped clips. 3DAW starts each one 80 samples early; slices that start mid-sample land up to 1536 samples (32 ms) off. Loudness still within 0.5 LU. |
+| P3 | 6 sounding + Main | **6/6** at C (−21…−33 dB, corr ≥ 0.996) | T01 silent in 3DAW: its media is .m4a (AAC), which 3DAW can't decode; so Main fails (corr 0.78) |
+| P4 | 4 sounding + Main | 0 | all instruments are Live instruments, which aren't imported (silent) |
+| P5 | 22 + Main | 0 | 7 source files are MP3, which 3DAW can't decode: their tracks and the 2 groups above them are silent (8 stems; T20 is silent in 3DAW too, cause not traced). 4 tracks are silent in Live but sound in 3DAW, most likely through the 18 skipped automations. The rest differ by the skipped Live devices (Amp, Cabinet, Glue, Corpus…) and stretched warps. Main: corr 0.01, +10.5 LU in 3DAW (gated loudness; rms +1.9 dB) |
+
+Per-stem numbers (null and worst window in dB relative to the reference; lag in samples, test
+vs reference, with the sub-sample estimate):
+
+#### P1
+
+| stem | kind | ref rms | 3DAW rms | null dB | corr | lag (frac) | ΔLUFS | worst 1 s |
+|---|---|---|---|---|---|---|---|---|
+| T01 | track | -17.6 | -17.6 | -61.8 | 1.0000 | 0 (+0.01) | +0.00 | -52.6 @ 96 s |
+| T02–T05 | track (muted) | silent | silent | – | – | – | – | – |
+| Main | master | -12.1 | -12.1 | -61.8 | 1.0000 | 0 (+0.01) | +0.00 | -52.6 @ 96 s |
+
+#### P2
+
+| stem | kind | ref rms | 3DAW rms | null dB | corr | lag (frac) | ΔLUFS | worst 1 s |
+|---|---|---|---|---|---|---|---|---|
+| T01 | track | -26.3 | -26.3 | -38.5 | 0.9999 | 0 (-0.00) | +0.01 | -26.2 @ 28 s |
+| T02 | track | -33.9 | -33.9 | -43.9 | 1.0000 | 0 (-0.00) | +0.00 | -43.9 @ 1 s |
+| T03 | track | -27.1 | -27.1 | -66.6 | 1.0000 | 0 (-0.01) | +0.00 | -64.6 @ 30 s |
+| T04 | track | -33.4 | -33.4 | -67.8 | 1.0000 | 0 (-0.00) | +0.01 | -51.7 @ 3 s |
+| T05 | track | -26.9 | -26.9 | -50.7 | 1.0000 | 0 (-0.00) | +0.01 | -49.3 @ 30 s |
+| T06 | track | -32.8 | -32.8 | -66.6 | 1.0000 | 0 (-0.00) | +0.00 | -53.2 @ 4 s |
+| T07 | track | -30.4 | -30.4 | -42.5 | 1.0000 | 0 (-0.00) | +0.01 | -42.4 @ 31 s |
+| T08 | track | -26.7 | -26.7 | -56.5 | 1.0000 | 0 (-0.01) | +0.00 | -52.9 @ 32 s |
+| T09 | track | -23.8 | -23.8 | -17.5 | 0.9911 | 735 | +0.02 | -10.3 @ 23 s |
+| T10 | track | -25.8 | -25.8 | -56.2 | 1.0000 | 0 (-0.01) | +0.00 | -51.0 @ 10 s |
+| T11 | track | -20.8 | -20.8 | -14.9 | 0.9837 | 0 (-0.01) | -0.01 | +4.4 @ 87 s |
+| T12 | track | -18.2 | -18.1 | -0.8 | 0.5827 | 0 | +0.34 | +3.9 @ 81 s |
+| T13 | track | -23.6 | -23.4 | +0.6 | 0.4391 | -78 | +0.47 | +3.7 @ 85 s |
+| T14 | track | -21.2 | -21.0 | +3.0 | 0.0239 | -82 | +0.16 | +4.4 @ 6 s |
+| T15 | track | -24.1 | -24.1 | +2.3 | 0.1576 | -78 | +0.36 | +4.0 @ 31 s |
+| T16 | track | -21.8 | -21.8 | -5.6 | 0.8638 | 0 | +0.01 | +3.6 @ 91 s |
+| T17 | track | -28.0 | -27.9 | +0.6 | 0.4397 | 349 | -0.22 | +22.0 @ 34 s |
+| T18 | track | -25.4 | -25.3 | -3.1 | 0.7587 | 93 | +0.05 | +5.2 @ 25 s |
+| T19 | track | -23.1 | -23.0 | +0.4 | 0.4495 | 0 | +0.08 | +4.8 @ 39 s |
+| RA, RB | return (sends off) | silent | silent | – | – | – | – | – |
+| Main | master | -11.1 | -11.0 | +2.1 | 0.2095 | -77 | +0.18 | +6.1 @ 54 s |
+
+The lag map of T14: lag 0 and corr 1.000 for the first minute (unwarped clips and Beats clips
+starting at the sample start), then −80 samples on every Beats clip, and +1536 samples on clips
+whose loop starts 1 beat into the sample.
+
+#### P3
+
+| stem | kind | ref rms | 3DAW rms | null dB | corr | lag (frac) | ΔLUFS | worst 1 s |
+|---|---|---|---|---|---|---|---|---|
+| T01 | track (m4a media) | -22.3 | silent | – | – | – | – | – |
+| T02 | group | -20.3 | -20.3 | -25.7 | 0.9987 | 1 (+0.84) | +0.01 | -15.8 @ 4 s |
+| T03 | group (nested in T02) | -20.3 | -20.3 | -25.7 | 0.9987 | 1 (+0.84) | +0.01 | -15.8 @ 4 s |
+| T04 | track | -22.3 | -22.3 | -33.2 | 0.9998 | 1 (+0.84) | +0.00 | -13.5 @ 95 s |
+| T05 | track | -24.4 | -24.4 | -25.5 | 0.9986 | 0 (+0.39) | +0.01 | -19.6 @ 4 s |
+| T06 | group (muted) | silent | silent | – | – | – | – | – |
+| T07 | track | -23.1 | -23.1 | -29.1 | 0.9994 | 0 (-0.24) | +0.01 | -21.9 @ 71 s |
+| T08 | track | -24.6 | -24.5 | -21.2 | 0.9963 | -1 (-0.71) | +0.00 | -8.7 @ 36 s |
+| T09 | track (muted) | silent | silent | – | – | – | – | – |
+| RA, RB | return (sends off) | silent | silent | – | – | – | – | – |
+| Main | master | -18.1 | -20.3 | -4.1 | 0.7831 | 1 (+0.84) | -0.59 | 0.0 @ 18 s |
+
+Before the warp-slope fix, P3's stems had corr 0.25–0.33 and nulls of +1 dB (drifting by about
+1.5 samples per second).
+
+#### P4
+
+| stem | kind | ref rms | 3DAW rms | result |
+|---|---|---|---|---|
+| T01–T03 | MIDI, Live instrument racks | -39.3 / -36.2 / -30.3 | silent | instrument not imported |
+| T04 | MIDI, Live instrument | -85.5 (nearly silent in this range) | silent | instrument not imported |
+| T05 | MIDI, no instrument | – | silent | – |
+| T06, T07, RA, RB | audio / returns, empty in range | silent | silent | – |
+| Main | master | -28.9 | silent | – |
+
+#### P5
+
+| stem | kind | ref rms | 3DAW rms | null dB | corr | lag | ΔLUFS | worst 1 s |
+|---|---|---|---|---|---|---|---|---|
+| T01 | track | -32.3 | silent | – | – | – | – | – |
+| T02 | track | -47.1 | silent | – | – | – | – | – |
+| T03 | track | -46.5 | silent | – | – | – | – | – |
+| T04 | track | -38.9 | silent | – | – | – | – | – |
+| T05 | track | -34.0 | silent | – | – | – | – | – |
+| T06 | track | -21.8 | silent | – | – | – | – | – |
+| T07 | track | -26.9 | silent | – | – | – | – | – |
+| T08 | track | -46.6 | silent | – | – | – | – | – |
+| T09 | track | silent | silent | – | – | – | – | – |
+| T10 | track | silent | -45.7 | – | – | – | – | – |
+| T11 | track | silent | silent | – | – | – | – | – |
+| T12 | track | silent | -48.8 | – | – | – | – | – |
+| T13 | track | silent | -48.6 | – | – | – | – | – |
+| T14 | track | silent | silent | – | – | – | – | – |
+| T15 | track | -51.9 | -51.8 | +3.0 | 0.0136 | -1741 | -0.10 | +4.3 @ 93 s |
+| T16 | track | silent | -55.8 | – | – | – | – | – |
+| T17 | track | -49.5 | -50.7 | -4.8 | 0.8191 | -1 | -1.32 | -4.8 @ 95 s |
+| T18 | track | -17.1 | -16.7 | +3.3 | -0.0075 | -4800 | -0.25 | +7.0 @ 92 s |
+| T19 | track | -17.2 | -16.7 | +3.3 | 0.0041 | -11 | -0.29 | +7.1 @ 92 s |
+| T20 | track | -35.2 | silent | – | – | – | – | – |
+| T21 | track | silent | silent | – | – | – | – | – |
+| T22 | track | silent | silent | – | – | – | – | – |
+| RA | return | silent | silent | – | – | – | – | – |
+| RB | return | silent | silent | – | – | – | – | – |
+| Main | master | -18.6 | -16.7 | +4.1 | 0.0076 | -9 | +10.48 | +6.6 @ 92 s |
+
+For the P5 rows where Live is silent and 3DAW is not (T10, T12, T13, T16), the most likely cause is skipped automation (mixer or device). Not traced per track.
+
+## 4. What was fixed (all measured black-box on Live's own renders; no decompiling)
+
+1. **Pan law** (`src/dsp/gain.zig`, `src/engine/graph.zig`). Live's law is constant power with
+   **unity at centre**: L = √2·cos θ, R = √2·sin θ, θ = (pan+1)·π/4. That means 0 dB on both sides
+   at centre, and +3.01 dB on the near side at hard pan.
+   - **Measurement:** recordings of one stereo clip at pans ±0.25, ±0.5 and ±1, on audio tracks
+     and on return tracks. The values matched the formula to 4 decimals (e.g. pan −0.5:
+     1.30656 / 0.54120).
+   - **Before:** 3DAW put tracks at −3 dB at centre, and groups and returns used a balance
+     control. Every centred track in an imported set was 3.00 dB quiet (P1 T01 null −10.7 dB).
+   - **After:** −61.8 dB. All track kinds now use Live's law.
+   - **Behaviour change:** existing 3DAW projects play **+3.01 dB louder per centred track**, the
+     same as Live.
+2. **Clip edges and sub-sample timing** (`src/engine/graph.zig`, `src/engine/render.zig`).
+   Live plays a clip from the **first whole sample at or after** its exact start; it does not
+   round to the nearest sample.
+   - **Engine-rate media** is copied bit-exact from there: a click at song sample 39479.097
+     came out at 39480.
+   - **Resampled media keeps the fractional phase:** a 44.1 kHz click landed centred on
+     87479.097.
+   - **What 3DAW did:** it rounded, and dropped the phase. That left P1, whose clips start at
+     beat 3.102107, 0.38 samples early.
+   - **The fix:** `clipEdge` uses ceil, tolerant of half a tick so that clips placed on whole
+     samples (recordings, freeze, bounce) stay put. `Clip.phase` carries the fraction into the
+     SRC read position.
+3. **Warp slope on import** (`src/io/als.zig`). Live writes a straight warp as two markers 1/32
+   beat apart; the last pair only sets the slope beyond.
+   - **The bug:** rounded to whole frames, 0.015625 s at 44.1 kHz = 689.0625 frames became 689.
+     That changed the clip's speed by 9e-5, so every long warped clip drifted.
+   - **The fix:** the importer now moves the last marker along the same line to the end of the
+     media before rounding.
+   - **Related change:** the engine's natural-speed check now allows the 1e-6 that whole-frame
+     markers leave. Such clips take the plain, bit-exact path instead of the phase vocoder at
+     1:1.
+
+**Tests:**
+- `gain.test.pan law: constant power, unity at centre (Live's law)`, with Live's measured values.
+- `tests.test.D100 Live clip edges: …`: engine-rate ceil and SRC phase.
+- `als.test.D100: Live's 1/32-beat slope marker …`.
+- The synthetic-import expectation now has the moved marker.
+
+## 5. What's left before the D100 gate passes
+
+In order of how much of Jorik's material each item blocks:
+
+1. **Live's own devices and instruments.**
+   - **Instruments:** P4 and P5 can't pass without Simpler/Sampler, Drum Rack, Operator and the
+     racks.
+   - **Effects:** Compressor/Glue, Reverb, Delay/Echo, Saturator, Amp/Cabinet, Auto Filter,
+     Limiter and Multiband Dynamics. 2 720 of the 4 557 devices in Jorik's sets are built-ins
+     (R18).
+   - **The plan:** map each one to a 3DAW device where one exists (EQ Eight already is), with a
+     per-device tolerance measured the same way (a test signal through the device in Live vs
+     ours).
+2. **Beats warp mode timing** (P2). 3DAW starts each Beats slice ~80 samples early, and
+   misplaces slices that begin mid-sample (loop start ≠ sample start) by up to 32 ms. The next
+   step is a click/transient test set through Live's Beats mode (a single-transient sample,
+   loop start offsets of 0, ½ and 1 beat, Preserve settings) to pin the segmentation rule.
+3. **Compressed media: m4a/AAC (P3) and MP3 (P5, 7 files).** 3DAW imports these as
+   placeholders, so they play silence. A system-decoder path (AudioToolbox on macOS) would
+   cover both; the importer already converts AIFF.
+4. **Automation and clip fades** (P5: 18 automated parameters, 84 fades). Live's measured
+   smoothing (R1 §4.1: ~2 ms ramps, 4 ms clip-edge declick) needs to be matched as well. Unfaded
+   clip edges also differ by Live's 4 ms default declick, which was not visible in P1–P3.
+5. **A 48 kHz-media project** for category A on real material. The click test proves A on
+   synthetic material only.
+6. **Sub-sample residue on warped natural-speed clips** (P3: ≈ 0.8 samples, −21…−33 dB). This
+   is acceptable under C. If it turns out to be a fixed latency of Live's warp engine, matching
+   it would buy ~10 dB.
+7. **Group pan.** Groups are assumed to use the measured track/return law. None of the five
+   sets has a panned group.
+
+## 6. Notes on the run
+
+- **The suite (capped, `zig build test`):** 918/939 passed, 19 skipped. The one failure and one
+  crash are plug-in-hosting flow tests (`installed: .als plug-ins …` reads Jorik's installed
+  plug-in states; `app plugins: plugin_add …` hit a BADF in the plug-in host). Neither touches
+  the changed code, and another session was running the suite at the same time.
+- **Re-checked after the last commit:** `test-dsp`, `test-engine` and `test-io` binaries all
+  pass (143/147, 104/108, 70/72; the rest skipped).
+- **Save prompts:** switching sets made Live ask to save the previous scratch copy. I didn't
+  answer those prompts myself (LiveBridge asks for the user's choice). They were answered
+  outside this session (once with Save, which then asked for a project folder; Live was then
+  quit). I relaunched Live directly on each next set: a fresh launch needs no prompt. All five
+  sets were rendered.
+- **Live's recordings:** for the unsaved sets, Live wrote its recordings to its own temp
+  projects in `~/Music/Ableton/Live Recordings/2026-12-11 …`. Those three folders held only
+  this run's stems and were moved to the Trash (recoverable). Live was quit at the end.
+- **One stray input route:** on P4, one recorder fell back to "Ext. In" (a MIDI track without
+  an instrument has no audio to tap). It was disarmed within ~3 s, and no file was written for
+  it.
+
+## 7. Reproduce
+
+1. Build the tool (README), copy a set with its media to a scratch folder, and open it in Live.
+2. In Live, through `live_eval_python`, create one audio track per source with input = that
+   track at *Post Mixer* (plus one on *Resampling*), monitoring Off, all armed. Set punch
+   in/out on the range, turn record on, and play from 0. Collect `clip.file_path` of each
+   recorded clip.
+3. In 3DAW: `project_open_als` on the same copy, then `render_export` (mode `all`, depth `f32`,
+   dither `none`, same ticks).
+4. Run `parity cmp <live stem> <3daw stem> 0 4800 clip`, and `parity lagmap` where a stem fails.
