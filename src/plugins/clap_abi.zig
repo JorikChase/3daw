@@ -93,6 +93,32 @@ pub const EventHeader = extern struct {
     type: u16,
     flags: u32 = 0,
 };
+/// clap_event_transport (CLAP_EVENT_TRANSPORT = 9), handed to `process` as `transport`.
+pub const EventTransport = extern struct {
+    header: EventHeader,
+    flags: u32,
+    song_pos_beats: i64,
+    song_pos_seconds: i64,
+    tempo: f64,
+    tempo_inc: f64,
+    loop_start_beats: i64,
+    loop_end_beats: i64,
+    loop_start_seconds: i64,
+    loop_end_seconds: i64,
+    bar_start: i64,
+    bar_number: i32,
+    tsig_num: u16,
+    tsig_denom: u16,
+};
+pub const EVENT_TRANSPORT: u16 = 9;
+pub const TRANSPORT_HAS_TEMPO: u32 = 1 << 0;
+pub const TRANSPORT_HAS_BEATS_TIMELINE: u32 = 1 << 1;
+pub const TRANSPORT_HAS_SECONDS_TIMELINE: u32 = 1 << 2;
+pub const TRANSPORT_HAS_TIME_SIGNATURE: u32 = 1 << 3;
+pub const TRANSPORT_IS_PLAYING: u32 = 1 << 4;
+pub const BEATTIME: f64 = 2147483648.0;
+pub const SECTIME: f64 = 2147483648.0;
+
 pub const EVENT_NOTE_ON: u16 = 0;
 pub const EVENT_NOTE_OFF: u16 = 1;
 pub const EVENT_NOTE_EXPRESSION: u16 = 4;

@@ -59,7 +59,7 @@ const Server = struct {
             for (0..inst.n_out) |c| outs[c] = s.shm.chan(true, c)[0..frames];
             s.busy.store(1, .seq_cst);
             if (s.paused.load(.seq_cst) == 0) {
-                inst.processEvents(ins[0..@min(inst.n_in, sandbox.max_ch)], outs[0..@min(inst.n_out, sandbox.max_ch)], frames, .{ .params = h.pev[0..np], .mods = h.mev[0..nm], .notes = h.nev[0..nn] });
+                inst.processEvents(ins[0..@min(inst.n_in, sandbox.max_ch)], outs[0..@min(inst.n_out, sandbox.max_ch)], frames, .{ .params = h.pev[0..np], .mods = h.mev[0..nm], .notes = h.nev[0..nn], .transport = if (@atomicLoad(u32, &h.has_tr, .acquire) != 0) .{ .playing = @atomicLoad(u32, &h.tr_playing, .acquire) != 0, .bpm = h.tr_bpm, .beats = h.tr_beats, .beats_per_bar = @intCast(@atomicLoad(u32, &h.tr_bpb, .acquire)) } else null });
             } else for (outs[0..@min(inst.n_out, sandbox.max_ch)]) |o| @memset(o, 0);
             s.busy.store(0, .seq_cst);
             @atomicStore(u32, &h.done_seq, last, .release);

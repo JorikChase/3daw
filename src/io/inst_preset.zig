@@ -49,6 +49,9 @@ pub const Preset = struct {
     zones: []const ZoneP = &.{},
     pads: []const PadP = &.{},
     outputs: []const OutP = &.{},
+    /// D128: the per-instance seed of per-note randomness (the 3DAW instrument plug-ins keep
+    /// theirs in their state; a 3DAW device uses its device id and ignores this).
+    seed: ?u64 = null,
 };
 
 pub const format_name = "3daw-instrument";

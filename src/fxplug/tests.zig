@@ -268,7 +268,7 @@ test "automation: a host param change reaches the DSP (CLAP value = 3DAW normali
 
 // ---------------------------------------------------------------- shaper (needs a transport)
 
-/// In-process CLAP harness with a playing transport (3DAW's own host passes none offline).
+/// In-process CLAP harness with a playing transport, built by hand (CLAP ABI level).
 const Harness = struct {
     const k = engine.plugins.clap_abi;
     fn hostExt(_: *const k.Host, _: [*:0]const u8) callconv(.c) ?*const anyopaque {

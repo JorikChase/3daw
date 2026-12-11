@@ -89,6 +89,25 @@ pub const Events = struct {
     params: []const ParamEvent = &.{},
     mods: []const ModEvent = &.{},
     notes: []const NoteEvent = &.{},
+    /// Song time of the block's first frame (CLAP gets a transport event); null = none.
+    transport: ?Transport = null,
+};
+
+/// D128: the host's song position for a block, so plug-ins (the 3DAW instruments' per-note
+/// seeds among them) see musical time.
+pub const Transport = struct {
+    playing: bool = true,
+    bpm: f64,
+    /// Song position of frame 0 in beats (quarter notes).
+    beats: f64,
+    beats_per_bar: u8 = 4,
+
+    /// The same transport `frames` later at `sample_rate`.
+    pub fn after(t: Transport, frames: u32, sample_rate: f64) Transport {
+        var o = t;
+        if (t.playing) o.beats += @as(f64, @floatFromInt(frames)) / sample_rate * t.bpm / 60.0;
+        return o;
+    }
 };
 
 /// Bytes a MIDI message of this status byte carries (incl. status); 0 = not a channel message.

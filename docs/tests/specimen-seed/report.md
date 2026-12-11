@@ -70,6 +70,26 @@ The "before" folder came from the same test file run on a clean checkout of `29a
 ## Findings
 
 - **Flatten failed on instrument tracks** (`src/core/render_cmd.zig`). `flatten_track` removed MIDI clips with `remove_clip`, which only knows audio clips. Flattening a frozen MIDI track (palette "Flatten track") therefore failed with `NotFound` and left the track half-done inside one command. Fixed: MIDI clips go with `remove_midi_clip`. Covered by the bounce row above.
-- **The Specimen CLAP plug-in no longer nulls against the engine.** It used to (D71: "a plugin plays exactly what the 3DAW track plays"), which was the fxplug golden test. A plug-in instance has no project device id, so its device seed is its own (1). Without host musical time it seeds from the song sample instead of the tick. 3DAW's own CLAP host sends no transport (`plugins/clap.zig`: `.transport = null`), so this is always the case inside 3DAW. The result is the same sound (level within 1 dB, 20 ms envelopes correlate ≥ 0.98, which is what the golden test now checks) but not the same bits. Sampler and Drum Rack still null at −120 dBFS. Making the plug-in bit-exact again needs two things: a seed carried in the instrument preset, and transport from 3DAW's plug-in host. Left open for Jorik.
+- **The Specimen CLAP plug-in** briefly stopped nulling against the engine, because it had no device id and no host transport. D128 fixed this; see the next section.
 - **Note Chance and Velocity Range** (`engine/midi.zig` `rollOf`) roll from (note id, tick). That is the sequencer, not an instrument. The id is the project note's id, which is saved, so the render paths agree. But rewriting notes with new ids re-rolls Chance, the same class of issue D125 fixed in Specimen. It is left as it is: changing it would change which notes play in existing projects, so that is Jorik's call.
 - Two notes on the same key within 1/960 of a quarter share a seed (the same noise and phases). In practice that means only exact duplicates.
+
+## D128: the Specimen CLAP plug-in, seeded like the engine
+
+2026-12-11, branch `claude/plugin-seed`. The 3DAW instrument plug-ins (Sampler, Drum Rack, Specimen; CLAP, and VST3/AU through clap-wrapper) now seed per-note randomness exactly as the engine does: hash(note tick, key, instance seed).
+
+- **Instance seed.** It is drawn at random when an instance is created and kept in the plug-in state (`"seed"` in the `3daw-instrument` preset, `io/inst_preset.zig`). A reloaded session therefore sounds the same, and two instances differ.
+  - A state carrying a 3DAW device's id as its seed renders bit-identically to that device.
+  - A plain 3DAW preset (no seed) keeps the instance's own seed.
+  - The engine ignores the field: a 3DAW device always uses its device id (`FxBox.seed` is null for engine devices).
+- **Tick.** It comes from the host's transport (CLAP `clap_event_transport`: tempo and song position in beats). The plug-in turns the position into the song sample and then into a tick with the same formula as the engine, so the two agree to the bit.
+- **3DAW's own plug-in host now sends a transport.** The renderer passes the song position, tempo, time signature and play state to every hosted plug-in, in process and sandboxed. Before this, `transport` was null.
+  - `plugins/types.zig` `Events.transport` is split per sub-block in `host.zig`, sent as a CLAP transport event (`clap.zig`), and carried in the sandbox's shared header (`sandbox.zig` / `plughost.zig`).
+  - VST3/AU plug-ins hosted through the JUCE shim still get none (the shim has no play head yet).
+  - Side effect: third-party CLAP plug-ins hosted in 3DAW now see tempo and position too (tempo-synced LFOs, arpeggiators), as in any DAW. Renders of such projects can change accordingly.
+- **When the host gives no transport (or is stopped).** The plug-in has no musical time. It seeds from its free-running sample counter instead of the tick, as before D128.
+  - The sound is the same (same seed distribution, same instance seed), but it is not the engine's bits.
+  - Notes played while stopped, at the same sample count, share a position.
+  - A test checks this case: against the engine the residual stays above −60 dBFS (no null), and the output is non-silent.
+
+**Golden test restored** (`src/fxplug/tests_inst.zig`): Sampler, Drum Rack and Specimen played by the plug-in null against the 3DAW engine at −120 dBFS (bit-identical). The Specimen plug-in gets the device's id as its seed and the transport of 3DAW's renderer. The same holds sandboxed. The state holds the seed, and two fresh instances have different seeds.

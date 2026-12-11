@@ -91,6 +91,11 @@ fn q(beats: f64) u32 {
 
 /// Plugin render with notes (odd block sizes); events carry exact sample offsets.
 fn renderPlugin(inst: *plugins.Instance, notes: []const Note, n: usize) ![2][]f32 {
+    return renderPluginT(inst, notes, n, true);
+}
+
+/// `with_time` false: no transport, as a host that gives none.
+fn renderPluginT(inst: *plugins.Instance, notes: []const Note, n: usize, with_time: bool) ![2][]f32 {
     const out = [2][]f32{ try gpa.alloc(f32, n), try gpa.alloc(f32, n) };
     const sizes = [_]usize{ 512, 61, 128, 7, 333, 480 };
     var evs: [64]T.NoteEvent = undefined;
@@ -114,7 +119,8 @@ fn renderPlugin(inst: *plugins.Instance, notes: []const Note, n: usize) ![2][]f3
             }
         }.lt);
         const outs = [_][]f32{ out[0][pos..][0..m], out[1][pos..][0..m] };
-        inst.processEvents(&.{}, &outs, @intCast(m), .{ .notes = evs[0..ne] });
+        // D128: the song position, as 3DAW's renderer gives it (120 BPM)
+        inst.processEvents(&.{}, &outs, @intCast(m), .{ .notes = evs[0..ne], .transport = if (with_time) .{ .bpm = 120, .beats = @as(f64, @floatFromInt(pos)) / SR * 2 } else null });
         pos += m;
     }
     return out;
@@ -210,7 +216,7 @@ test "instruments load through 3DAW's host: params, no audio input, a note port"
     }
 }
 
-test "golden: Sampler / Drum Rack plugins == the 3DAW engine with the same notes; Specimen the same sound (D125 seeds per device)" {
+test "golden: Sampler / Drum Rack / Specimen plugins == the 3DAW engine with the same notes (D128: Specimen seeded with the device id and the host transport)" {
     var s = try samples();
     defer s.deinit();
     const g = try trackGain();
@@ -287,42 +293,54 @@ test "golden: Sampler / Drum Rack plugins == the 3DAW engine with the same notes
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const sp = F.specs(.specimen);
-        const pre: ip.Preset = .{ .kind = "specimen", .name = "G", .params = &.{ .{ .name = sp[F.specimen.unison].name, .value = 3 }, .{ .name = sp[F.specimen.lfo_target].name, .value = 2 }, .{ .name = sp[F.specimen.lfo_rate].name, .value = 3 } } };
+        const pre: ip.Preset = .{ .kind = "specimen", .name = "G", .seed = e.dev, .params = &.{ .{ .name = sp[F.specimen.unison].name, .value = 3 }, .{ .name = sp[F.specimen.lfo_target].name, .value = 2 }, .{ .name = sp[F.specimen.lfo_rate].name, .value = 3 } } };
         var inst = try load(.specimen);
         defer inst.deinit();
         try inst.setState(try ip.stringify(arena.allocator(), pre));
         const pl = try renderPlugin(inst, &notes, N);
         defer free2(pl);
-        // D125: per-note randomness (noise, unison start phases) is seeded per device from the
-        // note's tick. The plug-in is another device and, without host musical time, seeds from
-        // the song sample, so it is another realisation of the same sound: same level and
-        // envelope, not the same bits. (Sampler and Drums above have no random draws here.)
-        var el: f64 = 0;
-        var pl_e: f64 = 0;
-        var ab: f64 = 0;
-        var aa: f64 = 0;
-        var bb: f64 = 0;
-        const w = 960; // 20 ms envelopes
-        var i: usize = 0;
-        while (i + w <= N) : (i += w) {
-            var x: f64 = 0;
-            var y: f64 = 0;
-            for (0..w) |j| {
-                x += pl[0][i + j] * pl[0][i + j];
-                y += (en[0][i + j] / g[0]) * (en[0][i + j] / g[0]);
-            }
-            pl_e += x;
-            el += y;
-            x = @sqrt(x / w);
-            y = @sqrt(y / w);
-            ab += x * y;
-            aa += x * x;
-            bb += y * y;
+        const db = nullDb(pl, en, g, N);
+        if (db > -120) {
+            std.debug.print("  specimen: null {d:.1} dBFS; peaks plugin {d} engine {d}\n", .{ db, peak(pl), peak(en) / g[0] });
+            for (0..N) |i| if (@abs(pl[0][i] - en[0][i] / g[0]) > 1e-5) {
+                std.debug.print("  first diff at {d}: plugin {d} engine {d}\n", .{ i, pl[0][i], en[0][i] / g[0] });
+                break;
+            };
         }
-        const level_db = 10 * std.math.log10(pl_e / el);
-        const env_corr = ab / @sqrt(aa * bb);
-        if (@abs(level_db) > 1 or env_corr < 0.98) std.debug.print("  specimen: level {d:.2} dB, envelope corr {d:.4}\n", .{ level_db, env_corr });
-        try testing.expect(@abs(level_db) <= 1 and env_corr >= 0.98 and peak(pl) > 0.05);
+        try testing.expect(db <= -120 and peak(pl) > 0.05);
+        // sandboxed (the plug-in host process) gets the same transport: the same bits
+        {
+            const sb = try plugins.host.loadInfo(gpa, info(.specimen), SR, BLOCK, .{ .offline = true, .sandbox = true });
+            defer sb.deinit();
+            try sb.setState(try ip.stringify(arena.allocator(), pre));
+            const ps = try renderPlugin(sb, &notes, N);
+            defer free2(ps);
+            try testing.expect(nullDb(ps, en, g, N) <= -120);
+        }
+        // the seed is in the state; a fresh instance has its own
+        {
+            const st = try inst.getState(gpa);
+            defer gpa.free(st);
+            const want = try std.fmt.allocPrint(arena.allocator(), "\"seed\": {d}", .{e.dev});
+            try testing.expect(std.mem.indexOf(u8, st, want) != null);
+            const f1 = try load(.specimen);
+            defer f1.deinit();
+            const f2 = try load(.specimen);
+            defer f2.deinit();
+            const s1 = try ip.parse(arena.allocator(), try f1.getState(arena.allocator()));
+            const s2 = try ip.parse(arena.allocator(), try f2.getState(arena.allocator()));
+            try testing.expect(s1.seed != null and s2.seed != null and s1.seed.? != s2.seed.?);
+        }
+        // a host that gives no transport: the song sample stands in for the tick, so the same
+        // sound but not the engine's bits (docs/tests/specimen-seed/report.md)
+        {
+            const nt = try load(.specimen);
+            defer nt.deinit();
+            try nt.setState(try ip.stringify(arena.allocator(), pre));
+            const pn = try renderPluginT(nt, &notes, N, false);
+            defer free2(pn);
+            try testing.expect(nullDb(pn, en, g, N) > -60 and peak(pn) > 0.05);
+        }
     }
 }
 

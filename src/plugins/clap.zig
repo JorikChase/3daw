@@ -272,6 +272,8 @@ pub const Inst = struct {
     active: bool = false,
     processing: bool = false,
     steady: i64 = 0,
+    /// This block's transport event (lives until `process` returns).
+    transport_ev: k.EventTransport = undefined,
     latency_changed: std.atomic.Value(bool) = .init(false),
     restart_requested: std.atomic.Value(bool) = .init(false),
     callback_requested: std.atomic.Value(bool) = .init(false),
@@ -455,7 +457,29 @@ pub const Inst = struct {
 
     /// Audio thread. Inputs are already in `inputs()`; results land in `outputs()`.
     /// `pev`/`mev` are this chunk's events (sorted), offsets relative to `base`.
-    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, nev: []const T.NoteEvent, base: u32) void {
+    /// D128: the CLAP transport event for a block (beats and seconds on CLAP's fixed point).
+    fn setTransport(self: *Inst, t: T.Transport) void {
+        const bpb: f64 = @floatFromInt(@max(t.beats_per_bar, 1));
+        const bar = @floor(t.beats / bpb);
+        self.transport_ev = .{
+            .header = .{ .size = @sizeOf(k.EventTransport), .time = 0, .type = k.EVENT_TRANSPORT },
+            .flags = k.TRANSPORT_HAS_TEMPO | k.TRANSPORT_HAS_BEATS_TIMELINE | k.TRANSPORT_HAS_SECONDS_TIMELINE | k.TRANSPORT_HAS_TIME_SIGNATURE | (if (t.playing) k.TRANSPORT_IS_PLAYING else 0),
+            .song_pos_beats = @intFromFloat(@round(t.beats * k.BEATTIME)),
+            .song_pos_seconds = @intFromFloat(@round(t.beats * 60.0 / t.bpm * k.SECTIME)),
+            .tempo = t.bpm,
+            .tempo_inc = 0,
+            .loop_start_beats = 0,
+            .loop_end_beats = 0,
+            .loop_start_seconds = 0,
+            .loop_end_seconds = 0,
+            .bar_start = @intFromFloat(@round(bar * bpb * k.BEATTIME)),
+            .bar_number = @intFromFloat(bar),
+            .tsig_num = t.beats_per_bar,
+            .tsig_denom = 4,
+        };
+    }
+
+    pub fn run(self: *Inst, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, nev: []const T.NoteEvent, base: u32, tr: ?T.Transport) void {
         is_audio_thread = true;
         self.in_run.store(1, .seq_cst);
         defer {
@@ -492,7 +516,10 @@ pub const Inst = struct {
         const pr = k.Process{
             .steady_time = self.steady,
             .frames_count = frames,
-            .transport = null,
+            .transport = if (tr) |t| blk: {
+                self.setTransport(t);
+                break :blk &self.transport_ev;
+            } else null,
             .audio_inputs = if (self.n_in > 0) &ib else null,
             .audio_outputs = if (self.n_out > 0) &ob else null,
             .audio_inputs_count = if (self.n_in > 0) 1 else 0,
