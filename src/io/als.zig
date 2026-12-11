@@ -25,6 +25,8 @@ const builtin = @import("builtin");
 const core = @import("core");
 const wav = @import("wav.zig");
 pub const plug = @import("als_plugins.zig");
+/// D100 live-devices: racks and Simpler → 3DAW sampler.
+pub const rack = @import("als_rack.zig");
 const Io = std.Io;
 const time = core.time;
 const Name = core.Name;
@@ -113,6 +115,13 @@ pub const Counts = struct {
     builtins_skipped: usize = 0,
     /// D100: Live devices with no 3DAW counterpart kept as `live` placeholders (pass audio through).
     live_placeholders: usize = 0,
+    /// D100 live-devices: Live instruments (Simpler, racks of Simplers) imported as 3DAW samplers.
+    live_samplers: usize = 0,
+    live_sampler_zones: usize = 0,
+    /// D100 live-devices: Live Operators imported as the 3DAW FM synth.
+    live_fm: usize = 0,
+    /// D100 live-devices: Live Cabinets imported as a fitted 3DAW EQ.
+    live_cabinets: usize = 0,
     /// D100: ... of which Live MIDI effects (Arpeggiator, Chord, Pitch, Velocity, …, Max MIDI effects).
     midi_effects_kept: usize = 0,
     /// D100: ... of which the engine also plays (Pitch; the rest pass notes through).
@@ -1158,6 +1167,8 @@ const Builder = struct {
     plugins: std.ArrayList(PluginNote) = .empty,
     states: std.ArrayList(KeptState) = .empty,
     made_media_dir: bool = false,
+    /// D100 live-devices: the current MIDI track's rack MIDI Velocity curve (applied to its notes).
+    vel_curve: ?*const [127]f32 = null,
     /// M4: Live built-ins with no mapping, by device tag → count.
     skipped: std.StringArrayHashMapUnmanaged(usize) = .empty,
     /// D100: compressors keyed from another track, resolved once every track exists.
@@ -1688,6 +1699,10 @@ const Builder = struct {
                     continue;
                 }
                 if (d.format == .none and d.bi.kind == .none) {
+                    // D100 live-devices: Simpler and racks of Simplers → the 3DAW sampler,
+                    // Operator → the 3DAW FM synth
+                    if (try b.liveSampler(tid, track_name, tr, d)) continue;
+                    if (try b.liveFm(tid, track_name, d)) continue;
                     // D100: Live's instrument kept as a placeholder in the instrument slot
                     counts.builtin_instruments += 1;
                     _ = try b.livePlaceholder(tid, tr, di, d, true);
@@ -1698,6 +1713,189 @@ const Builder = struct {
             try b.device(tid, track_name, tr, di, d);
         }
         if (want_inst) counts.midi_tracks_no_instrument += 1;
+    }
+
+    /// D100 live-devices: a Live Simpler, or an Instrument Rack whose chains reach only Simplers,
+    /// → one 3DAW sampler (every Simpler zone, cut to the rack zones above it, its gain = zone
+    /// volume × chain volumes × its Simpler's volume relative to the first one). A rack with a
+    /// single active chain also brings the chain's audio effects (imported like top-level ones)
+    /// and its volume/pan (folded into the track's). Returns false when the device is not that
+    /// (it then stays a `live` placeholder).
+    fn liveSampler(b: *Builder, tid: core.Id, track_name: []const u8, tr: *const TrackX, d: *const plug.DevX) !bool {
+        const counts = &b.report.counts;
+        if (d.raw.len == 0) return false;
+        if (!std.mem.eql(u8, d.tag, "OriginalSimpler") and !std.mem.eql(u8, d.tag, "InstrumentGroupDevice")) return false;
+        var root = rack.parse(b.ar, d.raw) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        try rack.applyMacros(b.ar, &root); // the values the rack's macros give its controls
+        var flat = rack.flatten(b.ar, &root) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NotFlat => return false,
+        };
+        // a Simpler without samples has nothing to play: it stays a placeholder (round trip)
+        var n_parts: usize = 0;
+        for (flat.voices.items) |v| n_parts += (try rack.parts(b.ar, v.simpler)).len;
+        if (n_parts == 0) return false;
+        const first = try rack.Simpler.of(b.ar, flat.voices.items[0].simpler);
+        var differ = false;
+        for (flat.voices.items[1..]) |v| {
+            const s = try rack.Simpler.of(b.ar, v.simpler);
+            if (!first.sameSound(&s)) differ = true;
+        }
+        const dev = try b.cmd(.{ .set_instrument = .{ .track = tid, .kind = .sampler, .name = Name.from(d.displayName()) } });
+        if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+        var pbuf: [32][2]f32 = undefined;
+        for (rack.samplerParams(&first, &pbuf)) |pv| {
+            _ = b.p.apply(b.gpa, .{ .set_fx_param = .{ .device = dev, .param = @intFromFloat(pv[0]), .value = pv[1] } }) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {},
+            };
+        }
+        // MIDI effects in front of the instrument: MidiVelocity's linear map goes into the zones'
+        // velocity ranges (exact for any linear map); anything else is reported
+        var vmap: rack.VelMap = .{};
+        for (flat.midi_fx.items) |m| {
+            if (std.mem.eql(u8, m.tag, "MidiVelocity")) {
+                if (rack.VelMap.of(m)) |x| {
+                    vmap = x;
+                    continue;
+                }
+                // a measured curve: applied to the track's notes (what Live plays)
+                if (rack.velCurve(m)) |c| {
+                    b.vel_curve = c;
+                    try b.line("\"{s}\": the rack's MIDI Velocity curve is applied to the note velocities", .{track_name});
+                    continue;
+                }
+            }
+            try b.line("\"{s}\": MIDI effect {s} inside the instrument rack not imported", .{ track_name, m.tag });
+        }
+        for (flat.voices.items) |v| {
+            const s = try rack.Simpler.of(b.ar, v.simpler);
+            const rel_db = s.volume_db - first.volume_db;
+            for (try rack.parts(b.ar, v.simpler)) |pt| {
+                const k = rack.Range.meet(pt.key, v.key) orelse continue;
+                const vin = vmap.inverse(rack.Range.meet(pt.vel, v.vel) orelse continue) orelse continue;
+                const ck: ClipX = .{ .abs_path = pt.abs_path, .rel_path = pt.rel_path, .sample_rate = pt.rate, .frames = pt.frames };
+                const mk = try b.mediaFor(&ck);
+                const g = pt.volume * v.gain;
+                const gdb: f64 = if (g <= 1e-7) -150 else 20 * std.math.log10(g) + rel_db;
+                _ = b.p.apply(b.gpa, .{ .add_zone = .{
+                    .device = dev,
+                    .media = mk.id,
+                    .root = pt.root,
+                    .lo_key = k.lo,
+                    .hi_key = k.hi,
+                    .lo_vel = vin.lo,
+                    .hi_vel = vin.hi,
+                    .gain_db = @floatCast(std.math.clamp(gdb, -150, 24)),
+                    .tune = @floatCast(pt.detune),
+                    .start = pt.start,
+                    .end = if (pt.end > pt.start) pt.end + 1 else 0,
+                } }) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => continue,
+                };
+                counts.live_sampler_zones += 1;
+                if (pt.fades) try flat.notes.append(b.ar, "zone crossfades");
+            }
+        }
+        counts.live_samplers += 1;
+        if (differ) try b.line("\"{s}\": the rack's Simplers differ in more than volume; all use the first one's settings", .{track_name});
+        for (first.lost.items) |what| try b.line("\"{s}\": Simpler {s} not imported", .{ track_name, what });
+        for (flat.notes.items) |what| try b.line("\"{s}\": {s} not imported", .{ track_name, what });
+        // the single chain's audio effects, then its volume/pan (after them, like the fader)
+        for (flat.audio_fx.items) |n| {
+            var dx = try devxOfNode(b.ar, n);
+            // inside a rack: no top-level device index, so the track's device envelopes (keyed
+            // by it) are not applied to it
+            try b.device(tid, track_name, tr, std.math.maxInt(usize), &dx);
+        }
+        if (flat.post_gain != 1 or flat.post_pan != 0) {
+            const t = b.p.findTrack(tid).?;
+            const db: f32 = @floatCast(std.math.clamp(@as(f64, t.gain_db) + (if (flat.post_gain <= 1e-7) -150 else 20 * std.math.log10(flat.post_gain)), -150, 24));
+            if (db != t.gain_db) _ = try b.cmd(.{ .set_track_gain = .{ .track = tid, .db = db } });
+            const pan: f32 = @floatCast(std.math.clamp(@as(f64, t.pan) + flat.post_pan, -1, 1));
+            if (pan != t.pan) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
+        }
+        return true;
+    }
+
+    /// D100 live-devices: Live's Operator → the 3DAW FM synth with the patch's settings.
+    fn liveFm(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX) !bool {
+        if (d.raw.len == 0 or !std.mem.eql(u8, d.tag, "Operator")) return false;
+        const root = rack.parse(b.ar, d.raw) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        var lost: std.ArrayList([]const u8) = .empty;
+        var buf: [64][2]f32 = undefined;
+        const ps = rack.operatorParams(b.ar, &root, &buf, &lost) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        const dev = try b.cmd(.{ .set_instrument = .{ .track = tid, .kind = .fm, .name = Name.from(d.displayName()) } });
+        if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+        for (ps) |pv| {
+            _ = b.p.apply(b.gpa, .{ .set_fx_param = .{ .device = dev, .param = @intFromFloat(pv[0]), .value = pv[1] } }) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {},
+            };
+        }
+        b.report.counts.live_fm += 1;
+        // each lost feature once
+        for (lost.items, 0..) |what, i| {
+            var dup = false;
+            for (lost.items[0..i]) |o| dup = dup or std.mem.eql(u8, o, what);
+            if (!dup) try b.line("\"{s}\": Operator {s} not imported", .{ track_name, what });
+        }
+        return true;
+    }
+
+    /// A rack chain's device after macro evaluation: built from the DOM (whose `Manual` values the
+    /// macros rewrote); plug-ins (state as element text) from their raw XML.
+    fn devxOfNode(ar: std.mem.Allocator, n: *const rack.Node) !plug.DevX {
+        if (std.mem.indexOf(u8, n.tag, "PluginDevice") != null) return devxOf(ar, n.raw);
+        var d: plug.DevX = .{ .tag = n.tag, .raw = n.raw, .bi = .{ .kind = plug.builtin.kindOf(n.tag) } };
+        var stack: std.ArrayList([]const u8) = .empty;
+        try fieldsOf(ar, &d, n, &stack);
+        return d;
+    }
+    fn fieldsOf(ar: std.mem.Allocator, d: *plug.DevX, n: *const rack.Node, stack: *std.ArrayList([]const u8)) !void {
+        for (n.kids) |*k| {
+            try stack.append(ar, k.tag);
+            plug.field(d, stack.items, k.value, "");
+            try fieldsOf(ar, d, k, stack);
+            _ = stack.pop();
+        }
+    }
+
+    /// A device element (`raw` XML, e.g. inside a rack chain) parsed the way the set's top-level
+    /// devices are.
+    fn devxOf(ar: std.mem.Allocator, raw: []const u8) !plug.DevX {
+        var x: Xml = .{ .src = raw };
+        var stack: std.ArrayList([]const u8) = .empty;
+        var d: plug.DevX = .{ .tag = "", .raw = raw };
+        while (true) switch (x.next() catch break) {
+            .eof => break,
+            .open => |t| {
+                try stack.append(ar, t.name);
+                if (stack.items.len == 1) {
+                    d.tag = t.name;
+                    d.bi = .{ .kind = plug.builtin.kindOf(t.name) };
+                    continue;
+                }
+                const val = t.attr("Value");
+                plug.field(&d, stack.items[1..], val, x.text());
+                try plug.paramField(ar, &d, stack.items[1..], val, t.attr("Id"));
+            },
+            .close => {
+                _ = stack.pop();
+                if (stack.items.len == 0) break;
+            },
+        };
+        return d;
     }
 
     /// Live's MIDI effects (built-in `Midi*` devices, Max MIDI effects).
@@ -1730,6 +1928,26 @@ const Builder = struct {
                 if (pan != t.pan) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
                 if (bi.mute) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
                 if (plug.builtin.utilityLoss(bi)) |what| try b.line("Utility on \"{s}\": {s} not imported", .{ track_name, what });
+            },
+            .cabinet => {
+                // D100 live-devices: Cabinet → a 3DAW EQ with the bands fitted to Live's response
+                const bi = &d.bi;
+                const cab: i64 = @intFromFloat(bi.get("CabinetType") orelse 0);
+                const pos: i64 = @intFromFloat(bi.get("MicrophonePosition") orelse 0);
+                const dyn = (bi.get("MicrophoneTypeSwitch") orelse 0) >= 0.5;
+                const wet = bi.get("DryWet") orelse 1;
+                const pick = plug.builtin.cabinetFit(cab, pos, dyn, wet);
+                const dev = try b.cmd(.{ .add_device = .{ .track = tid, .kind = .eq } });
+                for (pick.fit.bands, 0..) |cb, i| {
+                    _ = try b.cmd(.{ .set_eq_band = .{ .device = dev, .band = @intCast(i), .value = .{ .on = true, .kind = cb.kind, .freq_hz = cb.freq, .gain_db = cb.gain, .q = cb.q, .slope_db = cb.slope } } });
+                }
+                // Cabinet outside Dual mode plays mono (measured: no side signal at all): a 96 dB/oct
+                // high cut at 10 Hz on the side channel
+                if ((bi.get("DualMono") orelse 0) < 0.5)
+                    _ = try b.cmd(.{ .set_eq_band = .{ .device = dev, .band = @intCast(pick.fit.bands.len), .value = .{ .on = true, .kind = .high_cut, .freq_hz = 10, .slope_db = 96, .place = .side } } });
+                if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+                if (!pick.exact) try b.line("Cabinet on \"{s}\": this setting was not measured; imported with the nearest measured one", .{track_name});
+                counts.live_cabinets += 1;
             },
             .compressor, .glue, .delay, .reverb, .limiter, .saturator => {
                 const bi = &d.bi;
@@ -1775,6 +1993,8 @@ const Builder = struct {
     /// audio clips: one core clip per pass, each with the notes that start inside it).
     fn midiTrack(b: *Builder, tr: *TrackX) !core.Id {
         const counts = &b.report.counts;
+        b.vel_curve = null;
+        defer b.vel_curve = null;
         const name = if (tr.name.len > 0) tr.name else tr.user_name;
         const tid = try b.cmd(.{ .add_track = .{ .name = Name.from(name), .color = liveColor(tr.color), .kind = .midi } });
         const db = linToDb(tr.volume);
@@ -1860,7 +2080,8 @@ const Builder = struct {
         for (c.notes.items) |n| {
             if (n.t < lo - eps or n.t >= hi - eps) continue; // Live plays notes that start in the window
             if (n.key < 0 or n.key > 127) continue;
-            const vel: f32 = @floatCast(std.math.clamp(n.vel / 127, 1.0 / 127.0, 1));
+            const v_in = if (b.vel_curve) |cv| cv[@intFromFloat(std.math.clamp(@round(n.vel), 1, 127) - 1)] else n.vel;
+            const vel: f32 = @floatCast(std.math.clamp(v_in / 127, 1.0 / 127.0, 1));
             const nid = try b.cmd(.{ .add_note = .{ .clip = id, .tick = time.quarters(n.t - base), .length = @max(1, time.quarters(n.dur)), .key = @intCast(n.key), .velocity = vel } });
             if (!n.on) {
                 _ = try b.cmd(.{ .set_note_mute = .{ .note = nid, .on = true } });
@@ -2904,7 +3125,8 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
         }
         if (n.tick == 0) try testing.expectEqual(@as(f32, 1), n.velocity);
     }
-    // Simpler track: D100: Simpler kept as a Live placeholder in the instrument slot, EQ Eight kept
+    // Simpler track: D100: a Simpler without samples stays a Live placeholder in the instrument
+    // slot (one with samples becomes the 3DAW sampler, see als_rack tests), EQ Eight kept
     const smp = &p.tracks.items[1];
     try testing.expectEqual(core.project.TrackKind.midi, smp.kind);
     try testing.expectEqual(@as(usize, 2), smp.devices.items.len);
@@ -2928,6 +3150,7 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     try testing.expectEqual(@as(usize, 1), c.instruments_imported);
     try testing.expectEqual(@as(usize, 2), c.plugins_imported);
     try testing.expectEqual(@as(usize, 1), c.builtin_instruments);
+    try testing.expectEqual(@as(usize, 0), c.live_samplers);
     try testing.expectEqual(@as(usize, 1), c.midi_tracks_no_instrument);
     try testing.expectEqual(@as(usize, 1), c.sends_imported);
     var saw = false;

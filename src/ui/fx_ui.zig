@@ -63,6 +63,7 @@ pub fn kindName(k: core.project.DeviceKind) []const u8 {
         .sampler => "Sampler",
         .drums => "Sampler Rack",
         .specimen => "Specimen",
+        .fm => "FM Synth",
         else => "?",
     };
 }

@@ -38,6 +38,8 @@ pub const State = union(enum) {
     smp: *dsp.inst.Sampler,
     drm: *dsp.inst.Drums,
     spc: *dsp.inst.Specimen,
+    /// D100 live-devices: FM synth (Live Operator imports)
+    fmz: *dsp.inst.Fm,
 };
 
 /// A native instrument's compiled data: zones (slices into the media store) and pads.
@@ -106,6 +108,11 @@ pub const FxBox = struct {
                 z.* = dsp.inst.Specimen.init(fs);
                 break :blk .{ .spc = z };
             },
+            .fm => blk: {
+                const z = try gpa.create(dsp.inst.Fm);
+                z.* = dsp.inst.Fm.init(fs);
+                break :blk .{ .fmz = z };
+            },
             .scope, .correlation, .spectrum, .loudness, .width => blk: {
                 const z = try gpa.create(dsp.analysis.Tap);
                 z.init(fs, kind == .loudness);
@@ -134,6 +141,7 @@ pub const FxBox = struct {
             .smp => |z| gpa.destroy(z),
             .drm => |z| gpa.destroy(z),
             .spc => |z| gpa.destroy(z),
+            .fmz => |z| gpa.destroy(z),
             .reverb => |z| {
                 z.deinit(gpa);
                 gpa.destroy(z);
@@ -293,6 +301,12 @@ pub fn processInst(ref: *const FxRef, params: *const [F.max_params]f32, evs: []c
             z.process(params, ev[0..n], x0, l, r);
             gr = .{ z.readout.level, z.readout.centroid, z.readout.lfo };
         },
+        .fmz => |z| {
+            z.process(params, ev[0..n], l, r);
+            var on: f32 = 0;
+            for (z.s.voices) |v| on += @floatFromInt(@intFromBool(v.on));
+            gr = .{ z.level, on, 0 };
+        },
         else => return,
     }
     for (&b.gr, gr) |*a, v| a.store(@bitCast(v), .monotonic);
@@ -340,7 +354,7 @@ pub fn latencyOfArmed(kind: F.Kind, p: *const [F.max_params]f32, fs: f64, armed:
         .delay, .multiband => 0,
         .tune => @intCast(dsp.tune.Tune.latencyFor(fs, dsp.tune.modeOf(p, armed))),
         .reverb => dsp.reverb.Reverb.latency,
-        .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => 0,
+        .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => 0,
     };
 }
 
@@ -462,7 +476,7 @@ pub fn processAt(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, 
         },
         // ---- D79 analysis: audio untouched, samples to the tap (loudness meters there)
         .tap => |z| z.put(l, r, if (b.kind == .loudness) params[F.loud.reset] else 0),
-        .smp, .drm, .spc => return, // instruments: `processInst`
+        .smp, .drm, .spc, .fmz => return, // instruments: `processInst`
     }
     for (&b.gr, gr) |*a, v| a.store(@bitCast(v), .monotonic);
 }
