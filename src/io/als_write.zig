@@ -18,6 +18,19 @@
 //!   velocity and mute, clip mute = Live's "deactivated"); take lanes (D69 playlists)
 //! - VST3 and AU plug-ins with their saved state (VST3: our JUCE blob split back into Live's
 //!   ProcessorState / ControllerState; AU: the ClassInfo property list as Live's Buffer)
+//! - D130: a plug-in imported from a set is written as the device element Live stored
+//!   (`PluginRef.origin`: identity, preset, parameter list, window, browser source as they were),
+//!   with fresh pointee ids, the current on/off, and the current state when it changed here; a
+//!   VST2 loaded as its VST3/AU twin goes back as the VST2 while its settings are unchanged, a
+//!   plug-in that is not installed here goes back unchanged. Its automation lanes become track
+//!   envelopes on Live's parameter ids (`ParameterList`, entries added for parameters Live did
+//!   not list) and on/off (`On`, BoolEvents); envelopes the import could not make lanes of are
+//!   written back as they were.
+//! - D130: a frozen track goes unfrozen (its devices, clips and plug-in automation: Live plays
+//!   it live) with its frozen audio on a take lane "3DAW freeze", so the rendered audio travels
+//!   with the set without playing over it. Live's own frozen-track layout is not written: no
+//!   set Live saved with a frozen track was available to learn it from, and a guessed one
+//!   (`Freeze` on + a freeze-sequencer clip) crashed Live 12.2.7 while loading
 //! - native devices as Live stand-ins: EQ → EQ Eight (bands 1–8), compressor → Compressor,
 //!   limiter → Limiter, saturator → Saturator, delay → Delay, reverb → Reverb, multiband →
 //!   Multiband Dynamics (main parameters mapped, see `standIn`); shaper, Tune and CLAP plug-ins
@@ -42,6 +55,28 @@ const time = core.time;
 const Name = core.Name;
 
 const tpq: f64 = @floatFromInt(time.ticks_per_quarter);
+const auto_takes = core.project.auto_takes;
+
+/// Live's envelope "default" event time (the value before the first breakpoint).
+const default_event = "-63072000";
+
+/// D130: one track automation envelope (Live's `AutomationEnvelope`).
+const envelope_xml =
+    "<AutomationEnvelope Id=\"{{ID}}\">\n" ++
+    "\t<EnvelopeTarget>\n" ++
+    "\t\t<PointeeId Value=\"{{TARGET}}\" />\n" ++
+    "\t</EnvelopeTarget>\n" ++
+    "\t<Automation>\n" ++
+    "\t\t<Events>\n" ++
+    "\t\t\t{{*EVENTS}}\n" ++
+    "\t\t</Events>\n" ++
+    "\t\t<AutomationTransformViewState>\n" ++
+    "\t\t\t<IsTransformPending Value=\"false\" />\n" ++
+    "\t\t\t<TimeAndValueTransforms />\n" ++
+    "\t\t</AutomationTransformViewState>\n" ++
+    "\t</Automation>\n" ++
+    "</AutomationEnvelope>\n" ++
+    "";
 
 /// Live's mixer limits (the templates' MidiControllerRange): −70 dB .. +6 dB.
 const live_vol_min: f64 = 0.0003162277571;
@@ -92,6 +127,14 @@ pub const Counts = struct {
     plugin_states: usize = 0,
     /// Plug-in states we could not read or split (plug-in written with its defaults).
     plugin_state_errors: usize = 0,
+    /// D130: plug-ins written from the device element they were imported from.
+    kept_devices: usize = 0,
+    /// D130: plug-in automation lanes written as envelopes (parameters and on/off).
+    plugin_envelopes: usize = 0,
+    /// D130: envelopes the import kept as they were (not lanes), written back.
+    kept_envelopes: usize = 0,
+    /// D130: frozen tracks written unfrozen with their frozen audio on a take lane.
+    frozen_tracks: usize = 0,
     eq_devices: usize = 0,
     /// Native devices written as the matching Live device with mapped parameters.
     stand_ins: usize = 0,
@@ -395,11 +438,12 @@ const W = struct {
     lines: std.ArrayList([]const u8) = .empty,
     /// D75: the clip being written sits in a session slot with these launch settings.
     sess: ?S.Launch = null,
-    /// D100: the automation envelopes of the track being written (its devices' and its
-    /// mixer's), and how many of its lanes they cover.
+    /// D100/D130: the automation envelopes of the track being written (its devices' and its
+    /// mixer's) and how many.
     envs: std.ArrayList(u8) = .empty,
     n_envs: usize = 0,
-    lanes_done: usize = 0,
+    /// Automation lanes written as envelopes (the rest are reported by `lossy`).
+    lanes_done: std.AutoHashMapUnmanaged(core.Id, void) = .empty,
 
     fn line(w: *W, comptime fmt: []const u8, args: anytype) !void {
         try w.lines.append(w.ar, try std.fmt.allocPrint(w.ar, fmt, args));
@@ -465,7 +509,6 @@ const W = struct {
         var main_devs: []const u8 = "";
         w.envs = .empty;
         w.n_envs = 0;
-        w.lanes_done = 0;
         if (main_i) |mi| {
             const mt = &p.tracks.items[mi];
             main_vol = try w.volume(mt);
@@ -558,7 +601,6 @@ const W = struct {
 
         w.envs = .empty;
         w.n_envs = 0;
-        w.lanes_done = 0;
         const devs = try w.devices(t);
         var clips: []const u8 = "";
         var lanes: []const u8 = "";
@@ -568,6 +610,17 @@ const W = struct {
                 const r = try w.trackClips(t, &take_counter);
                 clips = r[0];
                 lanes = r[1];
+                // D130: the frozen audio as one more take lane
+                const fz = try w.freezeClip(t, take_counter);
+                if (fz.len > 0) {
+                    take_counter += 1;
+                    const lane = try w.inst(tmpl.take_lane, &.{
+                        .{ "ID", try w.str("{d}", .{t.playlists.items.len}) },
+                        .{ "NAME", "3DAW freeze" },
+                    }, &.{.{ "CLIPS", fz }});
+                    lanes = if (lanes.len > 0) try std.mem.concat(w.ar, u8, &.{ lanes, "\n", lane }) else lane;
+                    w.report.counts.take_lanes += 1;
+                }
             },
             .group, .ret => {
                 const n = t.clips.items.len + t.midi_clips.items.len;
@@ -615,7 +668,10 @@ const W = struct {
             .{ "SOLO", boolean(t.solo) },
             .{ "LANES_FOLDED", boolean(!t.show_lanes) },
             .{ "TAKE_COUNTER", try w.str("{d}", .{take_counter}) },
+            .{ "FREEZE", "false" },
+            .{ "REFREEZE", "true" },
         }, &.{
+            .{ "FREEZE_CLIPS", "" },
             .{ "SENDS", sends.items },
             .{ "DEVICES", devs },
             .{ "CLIPS", clips },
@@ -733,10 +789,11 @@ const W = struct {
     /// Things a track has that the set cannot carry (reported, once per kind and track).
     fn lossy(w: *W, t: *const P.Track) !void {
         const c = &w.report.counts;
-        const left = t.auto_lanes.items.len -| w.lanes_done;
-        if (left > 0) {
-            c.automation_lanes += left;
-            try w.line("\"{s}\": {d} automation lanes not exported", .{ t.name.slice(), left });
+        var lost: usize = 0;
+        for (t.auto_lanes.items) |l| lost += @intFromBool(!w.lanes_done.contains(l.id));
+        if (lost > 0) {
+            c.automation_lanes += lost;
+            try w.line("\"{s}\": {d} automation lanes not exported (only plug-in automation is)", .{ t.name.slice(), lost });
         }
         if (t.modulators.items.len > 0) {
             c.modulators += t.modulators.items.len;
@@ -1188,21 +1245,67 @@ const W = struct {
         var state: ?[]const u8 = null;
         if (r.state_path.len > 0) if (w.in.state) |f| {
             state = f(w.in.ctx, r.state_path.slice());
-            if (state == null) {
-                c.plugin_state_errors += 1;
-                try w.line("\"{s}\": state of {s} not found ({s}); written with its defaults", .{ t.name.slice(), name, r.state_path.slice() });
-            }
         };
-        switch (r.format) {
-            .vst3 => {
+        if (r.format == .live) {
+            // D100: a Live device kept from an imported set: its own XML, its automation
+            // target ids moved into a fresh range so they stay unique in this set
+            const xml = state orelse {
+                try w.line("\"{s}\": Live device {s} has no saved XML; written as a Utility", .{ t.name.slice(), name });
+                return w.placeholder(ids, try w.str("Live: {s}", .{name}));
+            };
+            const t_ = try liveTemplate(w.ar, xml);
+            c.live_devices += 1;
+            const filled = try w.inst(t_, &.{.{ "ID", ids }}, &.{});
+            // D100: the device's own envelopes (kept at import) go to the track, their
+            // targets renumbered together with the device's
+            const mark = std.mem.indexOf(u8, filled, als.live_envelopes_mark) orelse return filled;
+            try w.keptEnvelopes(filled[mark + als.live_envelopes_mark.len ..]);
+            return std.mem.trimEnd(u8, filled[0..mark], " \t\r\n");
+        }
+        // D130: the device element the plug-in was imported from, written back
+        if (r.origin.len > 0 and (r.format == .vst3 or r.format == .au)) if (w.in.state) |f| {
+            if (f(w.in.ctx, r.origin.slice())) |bytes| {
+                if (try plug.parseKept(w.ar, bytes)) |k| {
+                    if (try w.fromKept(t, d, ids, k, state)) |xml| return xml;
+                } else try w.line("\"{s}\": {s}'s Live device ({s}) is unreadable; written from its settings", .{ t.name.slice(), name, r.origin.slice() });
+            } else try w.line("\"{s}\": {s}'s Live device ({s}) is missing; written from its settings", .{ t.name.slice(), name, r.origin.slice() });
+        };
+        if (r.state_path.len > 0 and state == null and w.in.state != null) {
+            c.plugin_state_errors += 1;
+            try w.line("\"{s}\": state of {s} not found ({s}); written with its defaults", .{ t.name.slice(), name, r.state_path.slice() });
+        }
+        if (r.format == .clap) {
+            try w.line("\"{s}\": CLAP {s} written as a Utility (Live hosts VST3 and AU)", .{ t.name.slice(), name });
+            return w.placeholder(ids, try w.str("CLAP: {s} (not exported)", .{name}));
+        }
+        const t_src = if (r.format == .vst3) tmpl.vst3 else tmpl.au;
+        // ids: the parameter list's targets first, then the template's range
+        const lanes = try w.deviceLanes(t, d.id);
+        var plist: std.ArrayList(u8) = .empty;
+        const targets = try w.ar.alloc(u64, lanes.len);
+        var k: usize = 0;
+        for (lanes, targets) |l, *tg| {
+            if (l.addr.param == P.params.device_on) continue;
+            tg.* = w.next_id;
+            if (plist.items.len > 0) try plist.append(w.ar, '\n');
+            try plist.appendSlice(w.ar, try w.paramEntry(k, l.addr.param, firstValue(t, l.id)));
+            k += 1;
+        }
+        const rng = idRange(t_src) orelse return error.BadTemplate;
+        const on_id = (onTargetId(t_src) orelse return error.BadTemplate) - rng[0] + w.next_id;
+        for (lanes, targets) |l, *tg| if (l.addr.param == P.params.device_on) {
+            tg.* = on_id;
+        };
+        const xml = switch (r.format) {
+            .vst3 => blk: {
                 const f = vst3Fields(r.uid.slice()) orelse {
                     try w.line("\"{s}\": VST3 {s} has no class id; written as a Utility", .{ t.name.slice(), name });
                     return w.placeholder(ids, try w.str("VST3: {s}", .{name}));
                 };
                 var comp: []const u8 = "";
                 var ctrl: []const u8 = "";
-                if (state) |s| {
-                    if (plug.splitVst3State(w.ar, s)) |st| {
+                if (state) |st_bytes| {
+                    if (plug.splitVst3State(w.ar, st_bytes)) |st| {
                         comp = st.comp;
                         ctrl = st.ctrl;
                         c.plugin_states += 1;
@@ -1214,8 +1317,7 @@ const W = struct {
                         },
                     }
                 }
-                c.plugins += 1;
-                return w.inst(tmpl.vst3, &.{
+                break :blk try w.inst(tmpl.vst3, &.{
                     .{ "ID", ids },
                     .{ "ON", boolean(!d.bypass) },
                     .{ "USER_NAME", "" },
@@ -1229,17 +1331,17 @@ const W = struct {
                 }, &.{
                     .{ "PROCESSOR_STATE", try hexLines(w.ar, comp) },
                     .{ "CONTROLLER_STATE", try hexLines(w.ar, ctrl) },
+                    .{ "PARAMETER_LIST", plist.items },
                 });
             },
-            .au => {
+            .au => blk: {
                 const codes = auCodes(r.uid.slice()) orelse {
                     try w.line("\"{s}\": AU {s} has no component id; written as a Utility", .{ t.name.slice(), name });
                     return w.placeholder(ids, try w.str("AU: {s}", .{name}));
                 };
                 if (state != null) c.plugin_states += 1;
-                c.plugins += 1;
                 const instrument = inst_dev or codes[0] == 0x61756d75 or codes[0] == 0x61756d66;
-                return w.inst(tmpl.au, &.{
+                break :blk try w.inst(tmpl.au, &.{
                     .{ "ID", ids },
                     .{ "ON", boolean(!d.bypass) },
                     .{ "USER_NAME", "" },
@@ -1249,29 +1351,318 @@ const W = struct {
                     .{ "AU_SUBTYPE", try w.str("{d}", .{@as(i32, @bitCast(codes[1]))}) },
                     .{ "AU_MANUFACTURER", try w.str("{d}", .{@as(i32, @bitCast(codes[2]))}) },
                     .{ "AU_MANUFACTURER_NAME", "" },
-                }, &.{.{ "BUFFER", try hexLines(w.ar, state orelse "") }});
+                }, &.{ .{ "BUFFER", try hexLines(w.ar, state orelse "") }, .{ "PARAMETER_LIST", plist.items } });
             },
-            .clap => {
-                try w.line("\"{s}\": CLAP {s} written as a Utility (Live hosts VST3 and AU)", .{ t.name.slice(), name });
-                return w.placeholder(ids, try w.str("CLAP: {s} (not exported)", .{name}));
-            },
-            .live => {
-                // D100: a Live device kept from an imported set: its own XML, its automation
-                // target ids moved into a fresh range so they stay unique in this set
-                const xml = state orelse {
-                    try w.line("\"{s}\": Live device {s} has no saved XML; written as a Utility", .{ t.name.slice(), name });
-                    return w.placeholder(ids, try w.str("Live: {s}", .{name}));
-                };
-                const t_ = try liveTemplate(w.ar, xml);
-                c.live_devices += 1;
-                const filled = try w.inst(t_, &.{.{ "ID", ids }}, &.{});
-                // D100: the device's own envelopes (kept at import) go to the track, their
-                // targets renumbered together with the device's
-                const mark = std.mem.indexOf(u8, filled, als.live_envelopes_mark) orelse return filled;
-                try w.keptEnvelopes(filled[mark + als.live_envelopes_mark.len ..]);
-                return std.mem.trimEnd(u8, filled[0..mark], " \t\r\n");
-            },
+            .clap, .live => unreachable,
+        };
+        c.plugins += 1;
+        for (lanes, targets) |l, tg| try w.pluginEnvelope(t, l, tg);
+        return xml;
+    }
+
+    /// D130: the automation lanes of device `dev` on track `t` (lanes switched off are reported
+    /// and left out: Live has no envelope that is off).
+    fn deviceLanes(w: *W, t: *const P.Track, dev: core.Id) ![]const P.AutoLane {
+        var out: std.ArrayList(P.AutoLane) = .empty;
+        for (t.auto_lanes.items) |l| {
+            if (l.addr.owner != dev) continue;
+            if (!l.on) {
+                try w.line("\"{s}\": an automation lane that is switched off is not exported", .{t.name.slice()});
+                continue;
+            }
+            try out.append(w.ar, l);
         }
+        return out.items;
+    }
+
+    /// One `ParameterList` entry for plug-in parameter `pid` (Live's ParameterId: the plug-in's
+    /// own id, written signed), automated through the target at `w.next_id`.
+    fn paramEntry(w: *W, index: usize, pid: u32, value: f32) ![]const u8 {
+        const at = w.next_id;
+        w.next_id += 2;
+        return w.str(
+            "<PluginFloatParameter Id=\"{d}\">\n" ++
+            "\t<ParameterName Value=\"\" />\n" ++
+            "\t<ParameterId Value=\"{d}\" />\n" ++
+            "\t<ParameterIdFlankBool Value=\"false\" />\n" ++
+            "\t<VisualIndex Value=\"{d}\" />\n" ++
+            "\t<ParameterValue>\n" ++
+            "\t\t<LomId Value=\"0\" />\n" ++
+            "\t\t<Manual Value=\"{s}\" />\n" ++
+            "\t\t<MidiControllerRange>\n" ++
+            "\t\t\t<Min Value=\"0\" />\n" ++
+            "\t\t\t<Max Value=\"1\" />\n" ++
+            "\t\t</MidiControllerRange>\n" ++
+            "\t\t<AutomationTarget Id=\"{d}\">\n" ++
+            "\t\t\t<LockEnvelope Value=\"0\" />\n" ++
+            "\t\t</AutomationTarget>\n" ++
+            "\t\t<ModulationTarget Id=\"{d}\">\n" ++
+            "\t\t\t<LockEnvelope Value=\"0\" />\n" ++
+            "\t\t</ModulationTarget>\n" ++
+            "\t</ParameterValue>\n" ++
+            "\t<LastUserRange>\n" ++
+            "\t\t<First Value=\"0\" />\n" ++
+            "\t\t<Last Value=\"1\" />\n" ++
+            "\t</LastUserRange>\n" ++
+            "\t<LastInternalRange>\n" ++
+            "\t\t<First Value=\"0\" />\n" ++
+            "\t\t<Last Value=\"1\" />\n" ++
+            "\t</LastInternalRange>\n" ++
+            "</PluginFloatParameter>"
+        , .{ index, @as(i32, @bitCast(pid)), index, try w.fnum(value), at, at + 1 });
+    }
+
+    /// D130: plug-in device `d` from the element it was imported from (`k`), or null when that
+    /// element no longer describes it (another plug-in now; a VST2 whose twin's settings changed).
+    fn fromKept(w: *W, t: *const P.Track, d: *const P.Device, ids: []const u8, k: plug.Kept, state: ?[]const u8) ExportError!?[]const u8 {
+        const c = &w.report.counts;
+        const r = &d.plugin;
+        const name = r.name.slice();
+        const kd = parseDev(w.ar, k.device) orelse {
+            try w.line("\"{s}\": {s}'s Live device is unreadable; written from its settings", .{ t.name.slice(), name });
+            return null;
+        };
+        const unchanged = std.mem.eql(u8, k.state, r.state_path.slice());
+        var ub: [64]u8 = undefined;
+        switch (kd.format) {
+            .vst3, .au => {
+                const same = (kd.format == .vst3) == (r.format == .vst3) and std.mem.eql(u8, plug.uid(&kd, &ub), r.uid.slice());
+                if (!same) return null; // the device holds another plug-in now
+            },
+            .vst2 => if (!unchanged) {
+                try w.line("\"{s}\": {s} (a VST2 in the set, played by its {t}) changed here: written as the {t}; its VST2 automation is not exported", .{ t.name.slice(), name, r.format, r.format });
+                return null;
+            },
+            .none => return null,
+        }
+        var x = k.device;
+        // the state, when it changed here
+        if (!unchanged and kd.format != .vst2) {
+            if (state) |st_bytes| switch (kd.format) {
+                .vst3 => if (plug.splitVst3State(w.ar, st_bytes)) |st| {
+                    x = try setInner(w.ar, x, "ProcessorState", try hexLines(w.ar, st.comp));
+                    x = try setInner(w.ar, x, "ControllerState", try hexLines(w.ar, st.ctrl));
+                } else |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => {
+                        c.plugin_state_errors += 1;
+                        try w.line("\"{s}\": {s}'s saved state is not a JUCE VST3 state; written with the settings of the set it came from", .{ t.name.slice(), name });
+                    },
+                },
+                .au => x = try setInner(w.ar, x, "Buffer", try hexLines(w.ar, st_bytes)),
+                else => {},
+            } else if (r.state_path.len > 0) {
+                c.plugin_state_errors += 1;
+                try w.line("\"{s}\": state of {s} not found ({s}); written with the settings of the set it came from", .{ t.name.slice(), name, r.state_path.slice() });
+            }
+        }
+        if (kd.format != .vst2 and (kd.proc_hex.len > 0 or kd.ctrl_hex.len > 0 or kd.buffer_hex.len > 0 or state != null)) c.plugin_states += 1;
+        // fresh pointee ids, the device's index, its on/off
+        var map: std.StringHashMapUnmanaged(u64) = .empty;
+        x = try w.renumber(x, &map);
+        x = try setRootId(w.ar, x, ids);
+        // lanes → envelopes on the parameter list's targets (entries added where Live had none)
+        const lanes = try w.deviceLanes(t, d.id);
+        // an automated switch: the envelope decides (the import kept the device on), the stored
+        // switch stays as Live had it
+        var on_lane = false;
+        for (lanes) |l| on_lane = on_lane or l.addr.param == P.params.device_on;
+        if (!on_lane) x = try setOn(w.ar, x, !d.bypass);
+        var extra: std.ArrayList(u8) = .empty;
+        var n_list = kd.params.items.len;
+        for (lanes) |l| {
+            var target: ?u64 = null;
+            if (l.addr.param == P.params.device_on) {
+                target = map.get(kd.on_target);
+            } else for (kd.params.items) |pp| if (pp.id == l.addr.param and pp.target.len > 0) {
+                target = map.get(pp.target);
+                break;
+            };
+            if (target == null and l.addr.param != P.params.device_on) {
+                target = w.next_id;
+                try extra.append(w.ar, '\n');
+                try extra.appendSlice(w.ar, try w.paramEntry(n_list, l.addr.param, firstValue(t, l.id)));
+                n_list += 1;
+            }
+            if (target) |tg| try w.pluginEnvelope(t, l, tg) else try w.line("\"{s}\": {s}'s on/off automation has no target in its Live device; not exported", .{ t.name.slice(), name });
+        }
+        if (extra.items.len > 0) x = try appendParams(w.ar, x, extra.items);
+        // envelopes the import kept as they were
+        for (k.envs) |e| {
+            const pid = attrAfter(e, "<PointeeId Value=\"") orelse continue;
+            const tg = map.get(pid) orelse continue;
+            var ex = try replaceFirst(w.ar, e, try w.str("<PointeeId Value=\"{s}\"", .{pid}), try w.str("<PointeeId Value=\"{d}\"", .{tg}));
+            ex = try setRootId(w.ar, ex, try w.str("{d}", .{w.n_envs}));
+            try w.addEnvelope(ex);
+            c.kept_envelopes += 1;
+        }
+        c.plugins += 1;
+        c.kept_devices += 1;
+        return x;
+    }
+
+    /// Every pointee id in `x` (automation/modulation targets, pointees) → a fresh one, `map` =
+    /// old id text → new id; `PointeeId` references inside follow.
+    fn renumber(w: *W, x: []const u8, map: *std.StringHashMapUnmanaged(u64)) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try out.ensureTotalCapacity(w.ar, x.len + 64);
+        var i: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, x, i, '<')) |lt| {
+            var e = lt + 1;
+            while (e < x.len and x[e] != ' ' and x[e] != '>' and x[e] != '/' and x[e] != '\t' and x[e] != '\n') e += 1;
+            const tag = x[lt + 1 .. e];
+            const gt = std.mem.indexOfScalarPos(u8, x, e, '>') orelse break;
+            if (isPointee(tag)) if (std.mem.indexOf(u8, x[e..gt], " Id=\"")) |rel| {
+                const vs = e + rel + 5;
+                if (std.mem.indexOfScalarPos(u8, x, vs, '"')) |ve| if (ve < gt) {
+                    const old = x[vs..ve];
+                    const gop = try map.getOrPut(w.ar, old);
+                    if (!gop.found_existing) {
+                        gop.value_ptr.* = w.next_id;
+                        w.next_id += 1;
+                    }
+                    try out.appendSlice(w.ar, x[i..vs]);
+                    try out.print(w.ar, "{d}", .{gop.value_ptr.*});
+                    i = ve;
+                    continue;
+                };
+            };
+            try out.appendSlice(w.ar, x[i .. gt + 1]);
+            i = gt + 1;
+        }
+        try out.appendSlice(w.ar, x[i..]);
+        // references to the device's own pointees
+        var y: std.ArrayList(u8) = .empty;
+        const key = "<PointeeId Value=\"";
+        i = 0;
+        while (std.mem.indexOfPos(u8, out.items, i, key)) |a| {
+            const vs = a + key.len;
+            const ve = std.mem.indexOfScalarPos(u8, out.items, vs, '"') orelse break;
+            try y.appendSlice(w.ar, out.items[i..vs]);
+            if (map.get(out.items[vs..ve])) |n| try y.print(w.ar, "{d}", .{n}) else try y.appendSlice(w.ar, out.items[vs..ve]);
+            i = ve;
+        }
+        try y.appendSlice(w.ar, out.items[i..]);
+        return y.items;
+    }
+
+    fn addEnvelope(w: *W, xml: []const u8) !void {
+        if (w.envs.items.len > 0) try w.envs.append(w.ar, '\n');
+        try w.envs.appendSlice(w.ar, xml);
+        w.n_envs += 1;
+    }
+
+    /// D130: automation lane `l` of track `t` as a Live envelope on pointee `target`. Values are
+    /// normalised (as Live stores plug-in parameters); on/off is BoolEvents (≥ 0.5 = on). The
+    /// first point's value is the default event; points one tick apart (how the import keeps
+    /// Live's steps, two events at one time, in order) are written at one time again. Curved and
+    /// stepped segments become straight events that follow them.
+    fn pluginEnvelope(w: *W, t: *const P.Track, l: P.AutoLane, target: u64) ExportError!void {
+        const pts = try sortedPoints(w.ar, t, l.id);
+        if (pts.len == 0) return;
+        try w.lanes_done.put(w.ar, l.id, {});
+        w.report.counts.plugin_envelopes += 1;
+        var ev: std.ArrayList(u8) = .empty;
+        var n: usize = 0;
+        const on = l.addr.param == P.params.device_on;
+        if (on) {
+            var cur = pts[0].value >= 0.5;
+            try ev.print(w.ar, "<BoolEvent Id=\"0\" Time=\"" ++ default_event ++ "\" Value=\"{s}\" />", .{boolean(cur)});
+            n = 1;
+            for (pts[1..]) |pt| {
+                const v = pt.value >= 0.5;
+                if (v == cur) continue;
+                cur = v;
+                try ev.print(w.ar, "\n<BoolEvent Id=\"{d}\" Time=\"{s}\" Value=\"{s}\" />", .{ n, try w.num(@as(f64, @floatFromInt(pt.tick)) / tpq), boolean(v) });
+                n += 1;
+            }
+        } else {
+            try ev.print(w.ar, "<FloatEvent Id=\"0\" Time=\"" ++ default_event ++ "\" Value=\"{s}\" />", .{try w.fnum(pts[0].value)});
+            n = 1;
+            var prev_tick = pts[0].tick;
+            var prev_beat = @as(f64, @floatFromInt(@max(pts[0].tick, 0))) / tpq;
+            try ev.print(w.ar, "\n<FloatEvent Id=\"{d}\" Time=\"{s}\" Value=\"{s}\" />", .{ n, try w.num(prev_beat), try w.fnum(pts[0].value) });
+            n += 1;
+            var prev_v = pts[0].value;
+            for (pts[1..]) |pt| {
+                const beat = if (pt.tick - prev_tick == 1) prev_beat else @as(f64, @floatFromInt(pt.tick)) / tpq;
+                // the segment ending at this point, when it is not a straight line
+                const straight = pt.shape == .curve and pt.bend == 0;
+                if (!straight and beat > prev_beat) {
+                    const steps: usize = 16;
+                    for (1..steps) |si| {
+                        const u: f32 = @as(f32, @floatFromInt(si)) / @as(f32, @floatFromInt(steps));
+                        const v = auto_takes.segment(prev_v, pt.value, u, pt.bend, pt.shape);
+                        const b = prev_beat + (beat - prev_beat) * u;
+                        if (pt.shape == .hold or pt.shape == .step) {
+                            // a jump: hold the value, then jump at the same time
+                            const before = auto_takes.segment(prev_v, pt.value, u - 1.0 / @as(f32, @floatFromInt(steps)), pt.bend, pt.shape);
+                            if (before == v) continue;
+                            try ev.print(w.ar, "\n<FloatEvent Id=\"{d}\" Time=\"{s}\" Value=\"{s}\" />", .{ n, try w.num(b), try w.fnum(before) });
+                            n += 1;
+                        }
+                        try ev.print(w.ar, "\n<FloatEvent Id=\"{d}\" Time=\"{s}\" Value=\"{s}\" />", .{ n, try w.num(b), try w.fnum(v) });
+                        n += 1;
+                    }
+                    if (pt.shape == .hold or pt.shape == .step) {
+                        const before = auto_takes.segment(prev_v, pt.value, 1.0 - 1.0 / @as(f32, @floatFromInt(steps)), pt.bend, pt.shape);
+                        if (before != pt.value) {
+                            try ev.print(w.ar, "\n<FloatEvent Id=\"{d}\" Time=\"{s}\" Value=\"{s}\" />", .{ n, try w.num(beat), try w.fnum(before) });
+                            n += 1;
+                        }
+                    }
+                }
+                try ev.print(w.ar, "\n<FloatEvent Id=\"{d}\" Time=\"{s}\" Value=\"{s}\" />", .{ n, try w.num(beat), try w.fnum(pt.value) });
+                n += 1;
+                prev_tick = pt.tick;
+                prev_beat = beat;
+                prev_v = pt.value;
+            }
+        }
+        try w.addEnvelope(try fill(w.ar, envelope_xml, &.{
+            .{ "ID", try w.str("{d}", .{w.n_envs}) },
+            .{ "TARGET", try w.str("{d}", .{target}) },
+        }, &.{.{ "EVENTS", ev.items }}, 0));
+    }
+
+    /// A normalised value as Live writes it (the f32's shortest decimal).
+    fn fnum(w: *W, v: f32) ![]const u8 {
+        const x = std.math.clamp(v, 0, 1);
+        if (x == @round(x)) return w.str("{d}", .{@as(i64, @intFromFloat(x))});
+        return w.str("{d}", .{x});
+    }
+
+    /// D130: a frozen track's frozen audio as a take-lane clip ("" = not frozen, or a MIDI track,
+    /// whose lanes hold MIDI). The media starts at `freeze.start` (before 0: the clip starts at
+    /// 0, further into the file).
+    fn freezeClip(w: *W, t: *const P.Track, take: usize) ExportError![]const u8 {
+        const fz = t.freeze;
+        if (fz.media == 0) return "";
+        if (t.kind != .audio) {
+            try w.line("\"{s}\": frozen MIDI track written unfrozen (Live plays its instrument); its frozen audio is not in the set", .{t.name.slice()});
+            return "";
+        }
+        const m = w.p.findMedia(fz.media) orelse {
+            try w.line("\"{s}\": frozen, but its frozen audio is not in the project; written unfrozen", .{t.name.slice()});
+            return "";
+        };
+        const rate = if (m.sample_rate > 0) m.sample_rate else 48_000;
+        const k = std.math.clamp(w.p.tempo_bpm, 20, 999) / 60.0;
+        var start = fz.start;
+        var offset: u64 = 0;
+        if (start < 0) {
+            offset = @intFromFloat(@round(@as(f64, @floatFromInt(-start)) / tpq / k * rate));
+            start = 0;
+        }
+        if (offset >= m.frames) return "";
+        const secs = @as(f64, @floatFromInt(m.frames - offset)) / rate;
+        const cl: P.Clip = .{ .id = 0, .name = t.name, .media = fz.media, .start = start, .length = @max(1, time.quarters(secs * k)), .offset = offset };
+        const xml = try w.audioClip(t, &cl, 0, take);
+        if (xml.len == 0) return "";
+        w.report.counts.audio_clips -= 1;
+        w.report.counts.frozen_tracks += 1;
+        try w.line("\"{s}\": frozen here; written unfrozen (Live plays its devices), its frozen audio on the take lane \"3DAW freeze\"", .{t.name.slice()});
+        return xml;
     }
 
     // ---- D100 automation envelopes
@@ -1363,7 +1754,7 @@ const W = struct {
             const evs = if (is_gain) try w.laneEvents(pts, {}, conv.gain) else try w.laneEvents(pts, {}, conv.panv);
             if (evs.len == 0) continue;
             try w.envelope(@intCast(@as(i64, @intCast(base)) + off), evs, .float);
-            w.lanes_done += 1;
+            try w.lanes_done.put(w.ar, l.id, {});
         }
     }
 
@@ -1396,7 +1787,7 @@ const W = struct {
             const evs = try w.laneEvents(try w.lanePoints(t, l.id), Ctx{ .kind = d.kind, .param = l.addr.param }, conv);
             if (evs.len == 0) continue;
             try w.envelope(@intCast(@as(i64, @intCast(base)) + off), evs, lp.ev);
-            w.lanes_done += 1;
+            try w.lanes_done.put(w.ar, l.id, {});
         }
     }
 
@@ -1488,6 +1879,121 @@ fn liveWarpMode(m: P.WarpMode) u8 {
         // R26's Complex Pro HQ is 3DAW's own: Live's nearest mode is Complex Pro
         .complex_pro_hq => 6,
     };
+}
+
+// ---------------------------------------------------------------- D130 helpers
+
+/// Elements whose `Id` is in the set-wide pointee space (as `scripts/als_templates.py` decides).
+fn isPointee(tag: []const u8) bool {
+    return std.mem.endsWith(u8, tag, "Target") or std.mem.eql(u8, tag, "Pointee") or std.mem.startsWith(u8, tag, "ControllerTargets.");
+}
+
+/// The template id N of the device's own `On/AutomationTarget Id="{{@N}}"`.
+fn onTargetId(t: []const u8) ?u64 {
+    const on = std.mem.indexOf(u8, t, "<On>") orelse return null;
+    const key = "<AutomationTarget Id=\"{{@";
+    const a = (std.mem.indexOfPos(u8, t, on, key) orelse return null) + key.len;
+    const b = std.mem.indexOfPos(u8, t, a, "}}") orelse return null;
+    return std.fmt.parseInt(u64, t[a..b], 10) catch null;
+}
+
+/// The device element `x` (a kept one) parsed as the import parses devices; null if malformed.
+fn parseDev(ar: std.mem.Allocator, x: []const u8) ?plug.DevX {
+    var xml: als.Xml = .{ .src = x };
+    var stack: std.ArrayList([]const u8) = .empty;
+    var d: plug.DevX = .{ .tag = "" };
+    while (true) {
+        const ev = xml.next() catch return null;
+        switch (ev) {
+            .eof => break,
+            .open => |t| {
+                stack.append(ar, t.name) catch return null;
+                if (stack.items.len == 1) {
+                    d = .{ .tag = t.name, .raw = x };
+                    continue;
+                }
+                const rel = stack.items[1..];
+                plug.field(&d, rel, t.attr("Value"), xml.text());
+                plug.paramField(ar, &d, rel, t.attr("Value"), t.attr("Id")) catch return null;
+            },
+            .close => {
+                if (stack.items.len == 0) return null;
+                _ = stack.pop();
+            },
+        }
+    }
+    return if (d.tag.len > 0) d else null;
+}
+
+/// The value of the first `key…"` in `x` (`key` ends with the opening quote).
+fn attrAfter(x: []const u8, key: []const u8) ?[]const u8 {
+    const a = (std.mem.indexOf(u8, x, key) orelse return null) + key.len;
+    const b = std.mem.indexOfScalarPos(u8, x, a, '"') orelse return null;
+    return x[a..b];
+}
+
+fn replaceFirst(a: std.mem.Allocator, x: []const u8, old: []const u8, new: []const u8) ![]const u8 {
+    const i = std.mem.indexOf(u8, x, old) orelse return x;
+    return std.mem.concat(a, u8, &.{ x[0..i], new, x[i + old.len ..] });
+}
+
+/// The root element's `Id` attribute set to `id`.
+fn setRootId(a: std.mem.Allocator, x: []const u8, id: []const u8) ![]const u8 {
+    const gt = std.mem.indexOfScalar(u8, x, '>') orelse return x;
+    const at = std.mem.indexOf(u8, x[0..gt], " Id=\"") orelse return x;
+    const vs = at + 5;
+    const ve = std.mem.indexOfScalarPos(u8, x, vs, '"') orelse return x;
+    return std.mem.concat(a, u8, &.{ x[0..vs], id, x[ve..] });
+}
+
+/// The device's own on/off (`On/Manual`, the first `On` element: it comes before the
+/// plug-in description).
+fn setOn(a: std.mem.Allocator, x: []const u8, on: bool) ![]const u8 {
+    const o = std.mem.indexOf(u8, x, "<On>") orelse return x;
+    const key = "<Manual Value=\"";
+    const vs = (std.mem.indexOfPos(u8, x, o, key) orelse return x) + key.len;
+    const ve = std.mem.indexOfScalarPos(u8, x, vs, '"') orelse return x;
+    return std.mem.concat(a, u8, &.{ x[0..vs], if (on) "true" else "false", x[ve..] });
+}
+
+/// The text inside the first `<tag>…</tag>` (or `<tag />`) replaced by `inner` (hex lines).
+fn setInner(a: std.mem.Allocator, x: []const u8, comptime tag: []const u8, inner: []const u8) ![]const u8 {
+    const open = "<" ++ tag ++ ">";
+    if (std.mem.indexOf(u8, x, open)) |s| {
+        const e = std.mem.indexOfPos(u8, x, s, "</" ++ tag ++ ">") orelse return x;
+        return std.mem.concat(a, u8, &.{ x[0 .. s + open.len], "\n", inner, "\n", x[e..] });
+    }
+    const empty = "<" ++ tag ++ " />";
+    const s = std.mem.indexOf(u8, x, empty) orelse return x;
+    return std.mem.concat(a, u8, &.{ x[0..s], open, "\n", inner, "\n</" ++ tag ++ ">", x[s + empty.len ..] });
+}
+
+/// `entries` added at the end of the device's `ParameterList`.
+fn appendParams(a: std.mem.Allocator, x: []const u8, entries: []const u8) ![]const u8 {
+    if (std.mem.indexOf(u8, x, "</ParameterList>")) |e| return std.mem.concat(a, u8, &.{ x[0..e], entries[1..], "\n", x[e..] });
+    if (std.mem.indexOf(u8, x, "<ParameterList />")) |s| return std.mem.concat(a, u8, &.{ x[0..s], "<ParameterList>\n", entries[1..], "\n</ParameterList>", x[s + "<ParameterList />".len ..] });
+    return x;
+}
+
+/// Lane `lane`'s points in time order.
+fn sortedPoints(a: std.mem.Allocator, t: *const P.Track, lane: core.Id) ![]P.AutoPoint {
+    var out: std.ArrayList(P.AutoPoint) = .empty;
+    for (t.auto_points.items) |pt| if (pt.lane == lane) try out.append(a, pt);
+    std.mem.sort(P.AutoPoint, out.items, {}, struct {
+        fn lt(_: void, x: P.AutoPoint, y: P.AutoPoint) bool {
+            return x.tick < y.tick;
+        }
+    }.lt);
+    return out.items;
+}
+
+/// The value of lane `lane` before its first point moves (Live's parameter value).
+fn firstValue(t: *const P.Track, lane: core.Id) f32 {
+    var best: ?P.AutoPoint = null;
+    for (t.auto_points.items) |pt| if (pt.lane == lane and (best == null or pt.tick < best.?.tick)) {
+        best = pt;
+    };
+    return if (best) |b| b.value else 0;
 }
 
 /// VST3 class id (32 hex chars) → the four `Uid/Fields.N` words.
@@ -1960,6 +2466,389 @@ test "D75: scenes, session clips and their launch settings survive 3daw → als 
             for (t.midi_clips.items) |c| try testing.expect(c.lane != P.none);
         }
     }
+}
+
+// ---------------------------------------------------------------- D130 tests
+
+/// Every `<tag …>…</tag>` element (top-level occurrences, in order) of `xml`.
+fn elementsOf(a: std.mem.Allocator, xml: []const u8, comptime tag: []const u8) ![][]const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    const open = "<" ++ tag ++ " ";
+    const close = "</" ++ tag ++ ">";
+    while (std.mem.indexOfPos(u8, xml, i, open)) |s| {
+        const e = std.mem.indexOfPos(u8, xml, s, close) orelse break;
+        try out.append(a, xml[s .. e + close.len]);
+        i = e + close.len;
+    }
+    return out.items;
+}
+
+/// A device / envelope element as comparable text: one line per element (path, attributes,
+/// trimmed text), pointee ids replaced by their order of first appearance in `ids` (shared, so
+/// envelopes name the device targets they automate), event and list ids dropped, event values
+/// compared as f32 (Live's precision).
+fn canon(a: std.mem.Allocator, x: []const u8, ids: *std.StringHashMapUnmanaged(usize)) ![]const u8 {
+    var xml: als.Xml = .{ .src = x };
+    var out: std.ArrayList(u8) = .empty;
+    var depth: usize = 0;
+    var skip: usize = 0; // inside an envelope's view state (Live's editor, not the automation)
+    // an envelope's default event (the value before its first breakpoint) is dropped when a
+    // breakpoint at or before beat 0 follows: Live never plays it (the import drops it too)
+    var held: ?[]const u8 = null;
+    while (true) switch (try xml.next()) {
+        .eof => break,
+        .close => {
+            if (skip == depth) skip = 0;
+            depth -= 1;
+        },
+        .open => |t| {
+            depth += 1;
+            if (skip == 0 and std.mem.eql(u8, t.name, "AutomationTransformViewState")) skip = depth;
+            if (skip != 0) continue;
+            for (0..depth) |_| try out.append(a, ' ');
+            try out.appendSlice(a, t.name);
+            const ev = std.mem.endsWith(u8, t.name, "Event");
+            inline for (.{ "Id", "Value", "Time" }) |k| if (t.attr(k)) |v| {
+                if (std.mem.eql(u8, k, "Id")) {
+                    if (isPointee(t.name)) {
+                        const g = try ids.getOrPut(a, v);
+                        if (!g.found_existing) g.value_ptr.* = ids.count() - 1;
+                        try out.print(a, " Id=#{d}", .{g.value_ptr.*});
+                    } // other Ids: list positions Live renumbers
+                } else if (std.mem.eql(u8, t.name, "PointeeId")) {
+                    if (ids.get(v)) |n| try out.print(a, " ->#{d}", .{n}) else try out.print(a, " ->?{s}", .{v});
+                } else if (ev) {
+                    const f = std.fmt.parseFloat(f64, v) catch 0;
+                    if (std.mem.eql(u8, v, "true") or std.mem.eql(u8, v, "false")) try out.print(a, " {s}={s}", .{ k, v }) else try out.print(a, " {s}={d}", .{ k, @as(f32, @floatCast(f)) });
+                } else try out.print(a, " {s}={s}", .{ k, v });
+            };
+            const txt = std.mem.trim(u8, xml.text(), " \t\r\n");
+            if (txt.len > 0) {
+                try out.append(a, ' ');
+                for (txt) |ch| if (!std.ascii.isWhitespace(ch)) try out.append(a, ch);
+            }
+            try out.append(a, '\n');
+            if (ev) {
+                const tm = std.fmt.parseFloat(f64, t.attr("Time") orelse "0") catch 0;
+                const line_start = std.mem.lastIndexOfScalar(u8, out.items[0 .. out.items.len - 1], '\n').? + 1;
+                if (tm < -1e7) {
+                    // kept: it is the value at the start
+                    held = try std.mem.replaceOwned(u8, a, out.items[line_start..], "Time=-63072000", "Time=0");
+                    out.shrinkRetainingCapacity(line_start);
+                } else if (held) |h| {
+                    if (tm > 0) {
+                        const this = try a.dupe(u8, out.items[line_start..]);
+                        out.shrinkRetainingCapacity(line_start);
+                        try out.appendSlice(a, h);
+                        try out.appendSlice(a, this);
+                    }
+                    held = null;
+                }
+            } else if (held) |h| {
+                try out.appendSlice(a, h); // a default event with nothing after it
+                held = null;
+            }
+        },
+    };
+    return out.items;
+}
+
+/// Envelopes as canonical text, sorted (Live does not care about their order).
+fn canonEnvs(a: std.mem.Allocator, xml: []const u8, ids: *std.StringHashMapUnmanaged(usize)) ![][]const u8 {
+    const es = try elementsOf(a, xml, "AutomationEnvelope");
+    const out = try a.alloc([]const u8, es.len);
+    for (es, out) |e, *o| o.* = try canon(a, e, ids);
+    std.mem.sort([]const u8, out, {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.order(u8, x, y) == .lt;
+        }
+    }.lt);
+    return out;
+}
+
+/// The plug-in devices and envelopes of `x` and `y` are equivalent (`canon`).
+fn expectSamePlugins(a: std.mem.Allocator, x: []const u8, y: []const u8) !void {
+    var ix: std.StringHashMapUnmanaged(usize) = .empty;
+    var iy: std.StringHashMapUnmanaged(usize) = .empty;
+    inline for (.{ "PluginDevice", "AuPluginDevice" }) |tag| {
+        const dx = try elementsOf(a, x, tag);
+        const dy = try elementsOf(a, y, tag);
+        try testing.expectEqual(dx.len, dy.len);
+        for (dx, dy) |ex, ey| try testing.expectEqualStrings(try canon(a, ex, &ix), try canon(a, ey, &iy));
+    }
+    const ex = try canonEnvs(a, x, &ix);
+    const ey = try canonEnvs(a, y, &iy);
+    try testing.expectEqual(ex.len, ey.len);
+    for (ex, ey) |p, q| try testing.expectEqualStrings(p, q);
+}
+
+const d130_set =
+    \\<?xml version="1.0" encoding="UTF-8"?>
+    \\<Ableton Creator="t"><LiveSet><NextPointeeId Value="100"/><Tracks><AudioTrack Id="1"><Name><EffectiveName Value="Fx"/></Name><DeviceChain><DeviceChain><Devices>
+    \\<PluginDevice Id="0"><LomId Value="0"/><IsExpanded Value="true"/><On><LomId Value="0"/><Manual Value="false"/><AutomationTarget Id="40"><LockEnvelope Value="0"/></AutomationTarget></On><Pointee Id="39"/><UserName Value="My Shaper"/>
+    \\  <PluginDesc><Vst3PluginInfo Id="0"><WinPosX Value="253"/><Preset><Vst3Preset Id="0"><Uid><Fields.0 Value="1"/><Fields.1 Value="2"/><Fields.2 Value="3"/><Fields.3 Value="-4"/></Uid><DeviceType Value="2"/>
+    \\  <ProcessorState>0A0B0C</ProcessorState><ControllerState>0D</ControllerState><Name Value="My Preset"/></Vst3Preset></Preset><Name Value="Shaper"/><DeviceType Value="2"/></Vst3PluginInfo></PluginDesc>
+    \\  <ParameterList>
+    \\    <PluginFloatParameter Id="0"><ParameterName Value="Cutoff"/><ParameterId Value="1982"/><VisualIndex Value="0"/><ParameterValue><Manual Value="0.3"/><AutomationTarget Id="41"><LockEnvelope Value="0"/></AutomationTarget><ModulationTarget Id="91"/></ParameterValue></PluginFloatParameter>
+    \\    <PluginEnumParameter Id="1"><ParameterName Value="Mode"/><ParameterId Value="7"/><ParameterValue><Manual Value="1"/><AutomationTarget Id="42"/></ParameterValue></PluginEnumParameter>
+    \\    <PluginFloatParameter Id="2"><ParameterName Value=""/><ParameterId Value="-1"/><ParameterValue><Manual Value="0"/><AutomationTarget Id="47"/></ParameterValue></PluginFloatParameter>
+    \\  </ParameterList></PluginDevice>
+    \\<AuPluginDevice Id="1"><On><Manual Value="true"/><AutomationTarget Id="46"/></On><PluginDesc><AuPluginInfo><Name Value="Box"/><Manufacturer Value="Acme"/>
+    \\  <ComponentType Value="1635083896"/><ComponentSubType Value="1684368505"/><ComponentManufacturer Value="1634758764"/><Preset><AuPreset><Buffer>3C706C6973742F3E</Buffer></AuPreset></Preset></AuPluginInfo></PluginDesc>
+    \\  <ParameterList><PluginFloatParameter Id="0"><ParameterName Value="Mix"/><ParameterId Value="-2"/><ParameterValue><Manual Value="1"/><AutomationTarget Id="43"/></ParameterValue></PluginFloatParameter></ParameterList></AuPluginDevice>
+    \\<PluginDevice Id="2"><On><Manual Value="true"/><AutomationTarget Id="45"/></On><PluginDesc><VstPluginInfo><PlugName Value="Twin"/><Preset><VstPreset><ParameterCount Value="2"/><Buffer>68656C6C6F</Buffer></VstPreset></Preset></VstPluginInfo></PluginDesc>
+    \\  <ParameterList><PluginFloatParameter Id="0"><ParameterName Value="Width"/><ParameterId Value="3"/><ParameterValue><Manual Value="1"/><AutomationTarget Id="44"/></ParameterValue></PluginFloatParameter></ParameterList></PluginDevice>
+    \\</Devices></DeviceChain></DeviceChain>
+    \\<AutomationEnvelopes><Envelopes>
+    \\<AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="40"/></EnvelopeTarget><Automation><Events>
+    \\<BoolEvent Id="1" Time="-63072000" Value="false"/><BoolEvent Id="2" Time="4" Value="true"/><BoolEvent Id="3" Time="8" Value="false"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="1"><EnvelopeTarget><PointeeId Value="41"/></EnvelopeTarget><Automation><Events>
+    \\<FloatEvent Id="1" Time="-63072000" Value="0.5"/><FloatEvent Id="2" Time="0" Value="0.2"/><FloatEvent Id="3" Time="4" Value="0.9"/><FloatEvent Id="4" Time="4" Value="0.2089552283"/><FloatEvent Id="5" Time="5.5" Value="1"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="2"><EnvelopeTarget><PointeeId Value="43"/></EnvelopeTarget><Automation><Events>
+    \\<FloatEvent Id="1" Time="-63072000" Value="1"/><FloatEvent Id="2" Time="2" Value="0.25"/><FloatEvent Id="3" Time="2" Value="0.75"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="3"><EnvelopeTarget><PointeeId Value="44"/></EnvelopeTarget><Automation><Events>
+    \\<FloatEvent Id="1" Time="-63072000" Value="0"/><FloatEvent Id="2" Time="1" Value="1"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="4"><EnvelopeTarget><PointeeId Value="45"/></EnvelopeTarget><Automation><Events>
+    \\<BoolEvent Id="1" Time="-63072000" Value="true"/><BoolEvent Id="2" Time="16" Value="false"/></Events></Automation></AutomationEnvelope>
+    \\</Envelopes></AutomationEnvelopes></AudioTrack></Tracks>
+    \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/><AutomationTarget Id="77"/></Tempo></Mixer>
+    \\<DeviceChain><Devices><AuPluginDevice Id="3"><On><Manual Value="true"/><AutomationTarget Id="51"/></On><PluginDesc><AuPluginInfo><Name Value="Lim"/>
+    \\  <ComponentType Value="1635083896"/><ComponentSubType Value="1819112562"/><ComponentManufacturer Value="1634758764"/></AuPluginInfo></PluginDesc>
+    \\  <ParameterList><PluginFloatParameter Id="0"><ParameterName Value="Ceiling"/><ParameterId Value="0"/><ParameterValue><Manual Value="0.5"/><AutomationTarget Id="50"/></ParameterValue></PluginFloatParameter></ParameterList></AuPluginDevice>
+    \\</Devices></DeviceChain></DeviceChain>
+    \\<AutomationEnvelopes><Envelopes><AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="50"/></EnvelopeTarget><Automation><Events>
+    \\<FloatEvent Id="1" Time="-63072000" Value="0.5"/><FloatEvent Id="2" Time="8" Value="0.1"/></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>
+    \\</MainTrack></LiveSet></Ableton>
+;
+const d130_twin = [_]als.Installed{.{ .format = .vst3, .uid = "0000000A0000000B0000000C0000000D", .name = "Twin" }};
+
+/// Import `xml` (keeping states and kept devices in memory) and render it back.
+fn d130RoundTrip(a: std.mem.Allocator, xml: []const u8) !struct { als.Result, Rendered } {
+    var r = try als.importAlsBytes(testing.allocator, testing.io, xml, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only, .installed = &d130_twin, .keep_states = true });
+    errdefer r.deinit(testing.allocator);
+    const ms = try a.create(MemStates);
+    ms.* = .{ .items = r.report.states };
+    const out = try render(testing.allocator, &r.project, .{ .ctx = ms, .state = MemStates.get });
+    return .{ r, out };
+}
+
+test "D130: plug-ins imported from a set go back as Live stored them, with their automation" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rt = try d130RoundTrip(a, d130_set);
+    defer rt[0].deinit(testing.allocator);
+    defer testing.allocator.free(rt[1].xml);
+    defer rt[1].report.deinit();
+    const c = rt[1].report.counts;
+    try testing.expectEqual(@as(usize, 4), c.kept_devices); // Shaper, Box, Twin (as the VST2), Lim
+    try testing.expectEqual(@as(usize, 5), c.plugin_envelopes); // Shaper on/off + Cutoff, Box Mix, Twin on/off, Lim Ceiling
+    try testing.expectEqual(@as(usize, 1), c.kept_envelopes); // Twin's Width (a VST2 index)
+    try testing.expectEqual(@as(usize, 0), c.automation_lanes); // nothing reported lost
+    // the same devices (identity, preset, parameter list, switch) and envelopes, ids aside
+    try expectSamePlugins(a, d130_set, rt[1].xml);
+    // ids are fresh and below NextPointeeId
+    try testing.expect(std.mem.indexOf(u8, rt[1].xml, "<AutomationTarget Id=\"41\"") == null);
+    // and the set imports again to the same lanes
+    var back = try als.importAlsBytes(testing.allocator, testing.io, rt[1].xml, "/nope/b.als", "/nope/b.3daw", .{ .media = .locate_only, .installed = &d130_twin, .keep_states = true });
+    defer back.deinit(testing.allocator);
+    const t0 = &rt[0].project.tracks.items[0];
+    const t1 = &back.project.tracks.items[0];
+    try testing.expectEqual(t0.auto_lanes.items.len, t1.auto_lanes.items.len);
+    for (t0.auto_lanes.items, t1.auto_lanes.items) |l0, l1| {
+        try testing.expectEqual(l0.addr.param, l1.addr.param);
+        const p0 = try sortedPoints(a, t0, l0.id);
+        const p1 = try sortedPoints(a, t1, l1.id);
+        try testing.expectEqual(p0.len, p1.len);
+        for (p0, p1) |x, y| {
+            try testing.expectEqual(x.tick, y.tick);
+            try testing.expectApproxEqAbs(x.value, y.value, 1e-6);
+        }
+    }
+    // a second trip changes nothing
+    var ms2: MemStates = .{ .items = back.report.states };
+    var again = try render(testing.allocator, &back.project, .{ .ctx = &ms2, .state = MemStates.get });
+    defer testing.allocator.free(again.xml);
+    defer again.report.deinit();
+    try expectSamePlugins(a, rt[1].xml, again.xml);
+}
+
+test "D130: a changed plug-in writes its new state; a changed VST2 twin goes as the twin; switch and new lanes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var r = try als.importAlsBytes(testing.allocator, testing.io, d130_set, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only, .installed = &d130_twin, .keep_states = true });
+    defer r.deinit(testing.allocator);
+    const p = &r.project;
+    const t = &p.tracks.items[0];
+    const sh = t.devices.items[0].id;
+    const box = t.devices.items[1].id;
+    const tw = t.devices.items[2].id;
+    // new settings for Shaper and Twin (as the host saves them), Box switched off, a new lane on Box
+    const new_v3 = try plug.juceVst3State(a, "NEW", "C");
+    var states: std.ArrayList(als.KeptState) = .empty;
+    try states.appendSlice(a, r.report.states);
+    try states.append(a, .{ .path = "plugins/new.bin", .bytes = new_v3 });
+    _ = try p.apply(testing.allocator, .{ .set_plugin_state = .{ .device = sh, .state_path = Name.from("plugins/new.bin") } });
+    _ = try p.apply(testing.allocator, .{ .set_plugin_state = .{ .device = tw, .state_path = Name.from("plugins/new.bin") } });
+    _ = try p.apply(testing.allocator, .{ .set_device_bypass = .{ .device = box, .on = true } });
+    const lane = (try p.apply(testing.allocator, .{ .add_auto_lane = .{ .track = t.id, .addr = .{ .owner = box, .param = 99 } } })).created;
+    const q = time.ticks_per_quarter;
+    _ = try p.apply(testing.allocator, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = 0.25 } });
+    _ = try p.apply(testing.allocator, .{ .add_auto_point = .{ .lane = lane, .tick = 4 * q, .value = 0.75 } });
+    var ms: MemStates = .{ .items = states.items };
+    var out = try render(testing.allocator, p, .{ .ctx = &ms, .state = MemStates.get });
+    defer testing.allocator.free(out.xml);
+    defer out.report.deinit();
+    const x = out.xml;
+    try testing.expectEqual(@as(usize, 3), out.report.counts.kept_devices); // Twin now goes as the twin
+    // Shaper: the new state, the rest as Live stored it (its preset name, window, user name)
+    const devs = try elementsOf(a, x, "PluginDevice");
+    try testing.expectEqual(@as(usize, 2), devs.len);
+    try testing.expect(std.mem.indexOf(u8, devs[0], "4E4557") != null); // "NEW"
+    try testing.expect(std.mem.indexOf(u8, devs[0], "0A0B0C") == null);
+    try testing.expect(std.mem.indexOf(u8, devs[0], "<Name Value=\"My Preset\"") != null);
+    try testing.expect(std.mem.indexOf(u8, devs[0], "<WinPosX Value=\"253\"") != null);
+    // Twin: the VST3 it plays (class 0000000A…), its on/off envelope kept, the VST2 envelope not
+    try testing.expect(std.mem.indexOf(u8, devs[1], "<Vst3PluginInfo") != null);
+    try testing.expect(std.mem.indexOf(u8, devs[1], "<Fields.0 Value=\"10\"") != null);
+    try testing.expect(std.mem.indexOf(u8, x, "Time=\"1\" Value=\"1\"") == null); // Width's envelope
+    var found_line = false;
+    for (out.report.lines) |l| found_line = found_line or std.mem.indexOf(u8, l, "VST2 automation is not exported") != null;
+    try testing.expect(found_line);
+    // Box: off, and parameter 99 added to its list, automated
+    const box_x = (try elementsOf(a, x, "AuPluginDevice"))[0];
+    try testing.expect(std.mem.indexOf(u8, box_x, "<Manual Value=\"false\"") != null);
+    const pid = std.mem.indexOf(u8, box_x, "<ParameterId Value=\"99\"").?;
+    const tgt = attrAfter(box_x[pid..], "<AutomationTarget Id=\"").?;
+    const env_key = try std.fmt.allocPrint(a, "<PointeeId Value=\"{s}\"", .{tgt});
+    try testing.expect(std.mem.indexOf(u8, x, env_key) != null);
+    // re-import: the new lane is back on parameter 99, the switch is off
+    var back = try als.importAlsBytes(testing.allocator, testing.io, x, "/nope/b.als", "/nope/b.3daw", .{ .media = .locate_only, .installed = &d130_twin });
+    defer back.deinit(testing.allocator);
+    const bt = &back.project.tracks.items[0];
+    try testing.expect(bt.devices.items[1].bypass);
+    var has99 = false;
+    for (bt.auto_lanes.items) |l| has99 = has99 or (l.addr.owner == bt.devices.items[1].id and l.addr.param == 99);
+    try testing.expect(has99);
+}
+
+test "D130: plug-ins made here get a parameter list for their automation; curves and holds become events" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Synth bus") } })).created;
+    const v3 = (try p.apply(gpa, .{ .add_plugin = .{ .track = t, .format = .vst3, .uid = Name.from("ABCDEF019182FAEB4361626C43474C33"), .name = Name.from("Shaper") } })).created;
+    const au = (try p.apply(gpa, .{ .add_plugin = .{ .track = t, .format = .au, .uid = Name.from("aufx:dely:appl"), .name = Name.from("AUDelay") } })).created;
+    const l1 = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = t, .addr = .{ .owner = v3, .param = 0x80000001 } } })).created;
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = l1, .tick = q, .value = 0.1 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = l1, .tick = 2 * q, .value = 0.9 } });
+    const hold = (try p.apply(gpa, .{ .add_auto_point = .{ .lane = l1, .tick = 4 * q, .value = 0.3 } })).created;
+    _ = try p.apply(gpa, .{ .set_auto_shape = .{ .point = hold, .shape = .hold } });
+    const l2 = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = t, .addr = .{ .owner = au, .param = P.params.device_on } } })).created;
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = l2, .tick = 0, .value = 1 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = l2, .tick = 3 * q - 1, .value = 1 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = l2, .tick = 3 * q, .value = 0 } });
+    var out = try render(gpa, &p, .{});
+    defer gpa.free(out.xml);
+    defer out.report.deinit();
+    const x = out.xml;
+    try testing.expectEqual(@as(usize, 2), out.report.counts.plugin_envelopes);
+    try testing.expectEqual(@as(usize, 0), out.report.counts.automation_lanes);
+    // the VST3's list holds parameter 0x80000001 (Live writes ids signed), its envelope aims at it
+    const dev = (try elementsOf(a, x, "PluginDevice"))[0];
+    const pid = std.mem.indexOf(u8, dev, "<ParameterId Value=\"-2147483647\"").?;
+    const tgt = attrAfter(dev[pid..], "<AutomationTarget Id=\"").?;
+    try testing.expectEqualStrings("0.1", attrAfter(dev[pid..], "<Manual Value=\"").?);
+    const envs = try elementsOf(a, x, "AutomationEnvelope");
+    try testing.expectEqual(@as(usize, 2), envs.len);
+    try testing.expectEqualStrings(tgt, attrAfter(envs[0], "<PointeeId Value=\"").?);
+    // default 0.1, 0.1 at beat 1, 0.9 at beat 2, held until beat 4, then 0.3
+    try testing.expect(std.mem.indexOf(u8, envs[0], "Time=\"-63072000\" Value=\"0.1\"") != null);
+    try testing.expect(std.mem.indexOf(u8, envs[0], "Time=\"1\" Value=\"0.1\"") != null);
+    try testing.expect(std.mem.indexOf(u8, envs[0], "Time=\"2\" Value=\"0.9\"") != null);
+    try testing.expect(std.mem.indexOf(u8, envs[0], "Time=\"4\" Value=\"0.9\"") != null);
+    try testing.expect(std.mem.indexOf(u8, envs[0], "Time=\"4\" Value=\"0.3\"") != null);
+    // the AU's switch: on, off at beat 3 (the point one tick before is the step's hold)
+    const au_x = (try elementsOf(a, x, "AuPluginDevice"))[0];
+    const on_t = attrAfter(au_x[std.mem.indexOf(u8, au_x, "<On>").?..], "<AutomationTarget Id=\"").?;
+    try testing.expectEqualStrings(on_t, attrAfter(envs[1], "<PointeeId Value=\"").?);
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, envs[1], "<BoolEvent "));
+    try testing.expect(std.mem.indexOf(u8, envs[1], "Time=\"3\" Value=\"false\"") != null);
+    // every pointee id is unique and below NextPointeeId
+    const next = try std.fmt.parseInt(u64, attrAfter(x, "<NextPointeeId Value=\"").?, 10);
+    var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, x, i, "Target Id=\"")) |s| {
+        const v = attrAfter(x[s..], "Target Id=\"").?;
+        const n = try std.fmt.parseInt(u64, v, 10);
+        try testing.expect(n < next);
+        try testing.expect(!(try seen.getOrPut(a, n)).found_existing);
+        i = s + 10;
+    }
+    // and it imports back to the same lanes
+    var back = try als.importAlsBytes(gpa, testing.io, x, "/nope/b.als", "/nope/b.3daw", .{ .media = .locate_only });
+    defer back.deinit(gpa);
+    const bt = &back.project.tracks.items[0];
+    try testing.expectEqual(@as(usize, 2), bt.auto_lanes.items.len);
+    try testing.expectEqual(@as(u32, 0x80000001), bt.auto_lanes.items[0].addr.param);
+}
+
+test "D130: a frozen track goes unfrozen with its devices, its frozen audio on a take lane" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    const q = time.ticks_per_quarter;
+    _ = try p.addMedia(gpa, "media/0001-take.wav", 48000, 2, 480000);
+    _ = try p.addMedia(gpa, "media/0002-Synth freeze.wav", 48000, 2, 96000 * 4);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Synth") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 8 * q } });
+    _ = try p.apply(gpa, .{ .add_plugin = .{ .track = t, .format = .au, .uid = Name.from("aufx:dely:appl"), .name = Name.from("AUDelay") } });
+    _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Dry") } });
+    _ = try p.apply(gpa, .{ .set_track_freeze = .{ .track = t, .media = 2, .start = 4 * q } });
+    const refs = [_]MediaRef{ .{ .abs = "/p/media/0001-take.wav", .rel = "media/0001-take.wav", .exists = true }, .{ .abs = "/p/media/0002-Synth freeze.wav", .rel = "media/0002-Synth freeze.wav", .exists = true } };
+    var out = try render(gpa, &p, .{ .media = &refs });
+    defer gpa.free(out.xml);
+    defer out.report.deinit();
+    const x = out.xml;
+    try testing.expectEqual(@as(usize, 1), out.report.counts.frozen_tracks);
+    try testing.expectEqual(@as(usize, 1), out.report.counts.audio_clips); // the take, not the freeze
+    const tracks = try elementsOf(a, x, "AudioTrack");
+    try testing.expectEqual(@as(usize, 2), tracks.len);
+    const fz = tracks[0];
+    // never Live's frozen layout (a guessed one crashed Live): unfrozen, freeze sequencer empty
+    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, x, "<Freeze Value=\"true\""));
+    const seq = fz[std.mem.indexOf(u8, fz, "<FreezeSequencer>").?..std.mem.indexOf(u8, fz, "</FreezeSequencer>").?];
+    try testing.expect(std.mem.indexOf(u8, seq, "<AudioClip ") == null);
+    // the devices and the main clip play; the frozen file sits on the take lane "3DAW freeze"
+    try testing.expect(std.mem.indexOf(u8, fz, "<AuPluginDevice") != null);
+    const lanes = fz[std.mem.indexOf(u8, fz, "<TakeLanes>").?..std.mem.lastIndexOf(u8, fz, "</TakeLanes>").?];
+    try testing.expect(std.mem.indexOf(u8, lanes, "<Name Value=\"3DAW freeze\"") != null);
+    const clip = (try elementsOf(a, lanes, "AudioClip"))[0];
+    try testing.expect(std.mem.indexOf(u8, clip, "0002-Synth freeze.wav") != null);
+    try testing.expectEqualStrings("4", attrAfter(clip, "<CurrentStart Value=\"").?);
+    try testing.expectEqualStrings("20", attrAfter(clip, "<CurrentEnd Value=\"").?); // 8 s at 120 BPM
+    // Live 12.2 refuses a sample's SourceContext with a <Value /> wrapper (the set is "corrupt")
+    try testing.expect(std.mem.indexOf(u8, clip, "<SourceContext />") != null);
+    var found = false;
+    for (out.report.lines) |l| found = found or std.mem.indexOf(u8, l, "written unfrozen") != null;
+    try testing.expect(found);
+    // the set imports again: the take plays, the frozen audio comes back as a playlist
+    var back = try als.importAlsBytes(gpa, testing.io, x, "/nope/b.als", "/nope/b.3daw", .{ .media = .locate_only });
+    defer back.deinit(gpa);
+    const bt = &back.project.tracks.items[0];
+    try testing.expectEqual(@as(usize, 1), bt.playlists.items.len);
+    var main_clips: usize = 0;
+    for (bt.clips.items) |c| main_clips += @intFromBool(c.lane == P.none);
+    try testing.expectEqual(@as(usize, 1), main_clips);
 }
 
 test "D100: a Live device 3DAW lacks survives als → 3daw → als as Live's own XML, ids renumbered" {

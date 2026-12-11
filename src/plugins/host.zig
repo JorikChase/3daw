@@ -72,6 +72,12 @@ pub const Instance = struct {
     touches: T.TouchQueue = .{},
     latency_cache: std.atomic.Value(u32) = .init(0),
     marker: Marker,
+    /// D130 (main thread): the plug-in may hold settings its last saved / restored state does
+    /// not: set by a parameter change from the host, a new state, its editor opening, an edit in
+    /// its editor. The app clears it once the state is restored or saved; a plug-in nobody
+    /// edited keeps the state file it was loaded from (its own re-serialisation, a save-time
+    /// stamp say, is not a change).
+    edited: bool = false,
 
     fn mark(self: *const Instance) ?*const Marker {
         return if (self.backend == .sandbox) null else &self.marker;
@@ -188,20 +194,27 @@ pub const Instance = struct {
     /// the next block; with no audio running, CLAP gets it through params.flush in `idle`).
     /// `value` is normalised 0..1. False if the queue is full.
     pub fn setParam(self: *Instance, id: u32, value: f64) bool {
+        self.edited = true;
         return self.queue.push(id, std.math.clamp(value, 0, 1));
     }
 
     /// Main thread: edits made in the plugin's own editor since the last call (D51 capture), in
     /// order: begin / change / end, values normalised. Works in process and sandboxed.
     pub fn drainTouches(self: *Instance, out: []T.ParamTouch) usize {
-        switch (self.backend) {
-            .sandbox => |b| return b.drainTouches(out),
-            else => {
+        const n: usize = switch (self.backend) {
+            .sandbox => |b| b.drainTouches(out),
+            else => blk: {
                 var n: usize = 0;
                 while (n < out.len) : (n += 1) out[n] = self.touches.pop() orelse break;
-                return n;
+                break :blk n;
             },
-        }
+        };
+        // a user's gesture (begin / end); a bare change can be the plug-in itself settling after
+        // its state was restored, which edits nothing
+        for (out[0..n]) |t| if (t.phase != .change) {
+            self.edited = true;
+        };
+        return n;
     }
 
     /// Main thread. Values normalised (see `Param`). Strings and the slice live in `arena`.
@@ -275,6 +288,7 @@ pub const Instance = struct {
     }
 
     pub fn setState(self: *Instance, data: []const u8) !void {
+        self.edited = true;
         {
             const enter = Enter.begin(self.mark());
             defer enter.end();
@@ -298,6 +312,7 @@ pub const Instance = struct {
     /// Opens the plugin's own editor in a separate NSWindow (main thread). A sandboxed plugin's
     /// window belongs to its child process.
     pub fn openEditor(self: *Instance) !void {
+        self.edited = true;
         const enter = Enter.begin(self.mark());
         defer enter.end();
         switch (self.backend) {
@@ -315,6 +330,7 @@ pub const Instance = struct {
     /// error.Sandboxed (use `openEditor`, a floating window). Resizable editors take `rect`'s
     /// size; fixed-size ones keep theirs (read it from `takeEditorResize`).
     pub fn openEditorInView(self: *Instance, parent: *anyopaque, rect: T.Rect) !void {
+        self.edited = true;
         const enter = Enter.begin(self.mark());
         defer enter.end();
         switch (self.backend) {

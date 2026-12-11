@@ -444,6 +444,7 @@ fn fieldDescription(comptime name: []const u8) ?[]const u8 {
         .{ "bend", "Per-note pitch offset in semitones, -48..48 (CLAP tuning / MPE pitch bend)." },
         .{ "pressure", "Per-note pressure 0..1." },
         .{ "timbre", "Per-note timbre 0..1, rest 0.5 (MPE CC74 / CLAP brightness)." },
+        .{ "origin", "Leave empty (set by .als import: the Live device element kept in the project)." },
         .{ "uid", "Plugin id from plugin_list (VST3 class id, AU type:subtype:manufacturer, CLAP id). instrument_set: empty removes the instrument." },
         .{ "track", "Track id (from project_get or track.add's `created`)." },
         .{ "clip", "Clip id." },

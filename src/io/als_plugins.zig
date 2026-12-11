@@ -24,7 +24,8 @@ pub const DevX = struct {
     /// The device element's tag (`PluginDevice`, `AuPluginDevice`, `Eq8`, ...).
     tag: []const u8,
     /// D100: the device element's own XML (from its opening `<` to its end), for keeping a Live
-    /// device 3DAW has no counterpart for as a placeholder that export can write back.
+    /// device 3DAW has no counterpart for as a placeholder that export can write back; D130: kept
+    /// with an imported plug-in too (`keptDevice`).
     raw: []const u8 = "",
     format: Format = .none,
     on: bool = true,
@@ -150,6 +151,103 @@ pub fn paramOf(d: *const DevX, target: []const u8) ?*const DevX.Param {
     if (target.len == 0) return null;
     for (d.params.items) |*p| if (p.target.len > 0 and eq(p.target, target)) return p;
     return null;
+}
+
+/// D130: whether `target` is one of the device's own automation / modulation targets.
+pub fn ownsTarget(d: *const DevX, target: []const u8) bool {
+    if (target.len == 0) return false;
+    const key = "Target Id=\"";
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, d.raw, i, key)) |a| {
+        const v = a + key.len;
+        const e = std.mem.indexOfScalarPos(u8, d.raw, v, '"') orelse return false;
+        if (eq(d.raw[v..e], target)) return true;
+        i = e;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- kept device (D130)
+//
+// A plug-in imported from a set keeps its device element as Live wrote it, in the project folder
+// (`PluginRef.origin`, "plugins/<hash>.als.xml"):
+//
+//   <KeptLiveDevice State="plugins/<hash>.bin">      the state file made from it at import
+//   <PluginDevice Id="0"> … </PluginDevice>           the element, as in the set
+//   <KeptEnvelopes>                                   envelopes aimed at it that are not lanes
+//   <AutomationEnvelope Id="0"> … </AutomationEnvelope>
+//   </KeptEnvelopes>
+//   </KeptLiveDevice>
+//
+// `.als` export (als_write) writes the element back with fresh pointee ids, the current on/off,
+// the current state when it changed, and the plug-in's lanes as envelopes.
+
+/// The kept-device file for `d` (`state` = the state file made from it, `envs` = raw envelopes).
+pub fn keptDevice(ar: std.mem.Allocator, d: *const DevX, state: []const u8, envs: []const []const u8) std.mem.Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(ar, "<KeptLiveDevice State=\"{s}\">\n", .{state});
+    try dedent(&out, ar, d.raw);
+    try out.append(ar, '\n');
+    if (envs.len > 0) {
+        try out.appendSlice(ar, "<KeptEnvelopes>\n");
+        for (envs) |e| {
+            try dedent(&out, ar, e);
+            try out.append(ar, '\n');
+        }
+        try out.appendSlice(ar, "</KeptEnvelopes>\n");
+    }
+    try out.appendSlice(ar, "</KeptLiveDevice>\n");
+    return out.items;
+}
+
+/// An element cut from an indented document: every line after the first loses the indentation
+/// of the last (closing) line, so the element starts at column 0.
+fn dedent(out: *std.ArrayList(u8), ar: std.mem.Allocator, raw: []const u8) !void {
+    const nl = std.mem.lastIndexOfScalar(u8, raw, '\n') orelse return out.appendSlice(ar, raw);
+    var n: usize = nl + 1;
+    while (n < raw.len and (raw[n] == '\t' or raw[n] == ' ')) n += 1;
+    const base = raw[nl + 1 .. n];
+    var it = std.mem.splitScalar(u8, raw, '\n');
+    var first = true;
+    while (it.next()) |l| {
+        if (!first) try out.append(ar, '\n');
+        try out.appendSlice(ar, if (!first and std.mem.startsWith(u8, l, base)) l[base.len..] else l);
+        first = false;
+    }
+}
+
+pub const Kept = struct {
+    /// The state file made from the element at import ("" = it held none).
+    state: []const u8,
+    /// The device element.
+    device: []const u8,
+    /// Raw `AutomationEnvelope` elements.
+    envs: []const []const u8,
+};
+
+/// A kept-device file, or null when it is not one. Slices point into `bytes`.
+pub fn parseKept(ar: std.mem.Allocator, bytes: []const u8) std.mem.Allocator.Error!?Kept {
+    const head = "<KeptLiveDevice State=\"";
+    if (!std.mem.startsWith(u8, bytes, head)) return null;
+    const q = std.mem.indexOfScalarPos(u8, bytes, head.len, '"') orelse return null;
+    const body0 = (std.mem.indexOfScalarPos(u8, bytes, q, '\n') orelse return null) + 1;
+    const end = std.mem.lastIndexOf(u8, bytes, "</KeptLiveDevice>") orelse return null;
+    var dev_end = end;
+    var envs: std.ArrayList([]const u8) = .empty;
+    if (std.mem.indexOfPos(u8, bytes, body0, "\n<KeptEnvelopes>\n")) |k| {
+        dev_end = k;
+        var i = k;
+        while (std.mem.indexOfPos(u8, bytes, i, "<AutomationEnvelope ")) |a| {
+            if (a >= end) break;
+            const close = "</AutomationEnvelope>";
+            const b = std.mem.indexOfPos(u8, bytes, a, close) orelse return null;
+            try envs.append(ar, bytes[a .. b + close.len]);
+            i = b + close.len;
+        }
+    }
+    const dev = std.mem.trim(u8, bytes[body0..dev_end], " \t\r\n");
+    if (dev.len < 3 or dev[0] != '<') return null;
+    return .{ .state = bytes[head.len..q], .device = dev, .envs = envs.items };
 }
 
 fn eq(a: []const u8, b: []const u8) bool {

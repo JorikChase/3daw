@@ -621,6 +621,11 @@ const DevTarget = struct { dev: usize, path: []const []const u8, id: []const u8 
 /// has no counterpart for, so export can write it back).
 const EnvX = struct { target: []const u8, events: std.ArrayList([2]f64) = .empty, raw: []const u8 = "" };
 
+/// Offset of the `<` of the tag just read (its name points into `xml`).
+fn tagStart(xml: []const u8, t: Xml.Tag) usize {
+    return @intFromPtr(t.name.ptr) - @intFromPtr(xml.ptr) - 1;
+}
+
 const SetX = struct {
     creator: []const u8 = "",
     tempo: f64 = 120,
@@ -720,7 +725,6 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
     var clip_depth: usize = 0;
     var dev: ?plug.DevX = null;
     var dev_depth: usize = 0;
-    var dev_start: usize = 0;
     // automation envelope being read (track or main)
     var env_depth: usize = 0;
     var env_points: usize = 0;
@@ -728,6 +732,8 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
     var env_events: std.ArrayList([2]f64) = .empty;
     var env_start: usize = 0;
     var main_base: usize = 0;
+    // D130: where the device element being read starts (its raw XML is kept)
+    var dev_start: usize = 0;
 
     while (true) {
         switch (try x.next()) {
@@ -808,8 +814,8 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     } else if (L == 8 and eqPath(s[0..7], 4, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
                         counts.devices += 1;
                         dev = .{ .tag = t.name, .bi = .{ .kind = plug.builtin.kindOf(t.name) } };
-                        dev_start = std.mem.lastIndexOfScalar(u8, xml[0..x.pos], '<') orelse x.pos;
                         dev_depth = L;
+                        dev_start = tagStart(xml, t);
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "MainSequencer", "Sample", "ArrangerAutomation", "Events", "AudioClip" })) {
                         clip = .{ .time = fnum(t.attr("Time")) };
                         clip_depth = L;
@@ -902,8 +908,8 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     } else if (L == 7 and eqPath(s[0..6], 3, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
                         counts.devices += 1;
                         dev = .{ .tag = t.name, .bi = .{ .kind = plug.builtin.kindOf(t.name) } };
-                        dev_start = std.mem.lastIndexOfScalar(u8, xml[0..x.pos], '<') orelse x.pos;
                         dev_depth = L;
+                        dev_start = tagStart(xml, t);
                     } else if (eqPath(s, 3, &.{ "AutomationEnvelopes", "Envelopes", "AutomationEnvelope" })) {
                         env_depth = L;
                         env_points = 0;
@@ -936,7 +942,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                 }
                 if (dev != null and L == dev_depth) {
                     var d = dev.?;
-                    if (dev_start < x.pos) d.raw = xml[dev_start..x.pos];
+                    d.raw = xml[dev_start..x.pos];
                     d.name = try decode(ar, d.name);
                     d.user_name = try decode(ar, d.user_name);
                     if (track) |*tr| {
@@ -1907,10 +1913,26 @@ const Builder = struct {
                 },
             };
         }
+        defer if (blob) |bl| b.gpa.free(bl);
+        // same naming as the app's own saves (plugin_ctl.saveStates)
+        var nb: [48]u8 = undefined;
+        const rel: []const u8 = if (blob) |bl| try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.bin", .{std.hash.Wyhash.hash(0x3da3, bl)}) else "";
+        // D130: the device element as Live stored it (and its envelopes that cannot be lanes),
+        // so `.als` export writes it back unchanged where nothing changed here
+        const kept = try plug.keptDevice(b.ar, d, rel, try b.unmappedEnvs(d, envs));
+        var ob: [48]u8 = undefined;
+        const origin = try std.fmt.bufPrint(&ob, "plugins/{x:0>16}.als.xml", .{std.hash.Wyhash.hash(0x3da3, kept)});
+        if (b.opts.media == .copy) {
+            var pd = try Io.Dir.cwd().createDirPathOpen(b.io, b.project_dir, .{});
+            defer pd.close(b.io);
+            try pd.createDirPath(b.io, "plugins");
+            try pd.writeFile(b.io, .{ .sub_path = origin, .data = kept });
+        }
+        if (b.opts.keep_states) try b.states.append(b.ar, .{ .path = try b.ar.dupe(u8, origin), .bytes = kept });
         const dev = if (instrument)
-            try b.cmd(.{ .set_instrument = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } })
+            try b.cmd(.{ .set_instrument = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()), .origin = Name.from(origin) } })
         else
-            try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } });
+            try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()), .origin = Name.from(origin) } });
         if (instrument) counts.instruments_imported += 1;
         // an automated on/off switch: the lane decides (Live's automation overrides the switch)
         if (!d.on and !onAutomated(d, envs)) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
@@ -1920,10 +1942,6 @@ const Builder = struct {
 
         var has_state = false;
         if (blob) |bl| {
-            defer b.gpa.free(bl);
-            // same naming as the app's own saves (plugin_ctl.saveStates)
-            var nb: [48]u8 = undefined;
-            const rel = try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.bin", .{std.hash.Wyhash.hash(0x3da3, bl)});
             if (b.opts.media == .copy) {
                 var pd = try Io.Dir.cwd().createDirPathOpen(b.io, b.project_dir, .{});
                 defer pd.close(b.io);
@@ -1937,6 +1955,19 @@ const Builder = struct {
             has_state = true;
         }
         try b.plugins.append(b.ar, .{ .track = track_name, .name = d.displayName(), .format = format, .uid = try b.ar.dupe(u8, uid), .device = dev, .state = has_state });
+    }
+
+    /// D130: the raw envelopes aimed at device `d` that do not become 3DAW lanes (a VST2's
+    /// parameters, a target outside the parameter list); kept with the device for `.als` export.
+    fn unmappedEnvs(b: *Builder, d: *const plug.DevX, envs: []const EnvX) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        for (envs) |*e| {
+            if (e.events.items.len == 0 or e.raw.len == 0 or !plug.ownsTarget(d, e.target)) continue;
+            if (d.on_target.len > 0 and std.mem.eql(u8, e.target, d.on_target)) continue;
+            if (d.format != .vst2 and plug.paramOf(d, e.target) != null) continue;
+            try out.append(b.ar, e.raw);
+        }
+        return out.items;
     }
 
     /// D100: a Live device with no 3DAW counterpart → a `live` plug-in placeholder in its place
@@ -3122,12 +3153,12 @@ test "D130: plug-in parameter and on/off automation import as lanes of the plug-
     }
     // the parameter's own id (1982), Live's normalised values as they are
     const cut = try Lane.points(t, sh.id, 1982, &buf);
-    try testing.expectEqual(@as(usize, 3), cut.len);
-    try testing.expectEqual(@as(f32, 0.5), cut[0].value);
-    try testing.expectEqual(@as(core.Tick, 1), cut[1].tick); // the default and beat 0 kept in order
-    try testing.expectApproxEqAbs(@as(f32, 0.2), cut[1].value, 1e-6);
-    try testing.expectEqual(time.quarters(4), cut[2].tick);
-    try testing.expectApproxEqAbs(@as(f32, 0.9), cut[2].value, 1e-6);
+    // D100: the default event (0.5) never plays when a breakpoint sits at beat 0: dropped
+    try testing.expectEqual(@as(usize, 2), cut.len);
+    try testing.expectEqual(@as(core.Tick, 0), cut[0].tick);
+    try testing.expectApproxEqAbs(@as(f32, 0.2), cut[0].value, 1e-6);
+    try testing.expectEqual(time.quarters(4), cut[1].tick);
+    try testing.expectApproxEqAbs(@as(f32, 0.9), cut[1].value, 1e-6);
     try testing.expectError(error.NoLane, Lane.points(t, sh.id, 7, &buf)); // Mode: not automated
     // AU: the id as Live writes it (signed) keeps its bits; a step at beat 2 stays in order
     const mix = try Lane.points(t, box.id, 0xFFFF_FFFE, &buf);
