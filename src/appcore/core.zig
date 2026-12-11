@@ -200,6 +200,9 @@ pub const Core = struct {
     analysis_ns: i96 = 0,
     /// R27 H3: the History panel's graph (rebuilt when the history changed).
     hist_graph: ?core.history.graph.Graph = null,
+    /// R27 H4: the open compare view and merge / pick plan (History panel, MCP).
+    hist_cmp: ?core.history.merge.Diff = null,
+    hist_plan: ?core.history.merge.Plan = null,
 
     pub fn init(gpa: std.mem.Allocator, io: Io, project: *core.Project, history: *core.History, media: **io_mod.MediaStore, eng: *engine.Engine, host: Host) Core {
         return .{ .gpa = gpa, .io = io, .project = project, .history = history, .media = media, .eng = eng, .host = host, .eqc = .{ .gpa = gpa, .eng = eng, .io = io }, .tunec = .{ .gpa = gpa } };
@@ -208,6 +211,7 @@ pub const Core = struct {
     pub fn deinit(c: *Core) void {
         const gpa = c.gpa;
         if (c.hist_graph) |*g| g.deinit();
+        c.closeCompare();
         c.eqc.deinit();
         c.tunec.deinit();
         c.sess.deinit(gpa);
@@ -386,9 +390,38 @@ pub const Core = struct {
         return &c.hist_graph.?;
     }
 
+    /// R27 H4: the open compare view (null when closed).
+    pub fn historyCompare(c: *Core) ?*const core.history.merge.Diff {
+        return if (c.hist_cmp) |*d| d else null;
+    }
+
+    /// R27 H4: the open merge / pick plan; dropped once the head moved (it was made for the old one).
+    pub fn historyPlan(c: *Core) ?*const core.history.merge.Plan {
+        const pl = if (c.hist_plan) |*x| x else return null;
+        if (pl.ours != c.history.headNode()) {
+            pl.deinit();
+            c.hist_plan = null;
+            return null;
+        }
+        return pl;
+    }
+
+    pub fn closeCompare(c: *Core) void {
+        if (c.hist_cmp) |*d| d.deinit();
+        c.hist_cmp = null;
+        if (c.hist_plan) |*x| x.deinit();
+        c.hist_plan = null;
+    }
+
+    fn setPlan(c: *Core, pl: core.history.merge.Plan) void {
+        if (c.hist_plan) |*x| x.deinit();
+        c.hist_plan = pl;
+    }
+
     /// R27 H3: a History panel action on the local history (the shell refuses it while sharing).
     /// Media is append-only and outside undo: entries the target state lacks are carried along.
     pub fn historyNav(c: *Core, r: T.HistoryReq) !void {
+        const nil32 = std.math.maxInt(u32);
         const h = c.history;
         const gpa = c.gpa;
         var media = try c.project.media.clone(gpa);
@@ -401,6 +434,35 @@ pub const Core = struct {
             .fork => _ = try h.forkAt(gpa, c.project, if (r.node == std.math.maxInt(u32)) h.headNode() else r.node, r.name),
             .name => try h.nameNode(gpa, c.project, if (r.node == std.math.maxInt(u32)) h.headNode() else r.node, r.name),
             .rename_branch => try h.renameBranch(gpa, r.branch, r.name),
+            .compare => {
+                const a = if (r.node == nil32) h.headNode() else r.node;
+                const d = try h.compare(gpa, c.project, a, r.node_b);
+                if (c.hist_cmp) |*o| o.deinit();
+                c.hist_cmp = d;
+                return; // nothing moved
+            },
+            .merge_plan => {
+                c.setPlan(try h.mergePlan(gpa, c.project, r.node_b));
+                return;
+            },
+            .pick_plan => {
+                const from = if (r.node == nil32) h.parentOf(r.node_b) else r.node;
+                c.setPlan(try h.pickPlan(gpa, c.project, from, r.node_b));
+                return;
+            },
+            .apply_plan => {
+                const pl = c.historyPlan() orelse return error.NoPlan;
+                const take = try gpa.alloc(bool, pl.conflicts.len);
+                defer gpa.free(take);
+                for (take, 0..) |*x, i| x.* = i < r.choices.len and r.choices[i] == 't';
+                _ = try h.applyPlan(gpa, c.project, pl, take);
+                c.closeCompare();
+            },
+            .close_compare => {
+                c.closeCompare();
+                return;
+            },
+            .ab_render, .ab_select, .ab_play, .ab_stop => return error.Unsupported, // the shell's
         }
         if (c.project.media.items.len < media.items.len)
             try c.project.media.appendSlice(gpa, media.items[c.project.media.items.len..]);

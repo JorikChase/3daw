@@ -1,0 +1,426 @@
+{
+ "part": "history-merge",
+ "date": "2026-12-11",
+ "passed": 33,
+ "total": 33,
+ "checks": [
+  {
+   "step": "setup",
+   "id": "main.line",
+   "pass": true,
+   "detail": "base 4, main tip 7"
+  },
+  {
+   "step": "setup",
+   "id": "idea.branch",
+   "pass": true,
+   "detail": "branches ['Untitled', 'Idea']; Idea tip 13"
+  },
+  {
+   "step": "setup",
+   "id": "same.entity.id",
+   "pass": true,
+   "detail": "main's clip 5 and Idea's clip 5: the same id (both branches count from the fork point)"
+  },
+  {
+   "step": "setup",
+   "id": "back.on.main",
+   "pass": true,
+   "detail": "head 7"
+  },
+  {
+   "step": "compare",
+   "id": "b.chosen.no.jump",
+   "pass": true,
+   "detail": "head stays 7; Compare enabled"
+  },
+  {
+   "step": "compare",
+   "id": "panel.view",
+   "pass": true,
+   "detail": "compare view {'a': 7, 'b': 13, 'added': 2, 'removed': 1, 'changed': 3, 'total': 6}"
+  },
+  {
+   "step": "compare",
+   "id": "counts",
+   "pass": true,
+   "detail": "counts {'track': {'added': 0, 'removed': 0, 'changed': 2}, 'clip': {'added': 1, 'removed': 1, 'changed': 1}, 'device': {'added': 1, 'removed': 0, 'changed': 0}}: Verse changed; Main hit (A only) removed and Idea hit (B only) added although both have id 5"
+  },
+  {
+   "step": "compare",
+   "id": "verse.detail",
+   "pass": true,
+   "detail": "gain db -3 → -9; start 0 → 2822400"
+  },
+  {
+   "step": "compare",
+   "id": "mini.rows",
+   "pass": true,
+   "detail": "rows [('Bass', 'changed', 0), ('Perc', 'changed', 1), ('Main', 'same', 0)]"
+  },
+  {
+   "step": "compare",
+   "id": "mini.boxes",
+   "pass": true,
+   "detail": "3 clip boxes, 1 moved"
+  },
+  {
+   "step": "ab",
+   "id": "rendered",
+   "pass": true,
+   "detail": "4.00 s each, render 150 ms, A.wav/B.wav same size: True"
+  },
+  {
+   "step": "ab",
+   "id": "differ",
+   "pass": true,
+   "detail": "RMS A -20.1 dB, B -20.4 dB, peak |A−B| -9.7 dB"
+  },
+  {
+   "step": "ab",
+   "id": "switch.b",
+   "pass": true,
+   "detail": "which B, playing False (never played)"
+  },
+  {
+   "step": "ab",
+   "id": "switch.a",
+   "pass": true,
+   "detail": "A again"
+  },
+  {
+   "step": "ab",
+   "id": "identical.when.same",
+   "pass": true,
+   "detail": "A vs A: peak diff -150 dB"
+  },
+  {
+   "step": "merge",
+   "id": "plan.two.conflicts",
+   "pass": true,
+   "detail": "['Clip \"Verse\" on \"Bass\" · gain db', 'Track \"Bass\" · gain db']"
+  },
+  {
+   "step": "merge",
+   "id": "plan.values",
+   "pass": true,
+   "detail": "clip gain mine -3 / theirs -9 (base 0); track gain mine -6 / theirs -2"
+  },
+  {
+   "step": "merge",
+   "id": "plan.auto",
+   "pass": true,
+   "detail": "6 automatic changes, 2 entities renumbered, base 4; ['Clip \"Verse\" on \"Bass\" changed', 'Clip \"Idea hit\" on \"Drums\" added', 'Device \"eq\" on \"Drums\" added', 'Track \"Drums\" changed']"
+  },
+  {
+   "step": "merge",
+   "id": "panel.plan",
+   "pass": true,
+   "detail": "panel plan {'mode': 'merge', 'auto': 6, 'conflicts': 2, 'theirs': 0, 'base': 4, 'from': 13}"
+  },
+  {
+   "step": "merge",
+   "id": "applied.state",
+   "pass": true,
+   "detail": "Drums → Perc, Bass gain -6 (mine), Verse gain −9 (theirs) at bar 2, EQ on Drums"
+  },
+  {
+   "step": "merge",
+   "id": "both.new.clips",
+   "pass": true,
+   "detail": "Drums clips [(6, 'Idea hit'), (5, 'Main hit')]"
+  },
+  {
+   "step": "merge",
+   "id": "one.step.two.parents",
+   "pass": true,
+   "detail": "undo steps 6 → 7; node 14 parent 7, milestone kinds ['head', 'merge', 'tip']"
+  },
+  {
+   "step": "merge",
+   "id": "undo.restores",
+   "pass": true,
+   "detail": "head 7"
+  },
+  {
+   "step": "merge",
+   "id": "redo.reapplies",
+   "pass": true,
+   "detail": "head 14"
+  },
+  {
+   "step": "merge",
+   "id": "already.merged",
+   "pass": true,
+   "detail": "history_merge: AlreadyMerged"
+  },
+  {
+   "step": "pick",
+   "id": "on.main",
+   "pass": true,
+   "detail": "head 14"
+  },
+  {
+   "step": "pick",
+   "id": "panel.plan",
+   "pass": true,
+   "detail": "{'mode': 'pick', 'auto': 3, 'conflicts': 0, 'theirs': 0, 'base': 15, 'from': 17}"
+  },
+  {
+   "step": "pick",
+   "id": "one.action",
+   "pass": true,
+   "detail": "Bass devices ['eq'], name unchanged"
+  },
+  {
+   "step": "pick",
+   "id": "undo.action",
+   "pass": true,
+   "detail": "head 14"
+  },
+  {
+   "step": "pick",
+   "id": "segment",
+   "pass": true,
+   "detail": "Bass → Sub, tempo picked too; 2 changes"
+  },
+  {
+   "step": "pick",
+   "id": "undo.segment",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "save",
+   "id": "merge.kept",
+   "pass": true,
+   "detail": "20 nodes; history/ in the saved folder: ['hot.pack', 'lock', 'nodes.log', 'refs.bin']"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Merge is three-way at field level from the deepest common ancestor (following both parents of earlier merges, so merging a branch twice starts from what was merged).",
+  "Two branches count entity ids from the same fork point, so both can create a different clip 'N'; the merge renumbers the incoming branch's new entities past the current branch's ids (and every id field / order list pointing at them).",
+  "Default for a conflict is Mine (R27 §5.4); Theirs per item, or All theirs.",
+  "A/B renders run offline on the UI thread (fast for songs of seconds to a few minutes; a worker is a follow-up). Playback is the engine's preview voice through the normal output, only on Play; this test never plays.",
+  "Known limit: entities brought over by a merge were renumbered, so a later merge of the same branch sees edits to them as an entity conflict (mine kept by default)."
+ ],
+ "shots": [
+  "01-two-branches.png",
+  "02-compare.png",
+  "03-compare-ab-rendered.png",
+  "04-merge-plan.png",
+  "05-merged.png",
+  "06-pick-plan.png",
+  "07-graph-after.png",
+  "08-window.png"
+ ],
+ "data": {
+  "compare": {
+   "ok": true,
+   "a": 7,
+   "b": 13,
+   "total": 6,
+   "counts": {
+    "track": {
+     "added": 0,
+     "removed": 0,
+     "changed": 2
+    },
+    "clip": {
+     "added": 1,
+     "removed": 1,
+     "changed": 1
+    },
+    "device": {
+     "added": 1,
+     "removed": 0,
+     "changed": 0
+    }
+   },
+   "items": [
+    {
+     "change": "changed",
+     "cat": "clip",
+     "entity": "clip:4",
+     "label": "Clip \"Verse\" on \"Bass\"",
+     "track": 2,
+     "detail": "gain db -3 → -9; start 0 → 2822400"
+    },
+    {
+     "change": "removed",
+     "cat": "clip",
+     "entity": "clip:5",
+     "label": "Clip \"Main hit\" on \"Perc\"",
+     "track": 3,
+     "detail": ""
+    },
+    {
+     "change": "added",
+     "cat": "clip",
+     "entity": "clip:6",
+     "label": "Clip \"Idea hit\" on \"Perc\"",
+     "track": 3,
+     "detail": ""
+    },
+    {
+     "change": "added",
+     "cat": "device",
+     "entity": "device:7",
+     "label": "Device \"eq\" on \"Perc\"",
+     "track": 3,
+     "detail": ""
+    },
+    {
+     "change": "changed",
+     "cat": "track",
+     "entity": "track:2",
+     "label": "Track \"Bass\"",
+     "track": 0,
+     "detail": "gain db -6 → -2"
+    },
+    {
+     "change": "changed",
+     "cat": "track",
+     "entity": "track:3",
+     "label": "Track \"Perc\"",
+     "track": 0,
+     "detail": "name \"Drums\" → \"Perc\""
+    }
+   ],
+   "listed": 6,
+   "rows": [
+    {
+     "track": 2,
+     "name": "Bass",
+     "change": "changed",
+     "devices": 0,
+     "automation": 0,
+     "contents": 0
+    },
+    {
+     "track": 3,
+     "name": "Perc",
+     "change": "changed",
+     "devices": 1,
+     "automation": 0,
+     "contents": 0
+    },
+    {
+     "track": 1,
+     "name": "Main",
+     "change": "same",
+     "devices": 0,
+     "automation": 0,
+     "contents": 0
+    }
+   ],
+   "boxes": [
+    {
+     "track": 2,
+     "a": [
+      0,
+      2822400
+     ],
+     "b": [
+      2822400,
+      2822400
+     ],
+     "change": "changed",
+     "midi": false
+    },
+    {
+     "track": 3,
+     "a": [
+      0,
+      1411200
+     ],
+     "b": [
+      0,
+      0
+     ],
+     "change": "removed",
+     "midi": false
+    },
+    {
+     "track": 3,
+     "a": [
+      0,
+      0
+     ],
+     "b": [
+      2822400,
+      1411200
+     ],
+     "change": "added",
+     "midi": false
+    }
+   ],
+   "end_tick": 5644800
+  },
+  "ab": {
+   "ok": true,
+   "ready": true,
+   "a": 7,
+   "b": 13,
+   "which": "A",
+   "playing": false,
+   "start": 0,
+   "end": 5644800,
+   "frames": 192000,
+   "seconds": 4,
+   "render_ms": 149.944542,
+   "rms_db": [
+    -20.09773826599121,
+    -20.43270492553711
+   ],
+   "diff_peak_db": -9.673555374145508
+  },
+  "merge_plan": {
+   "ok": true,
+   "mode": "merge",
+   "base": 4,
+   "ours": 7,
+   "theirs": 13,
+   "auto": 6,
+   "auto_fields": 444,
+   "auto_changes": [
+    "Clip \"Verse\" on \"Bass\" changed",
+    "Clip \"Idea hit\" on \"Drums\" added",
+    "Device \"eq\" on \"Drums\" added",
+    "Track \"Drums\" changed"
+   ],
+   "renumbered": 2,
+   "conflicts": [
+    {
+     "index": 0,
+     "kind": "field",
+     "entity": "clip:4",
+     "field": "gain_db",
+     "label": "Clip \"Verse\" on \"Bass\" · gain db",
+     "base": "0",
+     "mine": "-3",
+     "theirs": "-9"
+    },
+    {
+     "index": 1,
+     "kind": "field",
+     "entity": "track:2",
+     "field": "gain_db",
+     "label": "Track \"Bass\" · gain db",
+     "base": "0",
+     "mine": "-6",
+     "theirs": "-2"
+    }
+   ]
+  },
+  "wall_seconds": 9.2,
+  "app_log_tail": "sources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.600 (build 600); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-51586/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:52625/mcp  (Ctrl-C to quit)\ninfo: History: new branch Idea; the next edit grows it\ninfo: History: on Untitled\ninfo: Compare: 6 differences between step 7 (A) and step 13 (B)\ninfo: Compare: 6 differences between step 7 (A) and step 13 (B)\ninfo: Merge: 6 changes apply automatically, 2 conflicts (mine kept unless you pick theirs)\ninfo: History: applied as one step (Cmd-Z undoes it)\ninfo: History: that branch is already part of this one (nothing to merge)\ninfo: History: new branch Alt; the next edit grows it\ninfo: History: on Untitled\ninfo: Pick: 3 changes apply automatically, 0 conflicts (mine kept unless you pick theirs)\ninfo: History: applied as one step (Cmd-Z undoes it)\ninfo: Pick: 2 changes apply automatically, 0 conflicts (mine kept unless you pick theirs)\ninfo: History: applied as one step (Cmd-Z undoes it)\ninfo: job project_save started\ninfo: recovery: saved, backup cleared\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}
