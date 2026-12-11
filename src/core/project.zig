@@ -157,6 +157,7 @@ pub fn fxKind(k: DeviceKind) ?fx.Kind {
         .sampler => .sampler,
         .drums => .drums,
         .specimen => .specimen,
+        .fm => .fm,
         .eq, .shaper, .plugin => null,
     };
 }
@@ -186,6 +187,8 @@ pub const DeviceKind = enum {
     sampler,
     drums,
     specimen,
+    // ---- D100 live-devices: FM synth (Live Operator imports), params in `fx.fm`
+    fm,
 };
 
 /// A native instrument kind (sampler, drums, specimen).

@@ -3,7 +3,7 @@
 2026-12-11 · branch `claude/render-parity-df32a0` · Live 12.2.7 Suite (48 kHz engine) driven through
 LiveBridge (D126) · tool: [`tools/render-parity/`](../../../tools/render-parity/README.md)
 
-**Verdict: the D100 gate does not pass yet** (still true after rounds 2–4, §3b–§3d; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
+**Verdict: the D100 gate does not pass yet** (still true after rounds 2–4 and the device round, §3b–§3e; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
 audio nulls at −62 dB, and stems at the engine rate are bit-exact. Warped audio at natural speed
 matches to −21…−33 dB. Four things still fail, and they fail for known reasons: Beats-mode
 warping, Live's own devices and instruments (3DAW does not import them), automation, and
@@ -311,6 +311,100 @@ attack 10 ms, release .2.
 **Not changed in the other sets.** P2 (no Beats change). P5 (its automation starts after the
 compared range). P4 (Live instruments).
 
+## 3e. Live's own devices, device by device (branch `claude/live-devices-cffcda`)
+
+Goal: Live's instruments and effects should sound like Live in 3DAW. Each device was modelled from
+Live's manual and from measurements of Live's output on our own test signals (sweeps, impulses,
+1 kHz steps, noise, MIDI notes), rendered in Live 12.2.7 on a scratch copy of P4. Nothing was
+decompiled; only the `.als` XML values of the sets were read. Tools: `tools/live-devices/`
+(`lab` measurements, `fmrender` offline FM renders, `eqfit` EQ fitting).
+
+### Which devices matter (P1–P5, active instances)
+
+| device | instances (on) | on which stems | sounding in Live? | status after this round |
+|---|---|---|---|---|
+| Simpler (multisample, in racks) | 16 (2 Grand Piano racks × 8) | P4 T01, T02 | yes (−39 / −36 dBFS) | **mapped**: rack → 3DAW sampler, calibrated |
+| Instrument Rack (+ macros) | 4 | P4 T01, T02 | yes | **mapped**: flattened, macros evaluated |
+| MIDI Velocity (in rack) | 2 | P4 T01, T02 | – | **mapped**: measured curve applied to notes |
+| Operator | 1 | P4 T03 | yes (−30 dBFS, loudest P4 stem) | **mapped**: new FM synth, calibrated |
+| Reverb | 7 | P2–P5 returns, P4 racks, P5 T03 | P4 racks (7.7 % wet), P5 T03 | mapped in round 2 (3DAW's reverb) |
+| Glue Compressor | 7 | P3 T01, P4 racks, P5 ×4 | P3, P5 | calibrated in round 3 (P4 racks: macro sets it off) |
+| EQ Eight | 7 | P4 racks, P5 ×5 | yes | mapped (M4); rack macros now evaluated |
+| Cabinet | 4 | P5 T02, T05, T09, T10 | T02, T05 | **mapped**: fitted 3DAW EQ per setting |
+| Compressor | 3 | P5 T04, T05, T09 | yes | mapped (round 2) |
+| Corpus | 3 | P5 T02, T04, T09 | T02, T04 | measured, not modelled yet |
+| Utility | 2 (in racks) | P4 T01, T02 | – | gain/balance folded; width/mono/bass mono/phase **measured** (exact laws below) |
+| Dynamic Tube | 1 | P5 T04 | yes (quiet) | measured: linear below −8 dBFS peak at P5's setting; placeholder |
+| Auto Filter | 1 | P5 T08 | yes | not measured; the biggest P5 gap (+18.7 LU) |
+| Grain Delay, Erosion, Overdrive, Shifter, Echo, Multiband Dynamics | 1 each | P5 T09–T22 | silent in the rendered range | placeholders |
+| Max devices (Shaper, LFO) | 3 | P5 T02, T15 | yes | out of scope (Max for Live) |
+| Collision | 1 | P4 T04 | −85 dBFS (nearly silent) | placeholder |
+
+Echo, Amp and Multiband Dynamics, guessed as top effects, turned out to be off or on silent tracks
+in P1–P5; Corpus, Cabinet and Auto Filter matter more there.
+
+### Method
+
+- **Live side:** one background session on a scratch copy of P4 (`P4lab`: P4 with our own test
+  notes, written into the `.als`), plus test tracks built through LiveBridge. 20 effect tracks
+  play our probe file (impulse, 6 s log sweep at −12 dBFS, 1 kHz staircase −36…0 dBFS, 3 s
+  decorrelated noise). 18 Operator tracks and 3 Grand Piano variants play our note pattern (a
+  velocity sweep on C3, a key sweep at velocity 100, a chord, low and high keys at four
+  velocities). One MIDI track records a MIDI Velocity device's output. Every stem was recorded
+  at Post Mixer in one pass. A second short pass recorded finer velocity sweeps.
+- **3DAW side:** `project_open_als` + `render_export` of the same `.als` (headless), or the DSP
+  driven directly with the same values (`fmrender`, `eqfit apply`).
+- **Measurements:** `parity cmp`, plus per-note RMS, 1/6-octave transfer functions, partial
+  frequencies and levels (Goertzel), and L/R correlation.
+- **Clipping:** some Operator test stems peaked over 0 dBFS. Live's recorder clips at 0 dBFS, so
+  only unclipped notes were used for fitting.
+- **Incident:** the test pass played through the studio speakers at full level, because the
+  Main fader of the scratch set was left at 0 dB. Live was stopped and suspended. From now on,
+  Main goes to −inf before any playback, and masters are summed offline from stems.
+
+### Devices: what was measured, what 3DAW now does, tolerance
+
+| device | Live behaviour measured (own signals) | 3DAW | tolerance reached |
+|---|---|---|---|
+| **Operator** | Ratio = coarse × (1 + fine/1000), coarse 0 = 0.5. A full-level modulator = 4π rad of phase modulation (8 harmonics within 0.1 dB at −12 and 0 dB). Osc < Vel = level × (1 + a(2v−1))², within 0.05 dB at 12–100 %. Feedback 2.5 rad at 100 %. Spread: two voices ±9.9 ct, each × 1/√2. Retrigger mode: the key's voice fades for 1 ms, then restarts with Retrig oscillators at phase 0. Routing of algorithms 1, 4, 5, 7, 8, 9 confirmed. | new device kind `fm` (dsp/fm.zig, 62 params) | P4 T03 vs Live: **corr 0.989, null −16.0 dB, ΔLUFS +0.33** (was silent). Most 2 s windows null at −20…−28 dB. Gate: corr ≥ 0.98, \|ΔLUFS\| ≤ 0.5. |
+| **Instrument Rack** | Macro mappings (`KeyMidi` channel 16) are linear in stored units, geometric for times (Release 50…8000 ms at 60/127 → 550 ms, as Live shows), and follow the fader for mixer volumes (0.85 = 0 dB). Switches: Min ≤ Max → on inside [Min, Max]; otherwise off inside [Max, Min]. Confirmed by sweeping macros in Live. | flattened on import, macros evaluated | exact against Live's values for every mapped control in P4 |
+| **Simpler** (multisample) | Vol < Vel is straight in dB: 0 dB at velocity 70, 50.8 dB per unit of the amount (13 notes, residual ≤ 0.02 dB). Velocity layers are chosen by the whole part of the float velocity. Zone detune, volume and chain volumes as stored. | 3DAW sampler with the hidden "Live laws" params, one zone per sample part | Grand Piano rack, effects off, Vel 0: **corr 0.95, null −10 dB, ΔLUFS −0.1**. Vel 0.8: ΔLUFS −0.1 (corr limited by the key slope below). Gate: \|ΔLUFS\| ≤ 0.5, corr ≥ 0.9. |
+| **MIDI Velocity** | the Grand Piano preset's curve (Drive = Compand = −0.165) recorded note by note | applied to the track's note velocities on import | exact at the measured setting; other settings reported |
+| **Cabinet** | linear (the 1 kHz steps come out in exact 4 dB steps); no latency; outside Dual mode the output is mono | 3DAW EQ: bands fitted to each measured setting (8 settings, fit error 0.5–1.2 dB RMS at 1/6 octave) plus a side-channel cut | near mics **corr 0.95–0.99, null −10…−18 dB**; far mic (room) corr 0.64–0.86 (magnitude only); P5 T05 ΔLU +9.96 → **+1.03**; T02 +6.65 → **+0.28** |
+| **Utility** | width is mid/side (`StereoWidth` 2.0 = 400 % = side × 4); balance uses Live's pan law (0.5 → 0.5412 / 1.3066); phase invert; Bass Mono = 3rd-order Butterworth high-pass on the side at the set frequency (−3 dB at 120 Hz). Residual −125 dB for all but Bass Mono. | gain/balance folded into the track (as before) | laws exact; width, mono and bass mono need a device (plan) |
+| **Dynamic Tube** | at P5's setting: linear (±0.01 dB) below −8 dBFS peak, 1 dB of compression and H2 −19.5 dB at 0 dBFS. Drive +12: compression from −11 dBFS RMS up. | placeholder (pass-through) | P5 T04 is quiet: effectively exact there |
+| **Corpus** | 3 settings recorded (P5's) | placeholder | – |
+
+### Effect on the parity sets
+
+| | stem | before (round 3) | after |
+|---|---|---|---|
+| P4 | T01 Grand Piano rack | silent | corr 0.907, null −6.2 dB, ΔLUFS +1.12 |
+| P4 | T02 Grand Piano rack | silent | corr 0.911, null −7.3 dB, ΔLUFS +0.42 |
+| P4 | T03 Operator | silent | **corr 0.989, null −16.0 dB, ΔLUFS +0.33** |
+| P4 | Main | silent | **corr 0.963, null −11.0 dB, ΔLUFS +0.36** |
+| P5 | T02 (Corpus → Cabinet → Max) | ΔLUFS +6.65, corr 0.24 | ΔLUFS +0.28, corr 0.40 |
+| P5 | T05 group (Cabinet, Compressor) | ΔLUFS +9.96, corr 0.72, null +7.4 dB | ΔLUFS +1.03, **corr 0.91, null −6.7 dB** |
+| P5 | Main | ΔLUFS +2.67 | ΔLUFS +1.72 (corr still ~0: Max devices, Auto Filter, Corpus, automation) |
+
+P1–P3 have none of these devices and are unchanged. The P4 piano stems include the rack's Live
+Reverb at 7.7 % wet (our reverb stands in) and the rack's EQ Eight band gains from the macros.
+
+### Open (needs Live again, with Main at −inf)
+
+- **Simpler:** a smooth key-dependent level slope (Live +1.7 dB at A0, −2.8 dB at key 106,
+  against 3DAW, identical spectra). Also Vol < Vel at amounts other than 0.8, the filter laws (only
+  Morph at X 0 measured: near transparent), and the envelope slopes.
+- **Operator:** routing of algorithms 0, 2, 3, 6, 10, the Tone control (at 0 it lowers the
+  modulation index; ≥ 0.7 is transparent at C3), the Time control, and the LFO.
+- **Grand Piano racks:** the "Upper" Simplers map Release over a longer range (50…60000 ms) than
+  the "Lower" ones; one sampler can't hold two release times (reported).
+- **Auto Filter** (P5 T08, +18.7 LU): measure cutoff units, types and the LFO.
+- **Corpus:** fit a resonator model to the 3 recorded settings plus more.
+- **Utility as a device** (width/mono/bass mono): the laws above are exact.
+- **Export:** mapped devices are written back as neutral Utility placeholders, as 3DAW devices
+  were before. Keeping the source Live XML for a round trip is the next step.
+
 ## 4. What was fixed (all measured black-box on Live's own renders; no decompiling)
 
 1. **Pan law** (`src/dsp/gain.zig`, `src/engine/graph.zig`). Live's law is constant power with
@@ -420,6 +514,10 @@ In order of how much of Jorik's material each item blocks:
   failure is the same `installed: .als plug-ins …` flow test as in round 1.
 - **Round 3 suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 939/954 passed,
   15 skipped, 0 failed.
+- **Device round suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 959/974
+  passed, 15 skipped, 0 failed. After merging round 4: 979/997 passed, 15 skipped; the 3
+  failures were collab network joins (`ConnectFailed`) under load, and `test-collab` alone
+  passes 21/21.
 - **Round 3, Live:** the tests ran on my P1 scratch copy loaded into the Live instance that was
   already running (no set open). At the end, quitting Live raised the save prompt for that
   scratch copy. LiveBridge doesn't expose button labels; by trying, index 1 is Cancel and index 2

@@ -85,6 +85,7 @@ pub fn handle(app: *App, r: mcp.InstRequest, a: std.mem.Allocator, s: *Stringify
                 .sampler => try s.write(.{ .kind = "sampler", .level = g[0], .voices = g[1], .last_key = g[2] }),
                 .drums => try s.write(.{ .kind = "drums", .level = g[0], .last_pad = g[1] }),
                 .specimen => try s.write(.{ .kind = "specimen", .level = g[0], .centroid_hz = g[1], .lfo = g[2] }),
+                .fm => try s.write(.{ .kind = "fm", .level = g[0], .voices = g[1] }),
                 else => return error.BadValue,
             }
         },

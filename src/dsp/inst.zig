@@ -14,6 +14,8 @@ const std = @import("std");
 const core = @import("core");
 
 const F = core.fx;
+/// D100 live-devices: the FM synth (Live Operator imports).
+pub const fm = @import("fm.zig");
 const tau: f32 = 2 * std.math.pi;
 
 /// Coefficients (filter cutoff, glide, curve values) refresh every `sub` song samples.
@@ -90,11 +92,23 @@ fn panGains(pan: f32) [2]f32 {
 }
 
 /// Linear attack, exponential decay / release (time constants reach −60 dB in the given time).
+/// D100 live-devices: `coefLive` gives Live's envelope instead: each segment runs from where it
+/// starts to its target in exactly its time, bent by its slope (0 = straight line).
 pub const Adsr = struct {
     stage: Stage = .idle,
     v: f32 = 0,
+    /// Live mode: progress through the stage (0..1) and the level it started from.
+    x: f32 = 0,
+    v0: f32 = 0,
     pub const Stage = enum { idle, att, dec, sus, rel };
-    pub const Coef = struct { att: f32, dec: f32, sus: f32, rel: f32 };
+    pub const Coef = struct {
+        att: f32,
+        dec: f32,
+        sus: f32,
+        rel: f32,
+        live: bool = false,
+        slope: [3]f32 = .{ 0, 0, 0 },
+    };
 
     pub fn coef(a_ms: f32, d_ms: f32, s: f32, r_ms: f32, fs: f32) Coef {
         return .{
@@ -104,13 +118,38 @@ pub const Adsr = struct {
             .rel = @exp(-6.9 / @max(1, r_ms * 0.001 * fs)),
         };
     }
+    /// Live's envelope: per-sample progress of each stage and the slopes (attack, decay, release).
+    pub fn coefLive(a_ms: f32, d_ms: f32, s: f32, r_ms: f32, slopes: [3]f32, fs: f32) Coef {
+        return .{
+            .att = 1 / @max(1, a_ms * 0.001 * fs),
+            .dec = 1 / @max(1, d_ms * 0.001 * fs),
+            .sus = std.math.clamp(s, 0, 1),
+            .rel = 1 / @max(1, r_ms * 0.001 * fs),
+            .live = true,
+            .slope = slopes,
+        };
+    }
+    /// Live's segment shape at progress x (0..1) for slope s (−1..1): 0 = straight; s > 0 moves
+    /// fast first (exponential-like), s < 0 slow first. Calibrated: `live_curve_k`.
+    pub fn bend(x: f32, s: f32) f32 {
+        const k = live_curve_k * s;
+        if (@abs(k) < 1e-3) return x;
+        return (1 - @exp(-k * x)) / (1 - @exp(-k));
+    }
     pub fn on(e: *Adsr) void {
         e.stage = .att;
+        e.x = 0;
+        e.v0 = e.v;
     }
     pub fn off(e: *Adsr) void {
-        if (e.stage != .idle) e.stage = .rel;
+        if (e.stage != .idle) {
+            e.stage = .rel;
+            e.x = 0;
+            e.v0 = e.v;
+        }
     }
     pub fn next(e: *Adsr, c: *const Coef) f32 {
+        if (c.live) return e.nextLive(c);
         switch (e.stage) {
             .idle => e.v = 0,
             .att => {
@@ -135,7 +174,40 @@ pub const Adsr = struct {
         }
         return e.v;
     }
+    fn nextLive(e: *Adsr, c: *const Coef) f32 {
+        switch (e.stage) {
+            .idle => e.v = 0,
+            .att => {
+                e.x += c.att;
+                if (e.x >= 1) {
+                    e.v = 1;
+                    e.x = 0;
+                    e.v0 = 1;
+                    e.stage = if (c.sus >= 1) .sus else .dec;
+                } else e.v = e.v0 + (1 - e.v0) * bend(e.x, c.slope[0]);
+            },
+            .dec => {
+                e.x += c.dec;
+                if (e.x >= 1) {
+                    e.v = c.sus;
+                    e.stage = .sus;
+                } else e.v = 1 + (c.sus - 1) * bend(e.x, c.slope[1]);
+            },
+            .sus => e.v = c.sus,
+            .rel => {
+                e.x += c.rel;
+                if (e.x >= 1) {
+                    e.v = 0;
+                    e.stage = .idle;
+                } else e.v = e.v0 * (1 - bend(e.x, c.slope[2]));
+            },
+        }
+        return e.v;
+    }
 };
+
+/// D100 live-devices: how much a slope of 1 bends a Live envelope segment (fitted, §3e).
+pub const live_curve_k: f32 = 5;
 
 /// Zavalishin TPT state-variable filter (12 dB/oct), one channel.
 pub const Svf = struct {
@@ -389,7 +461,9 @@ pub const Sampler = struct {
 
     fn noteOn(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, e: Ev, x: i64) void {
         const mode: u8 = @intFromFloat(p[F.sampler.mode]);
-        const vel7: u8 = @intFromFloat(std.math.clamp(@round(e.value * 127), 1, 127));
+        // Live picks a velocity zone by the whole part of the (float) velocity (§3e)
+        const v127 = e.value * 127;
+        const vel7: u8 = @intFromFloat(std.math.clamp(if (p[F.sampler.live] >= 0.5) @floor(v127 + 1e-3) else @round(v127), 1, 127));
         const glide = p[F.sampler.glide] > 0;
         if (s.n_held < s.held.len) {
             s.held[s.n_held] = e.key;
@@ -502,7 +576,8 @@ pub const Sampler = struct {
     /// Up to the next grid point, with the cell's coefficients (`x` = song sample of ol[0]).
     fn run(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, x: i64, ol: []f32, or_: []f32) void {
         const fs = s.fs;
-        const ac = Adsr.coef(p[F.sampler.amp_a], p[F.sampler.amp_d], p[F.sampler.amp_s], p[F.sampler.amp_r], fs);
+        const live = p[F.sampler.live] >= 0.5;
+        const ac = if (live) Adsr.coefLive(p[F.sampler.amp_a], p[F.sampler.amp_d], p[F.sampler.amp_s], p[F.sampler.amp_r], .{ p[F.sampler.a_slope], p[F.sampler.d_slope], p[F.sampler.r_slope] }, fs) else Adsr.coef(p[F.sampler.amp_a], p[F.sampler.amp_d], p[F.sampler.amp_s], p[F.sampler.amp_r], fs);
         const fc = Adsr.coef(p[F.sampler.flt_a], p[F.sampler.flt_d], p[F.sampler.flt_s], p[F.sampler.flt_r], fs);
         const ftype: u8 = @intFromFloat(p[F.sampler.filter]);
         const vol = dbLin(p[F.sampler.volume]);
@@ -528,12 +603,13 @@ pub const Sampler = struct {
                 // filter: cutoff from base, key tracking, velocity, envelope (cell start), slide
                 if (ftype != 0) {
                     const kt = p[F.sampler.keytrack] * (@as(f32, @floatFromInt(v.key)) - 60) / 12;
-                    const oct = kt + p[F.sampler.vel_flt] * v.vel + p[F.sampler.fenv] * v.flt.v + p[F.sampler.slide_flt] * (v.slide - 0.5) * 2;
+                    const vo = if (live) liveVelOct(v.vel, p[F.sampler.vel_flt]) else p[F.sampler.vel_flt] * v.vel;
+                    const oct = kt + vo + p[F.sampler.fenv] * v.flt.v + p[F.sampler.slide_flt] * (v.slide - 0.5) * 2;
                     v.filt.set(ftype, p[F.sampler.cutoff] * std.math.exp2(oct), p[F.sampler.reso], fs);
                 }
             }
             const step = v.step;
-            const velg = 1 - p[F.sampler.vel_amp] + p[F.sampler.vel_amp] * v.vel;
+            const velg = if (live) liveVelGain(v.vel, p[F.sampler.vel_amp]) else 1 - p[F.sampler.vel_amp] + p[F.sampler.vel_amp] * v.vel;
             const pg = 1 + p[F.sampler.press_amp] * (v.press - 0.5);
             const pan = panGains(p[F.sampler.pan] + v.pan);
             const g = vol * z.gain * velg * pg;
@@ -564,6 +640,20 @@ pub const Sampler = struct {
         }
     }
 };
+
+/// D100 live-devices: Live Simpler's velocity → volume (`amt` = Vol < Vel, 0..1): straight in dB
+/// over velocity, 0 dB at velocity 70, 50.8 dB per unit of `amt` across the range. Measured on
+/// Live 12.2.7 renders of the Grand Piano rack at Vol < Vel 0.8 (13 notes, residual ≤ 0.02 dB,
+/// §3e); proportional in `amt` is assumed (only 0 and 0.8 were measured).
+pub fn liveVelGain(vel: f32, amt: f32) f32 {
+    return std.math.pow(f32, 10, amt * live_vel_db * (vel - live_vel_zero) / 20);
+}
+pub const live_vel_db: f32 = 50.8;
+pub const live_vel_zero: f32 = 70.0 / 127.0;
+/// Live Simpler's velocity → filter cutoff, in octaves (`amt` = Freq < Vel, 0..1).
+pub fn liveVelOct(vel: f32, amt: f32) f32 {
+    return amt * vel;
+}
 
 // ------------------------------------------------------------------ drum rack
 
@@ -1085,6 +1175,99 @@ pub const Specimen = struct {
 
 // ------------------------------------------------------------------ tests
 
+// ------------------------------------------------------------------ FM synth (D100 live-devices)
+
+/// The FM synth as a native instrument: params (`core.fx.fm`) → `fm.Patch` per chunk; events at
+/// their offsets.
+pub const Fm = struct {
+    s: fm.Synth,
+    level: f32 = 0,
+
+    pub fn init(fs: f64) Fm {
+        return .{ .s = fm.Synth.init(fs) };
+    }
+    pub fn reset(z: *Fm) void {
+        z.s = fm.Synth.init(z.s.fs);
+    }
+    pub fn patchOf(p: *const [F.max_params]f32) fm.Patch {
+        const P = F.fm;
+        var o: fm.Patch = .{
+            .alg = @intFromFloat(std.math.clamp(@round(p[P.algorithm]), 0, 10)),
+            .volume = dbLin(p[P.volume]),
+            .pan = p[P.pan],
+            .tone = p[P.tone],
+            .spread = p[P.spread],
+            .transpose = p[P.transpose],
+            .time = p[P.time],
+            .retrigger = p[P.retrigger] >= 0.5,
+            .voices = @intFromFloat(std.math.clamp(@round(p[P.voices]), 1, fm.max_voices)),
+        };
+        const mask: u8 = @intFromFloat(std.math.clamp(@round(p[P.retrig_mask]), 0, 15));
+        for (&o.ops, 0..) |*op, i| {
+            const g = struct {
+                fn f(pp: *const [F.max_params]f32, ii: usize, k: usize) f32 {
+                    return pp[P.op(ii, k)];
+                }
+            }.f;
+            op.* = .{
+                .on = g(p, i, P.on) >= 0.5,
+                .ratio = g(p, i, P.ratio),
+                .fixed = g(p, i, P.fixed) >= 0.5,
+                .fixed_hz = g(p, i, P.fixed_hz),
+                .level = g(p, i, P.level),
+                .initial = g(p, i, P.initial),
+                .peak = g(p, i, P.peak),
+                .sustain = g(p, i, P.sustain),
+                .a_ms = g(p, i, P.attack),
+                .d_ms = g(p, i, P.decay),
+                .r_ms = g(p, i, P.release),
+                .vel = g(p, i, P.vel),
+                .fb = p[P.feedback + i],
+                .retrig = (mask >> @intCast(i)) & 1 != 0,
+            };
+        }
+        return o;
+    }
+    /// Render one chunk (adds into out).
+    pub fn process(z: *Fm, p: *const [F.max_params]f32, evs: []const Ev, out_l: []f32, out_r: []f32) void {
+        const patch = patchOf(p);
+        const n = out_l.len;
+        var i: usize = 0;
+        var ei: usize = 0;
+        while (i < n) {
+            while (ei < evs.len and evs[ei].offset <= i) : (ei += 1) z.event(&patch, evs[ei]);
+            var m = n - i;
+            if (ei < evs.len) m = @min(m, @max(evs[ei].offset, i + 1) - i);
+            z.s.process(&patch, out_l[i..][0..m], out_r[i..][0..m]);
+            i += m;
+        }
+        while (ei < evs.len) : (ei += 1) z.event(&patch, evs[ei]);
+        var acc: f64 = 0;
+        for (out_l, out_r) |a, b| acc += 0.5 * (a * a + b * b);
+        z.level = @floatCast(@sqrt(acc / @as(f64, @floatFromInt(@max(n, 1)))));
+    }
+    fn event(z: *Fm, patch: *const fm.Patch, e: Ev) void {
+        switch (e.kind) {
+            .on => if (e.value > 0) z.s.noteOn(patch, e.key, e.value, e.note_id) else z.s.noteOff(e.key, e.note_id),
+            .off => z.s.noteOff(e.key, e.note_id),
+            .cc => if (e.cc == 123) z.s.allOff(),
+            .expr => {},
+        }
+    }
+};
+
+test "fm instrument: params → patch, notes play and stop" {
+    var p = F.defaults(.fm);
+    p[F.fm.volume] = 0;
+    var z = Fm.init(48000);
+    var l: [2400]f32 = @splat(0);
+    var r: [2400]f32 = @splat(0);
+    const evs = [_]Ev{.{ .offset = 10, .kind = .on, .key = 60, .note_id = 1, .value = 1 }};
+    z.process(&p, &evs, &l, &r);
+    try testing.expect(z.level > 0.1);
+    try testing.expectEqual(@as(f32, 0), l[5]);
+}
+
 const testing = std.testing;
 
 fn sineSample(buf: []f32, hz: f32, fs: f32) void {
@@ -1392,4 +1575,11 @@ test "D125: a note's seed is (start tick, key, device): not its id, the same at 
     // no musical time (a plug-in host stopped): the song sample stands in
     const nt: Ev = .{ .offset = 0, .kind = .on, .key = 60 };
     try std.testing.expect(noteSeed(1, nt, 100) != noteSeed(1, nt, 101));
+}
+
+test "D100 live-devices: Live Simpler velocity law (straight in dB, 0 dB at velocity 70)" {
+    // measured at Vol < Vel 0.8: velocity 125.8 → +17.85 dB, 2.0 → −21.76 dB re velocity 70
+    try testing.expectApproxEqAbs(@as(f32, 17.85), 20 * std.math.log10(liveVelGain(125.8 / 127.0, 0.8)), 0.05);
+    try testing.expectApproxEqAbs(@as(f32, -21.76), 20 * std.math.log10(liveVelGain(2.0 / 127.0, 0.8)), 0.05);
+    try testing.expectEqual(@as(f32, 1), liveVelGain(0.2, 0));
 }
