@@ -166,6 +166,8 @@ pub const Counts = struct {
     tempo_automated: bool = false,
     media_copied: usize = 0,
     media_converted: usize = 0,
+    /// D100: compressed files (MP3, AAC, FLAC…) decoded to WAV through `Options.decode`.
+    media_decoded: usize = 0,
     /// Distinct samples not found (placeholder media registered).
     media_missing: usize = 0,
     /// Distinct samples found but in a format we do not convert (placeholder media registered).
@@ -266,6 +268,10 @@ pub const Options = struct {
     /// Keep every plug-in state blob in `Report.states` (also with `locate_only`, which writes
     /// no files): lets a read-only sweep export the project again (`als_write`).
     keep_states: bool = false,
+    /// D100: decode a sample file that is neither WAV nor AIFF (MP3, AAC/m4a, FLAC, ALAC…) into
+    /// WAV bytes at the file's own rate, or fail. The app passes its AudioToolbox decoder
+    /// (`app/audiofile.zig`); without one such files stay placeholders (`unsupported_format`).
+    decode: ?*const fn (gpa: std.mem.Allocator, path: []const u8) anyerror![]u8 = null,
 };
 
 /// A plug-in state blob kept by `Options.keep_states`, under the `state_path` its device got.
@@ -1138,6 +1144,7 @@ const Builder = struct {
         if (c.clips_with_fades > 0) try b.line("{d} clip fades not imported", .{c.clips_with_fades});
         if (c.clips_outside_sample > 0) try b.line("{d} clip parts beyond the end of their sample dropped", .{c.clips_outside_sample});
         if (c.media_converted > 0) try b.line("{d} AIFF files converted to WAV", .{c.media_converted});
+        if (c.media_decoded > 0) try b.line("{d} compressed files (MP3, AAC, …) decoded to WAV", .{c.media_decoded});
         if (c.media_missing > 0) try b.line("{d} samples not found (placeholders, relink needed)", .{c.media_missing});
         if (c.media_unsupported > 0) try b.line("{d} samples in unsupported formats (placeholders, convert and relink)", .{c.media_unsupported});
     }
@@ -1747,6 +1754,7 @@ const Builder = struct {
         var owned: ?[]u8 = null;
         defer if (owned) |o| gpa.free(o);
         var converted = false;
+        var decoded = false;
         if (std.mem.startsWith(u8, bytes, "FORM")) {
             owned = aiffToWav(gpa, bytes) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -1754,6 +1762,14 @@ const Builder = struct {
             };
             out = owned.?;
             converted = true;
+        } else if (!std.mem.startsWith(u8, bytes, "RIFF")) {
+            const dec = b.opts.decode orelse return null;
+            owned = dec(gpa, path) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return null,
+            };
+            out = owned.?;
+            decoded = true;
         }
         const h = wav.info(out) catch return null;
         const ok = switch (h.tag) {
@@ -1775,7 +1791,7 @@ const Builder = struct {
         try pd.writeFile(b.io, .{ .sub_path = rel, .data = out });
         const got = try b.p.addMedia(gpa, rel, @floatFromInt(h.rate), @intCast(@min(h.channels, 255)), frames);
         std.debug.assert(got == id);
-        if (converted) b.report.counts.media_converted += 1 else b.report.counts.media_copied += 1;
+        if (decoded) b.report.counts.media_decoded += 1 else if (converted) b.report.counts.media_converted += 1 else b.report.counts.media_copied += 1;
         return .{ .id = id, .rate = @floatFromInt(h.rate), .frames = frames };
     }
 };
@@ -2459,6 +2475,61 @@ test "D100: Live's 1/32-beat slope marker is moved along its line to the media e
     try testing.expectEqual(@as(i64, 441_000), wm[1].frame); // 10 s of media
     try testing.expectEqual(time.quarters(20), wm[1].tick); // 2 beats per second, exactly
     try testing.expectEqual(@as(usize, 0), r.report.counts.warp_beyond_straight);
+}
+
+test "D100: compressed samples go through Options.decode into WAV media; without it they stay placeholders" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "Set/Samples");
+    try tmp.dir.writeFile(io, .{ .sub_path = "Set/Samples/bell.mp3", .data = "ID3\x04not really an mp3" });
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks><AudioTrack Id="1"><DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>
+        \\<AudioClip Id="0" Time="0"><CurrentStart Value="0"/><CurrentEnd Value="1"/><Loop><LoopStart Value="0"/><LoopEnd Value="0.5"/></Loop>
+        \\<IsWarped Value="false"/><SampleRef><FileRef><RelativePath Value="Samples/bell.mp3"/></FileRef><DefaultDuration Value="44100"/><DefaultSampleRate Value="44100"/></SampleRef>
+        \\</AudioClip></Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack></Tracks>
+        \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "Set/Song.als", .data = xml });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const als = try std.fs.path.join(gpa, &.{ root, "Set/Song.als" });
+    defer gpa.free(als);
+    const Dec = struct {
+        fn f(a: std.mem.Allocator, path: []const u8) anyerror![]u8 {
+            if (!std.mem.endsWith(u8, path, "bell.mp3")) return error.Unexpected;
+            var x: [44100]f32 = undefined;
+            for (&x, 0..) |*v, i| v.* = @floatCast(0.25 * @sin(@as(f64, @floatFromInt(i)) * 0.05));
+            return wav.write(a, &.{&x}, 44100, .f32);
+        }
+    };
+    {
+        const proj = try std.fs.path.join(gpa, &.{ root, "A.3daw" });
+        defer gpa.free(proj);
+        var r = try importAlsOpts(gpa, io, als, proj, .{ .decode = Dec.f });
+        defer r.deinit(gpa);
+        try testing.expectEqual(@as(usize, 1), r.report.counts.media_decoded);
+        try testing.expectEqual(@as(usize, 0), r.report.counts.media_unsupported);
+        try testing.expectEqual(@as(usize, 0), r.report.missing.len);
+        const m = r.project.media.items[0];
+        try testing.expectEqual(@as(f64, 44100), m.sample_rate);
+        try testing.expectEqual(@as(u64, 44100), m.frames);
+        try testing.expect(std.mem.endsWith(u8, m.path.slice(), ".wav"));
+        const pd = try tmp.dir.openDir(io, "A.3daw", .{});
+        defer pd.close(io);
+        var w = try wav.readFile(gpa, io, pd, m.path.slice());
+        defer w.deinit(gpa);
+        try testing.expectEqual(@as(usize, 44100), w.frames());
+    }
+    {
+        const proj = try std.fs.path.join(gpa, &.{ root, "B.3daw" });
+        defer gpa.free(proj);
+        var r = try importAlsOpts(gpa, io, als, proj, .{});
+        defer r.deinit(gpa);
+        try testing.expectEqual(@as(usize, 0), r.report.counts.media_decoded);
+        try testing.expectEqual(@as(usize, 1), r.report.counts.media_unsupported);
+    }
 }
 
 test "D69: Live take lanes import as playlists with their clips; unfolded lanes are shown" {

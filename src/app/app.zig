@@ -3258,10 +3258,19 @@ const Long = struct {
         l.result_json = try aw.toOwnedSlice();
     }
 
+    /// D100: MP3 / AAC / FLAC / ALAC… in a Live set → 32-bit float WAV bytes at the file's own
+    /// rate, through AudioToolbox (`audiofile.decode`), for the importer's `Options.decode`.
+    fn decodeToWav(gpa: std.mem.Allocator, path: []const u8) anyerror![]u8 {
+        var d = try audiofile.decode(gpa, path, null);
+        defer d.deinit(gpa);
+        if (d.frames() == 0) return error.Empty;
+        return io_mod.wav.write(gpa, d.channels, @intFromFloat(@round(d.sample_rate)), .f32);
+    }
+
     /// `.als` → new project folder (media copied/converted, project.json saved) → loaded store.
     fn importAls(l: *Long) !void {
         const gpa = l.gpa;
-        var r = try io_mod.als.importAlsOpts(gpa, l.io, l.old_folder, l.path, .{ .installed = l.installed });
+        var r = try io_mod.als.importAlsOpts(gpa, l.io, l.old_folder, l.path, .{ .installed = l.installed, .decode = decodeToWav });
         defer r.report.deinit();
         errdefer r.project.deinit(gpa);
         try io_mod.project_file.save(gpa, l.io, Io.Dir.cwd(), l.path, &r.project);
