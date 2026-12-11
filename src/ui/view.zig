@@ -267,6 +267,8 @@ pub const Target = union(enum) {
     hist_node: u32,
     hist_seg: u32,
     hist_branch: u32,
+    /// D132: a link marker (index into the graph's links).
+    hist_link: u32,
     hist_btn: u8,
     hist_canvas,
     dt_field: u8,

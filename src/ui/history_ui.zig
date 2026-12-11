@@ -66,6 +66,8 @@ pub const State = struct {
     canvas_w: f32 = 0,
     /// Lane spacing: `row_h`, closer when many lanes would not fit the canvas.
     row: f32 = row_h,
+    /// D132: bit i = link i's project is where the link says (the shell sets it every frame).
+    link_ok: u64 = std.math.maxInt(u64),
 
     pub fn text(s: *const State) []const u8 {
         return s.buf[0..s.len];
@@ -426,6 +428,59 @@ fn drawGraph(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) v
         e.rect(lr, tk.withAlpha(col, if (l.branch == g.cur) 255 else 70), 3, bclip);
         e.text(.micro, lbl, lr.x + 4, lr.y + 9.5, if (l.branch == g.cur) tk.rgba(0, 0, 0, 255) else t.text_primary, bclip);
     }
+    // ---- D132 links to other projects: a dashed curve from the step to a tag with the name
+    for (g.links, 0..) |l, li| {
+        const ok = linkOk(s, li);
+        var b: [96]u8 = undefined;
+        const lbl = linkLabel(&l, ok, &b);
+        const tr = linkTag(s, g, li, e.measure(.micro, lbl) + 12) orelse continue;
+        const rr = Rect{ .x = r.x + tr.x, .y = r.y + tr.y, .w = tr.w, .h = tr.h };
+        if (rr.x > r.x + r.w + 40 or rr.x + rr.w < r.x - 60) continue;
+        const nx = rr.x - 10;
+        const ny = r.y + yOf(s, g.lanes[g.nodes[l.node].lane].row);
+        const col = if (ok) t.accent else t.text_dim;
+        // dashes along the curve: the other project is not part of this one
+        var dk: usize = 0;
+        while (dk < 6) : (dk += 2) {
+            const f0: f32 = @as(f32, @floatFromInt(dk)) / 6;
+            const f1: f32 = @as(f32, @floatFromInt(dk + 1)) / 6;
+            const ty = rr.y + rr.h / 2;
+            e.segment(nx + (rr.x - nx) * f0, ny + (ty - ny) * f0, nx + (rr.x - nx) * f1, ny + (ty - ny) * f1, 1.5, col, bclip);
+        }
+        e.rect(rr, tk.withAlpha(if (ok) t.surface_raised else t.surface_panel, 235), 7, bclip);
+        e.rect(.{ .x = rr.x, .y = rr.y, .w = 3, .h = rr.h }, col, 1.5, bclip);
+        e.text(.micro, lbl, rr.x + 7, rr.y + 10.5, if (ok) t.text_primary else t.text_dim, bclip);
+        if (l.node < g.nodes.len) ring(e, nx, ny, 12, 1.5, col, tk.withAlpha(col, 0), bclip);
+    }
+}
+
+/// D132: link `i` points at a project that is there.
+pub fn linkOk(s: *const State, i: usize) bool {
+    return i >= 64 or (s.link_ok >> @intCast(i)) & 1 != 0;
+}
+
+/// A link marker's label: "↗ Song copy" (a copy made here), "↙ from Song" (where this came
+/// from); a missing project says so.
+pub fn linkLabel(l: *const core.history.meta.Link, ok: bool, buf: []u8) []const u8 {
+    const nm = l.name.slice();
+    return switch (l.kind) {
+        .copy => std.fmt.bufPrint(buf, "Copy: {s}{s}", .{ nm, if (ok) "" else " (missing: Locate…)" }) catch nm,
+        .origin => std.fmt.bufPrint(buf, "From: {s}{s}", .{ nm, if (ok) "" else " (missing: Locate…)" }) catch nm,
+    };
+}
+
+/// Where link `i`'s tag sits (canvas-local): above the node for copies, below for the origin.
+pub fn linkTag(s: *const State, g: *const G.Graph, i: usize, w: f32) ?Rect {
+    const l = g.links[i];
+    if (l.node >= g.nodes.len) return null;
+    const n = g.nodes[l.node];
+    const x = xOf(s, n.x_ms);
+    const y = yOf(s, g.lanes[n.lane].row);
+    // several links on one step stack up
+    var k: f32 = 0;
+    for (g.links[0..i]) |o| k += @floatFromInt(@intFromBool(o.node == l.node and o.kind == l.kind));
+    const dy: f32 = if (l.kind == .copy) -30 - k * 16 else 16 + k * 16;
+    return .{ .x = x + 10, .y = y + dy, .w = w, .h = 14 };
 }
 
 fn indexIn(ids: []const u32, id: u32) ?usize {
@@ -597,6 +652,16 @@ fn hits(v: *View, k: *vw.LK, g: *const G.Graph, cw: f32, ch: f32) void {
             n += 1;
         }
     }
+    // D132 link tags
+    for (g.links, 0..) |l, li| {
+        const ok = linkOk(s, li);
+        var b: [96]u8 = undefined;
+        const lbl = linkLabel(&l, ok, &b);
+        const tr = linkTag(s, g, li, measureMicro(v, lbl) + 12) orelse continue;
+        if (tr.x > cw + 20 or tr.x + tr.w < -20) continue;
+        k.box(.{ .id = "history.link", .idx = @intCast(li), .tag = .{ .hist_link = @intCast(li) }, .role = "button", .name = k.fmt("{s}", .{lbl}), .value = k.fmt("{{\"kind\":\"{s}\",\"node\":{d},\"other_node\":{d},\"missing\":{},\"path\":\"{s}\"}}", .{ @tagName(l.kind), l.node, l.other_node, !ok, jsonSafe(k, l.path.slice()) }), .actions = "[\"click\"]", .w = .fixed, .wv = tr.w, .h = .fixed, .hv = tr.h, .floating = .{ .offset = .{ tr.x, tr.y }, .z = 6 } });
+        k.end();
+    }
     // tooltip
     const hv = hoverNode(v);
     if (hv != nil and hv < g.nodes.len) {
@@ -654,6 +719,10 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, clicks: u8) void {
             if (bi >= g.branches.len) return;
             if (clicks >= 2) return startEdit(v, .rename_branch, nil, bi, g.branches[bi].name.slice());
             if (bi != g.cur) v.req(.{ .history = .{ .op = .switch_branch, .branch = bi } });
+        },
+        .hist_link => |li| {
+            if (li >= g.links.len) return;
+            v.req(.{ .history = .{ .op = if (linkOk(s, li)) .open_link else .locate_link, .branch = li } });
         },
         .hist_btn => |bb| switch (@as(Btn, @enumFromInt(bb))) {
             .fit => fit(s),
@@ -772,7 +841,7 @@ pub fn goldenText(v: *const View, w: *std.Io.Writer) !void {
             if (n.silent) continue;
             if (n.milestone()) {
                 try w.print("[{d}", .{id});
-                inline for (.{ .{ Flag.root, "root" }, .{ Flag.head, "head" }, .{ Flag.save, "save" }, .{ Flag.named, "named" }, .{ Flag.session, "session" }, .{ Flag.save_as, "save_as" }, .{ Flag.copy, "copy" }, .{ Flag.recovered, "recovered" }, .{ Flag.fork, "fork" }, .{ Flag.merge, "merge" }, .{ Flag.tip, "tip" }, .{ Flag.base, "base" } }) |fl| {
+                inline for (.{ .{ Flag.root, "root" }, .{ Flag.head, "head" }, .{ Flag.save, "save" }, .{ Flag.named, "named" }, .{ Flag.session, "session" }, .{ Flag.save_as, "save_as" }, .{ Flag.copy, "copy" }, .{ Flag.recovered, "recovered" }, .{ Flag.fork, "fork" }, .{ Flag.merge, "merge" }, .{ Flag.tip, "tip" }, .{ Flag.base, "base" }, .{ Flag.link, "link" } }) |fl| {
                     if (n.flags & fl[0] != 0) try w.print(" {s}", .{fl[1]});
                 }
                 const nm = nodeName(g, id);
@@ -783,6 +852,7 @@ pub fn goldenText(v: *const View, w: *std.Io.Writer) !void {
         try w.writeAll("\n");
     }
     for (g.segments) |sg| try w.print("segment lane {d}: {d} actions {d}..{d} {s}\n", .{ sg.lane, sg.actions, sg.first, sg.last, if (folded(s, g, sg)) "folded" else "dots" });
+    for (g.links, 0..) |l, li| try w.print("link {d} {s} \"{s}\" at {d} (theirs {d}){s}\n", .{ li, @tagName(l.kind), l.name.slice(), l.node, l.other_node, if (linkOk(s, li)) "" else " missing" });
 }
 
 fn measureMicro(v: *const View, s: []const u8) f32 {

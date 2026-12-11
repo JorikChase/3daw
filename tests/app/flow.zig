@@ -2748,3 +2748,326 @@ test "app D120: missing media found by hash (moved, renamed), candidates to pick
         for (ids) |id| try testing.expect(app.media.get(id) != null);
     }
 }
+
+// ------------------------------------------------------------------ D132 linked copies, D133 relinking
+
+fn histDir(a: std.mem.Allocator, project: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s}/history", .{project});
+}
+
+test "app D132: Save a Copy is a project of its own, linked both ways; moving, deleting or editing either never breaks the other" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const root = try std.fmt.allocPrint(arena, "{s}/recovery", .{base});
+    try tmp.dir.createDirPath(io, "src");
+    try writeTone(gpa, io, tmp.dir, "src/a.wav", 4800, 220);
+    const song = try std.fmt.allocPrint(arena, "{s}/proj/Song.3daw", .{base});
+    const copy = try std.fmt.allocPrint(arena, "{s}/copies/Song copy.3daw", .{base});
+    const opts = struct {
+        fn f(folder: []const u8, rd: []const u8) app_mod.Options {
+            return .{ .project_folder = folder, .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = rd, .missing_search_home = false };
+        }
+    }.f;
+    const LC = app_mod.links_ctl;
+    var orig_id: core.history.meta.ProjectId = undefined;
+    var copy_id: core.history.meta.ProjectId = undefined;
+    var steps_at_copy: usize = 0;
+    var m1: core.MediaId = 0;
+
+    // 1. the original: a few steps, saved, one more, then Save a Copy; then the original goes on
+    {
+        const app = try App.create(gpa, io, opts(song, root));
+        defer app.destroy();
+        m1 = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/src/a.wav", .{base}));
+        const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("A") } })).created;
+        _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = m1, .start = 0, .length = 2 * q } });
+        _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = 100 } });
+        try app.saveProject(song);
+        _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = 110 } });
+        try app_mod.history_ctl.saveCopy(app, copy);
+        // a complete project of its own: project, media, history
+        try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/project.json", .{copy})));
+        try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/media/0001-a.wav", .{copy})));
+        try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/history/nodes.log", .{copy})));
+        try testing.expect(!exists(io, try std.fmt.allocPrint(arena, "{s}/history/lock", .{copy}))); // nobody has it open
+        const h = &app.history;
+        try testing.expectEqual(@as(usize, 1), h.meta.links.items.len);
+        const l = h.meta.links.items[0];
+        try testing.expectEqual(core.history.meta.LinkKind.copy, l.kind);
+        try testing.expectEqualStrings(copy, l.path.slice());
+        try testing.expectEqualStrings("Song copy", l.name.slice());
+        try testing.expectEqual(h.headNode(), l.node);
+        try testing.expect(LC.isOk(app, 0));
+        const g = app.core.historyGraph().?;
+        try testing.expect(g.nodes[l.node].flags & core.history.graph.Flag.link != 0);
+        try testing.expectEqual(@as(usize, 1), g.links.len);
+        orig_id = h.meta.id;
+        copy_id = l.other;
+        try testing.expect(!std.mem.eql(u8, &orig_id, &copy_id));
+        steps_at_copy = h.nodeCount();
+        // the original goes on after the copy
+        _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = 130 } });
+        try app.saveProject(song);
+    }
+    // 2. the copy opens on its own: the history up to the copy point, its own id, a link back
+    {
+        const app = try App.create(gpa, io, opts(copy, root));
+        defer app.destroy();
+        try testing.expectEqual(@as(f64, 110), app.project.tempo_bpm);
+        try testing.expectEqual(@as(usize, 0), app.miss.rows.items.len);
+        try testing.expect(app.media.get(m1) != null);
+        const h = &app.history;
+        try testing.expect(h.nodeCount() >= steps_at_copy);
+        try testing.expectEqualSlices(u8, &copy_id, &h.meta.id);
+        try testing.expectEqualStrings("Song copy", h.meta.current().?.name.slice());
+        try testing.expectEqual(@as(usize, 1), h.meta.links.items.len);
+        const l = h.meta.links.items[0];
+        try testing.expectEqual(core.history.meta.LinkKind.origin, l.kind);
+        try testing.expectEqualSlices(u8, &orig_id, &l.other);
+        try testing.expectEqualStrings(song, l.path.slice());
+        try testing.expect(LC.isOk(app, 0));
+        // its undo reaches back before the copy (its own history)
+        try testing.expect(try app.undo());
+        try testing.expectEqual(@as(f64, 100), app.project.tempo_bpm);
+        try testing.expect(try app.redo());
+        _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = 99 } });
+        try app.saveProject(copy);
+    }
+    // 3. editing the copy did not touch the original
+    {
+        const app = try App.create(gpa, io, opts(song, root));
+        defer app.destroy();
+        try testing.expectEqual(@as(f64, 130), app.project.tempo_bpm);
+        try testing.expect(LC.isOk(app, 0));
+        try testing.expectEqualSlices(u8, &orig_id, &app.history.meta.id);
+    }
+    // 4. the original moves (its whole folder): the copy finds it by id, and both sides follow
+    try tmp.dir.createDirPath(io, "moved/deeper");
+    try tmp.dir.rename("proj", tmp.dir, "moved/deeper/proj", io);
+    const song2 = try std.fmt.allocPrint(arena, "{s}/moved/deeper/proj/Song.3daw", .{base});
+    {
+        const app = try App.create(gpa, io, opts(copy, root));
+        defer app.destroy();
+        try testing.expectEqualStrings(song2, app.history.meta.links.items[0].path.slice());
+        try testing.expect(LC.isOk(app, 0));
+        try testing.expectEqual(@as(f64, 99), app.project.tempo_bpm);
+    }
+    // the copy moves too: the original finds it, and tells it where the original is now
+    try tmp.dir.createDirPath(io, "elsewhere");
+    try tmp.dir.rename("copies", tmp.dir, "elsewhere/copies", io);
+    const copy2 = try std.fmt.allocPrint(arena, "{s}/elsewhere/copies/Song copy.3daw", .{base});
+    {
+        const app = try App.create(gpa, io, opts(song2, root));
+        defer app.destroy();
+        try testing.expectEqualStrings(copy2, app.history.meta.links.items[0].path.slice());
+        try testing.expect(LC.isOk(app, 0));
+        try testing.expectEqual(@as(f64, 130), app.project.tempo_bpm);
+    }
+    {
+        var r = try core.history.persist.readRefs(gpa, try histDir(arena, copy2));
+        defer r.deinit(gpa);
+        try testing.expectEqualStrings(song2, r.meta.links.items[0].path.slice()); // the back-link
+    }
+    // 5. the copy is deleted: the original keeps all of itself; the link is missing (greyed),
+    //    Locate refuses another project and takes the right one
+    try tmp.dir.createDirPath(io, "x/a/b/c/d/e");
+    try copyFlat(io, copy2, try std.fmt.allocPrint(arena, "{s}/x/a/b/c/d/e/Song copy.3daw", .{base}));
+    try tmp.dir.deleteTree(io, "elsewhere");
+    {
+        const app = try App.create(gpa, io, opts(song2, root));
+        defer app.destroy();
+        try testing.expect(!LC.isOk(app, 0));
+        try testing.expectEqual(@as(u32, 0), app.status().project.?.missing_media);
+        try testing.expectEqual(@as(f64, 130), app.project.tempo_bpm);
+        var undos: usize = 0;
+        while (try app.undo()) undos += 1;
+        try testing.expect(undos >= 4);
+        try testing.expectEqual(@as(f64, 120), app.project.tempo_bpm);
+        while (try app.redo()) {}
+        try testing.expectError(error.LinkMissing, LC.open(app, 0, true));
+        try testing.expectError(error.NotThatProject, LC.locate(app, 0, song2));
+        try LC.locate(app, 0, try std.fmt.allocPrint(arena, "{s}/x/a/b/c/d/e/Song copy.3daw", .{base}));
+        try testing.expect(LC.isOk(app, 0));
+        try app.saveProject(song2);
+    }
+    // 6. the original is deleted: the copy still opens with all its history; its link is missing
+    try tmp.dir.deleteTree(io, "moved");
+    {
+        const app = try App.create(gpa, io, opts(try std.fmt.allocPrint(arena, "{s}/x/a/b/c/d/e/Song copy.3daw", .{base}), root));
+        defer app.destroy();
+        try testing.expectEqual(@as(f64, 99), app.project.tempo_bpm);
+        try testing.expect(!LC.isOk(app, 0));
+        try testing.expect(app.media.get(m1) != null);
+        try testing.expect(try app.undo());
+        try testing.expectEqual(@as(f64, 110), app.project.tempo_bpm);
+    }
+}
+
+fn nodeLabel(app: *App, id: u32) []const u8 {
+    return app.history.tree.?.nodes.items[id].labelSlice();
+}
+
+/// The label of the newest step at or above `id` that is not a silent (folded-in) change.
+fn stepLabel(app: *App, id_in: u32) []const u8 {
+    const ns = app.history.tree.?.nodes.items;
+    var id = id_in;
+    while (ns[id].silent and ns[id].parent != core.history.nil) id = ns[id].parent;
+    return ns[id].labelSlice();
+}
+
+test "app D133: relinking restores clips, take lanes, freezes, sampler zones and history-only media as one undoable step; survives crash, save and reopen; a moved project folder needs none" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const root = try std.fmt.allocPrint(arena, "{s}/recovery", .{base});
+    const own = try std.fmt.allocPrint(arena, "{s}/{d}", .{ root, std.c.getpid() });
+    const crashed = try std.fmt.allocPrint(arena, "{s}/99999998", .{root});
+    try tmp.dir.createDirPath(io, "src");
+    const names = [_][]const u8{ "a", "take", "frz", "zone", "late" };
+    for (names, 0..) |n, i| try writeTone(gpa, io, tmp.dir, try std.fmt.allocPrint(arena, "src/{s}.wav", .{n}), 2400 + 1200 * i, 110 + 70 * @as(f64, @floatFromInt(i)));
+    const song = try std.fmt.allocPrint(arena, "{s}/proj/Song.3daw", .{base});
+    const opts = struct {
+        fn f(folder: []const u8, rd: []const u8) app_mod.Options {
+            return .{ .project_folder = folder, .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = rd, .missing_search_home = false };
+        }
+    }.f;
+    var mailbox: mcp.Mailbox = .{};
+    var ids: [5]core.MediaId = undefined;
+    var take_clip: core.Id = 0;
+    var frozen: core.Id = 0;
+    var dev: core.Id = 0;
+    var late_node: u32 = 0;
+    {
+        const app = try App.create(gpa, io, opts(song, root));
+        defer app.destroy();
+        for (names[0..4], ids[0..4]) |n, *id| id.* = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/src/{s}.wav", .{ base, n }));
+        const tr = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Audio") } })).created;
+        _ = try app.applyCommand(.{ .add_clip = .{ .track = tr, .media = ids[0], .start = 0, .length = q } });
+        const pl = (try app.applyCommand(.{ .add_playlist = .{ .track = tr } })).created;
+        take_clip = (try app.applyCommand(.{ .add_clip = .{ .track = tr, .media = ids[1], .start = q, .length = q } })).created;
+        _ = try app.applyCommand(.{ .set_clip_lane = .{ .clip = take_clip, .lane = pl } });
+        frozen = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Frozen") } })).created;
+        _ = try app.applyCommand(.{ .add_clip = .{ .track = frozen, .media = ids[0], .start = 0, .length = q } });
+        _ = try app.applyCommand(.{ .set_track_freeze = .{ .track = frozen, .media = ids[2] } });
+        const mt = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Keys"), .kind = .midi } })).created;
+        dev = (try app.applyCommand(.{ .set_instrument = .{ .track = mt, .kind = .sampler } })).created;
+        _ = try app.applyCommand(.{ .add_zone = .{ .device = dev, .media = ids[3] } });
+        try app.saveProject(song);
+        // imported after the save and never saved: only the history knows it
+        ids[4] = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/src/late.wav", .{base}));
+        _ = try app.applyCommand(.{ .add_clip = .{ .track = tr, .media = ids[4], .start = 2 * q, .length = q } });
+        late_node = app.history.headNode();
+    }
+    // the media folder is moved to another place; the take is renamed there
+    try tmp.dir.createDirPath(io, "elsewhere/stuff");
+    var d = try tmp.dir.openDir(io, "proj/Song.3daw/media", .{ .iterate = true });
+    var moved: std.ArrayList([]const u8) = .empty;
+    var it = d.iterate();
+    while (try it.next(io)) |e| if (e.kind == .file) try moved.append(arena, try arena.dupe(u8, e.name));
+    d.close(io);
+    try testing.expectEqual(@as(usize, 5), moved.items.len);
+    for (moved.items) |n| {
+        const to = if (std.mem.indexOf(u8, n, "take") != null) "renamed take.wav" else n;
+        try tmp.dir.rename(try std.fmt.allocPrint(arena, "proj/Song.3daw/media/{s}", .{n}), tmp.dir, try std.fmt.allocPrint(arena, "elsewhere/stuff/{s}", .{to}), io);
+    }
+    for (moved.items) |n| try testing.expect(!exists(io, try std.fmt.allocPrint(arena, "{s}/media/{s}", .{ song, n })));
+    {
+        const app = try App.create(gpa, io, opts(song, root));
+        defer app.destroy();
+        try pump(app, &mailbox, missIdle);
+        // the four the project uses (offline) and the one only a later step uses
+        try testing.expectEqual(@as(usize, 5), app.miss.rows.items.len);
+        var hist_only: usize = 0;
+        for (app.miss.rows.items) |r| hist_only += @intFromBool(r.hist_only);
+        try testing.expectEqual(@as(usize, 1), hist_only);
+        try testing.expectEqual(@as(usize, 4), app.miss.offline.items.len);
+        const n0 = app.history.nodeCount();
+        const undo0 = app.history.undo_stack.items.len;
+        // one Locate: the rest of the folder follows (the renamed take by hash)
+        try app_mod.missing_ctl.relink(app, ids[0], try std.fmt.allocPrint(arena, "{s}/elsewhere/stuff/{s}", .{ base, moved.items[0] }), .locate);
+        for (app.miss.rows.items) |r| try testing.expect(r.state == .found);
+        try testing.expectEqual(@as(usize, 0), app.miss.offline.items.len);
+        try testing.expectEqual(@as(u32, 0), app.status().project.?.missing_media);
+        for (ids) |id| try testing.expect(app.media.get(id) != null);
+        // every reference resolves: the clip, the take lane, the freeze, the sampler zone
+        const p = &app.project;
+        const tl = p.findClip(take_clip).?;
+        try testing.expect(p.tracks.items[tl.track].clips.items[tl.clip].lane != core.project.none);
+        try testing.expect(p.findMedia(p.tracks.items[tl.track].clips.items[tl.clip].media) != null);
+        try testing.expectEqual(ids[2], p.findTrack(frozen).?.freeze.media);
+        var zone_media: core.MediaId = 0;
+        for (p.tracks.items) |t| for (t.zones.items) |z| if (z.device == dev) {
+            zone_media = z.media;
+        };
+        try testing.expectEqual(ids[3], zone_media);
+        for (ids[0..4]) |id| try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/{s}", .{ song, p.findMedia(id).?.path.slice() })));
+        // ONE step, an action on the graph
+        try testing.expectEqual(n0 + 1, app.history.nodeCount());
+        try testing.expectEqual(undo0 + 1, app.history.undo_stack.items.len);
+        const head = app.history.headNode();
+        try testing.expectEqualStrings("relink 5 media", nodeLabel(app, head));
+        try testing.expect(!app.history.tree.?.nodes.items[head].silent);
+        const g = app.core.historyGraph().?;
+        try testing.expectEqual(head, g.head);
+        try testing.expect(!g.nodes[head].silent);
+        // undo / redo it
+        try testing.expect(try app.undo());
+        try testing.expect(app.history.headNode() != head);
+        try testing.expect(try app.redo());
+        try testing.expectEqual(head, app.history.headNode());
+        // the step only history knew: its media plays when the history goes there
+        try app.core.historyNav(.{ .op = .jump, .node = late_node });
+        app.frame(&mailbox);
+        try testing.expect(app.project.findMedia(ids[4]) != null);
+        try testing.expect(app.media.get(ids[4]) != null);
+        try app.core.historyNav(.{ .op = .jump, .node = head });
+        app.frame(&mailbox);
+        // the crash backup has it: a "crashed" copy of this session's backup
+        try pump(app, &mailbox, backupCurrent);
+        try copyFlat(io, own, crashed);
+    }
+    // recovered after a "crash": the relink step and the media are there
+    {
+        const app = try App.create(gpa, io, opts(try std.fmt.allocPrint(arena, "{s}/Other.3daw", .{base}), root));
+        defer app.destroy();
+        try testing.expect(app.rec.offer != null);
+        try app_mod.recovery_ctl.answer(app, .recover);
+        try testing.expect(std.mem.endsWith(u8, app.folder, "Song.3daw"));
+        try testing.expectEqualStrings("relink 5 media", stepLabel(app, app.history.headNode()));
+        try testing.expectEqual(@as(u32, 0), app.status().project.?.missing_media);
+        for (ids[0..4]) |id| try testing.expect(app.media.get(id) != null);
+        try app.saveProject(app.folder);
+    }
+    // saved and reopened: nothing missing, the step is on the graph
+    {
+        const app = try App.create(gpa, io, opts(song, root));
+        defer app.destroy();
+        try testing.expectEqual(@as(usize, 0), app.miss.rows.items.len);
+        var found = false;
+        for (app.history.tree.?.nodes.items) |n| found = found or std.mem.eql(u8, n.labelSlice(), "relink 5 media");
+        try testing.expect(found);
+    }
+    // the project folder moves as a whole: paths are relative, nothing to relink
+    try tmp.dir.createDirPath(io, "new place");
+    try tmp.dir.rename("proj", tmp.dir, "new place/proj2", io);
+    {
+        const app = try App.create(gpa, io, opts(try std.fmt.allocPrint(arena, "{s}/new place/proj2/Song.3daw", .{base}), root));
+        defer app.destroy();
+        try testing.expectEqual(@as(usize, 0), app.miss.rows.items.len);
+        for (ids) |id| try testing.expect(app.media.get(id) != null);
+        try testing.expect(try app.undo());
+    }
+}

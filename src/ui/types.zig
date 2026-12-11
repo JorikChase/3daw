@@ -551,6 +551,12 @@ pub const HistoryOp = enum(u8) {
     /// Name the version at `node` (empty = remove the name).
     name,
     rename_branch,
+    /// D132: open the linked project `branch` (an index into the links).
+    open_link,
+    /// D132/D133: the linked project `branch` is missing: point to it (a folder dialog).
+    locate_link,
+    /// D133: search for the missing linked project `branch` by its id (near both projects).
+    search_link,
 };
 pub const HistoryReq = struct { op: HistoryOp, node: u32 = std.math.maxInt(u32), branch: u32 = std.math.maxInt(u32), name: []const u8 = "" };
 

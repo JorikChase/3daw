@@ -327,7 +327,7 @@ pub const LiveRequest = union(enum) {
 /// R27 H3: the project history graph and the History panel's actions. `branch` takes an index
 /// or a name; strings live in the job arena.
 pub const HistoryRequest = struct {
-    op: enum { get, jump, back, forward, switch_branch, fork, name, rename_branch, save_copy, panel } = .get,
+    op: enum { get, jump, back, forward, switch_branch, fork, name, rename_branch, save_copy, panel, open_link, locate_link, search_link } = .get,
     node: ?u32 = null,
     branch: ?[]const u8 = null,
     name: []const u8 = "",

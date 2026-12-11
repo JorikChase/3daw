@@ -27,6 +27,7 @@ pub const nil = tree.nil;
 pub const Meta = meta.Meta;
 pub const Mark = meta.Mark;
 pub const Branch = meta.Branch;
+pub const Link = meta.Link;
 
 /// A panel action's "before" (H3: ⌘Z right after a jump, a branch switch, a fork or a name
 /// undoes that action, as Photoshop's History panel does).
@@ -237,10 +238,69 @@ pub const History = struct {
 
     /// The main branch exists once there is a tree (named after the project file).
     fn ensureMain(h: *History, gpa: Allocator) !void {
+        h.ensureId();
         if (h.meta.branches.items.len > 0) return;
         const t = h.tree orelse return;
         try h.meta.branches.append(gpa, .{ .name = h.project_name, .kind = .main, .base = 0, .tip = t.head, .time_ms = if (t.nodes.items.len > 0) t.nodes.items[0].time_ms else 0 });
         h.meta.cur = 0;
+    }
+
+    /// D132: the project's id (made once, kept in refs.bin).
+    pub fn ensureId(h: *History) void {
+        if (!std.mem.eql(u8, &h.meta.id, &meta.no_id)) return;
+        var seed: [64]u8 = undefined;
+        const s = std.fmt.bufPrint(&seed, "{d}:{x}:{s}", .{ h.now(), @intFromPtr(h), h.project_name.slice() }) catch &seed;
+        h.meta.id = meta.makeId(s);
+    }
+
+    /// A new id (Save As: the new file is a project of its own; the old file keeps the old id).
+    pub fn renewId(h: *History) void {
+        h.meta.id = meta.no_id;
+        h.ensureId();
+        h.gen +%= 1;
+    }
+
+    /// D132: record a link to another project (one per project and kind: an existing one is
+    /// updated). Not a panel action (⌘Z does not undo it).
+    pub fn addLink(h: *History, gpa: Allocator, l: Link) !u32 {
+        h.gen +%= 1;
+        if (h.meta.findLink(l.other, l.kind)) |i| {
+            h.meta.links.items[i] = l;
+            return i;
+        }
+        try h.meta.links.append(gpa, l);
+        return @intCast(h.meta.links.items.len - 1);
+    }
+
+    /// The linked project was found at `path` (Locate, a search, or opened from there).
+    pub fn setLinkPath(h: *History, idx: u32, path: []const u8) !void {
+        if (idx >= h.meta.links.items.len) return error.NotFound;
+        h.meta.links.items[idx].path = .from(path);
+        h.gen +%= 1;
+    }
+
+    /// D133: media found again (`entries`: the media with their new file, size and hash) as
+    /// ONE step of its own, labelled `label`: it shows on the graph as an action, ⌘Z undoes it.
+    pub fn relinkStep(h: *History, gpa: Allocator, p: *P.Project, entries: []const P.Media, label: []const u8) !u32 {
+        const t = try h.attach(gpa, p); // outside changes first: they are not part of this step
+        for (entries) |e| try p.relinkMedia(e.id, e.path.slice(), e.sample_rate, e.channels, e.frames, e.bytes, e.hash);
+        const before = t.head;
+        try h.undo_stack.ensureUnusedCapacity(gpa, 1);
+        const id = try t.record(p, label, h.now(), false);
+        h.undo_stack.appendAssumeCapacity(before);
+        try h.recorded(gpa, before, id);
+        h.clearMetaStacks(gpa);
+        h.redo_stack.clearRetainingCapacity();
+        h.last_key = 0;
+        h.gen +%= 1;
+        return id;
+    }
+
+    /// D133: every media entry any step of the history holds (one per id and path: a media
+    /// replaced by another file is there twice). The caller frees the slice.
+    pub fn mediaEver(h: *History, gpa: Allocator) ![]P.Media {
+        const t = h.tree orelse return gpa.alloc(P.Media, 0);
+        return t.mediaEver(gpa);
     }
 
     /// `a` is `b` or one of its ancestors (first parents).
@@ -480,6 +540,7 @@ pub const History = struct {
         try h.meta.branches.append(gpa, .{ .name = .from(nm), .kind = .save_as, .base = t.head, .tip = t.head, .time_ms = h.now() });
         h.meta.cur = @intCast(h.meta.branches.items.len - 1);
         h.project_name = .from(name);
+        h.renewId(); // D132: the new file is a project of its own (the old file keeps its id)
         h.clearMetaStacks(gpa);
         h.gen +%= 1;
         return h.meta.cur;

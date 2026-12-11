@@ -525,6 +525,54 @@ pub const Sync = struct {
     }
 };
 
+/// D132 Save a Copy: write all of `h` (every object, node and segment, as it is in memory) into
+/// the new folder `dir` with `refs`, on this thread. Nothing is shared with the folder the live
+/// history is mirrored to (its Sync is not touched).
+pub fn writeCopy(gpa: Allocator, dir: []const u8, h: *const root.History, refs: *const Refs) !void {
+    const t = h.tree orelse return error.NoHistory;
+    const st = &t.store;
+    const b = try gpa.create(Batch);
+    b.* = .{ .gpa = gpa, .dir = try gpa.dupe(u8, dir) };
+    defer b.deinit();
+    for (st.segs.items) |*g| {
+        var fb: Buf = .empty;
+        errdefer fb.deinit(gpa);
+        try g.encode(gpa, &fb);
+        try b.segs.append(gpa, .{ .id = g.id, .bytes = try fb.toOwnedSlice(gpa) });
+    }
+    b.hot_full = true;
+    b.hot = try gpa.dupe(u8, st.hot.items);
+    b.nodes_full = true;
+    var nodes: Buf = .empty;
+    errdefer nodes.deinit(gpa);
+    for (t.nodes.items, 0..) |*n, i| try nodes.appendSlice(gpa, &n.encode(@intCast(i)));
+    b.nodes = try nodes.toOwnedSlice(gpa);
+    var rb: Buf = .empty;
+    errdefer rb.deinit(gpa);
+    try encodeRefs(gpa, refs, &rb);
+    b.refs = try rb.toOwnedSlice(gpa);
+    b.run();
+    if (b.err) |e| return e;
+}
+
+/// D132: read only the refs of the history in `dir` (a linked project's id and links).
+pub fn readRefs(gpa: Allocator, dir: []const u8) !Refs {
+    const b = (try readFile(gpa, dir, refs_name)) orelse return error.FileNotFound;
+    defer gpa.free(b);
+    return decodeRefs(gpa, b);
+}
+
+/// D132: write `r` as the refs of the history in `dir` (only when no 3DAW has that folder
+/// open: error.Locked otherwise).
+pub fn writeRefs(gpa: Allocator, dir: []const u8, r: *const Refs) !void {
+    const fd = try lock(dir);
+    defer unlock(fd);
+    var out: Buf = .empty;
+    defer out.deinit(gpa);
+    try encodeRefs(gpa, r, &out);
+    try writeAtomic(dir, refs_name, out.items);
+}
+
 // ------------------------------------------------------------------ loading
 
 pub const Loaded = struct {
