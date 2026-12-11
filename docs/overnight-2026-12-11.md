@@ -29,6 +29,9 @@ These are **Claude's judgment calls, not Jorik's decisions**. Nothing here is a 
 8. **Merge conflicts resolved by keeping both sides:** D122 vs the MIDI Clip View (layout code), D122 vs Beats (button roles), D122 vs the leftovers' preset loader (the old theme rows in the palette were dropped, because D122 moved "Look:" rows into the view).
 9. **Missing media (D120) and thorough crash testing went to the crash-recovery thread**, which already knew that code, instead of opening a fourth thread.
 
+10. **The disk filled up (214 MB free) and Claude removed 61 worktrees** (`.claude/worktrees/*`) to free 67 GB. Each one met three conditions: its branch is fully merged into main, it had no uncommitted or untracked files (`git worktree remove` refuses otherwise), and no thread was using it. Every branch still exists, so any worktree can be recreated with `git worktree add`. Kept: r14 and r21 (your uncommitted files), r15, r16, r19 and r20 (unmerged research), plus the two active threads. The main checkout's `.zig-cache` (8.6 GB) was left alone.
+11. **The regression pass found one real bug:** a looped, unwarped audio clip extended to 5 or more loop passes renders wrong from its first frame (−9.6 dBFS against plain copies; it sounds resampled). 1–4 passes are bit-exact. The regression thread is bisecting and fixing it.
+
 ## Still waiting for you
 
 - Specimen: seed its randomness from (tick, key)?
