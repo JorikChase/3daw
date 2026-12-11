@@ -18,6 +18,7 @@ pub const tree = @import("tree.zig");
 pub const persist = @import("persist.zig");
 pub const meta = @import("meta.zig");
 pub const graph = @import("graph.zig");
+pub const merge = @import("merge.zig");
 const P = core.project;
 const Allocator = std.mem.Allocator;
 
@@ -154,9 +155,9 @@ pub const History = struct {
     /// `coalesce` = 0 always makes a new undo step.
     pub fn do(h: *History, gpa: Allocator, p: *P.Project, cmd: P.Command, coalesce: u64) P.ApplyError!P.Applied {
         const t = h.attach(gpa, p) catch |e| return mapErr(h, e);
-        const merge = coalesce != 0 and coalesce == h.last_key and h.undo_stack.items.len > 0;
+        const coalesced = coalesce != 0 and coalesce == h.last_key and h.undo_stack.items.len > 0;
         const r = try p.apply(gpa, cmd);
-        if (merge) {
+        if (coalesced) {
             t.amend(p) catch |e| return mapErr(h, e);
         } else {
             const before = t.head;
@@ -507,6 +508,94 @@ pub const History = struct {
         h.gen +%= 1;
     }
 
+    // ------------------------------------------------------------ H4: compare, merge, pick
+
+    /// What differs between the states of nodes `a` and `b` (any branches; the project and
+    /// the head stay where they are).
+    pub fn compare(h: *History, gpa: Allocator, p: *const P.Project, a: u32, b: u32) !merge.Diff {
+        const t = try h.attach(gpa, p);
+        if (a >= t.nodes.items.len or b >= t.nodes.items.len) return error.NotFound;
+        return merge.compare(t, a, b);
+    }
+
+    /// The three-way plan for merging node `src` (a branch's tip, or any node) into the head:
+    /// what applies automatically and the conflicts. Nothing changes yet.
+    pub fn mergePlan(h: *History, gpa: Allocator, p: *const P.Project, src: u32) !merge.Plan {
+        const t = try h.attach(gpa, p);
+        if (src >= t.nodes.items.len) return error.NotFound;
+        if (try merge.contains(t, gpa, t.head, src)) return error.AlreadyMerged;
+        const base = try merge.mergeBase(t, gpa, t.head, src);
+        return merge.plan(t, .merge, base, src);
+    }
+
+    /// The plan for a cherry-pick: the change from node `from` to node `to` (`to`'s own step:
+    /// `from` = its parent; a milestone's segment: `from` = the milestone before it) onto the
+    /// head. `from` must be an ancestor of `to`.
+    pub fn pickPlan(h: *History, gpa: Allocator, p: *const P.Project, from: u32, to: u32) !merge.Plan {
+        const t = try h.attach(gpa, p);
+        const n = t.nodes.items.len;
+        if (from >= n or to >= n) return error.NotFound;
+        if (from == to or !try merge.contains(t, gpa, to, from)) return error.BadValue;
+        return merge.plan(t, .pick, from, to);
+    }
+
+    /// The parent of node `id` (nil for the root): a single action's cherry-pick base.
+    pub fn parentOf(h: *const History, id: u32) u32 {
+        const t = h.tree orelse return nil;
+        return if (id < t.nodes.items.len) t.nodes.items[id].parent else nil;
+    }
+
+    /// Apply a plan (from `mergePlan` / `pickPlan` on the current head) as ONE undo step:
+    /// the automatic changes plus theirs for every conflict `take_theirs[i]` (missing = mine).
+    /// A merge is a node with two parents (the head and the merged node); a pick is an
+    /// ordinary step. ⌘Z undoes it whole.
+    pub fn applyPlan(h: *History, gpa: Allocator, p: *P.Project, pl: *const merge.Plan, take_theirs: []const bool) !u32 {
+        const t = try h.attach(gpa, p);
+        if (t.head != pl.ours) return error.Stale;
+        var ops: doc.Buf = .empty;
+        defer ops.deinit(gpa);
+        try pl.ops(gpa, take_theirs, &ops);
+        if (ops.items.len == 0 and pl.mode == .pick) return error.NothingToApply;
+        const before = t.head;
+        try h.undo_stack.ensureUnusedCapacity(gpa, 1);
+        const rev = p.revision;
+        const id = t.recordApplied(ops.items, if (pl.mode == .merge) pl.theirs else nil, if (pl.mode == .merge) "merge_branch" else "cherry_pick", h.now(), p) catch |e| {
+            t.invalidate();
+            return e;
+        };
+        p.revision = rev + 1;
+        h.undo_stack.appendAssumeCapacity(before);
+        try h.recorded(gpa, before, id);
+        h.clearMetaStacks(gpa);
+        h.redo_stack.clearRetainingCapacity();
+        h.last_key = 0;
+        h.gen +%= 1;
+        return id;
+    }
+
+    pub const Applied = struct { node: u32, auto: usize, conflicts: usize, theirs: usize, renumbered: usize };
+
+    /// Merge node `src` into the head in one go (`mergePlan` + `applyPlan`).
+    pub fn mergeNode(h: *History, gpa: Allocator, p: *P.Project, src: u32, take_theirs: []const bool) !Applied {
+        var pl = try h.mergePlan(gpa, p, src);
+        defer pl.deinit();
+        return h.finish(gpa, p, &pl, take_theirs);
+    }
+
+    /// Cherry-pick the change from `from` to `to` onto the head in one go.
+    pub fn pick(h: *History, gpa: Allocator, p: *P.Project, from: u32, to: u32, take_theirs: []const bool) !Applied {
+        var pl = try h.pickPlan(gpa, p, from, to);
+        defer pl.deinit();
+        return h.finish(gpa, p, &pl, take_theirs);
+    }
+
+    fn finish(h: *History, gpa: Allocator, p: *P.Project, pl: *const merge.Plan, take_theirs: []const bool) !Applied {
+        var k: usize = 0;
+        for (take_theirs[0..@min(take_theirs.len, pl.conflicts.len)]) |x| k += @intFromBool(x);
+        const id = try h.applyPlan(gpa, p, pl, take_theirs);
+        return .{ .node = id, .auto = pl.auto_count, .conflicts = pl.conflicts.len, .theirs = k, .renumbered = pl.renumbered };
+    }
+
     pub fn headNode(h: *const History) u32 {
         return if (h.tree) |t| t.head else nil;
     }
@@ -533,5 +622,7 @@ test {
     _ = persist;
     _ = meta;
     _ = graph;
+    _ = merge;
     _ = @import("tests.zig");
+    _ = @import("merge_test.zig");
 }
