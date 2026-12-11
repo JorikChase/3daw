@@ -1,0 +1,937 @@
+{
+ "part": "crash-recovery",
+ "date": "2026-12-11",
+ "passed": 126,
+ "total": 126,
+ "checks": [
+  {
+   "step": "saved",
+   "id": "clean.after.save",
+   "pass": true,
+   "detail": "{\"folder\": \"/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/Song.3daw\", \"unsaved\": false, \"recovered\": false, \"backup\": true, \"backup_written\": false, \"backup_current\": false, \"backup_ms\": 0, \"backups\": 0, \"backup_failing\": false, \"backup_build_us\": 0, \"backup_write_"
+  },
+  {
+   "step": "saved",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.28 s after the last edit (UI 224 µs, worker 0.8 ms)"
+  },
+  {
+   "step": "saved",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82182 exit -9"
+  },
+  {
+   "step": "saved",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Song\", 4 undo steps (expected 4)"
+  },
+  {
+   "step": "saved",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Song\", \"saved_ms\": 1796996598080, \"undo_steps\": 4, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "saved",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/Song.3daw"
+  },
+  {
+   "step": "saved",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "3 tracks, 1 media"
+  },
+  {
+   "step": "saved",
+   "id": "undo.history",
+   "pass": true,
+   "detail": "4 undo steps: 4 compared, 0 older present, none past them"
+  },
+  {
+   "step": "saved",
+   "id": "redo.back",
+   "pass": true,
+   "detail": "redo returns to the recovered state"
+  },
+  {
+   "step": "saved",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGKILL after 4 edits → project + 4 undo steps back, unsaved, in its own folder: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/Song.3daw"
+  },
+  {
+   "step": "saved-segv",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 1.28 s after the last edit (UI 141 µs, worker 0.9 ms)"
+  },
+  {
+   "step": "saved-segv",
+   "id": "killed.SIGSEGV",
+   "pass": true,
+   "detail": "pid 82193 exit -11"
+  },
+  {
+   "step": "saved-segv",
+   "id": "crash.handler",
+   "pass": true,
+   "detail": "the crash handler ran"
+  },
+  {
+   "step": "saved-segv",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Song\", 6 undo steps (expected 6)"
+  },
+  {
+   "step": "saved-segv",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Song\", \"saved_ms\": 1796996600539, \"undo_steps\": 6, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "saved-segv",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/Song.3daw"
+  },
+  {
+   "step": "saved-segv",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "4 tracks, 1 media"
+  },
+  {
+   "step": "saved-segv",
+   "id": "undo.history",
+   "pass": true,
+   "detail": "6 undo steps: 2 compared, 4 older present, none past them"
+  },
+  {
+   "step": "saved-segv",
+   "id": "redo.back",
+   "pass": true,
+   "detail": "redo returns to the recovered state"
+  },
+  {
+   "step": "saved-segv",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGSEGV (crash handler, then default action) → 6 undo steps (4 from the earlier recovery): "
+  },
+  {
+   "step": "saved-segv",
+   "id": "save.clears",
+   "pass": true,
+   "detail": "after save: ['lock']"
+  },
+  {
+   "step": "saved-segv",
+   "id": "clean.quit.removes",
+   "pass": true,
+   "detail": "recovery folders left: []"
+  },
+  {
+   "step": "reopen",
+   "id": "matrix",
+   "pass": true,
+   "detail": "recovered, saved, quit, reopened → the saved file is the recovered project; nothing offered: 4 tracks"
+  },
+  {
+   "step": "untitled",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 2.01 s after the last edit (UI 23 µs, worker 1.8 ms)"
+  },
+  {
+   "step": "untitled",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82226 exit -9"
+  },
+  {
+   "step": "untitled",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Untitled\", 5 undo steps (expected 5)"
+  },
+  {
+   "step": "untitled",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Untitled\", \"saved_ms\": 1796996604907, \"undo_steps\": 5, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "untitled",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-82254/Untitled.3daw"
+  },
+  {
+   "step": "untitled",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "2 tracks, 1 media"
+  },
+  {
+   "step": "untitled",
+   "id": "untitled.folder",
+   "pass": true,
+   "detail": "/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-82254/Untitled.3daw"
+  },
+  {
+   "step": "untitled",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGKILL; $TMPDIR session folder deleted → the recorded take comes back from the backup's own copy: media ['media/rec-0001-t2.wav'], files ['rec-0001-t2.wav'], missing 0"
+  },
+  {
+   "step": "record",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.37 s after the last edit (UI 361 µs, worker 1.0 ms)"
+  },
+  {
+   "step": "record",
+   "id": "was.recording",
+   "pass": true,
+   "detail": "status_get.recording before the kill"
+  },
+  {
+   "step": "record",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82261 exit -9"
+  },
+  {
+   "step": "record",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Untitled\", 1 undo steps (expected None)"
+  },
+  {
+   "step": "record",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Untitled\", \"saved_ms\": 1796996606520, \"undo_steps\": 1, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "record",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-82263/Untitled.3daw"
+  },
+  {
+   "step": "record",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "2 tracks, 0 media"
+  },
+  {
+   "step": "record",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGKILL mid-take → the state before the take; the unfinished take is not referenced; no crash: "
+  },
+  {
+   "step": "save-pause",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.38 s after the last edit (UI 414 µs, worker 1.8 ms)"
+  },
+  {
+   "step": "save-pause",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82272 exit -9"
+  },
+  {
+   "step": "save-pause",
+   "id": "project.json.intact",
+   "pass": true,
+   "detail": "the last saved project.json, whole"
+  },
+  {
+   "step": "save-pause",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"SavePause\", 1 undo steps (expected 1)"
+  },
+  {
+   "step": "save-pause",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"SavePause\", \"saved_ms\": 1796996608303, \"undo_steps\": 1, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "save-pause",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/SavePause.3daw"
+  },
+  {
+   "step": "save-pause",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "2 tracks, 0 media"
+  },
+  {
+   "step": "save-pause",
+   "id": "undo.history",
+   "pass": true,
+   "detail": "1 undo steps: 1 compared, 0 older present, none past them"
+  },
+  {
+   "step": "save-pause",
+   "id": "redo.back",
+   "pass": true,
+   "detail": "redo returns to the recovered state"
+  },
+  {
+   "step": "save-pause",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGKILL while saving → saved file untouched; the unsaved edit recovered: "
+  },
+  {
+   "step": "save-crash",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.37 s after the last edit (UI 710 µs, worker 1.1 ms)"
+  },
+  {
+   "step": "save-crash",
+   "id": "crashed",
+   "pass": true,
+   "detail": "exit -11"
+  },
+  {
+   "step": "save-crash",
+   "id": "project.json.intact",
+   "pass": true,
+   "detail": "the last saved project.json, whole"
+  },
+  {
+   "step": "save-crash",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"SaveCrash\", 1 undo steps (expected 1)"
+  },
+  {
+   "step": "save-crash",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"SaveCrash\", \"saved_ms\": 1796996610043, \"undo_steps\": 1, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "save-crash",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/SaveCrash.3daw"
+  },
+  {
+   "step": "save-crash",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "2 tracks, 0 media"
+  },
+  {
+   "step": "save-crash",
+   "id": "undo.history",
+   "pass": true,
+   "detail": "1 undo steps: 1 compared, 0 older present, none past them"
+  },
+  {
+   "step": "save-crash",
+   "id": "redo.back",
+   "pass": true,
+   "detail": "redo returns to the recovered state"
+  },
+  {
+   "step": "save-crash",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGSEGV while saving → saved file untouched; the unsaved edit recovered: "
+  },
+  {
+   "step": "snapshot",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.37 s after the last edit (UI 240 µs, worker 1.2 ms)"
+  },
+  {
+   "step": "snapshot",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82286 exit -9"
+  },
+  {
+   "step": "snapshot",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Untitled\", 2 undo steps (expected 2)"
+  },
+  {
+   "step": "snapshot",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Untitled\", \"saved_ms\": 1796996611768, \"undo_steps\": 2, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "snapshot",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-82294/Untitled.3daw"
+  },
+  {
+   "step": "snapshot",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "3 tracks, 0 media"
+  },
+  {
+   "step": "snapshot",
+   "id": "undo.history",
+   "pass": true,
+   "detail": "2 undo steps: 2 compared, 0 older present, none past them"
+  },
+  {
+   "step": "snapshot",
+   "id": "redo.back",
+   "pass": true,
+   "detail": "redo returns to the recovered state"
+  },
+  {
+   "step": "snapshot",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGKILL between a backup's history records and its refs + manifest → the newest complete step (2 steps: the records were on disk, refs and manifest not yet): files at the kill: ['82286/history/hot.pack', '82286/history/lock', '82286/history/nodes.log', '82286/history/refs.bin', '82286/lock', '82286/manifest.json']"
+  },
+  {
+   "step": "render",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.31 s after the last edit (UI 229 µs, worker 2.0 ms)"
+  },
+  {
+   "step": "render",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82308 exit -9"
+  },
+  {
+   "step": "render",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Untitled\", 2 undo steps (expected 2)"
+  },
+  {
+   "step": "render",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Untitled\", \"saved_ms\": 1796996615399, \"undo_steps\": 2, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "render",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-82330/Untitled.3daw"
+  },
+  {
+   "step": "render",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "2 tracks, 1 media"
+  },
+  {
+   "step": "render",
+   "id": "undo.history",
+   "pass": true,
+   "detail": "2 undo steps: 2 compared, 0 older present, none past them"
+  },
+  {
+   "step": "render",
+   "id": "redo.back",
+   "pass": true,
+   "detail": "redo returns to the recovered state"
+  },
+  {
+   "step": "render",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGKILL during render_offline → edits recovered; the render is simply not there: "
+  },
+  {
+   "step": "missing",
+   "id": "opened.offline",
+   "pass": true,
+   "detail": "[{\"media\": 1, \"path\": \"media/0001-loop.wav\", \"state\": \"missing\", \"found\": \"\", \"by\": null, \"selected\": 0, \"candidates\": []}]"
+  },
+  {
+   "step": "missing",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 2.00 s after the last edit (UI 126 µs, worker 1.5 ms)"
+  },
+  {
+   "step": "missing",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82416 exit -9"
+  },
+  {
+   "step": "missing",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Missing\", 3 undo steps (expected 3)"
+  },
+  {
+   "step": "missing",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Missing\", \"saved_ms\": 1796996619410, \"undo_steps\": 3, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "missing",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/Missing.3daw"
+  },
+  {
+   "step": "missing",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "2 tracks, 1 media"
+  },
+  {
+   "step": "missing",
+   "id": "undo.history",
+   "pass": true,
+   "detail": "3 undo steps: 1 compared, 2 older present, none past them"
+  },
+  {
+   "step": "missing",
+   "id": "redo.back",
+   "pass": true,
+   "detail": "redo returns to the recovered state"
+  },
+  {
+   "step": "missing",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGKILL with media missing → recovered, the clip offline, then the missing media dialog: missing_media 1, dialog True"
+  },
+  {
+   "step": "again",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.38 s after the last edit (UI 512 µs, worker 1.2 ms)"
+  },
+  {
+   "step": "again",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82626 exit -9"
+  },
+  {
+   "step": "again",
+   "id": "crashed.while.recovering",
+   "pass": true,
+   "detail": "exit -11"
+  },
+  {
+   "step": "again",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Untitled\", 2 undo steps (expected 2)"
+  },
+  {
+   "step": "again",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Untitled\", \"saved_ms\": 1796996621770, \"undo_steps\": 2, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "again",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-82661/Untitled.3daw"
+  },
+  {
+   "step": "again",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "2 tracks, 0 media"
+  },
+  {
+   "step": "again",
+   "id": "undo.history",
+   "pass": true,
+   "detail": "2 undo steps: 2 compared, 0 older present, none past them"
+  },
+  {
+   "step": "again",
+   "id": "redo.back",
+   "pass": true,
+   "detail": "redo returns to the recovered state"
+  },
+  {
+   "step": "again",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGSEGV while recovering → offered again on the next launch, recovered whole: "
+  },
+  {
+   "step": "readonly",
+   "id": "matrix",
+   "pass": true,
+   "detail": "recovery folder read-only at launch → the app runs; backups off and said so: backup False; message: Crash recovery is off: its folder is not writable (CannotCreateFolder)"
+  },
+  {
+   "step": "readonly",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.40 s after the last edit (UI 223 µs, worker 1.1 ms)"
+  },
+  {
+   "step": "readonly-again",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 1.95 s after the last edit (UI 23 µs, worker 1.2 ms)"
+  },
+  {
+   "step": "readonly",
+   "id": "matrix",
+   "pass": true,
+   "detail": "backup folder becomes unwritable (as when the disk is full) → warned, last good backup kept, written again once writable: message: Backup of unsaved work failed (OpenFailed); retrying. Save to be safe."
+  },
+  {
+   "step": "readonly",
+   "id": "no.leftovers",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "step": "two",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.38 s after the last edit (UI 384 µs, worker 1.8 ms)"
+  },
+  {
+   "step": "two-b",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.43 s after the last edit (UI 432 µs, worker 1.4 ms)"
+  },
+  {
+   "step": "two",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82884 exit -9"
+  },
+  {
+   "step": "two",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"TwoA\", 1 undo steps (expected 1)"
+  },
+  {
+   "step": "two",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"TwoA\", \"saved_ms\": 1796996629305, \"undo_steps\": 1, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "two",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/TwoA.3daw"
+  },
+  {
+   "step": "two",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "2 tracks, 0 media"
+  },
+  {
+   "step": "two",
+   "id": "matrix",
+   "pass": true,
+   "detail": "two instances, one SIGKILLed → only the killed one's work is offered; the other keeps its backup until its clean quit: offered TwoA"
+  },
+  {
+   "step": "large",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.95 s after the last edit (UI 4121 µs, worker 31.1 ms)"
+  },
+  {
+   "step": "large",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 82949 exit -9"
+  },
+  {
+   "step": "large",
+   "id": "dialog.steps",
+   "pass": true,
+   "detail": "offer {\"name\": \"Untitled\", \"saved_ms\": 1796996643857, \"undo_steps\": 1128, \"undo_dropped\": 0}; dialog states {\"undo_steps\": 1128, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "large",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Untitled\", 1128 undo steps (expected 1128)"
+  },
+  {
+   "step": "large",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Untitled\", \"saved_ms\": 1796996643857, \"undo_steps\": 1128, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "large",
+   "id": "recovered.unsaved",
+   "pass": true,
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-83186/Untitled.3daw"
+  },
+  {
+   "step": "large",
+   "id": "project.matches",
+   "pass": true,
+   "detail": "65 tracks, 1 media"
+  },
+  {
+   "step": "large",
+   "id": "backup.small",
+   "pass": true,
+   "detail": "821 KiB for 1128 steps (target < 2 MiB)"
+  },
+  {
+   "step": "large",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGKILL with 65 tracks / 1024 clips, 1128 undo steps → recovered with every undo step (R27; D124's cap retired); backup < 2 MiB; no UI stall: backup 0.13 s after the last edit, UI 372 µs, worker 2.0 ms, 821 KiB (727 KiB history); status_get p50 36.3 ms max 43.3 ms; 1128 undo steps"
+  },
+  {
+   "step": "discard",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup of the unsaved state on disk 0.41 s after the last edit (UI 438 µs, worker 2.8 ms)"
+  },
+  {
+   "step": "discard",
+   "id": "killed.SIGKILL",
+   "pass": true,
+   "detail": "pid 83489 exit -9"
+  },
+  {
+   "step": "discard",
+   "id": "offer.shown",
+   "pass": true,
+   "detail": "offer for \"Untitled\", 1 undo steps (expected None)"
+  },
+  {
+   "step": "discard",
+   "id": "dialog.recovery",
+   "pass": true,
+   "detail": "{\"name\": \"Untitled\", \"saved_ms\": 1796996655669, \"undo_steps\": 1, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "discard",
+   "id": "matrix",
+   "pass": true,
+   "detail": "SIGKILL, then Discard → backup deleted, the app starts empty: tracks ['Main']"
+  },
+  {
+   "step": "clean",
+   "id": "matrix",
+   "pass": true,
+   "detail": "clean quit (SIGINT) → nothing offered at the next launch: "
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Backups were current 0.28–2.01 s after the last edit (debounce 0.3 s, at most one every 2 s, written on a worker).",
+  "Large project (65 tracks, 1024 clips, 1128 undo steps, all in the backup): UI-thread cost 372 µs per backup, worker 2.0 ms, 821 KiB on disk (727 KiB of it the history); status_get round trip p50 36.3 ms, max 43.3 ms during backups; recover 0.67 s, undo of all 1128 steps over MCP 10.01 s.",
+  "R27 A/B, same large project: D119 (all 200 steps, 227731 KiB = 222 MiB), D124 (last 30 steps, 37358 KiB); R27: every one of the 1128 steps in 821 KiB (2.2% of D124), backup 0.13 s after the last edit.",
+  "The crash handler does not write a backup (not async-signal-safe); a crash loses at most the edits of the last ~2 s. The backup is the project history (R27 H2): appended records, one fsync per file per backup.",
+  "SIGSEGV cases leave macOS crash reports (`3daw-*.ips`) by design; listed in results.json, not counted as failures."
+ ],
+ "shots": [],
+ "data": {
+  "backup_seconds": [
+   0.28,
+   1.28,
+   2.01,
+   0.37,
+   0.38,
+   0.37,
+   0.37,
+   0.31,
+   2.0,
+   0.38,
+   0.4,
+   1.95,
+   0.38,
+   0.43,
+   0.95,
+   0.41
+  ],
+  "large": {
+   "tracks": 65,
+   "clips": 1024,
+   "build_s": 9.5,
+   "backup_after_last_edit_s": 0.13,
+   "backup_build_us": 372,
+   "backup_write_ms": 1.989375,
+   "status_ms_p50": 36.3,
+   "status_ms_max": 43.3,
+   "backup_bytes": 841539,
+   "history_bytes": 745099,
+   "steps": 1128,
+   "recover_s": 0.67,
+   "undo_all_s": 10.01,
+   "undo_after_recover": 1128
+  },
+  "expected_crash_reports": [
+   "3daw-2026-12-11-144324.ips",
+   "3daw-2026-12-11-144330.ips",
+   "3daw-2026-12-11-144423.ips"
+  ],
+  "matrix": [
+   {
+    "case": "saved",
+    "kill": "SIGKILL after 4 edits",
+    "expect": "project + 4 undo steps back, unsaved, in its own folder",
+    "pass": true,
+    "detail": "/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/Song.3daw"
+   },
+   {
+    "case": "saved-segv",
+    "kill": "SIGSEGV (crash handler, then default action)",
+    "expect": "6 undo steps (4 from the earlier recovery)",
+    "pass": true,
+    "detail": ""
+   },
+   {
+    "case": "reopen",
+    "kill": "recovered, saved, quit, reopened",
+    "expect": "the saved file is the recovered project; nothing offered",
+    "pass": true,
+    "detail": "4 tracks"
+   },
+   {
+    "case": "untitled",
+    "kill": "SIGKILL; $TMPDIR session folder deleted",
+    "expect": "the recorded take comes back from the backup's own copy",
+    "pass": true,
+    "detail": "media ['media/rec-0001-t2.wav'], files ['rec-0001-t2.wav'], missing 0"
+   },
+   {
+    "case": "record",
+    "kill": "SIGKILL mid-take",
+    "expect": "the state before the take; the unfinished take is not referenced; no crash",
+    "pass": true,
+    "detail": ""
+   },
+   {
+    "case": "save-pause",
+    "kill": "SIGKILL while saving",
+    "expect": "saved file untouched; the unsaved edit recovered",
+    "pass": true,
+    "detail": ""
+   },
+   {
+    "case": "save-crash",
+    "kill": "SIGSEGV while saving",
+    "expect": "saved file untouched; the unsaved edit recovered",
+    "pass": true,
+    "detail": ""
+   },
+   {
+    "case": "snapshot",
+    "kill": "SIGKILL between a backup's history records and its refs + manifest",
+    "expect": "the newest complete step (2 steps: the records were on disk, refs and manifest not yet)",
+    "pass": true,
+    "detail": "files at the kill: ['82286/history/hot.pack', '82286/history/lock', '82286/history/nodes.log', '82286/history/refs.bin', '82286/lock', '82286/manifest.json']"
+   },
+   {
+    "case": "render",
+    "kill": "SIGKILL during render_offline",
+    "expect": "edits recovered; the render is simply not there",
+    "pass": true,
+    "detail": ""
+   },
+   {
+    "case": "missing",
+    "kill": "SIGKILL with media missing",
+    "expect": "recovered, the clip offline, then the missing media dialog",
+    "pass": true,
+    "detail": "missing_media 1, dialog True"
+   },
+   {
+    "case": "again",
+    "kill": "SIGSEGV while recovering",
+    "expect": "offered again on the next launch, recovered whole",
+    "pass": true,
+    "detail": ""
+   },
+   {
+    "case": "readonly",
+    "kill": "recovery folder read-only at launch",
+    "expect": "the app runs; backups off and said so",
+    "pass": true,
+    "detail": "backup False; message: Crash recovery is off: its folder is not writable (CannotCreateFolder)"
+   },
+   {
+    "case": "readonly",
+    "kill": "backup folder becomes unwritable (as when the disk is full)",
+    "expect": "warned, last good backup kept, written again once writable",
+    "pass": true,
+    "detail": "message: Backup of unsaved work failed (OpenFailed); retrying. Save to be safe."
+   },
+   {
+    "case": "two",
+    "kill": "two instances, one SIGKILLed",
+    "expect": "only the killed one's work is offered; the other keeps its backup until its clean quit",
+    "pass": true,
+    "detail": "offered TwoA"
+   },
+   {
+    "case": "large",
+    "kill": "SIGKILL with 65 tracks / 1024 clips, 1128 undo steps",
+    "expect": "recovered with every undo step (R27; D124's cap retired); backup < 2 MiB; no UI stall",
+    "pass": true,
+    "detail": "backup 0.13 s after the last edit, UI 372 µs, worker 2.0 ms, 821 KiB (727 KiB history); status_get p50 36.3 ms max 43.3 ms; 1128 undo steps"
+   },
+   {
+    "case": "discard",
+    "kill": "SIGKILL, then Discard",
+    "expect": "backup deleted, the app starts empty",
+    "pass": true,
+    "detail": "tracks ['Main']"
+   },
+   {
+    "case": "clean",
+    "kill": "clean quit (SIGINT)",
+    "expect": "nothing offered at the next launch",
+    "pass": true,
+    "detail": ""
+   }
+  ],
+  "wall_seconds": 67.5,
+  "app_log_tail": "ad/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\ninfo: recovery: unsaved work of \"Untitled\" from 2026-12-11 14:44 can be recovered (/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/prefs/recovery/83489, 1 undo steps)\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-83518/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:51666/mcp  (Ctrl-C to quit)\ninfo: recovery: discarded the backup of \"Untitled\"\ninfo: Discarded the unsaved changes of Untitled\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n\n----- launch --prefs /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-k0cfmu0s/prefs --headless\ninfo: 3DAW 0195aaa-20261211 starting; macOS 26.6.2; pid 83539\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.572 (build 572); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-83539/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:51673/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

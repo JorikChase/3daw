@@ -1,6 +1,8 @@
-//! D119 crash recovery, the file side (no App): a backup of the open project and its undo
-//! history while there is unsaved work, written so that a crash at any instant leaves either the
-//! previous complete snapshot or the new one.
+//! D119 crash recovery, the file side (no App): which session has unsaved work, and where its
+//! history is. Since R27 (H2) the backup *is* the project history (core/history/persist.zig):
+//! every step is appended to `name.3daw/history/` as it happens (or to this session's folder
+//! while the project has never been saved); D119's per-step project.json files and D124's
+//! 30-step cap are gone. A crash loses at most the last debounce interval, never undo history.
 //!
 //! Layout (`root` = <prefs>/recovery, durable: never $TMPDIR, which macOS may wipe):
 //!
@@ -8,24 +10,16 @@
 //!                                kernel drops it when the process dies, SIGKILL included, so a
 //!                                free lock = that session did not quit cleanly; no pid reuse
 //!                                trouble)
-//!   <root>/<pid>/manifest.json   the commit point: project name, folder, time, which files hold
-//!                                the current project and each undo / redo step, the media list
-//!   <root>/<pid>/e<gen>-<rev>.json   one undo/redo step (a project.json), written once
-//!   <root>/<pid>/c<seq>.json     the current project of snapshot <seq>
+//!   <root>/<pid>/manifest.json   written while there is unsaved work: project name, folder,
+//!                                time, the history folder and its head, the media list
+//!   <root>/<pid>/history/        the history of a project that has no folder of its own yet
 //!   <root>/<pid>/media/          copies (hard links when possible) of an Untitled project's
 //!                                media: its folder lives in $TMPDIR
 //!
-//! D124: a backup keeps the last `max_steps` (30) undo steps and the `max_steps` redo steps
-//! nearest the current state; older steps are not written (and their files go with the next gc),
-//! so a huge project with a long history keeps a small backup. The manifest counts what it left
-//! out (`undo_dropped`, `redo_dropped`) and the recovery dialog says so.
-//!
-//! Every file is written to `<name>.tmp`, fsynced and renamed; the manifest is renamed last,
-//! then files no manifest names are deleted. Undo steps never change once on the stack, so a
-//! snapshot writes only the steps it has not written before plus the current project.
-//!
-//! A clean quit deletes `<root>/<pid>`; a clean save leaves only the lock. At launch,
-//! `findCrashed` looks for folders whose lock is free and offers the newest manifest.
+//! The manifest is written to `manifest.json.tmp`, fsynced and renamed. A clean quit deletes
+//! `<root>/<pid>`; a clean save leaves only the lock. At launch, `findCrashed` looks for folders
+//! whose lock is free and offers the newest manifest; recovering loads the history and continues
+//! at its newest complete step.
 const std = @import("std");
 const core = @import("core");
 const io_mod = @import("io");
@@ -35,28 +29,13 @@ const Io = std.Io;
 const Project = core.Project;
 
 pub const format_name = "3daw-recovery";
-pub const format_version: u32 = 1;
+/// 2 = R27: the manifest names a history folder. 1 = D119/D124 step files (still read).
+pub const format_version: u32 = 2;
 pub const manifest_name = "manifest.json";
 pub const lock_name = "lock";
 pub const media_dir = "media";
-
-/// D124: undo steps a backup keeps (the newest); redo steps likewise (the nearest).
-pub const max_steps = 30;
-
-/// The undo steps a backup keeps: the newest `max_steps` of `undo` (oldest first).
-pub fn keptUndo(comptime T: type, undo: []const T) []const T {
-    return undo[undo.len - @min(undo.len, max_steps) ..];
-}
-
-/// The redo steps a backup keeps: the `max_steps` nearest the current state (the stack's top,
-/// the next redo, is last).
-pub fn keptRedo(comptime T: type, redo: []const T) []const T {
-    return redo[redo.len - @min(redo.len, max_steps) ..];
-}
-
-/// Crash tests (app/test_hooks.zig): called at "snapshot" between the step files and the
-/// manifest.
-pub var hook: ?*const fn ([]const u8) void = null;
+pub const history_dir = "history";
+const persist = core.history.persist;
 
 extern "c" fn flock(fd: c_int, op: c_int) c_int;
 const LOCK_EX = 2;
@@ -83,33 +62,32 @@ pub const Manifest = struct {
     untitled: bool = false,
     /// Wall-clock time of the snapshot, ms since the epoch.
     saved_ms: i64 = 0,
-    /// File holding the current project.
+    /// R27: the history folder (relative to the session folder when it is inside it, else
+    /// absolute: a project's own `history/`) and its head node when the manifest was written; the
+    /// undo / redo depth then (the offer reads the history itself for the exact count).
+    history: []const u8 = "",
+    head: u32 = 0,
+    undo_steps: u64 = 0,
+    redo_steps: u64 = 0,
+    media: []const MediaRef = &.{},
+    // ---- version 1 (D119 / D124): the current project and step files in the folder
     current: []const u8 = "",
-    /// Undo steps, oldest first; redo steps as on the stack (the next redo last).
     undo: []const []const u8 = &.{},
     redo: []const []const u8 = &.{},
-    /// D124: older undo steps (and farther redo steps) the backup did not keep.
     undo_dropped: u64 = 0,
     redo_dropped: u64 = 0,
-    media: []const MediaRef = &.{},
 };
 
-/// One undo/redo step not yet on disk (owned project).
-pub const Fresh = struct { name: []const u8, project: Project };
-
-/// Everything a worker needs to write one snapshot; built on the UI thread (clones), written
-/// anywhere, freed by `deinit`.
+/// Everything a worker needs to write one manifest; built on the UI thread, written anywhere,
+/// freed by `deinit`.
 pub const Snapshot = struct {
     arena: std.heap.ArenaAllocator,
     /// `<root>/<pid>` (absolute).
     dir: []const u8,
     manifest: Manifest,
-    current: Project,
-    fresh: []Fresh,
 
     pub fn deinit(s: *Snapshot, gpa: std.mem.Allocator) void {
-        s.current.deinit(gpa);
-        for (s.fresh) |*f| f.project.deinit(gpa);
+        _ = gpa;
         s.arena.deinit();
     }
 };
@@ -231,20 +209,9 @@ pub fn unlock(fd: c_int) void {
 
 // ------------------------------------------------------------------ writing
 
-/// Write `s` (worker thread). Order: new undo steps, current project, media copies, manifest
-/// (the commit), then delete files the manifest no longer names.
+/// Write `s` (worker thread, after the history batch): media copies, then the manifest.
 pub fn write(gpa: std.mem.Allocator, io: Io, s: *Snapshot) !void {
     try mkdirP(s.dir);
-    for (s.fresh) |*f| {
-        const text = try pf.toJson(gpa, &f.project);
-        defer gpa.free(text);
-        try writeAtomic(s.dir, f.name, text);
-    }
-    {
-        const text = try pf.toJson(gpa, &s.current);
-        defer gpa.free(text);
-        try writeAtomic(s.dir, s.manifest.current, text);
-    }
     if (s.manifest.untitled and s.manifest.media.len > 0) {
         var mb: [std.fs.max_path_bytes]u8 = undefined;
         const mdir = try std.fmt.bufPrint(&mb, "{s}/{s}", .{ s.dir, media_dir });
@@ -261,22 +228,14 @@ pub fn write(gpa: std.mem.Allocator, io: Io, s: *Snapshot) !void {
             m.copied = true;
         }
     }
-    if (hook) |h| h("snapshot");
     const mj = try std.json.Stringify.valueAlloc(gpa, s.manifest, .{});
     defer gpa.free(mj);
     try writeAtomic(s.dir, manifest_name, mj);
-    gc(io, s.dir, &s.manifest);
+    gcStray(io, s.dir);
 }
 
-fn named(m: *const Manifest, name: []const u8) bool {
-    if (std.mem.eql(u8, name, m.current)) return true;
-    for (m.undo) |n| if (std.mem.eql(u8, n, name)) return true;
-    for (m.redo) |n| if (std.mem.eql(u8, n, name)) return true;
-    return false;
-}
-
-/// Delete step / current files `m` does not name, and stray temp files. (`m` null: all of them.)
-fn gcNamed(io: Io, dir: []const u8, m: ?*const Manifest) void {
+/// Delete stray temp files and version-1 step files.
+fn gcStray(io: Io, dir: []const u8) void {
     var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return;
     defer d.close(io);
     var it = d.iterate();
@@ -285,25 +244,20 @@ fn gcNamed(io: Io, dir: []const u8, m: ?*const Manifest) void {
         const stray = std.mem.endsWith(u8, e.name, ".tmp");
         const step = std.mem.endsWith(u8, e.name, ".json") and !std.mem.eql(u8, e.name, manifest_name);
         if (!stray and !step) continue;
-        if (!stray) if (m) |mm| if (named(mm, e.name)) continue;
         var b: [std.fs.max_path_bytes]u8 = undefined;
         const p = z(&b, "{s}/{s}", .{ dir, e.name }) catch continue;
         _ = std.c.unlink(p);
     }
 }
 
-fn gc(io: Io, dir: []const u8, m: *const Manifest) void {
-    gcNamed(io, dir, m);
-}
-
-/// After a clean save: no unsaved work, so no snapshot (the manifest goes first, then the rest).
-/// The lock and copied media stay.
+/// After a clean save: no unsaved work, so no manifest. The lock, copied media and (while the
+/// project still has no folder of its own) the history stay.
 pub fn clear(io: Io, dir: []const u8) void {
     var b: [std.fs.max_path_bytes]u8 = undefined;
     if (z(&b, "{s}/{s}", .{ dir, manifest_name })) |p| {
         _ = std.c.unlink(p);
     } else |_| {}
-    gcNamed(io, dir, null);
+    gcStray(io, dir);
 }
 
 /// Clean quit / recovered or discarded: the whole session folder.
@@ -392,6 +346,32 @@ pub fn findCrashed(gpa: std.mem.Allocator, io: Io, root: []const u8, own: []cons
     return best;
 }
 
+/// The history folder the manifest of session folder `dir` names, or (version 1) null.
+pub fn historyOf(dir: []const u8, m: *const Manifest, buf: []u8) ?[]const u8 {
+    if (m.version < 2 or m.history.len == 0) return null;
+    if (std.fs.path.isAbsolute(m.history)) return m.history;
+    return std.fmt.bufPrint(buf, "{s}/{s}", .{ dir, m.history }) catch null;
+}
+
+/// Load the history the manifest of `dir` names. The tree is at the newest complete step
+/// (persist.load); the caller adopts it (`History.adoptLoaded(.head)`).
+pub fn loadHistory(gpa: std.mem.Allocator, dir: []const u8, m: *const Manifest) !persist.Loaded {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    const h = historyOf(dir, m, &b) orelse return error.NoHistory;
+    return persist.load(gpa, h);
+}
+
+/// Undo steps a crashed session's history brings back (for the offer): the stack at its newest
+/// complete step; the manifest's count if the history cannot be read.
+pub fn undoSteps(gpa: std.mem.Allocator, dir: []const u8, m: *const Manifest) u64 {
+    if (m.version < 2) return m.undo.len;
+    var l = loadHistory(gpa, dir, m) catch return m.undo_steps;
+    defer l.deinit(gpa);
+    return l.refs.undo.len;
+}
+
+// ---- version 1 (D119 / D124 step files): still recovered, its steps become history steps
+
 pub const Restored = struct {
     current: Project,
     undo: []Project,
@@ -431,9 +411,8 @@ fn loadList(gpa: std.mem.Allocator, io: Io, dir: []const u8, names: []const []co
     return out.toOwnedSlice(gpa);
 }
 
-/// Read the snapshot `m` of `dir`. Revisions are renumbered 1, 2, … (undo steps, then redo
-/// steps, then the current project) so they stay unique after the restore.
-pub fn load(gpa: std.mem.Allocator, io: Io, dir: []const u8, m: *const Manifest) !Restored {
+/// Read a version-1 snapshot of `dir`.
+pub fn loadV1(gpa: std.mem.Allocator, io: Io, dir: []const u8, m: *const Manifest) !Restored {
     var cur = try loadOne(gpa, io, dir, m.current);
     errdefer cur.deinit(gpa);
     const undo = try loadList(gpa, io, dir, m.undo);
@@ -442,16 +421,6 @@ pub fn load(gpa: std.mem.Allocator, io: Io, dir: []const u8, m: *const Manifest)
         gpa.free(undo);
     }
     const redo = try loadList(gpa, io, dir, m.redo);
-    var rev: u64 = 1;
-    for (undo) |*p| {
-        p.revision = rev;
-        rev += 1;
-    }
-    for (redo) |*p| {
-        p.revision = rev;
-        rev += 1;
-    }
-    cur.revision = rev;
     return .{ .current = cur, .undo = undo, .redo = redo };
 }
 
@@ -472,30 +441,15 @@ pub fn fmtTime(ms: i64, buf: []u8) []const u8 {
 
 const testing = std.testing;
 
-fn testProject(gpa: std.mem.Allocator, name: []const u8, tempo: f64, tracks: usize) !Project {
-    var p: Project = .{ .name = core.Name.from(name), .tempo_bpm = tempo };
-    errdefer p.deinit(gpa);
-    for (0..tracks) |_| _ = try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("T") } });
-    return p;
-}
-
 fn tmpPath(tmp: *testing.TmpDir, buf: []u8) ![]const u8 {
     return buf[0..try tmp.dir.realPath(testing.io, buf)];
 }
 
-/// A snapshot as the app builds one: undo steps `undo`, current `cur`, all fresh.
-fn snap(gpa: std.mem.Allocator, dir: []const u8, cur: *const Project, undo: []const Project, seq: u64, fresh_from: usize) !Snapshot {
-    var s: Snapshot = .{ .arena = .init(gpa), .dir = dir, .manifest = .{}, .current = try cur.clone(gpa), .fresh = &.{} };
+fn snap(gpa: std.mem.Allocator, dir: []const u8, name: []const u8, ms: i64) !Snapshot {
+    var s: Snapshot = .{ .arena = .init(gpa), .dir = dir, .manifest = .{} };
     errdefer s.deinit(gpa);
     const a = s.arena.allocator();
-    var names = try a.alloc([]const u8, undo.len);
-    var fresh: std.ArrayList(Fresh) = .empty;
-    for (undo, 0..) |*u, i| {
-        names[i] = try std.fmt.allocPrint(a, "e0-{d}.json", .{u.revision});
-        if (i >= fresh_from) try fresh.append(a, .{ .name = names[i], .project = try u.clone(gpa) });
-    }
-    s.fresh = fresh.items;
-    s.manifest = .{ .pid = 42, .name = cur.name.slice(), .folder = "/nowhere/Song.3daw", .saved_ms = 1_765_000_000_000, .current = try std.fmt.allocPrint(a, "c{d}.json", .{seq}), .undo = names };
+    s.manifest = .{ .pid = 42, .name = try a.dupe(u8, name), .folder = "/nowhere/Song.3daw", .saved_ms = ms, .history = "history", .undo_steps = 3 };
     return s;
 }
 
@@ -508,7 +462,7 @@ fn countFiles(dir: []const u8, suffix: []const u8) !usize {
     return n;
 }
 
-test "recovery: snapshot round trip with undo history, incremental steps, gc" {
+test "recovery: manifest round trip names the history; stray files swept; clear" {
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -516,89 +470,26 @@ test "recovery: snapshot round trip with undo history, incremental steps, gc" {
     const root = try tmpPath(&tmp, &pb);
     const dir = try std.fmt.allocPrint(gpa, "{s}/123", .{root});
     defer gpa.free(dir);
-
-    // a history of three steps: 0, 1, 2 tracks; the current project has 3
-    var steps: [3]Project = undefined;
-    for (&steps, 0..) |*p, i| {
-        p.* = try testProject(gpa, "Song", 120, i);
-        p.revision = 10 + i;
-    }
-    defer for (&steps) |*p| p.deinit(gpa);
-    var cur = try testProject(gpa, "Song", 133, 3);
-    defer cur.deinit(gpa);
-
-    var s1 = try snap(gpa, dir, &cur, steps[0..2], 1, 0);
+    try mkdirP(dir);
+    // debris of an interrupted write and of a version-1 backup
+    try writeAtomic(dir, "e0-3.json", "{}");
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&b, "{s}/{s}.tmp", .{ dir, manifest_name }), .data = "{\"format\":\"3daw-rec" });
+    var s1 = try snap(gpa, dir, "Song", 1_765_000_000_000);
     try write(gpa, testing.io, &s1);
     s1.deinit(gpa);
-    // the next snapshot names one more step and writes only it
-    var s2 = try snap(gpa, dir, &cur, steps[0..3], 2, 2);
-    try testing.expectEqual(@as(usize, 1), s2.fresh.len);
-    try write(gpa, testing.io, &s2);
-    s2.deinit(gpa);
-    // c1.json is gone (gc), no temp files remain
-    try testing.expectEqual(@as(usize, 5), try countFiles(dir, ".json")); // manifest, c2, 3 steps
+    try testing.expectEqual(@as(usize, 1), try countFiles(dir, ".json"));
     try testing.expectEqual(@as(usize, 0), try countFiles(dir, ".tmp"));
-
     var m = try readManifest(gpa, testing.io, dir);
     defer m.deinit();
     try testing.expectEqualStrings("Song", m.value.name);
-    try testing.expectEqualStrings("c2.json", m.value.current);
-    var r = try load(gpa, testing.io, dir, &m.value);
-    defer r.deinit(gpa);
-    try testing.expectEqual(@as(usize, 3), r.undo.len);
-    try testing.expectEqual(@as(usize, 0), r.redo.len);
-    for (r.undo, 0..) |*p, i| try testing.expectEqual(i, p.tracks.items.len);
-    try testing.expectEqual(@as(usize, 3), r.current.tracks.items.len);
-    try testing.expectEqual(@as(f64, 133), r.current.tempo_bpm);
-    // revisions renumbered, current last
-    try testing.expect(r.current.revision > r.undo[2].revision and r.undo[2].revision > r.undo[0].revision);
-
+    try testing.expectEqual(@as(u32, 2), m.value.version);
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expect(std.mem.endsWith(u8, historyOf(dir, &m.value, &hb).?, "/123/history"));
+    // no history on disk: the offer falls back to the manifest's count
+    try testing.expectEqual(@as(u64, 3), undoSteps(gpa, dir, &m.value));
     clear(testing.io, dir);
     try testing.expectError(error.FileNotFound, readManifest(gpa, testing.io, dir));
-    try testing.expectEqual(@as(usize, 0), try countFiles(dir, ".json"));
-}
-
-test "recovery: atomic writes keep the previous snapshot when one is interrupted" {
-    const gpa = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var pb: [std.fs.max_path_bytes]u8 = undefined;
-    const root = try tmpPath(&tmp, &pb);
-    const dir = try std.fmt.allocPrint(gpa, "{s}/7", .{root});
-    defer gpa.free(dir);
-    var cur = try testProject(gpa, "Atomic", 100, 1);
-    defer cur.deinit(gpa);
-    var s1 = try snap(gpa, dir, &cur, &.{}, 1, 0);
-    try write(gpa, testing.io, &s1);
-    s1.deinit(gpa);
-
-    // a crash mid-way through the next snapshot: its files exist only as .tmp, or a new step
-    // was renamed but the manifest was not → the old manifest still loads, the old current too
-    try writeAtomic(dir, "c2.json", "{\"half"); // complete rename of an unreferenced file
-    var b: [std.fs.max_path_bytes]u8 = undefined;
-    const half = try std.fmt.bufPrint(&b, "{s}/{s}.tmp", .{ dir, manifest_name });
-    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = half, .data = "{\"format\":\"3daw-rec" });
-    var m = try readManifest(gpa, testing.io, dir);
-    defer m.deinit();
-    try testing.expectEqualStrings("c1.json", m.value.current);
-    var r = try load(gpa, testing.io, dir, &m.value);
-    defer r.deinit(gpa);
-    try testing.expectEqual(@as(f64, 100), r.current.tempo_bpm);
-
-    // writeAtomic replaces whole files and leaves no temp file
-    try writeAtomic(dir, "x.json", "one");
-    try writeAtomic(dir, "x.json", "two");
-    var xb: [std.fs.max_path_bytes]u8 = undefined;
-    const x = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.bufPrint(&xb, "{s}/x.json", .{dir}), gpa, .limited(64));
-    defer gpa.free(x);
-    try testing.expectEqualStrings("two", x);
-
-    // the next good snapshot sweeps the debris
-    var s3 = try snap(gpa, dir, &cur, &.{}, 3, 0);
-    try write(gpa, testing.io, &s3);
-    s3.deinit(gpa);
-    try testing.expectEqual(@as(usize, 0), try countFiles(dir, ".tmp"));
-    try testing.expectEqual(@as(usize, 2), try countFiles(dir, ".json")); // manifest + c3
 }
 
 test "recovery: lock, findCrashed skips live sessions, removes empty ones, picks the newest" {
@@ -607,13 +498,11 @@ test "recovery: lock, findCrashed skips live sessions, removes empty ones, picks
     defer tmp.cleanup();
     var pb: [std.fs.max_path_bytes]u8 = undefined;
     const root = try tmpPath(&tmp, &pb);
-    var cur = try testProject(gpa, "Old", 90, 1);
-    defer cur.deinit(gpa);
 
-    // "live": locked by a process that is still running (a forked child holding the lock)
+    // "live": locked by a process that is still running
     const live = try std.fmt.allocPrint(gpa, "{s}/live", .{root});
     defer gpa.free(live);
-    var s_live = try snap(gpa, live, &cur, &.{}, 1, 0);
+    var s_live = try snap(gpa, live, "Old", 1_765_000_000_000);
     try write(gpa, testing.io, &s_live);
     s_live.deinit(gpa);
     // flock is per open file description: a second open() in this process conflicts like
@@ -622,17 +511,15 @@ test "recovery: lock, findCrashed skips live sessions, removes empty ones, picks
     defer unlock(held);
     try testing.expectError(error.Locked, lock(live));
 
-    // two crashed sessions (no lock holder) with snapshots, the second newer
+    // two crashed sessions (no lock holder) with manifests, the second newer
     const a_dir = try std.fmt.allocPrint(gpa, "{s}/a", .{root});
     defer gpa.free(a_dir);
     const b_dir = try std.fmt.allocPrint(gpa, "{s}/b", .{root});
     defer gpa.free(b_dir);
-    var sa = try snap(gpa, a_dir, &cur, &.{}, 1, 0);
+    var sa = try snap(gpa, a_dir, "Old", 1_765_000_000_000);
     try write(gpa, testing.io, &sa);
     sa.deinit(gpa);
-    cur.name = core.Name.from("Newer");
-    var sb = try snap(gpa, b_dir, &cur, &.{}, 1, 0);
-    sb.manifest.saved_ms += 60_000;
+    var sb = try snap(gpa, b_dir, "Newer", 1_765_000_060_000);
     try write(gpa, testing.io, &sb);
     sb.deinit(gpa);
     // a crashed session with nothing unsaved: just its lock file
@@ -642,8 +529,7 @@ test "recovery: lock, findCrashed skips live sessions, removes empty ones, picks
     // our own folder is never offered
     const own = try std.fmt.allocPrint(gpa, "{s}/own", .{root});
     defer gpa.free(own);
-    var so = try snap(gpa, own, &cur, &.{}, 1, 0);
-    so.manifest.saved_ms += 120_000;
+    var so = try snap(gpa, own, "Own", 1_765_000_120_000);
     try write(gpa, testing.io, &so);
     so.deinit(gpa);
 
@@ -655,7 +541,6 @@ test "recovery: lock, findCrashed skips live sessions, removes empty ones, picks
     f.deinit(gpa);
     var eb: [std.fs.max_path_bytes]u8 = undefined;
     try testing.expect(!exists(try z(&eb, "{s}", .{empty})));
-    // "a" stays for a later launch
     var f2 = findCrashed(gpa, testing.io, root, "own") orelse return error.TestExpectedOffer;
     defer f2.deinit(gpa);
     try testing.expect(std.mem.endsWith(u8, f2.dir, "/b") or std.mem.endsWith(u8, f2.dir, "/a"));
@@ -663,7 +548,7 @@ test "recovery: lock, findCrashed skips live sessions, removes empty ones, picks
     try testing.expect(fmtTime(f2.manifest().saved_ms, &tb).len == 16);
 }
 
-test "recovery: an Untitled project's media is copied next to the snapshot" {
+test "recovery: an Untitled project's media is copied next to the manifest" {
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -676,9 +561,7 @@ test "recovery: an Untitled project's media is copied next to the snapshot" {
     try writeAtomic(try std.fmt.bufPrint(&mb, "{s}/media", .{folder}), "0001-Take 1.wav", "RIFF....");
     const dir = try std.fmt.allocPrint(gpa, "{s}/rec/1", .{root});
     defer gpa.free(dir);
-    var cur = try testProject(gpa, "Untitled", 120, 1);
-    defer cur.deinit(gpa);
-    var s = try snap(gpa, dir, &cur, &.{}, 1, 0);
+    var s = try snap(gpa, dir, "Untitled", 1_765_000_000_000);
     const media = try s.arena.allocator().dupe(MediaRef, &.{ .{ .id = 1, .path = "media/0001-Take 1.wav" }, .{ .id = 2, .path = "media/0002-gone.wav" } });
     s.manifest.folder = folder;
     s.manifest.untitled = true;
@@ -693,18 +576,26 @@ test "recovery: an Untitled project's media is copied next to the snapshot" {
     try testing.expect(exists(try z(&cb, "{s}/media/0001-Take 1.wav", .{dir})));
 }
 
-test "D124: a backup keeps the newest 30 undo steps and the 30 redo steps nearest the current state" {
-    var xs: [200]u32 = undefined;
-    for (&xs, 0..) |*x, i| x.* = @intCast(i);
-    const u = keptUndo(u32, &xs);
-    try testing.expectEqual(@as(usize, max_steps), u.len);
-    try testing.expectEqual(@as(u32, 170), u[0]); // oldest kept
-    try testing.expectEqual(@as(u32, 199), u[u.len - 1]); // the next undo
-    const r = keptRedo(u32, &xs);
-    try testing.expectEqual(@as(u32, 199), r[r.len - 1]); // the next redo (top of the stack)
-    try testing.expectEqual(@as(usize, 7), keptUndo(u32, xs[0..7]).len); // short histories whole
-    // an old manifest (no counts) still parses
-    const m = try std.json.parseFromSlice(Manifest, testing.allocator, "{\"format\":\"3daw-recovery\",\"version\":1,\"current\":\"c1.json\"}", .{ .ignore_unknown_fields = true });
+test "recovery: a version-1 manifest (D119/D124 step files) still parses and loads" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmpPath(&tmp, &pb);
+    var p: Project = .{ .tempo_bpm = 111 };
+    defer p.deinit(gpa);
+    const j = try pf.toJson(gpa, &p);
+    defer gpa.free(j);
+    try writeAtomic(dir, "c1.json", j);
+    try writeAtomic(dir, "e0-1.json", j);
+    try writeAtomic(dir, manifest_name, "{\"format\":\"3daw-recovery\",\"version\":1,\"current\":\"c1.json\",\"undo\":[\"e0-1.json\"],\"undo_dropped\":12}");
+    var m = try readManifest(gpa, testing.io, dir);
     defer m.deinit();
-    try testing.expectEqual(@as(u64, 0), m.value.undo_dropped);
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expect(historyOf(dir, &m.value, &hb) == null);
+    try testing.expectEqual(@as(u64, 1), undoSteps(gpa, dir, &m.value));
+    var r = try loadV1(gpa, testing.io, dir, &m.value);
+    defer r.deinit(gpa);
+    try testing.expectEqual(@as(f64, 111), r.current.tempo_bpm);
+    try testing.expectEqual(@as(usize, 1), r.undo.len);
 }

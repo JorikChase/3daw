@@ -283,7 +283,7 @@ pub const App = struct {
         update_ctl.init(app, st.update_auto, opt.test_run, opt.args);
         if (opt.test_run) {
             test_hooks.enabled = true; // D119 crash tests (TDAW_TEST_CRASH)
-            recovery.hook = test_hooks.hit;
+            core.history.persist.hook = test_hooks.hit; // "snapshot": history records written, refs not yet
         }
         app.starter_tracks = opt.starter_tracks;
         app.miss.search_home = opt.missing_search_home;
@@ -721,9 +721,8 @@ pub const App = struct {
         app.media = store;
         app.project.deinit(gpa);
         app.project = p;
-        app.history.deinit(gpa);
-        app.history = .{};
-        recovery_ctl.newHistory(app);
+        recovery_ctl.resetHistory(app);
+        recovery_ctl.openHistory(app); // R27: undo survives quit and reopen
         recovery_ctl.markSaved(app, app.project.revision); // opened (a recovery marks it unsaved)
         app.core.loop = .{};
         // MediaIds restart in the new project: drop summaries keyed by the old ids (joins
@@ -1449,9 +1448,7 @@ pub const App = struct {
             app.startDiag();
             var rb: [512]u8 = undefined;
             std.log.info("session: sharing as {s}; ticket {s}", .{ app.userId(), if (app.ticket) |t| log.redactTicket(t, &rb) else "(offline)" });
-            app.history.deinit(app.gpa);
-            app.history = .{};
-            recovery_ctl.newHistory(app);
+            recovery_ctl.resetHistory(app);
             try app.refreshShared(true);
             app.say("Sharing: {d} peer(s) can join with the link", .{sess.peerCount()});
         }
@@ -1517,9 +1514,7 @@ pub const App = struct {
         app.releaseDrag();
         app.refreshShared(true) catch {};
         app.closeSession();
-        app.history.deinit(app.gpa);
-        app.history = .{};
-        recovery_ctl.newHistory(app);
+        recovery_ctl.resetHistory(app);
         try app.forcePublish();
         app.say("Left the shared session; working locally", .{});
     }
@@ -2376,6 +2371,11 @@ pub const App = struct {
         const parent = std.fs.path.dirname(app.folder) orelse return false;
         return std.mem.startsWith(u8, std.fs.path.basename(parent), "session-");
     }
+    /// MCP `recovery_answer` (D119): the recovery dialog's Recover / Discard.
+    pub fn recoveryAnswer(app: *App, recover: bool) !void {
+        return recovery_ctl.answer(app, if (recover) .recover else .discard);
+    }
+
     /// MCP `dialog_answer`.
     pub fn dialogAnswer(app: *App, paths: []const []const u8, s: *Stringify) !void {
         _ = app;

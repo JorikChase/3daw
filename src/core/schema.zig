@@ -11,7 +11,7 @@
 //! movable lists (`order:tracks`, `order:clips:<tid>`, …) filtered by the entity's own parent
 //! field (`track`), so concurrent moves never duplicate or lose an entity.
 const std = @import("std");
-const core = @import("core");
+const core = @import("root.zig");
 const P = core.project;
 const Id = core.Id;
 const Allocator = std.mem.Allocator;

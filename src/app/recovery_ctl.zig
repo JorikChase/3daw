@@ -1,20 +1,22 @@
-//! D119 crash recovery, the App's side (recovery.zig is the file format):
+//! D119 crash recovery, the App's side (recovery.zig is the file format), on top of the R27
+//! history (core/history): the backup is the project history itself.
 //!
-//!  - While the project has unsaved work (`project.revision != saved_rev`), `poll` (every UI
-//!    frame) starts a snapshot on a worker thread: at most every `interval_ns`, `debounce_ns`
-//!    after the first change, never two at once. The UI thread only clones the current project
-//!    and the undo/redo steps not written before (undo steps never change once on the stack);
-//!    JSON, fsync and media copies happen on the worker.
-//!  - A clean save makes the project clean again → the snapshot is cleared; a clean quit
-//!    (`deinit(clean)`) deletes this session's folder.
-//!  - At launch (`init`) a crashed session's snapshot becomes `offer`; with a window the app
-//!    shows the Live-style "recover unsaved work?" dialog (ui/recovery_ui.zig), answered by
-//!    `answer` (.recover / .discard).
+//!  - The history is written to `name.3daw/history/` once the project has a folder of its own
+//!    (saved or opened), else to this session's recovery folder (`<root>/<pid>/history/`); a
+//!    first save moves it into the project. `poll` (every UI frame) starts a write on a worker
+//!    when something changed, `debounce_ns` after the change, at most every `interval_ns`, never
+//!    two at once: the history's new records (persist.Sync: only what is not on disk; one fsync
+//!    per file), a due tier job (D129), and, while there is unsaved work, the manifest naming
+//!    the history (recovery.zig). The UI thread only copies the new records.
+//!  - A clean save makes the project clean → the manifest goes; a clean quit flushes the
+//!    history (undo survives quit and reopen) and deletes this session's folder.
+//!  - Opening a project with a history continues it at the saved node, with its undo stack.
+//!  - At launch (`init`) a crashed session's manifest becomes `offer`; recovering loads its
+//!    history at the newest complete step (`answer`).
 //!
-//! The crash handler (log.zig) does not write a snapshot: serializing the project allocates
-//! and reads state the crashing thread may be changing, which is not async-signal-safe. The
-//! periodic snapshot is the backup; a crash loses at most the last `interval_ns` of edits.
-//! Plugin states are as of the last save (reading them needs the plugins, on the main thread).
+//! The crash handler (log.zig) writes nothing: serializing allocates and reads state the
+//! crashing thread may be changing (not async-signal-safe). A crash loses at most the edits of
+//! the last `interval_ns`. Plugin states are as of the last save.
 const std = @import("std");
 const core = @import("core");
 const io_mod = @import("io");
@@ -22,6 +24,7 @@ const ui = @import("ui");
 const mcp = @import("mcp");
 const App = @import("app.zig").App;
 const rec = @import("recovery.zig");
+const persist = core.history.persist;
 
 const Io = std.Io;
 const Project = core.Project;
@@ -29,13 +32,12 @@ const Project = core.Project;
 pub const interval_ns: i96 = 2 * std.time.ns_per_s;
 pub const debounce_ns: i96 = 300 * std.time.ns_per_ms;
 
-const Sig = struct { gen: u32, rev: u64, undo: usize, redo: usize, media: usize };
+const Sig = struct { gen: u32, rev: u64, undo: usize, redo: usize, media: usize, nodes: usize, head: u32, saved: u32, dirty: bool };
 
 const Worker = struct {
-    snap: rec.Snapshot,
+    batch: ?*persist.Batch,
+    snap: ?rec.Snapshot,
     sig: Sig,
-    /// Revisions of every step the manifest names (the written set after success).
-    revs: []u64,
     thread: std.Thread = undefined,
     done: std.atomic.Value(bool) = .init(false),
     err: ?anyerror = null,
@@ -45,7 +47,11 @@ const Worker = struct {
 
     fn run(w: *Worker) void {
         const t0 = Io.Timestamp.now(w.io, .awake).nanoseconds;
-        rec.write(w.gpa, w.io, &w.snap) catch |e| {
+        if (w.batch) |b| {
+            b.run();
+            if (b.err) |e| w.err = e;
+        }
+        if (w.err == null) if (w.snap) |*s| rec.write(w.gpa, w.io, s) catch |e| {
             w.err = e;
         };
         w.write_ns = Io.Timestamp.now(w.io, .awake).nanoseconds - t0;
@@ -53,8 +59,8 @@ const Worker = struct {
     }
 
     fn destroy(w: *Worker) void {
-        w.snap.deinit(w.gpa);
-        w.gpa.free(w.revs);
+        if (w.snap) |*s| s.deinit(w.gpa);
+        if (w.batch) |b| b.deinit();
         w.gpa.destroy(w);
     }
 };
@@ -67,11 +73,14 @@ pub const State = struct {
     lock_fd: c_int = -1,
     /// project.revision when last saved or opened; null = never (a recovered project).
     saved_rev: ?u64 = null,
-    /// Bumped whenever the history is replaced (open, new, share, leave): step files of an
-    /// older generation are never reused.
+    /// Bumped whenever the history is replaced (open, new, share, leave).
     gen: u32 = 0,
-    written_gen: u32 = 0,
-    written: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// The history's folder writer (null = not written: no folder for it, or another 3DAW
+    /// writes there).
+    hist: ?persist.Sync = null,
+    hist_warned: bool = false,
+    /// `restore` swaps the project in itself (install must not open the folder's history).
+    restoring: bool = false,
     seq: u64 = 0,
     last_sig: ?Sig = null,
     pending_since: ?i96 = null,
@@ -86,8 +95,9 @@ pub const State = struct {
     failing: bool = false,
     build_us: u64 = 0,
     write_ms: f64 = 0,
-    /// A crashed session's snapshot waiting for an answer.
+    /// A crashed session's manifest waiting for an answer, and the undo steps it brings back.
     offer: ?rec.Found = null,
+    offer_steps: u64 = 0,
     offer_shown: bool = false,
     /// This project came from a recovery and has not been saved since.
     recovered: bool = false,
@@ -97,9 +107,17 @@ fn nowMs(io: Io) i64 {
     return @intCast(@divFloor(Io.Clock.real.now(io).nanoseconds, std.time.ns_per_ms));
 }
 
+/// Wall-clock ms for history node times.
+fn clockMs() i64 {
+    var ts: std.c.timespec = undefined;
+    if (std.c.clock_gettime(.REALTIME, &ts) != 0) return 0;
+    return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), 1_000_000);
+}
+
 /// After App.create opened the project: take this session's lock, look for a crashed one.
 pub fn init(app: *App, root: ?[]const u8) void {
     const s = &app.rec;
+    app.history.clock = clockMs;
     s.saved_rev = app.project.revision;
     const r = root orelse return;
     s.root = app.gpa.dupe(u8, r) catch return;
@@ -135,19 +153,23 @@ pub fn init(app: *App, root: ?[]const u8) void {
     s.dir = dir;
     s.offer = rec.findCrashed(app.gpa, app.io, r, own);
     if (s.offer) |*f| {
+        s.offer_steps = rec.undoSteps(app.gpa, f.dir, f.manifest());
         var tb: [32]u8 = undefined;
-        std.log.info("recovery: unsaved work of \"{s}\" from {s} can be recovered ({s})", .{ f.manifest().name, rec.fmtTime(f.manifest().saved_ms, &tb), f.dir });
+        std.log.info("recovery: unsaved work of \"{s}\" from {s} can be recovered ({s}, {d} undo steps)", .{ f.manifest().name, rec.fmtTime(f.manifest().saved_ms, &tb), f.dir, s.offer_steps });
     }
 }
 
-/// App.destroy. `clean`: this session ends normally, its folder goes.
+/// App.destroy. `clean`: this session ends normally: the history is flushed (a project's undo
+/// survives quit and reopen) and this session's folder goes.
 pub fn deinit(app: *App, clean: bool) void {
     const s = &app.rec;
-    if (s.worker) |w| {
-        w.thread.join();
-        w.destroy();
-        s.worker = null;
+    joinWorker(app);
+    if (clean and app.history.tree != null) {
+        retarget(app); // a project saved since the last write: its folder gets the history
+        flushHistory(app, true);
     }
+    if (s.hist) |*h| h.deinit();
+    s.hist = null;
     if (s.offer) |*f| f.deinit(app.gpa); // unanswered: offered again next launch
     s.offer = null;
     if (s.dir) |d| {
@@ -155,20 +177,138 @@ pub fn deinit(app: *App, clean: bool) void {
         rec.unlock(s.lock_fd);
         app.gpa.free(d);
     }
-    s.written.deinit(app.gpa);
     if (s.root) |r| app.gpa.free(r);
     s.* = .{};
 }
 
-/// The project was saved at revision `rev`, or a different project replaced it (`newHistory`).
+fn joinWorker(app: *App) void {
+    const s = &app.rec;
+    if (s.worker) |w| {
+        w.thread.join();
+        s.worker = null;
+        finish(app, w);
+    }
+}
+
+/// Write the history's pending records now, on this thread, if it lives in a project folder
+/// (a session folder's history is not kept past a clean quit).
+/// (Never retargets: when the project is being replaced, `app.folder` is the new one already.)
+/// `absorb`: fold changes made outside History in first (not while the project is being
+/// replaced: `app.project` is the new one already).
+fn flushHistory(app: *App, absorb: bool) void {
+    const s = &app.rec;
+    const h = &(s.hist orelse return);
+    if (app.history.tree == null) return;
+    if (s.dir) |d| if (std.mem.startsWith(u8, h.dir, d)) return;
+    if (h.tree != null and h.tree != app.history.tree) return; // not this history's folder
+    if (absorb) _ = app.history.attach(app.gpa, &app.project) catch {};
+    h.flushNow(&app.history, false) catch |e| std.log.warn("history: not written ({t})", .{e});
+}
+
+/// The project was saved at revision `rev` (or opened): the history remembers the node.
 pub fn markSaved(app: *App, rev: u64) void {
     app.rec.saved_rev = rev;
     if (app.project.revision == rev) app.rec.recovered = false;
+    if (app.history.tree == null) {
+        app.history.saved_root = true;
+    } else app.history.markSaved(app.gpa, &app.project) catch |e| std.log.warn("history: saved node not marked ({t})", .{e});
 }
 
-/// The history was replaced (open / new / share / leave): a new generation of step files.
-pub fn newHistory(app: *App) void {
-    app.rec.gen +%= 1;
+/// Replace the history with an empty one (open / new / share / leave). The old one is written
+/// first (it may belong to a project folder).
+pub fn resetHistory(app: *App) void {
+    const s = &app.rec;
+    joinWorker(app);
+    flushHistory(app, false);
+    if (s.hist) |*h| h.deinit();
+    s.hist = null;
+    app.history.deinit(app.gpa);
+    app.history = .{ .clock = clockMs };
+    s.gen +%= 1;
+}
+
+/// After `resetHistory` for an opened project: continue the history its folder holds, at the
+/// saved node (with the undo / redo stacks it had then). A history that cannot be read, or that
+/// has no saved node, is moved aside (`history-<ms>.old`) and a new one starts.
+pub fn openHistory(app: *App) void {
+    if (app.rec.restoring or app.isUntitled()) return;
+    const gpa = app.gpa;
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = std.fmt.bufPrint(&db, "{s}/{s}", .{ std.mem.trimEnd(u8, app.folder, "/"), rec.history_dir }) catch return;
+    if (!persist.exists(dir)) return;
+    var l = persist.load(gpa, dir) catch |e| return moveAside(app, dir, e);
+    defer l.deinit(gpa);
+    if (l.refs.saved == core.history.nil) return moveAside(app, dir, error.NoSavedNode);
+    var p = app.history.adoptLoaded(gpa, &l, .saved) catch |e| return moveAside(app, dir, e);
+    defer p.deinit(gpa);
+    // the file may have been changed by something else since: folded in as an outside change
+    // by the next step (`History.attach`)
+    const same = blk: {
+        const a = core.schema.canonical(gpa, &p) catch break :blk false;
+        defer gpa.free(a);
+        const b = core.schema.canonical(gpa, &app.project) catch break :blk false;
+        defer gpa.free(b);
+        break :blk std.mem.eql(u8, a, b);
+    };
+    std.log.info("history: continued {s} at step {d} of {d} ({d} undo steps{s}; {d} µs)", .{ dir, app.history.headNode(), app.history.nodeCount(), app.history.undo_stack.items.len, if (same) "" else "; the project file differs, folded in", l.load_ns / 1000 });
+    if (app.rec.hist == null) attachSync(app, dir, &l);
+}
+
+fn moveAside(app: *App, dir: []const u8, e: anyerror) void {
+    var ab: [std.fs.max_path_bytes]u8 = undefined;
+    var bb: [std.fs.max_path_bytes]u8 = undefined;
+    const old = std.fmt.bufPrintZ(&ab, "{s}", .{dir}) catch return;
+    const moved = std.fmt.bufPrintZ(&bb, "{s}-{d}.old", .{ dir, nowMs(app.io) }) catch return;
+    _ = std.c.rename(old, moved);
+    std.log.warn("history: {s} not continued ({t}); moved to {s}, a new history starts", .{ dir, e, moved });
+}
+
+/// Write the history to `dir` from now on, appending to what `l` loaded from there.
+fn attachSync(app: *App, dir: []const u8, l: *const persist.Loaded) void {
+    var sy = persist.Sync.init(app.gpa, dir) catch |e| return warnHist(app, dir, e);
+    if (app.history.tree) |t| sy.adoptLoaded(t, l) catch {};
+    app.rec.hist = sy;
+}
+
+fn warnHist(app: *App, dir: []const u8, e: anyerror) void {
+    if (app.rec.hist_warned) return;
+    app.rec.hist_warned = true;
+    if (e == error.Locked) {
+        std.log.warn("history: {s} is written by another 3DAW; this one keeps its history in memory only", .{dir});
+    } else std.log.warn("history: {s} not writable ({t}); history in memory only", .{ dir, e });
+}
+
+/// Where the history belongs now: the project's folder once it has one, else this session's.
+fn historyDir(app: *const App, buf: []u8) ?[]const u8 {
+    if (!app.isUntitled() and folderHasProject(app.io, app.folder)) {
+        const f = absFolder(std.heap.page_allocator, app.io, app.folder) catch return null;
+        defer std.heap.page_allocator.free(f);
+        return std.fmt.bufPrint(buf, "{s}/{s}", .{ f, rec.history_dir }) catch null;
+    }
+    const d = app.rec.dir orelse return null;
+    return std.fmt.bufPrint(buf, "{s}/{s}", .{ d, rec.history_dir }) catch null;
+}
+
+/// Point the history writer at `historyDir` (a first save moves the history into the project:
+/// written there whole; the session folder's copy goes).
+fn retarget(app: *App) void {
+    const s = &app.rec;
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    const want = historyDir(app, &b);
+    if (s.hist) |*h| {
+        if (want != null and std.mem.eql(u8, h.dir, want.?)) return;
+        const was_session = if (s.dir) |d| std.mem.startsWith(u8, h.dir, d) else false;
+        const old = app.gpa.dupe(u8, h.dir) catch null;
+        defer if (old) |o| app.gpa.free(o);
+        h.deinit();
+        s.hist = null;
+        if (was_session) if (old) |o| persist.removeDir(app.gpa, o);
+    }
+    const w = want orelse return;
+    s.hist = persist.Sync.init(app.gpa, w) catch |e| {
+        warnHist(app, w, e);
+        return;
+    };
 }
 
 pub fn dirty(app: *const App) bool {
@@ -185,11 +325,12 @@ pub fn upToDate(app: *const App) bool {
 }
 
 fn signature(app: *const App) Sig {
-    return .{ .gen = app.rec.gen, .rev = app.project.revision, .undo = app.history.undo_stack.items.len, .redo = app.history.redo_stack.items.len, .media = app.project.media.items.len };
+    const h = &app.history;
+    return .{ .gen = app.rec.gen, .rev = app.project.revision, .undo = h.undo_stack.items.len, .redo = h.redo_stack.items.len, .media = app.project.media.items.len, .nodes = h.nodeCount(), .head = h.headNode(), .saved = h.saved, .dirty = dirty(app) };
 }
 
-/// Every UI frame (App.frame): finish a written snapshot, start the next one when due, clear
-/// after a save; show a pending offer once there is a window.
+/// Every UI frame (App.frame): finish a written batch, start the next one when due, drop the
+/// manifest after a save; show a pending offer once there is a window.
 pub fn poll(app: *App) void {
     const s = &app.rec;
     if (s.offer != null and !s.offer_shown) if (app.win) |w| {
@@ -202,18 +343,18 @@ pub fn poll(app: *App) void {
         s.worker = null;
         finish(app, w);
     }
-    const dir = s.dir orelse return;
-    if (!dirty(app)) {
-        if (s.has_snapshot) {
-            rec.clear(app.io, dir);
-            s.has_snapshot = false;
-            s.written.clearRetainingCapacity();
-            std.log.info("recovery: saved, backup cleared", .{});
-        }
+    if (!dirty(app) and s.has_snapshot) if (s.dir) |dir| {
+        rec.clear(app.io, dir);
+        s.has_snapshot = false;
+        std.log.info("recovery: saved, backup cleared", .{});
+    };
+    // nothing to keep: a clean project with no history yet
+    if (app.history.tree == null and !dirty(app)) {
         s.last_sig = null;
         s.pending_since = null;
         return;
     }
+    if (s.hist == null and !historyDirFree(app)) return; // nowhere to write (no session folder)
     const sig = signature(app);
     if (s.last_sig) |l| if (std.meta.eql(l, sig)) {
         s.pending_since = null;
@@ -225,7 +366,13 @@ pub fn poll(app: *App) void {
         break :blk now;
     };
     if (now - since < debounce_ns or now - s.last_start < interval_ns) return;
-    start(app, sig, now) catch |e| warnOnce(app, e);
+    start(app, now) catch |e| warnOnce(app, e);
+}
+
+/// A history folder could be written (the project has a folder, or there is a session folder).
+fn historyDirFree(app: *const App) bool {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    return historyDir(app, &b) != null;
 }
 
 fn warnOnce(app: *App, e: anyerror) void {
@@ -237,25 +384,32 @@ fn warnOnce(app: *App, e: anyerror) void {
 
 fn finish(app: *App, w: *Worker) void {
     const s = &app.rec;
-    defer w.destroy();
     s.write_ms = @as(f64, @floatFromInt(w.write_ns)) / 1e6;
-    if (w.err) |e| {
+    const batch = w.batch;
+    w.batch = null;
+    defer w.destroy();
+    var err = w.err;
+    if (batch) |b| {
+        if (s.hist) |*h| {
+            h.finish(&app.history, b) catch |e| {
+                err = err orelse e;
+            };
+        } else b.deinit();
+    }
+    if (err) |e| {
         s.failing = true;
         return warnOnce(app, e);
     }
     if (s.failing) std.log.info("recovery: backups are written again", .{});
     s.failing = false;
     s.warned = false;
-    s.written.clearRetainingCapacity();
-    for (w.revs) |r| s.written.put(app.gpa, r, {}) catch {};
-    s.written_gen = w.sig.gen;
-    s.has_snapshot = true;
+    if (w.snap) |*sn| {
+        s.has_snapshot = true;
+        s.snapshots += 1;
+        s.last_ms = sn.manifest.saved_ms;
+    }
     s.last_sig = w.sig;
-    s.snapshots += 1;
-    s.last_ms = w.snap.manifest.saved_ms;
-    if (s.last_sig) |l| if (std.meta.eql(l, signature(app))) {
-        s.pending_since = null;
-    };
+    if (std.meta.eql(w.sig, signature(app))) s.pending_since = null;
 }
 
 /// The absolute form of the project folder (the manifest must not depend on the cwd).
@@ -266,63 +420,58 @@ fn absFolder(a: std.mem.Allocator, io: Io, folder: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "{s}/{s}", .{ b[0..n], std.mem.trimEnd(u8, folder, "/") });
 }
 
-/// Build the snapshot of the app's state (UI thread). Caller owns the worker.
-fn build(app: *App, sig: Sig) !*Worker {
+/// The manifest for the app's state now (UI thread).
+fn buildSnapshot(app: *App) !rec.Snapshot {
     const s = &app.rec;
-    const gpa = app.gpa;
-    if (s.written_gen != s.gen) {
-        s.written.clearRetainingCapacity();
-        s.written_gen = s.gen;
-    }
-    const w = try gpa.create(Worker);
-    errdefer gpa.destroy(w);
-    w.* = .{ .snap = .{ .arena = .init(gpa), .dir = undefined, .manifest = .{}, .current = .{}, .fresh = &.{} }, .sig = sig, .revs = &.{}, .gpa = gpa, .io = app.io };
-    errdefer w.snap.deinit(gpa);
-    const a = w.snap.arena.allocator();
-    w.snap.dir = try a.dupe(u8, s.dir.?);
-    w.snap.current = try app.project.clone(gpa);
-    const h = &app.history;
-    // D124: only the last `max_steps` undo steps (and the nearest redo steps) go into a backup
-    const undo = rec.keptUndo(Project, h.undo_stack.items);
-    const redo = rec.keptRedo(Project, h.redo_stack.items);
-    const total = undo.len + redo.len;
-    w.revs = try gpa.alloc(u64, total);
-    var fresh: std.ArrayList(rec.Fresh) = .empty;
-    errdefer for (fresh.items) |*f| f.project.deinit(gpa);
-    var names = try a.alloc([]const u8, total);
-    var i: usize = 0;
-    for ([_][]const Project{ undo, redo }) |list| for (list) |*p| {
-        names[i] = try std.fmt.allocPrint(a, "e{d}-{d}.json", .{ s.gen, p.revision });
-        w.revs[i] = p.revision;
-        if (!s.written.contains(p.revision)) {
-            try fresh.ensureUnusedCapacity(a, 1);
-            fresh.appendAssumeCapacity(.{ .name = names[i], .project = try p.clone(gpa) });
-        }
-        i += 1;
-    };
-    w.snap.fresh = fresh.items;
-    s.seq += 1;
+    var sn: rec.Snapshot = .{ .arena = .init(app.gpa), .dir = undefined, .manifest = .{} };
+    errdefer sn.deinit(app.gpa);
+    const a = sn.arena.allocator();
+    sn.dir = try a.dupe(u8, s.dir.?);
     const media = try a.alloc(rec.MediaRef, app.project.media.items.len);
     for (app.project.media.items, media) |m, *r| r.* = .{ .id = m.id, .path = try a.dupe(u8, m.path.slice()) };
-    w.snap.manifest = .{
+    s.seq += 1;
+    sn.manifest = .{
         .pid = std.c.getpid(),
         // a saved project is known by its file name (Save As keeps the project's own name)
         .name = try a.dupe(u8, if (app.isUntitled()) app.project.name.slice() else std.fs.path.stem(app.folder)),
         .folder = try absFolder(a, app.io, app.folder),
         .untitled = app.isUntitled(),
         .saved_ms = nowMs(app.io),
-        .current = try std.fmt.allocPrint(a, "c{d}.json", .{s.seq}),
-        .undo = names[0..undo.len],
-        .redo = names[undo.len..],
-        .undo_dropped = h.undo_stack.items.len - undo.len,
-        .redo_dropped = h.redo_stack.items.len - redo.len,
+        // inside the session folder: relative (the folder may be renamed or copied)
+        .history = if (s.hist) |*h| try a.dupe(u8, if (std.mem.startsWith(u8, h.dir, s.dir.?) and h.dir.len > s.dir.?.len + 1) h.dir[s.dir.?.len + 1 ..] else h.dir) else "",
+        .head = app.history.headNode(),
+        .undo_steps = app.history.undo_stack.items.len,
+        .redo_steps = app.history.redo_stack.items.len,
         .media = media,
     };
+    return sn;
+}
+
+/// Build the next write (UI thread): the history's new records and, while there is unsaved
+/// work, the manifest. Null = nothing to write.
+fn build(app: *App) !?*Worker {
+    const s = &app.rec;
+    const gpa = app.gpa;
+    retarget(app);
+    // a change made outside History (media registered, a fingerprint) becomes part of it now
+    if (app.history.tree != null or dirty(app)) _ = try app.history.attach(gpa, &app.project);
+    const sig = signature(app);
+    const batch = if (s.hist) |*h| try h.collect(&app.history, true) else null;
+    errdefer if (batch) |b| b.deinit();
+    const want_manifest = sig.dirty and s.dir != null and (s.hist != null or app.history.tree != null);
+    var snap: ?rec.Snapshot = if (want_manifest) try buildSnapshot(app) else null;
+    errdefer if (snap) |*x| x.deinit(gpa);
+    if (batch == null and snap == null) {
+        s.last_sig = sig;
+        return null;
+    }
+    const w = try gpa.create(Worker);
+    w.* = .{ .batch = batch, .snap = snap, .sig = sig, .gpa = gpa, .io = app.io };
     return w;
 }
 
-fn start(app: *App, sig: Sig, now: i96) !void {
-    const w = try build(app, sig);
+fn start(app: *App, now: i96) !void {
+    const w = (try build(app)) orelse return;
     app.rec.build_us = @intCast(@divFloor(Io.Timestamp.now(app.io, .awake).nanoseconds - now, 1000));
     errdefer w.destroy();
     app.rec.last_start = now;
@@ -330,20 +479,23 @@ fn start(app: *App, sig: Sig, now: i96) !void {
     app.rec.worker = w;
 }
 
-/// Write a snapshot now, on this thread (after a recovery, before the old backup goes).
+/// Write everything now, on this thread (after a recovery, before the old backup goes).
 pub fn flushNow(app: *App) !void {
     const s = &app.rec;
     if (s.dir == null) return;
-    if (s.worker) |w| {
-        w.thread.join();
-        s.worker = null;
+    joinWorker(app);
+    var rounds: usize = 0;
+    while (try build(app)) |w| {
+        s.last_start = Io.Timestamp.now(app.io, .awake).nanoseconds;
+        const e = blk: {
+            Worker.run(w);
+            break :blk w.err;
+        };
         finish(app, w);
+        if (e) |x| return x;
+        rounds += 1;
+        if (rounds > 64) break;
     }
-    const w = try build(app, signature(app));
-    s.last_start = Io.Timestamp.now(app.io, .awake).nanoseconds;
-    Worker.run(w);
-    finish(app, w);
-    if (w.err) |e| return e;
 }
 
 // ------------------------------------------------------------------ the offer
@@ -356,8 +508,8 @@ fn showOffer(app: *App, w: *ui.Window) void {
     o.* = .{};
     o.setName(if (m.name.len > 0) m.name else std.fs.path.stem(m.folder));
     o.setWhen(rec.fmtTime(m.saved_ms, &tb));
-    o.steps = @intCast(@min(m.undo.len, std.math.maxInt(u32)));
-    o.dropped = @intCast(@min(m.undo_dropped, std.math.maxInt(u32)));
+    o.steps = @intCast(@min(app.rec.offer_steps, std.math.maxInt(u32)));
+    o.dropped = 0; // R27: a backup keeps every step
     o.untitled = m.untitled;
     w.view.dialog = .recovery;
 }
@@ -414,16 +566,39 @@ fn untitledTarget(app: *App, a: std.mem.Allocator) ![]const u8 {
     }
 }
 
-/// Replace the app's project + history with the snapshot of `f` (marked unsaved).
+/// Replace the app's project + history with the backup of `f` (marked unsaved): its history at
+/// the newest complete step.
 fn restore(app: *App, f: *rec.Found) !void {
     const gpa = app.gpa;
     const m = f.manifest();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var r = try rec.load(gpa, app.io, f.dir, m);
-    var owned = true;
-    defer if (owned) r.deinit(gpa);
+    var hist: core.History = .{ .clock = clockMs };
+    var hist_owned = true;
+    defer if (hist_owned) hist.deinit(gpa);
+    var loaded: ?persist.Loaded = null;
+    defer if (loaded) |*l| l.deinit(gpa);
+    var current: Project = blk: {
+        var hb: [std.fs.max_path_bytes]u8 = undefined;
+        if (rec.historyOf(f.dir, m, &hb) != null) {
+            loaded = try rec.loadHistory(gpa, f.dir, m);
+            break :blk try hist.adoptLoaded(gpa, &loaded.?, .head);
+        }
+        // version 1: step files; they become history steps
+        var r = try rec.loadV1(gpa, app.io, f.dir, m);
+        defer r.deinit(gpa);
+        if (r.undo.len > 0) {
+            _ = try hist.attach(gpa, &r.undo[0]);
+            for (r.undo[1..]) |*p| try recordSnapshot(&hist, gpa, p);
+            try recordSnapshot(&hist, gpa, &r.current);
+        }
+        const cur = r.current;
+        r.current = .{};
+        break :blk cur;
+    };
+    var cur_owned = true;
+    defer if (cur_owned) current.deinit(gpa);
 
     // the saved project's own folder (its media/ holds the unsaved takes too); an Untitled one
     // (or a folder that is gone) goes to a temp session folder with the copied media
@@ -455,18 +630,28 @@ fn restore(app: *App, f: *rec.Found) !void {
         store.deinit();
         gpa.destroy(store);
     };
-    missing += io_mod.project_file.loadMedia(gpa, app.io, Io.Dir.cwd(), target, &r.current, store) catch 0;
-    _ = try core.project.ensureMain(&r.current, gpa);
-    try app.installRecovered(r.current, store, target);
+    missing += io_mod.project_file.loadMedia(gpa, app.io, Io.Dir.cwd(), target, &current, store) catch 0;
+    _ = try core.project.ensureMain(&current, gpa);
+    app.rec.restoring = true;
+    defer app.rec.restoring = false;
+    try app.installRecovered(current, store, target);
+    cur_owned = false;
     store_owned = false;
-    // the undo history as it was
-    try app.history.undo_stack.appendSlice(gpa, r.undo);
-    gpa.free(r.undo);
-    app.history.redo_stack.appendSlice(gpa, r.redo) catch {
-        for (r.redo) |*p| p.deinit(gpa);
-    };
-    gpa.free(r.redo);
-    owned = false;
+    // the history as it was (install started an empty one)
+    app.history.deinit(gpa);
+    app.history = hist;
+    hist_owned = false;
+    // a project's own history stays where it is: appended to from here (a session folder's
+    // is written again into this session's folder by the next flush)
+    if (loaded) |*l| {
+        var hb: [std.fs.max_path_bytes]u8 = undefined;
+        var wb: [std.fs.max_path_bytes]u8 = undefined;
+        if (rec.historyOf(f.dir, m, &hb)) |hd| if (historyDir(app, &wb)) |want| if (std.mem.eql(u8, hd, want)) {
+            if (app.rec.hist) |*h| h.deinit();
+            app.rec.hist = null;
+            attachSync(app, hd, l);
+        };
+    }
     app.rec.saved_rev = null; // unsaved until saved
     app.rec.recovered = true;
     var tb: [32]u8 = undefined;
@@ -475,6 +660,15 @@ fn restore(app: *App, f: *rec.Found) !void {
         app.sayWarn("Recovered {s} (unsaved, from {s}); {d} audio file(s) missing", .{ m.name, rec.fmtTime(m.saved_ms, &tb), missing })
     else
         app.say("Recovered {s} (unsaved, from {s}). Save to keep it.", .{ m.name, rec.fmtTime(m.saved_ms, &tb) });
+}
+
+/// A version-1 step: the whole snapshot as one undo step.
+fn recordSnapshot(h: *core.History, gpa: std.mem.Allocator, p: *const Project) !void {
+    const t = h.tree.?;
+    t.invalidate();
+    const before = t.head;
+    _ = try t.record(p, "recovered", 0, false);
+    try h.undo_stack.append(gpa, before);
 }
 
 fn dirExists(io: Io, p: []const u8) bool {
@@ -503,6 +697,6 @@ pub fn mcpStatus(app: *const App) mcp.host.ProjectStatus {
         .missing_media = @import("missing_ctl.zig").counts(app).media,
         .missing_plugins = @import("missing_ctl.zig").counts(app).plugins,
     };
-    if (s.offer) |*f| out.offer = .{ .name = f.manifest().name, .saved_ms = f.manifest().saved_ms, .undo_steps = @intCast(f.manifest().undo.len), .undo_dropped = @intCast(@min(f.manifest().undo_dropped, std.math.maxInt(u32))) };
+    if (s.offer) |*f| out.offer = .{ .name = f.manifest().name, .saved_ms = f.manifest().saved_ms, .undo_steps = @intCast(@min(s.offer_steps, std.math.maxInt(u32))), .undo_dropped = 0 };
     return out;
 }

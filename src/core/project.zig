@@ -1752,63 +1752,9 @@ pub const Project = struct {
     }
 };
 
-/// Undo/redo by snapshot. `do` applies a command and records the state before it.
-/// Consecutive commands with the same `coalesce` key (e.g. one knob drag) form one undo step.
-pub const History = struct {
-    undo_stack: std.ArrayList(Project) = .empty,
-    redo_stack: std.ArrayList(Project) = .empty,
-    limit: usize = 200,
-    last_key: u64 = 0,
-
-    pub fn deinit(h: *History, gpa: std.mem.Allocator) void {
-        for (h.undo_stack.items) |*s| s.deinit(gpa);
-        for (h.redo_stack.items) |*s| s.deinit(gpa);
-        h.undo_stack.deinit(gpa);
-        h.redo_stack.deinit(gpa);
-    }
-
-    /// `coalesce` = 0 always makes a new undo step.
-    pub fn do(h: *History, gpa: std.mem.Allocator, p: *Project, cmd: Command, coalesce: u64) ApplyError!Applied {
-        const merge = coalesce != 0 and coalesce == h.last_key and h.undo_stack.items.len > 0;
-        var before: ?Project = if (merge) null else try p.clone(gpa);
-        errdefer if (before) |*b| b.deinit(gpa);
-        const r = try p.apply(gpa, cmd);
-        if (before) |b| {
-            if (h.undo_stack.items.len == h.limit) {
-                var old = h.undo_stack.orderedRemove(0);
-                old.deinit(gpa);
-            }
-            try h.undo_stack.append(gpa, b);
-            before = null;
-        }
-        for (h.redo_stack.items) |*s| s.deinit(gpa);
-        h.redo_stack.clearRetainingCapacity();
-        h.last_key = coalesce;
-        return r;
-    }
-
-    pub fn undo(h: *History, gpa: std.mem.Allocator, p: *Project) !bool {
-        var prev = h.undo_stack.pop() orelse return false;
-        errdefer prev.deinit(gpa);
-        try h.redo_stack.append(gpa, p.*);
-        const rev = p.revision;
-        p.* = prev;
-        p.revision = rev + 1;
-        h.last_key = 0;
-        return true;
-    }
-
-    pub fn redo(h: *History, gpa: std.mem.Allocator, p: *Project) !bool {
-        var next = h.redo_stack.pop() orelse return false;
-        errdefer next.deinit(gpa);
-        try h.undo_stack.append(gpa, p.*);
-        const rev = p.revision;
-        p.* = next;
-        p.revision = rev + 1;
-        h.last_key = 0;
-        return true;
-    }
-};
+/// Undo/redo (R27 H1): an operations DAG behind the API the snapshot History had (`do` with a
+/// coalesce key, `undo`, `redo`). See history/root.zig.
+pub const History = @import("history/root.zig").History;
 
 // ---- M4 MIDI ------------------------------------------------------------------------------
 // MIDI clips, notes with per-note expression (A13), the instrument slot (A14) and their commands.
