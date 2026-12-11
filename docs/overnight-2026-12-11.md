@@ -15,6 +15,9 @@ These are **Claude's judgment calls, not Jorik's decisions**. Nothing here is a 
 | 01:25 | Faithful Live setup by default; workspaces and looks in one menu + ⇧Space (D122) | `claude/live-default-412663` | usertest 33/33 | `docs/tests/live-default/` |
 | 01:25 | Live layout leftovers: every partial row of `docs/live-layout-target.md` done except Link | `claude/layout-leftovers-f949c8` | usertest 34/34 incl. relaunch | `docs/tests/layout-leftovers/` |
 | | All three merged; merged main suite 916 passed / 15 skipped; app rebuilt 01:25 | main | | |
+| 02:41 | Regression pass: 24 usertests green (688/688) + 3 fixes (metronome in offline renders, ⌘D/⌘Z, scroll under right headers) | `claude/regression-2026-12-11` | suite green | `docs/tests/regression-2026-12-11/` |
+| 02:41 | Missing media (D120) + crash-recovery matrix (D119) | `claude/missing-media` | usertests 20/20 and 124/124 | `docs/tests/missing-media/`, `docs/tests/crash-recovery/` |
+| | Both merged (4 conflicts kept both sides); merged main suite 923 passed / 15 skipped; app rebuilt 02:41 | main `cc36a4a` | | |
 
 ## Calls Claude made
 
@@ -32,6 +35,11 @@ These are **Claude's judgment calls, not Jorik's decisions**. Nothing here is a 
 10. **The disk filled up (214 MB free) and Claude removed 61 worktrees** (`.claude/worktrees/*`) to free 67 GB. Each one met three conditions: its branch is fully merged into main, it had no uncommitted or untracked files (`git worktree remove` refuses otherwise), and no thread was using it. Every branch still exists, so any worktree can be recreated with `git worktree add`. Kept: r14 and r21 (your uncommitted files), r15, r16, r19 and r20 (unmerged research), plus the two active threads. The main checkout's `.zig-cache` (8.6 GB) was left alone.
 11. **The regression pass found one real bug:** a looped, unwarped audio clip extended to 5 or more loop passes renders wrong from its first frame (−9.6 dBFS against plain copies; it sounds resampled). 1–4 passes are bit-exact. The regression thread is bisecting and fixing it.
 
+12. **The "looped clip" bug was really a metronome bug** (regression thread). `Renderer.create` left the metronome flag uninitialised, so an offline render (render, freeze, bounce) could pick up clicks on every beat whenever reused memory happened to read "on". That is what made the 5-pass loop render differ. It predates tonight's merges. Fixed, with a test. Two more fixes: ⌘D, ⌘Z, ⌘D lost the original clip on the next ⌘Z; and MCP scroll-into-view hid clips under the right-hand track headers (D117).
+13. **Test scripts were moved to the new behaviour, not the reverse:** select clips on the title strip (Live's clip grammar under D122) and tracks by their name (headers on the right, D117). All 24 user tests pass, 688/688 checks.
+14. **Missing media (D120): found files are copied into the project's media folder**, so 3DAW projects never point outside their folder, and Live's separate "Collect and Save" isn't needed. Automatic search covers the project folder and its parent, the samples library, recent dialog folders, ~/Music, ~/Desktop and ~/Downloads. A file matches on its name plus size/length, or on size + a quick hash for renamed files. When several files match equally, the choice is left to you. Missing plug-ins become a placeholder device that keeps its state through saves.
+15. **Crash recovery (D119) limits, measured:** the backup is current within 0.3–2 s of an edit, and a crash loses at most the last ~2 s. The crash handler itself doesn't write (that isn't safe inside a signal handler). **Worth your look:** a very large project (65 tracks, 1024 clips, 200 undo steps) writes a **228 MB** backup, mostly undo history. That's fine for disk speed but large; capping the undo depth kept in the backup is an option.
+
 ## Still waiting for you
 
 - Specimen: seed its randomness from (tick, key)?
@@ -40,5 +48,6 @@ These are **Claude's judgment calls, not Jorik's decisions**. Nothing here is a 
 - Render-parity test: OK to drive Live for it?
 - R24, R25, R26 research questions.
 - Your D105 Alchemy line: renumber and commit?
+- Crash backup size for huge projects (228 MB at 200 undo steps): cap the undo history kept in the backup?
 - Ableton Link: use Ableton's open-source Link SDK (download + GPL/commercial licence)?
 - Old unfinished branches not on GitHub (r15, r16, r19, r20 + superseded originals): back up or delete?
