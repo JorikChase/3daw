@@ -853,6 +853,12 @@ fn missingBody(v: *View, tr: *const core.Track, dev: *const core.Device, col: LK
     k.text(deviceName(dev), .{ .face = .sm, .color = t.text_primary });
     k.box(.{ .id = k.fmt("{s}.missing", .{did}), .role = "status", .name = "Plug-in not available", .value = k.fmt("{{\"format\":\"{s}\",\"uid\":\"{s}\",\"state_saved\":{}}}", .{ @tagName(pl.format), pl.uid.slice(), pl.state_path.len > 0 }), .w = .grow, .h = .fit, .dir = .column, .gap = 6, .pad = .{ .l = 10, .r = 10, .t = 10, .b = 10 }, .bg = t.surface_raised, .radius = t.radius_sm });
     defer k.end();
+    if (pl.format == .live) { // D100: a Live device kept from an imported set
+        k.text(k.fmt("Ableton Live device: {s}", .{pl.uid.slice()}), .{ .face = .sm, .color = t.state_warn });
+        k.text("3DAW has no version of it yet: audio passes through unchanged.", .{ .face = .micro, .color = t.text_secondary });
+        k.text("Its settings are kept and go back to Live when you export the set.", .{ .face = .micro, .color = t.text_secondary });
+        return;
+    }
     k.text(k.fmt("{s} is not installed on this Mac", .{deviceName(dev)}), .{ .face = .sm, .color = t.state_warn });
     k.text(k.fmt("{s} {s}", .{ @tagName(pl.format), pl.uid.slice() }), .{ .face = .micro, .color = t.text_dim });
     k.text(if (pl.state_path.len > 0) "Its settings are kept in the project and load once it is installed." else "Install it, then reopen the project.", .{ .face = .micro, .color = t.text_secondary });

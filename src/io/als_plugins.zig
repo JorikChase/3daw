@@ -23,6 +23,10 @@ pub const Format = enum { none, vst3, au, vst2 };
 pub const DevX = struct {
     /// The device element's tag (`PluginDevice`, `AuPluginDevice`, `Eq8`, ...).
     tag: []const u8,
+    /// D100: the device element's own XML (from its opening `<` to its end), for keeping a Live
+    /// device 3DAW has no counterpart for as a placeholder that export can write back; D130: kept
+    /// with an imported plug-in too (`keptDevice`).
+    raw: []const u8 = "",
     format: Format = .none,
     on: bool = true,
     name: []const u8 = "",
@@ -45,9 +49,6 @@ pub const DevX = struct {
     /// D130: the plug-in's parameters as Live lists them (`ParameterList`), for mapping
     /// automation envelopes to the plug-in's own parameter ids.
     params: std.ArrayList(Param) = .empty,
-    /// D130: the whole device element as the set has it (points into the XML), kept with the
-    /// imported plug-in so `.als` export can write it back as Live stored it.
-    raw: []const u8 = "",
 
     /// One `ParameterList` entry: Live's `ParameterId` is the plug-in's own id (VST3 ParamID, AU
     /// parameter id; VST2: the parameter index), automated through `target`. Values (Manual,

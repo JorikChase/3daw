@@ -3302,6 +3302,40 @@ test "D100 Beats: a sped-up clip starting inside a slice opens on its own first 
     try testing.expect(worst < 1e-5);
 }
 
+test "D100 Beats: a detected transient lands on its warped time, its pre-roll before it (Live)" {
+    // Measured on Live 12.2.7 (docs/tests/render-parity/report.md §3c): with clicks warped at
+    // 1.33×, Live's slices put each click exactly on its warped time; anchoring the onset (the
+    // click minus the detector's 0.5 ms pre-roll) instead put them 6 samples late.
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const n = 96_000;
+    const x = try gpa.alloc(f32, n);
+    @memset(x, 0);
+    for ([_]usize{ 24_000, 48_000, 72_000 }) |c| {
+        for (0..1200) |i| x[c + i] = @floatCast(0.6 * @exp(-@as(f64, @floatFromInt(i)) / 150) * @sin(2 * std.math.pi * 2000 * @as(f64, @floatFromInt(i)) / 48_000));
+    }
+    const ch = try gpa.alloc([]f32, 1);
+    ch[0] = x;
+    _ = try store.put(1, 48_000, ch);
+    _ = try p.addMedia(gpa, "media/0001-c.wav", 48_000, 1, n);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("B") } })).created;
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = q(2) } })).created;
+    _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c, .frame = 0, .tick = 0 } });
+    _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c, .frame = 72_000, .tick = q(2) } }); // 1.5×
+    _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .beats } });
+    const out = try engine.renderToBuffers(gpa, &p, &store, .{ .start = 0, .end = q(2) });
+    defer for (out) |o| gpa.free(o);
+    const pc = dsp.panGain(0)[0];
+    // the click at source 48000 sits on timeline 32000; the one at 24000 on 16000
+    for ([_][2]usize{ .{ 24_000, 16_000 }, .{ 48_000, 32_000 } }) |m| {
+        var worst: f32 = 0;
+        for (0..600) |i| worst = @max(worst, @abs(out[0][m[1] + i] - x[m[0] + i] * pc));
+        try testing.expect(worst < 1e-5);
+    }
+}
+
 // ------------------------------------------------------------------ D130 plug-in freeze
 
 const exp_ = @import("export.zig");

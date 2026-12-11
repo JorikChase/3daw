@@ -3,7 +3,7 @@
 2026-12-11 · branch `claude/render-parity-df32a0` · Live 12.2.7 Suite (48 kHz engine) driven through
 LiveBridge (D126) · tool: [`tools/render-parity/`](../../../tools/render-parity/README.md)
 
-**Verdict: the D100 gate does not pass yet** (still true after round 2, §3b). Plain audio now matches Live closely: unwarped
+**Verdict: the D100 gate does not pass yet** (still true after rounds 2 and 3, §3b–§3c; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
 audio nulls at −62 dB, and stems at the engine rate are bit-exact. Warped audio at natural speed
 matches to −21…−33 dB. Four things still fail, and they fail for known reasons: Beats-mode
 warping, Live's own devices and instruments (3DAW does not import them), automation, and
@@ -203,6 +203,37 @@ round 1):
 Net change on Main: P3 null −4.1 → −7.8 dB, corr 0.78 → 0.92. P5 Main is still uncorrelated
 (0.04): its tracks run through Corpus, Erosion, Max devices and other effects that aren't mapped.
 
+## 3c. Round 3 (branch `claude/render-parity-3`): controlled tests in Live
+
+Live was free again (Jorik's set closed), so each open question got a small test set of our own
+signals: our own MP3 clicks, a 24 kHz MP3, a 1 kHz level staircase through Glue, and decaying
+2 kHz clicks warped in Beats. It ran on the P1 scratch copy in Live, launched in the background,
+and the same set was built as a hand-written `.als` for 3DAW, so the importer is exercised too.
+Before / after are against Live's recording of that set:
+
+| test | before | after | what it showed, what changed |
+|---|---|---|---|
+| MP3 48 kHz clicks | 529 frames early | **bit-exact** (−304 dB) | Live keeps the MP3 decoder delay (click 1057 frames late); AudioToolbox trims it (528). The import now pads decoded MP3s by 529 frames. AAC needs no offset. |
+| MP3 44.1 kHz clicks | 576 samples early | lag 0, −22 dB | same; the rest is the two resamplers on a broadband click |
+| MP3 24 kHz | "6–13 dB loud" | −45 dB, corr 0.99998, same LUFS | no level bug: the P5 difference came from its devices and automation. The apparent misalignment was the comparison tool picking its window past the end of the 3DAW render (fixed in the tool). |
+| Glue (thr −17.1, ratio 4, attack 1 ms, release .6) | GR up to 0.75 dB too much, release 2.7× too slow | −33 dB, corr 0.9998, +0.07 LU | Glue = soft knee ~10 dB, threshold ~1.1 dB over the knob (peak terms), release τ ≈ 0.375 × the knob. Calibrated: RMS detection, threshold +1.1 − 3 dB, knee 10, release × 0.375. Within 0.4 dB of Live's static curve and 0.1 dB on release. |
+| Beats, natural speed | – | **bit-exact** (−326 dB) | – |
+| Beats 1.33×, clip starting mid-slice | 6 samples late | **bit-exact** (−327 dB) | Live puts each detected transient on its warped time and plays the detector's 0.5 ms pre-roll before it; 3DAW anchored the pre-roll start. Also confirms round 2's clip-start rule. |
+
+On the five projects:
+
+- **MP3 (P5):** T06 −3.8 → −17.6 dB (corr 0.79 → 0.99), T07 −7.4 → −12.3 dB, MP3 lags ~575 → ~0.
+- **Glue (P3):** T01 −8.1 → −5.6 LU against Live, Main corr 0.92 → 0.94. On this dense mastered
+  track ours still compresses harder; the sine staircase can't tell more (a crest-factor test can).
+- **Beats (P2):** the remaining ~80-sample lead on T12–T15 is not the anchoring:
+  the click tests match bit-exactly. At 1.31× it means Live's onsets on those samples sit ~340
+  source frames (~7.7 ms) later than our detector's, a detection difference on soft attacks.
+  Live's API doesn't expose its transient positions, so the next test needs soft-attack samples.
+- **Placeholders:** Live devices 3DAW has no version of are now kept as `live` plug-in placeholders
+  (P5: 21, P4: 4). They pass audio through, keep the device's own `.als` XML, and `.als` export
+  writes them back with their automation ids renumbered. Live instruments go in the instrument
+  slot (silent); MIDI effects are still skipped. The missing-plug-ins dialog ignores them.
+
 ## 4. What was fixed (all measured black-box on Live's own renders; no decompiling)
 
 1. **Pan law** (`src/dsp/gain.zig`, `src/engine/graph.zig`). Live's law is constant power with
@@ -261,8 +292,7 @@ In order of how much of Jorik's material each item blocks:
    misplaces slices that begin mid-sample (loop start ≠ sample start) by up to 32 ms. The next
    step is a click/transient test set through Live's Beats mode (a single-transient sample,
    loop start offsets of 0, ½ and 1 beat, Preserve settings) to pin the segmentation rule.
-3. **Compressed media (P3, P5).** These now decode (round 2, a). Left: the MP3 start offset and
-   the level of 24 kHz MP3s (§3b).
+3. **Compressed media (P3, P5).** Done: decoded (round 2), MP3 timing matches Live (round 3).
 4. **Automation and clip fades** (P5: 18 automated parameters, 84 fades). Mixer Volume/Pan
    automation now imports (round 2, b); device-parameter automation does not yet. Live's measured
    smoothing (R1 §4.1: ~2 ms ramps, 4 ms clip-edge declick) needs to be matched as well. Unfaded
@@ -283,6 +313,13 @@ In order of how much of Jorik's material each item blocks:
   the changed code, and another session was running the suite at the same time.
 - **Round 2 suite (capped, `zig build test`):** 931/951 passed, 19 skipped, 1 failed. The
   failure is the same `installed: .als plug-ins …` flow test as in round 1.
+- **Round 3 suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 939/954 passed,
+  15 skipped, 0 failed.
+- **Round 3, Live:** the tests ran on my P1 scratch copy loaded into the Live instance that was
+  already running (no set open). At the end, quitting Live raised the save prompt for that
+  scratch copy. LiveBridge doesn't expose button labels; by trying, index 1 is Cancel and index 2
+  is Save, which led to Live's project-folder panel. Nothing was saved (the scratch file is
+  unchanged); that panel was left for a manual Cancel.
 - **Re-checked after the last commit:** `test-dsp`, `test-engine` and `test-io` binaries all
   pass (143/147, 104/108, 70/72; the rest skipped).
 - **Save prompts:** switching sets made Live ask to save the previous scratch copy. I didn't

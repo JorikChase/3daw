@@ -40,7 +40,33 @@ pub const Params = struct {
     min_env: f64 = 240,
     /// The pre-fix renderer (usertest A/B only).
     legacy: bool = false,
+    /// D100 render parity (measured on Live 12.2.7): a slice that starts at a *detected* onset
+    /// is placed so its transient, `anchor_pre` source frames after the onset (the detector's
+    /// pre-roll), lands on the transient's warped time; the pre-roll plays just before it at
+    /// natural speed. `anchored` lists those onsets (sorted); others (the source start, a clip
+    /// start, the user's transient marks, grid slices) start at their own warped time.
+    anchor_pre: f64 = 0,
+    anchored: []const f64 = &.{},
 };
+
+fn isAnchored(p: *const Params, x: f64) bool {
+    if (p.anchor_pre <= 0) return false;
+    const a = p.anchored;
+    var lo: usize = 0;
+    var hi: usize = a.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        if (a[mid] < x) lo = mid + 1 else hi = mid;
+    }
+    return lo < a.len and @abs(a[lo] - x) < 0.5;
+}
+
+/// Timeline sample where slice `j` starts (see `Params.anchor_pre`).
+fn startT(s: *const st.Source, j: usize, speed: f64) f64 {
+    const o = s.onsets[j];
+    if (j > 0 and isAnchored(&s.beats, o)) return s.map.inverse(o + s.beats.anchor_pre) - s.beats.anchor_pre / speed;
+    return s.map.inverse(o);
+}
 
 const inf = std.math.inf(f64);
 
@@ -59,14 +85,14 @@ const Slice = struct {
     fn of(s: *const st.Source, j: usize, speed: f64) Slice {
         const on = s.onsets;
         const m = s.map;
-        const t0 = m.inverse(on[j]);
+        const t0 = startT(s, j, speed);
         // the last slice ends where the source does
         const src_end: f64 = @floatFromInt(s.chan(0).len);
         const last = j + 1 >= on.len;
         if (last and src_end <= on[j] + 1) return .{ .s0 = on[j], .len = inf, .t0 = t0, .tl = inf, .loops = false, .a = on[j], .xl = 0 };
         const end = if (last) src_end else on[j + 1];
         const len = end - on[j];
-        const tl = m.inverse(end) - t0;
+        const tl = (if (last) m.inverse(end) else startT(s, j + 1, speed)) - t0;
         const a = on[j] + 0.5 * len;
         var sl: Slice = .{
             .s0 = on[j],
@@ -234,7 +260,12 @@ pub fn render(s: *const st.Source, t0: i64, l: []f32, r: []f32) void {
     var pv: Slice = undefined;
     for (l, r, 0..) |*ol, *or_, i| {
         const t: f64 = @floatFromInt(t0 + @as(i64, @intCast(i)));
-        const j = st.onsetIndex(on, m.at(t));
+        var j = st.onsetIndex(on, m.at(t));
+        // anchored starts move a slice's start a little off its onset's warped time
+        if (p.anchor_pre > 0) {
+            while (j + 1 < on.len and t >= startT(s, j + 1, speed)) j += 1;
+            while (j > 0 and t < startT(s, j, speed)) j -= 1;
+        }
         if (j != cur_j) {
             cur_j = j;
             sl = Slice.of(s, j, speed);

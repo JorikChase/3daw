@@ -107,6 +107,8 @@ pub const Counts = struct {
     utility_imported: usize = 0,
     /// Live built-ins with no 3DAW mapping (by name in `Report.skipped_builtins`).
     builtins_skipped: usize = 0,
+    /// D100: Live devices with no 3DAW counterpart kept as `live` placeholders (pass audio through).
+    live_placeholders: usize = 0,
     /// D100: Live Compressor / Glue / Delay / Reverb / Limiter / Saturator imported as 3DAW devices.
     builtins_mapped: usize = 0,
     /// VST3/AU plug-ins imported onto group or return tracks.
@@ -624,6 +626,20 @@ fn eqPath(s: []const []const u8, base: usize, comptime path: []const []const u8)
     if (s.len != base + path.len) return false;
     inline for (path, 0..) |p, i| if (!std.mem.eql(u8, s[base + i], p)) return false;
     return true;
+}
+
+/// D100 render parity: source frames of silence Live keeps at the start of a decoded file that
+/// the system decoder (AudioToolbox) trims. Measured on Live 12.2.7 with MP3s from our own
+/// encoder at 44.1 and 48 kHz: Live places a click 1057 source frames after its true position,
+/// AudioToolbox 528, so 529 (Layer III's decoder delay). AAC (m4a) lined up with no offset.
+pub fn liveDecoderDelay(path: []const u8) usize {
+    return if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".mp3")) 529 else 0;
+}
+
+test "D100: Live keeps the MP3 decoder delay, nothing for other formats" {
+    try testing.expectEqual(@as(usize, 529), liveDecoderDelay("/a/b/Bell.MP3"));
+    try testing.expectEqual(@as(usize, 0), liveDecoderDelay("/a/b/x.m4a"));
+    try testing.expectEqual(@as(usize, 0), liveDecoderDelay("/a/b/x.wav"));
 }
 
 /// D100: a Live mixer automation value → 3DAW's normalised lane value (see `mixerAutomation`).
@@ -1179,12 +1195,12 @@ const Builder = struct {
                 if (i > 0) try buf.appendSlice(b.ar, ", ");
                 try buf.print(b.ar, "{s} ×{d}", .{ k, v });
             }
-            try b.line("{d} Live built-in devices skipped: {s}", .{ c.builtins_skipped, buf.items });
+            try b.line("{d} Live built-in devices without a 3DAW counterpart kept as placeholders (audio passes through; exported back to Live as they were): {s}", .{ c.builtins_skipped, buf.items });
         }
         // M5 MIDI
         if (c.midi_tracks > 0) try b.line("{d} MIDI tracks imported: {d} arrangement MIDI clips → {d} clips, {d} notes", .{ c.midi_tracks, c.arrangement_midi_clips, c.midi_clips_created, c.notes_imported });
         if (c.instruments_imported > 0) try b.line("{d} VST3/AU instruments in instrument slots ({d} with their saved settings)", .{ c.instruments_imported, c.instrument_states });
-        if (c.builtin_instruments > 0) try b.line("{d} MIDI tracks play a Live instrument (Simpler, racks, …): imported without an instrument", .{c.builtin_instruments});
+        if (c.builtin_instruments > 0) try b.line("{d} MIDI tracks play a Live instrument (Simpler, racks, …): kept as a silent placeholder in the instrument slot", .{c.builtin_instruments});
         if (c.midi_tracks_no_instrument > 0) try b.line("{d} MIDI tracks have no instrument", .{c.midi_tracks_no_instrument});
         if (c.notes_probability > 0) try b.line("{d} notes with a chance below 100 % imported as always playing", .{c.notes_probability});
         if (c.notes_velocity_deviation > 0) try b.line("{d} notes with a velocity range imported at their base velocity", .{c.notes_velocity_deviation});
@@ -1448,7 +1464,13 @@ const Builder = struct {
                     try b.pluginAs(tid, track_name, d, true, tr.envs.items);
                     continue;
                 }
-                if (d.format == .none and d.bi.kind == .none) counts.builtin_instruments += 1 else counts.midi_tracks_no_instrument += 1;
+                if (d.format == .none and d.bi.kind == .none) {
+                    // D100: Live's instrument kept as a placeholder in the instrument slot
+                    counts.builtin_instruments += 1;
+                    try b.livePlaceholder(tid, d, true);
+                    continue;
+                }
+                counts.midi_tracks_no_instrument += 1;
             }
             try b.device(tid, track_name, d, tr.envs.items);
         }
@@ -1505,6 +1527,8 @@ const Builder = struct {
                     gop.value_ptr.* = 0;
                 }
                 gop.value_ptr.* += 1;
+                // MIDI effects run before the instrument in Live: not kept (no slot for them here)
+                if (!isMidiEffect(d)) try b.livePlaceholder(tid, d, false);
             } else try b.pluginAs(tid, track_name, d, false, envs),
         }
     }
@@ -1708,6 +1732,29 @@ const Builder = struct {
             try out.append(b.ar, e.raw);
         }
         return out.items;
+    }
+
+    /// D100: a Live device with no 3DAW counterpart → a `live` plug-in placeholder in its place
+    /// (passes audio through, never loaded) whose state file is the device's own XML, so the
+    /// chain keeps its order and `.als` export can write the device back as it was.
+    fn livePlaceholder(b: *Builder, tid: core.Id, d: *const plug.DevX, instrument: bool) !void {
+        const dev = if (instrument)
+            try b.cmd(.{ .set_instrument = .{ .track = tid, .format = .live, .uid = Name.from(d.tag), .name = Name.from(d.displayName()) } })
+        else
+            try b.cmd(.{ .add_plugin = .{ .track = tid, .format = .live, .uid = Name.from(d.tag), .name = Name.from(d.displayName()) } });
+        if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+        b.report.counts.live_placeholders += 1;
+        if (d.raw.len == 0) return;
+        var nb: [48]u8 = undefined;
+        const rel = try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.xml", .{std.hash.Wyhash.hash(0x3da3, d.raw)});
+        if (b.opts.media == .copy) {
+            var pd = try Io.Dir.cwd().createDirPathOpen(b.io, b.project_dir, .{});
+            defer pd.close(b.io);
+            try pd.createDirPath(b.io, "plugins");
+            try pd.writeFile(b.io, .{ .sub_path = rel, .data = d.raw });
+        }
+        _ = try b.cmd(.{ .set_plugin_state = .{ .device = dev, .state_path = Name.from(rel) } });
+        if (b.opts.keep_states) try b.states.append(b.ar, .{ .path = try b.ar.dupe(u8, rel), .bytes = try b.ar.dupe(u8, d.raw) });
     }
 
     fn onAutomated(d: *const plug.DevX, envs: []const EnvX) bool {
@@ -2601,11 +2648,14 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
         }
         if (n.tick == 0) try testing.expectEqual(@as(f32, 1), n.velocity);
     }
-    // Simpler track: no instrument, EQ Eight kept
+    // Simpler track: D100: Simpler kept as a Live placeholder in the instrument slot, EQ Eight kept
     const smp = &p.tracks.items[1];
     try testing.expectEqual(core.project.TrackKind.midi, smp.kind);
-    try testing.expectEqual(@as(usize, 1), smp.devices.items.len);
-    try testing.expectEqual(core.project.DeviceKind.eq, smp.devices.items[0].kind);
+    try testing.expectEqual(@as(usize, 2), smp.devices.items.len);
+    try testing.expect(smp.devices.items[0].instrument);
+    try testing.expectEqual(core.project.PluginFormat.live, smp.devices.items[0].plugin.format);
+    try testing.expectEqualStrings("OriginalSimpler", smp.devices.items[0].plugin.uid.slice());
+    try testing.expectEqual(core.project.DeviceKind.eq, smp.devices.items[1].kind);
     const c = r.report.counts;
     try testing.expectEqual(@as(usize, 3), c.midi_tracks);
     try testing.expectEqual(@as(usize, 2), c.arrangement_midi_clips);

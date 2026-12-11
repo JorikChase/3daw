@@ -3275,7 +3275,21 @@ const Long = struct {
         var d = try audiofile.decode(gpa, path, null);
         defer d.deinit(gpa);
         if (d.frames() == 0) return error.Empty;
-        return io_mod.wav.write(gpa, d.channels, @intFromFloat(@round(d.sample_rate)), .f32);
+        // D100: start the audio where Live does (Live keeps the MP3 decoder delay that
+        // AudioToolbox trims; `als.liveDecoderDelay`)
+        const pad = io_mod.als.liveDecoderDelay(path);
+        if (pad == 0) return io_mod.wav.write(gpa, d.channels, @intFromFloat(@round(d.sample_rate)), .f32);
+        const chans = try gpa.alloc([]f32, d.channels.len);
+        defer gpa.free(chans);
+        var made: usize = 0;
+        defer for (chans[0..made]) |c| gpa.free(c);
+        for (d.channels, chans) |src, *dst| {
+            dst.* = try gpa.alloc(f32, src.len + pad);
+            made += 1;
+            @memset(dst.*[0..pad], 0);
+            @memcpy(dst.*[pad..], src);
+        }
+        return io_mod.wav.write(gpa, chans, @intFromFloat(@round(d.sample_rate)), .f32);
     }
 
     /// `.als` → new project folder (media copied/converted, project.json saved) → loaded store.

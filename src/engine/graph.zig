@@ -840,6 +840,9 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
             .loop_xfade = 0.010 * sr,
             .min_env = 0.005 * sr,
             .legacy = beats_legacy,
+            // D100: detected onsets keep their transient on its warped time (Live)
+            .anchor_pre = if (grid == null and sel.algo == .beats) @round(0.0005 * b.sample_rate) else 0,
+            .anchored = if (grid == null and sel.algo == .beats) try a.dupe(f64, try onsets.get(gpa, b)) else &.{},
         },
     };
     var h = std.hash.Wyhash.init(c.id);
