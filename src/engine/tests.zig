@@ -3301,3 +3301,113 @@ test "D100 Beats: a sped-up clip starting inside a slice opens on its own first 
     }
     try testing.expect(worst < 1e-5);
 }
+
+// ------------------------------------------------------------------ D130 plug-in freeze
+
+const exp_ = @import("export.zig");
+
+/// Offline render of [0, end) with `tl` loading plug-ins (null: none load).
+fn renderWith(p: *const core.Project, store: *const io.MediaStore, tl: ?*TestLoader, end: core.Tick) ![2][]f32 {
+    const off = try engine.Offline.prepare(gpa, p, store, if (tl) |l| l.loader() else null);
+    defer off.destroy();
+    return off.render(.{ .start = 0, .end = end }, null);
+}
+
+test "D130: a plug-in track with parameter and on/off automation freezes to media that plays exactly as live; unfreeze; save/reopen keeps it; an unloaded plug-in is never frozen" {
+    if (comptime !plugins.available) return error.SkipZigTest;
+    const n = 48_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.3 * @sin(2 * std.math.pi * 330 * @as(f64, @floatFromInt(i)) / 48_000));
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const P = core.project;
+    const t = s.track;
+    const dev = (try s.p.apply(gpa, .{ .add_plugin = .{ .track = t, .format = .clap, .uid = Name.from("com.3daw.test.delay-gain") } })).created;
+    // Level (param 4) automated, and the device switched off for beat 0.5 .. 1 (Live's activator)
+    const lvl = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = t, .addr = .{ .owner = dev, .param = 4 } } })).created;
+    for ([_][2]f64{ .{ 0, 1 }, .{ 0.25, 0.2 }, .{ 0.75, 0.9 }, .{ 1.5, 0.4 } }) |pt| _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = lvl, .tick = q(pt[0]), .value = @floatCast(pt[1]) } });
+    const end = q(2.5); // past the clip: the tail of the 64-sample delay included
+    var tl: TestLoader = .{};
+    const no_switch = try renderWith(&s.p, &s.store, &tl, end);
+    defer for (no_switch) |c| gpa.free(c);
+    const on = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = t, .addr = .{ .owner = dev, .param = P.params.device_on } } })).created;
+    for ([_]struct { core.Tick, f32 }{ .{ 0, 1 }, .{ q(0.5), 1 }, .{ q(0.5) + 1, 0 }, .{ q(1), 0 }, .{ q(1) + 1, 1 } }) |pt| _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = on, .tick = pt[0], .value = pt[1] } });
+    const live = try renderWith(&s.p, &s.store, &tl, end);
+    defer for (live) |c| gpa.free(c);
+    // the switch matters only while it is off (beat 0.5 .. 1 = samples 12000 .. 24000, + the
+    // plug-in's 64-sample memory on each side)
+    var first: ?usize = null;
+    var last: usize = 0;
+    for (live[0], no_switch[0], 0..) |a, b, i| if (a != b) {
+        if (first == null) first = i;
+        last = i;
+    };
+    std.debug.print("\n[d130] on/off automation changes samples {?d} .. {d}\n", .{ first, last });
+    try testing.expect(first != null);
+    try testing.expect(first.? >= 12_000 - 64 and last < 24_000 + 2 * 64);
+    try testing.expect(dsp.meter.peak(live[0]) > 0.05);
+
+    // freeze (as the app does: render with the offline loader, keep it as media)
+    const re = try exp_.prepareTrack(gpa, &s.p, &s.store, tl.loader(), t, .freeze, null, 0);
+    var m = try exp_.MemSink.init(gpa, 1);
+    defer m.deinit();
+    try re.run(m.sink(), null);
+    const frames = re.streamFrames(0);
+    const ch = m.get(0, frames);
+    const start = exp_.trackStart(re, exp_.trackExtent(&s.p, t).?.start, s.p.tempo_bpm);
+    re.destroy();
+    const wav = try io.wav.write(gpa, &.{ ch[0], ch[1] }, 48_000, .f32);
+    defer gpa.free(wav);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const media = try io.project_file.addMediaWav(gpa, testing.io, tmp.dir, "F.3daw", &s.p, &s.store, "T freeze.wav", wav);
+    _ = try s.p.apply(gpa, .{ .set_track_freeze = .{ .track = t, .media = media, .start = start } });
+    try testing.expectEqual(@as(usize, 1), s.p.findTrack(t).?.devices.items.len); // devices stay
+
+    // frozen == live, bit for bit, with the plug-in loaded and without it (the frozen audio is
+    // what plays: nothing is rendered again)
+    const loads0 = tl.loads;
+    const frozen = try renderWith(&s.p, &s.store, &tl, end);
+    defer for (frozen) |c| gpa.free(c);
+    try testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(live[0]), std.mem.sliceAsBytes(frozen[0])));
+    try testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(live[1]), std.mem.sliceAsBytes(frozen[1])));
+    try testing.expect(tl.loads > loads0); // the plug-in stays loaded (bypassed), as in Live
+    // (no plug-in at all: the frozen audio still plays; aligned to song time it is the same sound)
+    const frozen_no_plug = try renderWith(&s.p, &s.store, null, end);
+    defer for (frozen_no_plug) |c| gpa.free(c);
+    var worst: f32 = 0;
+    for (live[0], frozen_no_plug[0]) |a, b| worst = @max(worst, @abs(a - b));
+    std.debug.print("\n[d130] frozen without the plug-in vs live: worst {e}\n", .{worst});
+    try testing.expect(worst == 0);
+
+    // save and reopen: the frozen media file is in the project and still the same audio
+    try io.project_file.save(gpa, testing.io, tmp.dir, "F.3daw", &s.p);
+    var p2 = try io.project_file.load(gpa, testing.io, tmp.dir, "F.3daw");
+    defer p2.deinit(gpa);
+    try testing.expectEqual(media, p2.findTrack(t).?.freeze.media);
+    try testing.expectEqual(start, p2.findTrack(t).?.freeze.start);
+    var st2 = io.MediaStore.init(gpa, testing.io);
+    defer st2.deinit();
+    _ = try st2.putCopy(1, 48_000, &.{x}); // the source clip (not a file in this test)
+    const loaded = try io.project_file.loadMedia(gpa, testing.io, tmp.dir, "F.3daw", &p2, &st2);
+    try testing.expect(loaded >= 1);
+    const reopened = try renderWith(&p2, &st2, null, end);
+    defer for (reopened) |c| gpa.free(c);
+    try testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(live[0]), std.mem.sliceAsBytes(reopened[0])));
+
+    // unfreeze: live processing again, same sound; the media stays in the project (history)
+    _ = try s.p.apply(gpa, .{ .unfreeze_track = .{ .track = t } });
+    try testing.expect(s.p.findMedia(media) != null);
+    const back = try renderWith(&s.p, &s.store, &tl, end);
+    defer for (back) |c| gpa.free(c);
+    try testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(live[0]), std.mem.sliceAsBytes(back[0])));
+
+    // a plug-in that does not load (missing, crashed, refused its state) is never frozen: the
+    // result would be kept for good
+    try testing.expectError(error.PluginNotLoaded, exp_.prepareTrack(gpa, &s.p, &s.store, null, t, .freeze, null, 0));
+    // … unless it is switched off (bypassed): then nothing of it is in the sound
+    _ = try s.p.apply(gpa, .{ .set_device_bypass = .{ .device = dev, .on = true } });
+    const re2 = try exp_.prepareTrack(gpa, &s.p, &s.store, null, t, .freeze, null, 0);
+    re2.destroy();
+}

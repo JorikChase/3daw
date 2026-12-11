@@ -1,0 +1,236 @@
+{
+ "part": "plugin-freeze",
+ "date": "2026-12-11",
+ "passed": 19,
+ "total": 19,
+ "checks": [
+  {
+   "step": "open",
+   "id": "plugins.imported",
+   "pass": true,
+   "detail": "4 of 4 plug-in devices in the set"
+  },
+  {
+   "step": "open",
+   "id": "plugins.states",
+   "pass": true,
+   "detail": "4 saved states, 0 unreadable"
+  },
+  {
+   "step": "open",
+   "id": "automation.lanes",
+   "pass": true,
+   "detail": "2 parameter lanes (set: 2), 0 on/off lanes (set: 0), 1 VST2-twin envelopes reported"
+  },
+  {
+   "step": "open",
+   "id": "plugins.loaded",
+   "pass": true,
+   "detail": "aumf:CGL3:Cabl: loaded, 2956 params, ABCDEF019182FAEB4361626C43474C33: loaded, 5037 params"
+  },
+  {
+   "step": "open",
+   "id": "plugins.no_rejected_state",
+   "pass": true,
+   "detail": "no plug-in refused its saved settings"
+  },
+  {
+   "step": "open",
+   "id": "automation.ids_match_plugin",
+   "pass": true,
+   "detail": "ShaperBox 3: id 1575 = 'Time Mid Mix' (Live: 'Time Mid Mix'), 165 points; ShaperBox 3: id 1575 = 'Time Mid Mix' (Live: 'Time Mid Mix'), 203 points"
+  },
+  {
+   "step": "freeze",
+   "id": "candidate",
+   "pass": true,
+   "detail": "4 plug-in tracks with clips"
+  },
+  {
+   "step": "open",
+   "id": "state.applied",
+   "pass": true,
+   "detail": "track 48 (ShaperBox 3 au): saved vs defaults -156.5 dBFS, put back −inf (bit-identical); track 285 (ShaperBox 3 au): saved vs defaults -150.5 dBFS, put back −inf (bit-identical); track 223 (ShaperBox 3 vst3): saved vs defaults −inf (bit-identical), put back −inf (bit-identical); track 246 (ShaperBox 3 vst3): saved vs defaults -6.0 dBFS, put back −inf (bit-identical)"
+  },
+  {
+   "step": "freeze",
+   "id": "frozen",
+   "pass": true,
+   "detail": "media 16: media/0016-7-Audio freeze.wav, 2976016 frames"
+  },
+  {
+   "step": "freeze",
+   "id": "devices_kept",
+   "pass": true,
+   "detail": "1 devices still on the track (settings kept)"
+  },
+  {
+   "step": "freeze",
+   "id": "render_equals_live",
+   "pass": true,
+   "detail": "frozen vs live: −inf (bit-identical) (two live renders differ by −inf (bit-identical); stem peak -6.2 dBFS)"
+  },
+  {
+   "step": "reopen",
+   "id": "still_frozen",
+   "pass": true,
+   "detail": "media 16 at media/0016-7-Audio freeze.wav (in the project folder)"
+  },
+  {
+   "step": "reopen",
+   "id": "frozen_audio_kept",
+   "pass": true,
+   "detail": "after save and reopen vs before: −inf (bit-identical)"
+  },
+  {
+   "step": "history",
+   "id": "unfreeze",
+   "pass": true,
+   "detail": "live processing again"
+  },
+  {
+   "step": "history",
+   "id": "undo_refreezes",
+   "pass": true,
+   "detail": "undo: frozen again with the same media (kept in the history)"
+  },
+  {
+   "step": "flatten",
+   "id": "devices_replaced",
+   "pass": true,
+   "detail": "0 devices, 4 clip(s) on the track (the frozen audio as one main-lane clip; take-lane clips stay)"
+  },
+  {
+   "step": "flatten",
+   "id": "undo_restores",
+   "pass": true,
+   "detail": "undo: devices and clips back"
+  },
+  {
+   "step": "harness",
+   "id": "no_new_crash_reports",
+   "pass": true,
+   "detail": "0 new crash reports"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Frozen track against live processing",
+   "A": {
+    "label": "live (plug-ins process)",
+    "steps": [
+     "export stem"
+    ],
+    "seconds": null,
+    "correct": true
+   },
+   "B": {
+    "label": "frozen (media plays)",
+    "steps": [
+     "track_freeze",
+     "export stem"
+    ],
+    "seconds": 2.82,
+    "correct": true
+   },
+   "verdict": "The frozen audio is the track's live sound; it is kept as media, so it plays the same however the plug-ins behave later.",
+   "metrics": {
+    "frozen vs live": "−inf (bit-identical)",
+    "live vs live": "−inf (bit-identical)"
+   }
+  }
+ ],
+ "findings": [
+  "3 of 4 plug-in tracks sound the same with their plug-ins' defaults (Live's saved preset is the plug-in's default, the automation does the work there)."
+ ],
+ "shots": [],
+ "data": {
+  "open_seconds": 0.6,
+  "import_counts": {
+   "plugins_imported": 4,
+   "plugin_states": 4,
+   "plugin_state_errors": 0,
+   "vst2_replaced": 1,
+   "vst2_defaults": 0,
+   "plugin_automation_imported": 2,
+   "plugin_on_automation": 0,
+   "plugin_automation_unmapped": 1,
+   "automated_params": 0
+  },
+  "report_lines": [
+   "4 VST3/AU plug-ins added (4 with their saved settings)",
+   "1 VST2 plug-ins loaded as their installed VST3/AU (0 with default settings)",
+   "2 plug-in parameter and 0 plug-in on/off automations imported as lanes",
+   "1 automations of VST2 plug-ins loaded as their VST3/AU skipped (parameter ids differ; freeze the track in Live before exporting, or re-draw them)"
+  ],
+  "plugins": [
+   {
+    "track": 48,
+    "device": 49,
+    "format": "au",
+    "uid": "aumf:CGL3:Cabl",
+    "name": "ShaperBox 3",
+    "state": true,
+    "bypass": false
+   },
+   {
+    "track": 223,
+    "device": 224,
+    "format": "vst3",
+    "uid": "ABCDEF019182FAEB4361626C43474C33",
+    "name": "ShaperBox 3",
+    "state": true,
+    "bypass": false
+   },
+   {
+    "track": 246,
+    "device": 247,
+    "format": "vst3",
+    "uid": "ABCDEF019182FAEB4361626C43474C33",
+    "name": "ShaperBox 3",
+    "state": true,
+    "bypass": false
+   },
+   {
+    "track": 285,
+    "device": 286,
+    "format": "au",
+    "uid": "aumf:CGL3:Cabl",
+    "name": "ShaperBox 3",
+    "state": true,
+    "bypass": false
+   }
+  ],
+  "lanes": [
+   "ShaperBox 3: id 1575 = 'Time Mid Mix' (Live: 'Time Mid Mix'), 165 points",
+   "ShaperBox 3: id 1575 = 'Time Mid Mix' (Live: 'Time Mid Mix'), 203 points"
+  ],
+  "frozen_track": {
+   "id": 48,
+   "plugins": [
+    "ShaperBox 3"
+   ],
+   "plugin_lanes": 1
+  },
+  "state_ab": [
+   "track 48 (ShaperBox 3 au): saved vs defaults -156.5 dBFS, put back −inf (bit-identical)",
+   "track 285 (ShaperBox 3 au): saved vs defaults -150.5 dBFS, put back −inf (bit-identical)",
+   "track 223 (ShaperBox 3 vst3): saved vs defaults −inf (bit-identical), put back −inf (bit-identical)",
+   "track 246 (ShaperBox 3 vst3): saved vs defaults -6.0 dBFS, put back −inf (bit-identical)"
+  ],
+  "freeze_seconds": 2.82,
+  "null": {
+   "live_vs_live": -Infinity,
+   "live_vs_frozen": -Infinity,
+   "peak": -6.157926980208216
+  },
+  "wall_seconds": 79.2,
+  "app_log_tail": "port_stems started\ninfo: Exported 1 stem(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-plugin-freeze-j1jlxih1/stems/state-246\ninfo: job export_stems started\ninfo: Exported 1 stem(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-plugin-freeze-j1jlxih1/stems/defaults-246\ninfo: job export_stems started\ninfo: Exported 1 stem(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-plugin-freeze-j1jlxih1/stems/restored-246\ninfo: job track_freeze started\ninfo: Froze 7-Audio\ninfo: job export_stems started\ninfo: Exported 1 stem(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-plugin-freeze-j1jlxih1/stems/frozen\ninfo: job project_save started\ninfo: recovery: saved, backup cleared\ninfo: job project_open started\nwarning: 1 media file(s) missing in /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-plugin-freeze-j1jlxih1/P6.3daw\nwarning: missing: 1 audio file(s) and 0 plug-in(s) not found for /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-plugin-freeze-j1jlxih1/P6.3daw\nwarning: 1 audio file(s) missing: searching…\ninfo: missing: searched 37 file(s) in 25 folder(s): 0 relinked, 0 with several candidates, 1 still missing\nwarning: 0 relinked, 0 to choose, 1 still missing\ninfo: job export_stems started\ninfo: Exported 1 stem(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-plugin-freeze-j1jlxih1/stems/reopened\ninfo: job track_freeze started\ninfo: Froze 10-Audio\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

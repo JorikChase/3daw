@@ -852,6 +852,15 @@ pub const App = struct {
         return true;
     }
 
+    /// D130: the track menu's Freeze Track / Unfreeze Track / Flatten.
+    fn trackRender(app: *App, track: core.Id, op: @FieldType(@FieldType(ui.types.Request, "track_render"), "op")) !void {
+        switch (op) {
+            .freeze => try app.startUiLong(.{ .render_track = .{ .track = track, .op = .freeze } }),
+            .unfreeze => _ = try app.applyCommand(.{ .unfreeze_track = .{ .track = track } }),
+            .flatten => _ = try app.applyCommand(.{ .flatten_track = .{ .track = track } }),
+        }
+    }
+
     /// Freeze / bounce done (main thread): the rendered audio becomes project media (shared with
     /// peers in a session), then one command applies it.
     fn finishTrack(app: *App, l: *Long) !void {
@@ -1036,6 +1045,7 @@ pub const App = struct {
     fn pollPlugins(app: *App) void {
         const f = app.plugs.frame(app.engine);
         if (f.crashed) |name| app.sayErr("Plugin {s} crashed (sandboxed): it is silent until reloaded", .{name});
+        if (f.rejected) |name| app.sayWarn("Plugin {s} did not accept its saved settings: kept as a placeholder (passes audio, settings kept). Freezing it is not possible either; freeze the track in Live and import the audio", .{name.slice()});
         for (f.touches) |t| app.pluginTouch(t);
         app.followDockResize();
         if (f.rescanned) app.engine.slots.plugins.retryFailed();
@@ -2204,6 +2214,7 @@ pub const App = struct {
                 inst.openEditor() catch |e| app.sayWarn("{s}: no editor ({t})", .{ inst.name, e });
             },
             .render_dialog => |rd| try app.renderDialog(rd),
+            .track_render => |x| app.trackRender(x.track, x.op) catch |e| app.sayErr("{s}: {t}", .{ @tagName(x.op), e }),
             .recovery => |x| recovery_ctl.answer(app, x) catch |e| app.sayErr("Recovery failed: {t}", .{e}),
             .missing_media => |x| missing_ctl.uiRequest(app, x) catch |e| app.sayErr("Missing files: {t}", .{e}),
             .file_action => |fa| {

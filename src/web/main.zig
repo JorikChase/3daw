@@ -442,7 +442,18 @@ fn hostPaletteRun(_: *anyopaque, section: T.PaletteSection, item: u64, track: ?c
 fn hostPreview(_: *anyopaque, _: ?u64) anyerror!void {
     app.say(.info, "Sound previews and online sounds are desktop-only for now", .{});
 }
-fn hostPlugin(_: *anyopaque, _: T.Request) anyerror!void {
+fn hostPlugin(_: *anyopaque, r: T.Request) anyerror!void {
+    // D130: the track menu's Freeze Track / Unfreeze Track / Flatten (same as the palette's)
+    if (r == .track_render) {
+        const x = r.track_render;
+        app.view.sel_track = x.track;
+        const a: PalAction = switch (x.op) {
+            .freeze => .freeze,
+            .unfreeze => .unfreeze,
+            .flatten => .flatten,
+        };
+        return palRun(.action, @intFromEnum(a), x.track);
+    }
     app.say(.warn, "Plugins (VST3, AU, CLAP) and the sandbox {s}", .{desktop_only});
 }
 fn hostCollab(_: *anyopaque, _: T.Request) anyerror!void {

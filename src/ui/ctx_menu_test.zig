@@ -646,3 +646,58 @@ test "radial gestures: clip Colour ▸ Mint, and a slow stroke two levels deep (
     try testing.expect(!f.v.ctx.open);
     try testing.expectEqualStrings("console", f.lookRequested().?);
 }
+
+test "D130: track header menu — Freeze Track on a normal track; a frozen one offers Unfreeze Track and Flatten and draws iced" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    cm.setStyle(&f.v, .list);
+    try f.frame();
+    const tid = f.p.tracks.items[1].id;
+    const Has = struct {
+        fn shown(fx: *F, label: []const u8) bool {
+            const s = &fx.v.ctx;
+            for (s.items[0..s.n]) |*it| if (it.parent == cm.nil and std.mem.eql(u8, it.text(), label)) return true;
+            return false;
+        }
+    };
+    var hn = f.v.findNode(.{ .track_header = tid }).?.rect;
+    try f.rightClick(hn.x + 4, hn.y + 4);
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .headers);
+    try testing.expect(!Has.shown(&f, "Unfreeze Track") and !Has.shown(&f, "Flatten"));
+    try f.clickItem("Freeze Track");
+    try testing.expect(!f.v.ctx.open);
+    var got: ?T.Request = null;
+    for (f.reqs.items) |r| if (r == .track_render) {
+        got = r;
+    };
+    try testing.expectEqual(tid, got.?.track_render.track);
+    try testing.expect(got.?.track_render.op == .freeze);
+    try testing.expect(f.v.findNode(.{ .frozen = tid }) == null);
+
+    // the app renders and applies the freeze; the lane is drawn iced over the frozen audio's span
+    _ = try f.p.apply(f.gpa, .{ .set_track_freeze = .{ .track = tid, .media = 1, .start = 0 } });
+    try f.frame();
+    const fz = f.v.findNode(.{ .frozen = tid }) orelse return error.NotDrawn;
+    const lane = f.v.findNode(.{ .lane = tid }).?.rect;
+    try testing.expectEqual(lane.y, fz.rect.y);
+    try testing.expect(fz.rect.w > 0);
+    // a marker only: clicks still reach the clips and the lane under it
+    const c = f.p.tracks.items[1].clips.items[0].id;
+    const cr = f.v.findNode(.{ .clip = c }).?.rect;
+    try testing.expect(f.v.hitTest(cr.x + cr.w / 2, cr.y + cr.h / 2) != .frozen);
+
+    hn = f.v.findNode(.{ .track_header = tid }).?.rect;
+    try f.rightClick(hn.x + 4, hn.y + 4);
+    try testing.expect(!Has.shown(&f, "Freeze Track"));
+    try f.clickItem("Flatten");
+    for (f.reqs.items) |r| if (r == .track_render) {
+        got = r;
+    };
+    try testing.expect(got.?.track_render.op == .flatten);
+    try f.rightClick(hn.x + 4, hn.y + 4);
+    try f.clickItem("Unfreeze Track");
+    for (f.reqs.items) |r| if (r == .track_render) {
+        got = r;
+    };
+    try testing.expect(got.?.track_render.op == .unfreeze);
+}

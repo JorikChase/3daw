@@ -1699,7 +1699,11 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                 .shaper => return shaperTarget(&gts[loc.track], loc.track, d.id, &d.shape, addr.param),
                 .plugin => {
                     // only loaded instances are in the graph chain
-                    for (gts[loc.track].plugins, 0..) |pr, i| if (pr.box.id == d.id) return .{ loc.track, .{ .plugin = .{ .idx = @intCast(i), .id = addr.param } }, 0 };
+                    for (gts[loc.track].plugins, 0..) |pr, i| if (pr.box.id == d.id) {
+                        // D130: the device's on/off switch (its base: the device's bypass)
+                        if (addr.param == core.project.params.device_on) return .{ loc.track, .{ .plugin_on = @intCast(i) }, if (d.bypass) 0 else 1 };
+                        return .{ loc.track, .{ .plugin = .{ .idx = @intCast(i), .id = addr.param } }, 0 };
+                    };
                     return null;
                 },
                 // ---- M5 FX

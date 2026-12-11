@@ -825,7 +825,7 @@ const hand_tools = [_]Hand{
             return .{ .render_export = .{ .start = a.start, .end = a.end, .tracks = a.tracks, .path = a.path, .settings = .{ .mode = a.mode, .include_fx = a.include_fx, .loop = a.loop, .mono = a.mono, .normalize = a.normalize, .analysis = a.analysis, .sample_rate = a.sample_rate, .file_type = a.file_type, .depth = a.depth, .dither = a.dither, .pcm = a.pcm, .mp3 = a.mp3, .mp3_kbps = a.mp3_kbps } } };
         }
     }.f),
-    hand("track_freeze", "Freeze track", "Render a track (devices included, pre-fader, until its tail is silent) and play that instead of its clips and devices: CPU drops, the plug-ins stay loaded (bypassed), fader/pan/sends stay live, the sound is bit-identical. One undo step. track_unfreeze goes back; track_flatten makes it permanent audio.", struct {
+    hand("track_freeze", "Freeze track", "Render a track (devices included, pre-fader, until its tail is silent) and play that instead of its clips and devices: CPU drops, the plug-ins stay loaded (bypassed, settings kept), fader/pan/sends stay live, the sound is bit-identical. D130: the frozen audio is project media, saved with the project and kept through undo (never rendered again: a third-party plug-in may not render the same twice). Refused with PluginNotLoaded when a switched-on plug-in on the track is not loaded (not installed, crashed, or it refused its saved settings). One undo step. track_unfreeze goes back; track_flatten makes it permanent audio.", struct {
         track: core.Id,
         pub const docs = .{ .track = "Track id (a normal audio or MIDI track, not frozen)." };
     }, .{}, struct {

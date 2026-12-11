@@ -38,6 +38,9 @@ pub const TrackState = struct {
     sh_ovr: [max_shaper_ovr][sh_fields]f32 = undefined,
     ovr_g: i64 = no_grid,
     ovr_graph: ?*const Graph = null,
+    /// D130: plug-ins (bit = index into Track.plugins) switched off by on/off automation at the
+    /// current grid chunk.
+    plug_off: u64 = 0,
     /// Post-fader RMS of the last processed segment (envelope-follower source).
     env: f32 = 0,
     /// M3 plugin targets: the last value / mod amount sent per (plugin, param), for thinning.
@@ -732,7 +735,7 @@ pub const Renderer = struct {
             var gain_targets = false;
             for (t.targets) |*tg| switch (tg.kind) {
                 .track_gain, .track_pan => gain_targets = true,
-                .eq, .shaper, .plugin, .fx, .pad => chain_targets = true,
+                .eq, .shaper, .plugin, .plugin_on, .fx, .pad => chain_targets = true,
                 .midi_cc => {},
             };
             if (!chain_targets) {
@@ -832,7 +835,9 @@ pub const Renderer = struct {
             },
             .plugin => |i| {
                 const pr = &t.plugins[i];
-                if (!pr.bypass) {
+                // D130: an automated on/off switch (Live's device activator) bypasses per grid chunk
+                const off = ovr != null and i < 64 and (st.plug_off >> @intCast(i)) & 1 != 0;
+                if (!pr.bypass and !off) {
                     const ol = w.alt[0][0..n];
                     const or_ = w.alt[1][0..n];
                     const ins = [2][]const f32{ bl, br };
@@ -1050,6 +1055,10 @@ pub const Renderer = struct {
                     }
                 },
                 .fx => |fk| t.fxs[fk.idx].box.ovr[fk.param] = core.fx.fromNorm(fk.spec, v),
+                .plugin_on => |pi| if (pi < 64) {
+                    const bit = @as(u64, 1) << @intCast(pi);
+                    if (v < 0.5) st.plug_off |= bit else st.plug_off &= ~bit;
+                },
                 .pad => |pk| t.fxs[pk.idx].box.pads_ovr[pk.pad].p[pk.param] = core.fx.fromNorm(pk.spec, v),
                 else => {},
             }

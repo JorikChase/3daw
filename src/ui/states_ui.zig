@@ -221,6 +221,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .auto_toggle => |id| F(buf, "arrangement.track.{d}.header.automation", .{id}) catch "",
         .track_resize => |id| F(buf, "arrangement.track.{d}.header.resize", .{id}) catch "",
         .lane_fold => |id| F(buf, "arrangement.track.{d}.header.fold", .{id}) catch "",
+        .frozen => |id| F(buf, "arrangement.track.{d}.frozen", .{id}) catch "",
         .track_io => |id| F(buf, "arrangement.track.{d}.header.io", .{id}) catch "",
         .live => |h| @import("live_ui.zig").treeId(buf, h),
         .live_br => |h| @import("live_browser_ui.zig").treeId(buf, h),

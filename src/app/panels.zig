@@ -166,7 +166,7 @@ pub fn suggest(a: std.mem.Allocator, uid: []const u8, ps: []const plugins.Param,
         try s.write(g.key);
         try s.objectField("params");
         try s.beginArray();
-        for (g.items.items) |p| try s.write(.{ .id = p.id, .name = p.name, .min = p.min, .max = p.max, .default = p.default, .steps = p.steps });
+        for (g.items.items) |p| try s.write(.{ .id = p.id, .name = p.name, .min = p.min, .max = p.max, .default = p.default, .steps = p.steps, .value = p.value });
         try s.endArray();
         try s.endObject();
     }

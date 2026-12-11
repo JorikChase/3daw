@@ -145,6 +145,10 @@ pub const Act = union(enum) {
     arr_item: u8,
     /// Track headers: the selected track's colour.
     track_color: u8,
+    /// D130: Live's Freeze Track / Unfreeze Track / Flatten on the selected track.
+    track_freeze,
+    track_unfreeze,
+    track_flatten,
     // Sampler Rack pad menu (State.pad)
     pad_rename,
     pad_clear,
@@ -365,6 +369,17 @@ fn build(v: *View) void {
             if (v.sel_track) |tid| if (v.project) |p| if (p.trackIndex(tid)) |ti| {
                 const col = add(s, top, "Track colour", .sub, null);
                 for (colour_names, 0..) |nm, k| _ = add(s, col, nm, .{ .track_color = @intCast(k) }, colourRgb(v, k) == p.tracks.items[ti].color);
+                // D130, as Live: Freeze Track on a normal track; a frozen one offers Unfreeze
+                // Track and Flatten
+                const tr = &p.tracks.items[ti];
+                if (tr.role == .normal) {
+                    if (tr.freeze.media == 0) {
+                        _ = add(s, top, "Freeze Track", .track_freeze, null);
+                    } else {
+                        _ = add(s, top, "Unfreeze Track", .track_unfreeze, null);
+                        _ = add(s, top, "Flatten", .track_flatten, null);
+                    }
+                }
             };
         },
         .control_bar => _ = add(s, top, "Command palette", .palette, null),
@@ -571,6 +586,11 @@ fn run(v: *View, a: Act) void {
         .look => |k| v.req(.{ .set_look = .{ .id = looks[k].id } }),
         .menu_style => |st| setStyle(v, st),
         .track_color => |k| if (v.sel_track) |tid| v.edit(.{ .set_track_color = .{ .track = tid, .color = colourRgb(v, k) } }, 0),
+        .track_freeze, .track_unfreeze, .track_flatten => if (v.sel_track) |tid| v.req(.{ .track_render = .{ .track = tid, .op = switch (a) {
+            .track_freeze => .freeze,
+            .track_unfreeze => .unfreeze,
+            else => .flatten,
+        } } }),
         .clip_rename, .clip_color, .clip_duplicate, .clip_split, .clip_reverse, .clip_consolidate, .clip_warp, .clip_delete, .clip_loop => clipAct(v, p, a),
         .arr_item => |k| if (!vw.arrsel.run(v, arr_menu[k].action)) av.say(v, "{s}: select time or clips first", .{arr_menu[k].label}),
         .setting => |x| sm.run(v, x),
