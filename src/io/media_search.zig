@@ -67,6 +67,17 @@ fn fingerprintFd(fd: c_int) !Fingerprint {
     return .{ .bytes = size, .hash = if (v == 0) 1 else v };
 }
 
+/// The same fingerprint from bytes in memory (the web build's in-memory files).
+pub fn fingerprintBytes(data: []const u8) Fingerprint {
+    const size: u64 = data.len;
+    var h = std.hash.Wyhash.init(0x3d120);
+    h.update(std.mem.asBytes(&size));
+    h.update(data[0..@min(data.len, edge)]);
+    if (data.len > edge) h.update(data[@max(edge, data.len - edge)..]);
+    const v = h.final();
+    return .{ .bytes = size, .hash = if (v == 0) 1 else v };
+}
+
 /// Fill in the fingerprint of every media of `p` that has none and whose file is in `folder`.
 pub fn fingerprintAll(folder: []const u8, p: *core.Project) void {
     for (p.media.items) |*m| {
@@ -389,4 +400,22 @@ test "media search: ties and name-only matches are left to the user" {
     try testing.expectEqual(@as(?usize, null), autoPick(&n));
     try testing.expectEqualStrings("Take 1.wav", origName("media/0003-Take 1.wav"));
     try testing.expectEqualStrings("12-x.wav", origName("media/12-x.wav"));
+}
+
+test "fingerprintBytes matches fingerprintFile (small and over two edges)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const gpa = testing.allocator;
+    for ([_]usize{ 1000, edge + 17, 3 * edge + 5 }) |n| {
+        const data = try gpa.alloc(u8, n);
+        defer gpa.free(data);
+        for (data, 0..) |*b, i| b.* = @truncate(i *% 31 +% (i >> 9));
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "f.bin", .data = data });
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const len = try tmp.dir.realPathFile(testing.io, "f.bin", &pb);
+        const a = try fingerprintFile(pb[0..len]);
+        const b = fingerprintBytes(data);
+        try testing.expectEqual(a.bytes, b.bytes);
+        try testing.expectEqual(a.hash, b.hash);
+    }
 }

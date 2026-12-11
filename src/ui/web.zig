@@ -19,6 +19,8 @@ pub const wgsl = @embedFile("ui.wgsl");
 pub const glass_wgsl = @embedFile("glass.wgsl");
 pub const glass_lut = @import("glass_lut.zig");
 pub const glass = @import("glass.zig");
+/// D111 render dialog helpers (applyLoaded / finished), as on the desktop.
+pub const render = @import("render_ui.zig");
 
 pub const View = view.View;
 pub const Status = types.Status;

@@ -16,6 +16,7 @@ class TdawProcessor extends AudioWorkletProcessor {
         web_panic: (p, n) => { const m = str(p, n); console.error('3DAW audio panic:', m); this.port.postMessage({ error: m }); },
         web_log: (l, p, n) => console.log('3DAW audio:', str(p, n)),
         web_now_ms: now,
+        web_wall_ms: () => Date.now(),
         clock_gettime_nsec_np: () => BigInt(Math.round(currentTime * 1e9)),
         fopen: nop, fread: nop, fwrite: nop, fclose: nop, mkdir: nop, rename: nop, opendir: nop, readdir: nop, closedir: nop,
       } });

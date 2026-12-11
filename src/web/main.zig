@@ -16,6 +16,9 @@ const ui = @import("ui");
 const MemFs = @import("memfs.zig").MemFs;
 const zip = @import("zip.zig");
 const appcore = @import("appcore");
+const history_web = @import("history_web.zig");
+const render_web = @import("render_web.zig");
+const missing_web = @import("missing_web.zig");
 
 const gpa = @import("alloc.zig").allocator;
 const T = ui.types;
@@ -25,6 +28,8 @@ const T = ui.types;
 extern "env" fn web_panic(ptr: [*]const u8, len: usize) void;
 extern "env" fn web_log(level: u32, ptr: [*]const u8, len: usize) void;
 extern "env" fn web_now_ms() f64;
+/// Wall-clock ms (Date.now): History node and milestone times (the History panel shows them).
+extern "env" fn web_wall_ms() f64;
 
 pub const panic = std.debug.FullPanic(struct {
     fn f(msg: []const u8, _: ?usize) noreturn {
@@ -133,6 +138,14 @@ const App = struct {
     /// Monitoring: the worklet mixes live input into the output while this is set (an armed
     /// audio track and the page's Monitor switch), read on the audio thread.
     page_monitor: bool = false,
+    /// D120 missing media (missing_web.zig).
+    miss: missing_web.State = undefined,
+    /// D111 render dialog job (render_web.zig).
+    rjob: ?*render_web.Job = null,
+    /// R: source media ⇄ reversed media (re-reversing reuses the original, as on the desktop).
+    rev_pairs: std.AutoHashMapUnmanaged(core.MediaId, core.MediaId) = .empty,
+    /// D116: the revision of the untouched starter project (not autosaved until edited).
+    starter_rev: ?u64 = null,
 
     fn folderPath(a: *const App) []const u8 {
         return a.folder[0..a.folder_len];
@@ -152,6 +165,10 @@ const App = struct {
 
 var app: *App = undefined;
 var ready = false;
+
+fn wallMs() i64 {
+    return @intFromFloat(web_wall_ms());
+}
 
 fn nowNs() i96 {
     return @intFromFloat(web_now_ms() * 1e6);
@@ -186,9 +203,15 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
         .themes = ui.theme.Store.init(gpa, "design/tokens.json", "design/themes"),
     };
     app.fs.now_ns = nowNs;
+    history_web.installVfs(&app.fs); // R27: the history folder lives in the MemFs here
+    app.history.clock = wallMs;
+    app.miss = missing_web.State.init(gpa);
     const fio = app.fs.io();
     app.setFolder("/projects/Untitled.3daw");
     app.project.sample_rate = sample_rate;
+    // D116: a new file starts with one MIDI and one audio track (then Main), as the app does
+    try core.project.addStarterTracks(&app.project, gpa);
+    app.starter_rev = app.project.revision;
     app.media = try gpa.create(io_mod.MediaStore);
     app.media.* = io_mod.MediaStore.init(gpa, fio);
     app.eng = try engine.Engine.create(gpa, .{ .io = fio, .device = .none, .sample_rate = sample_rate, .buffer_frames = 128 });
@@ -352,7 +375,9 @@ fn frame() !void {
     ui.view.av.autosave(&app.view, false);
     if (app.themes.poll(false)) |t| app.view.setTokens(t);
     if (app.view.theme_gen != app.theme_gen) setClear();
-    const status = app.core.status(app.msg[0..app.msg_len], app.msg_sev);
+    var status = app.core.status(app.msg[0..app.msg_len], app.msg_sev);
+    if (app.rjob) |j| status.job = .{ .kind = "render", .progress = j.progress() };
+    syncMissing();
     app.view.hist.graph = app.core.historyGraph(); // R27 H3
     const reqs = app.view.update(&app.project, status, .{});
     // copy: handling may re-enter the view (theme switch, open)
@@ -363,6 +388,7 @@ fn frame() !void {
         app.core.handle(r) catch |e| std.log.warn("request {t} rejected: {t}", .{ r, e });
     }
     stepJob();
+    stepRender();
     publish(false) catch |e| std.log.err("engine publish failed: {t}", .{e});
     app.eng.collect();
 }
@@ -460,7 +486,20 @@ fn hostPlugin(_: *anyopaque, r: T.Request) anyerror!void {
         };
         return palRun(.action, @intFromEnum(a), x.track);
     }
-    app.say(.warn, "Plugins (VST3, AU, CLAP) and the sandbox {s}", .{desktop_only});
+    switch (r) {
+        .render_dialog => |rd| return renderDialog(rd),
+        .file_action => |fa| switch (fa) {
+            // the browser keeps one working copy (autosaved); Save hands it out as a download
+            .save, .save_as => _ = web_save(),
+            .open => page_action = 1,
+        },
+        .missing_media => |x| return missingRequest(x),
+        .recovery => app.view.dialog = .none, // the page restores the last project itself (D119)
+        .pattern_file => |x| return patternFile(x),
+        .browser_add_folder => app.say(.info, "Places folders need the desktop app (the browser cannot index a folder); drop files or use Open folder…", .{}),
+        .inst_preset, .rack_pick, .rack_item => app.say(.warn, "Instrument presets and the Sampler Rack's file picks are desktop-only for now", .{}),
+        else => app.say(.warn, "Plugins (VST3, AU, CLAP) and the sandbox {s}", .{desktop_only}),
+    }
 }
 fn hostCollab(_: *anyopaque, _: T.Request) anyerror!void {
     app.say(.warn, "Collaboration {s}", .{desktop_only});
@@ -475,8 +514,55 @@ fn hostLook(_: *anyopaque, id: ?[]const u8) anyerror!void {
     app.view.setTokens(t);
     app.say(.info, "Look: {s}", .{app.view.tok.look.name.slice()});
 }
-fn hostReverse(_: *anyopaque, _: []const core.Id) anyerror!void {
-    return error.Unsupported; // needs the desktop's media folder (reverse renders a new sample)
+/// R / D118 (src/app/reverse_ctl.zig): a reversed copy of each clip's sample becomes project
+/// media (`<name>-R.wav`, in the MemFs project folder) and is swapped in, one undo step per clip.
+/// Rendered here at once (the desktop uses a thread); reversing twice reuses the original.
+fn hostReverse(_: *anyopaque, clips: []const core.Id) anyerror!void {
+    var n: usize = 0;
+    for (clips) |id| {
+        const loc = app.project.findClip(id) orelse continue;
+        const c = app.project.tracks.items[loc.track].clips.items[loc.clip];
+        const dst = app.rev_pairs.get(c.media) orelse blk: {
+            const m = app.project.findMedia(c.media) orelse continue;
+            const buf = app.media.get(c.media) orelse continue; // missing file
+            const name = try reversedName(m.path.slice());
+            defer gpa.free(name);
+            const bytes = try reversedWav(buf.channels, buf.sample_rate);
+            defer gpa.free(bytes);
+            const d = try io_mod.project_file.addMediaWav(gpa, app.fs.io(), std.Io.Dir.cwd(), app.folderPath(), &app.project, app.media, name, bytes);
+            try app.rev_pairs.put(gpa, c.media, d);
+            try app.rev_pairs.put(gpa, d, c.media);
+            break :blk d;
+        };
+        const m = app.project.findMedia(dst) orelse continue;
+        _ = try app.core.reverseClip(id, dst, m.frames);
+        n += 1;
+    }
+    if (n > 0) app.say(.info, "Reversed {d} clip(s)", .{n});
+}
+
+/// "media/0003-kick.wav" → "kick-R.wav"; "media/0009-kick-R.wav" → "kick.wav" (reverse_ctl.zig).
+fn reversedName(path: []const u8) ![]u8 {
+    var base = std.fs.path.basename(path);
+    if (base.len > 5 and std.ascii.isDigit(base[0]) and base[4] == '-') base = base[5..];
+    const stem = if (std.mem.lastIndexOfScalar(u8, base, '.')) |k| base[0..k] else base;
+    if (std.mem.endsWith(u8, stem, "-R")) return std.fmt.allocPrint(gpa, "{s}.wav", .{stem[0 .. stem.len - 2]});
+    return std.fmt.allocPrint(gpa, "{s}-R.wav", .{stem});
+}
+
+fn reversedWav(src: []const []const f32, sr: f64) ![]u8 {
+    const ch = try gpa.alloc([]f32, src.len);
+    var done: usize = 0;
+    defer {
+        for (ch[0..done]) |c| gpa.free(c);
+        gpa.free(ch);
+    }
+    while (done < src.len) : (done += 1) {
+        ch[done] = try gpa.alloc(f32, src[done].len);
+        for (ch[done], 0..) |*x, k| x.* = src[done][src[done].len - 1 - k];
+    }
+    const cc: []const []const f32 = @ptrCast(ch);
+    return io_mod.wav.write(gpa, cc, @intFromFloat(@round(sr)), .f32);
 }
 
 /// Developer panels: the web build has no in-process MCP, log file or ticket upload yet.
@@ -531,6 +617,7 @@ fn background() void {
 export fn web_tick() void {
     if (!ready) return;
     background();
+    stepRender(); // a render keeps going while the tab is hidden (no animation frames then)
     publish(false) catch {};
 }
 
@@ -639,10 +726,19 @@ fn install(p: core.Project, store: *io_mod.MediaStore, folder: []const u8) !void
     app.media = store;
     app.project.deinit(gpa);
     app.project = p;
+    history_web.detach();
     app.history.deinit(gpa);
-    app.history = .{};
+    app.history = .{ .clock = wallMs, .gen = app.history.gen +% 1 };
+    app.history.setProjectName(folderStem(folder));
     app.core.loop = .{};
     app.setFolder(folder);
+    app.starter_rev = null;
+    if (app.rjob) |j| {
+        j.destroy();
+        app.rjob = null;
+        ui.render.finished(&app.view, false);
+    }
+    app.rev_pairs.clearRetainingCapacity();
     saved_rev = null; // a newly opened / imported project is kept once right away
     var it = app.sums.valueIterator();
     while (it.next()) |s| s.deinit(gpa);
@@ -740,7 +836,14 @@ fn openPath(path_in: []const u8) !void {
     };
     p.sample_rate = app.sample_rate;
     try install(p, store, path);
-    if (missing > 0) app.say(.warn, "Opened {s} ({d} media file(s) missing)", .{ std.fs.path.basename(path), missing }) else app.say(.info, "Opened {s}", .{std.fs.path.basename(path)});
+    // R27 / D119: an autosaved (or zipped) project brings its history: undo survives reloads
+    const cont = history_web.continueAfterOpen(gpa, &app.history, &app.project, app.folderPath());
+    if (missing > 0) {
+        app.say(.warn, "Opened {s} ({d} media file(s) missing)", .{ std.fs.path.basename(path), missing });
+    } else if (cont) |c| {
+        app.say(.info, "Opened {s} with its history ({d} undo step(s))", .{ std.fs.path.basename(path), c.undo });
+    } else app.say(.info, "Opened {s}", .{std.fs.path.basename(path)});
+    afterOpenMissing();
 }
 
 var tmp_path: [512]u8 = undefined;
@@ -758,6 +861,9 @@ fn openAls(path: []const u8) !void {
     var r = try io_mod.als.importAls(gpa, fio, apath, folder);
     errdefer r.project.deinit(gpa);
     defer r.report.deinit();
+    // the project folder exists even when no sample could be copied (a set opened without its
+    // Samples), and project.json is written first, as the desktop's import does
+    try io_mod.project_file.save(gpa, fio, std.Io.Dir.cwd(), folder, &r.project);
     const store = try gpa.create(io_mod.MediaStore);
     store.* = io_mod.MediaStore.init(gpa, fio);
     const missing = io_mod.project_file.loadMedia(gpa, fio, std.Io.Dir.cwd(), folder, &r.project, store) catch |e| {
@@ -773,6 +879,7 @@ fn openAls(path: []const u8) !void {
         app.say(.warn, "Imported {s}: {d} sample(s) not found (pick the set's folder to include its Samples)", .{ std.fs.path.basename(path), missing })
     else
         app.say(.info, "Imported {s}", .{std.fs.path.basename(path)});
+    afterOpenMissing();
 }
 
 /// Save: the project folder (project.json + media/) as `<name>.3daw.zip`, handed to the page as
@@ -789,7 +896,11 @@ export fn web_save() u32 {
 fn save() !void {
     const fio = app.fs.io();
     const folder = app.folderPath();
+    missing_web.fingerprintAll(&app.fs, folder, &app.project); // D120
     try io_mod.project_file.save(gpa, fio, std.Io.Dir.cwd(), folder, &app.project);
+    // R27 H3: a Saved milestone; the zip carries history/, so the desktop continues it
+    app.history.markSaved(gpa, &app.project) catch |e| std.log.warn("history: saved node not marked ({t})", .{e});
+    history_web.flush(gpa, &app.history, &app.project, folder);
     const data = try zip.write(gpa, &app.fs, if (folder[0] == '/') folder[1..] else folder);
     var nb: [128]u8 = undefined;
     setDownload(try std.fmt.bufPrint(&nb, "{s}.zip", .{std.fs.path.basename(folder)}), "application/zip", data);
@@ -1224,13 +1335,18 @@ var autosave_list: std.ArrayList(u8) = .empty;
 /// 1 when the project was written to its folder now (then `web_autosave_files` lists it).
 export fn web_autosave() u32 {
     if (!ready) return 0;
-    if (saved_rev) |r| if (r == app.project.revision) return 0;
+    const proj_due = if (saved_rev) |r| r != app.project.revision else true;
+    if (!proj_due and !history_web.pending(&app.history)) return 0;
     if (app.project.tracks.items.len == 0 and app.project.media.items.len == 0) return 0; // nothing worth keeping
+    if (app.starter_rev) |r| if (r == app.project.revision and app.history.tree == null) return 0; // D116 starter, untouched
+    missing_web.fingerprintAll(&app.fs, app.folderPath(), &app.project); // D120: to find them again
     io_mod.project_file.save(gpa, app.fs.io(), std.Io.Dir.cwd(), app.folderPath(), &app.project) catch |e| {
         std.log.warn("autosave: {t}", .{e});
         return 0;
     };
     saved_rev = app.project.revision;
+    // R27 / D119: the history goes with it (the crash backup: every step, D129)
+    history_web.flush(gpa, &app.history, &app.project, app.folderPath());
     return 1;
 }
 
@@ -1404,4 +1520,302 @@ fn finish(j: *WebJob) !void {
             app.say(.info, "{s} {s}", .{ if (j.kind == .freeze) "Froze" else "Bounced", t.name.slice() });
         },
     }
+}
+
+// ------------------------------------------------------------------ D111 render dialog (⇧⌘R)
+
+fn folderStem(folder: []const u8) []const u8 {
+    const b = std.fs.path.basename(std.mem.trimEnd(u8, folder, "/"));
+    return if (std.ascii.endsWithIgnoreCase(b, ".3daw")) b[0 .. b.len - 5] else b;
+}
+
+fn renderDialog(rd: T.RenderDialogReq) !void {
+    switch (rd) {
+        .load => {
+            var arena = std.heap.ArenaAllocator.init(gpa);
+            defer arena.deinit();
+            ui.render.applyLoaded(&app.view, loadRenderSettings(arena.allocator()));
+        },
+        .cancel => if (app.rjob) |j| {
+            j.destroy();
+            app.rjob = null;
+            ui.render.finished(&app.view, false);
+            app.say(.info, "Export cancelled", .{});
+        },
+        .go => |r| {
+            if (app.rjob != null) return app.say(.info, "A render is running", .{});
+            saveRenderSettings(r.settings);
+            app.rjob = render_web.Job.prepare(gpa, &app.project, app.media, r, folderStem(app.folderPath())) catch |e| {
+                ui.render.finished(&app.view, false);
+                app.say(.err, "Export failed: {t}", .{e});
+                return;
+            };
+            app.say(.info, "Rendering…", .{});
+        },
+    }
+}
+
+/// render.json in the project folder, as the desktop keeps it (per project; autosaved with it).
+fn loadRenderSettings(a: std.mem.Allocator) core.render_opts.Settings {
+    var b: [600]u8 = undefined;
+    const path = std.fmt.bufPrint(&b, "{s}/render.json", .{app.folderPath()}) catch return .{};
+    const text = app.fs.get(path) orelse return .{};
+    return core.render_opts.fromJson(a, text) catch .{};
+}
+
+fn saveRenderSettings(s_in: core.render_opts.Settings) void {
+    var s = s_in;
+    s.folder = "";
+    const text = core.render_opts.toJson(gpa, s) catch return;
+    defer gpa.free(text);
+    var b: [600]u8 = undefined;
+    const path = std.fmt.bufPrint(&b, "{s}/render.json", .{app.folderPath()}) catch return;
+    app.fs.put(path, text) catch {};
+}
+
+/// Rendering shares the page's thread: up to ~8 ms of it per animation frame (or timer tick
+/// while the tab is hidden), in slices of 16 blocks.
+const render_budget_ms = 8.0;
+
+fn stepRender() void {
+    const j = app.rjob orelse return;
+    const t0 = web_now_ms();
+    var done = false;
+    while (!done and web_now_ms() - t0 < render_budget_ms) done = j.step(16 * engine.export_.block) catch |e| {
+        app.say(.err, "Export failed: {t}", .{e});
+        j.destroy();
+        app.rjob = null;
+        ui.render.finished(&app.view, false);
+        return;
+    };
+    if (!done) return;
+    app.rjob = null;
+    defer j.destroy();
+    finishRender(j) catch |e| app.say(.err, "Export failed: {t}", .{e});
+    ui.render.finished(&app.view, true);
+}
+
+/// One file: downloaded as itself; several: one zip.
+fn finishRender(j: *render_web.Job) !void {
+    const files = j.files.items;
+    if (files.len == 0) return error.NothingToRender;
+    if (files.len == 1) {
+        const f = files[0];
+        setDownload(f.name, render_web.mimeOf(f.name), f.data); // the download owns the bytes now
+        files[0].data = &.{};
+        return app.say(.info, "Exported {s}", .{f.name});
+    }
+    const song = folderStem(app.folderPath());
+    var fb: [200]u8 = undefined;
+    const folder = try std.fmt.bufPrint(&fb, "render/{s}", .{song});
+    app.fs.clear(folder);
+    for (files) |f| {
+        var pb: [600]u8 = undefined;
+        try app.fs.put(try std.fmt.bufPrint(&pb, "{s}/{s}", .{ folder, f.name }), f.data);
+    }
+    const data = try zip.write(gpa, &app.fs, folder);
+    app.fs.clear(folder);
+    var nb: [200]u8 = undefined;
+    setDownload(try std.fmt.bufPrint(&nb, "{s} render.zip", .{song}), "application/zip", data);
+    app.say(.info, "Exported {d} file(s) as {s} render.zip", .{ files.len, song });
+}
+
+// ------------------------------------------------------------------ D120 missing media
+
+fn afterOpenMissing() void {
+    if (!app.miss.afterOpen(&app.project, app.media)) {
+        app.view.offline = &.{};
+        if (app.view.dialog == .missing) app.view.dialog = .none;
+        return;
+    }
+    // the files this page already has (the set's folder, earlier picks) first
+    _ = app.miss.search(&app.fs, &app.project, "", app.folderPath());
+    autoRelink();
+    const left = app.miss.count(.missing) + app.miss.count(.choose);
+    if (left > 0) app.say(.warn, "{d} audio file(s) missing: Locate… them, or Search Folder… (the set's Samples)", .{left});
+}
+
+/// Rows with one sure candidate are relinked (missing_ctl.finishSearch).
+fn autoRelink() void {
+    var relinked: usize = 0;
+    for (app.miss.rows.items) |*r| {
+        if (r.state == .found or r.cands.items.len == 0) continue;
+        r.sel = 0;
+        if (io_mod.media_search.autoPick(r.cands.items)) |k| {
+            relink(r.id, r.cands.items[k].path, .locate) catch |e| {
+                std.log.warn("missing: relink of media {d} failed ({t})", .{ r.id, e });
+                r.state = .choose;
+                continue;
+            };
+            relinked += 1;
+        } else r.state = .choose;
+    }
+    app.miss.syncOffline();
+    if (relinked > 0) app.say(.info, "{d} missing file(s) found and relinked", .{relinked});
+}
+
+fn syncMissing() void {
+    app.view.offline = app.miss.offline.items;
+    if (app.miss.show_pending and app.view.dialog == .none) {
+        app.miss.show_pending = false;
+        if (app.miss.count(.found) < app.miss.rows.items.len) app.view.dialog = .missing;
+    }
+    if (app.view.dialog == .missing) app.miss.fillView(&app.project, &app.view.missing);
+}
+
+/// Copy `src` (a MemFs file) into the project as media `id` and load it (missing_ctl.relink).
+fn relink(id: core.MediaId, src: []const u8, how: missing_web.How) !void {
+    const m = app.project.findMedia(id) orelse return error.NotFound;
+    const bytes = app.fs.get(src) orelse return error.FileNotFound;
+    var audio = try io_mod.wav.read(gpa, bytes); // a file that is not audio never lands in the project
+    var nb: [64]u8 = undefined;
+    const rel: []const u8 = switch (how) {
+        .locate => m.path.slice(),
+        .replace => blk: {
+            const stem = std.fs.path.stem(src);
+            const room = m.path.buf.len - "media/0000-.wav".len;
+            var cut = @min(stem.len, room);
+            while (cut > 0 and cut < stem.len and (stem[cut] & 0xc0) == 0x80) cut -= 1;
+            break :blk try std.fmt.bufPrint(&nb, "{s}/{d:0>4}-{s}.wav", .{ io_mod.project_file.media_dir, id, stem[0..cut] });
+        },
+    };
+    var db: [600]u8 = undefined;
+    const dst = try std.fmt.bufPrint(&db, "{s}/{s}", .{ app.folderPath(), rel });
+    app.fs.put(dst, bytes) catch |e| {
+        audio.deinit(gpa);
+        return e;
+    };
+    const rate: f64 = @floatFromInt(audio.sample_rate);
+    const chans: u8 = @intCast(@min(audio.channels.len, 255));
+    const frames: u64 = if (audio.channels.len > 0) audio.channels[0].len else 0;
+    _ = app.media.put(id, rate, audio.channels) catch |e| {
+        audio.deinit(gpa);
+        return e;
+    };
+    const fp = io_mod.media_search.fingerprintBytes(bytes);
+    const changed = !std.mem.eql(u8, rel, m.path.slice()) or frames != m.frames or rate != m.sample_rate or chans != m.channels;
+    if (changed) {
+        try app.project.relinkMedia(id, rel, rate, chans, frames, fp.bytes, fp.hash);
+    } else for (app.project.media.items) |*mm| if (mm.id == id) {
+        mm.bytes = fp.bytes;
+        mm.hash = fp.hash;
+    };
+    // waveforms by id: built again from the new audio
+    if (app.sums.fetchRemove(id)) |kv| {
+        var sm = kv.value;
+        sm.deinit(gpa);
+    }
+    _ = app.media_gpu.remove(id);
+    if (app.miss.findRow(id)) |r| {
+        r.state = .found;
+        r.found = app.miss.arena.allocator().dupe(u8, src) catch "";
+    }
+    app.miss.syncOffline();
+    try publish(true);
+}
+
+fn missingRequest(x: T.MissingReq) !void {
+    switch (x) {
+        .close => app.view.dialog = .none,
+        .auto_search => {
+            const n = app.miss.search(&app.fs, &app.project, "", app.folderPath());
+            autoRelink();
+            app.say(.info, "Searched {d} file(s) given to this page; {d} still missing", .{ n, app.miss.count(.missing) });
+        },
+        .search_folder => page_action = @intFromEnum(missing_web.Pick.folder),
+        .locate, .replace => |id| {
+            app.miss.want = .{ .id = id, .how = if (x == .locate) .locate else .replace };
+            page_action = @intFromEnum(missing_web.Pick.file);
+        },
+        .pick => |p| {
+            const r = app.miss.findRow(p.media) orelse return;
+            if (p.idx >= r.cands.items.len) return;
+            r.sel = p.idx;
+            try relink(p.media, r.cands.items[p.idx].path, .locate);
+            app.say(.info, "Relinked {s}", .{std.fs.path.basename(r.cands.items[p.idx].path)});
+        },
+        .select => |p| if (app.miss.findRow(p.media)) |r| {
+            if (p.idx < r.cands.items.len) r.sel = p.idx;
+        },
+    }
+}
+
+/// The page's answer to Locate… / Replace…: the picked file, already in the MemFs (decoded to
+/// WAV by the page when it was mp3/m4a/ogg/flac).
+export fn web_missing_file(path: [*]const u8, len: usize) u32 {
+    if (!ready) return 0;
+    const w = app.miss.want orelse return 0;
+    app.miss.want = null;
+    const p = path[0..len];
+    relink(w.id, p, w.how) catch |e| {
+        app.say(.err, "{s} not used: {t}", .{ std.fs.path.basename(p), e });
+        return 0;
+    };
+    app.say(.info, "{s} {s}", .{ if (w.how == .locate) "Relinked" else "Replaced with", std.fs.path.basename(p) });
+    return 1;
+}
+
+/// The page's answer to Search Folder…: the folder's files are in the MemFs under `dir`.
+export fn web_missing_folder(dir: [*]const u8, len: usize) u32 {
+    if (!ready) return 0;
+    const n = app.miss.search(&app.fs, &app.project, dir[0..len], app.folderPath());
+    autoRelink();
+    app.say(.info, "Searched {d} file(s): {d} still missing, {d} to choose", .{ n, app.miss.count(.missing), app.miss.count(.choose) });
+    return 1;
+}
+
+// ------------------------------------------------------------------ D94 pattern files
+
+fn patternFile(x: @FieldType(T.Request, "pattern_file")) !void {
+    switch (x) {
+        .import => |given| {
+            if (given.len == 0) {
+                page_action = 6; // the page's .zon picker → web_pattern_import
+                return;
+            }
+            for (given) |pth| patternImport(pth);
+        },
+        .export_zon => |ex| {
+            var nb: [160]u8 = undefined;
+            const name = try std.fmt.bufPrint(&nb, "{s}.zon", .{std.fs.path.stem(ex.name)});
+            setDownload(name, "text/plain", try gpa.dupe(u8, ex.zon));
+            app.say(.info, "Pattern exported: {s}", .{name});
+        },
+    }
+}
+
+fn patternImport(pth: []const u8) void {
+    const src = app.fs.get(pth) orelse return ui.view.patlib.importFailed(&app.view, pth, error.FileNotFound);
+    ui.view.patlib.importText(&app.view, pth, src) catch |e| ui.view.patlib.importFailed(&app.view, pth, e);
+}
+
+/// Picked `.zon` pattern files (newline-separated MemFs paths).
+export fn web_pattern_import(paths: [*]const u8, len: usize) void {
+    if (!ready) return;
+    var it = std.mem.splitScalar(u8, paths[0..len], '\n');
+    while (it.next()) |p| if (p.len > 0) patternImport(p);
+}
+
+/// Tests (web-smoke): open the render dialog's export with its current settings, as the
+/// Export… button does.
+export fn web_test_render(mode: u32, mp3: u32) void {
+    if (!ready) return;
+    app.view.dialog = .none;
+    ui.render.open(&app.view, &app.project);
+    app.view.render.s.mode = @enumFromInt(mode);
+    app.view.render.s.mp3 = mp3 != 0;
+    // as the Export… button (ui.render.go), handled now: requests queued outside a frame's
+    // update are not delivered
+    const st = &app.view.render;
+    st.rendering = true;
+    renderDialog(.{ .go = .{ .start = st.start, .end = st.start + st.len, .tracks = st.selTracks(), .settings = st.s } }) catch |e| app.say(.err, "Export failed: {t}", .{e});
+}
+
+/// Tests: how many media are offline (missing) now.
+export fn web_missing_count() u32 {
+    return if (ready) @intCast(app.miss.offline.items.len) else 0;
+}
+/// Tests: undo depth and history nodes.
+export fn web_undo_depth() u32 {
+    return if (ready) @intCast(app.history.undo_stack.items.len) else 0;
 }
