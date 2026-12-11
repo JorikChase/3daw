@@ -65,6 +65,9 @@ pub const FxBox = struct {
     /// Drum rack: per-pad params of the current chunk when pad params are automated (heap,
     /// `max_pads`), else empty.
     pads_ovr: []dsp.inst.Pad = &.{},
+    /// D125/D128: the seed of per-note randomness; null = the device id. (The instrument
+    /// plug-ins set their own per-instance seed.)
+    seed: ?u64 = null,
 
     fn create(gpa: std.mem.Allocator, id: core.Id, kind: P.DeviceKind, fs: f64) !*FxBox {
         const b = try gpa.create(FxBox);
@@ -257,7 +260,7 @@ pub fn processInst(ref: *const FxRef, params: *const [F.max_params]f32, evs: []c
     var gr: [3]f32 = .{ 0, 0, 0 };
     switch (b.st) {
         .smp => |z| {
-            z.dev = b.id;
+            z.dev = b.seed orelse b.id;
             z.process(params, ref.inst.zones, ev[0..n], x0, l, r);
             var on: f32 = 0;
             var last: f32 = -1;
@@ -286,7 +289,7 @@ pub fn processInst(ref: *const FxRef, params: *const [F.max_params]f32, evs: []c
             gr = .{ rmsOf(l, r), pi, if (best == std.math.minInt(i64)) 0 else @floatFromInt(@mod(best, 1 << 24)) };
         },
         .spc => |z| {
-            z.dev = b.id;
+            z.dev = b.seed orelse b.id;
             z.process(params, ev[0..n], x0, l, r);
             gr = .{ z.readout.level, z.readout.centroid, z.readout.lfo };
         },

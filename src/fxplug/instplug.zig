@@ -7,6 +7,11 @@
 //!   (tuning, pressure, brightness, pan), raw MIDI incl. CC 64.
 //! * Clock: the host's song position while it plays (whole samples, like the renderer), else a
 //!   free-running sample counter, so the specimen LFO and round-robin seeds stay deterministic.
+//! * D128 seeds: per-note randomness hashes (note tick, key, instance seed) like the engine
+//!   (D125). The tick comes from the host transport; with none (or stopped), the sample counter
+//!   stands in, so the sound is the same but not the engine's bits. The instance seed is random
+//!   at creation and saved in the state (`Preset.seed`); a state carrying a 3DAW device's id
+//!   renders bit-identically to that device.
 //! * State = a `3daw-instrument` preset (io.inst_preset), the same JSON 3DAW saves as a user
 //!   preset: params by name, zones, pads. Samples are referenced (absolute path or
 //!   `factory:<name>`, generated), never embedded. A sample that cannot be read keeps its zone in
@@ -121,6 +126,9 @@ pub fn Inst(comptime kind: Kind) type {
         ref: ?G.fx.FxRef = null,
         steady: i64 = 0,
         byp_g: f32 = 1,
+        /// D128: the seed of per-note randomness, kept in the state (`Preset.seed`), so a saved
+        /// instance sounds the same when reloaded; a 3DAW device's id makes it match that device.
+        seed: u64 = 0,
         evbuf: [max_events]T.NoteEvent = undefined,
 
         // ---- hand-over
@@ -160,6 +168,7 @@ pub fn Inst(comptime kind: Kind) type {
                 .pre = .{ .kind = @tagName(kind.device()), .name = M.name },
                 .vals = .{ .dev = params.defaultDevice(kind) },
             };
+            s.seed = newSeed(@intFromPtr(s));
             // a new drum rack has 16 pads from C1 up, like 3DAW's
             if (kind == .drums) {
                 const pads = s.pre_arena.allocator().alloc(ip.PadP, slots) catch return null;
@@ -313,6 +322,7 @@ pub fn Inst(comptime kind: Kind) type {
             s.fs = sr;
             if (s.live == null) s.live = s.build(&s.vals) catch return false;
             const box = s.pool.get(gpa, 1, 1, kind.device(), sr) catch return false;
+            box.seed = s.seed;
             s.ref = .{ .box = box, .kind = fxk, .bypass = false, .params = s.vals.dev.fx };
             s.data = s.live;
             s.vals = s.live.?.vals;
@@ -433,6 +443,7 @@ pub fn Inst(comptime kind: Kind) type {
             const ref = &(s.ref orelse return plugin.PROCESS_CONTINUE);
             const dd = s.data orelse return plugin.PROCESS_CONTINUE;
             ref.inst = .{ .zones = dd.zones, .pads = dd.pads, .sends = false };
+            ref.box.seed = @atomicLoad(u64, &s.seed, .monotonic);
             if (kind == .drums) if (ref.box.st == .drm) {
                 const z = ref.box.st.drm;
                 @memset(&z.out_of, 0);
@@ -602,6 +613,7 @@ pub fn Inst(comptime kind: Kind) type {
                 try pads.append(a, q);
             }
             var pre = s.pre;
+            pre.seed = s.seed;
             pre.params = pv.items;
             pre.pads = pads.items;
             pre.outputs = outs.items;
@@ -659,6 +671,8 @@ pub fn Inst(comptime kind: Kind) type {
                 v.pad_out[o.index] = @min(o.out, params.pad_outs);
             };
             var pre = pr;
+            // a state with a seed plays with it (a 3DAW preset has none: this instance keeps its own)
+            if (pr.seed) |sd| @atomicStore(u64, &s.seed, sd, .monotonic);
             if (kind == .drums and pre.pads.len == 0) pre.pads = s.pre.pads; // keep the default kit layout
             const old_arena = s.pre_arena;
             const old_pre = s.pre;
@@ -688,4 +702,16 @@ pub fn Inst(comptime kind: Kind) type {
             return true;
         }
     };
+}
+
+/// A fresh instance's seed: random where the system has a source, else from the address.
+fn newSeed(addr: usize) u64 {
+    var v: u64 = addr;
+    if (comptime @import("builtin").os.tag.isDarwin()) {
+        const R = struct {
+            extern "c" fn arc4random_buf(buf: *anyopaque, n: usize) void;
+        };
+        R.arc4random_buf(&v, @sizeOf(u64));
+    }
+    return v | 1;
 }

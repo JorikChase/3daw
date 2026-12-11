@@ -38,6 +38,12 @@ pub const Header = extern struct {
     n_pev: u32 = 0,
     n_mev: u32 = 0,
     n_nev: u32 = 0,
+    /// D128: this block's transport (has_tr 0 = none).
+    has_tr: u32 = 0,
+    tr_playing: u32 = 0,
+    tr_bpb: u32 = 4,
+    tr_bpm: f64 = 120,
+    tr_beats: f64 = 0,
     /// Child → parent ring of editor edits (touches).
     t_head: u32 = 0,
     t_tail: u32 = 0,
@@ -282,7 +288,7 @@ pub const Client = struct {
     }
 
     /// Audio thread. Returns false (caller outputs silence) on a crash or a missed deadline.
-    pub fn run(self: *Client, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, nev: []const T.NoteEvent, base: u32) bool {
+    pub fn run(self: *Client, frames: u32, q: *T.ParamQueue, pev: []const T.ParamEvent, mev: []const T.ModEvent, nev: []const T.NoteEvent, base: u32, tr: ?T.Transport) bool {
         if (self.crashed.load(.acquire)) {
             while (q.pop()) |_| {}
             return false;
@@ -306,6 +312,13 @@ pub const Client = struct {
             d.offset = e.offset -| base;
         }
         st(&h.n_nev, @intCast(nn));
+        if (tr) |t| {
+            h.tr_bpm = t.bpm;
+            h.tr_beats = t.beats;
+            st(&h.tr_playing, @intFromBool(t.playing));
+            st(&h.tr_bpb, t.beats_per_bar);
+        }
+        st(&h.has_tr, @intFromBool(tr != null));
         st(&h.frames, frames);
         st(&h.req_seq, seq +% 1);
         if (@atomicRmw(u32, &h.child_waiting, .Xchg, 0, .acq_rel) == 1) _ = sys.sem_post(self.sem);

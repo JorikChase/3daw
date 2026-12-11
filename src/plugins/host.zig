@@ -121,16 +121,18 @@ pub const Instance = struct {
                 } else @memset(dst[0..n], 0);
             }
             const base: u32 = @intCast(off);
+            // the song time of this sub-block (D128; VST3/AU through the shim get none yet)
+            const tr: ?T.Transport = if (ev.transport) |t| t.after(base, self.sample_rate) else null;
             const ok = switch (self.backend) {
                 .clap => |b| blk: {
-                    b.run(n, &self.queue, pev, mev, nev, base);
+                    b.run(n, &self.queue, pev, mev, nev, base, tr);
                     break :blk true;
                 },
                 .juce => |b| blk: {
                     b.run(n, &self.queue, pev, mev, nev, base);
                     break :blk true;
                 },
-                .sandbox => |b| b.run(n, &self.queue, pev, mev, nev, base),
+                .sandbox => |b| b.run(n, &self.queue, pev, mev, nev, base, tr),
             };
             const outs = switch (self.backend) {
                 inline else => |b| b.outputs(),

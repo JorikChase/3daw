@@ -839,10 +839,10 @@ pub const Renderer = struct {
                     const outs = [2][]f32{ ol, or_ };
                     var ev = if (ovr != null) r.pluginEvents(w, t, st, i, pr.box, x0) else graph.plugins.types.Events{};
                     if (t.instrument == i and w.nseg_n > 0) ev.notes = r.chunkNotes(w, x0 - r.pos, n);
-                    if (ev.params.len + ev.mods.len + ev.notes.len > 0)
-                        pr.box.inst.processEvents(&ins, &outs, @intCast(n), ev)
-                    else
-                        pr.box.inst.process(&ins, &outs, @intCast(n));
+                    // D128: plug-ins see the song position (the 3DAW instruments seed per-note
+                    // randomness from its ticks, like the built-in ones)
+                    ev.transport = .{ .playing = r.playing, .bpm = g.bpm, .beats = @as(f64, @floatFromInt(x0)) / g.sample_rate * g.bpm / 60.0, .beats_per_bar = g.beats_per_bar };
+                    pr.box.inst.processEvents(&ins, &outs, @intCast(n), ev);
                     @memcpy(bl, ol);
                     @memcpy(br, or_);
                 }
