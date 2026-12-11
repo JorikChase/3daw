@@ -160,7 +160,9 @@ fn ch(au: *const wav.Audio, c: usize) []const f32 {
 var frac_lag: f64 = 0;
 
 fn findLag(a: *const wav.Audio, b: *const wav.Audio, skip: usize, max_lag: usize) i64 {
-    const la = a.channels[0].len;
+    // only where both files have audio (a reference recorded past the test's end would
+    // otherwise pick its loudest window where the test has nothing)
+    const la = @min(a.channels[0].len, b.channels[0].len -| skip);
     const win: usize = @min(la, a.sample_rate * 3);
     if (win == 0) return 0;
     // loudest window of a (1 s hop)
