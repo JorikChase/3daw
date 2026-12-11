@@ -15,7 +15,9 @@
 	</Name>
 	<Color Value="{{COLOR}}" />
 	<AutomationEnvelopes>
-		<Envelopes />
+		<Envelopes>
+			{{*ENVELOPES}}
+		</Envelopes>
 	</AutomationEnvelopes>
 	<TrackGroupId Value="{{GROUP_ID}}" />
 	<TrackUnfolded Value="true" />

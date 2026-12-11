@@ -25,7 +25,9 @@
 			</Name>
 			<Color Value="16" />
 			<AutomationEnvelopes>
-				<Envelopes />
+				<Envelopes>
+					{{*MAIN_ENVELOPES}}
+				</Envelopes>
 			</AutomationEnvelopes>
 			<TrackGroupId Value="-1" />
 			<TrackUnfolded Value="false" />

@@ -131,6 +131,14 @@ pub fn validEqConfig(c: EqConfig) bool {
     return true;
 }
 
+/// The real-valued settings table of a device (`Device.fx`): a native FX kind's, or (D100) a
+/// Live MIDI effect placeholder's that the engine plays; null for the rest.
+pub fn deviceSpecs(d: *const Device) ?[]const fx.Spec {
+    if (fxKind(d.kind)) |k| return fx.specs(k);
+    if (d.kind == .plugin and d.plugin.format == .live and !d.instrument) return fx.liveMidiSpecs(d.plugin.uid.slice());
+    return null;
+}
+
 /// M5 FX: the param table kind of a native FX device, or null for eq / shaper / plugin.
 pub fn fxKind(k: DeviceKind) ?fx.Kind {
     return switch (k) {
@@ -1436,7 +1444,10 @@ pub const Project = struct {
             .add_plugin => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 if (a.uid.len == 0) return error.BadValue;
-                const d: Device = .{ .id = p.next_id, .kind = .plugin, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox } };
+                var d: Device = .{ .id = p.next_id, .kind = .plugin, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox } };
+                if (deviceSpecs(&d)) |ss| for (ss, 0..) |sp, i| { // D100: a Live MIDI effect starts at Live's defaults
+                    d.fx[i] = sp.def;
+                };
                 const at = if (a.index) |i| @min(i, t.devices.items.len) else t.devices.items.len;
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
@@ -1722,8 +1733,7 @@ pub const Project = struct {
             .set_fx_param => |a| {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
                 const d = &p.tracks.items[loc.track].devices.items[loc.device];
-                const k = fxKind(d.kind) orelse return error.BadValue;
-                const ss = fx.specs(k);
+                const ss = deviceSpecs(d) orelse return error.BadValue;
                 if (a.param >= ss.len or !std.math.isFinite(a.value)) return error.BadValue;
                 d.fx[a.param] = fx.clampReal(ss[a.param], a.value);
             },

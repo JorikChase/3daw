@@ -57,6 +57,7 @@ pub fn compileNotes(a: std.mem.Allocator, p: *const core.Project, t: *const core
         if (c.mute or c.lane != core.project.none) continue;
         try appendClipNotes(a, &out, p, t, c, bpm, sr);
     }
+    liveMidiFx(&out, t, sr);
     std.mem.sort(NoteC, out.items, {}, lessNote);
     return out.toOwnedSlice(a);
 }
@@ -67,8 +68,59 @@ pub fn compileClipNotes(a: std.mem.Allocator, p: *const core.Project, t: *const 
     var z = c.*;
     z.start = 0;
     if (!c.mute) try appendClipNotes(a, &out, p, t, &z, bpm, sr);
+    liveMidiFx(&out, t, sr);
     std.mem.sort(NoteC, out.items, {}, lessNote);
     return out.toOwnedSlice(a);
+}
+
+/// D100: the Live MIDI effects kept on the track that 3DAW plays (`core.fx.liveMidiSpecs`, not
+/// bypassed), in chain order, on the compiled notes. Measured on Live 12.2.7 by capturing their
+/// output (docs/tests/render-parity/report.md §3d):
+///  - Pitch: notes whose *input* key is outside Lowest…Lowest+Range are blocked (Block mode);
+///    the rest are transposed by Pitch, and a result past 0…127 is clamped, not dropped.
+///  - Note Length (note-on trigger, unsynced): every note lasts Time Length × Gate.
+/// A note that now overlaps a later note of the same key ends where that one starts (Live cut
+/// the clamped note there). The other kept MIDI effects pass notes through.
+fn liveMidiFx(out: *std.ArrayList(NoteC), t: *const core.Track, sr: f64) void {
+    var changed = false;
+    for (t.devices.items) |*d| {
+        if (d.bypass) continue;
+        const ss = core.project.deviceSpecs(d) orelse continue;
+        if (ss.ptr == (core.fx.liveMidiSpecs("MidiPitcher") orelse continue).ptr) {
+            const L = core.fx.live_pitch;
+            if (d.fx[L.played] < 0.5) continue;
+            const shift: i32 = @intFromFloat(@round(d.fx[L.pitch]));
+            const lo: i32 = @intFromFloat(@round(d.fx[L.lowest]));
+            const hi: i32 = lo + @as(i32, @intFromFloat(@round(d.fx[L.range])));
+            var k: usize = 0;
+            for (out.items) |n| {
+                if (n.key < lo or n.key > hi) continue;
+                var m = n;
+                m.key = @intCast(std.math.clamp(@as(i32, n.key) + shift, 0, 127));
+                out.items[k] = m;
+                k += 1;
+            }
+            out.items.len = k;
+            changed = changed or shift != 0;
+        } else if (ss.ptr == (core.fx.liveMidiSpecs("MidiNoteLength") orelse continue).ptr) {
+            const L = core.fx.live_note_length;
+            if (d.fx[L.played] < 0.5) continue;
+            const len: i64 = @max(1, @as(i64, @intFromFloat(@round(@as(f64, d.fx[L.time_ms]) * d.fx[L.gate] / 100 * sr / 1000))));
+            for (out.items) |*n| n.end = n.start + len;
+            changed = true;
+        }
+    }
+    if (!changed) return;
+    std.mem.sort(NoteC, out.items, {}, lessNote);
+    for (out.items, 0..) |*n, i| {
+        for (out.items[i + 1 ..]) |m| {
+            if (m.start >= n.end) break;
+            if (m.key == n.key and m.start > n.start) {
+                n.end = m.start;
+                break;
+            }
+        }
+    }
 }
 
 fn appendClipNotes(a: std.mem.Allocator, out: *std.ArrayList(NoteC), p: *const core.Project, t: *const core.Track, c: *const core.MidiClip, bpm: f64, sr: f64) !void {
@@ -686,4 +738,55 @@ test "MIDI Clip View: per-note chance and velocity range roll per pass, the same
         hi = @max(hi, x.vel);
     }
     try testing.expect(hi - lo > 0.2); // the range is used
+}
+
+test "D100: kept Live Pitch and Note Length play the notes Live's capture shows" {
+    // Live 12.2.7 capture (report §3d): source keys 20 + 5i at beat i, i = 0..20, lengths
+    // .1/.25/.5/1/1.75 beats; at 157.2 bpm
+    const gpa = testing.allocator;
+    const bpm = 157.2;
+    var p: core.Project = .{ .tempo_bpm = bpm };
+    defer p.deinit(gpa);
+    const q = core.time.ticks_per_quarter;
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("K"), .kind = .midi } })).created;
+    const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 0, .length = 24 * q } })).created;
+    const lens = [_]f64{ 0.1, 0.25, 0.5, 1.0, 1.75 };
+    for (0..21) |i| _ = try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = @as(core.Tick, @intCast(i)) * q, .length = @intFromFloat(lens[i % 5] * @as(f64, @floatFromInt(q))), .key = @intCast(20 + 5 * i) } });
+    _ = try p.apply(gpa, .{ .add_plugin = .{ .track = t, .format = .live, .uid = core.Name.from("MidiVelocity"), .name = core.Name.from("Velocity") } });
+    const pitch = (try p.apply(gpa, .{ .add_plugin = .{ .track = t, .format = .live, .uid = core.Name.from("MidiPitcher"), .name = core.Name.from("Pitch") } })).created;
+    const sr = 48000.0;
+    const beat = sr * 60 / bpm;
+    // Live's defaults: no change
+    var notes = try compileNotes(gpa, &p, &p.tracks.items[0], bpm, sr);
+    try testing.expectEqual(@as(usize, 21), notes.len);
+    try testing.expectEqual(@as(u8, 60), notes[8].key);
+    gpa.free(notes);
+    // +12: keys over 127 clamp; the clamped note at beat 19 ends where beat 20's starts
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = pitch, .param = core.fx.live_pitch.pitch, .value = 12 } });
+    notes = try compileNotes(gpa, &p, &p.tracks.items[0], bpm, sr);
+    try testing.expectEqual(@as(usize, 21), notes.len);
+    try testing.expectEqual(@as(u8, 32), notes[0].key);
+    try testing.expectEqual(@as(u8, 127), notes[19].key);
+    try testing.expectEqual(@as(u8, 127), notes[20].key);
+    try testing.expectEqual(notes[20].start, notes[19].end);
+    gpa.free(notes);
+    // +7, Lowest 50, Range 30: inputs 50..80 pass (as 57..87), the rest are blocked
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = pitch, .param = core.fx.live_pitch.pitch, .value = 7 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = pitch, .param = core.fx.live_pitch.lowest, .value = 50 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = pitch, .param = core.fx.live_pitch.range, .value = 30 } });
+    notes = try compileNotes(gpa, &p, &p.tracks.items[0], bpm, sr);
+    try testing.expectEqual(@as(usize, 7), notes.len);
+    try testing.expectEqual(@as(u8, 57), notes[0].key);
+    try testing.expectEqual(@as(u8, 87), notes[6].key);
+    gpa.free(notes);
+    _ = try p.apply(gpa, .{ .set_device_bypass = .{ .device = pitch, .on = true } });
+    // Note Length at Live's defaults: every note 100 ms (Live: 0.262 beats at 157.2 bpm)
+    _ = try p.apply(gpa, .{ .add_plugin = .{ .track = t, .format = .live, .uid = core.Name.from("MidiNoteLength"), .name = core.Name.from("Note Length") } });
+    notes = try compileNotes(gpa, &p, &p.tracks.items[0], bpm, sr);
+    defer gpa.free(notes);
+    try testing.expectEqual(@as(usize, 21), notes.len);
+    for (notes) |n| try testing.expectEqual(@as(i64, 4800), n.end - n.start);
+    try testing.expectApproxEqAbs(@as(f64, 0.262), @as(f64, 4800) / beat, 5e-4);
+    // the settings are not a native FX's: set_fx_param on another plug-in is refused
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_fx_param = .{ .device = p.tracks.items[0].devices.items[0].id, .param = 0, .value = 1 } }));
 }

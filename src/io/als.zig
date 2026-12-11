@@ -88,6 +88,10 @@ pub fn liveColor(index: i64) u32 {
 /// Live stores the pre-song "default" value of every envelope at this time (R10).
 const default_event_time: f64 = -63072000;
 
+/// D100: in a Live-device placeholder's state file, what follows this line is the device's own
+/// automation envelopes (Live's `AutomationEnvelope` XML), see `Builder.livePlaceholder`.
+pub const live_envelopes_mark = "<!-- 3DAW: automation envelopes of this device -->";
+
 // ---------------------------------------------------------------- report
 
 pub const Counts = struct {
@@ -109,8 +113,15 @@ pub const Counts = struct {
     builtins_skipped: usize = 0,
     /// D100: Live devices with no 3DAW counterpart kept as `live` placeholders (pass audio through).
     live_placeholders: usize = 0,
+    /// D100: ... of which Live MIDI effects (Arpeggiator, Chord, Pitch, Velocity, …, Max MIDI effects).
+    midi_effects_kept: usize = 0,
+    /// D100: ... of which the engine also plays (Pitch; the rest pass notes through).
+    midi_effects_played: usize = 0,
     /// D100: Live Compressor / Glue / Delay / Reverb / Limiter / Saturator imported as 3DAW devices.
     builtins_mapped: usize = 0,
+    /// D100: their sidechains keyed from another track (and those that could not be).
+    sidechains_imported: usize = 0,
+    sidechains_dropped: usize = 0,
     /// VST3/AU plug-ins imported onto group or return tracks.
     bus_plugins: usize = 0,
     /// Arrangement audio clips found in the set.
@@ -175,6 +186,12 @@ pub const Counts = struct {
     plugin_on_automation: usize = 0,
     /// ... and envelopes of a VST2 loaded as its VST3/AU twin (parameter ids differ): skipped.
     plugin_automation_unmapped: usize = 0,
+    /// D100: envelopes on mapped Live devices' parameters imported as lanes on their 3DAW devices.
+    device_automation_imported: usize = 0,
+    /// D100: envelopes on Live devices kept as placeholders, with them (exported back as they were).
+    device_automation_kept: usize = 0,
+    /// D100: envelopes on mapped devices' parameters 3DAW's device has no counterpart for.
+    device_automation_dropped: usize = 0,
     tempo_automated: bool = false,
     media_copied: usize = 0,
     media_converted: usize = 0,
@@ -590,11 +607,19 @@ const TrackX = struct {
     vol_target: []const u8 = "",
     pan_target: []const u8 = "",
     envs: std.ArrayList(EnvX) = .empty,
+    /// D100: every automation target inside the top-level devices: device index, the
+    /// parameter's path below the device tag, the target id.
+    dev_targets: std.ArrayList(DevTarget) = .empty,
 };
 
-/// D100: one track envelope: its target id and its events (beats, value); the default event
-/// (time −63072000, the value before the first breakpoint) is kept at time −1.
-const EnvX = struct { target: []const u8, events: std.ArrayList([2]f64) = .empty };
+/// D100: one `AutomationTarget` of a device parameter (paths point into the set's XML).
+const DevTarget = struct { dev: usize, path: []const []const u8, id: []const u8 };
+
+/// D100: one track envelope: its target id and its events (beats, value; Bool/Enum events as
+/// 0/1 and the enum index); the default event (time −63072000, the value before the first
+/// breakpoint) is kept at time −1. `raw` is the envelope's own XML (kept for Live devices 3DAW
+/// has no counterpart for, so export can write it back).
+const EnvX = struct { target: []const u8, events: std.ArrayList([2]f64) = .empty, raw: []const u8 = "" };
 
 const SetX = struct {
     creator: []const u8 = "",
@@ -635,11 +660,42 @@ test "D100: Live keeps the MP3 decoder delay, nothing for other formats" {
     try testing.expectEqual(@as(usize, 0), liveDecoderDelay("/a/b/x.wav"));
 }
 
-/// D100: a Live mixer automation value → 3DAW's normalised lane value (see `mixerAutomation`).
-fn autoNorm(param: u32, x: f64) f32 {
-    if (param == core.project.params.track_pan) return @floatCast(std.math.clamp((x + 1) / 2, 0, 1));
-    const db = 20 * std.math.log10(@max(x, 1e-12));
-    return if (db <= -60) 0 else @floatCast(std.math.clamp((db + 60) / 66, 0, 1));
+/// D100: a Live MIDI effect's device tag (built-in `Midi*` devices, Max MIDI effects).
+pub fn isMidiEffectTag(tag: []const u8) bool {
+    return std.mem.startsWith(u8, tag, "Midi") or std.mem.eql(u8, tag, "MxDeviceMidiEffect");
+}
+
+/// Linear amplitude → dB (silence → −150), unclamped above.
+fn linToDbF(x: f64) f64 {
+    return @max(20 * std.math.log10(@max(x, 1e-12)), -150);
+}
+
+/// D100: the track's envelope for target `id` (none for "").
+fn findEnv(tr: *const TrackX, id: []const u8) ?*const EnvX {
+    if (id.len == 0) return null;
+    for (tr.envs.items) |*e| if (std.mem.eql(u8, e.target, id)) return e;
+    return null;
+}
+
+/// D100: an envelope's value at beat `t` (linear between events; `right`: the value after a step
+/// at `t`, else the value arriving at it). Events are in time order; the default event is at −1.
+fn envAt(ev: []const [2]f64, t: f64, right: bool) f64 {
+    if (ev.len == 0) return 0;
+    if (right) {
+        var i: usize = 0;
+        while (i + 1 < ev.len and ev[i + 1][0] <= t) i += 1;
+        if (ev[i][0] > t or i + 1 == ev.len) return ev[i][1];
+        const a = ev[i];
+        const c = ev[i + 1];
+        return a[1] + (c[1] - a[1]) * (t - a[0]) / (c[0] - a[0]);
+    }
+    var j: usize = 0;
+    while (j < ev.len and ev[j][0] < t) j += 1;
+    if (j == 0) return ev[0][1];
+    if (j == ev.len) return ev[ev.len - 1][1];
+    const a = ev[j - 1];
+    const c = ev[j];
+    return a[1] + (c[1] - a[1]) * (t - a[0]) / (c[0] - a[0]);
 }
 
 fn fnum(v: ?[]const u8) f64 {
@@ -670,6 +726,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
     var env_points: usize = 0;
     var env_target: []const u8 = "";
     var env_events: std.ArrayList([2]f64) = .empty;
+    var env_start: usize = 0;
     var main_base: usize = 0;
 
     while (true) {
@@ -693,9 +750,13 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     if (L == env_depth + 3 and std.mem.eql(u8, s[env_depth], "Automation") and std.mem.eql(u8, s[env_depth + 1], "Events")) {
                         const tm = fnum(t.attr("Time"));
                         if (tm > default_event_time + 1) env_points += 1;
-                        if (std.mem.eql(u8, t.name, "FloatEvent")) try env_events.append(ar, .{ if (tm > default_event_time + 1) tm else -1, fnum(t.attr("Value")) });
-                        // D130: a device's on/off envelope (Live writes BoolEvents)
-                        if (std.mem.eql(u8, t.name, "BoolEvent")) try env_events.append(ar, .{ if (tm > default_event_time + 1) tm else -1, if (isTrue(t.attr("Value"))) 1 else 0 });
+                        const ev_val: ?f64 = if (std.mem.eql(u8, t.name, "FloatEvent") or std.mem.eql(u8, t.name, "EnumEvent"))
+                            fnum(t.attr("Value"))
+                        else if (std.mem.eql(u8, t.name, "BoolEvent"))
+                            (if (isTrue(t.attr("Value"))) 1 else 0)
+                        else
+                            null;
+                        if (ev_val) |ev| try env_events.append(ar, .{ if (tm > default_event_time + 1) tm else -1, ev });
                     }
                     continue;
                 }
@@ -711,6 +772,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         if (L > dev_depth) {
                             plug.field(d, s[dev_depth..], val, x.text());
                             try plug.paramField(ar, d, s[dev_depth..], val, t.attr("Id"));
+                            try devTarget(ar, tr, s, dev_depth, t);
                         }
                         continue;
                     }
@@ -782,6 +844,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         env_points = 0;
                         env_target = "";
                         env_events = .empty;
+                        env_start = std.mem.lastIndexOfScalar(u8, xml[0..x.pos], '<') orelse x.pos;
                     }
                     continue;
                 }
@@ -822,6 +885,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         if (L > dev_depth) {
                             plug.field(d, s[dev_depth..], val, x.text());
                             try plug.paramField(ar, d, s[dev_depth..], val, t.attr("Id"));
+                            try devTarget(ar, &set.main, s, dev_depth, t);
                         }
                         continue;
                     }
@@ -845,6 +909,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         env_points = 0;
                         env_target = "";
                         env_events = .empty;
+                        env_start = std.mem.lastIndexOfScalar(u8, xml[0..x.pos], '<') orelse x.pos;
                     }
                 }
             },
@@ -853,18 +918,21 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                 if (L == 0 or !std.mem.eql(u8, stack.items[L - 1], name)) return error.BadXml;
                 if (env_depth != 0 and L == env_depth) {
                     env_depth = 0;
+                    const raw = if (env_start < x.pos) xml[env_start..x.pos] else "";
+                    // the default event only says what plays before the first breakpoint: none
+                    // does when a breakpoint sits at the start (as our export writes them)
+                    if (env_events.items.len >= 2 and env_events.items[0][0] == -1 and env_events.items[1][0] <= 0) _ = env_events.orderedRemove(0);
                     if (std.mem.eql(u8, stack.items[2], "Tracks")) {
                         if (env_points > 0) {
                             counts.automated_params += 1;
-                            if (track) |*tp| try tp.envs.append(ar, .{ .target = env_target, .events = env_events });
+                            if (track) |*tp| try tp.envs.append(ar, .{ .target = env_target, .events = env_events, .raw = raw });
                         }
-                        env_events = .empty;
                     } else {
                         try set.main_envs.append(ar, .{ env_target, env_points });
-                        // D130: plug-ins on Main map their envelopes like a track's
-                        if (env_points > 0) try set.main.envs.append(ar, .{ .target = env_target, .events = env_events });
-                        env_events = .empty;
+                        // D100: main-track device envelopes (tempo / time signature are not devices)
+                        if (env_points > 0) try set.main.envs.append(ar, .{ .target = env_target, .events = env_events, .raw = raw });
                     }
+                    env_events = .empty;
                 }
                 if (dev != null and L == dev_depth) {
                     var d = dev.?;
@@ -905,6 +973,13 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
         if (set.tempo_target.len > 0 and std.mem.eql(u8, e[0], set.tempo_target)) counts.tempo_automated = true else counts.automated_params += 1;
     }
     return set;
+}
+
+/// D100: an `AutomationTarget` inside a device being read → the track's device targets.
+fn devTarget(ar: std.mem.Allocator, tr: *TrackX, s: []const []const u8, dev_depth: usize, t: Xml.Tag) !void {
+    if (!std.mem.eql(u8, t.name, "AutomationTarget") or s.len < dev_depth + 2) return;
+    const id = t.attr("Id") orelse return;
+    try tr.dev_targets.append(ar, .{ .dev = tr.devices.items.len, .path = try ar.dupe([]const u8, s[dev_depth .. s.len - 1]), .id = id });
 }
 
 fn clipField(ar: std.mem.Allocator, c: *ClipX, s: []const []const u8, d: usize, t: Xml.Tag, counts: *Counts) !void {
@@ -1079,6 +1154,8 @@ const Builder = struct {
     made_media_dir: bool = false,
     /// M4: Live built-ins with no mapping, by device tag → count.
     skipped: std.StringArrayHashMapUnmanaged(usize) = .empty,
+    /// D100: compressors keyed from another track, resolved once every track exists.
+    sidechains: std.ArrayList(struct { dev: core.Id, track: []const u8, target: []const u8, gain: f64, mix: f64 }) = .empty,
 
     fn cmd(b: *Builder, c: core.Command) !core.Id {
         return (b.p.apply(b.gpa, c) catch |e| switch (e) {
@@ -1156,6 +1233,7 @@ const Builder = struct {
         }
         try b.mixer(set, ids);
         try b.mainTrack(&set.main);
+        try b.keySidechains(set, ids);
         b.report.missing = b.missing.items;
         b.report.plugins = b.plugins.items;
         b.report.states = b.states.items;
@@ -1205,6 +1283,10 @@ const Builder = struct {
         if (c.automation_imported > 0) try b.line("{d} volume/pan automations imported as lanes", .{c.automation_imported});
         if (c.plugin_automation_imported + c.plugin_on_automation > 0) try b.line("{d} plug-in parameter and {d} plug-in on/off automations imported as lanes", .{ c.plugin_automation_imported, c.plugin_on_automation });
         if (c.plugin_automation_unmapped > 0) try b.line("{d} automations of VST2 plug-ins loaded as their VST3/AU skipped (parameter ids differ; freeze the track in Live before exporting, or re-draw them)", .{c.plugin_automation_unmapped});
+        if (c.device_automation_imported > 0) try b.line("{d} device-parameter automations imported as lanes", .{c.device_automation_imported});
+        if (c.sidechains_imported > 0) try b.line("{d} compressor sidechains keyed from their tracks", .{c.sidechains_imported});
+        if (c.midi_effects_kept > 0) try b.line("{d} Live MIDI effects kept as placeholders ({d} played: Pitch, Note Length; the others pass notes through unchanged)", .{ c.midi_effects_kept, c.midi_effects_played });
+        if (c.device_automation_kept > 0) try b.line("{d} automations of Live devices kept with their placeholders (exported back to Live)", .{c.device_automation_kept});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
         if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
         if (c.session_clips > c.session_clips_imported) try b.line("{d} session clips skipped", .{c.session_clips - c.session_clips_imported});
@@ -1229,26 +1311,140 @@ const Builder = struct {
     /// `automation.fromReal(.gain_db)`: −60…+6 dB linear, at or below −60 dB = silence); pan
     /// −1…1 → 0…1. The default event (the value before the first breakpoint) goes at tick 0;
     /// a step (two events at one time) keeps its order one tick apart.
+    ///
+    /// A Utility is folded into the track's gain and pan (`device`), so its Gain / Balance
+    /// envelopes and the track's own Volume / Pan become one lane each: the sum (dB, pan) of every
+    /// part — the envelope where there is one, the static value where not — at every breakpoint
+    /// of any of them. A static Utility under an automated fader is kept the same way.
     fn mixerAutomation(b: *Builder, tid: core.Id, tr: *const TrackX) !void {
         const counts = &b.report.counts;
-        for (tr.envs.items) |*e| {
-            const param: u32 = if (tr.vol_target.len > 0 and std.mem.eql(u8, e.target, tr.vol_target))
-                core.project.params.track_gain
-            else if (tr.pan_target.len > 0 and std.mem.eql(u8, e.target, tr.pan_target))
-                core.project.params.track_pan
-            else
-                continue;
-            if (e.events.items.len == 0) continue;
+        const PP = core.project.params;
+        for ([_]u32{ PP.track_gain, PP.track_pan }) |param| {
+            const gain = param == PP.track_gain;
+            var parts: std.ArrayList(Part) = .empty;
+            var n_env: usize = 0;
+            const own = findEnv(tr, if (gain) tr.vol_target else tr.pan_target);
+            if (own != null) n_env += 1;
+            try parts.append(b.ar, .{ .env = own, .static = if (gain) linToDbF(tr.volume) else tr.pan, .conv = if (gain) .lin_db else .pan });
+            for (tr.devices.items, 0..) |*d, di| {
+                if (d.bi.kind != .utility or !d.on) continue;
+                const bi = &d.bi;
+                const name: []const u8 = if (!gain) "Balance" else if (bi.legacy_mode) "LegacyGain" else "Gain";
+                const env = findEnv(tr, devTargetId(tr, di, &.{name}));
+                if (env != null) n_env += 1;
+                try parts.append(b.ar, .{
+                    .env = env,
+                    .static = if (gain) plug.builtin.utilityDb(bi) else bi.balance,
+                    .conv = if (!gain) .pan else if (bi.legacy_mode) .db else .lin_db,
+                });
+            }
+            if (n_env == 0) continue;
+            // every breakpoint time of every envelope, in order
+            var times: std.ArrayList(f64) = .empty;
+            for (parts.items) |pt| if (pt.env) |e| for (e.events.items) |ev| try times.append(b.ar, ev[0]);
+            std.mem.sort(f64, times.items, {}, std.sort.asc(f64));
             const lane = try b.cmd(.{ .add_auto_lane = .{ .track = tid, .addr = .{ .owner = tid, .param = param } } });
             var last: core.Tick = -1;
-            for (e.events.items) |ev| {
-                var tick = time.quarters(@max(ev[0], 0));
-                if (tick <= last) tick = last + 1;
-                last = tick;
-                _ = try b.cmd(.{ .add_auto_point = .{ .lane = lane, .tick = tick, .value = autoNorm(param, ev[1]) } });
+            var prev_t: ?f64 = null;
+            for (times.items) |t| {
+                if (prev_t != null and t == prev_t.?) continue;
+                prev_t = t;
+                const left = sumParts(parts.items, t, false);
+                const right = sumParts(parts.items, t, true);
+                const vals = [2]f64{ left, right };
+                const n: usize = if (last >= 0 and @abs(left - right) > 1e-9) 2 else 1;
+                for (vals[2 - n ..]) |v| {
+                    var tick = time.quarters(@max(t, 0));
+                    if (tick <= last) tick = last + 1;
+                    last = tick;
+                    const norm: f32 = if (gain)
+                        (if (v <= -60) 0 else @floatCast(std.math.clamp((v + 60) / 66, 0, 1)))
+                    else
+                        @floatCast(std.math.clamp((v + 1) / 2, 0, 1));
+                    _ = try b.cmd(.{ .add_auto_point = .{ .lane = lane, .tick = tick, .value = norm } });
+                }
+            }
+            counts.automated_params -|= n_env;
+            counts.automation_imported += n_env;
+        }
+        // Utility parameters with nothing to fold into
+        for (tr.devices.items, 0..) |*d, di| {
+            if (d.bi.kind != .utility) continue;
+            for (tr.dev_targets.items) |tg| {
+                if (tg.dev != di or findEnv(tr, tg.id) == null) continue;
+                if (tg.path.len == 1 and d.on and (std.mem.eql(u8, tg.path[0], "Balance") or std.mem.eql(u8, tg.path[0], if (d.bi.legacy_mode) "LegacyGain" else "Gain"))) continue;
+                counts.device_automation_dropped += 1;
+                counts.automated_params -|= 1;
+                try b.line("Utility automation of {s} not imported (nothing in 3DAW to follow it)", .{tg.path[tg.path.len - 1]});
+            }
+        }
+    }
+
+    const Part = struct { env: ?*const EnvX, static: f64, conv: enum { lin_db, db, pan } };
+
+    /// The sum of the parts at beat `t` (`right`: after a step at `t`, else before it).
+    fn sumParts(parts: []const Part, t: f64, right: bool) f64 {
+        var sum: f64 = 0;
+        for (parts) |pt| {
+            const v = if (pt.env) |e| envAt(e.events.items, t, right) else {
+                sum += pt.static;
+                continue;
+            };
+            sum += switch (pt.conv) {
+                .lin_db => linToDbF(v),
+                .db, .pan => v,
+            };
+        }
+        return sum;
+    }
+
+    /// D100: the device envelope's id for parameter `path` of device `di`, or "".
+    fn devTargetId(tr: *const TrackX, di: usize, path: []const []const u8) []const u8 {
+        for (tr.dev_targets.items) |tg| {
+            if (tg.dev != di or tg.path.len != path.len) continue;
+            for (tg.path, path) |x, y| {
+                if (!std.mem.eql(u8, x, y)) break;
+            } else return tg.id;
+        }
+        return "";
+    }
+
+    /// D100: Live envelopes on a mapped device's parameters → 3DAW automation lanes on its
+    /// counterpart: each event through `paramReal` (the same mapping as the device's static
+    /// settings), then normalised as the engine reads it (`plug.builtin.toNorm`). Parameters
+    /// 3DAW's device lacks (the device's On switch, EQ Eight's second channel, …) are reported.
+    fn deviceAutomation(b: *Builder, tid: core.Id, tr: *const TrackX, di: usize, d: *const plug.DevX, dev: core.Id, kind: core.project.DeviceKind) !void {
+        const counts = &b.report.counts;
+        const B = plug.builtin;
+        for (tr.dev_targets.items) |tg| {
+            if (tg.dev != di) continue;
+            const env = findEnv(tr, tg.id) orelse continue;
+            if (env.events.items.len == 0) continue;
+            var o: [2]B.Out = undefined;
+            const first = B.paramReal(&d.bi, tg.path, env.events.items[0][1], &o);
+            var made: usize = 0;
+            for (first, 0..) |r0, k| {
+                if (B.toNorm(kind, r0.param, r0.real) == null) continue;
+                const lane = try b.cmd(.{ .add_auto_lane = .{ .track = tid, .addr = .{ .owner = dev, .param = r0.param } } });
+                var last: core.Tick = -1;
+                for (env.events.items) |ev| {
+                    var oo: [2]B.Out = undefined;
+                    const rs = B.paramReal(&d.bi, tg.path, ev[1], &oo);
+                    if (k >= rs.len) continue;
+                    var tick = time.quarters(@max(ev[0], 0));
+                    if (tick <= last) tick = last + 1;
+                    last = tick;
+                    _ = try b.cmd(.{ .add_auto_point = .{ .lane = lane, .tick = tick, .value = B.toNorm(kind, rs[k].param, rs[k].real).? } });
+                }
+                made += 1;
             }
             counts.automated_params -|= 1;
-            counts.automation_imported += 1;
+            if (made > 0) {
+                counts.device_automation_imported += 1;
+            } else {
+                counts.device_automation_dropped += 1;
+                try b.line("{s}: automation of {s} not imported (3DAW's device has no such parameter)", .{ d.displayName(), tg.path[tg.path.len - 1] });
+            }
         }
     }
 
@@ -1406,6 +1602,38 @@ const Builder = struct {
         if (m.devices.items.len > 0 or db != 0) try b.line("Main track: {d:.1} dB, {d} device(s) from Live's Main", .{ db, m.devices.items.len });
     }
 
+    /// D100: Live Compressor / Glue sidechains keyed from another track → 3DAW's compressor key
+    /// (that track's post-chain signal = Live's "Post FX" tap). Other taps are keyed the same
+    /// way and reported; S/C gain and mix other than unity are reported.
+    fn keySidechains(b: *Builder, set: *const SetX, ids: []const ?core.Id) !void {
+        const counts = &b.report.counts;
+        for (b.sidechains.items) |sc| {
+            const src = plug.builtin.sidechainSource(sc.target) orelse {
+                counts.sidechains_dropped += 1;
+                try b.line("compressor on \"{s}\": sidechain from {s} not imported (keyed from its own input)", .{ sc.track, if (sc.target.len > 0) sc.target else "nothing" });
+                continue;
+            };
+            const key = for (set.tracks.items, ids) |*t, id| {
+                if (t.live_id == src[0]) break id;
+            } else null;
+            const kid = key orelse {
+                counts.sidechains_dropped += 1;
+                try b.line("compressor on \"{s}\": its sidechain track was not imported (keyed from its own input)", .{sc.track});
+                continue;
+            };
+            if (b.p.apply(b.gpa, .{ .set_sidechain = .{ .device = sc.dev, .track = kid } })) |_| {
+                counts.sidechains_imported += 1;
+            } else |e| {
+                if (e == error.OutOfMemory) return e;
+                counts.sidechains_dropped += 1;
+                try b.line("compressor on \"{s}\": sidechain refused ({s})", .{ sc.track, @errorName(e) });
+                continue;
+            }
+            if (!std.mem.eql(u8, src[1], "PostFxOut")) try b.line("compressor on \"{s}\": sidechain tap {s} keyed post-FX", .{ sc.track, src[1] });
+            if (@abs(sc.gain - 1) > 1e-4 or @abs(sc.mix - 1) > 1e-4) try b.line("compressor on \"{s}\": sidechain gain/mix not imported (unity used)", .{sc.track});
+        }
+    }
+
     /// Group membership and sends, once every track exists. `ids[i]` = the core track made
     /// for `set.tracks[i]` (null: skipped, e.g. MIDI).
     fn mixer(b: *Builder, set: *const SetX, ids: []const ?core.Id) !void {
@@ -1446,7 +1674,7 @@ const Builder = struct {
         // first device that is not a MIDI effect is the instrument: a VST3/AU instrument goes in
         // the instrument slot, a Live one is reported; everything after it is handled as usual.
         var want_inst = tr.kind == .midi;
-        for (tr.devices.items) |*d| {
+        for (tr.devices.items, 0..) |*d, di| {
             if (want_inst and !isMidiEffect(d)) {
                 want_inst = false;
                 if (d.format != .none and d.isInstrument() and d.hasId()) {
@@ -1456,22 +1684,23 @@ const Builder = struct {
                 if (d.format == .none and d.bi.kind == .none) {
                     // D100: Live's instrument kept as a placeholder in the instrument slot
                     counts.builtin_instruments += 1;
-                    try b.livePlaceholder(tid, d, true);
+                    _ = try b.livePlaceholder(tid, tr, di, d, true);
                     continue;
                 }
                 counts.midi_tracks_no_instrument += 1;
             }
-            try b.device(tid, track_name, d, tr.envs.items);
+            try b.device(tid, track_name, tr, di, d);
         }
         if (want_inst) counts.midi_tracks_no_instrument += 1;
     }
 
     /// Live's MIDI effects (built-in `Midi*` devices, Max MIDI effects).
     fn isMidiEffect(d: *const plug.DevX) bool {
-        return d.format == .none and (std.mem.startsWith(u8, d.tag, "Midi") or std.mem.eql(u8, d.tag, "MxDeviceMidiEffect"));
+        return d.format == .none and isMidiEffectTag(d.tag);
     }
 
-    fn device(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX, envs: []const EnvX) !void {
+    fn device(b: *Builder, tid: core.Id, track_name: []const u8, tr: *const TrackX, di: usize, d: *const plug.DevX) !void {
+        const envs = tr.envs.items;
         const counts = &b.report.counts;
         switch (d.bi.kind) {
             .eq8 => {
@@ -1482,6 +1711,7 @@ const Builder = struct {
                 if (bi.eq_mode != 0) try b.line("EQ Eight on \"{s}\" is in L/R or M/S mode: imported with the first channel's bands on both", .{track_name});
                 if (bi.global_gain != 0) try b.line("EQ Eight on \"{s}\": output gain {d:.1} dB not imported", .{ track_name, bi.global_gain });
                 counts.eq8_imported += 1;
+                try b.deviceAutomation(tid, tr, di, d, dev, .eq);
             },
             .utility => {
                 counts.utility_imported += 1;
@@ -1507,8 +1737,10 @@ const Builder = struct {
                 }
                 if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
                 counts.builtins_mapped += 1;
+                if (bi.sc_on) try b.sidechains.append(b.ar, .{ .dev = dev, .track = try b.ar.dupe(u8, track_name), .target = try b.ar.dupe(u8, bi.sc_target), .gain = bi.sc_gain, .mix = bi.sc_mix });
+                try b.deviceAutomation(tid, tr, di, d, dev, plug.builtin.deviceKind(bi.kind).?);
             },
-            .none => if (d.format == .none) {
+            .none, .midi_pitch, .midi_note_length => if (d.format == .none) {
                 counts.builtins_skipped += 1;
                 const gop = try b.skipped.getOrPut(b.ar, d.tag);
                 if (!gop.found_existing) {
@@ -1516,8 +1748,17 @@ const Builder = struct {
                     gop.value_ptr.* = 0;
                 }
                 gop.value_ptr.* += 1;
-                // MIDI effects run before the instrument in Live: not kept (no slot for them here)
-                if (!isMidiEffect(d)) try b.livePlaceholder(tid, d, false);
+                // D100: MIDI effects too (after our instrument slot; export puts them back in
+                // front of the instrument, where Live runs them)
+                if (isMidiEffect(d)) counts.midi_effects_kept += 1;
+                const dev = try b.livePlaceholder(tid, tr, di, d, false);
+                // D100: the MIDI effects the engine plays get their settings
+                var pb: [8][2]f32 = undefined;
+                var what: ?[]const u8 = null;
+                const ps = plug.builtin.liveMidiParams(&d.bi, &pb, &what);
+                for (ps) |pv| _ = try b.cmd(.{ .set_fx_param = .{ .device = dev, .param = @intFromFloat(pv[0]), .value = pv[1] } });
+                if (ps.len > 0 and what == null) counts.midi_effects_played += 1;
+                if (what) |w| try b.line("{s} on \"{s}\": {s} not followed (passes notes through unchanged)", .{ d.displayName(), track_name, w });
             } else try b.pluginAs(tid, track_name, d, false, envs),
         }
     }
@@ -1701,24 +1942,41 @@ const Builder = struct {
     /// D100: a Live device with no 3DAW counterpart → a `live` plug-in placeholder in its place
     /// (passes audio through, never loaded) whose state file is the device's own XML, so the
     /// chain keeps its order and `.als` export can write the device back as it was.
-    fn livePlaceholder(b: *Builder, tid: core.Id, d: *const plug.DevX, instrument: bool) !void {
+    ///
+    /// The device's automation stays with it: the envelopes that target its parameters follow
+    /// its XML in the state file, after `live_envelopes_mark` (export writes them back to the
+    /// track, their targets renumbered with the device's).
+    fn livePlaceholder(b: *Builder, tid: core.Id, tr: *const TrackX, di: usize, d: *const plug.DevX, instrument: bool) !core.Id {
         const dev = if (instrument)
             try b.cmd(.{ .set_instrument = .{ .track = tid, .format = .live, .uid = Name.from(d.tag), .name = Name.from(d.displayName()) } })
         else
             try b.cmd(.{ .add_plugin = .{ .track = tid, .format = .live, .uid = Name.from(d.tag), .name = Name.from(d.displayName()) } });
         if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
         b.report.counts.live_placeholders += 1;
-        if (d.raw.len == 0) return;
+        if (d.raw.len == 0) return dev;
+        var raw = d.raw;
+        var n_env: usize = 0;
+        for (tr.dev_targets.items) |tg| {
+            if (tg.dev != di) continue;
+            const env = findEnv(tr, tg.id) orelse continue;
+            if (env.raw.len == 0) continue;
+            if (n_env == 0) raw = try std.mem.concat(b.ar, u8, &.{ raw, "\n", live_envelopes_mark });
+            raw = try std.mem.concat(b.ar, u8, &.{ raw, "\n", env.raw });
+            n_env += 1;
+        }
+        b.report.counts.device_automation_kept += n_env;
+        b.report.counts.automated_params -|= n_env;
         var nb: [48]u8 = undefined;
-        const rel = try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.xml", .{std.hash.Wyhash.hash(0x3da3, d.raw)});
+        const rel = try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.xml", .{std.hash.Wyhash.hash(0x3da3, raw)});
         if (b.opts.media == .copy) {
             var pd = try Io.Dir.cwd().createDirPathOpen(b.io, b.project_dir, .{});
             defer pd.close(b.io);
             try pd.createDirPath(b.io, "plugins");
-            try pd.writeFile(b.io, .{ .sub_path = rel, .data = d.raw });
+            try pd.writeFile(b.io, .{ .sub_path = rel, .data = raw });
         }
         _ = try b.cmd(.{ .set_plugin_state = .{ .device = dev, .state_path = Name.from(rel) } });
-        if (b.opts.keep_states) try b.states.append(b.ar, .{ .path = try b.ar.dupe(u8, rel), .bytes = try b.ar.dupe(u8, d.raw) });
+        if (b.opts.keep_states) try b.states.append(b.ar, .{ .path = try b.ar.dupe(u8, rel), .bytes = try b.ar.dupe(u8, raw) });
+        return dev;
     }
 
     fn onAutomated(d: *const plug.DevX, envs: []const EnvX) bool {
@@ -2570,14 +2828,17 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     const lead = &p.tracks.items[0];
     try testing.expectEqual(core.project.TrackKind.midi, lead.kind);
     try testing.expectApproxEqAbs(linToDb(0.5), lead.gain_db, 1e-4);
-    // the instrument in the slot (index 0, flagged), the bypassed AU effect after it; MidiPitcher skipped
-    try testing.expectEqual(@as(usize, 2), lead.devices.items.len);
+    // the instrument in the slot (index 0, flagged), then MidiPitcher kept as a Live placeholder
+    // (D100), then the bypassed AU effect
+    try testing.expectEqual(@as(usize, 3), lead.devices.items.len);
     try testing.expect(lead.devices.items[0].instrument);
     try testing.expectEqual(core.project.PluginFormat.vst3, lead.devices.items[0].plugin.format);
     try testing.expectEqualStrings("SynthX", lead.devices.items[0].plugin.name.slice());
-    try testing.expect(!lead.devices.items[1].instrument);
-    try testing.expect(lead.devices.items[1].bypass);
-    try testing.expectEqualStrings("aufx:dely:appl", lead.devices.items[1].plugin.uid.slice());
+    try testing.expectEqualStrings("MidiPitcher", lead.devices.items[1].plugin.uid.slice());
+    try testing.expectEqual(core.project.PluginFormat.live, lead.devices.items[1].plugin.format);
+    try testing.expect(!lead.devices.items[2].instrument);
+    try testing.expect(lead.devices.items[2].bypass);
+    try testing.expectEqualStrings("aufx:dely:appl", lead.devices.items[2].plugin.uid.slice());
     // the send from a MIDI track now imports
     try testing.expectEqual(p.tracks.items[3].id, lead.sends[0].target);
     // loop 0..4 from beat 1, 6 beats long: pass 1 = beats 8..11 (content 1..4), pass 2 = 11..14 (0..3)
@@ -3019,4 +3280,119 @@ fn isDataless(path: []const u8) bool {
     if (c_stat(zb[0..path.len :0], &st) != 0) return false;
     const SF_DATALESS: u32 = 0x40000000;
     return st.flags & SF_DATALESS != 0;
+}
+
+/// D100 automation test set: EQ Eight (band 2 gain, band 0 on switch), Glue (threshold, its On
+/// switch), Utility (gain) under an automated fader, Corpus (no 3DAW counterpart).
+pub const test_device_automation_set =
+    \\<Ableton Creator="t"><LiveSet><Tracks><AudioTrack Id="1"><Name><EffectiveName Value="A"/></Name><DeviceChain><Mixer>
+    \\<Volume><Manual Value="1"/><AutomationTarget Id="5"/></Volume><Pan><Manual Value="0"/><AutomationTarget Id="6"/></Pan></Mixer>
+    \\<DeviceChain><Devices>
+    \\<Eq8 Id="0"><On><Manual Value="true"/><AutomationTarget Id="100"/></On><Scale><Manual Value="0.5"/><AutomationTarget Id="101"/></Scale>
+    \\<Bands.0><ParameterA><IsOn><Manual Value="true"/><AutomationTarget Id="110"/></IsOn><Mode><Manual Value="3"/><AutomationTarget Id="111"/></Mode><Freq><Manual Value="200"/><AutomationTarget Id="112"/></Freq><Gain><Manual Value="0"/><AutomationTarget Id="113"/></Gain><Q><Manual Value="1"/><AutomationTarget Id="114"/></Q></ParameterA></Bands.0>
+    \\<Bands.2><ParameterA><IsOn><Manual Value="true"/><AutomationTarget Id="130"/></IsOn><Mode><Manual Value="3"/><AutomationTarget Id="131"/></Mode><Freq><Manual Value="1000"/><AutomationTarget Id="132"/></Freq><Gain><Manual Value="0"/><AutomationTarget Id="133"/></Gain><Q><Manual Value="1"/><AutomationTarget Id="134"/></Q></ParameterA></Bands.2></Eq8>
+    \\<GlueCompressor Id="1"><On><Manual Value="true"/><AutomationTarget Id="200"/></On><Threshold><Manual Value="-10"/><AutomationTarget Id="201"/></Threshold><Ratio><Manual Value="1"/><AutomationTarget Id="202"/></Ratio></GlueCompressor>
+    \\<StereoGain Id="2"><On><Manual Value="true"/><AutomationTarget Id="300"/></On><Gain><Manual Value="0.5"/><AutomationTarget Id="301"/></Gain><Balance><Manual Value="0"/><AutomationTarget Id="302"/></Balance></StereoGain>
+    \\<Corpus Id="3"><On><Manual Value="true"/><AutomationTarget Id="400"/></On><Decay><Manual Value="0.75"/><AutomationTarget Id="401"/></Decay></Corpus>
+    \\</Devices></DeviceChain></DeviceChain>
+    \\<AutomationEnvelopes><Envelopes>
+    \\<AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="133"/></EnvelopeTarget><Automation><Events><FloatEvent Id="1" Time="-63072000" Value="0"/><FloatEvent Id="2" Time="4" Value="12"/><FloatEvent Id="3" Time="8" Value="-6"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="1"><EnvelopeTarget><PointeeId Value="110"/></EnvelopeTarget><Automation><Events><BoolEvent Id="1" Time="-63072000" Value="true"/><BoolEvent Id="2" Time="2" Value="false"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="2"><EnvelopeTarget><PointeeId Value="201"/></EnvelopeTarget><Automation><Events><FloatEvent Id="1" Time="-63072000" Value="-10"/><FloatEvent Id="2" Time="4" Value="-20"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="3"><EnvelopeTarget><PointeeId Value="200"/></EnvelopeTarget><Automation><Events><BoolEvent Id="1" Time="-63072000" Value="true"/><BoolEvent Id="2" Time="4" Value="false"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="4"><EnvelopeTarget><PointeeId Value="5"/></EnvelopeTarget><Automation><Events><FloatEvent Id="1" Time="-63072000" Value="1"/><FloatEvent Id="2" Time="4" Value="0.5"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="5"><EnvelopeTarget><PointeeId Value="301"/></EnvelopeTarget><Automation><Events><FloatEvent Id="1" Time="-63072000" Value="0.5"/><FloatEvent Id="2" Time="2" Value="1"/></Events></Automation></AutomationEnvelope>
+    \\<AutomationEnvelope Id="6"><EnvelopeTarget><PointeeId Value="401"/></EnvelopeTarget><Automation><Events><FloatEvent Id="1" Time="-63072000" Value="0.75"/><FloatEvent Id="2" Time="4" Value="0.25"/></Events></Automation></AutomationEnvelope>
+    \\</Envelopes></AutomationEnvelopes></AudioTrack></Tracks>
+    \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
+;
+
+test "D100: device-parameter automation: EQ Eight / Glue lanes, Utility folded into the fader lane, placeholders keep theirs" {
+    const gpa = testing.allocator;
+    const P = core.project;
+    const F = P.fx;
+    var r = try importAlsBytes(gpa, testing.io, test_device_automation_set, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only, .keep_states = true });
+    defer r.deinit(gpa);
+    const c = r.report.counts;
+    try testing.expectEqual(@as(usize, 3), c.device_automation_imported); // EQ gain, EQ on, Glue threshold
+    try testing.expectEqual(@as(usize, 1), c.device_automation_dropped); // Glue's On switch
+    try testing.expectEqual(@as(usize, 1), c.device_automation_kept); // Corpus Decay
+    try testing.expectEqual(@as(usize, 2), c.automation_imported); // Volume + Utility Gain, one lane
+    try testing.expectEqual(@as(usize, 0), c.automated_params);
+    const t = &r.project.tracks.items[0];
+    const eq = t.devices.items[0];
+    const comp = t.devices.items[1];
+    try testing.expectEqual(P.DeviceKind.eq, eq.kind);
+    try testing.expectEqual(P.DeviceKind.compressor, comp.kind);
+    const Lane = struct {
+        fn pts(tr: *const P.Track, addr: P.ParamAddr) []const P.AutoPoint {
+            for (tr.auto_lanes.items) |l| if (l.addr.eql(addr)) {
+                var lo: usize = tr.auto_points.items.len;
+                var hi: usize = 0;
+                for (tr.auto_points.items, 0..) |p, i| if (p.lane == l.id) {
+                    lo = @min(lo, i);
+                    hi = i + 1;
+                };
+                return tr.auto_points.items[lo..hi];
+            };
+            return &.{};
+        }
+    };
+    // EQ band 2 gain: × Scale 0.5 → 0, +6, −3 dB, normalised as the engine reads it (−30…+30)
+    const g = Lane.pts(t, .{ .owner = eq.id, .param = P.params.eq(2, P.params.eq_gain) });
+    try testing.expectEqual(@as(usize, 3), g.len);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), g[0].value, 1e-6);
+    try testing.expectEqual(time.quarters(4), g[1].tick);
+    try testing.expectApproxEqAbs(@as(f32, 36.0 / 60.0), g[1].value, 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 27.0 / 60.0), g[2].value, 1e-6);
+    const on = Lane.pts(t, .{ .owner = eq.id, .param = P.params.eq(0, P.params.eq_on) });
+    try testing.expectEqual(@as(usize, 2), on.len);
+    try testing.expectEqual(@as(f32, 0), on[1].value);
+    // Glue threshold through the calibrated offset, normalised over 3DAW's −60…0 dB
+    const th = Lane.pts(t, .{ .owner = comp.id, .param = F.comp.threshold });
+    try testing.expectEqual(@as(usize, 2), th.len);
+    try testing.expectApproxEqAbs(@as(f32, @floatCast((60.0 - 20.0 + plug.builtin.glue.thr_offset) / 60.0)), th[1].value, 1e-6);
+    // fader 0 dB → −6 dB at beat 4, Utility −6 dB → 0 dB at beat 2: one gain lane of the sum
+    const fg = Lane.pts(t, .{ .owner = t.id, .param = P.params.track_gain });
+    try testing.expectEqual(@as(usize, 3), fg.len);
+    const db = struct {
+        fn f(v: f32) f32 {
+            return -60 + 66 * v;
+        }
+    }.f;
+    try testing.expectApproxEqAbs(@as(f32, -6.0206), db(fg[0].value), 1e-3);
+    try testing.expectEqual(time.quarters(2), fg[1].tick);
+    try testing.expectApproxEqAbs(@as(f32, -3.0980), db(fg[1].value), 1e-3); // fader 0.7 (linear, from the default event at −1) + 0 dB
+    try testing.expectApproxEqAbs(@as(f32, -6.0206), db(fg[2].value), 1e-3);
+    // Corpus: a placeholder whose state carries its envelope, nothing else
+    const corpus = t.devices.items[2];
+    try testing.expectEqual(P.PluginFormat.live, corpus.plugin.format);
+    var state: []const u8 = "";
+    for (r.report.states) |s| if (std.mem.eql(u8, s.path, corpus.plugin.state_path.slice())) {
+        state = s.bytes;
+    };
+    try testing.expect(std.mem.indexOf(u8, state, live_envelopes_mark) != null);
+    try testing.expect(std.mem.indexOf(u8, state, "<PointeeId Value=\"401\"/>") != null);
+    try testing.expect(std.mem.indexOf(u8, state, "<PointeeId Value=\"133\"/>") == null);
+}
+
+test "D100: a Glue keyed from another track's Post FX imports as a sidechained compressor" {
+    const gpa = testing.allocator;
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks>
+        \\<AudioTrack Id="15"><Name><EffectiveName Value="Bed"/></Name><DeviceChain><Mixer><Volume><Manual Value="1"/></Volume></Mixer><DeviceChain><Devices>
+        \\<GlueCompressor Id="0"><On><Manual Value="true"/></On><Threshold><Manual Value="-17"/></Threshold>
+        \\<SideChain><OnOff><Manual Value="true"/></OnOff><RoutedInput><Routable><Target Value="AudioIn/Track.22/PostFxOut"/></Routable><Volume><Manual Value="1"/></Volume></RoutedInput><DryWet><Manual Value="1"/></DryWet></SideChain></GlueCompressor>
+        \\<Compressor2 Id="1"><On><Manual Value="true"/></On><SideChain><OnOff><Manual Value="true"/></OnOff><RoutedInput><Routable><Target Value="AudioIn/External/S0"/></Routable></RoutedInput></SideChain></Compressor2>
+        \\</Devices></DeviceChain></DeviceChain></AudioTrack>
+        \\<AudioTrack Id="22"><Name><EffectiveName Value="Vocal"/></Name><DeviceChain><Mixer><Volume><Manual Value="1"/></Volume></Mixer></DeviceChain></AudioTrack>
+        \\</Tracks><MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
+    ;
+    var r = try importAlsBytes(gpa, testing.io, xml, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only });
+    defer r.deinit(gpa);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.sidechains_imported);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.sidechains_dropped);
+    const bed = &r.project.tracks.items[0];
+    try testing.expectEqual(r.project.tracks.items[1].id, bed.devices.items[0].sidechain);
+    try testing.expectEqual(core.project.none, bed.devices.items[1].sidechain);
 }
