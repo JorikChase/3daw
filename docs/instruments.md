@@ -34,9 +34,13 @@ chain index 0 as the track's instrument (`Device.instrument`).
   CC 123 and raw live MIDI reach the instrument through the engine's note scheduler, like a
   plug-in instrument.
 - **Determinism.** Coefficients refresh on a 16-sample song grid, never on block boundaries.
-  Random round robin and noise seeds hash the note's start sample. The specimen LFO is a function
-  of the song sample. So offline output is bit-identical to realtime, single-threaded and with 4
-  workers, at any block size (`src/engine/inst_tests.zig`).
+  Per-note randomness (D125: the Sampler's random round robin, Specimen's noise and unison phases)
+  is seeded from a hash of the note's start tick (on a 1/960-quarter grid), its key and the device
+  id, never from a running RNG or the note id. Two instances with the same notes still differ; the
+  same notes rewritten with new ids sound the same. The specimen LFO is a function of the song
+  sample. So realtime, offline, Render-dialog, frozen and bounced output are bit-identical,
+  single-threaded and with 4 workers, at any block size (`src/engine/inst_tests.zig`,
+  `src/engine/specimen_seed_tests.zig`, `docs/tests/specimen-seed/report.md`).
 - **No locks or allocation on the audio thread.** Voice state is created on the control thread;
   zones are slices into the immutable media store.
 - **Pad sends A/B** go to the project's first and second return tracks, post-fader. They are

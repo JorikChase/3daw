@@ -392,6 +392,8 @@ pub const RecoveryOffer = struct {
     when_len: usize = 0,
     /// Undo steps that come back with it.
     steps: u32 = 0,
+    /// D124: older undo steps the backup did not keep (it holds the last 30).
+    dropped: u32 = 0,
     untitled: bool = false,
 
     pub fn setName(o: *RecoveryOffer, s: []const u8) void {

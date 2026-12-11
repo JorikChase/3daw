@@ -210,7 +210,7 @@ test "instruments load through 3DAW's host: params, no audio input, a note port"
     }
 }
 
-test "golden: Sampler / Drum Rack / Specimen plugins == the 3DAW engine with the same notes" {
+test "golden: Sampler / Drum Rack plugins == the 3DAW engine with the same notes; Specimen the same sound (D125 seeds per device)" {
     var s = try samples();
     defer s.deinit();
     const g = try trackGain();
@@ -293,15 +293,36 @@ test "golden: Sampler / Drum Rack / Specimen plugins == the 3DAW engine with the
         try inst.setState(try ip.stringify(arena.allocator(), pre));
         const pl = try renderPlugin(inst, &notes, N);
         defer free2(pl);
-        const db = nullDb(pl, en, g, N);
-        if (db > -120) {
-            std.debug.print("  specimen: null {d:.1} dBFS; peaks plugin {d} engine {d}\n", .{ db, peak(pl), peak(en) / g[0] });
-            for (0..N) |i| if (@abs(pl[0][i] - en[0][i] / g[0]) > 1e-5) {
-                std.debug.print("  first diff at {d}: plugin {d} engine {d}\n", .{ i, pl[0][i], en[0][i] / g[0] });
-                break;
-            };
+        // D125: per-note randomness (noise, unison start phases) is seeded per device from the
+        // note's tick. The plug-in is another device and, without host musical time, seeds from
+        // the song sample, so it is another realisation of the same sound: same level and
+        // envelope, not the same bits. (Sampler and Drums above have no random draws here.)
+        var el: f64 = 0;
+        var pl_e: f64 = 0;
+        var ab: f64 = 0;
+        var aa: f64 = 0;
+        var bb: f64 = 0;
+        const w = 960; // 20 ms envelopes
+        var i: usize = 0;
+        while (i + w <= N) : (i += w) {
+            var x: f64 = 0;
+            var y: f64 = 0;
+            for (0..w) |j| {
+                x += pl[0][i + j] * pl[0][i + j];
+                y += (en[0][i + j] / g[0]) * (en[0][i + j] / g[0]);
+            }
+            pl_e += x;
+            el += y;
+            x = @sqrt(x / w);
+            y = @sqrt(y / w);
+            ab += x * y;
+            aa += x * x;
+            bb += y * y;
         }
-        try testing.expect(db <= -120 and peak(pl) > 0.05);
+        const level_db = 10 * std.math.log10(pl_e / el);
+        const env_corr = ab / @sqrt(aa * bb);
+        if (@abs(level_db) > 1 or env_corr < 0.98) std.debug.print("  specimen: level {d:.2} dB, envelope corr {d:.4}\n", .{ level_db, env_corr });
+        try testing.expect(@abs(level_db) <= 1 and env_corr >= 0.98 and peak(pl) > 0.05);
     }
 }
 

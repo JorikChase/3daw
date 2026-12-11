@@ -881,7 +881,7 @@ pub const Renderer = struct {
             const notes = if (t.inst_fx == i and w.nseg_n > 0) r.chunkNotes(w, x0 - r.pos, n) else &.{};
             const off: usize = @intCast(x0 - r.pos);
             const send = [2][2][]f32{ .{ w.padsend[0][0][off..][0..n], w.padsend[0][1][off..][0..n] }, .{ w.padsend[1][0][off..][0..n], w.padsend[1][1][off..][0..n] } };
-            graph.fx.processInst(f, if (automated) &f.box.ovr else &f.params, notes, x0, bl, br, &send, automated);
+            graph.fx.processInst(f, if (automated) &f.box.ovr else &f.params, notes, x0, g.bpm, bl, br, &send, automated);
             return;
         }
         const key: ?[2][]const f32 = if (f.key) |k| r.keyChunk(w, k, f.key_delay, f.key_pdc, x0, n) else null;

@@ -94,8 +94,11 @@ pub fn apply(p: *Project, gpa: std.mem.Allocator, c: P.Command) P.ApplyError!P.A
             var ids: std.ArrayList(Id) = .empty;
             defer ids.deinit(gpa);
             for (p.tracks.items[ti].clips.items) |x| if (x.lane == none) try ids.append(gpa, x.id);
-            for (p.tracks.items[ti].midi_clips.items) |x| if (x.lane == none) try ids.append(gpa, x.id);
             for (ids.items) |id| _ = try p.apply(gpa, .{ .remove_clip = .{ .clip = id } });
+            ids.clearRetainingCapacity();
+            // an instrument track's MIDI clips go with their own command (remove_clip is audio only)
+            for (p.tracks.items[ti].midi_clips.items) |x| if (x.lane == none) try ids.append(gpa, x.id);
+            for (ids.items) |id| _ = try p.apply(gpa, .{ .remove_midi_clip = .{ .clip = id } });
             ids.clearRetainingCapacity();
             for (p.tracks.items[ti].devices.items) |d| try ids.append(gpa, d.id);
             for (ids.items) |id| _ = try p.apply(gpa, .{ .remove_device = .{ .device = id } });

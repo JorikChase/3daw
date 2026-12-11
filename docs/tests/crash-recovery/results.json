@@ -1,26 +1,26 @@
 {
  "part": "crash-recovery",
  "date": "2026-12-11",
- "passed": 124,
- "total": 124,
+ "passed": 125,
+ "total": 125,
  "checks": [
   {
    "step": "saved",
    "id": "clean.after.save",
    "pass": true,
-   "detail": "{\"folder\": \"/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/Song.3daw\", \"unsaved\": false, \"recovered\": false, \"backup\": true, \"backup_written\": false, \"backup_current\": false, \"backup_ms\": 0, \"backups\": 0, \"backup_failing\": false, \"backup_build_us\": 0, \"backup_write_"
+   "detail": "{\"folder\": \"/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/Song.3daw\", \"unsaved\": false, \"recovered\": false, \"backup\": true, \"backup_written\": false, \"backup_current\": false, \"backup_ms\": 0, \"backups\": 0, \"backup_failing\": false, \"backup_build_us\": 0, \"backup_write_"
   },
   {
    "step": "saved",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.33 s after the last edit (UI 13 µs, worker 1.4 ms)"
+   "detail": "backup of the unsaved state on disk 0.33 s after the last edit (UI 26 µs, worker 1.7 ms)"
   },
   {
    "step": "saved",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4782 exit -9"
+   "detail": "pid 36602 exit -9"
   },
   {
    "step": "saved",
@@ -32,13 +32,13 @@
    "step": "saved",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Song\", \"saved\": \"2026-12-11 01:47\", \"undo_steps\": 4, \"untitled\": false}"
+   "detail": "{\"visible\": true, \"project\": \"Song\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 4, \"undo_dropped\": 0, \"untitled\": false, \"hovered\": true}"
   },
   {
    "step": "saved",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/Song.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/Song.3daw"
   },
   {
    "step": "saved",
@@ -62,19 +62,19 @@
    "step": "saved",
    "id": "matrix",
    "pass": true,
-   "detail": "SIGKILL after 4 edits → project + 4 undo steps back, unsaved, in its own folder: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/Song.3daw"
+   "detail": "SIGKILL after 4 edits → project + 4 undo steps back, unsaved, in its own folder: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/Song.3daw"
   },
   {
    "step": "saved-segv",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.76 s after the last edit (UI 13 µs, worker 1.7 ms)"
+   "detail": "backup of the unsaved state on disk 0.66 s after the last edit (UI 17 µs, worker 2.7 ms)"
   },
   {
    "step": "saved-segv",
    "id": "killed.SIGSEGV",
    "pass": true,
-   "detail": "pid 4784 exit -11"
+   "detail": "pid 36603 exit -11"
   },
   {
    "step": "saved-segv",
@@ -92,13 +92,13 @@
    "step": "saved-segv",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Song\", \"saved\": \"2026-12-11 01:47\", \"undo_steps\": 6, \"untitled\": false}"
+   "detail": "{\"visible\": true, \"project\": \"Song\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 6, \"undo_dropped\": 0, \"untitled\": false, \"hovered\": true}"
   },
   {
    "step": "saved-segv",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/Song.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/Song.3daw"
   },
   {
    "step": "saved-segv",
@@ -146,13 +146,13 @@
    "step": "untitled",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 2.01 s after the last edit (UI 7 µs, worker 1.8 ms)"
+   "detail": "backup of the unsaved state on disk 1.99 s after the last edit (UI 9 µs, worker 5.4 ms)"
   },
   {
    "step": "untitled",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4795 exit -9"
+   "detail": "pid 36681 exit -9"
   },
   {
    "step": "untitled",
@@ -164,13 +164,13 @@
    "step": "untitled",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 01:47\", \"undo_steps\": 5, \"untitled\": true}"
+   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 5, \"undo_dropped\": 0, \"untitled\": true}"
   },
   {
    "step": "untitled",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-4798/Untitled.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-36686/Untitled.3daw"
   },
   {
    "step": "untitled",
@@ -182,7 +182,7 @@
    "step": "untitled",
    "id": "untitled.folder",
    "pass": true,
-   "detail": "/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-4798/Untitled.3daw"
+   "detail": "/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-36686/Untitled.3daw"
   },
   {
    "step": "untitled",
@@ -194,7 +194,7 @@
    "step": "record",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.34 s after the last edit (UI 12 µs, worker 0.6 ms)"
+   "detail": "backup of the unsaved state on disk 0.36 s after the last edit (UI 19 µs, worker 1.3 ms)"
   },
   {
    "step": "record",
@@ -206,7 +206,7 @@
    "step": "record",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4805 exit -9"
+   "detail": "pid 36697 exit -9"
   },
   {
    "step": "record",
@@ -218,13 +218,13 @@
    "step": "record",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 01:47\", \"undo_steps\": 1, \"untitled\": true}"
+   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 1, \"undo_dropped\": 0, \"untitled\": true}"
   },
   {
    "step": "record",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-4807/Untitled.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-36698/Untitled.3daw"
   },
   {
    "step": "record",
@@ -242,13 +242,13 @@
    "step": "save-pause",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.35 s after the last edit (UI 22 µs, worker 0.7 ms)"
+   "detail": "backup of the unsaved state on disk 0.36 s after the last edit (UI 23 µs, worker 1.3 ms)"
   },
   {
    "step": "save-pause",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4814 exit -9"
+   "detail": "pid 36713 exit -9"
   },
   {
    "step": "save-pause",
@@ -266,13 +266,13 @@
    "step": "save-pause",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"SavePause\", \"saved\": \"2026-12-11 01:47\", \"undo_steps\": 1, \"untitled\": false}"
+   "detail": "{\"visible\": true, \"project\": \"SavePause\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 1, \"undo_dropped\": 0, \"untitled\": false}"
   },
   {
    "step": "save-pause",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/SavePause.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/SavePause.3daw"
   },
   {
    "step": "save-pause",
@@ -302,7 +302,7 @@
    "step": "save-crash",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.35 s after the last edit (UI 12 µs, worker 0.7 ms)"
+   "detail": "backup of the unsaved state on disk 0.35 s after the last edit (UI 13 µs, worker 0.9 ms)"
   },
   {
    "step": "save-crash",
@@ -326,13 +326,13 @@
    "step": "save-crash",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"SaveCrash\", \"saved\": \"2026-12-11 01:47\", \"undo_steps\": 1, \"untitled\": false}"
+   "detail": "{\"visible\": true, \"project\": \"SaveCrash\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 1, \"undo_dropped\": 0, \"untitled\": false}"
   },
   {
    "step": "save-crash",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/SaveCrash.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/SaveCrash.3daw"
   },
   {
    "step": "save-crash",
@@ -362,13 +362,13 @@
    "step": "snapshot",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.36 s after the last edit (UI 14 µs, worker 0.9 ms)"
+   "detail": "backup of the unsaved state on disk 0.34 s after the last edit (UI 16 µs, worker 0.7 ms)"
   },
   {
    "step": "snapshot",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4833 exit -9"
+   "detail": "pid 36727 exit -9"
   },
   {
    "step": "snapshot",
@@ -380,13 +380,13 @@
    "step": "snapshot",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 01:48\", \"undo_steps\": 1, \"untitled\": true}"
+   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 1, \"undo_dropped\": 0, \"untitled\": true}"
   },
   {
    "step": "snapshot",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-4838/Untitled.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-36729/Untitled.3daw"
   },
   {
    "step": "snapshot",
@@ -416,13 +416,13 @@
    "step": "render",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.36 s after the last edit (UI 13 µs, worker 1.3 ms)"
+   "detail": "backup of the unsaved state on disk 0.35 s after the last edit (UI 17 µs, worker 1.6 ms)"
   },
   {
    "step": "render",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4845 exit -9"
+   "detail": "pid 36733 exit -9"
   },
   {
    "step": "render",
@@ -434,13 +434,13 @@
    "step": "render",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 01:48\", \"undo_steps\": 2, \"untitled\": true}"
+   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 2, \"undo_dropped\": 0, \"untitled\": true}"
   },
   {
    "step": "render",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-4846/Untitled.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-36734/Untitled.3daw"
   },
   {
    "step": "render",
@@ -476,13 +476,13 @@
    "step": "missing",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.33 s after the last edit (UI 13 µs, worker 0.9 ms)"
+   "detail": "backup of the unsaved state on disk 0.36 s after the last edit (UI 18 µs, worker 1.1 ms)"
   },
   {
    "step": "missing",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4852 exit -9"
+   "detail": "pid 36739 exit -9"
   },
   {
    "step": "missing",
@@ -494,13 +494,13 @@
    "step": "missing",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Missing\", \"saved\": \"2026-12-11 01:48\", \"undo_steps\": 1, \"untitled\": false}"
+   "detail": "{\"visible\": true, \"project\": \"Missing\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 1, \"undo_dropped\": 0, \"untitled\": false}"
   },
   {
    "step": "missing",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/Missing.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/Missing.3daw"
   },
   {
    "step": "missing",
@@ -530,13 +530,13 @@
    "step": "again",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.36 s after the last edit (UI 12 µs, worker 1.0 ms)"
+   "detail": "backup of the unsaved state on disk 0.37 s after the last edit (UI 14 µs, worker 1.2 ms)"
   },
   {
    "step": "again",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4858 exit -9"
+   "detail": "pid 36744 exit -9"
   },
   {
    "step": "again",
@@ -554,13 +554,13 @@
    "step": "again",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 01:48\", \"undo_steps\": 2, \"untitled\": true}"
+   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 11:01\", \"undo_steps\": 2, \"undo_dropped\": 0, \"untitled\": true, \"hovered\": true}"
   },
   {
    "step": "again",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-4860/Untitled.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-36748/Untitled.3daw"
   },
   {
    "step": "again",
@@ -596,13 +596,13 @@
    "step": "readonly",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.35 s after the last edit (UI 15 µs, worker 0.7 ms)"
+   "detail": "backup of the unsaved state on disk 0.37 s after the last edit (UI 12 µs, worker 0.8 ms)"
   },
   {
    "step": "readonly-again",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 1.94 s after the last edit (UI 10 µs, worker 1.2 ms)"
+   "detail": "backup of the unsaved state on disk 1.94 s after the last edit (UI 7 µs, worker 1.2 ms)"
   },
   {
    "step": "readonly",
@@ -620,19 +620,19 @@
    "step": "two",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.35 s after the last edit (UI 11 µs, worker 0.7 ms)"
+   "detail": "backup of the unsaved state on disk 0.35 s after the last edit (UI 15 µs, worker 1.3 ms)"
   },
   {
    "step": "two-b",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.37 s after the last edit (UI 43 µs, worker 1.2 ms)"
+   "detail": "backup of the unsaved state on disk 0.34 s after the last edit (UI 17 µs, worker 1.3 ms)"
   },
   {
    "step": "two",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4871 exit -9"
+   "detail": "pid 36758 exit -9"
   },
   {
    "step": "two",
@@ -644,13 +644,13 @@
    "step": "two",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"TwoA\", \"saved\": \"2026-12-11 01:48\", \"undo_steps\": 1, \"untitled\": false}"
+   "detail": "{\"visible\": true, \"project\": \"TwoA\", \"saved\": \"2026-12-11 11:02\", \"undo_steps\": 1, \"undo_dropped\": 0, \"untitled\": false}"
   },
   {
    "step": "two",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/TwoA.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/TwoA.3daw"
   },
   {
    "step": "two",
@@ -668,31 +668,37 @@
    "step": "large",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 1.23 s after the last edit (UI 7182 µs, worker 191.4 ms)"
+   "detail": "backup of the unsaved state on disk 0.27 s after the last edit (UI 898 µs, worker 64.5 ms)"
   },
   {
    "step": "large",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4882 exit -9"
+   "detail": "pid 36769 exit -9"
+  },
+  {
+   "step": "large",
+   "id": "dialog.dropped",
+   "pass": true,
+   "detail": "offer {\"name\": \"Untitled\", \"saved_ms\": 1796983340485, \"undo_steps\": 30, \"undo_dropped\": 170}; dialog states {\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 11:02\", \"undo_steps\": 30, \"undo_dropped\": 170, \"untitled\": true}"
   },
   {
    "step": "large",
    "id": "offer.shown",
    "pass": true,
-   "detail": "offer for \"Untitled\", 200 undo steps (expected 200)"
+   "detail": "offer for \"Untitled\", 30 undo steps (expected 30)"
   },
   {
    "step": "large",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 01:48\", \"undo_steps\": 200, \"untitled\": true}"
+   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 11:02\", \"undo_steps\": 30, \"undo_dropped\": 170, \"untitled\": true}"
   },
   {
    "step": "large",
    "id": "recovered.unsaved",
    "pass": true,
-   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-4908/Untitled.3daw"
+   "detail": "unsaved True, recovered True, folder /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-36777/Untitled.3daw"
   },
   {
    "step": "large",
@@ -704,19 +710,19 @@
    "step": "large",
    "id": "matrix",
    "pass": true,
-   "detail": "SIGKILL with 65 tracks / 1024 clips → recovered with the full 200-step undo history; no UI stall: backup 0.72 s after the last edit, UI 843 µs, worker 66 ms, 227731 KiB; status_get p50 25.0 ms max 32.6 ms; 200 undo steps"
+   "detail": "SIGKILL with 65 tracks / 1024 clips, 200 undo steps → recovered with the last 30 undo steps (D124; the dialog says the 170 older ones are gone); no UI stall: backup 0.68 s after the last edit, UI 879 µs, worker 85 ms, 37358 KiB; status_get p50 28.5 ms max 47.1 ms; 30 undo steps"
   },
   {
    "step": "discard",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup of the unsaved state on disk 0.36 s after the last edit (UI 18 µs, worker 1.1 ms)"
+   "detail": "backup of the unsaved state on disk 0.35 s after the last edit (UI 15 µs, worker 1.0 ms)"
   },
   {
    "step": "discard",
    "id": "killed.SIGKILL",
    "pass": true,
-   "detail": "pid 4914 exit -9"
+   "detail": "pid 36782 exit -9"
   },
   {
    "step": "discard",
@@ -728,7 +734,7 @@
    "step": "discard",
    "id": "dialog.recovery",
    "pass": true,
-   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 01:48\", \"undo_steps\": 1, \"untitled\": true}"
+   "detail": "{\"visible\": true, \"project\": \"Untitled\", \"saved\": \"2026-12-11 11:02\", \"undo_steps\": 1, \"undo_dropped\": 0, \"untitled\": true, \"hovered\": true}"
   },
   {
    "step": "discard",
@@ -751,8 +757,9 @@
  ],
  "ab": [],
  "findings": [
-  "Backups were current 0.33–2.01 s after the last edit (debounce 0.3 s, at most one every 2 s, written on a worker).",
-  "Large project (65 tracks, 1024 clips, 200 undo steps): UI-thread cost 843 µs per backup, worker 65.92525 ms, 227731 KiB on disk; status_get round trip p50 25.0 ms, max 32.6 ms during backups.",
+  "Backups were current 0.27–1.99 s after the last edit (debounce 0.3 s, at most one every 2 s, written on a worker).",
+  "Large project (65 tracks, 1024 clips, 200 undo steps in the app, 30 in the backup): UI-thread cost 879 µs per backup, worker 85.386292 ms, 37358 KiB on disk; status_get round trip p50 28.5 ms, max 47.1 ms during backups.",
+  "D124 A/B, same large project: before the cap the backup held all 200 undo steps, 227731 KiB (222 MiB), worker 66 ms, backup 0.72 s after the last edit; now it holds the last 30, 37358 KiB (16% of before), worker 85.386292 ms, backup 0.68 s after the last edit. Recovery restores 30 steps; the dialog says the older 170 are gone.",
   "The crash handler does not write a backup (not async-signal-safe); a crash loses at most the edits of the last ~2 s.",
   "SIGSEGV cases leave macOS crash reports (`3daw-*.ips`) by design; listed in results.json, not counted as failures."
  ],
@@ -786,37 +793,38 @@
  "data": {
   "backup_seconds": [
    0.33,
-   0.76,
-   2.01,
+   0.66,
+   1.99,
+   0.36,
+   0.36,
+   0.35,
    0.34,
    0.35,
-   0.35,
    0.36,
-   0.36,
-   0.33,
-   0.36,
-   0.35,
+   0.37,
+   0.37,
    1.94,
    0.35,
-   0.37,
-   1.23,
-   0.36
+   0.34,
+   0.27,
+   0.35
   ],
   "large": {
    "tracks": 65,
    "clips": 1024,
-   "build_s": 9.4,
-   "backup_after_last_edit_s": 0.72,
-   "backup_build_us": 843,
-   "backup_write_ms": 65.92525,
-   "status_ms_p50": 25.0,
-   "status_ms_max": 32.6,
-   "backup_bytes": 233197223
+   "build_s": 10.4,
+   "backup_after_last_edit_s": 0.68,
+   "backup_build_us": 879,
+   "backup_write_ms": 85.386292,
+   "status_ms_p50": 28.5,
+   "status_ms_max": 47.1,
+   "backup_bytes": 38254703,
+   "undo_after_recover": 30
   },
   "expected_crash_reports": [
-   "3daw-2026-12-11-014758.ips",
-   "3daw-2026-12-11-014811.ips",
-   "3daw-2026-12-11-014825.ips"
+   "3daw-2026-12-11-110200.ips",
+   "3daw-2026-12-11-110201.000.ips",
+   "3daw-2026-12-11-110201.ips"
   ],
   "matrix": [
    {
@@ -824,7 +832,7 @@
     "kill": "SIGKILL after 4 edits",
     "expect": "project + 4 undo steps back, unsaved, in its own folder",
     "pass": true,
-    "detail": "/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/Song.3daw"
+    "detail": "/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/Song.3daw"
    },
    {
     "case": "saved-segv",
@@ -919,10 +927,10 @@
    },
    {
     "case": "large",
-    "kill": "SIGKILL with 65 tracks / 1024 clips",
-    "expect": "recovered with the full 200-step undo history; no UI stall",
+    "kill": "SIGKILL with 65 tracks / 1024 clips, 200 undo steps",
+    "expect": "recovered with the last 30 undo steps (D124; the dialog says the 170 older ones are gone); no UI stall",
     "pass": true,
-    "detail": "backup 0.72 s after the last edit, UI 843 µs, worker 66 ms, 227731 KiB; status_get p50 25.0 ms max 32.6 ms; 200 undo steps"
+    "detail": "backup 0.68 s after the last edit, UI 879 µs, worker 85 ms, 37358 KiB; status_get p50 28.5 ms max 47.1 ms; 30 undo steps"
    },
    {
     "case": "discard",
@@ -939,7 +947,7 @@
     "detail": ""
    }
   ],
-  "wall_seconds": 63.3,
-  "app_log_tail": "ate.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\ninfo: recovery: unsaved work of \"Untitled\" from 2026-12-11 01:48 can be recovered (/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/prefs/recovery/4914)\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-4915/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:56456/mcp  (Ctrl-C to quit)\ninfo: recovery: discarded the backup of \"Untitled\"\ninfo: Discarded the unsaved changes of Untitled\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n\n----- launch --prefs /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-pqel_ew2/prefs\ninfo: 3DAW d91ff8f-20261211 starting; macOS 26.6.2; pid 4917\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.538 (build 538); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-4917/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 67.4,
+  "app_log_tail": "son; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\ninfo: recovery: unsaved work of \"Untitled\" from 2026-12-11 11:02 can be recovered (/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/prefs/recovery/36782)\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-36783/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61921/mcp  (Ctrl-C to quit)\ninfo: recovery: discarded the backup of \"Untitled\"\ninfo: Discarded the unsaved changes of Untitled\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n\n----- launch --prefs /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-crash-recovery-ouptnyo6/prefs\ninfo: 3DAW 29a2614-20261211 starting; macOS 26.6.2; pid 36788\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.553 (build 553); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-36788/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61930/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

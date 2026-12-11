@@ -282,13 +282,16 @@ fn build(app: *App, sig: Sig) !*Worker {
     w.snap.dir = try a.dupe(u8, s.dir.?);
     w.snap.current = try app.project.clone(gpa);
     const h = &app.history;
-    const total = h.undo_stack.items.len + h.redo_stack.items.len;
+    // D124: only the last `max_steps` undo steps (and the nearest redo steps) go into a backup
+    const undo = rec.keptUndo(Project, h.undo_stack.items);
+    const redo = rec.keptRedo(Project, h.redo_stack.items);
+    const total = undo.len + redo.len;
     w.revs = try gpa.alloc(u64, total);
     var fresh: std.ArrayList(rec.Fresh) = .empty;
     errdefer for (fresh.items) |*f| f.project.deinit(gpa);
     var names = try a.alloc([]const u8, total);
     var i: usize = 0;
-    for ([_][]const Project{ h.undo_stack.items, h.redo_stack.items }) |list| for (list) |*p| {
+    for ([_][]const Project{ undo, redo }) |list| for (list) |*p| {
         names[i] = try std.fmt.allocPrint(a, "e{d}-{d}.json", .{ s.gen, p.revision });
         w.revs[i] = p.revision;
         if (!s.written.contains(p.revision)) {
@@ -309,8 +312,10 @@ fn build(app: *App, sig: Sig) !*Worker {
         .untitled = app.isUntitled(),
         .saved_ms = nowMs(app.io),
         .current = try std.fmt.allocPrint(a, "c{d}.json", .{s.seq}),
-        .undo = names[0..h.undo_stack.items.len],
-        .redo = names[h.undo_stack.items.len..],
+        .undo = names[0..undo.len],
+        .redo = names[undo.len..],
+        .undo_dropped = h.undo_stack.items.len - undo.len,
+        .redo_dropped = h.redo_stack.items.len - redo.len,
         .media = media,
     };
     return w;
@@ -352,6 +357,7 @@ fn showOffer(app: *App, w: *ui.Window) void {
     o.setName(if (m.name.len > 0) m.name else std.fs.path.stem(m.folder));
     o.setWhen(rec.fmtTime(m.saved_ms, &tb));
     o.steps = @intCast(@min(m.undo.len, std.math.maxInt(u32)));
+    o.dropped = @intCast(@min(m.undo_dropped, std.math.maxInt(u32)));
     o.untitled = m.untitled;
     w.view.dialog = .recovery;
 }
@@ -497,6 +503,6 @@ pub fn mcpStatus(app: *const App) mcp.host.ProjectStatus {
         .missing_media = @import("missing_ctl.zig").counts(app).media,
         .missing_plugins = @import("missing_ctl.zig").counts(app).plugins,
     };
-    if (s.offer) |*f| out.offer = .{ .name = f.manifest().name, .saved_ms = f.manifest().saved_ms, .undo_steps = @intCast(f.manifest().undo.len) };
+    if (s.offer) |*f| out.offer = .{ .name = f.manifest().name, .saved_ms = f.manifest().saved_ms, .undo_steps = @intCast(f.manifest().undo.len), .undo_dropped = @intCast(@min(f.manifest().undo_dropped, std.math.maxInt(u32))) };
     return out;
 }

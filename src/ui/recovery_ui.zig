@@ -56,14 +56,14 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .tag = .dialog,
             .role = "dialog",
             .name = "Recover unsaved work",
-            .states = k.fmt(",\"project\":{f},\"saved\":{f},\"undo_steps\":{d},\"untitled\":{}", .{ std.json.fmt(o.name(), .{}), std.json.fmt(o.when(), .{}), o.steps, o.untitled }),
+            .states = k.fmt(",\"project\":{f},\"saved\":{f},\"undo_steps\":{d},\"undo_dropped\":{d},\"untitled\":{}", .{ std.json.fmt(o.name(), .{}), std.json.fmt(o.when(), .{}), o.steps, o.dropped, o.untitled }),
             .dir = .column,
             .pad = .{ .l = 20, .r = 20, .t = 16, .b = 14 },
             .gap = 6,
             .w = .fixed,
             .wv = 460,
             .h = .fixed,
-            .hv = 176,
+            .hv = if (o.dropped > 0) 200 else 176,
             .clip = true,
             .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 64 }, .z = 30, .capture = true },
             .custom = drawFill,
@@ -73,6 +73,9 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
         line(k, "3DAW did not quit normally last time.", .sm, t.text_primary);
         line(k, k.fmt("Unsaved changes to \"{s}\" were backed up at {s}.", .{ o.name(), o.when() }), .sm, t.text_primary);
         line(k, if (o.steps > 0) k.fmt("Recover them? The project opens unsaved, with its {d} undo step{s}.", .{ o.steps, if (o.steps == 1) "" else "s" }) else "Recover them? The project opens unsaved.", .micro, t.text_secondary);
+        // D124: backups keep the last 30 undo steps; say what is gone
+        var gb: [160]u8 = undefined;
+        if (o.dropped > 0) line(k, k.fmt("{s}", .{olderGone(&gb, o.dropped)}), .micro, t.text_secondary);
         line(k, "Discard deletes the backup; the last saved version stays as it is.", .micro, t.text_dim);
         k.leaf(.{ .h = .grow });
         k.box(.{ .w = .grow, .h = .fixed, .hv = 28, .gap = 10, .cross = .center });
@@ -83,6 +86,11 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
     }
     k.finish();
     k.emit(e, v.kitSink());
+}
+
+/// D124: the dialog's line about the undo steps a backup did not keep.
+pub fn olderGone(buf: []u8, dropped: u32) []const u8 {
+    return std.fmt.bufPrint(buf, "Backups keep the last 30 undo steps: the {d} older step{s} {s} gone.", .{ dropped, if (dropped == 1) "" else "s", if (dropped == 1) "is" else "are" }) catch "Backups keep the last 30 undo steps: older steps are gone.";
 }
 
 fn line(k: *vw.LK, s: []const u8, face: anytype, color: tk.Rgba) void {
@@ -102,4 +110,10 @@ test "recovery offer keeps whole UTF-8 characters" {
     long[96] = 0xa9;
     o.setName(&long);
     try testing.expectEqual(@as(usize, 95), o.name().len);
+}
+
+test "D124: the recovery dialog says how many older undo steps are gone" {
+    var b: [160]u8 = undefined;
+    try testing.expectEqualStrings("Backups keep the last 30 undo steps: the 170 older steps are gone.", olderGone(&b, 170));
+    try testing.expectEqualStrings("Backups keep the last 30 undo steps: the 1 older step is gone.", olderGone(&b, 1));
 }
