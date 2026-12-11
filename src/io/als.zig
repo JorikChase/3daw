@@ -163,6 +163,8 @@ pub const Counts = struct {
     /// ... of which without their settings (parameter-list presets, AU targets).
     vst2_defaults: usize = 0,
     automated_params: usize = 0,
+    /// D100: track Volume / Pan envelopes imported as automation lanes.
+    automation_imported: usize = 0,
     tempo_automated: bool = false,
     media_copied: usize = 0,
     media_converted: usize = 0,
@@ -574,7 +576,15 @@ const TrackX = struct {
     // D75: session clips (each knows its slot) and the slot being read
     session: std.ArrayList(ClipX) = .empty,
     n_slots: usize = 0,
+    // D100: mixer automation — the Volume / Pan AutomationTarget ids and the track's envelopes
+    vol_target: []const u8 = "",
+    pan_target: []const u8 = "",
+    envs: std.ArrayList(EnvX) = .empty,
 };
+
+/// D100: one track envelope: its target id and its events (beats, value); the default event
+/// (time −63072000, the value before the first breakpoint) is kept at time −1.
+const EnvX = struct { target: []const u8, events: std.ArrayList([2]f64) = .empty };
 
 const SetX = struct {
     creator: []const u8 = "",
@@ -599,6 +609,13 @@ fn eqPath(s: []const []const u8, base: usize, comptime path: []const []const u8)
     if (s.len != base + path.len) return false;
     inline for (path, 0..) |p, i| if (!std.mem.eql(u8, s[base + i], p)) return false;
     return true;
+}
+
+/// D100: a Live mixer automation value → 3DAW's normalised lane value (see `mixerAutomation`).
+fn autoNorm(param: u32, x: f64) f32 {
+    if (param == core.project.params.track_pan) return @floatCast(std.math.clamp((x + 1) / 2, 0, 1));
+    const db = 20 * std.math.log10(@max(x, 1e-12));
+    return if (db <= -60) 0 else @floatCast(std.math.clamp((db + 60) / 66, 0, 1));
 }
 
 fn fnum(v: ?[]const u8) f64 {
@@ -627,6 +644,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
     var env_depth: usize = 0;
     var env_points: usize = 0;
     var env_target: []const u8 = "";
+    var env_events: std.ArrayList([2]f64) = .empty;
     var main_base: usize = 0;
 
     while (true) {
@@ -648,7 +666,9 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                 if (env_depth != 0 and L > env_depth) {
                     if (eqPath(s, env_depth, &.{ "EnvelopeTarget", "PointeeId" })) env_target = val orelse "";
                     if (L == env_depth + 3 and std.mem.eql(u8, s[env_depth], "Automation") and std.mem.eql(u8, s[env_depth + 1], "Events")) {
-                        if (fnum(t.attr("Time")) > default_event_time + 1) env_points += 1;
+                        const tm = fnum(t.attr("Time"));
+                        if (tm > default_event_time + 1) env_points += 1;
+                        if (std.mem.eql(u8, t.name, "FloatEvent")) try env_events.append(ar, .{ if (tm > default_event_time + 1) tm else -1, fnum(t.attr("Value")) });
                     }
                     continue;
                 }
@@ -678,6 +698,10 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         tr.volume = fnum(val);
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Pan", "Manual" })) {
                         tr.pan = fnum(val);
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Volume", "AutomationTarget" })) {
+                        tr.vol_target = t.attr("Id") orelse "";
+                    } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Pan", "AutomationTarget" })) {
+                        tr.pan_target = t.attr("Id") orelse "";
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "Speaker", "Manual" })) {
                         tr.speaker = isTrue(val);
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "Mixer", "SoloSink" })) {
@@ -726,6 +750,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         env_depth = L;
                         env_points = 0;
                         env_target = "";
+                        env_events = .empty;
                     }
                     continue;
                 }
@@ -793,7 +818,11 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                 if (env_depth != 0 and L == env_depth) {
                     env_depth = 0;
                     if (std.mem.eql(u8, stack.items[2], "Tracks")) {
-                        if (env_points > 0) counts.automated_params += 1;
+                        if (env_points > 0) {
+                            counts.automated_params += 1;
+                            if (track) |*tp| try tp.envs.append(ar, .{ .target = env_target, .events = env_events });
+                        }
+                        env_events = .empty;
                     } else try set.main_envs.append(ar, .{ env_target, env_points });
                 }
                 if (dev != null and L == dev_depth) {
@@ -1130,6 +1159,7 @@ const Builder = struct {
         if (c.vst2_plugins > 0) try b.line("{d} VST2 plug-ins skipped: not installed as VST3/AU (3DAW does not host VST2)", .{c.vst2_plugins});
         const handled = c.plugins_imported + c.vst2_plugins + c.eq8_imported + c.utility_imported + c.builtins_skipped;
         if (c.devices > handled) try b.line("{d} other devices skipped (on the main track, or plug-ins without an id)", .{c.devices - handled});
+        if (c.automation_imported > 0) try b.line("{d} volume/pan automations imported as lanes", .{c.automation_imported});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
         if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
         if (c.session_clips > c.session_clips_imported) try b.line("{d} session clips skipped", .{c.session_clips - c.session_clips_imported});
@@ -1149,6 +1179,34 @@ const Builder = struct {
         if (c.media_unsupported > 0) try b.line("{d} samples in unsupported formats (placeholders, convert and relink)", .{c.media_unsupported});
     }
 
+    /// D100: Live's Volume and Pan automation → a 3DAW track-gain / track-pan lane. Volume
+    /// events are linear amplitude → dB → the lane's normalised value (the engine's
+    /// `automation.fromReal(.gain_db)`: −60…+6 dB linear, at or below −60 dB = silence); pan
+    /// −1…1 → 0…1. The default event (the value before the first breakpoint) goes at tick 0;
+    /// a step (two events at one time) keeps its order one tick apart.
+    fn mixerAutomation(b: *Builder, tid: core.Id, tr: *const TrackX) !void {
+        const counts = &b.report.counts;
+        for (tr.envs.items) |*e| {
+            const param: u32 = if (tr.vol_target.len > 0 and std.mem.eql(u8, e.target, tr.vol_target))
+                core.project.params.track_gain
+            else if (tr.pan_target.len > 0 and std.mem.eql(u8, e.target, tr.pan_target))
+                core.project.params.track_pan
+            else
+                continue;
+            if (e.events.items.len == 0) continue;
+            const lane = try b.cmd(.{ .add_auto_lane = .{ .track = tid, .addr = .{ .owner = tid, .param = param } } });
+            var last: core.Tick = -1;
+            for (e.events.items) |ev| {
+                var tick = time.quarters(@max(ev[0], 0));
+                if (tick <= last) tick = last + 1;
+                last = tick;
+                _ = try b.cmd(.{ .add_auto_point = .{ .lane = lane, .tick = tick, .value = autoNorm(param, ev[1]) } });
+            }
+            counts.automated_params -|= 1;
+            counts.automation_imported += 1;
+        }
+    }
+
     fn audioTrack(b: *Builder, tr: *TrackX, tempo: f64) !void {
         const counts = &b.report.counts;
         const name = if (tr.name.len > 0) tr.name else tr.user_name;
@@ -1160,6 +1218,7 @@ const Builder = struct {
         if (!tr.speaker) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
         if (tr.solo) _ = try b.cmd(.{ .set_track_solo = .{ .track = tid, .on = true } });
         try b.devices(tid, name, tr);
+        try b.mixerAutomation(tid, tr);
 
         const k = tempo / 60.0; // beats per second
         for (tr.clips.items) |*c| {
@@ -1286,6 +1345,7 @@ const Builder = struct {
         if (!tr.speaker) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
         if (tr.solo) _ = try b.cmd(.{ .set_track_solo = .{ .track = tid, .on = true } });
         try b.devices(tid, name, tr);
+        try b.mixerAutomation(tid, tr);
         if (role == .group) b.report.counts.groups_imported += 1 else b.report.counts.returns_imported += 1;
         return tid;
     }
@@ -1411,6 +1471,7 @@ const Builder = struct {
         if (!tr.speaker) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
         if (tr.solo) _ = try b.cmd(.{ .set_track_solo = .{ .track = tid, .on = true } });
         try b.devices(tid, name, tr);
+        try b.mixerAutomation(tid, tr);
         for (tr.clips.items) |*c| {
             if (!c.midi) continue;
             counts.arrangement_midi_clips += 1;
@@ -2530,6 +2591,49 @@ test "D100: compressed samples go through Options.decode into WAV media; without
         try testing.expectEqual(@as(usize, 0), r.report.counts.media_decoded);
         try testing.expectEqual(@as(usize, 1), r.report.counts.media_unsupported);
     }
+}
+
+test "D100: Live Volume and Pan automation import as track-gain / track-pan lanes" {
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks><AudioTrack Id="1"><DeviceChain><Mixer>
+        \\<Volume><Manual Value="0.25"/><AutomationTarget Id="5"/></Volume><Pan><Manual Value="0"/><AutomationTarget Id="6"/></Pan></Mixer></DeviceChain>
+        \\<AutomationEnvelopes><Envelopes>
+        \\<AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="5"/></EnvelopeTarget><Automation><Events>
+        \\<FloatEvent Id="1" Time="-63072000" Value="1"/><FloatEvent Id="2" Time="4" Value="0.5"/><FloatEvent Id="3" Time="8" Value="0.5"/><FloatEvent Id="4" Time="8" Value="1"/>
+        \\</Events></Automation></AutomationEnvelope>
+        \\<AutomationEnvelope Id="1"><EnvelopeTarget><PointeeId Value="6"/></EnvelopeTarget><Automation><Events>
+        \\<FloatEvent Id="1" Time="-63072000" Value="0"/><FloatEvent Id="2" Time="2" Value="-1"/>
+        \\</Events></Automation></AutomationEnvelope>
+        \\<AutomationEnvelope Id="2"><EnvelopeTarget><PointeeId Value="99"/></EnvelopeTarget><Automation><Events>
+        \\<FloatEvent Id="1" Time="-63072000" Value="0"/><FloatEvent Id="2" Time="2" Value="1"/>
+        \\</Events></Automation></AutomationEnvelope>
+        \\</Envelopes></AutomationEnvelopes></AudioTrack></Tracks>
+        \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
+    ;
+    var r = try importAlsBytes(testing.allocator, testing.io, xml, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only });
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), r.report.counts.automation_imported);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.automated_params); // target 99: not the mixer
+    const t = &r.project.tracks.items[0];
+    try testing.expectEqual(@as(usize, 2), t.auto_lanes.items.len);
+    const P = core.project;
+    try testing.expectEqual(P.params.track_gain, t.auto_lanes.items[0].addr.param);
+    try testing.expectEqual(t.id, t.auto_lanes.items[0].addr.owner);
+    try testing.expectEqual(P.params.track_pan, t.auto_lanes.items[1].addr.param);
+    const pts = t.auto_points.items;
+    try testing.expectEqual(@as(usize, 6), pts.len);
+    // volume: 0 dB at the start, −6.02 dB at beat 4, the step at beat 8 kept in order
+    try testing.expectEqual(@as(core.Tick, 0), pts[0].tick);
+    try testing.expectApproxEqAbs(@as(f32, 60.0 / 66.0), pts[0].value, 1e-6);
+    try testing.expectEqual(time.quarters(4), pts[1].tick);
+    try testing.expectApproxEqAbs(@as(f32, (60.0 - 6.0206) / 66.0), pts[1].value, 1e-5);
+    try testing.expectEqual(time.quarters(8), pts[2].tick);
+    try testing.expectEqual(time.quarters(8) + 1, pts[3].tick);
+    try testing.expectApproxEqAbs(@as(f32, 60.0 / 66.0), pts[3].value, 1e-6);
+    // pan: centre, then hard left at beat 2
+    try testing.expectApproxEqAbs(@as(f32, 0.5), pts[4].value, 1e-6);
+    try testing.expectEqual(time.quarters(2), pts[5].tick);
+    try testing.expectApproxEqAbs(@as(f32, 0), pts[5].value, 1e-6);
 }
 
 test "D69: Live take lanes import as playlists with their clips; unfolded lanes are shown" {
