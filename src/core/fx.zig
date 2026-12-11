@@ -621,9 +621,13 @@ pub const fm = struct {
     /// feedback of operators A–D (55 … 58)
     pub const feedback = 55;
     pub const voices = 59;
+    /// Retrigger mode: a key played again takes over its own voice
+    pub const retrigger = 60;
+    /// which oscillators restart their phase on a note (bit 0 = A), hidden state
+    pub const retrig_mask = 61;
 };
 const fm_specs = blk: {
-    var o: [60]Spec = undefined;
+    var o: [62]Spec = undefined;
     const names = [_][]const u8{ "A", "B", "C", "D" };
     for (0..4) |i| {
         const n = names[i];
@@ -650,6 +654,8 @@ const fm_specs = blk: {
     o[fm.time] = .{ .name = "Time", .min = 0.01, .max = 100, .def = 1, .scale = .log };
     for (0..4) |i| o[fm.feedback + i] = .{ .name = names[i] ++ " Feedback", .unit = "%", .min = 0, .max = 1, .def = 0 };
     o[fm.voices] = .{ .name = "Voices", .min = 1, .max = 16, .def = 16 };
+    o[fm.retrigger] = .{ .name = "Retrigger", .min = 0, .max = 1, .def = 0, .scale = .toggle };
+    o[fm.retrig_mask] = .{ .name = "Phase reset", .min = 0, .max = 15, .def = 15, .automatable = false, .hidden = true };
     break :blk o;
 };
 

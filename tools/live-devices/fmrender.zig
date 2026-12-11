@@ -28,12 +28,24 @@ pub fn main(init: std.process.Init) !void {
             }
             if (std.mem.eql(u8, f, "on")) o.on = v > 0.5;
             if (std.mem.eql(u8, f, "fixed")) o.fixed = v > 0.5;
+            if (std.mem.eql(u8, f, "retrig")) o.retrig = v > 0.5;
         } else {
             inline for (.{ "volume", "pan", "tone", "spread", "transpose", "time" }) |name| {
                 if (std.mem.eql(u8, k, name)) @field(p, name) = v;
             }
             if (std.mem.eql(u8, k, "alg")) p.alg = @intFromFloat(v);
-            inline for (.{ "index", "vel_db", "tone_hz", "spread_st", "fb" }) |name| {
+            if (std.mem.eql(u8, k, "retrigger")) p.retrigger = v > 0.5;
+
+            if (std.mem.eql(u8, k, "voices")) p.voices = @intFromFloat(v);
+            if (std.mem.startsWith(u8, k, "mods")) {
+                if (p.route == null) p.route = .{ .mods = .{ 0, 0, 0, 0 }, .carriers = 0 };
+                p.route.?.mods[k[4] - '0'] = @intFromFloat(v);
+            }
+            if (std.mem.eql(u8, k, "car")) {
+                if (p.route == null) p.route = .{ .mods = .{ 0, 0, 0, 0 }, .carriers = 0 };
+                p.route.?.carriers = @intFromFloat(v);
+            }
+            inline for (.{ "index", "tone_hz", "spread_st", "fb" }) |name| {
                 if (std.mem.eql(u8, k, "k." ++ name)) @field(p.k, name) = v;
             }
         }

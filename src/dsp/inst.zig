@@ -461,7 +461,9 @@ pub const Sampler = struct {
 
     fn noteOn(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, e: Ev, x: i64) void {
         const mode: u8 = @intFromFloat(p[F.sampler.mode]);
-        const vel7: u8 = @intFromFloat(std.math.clamp(@round(e.value * 127), 1, 127));
+        // Live picks a velocity zone by the whole part of the (float) velocity (§3d)
+        const v127 = e.value * 127;
+        const vel7: u8 = @intFromFloat(std.math.clamp(if (p[F.sampler.live] >= 0.5) @floor(v127 + 1e-3) else @round(v127), 1, 127));
         const glide = p[F.sampler.glide] > 0;
         if (s.n_held < s.held.len) {
             s.held[s.n_held] = e.key;
@@ -639,11 +641,15 @@ pub const Sampler = struct {
     }
 };
 
-/// D100 live-devices: Live Simpler's velocity → volume (`amt` = Vel, 0..1), fitted on renders of
-/// our own notes (§3d).
+/// D100 live-devices: Live Simpler's velocity → volume (`amt` = Vol < Vel, 0..1): straight in dB
+/// over velocity, 0 dB at velocity 70, 50.8 dB per unit of `amt` across the range. Measured on
+/// Live 12.2.7 renders of the Grand Piano rack at Vol < Vel 0.8 (13 notes, residual ≤ 0.02 dB,
+/// §3d); proportional in `amt` is assumed (only 0 and 0.8 were measured).
 pub fn liveVelGain(vel: f32, amt: f32) f32 {
-    return 1 - amt + amt * vel;
+    return std.math.pow(f32, 10, amt * live_vel_db * (vel - live_vel_zero) / 20);
 }
+pub const live_vel_db: f32 = 50.8;
+pub const live_vel_zero: f32 = 70.0 / 127.0;
 /// Live Simpler's velocity → filter cutoff, in octaves (`amt` = Freq < Vel, 0..1).
 pub fn liveVelOct(vel: f32, amt: f32) f32 {
     return amt * vel;
@@ -1193,7 +1199,10 @@ pub const Fm = struct {
             .spread = p[P.spread],
             .transpose = p[P.transpose],
             .time = p[P.time],
+            .retrigger = p[P.retrigger] >= 0.5,
+            .voices = @intFromFloat(std.math.clamp(@round(p[P.voices]), 1, fm.max_voices)),
         };
+        const mask: u8 = @intFromFloat(std.math.clamp(@round(p[P.retrig_mask]), 0, 15));
         for (&o.ops, 0..) |*op, i| {
             const g = struct {
                 fn f(pp: *const [F.max_params]f32, ii: usize, k: usize) f32 {
@@ -1214,6 +1223,7 @@ pub const Fm = struct {
                 .r_ms = g(p, i, P.release),
                 .vel = g(p, i, P.vel),
                 .fb = p[P.feedback + i],
+                .retrig = (mask >> @intCast(i)) & 1 != 0,
             };
         }
         return o;
@@ -1565,4 +1575,11 @@ test "D125: a note's seed is (start tick, key, device): not its id, the same at 
     // no musical time (a plug-in host stopped): the song sample stands in
     const nt: Ev = .{ .offset = 0, .kind = .on, .key = 60 };
     try std.testing.expect(noteSeed(1, nt, 100) != noteSeed(1, nt, 101));
+}
+
+test "D100 live-devices: Live Simpler velocity law (straight in dB, 0 dB at velocity 70)" {
+    // measured at Vol < Vel 0.8: velocity 125.8 → +17.85 dB, 2.0 → −21.76 dB re velocity 70
+    try testing.expectApproxEqAbs(@as(f32, 17.85), 20 * std.math.log10(liveVelGain(125.8 / 127.0, 0.8)), 0.05);
+    try testing.expectApproxEqAbs(@as(f32, -21.76), 20 * std.math.log10(liveVelGain(2.0 / 127.0, 0.8)), 0.05);
+    try testing.expectEqual(@as(f32, 1), liveVelGain(0.2, 0));
 }

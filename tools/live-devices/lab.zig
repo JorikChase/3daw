@@ -102,6 +102,43 @@ pub fn main(init: std.process.Init) !void {
         try w.print("{{\"mid\":{d:.2},\"side\":{d:.2},\"l\":{d:.2},\"r\":{d:.2},\"corr\":{d:.4}}}\n", .{ db(mm / nn), db(ss / nn), db(ll / nn), db(rr / nn), lr / @sqrt(@max(ll * rr, 1e-30)) });
         return;
     }
+    if (std.mem.eql(u8, cmd, "peaklist")) {
+        // lab peaklist <wav> <start_s> <len_s> <f0> <floor_db>: local maxima (Hann, 2^16 bins)
+        // within 60 dB of the strongest: frequency / f0 and dB re the strongest
+        const s0: usize = @intFromFloat(f(args[3]) * sr);
+        const n: usize = @min(@as(usize, @intFromFloat(f(args[4]) * sr)), 1 << 16);
+        const f0 = f(args[5]);
+        const floor = f(args[6]);
+        const L = 1 << 16;
+        const re = try ar.alloc(f64, L);
+        const im = try ar.alloc(f64, L);
+        const mag = try ar.alloc(f64, L / 2);
+        @memset(re, 0);
+        @memset(im, 0);
+        for (0..n) |i| {
+            const hw = 0.5 - 0.5 * @cos(2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n)));
+            const j = @min(s0 + i, N - 1);
+            re[i] = hw * 0.5 * (@as(f64, ch(&a, 0)[j]) + ch(&a, 1)[j]);
+        }
+        fft(re, im);
+        var top: f64 = -400;
+        for (0..L / 2) |k| {
+            mag[k] = 10 * std.math.log10(re[k] * re[k] + im[k] * im[k] + 1e-30);
+            top = @max(top, mag[k]);
+        }
+        try w.print("{{\"top_db\":{d:.1},\"peaks\":[", .{top});
+        var first = true;
+        for (2..L / 2 - 2) |k| {
+            if (mag[k] < top + floor) continue;
+            if (mag[k] < mag[k - 1] or mag[k] < mag[k + 1] or mag[k] < mag[k - 2] or mag[k] < mag[k + 2]) continue;
+            const off = 0.5 * (mag[k - 1] - mag[k + 1]) / (mag[k - 1] - 2 * mag[k] + mag[k + 1]);
+            const hz = (@as(f64, @floatFromInt(k)) + off) * sr / L;
+            try w.print("{s}[{d:.3},{d:.1}]", .{ if (first) "" else ",", hz / f0, mag[k] - top });
+            first = false;
+        }
+        try w.writeAll("]}\n");
+        return;
+    }
     if (std.mem.eql(u8, cmd, "peakf")) {
         // lab peakf <wav> <start_s> <len_s> <fmin> <fmax>: strongest partial in [fmin, fmax]
         // (Hann, zero-padded to 2^18, parabolic interpolation on dB), Hz and dB

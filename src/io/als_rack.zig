@@ -86,6 +86,107 @@ pub fn parse(ar: std.mem.Allocator, raw: []const u8) !Node {
     return root orelse error.BadXml;
 }
 
+// ------------------------------------------------------------------ rack macros
+
+const rack_tags = [_][]const u8{ "InstrumentGroupDevice", "AudioEffectGroupDevice", "DrumGroupDevice", "MidiEffectGroupDevice" };
+
+fn isRack(tag: []const u8) bool {
+    for (rack_tags) |t| if (std.mem.eql(u8, t, tag)) return true;
+    return false;
+}
+
+/// Live's mixer fader: position (0..1) → dB, read from Live 12.2.7's own display of a chain
+/// volume (0.05 steps; above 0.4 it is 40 dB per unit, 0 dB at 0.85). Position 0 = −70 dB here
+/// (the mapping range's floor).
+const fader_db = [_]f64{ -70, -57.2, -48.6, -41.0, -34.4, -28.8, -24.2, -20.6, -18.0, -16.0, -14.0, -12.0, -10.0, -8.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0 };
+
+fn faderDb(x: f64) f64 {
+    const u = std.math.clamp(x, 0, 1) * 20;
+    const i: usize = @min(@as(usize, @intFromFloat(@floor(u))), 19);
+    return fader_db[i] + (fader_db[i + 1] - fader_db[i]) * (u - @as(f64, @floatFromInt(i)));
+}
+fn faderPos(db: f64) f64 {
+    if (db <= fader_db[0]) return 0;
+    for (0..20) |i| if (db <= fader_db[i + 1]) {
+        return (@as(f64, @floatFromInt(i)) + (db - fader_db[i]) / (fader_db[i + 1] - fader_db[i])) / 20;
+    };
+    return 1;
+}
+
+/// How a macro sweeps a parameter between its mapping's Min and Max (Live maps in the control's
+/// own display space): measured on Live 12.2.7 (§3d) — envelope/time controls geometrically
+/// (Release 50 … 8000 ms at 60/127 → 550 ms), mixer volumes along the fader, the rest linearly.
+const Curve = enum { linear, geometric, fader };
+
+fn curveOf(tag: []const u8, parent: []const u8) Curve {
+    if (std.mem.eql(u8, tag, "Volume") and std.mem.eql(u8, parent, "MixerDevice")) return .fader;
+    if (std.mem.endsWith(u8, tag, "Time") or std.mem.eql(u8, tag, "Freq") or std.mem.eql(u8, tag, "Frequency") or std.mem.eql(u8, tag, "Cutoff")) return .geometric;
+    return .linear;
+}
+
+/// Resolve rack macro mappings in place: every parameter mapped to a macro (`KeyMidi` with
+/// Channel 16, controller = macro index) of its enclosing rack gets the value that macro gives
+/// it, written into its `Manual`. A rack's own macros may be mapped to the outer rack's, so racks
+/// resolve outside in. Switches use the mapping's `MidiCCOnOffThresholds` (Min ≤ Max: on inside
+/// [Min, Max]; Min > Max: off inside [Max, Min]) — measured on Live 12.2.7 (§3d).
+pub fn applyMacros(ar: std.mem.Allocator, root: *Node) !void {
+    try macroWalk(ar, root, null, "");
+}
+
+fn macroWalk(ar: std.mem.Allocator, n: *Node, macros: ?*const [16]f64, parent: []const u8) !void {
+    if (macros) |m| try mapOne(ar, n, m, parent);
+    var mine: [16]f64 = undefined;
+    var inner = macros;
+    if (isRack(n.tag)) {
+        // the rack's macro knobs first (they may be mapped to the outer rack's macros)
+        for (n.kids) |*k| if (std.mem.startsWith(u8, k.tag, "MacroControls.")) {
+            if (macros) |m| try mapOne(ar, k, m, n.tag);
+        };
+        for (0..16) |i| {
+            var buf: [24]u8 = undefined;
+            const nm = std.fmt.bufPrint(&buf, "MacroControls.{d}", .{i}) catch unreachable;
+            mine[i] = n.manual(nm, 0);
+        }
+        inner = &mine;
+    }
+    for (n.kids) |*k| {
+        if (isRack(n.tag) and std.mem.startsWith(u8, k.tag, "MacroControls.")) continue;
+        try macroWalk(ar, k, inner, n.tag);
+    }
+}
+
+fn mapOne(ar: std.mem.Allocator, n: *Node, macros: *const [16]f64, parent: []const u8) !void {
+    const km = n.child("KeyMidi") orelse return;
+    if ((km.num("Channel") orelse 0) != 16) return;
+    const k: usize = @intFromFloat(std.math.clamp(km.num("NoteOrController") orelse return, 0, 15));
+    const mv = std.math.clamp(macros[k], 0, 127);
+    var val: ?f64 = null;
+    var flag: ?bool = null;
+    if (n.child("MidiControllerRange")) |r| {
+        const lo = r.num("Min") orelse return;
+        const hi = r.num("Max") orelse return;
+        const t = mv / 127;
+        val = switch (curveOf(n.tag, parent)) {
+            .linear => lo + (hi - lo) * t,
+            .geometric => if (lo > 0 and hi > 0) lo * std.math.pow(f64, hi / lo, t) else lo + (hi - lo) * t,
+            .fader => blk: {
+                const a = faderPos(20 * std.math.log10(@max(lo, 1e-7)));
+                const b = faderPos(20 * std.math.log10(@max(hi, 1e-7)));
+                const db = faderDb(a + (b - a) * t);
+                break :blk if (db <= -70) 0 else std.math.pow(f64, 10, db / 20);
+            },
+        };
+    } else if (n.child("MidiCCOnOffThresholds")) |th| {
+        const lo = th.num("Min") orelse 64;
+        const hi = th.num("Max") orelse 127;
+        flag = if (lo <= hi) (mv >= lo and mv <= hi) else !(mv >= hi and mv <= lo);
+    } else return;
+    for (n.kids) |*c| if (std.mem.eql(u8, c.tag, "Manual")) {
+        c.value = if (flag) |f| (if (f) "true" else "false") else try std.fmt.allocPrint(ar, "{d}", .{val.?});
+        return;
+    };
+}
+
 // ------------------------------------------------------------------ racks
 
 pub const Range = struct {
@@ -325,6 +426,8 @@ pub const Simpler = struct {
             r.fenv_on = fl.manual("Envelope/IsOn", 0) >= 0.5;
             r.fenv_amount = fl.manual("Envelope/Amount", 0);
             if (fl.manual("ModByLfo", 0) != 0) try r.lost.append(ar, "filter LFO");
+        if (r.filter_on and r.ftype == 4) try r.lost.append(ar, "Morph filter (imported open)");
+        if (r.filter_on and r.ftype != 4) try r.lost.append(ar, "exact filter response (3DAW's filter, Live's cutoff and resonance)");
         }
         if (s.manual("Lfo/IsOn", 0) >= 0.5) try r.lost.append(ar, "LFO");
         if (s.manual("AuxEnv/IsOn", 0) >= 0.5) try r.lost.append(ar, "aux envelope");
@@ -394,6 +497,38 @@ pub const VelMap = struct {
     }
 };
 
+/// Live MidiVelocity with Drive = Compand = −0.165 (the Grand Piano preset's default "Soft /
+/// Hard" macro), no randomness, full ranges: velocity 1 … 127 → the velocity Live plays (float),
+/// recorded from Live 12.2.7's output on our own notes (§3d). Other curves are not modelled yet.
+const gp_velocity_curve = [127]f32{
+    1.992, 1.992, 1.992, 1.992, 2.074, 2.497, 2.965, 3.471, 4.013, 4.588,
+    5.193, 5.827, 6.488, 7.175, 7.885, 8.617, 9.372, 10.146, 10.939, 11.750,
+    12.579, 13.424, 14.284, 15.159, 16.048, 16.950, 17.864, 18.790, 19.726, 20.672,
+    21.628, 22.593, 23.566, 24.546, 25.533, 26.526, 27.525, 28.528, 29.535, 30.546,
+    31.560, 32.576, 33.594, 34.612, 35.631, 36.649, 37.667, 38.682, 39.695, 40.705,
+    41.710, 42.711, 43.707, 44.696, 45.678, 46.653, 47.618, 48.574, 49.520, 50.454,
+    51.375, 52.283, 53.176, 54.053, 54.913, 55.755, 56.576, 57.377, 58.154, 58.906,
+    59.631, 60.326, 60.990, 61.618, 62.208, 62.754, 63.252, 63.693, 64.067, 64.355,
+    64.501, 64.687, 65.001, 65.406, 65.885, 66.430, 67.036, 67.698, 68.413, 69.179,
+    69.993, 70.855, 71.762, 72.713, 73.709, 74.746, 75.826, 76.946, 78.107, 79.308,
+    80.549, 81.828, 83.146, 84.503, 85.897, 87.330, 88.799, 90.306, 91.850, 93.430,
+    95.047, 96.701, 98.391, 100.117, 101.878, 103.676, 105.509, 107.378, 109.283, 111.223,
+    113.198, 115.209, 117.255, 119.336, 121.452, 123.603, 125.789,
+};
+
+/// The velocity map of a MidiVelocity device we model as a table, or null.
+pub fn velCurve(d: *const Node) ?*const [127]f32 {
+    const near = struct {
+        fn f(x: f64, y: f64) bool {
+            return @abs(x - y) < 0.004;
+        }
+    }.f;
+    if (!near(d.manual("Drive", 0), -0.165354) or !near(d.manual("Compand", 0), -0.165354)) return null;
+    if (d.manual("Random", 0) != 0 or d.manual("Operation", 0) == 1 or d.manual("Mode", 0) != 0) return null;
+    if (d.manual("Lowest", 1) > 1 or d.manual("Range", 127) < 126 or d.manual("MinOut", 1) > 1 or d.manual("MaxOut", 127) < 127) return null;
+    return &gp_velocity_curve;
+}
+
 /// Simpler's settings → 3DAW sampler params (`core.fx.sampler`), as (param, real value) pairs.
 /// With `live` = 1 the sampler runs Live's envelope, velocity and filter-modulation laws.
 pub fn samplerParams(s: *const Simpler, out: *[32][2]f32) []const [2]f32 {
@@ -421,11 +556,12 @@ pub fn samplerParams(s: *const Simpler, out: *[32][2]f32) []const [2]f32 {
     put(out, &n, F.vel_amp, s.vel_vol);
     put(out, &n, F.glide, s.glide_ms);
     put(out, &n, F.rr, 0);
-    // filter: 0 off, 1 LP 12, 2 LP 24, 3 HP 12, 4 BP 12 (Live's Morph: X 0 = LP, .5 = BP, 1 = HP)
+    // filter: 0 off, 1 LP 12, 2 LP 24, 3 HP 12, 4 BP 12. Live's Morph filter (type 4) at X 0,
+    // 230 Hz, Vel 100 % measured transparent (the Grand Piano rack with the filter on and off
+    // differs by 0.08 LU, §3d), so Morph imports open until its law is measured
     var ft: f64 = 0;
-    if (s.filter_on) {
-        const t: i64 = if (s.ftype == 4) (if (s.morph < 0.25) 0 else if (s.morph < 0.75) 2 else 1) else s.ftype;
-        ft = switch (t) {
+    if (s.filter_on and s.ftype != 4) {
+        ft = switch (s.ftype) {
             0 => if (s.slope24) 2 else 1,
             1 => 3,
             2 => 4,
@@ -467,8 +603,9 @@ pub fn operatorParams(ar: std.mem.Allocator, op: *const Node, out: *[64][2]f32, 
         const o = op.child(nm) orelse return error.NotFlat;
         const coarse = o.manual("Tune/Coarse", 1);
         const fine = o.manual("Tune/Fine", 0);
-        // Coarse 0 is the 0.5 ratio; Fine adds thousandths of the coarse step (fitted, §3d)
-        const ratio = if (coarse < 0.5) 0.5 * (1 + fine / 1000) else coarse + fine / 1000;
+        // Coarse 0 is the 0.5 ratio; Fine scales it by 1 + Fine/1000 (measured, §3d: Coarse 2
+        // Fine 370 plays at 2.74 × the note)
+        const ratio = (if (coarse < 0.5) 0.5 else coarse) * (1 + fine / 1000);
         put(out, &n, F.op(i, F.on), o.manual("IsOn", 1));
         put(out, &n, F.op(i, F.ratio), ratio);
         put(out, &n, F.op(i, F.fixed), o.manual("Tune/FixedFrequencyOn", 0));
@@ -492,12 +629,24 @@ pub fn operatorParams(ar: std.mem.Allocator, op: *const Node, out: *[64][2]f32, 
     }
     const g = op.child("Globals") orelse return error.NotFlat;
     const vol = g.manual("Volume", 0.25);
+    const alg: usize = @intFromFloat(std.math.clamp(g.manual("Algorithm", 0), 0, 10));
+    if (!@import("dsp").inst.fm.known[alg]) try lost.append(ar, "exact routing of this algorithm (approximated)");
     put(out, &n, F.algorithm, g.manual("Algorithm", 0));
     put(out, &n, F.volume, if (vol <= 1e-7) -70 else 20 * std.math.log10(vol));
     put(out, &n, F.pan, g.manual("Panorama", 0));
     put(out, &n, F.tone, g.manual("Tone", 0.7));
     put(out, &n, F.spread, g.manual("SpreadAmount", 0) / 100);
     put(out, &n, F.transpose, g.manual("Transpose", 0));
+    put(out, &n, F.retrigger, g.manual("RetriggerMode", 0));
+    put(out, &n, F.voices, std.math.clamp(g.manual("NumVoices", 16), 1, 16));
+    var mask: f64 = 0;
+    for (0..4) |i| {
+        const nm = try std.fmt.bufPrint(&names[i], "Operator.{d}", .{i});
+        if (op.child(nm)) |o| if (o.manual("Retrigger", 1) >= 0.5) {
+            mask += @floatFromInt(@as(u8, 1) << @intCast(i));
+        };
+    }
+    put(out, &n, F.retrig_mask, mask);
     if (op.manual("Filter/OnOff", 0) >= 0.5) try lost.append(ar, "filter");
     if (op.manual("PitchEnv/PitchEnvOn", 0) >= 0.5) try lost.append(ar, "pitch envelope");
     if (op.manual("Shaper/Type", 0) != 0) try lost.append(ar, "shaper");
@@ -513,6 +662,35 @@ pub fn operatorParams(ar: std.mem.Allocator, op: *const Node, out: *[64][2]f32, 
 }
 
 const testing = std.testing;
+
+test "D100 rack macros: linear, geometric, fader and switch mappings (Live 12.2.7 values)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const xml =
+        \\<InstrumentGroupDevice><MacroControls.0><Manual Value="0" /></MacroControls.0><MacroControls.1><Manual Value="56" /></MacroControls.1><MacroControls.2><Manual Value="60" /></MacroControls.2><MacroControls.3><Manual Value="107.950005" /></MacroControls.3><MacroControls.4><Manual Value="65" /></MacroControls.4>
+        \\<Branches><InstrumentBranch><DeviceChain><MidiToAudioDeviceChain><Devices>
+        \\ <GlueCompressor><On><KeyMidi><Channel Value="16" /><NoteOrController Value="0" /></KeyMidi><Manual Value="true" /><MidiCCOnOffThresholds><Min Value="1" /><Max Value="0" /></MidiCCOnOffThresholds></On></GlueCompressor>
+        \\ <Eq8><Gain><KeyMidi><Channel Value="16" /><NoteOrController Value="1" /></KeyMidi><Manual Value="0" /><MidiControllerRange><Min Value="12" /><Max Value="-12" /></MidiControllerRange></Gain>
+        \\  <IsOn><KeyMidi><Channel Value="16" /><NoteOrController Value="4" /></KeyMidi><Manual Value="true" /><MidiCCOnOffThresholds><Min Value="65" /><Max Value="63" /></MidiCCOnOffThresholds></IsOn></Eq8>
+        \\ <InstrumentGroupDevice><MacroControls.5><KeyMidi><Channel Value="16" /><NoteOrController Value="2" /></KeyMidi><Manual Value="0" /><MidiControllerRange><Min Value="0" /><Max Value="127" /></MidiControllerRange></MacroControls.5>
+        \\  <Branches><InstrumentBranch><DeviceChain><MidiToAudioDeviceChain><Devices><OriginalSimpler><ReleaseTime><KeyMidi><Channel Value="16" /><NoteOrController Value="5" /></KeyMidi><Manual Value="50" /><MidiControllerRange><Min Value="50" /><Max Value="8000" /></MidiControllerRange></ReleaseTime></OriginalSimpler></Devices></MidiToAudioDeviceChain></DeviceChain></InstrumentBranch></Branches></InstrumentGroupDevice>
+        \\</Devices></MidiToAudioDeviceChain></DeviceChain>
+        \\<MixerDevice><Volume><KeyMidi><Channel Value="16" /><NoteOrController Value="3" /></KeyMidi><Manual Value="1" /><MidiControllerRange><Min Value="0.0003162277571" /><Max Value="1.99526238" /></MidiControllerRange></Volume></MixerDevice>
+        \\</InstrumentBranch></Branches></InstrumentGroupDevice>
+    ;
+    var root = try parse(ar, xml);
+    try applyMacros(ar, &root);
+    const br = root.at("Branches/InstrumentBranch").?;
+    const devs = br.at("DeviceChain/MidiToAudioDeviceChain/Devices").?;
+    try testing.expect(!devs.kids[0].on()); // Glue at macro 0: off (off inside [0, 1])
+    try testing.expectApproxEqAbs(@as(f64, 1.417), devs.kids[1].manual("Gain", 9), 1e-3); // 12 → −12 at 56
+    try testing.expect(devs.kids[1].manual("IsOn", 1) == 0); // 65 lies in [63, 65]: off
+    // inner macro 5 follows outer macro 2 (60); release 50 … 8000 ms geometric → 550 ms (Live shows 550)
+    try testing.expectApproxEqAbs(@as(f64, 550), devs.kids[2].at("Branches/InstrumentBranch/DeviceChain/MidiToAudioDeviceChain/Devices/OriginalSimpler").?.manual("ReleaseTime", 0), 1);
+    // chain volume at macro 107.95 = fader 0.85 = 0 dB
+    try testing.expectApproxEqAbs(@as(f64, 1), br.manual("MixerDevice/Volume", 0), 0.01);
+}
 
 test "D100 rack: DOM, chains, Simpler zones and settings" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

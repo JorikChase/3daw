@@ -1084,6 +1084,8 @@ const Builder = struct {
     plugins: std.ArrayList(PluginNote) = .empty,
     states: std.ArrayList(KeptState) = .empty,
     made_media_dir: bool = false,
+    /// D100 live-devices: the current MIDI track's rack MIDI Velocity curve (applied to its notes).
+    vel_curve: ?*const [127]f32 = null,
     /// M4: Live built-ins with no mapping, by device tag → count.
     skipped: std.StringArrayHashMapUnmanaged(usize) = .empty,
 
@@ -1487,10 +1489,11 @@ const Builder = struct {
         const counts = &b.report.counts;
         if (d.raw.len == 0) return false;
         if (!std.mem.eql(u8, d.tag, "OriginalSimpler") and !std.mem.eql(u8, d.tag, "InstrumentGroupDevice")) return false;
-        const root = rack.parse(b.ar, d.raw) catch |e| switch (e) {
+        var root = rack.parse(b.ar, d.raw) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return false,
         };
+        try rack.applyMacros(b.ar, &root); // the values the rack's macros give its controls
         var flat = rack.flatten(b.ar, &root) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.NotFlat => return false,
@@ -1514,10 +1517,18 @@ const Builder = struct {
         // velocity ranges (exact for any linear map); anything else is reported
         var vmap: rack.VelMap = .{};
         for (flat.midi_fx.items) |m| {
-            if (std.mem.eql(u8, m.tag, "MidiVelocity")) if (rack.VelMap.of(m)) |x| {
-                vmap = x;
-                continue;
-            };
+            if (std.mem.eql(u8, m.tag, "MidiVelocity")) {
+                if (rack.VelMap.of(m)) |x| {
+                    vmap = x;
+                    continue;
+                }
+                // a measured curve: applied to the track's notes (what Live plays)
+                if (rack.velCurve(m)) |c| {
+                    b.vel_curve = c;
+                    try b.line("\"{s}\": the rack's MIDI Velocity curve is applied to the note velocities", .{track_name});
+                    continue;
+                }
+            }
             try b.line("\"{s}\": MIDI effect {s} inside the instrument rack not imported", .{ track_name, m.tag });
         }
         for (flat.voices.items) |v| {
@@ -1556,7 +1567,7 @@ const Builder = struct {
         for (flat.notes.items) |what| try b.line("\"{s}\": {s} not imported", .{ track_name, what });
         // the single chain's audio effects, then its volume/pan (after them, like the fader)
         for (flat.audio_fx.items) |n| {
-            var dx = try devxOf(b.ar, n.raw);
+            var dx = try devxOfNode(b.ar, n);
             try b.device(tid, track_name, &dx, envs);
         }
         if (flat.post_gain != 1 or flat.post_pan != 0) {
@@ -1598,6 +1609,24 @@ const Builder = struct {
             if (!dup) try b.line("\"{s}\": Operator {s} not imported", .{ track_name, what });
         }
         return true;
+    }
+
+    /// A rack chain's device after macro evaluation: built from the DOM (whose `Manual` values the
+    /// macros rewrote); plug-ins (state as element text) from their raw XML.
+    fn devxOfNode(ar: std.mem.Allocator, n: *const rack.Node) !plug.DevX {
+        if (std.mem.indexOf(u8, n.tag, "PluginDevice") != null) return devxOf(ar, n.raw);
+        var d: plug.DevX = .{ .tag = n.tag, .raw = n.raw, .bi = .{ .kind = plug.builtin.kindOf(n.tag) } };
+        var stack: std.ArrayList([]const u8) = .empty;
+        try fieldsOf(ar, &d, n, &stack);
+        return d;
+    }
+    fn fieldsOf(ar: std.mem.Allocator, d: *plug.DevX, n: *const rack.Node, stack: *std.ArrayList([]const u8)) !void {
+        for (n.kids) |*k| {
+            try stack.append(ar, k.tag);
+            plug.field(d, stack.items, k.value, "");
+            try fieldsOf(ar, d, k, stack);
+            _ = stack.pop();
+        }
     }
 
     /// A device element (`raw` XML, e.g. inside a rack chain) parsed the way the set's top-level
@@ -1689,6 +1718,8 @@ const Builder = struct {
     /// audio clips: one core clip per pass, each with the notes that start inside it).
     fn midiTrack(b: *Builder, tr: *TrackX) !core.Id {
         const counts = &b.report.counts;
+        b.vel_curve = null;
+        defer b.vel_curve = null;
         const name = if (tr.name.len > 0) tr.name else tr.user_name;
         const tid = try b.cmd(.{ .add_track = .{ .name = Name.from(name), .color = liveColor(tr.color), .kind = .midi } });
         const db = linToDb(tr.volume);
@@ -1774,7 +1805,8 @@ const Builder = struct {
         for (c.notes.items) |n| {
             if (n.t < lo - eps or n.t >= hi - eps) continue; // Live plays notes that start in the window
             if (n.key < 0 or n.key > 127) continue;
-            const vel: f32 = @floatCast(std.math.clamp(n.vel / 127, 1.0 / 127.0, 1));
+            const v_in = if (b.vel_curve) |cv| cv[@intFromFloat(std.math.clamp(@round(n.vel), 1, 127) - 1)] else n.vel;
+            const vel: f32 = @floatCast(std.math.clamp(v_in / 127, 1.0 / 127.0, 1));
             const nid = try b.cmd(.{ .add_note = .{ .clip = id, .tick = time.quarters(n.t - base), .length = @max(1, time.quarters(n.dur)), .key = @intCast(n.key), .velocity = vel } });
             if (!n.on) {
                 _ = try b.cmd(.{ .set_note_mute = .{ .note = nid, .on = true } });
