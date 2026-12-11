@@ -1,4 +1,5 @@
-//! D27/D68 areas in the view (docs/workspaces/README.md): workspace tabs, the area tree of the
+//! D27/D68 areas in the view (docs/workspaces/README.md): workspaces (D122: listed in the top bar's
+//! workspace menu, settings_menu.zig, and ⇧Space; no tab strip), the area tree of the
 //! active workspace laid out into `Layout`, area chrome (dividers, corner split/join hotspots,
 //! headers, the area menu), floating and detached areas, preset keymaps (⌥0–⌥8 focus, show/hide
 //! toggles), ⌘K actions and the MCP `area_*` / `workspace_*` operations.
@@ -87,7 +88,6 @@ pub const MenuOp = union(enum) {
     swap,
     ws_reset,
     ws_save,
-    ws_switch: u8,
 };
 
 pub const Menu = struct {
@@ -295,9 +295,8 @@ pub fn layoutFrom(v: *const View, s: *const at.Solution) Layout {
         L.live_bar = .{ .x = top.x, .y = top.y + L.top.h, .w = top.w, .h = Layout.live_bar_h };
     }
     L.lead = lead(v, top);
-    L.tabs_w = if (top.h > 0 and !statusInBar(v, s)) tabsWidthIn(v, L) + 8 else 0;
-    if (top.h > 0) L.tabs_x = tabsRect(v, L).x; // D77: the look toggle goes left of the tabs
-    L.theme_toggle = top.h > 0 and tabsMode(v, L) != .no_toggle;
+    // D122: no workspace tabs and no look toggle in the top bar any more (both are in the
+    // workspace menu by the Settings gear and in the ⇧Space palette)
     const cvm = @import("clip_view_midi.zig"); // MIDI Clip View: boxes left, piano roll right
     if (panel.w > 0 and cvm.embedded(v)) {
         L.pr_embed = true;
@@ -408,7 +407,7 @@ pub fn hosts(v: *const View, i: u16) bool {
     return i == v.ws.arr or i == v.ws.detail or i == v.ws.bar;
 }
 
-// ------------------------------------------------------------------ workspace tabs
+// ------------------------------------------------------------------ workspaces
 
 pub fn switchTo(v: *View, k: usize) void {
     if (k >= v.ws.list.items.len or k == v.ws.active) return;
@@ -540,6 +539,13 @@ extern fn fwrite(ptr: [*]const u8, size: usize, n: usize, f: *anyopaque) usize;
 extern fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
 extern fn rename(a: [*:0]const u8, b: [*:0]const u8) c_int;
 extern fn remove(path: [*:0]const u8) c_int;
+
+/// Delete a file (D122 rename / delete of user workspaces). The web page provides no `remove`:
+/// there a renamed or deleted workspace's old file stays (the web prefs are per browser).
+fn removeFile(pz: [*:0]const u8) void {
+    if (comptime @import("builtin").target.cpu.arch.isWasm()) return;
+    _ = remove(pz);
+}
 
 /// Small files via libc (the view has no Io instance; files are a few KB).
 pub fn readFileZ(a: std.mem.Allocator, path: []const u8) ![:0]u8 {
@@ -707,6 +713,158 @@ pub fn resetActive(v: *View) !void {
     sync(v);
 }
 
+// ------------------------------------------------------------------ D122: the workspace menu
+
+/// One workspace the top bar's workspace menu and the ⇧Space palette offer: an open one (`open`
+/// = its index in `list`) or a library preset not opened yet (`lib` = its index in `library`).
+pub const Entry = struct {
+    label: []const u8,
+    id: []const u8,
+    user: bool,
+    open: ?usize = null,
+    lib: ?usize = null,
+    active: bool = false,
+};
+
+/// Every workspace, built-in and the user's: the Live default first, then the open ones in
+/// order, then the presets on disk not open yet (a user workspace saved earlier, …).
+pub fn entries(v: *const View, out: []Entry) []Entry {
+    var n: usize = 0;
+    const def = findWs(v, wsp.live_default_id);
+    if (def) |k| {
+        const w = v.ws.list.items[k];
+        out[0] = .{ .label = w.label.slice(), .id = w.id.slice(), .user = w.user, .open = k, .active = k == v.ws.active };
+        n = 1;
+    }
+    for (v.ws.list.items, 0..) |w, k| {
+        if (n == out.len) return out[0..n];
+        if (def != null and def.? == k) continue;
+        out[n] = .{ .label = w.label.slice(), .id = w.id.slice(), .user = w.user, .open = k, .active = k == v.ws.active };
+        n += 1;
+    }
+    for (v.ws.library.items, 0..) |r, k| {
+        if (n == out.len) break;
+        if (findWs(v, r.id) != null) continue;
+        var dup = false; // a user file with a shipped id: one row
+        for (out[0..n]) |o| dup = dup or std.mem.eql(u8, o.id, r.id);
+        if (dup) continue;
+        // a shipped preset closed by a reset stays listed (it opens again on a click)
+        out[n] = .{ .label = r.label, .id = r.id, .user = r.user, .lib = k };
+        n += 1;
+    }
+    return out[0..n];
+}
+
+/// Show a workspace from `entries` (switch to it, or open the preset first).
+pub fn activate(v: *View, e: Entry) void {
+    if (e.open) |k| return switchTo(v, k);
+    if (e.lib) |k| if (k < v.ws.library.items.len) {
+        _ = openPreset(v, v.ws.library.items[k].id) catch |err| say(v, "Workspace: {s}", .{@errorName(err)});
+    };
+}
+
+/// D122: show the Live default (Arrange + Session), opening its preset if it is not open.
+/// False when there is no such preset (tests without the preset folder): the view stays put.
+pub fn openDefault(v: *View) bool {
+    if (findWs(v, wsp.live_default_id)) |k| {
+        switchTo(v, k);
+        return true;
+    }
+    _ = openPreset(v, wsp.live_default_id) catch return false;
+    return true;
+}
+
+/// Close open workspace `k` (its tab state is dropped; a preset stays in the library).
+fn dropWs(v: *View, k: usize) void {
+    if (k >= v.ws.list.items.len or v.ws.list.items.len < 2) return;
+    if (k == v.ws.active) {
+        // leave it first: the Live default, else its neighbour
+        const to = if (findWs(v, wsp.live_default_id)) |d| (if (d != k) d else if (k == 0) 1 else k - 1) else if (k == 0) 1 else k - 1;
+        switchTo(v, to);
+    }
+    freeWs(v.gpa, v.ws.list.items[k]);
+    _ = v.ws.list.orderedRemove(k);
+    if (v.ws.active > k) v.ws.active -= 1;
+    v.ws.saved_serial +%= 1;
+    v.aero.last_ws = std.math.maxInt(usize) - 1; // indices moved: re-check the workspace look (D78)
+}
+
+fn userPath(v: *const View, id: []const u8) ?[]const u8 {
+    for (v.ws.library.items) |r| if (r.user and std.mem.eql(u8, r.id, id)) return r.path;
+    return null;
+}
+
+/// Rename the active workspace. A user workspace is saved under the new name and its old file
+/// goes; a built-in one is kept and a renamed copy becomes the user's (shipped presets are
+/// never rewritten). Returns the new id.
+pub fn renameActive(v: *View, label: []const u8) ![]const u8 {
+    const name = std.mem.trim(u8, label, " \t");
+    if (name.len == 0) return error.EmptyName;
+    const old = cur(v);
+    var oldb: [64]u8 = undefined;
+    const old_id = oldb[0..old.id.slice().len];
+    @memcpy(old_id, old.id.slice());
+    const was_user = old.user;
+    var pb: [1024]u8 = undefined;
+    const old_path: ?[]const u8 = if (was_user) if (userPath(v, old_id)) |p| (std.fmt.bufPrint(&pb, "{s}", .{p}) catch null) else null else null;
+    const id = try saveUser(v, name);
+    if (was_user and !std.mem.eql(u8, id, old_id)) {
+        if (old_path) |p| {
+            var zb: [1030]u8 = undefined;
+            if (std.fmt.bufPrintZ(&zb, "{s}", .{p})) |pz| {
+                removeFile(pz.ptr);
+            } else |_| {}
+        }
+        if (findWs(v, old_id)) |k| dropWs(v, k);
+        rescan(v);
+    }
+    return cur(v).id.slice();
+}
+
+/// Delete the active user workspace: its file is kept as `<id>.zon.deleted` (out of the list,
+/// recoverable by renaming it back) and the view goes to the Live default.
+pub fn deleteActive(v: *View) !void {
+    const w = cur(v);
+    if (!w.user) return error.BuiltIn;
+    if (userPath(v, w.id.slice())) |p| {
+        var a: [1030]u8 = undefined;
+        var b: [1040]u8 = undefined;
+        const pz = try std.fmt.bufPrintZ(&a, "{s}", .{p});
+        const dz = try std.fmt.bufPrintZ(&b, "{s}.deleted", .{p});
+        removeFile(dz.ptr);
+        if (rename(pz.ptr, dz.ptr) != 0) return error.CannotWrite;
+    }
+    const k = v.ws.active;
+    if (v.ws.list.items.len < 2 and !openDefault(v)) return error.LastWorkspace;
+    dropWs(v, k);
+    rescan(v);
+    if (!cur(v).id.eql(wsp.live_default_id)) _ = openDefault(v);
+}
+
+/// D122 "Reset to the default setup": every open workspace back to its preset (the user's own
+/// files stay on disk and in the menu), Arrange + Session shown, the Live look on.
+pub fn resetAll(v: *View) void {
+    for (v.ws.list.items) |w| freeWs(v.gpa, w);
+    v.ws.list.clearRetainingCapacity();
+    v.ws.active = 0;
+    v.ws.detail = nil;
+    v.ws.arr = nil;
+    v.ws.bar = nil;
+    v.ws.menu.open = false;
+    v.ws.preview = .none;
+    initDefault(v);
+    openShipped(v);
+    if (findWs(v, wsp.live_default_id)) |k| {
+        v.ws.active = k;
+        loadSizes(v, cur(v));
+    } else restoreSizes(v, cur(v));
+    sync(v);
+    v.ws.saved_serial +%= 1;
+    v.aero.restore_set = false; // a workspace look (D78) has nothing to restore any more
+    v.aero.last_ws = v.ws.active;
+    v.req(.{ .set_look = .{ .id = wsp.live_default_look } });
+}
+
 fn sizesOut(v: *const View, w: *const Ws) wsp.ViewSizes {
     _ = w;
     return .{
@@ -755,7 +913,7 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
         };
         list[k] = try wsp.fromTree(a, &w.tree, &w.base, sz);
     }
-    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref) });
+    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .default_rev = wsp.default_rev });
 }
 
 /// Restore tabs from a prefs document (replaces the open tabs). False if it did not parse.
@@ -801,11 +959,15 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.bar = nil;
     v.fitSizes(); // saved in another window size (polish pass)
     sync(v);
+    // D122: a file from before the Live default whose active workspace is the old default
+    // (3DAW Default, what every install started in) moves to Arrange + Session once; any
+    // other saved choice, and every choice saved since, is kept
+    if (prefs.default_rev < wsp.default_rev and cur(v).id.eql(wsp.default_id)) _ = openDefault(v);
     return true;
 }
 
-/// App start: preset folders, then the saved tabs from prefs (else the shipped presets open as
-/// tabs, the 3DAW Default first). `prefs_dir` null = nothing is read or written (tests, CI).
+/// App start: preset folders, then the saved workspaces from prefs (else the shipped presets
+/// open, Arrange + Session shown: D122). `prefs_dir` null = nothing is read or written (tests, CI).
 pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void {
     var ub: [1024]u8 = undefined;
     const user: ?[]const u8 = if (prefs_dir) |d| std.fmt.bufPrint(&ub, "{s}/workspaces", .{d}) catch null else null;
@@ -825,6 +987,7 @@ pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void 
         }
     }
     openShipped(v);
+    _ = openDefault(v); // D122: a fresh start is the faithful Live setup
     v.ws.saved_key = prefsKey(v);
 }
 
@@ -1025,13 +1188,32 @@ pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
         if (b.key != key or !wsp.modsEql(b.mods, mods)) continue;
         if (runBinding(v, b)) return true;
     }
-    // workspace tabs: ⌘⌥← / ⌘⌥→ (Blender: Ctrl PageUp/PageDown)
+    // workspaces: ⌘⌥← / ⌘⌥→ (Blender: Ctrl PageUp/PageDown)
     if (mods.cmd and mods.alt and !mods.shift and (key == .left or key == .right)) {
         const n = v.ws.list.items.len;
         switchTo(v, if (key == .right) (v.ws.active + 1) % n else (v.ws.active + n - 1) % n);
         return true;
     }
+    // D122: ⌘⌥W opens the workspace menu (every workspace and look) at its button; arrows and
+    // Return pick. Tab reaches the button too, except where a workspace keeps Tab for itself
+    // (Arrange + Session: Live's view swap)
+    if (mods.cmd and mods.alt and !mods.shift and !mods.ctrl and key == .w) {
+        openWorkspaceMenu(v);
+        return true;
+    }
     return false;
+}
+
+/// D122: open the top bar's workspace menu under its button (also ⌘⌥W), the shown workspace hot.
+pub fn openWorkspaceMenu(v: *View) void {
+    const presence = @import("presence_ui.zig");
+    const cm = @import("ctx_menu.zig");
+    const r = presence.layoutsRect(v.layout());
+    cm.open(v, .layouts, @import("settings_menu.zig").layoutArea(v), presence.dropX(v, r), r.y + r.h + 2);
+    var eb: [64]Entry = undefined;
+    for (entries(v, &eb), 0..) |e, k| if (e.active and k < v.ctx.n) {
+        v.ctx.hot = @intCast(k); // the entries are the menu's first items, in order
+    };
 }
 
 fn runBinding(v: *View, b: wsp.Binding) bool {
@@ -1291,45 +1473,6 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
     }
 }
 
-/// Workspace tabs in the control bar (Blender: tabs on top), left of Share/Join.
-pub fn tabsRect(v: *const View, L: Layout) Rect {
-    const pl = plan(v, tabsRoom(v, L.top));
-    const w = planWidth(&pl);
-    return .{ .x = tabsRight(v, L.top) - w, .y = L.top.y + @round((L.top.h - 20) / 2), .w = w, .h = 20 };
-}
-
-fn tabsRight(v: *const View, top: Rect) f32 {
-    // while shared, the Chat button and extra avatars sit between the tabs and Share
-    return top.x + top.w - 392 - 12 - 70 + 40 - @import("collab_ui.zig").topReserve(v);
-}
-
-/// How the control bar holds the workspace tabs and the D77 look toggle when room runs out
-/// (polish pass; below ~1300 pt the tabs used to slide over the position and tempo fields):
-/// full labels → every tab shrunk (labels cut with "…") → the active tab plus the others that
-/// still fit, the rest behind a "+N" chip that opens the workspace menu (fl-pt) → also the
-/// look toggle gives way (it stays in ⌘K and MCP, D77).
-pub const TabsMode = enum { full, shrink, overflow, no_toggle };
-const tab_min: f32 = 56;
-pub const more_w: f32 = 30;
-/// The "+" (save as user preset) button and its gap.
-const add_w: f32 = 20;
-const max_tabs = 32;
-
-pub const Plan = struct {
-    mode: TabsMode = .full,
-    /// Width per tab (index = tab), 0 = behind the "+N" chip.
-    w: [max_tabs]f32 = @splat(0),
-    n: usize = 0,
-    hidden: usize = 0,
-    /// The "+" save button shows (the last stage drops it: the "+N" menu has the same item).
-    add: bool = true,
-};
-
-/// Room between the transport cluster and the tabs' right edge (look toggle + tabs + chips).
-fn tabsRoom(v: *const View, top: Rect) f32 {
-    return tabsRight(v, top) - (top.x + vw.transportEnd(top.w) + 8); // right of AUTO (view.transportRects)
-}
-
 /// macOS: the window buttons sit over the transparent title bar at the top-left. When the control
 /// bar is there, its left 78 pt are theirs (the transport starts at 84 in every look; a look
 /// never changes layout), except in fullscreen, where they only appear with the menu bar.
@@ -1338,151 +1481,6 @@ pub fn lead(v: *const View, top: Rect) f32 {
     if (v.fullscreen) return 0; // the buttons only show with the menu bar, over everything
     if (top.h > 0 and top.y < 20 and top.x < Layout.traffic_inset) return Layout.traffic_inset - top.x;
     return 0;
-}
-
-fn tabNatural(v: *const View, label: []const u8) f32 {
-    return @round(v.emitter(&.{}).measure(.xs_medium, label)) + 16;
-}
-
-pub fn plan(v: *const View, room: f32) Plan {
-    var p: Plan = .{ .n = @min(v.ws.list.items.len, max_tabs) };
-    if (p.n == 0) return p;
-    const n: f32 = @floatFromInt(p.n);
-    const tog = vw.theme_toggle_w + 6;
-    var nat: [max_tabs]f32 = undefined;
-    var sum: f32 = 0;
-    for (0..p.n) |k| {
-        nat[k] = tabNatural(v, v.ws.list.items[k].label.slice());
-        sum += nat[k];
-    }
-    if (sum + 2 * n + add_w + tog <= room) {
-        p.mode = .full;
-        for (0..p.n) |k| p.w[k] = nat[k];
-        return p;
-    }
-    if (n * (tab_min + 2) + add_w + tog <= room) {
-        p.mode = .shrink;
-        const avail = room - tog - add_w - 2 * n;
-        for (0..p.n) |k| p.w[k] = @max(tab_min, @floor(nat[k] * avail / sum));
-        // tabs held at tab_min can push the total past `avail` (then the strip ran left over
-        // AUTO); take the excess back from the tabs still above the minimum
-        var guard: usize = 0;
-        while (guard < 8) : (guard += 1) {
-            var tot: f32 = 0;
-            var flex: f32 = 0;
-            for (0..p.n) |k| {
-                tot += p.w[k];
-                if (p.w[k] > tab_min) flex += p.w[k] - tab_min;
-            }
-            const over = tot - avail;
-            if (over <= 0 or flex <= 0) break;
-            for (0..p.n) |k| if (p.w[k] > tab_min) {
-                p.w[k] = @max(tab_min, @floor(p.w[k] - over * (p.w[k] - tab_min) / flex) - 1);
-            };
-        }
-        return p;
-    }
-    // overflow: the active tab first, then the others in order while they fit
-    p.mode = .overflow;
-    var budget = room - tog - add_w - (more_w + 2);
-    if (budget < tab_min + 2) {
-        p.mode = .no_toggle;
-        p.add = false;
-        budget += tog + add_w;
-    }
-    const act = @min(v.ws.active, p.n - 1);
-    p.w[act] = std.math.clamp(budget - 2, 36, nat[act]);
-    var used = p.w[act] + 2;
-    for (0..p.n) |k| {
-        if (k == act) continue;
-        const wk = @min(nat[k], @max(tab_min, budget - used - 2));
-        if (p.hidden == 0 and wk >= tab_min and used + wk + 2 <= budget) {
-            p.w[k] = wk;
-            used += wk + 2;
-        } else p.hidden += 1;
-    }
-    return p;
-}
-
-fn planWidth(p: *const Plan) f32 {
-    var w: f32 = 0;
-    for (p.w[0..p.n]) |x| if (x > 0) {
-        w += x + 2;
-    };
-    if (p.hidden > 0) w += more_w + 2;
-    return w + (if (p.add) add_w else 0);
-}
-
-pub fn tabsMode(v: *const View, L: Layout) TabsMode {
-    return plan(v, tabsRoom(v, L.top)).mode;
-}
-
-/// Which tabs show in a control bar as wide as the window (`out[k]`); returns how many sit
-/// behind the "+N" chip.
-pub fn shownTabs(v: *const View, out: []bool) usize {
-    const p = plan(v, tabsRoom(v, .{ .w = v.w }));
-    for (out, 0..) |*o, k| o.* = k < p.n and p.w[k] > 0;
-    return p.hidden;
-}
-
-/// Width of the tab strip in this layout.
-pub fn tabsWidthIn(v: *const View, L: Layout) f32 {
-    const p = plan(v, tabsRoom(v, L.top));
-    return planWidth(&p);
-}
-
-/// The workspace menu (the "+N" chip): every open tab, then save/reset.
-pub fn openWsMenu(v: *View, x: f32, y: f32) void {
-    const m = &v.ws.menu;
-    m.* = .{ .open = true, .area = firstArea(v), .x = x, .y = y };
-    for (v.ws.list.items, 0..) |w, k| addItem(m, w.label.slice(), .{ .ws_switch = @intCast(k) }, k == v.ws.active, false);
-    addItem(m, "Save workspace as user preset", .ws_save, false, true);
-    addItem(m, "Reset workspace to its preset", .ws_reset, false, false);
-}
-
-pub fn emitTabs(v: *View, e: *draw.Emitter, L: Layout) void {
-    if (L.top.h <= 0) return;
-    const tok = &v.tok;
-    const r = tabsRect(v, L);
-    var x = r.x;
-    const pl = plan(v, tabsRoom(v, L.top));
-    const hidden = pl.hidden;
-    for (v.ws.list.items, 0..) |w, k| {
-        const tw = if (k < pl.n) pl.w[k] else 0;
-        if (tw <= 0) continue;
-        const tr = Rect{ .x = x, .y = r.y, .w = tw, .h = r.h };
-        const on = k == v.ws.active;
-        if (tok.look.skinned()) { // D76 Console: workspace tabs as notch tabs, active one lit
-            const prim = @import("prim.zig");
-            const c = tok.look.neon(.eq);
-            var st = tok.look.shapeOf(.header).style();
-            if (st.corner[1] == .chamfer) st.size = .{ 0, 8, 0, 0 };
-            if (on) prim.shape(e, tr, c, st, tr) else {
-                prim.shape(e, tr, tok.look.device_body, st, tr);
-                st.stroke = 1;
-                prim.shape(e, tr, tk.withAlpha(c, 110), st, tr);
-            }
-            vw.textFit(e, .xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) @import("skin.zig").onColor(c) else tok.text_secondary, tr.w - 12, tr);
-        } else {
-            e.rect(tr, if (on) tok.surface_hover else tok.surface_inset, tok.radius_sm, tr);
-            if (on) e.rect(.{ .x = tr.x + 4, .y = tr.y + tr.h - 2, .w = tr.w - 8, .h = 2 }, tok.accent, 0, tr);
-            vw.textFit(e, .xs_medium, w.label.slice(), tr.x + 8, tr.y + 14, if (on) tok.text_primary else tok.text_secondary, tr.w - 12, tr);
-        }
-        v.node(.{ .ws_tab = @intCast(k) }, tr, tr);
-        x += tw + 2;
-    }
-    if (hidden > 0) {
-        const mr = Rect{ .x = x, .y = r.y, .w = more_w, .h = r.h };
-        var mb: [8]u8 = undefined;
-        v.button(e, mr, std.fmt.bufPrint(&mb, "+{d}", .{hidden}) catch "+", false, tok.accent, mr);
-        v.node(.ws_more, mr, mr);
-        x += more_w + 2;
-    }
-    if (pl.add) {
-        const ar = Rect{ .x = x, .y = r.y, .w = 18, .h = r.h };
-        v.button(e, ar, "+", false, tok.accent, ar);
-        v.node(.ws_add, ar, ar);
-    }
 }
 
 /// The area / workspace menu (an overlay list; Esc or a click outside closes it).
@@ -1598,10 +1596,6 @@ fn runMenu(v: *View, k: usize) void {
             resetActive(v) catch |e| break :blk e;
             break :blk i;
         },
-        .ws_switch => |tab| blk: {
-            switchTo(v, tab);
-            break :blk i;
-        },
     };
     _ = r catch |e| say(v, "Area: {s}", .{@errorName(e)});
 }
@@ -1691,18 +1685,6 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods, cl
                 else => apply(v, i, .close),
             };
             _ = res catch |e| say(v, "Area: {s}", .{@errorName(e)});
-        },
-        .ws_tab => |k| {
-            if (right or clicks >= 2) {
-                switchTo(v, k);
-                openMenu(v, firstArea(v), x, y + 12);
-                return true;
-            }
-            switchTo(v, k);
-        },
-        .ws_more => openWsMenu(v, x - 120, y + 14),
-        .ws_add => {
-            _ = saveUser(v, "") catch |e| say(v, "Workspace: {s}", .{@errorName(e)});
         },
         .browser_row, .browser_folder, .overview, .info_body, .session_slot, .tool_pick => eds.pointerDown(v, target, x, y, clicks),
         .orb_spec, .orb_act, .orb_pond, .sample_orb => @import("aero_ui.zig").pointerDown(v, target, x, clicks),
@@ -1907,7 +1889,7 @@ pub const pal_base: u64 = 0x7a00_0000_0000;
 
 const PalAct = struct { title: []const u8, detail: []const u8, key: u64 };
 
-fn palActions(v: *const View, out: []PalAct, buf: *[4096]u8) []PalAct {
+fn palActions(out: []PalAct, buf: *[4096]u8) []PalAct {
     var n: usize = 0;
     var used: usize = 0;
     const put = struct {
@@ -1927,28 +1909,64 @@ fn palActions(v: *const View, out: []PalAct, buf: *[4096]u8) []PalAct {
     put(out, &n, buf, &used, "Area: open in its own window", "drag a float off the window", pal_base + 6);
     put(out, &n, buf, &used, "Area: dock back", "drag a float onto an area edge", pal_base + 7);
     put(out, &n, buf, &used, "Area: close", "", pal_base + 8);
-    put(out, &n, buf, &used, "Workspace: save as user preset", "", pal_base + 9);
-    put(out, &n, buf, &used, "Workspace: reset to preset", "", pal_base + 10);
     for (at.Editor.choosable, 0..) |e, k| {
         var tb: [48]u8 = undefined;
         const s = std.fmt.bufPrint(&tb, "Area: show {s}", .{e.label()}) catch continue;
         put(out, &n, buf, &used, s, "in the area under the pointer", pal_base + 0x100 + k);
     }
-    for (v.ws.library.items, 0..) |r, k| {
-        var tb: [64]u8 = undefined;
-        const s = std.fmt.bufPrint(&tb, "Workspace: {s}", .{r.label}) catch continue;
-        put(out, &n, buf, &used, s, if (r.user) "user preset" else "preset", pal_base + 0x200 + k);
-    }
-    for (v.ws.list.items, 0..) |w, k| {
-        var tb: [64]u8 = undefined;
-        const s = std.fmt.bufPrint(&tb, "Workspace: {s}", .{w.label.slice()}) catch continue;
-        var dup = false;
-        for (out[0..n]) |o| if (std.mem.eql(u8, o.title, s)) {
-            dup = true;
-        };
-        if (!dup) put(out, &n, buf, &used, s, "open tab", pal_base + 0x300 + k);
-    }
     return out[0..n];
+}
+
+const ws_aka = "workspaces layouts presets tabs";
+
+/// D122: "rename workspace <new name>" in ⇧Space renames the active workspace (the workspace
+/// menu's Rename… opens the palette on this text).
+pub const rename_prefix = "rename workspace ";
+
+fn renameArg(q: []const u8) ?[]const u8 {
+    const t = std.mem.trimStart(u8, q, " \t");
+    if (t.len < rename_prefix.len - 1 or !std.ascii.startsWithIgnoreCase(t, rename_prefix[0 .. rename_prefix.len - 1])) return null;
+    return std.mem.trim(u8, t[rename_prefix.len - 1 ..], " \t");
+}
+
+/// How well `q` finds `title` (null = not at all): every word of the query must be in the title,
+/// or in `aka` (other words for the kind of row: "theme" for a look), or (fuzzy, D122) have its
+/// letters in order in `name` with the first at a word start, so "arr ses", "edmx", "clsc" and
+/// "pat play" all find their rows.
+pub fn fuzzy(title: []const u8, name: []const u8, aka: []const u8, q: []const u8) ?f32 {
+    var it = std.mem.tokenizeAny(u8, q, " \t");
+    var sc: f32 = 0;
+    var words: f32 = 0;
+    while (it.next()) |w| {
+        words += 1;
+        if (std.ascii.indexOfIgnoreCase(title, w) != null) {
+            sc += 1;
+            continue;
+        }
+        if (std.ascii.indexOfIgnoreCase(aka, w) != null) {
+            sc += 0.7;
+            continue;
+        }
+        if (!subseq(name, w)) return null;
+        sc += 0.5;
+    }
+    if (words == 0) return 0.1;
+    return 0.3 + 0.4 * sc / words;
+}
+
+fn subseq(name: []const u8, w: []const u8) bool {
+    var start: usize = 0;
+    while (start < name.len) : (start += 1) {
+        if (start > 0 and std.ascii.isAlphanumeric(name[start - 1])) continue; // a word start
+        if (std.ascii.toLower(name[start]) != std.ascii.toLower(w[0])) continue;
+        var j: usize = 1;
+        for (name[start + 1 ..]) |c| {
+            if (j == w.len) break;
+            if (std.ascii.toLower(c) == std.ascii.toLower(w[j])) j += 1;
+        }
+        if (j == w.len) return true;
+    }
+    return false;
 }
 
 /// Add matching area/workspace actions to the ⌘K list (scopes All and Actions).
@@ -1956,9 +1974,46 @@ pub fn paletteItems(v: *View, q: []const u8, scope: T.PaletteScope, sink: *const
     if (scope != .all and scope != .actions) return;
     var buf: [64]PalAct = undefined;
     var sb: [4096]u8 = undefined;
-    for (palActions(v, &buf, &sb)) |a| {
+    for (palActions(&buf, &sb)) |a| {
         if (!matches(a.title, q)) continue;
         sink.add(.{ .section = .action, .key = a.key, .title = a.title, .detail = a.detail, .score = if (q.len == 0) 0.1 else 0.6 });
+    }
+    // D122: "Workspace: <name>" for every workspace, "Look: <name>" for every look
+    var tb: [96]u8 = undefined;
+    const w = cur(v);
+    if (renameArg(q)) |name| {
+        if (name.len == 0) {
+            sink.add(.{ .section = .action, .key = pal_base + 12, .title = std.fmt.bufPrint(&tb, "Workspace: rename \u{201c}{s}\u{201d} to …", .{w.label.slice()}) catch "Workspace: rename", .detail = "type the new name", .score = 0.9 });
+        } else {
+            sink.add(.{ .section = .action, .key = pal_base + 11, .title = std.fmt.bufPrint(&tb, "Workspace: rename \u{201c}{s}\u{201d} to \u{201c}{s}\u{201d}", .{ w.label.slice(), name }) catch "Workspace: rename", .detail = if (w.user) "Return renames it" else "a built-in one stays; yours is the renamed copy", .score = 0.95 });
+        }
+        return;
+    }
+    const ws_rows = [_]struct { title: []const u8, detail: []const u8, key: u64, when: bool }{
+        .{ .title = "Workspace: save as a new workspace", .detail = "the layout becomes yours, in the workspace menu", .key = pal_base + 9, .when = true },
+        .{ .title = "Workspace: reset to its preset", .detail = "", .key = pal_base + 10, .when = true },
+        .{ .title = "Workspace: rename …", .detail = "type: rename workspace <name>", .key = pal_base + 12, .when = true },
+        .{ .title = "Workspace: delete this one (yours)", .detail = "its file is kept as .deleted", .key = pal_base + 13, .when = w.user },
+        .{ .title = "Workspace: reset all to the default setup", .detail = "Arrange + Session, Classic look", .key = pal_base + 14, .when = true },
+    };
+    for (ws_rows) |r| if (r.when) {
+        if (fuzzy(r.title, r.title["Workspace: ".len..], ws_aka, q)) |sc| sink.add(.{ .section = .action, .key = r.key, .title = r.title, .detail = r.detail, .score = sc * 0.8 });
+    };
+    var eb: [64]Entry = undefined;
+    for (entries(v, &eb), 0..) |e, k| {
+        const title = std.fmt.bufPrint(&tb, "Workspace: {s}", .{e.label}) catch continue;
+        const sc = fuzzy(title, e.label, ws_aka, q) orelse continue;
+        const detail = if (e.active) "current workspace" else if (e.user) "yours" else if (e.id.len > 0 and std.mem.eql(u8, e.id, wsp.live_default_id)) "the default (Live)" else "built in";
+        sink.add(.{ .section = .action, .key = pal_base + 0x200 + k, .title = title, .detail = detail, .score = sc });
+    }
+    if (q.len == 0) return; // looks: typed only (never clutters the opening list)
+    const sm = @import("settings_menu.zig");
+    const cl = sm.currentLook(v);
+    for (sm.themes, 0..) |t, k| {
+        const title = std.fmt.bufPrint(&tb, "Look: {s}", .{t.label}) catch continue;
+        // "theme" still finds them (the rows were "Theme: …" before D122)
+        const sc = fuzzy(title, t.label, "themes looks skins colours appearance", q) orelse continue;
+        sink.add(.{ .section = .action, .key = pal_base + 0x400 + k, .title = title, .detail = if (cl != null and cl.? == k) "current look" else "switch the whole UI (colours, shapes, data styles)", .score = sc });
     }
 }
 
@@ -2000,14 +2055,37 @@ pub fn paletteRun(v: *View, key: u64) void {
             resetActive(v) catch |e| break :blk e;
             break :blk i;
         },
-        0x100...0x1ff => if (k - 0x100 < at.Editor.choosable.len) apply(v, i, .{ .set_editor = at.Editor.choosable[@intCast(k - 0x100)] }) else i,
-        0x200...0x2ff => blk: {
-            if (k - 0x200 >= v.ws.library.items.len) break :blk i;
-            _ = openPreset(v, v.ws.library.items[@intCast(k - 0x200)].id) catch |e| break :blk e;
+        11 => blk: {
+            var nb: [64]u8 = undefined;
+            const name = renameArg(v.pal.query()) orelse break :blk i;
+            const nm = nb[0..@min(name.len, nb.len)];
+            @memcpy(nm, name[0..nm.len]);
+            _ = renameActive(v, nm) catch |e| break :blk e;
+            say(v, "Workspace: {s}", .{cur(v).label.slice()});
             break :blk i;
         },
-        0x300...0x3ff => blk: {
-            switchTo(v, @intCast(k - 0x300));
+        12 => { // the hint row: open the palette again on "rename workspace "
+            @import("palette.zig").openWith(v, rename_prefix);
+            return;
+        },
+        13 => blk: {
+            deleteActive(v) catch |e| break :blk e;
+            break :blk i;
+        },
+        14 => blk: {
+            resetAll(v);
+            break :blk i;
+        },
+        0x100...0x1ff => if (k - 0x100 < at.Editor.choosable.len) apply(v, i, .{ .set_editor = at.Editor.choosable[@intCast(k - 0x100)] }) else i,
+        0x200...0x3ff => blk: {
+            var eb: [64]Entry = undefined;
+            const es = entries(v, &eb);
+            if (k - 0x200 < es.len) activate(v, es[@intCast(k - 0x200)]);
+            break :blk i;
+        },
+        0x400...0x4ff => blk: {
+            const sm = @import("settings_menu.zig");
+            if (k - 0x400 < sm.themes.len) v.req(.{ .set_look = .{ .id = sm.themes[@intCast(k - 0x400)].id } });
             break :blk i;
         },
         else => i,
@@ -2189,21 +2267,14 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var pb: [96]u8 = undefined;
     var vb: [256]u8 = undefined;
     var xb: [160]u8 = undefined;
-    try put(w, first, filter, .{ .id = "workspace", .parent = "app", .role = "tablist", .name = "Workspaces", .rect = if (L.top.h > 0) tabsRect(v, L) else .{}, .visible = L.top.h > 0, .value = try F(&vb, "{{\"active\":\"{s}\",\"label\":\"{s}\"}}", .{ cur(v).id.slice(), cur(v).label.slice() }) });
-    var x = tabsRect(v, L).x;
-    const pl = plan(v, tabsRoom(v, L.top));
-    const hidden = pl.hidden;
-    for (v.ws.list.items, 0..) |ws, k| {
-        const tw = if (k < pl.n) pl.w[k] else 0; // 0 = behind the "+N" chip
-        const vis = tw > 0;
-        try put(w, first, filter, .{ .id = try F(&idb, "workspace.tab.{s}", .{ws.id.slice()}), .parent = "workspace", .role = "tab", .name = ws.label.slice(), .rect = if (vis) .{ .x = x, .y = tabsRect(v, L).y, .w = tw, .h = 20 } else .{}, .visible = L.top.h > 0 and vis, .extra = try F(&xb, ",\"selected\":{},\"user\":{}", .{ k == v.ws.active, ws.user }), .actions = "[\"click\"]" });
-        if (vis) x += tw + 2;
+    _ = L;
+    // D122: the workspace menu (the top bar's grid button, `transport.layouts`) holds every
+    // workspace; `workspace.tab.<id>` are its entries (shown while that menu is open)
+    try put(w, first, filter, .{ .id = "workspace", .parent = "app", .role = "menu", .name = "Workspaces", .rect = .{}, .visible = false, .value = try F(&vb, "{{\"active\":\"{s}\",\"label\":\"{s}\"}}", .{ cur(v).id.slice(), cur(v).label.slice() }) });
+    var eb: [64]Entry = undefined;
+    for (entries(v, &eb)) |e| {
+        try put(w, first, filter, .{ .id = try F(&idb, "workspace.tab.{s}", .{e.id}), .parent = "workspace", .role = "menuitemradio", .name = e.label, .rect = .{}, .visible = false, .extra = try F(&xb, ",\"selected\":{},\"user\":{},\"open\":{}", .{ e.active, e.user, e.open != null }), .actions = "[]" });
     }
-    if (hidden > 0) {
-        try put(w, first, filter, .{ .id = "workspace.more", .parent = "workspace", .role = "button", .name = "More workspaces", .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = more_w, .h = 20 }, .visible = L.top.h > 0, .value = try F(&vb, "{{\"hidden\":{d}}}", .{hidden}), .actions = "[\"click\"]" });
-        x += more_w + 2;
-    }
-    try put(w, first, filter, .{ .id = "workspace.add", .parent = "workspace", .role = "button", .name = "Save workspace as user preset", .rect = .{ .x = x, .y = tabsRect(v, L).y, .w = 18, .h = 20 }, .visible = L.top.h > 0 and pl.add, .actions = "[\"click\"]" });
     for (t.nodes[0..t.n_nodes], 0..) |*n, ii| {
         const i: u16 = @intCast(ii);
         if (!n.live) continue;
@@ -2273,9 +2344,6 @@ pub fn treeId(v: *const View, t: vw.Target, buf: []u8) []const u8 {
         .area_corner => |c| F(buf, "area.{s}.corner.{d}", .{ tr.nodes[c >> 2].name.slice(), c & 3 }) catch "",
         .area_split => |id| F(buf, "area.{s}.divider.{s}", .{ tr.nodes[(id >> 16) & 0x7fff].name.slice(), tr.nodes[id & 0xffff].name.slice() }) catch "",
         .float_header => |i| F(buf, "area.{s}.float_header", .{tr.nodes[i].name.slice()}) catch "",
-        .ws_tab => |k| if (k < v.ws.list.items.len) F(buf, "workspace.tab.{s}", .{v.ws.list.items[k].id.slice()}) catch "" else "",
-        .ws_add => "workspace.add",
-        .ws_more => "workspace.more",
         .area_menu_item => |k| F(buf, "area_menu.item.{d}", .{k}) catch "",
         else => "",
     };

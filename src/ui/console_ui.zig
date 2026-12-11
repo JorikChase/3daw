@@ -67,10 +67,6 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     }
     skin.key(e, t, R.auto, "Auto", s.auto_record, t.state_record, full);
     v.node(.auto_record, R.auto, full);
-    if (L.theme_toggle) {
-        skin.key(e, t, R.theme, "Console", l.isConsole(), cyan, full); // D77: lit = Console; click → Classic
-        v.node(.theme_toggle, R.theme, full);
-    }
     // 7-segment position and tempo (labels above in micro caps)
     var buf: [48]u8 = undefined;
     const b = core.time.toBbs(s.playhead, p.beats_per_bar);
@@ -85,10 +81,10 @@ pub fn transport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     v.node(.tempo, R.tempo, full);
     // view mode, status line
     var vb: [48]u8 = undefined;
-    // view label / 3die status line: both stop before the look toggle and workspace tabs (polish
+    // view label / 3die status line: both stop before the Collab button (polish
     // pass: on a narrow window they ran under them)
     const vx = R.auto.x + R.auto.w + 12;
-    const vend = @min(@import("presence_ui.zig").shareRect(L).x, R.theme.x) - 8;
+    const vend = @import("presence_ui.zig").shareRect(L).x - 8;
     if (l.isDie() and l.die.status) { // D79 3die: a status line of live counters (iori.me HUD)
         var clips: usize = 0;
         for (p.tracks.items) |tr| clips += tr.clips.items.len;

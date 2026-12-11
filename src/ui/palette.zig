@@ -133,6 +133,13 @@ pub fn toggle(v: *View) void {
     v.dialog = .none;
 }
 
+/// Open the palette on `q` (D122: the workspace menu's Rename… opens it on "rename workspace ").
+pub fn openWith(v: *View, q: []const u8) void {
+    if (v.pal.open) close(v);
+    toggle(v);
+    text(v, q);
+}
+
 pub fn close(v: *View) void {
     v.pal.open = false;
     if (v.pal.previewing != null) v.req(.preview_stop);

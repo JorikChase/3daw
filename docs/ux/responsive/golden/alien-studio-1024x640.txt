@@ -6,7 +6,6 @@ transport.loop 192 8 44 24
 transport.position 248 8 104 24
 transport.tempo 360 8 96 24
 transport.meter 828 13 180 14
-workspace.more 558 10 30 20
 area.browser 0 40 250 247
 area.orbs 0 288 250 330
 area.organism 251 40 412 323

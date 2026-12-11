@@ -1,0 +1,711 @@
+{
+ "part": "live-default",
+ "date": "2026-12-11",
+ "passed": 33,
+ "total": 33,
+ "checks": [
+  {
+   "step": "fresh",
+   "id": "workspace.arrange_session",
+   "pass": true,
+   "detail": "active arrange_session"
+  },
+  {
+   "step": "fresh",
+   "id": "look.classic",
+   "pass": true,
+   "detail": "look classic"
+  },
+  {
+   "step": "fresh",
+   "id": "live_layout",
+   "pass": true,
+   "detail": "D117 title row + Live control row present"
+  },
+  {
+   "step": "fresh",
+   "id": "no_tab_strip",
+   "pass": true,
+   "detail": "tab nodes []"
+  },
+  {
+   "step": "fresh",
+   "id": "no_look_toggle",
+   "pass": true,
+   "detail": "transport.theme absent"
+  },
+  {
+   "step": "fresh",
+   "id": "menu_button_by_gear",
+   "pass": true,
+   "detail": "gear [1110.0, 1.0, 30.0, 24.0], menu [1144.0, 1.0, 30.0, 24.0]"
+  },
+  {
+   "step": "menu",
+   "id": "every_workspace_top_level",
+   "pass": true,
+   "detail": "6 presets; menu: ['Arrange + Session', '3DAW Default', '3MAGIC', 'Alien Studio', 'Edit + Mix', 'Patterns + Playlist', 'Look: Classic', 'Workspace', 'Window', 'Tools', 'Right-click menus']"
+  },
+  {
+   "step": "menu",
+   "id": "current_checked",
+   "pass": true,
+   "detail": "Arrange + Session has the dot, nothing else"
+  },
+  {
+   "step": "menu",
+   "id": "first_is_default",
+   "pass": true,
+   "detail": "first ['Arrange + Session']"
+  },
+  {
+   "step": "menu",
+   "id": "every_look_current_checked",
+   "pass": true,
+   "detail": "22 looks in the submenu, checked ['Classic']"
+  },
+  {
+   "step": "keyboard",
+   "id": "cmd_alt_w_opens_menu_on_current",
+   "pass": true,
+   "detail": "menu open True, highlighted Arrange + Session"
+  },
+  {
+   "step": "keyboard",
+   "id": "down_return_switches",
+   "pass": true,
+   "detail": "now 3daw_default"
+  },
+  {
+   "step": "keyboard",
+   "id": "tab_reaches_menu_button_in_3daw_default",
+   "pass": true,
+   "detail": "21 Tab presses"
+  },
+  {
+   "step": "keyboard",
+   "id": "return_up_return_back_to_live",
+   "pass": true,
+   "detail": "menu opened True, now arrange_session"
+  },
+  {
+   "step": "keyboard",
+   "id": "arrangement_still_shown",
+   "pass": true,
+   "detail": "Arrange + Session shows the Arrangement (Tab was not pressed there)"
+  },
+  {
+   "step": "palette",
+   "id": "workspace_rows",
+   "pass": true,
+   "detail": "10 Workspace: rows"
+  },
+  {
+   "step": "palette",
+   "id": "look_rows",
+   "pass": true,
+   "detail": "22 Look: rows"
+  },
+  {
+   "step": "palette",
+   "id": "fuzzy.edmx",
+   "pass": true,
+   "detail": "“edmx” → ['Workspace: Edit + Mix']"
+  },
+  {
+   "step": "palette",
+   "id": "fuzzy.pat_play",
+   "pass": true,
+   "detail": "“pat play” → ['Workspace: Patterns + Playlist']"
+  },
+  {
+   "step": "palette",
+   "id": "fuzzy.clsc",
+   "pass": true,
+   "detail": "“clsc” → ['Look: Classic', 'Look: Classic Tuning']"
+  },
+  {
+   "step": "palette",
+   "id": "fuzzy.theme_noct",
+   "pass": true,
+   "detail": "“theme noct” → ['Look: Nocturne']"
+  },
+  {
+   "step": "look",
+   "id": "classic_is_closest",
+   "pass": true,
+   "detail": "closest: classic (ΔE 3.75); classic ΔE 3.75"
+  },
+  {
+   "step": "switch",
+   "id": "ws_menu.lands",
+   "pass": true,
+   "detail": "2 steps, 0.068 s"
+  },
+  {
+   "step": "switch",
+   "id": "ws_palette.lands",
+   "pass": true,
+   "detail": "3 steps, 0.217 s"
+  },
+  {
+   "step": "switch",
+   "id": "console_menu.lands",
+   "pass": true,
+   "detail": "3 steps, 0.119 s"
+  },
+  {
+   "step": "switch",
+   "id": "console_palette.lands",
+   "pass": true,
+   "detail": "3 steps, 0.226 s"
+  },
+  {
+   "step": "switch",
+   "id": "studio_menu.lands",
+   "pass": true,
+   "detail": "3 steps, 0.109 s"
+  },
+  {
+   "step": "switch",
+   "id": "studio_palette.lands",
+   "pass": true,
+   "detail": "3 steps, 0.226 s"
+  },
+  {
+   "step": "upgrade",
+   "id": "old_build_starts_in_3daw_default",
+   "pass": true,
+   "detail": "old build active 3daw_default"
+  },
+  {
+   "step": "upgrade",
+   "id": "old_prefs_written",
+   "pass": true,
+   "detail": "54541 bytes, active 3daw_default, no default_rev"
+  },
+  {
+   "step": "upgrade",
+   "id": "old_default_moves_to_live",
+   "pass": true,
+   "detail": "active arrange_session"
+  },
+  {
+   "step": "upgrade",
+   "id": "choice_kept",
+   "pass": true,
+   "detail": "active edit_mix"
+  },
+  {
+   "step": "upgrade",
+   "id": "3daw_default_chosen_since_is_kept",
+   "pass": true,
+   "detail": "active 3daw_default"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Switch workspace (3DAW Default/Arrange + Session → Edit + Mix): tabs vs workspace menu",
+   "A": {
+    "label": "tabs (before D122)",
+    "steps": [
+     "click its tab"
+    ],
+    "seconds": 0.042,
+    "correct": true
+   },
+   "B": {
+    "label": "workspace menu",
+    "steps": [
+     "click the grid button",
+     "click Edit + Mix"
+    ],
+    "seconds": 0.068,
+    "correct": true
+   },
+   "verdict": "The tab was 1 click while every tab fitted (2 through “+N” below ~1300 pt); the menu is 2 clicks at any width and lists workspaces that were never opened.",
+   "metrics": {
+    "tabs steps": 1,
+    "menu steps": 2
+   }
+  },
+  {
+   "name": "Switch to Console: top-bar toggle vs workspace menu",
+   "A": {
+    "label": "Console toggle (before D122)",
+    "steps": [
+     "click Console"
+    ],
+    "seconds": 0.026,
+    "correct": true
+   },
+   "B": {
+    "label": "workspace menu",
+    "steps": [
+     "click the grid button",
+     "click Look: …",
+     "click Console"
+    ],
+    "seconds": 0.119,
+    "correct": true
+   },
+   "verdict": "The D77 toggle was 1 click for Console only; the menu is 3 for any of the 21 looks.",
+   "metrics": {
+    "toggle steps": 1,
+    "menu steps": 3
+   }
+  },
+  {
+   "name": "Switch to Studio Dark (any look but Console): before D122 vs workspace menu",
+   "A": {
+    "label": "⇧Space (before D122)",
+    "steps": [
+     "⇧Space",
+     "type “theme studio dark”",
+     "Return"
+    ],
+    "seconds": 0.235,
+    "correct": true
+   },
+   "B": {
+    "label": "workspace menu",
+    "steps": [
+     "click the grid button",
+     "click Look: …",
+     "click Studio Dark"
+    ],
+    "seconds": 0.109,
+    "correct": true
+   },
+   "verdict": "Before D122 only ⇧Space reached the other looks (typed “theme …”); now they are also one menu away.",
+   "metrics": {
+    "before": 3,
+    "menu": 3
+   }
+  },
+  {
+   "name": "Switch workspace: workspace menu vs ⇧Space",
+   "A": {
+    "label": "workspace menu",
+    "steps": [
+     "click the grid button",
+     "click Edit + Mix"
+    ],
+    "seconds": 0.068,
+    "correct": true
+   },
+   "B": {
+    "label": "⇧Space",
+    "steps": [
+     "⇧Space",
+     "type “edmx”",
+     "Return"
+    ],
+    "seconds": 0.217,
+    "correct": true
+   },
+   "verdict": "The menu is two clicks with the list in view; ⇧Space is three keystroke steps with fuzzy text (“edmx”) and never leaves the keyboard.",
+   "metrics": {
+    "menu": 2,
+    "palette": 3
+   }
+  },
+  {
+   "name": "Switch look (Studio Dark): workspace menu vs ⇧Space",
+   "A": {
+    "label": "workspace menu",
+    "steps": [
+     "click the grid button",
+     "click Look: …",
+     "click Studio Dark"
+    ],
+    "seconds": 0.109,
+    "correct": true
+   },
+   "B": {
+    "label": "⇧Space",
+    "steps": [
+     "⇧Space",
+     "type “look studio dark”",
+     "Return"
+    ],
+    "seconds": 0.226,
+    "correct": true
+   },
+   "verdict": "Three clicks through Look ▸ versus three keystroke steps; both reach all looks.",
+   "metrics": {
+    "menu": 3,
+    "palette": 3
+   }
+  }
+ ],
+ "findings": [
+  "A fresh start (no prefs) opens Arrange + Session in Classic; the top bar has no tab strip and no Console toggle, and the grid button right of the gear holds every workspace (current one checked) and Look ▸ with every look (current one checked).",
+  "Workspaces are reachable from the keyboard: ⌘⌥W opens the menu on the shown workspace (arrows, Return), Tab reaches the grid button where Tab walks controls (in Arrange + Session Tab stays Live's Arrangement/Session swap), and ⇧Space finds Workspace: / Look: rows with fuzzy text.",
+  "Cost: Console was one click on the D77 toggle and is now three (grid button, Look ▸, Console), like every other look; workspaces went from one click on a visible tab to two, but every workspace is listed at any window width, including ones never opened.",
+  "Palette distance to the D117 references (mean ΔE76, lower is closer): classic 3.75, studio-dark 4.55, nocturne 6.93, field 7.0, soft-console 8.18. Classic stays the default look: it is the closest of the 21 looks."
+ ],
+ "shots": [
+  "01-fresh-start.png",
+  "02-workspace-menu.png",
+  "03-look-submenu.png",
+  "04-workspace-menu-keyboard.png",
+  "05-palette-workspaces.png",
+  "06-arrange-session-classic-song.png",
+  "07-console-from-menu.png",
+  "08-final.png"
+ ],
+ "data": {
+  "reference_palette_top": [
+   [
+    "#363636",
+    0.4749
+   ],
+   [
+    "#2a2a2a",
+    0.0917
+   ],
+   [
+    "#323232",
+    0.0856
+   ],
+   [
+    "#464646",
+    0.0292
+   ],
+   [
+    "#242424",
+    0.0238
+   ],
+   [
+    "#404040",
+    0.0226
+   ],
+   [
+    "#ffa629",
+    0.0149
+   ],
+   [
+    "#f66c02",
+    0.0108
+   ]
+  ],
+  "look_survey": [
+   {
+    "look": "classic",
+    "delta_e": 3.75,
+    "top3": [
+     "#35373a",
+     "#2a2c2f",
+     "#554228"
+    ],
+    "dark": true
+   },
+   {
+    "look": "studio-dark",
+    "delta_e": 4.55,
+    "top3": [
+     "#26272a",
+     "#161719",
+     "#513d23"
+    ],
+    "dark": true
+   },
+   {
+    "look": "nocturne",
+    "delta_e": 6.93,
+    "top3": [
+     "#182326",
+     "#152022",
+     "#4c3e25"
+    ],
+    "dark": true
+   },
+   {
+    "look": "field",
+    "delta_e": 7.0,
+    "top3": [
+     "#0e0e0f",
+     "#0a0a0b",
+     "#18130e"
+    ],
+    "dark": true
+   },
+   {
+    "look": "soft-console",
+    "delta_e": 8.18,
+    "top3": [
+     "#312d39",
+     "#2b2832",
+     "#5e4733"
+    ],
+    "dark": true
+   },
+   {
+    "look": "3die-mono",
+    "delta_e": 8.86,
+    "top3": [
+     "#050505",
+     "#000000",
+     "#181006"
+    ],
+    "dark": false
+   },
+   {
+    "look": "3die",
+    "delta_e": 8.98,
+    "top3": [
+     "#0b0b0a",
+     "#000000",
+     "#181006"
+    ],
+    "dark": true
+   },
+   {
+    "look": "terminal",
+    "delta_e": 9.17,
+    "top3": [
+     "#050505",
+     "#000000",
+     "#111111"
+    ],
+    "dark": true
+   },
+   {
+    "look": "3die-phosphor",
+    "delta_e": 9.89,
+    "top3": [
+     "#0a100d",
+     "#030604",
+     "#1b1609"
+    ],
+    "dark": false
+   },
+   {
+    "look": "minimal",
+    "delta_e": 9.95,
+    "top3": [
+     "#0b0b0d",
+     "#050506",
+     "#261b0d"
+    ],
+    "dark": true
+   },
+   {
+    "look": "console",
+    "delta_e": 10.94,
+    "top3": [
+     "#0a111c",
+     "#050a12",
+     "#201912"
+    ],
+    "dark": true
+   },
+   {
+    "look": "3die-amber",
+    "delta_e": 10.99,
+    "top3": [
+     "#100b06",
+     "#060402",
+     "#1e1408"
+    ],
+    "dark": false
+   },
+   {
+    "look": "3die-specimen",
+    "delta_e": 11.61,
+    "top3": [
+     "#07070c",
+     "#000000",
+     "#181006"
+    ],
+    "dark": false
+   },
+   {
+    "look": "alien-studio-abyss",
+    "delta_e": 13.33,
+    "top3": [
+     "#413b26",
+     "#081221",
+     "#f2a33a"
+    ],
+    "dark": true
+   },
+   {
+    "look": "3die-paper",
+    "delta_e": 15.07,
+    "top3": [
+     "#f7f6f1",
+     "#ffffff",
+     "#fdeedc"
+    ],
+    "dark": false
+   },
+   {
+    "look": "studio-light",
+    "delta_e": 17.7,
+    "top3": [
+     "#d6d7d9",
+     "#e9e9ea",
+     "#5f4b33"
+    ],
+    "dark": false
+   },
+   {
+    "look": "alien-studio-daylight",
+    "delta_e": 17.94,
+    "top3": [
+     "#413b26",
+     "#124669",
+     "#1e5780"
+    ],
+    "dark": false
+   },
+   {
+    "look": "arcade",
+    "delta_e": 17.95,
+    "top3": [
+     "#1e1b3d",
+     "#1a1736",
+     "#513b36"
+    ],
+    "dark": false
+   },
+   {
+    "look": "alien-studio",
+    "delta_e": 18.62,
+    "top3": [
+     "#413b26",
+     "#0c4062",
+     "#0a3f62"
+    ],
+    "dark": false
+   },
+   {
+    "look": "soft-console-light",
+    "delta_e": 30.71,
+    "top3": [
+     "#f6f4fa",
+     "#f3f0f8",
+     "#f1dbc5"
+    ],
+    "dark": false
+   },
+   {
+    "look": "warm-paper",
+    "delta_e": 30.9,
+    "top3": [
+     "#faf6ee",
+     "#f6f0e6",
+     "#f3dab6"
+    ],
+    "dark": false
+   }
+  ],
+  "side_by_side": [
+   {
+    "reference": "2.png",
+    "made": true
+   },
+   {
+    "reference": "3.png",
+    "made": true
+   },
+   {
+    "reference": "1.webp",
+    "made": true
+   }
+  ],
+  "paths": {
+   "new": {
+    "ws_menu": {
+     "label": "workspace menu",
+     "steps": [
+      "click the grid button",
+      "click Edit + Mix"
+     ],
+     "seconds": 0.068,
+     "correct": true
+    },
+    "ws_palette": {
+     "label": "⇧Space",
+     "steps": [
+      "⇧Space",
+      "type “edmx”",
+      "Return"
+     ],
+     "seconds": 0.217,
+     "correct": true
+    },
+    "console_menu": {
+     "label": "workspace menu",
+     "steps": [
+      "click the grid button",
+      "click Look: …",
+      "click Console"
+     ],
+     "seconds": 0.119,
+     "correct": true
+    },
+    "console_palette": {
+     "label": "⇧Space",
+     "steps": [
+      "⇧Space",
+      "type “look console”",
+      "Return"
+     ],
+     "seconds": 0.226,
+     "correct": true
+    },
+    "studio_menu": {
+     "label": "workspace menu",
+     "steps": [
+      "click the grid button",
+      "click Look: …",
+      "click Studio Dark"
+     ],
+     "seconds": 0.109,
+     "correct": true
+    },
+    "studio_palette": {
+     "label": "⇧Space",
+     "steps": [
+      "⇧Space",
+      "type “look studio dark”",
+      "Return"
+     ],
+     "seconds": 0.226,
+     "correct": true
+    }
+   },
+   "old": {
+    "ws_tabs": {
+     "label": "tabs (before D122)",
+     "steps": [
+      "click its tab"
+     ],
+     "seconds": 0.042,
+     "correct": true
+    },
+    "console_toggle": {
+     "label": "Console toggle (before D122)",
+     "steps": [
+      "click Console"
+     ],
+     "seconds": 0.026,
+     "correct": true
+    },
+    "studio_palette_old": {
+     "label": "⇧Space (before D122)",
+     "steps": [
+      "⇧Space",
+      "type “theme studio dark”",
+      "Return"
+     ],
+     "seconds": 0.235,
+     "correct": true
+    }
+   }
+  }
+ }
+}

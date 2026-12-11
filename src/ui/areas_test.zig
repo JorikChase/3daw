@@ -102,9 +102,9 @@ test "areas: the built-in 3DAW Default keeps the M1–M5 layout" {
     try testing.expectEqual(old.headers, L.headers);
     try testing.expectEqual(old.lanes, L.lanes);
     try testing.expectEqual(old.panel, L.panel);
-    // one workspace tab, a tab in the control bar, area nodes in the MCP tree
+    // one workspace, the workspace menu button in the control bar (D122), area nodes in the tree
     try testing.expectEqual(@as(usize, 1), f.v.ws.list.items.len);
-    try testing.expect(f.v.findNode(.{ .ws_tab = 0 }) != null);
+    try testing.expect(f.v.findNode(.layouts_button) != null);
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
     try f.v.writeTree(&aw.writer, &f.p, .{ .root = "area" });
@@ -421,42 +421,22 @@ test "polish: an area's corner handle takes the press at its centre (split by dr
     try testing.expect(seen >= 2);
 }
 
-test "polish: on a narrow window the workspace tabs shrink instead of covering the transport" {
+test "polish / D122: on a narrow window the workspace menu button stays clear of the transport" {
     var f = try F.init(testing.allocator, 2);
     defer f.deinit();
     f.presets();
     _ = try av.openPreset(&f.v, "arrange_session");
     _ = try av.openPreset(&f.v, "alien_studio");
-    av.switchTo(&f.v, 0);
-    f.v.resize(1024, 640, 2);
-    try f.frame();
-    const L = f.v.layout();
-    const R = view.transportRects(L);
-    const tabs = av.tabsRect(&f.v, L);
-    try testing.expect(tabs.x >= R.auto.x + R.auto.w);
-    if (L.theme_toggle) try testing.expect(R.theme.x >= R.auto.x + R.auto.w);
-    var shown: usize = 0;
-    for (f.v.nodes.items) |n| if (n.target == .ws_tab) {
-        shown += 1;
-        try testing.expect(n.rect.x >= tabs.x - 0.01 and n.rect.x + n.rect.w <= tabs.x + tabs.w + 0.01);
-    };
-    try testing.expect(shown >= 1);
-    // 1024 pt: the rest sit behind the "+N" chip (fl-pt), whose menu reaches every tab
-    var shown_b: [32]bool = undefined;
-    if (av.shownTabs(&f.v, &shown_b) > 0) {
-        var chip = false;
-        for (f.v.nodes.items) |n| if (n.target == .ws_more) {
-            chip = true;
-            try testing.expect(n.rect.x >= tabs.x - 0.01 and n.rect.x + n.rect.w <= tabs.x + tabs.w + 0.01);
-        };
-        try testing.expect(chip);
+    for ([_]usize{ 0, 1 }) |k| {
+        av.switchTo(&f.v, k);
+        f.v.resize(1024, 640, 2);
+        try f.frame();
+        const L = f.v.layout();
+        const R = view.transportRects(L);
+        const n = f.v.findNode(.layouts_button) orelse return error.NoMenuButton;
+        if (L.live_bar.h == 0) try testing.expect(n.rect.x >= R.auto.x + R.auto.w);
+        try testing.expect(n.rect.x + n.rect.w <= L.top.x + L.top.w);
     }
-    // at 1440 every open tab shows (full or shrunk labels), none behind the chip
-    f.v.resize(1440, 900, 2);
-    try f.frame();
-    const m = av.tabsMode(&f.v, f.v.layout());
-    try testing.expect(m == .full or m == .shrink);
-    try testing.expectEqual(@as(usize, 0), av.shownTabs(&f.v, &shown_b));
 }
 
 test "Tune graph editor (D82/D67): notes as blobs; drag = target, edge = span, double-click = split, scroll = amount, Delete; draw a note; buttons ask the app" {

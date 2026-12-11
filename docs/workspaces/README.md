@@ -6,16 +6,35 @@ later), D36 (everything instant). Research: R18 (`docs/research/R18-ableton.md` 
 `claude/r18-ableton-06e25c`), R19/R20 notes on floating windows.
 
 Code: `src/ui/area_tree.zig` (model), `src/ui/workspace.zig` (preset schema, load/save),
-`src/ui/areas_view.zig` (tabs, hosts, chrome, input, ⌘K, MCP, prefs), `src/ui/editors_ui.zig`
+`src/ui/areas_view.zig` (workspaces, hosts, chrome, input, ⌘K, MCP, prefs), `src/ui/settings_menu.zig`
+(the workspace menu, D122), `src/ui/editors_ui.zig`
 (browser, info, overview, status bar, Session placeholder, mixer, tool editor). OS windows for
 detached areas: `src/ui/window.zig` + `objc.zig` (`AuxWindow`) + `gpu.zig` (`Surface`).
-Tests: `src/ui/area_tree.zig`, `src/ui/workspace.zig`, `src/ui/areas_test.zig` (`zig build test-ui`).
+Tests: `src/ui/area_tree.zig`, `src/ui/workspace.zig`, `src/ui/areas_test.zig`,
+`src/ui/live_default_test.zig` (`zig build test-ui`).
+
+## Default and switching (D122)
+
+A fresh install, a new window without saved workspaces, and **Workspace ▸ Reset all to the
+default setup** open **Arrange + Session** (D117) in the **Classic** look (the look closest to
+Live's default dark grey: measured in `docs/tests/live-default/report.md`). There is no tab strip
+and no look toggle in the top bar: the **grid button right of the Settings gear** opens one menu
+with every workspace (built-in and yours, the shown one checked) at the top level, **Look:
+<current> ▸** with every look (the current one checked), **Workspace ▸** Save as a new workspace,
+Rename …, Delete (yours only; the file is kept as `<id>.zon.deleted`), Reset to its preset, Reset
+all to the default setup, then Window, Tools and Right-click menus. Keyboard: Tab to the button,
+Return, arrows, Return. ⇧Space: `Workspace: <name>` and `Look: <name>` rows, fuzzy (`edmx`,
+`pat play`, `clsc`), and `rename workspace <name>`.
+
+Upgrade: `workspaces.zon` carries `default_rev = 122`. A file written before D122 whose shown
+workspace is the old default (3DAW Default) opens in Arrange + Session once; any other saved
+choice, and every choice saved since, is kept.
 
 ## Screenshots (taken over MCP, `ui_screenshot`, 1440 × 900 window at 2×)
 
 | File | What |
 |---|---|
-| `3daw-default.png` | **3DAW Default**: the M1–M5 layout, unchanged, with workspace tabs in the control bar |
+| `3daw-default.png` | **3DAW Default**: the M1–M5 layout (taken before D122, with the workspace tabs that are now the workspace menu) |
 | `arrange-session.png` | **Arrange + Session**: Live 12 topology with R18's sizes |
 | `arrange-session-clip-focus.png` | ⌥3: the detail area switches to the clip editor (piano roll) and takes focus (outline) |
 | `arrange-session-session-view.png` | Tab: the main area swaps to Session (placeholder, D75) |
@@ -67,7 +86,7 @@ is offset into that region and its draw list is the instances clipped there, mov
 | Close a detached window (red button), or **Dock** | docks back next to where it came from |
 | Drag a generic divider | resize (double-click = equal halves) |
 | ⌘ + wheel over a 3DAW editor | per-area zoom (0.75–2; row heights, font steps); timeline editors keep their time zoom (unchanged) |
-| Workspace tabs (control bar), ⌘⌥← / ⌘⌥→ | switch workspace; `+` saves the current one as a user preset |
+| Workspace menu (grid button by the gear, D122), ⌘⌥← / ⌘⌥→ | switch workspace or look; Workspace ▸ Save as a new workspace saves the current one as a user preset |
 | ⌘K: "Area: …", "Workspace: …" | the same operations on the area under the pointer |
 
 ## Presets
@@ -88,14 +107,15 @@ heights, track height, time zoom), `theme` optional. Unknown fields are ignored,
   groove pool, `?` info, Tab main view swap, Shift+Tab / F12 detail swap. A preset's keys win over
   the defaults (Tab = focus walk, Shift+Tab = collapse) only while that workspace is active.
 
-Each tab keeps its own tree and sizes; switching tabs restores them. Prefs:
+Each open workspace keeps its own tree and sizes; switching back restores them. Prefs:
 `~/Library/Application Support/3DAW/workspaces.zon` (every tab, the active one, floats, detached
 windows with their screen position), written at most once a second when something changed and
 at exit. Per user, never in the project, never synced.
 
 ## MCP
 
-`ui_get_tree`: `workspace`, `workspace.tab.<id>`, `workspace.add`; `area.<name>` per node (role
+`ui_get_tree`: `workspace` (value: active id and label), `workspace.tab.<id>` (one per workspace
+in the menu, `selected` = shown, `user`, `open`; D122: not drawn, the menu is `transport.layouts`); `area.<name>` per node (role
 `split` / `area` / `toolbar`, value `{editor, size, ratio, zoom, floating, detached, hosts}`,
 states `focused`, `maximized`, `collapsed`); `area.<name>.corner.{0,1}`,
 `area.<a>.divider.<b>`, `area.<name>.float_header`, `area_menu.item.<k>`; editor nodes

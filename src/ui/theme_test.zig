@@ -169,10 +169,10 @@ test "switching theme on a live view keeps the tree and bumps the theme generati
     const nb = try normalise(gpa, b.written());
     defer gpa.free(nb);
     try testing.expectEqualStrings(na, nb);
-    try testing.expect(std.mem.indexOf(u8, b.written(), "\"checked\":true,\"theme\":\"console\"") != null);
+    try testing.expectEqualStrings("console", v.tok.look.id.slice()); // (D122: no top-bar toggle node any more)
 }
 
-test "D77 look toggle: a top-bar key in every look, clicking it asks the app to switch" {
+test "D122 looks live in the workspace menu: no top-bar toggle in any look; the menu switches" {
     const gpa = testing.allocator;
     var p = try project(gpa);
     defer p.deinit(gpa);
@@ -184,20 +184,34 @@ test "D77 look toggle: a top-bar key in every look, clicking it asks the app to 
         looks[nl] = t;
         nl += 1;
     };
+    const cm = @import("ctx_menu.zig");
     for (looks[0..nl]) |tok| {
         var v = try View.init(gpa, tok);
         defer v.deinit();
         v.resize(1440, 900, 2);
         _ = v.update(&p, .{}, .{});
-        const n = v.findNode(.theme_toggle) orelse return error.NoToggle;
+        // the workspace menu button (D122: where the Console toggle and the tabs went)
+        const n = v.findNode(.layouts_button) orelse return error.NoMenuButton;
         const R = view.transportRects(v.layout());
-        try testing.expectEqual(R.theme, n.rect);
-        try testing.expect(R.theme.x + R.theme.w <= R.meter.x); // clear of the master meter
+        try testing.expect(n.rect.x + n.rect.w <= R.meter.x); // clear of the master meter
         try v.inject(.{ .pointer_down = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
         try v.inject(.{ .pointer_up = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
-        const reqs = v.update(&p, .{}, .{});
+        _ = v.update(&p, .{}, .{});
+        try testing.expect(v.ctx.open);
+        // Look ▸ Console asks the app for it
+        var lk: u8 = cm.nil;
+        for (v.ctx.items[0..v.ctx.n], 0..) |it, k| if (it.parent == cm.nil and std.mem.startsWith(u8, it.text(), "Look: ")) {
+            lk = @intCast(k);
+        };
+        try testing.expect(lk != cm.nil);
+        var con: u8 = cm.nil;
+        for (v.ctx.items[0..v.ctx.n], 0..) |it, k| if (it.parent == lk and std.mem.eql(u8, it.text(), "Console")) {
+            con = @intCast(k);
+        };
+        try testing.expect(con != cm.nil);
+        cm.choose(&v, con);
         var saw = false;
-        for (reqs) |r| saw = saw or r == .toggle_theme;
+        for (v.requests.items) |r| saw = saw or (r == .set_look and std.mem.eql(u8, r.set_look.id, "console"));
         try testing.expect(saw);
     }
 }
