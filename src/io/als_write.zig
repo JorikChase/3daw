@@ -22,8 +22,13 @@
 //!   limiter → Limiter, saturator → Saturator, delay → Delay, reverb → Reverb, multiband →
 //!   Multiband Dynamics (main parameters mapped, see `standIn`); shaper, Tune and CLAP plug-ins
 //!   become a neutral Utility named after them so the chain position survives
-//! Everything else (automation, modulators, shaper lanes, clip fades and gain envelopes, linked
-//! clips as links, EQ bands 9–24 / dynamics / M-S placement) is listed in `Report.lines`.
+//! - D100: automation of track gain/pan and of the devices above (as Live envelopes on the
+//!   matching parameter; curves, holds and steps as the straight breakpoints they play), and the
+//!   Live devices an import kept as placeholders, MIDI effects in front of the instrument, with
+//!   their own envelopes
+//! Everything else (other automation lanes, modulators, shaper lanes, clip fades and gain
+//! envelopes, linked clips as links, EQ bands 9–24 / dynamics / M-S placement, compressor
+//! sidechains) is listed in `Report.lines`.
 //!
 //! Not for the audio thread.
 const std = @import("std");
