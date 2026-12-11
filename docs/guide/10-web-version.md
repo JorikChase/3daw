@@ -54,6 +54,14 @@ Add `?fresh` to start empty instead of reopening the last project.
   press **Save** for anything you want to keep.
 - **Recording latency** is not compensated yet. Takes can land a little late.
 - **Memory.** All audio stays in memory. Very large sets may not fit.
-- **Browser shortcuts win.** ⌘W, ⌘T, ⌘N and ⌘R keep doing what the browser does.
+- **Browser shortcuts win** for ⌘W, ⌘T and ⌘N. ⌘R renames and ⇧⌘R opens the render dialog,
+  as in Live (reload with the browser's button); F1–F8 switch tracks 1–8 on and off.
+- **Undo survives a reload.** The project's history (every step, its branches and milestones) is
+  kept with the project in this browser, so after a reload or a crash ⌘Z still works. **Save**
+  puts the history in the zip too, and the desktop app continues it.
+- **Rendering** (⇧⌘R) downloads the file; several files (individual tracks, WAV + MP3) come as one
+  zip.
+- **Missing files.** When a set opens without some of its samples, the missing-files dialog lists
+  them: **Search Folder…** asks for a folder, **Locate…** / **Replace…** for a file.
 - **Ctrl, not ⌘**, on Windows and Linux: where the guide says ⌘, press Ctrl, and Alt for ⌥.
 - **Ableton sets** whose samples are FLAC or MP3 inside the set folder show those samples as missing.

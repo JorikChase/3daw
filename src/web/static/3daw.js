@@ -172,6 +172,7 @@ function envImports() {
     web_panic(p, n) { const m = str(p, n); console.error('3DAW panic:', m); fatal('<b>3DAW stopped</b><br>' + m.replace(/</g, '&lt;')); },
     web_log(level, p, n) { const m = str(p, n); (level === 0 ? console.error : level === 1 ? console.warn : console.log)('3DAW:', m); },
     web_now_ms() { return performance.now(); },
+    web_wall_ms() { return Date.now(); },
     clock_gettime_nsec_np() { return BigInt(Math.round(performance.now() * 1e6)); },
     ...libc,
   };
@@ -591,7 +592,8 @@ async function autosave() {
     for (const [path, size] of list) {
       const rel = path.slice(base.length + 1);
       files[rel] = Number(size);
-      const media = rel.startsWith('media/');
+      // media and sealed history segments never change under the same name: written once
+      const media = rel.startsWith('media/') || /^history\/seg-\d+\.seg$/.test(rel);
       if (media && rec.files[rel] === Number(size)) continue; // already stored
       const n = Number(size);
       const p = withStr(path, (pp, pn) => ex.web_fs_get(pp, pn));
@@ -702,6 +704,9 @@ function outputs() {
   if (ex.web_download_len()) takeDownload();
   const act = ex.web_take_page_action();
   if (act === 1) $('fileOpen').click(); else if (act === 2) $('dirOpen').click();
+  else if (act === 4) $('missingFile').click(); // D120 Locate… / Replace…
+  else if (act === 5) $('missingDir').click(); // D120 Search Folder…
+  else if (act === 6) $('patternOpen').click(); // D94 Import patterns
   if (act === 3 || ex.web_wants_input()) connectInput();
   if (ex.web_wants_midi()) connectMidi();
   const cl = ex.web_clipboard_len();
@@ -820,7 +825,7 @@ function mods(e) {
 let keyIndex = null;
 const named = { Space: 'space', Delete: 'delete', Backspace: 'backspace', Escape: 'escape', Enter: 'enter', NumpadEnter: 'enter', Home: 'home',
   ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Equal: 'equal', NumpadAdd: 'equal', Minus: 'minus', NumpadSubtract: 'minus',
-  Tab: 'tab', Slash: 'slash', F10: 'f10', F11: 'f11', F12: 'f12' };
+  Tab: 'tab', Slash: 'slash', F1: 'f1', F2: 'f2', F3: 'f3', F4: 'f4', F5: 'f5', F6: 'f6', F7: 'f7', F8: 'f8', F9: 'f9', F10: 'f10', F11: 'f11', F12: 'f12' };
 function keyOf(code) {
   let n = named[code];
   if (!n && code.startsWith('Key')) n = code.slice(3).toLowerCase();
@@ -861,10 +866,12 @@ function installInput() {
     if (cmd && e.code === 'KeyO') { e.preventDefault(); $('fileOpen').click(); return; }
     if (cmd && e.code === 'KeyS') { e.preventDefault(); doSave(); return; }
     if (cmd && e.shiftKey && e.code === 'KeyE') { e.preventDefault(); doExport(); return; }
-    if (cmd && (e.code === 'KeyR' || e.code === 'KeyQ' || e.code === 'KeyW')) return; // browser
+    if (cmd && (e.code === 'KeyQ' || e.code === 'KeyW')) return; // browser
+    // D115 keys as in Live: ⌘R renames, ⇧⌘R opens the render dialog (not the browser's reload:
+    // the project is autosaved anyway); F1–F8 toggle the activators of tracks 1–8
     ex.web_key(keyOf(e.code), m);
     if (!cmd && !(m & 4) && e.key.length >= 1 && [...e.key].length === 1) withStr(e.key, (p, n) => ex.web_text(p, n));
-    if (cmd || ['Tab', 'Space', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Slash', 'Quote', 'F12'].includes(e.code)) e.preventDefault();
+    if (cmd || ['Tab', 'Space', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Slash', 'Quote', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F12'].includes(e.code)) e.preventDefault();
   });
   window.addEventListener('paste', (e) => { const t = e.clipboardData?.getData('text/plain'); if (t) withStr(t, (p, n) => ex.web_text(p, n)); });
 
@@ -889,6 +896,15 @@ function installInput() {
   $('save').onclick = doSave;
   $('export').onclick = doExport;
   $('fileOpen').onchange = async (e) => { await ingest([...e.target.files].map((f) => ({ file: f, rel: f.name }))); e.target.value = ''; };
+  $('missingFile').onchange = async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) await missingFile(f); };
+  $('missingDir').onchange = async (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) await missingFolder(fs.map((f) => ({ file: f, rel: f.webkitRelativePath || f.name }))); };
+  $('patternOpen').onchange = async (e) => {
+    const fs = [...e.target.files]; e.target.value = '';
+    const dir = 'uploads/' + ex.web_next_upload_dir();
+    const paths = [];
+    for (const f of fs) { const p = dir + '/' + f.name; const b = new Uint8Array(await f.arrayBuffer()); withStr(p, (pp, pn) => withBytes(b, (dp, dn) => ex.web_fs_put(pp, pn, dp, dn))); paths.push(p); }
+    withStr(paths.join('\n'), (p, n) => ex.web_pattern_import(p, n));
+  };
   $('dirOpen').onchange = async (e) => { await ingest([...e.target.files].map((f) => ({ file: f, rel: f.webkitRelativePath || f.name }))); e.target.value = ''; };
   // "?" = the in-app shortcuts overlay (same as ⌘? / Ctrl+?: Shift + cmd + slash); Tour replays the tour
   $('help').onclick = () => { ex.web_key(keyIndex.get('slash'), 1 | 8); canvas.focus(); };
@@ -959,6 +975,40 @@ function encodeWav(buf) {
   const chans = [...Array(ch)].map((_, c) => buf.getChannelData(c));
   for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) out[i * ch + c] = chans[c][i];
   return new Uint8Array(data);
+}
+
+/** D120: bytes of an audio file as the wasm reads them (WAV kept; mp3/m4a/ogg/flac decoded). */
+async function audioBytes(file, rel) {
+  let bytes = new Uint8Array(await file.arrayBuffer());
+  if (decodeExt.test(rel) && !/\.aiff?$/i.test(rel)) {
+    bytes = encodeWav(await audio.ac.decodeAudioData(bytes.buffer.slice(0)));
+    rel = rel.replace(decodeExt, '.wav');
+  }
+  return { bytes, rel };
+}
+
+/** Locate… / Replace…: the picked file into the MemFs, then the wasm relinks the row. */
+async function missingFile(file) {
+  const dir = 'uploads/' + ex.web_next_upload_dir();
+  try {
+    const { bytes, rel } = await audioBytes(file, file.name);
+    const p = dir + '/' + rel;
+    withStr(p, (pp, pn) => withBytes(bytes, (dp, dn) => ex.web_fs_put(pp, pn, dp, dn)));
+    withStr(p, (pp, pn) => ex.web_missing_file(pp, pn));
+  } catch (err) { say(2, `Could not read ${file.name}: ${err.message || err}`); }
+}
+
+/** Search Folder…: the folder's audio files into the MemFs, then the wasm searches them. */
+async function missingFolder(files) {
+  const dir = 'uploads/' + ex.web_next_upload_dir();
+  for (const { file, rel } of files) {
+    if (!/\.(wav|wave|aif|aiff|mp3|m4a|aac|ogg|oga|opus|flac)$/i.test(rel)) continue;
+    try {
+      const a = await audioBytes(file, rel);
+      withStr(dir + '/' + a.rel, (pp, pn) => withBytes(a.bytes, (dp, dn) => ex.web_fs_put(pp, pn, dp, dn)));
+    } catch (err) { console.warn('missing: skipped', rel, err); }
+  }
+  withStr(dir, (p, n) => ex.web_missing_folder(p, n));
 }
 
 function doSave() { if (ready && ex.web_save()) takeDownload(); }

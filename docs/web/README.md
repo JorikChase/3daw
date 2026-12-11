@@ -58,6 +58,15 @@ browser WebGPU through the same pipeline as `src/ui/gpu.zig`, compiling `ui.wgsl
 - `?demo` builds a small Ableton set in the browser (synthesised drums, bass and pad) and opens it. Nothing is downloaded.
 - `window.tdaw.tree()` returns the R8 MCP tree, handy for tests in the browser console.
 
+- **Catch-up with main, 2026-12-11** (`docs/tests/web-catchup/report.md`): new files start with a MIDI and an
+  audio track (D116); F1–F8, ⌘R and ⇧⌘R reach the app (D115); the render dialog renders in the page
+  (`src/web/render_web.zig`, same plan and encoders as `src/app/render_ctl.zig`) and downloads one file or a
+  zip; R reverses clips (D118); the project history is written next to project.json in the MemFs
+  (`src/web/history_web.zig` through `persist.Vfs`), autosaved to IndexedDB and continued after a reload
+  (R27 / D119 / D129, History panel D131); the missing-files dialog relinks through file and folder pickers
+  and the files the page already has (`src/web/missing_web.zig`, D120); the File menu and pattern
+  import/export work. `zig build test-web-smoke` drives all of these headless.
+
 ## Stubbed (desktop-only, with a message on the status line)
 
 - VST3 / AU / CLAP plugins and the plugin sandbox (`src/plugins/web_stub.zig`: same types, no instances). Save as panel and docked editors also say so.
@@ -120,6 +129,10 @@ Browsers:
 - `src/ui/web.zig`: a module root.
 - `src/ui/theme.zig`, `layout/kit.zig`, `layout/panels.zig`, `areas_view.zig`: libc calls declared as plain `extern fn` (the page implements them). ZON hot reload skips folder polling on wasm.
 - `src/plugins/web_stub.zig`: a new file.
+- `src/core/history/persist.zig`: on wasm the history folder's files go through `persist.vfs` (the page's
+  MemFs) instead of libc; the desktop path is unchanged and never compiles the hook in.
+- `src/io/media_search.zig`: `fingerprintBytes` (the same size + quick hash as `fingerprintFile`, from memory).
+- `src/ui/web.zig`: exports `render` (render_ui.zig).
 
 ## Collaboration (investigation only)
 
