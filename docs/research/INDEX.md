@@ -27,6 +27,7 @@ One line per report: topic · key findings · the decisions it fed (`docs/DECISI
 | [R20](R20-pro-tools.md) | Pro Tools: layout, palette, document model, interchange | Edit + Mix windows, playlists, edit modes. AAF as the interchange path | D68, D69, D71 |
 | [R21](R21-pitch-ml.md) | Neural / SOTA pitch algorithms, efficiency, "the Freenet thing" | Neural detector, voicing and resynthesis surveys with costs (`R21/`); what transfers from Freenet's routing. Experiment in `experiments/R21-pitch-ml/` on its branch (not merged) | D72, A49 |
 | [R26](R26-warp.md) | Smoother, microtonal-safe warp | Survey of stretch methods and licences (`R26/survey.md`). Damage comes from frequency resolution, not a 12-TET grid. Prototype `hq`: two-resolution PGHI PV (8192 below ~1.9 kHz, anchored only at low-band attacks). A/B in `docs/tests/r26-warp/`: 19-TET chord 0/66 partials lost vs 5, max 0.9 vs 8.7 cents; worse on vibrato voice | — (proposes a Complex Pro HQ mode) |
+| [R27](R27-undo-tree.md) | Undo tree and operations timeline for the whole project (forks, crash recovery, merge) | Store changes, not projects: an op DAG over the collab schema with exact inverses and content-addressed checkpoints keeps all 1128 steps of the D119 "large" project in 857 KiB (today's 200-step backup: 222 MiB; D124's 30 steps: 36.5 MiB). Record 61 µs, undo 15 µs p50 / 1.6 ms p95, any jump 1.7 ms p50, forks +30 KiB, merge 6 ms, all verified exact. Prototype in `experiments/R27-undo-tree/` | D127 (proposes revising D124) |
 
 ## Concept boards
 

@@ -1,0 +1,7 @@
+.{
+    .name = .r27_undo_tree,
+    .version = "0.0.0",
+    .fingerprint = 0xb1b79c3caf450723,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}
