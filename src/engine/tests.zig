@@ -2679,6 +2679,34 @@ test "parallel render: the schedule keeps every edge forward and buses wait for 
     std.debug.print("\n[sched] {d} nodes, {d} edges, depth {d}, {d} send slots\n", .{ s.n, s.succ.len, s.depth, s.n_send_slots });
 }
 
+test "offline render: a fresh renderer starts with the metronome off (no clicks in a render)" {
+    // regression pass 2026-12-11: Renderer.create set every field but `metro`, so an offline
+    // render (render_offline, freeze, bounce) clicked on every beat whenever the reused heap
+    // memory said "on" (usertest live_selection: a looped clip's render had metronome clicks)
+    {
+        // reused heap memory: every byte set, as a freed block can leave it
+        const heap = try std.heap.page_allocator.alloc(u8, 96 << 20);
+        defer std.heap.page_allocator.free(heap);
+        @memset(heap, 0xff);
+        var fba = std.heap.FixedBufferAllocator.init(heap);
+        const r = try render.Renderer.create(fba.allocator(), 48_000);
+        defer r.destroy(fba.allocator());
+        // the stored byte itself, not the bool read (Debug fills new memory with 0xaa, whose
+        // low bit reads as false; a ReleaseFast build sees whatever the memory held)
+        try testing.expectEqual(@as(u8, 0), @as(*const u8, @ptrCast(&r.metro.on)).*);
+        try testing.expect(!r.metro.on.load(.acquire));
+    }
+    // and a whole offline render of an empty song is digital silence
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    _ = try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("T") } });
+    const ch = try engine.renderToBuffers(gpa, &p, &store, .{ .start = 0, .end = core.time.quarters(8) });
+    defer for (ch) |c| gpa.free(c);
+    for (ch) |c| for (c) |x| try testing.expectEqual(@as(f32, 0), x);
+}
+
 test "metronome: the live engine clicks on the beats while playing, across a loop wrap; silent when stopped or off" {
     const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
     defer e.destroy();

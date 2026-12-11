@@ -1,0 +1,108 @@
+{
+ "part": "regression_explore",
+ "date": "2026-12-11",
+ "passed": 12,
+ "total": 12,
+ "checks": [
+  {
+   "step": "start",
+   "id": "default.workspace",
+   "pass": true,
+   "detail": "workspace {'active': 'arrange_session', 'label': 'Arrange + Session'}"
+  },
+  {
+   "step": "start",
+   "id": "default.no_tab_strip",
+   "pass": true,
+   "detail": "no visible workspace tabs (D122)"
+  },
+  {
+   "step": "new",
+   "id": "project_new.empty",
+   "pass": true,
+   "detail": "tracks ['Main']"
+  },
+  {
+   "step": "warp",
+   "id": "warp.on_complex_loop",
+   "pass": true,
+   "detail": "warp {'on': True, 'mode': 'complex', 'transpose': 0, 'detune': 0, 'preserve': 'transients', 'transient_loop': 'back_forth', 'transient_env': 100}, loop {'on': True, 'start': 0, 'end': 192000}"
+  },
+  {
+   "step": "clip view",
+   "id": "clip_view.opens",
+   "pass": true,
+   "detail": "clip_view Clip View"
+  },
+  {
+   "step": "clip view",
+   "id": "clip_view.editor",
+   "pass": true,
+   "detail": "the sample editor is shown"
+  },
+  {
+   "step": "group",
+   "id": "cmd_g.groups_two_tracks",
+   "pass": true,
+   "detail": "groups ['Group'], members ['Drums', 'Bass']"
+  },
+  {
+   "step": "render",
+   "id": "render.wav",
+   "pass": true,
+   "detail": "192000 frames, peak -7.599938761362923"
+  },
+  {
+   "step": "render",
+   "id": "render.mp3",
+   "pass": true,
+   "detail": "Explore.mp3 96811 bytes, head b'ID3\\x04'"
+  },
+  {
+   "step": "reopen",
+   "id": "reopen.same_song",
+   "pass": true,
+   "detail": "4 tracks after ⌘O"
+  },
+  {
+   "step": "reopen",
+   "id": "reopen.group_kept",
+   "pass": true,
+   "detail": "groups ['Group']"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-fresh-start.png",
+  "02-song.png",
+  "03-clip-view.png",
+  "04-group.png",
+  "05-reopened.png"
+ ],
+ "data": {
+  "render": {
+   "ok": true,
+   "dir": "/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-regression_explore-llwrs68u/renders",
+   "files": [
+    "Explore.wav",
+    "Explore.mp3"
+   ],
+   "mode": "main",
+   "passes": 1,
+   "start": 0,
+   "end": 5644800,
+   "seconds_audio": 4,
+   "seconds_wall": 0.053504167,
+   "realtime_factor": 74.76053220303383
+  },
+  "wall_seconds": 5.4,
+  "app_log_tail": "info: 3DAW 471b83c-20261211 starting; macOS 26.6.2; pid 11335\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.544 (build 544); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-11335/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: job render_export started\ninfo: Exported 2 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-regression_explore-llwrs68u/renders (74.8x real time)\ninfo: job project_save started\ninfo: recovery: saved, backup cleared\ninfo: job project_open started\ninfo: project_open…\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

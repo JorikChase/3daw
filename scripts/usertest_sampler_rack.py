@@ -22,7 +22,7 @@ render the same MIDI clip sample for sample.
 import argparse, math, os, struct, sys, time, wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from usertest_lib import Session, Timer, Q  # noqa: E402
+from usertest_lib import Session, Timer, Q, select_track  # noqa: E402
 from usertest_render import read_wav, diff_db, fmt_db, peak_db  # noqa: E402
 
 SR = 48000
@@ -81,7 +81,7 @@ def run(S, findings):
     tb = Timer("B: Pick files… once, choose the kit folder")
     tB = m.call("track_add", name="Rack B", kind="midi")["created"]
     devB = m.call("device_add", track=tB, kind="drums")["created"]
-    m.call("ui_click", id=f"arrangement.track.{tB}.header")
+    select_track(m, tB)
     time.sleep(0.3)
     pick_id, pick = find(lambda i, n: i == f"device_panel.device.{devB}.pick")
     S.check("pick", "rack.pick_button_shown", pick is not None, pick_id)

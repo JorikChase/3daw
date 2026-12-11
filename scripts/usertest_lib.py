@@ -243,3 +243,24 @@ def column_ink(png, rect, scale, bg=None, thr=40, bright=False):
                 n += 1
         out.append(n)
     return out
+
+
+def select_clip(m, node_id):
+    """Select a clip the Live way: a click on its title strip (D122's default workspace uses
+    Live's clip grammar: a click in the body only sets the insert marker, so the Clip View and
+    the clip bar would stay on the previous clip)."""
+    n = next((n for n in m.call("ui_get_tree")["nodes"] if n["id"] == node_id), None)
+    if n is None:
+        return m.call("ui_click", id=node_id)  # scrolls it into view; then title-click it
+    x, y, w, h = n["bounds"]
+    return m.call("ui_click", x=x + min(w / 2, 40), y=y + 5)
+
+
+def select_track(m, tid):
+    """Select a track by a click on its name (since D117 the header's centre holds the I/O column,
+    whose controls take a click aimed at the header's centre)."""
+    n = next((n for n in m.call("ui_get_tree")["nodes"] if n["id"] == f"arrangement.track.{tid}.header"), None)
+    if n is None:
+        return m.call("ui_click", id=f"arrangement.track.{tid}.header")
+    x, y, w, h = n["bounds"]
+    return m.call("ui_click", x=x + min(54, w / 4), y=y + 10)

@@ -538,3 +538,43 @@ test "render dialog: 24-bit dither modes sit at the 24-bit floor; noise-shaped m
         if (d == .shaped) try testing.expect(hf / err > 2.5); // white noise ≈ 2
     }
 }
+
+test "clip loop: a looped unwarped audio clip renders exactly like the same audio placed as plain clips, at any pass count" {
+    // usertest live_selection's loop A/B (the 2026-12-11 failure there was the metronome bug in
+    // Renderer.create, see tests.zig "offline render: a fresh renderer …"); kept as coverage
+    const n = 96_000; // 2 s at 48 kHz = 4 beats at 120 BPM
+    for ([_]u32{ 2, 4, 5, 8 }) |passes| {
+        var renders: [2][2][]f32 = undefined;
+        for (0..2) |looped| {
+            var store = io.MediaStore.init(gpa, testing.io);
+            defer store.deinit();
+            const ch = try gpa.alloc([]f32, 1);
+            ch[0] = try tone(n, 220, 3300, 3);
+            _ = try store.put(1, 48_000, ch);
+            var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+            defer p.deinit(gpa);
+            _ = try p.addMedia(gpa, "media/m.wav", 48_000, 1, n);
+            _ = try P.ensureMain(&p, gpa);
+            const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("T") } })).created;
+            if (looped == 1) {
+                const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = q(4) } })).created;
+                _ = try p.apply(gpa, .{ .set_clip_loop = .{ .clip = c, .on = true, .start = 0, .end = n } });
+                _ = try p.apply(gpa, .{ .trim_clip = .{ .clip = c, .start = 0, .length = q(@floatFromInt(4 * passes)), .offset = 0 } });
+            } else for (0..passes) |k| {
+                _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = q(@floatFromInt(4 * k)), .length = q(4) } });
+            }
+            const re = try exp.Render.prepare(gpa, &p, &store, null, .{ .start = 0, .end = q(@floatFromInt(4 * passes)), .workers = 4 });
+            defer re.destroy();
+            var m = try exp.MemSink.init(gpa, 1);
+            defer m.deinit();
+            try re.run(m.sink(), null);
+            const c = m.get(0, re.frames);
+            renders[looped] = .{ try gpa.dupe(f32, c[0]), try gpa.dupe(f32, c[1]) };
+        }
+        defer for (renders) |r| free2(r);
+        if (!sameBits(renders[0], renders[1])) {
+            std.debug.print("[loop] {d} passes: looped render differs from plain clips\n", .{passes});
+            return error.TestExpectedEqual;
+        }
+    }
+}

@@ -2602,11 +2602,18 @@ pub const App = struct {
             if (on_screen and std.mem.startsWith(u8, id, "arrangement.")) if (try app.nodeBounds("arrangement")) |ab| {
                 if (cy < ab.y or cy >= ab.y + ab.h) on_screen = false;
             };
+            // a clip must be inside the lanes: since D117 the track headers sit right of the lanes
+            // (the arrangement's rect spans both), and a clip scrolled under them is hidden there
+            const clipish = std.mem.startsWith(u8, id, "arrangement.") and (std.mem.indexOf(u8, id, ".clip.") != null or std.mem.indexOf(u8, id, ".midi_clip.") != null);
+            const lanes = if (clipish) try app.nodeBounds("arrangement.selection") else null;
+            if (on_screen) if (lanes) |lb| {
+                if (cx < lb.x or cx >= lb.x + lb.w) on_screen = false;
+            };
             if (on_screen) return .{ .hit = id, .x = cx, .y = cy, .scrolled = scrolled };
             if (tries == 4) return error.NotVisible;
             // M5: devices scroll inside the rack (horizontally), everything else in the arrangement
             const in_rack = std.mem.startsWith(u8, id, "device_panel.device.");
-            const arr = (try app.nodeBounds(if (in_rack) "device_panel.rack" else "arrangement")) orelse return error.NotVisible;
+            const arr = lanes orelse (try app.nodeBounds(if (in_rack) "device_panel.rack" else "arrangement")) orelse return error.NotVisible;
             const ax = arr.x + arr.w / 2;
             const ay = arr.y + arr.h / 2;
             const dx = if (cx < arr.x or cx >= arr.x + arr.w) cx - ax else 0;

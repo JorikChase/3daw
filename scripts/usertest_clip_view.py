@@ -24,7 +24,7 @@ Build first: `zig build -Doptimize=ReleaseFast`.
 import argparse, math, os, shutil, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from usertest_lib import Session, Timer, Q  # noqa: E402
+from usertest_lib import Session, Timer, Q, select_clip  # noqa: E402
 from theme_shots import write_wav  # noqa: E402
 from usertest_render import read_wav  # noqa: E402
 
@@ -137,7 +137,7 @@ def main():
         print("== A: fix the late kick on the arrangement clip")
         node = f"arrangement.track.{tA}.clip.{cA}"
         tm = Timer("arrangement clip: warp markers on the clip")
-        m.call("ui_click", id=node)
+        select_clip(m, node)
         tm.step("select the clip")
         m.call("ui_click", id="clip_bar.warp")
         tm.step("Warp on (clip bar)")
@@ -341,11 +341,11 @@ def main():
         T = S.tree()
         S.check("B view", "b.spectral_on", T["clip_view"]["value"]["spectral"] is True, "Spectrogram in the editor header")
         S.shot("B-spectrogram")
-        m.call("ui_click", id=f"arrangement.track.{tB}.clip.{cB}")
+        select_clip(m, f"arrangement.track.{tB}.clip.{cB}")
         S.flush()
         T = S.tree()
         S.check("B view", "b.other_clip_waveform", T["clip_view"]["value"]["spectral"] is False and T["clip_view"]["value"]["clip"] == f"arrangement.clip.{cB}", "the other clip shows its own (waveform) view")
-        m.call("ui_click", id=f"arrangement.track.{tC}.clip.{cC}")
+        select_clip(m, f"arrangement.track.{tC}.clip.{cC}")
         S.flush()
         T = S.tree()
         S.check("B view", "b.remembered", T["clip_view"]["value"]["spectral"] is True, "back on the first clip: spectrogram again")

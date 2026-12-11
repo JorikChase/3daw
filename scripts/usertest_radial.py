@@ -203,7 +203,9 @@ def run(S, findings):
     hid = f"arrangement.track.{tid0}.header"
     hn = tree().get(hid)
     if hn:
-        hp = centre(hn)
+        # on the track's name (Live's track menu); since D117 the header's centre holds the I/O
+        # column, whose controls take the click
+        hp = (hn["bounds"][0] + 54, hn["bounds"][1] + 10)
         p3, ids3 = plan(hp, ["Track colour", "Green"])
         t0 = track_color(tid0)
         # what a hand does first: press on the header, drag straight to the drawn pill, then the leaf

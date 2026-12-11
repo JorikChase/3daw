@@ -32,7 +32,7 @@ Build first: `zig build -Doptimize=ReleaseFast`.
 import argparse, math, os, random, shutil, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from usertest_lib import Session, Timer, Q  # noqa: E402
+from usertest_lib import Session, Timer, Q, select_clip  # noqa: E402
 from theme_shots import write_wav  # noqa: E402
 from usertest_render import read_wav  # noqa: E402
 
@@ -265,7 +265,7 @@ def run_side(S, side, audio, sources):
     # ---- the new controls, used the way a user would: clip bar clicks
     def select(tid, cid):
         S.flush()
-        m.call("ui_click", id=f"arrangement.track.{tid}.clip.{cid}")
+        select_clip(m, f"arrangement.track.{tid}.clip.{cid}")
 
     def pick(tid, cid, ui_id, field, want, label):
         tm = Timer(label)

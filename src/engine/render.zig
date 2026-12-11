@@ -298,6 +298,10 @@ pub const Renderer = struct {
         r.pv_overflow = 0;
         r.clock = 0;
         r.sess_out = null;
+        // the metronome must start off: `gpa.create` leaves fields undefined, and an offline
+        // renderer (render_offline, freeze, bounce) never sets it, so reused memory could make a
+        // render click on every beat (regression pass 2026-12-11)
+        r.metro = .{};
         r.pv = &.{};
         r.hq = &.{};
         errdefer gpa.destroy(r);

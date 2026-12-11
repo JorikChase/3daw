@@ -27,7 +27,7 @@ Build first: `zig build -Doptimize=ReleaseFast`.
 import argparse, math, os, random, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from usertest_lib import Session, Timer, Q  # noqa: E402
+from usertest_lib import Session, Timer, Q, select_clip  # noqa: E402
 from theme_shots import write_wav  # noqa: E402
 from usertest_render import read_wav  # noqa: E402
 
@@ -154,7 +154,7 @@ def main():
 
         # ================================================================ A/B 1: fit + transpose
         print("== A/B 1: two wrong notes into C major, then up a scale degree")
-        m.call("ui_click", id=f"arrangement.track.{tA}.midi_clip.{cA}")
+        select_clip(m, f"arrangement.track.{tA}.midi_clip.{cA}")
         S.flush()
         m.call("ui_double_click", id=f"arrangement.track.{tA}.midi_clip.{cA}")
         S.flush()
@@ -186,7 +186,7 @@ def main():
         m.call("ui_click", id="piano_roll.scale_mode")  # back to no scale for B (Major → Minor …)
         S.flush()
         # B
-        m.call("ui_click", id=f"arrangement.track.{tB}.midi_clip.{cB}")
+        select_clip(m, f"arrangement.track.{tB}.midi_clip.{cB}")
         S.flush()
         hide_boxes(False)
         T = wait_tree("clip_view.box.clip.scale_mode")
@@ -218,7 +218,11 @@ def main():
 
         # ================================================================ A/B 3: duplicate loop
         print("== A/B 3: double the loop")
-        m.call("ui_click", id=f"arrangement.track.{tA}.midi_clip.{cA}")
+        # the old flow's loop-end ± buttons are in the clip bar, which since D122 lives only in the
+        # 3DAW Default workspace (one menu click away): A runs there
+        m.call("workspace_switch", name="3daw_default")
+        S.flush()
+        m.call("ui_double_click", id=f"arrangement.track.{tA}.midi_clip.{cA}")  # opens its piano roll there
         S.flush()
         hide_boxes(True)
         n0a = len(notes_of(tA, cA))
@@ -245,7 +249,9 @@ def main():
         S.data["A3_copy_shift_beats"] = [x / Q for x in shifts_a]
         S.check("A old flow", "a.loop_doubled_measured", len(na) == 2 * n0a and la["end"] - la["start"] == 2 * span_a,
                 f"{len(na)} notes (was {n0a}); loop {la['start'] // Q}–{la['end'] // Q} beats (was {l0a['start'] // Q}–{l0a['end'] // Q}); copies {[x / Q for x in shifts_a]} beats later (the loop is {span_a / Q})")
-        m.call("ui_click", id=f"arrangement.track.{tB}.midi_clip.{cB}")
+        m.call("workspace_switch", name="arrange_session")
+        S.flush()
+        select_clip(m, f"arrangement.track.{tB}.midi_clip.{cB}")
         S.flush()
         hide_boxes(False)
         n0b = len(notes_of(tB, cB))
@@ -356,13 +362,21 @@ def main():
 
         # ================================================================ more of B
         print("== B: envelopes, loop bar, boxes")
-        m.call("ui_click", id=f"arrangement.track.{tB}.midi_clip.{cB}")
+        select_clip(m, f"arrangement.track.{tB}.midi_clip.{cB}")
         S.flush()
         m.call("ui_click", id="clip_view.box.envelopes.device")  # Note Expression → MIDI Ctrl
         S.flush()
         T = S.tree()
         S.check("B envelopes", "b.env_midi_ctrl", T.get("piano_roll", {}).get("value", {}).get("lane") == "cc", f"lane {T.get('piano_roll', {}).get('value', {}).get('lane')}, CC {T.get('piano_roll', {}).get('value', {}).get('cc')}")
         lane = T["piano_roll.velocity"]["bounds"]
+        grown = None
+        if lane[3] < 40 and "area.divider.bottom" in T:  # the Live layout's bottom area is short: drag it taller to see the lane
+            dv = T["area.divider.bottom"]["bounds"]
+            grown = (dv[0] + dv[2] / 2, dv[1] + dv[3] / 2)
+            m.call("ui_drag", **{"from": {"x": grown[0], "y": grown[1]}, "to": {"x": grown[0], "y": grown[1] - 260}, "steps": 8})
+            S.flush()
+            T = S.tree()
+            lane = T["piano_roll.velocity"]["bounds"]
         for fx, fy in ((0.15, 0.7), (0.45, 0.3), (0.75, 0.5)):
             m.call("ui_click", x=lane[0] + lane[2] * fx, y=lane[1] + lane[3] * fy)
             S.flush()
@@ -370,6 +384,9 @@ def main():
         pts = [k for k in S.tree() if k.startswith("piano_roll.cc.")]
         S.check("B envelopes", "b.cc_points_drawn", len(pts) == 3, f"{len(pts)} CC 1 points in the clip's window")
         S.shot("B-envelope-cc1")
+        if grown:  # and back, so the arrangement keeps its rows on screen
+            m.call("ui_drag", **{"from": {"x": grown[0], "y": grown[1] - 260}, "to": {"x": grown[0], "y": grown[1]}, "steps": 8})
+            S.flush()
         m.call("ui_click", id="clip_view.box.envelopes.device")  # → Mixer
         S.flush()
         T = S.tree()
@@ -407,7 +424,8 @@ def main():
         cAu = m.call("clip_add", track=tAu, media=med, start=12 * BAR, length=4 * Q, name="Tone")["created"]
         S.flush()
         T = wait_tree(f"arrangement.track.{tAu}.clip.{cAu}")
-        bb = T[f"arrangement.track.{tAu}.clip.{cAu}"]["bounds"]
+        m.call("ui_hover", id=f"arrangement.track.{tAu}.clip.{cAu}")  # scrolls it into view (bar 13 is off screen)
+        bb = S.tree()[f"arrangement.track.{tAu}.clip.{cAu}"]["bounds"]
         m.call("ui_double_click", x=bb[0] + 12, y=bb[1] + 6)
         S.flush()
         T = wait_tree("clip_view.box.sample")

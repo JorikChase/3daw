@@ -247,14 +247,19 @@ def run_tasks(S, which, R):
     R["returns"] = tm.as_dict(before and not after)
     S.shot(f"{which}-returns-hidden")
     m.call("ui_key", key="r", cmd=True, alt=True)
+
+    def io_node():  # before D117 one `header.io` row; since D117 an I/O column (input type, output …)
+        return node(S, f"arrangement.track.{tracks[0]}.header.io") or node(S, f"arrangement.track.{tracks[0]}.header.input_type")
+    io0 = vis(io_node())
     m.call("ui_key", key="i", cmd=True, alt=True)
-    io = node(S, f"arrangement.track.{tracks[0]}.header.io")
-    R["io"] = {"label": f"{which}: show the I/O row (Cmd+Opt+I)", "steps": ["Cmd+Opt+I"], "seconds": None, "correct": vis(io)}
-    S.shot(f"{which}-io-shown")
+    io = io_node()
+    toggled = vis(io) != io0
+    R["io"] = {"label": f"{which}: toggle the I/O row (Cmd+Opt+I)", "steps": ["Cmd+Opt+I"], "seconds": None, "correct": toggled}
+    S.shot(f"{which}-io-toggled")
     m.call("ui_key", key="i", cmd=True, alt=True)
     if which == "B":
         S.check("5 switches", "returns.hide_show", before and not after and vis(node(S, f"arrangement.track.{rets[0]}.header")), "Cmd+Opt+R hides the returns, again shows them")
-        S.check("5 switches", "io.row", vis(io), f"I/O row on Track 1: {io and io.get('value')}")
+        S.check("5 switches", "io.row", toggled and vis(io_node()) == io0, f"Cmd+Opt+I toggles the I/O on Track 1 ({'shown' if io0 else 'hidden'} by default since D117: {'shown' if io0 else 'hidden'} → {'shown' if vis(io) else 'hidden'} → back)")
         m.call("ui_click", id="arrangement.view_switch.mixer")
         g = node(S, f"arrangement.track.{tracks[0]}.header.gain")
         S.check("5 switches", "mixer.switch_hides_volume", not vis(g), "M switch: volume + pan hidden")

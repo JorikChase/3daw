@@ -335,8 +335,13 @@ def run(S, findings):
     fa = os.path.join(S.scratch, "loopA.wav")
     m.call("render_offline", start=0, end=32 * Q, path=fa)
     S.shot("loop-A-duplicates")
-    for _ in range(3):
+    n_undo = 0
+    while len(clips(t1)) > 1 and n_undo < 6:  # back to the one clip (as many steps as ⌘D took)
         m.call("project_undo")
+        n_undo += 1
+    mutes = {x["name"]: x["mute"] for x in m.call("project_get")["tracks"] if x["id"] in (t2, t3)}
+    S.data["loop_A_undo_steps"] = n_undo
+    S.check("loop", "loop.A_one_undo_per_cmd_d", n_undo == 3 and all(mutes.values()), f"{n_undo} undo steps took the 3 copies back; Bass/Keys still muted {mutes}")
     S.check("loop", "loop.A_four_copies", len(la) == 4 and [c["start"] for c in la] == [0, 8 * Q, 16 * Q, 24 * Q], f"starts {[c['start'] / Q for c in la]}")
     # B: loop on, drag the right edge from 8 to 32 beats
     tb = Timer("B: Loop on (clip menu), drag the right edge")
