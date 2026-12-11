@@ -36,6 +36,9 @@ pub const Clip = struct {
     mono: bool,
     /// media_rate / engine_rate. 1 → direct copy (bit-exact), else windowed-sinc SRC.
     ratio: f64,
+    /// Engine samples from the exact (fractional) clip start to `start` (0 ≤ phase < 1): the SRC
+    /// path reads the source that much further in, so resampled media keeps sub-sample timing.
+    phase: f64 = 0,
     cutoff: f64,
     gain: f32,
     /// Fade lengths in engine samples, measured from `start` / back from `end` (sum ≤ end-start).
@@ -768,12 +771,15 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
         s0.* = @floatFromInt(m.frame);
     }
     const sel = warpAlgo(c.warp.mode);
-    // natural speed everywhere (and no pitch, or re-pitch): nothing to stretch
+    // natural speed everywhere (and no pitch, or re-pitch): nothing to stretch. Markers are
+    // whole frames and ticks, so a natural-speed warp (e.g. an imported Live set's straight
+    // warp at the set tempo) comes back a few 1e-7 off; within 1e-6 (≤ 1 sample per 20 s) it
+    // plays the plain path, bit-exact.
     const rate = b.sample_rate / sr;
     if (c.warp.pitchFactor() == 1 or sel.algo == .repitch) {
         var natural = true;
         for (ts[0 .. ts.len - 1], ts[1..], ss[0 .. ss.len - 1], ss[1..]) |t0, t1, s0, s1| {
-            if (@abs((s1 - s0) / (t1 - t0) - rate) > 1e-9 * rate) natural = false;
+            if (@abs((s1 - s0) / (t1 - t0) - rate) > 1e-6 * rate) natural = false;
         }
         if (natural) return .{ .src = null, .key = 0 };
     }
@@ -919,8 +925,10 @@ fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: 
         return null;
     };
     if (b.channels.len == 0 or b.frames() == 0) return null;
-    const start: i64 = @intFromFloat(@round(core.time.tickToSample(c.start, p.tempo_bpm, sample_rate)));
-    const end: i64 = @intFromFloat(@round(core.time.tickToSample(c.start + c.length, p.tempo_bpm, sample_rate)));
+    const start_x = core.time.tickToSample(c.start, p.tempo_bpm, sample_rate);
+    const tick_s = core.time.tickToSample(1, p.tempo_bpm, sample_rate);
+    const start = clipEdge(start_x, tick_s);
+    const end = clipEdge(core.time.tickToSample(c.start + c.length, p.tempo_bpm, sample_rate), tick_s);
     if (end <= start) return null;
     const ratio = b.sample_rate / sample_rate;
     const len = end - start;
@@ -958,9 +966,20 @@ fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: 
         .ch = .{ b.channels[0], b.channels[if (b.channels.len > 1) 1 else 0] },
         .mono = b.channels.len == 1,
         .ratio = ratio,
+        .phase = @as(f64, @floatFromInt(start)) - start_x,
         .cutoff = src.cutoffFor(ratio),
         .gain = dsp.dbToLin(c.gain_db),
     };
+}
+
+/// D100 render parity — Live's clip edges, measured on Live 12.2.7: a clip plays from the first
+/// whole engine sample at or after its exact (fractional) start, up to the last one before its
+/// end; media at the engine rate is copied bit-exact from there (no interpolation), resampled
+/// media keeps the exact fractional start (`Clip.phase`). Positions are stored in ticks, so a
+/// clip placed on a whole sample (recording, freeze, bounce) comes back up to half a tick
+/// (`tick_s` = one tick in samples) off it: within that it stays on that sample.
+pub fn clipEdge(x: f64, tick_s: f64) i64 {
+    return @intFromFloat(@ceil(x - 0.5 * tick_s - 1e-9));
 }
 
 pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io.MediaStore, sample_rate: f64, slots: *SlotMap) CompileError!*Graph {
@@ -1330,12 +1349,13 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     return g;
 }
 
-/// M4: tracks use the equal-power law; group and return buses carry a stereo sum, so they use
-/// a balance control (unity at centre, the far side fades out) and a centred bus adds no loss.
+/// D100 render parity: every track — audio, MIDI, group and return — uses Live's law
+/// (`dsp.panGain`: constant power, unity at centre, +3 dB near side at hard pan). Measured on
+/// Live 12.2.7 for audio and return tracks alike; groups follow the same mixer. (M4 gave buses a
+/// balance control, which matched Live only at centre.) `balance` is kept for callers.
 pub fn panLaw(balance: bool, pan: f32) [2]f32 {
-    if (!balance) return dsp.panGain(pan);
-    const p = std.math.clamp(pan, -1, 1);
-    return .{ @min(1, 1 - p), @min(1, 1 + p) };
+    _ = balance;
+    return dsp.panGain(pan);
 }
 
 /// Native instruments: the device's zones (media slices; missing media are skipped) and pads.

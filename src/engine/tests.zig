@@ -3209,3 +3209,55 @@ test "Capture MIDI: live input is reported with the free-running clock, playing 
     try testing.expect(buf[1].playing);
     try testing.expectEqual(core.time.sampleToTick(480, 120, 48_000), buf[1].tick);
 }
+
+test "D100 Live clip edges: first whole sample at or after a fractional start; SRC keeps the phase" {
+    // Measured on Live 12.2.7 (docs/tests/render-parity/report.md): a 48 kHz click clip starting
+    // at song sample 39479.097 plays its first sample at 39480, bit-exact; a 44.1 kHz click lands
+    // centred on the exact (fractional) position.
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const n48 = 2000;
+    const n44 = 2000;
+    const a = try gpa.alloc(f32, n48);
+    @memset(a, 0);
+    a[0] = 0.5;
+    const b = try gpa.alloc(f32, n44);
+    @memset(b, 0);
+    b[1000] = 0.5;
+    const cha = try gpa.alloc([]f32, 1);
+    cha[0] = a;
+    const chb = try gpa.alloc([]f32, 1);
+    chb[0] = b;
+    _ = try store.put(1, 48_000, cha);
+    _ = try store.put(2, 44_100, chb);
+    _ = try p.addMedia(gpa, "media/0001-a.wav", 48_000, 1, n48);
+    _ = try p.addMedia(gpa, "media/0002-b.wav", 44_100, 1, n44);
+    const start: core.Tick = 2948; // 100.27 samples at 120 BPM / 48 kHz: not a whole sample
+    const exact = core.time.tickToSample(start, 120, 48_000);
+    try testing.expect(exact - @floor(exact) > 0.2);
+    const ta = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = ta, .media = 1, .start = start, .length = q(0.5) } });
+    {
+        const out = try engine.renderToBuffers(gpa, &p, &store, .{ .start = 0, .end = q(1) });
+        defer for (out) |c| gpa.free(c);
+        const want: usize = @intFromFloat(@ceil(exact));
+        for (out[0], 0..) |v, i| try testing.expectEqual(@as(f32, if (i == want) 0.5 else 0), v);
+    }
+    _ = try p.apply(gpa, .{ .remove_track = .{ .track = ta } });
+    const tb = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("B") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = tb, .media = 2, .start = start, .length = q(0.5) } });
+    const out = try engine.renderToBuffers(gpa, &p, &store, .{ .start = 0, .end = q(1) });
+    defer for (out) |c| gpa.free(c);
+    const pos = exact + 1000.0 * 48_000.0 / 44_100.0;
+    // centroid of the band-limited click around its expected place
+    var s: f64 = 0;
+    var m: f64 = 0;
+    const c0: usize = @intFromFloat(pos - 40);
+    for (c0..c0 + 81) |i| {
+        s += out[0][i];
+        m += @as(f64, @floatFromInt(i)) * out[0][i];
+    }
+    try testing.expectApproxEqAbs(pos, m / s, 0.02);
+}
