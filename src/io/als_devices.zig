@@ -160,21 +160,33 @@ pub fn fxParams(b: *const Builtin, out: *[24][2]f32) []const [2]f32 {
             if (b.get("LookAhead")) |x| put(out, &n, F.comp.lookahead, if (x >= 1.5) 10 else if (x >= 0.5) 1 else 0);
         },
         .glue => {
-            // Glue's stepped controls (Live's manual): ratio 2 / 4 / 10; attack 0.01 … 30 ms;
-            // release 0.1 … 1.2 s, then Auto (taken as 0.4 s)
+            // Glue's stepped controls (read from Live 12.2.7's own display strings): ratio 2 / 4 /
+            // 10; attack .01 … 30 ms; release .1 … 1.2 s, then A (Auto, taken as .4 s).
+            // Calibrated black-box against Live's render of a 1 kHz level staircase (threshold
+            // −17.1, ratio 4, attack 1 ms, release .6 s; docs/tests/render-parity/report.md §3c):
+            // gain reduction 0.97 / 3.46 / 6.18 / 9.05 / 12.02 dB at −16 / −12 / −8 / −4 / 0 dBFS
+            // peak = a ~10 dB soft knee with its threshold ~1.1 dB above the knob (in peak terms;
+            // RMS detection, which fits music better, reads a sine 3 dB lower), and a release
+            // whose time constant is ~0.375 × the knob (".6" recovers with τ ≈ 0.225 s). Ours
+            // then lands within 0.4 dB of Live on that staircase; on dense mastered music it
+            // still compresses harder (P3 T01: −5.6 LU), which a crest-factor test should pin.
             const ratios = [_]f64{ 2, 4, 10 };
             const attacks = [_]f64{ 0.01, 0.1, 0.3, 1, 3, 10, 30 };
             const releases = [_]f64{ 100, 200, 400, 600, 800, 1200, 400 };
+            const release_tau = 0.375;
+            const thr_offset = 1.1 - 3.0103; // RMS detector: a sine reads 3 dB under its peak
+            const knee = 10;
             const idx = struct {
                 fn f(x: f64, len: usize) usize {
                     return @intFromFloat(std.math.clamp(@round(x), 0, @as(f64, @floatFromInt(len - 1))));
                 }
             }.f;
-            if (b.get("Threshold")) |x| put(out, &n, F.comp.threshold, x);
+            put(out, &n, F.comp.threshold, (b.get("Threshold") orelse 0) + thr_offset);
             if (b.get("Ratio")) |x| put(out, &n, F.comp.ratio, ratios[idx(x, ratios.len)]);
             if (b.get("Attack")) |x| put(out, &n, F.comp.attack, attacks[idx(x, attacks.len)]);
-            if (b.get("Release")) |x| put(out, &n, F.comp.release, releases[idx(x, releases.len)]);
-            put(out, &n, F.comp.knee, 6); // Glue's knee is soft
+            put(out, &n, F.comp.release, release_tau * releases[idx(b.get("Release") orelse 3, releases.len)]);
+            put(out, &n, F.comp.knee, knee);
+            put(out, &n, F.comp.detector, 1); // RMS
             if (b.get("Makeup")) |x| put(out, &n, F.comp.makeup, x);
             if (b.get("DryWet")) |x| put(out, &n, F.comp.mix, x);
         },
@@ -308,10 +320,12 @@ test "D100: Compressor, Glue, Delay and Reverb settings map onto 3DAW's devices"
     var g: Builtin = .{ .kind = kindOf("GlueCompressor") };
     for ([_][]const []const u8{ &.{ "Threshold", "Manual" }, &.{ "Ratio", "Manual" }, &.{ "Attack", "Manual" }, &.{ "Release", "Manual" } }, [_][]const u8{ "-20", "2", "3", "6" }) |rel, v| field(&g, rel, v);
     ps = fxParams(&g, &buf);
-    try testing.expectEqual(@as(f32, -20), Find.f(ps, F.comp.threshold).?);
+    try testing.expectApproxEqAbs(@as(f32, -21.9103), Find.f(ps, F.comp.threshold).?, 1e-3); // +1.1 dB −3 dB (RMS)
+    try testing.expectEqual(@as(f32, 1), Find.f(ps, F.comp.detector).?);
     try testing.expectEqual(@as(f32, 10), Find.f(ps, F.comp.ratio).?);
     try testing.expectEqual(@as(f32, 1), Find.f(ps, F.comp.attack).?);
-    try testing.expectEqual(@as(f32, 400), Find.f(ps, F.comp.release).?); // Auto
+    try testing.expectEqual(@as(f32, 150), Find.f(ps, F.comp.release).?); // Auto: .4 s × 0.375
+    try testing.expectEqual(@as(f32, 10), Find.f(ps, F.comp.knee).?);
 
     var d: Builtin = .{ .kind = kindOf("Delay") };
     for ([_][]const []const u8{ &.{ "DelayLine_SyncL", "Manual" }, &.{ "DelayLine_SyncedSixteenthL", "Manual" }, &.{ "Feedback", "Manual" }, &.{ "Filter_On", "Manual" }, &.{ "Filter_Frequency", "Manual" }, &.{ "Filter_Bandwidth", "Manual" } }, [_][]const u8{ "true", "3", "0.5", "true", "1000", "2" }) |rel, v| field(&d, rel, v);
