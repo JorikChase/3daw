@@ -473,9 +473,9 @@ pub fn Inst(comptime kind: Kind) type {
                     var sl: [params.pad_outs][2][]f32 = undefined;
                     for (extra[0..n_ex], sl[0..n_ex]) |e, *o| o.* = .{ e[0][pos..end], e[1][pos..end] };
                     ref.box.st.drm.outs = sl[0..n_ex];
-                    G.fx.processInst(ref, &s.vals.dev.fx, s.evbuf[0..ne], x0, ol[pos..end], or_[pos..end], null, false);
+                    G.fx.processInst(ref, &s.vals.dev.fx, s.evbuf[0..ne], x0, if (song != null) clock.bpm else 0, ol[pos..end], or_[pos..end], null, false);
                     ref.box.st.drm.outs = null;
-                } else G.fx.processInst(ref, &s.vals.dev.fx, s.evbuf[0..ne], x0, ol[pos..end], or_[pos..end], null, false);
+                } else G.fx.processInst(ref, &s.vals.dev.fx, s.evbuf[0..ne], x0, if (song != null) clock.bpm else 0, ol[pos..end], or_[pos..end], null, false);
                 // bypass: an instrument goes quiet (ramped)
                 const target: f32 = if (s.vals.dev.bypass) 0 else 1;
                 if (s.byp_g != 1 or target != 1) {

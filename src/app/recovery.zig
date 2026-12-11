@@ -15,6 +15,11 @@
 //!   <root>/<pid>/media/          copies (hard links when possible) of an Untitled project's
 //!                                media: its folder lives in $TMPDIR
 //!
+//! D124: a backup keeps the last `max_steps` (30) undo steps and the `max_steps` redo steps
+//! nearest the current state; older steps are not written (and their files go with the next gc),
+//! so a huge project with a long history keeps a small backup. The manifest counts what it left
+//! out (`undo_dropped`, `redo_dropped`) and the recovery dialog says so.
+//!
 //! Every file is written to `<name>.tmp`, fsynced and renamed; the manifest is renamed last,
 //! then files no manifest names are deleted. Undo steps never change once on the stack, so a
 //! snapshot writes only the steps it has not written before plus the current project.
@@ -34,6 +39,20 @@ pub const format_version: u32 = 1;
 pub const manifest_name = "manifest.json";
 pub const lock_name = "lock";
 pub const media_dir = "media";
+
+/// D124: undo steps a backup keeps (the newest); redo steps likewise (the nearest).
+pub const max_steps = 30;
+
+/// The undo steps a backup keeps: the newest `max_steps` of `undo` (oldest first).
+pub fn keptUndo(comptime T: type, undo: []const T) []const T {
+    return undo[undo.len - @min(undo.len, max_steps) ..];
+}
+
+/// The redo steps a backup keeps: the `max_steps` nearest the current state (the stack's top,
+/// the next redo, is last).
+pub fn keptRedo(comptime T: type, redo: []const T) []const T {
+    return redo[redo.len - @min(redo.len, max_steps) ..];
+}
 
 /// Crash tests (app/test_hooks.zig): called at "snapshot" between the step files and the
 /// manifest.
@@ -69,6 +88,9 @@ pub const Manifest = struct {
     /// Undo steps, oldest first; redo steps as on the stack (the next redo last).
     undo: []const []const u8 = &.{},
     redo: []const []const u8 = &.{},
+    /// D124: older undo steps (and farther redo steps) the backup did not keep.
+    undo_dropped: u64 = 0,
+    redo_dropped: u64 = 0,
     media: []const MediaRef = &.{},
 };
 
@@ -669,4 +691,20 @@ test "recovery: an Untitled project's media is copied next to the snapshot" {
     try testing.expect(!m.value.media[1].copied);
     var cb: [std.fs.max_path_bytes]u8 = undefined;
     try testing.expect(exists(try z(&cb, "{s}/media/0001-Take 1.wav", .{dir})));
+}
+
+test "D124: a backup keeps the newest 30 undo steps and the 30 redo steps nearest the current state" {
+    var xs: [200]u32 = undefined;
+    for (&xs, 0..) |*x, i| x.* = @intCast(i);
+    const u = keptUndo(u32, &xs);
+    try testing.expectEqual(@as(usize, max_steps), u.len);
+    try testing.expectEqual(@as(u32, 170), u[0]); // oldest kept
+    try testing.expectEqual(@as(u32, 199), u[u.len - 1]); // the next undo
+    const r = keptRedo(u32, &xs);
+    try testing.expectEqual(@as(u32, 199), r[r.len - 1]); // the next redo (top of the stack)
+    try testing.expectEqual(@as(usize, 7), keptUndo(u32, xs[0..7]).len); // short histories whole
+    // an old manifest (no counts) still parses
+    const m = try std.json.parseFromSlice(Manifest, testing.allocator, "{\"format\":\"3daw-recovery\",\"version\":1,\"current\":\"c1.json\"}", .{ .ignore_unknown_fields = true });
+    defer m.deinit();
+    try testing.expectEqual(@as(u64, 0), m.value.undo_dropped);
 }

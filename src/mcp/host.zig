@@ -177,7 +177,8 @@ pub const ProjectStatus = struct {
     missing_media: u32 = 0,
     missing_plugins: u32 = 0,
     /// A crashed session's unsaved work waiting for recover / discard.
-    offer: ?struct { name: []const u8, saved_ms: i64, undo_steps: u32 } = null,
+    /// `undo_steps` come back; `undo_dropped` older ones were not kept (D124: backups keep 30).
+    offer: ?struct { name: []const u8, saved_ms: i64, undo_steps: u32, undo_dropped: u32 = 0 } = null,
 };
 
 pub const AppStatus = struct {

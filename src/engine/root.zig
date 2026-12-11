@@ -61,6 +61,7 @@ test {
     _ = @import("fx_tests.zig"); // M5 FX
     _ = @import("eq2_tests.zig"); // EQ v2
     _ = @import("inst_tests.zig"); // native instruments
+    _ = @import("specimen_seed_tests.zig"); // D125 seeded per-note randomness
     _ = @import("metronome.zig"); // Live workflow: the click
     _ = engine.io_setup;
 }

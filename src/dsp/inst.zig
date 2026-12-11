@@ -4,7 +4,9 @@
 //!
 //! Determinism: every voice decision depends only on the events and the song position, so the
 //! same notes give the same audio for any block size (offline == realtime):
-//!   * random round robin and noise seeds hash (note start sample, key, note id), no global RNG;
+//!   * per-note randomness (D125: Specimen's noise and unison phases, the Sampler's random round
+//!     robin) hashes (note start tick, key, device seed), never a running RNG or a note id, so
+//!     live, offline, freeze and bounce give the same bits, and so do the same notes with new ids;
 //!   * the specimen LFO is a function of the song sample, not of a free-running phase;
 //!   * envelopes and filters advance per sample; coefficient updates happen on a fixed 16-sample
 //!     grid of the song clock (`sub`), never on block boundaries.
@@ -26,6 +28,9 @@ pub const EvKind = enum(u8) { on, off, expr, cc };
 pub const Expr = enum(u8) { tuning, pressure, brightness, pan, other };
 pub const Ev = struct {
     offset: u32,
+    /// on: the note's song position in ticks (`core.time`), the seed of its randomness (D125);
+    /// `no_tick` when the host has no musical time (then the song sample stands in).
+    tick: i64 = no_tick,
     kind: EvKind,
     key: u8 = 0,
     note_id: i32 = -1,
@@ -37,6 +42,18 @@ pub const Ev = struct {
 };
 
 // ------------------------------------------------------------------ helpers
+
+pub const no_tick = std.math.minInt(i64);
+/// Seeds use the note's position on a 1/960-quarter grid: a note's tick read back from its
+/// sample lands on the same grid point at 44.1k, 48k or 96k.
+const seed_grid: i64 = @divExact(core.time.ticks_per_quarter, 960);
+
+/// D125: the seed of one note's randomness — its start tick, its key and the device (`dev`, so
+/// two instances playing the same notes differ). Never a running RNG, never the note id.
+pub fn noteSeed(dev: u64, e: Ev, x: i64) u64 {
+    const pos: i64 = if (e.tick != no_tick) @divFloor(e.tick + @divFloor(seed_grid, 2), seed_grid) else x;
+    return hash(hash(dev ^ 0x5EED_0D3C_A11E_D125) ^ hash(@bitCast(pos)) ^ (@as(u64, e.key) *% 0x9FB2_1C65_1E98_DF25));
+}
 
 /// Does event `e` address the voice playing (`note_id`, `key`)? By note id when both carry one,
 /// else by key. (Ids of −1 must never match each other: MIDI input and VST3/AU hosts send no ids,
@@ -351,6 +368,8 @@ fn applyExpr(vs: []SVoice, e: Ev) void {
 
 pub const Sampler = struct {
     fs: f32,
+    /// Per-device seed (the engine sets the device id): random round robin differs per instance.
+    dev: u64 = 0,
     voices: [max_voices]SVoice = @splat(.{}),
     rr: u32 = 0,
     clock: u64 = 0,
@@ -365,7 +384,7 @@ pub const Sampler = struct {
         return .{ .fs = @floatCast(fs) };
     }
     pub fn reset(s: *Sampler) void {
-        s.* = .{ .fs = s.fs };
+        s.* = .{ .fs = s.fs, .dev = s.dev };
     }
 
     fn noteOn(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, e: Ev, x: i64) void {
@@ -393,7 +412,7 @@ pub const Sampler = struct {
             };
         }
         var idx: [8]u16 = undefined;
-        const n = pickZones(zones, core.project.no_pad, e.key, vel7, @intFromFloat(p[F.sampler.rr]), &s.rr, hash(@as(u64, @bitCast(x)) ^ (@as(u64, e.key) << 56) ^ @as(u64, @bitCast(@as(i64, e.note_id)))), &idx);
+        const n = pickZones(zones, core.project.no_pad, e.key, vel7, @intFromFloat(p[F.sampler.rr]), &s.rr, noteSeed(s.dev, e, x), &idx);
         const limit: usize = if (mode != 0) 1 else @intFromFloat(std.math.clamp(@round(p[F.sampler.voices]), 1, max_voices));
         for (idx[0..n]) |zi| {
             const z = &zones[zi];
@@ -812,6 +831,9 @@ pub const Readout = struct { level: f32 = 0, centroid: f32 = 0, lfo: f32 = 0, gr
 
 pub const Specimen = struct {
     fs: f32,
+    /// Per-device seed (the engine sets the device id): two Specimens with the same params and
+    /// notes still get their own noise and unison phases.
+    dev: u64 = 0,
     voices: [16]SynVoice = @splat(.{}),
     clock: u64 = 0,
     last_pitch: ?f32 = null,
@@ -829,7 +851,7 @@ pub const Specimen = struct {
         return .{ .fs = @floatCast(fs) };
     }
     pub fn reset(s: *Specimen) void {
-        s.* = .{ .fs = s.fs };
+        s.* = .{ .fs = s.fs, .dev = s.dev };
     }
 
     /// The LFO at song sample x: −1..1, sine to triangle by the genome's lfo shape.
@@ -858,7 +880,7 @@ pub const Specimen = struct {
         s.clock += 1;
         const k: f32 = @floatFromInt(e.key);
         const from = if (p[F.specimen.glide] > 0) (s.last_pitch orelse k) else k;
-        const h = hash(@as(u64, @bitCast(x)) ^ (@as(u64, e.key) << 48) ^ @as(u64, @bitCast(@as(i64, e.note_id))));
+        const h = noteSeed(s.dev, e, x);
         v.* = .{ .on = true, .gate = true, .key = e.key, .note_id = e.note_id, .vel = e.value, .pitch = from, .target = k, .age = s.clock, .noise = h | 1 };
         // unison voices start at spread phases (deterministic)
         for (&v.ph, &v.mph, 0..) |*a, *b, i| {
@@ -1342,4 +1364,32 @@ test "note-off without note ids releases only its own key (MIDI / VST3 / AU inpu
         if (v.key == 64) gated[1] = true;
     };
     try std.testing.expect(gated[0] and !gated[1]);
+}
+
+test "D125: a note's seed is (start tick, key, device): not its id, the same at 44.1k / 48k / 96k" {
+    const tq = core.time.ticks_per_quarter;
+    for ([_]core.time.Tick{ 0, tq / 4, tq / 3, 7 * tq + tq / 5, 1234 * tq / 16 }) |tk| {
+        const at = struct {
+            fn f(t: core.time.Tick, bpm: f64, sr: f64) i64 {
+                // the engine's round trip: note tick → start sample → tick at the note-on
+                const s: f64 = @round(core.time.tickToSample(t, bpm, sr));
+                return core.time.sampleToTick(s, bpm, sr);
+            }
+        }.f;
+        const e: Ev = .{ .offset = 0, .kind = .on, .key = 60, .note_id = 7, .tick = at(tk, 120, 48_000) };
+        const ref = noteSeed(42, e, 0);
+        for ([_]f64{ 44_100, 48_000, 96_000 }) |sr| for ([_]f64{ 60, 97, 120, 174 }) |bpm| {
+            var o = e;
+            o.tick = at(tk, bpm, sr);
+            o.note_id = 9000; // a rewritten note: another id
+            try std.testing.expectEqual(ref, noteSeed(42, o, 12345));
+        };
+        var k = e;
+        k.key = 61;
+        try std.testing.expect(noteSeed(42, k, 0) != ref);
+        try std.testing.expect(noteSeed(43, e, 0) != ref);
+    }
+    // no musical time (a plug-in host stopped): the song sample stands in
+    const nt: Ev = .{ .offset = 0, .kind = .on, .key = 60 };
+    try std.testing.expect(noteSeed(1, nt, 100) != noteSeed(1, nt, 101));
 }

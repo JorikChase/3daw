@@ -240,13 +240,15 @@ pub const max_inst_events = 256;
 
 /// One chunk of a native instrument: `evs` = the chunk's note events (engine format),
 /// `x0` = song sample of l[0]; the instrument's output replaces l/r. `send` = drum pad sends.
-pub fn processInst(ref: *const FxRef, params: *const [F.max_params]f32, evs: []const graph.midi.NoteEvent, x0: i64, l: []f32, r: []f32, send: ?*const [2][2][]f32, automated: bool) void {
+/// `bpm` (> 0) turns note-on positions into ticks, the seeds of per-note randomness (D125).
+pub fn processInst(ref: *const FxRef, params: *const [F.max_params]f32, evs: []const graph.midi.NoteEvent, x0: i64, bpm: f64, l: []f32, r: []f32, send: ?*const [2][2][]f32, automated: bool) void {
     const b = ref.box;
     var ev: [max_inst_events]dsp.inst.Ev = undefined;
     var n: usize = 0;
     for (evs) |e| {
         if (n == ev.len) break;
-        const o = toEv(e) orelse continue;
+        var o = toEv(e) orelse continue;
+        if (o.kind == .on and bpm > 0) o.tick = core.time.sampleToTick(@floatFromInt(x0 + @as(i64, o.offset)), bpm, b.fs);
         ev[n] = o;
         n += 1;
     }
@@ -255,6 +257,7 @@ pub fn processInst(ref: *const FxRef, params: *const [F.max_params]f32, evs: []c
     var gr: [3]f32 = .{ 0, 0, 0 };
     switch (b.st) {
         .smp => |z| {
+            z.dev = b.id;
             z.process(params, ref.inst.zones, ev[0..n], x0, l, r);
             var on: f32 = 0;
             var last: f32 = -1;
@@ -283,6 +286,7 @@ pub fn processInst(ref: *const FxRef, params: *const [F.max_params]f32, evs: []c
             gr = .{ rmsOf(l, r), pi, if (best == std.math.minInt(i64)) 0 else @floatFromInt(@mod(best, 1 << 24)) };
         },
         .spc => |z| {
+            z.dev = b.id;
             z.process(params, ev[0..n], x0, l, r);
             gr = .{ z.readout.level, z.readout.centroid, z.readout.lfo };
         },

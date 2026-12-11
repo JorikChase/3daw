@@ -17,7 +17,8 @@ step through undo. Cases (the report has the matrix):
   again     a crash during the recovery itself, then recovering again
   readonly  the recovery folder is read-only at launch; a backup fails mid-session and recovers
   two       two instances at once, one killed: only its work is offered
-  large     64 tracks × 16 clips (1k+ edits, undo capped at 200): backup timing, UI stall, recover
+  large     64 tracks × 16 clips (1k+ edits, undo capped at 200): backup timing, UI stall, recover;
+            D124: the backup keeps the last 30 undo steps, the dialog says the 170 older ones are gone
   discard   Discard deletes the backup; a clean quit leaves nothing to offer
 
     zig build -Doptimize=ReleaseFast && python3 scripts/usertest_crash_recovery.py
@@ -520,12 +521,18 @@ def main():
                            "backup_build_us": st["backup_build_us"], "backup_write_ms": st["backup_write_ms"], "status_ms_p50": round(sorted(lat)[len(lat) // 2], 1), "status_ms_max": round(max(lat), 1), "backup_bytes": size}
         kill("large", signal.SIGKILL)
         launch()
-        _, ok = recover("large", [big], 200, check_undo=False)
+        # D124: the offer and the dialog say 30 steps come back and the older 170 are gone
+        st0, _ = wait_for(lambda: (lambda s: s if s.get("offer") else None)(status()), "offer")
+        dstates = (S.tree().get("dialog.recovery") or {}).get("states") or {}
+        S.check("large", "dialog.dropped", st0["offer"].get("undo_dropped") == 170 and dstates.get("undo_dropped") == 170 and dstates.get("undo_steps") == 30,
+                f"offer {json.dumps(st0['offer'])}; dialog states {json.dumps(dstates)}")
+        _, ok = recover("large", [big], 30, check_undo=False)
         n = 0
         while n < 205 and S.call("project_undo").get("undone"):
             n += 1
         L = S.data["large"]
-        row("large", f"SIGKILL with {L['tracks']} tracks / {L['clips']} clips", "recovered with the full 200-step undo history; no UI stall", ok and n == 200 and L["status_ms_max"] < 250,
+        L["undo_after_recover"] = n
+        row("large", f"SIGKILL with {L['tracks']} tracks / {L['clips']} clips, 200 undo steps", "recovered with the last 30 undo steps (D124; the dialog says the 170 older ones are gone); no UI stall", ok and n == 30 and L["status_ms_max"] < 250,
             f"backup {L['backup_after_last_edit_s']} s after the last edit, UI {L['backup_build_us']} µs, worker {L['backup_write_ms']:.0f} ms, {L['backup_bytes'] // 1024} KiB; status_get p50 {L['status_ms_p50']} ms max {L['status_ms_max']} ms; {n} undo steps")
         quit_clean()
 
@@ -567,7 +574,8 @@ def main():
         "D119 crash recovery",
         "Each case launches its own 3DAW (scratch HOME and `--prefs`, `--no-audio --no-plugin-scan`; `TDAW_FAKE_INPUT=1` where a take is recorded), edits over MCP, waits until `status_get.project.backup_current`, kills it, relaunches, answers the recovery dialog with a click and compares `project_get` with the states recorded before the crash, step by step through undo. Exact kill points use the test-run crash hooks (`TDAW_TEST_CRASH=save|snapshot|render|recover[:pause|crash][:N]`, active only with `--prefs`).\n\n## Case matrix\n\n" + "\n".join(table),
         [f"Backups were current {min(bs):.2f}–{max(bs):.2f} s after the last edit (debounce 0.3 s, at most one every 2 s, written on a worker)." if bs else "no backup timings",
-         f"Large project ({L.get('tracks')} tracks, {L.get('clips')} clips, 200 undo steps): UI-thread cost {L.get('backup_build_us')} µs per backup, worker {L.get('backup_write_ms')} ms, {L.get('backup_bytes', 0) // 1024} KiB on disk; status_get round trip p50 {L.get('status_ms_p50')} ms, max {L.get('status_ms_max')} ms during backups." if L else "no large-project numbers",
+         f"Large project ({L.get('tracks')} tracks, {L.get('clips')} clips, 200 undo steps in the app, 30 in the backup): UI-thread cost {L.get('backup_build_us')} µs per backup, worker {L.get('backup_write_ms', 0):.0f} ms, {L.get('backup_bytes', 0) // 1024} KiB on disk; status_get round trip p50 {L.get('status_ms_p50')} ms, max {L.get('status_ms_max')} ms during backups." if L else "no large-project numbers",
+         f"D124 A/B, same large project: before the cap the backup held all 200 undo steps, 227731 KiB (222 MiB), worker 66 ms, backup 0.72 s after the last edit; now it holds the last 30, {L.get('backup_bytes', 0) // 1024} KiB ({L.get('backup_bytes', 0) / (227731 * 1024):.0%} of before), worker {L.get('backup_write_ms', 0):.0f} ms, backup {L.get('backup_after_last_edit_s')} s after the last edit. Recovery restores {L.get('undo_after_recover')} steps; the dialog says the older 170 are gone." if L else "no D124 numbers",
          "The crash handler does not write a backup (not async-signal-safe); a crash loses at most the edits of the last ~2 s.",
          "SIGSEGV cases leave macOS crash reports (`3daw-*.ips`) by design; listed in results.json, not counted as failures."],
     )
